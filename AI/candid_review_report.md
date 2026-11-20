@@ -3,161 +3,180 @@
 - **Date**: 2026-11-20
 - **Target Branch**: `fix/enrollment-account-binding`
 - **Base (merge-base)**: `0cce947`
-- **Reviewed-Diff-Fingerprint**: `9105e22c188b42354d812e5adb7557b957cccba64c504263ef3f9e00e5a0ef14`
-- **Review round**: 1 (security review batch 11, GitHub #488: #499, #547, #524, #500, #551, #620)
-- **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/architect_spec_enrollment_account_binding.md, AI/walkthroughs/265_enrollment_account_binding.md, Docs/BIOMETRIC_STORE_CRATE.md, Docs/DAEMON.md, Docs/DISTRIBUTION_DEPLOYMENT.md, Docs/ENROLLMENT_CLI.md, Docs/GUI_APPLICATION.md, Docs/PACKAGING_AND_PROVISIONING.md, Docs/assets/MANIFEST.toml, Docs/assets/screenshots/gui-guided-enrollment.png, crates/biometric-store/src/lib.rs, crates/biometric-store/src/store.rs, crates/biometric-store/src/template.rs, crates/biometric-store/tests/account_binding_tests.rs, crates/daemon/src/account_binding.rs, crates/daemon/src/dispatcher.rs, crates/daemon/src/lib.rs, crates/daemon/src/presence/worker.rs, crates/daemon/tests/presence_account_binding_tests.rs, crates/daemon/tests/template_account_binding_tests.rs, crates/enrollment-cli/src/audit.rs, crates/enrollment-cli/src/error.rs, crates/enrollment-cli/src/lib.rs, crates/enrollment-cli/src/main.rs, crates/enrollment-cli/src/service.rs, crates/enrollment-cli/tests/account_binding_tests.rs, crates/enrollment-cli/tests/mock_template_isolation_tests.rs, crates/enrollment-cli/tests/template_audit_tests.rs, crates/gui/src/app.rs, crates/gui/src/app/capture.rs, crates/gui/src/enrollment_target.rs, crates/gui/src/lib.rs, crates/gui/src/state.rs, crates/gui/src/store_mode.rs, crates/gui/tests/enrollment_target_tests.rs, scripts/setup.sh, tests/invariants/src/setup_contract.rs
+- **Reviewed-Diff-Fingerprint**: `532d1eeae3969b9df8e547fbe47cda06f63071711e1db3ccd86729a146dca80d`
+- **Review round**: 2 (round 1 at fingerprint `9105e22c…` was CHANGES_REQUESTED with one MAJOR,
+  two MINOR items and one SUGGESTION)
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/architect_spec_enrollment_account_binding.md`,
+  `AI/walkthroughs/265_enrollment_account_binding.md`, `Docs/BIOMETRIC_STORE_CRATE.md`,
+  `Docs/DAEMON.md`, `Docs/DISTRIBUTION_DEPLOYMENT.md`, `Docs/ENROLLMENT_CLI.md`,
+  `Docs/GUI_APPLICATION.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/assets/MANIFEST.toml`,
+  `Docs/assets/screenshots/gui-guided-enrollment.png`, `crates/biometric-store/src/lib.rs`,
+  `crates/biometric-store/src/store.rs`, `crates/biometric-store/src/template.rs`,
+  `crates/biometric-store/tests/account_binding_tests.rs`,
+  `crates/daemon/src/account_binding.rs`, `crates/daemon/src/dispatcher.rs`,
+  `crates/daemon/src/lib.rs`, `crates/daemon/src/presence/worker.rs`,
+  `crates/daemon/tests/account_lookup_cap_tests.rs`,
+  `crates/daemon/tests/presence_account_binding_tests.rs`,
+  `crates/daemon/tests/template_account_binding_tests.rs`, `crates/enrollment-cli/src/audit.rs`,
+  `crates/enrollment-cli/src/error.rs`, `crates/enrollment-cli/src/lib.rs`,
+  `crates/enrollment-cli/src/main.rs`, `crates/enrollment-cli/src/service.rs`,
+  `crates/enrollment-cli/tests/account_binding_tests.rs`,
+  `crates/enrollment-cli/tests/mock_template_isolation_tests.rs`,
+  `crates/enrollment-cli/tests/template_audit_tests.rs`, `crates/gui/src/app.rs`,
+  `crates/gui/src/app/capture.rs`, `crates/gui/src/enrollment_target.rs`,
+  `crates/gui/src/lib.rs`, `crates/gui/src/state.rs`, `crates/gui/src/store_mode.rs`,
+  `crates/gui/tests/enrollment_target_tests.rs`, `scripts/setup.sh`,
+  `tests/invariants/src/setup_contract.rs`
 
 ## 1. Executive Summary
 
-The branch binds templates to the account name (inside the AEAD-authenticated CBOR payload),
-checks the binding in the daemon request path and in the presence worker, refuses enrollment of
-a UID without an account, flags orphaned and unbound templates in `soos-enroll list`, makes the
-GUI username the only enrollment target input, tags `--mock` templates with a reserved model id,
-emits a value-free journal record per template write, refuses a `--dev-store` overlapping the
-system store, and gates setup enrollment of another account behind `--enroll-other-user`.
-
-Five of the six findings are fixed with tests that fail without the fix. The #551 (GUI-06) fix
-is bypassable: a `--dev-store` path with a `..` component after a non-existent component passes
-the overlap check, and the recursive directory creation then resolves it into the system
-directory, where the GUI creates or opens the system master key. This was reproduced with a
-throwaway probe test (removed afterwards). One MAJOR finding, so the verdict is
-CHANGES_REQUESTED.
-
-Local runs with the lane build environment: `cargo test -p soos-biometric-store -p
-soos-enrollment-cli -p soos-gui` green, `cargo test -p soos-daemon --test
-template_account_binding_tests --test presence_account_binding_tests` green (7 + 2), `cargo test
--p soos-invariants setup_contract` green (37), `cargo clippy` on the four crates with
-`-D warnings` clean, `cargo fmt --check` clean.
+Batch 11 of the 2026-11-10 security review (#488: #499 BSTO-01, #547 GUI-01, #524 ENRL-01,
+#500 BSTO-02, #551 GUI-06, #620 SETA-02). The whole diff was re-read from the merge-base, with
+particular attention to the round 2 delta (dev-store path resolution, primary-name check, lookup
+cap). Every round 1 item is addressed in production code; the new GUI-06 regression test was
+mutation-checked (it fails against the round 1 `store_mode.rs` and passes on the branch). No
+existing test assertion was removed or changed. Format, clippy (`-D warnings`, touched crates,
+all targets) and the tests of the touched crates are green. No CRITICAL or MAJOR finding remains.
 
 ## 2. Test Changes
 
-Mechanical listing over `target/candid_diff.patch`:
+Mechanical listing on `target/candid_diff.patch`:
 
-- Test files touched: `crates/biometric-store/tests/account_binding_tests.rs` (new),
-  `crates/daemon/tests/presence_account_binding_tests.rs` (new),
-  `crates/daemon/tests/template_account_binding_tests.rs` (new),
-  `crates/enrollment-cli/tests/account_binding_tests.rs` (new),
-  `crates/enrollment-cli/tests/mock_template_isolation_tests.rs` (new),
-  `crates/enrollment-cli/tests/template_audit_tests.rs` (new),
-  `crates/gui/tests/enrollment_target_tests.rs` (new), `tests/invariants/src/setup_contract.rs`
-  (modified).
-- Removed or changed assertions (`^-` lines with `assert`, `#[test]`, `proptest!`,
-  `should_panic`): none.
-- New escape hatches (`#[ignore]`, `#[cfg(any())]`, `should_panic`, tolerance, epsilon): none.
-- Inline `mod tests` changes: one setup-only line in `crates/biometric-store/src/template.rs`
-  `metadata_tests` (`account: None,` added to a `TemplateWire` literal, required by the new
-  field; no assertion touched).
-- `tests/invariants/src/setup_contract.rs`: additive only (a `bob` entry in the `id` and
-  `getent` stubs, two new SETA-02 tests). No existing assertion changed.
+- Test files touched: `crates/biometric-store/tests/account_binding_tests.rs`,
+  `crates/daemon/tests/account_lookup_cap_tests.rs`,
+  `crates/daemon/tests/presence_account_binding_tests.rs`,
+  `crates/daemon/tests/template_account_binding_tests.rs`,
+  `crates/enrollment-cli/tests/account_binding_tests.rs`,
+  `crates/enrollment-cli/tests/mock_template_isolation_tests.rs`,
+  `crates/enrollment-cli/tests/template_audit_tests.rs` (all new files);
+  `crates/gui/tests/enrollment_target_tests.rs` (new on the branch, round 2 adds two tests);
+  `tests/invariants/src/setup_contract.rs` (additions only).
+- Removed/changed assertions (`^-` with `assert`, `#[test]`, …): **none**.
+- New escape hatches (`#[ignore]`, `should_panic`, tolerance): **none**.
+- Inline `mod tests` lines added or removed: **none**. The only change inside an existing
+  `#[cfg(test)]` module is `crates/biometric-store/src/template.rs` `metadata_tests`, which adds
+  the new `account: None` field to a `TemplateWire` literal so it still compiles; no assertion
+  changes.
+- `setup_contract.rs`: the `id` and `getent` stubs gain one `bob` line each (fixture
+  additions), plus two new tests (SETA-02). No existing line is removed.
+- No `-` line exists anywhere under `tests/` or `crates/*/tests/` in the diff.
 
-No test was weakened. The batch-3 default-migration exception is not used by this branch.
+The batch-3 default migration exception is not used and not needed.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- Daemon (#499): the account check runs on `Ok(Some(template))` before the attempt reservation
-  and the camera; `Mismatch`, `NoAccount`, a lookup error, a timeout and a failed task all give
-  `Unavailable`. An unbound legacy template keeps its behaviour, which is the documented
-  residual (ADR 2026-11-20 item 3). The regression named by the finding (template for `alice`,
-  UID resolving to `bob`) is `test_bsto01_template_of_another_account_is_unavailable`. PASS.
-- Presence (#499): a recorded name differing from the logind session owner drops the session
-  before `check_account`. Tested (no unlock, no wake, no inference, no attempt). PASS.
-- Caveat `G202-04`: no home-inode or shadow last-change marker is used; the same-name same-UID
-  re-creation residual is written in the ADR, `Docs/BIOMETRIC_STORE_CRATE.md` and the
-  walkthrough, with the `delete` before `userdel` procedure. PASS.
-- Backward compatibility: `account` is `skip_serializing_if = None` and `serde(default)`; the
-  existing `TemplateWire` has no `deny_unknown_fields`, so an older binary still reads a bound
-  template. `TemplateAccount::from_cbor` skips the embedding through serde without storing it.
-  PASS.
-- CLI (#524): mock templates use `soos_mock_embedding`; the production daemon is wired with
-  `with_expected_embedding_model` (`crates/daemon/src/main.rs`), so such a template is
-  `Foreign`. A mock enroll refuses to replace a non-mock template even with `--yes`. The
-  check-then-write window is a root-only race; accepted. PASS.
-- GUI (#547): the UID is resolved from the name at Save time (cache bypassed), root is never an
-  implicit default, a listed template is replaced only on a second explicit click. The Polkit
-  path relying on the listed profiles is documented. PASS, with MINOR item 2 below.
-- GUI (#551): **FINDING** (item 1).
-- Setup (#620): `enroll_other_user_refused` compares the target with `id -un` (user half) or the
-  invoking user (root start and `--system-phase`), is evaluated in both the plan and the run,
-  and `--enroll-other-user` is forwarded to the system phase. A root start without an invoking
-  user is refused unless the option is given (fail-safe). PASS.
-- Audit (#500): one record per successful enroll, import and delete (delete only when a file was
-  removed), and for the GUI direct system-store write; value-free; journal fields escaped onto
-  one line. Root suppression stays an accepted residual with a written rationale. PASS.
+- **BSTO-01 (#499)**: the account name is stored inside the AEAD-authenticated CBOR payload
+  (`skip_serializing_if = "Option::is_none"`, so an unbound template keeps its exact bytes),
+  validated on read (`validate_account_name`, 256-byte bound, no control/`:`/`/`). The daemon
+  checks a bound template against `getpwuid_r(uid)` before the reservation and the camera and
+  answers `Unavailable`/`InternalError` on `Mismatch` or `NoAccount`. Scenario tried: UID reused
+  by `bob` for a template recorded as `alice` → `Mismatch` → Unavailable (test
+  `test_bsto01_template_of_another_account_is_unavailable`). Lookup error and timeout →
+  `NoAccount` (fail closed). Presence compares the recorded name with the logind owner name.
+  Fix-design caveat `G202-04` respected: no home-inode marker, no shadow last-change field; the
+  same-name re-creation residual is written down in `AI/DECISIONS.md` and the walkthrough.
+  Legacy (unbound) templates keep their behaviour and are flagged by `soos-enroll list`; this is
+  a documented upgrade residual, not a fail-open introduced by the change. PASS.
+- **GUI-01 (#547)**: the free-typed UID is gone; the UID is resolved from the name at Save
+  time, the cache is bypassed on Save, root is never an implicit default
+  (`resolve_default_target_uid`), replacing a listed template needs a second explicit click.
+  Round 2: the direct system-store path now refuses an alias whose `getpwuid_r` name differs
+  (`require_primary_name`), matching what the daemon compares and the Polkit import binds.
+  Scenario: `bobby` → UID 1001 whose primary name is `bob` → `NotPrimaryName`. PASS.
+- **ENRL-01 (#524)**: `--mock` templates record `soos_mock_embedding`; both production daemon
+  builders call `with_expected_embedding_model(EMBEDDING_MODEL_ID)` (`crates/daemon/src/main.rs`
+  lines 161 and 227), so such a template is a foreign model and never matches; `--mock` never
+  replaces a real-model template (`MockWouldReplaceTemplate`). PASS.
+- **BSTO-02 (#500)**: value-free journal record after each successful enroll/import/delete
+  (CLI and GUI direct system-store path); values are flattened to one line, so a typed name
+  cannot inject a `KEY=value` line; best effort, never fails a write. Accepted residual (root can
+  suppress it) is stated. PASS.
+- **GUI-06 (#551)**: round 1 MAJOR re-tested. `resolve_path` now walks components left to
+  right, canonicalizing each existing prefix, and applies `..` to the resolved prefix, i.e. the
+  same walk the kernel does once `DirBuilder::recursive` has created the missing directories.
+  Scenarios tried: `<tmp>/missing/../var/lib/soos`, `missing/deeper/../../…`,
+  `missing/../var/lib/soos/biometrics/dev`, `var/lib/soos/missing/..`, a symlink reached after
+  a popped missing component, `/../` at the root, and a relative path (refused earlier by
+  `RelativeDevStore`, so the empty-prefix `..` case cannot occur). All refused before any key is
+  created. The overlap check is repeated after `create_private_dir` with device/inode on both the
+  resolved and the raw path before `MasterKey::load_or_create`. Mutation check: the new test
+  `test_gui06_parent_dir_after_a_missing_component_is_refused` FAILS on the round 1
+  `store_mode.rs` and passes on the branch. PASS.
+- **SETA-02 (#620)**: setup skips enrollment of an account that is not the session user (user
+  half: `id -un`; root start and `--system-phase`: the invoking user) unless
+  `--enroll-other-user`, prints the exact command, and forwards the option to the system phase.
+  Scenario: root start through sudo as `alice` with `--user bob` → skip. PASS.
+- Scope: limited to the six findings plus their docs/screenshot; no unrelated change.
 
 ### PAM Concurrency & Deadlines
 
-`crates/pam` is not touched. The daemon lookup is bounded by 250 ms on the blocking pool. The
-abandoned blocking task outlives the timeout when NSS hangs (MINOR item 3). PASS for PAM.
+`crates/pam` and `crates/protocol` are untouched. The daemon-side lookup is bounded
+(250 ms timeout) and, round 2, capped at 4 lookups in flight with the slot released only when
+the blocking task returns; past the cap the check fails closed without spawning. Scenario: four
+hung lookups then a fast one → `NoAccount` and the fast lookup is never called; slots come back
+after the hung lookups return (`test_bsto01_hung_lookups_are_capped_and_fail_closed`). A hung
+daemon still cannot stall PAM: the PAM side keeps its own clamped deadline. PASS.
 
 ### Panic Safety & Fail-Closed
 
-No new `unwrap`/`expect`/`panic!`/indexing in production paths of the daemon, store, CLI or GUI
-(the GUI `to_str().unwrap_or(...)` is a non-panicking fallback). No error reaches `Allow` or
-`PAM_SUCCESS`: every account-binding failure answers `Unavailable`. PASS.
+No new `unwrap`/`expect`/`panic!`/indexing in production code (clippy workspace lints clean).
+Every new failure path maps to `Unavailable` (daemon) or a refusal (CLI/GUI); nothing maps an
+error to `Allow`/`PAM_SUCCESS`. `LookupSlot::drop` runs only for a slot that was acquired, so
+the counter cannot underflow. PASS.
 
 ### Test Integrity & Anti-Weakening
 
-Section 2. The new tests would fail against plausible wrong implementations (binding ignored,
-lookup error treated as match, mock id not applied, record emitted on a refused write, default
-target root). The GUI-06 test set misses the `missing/../system` alias (item 1). FINDING via
-item 1.
+See section 2: zero removed or changed assertions. New tests fail against plausible wrong
+implementations (GUI-06 mutation-checked above; the cap test asserts the fast lookup counter
+stays 0; the alias test asserts the exact error). PAM failure paths are unaffected by this
+diff. PASS.
 
 ### Memory, Bounds & Secrets
 
-Account names are bounded (256 bytes) and validated; templates stay size-bounded before
-decryption; the audit record has no field able to hold an embedding or score; `list` warnings
-never print the recorded name; `Debug` of the template prints the account name, not the
-embedding. PASS.
+Account names are bounded (256 bytes) on write and on read; `get_template_account` reads the
+size-bounded, authenticated payload through the existing decryption path and deserializes an
+account-only view that skips the embedding. Audit records and `soos-enroll list` warnings carry
+no embedding, score or key material; `list` does not even print recorded names. Daemon warnings
+log the UID and the binding class only. PASS.
 
 ### Supply Chain & Automation
 
-No `Cargo.*`, `deny.toml`, `.github/` or hook change. The `scripts/setup.sh` change is a local
-argument and comparison; no new download or privilege. PASS.
+No `Cargo.*`, `deny.toml`, `.github/` or hook change. `scripts/setup.sh` gains one option and a
+skip branch; no new external command. PASS.
 
 ### English-Only Policy
 
-All added code, comments, docs and test text are English. No owner-host material and no private
-review material in the diff; findings are referred to by public issue numbers and IDs only.
+All code, comments, docs, test text and commit messages are English. No owner-host material
+(user names, host paths, local options) and no private review material; findings are referred
+to by public issue numbers and IDs only (the `/home/bob` line is a synthetic stub fixture).
 PASS.
 
 ## 4. Detailed Findings & Action Items
 
-1. **[MAJOR]** `crates/gui/src/store_mode.rs:184` — `resolve_path` returns the raw, unresolved
-   path as soon as the walk reaches a prefix whose `file_name()` is `None` (a prefix ending in
-   `..`) while no shorter prefix could be canonicalized. A `--dev-store` such as
-   `<tmp>/missing/../var/lib/soos` therefore passes `refuse_system_overlap` (component-wise
-   `starts_with` fails on the raw path and `same_directory` fails because `metadata` returns
-   `ENOENT`); `create_private_dir` (recursive `DirBuilder`) then creates `missing` and the path
-   resolves into the system directory, where `MasterKey::load_or_create` creates or opens the
-   system key and the GUI writes into the system template directory while showing the
-   "NOT used by PAM" banner. Reproduced with a temporary probe test against
-   `resolve_gui_store` (system dir `<tmp>/var/lib/soos`, candidate
-   `<tmp>/missing/../var/lib/soos`): not refused, `master.key` created in the system directory.
-   This defeats the #551 (GUI-06) fix for the very aliases the finding names.
-   Required correction: refuse (or lexically normalize before any filesystem access) a
-   `--dev-store` containing `.` or `..` components, and re-check the overlap by device and inode
-   on the now-existing directory after `create_private_dir` and before opening the key; add a
-   regression test with a `..` after a non-existent component (and assert no key is created in
-   the system directory). Never weaken the existing GUI-06 tests.
-2. **[MINOR]** `crates/gui/src/app.rs:1708` — the GUI direct system-store path binds the name
-   typed and resolved with `getpwnam_r`, while the daemon compares with `getpwuid_r(uid)` (and
-   the Polkit import path binds `getpwuid_r`). For a UID shared by two account names (an alias
-   on the same UID, or a duplicated passwd entry) the template is recorded under the alias and
-   then always refused (`Mismatch`). Fail-closed, but inconsistent between the two GUI save
-   paths. Suggest binding the `getpwuid_r` name of the resolved UID (or refusing when it differs
-   from the typed name).
-3. **[MINOR]** `crates/daemon/src/account_binding.rs:46` — on a hung NSS backend the
-   `spawn_blocking` task keeps running after the 250 ms timeout; each request with a bound
-   template then parks one more blocking-pool thread, and this happens before the attempt
-   reservation, so the per-UID quota does not throttle it. Suggest a single-flight or a small
-   cap on in-flight lookups (refuse with `Unavailable` when the cap is reached).
-4. **[SUGGESTION]** Document in `Docs/DAEMON.md` that the daemon unit runs with
-   `PrivateNetwork=yes`, so an NSS module that needs the network (direct LDAP without a local
-   cache daemon) makes every bound template answer `Unavailable`; a local caching daemon reached
-   over `AF_UNIX` keeps working.
+- **[SUGGESTION]** `crates/gui/src/store_mode.rs:111` — between the second
+  `refuse_system_overlap` and `MasterKey::load_or_create` a path component could in theory be
+  swapped by another root process; the `--dev-store` path is chosen by root itself (outside the
+  threat model), so this is noted only. Opening the key relative to a directory descriptor of
+  the checked directory would close it completely.
+- **[SUGGESTION]** `crates/daemon/src/account_binding.rs:28` — the in-flight cap is
+  process-wide, so while NSS hangs one caller can keep every slot busy and every bound template
+  answers `Unavailable` (PAM then falls back to the password). This is the intended fail-closed
+  trade-off; it could be stated next to the `PrivateNetwork=yes` note in `Docs/DAEMON.md`.
+
+Round 1 items: MAJOR 1 (GUI-06 `..` detour) fixed and regression-tested; MINOR 2 (alias
+binding) fixed and tested; MINOR 3 (unbounded hung lookups) fixed and tested; SUGGESTION 4
+(`PrivateNetwork=yes` NSS caveat) documented in `Docs/DAEMON.md`.
+
+Commands run (lane build environment, `--test-threads=4`): `cargo fmt --all -- --check`;
+`cargo clippy -p soos-gui -p soos-daemon -p soos-enrollment-cli -p soos-biometric-store
+-p soos-invariants --all-targets -- -D warnings`; `cargo test -p soos-biometric-store
+-p soos-enrollment-cli -p soos-gui`; `cargo test -p soos-daemon --test account_lookup_cap_tests
+--test presence_account_binding_tests --test template_account_binding_tests`;
+`cargo test -p soos-invariants seta02`. All green.
 
 ## 5. Final Verdict
 
-**VERDICT: CHANGES_REQUESTED**
+**VERDICT: APPROVED**
