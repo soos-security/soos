@@ -4174,3 +4174,11 @@ mod remote_passkey_visibility_contract;
 /// GitHub #484; spec AI/architect_spec_install_lifecycle.md; rows ILC1-ILC12).
 #[cfg(all(test, unix))]
 mod install_lifecycle_contract;
+
+/// What a remote passkey reaches (security review 2026-11-10, batch 4, GitHub #481): exact
+/// `pkill -x` unlock hooks and a single-instance `SetLockedHint` wrapper with an `EXIT` trap in
+/// the documentation (#517, caveat #539), the camera awareness paragraph naming presence scans
+/// (#591), and the kill switch and gates wired by the service binary (#637, #595); spec
+/// AI/architect_spec_remote_passkey_reach.md; row RPR9.
+#[cfg(all(test, unix))]
+mod remote_reach_contract;

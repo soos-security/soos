@@ -535,6 +535,12 @@ pub async fn start_camera(
     if let Some(random) = options.random.clone() {
         state = state.with_random(random);
     }
+    if let Some(gates) = options.gates {
+        state = state.with_gates(gates);
+    }
+    if let Some(flag) = options.kill_switch.clone() {
+        state = state.with_kill_switch_path(flag);
+    }
     if let Some(transport) = push {
         state = state.with_push(
             PushSettings {

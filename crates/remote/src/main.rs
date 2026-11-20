@@ -58,7 +58,7 @@ use soos_remote::camera_ipc::{DaemonPreviewClient, PreviewSource, PreviewSourceF
 use soos_remote::config::{
     check_not_root, default_config_path, load_config, load_config_with_android,
     resolve_alerts_ack_path, resolve_credentials_path, resolve_network_store_path,
-    resolve_push_store_path, AndroidAppConfig, RemoteConfig,
+    resolve_push_store_path, AndroidAppConfig, RemoteConfig, RemoteGates,
 };
 use soos_remote::credentials::{credential_fingerprint, CredentialStore, StoreError};
 use soos_remote::enroll::{write_code_file, CodeFile, EnrollCode};
@@ -73,8 +73,8 @@ use soos_remote::push::{
 use soos_remote::server::{serve, ServerState};
 use soos_remote::socket::{bind_listener, prepare_socket_dir, SocketError};
 use soos_remote::{
-    CAMERA_DAEMON_SOCKET_PATH, ENROLL_CODE_TTL_S, EXIT_CONFIG, EXIT_RUNTIME, MAX_PASSKEYS,
-    MAX_PUSH_SUBSCRIPTIONS, RUNTIME_SHUTDOWN_TIMEOUT_MS, STORE_LOCK_TIMEOUT_MS,
+    CAMERA_DAEMON_SOCKET_PATH, ENROLL_CODE_TTL_S, EXIT_CONFIG, EXIT_RUNTIME, KILL_SWITCH_PATH,
+    MAX_PASSKEYS, MAX_PUSH_SUBSCRIPTIONS, RUNTIME_SHUTDOWN_TIMEOUT_MS, STORE_LOCK_TIMEOUT_MS,
 };
 
 /// Command line of `soos-remote`.
@@ -195,8 +195,8 @@ fn main() -> ExitCode {
     // The `[android]` binding (ADR 2026-10-13), never logged: `load_config` has already
     // validated it; this second bounded read returns it, and a file that changed in between
     // refuses the start.
-    let android = match load_config_with_android(&config_path, runtime_dir.as_deref()) {
-        Ok(loaded) if loaded.remote == config => loaded.android,
+    let (android, gates) = match load_config_with_android(&config_path, runtime_dir.as_deref()) {
+        Ok(loaded) if loaded.remote == config => (loaded.android, loaded.gates),
         Ok(_) => {
             error!("configuration changed during start-up");
             return ExitCode::from(EXIT_CONFIG);
@@ -224,7 +224,14 @@ fn main() -> ExitCode {
             let derived_push_socket = runtime_dir
                 .as_deref()
                 .map(|dir| dir.join(PUSH_SOCKET_DIR_NAME).join(PUSH_SOCKET_FILE_NAME));
-            run_service(config, android, credentials_path, uid, derived_push_socket)
+            run_service(
+                config,
+                android,
+                gates,
+                credentials_path,
+                uid,
+                derived_push_socket,
+            )
         }
     }
 }
@@ -513,6 +520,7 @@ fn push_wiring(
 fn run_service(
     config: RemoteConfig,
     android: Option<AndroidAppConfig>,
+    gates: RemoteGates,
     credentials_path: PathBuf,
     uid: u32,
     derived_push_socket: Option<PathBuf>,
@@ -533,6 +541,7 @@ fn run_service(
     let code = runtime.block_on(run(
         config,
         android,
+        gates,
         credentials_path,
         uid,
         derived_push_socket,
@@ -547,6 +556,7 @@ fn run_service(
 async fn run(
     config: RemoteConfig,
     android: Option<AndroidAppConfig>,
+    gates: RemoteGates,
     credentials_path: PathBuf,
     uid: u32,
     derived_push_socket: Option<PathBuf>,
@@ -605,8 +615,12 @@ async fn run(
     } else {
         None
     };
+    // Security review 2026-11-10 (GitHub #607, #595, #637): the configured gates and the
+    // global kill switch, always applied by the service.
     let mut state = ServerState::new(config, uid, ZbusSessionSource::new())
-        .with_credentials_path(credentials_path);
+        .with_credentials_path(credentials_path)
+        .with_gates(gates)
+        .with_kill_switch_path(PathBuf::from(KILL_SWITCH_PATH));
     if let Some(app) = android {
         state = state.with_android_app(app);
     }

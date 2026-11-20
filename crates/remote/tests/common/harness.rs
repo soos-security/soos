@@ -716,6 +716,11 @@ pub struct Options {
     pub random: Option<RandomSource>,
     /// Logins allowed after [`LOGIN`] (review PTSN-03, GitHub #584; default none).
     pub extra_logins: Vec<String>,
+    /// Remote gates applied with `ServerState::with_gates` (`None`: the builder default).
+    pub gates: Option<soos_remote::config::RemoteGates>,
+    /// Kill-switch flag path applied with `ServerState::with_kill_switch_path` (`None`: no
+    /// kill-switch check).
+    pub kill_switch: Option<PathBuf>,
 }
 
 impl Options {
@@ -802,6 +807,12 @@ impl Harness {
         }
         if let Some(seq) = options.seq_start {
             state = state.with_seq_start(seq);
+        }
+        if let Some(gates) = options.gates {
+            state = state.with_gates(gates);
+        }
+        if let Some(flag) = options.kill_switch.clone() {
+            state = state.with_kill_switch_path(flag);
         }
         let listener = UnixListener::bind(&path).unwrap();
         let (tx, rx) = oneshot::channel::<()>();

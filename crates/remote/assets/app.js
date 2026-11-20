@@ -1071,7 +1071,9 @@ function requestLock() {
       }
       const reasons = {
         no_session: "No session to lock",
-        already_locked: "Already locked",
+        already_locked: "Already locked (as reported by the desktop)",
+        lock_disabled: "Remote lock is off on the PC (allow_lock = false in remote.toml)",
+        lock_tailnet_only: "Remote lock is available on the tailnet only (allow_lock_funnel)",
         rate_limited: "Please wait a moment before locking again",
         unavailable: "logind is unavailable",
         forbidden: "Request refused",
@@ -1109,7 +1111,8 @@ function unlockFailed(status, result) {
     already_unlocked: "Already unlocked",
     rate_limited: "Please wait a moment before unlocking again",
     unavailable: "logind is unavailable",
-    unlock_disabled: "Remote unlock is disabled (allow_unlock = false in remote.toml)",
+    unlock_disabled:
+      "Remote unlock is off on the PC (allow_unlock in remote.toml, or the soos kill switch)",
     forbidden: "Request refused",
   };
   setText(feedbackNode, reasonFor(result, reasons, "Unlock refused (" + status + ")"));
@@ -1714,7 +1717,11 @@ const CAMERA_REASONS = {
   camera_format_unsupported: "The camera format of the PC is not supported",
   view_in_progress: "A camera view is already in progress",
   camera_tailnet_only: "Camera view is available on the tailnet only",
-  camera_disabled: "The camera view is off on the PC (camera_view in remote.toml)",
+  camera_disabled:
+    "The camera view is off on the PC (camera_view in remote.toml, or the soos kill switch)",
+  session_unlocked:
+    "The camera view works only while the PC is locked (camera_view_unlocked in remote.toml)",
+  no_session: "No session on the PC",
   view_token_rejected: "The camera view expired, start it again",
   passkey_rejected: "The passkey was not accepted, try again",
 };

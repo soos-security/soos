@@ -6,7 +6,9 @@
 //! hold at most `MAX_PENDING_CHALLENGES` entries each and never evict; the server binds every
 //! tailnet unlock and camera-view challenge to its caller (`ChallengeBinding::Tailnet`, review
 //! PTSN-03), which bounds each allowed login to `MAX_PENDING_CHALLENGES` entries of its own and
-//! the pool to `MAX_PENDING_TAILNET_CHALLENGES`;
+//! the pool to `MAX_PENDING_TAILNET_CHALLENGES`; the `(Funnel, Unlock)` pool holds at most
+//! `MAX_PENDING_CHALLENGES` entries per web session and `MAX_PENDING_CHALLENGES ×
+//! MAX_WEB_SESSIONS` in all (GitHub #607);
 //! the anonymous `(Funnel, Login)` pool holds at most `MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES`
 //! entries, at most `MAX_LOGIN_CHALLENGES_PER_HINT` per client hint, and evicts its oldest
 //! entry instead of refusing (eviction can only fail a ceremony, never admit one). An entry
@@ -23,6 +25,7 @@ use crate::identity::{ClientHint, PathClass, TailnetCaller};
 use crate::{
     CHALLENGE_BYTES, CHALLENGE_TTL_MS, MAX_LOGIN_CHALLENGES_PER_HINT,
     MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES, MAX_PENDING_CHALLENGES, MAX_PENDING_TAILNET_CHALLENGES,
+    MAX_WEB_SESSIONS,
     USER_HANDLE_BYTES,
 };
 
@@ -130,9 +133,10 @@ impl Entry {
 }
 
 /// Pending challenges, in issuance order (oldest first). At most
-/// `5 × MAX_PENDING_CHALLENGES + 2 × MAX_PENDING_TAILNET_CHALLENGES +
-/// MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES` entries (the caller-bound tailnet entries count
-/// in their `(class, purpose)` pool together with any unbound one).
+/// `4 × MAX_PENDING_CHALLENGES + 2 × MAX_PENDING_TAILNET_CHALLENGES +
+/// MAX_PENDING_CHALLENGES × MAX_WEB_SESSIONS + MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES` entries
+/// (the caller-bound tailnet entries count in their `(class, purpose)` pool together with any
+/// unbound one).
 #[derive(Default)]
 pub struct ChallengeStore {
     entries: Vec<Entry>,
@@ -152,6 +156,10 @@ enum Pool {
     /// `MAX_PENDING_CHALLENGES` of them and `MAX_PENDING_TAILNET_CHALLENGES` in the whole
     /// `(class, purpose)` pool, never evicts (review PTSN-03).
     Caller(TailnetCaller),
+    /// The Funnel unlock pool (security review 2026-11-10, GitHub #607): at most
+    /// `MAX_PENDING_CHALLENGES` per web session and `MAX_PENDING_CHALLENGES ×
+    /// MAX_WEB_SESSIONS` in all, never evicts; one session cannot fill another's share.
+    PerSession([u8; 32]),
     /// The anonymous Funnel login pool of one hint.
     Anonymous(ClientHint),
 }
@@ -172,10 +180,12 @@ fn pool_of(
         ) => Some(Pool::Caller(*caller)),
         (PathClass::Tailnet, ChallengePurpose::Register, ChallengeBinding::EnrollCode(_))
         | (PathClass::Tailnet, ChallengePurpose::Unlock, ChallengeBinding::None)
-        | (PathClass::Funnel, ChallengePurpose::Unlock, ChallengeBinding::WebSession(_))
         | (PathClass::Tailnet, ChallengePurpose::CameraView, ChallengeBinding::None)
         | (PathClass::Funnel, ChallengePurpose::CameraView, ChallengeBinding::WebSession(_)) => {
             Some(Pool::Authenticated)
+        }
+        (PathClass::Funnel, ChallengePurpose::Unlock, ChallengeBinding::WebSession(hash)) => {
+            Some(Pool::PerSession(*hash))
         }
         _ => None,
     }
@@ -247,6 +257,24 @@ impl ChallengeStore {
                     })
                     .count();
                 if of_caller >= MAX_PENDING_CHALLENGES || in_pool >= MAX_PENDING_TAILNET_CHALLENGES
+                {
+                    return Err(ChallengeError::PoolFull);
+                }
+            }
+            Pool::PerSession(hash) => {
+                let of_session = self
+                    .entries
+                    .iter()
+                    .filter(|e| {
+                        e.in_pool(class, purpose)
+                            && matches!(
+                                &e.binding,
+                                ChallengeBinding::WebSession(h) if bool::from(h.ct_eq(&hash))
+                            )
+                    })
+                    .count();
+                if of_session >= MAX_PENDING_CHALLENGES
+                    || in_pool >= MAX_PENDING_CHALLENGES.saturating_mul(MAX_WEB_SESSIONS)
                 {
                     return Err(ChallengeError::PoolFull);
                 }
