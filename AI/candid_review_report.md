@@ -2,8 +2,8 @@
 
 - **Date**: 2026-11-20
 - **Target Branch**: `fix/setup-remote-defaults`
-- **Base (merge-base)**: `0cce947`
-- **Reviewed-Diff-Fingerprint**: `45502ca6f051bb8d007e662993516ea5e05015017a4f8c823aabd49f24552b00`
+- **Base (merge-base)**: `3f7fbf5`
+- **Reviewed-Diff-Fingerprint**: `c6c7856898726aaa70cd3dfbb7f50a9293fbdd8fc1ce355f4a0ae0cae6fa3b19`
 - **Audited Files**: `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
   `AI/walkthroughs/259_setup_remote_defaults.md`, `Docs/GUI_APPLICATION.md`,
   `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/REMOTE_COMPANION.md`, `README.md`,
@@ -17,110 +17,190 @@
 
 ## 1. Executive Summary
 
-Security review batch 3 (GitHub #480): findings #548 GUI-03, #597 RCFG-02, #625 SETB-01,
-#626 SETB-02, #627 SETB-03, #629 SETBB-01. The diff touches only setup scripts, the GUI tour text,
-the web/Android tour strings, docs and tests; no PAM, FFI, daemon or `soos-remote` runtime code.
-Reviewed against the batch issue, each finding's fix-design caveats, `AI/ARCHITECTURE.md` and
-`Docs/SECURITY_AND_QUALITY_GUIDELINES.md`. No CRITICAL or MAJOR finding. Four MINOR items, two
-of them owner questions already recorded as deferrals in the ADR and walkthrough.
+This is a fresh review with no prior context, run after the branch was rebased onto `origin/main`
+`3f7fbf5`. The rebase voids the previous round's fingerprint. The scope is security review batch 3
+(GitHub #480: #548 GUI-03, #597 RCFG-02, #625 SETB-01, #626 SETB-02, #627 SETB-03, #629
+SETBB-01). The diff changes only:
 
-Tests run by the reviewer (per-worktree target dir, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=3`,
-`--test-threads=4`): `soos-invariants` 932 passed / 0 failed; `soos-remote` `setup_render_tests`
-5 passed; `soos-gui` `onboarding_feature_tests` 29 passed. `bash -n` clean on both scripts.
+- the setup and installer scripts,
+- the GUI onboarding text and the web and Android tour text,
+- fixtures, tests and documentation.
 
-## 2. Test Changes (mechanical listing, with justification)
+No PAM, FFI, daemon or protocol code changes.
 
-Removed/changed assertion lines found by the step-3 grep: the `ARCHITECTURE.md` Unlock row (doc,
-not a test), `assert!(config.allow_unlock)` in `setup_render_tests.rs` (now
-`assert!(!config.allow_unlock)` on the default fixture, and the all-on variant still asserts
-`allow_unlock` and `camera.funnel` on), and one `assert_eq!(written, managed(LOGIN, [true; 7], ...))`
-in SDP16 (reformatted to the new default vector). No `#[ignore]`, `should_panic`, tolerance or
-inline test-module change.
+- SETB-01: `allow_unlock` and `camera_view_funnel` move to `ASKED_KEYS`. `resolve_features` turns
+  them on only through their `on` option, an explicit `true` in the existing file, or a `y`/`yes`
+  to a dedicated interactive question (default no). An absent key resolves to `false`.
+- SETB-02 / SETBB-01: `toml_scan_line` replaces the delimiter-counting heuristics (`count_of`,
+  `bracket_depth`). It is a character lexer whose state carries across lines. It closes multi-line
+  basic and literal strings only at their own delimiter, applies escapes in basic strings only,
+  and tracks comments, single-line strings and `[`/`{` depth. It runs on every top-level line,
+  dotted keys included. Any construct it cannot model, or a string or array still open at end of
+  file, forces all seven feature keys to `false`.
+- RCFG-02: five hardening and privacy keys are carried over under a strict grammar.
+  `allowed_hosts` is written as `["<rp_id>"]`. A `credentials_path` that setup cannot carry over
+  refuses the run with exit 2, before any change. The default render does not add an
+  `allowed_hosts` pin; this is explicitly deferred (see MINOR-1).
+- SETB-03: setup.sh and install_remote.sh print `tailscale serve status` first and state that
+  Funnel publishes every port-443 handler. A warning lists what becomes reachable.
+- GUI-03: the Off text no longer claims the page is reachable from the tailnet only. The tour
+  shows the follow-up commands `tailscale funnel --https=443 off` and `tailscale serve --bg`. The
+  GUI still runs no Tailscale command.
 
-Every changed expectation in `setup_user_phase_contract.rs` (SET23, SET24, SET27, SET30, SET38),
-`setup_deps_contract.rs` (SDP9, SDP10, SDP14, SDP16, SDP18, SDP27), `readme_contract.rs` (RDM12)
-and the two fixtures was diffed line by line: each flips only index 1 (`allow_unlock`) and/or
-index 6 (`camera_view_funnel`) from `true` to `false`, or removes `allow_unlock` from the
-"turned on by setup's default profile" note, or narrows RDM12's expected on-set to the keys setup
-still turns on. All fall within the owner-approved batch-3 migration of the old ON defaults
-(decision of 2026-11-20). Setup-only changes (SET26 and the SET33 restart case pass
-`--remote-unlock on` / `--camera-view-funnel on`; `with_off` starts from `fixture_all_on()`)
-leave every assertion unchanged and are needed only because the default changed; they are listed
-in walkthrough 259. No other test is weakened. New tests: SRD1-SRD8 (invariants), SRD6 render
-parse (`soos-remote`), GUI-03 tour test (`soos-gui`).
+No CRITICAL or MAJOR finding. Four MINOR findings are recorded below.
+
+## 2. Test Changes (mechanical listing from step 3, with justification per change)
+
+From `grep` over `target/candid_diff.patch`:
+
+- **Test files touched**:
+  - `crates/gui/tests/onboarding_feature_tests.rs` (additions only)
+  - `crates/remote/tests/setup_render_tests.rs`
+  - `tests/fixtures/setup/remote.toml`
+  - `tests/fixtures/setup/remote_android.toml`
+  - `tests/fixtures/setup/remote_carried.toml` (new)
+  - `tests/invariants/src/readme_contract.rs`
+  - `tests/invariants/src/setup_deps_contract.rs`
+  - `tests/invariants/src/setup_user_phase_contract.rs`
+- **Removed or changed assertion lines**:
+  - `setup_render_tests.rs`: `assert!(config.allow_unlock)` becomes `assert!(!config.allow_unlock)`,
+    and `assert!(!config.camera.funnel)` is added. The all-on assertions are kept. They move onto
+    `fixture_all_on()`, which first asserts that both keys are `false` in the fixture, then flips
+    them.
+  - `setup_deps_contract.rs` SDP16: `[true; 7]` becomes `[true, false, true, true, true, true, false]`.
+- **Other changed expected values**: I inspected every changed expected-value array in SDP9,
+  SDP10, SDP14, SDP16, SDP18, SDP27, SET-U5, SET-U6, SET-U9, SET-U12, SET-U20 and RDM12. Each
+  change does one of two things only:
+  - flips index 1 (`allow_unlock`) and/or index 6 (`camera_view_funnel`) from `true` to `false`;
+  - removes `allow_unlock` from the SDP9 "turned on by setup's default profile" list.
+
+  This is exactly the owner-approved migration to the new OFF defaults of the two keys (ADR
+  2026-11-20, walkthrough 259). No other key, exit code, mode, plan text or refusal expectation
+  changed. RDM12 still compares an exact vector (`["allow_funnel", "camera_view"]`), so it is not
+  loosened.
+- **Setup-only changes (assertions untouched)**: SET-U8 and SET-U22 pass `--remote-unlock on` to
+  the first run (SET-U8 also passes `--camera-view-funnel on`). The later GUI turn-off and the
+  restarting second run therefore still exercise the same behavior as before.
+- **New escape hatches** (`#[ignore]`, `should_panic`, tolerance): none. **Inline `mod tests`
+  changes**: none.
+- **New tests**: SRD1-SRD9 in `setup_deps_contract.rs`; `test_srd6_carried_render_is_accepted`,
+  which runs the real soos-remote parser on the carried fixture;
+  `test_obt_internet_access_off_names_the_public_listener`.
+
+**Red check by this reviewer**: I reverted `scripts/setup.sh` to `origin/main` and ran the SRD
+tests. SRD1-SRD8 fail (8 failed). SRD9 only checks that documentation exists, so it passes on the
+docs alone. Each SRD4 row expects an explicit `false` (`allow_funnel` or `camera_view`) after the
+line that desynchronises the base parser. The base reader loses that `false`, so every row fails
+against the base reader itself, not only through the new defaults.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- SETB-01: `resolve_features` now resolves option, then explicit file value (true or false), then
-  the default; `ASKED_KEYS` default off unless an interactive yes. Tried: `--yes` fresh run (off),
-  managed file with both lines deleted (written off, SRD2), user file with absent keys (off, not
-  named in the default-profile note), `--yes` with `--remote-unlock on` (on). PASS.
-- Questions only when `INTERACTIVE` (excludes `--yes`, `--dry-run`, non-tty); default no on
-  empty input or EOF; skipped when an option or file value decides or a prerequisite is off. PASS.
-- SETB-02 / SETBB-01: `toml_scan_line` replaces `count_of`/`bracket_depth`. Adversarial inputs
-  were run against the extracted functions and compared with Python `tomllib`: line-ending
-  backslash in `"""`, `'''` closed by four quotes, `"""` closed by five quotes, inline table
-  containing `"]"`, array with a comment containing `]`, `"a\\"`, `\"""` inside `"""`, literal
-  ending in a backslash, a real header followed by a key. Every case agreed with TOML on which
-  top-level booleans exist. Unclosed constructs, a stray `]` and a bare backslash set
-  `USER_UNMODELED` and turn every feature off (SRD5). The caveat (follow the real opener, and fail
-  safe on any construct the reader cannot model) is respected. PASS.
-- RCFG-02: carried keys pass a strict grammar; a `credentials_path` that cannot be written back
-  refuses the run before any change (the verifier's safer option) rather than silently reverting
-  the passkey store. The path grammar is stricter than `validate_credentials_path` and bounded
-  like `soos-remote`. `allowed_hosts` is pinned only when the file already sets it (MINOR 1).
-  PASS with a recorded deferral.
-- SETB-03: the guide prints `tailscale serve status` and the port-443 warning before the Funnel
-  command, in both `setup.sh` and `install_remote.sh`; setup still runs no tailscale command
-  except `tailscale version` and never contains `--https` (SET3). PASS.
-- GUI-03: the Off line is corrected in the three tours (kept equal, PTR-S5 green); the GUI shows a
-  copyable command block and never runs `tailscale`; the accepted residual is recorded. PASS.
+
+- **Upgrade path**: a managed file written by an older setup with `allow_unlock = true` keeps
+  that value, because an explicit `true` is honoured. This matches the issue wording ("an absent
+  key is never switched on"). The existing exposure stays until the owner turns it off
+  (MINOR-3). PASS.
+- **Managed file with the two lines deleted by hand**: the rewrite writes `false` (SRD2). PASS.
+- **`ask_features`**:
+  - It asks only when no flag and no file value decides the key, and when the key's prerequisites
+    are on (`camera_view_funnel` needs `camera_view` and `allow_funnel`).
+  - A conflict inside it is left to the caller's `resolve_features`, which refuses correctly.
+  - It runs only when stdin and stdout are TTYs and neither `--yes` nor `--dry-run` is given.
+  - `resolve_companion` calls it once, and `resolve_companion` itself runs once.
+  - A failed `read` (EOF) counts as no.
+
+  PASS.
+- **`toml_scan_line`**: I traced it on these inputs:
+  - a `'''` literal string that contains `"""`;
+  - `"""x""""` (the content is `x"`; a run of 4 quotes closes it);
+  - `\"""` inside a multi-line basic string (the escape is skipped and the string stays open);
+  - `'a\'` (literal strings have no escapes, so it closes);
+  - `#` inside strings;
+  - the empty string `""`;
+  - `"""` closed, then `[x]` on the next line (a real table header, handled correctly);
+  - runs of 6 or more quotes (set the bad-construct flag);
+  - inline tables.
+
+  All match TOML 1.0. PASS.
+- **Constructs the reader cannot model** set `USER_UNMODELED`. All seven `FILE_BOOL` entries are
+  set to false and marked present, so no question is asked and no key is named as default-on.
+  `on` flags still win, since they are explicit owner intent. PASS.
+- **`classify_remote_config`** accepts the carried keys only in their exact rendered spelling,
+  and `allowed_hosts` only as `["<rp_id>"]` after `rp_id` has been read. A carried render is
+  therefore stable: setup reports "already done" and the SRD6 snapshot is unchanged. PASS.
+- **Bounds of carried values** match soos-remote: `MAX_LOCK_SCREEN_PROGRAMS` 4,
+  `MAX_LOCK_SCREEN_PROGRAM_LEN` 4096, `MAX_CREDENTIALS_PATH_LEN` 4096. The soos-remote parser
+  accepts the carried fixture (`test_srd6_carried_render_is_accepted`). PASS.
+- **RCFG-02** is only partly fixed: the default render never pins `allowed_hosts` (MINOR-1).
 
 ### PAM Concurrency & Deadlines
-- No file under `crates/pam` or the daemon is touched. N/A, PASS.
+
+Nothing under `crates/pam` changes, and no blocking call is added to the PAM path. N/A, PASS.
 
 ### Panic Safety & Fail-Closed
-- No new `unwrap`/`expect` in production Rust (a `const`, a `match` and egui view code only). No
-  path converts an error into `PAM_SUCCESS`. Script failure modes fail safe: an unreadable file
-  keeps every feature off; a bad `credentials_path` exits 2 before any change. PASS.
+
+- No `unwrap`, `expect` or `panic!` is added to production Rust. `onboarding.rs` and
+  `onboarding_view.rs` add a `match` and an `if let`. No path to `PAM_SUCCESS` is touched.
+- setup.sh runs under `set -euo pipefail`. The `[[ ... ]] && ask_features` form and the
+  `|| return 0` and `|| answer=""` guards do not trigger errexit, and
+  `carried="$(carried_value ...)" || carried=""` is guarded.
+- Every ambiguity in the reader resolves toward features off (fail-safe), never toward on.
+
+PASS.
 
 ### Test Integrity & Anti-Weakening
-- See section 2. The new tests target the old defects: SRD4 rows reproduce the issue bodies of
-  #626/#629 and check the default-on keys `allow_funnel`/`camera_view`, so they distinguish the
-  old parser; SRD6 checks the carried render byte-exact and parses it with the real `soos-remote`
-  parser. PASS.
+
+See section 2. Every changed expectation belongs to the approved OFF-default migration. The new
+tests fail against the base implementation, and the soos-remote parser checks the carried
+render. PASS.
 
 ### Memory, Bounds & Secrets
-- Reads stay bounded by `MAX_REMOTE_CONFIG_BYTES`; nothing is sourced or evaluated; carried
-  values cannot break out of a TOML string (the character class excludes quotes and
-  backslashes); the notes print key names only, never values (SRD5/SRD6 check that no value or
-  path is printed). PASS.
+
+- `head -c` still bounds the reader by `MAX_REMOTE_CONFIG_BYTES` (16 KiB). Nothing is sourced or
+  evaluated.
+- Carried values are limited to paths made of `[A-Za-z0-9._/@+-]`, a fixed enum, or a boolean.
+  No quote or newline can be injected into the rendered TOML.
+- No value is printed. Plan notes name keys only. SRD5 and SRD6 assert that the sentinel, an
+  unclosed value and the credentials path never reach the output.
+- The per-character bash lexer is quadratic on very long lines. I measured about 6 s on a single
+  16 KiB line (MINOR-2). It only reads a file the owner owns, and the size is bounded.
 
 ### Supply Chain & Automation
-- No `Cargo.*`, `deny.toml`, `.github/` or hook change; no new external command in `setup.sh`
-  (SDP3 green). PASS.
+
+No change to `Cargo.*`, `deny.toml`, `.github/` or the hooks. The only Tailscale command setup
+runs is still `tailscale version`. The removal command is referenced, not printed, so SET3 is
+unchanged. SRD3 needs util-linux `script` on the test host (MINOR-4). PASS.
 
 ### English-Only Policy
-- All added text is English; no host-specific path, login or private review material in the
-  diff. PASS.
+
+All code, comments, docs, test names and commit messages are in English. There is no owner-host
+data: a grep of the added lines for home paths, user names, real tailnet names and
+`target/security-review` content found nothing. Examples use `pc.tail1234.ts.net` and
+`example.com`. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `scripts/setup.sh:1554` — `allowed_hosts = ["<rp_id>"]` is rendered only when the
-  existing file already sets `allowed_hosts`; fresh installs still leave the host allowlist at
-  "any `*.ts.net`". Deferred as an owner question in the ADR and walkthrough (it needs changes to
-  byte-exact render tests outside the approved migration). Keep #597 open, or record the
-  deferral explicitly when closing it.
-- **[MINOR]** `scripts/setup.sh` `resolve_features` — an install made with the former default
-  keeps `allow_unlock = true` / `camera_view_funnel = true` on a re-run, because setup cannot tell
-  a value it wrote by default from an owner choice; the guide's risk line names them, but no
-  question is asked. Owner question; consider a one-time note on re-run when both are `true` in a
-  managed file.
-- **[MINOR]** `scripts/setup.sh:2379` — the refusal message says "one absolute path in double
-  quotes" while `carried_value` also accepts a single-quoted literal path; wording only.
-- **[MINOR]** `Docs/PACKAGING_AND_PROVISIONING.md` §3.0 — "carries over `allowed_hosts` (always
-  written as `["<rp_id>"]`)" can be read as a pin in every render; say "when the file sets it".
+- **[MINOR-1]** `scripts/setup.sh:1551` (`render_remote_config`): `allowed_hosts` is pinned only
+  when the existing file already sets it. A fresh or managed render still writes no
+  `allowed_hosts`. Writing it was the first half of #597's recommendation and of #480's "pins
+  `allowed_hosts` to `rp_id`".
+  - The deferral is documented (walkthrough 259 §9; the commit body says "partly").
+  - The impact is low, because the passkey routes bind Origin to `rp_id`.
+  - **Required**: do not mark #597 done when syncing. Keep it open, or close it with the owner's
+    written rationale, until the owner decides on the default pin.
+- **[MINOR-2]** `scripts/setup.sh` `toml_scan_line`: the per-character loop uses `${s:i:1}`,
+  which is O(n^2) in a UTF-8 locale. A single 16 KiB line takes about 6 s. The input is bounded
+  and owner-only, but raising `MAX_REMOTE_CONFIG_BYTES` later would make this worse. Optional
+  fix: run the lexer under `LC_ALL=C`, or process the line in chunks.
+- **[MINOR-3]** `scripts/setup.sh` `resolve_features`: installs created under the previous
+  default keep `allow_unlock = true` and `camera_view_funnel = true` on re-run, because an
+  explicit `true` is kept by design. The Funnel risk line lists them, but nothing tells the owner
+  that an older default turned them on. Suggestion: print a one-line plan note when an asked key
+  is `true` in a managed file.
+- **[MINOR-4]** `tests/invariants/src/setup_deps_contract.rs` `run_tty`: SRD3 `expect`s util-linux
+  `script` at `/usr/bin/script` or `/bin/script`. On a CI or container image without it, the test
+  fails instead of skipping with a clear message. This is acceptable on the current CI images.
 
 ## 5. Final Verdict
 
