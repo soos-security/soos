@@ -1,196 +1,126 @@
 # Candid Review Report
 
-- **Date**: 2026-12-01
-- **Target Branch**: `fix/remote-tailnet-identity`
-- **Base (merge-base)**: `cac8d60`
-- **Reviewed head**: `7670b2e` (rebind of round 3 after the rebase onto `cac8d60`; round 3 reviewed `a4429ad`)
-- **Reviewed-Diff-Fingerprint**: `d25262fceb3d9aa4f7fedb0f160565255ae93fa37bff94b48cfad6d649c44f3d`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-  `AI/architect_spec_remote_tailnet_identity.md`,
-  `AI/auditor_constraints_remote_tailnet_identity.md`,
-  `AI/tester_contract_remote_tailnet_identity.md`,
-  `AI/walkthroughs/258_remote_tailnet_identity.md`, `Docs/REMOTE_COMPANION.md`,
-  `crates/remote/assets/app.js`, `crates/remote/src/auth.rs`, `crates/remote/src/challenge.rs`,
-  `crates/remote/src/identity.rs`, `crates/remote/src/lib.rs`, `crates/remote/src/server.rs`,
-  `crates/remote/tests/common/harness.rs`, `crates/remote/tests/tailnet_caller_tests.rs`,
-  `tests/browser/specs/signin.spec.mjs`, `tests/invariants/src/lib.rs`,
-  `tests/invariants/src/remote_tailnet_identity_contract.rs`
-  (`AI/plan_evaluator_report.md` and this report are excluded from the fingerprint by the gate
-  script.)
+- **Date**: 2026-11-20
+- **Target Branch**: `fix/setup-remote-defaults`
+- **Base (merge-base)**: `0cce947`
+- **Reviewed-Diff-Fingerprint**: `45502ca6f051bb8d007e662993516ea5e05015017a4f8c823aabd49f24552b00`
+- **Audited Files**: `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/walkthroughs/259_setup_remote_defaults.md`, `Docs/GUI_APPLICATION.md`,
+  `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/REMOTE_COMPANION.md`, `README.md`,
+  `android/app/src/main/res/values/strings.xml`, `crates/gui/src/onboarding.rs`,
+  `crates/gui/src/onboarding_view.rs`, `crates/gui/tests/onboarding_feature_tests.rs`,
+  `crates/remote/assets/app.js`, `crates/remote/tests/setup_render_tests.rs`,
+  `scripts/install_remote.sh`, `scripts/setup.sh`, `tests/fixtures/setup/remote.toml`,
+  `tests/fixtures/setup/remote_android.toml`, `tests/fixtures/setup/remote_carried.toml`,
+  `tests/invariants/src/readme_contract.rs`, `tests/invariants/src/setup_deps_contract.rs`,
+  `tests/invariants/src/setup_user_phase_contract.rs`
 
 ## 1. Executive Summary
 
-**Rebind (2026-12-01).** The branch was rebased onto `cac8d60` (#657: macOS port docs, ADRs and
-invariant tests, no runtime code). Mechanical proof that the rebase changed nothing in the
-branch's own change set: the `+`/`-` lines of `git diff 0cd12be b089e65` (pre-rebase tip versus
-its merge-base) and of `git diff cac8d60 7670b2e`, both excluding this report, are byte-identical
-(1549 lines, 19 files, +1381/-168, same name-status list). `AI/DECISIONS.md` and
-`AI/VERIFICATION_MATRIX.md` lose no line against `cac8d60`, and every added branch line occurs
-exactly once in each file (only generic table header rows repeat). `cargo fmt --all --check`
-passes. The round 3 analysis below therefore applies unchanged and is carried over; the
-fingerprint is rebound to the new diff.
+Security review batch 3 (GitHub #480): findings #548 GUI-03, #597 RCFG-02, #625 SETB-01,
+#626 SETB-02, #627 SETB-03, #629 SETBB-01. The diff touches only setup scripts, the GUI tour text,
+the web/Android tour strings, docs and tests; no PAM, FFI, daemon or `soos-remote` runtime code.
+Reviewed against the batch issue, each finding's fix-design caveats, `AI/ARCHITECTURE.md` and
+`Docs/SECURITY_AND_QUALITY_GUIDELINES.md`. No CRITICAL or MAJOR finding. Four MINOR items, two
+of them owner questions already recorded as deferrals in the ADR and walkthrough.
 
-Fresh, context-free review of security review batch 2 (GitHub #479; findings #584 PTSN-03,
-#616 RWEB-02, #583 PTSN-02, #601 RIDN-01, #605 RPSHB-01) after the branch was rebased onto
-`3f7fbf5`. The previous fingerprint is void; this review was done from the frozen patch
-`target/candid_diff.patch`, the batch issue and its five finding issues (including the
-`G201-01` fix-design caveat), `AI/ARCHITECTURE.md` and `Docs/SECURITY_AND_QUALITY_GUIDELINES.md`.
-Scope is `crates/remote` (server, auth limiter, challenge store, identity, web app), its tests,
-the invariant crate and documentation. No PAM, daemon, FFI, packaging, dependency or CI file is
-touched.
+Tests run by the reviewer (per-worktree target dir, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=3`,
+`--test-threads=4`): `soos-invariants` 932 passed / 0 failed; `soos-remote` `setup_render_tests`
+5 passed; `soos-gui` `onboarding_feature_tests` 29 passed. `bash -n` clean on both scripts.
 
-- **#584 (PTSN-03) fixed.** `TailnetCaller` (position of the login in the deduplicated,
-  bounded `allowed_logins`) keys the tailnet failure lockout and options window and binds the
-  tailnet unlock and camera-view challenges. The register routes now use the caller's key
-  instead of a literal shared key. The review's own regression test (two allowed logins, five
-  failures of A, B unaffected) exists as `test_rti2_one_login_cannot_lock_another_out`.
-- **#616 (RWEB-02) fixed.** `requestLogout` first runs `dropPushSubscription` (browser
-  `unsubscribe()` started, PC record removed through `POST /api/push/unsubscribe` while the
-  session is still valid), then the logout, then the sign-in screen in every case. It never
-  calls `register()`, so a hung worker registration cannot hold the logout back.
-- **#583 (PTSN-02) closed as an accepted residual** with the documentation fix the finding
-  recommends (section 2a revocation list, section 8 wording), pinned by RTI6.
-- **#601 (RIDN-01) and #605 (RPSHB-01) are documented, not fixed in code.** The rationale is
-  valid under the project's test-immutability rule: the self-address refusal would make
-  `X-Forwarded-For` an authorization input, which `test_rmc_s21_forwarded_for_is_read_only_by_client_hint`
-  forbids (verified: the test fails if any file other than `identity::client_hint` names the
-  header), and `IPAddressDeny=` changes the exact unit line set pinned by PSS1. Both need an
-  owner-approved contract migration. The commits say `Refs #479`, not `Closes`, so the batch and
-  those two findings stay open. See section 4.
+## 2. Test Changes (mechanical listing, with justification)
 
-No CRITICAL or MAJOR finding. Verdict: APPROVED.
+Removed/changed assertion lines found by the step-3 grep: the `ARCHITECTURE.md` Unlock row (doc,
+not a test), `assert!(config.allow_unlock)` in `setup_render_tests.rs` (now
+`assert!(!config.allow_unlock)` on the default fixture, and the all-on variant still asserts
+`allow_unlock` and `camera.funnel` on), and one `assert_eq!(written, managed(LOGIN, [true; 7], ...))`
+in SDP16 (reformatted to the new default vector). No `#[ignore]`, `should_panic`, tolerance or
+inline test-module change.
 
-## 2. Test Changes (mechanical listing from step 3)
-
-```
-test files touched:
-  crates/remote/tests/common/harness.rs
-  crates/remote/tests/tailnet_caller_tests.rs              (new)
-  tests/browser/specs/signin.spec.mjs                      (additions only)
-  tests/invariants/src/lib.rs                              (one new `mod` line + doc)
-  tests/invariants/src/remote_tailnet_identity_contract.rs (new)
-removed/changed assertions:                                none
-new escape hatches (ignore/should_panic/tolerance/epsilon): none
-inline `mod tests` added/removed:                          none
-```
-
-Every removed line under a test path (full scan of `-` lines in test files): exactly one,
-`crates/remote/tests/common/harness.rs`:
-`allowed_logins: vec![TailscaleLogin::parse(LOGIN).unwrap()],`, replaced by
-`once(LOGIN).chain(options.extra_logins ...)`. With the default `extra_logins: vec![]` the
-resulting list is identical, so every existing harness test gets the same configuration.
-Setup-only, additive (`Options.extra_logins`, `Via::TailnetAs`). No assertion is removed,
-weakened or moved. No `#[cfg(test)]` module in `crates/remote/src` changed.
+Every changed expectation in `setup_user_phase_contract.rs` (SET23, SET24, SET27, SET30, SET38),
+`setup_deps_contract.rs` (SDP9, SDP10, SDP14, SDP16, SDP18, SDP27), `readme_contract.rs` (RDM12)
+and the two fixtures was diffed line by line: each flips only index 1 (`allow_unlock`) and/or
+index 6 (`camera_view_funnel`) from `true` to `false`, or removes `allow_unlock` from the
+"turned on by setup's default profile" note, or narrows RDM12's expected on-set to the keys setup
+still turns on. All fall within the owner-approved batch-3 migration of the old ON defaults
+(decision of 2026-11-20). Setup-only changes (SET26 and the SET33 restart case pass
+`--remote-unlock on` / `--camera-view-funnel on`; `with_off` starts from `fixture_all_on()`)
+leave every assertion unchanged and are needed only because the default changed; they are listed
+in walkthrough 259. No other test is weakened. New tests: SRD1-SRD8 (invariants), SRD6 render
+parse (`soos-remote`), GUI-03 tour test (`soos-gui`).
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-
-- *Can one allowed login still lock another out?* Lockout, options window and both tailnet
-  challenge pools are keyed by `TailnetCaller`; `register_options`/`register_verify` use
-  `ctx.unlock_key()`. `unlock_key()` now branches on `self.tailnet` (`Some` exactly for
-  `Caller::Tailnet`), so a Funnel request can never get a tailnet key. PASS.
-- *Can a challenge issued to login A be redeemed by login B?* `ChallengeBinding::matches`
-  compares `Tailnet(a) == Tailnet(b)`; a mismatched take removes the entry and yields
-  `Mismatch` -> `passkey_rejected` (RTI3 proves it end to end with a valid owner assertion over
-  A's challenge: 403 and no unlock). PASS.
-- *Pool bounds.* Per caller `MAX_PENDING_CHALLENGES` (4), per pool
-  `MAX_PENDING_TAILNET_CHALLENGES` = 4 x `MAX_ALLOWED_LOGINS` (32), never evicting; `in_pool`
-  also counts legacy unbound entries, so the total is a true upper bound. The caller binding is
-  refused on Funnel and for Register (`pool_of` returns `None` -> `Mismatch`, RTI1). PASS.
-- *Position stability.* `allowed_logins` is deduplicated at load (`config.rs`) and never
-  reloaded at runtime, and `TailnetCaller::of` uses the same equality as `authorize`, so the
-  position is stable and always resolves; the `403 forbidden` branch is unreachable fail-closed
-  defence. `u8::try_from` cannot truncate (`MAX_ALLOWED_LOGINS` = 8). PASS.
-- *Residual inside one login.* The RIDN-01 local attacker is stamped with the owner's own login,
-  so it still shares the owner's key; this is stated in the ADR and Docs and is the #601 gap,
-  not a defect of this fix.
-- *Sign-out ordering.* The PC unsubscribe is posted while the session is still valid (Funnel
-  push routes need a session), before `LOGOUT_PATH`; every rejection is caught; `showLogin` is in
-  `.finally`. With no cached registration, `getRegistration()` (inside `.then`, so a missing
-  method is caught) is used instead of `register()`. PASS.
-- *Scope.* The diff is limited to the batch. The #601/#605 deferral is discussed in section 4.
+- SETB-01: `resolve_features` now resolves option, then explicit file value (true or false), then
+  the default; `ASKED_KEYS` default off unless an interactive yes. Tried: `--yes` fresh run (off),
+  managed file with both lines deleted (written off, SRD2), user file with absent keys (off, not
+  named in the default-profile note), `--yes` with `--remote-unlock on` (on). PASS.
+- Questions only when `INTERACTIVE` (excludes `--yes`, `--dry-run`, non-tty); default no on
+  empty input or EOF; skipped when an option or file value decides or a prerequisite is off. PASS.
+- SETB-02 / SETBB-01: `toml_scan_line` replaces `count_of`/`bracket_depth`. Adversarial inputs
+  were run against the extracted functions and compared with Python `tomllib`: line-ending
+  backslash in `"""`, `'''` closed by four quotes, `"""` closed by five quotes, inline table
+  containing `"]"`, array with a comment containing `]`, `"a\\"`, `\"""` inside `"""`, literal
+  ending in a backslash, a real header followed by a key. Every case agreed with TOML on which
+  top-level booleans exist. Unclosed constructs, a stray `]` and a bare backslash set
+  `USER_UNMODELED` and turn every feature off (SRD5). The caveat (follow the real opener, and fail
+  safe on any construct the reader cannot model) is respected. PASS.
+- RCFG-02: carried keys pass a strict grammar; a `credentials_path` that cannot be written back
+  refuses the run before any change (the verifier's safer option) rather than silently reverting
+  the passkey store. The path grammar is stricter than `validate_credentials_path` and bounded
+  like `soos-remote`. `allowed_hosts` is pinned only when the file already sets it (MINOR 1).
+  PASS with a recorded deferral.
+- SETB-03: the guide prints `tailscale serve status` and the port-443 warning before the Funnel
+  command, in both `setup.sh` and `install_remote.sh`; setup still runs no tailscale command
+  except `tailscale version` and never contains `--https` (SET3). PASS.
+- GUI-03: the Off line is corrected in the three tours (kept equal, PTR-S5 green); the GUI shows a
+  copyable command block and never runs `tailscale`; the accepted residual is recorded. PASS.
 
 ### PAM Concurrency & Deadlines
-
-Not applicable: `crates/pam` is untouched; no blocking call is added to any PAM path. PASS.
+- No file under `crates/pam` or the daemon is touched. N/A, PASS.
 
 ### Panic Safety & Fail-Closed
-
-- No `unwrap`/`expect`/`panic!`/indexing added in production code (every `+` line with
-  `unwrap(`/`expect(` is under `tests/`). PASS.
-- No path from an error to an allow: an unresolved tailnet caller is refused `403` before
-  routing; a mismatched challenge is rejected; pool exhaustion stays `429`. No PAM return code
-  is involved. PASS.
+- No new `unwrap`/`expect` in production Rust (a `const`, a `match` and egui view code only). No
+  path converts an error into `PAM_SUCCESS`. Script failure modes fail safe: an unreadable file
+  keeps every feature off; a bad `credentials_path` exits 2 before any change. PASS.
 
 ### Test Integrity & Anti-Weakening
-
-- Mechanical listing in section 2: zero removed or changed assertions.
-- Would the new tests fail without the fix? On the old code `LimitKey::Tailnet` is a unit
-  variant and `TailnetCaller`/`ChallengeBinding::Tailnet` do not exist, so the suite does not
-  compile (red). Against plausible wrong implementations: a constant `TailnetCaller` -> RTI1
-  equality and RTI2/RTI3 fail; a per-caller limiter with unbound challenges -> RTI3
-  `too_many_challenges` and the cross-login `passkey_rejected` fail; register routes left on a
-  shared key -> `test_rti2_register_failures_count_on_the_callers_key` fails; awaiting the
-  browser `unsubscribe()` or calling `register()` at sign-out -> the RTI4 static check and RTI5b
-  fail.
-- RTI2 also checks that the owner's own failures neither extend nor lift A's lockout and that
-  the lockout ends with its window. PASS.
+- See section 2. The new tests target the old defects: SRD4 rows reproduce the issue bodies of
+  #626/#629 and check the default-on keys `allow_funnel`/`camera_view`, so they distinguish the
+  old parser; SRD6 checks the carried render byte-exact and parses it with the real `soos-remote`
+  parser. PASS.
 
 ### Memory, Bounds & Secrets
-
-- `TailnetCaller`, `LimitKey::Tailnet` and `ChallengeBinding::Tailnet` have a redacted `Debug`
-  (asserted by RTI1); the only new log line is `debug!("tailnet caller not resolved")`, with no
-  login. PASS.
-- Limiter maps gain at most `MAX_ALLOWED_LOGINS` non-anonymous keys; the challenge store bound
-  grows by a fixed constant. No unbounded allocation. PASS.
-- No frames, embeddings, credentials or push keys are logged; the push endpoint is sent only to
-  the same-origin unsubscribe route that already receives it. PASS.
+- Reads stay bounded by `MAX_REMOTE_CONFIG_BYTES`; nothing is sourced or evaluated; carried
+  values cannot break out of a TOML string (the character class excludes quotes and
+  backslashes); the notes print key names only, never values (SRD5/SRD6 check that no value or
+  path is printed). PASS.
 
 ### Supply Chain & Automation
-
-No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or `.githooks/` change. PASS.
+- No `Cargo.*`, `deny.toml`, `.github/` or hook change; no new external command in `setup.sh`
+  (SDP3 green). PASS.
 
 ### English-Only Policy
-
-All code, comments, docs, commit messages and test names are English. No host-specific data:
-the only addresses are generic ranges (`100.64.0.0/10`, `100.100.100.100`, `127.0.0.53`) and
-the logins are synthetic `example.com` values; nothing from `target/security-review/`. PASS.
-
-### Tests run by the reviewer (CARGO_BUILD_JOBS=3, --test-threads=4)
-
-- `cargo test -p soos-remote`: every suite green, 0 failures (including `tailnet_caller_tests`
-  7/7 and `auth_server_tests` 17/17).
-- `cargo test -p soos-invariants`: 929 passed, 0 failed (RTI4, RTI6-RTI9 and RMC-S21, RMO-S9,
-  PSS1 included).
-- `cargo fmt --all -- --check` and `cargo clippy -p soos-remote -p soos-invariants
-  --all-targets -- -D warnings`: clean.
-- Browser bench `tests/browser/specs/signin.spec.mjs`: not executed in this review environment
-  (the Playwright 1.64 browser builds are not installed locally; nothing was downloaded). The
-  spec was read in full and is additive; it runs in the browser CI job.
+- All added text is English; no host-specific path, login or private review material in the
+  diff. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** Batch scope, `Docs/REMOTE_COMPANION.md` section 2 and `AI/DECISIONS.md` ADR
-  2026-11-20 items (4)-(5): the batch's "refuse self-originated tailnet requests" and
-  "`IPAddressDeny=` in the push-sender units" items are not implemented, so chains
-  CH-REMOTE-03 / CH-LOCAL-07 are documented but not broken by this PR. The written rationale
-  (RMC-S21 and PSS1 are pinned contracts that only an owner-approved migration may change) is
-  correct and the issue's definition of done accepts a written rationale, so this does not
-  block. Required follow-up: keep #479, #601 and #605 open after the merge (no closing keyword in
-  the PR body) and raise the two owner decisions. A self-address check, if approved, must follow
-  `G201-01` (host interface addresses read at request time, IPv4 and IPv6, fail closed).
-- **[MINOR]** `crates/remote/src/challenge.rs` store doc versus
-  `AI/architect_spec_remote_tailnet_identity.md` section 2 "Bounds": the code doc states
-  `5 x MAX_PENDING_CHALLENGES + 2 x MAX_PENDING_TAILNET_CHALLENGES + ...`, the spec `3 x ...`.
-  The code doc is the conservative (correct) bound because the legacy unbound tailnet pools still
-  exist; the spec text is slightly off. Documentation only.
-- **[SUGGESTION]** `AI/VERIFICATION_MATRIX.md` row RTI5 claims a local pass on three engines;
-  this review could not reproduce it locally. Confirm with the browser CI job before merge.
-- **[SUGGESTION]** `crates/remote/assets/app.js::dropPushSubscription`: the awaited
-  `POST /api/push/unsubscribe` has no timeout of its own (bounded like the logout request, as the
-  ADR states, because RMO-S9 pins the timer set). Acceptable; noted for a later motion-contract
-  revision.
+- **[MINOR]** `scripts/setup.sh:1554` — `allowed_hosts = ["<rp_id>"]` is rendered only when the
+  existing file already sets `allowed_hosts`; fresh installs still leave the host allowlist at
+  "any `*.ts.net`". Deferred as an owner question in the ADR and walkthrough (it needs changes to
+  byte-exact render tests outside the approved migration). Keep #597 open, or record the
+  deferral explicitly when closing it.
+- **[MINOR]** `scripts/setup.sh` `resolve_features` — an install made with the former default
+  keeps `allow_unlock = true` / `camera_view_funnel = true` on a re-run, because setup cannot tell
+  a value it wrote by default from an owner choice; the guide's risk line names them, but no
+  question is asked. Owner question; consider a one-time note on re-run when both are `true` in a
+  managed file.
+- **[MINOR]** `scripts/setup.sh:2379` — the refusal message says "one absolute path in double
+  quotes" while `carried_value` also accepts a single-quoted literal path; wording only.
+- **[MINOR]** `Docs/PACKAGING_AND_PROVISIONING.md` §3.0 — "carries over `allowed_hosts` (always
+  written as `["<rp_id>"]`)" can be read as a pin in every render; say "when the file sets it".
 
 ## 5. Final Verdict
 
