@@ -2,9 +2,10 @@
 
 - **Date**: 2026-11-20
 - **Target Branch**: `fix/install-lifecycle`
-- **Base (merge-base)**: `0cce947`
-- **Review round**: 2 (after the round 1 CHANGES_REQUESTED of fingerprint `5ff2de8c...`)
-- **Reviewed-Diff-Fingerprint**: `d534e3f381d6e3d7dd87289cdcb86130592a88194fa08fb6484fa6a08eabdd63`
+- **Base (merge-base)**: `3f7fbf5`
+- **Review round**: 3 (fresh, independent review after the rebase onto `origin/main` `3f7fbf5`;
+  the round 2 fingerprint `d534e3f3...` is void)
+- **Reviewed-Diff-Fingerprint**: `13bc288cb968c2c70308c9193b4ddf2ff9647e5d7d0af0b43ab9f01be63f73fc`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
   `AI/architect_spec_install_lifecycle.md`, `AI/walkthroughs/263_install_lifecycle.md`,
   `Docs/DISTRIBUTION_DEPLOYMENT.md`, `Docs/PACKAGING_AND_PROVISIONING.md`,
@@ -17,124 +18,153 @@
 ## 1. Executive Summary
 
 Security review batch 7 (GitHub #484; findings #534, #535, #536, #556, #557, #576, #599, #606,
-#643). Round 1 raised two MAJOR findings: the documented Arch `system-auth.soos-backup` was
-always refused as stale (#576), and #606 left the `scripts/setup.sh` update path unfixed with a
-deferral wrongly called an owner decision. Round 2 fixes both:
+#643). The diff is confined to installer, uninstaller and packaging shell code, one new
+invariant test module (ILC1-ILC12), one added Debian purge case in the Docker package test, and
+documentation. No Rust production crate, no PAM module code and no IPC code is touched.
 
-- `scripts/uninstall.sh` adds `backup_differs_only_by_soos_jumps`, a second, narrower acceptance
-  rule. It accepts a backup only when the non-soos rules match one for one, in order, with the
-  same shape once the bracketed `=<digits>` are masked, and every differing jump lands, in both
-  files, on the same rule, never on a `pam_soos.so` rule. A managed block or any
-  `include`/`substack`/`@include` line refuses the tolerance. The recovery hint now names the
-  jump values, and both PAM-directory `mktemp` calls are checked (round 1 MINOR).
-- `scripts/setup.sh` try-restarts every enabled `soos-push-sender@<digits>` instance right after a
-  successful (or not-ready, exit 70) `install.sh` run, with bounded calls and a non-fatal warning.
-  The `install.sh`-alone half is recorded as an open owner question (PSS11) in the ADR,
-  walkthrough, matrix and docs.
+Each of the nine findings maps to a concrete change and to at least one ILC test. I re-ran the
+whole `soos-invariants` suite (949 passed) and the `soos-admin-cli` shell tests that drive
+`uninstall.sh` (`network_lock_shell_tests`, `gdm_tests`: all pass). To check that the new tests
+are real contracts, I temporarily restored the `origin/main` versions of the seven changed
+script and packaging files and re-ran the ILC module: 21 of 25 tests fail, and the 4 that pass
+are by design negative controls or checks that do not depend on the fix (ILC3 substack and
+jump-free controls, ILC4 documented Arch backup restore which `origin/main` also restored, ILC5
+static "never drives the user manager", ILC12 docs). The working tree was restored afterwards.
 
-The new tests fail on the round 1 code (checked) and pass on the branch. No existing test was
-modified. I found no CRITICAL or MAJOR defect.
-
-**VERDICT: APPROVED.**
+No CRITICAL or MAJOR finding. Three MINOR observations are recorded below.
 
 ## 2. Test Changes (mechanical listing from step 3)
 
-- Test files touched: `tests/docker/test_packages.sh` (additions only: a Debian `dpkg --purge`
-  case), `tests/invariants/src/install_lifecycle_contract.rs` (new file),
-  `tests/invariants/src/lib.rs` (one new `mod` line and its doc comment).
-- Removed or changed assertions (`^-.*assert|#[test]|...`): **none**.
-- New escape hatches (`#[ignore]`, `should_panic`, tolerance, epsilon): **none** (the two grep
-  hits are prose in the ADR and a test name, not escape hatches).
-- Inline `mod tests` changes: **none**.
-- The batch-3 default-migration exception is not used.
-- Red check for round 2: with `scripts/uninstall.sh` and `scripts/setup.sh` taken from the round 1
-  commit (`HEAD~1`), `test_ilc4_documented_arch_edit_backup_is_restored`,
-  `test_ilc4_jump_tolerance_never_discards_a_later_change` and
-  `test_ilc10_setup_restarts_running_sender_instances_after_install` fail. Once the branch files are
-  restored, all 948 `soos-invariants` tests pass (`--test-threads=4`).
+- Test files touched: `tests/docker/test_packages.sh` (12 lines added),
+  `tests/invariants/src/install_lifecycle_contract.rs` (new file, 1349 lines),
+  `tests/invariants/src/lib.rs` (7 lines added: module registration).
+- Removed or changed assertions (`^-` lines with `assert`, `#[test]`, `proptest!`,
+  `#[should_panic]`): **none**.
+- New escape hatches (`#[ignore]`, `#[cfg(any())]`, `should_panic`, tolerance, epsilon):
+  **none**. The two hits of the grep are prose ("jump tolerance" in the ADR and in a test
+  name), not escape hatches.
+- Inline test modules (`mod tests` lines added or removed): **none**.
+- `tests/docker/test_packages.sh`: purely additive; the existing `dpkg -r soos` step and its
+  checks are unchanged; a new install + `dpkg --purge` step asserts that `master.key`,
+  `evidence.key`, `biometrics`, `evidence` and `models` are gone.
+
+No existing test was modified, weakened or deleted.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- **#576 jump tolerance**: I extracted `backup_differs_only_by_soos_jumps` and ran it against
-  synthetic stacks:
-  - the documented widening (`success=1` to `success=2` over an inserted `pam_soos.so`) is
-    accepted (0);
-  - a retargeted jump (`success=3`, which skips one more real module) is refused (1);
-  - a widened jump whose soos rule sits after the next module but still lands on the same real
-    rule is accepted (0). This is correct, because the behaviour is identical;
-  - `auth` and `account` rules interleaved are accepted (0). Jumps count rules of their own type
-    only, which matches Linux-PAM stacks;
-  - a backslash continuation line is refused (1);
-  - an absolute-path `pam_soos.so` is recognised (0);
-  - a backup that itself loads `pam_soos.so` is refused (1);
-  - a jump past the end of the stack is refused (1).
-
-  Rule count and order must match, so an added, removed or reordered rule cannot pass this
-  path. Control-keyword order and non-numeric values are part of the masked shape. Any read or
-  parse error fails closed (refused, both files kept, exit 1). The program also runs under
-  `gawk --posix`. ILC4 rebuilds the stock stack from `packaging/pam/arch/system-auth` and checks
-  that it is restored with exit 0. It also checks that a retarget, an added rule and an include
-  line keep the backup stale. PASS.
-- **`Docs/DISTRIBUTION_DEPLOYMENT.md` §5.2** now matches the behaviour, including the manual
-  recovery of the jump values. PASS.
-- **#606 setup path**: `restart_running_senders` runs only after `install.sh` returns 0 or 70,
-  never on the "already done" skip. It globs `${SYSCONFDIR}/systemd/system/sockets.target.wants`,
-  the same directory setup uses for every other unit check, and accepts dangling links. It keeps
-  only `^[0-9]+$` instances, so `abc`, `1;x` and an empty name are skipped (ILC10). Every
-  `systemctl try-restart` goes through `run_bounded "${SENDER_UNIT_TIMEOUT_S}"`. A failure
-  prints the manual command and the loop continues. The restart is idempotent and needs no
-  rollback journal entry. With a non-default `--sysconfdir` the glob finds nothing, which matches
-  setup's existing "not applied" convention for that case. PASS.
-- **Unchanged parts from round 1** (#534, #535, #536, #556, #557, #599, #643): re-read in the
-  frozen patch with no regression. PASS.
+- **#643 / #536 (`atomic_replace`, strip copy)**: the temporary file is created in the target
+  directory, `sync` of the file and `mv` are checked, the directory `sync` is the function's
+  return status. Every caller (backup restore, snapshot restore, jump-free strip) is now in an
+  `if` and marks `PAM_ROLLBACK_INCOMPLETE` on failure; none relies on `set -e`. The strip copy
+  moved from `/tmp` to the PAM directory, its `grep` status (above 1 is an error) and its line
+  count (`grep -cvE` of the original vs `grep -c ''` of the copy) are compared. Scenario: a
+  `grep` stub that exits 2 with no output -> ILC1 shows the file and `pam_soos.so` kept, exit 1.
+  Scenario: a `sync` stub that always fails -> ILC2 shows the file untouched, no
+  `.soos-rollback.*` left. PASS.
+- **#576 (stale backups)**: `strip_soos_rules` removes the `soos-admin gdm enable` managed
+  block (markers pinned to `crates/admin-cli/src/gdm.rs` by ILC4) and active `pam_soos.so`
+  lines, failing on an unbalanced block. `backup_keeps_current_rules` is a correct greedy
+  subsequence test on normalized active rules (an empty current file is handled via
+  `FILENAME`). The jump-tolerance path `backup_differs_only_by_soos_jumps` requires equal rule
+  shape (with `=<digits>` masked) in number and order, refuses any managed block,
+  `include`/`substack`/`@include` or unparsable line, and checks that every differing jump
+  lands on the same non-soos rule in both files (`land()` counts same-type rules; a jump past
+  the end fails). Scenarios tried: an administrator jump retargeted, a rule added next to the
+  soos line, a rule reordered -> all refused (ILC4 jump tolerance test); the documented Arch
+  `system-auth` edit -> restored. A backup whose original is gone is no longer resurrected.
+  Accepted residual (documented in the ADR): a rule removed by the administrator after the
+  backup comes back; no gate is dropped. PASS.
+- **#535 (include parents)**: `pam_included_by_jumping_parent` follows `include` and
+  `@include` upwards across `/etc/pam.d`, `/usr/lib/pam.d` and `/usr/etc/pam.d` for at most 8
+  rounds and fails closed at the bound; `substack` parents are excluded (correct: a parent jump
+  skips a substack as one module). Associative-array subscripts come from file content but
+  are not re-evaluated in bash associative arrays, so there is no injection. A jump inside a
+  comment over-approximates in the fail-closed direction. PASS.
+- **#534 (authselect)**: `uninstall.sh` no longer falls back to a stock profile; an empty or
+  `custom/soos*` record keeps `custom/soos` and prints the manual command (ILC6). RPM `%post`
+  writes the record via `mktemp` + `sync` + `mv` and warns with the manual command on any
+  failure; `%preun` tries the recorded selection with stderr visible and announces any stock
+  fallback as feature-less (ILC7). Keeping a fallback in `%preun` is justified (rpm deletes the
+  custom profile files right after the scriptlet, GitHub #145). PASS.
+- **#556 (purge)**: Debian `postrm purge` destroys `master.key`, `evidence.key` and
+  `.master.key.upgrade` first (`shred -u`, `rm -f` fallback, symlinks unlinked and never
+  followed), refuses a symlinked `/var/lib/soos`, keeps only a non-symlinked
+  `state/pam-backup`, then removes the rest. `uninstall.sh --purge-data` calls `destroy_keys`
+  before anything else. pacman and rpm print where the data and keys remain. The best-effort
+  nature of overwriting on journaling filesystems and SSDs is stated. `shred` and `find` are
+  in essential packages, so `postrm purge` has its tools. PASS.
+- **#557 (companion)**: `uninstall.sh` only tests the existence of four per-user marker paths
+  under homes from `<destdir>/etc/passwd` and a validated `SUDO_USER`; it never runs
+  `systemctl --user`, `runuser` or Tailscale (ILC5 static half). A found companion yields
+  exit 2 and no "cleanly uninstalled" banner; an incomplete PAM rollback (exit 1) still
+  dominates because it is checked first. Existing `--destdir` callers
+  (`crates/admin-cli/tests/network_lock_*`) stage no `etc/passwd`, so they still exit 0
+  (re-run: pass). PASS.
+- **#599 / #606 (update restarts)**: `install_remote.sh` `try-restart`s both user units after
+  `daemon-reload` (both units are always installed by the same function, so a "unit not
+  found" status does not arise from a normal install; a failure only warns). Debian
+  `postinst` (only with `$2` set, i.e. an upgrade), RPM `%postun` (`$1 -ge 1`), Arch
+  `post_upgrade` and `setup.sh` (after a successful or not-ready `install.sh`, bounded by
+  `SENDER_UNIT_TIMEOUT_S`, non-fatal) try-restart every enabled `soos-push-sender@<digits>`
+  instance; non-digit names never reach `systemctl`. Stopped instances stay stopped. PASS.
 
 ### PAM Concurrency & Deadlines
 
-No Rust PAM code changed. The shell changes add no call on any PAM authentication path. PASS.
+`crates/pam` is not touched. No Tokio, thread or blocking call is added to the PAM module.
+Shell-side `systemctl` calls in `setup.sh` are bounded by `run_bounded`. Package scriptlet
+calls are `try-restart` (a no-op for a stopped unit). PASS.
 
 ### Panic Safety & Fail-Closed
 
-No `crates/pam` change and no path to `PAM_SUCCESS`. Each new failure path (a `mktemp`
-failure, a refused tolerance, an awk error) keeps the PAM file and `pam_soos.so`, sets
-`PAM_ROLLBACK_INCOMPLETE` and exits 1. A kept module degrades to `PAM_IGNORE`. PASS.
+No Rust production code changed, so there is no new `unwrap`/`expect` in PAM or FFI paths. No
+path turns an error into `PAM_SUCCESS`. Every new uninstaller failure (write, fsync, strip,
+stale backup, jumping parent, missing temporary file) keeps `pam_soos.so` (which degrades to
+`PAM_IGNORE`) and exits 1. The test file uses `expect`/`unwrap` only in test code. PASS.
 
 ### Test Integrity & Anti-Weakening
 
-Section 2 shows no removed or changed assertion. The new cases are behavioural: they run the real
-`uninstall.sh` on a `--destdir` stage, and the real `restart_running_senders` body against a stub
-`systemctl`. Each new case fails against a plausible wrong implementation (round 1 code). PASS.
+The step 3 listing shows only additions. The ILC tests are red against the pre-fix scripts
+(21 of 25 fail; the 4 passing ones are controls). They execute the real scripts
+(`uninstall.sh` with `--destdir`, `postrm`, RPM scriptlet fragments extracted from the spec)
+with stubbed `grep`, `sync`, `authselect` and `systemctl` in `PATH`, not mocks of the logic
+under test. The static halves complement but do not replace the behavioral tests. PASS.
 
 ### Memory, Bounds & Secrets
 
-Temporary files are created by `mktemp` in the root-only PAM directory and removed on every path
-(ILC4 asserts no leftovers). The awk check holds two small PAM files in memory. Nothing secret is
-printed. PASS.
+No secrets are logged: the uninstaller only names companion file paths and never reads them.
+Key files are destroyed, never printed. Temporary files are created with `mktemp` in
+root-owned directories and removed on every path. The include walk is bounded (8 rounds).
+PASS.
 
 ### Supply Chain & Automation
 
-No `Cargo.*`, `deny.toml`, `.github/` or hook change. `cargo fmt --check` and
-`cargo clippy -p soos-invariants --all-targets -D warnings` are clean. ShellCheck is not installed
-on the review host, so it was not run here. CI runs it. PASS.
+No `Cargo.*`, `deny.toml`, `.github/` or `.githooks/` change. The `scripts/` changes add no
+download, no network access and no external tool beyond coreutils (`shred`, `sync`). PASS.
 
 ### English-Only Policy
 
-All added text is English. The only non-ASCII characters are typographic (`§`, `—`, `✅`). The
-only home path is the fixture `/home/alice`. No host-specific or private review material is
-included. Findings are referenced only by public issue numbers. PASS.
+All added code, comments, docs, the ADR, the walkthrough and the four commit messages are in
+English. No owner-host data: the only home path in the diff is the synthetic `/home/alice`
+test fixture; nothing comes from `target/security-review/`. Commit subjects are under 72
+characters with a single scope and the required trailer. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** (carried over, recorded as an owner question in walkthrough 263 §6)
-  `packaging/rpm/soos.spec`: a host with no authselect configuration still gets a two-line
-  WARNING on every `%post`. Wording it as information would change the new ILC7 assertion, so it
-  is left to the owner. Not blocking.
-- **[SUGGESTION]** (carried over) RPM `%preun`: retry the recorded features one at a time before
-  falling back to a bare stock profile.
-- **[SUGGESTION]** `scripts/uninstall.sh` `backup_differs_only_by_soos_jumps`: it is only
-  exercised under the host awk (gawk) in CI. A Debian-image run of ILC4 under `mawk` would pin
-  portability. The program uses only POSIX awk constructs, so this is low risk.
+- **[MINOR]** `scripts/uninstall.sh` (residual strip loop, `-L "${pam_file}.soos-backup"`) —
+  a symlinked `*.soos-backup`, which the restore loop silently ignores, now blocks the
+  jump-free strip of its original and makes the rollback incomplete (exit 1). This is a
+  stricter, fail-closed change and acceptable, but it is not stated in the ADR; consider a
+  dedicated warning in the restore loop for a symlinked backup.
+- **[MINOR]** `scripts/install.sh` (outside the diff, documented as "Not done" in the ADR) —
+  running `install.sh` on its own still does not restart a running push sender because the
+  existing PSS11 contract forbids it; #606 is fixed for every package path and for `setup.sh`,
+  and the manual command is documented. The open owner question should stay tracked.
+- **[MINOR]** `scripts/uninstall.sh` (`atomic_replace`) — after a failed directory fsync the
+  new content is already in place while the caller reports a failure and keeps the backup; a
+  re-run restores the same content again, so the outcome is safe, but the warning ("write or
+  fsync failure") could say that the file may already hold the new content.
 
 ## 5. Final Verdict
 
