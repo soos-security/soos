@@ -409,13 +409,93 @@ backup_keeps_current_rules() {
     return "${rc}"
 }
 
+# True when backup $2 differs from the current file $1 only by the soos rules and by the
+# numeric jump values (success=N) the documented soos edit widens (the Arch system-auth edit of
+# Docs/DISTRIBUTION_DEPLOYMENT.md section 5.2, GitHub #576). Required, or it is false:
+#   - neither file has the managed block, an include, a substack or an @include line (a jump
+#     over an included stack counts modules this check cannot see), and every rule parses;
+#   - the rules of $1 that do not load pam_soos.so equal those of $2, in order and in number
+#     (no rule added, removed or reordered), once every `=<digits>` of a bracketed control is
+#     masked;
+#   - every numeric jump that differs lands, in $1, on a rule that does not load pam_soos.so
+#     and that is the very rule the jump of $2 lands on (jumps count the rules of the same
+#     type: auth, account, password or session).
+# A jump changed to reach another rule (an administrator's later change) makes it false.
+# Pure awk (POSIX): no external state, returns non-zero on any read error.
+backup_differs_only_by_soos_jumps() {
+    awk -v begin="${GDM_BLOCK_BEGIN}" -v end="${GDM_BLOCK_END}" '
+        function land(g, from, skip,    j, seen) {
+            seen = 0
+            for (j = from + 1; j <= cnt[g]; j++) {
+                if (type[g, j] != type[g, from]) continue
+                if (seen == skip) return j
+                seen++
+            }
+            return 0
+        }
+        {
+            f = (FILENAME == ARGV[1]) ? 1 : 2
+            t = $0; sub(/^[ \t\r]+/, "", t); sub(/[ \t\r]+$/, "", t)
+            if (t == begin || t == end) bad = 1
+            sub(/#.*/, "", t); gsub(/[ \t\r]+/, " ", t); sub(/^ /, "", t); sub(/ $/, "", t)
+            if (t == "") next
+            sp = index(t, " ")
+            if (substr(t, 1, 1) == "@" || sp == 0) { bad = 1; next }
+            tok = substr(t, 1, sp - 1); ty = tok; sub(/^-/, "", ty)
+            if (ty != "auth" && ty != "account" && ty != "password" && ty != "session") { bad = 1; next }
+            rest = substr(t, sp + 1)
+            if (substr(rest, 1, 1) == "[") {
+                cl = index(rest, "]")
+                if (cl == 0) { bad = 1; next }
+                ctl = substr(rest, 1, cl); rest = substr(rest, cl + 1); sub(/^ /, "", rest)
+            } else {
+                sp = index(rest, " ")
+                if (sp == 0) { ctl = rest; rest = "" } else { ctl = substr(rest, 1, sp - 1); rest = substr(rest, sp + 1) }
+                if (ctl == "include" || ctl == "substack") { bad = 1; next }
+            }
+            mod = rest; sp = index(mod, " "); if (sp > 0) mod = substr(mod, 1, sp - 1)
+            n = ++cnt[f]
+            rule[f, n] = t; type[f, n] = ty; ctlv[f, n] = ctl
+            soos[f, n] = (mod ~ /(^|\/)pam_soos\.so$/) ? 1 : 0
+            key = ctl; gsub(/=[0-9]+/, "=#", key)
+            shape[f, n] = tok " " key " " rest
+        }
+        END {
+            if (bad) exit 1
+            m = 0
+            for (i = 1; i <= cnt[1]; i++) {
+                if (soos[1, i]) continue
+                map[i] = ++m
+                if (m > cnt[2] || soos[2, m] || shape[1, i] != shape[2, m]) exit 1
+            }
+            if (m != cnt[2]) exit 1
+            for (i = 1; i <= cnt[1]; i++) {
+                if (soos[1, i] || rule[1, i] == rule[2, map[i]]) continue
+                sc = ctlv[1, i]; sb = ctlv[2, map[i]]
+                while (match(sc, /=[0-9]+/)) {
+                    nc = substr(sc, RSTART + 1, RLENGTH - 1) + 0; sc = substr(sc, RSTART + RLENGTH)
+                    if (!match(sb, /=[0-9]+/)) exit 1
+                    nb = substr(sb, RSTART + 1, RLENGTH - 1) + 0; sb = substr(sb, RSTART + RLENGTH)
+                    tc = land(1, i, nc)
+                    if (tc == 0 || soos[1, tc]) exit 1
+                    tb = land(2, map[i], nb)
+                    if (tb == 0 || tb != map[tc]) exit 1
+                }
+            }
+            exit 0
+        }' "$1" "$2"
+}
+
 # Restore backups created by soos (e.g. `soos-admin gdm enable`); only regular,
 # non-symlinked backups are trusted. A backup is restored only when that discards no rule
 # of the current file: the current file without the soos rules (the managed block of
 # `soos-admin gdm enable` and every pam_soos.so line, like `soos-admin gdm restore`, GitHub
 # #312) must keep its rules, in order, in the backup (GitHub #576). A rule added or changed
 # after the backup (an added gate, a merged .pacnew, a distribution update) is never
-# discarded. A backup whose original no longer exists is not resurrected.
+# discarded. The one accepted difference is the jump widening of the documented soos edit:
+# a backup that differs from the current file only by the soos rules and by numeric jump
+# values that land on the same rules is restored too (backup_differs_only_by_soos_jumps).
+# A backup whose original no longer exists is not resurrected.
 for backup in "${TARGET_PAM_D}/"*.soos-backup; do
     if [[ -f "${backup}" && ! -L "${backup}" ]]; then
         orig="${backup%.soos-backup}"
@@ -428,18 +508,30 @@ for backup in "${TARGET_PAM_D}/"*.soos-backup; do
             warn "Not restoring ${backup}: ${orig} no longer exists (backup kept, nothing recreated)."
             continue
         fi
-        current_stripped="$(mktemp "${TARGET_PAM_D}/.soos-strip.XXXXXX")"
-        if ! strip_soos_rules "${orig}" "${current_stripped}" \
-                || ! backup_keeps_current_rules "${current_stripped}" "${backup}"; then
-            rm -f "${current_stripped}"
-            warn "Not restoring ${backup}: ${orig} has rules the backup lacks or orders differently (stale"
-            warn "  backup); restoring it would discard them. Both files are kept: remove the soos lines"
-            warn "  from ${orig} by hand (the backup shows the content before soos), delete the backup,"
-            warn "  then run this script again."
+        if ! current_stripped="$(mktemp "${TARGET_PAM_D}/.soos-strip.XXXXXX")"; then
+            warn "Not restoring ${backup}: no temporary file could be created in ${TARGET_PAM_D}."
             PAM_ROLLBACK_INCOMPLETE=true
             continue
         fi
+        backup_ok=false
+        if strip_soos_rules "${orig}" "${current_stripped}"; then
+            if backup_keeps_current_rules "${current_stripped}" "${backup}"; then
+                backup_ok=true
+            elif backup_differs_only_by_soos_jumps "${orig}" "${backup}"; then
+                info "${orig} differs from ${backup} only by the soos rules and the jump values they widened."
+                backup_ok=true
+            fi
+        fi
         rm -f "${current_stripped}"
+        if [[ "${backup_ok}" != true ]]; then
+            warn "Not restoring ${backup}: ${orig} has rules the backup lacks or orders differently (stale"
+            warn "  backup); restoring it would discard them. Both files are kept: remove the soos lines"
+            warn "  from ${orig} by hand AND restore the original jump values (success=N) of the rules"
+            warn "  around them (the backup shows the content before soos), delete the backup, then run"
+            warn "  this script again."
+            PAM_ROLLBACK_INCOMPLETE=true
+            continue
+        fi
         info "Restoring PAM backup: ${backup} -> ${orig}"
         if ! atomic_replace "${orig}" "${backup}" "${backup}"; then
             warn "Could not write ${orig} durably (write or fsync failure); ${backup} is kept."
@@ -620,7 +712,11 @@ if [[ -d "${TARGET_PAM_D}" ]]; then
         fi
         # The copy lives in the PAM directory (same filesystem as the target, root-only,
         # never a shared /tmp) and every grep status is checked (GitHub #643).
-        stripped="$(mktemp "${TARGET_PAM_D}/.soos-strip.XXXXXX")"
+        if ! stripped="$(mktemp "${TARGET_PAM_D}/.soos-strip.XXXXXX")"; then
+            warn "${pam_file} still loads pam_soos.so: no temporary file could be created in ${TARGET_PAM_D}, not edited."
+            PAM_ROLLBACK_INCOMPLETE=true
+            continue
+        fi
         strip_rc=0
         grep -Ev "${PAM_SOOS_LINE_RE}" "${pam_file}" > "${stripped}" || strip_rc=$?
         expected_lines=0

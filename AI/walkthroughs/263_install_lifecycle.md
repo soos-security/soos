@@ -45,8 +45,11 @@ re-evaluated the two changes in §4.
     holds a numeric jump (#535); a file whose backup was refused is never half-edited.
   - Backups: restored only when the current file without the soos rules (the
     `soos-admin gdm enable` managed block and every `pam_soos.so` line) keeps its active rules,
-    in order, in the backup; otherwise both files are kept and the run exits 1; an orphan backup
-    is not resurrected (#576).
+    in order, in the backup, or when it differs from the backup only by those soos rules and by
+    numeric jump values that land on the same rules in both files (the widened jumps of the
+    documented Arch `system-auth` edit; no tolerance with the managed block or an include or
+    substack line); otherwise both files are kept, the hint asks to restore the original jump
+    values too, and the run exits 1; an orphan backup is not resurrected (#576).
   - authselect: a missing or unusable record keeps `custom/soos` with the manual command (#534).
   - `--purge-data`: the keys are destroyed first (`shred -u`, `rm -f` fallback, a link removed,
     never followed) (#556).
@@ -63,6 +66,10 @@ re-evaluated the two changes in §4.
   failure; `%preun` tries the record with its errors visible and announces a feature-less
   fallback (#534). Debian `postinst configure <old>`, RPM `%postun` (upgrade) and Arch
   `post_upgrade` `try-restart` every enabled `soos-push-sender@<digits>` instance (#606).
+- **`scripts/setup.sh`**: the root half `try-restart`s every enabled `soos-push-sender@<digits>`
+  instance right after its `scripts/install.sh` run replaced the files (exit 0 or 70), bounded by
+  `SENDER_UNIT_TIMEOUT_S`; a failure is a warning with the manual command; a skipped system
+  phase restarts nothing (#606, main source-update path).
 - **`scripts/install_remote.sh`**: `try-restart` of both user units after `daemon-reload` (never
   an enable); `--uninstall` prints the Serve/Funnel teardown and names the kept stores (#599).
 
@@ -82,6 +89,12 @@ re-evaluated the two changes in §4.
   refuses every added, changed or reordered rule. The same contract then exposed an `awk` defect
   of the first implementation: with a current file that has no rule left, `NR == FNR` also held
   for the backup's lines; the comparison now tests `FILENAME == ARGV[1]`.
+- **Revision 2 (candid review round 1)**: two new ILC4 cases build the stock pambase stack from
+  `packaging/pam/arch/system-auth` (the documented edit undone) and assert the restore with
+  exit 0, and that a retargeted jump, an added rule or an include still make the backup stale
+  with the jump hint; a new ILC10 case runs the `setup.sh` restart helper against stub
+  `systemctl` (digit-only names, a failure reported and the loop continued) and pins its place
+  after the `install.sh` call. The new cases fail on the round 1 code.
 - **No existing test was modified.**
 
 ## 5. Verification
@@ -92,13 +105,19 @@ ShellCheck of the touched scripts and package hooks. The Docker package matrix r
 
 ## 6. Accepted residuals and deferrals
 
-- **#606, `scripts/install.sh` half (deferred, owner decision)**: a source update does not
-  restart running sender instances, because the existing contract PSS11 forbids any `systemctl`
-  call on the sender in `install.sh`. The docs give the manual
-  `sudo systemctl try-restart 'soos-push-sender@*.service'`; the package paths are fixed.
+- **#606, `scripts/install.sh` run on its own (open owner question)**: it does not restart
+  running sender instances, because the existing contract PSS11 forbids any `systemctl` call on
+  the sender in `install.sh`; changing that contract needs the owner. The docs give the manual
+  `sudo systemctl try-restart 'soos-push-sender@*.service'`; the package paths and
+  `scripts/setup.sh` (the main source-update path) are fixed.
   An idle exit of the sender (deeper hardening) is a follow-up.
 - **#576**: a rule the administrator removed after the backup was taken is put back by the
-  restore (no gate is dropped).
+  restore (no gate is dropped). A jump value changed after the backup is reverted only when it
+  still lands on the same rule (no change of behaviour is lost).
+- **Minor review items not done**: downgrading the RPM `%post` warning for a host without an
+  authselect configuration would change the existing ILC7 assertion (`WARNING` when
+  `authselect current` fails), so it is left as an owner question; the optional `%preun` retry
+  of the recorded features one at a time is not implemented (suggestion).
 - **#556**: overwriting keys is best effort on journaling filesystems and SSDs; only full-disk
   encryption or a full disk wipe protects a disposed disk. pacman and rpm have no purge, so they
   only print the wipe command.

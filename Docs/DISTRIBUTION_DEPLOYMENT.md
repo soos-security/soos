@@ -658,8 +658,13 @@ cd packaging/arch && makepkg -si
 ### 5.2 `/etc/pam.d/system-auth` Integration
 Arch Linux utilizes a modular `/etc/pam.d/system-auth` stack (package `pambase`). The integration is a
 manual edit: **first keep a backup** that `scripts/uninstall.sh` restores automatically, as long as
-the only later change to `system-auth` is the soos edit below (a backup older than another change
-is stale: the uninstaller keeps both files and exits `1` rather than discard that change, GitHub #576):
+the only later change to `system-auth` is the soos edit below. The uninstaller recognises that edit:
+the `pam_soos.so` lines, plus jump values (`success=N`) that still land on the same rules, as the
+two widened jumps below do. A backup older than any other change (a rule added, reordered or
+changed, a jump that now lands elsewhere) is stale: the uninstaller keeps both files and exits
+`1` rather than discard that change (GitHub #576). Recover by hand then: remove the soos lines,
+restore the original jump values, delete the backup and run the uninstaller again. Take the
+backup before the edit:
 
 ```bash
 sudo cp /etc/pam.d/system-auth /etc/pam.d/system-auth.soos-backup

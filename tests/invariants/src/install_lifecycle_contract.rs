@@ -521,6 +521,124 @@ fn test_ilc4_managed_block_markers_match_soos_admin() {
     }
 }
 
+/// The stock pambase `auth` stack, derived from the shipped soos result
+/// `packaging/pam/arch/system-auth` by undoing the four documented edits of
+/// `Docs/DISTRIBUTION_DEPLOYMENT.md` section 5.2 (both `pam_soos.so` lines out, the
+/// `pam_systemd_home.so` jump back to `success=2`, the `pam_unix.so` jump back to `success=1`).
+fn arch_stock_and_soos() -> (String, String) {
+    let soos = read("packaging/pam/arch/system-auth");
+    let mut stock = String::new();
+    let (mut home, mut unix) = (0, 0);
+    for line in soos.lines() {
+        if line.contains("pam_soos.so") {
+            continue;
+        }
+        let mut line = line.to_string();
+        if line.starts_with("-auth") && line.contains("pam_systemd_home.so") {
+            line = line.replace("success=3", "success=2");
+            home += 1;
+        } else if line.starts_with("auth") && line.contains("pam_unix.so") {
+            line = line.replace("success=2", "success=1");
+            unix += 1;
+        }
+        stock.push_str(&line);
+        stock.push('\n');
+    }
+    assert_eq!((home, unix), (1, 1), "the documented jump lines exist");
+    assert!(stock.contains("[success=2 default=ignore]  pam_systemd_home.so"));
+    assert!(stock.contains("[success=1 default=bad]     pam_unix.so"));
+    (stock, soos)
+}
+
+/// ILC4 (review round 1, documented Arch edit): the hand-made backup that
+/// `Docs/DISTRIBUTION_DEPLOYMENT.md` section 5.2 asks for (the stock pambase stack) is restored
+/// over `packaging/pam/arch/system-auth`, whose only other change is the two widened jumps:
+/// exit 0, the stock bytes back, the backup and the module removed, no temporary file left.
+#[test]
+fn test_ilc4_documented_arch_edit_backup_is_restored() {
+    let (stock, soos) = arch_stock_and_soos();
+    let stage = stage_with(
+        "ilc4_arch",
+        &[
+            ("etc/pam.d/system-auth", &soos),
+            ("etc/pam.d/system-auth.soos-backup", &stock),
+        ],
+    );
+    let out = run_uninstall(&stage, &["--keep-data"], None);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert_eq!(
+        fs::read_to_string(stage.join("etc/pam.d/system-auth")).unwrap(),
+        stock,
+        "{}",
+        text(&out)
+    );
+    assert!(!stage.join("etc/pam.d/system-auth.soos-backup").exists());
+    assert!(!stage.join("usr/lib/security/pam_soos.so").exists());
+    assert!(leftovers(&stage).is_empty(), "{:?}", leftovers(&stage));
+    let _ = fs::remove_dir_all(&stage);
+}
+
+/// ILC4 (review round 1, #576 kept): a jump changed to reach another rule, a rule added next
+/// to the documented edit, or an included stack still make the backup stale: exit 1, both
+/// files kept, the module kept, and the recovery hint names the jump values to restore.
+#[test]
+fn test_ilc4_jump_tolerance_never_discards_a_later_change() {
+    let (stock, soos) = arch_stock_and_soos();
+    let retargeted = soos.replace(
+        "[success=2 default=bad]     pam_unix.so",
+        "[success=3 default=bad]     pam_unix.so",
+    );
+    assert_ne!(retargeted, soos);
+    let added = soos.replace(
+        "auth       required                    pam_env.so\n",
+        "auth       required                    pam_env.so\nauth       required                    pam_access.so\n",
+    );
+    assert_ne!(added, soos);
+    let stock_include = format!("{stock}auth       include                     common-extra\n");
+    let soos_include = format!("{soos}auth       include                     common-extra\n");
+    for (tag, current, backup) in [
+        ("ilc4_retarget", retargeted.as_str(), stock.as_str()),
+        ("ilc4_added", added.as_str(), stock.as_str()),
+        (
+            "ilc4_include",
+            soos_include.as_str(),
+            stock_include.as_str(),
+        ),
+    ] {
+        let stage = stage_with(
+            tag,
+            &[
+                ("etc/pam.d/system-auth", current),
+                ("etc/pam.d/system-auth.soos-backup", backup),
+            ],
+        );
+        let out = run_uninstall(&stage, &["--keep-data"], None);
+        assert_eq!(code(&out), 1, "{tag}: {}", text(&out));
+        assert_eq!(
+            fs::read_to_string(stage.join("etc/pam.d/system-auth")).unwrap(),
+            current,
+            "{tag}: the later change is kept"
+        );
+        assert_eq!(
+            fs::read_to_string(stage.join("etc/pam.d/system-auth.soos-backup")).unwrap(),
+            backup,
+            "{tag}"
+        );
+        assert!(stage.join("usr/lib/security/pam_soos.so").exists(), "{tag}");
+        assert!(
+            text(&out).contains("restore the original jump values"),
+            "{tag}: the recovery hint names the jumps: {}",
+            text(&out)
+        );
+        assert!(
+            leftovers(&stage).is_empty(),
+            "{tag}: {:?}",
+            leftovers(&stage)
+        );
+        let _ = fs::remove_dir_all(&stage);
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // ILC5 — #557: a remaining companion is reported
 // ---------------------------------------------------------------------------------------
@@ -1010,6 +1128,93 @@ fn test_ilc10_update_paths_restart_running_sender_instances() {
             "{what}: the digit-only instance filter is applied"
         );
     }
+}
+
+const SETUP: &str = "scripts/setup.sh";
+
+/// ILC10 (review round 1, setup half of #606): `scripts/setup.sh` try-restarts every enabled
+/// `soos-push-sender@<digits>` instance right after `install.sh` replaced the binary (also
+/// when the daemon is not ready, exit 70), never on a skipped system phase; a name that is not
+/// all digits never reaches `systemctl`; a failed restart is reported and the loop goes on.
+#[test]
+fn test_ilc10_setup_restarts_running_sender_instances_after_install() {
+    let setup = read(SETUP);
+    let phase = between(&setup, "phase_system() {", "}", "phase_system");
+    let skipped = phase.find("SYSTEM_SKIPPED=true").expect("skip branch");
+    let install = phase
+        .find("bash \"${SCRIPT_DIR}/install.sh\"")
+        .expect("install.sh call");
+    let restart = phase
+        .find("restart_running_senders")
+        .expect("phase_system restarts the senders");
+    assert!(skipped < install && install < restart, "{phase}");
+    assert!(
+        phase.contains("\"${rc}\" -eq 0 || \"${rc}\" -eq \"${EXIT_NOT_READY}\""),
+        "only once install.sh installed the files: {phase}"
+    );
+
+    let helper = between(
+        &setup,
+        "restart_running_senders() {",
+        "}",
+        "restart_running_senders",
+    );
+    let dir = scratch("ilc10_setup");
+    let etc = dir.join("etc");
+    let wants = etc.join("systemd/system/sockets.target.wants");
+    fs::create_dir_all(&wants).unwrap();
+    std::os::unix::fs::symlink(
+        "/nonexistent/soos-push-sender@.socket",
+        wants.join("soos-push-sender@1000.socket"),
+    )
+    .unwrap();
+    for name in [
+        "soos-push-sender@1001.socket",
+        "soos-push-sender@abc.socket",
+        "soos-push-sender@1;x.socket",
+        "soos-push-sender@.socket",
+        "other@1002.socket",
+    ] {
+        write(&wants.join(name), "");
+    }
+    let stubs = dir.join("stubs");
+    let log = dir.join("log");
+    write(&log, "");
+    write_exec(
+        &stubs.join("systemctl"),
+        &format!(
+            "#!{}\nprintf '%s\\n' \"$*\" >> {}\ncase \"$*\" in *@1000.service*) exit 5 ;; esac\nexit 0\n",
+            tool("bash").display(),
+            log.display()
+        ),
+    );
+    let script = format!(
+        "set -euo pipefail\nSYSCONFDIR={etc}\nSENDER_UNIT_TIMEOUT_S=30\nrun_bounded() {{ shift; \"$@\"; }}\ninfo() {{ printf '[INFO] %s\\n' \"$*\"; }}\nwarn() {{ printf '[WARN] %s\\n' \"$*\"; }}\n{helper}}}\nrestart_running_senders\necho done\n",
+        etc = etc.display()
+    );
+    let out = Command::new(tool("bash"))
+        .arg("-c")
+        .arg(&script)
+        .env("PATH", path_with(&stubs))
+        .stdin(Stdio::null())
+        .output()
+        .expect("run restart_running_senders");
+    let t = text(&out);
+    assert!(out.status.success() && t.contains("done"), "{t}");
+    let logged = fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        logged.lines().collect::<Vec<_>>(),
+        [
+            "try-restart soos-push-sender@1000.service",
+            "try-restart soos-push-sender@1001.service",
+        ],
+        "{t}"
+    );
+    assert!(
+        t.contains("[WARN]") && t.contains("soos-push-sender@1000.service"),
+        "the failed restart is reported: {t}"
+    );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------------------------------------------------------------------------------------

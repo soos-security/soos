@@ -2740,7 +2740,33 @@ phase_system() {
     fi
     info "Running scripts/install.sh --start (transactional; rolls back its own changes on failure)"
     bash "${SCRIPT_DIR}/install.sh" "${args[@]}" || rc=$?
+    if [[ "${rc}" -eq 0 || "${rc}" -eq "${EXIT_NOT_READY}" ]]; then
+        restart_running_senders
+    fi
     return "${rc}"
+}
+
+# Update path (GitHub #606): install.sh has just replaced the push sender binary and units, but
+# a running soos-push-sender@<uid>.service keeps the old binary and its old sandbox until it is
+# restarted. Every enabled instance is try-restarted (a stopped one stays stopped: socket
+# activation starts the new binary on demand). Only soos-push-sender@<digits> names reach
+# systemctl, each call is bounded, and a failure is reported without failing the run (the
+# socket keeps listening and starts the new binary on the next connection).
+restart_running_senders() {
+    local link unit instance
+    for link in "${SYSCONFDIR}/systemd/system/sockets.target.wants/soos-push-sender@"*.socket; do
+        [[ -e "${link}" || -L "${link}" ]] || continue
+        unit="${link##*/}"
+        instance="${unit#soos-push-sender@}"
+        instance="${instance%.socket}"
+        [[ "${instance}" =~ ^[0-9]+$ ]] || continue
+        if run_bounded "${SENDER_UNIT_TIMEOUT_S}" systemctl try-restart "soos-push-sender@${instance}.service"; then
+            info "Push sender instance ${instance}: restarted if it was running (new binary)."
+        else
+            warn "Could not restart soos-push-sender@${instance}.service; it keeps the previous binary until: sudo systemctl restart soos-push-sender@${instance}.service"
+        fi
+    done
+    return 0
 }
 
 # Push sender, system side (only with --push-sender on from the user half; ADR 2026-10-23):

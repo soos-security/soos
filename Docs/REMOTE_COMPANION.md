@@ -549,7 +549,7 @@ sender only starts when `soos-remote` connects) and setup prints how to disable 
 `pacman -R`, `apt remove`) or running `scripts/uninstall.sh` disables every instance; a package
 upgrade (`dpkg -i`, `dnf upgrade`, `pacman -U`) runs `systemctl try-restart` on every enabled
 instance so a running sender moves to the new binary and sandbox (GitHub #606); after an update
-with `scripts/install.sh` or `scripts/setup.sh`, run `sudo systemctl try-restart 'soos-push-sender@*.service'`
+with `scripts/setup.sh` the root half does the same after `scripts/install.sh`; after running `scripts/install.sh` on its own, run `sudo systemctl try-restart 'soos-push-sender@*.service'`
 yourself (owner decision pending). `soos-remote`
 uses the system socket first and falls back to the user unit's `$XDG_RUNTIME_DIR/soos-push/push.sock`
 only when the system socket does not exist; an explicit `push_socket_path` is the only socket
