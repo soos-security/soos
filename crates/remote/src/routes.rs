@@ -71,6 +71,9 @@ pub enum Route {
     /// `GET|HEAD /api/offline` (ADR 2026-10-13 "Offline History and Back-Online Push
     /// Notifications in `soos-remote`").
     Offline,
+    /// `GET|HEAD /api/passkeys` (GitHub #478): the stored passkeys (number, registration
+    /// time, backup class, fingerprint); authenticated, never Funnel-public.
+    Passkeys,
     /// `/.well-known/assetlinks.json`, every method (ADR 2026-10-13 "Native Android App for
     /// `soos-remote` (Kotlin and Jetpack Compose)"): the handler answers `404` unless an
     /// `[android]` binding is configured, then `200` on `GET`/`HEAD` and `405` otherwise.
@@ -114,6 +117,8 @@ pub const CAMERA_STREAM_PREFIX: &str = "/api/camera/stream/";
 pub const BATTERY_PATH: &str = "/api/battery";
 /// Path of `GET|HEAD /api/offline` (ADR 2026-10-13).
 pub const OFFLINE_PATH: &str = "/api/offline";
+/// Path of `GET|HEAD /api/passkeys` (GitHub #478).
+pub const PASSKEYS_PATH: &str = "/api/passkeys";
 /// Path of the Digital Asset Links statement (ADR 2026-10-13).
 pub const ASSET_LINKS_PATH: &str = "/.well-known/assetlinks.json";
 /// Path of the Web Push service worker.
@@ -195,6 +200,7 @@ pub fn route(method: Method, path: &str) -> Route {
         CAMERA_PATH => Some(Route::Camera),
         BATTERY_PATH => Some(Route::Battery),
         OFFLINE_PATH => Some(Route::Offline),
+        PASSKEYS_PATH => Some(Route::Passkeys),
         _ => None,
     };
     if path == ASSET_LINKS_PATH {

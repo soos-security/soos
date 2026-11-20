@@ -4160,3 +4160,10 @@ mod remote_tailnet_identity_contract;
 /// rows PSK9-PSK11.
 #[cfg(all(test, unix))]
 mod pam_success_done_contract;
+
+/// Passkey visibility in `soos-remote`: a fixed log filter, purpose-named passkey prompts, the
+/// passkey list card, the activity notice of the service worker, and the documentation of
+/// security review batch 1 (GitHub #478; spec AI/architect_spec_remote_passkey_visibility.md;
+/// rows RPV1-RPV9).
+#[cfg(all(test, unix))]
+mod remote_passkey_visibility_contract;

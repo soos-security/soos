@@ -132,9 +132,26 @@ Consequences:
   `Origin` equal to `https://<rp_id>` (required, not optional).
 - Nothing about a request is logged: no identity, no `Host`, no path, no header value, no
   session id, no challenge, cookie, credential id, public key, user handle or enrollment code.
-  Denials log their reason class only. An accepted unlock adds one `info` line,
-  `remote unlock requested`, an accepted Funnel login one line `remote login accepted`, a new
-  passkey one line `passkey registered`, without any of these.
+  Denials log their reason class only, at `debug`. The audit lines (target
+  `soos_remote::audit`) carry fixed words only (GitHub #478): `path` is `tailnet` or `funnel`,
+  `credential` is the 8-hex fingerprint that `soos-remote passkeys list` prints (the first
+  digits of SHA-256 of the credential id, never the id):
+
+  | Line | Level | Fields | When |
+  |---|---|---|---|
+  | `remote login accepted` | `info` | `path`, `credential` | an accepted Funnel login |
+  | `passkey registered` | `info` | `path` (`tailnet`), `credential` | a stored registration |
+  | `remote unlock requested` | `info` | `path`, `credential` | right before logind `UnlockSession` |
+  | `remote unlock refused` | `warn` | `path` | a counted unlock refusal (`passkey_rejected`, `bad_request`) or a lockout `429`; at most one line per 5 s |
+  | `remote unlock locked out` | `warn` | `path` | the failure that started an unlock lockout (once per lockout) |
+  | `remote lock requested` | `info` | `path` | right before logind `LockSession` |
+  | `camera view authorized` | `info` | `path`, `credential` | an accepted camera-start assertion (`camera view started` stays field-less) |
+  | `passkey set changed` | `warn` | `added`, `removed` | the stored passkeys changed (section 8, "Passkey changes are reported") |
+
+  The service's log filter is fixed in code at `info` and never reads `RUST_LOG`, so a
+  variable inherited from the desktop session cannot silence these lines (nor raise the
+  logging of dependencies); the user unit also carries `UnsetEnvironment=RUST_LOG`. Read them
+  with `journalctl --user -u soos-remote`.
 
 ## 2a. Remote unlock (off by default, on after `scripts/setup.sh`)
 
@@ -174,8 +191,14 @@ fallback the platform offers) can unlock the PC, and the PC stays unlocked until
 by itself (no automatic re-lock). Residual risks also accepted: a distributed attacker can keep
 the anonymous Funnel capacity busy and delay a Funnel **login** (the tailnet path and a
 signed-in owner keep their own capacity and limiters); a process running as the owner's uid can
-reach the socket directly and read a pending enrollment code, which grants nothing it could not
-already do (it can call logind on its own session). To revoke the capability at once: set
+reach the socket directly, read a pending enrollment code, run `soos-remote enroll-code` itself
+or write `remote-passkeys.json` directly, and so add a passkey of its own. That is more than
+calling logind on its own session: the passkey **outlives** the process and a password change
+(security review 2026-11-10, #569, #585). The service therefore reports every change of the
+stored passkeys (a `warn` audit line and a push notice to every subscribed device; section 8,
+"Passkey changes are reported") and lists them in the web app; a step-up for `enroll-code`
+was not added, because code of the owner's uid can write the store and the code file directly
+(the structural fix is a dedicated service uid, a follow-up of #585). To revoke the capability at once: set
 `allow_unlock = false` (or remove the login from `allowed_logins`) and restart the unit, remove
 the passkey with `soos-remote passkeys remove N`, or remove the device from the tailnet in the
 Tailscale admin console. None of these removes a notification device that the revoked phone or
@@ -421,6 +444,19 @@ hour, the counts accumulating meanwhile (a failed delivery is retried twice, the
 are added to the next notification, so the counts you receive add up). Any process running as
 you can forge lock-screen journal lines and therefore cause **false notifications** (bounded by
 these limits), exactly like the false alerts of section 2c.
+
+**Activity notices** (security review 2026-11-10, #478). The same devices are also told, with
+the topic `soosactivity`, when **the stored passkeys change** (a passkey added or removed, by
+the enrollment ceremony, by `soos-remote passkeys remove` or by a direct edit of
+`remote-passkeys.json`; section 8, "Passkey changes are reported") and when **the PC is unlocked
+over the Internet** (an accepted `POST /api/unlock` through Funnel; a tailnet unlock is not
+notified). The text is fixed: "Activity on your PC — A passkey was added", "… PC unlocked over
+the Internet" (counts when several events are merged), or "Update from your PC — Open soos for
+details" with `push_previews = "generic"`. It carries counts only, never a fingerprint, a time or
+an identity. The first notice goes out at once, then at most one per minute (events in between
+are merged); one attempt per device, no retry, outside the 20-per-hour alert budget. A Funnel
+login and a camera view send **no** notice (camera: owner decision of 2026-10-07; both are owner
+questions of #478).
 
 **Setup** (owner steps, nothing is enabled by `scripts/install_remote.sh`; `scripts/setup.sh` of section 4 does steps 1–3 for you):
 
@@ -1712,6 +1748,7 @@ nothing is written.
 | `POST /api/auth/register/options`, `POST /api/auth/register/verify` | tailnet only, with the code of `soos-remote enroll-code`; the verify body may carry the optional `transports` of `getTransports()` (at most 8 entries of 16 bytes, else `400 bad_request`; only the six WebAuthn names are stored): `200 registered`, `403 enroll_code_rejected`, `409 passkey_limit` / `already_registered` / `registration_conflict` |
 | `GET /api/alerts` | tailnet, or Funnel with a session (`403 login_required` otherwise): `200` the alerts view (section 2c); `{"state":"disabled",…}` while `password_alerts` is off |
 | `POST /api/alerts/ack` | no body; `X-Soos-Action: alerts-ack`, `X-Soos-Alerts-Epoch`, `X-Soos-Alerts-Through`: `200` the new view, `403 forbidden` (CSRF), `403 alerts_disabled`, `400 bad_request` (headers, or a `through` beyond the newest attempt), `429 rate_limited` (one per second), `409 stale_view`, `503 unavailable` |
+| `GET /api/passkeys` | tailnet, or Funnel with a session (`403 login_required` otherwise): `200 application/json` `{"passkeys":[{number, created_unix_s, backup, fingerprint}]}` in store order (`number` is the `N` of `soos-remote passkeys remove N`, `backup` is `synced`, `sync_capable` or `device_bound`, `fingerprint` the 8-hex digest prefix of `passkeys list`); `{"passkeys":[]}` without a store, `503 store_unavailable` for an unreadable one; never a credential id, key, handle, counter or transport (GitHub #478) |
 | `GET /api/battery` | tailnet, or Funnel with a session (`403 login_required` otherwise): `200 application/json` `{state, percent, charge, external_power}` (section 2g); `{"state":"disabled",…}` while `battery_status` is `false`; a reading at most 5 s old, or one bounded read |
 | `GET /api/offline` | tailnet, or Funnel with a session (`403 login_required` otherwise): `200 application/json` `{state, reason, network_monitor, intervals}` (section 2j "Offline history"); `state` is `disabled`, `active` or `unavailable` (`reason` `store_failed`), `network_monitor` is `unknown`, `active` or `unavailable`, `intervals` newest first as `{reason, start_unix_ms, end_unix_ms, duration_ms}` |
 | `GET /.well-known/assetlinks.json` | public (also anonymous over Funnel): `404` exactly like an unknown path unless `[android]` is configured; then `200 application/json` with one Digital Asset Links statement (`delegate_permission/common.get_login_creds`, the package and its certificate digests), `HEAD` the same head, `405` for other methods (section 2j "Native Android app") |
@@ -1928,6 +1965,41 @@ reason classes.
   lives, a check over Funnel refreshes the web session idle timer (accepted risk, the 8 h
   absolute lifetime is unchanged).
 
+- Passkeys and their visibility (security review 2026-11-10, #478):
+  - **Sharing the soos passkey** gives unlock and camera access. A synced passkey (iCloud
+    Keychain, Google Password Manager, a password manager) is the same credential on every
+    device of the account: whoever can pass the user verification on any of them (a second
+    device left with someone, an Apple "shared passwords and passkeys" group, a shared vault of
+    a password manager) can sign in over Funnel, unlock the PC and watch the camera, and the
+    server cannot tell the copies apart. Do not share it; the `credential` fingerprint of the
+    audit lines and the activity notices of section 2d make such use visible, not impossible.
+  - **soos never shows a QR code** to scan. A cross-device sign-in (the "use a phone" QR code
+    of a browser on another computer, then Bluetooth proximity) lets that other computer ask
+    your phone to approve a soos prompt on the real soos address: approving it there hands
+    that screen the sign-in, the unlock or the camera view. The page names the action before
+    every passkey prompt ("Sign in to soos", "Unlock the PC", "Start the camera view", "Add
+    this device's passkey"); the phone's own prompt names only the site. Never approve a soos
+    prompt for a QR code shown on another screen.
+  - **Passkey changes are reported.** The service keeps the set of stored passkeys (SHA-256
+    digests of the credential ids only) in `remote-passkeys-seen.json` next to the passkey
+    store (`0600`, at most 1 KiB). Any change, a direct edit of `remote-passkeys.json` by a
+    process of your uid included, gives one `warn` line `passkey set changed added=N
+    removed=M` and an activity notice (section 2d), at the next request that reads the store
+    (any Funnel request, the web app's passkey list) or at the next service start. A missing
+    record (first start, upgrade) is created silently; an unreadable one counts every passkey
+    as added. The record is a file of your uid like the store: code running as you can rewrite
+    both and stay silent (the structural fix, a dedicated service uid, is a follow-up of
+    #585). The web app lists every passkey (number, fingerprint, sync state, date) from
+    `GET /api/passkeys`.
+  - **After any compromise of your account** (malware, an unlocked desk, a lost device):
+    `soos-remote passkeys list` and `soos-remote passkeys remove N` for every passkey you do not
+    recognise (a planted entry can carry any date), `soos-remote push list` /
+    `soos-remote push reset` (the push key and the device list are files of your uid too),
+    then a password change. Code that ran as you can also have left a passkey that outlives it
+    and a password change; `scripts/install_remote.sh --uninstall` keeps the stores.
+  - A Funnel **login** and a **camera view** send no notice; only the audit lines record them
+    (owner questions of #478). The store records no last use of a passkey.
+
 ## 9. Out of scope (each needs its own ADR)
 
 - An automatic re-lock after a remote unlock (owner decision D-F). The crate still never names
@@ -1936,7 +2008,8 @@ reason classes.
   ES256, several users.
 - Any other public exposure path (Cloudflare Tunnel, Cloudflare Access, a custom domain, a
   reverse proxy): explored separately; it needs its own ADR before it may reach this socket.
-- **Lock/unlock-state notifications**, camera view notifications (removed 2026-10-07),
+- **Lock-state notifications** and tailnet unlock notifications (an unlock over Funnel is
+  notified since #478, section 2d "Activity notices"), Funnel login notifications, camera view notifications (removed 2026-10-07),
   real-time "monitoring lost" notifications (section 2j "Offline history" covers only the after-the-fact back-online
   notification, and section 2j "Native Android app" the opt-in PC offline alerts of the Android app; the watchdog needs its own
   ADR), a "network changed"

@@ -98,6 +98,7 @@ const REGISTER_PATH = "/api/auth/register/verify";
 const ALERTS_PATH = "/api/alerts";
 const ALERTS_ACK_PATH = "/api/alerts/ack";
 const PUSH_PATH = "/api/push";
+const PASSKEYS_PATH = "/api/passkeys";
 const PUSH_SUBSCRIBE_PATH = "/api/push/subscribe";
 const PUSH_UNSUBSCRIBE_PATH = "/api/push/unsubscribe";
 const PUSH_TEST_PATH = "/api/push/test";
@@ -152,6 +153,15 @@ const MAX_NAMED_CREDENTIALS = 4;
 // Most transport names sent with a registration (the server refuses more than 8).
 const MAX_REGISTER_TRANSPORTS = 8;
 const PASSKEY_PROMPT_TEXT = "Confirm with your passkey (Face ID, fingerprint or screen lock)…";
+// The purpose of each passkey prompt, shown before the platform prompt, which names only the
+// site (GitHub #478): soos never shows a QR code to scan, so a prompt for a code on another
+// screen is not yours to approve.
+const PASSKEY_PROMPTS = {
+  login: "Sign in to soos. " + PASSKEY_PROMPT_TEXT,
+  unlock: "Unlock the PC. " + PASSKEY_PROMPT_TEXT,
+  cameraView: "Start the camera view. " + PASSKEY_PROMPT_TEXT,
+  enroll: "Add this device's passkey. " + PASSKEY_PROMPT_TEXT,
+};
 const PUSH_UNSUPPORTED_TEXT =
   "On iPhone, notifications need the home-screen app (iOS 16.4 or later); this browser does not support them";
 const PUSH_BLOCKED_TEXT = "Notifications are blocked: allow them for this site in the browser or phone settings";
@@ -496,6 +506,7 @@ function showLogin(message) {
   pushView = null;
   stopCameraView(null);
   buildCameraCard().section.hidden = true;
+  buildPasskeysCard().section.hidden = true;
   loginButton.disabled = !browserCapabilities().webauthn;
   setText(loginFeedback, loginButton.disabled ? PASSKEY_UNSUPPORTED_TEXT : message || " ");
   // The feature tour never stays over the sign-in screen (it is not marked as seen).
@@ -1115,7 +1126,7 @@ function requestUnlock() {
     return;
   }
   unlockButton.disabled = true;
-  setText(feedbackNode, PASSKEY_PROMPT_TEXT);
+  setText(feedbackNode, PASSKEY_PROMPTS.unlock);
 
   postJson(UNLOCK_OPTIONS_PATH, "unlock-options")
     .then(function (options) {
@@ -1172,7 +1183,7 @@ function requestLogin() {
     return;
   }
   loginButton.disabled = true;
-  setText(loginFeedback, PASSKEY_PROMPT_TEXT);
+  setText(loginFeedback, PASSKEY_PROMPTS.login);
   postJson(LOGIN_OPTIONS_PATH, "login-options")
     .then(function (options) {
       if (options.status !== 200) {
@@ -1283,7 +1294,7 @@ function requestEnroll() {
     return;
   }
   enrollButton.disabled = true;
-  setText(enrollFeedback, PASSKEY_PROMPT_TEXT);
+  setText(enrollFeedback, PASSKEY_PROMPTS.enroll);
   postJson(REGISTER_OPTIONS_PATH, "register-options", { code: code })
     .then(function (options) {
       if (options.status !== 200) {
@@ -1329,6 +1340,7 @@ function requestEnroll() {
       }
       enrollCode.value = "";
       setText(enrollFeedback, "Passkey added");
+      fetchPasskeys();
     })
     .catch(function (error) {
       setText(enrollFeedback, failureText(error, ENROLL_ERROR_TEXTS, "Enrollment cancelled"));
@@ -1976,6 +1988,90 @@ function renderCamera(view) {
   }
 }
 
+// --- passkeys (GitHub #478) -----------------------------------------------------------
+
+const PASSKEY_BACKUP_LABELS = {
+  synced: "synced",
+  sync_capable: "sync-capable, not backed up",
+  device_bound: "this device only",
+};
+const PASSKEYS_HINT_TEXT =
+  "A passkey you do not know? Remove it on the PC: soos-remote passkeys list, then soos-remote passkeys remove N";
+
+let passkeysCard = null;
+
+// The passkeys card is built here, like the camera card (no element id in index.html).
+function buildPasskeysCard() {
+  if (passkeysCard !== null) {
+    return passkeysCard;
+  }
+  const section = document.createElement("section");
+  section.className = "card";
+  section.hidden = true;
+  const title = document.createElement("h2");
+  setText(title, "Passkeys");
+  const summary = document.createElement("p");
+  summary.className = "detail";
+  setText(summary, " ");
+  const list = document.createElement("ul");
+  const hint = document.createElement("p");
+  hint.className = "detail";
+  setText(hint, PASSKEYS_HINT_TEXT);
+  section.appendChild(title);
+  section.appendChild(summary);
+  section.appendChild(list);
+  section.appendChild(hint);
+  pushSection.parentNode.insertBefore(section, pushSection);
+  passkeysCard = { section: section, summary: summary, list: list };
+  return passkeysCard;
+}
+
+// Number, fingerprint, backup class and registration time of every passkey, as
+// `soos-remote passkeys list` prints them; nothing else is ever received.
+function renderPasskeys(view) {
+  const card = buildPasskeysCard();
+  const passkeys = view && Array.isArray(view.passkeys) ? view.passkeys : [];
+  clearChildren(card.list);
+  setText(
+    card.summary,
+    passkeys.length === 0
+      ? "No passkey registered"
+      : passkeys.length === 1
+        ? "1 passkey can sign in, unlock and view the camera"
+        : passkeys.length + " passkeys can sign in, unlock and view the camera"
+  );
+  passkeys.forEach(function (entry) {
+    const item = document.createElement("li");
+    const number = typeof entry.number === "number" ? entry.number : "?";
+    const fingerprint = typeof entry.fingerprint === "string" ? entry.fingerprint : "?";
+    const backup = labelOf(PASSKEY_BACKUP_LABELS, entry.backup);
+    const when =
+      typeof entry.created_unix_s === "number"
+        ? new Date(entry.created_unix_s * 1000).toLocaleString()
+        : "?";
+    setText(item, "Passkey " + number + " (" + fingerprint + "), " + backup + ", added " + when);
+    card.list.appendChild(item);
+  });
+  card.section.hidden = false;
+}
+
+function fetchPasskeys() {
+  if (signedOut) {
+    return;
+  }
+  fetch(PASSKEYS_PATH, { method: "GET", cache: "no-store" })
+    .then(function (response) {
+      if (!response.ok) {
+        throw new Error("status " + response.status);
+      }
+      return response.json();
+    })
+    .then(renderPasskeys)
+    .catch(function () {
+      buildPasskeysCard().section.hidden = true;
+    });
+}
+
 function fetchCamera() {
   if (signedOut) {
     return;
@@ -2222,7 +2318,7 @@ function startCameraView() {
     return;
   }
   c.startButton.disabled = true;
-  setText(c.feedback, PASSKEY_PROMPT_TEXT);
+  setText(c.feedback, PASSKEY_PROMPTS.cameraView);
   postJson(CAMERA_OPTIONS_PATH, "camera-options")
     .then(function (options) {
       if (options.status !== 200) {
@@ -2618,6 +2714,7 @@ function resume() {
       fetchStatus(true);
       fetchPush();
       fetchCamera();
+      fetchPasskeys();
     })
     .catch(function () {
       render(latest === null ? { state: "unreachable" } : latest, false);

@@ -1,6 +1,7 @@
 //! `soos-remote` binary entry point (GitHub #339, spec §2.2, §4; Funnel/passkey spec §9.1).
 //!
-//! Start sequence: tracing to stderr (journald) → refuse root → command line → default
+//! Start sequence: tracing to stderr (journald; the fixed `info` filter of
+//! `logging::service_filter`, never `RUST_LOG`, GitHub #478) → refuse root → command line → default
 //! configuration path → bounded configuration load → either one of the local subcommands
 //! (`enroll-code`, `passkeys list`, `passkeys remove N`) or the service: current-thread Tokio
 //! runtime → socket directory and listener → `serve` until SIGTERM / SIGINT.
@@ -47,7 +48,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
 use tracing::{error, info, warn};
-use tracing_subscriber::EnvFilter;
 
 use soos_push_protocol::{PUSH_SOCKET_DIR_NAME, PUSH_SOCKET_FILE_NAME};
 use soos_remote::alerts::AlertSettings;
@@ -60,9 +60,10 @@ use soos_remote::config::{
     resolve_alerts_ack_path, resolve_credentials_path, resolve_network_store_path,
     resolve_push_store_path, AndroidAppConfig, RemoteConfig,
 };
-use soos_remote::credentials::{credential_hash, CredentialStore, StoreError};
+use soos_remote::credentials::{credential_fingerprint, CredentialStore, StoreError};
 use soos_remote::enroll::{write_code_file, CodeFile, EnrollCode};
 use soos_remote::journal::{JournalctlSource, OwnerLogin};
+use soos_remote::logging::service_filter;
 use soos_remote::logind::ZbusSessionSource;
 use soos_remote::offline::{OfflineClock, OfflineSettings, SystemOfflineClock, ZbusNetworkSource};
 use soos_remote::push::{
@@ -139,9 +140,10 @@ enum PasskeysAction {
 }
 
 fn main() -> ExitCode {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    // Fixed filter, never the environment (GitHub #478, RUNLB-01): an inherited variable can
+    // neither silence the audit lines nor raise dependency logging.
     let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
+        .with_env_filter(service_filter())
         .with_writer(std::io::stderr)
         .with_ansi(false)
         .without_time()
@@ -338,11 +340,7 @@ fn list_passkeys(store: &mut CredentialStore) -> ExitCode {
         lines.push("No passkey registered.".to_string());
     }
     for (number, record) in (1usize..).zip(records.iter()) {
-        let fingerprint: String = credential_hash(&record.credential_id)
-            .iter()
-            .take(4)
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let fingerprint = credential_fingerprint(&record.credential_id);
         let backup = match (record.backup_eligible, record.backup_state) {
             (true, true) => "synced",
             (true, false) => "sync-capable, not backed up",

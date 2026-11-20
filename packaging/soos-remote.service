@@ -17,6 +17,8 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 SystemCallArchitectures=native
 UMask=0077
+# The log filter is fixed in code; an inherited RUST_LOG is dropped as well (GitHub #478).
+UnsetEnvironment=RUST_LOG
 
 [Install]
 WantedBy=default.target
