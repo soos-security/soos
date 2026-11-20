@@ -186,8 +186,10 @@ reading the body or logind.
 (security review 2026-11-10, GitHub #637): while any entry exists at that path (a dangling
 symlink included, and also when the path cannot be checked for another reason than "not
 found"), `POST /api/auth/unlock/options` and `POST /api/unlock` answer `403 unlock_disabled`,
-and the camera options and start answer `403 camera_disabled`. The flag is checked on every
-request, before the body is read, and again right before `UnlockSession`. Status, lock, alerts
+and the camera options, start and stream answer `403 camera_disabled` (a stream token issued
+just before the flag is never redeemed). A camera view that is already running ends at its next
+5 s check. The flag is checked on every request, before the body is read, and again right
+before `UnlockSession`. Status, lock, alerts
 and push keep working. The account checks of the presence auto-unlock (`pam_faillock`, account
 and password expiry) are **not** applied to remote unlock: the service runs as the owner and
 cannot read them (section 8). The page shows an *Unlock now* button (enabled only while the
@@ -765,7 +767,8 @@ these hold; every unknown or failed check refuses:
   daemon still accepts any active local seat session); the status is as truthful as
   `LockedHint` (section 3);
 - the kill switch `/etc/soos/disabled` is absent (section 2a): while it exists the camera
-  options and start answer `403 camera_disabled`.
+  options, start and stream answer `403 camera_disabled`, and a running view ends at the next
+  5 s check.
 
 | `remote.toml` key | Default | Bounds |
 |---|---|---|
@@ -1813,7 +1816,7 @@ nothing is written.
 | `GET /api/camera` | tailnet, or Funnel with a session: `200 {enabled, reachable, state, max_view_s, fps, width}`; `state` is `disabled`, `idle`, `pending`, `starting` or `streaming` (no cooldown state since 2026-10-07); never a token or a frame property |
 | `POST /api/auth/camera/options` | `X-Soos-Action: camera-options`, `Origin` = `https://<rp_id>`: a `CameraView` challenge (`200 {allow_credentials, challenge, rp_id, timeout_ms}`, `allow_credentials` as for the unlock options), `403 forbidden` / `camera_disabled` / `camera_tailnet_only` / `passkeys_not_configured`, `409 no_passkey`, `429 rate_limited` / `too_many_challenges`, `503 unavailable` / `store_unavailable` |
 | `POST /api/camera/start` | `X-Soos-Action: camera-view`, JSON assertion body (section 2f): `200 {"result":"view_ready","stream_path":"/api/camera/stream/<token>","token_ttl_ms":10000,…}`, `403 forbidden` / `camera_disabled` (also the kill switch) / `camera_tailnet_only` / `passkeys_not_configured` / `passkey_required` / `passkey_rejected`, `400 bad_request`, `413 body_too_large`, `409 view_in_progress` / `session_unlocked` / `no_session`, `429 rate_limited`, `503 unavailable` / `store_unavailable` |
-| `GET /api/camera/stream/<token>` | `X-Soos-Action: camera-stream`: `200 application/octet-stream` (`soosframe` JPEG parts until the view ends), or before the head `403 forbidden` / `camera_disabled` / `camera_tailnet_only` / `view_token_rejected` / `camera_refused`, `503 camera_unavailable` / `camera_format_unsupported`; `HEAD` → `405` |
+| `GET /api/camera/stream/<token>` | `X-Soos-Action: camera-stream`: `200 application/octet-stream` (`soosframe` JPEG parts until the view ends), or before the head `403 forbidden` / `camera_disabled` (also the kill switch) / `camera_tailnet_only` / `view_token_rejected` / `camera_refused`, `503 camera_unavailable` / `camera_format_unsupported`; `HEAD` → `405` |
 | `POST /api/camera/stop` | no body; `X-Soos-Action: camera-stop`: `200 stopped` / `no_view`, `403 forbidden` / `camera_disabled` |
 | `HEAD` of a `GET` route | same headers, empty body |
 

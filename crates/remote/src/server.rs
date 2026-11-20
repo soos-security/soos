@@ -2867,6 +2867,12 @@ async fn camera_stream<S: SessionSource>(
         session: ctx.session,
     };
     let runtime = Arc::clone(&shared.camera);
+    // GitHub #637: a token issued just before the flag is never redeemed while it is engaged.
+    if shared.kill_switch_engaged() {
+        debug!("camera stream refused: kill switch engaged");
+        runtime.audit_refused();
+        return Some(Response::json(403, "camera_disabled"));
+    }
     let (ticket, stop_rx) = match runtime.begin(Instant::now(), owner, &token) {
         Ok(begun) => begun,
         Err(err) => {
@@ -2882,24 +2888,29 @@ async fn camera_stream<S: SessionSource>(
     };
     let lock_gate = !shared.state.gates.camera_view_unlocked;
     let web_session = ctx.session;
-    let session_check: Option<SessionCheck> = (web_session.is_some() || lock_gate).then(|| {
-        let checker = Arc::clone(shared);
-        let check: SessionCheck = Box::new(move || {
-            let checker = Arc::clone(&checker);
-            Box::pin(async move {
-                if let Some(hash) = web_session {
-                    if !checker.session_still_valid(&hash).await {
-                        return Some(ViewEnd::SessionExpired);
+    let kill_switch = shared.state.kill_switch.is_some();
+    let session_check: Option<SessionCheck> = (web_session.is_some() || lock_gate || kill_switch)
+        .then(|| {
+            let checker = Arc::clone(shared);
+            let check: SessionCheck = Box::new(move || {
+                let checker = Arc::clone(&checker);
+                Box::pin(async move {
+                    if checker.kill_switch_engaged() {
+                        return Some(ViewEnd::KillSwitch);
                     }
-                }
-                if lock_gate && checker.camera_lock_gate().await.is_err() {
-                    return Some(ViewEnd::SessionUnlocked);
-                }
-                None
-            })
+                    if let Some(hash) = web_session {
+                        if !checker.session_still_valid(&hash).await {
+                            return Some(ViewEnd::SessionExpired);
+                        }
+                    }
+                    if lock_gate && checker.camera_lock_gate().await.is_err() {
+                        return Some(ViewEnd::SessionUnlocked);
+                    }
+                    None
+                })
+            });
+            check
         });
-        check
-    });
     let mut view = ViewContext {
         runtime: &runtime,
         ticket,
@@ -2983,6 +2994,7 @@ fn camera_first_frame_refusal(runtime: &CameraRuntime, end: ViewEnd) -> Option<R
         ViewEnd::CameraUnavailable | ViewEnd::Internal => Response::json(503, "camera_unavailable"),
         ViewEnd::UnsupportedFrame => Response::json(503, "camera_format_unsupported"),
         ViewEnd::SessionUnlocked => Response::json(409, "session_unlocked"),
+        ViewEnd::KillSwitch => Response::json(403, "camera_disabled"),
         ViewEnd::Stopped
         | ViewEnd::ClientClosed
         | ViewEnd::Shutdown

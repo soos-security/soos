@@ -111,6 +111,8 @@ pub enum ViewEnd {
     SessionExpired,
     /// The owner's session is no longer locked (`camera_view_unlocked = false`; GitHub #595).
     SessionUnlocked,
+    /// The kill switch (`/etc/soos/disabled`) was engaged during the view (GitHub #637).
+    KillSwitch,
     /// The server shuts down.
     Shutdown,
     /// The daemon refused the preview.
@@ -132,6 +134,7 @@ fn log_end(end: ViewEnd) {
         ViewEnd::WriteFailed => debug!("live view closed: part write failed"),
         ViewEnd::SessionExpired => debug!("live view closed: web session gone"),
         ViewEnd::SessionUnlocked => debug!("live view closed: session no longer locked"),
+        ViewEnd::KillSwitch => debug!("live view closed: kill switch engaged"),
         ViewEnd::Shutdown => debug!("live view closed: server shutdown"),
         ViewEnd::DaemonRefused => debug!("live view closed: daemon refusal"),
         ViewEnd::CameraUnavailable => debug!("live view closed: no frame"),
@@ -441,9 +444,9 @@ impl Pacer {
     }
 }
 
-/// Periodic re-check of a running view, every `CAMERA_SESSION_CHECK_MS`: the Funnel web
-/// session (revocation first, `Touch::Keep`) and, unless `camera_view_unlocked`, the lock
-/// state of the owner's session. `None`: keep going; `Some(end)`: end the view.
+/// Periodic re-check of a running view, every `CAMERA_SESSION_CHECK_MS`: the kill switch
+/// (GitHub #637), the Funnel web session (revocation first, `Touch::Keep`) and, unless
+/// `camera_view_unlocked`, the lock state of the owner's session. `None`: keep going; `Some(end)`: end the view.
 pub(crate) type SessionCheck =
     Box<dyn Fn() -> Pin<Box<dyn Future<Output = Option<ViewEnd>> + Send>> + Send + Sync>;
 
@@ -457,7 +460,8 @@ pub(crate) struct ViewContext<'a> {
     pub(crate) stop_rx: watch::Receiver<u64>,
     /// Shutdown signal of the server.
     pub(crate) closing: watch::Receiver<bool>,
-    /// `Some` on the Funnel or with the lock-state gate: the periodic re-check.
+    /// `Some` on the Funnel, with the lock-state gate or with a kill-switch path: the periodic
+    /// re-check.
     pub(crate) session_check: Option<SessionCheck>,
 }
 

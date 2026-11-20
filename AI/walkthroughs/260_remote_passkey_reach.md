@@ -5,7 +5,7 @@
   `fix/remote-passkey-reach`
 - **Findings**: #517 `DPRSB-01`, #563 `PINT-02`, #591 `RCAM-01`, #595 `RCAMC-01`, #607
   `RUNL-01`, #613 `RUNLC-01`, #637 `XDOC-02`; fix-design caveat #539 `G302-04`
-- **Matrix criteria**: RPR1–RPR9 (RPR10 is the owner's PAU21 hardware check)
+- **Matrix criteria**: RPR1–RPR9 and RPR7b (RPR10 is the owner's PAU21 hardware check)
 - **ADR**: "[2026-11-20] Remote Passkey Reach: Camera While Locked, Kill Switch, Per-Caller Lock
   and Unlock Limits" (amends ADR 2026-10-05, ADR 2026-10-06 "Remote Unlock" and the Funnel and
   passkey ADR item (7), ADR 2026-10-07 items (4) and (8))
@@ -37,7 +37,12 @@ phone then shows `Locked` for an open desktop and refuses the remote lock).
 - **Kill switch (#637)**: `KILL_SWITCH_PATH = "/etc/soos/disabled"`, checked with
   `symlink_metadata` (any entry engages, `NotFound` is the only "off", any other error engages)
   on unlock options, unlock (before the body and again right before `UnlockSession`), camera
-  options and camera start. README, the soos-gui Face unlock "Off" sentence and the setup status
+  options and camera start. After the first candid review (round 1, CHANGES_REQUESTED) the flag
+  also reaches the camera view itself: `camera_stream` refuses a token with `403
+  camera_disabled` before `runtime.begin` (a token issued just before the flag is never
+  redeemed), and the view loop's periodic check is built whenever a kill-switch path is set and
+  returns the new `ViewEnd::KillSwitch` first, so a running view ends within 5 s. README, the
+  soos-gui Face unlock "Off" sentence and the setup status
   line now name the phone unlock and camera view.
 - **Remote lock gates (#607)**: `allow_lock` and `allow_lock_funnel` (default `true`);
   `LockGates` keeps the 2 s interval per caller (tailnet, each Funnel web session; at most
@@ -71,6 +76,10 @@ changed. The test support code (`crates/remote/tests/common/harness.rs`, `camera
 optional `Options` fields (`gates`, `kill_switch`) applied only when `Some`; every existing test
 leaves them `None`.
 
+RPR7b (`test_rpr_kill_switch_ends_running_view_and_refuses_stream`) was added after the round 1
+review as a new test (RPR7 unchanged); it failed on "the view ends at the next check once the
+flag exists" before the fix.
+
 ## 5. Validation
 
 ```bash
@@ -88,6 +97,15 @@ cargo test --locked -p soos-invariants --all-features -- --test-threads=4
    accept the documented residual.
 2. #613: drop the `409 already_locked` guard now that the documented wrapper is single-instance
    (changes a pinned assertion).
-3. Flip `ServerState::new` to the safe gates (one setup line in the camera test harness).
+3. Flip `ServerState::new` to the safe gates. Not done here: `camera_server_tests` relies on
+   the permissive builder default, so the change touches existing test setup; `main.rs` always
+   applies the configured gates (pinned by `test_service_wires_kill_switch_and_gates`).
 4. On-screen sign during a remote view (#591) and the daemon-side lock-state check (#595).
 5. PAU21 on hardware (RPR10).
+6. The `(Funnel, CameraView)` challenge pool stays shared by every web session: a stolen session
+   can hold the 4 camera challenges for their 10 s TTL and delay the owner's camera options.
+   Moving it to `Pool::PerSession` changes the pinned assertion of
+   `camera_challenge_tests` test 40 (a second session's 5th challenge is `PoolFull`). Owner
+   question.
+7. A stolen Funnel session or tailnet device can still re-lock every 2 s with no per-window cap;
+   `allow_lock_funnel`, the audit line and passkey removal bound it (§8 residual).

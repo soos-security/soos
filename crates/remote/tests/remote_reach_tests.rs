@@ -6,7 +6,8 @@
 //! - RPR3/RPR4 (#607): the unlock limiter and the `(Funnel, Unlock)` challenge pool are per
 //!   web session;
 //! - RPR5/RPR6 (#595): the camera view needs a locked session unless `camera_view_unlocked`;
-//! - RPR7 (#637): `/etc/soos/disabled` (an injected path here) refuses unlock and camera;
+//! - RPR7 (#637): `/etc/soos/disabled` (an injected path here) refuses unlock and camera,
+//!   ends a running view and refuses a stream token issued before it;
 //! - RPR8 (#607, #595): the three new `remote.toml` keys.
 //!
 //! Same deterministic harness as `camera_server_tests.rs` (frozen paused clock, scripted
@@ -462,6 +463,72 @@ async fn test_rpr_kill_switch_refuses_unlock_and_camera() {
     };
     assert_result(&r, 403, "unlock_disabled");
     assert_eq!(h.source.unlock_ids().len(), 1, "no second UnlockSession");
+}
+
+/// RPR7b (#637, candid review round 1): the kill switch also reaches the camera view
+/// itself. (a) A view already running ends at the next periodic check once the flag
+/// exists, even with no web session and no lock-state gate (the check exists because a
+/// kill-switch path is set). (b) A stream token issued before the flag is never redeemed
+/// while the flag exists: `GET /api/camera/stream/<token>` answers `403 camera_disabled`
+/// without building a preview source.
+#[tokio::test(start_paused = true)]
+async fn test_rpr_kill_switch_ends_running_view_and_refuses_stream() {
+    let flags = tempfile::tempdir().unwrap();
+    let flag = flags.path().join("disabled");
+    let spy = SourceSpy::increasing();
+    let h = start_camera(
+        Options {
+            gates: Some(gates(true, true, true)),
+            kill_switch: Some(flag.clone()),
+            ..Options::passkeys()
+        },
+        camera_on(),
+        &spy,
+        None,
+    )
+    .await;
+    h.source.set_locked();
+
+    // (a) A running view ends at the next check after the flag is engaged.
+    let mut view = shown_view(&h, &spy, &Via::Tailnet).await;
+    assert!(
+        view.ends_within(&h, &spy, CAMERA_SESSION_CHECK_MS + 1000, 100)
+            .await
+            .is_none(),
+        "without the flag the view keeps going"
+    );
+    touch(&flag);
+    assert!(
+        view.ends_within(&h, &spy, CAMERA_SESSION_CHECK_MS + 1000, 100)
+            .await
+            .is_some(),
+        "the view ends at the next check once the flag exists"
+    );
+    assert!(view.trailer);
+    drop(view);
+    assert_result(
+        &camera_start(&h, &Via::Tailnet, Some("{}")).await,
+        403,
+        "camera_disabled",
+    );
+
+    // (b) A token issued before the flag is refused at redemption.
+    std::fs::remove_file(&flag).unwrap();
+    h.advance_ms(CAMERA_SESSION_CHECK_MS).await;
+    let path = ready_view(&h, &Via::Tailnet).await;
+    let built = spy.built();
+    touch(&flag);
+    let r = open_view(
+        &h,
+        &spy,
+        &Via::Tailnet,
+        &path,
+        CAMERA_FIRST_FRAME_TIMEOUT_MS + 1000,
+    )
+    .await
+    .refused();
+    assert_result(&r, 403, "camera_disabled");
+    assert_eq!(spy.built(), built, "no preview source for a refused token");
 }
 
 // ---------------------------------------------------------------------------------------
