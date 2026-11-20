@@ -1,133 +1,138 @@
 # Candid Review Report
 
-- **Date**: 2026-12-01
-- **Target Branch**: `fix/remote-passkey-reach`
-- **Base (merge-base)**: `a018b15`
-- **Reviewed-Diff-Fingerprint**: `3cd934ed400bb754ee99aefc4fb12936d1b2e8991b62e7348034e92c50ec1154`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_remote_passkey_reach.md`, `AI/auditor_constraints_remote_passkey_reach.md`, `AI/tester_contract_remote_passkey_reach.md`, `AI/walkthroughs/260_remote_passkey_reach.md`, `Docs/DISTRIBUTION_DEPLOYMENT.md`, `Docs/REMOTE_COMPANION.md`, `README.md`, `crates/gui/src/onboarding.rs`, `crates/remote/assets/app.js`, `crates/remote/src/audit.rs`, `crates/remote/src/auth.rs`, `crates/remote/src/camera.rs`, `crates/remote/src/challenge.rs`, `crates/remote/src/config.rs`, `crates/remote/src/lib.rs`, `crates/remote/src/main.rs`, `crates/remote/src/server.rs`, `crates/remote/tests/common/camera.rs`, `crates/remote/tests/common/harness.rs`, `crates/remote/tests/remote_reach_tests.rs`, `crates/remote/tests/tailnet_caller_tests.rs`, `scripts/setup.sh`, `tests/invariants/src/lib.rs`, `tests/invariants/src/remote_reach_contract.rs`, `tests/physical/screensaver_test.md`
+- **Date**: 2026-11-20
+- **Target Branch**: `chore/unit-hardening`
+- **Base (merge-base)**: `0cce947`
+- **Reviewed-Diff-Fingerprint**: `d2b9788765548dd8682d04638b1ff63a7df55f9bfa38164a977759513e9d2f02`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/architect_spec_unit_hardening.md`, `AI/walkthroughs/270_unit_hardening.md`,
+  `Docs/MEMORY_PROTECTION_AND_SWAP.md`, `Docs/PACKAGING_AND_PROVISIONING.md`,
+  `Docs/REMOTE_COMPANION.md`, `crates/daemon/Cargo.toml`, `crates/daemon/src/main.rs`,
+  `crates/daemon/src/mlock.rs`, `crates/daemon/tests/core_dump_protection_tests.rs`,
+  `crates/daemon/tests/systemd_hardening_tests.rs`, `crates/remote/Cargo.toml`,
+  `crates/remote/src/config.rs`, `crates/remote/src/lib.rs`, `crates/remote/src/main.rs`,
+  `crates/remote/src/process_guard.rs`, `crates/remote/tests/config_permission_tests.rs`,
+  `crates/remote/tests/process_guard_tests.rs`, `packaging/soos-daemon.service`,
+  `packaging/soos-remote.service`, `tests/docker/systemd_unit_acceptance_test.sh`,
+  `tests/invariants/src/lib.rs`, `tests/invariants/src/unit_hardening_contract.rs`
 
 ## 1. Executive Summary
 
-Round 5 (rebind after a register-only rebase). Round 4 approved the batch on merge-base
-`5cdd9c8` (tip `5c83604`). The branch was rebased onto `a018b15`, which adds only #658
-(batch 7: install lifecycle in packaging, scripts and docs; no `crates/remote` change).
-Conflicts were limited to the registers (`AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-the `mod` lines of `tests/invariants/src/lib.rs`) and the two report files. Mechanical
-proof: `git diff 5cdd9c8 5c83604` and `git diff a018b15 HEAD`, with both reports excluded
-and context, hunk, index, header and blank-only lines filtered, are byte-identical
-(1642 change lines each); per-file numstat is identical except `AI/DECISIONS.md`, which
-also drops main's single trailing empty line. Every register line the branch adds appears
-exactly once in its file (only generic table separators and `#[cfg]` attributes repeat, as
-before), and `tests/invariants/src/lib.rs` gains only `mod remote_reach_contract;`.
-`cargo fmt --all --check` passes. All findings and verdicts below carry over unchanged.
+Security review 2026-11-10 batch 15 (GitHub #492): #519 DRUN-01 (partial), #520 DRUN-02,
+#593 RCAMB-02, #596 RCFG-01 (partial, accepted residual), #598 RCFG-03. The diff adds
+`LimitCORE=0` to both units and a start-up `setrlimit(RLIMIT_CORE, 0, 0)` plus
+`PR_SET_DUMPABLE 0` in both binaries (safe `nix` calls, no `unsafe`), `MemorySwapMax=0` and a
+namespace-free seccomp subset to the `soos-remote` user unit, 18 `-`-prefixed
+`InaccessiblePaths=` entries over root manager and varlink sockets in the daemon unit, and owner,
+mode, `O_NOFOLLOW` and parent-directory checks on `remote.toml` (new `ConfigError::Insecure`,
+exit 78). The two partial findings carry a written rationale (ADR 2026-11-20, walkthrough 270
+section 9, Docs residual sections). No PAM code is touched. No existing test assertion is
+changed. No CRITICAL or MAJOR finding.
 
-Previous round summary:
+## 2. Test Changes (mechanical listing from step 3)
 
-Round 4 (second post-rebase) review of security batch 4 (GitHub #481: findings #517, #591, #595,
-#607, #613, #637; caveat #539). Round 3 approved the batch on merge-base `0cd12be` (tip
-`d94c008`). The branch was rebased onto `5cdd9c8`, which brings batch 2 (#651: per-login
-`LimitKey::Tailnet(TailnetCaller)`, caller-bound tailnet challenge pools) and batch 1 (#656:
-`fail_unlock(key, class)`, `audit::lock_requested(path)`). Real code conflicts were resolved
-in `crates/remote/src/{auth.rs,challenge.rs,server.rs,audit.rs}`,
-`crates/remote/tests/common/harness.rs`, `crates/remote/tests/tailnet_caller_tests.rs` and
-`Docs/REMOTE_COMPANION.md`; glue commit `69c1a86`. The full raw diff against the new
-merge-base was re-read, and the sorted change lines of `git diff 0cd12be d94c008` and
-`git diff 5cdd9c8 HEAD` were compared: every difference is either the excluded plan-evaluator
-report, the merge with the batch 1/2 shapes listed below, or reworded doc comments.
+Test files touched:
+- `crates/daemon/tests/core_dump_protection_tests.rs` (new)
+- `crates/daemon/tests/systemd_hardening_tests.rs` (additions only: one helper and three tests)
+- `crates/remote/tests/config_permission_tests.rs` (new)
+- `crates/remote/tests/process_guard_tests.rs` (new)
+- `tests/docker/systemd_unit_acceptance_test.sh` (the expected-property array line is extended
+  with `"LimitCORE=0"`, and one `InaccessiblePaths` check is added): strictly additive
+- `tests/invariants/src/lib.rs` (new module registration) and
+  `tests/invariants/src/unit_hardening_contract.rs` (new)
 
-## 2. Test Changes
-
-Mechanical listing (step 3) on the frozen patch:
-
-- Test files touched: `crates/remote/tests/common/camera.rs`, `crates/remote/tests/common/harness.rs`
-  (two optional `Options` fields, `gates` and `kill_switch`, applied only when `Some`,
-  next to batch 2's `extra_logins`; no existing caller changes behaviour), new
-  `crates/remote/tests/remote_reach_tests.rs` (RPR1-RPR8, RPR7b), new
-  `tests/invariants/src/remote_reach_contract.rs` (RPR9) and its `mod` line, and
-  `crates/remote/tests/tailnet_caller_tests.rs` (batch 2 test).
-- Removed/changed assertions: one, `tailnet_caller_tests.rs:256`
-  (`test_rti2_auth_limiter_keys_are_per_tailnet_caller`):
-  `assert!(!auth.locked_out(LimitKey::FunnelSession, t0))` →
-  `assert!(!auth.locked_out(LimitKey::FunnelSession([0; 32]), t0))`. Setup-only: the variant
-  became a tuple variant in this batch (GitHub #607), the predicate and expected value are
-  identical, and an untouched session bucket is still asserted not locked out while tailnet
-  caller `a` is. Not a weakening. The other two `^-` hits are documentation table rows of
-  `Docs/REMOTE_COMPANION.md`.
-- New escape hatches (`#[ignore]`, `should_panic`, tolerance): none. No inline `mod tests` change.
+Removed or changed assertions (`^-` lines with assert, `#[test]`, proptest or should_panic):
+**none**. New escape hatches (`#[ignore]`, `should_panic`, tolerance, epsilon): **none**.
+Inline `mod tests` changes: **none**. The only removed line under `tests/` is the Docker array
+line, re-added with one more expected value (stricter). No contract migration was needed; the
+batch-3 default-migration exception is not used.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Limiter keys: `LimitKey::Tailnet(TailnetCaller)` (batch 2) and `LimitKey::FunnelSession([u8; 32])`
-  (this batch) coexist; `window()` handles each arm separately. Tailnet keys go straight to the
-  map (bounded by the allowed logins); session keys go through `make_room_for_session_key`,
-  which drops ended windows, then evicts the oldest session key once `MAX_WEB_SESSIONS`
-  remain, and a read with `create = false` never inserts. Both maps are therefore bounded by
-  `|allowed_logins| + MAX_WEB_SESSIONS`. `unlock_key()` returns the per-login tailnet key and
-  the per-session Funnel key; it is used by unlock options, unlock, register and camera, and
-  every `fail_unlock(key, class)` call passes that key. PASS.
-- Challenge pools: `(Funnel, Unlock, WebSession(h))` is moved out of `Pool::Authenticated`
-  into `Pool::PerSession(h)` (per session `MAX_PENDING_CHALLENGES`, whole pool
-  `MAX_PENDING_CHALLENGES × MAX_WEB_SESSIONS`, refuse instead of evict), next to batch 2's
-  `Pool::Caller`. The session match uses `ct_eq`. The struct doc bound
-  `4 × MPC + 2 × MPTC + MPC × MWS + MPALC` matches the pools. PASS.
-- Lock gate: `LockGates` keeps one entry per caller (`Tailnet`, or one Funnel session),
-  prunes by `MIN_LOCK_INTERVAL_MS`, bounded to `MAX_WEB_SESSIONS + 1`. `lock_route` applies
-  `allow_lock` and `allow_lock_funnel` before `lock_flow(shared, class, caller)`, which keeps
-  batch 1's single `audit::lock_requested(class)` call; the batch no longer adds its own lock
-  audit line (`grep` finds exactly one call site and one `LOCK_META`). PASS.
-- Kill switch: `kill_switch_engaged` (lstat, fail closed) is checked in unlock options, unlock
-  route, right before `UnlockSession`, camera options, camera start, before a stream token is
-  redeemed, and in the periodic view check. Service wires `KILL_SWITCH_PATH` and the
-  configured gates (`main.rs:622-623`). PASS.
-- Registers: `AI/DECISIONS.md` holds the batch 4 ADR once; no conflict marker in the tree.
+- Caveat G302-02: looked for any directive in `packaging/soos-remote.service` that implies
+  `PrivateUsers=` in a user manager. The added lines are `LimitCORE=` (rlimit),
+  `MemorySwapMax=` (cgroup), `SystemCallFilter=`, `SystemCallErrorNumber=` and
+  `RestrictNamespaces=` (seccomp only); none needs a mount or user namespace. UHD9 locks the
+  whole forbidden family (Protect*, Private*, *Paths=, TemporaryFileSystem=, Root*, MountFlags=,
+  CapabilityBoundingSet=). PASS.
+- Seccomp allow list against needs: `soos-remote` spawns only `journalctl`
+  (`crates/remote/src/journal.rs:852`); `execve`/`clone3`, `prctl`, `setrlimit`, sockets and
+  epoll are in `@system-service`; a single allow-list line (UHD8) prevents a later deny list
+  from removing them. PASS.
+- `PR_SET_DUMPABLE 0` side effects: a non-dumpable process gets a root-owned `/proc/<pid>`.
+  The daemon identifies the companion through `/proc/<pid>/cgroup` (`preview_peer.rs`,
+  `session_policy.rs:461`), which is mode 0444 and not ptrace-gated, so the camera-view origin
+  check keeps working. The daemon's own `/proc/self/fd/<fd>` use (`socket.rs:174`, `:199`) is
+  same-thread-group access, which the kernel allows regardless of dumpability. `soos-remote`
+  reads no procfs path. PASS.
+- Daemon `InaccessiblePaths=`: nothing the daemon uses is hidden; the notify socket
+  (`Type=notify`), journal, userdb (NSS), `/run/systemd/sessions` and the system bus (presence)
+  stay reachable (UHD2 asserts it). The unit uses no `LoadCredential=`, so hiding
+  `io.systemd.Credentials` is safe. Every entry has the `-` prefix, so a socket missing on an
+  older systemd cannot fail the start. The 18-entry count in the Docs matches the unit. PASS.
+- `remote.toml` checks: owner and mode on the open descriptor (`fstat`), `O_NOFOLLOW` mapped
+  from `ELOOP` to `Insecure`; the parent-directory rule is identical to
+  `credentials::check_parent_dir`, so no install the stores already accept is newly refused;
+  `scripts/setup.sh` already writes the file through `umask 077` + `mktemp` and refuses a
+  group/world-writable config directory. Both start-up reads (`main.rs:191`, `:201`) go through
+  the checked function, and no other crate calls `load_config`. Read bits are deliberately
+  allowed (the verifier's optional warning on `0o044` is not adopted; acceptable). PASS.
+- Scope: limited to the five findings of #492 (units, start-up of the two binaries,
+  `remote.toml` loading, docs). PASS.
+
 ### PAM Concurrency & Deadlines
-- No change under `crates/pam`. Lock flow keeps `LOCK_FLOW_DEADLINE_MS`; the camera lock gate
-  reuses `fresh_read` (bounded logind calls) → PASS.
+- `crates/pam` is untouched; no blocking call is added to any PAM path. PASS (not applicable).
+
 ### Panic Safety & Fail-Closed
-- No new `unwrap`/`expect`/indexing in production code; lock-state read failure ends a view
-  (`SessionUnlocked`) or refuses a start (`503`); kill-switch `lstat` errors are engaged → PASS.
+- New production code has no `unwrap`/`expect`/`panic!`/indexing; `disable_core_dumps` maps
+  errors to booleans and logs; `check_config_dir` maps every I/O error to `Unreadable` or
+  `Insecure`. Tried: a missing parent gives `Unreadable`; a directory given as the config path
+  gives `Unreadable` (tested); a dangling link gives `Insecure` (tested). No error path leads to
+  an accepted configuration or to any `Allow`/`PAM_SUCCESS`. PASS.
+
 ### Test Integrity & Anti-Weakening
-- See section 2: the single changed assertion keeps its predicate and expectation → PASS.
+- The new tests fail without the fix: the `systemd_hardening_tests` additions fail on the base
+  unit (no `InaccessiblePaths=`, no `LimitCORE=`); UHD5, UHD7, UHD8 and UHD9 fail on the base
+  unit and mains; `config_permission_tests` does not compile against the base (`Insecure` and
+  `load_config_with_android_for_uid` are absent), and its 0620, 0602, symlink and 0777-directory
+  cases return `Ok` with the base logic; the core-dump tests read back `getrlimit` and
+  `get_dumpable` instead of trusting the returned struct. PASS.
+- Run locally with the batch build environment: `cargo test -p soos-remote` (every binary
+  0 failed), `cargo test -p soos-daemon --test systemd_hardening_tests --test
+  core_dump_protection_tests --test swap_protection_tests` (6, 2 and 10 passed),
+  `cargo test -p soos-invariants` (928 passed), `cargo clippy -p soos-remote -p soos-daemon -p
+  soos-invariants --all-targets -- -D warnings` clean, `cargo fmt --check` clean. UHD12 (Docker,
+  systemd as PID 1) was not run locally; the matrix marks it pending and CI runs it.
+
 ### Memory, Bounds & Secrets
-- Session hashes redacted in `Debug` of `LimitKey` and `LockCaller`; the lock audit line
-  carries the path class only; the unlock audit line is batch 1's (credential hash, no secret);
-  all new maps/vectors bounded → PASS.
+- The read stays bounded by `MAX_CONFIG_BYTES + 1` after the new checks. The new log lines are
+  fixed text plus two booleans; no path, login, key or frame is logged. The `Insecure` message
+  is fixed English text (tested). No `unsafe` is added (`process_guard.rs` is in a
+  `forbid(unsafe_code)` crate and uses safe `nix`). PASS.
+
 ### Supply Chain & Automation
-- No dependency, `deny.toml` or workflow change. `scripts/setup.sh` changes one message string → PASS.
+- Only change: `nix` gains the `process` and `resource` features of the workspace-pinned
+  version (no new crate, no new source). No workflow change. PASS.
+
 ### English-Only Policy
-- All added text is English → PASS.
+- Code, comments, docs, ADR, walkthrough and matrix rows are English. Added lines were scanned
+  for user names, home paths and private review material: none found. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-Carried over from rounds 2 and 3 (code unchanged):
-
-- **[MINOR]** `Docs/REMOTE_COMPANION.md` (camera lock rule) — "cannot watch the owner working at
-  the unlocked PC" overclaims: a passkey holder can lock remotely, then view the locked session
-  until the owner unlocks (ends at the next 5 s check). Name this residual and
-  `allow_lock_funnel = false`.
-- **[MINOR]** `crates/remote/src/server.rs` (`camera_stream`) — the lock state is checked at
-  start and then at stream start + 5 s; a session unlocking between start and redemption can be
-  viewed for about 5 s. Consider the lock gate before `runtime.begin`.
-- **[MINOR]** `crates/remote/src/server.rs:572` — "One fresh view (D8)." now heads the rustdoc of
-  `kill_switch_engaged`; `fresh_view` lost its doc line.
-- **[MINOR]** `Docs/DISTRIBUTION_DEPLOYMENT.md` wrapper — `${XDG_RUNTIME_DIR:?}` exits without
-  starting the locker when unset; add a fallback or a sentence.
-- **[SUGGESTION]** File the deferred items (#591 on-screen sign, daemon-side lock-state mirror
-  #595, per-session camera challenge pool, permissive `ServerState::new` default) as follow-ups.
-
-New in this round:
-
-- **[SUGGESTION]** `crates/remote/src/server.rs` (`LockCaller::Tailnet`) — the lock gate keeps
-  one bucket for every tailnet login, while batch 2 keys the passkey limiters per login. Harmless
-  (2 s interval, lock only), but a per-login `LockCaller::Tailnet(TailnetCaller)` would be
-  consistent.
+- **[SUGGESTION]** `crates/remote/src/config.rs:1096` — `check_config_dir` re-stats the parent
+  by path (a linked parent is followed). This matches `credentials::check_parent_dir`, and the
+  file itself is checked on its descriptor, so it is acceptable; an `O_DIRECTORY | O_NOFOLLOW`
+  open of the parent would be stricter if the stores are tightened together later.
+- **[SUGGESTION]** `crates/remote/src/main.rs:151` — the incomplete-protection warning does not
+  say which layer failed (the daemon variant logs both booleans); logging them would help
+  diagnosis.
+- **[SUGGESTION]** The `soos-remote` seccomp filter and `MemorySwapMax=0` have no runtime
+  evidence yet (the Docker part 4 checks the daemon unit's loaded properties; the user unit is
+  not started under systemd in CI). A real-host check of the camera view and the
+  failed-password alerts under the new filter should be recorded before closing #593 and #596.
 
 ## 5. Final Verdict
-
-No CRITICAL or MAJOR finding. The conflict resolution keeps batch 2's per-login tailnet keys and
-caller pools, batch 1's `fail_unlock(key, class)` and single lock audit line, and the batch 4
-per-session keys, pools, gates and kill-switch checks; all maps stay bounded and no assertion
-was weakened.
 
 **VERDICT: APPROVED**
