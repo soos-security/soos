@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 pub mod args;
+pub mod audit;
 pub mod error;
 pub mod guided_enrollment;
 pub mod html_report;

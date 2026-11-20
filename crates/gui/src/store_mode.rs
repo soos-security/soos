@@ -52,6 +52,13 @@ pub enum GuiStoreError {
     /// The developer key or store could not be opened.
     #[error("cannot open the developer store: {0}")]
     Store(#[from] BiometricStoreError),
+    /// `--dev-store` is, contains, or lies inside the system key or template directory
+    /// (GitHub #551, GUI-06): its templates would reach PAM.
+    #[error(
+        "--dev-store must be separate from the system store (it is, contains or lies inside \
+         the system key or template directory): {0}"
+    )]
+    DevStoreOverlapsSystemStore(PathBuf),
 }
 
 impl GuiStore {
@@ -99,6 +106,7 @@ pub fn resolve_gui_store(
         if !dir.is_absolute() {
             return Err(GuiStoreError::RelativeDevStore(dir.to_path_buf()));
         }
+        refuse_system_overlap(dir, key_file, biometrics_dir)?;
         create_private_dir(dir)?;
         let key = MasterKey::load_or_create(dir.join(DEV_STORE_KEY_FILE))?;
         let store = BiometricStore::new(dir.join(DEV_STORE_BIOMETRICS_DIR), key)?;
@@ -119,6 +127,71 @@ pub fn resolve_gui_store(
             );
             Ok(GuiStore::Polkit)
         }
+    }
+}
+
+/// Refuses a `--dev-store` directory that is, contains, or lies inside the directory of the
+/// system key or the system template directory (GitHub #551, GUI-06), before anything is
+/// created or opened.
+///
+/// Paths are compared after resolving symbolic links, `.` and `..` (the longest existing
+/// prefix is canonicalized, the remaining components appended), and existing directories
+/// are also compared by device and inode (bind mounts).
+fn refuse_system_overlap(
+    dir: &Path,
+    key_file: &Path,
+    biometrics_dir: &Path,
+) -> Result<(), GuiStoreError> {
+    let dev = resolve_path(dir);
+    let system_dirs = [
+        key_file.parent().map(resolve_path),
+        Some(resolve_path(biometrics_dir)),
+    ];
+    for system in system_dirs.into_iter().flatten() {
+        let overlaps =
+            dev.starts_with(&system) || system.starts_with(&dev) || same_directory(&dev, &system);
+        if overlaps {
+            return Err(GuiStoreError::DevStoreOverlapsSystemStore(
+                dir.to_path_buf(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Canonicalizes the longest existing prefix of `path` and appends the remaining normal
+/// components (`.` dropped, `..` applied lexically to the remainder).
+fn resolve_path(path: &Path) -> PathBuf {
+    let mut existing = path.to_path_buf();
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(canonical) = existing.canonicalize() {
+            let mut out = canonical;
+            for part in rest.iter().rev() {
+                if part == ".." {
+                    out.pop();
+                } else if part != "." {
+                    out.push(part);
+                }
+            }
+            return out;
+        }
+        match (existing.file_name(), existing.parent()) {
+            (Some(name), Some(parent)) => {
+                rest.push(name.to_os_string());
+                existing = parent.to_path_buf();
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
+/// Whether both paths exist and name the same directory (device and inode).
+fn same_directory(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
     }
 }
 

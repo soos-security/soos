@@ -12,7 +12,7 @@
 
 use crate::crypto::{decrypt_template_payload, encrypt_template_payload, MasterKey, PayloadFormat};
 use crate::error::BiometricStoreError;
-use crate::template::{BiometricTemplate, TemplateMetadata};
+use crate::template::{BiometricTemplate, TemplateAccount, TemplateMetadata};
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 use std::fs::{DirBuilder, File, Metadata, OpenOptions};
@@ -454,6 +454,26 @@ impl BiometricStore {
         let metadata = TemplateMetadata::from_cbor(&decrypted_bytes)?;
         check_uid(uid, metadata.uid)?;
         Ok(Some(metadata))
+    }
+
+    /// Reads the account name recorded in a user's template, without keeping the embedding
+    /// (GitHub #499, BSTO-01).
+    ///
+    /// The file is size-bounded, authenticated and its metadata validated (including the UID
+    /// check) exactly like [`BiometricStore::get_metadata`]; a recorded name must be valid.
+    /// Returns `Ok(None)` if no template exists.
+    pub fn get_template_account(
+        &self,
+        uid: u32,
+    ) -> Result<Option<TemplateAccount>, BiometricStoreError> {
+        let Some((decrypted_bytes, _format)) = self.read_decrypted(uid)? else {
+            return Ok(None);
+        };
+        let metadata = TemplateMetadata::from_cbor(&decrypted_bytes)?;
+        check_uid(uid, metadata.uid)?;
+        let account = TemplateAccount::from_cbor(&decrypted_bytes)?;
+        check_uid(uid, account.uid)?;
+        Ok(Some(account))
     }
 
     /// Reports the envelope format of a user's template (GitHub #266, STO-22).

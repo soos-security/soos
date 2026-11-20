@@ -148,7 +148,40 @@ soos-gui --mock --dev-store "$HOME/.local/share/soos-dev"   # hardware-free deve
 the mock models carry the production model id, so they must never be imported into the system
 store; `soos-gui --mock` alone is a usage error.
 
-Verification: `crates/gui/tests/import_privacy_tests.rs` (matrix rows ISE1–ISE4).
+`--dev-store` must be separate from the system store (GitHub #551, GUI-06): a directory that is,
+contains or lies inside the directory of `--key-file` or `--biometrics-dir` is refused with
+`GuiStoreError::DevStoreOverlapsSystemStore` before anything is created or opened. Paths are
+compared after resolving symbolic links, `.` and `..` (longest existing prefix), and existing
+directories also by device and inode, so `--dev-store /var/lib/soos`, `/var/lib/soos/.` or a link
+to it cannot turn the developer store into the system store.
+
+Verification: `crates/gui/tests/import_privacy_tests.rs` (matrix rows ISE1–ISE4),
+`crates/gui/tests/enrollment_target_tests.rs` (row EAB10).
+
+### Enrollment target (GitHub #547, GUI-01)
+
+The guided enrollment card has a single target input, **Account to enroll**: the typed name is
+resolved through the account database (`getpwnam_r`) and the line under the field shows the
+result read-only (`Template for <name> (UID <n>)`, or why it cannot be used). There is no typed
+UID. At Save the name is resolved again and the template is written for that UID only
+(`crates/gui/src/enrollment_target.rs`):
+
+- an empty field, an unknown account or an unreadable account database refuses the Save;
+- the field starts with the invoking user under the `soos-enroll` rule (`resolve_default_target_uid`:
+  the real UID of a normal session, `SUDO_UID` / `PKEXEC_UID` in a root session); in a root session
+  without an invoking user it starts empty, so root is never an implicit target (typing `root` is
+  an explicit choice);
+- when the resolved UID already has a listed template, the first Save only warns (naming the
+  account) and the button becomes **Replace the Existing Template**; the second click replaces it.
+  Changing the name cancels the confirmation. The check uses the listed profiles: a template
+  created after the last refresh is still replaced (the Polkit import always passes `--yes`), and
+  the write is audited;
+- the direct (system or developer store) path binds the template to the resolved account name;
+  the Polkit path imports with `--uid <resolved UID>` and `soos-enroll import` binds the name;
+- a direct system-store save sends the same value-free journal record as `soos-enroll`
+  (`SYSLOG_IDENTIFIER=soos-gui`, `Docs/ENROLLMENT_CLI.md` "Audit record of template writes").
+
+Verification: `crates/gui/tests/enrollment_target_tests.rs` (row EAB9).
 
 ## 1c. Guided Enrollment Liveness (GitHub #217 / #218)
 

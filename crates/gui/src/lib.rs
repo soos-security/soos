@@ -16,6 +16,7 @@ pub mod camera_mode;
 pub mod camera_source;
 pub mod camera_status;
 pub mod daemon_control;
+pub mod enrollment_target;
 pub mod feature_control;
 pub mod header;
 pub mod ipc_camera;

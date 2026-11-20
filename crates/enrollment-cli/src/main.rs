@@ -13,6 +13,7 @@ use clap::Parser;
 
 use soos_enrollment_cli::args::{resolve_target_uid, Cli, Commands, OutputFormat};
 use soos_enrollment_cli::error::EnrollmentCliError;
+use soos_enrollment_cli::service::{format_account_warnings, MOCK_EMBEDDING_MODEL_ID};
 use soos_enrollment_cli::{
     build_evidence_for_migration, build_full_service_with_notes, build_store_only,
     build_templates_for_migration, check_privileges, format_enrolled_json, format_migration_json,
@@ -109,6 +110,13 @@ fn run() -> Result<(), EnrollmentCliError> {
                     args.model_id, args.model_version
                 );
             }
+            if cli.mock {
+                eprintln!(
+                    "[WARN] --mock: the capture and the embedding are simulated. The template \
+                     is recorded under model '{MOCK_EMBEDDING_MODEL_ID}', which soos-daemon \
+                     refuses, and never replaces a real template."
+                );
+            }
             let service = build_camera_service(&cli)?;
             let outcome = service.enroll(args, |summary| {
                 println!("\n=== Biometric Enrollment Summary ===");
@@ -187,6 +195,11 @@ fn run() -> Result<(), EnrollmentCliError> {
         Commands::List(args) => {
             let service = build_store_only(&cli)?;
             let summaries = service.list(args)?;
+            // GitHub #499: templates whose account no longer owns the UID (or that record no
+            // account) are flagged on standard error; the JSON document stays unchanged.
+            for line in format_account_warnings(&service.list_account_bindings()?) {
+                eprintln!("{line}");
+            }
 
             match args.format {
                 OutputFormat::Table => {

@@ -901,7 +901,9 @@ Safety rules of the harness (GitHub #163, #168):
 - **Real enrollment.** Templates are created by `soos-enroll --mock enroll --username
   testuser --yes` (mock camera, synthetic inference, real encrypted store); the scripts
   assert `/var/lib/soos/biometrics/<uid>.cbor.enc` is `600 root:root` and that
-  `soos-enroll --mock verify` accepts it.
+  `soos-enroll --mock verify` accepts it. Such a template records the reserved model id
+  `soos_mock_embedding`, which the real `soos-daemon` refuses (GitHub #524); the PAM steps use
+  `tests/docker/mock_daemon.py`.
 - **Rollback matches the install.** After a native package install the scripts record the
   install mode (`deb`, `rpm`, `pkgbuild`), so rollback removes the package through the
   package manager instead of deleting its files behind its back.

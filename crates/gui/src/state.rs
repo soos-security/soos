@@ -16,6 +16,9 @@ use soos_inference_ort::{FaceDetection, PadResult};
 use soos_vision::pose::HeadPose;
 use zeroize::Zeroizing;
 
+use crate::enrollment_target::{
+    process_default_enrollment_username, EnrollmentTarget, EnrollmentTargetError,
+};
 use crate::worker::GuiEnrollmentFeedback;
 
 /// Captured frame telemetry and neural model outputs ready for UI rendering.
@@ -81,10 +84,16 @@ pub struct EnrollmentGuiState {
     pub session: Option<GuidedEnrollmentSession>,
     /// Whether enrollment is currently actively sampling.
     pub is_active: bool,
-    /// Target username to enroll.
+    /// Account to enroll (GitHub #547): the only target input; its UID is resolved from the
+    /// account database when the template is saved, never typed.
     pub target_username: String,
-    /// Target numeric UID.
-    pub target_uid: u32,
+    /// UID whose listed template the next Save click replaces: set when Save first found a
+    /// template for the resolved account (the button then reads "Replace"), cleared when the
+    /// username changes or the template is saved.
+    pub replacement_armed: Option<u32>,
+    /// Resolution of `target_username` shown read-only under the field, cached until the
+    /// field changes: `(field value, resolution)`.
+    pub resolved_target: Option<(String, Result<EnrollmentTarget, EnrollmentTargetError>)>,
     /// Last feedback received from state machine.
     pub last_feedback: Option<GuiEnrollmentFeedback>,
     /// Generated composite embedding ready for encryption and storage.
@@ -95,17 +104,13 @@ pub struct EnrollmentGuiState {
 
 impl Default for EnrollmentGuiState {
     fn default() -> Self {
-        let current_uid = nix::unistd::getuid().as_raw();
-        let username = match nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(current_uid)) {
-            Ok(Some(u)) => u.name,
-            _ => "user".to_string(),
-        };
-
+        // GitHub #547: the invoking user, never an implicit root (empty field instead).
         Self {
             session: None,
             is_active: false,
-            target_username: username,
-            target_uid: current_uid,
+            target_username: process_default_enrollment_username(),
+            replacement_armed: None,
+            resolved_target: None,
             last_feedback: None,
             composite_embedding: None,
             status_message: None,

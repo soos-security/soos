@@ -191,6 +191,14 @@ Recorded as ADR 2026-09-30 "Bounded Template Reads and Metadata-Only Listing".
 - At most `MAX_ENROLLMENT_PROBE_ENTRIES` (4096) entries are examined, non-UTF-8 names included: exactly 4096 non-matching entries give `false`, one more is `BiometricStoreError::InvalidPath`. A directory that cannot be listed (missing included) is `BiometricStoreError::Io`, never `false`.
 - A file with a template name counts even if it cannot be decrypted; the caller's per-UID `get` reports it later. `list_enrolled` (diagnostic API: unbounded, accepts non-canonical names) is not used for this.
 
+### 3.7 Account Binding (GitHub #499, BSTO-01)
+
+A template records the account name it was enrolled for: `BiometricTemplate::account: Option<String>`, set with `with_account(name)` (validated by `validate_account_name`: non-empty, at most `MAX_ACCOUNT_NAME_LEN` = 256 bytes, no ASCII control character, `:` or `/`). The name is a CBOR field of the plaintext, so it is authenticated by AES-GCM like the embedding; the AAD stays `template_aad(uid)` and the envelope format is unchanged. The field is serialized only when present: a template without a name keeps the exact bytes written before this change and reads back with `account == None` (`from_cbor` validates a present name). `TemplateMetadata` ignores the field.
+
+- `get_template_account(uid) -> Result<Option<TemplateAccount>, _>` reads the recorded name like `get_metadata` (bounded, authenticated, UID-checked) without keeping the embedding.
+- `classify_account_binding(recorded, current) -> AccountBinding` is the pure rule shared by `soos-daemon` and `soos-enroll`: `Unbound` without a recorded name, `NoAccount` when the UID has no current owner, `Bound` on an exact byte match, `Mismatch` otherwise; `AccountBinding::is_usable` is true for `Bound` and `Unbound`.
+- Residual (ADR 2026-11-20 "Templates Bound to the Account Name; Explicit Enrollment Targets", caveat `G202-04`): the name is the only account identity bound; an account re-created with the same name and UID matches again.
+
 ---
 
 ## 4. Public API & Usage

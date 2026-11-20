@@ -498,6 +498,16 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
                 last_drop = SkipReason::AccountRefused;
                 continue;
             };
+            // GitHub #499 (BSTO-01): a template recorded for another account than the
+            // session owner (UID reused after an account deletion) is never scanned.
+            if template
+                .account
+                .as_deref()
+                .is_some_and(|recorded| recorded != user_name.as_str())
+            {
+                last_drop = SkipReason::AccountRefused;
+                continue;
+            }
             if self.check_account(&user_name, entry.uid).await != AccountState::Usable {
                 last_drop = SkipReason::AccountRefused;
                 continue;

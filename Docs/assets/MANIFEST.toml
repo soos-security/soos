@@ -4,7 +4,7 @@
 [[asset]]
 path = "screenshots/gui-guided-enrollment.png"
 generator = "soos-gui readme_snapshots"
-sha256 = "53bde5380e1f9d1e2010395ae3ff70f61896d3d8f6e545e9a8e31305e2de989e"
+sha256 = "b3c798c36c4e8a09d5b597fc37e7d09040d0a7e07dc4c75c9e9a3e744f52d822"
 source = "synthetic"
 
 [[asset]]

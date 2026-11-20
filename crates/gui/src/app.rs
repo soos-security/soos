@@ -18,6 +18,7 @@ use arc_swap::ArcSwapOption;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 use soos_biometric_store::BiometricTemplate;
 use soos_camera_v4l::{CameraManager, CameraStatus};
+use soos_enrollment_cli::audit;
 use soos_enrollment_cli::guided_enrollment::{EnrollmentStep, EnrollmentStepFeedback};
 use soos_enrollment_cli::service::EnrolledUserSummary;
 use soos_vision::VisionPipeline;
@@ -28,6 +29,10 @@ use crate::camera_source::{
 };
 use crate::camera_status::{camera_status_banner, render_status_banner};
 use crate::daemon_control::{DaemonMonitor, DaemonState, SystemctlProbe, DAEMON_POLL_INTERVAL};
+use crate::enrollment_target::{
+    replacement_needs_confirmation, resolve_enrollment_target, system_uid_of, EnrollmentTarget,
+    EnrollmentTargetError,
+};
 use crate::feature_control::{
     FeatureAction, FeatureOutcome, FeaturePaths, FeatureRunner, FeatureRunnerError,
     SystemFeatureExecutor, SystemProgramRunner,
@@ -106,6 +111,8 @@ pub struct SoosApp {
     /// Username shown in the success message of the store enrollment in flight, captured when
     /// the task is submitted (the username field may be edited while the save runs).
     pending_store_username: Option<String>,
+    /// Whether the pending direct store write replaces a listed template (audit record).
+    pending_store_replaced: bool,
     daemon_message: Option<(String, bool)>,
     last_camera_status: Option<CameraStatus>,
 
@@ -235,6 +242,7 @@ impl SoosApp {
             tasks,
             store_tasks,
             pending_store_username: None,
+            pending_store_replaced: false,
             daemon_message: None,
             last_camera_status: None,
             camera_source: None,
@@ -430,10 +438,13 @@ impl SoosApp {
                 }
                 PrivilegedOutcome::TemplateImported { uid, result } => match result {
                     Ok(()) => {
+                        let username = self
+                            .pending_store_username
+                            .take()
+                            .unwrap_or_else(|| format!("UID {uid}"));
                         self.enrollment.status_message = Some((
                             format!(
-                                "User {} (UID {uid}) enrolled successfully into system store! Ready for PAM unlock.",
-                                self.enrollment.target_username
+                                "User {username} (UID {uid}) enrolled successfully into system store! Ready for PAM unlock."
                             ),
                             false,
                         ));
@@ -577,11 +588,28 @@ impl SoosApp {
             match outcome {
                 StoreTaskOutcome::Enrolled { uid, result } => match result {
                     Ok(()) => {
-                        let target = if matches!(self.store, GuiStore::Developer { .. }) {
-                            "the developer store (not used by PAM)"
-                        } else {
+                        let system = matches!(self.store, GuiStore::System(_));
+                        let target = if system {
                             "the system store"
+                        } else {
+                            "the developer store (not used by PAM)"
                         };
+                        let replaced = std::mem::take(&mut self.pending_store_replaced);
+                        if system {
+                            // GitHub #500: the direct system-store write is audited like
+                            // `soos-enroll` (value-free journal record).
+                            audit::emit(
+                                &audit::AuditSink::system(),
+                                &audit::TemplateAuditRecord {
+                                    op: audit::TemplateAuditOp::Enroll,
+                                    uid,
+                                    account: self.pending_store_username.clone(),
+                                    replaced,
+                                    invoker_uid: audit::invoker_uid(),
+                                    tool: "soos-gui",
+                                },
+                            );
+                        }
                         let message = match self.pending_store_username.take() {
                             Some(username) => format!(
                                 "User {username} (UID {uid}) enrolled successfully into {target}."
@@ -594,6 +622,7 @@ impl SoosApp {
                     }
                     Err(e) => {
                         self.pending_store_username = None;
+                        self.pending_store_replaced = false;
                         self.enrollment.status_message =
                             Some((format!("Failed to save the template: {e}"), true));
                     }
@@ -1448,42 +1477,41 @@ impl SoosApp {
             );
                 ui.add_space(12.0);
 
-                // Target account: username and UID side by side.
-                let gap = 8.0;
-                let full_w = ui.available_width();
-                let uid_w = (full_w * 0.36).clamp(64.0, 120.0);
-                let name_w = (full_w - uid_w - gap).max(60.0);
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(gap, 4.0);
-                    ui.vertical(|ui| {
-                        ui.set_width(name_w);
-                        ui.label(
-                            egui::RichText::new("Username")
-                                .size(theme::F_SMALL)
-                                .color(theme::INK_MUTED),
-                        );
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.enrollment.target_username)
-                                .desired_width(name_w)
-                                .margin(egui::Margin::symmetric(10, 7))
-                                .text_color(theme::INK),
-                        );
-                    });
-                    ui.vertical(|ui| {
-                        ui.set_width(uid_w);
-                        ui.label(
-                            egui::RichText::new("Target UID")
-                                .size(theme::F_SMALL)
-                                .color(theme::INK_MUTED),
-                        );
-                        ui.visuals_mut().widgets.inactive.weak_bg_fill = theme::WHITE;
-                        ui.visuals_mut().widgets.inactive.bg_fill = theme::WHITE;
-                        ui.add_sized(
-                            [uid_w, 30.0],
-                            egui::DragValue::new(&mut self.enrollment.target_uid),
-                        );
-                    });
-                });
+                // Target account (GitHub #547): the username is the only input; the UID is
+                // resolved from the account database and shown read-only.
+                ui.label(
+                    egui::RichText::new("Account to enroll")
+                        .size(theme::F_SMALL)
+                        .color(theme::INK_MUTED),
+                );
+                let field_w = ui.available_width();
+                let edited = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.enrollment.target_username)
+                            .desired_width(field_w)
+                            .margin(egui::Margin::symmetric(10, 7))
+                            .text_color(theme::INK),
+                    )
+                    .changed();
+                if edited {
+                    self.enrollment.replacement_armed = None;
+                }
+                let (resolved_line, resolved_ok) = match self.resolved_target() {
+                    Ok(target) => (
+                        format!("Template for {} (UID {})", target.username, target.uid),
+                        true,
+                    ),
+                    Err(e) => (e.to_string(), false),
+                };
+                ui.label(
+                    egui::RichText::new(resolved_line)
+                        .size(theme::F_SMALL)
+                        .color(if resolved_ok {
+                            theme::INK_MUTED
+                        } else {
+                            theme::DANGER
+                        }),
+                );
 
                 ui.add_space(14.0);
 
@@ -1584,103 +1612,151 @@ impl SoosApp {
                     }
                 }
 
-                if current_step == EnrollmentStep::Completed
-                    && ui
-                        .add(
-                            widgets::BrandButton::primary("💾 Save & Encrypt Biometric Template")
-                                .full_width(),
-                        )
-                        .clicked()
-                {
-                    // A fusion error (inconsistent or invalid samples, GitHub #183) is
-                    // surfaced instead of silently ignoring the Save click.
-                    let fused_opt = match self.worker_input.enrollment_session.lock() {
-                        Ok(session_guard) => match session_guard
-                            .as_ref()
-                            .map(|session| session.compute_composite_embedding())
-                        {
-                            Some(Ok(embedding)) => Some(embedding),
-                            Some(Err(e)) => {
-                                self.enrollment.status_message =
-                                    Some((format!("Cannot build the template: {e}"), true));
-                                None
-                            }
-                            None => None,
-                        },
-                        Err(_) => None,
+                if current_step == EnrollmentStep::Completed {
+                    let label = if self.enrollment.replacement_armed.is_some() {
+                        "⚠ Replace the Existing Template"
+                    } else {
+                        "💾 Save & Encrypt Biometric Template"
                     };
-
-                    if let Some(fused_embedding) = fused_opt {
-                        let timestamp = SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_secs();
-
-                        let res = BiometricTemplate::new(
-                            self.enrollment.target_uid,
-                            soos_enrollment_cli::service::MODEL_ID_EMBEDDING.to_string(),
-                            soos_enrollment_cli::service::EMBEDDING_MODEL_VERSION.to_string(),
-                            timestamp,
-                            fused_embedding.clone(),
-                        );
-
-                        match res {
-                            Ok(template) => {
-                                if self.store.uses_polkit() {
-                                    // The embedding is piped to `pkexec soos-enroll import
-                                    // --file -` off the UI thread; no local copy and no
-                                    // temporary file (GitHub #154 / #156).
-                                    let action = PrivilegedAction::ImportTemplate {
-                                        uid: self.enrollment.target_uid,
-                                        embedding: fused_embedding.clone(),
-                                    };
-                                    match self.submit_task(action) {
-                                        Ok(()) => {
-                                            self.enrollment.status_message = Some((
-                                                "Importing template into the system store; \
-                                                 answer the Polkit prompt..."
-                                                    .to_string(),
-                                                false,
-                                            ));
-                                        }
-                                        Err(e) => {
-                                            self.enrollment.status_message = Some((
-                                                format!("Cannot import template: {e}"),
-                                                true,
-                                            ));
-                                        }
-                                    }
-                                } else {
-                                    // The store write may wait for the store lock held
-                                    // by `soos-enroll`: it runs on the store worker and
-                                    // its outcome arrives in
-                                    // `handle_store_task_outcomes` (GitHub #291).
-                                    let username = self.enrollment.target_username.clone();
-                                    match self.submit_store_task(StoreTask::Enroll(template)) {
-                                        Ok(()) => {
-                                            self.pending_store_username = Some(username);
-                                            self.enrollment.status_message =
-                                                Some(("Saving the template...".to_string(), false));
-                                        }
-                                        Err(e) => {
-                                            self.enrollment.status_message = Some((
-                                                format!("Cannot save the template: {e}"),
-                                                true,
-                                            ));
-                                        }
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                self.enrollment.status_message =
-                                    Some((format!("Template creation error: {e}"), true));
-                            }
-                        }
+                    if ui
+                        .add(widgets::BrandButton::primary(label).full_width())
+                        .clicked()
+                    {
+                        self.save_enrollment();
                     }
                 }
             });
         });
         ui.set_opacity(restore);
+    }
+
+    /// Resolution of the Username field, cached until the field changes (GitHub #547).
+    fn resolved_target(&mut self) -> Result<EnrollmentTarget, EnrollmentTargetError> {
+        let field = self.enrollment.target_username.clone();
+        match &self.enrollment.resolved_target {
+            Some((cached, result)) if *cached == field => result.clone(),
+            _ => {
+                let result = resolve_enrollment_target(&field, &system_uid_of);
+                self.enrollment.resolved_target = Some((field, result.clone()));
+                result
+            }
+        }
+    }
+
+    /// Saves the fused template for the account typed in the Username field (GitHub #547).
+    ///
+    /// The UID is resolved from the name at this point. A template already listed for that
+    /// UID is replaced only on a second, explicit click (the button then reads "Replace").
+    fn save_enrollment(&mut self) {
+        // The cache is bypassed: the account is resolved again at Save time.
+        self.enrollment.resolved_target = None;
+        let target = match self.resolved_target() {
+            Ok(target) => target,
+            Err(e) => {
+                self.enrollment.status_message = Some((format!("Cannot save: {e}"), true));
+                return;
+            }
+        };
+        let enrolled: Vec<u32> = self.profiles.profiles.iter().map(|p| p.uid).collect();
+        if replacement_needs_confirmation(target.uid, &enrolled, self.enrollment.replacement_armed)
+        {
+            self.enrollment.replacement_armed = Some(target.uid);
+            self.enrollment.status_message = Some((
+                format!(
+                    "{} (UID {}) already has a face template. Check that {} is the person \
+                     in front of the camera, then click \"Replace\" to overwrite it.",
+                    target.username, target.uid, target.username
+                ),
+                true,
+            ));
+            return;
+        }
+        let replacing = enrolled.contains(&target.uid);
+
+        // A fusion error (inconsistent or invalid samples, GitHub #183) is surfaced instead
+        // of silently ignoring the Save click.
+        let fused_opt = match self.worker_input.enrollment_session.lock() {
+            Ok(session_guard) => match session_guard
+                .as_ref()
+                .map(|session| session.compute_composite_embedding())
+            {
+                Some(Ok(embedding)) => Some(embedding),
+                Some(Err(e)) => {
+                    self.enrollment.status_message =
+                        Some((format!("Cannot build the template: {e}"), true));
+                    None
+                }
+                None => None,
+            },
+            Err(_) => None,
+        };
+        let Some(fused_embedding) = fused_opt else {
+            return;
+        };
+
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let res = BiometricTemplate::new(
+            target.uid,
+            soos_enrollment_cli::service::MODEL_ID_EMBEDDING.to_string(),
+            soos_enrollment_cli::service::EMBEDDING_MODEL_VERSION.to_string(),
+            timestamp,
+            fused_embedding.clone(),
+        )
+        .and_then(|template| template.with_account(target.username.clone()));
+        let template = match res {
+            Ok(template) => template,
+            Err(e) => {
+                self.enrollment.status_message =
+                    Some((format!("Template creation error: {e}"), true));
+                return;
+            }
+        };
+
+        if self.store.uses_polkit() {
+            // The embedding is piped to `pkexec soos-enroll import --file -` off the UI
+            // thread; no local copy and no temporary file (GitHub #154 / #156). The
+            // privileged helper binds the template to the account of the UID itself.
+            drop(template);
+            let action = PrivilegedAction::ImportTemplate {
+                uid: target.uid,
+                embedding: fused_embedding,
+            };
+            match self.submit_task(action) {
+                Ok(()) => {
+                    self.pending_store_username = Some(target.username);
+                    self.enrollment.replacement_armed = None;
+                    self.enrollment.status_message = Some((
+                        "Importing template into the system store; answer the Polkit prompt..."
+                            .to_string(),
+                        false,
+                    ));
+                }
+                Err(e) => {
+                    self.enrollment.status_message =
+                        Some((format!("Cannot import template: {e}"), true));
+                }
+            }
+        } else {
+            // The store write may wait for the store lock held by `soos-enroll`: it runs on
+            // the store worker and its outcome arrives in `handle_store_task_outcomes`
+            // (GitHub #291).
+            match self.submit_store_task(StoreTask::Enroll(template)) {
+                Ok(()) => {
+                    self.pending_store_username = Some(target.username);
+                    self.pending_store_replaced = replacing;
+                    self.enrollment.replacement_armed = None;
+                    self.enrollment.status_message =
+                        Some(("Saving the template...".to_string(), false));
+                }
+                Err(e) => {
+                    self.enrollment.status_message =
+                        Some((format!("Cannot save the template: {e}"), true));
+                }
+            }
+        }
     }
 
     /// Renders Tab 3: Enrolled profiles and template deletion.

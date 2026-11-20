@@ -199,6 +199,7 @@ ASSUME_YES=false
 DRY_RUN=false
 TARGET_USER=""
 ENROLL=true
+ENROLL_OTHER_USER=false
 PRESENCE=""
 LOCK_WIDGET=""
 SKIP_PACKAGES=false
@@ -237,6 +238,10 @@ Options:
                            the invoking user; required when started as root
                            without sudo, doas or pkexec)
   --no-enroll              Skip face enrollment (the command is printed)
+  --enroll-other-user      Enroll the --user account even when it is not the user
+                           of this session: that person must be in front of the
+                           camera (without it, enrollment of another account is
+                           skipped and the command is printed)
   --presence <on|off>      Presence auto-unlock: off creates
                            <sysconfdir>/soos/presence.disable, on removes it;
                            without it the current state is kept and reported
@@ -444,6 +449,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --no-enroll)
             ENROLL=false
+            shift
+            ;;
+        --enroll-other-user)
+            ENROLL_OTHER_USER=true
             shift
             ;;
         --presence)
@@ -1229,6 +1238,22 @@ cargo_path() {
 
 template_path() {
     printf '%s' "${BIOMETRICS_DIR}/${TARGET_UID}.cbor.enc"
+}
+
+# The user of this session: `id -un` in the user half, the invoking user (sudo, doas,
+# pkexec) in a root start and in --system-phase; empty when unknown (GitHub #620).
+session_user() {
+    if [[ "${IS_ROOT}" == true ]]; then
+        invoking_user
+    else
+        id -un 2>/dev/null || true
+    fi
+}
+
+# True when the target account is not the user of this session and --enroll-other-user was
+# not given: setup must not capture whoever sits at this PC as another account (GitHub #620).
+enroll_other_user_refused() {
+    [[ "${ENROLL_OTHER_USER}" != true && "$(session_user)" != "${TARGET_USER}" ]]
 }
 
 enroll_command() {
@@ -2981,6 +3006,8 @@ phase_enrollment() {
     elif [[ -e "$(template_path)" ]]; then
         printf '[DONE] enrollment: already done (%s has a template)\n' "${TARGET_USER}"
         return 0
+    elif enroll_other_user_refused; then
+        reason="${TARGET_USER} is not the user of this session (pass --enroll-other-user when ${TARGET_USER} is in front of the camera)"
     elif [[ "${LOCAL_SEAT}" != true ]]; then
         reason="remote session or no local seat"
     elif [[ "${CAMERA_OK}" != true ]]; then
@@ -3003,7 +3030,11 @@ phase_enrollment() {
         # new template without its own [y/N] prompt (only reached when none exists).
         local -a confirm=()
         [[ -t 0 ]] || confirm=(--yes)
-        info "Enrolling ${TARGET_USER}: a face is captured now, at this PC; look at the camera."
+        if [[ "$(session_user)" == "${TARGET_USER}" ]]; then
+            info "Enrolling ${TARGET_USER}: a face is captured now, at this PC; look at the camera."
+        else
+            info "Enrolling ${TARGET_USER} (--enroll-other-user): ${TARGET_USER} must be in front of the camera now, at this PC."
+        fi
         "${ENROLL_BIN}" --biometrics-dir "${BIOMETRICS_DIR}" --key-file "${MASTER_KEY}" \
             --models-dir "${MODELS_DIR}" enroll --username "${TARGET_USER}" "${confirm[@]}" || rc=$?
     fi
@@ -3301,6 +3332,8 @@ if [[ "${ENROLL}" != true ]]; then
     plan enrollment "skipped (--no-enroll)" "$(enroll_command)"
 elif [[ -n "${TARGET_UID}" && -e "$(template_path)" ]]; then
     plan enrollment "already done" "${TARGET_USER} has a template"
+elif enroll_other_user_refused; then
+    plan enrollment "skipped (${TARGET_USER} is not the user of this session; pass --enroll-other-user)" "run at the PC with ${TARGET_USER} in front of the camera: $(enroll_command)"
 elif [[ "${LOCAL_SEAT}" != true ]]; then
     plan enrollment "skipped (remote session or no local seat)" "run at the PC: $(enroll_command)"
 elif [[ -d "${BIOMETRICS_DIR}" && ! ( -r "${BIOMETRICS_DIR}" && -x "${BIOMETRICS_DIR}" ) ]]; then
@@ -3842,6 +3875,7 @@ SYSTEM_ARGS=(--system-phase --yes --user "${TARGET_USER}" --artifact-dir "${ARTI
 [[ -n "${PRESENCE}" ]] && SYSTEM_ARGS+=(--presence "${PRESENCE}")
 [[ -n "${LOCK_WIDGET}" ]] && SYSTEM_ARGS+=(--lock-widget "${LOCK_WIDGET}")
 [[ "${ENROLL}" != true ]] && SYSTEM_ARGS+=(--no-enroll)
+[[ "${ENROLL_OTHER_USER}" == true ]] && SYSTEM_ARGS+=(--enroll-other-user)
 [[ "${REINSTALL}" == true ]] && SYSTEM_ARGS+=(--reinstall)
 # The push sender socket of the session owner (decided by the companion plan above).
 if [[ "${COMPANION_RUN}" == true && "${PUSH_SENDER_PLAN}" == on ]]; then
