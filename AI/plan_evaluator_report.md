@@ -1,72 +1,75 @@
 # Plan Evaluation Report
 - **Date**: 2026-11-20
-- **Issue**: Security review 2026-11-10, remediation batch 3 (GitHub #480: #548 GUI-03, #597 RCFG-02, #625 SETB-01, #626 SETB-02, #627 SETB-03, #629 SETBB-01); no `AI/BACKLOG.md` id
-- **Branch**: `fix/setup-remote-defaults`
+- **Issue**: GitHub #487 (security review 2026-11-10, batch 10): findings #574 `PSTK-01`, #575 `PSTK-02`, #581 `PSTKC-01` (no `AI/BACKLOG.md` id)
+- **Branch**: `fix/pam-success-done`
 - **Base commit**: `0cce947`
-
-The plan (architect spec in `AI/walkthroughs/259_setup_remote_defaults.md` §2) was checked against
-`scripts/setup.sh` (`resolve_features`, `classify_remote_config`, `parse_user_remote_config`,
-`count_of`, `bracket_depth`, `render_remote_config`, `user_config_notes`,
-`print_companion_guide`), `scripts/install_remote.sh`, `crates/remote/src/config.rs`,
-`crates/gui/src/onboarding.rs`, the setup harnesses of `tests/invariants` and the tests that pin
-the current behaviour.
+- **Spec**: `AI/architect_spec_pam_success_done.md`
 
 ## 1. Coverage Matrix
-| Acceptance line (issue #480 "What to change") | Spec element | Status |
+| Acceptance line (issue "Recommendation" / "Regression test") | Spec element | Status |
 |---|---|---|
-| `allow_unlock` and `camera_view_funnel` default to off with a dedicated question each | `ASKED_KEYS`, `FEATURE_QUESTION`, `ask_features`, `resolve_features` default | Covered (SRD1, SRD3) |
-| An absent key is never switched on by a re-run | `resolve_features`: an asked key is on only by option, explicit file `true` or answer | Covered for the two asked keys (SRD2); the five default-on keys stay on the owner profile (finding F2) |
-| The reader fails safe on any construct it cannot model | `toml_scan_line`, `LEX_BAD`, `USER_UNMODELED` | Covered (SRD4, SRD5) |
-| Setup checks the existing Serve configuration before publishing `:443` | guide prints `tailscale serve status` and the port-443 sentence first | Covered (SRD7) |
-| Setup pins `allowed_hosts` to `rp_id` | `CARRIED_KEYS` pins a present `allowed_hosts` | Partial (finding F1) |
-| Setup keeps the owner's hardening keys when it rewrites the file | `carried_value`, managed grammar of the carried keys, `CARRY_REFUSED` | Covered (SRD6) |
-| GUI "Internet access Off" says the listener stays and shows the command | `when_off`, `Feature::off_follow_up`, `FUNNEL_LISTENER_OFF_COMMANDS` | Covered (SRD9) |
+| #574: `gdm enable` refuses when an enforcing auth rule follows the anchor | `gdm_tail_skips` + refusal in `plan_gdm_enable` | Covered |
+| #574 caveat G302-03: bracketed controls, `-auth`, later `include`/`substack` lines are parsed | flattener + control classifier (bracket values, `-auth` stripped, tail delegations followed) | Covered |
+| #574 caveat G302-03: no literal `success=N` under authselect / pam-auth-update | packaged controls unchanged; no jump written | Covered (nothing written) |
+| #574: `soos-admin pam check` warns about post-include factors | `check_pam_services`, `soos-admin pam check` | Covered |
+| #574: deployment documentation states the behaviour | Docs §2.1, §3.2, §4.2 | Covered |
+| #574: Debian `success=end` / Docker regression | Deferred: owner question (contract migration of an invariant assertion) | Deferred with reason |
+| #575: hint only for `local`/`minimal`, local-only warning otherwise, features carried over, `--force` only when not authselect-managed | `authselect_activation_hint` | Covered |
+| #575: Docs §4.1/§4.3 and profile README carry the restriction; spec comment | Docs, README, `soos.spec` | Covered |
+| #581: disable writes only a flag the module reads; status uses the module's rule | `module_flag_names`, `module_disabled`, Disable refusal, CLI `/etc/soos` check | Covered |
+| #581 regression (1): status agrees with `PamConfig::is_disabled` for `sddm` | dev-dependency contract test | Covered |
+| #581 regression (2): `--disable-file <elsewhere>` refused | library name check + CLI directory check | Covered |
 
 ## 2. Facts Verified Against Code
 | Fact cited by plan | Code location | Actual value | Match |
 |---|---|---|---|
-| Every key starts `true` in `resolve_features` | `scripts/setup.sh` `resolve_features` | `value=true` unless flag off or file `false` | Yes |
-| `allowed_hosts` must contain `rp_id` when non-empty | `crates/remote/src/config.rs` `validate_rp_id` | refuses otherwise | Yes |
-| `push_previews` values | `parse_push_previews` | `detailed` or `generic` | Yes |
-| `lock_screen_programs` bound | `MAX_LOCK_SCREEN_PROGRAMS` | 4 | Yes |
-| `credentials_path` bound | `MAX_CREDENTIALS_PATH_LEN` | 4096 | Yes |
-| SET3 forbids `--http` anywhere in `setup.sh` code | `setup_user_phase_contract::test_set_u1_static_rules_of_the_user_phase` | literal check | Yes: the removal command is referenced, not printed, by `setup.sh` |
-| Phone tours mirror the GUI Off line | `remote_tour_contract` PTR-S5, `android/app/src/main/res/values/strings.xml` | equality checks | Yes: the three copies change together |
+| Module flags | `crates/pam/src/config.rs` `is_disabled` | `disabled`, `disable_if_file=`, `gdm.disable` if service contains `gdm`, `<service>.disable` for flag-safe names | Yes |
+| `DEFAULT_FLAG_DIR` | `crates/pam/src/config.rs` | `/etc/soos` | Yes |
+| `GDM_PAM_LINE` | `crates/admin-cli/src/gdm.rs` | `auth  [success=done default=ignore]  pam_soos.so timeout_ms=2500` (unchanged) | Yes |
+| Post-anchor lines copied unclassified | `plan_gdm_enable` | `for raw in lines.iter().skip(anchor_index)` | Yes |
+| Debian control pinned | `tests/invariants/src/lib.rs` `test_debian_notify_profile_sits_between_pam_unix_and_pam_deny` | asserts `[success=done default=ignore]` | Yes (hence deferred) |
+| `GdmOptions` built with struct literals in tests | `gdm_shared_rule_tests.rs`, `gdm_restore_stale_backup_tests.rs` | `GdmOptions { force: true }` | Yes: no field added |
+| CLI tests pass a temporary `--disable-file` to `enable` and `status` | `gdm_stack_order_tests.rs`, `gdm_shared_status_tests.rs` | yes | Yes: refusal limited to `disable` |
+| install hint | `scripts/install.sh` | unconditional `info "Activate with: ... --force ..."` | Yes |
 
 ## 3. Pillar Analysis
 ### Pillar 1 — Architecture & threat model
-- Failure scenario considered: a carried value breaks out of its TOML string and adds a key.
-- Result: PASS. Carried paths are limited to `[A-Za-z0-9._/@+-]`, `push_previews` to two
-  literals, `battery_status` to a boolean, `allowed_hosts` to the already validated `rp_id`.
+- Failure scenario considered: a simulator that assumes every module succeeds misses a branch
+  (`pam_succeed_if [success=1 default=ignore]` jumping over `pam_u2f` for some users only).
+- Result: FINDING (MAJOR) — resolved in the spec revision: conditional non-credential rules
+  (bracket controls whose success and default actions differ, `sufficient`) are forked; both
+  scenarios run under the same assignment; more than 8 conditional rules make the run unknown
+  (fail closed). Credential modules always succeed in scenario B (the password path).
 ### Pillar 2 — PAM deadline & concurrency
-- Not touched (no PAM, daemon or IPC change). PASS.
+- Failure scenario considered: a change leaking into `crates/pam`. None: the module is untouched.
+- Result: PASS.
 ### Pillar 3 — Panic safety & fail-closed
-- Failure scenario considered: the scanner loses track and a later `true` inside a string is read.
-- Result: PASS. Every top-level line is scanned whole, dotted keys included; anything TOML
-  refuses, or a construct still open at the end, forces all seven feature keys off.
+- Failure scenario considered: an unreadable tail include accepted as "nothing to skip".
+- Result: PASS — the tail must be analysable or `gdm enable` refuses; only the four Debian
+  non-auth stacks may be missing (they hold no auth rule by pam-auth-update construction), and if
+  present they are read and analysed like any other stack.
+- Failure scenario considered: the stock Debian `common-auth` reporting `pam_deny.so`/`pam_permit.so`
+  as skipped (false positive on every host). Result: PASS — credential success jumps over
+  `pam_deny.so`, `pam_permit.so` is exempt.
 ### Pillar 4 — Dependencies
-- No dependency change. PASS.
+- `soos-pam` as a dev-dependency of `soos-admin-cli` (workspace path crate, no new external crate,
+  no duplicate version). Result: PASS.
 ### Pillar 5 — Data confidentiality
-- Failure scenario considered: the plan line prints a carried path or a value.
-- Result: PASS. Names only; SRD6 checks no path or value is printed.
+- `pam check` prints file names, line numbers and control/module words only (no arguments beyond
+  the module line, no user data). Result: PASS.
 ### Pillar 6 — Test integrity
-- Failure scenario considered: the default change breaks tests that pin `allow_unlock = true` and
-  `camera_view_funnel = true`.
-- Result: FINDING (MINOR), resolved by the owner decision of 2026-11-20 for batch 3: those pins are
-  migrated to the new `false`, and tests whose purpose is not the defaults keep their assertions
-  and get the two options (or an all-on render) in their setup. Each is listed in walkthrough 259.
+- Failure scenario considered: the new refusal breaking an existing `gdm enable` acceptance test.
+  The plan keeps every existing test unchanged; any break is a production defect to fix, not a
+  test to edit. Debian/GDM control changes are deferred because they would need test migration.
+- Result: PASS.
 
 ## 4. Findings
-- **[MINOR] F1** Writing `allowed_hosts = ["<rp_id>"]` into every render changes the byte-exact
-  render pinned by SET24-SET38, SDP9-SDP27 and the fixtures beyond the approved migration. Plan
-  change: pin only when the file already sets `allowed_hosts`; record the default pin as an owner
-  question.
-- **[MINOR] F2** Resolving the five default-on keys to `false` when a user file leaves them out
-  would reverse the owner decision of 2026-10-23 and change SDP9/SDP10/SDP14/SDP27 assertions.
-  Plan change: none in this PR; owner question.
-- **[MINOR] F3** `setup.sh` cannot print `tailscale funnel --https=443 off` (SET3 bans `--http`).
-  Plan change: setup refers to `Docs/REMOTE_COMPANION.md` §2b and the soos-gui command; the GUI,
-  the docs and the phone tours carry the command.
+- **[MAJOR]** (resolved in revision) success-only simulation misses conditional branches —
+  fork conditional rules, cap 8.
+- **[MINOR]** `pam check` on hosts using vendor PAM directories reports unanalysed services
+  (exit 2): documented, fail closed.
+- **[MINOR]** A stale custom flag outside `/etc/soos` still exists after an older `gdm disable`;
+  the CLI now warns and computes `Status` from `/etc/soos`.
 
 ## 5. Verdict
 VALIDATION_VERDICT: APPROVED
