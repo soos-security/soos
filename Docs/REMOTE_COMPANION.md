@@ -546,7 +546,11 @@ install: it enables the system socket, then runs
 phase of setup fails and rolls back, the socket the root half enabled is kept: it is idle (the
 sender only starts when `soos-remote` connects) and setup prints how to disable it,
 `sudo systemctl disable --now soos-push-sender@<uid>.socket`. Removing a package (`rpm -e`,
-`pacman -R`, `apt remove`) or running `scripts/uninstall.sh` disables every instance. `soos-remote`
+`pacman -R`, `apt remove`) or running `scripts/uninstall.sh` disables every instance; a package
+upgrade (`dpkg -i`, `dnf upgrade`, `pacman -U`) runs `systemctl try-restart` on every enabled
+instance so a running sender moves to the new binary and sandbox (GitHub #606); after an update
+with `scripts/install.sh` or `scripts/setup.sh`, run `sudo systemctl try-restart 'soos-push-sender@*.service'`
+yourself (owner decision pending). `soos-remote`
 uses the system socket first and falls back to the user unit's `$XDG_RUNTIME_DIR/soos-push/push.sock`
 only when the system socket does not exist; an explicit `push_socket_path` is the only socket
 tried (its listener must then run as your uid). `scripts/install_remote.sh` still installs the
@@ -1602,7 +1606,14 @@ stripping as Funnel, so Tailscale 1.102.4 or later applies to `tailscale serve` 
 
 `scripts/install_remote.sh --uninstall` stops and disables the unit and removes the binary and
 the unit; the configuration is kept. To undo step 3 run `tailscale serve reset` (or remove only
-this handler with `tailscale serve --https=443 off`).
+this handler with `tailscale serve --https=443 off`; the Internet exposure alone with
+`tailscale funnel --https=443 off`): the script prints these commands and the stores it kept
+(`remote.toml`, `remote-passkeys.json`, `remote-push.json`; delete them to revoke every passkey),
+it never runs Tailscale (GitHub #599). Re-running `scripts/install_remote.sh` to update runs
+`systemctl --user try-restart soos-remote.service soos-push-sender.service` after the reload, so a
+running companion moves to the new binary at once; a stopped unit stays stopped. The system
+uninstaller `scripts/uninstall.sh` does not remove the companion: it lists every account that still
+has it, prints these steps and exits `2` (GitHub #557).
 
 ### What `tailscale serve` forwards to the socket (verified)
 

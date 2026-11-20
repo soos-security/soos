@@ -4167,3 +4167,10 @@ mod pam_success_done_contract;
 /// rows RPV1-RPV9).
 #[cfg(all(test, unix))]
 mod remote_passkey_visibility_contract;
+
+/// Uninstall, purge and update lifecycle: durable, fail-closed PAM rollback writes, include
+/// parents with numeric jumps, stale backups, authselect records, the remote companion report,
+/// the Debian purge and the push sender restart on update (security review 2026-11-10 batch 7,
+/// GitHub #484; spec AI/architect_spec_install_lifecycle.md; rows ILC1-ILC12).
+#[cfg(all(test, unix))]
+mod install_lifecycle_contract;

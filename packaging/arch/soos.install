@@ -49,6 +49,21 @@ post_install() {
 
 post_upgrade() {
     post_install
+    # A running push sender instance keeps the replaced binary and its old sandbox until it is
+    # restarted (GitHub #606). Only soos-push-sender@<digits> names reach systemctl; a stopped
+    # instance stays stopped (socket activation starts the new binary on demand).
+    if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+        for link in /etc/systemd/system/sockets.target.wants/soos-push-sender@*.socket; do
+            [ -e "$link" ] || [ -L "$link" ] || continue
+            unit="${link##*/}"
+            instance="${unit#soos-push-sender@}"
+            instance="${instance%.socket}"
+            case "$instance" in
+                ""|*[!0-9]*) continue ;;
+            esac
+            systemctl try-restart "soos-push-sender@${instance}.service" || true
+        done
+    fi
 }
 
 pre_remove() {
@@ -102,4 +117,10 @@ post_remove() {
     if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
         systemctl daemon-reload || true
     fi
+    # pacman has no purge: the biometric templates, the intruder evidence and both keys that
+    # decrypt them stay in /var/lib/soos (a reinstall reuses them); say so (GitHub #556).
+    echo "==> soos: biometric templates, intruder evidence and their keys (master.key, evidence.key) were kept in /var/lib/soos;"
+    echo "==> a reinstall reuses them. To delete them for good (keys first):"
+    echo "==>   shred -u /var/lib/soos/master.key /var/lib/soos/evidence.key; rm -rf /var/lib/soos"
+    echo "==> Deleted files may stay recoverable on the disk; only full-disk encryption protects a disposed disk."
 }

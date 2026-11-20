@@ -6,9 +6,35 @@ set -e
 
 case "$1" in
     purge)
-        # On purge, remove runtime directory
+        # Purge removes every soos state (GitHub #556): the two keys first (overwritten and
+        # unlinked, so the encrypted templates and evidence left in recoverable blocks cannot
+        # be decrypted), then the templates, the evidence, the models and the rest of the
+        # state. A pre-install PAM snapshot (state/pam-backup, written by scripts/install.sh)
+        # is kept: it may be the operator's only copy. A symbolic link is never followed.
+        if [ -L /var/lib/soos ]; then
+            echo "soos: /var/lib/soos is a symbolic link: not followed, nothing purged." >&2
+        elif [ -d /var/lib/soos ]; then
+            for key in master.key evidence.key .master.key.upgrade; do
+                if [ -L "/var/lib/soos/$key" ]; then
+                    rm -f "/var/lib/soos/$key"
+                elif [ -f "/var/lib/soos/$key" ]; then
+                    shred -u "/var/lib/soos/$key" 2>/dev/null || rm -f "/var/lib/soos/$key"
+                fi
+            done
+            if [ -d /var/lib/soos/state/pam-backup ] && [ ! -L /var/lib/soos/state ] \
+                    && [ ! -L /var/lib/soos/state/pam-backup ]; then
+                find /var/lib/soos -mindepth 1 -maxdepth 1 ! -name state -exec rm -rf -- {} +
+                find /var/lib/soos/state -mindepth 1 -maxdepth 1 ! -name pam-backup -exec rm -rf -- {} +
+                echo "soos: kept /var/lib/soos/state/pam-backup (pre-install PAM copies); delete it once the PAM stack is verified." >&2
+            else
+                rm -rf /var/lib/soos
+            fi
+            echo "soos: purged the biometric templates, the intruder evidence and their keys from /var/lib/soos."
+            echo "soos: deleted files may stay recoverable on the disk; only full-disk encryption protects a disposed disk."
+        fi
+        rmdir /etc/soos 2>/dev/null || true
+        # Runtime directory
         rm -rf /run/soos
-        # Retain biometric vector store unless explicitly wiped
         ;;
 
     remove)

@@ -1,89 +1,91 @@
 # Plan Evaluation Report
 - **Date**: 2026-11-20
-- **Issue**: GitHub #478 — security review 2026-11-10 batch 1, passkey changes and remote sessions visible to the owner (findings #566, #567, #569, #585, #608, #611; no `AI/BACKLOG.md` id)
-- **Branch**: `fix/remote-passkey-visibility`
+- **Issue**: GitHub #484 — security review 2026-11-10 batch 7, uninstall, purge and update
+  lifecycle (findings #534, #535, #536, #556, #557, #576, #599, #606, #643; no backlog id)
+- **Branch**: `fix/install-lifecycle`
 - **Base commit**: `0cce947`
-- **Spec**: `AI/architect_spec_remote_passkey_visibility.md`
+- **Spec**: `AI/architect_spec_install_lifecycle.md`
 
 ## 1. Coverage Matrix
-
-| Acceptance line (batch "What to change" / finding regression test) | Spec element | Status |
+| Finding / acceptance line | Spec element | Status |
 |---|---|---|
-| Push on any change of the credential set seen at store load, direct edits included (#569, #585) | §2.2 `PasskeyWatch` + §2.4 activity push | Covered |
-| List passkeys with creation time and fingerprint, authenticated (#569) | §2.5 `GET /api/passkeys` | Covered (separate route: the `/api/auth/state` key set is pinned by an existing test) |
-| Fingerprint and path class on the audit lines (#566) | §2.3 | Covered (`camera view started` stays field-less, pinned; a new `camera view authorized` line carries the fields) |
-| Inherited `RUST_LOG` cannot silence audit events (#611) | §2.1 | Covered (code + unit) |
-| Push on Funnel login, unlock, camera start (#566, #567) | §2.4 Funnel unlock only | Partly; login and camera deferred as owner questions (existing tests pin "no push") |
-| Refused unlocks, lockouts, remote locks audited; unlock line has a path (#608) | §2.3 | Covered |
-| `enroll-code` step-up (#569) | §5 | Deferred with rationale |
-| Purpose named before each prompt (#567) | §2.6 + docs | Covered |
-| Docs: sharing grants unlock and camera (#566), QR relay (#567), same-uid persistence (#569, #585) | §7 | Covered |
+| #643 grep write error masked, empty file published | §2.4 grep status, temp file in the PAM directory, line-count guard; ILC1 | Covered |
+| #536 fsync failure ignored, no directory fsync | §2.1; callers flag incomplete; ILC2 | Covered |
+| #535 parent jumps over an include | §2.4 transitive include scan, substack excluded, wording; ILC3 | Covered |
+| #576 stale backup restored blindly; orphan resurrected; doc order | §2.3, residual loop skip, Docs §7.1; ILC4 | Covered |
+| #557 "cleanly uninstalled" with the companion running | §2.7, exit 2, README/Docs; ILC5 | Covered |
+| #534 masked record write (RPM), feature-less fallback (both) | §2.5 (uninstall keeps custom/soos), §3 (`%post`, `%preun`); ILC6, ILC7 | Covered (caveat applied: `%preun` keeps a loud fallback) |
+| #556 purge leaves keys and templates | §4 Debian purge, §3/§4 removal notes, §2.6; ILC8, ILC9 | Covered |
+| #606 sender never restarted on update | §5 install.sh, §3 `%postun`, §4 postinst/post_upgrade; ILC10 | Covered (idle exit not done, recorded) |
+| #599 update leaves the old companion running; uninstall silent on Funnel | §6; ILC11 | Covered |
+| Definition of done (docs, ADR, walkthrough) | §11, §12; ILC12 | Covered |
 
 ## 2. Facts Verified Against Code
-
 | Fact cited by plan | Code location | Actual value | Match |
 |---|---|---|---|
-| Log filter reads `RUST_LOG` | `crates/remote/src/main.rs:142` | `EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))` | Yes |
-| Unit sets no environment | `packaging/soos-remote.service` | no `Environment=`/`UnsetEnvironment=` | Yes |
-| Audit events have only `message` | `crates/remote/src/audit.rs` `FIELDS` | `&["message"]` | Yes |
-| `emit` drops a disabled event | `audit.rs::emit` | `if !dispatch.enabled(meta) { return; }` | Yes |
-| Unlock refusals are `debug!` or silent | `server.rs::unlock_route` | `debug!("unlock refused: passkey assertion rejected")`, lockout `429` silent | Yes |
-| Accepted lock has no audit | `server.rs::lock_flow` | no `audit::` call | Yes |
-| Store reload on stamp change | `credentials.rs::CredentialStore::load` | `fresh = !matches!(cache, Some((cached, _)) if *cached == stamp)` | Yes |
-| `MAX_PASSKEYS` | `crates/remote/src/lib.rs` | 4 | Yes |
-| Auth-state key set pinned | `auth_server_tests::test_rmc_funnel_login_issues_a_host_cookie_session` | `["authenticated","enrollment","mode","passkeys","unlock_enabled"]` | Yes |
-| Camera audit lines carry no field | `camera_server_tests::test_rlc_camera_audit_lines` | `line.trim_end().ends_with(message)` | Yes |
-| No camera push (M14) | `camera_server_tests::test_rlc_no_push_on_camera_view`, `remote_camera_contract::test_remote_camera_sends_no_push` | spy count 0; no `"camera"` in `sw.js` | Yes |
-| Funnel login with a subscription sends nothing | `android_push_tests::test_ran_worker_resubscribe_shape_is_accepted` | `assert_eq!(t.count(), 0, "subscribing sends nothing")` after `h.session(IP_A)` | Yes |
-| Topic rule | `soos_push_protocol::MAX_TOPIC_LEN` | 32, base64url | `soosactivity` fits |
-| Edition | root `Cargo.toml` | 2021 (`std::env::set_var` is safe) | Yes |
+| `atomic_replace` swallows `sync` | `scripts/uninstall.sh:325` | `sync "${tmp}" 2>/dev/null \|\| true` | Yes |
+| strip grep masked | `scripts/uninstall.sh:459-460` | `stripped="$(mktemp)"`, `… > "${stripped}" \|\| true` | Yes |
+| jump check only on the edited file | `scripts/uninstall.sh:465` | `elif ! grep -Eq "${PAM_JUMP_RE}" "${pam_file}"` | Yes |
+| backup loop has no content check | `scripts/uninstall.sh:339-352` | only `-f`/`-L` tests | Yes |
+| feature-less fallback in uninstall.sh | `scripts/uninstall.sh:380-388` | `for fallback in local minimal sssd` | Yes |
+| RPM masked record write | `packaging/rpm/soos.spec:134` | `echo "${current}" > … \|\| :` | Yes |
+| RPM silent fallback chain | `packaging/rpm/soos.spec:189-193` | every select `>/dev/null 2>&1` | Yes |
+| Debian purge keeps state | `packaging/debian/postrm:8-12` | only `rm -rf /run/soos` | Yes |
+| no sender restart anywhere on update | `scripts/install.sh` (grep `restart`), deb postinst, rpm `%postun`, arch `post_upgrade` | daemon only | Yes |
+| `install_remote.sh` no restart; uninstall silent on Tailscale | `scripts/install_remote.sh:53-63,154-155` | `daemon-reload` only | Yes |
+| uninstall.sh never mentions the companion | `scripts/uninstall.sh` (grep `remote`) | 0 hits | Yes |
+| managed block markers | `crates/admin-cli/src/gdm.rs:33,36` | `# BEGIN soos-admin gdm enable (managed block, do not edit)` / `# END soos-admin gdm enable` | Yes (copied into the shell; ILC4 pins equality) |
+| `tailscale`/`systemctl --user enable` only inside `echo` in install_remote.sh | `remote_companion_contract::test_rmc_s6_…`, `remote_push_contract::test_rmc_s40_…` | enforced | Plan prints only |
 
 ## 3. Pillar Analysis
-
 ### Pillar 1 — Architecture & threat model
-- Failure scenario considered: a same-uid writer edits both `remote-passkeys.json` and the new
-  baseline file, so no notice fires.
-- Result: FINDING (MINOR, accepted residual). The baseline is a file of the desktop uid like
-  every other trust anchor (PUID-01). It defeats a writer that does not know about it and every
-  registration through the server; the docs must state the residual and name the dedicated-uid
-  layout as the structural follow-up.
-
+- Failure scenario considered: the companion detection runs as root over user homes; a user
+  plants a symbolic link at `~/.local/bin/soos-remote` pointing at a root file. Result: only
+  `[[ -e || -L ]]` is evaluated, nothing is read, written or executed — PASS.
+- Failure scenario: running `systemctl --user` for the user from root would cross the
+  privilege boundary — excluded by §2.7 — PASS.
 ### Pillar 2 — PAM deadline & concurrency
-- Not touched (no change under `crates/pam` or the daemon). The new synchronous baseline read
-  and write run inside the auth mutex on the current-thread runtime only on a fresh store
-  parse (a stamp change), one file of at most 1 KiB: same accepted bound as `store_update`.
-- Result: PASS.
-
+- Not touched (no PAM module, daemon or IPC change) — PASS.
 ### Pillar 3 — Panic safety & fail-closed
-- Failure scenario considered: a malformed baseline makes `observe` fail and the request with it.
-- Result: PASS. Baseline errors never surface to a request; a malformed file counts every
-  passkey as added (fails towards notifying). Authentication decisions are untouched.
-
+- Failure scenario: the jump scan cannot parse a parent (unreadable file, loop) → bounded
+  rounds; the bound counts as "jumping parent" (refuse). An unreadable parent is skipped:
+  **MINOR** — an unreadable root-owned PAM file is not a realistic state for a root
+  uninstaller; recorded.
+- Failure scenario: a stale-backup check on a file without a final newline makes awk add one
+  and refuse a legitimate restore → conservative (incomplete, exit 1, manual restore), never
+  a broken stack — accepted, **MINOR**.
+- Failure scenario: the RPM `%preun` keeps `custom/soos` → GitHub #145 lockout. The plan keeps
+  the fallback in `%preun` — PASS.
 ### Pillar 4 — Dependencies
-- No new crate; `tracing-subscriber` `EnvFilter` is already used. Result: PASS.
-
+- No crate added. `shred` is coreutils; a missing `shred` falls back to `rm -f` — PASS.
 ### Pillar 5 — Data confidentiality
-- Failure scenario considered: the new audit fields or `/api/passkeys` leak the credential id.
-- Result: PASS with a constraint: only `credential_fingerprint` (8 hex of SHA-256(id), already
-  printed by `passkeys list`) and fixed words. The existing log-secret tests
-  (`test_rmc_auth_never_logs_secrets`, `test_rmc_unlock_is_audited_without_identity`) keep
-  running unchanged and must stay green; the new route must not return transports, counters,
-  keys or the handle (the tester asserts the exact key set).
-
+- The companion warning prints user names and home paths of the local machine to the
+  operator's terminal only (no log, nothing committed) — PASS. The purge destroys keys before
+  data — PASS; residual block recovery is documented, not claimed fixed.
 ### Pillar 6 — Test integrity
-- Failure scenario considered: the plan needs to edit an existing test (auth-state keys,
-  camera audit lines, no-push tests).
-- Result: PASS. The plan avoids all three by a new route, a new audit line and deferring the
-  two pushes. No existing test is changed. Power check: the watch tests must fail for an
-  implementation that notifies on every load (exactly-once assertion), that notifies on a
-  missing baseline (zero-notice assertion), or that only reacts to `register_verify` (direct
-  file edit case); the `RUST_LOG` test must fail with today's `try_from_default_env`.
+- Every new test fails today (§9 hooks run the real scripts). No existing assertion changes:
+  `test_uninstall_purge_*` still hold (keys and state removed; snapshot kept); the RMC-S6/S40
+  "printed only" rules are respected by printing the Tailscale lines; SET tests stub
+  `install_remote.sh`. A test that cannot fail: the static RPM checks alone could pass with a
+  dead branch — mitigated by running the extracted scriptlet fragments against a stub
+  `authselect` (ILC7).
 
 ## 4. Findings
+- **[MINOR]** Exit status 2 for a remaining companion is new behaviour; scripts that call
+  `uninstall.sh` (none in the repository) would see a non-zero status. Required plan change:
+  document it in the usage text, the header and the docs.
+- **[MINOR]** `XDG_CONFIG_HOME` other than `~/.config` is not detected; record it as a known
+  limitation in the walkthrough and docs.
+- **[MINOR]** The deeper sender hardening (idle exit) is out of scope; recorded as follow-up.
 
-- **[MINOR]** A same-uid rewrite of the baseline suppresses the notice — document it as a residual (§8) and keep the dedicated-uid layout as the follow-up.
-- **[MINOR]** Unlock refusal lines could flood the journal under a probing attacker — the spec rate-gates them (5 s) and fires the lockout line on the transition only. Keep.
-- **[MINOR]** Funnel-login and camera pushes are part of the batch plan but contradict pinned tests — correctly deferred as owner questions; the PR body must say so.
+## 4b. Revision 1 (developer phase, re-evaluated)
+- **[MAJOR → resolved by scope]** The install.sh half of #606 contradicts the existing contract
+  PSS11 (install.sh never runs `systemctl` on the sender). Under the zero-test-weakening rule it
+  is deferred to the owner; the package paths are delivered and the docs give the manual command.
+- **[MAJOR → resolved by design]** Byte equality for the stale-backup rule breaks the existing
+  contract `tests::test_uninstall_restores_pam_config`. The rule becomes "the current rules, in
+  order, are a subsequence of the backup's rules"; it still refuses an added, changed or moved
+  rule (ILC4 cases) and keeps the existing contract.
 
 ## 5. Verdict
 VALIDATION_VERDICT: APPROVED
