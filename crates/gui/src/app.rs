@@ -30,8 +30,8 @@ use crate::camera_source::{
 use crate::camera_status::{camera_status_banner, render_status_banner};
 use crate::daemon_control::{DaemonMonitor, DaemonState, SystemctlProbe, DAEMON_POLL_INTERVAL};
 use crate::enrollment_target::{
-    replacement_needs_confirmation, resolve_enrollment_target, system_uid_of, EnrollmentTarget,
-    EnrollmentTargetError,
+    replacement_needs_confirmation, require_primary_name, resolve_enrollment_target,
+    system_name_of, system_uid_of, EnrollmentTarget, EnrollmentTargetError,
 };
 use crate::feature_control::{
     FeatureAction, FeatureOutcome, FeaturePaths, FeatureRunner, FeatureRunnerError,
@@ -1650,7 +1650,10 @@ impl SoosApp {
     fn save_enrollment(&mut self) {
         // The cache is bypassed: the account is resolved again at Save time.
         self.enrollment.resolved_target = None;
-        let target = match self.resolved_target() {
+        let target = match self
+            .resolved_target()
+            .and_then(|target| require_primary_name(&target, &system_name_of).map(|()| target))
+        {
             Ok(target) => target,
             Err(e) => {
                 self.enrollment.status_message = Some((format!("Cannot save: {e}"), true));

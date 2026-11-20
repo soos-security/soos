@@ -108,6 +108,9 @@ pub fn resolve_gui_store(
         }
         refuse_system_overlap(dir, key_file, biometrics_dir)?;
         create_private_dir(dir)?;
+        // The directory now exists: check again on the kernel-resolved path (device and
+        // inode included) before the key is created or opened.
+        refuse_system_overlap(dir, key_file, biometrics_dir)?;
         let key = MasterKey::load_or_create(dir.join(DEV_STORE_KEY_FILE))?;
         let store = BiometricStore::new(dir.join(DEV_STORE_BIOMETRICS_DIR), key)?;
         return Ok(GuiStore::Developer {
@@ -134,9 +137,10 @@ pub fn resolve_gui_store(
 /// system key or the system template directory (GitHub #551, GUI-06), before anything is
 /// created or opened.
 ///
-/// Paths are compared after resolving symbolic links, `.` and `..` (the longest existing
-/// prefix is canonicalized, the remaining components appended), and existing directories
-/// are also compared by device and inode (bind mounts).
+/// Paths are compared after resolving symbolic links, `.` and `..` the way the kernel will
+/// once the missing directories are created (see [`resolve_path`]), and existing directories
+/// are also compared by device and inode (bind mounts). [`resolve_gui_store`] runs the check
+/// again after creating the directory and before opening the key.
 fn refuse_system_overlap(
     dir: &Path,
     key_file: &Path,
@@ -148,8 +152,10 @@ fn refuse_system_overlap(
         Some(resolve_path(biometrics_dir)),
     ];
     for system in system_dirs.into_iter().flatten() {
-        let overlaps =
-            dev.starts_with(&system) || system.starts_with(&dev) || same_directory(&dev, &system);
+        let overlaps = dev.starts_with(&system)
+            || system.starts_with(&dev)
+            || same_directory(&dev, &system)
+            || same_directory(dir, &system);
         if overlaps {
             return Err(GuiStoreError::DevStoreOverlapsSystemStore(
                 dir.to_path_buf(),
@@ -159,31 +165,34 @@ fn refuse_system_overlap(
     Ok(())
 }
 
-/// Canonicalizes the longest existing prefix of `path` and appends the remaining normal
-/// components (`.` dropped, `..` applied lexically to the remainder).
+/// Resolves `path` component by component, left to right, as the kernel will once every
+/// missing directory has been created (`DirBuilder::recursive`).
+///
+/// After each normal component the prefix is canonicalized when it exists (symbolic links
+/// resolved). A `..` removes the last component of the resolved prefix: that prefix is either
+/// canonical (no symbolic link left) or a directory that does not exist yet and will be
+/// created as a real directory, so the lexical step matches the kernel walk. `.` is ignored.
+/// A `..` placed after a missing component (`<dir>/missing/../var/lib/soos`, GitHub #551) is
+/// therefore resolved to the directory the kernel will actually use.
 fn resolve_path(path: &Path) -> PathBuf {
-    let mut existing = path.to_path_buf();
-    let mut rest: Vec<std::ffi::OsString> = Vec::new();
-    loop {
-        if let Ok(canonical) = existing.canonicalize() {
-            let mut out = canonical;
-            for part in rest.iter().rev() {
-                if part == ".." {
-                    out.pop();
-                } else if part != "." {
-                    out.push(part);
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => out.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(name) => {
+                out.push(name);
+                if let Ok(canonical) = out.canonicalize() {
+                    out = canonical;
                 }
             }
-            return out;
-        }
-        match (existing.file_name(), existing.parent()) {
-            (Some(name), Some(parent)) => {
-                rest.push(name.to_os_string());
-                existing = parent.to_path_buf();
-            }
-            _ => return path.to_path_buf(),
         }
     }
+    out
 }
 
 /// Whether both paths exist and name the same directory (device and inode).

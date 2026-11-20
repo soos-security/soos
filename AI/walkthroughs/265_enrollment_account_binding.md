@@ -83,7 +83,7 @@ compares against the regenerated file.
 | A4 | No embedding, score, frame or key in logs or in the audit record; the daemon warning carries the UID only; `list` warnings name UIDs, never recorded names | `audit.rs`, `dispatcher.rs`, `format_account_warnings` | EAB6, EAB8 (`!first.contains("0.123")`) |
 | A5 | Audit fields stay on one line (control characters replaced) and sending never fails or undoes the write | `audit.rs::single_line`, `emit` | `test_bsto02_record_format_and_escaping`, `test_bsto02_missing_socket_is_ignored` |
 | A6 | The account name is authenticated (inside the AEAD plaintext) and validated at write and read | `template.rs` | EAB1 |
-| A7 | `--dev-store` is refused before any directory is created or key opened; aliases (`.`, `..`, symlinks, bind mounts) are resolved | `store_mode.rs::refuse_system_overlap` | EAB10 |
+| A7 | `--dev-store` is refused before any directory is created or key opened; aliases (`.`, `..`, symlinks, bind mounts) are resolved, including a `..` after a missing component, and the check runs again on the created directory before the key is opened | `store_mode.rs::refuse_system_overlap`, `resolve_path` | EAB10 |
 | A8 | Root is never an implicit GUI target | `enrollment_target.rs::default_enrollment_username` | EAB9 |
 | A9 | `#![forbid(unsafe_code)]` kept; no new dependency | business crates | `test_business_crates_forbid_unsafe_code`, `Cargo.lock` unchanged |
 | A10 | `setup.sh` stays strict bash without `eval`; the new option is documented in `--help` | `scripts/setup.sh` | `test_set_s1_*`, `test_set_help_documents_every_parsed_option` |
@@ -150,3 +150,37 @@ All green at commit time (pass counts in the PR body).
   question).
 - No off-host notification of a template change (#500 deeper fix) and no daemon start-up scan
   for orphaned templates.
+
+## 10. Candid Review Round 1 Follow-up
+
+The first independent review (CHANGES_REQUESTED) found one blocking gap and three minor points;
+all are addressed on the branch.
+
+- **MAJOR, #551 GUI-06 bypass.** `resolve_path` canonicalized the longest existing prefix and
+  returned the raw path when a prefix ending in `..` was reached first, so
+  `<dir>/missing/../var/lib/soos` passed the overlap check; the recursive `DirBuilder` then
+  created `missing` and the key was created in the system directory. `resolve_path` now walks the
+  components left to right, canonicalizing each existing prefix and applying `..` to the resolved
+  prefix (canonical, or a directory that will be created as a real directory), which is the walk
+  the kernel performs once the directories exist. `resolve_gui_store` also runs
+  `refuse_system_overlap` again after `create_private_dir`, on the now-existing directory (device
+  and inode included), before `MasterKey::load_or_create`. Regression test
+  `enrollment_target_tests::test_gui06_parent_dir_after_a_missing_component_is_refused` (failed
+  before the fix with the key created in the system directory); the existing GUI-06 tests are
+  unchanged.
+- **MINOR, alias names.** The direct save path bound the typed name while the daemon compares
+  `getpwuid_r(uid)`; `require_primary_name` now refuses the Save when the typed name is not the
+  primary name of its UID (or the UID has no name), in every store mode. Test
+  `test_gui01_alias_of_an_account_is_refused_before_binding`.
+- **MINOR, hung NSS lookups.** A lookup that outlives the 250 ms timeout keeps its blocking-pool
+  thread. `MAX_ACCOUNT_LOOKUPS_IN_FLIGHT` (4) slots are now taken before a lookup starts and
+  released only when the lookup returns; when every slot is taken the check answers `NoAccount`
+  (`Unavailable`) without starting a lookup. Test
+  `crates/daemon/tests/account_lookup_cap_tests.rs` (own binary, so the process-wide cap is not
+  shared).
+- **SUGGESTION.** `Docs/DAEMON.md` now states the cap and that, under `PrivateNetwork=yes`, an
+  NSS backend that needs the network (no local caching daemon) answers no lookup, so every bound
+  template is `Unavailable`.
+
+No existing test was modified.
+

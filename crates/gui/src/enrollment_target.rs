@@ -30,6 +30,40 @@ pub enum EnrollmentTargetError {
     /// The account database could not answer.
     #[error("the account database could not be read: {0}")]
     Lookup(String),
+    /// The typed name is not the name the account database gives for its UID (an alias or
+    /// a duplicate passwd entry): the daemon would refuse the bound template.
+    #[error("'{typed}' is another name of the account '{primary}'; type '{primary}' instead")]
+    NotPrimaryName {
+        /// Name typed in the Username field.
+        typed: String,
+        /// Name returned for the UID (`getpwuid_r`), the one the daemon compares.
+        primary: String,
+    },
+    /// The resolved UID has no name in the account database.
+    #[error("UID {0} has no account name")]
+    UnnamedUid(u32),
+}
+
+/// Checks that the target's name is the one the account database gives for its UID.
+///
+/// The daemon compares a bound template against `getpwuid_r(uid)` and the Polkit import
+/// binds that name, so the direct save path binds only a name that matches it.
+///
+/// # Errors
+/// [`EnrollmentTargetError::NotPrimaryName`] for an alias, and
+/// [`EnrollmentTargetError::UnnamedUid`] when the UID has no name.
+pub fn require_primary_name(
+    target: &EnrollmentTarget,
+    name_of: &dyn Fn(u32) -> Option<String>,
+) -> Result<(), EnrollmentTargetError> {
+    match name_of(target.uid) {
+        Some(primary) if primary == target.username => Ok(()),
+        Some(primary) => Err(EnrollmentTargetError::NotPrimaryName {
+            typed: target.username.clone(),
+            primary,
+        }),
+        None => Err(EnrollmentTargetError::UnnamedUid(target.uid)),
+    }
 }
 
 /// Resolves the Username field (surrounding whitespace ignored) to its account.

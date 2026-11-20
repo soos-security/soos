@@ -15,8 +15,8 @@
 use std::path::Path;
 
 use soos_gui::enrollment_target::{
-    default_enrollment_username, replacement_needs_confirmation, resolve_enrollment_target,
-    EnrollmentTarget, EnrollmentTargetError,
+    default_enrollment_username, replacement_needs_confirmation, require_primary_name,
+    resolve_enrollment_target, EnrollmentTarget, EnrollmentTargetError,
 };
 use soos_gui::store_mode::{resolve_gui_store, GuiStoreError};
 use tempfile::tempdir;
@@ -219,4 +219,69 @@ fn test_gui06_separate_dev_store_is_still_accepted() {
     assert!(store.local().is_some());
     assert!(dev.join("master.key").is_file());
     assert!(!Path::new(&system.join("master.key")).exists());
+}
+
+#[test]
+fn test_gui06_parent_dir_after_a_missing_component_is_refused() {
+    let dir = tempdir().unwrap();
+    let system = dir.path().join("var/lib/soos");
+    std::fs::create_dir_all(system.join("biometrics")).unwrap();
+    let key = system.join("master.key");
+    let bio = system.join("biometrics");
+
+    for candidate in [
+        dir.path().join("missing/../var/lib/soos"),
+        dir.path().join("missing/deeper/../../var/lib/soos"),
+        dir.path().join("missing/../var/lib/soos/biometrics/dev"),
+        dir.path().join("var/lib/soos/missing/.."),
+    ] {
+        let result = resolve_gui_store(&key, &bio, Some(&candidate));
+        assert!(
+            matches!(result, Err(GuiStoreError::DevStoreOverlapsSystemStore(_))),
+            "{} must be refused, got {result:?}",
+            candidate.display()
+        );
+        assert!(
+            !key.exists(),
+            "{} must not create a key in the system directory",
+            candidate.display()
+        );
+    }
+    assert!(
+        !bio.join("dev").exists(),
+        "a refused --dev-store creates no directory inside the system store"
+    );
+}
+
+#[test]
+fn test_gui01_alias_of_an_account_is_refused_before_binding() {
+    // "bobby" is a second passwd entry for UID 1001, whose primary name is "bob": the
+    // daemon compares against getpwuid_r(1001) and would refuse a template bound to "bobby".
+    let alias_lookup = |name: &str| match name {
+        "bobby" => Ok(Some(1001)),
+        other => lookup(other),
+    };
+    let alias = resolve_enrollment_target("bobby", &alias_lookup).unwrap();
+    assert_eq!(
+        require_primary_name(&alias, &name_of),
+        Err(EnrollmentTargetError::NotPrimaryName {
+            typed: "bobby".to_string(),
+            primary: "bob".to_string(),
+        })
+    );
+    let primary = resolve_enrollment_target("bob", &lookup).unwrap();
+    assert_eq!(require_primary_name(&primary, &name_of), Ok(()));
+    let unnamed = EnrollmentTarget {
+        uid: 4242,
+        username: "ghost".to_string(),
+    };
+    assert_eq!(
+        require_primary_name(&unnamed, &name_of),
+        Err(EnrollmentTargetError::UnnamedUid(4242))
+    );
+    let app = include_str!("../src/app.rs");
+    assert!(
+        app.contains("require_primary_name(&target, &system_name_of)"),
+        "the GUI save path checks the primary name before binding"
+    );
 }

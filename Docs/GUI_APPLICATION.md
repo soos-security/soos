@@ -151,9 +151,12 @@ store; `soos-gui --mock` alone is a usage error.
 `--dev-store` must be separate from the system store (GitHub #551, GUI-06): a directory that is,
 contains or lies inside the directory of `--key-file` or `--biometrics-dir` is refused with
 `GuiStoreError::DevStoreOverlapsSystemStore` before anything is created or opened. Paths are
-compared after resolving symbolic links, `.` and `..` (longest existing prefix), and existing
-directories also by device and inode, so `--dev-store /var/lib/soos`, `/var/lib/soos/.` or a link
-to it cannot turn the developer store into the system store.
+compared after resolving symbolic links, `.` and `..` component by component, as the kernel will
+once the missing directories are created (a `..` after a missing component, such as
+`<dir>/missing/../var/lib/soos`, resolves to the directory it will really name), and existing
+directories also by device and inode. The check runs again on the created directory, before the
+key is opened. So `--dev-store /var/lib/soos`, `/var/lib/soos/.`, a `..` detour or a link to it
+cannot turn the developer store into the system store.
 
 Verification: `crates/gui/tests/import_privacy_tests.rs` (matrix rows ISE1–ISE4),
 `crates/gui/tests/enrollment_target_tests.rs` (row EAB10).
@@ -167,6 +170,10 @@ UID. At Save the name is resolved again and the template is written for that UID
 (`crates/gui/src/enrollment_target.rs`):
 
 - an empty field, an unknown account or an unreadable account database refuses the Save;
+- a name that is not the primary name of its UID (an alias or a duplicate passwd entry: the name
+  `getpwuid_r` returns differs) refuses the Save and names the primary account
+  (`require_primary_name`): the daemon compares a bound template with that primary name, so a
+  template bound to an alias would always be refused;
 - the field starts with the invoking user under the `soos-enroll` rule (`resolve_default_target_uid`:
   the real UID of a normal session, `SUDO_UID` / `PKEXEC_UID` in a root session); in a root session
   without an invoking user it starts empty, so root is never an implicit target (typing `root` is
