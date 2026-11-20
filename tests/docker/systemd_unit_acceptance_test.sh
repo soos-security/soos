@@ -400,7 +400,7 @@ part4_verify_and_shipped_values() {
         "ProtectKernelLogs=yes" "ProtectControlGroups=yes" "ProtectClock=yes"
         "ProtectHostname=yes" "RestrictNamespaces=yes" "RestrictRealtime=yes"
         "PrivateNetwork=yes" "RuntimeDirectoryMode=0750" "StateDirectoryMode=0755"
-        "AmbientCapabilities=" "ExecMainPID=0"
+        "AmbientCapabilities=" "ExecMainPID=0" "LimitCORE=0"
     )
     local pair
     for pair in "${expected[@]}"; do
@@ -413,6 +413,8 @@ part4_verify_and_shipped_values() {
     prop DeviceAllow | has 'char-video4linux rw' || fail "DeviceAllow does not contain 'char-video4linux rw'"
     prop SystemCallFilter | has -w 'mlockall' || fail "SystemCallFilter=@system-service was not loaded"
     prop IPAddressDeny | has -E '0\.0\.0\.0/0|any' || fail "IPAddressDeny=any was not loaded"
+    prop InaccessiblePaths | has -F -e '/run/systemd/private' \
+        || fail "InaccessiblePaths= does not hide /run/systemd/private (GitHub #519)"
     prop Before | has -w 'display-manager.service' || fail "Before= does not contain display-manager.service"
     success "Part 4: every hardening directive is in effect and the shipped values are unchanged (Type=notify, TimeoutStartSec=60, RestartSec=2, StartLimitBurst=5, StartLimitIntervalSec=320)."
     info "systemd-analyze security: $(systemd-analyze security "${UNIT}" --no-pager 2>/dev/null | tail -n 1)"

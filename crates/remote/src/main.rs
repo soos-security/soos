@@ -149,6 +149,11 @@ fn main() -> ExitCode {
         .without_time()
         .try_init();
 
+    // No core dump of camera frames or keys (GitHub #593): first, before anything is read.
+    if !soos_remote::process_guard::disable_core_dumps().is_complete() {
+        warn!("core dump protection incomplete: a crash may write memory to disk");
+    }
+
     let uid = nix::unistd::getuid().as_raw();
     let euid = nix::unistd::geteuid().as_raw();
     if let Err(err) = check_not_root(uid, euid) {

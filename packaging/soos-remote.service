@@ -19,6 +19,18 @@ SystemCallArchitectures=native
 UMask=0077
 # The log filter is fixed in code; an inherited RUST_LOG is dropped as well (GitHub #478).
 UnsetEnvironment=RUST_LOG
+# Namespace-free hardening (GitHub #593, #596; ADR 2026-11-20 "Unit Sandboxing and Core-Dump
+# Protection"). No core dump of camera frames or keys, and no swap of this unit's memory
+# (needs the memory controller delegated to the user manager, the cgroup v2 default).
+LimitCORE=0
+MemorySwapMax=0
+# Seccomp only: @system-service keeps execve/clone3 (journalctl), prctl, setrlimit and Unix
+# sockets. No Protect*, Private*, *Paths=, TemporaryFileSystem= or CapabilityBoundingSet= here:
+# in a per-user manager each implies PrivateUsers=, which stops the camera view and fails with
+# 226/NAMESPACE where unprivileged user namespaces are refused.
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+RestrictNamespaces=yes
 
 [Install]
 WantedBy=default.target

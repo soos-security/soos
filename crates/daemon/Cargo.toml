@@ -23,7 +23,7 @@ system-onnxruntime = ["soos-inference-ort/system-onnxruntime", "soos-vision/syst
 
 [dependencies]
 tokio = { workspace = true }
-nix = { workspace = true, features = ["time"] }
+nix = { workspace = true, features = ["time", "process", "resource"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 thiserror = { workspace = true }

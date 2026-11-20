@@ -1,55 +1,93 @@
 # Plan Evaluation Report
 - **Date**: 2026-11-20
-- **Issue**: GitHub #481 (security review 2026-11-10, batch 4; findings #517, #563, #591, #595,
-  #607, #613, #637; caveat #539), spec `AI/architect_spec_remote_passkey_reach.md`
-- **Branch**: `fix/remote-passkey-reach`
+- **Issue**: GitHub #492 — unit sandboxing and core-dump protection (security review 2026-11-10, batch 15; findings #519, #520, #593, #596, #598; no `AI/BACKLOG.md` id)
+- **Branch**: `chore/unit-hardening`
 - **Base commit**: `0cce947`
+- **Spec**: `AI/architect_spec_unit_hardening.md`
 
-Read: the spec, the seven finding issues with their verifier notes, the caveat issue, ADR
-2026-10-05 (Status and Lock Only), 2026-10-06 (Remote Unlock; Funnel and passkeys item 7;
-Failed-Password Alerts and its acknowledgement amendment), 2026-10-07 (Live Camera View items
-4, 5, 8), `crates/remote/src/{server,auth,challenge,alerts,camera,config,routes,main}.rs`, the
-test harness `crates/remote/tests/common/{harness,camera}.rs`, and the tests that pin the
-touched behaviour.
+Read: the five finding issues (summaries, recommendations, verifier corrections, caveat
+`G302-02`), `packaging/soos-daemon.service`, `packaging/soos-remote.service`,
+`crates/daemon/src/mlock.rs`, `crates/daemon/src/main.rs`, `crates/remote/src/main.rs`,
+`crates/remote/src/config.rs`, `crates/remote/src/credentials.rs` (store checks),
+`crates/daemon/src/session_policy.rs`, `crates/daemon/src/socket.rs`, the unit invariants
+(`remote_companion_contract`, `remote_push_contract`, `remote_passkey_contract`,
+`remote_offline_contract`, `presence_unlock_contract`, `installer_templates_contract`),
+`tests/docker/systemd_unit_acceptance_test.sh`, systemd.exec(5).
 
 ## 1. Coverage Matrix
 
-| Finding | Spec element | Status |
+| Acceptance line / TDD test | Spec element | Status |
 |---|---|---|
-| #517 DPRSB-01 | §2 recipe, two invariants, PAU21 steps, troubleshooting row | Covered |
-| #539 G302-04 (caveat) | §2 `flock -n` single-instance wrapper; the `already_locked` guard is kept | Covered |
-| #613 RUNLC-01 | §3 docs; code change deferred (owner question) | Partly covered, deferral justified |
-| #607 RUNL-01 | §4 `allow_lock`, `allow_lock_funnel`, per-caller lock gate, per-session limiter key and pool, audit line | Covered |
-| #595 RCAMC-01 | §5 `camera_view_unlocked`, start refusal, view re-check; daemon mirror deferred | Covered in the companion; deferral justified |
-| #637 XDOC-02 | §6 kill switch on unlock and camera, wording; account guard deferred | Covered; deferral justified |
-| #563 PINT-02 | §7 (revision 1: deferred, documented residual; the first design contradicted the owner-pinned RMC75) | Deferred, owner question |
-| #591 RCAM-01 | §8 docs and invariant; on-screen indicator deferred | Covered as accepted residual with a corrected text |
+| #519 regression: unit hides `/run/systemd/private` (`InaccessiblePaths=`) | §2.1, UHD1 | Covered |
+| #519 keep `/run/systemd/notify` reachable (verifier) | §1 C3, UHD2 | Covered |
+| #519 real-systemd refusal of `StartTransientUnit` from inside the sandbox | §2.1 residual: bus kept for presence, refusal impossible without the daemon split | Deferred (L effort, documented residual) |
+| #520 unit contains `LimitCORE=0` | §2.2, UHD3 | Covered |
+| #520 dumpable/RLIMIT_CORE after start (verifier: RLIMIT_CORE is the effective one) | §2.2, UHD4, UHD5 | Covered |
+| #520 memory document names the core-dump control and hibernation | §2.2, UHD11 | Covered |
+| #593 unit `LimitCORE=0` and `MemorySwapMax=0` | §2.3, UHD8 | Covered |
+| #593 `main.rs` calls `set_dumpable(false)` before the server starts | §2.3, UHD6, UHD7 | Covered |
+| #593 §2f "No recording" amended | §2.3, UHD11 | Covered |
+| #596 seccomp-only subset (verifier: namespace-free list) | §2.4, UHD8 | Covered |
+| #596 mount sandbox (`ProtectHome=tmpfs`, `ProtectSystem=strict`, `PrivateDevices=yes`, `InaccessiblePaths=` docker.sock) | Excluded by caveat `G302-02` / C1 in a user unit; UHD9 forbids it | Deferred (accepted residual, ADR amended) |
+| #598 symlink and `0620` config refused | §2.5, UHD10 | Covered |
+| #598 owner, parent directory, fstat on the fd, both `main.rs` reads | §2.5, UHD10 | Covered |
 
 ## 2. Facts Verified Against Code
 
-- `lock_flow` returns `409 already_locked` before `lock_session` (`server.rs:2048`), pinned by
-  `server_tests::test_rmc_lock_flow_and_rate_limit` ("already_locked: no lock call"). Changing it
-  would change an existing assertion: the spec keeps it (and G302-04 asks to keep it).
-- `RemoteConfig` is built by struct literal in nine test files and `CameraConfig` by full
-  literal in two assertions (`camera_config_tests.rs:118`, `camera_server_tests.rs:198`): a new
-  field on either would change existing tests. The spec puts the gates in `LoadedConfig` and
-  `ServerState::with_gates` instead (no existing test touched).
-- `test_rlc_camera_view_challenge_pool` pins the shared `(Funnel, CameraView)` bound: the spec
-  changes only the `(Funnel, Unlock)` pool.
-- `AlertsView` keys and the `AlertRecord` keys are pinned (`alerts_tests.rs:1291-1342`), and
-  `remote_alerts_contract::test_rmc_s43_acknowledged_entries_are_not_kept` (RMC75, owner
-  request 2026-10-06) forbids keeping acknowledged entries: missed in the first evaluation,
-  found by the developer gate; spec revision 1 defers #563.
-- `soos-remote` runs as the user: it can `lstat` `/etc/soos/disabled` (directory `0755`) but
-  cannot read the faillock tally or `/etc/shadow` (account guard deferred, correct).
+| Fact cited by plan | Code location | Actual value | Match |
+|---|---|---|---|
+| daemon unit has no `LimitCORE=` / `InaccessiblePaths=` | `packaging/soos-daemon.service` | absent | Yes |
+| daemon reads `/proc/<pid>/cgroup` only (0444, unaffected by a non-dumpable peer) | `crates/daemon/src/session_policy.rs:461,471` | `join("cgroup")` | Yes |
+| daemon resolves the `soos` group through NSS (userdb must stay reachable) | `crates/daemon/src/socket.rs:140` | `Group::from_name` | Yes |
+| daemon uses `/proc/self/fd/N` (same-process access, allowed when non-dumpable) | `crates/daemon/src/socket.rs:174,199` | yes | Yes |
+| account-guard sources must not be hidden | `presence_unlock_contract.rs:1054-1076` | `/run/dbus`, `/etc/shadow`, … | Respected (no listed path under them) |
+| remote unit sandbox = 8 directives, `AF_UNIX` only | `packaging/soos-remote.service` | yes | Yes |
+| remote unit invariants only require lines, never forbid seccomp/limits | `remote_companion_contract.rs:710`, `remote_push_contract.rs:533`, `remote_passkey_contract.rs:414`, `remote_offline_contract.rs:118` | required lines + `ProtectHome` ban | Yes (additions compatible) |
+| `load_config_with_android` opens without `O_NOFOLLOW`, checks `is_file` only | `crates/remote/src/config.rs:1028-1042` | yes | Yes |
+| stores use process `getuid()` and `mode & 0o077` / parent `0o022` | `crates/remote/src/credentials.rs:405,432`, `main.rs:150` | yes | Yes |
+| setup creates the config dir under `umask 077` and refuses a group/world-writable one; writes the file 0600 | `scripts/setup.sh:2056,3221,3242` | yes | Yes |
+| existing config tests write files under the test umask (0644 at 022) in a 0700 tempdir | `crates/remote/tests/config_tests.rs:525`, `android_app_tests.rs:386` | yes | Yes (accepted by the new rule) |
+| `nix` 0.29 offers safe `prctl::set_dumpable`/`get_dumpable` (feature `process`) and `resource::setrlimit`/`getrlimit` (feature `resource`) | registry source `nix-0.29.0` | yes | Yes |
+| `@system-service` contains `execve`, `clone3`, `vfork`, `pidfd_open`, `prctl`, `setrlimit`, `prlimit64`, `socket`, `sched_getaffinity` | `systemd-analyze syscall-filter` | yes | Yes |
+| `SystemCallFilter=`, `RestrictNamespaces=`, `Limit*=`, `MemorySwapMax=` carry no implicit `PrivateUsers=` note | systemd.exec(5) | none | Yes |
 
-## 3. Findings
+## 3. Pillar Analysis
+
+### Pillar 1 — Architecture & threat model
+- Failure scenario: masking `/run/systemd/userdb` would break `Group::from_name("soos")` on
+  hosts that resolve groups through nss-systemd and the socket bind would fail. The spec keeps
+  userdb, notify, journal and sessions reachable (C3) and UHD2 pins it.
+- Failure scenario: a socket created after the daemon started is not masked. Accepted: the
+  listed sockets exist from early boot; the residual is documented.
+- The bus pivot remains (§2.1); the plan states it instead of claiming containment. Correct.
+
+### Pillar 2 — PAM deadline & concurrency
+- No PAM change. `disable_core_dumps` is two non-blocking syscalls at start-up.
+
+### Pillar 3 — Panic safety & fail-closed
+- Failure scenario: `setrlimit` refused under a foreign seccomp drop-in → the services must
+  still start (defense in depth). The plan logs `warn` and continues; no `unwrap`.
+- `remote.toml` failures keep exit 78 (`ConfigError` → `EXIT_CONFIG`), never a default config.
+
+### Pillar 4 — Dependencies
+- Only new `nix` features on an existing dependency; `Cargo.lock` unchanged; no `unsafe`.
+
+### Pillar 5 — Data confidentiality
+- The new warnings have fixed text; no path, uid or mode value of the host is logged.
+
+### Pillar 6 — Test integrity
+- Every new test fails before the implementation (missing directives, missing functions,
+  missing `ConfigError::Insecure`). No existing test is modified; the stricter loader accepts
+  every file the existing tests write (0644 file in a 0700 tempdir).
+- Test power: UHD10 uses `0620` (group write only) and `0602` (other write only) so a check of
+  `0o002` or `0o020` alone fails one case; the owner case runs through the explicit-uid entry
+  point, so a check that ignores the owner fails.
+
+## 4. Findings
 
 | Id | Severity | Finding | Resolution |
 |---|---|---|---|
-| E1 | MAJOR | `ServerState::new` must not silently restrict existing embedders and tests, yet production must get the safe default. | Spec §5/§6: `ServerState::new` keeps the permissive gates and no kill-switch path; `main` always calls `with_gates` and `with_kill_switch_path`, pinned by `remote_reach_contract::test_service_wires_kill_switch_and_gates`; the config default is the safe one. Recorded as an owner question (flip the builder default with a one-line harness change). |
-| E2 | MINOR | Per-session limiter keys must stay bounded. | §4: windows that ended are dropped; at most `MAX_WEB_SESSIONS` session keys, oldest evicted. |
-| E3 | MINOR | The camera lock check must not consume the challenge or read the body first. | §5: after the slot pre-check, before the body. |
-| E4 | MINOR | The kill switch must also hold between the assertion and `UnlockSession`. | §6: second check after the snapshot (RPR7 holds the snapshot and creates the flag). |
+| P1 | minor | `MemorySwapMax=0` is silently ignored without memory delegation to the user manager | documented residual (§2.3) |
+| P2 | minor | #519 and #596 can only be partially fixed inside this batch | deferral recorded in the ADR, walkthrough and PR body with reasons |
 
 VALIDATION_VERDICT: APPROVED
