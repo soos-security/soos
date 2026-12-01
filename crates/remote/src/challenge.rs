@@ -25,8 +25,7 @@ use crate::identity::{ClientHint, PathClass, TailnetCaller};
 use crate::{
     CHALLENGE_BYTES, CHALLENGE_TTL_MS, MAX_LOGIN_CHALLENGES_PER_HINT,
     MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES, MAX_PENDING_CHALLENGES, MAX_PENDING_TAILNET_CHALLENGES,
-    MAX_WEB_SESSIONS,
-    USER_HANDLE_BYTES,
+    MAX_WEB_SESSIONS, USER_HANDLE_BYTES,
 };
 
 /// Ceremony a challenge was issued for. Never rendered as text (invariant RMC-S3).

@@ -253,7 +253,7 @@ fn test_rti2_auth_limiter_keys_are_per_tailnet_caller() {
     }
     assert!(auth.locked_out(a, t0));
     assert!(!auth.locked_out(b, t0), "caller b is not locked out");
-    assert!(!auth.locked_out(LimitKey::FunnelSession, t0));
+    assert!(!auth.locked_out(LimitKey::FunnelSession([0; 32]), t0));
     for _ in 0..soos_remote::MAX_OPTIONS_PER_WINDOW {
         auth.record_issuance(b, t0, &[]);
     }
