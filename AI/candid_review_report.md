@@ -2,8 +2,8 @@
 
 - **Date**: 2026-12-01
 - **Target Branch**: `chore/security-docs`
-- **Base (merge-base)**: `a018b15`
-- **Reviewed-Diff-Fingerprint**: `8f1f78fb1c7f6c89f34fdee1fd36617d9a555959f6bfe0f040bd000fc8aa158a`
+- **Base (merge-base)**: `a143503`
+- **Reviewed-Diff-Fingerprint**: `370c9ae549deea1a0741270112e19d59798ce1bf863c443af754d8b4d58dbba9`
 - **Audited Files**: `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
   `AI/architect_spec_security_docs.md`, `AI/walkthroughs/262_security_docs.md`,
   `Docs/DISTRIBUTION_DEPLOYMENT.md`, `Docs/NETWORK_LOCK.md`, `Docs/PACKAGING_AND_PROVISIONING.md`,
@@ -78,6 +78,53 @@ checked for semantic clashes with batch 7:
 `soos-invariants` passes on the rebased tree (992 tests); findings carried over
 unchanged.
 
+**Re-review after the rebase onto `origin/main` `a143503`.** Main gained #660 (batch 4, GitHub
+#481: camera view only while locked, kill switch `/etc/soos/disabled` honoured by `soos-remote`,
+per-caller lock gate, per-session unlock limits, single-instance wlroots wrapper). Its documentation
+edits conflicted with this batch; each resolved hunk was read against the code of `crates/remote`:
+- `Docs/REMOTE_COMPANION.md` §2a: the batch's ordered revocation is kept (passkey removal first,
+  the "To revoke the capability at once" anchor RTI6 relies on, notification devices with `push
+  list`/`push remove N`/`push reset`/#583). Batch 4's kill-switch lever becomes step 2 (optional,
+  root, no restart), stated with its side effects (face PAM and presence off for every user;
+  status, lock, alerts and push keep working); the configuration switches move to step 3 and the
+  notification devices to step 4. Passkey removal still precedes `allow_unlock = false` (SDC1).
+  Batch 4's per-session limiter and pool wording (auto-merged, #607) is present. Checked:
+  `kill_switch_engaged` is called only in `unlock_options`, `unlock_route`, `unlock_flow`,
+  `camera_options`, `camera_start`, `camera_stream` and the running-view check
+  (`CAMERA_SESSION_CHECK_MS` = 5 s), so "sign-in, status, lock, alerts and push keep working" and
+  "a running view ends within 5 s" hold. PASS.
+- `Docs/REMOTE_COMPANION.md` §2l: the batch's statement that the kill switch does not cover
+  `soos-remote` was true on the old base and is false after #660. The lever-table row now lists
+  remote unlock and the camera view under "Stops" and sign-in, status, events, lock, alerts and
+  push under "Does not stop"; the paragraph says the switch refuses unlock and the camera view
+  but does not stop `soos-remote` itself. SDC1's needle (a sentence with `/etc/soos/disabled`,
+  "does not" and `soos-remote`) still holds with accurate content; the test is unchanged. PASS.
+- `README.md` security section (auto-merged, not a textual conflict): the batch's "the kill switch
+  does not stop the companion" contradicted batch 4's kill-switch lines; reworded to "refuses phone
+  unlock and the camera view but does not stop the companion itself". PASS.
+- `Docs/REMOTE_COMPANION.md` §3 and troubleshooting: the batch's full `swayidle -w timeout …
+  before-sleep 'swaylock -f'` line is kept with batch 4's `-x` rationale (`swaylock-plugin`
+  variant, stale `Locked`, `409 already_locked`); the troubleshooting row keeps batch 4's cause
+  ("an unanchored `pkill` also killed the wrapper") and pointer to §5.5. PASS.
+- `Docs/DISTRIBUTION_DEPLOYMENT.md` §5.5: the wrapper takes batch 4's form (`flock -n` single
+  instance, `EXIT` trap, `HUP INT TERM USR1` trapped, no `exec` of the locker) under both comments;
+  the `swayidle` block is the batch's idle/suspend line, and the `pkill -x` bullet merges batch 4's
+  15-character `swaylock-presen` explanation and the `swaylock-plugin` variant; the `hyprlock`
+  sentence keeps the batch's `before-sleep` reminder. Both RPR9 (`remote_reach_contract`) and SDC6
+  hold. Tried: does trapping `USR1` change the batch's analysis? No: with `pkill -x` the wrapper is
+  never signalled by the unlock hook, and a stray `USR1` now runs the `EXIT` trap. PASS.
+- `tests/physical/screensaver_test.md`: main's wlroots intro (with the #517 sentence) kept, so
+  batch 4's Test Case 1b (double lock) and the batch's Test Case 6 lid-switch and §2/§5 changes
+  are all present. No test case dropped. PASS.
+- Registers: `AI/DECISIONS.md` holds both 2026-11-20 entries ("Remote Passkey Reach…" then
+  "Security Documentation Corrections"), each once, no blank line between entries (165 entries =
+  main's 164 + 1); `AI/VERIFICATION_MATRIX.md` holds the RPR and SDC sections, each preceded by a
+  blank line; `tests/invariants/src/lib.rs` registers both `remote_reach_contract` and
+  `security_docs_contract`. The ADR and walkthrough 262 keep their historical wording ("tracked by
+  batch 4, #637"), which records the state when the batch was written. PASS.
+`soos-invariants` passes on the rebased tree (996 tests); `cargo fmt --all --check` clean;
+findings carried over unchanged.
+
 ## 2. Test Changes (mechanical listing)
 
 - Test files touched: `tests/invariants/src/lib.rs` (adds one `mod security_docs_contract;`
@@ -132,7 +179,8 @@ unchanged.
 
 ### Panic Safety & Fail-Closed
 - No production code. The documentation never maps an error to success; the incident text does
-  not over-promise (kill switch explicitly does not cover `soos-remote`). PASS.
+  not over-promise (after #660 the kill switch is described as refusing remote unlock and the
+  camera view only, never as stopping `soos-remote`). PASS.
 
 ### Test Integrity & Anti-Weakening
 - Step 3 output reviewed above: no existing test touched. The new SDC tests would fail on the

@@ -349,7 +349,8 @@ strong as the weakest path you leave enabled; turn off the ones you do not need.
 - **Lost phone, compromised passkey account, stolen PC.** The revocation steps and the incident procedure are
   in [`Docs/REMOTE_COMPANION.md`](Docs/REMOTE_COMPANION.md) §2l. Remove the passkey first
   (`soos-remote passkeys remove N`): removing the phone from your tailnet does not stop a sign-in over Funnel,
-  and the kill switch `/etc/soos/disabled` does not stop the companion.
+  and the kill switch `/etc/soos/disabled` refuses phone unlock and the camera view but does not stop the
+  companion itself (sign-in, status, lock and alerts keep working).
 
 The full threat model, the actors considered and the mandatory invariants are in
 [`AI/ARCHITECTURE.md`](AI/ARCHITECTURE.md) §2.
