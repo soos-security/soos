@@ -2,99 +2,117 @@
 
 - **Date**: 2026-12-01
 - **Target Branch**: `fix/remote-passkey-reach`
-- **Base (merge-base)**: `0cd12be`
-- **Reviewed-Diff-Fingerprint**: `a8d628a0d23079832c5fd37dc281b6e369176f305cdbbcc2277dc6b7291e6cbd`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_remote_passkey_reach.md`, `AI/auditor_constraints_remote_passkey_reach.md`, `AI/tester_contract_remote_passkey_reach.md`, `AI/walkthroughs/260_remote_passkey_reach.md`, `Docs/DISTRIBUTION_DEPLOYMENT.md`, `Docs/REMOTE_COMPANION.md`, `README.md`, `crates/gui/src/onboarding.rs`, `crates/remote/assets/app.js`, `crates/remote/src/audit.rs`, `crates/remote/src/auth.rs`, `crates/remote/src/camera.rs`, `crates/remote/src/challenge.rs`, `crates/remote/src/config.rs`, `crates/remote/src/lib.rs`, `crates/remote/src/main.rs`, `crates/remote/src/server.rs`, `crates/remote/tests/common/camera.rs`, `crates/remote/tests/common/harness.rs`, `crates/remote/tests/remote_reach_tests.rs`, `scripts/setup.sh`, `tests/invariants/src/lib.rs`, `tests/invariants/src/remote_reach_contract.rs`, `tests/physical/screensaver_test.md`
+- **Base (merge-base)**: `5cdd9c8`
+- **Reviewed-Diff-Fingerprint**: `faa4f7544a6cfb37a076216edaf335d511c2ed008675794e2a87a266a5440ffc`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_remote_passkey_reach.md`, `AI/auditor_constraints_remote_passkey_reach.md`, `AI/tester_contract_remote_passkey_reach.md`, `AI/walkthroughs/260_remote_passkey_reach.md`, `Docs/DISTRIBUTION_DEPLOYMENT.md`, `Docs/REMOTE_COMPANION.md`, `README.md`, `crates/gui/src/onboarding.rs`, `crates/remote/assets/app.js`, `crates/remote/src/audit.rs`, `crates/remote/src/auth.rs`, `crates/remote/src/camera.rs`, `crates/remote/src/challenge.rs`, `crates/remote/src/config.rs`, `crates/remote/src/lib.rs`, `crates/remote/src/main.rs`, `crates/remote/src/server.rs`, `crates/remote/tests/common/camera.rs`, `crates/remote/tests/common/harness.rs`, `crates/remote/tests/remote_reach_tests.rs`, `crates/remote/tests/tailnet_caller_tests.rs`, `scripts/setup.sh`, `tests/invariants/src/lib.rs`, `tests/invariants/src/remote_reach_contract.rs`, `tests/physical/screensaver_test.md`
 
 ## 1. Executive Summary
 
-Round 3 (post-rebase) review of security batch 4 (GitHub #481: findings #517, #591, #595, #607,
-#613, #637; caveat #539). Rounds 1 and 2 ran against merge-base `0cce947`; the branch was then
-rebased onto `0cd12be`, which adds #652 (`p256 0.14` migration in `crates/remote`, Arch matrix
-`pacman -Syu`) and #654 (`url 2.5.9`). The full raw diff against the new merge-base was re-read.
-
-Rebase integrity: the change lines of `git diff 0cce947 70e32e6` (pre-rebase branch tip, round 2)
-and `git diff 0cd12be HEAD` (both excluding the review reports) are identical; only hunk
-context and blob ids differ. The rebase therefore neither lost nor added batch code or docs.
+Round 4 (second post-rebase) review of security batch 4 (GitHub #481: findings #517, #591, #595,
+#607, #613, #637; caveat #539). Round 3 approved the batch on merge-base `0cd12be` (tip
+`d94c008`). The branch was rebased onto `5cdd9c8`, which brings batch 2 (#651: per-login
+`LimitKey::Tailnet(TailnetCaller)`, caller-bound tailnet challenge pools) and batch 1 (#656:
+`fail_unlock(key, class)`, `audit::lock_requested(path)`). Real code conflicts were resolved
+in `crates/remote/src/{auth.rs,challenge.rs,server.rs,audit.rs}`,
+`crates/remote/tests/common/harness.rs`, `crates/remote/tests/tailnet_caller_tests.rs` and
+`Docs/REMOTE_COMPANION.md`; glue commit `69c1a86`. The full raw diff against the new
+merge-base was re-read, and the sorted change lines of `git diff 0cd12be d94c008` and
+`git diff 5cdd9c8 HEAD` were compared: every difference is either the excluded plan-evaluator
+report, the merge with the batch 1/2 shapes listed below, or reworded doc comments.
 
 ## 2. Test Changes
 
 Mechanical listing (step 3) on the frozen patch:
 
 - Test files touched: `crates/remote/tests/common/camera.rs`, `crates/remote/tests/common/harness.rs`
-  (two optional `Options` fields, `gates` and `kill_switch`, applied only when `Some`; every
-  existing caller uses `..Options::default()`/`::passkeys()`/`::funnel()`, so no existing test
-  changes behaviour), new `crates/remote/tests/remote_reach_tests.rs` (RPR1-RPR8, RPR7b), new
-  `tests/invariants/src/remote_reach_contract.rs` (RPR9) and its `mod` line in
-  `tests/invariants/src/lib.rs`.
-- Removed/changed assertions: none. The two `^-` hits are documentation table rows of
-  `Docs/REMOTE_COMPANION.md` (`POST /api/unlock`, `POST /api/camera/start`) rewritten to list
-  the new answers, not tests.
+  (two optional `Options` fields, `gates` and `kill_switch`, applied only when `Some`,
+  next to batch 2's `extra_logins`; no existing caller changes behaviour), new
+  `crates/remote/tests/remote_reach_tests.rs` (RPR1-RPR8, RPR7b), new
+  `tests/invariants/src/remote_reach_contract.rs` (RPR9) and its `mod` line, and
+  `crates/remote/tests/tailnet_caller_tests.rs` (batch 2 test).
+- Removed/changed assertions: one, `tailnet_caller_tests.rs:256`
+  (`test_rti2_auth_limiter_keys_are_per_tailnet_caller`):
+  `assert!(!auth.locked_out(LimitKey::FunnelSession, t0))` →
+  `assert!(!auth.locked_out(LimitKey::FunnelSession([0; 32]), t0))`. Setup-only: the variant
+  became a tuple variant in this batch (GitHub #607), the predicate and expected value are
+  identical, and an untouched session bucket is still asserted not locked out while tailnet
+  caller `a` is. Not a weakening. The other two `^-` hits are documentation table rows of
+  `Docs/REMOTE_COMPANION.md`.
 - New escape hatches (`#[ignore]`, `should_panic`, tolerance): none. No inline `mod tests` change.
-- The new tests do not call any `p256` API directly; they use `common/passkey.rs`, which #652
-  already migrated to `to_sec1_point` on main.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- ADR/matrix after the rebase: `AI/DECISIONS.md` gains exactly one line, the batch 4 ADR,
-  appended after the #652 `p256 0.14` ADR (`grep -c 'Remote Passkey Reach'` = 1; the duplicate
-  left by the conflict resolution is gone after 396f51a). `AI/VERIFICATION_MATRIX.md` gains one
-  component section with RPR1-RPR10 plus RPR7b (11 rows, no duplicate id), after main's SDP30
-  row from #652. The diff has no removed line in either file, so no main entry was lost. No
-  conflict marker anywhere in the tree.
-- Walkthrough `AI/walkthroughs/260_remote_passkey_reach.md` is unique (main has 256 and 271).
-- `p256 0.14` fit: the batch touches no `p256`/`ecdsa`/`signature` API and no `Cargo.*`
-  file; `webpush.rs` and the test helpers migrated by #652 are outside the diff. `LoadedConfig`
-  gains `gates` and is built in one place only (`config.rs:1057`); `LimitKey::FunnelSession`
-  becomes a tuple variant and no unit-variant use remains; `SessionCheck` changes return type
-  and its only producer is `camera_stream`.
-- Scenarios re-checked from round 2: per-caller lock gate (one session cannot rate-limit another
-  or the tailnet; table bounded by `MAX_WEB_SESSIONS + 1`); per-session unlock limiter and
-  challenge pool with the global cap `MAX_PENDING_CHALLENGES × MAX_WEB_SESSIONS` → PASS.
+- Limiter keys: `LimitKey::Tailnet(TailnetCaller)` (batch 2) and `LimitKey::FunnelSession([u8; 32])`
+  (this batch) coexist; `window()` handles each arm separately. Tailnet keys go straight to the
+  map (bounded by the allowed logins); session keys go through `make_room_for_session_key`,
+  which drops ended windows, then evicts the oldest session key once `MAX_WEB_SESSIONS`
+  remain, and a read with `create = false` never inserts. Both maps are therefore bounded by
+  `|allowed_logins| + MAX_WEB_SESSIONS`. `unlock_key()` returns the per-login tailnet key and
+  the per-session Funnel key; it is used by unlock options, unlock, register and camera, and
+  every `fail_unlock(key, class)` call passes that key. PASS.
+- Challenge pools: `(Funnel, Unlock, WebSession(h))` is moved out of `Pool::Authenticated`
+  into `Pool::PerSession(h)` (per session `MAX_PENDING_CHALLENGES`, whole pool
+  `MAX_PENDING_CHALLENGES × MAX_WEB_SESSIONS`, refuse instead of evict), next to batch 2's
+  `Pool::Caller`. The session match uses `ct_eq`. The struct doc bound
+  `4 × MPC + 2 × MPTC + MPC × MWS + MPALC` matches the pools. PASS.
+- Lock gate: `LockGates` keeps one entry per caller (`Tailnet`, or one Funnel session),
+  prunes by `MIN_LOCK_INTERVAL_MS`, bounded to `MAX_WEB_SESSIONS + 1`. `lock_route` applies
+  `allow_lock` and `allow_lock_funnel` before `lock_flow(shared, class, caller)`, which keeps
+  batch 1's single `audit::lock_requested(class)` call; the batch no longer adds its own lock
+  audit line (`grep` finds exactly one call site and one `LOCK_META`). PASS.
+- Kill switch: `kill_switch_engaged` (lstat, fail closed) is checked in unlock options, unlock
+  route, right before `UnlockSession`, camera options, camera start, before a stream token is
+  redeemed, and in the periodic view check. Service wires `KILL_SWITCH_PATH` and the
+  configured gates (`main.rs:622-623`). PASS.
+- Registers: `AI/DECISIONS.md` holds the batch 4 ADR once; no conflict marker in the tree.
 ### PAM Concurrency & Deadlines
 - No change under `crates/pam`. Lock flow keeps `LOCK_FLOW_DEADLINE_MS`; the camera lock gate
   reuses `fresh_read` (bounded logind calls) → PASS.
 ### Panic Safety & Fail-Closed
-- `kill_switch_engaged` treats any `lstat` error other than NotFound as engaged; a lock-state
-  read failure during a view ends it (`SessionUnlocked`); kill switch re-checked right before
-  `UnlockSession` and before a stream token is redeemed. No new `unwrap`/`expect`/indexing in
-  production code → PASS.
+- No new `unwrap`/`expect`/indexing in production code; lock-state read failure ends a view
+  (`SessionUnlocked`) or refuses a start (`503`); kill-switch `lstat` errors are engaged → PASS.
 ### Test Integrity & Anti-Weakening
-- See section 2; RPR7b fails against the round 1 implementation (no stream-time or periodic
-  kill-switch check) → PASS.
+- See section 2: the single changed assertion keeps its predicate and expectation → PASS.
 ### Memory, Bounds & Secrets
-- Session hashes are redacted in `Debug` of `LimitKey` and `LockCaller`; the `remote lock
-  requested` audit line carries no identity; all new maps/vectors are bounded → PASS.
+- Session hashes redacted in `Debug` of `LimitKey` and `LockCaller`; the lock audit line
+  carries the path class only; the unlock audit line is batch 1's (credential hash, no secret);
+  all new maps/vectors bounded → PASS.
 ### Supply Chain & Automation
-- No dependency, `deny.toml` or workflow change. `scripts/setup.sh` changes one message string.
-  `cargo fmt --all --check` passes (build/clippy/test left to CI per owner instruction) → PASS.
+- No dependency, `deny.toml` or workflow change. `scripts/setup.sh` changes one message string → PASS.
 ### English-Only Policy
 - All added text is English → PASS.
 
 ## 4. Detailed Findings & Action Items
 
-The round 2 MINOR findings stand unchanged (the code is identical):
+Carried over from rounds 2 and 3 (code unchanged):
 
-- **[MINOR]** `Docs/REMOTE_COMPANION.md:673` — "cannot watch the owner working at the unlocked
-  PC" overclaims: a passkey holder can lock remotely, then view the locked session until the
-  owner unlocks (ends at the next 5 s check). Name this residual and `allow_lock_funnel = false`.
-- **[MINOR]** `crates/remote/src/server.rs` (`camera_stream`) / `crates/remote/src/camera.rs` — the
-  lock state is checked at start and then at stream start + 5 s; a session unlocking between
-  start and redemption can be viewed for about 5 s. Consider the lock gate before `runtime.begin`.
-- **[MINOR]** `crates/remote/src/server.rs:554` — "One fresh view (D8)." now heads the rustdoc of
+- **[MINOR]** `Docs/REMOTE_COMPANION.md` (camera lock rule) — "cannot watch the owner working at
+  the unlocked PC" overclaims: a passkey holder can lock remotely, then view the locked session
+  until the owner unlocks (ends at the next 5 s check). Name this residual and
+  `allow_lock_funnel = false`.
+- **[MINOR]** `crates/remote/src/server.rs` (`camera_stream`) — the lock state is checked at
+  start and then at stream start + 5 s; a session unlocking between start and redemption can be
+  viewed for about 5 s. Consider the lock gate before `runtime.begin`.
+- **[MINOR]** `crates/remote/src/server.rs:572` — "One fresh view (D8)." now heads the rustdoc of
   `kill_switch_engaged`; `fresh_view` lost its doc line.
 - **[MINOR]** `Docs/DISTRIBUTION_DEPLOYMENT.md` wrapper — `${XDG_RUNTIME_DIR:?}` exits without
   starting the locker when unset; add a fallback or a sentence.
 - **[SUGGESTION]** File the deferred items (#591 on-screen sign, daemon-side lock-state mirror
   #595, per-session camera challenge pool, permissive `ServerState::new` default) as follow-ups.
 
-No new finding from the rebase.
+New in this round:
+
+- **[SUGGESTION]** `crates/remote/src/server.rs` (`LockCaller::Tailnet`) — the lock gate keeps
+  one bucket for every tailnet login, while batch 2 keys the passkey limiters per login. Harmless
+  (2 s interval, lock only), but a per-login `LockCaller::Tailnet(TailnetCaller)` would be
+  consistent.
 
 ## 5. Final Verdict
 
-No CRITICAL or MAJOR finding. The rebase kept the batch diff byte-identical in its change lines,
-left exactly one batch ADR and one RPR matrix section, lost no main entry, and the batch code does
-not touch the `p256 0.14` API surface.
+No CRITICAL or MAJOR finding. The conflict resolution keeps batch 2's per-login tailnet keys and
+caller pools, batch 1's `fail_unlock(key, class)` and single lock audit line, and the batch 4
+per-session keys, pools, gates and kill-switch checks; all maps stay bounded and no assertion
+was weakened.
 
 **VERDICT: APPROVED**
