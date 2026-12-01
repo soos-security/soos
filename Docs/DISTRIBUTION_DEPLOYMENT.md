@@ -281,7 +281,9 @@ Placement rules:
      `pam_faillock`, which soos recognizes), then run `gdm enable` again; or
    - write the rule yourself, after every gate the face must not bypass and immediately
      before the credential module or the `@include`/`substack` line, copying in front of
-     it any `required`/`requisite` gate the shared stack runs before its credential module:
+     it every `required`/`requisite` auth rule the shared stack runs before its credential
+     module, whatever its module (not only the gates of item 2: a second factor such as
+     `pam_u2f.so` counts too, see the manual recipe in item 6):
 
      ```pam
      auth    required    pam_tally2.so deny=5 onerr=fail
@@ -335,10 +337,10 @@ Placement rules:
 
    Manual recipe for these stacks: put the `pam_soos.so` rule in `gdm-password`
    immediately before the `substack`/`include`/`@include` line, and copy in front of it
-   every `required`/`requisite` gate that the shared stack runs before its first
-   credential module (for example `pam_faillock.so preauth`). A face match then still
-   passes those gates, and the unclassified modules run only when the face check falls
-   through to the password path:
+   every `required`/`requisite` auth rule that the shared stack runs before its first
+   credential module, whatever its module (for example `pam_faillock.so preauth`). A face
+   match then still passes those rules, and the unclassified modules run only when the face
+   check falls through to the password path:
 
    ```pam
    auth        required      pam_faillock.so preauth silent   # only if password-auth has it
@@ -346,10 +348,23 @@ Placement rules:
    auth        substack      password-auth
    ```
 
+   Read the shared stack and `authselect current` before writing the block. Two authselect
+   `sssd` features put a mandatory rule there that a face match must never skip:
+   - `with-pam-u2f-2fa` adds `auth required pam_u2f.so ...` (a hardware second factor):
+     copy that line, unchanged, in front of the `pam_soos.so` rule, or the face replaces
+     "password plus key" with "face alone" for every user who has registered a key;
+   - `with-smartcard-required` adds `auth required pam_deny.so` (password logins are
+     forbidden; GNOME then uses `gdm-smartcard`, not `gdm-password`): copying it means the
+     face can never succeed on this stack, so do not add the face rule at all.
+   Any other plain `required`/`requisite` rule placed before the credential module is
+   copied the same way; a conditional (`[...]`) or `sufficient` rule there means the recipe
+   does not fit: keep the password.
+
    A face success then skips `pam_usertype`/`pam_localuser` (in the stock profile they only
    choose between `pam_unix` and `pam_sss`) or `pam_gnome_keyring`'s auth step (the keyring
-   is not unlocked by a face login). Accept this only if those modules are not login gates
-   on your system.
+   is not unlocked by a face login). This is not a complete list: everything the shared
+   stack runs after its first credential module is skipped too. Accept this only if none of
+   those rules is a login gate or a factor on your system.
 
 ---
 
@@ -417,8 +432,10 @@ The `.deb` `postinst` runs exactly this command, without `--force`. On a locally
 facial authentication stays inactive. The postinst never overwrites the administrator's
 edits; instead it prints a `soos: WARNING:` when `pam-auth-update` fails or when
 `/etc/pam.d/common-auth` does not call `pam_soos.so` afterwards (GitHub #281). Review the
-local changes, then run `sudo pam-auth-update --enable soos soos-notify` (interactive, offers
-to override local changes) or add the two rules by hand.
+local changes, then add the two rules by hand, or run `sudo pam-auth-update --enable soos
+soos-notify` (interactive). If you let it override the local changes, it regenerates
+`common-*` from the profiles and drops every hand-added line (for example `pam_faillock`
+rules): add them back afterwards.
 
 A face match ends `common-auth` with `done`, so every auth rule a service places after the
 include (`@include common-auth` followed by `auth required pam_u2f.so`, for instance) is skipped
@@ -595,8 +612,10 @@ only on a host whose files authselect does not manage yet (no current profile).
 authselect current --raw
 
 # Local accounts only: never on an sssd, winbind or nis host (section 4.1).
-# Activate the custom profile with faillock enabled (add the other features from above;
-# --force only when authselect does not manage this host yet)
+# Activate the custom profile with faillock enabled. Add every other feature listed by
+# authselect current --raw (for example without-nullok, with-pamaccess, with-pam-u2f-2fa):
+# a feature left out is turned off (nullok back on pam_unix, no pam_access, no U2F second
+# factor). --force only when authselect does not manage this host yet.
 sudo authselect select custom/soos with-faillock --force
 
 # Verify authselect profile consistency and the generated stacks
@@ -633,9 +652,8 @@ rollback) runs with `./run_tests.sh authselect` (see section 6).
 # Automatic rollback (restores the recorded profile, then removes the custom profile)
 sudo ./scripts/uninstall.sh --keep-data      # or: sudo rpm -e soos
 
-# Manual rollback: restore the recorded profile, or the stock local profile
+# Manual rollback: restore the recorded profile and its features
 sudo authselect select $(cat /etc/soos/authselect.previous) --force
-sudo authselect select local --force
 sudo authselect check
 ```
 
@@ -827,6 +845,8 @@ forwards logind's unlock request to it (not yet validated on hardware, matrix PA
 
 ```sh
 #!/bin/sh
+# Tell logind the session is locked, run the locker, then clear the hint, also when this
+# wrapper is stopped by a signal.
 # One wrapper per session: a second logind Lock signal while the screen is already locked
 # (loginctl lock-session, a remote lock) starts this script again; that copy leaves at once
 # and never touches the hint.
@@ -844,20 +864,35 @@ hint true
 swaylock
 ```
 
-and start `swayidle` with the `lock` and `unlock` hooks (`UnlockSession` emits the session's
+and add the `lock` and `unlock` hooks to `swayidle` (`UnlockSession` emits the session's
 `Unlock` signal, which `swayidle` turns into its `unlock` hook; `SIGUSR1` makes `swaylock`
-exit unlocked):
+exit unlocked). Add them to your existing idle and suspend locks, never in place of them:
 
 ```sh
-exec swayidle lock 'swaylock-presence &' unlock 'pkill -x -USR1 swaylock'
+exec swayidle -w \
+    timeout 300 'loginctl lock-session' \
+    before-sleep 'swaylock -f' \
+    lock 'swaylock-presence &' \
+    unlock 'pkill -x -USR1 swaylock'
 ```
 
-The `-x` is required: without it `pkill` matches any process name that contains
-`swaylock`, and the kernel names the running wrapper `swaylock-presen` (its file name cut to
-15 characters). The wrapper would then die with the locker before it clears `LockedHint`,
-and logind, presence and `soos-remote` would keep reporting a locked session while the desktop
-is open (security review 2026-11-10, GitHub #517). With `swaylock-plugin` in the wrapper, use
-`pkill -x -USR1 swaylock-plugin`.
+- `timeout` locks an idle session through logind, so the idle lock runs the wrapper and gets
+  presence auto-unlock and the soos-remote lock status.
+- `before-sleep 'swaylock -f'` stays the suspend lock: `-f` returns only once the screen is
+  locked, and `-w` makes `swayidle` hold the suspend until then. Never call the wrapper from
+  `before-sleep`: it cannot use `-f` (the hint would be cleared at once), so the system could
+  suspend before the screen is locked. The price is that a suspend lock has no presence
+  auto-unlock and no lock status (the hint is not set); type the password or use the face at
+  the swaylock prompt.
+- The `-x` of `pkill -x` is required: it matches the locker's process name exactly. Without
+  it `pkill` matches any process name that contains `swaylock`, and the kernel names the
+  running wrapper `swaylock-presen` (its file name cut to 15 characters). The wrapper would
+  then die with the locker before it clears `LockedHint`, and logind, presence and
+  `soos-remote` would keep reporting a locked session while the desktop is open (security
+  review 2026-11-10, GitHub #517). With `swaylock-plugin` in the wrapper, use
+  `pkill -x -USR1 swaylock-plugin`.
+- The documented line used alone, without `timeout` and `before-sleep`, never locks on idle or
+  suspend.
 
 For `swaylock-plugin`, run `swaylock-plugin --command 'soos-lock-widget'` in the wrapper to show
 the animated soos scan state behind the password prompt; for `hyprlock`, the label of
@@ -872,7 +907,8 @@ in `/usr/local/bin` or `/usr/bin`, log out and back in, then run
 `/etc/soos/lockwidget.disable` turns it off for every user without uninstalling it.
 
 For `hyprlock`, put `hyprlock` in the wrapper and use `pkill -x -USR1 hyprlock` as the `unlock`
-hook. Lock with `loginctl lock-session`. Check the hint with
+hook, and keep your own suspend lock in `before-sleep` as above. Lock with
+`loginctl lock-session`. Check the hint with
 `busctl --system get-property org.freedesktop.login1 /org/freedesktop/login1/session/auto org.freedesktop.login1.Session LockedHint`.
 
 **Disabling it.** Create `/etc/soos/presence.disable` (presence only) or `/etc/soos/disabled`
@@ -962,8 +998,11 @@ If a misconfiguration occurs during manual PAM adjustments:
 1. **Always maintain an open root shell** (`sudo -s`) in a separate terminal before modifying `/etc/pam.d/`.
 2. **Boot with systemd emergency target**: Append `systemd.unit=emergency.target` to the GRUB kernel command line.
 3. **Restore PAM backup**:
-   - Debian: `pam-auth-update --package --remove soos soos-notify` (or `pam-auth-update --force`)
-   - Fedora: `authselect select $(cat /etc/soos/authselect.previous) --force` (or `authselect select local --force`)
+   - Debian: `pam-auth-update --package --remove soos soos-notify` (never a forced regeneration:
+     it drops hand-added lines such as `pam_faillock` rules)
+   - Fedora: `authselect select $(cat /etc/soos/authselect.previous) --force` (the recorded
+     profile and features; selecting a fixed profile such as `local` drops every feature it
+     does not name)
    - Arch: `cp /etc/pam.d/system-auth.soos-backup /etc/pam.d/system-auth` (backup made in §5.2)
    - GDM: `soos-admin gdm restore`, or `cp /etc/pam.d/gdm-password.soos-backup /etc/pam.d/gdm-password` (made by `soos-admin gdm enable`; §2.1)
    - Any file: the pre-install copies recorded by `scripts/install.sh` live in

@@ -108,9 +108,28 @@ systemd's `70-uaccess.rules` (and GNOME's `61-gnome-settings-daemon-rfkill.rules
 - **root**: root is never prompted.
 - **A locked screen is still required**: anyone at an unlocked session with your password can authenticate.
 
-## 7. Face verification is not used for these prompts
+## 7. Face verification and these prompts
 
-polkit prompts always ask for the password, never for your face. With polkit ≥ 126, `polkit-agent-helper-1` runs as a socket-activated `polkit-agent-helper@.service` instance in `system.slice`, outside any login session and outside your user manager. The soos daemon only lets face answer a PAM request that it can tie to your active local session (ADR 2026-09-30 "Local Session Binding"); for the polkit helper it cannot, so `pam_soos.so` returns `PAM_IGNORE` and the password prompt follows (fail-closed by design, see `Docs/PAM_MODULE.md`). Using face here would need a separate decision on binding the helper to the requesting agent's session.
+Whether these polkit prompts accept your face depends on how `polkit-agent-helper-1` runs on the
+host (`Docs/PAM_MODULE.md`, hardware validation notes; ADR 2026-11-20 "Security Documentation
+Corrections", GitHub #639):
+
+- **Socket-activated helper** (polkit 127 or later, and only while `polkit-agent-helper.socket`
+  is enabled): the helper runs as a `polkit-agent-helper@.service` instance in `system.slice`,
+  outside any login session and outside your user manager. The soos daemon only lets the face
+  answer a PAM request it can tie to your active local session (ADR 2026-09-30 "Local Session
+  Binding"); for this helper it cannot, so `pam_soos.so` returns `PAM_IGNORE` and the prompt asks
+  for the password.
+- **setuid helper** (polkit older than 127, which includes the polkit shipped by Debian 12,
+  Ubuntu 24.04, Fedora 40 and RHEL 9, or a host where `polkit-agent-helper.socket` is masked or
+  disabled): your polkit agent starts the setuid helper inside your session or user manager, the
+  daemon accepts it like `sudo` in a terminal, and when face PAM is active the prompt also accepts
+  **your face**. The lock then still stops anyone who has neither your password nor your face, but
+  it is not a password-only barrier.
+
+Check the mode with `systemctl is-active polkit-agent-helper.socket`: `active` means the socket
+mode; no such unit, or a masked or inactive one, means the setuid mode. Making these prompts password-only on setuid-helper hosts would need a separate
+decision on scoping face by PAM service (security review batch 9, GitHub #486).
 
 ## 8. Testing
 

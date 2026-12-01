@@ -210,17 +210,21 @@ Exit codes: `0` success, `1` usage error, `2` preflight failure (nothing modifie
 
 ## 4. Universal PAM Stack Ordering
 
-As mandated by `AI/ARCHITECTURE.md` §5, all distribution configurations enforce the following universal PAM stack ordering:
+Every shipped configuration follows the ordering of `AI/ARCHITECTURE.md` §5: only the two
+`pam_soos.so` lines are added, and every other rule keeps its stock control. This is the
+ordering, not a template; the verbatim per-distribution stacks are in
+`Docs/DISTRIBUTION_DEPLOYMENT.md` §2–§5.
 
 ```pam
-# 1. Primary biometric check: called before pam_unix
+# 1. Primary biometric check: after the pre-credential gates, before the password module
 auth  [success=done default=ignore]  pam_soos.so
 
-# 2. Standard password verification fallback
-auth  [success=done default=bad]     pam_unix.so try_first_pass
+# 2. The distribution's password module, unchanged (its success jump widened by one)
 
-# 3. Reached strictly if pam_unix fails: intrusion detection event notification
+# 3. Reached strictly if the password module fails: intrusion detection event notification
 auth  optional                       pam_soos.so event=password-failed timeout_ms=20
+
+# 4. The distribution's failure accounting, unchanged (e.g. pam_faillock.so authfail, pam_deny.so)
 ```
 
 ### Distribution Adaptation Matrix
@@ -240,10 +244,12 @@ auth  optional                       pam_soos.so event=password-failed timeout_m
 - Deployed to `/etc/authselect/custom/soos/`; the previously selected profile is recorded in
   `/etc/soos/authselect.previous` for rollback. The profile is never activated automatically.
 - Enable command: `authselect select custom/soos with-faillock --force` then `authselect check`
-  (append the other features listed by `authselect current --raw`; `--force` only when authselect
-  does not manage the host yet). The profile serves local accounts only: `scripts/install.sh`
-  prints the command only on a `local` or `minimal` host and warns otherwise, the RPM `%post`
-  warns on `sssd`, `winbind` and `nis` hosts (GitHub #575, `Docs/DISTRIBUTION_DEPLOYMENT.md` §4.1).
+  (add every other feature listed by `authselect current --raw`, such as `without-nullok`,
+  `with-pamaccess` or `with-pam-u2f-2fa`: a feature left out is turned off; `--force` only when
+  authselect does not manage the host yet). The profile serves local accounts only:
+  `scripts/install.sh` prints the command only on a `local` or `minimal` host and warns otherwise,
+  the RPM `%post` warns on `sssd`, `winbind` and `nis` hosts (GitHub #575,
+  `Docs/DISTRIBUTION_DEPLOYMENT.md` §4.1).
 - Validation: `./run_tests.sh authselect` (fedora:40 container, see `Docs/DISTRIBUTION_DEPLOYMENT.md` §4).
 
 #### Arch Linux
@@ -607,7 +613,8 @@ restores. Remove the script install first, keeping the data:
 sudo ./scripts/uninstall.sh --keep-data            # restores the PAM stack; keeps master.key, templates, evidence, models, /etc/soos
 test ! -e /etc/systemd/system/soos-daemon.service  # removed by uninstall.sh
 sudo dpkg -i target/packages/soos_<version>_<arch>.deb    # or: sudo pacman -U ... / sudo dnf install ./...rpm
-# Re-activate PAM: done by the .deb postinst; Fedora: sudo authselect select custom/soos with-faillock --force;
+# Re-activate PAM: done by the .deb postinst; Fedora: sudo authselect select custom/soos with-faillock <features> --force,
+# <features> being the other features listed by 'authselect current --raw' (or /etc/soos/authselect.previous);
 # Arch: integrate /usr/share/soos/pam/system-auth.snippet again (Docs/DISTRIBUTION_DEPLOYMENT.md)
 sudo systemctl enable --now soos-daemon
 soos-admin status

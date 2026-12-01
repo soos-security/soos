@@ -31,7 +31,10 @@ It acts as a lightweight, unprivileged synchronous IPC client to `soos-daemon`.
 5. **Local Session Binding (daemon-side, GitHub #160)**:
    The module sends only the target UID and the PAM service; the daemon decides whether the caller may use face at all. For a root PAM host (`su`, `sudo`, `sshd`, display manager, polkit helper) the daemon ties the request to the host's own logind session via the `SO_PEERCRED` PID and requires that session to belong to the target user and to be active, local (`REMOTE=0`) and seat-attached (`CLASS=user`). When the host process is in no session scope but under the target's systemd user manager (`user.slice/user-<uid>.slice/user@<uid>.service/`, where GNOME and KDE place terminals and the shell's polkit agent), the daemon allows face only if that `<uid>` is the target, the target owns such a local seat session, and the target owns no remote (SSH) session at that moment. Because `pam_soos.so` sits in the shared `auth` stacks (`common-auth`, `system-auth`), this is what keeps `su <user>` from another user's session, `sudo` over SSH and SSH logins from being verified against whoever sits in front of the camera; those callers get `PAM_IGNORE` and the password prompt. The initial GDM or TTY login (no session yet) always uses the password. The "no remote session" check only sees remote access that logind registered as a session: remote access **without** a logind session (for example `sshd` configured without `pam_systemd`, a remote shell started by a service, or any other daemon that runs commands as the target without creating a session) can still reach `user@<uid>.service` through the user bus (`systemd-run --user`) while the target sits at the desk, and is not detected. Residual risks (that one, the PID reuse window, a future `ProtectProc=invisible` hardening, lock-screen workers outside the user's session scope and user manager, malware already running as the user in the desktop) are recorded in ADR 2026-09-30 "Local Session Binding" and its amendment ADR 2026-09-30 "Session Policy Hardening Follow-ups" in `AI/DECISIONS.md`. Only the systemd-managed cgroup hierarchies (`0::` and `name=systemd`) are read for both the session scope and the user manager, and any unreadable sessions-directory entry denies (GitHub #276).
 
-   **Hardware validation notes** (to confirm on real hosts, matrix LSB8 and DSF5): polkit ≥ 126 runs `polkit-agent-helper-1` as a socket-activated `polkit-agent-helper@.service` instance in `system.slice`; that PAM host is in no session scope and not under a user manager, so polkit prompts (`pkexec`, GNOME/KDE authentication dialogs) always fall back to the password. This is fail-closed by design; enabling face for polkit would require tying the helper instance to the requesting agent's session, which is out of scope. The opt-in network lock (`Docs/NETWORK_LOCK.md`, GitHub #365) therefore always prompts for the administrator password.
+   **Hardware validation notes** (to confirm on real hosts, matrix LSB8 and DSF5; corrected by ADR 2026-11-20 "Security Documentation Corrections", GitHub #639): whether the face answers a polkit prompt (`pkexec`, GNOME/KDE authentication dialogs) depends on how `polkit-agent-helper-1` runs.
+   - **Socket-activated helper** (polkit 127 or later, and only while `polkit-agent-helper.socket` is enabled): the helper runs as a `polkit-agent-helper@.service` instance in `system.slice`, in no session scope and not under a user manager, so the daemon refuses face (`caller_session_unresolved`) and the prompt falls back to the password.
+   - **setuid helper** (polkit older than 127, which includes the polkit shipped by Debian 12, Ubuntu 24.04, Fedora 40 and RHEL 9, or any host where `polkit-agent-helper.socket` is masked or disabled): the user's polkit agent starts the setuid helper inside the user's session or user manager, the daemon accepts it under the rules above (the shell's polkit agent is an intended caller), and the **face can answer** the prompt when `pam_soos.so` is in the stack polkit uses (`common-auth` or `system-auth`).
+   Check which mode a host uses with `systemctl is-active polkit-agent-helper.socket`: `active` means the socket mode; no such unit, or a masked or inactive one, means the setuid mode. The opt-in network lock (`Docs/NETWORK_LOCK.md` §7, GitHub #365) asks for the password only in the socket-activated mode; with the setuid helper its prompt also accepts the owner's face.
 
 6. **Zero Secrets in Memory or Logs**:
    The module never inspects, captures, or transmits passwords. Syslog panic messages are strictly sanitized and never contain user data or IPC payloads. Requests, responses, nonces, and buffers implement `Zeroize` or `Zeroizing` for automatic, deterministic memory erasure on drop.
@@ -102,15 +105,22 @@ soos-pam: configuration: invalid value for PAM argument 'timeout_ms'; the defaul
 
 ## 5. PAM Stack Configuration Example
 
+Only the two `pam_soos.so` lines are added to a stack; every other rule keeps its stock control.
+This shows the ordering, not a template: the verbatim per-distribution stacks are in
+`Docs/DISTRIBUTION_DEPLOYMENT.md` §2–§5.
+
 ```pam
-# Placed AFTER faillock preauth, BEFORE pam_unix
+# Placed AFTER the pre-credential gates (e.g. pam_faillock.so preauth), BEFORE the password module
 auth [success=done default=ignore] pam_soos.so
 
-# Fallback to standard password authentication
-auth [success=done default=bad]    pam_unix.so try_first_pass
+# The distribution's password module, unchanged (its success jump widened by one so that a
+# correct password still reaches pam_env, pam_faillock.so authsucc and any later factor)
 
-# Optional telemetry notification if password failed
+# Optional telemetry notification if the password failed
 auth optional                      pam_soos.so event=password-failed timeout_ms=20
+
+# The distribution's failure accounting, unchanged: a wrong password is still counted
+auth [default=die]                 pam_faillock.so authfail
 ```
 
 ---

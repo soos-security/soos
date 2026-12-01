@@ -31,9 +31,16 @@ Verified crate versions: `pam-bindings` 0.3.0, `tokio` 1.53.3, `v4l` 0.14.0, `or
 - Camera frames and anti-intrusion evidence snapshots.
 - Socket integrity, daemon binary, ONNX model weights, and PAM configuration files.
 - System availability of lock screens, console logins, and `sudo`.
+- Remote unlock and the live camera view of the phone companion (§13): the passkey store (`remote-passkeys.json`, public keys), the web sessions, the one-time enrollment codes, and the push key and notification devices (`remote-push.json`).
 
 ### Threat Actors Considered
-Local unprivileged users, processes running under an attacker UID, rogue IPC socket clients, tampered ONNX model files, disconnected or captured webcams, and presentation attacks (printed photos, smartphone screens, recorded videos). Root attackers, kernel exploits, hardware camera replacement, and physical bus extraction are out of scope for Phase 1.
+- **Local**: local unprivileged users, processes running under an attacker UID, rogue IPC socket clients, tampered ONNX model files, disconnected or captured webcams, and presentation attacks (printed photos, smartphone screens, recorded videos).
+- **Malware running as the owner** (same-UID malware) in the owner's desktop session: it can drive a face `sudo` or polkit prompt while the owner sits in view, and reach the companion socket; accepted as equivalent to a compromised session (ADR 2026-09-30 "Local Session Binding" amendment), not defended against.
+- **The owner present but not consenting**: presence auto-unlock and face `sudo` need no intent, so a coerced or sleeping owner in front of the camera opens the session.
+- **Remote (phone companion, §13)**: an Internet client of the Tailscale Funnel address; the holder of a lost or stolen phone who can pass its user verification; whoever controls the cloud account of a synced passkey (iCloud Keychain, Google Password Manager); a compromised tailnet account, Tailscale control plane, or a `tailscaled` that stops stripping client copies of `Tailscale-User-Login` / `Tailscale-Funnel-Request` (the companion's request classes rely on it); a malicious push service (delivery metadata only, never content).
+- **Out of scope**: root attackers, kernel exploits, hardware camera replacement, and physical bus extraction.
+
+Remote unlock and the camera view are governed by the companion invariants RC-1..RC-5 (§13): never root, never a network socket, never an unlock without `allow_unlock = true` and a fresh passkey assertion with user verification. A remote unlock is a sufficient way into the session on its own, next to the password, the face and presence auto-unlock; the security of a host is that of its weakest enabled path. The per-feature residual risks, and the revocation and incident procedure, are in `Docs/REMOTE_COMPANION.md` §8 and §2l.
 
 ### Mandatory Security Invariants
 1. The PAM module returns `PAM_SUCCESS` **only** upon receiving a fresh `Allow` response matched to the kernel-verified socket UID (`SO_PEERCRED`); all other scenarios return `PAM_IGNORE`.
@@ -148,15 +155,21 @@ match ipc_auth(uid, service, deadline) {
 ### Universal PAM Stack Ordering
 
 ```pam
-# Placed AFTER mandatory faillock preauth, BEFORE pam_unix.
+# Placed AFTER the pre-credential gates (e.g. pam_faillock.so preauth), BEFORE the password module.
 auth  [success=done default=ignore]  pam_soos.so
 
-# Standard password verification. On failure: marks stack failed but continues.
-auth  [success=done default=bad]     pam_unix.so try_first_pass
+# The distribution's password module, unchanged (its success jump widened by one, so a
+# correct password still lands where it did: pam_env, pam_faillock.so authsucc, later factors).
 
-# Reached only if pam_unix fails. Zero secrets accessed.
+# Reached only if the password module fails. Zero secrets accessed.
 auth  optional                       pam_soos.so event=password-failed timeout_ms=20
+
+# The distribution's failure accounting and final rules, unchanged
+# (e.g. auth [default=die] pam_faillock.so authfail, auth requisite pam_deny.so).
 ```
+
+This is the ordering, not a template: only the two `pam_soos.so` lines are added, and the
+verbatim per-distribution stacks are in `Docs/DISTRIBUTION_DEPLOYMENT.md` §2–§5.
 
 **Arch Linux only** (ADR 2026-10-02 "Arch Face Match Runs the Stock Success Path", GitHub #318):
 the primary rule of `packaging/pam/arch/system-auth` is `auth  [success=4 default=ignore]  pam_soos.so`.
@@ -169,7 +182,7 @@ GDM keep `success=done`.
 
 | Family | Primary Auth File | Integration Strategy |
 |---|---|---|
-| Debian / Ubuntu | `/etc/pam.d/common-auth` | Managed via `pam-auth-update` profile; preserves `pam_unix` and `pam_faillock`. |
+| Debian / Ubuntu | `/etc/pam.d/common-auth` | Managed via `pam-auth-update` profile; preserves `pam_unix` and the lines of the other profiles (the stock `common-auth` has no `pam_faillock`). |
 | RHEL / Fedora | `/etc/pam.d/system-auth` | Managed via custom `authselect` profile; avoid direct manual edits. |
 | Arch Linux | `/etc/pam.d/system-auth` | Inserted into include chain; preserve `.pacnew` files during system updates. |
 | openSUSE | `/etc/pam.d/common-auth` | Managed via `pam-config`; inspect resulting stack before deployment. |
@@ -372,9 +385,11 @@ session, offers a remote **lock** and, only when `allow_unlock = true`, a remote
 (ADR 2026-10-05 "Remote Companion `soos-remote`", ADR 2026-10-06 "Remote Unlock in
 `soos-remote`", ADR 2026-10-06 "Tailscale Funnel Access and In-House Passkey Authentication for
 `soos-remote`"; operator reference `Docs/REMOTE_COMPANION.md`). Every unlock needs a fresh
-WebAuthn passkey assertion with user verification, and the service is optionally reachable from
-the internet through Tailscale Funnel (opt-in, port 443, behind a passkey login); the default
-deployment stays tailnet-only. No crate depends on it; its only soos dependency is
+WebAuthn passkey assertion with user verification, and the service can be reachable from the
+internet through Tailscale Funnel (port 443, behind a passkey login): `allow_funnel` is off in
+code and on in the `remote.toml` written by `scripts/setup.sh`, and the public address exists only
+once the owner runs the printed `tailscale funnel` command; the manual install stays
+tailnet-only. No crate depends on it; its only soos dependency is
 `soos-protocol`, used by the opt-in live camera view (below); `pam_soos.so` and the IPC wire
 format are untouched.
 

@@ -126,7 +126,8 @@ chown root:soos %{_rundir}/soos 2>/dev/null || :
 # restore it once custom/soos has been activated. The profile is never
 # activated automatically. custom/soos serves local accounts only (derived from
 # the "local" profile): on a local or minimal host run
-# 'authselect select custom/soos with-faillock <current features>'; never on an
+# 'authselect select custom/soos with-faillock <the other features of
+# authselect current --raw>' (a feature left out is turned off); never on an
 # sssd, winbind or nis host (GitHub #575, Docs/DISTRIBUTION_DEPLOYMENT.md 4.3).
 # The record is written through a temporary file, synced and renamed; any failure is
 # reported with the selection to restore by hand (GitHub #534), never masked.
