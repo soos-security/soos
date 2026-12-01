@@ -301,7 +301,25 @@ ls -l "$XDG_RUNTIME_DIR/soos-remote/"      # empty
 systemctl --user restart soos-remote.service   # the fix
 ```
 
-### 5.6 Verification
+### 5.6 What the option does to the other users of the host
+
+The unit carries `wantedBy = [ "default.target" ]`, so NixOS enables it for **every** user of
+the machine, not only the owner who configured the companion. A user who never writes a
+`remote.toml` gets a unit that exits 78 at login and stays `failed` in their
+`systemctl --user --failed` list. Nothing leaks (the service never started, so no socket was
+bound) and nothing loops (`RestartPreventExitStatus=78`), but the failed unit is visible.
+
+That is deliberate. The obvious alternative, `ConditionPathExists=%h/.config/soos/remote.toml`,
+would skip the service silently for a user whose `XDG_CONFIG_HOME` is not `~/.config`, which is
+exactly the location `crates/remote/src/config.rs` honours first. A visible refusal with a
+documented cause beats a silent skip. On a multi-user host where that matters, keep
+`services.soos.remote.enable = false` and declare the unit for the single owner through
+home-manager instead.
+
+`services.soos.remote.enable` also does nothing on its own: every option of this module is
+gated on `services.soos.enable`.
+
+### 5.7 Verification
 
 ```bash
 curl -s --unix-socket "$XDG_RUNTIME_DIR/soos-remote/remote.sock" \

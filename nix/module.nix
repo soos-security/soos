@@ -120,6 +120,16 @@ in
           host (`services.tailscale.enable`) and
           `tailscale serve --bg unix:$XDG_RUNTIME_DIR/soos-remote/remote.sock`,
           which is the owner's step, never this module's.
+
+          Two consequences worth knowing on a shared host. The unit is
+          installed for every user (`wantedBy = [ "default.target" ]`), so a
+          user who never writes a `remote.toml` gets a unit that exits 78 at
+          login and stays `failed`; that is deliberate, because the obvious
+          alternative (`ConditionPathExists` on the file) would silently skip
+          the service for a user whose `XDG_CONFIG_HOME` is not the default,
+          turning a visible refusal into a silent one. And this option does
+          nothing on its own: like every other option here it is gated on
+          `services.soos.enable`.
         '';
       };
     };
