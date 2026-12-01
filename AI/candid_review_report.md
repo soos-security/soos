@@ -1,118 +1,197 @@
 # Candid Review Report
 
 - **Date**: 2026-12-01
-- **Target Branch**: `chore/macos-monorepo`
-- **Base (merge-base)**: `0cd12be`
-- **Reviewed-Diff-Fingerprint**: `af807f078759bef18db70bd5d919b370fd5c412785c2981968dba73931dd4d5e`
-- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`,
-  `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-  `AI/walkthroughs/272_macos_port_same_repository.md`, `Docs/FRAME_CRATE.md`, `Docs/MACOS_PORT.md`,
-  `Docs/README.md`, `Docs/VISION_CRATE.md`, `crates/frame/src/lib.rs`,
-  `tests/invariants/src/lib.rs`, `tests/invariants/src/portable_crates_contract.rs`
+- **Target Branch**: `fix/remote-tailnet-identity`
+- **Base (merge-base)**: `cac8d60`
+- **Reviewed head**: `7670b2e` (rebind of round 3 after the rebase onto `cac8d60`; round 3 reviewed `a4429ad`)
+- **Reviewed-Diff-Fingerprint**: `d25262fceb3d9aa4f7fedb0f160565255ae93fa37bff94b48cfad6d649c44f3d`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/architect_spec_remote_tailnet_identity.md`,
+  `AI/auditor_constraints_remote_tailnet_identity.md`,
+  `AI/tester_contract_remote_tailnet_identity.md`,
+  `AI/walkthroughs/258_remote_tailnet_identity.md`, `Docs/REMOTE_COMPANION.md`,
+  `crates/remote/assets/app.js`, `crates/remote/src/auth.rs`, `crates/remote/src/challenge.rs`,
+  `crates/remote/src/identity.rs`, `crates/remote/src/lib.rs`, `crates/remote/src/server.rs`,
+  `crates/remote/tests/common/harness.rs`, `crates/remote/tests/tailnet_caller_tests.rs`,
+  `tests/browser/specs/signin.spec.mjs`, `tests/invariants/src/lib.rs`,
+  `tests/invariants/src/remote_tailnet_identity_contract.rs`
+  (`AI/plan_evaluator_report.md` and this report are excluded from the fingerprint by the gate
+  script.)
 
 ## 1. Executive Summary
 
-Second review round of the full diff against the merge-base (commits a8b11d5 and d3f591c). The
-change records the owner decision of 2026-12-01 (GitHub #360) to host the macOS port in isolated
-`crates/macos-*` crates of this repository instead of a separate `soos-macos` repository: ADR
-"[2026-12-01] macOS Port in This Repository" with a supersession note on the 2026-10-13 ADR,
-AGENTS.md platform rules, `Docs/MACOS_PORT.md`, walkthrough 272, matrix rows MSR1–MSR4 and four
-invariant tests. No production code changes (one module doc comment in `crates/frame/src/lib.rs`).
+**Rebind (2026-12-01).** The branch was rebased onto `cac8d60` (#657: macOS port docs, ADRs and
+invariant tests, no runtime code). Mechanical proof that the rebase changed nothing in the
+branch's own change set: the `+`/`-` lines of `git diff 0cd12be b089e65` (pre-rebase tip versus
+its merge-base) and of `git diff cac8d60 7670b2e`, both excluding this report, are byte-identical
+(1549 lines, 19 files, +1381/-168, same name-status list). `AI/DECISIONS.md` and
+`AI/VERIFICATION_MATRIX.md` lose no line against `cac8d60`, and every added branch line occurs
+exactly once in each file (only generic table header rows repeat). `cargo fmt --all --check`
+passes. The round 3 analysis below therefore applies unchanged and is carried over; the
+fingerprint is rebound to the new diff.
 
-All six findings of round 1 are addressed: the checker now parses `[...dependencies.key]`
-sub-tables and `package =` renames, scans every workspace member (`crates/*` plus explicit root
-members, so `tests/invariants` and `tests/fixtures`) and the root `[workspace.dependencies]`,
-rejects stray `soos-macos-*` packages, honours `[lib] path` and `src/bin/*.rs`, and forbids
-`soos-lockstatus`/`soos-lock-widget`. The ADR now states that `cargo-deny` sees the macOS-only
-dependencies and that the OpenPAM module is expected to stay runtime-free.
-`cargo test -p soos-invariants`: 928 passed, 0 failed (re-run by the reviewer).
+Fresh, context-free review of security review batch 2 (GitHub #479; findings #584 PTSN-03,
+#616 RWEB-02, #583 PTSN-02, #601 RIDN-01, #605 RPSHB-01) after the branch was rebased onto
+`3f7fbf5`. The previous fingerprint is void; this review was done from the frozen patch
+`target/candid_diff.patch`, the batch issue and its five finding issues (including the
+`G201-01` fix-design caveat), `AI/ARCHITECTURE.md` and `Docs/SECURITY_AND_QUALITY_GUIDELINES.md`.
+Scope is `crates/remote` (server, auth limiter, challenge store, identity, web app), its tests,
+the invariant crate and documentation. No PAM, daemon, FFI, packaging, dependency or CI file is
+touched.
 
-## 2. Test Changes
+- **#584 (PTSN-03) fixed.** `TailnetCaller` (position of the login in the deduplicated,
+  bounded `allowed_logins`) keys the tailnet failure lockout and options window and binds the
+  tailnet unlock and camera-view challenges. The register routes now use the caller's key
+  instead of a literal shared key. The review's own regression test (two allowed logins, five
+  failures of A, B unaffected) exists as `test_rti2_one_login_cannot_lock_another_out`.
+- **#616 (RWEB-02) fixed.** `requestLogout` first runs `dropPushSubscription` (browser
+  `unsubscribe()` started, PC record removed through `POST /api/push/unsubscribe` while the
+  session is still valid), then the logout, then the sign-in screen in every case. It never
+  calls `register()`, so a hung worker registration cannot hold the logout back.
+- **#583 (PTSN-02) closed as an accepted residual** with the documentation fix the finding
+  recommends (section 2a revocation list, section 8 wording), pinned by RTI6.
+- **#601 (RIDN-01) and #605 (RPSHB-01) are documented, not fixed in code.** The rationale is
+  valid under the project's test-immutability rule: the self-address refusal would make
+  `X-Forwarded-For` an authorization input, which `test_rmc_s21_forwarded_for_is_read_only_by_client_hint`
+  forbids (verified: the test fails if any file other than `identity::client_hint` names the
+  header), and `IPAddressDeny=` changes the exact unit line set pinned by PSS1. Both need an
+  owner-approved contract migration. The commits say `Refs #479`, not `Closes`, so the batch and
+  those two findings stay open. See section 4.
 
-Mechanical listing from `target/candid_diff.patch`:
+No CRITICAL or MAJOR finding. Verdict: APPROVED.
 
-- Test files touched: `tests/invariants/src/lib.rs`, `tests/invariants/src/portable_crates_contract.rs`.
-- Removed/changed assertion lines (`^-` with `assert`/`#[test]`/`proptest!`/`should_panic`): **none**.
-- New escape hatches (`#[ignore]`, `cfg(any())`, `should_panic`, tolerance/epsilon): **none**.
-- Inline `mod tests` changes: **none**.
-- Only two pre-existing lines of `portable_crates_contract.rs` are removed, both doc comments (the
-  module doc and the `PORTABLE_CRATES` doc); the constant itself, `FORBIDDEN_PORTABLE_DEPENDENCIES`
-  and the shared helper `manifest_dependency_keys` are unchanged. In `lib.rs` only the doc comment
-  of `mod portable_crates_contract` changed. The new MSR code uses its own parser
-  (`dependency_entries`) and does not alter any MAC1–MAC9 test.
+## 2. Test Changes (mechanical listing from step 3)
+
+```
+test files touched:
+  crates/remote/tests/common/harness.rs
+  crates/remote/tests/tailnet_caller_tests.rs              (new)
+  tests/browser/specs/signin.spec.mjs                      (additions only)
+  tests/invariants/src/lib.rs                              (one new `mod` line + doc)
+  tests/invariants/src/remote_tailnet_identity_contract.rs (new)
+removed/changed assertions:                                none
+new escape hatches (ignore/should_panic/tolerance/epsilon): none
+inline `mod tests` added/removed:                          none
+```
+
+Every removed line under a test path (full scan of `-` lines in test files): exactly one,
+`crates/remote/tests/common/harness.rs`:
+`allowed_logins: vec![TailscaleLogin::parse(LOGIN).unwrap()],`, replaced by
+`once(LOGIN).chain(options.extra_logins ...)`. With the default `extra_logins: vec![]` the
+resulting list is identical, so every existing harness test gets the same configuration.
+Setup-only, additive (`Options.extra_logins`, `Via::TailnetAs`). No assertion is removed,
+weakened or moved. No `#[cfg(test)]` module in `crates/remote/src` changed.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- Documents: the ADR, AGENTS.md "Platforms" rule, `Docs/MACOS_PORT.md` §6.1, matrix MSR2/MSR3 and
-  walkthrough 272 state the same rules (layout, gating, library root and binaries, forbidden list
-  with the `tokio`/`tokio-macros`/`soos-test-fixtures` exceptions and the two lock-screen crates,
-  no declaration of a macOS crate by any other member or by the root workspace dependencies,
-  `cargo-deny` sees macOS deps). The superseded and still-in-force items of the 2026-10-13 ADR
-  match on both sides. PASS.
-- Checker scenarios tried: ungated `[dependencies]`; `[target.'cfg(unix)'.dependencies]`;
-  sub-table `[target.'cfg(target_os = "macos")'.dependencies.v4l]`; rename to
-  `soos-lockstatus` in a gated dev table; custom `[lib] path`; `src/bin/cli.rs` without a stub;
-  stray `soos-macos-*` package in `crates/stray`; a `crates/` member by key and path; a `tests/`
-  member by `[dev-dependencies.renamed] package = ...`; a root `[workspace.dependencies]` rename.
-  All detected; MSR3 asserts exactly these 11 messages, an exact count, and nothing for the
-  compliant crate (which itself uses a `src/bin/` stub, `tokio` and a workspace dependency, so
-  false positives on the allowed shapes would also fail). PASS.
-- Vacuity: MSR2 holds trivially today because no macOS crate exists; the matrix row says so and
-  MSR3 proves the checker can fail. Not misleading. PASS.
-- Residual gaps: see MINOR 1 and SUGGESTIONS 2–3.
+- *Can one allowed login still lock another out?* Lockout, options window and both tailnet
+  challenge pools are keyed by `TailnetCaller`; `register_options`/`register_verify` use
+  `ctx.unlock_key()`. `unlock_key()` now branches on `self.tailnet` (`Some` exactly for
+  `Caller::Tailnet`), so a Funnel request can never get a tailnet key. PASS.
+- *Can a challenge issued to login A be redeemed by login B?* `ChallengeBinding::matches`
+  compares `Tailnet(a) == Tailnet(b)`; a mismatched take removes the entry and yields
+  `Mismatch` -> `passkey_rejected` (RTI3 proves it end to end with a valid owner assertion over
+  A's challenge: 403 and no unlock). PASS.
+- *Pool bounds.* Per caller `MAX_PENDING_CHALLENGES` (4), per pool
+  `MAX_PENDING_TAILNET_CHALLENGES` = 4 x `MAX_ALLOWED_LOGINS` (32), never evicting; `in_pool`
+  also counts legacy unbound entries, so the total is a true upper bound. The caller binding is
+  refused on Funnel and for Register (`pool_of` returns `None` -> `Mismatch`, RTI1). PASS.
+- *Position stability.* `allowed_logins` is deduplicated at load (`config.rs`) and never
+  reloaded at runtime, and `TailnetCaller::of` uses the same equality as `authorize`, so the
+  position is stable and always resolves; the `403 forbidden` branch is unreachable fail-closed
+  defence. `u8::try_from` cannot truncate (`MAX_ALLOWED_LOGINS` = 8). PASS.
+- *Residual inside one login.* The RIDN-01 local attacker is stamped with the owner's own login,
+  so it still shares the owner's key; this is stated in the ADR and Docs and is the #601 gap,
+  not a defect of this fix.
+- *Sign-out ordering.* The PC unsubscribe is posted while the session is still valid (Funnel
+  push routes need a session), before `LOGOUT_PATH`; every rejection is caught; `showLogin` is in
+  `.finally`. With no cached registration, `getRegistration()` (inside `.then`, so a missing
+  method is caught) is used instead of `register()`. PASS.
+- *Scope.* The diff is limited to the batch. The #601/#605 deferral is discussed in section 4.
 
 ### PAM Concurrency & Deadlines
 
-No PAM code touched; Linux Tokio-free rule unchanged; the ADR now records that the OpenPAM module
-is expected to stay runtime-free (enforcement deferred to its own ADR). PASS.
+Not applicable: `crates/pam` is untouched; no blocking call is added to any PAM path. PASS.
 
 ### Panic Safety & Fail-Closed
 
-No production code; fail-closed (`PAM_IGNORE`, never grant on error/panic/timeout) restated for
-both platforms. `unwrap` only in test code. PASS.
+- No `unwrap`/`expect`/`panic!`/indexing added in production code (every `+` line with
+  `unwrap(`/`expect(` is under `tests/`). PASS.
+- No path from an error to an allow: an unresolved tailnet caller is refused `403` before
+  routing; a mismatched challenge is rejected; pool exhaustion stays `429`. No PAM return code
+  is involved. PASS.
 
 ### Test Integrity & Anti-Weakening
 
-No assertion removed or weakened; new tests have exact expectations; suite green. PASS.
+- Mechanical listing in section 2: zero removed or changed assertions.
+- Would the new tests fail without the fix? On the old code `LimitKey::Tailnet` is a unit
+  variant and `TailnetCaller`/`ChallengeBinding::Tailnet` do not exist, so the suite does not
+  compile (red). Against plausible wrong implementations: a constant `TailnetCaller` -> RTI1
+  equality and RTI2/RTI3 fail; a per-caller limiter with unbound challenges -> RTI3
+  `too_many_challenges` and the cross-login `passkey_rejected` fail; register routes left on a
+  shared key -> `test_rti2_register_failures_count_on_the_callers_key` fails; awaiting the
+  browser `unsubscribe()` or calling `register()` at sign-out -> the RTI4 static check and RTI5b
+  fail.
+- RTI2 also checks that the owner's own failures neither extend nor lift A's lockout and that
+  the lockout ends with its window. PASS.
 
 ### Memory, Bounds & Secrets
 
-No runtime code; MSR3 uses a per-PID temp directory removed after the run; no secret or
-host-specific material in the docs. PASS.
+- `TailnetCaller`, `LimitKey::Tailnet` and `ChallengeBinding::Tailnet` have a redacted `Debug`
+  (asserted by RTI1); the only new log line is `debug!("tailnet caller not resolved")`, with no
+  login. PASS.
+- Limiter maps gain at most `MAX_ALLOWED_LOGINS` non-anonymous keys; the challenge store bound
+  grows by a fixed constant. No unbounded allocation. PASS.
+- No frames, embeddings, credentials or push keys are logged; the push endpoint is sent only to
+  the same-origin unsubscribe route that already receives it. PASS.
 
 ### Supply Chain & Automation
 
-No `Cargo.*`, `deny.toml`, workflow or script change. The ADR correctly notes that `deny.toml`
-(`[graph] all-features = true`, no target filter) will evaluate future macOS-only dependencies.
-PASS.
+No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or `.githooks/` change. PASS.
 
 ### English-Only Policy
 
-All added text is English. PASS.
+All code, comments, docs, commit messages and test names are English. No host-specific data:
+the only addresses are generic ranges (`100.64.0.0/10`, `100.100.100.100`, `127.0.0.53`) and
+the logins are synthetic `example.com` values; nothing from `target/security-review/`. PASS.
+
+### Tests run by the reviewer (CARGO_BUILD_JOBS=3, --test-threads=4)
+
+- `cargo test -p soos-remote`: every suite green, 0 failures (including `tailnet_caller_tests`
+  7/7 and `auth_server_tests` 17/17).
+- `cargo test -p soos-invariants`: 929 passed, 0 failed (RTI4, RTI6-RTI9 and RMC-S21, RMO-S9,
+  PSS1 included).
+- `cargo fmt --all -- --check` and `cargo clippy -p soos-remote -p soos-invariants
+  --all-targets -- -D warnings`: clean.
+- Browser bench `tests/browser/specs/signin.spec.mjs`: not executed in this review environment
+  (the Playwright 1.64 browser builds are not installed locally; nothing was downloaded). The
+  spec was read in full and is additive; it runs in the browser CI job.
 
 ## 4. Detailed Findings & Action Items
 
-1. **[MINOR]** `tests/invariants/src/portable_crates_contract.rs:1030` and `:1250` — `[[bin]]`
-   tables are skipped, so a binary declared with a custom `path` (or a multi-file binary at
-   `src/bin/<name>/main.rs`, which `read_dir` + `is_file` skips) is not checked for the non-macOS
-   stub `main`. On Linux such a binary would fail to compile rather than silently pass, so the
-   Linux build is still protected by CI; close it when the first macOS binary lands.
-2. **[SUGGESTION]** `tests/invariants/src/portable_crates_contract.rs:1044` — `package_rename`
-   takes the first `package` substring, so in an inline table where an earlier value contains it
-   (e.g. `registry = "packages"` before `package = "soos-macos-x"`) the rename is missed. A path
-   rename is still caught by the `/macos-` check; only a registry/version rename escapes, which is
-   contrived for unpublished crates. Matching the `package` key at a key boundary would close it.
-3. **[SUGGESTION]** `tests/invariants/src/portable_crates_contract.rs:1267` — forbidding every
-   `soos-macos-*` entry in the root `[workspace.dependencies]` means macOS crates must depend on
-   each other through relative `path` dependencies, never `workspace = true`. That is a sound
-   choice, but `Docs/MACOS_PORT.md` §6.1 could state it explicitly so the first multi-crate PR does
-   not trip over MSR2.
+- **[MINOR]** Batch scope, `Docs/REMOTE_COMPANION.md` section 2 and `AI/DECISIONS.md` ADR
+  2026-11-20 items (4)-(5): the batch's "refuse self-originated tailnet requests" and
+  "`IPAddressDeny=` in the push-sender units" items are not implemented, so chains
+  CH-REMOTE-03 / CH-LOCAL-07 are documented but not broken by this PR. The written rationale
+  (RMC-S21 and PSS1 are pinned contracts that only an owner-approved migration may change) is
+  correct and the issue's definition of done accepts a written rationale, so this does not
+  block. Required follow-up: keep #479, #601 and #605 open after the merge (no closing keyword in
+  the PR body) and raise the two owner decisions. A self-address check, if approved, must follow
+  `G201-01` (host interface addresses read at request time, IPv4 and IPv6, fail closed).
+- **[MINOR]** `crates/remote/src/challenge.rs` store doc versus
+  `AI/architect_spec_remote_tailnet_identity.md` section 2 "Bounds": the code doc states
+  `5 x MAX_PENDING_CHALLENGES + 2 x MAX_PENDING_TAILNET_CHALLENGES + ...`, the spec `3 x ...`.
+  The code doc is the conservative (correct) bound because the legacy unbound tailnet pools still
+  exist; the spec text is slightly off. Documentation only.
+- **[SUGGESTION]** `AI/VERIFICATION_MATRIX.md` row RTI5 claims a local pass on three engines;
+  this review could not reproduce it locally. Confirm with the browser CI job before merge.
+- **[SUGGESTION]** `crates/remote/assets/app.js::dropPushSubscription`: the awaited
+  `POST /api/push/unsubscribe` has no timeout of its own (bounded like the logout request, as the
+  ADR states, because RMO-S9 pins the timer set). Acceptable; noted for a later motion-contract
+  revision.
 
 ## 5. Final Verdict
-
-No CRITICAL or MAJOR finding. The round-1 findings are fixed and proven by MSR3; the remaining
-items are latent and optional for a guard that currently protects an empty set.
 
 **VERDICT: APPROVED**
