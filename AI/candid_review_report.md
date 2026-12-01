@@ -2,8 +2,8 @@
 
 - **Date**: 2026-12-01
 - **Target Branch**: `chore/security-docs`
-- **Base (merge-base)**: `a143503`
-- **Reviewed-Diff-Fingerprint**: `370c9ae549deea1a0741270112e19d59798ce1bf863c443af754d8b4d58dbba9`
+- **Base (merge-base)**: `f7d7697`
+- **Reviewed-Diff-Fingerprint**: `d1fd308b52ec2b17168b29a2c55efc1523f7cc856161d690b07668f63d1f0c82`
 - **Audited Files**: `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
   `AI/architect_spec_security_docs.md`, `AI/walkthroughs/262_security_docs.md`,
   `Docs/DISTRIBUTION_DEPLOYMENT.md`, `Docs/NETWORK_LOCK.md`, `Docs/PACKAGING_AND_PROVISIONING.md`,
@@ -123,6 +123,34 @@ edits conflicted with this batch; each resolved hunk was read against the code o
   `security_docs_contract`. The ADR and walkthrough 262 keep their historical wording ("tracked by
   batch 4, #637"), which records the state when the batch was written. PASS.
 `soos-invariants` passes on the rebased tree (996 tests); `cargo fmt --all --check` clean;
+findings carried over unchanged.
+
+**Re-review after the rebase onto `origin/main` `f7d7697`.** The batch was approved at `121ca74`
+on base `a143503`. Main gained only #661 (batch 15, GitHub #492: unit sandboxing, core-dump
+protection, `crates/remote` process guard, packaging units, docs). Textual conflicts were limited
+to the registers and the two report files. Checks:
+- Branch delta: `git diff a143503 121ca74` and `git diff origin/main HEAD`, both without the two
+  reports and with context, `@@`, `index`, header and blank-only lines dropped, are identical
+  (1200 lines each). The only extra commit, `7bcdf54`, deletes one blank line in
+  `AI/DECISIONS.md`. PASS.
+- Registers: `AI/DECISIONS.md` holds 166 entries (main's 165 + this batch's "Security
+  Documentation Corrections", once, after #661's "Unit Sandboxing and Core-Dump Protection"), no
+  blank line between entries; `AI/VERIFICATION_MATRIX.md` keeps the UHD section and appends the
+  SDC section once; `tests/invariants/src/lib.rs` registers both `unit_hardening_contract` and
+  `security_docs_contract`. PASS.
+- Auto-merged documents touched by both sides: `Docs/PACKAGING_AND_PROVISIONING.md` (#661 edits
+  the §8.1 daemon sandbox table and adds the UID-0 bus residual; the batch edits §4 ordering, the
+  Fedora authselect feature carry-over and the reinstall command) and `Docs/REMOTE_COMPANION.md`
+  (#661 adds the camera-view swap/core residual, the `remote.toml` ownership check with its
+  troubleshooting row, and the §8 user-unit sandbox residual; the batch edits §2a revocation,
+  §2l incident response, the camera-view setup wording and the wlroots recipe). The hunks are in
+  distinct sections and do not contradict: §2a/§2l's "removing the only login makes the service
+  refuse to start" matches the exit-78 `allowed_logins is empty` row; #661's "setup.sh writes the
+  file 0600" is consistent with the batch's "setup.sh writes `camera_view`"; #661's statement
+  that even a full sandbox leaves the passkey store and logind reachable reinforces, rather than
+  contradicts, the batch's passkey-first revocation order. README's "sandboxed root daemon" line
+  predates both and is not touched by the batch. PASS.
+`soos-invariants` passes on the rebased tree (1001 tests); `cargo fmt --all --check` clean;
 findings carried over unchanged.
 
 ## 2. Test Changes (mechanical listing)
