@@ -2,8 +2,8 @@
 
 - **Date**: 2026-12-01
 - **Target Branch**: `chore/unit-hardening`
-- **Base (merge-base)**: `0cd12be`
-- **Reviewed-Diff-Fingerprint**: `a2dc2d94fd57c026d14280e75ef48d761aca2ffff67a3c0eabac10fd580be227`
+- **Base (merge-base)**: `cac8d60`
+- **Reviewed-Diff-Fingerprint**: `c3a238dc11ea00b3307088dd2d2e39c278f4ccae2423d40cdcdada0b00c4c793`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
   `AI/architect_spec_unit_hardening.md`, `AI/walkthroughs/270_unit_hardening.md`,
   `Docs/MEMORY_PROTECTION_AND_SWAP.md`, `Docs/PACKAGING_AND_PROVISIONING.md`,
@@ -17,6 +17,16 @@
   `tests/invariants/src/lib.rs`, `tests/invariants/src/unit_hardening_contract.rs`
 
 ## 1. Executive Summary
+
+Rebind after a second rebase from `0cd12be` onto `cac8d60` (adds #657, the macOS port move:
+docs, ADR, matrix rows MSR1-MSR4 and invariant tests, no Linux runtime code). The filtered diff
+`git diff 0cd12be d2cf886` and `git diff cac8d60 HEAD` (this report excluded; context, `@@`,
+`index` and header lines dropped) are identical: 1305 changed lines each, same 25 paths, 1148
+insertions and 150 deletions. `AI/DECISIONS.md` (+1/-0) and `AI/VERIFICATION_MATRIX.md`
+(+19/-0) only gain lines; the batch 15 ADR, the `unit-hardening` section and UHD1-UHD12 appear
+once each, main's ADR "[2026-12-01] macOS Port in This Repository" and MSR1-MSR4 appear once,
+no matrix row identifier is duplicated, and walkthrough 270 does not collide with main's 271 or
+272. The findings and verdict of the previous review below carry over unchanged.
 
 Re-review after the rebase of security batch 15 (GitHub #492: #519 DRUN-01, #520 DRUN-02,
 #593 RCAMB-02, #596 RCFG-01, #598 RCFG-03) from `0cce947` onto `0cd12be` (adds #652, the
