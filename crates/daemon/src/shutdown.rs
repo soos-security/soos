@@ -295,9 +295,9 @@ pub async fn accept_with_backoff<A, F, S>(
                         backoff.on_success();
                         let disp = Arc::clone(&dispatcher);
                         tasks.spawn(async move {
-                            if let Err(err) = disp.handle_connection(stream).await {
-                                warn!(error = %err, "Connection handler finished with error");
-                            }
+                            // GitHub #521: failures are logged through the dispatcher's
+                            // bounded rejection log.
+                            disp.serve_connection(stream).await;
                         });
                     }
                     Err(err) => {

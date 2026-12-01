@@ -16,16 +16,18 @@ use crate::consensus::{
     MAX_CAMERA_WAKE_WAIT_MS,
 };
 use crate::error::DaemonError;
+use crate::event_gate::{EventDrop, EventGate, EVIDENCE_HEADROOM_DIVISOR};
 use crate::health::HealthState;
 use crate::inference::{InferenceGate, InferencePriority, RequestDeadline};
 use crate::limits::{
-    AdmissionClass, ConnectionRejection, PeerConnectionLimiter, PeerLimitsConfig,
-    AUTH_RESERVE_FIRST_REQUEST_TIMEOUT_MS,
+    first_request_timeout, AdmissionClass, ConnectionRejection, PeerAccount,
+    PeerConnectionLimiter, PeerLimitsConfig,
 };
 use crate::lock_state::{
     LockStateBoard, LockStateView, ScanEnd, LOCK_STATE_MAX_REQUESTS_PER_SEC,
     LOCK_STATE_MAX_TRACKED_UIDS, LOCK_STATE_RATE_WINDOW_NS, LOCK_STATE_SESSION_CHECK_TIMEOUT_MS,
 };
+use crate::log_throttle::{LogPermit, LogThrottle};
 use crate::logging::short_request_id;
 use crate::peercred::{get_peer_credentials, verify_peer_credentials, PeerCredentials};
 use crate::pipeline::{
@@ -42,8 +44,11 @@ use crate::session_policy::{
     DEFAULT_PROC_ROOT,
 };
 use crate::shutdown::BlockingTasks;
+use crate::subordinate_ids::{SubordinateIdSource, DEFAULT_SUBUID_PATH};
 use soos_camera_v4l::{Frame, PixelFormat};
-use soos_evidence_store::{EvidenceFrame, EvidencePixelFormat, EvidenceStore, FrameMetadata};
+use soos_evidence_store::{
+    CapHeadroom, EvidenceFrame, EvidencePixelFormat, EvidenceStore, FrameMetadata,
+};
 use soos_policy::{ConsensusDecision, RateLimitConfig, RateLimiter};
 use soos_protocol::codec::{encode, encode_preview, CodecError};
 use soos_protocol::message::{decode_client_message, ClientMessage, FrameFormat};
@@ -101,8 +106,10 @@ pub fn stamp_response(
     }
 }
 
-/// Evidence reason recorded for a `PasswordFailed` event snapshot.
-pub const PASSWORD_FAILED_EVIDENCE_REASON: &str = "PasswordFailed";
+/// Prefix of the evidence reason recorded for a `PasswordFailed` event snapshot; the full
+/// reason is `PasswordFailed:<service>` (GitHub #529,
+/// [`crate::event_gate::password_failed_evidence_reason`]).
+pub const PASSWORD_FAILED_EVIDENCE_REASON: &str = crate::event_gate::PASSWORD_FAILED_REASON_PREFIX;
 
 /// Evidence reason recorded for the capture that vetoed a request as a presentation
 /// attack (GitHub #261 / PAD-14).
@@ -163,9 +170,16 @@ fn evidence_pixel_format(format: PixelFormat) -> EvidencePixelFormat {
 /// Seals one camera capture into the evidence store under `reason` (GitHub #181, #261).
 ///
 /// The caller checks the opt-in `evidence.enabled` gate; the store itself enforces it again
-/// together with `daily_cap_per_uid`, the global daily cap, AES-256-GCM encryption and the
-/// retention rotation. Failures are logged without any pixel data and never propagate.
-fn store_evidence_capture(store: &EvidenceStore, uid: u32, reason: &str, frame: &Frame) {
+/// together with `daily_cap_per_uid`, the global daily cap (less `headroom`, GitHub #514,
+/// #529), AES-256-GCM encryption and the retention rotation. Failures are logged without any
+/// pixel data and never propagate.
+fn store_evidence_capture(
+    store: &EvidenceStore,
+    uid: u32,
+    reason: &str,
+    frame: &Frame,
+    headroom: CapHeadroom,
+) {
     // GitHub #181: persist the frame with its dimensions and pixel format so the evidence
     // can be decoded later.
     let evidence = EvidenceFrame {
@@ -178,7 +192,7 @@ fn store_evidence_capture(store: &EvidenceStore, uid: u32, reason: &str, frame: 
         },
         data: &frame.data,
     };
-    match store.store_frame_snapshot(uid, reason, &evidence, None, None) {
+    match store.store_frame_snapshot_with_headroom(uid, reason, &evidence, headroom, None, None) {
         Ok(snap_res) => {
             info!(
                 uid = uid,
@@ -214,7 +228,13 @@ pub struct ConnectionDispatcher {
     preview_peer_source: Arc<dyn LogindSource>,
     inference: InferenceGate,
     peer_limits: PeerLimitsConfig,
-    event_limiter: tokio::sync::Mutex<RateLimiter>,
+    /// `PasswordFailed` admission: remote services, trust rule, per-account and per-service
+    /// quotas, seat check (GitHub #511, #514, #529).
+    event_gate: tokio::sync::Mutex<EventGate>,
+    /// Subordinate UID ranges: every UID inside one is one shared account (GitHub #514).
+    subordinate_ids: SubordinateIdSource,
+    /// Bound on client-attributable connection rejection lines (GitHub #521).
+    rejection_log: LogThrottle,
     expected_embedding_model: Option<String>,
     /// Tracked spoof and `PasswordFailed` evidence writes, drained at shutdown (GitHub #287,
     /// #310).
@@ -243,8 +263,7 @@ impl ConnectionDispatcher {
         let peer_limits = PeerLimitsConfig::default();
         let connection_limiter =
             PeerConnectionLimiter::new(config.max_concurrent_connections, &peer_limits);
-        let event_limiter =
-            tokio::sync::Mutex::new(RateLimiter::new(peer_limits.event_rate_limit_config()));
+        let event_gate = tokio::sync::Mutex::new(EventGate::new(&peer_limits));
         let session_validator = if config.enforce_active_session {
             SessionValidator::with_sessions_dir(config.logind_sessions_dir.clone())
         } else {
@@ -269,7 +288,9 @@ impl ConnectionDispatcher {
             preview_peer_source,
             inference: InferenceGate::default(),
             peer_limits,
-            event_limiter,
+            event_gate,
+            subordinate_ids: SubordinateIdSource::new(PathBuf::from(DEFAULT_SUBUID_PATH)),
+            rejection_log: LogThrottle::default(),
             expected_embedding_model: None,
             evidence_writes: BlockingTasks::new(),
             lock_state: LockStateBoard::new(),
@@ -287,8 +308,7 @@ impl ConnectionDispatcher {
         let peer_limits = PeerLimitsConfig::default();
         let connection_limiter =
             PeerConnectionLimiter::new(config.max_concurrent_connections, &peer_limits);
-        let event_limiter =
-            tokio::sync::Mutex::new(RateLimiter::new(peer_limits.event_rate_limit_config()));
+        let event_gate = tokio::sync::Mutex::new(EventGate::new(&peer_limits));
         let session_validator = if config.enforce_active_session {
             SessionValidator::with_sessions_dir(config.logind_sessions_dir.clone())
         } else {
@@ -313,7 +333,9 @@ impl ConnectionDispatcher {
             preview_peer_source,
             inference: InferenceGate::default(),
             peer_limits,
-            event_limiter,
+            event_gate,
+            subordinate_ids: SubordinateIdSource::new(PathBuf::from(DEFAULT_SUBUID_PATH)),
+            rejection_log: LogThrottle::default(),
             expected_embedding_model: None,
             evidence_writes: BlockingTasks::new(),
             lock_state: LockStateBoard::new(),
@@ -437,10 +459,46 @@ impl ConnectionDispatcher {
     pub fn with_peer_limits(mut self, limits: PeerLimitsConfig) -> Self {
         self.connection_limiter =
             PeerConnectionLimiter::new(self.config.max_concurrent_connections, &limits);
-        self.event_limiter =
-            tokio::sync::Mutex::new(RateLimiter::new(limits.event_rate_limit_config()));
+        self.event_gate = tokio::sync::Mutex::new(EventGate::new(&limits));
         self.peer_limits = limits;
         self
+    }
+
+    /// Overrides the subordinate UID source (default: [`DEFAULT_SUBUID_PATH`], GitHub #514).
+    #[must_use]
+    pub fn with_subordinate_id_source(mut self, source: SubordinateIdSource) -> Self {
+        self.subordinate_ids = source;
+        self
+    }
+
+    /// Overrides the connection-rejection log throttle (default: [`LogThrottle::default`],
+    /// GitHub #521).
+    #[must_use]
+    pub fn with_rejection_log_throttle(mut self, throttle: LogThrottle) -> Self {
+        self.rejection_log = throttle;
+        self
+    }
+
+    /// Runs `emit` with the number of lines suppressed since the last emitted one, unless the
+    /// rejection log budget of the current window is spent (GitHub #521).
+    fn log_rejection(&self, emit: impl FnOnce(u64)) {
+        if let LogPermit::Emit { suppressed } = self.rejection_log.permit() {
+            emit(suppressed);
+        }
+    }
+
+    /// Serves one accepted connection and logs a failed handler through the rejection log
+    /// throttle (the accept loop's entry point, GitHub #521).
+    pub async fn serve_connection(&self, stream: UnixStream) {
+        if let Err(err) = self.handle_connection(stream).await {
+            self.log_rejection(|suppressed| {
+                warn!(
+                    error = %err,
+                    suppressed,
+                    "Connection handler finished with error"
+                );
+            });
+        }
     }
 
     /// Returns the active per-peer limits.
@@ -481,24 +539,29 @@ impl ConnectionDispatcher {
                 return Err(err);
             }
         };
+        // GitHub #514: every UID inside a subordinate range is one shared account.
+        let account = PeerAccount::classify(peer.uid, &self.subordinate_ids.current());
         // ADR 2026-10-12 (S-3): a UID at its regular cap may still open one auth-reserved
         // connection, usable only by one `Auth` request (preview clients never starve the
         // user-level lock screen).
-        let admitted = match self.connection_limiter.try_acquire(peer.uid) {
+        let admitted = match self.connection_limiter.try_acquire_account(account) {
             Err(ConnectionRejection::PerUidCap) => self
                 .connection_limiter
-                .try_acquire_auth_reserve(peer.uid)
+                .try_acquire_auth_reserve_account(account)
                 .map_err(|_| ConnectionRejection::PerUidCap),
             other => other,
         };
         let permit = match admitted {
             Ok(permit) => permit,
             Err(rejection) => {
-                warn!(
-                    peer_uid = peer.uid,
-                    reason = %rejection,
-                    "Connection limit reached; closing connection"
-                );
+                self.log_rejection(|suppressed| {
+                    warn!(
+                        peer_uid = peer.uid,
+                        reason = %rejection,
+                        suppressed,
+                        "Connection limit reached; closing connection"
+                    );
+                });
                 return Err(DaemonError::ConcurrencyLimitReached);
             }
         };
@@ -536,9 +599,23 @@ impl ConnectionDispatcher {
             // producing a fully encoded in-memory response buffer (Option<Vec<u8>>).
             // Zero response bytes are written during this phase, guaranteeing that async cancellation
             // upon timeout will never leave partial response bytes on the wire.
+            // GitHub #558: root peers and the auth reserve must deliver their first frame
+            // quickly; later requests of a persistent connection keep `connection_timeout`.
+            let first_frame_timeout = if requests_processed == 0 {
+                first_request_timeout(peer.uid, admission)
+            } else {
+                None
+            };
             let res = timeout(
                 self.config.connection_timeout,
-                self.read_and_process(&mut stream, peer, admission, &mut preview_state),
+                self.read_and_process(
+                    &mut stream,
+                    peer,
+                    account,
+                    admission,
+                    first_frame_timeout,
+                    &mut preview_state,
+                ),
             )
             .await;
 
@@ -556,7 +633,9 @@ impl ConnectionDispatcher {
                 }
                 Err(_) => {
                     if requests_processed == 0 {
-                        warn!("Connection timed out");
+                        self.log_rejection(|suppressed| {
+                            warn!(peer_uid = peer.uid, suppressed, "Connection timed out");
+                        });
                         return Err(DaemonError::Timeout);
                     } else {
                         // After servicing requests, client went idle past timeout; disconnect gracefully.
@@ -591,7 +670,9 @@ impl ConnectionDispatcher {
         &self,
         stream: &mut UnixStream,
         peer: PeerCredentials,
+        account: PeerAccount,
         admission: AdmissionClass,
+        first_frame_timeout: Option<Duration>,
         preview_state: &mut PreviewPeerState,
     ) -> Result<ProcessedOutput, DaemonError> {
         // Start of the outer `connection_timeout` window for this request: every later budget
@@ -600,22 +681,20 @@ impl ConnectionDispatcher {
 
         // Step 1: Peer credentials were extracted once via SO_PEERCRED at admission.
 
-        // Steps 2-3: bounded frame read. An auth-reserved connection must deliver its whole
-        // first request within `AUTH_RESERVE_FIRST_REQUEST_TIMEOUT_MS` (nested inside the
-        // outer `connection_timeout`, ADR 2026-10-12 S-3).
-        let body_buffer = if admission == AdmissionClass::AuthReserve {
-            match timeout(
-                Duration::from_millis(AUTH_RESERVE_FIRST_REQUEST_TIMEOUT_MS),
-                read_client_frame(stream),
-            )
-            .await
-            {
+        // Steps 2-3: bounded frame read. The first frame of a root peer or of an auth-reserved
+        // connection must be complete within `first_request_timeout` (nested inside the outer
+        // `connection_timeout`; ADR 2026-10-12 S-3, GitHub #558).
+        let body_buffer = if let Some(window) = first_frame_timeout {
+            match timeout(window, read_client_frame(stream)).await {
                 Ok(read) => read?,
                 Err(_) => {
-                    warn!(
-                        peer_uid = peer.uid,
-                        "Auth-reserved connection sent no complete request in time; closing connection"
-                    );
+                    self.log_rejection(|suppressed| {
+                        warn!(
+                            peer_uid = peer.uid,
+                            suppressed,
+                            "Connection sent no complete first request in time; closing connection"
+                        );
+                    });
                     return Err(DaemonError::Timeout);
                 }
             }
@@ -636,7 +715,14 @@ impl ConnectionDispatcher {
                 message
             }
             Err(err) => {
-                warn!(error = %err, "Rejected client message; closing connection");
+                self.log_rejection(|suppressed| {
+                    warn!(
+                        peer_uid = peer.uid,
+                        error = %err,
+                        suppressed,
+                        "Rejected client message; closing connection"
+                    );
+                });
                 return Err(DaemonError::Protocol(format!(
                     "Rejected client frame: {err}"
                 )));
@@ -648,10 +734,13 @@ impl ConnectionDispatcher {
         if admission == AdmissionClass::AuthReserve
             && !matches!(&message, ClientMessage::Request(req) if req.kind == RequestKind::Auth)
         {
-            warn!(
-                peer_uid = peer.uid,
-                "Non-Auth message on the auth-reserved connection; closing connection"
-            );
+            self.log_rejection(|suppressed| {
+                warn!(
+                    peer_uid = peer.uid,
+                    suppressed,
+                    "Non-Auth message on the auth-reserved connection; closing connection"
+                );
+            });
             return Err(DaemonError::Protocol(
                 "Only Auth is admitted on the auth-reserved connection".into(),
             ));
@@ -670,7 +759,7 @@ impl ConnectionDispatcher {
                 })
             }
             ClientMessage::Event(event) => {
-                self.handle_event(peer.uid, event).await?;
+                self.handle_event(account, peer.uid, event).await?;
                 Ok(ProcessedOutput {
                     encoded_response: None,
                     completion_error: None,
@@ -680,84 +769,94 @@ impl ConnectionDispatcher {
         }
     }
 
-    async fn handle_event(&self, peer_uid: u32, event: Event) -> Result<(), DaemonError> {
+    async fn handle_event(
+        &self,
+        account: PeerAccount,
+        peer_uid: u32,
+        event: Event,
+    ) -> Result<(), DaemonError> {
         if event.version != CURRENT_VERSION {
-            warn!(version = event.version, "Unsupported event version");
+            self.log_rejection(|suppressed| {
+                warn!(
+                    peer_uid,
+                    version = event.version,
+                    suppressed,
+                    "Unsupported event version"
+                );
+            });
             return Err(DaemonError::Protocol("Unsupported event version".into()));
         }
+        if event.kind != EventKind::PasswordFailed {
+            return Ok(());
+        }
 
-        if event.kind == EventKind::PasswordFailed {
-            // Per-peer-UID event quota (GitHub #175 hardening): bounds how often any peer,
-            // root included, can make the daemon capture an evidence snapshot.
-            // Trust model (AI/DECISIONS.md, GitHub #175): a root peer (sudo, su, login,
-            // gdm-session-worker) may report for any UID; any other peer only for itself.
-            if peer_uid != 0 && event.uid.is_some_and(|claimed| claimed != peer_uid) {
-                warn!(
-                    peer_uid = peer_uid,
-                    claimed_uid = ?event.uid,
-                    "Unprivileged peer reported an event for another UID; dropping event"
-                );
+        let now_ns = match self.now_nanos() {
+            Ok(ns) => ns,
+            Err(err) => {
+                warn!(error = %err, "Monotonic clock unavailable; dropping event");
                 return Ok(());
             }
-            if !self.event_within_quota(peer_uid).await {
+        };
+        // Trust model (ADR 2026-09-30, refined by ADR 2026-11-20): remote-login services never
+        // capture; an unprivileged peer reports only for itself and only from a local seat
+        // session; quotas are per account, and per PAM service and target UID for root peers.
+        let admitted = self.event_gate.lock().await.admit(
+            account,
+            peer_uid,
+            &event,
+            now_ns,
+            |uid| self.session_validator.has_local_seat_session(uid),
+        );
+        let capture = match admitted {
+            Ok(capture) => capture,
+            Err(reason) => {
+                if reason == EventDrop::RemoteService {
+                    debug!(peer_uid, "Event from a remote-login service; no evidence capture");
+                } else {
+                    self.log_rejection(|suppressed| {
+                        warn!(
+                            peer_uid,
+                            claimed_uid = ?event.uid,
+                            reason = reason.as_str(),
+                            suppressed,
+                            "Dropping auth failure event"
+                        );
+                    });
+                }
                 return Ok(());
             }
-            let target_uid = event.uid.unwrap_or(peer_uid);
-            info!(
-                peer_uid = peer_uid,
-                target_uid = target_uid,
-                "Processing telemetry auth failure event"
-            );
-            if let Some(ref pipe) = self.pipeline {
-                if pipe.evidence_store.config().enabled {
-                    if let Some(frame) = pipe.camera.latest_frame() {
-                        // GitHub #310: encryption, fsync and the retention `flock` are
-                        // blocking; run them on the blocking pool, tracked in the same set as
-                        // the spoof evidence writes so that shutdown drains them, and never on
-                        // a Tokio worker.
-                        let store = Arc::clone(&pipe.evidence_store);
-                        self.evidence_writes.spawn_blocking(move || {
-                            store_evidence_capture(
-                                &store,
-                                target_uid,
-                                PASSWORD_FAILED_EVIDENCE_REASON,
-                                &frame,
-                            );
-                        });
-                    } else {
-                        warn!("No camera capture available for evidence snapshot");
-                    }
+        };
+        info!(
+            peer_uid = peer_uid,
+            target_uid = capture.target_uid,
+            "Processing telemetry auth failure event"
+        );
+        if let Some(ref pipe) = self.pipeline {
+            if pipe.evidence_store.config().enabled {
+                if let Some(frame) = pipe.camera.latest_frame() {
+                    // GitHub #310: encryption, fsync and the retention `flock` are blocking;
+                    // run them on the blocking pool, tracked in the same set as the spoof
+                    // evidence writes so that shutdown drains them, and never on a Tokio
+                    // worker. GitHub #514/#529: these captures leave the last slots of both
+                    // daily caps to the reasons the daemon observed itself.
+                    let store = Arc::clone(&pipe.evidence_store);
+                    let headroom = CapHeadroom::fraction(
+                        store.config().daily_cap_per_uid,
+                        store.daily_cap_total(),
+                        EVIDENCE_HEADROOM_DIVISOR,
+                    );
+                    let target_uid = capture.target_uid;
+                    let reason = capture.reason;
+                    self.evidence_writes.spawn_blocking(move || {
+                        store_evidence_capture(&store, target_uid, &reason, &frame, headroom);
+                    });
+                } else {
+                    warn!("No camera capture available for evidence snapshot");
                 }
             }
         }
 
         Ok(())
-    }
-
-    /// Records one `PasswordFailed` event of `peer_uid` against the per-peer quota.
-    ///
-    /// Returns `false` (event dropped, fail closed) when the quota is exhausted, the
-    /// limiter table is full, or the monotonic clock is unavailable.
-    async fn event_within_quota(&self, peer_uid: u32) -> bool {
-        let now_ns = match self.now_nanos() {
-            Ok(ns) => ns,
-            Err(err) => {
-                warn!(error = %err, "Monotonic clock unavailable; dropping event");
-                return false;
-            }
-        };
-        let mut limiter = self.event_limiter.lock().await;
-        match limiter.check_and_record(peer_uid, now_ns) {
-            Ok(()) => true,
-            Err(err) => {
-                warn!(
-                    peer_uid = peer_uid,
-                    error = %err,
-                    "Event quota exceeded for peer; dropping PasswordFailed event"
-                );
-                false
-            }
-        }
     }
 
     async fn handle_request(
@@ -770,7 +869,14 @@ impl ConnectionDispatcher {
     ) -> Result<ResponseOutput, DaemonError> {
         // Step 5a: Wire protocol validation (version and bounded fields)
         if let Err(val_err) = req.validate() {
-            warn!(error = %val_err, "Request wire validation failed; rejecting with ProtocolError");
+            self.log_rejection(|suppressed| {
+                warn!(
+                    peer_uid,
+                    error = %val_err,
+                    suppressed,
+                    "Request wire validation failed; rejecting with ProtocolError"
+                );
+            });
             let encoded = self.build_response(
                 req.request_id,
                 Verdict::ProtocolError,
@@ -1318,7 +1424,13 @@ impl ConnectionDispatcher {
         );
         let store = Arc::clone(&pipe.evidence_store);
         self.evidence_writes.spawn_blocking(move || {
-            store_evidence_capture(&store, target_uid, PAD_FAILED_EVIDENCE_REASON, &frame);
+            store_evidence_capture(
+                &store,
+                target_uid,
+                PAD_FAILED_EVIDENCE_REASON,
+                &frame,
+                CapHeadroom::NONE,
+            );
         });
     }
 
@@ -1655,7 +1767,8 @@ async fn read_client_frame(stream: &mut UnixStream) -> Result<Vec<u8>, DaemonErr
     })?;
 
     if declared_size > MAX_MESSAGE_SIZE || declared_size == 0 {
-        warn!(
+        // GitHub #521: logged once, throttled, by the connection handler's caller.
+        debug!(
             declared_size = declared_size,
             max = MAX_MESSAGE_SIZE,
             "Rejected oversized message"
