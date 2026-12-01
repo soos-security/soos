@@ -4182,3 +4182,12 @@ mod install_lifecycle_contract;
 /// AI/architect_spec_remote_passkey_reach.md; row RPR9.
 #[cfg(all(test, unix))]
 mod remote_reach_contract;
+
+/// Unit sandboxing and core-dump protection: both services lower `RLIMIT_CORE` before any
+/// secret exists, the `soos-remote` user unit carries the namespace-free seccomp and memory
+/// hardening and never a directive that implies `PrivateUsers=`, and the documents record the
+/// residuals (GitHub #492, security review 2026-11-10 batch 15; ADR 2026-11-20 "Unit Sandboxing
+/// and Core-Dump Protection"; spec AI/architect_spec_unit_hardening.md; rows UHD5, UHD7-UHD9,
+/// UHD11).
+#[cfg(all(test, unix))]
+mod unit_hardening_contract;

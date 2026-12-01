@@ -61,6 +61,7 @@ pub mod logging;
 pub mod logind;
 pub mod offline;
 pub mod passkey_watch;
+pub mod process_guard;
 pub mod push;
 pub mod routes;
 pub mod server;

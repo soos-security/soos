@@ -848,8 +848,14 @@ connection on its first frame, without any pixel data.
 **No recording.** There is **no recording**, no snapshot and no still image: frames and JPEG
 buffers live only in memory, the buffers `soos-remote` owns (daemon reply, converted pixels,
 JPEG output) are zeroized on drop, nothing is written to disk, logged or sent through Web Push.
-The encoder's internal working buffers are not zeroized (accepted residual). The phone itself
-can still screen-record what it shows.
+The encoder's internal working buffers are not zeroized (accepted residual). None of this
+memory reaches swap or a core file (GitHub #593): the user unit sets `MemorySwapMax=0` and
+`LimitCORE=0`, and `soos-remote` itself lowers `RLIMIT_CORE` to 0 and clears the dumpable flag
+at start-up (`soos_remote::process_guard::disable_core_dumps`). Residuals: `MemorySwapMax=0`
+needs the memory controller delegated to the user manager (the cgroup v2 default; without it
+systemd ignores the setting and the pages may be swapped), and a hibernation image contains
+all of memory, so use encrypted swap or disable hibernation. The phone itself can still
+screen-record what it shows.
 
 **Interaction with face unlock.** A view holds one daemon connection of your UID for its whole
 duration and uses at most `camera_fps` of the per-UID preview quota (`[preview]
@@ -1773,6 +1779,15 @@ A missing file, an unknown key or an invalid value exits with status 78 (`EX_CON
 unit does not retry (`RestartPreventExitStatus=78`); runtime failures exit 1 and are restarted.
 The service also refuses to start when its real or effective uid is 0.
 
+`remote.toml` decides who is authorized and what is exposed, so it is checked like the stores
+next to it (GitHub #598): it is opened without following a symbolic link, must be a regular
+file owned by the service user without group/world write permission (read permission is
+allowed), and its directory must be owned by the service user and not group/world-writable.
+Otherwise the service exits 78 with `configuration file is a symbolic link, or it or its
+directory is not owned by the service user or is group/world-writable`. `scripts/setup.sh` and
+`soos-gui` write the file 0600 in a 0700 directory; a dotfile manager that links the file must
+copy it instead (`chmod 0600 remote.toml`, `chmod go-w` on its directory).
+
 `soos-gui` can turn `allow_unlock`, `allow_funnel`, `push_notifications`, `camera_view` and
 `offline_alerts` **off** from its feature tour (`Docs/GUI_APPLICATION.md` §1e, GitHub #379): it
 rewrites only the `key = true` line to `key = false` (and `camera_view_funnel` with
@@ -1843,6 +1858,7 @@ reason classes.
 | Symptom | Cause | Fix |
 |---|---|---|
 | Unit `failed`, exit status 78, not restarted | Configuration refused: `configuration file not found`, `allowed_logins is empty`, `poll_interval_ms out of range`, `socket_path must be absolute…`, `XDG_RUNTIME_DIR is not set or not absolute`, `configuration is not valid TOML for soos-remote` (unknown key included), `soos-remote must not run as root`, or a socket directory that is a symlink, a file or not yours | Fix `remote.toml` (section 5) or the socket directory, then `systemctl --user restart soos-remote` |
+| Unit `failed`, exit status 78, `configuration file is a symbolic link, or it or its directory is not owned by the service user or is group/world-writable` | `remote.toml` is a link (for example from a dotfile manager), was recreated with a permissive umask, or `~/.config/soos` is group- or world-writable (section 5, GitHub #598) | Replace the link with a copy, then `chmod 0600 ~/.config/soos/remote.toml` and `chmod go-w ~/.config/soos`; `systemctl --user restart soos-remote` |
 | Unit restarts every 5 s with exit status 1 | Runtime failure: the socket directory could not be created or bound (`$XDG_RUNTIME_DIR` missing, see linger in section 4), or the poller or accept loop ended | Check the journal line before the exit; make sure `$XDG_RUNTIME_DIR` exists for your user |
 | Phone gets `403` on every page | Your login is not in `allowed_logins` (compared case-insensitively, the value is the Tailscale account login, usually the e-mail), the request did not come through `tailscale serve` (no `Tailscale-User-Login`: a tagged device, a direct `curl` on the socket, or a Funnel request while `allow_funnel` is `false`), or the header was repeated | Fix the list; use a device logged in with your account; enable Funnel only as in section 2b; never expose the socket another way |
 | Phone gets `421 Misdirected Request` | The effective host (`X-Forwarded-Host`, section 4) is not an allowed `*.ts.net` name / not in `allowed_hosts`, or `X-Forwarded-Proto` is missing or not `https` (`tailscale serve --http`, a port other than 443) | Use `tailscale serve --bg unix:` on port 443; set `allowed_hosts` if the name differs |
@@ -1900,6 +1916,17 @@ reason classes.
 
 ## 8. Residual limitations
 
+- The user unit carries only namespace-free hardening (ADR 2026-11-20 "Unit Sandboxing and
+  Core-Dump Protection", GitHub #596): `SystemCallFilter=@system-service`,
+  `SystemCallErrorNumber=EPERM`, `RestrictNamespaces=yes`, `LimitCORE=0`, `MemorySwapMax=0`, on
+  top of `NoNewPrivileges=yes`, `RestrictAddressFamilies=AF_UNIX`, `MemoryDenyWriteExecute=yes`
+  and the other existing lines. It has no filesystem sandbox: in a per-user manager every
+  `Protect*`, `Private*`, `*Paths=` or `TemporaryFileSystem=` directive implies `PrivateUsers=`,
+  which stops the camera view and fails with `226/NAMESPACE` where unprivileged user namespaces
+  are refused. A code-execution bug in `soos-remote` therefore still reaches the owner's home
+  directory, groups and session; seccomp does not stop `connect()` to another Unix socket or
+  `open()` of a file the owner can read. Even a full sandbox would leave the passkey store, the
+  daemon socket and logind `UnlockSession` reachable, because the service needs them.
 - A suspended iOS web app keeps its stream slot until `tailscaled` closes the proxied connection
   or the 30 min stream lifetime elapses; with four slots, the owner's own reconnects are the only
   consumer. The page shows `Unreachable` when no event arrived for 45 s (measured on the phone

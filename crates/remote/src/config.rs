@@ -9,9 +9,10 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fs::OpenOptions;
 use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+use nix::errno::Errno;
 use nix::fcntl::OFlag;
 use serde::Deserialize;
 
@@ -237,6 +238,14 @@ pub enum ConfigError {
     /// The configuration file exists but cannot be read.
     #[error("configuration file unreadable")]
     Unreadable,
+    /// The configuration file is a symbolic link, is not owned by the service uid or is
+    /// group/world-writable, or its directory is not owned by that uid or is
+    /// group/world-writable (GitHub #598, review finding RCFG-03).
+    #[error(
+        "configuration file is a symbolic link, or it or its directory is not owned by the \
+         service user or is group/world-writable"
+    )]
+    Insecure,
     /// The configuration file exceeds `MAX_CONFIG_BYTES`.
     #[error("configuration file larger than {max} bytes")]
     TooLarge {
@@ -1063,19 +1072,22 @@ pub fn parse_config_with_android(
 
 /// Bounded read (≤ `MAX_CONFIG_BYTES`) then [`parse_config`].
 ///
-/// The file is opened non-blocking (a FIFO never stalls the start) and must be a regular
-/// file; it is read through `take(MAX_CONFIG_BYTES + 1)`, so an oversize file is refused
+/// The file is opened non-blocking (a FIFO never stalls the start) and without following a
+/// symbolic link, must be a regular file owned by the process uid without group/other write
+/// bits, in a directory owned by that uid that is not group/world-writable (GitHub #598); it
+/// is read through `take(MAX_CONFIG_BYTES + 1)`, so an oversize file is refused
 /// without being read in full.
 ///
 /// # Errors
 ///
-/// [`ConfigError::NotFound`], [`ConfigError::Unreadable`], [`ConfigError::TooLarge`] and
-/// every [`parse_config`] error.
+/// [`ConfigError::NotFound`], [`ConfigError::Unreadable`], [`ConfigError::Insecure`],
+/// [`ConfigError::TooLarge`] and every [`parse_config`] error.
 pub fn load_config(path: &Path, runtime_dir: Option<&Path>) -> Result<RemoteConfig, ConfigError> {
     load_config_with_android(path, runtime_dir).map(|loaded| loaded.remote)
 }
 
-/// Bounded read (as [`load_config`]) then [`parse_config_with_android`].
+/// Bounded read (as [`load_config`]) then [`parse_config_with_android`], for the process uid
+/// (`getuid`, the uid the stores check).
 ///
 /// # Errors
 ///
@@ -1084,13 +1096,34 @@ pub fn load_config_with_android(
     path: &Path,
     runtime_dir: Option<&Path>,
 ) -> Result<LoadedConfig, ConfigError> {
+    load_config_with_android_for_uid(path, runtime_dir, nix::unistd::getuid().as_raw())
+}
+
+/// [`load_config_with_android`] for an explicit service `uid` (GitHub #598).
+///
+/// The file decides who is authorized and what is exposed, so it is held to the rule of the
+/// stores next to it: opened with `O_NOFOLLOW` (a symbolic link is refused), then, on the open
+/// descriptor, a regular file owned by `uid` without group/other write bits; its directory
+/// must be owned by `uid` and not group/world-writable. Read bits stay allowed.
+///
+/// # Errors
+///
+/// [`ConfigError::Insecure`] for a refused link, owner or mode, then every [`load_config`]
+/// error and the `[android]` variants of [`ConfigError`].
+pub fn load_config_with_android_for_uid(
+    path: &Path,
+    runtime_dir: Option<&Path>,
+    uid: u32,
+) -> Result<LoadedConfig, ConfigError> {
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags((OFlag::O_NONBLOCK | OFlag::O_CLOEXEC).bits())
+        .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC).bits())
         .open(path)
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 ConfigError::NotFound
+            } else if e.raw_os_error().map(Errno::from_raw) == Some(Errno::ELOOP) {
+                ConfigError::Insecure
             } else {
                 ConfigError::Unreadable
             }
@@ -1099,6 +1132,10 @@ pub fn load_config_with_android(
     if !metadata.is_file() {
         return Err(ConfigError::Unreadable);
     }
+    if metadata.uid() != uid || metadata.mode() & 0o022 != 0 {
+        return Err(ConfigError::Insecure);
+    }
+    check_config_dir(path, uid)?;
     let limit = u64::try_from(MAX_CONFIG_BYTES.saturating_add(1)).unwrap_or(u64::MAX);
     let mut buf = Vec::with_capacity(MAX_CONFIG_BYTES.saturating_add(1).min(4096));
     file.take(limit)
@@ -1111,6 +1148,23 @@ pub fn load_config_with_android(
     }
     let text = String::from_utf8(buf).map_err(|_| ConfigError::Syntax)?;
     parse_config_with_android(&text, runtime_dir)
+}
+
+/// The directory of the configuration file (`.` for a bare file name) must be a directory
+/// owned by `uid` and not group/world-writable, as the stores require of theirs.
+fn check_config_dir(path: &Path, uid: u32) -> Result<(), ConfigError> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let metadata = std::fs::metadata(parent).map_err(|_| ConfigError::Unreadable)?;
+    if !metadata.is_dir() {
+        return Err(ConfigError::Unreadable);
+    }
+    if metadata.uid() != uid || metadata.mode() & 0o022 != 0 {
+        return Err(ConfigError::Insecure);
+    }
+    Ok(())
 }
 
 /// An environment value usable as a base directory: non-empty and absolute.

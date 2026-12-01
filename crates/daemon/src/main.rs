@@ -106,6 +106,10 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
 
     let health = Arc::new(HealthState::new());
 
+    // Core dump protection (GitHub #520): RLIMIT_CORE 0 and not dumpable, before any key,
+    // template or frame exists; a refusal is logged at warn level.
+    soos_daemon::mlock::disable_core_dumps();
+
     // Swap protection (GitHub #201): mlockall is the only page-locking layer; a refusal is
     // logged at warn level and recorded in HealthState::memory_locked.
     soos_daemon::mlock::enable_swap_protection(&health);

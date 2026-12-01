@@ -449,6 +449,8 @@ The daemon runs as `root:soos` but inside a bounded sandbox:
 | `ProtectKernelTunables/Modules/Logs=yes`, `ProtectControlGroups=yes`, `ProtectClock=yes`, `ProtectHostname=yes`, `RestrictNamespaces=yes`, `RestrictRealtime=yes` | No kernel, cgroup, clock, namespace or realtime access is needed |
 | `PrivateNetwork=yes`, `IPAddressDeny=any`, `RestrictAddressFamilies=AF_UNIX` | No network at all; the filesystem socket `/run/soos/daemon.sock` works inside a private network namespace, and so does the system bus `/run/dbus/system_bus_socket` used by the presence auto-unlock (GitHub #323) |
 | `DevicePolicy=closed`, `DeviceAllow=char-video4linux rw` | systemd does not expand globs in `DeviceAllow=` node paths, so `/dev/video*` alone matches nothing; the device group allows every V4L2 node |
+| `InaccessiblePaths=-/run/systemd/private -/run/systemd/io.systemd.Manager …` (18 entries, each with `-`) | Hides the root manager and varlink control sockets the daemon never uses (manager, login, credentials, sysext, import, sysupdate, sysinstall, repart, factory reset, cryptenroll, boot control, hostname, managed OOM, mute console, ask-password, machine, storage provider), which trust a UID-0 peer without polkit (GitHub #519). `-` skips a socket the running systemd does not have. `/run/systemd/notify`, the journal sockets, `/run/systemd/userdb` (NSS), `/run/systemd/sessions` (session policy) and the system bus stay reachable |
+| `LimitCORE=0` | No core dump of keys, templates or frames (GitHub #520); the daemon also lowers `RLIMIT_CORE` itself (`Docs/MEMORY_PROTECTION_AND_SWAP.md`) |
 | `Before=display-manager.service`, `Type=notify`, `NotifyAccess=main`, `TimeoutStartSec=60` | The daemon sends `READY=1` (`soos_daemon::sd_notify`) only after `/run/soos/daemon.sock` is bound, so the greeter waits until PAM requests can be served; a start that never reports readiness fails after 60 s (GitHub #203) |
 
 Deliberately **not** set: `ProtectProc=invisible` / `ProcSubset=pid` (they would hide
@@ -464,7 +466,16 @@ the screen gate. The account guard only reads `/etc/security/faillock.conf`, the
 directories, `/run/faillock` and `/etc/shadow` (no tally reset, `ReadWritePaths` unchanged),
 which is why `CAP_DAC_OVERRIDE` stays in `CapabilityBoundingSet` and no `InaccessiblePaths=`
 may cover those sources (invariant `presence_unlock_contract::test_pau_unit_keeps_the_account_guard_sandbox`).
-`systemd-analyze security --offline=yes` reports an exposure of 1.7 (7.5 before). Check the
+**Residual (GitHub #519, ADR 2026-11-20 "Unit Sandboxing and Core-Dump Protection").** The
+sandbox limits accidents and narrows a pivot, but it does not contain a compromised daemon: the
+daemon runs as UID 0 and must reach the system bus for presence, and PID 1 accepts
+`org.freedesktop.systemd1.Manager.StartTransientUnit` from a UID-0 sender without polkit, so
+code running inside the daemon can still start an unsandboxed root unit through the bus (and
+reach other root-trusting bus services). The `InaccessiblePaths=` entries only close the
+private manager socket and the varlink sockets; a socket created after the daemon started is
+not hidden. Closing the bus path needs a non-root daemon UID with a minimal `UnlockSession`
+helper, or an unprivileged camera and inference worker, which is a separate architecture
+change. `systemd-analyze security --offline=yes` reports an exposure of 1.7 (7.5 before). Check the
 installed unit with `systemd-analyze security soos-daemon` on the target host.
 
 ### 8.1.1 Acceptance under a real systemd (GitHub #211)
