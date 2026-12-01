@@ -57,8 +57,10 @@ pub mod enroll;
 pub mod http;
 pub mod identity;
 pub mod journal;
+pub mod logging;
 pub mod logind;
 pub mod offline;
+pub mod passkey_watch;
 pub mod push;
 pub mod routes;
 pub mod server;
@@ -740,4 +742,39 @@ const _: () = assert!(!const_bytes_eq(
 const _: () = assert!(!const_bytes_eq(
     PUSH_OFFLINE_TOPIC.as_bytes(),
     PUSH_TEST_TOPIC.as_bytes()
+));
+
+// ---------------------------------------------------------------------------------------
+// Passkey visibility (security review 2026-11-10 batch 1, GitHub #478; ADR 2026-11-20
+// "Passkey-Set Notices, Funnel Unlock Notices and Attributed Audit Lines in `soos-remote`")
+// ---------------------------------------------------------------------------------------
+
+/// The fixed log filter directive of the service (never read from `RUST_LOG`).
+pub const SERVICE_LOG_DIRECTIVE: &str = "info";
+/// Baseline of the last passkey set seen by the service (sibling of the credential store).
+pub const PASSKEY_BASELINE_FILE_NAME: &str = "remote-passkeys-seen.json";
+/// Largest passkey baseline file.
+pub const MAX_PASSKEY_BASELINE_BYTES: usize = 1024;
+/// `Topic` of an activity notice (passkey set changed, Funnel unlock); ASCII letters only.
+pub const PUSH_ACTIVITY_TOPIC: &str = "soosactivity";
+/// Shortest spacing between two activity notices (notices noted in between are merged).
+pub const ACTIVITY_PUSH_MIN_INTERVAL_MS: u64 = 60_000;
+/// At most one `remote unlock refused` audit line per this interval.
+pub const UNLOCK_REFUSED_AUDIT_MIN_INTERVAL_MS: u64 = 5_000;
+
+// One digest line of 64 hex digits plus quotes and a comma per passkey, plus the frame.
+const _: () = assert!(MAX_PASSKEYS * 67 + 64 <= MAX_PASSKEY_BASELINE_BYTES);
+const _: () = assert!(PUSH_ACTIVITY_TOPIC.len() <= soos_push_protocol::MAX_TOPIC_LEN);
+const _: () = assert!(is_ascii_alphanumeric_topic(PUSH_ACTIVITY_TOPIC.as_bytes()));
+const _: () = assert!(!const_bytes_eq(
+    PUSH_ACTIVITY_TOPIC.as_bytes(),
+    PUSH_TOPIC.as_bytes()
+));
+const _: () = assert!(!const_bytes_eq(
+    PUSH_ACTIVITY_TOPIC.as_bytes(),
+    PUSH_TEST_TOPIC.as_bytes()
+));
+const _: () = assert!(!const_bytes_eq(
+    PUSH_ACTIVITY_TOPIC.as_bytes(),
+    PUSH_OFFLINE_TOPIC.as_bytes()
 ));

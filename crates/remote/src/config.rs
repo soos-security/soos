@@ -21,8 +21,8 @@ use crate::{
     ALERTS_ACK_FILE_NAME, CREDENTIALS_FILE_NAME, MAX_ALLOWED_HOSTS, MAX_ALLOWED_LOGINS,
     MAX_CONFIG_BYTES, MAX_CREDENTIALS_PATH_LEN, MAX_LOCK_SCREEN_PROGRAMS, MAX_LOGIN_LEN,
     MAX_POLL_INTERVAL_MS, MAX_SOCKET_PATH_LEN, MAX_VAPID_SUBJECT_LEN, MIN_POLL_INTERVAL_MS,
-    NETWORK_STORE_FILE_NAME, PUSH_STORE_FILE_NAME, SOCKET_DIR_NAME, SOCKET_FILE_NAME,
-    TS_NET_SUFFIX,
+    NETWORK_STORE_FILE_NAME, PASSKEY_BASELINE_FILE_NAME, PUSH_STORE_FILE_NAME, SOCKET_DIR_NAME,
+    SOCKET_FILE_NAME, TS_NET_SUFFIX,
 };
 use crate::{
     ANDROID_CERT_FINGERPRINT_LEN, ANDROID_ORIGIN_PREFIX, ASSET_LINKS_RELATION,
@@ -1166,6 +1166,28 @@ pub fn resolve_network_store_path(credentials_path: &Path) -> Result<PathBuf, Co
         .filter(|parent| !parent.as_os_str().is_empty())
         .ok_or_else(invalid)?;
     let path = parent.join(NETWORK_STORE_FILE_NAME);
+    if path.as_os_str().len() > MAX_CREDENTIALS_PATH_LEN {
+        return Err(invalid());
+    }
+    Ok(path)
+}
+
+/// Pure. `<parent of credentials_path>/PASSKEY_BASELINE_FILE_NAME` (the last passkey set seen
+/// by the service, GitHub #478).
+///
+/// # Errors
+///
+/// [`ConfigError::InvalidCredentialsPath`] when `credentials_path` has no parent or the
+/// result exceeds `MAX_CREDENTIALS_PATH_LEN`.
+pub fn resolve_passkey_baseline_path(credentials_path: &Path) -> Result<PathBuf, ConfigError> {
+    let invalid = || ConfigError::InvalidCredentialsPath {
+        max: MAX_CREDENTIALS_PATH_LEN,
+    };
+    let parent = credentials_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .ok_or_else(invalid)?;
+    let path = parent.join(PASSKEY_BASELINE_FILE_NAME);
     if path.as_os_str().len() > MAX_CREDENTIALS_PATH_LEN {
         return Err(invalid());
     }

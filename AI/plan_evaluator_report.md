@@ -1,105 +1,89 @@
 # Plan Evaluation Report
 - **Date**: 2026-11-20
-- **Issue**: GitHub #488 — security review 2026-11-10 batch 11 (findings #499, #547, #524, #500, #551, #620; no `AI/BACKLOG.md` id)
-- **Branch**: `fix/enrollment-account-binding`
+- **Issue**: GitHub #478 — security review 2026-11-10 batch 1, passkey changes and remote sessions visible to the owner (findings #566, #567, #569, #585, #608, #611; no `AI/BACKLOG.md` id)
+- **Branch**: `fix/remote-passkey-visibility`
 - **Base commit**: `0cce947`
-- **Spec**: `AI/architect_spec_enrollment_account_binding.md`
+- **Spec**: `AI/architect_spec_remote_passkey_visibility.md`
 
 ## 1. Coverage Matrix
 
-| Acceptance line / regression test named by the finding | Spec element | Status |
+| Acceptance line (batch "What to change" / finding regression test) | Spec element | Status |
 |---|---|---|
-| #499: store the account name in the template, compare with `getpwuid(uid)` at use, `Unavailable` on mismatch | `BiometricTemplate::account`, `classify_account_binding`, dispatcher step 8b', presence `select` | Covered |
-| #499: dispatcher test, template of `alice` under a UID that resolves to `bob` → `Unavailable`, no match | `with_account_name_fn` + daemon contract test | Covered |
-| #499: refuse UIDs without passwd entry at enrollment | `AccountNotFound`, `with_required_account` in production builders | Covered |
-| #499: flag orphaned templates in `soos-enroll list` | `list_account_bindings`, `format_account_warnings` | Covered |
-| #499 caveat `G202-04`: no home inode, no shadow last-change | name only, residual in ADR | Covered (residual recorded) |
-| #547: username the only input, resolved at Save, UID read-only | `resolve_enrollment_target`, card change | Covered |
-| #547: never default to UID 0 | `default_enrollment_username` over `resolve_default_target_uid` | Covered |
-| #547: confirm before replacing another template | `replacement_needs_confirmation` + Replace button | Covered |
-| #547: regression test with injected lookup | `crates/gui/tests` pure helper tests | Covered |
-| #524: mock templates never in the production store as a usable template; no loss of the real template | `MOCK_EMBEDDING_MODEL_ID`, `MockWouldReplaceTemplate` | Covered (alternative to clap `requires`, see F1) |
-| #500: value-free audit record for every template write | `audit.rs`, emitted by enroll/import/delete and the GUI system-store path | Covered (hardening; root stays out of scope) |
-| #551: `--dev-store` equal to / containing the system store refused | `DevStoreOverlapsSystemStore` | Covered |
-| #620: skip enrollment of another account unless explicitly requested | `--enroll-other-user` | Covered |
+| Push on any change of the credential set seen at store load, direct edits included (#569, #585) | §2.2 `PasskeyWatch` + §2.4 activity push | Covered |
+| List passkeys with creation time and fingerprint, authenticated (#569) | §2.5 `GET /api/passkeys` | Covered (separate route: the `/api/auth/state` key set is pinned by an existing test) |
+| Fingerprint and path class on the audit lines (#566) | §2.3 | Covered (`camera view started` stays field-less, pinned; a new `camera view authorized` line carries the fields) |
+| Inherited `RUST_LOG` cannot silence audit events (#611) | §2.1 | Covered (code + unit) |
+| Push on Funnel login, unlock, camera start (#566, #567) | §2.4 Funnel unlock only | Partly; login and camera deferred as owner questions (existing tests pin "no push") |
+| Refused unlocks, lockouts, remote locks audited; unlock line has a path (#608) | §2.3 | Covered |
+| `enroll-code` step-up (#569) | §5 | Deferred with rationale |
+| Purpose named before each prompt (#567) | §2.6 + docs | Covered |
+| Docs: sharing grants unlock and camera (#566), QR relay (#567), same-uid persistence (#569, #585) | §7 | Covered |
 
 ## 2. Facts Verified Against Code
 
 | Fact cited by plan | Code location | Actual value | Match |
 |---|---|---|---|
-| Template file and AAD keyed by UID only | `crates/biometric-store/src/store.rs:212`, `crypto.rs:307` | yes | ✔ |
-| `TemplateWire` has no account field; serde ignores unknown fields | `template.rs:150` (no `deny_unknown_fields`) | yes | ✔ |
-| `TemplateMetadata` built by struct literal in tests | `crates/biometric-store/tests/bounded_read_tests.rs:134,183` | yes → must stay unchanged | ✔ (spec keeps it) |
-| `EnrolledUserSummary` built by struct literal in tests | `crates/enrollment-cli/tests/cli_hygiene_tests.rs:107` | yes → must stay unchanged | ✔ (warnings on stderr) |
-| Template lookup before reservation | `crates/daemon/src/dispatcher.rs:917`, reservation 8c after 8b | yes | ✔ |
-| Presence has the logind session user name | `presence/worker.rs:493` | `state.user_name` | ✔ |
-| `import_helper_args(uid)` pinned with `--uid` and `--yes` | `crates/gui/tests/import_privacy_tests.rs:61` (owner-approved) | yes → unchanged | ✔ |
-| `PrivilegedAction::ImportTemplate { uid, embedding }` built in tests | `crates/gui/tests/responsiveness_tests.rs:299` | yes → unchanged | ✔ |
-| CI distro jobs run `soos-enroll --mock enroll` into `/var/lib/soos/biometrics` | `tests/distro/*_test.sh` step 5 | yes | ✔ (drives F1) |
-| Daemon unit allows AF_UNIX only, `ProtectHome=yes` | `packaging/soos-daemon.service:48,55` | yes; `getpwuid_r` needs no network family | ✔ |
-| Setup harness `id -un` answers `alice` in the user half, `SUDO_USER=alice` for root | `tests/invariants/src/setup_contract.rs` `STUB_ID`, `STUB_SUDO` | yes | ✔ |
+| Log filter reads `RUST_LOG` | `crates/remote/src/main.rs:142` | `EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))` | Yes |
+| Unit sets no environment | `packaging/soos-remote.service` | no `Environment=`/`UnsetEnvironment=` | Yes |
+| Audit events have only `message` | `crates/remote/src/audit.rs` `FIELDS` | `&["message"]` | Yes |
+| `emit` drops a disabled event | `audit.rs::emit` | `if !dispatch.enabled(meta) { return; }` | Yes |
+| Unlock refusals are `debug!` or silent | `server.rs::unlock_route` | `debug!("unlock refused: passkey assertion rejected")`, lockout `429` silent | Yes |
+| Accepted lock has no audit | `server.rs::lock_flow` | no `audit::` call | Yes |
+| Store reload on stamp change | `credentials.rs::CredentialStore::load` | `fresh = !matches!(cache, Some((cached, _)) if *cached == stamp)` | Yes |
+| `MAX_PASSKEYS` | `crates/remote/src/lib.rs` | 4 | Yes |
+| Auth-state key set pinned | `auth_server_tests::test_rmc_funnel_login_issues_a_host_cookie_session` | `["authenticated","enrollment","mode","passkeys","unlock_enabled"]` | Yes |
+| Camera audit lines carry no field | `camera_server_tests::test_rlc_camera_audit_lines` | `line.trim_end().ends_with(message)` | Yes |
+| No camera push (M14) | `camera_server_tests::test_rlc_no_push_on_camera_view`, `remote_camera_contract::test_remote_camera_sends_no_push` | spy count 0; no `"camera"` in `sw.js` | Yes |
+| Funnel login with a subscription sends nothing | `android_push_tests::test_ran_worker_resubscribe_shape_is_accepted` | `assert_eq!(t.count(), 0, "subscribing sends nothing")` after `h.session(IP_A)` | Yes |
+| Topic rule | `soos_push_protocol::MAX_TOPIC_LEN` | 32, base64url | `soosactivity` fits |
+| Edition | root `Cargo.toml` | 2021 (`std::env::set_var` is safe) | Yes |
 
 ## 3. Pillar Analysis
 
 ### Pillar 1 — Architecture & threat model
-- Failure scenario considered: an unprivileged user rewrites the account name in a template to
-  match their own account. Excluded: the name is inside the AEAD payload (key is root-only);
-  any change fails authentication and the store returns `CorruptFile`.
-- Failure scenario considered: an account deleted and re-created with the **same name** and the
-  same UID inherits the template. Not excluded by a name binding (caveat `G202-04`): there is
-  no stable, visible account-lifetime marker (home inode hidden by `ProtectHome`, shadow field
-  changes at each password change). Recorded as a residual with the documented procedure
-  (`soos-enroll delete` before `userdel`) and the `list` warning. MINOR.
-- Result: PASS with residual.
+- Failure scenario considered: a same-uid writer edits both `remote-passkeys.json` and the new
+  baseline file, so no notice fires.
+- Result: FINDING (MINOR, accepted residual). The baseline is a file of the desktop uid like
+  every other trust anchor (PUID-01). It defeats a writer that does not know about it and every
+  registration through the server; the docs must state the residual and name the dedicated-uid
+  layout as the structural follow-up.
 
 ### Pillar 2 — PAM deadline & concurrency
-- Failure scenario considered: a slow NSS backend (LDAP) blocks a Tokio worker during the
-  account lookup. The spec runs it on the blocking pool under `ACCOUNT_LOOKUP_TIMEOUT_MS`
-  (250 ms) and fails closed on timeout; the PAM module is untouched.
+- Not touched (no change under `crates/pam` or the daemon). The new synchronous baseline read
+  and write run inside the auth mutex on the current-thread runtime only on a fresh store
+  parse (a stamp change), one file of at most 1 KiB: same accepted bound as `store_update`.
 - Result: PASS.
 
 ### Pillar 3 — Panic safety & fail-closed
-- Failure scenario considered: lookup error treated as "no check". The spec maps every lookup
-  failure to `NoAccount` → `Unavailable`. A test must cover the error path (see F3).
-- Result: PASS (with F3).
+- Failure scenario considered: a malformed baseline makes `observe` fail and the request with it.
+- Result: PASS. Baseline errors never surface to a request; a malformed file counts every
+  passkey as added (fails towards notifying). Authentication decisions are untouched.
 
 ### Pillar 4 — Dependencies
-- No new crate: `nix` (`user` feature, already in the workspace), std `UnixDatagram` for the
-  journal record. PASS.
+- No new crate; `tracing-subscriber` `EnvFilter` is already used. Result: PASS.
 
 ### Pillar 5 — Data confidentiality
-- Failure scenario considered: the audit record leaks an embedding or a score. The record type
-  holds no embedding field; a test must assert that a template's values never appear. PASS.
+- Failure scenario considered: the new audit fields or `/api/passkeys` leak the credential id.
+- Result: PASS with a constraint: only `credential_fingerprint` (8 hex of SHA-256(id), already
+  printed by `passkeys list`) and fixed words. The existing log-secret tests
+  (`test_rmc_auth_never_logs_secrets`, `test_rmc_unlock_is_audited_without_identity`) keep
+  running unchanged and must stay green; the new route must not return transports, counters,
+  keys or the handle (the tester asserts the exact key set).
 
 ### Pillar 6 — Test integrity
-- Failure scenario considered: binding requires changes to existing tests (synthetic UIDs in
-  enrollment-cli tests, `TemplateMetadata` literals, pinned import argv, distro `--mock` flow).
-  The spec avoids every one: library constructors keep `require_account = false`, metadata and
-  argv stay unchanged, mock templates stay accepted by `--mock verify`.
-- The setup harness needs a second fake account (`bob`) in its `id`/`getent` stubs: fixture
-  extension only, no assertion changes. MINOR, to be listed in the walkthrough.
-- Result: PASS.
+- Failure scenario considered: the plan needs to edit an existing test (auth-state keys,
+  camera audit lines, no-push tests).
+- Result: PASS. The plan avoids all three by a new route, a new audit line and deferring the
+  two pushes. No existing test is changed. Power check: the watch tests must fail for an
+  implementation that notifies on every load (exactly-once assertion), that notifies on a
+  missing baseline (zero-notice assertion), or that only reacts to `register_verify` (direct
+  file edit case); the `RUST_LOG` test must fail with today's `try_from_default_env`.
 
 ## 4. Findings
 
-- **[MINOR] F1** — #524 recommends clap `requires_all = ["biometrics_dir", "key_file"]` on
-  `--mock` plus a refusal of the default paths. That would break the required CI jobs
-  (`package-deploy`, `distro-deploy`) whose existing scripts run `soos-enroll --mock enroll`
-  against the store of a disposable container (an existing test contract). The spec's
-  alternative (reserved mock model id refused by the daemon, no replacement of a real
-  template) removes the impact (lost real template, synthetic template accepted by PAM)
-  without changing those tests. Required plan change: record the rationale in the ADR and the
-  PR body.
-- **[MINOR] F2** — `tests/physical/multi_user_test.sh` defaults to synthetic UIDs 10001/10002.
-  In mock mode the spec keeps them working (account not required); in hardware mode
-  `soos-enroll` now refuses a UID without an account. The script is a manual test and must not
-  be edited here: raise it as an owner question.
-- **[MINOR] F3** — the dispatcher contract must cover the three refusal inputs (mismatch,
-  `Ok(None)`, `Err`) and prove that an unbound template never calls the lookup.
-- **[MINOR] F4** — the GUI replacement confirmation relies on the listed profiles; the Polkit
-  path always passes `--yes` (owner-pinned argv), so a template created after the last refresh
-  could still be replaced without the GUI prompt. Accept as residual (the import is audited);
-  document it.
+- **[MINOR]** A same-uid rewrite of the baseline suppresses the notice — document it as a residual (§8) and keep the dedicated-uid layout as the follow-up.
+- **[MINOR]** Unlock refusal lines could flood the journal under a probing attacker — the spec rate-gates them (5 s) and fires the lockout line on the transition only. Keep.
+- **[MINOR]** Funnel-login and camera pushes are part of the batch plan but contradict pinned tests — correctly deferred as owner questions; the PR body must say so.
 
 ## 5. Verdict
 VALIDATION_VERDICT: APPROVED
