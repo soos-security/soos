@@ -2,8 +2,8 @@
 
 - **Date**: 2026-12-01
 - **Target Branch**: `chore/security-docs`
-- **Base (merge-base)**: `0cd12be`
-- **Reviewed-Diff-Fingerprint**: `be9fc393efc88351bd757e8d6c1a60b6acb12e5492c7a9e1222209cf58dcfda3`
+- **Base (merge-base)**: `5cdd9c8`
+- **Reviewed-Diff-Fingerprint**: `74317a85eeea3bebc5087bf73b6ca3931980dddf230c42a0dd0c1683d2a4770b`
 - **Audited Files**: `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
   `AI/architect_spec_security_docs.md`, `AI/walkthroughs/262_security_docs.md`,
   `Docs/DISTRIBUTION_DEPLOYMENT.md`, `Docs/NETWORK_LOCK.md`, `Docs/PACKAGING_AND_PROVISIONING.md`,
@@ -29,6 +29,33 @@ not by `crates/remote`; `scripts/setup.sh` has `--camera-view` and prints (never
 `tailscale funnel` command, matching the reworded ARCHITECTURE §13 sentence. The full
 `soos-invariants` suite passes (935 tests), `cargo fmt --check` and `cargo clippy -p
 soos-invariants --all-targets -D warnings` are clean. No CRITICAL or MAJOR finding.
+
+**Re-review after the rebase onto `origin/main` `5cdd9c8`.** The batch was first approved on
+base `0cd12be`. The rebase resolved real conflicts with main's batch 10 (#575: local-only
+authselect hint, no `--force` on a managed host), batch 2 (#583 PTSN-02: push-device revocation
+text in `Docs/REMOTE_COMPANION.md` §2a, pinned by RTI6) and batch 1 (#569/#585: same-uid
+residual). A per-file comparison of the changed lines of the old and new branch diffs shows
+differences only in the merged hunks:
+- `scripts/install.sh` `authselect_activation_hint`: main's `local|minimal` branch keeps
+  `${features}` (the recorded features minus `with-faillock`) and no `--force`; the batch only
+  appends "carries over the other features ...; a feature left out is turned off". The empty
+  profile and directory-profile branches are main's, unchanged. `bash -n` clean. PASS.
+- `packaging/rpm/soos.spec` comment: main's command without `--force` and the "never on an sssd,
+  winbind or nis host" sentence kept, the batch's carry-over wording merged in. PASS.
+- `Docs/DISTRIBUTION_DEPLOYMENT.md` §4.3 and `Docs/PACKAGING_AND_PROVISIONING.md`: the batch's
+  feature list (`without-nullok`, `with-pamaccess`, `with-pam-u2f-2fa`) is combined with main's
+  "`--force` only when authselect does not manage the host yet" and the local-only warnings;
+  nothing contradicts §4.1. PASS.
+- `Docs/REMOTE_COMPANION.md` §2a: main's same-uid residual paragraph (#569, #585, including "the
+  passkey outlives the process and a password change" and the dedicated-uid follow-up) is kept
+  verbatim; the ordered revocation now has three steps, passkey removal first, capability off
+  second, and main's PTSN-02 notification-device text as step 3 with `push list`, `push remove N`,
+  `push reset` and `#583` after the "To revoke the capability at once" anchor, so RTI6 still holds.
+  The order never puts a non-revoking lever first, and the tailnet/`allowed_logins` caveat stays.
+  PASS.
+- Registers (`AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`): changed lines identical to the
+  approved diff; no conflict markers anywhere. PASS.
+`soos-invariants` passes (967 tests, reported by the integrator); `cargo fmt --all --check` clean.
 
 ## 2. Test Changes (mechanical listing)
 
@@ -112,6 +139,10 @@ soos-invariants --all-targets -D warnings` are clean. No CRITICAL or MAJOR findi
 - **[SUGGESTION] S1** `Docs/NETWORK_LOCK.md` §7 / `Docs/PAM_MODULE.md`: the "polkit 127" boundary
   rests on downstream changelogs cited by #639; the owner hardware rows LSB8/DSF5 remain the
   confirmation.
+- **[SUGGESTION] S3** `Docs/DISTRIBUTION_DEPLOYMENT.md` §4.3 code block: the example line
+  `sudo authselect select custom/soos with-faillock --force` (context from main) still carries
+  `--force` although the comment above it limits `--force` to unmanaged hosts; a follow-up could
+  drop it from the example. Not introduced by this batch.
 - **[SUGGESTION] S2** `tests/physical/screensaver_test.md` Test Case 6 differs from the spec's
   single-screen drop-in alternative (it skips instead); the walkthrough could record that choice.
 
