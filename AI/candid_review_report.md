@@ -1,78 +1,118 @@
 # Candid Review Report
 
 - **Date**: 2026-12-01
-- **Target Branch**: `fix/url-rustsec-2026-0592`
-- **Base (merge-base)**: `3f7fbf5`
-- **Reviewed-Diff-Fingerprint**: `93e5dd85423802cabd9e84ae55eb4d541d50f6c2379e59a86010c132e6875f3c`
-- **Audited Files**: `Cargo.lock`
+- **Target Branch**: `chore/macos-monorepo`
+- **Base (merge-base)**: `0cd12be`
+- **Reviewed-Diff-Fingerprint**: `af807f078759bef18db70bd5d919b370fd5c412785c2981968dba73931dd4d5e`
+- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`,
+  `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/walkthroughs/272_macos_port_same_repository.md`, `Docs/FRAME_CRATE.md`, `Docs/MACOS_PORT.md`,
+  `Docs/README.md`, `Docs/VISION_CRATE.md`, `crates/frame/src/lib.rs`,
+  `tests/invariants/src/lib.rs`, `tests/invariants/src/portable_crates_contract.rs`
 
 ## 1. Executive Summary
 
-Lock-only patch bump answering RUSTSEC-2026-0592: `url` 2.5.8 → 2.5.9 and its sibling
-`form_urlencoded` 1.2.2 → 1.2.3, via `cargo update -p url`. The advisory is a stack overflow
-in `Url::origin()` on nested `blob:` URLs — a crash `catch_unwind` cannot contain — reached in
-this workspace only through `soos-gui` (`url ← webbrowser 1.2.4 ← egui-winit 0.35.0 ←
-eframe 0.35.0`). No manifest, no source file and no policy file changes. No finding.
+Second review round of the full diff against the merge-base (commits a8b11d5 and d3f591c). The
+change records the owner decision of 2026-12-01 (GitHub #360) to host the macOS port in isolated
+`crates/macos-*` crates of this repository instead of a separate `soos-macos` repository: ADR
+"[2026-12-01] macOS Port in This Repository" with a supersession note on the 2026-10-13 ADR,
+AGENTS.md platform rules, `Docs/MACOS_PORT.md`, walkthrough 272, matrix rows MSR1–MSR4 and four
+invariant tests. No production code changes (one module doc comment in `crates/frame/src/lib.rs`).
 
-## 2. Test Changes (mechanical listing)
+All six findings of round 1 are addressed: the checker now parses `[...dependencies.key]`
+sub-tables and `package =` renames, scans every workspace member (`crates/*` plus explicit root
+members, so `tests/invariants` and `tests/fixtures`) and the root `[workspace.dependencies]`,
+rejects stray `soos-macos-*` packages, honours `[lib] path` and `src/bin/*.rs`, and forbids
+`soos-lockstatus`/`soos-lock-widget`. The ADR now states that `cargo-deny` sees the macOS-only
+dependencies and that the OpenPAM module is expected to stay runtime-free.
+`cargo test -p soos-invariants`: 928 passed, 0 failed (re-run by the reviewer).
 
-From `target/candid_diff.patch` (28 lines, 10 changed lines, `Cargo.lock` only): no test file
-touched, no assertion removed or changed, no escape hatch added, no inline `mod tests`
-change, no Rust file in the diff.
+## 2. Test Changes
+
+Mechanical listing from `target/candid_diff.patch`:
+
+- Test files touched: `tests/invariants/src/lib.rs`, `tests/invariants/src/portable_crates_contract.rs`.
+- Removed/changed assertion lines (`^-` with `assert`/`#[test]`/`proptest!`/`should_panic`): **none**.
+- New escape hatches (`#[ignore]`, `cfg(any())`, `should_panic`, tolerance/epsilon): **none**.
+- Inline `mod tests` changes: **none**.
+- Only two pre-existing lines of `portable_crates_contract.rs` are removed, both doc comments (the
+  module doc and the `PORTABLE_CRATES` doc); the constant itself, `FORBIDDEN_PORTABLE_DEPENDENCIES`
+  and the shared helper `manifest_dependency_keys` are unchanged. In `lib.rs` only the doc comment
+  of `mod portable_crates_contract` changed. The new MSR code uses its own parser
+  (`dependency_entries`) and does not alter any MAC1–MAC9 test.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- *Scenario: the bump changes resolution elsewhere.* The lock diff is exactly four
-  version/checksum pairs (`url`, `form_urlencoded`); 109 dependencies stay behind latest,
-  untouched. `Cargo.toml` declares no direct `url` dependency, so no manifest edit is due.
-  PASS.
-- *Scenario: 2.5.9 changes observable behaviour.* Upstream (servo/rust-url#1186) makes
-  `Url::origin()` follow the URL Standard for non-http(s)/file inner schemes: previously
-  tuple origins for exotic nested `blob:` URLs become opaque. The only consumer path is the
-  `webbrowser` crate opening help links from `soos-gui`; it calls no `origin()`. PASS.
+- Documents: the ADR, AGENTS.md "Platforms" rule, `Docs/MACOS_PORT.md` §6.1, matrix MSR2/MSR3 and
+  walkthrough 272 state the same rules (layout, gating, library root and binaries, forbidden list
+  with the `tokio`/`tokio-macros`/`soos-test-fixtures` exceptions and the two lock-screen crates,
+  no declaration of a macOS crate by any other member or by the root workspace dependencies,
+  `cargo-deny` sees macOS deps). The superseded and still-in-force items of the 2026-10-13 ADR
+  match on both sides. PASS.
+- Checker scenarios tried: ungated `[dependencies]`; `[target.'cfg(unix)'.dependencies]`;
+  sub-table `[target.'cfg(target_os = "macos")'.dependencies.v4l]`; rename to
+  `soos-lockstatus` in a gated dev table; custom `[lib] path`; `src/bin/cli.rs` without a stub;
+  stray `soos-macos-*` package in `crates/stray`; a `crates/` member by key and path; a `tests/`
+  member by `[dev-dependencies.renamed] package = ...`; a root `[workspace.dependencies]` rename.
+  All detected; MSR3 asserts exactly these 11 messages, an exact count, and nothing for the
+  compliant crate (which itself uses a `src/bin/` stub, `tokio` and a workspace dependency, so
+  false positives on the allowed shapes would also fail). PASS.
+- Vacuity: MSR2 holds trivially today because no macOS crate exists; the matrix row says so and
+  MSR3 proves the checker can fail. Not misleading. PASS.
+- Residual gaps: see MINOR 1 and SUGGESTIONS 2–3.
 
 ### PAM Concurrency & Deadlines
 
-`crates/pam` has no dependency on `url` (checked in the lock graph: `url` is reached only
-through the `soos-gui` tree). No PAM pathway is affected. PASS.
+No PAM code touched; Linux Tokio-free rule unchanged; the ADR now records that the OpenPAM module
+is expected to stay runtime-free (enforcement deferred to its own ADR). PASS.
 
 ### Panic Safety & Fail-Closed
 
-The advisory itself is the panic-safety issue: a stack overflow aborts the process and
-`catch_unwind` does not catch it. Upgrading removes the overflow; nothing else changes. PASS.
+No production code; fail-closed (`PAM_IGNORE`, never grant on error/panic/timeout) restated for
+both platforms. `unwrap` only in test code. PASS.
 
 ### Test Integrity & Anti-Weakening
 
-No test touched. The invariant suite was run on the branch with the differential method
-against the same base used by the NixOS review (identical failing set on this NixOS host,
-853 passed; the failures are the FHS-dependent harnesses recorded in `Docs/NIXOS.md` §10 of
-PR #653, present on the pristine base as well). PASS.
+No assertion removed or weakened; new tests have exact expectations; suite green. PASS.
 
 ### Memory, Bounds & Secrets
 
-Lock-only change; both checksums in the lock are the crates.io digests. `cargo deny --locked
-check` passes all four gates (`advisories ok, bans ok, licenses ok, sources ok`), which
-covers duplicate-version bans (`multiple-versions = "deny"`) and licence policy for the two
-new versions. PASS.
+No runtime code; MSR3 uses a per-PID temp directory removed after the run; no secret or
+host-specific material in the docs. PASS.
 
 ### Supply Chain & Automation
 
-Both crates come from crates.io (`registry+https://github.com/rust-lang/crates.io-index`),
-same source as before; no new dependency enters the graph; no workflow, hook or script is
-touched; `deny.toml` needs no new exception and none is added. `cargo check --locked -p
-soos-gui` compiles the direct consumer green. PASS.
+No `Cargo.*`, `deny.toml`, workflow or script change. The ADR correctly notes that `deny.toml`
+(`[graph] all-features = true`, no target filter) will evaluate future macOS-only dependencies.
+PASS.
 
 ### English-Only Policy
 
-The diff is machine-generated lock content; this report and the commit message are English.
-PASS.
+All added text is English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-None.
+1. **[MINOR]** `tests/invariants/src/portable_crates_contract.rs:1030` and `:1250` — `[[bin]]`
+   tables are skipped, so a binary declared with a custom `path` (or a multi-file binary at
+   `src/bin/<name>/main.rs`, which `read_dir` + `is_file` skips) is not checked for the non-macOS
+   stub `main`. On Linux such a binary would fail to compile rather than silently pass, so the
+   Linux build is still protected by CI; close it when the first macOS binary lands.
+2. **[SUGGESTION]** `tests/invariants/src/portable_crates_contract.rs:1044` — `package_rename`
+   takes the first `package` substring, so in an inline table where an earlier value contains it
+   (e.g. `registry = "packages"` before `package = "soos-macos-x"`) the rename is missed. A path
+   rename is still caught by the `/macos-` check; only a registry/version rename escapes, which is
+   contrived for unpublished crates. Matching the `package` key at a key boundary would close it.
+3. **[SUGGESTION]** `tests/invariants/src/portable_crates_contract.rs:1267` — forbidding every
+   `soos-macos-*` entry in the root `[workspace.dependencies]` means macOS crates must depend on
+   each other through relative `path` dependencies, never `workspace = true`. That is a sound
+   choice, but `Docs/MACOS_PORT.md` §6.1 could state it explicitly so the first multi-crate PR does
+   not trip over MSR2.
 
 ## 5. Final Verdict
+
+No CRITICAL or MAJOR finding. The round-1 findings are fixed and proven by MSR3; the remaining
+items are latent and optional for a guard that currently protects an empty set.
 
 **VERDICT: APPROVED**

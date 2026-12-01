@@ -365,7 +365,8 @@ mod ir_active_contract;
 #[cfg(all(test, unix))]
 mod remote_cross_browser_contract;
 
-/// Portable shared crates for the separate `soos-macos` repository: dependency guard over the
+/// Portable shared crates for the macOS crates of this repository (`crates/macos-*`, ADR
+/// 2026-12-01 "macOS Port in This Repository", rows MSR1-MSR4): dependency guard over the
 /// resolved graph, pure `soos-frame`, camera-v4l re-exports, non-required SHA-pinned macOS job,
 /// advisory check of `pr_loop.sh`, ADR and bootstrap documentation (GitHub #360 / #367, ADR
 /// 2026-10-13 "macOS Port in a Separate Repository"; spec

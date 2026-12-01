@@ -5,7 +5,8 @@
 `soos-frame` (`crates/frame`) holds the camera frame types shared by the capture backends and the vision pipeline:
 `Frame`, `PixelFormat` and `SensorType`. They were moved verbatim out of `soos-camera-v4l` (GitHub #367, ADR
 "[2026-10-13] macOS Port in a Separate Repository") so that `soos-vision` and the other portable crates no longer
-depend on `v4l` and can build on macOS for the separate `soos-macos` repository (`Docs/MACOS_PORT.md`).
+depend on `v4l` and can build on macOS for the `crates/macos-*` crates of this repository (ADR "[2026-12-01] macOS Port in This
+Repository", `Docs/MACOS_PORT.md`).
 
 The crate is a business crate: `#![forbid(unsafe_code)]`, no I/O, no logging, a single normal dependency (`zeroize`).
 
