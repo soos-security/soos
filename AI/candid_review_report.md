@@ -1,11 +1,11 @@
 # Candid Review Report
 
-- **Date**: 2026-11-20
+- **Date**: 2026-12-01
 - **Target Branch**: `fix/install-lifecycle`
-- **Base (merge-base)**: `3f7fbf5`
-- **Review round**: 3 (fresh, independent review after the rebase onto `origin/main` `3f7fbf5`;
-  the round 2 fingerprint `d534e3f3...` is void)
-- **Reviewed-Diff-Fingerprint**: `13bc288cb968c2c70308c9193b4ddf2ff9647e5d7d0af0b43ab9f01be63f73fc`
+- **Base (merge-base)**: `5cdd9c8`
+- **Review round**: 4 (fresh review after the rebase onto `origin/main` `5cdd9c8`, which brought
+  batch 10 into the same RPM `%post` block; the round 3 fingerprint `13bc288c...` is void)
+- **Reviewed-Diff-Fingerprint**: `69055370215961af3159be83454c7b29294853f12bb2c695f7e661b3d91522c8`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
   `AI/architect_spec_install_lifecycle.md`, `AI/walkthroughs/263_install_lifecycle.md`,
   `Docs/DISTRIBUTION_DEPLOYMENT.md`, `Docs/PACKAGING_AND_PROVISIONING.md`,
@@ -33,8 +33,31 @@ static "never drives the user manager", ILC12 docs). The working tree was restor
 
 No CRITICAL or MAJOR finding. Three MINOR observations are recorded below.
 
+**Round 4 (rebase onto `5cdd9c8`).** I compared the added/removed lines of every file of this
+diff with those of the round 3 diff (`0cd12be..5d95371`): they are identical for every file
+except `packaging/rpm/soos.spec` (and the two review reports). The only substantive change is
+the conflict resolution in RPM `%post`, which merges batch 10 (local-accounts-only comment,
+`sssd`/`winbind`/`nis` warning, PSK10b: no warning when `authselect current` succeeds with an
+empty output) with this batch's durable record (ILC7). The outer test is now
+`if current="$(authselect current --raw 2>/dev/null)"; then`: in POSIX `sh` and `bash` the
+status of an assignment-only command is that of its command substitution, so the `else`
+branch (warning "'authselect current' failed; nothing was recorded for the rollback.") runs
+only on a failing `authselect current`. I extracted the macro-expanded fragment and ran it
+under `sh` and `bash` with a stub: `local with-faillock` -> recorded, silent; empty output with
+status 0 -> nothing recorded, silent (PSK10b); failing `current` -> nothing recorded, warning
+(ILC7); `custom/soos with-faillock` -> nothing recorded, silent; `sssd with-sudo` -> recorded
+and the directory-host warning. Every run exits 0 (an RPM scriptlet failure cannot abort the
+transaction), no `--force` is run in `%post`, and `%preun`/`%postun` are byte-identical to
+round 3. One documentation drift was fixed in this round: `AI/architect_spec_install_lifecycle.md`
+§3 still described the pre-rebase `&& [ -n "${current}" ]` test; it now states that an empty
+selection records nothing without a warning (batch 10). No test file changed in the rebase.
+
 ## 2. Test Changes (mechanical listing from step 3)
 
+- Round 4: the test files of this diff (`tests/docker/test_packages.sh`,
+  `tests/invariants/src/install_lifecycle_contract.rs`, `tests/invariants/src/lib.rs`) carry
+  exactly the same added/removed lines as in round 3; the rebase changed no test. The
+  invariants suite passed on the rebased tree (981 tests, run after the conflict resolution), PSK10b and ILC7 included.
 - Test files touched: `tests/docker/test_packages.sh` (12 lines added),
   `tests/invariants/src/install_lifecycle_contract.rs` (new file, 1349 lines),
   `tests/invariants/src/lib.rs` (7 lines added: module registration).

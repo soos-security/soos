@@ -134,9 +134,10 @@ missing or fails); a link is removed, never followed. The snapshot-keeping branc
   that does not exist → skipped.
 
 ## 3. RPM spec (#534, #556, #606)
-- `%post`: `if current="$(authselect current --raw 2>/dev/null)" && [ -n "${current}" ]`;
-  `custom/soos*` → nothing; else `mktemp %{_sysconfdir}/soos/.authselect.previous.XXXXXX`,
-  `echo`, `chmod 0644`, `sync`, `mv -f`; any failure removes the temporary file and prints a
+- `%post`: `if current="$(authselect current --raw 2>/dev/null)"`; an empty selection or
+  `custom/soos*` → nothing recorded, no warning (batch 10, PSK10b); else
+  `mktemp %{_sysconfdir}/soos/.authselect.previous.XXXXXX`, `echo`, `chmod 0644`, `sync`,
+  `mv -f`; any failure removes the temporary file and prints a
   `soos: WARNING:` with the selection and the manual re-select command. When `authselect
   current` fails, a warning says nothing was recorded. No `|| :` after the record write.
 - `%preun` (erase, `custom/soos*` selected): the recorded line is tried first with stderr
