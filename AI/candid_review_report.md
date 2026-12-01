@@ -1,115 +1,239 @@
 # Candid Review Report
 
 - **Date**: 2026-12-01
-- **Target Branch**: `fix/pam-success-done`
-- **Base (merge-base)**: `0fae30a`
-- **Reviewed-Diff-Fingerprint**: `487e59510675353b42bf4676ca6bc96768cdcd854266e687dcaee5d7cc0653ea`
-- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AI/ARCHITECTURE.md`,
-  `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_pam_success_done.md`,
-  `AI/auditor_constraints_pam_success_done.md`, `AI/walkthroughs/264_pam_success_done.md`,
-  `Cargo.lock`, `Cargo.toml`, `Docs/DISTRIBUTION_DEPLOYMENT.md`,
-  `Docs/PACKAGING_AND_PROVISIONING.md`, `crates/admin-cli/Cargo.toml`,
-  `crates/admin-cli/src/{args,gdm,lib,main,pam_check}.rs`,
-  `crates/admin-cli/tests/{gdm_flag_path_tests,pam_success_done_tests}.rs`,
-  `packaging/pam/fedora/soos/README`, `packaging/rpm/soos.spec`, `scripts/install.sh`,
-  `tests/invariants/src/{lib,pam_success_done_contract}.rs`
-
-Rebind review after the rebase onto `origin/main` `0fae30a` (security review batch 10, GitHub
-#487: #574 `PSTK-01`, #575 `PSTK-02`, #581 `PSTKC-01`; PR #650). The previous report (fingerprint
-`2899b5b0...`, base `0cd12be`, branch tip `5cccccad`) is void because the base moved; the raw
-diff `origin/main...HEAD` was re-compared in full against the approved one.
+- **Target Branch**: `fix/enrollment-account-binding`
+- **Base (merge-base)**: `5494249`
+- **Reviewed-Diff-Fingerprint**: `248ce10339286cd48a4c1cd5bb16e89621785895fa8726849a38b6ac63c85e4e`
+- **Review round**: 4 (rebind after the rebase onto `origin/main` `5494249`; round 3 at
+  fingerprint `71e7ef42…` on base `0cd12be` was APPROVED; round 2 at `532d1eea…` on base
+  `0cce947` was APPROVED; round 1 at `9105e22c…` was CHANGES_REQUESTED with one MAJOR, two
+  MINOR items and one SUGGESTION)
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/architect_spec_enrollment_account_binding.md`,
+  `AI/walkthroughs/265_enrollment_account_binding.md`, `Docs/BIOMETRIC_STORE_CRATE.md`,
+  `Docs/DAEMON.md`, `Docs/DISTRIBUTION_DEPLOYMENT.md`, `Docs/ENROLLMENT_CLI.md`,
+  `Docs/GUI_APPLICATION.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/assets/MANIFEST.toml`,
+  `Docs/assets/screenshots/gui-guided-enrollment.png`, `crates/biometric-store/src/lib.rs`,
+  `crates/biometric-store/src/store.rs`, `crates/biometric-store/src/template.rs`,
+  `crates/biometric-store/tests/account_binding_tests.rs`,
+  `crates/daemon/src/account_binding.rs`, `crates/daemon/src/dispatcher.rs`,
+  `crates/daemon/src/lib.rs`, `crates/daemon/src/presence/worker.rs`,
+  `crates/daemon/tests/account_lookup_cap_tests.rs`,
+  `crates/daemon/tests/presence_account_binding_tests.rs`,
+  `crates/daemon/tests/template_account_binding_tests.rs`, `crates/enrollment-cli/src/audit.rs`,
+  `crates/enrollment-cli/src/error.rs`, `crates/enrollment-cli/src/lib.rs`,
+  `crates/enrollment-cli/src/main.rs`, `crates/enrollment-cli/src/service.rs`,
+  `crates/enrollment-cli/tests/account_binding_tests.rs`,
+  `crates/enrollment-cli/tests/mock_template_isolation_tests.rs`,
+  `crates/enrollment-cli/tests/template_audit_tests.rs`, `crates/gui/src/app.rs`,
+  `crates/gui/src/app/capture.rs`, `crates/gui/src/enrollment_target.rs`,
+  `crates/gui/src/lib.rs`, `crates/gui/src/state.rs`, `crates/gui/src/store_mode.rs`,
+  `crates/gui/tests/enrollment_target_tests.rs`, `scripts/setup.sh`,
+  `tests/invariants/src/setup_contract.rs`
 
 ## 1. Executive Summary
 
-The new base adds #657 (macOS port docs, ADR and invariants), #651 (security batch 2,
-`crates/remote`) and #649 (security batch 3, setup and `remote.toml` reader). Files shared with
-this branch are documentation and registers only (`.agents/skills/dev-workflow/references/
-project-facts.md`, `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-`Docs/PACKAGING_AND_PROVISIONING.md`, `tests/invariants/src/lib.rs`); none of the three touches
-`crates/admin-cli`, `crates/pam`, `packaging/`, `scripts/install.sh`, `Cargo.toml` or
-`Cargo.lock`. Conflicts were append-only (register tails and one `mod` declaration in
-`tests/invariants/src/lib.rs`) and were resolved by keeping both sides; both
-`mod remote_tailnet_identity_contract;` and `mod pam_success_done_contract;` are present once
-with their doc comments.
+**Round 4 (rebase rebind).** The branch was rebased from `0cd12be` onto `5494249`, which adds
+#657 (macOS port moved into this repository), #651 (batch 2, `crates/remote` tailnet limiters),
+#649 (batch 3, setup companion defaults and `remote.toml` reader) and #650 (batch 10,
+`admin-cli pam check`, packaging pam-config). The rebase was checked mechanically:
 
-Rebase equivalence was verified mechanically: `git diff 0cd12be 5cccccad` and
-`git diff origin/main HEAD`, both excluding this report and `AI/plan_evaluator_report.md` and
-with context, `@@`, `index` and header lines stripped, are identical (one blank line before the
-`pam-success-done` matrix section, lost by the conflict resolution, was restored). The branch
-content is therefore exactly the previously approved change.
+- `git diff 0cd12be d22664d` (round 3 approved tip) and `git diff 5494249 <new tip>`, both
+  without the two report files and with context, `@@`, `index` and header lines removed, are
+  identical line for line. The only difference after the conflict resolution (a blank line lost
+  before the `enrollment-account-binding` component in `AI/VERIFICATION_MATRIX.md`) was
+  restored before this fingerprint was taken.
+- Overlap with the merged batches, read without compiling: they touch no file under
+  `crates/daemon`, `crates/enrollment-cli`, `crates/biometric-store`, nor `crates/gui/src/app*`,
+  `state.rs`, `store_mode.rs` or `enrollment_target.rs` (main only changed
+  `crates/gui/src/onboarding*.rs`, which does not use `EnrollmentGuiState`). In
+  `scripts/setup.sh`, main's hunks are in the feature resolution, the remote config
+  render/parse/classify functions and the companion guide; the branch's hunks (option parsing,
+  `session_user`, `enroll_other_user_refused`, `phase_enrollment`, the enrollment plan line,
+  `SYSTEM_ARGS`) edit none of those functions. `tests/invariants/src/setup_contract.rs` is not
+  touched by main. The new `portable_crates_contract` keeps `soos-biometric-store` portable by
+  dependency; the branch changes no `Cargo.*` file and adds no OS-specific API to that crate.
+  No Rust function, shared type or signature is edited by both sides.
+- `cargo fmt --all --check` is clean. Build, clippy and tests were not re-run locally for this
+  round (owner rule: CI runs them); the branch code is unchanged since round 2.
 
-Substance (unchanged): read-only `soos-admin pam check` (bounded flattening of
-`include`/`@include`/`substack`, face-vs-password simulation over up to 8 conditional rules);
-`gdm enable` refuses to insert `[success=done]` when the password path would still run an
-enforcing auth rule after the anchor; the `gdm` flag derives from `PamConfig::is_disabled`; the
-`custom/soos` authselect hint is gated on local-only profiles. `crates/pam` is untouched. #574 is
-referenced, not closed (PSK12 Debian pam-config deferral documented). No CRITICAL or MAJOR
-finding.
+The round 3 and round 2 summaries below still apply to the code.
 
-## 2. Test Changes (mechanical listing from step 3)
+**Round 3 (rebase rebind).** The branch was rebased from `0cce947` onto `0cd12be`, which adds
+#652 (`p256 0.14` migration in `crates/remote`, full Arch upgrade in the package matrix, ADR
+"`p256 0.14` Migration", matrix RMC39 and SDP30, walkthrough 271) and #654 (`url` lock bump).
+The full raw diff against the new merge-base was re-read, and the rebase was checked
+mechanically:
 
-Commands run on `target/candid_diff.patch`:
+- `git range-diff 0cce947..0962a49 0cd12be..bd21c20`: commits 3 and 4 are identical (`=`);
+  commits 1 and 2 differ only in diff context (the new main-side ADR and SDP30 rows next to the
+  branch's appended entries) and in the replaced report file.
+- The diff of every file except `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md` and the report
+  is byte-identical (ignoring `index`/`@@` lines) to the round 2 approved diff.
+- `AI/DECISIONS.md`: the branch adds exactly one line; the ADR "Templates Bound to the Account
+  Name" appears once and is identical to the branch tip before the rebase; main's "`p256 0.14`
+  Migration" ADR appears once, unchanged.
+- `AI/VERIFICATION_MATRIX.md`: the branch adds only the `enrollment-account-binding`
+  component (EAB1-EAB11, each row once, in the latest form of commit `1acd422`, identical to the
+  pre-rebase tip); main's SDP30 and RMC39 rows appear once, unchanged.
+- No overlap between the branch's files and the files of #652/#654 except the shared
+  append-only registers; the branch touches no `Cargo.*` file, so the lock changes cannot
+  interact. The invariant added on main (SDP30) reads only `tests/docker/setup_packages_test.sh`,
+  which the branch does not touch. Walkthrough 265 does not collide with main's 271.
+- `cargo fmt --all --check` is clean. Build, clippy and tests were not re-run locally for this
+  round (owner rule: CI runs them); the code under review is unchanged since round 2, where they
+  were green.
 
-- Test files touched: `crates/admin-cli/tests/gdm_flag_path_tests.rs` (new),
-  `crates/admin-cli/tests/pam_success_done_tests.rs` (new), `tests/invariants/src/lib.rs`
-  (one module declaration appended), `tests/invariants/src/pam_success_done_contract.rs` (new).
-- Removed/changed assertions: **none** (grep empty).
-- New escape hatches (`#[ignore]`, `#[cfg(any())]`, `should_panic`, `tolerance`, `epsilon`):
-  **none** (grep empty).
-- Inline test modules: one new `mod tests` in `crates/admin-cli/src/pam_check.rs`
-  (additions only; its single `unwrap` is inside that module).
+The round 2 summary below still applies to the code.
 
-No contract migration was needed and none was performed. The rebase did not touch any test (the `lib.rs` resolution only keeps the base's module next to
-this branch's).
+Batch 11 of the 2026-11-10 security review (#488: #499 BSTO-01, #547 GUI-01, #524 ENRL-01,
+#500 BSTO-02, #551 GUI-06, #620 SETA-02). The whole diff was re-read from the merge-base, with
+particular attention to the round 2 delta (dev-store path resolution, primary-name check, lookup
+cap). Every round 1 item is addressed in production code; the new GUI-06 regression test was
+mutation-checked (it fails against the round 1 `store_mode.rs` and passes on the branch). No
+existing test assertion was removed or changed. Format, clippy (`-D warnings`, touched crates,
+all targets) and the tests of the touched crates are green. No CRITICAL or MAJOR finding remains.
+
+## 2. Test Changes
+
+Round 3: the mechanical greps were re-run on the diff against `0cd12be`: same nine test files,
+no removed or changed assertion, no new escape hatch.
+
+Mechanical listing on `target/candid_diff.patch`:
+
+- Test files touched: `crates/biometric-store/tests/account_binding_tests.rs`,
+  `crates/daemon/tests/account_lookup_cap_tests.rs`,
+  `crates/daemon/tests/presence_account_binding_tests.rs`,
+  `crates/daemon/tests/template_account_binding_tests.rs`,
+  `crates/enrollment-cli/tests/account_binding_tests.rs`,
+  `crates/enrollment-cli/tests/mock_template_isolation_tests.rs`,
+  `crates/enrollment-cli/tests/template_audit_tests.rs` (all new files);
+  `crates/gui/tests/enrollment_target_tests.rs` (new on the branch, round 2 adds two tests);
+  `tests/invariants/src/setup_contract.rs` (additions only).
+- Removed/changed assertions (`^-` with `assert`, `#[test]`, …): **none**.
+- New escape hatches (`#[ignore]`, `should_panic`, tolerance): **none**.
+- Inline `mod tests` lines added or removed: **none**. The only change inside an existing
+  `#[cfg(test)]` module is `crates/biometric-store/src/template.rs` `metadata_tests`, which adds
+  the new `account: None` field to a `TemplateWire` literal so it still compiles; no assertion
+  changes.
+- `setup_contract.rs`: the `id` and `getent` stubs gain one `bob` line each (fixture
+  additions), plus two new tests (SETA-02). No existing line is removed.
+- No `-` line exists anywhere under `tests/` or `crates/*/tests/` in the diff.
+
+The batch-3 default migration exception is not used and not needed.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Tried: could the rebase have silently re-resolved a conflict in a register, a shared doc or
-  `tests/invariants/src/lib.rs` so that the branch now differs from the approved state? The
-  stripped diff comparison is identical. PASS.
-- Tried: do #651/#649/#657 change any code the branch relies on (`soos-pam`, admin-cli, PAM
-  parsing, install script)? They touch `crates/remote`, setup/remote config and macOS docs only;
-  no overlap with this branch's code. PASS.
-- Re-checked the bounds in `pam_check.rs` (`MAX_PAM_CHECK_SERVICES` 256, `MAX_PAM_CHECK_RULES`
-  1024, `MAX_PAM_CHECK_BRANCHES` 8, reuse of `MAX_PAM_INCLUDE_DEPTH` / `MAX_PAM_STACK_READS`):
-  every limit is enforced before the next allocation or read and yields a refusal. PASS.
+
+- **BSTO-01 (#499)**: the account name is stored inside the AEAD-authenticated CBOR payload
+  (`skip_serializing_if = "Option::is_none"`, so an unbound template keeps its exact bytes),
+  validated on read (`validate_account_name`, 256-byte bound, no control/`:`/`/`). The daemon
+  checks a bound template against `getpwuid_r(uid)` before the reservation and the camera and
+  answers `Unavailable`/`InternalError` on `Mismatch` or `NoAccount`. Scenario tried: UID reused
+  by `bob` for a template recorded as `alice` → `Mismatch` → Unavailable (test
+  `test_bsto01_template_of_another_account_is_unavailable`). Lookup error and timeout →
+  `NoAccount` (fail closed). Presence compares the recorded name with the logind owner name.
+  Fix-design caveat `G202-04` respected: no home-inode marker, no shadow last-change field; the
+  same-name re-creation residual is written down in `AI/DECISIONS.md` and the walkthrough.
+  Legacy (unbound) templates keep their behaviour and are flagged by `soos-enroll list`; this is
+  a documented upgrade residual, not a fail-open introduced by the change. PASS.
+- **GUI-01 (#547)**: the free-typed UID is gone; the UID is resolved from the name at Save
+  time, the cache is bypassed on Save, root is never an implicit default
+  (`resolve_default_target_uid`), replacing a listed template needs a second explicit click.
+  Round 2: the direct system-store path now refuses an alias whose `getpwuid_r` name differs
+  (`require_primary_name`), matching what the daemon compares and the Polkit import binds.
+  Scenario: `bobby` → UID 1001 whose primary name is `bob` → `NotPrimaryName`. PASS.
+- **ENRL-01 (#524)**: `--mock` templates record `soos_mock_embedding`; both production daemon
+  builders call `with_expected_embedding_model(EMBEDDING_MODEL_ID)` (`crates/daemon/src/main.rs`
+  lines 161 and 227), so such a template is a foreign model and never matches; `--mock` never
+  replaces a real-model template (`MockWouldReplaceTemplate`). PASS.
+- **BSTO-02 (#500)**: value-free journal record after each successful enroll/import/delete
+  (CLI and GUI direct system-store path); values are flattened to one line, so a typed name
+  cannot inject a `KEY=value` line; best effort, never fails a write. Accepted residual (root can
+  suppress it) is stated. PASS.
+- **GUI-06 (#551)**: round 1 MAJOR re-tested. `resolve_path` now walks components left to
+  right, canonicalizing each existing prefix, and applies `..` to the resolved prefix, i.e. the
+  same walk the kernel does once `DirBuilder::recursive` has created the missing directories.
+  Scenarios tried: `<tmp>/missing/../var/lib/soos`, `missing/deeper/../../…`,
+  `missing/../var/lib/soos/biometrics/dev`, `var/lib/soos/missing/..`, a symlink reached after
+  a popped missing component, `/../` at the root, and a relative path (refused earlier by
+  `RelativeDevStore`, so the empty-prefix `..` case cannot occur). All refused before any key is
+  created. The overlap check is repeated after `create_private_dir` with device/inode on both the
+  resolved and the raw path before `MasterKey::load_or_create`. Mutation check: the new test
+  `test_gui06_parent_dir_after_a_missing_component_is_refused` FAILS on the round 1
+  `store_mode.rs` and passes on the branch. PASS.
+- **SETA-02 (#620)**: setup skips enrollment of an account that is not the session user (user
+  half: `id -un`; root start and `--system-phase`: the invoking user) unless
+  `--enroll-other-user`, prints the exact command, and forwards the option to the system phase.
+  Scenario: root start through sudo as `alice` with `--user bob` → skip. PASS.
+- Scope: limited to the six findings plus their docs/screenshot; no unrelated change.
 
 ### PAM Concurrency & Deadlines
-- `crates/pam` is not in the diff; `soos-pam` is a dev-dependency of the admin CLI only. No
-  runtime, thread or blocking call reaches the PAM module. PASS.
+
+`crates/pam` and `crates/protocol` are untouched. The daemon-side lookup is bounded
+(250 ms timeout) and, round 2, capped at 4 lookups in flight with the slot released only when
+the blocking task returns; past the cap the check fails closed without spawning. Scenario: four
+hung lookups then a fast one → `NoAccount` and the fast lookup is never called; slots come back
+after the hung lookups return (`test_bsto01_hung_lookups_are_capped_and_fail_closed`). A hung
+daemon still cannot stall PAM: the PAM side keeps its own clamped deadline. PASS.
 
 ### Panic Safety & Fail-Closed
-- Grep of added production lines in `crates/admin-cli/src` for `unwrap(`/`expect(`/`panic!`/
-  `todo!`/`unreachable!`/`unsafe`: the only hit is in the test module. Unanalysable stacks refuse
-  (`gdm enable`) or are reported as unanalysable (`pam check`); no path turns an error into an
-  "ok". PASS.
+
+No new `unwrap`/`expect`/`panic!`/indexing in production code (clippy workspace lints clean).
+Every new failure path maps to `Unavailable` (daemon) or a refusal (CLI/GUI); nothing maps an
+error to `Allow`/`PAM_SUCCESS`. `LookupSlot::drop` runs only for a slot that was acquired, so
+the counter cannot underflow. PASS.
 
 ### Test Integrity & Anti-Weakening
-- Section 2: no removal, no escape hatch. The new tests exercise refusal paths that a naive
-  implementation (insert unconditionally, or ignore later delegations) would fail. PASS.
+
+See section 2: zero removed or changed assertions. New tests fail against plausible wrong
+implementations (GUI-06 mutation-checked above; the cap test asserts the fast lookup counter
+stays 0; the alias test asserts the exact error). PAM failure paths are unaffected by this
+diff. PASS.
 
 ### Memory, Bounds & Secrets
-- Stack files read through `read_bounded_utf8`; counts capped as above; output limited to
-  service names and sanitised rule text (control characters escaped, covered by the inline
-  test). No secret, frame or embedding involved. PASS.
+
+Account names are bounded (256 bytes) on write and on read; `get_template_account` reads the
+size-bounded, authenticated payload through the existing decryption path and deserializes an
+account-only view that skips the embedding. Audit records and `soos-enroll list` warnings carry
+no embedding, score or key material; `list` does not even print recorded names. Daemon warnings
+log the UID and the binding class only. PASS.
 
 ### Supply Chain & Automation
-- `Cargo.lock` / `Cargo.toml`: only an internal path dependency (`soos-pam`) is added; no
-  external crate, no source or license change. `.github/` and `deny.toml` are not touched by the
-  branch. `scripts/install.sh` and `packaging/rpm/soos.spec` changes only print advisory
-  warnings for authselect profiles; no new download or privilege. PASS.
-- `cargo fmt --all --check`: clean. Build/clippy/tests are delegated to GitHub CI per owner
-  instruction (no local compile this round; the branch content is identical to the state that
-  passed them before the rebase).
+
+No `Cargo.*`, `deny.toml`, `.github/` or hook change. `scripts/setup.sh` gains one option and a
+skip branch; no new external command. PASS.
 
 ### English-Only Policy
-- All added text in code, docs, walkthrough and this report is English. PASS.
+
+All code, comments, docs, test text and commit messages are English. No owner-host material
+(user names, host paths, local options) and no private review material; findings are referred
+to by public issue numbers and IDs only (the `/home/bob` line is a synthetic stub fixture).
+PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- None (no CRITICAL, MAJOR or MINOR finding). Carried-over note, unchanged and already tracked:
-  #574 stays open for the Debian pam-config `[success=done]` deferral (PSK12, owner decision).
+- **[SUGGESTION]** `crates/gui/src/store_mode.rs:113` — between the second
+  `refuse_system_overlap` and `MasterKey::load_or_create` a path component could in theory be
+  swapped by another root process; the `--dev-store` path is chosen by root itself (outside the
+  threat model), so this is noted only. Opening the key relative to a directory descriptor of
+  the checked directory would close it completely.
+- **[SUGGESTION]** `crates/daemon/src/account_binding.rs:28` — the in-flight cap is
+  process-wide, so while NSS hangs one caller can keep every slot busy and every bound template
+  answers `Unavailable` (PAM then falls back to the password). This is the intended fail-closed
+  trade-off; it could be stated next to the `PrivateNetwork=yes` note in `Docs/DAEMON.md`.
+
+Round 1 items: MAJOR 1 (GUI-06 `..` detour) fixed and regression-tested; MINOR 2 (alias
+binding) fixed and tested; MINOR 3 (unbounded hung lookups) fixed and tested; SUGGESTION 4
+(`PrivateNetwork=yes` NSS caveat) documented in `Docs/DAEMON.md`.
+
+Commands run (lane build environment, `--test-threads=4`): `cargo fmt --all -- --check`;
+`cargo clippy -p soos-gui -p soos-daemon -p soos-enrollment-cli -p soos-biometric-store
+-p soos-invariants --all-targets -- -D warnings`; `cargo test -p soos-biometric-store
+-p soos-enrollment-cli -p soos-gui`; `cargo test -p soos-daemon --test account_lookup_cap_tests
+--test presence_account_binding_tests --test template_account_binding_tests`;
+`cargo test -p soos-invariants seta02`. All green.
 
 ## 5. Final Verdict
 

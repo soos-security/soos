@@ -327,6 +327,7 @@ case "${args[*]}" in
     "-u") if (( root )); then echo 0; else echo "${STUB_UID}"; fi ;;
     "-un") if (( root )); then echo root; else echo alice; fi ;;
     "-u alice") echo "${STUB_UID}" ;;
+    "-u bob") echo "$((STUB_UID + 1))" ;;
     "-u root") echo 0 ;;
     "-nG alice")
         if [[ -e "${STUB_STATE}/in_group" ]]; then echo "alice wheel soos"; else echo "alice wheel"; fi ;;
@@ -338,6 +339,7 @@ const STUB_GETENT: &str = r#"
 case "$*" in
     "group soos") [[ -e "${STUB_STATE}/group_soos" ]] && echo "soos:x:964:alice" || exit 2 ;;
     "passwd alice"|"passwd ${STUB_UID}") echo "alice:x:${STUB_UID}:${STUB_UID}:Alice:${STUB_HOME}:/bin/bash" ;;
+    "passwd bob"|"passwd $((STUB_UID + 1))") echo "bob:x:$((STUB_UID + 1)):$((STUB_UID + 1)):Bob:/home/bob:/bin/bash" ;;
     "passwd root"|"passwd 0") echo "root:x:0:0:root:/root:/bin/bash" ;;
     *) exit 2 ;;
 esac
@@ -1346,6 +1348,75 @@ fn test_set_remote_session_skips_enrollment_with_command() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert!(text(&out).contains("sudo soos-enroll enroll --username alice"));
     assert!(!has_line(&h.log_lines(), &["soos-enroll"]));
+}
+
+/// GitHub #620 (SETA-02): setup never captures the face of whoever sits at this PC for
+/// another account unless `--enroll-other-user` asks for it; the skip names the option and
+/// prints the exact command.
+#[test]
+fn test_seta02_enrollment_of_another_account_needs_the_explicit_option() {
+    let h = Harness::new("otheruser");
+    let out = h.run(&["--yes", "--user", "bob"]);
+    let t = text(&out);
+    assert!(
+        t.contains("[SKIP] enrollment: bob is not the user of this session"),
+        "the skip names the account:\n{t}"
+    );
+    assert!(
+        t.contains("--enroll-other-user"),
+        "the option is named:\n{t}"
+    );
+    assert!(
+        t.contains("sudo soos-enroll enroll --username bob"),
+        "the exact command is printed:\n{t}"
+    );
+    assert!(
+        !has_line(&h.log_lines(), &["soos-enroll", "enroll"]),
+        "no capture for another account without the option"
+    );
+
+    let out = h.run(&["--dry-run", "--user", "bob"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(
+        text(&out).contains("[PLAN] enrollment: skipped (bob is not the user of this session"),
+        "the plan says it too:\n{}",
+        text(&out)
+    );
+
+    let out = h.run(&["--yes", "--user", "bob", "--enroll-other-user"]);
+    let t = text(&out);
+    find_line(
+        &h.log_lines(),
+        &["uid=0 soos-enroll", "enroll --username bob"],
+    );
+    assert!(
+        t.contains("bob must be in front of the camera"),
+        "the run names who must face the camera:\n{t}"
+    );
+}
+
+/// GitHub #620 (SETA-02): the session user enrolling their own account needs no option, in
+/// the user half and in a root start through sudo.
+#[test]
+fn test_seta02_own_account_enrolls_without_the_option() {
+    let h = Harness::new("ownuser");
+    let out = h.run(&["--yes", "--user", "alice"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    find_line(
+        &h.log_lines(),
+        &["uid=0 soos-enroll", "enroll --username alice"],
+    );
+
+    let mut h = Harness::new("ownuser_root");
+    h.set_env("STUB_AS_ROOT", "1");
+    h.set_env("SUDO_USER", "alice");
+    let out = h.run(&["--yes", "--user", "bob"]);
+    assert!(
+        text(&out).contains("[SKIP] enrollment: bob is not the user of this session"),
+        "a root start compares with the invoking user:\n{}",
+        text(&out)
+    );
+    assert!(!has_line(&h.log_lines(), &["soos-enroll", "enroll"]));
 }
 
 /// SET14: a missing toolchain is installed only through the verified install_rustup.sh, as

@@ -122,7 +122,12 @@ pub struct CaptureIdentities {
 pub fn shown_identities(app: &SoosApp) -> CaptureIdentities {
     CaptureIdentities {
         enrollment_username: app.enrollment.target_username.clone(),
-        enrollment_uid: app.enrollment.target_uid,
+        enrollment_uid: app
+            .enrollment
+            .resolved_target
+            .as_ref()
+            .and_then(|(_, resolved)| resolved.as_ref().ok())
+            .map_or(CAPTURE_UID, |target| target.uid),
         profile_usernames: app
             .profiles
             .profiles
@@ -285,7 +290,13 @@ pub fn capture_app(
     let tasks = TaskRunner::new(Arc::new(RefusingExecutor), Arc::new(|| {}));
     let enrollment = EnrollmentGuiState {
         target_username: CAPTURE_USERNAME.to_string(),
-        target_uid: CAPTURE_UID,
+        resolved_target: Some((
+            CAPTURE_USERNAME.to_string(),
+            Ok(crate::enrollment_target::EnrollmentTarget {
+                uid: CAPTURE_UID,
+                username: CAPTURE_USERNAME.to_string(),
+            }),
+        )),
         ..EnrollmentGuiState::default()
     };
     let profiles = ProfilesGuiState {
@@ -330,6 +341,7 @@ pub fn capture_app(
         tasks,
         store_tasks: None,
         pending_store_username: None,
+        pending_store_replaced: false,
         daemon_message: None,
         last_camera_status: None,
         camera_source: None,

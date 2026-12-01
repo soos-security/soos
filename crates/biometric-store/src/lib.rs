@@ -22,4 +22,7 @@ pub use store::{
     TemplateMigrationReport, DEFAULT_BIOMETRICS_DIR, MAX_TEMPLATE_FILE_BYTES,
     MAX_TEMP_SWEEP_REMOVALS, STORE_LOCK_TIMEOUT, TEMPLATE_EXTENSION, TEMP_SWEEP_MIN_AGE,
 };
-pub use template::{BiometricTemplate, TemplateMetadata};
+pub use template::{
+    classify_account_binding, validate_account_name, AccountBinding, BiometricTemplate,
+    TemplateAccount, TemplateMetadata, MAX_ACCOUNT_NAME_LEN,
+};

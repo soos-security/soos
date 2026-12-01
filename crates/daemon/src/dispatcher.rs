@@ -9,6 +9,7 @@ use tokio::time::timeout;
 use tracing::{debug, info, warn};
 use zeroize::Zeroizing;
 
+use crate::account_binding::{check_template_account, system_account_name, AccountNameFn};
 use crate::config::DispatcherConfig;
 use crate::consensus::{
     run_face_consensus, wake_camera, ConsensusContext, ConsensusRun, DEFAULT_CAMERA_WAKE_WAIT_MS,
@@ -223,6 +224,8 @@ pub struct ConnectionDispatcher {
     lock_state: LockStateBoard,
     /// Per-peer-UID `LockState` quota, separate from every other limiter (GitHub #380).
     lock_state_limiter: tokio::sync::Mutex<RateLimiter>,
+    /// Account database used to check the account recorded in a template (GitHub #499).
+    account_name_fn: AccountNameFn,
 }
 
 /// The `LockState` quota (`LOCK_STATE_MAX_REQUESTS_PER_SEC` per second per peer UID).
@@ -271,6 +274,7 @@ impl ConnectionDispatcher {
             evidence_writes: BlockingTasks::new(),
             lock_state: LockStateBoard::new(),
             lock_state_limiter: lock_state_limiter(),
+            account_name_fn: system_account_name,
         }
     }
 
@@ -314,6 +318,7 @@ impl ConnectionDispatcher {
             evidence_writes: BlockingTasks::new(),
             lock_state: LockStateBoard::new(),
             lock_state_limiter: lock_state_limiter(),
+            account_name_fn: system_account_name,
         }
     }
 
@@ -326,6 +331,15 @@ impl ConnectionDispatcher {
     #[must_use]
     pub fn with_expected_embedding_model(mut self, model_id: impl Into<String>) -> Self {
         self.expected_embedding_model = Some(model_id.into());
+        self
+    }
+
+    /// Replaces the account database used to check the account recorded in a template
+    /// (GitHub #499). `soos-daemon` keeps the default, the system database
+    /// ([`system_account_name`]); tests inject a fixed one.
+    #[must_use]
+    pub fn with_account_name_fn(mut self, lookup: AccountNameFn) -> Self {
+        self.account_name_fn = lookup;
         self
     }
 
@@ -950,11 +964,43 @@ impl ConnectionDispatcher {
                 }
             }
 
+            // 8b': Refuse a template whose recorded account no longer owns the UID (GitHub
+            // #499, BSTO-01: account deleted, UID reused by another account), before the
+            // reservation, the camera wake and any capture. Such a template never
+            // authenticates anyone; a template without an account name (written before the
+            // binding) keeps its behaviour and triggers no lookup.
+            if let Ok(Some(enrolled_template)) = &template_lookup {
+                let binding = check_template_account(
+                    enrolled_template.account.as_deref(),
+                    req.uid_hint,
+                    self.account_name_fn,
+                )
+                .await;
+                if !binding.is_usable() {
+                    warn!(
+                        uid = req.uid_hint,
+                        binding = ?binding,
+                        "Enrolled template belongs to an account that no longer owns this UID; \
+                         re-enrollment required, returning Unavailable"
+                    );
+                    let encoded = self.build_response(
+                        req.request_id,
+                        Verdict::Unavailable,
+                        ReasonClass::InternalError,
+                    )?;
+                    return Ok(ResponseOutput {
+                        encoded_response: encoded,
+                        completion_error: None,
+                    });
+                }
+            }
+
             // 8c: Atomic attempt reservation (GitHub #200 / DMN-10). The per-UID limit is
             // checked AND recorded under one write-lock acquisition, before any camera or
             // vision work: concurrent requests cannot all pass the same remaining attempt,
             // and a request that ends early (not enrolled, store error, camera down,
-            // cancelled) still counts. Only a foreign template (8b) is answered before it.
+            // cancelled) still counts. Only a foreign template (8b) or a template of another
+            // account (8b') is answered before it.
             // A rejected reservation fails fast without waking the camera.
             {
                 let mut engine = pipe.policy.write().await;

@@ -10,7 +10,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use nix::unistd::{Uid, User};
 use zeroize::Zeroizing;
 
-use soos_biometric_store::{BiometricStore, BiometricTemplate, MasterKey, DEFAULT_BIOMETRICS_DIR};
+use soos_biometric_store::{
+    classify_account_binding, AccountBinding, BiometricStore, BiometricTemplate, MasterKey,
+    DEFAULT_BIOMETRICS_DIR,
+};
 use soos_camera_v4l::{
     CameraConfigBuilder, CameraErrorKind, CameraManager, CameraStatus, Frame, MockCameraManager,
     V4lCameraManager,
@@ -34,6 +37,7 @@ use crate::args::{
     resolve_target_uid, validate_camera_device_path, validate_fhs_path, Cli, DebugVisionArgs,
     DeleteArgs, EnrollArgs, ImportArgs, ListArgs, MigrateArgs, VerifyArgs,
 };
+use crate::audit::{emit, invoker_uid, AuditSink, TemplateAuditOp, TemplateAuditRecord};
 use crate::error::EnrollmentCliError;
 use crate::html_report::{base64_encode, generate_html_report};
 use crate::quality::{select_best_frame, CandidateEvaluation};
@@ -61,6 +65,66 @@ pub const MODEL_ID_EMBEDDING: &str = soos_inference_ort::SHIPPED_EMBEDDING_MODEL
 /// template metadata (GitHub #182 / STO-09). Pinned to the manifest by
 /// `test_embedding_model_constants_match_attested_manifest`.
 pub const EMBEDDING_MODEL_VERSION: &str = "2.0.0";
+
+/// Model identifier recorded in templates computed by `soos-enroll --mock` (GitHub #524,
+/// ENRL-01). `soos-daemon` never loads a model of that name, so such a template is refused
+/// as a foreign model and never authenticates anyone; only `--mock verify` accepts it.
+pub const MOCK_EMBEDDING_MODEL_ID: &str = "soos_mock_embedding";
+
+/// Resolves a UID to the name of the account that owns it (`Ok(None)`: no account).
+pub type AccountLookupFn = fn(u32) -> Result<Option<String>, String>;
+
+/// Production account lookup: the system account database (`getpwuid_r` through NSS).
+///
+/// # Errors
+/// A message when the account database cannot answer.
+pub fn system_account_name(uid: u32) -> Result<Option<String>, String> {
+    User::from_uid(Uid::from_raw(uid))
+        .map(|user| user.map(|u| u.name))
+        .map_err(|e| format!("account lookup failed: {e}"))
+}
+
+/// Account binding of one stored template, reported by
+/// [`EnrollmentService::list_account_bindings`] (GitHub #499, BSTO-01).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TemplateAccountStatus {
+    /// Template UID.
+    pub uid: u32,
+    /// Recorded account against the current owner of the UID.
+    pub binding: AccountBinding,
+}
+
+/// Operator lines for the templates whose binding needs attention (`soos-enroll list`).
+///
+/// `Mismatch` and `NoAccount` give a `[WARN]` line with the delete command; `Unbound` an
+/// `[INFO]` line asking for a re-enrollment; `Bound` nothing. Recorded names are never
+/// printed (the UID identifies the template).
+#[must_use]
+pub fn format_account_warnings(statuses: &[TemplateAccountStatus]) -> Vec<String> {
+    statuses
+        .iter()
+        .filter_map(|status| {
+            let uid = status.uid;
+            match status.binding {
+                AccountBinding::Bound => None,
+                AccountBinding::Mismatch => Some(format!(
+                    "[WARN] UID {uid}: the template was enrolled for another account than the \
+                     one that owns this UID now; soos-daemon refuses it. Remove it with: \
+                     soos-enroll delete --uid {uid}"
+                )),
+                AccountBinding::NoAccount => Some(format!(
+                    "[WARN] UID {uid}: no account owns this UID (deleted account?); \
+                     soos-daemon refuses the template. Remove it with: \
+                     soos-enroll delete --uid {uid}"
+                )),
+                AccountBinding::Unbound => Some(format!(
+                    "[INFO] UID {uid}: the template records no account name (enrolled before \
+                     the account binding); re-enroll to bind it to the account."
+                )),
+            }
+        })
+        .collect()
+}
 
 /// Maximum wait, in milliseconds, for the camera to publish a frame newer than the previous
 /// enrollment candidate (GitHub #228). A camera that stalls longer fails the enrollment
@@ -640,6 +704,14 @@ pub struct EnrollmentService {
     camera: Option<Arc<dyn CameraManager>>,
     pipeline: Option<Arc<VisionPipeline>>,
     require_root: bool,
+    /// Account database used to bind templates to the account name (GitHub #499).
+    account_lookup: AccountLookupFn,
+    /// Refuse to write a template for a UID without an account (production builders).
+    require_account: bool,
+    /// Mock camera and inference (`--mock`): templates use [`MOCK_EMBEDDING_MODEL_ID`].
+    mock_backends: bool,
+    /// Where the audit record of each template write goes (GitHub #500).
+    audit: AuditSink,
 }
 
 impl EnrollmentService {
@@ -655,6 +727,10 @@ impl EnrollmentService {
             camera: Some(camera),
             pipeline: Some(pipeline),
             require_root,
+            account_lookup: system_account_name,
+            require_account: false,
+            mock_backends: false,
+            audit: AuditSink::Disabled,
         }
     }
 
@@ -665,7 +741,80 @@ impl EnrollmentService {
             camera: None,
             pipeline: None,
             require_root,
+            account_lookup: system_account_name,
+            require_account: false,
+            mock_backends: false,
+            audit: AuditSink::Disabled,
         }
+    }
+
+    /// Replaces the account database used to bind templates (GitHub #499). Defaults to the
+    /// system database ([`system_account_name`]).
+    #[must_use]
+    pub fn with_account_lookup(mut self, lookup: AccountLookupFn) -> Self {
+        self.account_lookup = lookup;
+        self
+    }
+
+    /// When `true`, enroll and import refuse a UID that has no account (or whose account
+    /// cannot be looked up) with [`EnrollmentCliError::AccountNotFound`], before anything is
+    /// written. When `false` (library constructors), such a template is written unbound.
+    #[must_use]
+    pub fn with_required_account(mut self, required: bool) -> Self {
+        self.require_account = required;
+        self
+    }
+
+    /// Marks the camera and inference backends as mocks (`--mock`, GitHub #524): enrolled
+    /// templates record [`MOCK_EMBEDDING_MODEL_ID`], never replace a template of another
+    /// model, and `verify` expects that model id.
+    #[must_use]
+    pub fn with_mock_backends(mut self, mock: bool) -> Self {
+        self.mock_backends = mock;
+        self
+    }
+
+    /// Sends one audit record per successful template write to `sink` (GitHub #500).
+    #[must_use]
+    pub fn with_audit_sink(mut self, sink: AuditSink) -> Self {
+        self.audit = sink;
+        self
+    }
+
+    /// Account name to record for `uid`: `Ok(Some(name))` when the account exists,
+    /// `Ok(None)` when it does not and no account is required.
+    fn account_for(&self, uid: u32) -> Result<Option<String>, EnrollmentCliError> {
+        match (self.account_lookup)(uid) {
+            Ok(Some(name)) => Ok(Some(name)),
+            Ok(None) | Err(_) if self.require_account => {
+                Err(EnrollmentCliError::AccountNotFound(uid))
+            }
+            Ok(None) | Err(_) => Ok(None),
+        }
+    }
+
+    /// Model identifier the loaded pipeline produces (the mock id under `--mock`).
+    fn embedding_model_id(&self) -> &'static str {
+        if self.mock_backends {
+            MOCK_EMBEDDING_MODEL_ID
+        } else {
+            MODEL_ID_EMBEDDING
+        }
+    }
+
+    /// Sends the audit record of a successful write (best effort).
+    fn audit_write(&self, op: TemplateAuditOp, uid: u32, account: Option<String>, replaced: bool) {
+        emit(
+            &self.audit,
+            &TemplateAuditRecord {
+                op,
+                uid,
+                account,
+                replaced,
+                invoker_uid: invoker_uid(),
+                tool: "soos-enroll",
+            },
+        );
     }
 
     /// Returns `true` if camera and vision pipeline are initialized.
@@ -746,8 +895,23 @@ impl EnrollmentService {
             .ok_or(EnrollmentCliError::PipelineNotInitialized)?;
 
         let uid = resolve_target_uid(args.uid, args.username.as_deref())?;
+        // GitHub #499: the account is resolved before any capture, so a UID without an
+        // account is refused before the camera runs.
+        let account = self.account_for(uid)?;
 
         let already_enrolled = self.store.exists(uid)?;
+        // GitHub #524: a mock capture never replaces a template computed by real models.
+        if self.mock_backends && already_enrolled {
+            let existing = self.store.get_metadata(uid)?;
+            if existing.is_some_and(|meta| meta.model_id != MOCK_EMBEDDING_MODEL_ID) {
+                return Err(EnrollmentCliError::MockWouldReplaceTemplate(uid));
+            }
+        }
+        let model_id = if self.mock_backends {
+            MOCK_EMBEDDING_MODEL_ID.to_string()
+        } else {
+            args.model_id.clone()
+        };
 
         let frames_to_capture = args.frames.clamp(1, 30);
         let mut candidates = Vec::with_capacity(frames_to_capture);
@@ -859,9 +1023,9 @@ impl EnrollmentService {
             pad_rejections,
             best_score: best.score,
             embedding_dim,
-            model_id: args.model_id.clone(),
+            model_id: model_id.clone(),
             model_version: args.model_version.clone(),
-            model_overridden: args.model_id != MODEL_ID_EMBEDDING
+            model_overridden: model_id != MODEL_ID_EMBEDDING
                 || args.model_version != EMBEDDING_MODEL_VERSION,
             already_enrolled,
         };
@@ -877,13 +1041,16 @@ impl EnrollmentService {
             .unwrap_or_default()
             .as_secs();
 
-        let template = BiometricTemplate::new(
+        let mut template = BiometricTemplate::new(
             uid,
-            args.model_id.clone(),
+            model_id.clone(),
             args.model_version.clone(),
             timestamp,
             Zeroizing::new(best_output.embedding.as_slice().to_vec()),
         )?;
+        if let Some(name) = account.as_deref() {
+            template = template.with_account(name)?;
+        }
 
         if args.yes || already_enrolled {
             // Explicit consent to replace: `--yes`, or a confirmation that showed
@@ -903,12 +1070,14 @@ impl EnrollmentService {
             }
         }
 
+        self.audit_write(TemplateAuditOp::Enroll, uid, account, already_enrolled);
+
         Ok(EnrollmentOutcome {
             uid,
             frames_evaluated: frames_to_capture,
             best_score: best.score,
             embedding_dim,
-            model_id: args.model_id.clone(),
+            model_id,
             model_version: args.model_version.clone(),
             replaced_existing: already_enrolled,
         })
@@ -936,7 +1105,7 @@ impl EnrollmentService {
         // Refuse a template of another embedding model or length before any capture
         // (GitHub #278): embeddings of two models are never compared.
         if !soos_inference_ort::template_matches_model(
-            MODEL_ID_EMBEDDING,
+            self.embedding_model_id(),
             pipeline.embedding_dimension(),
             &template.model_id,
             template.embedding.len(),
@@ -1169,7 +1338,9 @@ impl EnrollmentService {
             return Err(EnrollmentCliError::Cancelled);
         }
 
-        self.store.delete(uid)?;
+        if self.store.delete(uid)? {
+            self.audit_write(TemplateAuditOp::Delete, uid, None, false);
+        }
         Ok(true)
     }
 
@@ -1200,6 +1371,31 @@ impl EnrollmentService {
 
         summaries.sort_by_key(|s| s.uid);
         Ok(summaries)
+    }
+
+    /// Classifies the recorded account of every stored template against the current owner
+    /// of its UID (GitHub #499, BSTO-01), sorted by UID. A lookup error counts as
+    /// [`AccountBinding::NoAccount`]. Embeddings are never kept in memory.
+    pub fn list_account_bindings(&self) -> Result<Vec<TemplateAccountStatus>, EnrollmentCliError> {
+        check_privileges(self.require_root)?;
+        let mut uids = self.store.list_enrolled()?;
+        uids.sort_unstable();
+        uids.dedup();
+        let mut statuses = Vec::with_capacity(uids.len());
+        for uid in uids {
+            let Some(recorded) = self.store.get_template_account(uid)? else {
+                continue;
+            };
+            let binding = match recorded.account.as_deref() {
+                None => AccountBinding::Unbound,
+                Some(name) => {
+                    let current = (self.account_lookup)(uid).ok().flatten();
+                    classify_account_binding(Some(name), current.as_deref())
+                }
+            };
+            statuses.push(TemplateAccountStatus { uid, binding });
+        }
+        Ok(statuses)
     }
 
     /// Re-encrypts every legacy (v1) template and, when `evidence` is given, every legacy
@@ -1336,8 +1532,12 @@ impl EnrollmentService {
             .map(|d| d.as_secs())
             .unwrap_or(0);
 
-        let template =
+        let account = self.account_for(uid)?;
+        let mut template =
             BiometricTemplate::new(uid, model_id.clone(), model_version.clone(), now, embedding)?;
+        if let Some(name) = account.as_deref() {
+            template = template.with_account(name)?;
+        }
 
         let replaced_existing = if allow_overwrite {
             let existed = self.store.exists(uid)?;
@@ -1352,6 +1552,8 @@ impl EnrollmentService {
                 Err(e) => return Err(e.into()),
             }
         };
+
+        self.audit_write(TemplateAuditOp::Import, uid, account, replaced_existing);
 
         Ok(EnrollmentOutcome {
             uid,
@@ -1756,7 +1958,9 @@ pub fn build_store_only(cli: &Cli) -> Result<EnrollmentService, EnrollmentCliErr
     let key = MasterKey::load_or_create(&key_path)?;
     let store = Arc::new(BiometricStore::new(bio_dir, key)?);
 
-    Ok(EnrollmentService::new_store_only(store, true))
+    Ok(EnrollmentService::new_store_only(store, true)
+        .with_required_account(true)
+        .with_audit_sink(AuditSink::system()))
 }
 
 /// Builds a full `EnrollmentService` with camera hardware streaming and all 4 ONNX models.
@@ -1819,7 +2023,7 @@ pub fn build_full_service_with_notes(
     let key = MasterKey::load_or_create(&key_path)?;
     let store = Arc::new(BiometricStore::new(bio_dir, key)?);
 
-    if cli.mock {
+    let (camera, pipeline) = if cli.mock {
         let camera_config = CameraConfigBuilder::new().build();
         let camera: Arc<dyn CameraManager> = Arc::new(MockCameraManager::new(camera_config));
         let detector = Arc::new(MockFaceDetector::new_centered_face(640, 480, 0.95));
@@ -1832,12 +2036,24 @@ pub fn build_full_service_with_notes(
             extractor,
             pipeline_config,
         ));
-        return Ok(EnrollmentService::new(store, camera, pipeline, true));
-    }
+        (camera, pipeline)
+    } else {
+        let camera_config = enrollment_camera_config(device_path, choice.allow_virtual_camera);
+        let camera: Arc<dyn CameraManager> = Arc::new(V4lCameraManager::spawn(camera_config)?);
+        (camera, build_real_pipeline(models_dir)?)
+    };
 
-    let camera_config = enrollment_camera_config(device_path, choice.allow_virtual_camera);
-    let camera: Arc<dyn CameraManager> = Arc::new(V4lCameraManager::spawn(camera_config)?);
+    // GitHub #499 / #524 / #500: production services bind templates to an existing account
+    // (not required under --mock, whose templates never authenticate), tag --mock templates
+    // with the reserved model id, and audit every template write.
+    Ok(EnrollmentService::new(store, camera, pipeline, true)
+        .with_required_account(!cli.mock)
+        .with_mock_backends(cli.mock)
+        .with_audit_sink(AuditSink::system()))
+}
 
+/// Vision pipeline of a real (non-mock) `soos-enroll` service, from the attested models.
+fn build_real_pipeline(models_dir: PathBuf) -> Result<Arc<VisionPipeline>, EnrollmentCliError> {
     let mut registry = ModelRegistry::new(RegistryConfig::new(models_dir))?;
     registry.verify_integrity()?;
 
@@ -1866,7 +2082,7 @@ pub fn build_full_service_with_notes(
         pipeline_config,
     ));
 
-    Ok(EnrollmentService::new(store, camera, pipeline, true))
+    Ok(pipeline)
 }
 
 /// Builds the CLI's production Presentation Attack Detector.

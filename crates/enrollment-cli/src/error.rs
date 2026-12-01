@@ -23,6 +23,20 @@ pub enum EnrollmentCliError {
     #[error("User ID {0} is already enrolled; use --yes or confirm to overwrite")]
     AlreadyEnrolled(u32),
 
+    /// GitHub #499 (BSTO-01): a template is only written for a UID that an account owns.
+    #[error(
+        "UID {0} has no account in the system user database; a face template is only \
+         enrolled for an existing account (create the account first)"
+    )]
+    AccountNotFound(u32),
+
+    /// GitHub #524 (ENRL-01): `--mock` never replaces a template computed by real models.
+    #[error(
+        "UID {0} has a template computed by the real models; --mock never replaces it \
+         (delete it first with soos-enroll delete --uid {0} if that is intended)"
+    )]
+    MockWouldReplaceTemplate(u32),
+
     #[error("No biometric template enrolled for user ID {0}")]
     NotEnrolled(u32),
 
