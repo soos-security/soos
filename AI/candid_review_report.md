@@ -2,8 +2,8 @@
 
 - **Date**: 2026-12-01
 - **Target Branch**: `chore/unit-hardening`
-- **Base (merge-base)**: `5cdd9c8`
-- **Reviewed-Diff-Fingerprint**: `3e0ff825f4d8471758bcee490b3c00017d5d5b9bef2969f64e306afba1033a23`
+- **Base (merge-base)**: `a018b15`
+- **Reviewed-Diff-Fingerprint**: `1e6652c784df9bac996c6f1d2df7212bdd6c468a4b70f17df6295f09cc9c58ad`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
   `AI/architect_spec_unit_hardening.md`, `AI/walkthroughs/270_unit_hardening.md`,
   `Docs/MEMORY_PROTECTION_AND_SWAP.md`, `Docs/PACKAGING_AND_PROVISIONING.md`,
@@ -17,6 +17,39 @@
   `tests/invariants/src/lib.rs`, `tests/invariants/src/unit_hardening_contract.rs`
 
 ## 1. Executive Summary
+
+Rebind after a fourth rebase from `5cdd9c8` onto `a018b15` (adds only #658, batch 7: install,
+uninstall, purge and update lifecycle). This review covers the conflict resolution; the batch
+content was approved at `6b0871a` and is unchanged. The filtered diffs `git diff 5cdd9c8
+6b0871a` and `git diff a018b15 HEAD` (the two report files excluded; context, `@@`, `index`,
+header and blank-only lines dropped) are byte-identical.
+
+Overlap with #658: it touched `packaging/arch/soos.install`, `packaging/debian/postinst`,
+`packaging/debian/postrm`, `packaging/rpm/soos.spec` and the uninstall/setup scripts, but no
+`packaging/*.service` unit and no tmpfiles file. `packaging/soos-daemon.service` and
+`packaging/soos-remote.service` therefore carry exactly the batch 15 hardening approved before;
+the maintainer scripts only enable, stop or disable the units by name and do not interact with
+the sandboxing directives.
+
+Conflict resolution:
+- `tests/invariants/src/lib.rs`: main's `install_lifecycle_contract` registration kept, the
+  branch's `unit_hardening_contract` appended after it; each registered once.
+- `AI/DECISIONS.md`: main's batch 7 ADR "Uninstall, Purge and Update Lifecycle" kept verbatim,
+  the batch 15 ADR "Unit Sandboxing and Core-Dump Protection" appended once after it. A branch
+  commit removes the stray blank line that sat between two ADR entries on main (blank-only, no
+  entry text changed).
+- `AI/VERIFICATION_MATRIX.md`: main's ILC1-ILC12 rows and the branch's UHD1-UHD12 rows each
+  present once.
+- `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/REMOTE_COMPANION.md`: auto-merged; both sides'
+  text present (the filtered diff is identical to the approved one).
+- `AI/plan_evaluator_report.md`, `AI/candid_review_report.md`: branch side.
+
+Test run on the rebased head (`CARGO_TARGET_DIR` outside the worktree):
+`cargo test -p soos-invariants` 986 passed, 0 failed (UHD5, UHD7-UHD9, UHD11, which pin the
+unit files, and the ILC contract included). No test was modified by the resolution. The
+findings and verdict of the previous review below carry over unchanged.
+
+Previous rebind (onto `5cdd9c8`):
 
 Rebind after a third rebase from `cac8d60` onto `5cdd9c8` (adds #651 batch 2, #649 batch 3,
 #650 batch 10, #659 batch 11 and #656 batch 1). This review covers the conflict resolution;
