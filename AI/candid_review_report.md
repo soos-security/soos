@@ -2,8 +2,8 @@
 
 - **Date**: 2026-12-01
 - **Target Branch**: `chore/security-docs`
-- **Base (merge-base)**: `5cdd9c8`
-- **Reviewed-Diff-Fingerprint**: `74317a85eeea3bebc5087bf73b6ca3931980dddf230c42a0dd0c1683d2a4770b`
+- **Base (merge-base)**: `a018b15`
+- **Reviewed-Diff-Fingerprint**: `8f1f78fb1c7f6c89f34fdee1fd36617d9a555959f6bfe0f040bd000fc8aa158a`
 - **Audited Files**: `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
   `AI/architect_spec_security_docs.md`, `AI/walkthroughs/262_security_docs.md`,
   `Docs/DISTRIBUTION_DEPLOYMENT.md`, `Docs/NETWORK_LOCK.md`, `Docs/PACKAGING_AND_PROVISIONING.md`,
@@ -56,6 +56,27 @@ differences only in the merged hunks:
 - Registers (`AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`): changed lines identical to the
   approved diff; no conflict markers anywhere. PASS.
 `soos-invariants` passes (967 tests, reported by the integrator); `cargo fmt --all --check` clean.
+
+**Re-review after the rebase onto `origin/main` `a018b15`.** The batch was approved at `8786e0e`
+on base `5cdd9c8`; main gained only #658 (batch 7, install lifecycle: RPM `%post`/`%preun`,
+`scripts/uninstall.sh`, packaging scripts, `Docs/DISTRIBUTION_DEPLOYMENT.md` §4.3 rollback notes,
+`install_lifecycle_contract`). The changed lines (context, hunk headers and blank-only lines
+excluded, the two reports excluded) of `git diff 5cdd9c8 8786e0e` and `git diff origin/main HEAD`
+are identical (1195 lines each). The only numstat difference is one extra removed line in
+`AI/DECISIONS.md`: main's trailing empty line, dropped by the follow-up commit that keeps the ADR
+register without blank lines between entries; each branch entry appears once. Auto-merged hunks
+checked for semantic clashes with batch 7:
+- `packaging/rpm/soos.spec`: the batch's two-line carry-over wording sits inside batch 7's
+  `%post` comment, which now also documents the temp-file/sync/rename record (#534); the comment
+  reads coherently and no shell line differs. PASS.
+- `Docs/DISTRIBUTION_DEPLOYMENT.md` §4.3: batch 7's rollback rules (uninstall keeps `custom/soos`
+  when the record is unusable; `%preun` stock-profile fallback warning) agree with the batch's
+  "restore the recorded profile and its features" and the removal of `authselect select local`;
+  no remaining `select local` recommendation in the docs. Emergency restore (§8) consistent. PASS.
+- `Docs/PACKAGING_AND_PROVISIONING.md`, `README.md`, `Docs/REMOTE_COMPANION.md`: hunks unchanged
+  in content, no overlap with batch 7's edits. PASS.
+`soos-invariants` passes on the rebased tree (992 tests); findings carried over
+unchanged.
 
 ## 2. Test Changes (mechanical listing)
 
