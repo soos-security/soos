@@ -1,10 +1,10 @@
 # Candid Review Report
 
-- **Date**: 2026-11-20
+- **Date**: 2026-12-01
 - **Target Branch**: `fix/remote-tailnet-identity`
-- **Base (merge-base)**: `3f7fbf5`
-- **Reviewed head**: `a4429ad` (round 3, fresh review after the rebase onto `origin/main`)
-- **Reviewed-Diff-Fingerprint**: `6ab84a7ae8084e9787d7d18116364c618c96e9a8dafc6aaea19f41017c09bf64`
+- **Base (merge-base)**: `cac8d60`
+- **Reviewed head**: `7670b2e` (rebind of round 3 after the rebase onto `cac8d60`; round 3 reviewed `a4429ad`)
+- **Reviewed-Diff-Fingerprint**: `d25262fceb3d9aa4f7fedb0f160565255ae93fa37bff94b48cfad6d649c44f3d`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
   `AI/architect_spec_remote_tailnet_identity.md`,
   `AI/auditor_constraints_remote_tailnet_identity.md`,
@@ -19,6 +19,16 @@
   script.)
 
 ## 1. Executive Summary
+
+**Rebind (2026-12-01).** The branch was rebased onto `cac8d60` (#657: macOS port docs, ADRs and
+invariant tests, no runtime code). Mechanical proof that the rebase changed nothing in the
+branch's own change set: the `+`/`-` lines of `git diff 0cd12be b089e65` (pre-rebase tip versus
+its merge-base) and of `git diff cac8d60 7670b2e`, both excluding this report, are byte-identical
+(1549 lines, 19 files, +1381/-168, same name-status list). `AI/DECISIONS.md` and
+`AI/VERIFICATION_MATRIX.md` lose no line against `cac8d60`, and every added branch line occurs
+exactly once in each file (only generic table header rows repeat). `cargo fmt --all --check`
+passes. The round 3 analysis below therefore applies unchanged and is carried over; the
+fingerprint is rebound to the new diff.
 
 Fresh, context-free review of security review batch 2 (GitHub #479; findings #584 PTSN-03,
 #616 RWEB-02, #583 PTSN-02, #601 RIDN-01, #605 RPSHB-01) after the branch was rebased onto
