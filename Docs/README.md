@@ -34,7 +34,7 @@ Welcome to the technical documentation for **soos** (local zero-trust facial ver
 | [**Lock-Screen Widget**](LOCKSCREEN_WIDGET.md) | Animated soos face-scan state on the lock screen: the `soos-lockstatus` bridge (hyprlock labels, `--watch`), the `soos-lock-widget` swaylock-plugin background, the three visible states, per-user coordination, reduced motion, setup and troubleshooting. | Operators, Desktop Users, Security Reviewers |
 | [**Remote Companion**](REMOTE_COMPANION.md) | `soos-remote` user-level lock status page, remote lock and passkey remote unlock over Tailscale Serve or Funnel (on after `scripts/setup.sh`, off in a manual install): trust model, accepted unlock risk, `LockedHint` requirements, per-user install, out-of-scope list. | Operators, Security Reviewers |
 | [**README Assets**](README_ASSETS.md) | Reproducible, synthetic README screenshots: `Docs/assets` layout, budget and formats, `MANIFEST.toml`, the headless `soos-gui` capture (`readme-capture` feature, CPU rasterizer, drift check) and the optional phone web app capture. | Contributors, AI Agents |
-| [**macOS Port**](MACOS_PORT.md) | Bootstrap specification of the separate private `soos-macos` repository: unlock surfaces, TCC capture model, RGB-only tier, portable crates and dependency guard, shared-crate tags, signing, owner checklist. | Owner, Contributors, Security Reviewers |
+| [**macOS Port**](MACOS_PORT.md) | Specification of the macOS crates (`crates/macos-*`) in this repository: unlock surfaces, TCC capture model, RGB-only tier, portable crates and dependency guard, isolation rules, signing, owner checklist. | Owner, Contributors, Security Reviewers |
 
 ---
 

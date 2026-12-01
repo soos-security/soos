@@ -40,7 +40,8 @@ ADR entry in `AI/DECISIONS.md`. Re-check every value below with the listed `grep
   `tests/invariants/src/lib.rs` (15 crates, `remote` included since GitHub #339, `push-protocol` and `push-sender` since the Web Push ADR of 2026-10-06, `frame` since GitHub #367, `lockstatus` and `lock-widget` since GitHub #401). `AGENTS.md` lists only 3 — that is a minimum, not the full set.
 - Workspace-wide lints live in root `Cargo.toml` (`[workspace.lints]`); every crate declares
   `[lints] workspace = true` and `publish.workspace = true` (required by `deny.toml` private-crate exemption).
-- Portable set shared with the private `soos-macos` repository (ADR 2026-10-13, `Docs/MACOS_PORT.md`): `soos-frame`,
+- Portable set shared with the macOS crates `crates/macos-*` of this repository (ADR 2026-10-13, superseded in
+  part by ADR 2026-12-01 "macOS Port in This Repository", `Docs/MACOS_PORT.md`; isolation rules MSR1–MSR4): `soos-frame`,
   `soos-protocol`, `soos-policy`, `soos-push-protocol`, `soos-inference-ort`, `soos-vision`, `soos-biometric-store`.
   `portable_crates_contract::test_portable_crates_have_no_linux_only_dependencies` forbids v4l, Linux-PAM, zbus,
   Tokio, desktop stacks and the Linux-only workspace crates in their graphs; the non-required CI job
