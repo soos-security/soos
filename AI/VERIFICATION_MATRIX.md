@@ -3149,6 +3149,7 @@ Per-login tailnet limiters and challenge pools, sign-out push clean-up, and the 
 | RTI7 | Section 2 states the tailnet local-listener gap of other local accounts, what it reaches, what stays passkey-protected and the interim advice (#601 RIDN-01; code fix deferred to the owner) | `soos-invariants::remote_tailnet_identity_contract::test_rti7_trust_model_states_the_local_listener_gap` | ✅ Verified |
 | RTI8 | Section 2d states that the sender sandbox does not stop TCP to the PC's own Tailscale address, loopback or the LAN, and that `IPAddressDeny=` waits for an owner decision (#605 RPSHB-01) | `soos-invariants::remote_tailnet_identity_contract::test_rti8_sender_isolation_states_the_tcp_path` | ✅ Verified |
 | RTI9 | Section 2b names one limiter key per allowed tailnet login and the sign-out clean-up; the ADR records the decisions and both deferred owner questions; walkthrough 258 exists | `soos-invariants::remote_tailnet_identity_contract::test_rti9_documentation_adr_and_walkthrough` | ✅ Verified |
+
 ## Component: `setup-remote-defaults` (security review 2026-11-10 batch 3 = GitHub #480, findings #548 #597 #625 #626 #627 #629, no backlog id, `fix/setup-remote-defaults`, walkthrough 259)
 
 Safe companion defaults and a fail-safe `remote.toml` reader (ADR 2026-11-20 "Setup Leaves Remote Unlock and the Camera View Over Funnel Off, Keeps the Owner's Hardening Keys and Reads `remote.toml` Fail-Safe").

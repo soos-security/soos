@@ -1,9 +1,9 @@
 # Candid Review Report
 
-- **Date**: 2026-11-20
+- **Date**: 2026-12-01
 - **Target Branch**: `fix/setup-remote-defaults`
-- **Base (merge-base)**: `3f7fbf5`
-- **Reviewed-Diff-Fingerprint**: `c6c7856898726aaa70cd3dfbb7f50a9293fbdd8fc1ce355f4a0ae0cae6fa3b19`
+- **Base (merge-base)**: `3b6f612`
+- **Reviewed-Diff-Fingerprint**: `07045430c7002d4eafba28c9be64d57de812a6e64dd7af22dae3adea576b7176`
 - **Audited Files**: `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
   `AI/walkthroughs/259_setup_remote_defaults.md`, `Docs/GUI_APPLICATION.md`,
   `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/REMOTE_COMPANION.md`, `README.md`,
@@ -16,6 +16,25 @@
   `tests/invariants/src/setup_user_phase_contract.rs`
 
 ## 1. Executive Summary
+
+**Rebind after rebase (2026-12-01).** The branch was rebased from merge-base `0cd12be` (approved
+tip `019801c`) onto `origin/main` `3b6f612`, which adds #657 (macOS port documentation, ADR and
+invariants) and #651 (security batch 2, `crates/remote` tailnet limiters and sign-out push
+clean-up). Evidence that the reviewed change is unchanged:
+
+- `git diff 0cd12be 019801c` and `git diff origin/main HEAD` are line-for-line identical once
+  context, `@@`, `index` and header lines are dropped and this report and
+  `AI/plan_evaluator_report.md` (excluded from the fingerprint) are ignored. The same 22 files
+  are audited.
+- `AI/DECISIONS.md` and `AI/VERIFICATION_MATRIX.md` gain only this branch's appended ADR and
+  `SRD` component; the only pre-existing rows edited are the branch's own SET38 and RDM12. The
+  rebase dropped the blank line before the `setup-remote-defaults` matrix heading; it is restored.
+- Overlap with #651: both change `crates/remote/assets/app.js` and `Docs/REMOTE_COMPANION.md`, in
+  disjoint places (#651: `dropPushSubscription`/`requestLogout` and sections 2, 2a revocation,
+  2b limiter text, 2d, 8; this branch: the Funnel tour Off line and sections 2b/2a setup text).
+  The RTI1-RTI9 needles and section headings that #651 pins are untouched by this branch;
+  `setup_render_tests.rs` does not use the `common/harness.rs` that #651 changed. No code
+  conflict. `cargo fmt --all --check` passes. The findings and verdict of round 2 carry over.
 
 This is a fresh review with no prior context, run after the branch was rebased onto `origin/main`
 `3f7fbf5`. The rebase voids the previous round's fingerprint. The scope is security review batch 3
