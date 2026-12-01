@@ -1,194 +1,133 @@
 # Candid Review Report
 
 - **Date**: 2026-12-01
-- **Target Branch**: `fix/install-lifecycle`
-- **Base (merge-base)**: `5cdd9c8`
-- **Review round**: 4 (fresh review after the rebase onto `origin/main` `5cdd9c8`, which brought
-  batch 10 into the same RPM `%post` block; the round 3 fingerprint `13bc288c...` is void)
-- **Reviewed-Diff-Fingerprint**: `69055370215961af3159be83454c7b29294853f12bb2c695f7e661b3d91522c8`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-  `AI/architect_spec_install_lifecycle.md`, `AI/walkthroughs/263_install_lifecycle.md`,
-  `Docs/DISTRIBUTION_DEPLOYMENT.md`, `Docs/PACKAGING_AND_PROVISIONING.md`,
-  `Docs/REMOTE_COMPANION.md`, `README.md`, `packaging/arch/soos.install`,
-  `packaging/debian/postinst`, `packaging/debian/postrm`, `packaging/rpm/soos.spec`,
-  `scripts/install_remote.sh`, `scripts/setup.sh`, `scripts/uninstall.sh`,
-  `tests/docker/test_packages.sh`, `tests/invariants/src/install_lifecycle_contract.rs`,
-  `tests/invariants/src/lib.rs`
+- **Target Branch**: `fix/remote-passkey-reach`
+- **Base (merge-base)**: `a018b15`
+- **Reviewed-Diff-Fingerprint**: `3cd934ed400bb754ee99aefc4fb12936d1b2e8991b62e7348034e92c50ec1154`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_remote_passkey_reach.md`, `AI/auditor_constraints_remote_passkey_reach.md`, `AI/tester_contract_remote_passkey_reach.md`, `AI/walkthroughs/260_remote_passkey_reach.md`, `Docs/DISTRIBUTION_DEPLOYMENT.md`, `Docs/REMOTE_COMPANION.md`, `README.md`, `crates/gui/src/onboarding.rs`, `crates/remote/assets/app.js`, `crates/remote/src/audit.rs`, `crates/remote/src/auth.rs`, `crates/remote/src/camera.rs`, `crates/remote/src/challenge.rs`, `crates/remote/src/config.rs`, `crates/remote/src/lib.rs`, `crates/remote/src/main.rs`, `crates/remote/src/server.rs`, `crates/remote/tests/common/camera.rs`, `crates/remote/tests/common/harness.rs`, `crates/remote/tests/remote_reach_tests.rs`, `crates/remote/tests/tailnet_caller_tests.rs`, `scripts/setup.sh`, `tests/invariants/src/lib.rs`, `tests/invariants/src/remote_reach_contract.rs`, `tests/physical/screensaver_test.md`
 
 ## 1. Executive Summary
 
-Security review batch 7 (GitHub #484; findings #534, #535, #536, #556, #557, #576, #599, #606,
-#643). The diff is confined to installer, uninstaller and packaging shell code, one new
-invariant test module (ILC1-ILC12), one added Debian purge case in the Docker package test, and
-documentation. No Rust production crate, no PAM module code and no IPC code is touched.
+Round 5 (rebind after a register-only rebase). Round 4 approved the batch on merge-base
+`5cdd9c8` (tip `5c83604`). The branch was rebased onto `a018b15`, which adds only #658
+(batch 7: install lifecycle in packaging, scripts and docs; no `crates/remote` change).
+Conflicts were limited to the registers (`AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+the `mod` lines of `tests/invariants/src/lib.rs`) and the two report files. Mechanical
+proof: `git diff 5cdd9c8 5c83604` and `git diff a018b15 HEAD`, with both reports excluded
+and context, hunk, index, header and blank-only lines filtered, are byte-identical
+(1642 change lines each); per-file numstat is identical except `AI/DECISIONS.md`, which
+also drops main's single trailing empty line. Every register line the branch adds appears
+exactly once in its file (only generic table separators and `#[cfg]` attributes repeat, as
+before), and `tests/invariants/src/lib.rs` gains only `mod remote_reach_contract;`.
+`cargo fmt --all --check` passes. All findings and verdicts below carry over unchanged.
 
-Each of the nine findings maps to a concrete change and to at least one ILC test. I re-ran the
-whole `soos-invariants` suite (949 passed) and the `soos-admin-cli` shell tests that drive
-`uninstall.sh` (`network_lock_shell_tests`, `gdm_tests`: all pass). To check that the new tests
-are real contracts, I temporarily restored the `origin/main` versions of the seven changed
-script and packaging files and re-ran the ILC module: 21 of 25 tests fail, and the 4 that pass
-are by design negative controls or checks that do not depend on the fix (ILC3 substack and
-jump-free controls, ILC4 documented Arch backup restore which `origin/main` also restored, ILC5
-static "never drives the user manager", ILC12 docs). The working tree was restored afterwards.
+Previous round summary:
 
-No CRITICAL or MAJOR finding. Three MINOR observations are recorded below.
+Round 4 (second post-rebase) review of security batch 4 (GitHub #481: findings #517, #591, #595,
+#607, #613, #637; caveat #539). Round 3 approved the batch on merge-base `0cd12be` (tip
+`d94c008`). The branch was rebased onto `5cdd9c8`, which brings batch 2 (#651: per-login
+`LimitKey::Tailnet(TailnetCaller)`, caller-bound tailnet challenge pools) and batch 1 (#656:
+`fail_unlock(key, class)`, `audit::lock_requested(path)`). Real code conflicts were resolved
+in `crates/remote/src/{auth.rs,challenge.rs,server.rs,audit.rs}`,
+`crates/remote/tests/common/harness.rs`, `crates/remote/tests/tailnet_caller_tests.rs` and
+`Docs/REMOTE_COMPANION.md`; glue commit `69c1a86`. The full raw diff against the new
+merge-base was re-read, and the sorted change lines of `git diff 0cd12be d94c008` and
+`git diff 5cdd9c8 HEAD` were compared: every difference is either the excluded plan-evaluator
+report, the merge with the batch 1/2 shapes listed below, or reworded doc comments.
 
-**Round 4 (rebase onto `5cdd9c8`).** I compared the added/removed lines of every file of this
-diff with those of the round 3 diff (`0cd12be..5d95371`): they are identical for every file
-except `packaging/rpm/soos.spec` (and the two review reports). The only substantive change is
-the conflict resolution in RPM `%post`, which merges batch 10 (local-accounts-only comment,
-`sssd`/`winbind`/`nis` warning, PSK10b: no warning when `authselect current` succeeds with an
-empty output) with this batch's durable record (ILC7). The outer test is now
-`if current="$(authselect current --raw 2>/dev/null)"; then`: in POSIX `sh` and `bash` the
-status of an assignment-only command is that of its command substitution, so the `else`
-branch (warning "'authselect current' failed; nothing was recorded for the rollback.") runs
-only on a failing `authselect current`. I extracted the macro-expanded fragment and ran it
-under `sh` and `bash` with a stub: `local with-faillock` -> recorded, silent; empty output with
-status 0 -> nothing recorded, silent (PSK10b); failing `current` -> nothing recorded, warning
-(ILC7); `custom/soos with-faillock` -> nothing recorded, silent; `sssd with-sudo` -> recorded
-and the directory-host warning. Every run exits 0 (an RPM scriptlet failure cannot abort the
-transaction), no `--force` is run in `%post`, and `%preun`/`%postun` are byte-identical to
-round 3. One documentation drift was fixed in this round: `AI/architect_spec_install_lifecycle.md`
-§3 still described the pre-rebase `&& [ -n "${current}" ]` test; it now states that an empty
-selection records nothing without a warning (batch 10). No test file changed in the rebase.
+## 2. Test Changes
 
-## 2. Test Changes (mechanical listing from step 3)
+Mechanical listing (step 3) on the frozen patch:
 
-- Round 4: the test files of this diff (`tests/docker/test_packages.sh`,
-  `tests/invariants/src/install_lifecycle_contract.rs`, `tests/invariants/src/lib.rs`) carry
-  exactly the same added/removed lines as in round 3; the rebase changed no test. The
-  invariants suite passed on the rebased tree (981 tests, run after the conflict resolution), PSK10b and ILC7 included.
-- Test files touched: `tests/docker/test_packages.sh` (12 lines added),
-  `tests/invariants/src/install_lifecycle_contract.rs` (new file, 1349 lines),
-  `tests/invariants/src/lib.rs` (7 lines added: module registration).
-- Removed or changed assertions (`^-` lines with `assert`, `#[test]`, `proptest!`,
-  `#[should_panic]`): **none**.
-- New escape hatches (`#[ignore]`, `#[cfg(any())]`, `should_panic`, tolerance, epsilon):
-  **none**. The two hits of the grep are prose ("jump tolerance" in the ADR and in a test
-  name), not escape hatches.
-- Inline test modules (`mod tests` lines added or removed): **none**.
-- `tests/docker/test_packages.sh`: purely additive; the existing `dpkg -r soos` step and its
-  checks are unchanged; a new install + `dpkg --purge` step asserts that `master.key`,
-  `evidence.key`, `biometrics`, `evidence` and `models` are gone.
-
-No existing test was modified, weakened or deleted.
+- Test files touched: `crates/remote/tests/common/camera.rs`, `crates/remote/tests/common/harness.rs`
+  (two optional `Options` fields, `gates` and `kill_switch`, applied only when `Some`,
+  next to batch 2's `extra_logins`; no existing caller changes behaviour), new
+  `crates/remote/tests/remote_reach_tests.rs` (RPR1-RPR8, RPR7b), new
+  `tests/invariants/src/remote_reach_contract.rs` (RPR9) and its `mod` line, and
+  `crates/remote/tests/tailnet_caller_tests.rs` (batch 2 test).
+- Removed/changed assertions: one, `tailnet_caller_tests.rs:256`
+  (`test_rti2_auth_limiter_keys_are_per_tailnet_caller`):
+  `assert!(!auth.locked_out(LimitKey::FunnelSession, t0))` →
+  `assert!(!auth.locked_out(LimitKey::FunnelSession([0; 32]), t0))`. Setup-only: the variant
+  became a tuple variant in this batch (GitHub #607), the predicate and expected value are
+  identical, and an untouched session bucket is still asserted not locked out while tailnet
+  caller `a` is. Not a weakening. The other two `^-` hits are documentation table rows of
+  `Docs/REMOTE_COMPANION.md`.
+- New escape hatches (`#[ignore]`, `should_panic`, tolerance): none. No inline `mod tests` change.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-
-- **#643 / #536 (`atomic_replace`, strip copy)**: the temporary file is created in the target
-  directory, `sync` of the file and `mv` are checked, the directory `sync` is the function's
-  return status. Every caller (backup restore, snapshot restore, jump-free strip) is now in an
-  `if` and marks `PAM_ROLLBACK_INCOMPLETE` on failure; none relies on `set -e`. The strip copy
-  moved from `/tmp` to the PAM directory, its `grep` status (above 1 is an error) and its line
-  count (`grep -cvE` of the original vs `grep -c ''` of the copy) are compared. Scenario: a
-  `grep` stub that exits 2 with no output -> ILC1 shows the file and `pam_soos.so` kept, exit 1.
-  Scenario: a `sync` stub that always fails -> ILC2 shows the file untouched, no
-  `.soos-rollback.*` left. PASS.
-- **#576 (stale backups)**: `strip_soos_rules` removes the `soos-admin gdm enable` managed
-  block (markers pinned to `crates/admin-cli/src/gdm.rs` by ILC4) and active `pam_soos.so`
-  lines, failing on an unbalanced block. `backup_keeps_current_rules` is a correct greedy
-  subsequence test on normalized active rules (an empty current file is handled via
-  `FILENAME`). The jump-tolerance path `backup_differs_only_by_soos_jumps` requires equal rule
-  shape (with `=<digits>` masked) in number and order, refuses any managed block,
-  `include`/`substack`/`@include` or unparsable line, and checks that every differing jump
-  lands on the same non-soos rule in both files (`land()` counts same-type rules; a jump past
-  the end fails). Scenarios tried: an administrator jump retargeted, a rule added next to the
-  soos line, a rule reordered -> all refused (ILC4 jump tolerance test); the documented Arch
-  `system-auth` edit -> restored. A backup whose original is gone is no longer resurrected.
-  Accepted residual (documented in the ADR): a rule removed by the administrator after the
-  backup comes back; no gate is dropped. PASS.
-- **#535 (include parents)**: `pam_included_by_jumping_parent` follows `include` and
-  `@include` upwards across `/etc/pam.d`, `/usr/lib/pam.d` and `/usr/etc/pam.d` for at most 8
-  rounds and fails closed at the bound; `substack` parents are excluded (correct: a parent jump
-  skips a substack as one module). Associative-array subscripts come from file content but
-  are not re-evaluated in bash associative arrays, so there is no injection. A jump inside a
-  comment over-approximates in the fail-closed direction. PASS.
-- **#534 (authselect)**: `uninstall.sh` no longer falls back to a stock profile; an empty or
-  `custom/soos*` record keeps `custom/soos` and prints the manual command (ILC6). RPM `%post`
-  writes the record via `mktemp` + `sync` + `mv` and warns with the manual command on any
-  failure; `%preun` tries the recorded selection with stderr visible and announces any stock
-  fallback as feature-less (ILC7). Keeping a fallback in `%preun` is justified (rpm deletes the
-  custom profile files right after the scriptlet, GitHub #145). PASS.
-- **#556 (purge)**: Debian `postrm purge` destroys `master.key`, `evidence.key` and
-  `.master.key.upgrade` first (`shred -u`, `rm -f` fallback, symlinks unlinked and never
-  followed), refuses a symlinked `/var/lib/soos`, keeps only a non-symlinked
-  `state/pam-backup`, then removes the rest. `uninstall.sh --purge-data` calls `destroy_keys`
-  before anything else. pacman and rpm print where the data and keys remain. The best-effort
-  nature of overwriting on journaling filesystems and SSDs is stated. `shred` and `find` are
-  in essential packages, so `postrm purge` has its tools. PASS.
-- **#557 (companion)**: `uninstall.sh` only tests the existence of four per-user marker paths
-  under homes from `<destdir>/etc/passwd` and a validated `SUDO_USER`; it never runs
-  `systemctl --user`, `runuser` or Tailscale (ILC5 static half). A found companion yields
-  exit 2 and no "cleanly uninstalled" banner; an incomplete PAM rollback (exit 1) still
-  dominates because it is checked first. Existing `--destdir` callers
-  (`crates/admin-cli/tests/network_lock_*`) stage no `etc/passwd`, so they still exit 0
-  (re-run: pass). PASS.
-- **#599 / #606 (update restarts)**: `install_remote.sh` `try-restart`s both user units after
-  `daemon-reload` (both units are always installed by the same function, so a "unit not
-  found" status does not arise from a normal install; a failure only warns). Debian
-  `postinst` (only with `$2` set, i.e. an upgrade), RPM `%postun` (`$1 -ge 1`), Arch
-  `post_upgrade` and `setup.sh` (after a successful or not-ready `install.sh`, bounded by
-  `SENDER_UNIT_TIMEOUT_S`, non-fatal) try-restart every enabled `soos-push-sender@<digits>`
-  instance; non-digit names never reach `systemctl`. Stopped instances stay stopped. PASS.
-
+- Limiter keys: `LimitKey::Tailnet(TailnetCaller)` (batch 2) and `LimitKey::FunnelSession([u8; 32])`
+  (this batch) coexist; `window()` handles each arm separately. Tailnet keys go straight to the
+  map (bounded by the allowed logins); session keys go through `make_room_for_session_key`,
+  which drops ended windows, then evicts the oldest session key once `MAX_WEB_SESSIONS`
+  remain, and a read with `create = false` never inserts. Both maps are therefore bounded by
+  `|allowed_logins| + MAX_WEB_SESSIONS`. `unlock_key()` returns the per-login tailnet key and
+  the per-session Funnel key; it is used by unlock options, unlock, register and camera, and
+  every `fail_unlock(key, class)` call passes that key. PASS.
+- Challenge pools: `(Funnel, Unlock, WebSession(h))` is moved out of `Pool::Authenticated`
+  into `Pool::PerSession(h)` (per session `MAX_PENDING_CHALLENGES`, whole pool
+  `MAX_PENDING_CHALLENGES × MAX_WEB_SESSIONS`, refuse instead of evict), next to batch 2's
+  `Pool::Caller`. The session match uses `ct_eq`. The struct doc bound
+  `4 × MPC + 2 × MPTC + MPC × MWS + MPALC` matches the pools. PASS.
+- Lock gate: `LockGates` keeps one entry per caller (`Tailnet`, or one Funnel session),
+  prunes by `MIN_LOCK_INTERVAL_MS`, bounded to `MAX_WEB_SESSIONS + 1`. `lock_route` applies
+  `allow_lock` and `allow_lock_funnel` before `lock_flow(shared, class, caller)`, which keeps
+  batch 1's single `audit::lock_requested(class)` call; the batch no longer adds its own lock
+  audit line (`grep` finds exactly one call site and one `LOCK_META`). PASS.
+- Kill switch: `kill_switch_engaged` (lstat, fail closed) is checked in unlock options, unlock
+  route, right before `UnlockSession`, camera options, camera start, before a stream token is
+  redeemed, and in the periodic view check. Service wires `KILL_SWITCH_PATH` and the
+  configured gates (`main.rs:622-623`). PASS.
+- Registers: `AI/DECISIONS.md` holds the batch 4 ADR once; no conflict marker in the tree.
 ### PAM Concurrency & Deadlines
-
-`crates/pam` is not touched. No Tokio, thread or blocking call is added to the PAM module.
-Shell-side `systemctl` calls in `setup.sh` are bounded by `run_bounded`. Package scriptlet
-calls are `try-restart` (a no-op for a stopped unit). PASS.
-
+- No change under `crates/pam`. Lock flow keeps `LOCK_FLOW_DEADLINE_MS`; the camera lock gate
+  reuses `fresh_read` (bounded logind calls) → PASS.
 ### Panic Safety & Fail-Closed
-
-No Rust production code changed, so there is no new `unwrap`/`expect` in PAM or FFI paths. No
-path turns an error into `PAM_SUCCESS`. Every new uninstaller failure (write, fsync, strip,
-stale backup, jumping parent, missing temporary file) keeps `pam_soos.so` (which degrades to
-`PAM_IGNORE`) and exits 1. The test file uses `expect`/`unwrap` only in test code. PASS.
-
+- No new `unwrap`/`expect`/indexing in production code; lock-state read failure ends a view
+  (`SessionUnlocked`) or refuses a start (`503`); kill-switch `lstat` errors are engaged → PASS.
 ### Test Integrity & Anti-Weakening
-
-The step 3 listing shows only additions. The ILC tests are red against the pre-fix scripts
-(21 of 25 fail; the 4 passing ones are controls). They execute the real scripts
-(`uninstall.sh` with `--destdir`, `postrm`, RPM scriptlet fragments extracted from the spec)
-with stubbed `grep`, `sync`, `authselect` and `systemctl` in `PATH`, not mocks of the logic
-under test. The static halves complement but do not replace the behavioral tests. PASS.
-
+- See section 2: the single changed assertion keeps its predicate and expectation → PASS.
 ### Memory, Bounds & Secrets
-
-No secrets are logged: the uninstaller only names companion file paths and never reads them.
-Key files are destroyed, never printed. Temporary files are created with `mktemp` in
-root-owned directories and removed on every path. The include walk is bounded (8 rounds).
-PASS.
-
+- Session hashes redacted in `Debug` of `LimitKey` and `LockCaller`; the lock audit line
+  carries the path class only; the unlock audit line is batch 1's (credential hash, no secret);
+  all new maps/vectors bounded → PASS.
 ### Supply Chain & Automation
-
-No `Cargo.*`, `deny.toml`, `.github/` or `.githooks/` change. The `scripts/` changes add no
-download, no network access and no external tool beyond coreutils (`shred`, `sync`). PASS.
-
+- No dependency, `deny.toml` or workflow change. `scripts/setup.sh` changes one message string → PASS.
 ### English-Only Policy
-
-All added code, comments, docs, the ADR, the walkthrough and the four commit messages are in
-English. No owner-host data: the only home path in the diff is the synthetic `/home/alice`
-test fixture; nothing comes from `target/security-review/`. Commit subjects are under 72
-characters with a single scope and the required trailer. PASS.
+- All added text is English → PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `scripts/uninstall.sh` (residual strip loop, `-L "${pam_file}.soos-backup"`) —
-  a symlinked `*.soos-backup`, which the restore loop silently ignores, now blocks the
-  jump-free strip of its original and makes the rollback incomplete (exit 1). This is a
-  stricter, fail-closed change and acceptable, but it is not stated in the ADR; consider a
-  dedicated warning in the restore loop for a symlinked backup.
-- **[MINOR]** `scripts/install.sh` (outside the diff, documented as "Not done" in the ADR) —
-  running `install.sh` on its own still does not restart a running push sender because the
-  existing PSS11 contract forbids it; #606 is fixed for every package path and for `setup.sh`,
-  and the manual command is documented. The open owner question should stay tracked.
-- **[MINOR]** `scripts/uninstall.sh` (`atomic_replace`) — after a failed directory fsync the
-  new content is already in place while the caller reports a failure and keeps the backup; a
-  re-run restores the same content again, so the outcome is safe, but the warning ("write or
-  fsync failure") could say that the file may already hold the new content.
+Carried over from rounds 2 and 3 (code unchanged):
+
+- **[MINOR]** `Docs/REMOTE_COMPANION.md` (camera lock rule) — "cannot watch the owner working at
+  the unlocked PC" overclaims: a passkey holder can lock remotely, then view the locked session
+  until the owner unlocks (ends at the next 5 s check). Name this residual and
+  `allow_lock_funnel = false`.
+- **[MINOR]** `crates/remote/src/server.rs` (`camera_stream`) — the lock state is checked at
+  start and then at stream start + 5 s; a session unlocking between start and redemption can be
+  viewed for about 5 s. Consider the lock gate before `runtime.begin`.
+- **[MINOR]** `crates/remote/src/server.rs:572` — "One fresh view (D8)." now heads the rustdoc of
+  `kill_switch_engaged`; `fresh_view` lost its doc line.
+- **[MINOR]** `Docs/DISTRIBUTION_DEPLOYMENT.md` wrapper — `${XDG_RUNTIME_DIR:?}` exits without
+  starting the locker when unset; add a fallback or a sentence.
+- **[SUGGESTION]** File the deferred items (#591 on-screen sign, daemon-side lock-state mirror
+  #595, per-session camera challenge pool, permissive `ServerState::new` default) as follow-ups.
+
+New in this round:
+
+- **[SUGGESTION]** `crates/remote/src/server.rs` (`LockCaller::Tailnet`) — the lock gate keeps
+  one bucket for every tailnet login, while batch 2 keys the passkey limiters per login. Harmless
+  (2 s interval, lock only), but a per-login `LockCaller::Tailnet(TailnetCaller)` would be
+  consistent.
 
 ## 5. Final Verdict
+
+No CRITICAL or MAJOR finding. The conflict resolution keeps batch 2's per-login tailnet keys and
+caller pools, batch 1's `fail_unlock(key, class)` and single lock audit line, and the batch 4
+per-session keys, pools, gates and kill-switch checks; all maps stay bounded and no assertion
+was weakened.
 
 **VERDICT: APPROVED**

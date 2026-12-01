@@ -446,13 +446,57 @@ impl AndroidAppConfig {
     }
 }
 
-/// A validated configuration and its optional `[android]` binding.
+/// What a remote caller may reach besides unlock (security review 2026-11-10, batch 4,
+/// GitHub #607 and #595). Read from `remote.toml` by [`parse_config_with_android`] and applied
+/// by the service with `ServerState::with_gates`.
+///
+/// `Default` is the configuration default: lock on both paths, camera view only while the
+/// owner's session is locked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemoteGates {
+    /// `allow_lock`; default `true`. `false`: `POST /api/lock` answers `403 lock_disabled`.
+    pub allow_lock: bool,
+    /// `allow_lock_funnel`; default `true`. `false`: `POST /api/lock` over Funnel answers
+    /// `403 lock_tailnet_only`.
+    pub allow_lock_funnel: bool,
+    /// `camera_view_unlocked`; default `false`: a camera view needs the owner's selected
+    /// session to be locked (`409 session_unlocked`), and a running view ends when it unlocks.
+    pub camera_view_unlocked: bool,
+}
+
+impl Default for RemoteGates {
+    fn default() -> Self {
+        Self {
+            allow_lock: true,
+            allow_lock_funnel: true,
+            camera_view_unlocked: false,
+        }
+    }
+}
+
+impl RemoteGates {
+    /// The gates of an embedder that did not apply a configuration (`ServerState::new`):
+    /// the behaviour before these keys existed (lock everywhere, camera view at any lock
+    /// state). The service binary always replaces them with the configured gates.
+    #[must_use]
+    pub const fn permissive() -> Self {
+        Self {
+            allow_lock: true,
+            allow_lock_funnel: true,
+            camera_view_unlocked: true,
+        }
+    }
+}
+
+/// A validated configuration, its optional `[android]` binding and its remote gates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedConfig {
     /// Every other setting.
     pub remote: RemoteConfig,
     /// `[android]`, when present.
     pub android: Option<AndroidAppConfig>,
+    /// `allow_lock`, `allow_lock_funnel` and `camera_view_unlocked`.
+    pub gates: RemoteGates,
 }
 
 /// An Android application id: 1..=`MAX_ANDROID_PACKAGE_LEN` bytes, at least two `.`-separated
@@ -561,6 +605,9 @@ struct FileConfig {
     poll_interval_ms: Option<u64>,
     allowed_hosts: Option<Vec<String>>,
     allow_unlock: Option<bool>,
+    allow_lock: Option<bool>,
+    allow_lock_funnel: Option<bool>,
+    camera_view_unlocked: Option<bool>,
     rp_id: Option<String>,
     allow_funnel: Option<bool>,
     credentials_path: Option<String>,
@@ -980,6 +1027,14 @@ pub fn parse_config_with_android(
         Some(table) => Some(android_config(table, rp_id.as_deref(), allow_funnel)?),
         None => None,
     };
+    let defaults = RemoteGates::default();
+    let gates = RemoteGates {
+        allow_lock: file.allow_lock.unwrap_or(defaults.allow_lock),
+        allow_lock_funnel: file.allow_lock_funnel.unwrap_or(defaults.allow_lock_funnel),
+        camera_view_unlocked: file
+            .camera_view_unlocked
+            .unwrap_or(defaults.camera_view_unlocked),
+    };
     let remote = RemoteConfig {
         allowed_logins,
         socket_path,
@@ -999,7 +1054,11 @@ pub fn parse_config_with_android(
         },
         offline,
     };
-    Ok(LoadedConfig { remote, android })
+    Ok(LoadedConfig {
+        remote,
+        android,
+        gates,
+    })
 }
 
 /// Bounded read (≤ `MAX_CONFIG_BYTES`) then [`parse_config`].

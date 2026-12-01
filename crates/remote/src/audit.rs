@@ -1,5 +1,6 @@
-//! Fixed-text audit lines of the passkey ceremonies and of the remote unlock (`remote login
-//! accepted`, `passkey registered`, `remote unlock requested`; ADR 2026-10-06 "Tailscale Funnel Access and In-House Passkey Authentication
+//! Fixed-text audit lines of the passkey ceremonies, of the remote unlock and of the remote
+//! lock (`remote login accepted`, `passkey registered`, `remote unlock requested`, `remote
+//! lock requested` (GitHub #607); ADR 2026-10-06 "Tailscale Funnel Access and In-House Passkey Authentication
 //! for `soos-remote`", constraint C15), and of the failed-password alerts (`password alerts
 //! active`, `password alerts unavailable`, `password alert acknowledgement not persisted`;
 //! ADR 2026-10-06 "Failed-Password Alerts in `soos-remote` From the System Journal", A-11), and of
@@ -425,7 +426,8 @@ pub fn unlock_locked_out(path: PathClass) {
 }
 
 /// `INFO remote lock requested path=…` (one line per accepted lock, right before
-/// `LockSession`).
+/// `LockSession`; security review 2026-11-10, GitHub #607: a lock loop is visible in the
+/// journal).
 pub fn lock_requested(path: PathClass) {
     emit_path(&LOCK_META, path);
 }

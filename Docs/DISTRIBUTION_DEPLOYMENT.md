@@ -827,12 +827,21 @@ forwards logind's unlock request to it (not yet validated on hardware, matrix PA
 
 ```sh
 #!/bin/sh
-# Tell logind the session is locked, run the locker, then clear the hint.
-busctl --system call org.freedesktop.login1 /org/freedesktop/login1/session/auto \
-    org.freedesktop.login1.Session SetLockedHint b true
+# One wrapper per session: a second logind Lock signal while the screen is already locked
+# (loginctl lock-session, a remote lock) starts this script again; that copy leaves at once
+# and never touches the hint.
+exec 9>"${XDG_RUNTIME_DIR:?}/swaylock-presence.lock"
+flock -n 9 || exit 0
+hint() {
+    busctl --system call org.freedesktop.login1 /org/freedesktop/login1/session/auto \
+        org.freedesktop.login1.Session SetLockedHint b "$1"
+}
+# Clear the hint on every exit path: a signal that ends the wrapper runs `exit`, which runs
+# the EXIT trap. Never `exec` the locker: that would drop the cleanup.
+trap 'hint false' EXIT
+trap 'exit 1' HUP INT TERM USR1
+hint true
 swaylock
-busctl --system call org.freedesktop.login1 /org/freedesktop/login1/session/auto \
-    org.freedesktop.login1.Session SetLockedHint b false
 ```
 
 and start `swayidle` with the `lock` and `unlock` hooks (`UnlockSession` emits the session's
@@ -840,8 +849,15 @@ and start `swayidle` with the `lock` and `unlock` hooks (`UnlockSession` emits t
 exit unlocked):
 
 ```sh
-exec swayidle lock 'swaylock-presence &' unlock 'pkill -USR1 swaylock'
+exec swayidle lock 'swaylock-presence &' unlock 'pkill -x -USR1 swaylock'
 ```
+
+The `-x` is required: without it `pkill` matches any process name that contains
+`swaylock`, and the kernel names the running wrapper `swaylock-presen` (its file name cut to
+15 characters). The wrapper would then die with the locker before it clears `LockedHint`,
+and logind, presence and `soos-remote` would keep reporting a locked session while the desktop
+is open (security review 2026-11-10, GitHub #517). With `swaylock-plugin` in the wrapper, use
+`pkill -x -USR1 swaylock-plugin`.
 
 For `swaylock-plugin`, run `swaylock-plugin --command 'soos-lock-widget'` in the wrapper to show
 the animated soos scan state behind the password prompt; for `hyprlock`, the label of
@@ -855,12 +871,13 @@ in `/usr/local/bin` or `/usr/bin`, log out and back in, then run
 `gnome-extensions enable soos-lockscreen@soos` as the user (`Docs/LOCKSCREEN_WIDGET.md` §11).
 `/etc/soos/lockwidget.disable` turns it off for every user without uninstalling it.
 
-For `hyprlock`, put `hyprlock` in the wrapper and use `pkill -USR1 hyprlock` as the `unlock`
+For `hyprlock`, put `hyprlock` in the wrapper and use `pkill -x -USR1 hyprlock` as the `unlock`
 hook. Lock with `loginctl lock-session`. Check the hint with
 `busctl --system get-property org.freedesktop.login1 /org/freedesktop/login1/session/auto org.freedesktop.login1.Session LockedHint`.
 
 **Disabling it.** Create `/etc/soos/presence.disable` (presence only) or `/etc/soos/disabled`
-(face PAM and presence); both take effect within one second, without a restart. Alternatively
+(face PAM, presence, and the `soos-remote` phone unlock and camera view); both take effect
+within one second, without a restart. Alternatively
 set `[presence] enabled = false` in `/etc/soos/daemon.toml` and restart `soos-daemon`.
 `/etc/soos/gdm.disable` does **not** stop presence.
 

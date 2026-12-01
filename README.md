@@ -32,8 +32,8 @@ match value comes from mock models on synthetic data, not from the real models. 
 - **Privilege separation.** The PAM module never touches the camera. It asks a sandboxed root daemon over a
   Unix socket with small, bounded messages, and the daemon is the only process that opens `/dev/video*`.
 - **Your password always works.** Every error, timeout, missing camera or unknown face makes the module step
-  aside (`PAM_IGNORE`), and the usual password prompt continues. A kill switch turns face unlock and presence
-  auto-unlock off at once.
+  aside (`PAM_IGNORE`), and the usual password prompt continues. A kill switch turns face unlock, presence
+  auto-unlock and the phone companion's unlock and camera view off at once.
 - **Optional phone companion.** See from your phone whether the PC is locked, lock it remotely, unlock it
   with a passkey and watch the PC camera live, over your own Tailscale network or, through Tailscale Funnel,
   from the internet. The one-command setup turns these features on and a manual install leaves them off
@@ -195,7 +195,7 @@ remains available: when the daemon is stopped or the face does not match, `pam_s
 ### 5. Rescue and Uninstall
 
 ```bash
-sudo touch /etc/soos/disabled                    # immediate kill switch: pam_soos.so returns PAM_IGNORE, presence auto-unlock stops
+sudo touch /etc/soos/disabled                    # immediate kill switch: pam_soos.so returns PAM_IGNORE, presence auto-unlock, phone unlock and camera view stop
 sudo touch /etc/soos/presence.disable            # stop presence auto-unlock only (face PAM unchanged)
 sudo touch /etc/soos/gdm.disable                 # disable facial login for GDM only (presence auto-unlock keeps running)
 sudo ./scripts/uninstall.sh --keep-data          # restores the PAM stack, keeps templates and master key
@@ -303,7 +303,8 @@ of trust.
 - **Encrypted templates.** Templates are stored as AES-256-GCM files under `/var/lib/soos/biometrics/`, readable
   by root only ([`Docs/BIOMETRIC_STORE_CRATE.md`](Docs/BIOMETRIC_STORE_CRATE.md)).
 - **Kill switch.** `sudo touch /etc/soos/disabled` makes `pam_soos.so` return `PAM_IGNORE` at once and stops
-  presence auto-unlock.
+  presence auto-unlock, the phone companion's remote unlock and its camera view (remote lock and status keep
+  working).
 - **Anti-spoofing has limits.** Liveness uses one MiniFASNetV2 model at a single crop scale (2.7×). The second
   upstream model that the published accuracy assumes is attested but disabled until it is calibrated
   ([#212](https://github.com/soos-security/soos/issues/212)). On infrared frames the threshold is stricter but
@@ -399,7 +400,8 @@ The one-command setup turns both keys on in `remote.toml` and creates the daemon
 <details>
 <summary><b>How do I turn it off?</b></summary>
 
-`sudo touch /etc/soos/disabled` turns face PAM and presence auto-unlock off at once.
+`sudo touch /etc/soos/disabled` turns face PAM, presence auto-unlock, and the phone unlock and camera view off at
+once.
 `/etc/soos/presence.disable` stops presence auto-unlock only, and `/etc/soos/gdm.disable` stops face login in
 GDM only. `scripts/uninstall.sh` restores the PAM stack (see the [Quick Start](#quick-start), step 5).
 </details>

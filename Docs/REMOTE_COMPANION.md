@@ -179,7 +179,20 @@ the answer is `403 {"result":"passkey_required"}`; an invalid, replayed or UV-le
 `403 passkey_rejected`; without `rp_id` every unlock is `403 passkeys_not_configured`.
 
 While it is disabled, `POST /api/unlock` answers `403 {"result":"unlock_disabled"}` without
-reading the body or logind. The page shows an *Unlock now* button (enabled only while the
+reading the body or logind.
+
+**Kill switch.** The global soos kill switch `/etc/soos/disabled` (`sudo touch
+/etc/soos/disabled`) also stops remote unlock and the camera view at once, without a restart
+(security review 2026-11-10, GitHub #637): while any entry exists at that path (a dangling
+symlink included, and also when the path cannot be checked for another reason than "not
+found"), `POST /api/auth/unlock/options` and `POST /api/unlock` answer `403 unlock_disabled`,
+and the camera options, start and stream answer `403 camera_disabled` (a stream token issued
+just before the flag is never redeemed). A camera view that is already running ends at its next
+5 s check. The flag is checked on every request, before the body is read, and again right
+before `UnlockSession`. Status, lock, alerts
+and push keep working. The account checks of the presence auto-unlock (`pam_faillock`, account
+and password expiry) are **not** applied to remote unlock: the service runs as the owner and
+cannot read them (section 8). The page shows an *Unlock now* button (enabled only while the
 session is `Locked`) that asks for a confirmation tap, then for the passkey check, before sending the
 request.
 
@@ -190,7 +203,9 @@ longer enough. Whoever can pass the user verification on a device holding the pa
 fallback the platform offers) can unlock the PC, and the PC stays unlocked until it locks again
 by itself (no automatic re-lock). Residual risks also accepted: a distributed attacker can keep
 the anonymous Funnel capacity busy and delay a Funnel **login** (the tailnet path and a
-signed-in owner keep their own capacity and limiters); a process running as the owner's uid can
+signed-in owner keep their own capacity and limiters: the unlock failure limiter and the
+pending unlock challenges are counted per web session since GitHub #607, so a stolen session
+cannot use up the owner's); a process running as the owner's uid can
 reach the socket directly, read a pending enrollment code, run `soos-remote enroll-code` itself
 or write `remote-passkeys.json` directly, and so add a passkey of its own. That is more than
 calling logind on its own session: the passkey **outlives** the process and a password change
@@ -198,7 +213,8 @@ calling logind on its own session: the passkey **outlives** the process and a pa
 stored passkeys (a `warn` audit line and a push notice to every subscribed device; section 8,
 "Passkey changes are reported") and lists them in the web app; a step-up for `enroll-code`
 was not added, because code of the owner's uid can write the store and the code file directly
-(the structural fix is a dedicated service uid, a follow-up of #585). To revoke the capability at once: set
+(the structural fix is a dedicated service uid, a follow-up of #585). To revoke the capability at once: create
+`/etc/soos/disabled` (no restart), set
 `allow_unlock = false` (or remove the login from `allowed_logins`) and restart the unit, remove
 the passkey with `soos-remote passkeys remove N`, or remove the device from the tailnet in the
 Tailscale admin console. None of these removes a notification device that the revoked phone or
@@ -741,12 +757,24 @@ these hold; every unknown or failed check refuses:
   process left running from one (for example `tmux`), the view is refused (`camera_refused`);
 - in `remote.toml` (section 5): `camera_view = true` (requires `rp_id`); over Funnel also
   `camera_view_funnel = true` (requires `camera_view` and `allow_funnel`), otherwise the view
-  is tailnet only and a Funnel caller gets `403 camera_tailnet_only`.
+  is tailnet only and a Funnel caller gets `403 camera_tailnet_only`;
+- the owner's session is **locked** (`LockedHint`, the session the lock route picks), unless
+  `camera_view_unlocked = true` (default `false`; security review 2026-11-10, GitHub #595):
+  while it is unlocked `POST /api/camera/start` answers `409 session_unlocked` (`409
+  no_session` without a session) before the passkey assertion is read, and a running view
+  ends at the next 5 s check after the session unlocks. A passkey holder therefore cannot
+  watch the owner working at the unlocked PC. This rule is enforced by `soos-remote` only (the
+  daemon still accepts any active local seat session); the status is as truthful as
+  `LockedHint` (section 3);
+- the kill switch `/etc/soos/disabled` is absent (section 2a): while it exists the camera
+  options, start and stream answer `403 camera_disabled`, and a running view ends at the next
+  5 s check.
 
 | `remote.toml` key | Default | Bounds |
 |---|---|---|
 | `camera_view` | `false` | TOML boolean; requires `rp_id` |
 | `camera_view_funnel` | `false` | TOML boolean; requires `camera_view = true` and `allow_funnel = true` |
+| `camera_view_unlocked` | `false` | TOML boolean; `true` also allows a view while the owner's session is unlocked |
 | `camera_max_view_s` | `120` | 10..=300 seconds per view |
 | `camera_fps` | `5` | 1..=10 frames per second |
 | `camera_width` | `640` | `640` (source size, at most 640x480) or `320` (2x downscale) |
@@ -772,7 +800,8 @@ new one can start at once, still behind its own fresh Face ID assertion and the 
 failure lockout. The view also ends on *Stop camera view*
 (`POST /api/camera/stop`, any signed-in caller may stop), when the page is hidden or closed,
 when the connection closes, when a part cannot be written within 2 s, when the Funnel web
-session expires (checked every 5 s), when no new frame could be sent for 5 s, on a daemon
+session expires or, with `camera_view_unlocked = false`, the owner's session unlocks (both
+checked every 5 s), when no new frame could be sent for 5 s, on a daemon
 refusal, on an unsupported frame format and when the service stops.
 
 **Transport.** The stream is served as `application/octet-stream` and carries
@@ -803,7 +832,13 @@ a CSS class only (the Content Security Policy is unchanged), is kept in memory f
 of the page, so the next view starts in the same mode, and is never stored.
 
 **Awareness.** The camera **LED** lights while the daemon captures, and stays on for about 10 s
-after the last frame; it is the only indicator at the PC (no on-screen indicator). A view sends
+after the last frame; there is no on-screen indicator. The LED does **not** tell a person at
+the PC that a remote view runs: while a session is locked and the screen is on, presence
+auto-unlock scans every few seconds and keeps the camera, and so the LED, on anyway
+(`Docs/DISTRIBUTION_DEPLOYMENT.md` §5.5), and some sensors have no LED that follows infrared
+capture (security review 2026-11-10, GitHub #591, accepted residual). With the default
+`camera_view_unlocked = false` a view runs only while the owner's session is locked; an
+on-screen sign on the lock screen during a view is not implemented yet. A view sends
 **no push notification**, even with push configured (section 2d): the notification sent at
 view start was removed at the owner's request (2026-10-07); push stays for the failed-password
 alerts only. The journal records `camera view started`, `camera view ended` and `camera view refused` (fixed
@@ -1516,8 +1551,11 @@ Matrix rows PTR1–PTR11; invariant `remote_tour_contract`.
   with `false` after it exits, for example through `busctl --system call org.freedesktop.login1
   /org/freedesktop/login1/session/auto org.freedesktop.login1.Session SetLockedHint b true`; the
   complete `swaylock-presence` wrapper is given in `Docs/DISTRIBUTION_DEPLOYMENT.md` §5.5 (it
-  is the same hint the presence auto-unlock relies on). Without it the page can only ever show
-  `Unlocked`. The status is exactly as truthful as `LockedHint`. Check the hint with
+  is the same hint the presence auto-unlock relies on). It runs once per session (`flock -n`)
+  and clears the hint on every exit path; an older copy of the wrapper without these two
+  rules must be replaced (GitHub #517). Without it the page can only ever show `Unlocked`.
+  The status is exactly as truthful as `LockedHint`, which any process of the session can set
+  (section 8). Check the hint with
   `busctl --system get-property org.freedesktop.login1 /org/freedesktop/login1/session/auto org.freedesktop.login1.Session LockedHint`.
 - **The desktop must honour the logind `Lock` signal.** `Manager.LockSession` only emits the
   `Lock` signal on the session; GNOME and Plasma react natively. A sway-family desktop needs a
@@ -1525,8 +1563,12 @@ Matrix rows PTR1–PTR11; invariant `remote_tour_contract`.
   configuration (the `unlock` hook belongs to the presence auto-unlock and is optional here):
 
   ```sh
-  exec swayidle -w lock 'swaylock-presence &' unlock 'pkill -USR1 swaylock'
+  exec swayidle -w lock 'swaylock-presence &' unlock 'pkill -x -USR1 swaylock'
   ```
+
+  Keep the `-x` (`pkill -x -USR1 swaylock-plugin` for `swaylock-plugin`): without it `pkill`
+  also kills the `swaylock-presence` wrapper, which then never clears `LockedHint`; the page keeps showing `Locked` for an open desktop and `POST /api/lock`
+  answers `409 already_locked`.
 
   A desktop that ignores the signal yields `202 lock_requested` and no `locked`: the page then
   reports "The desktop did not confirm the lock (LockedHint unchanged)" after 5 s.
@@ -1703,6 +1745,8 @@ the PC is unreachable (off, asleep, or Tailscale disconnected).
 | `allowed_logins` | yes | — | 1..=8 Tailscale logins (`Tailscale-User-Login` values), printable ASCII, compared case-insensitively; empty → the service refuses to start |
 | `allowed_hosts` | no | `[]` (any valid `*.ts.net` name) | 0..=4 DNS names accepted as the effective host (`X-Forwarded-Host`, or `Host`) (lowercased, no port, no scheme) |
 | `allow_unlock` | no | `false` | TOML boolean; `true` enables `POST /api/unlock` (section 2a); any other type → refused; without `rp_id` every unlock is refused (a warning is logged at start-up) |
+| `allow_lock` | no | `true` | TOML boolean; `false` turns the remote lock off on every path (`403 lock_disabled`, GitHub #607); any other type → refused |
+| `allow_lock_funnel` | no | `true` | TOML boolean; `false` keeps the remote lock on the tailnet only (`403 lock_tailnet_only` over Funnel); any other type → refused |
 | `rp_id` | no | absent (passkeys off) | the full node name `<pc>.<tailnet>.ts.net` (lowercased, at least two labels before `.ts.net`, no port, no scheme; a member of `allowed_hosts` when that list is set); the WebAuthn relying party, origin `https://<rp_id>` |
 | `allow_funnel` | no | `false` | TOML boolean; `true` accepts `Tailscale-Funnel-Request: ?1` requests (section 2b); requires `rp_id` |
 | `credentials_path` | no | `<dir of remote.toml>/remote-passkeys.json` | absolute path of the passkey store, at most 4096 bytes |
@@ -1715,6 +1759,7 @@ the PC is unreachable (off, asleep, or Tailscale disconnected).
 | `push_previews` | no | `"detailed"` | `"detailed"` (source, account, counts) or `"generic"` (fixed text on the lock screen) |
 | `camera_view` | no | `false` | TOML boolean; `true` enables the live camera view (section 2f); requires `rp_id`, and the daemon must allow it (`[preview] enabled`, `allowed_uids`, `remote_view`) |
 | `camera_view_funnel` | no | `false` | TOML boolean; `true` also allows the view over Funnel; requires `camera_view = true` and `allow_funnel = true` |
+| `camera_view_unlocked` | no | `false` | TOML boolean; `false`: a view starts and runs only while the owner's session is locked (`409 session_unlocked`, section 2f, GitHub #595); `true` also allows it while unlocked |
 | `camera_max_view_s` | no | `120` | 10..=300; maximum duration of one view in seconds |
 | `camera_fps` | no | `5` | 1..=10; frames per second sent to the phone |
 | `camera_width` | no | `640` | `640` (source size, at most 640x480) or `320` (2x downscale); any other value → refused |
@@ -1750,8 +1795,8 @@ nothing is written.
 | `GET /`, `/index.html`, `/app.js`, `/style.css`, `/manifest.webmanifest`, `/icon.svg`, `/apple-touch-icon.png`, `/icon-192.png`, `/icon-512.png`, `/icon-maskable-512.png`, `/badge-96.png` | the embedded page (strict CSP `default-src 'self'`, no inline script, no CDN) |
 | `GET /api/status` | `200 application/json` `{state, active, idle, idle_since_unix_s, checked_unix_ms}`; one fresh logind read |
 | `GET /api/events` | `200 text/event-stream`; first event = the stream's own fresh read; then an event on every change and a keep-alive at least every 15 s; `503` beyond 4 streams; closed after 30 min (the browser reconnects). With the battery level on, an `event: battery` follows the first status (and alerts) event, then one on every change of the battery view (section 2g) |
-| `POST /api/lock` | `202 {"result":"lock_requested"}`, `409 no_session` / `already_locked`, `429 rate_limited` (one lock per 2 s), `503 unavailable` |
-| `POST /api/unlock` | JSON assertion body (section 2a). `403 unlock_disabled` (default), `403 passkeys_not_configured`, `403 passkey_required` (no body), `403 passkey_rejected`, `400 bad_request`, `413 body_too_large`, `202 {"result":"unlock_requested"}`, `409 no_session` / `already_unlocked`, `429 rate_limited` (one unlock per 2 s, independent of the lock; or the failure lockout), `503 unavailable` / `store_unavailable` |
+| `POST /api/lock` | `202 {"result":"lock_requested"}`, `403 lock_disabled` (`allow_lock = false`) / `lock_tailnet_only` (`allow_lock_funnel = false`, Funnel), `409 no_session` / `already_locked`, `429 rate_limited` (one lock per 2 s and per caller: the tailnet, or one Funnel web session), `503 unavailable`; every accepted lock logs `remote lock requested` |
+| `POST /api/unlock` | JSON assertion body (section 2a). `403 unlock_disabled` (default, or the kill switch), `403 passkeys_not_configured`, `403 passkey_required` (no body), `403 passkey_rejected`, `400 bad_request`, `413 body_too_large`, `202 {"result":"unlock_requested"}`, `409 no_session` / `already_unlocked`, `429 rate_limited` (one unlock per 2 s, independent of the lock; or the failure lockout), `503 unavailable` / `store_unavailable` |
 | `GET /api/auth/state` | `{"mode":"tailnet"\|"funnel","authenticated",…}`; an anonymous Funnel caller gets only `{"mode":"funnel","authenticated":false}` |
 | `POST /api/auth/login/options`, `POST /api/auth/login/verify` | Funnel only: passkey login (`200 logged_in` + `Set-Cookie`), `403 passkey_rejected`, `409 no_passkey`, `429 rate_limited` / `too_many_sessions`, `503 busy` |
 | `POST /api/auth/logout` | Funnel only: `200 logged_out`, clears the cookie |
@@ -1770,8 +1815,8 @@ nothing is written.
 | `POST /api/push/test` | no body; `X-Soos-Action: push-test`: `202 test_queued`, `409 no_subscriptions`, `429 rate_limited` (one per 10 s), `403`, `503` as above |
 | `GET /api/camera` | tailnet, or Funnel with a session: `200 {enabled, reachable, state, max_view_s, fps, width}`; `state` is `disabled`, `idle`, `pending`, `starting` or `streaming` (no cooldown state since 2026-10-07); never a token or a frame property |
 | `POST /api/auth/camera/options` | `X-Soos-Action: camera-options`, `Origin` = `https://<rp_id>`: a `CameraView` challenge (`200 {allow_credentials, challenge, rp_id, timeout_ms}`, `allow_credentials` as for the unlock options), `403 forbidden` / `camera_disabled` / `camera_tailnet_only` / `passkeys_not_configured`, `409 no_passkey`, `429 rate_limited` / `too_many_challenges`, `503 unavailable` / `store_unavailable` |
-| `POST /api/camera/start` | `X-Soos-Action: camera-view`, JSON assertion body (section 2f): `200 {"result":"view_ready","stream_path":"/api/camera/stream/<token>","token_ttl_ms":10000,…}`, `403 forbidden` / `camera_disabled` / `camera_tailnet_only` / `passkeys_not_configured` / `passkey_required` / `passkey_rejected`, `400 bad_request`, `413 body_too_large`, `409 view_in_progress`, `429 rate_limited`, `503 unavailable` / `store_unavailable` |
-| `GET /api/camera/stream/<token>` | `X-Soos-Action: camera-stream`: `200 application/octet-stream` (`soosframe` JPEG parts until the view ends), or before the head `403 forbidden` / `camera_disabled` / `camera_tailnet_only` / `view_token_rejected` / `camera_refused`, `503 camera_unavailable` / `camera_format_unsupported`; `HEAD` → `405` |
+| `POST /api/camera/start` | `X-Soos-Action: camera-view`, JSON assertion body (section 2f): `200 {"result":"view_ready","stream_path":"/api/camera/stream/<token>","token_ttl_ms":10000,…}`, `403 forbidden` / `camera_disabled` (also the kill switch) / `camera_tailnet_only` / `passkeys_not_configured` / `passkey_required` / `passkey_rejected`, `400 bad_request`, `413 body_too_large`, `409 view_in_progress` / `session_unlocked` / `no_session`, `429 rate_limited`, `503 unavailable` / `store_unavailable` |
+| `GET /api/camera/stream/<token>` | `X-Soos-Action: camera-stream`: `200 application/octet-stream` (`soosframe` JPEG parts until the view ends), or before the head `403 forbidden` / `camera_disabled` (also the kill switch) / `camera_tailnet_only` / `view_token_rejected` / `camera_refused`, `503 camera_unavailable` / `camera_format_unsupported`; `HEAD` → `405` |
 | `POST /api/camera/stop` | no body; `X-Soos-Action: camera-stop`: `200 stopped` / `no_view`, `403 forbidden` / `camera_disabled` |
 | `HEAD` of a `GET` route | same headers, empty body |
 
@@ -1807,9 +1852,10 @@ reason classes.
 | Status stays `Unlocked` while the screen is locked | The desktop does not set `LockedHint` (sway family without the wrapper) | Section 3, first bullet |
 | "Lock requested…" then "The desktop did not confirm the lock (LockedHint unchanged)" | The desktop ignores the logind `Lock` signal, or the locker runs without the `SetLockedHint` wrapper | Section 3, second bullet |
 | `POST /api/lock` answers `429` | A lock was accepted less than 2 s ago | Wait and retry |
-| `POST /api/lock` answers `409` | `no_session` (see above) or `already_locked` | Nothing to do |
+| `POST /api/lock` answers `409` | `no_session` (see above) or `already_locked` | Nothing to do if the screen is really locked. If it is not, the desktop reports a stale or forged `LockedHint` (section 8): check the wrapper of section 3 (`pkill -x`, single instance), then lock at the PC |
+| `POST /api/lock` answers `403 lock_disabled` / `lock_tailnet_only` | `allow_lock = false`, or `allow_lock_funnel = false` on a Funnel request | Section 5 |
 | `POST /api/unlock` answers `403 unlock_disabled` | `allow_unlock` is absent or `false` | Section 2a, if you accept its risk |
-| "Unlock requested…" then "The desktop did not confirm the unlock (LockedHint unchanged)" | logind emitted `Unlock` but the locker ignored it (no `swayidle` `unlock` hook), or the wrapper did not clear `LockedHint` | Section 3; check `swayidle` runs with `unlock 'pkill -USR1 swaylock'` |
+| "Unlock requested…" then "The desktop did not confirm the unlock (LockedHint unchanged)" | logind emitted `Unlock` but the locker ignored it (no `swayidle` `unlock` hook), or the wrapper did not clear `LockedHint` (an unanchored `pkill` also killed the wrapper) | Section 3; check `swayidle` runs with `unlock 'pkill -x -USR1 swaylock'` and the wrapper of `Docs/DISTRIBUTION_DEPLOYMENT.md` §5.5 |
 | `GET /api/events` answers `503` | Four streams are already open (old suspended tabs; two at most over Funnel) | Close other tabs; a stream ends by itself after 30 min |
 | `POST /api/unlock` answers `403 passkey_required` | The request carried no passkey assertion (an old "Unlock PC" shortcut, section 4) | Unlock from the web page (passkey check) |
 | `403 passkeys_not_configured` | `rp_id` is not set | Section 2b |
@@ -1858,7 +1904,27 @@ reason classes.
   or the 30 min stream lifetime elapses; with four slots, the owner's own reconnects are the only
   consumer. The page shows `Unreachable` when no event arrived for 45 s (measured on the phone
   from the last event's arrival, not from `checked_unix_ms`).
-- The status is only as truthful as the desktop's `LockedHint` (section 3).
+- The status is only as truthful as the desktop's `LockedHint` (section 3). Any process of the
+  owner's session, so anyone sitting at the unlocked desktop, can set it to `true` with one
+  `busctl` call: the page then shows `Locked`, *Lock now* is disabled and `POST /api/lock`
+  answers `409 already_locked` without calling `LockSession` (security review 2026-11-10,
+  GitHub #613). Remote lock is no defence against someone already at the unlocked session (they
+  could also stop the locker hook); the `409` guard is kept on purpose, because a second
+  `Lock` signal on a locked wlroots session would start a second wrapper (GitHub #539).
+- Remote lock needs no passkey (ADR 2026-10-05): whoever holds a tailnet login or a Funnel web
+  session can re-lock the desktop every 2 s. Each accepted lock logs `remote lock requested`;
+  `allow_lock = false` (or `allow_lock_funnel = false` for Funnel) turns it off, and
+  `soos-remote passkeys remove N` drops the sessions of a passkey (GitHub #607).
+- A stolen Funnel session cookie can acknowledge (and so remove from the page) the
+  failed-password alerts without a passkey (security review 2026-11-10, GitHub #563, kept as a
+  residual: the acknowledgement deletes the entries by owner decision of 2026-10-06). Push
+  notifications already delivered and the system journal keep the attempts.
+- Remote unlock does not apply the presence account guard (`pam_faillock` tally, account or
+  password expiry, locked password): the service runs as the owner and cannot read them. An
+  administrator who locks an account should end its sessions; `/etc/soos/disabled` stops
+  remote unlock at once (section 2a; GitHub #637).
+- The locked-session rule of the camera view is enforced by `soos-remote` only; the daemon
+  serves any active local seat session of the owner (GitHub #595, follow-up).
 - Identity headers are trusted because `tailscaled` strips client copies (verified on Tailscale
   1.102.4): a downgrade of `tailscaled` below 1.102.4, or a future release that stops stripping
   them, re-opens the forged-header risk, and the service cannot detect the proxy version.
@@ -1930,7 +1996,8 @@ reason classes.
   - Pixels transit `tailscaled` (and, over Funnel, Tailscale's relays, TLS terminated on the
     PC); kernel socket buffers and `tailscaled`'s memory are outside soos' control; the phone
     can screen-record.
-  - The camera LED is the only local indicator; there is no on-screen indicator.
+  - There is no on-screen indicator, and the camera LED does not reveal a view while presence
+    scans keep the camera on (section 2f "Awareness", GitHub #591).
   - The daemon reads the peer cgroup by PID after `SO_PEERCRED`; PID reuse within a connection
     is theoretically possible and only affects this administrative classification.
 - Battery level (section 2g): the value is only as fine as the kernel and the firmware report

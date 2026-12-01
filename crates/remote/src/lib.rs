@@ -111,8 +111,12 @@ pub const RESPONSE_WRITE_TIMEOUT_MS: u64 = 2000;
 pub const SSE_KEEPALIVE_MS: u64 = 15_000;
 /// Longest stream lifetime (30 min); the browser reconnects.
 pub const MAX_SSE_STREAM_MS: u64 = 1_800_000;
-/// Minimum interval between two accepted lock requests; sooner → `429`.
+/// Minimum interval between two accepted lock requests of one caller (the tailnet, or one
+/// Funnel web session); sooner → `429` (security review 2026-11-10, GitHub #607).
 pub const MIN_LOCK_INTERVAL_MS: u64 = 2000;
+/// The global soos kill switch, the same flag as `pam_soos.so` and `soos-daemon`: while any
+/// entry exists here, remote unlock and the remote camera view are refused (GitHub #637).
+pub const KILL_SWITCH_PATH: &str = "/etc/soos/disabled";
 /// Bound of every logind method call.
 pub const DBUS_CALL_TIMEOUT_MS: u64 = 500;
 /// Bound of the system bus connection.

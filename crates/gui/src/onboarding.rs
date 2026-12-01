@@ -138,8 +138,8 @@ impl Feature {
     pub fn when_off(self) -> &'static str {
         match self {
             Self::FaceUnlock => {
-                "Off: soos stops checking faces everywhere, presence auto-unlock stops too, \
-                 and only passwords are used."
+                "Off: soos stops checking faces everywhere; presence auto-unlock, phone unlock \
+                 and the phone camera view stop too, so only passwords unlock this PC."
             }
             Self::PresenceUnlock => {
                 "Off: the session stays locked until you unlock it yourself; face unlock at a \

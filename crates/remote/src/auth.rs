@@ -35,7 +35,7 @@ use crate::{
     AUTH_FAILURE_WINDOW_MS, MAX_ANONYMOUS_BODY_READS, MAX_ANONYMOUS_BODY_READS_PER_HINT,
     MAX_ANONYMOUS_FUNNEL_CONNECTIONS, MAX_AUTH_FAILURES, MAX_CLIENT_DATA_JSON_BYTES,
     MAX_CLIENT_HINTS, MAX_CREDENTIAL_ID_BYTES, MAX_FUNNEL_CONNECTIONS, MAX_FUNNEL_SSE_STREAMS,
-    MAX_OPTIONS_PER_WINDOW, MAX_SIGNATURE_BYTES, OPTIONS_WINDOW_MS,
+    MAX_OPTIONS_PER_WINDOW, MAX_SIGNATURE_BYTES, MAX_WEB_SESSIONS, OPTIONS_WINDOW_MS,
 };
 
 /// CSPRNG seam. Production: `getrandom::fill`; tests inject a failing or scripted source.
@@ -109,8 +109,10 @@ pub enum LimitKey {
     /// Tailnet caller (register, unlock options, unlock, camera view), one key per allowed
     /// login (review PTSN-03, GitHub #584).
     Tailnet(TailnetCaller),
-    /// Funnel caller holding a valid web session (unlock options, unlock).
-    FunnelSession,
+    /// Funnel caller holding a valid web session (unlock options, unlock, camera), one bucket
+    /// per session (the SHA-256 of its token; security review 2026-11-10, GitHub #607): one
+    /// session's failures never lock another session out.
+    FunnelSession([u8; 32]),
     /// Anonymous Funnel caller (login options, login verify), one bucket per client hint.
     FunnelAnonymous(ClientHint),
 }
@@ -119,9 +121,39 @@ impl fmt::Debug for LimitKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Tailnet(_) => f.write_str("LimitKey::Tailnet(<redacted>)"),
-            Self::FunnelSession => f.write_str("LimitKey::FunnelSession"),
+            Self::FunnelSession(_) => f.write_str("LimitKey::FunnelSession(<redacted>)"),
             Self::FunnelAnonymous(_) => f.write_str("LimitKey::FunnelAnonymous(<redacted>)"),
         }
+    }
+}
+
+/// Before a new session key is inserted: drops the session windows that ended, then, when
+/// `MAX_WEB_SESSIONS` session keys remain, the one with the oldest start (only
+/// `MAX_WEB_SESSIONS` sessions can be valid at once, and a key of a session that is gone can
+/// never be presented again).
+fn make_room_for_session_key(map: &mut HashMap<LimitKey, Window>, now: Instant, length: Duration) {
+    map.retain(|key, window| {
+        if matches!(key, LimitKey::FunnelSession(_)) {
+            window.roll(now, length);
+            window.started.is_some()
+        } else {
+            true
+        }
+    });
+    let sessions = map
+        .keys()
+        .filter(|key| matches!(key, LimitKey::FunnelSession(_)))
+        .count();
+    if sessions < MAX_WEB_SESSIONS {
+        return;
+    }
+    let oldest = map
+        .iter()
+        .filter(|(key, _)| matches!(key, LimitKey::FunnelSession(_)))
+        .min_by_key(|(_, window)| window.started)
+        .map(|(key, _)| *key);
+    if let Some(key) = oldest {
+        map.remove(&key);
     }
 }
 
@@ -160,7 +192,8 @@ pub struct AuthState {
     /// The credential store (`None` when no path was resolved: every passkey route then
     /// answers `503 store_unavailable`).
     pub store: Option<CredentialStore>,
-    /// `Tailnet` and `FunnelSession` windows (exactly 2 keys).
+    /// `Tailnet` and `FunnelSession` windows (at most one tailnet key per allowed login plus
+    /// at most `MAX_WEB_SESSIONS` session keys per map).
     options_windows: HashMap<LimitKey, Window>,
     failure_windows: HashMap<LimitKey, Window>,
     /// Anonymous buckets, at most `MAX_CLIENT_HINTS`.
@@ -209,11 +242,24 @@ impl AuthState {
     ) -> Option<&mut Window> {
         let hint = match key {
             LimitKey::FunnelAnonymous(hint) => hint,
-            LimitKey::Tailnet(_) | LimitKey::FunnelSession => {
+            LimitKey::Tailnet(_) => {
                 let map = match limiter {
                     Limiter::Options => &mut self.options_windows,
                     Limiter::Failures => &mut self.failure_windows,
                 };
+                return Some(map.entry(key).or_default());
+            }
+            LimitKey::FunnelSession(_) => {
+                let (map, length) = match limiter {
+                    Limiter::Options => (&mut self.options_windows, options_window()),
+                    Limiter::Failures => (&mut self.failure_windows, failure_window()),
+                };
+                if !map.contains_key(&key) {
+                    if !create {
+                        return None;
+                    }
+                    make_room_for_session_key(map, now, length);
+                }
                 return Some(map.entry(key).or_default());
             }
         };

@@ -334,11 +334,17 @@ observe presence alone.
 Plain `swaylock` and `hyprlock` never set `LockedHint` and never listen to logind, so presence
 never scans for them (expected: no `Presence scan finished` line at all). Install the wrapper
 and the `swayidle` hooks of `Docs/DISTRIBUTION_DEPLOYMENT.md` §5.5 (for `hyprlock`, use
-`hyprlock` in the wrapper and `pkill -USR1 hyprlock` as the `unlock` hook), then:
+`hyprlock` in the wrapper and `pkill -x -USR1 hyprlock` as the `unlock` hook; the `-x` keeps the
+hook from killing the `swaylock-presence` wrapper, GitHub #517), then:
 1. Lock with `loginctl lock-session`. Check `LockedHint` as in the KDE procedure (`b true`).
 2. **Test Case 1 (Unlock Hook)**: leave, return and face the camera.
    - **Expected Result**: The journal shows the unlock line, `swayidle` runs its `unlock` hook,
-     the locker exits, and the wrapper sets `LockedHint` back to `b false`.
+     the locker exits, and the wrapper sets `LockedHint` back to `b false`. Check the hint
+     explicitly after the presence unlock (`b false`) and that `pgrep -fl swaylock-presence`
+     lists nothing; then lock again and check that presence scans the new lock period.
+   - **Test Case 1b (Double Lock)**: with the screen locked, run `loginctl lock-session` twice.
+     **Expected Result**: the second wrapper exits at once (single instance), `LockedHint` is
+     still `b true`, and the screen stays locked by the first locker (GitHub #539).
 3. **Test Case 2 (Missing Hook)**: run `swaylock -C /dev/null -c 000000` directly, without the
    wrapper.
    - **Expected Result**: No scan and no unlock; the camera stays off until a password (or an

@@ -1307,7 +1307,7 @@ presence_report() {
 
 presence_state() {
     if [[ -e "${KILL_SWITCH}" || -L "${KILL_SWITCH}" ]]; then
-        printf 'everything off (%s present: face PAM and presence auto-unlock stopped)' "${KILL_SWITCH}"
+        printf 'kill switch on (%s present: face PAM, presence auto-unlock, phone unlock and camera view stopped)' "${KILL_SWITCH}"
     elif [[ -e "${PRESENCE_FLAG}" || -L "${PRESENCE_FLAG}" ]]; then
         printf 'auto-unlock off (%s present; --presence on enables it)' "${PRESENCE_FLAG}"
     else
