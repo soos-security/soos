@@ -1,164 +1,193 @@
 # Candid Review Report
 
 - **Date**: 2026-12-01
-- **Target Branch**: `fix/remote-passkey-visibility`
-- **Base (merge-base)**: `a8a26a5`
-- **Reviewed-Diff-Fingerprint**: `dd49bcb68dc280abde5d4c38b7336be7ae2ffa026adaf2e5d04e8a9f70734442`
+- **Target Branch**: `fix/install-lifecycle`
+- **Base (merge-base)**: `5cdd9c8`
+- **Review round**: 4 (fresh review after the rebase onto `origin/main` `5cdd9c8`, which brought
+  batch 10 into the same RPM `%post` block; the round 3 fingerprint `13bc288c...` is void)
+- **Reviewed-Diff-Fingerprint**: `69055370215961af3159be83454c7b29294853f12bb2c695f7e661b3d91522c8`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-  `AI/architect_spec_remote_passkey_visibility.md`, `AI/walkthroughs/257_remote_passkey_visibility.md`,
-  `Docs/REMOTE_COMPANION.md`, `crates/remote/assets/app.js`, `crates/remote/assets/sw.js`,
-  `crates/remote/src/audit.rs`, `crates/remote/src/config.rs`, `crates/remote/src/credentials.rs`,
-  `crates/remote/src/lib.rs`, `crates/remote/src/logging.rs`, `crates/remote/src/main.rs`,
-  `crates/remote/src/passkey_watch.rs`, `crates/remote/src/push.rs`, `crates/remote/src/routes.rs`,
-  `crates/remote/src/server.rs`, `crates/remote/tests/activity_push_tests.rs`,
-  `crates/remote/tests/log_filter_tests.rs`, `crates/remote/tests/passkey_visibility_server_tests.rs`,
-  `crates/remote/tests/passkey_watch_tests.rs`, `packaging/soos-remote.service`,
-  `tests/invariants/src/lib.rs`, `tests/invariants/src/remote_passkey_visibility_contract.rs`
+  `AI/architect_spec_install_lifecycle.md`, `AI/walkthroughs/263_install_lifecycle.md`,
+  `Docs/DISTRIBUTION_DEPLOYMENT.md`, `Docs/PACKAGING_AND_PROVISIONING.md`,
+  `Docs/REMOTE_COMPANION.md`, `README.md`, `packaging/arch/soos.install`,
+  `packaging/debian/postinst`, `packaging/debian/postrm`, `packaging/rpm/soos.spec`,
+  `scripts/install_remote.sh`, `scripts/setup.sh`, `scripts/uninstall.sh`,
+  `tests/docker/test_packages.sh`, `tests/invariants/src/install_lifecycle_contract.rs`,
+  `tests/invariants/src/lib.rs`
 
 ## 1. Executive Summary
 
-Rebind after the rebase onto `origin/main` `a8a26a5` (adds #657, #651, #649, #650, #659). The
-previous APPROVED review (pre-rebase tip `f1162c6`, merge-base `0cd12be`) is carried over
-because the change set is proven identical: `git diff 0cd12be f1162c6` and `git diff a8a26a5
-HEAD`, excluding the two reports and ignoring context, hunk, index and header lines, are
-byte-identical over the same 26 files (one blank line before this branch's section of
-`AI/VERIFICATION_MATRIX.md`, lost while resolving the append-only conflict, was restored).
-Batch 2 (#651) changed `crates/remote` under this diff: `LimitKey::Tailnet` now carries a
-`TailnetCaller`, `ChallengeBinding::Tailnet` was added, `RequestContext` gained `tailnet`, and
-the harness `Options` gained `extra_logins`. This branch never names `LimitKey::Tailnet`; its
-`fail_unlock(key, class)` receives `ctx.unlock_key()` (now the per-login key, so the lockout
-audit line follows the per-login limiter), and its new tests build `Options` with
-`..Options::funnel()` / `..Options::passkeys()` and a full `RemoteConfig` in
-`activity_push_tests.rs` whose fields main did not change. `cargo test -p soos-remote
---all-features` on the rebased tree: 49 test binaries, 493 passed, 0 failed, 0 ignored.
+Security review batch 7 (GitHub #484; findings #534, #535, #536, #556, #557, #576, #599, #606,
+#643). The diff is confined to installer, uninstaller and packaging shell code, one new
+invariant test module (ILC1-ILC12), one added Debian purge case in the Docker package test, and
+documentation. No Rust production crate, no PAM module code and no IPC code is touched.
 
-Original review summary follows.
+Each of the nine findings maps to a concrete change and to at least one ILC test. I re-ran the
+whole `soos-invariants` suite (949 passed) and the `soos-admin-cli` shell tests that drive
+`uninstall.sh` (`network_lock_shell_tests`, `gdm_tests`: all pass). To check that the new tests
+are real contracts, I temporarily restored the `origin/main` versions of the seven changed
+script and packaging files and re-ran the ILC module: 21 of 25 tests fail, and the 4 that pass
+are by design negative controls or checks that do not depend on the fix (ILC3 substack and
+jump-free controls, ILC4 documented Arch backup restore which `origin/main` also restored, ILC5
+static "never drives the user manager", ILC12 docs). The working tree was restored afterwards.
 
-Fresh, independent review after the rebase onto `origin/main` `3f7fbf5` (the previous report's
-fingerprint is void). The diff implements security review batch 1 (GitHub #478, findings #566,
-#567, #569, #585, #608, #611) in `crates/remote` only: a passkey-set watch with a persisted
-baseline (`remote-passkeys-seen.json`), a counts-only activity Web Push notice (passkey added or
-removed, accepted Funnel unlock), attributed audit lines (`path`, 8-hex `credential`
-fingerprint), new refusal / lockout / lock audit lines, a log filter fixed in code plus
-`UnsetEnvironment=RUST_LOG`, an authenticated `GET /api/passkeys`, a passkeys card and
-purpose-named passkey prompts in the web app, and documentation. No PAM, FFI, daemon or protocol
-code is touched. No existing test is modified. `cargo test -p soos-remote`, `cargo test -p
-soos-invariants` (929 passed), `cargo fmt --check` and `cargo clippy -p soos-remote -p
-soos-invariants --all-targets -D warnings` are green in this worktree.
+No CRITICAL or MAJOR finding. Three MINOR observations are recorded below.
 
-Two items of the issue's "What to change" list are not implemented and are closed with a written
-rationale in ADR 2026-11-20 item (3) and (7): the Funnel login and camera-start notices (existing
-owner-decision tests pin "no push" there) and the `enroll-code` step-up (same-uid code can write
-the store directly, as the #585 verifier notes also state). The issue's definition of done allows
-a written rationale; these are recorded as owner follow-ups, not defects of this diff.
+**Round 4 (rebase onto `5cdd9c8`).** I compared the added/removed lines of every file of this
+diff with those of the round 3 diff (`0cd12be..5d95371`): they are identical for every file
+except `packaging/rpm/soos.spec` (and the two review reports). The only substantive change is
+the conflict resolution in RPM `%post`, which merges batch 10 (local-accounts-only comment,
+`sssd`/`winbind`/`nis` warning, PSK10b: no warning when `authselect current` succeeds with an
+empty output) with this batch's durable record (ILC7). The outer test is now
+`if current="$(authselect current --raw 2>/dev/null)"; then`: in POSIX `sh` and `bash` the
+status of an assignment-only command is that of its command substitution, so the `else`
+branch (warning "'authselect current' failed; nothing was recorded for the rollback.") runs
+only on a failing `authselect current`. I extracted the macro-expanded fragment and ran it
+under `sh` and `bash` with a stub: `local with-faillock` -> recorded, silent; empty output with
+status 0 -> nothing recorded, silent (PSK10b); failing `current` -> nothing recorded, warning
+(ILC7); `custom/soos with-faillock` -> nothing recorded, silent; `sssd with-sudo` -> recorded
+and the directory-host warning. Every run exits 0 (an RPM scriptlet failure cannot abort the
+transaction), no `--force` is run in `%post`, and `%preun`/`%postun` are byte-identical to
+round 3. One documentation drift was fixed in this round: `AI/architect_spec_install_lifecycle.md`
+§3 still described the pre-rebase `&& [ -n "${current}" ]` test; it now states that an empty
+selection records nothing without a warning (batch 10). No test file changed in the rebase.
 
 ## 2. Test Changes (mechanical listing from step 3)
 
-- Test files touched: four new files under `crates/remote/tests/`, one new invariant module
-  `tests/invariants/src/remote_passkey_visibility_contract.rs`, and `tests/invariants/src/lib.rs`
-  (seven added lines: the `mod` declaration and its doc comment).
-- Removed or changed assertions / `#[test]` / `proptest!` / `#[should_panic]`: **none**.
-- New escape hatches (`#[ignore]`, `#[cfg(any())]`, `should_panic`, tolerance, epsilon): **none**.
-- Inline `mod tests` added or removed: **none**.
-- Every removed line of the patch under a test path: **none**.
+- Round 4: the test files of this diff (`tests/docker/test_packages.sh`,
+  `tests/invariants/src/install_lifecycle_contract.rs`, `tests/invariants/src/lib.rs`) carry
+  exactly the same added/removed lines as in round 3; the rebase changed no test. The
+  invariants suite passed on the rebased tree (981 tests, run after the conflict resolution), PSK10b and ILC7 included.
+- Test files touched: `tests/docker/test_packages.sh` (12 lines added),
+  `tests/invariants/src/install_lifecycle_contract.rs` (new file, 1349 lines),
+  `tests/invariants/src/lib.rs` (7 lines added: module registration).
+- Removed or changed assertions (`^-` lines with `assert`, `#[test]`, `proptest!`,
+  `#[should_panic]`): **none**.
+- New escape hatches (`#[ignore]`, `#[cfg(any())]`, `should_panic`, tolerance, epsilon):
+  **none**. The two hits of the grep are prose ("jump tolerance" in the ADR and in a test
+  name), not escape hatches.
+- Inline test modules (`mod tests` lines added or removed): **none**.
+- `tests/docker/test_packages.sh`: purely additive; the existing `dpkg -r soos` step and its
+  checks are unchanged; a new install + `dpkg --purge` step asserts that `master.key`,
+  `evidence.key`, `biometrics`, `evidence` and `models` are gone.
 
-Conclusion: no test weakened. The new tests reference new public items (`service_filter`,
-`PasskeyWatch`, `diff_passkey_sets`, `activity_payload`, `Route::Passkeys`, new audit lines), so
-they fail (do not compile or assert) without the production change.
+No existing test was modified, weakened or deleted.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- Direct file edit while running (PUID-01): `test_rpv_direct_store_edit_pushes_one_notice`
-  writes a planted record, triggers one store read, and asserts exactly one `WARN passkey set
-  changed added=1 removed=0` line and one activity push; later reads report nothing. PASS.
-- Registration (PPHY-01): `update_locked` clears the cache, then `register_verify` calls
-  `auth.revoke()`, which re-reads the store, so the watch sees the new id at once
-  (`test_rpv_registration_pushes_passkey_added`). PASS.
-- Change while stopped: `serve` calls `revoke()` once before accepting requests; the baseline
-  diff reports it (`test_rpv_change_while_stopped_is_reported_at_start`). Push is active at that
-  point (`PushRuntime::active` is set at construction, before `Shared::new`). PASS.
-- Baseline edge cases: missing → silent record; malformed, oversized, wrong owner/mode, symlink →
-  empty set, everything reported as added and the file rewritten; duplicate digests rejected;
-  `MAX_PASSKEYS * 67 + 64 <= 1024` const-asserted. PASS.
-- Funnel vs tailnet unlock: only `PathClass::Funnel` queues a notice, and only after
-  `unlock_session` returned `Ok`; merging within 60 s is tested. PASS.
-- `/api/passkeys` gating: not in `is_funnel_public`, so an anonymous Funnel caller gets `403
-  login_required` (tested); `GET|HEAD` only, `405` otherwise (tested); response carries number,
-  time, backup class and fingerprint only (tested against id, key, handle, transports). PASS.
-- Scope: everything is in `crates/remote`, its docs, unit file and invariants; no unrelated
-  change. PASS (deferrals noted in section 1).
+- **#643 / #536 (`atomic_replace`, strip copy)**: the temporary file is created in the target
+  directory, `sync` of the file and `mv` are checked, the directory `sync` is the function's
+  return status. Every caller (backup restore, snapshot restore, jump-free strip) is now in an
+  `if` and marks `PAM_ROLLBACK_INCOMPLETE` on failure; none relies on `set -e`. The strip copy
+  moved from `/tmp` to the PAM directory, its `grep` status (above 1 is an error) and its line
+  count (`grep -cvE` of the original vs `grep -c ''` of the copy) are compared. Scenario: a
+  `grep` stub that exits 2 with no output -> ILC1 shows the file and `pam_soos.so` kept, exit 1.
+  Scenario: a `sync` stub that always fails -> ILC2 shows the file untouched, no
+  `.soos-rollback.*` left. PASS.
+- **#576 (stale backups)**: `strip_soos_rules` removes the `soos-admin gdm enable` managed
+  block (markers pinned to `crates/admin-cli/src/gdm.rs` by ILC4) and active `pam_soos.so`
+  lines, failing on an unbalanced block. `backup_keeps_current_rules` is a correct greedy
+  subsequence test on normalized active rules (an empty current file is handled via
+  `FILENAME`). The jump-tolerance path `backup_differs_only_by_soos_jumps` requires equal rule
+  shape (with `=<digits>` masked) in number and order, refuses any managed block,
+  `include`/`substack`/`@include` or unparsable line, and checks that every differing jump
+  lands on the same non-soos rule in both files (`land()` counts same-type rules; a jump past
+  the end fails). Scenarios tried: an administrator jump retargeted, a rule added next to the
+  soos line, a rule reordered -> all refused (ILC4 jump tolerance test); the documented Arch
+  `system-auth` edit -> restored. A backup whose original is gone is no longer resurrected.
+  Accepted residual (documented in the ADR): a rule removed by the administrator after the
+  backup comes back; no gate is dropped. PASS.
+- **#535 (include parents)**: `pam_included_by_jumping_parent` follows `include` and
+  `@include` upwards across `/etc/pam.d`, `/usr/lib/pam.d` and `/usr/etc/pam.d` for at most 8
+  rounds and fails closed at the bound; `substack` parents are excluded (correct: a parent jump
+  skips a substack as one module). Associative-array subscripts come from file content but
+  are not re-evaluated in bash associative arrays, so there is no injection. A jump inside a
+  comment over-approximates in the fail-closed direction. PASS.
+- **#534 (authselect)**: `uninstall.sh` no longer falls back to a stock profile; an empty or
+  `custom/soos*` record keeps `custom/soos` and prints the manual command (ILC6). RPM `%post`
+  writes the record via `mktemp` + `sync` + `mv` and warns with the manual command on any
+  failure; `%preun` tries the recorded selection with stderr visible and announces any stock
+  fallback as feature-less (ILC7). Keeping a fallback in `%preun` is justified (rpm deletes the
+  custom profile files right after the scriptlet, GitHub #145). PASS.
+- **#556 (purge)**: Debian `postrm purge` destroys `master.key`, `evidence.key` and
+  `.master.key.upgrade` first (`shred -u`, `rm -f` fallback, symlinks unlinked and never
+  followed), refuses a symlinked `/var/lib/soos`, keeps only a non-symlinked
+  `state/pam-backup`, then removes the rest. `uninstall.sh --purge-data` calls `destroy_keys`
+  before anything else. pacman and rpm print where the data and keys remain. The best-effort
+  nature of overwriting on journaling filesystems and SSDs is stated. `shred` and `find` are
+  in essential packages, so `postrm purge` has its tools. PASS.
+- **#557 (companion)**: `uninstall.sh` only tests the existence of four per-user marker paths
+  under homes from `<destdir>/etc/passwd` and a validated `SUDO_USER`; it never runs
+  `systemctl --user`, `runuser` or Tailscale (ILC5 static half). A found companion yields
+  exit 2 and no "cleanly uninstalled" banner; an incomplete PAM rollback (exit 1) still
+  dominates because it is checked first. Existing `--destdir` callers
+  (`crates/admin-cli/tests/network_lock_*`) stage no `etc/passwd`, so they still exit 0
+  (re-run: pass). PASS.
+- **#599 / #606 (update restarts)**: `install_remote.sh` `try-restart`s both user units after
+  `daemon-reload` (both units are always installed by the same function, so a "unit not
+  found" status does not arise from a normal install; a failure only warns). Debian
+  `postinst` (only with `$2` set, i.e. an upgrade), RPM `%postun` (`$1 -ge 1`), Arch
+  `post_upgrade` and `setup.sh` (after a successful or not-ready `install.sh`, bounded by
+  `SENDER_UNIT_TIMEOUT_S`, non-fatal) try-restart every enabled `soos-push-sender@<digits>`
+  instance; non-digit names never reach `systemctl`. Stopped instances stay stopped. PASS.
 
 ### PAM Concurrency & Deadlines
 
-Not affected: no file under `crates/pam` changes. The new code runs in the Tokio companion. The
-passkey-change sink runs under the auth mutex but does only a tracing call and a `std` mutex
-plus `Notify` (no await, no I/O beyond the baseline write that shares the existing synchronous
-store-read pattern). PASS.
+`crates/pam` is not touched. No Tokio, thread or blocking call is added to the PAM module.
+Shell-side `systemctl` calls in `setup.sh` are bounded by `run_bounded`. Package scriptlet
+calls are `try-restart` (a no-op for a stopped unit). PASS.
 
 ### Panic Safety & Fail-Closed
 
-- No new `unwrap`/`expect`/`panic!`/indexing in production code (`grep` of added lines outside
-  `tests/`); `encode_baseline` uses `unwrap_or_default` and the empty result is refused before
-  writing; `digest_of` uses checked arithmetic and `as_chunks`.
-- No error path reaches an unlock or a `200`: a store error on `/api/passkeys` is `503
-  store_unavailable` (tested); a baseline read error only widens what is reported; a baseline
-  write error is ignored without changing authorization. PASS.
+No Rust production code changed, so there is no new `unwrap`/`expect` in PAM or FFI paths. No
+path turns an error into `PAM_SUCCESS`. Every new uninstaller failure (write, fsync, strip,
+stale backup, jumping parent, missing temporary file) keeps `pam_soos.so` (which degrades to
+`PAM_IGNORE`) and exits 1. The test file uses `expect`/`unwrap` only in test code. PASS.
 
 ### Test Integrity & Anti-Weakening
 
-See section 2. Scenarios tried: the refusal audit gate (two rejected unlocks in one interval →
-one line; after the interval → a second line; lockout transition → exactly one `locked out`
-line; `429` refusals rate gated), the forbidden-value scan of captured logs (credential id in
-base64url and hex, user handle, login, IP, session id). These tests would fail against an
-implementation that logs every refusal, logs the id, or skips the lockout line. PASS.
+The step 3 listing shows only additions. The ILC tests are red against the pre-fix scripts
+(21 of 25 fail; the 4 passing ones are controls). They execute the real scripts
+(`uninstall.sh` with `--destdir`, `postrm`, RPM scriptlet fragments extracted from the spec)
+with stubbed `grep`, `sync`, `authselect` and `systemctl` in `PATH`, not mocks of the logic
+under test. The static halves complement but do not replace the behavioral tests. PASS.
 
 ### Memory, Bounds & Secrets
 
-- Audit lines carry only `path` (fixed vocabulary), an 8-hex prefix of SHA-256(credential id)
-  already printed by `passkeys list`, and counts. The push payload carries counts only, through a
-  fixed sentence vocabulary; generic previews hide even those. PASS.
-- Baseline file: read through `read_owned_file` (owner, mode, no-follow, size bound), written
-  through `write_atomic` under a checked parent directory, `0600` (tested, symlink tested). PASS.
-- Pending activity notice is a single merged `Option`, counts saturate; the dispatcher sends one
-  attempt per subscription with no retry or carry. Bounded. PASS.
+No secrets are logged: the uninstaller only names companion file paths and never reads them.
+Key files are destroyed, never printed. Temporary files are created with `mktemp` in
+root-owned directories and removed on every path. The include walk is bounded (8 rounds).
+PASS.
 
 ### Supply Chain & Automation
 
-No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or hook change. The unit file only adds
-`UnsetEnvironment=RUST_LOG`. PASS.
+No `Cargo.*`, `deny.toml`, `.github/` or `.githooks/` change. The `scripts/` changes add no
+download, no network access and no external tool beyond coreutils (`shred`, `sync`). PASS.
 
 ### English-Only Policy
 
-All added code, comments, docs, commit messages and report text are English; no non-ASCII
-French text in the added lines. No owner-host data: the only host-like string is the synthetic
-`pc.tail1234.ts.net` fixture. PASS.
+All added code, comments, docs, the ADR, the walkthrough and the four commit messages are in
+English. No owner-host data: the only home path in the diff is the synthetic `/home/alice`
+test fixture; nothing comes from `target/security-review/`. Commit subjects are under 72
+characters with a single scope and the required trailer. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `crates/remote/src/server.rs` (`fail_unlock` and the rejected branch of
-  `unlock_route`) — "on the transition" is evaluated per request under the auth mutex, but the
-  initial `locked_out` check and the failure recording are not one critical section; two
-  concurrent failing requests that both pass the entry check can each see `locked_out == true`
-  after recording and emit two `remote unlock locked out` lines. Bounded by the connection
-  permits; consider returning the transition from `record_failure` (was-not-locked → locked).
-- **[MINOR]** `crates/remote/src/audit.rs` `emit_attributed` — recomputes the 8-hex fingerprint
-  inline instead of reusing `credentials::credential_fingerprint`; two sources of truth for a
-  value the docs promise is identical to `passkeys list` (currently equal, and pinned by
-  `test_rpv_credential_fingerprint_is_the_list_digest_prefix` plus the audit test).
-- **[MINOR]** `crates/remote/src/passkey_watch.rs` — a missing baseline is recorded silently, so
-  a same-uid process that deletes the baseline and adds a passkey before a service restart stays
-  silent. Documented as the same-uid residual (ADR 2026-11-20 item (2), docs section 8); the
-  structural fix is the dedicated service uid follow-up of #585.
-- **[MINOR]** Issue #478 scope — Funnel login and camera-start notices and the `enroll-code`
-  step-up are deferred with a written rationale (ADR 2026-11-20 items (3) and (7)). Keep #478
-  open or file follow-ups so the owner decides them; do not close the sub-issues as fully fixed.
-- **[SUGGESTION]** `crates/remote/src/server.rs` `AuditGate` — doc comment says "tokio clock";
-  it is (`tokio::time::Instant` is imported), fine; a unit test of the gate in isolation would
-  make the interval semantics explicit.
-
-No CRITICAL or MAJOR finding.
+- **[MINOR]** `scripts/uninstall.sh` (residual strip loop, `-L "${pam_file}.soos-backup"`) —
+  a symlinked `*.soos-backup`, which the restore loop silently ignores, now blocks the
+  jump-free strip of its original and makes the rollback incomplete (exit 1). This is a
+  stricter, fail-closed change and acceptable, but it is not stated in the ADR; consider a
+  dedicated warning in the restore loop for a symlinked backup.
+- **[MINOR]** `scripts/install.sh` (outside the diff, documented as "Not done" in the ADR) —
+  running `install.sh` on its own still does not restart a running push sender because the
+  existing PSS11 contract forbids it; #606 is fixed for every package path and for `setup.sh`,
+  and the manual command is documented. The open owner question should stay tracked.
+- **[MINOR]** `scripts/uninstall.sh` (`atomic_replace`) — after a failed directory fsync the
+  new content is already in place while the caller reports a failure and keeps the backup; a
+  re-run restores the same content again, so the outcome is safe, but the warning ("write or
+  fsync failure") could say that the file may already hold the new content.
 
 ## 5. Final Verdict
 

@@ -89,6 +89,23 @@ case "$1" in
             systemctl daemon-reload || true
             systemctl enable soos-daemon.service || true
         fi
+
+        # 6. Upgrade ($2 = previously configured version): a running push sender instance
+        #    keeps the replaced binary and its old sandbox until it is restarted (GitHub #606).
+        #    Only soos-push-sender@<digits> names reach systemctl; a stopped instance stays
+        #    stopped (socket activation starts the new binary on demand).
+        if [ -n "$2" ] && [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+            for link in /etc/systemd/system/sockets.target.wants/soos-push-sender@*.socket; do
+                [ -e "$link" ] || [ -L "$link" ] || continue
+                unit="${link##*/}"
+                instance="${unit#soos-push-sender@}"
+                instance="${instance%.socket}"
+                case "$instance" in
+                    ""|*[!0-9]*) continue ;;
+                esac
+                systemctl try-restart "soos-push-sender@${instance}.service" || true
+            done
+        fi
         ;;
 
     abort-upgrade|abort-remove|abort-deconfigure)

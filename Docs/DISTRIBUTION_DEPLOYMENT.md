@@ -470,9 +470,22 @@ sudo ./scripts/uninstall.sh --keep-data
 sudo dpkg -r soos
 ```
 
-`scripts/uninstall.sh` deregisters both profiles, restores every `*.soos-backup` (for example the
-`gdm-password` copy made by `soos-admin gdm enable`) and verifies the result against the
-pre-install snapshot `/var/lib/soos/state/pam-backup` (see §7).
+`scripts/uninstall.sh` deregisters both profiles, restores every `*.soos-backup` that is not stale
+(for example the `gdm-password` copy made by `soos-admin gdm enable`) and verifies the result
+against the pre-install snapshot `/var/lib/soos/state/pam-backup` (see §7).
+
+The remote companion is a separate per-user install and keeps unlocking through logind without the
+daemon: `scripts/uninstall.sh` lists every account that still has it and exits `2` instead of
+reporting a clean uninstall (GitHub #557). Remove it as that user, then stop the Tailscale
+publication:
+
+```bash
+scripts/install_remote.sh --uninstall      # as the desktop user, never with sudo
+tailscale serve reset                      # or: tailscale funnel --https=443 off
+```
+
+`sudo dpkg --purge soos` also removes the keys, the templates and the evidence (keys first); a plain
+`dpkg -r` keeps them for a reinstall (see `Docs/PACKAGING_AND_PROVISIONING.md` §7.3).
 
 ### 3.6 Phone Companion Push Sender on Ubuntu 23.10 and Later
 
@@ -603,9 +616,18 @@ rollback) runs with `./run_tests.sh authselect` (see section 6).
 
 ### 4.4 Rollback & Uninstallation
 `scripts/uninstall.sh` and the RPM `%preun` scriptlet restore the profile recorded in
-`/etc/soos/authselect.previous` (falling back to `local`, then `minimal`, then `sssd`) **before**
-removing `/etc/authselect/custom/soos`; if no profile can be restored, the custom profile is kept
-so that `authselect` never points at a deleted profile.
+`/etc/soos/authselect.previous` **before** removing `/etc/authselect/custom/soos` (GitHub #534):
+
+- `scripts/uninstall.sh` keeps `custom/soos` selected (and its files) when the record is missing,
+  empty or unusable, or when the recorded selection fails: a stock profile without its features
+  would silently drop `with-faillock`, `with-pamaccess` or the directory accounts. It prints the
+  manual command; `authselect` never points at a deleted profile.
+- The RPM `%preun` cannot keep `custom/soos` (rpm deletes its files right after the scriptlet,
+  GitHub #145). It tries the recorded selection with its errors visible; when that fails or no
+  record exists, it warns that it falls back to a stock profile without its features and then
+  selects `local`, `minimal` or `sssd`, naming the one it chose. Re-add the features by hand.
+- The RPM `%post` writes the record through a temporary file, `sync` and rename, and warns with the
+  selection to restore by hand when it cannot.
 
 ```bash
 # Automatic rollback (restores the recorded profile, then removes the custom profile)
@@ -635,7 +657,14 @@ cd packaging/arch && makepkg -si
 
 ### 5.2 `/etc/pam.d/system-auth` Integration
 Arch Linux utilizes a modular `/etc/pam.d/system-auth` stack (package `pambase`). The integration is a
-manual edit: **first keep a backup** that `scripts/uninstall.sh` restores automatically:
+manual edit: **first keep a backup** that `scripts/uninstall.sh` restores automatically, as long as
+the only later change to `system-auth` is the soos edit below. The uninstaller recognises that edit:
+the `pam_soos.so` lines, plus jump values (`success=N`) that still land on the same rules, as the
+two widened jumps below do. A backup older than any other change (a rule added, reordered or
+changed, a jump that now lands elsewhere) is stale: the uninstaller keeps both files and exits
+`1` rather than discard that change (GitHub #576). Recover by hand then: remove the soos lines,
+restore the original jump values, delete the backup and run the uninstaller again. Take the
+backup before the edit:
 
 ```bash
 sudo cp /etc/pam.d/system-auth /etc/pam.d/system-auth.soos-backup
@@ -928,10 +957,17 @@ If a misconfiguration occurs during manual PAM adjustments:
 - `scripts/install.sh` records the pre-install PAM state (`/etc/pam.d/*`, `/etc/nsswitch.conf`,
   `authselect current --raw`) in `/var/lib/soos/state/pam-backup` (mode `0700`) through
   `scripts/pam_snapshot.sh`; an existing snapshot is never overwritten.
-- Uninstall order: `pam-auth-update --package --remove`, `authselect select <recorded>`,
-  restore of every `*.soos-backup`, then removal of residual `pam_soos.so` lines **only when safe**
-  (the stripped file equals its snapshot copy, or it has no `success=N` jump). Every write is a
-  temporary file + rename.
+- Uninstall order: restore of every `*.soos-backup` that is not stale (the current file without
+  the `soos-admin gdm enable` managed block and without its `pam_soos.so` lines must keep its
+  active rules, in order, in the backup; otherwise both files are kept and the script exits `1`,
+  GitHub #576), then
+  `pam-auth-update --package --remove`, then `authselect select <recorded>` (never a profile
+  without its features, see §4.4), then removal of residual `pam_soos.so` lines **only when safe**:
+  the stripped file equals its snapshot copy, or neither the file nor any file that includes it
+  (`include`/`@include`, followed upwards; a `substack` does not count) has a `success=N` jump,
+  since a parent's jump counts the included modules (GitHub #535). Every write is a temporary file
+  in the same directory, a checked `fsync`, a rename and a checked `fsync` of the directory; a
+  failed write or an incomplete stripped copy keeps the file (GitHub #536, #643).
 - The result is verified against `SHA256SUMS`; the snapshot is discarded only when identical.
 - If a residual line cannot be removed safely, the file is left untouched, `pam_soos.so` is **kept**
   (it degrades to `PAM_IGNORE`, so password login keeps working) and the script exits `1`.

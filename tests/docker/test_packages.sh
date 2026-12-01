@@ -517,6 +517,18 @@ case "${DISTRO}" in
         verify_installation "${PAM_DIR}"
         verify_fresh_install_generates_distinct_key "${FIRST_KEY_FP}" "$(key_fingerprint)"
         dpkg -r soos
+
+        # GitHub #556: `dpkg --purge` removes both keys, the templates and the evidence.
+        info "Testing package purge via dpkg --purge soos..."
+        dpkg -i "${DEB_FILE}"
+        printf 'template' > /var/lib/soos/biometrics/1000.cbor.enc
+        printf 'evidence' > /var/lib/soos/evidence/0001.enc
+        (umask 077 && printf 'evidence-key' > /var/lib/soos/evidence.key)
+        dpkg --purge soos
+        for gone in master.key evidence.key biometrics evidence models; do
+            test ! -e "/var/lib/soos/${gone}" || { error "/var/lib/soos/${gone} survived dpkg --purge"; exit 1; }
+        done
+        success "dpkg --purge removed the keys, the templates and the evidence."
         success "Debian (.deb) package test passed cleanly."
         ;;
 

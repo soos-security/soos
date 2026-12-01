@@ -200,7 +200,12 @@ sudo touch /etc/soos/presence.disable            # stop presence auto-unlock onl
 sudo touch /etc/soos/gdm.disable                 # disable facial login for GDM only (presence auto-unlock keeps running)
 sudo ./scripts/uninstall.sh --keep-data          # restores the PAM stack, keeps templates and master key
 sudo ./scripts/uninstall.sh --purge-data         # also erases templates, master key and evidence
+scripts/install_remote.sh --uninstall            # as the desktop user: removes the remote companion
+tailscale serve reset                            # then stop publishing it on the tailnet and the Internet
 ```
+
+`uninstall.sh` never removes the per-user remote companion: while one is installed it lists it and
+exits `2` instead of reporting a clean uninstall.
 
 ---
 

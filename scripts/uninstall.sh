@@ -21,13 +21,21 @@
 #
 # Invariants:
 #   - PAM stack is restored to a safe state without breaking authentication.
-#   - PAM files are only replaced atomically (temp file + rename); a residual
-#     pam_soos.so line is removed only when provably safe, otherwise the file and
-#     pam_soos.so are kept and the script exits 1 (GitHub #166).
+#   - PAM files are only replaced atomically and durably (temp file in the same
+#     directory, checked fsync, rename, checked directory fsync); a failed write, a stale
+#     *.soos-backup or a residual pam_soos.so line that cannot be removed under the rules
+#     of step 2 keeps the file and pam_soos.so, and the script exits 1 (GitHub #166, #484).
 #   - The rollback is verified against the pre-install snapshot recorded by
 #     scripts/pam_snapshot.sh (/var/lib/soos/state/pam-backup), which is
 #     discarded only once the PAM state is identical.
-#   - Biometric data and master key are preserved unless --purge-data is explicitly specified.
+#   - Biometric data and master key are preserved unless --purge-data is explicitly specified;
+#     --purge-data destroys the keys first (GitHub #556).
+#   - The per-user remote companion (scripts/install_remote.sh) is never stopped or removed
+#     from here: when one is found the script prints how to remove it and exits 2 instead
+#     of reporting a clean uninstall (GitHub #557).
+#
+# Exit status: 0 clean uninstall; 1 incomplete PAM rollback (or a usage error); 2 the system
+# install is removed but a per-user remote companion is still installed.
 # =============================================================================
 
 set -euo pipefail
@@ -85,6 +93,9 @@ Options:
   --skip-systemd           Skip systemctl stop, disable, and reload operations
   --dry-run                Print actions without modifying filesystem
   -h, --help               Display this help message and exit
+
+Exit status: 0 clean uninstall, 1 incomplete PAM rollback, 2 a per-user remote companion
+(scripts/install_remote.sh) is still installed: remove it as that user.
 EOF
 }
 
@@ -306,13 +317,25 @@ fi
 readonly PAM_SOOS_LINE_RE='^[[:space:]]*-?(auth|account|password|session)[[:space:]].*pam_soos\.so'
 # Numeric jump controls ([success=2 ...]): removing a line would shift the target.
 readonly PAM_JUMP_RE='\[[^]]*=[0-9]+'
+# The block written by `soos-admin gdm enable`: exactly GDM_BLOCK_BEGIN / GDM_BLOCK_END of
+# crates/admin-cli/src/gdm.rs (pinned by the invariant ILC4).
+readonly GDM_BLOCK_BEGIN='# BEGIN soos-admin gdm enable (managed block, do not edit)'
+readonly GDM_BLOCK_END='# END soos-admin gdm enable'
+# PAM directories whose files may include the file being edited (GitHub #535).
+PAM_SEARCH_DIRS=("${TARGET_PAM_D}" "${DESTDIR}/usr/lib/pam.d" "${DESTDIR}/usr/etc/pam.d")
+# Upper bound of include rounds followed upwards; reaching it counts as a jumping parent.
+readonly MAX_PAM_INCLUDE_ROUNDS=8
 PAM_ROLLBACK_INCOMPLETE=false
 
-# Atomically replaces $1 with the content of $2, using the mode and owner of $3:
-# temporary file in the same directory, fsync, rename. Group/world write is never granted.
+# Atomically and durably replaces $1 with the content of $2, using the mode and owner of $3:
+# temporary file in the same directory, fsync (checked), rename, fsync of the directory
+# (checked). Group/world write is never granted. Returns non-zero when the content may not
+# be on disk; the target is then untouched, except after a failed directory fsync (the new
+# file is in place but its rename may not be durable). Callers treat any failure as an
+# incomplete rollback and never rely on `set -e` (GitHub #536).
 atomic_replace() {
     local target="$1" source="$2" reference="$3" tmp
-    tmp="$(mktemp "$(dirname "${target}")/.soos-rollback.XXXXXX")"
+    tmp="$(mktemp "$(dirname "${target}")/.soos-rollback.XXXXXX")" || return 1
     if ! cat "${source}" > "${tmp}"; then
         rm -f "${tmp}"
         return 1
@@ -322,8 +345,15 @@ atomic_replace() {
     if [[ "$(id -u)" -eq 0 ]]; then
         chown --reference="${reference}" "${tmp}" 2>/dev/null || true
     fi
-    sync "${tmp}" 2>/dev/null || true
-    mv -f "${tmp}" "${target}"
+    if ! sync "${tmp}"; then
+        rm -f "${tmp}"
+        return 1
+    fi
+    if ! mv -f "${tmp}" "${target}"; then
+        rm -f "${tmp}"
+        return 1
+    fi
+    sync "$(dirname "${target}")"
 }
 
 # True when files $1 and $2 have identical bytes (sha256; no diffutils dependency).
@@ -334,8 +364,138 @@ same_content() {
     [[ "${a}" == "${b}" ]]
 }
 
+# Writes $1 without the `soos-admin gdm enable` managed block and without any active
+# pam_soos.so line into $2 (GitHub #576). Returns non-zero on a read or write error
+# (awk status, grep status above 1) and on an unbalanced or unterminated block. The
+# intermediate file lives next to $2.
+strip_soos_rules() {
+    local src="$1" dst="$2" block rc=0
+    block="$(mktemp "${dst}.XXXXXX")" || return 1
+    if ! awk -v begin="${GDM_BLOCK_BEGIN}" -v end="${GDM_BLOCK_END}" '
+            { t = $0; sub(/^[ \t\r]+/, "", t); sub(/[ \t\r]+$/, "", t) }
+            inblock { if (t == end) inblock = 0; next }
+            t == begin { inblock = 1; next }
+            t == end { bad = 1; exit 2 }
+            { print }
+            END { if (bad || inblock) exit 2 }' "${src}" > "${block}"; then
+        rm -f "${block}"
+        return 1
+    fi
+    grep -Ev "${PAM_SOOS_LINE_RE}" "${block}" > "${dst}" || rc=$?
+    rm -f "${block}"
+    (( rc <= 1 ))
+}
+
+# True when restoring backup $2 over the soos-stripped current file $1 drops or reorders no
+# rule: the active rules of $1 (comments from `#` and blank lines removed, blanks squashed)
+# form a subsequence of those of $2 (GitHub #576). A rule added or changed after the backup
+# was taken (an added gate, a merged .pacnew, a distribution update) makes it false; a
+# changed comment does not. Returns non-zero on any read error.
+backup_keeps_current_rules() {
+    local current="$1" backup="$2" norm_current norm_backup rc=0
+    norm_current="$(mktemp "${current}.n.XXXXXX")" || return 1
+    norm_backup="$(mktemp "${current}.b.XXXXXX")" || { rm -f "${norm_current}"; return 1; }
+    local normalize='{ sub(/#.*/, ""); gsub(/[ \t\r]+/, " "); sub(/^ /, ""); sub(/ $/, ""); if ($0 != "") print }'
+    if awk "${normalize}" "${current}" > "${norm_current}" \
+            && awk "${normalize}" "${backup}" > "${norm_backup}"; then
+        # FILENAME, not NR == FNR: the stripped file may have no rule at all (empty input).
+        awk 'FILENAME == ARGV[1] { cur[++n] = $0; next }
+             i < n && $0 == cur[i + 1] { i++ }
+             END { exit (i == n) ? 0 : 1 }' "${norm_current}" "${norm_backup}" || rc=1
+    else
+        rc=1
+    fi
+    rm -f "${norm_current}" "${norm_backup}"
+    return "${rc}"
+}
+
+# True when backup $2 differs from the current file $1 only by the soos rules and by the
+# numeric jump values (success=N) the documented soos edit widens (the Arch system-auth edit of
+# Docs/DISTRIBUTION_DEPLOYMENT.md section 5.2, GitHub #576). Required, or it is false:
+#   - neither file has the managed block, an include, a substack or an @include line (a jump
+#     over an included stack counts modules this check cannot see), and every rule parses;
+#   - the rules of $1 that do not load pam_soos.so equal those of $2, in order and in number
+#     (no rule added, removed or reordered), once every `=<digits>` of a bracketed control is
+#     masked;
+#   - every numeric jump that differs lands, in $1, on a rule that does not load pam_soos.so
+#     and that is the very rule the jump of $2 lands on (jumps count the rules of the same
+#     type: auth, account, password or session).
+# A jump changed to reach another rule (an administrator's later change) makes it false.
+# Pure awk (POSIX): no external state, returns non-zero on any read error.
+backup_differs_only_by_soos_jumps() {
+    awk -v begin="${GDM_BLOCK_BEGIN}" -v end="${GDM_BLOCK_END}" '
+        function land(g, from, skip,    j, seen) {
+            seen = 0
+            for (j = from + 1; j <= cnt[g]; j++) {
+                if (type[g, j] != type[g, from]) continue
+                if (seen == skip) return j
+                seen++
+            }
+            return 0
+        }
+        {
+            f = (FILENAME == ARGV[1]) ? 1 : 2
+            t = $0; sub(/^[ \t\r]+/, "", t); sub(/[ \t\r]+$/, "", t)
+            if (t == begin || t == end) bad = 1
+            sub(/#.*/, "", t); gsub(/[ \t\r]+/, " ", t); sub(/^ /, "", t); sub(/ $/, "", t)
+            if (t == "") next
+            sp = index(t, " ")
+            if (substr(t, 1, 1) == "@" || sp == 0) { bad = 1; next }
+            tok = substr(t, 1, sp - 1); ty = tok; sub(/^-/, "", ty)
+            if (ty != "auth" && ty != "account" && ty != "password" && ty != "session") { bad = 1; next }
+            rest = substr(t, sp + 1)
+            if (substr(rest, 1, 1) == "[") {
+                cl = index(rest, "]")
+                if (cl == 0) { bad = 1; next }
+                ctl = substr(rest, 1, cl); rest = substr(rest, cl + 1); sub(/^ /, "", rest)
+            } else {
+                sp = index(rest, " ")
+                if (sp == 0) { ctl = rest; rest = "" } else { ctl = substr(rest, 1, sp - 1); rest = substr(rest, sp + 1) }
+                if (ctl == "include" || ctl == "substack") { bad = 1; next }
+            }
+            mod = rest; sp = index(mod, " "); if (sp > 0) mod = substr(mod, 1, sp - 1)
+            n = ++cnt[f]
+            rule[f, n] = t; type[f, n] = ty; ctlv[f, n] = ctl
+            soos[f, n] = (mod ~ /(^|\/)pam_soos\.so$/) ? 1 : 0
+            key = ctl; gsub(/=[0-9]+/, "=#", key)
+            shape[f, n] = tok " " key " " rest
+        }
+        END {
+            if (bad) exit 1
+            m = 0
+            for (i = 1; i <= cnt[1]; i++) {
+                if (soos[1, i]) continue
+                map[i] = ++m
+                if (m > cnt[2] || soos[2, m] || shape[1, i] != shape[2, m]) exit 1
+            }
+            if (m != cnt[2]) exit 1
+            for (i = 1; i <= cnt[1]; i++) {
+                if (soos[1, i] || rule[1, i] == rule[2, map[i]]) continue
+                sc = ctlv[1, i]; sb = ctlv[2, map[i]]
+                while (match(sc, /=[0-9]+/)) {
+                    nc = substr(sc, RSTART + 1, RLENGTH - 1) + 0; sc = substr(sc, RSTART + RLENGTH)
+                    if (!match(sb, /=[0-9]+/)) exit 1
+                    nb = substr(sb, RSTART + 1, RLENGTH - 1) + 0; sb = substr(sb, RSTART + RLENGTH)
+                    tc = land(1, i, nc)
+                    if (tc == 0 || soos[1, tc]) exit 1
+                    tb = land(2, map[i], nb)
+                    if (tb == 0 || tb != map[tc]) exit 1
+                }
+            }
+            exit 0
+        }' "$1" "$2"
+}
+
 # Restore backups created by soos (e.g. `soos-admin gdm enable`); only regular,
-# non-symlinked backups are trusted.
+# non-symlinked backups are trusted. A backup is restored only when that discards no rule
+# of the current file: the current file without the soos rules (the managed block of
+# `soos-admin gdm enable` and every pam_soos.so line, like `soos-admin gdm restore`, GitHub
+# #312) must keep its rules, in order, in the backup (GitHub #576). A rule added or changed
+# after the backup (an added gate, a merged .pacnew, a distribution update) is never
+# discarded. The one accepted difference is the jump widening of the documented soos edit:
+# a backup that differs from the current file only by the soos rules and by numeric jump
+# values that land on the same rules is restored too (backup_differs_only_by_soos_jumps).
+# A backup whose original no longer exists is not resurrected.
 for backup in "${TARGET_PAM_D}/"*.soos-backup; do
     if [[ -f "${backup}" && ! -L "${backup}" ]]; then
         orig="${backup%.soos-backup}"
@@ -344,8 +504,40 @@ for backup in "${TARGET_PAM_D}/"*.soos-backup; do
             PAM_ROLLBACK_INCOMPLETE=true
             continue
         fi
+        if [[ ! -e "${orig}" ]]; then
+            warn "Not restoring ${backup}: ${orig} no longer exists (backup kept, nothing recreated)."
+            continue
+        fi
+        if ! current_stripped="$(mktemp "${TARGET_PAM_D}/.soos-strip.XXXXXX")"; then
+            warn "Not restoring ${backup}: no temporary file could be created in ${TARGET_PAM_D}."
+            PAM_ROLLBACK_INCOMPLETE=true
+            continue
+        fi
+        backup_ok=false
+        if strip_soos_rules "${orig}" "${current_stripped}"; then
+            if backup_keeps_current_rules "${current_stripped}" "${backup}"; then
+                backup_ok=true
+            elif backup_differs_only_by_soos_jumps "${orig}" "${backup}"; then
+                info "${orig} differs from ${backup} only by the soos rules and the jump values they widened."
+                backup_ok=true
+            fi
+        fi
+        rm -f "${current_stripped}"
+        if [[ "${backup_ok}" != true ]]; then
+            warn "Not restoring ${backup}: ${orig} has rules the backup lacks or orders differently (stale"
+            warn "  backup); restoring it would discard them. Both files are kept: remove the soos lines"
+            warn "  from ${orig} by hand AND restore the original jump values (success=N) of the rules"
+            warn "  around them (the backup shows the content before soos), delete the backup, then run"
+            warn "  this script again."
+            PAM_ROLLBACK_INCOMPLETE=true
+            continue
+        fi
         info "Restoring PAM backup: ${backup} -> ${orig}"
-        atomic_replace "${orig}" "${backup}" "${backup}"
+        if ! atomic_replace "${orig}" "${backup}" "${backup}"; then
+            warn "Could not write ${orig} durably (write or fsync failure); ${backup} is kept."
+            PAM_ROLLBACK_INCOMPLETE=true
+            continue
+        fi
         rm -f "${backup}"
         success "Restored ${orig}"
     fi
@@ -365,7 +557,10 @@ fi
 # Clean up Fedora authselect custom profile. When custom/soos is the selected
 # profile, the previously recorded profile is restored first: deleting the
 # selected profile would leave authselect without a valid configuration
-# (GitHub #145). If no restoration is possible, the profile is kept in place.
+# (GitHub #145). If no restoration is possible, the profile is kept in place. A missing or
+# unusable record is never replaced by a stock profile without features: that would silently
+# drop with-faillock, with-pamaccess or the directory accounts of the original selection
+# (GitHub #534); custom/soos is kept and the operator selects the right profile by hand.
 FEDORA_AUTH_DIR="${DESTDIR}${SYSCONFDIR}/authselect/custom/soos"
 AUTHSELECT_PREVIOUS_FILE="${DESTDIR}${SYSCONFDIR}/soos/authselect.previous"
 AUTHSELECT_RESTORED=true
@@ -377,17 +572,12 @@ if [[ -z "${DESTDIR}" ]] && command -v authselect >/dev/null 2>&1; then
             # Profile id and feature names only (defensive filtering of the recorded line).
             AUTHSELECT_PREVIOUS="$(head -n 1 "${AUTHSELECT_PREVIOUS_FILE}" | tr -cd 'A-Za-z0-9/_. -')"
         fi
-        if [[ -z "${AUTHSELECT_PREVIOUS}" || "${AUTHSELECT_PREVIOUS}" == custom/soos* ]]; then
+        if [[ "${AUTHSELECT_PREVIOUS}" == custom/soos* ]]; then
             AUTHSELECT_PREVIOUS=""
-            for fallback in local minimal sssd; do
-                if authselect list 2>/dev/null | grep -q "^- ${fallback}[[:space:]]"; then
-                    AUTHSELECT_PREVIOUS="${fallback}"
-                    break
-                fi
-            done
         fi
-        if [[ -z "${AUTHSELECT_PREVIOUS}" ]]; then
-            error "No authselect profile available to replace custom/soos."
+        if [[ -z "${AUTHSELECT_PREVIOUS// /}" ]]; then
+            error "No usable authselect selection is recorded in ${AUTHSELECT_PREVIOUS_FILE}:"
+            error "custom/soos is kept rather than replaced by a profile without your features."
             AUTHSELECT_RESTORED=false
         else
             info "Restoring authselect profile: ${AUTHSELECT_PREVIOUS}"
@@ -435,11 +625,70 @@ if [[ -f "${TARGET_PAM_D}/soos.snippet" ]]; then
     success "Removed legacy Arch PAM snippet from ${TARGET_PAM_D}."
 fi
 
+# True when a PAM file of PAM_SEARCH_DIRS reaches the service $1 through `include` or
+# `@include` (directly or through other including files) and holds a numeric jump: Linux-PAM
+# flattens an include into the including stack, so a parent's [success=N] counts the
+# included modules and removing one of them moves its target (GitHub #535). A `substack` is
+# skipped by a parent jump as one unit and does not count. Reaching MAX_PAM_INCLUDE_ROUNDS
+# counts as a jumping parent (fail closed). Pure bash: no external command is involved.
+pam_included_by_jumping_parent() {
+    local -A targets=(["$1"]=1) seen=()
+    local round dir file name line inc grew jump_re include_re at_include_re
+    jump_re="${PAM_JUMP_RE}"
+    include_re='^[[:space:]]*-?(auth|account|password|session)[[:space:]]+include[[:space:]]+([^[:space:]]+)'
+    at_include_re='^[[:space:]]*@include[[:space:]]+([^[:space:]]+)'
+    for (( round = 0; round < MAX_PAM_INCLUDE_ROUNDS; round++ )); do
+        grew=false
+        for dir in "${PAM_SEARCH_DIRS[@]}"; do
+            [[ -d "${dir}" && ! -L "${dir}" ]] || continue
+            for file in "${dir}"/*; do
+                [[ -f "${file}" && ! -L "${file}" && -r "${file}" ]] || continue
+                name="${file##*/}"
+                case "${name}" in
+                    *.soos-backup|soos.snippet|.soos-*) continue ;;
+                esac
+                [[ -z "${seen[${file}]:-}" ]] || continue
+                local includes_target=false has_jump=false
+                while IFS= read -r line || [[ -n "${line}" ]]; do
+                    inc=""
+                    if [[ "${line}" =~ ${include_re} ]]; then
+                        inc="${BASH_REMATCH[2]}"
+                    elif [[ "${line}" =~ ${at_include_re} ]]; then
+                        inc="${BASH_REMATCH[1]}"
+                    fi
+                    if [[ -n "${inc}" && -n "${targets[${inc##*/}]:-}" ]]; then
+                        includes_target=true
+                    fi
+                    if [[ "${line}" =~ ${jump_re} ]]; then
+                        has_jump=true
+                    fi
+                done < "${file}"
+                if [[ "${includes_target}" == true ]]; then
+                    seen["${file}"]=1
+                    if [[ "${has_jump}" == true ]]; then
+                        JUMPING_PARENT="${file}"
+                        return 0
+                    fi
+                    targets["${name}"]=1
+                    grew=true
+                fi
+            done
+        done
+        [[ "${grew}" == true ]] || return 1
+    done
+    JUMPING_PARENT="(more than ${MAX_PAM_INCLUDE_ROUNDS} include levels)"
+    return 0
+}
+
 # Residual pam_soos.so lines (Arch system-auth edited by hand, edits made before
 # backups existed, pam-auth-update or authselect unavailable). A line is removed
-# only when that is provably safe:
+# only under these rules:
 #   - the stripped file equals its pre-install snapshot copy (exact restore), or
-#   - the file has no numeric jump control, so removing a line cannot move a jump.
+#   - neither the file nor any file that includes it (include/@include, followed upwards)
+#     has a numeric jump control, so removing a line cannot move a jump (GitHub #535);
+#   - the stripped copy was written completely: grep status 0 or 1 and as many lines as
+#     the original's non-pam_soos.so lines (GitHub #643);
+#   - the file has no pending *.soos-backup (a stale backup refused above).
 # Otherwise the file is left untouched, pam_soos.so is KEPT (a present module
 # degrades to PAM_IGNORE, a missing one could fail a 'required' line) and the
 # uninstaller exits non-zero with manual instructions.
@@ -456,17 +705,48 @@ if [[ -d "${TARGET_PAM_D}" ]]; then
             PAM_ROLLBACK_INCOMPLETE=true
             continue
         fi
-        stripped="$(mktemp)"
-        grep -Ev "${PAM_SOOS_LINE_RE}" "${pam_file}" > "${stripped}" || true
+        if [[ -e "${pam_file}.soos-backup" || -L "${pam_file}.soos-backup" ]]; then
+            warn "${pam_file} still loads pam_soos.so and its backup was not restored: not edited."
+            PAM_ROLLBACK_INCOMPLETE=true
+            continue
+        fi
+        # The copy lives in the PAM directory (same filesystem as the target, root-only,
+        # never a shared /tmp) and every grep status is checked (GitHub #643).
+        if ! stripped="$(mktemp "${TARGET_PAM_D}/.soos-strip.XXXXXX")"; then
+            warn "${pam_file} still loads pam_soos.so: no temporary file could be created in ${TARGET_PAM_D}, not edited."
+            PAM_ROLLBACK_INCOMPLETE=true
+            continue
+        fi
+        strip_rc=0
+        grep -Ev "${PAM_SOOS_LINE_RE}" "${pam_file}" > "${stripped}" || strip_rc=$?
+        expected_lines=0
+        if (( strip_rc <= 1 )); then
+            expected_lines="$(grep -cvE "${PAM_SOOS_LINE_RE}" "${pam_file}")" || true
+        fi
+        stripped_lines="$(grep -c '' "${stripped}")" || true
         snapshot_copy="${PAM_SNAPSHOT_DIR}/pam.d/${pam_name}"
-        if [[ -f "${snapshot_copy}" ]] && same_content "${stripped}" "${snapshot_copy}"; then
-            atomic_replace "${pam_file}" "${stripped}" "${pam_file}"
-            success "Restored ${pam_file} to its pre-install content."
-        elif ! grep -Eq "${PAM_JUMP_RE}" "${pam_file}"; then
-            atomic_replace "${pam_file}" "${stripped}" "${pam_file}"
+        JUMPING_PARENT=""
+        if (( strip_rc > 1 )) || [[ "${stripped_lines}" != "${expected_lines}" ]]; then
+            warn "Could not write a complete copy of ${pam_file} without its pam_soos.so lines: not edited."
+            PAM_ROLLBACK_INCOMPLETE=true
+        elif [[ -f "${snapshot_copy}" ]] && same_content "${stripped}" "${snapshot_copy}"; then
+            if atomic_replace "${pam_file}" "${stripped}" "${pam_file}"; then
+                success "Restored ${pam_file} to its pre-install content."
+            else
+                warn "Could not write ${pam_file} durably (write or fsync failure): rollback incomplete."
+                PAM_ROLLBACK_INCOMPLETE=true
+            fi
+        elif grep -Eq "${PAM_JUMP_RE}" "${pam_file}"; then
+            warn "${pam_file} still loads pam_soos.so and uses numeric jumps (success=N): not edited."
+            PAM_ROLLBACK_INCOMPLETE=true
+        elif pam_included_by_jumping_parent "${pam_name}"; then
+            warn "${pam_file} still loads pam_soos.so and is included by ${JUMPING_PARENT}, which uses"
+            warn "  numeric jumps (success=N) that count its modules: not edited."
+            PAM_ROLLBACK_INCOMPLETE=true
+        elif atomic_replace "${pam_file}" "${stripped}" "${pam_file}"; then
             success "Removed pam_soos.so lines from ${pam_file}."
         else
-            warn "${pam_file} still loads pam_soos.so and uses numeric jumps (success=N): not edited."
+            warn "Could not write ${pam_file} durably (write or fsync failure): rollback incomplete."
             PAM_ROLLBACK_INCOMPLETE=true
         fi
         rm -f "${stripped}"
@@ -543,8 +823,29 @@ if [[ -d "${TARGET_RUN_DIR}" ]]; then
     success "Removed runtime directory ${TARGET_RUN_DIR}"
 fi
 
+# Destroys the key files of the state directory $1 before anything else is removed
+# (GitHub #556): without the keys the encrypted templates and evidence left in recoverable
+# blocks cannot be decrypted. Regular files are overwritten and unlinked with `shred -u`
+# (plain `rm -f` when shred is missing or fails); a symbolic link is removed, never followed.
+# Overwriting is best effort on journaling filesystems and SSDs: only full-disk encryption
+# or a full disk wipe protects a disposed disk.
+destroy_keys() {
+    local dir="$1" key
+    for key in master.key evidence.key .master.key.upgrade; do
+        if [[ -L "${dir}/${key}" ]]; then
+            rm -f -- "${dir}/${key}"
+        elif [[ -f "${dir}/${key}" ]]; then
+            shred -u -- "${dir}/${key}" 2>/dev/null || rm -f -- "${dir}/${key}"
+            success "Destroyed ${dir}/${key}"
+        fi
+    done
+}
+
 # 5. Handle State and Biometric Data
 if [[ "${PURGE_DATA}" = true ]]; then
+    if [[ -d "${TARGET_STATE_DIR}" && ! -L "${TARGET_STATE_DIR}" ]]; then
+        destroy_keys "${TARGET_STATE_DIR}"
+    fi
     if [[ -d "${PAM_SNAPSHOT_DIR}" && ! -L "${TARGET_STATE_DIR}" && ! -L "${TARGET_STATE_DIR}/state" ]]; then
         # The snapshot survives step 2 only when the PAM rollback is incomplete or
         # unverified: it is the operator's only pre-install copy, so purge
@@ -563,13 +864,73 @@ else
     info "Preserving biometric templates, evidence, and master key at ${TARGET_STATE_DIR}."
 fi
 
+# 6. Per-user remote companion (GitHub #557). scripts/install_remote.sh installs soos-remote
+#    per user (~/.local/bin, a user unit started at every login); it unlocks through logind
+#    without soos-daemon, so removing the system install does not stop it. It is never
+#    stopped from here (no `systemctl --user`, `runuser` or Tailscale command as root against
+#    a user's manager or tailnet node): the uninstaller only tests whether its files exist
+#    (nothing is read, written or followed) and prints how to remove it. Homes come from
+#    <destdir>/etc/passwd and, on a live run, from a valid SUDO_USER.
+readonly EXIT_COMPANION_REMAINS=2
+readonly COMPANION_MARKERS=(
+    ".config/systemd/user/soos-remote.service"
+    ".local/bin/soos-remote"
+    ".config/systemd/user/soos-push-sender.service"
+    ".local/bin/soos-push-sender"
+)
+COMPANION_FOUND=false
+declare -A COMPANION_HOMES=()
+if [[ -f "${DESTDIR}/etc/passwd" && ! -L "${DESTDIR}/etc/passwd" ]]; then
+    while IFS=: read -r pw_name _ _ _ _ pw_home _; do
+        [[ -n "${pw_name}" && "${pw_home}" == /?* ]] || continue
+        COMPANION_HOMES["${pw_home}"]="${pw_name}"
+    done < "${DESTDIR}/etc/passwd"
+fi
+if [[ -z "${DESTDIR}" && "${SUDO_USER:-}" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && command -v getent >/dev/null 2>&1; then
+    sudo_home="$(getent passwd "${SUDO_USER}" | cut -d: -f6)" || sudo_home=""
+    if [[ "${sudo_home}" == /?* ]]; then
+        COMPANION_HOMES["${sudo_home}"]="${SUDO_USER}"
+    fi
+fi
+for home in "${!COMPANION_HOMES[@]}"; do
+    owner="${COMPANION_HOMES[${home}]}"
+    found=()
+    for marker in "${COMPANION_MARKERS[@]}"; do
+        if [[ -e "${DESTDIR}${home}/${marker}" || -L "${DESTDIR}${home}/${marker}" ]]; then
+            found+=("${home}/${marker}")
+        fi
+    done
+    [[ ${#found[@]} -gt 0 ]] || continue
+    COMPANION_FOUND=true
+    echo ""
+    warn "The soos remote companion is still installed for user '${owner}': ${found[*]}"
+    warn "  It unlocks this PC through logind without soos-daemon, so it keeps working over"
+    warn "  Tailscale (and over the Internet with Funnel) after this uninstall. As '${owner}', run:"
+    warn "    scripts/install_remote.sh --uninstall"
+    warn "  then stop publishing it on the tailnet and the Internet:"
+    warn "    tailscale serve reset        (or: tailscale funnel --https=443 off)"
+    warn "  Its configuration and stores in ${home}/.config/soos are kept, also by --purge-data:"
+    warn "  remote.toml (and remote.toml.bak-*), remote-passkeys.json, remote-push.json and the"
+    warn "  alert and network histories. Delete them to revoke every registered passkey."
+done
+
 if [[ "${PAM_ROLLBACK_INCOMPLETE}" = true ]]; then
     echo ""
-    error "PAM rollback is INCOMPLETE: some PAM files still load pam_soos.so (see warnings above)."
+    error "PAM rollback is INCOMPLETE: some PAM files still load pam_soos.so or could not be"
+    error "written safely (see warnings above)."
     error "pam_soos.so was kept so that these stacks keep working (it returns PAM_IGNORE)."
     error "Restore them from ${PAM_SNAPSHOT_DIR}/pam.d (or remove the pam_soos.so lines and"
     error "fix any success=N jump), then run this script again."
     exit 1
+fi
+
+if [[ "${COMPANION_FOUND}" = true ]]; then
+    echo ""
+    warn "==================================================================="
+    warn "  soos system components were removed and the PAM stack restored,"
+    warn "  but the remote companion is STILL INSTALLED (see warnings above)."
+    warn "==================================================================="
+    exit "${EXIT_COMPANION_REMAINS}"
 fi
 
 echo ""
