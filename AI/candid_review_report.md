@@ -2,8 +2,8 @@
 
 - **Date**: 2026-12-01
 - **Target Branch**: `chore/unit-hardening`
-- **Base (merge-base)**: `a018b15`
-- **Reviewed-Diff-Fingerprint**: `1e6652c784df9bac996c6f1d2df7212bdd6c468a4b70f17df6295f09cc9c58ad`
+- **Base (merge-base)**: `a143503`
+- **Reviewed-Diff-Fingerprint**: `ddbf989b091e0258dd840f4cb0dcfa63841e5ccde04e3caca9587addf28a58ea`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
   `AI/architect_spec_unit_hardening.md`, `AI/walkthroughs/270_unit_hardening.md`,
   `Docs/MEMORY_PROTECTION_AND_SWAP.md`, `Docs/PACKAGING_AND_PROVISIONING.md`,
@@ -17,6 +17,47 @@
   `tests/invariants/src/lib.rs`, `tests/invariants/src/unit_hardening_contract.rs`
 
 ## 1. Executive Summary
+
+Rebind after a fifth rebase from `a018b15` onto `a143503` (adds only #660, batch 4: remote
+reach gates in `crates/remote`, the kill switch and docs). This review covers the conflict
+resolution; the batch content was approved at `84b9a28` and is unchanged. The filtered diffs
+`git diff a018b15 84b9a28` and `git diff a143503 HEAD` (the two report files excluded;
+context, `@@`, `index`, header and blank-only lines dropped) are byte-identical (994 lines
+each). The earlier branch commit removing a blank line between two ADR entries of main no
+longer appears in the diff (blank-only, no entry text changed).
+
+Overlap with #660: it changed `crates/remote/src/config.rs` (`RemoteGates`, the
+`allow_lock`, `allow_lock_funnel` and `camera_view_unlocked` keys, `LoadedConfig.gates`),
+`crates/remote/src/lib.rs` (`KILL_SWITCH_PATH`, `MIN_LOCK_INTERVAL_MS` doc) and
+`crates/remote/src/main.rs` (gates threaded into `run_service`/`run`, `with_gates`,
+`with_kill_switch_path`). These hunks auto-merged with the branch's. Interaction checked:
+- The gate keys are parsed in `parse_config_with_android`, which runs only after the batch 15
+  `O_NOFOLLOW`, owner/mode and directory checks in `load_config_with_android_for_uid`; an
+  insecure `remote.toml` is refused before any gate is read, so a forged file cannot widen
+  the gates. The `uid` used is `getuid()`, the same uid the service checks for its stores.
+- `main` still calls `disable_core_dumps()` first, before the root refusal and the two config
+  reads; the `(android, gates)` tuple change is after it.
+- The kill switch read of `/etc/soos/disabled` is a plain stat/open, allowed by
+  `SystemCallFilter=@system-service`; `soos-remote.service` has no `Protect*`/`*Paths=`
+  directive that would hide `/etc`. #660 did not touch `packaging/soos-remote.service`.
+- `crates/remote/src/lib.rs`: `pub mod process_guard;` and `KILL_SWITCH_PATH` are disjoint.
+
+Conflict resolution (registers and the two reports only):
+- `AI/DECISIONS.md`: main's batch 4 ADR "Remote Passkey Reach: Camera While Locked, Kill
+  Switch, Per-Caller Lock and Unlock Limits" kept verbatim, the batch 15 ADR "Unit Sandboxing
+  and Core-Dump Protection" appended once after it; no main line removed.
+- `AI/VERIFICATION_MATRIX.md`: main's rows kept, the branch's UHD1-UHD12 rows present once.
+- `tests/invariants/src/lib.rs`: `unit_hardening_contract` registered once; no main line
+  removed.
+- `AI/plan_evaluator_report.md`, `AI/candid_review_report.md`: branch side.
+
+Test run on the rebased head (`CARGO_TARGET_DIR` outside the worktree):
+`cargo test -p soos-remote --all-features` 511 passed, 0 failed over 52 test binaries
+(`config_permission_tests`, `process_guard_tests` and #660's `remote_reach_tests` included);
+`cargo test -p soos-invariants` 990 passed, 0 failed. No test was modified by the
+resolution. The findings and verdict of the previous review below carry over unchanged.
+
+Previous rebind (onto `a018b15`):
 
 Rebind after a fourth rebase from `5cdd9c8` onto `a018b15` (adds only #658, batch 7: install,
 uninstall, purge and update lifecycle). This review covers the conflict resolution; the batch
