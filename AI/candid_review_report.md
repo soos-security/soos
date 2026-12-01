@@ -2,11 +2,12 @@
 
 - **Date**: 2026-12-01
 - **Target Branch**: `fix/enrollment-account-binding`
-- **Base (merge-base)**: `0cd12be`
-- **Reviewed-Diff-Fingerprint**: `71e7ef4249d330ab24de53c4cabcf7f9cac7e5c2060457d8c55afa16889721ec`
-- **Review round**: 3 (rebind after the rebase onto `origin/main` `0cd12be`; round 2 at
-  fingerprint `532d1eea…` on base `0cce947` was APPROVED; round 1 at `9105e22c…` was
-  CHANGES_REQUESTED with one MAJOR, two MINOR items and one SUGGESTION)
+- **Base (merge-base)**: `5494249`
+- **Reviewed-Diff-Fingerprint**: `248ce10339286cd48a4c1cd5bb16e89621785895fa8726849a38b6ac63c85e4e`
+- **Review round**: 4 (rebind after the rebase onto `origin/main` `5494249`; round 3 at
+  fingerprint `71e7ef42…` on base `0cd12be` was APPROVED; round 2 at `532d1eea…` on base
+  `0cce947` was APPROVED; round 1 at `9105e22c…` was CHANGES_REQUESTED with one MAJOR, two
+  MINOR items and one SUGGESTION)
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
   `AI/architect_spec_enrollment_account_binding.md`,
   `AI/walkthroughs/265_enrollment_account_binding.md`, `Docs/BIOMETRIC_STORE_CRATE.md`,
@@ -31,6 +32,32 @@
   `tests/invariants/src/setup_contract.rs`
 
 ## 1. Executive Summary
+
+**Round 4 (rebase rebind).** The branch was rebased from `0cd12be` onto `5494249`, which adds
+#657 (macOS port moved into this repository), #651 (batch 2, `crates/remote` tailnet limiters),
+#649 (batch 3, setup companion defaults and `remote.toml` reader) and #650 (batch 10,
+`admin-cli pam check`, packaging pam-config). The rebase was checked mechanically:
+
+- `git diff 0cd12be d22664d` (round 3 approved tip) and `git diff 5494249 <new tip>`, both
+  without the two report files and with context, `@@`, `index` and header lines removed, are
+  identical line for line. The only difference after the conflict resolution (a blank line lost
+  before the `enrollment-account-binding` component in `AI/VERIFICATION_MATRIX.md`) was
+  restored before this fingerprint was taken.
+- Overlap with the merged batches, read without compiling: they touch no file under
+  `crates/daemon`, `crates/enrollment-cli`, `crates/biometric-store`, nor `crates/gui/src/app*`,
+  `state.rs`, `store_mode.rs` or `enrollment_target.rs` (main only changed
+  `crates/gui/src/onboarding*.rs`, which does not use `EnrollmentGuiState`). In
+  `scripts/setup.sh`, main's hunks are in the feature resolution, the remote config
+  render/parse/classify functions and the companion guide; the branch's hunks (option parsing,
+  `session_user`, `enroll_other_user_refused`, `phase_enrollment`, the enrollment plan line,
+  `SYSTEM_ARGS`) edit none of those functions. `tests/invariants/src/setup_contract.rs` is not
+  touched by main. The new `portable_crates_contract` keeps `soos-biometric-store` portable by
+  dependency; the branch changes no `Cargo.*` file and adds no OS-specific API to that crate.
+  No Rust function, shared type or signature is edited by both sides.
+- `cargo fmt --all --check` is clean. Build, clippy and tests were not re-run locally for this
+  round (owner rule: CI runs them); the branch code is unchanged since round 2.
+
+The round 3 and round 2 summaries below still apply to the code.
 
 **Round 3 (rebase rebind).** The branch was rebased from `0cce947` onto `0cd12be`, which adds
 #652 (`p256 0.14` migration in `crates/remote`, full Arch upgrade in the package matrix, ADR

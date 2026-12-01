@@ -3190,6 +3190,7 @@ Safe companion defaults and a fail-safe `remote.toml` reader (ADR 2026-11-20 "Se
 | PFL3 | An arbitrary flag name is refused and never reported as Disabled; every module flag (per-service, global) is reported | `soos-admin-cli::gdm_flag_path_tests::{test_pstkc01_disable_refuses_arbitrary_flag_name,test_pstkc01_status_counts_every_module_flag}` | ✅ Verified |
 | PFL4 | CLI: `--disable-file` is optional and derived from `--pam-file` (`/etc/soos/sddm.disable`); `gdm disable` refuses a flag outside `/etc/soos` | `soos-admin-cli::gdm_flag_path_tests::{test_pstkc01_cli_disable_file_is_optional_and_derived,test_pstkc01_cli_disable_refuses_flag_outside_module_dir}` | ✅ Verified |
 | PSK12 | Debian pam-config `[success=end default=ignore]` and a Docker matrix case (stub second factor after `@include common-auth`) | Deferred: needs an owner-approved migration of `test_debian_notify_profile_sits_between_pam_unix_and_pam_deny` | ⬜ Pending (owner decision on the contract migration) |
+
 ## Component: `enrollment-account-binding` (GitHub #488 = security review 2026-11-10 batch 11, findings #499, #547, #524, #500, #551, #620; no backlog id, `fix/enrollment-account-binding`, walkthrough 265)
 
 Templates bound to the account name, one resolved enrollment target in the GUI, no usable mock template in a production store, an audit record for every template write, and no setup enrollment of another account by default (ADR 2026-11-20 "Templates Bound to the Account Name; Explicit Enrollment Targets"; spec `AI/architect_spec_enrollment_account_binding.md`).
