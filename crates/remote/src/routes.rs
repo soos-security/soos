@@ -412,6 +412,50 @@ pub fn is_funnel_public(route: Route) -> bool {
     )
 }
 
+/// Pure; the fetch-metadata rule of the API read routes (review RWEB-01): the tailnet path is
+/// authenticated by an identity header that `tailscale serve` adds to every request of a
+/// tailnet node, an ambient credential, so a read of `/api/status`, `/api/events`,
+/// `/api/auth/state`, `/api/alerts`, `/api/push`, `/api/camera`, `/api/camera/stream/<token>`,
+/// `/api/battery` or `/api/offline` needs at most one `Sec-Fetch-Site`, equal to `same-origin`
+/// (the page) or `none` (a typed or bookmarked address); browsers that send no fetch metadata
+/// and native clients are unaffected. The event stream also needs at most one
+/// `Sec-Fetch-Dest`, equal to `empty` (`EventSource`), so a navigation or a download never holds
+/// a stream slot. Every other route (the page and its assets included) passes.
+///
+/// # Errors
+///
+/// [`CsrfError::CrossSite`].
+pub fn check_read_fetch_metadata(head: &RequestHead, route: Route) -> Result<(), CsrfError> {
+    let read = matches!(
+        route,
+        Route::Status
+            | Route::Events
+            | Route::AuthState
+            | Route::Alerts
+            | Route::Push
+            | Route::Camera
+            | Route::CameraStream
+            | Route::Battery
+            | Route::Offline
+    );
+    if !read {
+        return Ok(());
+    }
+    match optional_single(head, "sec-fetch-site") {
+        Ok(None) => {}
+        Ok(Some(value)) if value == b"same-origin" || value == b"none" => {}
+        _ => return Err(CsrfError::CrossSite),
+    }
+    if route == Route::Events {
+        match optional_single(head, "sec-fetch-dest") {
+            Ok(None) => {}
+            Ok(Some(value)) if value == b"empty" => {}
+            _ => return Err(CsrfError::CrossSite),
+        }
+    }
+    Ok(())
+}
+
 /// Pure; the lock CSRF rules with the route's `action`, and `Origin` **required**: exactly
 /// one `Origin` equal (ASCII-lowercased) to `https://<rp_id>` or `https://<rp_id>:443`; an
 /// absent `Origin` is [`CsrfError::OriginMismatch`]. `rp_id` comes from the configuration,

@@ -210,7 +210,7 @@ const PASSKEY_REASONS = {
   login_required: "Please sign in again",
   rate_limited: "Too many attempts, please wait a moment",
   too_many_challenges: "Too many pending requests, please wait a moment",
-  too_many_sessions: "Too many signed-in devices, sign out elsewhere first",
+  too_many_sessions: "Too many signed-in devices, wait a minute and retry",
   store_unavailable: "The passkey store is unavailable on the PC",
   busy: "The PC is busy, try again",
   registration_conflict:
@@ -704,6 +704,14 @@ function openStream() {
     // reopened stream sends its first battery frame.
     clearBattery();
     fetchStatus(true);
+    // A refused stream (503 too_many_streams, 403) is closed for good and never reconnects:
+    // the status is then polled at the server's keep-alive cadence until the next resume, so
+    // the page never turns stale and Lock now stays usable.
+    if (source !== null && source.readyState === EventSource.CLOSED && statusPoll === null) {
+      statusPoll = setInterval(function () {
+        fetchStatus(true);
+      }, STATUS_POLL_MS);
+    }
   };
 }
 

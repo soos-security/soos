@@ -301,6 +301,7 @@ private fun refusalText(status: Int, result: String?): String = when (result) {
     "passkeys_not_configured" -> "Passkeys are not configured on the PC."
     "forbidden" -> "The PC refused the request."
     "busy", "unavailable" -> "The PC is busy. Retry in a moment."
+    "too_many_sessions" -> "Too many signed-in devices. Wait a minute and retry."
     else -> "The PC refused the request ($status)."
 }
 

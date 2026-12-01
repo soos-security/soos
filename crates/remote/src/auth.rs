@@ -33,9 +33,9 @@ use crate::webauthn::{
 use crate::websession::WebSessionStore;
 use crate::{
     AUTH_FAILURE_WINDOW_MS, MAX_ANONYMOUS_BODY_READS, MAX_ANONYMOUS_BODY_READS_PER_HINT,
-    MAX_ANONYMOUS_FUNNEL_CONNECTIONS, MAX_AUTH_FAILURES, MAX_CLIENT_DATA_JSON_BYTES,
-    MAX_CLIENT_HINTS, MAX_CREDENTIAL_ID_BYTES, MAX_FUNNEL_CONNECTIONS, MAX_FUNNEL_SSE_STREAMS,
-    MAX_OPTIONS_PER_WINDOW, MAX_SIGNATURE_BYTES, MAX_WEB_SESSIONS, OPTIONS_WINDOW_MS,
+    MAX_ANONYMOUS_FUNNEL_CONNECTIONS, MAX_ANONYMOUS_FUNNEL_CONNECTIONS_PER_HINT, MAX_AUTH_FAILURES,
+    MAX_CLIENT_DATA_JSON_BYTES, MAX_CLIENT_HINTS, MAX_CREDENTIAL_ID_BYTES, MAX_FUNNEL_CONNECTIONS,
+    MAX_FUNNEL_SSE_STREAMS, MAX_OPTIONS_PER_WINDOW, MAX_SIGNATURE_BYTES, OPTIONS_WINDOW_MS,
 };
 
 /// CSPRNG seam. Production: `getrandom::fill`; tests inject a failing or scripted source.
@@ -110,8 +110,9 @@ pub enum LimitKey {
     /// login (review PTSN-03, GitHub #584).
     Tailnet(TailnetCaller),
     /// Funnel caller holding a valid web session (unlock options, unlock, camera), one bucket
-    /// per session (the SHA-256 of its token; security review 2026-11-10, GitHub #607): one
-    /// session's failures never lock another session out.
+    /// per session (the SHA-256 of its token; security review 2026-11-10, GitHub #607 and
+    /// review RWAN-01): one session's failures never lock another session out, and a window
+    /// exists only while its session is in the store.
     FunnelSession([u8; 32]),
     /// Anonymous Funnel caller (login options, login verify), one bucket per client hint.
     FunnelAnonymous(ClientHint),
@@ -124,36 +125,6 @@ impl fmt::Debug for LimitKey {
             Self::FunnelSession(_) => f.write_str("LimitKey::FunnelSession(<redacted>)"),
             Self::FunnelAnonymous(_) => f.write_str("LimitKey::FunnelAnonymous(<redacted>)"),
         }
-    }
-}
-
-/// Before a new session key is inserted: drops the session windows that ended, then, when
-/// `MAX_WEB_SESSIONS` session keys remain, the one with the oldest start (only
-/// `MAX_WEB_SESSIONS` sessions can be valid at once, and a key of a session that is gone can
-/// never be presented again).
-fn make_room_for_session_key(map: &mut HashMap<LimitKey, Window>, now: Instant, length: Duration) {
-    map.retain(|key, window| {
-        if matches!(key, LimitKey::FunnelSession(_)) {
-            window.roll(now, length);
-            window.started.is_some()
-        } else {
-            true
-        }
-    });
-    let sessions = map
-        .keys()
-        .filter(|key| matches!(key, LimitKey::FunnelSession(_)))
-        .count();
-    if sessions < MAX_WEB_SESSIONS {
-        return;
-    }
-    let oldest = map
-        .iter()
-        .filter(|(key, _)| matches!(key, LimitKey::FunnelSession(_)))
-        .min_by_key(|(_, window)| window.started)
-        .map(|(key, _)| *key);
-    if let Some(key) = oldest {
-        map.remove(&key);
     }
 }
 
@@ -192,8 +163,8 @@ pub struct AuthState {
     /// The credential store (`None` when no path was resolved: every passkey route then
     /// answers `503 store_unavailable`).
     pub store: Option<CredentialStore>,
-    /// `Tailnet` and `FunnelSession` windows (at most one tailnet key per allowed login plus
-    /// at most `MAX_WEB_SESSIONS` session keys per map).
+    /// One window per allowed tailnet login and one per Funnel session present in `sessions`
+    /// (at most `MAX_WEB_SESSIONS` session keys; review RWAN-01).
     options_windows: HashMap<LimitKey, Window>,
     failure_windows: HashMap<LimitKey, Window>,
     /// Anonymous buckets, at most `MAX_CLIENT_HINTS`.
@@ -223,6 +194,35 @@ impl AuthState {
         }
     }
 
+    /// Number of limiter windows kept for Funnel session keys (test hook).
+    #[must_use]
+    pub fn session_windows(&self) -> usize {
+        let mut keys: Vec<&LimitKey> = self
+            .options_windows
+            .keys()
+            .chain(self.failure_windows.keys())
+            .filter(|key| matches!(key, LimitKey::FunnelSession(_)))
+            .collect();
+        keys.sort_unstable_by_key(|key| match key {
+            LimitKey::FunnelSession(hash) => *hash,
+            _ => [0; 32],
+        });
+        keys.dedup();
+        keys.len()
+    }
+
+    /// Drops the windows of every Funnel session key whose session left the store (logout,
+    /// expiry, eviction, passkey removal), so that at most `MAX_WEB_SESSIONS` remain.
+    fn purge_session_windows(&mut self) {
+        let sessions = &self.sessions;
+        let keep = |key: &LimitKey, _: &mut Window| match key {
+            LimitKey::FunnelSession(hash) => sessions.contains(hash),
+            LimitKey::Tailnet(_) | LimitKey::FunnelAnonymous(_) => true,
+        };
+        self.options_windows.retain(keep);
+        self.failure_windows.retain(keep);
+    }
+
     /// Number of anonymous limiter buckets (test hook).
     #[must_use]
     pub fn hint_buckets(&self) -> usize {
@@ -242,24 +242,31 @@ impl AuthState {
     ) -> Option<&mut Window> {
         let hint = match key {
             LimitKey::FunnelAnonymous(hint) => hint,
-            LimitKey::Tailnet(_) => {
+            LimitKey::FunnelSession(hash) => {
+                if !self.sessions.contains(&hash) {
+                    return None;
+                }
+                let present = match limiter {
+                    Limiter::Options => self.options_windows.contains_key(&key),
+                    Limiter::Failures => self.failure_windows.contains_key(&key),
+                };
+                if !present {
+                    if !create {
+                        return None;
+                    }
+                    self.purge_session_windows();
+                }
                 let map = match limiter {
                     Limiter::Options => &mut self.options_windows,
                     Limiter::Failures => &mut self.failure_windows,
                 };
                 return Some(map.entry(key).or_default());
             }
-            LimitKey::FunnelSession(_) => {
-                let (map, length) = match limiter {
-                    Limiter::Options => (&mut self.options_windows, options_window()),
-                    Limiter::Failures => (&mut self.failure_windows, failure_window()),
+            LimitKey::Tailnet(_) => {
+                let map = match limiter {
+                    Limiter::Options => &mut self.options_windows,
+                    Limiter::Failures => &mut self.failure_windows,
                 };
-                if !map.contains_key(&key) {
-                    if !create {
-                        return None;
-                    }
-                    make_room_for_session_key(map, now, length);
-                }
                 return Some(map.entry(key).or_default());
             }
         };
@@ -506,6 +513,7 @@ struct BodyReads {
 pub struct Capacity {
     funnel: Arc<Semaphore>,
     anonymous: Arc<Semaphore>,
+    anonymous_hints: Arc<Mutex<HintCounts>>,
     body_reads: Arc<Mutex<BodyReads>>,
     funnel_streams: Arc<AtomicUsize>,
 }
@@ -554,6 +562,43 @@ impl Drop for BodyReadGuard {
     }
 }
 
+/// Anonymous Funnel connections in flight per client hint (at most
+/// `MAX_ANONYMOUS_FUNNEL_CONNECTIONS` entries, one per held global permit at most).
+type HintCounts = HashMap<ClientHint, usize>;
+
+/// Locks the per-hint table, recovering a poisoned mutex (never a panic).
+fn lock_counts(counts: &Mutex<HintCounts>) -> MutexGuard<'_, HintCounts> {
+    counts
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// One anonymous Funnel connection: a global anonymous permit plus one reservation of its
+/// client hint; both are released on drop. `Debug` names no address.
+pub struct AnonymousPermit {
+    _permit: OwnedSemaphorePermit,
+    counts: Arc<Mutex<HintCounts>>,
+    hint: ClientHint,
+}
+
+impl Drop for AnonymousPermit {
+    fn drop(&mut self) {
+        let mut counts = lock_counts(&self.counts);
+        if let Some(count) = counts.get_mut(&self.hint) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                counts.remove(&self.hint);
+            }
+        }
+    }
+}
+
+impl fmt::Debug for AnonymousPermit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AnonymousPermit")
+    }
+}
+
 /// Holds one Funnel SSE stream slot until dropped.
 pub struct FunnelStreamGuard(Arc<AtomicUsize>);
 
@@ -574,6 +619,7 @@ impl Capacity {
         Self {
             funnel: Arc::new(Semaphore::new(MAX_FUNNEL_CONNECTIONS)),
             anonymous: Arc::new(Semaphore::new(MAX_ANONYMOUS_FUNNEL_CONNECTIONS)),
+            anonymous_hints: Arc::new(Mutex::new(HashMap::new())),
             body_reads: Arc::new(Mutex::new(BodyReads::default())),
             funnel_streams: Arc::new(AtomicUsize::new(0)),
         }
@@ -590,7 +636,8 @@ impl Capacity {
             .map_err(|_| CapacityError::Busy)
     }
 
-    /// One of the `MAX_ANONYMOUS_FUNNEL_CONNECTIONS` anonymous permits.
+    /// One of the `MAX_ANONYMOUS_FUNNEL_CONNECTIONS` anonymous permits, without a client hint
+    /// (the server takes [`Capacity::enter_anonymous_from`]).
     ///
     /// # Errors
     ///
@@ -599,6 +646,29 @@ impl Capacity {
         Arc::clone(&self.anonymous)
             .try_acquire_owned()
             .map_err(|_| CapacityError::Busy)
+    }
+
+    /// One anonymous permit for `hint`: at most `MAX_ANONYMOUS_FUNNEL_CONNECTIONS_PER_HINT`
+    /// for one hint and `MAX_ANONYMOUS_FUNNEL_CONNECTIONS` in total (review RHTTP-01); the
+    /// returned permit releases both when dropped. A refusal changes neither count.
+    ///
+    /// # Errors
+    ///
+    /// [`CapacityError::Busy`].
+    pub fn enter_anonymous_from(&self, hint: ClientHint) -> Result<AnonymousPermit, CapacityError> {
+        let mut counts = lock_counts(&self.anonymous_hints);
+        let of_hint = counts.get(&hint).copied().unwrap_or(0);
+        if of_hint >= MAX_ANONYMOUS_FUNNEL_CONNECTIONS_PER_HINT {
+            return Err(CapacityError::Busy);
+        }
+        let permit = self.enter_anonymous()?;
+        counts.insert(hint, of_hint.saturating_add(1));
+        drop(counts);
+        Ok(AnonymousPermit {
+            _permit: permit,
+            counts: Arc::clone(&self.anonymous_hints),
+            hint,
+        })
     }
 
     /// One anonymous body-read reservation under the global (`MAX_ANONYMOUS_BODY_READS`) and
