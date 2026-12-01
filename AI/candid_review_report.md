@@ -1,11 +1,12 @@
 # Candid Review Report
 
-- **Date**: 2026-11-20
+- **Date**: 2026-12-01
 - **Target Branch**: `fix/enrollment-account-binding`
-- **Base (merge-base)**: `0cce947`
-- **Reviewed-Diff-Fingerprint**: `532d1eeae3969b9df8e547fbe47cda06f63071711e1db3ccd86729a146dca80d`
-- **Review round**: 2 (round 1 at fingerprint `9105e22c…` was CHANGES_REQUESTED with one MAJOR,
-  two MINOR items and one SUGGESTION)
+- **Base (merge-base)**: `0cd12be`
+- **Reviewed-Diff-Fingerprint**: `71e7ef4249d330ab24de53c4cabcf7f9cac7e5c2060457d8c55afa16889721ec`
+- **Review round**: 3 (rebind after the rebase onto `origin/main` `0cd12be`; round 2 at
+  fingerprint `532d1eea…` on base `0cce947` was APPROVED; round 1 at `9105e22c…` was
+  CHANGES_REQUESTED with one MAJOR, two MINOR items and one SUGGESTION)
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
   `AI/architect_spec_enrollment_account_binding.md`,
   `AI/walkthroughs/265_enrollment_account_binding.md`, `Docs/BIOMETRIC_STORE_CRATE.md`,
@@ -31,6 +32,33 @@
 
 ## 1. Executive Summary
 
+**Round 3 (rebase rebind).** The branch was rebased from `0cce947` onto `0cd12be`, which adds
+#652 (`p256 0.14` migration in `crates/remote`, full Arch upgrade in the package matrix, ADR
+"`p256 0.14` Migration", matrix RMC39 and SDP30, walkthrough 271) and #654 (`url` lock bump).
+The full raw diff against the new merge-base was re-read, and the rebase was checked
+mechanically:
+
+- `git range-diff 0cce947..0962a49 0cd12be..bd21c20`: commits 3 and 4 are identical (`=`);
+  commits 1 and 2 differ only in diff context (the new main-side ADR and SDP30 rows next to the
+  branch's appended entries) and in the replaced report file.
+- The diff of every file except `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md` and the report
+  is byte-identical (ignoring `index`/`@@` lines) to the round 2 approved diff.
+- `AI/DECISIONS.md`: the branch adds exactly one line; the ADR "Templates Bound to the Account
+  Name" appears once and is identical to the branch tip before the rebase; main's "`p256 0.14`
+  Migration" ADR appears once, unchanged.
+- `AI/VERIFICATION_MATRIX.md`: the branch adds only the `enrollment-account-binding`
+  component (EAB1-EAB11, each row once, in the latest form of commit `1acd422`, identical to the
+  pre-rebase tip); main's SDP30 and RMC39 rows appear once, unchanged.
+- No overlap between the branch's files and the files of #652/#654 except the shared
+  append-only registers; the branch touches no `Cargo.*` file, so the lock changes cannot
+  interact. The invariant added on main (SDP30) reads only `tests/docker/setup_packages_test.sh`,
+  which the branch does not touch. Walkthrough 265 does not collide with main's 271.
+- `cargo fmt --all --check` is clean. Build, clippy and tests were not re-run locally for this
+  round (owner rule: CI runs them); the code under review is unchanged since round 2, where they
+  were green.
+
+The round 2 summary below still applies to the code.
+
 Batch 11 of the 2026-11-10 security review (#488: #499 BSTO-01, #547 GUI-01, #524 ENRL-01,
 #500 BSTO-02, #551 GUI-06, #620 SETA-02). The whole diff was re-read from the merge-base, with
 particular attention to the round 2 delta (dev-store path resolution, primary-name check, lookup
@@ -40,6 +68,9 @@ existing test assertion was removed or changed. Format, clippy (`-D warnings`, t
 all targets) and the tests of the touched crates are green. No CRITICAL or MAJOR finding remains.
 
 ## 2. Test Changes
+
+Round 3: the mechanical greps were re-run on the diff against `0cd12be`: same nine test files,
+no removed or changed assertion, no new escape hatch.
 
 Mechanical listing on `target/candid_diff.patch`:
 
@@ -156,7 +187,7 @@ PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[SUGGESTION]** `crates/gui/src/store_mode.rs:111` — between the second
+- **[SUGGESTION]** `crates/gui/src/store_mode.rs:113` — between the second
   `refuse_system_overlap` and `MasterKey::load_or_create` a path component could in theory be
   swapped by another root process; the `--dev-store` path is chosen by root itself (outside the
   threat model), so this is noted only. Opening the key relative to a directory descriptor of
