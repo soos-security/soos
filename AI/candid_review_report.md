@@ -2,11 +2,26 @@
 
 - **Date**: 2026-12-01
 - **Target Branch**: `fix/remote-passkey-reach`
-- **Base (merge-base)**: `5cdd9c8`
-- **Reviewed-Diff-Fingerprint**: `faa4f7544a6cfb37a076216edaf335d511c2ed008675794e2a87a266a5440ffc`
+- **Base (merge-base)**: `a018b15`
+- **Reviewed-Diff-Fingerprint**: `3cd934ed400bb754ee99aefc4fb12936d1b2e8991b62e7348034e92c50ec1154`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_remote_passkey_reach.md`, `AI/auditor_constraints_remote_passkey_reach.md`, `AI/tester_contract_remote_passkey_reach.md`, `AI/walkthroughs/260_remote_passkey_reach.md`, `Docs/DISTRIBUTION_DEPLOYMENT.md`, `Docs/REMOTE_COMPANION.md`, `README.md`, `crates/gui/src/onboarding.rs`, `crates/remote/assets/app.js`, `crates/remote/src/audit.rs`, `crates/remote/src/auth.rs`, `crates/remote/src/camera.rs`, `crates/remote/src/challenge.rs`, `crates/remote/src/config.rs`, `crates/remote/src/lib.rs`, `crates/remote/src/main.rs`, `crates/remote/src/server.rs`, `crates/remote/tests/common/camera.rs`, `crates/remote/tests/common/harness.rs`, `crates/remote/tests/remote_reach_tests.rs`, `crates/remote/tests/tailnet_caller_tests.rs`, `scripts/setup.sh`, `tests/invariants/src/lib.rs`, `tests/invariants/src/remote_reach_contract.rs`, `tests/physical/screensaver_test.md`
 
 ## 1. Executive Summary
+
+Round 5 (rebind after a register-only rebase). Round 4 approved the batch on merge-base
+`5cdd9c8` (tip `5c83604`). The branch was rebased onto `a018b15`, which adds only #658
+(batch 7: install lifecycle in packaging, scripts and docs; no `crates/remote` change).
+Conflicts were limited to the registers (`AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+the `mod` lines of `tests/invariants/src/lib.rs`) and the two report files. Mechanical
+proof: `git diff 5cdd9c8 5c83604` and `git diff a018b15 HEAD`, with both reports excluded
+and context, hunk, index, header and blank-only lines filtered, are byte-identical
+(1642 change lines each); per-file numstat is identical except `AI/DECISIONS.md`, which
+also drops main's single trailing empty line. Every register line the branch adds appears
+exactly once in its file (only generic table separators and `#[cfg]` attributes repeat, as
+before), and `tests/invariants/src/lib.rs` gains only `mod remote_reach_contract;`.
+`cargo fmt --all --check` passes. All findings and verdicts below carry over unchanged.
+
+Previous round summary:
 
 Round 4 (second post-rebase) review of security batch 4 (GitHub #481: findings #517, #591, #595,
 #607, #613, #637; caveat #539). Round 3 approved the batch on merge-base `0cd12be` (tip
