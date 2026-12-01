@@ -1,9 +1,9 @@
 # Candid Review Report
 
-- **Date**: 2026-11-20
+- **Date**: 2026-12-01
 - **Target Branch**: `fix/remote-passkey-visibility`
-- **Base (merge-base)**: `3f7fbf5`
-- **Reviewed-Diff-Fingerprint**: `746d3d00921df3238a623fecbee4f257ed83f0da5db4f0e301fd1259b3266063`
+- **Base (merge-base)**: `a8a26a5`
+- **Reviewed-Diff-Fingerprint**: `dd49bcb68dc280abde5d4c38b7336be7ae2ffa026adaf2e5d04e8a9f70734442`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
   `AI/architect_spec_remote_passkey_visibility.md`, `AI/walkthroughs/257_remote_passkey_visibility.md`,
   `Docs/REMOTE_COMPANION.md`, `crates/remote/assets/app.js`, `crates/remote/assets/sw.js`,
@@ -16,6 +16,23 @@
   `tests/invariants/src/lib.rs`, `tests/invariants/src/remote_passkey_visibility_contract.rs`
 
 ## 1. Executive Summary
+
+Rebind after the rebase onto `origin/main` `a8a26a5` (adds #657, #651, #649, #650, #659). The
+previous APPROVED review (pre-rebase tip `f1162c6`, merge-base `0cd12be`) is carried over
+because the change set is proven identical: `git diff 0cd12be f1162c6` and `git diff a8a26a5
+HEAD`, excluding the two reports and ignoring context, hunk, index and header lines, are
+byte-identical over the same 26 files (one blank line before this branch's section of
+`AI/VERIFICATION_MATRIX.md`, lost while resolving the append-only conflict, was restored).
+Batch 2 (#651) changed `crates/remote` under this diff: `LimitKey::Tailnet` now carries a
+`TailnetCaller`, `ChallengeBinding::Tailnet` was added, `RequestContext` gained `tailnet`, and
+the harness `Options` gained `extra_logins`. This branch never names `LimitKey::Tailnet`; its
+`fail_unlock(key, class)` receives `ctx.unlock_key()` (now the per-login key, so the lockout
+audit line follows the per-login limiter), and its new tests build `Options` with
+`..Options::funnel()` / `..Options::passkeys()` and a full `RemoteConfig` in
+`activity_push_tests.rs` whose fields main did not change. `cargo test -p soos-remote
+--all-features` on the rebased tree: 49 test binaries, 493 passed, 0 failed, 0 ignored.
+
+Original review summary follows.
 
 Fresh, independent review after the rebase onto `origin/main` `3f7fbf5` (the previous report's
 fingerprint is void). The diff implements security review batch 1 (GitHub #478, findings #566,
