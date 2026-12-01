@@ -37,8 +37,9 @@ use harness::*;
 use passkey::*;
 use soos_remote::auth::{AuthState, Capacity, CapacityError, LimitKey};
 use soos_remote::challenge::{ChallengeBinding, ChallengeError, ChallengePurpose, ChallengeStore};
+use soos_remote::config::TailscaleLogin;
 use soos_remote::http::{Method, RequestHead};
-use soos_remote::identity::{client_hint, ClientHint, PathClass};
+use soos_remote::identity::{client_hint, ClientHint, PathClass, TailnetCaller};
 use soos_remote::routes::{check_read_fetch_metadata, route, CsrfError, Route};
 use soos_remote::websession::{Touch, WebSessionError, WebSessionStore};
 use soos_remote::{
@@ -202,7 +203,10 @@ fn test_ror3_funnel_limiter_is_per_session_and_bounded() {
         !auth.locked_out(LimitKey::FunnelSession(b), now),
         "another session is never locked by these failures"
     );
-    assert!(!auth.locked_out(LimitKey::Tailnet, now));
+    let owner = TailscaleLogin::parse("owner@example.com").unwrap();
+    let tailnet =
+        LimitKey::Tailnet(TailnetCaller::of(&owner, std::slice::from_ref(&owner)).unwrap());
+    assert!(!auth.locked_out(tailnet, now));
     auth.record_issuance(LimitKey::FunnelSession(b), now, &[]);
     assert_eq!(auth.session_windows(), 2);
 
@@ -341,7 +345,7 @@ fn get_head(path: &str, headers: &[(&str, &[u8])]) -> RequestHead {
     }
 }
 
-const READ_PATHS: [&str; 9] = [
+const READ_PATHS: [&str; 10] = [
     "/api/status",
     "/api/events",
     "/api/auth/state",
@@ -351,6 +355,7 @@ const READ_PATHS: [&str; 9] = [
     "/api/camera/stream/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
     "/api/battery",
     "/api/offline",
+    "/api/passkeys",
 ];
 
 /// ROR6 (#615): every read route accepts `Sec-Fetch-Site` absent, `same-origin` or `none` and
@@ -504,7 +509,7 @@ async fn test_ror7_cross_site_reads_are_refused_on_both_paths() {
 /// refused beyond its own cap.
 #[tokio::test(start_paused = true)]
 async fn test_ror8_tailnet_and_funnel_stream_caps_are_separate() {
-    assert!(MAX_SSE_STREAMS + MAX_FUNNEL_SSE_STREAMS < MAX_CONNECTIONS);
+    const { assert!(MAX_SSE_STREAMS + MAX_FUNNEL_SSE_STREAMS < MAX_CONNECTIONS) };
     let h = Harness::start_with(Options::funnel()).await;
     let s = h.session(IP_A).await;
     let mut tailnet = Vec::new();

@@ -131,7 +131,8 @@ Consequences:
 - Every passkey route (`/api/auth/*`) additionally needs its own `X-Soos-Action` value and an
   `Origin` equal to `https://<rp_id>` (required, not optional).
 - Every API read (`GET`/`HEAD` of `/api/status`, `/api/events`, `/api/auth/state`, `/api/alerts`,
-  `/api/push`, `/api/camera`, `/api/camera/stream/<token>`, `/api/battery`, `/api/offline`) needs
+  `/api/push`, `/api/camera`, `/api/camera/stream/<token>`, `/api/battery`, `/api/offline`,
+  `/api/passkeys`) needs
   at most one `Sec-Fetch-Site`, equal to `same-origin` or `none`, on both paths; anything else
   (`same-site`, `cross-site`, an unknown or repeated value) is `403 forbidden`. `/api/events` also
   needs at most one `Sec-Fetch-Dest`, equal to `empty`, so a navigation or a download never holds

@@ -92,6 +92,23 @@ Decisions:
   requires `Sec-Fetch-Dest: empty` when present, so a top-level navigation or download of the
   stream (the only hold path the verifiers left) is refused.
 
+Rebase onto `origin/main` `488bcf1` (2026-12-02; batches 1, 2, 3, 4, 6, 7, 10, 11 and 15
+merged meanwhile):
+
+- Batch 4 (GitHub #607) had already keyed the Funnel limiter per web session and counted the
+  `(Funnel, Unlock)` pool per session with a total of `MAX_PENDING_CHALLENGES ×
+  MAX_WEB_SESSIONS`; batch 2 (#584) keys the tailnet limiter per allowed login
+  (`LimitKey::Tailnet(TailnetCaller)`) and binds tailnet challenges to their caller. Main's
+  structures were kept: `challenge.rs` is main's code with the total named
+  `MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES`. What this batch still adds to #614 on top of #607:
+  a `FunnelSession` window exists only for a session present in the store and is dropped once
+  that session leaves it (replacing #607's oldest-window eviction, which kept windows of gone
+  sessions and could evict a live session's lockout), and a session-less Funnel request that
+  ever reached an unlock route uses its anonymous bucket instead of a shared all-zero key.
+- Batch 1 (#478) added the read route `GET|HEAD /api/passkeys`; the fetch-metadata gate covers
+  it and ROR6 lists it (a stronger contract, written red first).
+- ROR3's tailnet key is built with `TailnetCaller::of` (setup only; assertions unchanged).
+
 ## 7. Candid Review
 
 Not run in this change: the fingerprint-bound candid review is done next by an independent
@@ -108,6 +125,15 @@ Build environment: a per-worktree `CARGO_TARGET_DIR`, `CARGO_BUILD_JOBS=3`,
   `owner_reachability_tests` 10 passed (run 10 times in a row, all green).
 - `cargo test --locked -p soos-invariants --all-features`: green, ROR11–ROR13 included.
 - `./scripts/candid_review.sh` (layer 1): passes.
+
+After the rebase on `488bcf1` (2026-12-02, `CARGO_TARGET_DIR` per worktree):
+
+- `cargo test -p soos-remote --all-features`: 521 passed, 0 failed (`owner_reachability_tests`
+  10 passed).
+- `cargo clippy -p soos-remote --all-targets --all-features -- -D warnings`: clean (ROR8's
+  constant bound moved into a `const` block, same assertion).
+- `cargo test -p soos-invariants`: 1004 passed, 0 failed.
+- `cargo fmt --all --check`: clean.
 
 ## 9. Known Limitations / Follow-ups
 

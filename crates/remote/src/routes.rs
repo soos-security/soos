@@ -416,7 +416,7 @@ pub fn is_funnel_public(route: Route) -> bool {
 /// authenticated by an identity header that `tailscale serve` adds to every request of a
 /// tailnet node, an ambient credential, so a read of `/api/status`, `/api/events`,
 /// `/api/auth/state`, `/api/alerts`, `/api/push`, `/api/camera`, `/api/camera/stream/<token>`,
-/// `/api/battery` or `/api/offline` needs at most one `Sec-Fetch-Site`, equal to `same-origin`
+/// `/api/battery`, `/api/offline` or `/api/passkeys` needs at most one `Sec-Fetch-Site`, equal to `same-origin`
 /// (the page) or `none` (a typed or bookmarked address); browsers that send no fetch metadata
 /// and native clients are unaffected. The event stream also needs at most one
 /// `Sec-Fetch-Dest`, equal to `empty` (`EventSource`), so a navigation or a download never holds
@@ -437,6 +437,7 @@ pub fn check_read_fetch_metadata(head: &RequestHead, route: Route) -> Result<(),
             | Route::CameraStream
             | Route::Battery
             | Route::Offline
+            | Route::Passkeys
     );
     if !read {
         return Ok(());

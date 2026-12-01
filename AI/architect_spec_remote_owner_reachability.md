@@ -7,6 +7,18 @@
   `BRANCH_TO_ISSUE`; the PR carries the `Closes` lines)
 - **Base**: `origin/main` `3f7fbf5`
 
+## Rebase Note (2026-12-02, base `488bcf1`)
+
+Batch 4 (GitHub #607) landed `LimitKey::FunnelSession([u8; 32])` and the per-session
+`(Funnel, Unlock)` pool (`Pool::PerSession`, total `MAX_PENDING_CHALLENGES × MAX_WEB_SESSIONS`)
+before this batch; batch 2 (#584) turned `LimitKey::Tailnet` into `Tailnet(TailnetCaller)`.
+The design below is kept on top of those structures, narrowed for #614 to: windows of
+`FunnelSession` keys bound to the sessions present in the store (`purge_session_windows`
+replaces #607's `make_room_for_session_key`), the session-less fallback to
+`FunnelAnonymous(hint)`, and the named total `MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES` in main's
+`Pool::PerSession`. Batch 1 (#478) added `Route::Passkeys`, a read route covered by the
+fetch-metadata gate. No material design change: no new plan evaluation.
+
 ## Scope & Blast Radius
 
 | Crate / file | Change |
@@ -65,7 +77,7 @@ impl WebSessionStore {
 
 // routes.rs
 /// Fetch-metadata rule of the read routes (Status, Events, AuthState, Alerts, Push, Camera,
-/// CameraStream, Battery, Offline): one `Sec-Fetch-Site` absent, `same-origin` or `none`;
+/// CameraStream, Battery, Offline, Passkeys): one `Sec-Fetch-Site` absent, `same-origin` or `none`;
 /// for Events also one `Sec-Fetch-Dest` absent or `empty`. Other routes: Ok.
 pub fn check_read_fetch_metadata(head: &RequestHead, route: Route) -> Result<(), CsrfError>;
 ```
