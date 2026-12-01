@@ -184,8 +184,14 @@ shell open until a password login has been tested:
 
 ```bash
 sudo pam-auth-update --package --enable soos soos-notify      # Debian / Ubuntu
-sudo authselect select custom/soos with-faillock --force      # Fedora / RHEL
+authselect current --raw                                      # Fedora / RHEL: note the enabled features
+sudo authselect select custom/soos with-faillock --force      # Fedora / RHEL: add those features before --force
 ```
+
+On Fedora / RHEL, `authselect select` turns off every feature it does not name: copy each feature
+printed by `authselect current --raw` (for example `without-nullok`, `with-pamaccess` or
+`with-pam-u2f-2fa`) into the command before `--force`, or you lose the empty-password refusal, the
+`access.conf` rules or the U2F second factor.
 
 Arch Linux, GDM (`soos-admin gdm enable`) and the full per-distribution procedure are described in
 [`Docs/DISTRIBUTION_DEPLOYMENT.md`](Docs/DISTRIBUTION_DEPLOYMENT.md). The password prompt always
@@ -290,8 +296,10 @@ Details: [`AI/ARCHITECTURE.md`](AI/ARCHITECTURE.md) and [`Docs/IPC_PROTOCOL.md`]
 
 ## Security model
 
-Face unlock is a convenience on top of your password, not a replacement for it. The password remains the root
-of trust.
+Face unlock is a convenience next to your password, not a stronger factor. Each enabled way in is enough on its
+own to open the session: the password, the face, presence auto-unlock at the lock screen (it needs no key press,
+only your face in view) and, with the phone companion, a passkey on your phone. The host is therefore only as
+strong as the weakest path you leave enabled; turn off the ones you do not need.
 
 - **The password is always available.** The module returns `PAM_SUCCESS` only for a fresh `Allow` bound to the
   kernel-verified UID of the request. A stopped daemon, a timeout, a panic, a missing camera, an unknown face or
@@ -338,6 +346,11 @@ of trust.
   with `password_alerts`, `offline_alerts` with `push_notifications`, and an `[android]` table needs
   `allow_funnel`. A manual install (`scripts/install_remote.sh`) and the code defaults leave all of
   them off. Its residual risks are listed in [`Docs/REMOTE_COMPANION.md`](Docs/REMOTE_COMPANION.md) §8.
+- **Lost phone, compromised passkey account, stolen PC.** The revocation steps and the incident procedure are
+  in [`Docs/REMOTE_COMPANION.md`](Docs/REMOTE_COMPANION.md) §2l. Remove the passkey first
+  (`soos-remote passkeys remove N`): removing the phone from your tailnet does not stop a sign-in over Funnel,
+  and the kill switch `/etc/soos/disabled` refuses phone unlock and the camera view but does not stop the
+  companion itself (sign-in, status, lock and alerts keep working).
 
 The full threat model, the actors considered and the mandatory invariants are in
 [`AI/ARCHITECTURE.md`](AI/ARCHITECTURE.md) §2.
@@ -474,7 +487,8 @@ Architecture and security reference:
   `.githooks/commit-msg`).
 - Secure coding rules: [`Docs/SECURITY_AND_QUALITY_GUIDELINES.md`](Docs/SECURITY_AND_QUALITY_GUIDELINES.md) and
   [`Docs/CI_CD_AND_SECURITY.md`](Docs/CI_CD_AND_SECURITY.md).
-- There is no separate `SECURITY.md` or `CONTRIBUTING.md` yet.
+- Reporting a vulnerability: see [`SECURITY.md`](SECURITY.md) (private report, never a public issue). There is
+  no separate `CONTRIBUTING.md` yet.
 
 ---
 

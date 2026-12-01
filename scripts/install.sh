@@ -959,7 +959,7 @@ authselect_activation_hint() {
             warn "No authselect profile is selected on this host. custom/soos serves local accounts only: only on a host with local accounts only, activate it with: authselect select custom/soos with-faillock --force && authselect check"
             ;;
         local|minimal)
-            info "Activate with: authselect select custom/soos with-faillock${features} && authselect check"
+            info "Activate with: authselect select custom/soos with-faillock${features} && authselect check (carries over the other features of 'authselect current --raw'; a feature left out is turned off)"
             ;;
         custom/soos*)
             info "The custom/soos authselect profile is already selected."

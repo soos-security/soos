@@ -4191,3 +4191,11 @@ mod remote_reach_contract;
 /// UHD11).
 #[cfg(all(test, unix))]
 mod unit_hardening_contract;
+
+/// Security documentation of the 2026-11-10 review, batch 6: ordered remote-unlock revocation
+/// and incident section, manual GDM recipe second factors, feature-preserving authselect and
+/// pam-auth-update commands, `SECURITY.md`, conditional polkit statements, wlroots presence
+/// recipe, lid switch, generic PAM examples, camera-view setup wording, threat model (GitHub
+/// #483, refs #477; spec AI/architect_spec_security_docs.md; rows SDC1-SDC11).
+#[cfg(all(test, unix))]
+mod security_docs_contract;

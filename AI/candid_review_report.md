@@ -1,253 +1,247 @@
 # Candid Review Report
 
 - **Date**: 2026-12-01
-- **Target Branch**: `chore/unit-hardening`
-- **Base (merge-base)**: `a143503`
-- **Reviewed-Diff-Fingerprint**: `ddbf989b091e0258dd840f4cb0dcfa63841e5ccde04e3caca9587addf28a58ea`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-  `AI/architect_spec_unit_hardening.md`, `AI/walkthroughs/270_unit_hardening.md`,
-  `Docs/MEMORY_PROTECTION_AND_SWAP.md`, `Docs/PACKAGING_AND_PROVISIONING.md`,
-  `Docs/REMOTE_COMPANION.md`, `crates/daemon/Cargo.toml`, `crates/daemon/src/main.rs`,
-  `crates/daemon/src/mlock.rs`, `crates/daemon/tests/core_dump_protection_tests.rs`,
-  `crates/daemon/tests/systemd_hardening_tests.rs`, `crates/remote/Cargo.toml`,
-  `crates/remote/src/config.rs`, `crates/remote/src/lib.rs`, `crates/remote/src/main.rs`,
-  `crates/remote/src/process_guard.rs`, `crates/remote/tests/config_permission_tests.rs`,
-  `crates/remote/tests/process_guard_tests.rs`, `packaging/soos-daemon.service`,
-  `packaging/soos-remote.service`, `tests/docker/systemd_unit_acceptance_test.sh`,
-  `tests/invariants/src/lib.rs`, `tests/invariants/src/unit_hardening_contract.rs`
+- **Target Branch**: `chore/security-docs`
+- **Base (merge-base)**: `f7d7697`
+- **Reviewed-Diff-Fingerprint**: `d1fd308b52ec2b17168b29a2c55efc1523f7cc856161d690b07668f63d1f0c82`
+- **Audited Files**: `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/architect_spec_security_docs.md`, `AI/walkthroughs/262_security_docs.md`,
+  `Docs/DISTRIBUTION_DEPLOYMENT.md`, `Docs/NETWORK_LOCK.md`, `Docs/PACKAGING_AND_PROVISIONING.md`,
+  `Docs/PAM_MODULE.md`, `Docs/REMOTE_COMPANION.md`, `README.md`, `SECURITY.md`,
+  `packaging/rpm/soos.spec`, `scripts/install.sh`, `tests/invariants/src/lib.rs`,
+  `tests/invariants/src/security_docs_contract.rs`, `tests/physical/screensaver_test.md`
 
 ## 1. Executive Summary
 
-Rebind after a fifth rebase from `a018b15` onto `a143503` (adds only #660, batch 4: remote
-reach gates in `crates/remote`, the kill switch and docs). This review covers the conflict
-resolution; the batch content was approved at `84b9a28` and is unchanged. The filtered diffs
-`git diff a018b15 84b9a28` and `git diff a143503 HEAD` (the two report files excluded;
-context, `@@`, `index`, header and blank-only lines dropped) are byte-identical (994 lines
-each). The earlier branch commit removing a blank line between two ADR entries of main no
-longer appears in the diff (blank-only, no entry text changed).
+Batch 6 of the 2026-11-10 security review (GitHub #483; findings #636, #541, #542, #618, #639,
+#543, #544, #545, #578, #580, #594, #638). The change is documentation only, plus one `info`
+string in `scripts/install.sh` and one comment in the RPM spec, and a new static contract
+`security_docs_contract` (SDC1–SDC11). No production Rust code, no PAM path, no daemon or
+companion behaviour changes.
 
-Overlap with #660: it changed `crates/remote/src/config.rs` (`RemoteGates`, the
-`allow_lock`, `allow_lock_funnel` and `camera_view_unlocked` keys, `LoadedConfig.gates`),
-`crates/remote/src/lib.rs` (`KILL_SWITCH_PATH`, `MIN_LOCK_INTERVAL_MS` doc) and
-`crates/remote/src/main.rs` (gates threaded into `run_service`/`run`, `with_gates`,
-`with_kill_switch_path`). These hunks auto-merged with the branch's. Interaction checked:
-- The gate keys are parsed in `parse_config_with_android`, which runs only after the batch 15
-  `O_NOFOLLOW`, owner/mode and directory checks in `load_config_with_android_for_uid`; an
-  insecure `remote.toml` is refused before any gate is read, so a forged file cannot widen
-  the gates. The `uid` used is `getuid()`, the same uid the service checks for its stores.
-- `main` still calls `disable_core_dumps()` first, before the root refusal and the two config
-  reads; the `(android, gates)` tuple change is after it.
-- The kill switch read of `/etc/soos/disabled` is a plain stat/open, allowed by
-  `SystemCallFilter=@system-service`; `soos-remote.service` has no `Protect*`/`*Paths=`
-  directive that would hide `/etc`. #660 did not touch `packaging/soos-remote.service`.
-- `crates/remote/src/lib.rs`: `pub mod process_guard;` and `KILL_SWITCH_PATH` are disjoint.
+Every finding of the batch has a resolution in the diff, and each claim the new text makes about
+the code was checked against the code: passkey removal ends the Funnel web sessions of that
+passkey (`WebSessions::retain_credentials`, called from `auth.rs`); `soos-remote push list|remove
+N` exists (`main.rs`); the journal lines named in §2l are the `audit.rs` events
+`login_accepted`, `unlock_requested`, `passkey_registered`; Funnel with `allow_funnel = false`
+returns `FunnelDisabled`; the kill switch `/etc/soos/disabled` is read by the presence worker and
+not by `crates/remote`; `scripts/setup.sh` has `--camera-view` and prints (never runs) the
+`tailscale funnel` command, matching the reworded ARCHITECTURE §13 sentence. The full
+`soos-invariants` suite passes (935 tests), `cargo fmt --check` and `cargo clippy -p
+soos-invariants --all-targets -D warnings` are clean. No CRITICAL or MAJOR finding.
 
-Conflict resolution (registers and the two reports only):
-- `AI/DECISIONS.md`: main's batch 4 ADR "Remote Passkey Reach: Camera While Locked, Kill
-  Switch, Per-Caller Lock and Unlock Limits" kept verbatim, the batch 15 ADR "Unit Sandboxing
-  and Core-Dump Protection" appended once after it; no main line removed.
-- `AI/VERIFICATION_MATRIX.md`: main's rows kept, the branch's UHD1-UHD12 rows present once.
-- `tests/invariants/src/lib.rs`: `unit_hardening_contract` registered once; no main line
-  removed.
-- `AI/plan_evaluator_report.md`, `AI/candid_review_report.md`: branch side.
+**Re-review after the rebase onto `origin/main` `5cdd9c8`.** The batch was first approved on
+base `0cd12be`. The rebase resolved real conflicts with main's batch 10 (#575: local-only
+authselect hint, no `--force` on a managed host), batch 2 (#583 PTSN-02: push-device revocation
+text in `Docs/REMOTE_COMPANION.md` §2a, pinned by RTI6) and batch 1 (#569/#585: same-uid
+residual). A per-file comparison of the changed lines of the old and new branch diffs shows
+differences only in the merged hunks:
+- `scripts/install.sh` `authselect_activation_hint`: main's `local|minimal` branch keeps
+  `${features}` (the recorded features minus `with-faillock`) and no `--force`; the batch only
+  appends "carries over the other features ...; a feature left out is turned off". The empty
+  profile and directory-profile branches are main's, unchanged. `bash -n` clean. PASS.
+- `packaging/rpm/soos.spec` comment: main's command without `--force` and the "never on an sssd,
+  winbind or nis host" sentence kept, the batch's carry-over wording merged in. PASS.
+- `Docs/DISTRIBUTION_DEPLOYMENT.md` §4.3 and `Docs/PACKAGING_AND_PROVISIONING.md`: the batch's
+  feature list (`without-nullok`, `with-pamaccess`, `with-pam-u2f-2fa`) is combined with main's
+  "`--force` only when authselect does not manage the host yet" and the local-only warnings;
+  nothing contradicts §4.1. PASS.
+- `Docs/REMOTE_COMPANION.md` §2a: main's same-uid residual paragraph (#569, #585, including "the
+  passkey outlives the process and a password change" and the dedicated-uid follow-up) is kept
+  verbatim; the ordered revocation now has three steps, passkey removal first, capability off
+  second, and main's PTSN-02 notification-device text as step 3 with `push list`, `push remove N`,
+  `push reset` and `#583` after the "To revoke the capability at once" anchor, so RTI6 still holds.
+  The order never puts a non-revoking lever first, and the tailnet/`allowed_logins` caveat stays.
+  PASS.
+- Registers (`AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`): changed lines identical to the
+  approved diff; no conflict markers anywhere. PASS.
+`soos-invariants` passes (967 tests, reported by the integrator); `cargo fmt --all --check` clean.
 
-Test run on the rebased head (`CARGO_TARGET_DIR` outside the worktree):
-`cargo test -p soos-remote --all-features` 511 passed, 0 failed over 52 test binaries
-(`config_permission_tests`, `process_guard_tests` and #660's `remote_reach_tests` included);
-`cargo test -p soos-invariants` 990 passed, 0 failed. No test was modified by the
-resolution. The findings and verdict of the previous review below carry over unchanged.
+**Re-review after the rebase onto `origin/main` `a018b15`.** The batch was approved at `8786e0e`
+on base `5cdd9c8`; main gained only #658 (batch 7, install lifecycle: RPM `%post`/`%preun`,
+`scripts/uninstall.sh`, packaging scripts, `Docs/DISTRIBUTION_DEPLOYMENT.md` §4.3 rollback notes,
+`install_lifecycle_contract`). The changed lines (context, hunk headers and blank-only lines
+excluded, the two reports excluded) of `git diff 5cdd9c8 8786e0e` and `git diff origin/main HEAD`
+are identical (1195 lines each). The only numstat difference is one extra removed line in
+`AI/DECISIONS.md`: main's trailing empty line, dropped by the follow-up commit that keeps the ADR
+register without blank lines between entries; each branch entry appears once. Auto-merged hunks
+checked for semantic clashes with batch 7:
+- `packaging/rpm/soos.spec`: the batch's two-line carry-over wording sits inside batch 7's
+  `%post` comment, which now also documents the temp-file/sync/rename record (#534); the comment
+  reads coherently and no shell line differs. PASS.
+- `Docs/DISTRIBUTION_DEPLOYMENT.md` §4.3: batch 7's rollback rules (uninstall keeps `custom/soos`
+  when the record is unusable; `%preun` stock-profile fallback warning) agree with the batch's
+  "restore the recorded profile and its features" and the removal of `authselect select local`;
+  no remaining `select local` recommendation in the docs. Emergency restore (§8) consistent. PASS.
+- `Docs/PACKAGING_AND_PROVISIONING.md`, `README.md`, `Docs/REMOTE_COMPANION.md`: hunks unchanged
+  in content, no overlap with batch 7's edits. PASS.
+`soos-invariants` passes on the rebased tree (992 tests); findings carried over
+unchanged.
 
-Previous rebind (onto `a018b15`):
+**Re-review after the rebase onto `origin/main` `a143503`.** Main gained #660 (batch 4, GitHub
+#481: camera view only while locked, kill switch `/etc/soos/disabled` honoured by `soos-remote`,
+per-caller lock gate, per-session unlock limits, single-instance wlroots wrapper). Its documentation
+edits conflicted with this batch; each resolved hunk was read against the code of `crates/remote`:
+- `Docs/REMOTE_COMPANION.md` §2a: the batch's ordered revocation is kept (passkey removal first,
+  the "To revoke the capability at once" anchor RTI6 relies on, notification devices with `push
+  list`/`push remove N`/`push reset`/#583). Batch 4's kill-switch lever becomes step 2 (optional,
+  root, no restart), stated with its side effects (face PAM and presence off for every user;
+  status, lock, alerts and push keep working); the configuration switches move to step 3 and the
+  notification devices to step 4. Passkey removal still precedes `allow_unlock = false` (SDC1).
+  Batch 4's per-session limiter and pool wording (auto-merged, #607) is present. Checked:
+  `kill_switch_engaged` is called only in `unlock_options`, `unlock_route`, `unlock_flow`,
+  `camera_options`, `camera_start`, `camera_stream` and the running-view check
+  (`CAMERA_SESSION_CHECK_MS` = 5 s), so "sign-in, status, lock, alerts and push keep working" and
+  "a running view ends within 5 s" hold. PASS.
+- `Docs/REMOTE_COMPANION.md` §2l: the batch's statement that the kill switch does not cover
+  `soos-remote` was true on the old base and is false after #660. The lever-table row now lists
+  remote unlock and the camera view under "Stops" and sign-in, status, events, lock, alerts and
+  push under "Does not stop"; the paragraph says the switch refuses unlock and the camera view
+  but does not stop `soos-remote` itself. SDC1's needle (a sentence with `/etc/soos/disabled`,
+  "does not" and `soos-remote`) still holds with accurate content; the test is unchanged. PASS.
+- `README.md` security section (auto-merged, not a textual conflict): the batch's "the kill switch
+  does not stop the companion" contradicted batch 4's kill-switch lines; reworded to "refuses phone
+  unlock and the camera view but does not stop the companion itself". PASS.
+- `Docs/REMOTE_COMPANION.md` §3 and troubleshooting: the batch's full `swayidle -w timeout …
+  before-sleep 'swaylock -f'` line is kept with batch 4's `-x` rationale (`swaylock-plugin`
+  variant, stale `Locked`, `409 already_locked`); the troubleshooting row keeps batch 4's cause
+  ("an unanchored `pkill` also killed the wrapper") and pointer to §5.5. PASS.
+- `Docs/DISTRIBUTION_DEPLOYMENT.md` §5.5: the wrapper takes batch 4's form (`flock -n` single
+  instance, `EXIT` trap, `HUP INT TERM USR1` trapped, no `exec` of the locker) under both comments;
+  the `swayidle` block is the batch's idle/suspend line, and the `pkill -x` bullet merges batch 4's
+  15-character `swaylock-presen` explanation and the `swaylock-plugin` variant; the `hyprlock`
+  sentence keeps the batch's `before-sleep` reminder. Both RPR9 (`remote_reach_contract`) and SDC6
+  hold. Tried: does trapping `USR1` change the batch's analysis? No: with `pkill -x` the wrapper is
+  never signalled by the unlock hook, and a stray `USR1` now runs the `EXIT` trap. PASS.
+- `tests/physical/screensaver_test.md`: main's wlroots intro (with the #517 sentence) kept, so
+  batch 4's Test Case 1b (double lock) and the batch's Test Case 6 lid-switch and §2/§5 changes
+  are all present. No test case dropped. PASS.
+- Registers: `AI/DECISIONS.md` holds both 2026-11-20 entries ("Remote Passkey Reach…" then
+  "Security Documentation Corrections"), each once, no blank line between entries (165 entries =
+  main's 164 + 1); `AI/VERIFICATION_MATRIX.md` holds the RPR and SDC sections, each preceded by a
+  blank line; `tests/invariants/src/lib.rs` registers both `remote_reach_contract` and
+  `security_docs_contract`. The ADR and walkthrough 262 keep their historical wording ("tracked by
+  batch 4, #637"), which records the state when the batch was written. PASS.
+`soos-invariants` passes on the rebased tree (996 tests); `cargo fmt --all --check` clean;
+findings carried over unchanged.
 
-Rebind after a fourth rebase from `5cdd9c8` onto `a018b15` (adds only #658, batch 7: install,
-uninstall, purge and update lifecycle). This review covers the conflict resolution; the batch
-content was approved at `6b0871a` and is unchanged. The filtered diffs `git diff 5cdd9c8
-6b0871a` and `git diff a018b15 HEAD` (the two report files excluded; context, `@@`, `index`,
-header and blank-only lines dropped) are byte-identical.
+**Re-review after the rebase onto `origin/main` `f7d7697`.** The batch was approved at `121ca74`
+on base `a143503`. Main gained only #661 (batch 15, GitHub #492: unit sandboxing, core-dump
+protection, `crates/remote` process guard, packaging units, docs). Textual conflicts were limited
+to the registers and the two report files. Checks:
+- Branch delta: `git diff a143503 121ca74` and `git diff origin/main HEAD`, both without the two
+  reports and with context, `@@`, `index`, header and blank-only lines dropped, are identical
+  (1200 lines each). The only extra commit, `7bcdf54`, deletes one blank line in
+  `AI/DECISIONS.md`. PASS.
+- Registers: `AI/DECISIONS.md` holds 166 entries (main's 165 + this batch's "Security
+  Documentation Corrections", once, after #661's "Unit Sandboxing and Core-Dump Protection"), no
+  blank line between entries; `AI/VERIFICATION_MATRIX.md` keeps the UHD section and appends the
+  SDC section once; `tests/invariants/src/lib.rs` registers both `unit_hardening_contract` and
+  `security_docs_contract`. PASS.
+- Auto-merged documents touched by both sides: `Docs/PACKAGING_AND_PROVISIONING.md` (#661 edits
+  the §8.1 daemon sandbox table and adds the UID-0 bus residual; the batch edits §4 ordering, the
+  Fedora authselect feature carry-over and the reinstall command) and `Docs/REMOTE_COMPANION.md`
+  (#661 adds the camera-view swap/core residual, the `remote.toml` ownership check with its
+  troubleshooting row, and the §8 user-unit sandbox residual; the batch edits §2a revocation,
+  §2l incident response, the camera-view setup wording and the wlroots recipe). The hunks are in
+  distinct sections and do not contradict: §2a/§2l's "removing the only login makes the service
+  refuse to start" matches the exit-78 `allowed_logins is empty` row; #661's "setup.sh writes the
+  file 0600" is consistent with the batch's "setup.sh writes `camera_view`"; #661's statement
+  that even a full sandbox leaves the passkey store and logind reachable reinforces, rather than
+  contradicts, the batch's passkey-first revocation order. README's "sandboxed root daemon" line
+  predates both and is not touched by the batch. PASS.
+`soos-invariants` passes on the rebased tree (1001 tests); `cargo fmt --all --check` clean;
+findings carried over unchanged.
 
-Overlap with #658: it touched `packaging/arch/soos.install`, `packaging/debian/postinst`,
-`packaging/debian/postrm`, `packaging/rpm/soos.spec` and the uninstall/setup scripts, but no
-`packaging/*.service` unit and no tmpfiles file. `packaging/soos-daemon.service` and
-`packaging/soos-remote.service` therefore carry exactly the batch 15 hardening approved before;
-the maintainer scripts only enable, stop or disable the units by name and do not interact with
-the sandboxing directives.
+## 2. Test Changes (mechanical listing)
 
-Conflict resolution:
-- `tests/invariants/src/lib.rs`: main's `install_lifecycle_contract` registration kept, the
-  branch's `unit_hardening_contract` appended after it; each registered once.
-- `AI/DECISIONS.md`: main's batch 7 ADR "Uninstall, Purge and Update Lifecycle" kept verbatim,
-  the batch 15 ADR "Unit Sandboxing and Core-Dump Protection" appended once after it. A branch
-  commit removes the stray blank line that sat between two ADR entries on main (blank-only, no
-  entry text changed).
-- `AI/VERIFICATION_MATRIX.md`: main's ILC1-ILC12 rows and the branch's UHD1-UHD12 rows each
-  present once.
-- `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/REMOTE_COMPANION.md`: auto-merged; both sides'
-  text present (the filtered diff is identical to the approved one).
-- `AI/plan_evaluator_report.md`, `AI/candid_review_report.md`: branch side.
-
-Test run on the rebased head (`CARGO_TARGET_DIR` outside the worktree):
-`cargo test -p soos-invariants` 986 passed, 0 failed (UHD5, UHD7-UHD9, UHD11, which pin the
-unit files, and the ILC contract included). No test was modified by the resolution. The
-findings and verdict of the previous review below carry over unchanged.
-
-Previous rebind (onto `5cdd9c8`):
-
-Rebind after a third rebase from `cac8d60` onto `5cdd9c8` (adds #651 batch 2, #649 batch 3,
-#650 batch 10, #659 batch 11 and #656 batch 1). This review covers the conflict resolution;
-the batch content was approved before and is unchanged. Per changed path, the added and removed
-lines of `git diff cac8d60 40f9b95` and `git diff 5cdd9c8 HEAD` are identical (context lines
-dropped) for every path except the two report files, which are overwritten by design.
-
-Conflict resolution, hunk by hunk:
-- `crates/remote/src/lib.rs`: main added `pub mod logging;` and `pub mod passkey_watch;`
-  (batch 1), the branch adds `pub mod process_guard;`. All three kept, alphabetical order.
-- `packaging/soos-remote.service`: main added `UnsetEnvironment=RUST_LOG` with its comment
-  (batch 1, RPV7, pinned by `remote_passkey_visibility_contract`); the branch adds
-  `LimitCORE=0`, `MemorySwapMax=0`, `SystemCallFilter=@system-service`,
-  `SystemCallErrorNumber=EPERM`, `RestrictNamespaces=yes` (UHD8). Both blocks kept, main's
-  first. `UnsetEnvironment=` is a manager-side environment directive: it implies no
-  `PrivateUsers=` (UHD9 deny list still passes) and does not interact with the seccomp filter.
-- `tests/invariants/src/lib.rs`: main registered `remote_tailnet_identity_contract`,
-  `pam_success_done_contract` and `remote_passkey_visibility_contract`; the branch registers
-  `unit_hardening_contract`. All four kept, each once, blank line between registrations.
-- `AI/DECISIONS.md`: main's five 2026-11-20 ADRs (batches 2, 3, 10, 11, 1) kept verbatim, the
-  batch 15 ADR "Unit Sandboxing and Core-Dump Protection" appended once after them.
-- `AI/VERIFICATION_MATRIX.md`: main's sections `remote-tailnet-identity`,
-  `setup-remote-defaults`, `pam-success-done`, `enrollment-account-binding` and
-  `remote-passkey-visibility` kept, then a blank line and the `unit-hardening` section
-  (UHD1-UHD12). Each section heading appears exactly once and is preceded by a blank line.
-- `AI/plan_evaluator_report.md`, `AI/candid_review_report.md`: branch side.
-
-Behaviour of both batches after the merge:
-- `soos-remote` `main`: batch 1's fixed `service_filter()` tracing init stays first (as the
-  env-filter init was before), then batch 15's `disable_core_dumps()` precedes the root refusal,
-  argument parse and configuration load (UHD7 passes). No secret is read before the guard.
-- Batch 1's passkey watch writes its baseline file next to the credential store with ordinary
-  file I/O, its activity push uses the existing sender client socket, and the journal reader
-  still `execve`s `journalctl`: all inside `@system-service`. `UMask=0077` is unchanged. The
-  baseline file is not `remote.toml`, so batch 15's `O_NOFOLLOW` / mode / owner checks on the
-  configuration do not touch it; batch 1's `resolve_passkey_baseline_path` merged cleanly
-  beside batch 15's loader changes in `config.rs`.
-- `Docs/REMOTE_COMPANION.md` auto-merged with both the `UnsetEnvironment=RUST_LOG` note and
-  the seccomp / `LimitCORE` / `MemorySwapMax` section.
-
-Test runs on the rebased head (`CARGO_TARGET_DIR` outside the worktree):
-`cargo test -p soos-remote --all-features` 51 suites, 502 passed, 0 failed, 0 ignored
-(including `process_guard_tests`, `config_permission_tests`, `log_filter_tests`,
-`passkey_watch_tests`, `passkey_visibility_server_tests`, `activity_push_tests`);
-`cargo clippy -p soos-remote --all-targets --all-features -- -D warnings` clean;
-`cargo test -p soos-invariants` 961 passed, 0 failed (UHD5, UHD7-UHD9, UHD11 and the RPV
-contract included); `cargo fmt --all --check` clean. No test was modified by the resolution.
-The findings and verdict of the previous review below carry over unchanged.
-
-Previous rebind (onto `cac8d60`):
-
-
-Rebind after a second rebase from `0cd12be` onto `cac8d60` (adds #657, the macOS port move:
-docs, ADR, matrix rows MSR1-MSR4 and invariant tests, no Linux runtime code). The filtered diff
-`git diff 0cd12be d2cf886` and `git diff cac8d60 HEAD` (this report excluded; context, `@@`,
-`index` and header lines dropped) are identical: 1305 changed lines each, same 25 paths, 1148
-insertions and 150 deletions. `AI/DECISIONS.md` (+1/-0) and `AI/VERIFICATION_MATRIX.md`
-(+19/-0) only gain lines; the batch 15 ADR, the `unit-hardening` section and UHD1-UHD12 appear
-once each, main's ADR "[2026-12-01] macOS Port in This Repository" and MSR1-MSR4 appear once,
-no matrix row identifier is duplicated, and walkthrough 270 does not collide with main's 271 or
-272. The findings and verdict of the previous review below carry over unchanged.
-
-Re-review after the rebase of security batch 15 (GitHub #492: #519 DRUN-01, #520 DRUN-02,
-#593 RCAMB-02, #596 RCFG-01, #598 RCFG-03) from `0cce947` onto `0cd12be` (adds #652, the
-`p256 0.14` migration and the Arch `pacman -Syu` matrix harness, and #654, the `url` bump). The
-full raw diff against the new merge-base was reviewed, not only the rebase delta.
-
-Rebase integrity: `git range-diff 0cce947..38de322 0cd12be..a8749a0` shows the branch's own
-added lines in `AI/DECISIONS.md` and `AI/VERIFICATION_MATRIX.md` are byte-identical before and
-after the rebase (only context lines moved). The ADR "Unit Sandboxing and Core-Dump Protection"
-appears exactly once, the `unit-hardening` matrix section once, UHD1-UHD12 once each; main's
-entries (ADR 2026-11-20 `p256 0.14`, PAU17 migration ADR, SDP28, SDP30) are present once; no
-row identifier in the matrix is duplicated. The branch's code, unit and test files are unchanged
-by the rebase (every other path that differs between the old and new heads belongs to main).
-Walkthrough 270 does not collide with main's 271.
-
-Push-sender fit: the branch does not touch `packaging/soos-push-sender@.service` /
-`@.socket`. The `soos-remote` user unit gains only seccomp, `RestrictNamespaces=`,
-`LimitCORE=0` and `MemorySwapMax=0`, none of which needs a user namespace (the ADR 2026-10-23
-`226/NAMESPACE` failure mode stays excluded by UHD9), and the client's `AF_UNIX` connect and
-`SO_PEERCRED` check to `/run/soos-push/<uid>/push.sock` are inside `@system-service`. The
-daemon's `InaccessiblePaths=` do not cover `/run/soos-push`. No finding blocks the merge.
-
-## 2. Test Changes (mechanical listing from step 3)
-
-- Test files touched: `crates/daemon/tests/core_dump_protection_tests.rs` (new),
-  `crates/daemon/tests/systemd_hardening_tests.rs` (3 tests appended, nothing removed),
-  `crates/remote/tests/config_permission_tests.rs` (new), `crates/remote/tests/process_guard_tests.rs`
-  (new), `tests/docker/systemd_unit_acceptance_test.sh` (one expected property added, one check
-  added), `tests/invariants/src/lib.rs` (module registration), `tests/invariants/src/unit_hardening_contract.rs` (new).
-- Removed/changed assertions: none (`^-` grep for `assert|#[test]|proptest!|should_panic` is empty).
-- New escape hatches (`#[ignore]`, `should_panic`, tolerance): none.
+- Test files touched: `tests/invariants/src/lib.rs` (adds one `mod security_docs_contract;`
+  registration, nothing removed), `tests/invariants/src/security_docs_contract.rs` (new),
+  `tests/physical/screensaver_test.md` (manual procedure, not an automated test).
+- Removed or changed assertions (`^-` with `assert`/`#[test]`/`proptest!`/`should_panic`): one grep
+  hit, patch line 63, which is prose in `AI/ARCHITECTURE.md` §13 ("assertion with user
+  verification"), not a test. No assertion was removed or changed.
+- New escape hatches (`#[ignore]`, `#[cfg(any())]`, `should_panic`, tolerance, epsilon): none.
 - Inline `mod tests` changes: none.
-- The 13 removed lines of the patch are doc wording, two `nix` feature lines, one `custom_flags`
-  line and one Docker `expected` line that is re-added with `LimitCORE=0` appended.
+- The new contract is additive. Its one exemption (`Docs/PAM_DOCKER_TEST_MATRIX.md` from the
+  `pam-auth-update --force` ban) is documented in the test and justified (disposable container).
+- Existing pins honoured: `test_fedora_authselect_activation_and_rollback_are_scripted` still
+  finds the activation literal (kept next to the carry-over text), README needles, RDM10, CWD3,
+  NLK11; all pass.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Order: `disable_core_dumps()` precedes `enable_swap_protection` and `initialize_pipeline` in
-  the daemon, and precedes `check_not_root`, `Args::try_parse` and `load_config` in
-  `soos-remote` (UHD5/UHD7 pin both by offset on comment-stripped production code). PASS.
-- `remote.toml`: `O_NOFOLLOW` → `ELOOP` maps to `Insecure` (a dangling link too, since
-  `O_NOFOLLOW` fails before resolution); missing file stays `NotFound`, a directory stays
-  `Unreadable` (`O_NONBLOCK` open of a directory succeeds, then `!is_file`). Owner/mode are
-  checked on the descriptor (`file.metadata()`), so a swap between check and read is not
-  possible for the file. Tried: 0664 file, 0644 file in a 1777 directory, foreign uid — all
-  refused; 0644/0400 accepted. PASS.
-- Both start-up reads (`load_config`, `load_config_with_android`) go through the same checks. PASS.
-- Daemon peer classification after `PR_SET_DUMPABLE 0` in `soos-remote`: `/proc/<pid>/cgroup`
-  is `S_IRUGO` without a ptrace check and the daemon unit sets no `ProtectProc=`, so the camera
-  view origin check still reads it. PASS.
+- Tried: does the revocation text still offer a step that does not stop Funnel? §2a now orders
+  passkey removal first and states that removing the phone from the tailnet and editing
+  `allowed_logins` do not affect Funnel; checked against `identity.rs` (Funnel class reads neither).
+  PASS.
+- Tried: does "the Funnel sessions that passkey opened end" hold? `retain_credentials` drops every
+  web session whose credential hash is no longer in the store. PASS.
+- Tried: wrapper correctness in POSIX `sh`. `trap 'hint false' EXIT` plus `trap 'exit 1' HUP INT
+  TERM` runs the EXIT trap on normal end and on those signals; `pkill -x -USR1 swaylock` matches
+  only the comm `swaylock`, not the wrapper's `swaylock-presen` comm, so the untrapped `SIGUSR1`
+  default action can no longer kill the wrapper before it clears `LockedHint` (CH-LOCAL-05). PASS.
+- Tried: `swayidle -w timeout ... before-sleep 'swaylock -f'` keeps idle and suspend locks; the doc
+  states honestly that the suspend lock has no presence or lock status. PASS.
+- Tried: generic PAM examples. No example ends on `[success=done default=bad] pam_unix.so`; the
+  summaries keep `pam_faillock.so authfail` after the event line, consistent with the success jump
+  widened by one in `Docs/DISTRIBUTION_DEPLOYMENT.md` §2. PASS.
+- Tried: authselect commands. Every fixed-feature `select` sits next to the `authselect current`
+  carry-over; the `sssd`/`local --force` alternatives and forced `pam-auth-update` regenerations are
+  gone from operator documents; rescue uses `/etc/soos/authselect.previous`. PASS.
+- Tried: polkit statements. Both documents and both ADR lines are now conditional on polkit 127 and
+  an active `polkit-agent-helper.socket`; the version boundary follows the finding's cited public
+  downstream changelogs (not re-verified offline; see S1). PASS.
+- Lid switch: Test Case 6 now relies on `HandleLidSwitchDocked` (default `ignore` with more than one
+  display) and skips the lid part without an external monitor; this is stricter than the spec's
+  "drop-in removed at the end" alternative and leaves nothing behind. PASS.
+- §2l lever table, `allow_funnel = false` row: it names `camera_view_funnel` but not the
+  `[android]` table that §2a says must also be removed; a reader using only the table can make
+  `soos-remote` refuse the file (exit 78), which stops the service (fail-closed, not fail-open).
+  FINDING M1 (MINOR).
 
 ### PAM Concurrency & Deadlines
-- `crates/pam` untouched. N/A — PASS.
+- No change to `crates/pam` or any PAM runtime path; the examples keep `timeout_ms=20` on the
+  event line. PASS (not applicable beyond documentation).
 
 ### Panic Safety & Fail-Closed
-- No `unwrap`/`expect`/indexing in the new production code; both guards return a plain outcome
-  and never abort the start (documented defense in depth). `config.rs` errors fail closed to
-  exit 78. PASS.
+- No production code. The documentation never maps an error to success; the incident text does
+  not over-promise (after #660 the kill switch is described as refusing remote unlock and the
+  camera view only, never as stopping `soos-remote`). PASS.
 
 ### Test Integrity & Anti-Weakening
-- New tests fail against plausible wrong implementations: a guard that only sets the soft
-  limit fails `(0, 0)`; a loader without `O_NOFOLLOW` fails the dangling-link case; a loader
-  that checks only `0o002` fails 0620/0660/0770. UHD9 is a deny list over 30 directives that
-  each imply `PrivateUsers=` in a user manager. PASS.
+- Step 3 output reviewed above: no existing test touched. The new SDC tests would fail on the
+  base documents (stale needles such as `polkit ≥ 126`, `pkill -USR1`, `success=done` pam_unix,
+  `authselect select sssd`). The plan evaluator's caveat stands: needle tests cannot prove that
+  prose is not misleading, which is why each section was read here. PASS.
 
 ### Memory, Bounds & Secrets
-- The new log lines are fixed text plus two booleans; no path, login, key or frame is logged.
-  The bounded read (`MAX_CONFIG_BYTES + 1`) is unchanged. No `unsafe` added (`nix` safe API;
-  `#![forbid(unsafe_code)]` of `soos-remote` intact). PASS.
+- No code path. `SECURITY.md` tells reporters never to send passwords, passkeys, cookies, face
+  images, templates or keys. No host-specific material (paths, user names, versions of the owner's
+  machine) appears in the diff (`grep` for home paths and user names: none). PASS.
 
 ### Supply Chain & Automation
-- Only `nix` features `process` and `resource` are enabled on an already locked crate; no
-  `Cargo.lock`, `deny.toml` or workflow change. `bash -n` of the Docker script and
-  `cargo fmt --all --check` pass. PASS.
+- `scripts/install.sh`: one quoted `info` string changed, no logic. RPM spec: comment only. No
+  dependency, workflow or hook change. PASS.
 
 ### English-Only Policy
-- All added text is English (no non-ASCII Latin letters in the patch). PASS.
+- All added text is English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `crates/remote/src/config.rs:1076` — the new group-write refusal makes two
-  pre-existing tests depend on the runner's umask: `crates/remote/tests/config_tests.rs:529`
-  and `crates/remote/tests/android_app_tests.rs:389` write `remote.toml` with `fs::write`
-  (0664 under a `umask 0002`, the default for user-private-group desktops) and would then get
-  `Insecure`. CI and this host run with `umask 022`, so the gate stays green; a follow-up may
-  set the fixture mode explicitly (setup-only change, assertions untouched).
-- **[SUGGESTION]** `crates/remote/src/config.rs:1096` — `check_config_dir` re-stats the parent
-  by path (a linked parent is followed), as `credentials::check_parent_dir` does; an
-  `O_DIRECTORY | O_NOFOLLOW` open would be stricter if the stores are tightened together.
-- **[SUGGESTION]** `crates/remote/src/main.rs:152` — the incomplete-protection warning does not
-  name the failed layer (the daemon variant logs both booleans).
-- **[SUGGESTION]** The `soos-remote` seccomp filter and `MemorySwapMax=0` have no runtime
-  evidence yet (Docker part 4 covers the daemon unit only); record a real-host check of the
-  camera view, failed-password alerts and push delivery under the new filter before closing
-  #593 and #596.
+- **[MINOR] M1** `Docs/REMOTE_COMPANION.md` §2l lever table, row `allow_funnel = false`: add "and
+  remove any `[android]` table" as §2a does, so the table alone does not lead to an exit-78
+  refusal. Fail-closed; does not block.
+- **[SUGGESTION] S1** `Docs/NETWORK_LOCK.md` §7 / `Docs/PAM_MODULE.md`: the "polkit 127" boundary
+  rests on downstream changelogs cited by #639; the owner hardware rows LSB8/DSF5 remain the
+  confirmation.
+- **[SUGGESTION] S3** `Docs/DISTRIBUTION_DEPLOYMENT.md` §4.3 code block: the example line
+  `sudo authselect select custom/soos with-faillock --force` (context from main) still carries
+  `--force` although the comment above it limits `--force` to unmanaged hosts; a follow-up could
+  drop it from the example. Not introduced by this batch.
+- **[SUGGESTION] S2** `tests/physical/screensaver_test.md` Test Case 6 differs from the spec's
+  single-screen drop-in alternative (it skips instead); the walkthrough could record that choice.
 
 ## 5. Final Verdict
 

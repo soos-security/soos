@@ -213,14 +213,38 @@ calling logind on its own session: the passkey **outlives** the process and a pa
 stored passkeys (a `warn` audit line and a push notice to every subscribed device; section 8,
 "Passkey changes are reported") and lists them in the web app; a step-up for `enroll-code`
 was not added, because code of the owner's uid can write the store and the code file directly
-(the structural fix is a dedicated service uid, a follow-up of #585). To revoke the capability at once: create
-`/etc/soos/disabled` (no restart), set
-`allow_unlock = false` (or remove the login from `allowed_logins`) and restart the unit, remove
-the passkey with `soos-remote passkeys remove N`, or remove the device from the tailnet in the
-Tailscale admin console. None of these removes a notification device that the revoked phone or
-identity added (section 2d): list them with `soos-remote push list`, remove an unknown one with
-`soos-remote push remove N`, or all of them with `soos-remote push reset` (review finding PTSN-02,
-#583).
+(the structural fix is a dedicated service uid, a follow-up of #585).
+
+**Revoking remote unlock.** To revoke the capability at once, follow these steps in order. The
+first one always works, on the tailnet and over Funnel:
+
+1. Remove the passkey: `soos-remote passkeys list` shows each passkey with its registration time
+   and fingerprint, `soos-remote passkeys remove N` removes one. Remove every passkey you are not
+   sure about (when in doubt, all of them; you can register again later). Unlock and the camera
+   view need an assertion of a registered passkey, so they stop at once, and the Funnel sessions
+   that passkey opened end at their next request or keep-alive.
+2. Refuse at once, without a restart (optional, needs root): `sudo touch /etc/soos/disabled`.
+   The kill switch refuses remote unlock and the camera view on both paths (a running view ends
+   within 5 s), but it also turns off face PAM and presence auto-unlock for every user, and
+   status, lock, alerts and push keep working (section 2l). Delete the file once the next step
+   is done.
+3. Turn the capability off: set `allow_unlock = false`, and `allow_funnel = false` to close the
+   Internet path (with `camera_view_funnel = false`, which depends on it; an `[android]` table also needs
+   `allow_funnel`, so remove it too, or the service refuses the file), then
+   `systemctl --user restart soos-remote`; or stop the companion altogether with
+   `systemctl --user disable --now soos-remote`.
+4. Remove the notification devices: none of these steps removes a notification device that the
+   revoked phone or identity added (section 2d). List them with `soos-remote push list`, remove an
+   unknown one with `soos-remote push remove N`, or all of them with `soos-remote push reset`
+   (review finding PTSN-02, #583).
+
+Removing the phone from the tailnet in the Tailscale admin console does not affect Funnel: a
+Funnel request never looks at tailnet membership or `allowed_logins`, so a phone that holds the
+passkey keeps signing in over mobile data. It only ends that phone's tailnet access (status,
+events, lock). Editing `allowed_logins` is not a revocation either, since it governs tailnet
+callers only (removing the only login makes the service refuse to start, which stops everything
+by accident, not by design). A lost or stolen phone, a compromised passkey account and a lost PC
+are covered in section 2l.
 
 ## 2b. Internet access through Tailscale Funnel, and passkeys
 
@@ -741,8 +765,12 @@ nobody is. `soos-remote` never opens the camera itself. `soos-daemon` stays its 
 (`RequestKind::PreviewFrame`, the same channel `soos-gui` uses), so face unlock, presence
 auto-unlock and the view share one capture.
 
-**Double opt-in, off by default on both sides.** No frame reaches the phone unless **all** of
-these hold; every unknown or failed check refuses:
+**Double opt-in.** Both sides are off in their code defaults, but the one-command
+`scripts/setup.sh` turns both on unless you pass `--camera-view off`: it writes `camera_view` (and
+`camera_view_funnel`) to `remote.toml` and, when `/etc/soos/daemon.toml` does not exist yet,
+creates it with the `[preview]` section below and restarts the daemon (an existing `daemon.toml`
+is never edited). No frame reaches the phone unless **all** of these hold; every unknown or failed
+check refuses:
 
 - in `/etc/soos/daemon.toml` (root, `Docs/DAEMON.md` §1.5): `[preview] enabled = true`, your
   UID in `allowed_uids`, and `remote_view = true` (default `false`, the daemon-side opt-in for
@@ -888,7 +916,8 @@ terms require the following attribution, reproduced here because it comes throug
 
 > This software is based in part on the work of the Independent JPEG Group.
 
-**Setup** (owner steps; agents and the installer never change `daemon.toml`):
+**Manual setup** (without `scripts/setup.sh`; `scripts/install_remote.sh` never writes
+`daemon.toml`):
 
 1. Make passkeys work first (`rp_id`, section 2b).
 2. As root, add to `/etc/soos/daemon.toml` (replace `1000` with your UID, `id -u`) and restart
@@ -1548,6 +1577,65 @@ A short tour explains every feature of the phone page, what it exposes and where
 
 Matrix rows PTR1–PTR11; invariant `remote_tour_contract`.
 
+## 2l. Revocation and incident response
+
+What each lever stops (the `soos-remote` commands run on the PC as yourself, never with `sudo`):
+
+| Lever | Stops | Does not stop |
+|---|---|---|
+| `soos-remote passkeys remove N` | unlock and camera view with that passkey on every path, and the Funnel sessions it opened | tailnet status, events and lock of a phone still on the tailnet |
+| `allow_unlock = false`, then `systemctl --user restart soos-remote` | every remote unlock | Funnel sign-in, status, lock and the camera view |
+| `allow_funnel = false` (with `camera_view_funnel = false`), then a restart | every Funnel request (`403`) | tailnet callers |
+| `systemctl --user disable --now soos-remote` | everything the companion serves | nothing of the companion keeps running |
+| `tailscale funnel --https=443 off` on the PC | the public address | tailnet callers |
+| Tailscale admin console: the PC loses its `funnel` attribute, or the PC node is removed | the public address (the PC node also leaves the tailnet when removed) | nothing on the PC itself |
+| Tailscale admin console: the phone is removed | that phone's tailnet access | Funnel: the phone still signs in with its passkey |
+| `sudo touch /etc/soos/disabled` (kill switch) | face PAM, presence auto-unlock, and the `soos-remote` remote unlock and camera view on every path (no restart; a running view ends within 5 s) | `soos-remote` sign-in, status, events, lock, alerts and push |
+| `[preview] remote_view = false` in `/etc/soos/daemon.toml`, then `sudo systemctl restart soos-daemon` | the camera view, whatever `remote.toml` says | remote unlock |
+
+The kill switch `/etc/soos/disabled` refuses remote unlock and the camera view but does not stop
+`soos-remote` itself (sign-in, status, lock, alerts and push keep working): stop the user unit
+as well when you want every remote path closed. After any change from away, check from a device on mobile data
+(VPN off) that `https://<pc>.<tailnet>.ts.net` no longer answers, or answers `403`.
+
+### Lost or stolen phone
+
+1. **From away** (no access to the PC): in the Tailscale admin console, remove the `funnel`
+   attribute granted to the PC in the tailnet policy file (or, as a last resort, remove the PC
+   node, which also cuts your own access), and remove the phone from the tailnet. Removing the
+   phone alone does nothing for Funnel. Erase or lock the phone through its vendor service, so
+   that its screen lock (the passkey's user verification) cannot be guessed at leisure.
+2. **At the PC**: `soos-remote passkeys list`, then `soos-remote passkeys remove N` for the
+   phone's passkey (the list shows only the registration time and a fingerprint: when you
+   cannot tell which one it is, remove all of them); `soos-remote push list`, then
+   `soos-remote push remove N` for the phone's notification device; turn `allow_unlock` and
+   `allow_funnel` off until you have a new phone, or stop the unit.
+3. Read what happened: `journalctl --user -u soos-remote` shows one line per accepted Funnel
+   login, unlock request and passkey registration (section 2, last rule).
+4. Register the new phone with `soos-remote enroll-code` over the tailnet (section 2b).
+
+### Compromised passkey account
+
+A passkey synced through iCloud Keychain or Google Password Manager is on every device signed in
+to that account. If the account is compromised, or a device you no longer control is signed in to
+it, treat every passkey of the PC as exposed: at the PC remove all of them
+(`soos-remote passkeys remove N` until `soos-remote passkeys list` is empty), turn
+`allow_unlock` and `allow_funnel` off or stop the unit, check `soos-remote push list` for unknown
+devices, secure the account with the provider's recovery procedure, and only then register a
+new passkey.
+
+### Lost or stolen PC
+
+The PC holds the passkey **public** keys only (no phone can be impersonated with them), the push
+key and the notification devices of your phones (`remote-push.json`), and, under
+`/var/lib/soos`, the face templates encrypted with `master.key`, which sits on the same disk:
+without full-disk encryption treat the templates and evidence snapshots as readable by the
+thief (a face cannot be changed like a password). In the Tailscale admin console remove the PC
+node. On each phone delete the passkey registered for the PC's address from the password
+manager, remove the home-screen web app or the Android app, and turn notifications off for the
+PC's address, since the push key on the PC can still send notifications to your phones. Change
+the passwords of the accounts that used the PC.
+
 ## 3. Requirements on the desktop
 
 - **`LockedHint` must be set by the desktop.** GNOME, Plasma and niri set it natively;
@@ -1566,14 +1654,23 @@ Matrix rows PTR1–PTR11; invariant `remote_tour_contract`.
 - **The desktop must honour the logind `Lock` signal.** `Manager.LockSession` only emits the
   `Lock` signal on the session; GNOME and Plasma react natively. A sway-family desktop needs a
   `swayidle` `lock` hook that starts the wrapper above, started once from the compositor
-  configuration (the `unlock` hook belongs to the presence auto-unlock and is optional here):
+  configuration (the `unlock` hook belongs to the presence auto-unlock and is optional here).
+  Add the hooks to your idle and suspend locks, never in place of them (details and caveats in
+  `Docs/DISTRIBUTION_DEPLOYMENT.md` §5.5):
 
   ```sh
-  exec swayidle -w lock 'swaylock-presence &' unlock 'pkill -x -USR1 swaylock'
+  exec swayidle -w \
+      timeout 300 'loginctl lock-session' \
+      before-sleep 'swaylock -f' \
+      lock 'swaylock-presence &' \
+      unlock 'pkill -x -USR1 swaylock'
   ```
 
-  Keep the `-x` (`pkill -x -USR1 swaylock-plugin` for `swaylock-plugin`): without it `pkill`
-  also kills the `swaylock-presence` wrapper, which then never clears `LockedHint`; the page keeps showing `Locked` for an open desktop and `POST /api/lock`
+  A lock taken by `before-sleep 'swaylock -f'` (suspend) does not set `LockedHint`, so the page
+  shows `Unlocked` for it. Keep the `-x` (`pkill -x -USR1 swaylock-plugin` for
+  `swaylock-plugin`): it makes the `unlock` hook signal the locker only; without it `pkill` also
+  kills the `swaylock-presence` wrapper, whose name also contains `swaylock`, which then never
+  clears `LockedHint`; the page keeps showing `Locked` for an open desktop and `POST /api/lock`
   answers `409 already_locked`.
 
   A desktop that ignores the signal yields `202 lock_requested` and no `locked`: the page then
