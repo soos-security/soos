@@ -38,9 +38,20 @@ Four new contract tests in `tests/invariants/src/portable_crates_contract.rs`:
 | MSR3 | `test_msr_isolation_check_detects_every_violation_kind` | green: hermetic proof that the check fails on each violation kind |
 | MSR4 | `test_msr_docs_describe_the_port_in_this_repository` | `AGENTS.md` and docs still pointed to `soos-macos` |
 
-The checker `macos_isolation_violations` reuses `manifest_dependency_keys` and the
-`FORBIDDEN_PORTABLE_DEPENDENCIES` list (minus `tokio`, `tokio-macros` and the dev-only
-`soos-test-fixtures`, which are macOS design choices).
+The checker `macos_isolation_violations` reads every workspace member (the `crates/*`
+directories and the explicit `members`, so `tests/invariants` and `tests/fixtures` too) and the
+root `[workspace.dependencies]`. It parses `key = ...` entries, `[...dependencies.key]`
+sub-tables and `package =` renames, honours a custom `[lib] path` and checks every
+`src/bin/*.rs`. Forbidden for macOS crates: `FORBIDDEN_PORTABLE_DEPENDENCIES` minus `tokio`,
+`tokio-macros` and the dev-only `soos-test-fixtures` (macOS design choices), plus
+`soos-lockstatus` and `soos-lock-widget`.
+
+The first candid review (APPROVED) found four minor gaps in a first, narrower checker
+(sub-table form, stray package directories, `tests/` members, root workspace dependencies,
+renames, `src/bin/`, custom `[lib] path`, the two lock-screen crates), an `AGENTS`-level
+question on `tokio` in the OpenPAM module, and an over-broad "`cargo-deny` unchanged" claim. All
+were fixed in this branch; the ADR now says `cargo-deny` sees the macOS-only dependencies and
+that the OpenPAM module is expected to stay runtime-free.
 
 ## 4. Changes
 

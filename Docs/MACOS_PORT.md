@@ -121,13 +121,18 @@ and needs its own ADR.
 ### 6.1 Isolation rules for `crates/macos-*`
 
 - Directory `crates/macos-<name>`, package `soos-macos-<name>`, normal workspace member.
-- Every dependency table (normal, dev and build) is `[target.'cfg(target_os = "macos")'.dependencies]` (or
-  `.dev-dependencies` / `.build-dependencies`).
-- `src/lib.rs` carries the inner attribute `#![cfg(target_os = "macos")]`; a binary keeps a
-  `#[cfg(not(target_os = "macos"))]` stub `main`. On Linux the crate compiles to nothing.
-- No dependency on a Linux-only crate (§5.1 list; `tokio`, `tokio-macros` and the dev-only `soos-test-fixtures`
-  excepted, their use is a macOS design decision).
-- No crate outside `crates/macos-*` (Linux or portable) depends on a macOS crate.
+- Every dependency table (normal, dev and build, including `[...dependencies.<name>]` sub-tables) is
+  `[target.'cfg(target_os = "macos")'.dependencies]` (or `.dev-dependencies` / `.build-dependencies`). `Cargo.lock`
+  and `cargo-deny` (all targets, all features) still see these dependencies, so each must pass `deny.toml`.
+- The library root (`src/lib.rs` or the `[lib] path`) carries the inner attribute `#![cfg(target_os = "macos")]`;
+  every binary (`src/main.rs`, `src/bin/*.rs`) keeps a `#[cfg(not(target_os = "macos"))]` stub `main`. On Linux the
+  crate compiles to nothing.
+- No dependency on a Linux-only crate (§5.1 list plus `soos-lockstatus` and `soos-lock-widget`; `tokio`,
+  `tokio-macros` and the dev-only `soos-test-fixtures` excepted, their use is a macOS design decision; the OpenPAM
+  module is expected to stay runtime-free like `pam_soos.so`).
+- A `soos-macos-*` package lives only in `crates/macos-*`. No other workspace member (Linux, portable,
+  `tests/invariants`, `tests/fixtures`) and no root `[workspace.dependencies]` entry declares a macOS crate, by name,
+  `package =` rename or path.
 - Guarded by `soos-invariants::portable_crates_contract` (`MSR2`, with the hermetic proof `MSR3`).
 
 ## 7. Planned Layout in This Repository
