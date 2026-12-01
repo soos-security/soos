@@ -2,8 +2,8 @@
 
 - **Date**: 2026-12-01
 - **Target Branch**: `chore/unit-hardening`
-- **Base (merge-base)**: `cac8d60`
-- **Reviewed-Diff-Fingerprint**: `c3a238dc11ea00b3307088dd2d2e39c278f4ccae2423d40cdcdada0b00c4c793`
+- **Base (merge-base)**: `5cdd9c8`
+- **Reviewed-Diff-Fingerprint**: `3e0ff825f4d8471758bcee490b3c00017d5d5b9bef2969f64e306afba1033a23`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
   `AI/architect_spec_unit_hardening.md`, `AI/walkthroughs/270_unit_hardening.md`,
   `Docs/MEMORY_PROTECTION_AND_SWAP.md`, `Docs/PACKAGING_AND_PROVISIONING.md`,
@@ -17,6 +17,57 @@
   `tests/invariants/src/lib.rs`, `tests/invariants/src/unit_hardening_contract.rs`
 
 ## 1. Executive Summary
+
+Rebind after a third rebase from `cac8d60` onto `5cdd9c8` (adds #651 batch 2, #649 batch 3,
+#650 batch 10, #659 batch 11 and #656 batch 1). This review covers the conflict resolution;
+the batch content was approved before and is unchanged. Per changed path, the added and removed
+lines of `git diff cac8d60 40f9b95` and `git diff 5cdd9c8 HEAD` are identical (context lines
+dropped) for every path except the two report files, which are overwritten by design.
+
+Conflict resolution, hunk by hunk:
+- `crates/remote/src/lib.rs`: main added `pub mod logging;` and `pub mod passkey_watch;`
+  (batch 1), the branch adds `pub mod process_guard;`. All three kept, alphabetical order.
+- `packaging/soos-remote.service`: main added `UnsetEnvironment=RUST_LOG` with its comment
+  (batch 1, RPV7, pinned by `remote_passkey_visibility_contract`); the branch adds
+  `LimitCORE=0`, `MemorySwapMax=0`, `SystemCallFilter=@system-service`,
+  `SystemCallErrorNumber=EPERM`, `RestrictNamespaces=yes` (UHD8). Both blocks kept, main's
+  first. `UnsetEnvironment=` is a manager-side environment directive: it implies no
+  `PrivateUsers=` (UHD9 deny list still passes) and does not interact with the seccomp filter.
+- `tests/invariants/src/lib.rs`: main registered `remote_tailnet_identity_contract`,
+  `pam_success_done_contract` and `remote_passkey_visibility_contract`; the branch registers
+  `unit_hardening_contract`. All four kept, each once, blank line between registrations.
+- `AI/DECISIONS.md`: main's five 2026-11-20 ADRs (batches 2, 3, 10, 11, 1) kept verbatim, the
+  batch 15 ADR "Unit Sandboxing and Core-Dump Protection" appended once after them.
+- `AI/VERIFICATION_MATRIX.md`: main's sections `remote-tailnet-identity`,
+  `setup-remote-defaults`, `pam-success-done`, `enrollment-account-binding` and
+  `remote-passkey-visibility` kept, then a blank line and the `unit-hardening` section
+  (UHD1-UHD12). Each section heading appears exactly once and is preceded by a blank line.
+- `AI/plan_evaluator_report.md`, `AI/candid_review_report.md`: branch side.
+
+Behaviour of both batches after the merge:
+- `soos-remote` `main`: batch 1's fixed `service_filter()` tracing init stays first (as the
+  env-filter init was before), then batch 15's `disable_core_dumps()` precedes the root refusal,
+  argument parse and configuration load (UHD7 passes). No secret is read before the guard.
+- Batch 1's passkey watch writes its baseline file next to the credential store with ordinary
+  file I/O, its activity push uses the existing sender client socket, and the journal reader
+  still `execve`s `journalctl`: all inside `@system-service`. `UMask=0077` is unchanged. The
+  baseline file is not `remote.toml`, so batch 15's `O_NOFOLLOW` / mode / owner checks on the
+  configuration do not touch it; batch 1's `resolve_passkey_baseline_path` merged cleanly
+  beside batch 15's loader changes in `config.rs`.
+- `Docs/REMOTE_COMPANION.md` auto-merged with both the `UnsetEnvironment=RUST_LOG` note and
+  the seccomp / `LimitCORE` / `MemorySwapMax` section.
+
+Test runs on the rebased head (`CARGO_TARGET_DIR` outside the worktree):
+`cargo test -p soos-remote --all-features` 51 suites, 502 passed, 0 failed, 0 ignored
+(including `process_guard_tests`, `config_permission_tests`, `log_filter_tests`,
+`passkey_watch_tests`, `passkey_visibility_server_tests`, `activity_push_tests`);
+`cargo clippy -p soos-remote --all-targets --all-features -- -D warnings` clean;
+`cargo test -p soos-invariants` 961 passed, 0 failed (UHD5, UHD7-UHD9, UHD11 and the RPV
+contract included); `cargo fmt --all --check` clean. No test was modified by the resolution.
+The findings and verdict of the previous review below carry over unchanged.
+
+Previous rebind (onto `cac8d60`):
+
 
 Rebind after a second rebase from `0cd12be` onto `cac8d60` (adds #657, the macOS port move:
 docs, ADR, matrix rows MSR1-MSR4 and invariant tests, no Linux runtime code). The filtered diff
