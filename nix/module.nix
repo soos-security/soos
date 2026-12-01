@@ -1,0 +1,253 @@
+# NixOS module for soos. Replaces scripts/install.sh on NixOS: the 'soos' system
+# group, the hardened soos-daemon system service (a faithful port of
+# packaging/soos-daemon.service), model deployment into /var/lib/soos/models from
+# the nix store (so the ConditionPathExists of the shipped unit becomes an
+# ExecStartPre guarantee), first-start master-key provisioning, opt-in PAM
+# activation and the opt-in soos-remote user service
+# (services.soos.remote.enable, the replacement for
+# scripts/install_remote.sh). PAM activation is opt-in exactly like everywhere
+# else in soos (scripts/setup.sh never activates PAM either): list the PAM
+# services in services.soos.pam.services. pam_soos.so answers PAM_IGNORE on any
+# error, so the password prompt always continues to work.
+{ config, lib, pkgs, ... }:
+
+let
+  cfg = config.services.soos;
+
+  tomlFormat = pkgs.formats.toml { };
+  daemonToml = tomlFormat.generate "soos-daemon.toml" cfg.settings;
+
+  # Runs inside the soos-daemon sandbox as root:soos (umask 0077): StateDirectory
+  # already created /var/lib/soos, ProtectSystem=strict still allows it through
+  # StateDirectory/ReadWritePaths, DevicePolicy=closed still exposes /dev/urandom
+  # for the master key.
+  prepareState = pkgs.writeShellScript "soos-daemon-prepare" ''
+    set -eu
+    install -d -m 0755 /var/lib/soos /var/lib/soos/models
+    install -d -m 0700 /var/lib/soos/biometrics /var/lib/soos/evidence
+    for f in ${cfg.modelsPackage}/*; do
+      dest="/var/lib/soos/models/$(basename "$f")"
+      cmp -s "$f" "$dest" || install -m 0644 "$f" "$dest"
+    done
+    ${cfg.package}/libexec/soos/provision-master-key
+  '';
+
+  pamModulePath = "${cfg.package}/lib/security/pam_soos.so";
+in
+{
+  options.services.soos = {
+    enable = lib.mkEnableOption "soos, local face unlock (PAM module and daemon)";
+
+    package = lib.mkOption {
+      type = lib.types.package;
+      default = pkgs.soos;
+      defaultText = lib.literalExpression "pkgs.soos";
+      description = "The soos workspace build to run and to expose in PATH.";
+    };
+
+    modelsPackage = lib.mkOption {
+      type = lib.types.package;
+      default = pkgs.soos-models;
+      defaultText = lib.literalExpression "pkgs.soos-models";
+      description = ''
+        Directory with the attested ONNX models and their manifest.toml, deployed
+        to /var/lib/soos/models before each daemon start.
+      '';
+    };
+
+    settings = lib.mkOption {
+      type = tomlFormat.type;
+      default = { };
+      example = lib.literalExpression ''
+        {
+          preview = {
+            enabled = true;
+            allowed_uids = [ 1000 ];
+          };
+        }
+      '';
+      description = ''
+        Contents of /etc/soos/daemon.toml, the only configuration file
+        soos-daemon reads (crates/daemon/src/config.rs; Docs/DAEMON.md §1.5).
+        The daemon follows the /etc symlink and checks the store target is a
+        regular file. An empty attrset writes no file and the daemon runs on
+        its built-in defaults.
+      '';
+    };
+
+    pam = {
+      services = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [ "sudo" ];
+        description = ''
+          PAM services that try face verification before the password module.
+          For each listed service an `auth sufficient pam_soos.so` rule is
+          inserted just before pam_unix: a face match authenticates, anything
+          else (no daemon, no camera, no enrollment, kill switch, timeout) is
+          PAM_IGNORE and the stack falls through to the password.
+        '';
+      };
+
+      passwordFailedEvents = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Also insert, after pam_unix, the optional
+          `pam_soos.so event=password-failed timeout_ms=20` rule that reports
+          failed password attempts to the daemon (intrusion snapshots and the
+          phone companion's alerts; packaging/pam/*/system-auth.snippet line 2).
+          Only reached when pam_unix fails; never changes the PAM result.
+        '';
+      };
+    };
+
+    remote = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Install the soos-remote user service, a faithful port of
+          packaging/soos-remote.service (Docs/REMOTE_COMPANION.md §4). It is the
+          NixOS replacement for scripts/install_remote.sh, which builds its own
+          binaries into ~/.local/bin and never applies here.
+
+          The service reads `$XDG_CONFIG_HOME/soos/remote.toml` (mode 0600),
+          which stays a per-user file because it carries the owner's Tailscale
+          login: this module never writes it. Until the owner writes one with a
+          non-empty `allowed_logins`, the unit exits 78 (EX_CONFIG) and is not
+          restarted. Reaching the page from a phone also needs Tailscale on this
+          host (`services.tailscale.enable`) and
+          `tailscale serve --bg unix:$XDG_RUNTIME_DIR/soos-remote/remote.sock`,
+          which is the owner's step, never this module's.
+        '';
+      };
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    users.groups.soos = { };
+
+    environment.systemPackages = [ cfg.package ];
+
+    environment.etc."soos/daemon.toml" = lib.mkIf (cfg.settings != { }) {
+      source = daemonToml;
+    };
+
+    # Per-user companion (GitHub #339): same sandbox as
+    # packaging/soos-remote.service, binary from this package instead of
+    # ~/.local/bin. Never enabled by services.soos.enable alone.
+    systemd.user.services.soos-remote = lib.mkIf cfg.remote.enable {
+      description = "soos remote companion (lock status and remote lock over Tailscale Serve)";
+      documentation = [ "https://github.com/Mysticaly622/soos/blob/main/Docs/REMOTE_COMPANION.md" ];
+      wantedBy = [ "default.target" ];
+
+      serviceConfig = {
+        Type = "exec";
+        ExecStart = "${cfg.package}/bin/soos-remote";
+        Restart = "on-failure";
+        RestartSec = 5;
+        # EXIT_CONFIG (78, EX_CONFIG): configuration and root refusals are not retried.
+        RestartPreventExitStatus = 78;
+        NoNewPrivileges = true;
+        RestrictAddressFamilies = "AF_UNIX";
+        LockPersonality = true;
+        MemoryDenyWriteExecute = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        SystemCallArchitectures = "native";
+        UMask = "0077";
+      };
+    };
+
+    systemd.services.soos-daemon = {
+      description = "soos Local Facial Biometric Authentication Daemon";
+      documentation = [ "https://github.com/Mysticaly622/soos" ];
+      after = [ "local-fs.target" "systemd-udevd.service" ];
+      wants = [ "systemd-udevd.service" ];
+      # With Type=notify the greeter waits for READY=1 (socket bound), GitHub #203.
+      before = [ "display-manager.service" ];
+      wantedBy = [ "multi-user.target" ];
+      # Bounded restarts (GitHub #167/#287): 5 x (TimeoutStartSec 60 + RestartSec 2)
+      # = 310 s <= 320 s.
+      startLimitIntervalSec = 320;
+      startLimitBurst = 5;
+      # /etc/soos/daemon.toml is read once at start: restart on a settings change.
+      restartTriggers = lib.optional (cfg.settings != { }) daemonToml;
+
+      serviceConfig = {
+        Type = "notify";
+        NotifyAccess = "main";
+        TimeoutStartSec = 60;
+        User = "root";
+        Group = "soos";
+        ExecStartPre = prepareState;
+        ExecStart = "${cfg.package}/libexec/soos/soos-daemon";
+        Restart = "on-failure";
+        RestartSec = 2;
+        UMask = "0077";
+
+        RuntimeDirectory = "soos";
+        RuntimeDirectoryMode = "0750";
+        StateDirectory = "soos";
+        StateDirectoryMode = "0755";
+        ReadWritePaths = [ "/var/lib/soos" "/run/soos" ];
+
+        # Security sandbox, identical to packaging/soos-daemon.service
+        # (ARCHITECTURE.md §10; see that file for the rationale of every line).
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        ProtectHome = true;
+        ProtectSystem = "strict";
+        DevicePolicy = "closed";
+        DeviceAllow = "char-video4linux rw";
+        RestrictAddressFamilies = "AF_UNIX";
+        LockPersonality = true;
+        MemoryDenyWriteExecute = true;
+        RestrictSUIDSGID = true;
+        SystemCallArchitectures = "native";
+        CapabilityBoundingSet = "CAP_IPC_LOCK CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE";
+        AmbientCapabilities = "";
+        SystemCallFilter = "@system-service";
+        SystemCallErrorNumber = "EPERM";
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectKernelLogs = true;
+        ProtectControlGroups = true;
+        ProtectClock = true;
+        ProtectHostname = true;
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        PrivateNetwork = true;
+        IPAddressDeny = "any";
+        # ProtectProc/ProcSubset and PrivateDevices stay unset on purpose
+        # (session_policy.rs reads peer cgroups; the camera lives in /dev).
+      };
+    };
+
+    security.pam.services = lib.listToAttrs (map
+      (svc: lib.nameValuePair svc {
+        rules.auth = {
+          soos = {
+            control = "sufficient";
+            modulePath = pamModulePath;
+            # Just before pam_unix (autoOrderRules spaces rules by 100).
+            order = config.security.pam.services.${svc}.rules.auth.unix.order - 10;
+          };
+        } // lib.optionalAttrs cfg.pam.passwordFailedEvents {
+          soos-event = {
+            control = "optional";
+            modulePath = pamModulePath;
+            settings = {
+              event = "password-failed";
+              timeout_ms = 20;
+            };
+            # Just after pam_unix: reached only when the password failed
+            # (pam_unix is sufficient, success never gets here).
+            order = config.security.pam.services.${svc}.rules.auth.unix.order + 10;
+          };
+        };
+      })
+      cfg.pam.services);
+  };
+}
