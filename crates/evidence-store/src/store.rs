@@ -145,7 +145,10 @@ impl CapHeadroom {
     /// [`Self::NONE`].
     #[must_use]
     pub const fn fraction(per_uid_cap: u32, total_cap: u32, divisor: u32) -> Self {
-        match (per_uid_cap.checked_div(divisor), total_cap.checked_div(divisor)) {
+        match (
+            per_uid_cap.checked_div(divisor),
+            total_cap.checked_div(divisor),
+        ) {
             (Some(per_uid), Some(total)) => Self { per_uid, total },
             _ => Self::NONE,
         }
@@ -486,6 +489,10 @@ impl EvidenceStore {
         )
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "private sink of the public store entry points; the cap headroom (GitHub #514, #529) is the eighth"
+    )]
     fn store_record(
         &self,
         uid: u32,

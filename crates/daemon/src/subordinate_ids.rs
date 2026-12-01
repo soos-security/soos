@@ -207,7 +207,8 @@ impl SubordinateIdSource {
 }
 
 fn read_ranges(path: &PathBuf) -> Result<SubordinateIdRanges, SubordinateIdError> {
-    let file = fs::File::open(path).map_err(|err| SubordinateIdError::Unreadable(err.to_string()))?;
+    let file =
+        fs::File::open(path).map_err(|err| SubordinateIdError::Unreadable(err.to_string()))?;
     let mut content = String::new();
     let read = file
         .take(MAX_SUBUID_FILE_BYTES)

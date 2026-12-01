@@ -166,8 +166,10 @@ Conversation rules (review PAM-08, GitHub #221):
   cron and some `su` / `sshd` paths), no message of this table is sent; the verdict and the
   `PAM_IGNORE` fallback are unchanged.
 - **Daemon absent or stopped** (fail quiet, user decision 2026-10-01, GitHub #221): "Looking
-  for face..." is sent only after the daemon socket is connected
-  (`ipc::authenticate_before_with_progress`), inside the cumulative deadline. When the
+  for face..." is sent only after the daemon socket is connected and the complete request
+  written (`ipc::authenticate_before_with_progress`; order since GitHub #558, so a conversation
+  that blocks never holds an admitted daemon connection without a request), inside the
+  cumulative deadline. When the
   connection fails (`ENOENT`, `ECONNREFUSED`) no message at all is shown and the module returns
   `PAM_IGNORE`; the next module prompts as if soos were absent (matrix PHS7).
 

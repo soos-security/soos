@@ -125,7 +125,7 @@ named those files `.webp.enc`; such legacy files are still listed, counted, decr
 | `snapshot_id` | text | UUID v4 |
 | `uid` | `u32` | target user |
 | `timestamp` | `u64` | wall-clock capture time, Unix seconds |
-| `reason` | text | `PasswordFailed` (password failure event) or `PadFailed` (capture that vetoed an `Auth` request as a presentation attack, GitHub #261) |
+| `reason` | text | `PasswordFailed:<service>` (password failure event with the sanitized PAM service, GitHub #529; `PasswordFailed` before) or `PadFailed` (capture that vetoed an `Auth` request as a presentation attack, GitHub #261) |
 | `frame` | map or absent | `FrameMetadata { width, height, pixel_format, captured_at_mono_ns, sequence }`; absent for opaque and legacy records |
 | `image_data` | byte string | raw payload exactly as captured (legacy records: array of integers, still accepted) |
 
@@ -186,6 +186,15 @@ caller names. `EvidenceStore` therefore also enforces a global cap across all UI
 `[pipeline.evidence] daily_cap_total` in `/etc/soos/daemon.toml`. Exceeding it returns
 `EvidenceStoreError::GlobalDailyCapExceeded { cap, date }` before anything is written, and a
 globally refused snapshot does not consume the per-UID quota.
+
+**Cap headroom** (GitHub #514, #529): `store_frame_snapshot_with_headroom(uid, reason, frame,
+CapHeadroom { per_uid, total }, ..)` refuses a write that would use one of the last `per_uid`
+slots of the per-UID cap or the last `total` slots of the global cap, with the same
+`DailyCapExceeded` / `GlobalDailyCapExceeded` errors (carrying the reduced cap) and without
+consuming anything. `CapHeadroom::fraction(per_uid_cap, total_cap, divisor)` keeps `cap /
+divisor` of each cap free. `soos-daemon` stores `PasswordFailed` captures, which other parties
+can trigger, with `divisor = 5` (defaults: the last 2 per-UID and the last 20 global slots) and
+`PadFailed` captures with `CapHeadroom::NONE`; `store_frame_snapshot` is the zero-headroom form.
 
 The in-memory counters track a single day: a snapshot for another date resets them to that
 date, so the map never holds more entries than the global cap (`tracked_daily_counters()`),

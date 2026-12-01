@@ -464,7 +464,11 @@ impl SystemLogind {
     #[must_use]
     pub fn with_paths(sessions_dir: PathBuf, proc_root: PathBuf) -> Self {
         let users_dir = (sessions_dir.file_name() == Some(std::ffi::OsStr::new(SESSIONS_DIR_NAME)))
-            .then(|| sessions_dir.parent().map(|parent| parent.join(USERS_DIR_NAME)))
+            .then(|| {
+                sessions_dir
+                    .parent()
+                    .map(|parent| parent.join(USERS_DIR_NAME))
+            })
             .flatten();
         Self {
             sessions_dir,
@@ -723,8 +727,10 @@ impl LocalSessionPolicy {
     }
 
     /// Session-record rule of a caller under the systemd user manager of `uid` (shared by
-    /// the root `Auth` path and the preview placement rule): no record of `uid`, or without
-    /// UID, other than `REMOTE=0`, and at least one local seat session of `uid`.
+    /// the root `Auth` path and the preview placement rule): no record of `uid` other than
+    /// `REMOTE=0`, no record without UID at all (logind always writes `UID=`, so such a record
+    /// is malformed and counts as possibly remote whatever its `REMOTE=`, GitHub #640), and at
+    /// least one local seat session of `uid`.
     fn check_user_manager_records(
         source: &dyn LogindSource,
         uid: u32,
@@ -734,8 +740,7 @@ impl LocalSessionPolicy {
             .map_err(|_| SessionDenial::LogindUnavailable)?;
         if records
             .iter()
-            .filter(|r| r.uid.is_none() || r.uid == Some(uid))
-            .any(|r| r.remote != Some(false))
+            .any(|r| r.uid.is_none() || (r.uid == Some(uid) && r.remote != Some(false)))
         {
             return Err(SessionDenial::UserManagerCallerRemoteSessionActive);
         }

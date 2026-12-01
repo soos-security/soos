@@ -39,7 +39,10 @@ fn test_dal1_parse_and_membership() {
     assert!(!ranges.contains(99_999));
     assert!(ranges.contains(200_009));
     assert!(!ranges.contains(200_010));
-    assert!(!ranges.contains(300_000), "a zero-length range holds nothing");
+    assert!(
+        !ranges.contains(300_000),
+        "a zero-length range holds nothing"
+    );
     assert!(!ranges.contains(1000));
 }
 

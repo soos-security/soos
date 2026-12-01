@@ -919,9 +919,8 @@ max_requests_per_sec`, 40 by default, shared with `soos-gui`). The daemon admits
 **auth-reserved** connection (ADR 2026-10-12): with a view open **and** `soos-gui` open, a face
 request of a lock screen running as your user still gets that reserved connection, which serves
 only one `Auth` request whose whole first request arrives within 200 ms (anything else is closed
-unanswered). PAM shows "Looking for face" through the lock screen's conversation between
-connecting and sending its request, so a lock screen that takes 200 ms or more to display that
-message misses the reserve and falls back to the password (fail-safe, never an unlock). Root PAM callers (`sudo`,
+unanswered). PAM writes its whole request before it shows "Looking for face" through the lock
+screen's conversation (GitHub #558), so a slow conversation no longer misses the reserve. Root PAM callers (`sudo`,
 the display manager) are not limited this way. The daemon closes an idle connection after
 `connection_timeout_ms` (`[dispatcher]`, default 2500 ms) and every connection after its
 lifetime and request caps; the client sends a request at least once per second, reconnects on
@@ -2142,8 +2141,8 @@ reason classes.
   - A view holds one of your UID's 2 daemon connections and up to 10 of the 40 preview requests
     per second shared with `soos-gui`: with `soos-gui` open as well, a lock-screen face request
     uses the single auth-reserved connection; a process of your UID can occupy that reserve for
-    up to 200 ms per connection, and a lock screen whose PAM conversation takes 200 ms or more
-    misses it (password fallback). At each proactive reconnect (at
+    up to 200 ms per connection (password fallback for a face request in that window). At each
+    proactive reconnect (at
     most every 25 s) the client waits at most 200 ms for the daemon to release the old
     connection; a PAM request in that window can still be refused at admission (password
     fallback).

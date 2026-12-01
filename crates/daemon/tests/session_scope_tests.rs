@@ -38,7 +38,8 @@ const OWNER: u32 = 1000;
 const OTHER: u32 = 2000;
 const OWNER_LOCAL: &str =
     "UID=1000\nUSER=alice\nACTIVE=1\nSTATE=active\nREMOTE=0\nTYPE=wayland\nCLASS=user\nSEAT=seat0\n";
-const OTHER_REMOTE: &str = "UID=2000\nUSER=mallory\nACTIVE=1\nSTATE=active\nREMOTE=1\nTYPE=tty\nCLASS=user\n";
+const OTHER_REMOTE: &str =
+    "UID=2000\nUSER=mallory\nACTIVE=1\nSTATE=active\nREMOTE=1\nTYPE=tty\nCLASS=user\n";
 const GNOME_TERMINAL_CGROUP: &str =
     "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-terminal.scope\n";
 
@@ -185,7 +186,10 @@ fn test_dal13_listed_foreign_record_never_grants() {
 fn test_dal13_vanished_listed_session_is_skipped() {
     let f = flooded();
     write_user_record(&f.users(), OWNER, "SESSIONS=gone c1\n");
-    let records = f.source().sessions_of_user(OWNER).expect("vanished skipped");
+    let records = f
+        .source()
+        .sessions_of_user(OWNER)
+        .expect("vanished skipped");
     assert_eq!(records.len(), 1);
 }
 

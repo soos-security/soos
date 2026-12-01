@@ -20,8 +20,8 @@ use crate::event_gate::{EventDrop, EventGate, EVIDENCE_HEADROOM_DIVISOR};
 use crate::health::HealthState;
 use crate::inference::{InferenceGate, InferencePriority, RequestDeadline};
 use crate::limits::{
-    first_request_timeout, AdmissionClass, ConnectionRejection, PeerAccount,
-    PeerConnectionLimiter, PeerLimitsConfig,
+    first_request_timeout, AdmissionClass, ConnectionRejection, PeerAccount, PeerConnectionLimiter,
+    PeerLimitsConfig, AUTH_RESERVE_FIRST_REQUEST_TIMEOUT_MS,
 };
 use crate::lock_state::{
     LockStateBoard, LockStateView, ScanEnd, LOCK_STATE_MAX_REQUESTS_PER_SEC,
@@ -544,12 +544,20 @@ impl ConnectionDispatcher {
         // ADR 2026-10-12 (S-3): a UID at its regular cap may still open one auth-reserved
         // connection, usable only by one `Auth` request (preview clients never starve the
         // user-level lock screen).
-        let admitted = match self.connection_limiter.try_acquire_account(account) {
-            Err(ConnectionRejection::PerUidCap) => self
-                .connection_limiter
-                .try_acquire_auth_reserve_account(account)
-                .map_err(|_| ConnectionRejection::PerUidCap),
-            other => other,
+        // GitHub #514: all subordinate UIDs share one bucket of one regular permit and never
+        // get the reserve; for root and a regular account the UID entry points count the
+        // peer exactly as `PeerAccount::of_uid` (equal to `account` outside the subordinate
+        // case).
+        let admitted = if account == PeerAccount::Subordinate {
+            self.connection_limiter.try_acquire_account(account)
+        } else {
+            match self.connection_limiter.try_acquire(peer.uid) {
+                Err(ConnectionRejection::PerUidCap) => self
+                    .connection_limiter
+                    .try_acquire_auth_reserve(peer.uid)
+                    .map_err(|_| ConnectionRejection::PerUidCap),
+                other => other,
+            }
         };
         let permit = match admitted {
             Ok(permit) => permit,
@@ -685,7 +693,18 @@ impl ConnectionDispatcher {
         // connection must be complete within `first_request_timeout` (nested inside the outer
         // `connection_timeout`; ADR 2026-10-12 S-3, GitHub #558).
         let body_buffer = if let Some(window) = first_frame_timeout {
-            match timeout(window, read_client_frame(stream)).await {
+            // The auth-reserved connection keeps its named window (ADR 2026-10-12 S-3); it
+            // equals `first_request_timeout(_, AuthReserve)`.
+            let read = if admission == AdmissionClass::AuthReserve {
+                timeout(
+                    Duration::from_millis(AUTH_RESERVE_FIRST_REQUEST_TIMEOUT_MS),
+                    read_client_frame(stream),
+                )
+                .await
+            } else {
+                timeout(window, read_client_frame(stream)).await
+            };
+            match read {
                 Ok(read) => read?,
                 Err(_) => {
                     self.log_rejection(|suppressed| {
@@ -790,6 +809,29 @@ impl ConnectionDispatcher {
             return Ok(());
         }
 
+        // GitHub #529: with evidence enabled, the camera is checked before any quota is
+        // consumed, so events sent while no capture exists cannot use up the quota that a
+        // later failure (camera warm) needs. `latest_frame` only clones an `Arc`.
+        let evidence_pipe = self
+            .pipeline
+            .as_ref()
+            .filter(|pipe| pipe.evidence_store.config().enabled);
+        let frame = match evidence_pipe {
+            Some(pipe) => match pipe.camera.latest_frame() {
+                Some(frame) => Some(frame),
+                None => {
+                    self.log_rejection(|suppressed| {
+                        warn!(
+                            peer_uid,
+                            suppressed, "No camera capture available for evidence snapshot"
+                        );
+                    });
+                    return Ok(());
+                }
+            },
+            None => None,
+        };
+
         let now_ns = match self.now_nanos() {
             Ok(ns) => ns,
             Err(err) => {
@@ -800,18 +842,21 @@ impl ConnectionDispatcher {
         // Trust model (ADR 2026-09-30, refined by ADR 2026-11-20): remote-login services never
         // capture; an unprivileged peer reports only for itself and only from a local seat
         // session; quotas are per account, and per PAM service and target UID for root peers.
-        let admitted = self.event_gate.lock().await.admit(
-            account,
-            peer_uid,
-            &event,
-            now_ns,
-            |uid| self.session_validator.has_local_seat_session(uid),
-        );
+        let admitted =
+            self.event_gate
+                .lock()
+                .await
+                .admit(account, peer_uid, &event, now_ns, |uid| {
+                    self.session_validator.has_local_seat_session(uid)
+                });
         let capture = match admitted {
             Ok(capture) => capture,
             Err(reason) => {
                 if reason == EventDrop::RemoteService {
-                    debug!(peer_uid, "Event from a remote-login service; no evidence capture");
+                    debug!(
+                        peer_uid,
+                        "Event from a remote-login service; no evidence capture"
+                    );
                 } else {
                     self.log_rejection(|suppressed| {
                         warn!(
@@ -831,29 +876,23 @@ impl ConnectionDispatcher {
             target_uid = capture.target_uid,
             "Processing telemetry auth failure event"
         );
-        if let Some(ref pipe) = self.pipeline {
-            if pipe.evidence_store.config().enabled {
-                if let Some(frame) = pipe.camera.latest_frame() {
-                    // GitHub #310: encryption, fsync and the retention `flock` are blocking;
-                    // run them on the blocking pool, tracked in the same set as the spoof
-                    // evidence writes so that shutdown drains them, and never on a Tokio
-                    // worker. GitHub #514/#529: these captures leave the last slots of both
-                    // daily caps to the reasons the daemon observed itself.
-                    let store = Arc::clone(&pipe.evidence_store);
-                    let headroom = CapHeadroom::fraction(
-                        store.config().daily_cap_per_uid,
-                        store.daily_cap_total(),
-                        EVIDENCE_HEADROOM_DIVISOR,
-                    );
-                    let target_uid = capture.target_uid;
-                    let reason = capture.reason;
-                    self.evidence_writes.spawn_blocking(move || {
-                        store_evidence_capture(&store, target_uid, &reason, &frame, headroom);
-                    });
-                } else {
-                    warn!("No camera capture available for evidence snapshot");
-                }
-            }
+        if let (Some(pipe), Some(frame)) = (evidence_pipe, frame) {
+            // GitHub #310: encryption, fsync and the retention `flock` are blocking; run them
+            // on the blocking pool, tracked in the same set as the spoof evidence writes so
+            // that shutdown drains them, and never on a Tokio worker. GitHub #514/#529: these
+            // captures leave the last slots of both daily caps to the reasons the daemon
+            // observed itself.
+            let store = Arc::clone(&pipe.evidence_store);
+            let headroom = CapHeadroom::fraction(
+                store.config().daily_cap_per_uid,
+                store.daily_cap_total(),
+                EVIDENCE_HEADROOM_DIVISOR,
+            );
+            let target_uid = capture.target_uid;
+            let reason = capture.reason;
+            self.evidence_writes.spawn_blocking(move || {
+                store_evidence_capture(&store, target_uid, &reason, &frame, headroom);
+            });
         }
 
         Ok(())

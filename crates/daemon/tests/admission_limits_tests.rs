@@ -22,9 +22,9 @@
 use std::time::Duration;
 
 use soos_daemon::limits::{
-    first_request_timeout, AdmissionClass, ConnectionRejection, PeerAccount,
-    PeerConnectionLimiter, PeerLimitsConfig, AUTH_RESERVE_FIRST_REQUEST_TIMEOUT_MS,
-    ROOT_FIRST_REQUEST_TIMEOUT_MS, SUBORDINATE_BUCKET_CONNECTIONS, SUBORDINATE_BUCKET_KEY,
+    first_request_timeout, AdmissionClass, ConnectionRejection, PeerAccount, PeerConnectionLimiter,
+    PeerLimitsConfig, AUTH_RESERVE_FIRST_REQUEST_TIMEOUT_MS, ROOT_FIRST_REQUEST_TIMEOUT_MS,
+    SUBORDINATE_BUCKET_CONNECTIONS, SUBORDINATE_BUCKET_KEY,
 };
 use soos_daemon::subordinate_ids::SubordinateIdRanges;
 
@@ -101,8 +101,12 @@ fn test_dal3_subordinate_uids_share_one_permit() {
 fn test_dal3_uid_entry_points_keep_their_behaviour() {
     let limiter = PeerConnectionLimiter::new(8, &PeerLimitsConfig::default());
     let a = limiter.try_acquire(100_001).expect("first");
-    let b = limiter.try_acquire(100_002).expect("plain UIDs are separate accounts");
-    let c = limiter.try_acquire(100_001).expect("second of the same UID");
+    let b = limiter
+        .try_acquire(100_002)
+        .expect("plain UIDs are separate accounts");
+    let c = limiter
+        .try_acquire(100_001)
+        .expect("second of the same UID");
     assert_eq!(
         limiter.try_acquire(100_001).err(),
         Some(ConnectionRejection::PerUidCap)
@@ -129,8 +133,8 @@ fn test_dal5_first_request_window_applies_to_root_and_reserve_only() {
     assert_eq!(first_request_timeout(1000, AdmissionClass::Regular), None);
     assert!(
         first_request_timeout(0, AdmissionClass::Regular)
-            .is_some_and(|window| window < soos_daemon::config::DispatcherConfig::default()
-                .connection_timeout),
+            .is_some_and(|window| window
+                < soos_daemon::config::DispatcherConfig::default().connection_timeout),
         "the root window is shorter than the connection timeout"
     );
 }

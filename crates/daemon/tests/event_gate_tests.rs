@@ -132,17 +132,35 @@ fn test_dal7_unprivileged_peer_cannot_report_for_another_uid() {
 fn test_dal8_root_flood_for_one_target_does_not_starve_another() {
     let mut gate = gate();
     for _ in 0..DEFAULT_MAX_EVENTS_PER_WINDOW {
-        gate.admit(PeerAccount::Root, 0, &event(Some(1001), "su-l"), NOW, no_seat)
-            .expect("within the quota of (su-l, 1001)");
+        gate.admit(
+            PeerAccount::Root,
+            0,
+            &event(Some(1001), "su-l"),
+            NOW,
+            no_seat,
+        )
+        .expect("within the quota of (su-l, 1001)");
     }
     assert_eq!(
-        gate.admit(PeerAccount::Root, 0, &event(Some(1001), "su-l"), NOW, no_seat)
-            .err(),
+        gate.admit(
+            PeerAccount::Root,
+            0,
+            &event(Some(1001), "su-l"),
+            NOW,
+            no_seat
+        )
+        .err(),
         Some(EventDrop::QuotaExceeded),
         "the flooded bucket is exhausted"
     );
     let other_target = gate
-        .admit(PeerAccount::Root, 0, &event(Some(1000), "su-l"), NOW, no_seat)
+        .admit(
+            PeerAccount::Root,
+            0,
+            &event(Some(1000), "su-l"),
+            NOW,
+            no_seat,
+        )
         .expect("another target keeps its quota");
     assert_eq!(other_target.target_uid, 1000);
     let other_service = gate
@@ -234,12 +252,18 @@ fn test_dal9_remote_login_services_never_capture() {
 /// DAL10 (#529): the evidence reason records the sanitized PAM service.
 #[test]
 fn test_dal10_reason_records_the_sanitized_service() {
-    assert_eq!(password_failed_evidence_reason("sudo"), "PasswordFailed:sudo");
+    assert_eq!(
+        password_failed_evidence_reason("sudo"),
+        "PasswordFailed:sudo"
+    );
     assert_eq!(
         password_failed_evidence_reason("gdm-password"),
         "PasswordFailed:gdm-password"
     );
-    assert_eq!(password_failed_evidence_reason(""), "PasswordFailed:unknown");
+    assert_eq!(
+        password_failed_evidence_reason(""),
+        "PasswordFailed:unknown"
+    );
     assert_eq!(
         password_failed_evidence_reason("a b/../\n\u{1b}[31mx"),
         "PasswordFailed:ab..31mx"

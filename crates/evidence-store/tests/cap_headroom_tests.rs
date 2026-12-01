@@ -108,7 +108,11 @@ fn test_dal11_per_uid_headroom_is_kept_for_other_reasons() {
         matches!(refused, Err(EvidenceStoreError::DailyCapExceeded { .. })),
         "got {refused:?}"
     );
-    assert_eq!(store.daily_count(1000, DATE), 8, "a refusal consumes nothing");
+    assert_eq!(
+        store.daily_count(1000, DATE),
+        8,
+        "a refusal consumes nothing"
+    );
 
     for _ in 0..2 {
         store
@@ -151,7 +155,10 @@ fn test_dal11_global_headroom_is_kept_for_other_reasons() {
         Some(TS),
     );
     assert!(
-        matches!(refused, Err(EvidenceStoreError::GlobalDailyCapExceeded { .. })),
+        matches!(
+            refused,
+            Err(EvidenceStoreError::GlobalDailyCapExceeded { .. })
+        ),
         "got {refused:?}"
     );
     assert_eq!(store.daily_total(DATE), 7);

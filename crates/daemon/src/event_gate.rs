@@ -24,7 +24,8 @@ use crate::limits::{PeerAccount, PeerLimitsConfig};
 pub const PASSWORD_FAILED_REASON_PREFIX: &str = "PasswordFailed";
 
 /// PAM services whose failures come from a remote client (exact, ASCII case-insensitive).
-pub const REMOTE_LOGIN_SERVICES: [&str; 5] = ["sshd", "dropbear", "cockpit", "xrdp-sesman", "remote"];
+pub const REMOTE_LOGIN_SERVICES: [&str; 5] =
+    ["sshd", "dropbear", "cockpit", "xrdp-sesman", "remote"];
 
 /// Per-service root limiters kept at once; further services share one overflow limiter.
 pub const MAX_EVENT_SERVICES: usize = 16;
@@ -115,8 +116,8 @@ impl EventGate {
     pub fn new(limits: &PeerLimitsConfig) -> Self {
         let config = limits.event_rate_limit_config();
         Self {
-            unprivileged: RateLimiter::new(config.clone()),
-            root_overflow: RateLimiter::new(config.clone()),
+            unprivileged: RateLimiter::new(config),
+            root_overflow: RateLimiter::new(config),
             root_by_service: HashMap::new(),
             config,
         }
@@ -184,6 +185,6 @@ impl EventGate {
         }
         self.root_by_service
             .entry(key)
-            .or_insert_with(|| RateLimiter::new(self.config.clone()))
+            .or_insert_with(|| RateLimiter::new(self.config))
     }
 }

@@ -132,7 +132,7 @@ seat-attached entries with a valid ID first, then applies `MAX_PRESENCE_SEAT_SES
 pre-filter `MAX_SCANNED_SESSIONS` check on the whole listing is removed (the listing is already
 decoded and logind bounds it by `SessionsMax`).
 
-## 7. Acceptance Map (matrix rows DAL1-DAL14)
+## 7. Acceptance Map (matrix rows DAL1-DAL15)
 
 | Row | Acceptance | Test |
 |---|---|---|
@@ -150,6 +150,7 @@ decoded and logind bounds it by `SessionsMax`).
 | DAL12 | log throttle bounds rejection warnings and reports the suppressed count | `log_throttle_tests::test_dal12_*` |
 | DAL13 | 1100 foreign sessions (and an oversized foreign record) do not deny the target | `session_scope_tests::test_dal13_*` |
 | DAL14 | presence keeps the owner's seat session among 1100 seatless sessions | `session_scope_tests::test_dal14_*` |
+| DAL15 | with evidence enabled, events without a camera capture consume no quota (added after the rebase, #529 verifier note) | `event_camera_order_tests::test_dal15_*` |
 
 ## 8. Invariants Touched
 
