@@ -540,6 +540,44 @@ sessions (for example over SSH) makes every tick `TooManySessions` and disables 
 everyone until they close (fail closed; PAM is unaffected). Locking while seated unlocks again
 after the grace period, by design.
 
+### 6.1 Face Authentication Suspended After a Camera Change (GitHub #491)
+
+Security review 2026-11-10 batch 14 (CAMV-01 #502, G302-01 #538; attack chain CH-LOCAL-04,
+ADR 2026-12-02 "Camera Identity Pin and Face Suspension After a Camera Change"). Source of
+truth: `crates/daemon/src/camera_trust.rs`.
+
+- **Trigger.** `CameraManager::identity_changes()` increases: the capture supervisor re-resolved
+  the camera to another node after it had accepted one, or another device (`bus_info`) answers
+  the same path (`Docs/CAMERA_V4L_CRATE.md`, identity pin). The first adoption of a camera
+  (nothing found at start-up, boot race) is not a change. One `warn` line marks the start of a
+  suspension.
+- **Effect.** For every account, PAM `Auth` returns `Unavailable / CameraUnavailable`
+  (`PAM_IGNORE`, password fallback) before the attempt reservation, the camera wake and any
+  capture (the refusal line goes through the rejection throttle), and presence skips the owner
+  (`camera_trust_suspended`). A change during a consensus turns its `Allow` into
+  `Unavailable / CameraUnavailable`; a change during a presence scan ends it with
+  `CameraChanged` (no unlock).
+- **Re-arm, per account.** The next unlock or login of that account that logind reports after
+  the change: a session seen locked after the change and then unlocked, or a session that did not
+  exist in the first snapshot after the change (a login), bound to a local seat
+  (`check_local_seat_session_of`). Face authentication cannot produce it while suspended, so it
+  came from the password, another non-face PAM factor, a `soos-remote` passkey unlock or root
+  (`loginctl unlock-session`). The re-arm monitor reads the camera counter every
+  `CAMERA_TRUST_POLL_INTERVAL_MS` (1 s) and takes one bounded logind snapshot per tick only while
+  a suspension is active (connect 1000 ms, call 500 ms, reconnect backoff after failures); a
+  logind failure never re-arms. It runs when `[dispatcher] enforce_active_session = true`; the
+  harness mode keeps a suspension until restart. A restart of `soos-daemon` also ends it (the
+  counter starts at 0).
+- **Bounds.** At most `MAX_CAMERA_TRUST_SESSIONS` (64) session ids in the baseline and in the
+  locked-seen set (more resets both: the suspension lasts longer), at most
+  `MAX_CAMERA_TRUST_UIDS` (64) re-armed accounts per suspension (an account past the bound stays
+  suspended).
+- **Resolver.** In auto mode the capture supervisor asks `AutoCameraResolver` for a node of the
+  pinned sensor type only: an IR camera that disappears is never replaced by the RGB webcam (or
+  an `Unknown` node) at runtime; the camera stays not ready until a node of the pinned type is
+  present (one `warn` when the refusal starts, `info` when it ends). Restart `soos-daemon` to
+  select another camera.
+
 ## 7. Lock-Screen State Snapshot (GitHub #380)
 
 `soos-daemon` creates one `LockStateBoard` (`crates/daemon/src/lock_state.rs`) and hands it to the

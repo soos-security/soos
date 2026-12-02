@@ -398,14 +398,89 @@ where
 /// Returns the device resolver the capture supervisor consults after device loss.
 ///
 /// Only auto-selection mode re-enumerates; an explicitly configured device is retried as-is.
+/// The resolver is an [`AutoCameraResolver`] over the system enumerator: once the supervisor
+/// pinned a sensor type it never returns a node of another type (GitHub #502).
 pub fn camera_device_resolver(
     camera: &soos_camera_v4l::CameraConfig,
 ) -> Option<Arc<dyn soos_camera_v4l::DevicePathResolver>> {
     if !is_auto_select(camera) {
         return None;
     }
-    let preference = camera.sensor_preference;
-    Some(Arc::new(move || auto_select_camera_device(preference)))
+    Some(Arc::new(AutoCameraResolver::with_enumerator(
+        camera.sensor_preference,
+        soos_camera_v4l::SystemCameraEnumerator::default(),
+    )))
+}
+
+/// Auto-selection resolver of the capture supervisor (GitHub #151, #502).
+///
+/// - [`DevicePathResolver::resolve`] and `resolve_for(None)` (no node accepted yet: boot race,
+///   nothing at start-up) run the shared auto resolution with its fallback order, unchanged.
+/// - `resolve_for(Some(pinned))` returns only a node classified `pinned`
+///   ([`soos_camera_v4l::resolve_camera_device_matching`]), never the `Unknown` or first-node
+///   fallback; `None` keeps the supervisor on its current path, camera not ready (password
+///   fallback). The first refusal of a period is logged at `warn`, the end of it at `info`.
+///
+/// [`DevicePathResolver::resolve`]: soos_camera_v4l::DevicePathResolver::resolve
+pub struct AutoCameraResolver<E> {
+    preference: soos_camera_v4l::SensorPreference,
+    enumerator: E,
+    refusing: std::sync::atomic::AtomicBool,
+}
+
+impl<E> AutoCameraResolver<E>
+where
+    E: soos_camera_v4l::CameraEnumerator + Send + Sync,
+{
+    /// A resolver over `enumerator` for the configured sensor preference.
+    pub fn with_enumerator(preference: soos_camera_v4l::SensorPreference, enumerator: E) -> Self {
+        Self {
+            preference,
+            enumerator,
+            refusing: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+impl<E> soos_camera_v4l::DevicePathResolver for AutoCameraResolver<E>
+where
+    E: soos_camera_v4l::CameraEnumerator + Send + Sync,
+{
+    fn resolve(&self) -> Option<std::path::PathBuf> {
+        auto_detect_with(self.preference, &self.enumerator)
+    }
+
+    fn resolve_for(
+        &self,
+        pinned: Option<soos_camera_v4l::SensorType>,
+    ) -> Option<std::path::PathBuf> {
+        let Some(pinned) = pinned else {
+            return self.resolve();
+        };
+        let found = soos_camera_v4l::resolve_camera_device_matching(
+            self.preference,
+            pinned,
+            &self.enumerator,
+        );
+        let was_refusing = self
+            .refusing
+            .swap(found.is_none(), std::sync::atomic::Ordering::AcqRel);
+        match (&found, was_refusing) {
+            (None, false) => tracing::warn!(
+                pinned = ?pinned,
+                "No capture node of the pinned sensor type; another type is never adopted at \
+                 runtime (camera not ready, password fallback; restart soos-daemon to select \
+                 another camera)"
+            ),
+            (Some(path), true) => tracing::info!(
+                pinned = ?pinned,
+                device = %path.display(),
+                "A capture node of the pinned sensor type is present again"
+            ),
+            _ => {}
+        }
+        found
+    }
 }
 
 /// Largest synthetic frame side used by [`warm_up_vision_stages`] (1920 pixels).

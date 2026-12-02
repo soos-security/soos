@@ -36,9 +36,9 @@ pub use ir_active::{
     IrActiveCuesClear, IrActiveRejection, IrActiveStatistics,
 };
 pub use ir_liveness::{
-    evaluate_ir_gate, ir_crop_statistics, IrCropStatistics, IrGateRejection, PadInputModality,
-    DEFAULT_IR_PAD_THRESHOLD, IR_MAX_MEAN_LUMA, IR_MIN_LUMA_STDDEV, IR_MIN_MEAN_LUMA,
-    IR_MIN_TEXTURE_ENERGY,
+    evaluate_ir_gate, ir_crop_statistics, rgb_is_achromatic, IrCropStatistics, IrGateRejection,
+    PadInputModality, ACHROMATIC_CHANNEL_TOLERANCE, DEFAULT_IR_PAD_THRESHOLD, IR_MAX_MEAN_LUMA,
+    IR_MIN_LUMA_STDDEV, IR_MIN_MEAN_LUMA, IR_MIN_TEXTURE_ENERGY, MAX_ACHROMATIC_SAMPLES,
 };
 pub use letterbox::{letterbox_params, letterbox_resize, LetterboxParams};
 pub use matcher::{cosine_similarity, match_embeddings, MatchResult};

@@ -10,6 +10,7 @@ use tracing::{debug, info, warn};
 use zeroize::Zeroizing;
 
 use crate::account_binding::{check_template_account, system_account_name, AccountNameFn};
+use crate::camera_trust::CameraTrust;
 use crate::config::DispatcherConfig;
 use crate::consensus::{
     run_face_consensus, wake_camera, ConsensusContext, ConsensusRun, DEFAULT_CAMERA_WAKE_WAIT_MS,
@@ -247,6 +248,9 @@ pub struct ConnectionDispatcher {
     /// Lock-screen state snapshot published by `Auth` scans and read by `LockState`
     /// (GitHub #380); shared with the presence worker by `soos-daemon`.
     lock_state: LockStateBoard,
+    /// Face authentication suspended after a camera change at runtime (GitHub #491); shared
+    /// with the presence worker and the re-arm monitor by `soos-daemon`.
+    camera_trust: Arc<CameraTrust>,
     /// Per-peer-UID `LockState` quota, separate from every other limiter (GitHub #380).
     lock_state_limiter: tokio::sync::Mutex<RateLimiter>,
     /// Account database used to check the account recorded in a template (GitHub #499).
@@ -299,6 +303,7 @@ impl ConnectionDispatcher {
             expected_embedding_model: None,
             evidence_writes: BlockingTasks::new(),
             lock_state: LockStateBoard::new(),
+            camera_trust: Arc::new(CameraTrust::new()),
             lock_state_limiter: lock_state_limiter(),
             account_name_fn: system_account_name,
         }
@@ -344,6 +349,7 @@ impl ConnectionDispatcher {
             expected_embedding_model: None,
             evidence_writes: BlockingTasks::new(),
             lock_state: LockStateBoard::new(),
+            camera_trust: Arc::new(CameraTrust::new()),
             lock_state_limiter: lock_state_limiter(),
             account_name_fn: system_account_name,
         }
@@ -389,6 +395,15 @@ impl ConnectionDispatcher {
     #[must_use]
     pub fn with_lock_state_board(mut self, board: LockStateBoard) -> Self {
         self.lock_state = board;
+        self
+    }
+
+    /// Shares `trust` (face authentication suspended after a camera change, GitHub #491) with
+    /// the presence worker and the re-arm monitor. Without it the dispatcher keeps a private
+    /// trust (suspended on a camera change until restart).
+    #[must_use]
+    pub fn with_camera_trust(mut self, trust: Arc<CameraTrust>) -> Self {
+        self.camera_trust = trust;
         self
     }
 
@@ -1205,6 +1220,34 @@ impl ConnectionDispatcher {
                 }
             }
 
+            // 8b'': Face authentication suspended after a camera change at runtime (GitHub
+            // #491): refused before the reservation, the camera wake and any capture, until
+            // this account's next unlock or login without the face. The counter read here is
+            // compared again after the consensus.
+            let camera_epoch = pipe.camera.identity_changes();
+            if self.camera_trust.sync(camera_epoch) {
+                crate::camera_trust::warn_suspended();
+            }
+            if !self.camera_trust.face_allowed(req.uid_hint, camera_epoch) {
+                self.log_rejection(|suppressed| {
+                    warn!(
+                        uid = req.uid_hint,
+                        suppressed,
+                        "Face authentication is suspended after a camera change until this \
+                         account's next password unlock or login; returning Unavailable"
+                    );
+                });
+                let encoded = self.build_response(
+                    req.request_id,
+                    Verdict::Unavailable,
+                    ReasonClass::CameraUnavailable,
+                )?;
+                return Ok(ResponseOutput {
+                    encoded_response: encoded,
+                    completion_error: None,
+                });
+            }
+
             // 8c: Atomic attempt reservation (GitHub #200 / DMN-10). The per-UID limit is
             // checked AND recorded under one write-lock acquisition, before any camera or
             // vision work: concurrent requests cannot all pass the same remaining attempt,
@@ -1400,7 +1443,17 @@ impl ConnectionDispatcher {
 
             // 8f: Render the aggregate verdict. The attempt was already recorded by the
             // reservation in 8c (exactly one per request), so nothing is recorded here.
+            let camera_changed = pipe.camera.identity_changes() != camera_epoch;
             let (final_verdict, final_reason) = match decision {
+                // A camera change during the consensus (GitHub #491): the captures may come
+                // from another device; never authorize.
+                ConsensusDecision::Allow if camera_changed => {
+                    warn!(
+                        uid = req.uid_hint,
+                        "The camera changed during face verification; refusing authentication"
+                    );
+                    (Verdict::Unavailable, ReasonClass::CameraUnavailable)
+                }
                 ConsensusDecision::Allow => {
                     info!(
                         uid = req.uid_hint,

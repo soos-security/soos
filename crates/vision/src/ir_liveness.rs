@@ -57,6 +57,32 @@ pub const IR_MIN_LUMA_STDDEV: f32 = 10.0;
 /// below it the crop has no local texture (flat surface, single edge, or smooth gradient).
 pub const IR_MIN_TEXTURE_ENERGY: f32 = 2.0;
 
+/// Largest per-pixel channel spread (`max(R, G, B) - min(R, G, B)`) of an achromatic pixel
+/// (security review 2026-11-10 VPAD-03, GitHub #633). A YUV pixel whose chroma is within about
+/// ±2.5 of neutral converts within it; near-infrared sensors streaming YUYV, NV12 or MJPEG often
+/// carry a slightly offset chroma, so an exact neutral value is not required.
+pub const ACHROMATIC_CHANNEL_TOLERANCE: u8 = 8;
+
+/// Pixels examined by [`rgb_is_achromatic`] (evenly strided over the buffer).
+pub const MAX_ACHROMATIC_SAMPLES: usize = 4096;
+
+/// `true` when every sampled pixel of an RGB24 buffer has a channel spread within
+/// [`ACHROMATIC_CHANNEL_TOLERANCE`] (greyscale content, GitHub #633). At most
+/// [`MAX_ACHROMATIC_SAMPLES`] pixels are examined, evenly strided; an empty buffer or a length
+/// that is not a multiple of 3 is never achromatic.
+pub fn rgb_is_achromatic(rgb: &[u8]) -> bool {
+    let (pixels, rest) = rgb.as_chunks::<3>();
+    if pixels.is_empty() || !rest.is_empty() {
+        return false;
+    }
+    let stride = pixels.len().div_ceil(MAX_ACHROMATIC_SAMPLES).max(1);
+    pixels.iter().step_by(stride).all(|&[r, g, b]| {
+        let high = r.max(g).max(b);
+        let low = r.min(g).min(b);
+        high.saturating_sub(low) <= ACHROMATIC_CHANNEL_TOLERANCE
+    })
+}
+
 /// Colour modality of the pixels handed to the PAD stage, derived from the source pixel format
 /// and the sensor classification (see [`PadInputModality::for_source`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +121,27 @@ impl PadInputModality {
     /// Maps a captured frame to its PAD input modality (see [`PadInputModality::for_source`]).
     pub const fn for_frame(frame: &Frame) -> Self {
         Self::for_source(frame.format, frame.sensor_type)
+    }
+
+    /// Maps a captured frame and its converted RGB24 content to the PAD input modality
+    /// (security review 2026-11-10 VPAD-03, GitHub #633): [`PadInputModality::for_frame`], then a
+    /// `Yuyv`, `Nv12` or `Mjpeg` frame whose content is achromatic ([`rgb_is_achromatic`]) is
+    /// [`PadInputModality::Monochrome`]. An IR node classified `Rgb` or `Unknown` from its
+    /// metadata therefore still takes the IR policy (fail closed toward the stricter policy).
+    /// `Rgb24` keeps the format rule: no near-infrared UVC node streams RGB24.
+    pub fn for_frame_content(frame: &Frame, rgb: &[u8]) -> Self {
+        let modality = Self::for_frame(frame);
+        if modality.is_monochrome() {
+            return modality;
+        }
+        match frame.format {
+            PixelFormat::Yuyv | PixelFormat::Nv12 | PixelFormat::Mjpeg
+                if rgb_is_achromatic(rgb) =>
+            {
+                Self::Monochrome
+            }
+            _ => modality,
+        }
     }
 
     /// True for single-channel (IR) sources.
