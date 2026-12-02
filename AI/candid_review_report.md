@@ -1,129 +1,112 @@
 # Candid Review Report
 
 - **Date**: 2026-12-02
-- **Target Branch**: `fix/remote-journal-alerts`
+- **Target Branch**: `feat/store-key-protection`
 - **Base (merge-base)**: `ee96b13`
-- **Reviewed-Diff-Fingerprint**: `d08a13d1e64f96751dc4ff6e5a4f6c726450136448f3d888f9483e130c5058d9`
-- **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/architect_spec_remote_journal_alerts.md, AI/auditor_constraints_remote_journal_alerts.md, AI/tester_contract_remote_journal_alerts.md, AI/walkthroughs/267_remote_journal_alerts.md, Docs/REMOTE_COMPANION.md, crates/remote/assets/app.js, crates/remote/src/alerts.rs, crates/remote/src/journal.rs, crates/remote/src/lib.rs, crates/remote/tests/alerts_server_tests.rs, crates/remote/tests/journal_scope_tests.rs, crates/remote/tests/push_server_tests.rs, scripts/setup.sh, tests/invariants/src/lib.rs, tests/invariants/src/remote_journal_alerts_contract.rs
+- **Reviewed-Diff-Fingerprint**: `506a57e3bf8184a03008b0a8b4918b5e0d2129c5df35828804ecb2cd981067aa`
+- **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/architect_spec_key_protection.md, AI/walkthroughs/269_key_protection.md, Docs/{BIOMETRIC_STORE_CRATE,ENROLLMENT_CLI,EVIDENCE_STORE_CRATE,MEMORY_PROTECTION_AND_SWAP,PACKAGING_AND_PROVISIONING}.md, crates/biometric-store/src/{crypto,error,keys,lib,rekey,store}.rs, crates/biometric-store/tests/key_rotation_tests.rs, crates/daemon/src/pipeline.rs, crates/daemon/tests/key_rotation_guard_tests.rs, crates/enrollment-cli/Cargo.toml, crates/enrollment-cli/src/{args,lib,main,memory,rekey,service}.rs, crates/enrollment-cli/tests/rekey_tests.rs, crates/evidence-store/src/{crypto,error,lib,rekey,store}.rs, crates/evidence-store/tests/key_rotation_tests.rs, crates/gui/src/store_mode.rs, packaging/arch/soos.install, packaging/debian/postrm, packaging/rpm/soos.spec, scripts/secret_scan.sh, scripts/uninstall.sh, tests/invariants/src/{key_protection_contract,lib}.rs
 
 ## 1. Executive Summary
 
-Security batch 13 (GitHub #490: #588, #564, #589, #590, #587) scopes the `soos-remote`
-journal follower to authpriv entries of root, the owner and the setuid `su`, admits foreign-uid
-`su` failures / lock-outs naming the owner or root, adds a lag status with hysteresis and a
-late-push rule after the first catch-up, bounds every clock comparison (marker, acknowledged
-high water, live floor), and resolves lock-screen paths to their canonical form. #587 is closed
-as a documented accepted residual. No CRITICAL or MAJOR defect found. The change touches no PAM,
-daemon or FFI code.
+Security batch 17 part A (GitHub #494; #635 XCRY-01, #572 PPHY-04, #501 BSTO-03 documentation
+side). Reviewed the frozen patch (3716 lines, 41 files) and the surrounding code of every hunk:
+the per-store crash-safe rotation (`rekey_template_store`, `rekey_snapshot_store`), the key lock
+(`keys.rs`), the non-minting guards, the daemon/CLI/GUI wiring, page locking, purge lists and
+the contract tests. The rotation never retires the old key before every file is verified under
+the new one; every failure path keeps at least one key that decrypts each file; a staged key is
+destroyed only when no file can be under it. No CRITICAL or MAJOR finding.
 
 ## 2. Test Changes
 
-Mechanical listing over the frozen patch (merge-base `ee96b13` to the working tree):
-
-- Removed or changed assertion lines (`^-` with `assert`/`#[test]`/`proptest!`/`should_panic`): **none**.
-- New escape hatches (`#[ignore]`, `#[cfg(any())]`, `should_panic`, tolerance/epsilon): **none**.
-- Inline `mod tests` changes: **none**.
-- Test files touched: `crates/remote/tests/{alerts_server_tests,journal_scope_tests,push_server_tests}.rs`,
-  `tests/invariants/src/{lib,remote_journal_alerts_contract}.rs`: all additions (new RJA1-RJA12
-  tests appended; `journal_scope_tests.rs` and the invariants module are new files). The pinned
-  "Any other UID -> no signal" sudo test in `crates/remote/tests/journal_tests.rs` is untouched.
-
-Edits to the new tests after the red commit `4f45c32` (checked with `git diff 4f45c32 b5a40f3`):
-
-- rustfmt re-wrapping of long `assert!`/`assert_eq!` calls and `push(...)` arguments: no token
-  of any assertion changed.
-- `&[x.clone()]` -> `std::slice::from_ref(&x)` (clippy `cloned_ref_to_slice_refs`): same slice
-  contents, same expectations.
-- `clippy::assertions_on_constants` added to the suite's `expect` list; an explicit
-  `use soos_remote::JOURNAL_LAG_MAX_MS;` import.
-- **RJA7 setup-only edit** (`push_server_tests.rs`): `setup(&endpoints)` was inlined
-  (identical steps: `Env::new`, `ScriptedJournal`, `FakeTransport`, `start_push(..enabled())`,
-  `until_active`, `subscribe_all`) with one added `env.clock.shift_ms(2 h)` before the service
-  starts, so that the later 1 h backward step stays above `MIN_PLAUSIBLE_UNIX_S` (VAPID). The
-  step still lands one hour **below the service start**, which is the scenario under test; every
-  assertion line is unchanged. Justified setup migration, not a weakening.
+- Test files touched, all **added** (`git diff --name-status` shows `A`):
+  `crates/biometric-store/tests/key_rotation_tests.rs`, `crates/daemon/tests/key_rotation_guard_tests.rs`,
+  `crates/enrollment-cli/tests/rekey_tests.rs`, `crates/evidence-store/tests/key_rotation_tests.rs`,
+  `tests/invariants/src/key_protection_contract.rs`. `tests/invariants/src/lib.rs` only gains the
+  `mod key_protection_contract;` declaration (7 added lines, 0 removed).
+- Removed/changed assertions (`^-` with assert/#[test]/proptest/should_panic): **none**.
+- New escape hatches (`#[ignore]`, `should_panic`, tolerance, epsilon): **none**.
+- Inline `mod tests` changes: **none**. No pre-existing test file or inline test module changed;
+  `system_onnxruntime_contract.rs` (SORT-S4) is not in the diff.
+- KPR17 was written in this branch's red phase (`9fdbe8d`) and reworded in `76ce344`: the
+  original required `load_or_create_for_store(` and forbade `MasterKey::load_or_create(` in
+  `initialize_pipeline` and the CLI builders, which contradicts the pre-existing SORT-S4 contract
+  (it requires the literal `MasterKey::load_or_create(` after the CPU-provider check). The new
+  form asserts order lock < `refuse_mint_over_data(` < `MasterKey::load_or_create(`,
+  `with_key_lock(` present, and two guards in the daemon (master + evidence key). The guard is
+  semantically identical to `load_or_create_for_store` (which is exactly refuse + load), so the
+  security property checked is unchanged and still fails against an unguarded implementation.
+  Not a weakening of a pre-existing contract.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-
-- `scoped_follow_args`: argv = `follow_args(start)` (ends with `SYSLOG_FACILITY=10`) + `_UID=0`,
-  `+`, `SYSLOG_FACILITY=10`, `_UID=<u32>`, `+`, `SYSLOG_FACILITY=10`, `_EXE=/usr/bin/su`. Groups:
-  (facility 10 AND uid 0) OR (facility 10 AND owner uid) OR (facility 10 AND exe su), the
-  intended disjunction; the uid is a formatted `u32` and the exe a constant, passed as discrete
-  argv elements to `Command` (no shell): no injection. Owner uid from `getuid()`; `main.rs`
-  refuses uid/euid 0 and passes the same `getuid` value as `TrustContext::owner_uid`. PASS.
-- #564: `classify_entry` admits a foreign uid only when `_EXE` (deleted-suffix stripped) is
-  `/usr/bin/su`, and `classify_foreign` yields only a `pam_unix` failure or a trusted
-  `pam_faillock` lock-out naming Owner/Root; `Check` lines and other accounts give `None`. `_EXE`
-  is set by journald from `/proc/<pid>/exe`, not by the sender; the `user=` parsing keeps the
-  existing double-` user=` ambiguity guard. Foreign sudo stays `None` (pinned test unchanged).
-  Tried: foreign `su` naming a third account, foreign sudo naming owner, no `_EXE`,
-  `/usr/local/bin/su`, `_TRANSPORT=journal`: all `None` per code and RJA2. PASS.
-- `is_pushable` = `is_live(at, floor, now) || (caught_up && at >= floor)`: before the first
-  catch-up identical to the old rule (24 h replay never pushed); `caught_up` set only on a real
-  transition to `Active`. A forged foreign-`su` line (PID-reuse race) can create a false alert and
-  consume the shared 20/hour push budget: documented accepted risk in the ADR; it cannot remove
-  or rewrite an owner record (records are append/coalesce only, counts kept). Push volume stays
-  bounded by `PUSH_MIN_INTERVAL_MS` / `PUSH_MAX_PER_HOUR`. PASS.
-- Lag status: `Active -> Starting` when an entry is more than 60 s old; back at an entry newer
-  than the spawn and at most 30 s old, or at an idle tick. Future-dated entries saturate to lag 0
-  (stay active). `Starting` only affects the view; acknowledgements and pushes do not depend on
-  it. PASS.
-- #589: loaded marker after the start becomes 0 (fail-safe: more alerts shown, not fewer); flush
-  marker `min(marker, now)`; acknowledged high water bounded by `now`; live floor initialised to
-  the start, lowered to `now - 300 s` only when the wall clock is observed below it, never
-  raised; rule R and the push rule use the floor. All arithmetic is saturating; a zero or failing
-  clock only yields marker 0. PASS.
-- #590: `resolve_lock_screen_programs` keeps every raw entry and appends the canonical regular
-  file path once per start (at most `2 * MAX_LOCK_SCREEN_PROGRAMS`); `lock_screen_coverage`
-  requires an entry equal to its own canonical regular file. TOCTOU: a re-pointed symlink is
-  followed only at the next start (documented); trust granted by a lock-screen path only
-  classifies owner-uid lines (another account cannot emit owner-uid lines), so a swapped path
-  cannot let another account forge or suppress owner alerts. PASS.
+- Crash at each step of the template rotation: before staging (nothing changed); after
+  `create_staged_key` (`O_CREAT|O_EXCL|O_NOFOLLOW`, 0600, file + dir fsync) → re-run resumes the
+  staged key; mid-rewrite (each file temp+fsync+identity-checked rename+dir fsync) → every file
+  is under old or new, the re-run classifies new-first then old; after verify, before
+  `rename(K.next, K)` → resume, all files `already_current`; after the rename → K = new, no
+  staged file. PASS.
+- File decrypting with neither key: pre-flight returns `RekeyUndecryptable` before any write; a
+  staged key of a **fresh** run is shredded and unlinked (no file can be under a freshly
+  generated key); a **resumed** staged key is kept (files may already be under it). PASS.
+- Failure after rewrites (`Phase::Rewrite`) → `RekeyIncomplete`, both keys kept. PASS.
+- Concurrent `migrate`: it does not take the key lock, but each template migration
+  (read + write) and the whole evidence migration run under the store/base-dir lock, which the
+  rotation holds for its whole pass; after the commit a stale key cannot decrypt, so it never
+  writes. Pre-flight `LockTimeout` on a fresh run discards a staged key no file uses. PASS.
+- Evidence daily counters are plaintext (not under the key), so they need no rotation. Frame
+  and opaque snapshots both end in `.enc` and are listed. PASS.
+- Daemon refuses to start with `<key>.next` (master, or evidence when enabled) and on
+  `MissingKeyWithData`; PAM then cannot connect → `PAM_IGNORE`. PASS.
+- Every `BiometricStore::new` outside tests (daemon, `open_store_for_write`,
+  `build_full_service_with_notes`, GUI system store) takes the shared lock first and attaches
+  it; the GUI dev store uses its own key. PASS.
 
 ### PAM Concurrency & Deadlines
-
-Not touched (`crates/pam` absent from the diff). PASS.
+- `crates/pam` is not touched. Daemon shared-lock wait 30 s < `TimeoutStartSec=60`; `rekey`
+  takes the exclusive lock in one non-blocking attempt (exit 75). Shared holders never conflict;
+  no process takes both. No deadlock path found. PASS.
 
 ### Panic Safety & Fail-Closed
-
-No `unwrap`/`expect`/`panic!`/indexing in the new production code; `canonical_program` uses `?`
-on every fallible step; all new clock arithmetic is `saturating_*` / `min`. Every degraded path
-shows more alerts rather than fewer. PASS.
+- No `unwrap`/`expect`/indexing in the new production code (`unwrap_or(u64::MAX)` and
+  `unwrap_or_else` only). `store_may_hold_*` treats unreadable/bound-reached/non-dir as "data
+  present" (no minting). PASS.
 
 ### Test Integrity & Anti-Weakening
-
-See section 2. New tests discriminate plausible wrong implementations (RJA6 truth table rejects
-`at < floor` and the pre-catch-up stale case; RJA2 rejects foreign sudo and third accounts; RJA11
-pins the production `scoped_follow_args(&start, ...)` call with `getuid()`). PASS.
+- See §2. KPR1–KPR14 exercise real rotation, resume, undecryptable refusal, symlinked staged
+  key, lock contention and daemon refusal; they fail against a no-op or a mint-anyway
+  implementation. PASS.
 
 ### Memory, Bounds & Secrets
-
-Lock-screen list bounded at `2 * MAX_LOCK_SCREEN_PROGRAMS`; no new unbounded buffer; no new log
-line carries a path, account name or message (the only new audit call is the existing
-`alerts_ack_not_persisted`). The query now keeps other accounts' entries out of the process
-entirely (#588). PASS.
+- Keys are `MasterKey` (`Zeroize`, `ZeroizeOnDrop`), plaintexts `Zeroizing`, `to_cbor` returns
+  `Zeroizing`. Errors and summaries carry paths and counts only. Directory listings bounded
+  (65,536). Lock file: `O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK`, 0600, validated on the descriptor
+  (regular, owner root/euid, no group/other bits), never written. Old key overwrite is best
+  effort and documented as such. `mlockall` via `nix::sys::mman` only; no new `unsafe`
+  (`#![forbid(unsafe_code)]` untouched). Purge lists and `secret_scan.sh` cover `*.key.next`.
+  `ReadWritePaths=/var/lib/soos` covers `.keys.lock` and the staged keys. PASS.
 
 ### Supply Chain & Automation
-
-No `Cargo.*`, `deny.toml` or `.github/` change; `scripts/setup.sh` changes one hint string. PASS.
+- Only change: `nix` feature `mman` in `soos-enrollment-cli` (workspace crate already in use).
+  No new dependency, no CI change. PASS.
 
 ### English-Only Policy
-
-All added code, comments, docs and UI text are English. PASS.
+- All code, comments, docs and messages in English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[SUGGESTION]** `crates/remote/src/alerts.rs` (`AlertBook::live_floor_us` doc, and ADR item 5)
-  : wording says "a record time below it"; the code lowers the floor when the observed wall clock
-  is below it. Behaviour is the specified one; the wording could say "the wall clock".
-- **[SUGGESTION]** `crates/remote/src/alerts.rs` (start-up marker check): a future-dated loaded
-  marker reuses the `alerts_ack_not_persisted` audit event; a dedicated event would be clearer
-  (the RJA5 contract pins this line, so it stays for this batch).
-- **[SUGGESTION]** `crates/remote/src/alerts.rs` (`run_follower`): `lock_screen_coverage` does
-  blocking `canonicalize`/`metadata` on the async runtime at each follower (re)start; bounded to
-  a handful of paths and pre-existing in kind, so acceptable.
+- **[MINOR]** `crates/biometric-store/src/rekey.rs` (commit step) and
+  `crates/evidence-store/src/rekey.rs` (same) — if `sync_parent_dir` fails after the successful
+  `rename(K.next, K)`, the function returns an error although the rotation is committed, and the
+  best-effort overwrite of the old key inode is skipped. No data loss (all files are under the
+  committed key, a re-run starts a fresh rotation), but the summary reports a failure. Optional:
+  attempt the overwrite before propagating the sync error, or report "committed, directory sync
+  failed".
+- **[SUGGESTION]** `crates/enrollment-cli/src/memory.rs` — `MCL_FUTURE` in an environment where
+  `mlockall` succeeds under a small `RLIMIT_MEMLOCK` without `CAP_IPC_LOCK` can make later large
+  allocations (ONNX models) fail. Same pattern as the daemon (precedent, ADR "Swap Protection Is
+  `mlockall` Only"); root normally holds `CAP_IPC_LOCK`. Keep in mind if Docker PAM matrix runs
+  show allocation failures.
 
 ## 5. Final Verdict
 
