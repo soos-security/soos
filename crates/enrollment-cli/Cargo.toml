@@ -24,7 +24,7 @@ system-onnxruntime = ["soos-inference-ort/system-onnxruntime", "soos-vision/syst
 [dependencies]
 clap = { workspace = true }
 thiserror = { workspace = true }
-nix = { workspace = true }
+nix = { workspace = true, features = ["mman"] }
 zeroize = { workspace = true }
 getrandom = { workspace = true }
 libc = { workspace = true }

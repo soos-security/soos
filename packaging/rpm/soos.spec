@@ -270,6 +270,7 @@ if [ "$1" -eq 0 ]; then
     echo "soos: biometric templates, intruder evidence and their keys (master.key, evidence.key) were kept in /var/lib/soos;" >&2
     echo "soos: a reinstall reuses them. To delete them for good (keys first):" >&2
     echo "soos:   shred -u /var/lib/soos/master.key /var/lib/soos/evidence.key; rm -rf /var/lib/soos" >&2
+    echo "soos:   (an interrupted soos-enroll rekey also leaves /var/lib/soos/*.key.next: shred them too)" >&2
     echo "soos: deleted files may stay recoverable on the disk; only full-disk encryption protects a disposed disk." >&2
 fi
 

@@ -14,7 +14,7 @@ case "$1" in
         if [ -L /var/lib/soos ]; then
             echo "soos: /var/lib/soos is a symbolic link: not followed, nothing purged." >&2
         elif [ -d /var/lib/soos ]; then
-            for key in master.key evidence.key .master.key.upgrade; do
+            for key in master.key evidence.key master.key.next evidence.key.next .master.key.upgrade; do
                 if [ -L "/var/lib/soos/$key" ]; then
                     rm -f "/var/lib/soos/$key"
                 elif [ -f "/var/lib/soos/$key" ]; then

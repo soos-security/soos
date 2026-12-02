@@ -96,8 +96,10 @@
 - probe bounded by `MAX_KEY_PROBE_ENTRIES = 65_536` entries in total; reaching the bound, or an
   unreadable directory, counts as "data present" (fail closed: error, no key).
 
-Callers: daemon (both keys), `soos-enroll` `build_store_only` / `build_full_service_with_notes`,
-`EvidenceStore::open`, `soos-gui` system store. `load_or_create` keeps its behaviour (tests and
+`MasterKey::refuse_mint_over_data(key_path, store_dir)` is the guard alone. The daemon (both keys)
+and the `soos-enroll` builders call it immediately before `MasterKey::load_or_create`, because
+the existing contract SORT-S4 checks that literal call after the ONNX Runtime provider check;
+`EvidenceStore::open` and the `soos-gui` system store call `load_or_create_for_store`. `load_or_create` keeps its behaviour (tests and
 `--dev-store`).
 
 ### 3.4 Key lock and staged key (shared by Part A and Part B)

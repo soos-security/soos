@@ -394,6 +394,17 @@ Every distribution package enforces the following invariant properties during po
 7. **Push Sender Restart on Upgrade** (GitHub #606): a socket-activated `soos-push-sender@<uid>.service` never exits on its own. The Debian `postinst configure <old-version>`, the RPM `%postun` on upgrade and the Arch `post_upgrade()` run `systemctl try-restart soos-push-sender@<uid>.service` for every enabled `soos-push-sender@<digits>.socket`, so the new binary and sandbox take effect at once; a stopped instance stays stopped (socket activation starts the new binary on demand). `scripts/setup.sh` does the same right after its `scripts/install.sh` run replaced the files (bounded `systemctl try-restart` per enabled `soos-push-sender@<digits>` instance; a failure is reported with the manual command, not fatal; nothing on a skipped system phase). `scripts/install.sh` run on its own does not restart it (the installer never runs `systemctl` on the sender, contract PSS11; an open owner question): run `sudo systemctl try-restart 'soos-push-sender@*.service'` after such an update.
 8. **authselect Record** (GitHub #534): the RPM `%post` writes `/etc/soos/authselect.previous` through a temporary file, `sync` and rename, and prints a warning with the manual re-select command when it cannot; `%preun` tries the recorded selection with its errors visible and, when it fails or is missing, says that the stock profile it falls back to (`local`, `minimal`, `sssd`) has none of the recorded features before selecting it (keeping `custom/soos` is impossible there: rpm deletes its files right after `%preun`, GitHub #145).
 
+### 7.3.1 What encryption at rest does not protect (GitHub #501)
+
+`master.key` and `evidence.key` are plain files in `/var/lib/soos`, next to the templates and
+snapshots they decrypt. Without full-disk encryption, the disk, a disk image or any snapshot or
+backup of `/var/lib/soos` exposes them together. Keep `/var/lib/soos` on full-disk encryption,
+exclude it from backups (or protect the key files separately), and use encrypted swap or no
+hibernation (`Docs/MEMORY_PROTECTION_AND_SWAP.md`). `soos-enroll rekey` rotates both keys
+(`Docs/ENROLLMENT_CLI.md`); an interrupted rotation leaves `master.key.next` /
+`evidence.key.next`, which `uninstall.sh --purge-data` and `dpkg --purge` destroy with the keys.
+Opt-in TPM sealing is a decided follow-up.
+
 ### 7.4 Key Material Is Never Packaged (GitHub #144)
 
 A package is a distributable artifact: any key inside it would be shared by every machine installed from it and would be overwritten on upgrade and deleted on removal by the package manager. The following layers enforce that `/var/lib/soos/master.key` (or any `*.key` file) never enters a package:

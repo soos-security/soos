@@ -1,5 +1,7 @@
 //! Error types for the evidence-store crate.
 
+use std::path::PathBuf;
+
 use thiserror::Error;
 
 /// Error variants encountered during evidence persistence, encryption, or rotation.
@@ -70,4 +72,35 @@ pub enum EvidenceStoreError {
     /// Invalid storage path, symlink detected, or path traversal attempt.
     #[error("Invalid store path: {0}")]
     InvalidPath(String),
+
+    /// The evidence key is missing while snapshots exist (GitHub #635): no key is minted, so
+    /// the snapshots stay decryptable once the key is restored.
+    #[error(
+        "Key file '{}' is missing while the evidence store holds snapshots; restore the key from \
+         a backup or purge the store (no new key is created)",
+        key_path.display()
+    )]
+    MissingKeyWithData {
+        /// Path of the missing key file.
+        key_path: PathBuf,
+    },
+
+    /// A key rotation of the evidence key is unfinished (`evidence.key.next` exists).
+    #[error("A key rotation is in progress or unfinished; run 'soos-enroll rekey' to complete it")]
+    KeyRotationInProgress,
+
+    /// A snapshot decrypts with neither the current nor the staged key: the rotation is
+    /// refused before any file is rewritten.
+    #[error(
+        "Stored file '{}' decrypts with neither the current nor the staged key; nothing was rewritten",
+        path.display()
+    )]
+    RekeyUndecryptable {
+        /// Path of the unreadable snapshot.
+        path: PathBuf,
+    },
+
+    /// A rotation stopped after rewriting files: both keys are kept and a new run resumes.
+    #[error("Key rotation incomplete: {0}; both keys are kept, run 'soos-enroll rekey' again")]
+    RekeyIncomplete(String),
 }

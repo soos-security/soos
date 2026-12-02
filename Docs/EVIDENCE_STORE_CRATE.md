@@ -17,6 +17,19 @@ The `soos-evidence-store` crate provides local, authenticated, AES-256-GCM encry
 - **Memory Zeroization**: Cryptographic keys implement `Zeroize` and `ZeroizeOnDrop`; decrypted plaintext buffers, the CBOR plaintext built before encryption and the reconstructed RGB image use `zeroize::Zeroizing`; the frame payload of an `EvidenceRecord` (`FrameBytes`) is zeroized on drop and redacted from `Debug`.
 - **Self-Describing Frames (GitHub #181, review finding STO-08)**: camera frames are stored with their width, height, pixel format, monotonic capture time and sequence inside the authenticated envelope (record version 2), so any snapshot can be decoded without out-of-band knowledge.
 
+### What encryption at rest does not protect (GitHub #501, BSTO-03)
+
+`/var/lib/soos/evidence.key` is a plain 32-byte file next to the snapshots it encrypts. Without
+full-disk encryption, a holder of the disk, a disk image, or a snapshot or backup of
+`/var/lib/soos` decrypts every intrusion snapshot. Exclude `/var/lib/soos` from backups or
+protect the key separately. `soos-enroll rekey` rotates `evidence.key` together with
+`master.key` (crash-safe, `rekey_snapshot_store`, same protocol as the template store in
+`Docs/BIOMETRIC_STORE_CRATE.md` §4.1.1); a backup taken before the rotation stays decryptable
+with the old key it holds. `EvidenceStore::open` and the daemon load the key with
+`MasterKey::load_or_create_for_store`, which never mints a key while snapshots exist
+(`MissingKeyWithData`). Opt-in TPM sealing is the decided follow-up (ADR 2026-12-02 "Key
+Rotation, No Silent Key Minting and Root CLI Page Locking").
+
 ---
 
 ## 2. Architecture & Modules

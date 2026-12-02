@@ -19,7 +19,9 @@ fn fn_body<'a>(src: &'a str, name: &str) -> &'a str {
         .find(&format!("fn {name}("))
         .unwrap_or_else(|| panic!("fn {name} not found"));
     let rest = &src[start..];
-    let end = rest.find("\n}\n").map_or(rest.len(), |i| i + 3);
+    let end = rest
+        .find("\n}\n")
+        .map_or(rest.len(), |i| i.saturating_add(3));
     &rest[..end]
 }
 
@@ -90,32 +92,54 @@ fn test_kpr16_delete_message_and_root_cli_page_locking_are_wired() {
     assert!(resolve.contains("with_key_lock("));
 }
 
+/// The guard and the lock must precede every key load. SORT-S4
+/// (`system_onnxruntime_contract`) requires the literal `MasterKey::load_or_create(` after the
+/// CPU-provider check in these bodies, so the contract here is the order: shared key lock,
+/// then `refuse_mint_over_data`, then the load.
+fn assert_guarded_load(body: &str, what: &str, lock_call: &str) {
+    let lock = body
+        .find(lock_call)
+        .unwrap_or_else(|| panic!("{what} takes the shared key lock ({lock_call})"));
+    let guard = body
+        .find("refuse_mint_over_data(")
+        .unwrap_or_else(|| panic!("{what} refuses to mint a key over existing data"));
+    let load = body
+        .find("MasterKey::load_or_create(")
+        .unwrap_or_else(|| panic!("{what} loads the key"));
+    assert!(
+        lock < guard && guard < load,
+        "{what}: lock, then guard, then load"
+    );
+    assert!(
+        body.contains("with_key_lock("),
+        "{what} keeps the lock with the store"
+    );
+}
+
 #[test]
 fn test_kpr17_daemon_and_cli_never_mint_over_data_and_hold_the_key_lock() {
     let pipeline = read("crates/daemon/src/pipeline.rs");
     let init = fn_body(&pipeline, "initialize_pipeline");
-    assert!(
-        !init.contains("MasterKey::load_or_create("),
-        "the daemon never mints a key over existing data"
+    assert_guarded_load(init, "initialize_pipeline", "acquire_daemon_key_lock(");
+    assert_eq!(
+        init.matches("refuse_mint_over_data(").count(),
+        2,
+        "both the master key and the evidence key are guarded"
     );
-    let lock = init
-        .find("acquire_daemon_key_lock(")
-        .expect("the daemon takes the shared key lock");
-    let bio_key = init
-        .find("load_or_create_for_store(")
-        .expect("store-aware key loading");
-    assert!(lock < bio_key, "lock before any key is read");
     assert!(pipeline.contains("DAEMON_KEY_LOCK_WAIT"));
 
     let service = read("crates/enrollment-cli/src/service.rs");
-    for builder in ["build_store_only", "build_full_service_with_notes"] {
-        let body = fn_body(&service, builder);
-        assert!(
-            body.contains("open_store_for_write("),
-            "{builder} opens the store through the locked, non-minting path"
-        );
-        assert!(!body.contains("MasterKey::load_or_create("), "{builder}");
-    }
+    let full = fn_body(&service, "build_full_service_with_notes");
+    assert_guarded_load(
+        full,
+        "build_full_service_with_notes",
+        "acquire_store_key_lock(",
+    );
+    let open = fn_body(&service, "open_store_for_write");
+    assert_guarded_load(open, "open_store_for_write", "acquire_store_key_lock(");
+    let store_only = fn_body(&service, "build_store_only");
+    assert!(store_only.contains("open_store_for_write("));
+    assert!(!store_only.contains("MasterKey::load_or_create("));
 
     let unit = read("packaging/soos-daemon.service");
     assert!(

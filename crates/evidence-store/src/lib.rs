@@ -9,6 +9,7 @@ pub mod config;
 pub mod crypto;
 pub mod error;
 pub mod frame;
+pub mod rekey;
 pub mod snapshot;
 pub mod store;
 
@@ -23,12 +24,13 @@ pub use frame::{
     LEGACY_EVIDENCE_RECORD_VERSION, MAX_EVIDENCE_DIMENSION, MAX_EVIDENCE_FILE_BYTES,
     MAX_EVIDENCE_IMAGE_BYTES,
 };
+pub use rekey::{rekey_snapshot_store, staged_key_path, KeyRotationReport, STAGED_KEY_SUFFIX};
 pub use snapshot::{
     EvidenceRecord, RetentionReport, SnapshotMigrationFailure, SnapshotMigrationReport,
     SnapshotResult,
 };
 pub use store::{
     CapHeadroom, EvidenceStore, TempSweepReport, DAILY_COUNT_FILE_PREFIX, EVIDENCE_LOCK_TIMEOUT,
-    FRAME_SNAPSHOT_EXTENSION, MAX_TEMP_SWEEP_REMOVALS, MAX_VALID_UID, OPAQUE_SNAPSHOT_EXTENSION,
-    TEMP_SWEEP_MIN_AGE,
+    FRAME_SNAPSHOT_EXTENSION, MAX_KEY_PROBE_ENTRIES, MAX_TEMP_SWEEP_REMOVALS, MAX_VALID_UID,
+    OPAQUE_SNAPSHOT_EXTENSION, TEMP_SWEEP_MIN_AGE,
 };

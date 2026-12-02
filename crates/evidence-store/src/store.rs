@@ -212,7 +212,8 @@ impl EvidenceStore {
             let dummy_key = MasterKey::generate()?;
             return Ok(Self::new(config, dummy_key));
         }
-        let key = MasterKey::load_or_create(&config.key_path)?;
+        // Never mints a key over existing snapshots (GitHub #635).
+        let key = MasterKey::load_or_create_for_store(&config.key_path, &config.base_dir)?;
         Ok(Self::new(config, key))
     }
 
@@ -223,7 +224,7 @@ impl EvidenceStore {
     /// is ever created. A contended lock is retried every [`EVIDENCE_LOCK_POLL_INTERVAL`] until
     /// the lock timeout; past it, [`EvidenceStoreError::LockTimeout`] is returned. The lock is
     /// released when the returned guard is dropped (also on error paths).
-    fn lock_base_dir(&self) -> Result<Flock<File>, EvidenceStoreError> {
+    pub(crate) fn lock_base_dir(&self) -> Result<Flock<File>, EvidenceStoreError> {
         let base = &self.config.base_dir;
         let mut dir = OpenOptions::new()
             .read(true)
@@ -1321,7 +1322,7 @@ fn write_daily_count(date_dir: &Path, uid: u32, count: u32) -> Result<(), Eviden
 /// The date is the parent directory name and the id is the file name up to its first `.`.
 /// A component that is missing or not UTF-8 yields an empty string, which never matches the
 /// binding of a stored snapshot (only a legacy unbound payload can then be read).
-fn snapshot_binding(path: &Path) -> (&str, &str) {
+pub(crate) fn snapshot_binding(path: &Path) -> (&str, &str) {
     let date = path
         .parent()
         .and_then(Path::file_name)
@@ -1333,6 +1334,68 @@ fn snapshot_binding(path: &Path) -> (&str, &str) {
         .and_then(|n| n.split('.').next())
         .unwrap_or("");
     (date, snapshot_id)
+}
+
+/// Bound on the directory entries examined when deciding whether a missing evidence key may
+/// be minted (GitHub #635): reaching it counts as "snapshots present" (fail closed).
+pub const MAX_KEY_PROBE_ENTRIES: usize = 65_536;
+
+/// Whether the evidence base directory may hold a snapshot, for the decision to mint a missing
+/// key (GitHub #635).
+///
+/// `false` only when `base` is missing, or is a real directory whose real `YYYY-MM-DD`
+/// partitions (symlinks are not followed, as by the store) hold no regular `*.enc` file within
+/// [`MAX_KEY_PROBE_ENTRIES`] examined entries. Any other outcome is `true`.
+pub(crate) fn store_may_hold_snapshots(base: &Path) -> bool {
+    match fs::symlink_metadata(base) {
+        Ok(meta) if meta.file_type().is_dir() => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        _ => return true,
+    }
+    let mut examined: usize = 0;
+    let Ok(partitions) = fs::read_dir(base) else {
+        return true;
+    };
+    for partition in partitions {
+        examined = examined.saturating_add(1);
+        if examined > MAX_KEY_PROBE_ENTRIES {
+            return true;
+        }
+        let Ok(partition) = partition else {
+            return true;
+        };
+        let Ok(file_type) = partition.file_type() else {
+            return true;
+        };
+        let is_partition = file_type.is_dir()
+            && partition
+                .file_name()
+                .to_str()
+                .is_some_and(|name| parse_date(name).is_ok());
+        if !is_partition {
+            continue;
+        }
+        let Ok(files) = fs::read_dir(partition.path()) else {
+            return true;
+        };
+        for file in files {
+            examined = examined.saturating_add(1);
+            if examined > MAX_KEY_PROBE_ENTRIES {
+                return true;
+            }
+            let Ok(file) = file else {
+                return true;
+            };
+            let is_snapshot = file.file_type().is_ok_and(|t| t.is_file())
+                && Path::new(&file.file_name())
+                    .extension()
+                    .is_some_and(|ext| ext == "enc");
+            if is_snapshot {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Number of CSPRNG overwrite passes applied to a superseded legacy snapshot inode.
@@ -1347,7 +1410,7 @@ const SHRED_BUFFER_SIZE: usize = 4096;
 /// Best effort only: it does not reach the physical blocks on copy-on-write or
 /// data-journaling filesystems, snapshots, backups or flash media with wear levelling; the
 /// guarantee is the encryption at rest under the evidence key.
-fn overwrite_file_contents(file: &File) -> Result<(), EvidenceStoreError> {
+pub(crate) fn overwrite_file_contents(file: &File) -> Result<(), EvidenceStoreError> {
     let file_len = file.metadata()?.len();
     if file_len == 0 {
         return Ok(());
@@ -1379,7 +1442,7 @@ fn overwrite_file_contents(file: &File) -> Result<(), EvidenceStoreError> {
 ///
 /// A file larger than the bound is refused before it is read, and a file that grows past the
 /// bound while it is read is refused too.
-fn read_bounded_evidence(file: File) -> Result<Vec<u8>, EvidenceStoreError> {
+pub(crate) fn read_bounded_evidence(file: File) -> Result<Vec<u8>, EvidenceStoreError> {
     let len = file.metadata()?.len();
     if len > MAX_EVIDENCE_FILE_BYTES {
         return Err(EvidenceStoreError::CorruptPayload(format!(
@@ -1398,7 +1461,7 @@ fn read_bounded_evidence(file: File) -> Result<Vec<u8>, EvidenceStoreError> {
 }
 
 /// Creates `path` exclusively with mode `0600`, writes `bytes` and syncs it to disk.
-fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), EvidenceStoreError> {
+pub(crate) fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), EvidenceStoreError> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)

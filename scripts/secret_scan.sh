@@ -5,7 +5,7 @@
 # Scans ADDED lines and ADDED/MODIFIED file names for:
 #   - Private keys and certificates (PEM blocks, key/cert file extensions)
 #   - Access tokens (GitHub, AWS, Slack, OpenAI/Anthropic-style API keys)
-#   - Biometric and evidence artifacts (*.enc, master.key, evidence.key)
+#   - Biometric and evidence artifacts (*.enc, master.key, evidence.key, *.key.next)
 #   - ONNX model weights (must be downloaded and attested, never committed)
 #
 # Usage:
@@ -139,7 +139,7 @@ scan_target() {
         base="$(basename "$file")"
         lower="${base,,}"
         case "$lower" in
-            *.enc|master.key|evidence.key)
+            *.enc|master.key|evidence.key|*.key.next)
                 report "Encrypted biometric/evidence artifact or master key (must never be committed)" "$file ($label)" ;;
             *.pem|*.key|*.p12|*.pfx|*.jks|*.keystore|*.secret|id_rsa*|id_ecdsa*|id_ed25519*)
                 report "Sensitive key or certificate file" "$file ($label)" ;;

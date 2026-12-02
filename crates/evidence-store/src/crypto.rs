@@ -108,6 +108,46 @@ impl MasterKey {
 }
 
 impl MasterKey {
+    /// Loads the evidence key, minting one only while the evidence store holds no snapshot
+    /// (GitHub #635, XCRY-01).
+    ///
+    /// An existing key is validated like [`MasterKey::load_or_create`]. A missing key is
+    /// created only when `base_dir` is missing or holds no `*.enc` file in a real `YYYY-MM-DD`
+    /// partition; otherwise [`EvidenceStoreError::MissingKeyWithData`] is returned and nothing
+    /// is created. The probe is bounded by [`crate::store::MAX_KEY_PROBE_ENTRIES`] entries; an
+    /// unreadable directory or a reached bound counts as data present (fail closed).
+    pub fn load_or_create_for_store<P: AsRef<Path>, Q: AsRef<Path>>(
+        path: P,
+        base_dir: Q,
+    ) -> Result<Self, EvidenceStoreError> {
+        let path = path.as_ref();
+        Self::refuse_mint_over_data(path, base_dir.as_ref())?;
+        Self::load_or_create(path)
+    }
+
+    /// Refuses, before [`MasterKey::load_or_create`], to mint a key over existing data
+    /// (GitHub #635): `Ok(())` when the key file exists (it is then validated by the load) or
+    /// when the store holds no snapshot; [`EvidenceStoreError::MissingKeyWithData`] when the key is
+    /// missing and the store may hold one. Nothing is created.
+    pub fn refuse_mint_over_data<P: AsRef<Path>, Q: AsRef<Path>>(
+        path: P,
+        base_dir: Q,
+    ) -> Result<(), EvidenceStoreError> {
+        let path = path.as_ref();
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if crate::store::store_may_hold_snapshots(base_dir.as_ref()) {
+                    return Err(EvidenceStoreError::MissingKeyWithData {
+                        key_path: path.to_path_buf(),
+                    });
+                }
+                Ok(())
+            }
+            Err(e) => Err(EvidenceStoreError::Io(e)),
+        }
+    }
+
     /// Loads an existing master key and never creates one (GitHub #287).
     ///
     /// Used by operator tools such as `soos-enroll migrate`, which must not mint an evidence
@@ -164,7 +204,7 @@ fn publish_new_key(
 
 /// Flushes the directory entry of a just-published key, so a crash right after first-boot
 /// key creation cannot lose the key while templates encrypted with it survive.
-fn sync_parent_dir(path: &Path) -> std::io::Result<()> {
+pub(crate) fn sync_parent_dir(path: &Path) -> std::io::Result<()> {
     match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => std::fs::File::open(dir)?.sync_all(),
         _ => Ok(()),
@@ -188,6 +228,52 @@ fn read_existing_key(path: &Path) -> Result<MasterKey, EvidenceStoreError> {
         .read(true)
         .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
         .open(path)?;
+    read_validated_key(file, path)
+}
+
+/// Opens an existing evidence key for a rotation (GitHub #635): read and write, never
+/// following a symlink, validated like [`read_existing_key`]. The returned handle stays on the
+/// old key inode so that it can be overwritten once the rotation commits.
+pub(crate) fn open_key_for_rotation(
+    path: &Path,
+) -> Result<(MasterKey, std::fs::File), EvidenceStoreError> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(path)?;
+    let handle = file.try_clone()?;
+    let key = read_validated_key(file, path)?;
+    Ok((key, handle))
+}
+
+/// Reads the staged key `<key>.next` of an interrupted rotation, validated like a key file.
+pub(crate) fn read_staged_key(path: &Path) -> Result<MasterKey, EvidenceStoreError> {
+    read_existing_key(path)
+}
+
+/// Creates the staged key of a rotation: fresh CSPRNG key, `O_CREAT | O_EXCL | O_NOFOLLOW`,
+/// mode `0600`, file and directory synced; a partial file is removed on error.
+pub(crate) fn create_staged_key(path: &Path) -> Result<MasterKey, EvidenceStoreError> {
+    let key = MasterKey::generate()?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(nix::libc::O_NOFOLLOW)
+        .open(path)?;
+    let written = write_and_sync(&mut file, &key).and_then(|()| sync_parent_dir(path));
+    drop(file);
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(path);
+        return Err(EvidenceStoreError::Io(e));
+    }
+    Ok(key)
+}
+
+/// Validates an open key descriptor (regular file, owner root or euid, no group or world bit,
+/// exactly [`MASTER_KEY_LEN`] bytes) and reads at most `MASTER_KEY_LEN + 1` bytes.
+fn read_validated_key(file: std::fs::File, path: &Path) -> Result<MasterKey, EvidenceStoreError> {
     let meta = file.metadata()?;
     if !meta.file_type().is_file() {
         return Err(EvidenceStoreError::KeyError(format!(

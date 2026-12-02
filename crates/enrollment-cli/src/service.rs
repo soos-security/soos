@@ -11,8 +11,9 @@ use nix::unistd::{Uid, User};
 use zeroize::Zeroizing;
 
 use soos_biometric_store::{
-    classify_account_binding, AccountBinding, BiometricStore, BiometricTemplate, MasterKey,
-    DEFAULT_BIOMETRICS_DIR,
+    classify_account_binding, key_lock_path, rotation_pending, AccountBinding, BiometricStore,
+    BiometricStoreError, BiometricTemplate, KeyLock, MasterKey, DEFAULT_BIOMETRICS_DIR,
+    STORE_LOCK_TIMEOUT,
 };
 use soos_camera_v4l::{
     CameraConfigBuilder, CameraErrorKind, CameraManager, CameraStatus, Frame, MockCameraManager,
@@ -44,6 +45,13 @@ use crate::quality::{select_best_frame, CandidateEvaluation};
 
 /// Default master key path for biometric encryption.
 pub const DEFAULT_KEY_PATH: &str = "/var/lib/soos/master.key";
+
+/// Success line of `soos-enroll delete` (GitHub #501, BSTO-03): the overwrite is best effort
+/// and residual copies stay decryptable while the master key that encrypted them exists.
+pub const DELETE_SUCCESS_MESSAGE: &str = "[OK] Biometric template overwritten (best effort) and \
+removed. Residual copies (snapshots, backups, flash spare blocks) stay decryptable while the \
+current master key exists; run 'soos-enroll rekey' to retire that key, and use full-disk \
+encryption for a hard guarantee.";
 
 /// Default neural models directory containing `manifest.toml`.
 pub const DEFAULT_MODELS_DIR: &str = "/var/lib/soos/models";
@@ -1938,6 +1946,38 @@ pub fn write_debug_report(path: &Path, html: &str) -> Result<(), EnrollmentCliEr
     Ok(())
 }
 
+/// Opens the template store of a command that may write it (GitHub #635).
+///
+/// Takes the shared key lock ([`KeyLock::acquire_shared`], waiting at most
+/// [`STORE_LOCK_TIMEOUT`]) **before** the key is read and keeps it attached to the returned
+/// store, so `soos-enroll rekey` cannot retire the key while the store is alive. Refuses an
+/// unfinished rotation ([`BiometricStoreError::KeyRotationInProgress`]) and never mints a key
+/// over existing templates ([`MasterKey::refuse_mint_over_data`]).
+///
+/// # Errors
+///
+/// [`EnrollmentCliError::BiometricStore`] for a held rotation lock, an unfinished rotation, a
+/// missing key with templates present, an invalid key or store directory.
+pub fn open_store_for_write(
+    key_path: &Path,
+    bio_dir: &Path,
+) -> Result<BiometricStore, EnrollmentCliError> {
+    let lock = acquire_store_key_lock(key_path)?;
+    MasterKey::refuse_mint_over_data(key_path, bio_dir)?;
+    let key = MasterKey::load_or_create(key_path)?;
+    Ok(BiometricStore::new(bio_dir, key)?.with_key_lock(lock))
+}
+
+/// Takes the shared key lock of a store build (waiting at most [`STORE_LOCK_TIMEOUT`]) and
+/// refuses an unfinished rotation (GitHub #635). Called before any key is read.
+pub fn acquire_store_key_lock(key_path: &Path) -> Result<KeyLock, EnrollmentCliError> {
+    let lock = KeyLock::acquire_shared(&key_lock_path(key_path), STORE_LOCK_TIMEOUT)?;
+    if rotation_pending(key_path) {
+        return Err(BiometricStoreError::KeyRotationInProgress.into());
+    }
+    Ok(lock)
+}
+
 /// Builds an `EnrollmentService` initialized with only the biometric store (master key and templates).
 ///
 /// Defers camera hardware access and ONNX model loading, making it safe and fast
@@ -1955,8 +1995,7 @@ pub fn build_store_only(cli: &Cli) -> Result<EnrollmentService, EnrollmentCliErr
         .unwrap_or_else(|| PathBuf::from(DEFAULT_BIOMETRICS_DIR));
     let bio_dir = validate_fhs_path(&raw_bio_dir)?;
 
-    let key = MasterKey::load_or_create(&key_path)?;
-    let store = Arc::new(BiometricStore::new(bio_dir, key)?);
+    let store = Arc::new(open_store_for_write(&key_path, &bio_dir)?);
 
     Ok(EnrollmentService::new_store_only(store, true)
         .with_required_account(true)
@@ -2020,8 +2059,12 @@ pub fn build_full_service_with_notes(
         soos_inference_ort::verify_cpu_execution_provider()?;
     }
 
+    // GitHub #635: shared key lock before the key, no minting over templates (the steps of
+    // `open_store_for_write`, kept inline after the provider check of GitHub #375).
+    let key_lock = acquire_store_key_lock(&key_path)?;
+    MasterKey::refuse_mint_over_data(&key_path, &bio_dir)?;
     let key = MasterKey::load_or_create(&key_path)?;
-    let store = Arc::new(BiometricStore::new(bio_dir, key)?);
+    let store = Arc::new(BiometricStore::new(bio_dir, key)?.with_key_lock(key_lock));
 
     let (camera, pipeline) = if cli.mock {
         let camera_config = CameraConfigBuilder::new().build();

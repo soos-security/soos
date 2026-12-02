@@ -16,7 +16,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use soos_biometric_store::{BiometricStore, BiometricStoreError, MasterKey};
+use soos_biometric_store::{
+    key_lock_path, rotation_pending, BiometricStore, BiometricStoreError, KeyLock, MasterKey,
+    STORE_LOCK_TIMEOUT,
+};
+use soos_enrollment_cli::memory::{lock_process_memory_best_effort, MEMORY_LOCK_REFUSED_WARNING};
 
 /// Master key file name inside a `--dev-store` directory.
 pub const DEV_STORE_KEY_FILE: &str = "master.key";
@@ -119,10 +123,25 @@ pub fn resolve_gui_store(
         });
     }
 
-    let opened = MasterKey::load_or_create(key_file)
-        .and_then(|key| BiometricStore::new(biometrics_dir, key));
+    // GitHub #635: the shared key lock is taken before the key is read and stays attached to
+    // the store, an unfinished rotation is refused and no key is minted over templates.
+    let opened =
+        KeyLock::acquire_shared(&key_lock_path(key_file), STORE_LOCK_TIMEOUT).and_then(|lock| {
+            if rotation_pending(key_file) {
+                return Err(BiometricStoreError::KeyRotationInProgress);
+            }
+            let key = MasterKey::load_or_create_for_store(key_file, biometrics_dir)?;
+            Ok(BiometricStore::new(biometrics_dir, key)?.with_key_lock(lock))
+        });
     match opened {
-        Ok(store) => Ok(GuiStore::System(Arc::new(store))),
+        Ok(store) => {
+            // GitHub #572: as root the system store holds the master key in this process; keep
+            // its pages out of swap like soos-daemon does (best effort, root sessions only).
+            if nix::unistd::geteuid().is_root() && !lock_process_memory_best_effort() {
+                tracing::warn!("{MEMORY_LOCK_REFUSED_WARNING}");
+            }
+            Ok(GuiStore::System(Arc::new(store)))
+        }
         Err(e) => {
             tracing::info!(
                 "System biometric store not accessible from this session ({e}); \

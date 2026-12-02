@@ -559,12 +559,39 @@ fn log_temp_sweep(
     }
 }
 
+/// Bound on the wait for the shared key lock at daemon start (GitHub #635): a running
+/// `soos-enroll rekey` holds it exclusively. Below `TimeoutStartSec=60` of the unit.
+pub const DAEMON_KEY_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Takes the shared key lock of the daemon (GitHub #635) and refuses an unfinished key
+/// rotation of the master key or, when evidence is enabled, of the evidence key.
+///
+/// # Errors
+///
+/// [`crate::error::DaemonError::BiometricStore`] with `KeyRotationInProgress` while a rotation
+/// holds the lock past [`DAEMON_KEY_LOCK_WAIT`] or a staged key exists; lock-file validation
+/// and I/O errors otherwise. Every error stops the start (fail closed).
+pub fn acquire_daemon_key_lock(
+    config: &crate::config::PipelineConfig,
+) -> Result<soos_biometric_store::KeyLock, crate::error::DaemonError> {
+    let lock = soos_biometric_store::KeyLock::acquire_shared(
+        &soos_biometric_store::key_lock_path(&config.master_key_path),
+        DAEMON_KEY_LOCK_WAIT,
+    )?;
+    let evidence_pending = config.evidence.enabled
+        && soos_biometric_store::rotation_pending(&config.evidence.key_path);
+    if soos_biometric_store::rotation_pending(&config.master_key_path) || evidence_pending {
+        return Err(soos_biometric_store::BiometricStoreError::KeyRotationInProgress.into());
+    }
+    Ok(lock)
+}
+
 /// Initializes all production pipeline components from a strongly-typed [`PipelineConfig`].
 ///
 /// This includes:
 /// 0. Checking that the linked ONNX Runtime lists the CPU execution provider (GitHub #375).
 /// 1. Spawning the V4L2 camera capture supervisor (or instantiating the mock generator if configured).
-/// 2. Loading or creating cryptographic master keys for biometrics and anti-intrusion evidence.
+/// 2. Taking the shared key lock, then loading the master keys (minted only over empty stores).
 /// 3. Instantiating the encrypted biometric template store and evidence snapshot store.
 /// 4. Configuring the authorization policy engine and per-UID rate limiter.
 /// 5. Verifying the cryptographic SHA-256 integrity of all local ONNX models via `manifest.toml`.
@@ -601,18 +628,29 @@ pub fn initialize_pipeline(
         }
     };
 
-    // 2. Biometric Store & Master Key
-    let bio_key = soos_biometric_store::MasterKey::load_or_create(&config.master_key_path)?;
-    let biometric_store = Arc::new(soos_biometric_store::BiometricStore::new(
+    // 2. Key lock, Biometric Store & Master Key (GitHub #635): the shared key lock is taken
+    // before any key is read and held for the daemon's lifetime (attached to the store), an
+    // unfinished rotation stops the start, and no key is minted over existing templates.
+    let key_lock = acquire_daemon_key_lock(config)?;
+    soos_biometric_store::MasterKey::refuse_mint_over_data(
+        &config.master_key_path,
         &config.biometrics_dir,
-        bio_key,
-    )?);
+    )?;
+    let bio_key = soos_biometric_store::MasterKey::load_or_create(&config.master_key_path)?;
+    let biometric_store = Arc::new(
+        soos_biometric_store::BiometricStore::new(&config.biometrics_dir, bio_key)?
+            .with_key_lock(key_lock),
+    );
 
     // 3. Evidence Store & Master Key. The evidence key is loaded or created only when
     // `[pipeline.evidence] enabled` is set (GitHub #312, STO-NEW-5), like
     // `EvidenceStore::open`: a disabled store never touches `key_path` (a missing key keeps
     // meaning "never enabled") and holds an ephemeral in-memory key it never uses.
     let ev_key = if config.evidence.enabled {
+        soos_evidence_store::MasterKey::refuse_mint_over_data(
+            &config.evidence.key_path,
+            &config.evidence.base_dir,
+        )?;
         soos_evidence_store::MasterKey::load_or_create(&config.evidence.key_path)?
     } else {
         soos_evidence_store::MasterKey::generate()?

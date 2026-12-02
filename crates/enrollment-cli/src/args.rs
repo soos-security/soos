@@ -67,6 +67,29 @@ pub enum Commands {
     DebugVision(DebugVisionArgs),
     /// Re-encrypt every legacy (v1) template and evidence snapshot to the AAD-bound v2 format
     Migrate(MigrateArgs),
+    /// Rotate master.key and evidence.key, re-encrypting every template and snapshot (crash-safe; soos-daemon must be stopped)
+    Rekey(RekeyArgs),
+}
+
+/// Arguments for `rekey` subcommand (GitHub #635).
+///
+/// Generates a new key, re-encrypts every file of the store under it and retires the old key
+/// once every file is verified. An interrupted run is resumed by running the command again.
+/// The global `--key-file` and `--biometrics-dir` select the template store.
+#[derive(Args, Debug, Clone, Default)]
+pub struct RekeyArgs {
+    /// Output format of the summary (table or json).
+    #[arg(short = 'f', long, default_value = "table")]
+    pub format: OutputFormat,
+
+    /// Evidence snapshot directory (defaults to /var/lib/soos/evidence).
+    #[arg(long)]
+    pub evidence_dir: Option<PathBuf>,
+
+    /// Evidence key file (defaults to /var/lib/soos/evidence.key). A missing key means
+    /// evidence was never enabled: evidence is skipped and no key is created.
+    #[arg(long)]
+    pub evidence_key_file: Option<PathBuf>,
 }
 
 /// Arguments for `migrate` subcommand (GitHub #287).
