@@ -2,7 +2,7 @@
 
 - **Date**: 2026-12-02
 - **Target Branch**: `ci/actions-bump`
-- **Base (merge-base)**: `cb409b7`
+- **Base (merge-base)**: `efdac07`
 - **Reviewed-Diff-Fingerprint**: `fd6505c5b5622b1c610113ccbdcc158e4337ca6a92a33ee549485f15bc3b65a4`
 - **Audited Files**: `.github/workflows/android.yml`, `.github/workflows/ci.yml`
 
@@ -19,6 +19,12 @@ pass every other check in this repository and silently run attacker-chosen code 
 workflow's token. Each of the five pins was therefore resolved from the upstream tag through
 the GitHub API and compared with the committed SHA before the commit was written. All five
 match. No CRITICAL or MAJOR finding.
+
+**Merge of `main` (#653, NixOS support).** `main` advanced to `efdac07` and conflicted on this
+file only — `AI/candid_review_report.md` is a rolling, single-branch file and `main` carried
+the `feat/nixos-support` report. Resolved in favour of this branch's report. The merge moved
+the merge-base from `cb409b7` to `efdac07`, but **the fingerprint is unchanged**
+(`fd6505c5…`): `main` touched none of the five action pins, so the review diff is byte-identical.
 
 ## 2. Test Changes (mechanical listing)
 
