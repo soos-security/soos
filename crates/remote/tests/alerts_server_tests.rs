@@ -2348,3 +2348,201 @@ async fn test_rmc_alerts_existing_behaviour_unchanged_when_enabled() {
     assert_eq!(h.get("/api/nope").await.status, 404);
     assert_eq!(h.get("/").await.status, 200);
 }
+
+// ---------------------------------------------------------------------------------------
+// Security review 2026-11-10 batch 13 (GitHub #490): RJA3, RJA4, RJA5, RJA8, RJA10
+// (architect spec `AI/architect_spec_remote_journal_alerts.md`, contract
+// `AI/tester_contract_remote_journal_alerts.md`). Added tests only; no existing test or
+// helper above is changed.
+// ---------------------------------------------------------------------------------------
+
+/// RJA3 (#564): another account's `su` failure naming the owner, and its `su -` failure
+/// naming root, are recorded (`source: other`, accounts `owner` and `root`); its `su`
+/// failure naming a third account is not.
+#[tokio::test(start_paused = true)]
+async fn test_rja3_foreign_su_failures_are_recorded() {
+    let env = Env::new();
+    let j = ScriptedJournal::new();
+    let h = start_alerts(&env, &j, AlertOptions::enabled()).await;
+    until_active(&h, &j).await;
+    let now = now_us(&h);
+    j.push(&pam_unix_line("su", OTHER_UID, Some(SU_EXE), "guest", now));
+    j.push(&pam_unix_line("su", OTHER_UID, Some(SU_EXE), OWNER, now + SECOND_US));
+    j.push(&pam_unix_line("su-l", OTHER_UID, Some(SU_EXE), "root", now + 2 * SECOND_US));
+    let v = view_settled(&h).await;
+    assert_eq!(wrong_count(&v), 2, "{v}");
+    let accounts: BTreeSet<(String, String)> = v["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["source"].as_str().unwrap().to_string(),
+                r["account"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let expected: BTreeSet<(String, String)> = [
+        ("other".to_string(), "owner".to_string()),
+        ("other".to_string(), "root".to_string()),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(accounts, expected, "{v}");
+}
+
+/// RJA4 (#588 d, plan evaluation F-2, F-3): an `active` view turns `starting` while the
+/// reader reads entries more than `JOURNAL_LAG_MAX_MS` old, stays `starting` while the lag
+/// stays above half of it (entries alternating around the threshold do not flap), and is
+/// `active` again at a fresh entry. An entry exactly `JOURNAL_LAG_MAX_MS` old, or dated in
+/// the future, never leaves `active`.
+#[tokio::test(start_paused = true)]
+async fn test_rja4_lagging_reader_is_shown_as_catching_up() {
+    let lag_us = JOURNAL_LAG_MAX_MS * 1000;
+    {
+        let env = Env::new();
+        let j = ScriptedJournal::new();
+        let h = start_alerts(&env, &j, AlertOptions::enabled()).await;
+        until_active(&h, &j).await;
+        h.advance_ms(2 * JOURNAL_LAG_MAX_MS).await;
+        assert_eq!(view_settled(&h).await["state"], "active");
+        let now = now_us(&h);
+        j.push(&sudo_failure(now - lag_us - SECOND_US));
+        assert_eq!(view_settled(&h).await["state"], "starting", "lagging");
+        for (i, age) in [
+            lag_us - 100 * MS_US,
+            lag_us + 100 * MS_US,
+            lag_us - 100 * MS_US,
+            lag_us / 2 + SECOND_US,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            j.push(&sudo_failure(now - age));
+            assert_eq!(
+                view_settled(&h).await["state"],
+                "starting",
+                "line {i}: still behind by more than half the threshold"
+            );
+        }
+        j.push(&sudo_failure(now - lag_us / 2));
+        assert_eq!(view_settled(&h).await["state"], "active", "caught up");
+    }
+    {
+        let env = Env::new();
+        let j = ScriptedJournal::new();
+        let h = start_alerts(&env, &j, AlertOptions::enabled()).await;
+        until_active(&h, &j).await;
+        h.advance_ms(2 * JOURNAL_LAG_MAX_MS).await;
+        let now = now_us(&h);
+        j.push(&sudo_failure(now - lag_us));
+        assert_eq!(view_settled(&h).await["state"], "active", "exactly the threshold");
+        j.push(&sudo_failure(now + HOUR_US));
+        assert_eq!(view_settled(&h).await["state"], "active", "dated in the future");
+        // A lagging line followed by an idle tick: caught up again.
+        j.push(&sudo_failure(now - 2 * lag_us));
+        assert_eq!(view_settled(&h).await["state"], "starting");
+        view_within(&h, 2 * JOURNAL_IDLE_TICK_MS, 250, |v| v["state"] == "active").await;
+    }
+}
+
+/// Writes an acknowledgement file holding `marker` (`0600`, owned by the test user).
+fn write_marker(env: &Env, marker: u64) {
+    soos_remote::alerts::write_ack_file(&env.ack_path(), marker).unwrap();
+}
+
+/// RJA5 (#589 a, plan evaluation F-2): a loaded marker after the service start is invalid:
+/// marker 0, one `password alert acknowledgement not persisted` line, and a replayed attempt
+/// an hour before the start is shown. A marker equal to the start is valid and discards it.
+#[tokio::test(start_paused = true)]
+async fn test_rja5_future_ack_marker_is_ignored() {
+    for (offset, shown) in [(1u64, true), (0, false), (6 * HOUR_US, true)] {
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(capture.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let env = Env::new();
+        let start = env.clock.now_ms() * 1000;
+        write_marker(&env, start + offset);
+        let j = ScriptedJournal::new();
+        let h = start_alerts(&env, &j, AlertOptions::enabled()).await;
+        wait_follows(&h, &j, 1, 1000).await;
+        assert_eq!(now_us(&h), start, "the frozen clock did not move");
+        j.push(&sudo_failure(start - HOUR_US));
+        let (v, _) = view_within(&h, 3 * JOURNAL_IDLE_TICK_MS, 250, |v| {
+            v["state"] == "active"
+        })
+        .await;
+        assert_eq!(wrong_count(&v), u64::from(shown), "offset {offset}: {v}");
+        assert_eq!(
+            count_lines(&capture.text(), "password alert acknowledgement not persisted"),
+            usize::from(shown),
+            "offset {offset}"
+        );
+    }
+}
+
+/// RJA8 (#589 a): acknowledging a record dated in the future persists a marker of at most
+/// the current time.
+#[tokio::test(start_paused = true)]
+async fn test_rja8_acknowledged_marker_never_exceeds_now() {
+    let env = Env::new();
+    let j = ScriptedJournal::new();
+    let h = start_alerts(&env, &j, AlertOptions::enabled()).await;
+    until_active(&h, &j).await;
+    let now = now_us(&h);
+    j.push(&sudo_failure(now + 6 * HOUR_US));
+    let v = view_settled(&h).await;
+    assert_eq!(wrong_count(&v), 1);
+    let r = ack(&h, &epoch_of(&v), &through_of(&v).to_string()).await;
+    assert_eq!(r.status, 200, "{}", r.result_or_body());
+    let marker = ack_marker(&env);
+    assert!(marker <= now_us(&h), "marker {marker} after now {}", now_us(&h));
+    assert_eq!(marker, now_us(&h), "the frozen clock: exactly now");
+    h.advance_ms(3000).await;
+    assert!(ack_marker(&env) <= now_us(&h));
+}
+
+/// RJA10 (#590): a `lock_screen_programs` entry that is a symlink, or a `//` alias, of the
+/// real locker is monitored and matches journald's resolved `_EXE`: one lock-screen attempt
+/// is recorded.
+#[tokio::test(start_paused = true)]
+async fn test_rja10_non_canonical_locker_path_matches_resolved_exe() {
+    for kind in ["symlink", "double-slash"] {
+        let env = Env::new();
+        let target = env.locker();
+        let configured = match kind {
+            "symlink" => {
+                let link = env.path("locker-link");
+                std::os::unix::fs::symlink(&target, &link).unwrap();
+                link.to_string_lossy().into_owned()
+            }
+            _ => {
+                let (dir, name) = target.rsplit_once('/').unwrap();
+                format!("{dir}//{name}")
+            }
+        };
+        let j = ScriptedJournal::new();
+        let h = start_alerts(
+            &env,
+            &j,
+            AlertOptions {
+                lock_screen_programs: Some(vec![configured.clone()]),
+                ..AlertOptions::enabled()
+            },
+        )
+        .await;
+        let v = until_active(&h, &j).await;
+        assert_eq!(v["lock_screen"], "monitored", "{kind}");
+        let now = now_us(&h);
+        j.push(&pam_unix_line("swaylock", OWNER_UID, Some(&target), OWNER, now));
+        let v = view_settled(&h).await;
+        let expected: BTreeMap<_, _> = [(key("lock_screen", "wrong_password"), 1)]
+            .into_iter()
+            .collect();
+        assert_eq!(counts(&v), expected, "{kind}: {v}");
+    }
+}

@@ -2649,3 +2649,47 @@ mod renewal {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// Security review 2026-11-10 batch 13 (GitHub #490): RJA7, RJA12 (architect spec
+// `AI/architect_spec_remote_journal_alerts.md`, contract
+// `AI/tester_contract_remote_journal_alerts.md`). Added tests only.
+// ---------------------------------------------------------------------------------------
+
+/// RJA7 (#589 b): after the wall clock steps back an hour below the service start, a fresh
+/// attempt is still pushed.
+#[tokio::test(start_paused = true)]
+async fn test_rja7_backward_clock_step_does_not_suppress_pushes() {
+    let endpoints = vec![apple_endpoint(1)];
+    let (env, j, t, h, _uas) = setup(&endpoints).await;
+    env.clock.shift_ms(-(HOUR_MS as i64));
+    idle(&h, 4_000, 500).await;
+    assert_eq!(t.count(), 0);
+    sudo_burst(&h, &j, 1).await;
+    wait_calls(&h, &t, 1, PUSH_COALESCE_MS + 2 * JOURNAL_IDLE_TICK_MS, 100).await;
+    assert_eq!(t.count(), 1, "the attempt after the step is pushed");
+}
+
+/// RJA12 (#588 c, plan evaluation F-1, N-2): once the alerts caught up with the journal, an
+/// attempt read more than `PUSH_MAX_ATTEMPT_AGE_MS` after its journal time (a lagging
+/// reader) is still pushed; attempts dated before the service start, read after the view
+/// became `active`, are recorded but never pushed.
+#[tokio::test(start_paused = true)]
+async fn test_rja12_late_attempt_after_catch_up_is_still_pushed() {
+    let endpoints = vec![apple_endpoint(1)];
+    let (_env, j, t, h, _uas) = setup(&endpoints).await;
+    let start_us = now_us(&h);
+    // Pre-start lines read after `active`: recorded, not pushed.
+    j.push(&sudo_failure(start_us - HOUR_US));
+    j.push(&sudo_failure(start_us - 2 * HOUR_US));
+    idle(&h, 60_000, 500).await;
+    assert_eq!(t.count(), 0, "pre-start attempts are never pushed");
+    assert_eq!(alerts_view(&h).await["unacknowledged_wrong_password"], 2);
+    // Ten minutes pass; an attempt dated just after the start is read only now.
+    idle(&h, 600_000, 5_000).await;
+    j.push(&sudo_failure(start_us + 61 * SECOND_US));
+    pump().await;
+    wait_calls(&h, &t, 1, PUSH_COALESCE_MS + 2 * JOURNAL_IDLE_TICK_MS, 100).await;
+    assert_eq!(t.count(), 1, "a late attempt after the catch-up is pushed");
+    assert_eq!(alerts_view(&h).await["unacknowledged_wrong_password"], 3);
+}
