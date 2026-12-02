@@ -1,112 +1,129 @@
 # Candid Review Report
 
 - **Date**: 2026-12-02
-- **Target Branch**: `fix/daemon-admission-limits`
-- **Base (merge-base)**: `168cc20`
-- **Reviewed-Diff-Fingerprint**: `f195eeaa3c8ff13bb59004416fbb24e1e942110c35319adc42b3d13355443471`
-- **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/architect_spec_daemon_admission_limits.md, AI/auditor_constraints_daemon_admission_limits.md, AI/tester_contract_daemon_admission_limits.md, AI/walkthroughs/266_daemon_admission_limits.md, Docs/DAEMON.md, Docs/EVIDENCE_STORE_CRATE.md, Docs/IPC_PROTOCOL.md, Docs/PAM_MODULE.md, Docs/REMOTE_COMPANION.md, crates/daemon/src/{dispatcher,event_gate,lib,limits,log_throttle,session_policy,shutdown,subordinate_ids}.rs, crates/daemon/src/presence/logind.rs, crates/daemon/tests/{admission_limits,event_camera_order,event_gate,log_flood,log_throttle,session_scope,subordinate_ids}_tests.rs, crates/evidence-store/src/{lib,store}.rs, crates/evidence-store/tests/cap_headroom_tests.rs, crates/pam/src/{ipc,lib}.rs, crates/pam/tests/request_before_conversation_tests.rs
+- **Target Branch**: `fix/remote-journal-alerts`
+- **Base (merge-base)**: `ee96b13`
+- **Reviewed-Diff-Fingerprint**: `d08a13d1e64f96751dc4ff6e5a4f6c726450136448f3d888f9483e130c5058d9`
+- **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/architect_spec_remote_journal_alerts.md, AI/auditor_constraints_remote_journal_alerts.md, AI/tester_contract_remote_journal_alerts.md, AI/walkthroughs/267_remote_journal_alerts.md, Docs/REMOTE_COMPANION.md, crates/remote/assets/app.js, crates/remote/src/alerts.rs, crates/remote/src/journal.rs, crates/remote/src/lib.rs, crates/remote/tests/alerts_server_tests.rs, crates/remote/tests/journal_scope_tests.rs, crates/remote/tests/push_server_tests.rs, scripts/setup.sh, tests/invariants/src/lib.rs, tests/invariants/src/remote_journal_alerts_contract.rs
 
 ## 1. Executive Summary
 
-Rebind after rebasing onto `origin/main` `168cc20`, which adds only #662 (batch 5: `crates/remote`
-owner reachability and docs; no daemon, PAM or evidence-store code). The previously approved diff
-(`git diff 488bcf1 a7c36b2`, fingerprint `8d680d1e…`) and the rebased diff (`git diff 168cc20 HEAD`),
-both excluding the two report files and context, hunk, index, header and blank-only lines, are
-identical (3817 changed lines each, `diff` empty). `AI/DECISIONS.md` carries the batch 12 ADR once,
-in its latest form (matrix DAL1–DAL16), the batch 5 ADR once, and no blank line between entries;
-`AI/VERIFICATION_MATRIX.md` gains only the `daemon-admission-limits` section, once, after a blank
-line. `cargo fmt --all --check` passes. The findings below are carried over unchanged from the
-approved review.
-
-Re-review after commit `8562d20`, which addresses the previous CHANGES_REQUESTED (MAJOR #521
-journal flood; MINOR blocking I/O on async workers; MINOR seat scan under the `event_gate`
-mutex). The full diff against `488bcf1` was re-read. Every `info!`/`warn!`/`error!` on the
-dispatcher request path was enumerated: each line a peer can cause without a reserved attempt
-of an enrolled account now goes through the dispatcher-wide `LogThrottle`, the per-response
-line is `debug`, and the security outcome lines (Allow consensus, spoof veto, no-consensus,
-aborted, evidence capture) are unthrottled and bounded by the attempt or event quota. The
-`/etc/subuid` examination and the event seat scan run on the blocking pool with bounded waits,
-and a late or failed seat scan denies. No CRITICAL or MAJOR finding remains.
+Security batch 13 (GitHub #490: #588, #564, #589, #590, #587) scopes the `soos-remote`
+journal follower to authpriv entries of root, the owner and the setuid `su`, admits foreign-uid
+`su` failures / lock-outs naming the owner or root, adds a lag status with hysteresis and a
+late-push rule after the first catch-up, bounds every clock comparison (marker, acknowledged
+high water, live floor), and resolves lock-screen paths to their canonical form. #587 is closed
+as a documented accepted residual. No CRITICAL or MAJOR defect found. The change touches no PAM,
+daemon or FFI code.
 
 ## 2. Test Changes
 
-- Test files touched (all new, `git diff --diff-filter=M` lists no modified test file):
-  `crates/daemon/tests/{admission_limits,event_camera_order,event_gate,log_flood,log_throttle,session_scope,subordinate_ids}_tests.rs`,
-  `crates/evidence-store/tests/cap_headroom_tests.rs`,
-  `crates/pam/tests/request_before_conversation_tests.rs`.
-- Removed/changed assertions (`^-` with assert/#[test]/proptest/should_panic): none.
-- New escape hatches (`#[ignore]`, `should_panic`, tolerance, epsilon): none.
-- Inline `mod tests` changes: none. `tests/invariants` (RSH-S3) is not in the diff.
-- DAL16 (`log_flood_tests.rs`) floods wrong-version, stale-deadline, UID-mismatch and
-  rate-limited `Auth` requests (480 one-shot connections) at `INFO` and counts every level; it
-  would fail against the previous commit (unthrottled "Rendered authentication response"),
-  and asserts the Allow and spoof outcome lines survive a spent budget. Ran locally: pass.
-  The other new daemon test targets also pass (35 tests).
+Mechanical listing over the frozen patch (merge-base `ee96b13` to the working tree):
+
+- Removed or changed assertion lines (`^-` with `assert`/`#[test]`/`proptest!`/`should_panic`): **none**.
+- New escape hatches (`#[ignore]`, `#[cfg(any())]`, `should_panic`, tolerance/epsilon): **none**.
+- Inline `mod tests` changes: **none**.
+- Test files touched: `crates/remote/tests/{alerts_server_tests,journal_scope_tests,push_server_tests}.rs`,
+  `tests/invariants/src/{lib,remote_journal_alerts_contract}.rs`: all additions (new RJA1-RJA12
+  tests appended; `journal_scope_tests.rs` and the invariants module are new files). The pinned
+  "Any other UID -> no signal" sudo test in `crates/remote/tests/journal_tests.rs` is untouched.
+
+Edits to the new tests after the red commit `4f45c32` (checked with `git diff 4f45c32 b5a40f3`):
+
+- rustfmt re-wrapping of long `assert!`/`assert_eq!` calls and `push(...)` arguments: no token
+  of any assertion changed.
+- `&[x.clone()]` -> `std::slice::from_ref(&x)` (clippy `cloned_ref_to_slice_refs`): same slice
+  contents, same expectations.
+- `clippy::assertions_on_constants` added to the suite's `expect` list; an explicit
+  `use soos_remote::JOURNAL_LAG_MAX_MS;` import.
+- **RJA7 setup-only edit** (`push_server_tests.rs`): `setup(&endpoints)` was inlined
+  (identical steps: `Env::new`, `ScriptedJournal`, `FakeTransport`, `start_push(..enabled())`,
+  `until_active`, `subscribe_all`) with one added `env.clock.shift_ms(2 h)` before the service
+  starts, so that the later 1 h backward step stays above `MIN_PLAUSIBLE_UNIX_S` (VAPID). The
+  step still lands one hour **below the service start**, which is the scenario under test; every
+  assertion line is unchanged. Justified setup migration, not a weakening.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Grep of every tracing macro in `dispatcher.rs`: unthrottled `info`/`warn` lines remaining on
-  the request path are (a) after the attempt reservation of an enrolled template (camera not
-  ready, aborted, no consensus, Allow, preemption, spoof evidence), bounded by the per-UID
-  attempt quota (subordinate UIDs cannot be enrolled); (b) event processing and evidence store
-  lines, after `EventGate::admit` (5 per 10 s per account, one key for all subordinate UIDs);
-  (c) clock-failure lines, not client-triggerable; (d) the remote-companion first-preview-frame
-  `info`, once per connection, behind `remote_view`, local seat, placement and the per-UID
-  preview limiter. Status and LockState paths log at `debug` only. `session.rs` warnings
-  concern a missing or unreadable sessions directory (system state). PASS.
-- `serve_connection` replaces the accept loop's unthrottled "Connection handler finished with
-  error". PASS.
-- Subordinate account classification, bucket key `u32::MAX`, reserve refusal and permit release
-  by key: unchanged since the previous review. PASS.
-- Event seat check: the gate closure only records the UID and returns `true`; the dispatcher
-  then overrides the result to `NoLocalSeatSession` unless the blocking scan returns
-  `Ok(Ok(true))` within 250 ms. A late scan's result is discarded. Root peers never set
-  `seat_check` (the privileged path skips the predicate), matching the gate. The quota is
-  consumed before the seat result, as before (only the reporting account's own quota). PASS.
+
+- `scoped_follow_args`: argv = `follow_args(start)` (ends with `SYSLOG_FACILITY=10`) + `_UID=0`,
+  `+`, `SYSLOG_FACILITY=10`, `_UID=<u32>`, `+`, `SYSLOG_FACILITY=10`, `_EXE=/usr/bin/su`. Groups:
+  (facility 10 AND uid 0) OR (facility 10 AND owner uid) OR (facility 10 AND exe su), the
+  intended disjunction; the uid is a formatted `u32` and the exe a constant, passed as discrete
+  argv elements to `Command` (no shell): no injection. Owner uid from `getuid()`; `main.rs`
+  refuses uid/euid 0 and passes the same `getuid` value as `TrustContext::owner_uid`. PASS.
+- #564: `classify_entry` admits a foreign uid only when `_EXE` (deleted-suffix stripped) is
+  `/usr/bin/su`, and `classify_foreign` yields only a `pam_unix` failure or a trusted
+  `pam_faillock` lock-out naming Owner/Root; `Check` lines and other accounts give `None`. `_EXE`
+  is set by journald from `/proc/<pid>/exe`, not by the sender; the `user=` parsing keeps the
+  existing double-` user=` ambiguity guard. Foreign sudo stays `None` (pinned test unchanged).
+  Tried: foreign `su` naming a third account, foreign sudo naming owner, no `_EXE`,
+  `/usr/local/bin/su`, `_TRANSPORT=journal`: all `None` per code and RJA2. PASS.
+- `is_pushable` = `is_live(at, floor, now) || (caught_up && at >= floor)`: before the first
+  catch-up identical to the old rule (24 h replay never pushed); `caught_up` set only on a real
+  transition to `Active`. A forged foreign-`su` line (PID-reuse race) can create a false alert and
+  consume the shared 20/hour push budget: documented accepted risk in the ADR; it cannot remove
+  or rewrite an owner record (records are append/coalesce only, counts kept). Push volume stays
+  bounded by `PUSH_MIN_INTERVAL_MS` / `PUSH_MAX_PER_HOUR`. PASS.
+- Lag status: `Active -> Starting` when an entry is more than 60 s old; back at an entry newer
+  than the spawn and at most 30 s old, or at an idle tick. Future-dated entries saturate to lag 0
+  (stay active). `Starting` only affects the view; acknowledgements and pushes do not depend on
+  it. PASS.
+- #589: loaded marker after the start becomes 0 (fail-safe: more alerts shown, not fewer); flush
+  marker `min(marker, now)`; acknowledged high water bounded by `now`; live floor initialised to
+  the start, lowered to `now - 300 s` only when the wall clock is observed below it, never
+  raised; rule R and the push rule use the floor. All arithmetic is saturating; a zero or failing
+  clock only yields marker 0. PASS.
+- #590: `resolve_lock_screen_programs` keeps every raw entry and appends the canonical regular
+  file path once per start (at most `2 * MAX_LOCK_SCREEN_PROGRAMS`); `lock_screen_coverage`
+  requires an entry equal to its own canonical regular file. TOCTOU: a re-pointed symlink is
+  followed only at the next start (documented); trust granted by a lock-screen path only
+  classifies owner-uid lines (another account cannot emit owner-uid lines), so a swapped path
+  cannot let another account forge or suppress owner alerts. PASS.
 
 ### PAM Concurrency & Deadlines
-- `on_connected()` now runs after `write_all_before_deadline`; still inside the cumulative
-  deadline, no Tokio, no threads, no new blocking call, no password on IPC. DAL6 tests the
-  order and the absent-daemon case. PASS.
+
+Not touched (`crates/pam` absent from the diff). PASS.
 
 ### Panic Safety & Fail-Closed
-- No `unwrap`/`expect`/`panic!`/indexing added in production code (grep of added lines outside
-  tests); poisoned mutexes recovered with `PoisonError::into_inner`. No new path to `Allow` or
-  `PAM_SUCCESS`; a failed `spawn_blocking` or a timeout denies (seat) or keeps the last
-  published ranges (subuid). PASS.
+
+No `unwrap`/`expect`/`panic!`/indexing in the new production code; `canonical_program` uses `?`
+on every fallible step; all new clock arithmetic is `saturating_*` / `min`. Every degraded path
+shows more alerts rather than fewer. PASS.
 
 ### Test Integrity & Anti-Weakening
-- Only additions; no existing assertion changed; RSH-S3 untouched. PASS.
+
+See section 2. New tests discriminate plausible wrong implementations (RJA6 truth table rejects
+`at < floor` and the pre-catch-up stale case; RJA2 rejects foreign sudo and third accounts; RJA11
+pins the production `scoped_follow_args(&start, ...)` call with `getuid()`). PASS.
 
 ### Memory, Bounds & Secrets
-- `LogThrottle` state is three scalars; `suppressed` saturates. Subuid read bounded (64 KiB,
-  1024 ranges); user record bounded (16 KiB, 1024 IDs). Lines carry UIDs, counts, reason codes
-  and error kinds only; no frame, embedding or credential. PASS.
+
+Lock-screen list bounded at `2 * MAX_LOCK_SCREEN_PROGRAMS`; no new unbounded buffer; no new log
+line carries a path, account name or message (the only new audit call is the existing
+`alerts_ack_not_persisted`). The query now keeps other accounts' entries out of the process
+entirely (#588). PASS.
 
 ### Supply Chain & Automation
-- No `Cargo.*`, workflow, hook or script change. PASS.
+
+No `Cargo.*`, `deny.toml` or `.github/` change; `scripts/setup.sh` changes one hint string. PASS.
 
 ### English-Only Policy
-- No non-English text in the added lines; code, docs and commit messages are English. PASS.
+
+All added code, comments, docs and UI text are English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `crates/daemon/src/dispatcher.rs` (`subordinate_ranges`) — the cache is not primed
-  at start-up and, while it is stale, every concurrent connection spawns its own examination
-  (serialized on the source mutex, one `stat` each). Before the first successful examination,
-  or if it exceeds 250 ms, subordinate UIDs are counted as separate accounts (admission only,
-  never authentication). Low impact (root-owned local file); consider priming the source at
-  daemon start and single-flighting the refresh.
-- **[MINOR]** `crates/daemon/src/dispatcher.rs` (`handle_preview_request`) — the preview
-  `has_local_seat_session` directory scan still runs inline on a Tokio worker (not under a
-  mutex, behind the authorization policy). Pre-existing pattern; bounded.
-- **[MINOR]** (carried over) `crates/daemon/src/session_policy.rs` (`sessions_of_user`) — the
-  user-manager rule trusts `/run/systemd/users/<uid>` `SESSIONS=`; a short window where a new
-  remote session file exists before the user record is rewritten is not seen.
-- **[SUGGESTION]** The rejection throttle is dispatcher-wide, so a flood also hides other peers'
-  rejection lines (counted in `suppressed`); this residual is recorded in the ADR.
-- Commit messages: `git log 488bcf1..HEAD --format=%B | grep -c 'Closes #558'` = 0.
+- **[SUGGESTION]** `crates/remote/src/alerts.rs` (`AlertBook::live_floor_us` doc, and ADR item 5)
+  : wording says "a record time below it"; the code lowers the floor when the observed wall clock
+  is below it. Behaviour is the specified one; the wording could say "the wall clock".
+- **[SUGGESTION]** `crates/remote/src/alerts.rs` (start-up marker check): a future-dated loaded
+  marker reuses the `alerts_ack_not_persisted` audit event; a dedicated event would be clearer
+  (the RJA5 contract pins this line, so it stays for this batch).
+- **[SUGGESTION]** `crates/remote/src/alerts.rs` (`run_follower`): `lock_screen_coverage` does
+  blocking `canonicalize`/`metadata` on the async runtime at each follower (re)start; bounded to
+  a handful of paths and pre-existing in kind, so acceptable.
 
 ## 5. Final Verdict
 
