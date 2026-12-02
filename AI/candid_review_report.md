@@ -2,11 +2,21 @@
 
 - **Date**: 2026-12-02
 - **Target Branch**: `fix/daemon-admission-limits`
-- **Base (merge-base)**: `488bcf1`
-- **Reviewed-Diff-Fingerprint**: `8d680d1ef567fb0e41e34c0361e737bfd2cc4090cb64e3f3c0590467f4a2355b`
+- **Base (merge-base)**: `168cc20`
+- **Reviewed-Diff-Fingerprint**: `f195eeaa3c8ff13bb59004416fbb24e1e942110c35319adc42b3d13355443471`
 - **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/architect_spec_daemon_admission_limits.md, AI/auditor_constraints_daemon_admission_limits.md, AI/tester_contract_daemon_admission_limits.md, AI/walkthroughs/266_daemon_admission_limits.md, Docs/DAEMON.md, Docs/EVIDENCE_STORE_CRATE.md, Docs/IPC_PROTOCOL.md, Docs/PAM_MODULE.md, Docs/REMOTE_COMPANION.md, crates/daemon/src/{dispatcher,event_gate,lib,limits,log_throttle,session_policy,shutdown,subordinate_ids}.rs, crates/daemon/src/presence/logind.rs, crates/daemon/tests/{admission_limits,event_camera_order,event_gate,log_flood,log_throttle,session_scope,subordinate_ids}_tests.rs, crates/evidence-store/src/{lib,store}.rs, crates/evidence-store/tests/cap_headroom_tests.rs, crates/pam/src/{ipc,lib}.rs, crates/pam/tests/request_before_conversation_tests.rs
 
 ## 1. Executive Summary
+
+Rebind after rebasing onto `origin/main` `168cc20`, which adds only #662 (batch 5: `crates/remote`
+owner reachability and docs; no daemon, PAM or evidence-store code). The previously approved diff
+(`git diff 488bcf1 a7c36b2`, fingerprint `8d680d1e…`) and the rebased diff (`git diff 168cc20 HEAD`),
+both excluding the two report files and context, hunk, index, header and blank-only lines, are
+identical (3817 changed lines each, `diff` empty). `AI/DECISIONS.md` carries the batch 12 ADR once,
+in its latest form (matrix DAL1–DAL16), the batch 5 ADR once, and no blank line between entries;
+`AI/VERIFICATION_MATRIX.md` gains only the `daemon-admission-limits` section, once, after a blank
+line. `cargo fmt --all --check` passes. The findings below are carried over unchanged from the
+approved review.
 
 Re-review after commit `8562d20`, which addresses the previous CHANGES_REQUESTED (MAJOR #521
 journal flood; MINOR blocking I/O on async workers; MINOR seat scan under the `event_gate`
