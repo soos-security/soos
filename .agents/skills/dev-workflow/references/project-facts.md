@@ -130,6 +130,11 @@ description: `soos-daemon` and `soos-enroll` reference them. Real-model evidence
 
 ## 5. Quality Commands (identical locally and in CI)
 
+While iterating, build and test only the crates you touch (`AGENTS.md` "Fast Build and Test Loop",
+GitHub #670): `cargo check --locked -p <package>`, then `cargo test --locked -p <package>
+--all-features`. Run the full gate below once, before the commit; one heavy build at a time; never
+a short `timeout` around a build.
+
 ```bash
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
