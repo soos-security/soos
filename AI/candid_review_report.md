@@ -3,7 +3,7 @@
 - **Date**: 2026-12-02
 - **Target Branch**: `feat/store-key-sealing`
 - **Base (merge-base)**: `f345d23`
-- **Reviewed-Diff-Fingerprint**: `416bd9ee627a67441e72a4ebf63e2e146b4567fd70598cb3d16c0561e3904c2e`
+- **Reviewed-Diff-Fingerprint**: `ef3b062c864d8e9b1ef2ae14813fdc2822c7aa454031c4f33414b63ccdcb3e7b`
 - **Audited Files**: AI/ARCHITECTURE.md, AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md,
   AI/architect_spec_key_sealing.md, AI/walkthroughs/273_key_sealing.md,
   Docs/BIOMETRIC_STORE_CRATE.md, Docs/ENROLLMENT_CLI.md, Docs/EVIDENCE_STORE_CRATE.md,
@@ -29,8 +29,17 @@ coverage. The review found no CRITICAL or MAJOR defect. Seal/unseal transitions 
 one readable copy of the key at every instant, every failure on a key-load path stops the key
 holder (fail closed, PAM falls back to the password), and a sealed store never reaches the
 minting path. Three MINOR items and two suggestions are listed below; none blocks the merge.
-Build and tests were not run during this review (owner RAM limit); `cargo fmt --all --check`
+Build and tests were not run during the first review (owner RAM limit); `cargo fmt --all --check`
 passes, and the developer gate plus CI are authoritative.
+
+**Re-review (commit `7b11621` on top of the approved `5f206a0`).** The owner asked for MINOR 1 to
+be fixed before the merge. The new commit only touches `crates/biometric-store/src/sealing.rs`,
+two biometric-store test files (additions only) and `Docs/BIOMETRIC_STORE_CRATE.md`. MINOR 1 is
+FIXED, MINOR 2 is FIXED, SUGGESTION 5 is DONE; MINOR 3 and SUGGESTION 4 are carried over
+unchanged. The re-review found no new defect. `cargo test -p soos-biometric-store` (147 passed,
+0 failed), `cargo clippy -p soos-biometric-store --all-targets -- -D warnings` and
+`cargo fmt --all --check` pass; the KSL15 invariant needles (`.take(limit)`, `child.kill()`,
+`Zeroizing`, no `unsafe`/logging) were checked by grep.
 
 ## 2. Test Changes
 
@@ -56,7 +65,43 @@ Mechanical listing from `target/candid_diff.patch`:
 - Other pre-existing unit-file tests (`systemd_test.rs`, `hardening_tests.rs`) use `contains`
   checks and are untouched.
 
+- Re-review commit `7b11621`: `crates/biometric-store/tests/key_sealing_tests.rs` and
+  `crates/biometric-store/tests/systemd_creds_adapter_tests.rs` gain three tests and lose no
+  line (`git diff 5f206a0 7b11621 -- crates/biometric-store/tests` has no `-` line):
+  `test_ksl10_runner_reads_into_one_preallocated_buffer` (capacity is exactly bound + 1 after a
+  32-byte and a full-size read; fails against `read_to_end` into an empty `Vec`),
+  `test_ksl10_runner_does_not_wait_for_a_grandchild_holding_the_output` (fails against the
+  unbounded join: the old code returned `Ok` after 6 s), and
+  `test_ksl8_undecryptable_staged_credential_names_the_file_and_the_remedy` (also asserts the
+  staged file is kept). All three were observed red before the fix.
+
 ## 3. Deep Reasoning Audit
+
+### Re-review of commit `7b11621`
+- Finding 1: `read_output` allocates `vec![0u8; max_output + 1]` once inside `Zeroizing` and
+  `read(2)`s straight into its unfilled tail through `Read::take(limit)`; there is no
+  `read_to_end` probe buffer and no growth, so no stack or freed-heap copy of the key remains in
+  user space. `truncate` never reallocates and zeroize 1.9 clears the full capacity, spare part
+  included, on drop. Downstream: `unseal` moves the same buffer, `unseal_to_key` copies into a
+  `Zeroizing` array. Scenario: 32-byte key, exact-bound output, bound + 1 flood (EPIPE after the
+  pipe drop, refused as "output exceeds"), `EINTR` (retried), read error (buffer zeroized on the
+  early return). PASS.
+- Finding 2: the reader is detached and reports through a `sync_channel(1)`; after the child
+  exits the caller waits at most the remaining deadline plus `OUTPUT_DRAIN_GRACE` (1 s) and then
+  fails with `CredentialCommand` (fail closed). On a timeout kill the error is returned without
+  waiting for the reader at all. A detached reader ends when the pipe closes, its buffer zeroized
+  on drop; `send` to a dropped receiver is ignored. The writer join stays unbounded but cannot
+  block: the input is at most a 16 KiB credential, below the pipe buffer. PASS.
+- Finding 5: `read_staged_bytes` (resume path only) appends a hint naming `<key>.cred.next` to
+  decryption and length errors; I/O and file-validation errors are unchanged, and
+  `create_staged_bytes` verifies through the private `verify_staged_bytes` (no hint, the file
+  is discarded there). Error variants and the rekey/seal protocols are unchanged; nothing is
+  removed automatically. The hint tells the operator to re-run first (a transient TPM or
+  `systemd-creds` failure) and warns that removal makes templates already re-encrypted with the
+  staged key unreadable. PASS.
+- No PAM file, no dependency, no `unsafe`, no logging; error texts hold only the program path,
+  `io::ErrorKind`, sizes and the staged path. English only. PASS.
+
 
 ### Logic & Architecture
 - Seal, plain path: key read through `open_key_for_rotation` (validated, handle kept), sealed,
@@ -122,25 +167,25 @@ Mechanical listing from `target/candid_diff.patch`:
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `crates/biometric-store/src/sealing.rs:442-447` — the reader reads the decrypted
+- **[MINOR — FIXED in `7b11621`]** `crates/biometric-store/src/sealing.rs:442-447` — the reader reads the decrypted
   key into `Zeroizing::new(Vec::new())`. With zero capacity, `read_to_end` first uses std's
   32-byte stack probe buffer and then grows the `Vec` by reallocation; the probe buffer and the
   freed smaller allocations are not zeroized, leaving copies of the 32-byte key in the reader
   thread stack or freed heap of a root process. Suggested fix: pre-size the buffer
   (`Vec::with_capacity(max_output + 1)`), which avoids both the probe and the reallocation.
-- **[MINOR]** `crates/biometric-store/src/sealing.rs:467-470` — after the deadline kill,
+- **[MINOR — FIXED in `7b11621`]** `crates/biometric-store/src/sealing.rs:467-470` — after the deadline kill,
   `reader.join()` waits for EOF on the child's stdout; a grandchild inheriting that pipe would
   keep it open indefinitely. `systemd-creds` does not fork, so this is theoretical; consider
   documenting it or bounding the join.
-- **[MINOR]** `crates/daemon/src/pipeline.rs:735-745` — with a sealed `master.key` and evidence
+- **[MINOR — open, carried over]** `crates/daemon/src/pipeline.rs:735-745` — with a sealed `master.key` and evidence
   enabled for the first time afterwards (no `evidence.key`, empty evidence directory), the daemon
   mints a plain `evidence.key` (still guarded by `refuse_mint_over_data`). Not a fail-open, but
   the store is then half sealed until `keys seal --tpm2` is re-run; worth a sentence in
   `Docs/PACKAGING_AND_PROVISIONING.md`.
-- **[SUGGESTION]** `Docs/VISION_CRATE.md:167-173` — the CRR23 uniform-frame wording is unrelated
+- **[SUGGESTION — open, carried over]** `Docs/VISION_CRATE.md:167-173` — the CRR23 uniform-frame wording is unrelated
   to key sealing (documentation catch-up for #665); acceptable since KSL17 pins it, but out of
   scope.
-- **[SUGGESTION]** `crates/biometric-store/src/sealing.rs:857-877` — a crash during the write of
+- **[SUGGESTION — DONE in `7b11621`]** `crates/biometric-store/src/sealing.rs:857-877` — a crash during the write of
   a staged credential leaves an unreadable `.cred.next` that blocks the rotation until removed by
   hand (same as part A for `.next`); an operator hint in the error text would help.
 
