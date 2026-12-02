@@ -39,8 +39,11 @@ PCR (`--tpm2-pcrs=`), and named `soos-master.key` so a credential of another key
 
 - `CredentialSealer` trait; `SystemdCreds` runs `/usr/bin/systemd-creds` (or `/bin/systemd-creds`,
   never a `PATH` lookup) through `run_bounded`: argv only, cleared environment, stderr discarded,
-  stdout read into a `Zeroizing` buffer bounded by `MAX_COMMAND_OUTPUT_BYTES`, killed at
-  `SEAL_COMMAND_TIMEOUT` (10 s). Sealing is refused, with nothing changed, without the program,
+  stdout read into one `Zeroizing` buffer allocated once at `MAX_COMMAND_OUTPUT_BYTES` + 1 (no
+  stack probe buffer, no reallocation, so no unzeroized copy of a decrypted key), killed at
+  `SEAL_COMMAND_TIMEOUT` (10 s); output still open one second past the deadline (a grandchild
+  holding the pipe) is an error instead of an unbounded wait. A staged `<key>.cred.next` that
+  no longer decrypts stops `rekey` with an error naming the file and the manual remedy. Sealing is refused, with nothing changed, without the program,
   below systemd 250, when neither `systemd-analyze has-tpm2` (preferred; same bounded runner,
   `/usr/bin` or `/bin` only) nor the deprecated `systemd-creds has-tpm2` (fallback for an older
   `systemd-analyze` without the verb) reports full support, or while a signed

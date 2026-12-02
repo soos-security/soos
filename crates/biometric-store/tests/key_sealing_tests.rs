@@ -460,3 +460,37 @@ fn test_ksl8_interrupted_sealed_rotation_is_pending_and_resumes() {
         "the resumed staged key is committed"
     );
 }
+
+/// Review finding 5 (PR #667): a staged credential that no longer decrypts blocks the resumed
+/// rotation with an operator hint naming the file; nothing is removed automatically.
+#[test]
+fn test_ksl8_undecryptable_staged_credential_names_the_file_and_the_remedy() {
+    let fx = fixture();
+    let old_key = MasterKey::load_or_create(&fx.key).unwrap();
+    BiometricStore::new(&fx.bio, old_key)
+        .unwrap()
+        .enroll(&template(1, 0.3))
+        .unwrap();
+    let sealer = FakeSealer::default();
+    seal_key_file(&fx.key, &sealer).unwrap();
+    let staged = staged_key_path(&sealed_key_path(&fx.key));
+    write_private(&staged, b"torn write");
+
+    let mut custody = SealedKeyCustody::new(&fx.key, &sealer).unwrap();
+    let err = rekey_template_store_with(&fx.bio, &mut custody).unwrap_err();
+    drop(custody);
+    let text = err.to_string();
+    assert!(
+        text.contains(&staged.display().to_string()),
+        "the hint names the staged credential: {text}"
+    );
+    assert!(
+        text.contains("soos-enroll rekey"),
+        "the hint names the command to re-run: {text}"
+    );
+    assert!(
+        staged.exists(),
+        "the staged credential is never removed automatically"
+    );
+    assert!(rotation_pending(&fx.key));
+}

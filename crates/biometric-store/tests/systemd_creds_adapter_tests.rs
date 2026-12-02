@@ -291,3 +291,53 @@ fn test_ksl11_has_tpm2_prefers_systemd_analyze_then_falls_back_to_systemd_creds(
         .check_available(false)
         .is_ok());
 }
+
+/// Review finding 1 (PR #667): the decrypted key is read straight into one buffer sized once to
+/// the output bound, never into a stack probe buffer or a growing `Vec` whose freed smaller
+/// allocations would keep unzeroized copies of the key.
+#[test]
+fn test_ksl10_runner_reads_into_one_preallocated_buffer() {
+    let _guard = spawn_guard();
+    let cat = Path::new("/bin/cat");
+    let key = [0x42u8; 32];
+    let out = run_bounded(cat, &[], &key, Duration::from_secs(5), 1024).unwrap();
+    assert_eq!(&**out.stdout, &key);
+    assert_eq!(
+        out.stdout.capacity(),
+        1025,
+        "the buffer is allocated once at the bound plus one byte"
+    );
+
+    let full = vec![b'k'; 1024];
+    let out = run_bounded(cat, &[], &full, Duration::from_secs(5), 1024).unwrap();
+    assert_eq!(
+        out.stdout.len(),
+        1024,
+        "an output of exactly the bound is accepted"
+    );
+    assert_eq!(
+        out.stdout.capacity(),
+        1025,
+        "a full-size read never reallocates"
+    );
+}
+
+/// Review finding 2 (PR #667): a grandchild that inherits the stdout pipe cannot hold the
+/// runner past its deadline; the undrained output is an error.
+#[test]
+fn test_ksl10_runner_does_not_wait_for_a_grandchild_holding_the_output() {
+    let _guard = spawn_guard();
+    let dir = TempDir::new().unwrap();
+    let program = script(dir.path(), "/bin/sleep 6 &\nexit 0");
+    let started = Instant::now();
+    let err = run_bounded(&program, &[], b"", Duration::from_millis(300), 16).unwrap_err();
+    assert!(
+        matches!(err, BiometricStoreError::CredentialCommand(_)),
+        "{err:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "the output wait is bounded ({:?})",
+        started.elapsed()
+    );
+}

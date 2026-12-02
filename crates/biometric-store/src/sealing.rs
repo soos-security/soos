@@ -70,6 +70,10 @@ const CHILD_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
 /// Poll interval of the child deadline.
 const CHILD_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
+/// Extra time, past the child deadline, granted to the end of its output once it has exited: a
+/// grandchild that inherited the stdout pipe cannot hold the caller longer than this.
+const OUTPUT_DRAIN_GRACE: Duration = Duration::from_secs(1);
+
 /// Prefix of every credential name embedded by `systemd-creds --name=`.
 const CREDENTIAL_NAME_PREFIX: &str = "soos-";
 
@@ -438,14 +442,11 @@ pub fn run_bounded(
         }
     });
     let child_stdout = child.stdout.take();
-    let limit = u64::try_from(max_output.saturating_add(1)).unwrap_or(u64::MAX);
-    let reader = std::thread::spawn(move || -> std::io::Result<Zeroizing<Vec<u8>>> {
-        let mut buf = Zeroizing::new(Vec::new());
-        if let Some(pipe) = child_stdout {
-            // Dropping the pipe after `limit` bytes makes a flooding child fail with EPIPE.
-            pipe.take(limit).read_to_end(&mut buf)?;
-        }
-        Ok(buf)
+    let (output_tx, output_rx) = std::sync::mpsc::sync_channel(1);
+    // Detached: when the output is not closed in time (a grandchild holding the pipe), the
+    // caller stops waiting; the thread then ends, zeroizing its buffer, once the pipe closes.
+    std::thread::spawn(move || {
+        let _ = output_tx.send(read_output(child_stdout, max_output));
     });
 
     let deadline = Instant::now().checked_add(timeout);
@@ -464,10 +465,8 @@ pub fn run_bounded(
         let _ = child.kill();
         let _ = child.wait();
     }
+    // The input (at most a 16 KiB credential) fits in the pipe buffer: the writer never blocks.
     let _ = writer.join();
-    let output = reader.join().map_err(|_| {
-        BiometricStoreError::CredentialCommand("output reader thread failed".to_string())
-    })?;
     let Some(status) = status else {
         return Err(BiometricStoreError::CredentialCommand(format!(
             "'{}' did not finish within {} ms and was killed",
@@ -475,6 +474,24 @@ pub fn run_bounded(
             timeout.as_millis()
         )));
     };
+    // The child has exited: its output ends by the deadline plus a short grace, or never.
+    let drain_wait = deadline
+        .map_or(Duration::ZERO, |d| {
+            d.saturating_duration_since(Instant::now())
+        })
+        .saturating_add(OUTPUT_DRAIN_GRACE);
+    let output = output_rx.recv_timeout(drain_wait).map_err(|e| {
+        BiometricStoreError::CredentialCommand(match e {
+            std::sync::mpsc::RecvTimeoutError::Timeout => format!(
+                "the output of '{}' was not closed by its deadline plus {} ms",
+                program.display(),
+                OUTPUT_DRAIN_GRACE.as_millis()
+            ),
+            std::sync::mpsc::RecvTimeoutError::Disconnected => {
+                "output reader thread failed".to_string()
+            }
+        })
+    })?;
     let stdout = output.map_err(|e| {
         BiometricStoreError::CredentialCommand(format!("cannot read the output: {}", e.kind()))
     })?;
@@ -487,6 +504,35 @@ pub fn run_bounded(
         success: status.success(),
         stdout,
     })
+}
+
+/// Reads at most `max_output + 1` bytes of `pipe` into one buffer allocated once at that size.
+///
+/// The bytes go straight from `read(2)` into the zeroized allocation: no stack probe buffer and
+/// no reallocation ever leaves an unzeroized copy of a decrypted key behind. Dropping the pipe
+/// after the bound makes a flooding child fail with `EPIPE`; the caller refuses the extra byte.
+fn read_output(
+    pipe: Option<std::process::ChildStdout>,
+    max_output: usize,
+) -> std::io::Result<Zeroizing<Vec<u8>>> {
+    let capacity = max_output.saturating_add(1);
+    let mut buf = Zeroizing::new(vec![0u8; capacity]);
+    let mut filled = 0usize;
+    if let Some(pipe) = pipe {
+        let limit = u64::try_from(capacity).unwrap_or(u64::MAX);
+        let mut pipe = pipe.take(limit);
+        while let Some(spare) = buf.get_mut(filled..).filter(|s| !s.is_empty()) {
+            match pipe.read(spare) {
+                Ok(0) => break,
+                Ok(n) => filled = filled.saturating_add(n),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    // Shrinking the length never reallocates; the tail is zero and is zeroized again on drop.
+    buf.truncate(filled);
+    Ok(buf)
 }
 
 /// Reads a sealed credential file without following a symlink, validated on the descriptor:
@@ -758,6 +804,27 @@ pub fn unseal_key_file(
     }
 }
 
+/// Adds the operator hint to a decryption error of the staged credential of an interrupted
+/// rotation (review finding 5, PR #667). Other errors (I/O, file validation) are unchanged.
+fn with_staged_hint(error: BiometricStoreError, staged: &Path) -> BiometricStoreError {
+    let hint = format!(
+        "the staged credential '{}' of an interrupted rotation could not be decrypted, so the \
+         rotation cannot resume; run 'soos-enroll rekey' again to rule out a transient failure. \
+         Remove the file by hand only if it stays unreadable (torn by a crash while it was \
+         written): templates already re-encrypted with it become unreadable once it is removed",
+        staged.display()
+    );
+    match error {
+        BiometricStoreError::CredentialCommand(text) => {
+            BiometricStoreError::CredentialCommand(format!("{text}; {hint}"))
+        }
+        BiometricStoreError::KeyError(text) => {
+            BiometricStoreError::KeyError(format!("{text}; {hint}"))
+        }
+        other => other,
+    }
+}
+
 fn mismatch(key_path: &Path) -> BiometricStoreError {
     BiometricStoreError::SealedKeyMismatch {
         key_path: key_path.to_path_buf(),
@@ -845,6 +912,14 @@ impl<'a> SealedKeyCustody<'a> {
     ) -> Result<Zeroizing<[u8; MASTER_KEY_LEN]>, BiometricStoreError> {
         let (blob, _file) = read_sealed_file(&self.staged, false)?;
         unseal_to_key(self.sealer, &self.name, &blob, &self.staged)
+            .map_err(|e| with_staged_hint(e, &self.staged))
+    }
+
+    /// Reads back the staged credential this run just wrote (no operator hint: a failure
+    /// removes it).
+    fn verify_staged_bytes(&self) -> Result<Zeroizing<[u8; MASTER_KEY_LEN]>, BiometricStoreError> {
+        let (blob, _file) = read_sealed_file(&self.staged, false)?;
+        unseal_to_key(self.sealer, &self.name, &blob, &self.staged)
     }
 
     /// Generates a fresh key, seals it, writes the staged credential exclusively (`0600`,
@@ -862,7 +937,7 @@ impl<'a> SealedKeyCustody<'a> {
         write_new_private_file(&self.staged, &blob)?;
         let verified = sync_parent_dir(&self.staged)
             .map_err(BiometricStoreError::Io)
-            .and_then(|()| self.read_staged_bytes());
+            .and_then(|()| self.verify_staged_bytes());
         match verified {
             Ok(staged) if *staged == *key.as_bytes() => Ok(staged),
             Ok(_) => {
