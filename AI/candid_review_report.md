@@ -2,11 +2,21 @@
 
 - **Date**: 2026-12-02
 - **Target Branch**: `feat/store-key-protection`
-- **Base (merge-base)**: `ee96b13`
-- **Reviewed-Diff-Fingerprint**: `506a57e3bf8184a03008b0a8b4918b5e0d2129c5df35828804ecb2cd981067aa`
+- **Base (merge-base)**: `37e1ddf`
+- **Reviewed-Diff-Fingerprint**: `eb8d12490acaa70409746dbfa3e1fa8ee57b3bfebb255369d0cf5aae20d73130`
 - **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/architect_spec_key_protection.md, AI/walkthroughs/269_key_protection.md, Docs/{BIOMETRIC_STORE_CRATE,ENROLLMENT_CLI,EVIDENCE_STORE_CRATE,MEMORY_PROTECTION_AND_SWAP,PACKAGING_AND_PROVISIONING}.md, crates/biometric-store/src/{crypto,error,keys,lib,rekey,store}.rs, crates/biometric-store/tests/key_rotation_tests.rs, crates/daemon/src/pipeline.rs, crates/daemon/tests/key_rotation_guard_tests.rs, crates/enrollment-cli/Cargo.toml, crates/enrollment-cli/src/{args,lib,main,memory,rekey,service}.rs, crates/enrollment-cli/tests/rekey_tests.rs, crates/evidence-store/src/{crypto,error,lib,rekey,store}.rs, crates/evidence-store/tests/key_rotation_tests.rs, crates/gui/src/store_mode.rs, packaging/arch/soos.install, packaging/debian/postrm, packaging/rpm/soos.spec, scripts/secret_scan.sh, scripts/uninstall.sh, tests/invariants/src/{key_protection_contract,lib}.rs
 
 ## 1. Executive Summary
+
+Rebind after rebasing onto `origin/main` `37e1ddf` (adds only #664, batch 13: `crates/remote`
+alerts and docs). The branch diff against the new base is identical to the approved diff at
+`27bdeb2` on `ee96b13` (`506a57e3…`), ignoring context, hunk headers and blank-only lines; the
+registers (`AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `tests/invariants/src/lib.rs`) only
+gain this branch's entries, each once. #664 changed only an informational `scripts/setup.sh`
+message (linger) and touched no purge list, packaging script or `scripts/secret_scan.sh`, so the
+`*.key.next` purge and secret-scan changes are unaffected. `cargo fmt --all --check` passes. All
+findings below are carried over unchanged.
+
 
 Security batch 17 part A (GitHub #494; #635 XCRY-01, #572 PPHY-04, #501 BSTO-03 documentation
 side). Reviewed the frozen patch (3716 lines, 41 files) and the surrounding code of every hunk:
