@@ -8,7 +8,7 @@
 - **Owner decision**: D1 of `AI/architect_spec_key_protection.md` and ADR 2026-12-02 "Key
   Rotation, No Silent Key Minting and Root CLI Page Locking": option B2 as an explicit opt-in,
   `systemd-creds` with the host key plus TPM2 (`--with-key=host+tpm2`), no PCR binding.
-- **Matrix rows**: KSL1-KSL17 (component `key-sealing`)
+- **Matrix rows**: KSL1-KSL19 (component `key-sealing`)
 - **Walkthrough**: `AI/walkthroughs/273_key_sealing.md`
 - **Extra doc follow-up**: one sentence in `Docs/VISION_CRATE.md` (CRR23, ADR camera
   re-resolution item 5).
@@ -22,7 +22,8 @@
   plain files. `soos-enroll keys unseal` (root) is the exact reverse.
 - Refusals with no data change: not root; `systemd-creds` absent from the absolute paths
   `/usr/bin/systemd-creds`, `/bin/systemd-creds`; `systemd-creds --version` below 250; `systemd-creds
-  has-tpm2` not reporting full support (seal only); a signed PCR policy key
+  has-tpm2` not reporting full support (seal only; owner decision Q4: `systemd-analyze has-tpm2`
+  from `/usr/bin` or `/bin` is preferred, `systemd-creds has-tpm2` is the fallback); a signed PCR policy key
   (`tpm2-pcr-public-key.pem` in `/etc/systemd`, `/run/systemd`, `/usr/lib/systemd`) present,
   because `systemd-creds` would bind to it automatically, contradicting "no PCR binding" (seal
   only); the key lock held by a key user (`soos-daemon`, `soos-gui`, `soos-enroll`: exit 75 with

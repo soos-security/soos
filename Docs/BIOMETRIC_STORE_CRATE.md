@@ -41,7 +41,9 @@ PCR (`--tpm2-pcrs=`), and named `soos-master.key` so a credential of another key
   never a `PATH` lookup) through `run_bounded`: argv only, cleared environment, stderr discarded,
   stdout read into a `Zeroizing` buffer bounded by `MAX_COMMAND_OUTPUT_BYTES`, killed at
   `SEAL_COMMAND_TIMEOUT` (10 s). Sealing is refused, with nothing changed, without the program,
-  below systemd 250, when `systemd-creds has-tpm2` does not report full support, or while a signed
+  below systemd 250, when neither `systemd-analyze has-tpm2` (preferred; same bounded runner,
+  `/usr/bin` or `/bin` only) nor the deprecated `systemd-creds has-tpm2` (fallback for an older
+  `systemd-analyze` without the verb) reports full support, or while a signed
   PCR policy key `tpm2-pcr-public-key.pem` exists (it would bind the credential to PCR 11).
 - `seal_key_file` / `unseal_key_file` are crash-safe: the new form is written (`O_CREAT |
   O_EXCL | O_NOFOLLOW`, `0600`, synced), read back and verified to hold the same key, published

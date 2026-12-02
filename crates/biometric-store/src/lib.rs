@@ -33,7 +33,7 @@ pub use sealing::{
     sealed_key_path, unseal_key_file, unseal_key_if_sealed, CommandOutput, CredentialSealer,
     KeyStorage, SealOutcome, SealedKeyCustody, SystemdCreds, MAX_COMMAND_OUTPUT_BYTES,
     MAX_SEALED_KEY_BYTES, MIN_SYSTEMD_CREDS_VERSION, SEALED_KEY_SUFFIX, SEAL_COMMAND_TIMEOUT,
-    SIGNED_PCR_POLICY_KEY_PATHS, SYSTEMD_CREDS_PATHS,
+    SIGNED_PCR_POLICY_KEY_PATHS, SYSTEMD_ANALYZE_PATHS, SYSTEMD_CREDS_PATHS,
 };
 pub use store::{
     BiometricStore, TempSweepReport, TemplateMigration, TemplateMigrationFailure,

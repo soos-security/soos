@@ -32,6 +32,7 @@ fn test_ksl15_adapter_is_bounded_and_every_key_holder_loads_the_sealed_key_first
         "\"--with-key=host+tpm2\"",
         "\"--tpm2-pcrs=\"",
         "\"/usr/bin/systemd-creds\"",
+        "\"/usr/bin/systemd-analyze\"",
         ".env_clear()",
         "Stdio::null()",
         ".take(limit)",
@@ -177,6 +178,8 @@ fn test_ksl17_docs_warn_about_tpm_clear_and_the_adr_records_the_mechanism() {
         "RotationKeyCustody",
         "TPM2 clear",
         "KeySealIncomplete",
+        "owner-approved test amendment",
+        "systemd-analyze has-tpm2",
     ] {
         assert!(adr.contains(needle), "ADR mentions {needle}");
     }

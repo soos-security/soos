@@ -38,6 +38,10 @@ pub const SEALED_KEY_SUFFIX: &str = ".cred";
 /// Absolute locations searched for `systemd-creds`, in order (never a `PATH` lookup).
 pub const SYSTEMD_CREDS_PATHS: [&str; 2] = ["/usr/bin/systemd-creds", "/bin/systemd-creds"];
 
+/// Absolute locations searched for `systemd-analyze`, whose `has-tpm2` verb is preferred to the
+/// deprecated `systemd-creds has-tpm2` (owner decision Q4, 2026-12-02).
+pub const SYSTEMD_ANALYZE_PATHS: [&str; 2] = ["/usr/bin/systemd-analyze", "/bin/systemd-analyze"];
+
 /// Oldest systemd whose `systemd-creds` supports `--with-key=host+tpm2` and `--tpm2-pcrs=`.
 pub const MIN_SYSTEMD_CREDS_VERSION: u32 = 250;
 
@@ -178,6 +182,7 @@ pub trait CredentialSealer {
 #[derive(Debug, Clone)]
 pub struct SystemdCreds {
     programs: Vec<PathBuf>,
+    analyze_programs: Vec<PathBuf>,
     timeout: Duration,
     signed_policy_key_paths: Vec<PathBuf>,
 }
@@ -189,6 +194,7 @@ impl SystemdCreds {
     pub fn system() -> Self {
         Self {
             programs: SYSTEMD_CREDS_PATHS.iter().map(PathBuf::from).collect(),
+            analyze_programs: SYSTEMD_ANALYZE_PATHS.iter().map(PathBuf::from).collect(),
             timeout: SEAL_COMMAND_TIMEOUT,
             signed_policy_key_paths: SIGNED_PCR_POLICY_KEY_PATHS
                 .iter()
@@ -197,13 +203,39 @@ impl SystemdCreds {
         }
     }
 
-    /// Uses `program` (an absolute path) instead of the system locations.
+    /// Uses `program` (an absolute path) instead of the system `systemd-creds`; no
+    /// `systemd-analyze` is consulted unless [`SystemdCreds::with_analyze_program`] names one.
     #[must_use]
     pub fn with_program(program: PathBuf) -> Self {
         Self {
             programs: vec![program],
+            analyze_programs: Vec::new(),
             ..Self::system()
         }
+    }
+
+    /// Uses `program` (an absolute path) as `systemd-analyze` for the TPM2 support check.
+    #[must_use]
+    pub fn with_analyze_program(mut self, program: PathBuf) -> Self {
+        self.analyze_programs = vec![program];
+        self
+    }
+
+    /// Whether the TPM2 is fully supported: `systemd-analyze has-tpm2` when that program exists
+    /// and succeeds, else `systemd-creds has-tpm2` (an older `systemd-analyze` has no such
+    /// verb; the `systemd-creds` verb is deprecated since systemd 257). Both run bounded, argv
+    /// only; their output is ignored, only the exit status counts.
+    fn has_tpm2(&self) -> bool {
+        let verb = ["has-tpm2".to_string()];
+        let analyze = self
+            .analyze_programs
+            .iter()
+            .find(|p| p.is_absolute() && p.is_file())
+            .is_some_and(|program| {
+                run_bounded(program, &verb, b"", self.timeout, MAX_COMMAND_OUTPUT_BYTES)
+                    .is_ok_and(|out| out.success)
+            });
+        analyze || self.run(&verb, b"").is_ok_and(|out| out.success)
     }
 
     /// Replaces the signed PCR policy key paths checked before sealing.
@@ -281,12 +313,11 @@ impl CredentialSealer for SystemdCreds {
         if !require_tpm2 {
             return Ok(());
         }
-        let tpm2 = self
-            .run(&["has-tpm2".to_string()], b"")
-            .is_ok_and(|out| out.success);
-        if !tpm2 {
+        if !self.has_tpm2() {
             return Err(BiometricStoreError::SealingUnavailable(
-                "no fully supported TPM2 ('systemd-creds has-tpm2' failed)".to_string(),
+                "no fully supported TPM2 ('systemd-analyze has-tpm2' and 'systemd-creds \
+                 has-tpm2' failed)"
+                    .to_string(),
             ));
         }
         if let Some(policy) = self

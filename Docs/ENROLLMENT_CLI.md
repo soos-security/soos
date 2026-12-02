@@ -101,7 +101,7 @@ sudo soos-enroll keys unseal             # reverse (daemon stopped as well)
   `sealed_resumed`, `already_sealed`, `unsealed`, `unsealed_resumed`, `already_plain`, `no_key`
   (never key material).
 - Refused with nothing changed: `systemd-creds` missing, systemd older than 250, no fully
-  supported TPM2 (`systemd-creds has-tpm2`, seal only), a signed PCR policy key present (seal
+  supported TPM2 (`systemd-analyze has-tpm2`, falling back to `systemd-creds has-tpm2`, seal only), a signed PCR policy key present (seal
   only), an unfinished rotation (`*.next`), or a key holder running (exit 75 with the stop/start
   hint, like `rekey`; the CLI never runs `systemctl`).
 - Crash-safe: the new form is written, synced and verified to decrypt to the same key before the

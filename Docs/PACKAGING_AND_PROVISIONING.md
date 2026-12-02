@@ -408,7 +408,7 @@ hibernation (`Docs/MEMORY_PROTECTION_AND_SWAP.md`). `soos-enroll rekey` rotates 
 `sudo systemctl stop soos-daemon; sudo soos-enroll keys seal --tpm2; sudo systemctl start
 soos-daemon` replaces the plain keys by `master.key.cred` / `evidence.key.cred` (`systemd-creds`,
 host key plus TPM2, no PCR binding); `keys unseal` reverses it. Requirements: systemd >= 250,
-`systemd-creds has-tpm2` reporting full support, no signed PCR policy key
+`systemd-analyze has-tpm2` (or, as a fallback, `systemd-creds has-tpm2`) reporting full support, no signed PCR policy key
 (`tpm2-pcr-public-key.pem`). The daemon decrypts the credential at start by running
 `/usr/bin/systemd-creds decrypt` as a bounded child; `soos-daemon.service` therefore allows
 exactly `DeviceAllow=/dev/tpmrm0 rw` in addition to the camera group (§8). `LoadCredentialEncrypted=`

@@ -23,7 +23,8 @@ use std::time::{Duration, Instant};
 
 use soos_biometric_store::{
     parse_systemd_version, run_bounded, BiometricStoreError, CredentialSealer, SystemdCreds,
-    MAX_COMMAND_OUTPUT_BYTES, MIN_SYSTEMD_CREDS_VERSION, SEAL_COMMAND_TIMEOUT, SYSTEMD_CREDS_PATHS,
+    MAX_COMMAND_OUTPUT_BYTES, MIN_SYSTEMD_CREDS_VERSION, SEAL_COMMAND_TIMEOUT,
+    SYSTEMD_ANALYZE_PATHS, SYSTEMD_CREDS_PATHS,
 };
 use tempfile::TempDir;
 
@@ -36,7 +37,11 @@ fn spawn_guard() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn script(dir: &Path, body: &str) -> PathBuf {
-    let path = dir.join("systemd-creds");
+    named_script(dir, "systemd-creds", body)
+}
+
+fn named_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let path = dir.join(name);
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -221,4 +226,68 @@ esac"#,
         }
         other => panic!("unexpected {other:?}"),
     }
+}
+
+/// Owner decision Q4 (2026-12-02): `systemd-analyze has-tpm2` is preferred (the
+/// `systemd-creds has-tpm2` verb is deprecated since systemd 257); `systemd-creds has-tpm2` is the
+/// fallback when `systemd-analyze` is absent or does not succeed (an older `systemd-analyze`
+/// has no such verb). Same hardening: absolute paths, argv `["has-tpm2"]` only.
+#[test]
+fn test_ksl11_has_tpm2_prefers_systemd_analyze_then_falls_back_to_systemd_creds() {
+    let _guard = spawn_guard();
+    assert_eq!(
+        SYSTEMD_ANALYZE_PATHS,
+        ["/usr/bin/systemd-analyze", "/bin/systemd-analyze"],
+        "absolute paths only, never a PATH lookup"
+    );
+    let creds_body = |tpm2_exit: u8| {
+        format!(
+            "case \"$1\" in --version) echo 'systemd 257 (257)';; has-tpm2) [ $# -eq 1 ] || exit 9; exit {tpm2_exit};; esac"
+        )
+    };
+    let analyze_body =
+        |exit: u8| format!("[ \"$1\" = has-tpm2 ] && [ $# -eq 1 ] || exit 9; exit {exit}");
+    let sealer = |dir: &Path, creds_exit: u8, analyze_exit: Option<u8>| {
+        let creds =
+            SystemdCreds::with_program(named_script(dir, "systemd-creds", &creds_body(creds_exit)))
+                .with_signed_policy_key_paths(Vec::new());
+        match analyze_exit {
+            Some(exit) => creds.with_analyze_program(named_script(
+                dir,
+                "systemd-analyze",
+                &analyze_body(exit),
+            )),
+            None => creds.with_analyze_program(dir.join("missing-systemd-analyze")),
+        }
+    };
+
+    // Preferred: systemd-analyze reports full support, the deprecated verb is not needed.
+    let dir = TempDir::new().unwrap();
+    assert!(sealer(dir.path(), 1, Some(0)).check_available(true).is_ok());
+
+    // Fallback: systemd-analyze without the verb (or failing), systemd-creds reports support.
+    let dir = TempDir::new().unwrap();
+    assert!(sealer(dir.path(), 0, Some(1)).check_available(true).is_ok());
+
+    // Fallback: no systemd-analyze at all.
+    let dir = TempDir::new().unwrap();
+    assert!(sealer(dir.path(), 0, None).check_available(true).is_ok());
+
+    // Neither reports full support: refused.
+    let dir = TempDir::new().unwrap();
+    assert!(matches!(
+        sealer(dir.path(), 1, Some(1)).check_available(true),
+        Err(BiometricStoreError::SealingUnavailable(_))
+    ));
+    let dir = TempDir::new().unwrap();
+    assert!(matches!(
+        sealer(dir.path(), 1, None).check_available(true),
+        Err(BiometricStoreError::SealingUnavailable(_))
+    ));
+
+    // Unsealing never asks for TPM2 support.
+    let dir = TempDir::new().unwrap();
+    assert!(sealer(dir.path(), 1, Some(1))
+        .check_available(false)
+        .is_ok());
 }
