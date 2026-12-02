@@ -184,8 +184,13 @@ arithmetic_side_effects = "warn"
 
 [profile.release]
 opt-level = 3
-lto = true
-codegen-units = 1
+# Thin LTO and parallel codegen (ADR 2026-12-02 "Release Profile: Thin LTO and Parallel Codegen",
+# GitHub #669): the final optimization runs on every core instead of one. These two keys are
+# optimization settings; the flags that carry a security property are the three below, pinned by
+# tests/invariants (build_perf_contract BP1, PAM-01) and proven on the shipped artifact by Docker
+# case T10.
+lto = "thin"
+codegen-units = 16
 # MUST stay "unwind" (ADR 2026-09-29, review finding PAM-01 / GitHub #148): every
 # packaging path builds pam_soos.so with this profile, and under panic = "abort"
 # catch_unwind in the module is a no-op, so any panic (including an overflow
@@ -197,7 +202,9 @@ strip = "symbols"
 
 [profile.dev]
 overflow-checks = true
-debug = 1
+# File and line in backtraces, without full variable debug info: less rustc memory and faster
+# builds (GitHub #669).
+debug = "line-tables-only"
 
 # Live preview hot path (YUYV/MJPEG conversion, letterbox, alignment, tensor packing, and the
 # volatile wipe of every ~1 MB frame buffer): unoptimized, `soos-gui` from `cargo run` analyzes
@@ -222,4 +229,13 @@ opt-level = 3
 
 [profile.test]
 overflow-checks = true
-debug = 1
+debug = "line-tables-only"
+
+# Local optimized iteration only (GitHub #669): `cargo build --profile release-fast`. Inherits
+# panic = "unwind", overflow-checks and strip from [profile.release]; never used by packaging,
+# install or CI (the packaging contract refuses any `--profile` in those build paths).
+[profile.release-fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true

@@ -1,0 +1,12 @@
+# cargo-nextest configuration (GitHub #669). Developer loop only: CI keeps `cargo test` as the
+# reference command. nextest runs every test in its own process across all cores; doctests are
+# not run (use `cargo test --doc`), and `cargo test --all-targets` does not run them either.
+
+[test-groups.serial]
+# The suites CI runs with `--test-threads=1` (.github/workflows/ci.yml): wall-clock latency
+# benchmarks and camera shutdown timing are only meaningful one test at a time.
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = "(package(soos-vision) and binary(bench_tests)) or (package(soos-camera-v4l) and binary(shutdown_tests))"
+test-group = "serial"

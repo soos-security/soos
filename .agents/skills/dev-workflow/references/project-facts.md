@@ -137,8 +137,9 @@ description: `soos-daemon` and `soos-enroll` reference them. Real-model evidence
 ## 5. Quality Commands (identical locally and in CI)
 
 While iterating, build and test only the crates you touch (`AGENTS.md` "Fast Build and Test Loop",
-GitHub #670): `cargo check --locked -p <package>`, then `cargo test --locked -p <package>
---all-features`. Run the full gate below once, before the commit; one heavy build at a time; never
+GitHub #670): `cargo check --locked -p <package>`, then `cargo nextest run --locked -p <package>
+--all-features` (or `cargo test --locked -p <package> --all-features`); local optimized builds use
+`--profile release-fast` (GitHub #669, never packaged). Run the full gate below once, before the commit; one heavy build at a time; never
 a short `timeout` around a build.
 
 ```bash
@@ -168,7 +169,9 @@ never consult pkg-config; do the same locally on a host with a distro ONNX Runti
 Omitting `--all-features` locally was the root cause of several CI-only failures [65–75].
 `cargo test --all-targets` does not run doctests; do not rely on doctests as acceptance evidence.
 
-Release profile: `[profile.release]` in the root `Cargo.toml` MUST keep `panic = "unwind"`
+Release profile: `lto = "thin"`, `codegen-units = 16` (ADR 2026-12-02 "Release Profile: Thin LTO
+and Parallel Codegen", GitHub #669; optimization settings, pinned with the security flags by
+`build_perf_contract` BP1). `[profile.release]` in the root `Cargo.toml` MUST keep `panic = "unwind"`
 (ADR 2026-09-29, review PAM-01 [78]). `cargo test` runs under `[profile.test]` and can never detect
 an aborting release profile; only Docker case T10 (release-built `.so` + opt-in `fault-injection`
 feature of `soos-pam`) proves `catch_unwind` on the shipped artifact. Never enable that feature in
