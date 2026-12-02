@@ -9,9 +9,12 @@ use tokio::time::timeout;
 use tracing::{debug, info, warn};
 use zeroize::Zeroizing;
 
-use crate::account_binding::{check_template_account, system_account_name, AccountNameFn};
+use crate::account_binding::{
+    check_password_lock, check_template_account, system_account_name, system_password_lock,
+    AccountNameFn, PasswordLockFn,
+};
 use crate::camera_trust::CameraTrust;
-use crate::config::DispatcherConfig;
+use crate::config::{AuthConfig, DispatcherConfig, ElevationPolicy};
 use crate::consensus::{
     run_face_consensus, wake_camera, ConsensusContext, ConsensusRun, DEFAULT_CAMERA_WAKE_WAIT_MS,
     MAX_CAMERA_WAKE_WAIT_MS,
@@ -32,10 +35,12 @@ use crate::lock_state::{
 };
 use crate::log_throttle::{LogPermit, LogThrottle};
 use crate::logging::short_request_id;
+use crate::lost_mode::{LostMode, LostModeArm};
 use crate::peercred::{get_peer_credentials, verify_peer_credentials, PeerCredentials};
 use crate::pipeline::{
     classify_template, current_monotonic_nanos, PipelineComponents, TemplateModelBinding,
 };
+use crate::presence::account::PasswordLock;
 use crate::preview::{
     authorize_preview, preview_image_for_frame, remote_preview_image_for_frame, PreviewConfig,
     PREVIEW_FORMAT_EMPTY,
@@ -255,6 +260,13 @@ pub struct ConnectionDispatcher {
     lock_state_limiter: tokio::sync::Mutex<RateLimiter>,
     /// Account database used to check the account recorded in a template (GitHub #499).
     account_name_fn: AccountNameFn,
+    /// Shadow password-lock classifier (security review 2026-11-10, PSTKB-01 / GitHub #579).
+    password_lock_fn: PasswordLockFn,
+    /// Lost-mode latch (security review 2026-11-10, PPHY-02 / GitHub #570). `None` disables
+    /// the clause entirely, which is what every pre-existing test harness wants.
+    lost_mode: Option<LostMode>,
+    /// Face policy for privilege-granting PAM services (DIPC-04 / GitHub #512).
+    auth: AuthConfig,
 }
 
 /// The `LockState` quota (`LOCK_STATE_MAX_REQUESTS_PER_SEC` per second per peer UID).
@@ -306,6 +318,9 @@ impl ConnectionDispatcher {
             camera_trust: Arc::new(CameraTrust::new()),
             lock_state_limiter: lock_state_limiter(),
             account_name_fn: system_account_name,
+            password_lock_fn: system_password_lock,
+            lost_mode: None,
+            auth: AuthConfig::default(),
         }
     }
 
@@ -352,6 +367,9 @@ impl ConnectionDispatcher {
             camera_trust: Arc::new(CameraTrust::new()),
             lock_state_limiter: lock_state_limiter(),
             account_name_fn: system_account_name,
+            password_lock_fn: system_password_lock,
+            lost_mode: None,
+            auth: AuthConfig::default(),
         }
     }
 
@@ -373,6 +391,34 @@ impl ConnectionDispatcher {
     #[must_use]
     pub fn with_account_name_fn(mut self, lookup: AccountNameFn) -> Self {
         self.account_name_fn = lookup;
+        self
+    }
+
+    /// Replaces the shadow password-lock classifier (security review 2026-11-10, PSTKB-01 /
+    /// GitHub #579). `soos-daemon` keeps the default, [`system_password_lock`]; tests inject
+    /// a fixed one.
+    #[must_use]
+    pub fn with_password_lock_fn(mut self, classify: PasswordLockFn) -> Self {
+        self.password_lock_fn = classify;
+        self
+    }
+
+    /// Wires the lost-mode latch (security review 2026-11-10, PPHY-02 / GitHub #570): when
+    /// set, every `Auth` and every `LostMode` request is served through it. Unset (the
+    /// default built by [`ConnectionDispatcher::new`] and
+    /// [`ConnectionDispatcher::with_pipeline`]), a `LostMode` request is answered
+    /// `Unavailable`/`InternalError` and `Auth` never consults it.
+    #[must_use]
+    pub fn with_lost_mode(mut self, lost_mode: LostMode) -> Self {
+        self.lost_mode = Some(lost_mode);
+        self
+    }
+
+    /// Replaces the `[auth]` face policy (DIPC-04 / GitHub #512). `soos-daemon` wires
+    /// `config.auth`; tests default to [`AuthConfig::default`] (`Allow`, today's behaviour).
+    #[must_use]
+    pub fn with_auth_config(mut self, auth: AuthConfig) -> Self {
+        self.auth = auth;
         self
     }
 
@@ -1053,6 +1099,15 @@ impl ConnectionDispatcher {
                 .await;
         }
 
+        // Step 6d': Lost mode (security review 2026-11-10, PPHY-02 / GitHub #570): arms the
+        // latch for `req.uid_hint`, after wire validation and the SO_PEERCRED check, before
+        // any pipeline step. Deliberately not gated by the local-session policy below: the
+        // owner must be able to arm it from a session they no longer physically hold (see
+        // `crate::lost_mode` and §6 of `AI/architect_spec_face_service_scope.md`).
+        if req.kind == RequestKind::LostMode {
+            return self.handle_lost_mode_request(peer_uid, req.uid_hint, req.request_id);
+        }
+
         // Step 6b: Local-session policy (GitHub #160): a root peer must be tied to its own
         // active, local, seat-attached session of the target UID; fails closed.
         let session_check = if req.kind == RequestKind::Auth {
@@ -1088,6 +1143,65 @@ impl ConnectionDispatcher {
             return self
                 .handle_preview_request(peer_uid, peer_pid, &req, preview_state)
                 .await;
+        }
+
+        // Step 6e: Lost mode (security review 2026-11-10, PPHY-02 / GitHub #570): an armed
+        // latch stops every `Auth` before the deadline check, the rate-limit reservation and
+        // any camera wake. Only `Auth` reaches this point (every other kind has already
+        // returned above).
+        if req.kind == RequestKind::Auth {
+            if let Some(ref lost_mode) = self.lost_mode {
+                if lost_mode.is_engaged() {
+                    self.log_rejection(|suppressed| {
+                        warn!(
+                            uid = req.uid_hint,
+                            suppressed,
+                            "Lost mode is armed; refusing face authentication (password fallback)"
+                        );
+                    });
+                    let encoded = self.build_response(
+                        req.request_id,
+                        Verdict::Unavailable,
+                        ReasonClass::PolicyRefused,
+                    )?;
+                    return Ok(ResponseOutput {
+                        encoded_response: encoded,
+                        completion_error: None,
+                    });
+                }
+            }
+        }
+
+        // Step 6f: Elevation policy (security review 2026-11-10, DIPC-04 / GitHub #512). With
+        // the shipped default (`[auth] elevation = "allow"`, `AI/DECISIONS.md` ADR 2026-09-30)
+        // this clause never fires: byte-identical to the behaviour before this batch. An
+        // administrator who opts into `"deny"` refuses every face `Auth` whose canonical
+        // service (aliases included, GitHub #560) grants privilege, before any pipeline
+        // step. This check is additive-only: it can never grant what the local-session and
+        // SO_PEERCRED checks above did not already allow (see §7 of
+        // `AI/architect_spec_face_service_scope.md`).
+        if req.kind == RequestKind::Auth
+            && self.auth.elevation == ElevationPolicy::Deny
+            && soos_protocol::service::is_elevation_service(&req.service)
+        {
+            self.log_rejection(|suppressed| {
+                warn!(
+                    uid = req.uid_hint,
+                    service = %req.service,
+                    suppressed,
+                    "[auth] elevation = deny refuses face authentication for a privilege-\
+                     granting service; password fallback"
+                );
+            });
+            let encoded = self.build_response(
+                req.request_id,
+                Verdict::Unavailable,
+                ReasonClass::PolicyRefused,
+            )?;
+            return Ok(ResponseOutput {
+                encoded_response: encoded,
+                completion_error: None,
+            });
         }
 
         // Step 7: Monotonic deadline propagation check
@@ -1241,6 +1355,43 @@ impl ConnectionDispatcher {
                     req.request_id,
                     Verdict::Unavailable,
                     ReasonClass::CameraUnavailable,
+                )?;
+                return Ok(ResponseOutput {
+                    encoded_response: encoded,
+                    completion_error: None,
+                });
+            }
+
+            // 8b''': Refuse a target account whose shadow password is locked (`passwd -l`,
+            // `usermod -L`; security review 2026-11-10, PSTKB-01 / GitHub #579), before the
+            // reservation, the camera wake and any capture. `Undeterminable` (no shadow line,
+            // a malformed entry, a lookup timeout) never refuses: the `Auth` path must keep
+            // working for NSS-only and `systemd-homed` accounts, which have no `/etc/shadow`
+            // line at all (see `AI/architect_spec_face_service_scope.md` §4).
+            let recorded_account = match &template_lookup {
+                Ok(Some(enrolled_template)) => enrolled_template.account.as_deref(),
+                _ => None,
+            };
+            let password_lock = check_password_lock(
+                recorded_account,
+                req.uid_hint,
+                self.account_name_fn,
+                self.password_lock_fn,
+            )
+            .await;
+            if password_lock == PasswordLock::Locked {
+                self.log_rejection(|suppressed| {
+                    warn!(
+                        uid = req.uid_hint,
+                        suppressed,
+                        "Target account's password is locked; refusing face authentication \
+                         (password fallback already refuses this account)"
+                    );
+                });
+                let encoded = self.build_response(
+                    req.request_id,
+                    Verdict::Unavailable,
+                    ReasonClass::PolicyRefused,
                 )?;
                 return Ok(ResponseOutput {
                     encoded_response: encoded,
@@ -1525,6 +1676,66 @@ impl ConnectionDispatcher {
             Verdict::Unavailable,
             ReasonClass::InternalError,
         )?;
+        Ok(ResponseOutput {
+            encoded_response: encoded,
+            completion_error: None,
+        })
+    }
+
+    /// Answers one `RequestKind::LostMode` request (security review 2026-11-10, PPHY-02 /
+    /// GitHub #570).
+    ///
+    /// Runs after wire validation and the `SO_PEERCRED` check (step 6 above already proved
+    /// `peer_uid` is root or equals `uid_hint`, exactly [`authorize_lost_mode`]'s own rule, so
+    /// it is not re-checked here). Arming is idempotent and audited: a transition to armed
+    /// logs one `warn` line naming both UIDs; an already-armed latch logs nothing, so a
+    /// request loop cannot spam the journal (§6 of
+    /// `AI/architect_spec_face_service_scope.md`). No `lost_mode` configured (every harness
+    /// that never calls [`ConnectionDispatcher::with_lost_mode`]) answers
+    /// `Unavailable`/`InternalError`.
+    fn handle_lost_mode_request(
+        &self,
+        peer_uid: u32,
+        uid_hint: u32,
+        request_id: RequestId,
+    ) -> Result<ResponseOutput, DaemonError> {
+        let Some(ref lost_mode) = self.lost_mode else {
+            let encoded =
+                self.build_response(request_id, Verdict::Unavailable, ReasonClass::InternalError)?;
+            return Ok(ResponseOutput {
+                encoded_response: encoded,
+                completion_error: None,
+            });
+        };
+        match lost_mode.arm() {
+            Ok(LostModeArm::Armed) => {
+                warn!(
+                    peer_uid = peer_uid,
+                    target_uid = uid_hint,
+                    "Lost mode armed: face authentication and presence unlock are suspended \
+                     until an administrator clears it"
+                );
+            }
+            Ok(LostModeArm::AlreadyArmed) => {}
+            Err(err) => {
+                warn!(error = %err, "Failed to arm lost mode");
+                let encoded = self.build_response(
+                    request_id,
+                    Verdict::Unavailable,
+                    ReasonClass::InternalError,
+                )?;
+                return Ok(ResponseOutput {
+                    encoded_response: encoded,
+                    completion_error: Some(err),
+                });
+            }
+        }
+        // `Verdict::Allow` here means "the latch is now armed", not a biometric match;
+        // `ReasonClass::PolicyRefused` keeps the daemon log unambiguous that this is a policy
+        // action. `Response::is_allow` is consulted only by the PAM `Auth` client, which never
+        // sends `LostMode`.
+        let encoded =
+            self.build_response(request_id, Verdict::Allow, ReasonClass::PolicyRefused)?;
         Ok(ResponseOutput {
             encoded_response: encoded,
             completion_error: None,

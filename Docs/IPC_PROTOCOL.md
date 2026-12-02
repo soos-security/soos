@@ -63,6 +63,7 @@ Requests and events share the socket and the framing. Since GitHub #204, every c
 | `RequestKind::Status` | 1 |
 | `RequestKind::PreviewFrame` | 2 |
 | `RequestKind::LockState` | 3 |
+| `RequestKind::LostMode` | 4 |
 | `EventKind::PasswordFailed` | 0 |
 | `Verdict::Allow` | 0 |
 | `Verdict::Deny` | 1 |
@@ -81,6 +82,7 @@ Requests and events share the socket and the framing. Since GitHub #204, every c
 | `ReasonClass::UidMismatch` | 10 |
 | `ReasonClass::MalformedRequest` | 11 |
 | `ReasonClass::InternalError` | 12 |
+| `ReasonClass::PolicyRefused` | 13 |
 | `LockWidgetState::Idle` | 0 |
 | `LockWidgetState::Scanning` | 1 |
 | `LockWidgetState::NotRecognized` | 2 |

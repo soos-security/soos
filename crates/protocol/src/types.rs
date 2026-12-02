@@ -66,6 +66,12 @@ pub enum RequestKind {
     /// Read-only lock-screen scan state of `uid_hint` (GitHub #380, ADR 2026-10-13
     /// "Read-Only Lock-Screen State Channel"); answered with a [`LockStateResponse`].
     LockState = 3,
+    /// Arm lost mode: the daemon stops answering face `Auth` and presence stops unlocking
+    /// until an administrator clears the latch (security review 2026-11-10, PPHY-02 /
+    /// GitHub #570). `uid_hint` carries the declared UID the caller arms it for; the
+    /// daemon only accepts it from root or from a peer declaring its own UID. A daemon
+    /// older than this change rejects it as a malformed request (fail closed).
+    LostMode = 4,
 }
 
 /// Telemetry event notified by the PAM module to the daemon (best-effort).
@@ -211,6 +217,10 @@ pub enum ReasonClass {
     MalformedRequest = 11,
     /// Unclassified internal server error.
     InternalError = 12,
+    /// Refused by an administrative policy, not by the biometric pipeline: lost mode is
+    /// armed, the account's password is locked, or face is not permitted for a
+    /// privilege-granting service (security review 2026-11-10, GitHub #512/#570/#579).
+    PolicyRefused = 13,
 }
 
 /// Daemon response sent to the PAM module.

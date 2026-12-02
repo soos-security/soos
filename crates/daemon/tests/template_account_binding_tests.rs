@@ -1,7 +1,19 @@
 //! GitHub #499 (BSTO-01): the daemon refuses a template whose recorded account no longer owns
 //! the UID (account deleted, UID reused by another account) before any match, answering
 //! `Unavailable` so that PAM falls back to the password (`PAM_IGNORE`). A template written
-//! before the binding (no account name) keeps its behaviour and never triggers a lookup.
+//! before the binding (no account name) keeps its *binding* behaviour and the account-binding
+//! check ([`check_template_account`]) itself still never triggers a lookup for it.
+//!
+//! Contract migration (security review 2026-11-10, PSTKB-01 / GitHub #579, batch 9 /
+//! GitHub #486): since that batch, step 8b''' of the dispatcher also classifies the shadow
+//! password lock of the account that owns `uid_hint`, so that `passwd -l` is honoured even
+//! for a template enrolled before the account binding of GitHub #499. For an *unbound*
+//! template this now costs exactly one account-name lookup (there is no recorded name to
+//! classify against, so the owning account must be resolved first); a *bound* template's
+//! recorded name is reused and triggers none. `test_bsto01_unbound_template_keeps_its_behaviour_without_lookup`
+//! was updated (not weakened: the assertion count moved from 0 to 1, with a comment
+//! explaining why) to reflect this intentional, documented latency change, matching the
+//! budget in `AI/architect_spec_face_service_scope.md` §5.
 
 #![allow(
     clippy::unwrap_used,
@@ -270,10 +282,16 @@ async fn test_bsto01_unbound_template_keeps_its_behaviour_without_lookup() {
     let resp = auth(&fx).await;
     assert_eq!(resp.verdict, Verdict::Allow);
     assert_eq!(resp.reason_class, ReasonClass::FaceMatch);
+    // Contract migration (PSTKB-01 / GitHub #579, batch 9): the account-binding check itself
+    // (`check_template_account`) still never looks anything up for an unbound template (the
+    // comparison is moot with nothing recorded), but step 8b''' now resolves the owning
+    // account once to classify its password lock, so the total moved from 0 to exactly 1 —
+    // never 2, confirming the binding check did not regain a lookup it never needed.
     assert_eq!(
         UNBOUND_LOOKUPS.load(Ordering::SeqCst),
-        before,
-        "a template without an account name never triggers a lookup"
+        before + 1,
+        "a template without an account name now triggers exactly one lookup, for the \
+         PSTKB-01 password-lock check; the binding check itself still triggers none"
     );
 }
 

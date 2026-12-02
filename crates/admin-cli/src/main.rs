@@ -154,6 +154,8 @@ fn run() -> Result<(), AdminCliError> {
 
         Commands::NetworkLock(args) => run_network_lock(&args.action, cli.format)?,
 
+        Commands::LostMode(args) => run_lost_mode(&args.action, cli.format)?,
+
         Commands::Pam(args) => match &args.action {
             soos_admin_cli::PamAction::Check { pam_dir, services } => {
                 let report = soos_admin_cli::pam_check::check_pam_services(pam_dir, services)?;
@@ -395,6 +397,59 @@ fn run_network_lock(action: &NetworkLockAction, format: OutputFormat) -> Result<
         }
     }
     Ok(())
+}
+
+/// Runs the `lost-mode` subcommand (security review 2026-11-10, PPHY-02 / GitHub #570).
+fn run_lost_mode(
+    action: &soos_admin_cli::LostModeAction,
+    format: OutputFormat,
+) -> Result<(), AdminCliError> {
+    use soos_admin_cli::LostModeAction;
+    match action {
+        LostModeAction::Status { runtime_dir } => {
+            let report = soos_admin_cli::LostModeReport::probe(runtime_dir);
+            match format {
+                OutputFormat::Table => print!("{}", report.format_table()),
+                OutputFormat::Json => println!("{}", report.to_json()),
+            }
+            let code = report.exit_code();
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        LostModeAction::Arm { runtime_dir } => {
+            require_root("arming lost mode")?;
+            soos_admin_cli::arm_lost_mode(runtime_dir)?;
+            println!(
+                "[OK] Lost mode armed: face authentication and presence unlock are suspended \
+                 until 'soos-admin lost-mode clear' or a reboot."
+            );
+        }
+        LostModeAction::Clear { runtime_dir } => {
+            require_root("clearing lost mode")?;
+            match soos_admin_cli::clear_lost_mode(runtime_dir)? {
+                FileAction::Removed => println!("[OK] Lost mode cleared."),
+                // `clear_lost_mode` only ever removes or reports an absent latch; this arm
+                // is defensive, never exercised today.
+                FileAction::Absent | FileAction::Written => {
+                    println!("[OK] Lost mode was not armed.");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuses with a clear message instead of a bare `EACCES` when the action needs root
+/// (mirrors `network_lock::may_modify_root`'s usability guard).
+fn require_root(action: &str) -> Result<(), AdminCliError> {
+    if nix::unistd::geteuid().as_raw() == 0 {
+        Ok(())
+    } else {
+        Err(AdminCliError::LostMode(format!(
+            "{action} needs root (use sudo)"
+        )))
+    }
 }
 
 fn require_modifiable_root(root: &std::path::Path, euid: u32) -> Result<(), AdminCliError> {

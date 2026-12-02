@@ -13,6 +13,9 @@
 //!   status is read-only and never prints a network name
 //! - `pam check`: read-only report of the services whose soos rule ends the auth stack before
 //!   an enforcing rule the password path still runs (GitHub #574)
+//! - `lost-mode status|arm|clear`: the daemon's lost-mode latch (security review 2026-11-10,
+//!   PPHY-02 / GitHub #570); `status` is read-only for any user in group `soos`, `arm` and
+//!   `clear` need root
 
 #![forbid(unsafe_code)]
 
@@ -23,6 +26,7 @@ pub mod error;
 pub mod gdm;
 pub mod ir_emitter;
 pub mod logs;
+pub mod lost_mode;
 pub mod network_lock;
 pub mod pam_check;
 mod pam_stack;
@@ -33,13 +37,14 @@ pub mod user;
 
 pub use args::{
     AddUserArgs, CameraAction, CameraArgs, CameraListArgs, CameraProbeArgs, Cli, Commands,
-    GdmAction, GdmArgs, LogsArgs, NetworkLockAction, NetworkLockArgs, OutputFormat, PamAction,
-    PamArgs, StatusArgs, TestPamArgs,
+    GdmAction, GdmArgs, LogsArgs, LostModeAction, LostModeArgs, NetworkLockAction, NetworkLockArgs,
+    OutputFormat, PamAction, PamArgs, StatusArgs, TestPamArgs,
 };
 pub use camera::{CameraEnvironment, CameraListReport, CameraProbeReport};
 pub use error::AdminCliError;
 pub use gdm::{configure_gdm, get_gdm_status, GdmStatus};
 pub use logs::fetch_and_filter_logs;
+pub use lost_mode::{arm as arm_lost_mode, clear as clear_lost_mode, is_armed, LostModeReport};
 pub use redact::{default_redact, RedactionFilter};
 pub use status::{query_status, DaemonStatusReport};
 pub use test_pam::{simulate_pam_auth, PamTestReport};

@@ -8,12 +8,20 @@
     clippy::arithmetic_side_effects,
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
+    clippy::print_stderr,
     reason = "Contractual integration tests use assertions, unwrap, and expect"
 )]
 
-use pam_soos::config::{parse_argv, PamEvent};
+use pam_soos::config::{flag_present, parse_argv, service_flag_names, PamEvent};
 use std::ffi::CString;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+
+/// `true` when running as root, where `EACCES` cannot be produced on a `0o000` directory.
+fn running_as_root() -> bool {
+    // SAFETY: `geteuid()` takes no arguments and never fails.
+    unsafe { libc::geteuid() == 0 }
+}
 
 #[test]
 fn test_default_config_on_null_argv() {
@@ -379,4 +387,220 @@ fn test_per_service_flag_rejects_path_traversal_service_names() {
             "service name {service:?} must not resolve a flag outside flag_dir"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// PAM-02 (GitHub #559): the disable-flag probe must fail CLOSED (treat the
+// flag as present, disabling face) on every stat error other than NotFound,
+// not just on an exact existing/absent entry. Real filesystem fixtures only
+// (no mocking of `flag_present`'s result), per the batch 9 testing note.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_flag_present_false_on_absent_path() {
+    let temp = tempfile::tempdir().unwrap();
+    assert!(!flag_present(&temp.path().join("nothing-here")));
+}
+
+#[test]
+fn test_flag_present_true_on_existing_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let flag = temp.path().join("disabled");
+    std::fs::write(&flag, "").unwrap();
+    assert!(flag_present(&flag));
+}
+
+#[test]
+fn test_flag_present_true_on_dangling_symlink() {
+    let temp = tempfile::tempdir().unwrap();
+    let flag = temp.path().join("disabled");
+    std::os::unix::fs::symlink(temp.path().join("never-exists"), &flag).unwrap();
+    assert!(
+        flag_present(&flag),
+        "a dangling symlink must fail closed (counted as present)"
+    );
+}
+
+#[test]
+fn test_flag_present_true_on_symlink_loop() {
+    let temp = tempfile::tempdir().unwrap();
+    let a = temp.path().join("a");
+    let b = temp.path().join("b");
+    std::os::unix::fs::symlink(&b, &a).unwrap();
+    std::os::unix::fs::symlink(&a, &b).unwrap();
+    assert!(
+        flag_present(&a),
+        "a symlink loop (ELOOP) must fail closed (counted as present)"
+    );
+}
+
+#[test]
+fn test_flag_present_true_when_parent_is_a_regular_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let not_a_dir = temp.path().join("not-a-dir");
+    std::fs::write(&not_a_dir, "").unwrap();
+    let flag = not_a_dir.join("disabled");
+    assert!(
+        flag_present(&flag),
+        "ENOTDIR under a flag path must fail closed (counted as present)"
+    );
+}
+
+#[test]
+fn test_flag_present_true_on_symlink_to_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let real_dir = temp.path().join("real");
+    std::fs::create_dir(&real_dir).unwrap();
+    let link = temp.path().join("disabled");
+    std::os::unix::fs::symlink(&real_dir, &link).unwrap();
+    assert!(
+        flag_present(&link),
+        "a symlink to a directory counts as present (symlink_metadata never follows it)"
+    );
+}
+
+#[test]
+fn test_flag_present_true_on_permission_denied_parent() {
+    if running_as_root() {
+        eprintln!("skipping: EACCES cannot be produced while running as root");
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let locked_dir = temp.path().join("locked");
+    std::fs::create_dir(&locked_dir).unwrap();
+    let flag = locked_dir.join("disabled");
+    std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let result = std::panic::catch_unwind(|| flag_present(&flag));
+    // Always restore permissions before asserting, so a failing assertion never leaves an
+    // unreadable temp directory behind for the harness to clean up.
+    std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        result.unwrap(),
+        "EACCES on the parent directory must fail closed (counted as present)"
+    );
+}
+
+#[test]
+fn test_flag_present_reevaluates_every_call_toctou() {
+    let temp = tempfile::tempdir().unwrap();
+    let flag = temp.path().join("disabled");
+    assert!(!flag_present(&flag), "absent before creation");
+    std::fs::write(&flag, "").unwrap();
+    assert!(flag_present(&flag), "present immediately after creation");
+    std::fs::remove_file(&flag).unwrap();
+    assert!(
+        !flag_present(&flag),
+        "absent again after removal; no caching across calls"
+    );
+}
+
+#[test]
+fn test_is_disabled_fails_closed_on_dangling_symlink_flag() {
+    let temp = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(
+        temp.path().join("never-exists"),
+        temp.path().join("disabled"),
+    )
+    .unwrap();
+    let config = config_with_flag_dir(temp.path());
+    assert!(
+        config.is_disabled(),
+        "a dangling 'disabled' symlink must disable face authentication"
+    );
+}
+
+#[test]
+fn test_is_disabled_fails_closed_on_undeterminable_flag_dir() {
+    let temp = tempfile::tempdir().unwrap();
+    let not_a_dir = temp.path().join("flags-is-a-file");
+    std::fs::write(&not_a_dir, "").unwrap();
+    let config = config_with_flag_dir(&not_a_dir);
+    assert!(
+        config.is_disabled(),
+        "an ENOTDIR flag_dir must disable face authentication (fail closed)"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// PAM-03 (GitHub #560): the per-service disable flag must also match the
+// known PAM service aliases (`sudo-i`, `su-l`, `runuser-l`), not only the
+// exact `PAM_SERVICE` string, so an operator writing `sudo.disable` also
+// covers `sudo -i`.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_service_flag_names_includes_canonical_alias_target() {
+    let names = service_flag_names("sudo-i");
+    assert!(names.contains(&"sudo-i.disable".to_string()));
+    assert!(
+        names.contains(&"sudo.disable".to_string()),
+        "sudo-i must also probe the canonical sudo.disable flag"
+    );
+}
+
+#[test]
+fn test_service_flag_names_no_duplicate_when_already_canonical() {
+    let names = service_flag_names("sudo");
+    let sudo_count = names.iter().filter(|n| *n == "sudo.disable").count();
+    assert_eq!(sudo_count, 1, "sudo.disable must be probed exactly once");
+}
+
+#[test]
+fn test_only_canonical_disable_flag_present_disables_the_alias_service() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("sudo.disable"), "").unwrap();
+
+    let mut sudo_i = config_with_flag_dir(temp.path());
+    sudo_i.apply_pam_service(b"sudo-i");
+    assert!(
+        sudo_i.is_disabled(),
+        "only sudo.disable present must still disable the sudo-i alias (PAM-03)"
+    );
+}
+
+#[test]
+fn test_only_su_disable_flag_present_disables_su_l_alias() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("su.disable"), "").unwrap();
+
+    let mut su_l = config_with_flag_dir(temp.path());
+    su_l.apply_pam_service(b"su-l");
+    assert!(
+        su_l.is_disabled(),
+        "only su.disable present must still disable the su-l alias (PAM-03)"
+    );
+}
+
+#[test]
+fn test_only_runuser_disable_flag_present_disables_runuser_l_alias() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("runuser.disable"), "").unwrap();
+
+    let mut runuser_l = config_with_flag_dir(temp.path());
+    runuser_l.apply_pam_service(b"runuser-l");
+    assert!(
+        runuser_l.is_disabled(),
+        "only runuser.disable present must still disable the runuser-l alias (PAM-03)"
+    );
+}
+
+#[test]
+fn test_alias_disable_flag_does_not_leak_to_unrelated_service() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("sudo.disable"), "").unwrap();
+
+    let mut login = config_with_flag_dir(temp.path());
+    login.apply_pam_service(b"login");
+    assert!(
+        !login.is_disabled(),
+        "sudo.disable must not disable an unrelated service"
+    );
+
+    // A service that merely ends in "-i" without being the exact alias is unaffected.
+    let mut foo_i = config_with_flag_dir(temp.path());
+    foo_i.apply_pam_service(b"foo-i");
+    assert!(
+        !foo_i.is_disabled(),
+        "foo-i is not the sudo-i alias and must not be disabled by sudo.disable"
+    );
 }
