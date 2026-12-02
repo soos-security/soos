@@ -2,8 +2,8 @@
 
 - **Date**: 2026-12-02
 - **Target Branch**: `feat/nixos-support`
-- **Base (merge-base)**: `cb409b7`
-- **Reviewed-Diff-Fingerprint**: `6d683a15d4df1f60e5aed8ae987eb7c87332611c035c96f1eb3b9a21b0d5f1cd`
+- **Base (merge-base)**: `c43fa80`
+- **Reviewed-Diff-Fingerprint**: `b295584abb9d11f9c2aa0af6ae0d0ac45f689cc0165d7be3d9a9f6d4838fc6e5`
 - **Audited Files**: `.gitignore`, `AI/DECISIONS.md`, `Docs/NIXOS.md`, `Docs/README.md`,
   `flake.lock`, `flake.nix`, `nix/models.nix`, `nix/module.nix`, `nix/package.nix`
 
@@ -36,6 +36,15 @@ and one documentation table row. `flake.nix`, `nix/package.nix` (except its `hom
 the prior review's conclusions on sandbox fidelity, model attestation and store hygiene carry
 over unchanged. The ordering and control flags of the generated PAM rules were re-verified
 directly against `nix/module.nix` for this report.
+
+**Second merge of `main` (2026-12-02, afternoon).** `main` advanced to `c43fa80` (#672,
+`chore/agent-build-guide`), which conflicted on this file only: `AI/candid_review_report.md`
+is a rolling, single-branch file and `main` carried #672's report. Resolved in favour of this
+branch's report, which is what the layer-2 gate checks against this branch's diff. The merge
+moved the merge-base from `cb409b7` to `c43fa80`, so the fingerprint above was recomputed; no
+reviewed file changed. The six new `build_loop_contract` tests that #672 added pass on this
+branch, and the differential invariant run is unchanged (75 FHS-dependent failures on both the
+merge base and the branch, identical sets).
 
 ## 2. Test Changes (mechanical listing)
 
