@@ -73,6 +73,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Linked ONNX Runtime (GitHub #375): fail before any session is built.
         soos_inference_ort::verify_cpu_execution_provider()?;
         let mut registry = ModelRegistry::new(RegistryConfig::new(&args.models_dir))?;
+        // Compiled model hashes only (GitHub #555), before any model read.
+        registry.verify_pinned()?;
         registry.verify_integrity()?;
 
         let det_session = registry.get_or_load_session(MODEL_ID_FACE_DETECTOR)?;

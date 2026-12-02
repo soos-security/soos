@@ -1255,7 +1255,7 @@ mod push_contract {
         for good in [
             "mailto:owner@proton.me",
             "https://pc.tail1234.ts.net",
-            "https://github.com/Mysticaly622/soos",
+            "https://github.com/soos-security/soos",
         ] {
             assert_eq!(
                 subject(good).unwrap().vapid_subject,

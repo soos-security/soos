@@ -1,6 +1,6 @@
 [Unit]
 Description=soos Local Facial Biometric Authentication Daemon
-Documentation=https://github.com/Mysticaly622/soos
+Documentation=https://github.com/soos-security/soos
 After=local-fs.target systemd-udevd.service
 Wants=systemd-udevd.service
 # Start before the display manager (GitHub #203, DMN-14). With Type=notify the

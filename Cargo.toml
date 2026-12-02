@@ -31,7 +31,7 @@ edition = "2021"
 # locked dependencies (egui 0.35); built with exactly 1.92.0 by the system-onnxruntime CI job.
 rust-version = "1.92"
 license = "AGPL-3.0-or-later"
-repository = "https://github.com/Mysticaly622/soos"
+repository = "https://github.com/soos-security/soos"
 publish = false
 
 [workspace.dependencies]

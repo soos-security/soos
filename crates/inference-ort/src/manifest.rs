@@ -18,6 +18,10 @@ use crate::error::InferenceError;
 /// (GitHub #246).
 pub const MAX_MODEL_FILE_BYTES: u64 = 512 * 1024 * 1024;
 
+/// Upper bound on the size of a `manifest.toml` read from disk (64 KiB; the shipped manifest is
+/// about 3 KiB). A larger file is refused before parsing (GitHub #555).
+pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
+
 /// Manifest file metadata header.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManifestHeader {
@@ -220,9 +224,28 @@ impl ModelManifest {
     /// Loads and parses a `manifest.toml` file from the specified path.
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self, InferenceError> {
         let p = path.as_ref();
-        let content = std::fs::read_to_string(p).map_err(|e| InferenceError::ManifestIo {
+        let io_error = |source: std::io::Error| InferenceError::ManifestIo {
             path: p.to_path_buf(),
-            source: e,
+            source,
+        };
+        let file = File::open(p).map_err(io_error)?;
+        // Bounded read: at most MAX_MANIFEST_BYTES + 1 bytes, so an oversized file is detected
+        // without reading it whole.
+        let mut bytes = Vec::new();
+        file.take(MAX_MANIFEST_BYTES.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(io_error)?;
+        if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_MANIFEST_BYTES) {
+            return Err(io_error(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("manifest exceeds the {MAX_MANIFEST_BYTES}-byte bound"),
+            )));
+        }
+        let content = String::from_utf8(bytes).map_err(|_| {
+            io_error(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "manifest is not valid UTF-8",
+            ))
         })?;
         Self::from_toml_str(&content)
     }

@@ -1,6 +1,6 @@
 [Unit]
 Description=soos remote companion (lock status and remote lock over Tailscale Serve)
-Documentation=https://github.com/Mysticaly622/soos/blob/main/Docs/REMOTE_COMPANION.md
+Documentation=https://github.com/soos-security/soos/blob/main/Docs/REMOTE_COMPANION.md
 
 [Service]
 Type=exec
