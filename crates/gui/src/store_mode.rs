@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use soos_biometric_store::{
-    key_lock_path, rotation_pending, BiometricStore, BiometricStoreError, KeyLock, MasterKey,
-    STORE_LOCK_TIMEOUT,
+    key_lock_path, rotation_pending, unseal_key_if_sealed, BiometricStore, BiometricStoreError,
+    KeyLock, MasterKey, SystemdCreds, STORE_LOCK_TIMEOUT,
 };
 use soos_enrollment_cli::memory::{lock_process_memory_best_effort, MEMORY_LOCK_REFUSED_WARNING};
 
@@ -130,7 +130,11 @@ pub fn resolve_gui_store(
             if rotation_pending(key_file) {
                 return Err(BiometricStoreError::KeyRotationInProgress);
             }
-            let key = MasterKey::load_or_create_for_store(key_file, biometrics_dir)?;
+            // GitHub #501: a sealed key is decrypted through the system systemd-creds.
+            let key = match unseal_key_if_sealed(key_file, &SystemdCreds::system())? {
+                Some(bytes) => MasterKey::from_bytes(*bytes),
+                None => MasterKey::load_or_create_for_store(key_file, biometrics_dir)?,
+            };
             Ok(BiometricStore::new(biometrics_dir, key)?.with_key_lock(lock))
         });
     match opened {

@@ -341,6 +341,8 @@ ProtectSystem=strict
 ReadWritePaths=/var/lib/soos /run/soos
 DevicePolicy=closed
 DeviceAllow=char-video4linux rw
+# Opt-in TPM2 sealing of the store keys (GitHub #501)
+DeviceAllow=/dev/tpmrm0 rw
 RestrictAddressFamilies=AF_UNIX
 LockPersonality=yes
 MemoryDenyWriteExecute=yes

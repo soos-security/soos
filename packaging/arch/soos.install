@@ -123,5 +123,6 @@ post_remove() {
     echo "==> a reinstall reuses them. To delete them for good (keys first):"
     echo "==>   shred -u /var/lib/soos/master.key /var/lib/soos/evidence.key; rm -rf /var/lib/soos"
     echo "==>   (an interrupted soos-enroll rekey also leaves /var/lib/soos/*.key.next: shred them too)"
+    echo "==>   (keys sealed with soos-enroll keys seal --tpm2 are /var/lib/soos/*.key.cred and *.key.cred.next: shred them too)"
     echo "==> Deleted files may stay recoverable on the disk; only full-disk encryption protects a disposed disk."
 }

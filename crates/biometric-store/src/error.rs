@@ -88,4 +88,38 @@ pub enum BiometricStoreError {
     /// A rotation stopped after rewriting files: both keys are kept and a new run resumes.
     #[error("Key rotation incomplete: {0}; both keys are kept, run 'soos-enroll rekey' again")]
     RekeyIncomplete(String),
+
+    /// Sealing with `systemd-creds` is not possible on this host (GitHub #501): program
+    /// missing, systemd too old, no usable TPM2, or a signed PCR policy key present. Nothing
+    /// was changed.
+    #[error("Key sealing is unavailable: {0}; the plain key files are kept")]
+    SealingUnavailable(String),
+
+    /// Both the plain key file and its sealed credential exist: a `keys seal` / `keys unseal`
+    /// was interrupted. The key is not used until the command is run again (GitHub #501).
+    #[error(
+        "Key '{}' exists both as a plain file and as a sealed credential (interrupted seal or \
+         unseal); run 'soos-enroll keys seal --tpm2' or 'soos-enroll keys unseal' again",
+        key_path.display()
+    )]
+    KeySealIncomplete {
+        /// Path of the plain key file.
+        key_path: PathBuf,
+    },
+
+    /// The plain key file and its sealed credential hold different keys, or a freshly written
+    /// credential did not decrypt to the key it seals: nothing was removed (GitHub #501).
+    #[error(
+        "Key '{}' and its sealed credential do not hold the same key; nothing was changed",
+        key_path.display()
+    )]
+    SealedKeyMismatch {
+        /// Path of the plain key file.
+        key_path: PathBuf,
+    },
+
+    /// A `systemd-creds` invocation failed (exit status or reason only; its input and output
+    /// are never reported).
+    #[error("systemd-creds failed: {0}")]
+    CredentialCommand(String),
 }

@@ -11,16 +11,18 @@ use std::io::{self, Write};
 
 use clap::Parser;
 
-use soos_enrollment_cli::args::{resolve_target_uid, Cli, Commands, OutputFormat};
+use soos_enrollment_cli::args::{resolve_target_uid, Cli, Commands, KeysSubcommand, OutputFormat};
 use soos_enrollment_cli::error::EnrollmentCliError;
 use soos_enrollment_cli::service::{format_account_warnings, MOCK_EMBEDDING_MODEL_ID};
 use soos_enrollment_cli::{
-    build_evidence_for_migration, build_full_service_with_notes, build_rekey_paths,
-    build_store_only, build_templates_for_migration, check_privileges, format_enrolled_json,
-    format_migration_json, format_rekey_json, lock_process_memory_best_effort,
-    run_migration_with_reasons, run_rekey, EnrollmentService, MigrationSummary, RekeySummary,
-    DELETE_SUCCESS_MESSAGE, EMBEDDING_MODEL_VERSION, MEMORY_LOCK_REFUSED_WARNING,
-    MODEL_ID_EMBEDDING, REKEY_BACKUP_REMINDER, REKEY_DAEMON_RUNNING_HINT, REKEY_EXIT_KEY_IN_USE,
+    build_evidence_for_migration, build_full_service_with_notes, build_key_paths,
+    build_rekey_paths, build_store_only, build_templates_for_migration, check_privileges,
+    format_enrolled_json, format_key_seal_json, format_migration_json, format_rekey_json,
+    lock_process_memory_best_effort, run_keys_seal, run_keys_unseal, run_migration_with_reasons,
+    run_rekey, EnrollmentService, KeySealSummary, MigrationSummary, RekeySummary,
+    DELETE_SUCCESS_MESSAGE, EMBEDDING_MODEL_VERSION, KEYS_DAEMON_RUNNING_HINT,
+    KEYS_EXIT_KEY_IN_USE, MEMORY_LOCK_REFUSED_WARNING, MODEL_ID_EMBEDDING, REKEY_BACKUP_REMINDER,
+    REKEY_DAEMON_RUNNING_HINT, REKEY_EXIT_KEY_IN_USE, SEAL_TPM_CLEAR_WARNING,
 };
 use soos_protocol::Verdict;
 
@@ -63,6 +65,15 @@ fn print_migration_summary(summary: &MigrationSummary) {
         }
     }
     print_reenrollment_notice(&summary.reenrollment_required);
+}
+
+/// Prints the human-readable `keys seal` / `keys unseal` summary: states only (GitHub #501).
+fn print_key_seal_summary(summary: &KeySealSummary, sealing: bool) {
+    println!("master.key:   {}", summary.master_key);
+    println!("evidence.key: {}", summary.evidence_key);
+    if sealing {
+        println!("[WARNING] {SEAL_TPM_CLEAR_WARNING}");
+    }
 }
 
 /// Prints the human-readable `rekey` summary: counts and reasons only, never key material.
@@ -339,6 +350,43 @@ fn run() -> Result<(), EnrollmentCliError> {
             }
             if summary.has_failures() {
                 std::process::exit(1);
+            }
+        }
+
+        Commands::Keys(keys) => {
+            // GitHub #501: opt-in sealing; the system systemd-creds, never a PATH lookup.
+            let sealer = soos_biometric_store::SystemdCreds::system();
+            let (result, format, sealing) = match &keys.command {
+                KeysSubcommand::Seal(args) => {
+                    let paths = build_key_paths(&cli, args.evidence_key_file.as_ref())?;
+                    (
+                        run_keys_seal(&paths.key_path, &paths.evidence_key_path, &sealer, true),
+                        args.format,
+                        true,
+                    )
+                }
+                KeysSubcommand::Unseal(args) => {
+                    let paths = build_key_paths(&cli, args.evidence_key_file.as_ref())?;
+                    (
+                        run_keys_unseal(&paths.key_path, &paths.evidence_key_path, &sealer, true),
+                        args.format,
+                        false,
+                    )
+                }
+            };
+            let summary = match result {
+                Ok(summary) => summary,
+                Err(EnrollmentCliError::BiometricStore(
+                    soos_biometric_store::BiometricStoreError::KeyInUse,
+                )) => {
+                    eprintln!("[ERROR] {KEYS_DAEMON_RUNNING_HINT}");
+                    std::process::exit(KEYS_EXIT_KEY_IN_USE);
+                }
+                Err(e) => return Err(e),
+            };
+            match format {
+                OutputFormat::Table => print_key_seal_summary(&summary, sealing),
+                OutputFormat::Json => println!("{}", format_key_seal_json(&summary)),
             }
         }
 

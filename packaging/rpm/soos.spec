@@ -271,6 +271,7 @@ if [ "$1" -eq 0 ]; then
     echo "soos: a reinstall reuses them. To delete them for good (keys first):" >&2
     echo "soos:   shred -u /var/lib/soos/master.key /var/lib/soos/evidence.key; rm -rf /var/lib/soos" >&2
     echo "soos:   (an interrupted soos-enroll rekey also leaves /var/lib/soos/*.key.next: shred them too)" >&2
+    echo "soos:   (keys sealed with soos-enroll keys seal --tpm2 are /var/lib/soos/*.key.cred and *.key.cred.next: shred them too)" >&2
     echo "soos: deleted files may stay recoverable on the disk; only full-disk encryption protects a disposed disk." >&2
 fi
 

@@ -34,6 +34,108 @@ pub struct KeyRotationReport {
     pub old_key_overwritten: bool,
 }
 
+/// Who keeps the key during a rotation (GitHub #501, batch 17 part B): the plain key file
+/// ([`PlainKeyCustody`], part A) or a sealed credential
+/// ([`crate::sealing::SealedKeyCustody`]). The rotation protocol of
+/// [`rekey_template_store_with`] is the same for both; only where the keys live changes.
+pub trait RotationKeyCustody {
+    /// Step 1: reads and validates the current key, keeping what the post-commit overwrite
+    /// needs.
+    ///
+    /// # Errors
+    ///
+    /// `Io(NotFound)` without a key; validation and I/O errors.
+    fn open_current(&mut self) -> Result<MasterKey, BiometricStoreError>;
+    /// Whether a staged key of an interrupted rotation exists.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the entry cannot be examined.
+    fn staged_exists(&self) -> Result<bool, BiometricStoreError>;
+    /// Step 2 (resume): reads and validates the staged key.
+    ///
+    /// # Errors
+    ///
+    /// Validation and I/O errors.
+    fn read_staged(&mut self) -> Result<MasterKey, BiometricStoreError>;
+    /// Step 2 (fresh): creates, persists and syncs a new staged key.
+    ///
+    /// # Errors
+    ///
+    /// CSPRNG and I/O errors; nothing is left behind.
+    fn create_staged(&mut self) -> Result<MasterKey, BiometricStoreError>;
+    /// Destroys a staged key that no file uses (refused pre-flight); best effort.
+    fn discard_staged(&mut self);
+    /// Step 6: atomically replaces the current key by the staged key and syncs the directory.
+    ///
+    /// # Errors
+    ///
+    /// I/O errors (both keys stay on disk; the next run resumes).
+    fn commit_staged(&mut self) -> Result<(), BiometricStoreError>;
+    /// Overwrites the retired key inode after the commit (best effort); `true` on success.
+    fn overwrite_retired(&mut self) -> bool;
+}
+
+/// Custody of a plain key file `K` with the staged key `K.next` (part A behaviour).
+#[derive(Debug)]
+pub struct PlainKeyCustody {
+    key_path: PathBuf,
+    staged: PathBuf,
+    old_handle: Option<std::fs::File>,
+}
+
+impl PlainKeyCustody {
+    /// Custody of the plain key file `key_path`.
+    #[must_use]
+    pub fn new(key_path: &Path) -> Self {
+        Self {
+            key_path: key_path.to_path_buf(),
+            staged: staged_key_path(key_path),
+            old_handle: None,
+        }
+    }
+}
+
+impl RotationKeyCustody for PlainKeyCustody {
+    fn open_current(&mut self) -> Result<MasterKey, BiometricStoreError> {
+        let (key, handle) = open_key_for_rotation(&self.key_path)?;
+        self.old_handle = Some(handle);
+        Ok(key)
+    }
+
+    fn staged_exists(&self) -> Result<bool, BiometricStoreError> {
+        match std::fs::symlink_metadata(&self.staged) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(BiometricStoreError::Io(e)),
+        }
+    }
+
+    fn read_staged(&mut self) -> Result<MasterKey, BiometricStoreError> {
+        read_staged_key(&self.staged)
+    }
+
+    fn create_staged(&mut self) -> Result<MasterKey, BiometricStoreError> {
+        create_staged_key(&self.staged)
+    }
+
+    fn discard_staged(&mut self) {
+        discard_staged_key(&self.staged);
+    }
+
+    fn commit_staged(&mut self) -> Result<(), BiometricStoreError> {
+        std::fs::rename(&self.staged, &self.key_path)?;
+        crate::crypto::sync_parent_dir(&self.key_path)?;
+        Ok(())
+    }
+
+    fn overwrite_retired(&mut self) -> bool {
+        self.old_handle
+            .as_ref()
+            .is_some_and(|handle| overwrite_file_contents(handle).is_ok())
+    }
+}
+
 /// Rotates the master key of the template store in `biometrics_dir` (see the module docs).
 ///
 /// # Errors
@@ -48,12 +150,23 @@ pub fn rekey_template_store(
     biometrics_dir: &Path,
     key_path: &Path,
 ) -> Result<KeyRotationReport, BiometricStoreError> {
-    let (old_key, old_handle) = open_key_for_rotation(key_path)?;
-    let staged = staged_key_path(key_path);
-    let (new_key, resumed) = match std::fs::symlink_metadata(&staged) {
-        Ok(_) => (read_staged_key(&staged)?, true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (create_staged_key(&staged)?, false),
-        Err(e) => return Err(BiometricStoreError::Io(e)),
+    rekey_template_store_with(biometrics_dir, &mut PlainKeyCustody::new(key_path))
+}
+
+/// [`rekey_template_store`] with the keys kept by `custody` (plain file or sealed credential).
+///
+/// # Errors
+///
+/// As [`rekey_template_store`], plus the custody's own errors.
+pub fn rekey_template_store_with(
+    biometrics_dir: &Path,
+    custody: &mut dyn RotationKeyCustody,
+) -> Result<KeyRotationReport, BiometricStoreError> {
+    let old_key = custody.open_current()?;
+    let (new_key, resumed) = if custody.staged_exists()? {
+        (custody.read_staged()?, true)
+    } else {
+        (custody.create_staged()?, false)
     };
 
     let mut report = KeyRotationReport {
@@ -64,7 +177,7 @@ pub fn rekey_template_store(
         Ok(()) => {}
         Err(Phase::Preflight(e)) => {
             if !resumed {
-                discard_staged_key(&staged);
+                custody.discard_staged();
             }
             return Err(e);
         }
@@ -75,10 +188,9 @@ pub fn rekey_template_store(
     drop(old_key);
     drop(new_key);
 
-    // Commit: the staged key replaces the key file atomically.
-    std::fs::rename(&staged, key_path)?;
-    crate::crypto::sync_parent_dir(key_path)?;
-    report.old_key_overwritten = overwrite_file_contents(&old_handle).is_ok();
+    // Commit: the staged key replaces the current key atomically.
+    custody.commit_staged()?;
+    report.old_key_overwritten = custody.overwrite_retired();
     Ok(report)
 }
 

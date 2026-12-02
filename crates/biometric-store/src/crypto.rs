@@ -219,7 +219,7 @@ fn write_and_sync(tmp_file: &mut std::fs::File, key: &MasterKey) -> std::io::Res
 /// `symlink_metadata` pre-check fails with `ELOOP`, a FIFO never blocks) and validated on the
 /// open descriptor: regular file, owned by root or by the effective UID, no group or world
 /// permission bit, exactly [`MASTER_KEY_LEN`] bytes. At most `MASTER_KEY_LEN + 1` bytes are read.
-fn read_existing_key(path: &Path) -> Result<MasterKey, BiometricStoreError> {
+pub(crate) fn read_existing_key(path: &Path) -> Result<MasterKey, BiometricStoreError> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)

@@ -27,8 +27,19 @@ protect the key separately. `soos-enroll rekey` rotates `evidence.key` together 
 `Docs/BIOMETRIC_STORE_CRATE.md` §4.1.1); a backup taken before the rotation stays decryptable
 with the old key it holds. `EvidenceStore::open` and the daemon load the key with
 `MasterKey::load_or_create_for_store`, which never mints a key while snapshots exist
-(`MissingKeyWithData`). Opt-in TPM sealing is the decided follow-up (ADR 2026-12-02 "Key
-Rotation, No Silent Key Minting and Root CLI Page Locking").
+(`MissingKeyWithData`).
+
+Opt-in TPM2 sealing (GitHub #501, ADR 2026-12-02 "Opt-in TPM2 Sealing of the Store Keys"):
+`soos-enroll keys seal --tpm2` seals `evidence.key` together with `master.key` into
+`evidence.key.cred` (`systemd-creds`, host key plus TPM2, no PCR binding, credential name
+`soos-evidence.key`); `keys unseal` restores it. The daemon decrypts it with
+`soos_biometric_store::unseal_key_if_sealed` before the plain path, so a sealed evidence key is
+never re-minted. `soos-enroll rekey` rotates a sealed evidence key through
+`rekey_snapshot_store_with` and the `RotationKeyCustody` trait (plain: `PlainKeyCustody`;
+sealed: an adapter over `soos_biometric_store::SealedKeyCustody` in `soos-enroll`), with the
+staged credential `evidence.key.cred.next`. **Data-loss warning**: a TPM2 clear, a mainboard swap
+or the loss of the host key makes every sealed snapshot unreadable; details and the crash-safe
+transitions are in `Docs/BIOMETRIC_STORE_CRATE.md` §1 "Opt-in TPM2 sealing".
 
 ---
 

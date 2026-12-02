@@ -39,9 +39,13 @@ pub fn staged_key_path(key_path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Whether a staged key (an unfinished rotation) exists for `key_path`. A symlink counts.
+/// Whether a staged key (an unfinished rotation) exists for `key_path`: the plain
+/// `<key>.next` or, for a sealed store, the staged credential `<key>.cred.next` (GitHub #501).
+/// A symlink counts.
 pub fn rotation_pending(key_path: &Path) -> bool {
     std::fs::symlink_metadata(staged_key_path(key_path)).is_ok()
+        || std::fs::symlink_metadata(staged_key_path(&crate::sealing::sealed_key_path(key_path)))
+            .is_ok()
 }
 
 /// Held `flock` on the key lock file; released on drop.
