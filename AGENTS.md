@@ -127,6 +127,17 @@ soos/
 
 ---
 
+## Crate Granularity (MANDATORY)
+Compile time and peak memory are set by the largest crates: rustc compiles one crate mostly on one core, and any change recompiles the whole crate. Keep the workspace made of small, focused crates (ADR 2026-12-02 "Fast Build and Test Loop and Crate Granularity", GitHub #671).
+- A new feature with its own domain (a protocol, a store, a platform adapter, an independent subsystem of the daemon or of the companion) goes into **its own crate** under `crates/`, with a narrow public API, instead of growing an existing crate.
+- Split a crate when it passes about **20,000 lines** of Rust (tests included), or when one part of it changes often while the rest is stable. Today `remote` (~64,000 lines), `daemon` (~47,000), `gui` (~24,500) and `admin-cli` (~20,000) are above that size; the split of `remote` and `daemon` is tracked in GitHub #671, `gui` and `admin-cli` are assessed after them. Test-only members are exempt from the split rule but not from the cost: `tests/invariants` (~73,000 lines) is rebuilt by every full test build, so group new contracts by theme in their own modules and run them with a test-name filter while iterating.
+- Pure logic lives in crates without heavy dependencies (no Tokio, egui or `ort`) so it builds and tests fast; adapters (camera, PAM, UI, network) stay thin.
+- Dependencies point one way and are documented; no cycles, no catch-all "util" crate that everything depends on.
+- Every new crate gets its `Docs/<NAME>_CRATE.md` page, its entry in the workspace trees of this file and `AI/ARCHITECTURE.md`, and, for a business crate, `#![forbid(unsafe_code)]` plus its entry in `test_business_crates_forbid_unsafe_code` (`tests/invariants/src/lib.rs`).
+- A PR that creates or splits a crate states the `cargo build --timings` critical path before and after.
+
+---
+
 ## Branching & Pull Request Policy (MANDATORY)
 - **Never commit directly to `main`**: All work must be conducted on a dedicated topic branch.
 - **Branch Naming**:
@@ -149,9 +160,21 @@ soos/
 ## Rust Coding Conventions
 - `#![forbid(unsafe_code)]` in every business crate (at least `protocol`, `policy`, `vision`; the authoritative list is `test_business_crates_forbid_unsafe_code` in `tests/invariants/src/lib.rs`).
 - `unsafe` isolated, documented with safety invariants, and confined to adapter crates (`pam`, `camera-v4l`).
-- `cargo fmt`, `cargo clippy -- -D warnings`, `cargo test` required before any commit.
+- `cargo fmt`, `cargo clippy -- -D warnings`, `cargo test` required before any commit (per-crate while iterating, full workspace before the commit: see Fast Build and Test Loop).
 - Use `./save.sh` for quality-checked commits.
 - Use `./run_tests.sh` for Dockerized PAM integration tests.
+
+---
+
+## Fast Build and Test Loop (MANDATORY)
+Agents build and test this workspace many times per task, often on a 16 GB laptop. Follow this loop (ADR 2026-12-02 "Fast Build and Test Loop and Crate Granularity", GitHub #670):
+- **While iterating, build and test only the crates you touch**: `cargo check --locked -p <package>` to type-check, then `cargo test --locked -p <package> --all-features` (add `--test <name>` or a test-name filter to narrow further). Add the direct consumers of a changed public item (`grep -rn "<Item>" crates/ tests/`).
+- **Run the full gate once, before the commit** (it is what CI runs): `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, `cargo test --locked --workspace --all-targets --all-features`, `cargo deny --locked check`. `./save.sh` runs it for you.
+- **Run one heavy build at a time on a machine**: never a `--release` build next to a workspace test build, or two worktrees building at once. They compete for RAM, swap, and every build gets slower.
+- **Never wrap a build in a short `timeout`**: a killed build loses all its work. Run long builds in the background and wait for them.
+- `cargo check` before `cargo build` when only type errors matter; `--release` only for install, packaging, the Docker PAM matrix, or a change to the release path.
+- A worktree may reuse the main checkout's build cache with `CARGO_TARGET_DIR=<checkout>/target` when it builds the same toolchain and flags, for check and test builds only: a `--release` build there overwrites `<checkout>/target/release`, which `scripts/install.sh` installs from by default.
+- Developer-only accelerators (a fast linker, a compiler cache, a parallel test runner) are set through **environment variables** of your shell (`RUSTC_WRAPPER`, `RUSTFLAGS`, `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER`), never in the repository and never in `~/.cargo/config.toml`. `scripts/setup.sh` removes every inherited `CARGO_*` and `RUST*` variable and pins `RUSTC_WRAPPER=` / `RUSTC_WORKSPACE_WRAPPER=` empty for the build that root installs, so that build never sees them; but it accepts the build user's own `~/.cargo/config.toml` (GitHub #621), and a linker or `rustflags` written there would link the installed binaries, `pam_soos.so` included. Only `scripts/setup.sh` strips them: before a release build that `scripts/install.sh` will install (`install.sh --build` runs a login shell, a manual `cargo build --release` keeps your environment), unset them or use `scripts/setup.sh`. Their setup is tracked in GitHub #669.
 
 ---
 
