@@ -88,7 +88,7 @@ logging is initialized; a warning names the key, never its value.
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `enabled` | bool | `false` | Strictly opt-in. When set, the daemon seals a snapshot for a `PasswordFailed` event (reason `PasswordFailed`) and for every `Auth` request vetoed as a presentation attack (reason `PadFailed`, the capture that triggered the veto, one per request, written on the blocking pool after the `Deny` / `PadFailed` response is rendered; GitHub #261). |
+| `enabled` | bool | `false` | Strictly opt-in. When set, the daemon seals a snapshot for an admitted `PasswordFailed` event (reason `PasswordFailed:<service>`, the sanitized PAM service, GitHub #529; such captures leave the last `cap / 5` slots of the per-UID and of the global daily cap, defaults 2 and 20, to `PadFailed`; `Docs/IPC_PROTOCOL.md` §11 lists the admission rules) and for every `Auth` request vetoed as a presentation attack (reason `PadFailed`, the capture that triggered the veto, one per request, written on the blocking pool after the `Deny` / `PadFailed` response is rendered; GitHub #261). |
 | `base_dir` | path | `/var/lib/soos/evidence` | `0700 root:root`. |
 | `key_path` | path | `/var/lib/soos/evidence.key` | Evidence encryption key, loaded or created only when `enabled` is set (GitHub #312): a disabled store never touches it, so a missing key means evidence was never enabled. |
 | `retention_days` | integer | `7` | Snapshots older than this are purged. |
@@ -159,11 +159,11 @@ larger frames decimated), because `soos-remote` has no image decoder.
 
 | Key | Type | Default | Validation / notes |
 |---|---|---|---|
-| `max_connections_per_uid` | integer | `2` | Concurrent connections of one unprivileged UID; at least 1. Root is exempt. One extra **auth-reserved** connection per unprivileged UID (not configurable) is admitted only for one `Auth` request whose whole first request arrives within 200 ms (ADR 2026-10-12); anything else on it is closed unanswered. |
+| `max_connections_per_uid` | integer | `2` | Concurrent connections of one unprivileged UID; at least 1. Root is exempt. Every UID inside an `/etc/subuid` range counts as one shared account holding at most one connection and no reserve (GitHub #514): membership of group `soos` extends to a member's subordinate UIDs. `/etc/subuid` is examined on the blocking pool, at most once per second (`SUBUID_RECHECK_INTERVAL_MS`), never on a Tokio worker; a late (250 ms) or failed examination keeps the last published ranges. One extra **auth-reserved** connection per unprivileged UID (not configurable) is admitted only for one `Auth` request whose whole first request arrives within 200 ms (ADR 2026-10-12); anything else on it is closed unanswered. |
 | `reserved_root_connections` | integer | `2` | Permits usable only by root peers; strictly below `max_concurrent_connections`. |
 | `max_requests_per_connection` | integer | `1024` | At least 1. |
 | `max_connection_lifetime_ms` | integer (ms) | `30000` | At least 1. |
-| `max_events_per_window` | integer | `5` | `PasswordFailed` events per peer UID; `0` drops all events. |
+| `max_events_per_window` | integer | `5` | `PasswordFailed` events per account (all subordinate UIDs share one key), and per PAM service and target UID for root peers; `0` drops all events. |
 | `event_window_ms` | integer (ms) | `10000` | At least 1. |
 
 ### 1.7 `[presence]` (presence auto-unlock of locked local sessions, GitHub #323)
@@ -283,7 +283,7 @@ has just created, before it restarts the daemon (`Docs/PACKAGING_AND_PROVISIONIN
 | `RequestKind::Auth` | root peer for any UID, or an unprivileged peer for its own UID | wire validation, `SO_PEERCRED` UID versus `uid_hint`, local-session policy (ADR 2026-09-30 "Local Session Binding"), deadline, template model binding (a `Foreign` template is answered `Unavailable`/`ModelUnavailable` here, without an attempt or a camera wake; GitHub #298), template account binding (a template whose recorded account no longer owns the UID, whose UID has no account, or whose account lookup fails or exceeds `ACCOUNT_LOOKUP_TIMEOUT_MS` = 250 ms is answered `Unavailable`/`InternalError` here, without an attempt or a camera wake; a template without a recorded account is not looked up; at most `MAX_ACCOUNT_LOOKUPS_IN_FLIGHT` = 4 lookups run at once, since a lookup that outlives its timeout keeps its blocking thread until NSS returns, and past that cap the check answers `Unavailable` without starting a lookup; the unit runs with `PrivateNetwork=yes`, so an NSS backend that needs the network (direct LDAP without a local caching daemon such as `sssd` or `nslcd`) cannot answer and every bound template is then `Unavailable`; GitHub #499, `crates/daemon/src/account_binding.rs`), rate limit, missing template, camera wake + PAD consensus + match | `ProtocolError`/`UidMismatch`, `Unavailable`, or `Deny`; never `Allow` on an error path |
 | `RequestKind::PreviewFrame` | root peer, or an allow-listed UID with `[preview] enabled = true` and an active local seat session (`soos-gui`, or `soos-remote` when `[preview] remote_view = true`) | wire validation, `SO_PEERCRED` UID versus `uid_hint`, `authorize_preview`, peer cgroup origin (once per connection, §1.5), `remote_view` for a `soos-remote.service` peer, local seat session check, per-UID rate limit | standard `Response` with `ProtocolError`/`UidMismatch`, zero pixel bytes |
 | `RequestKind::LockState` | root peer for any UID (diagnostics), or an unprivileged peer for its own UID (GitHub #380) | wire validation, `SO_PEERCRED` UID versus `uid_hint`, clock, per-peer-UID quota (`LOCK_STATE_MAX_REQUESTS_PER_SEC` = 8 per second, own limiter), local seat session of `uid_hint`, then the lock-state snapshot (`crates/daemon/src/lock_state.rs`, `Docs/IPC_PROTOCOL.md` §14). Never an attempt, a camera wake, an inference or an unlock | `ProtocolError`/`UidMismatch` or `RateLimited`; no session or clock error: `LockStateResponse { Idle, 0 }` |
-| `Event` (`PasswordFailed`) | root peer for any UID, any other peer for itself | target UID versus peer UID, per-peer event quota | dropped with a `warn`; events never get a response |
+| `Event` (`PasswordFailed`) | root peer for any UID, any other peer for itself from a local seat session | camera capture present (evidence enabled), remote-login service, target UID versus peer UID, event quota (per account; per service and target for root), local seat session of an unprivileged peer (GitHub #511, #514, #529) | dropped with a throttled `warn` (remote services: `debug`); events never get a response |
 | Presence auto-unlock (no message; daemon-internal, GitHub #323) | nobody: the daemon itself, for the owner of one locked local session | kill switch, logind snapshot (bound + `LockedHint`), lock grace and scan interval, template binding (model, and recorded account equal to the logind owner name, GitHub #499), account guard, lid/screen gates, PAM priority, rate-limit reserve, camera wake + PAD consensus + match, fresh logind re-check, fresh account check, kill-switch re-check, then `UnlockSession` (§6) | no unlock; the locker and its password path are untouched |
 
 ## 4. Startup and Swap Protection
@@ -385,6 +385,22 @@ has just created, before it restarts the daemon (`Docs/PACKAGING_AND_PROVISIONIN
   correlate a request uses `request_id = %short_request_id(&req.request_id)`: the first 4 bytes of
   `SHA-256("soos.request-id.log.v1" || request_id)` as 8 hex digits, which reveals no nonce bit
   (enforced by `crates/daemon/tests/request_id_logging_tests.rs`).
+- **Bounded client-triggered logging** (GitHub #521, ADR 2026-11-20 "Account-Keyed Admission
+  Limits, a First-Frame Deadline for Root Peers and Bounded Rejection Logging"): journald drops a
+  service's lines once it logged more than `RateLimitBurst` (10 000) lines in
+  `RateLimitIntervalSec` (30 s). Every line that a peer can cause without a reserved
+  authentication attempt of an enrolled account goes through one dispatcher-wide throttle
+  (`soos_daemon::log_throttle`, `REJECTION_LOG_BURST` = 5 lines per `REJECTION_LOG_WINDOW_MS` =
+  10 s, the next emitted line carries `suppressed`): admission refusals, first-frame and idle
+  timeouts, malformed frames, wire-validation failures, UID mismatches, local-session refusals,
+  stale deadlines, foreign or re-bound templates, per-UID rate limits, "not enrolled", template
+  store errors, the missing pipeline, the per-connection request and lifetime caps, response write
+  timeouts, preview refusals and event drops. A flood therefore adds at most 15 lines per journald
+  window. The per-response "Rendered authentication response" line is `debug`. Security outcome
+  lines are never throttled: the `Allow` consensus, the presentation-attack veto, the
+  "no consensus" and "aborted" lines of a reserved attempt, evidence captures and presence unlocks;
+  they are bounded by the per-UID attempt quota of enrolled accounts, the event quotas and the
+  presence scanner.
 - **Response timestamps**: `build_response` stamps every `Response` from the dispatcher clock
   through the pure function `soos_daemon::dispatcher::stamp_response` (GitHub #287):
   `issued_monotonic_ns > 0` and `expires_monotonic_ns = issued + RESPONSE_VALIDITY_NS` (2 s) on every

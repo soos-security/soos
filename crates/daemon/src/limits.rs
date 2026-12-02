@@ -7,6 +7,10 @@
 //! can never consume. Each unprivileged UID additionally holds at most
 //! `max_connections_per_uid` connections, so a single account cannot starve other users.
 //!
+//! UIDs inside a subordinate range of `/etc/subuid` are one shared account
+//! ([`PeerAccount::Subordinate`], security review 2026-11-10, GitHub #514): a `soos` member that
+//! owns such a range cannot turn each of its subordinate UIDs into a separate account.
+//!
 //! The limiter is pure (no I/O, no clock) and its tracking table holds at most one entry per
 //! connection currently in use, so its memory is bounded by the global capacity.
 
@@ -18,6 +22,7 @@ use soos_policy::RateLimitConfig;
 use thiserror::Error;
 
 use crate::error::DaemonError;
+use crate::subordinate_ids::SubordinateIdRanges;
 
 /// Default maximum concurrent connections per unprivileged peer UID.
 pub const DEFAULT_MAX_CONNECTIONS_PER_UID: usize = 2;
@@ -55,6 +60,83 @@ pub const AUTH_RESERVED_CONNECTIONS_PER_UID: usize = 1;
 /// return within this window. Kept <= 250 ms: two existing contracts close an idle over-cap
 /// connection against a 500 ms deadline. Not configurable.
 pub const AUTH_RESERVE_FIRST_REQUEST_TIMEOUT_MS: u64 = 200;
+
+/// Time a root peer may take to deliver the **whole first frame** of a connection before it is
+/// closed without an answer (security review 2026-11-10, PAM-01, GitHub #558). The PAM module
+/// writes its complete request right after `connect` and only then calls the application
+/// conversation, so a setuid host whose conversation the invoker can block no longer holds an
+/// admitted, empty root connection for `connection_timeout`. Later requests of a persistent
+/// root connection keep `connection_timeout`. Not configurable.
+pub const ROOT_FIRST_REQUEST_TIMEOUT_MS: u64 = 200;
+
+/// Key under which every subordinate UID is counted (`(uid_t)-1`, never a real account).
+pub const SUBORDINATE_BUCKET_KEY: u32 = u32::MAX;
+
+/// Connections held at once by all subordinate UIDs together (security review 2026-11-10,
+/// DIPCC-01, GitHub #514). They never get the auth-reserved permit.
+pub const SUBORDINATE_BUCKET_CONNECTIONS: usize = 1;
+
+/// Window within which the first frame of a connection must be complete, or `None` when the
+/// outer `connection_timeout` applies: [`ROOT_FIRST_REQUEST_TIMEOUT_MS`] for root peers and
+/// [`AUTH_RESERVE_FIRST_REQUEST_TIMEOUT_MS`] for the auth-reserved permit.
+#[must_use]
+pub const fn first_request_timeout(peer_uid: u32, admission: AdmissionClass) -> Option<Duration> {
+    match admission {
+        AdmissionClass::AuthReserve => {
+            Some(Duration::from_millis(AUTH_RESERVE_FIRST_REQUEST_TIMEOUT_MS))
+        }
+        AdmissionClass::Regular if peer_uid == 0 => {
+            Some(Duration::from_millis(ROOT_FIRST_REQUEST_TIMEOUT_MS))
+        }
+        AdmissionClass::Regular => None,
+    }
+}
+
+/// The account a connecting peer is counted as (security review 2026-11-10, GitHub #514).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerAccount {
+    /// UID 0: bounded only by the global capacity.
+    Root,
+    /// One unprivileged account per kernel UID.
+    Account(u32),
+    /// Any UID inside a subordinate range of `/etc/subuid` (or `(uid_t)-1`): one shared account.
+    Subordinate,
+}
+
+impl PeerAccount {
+    /// Classifies a kernel peer UID against the subordinate ranges.
+    #[must_use]
+    pub fn classify(peer_uid: u32, subordinate: &SubordinateIdRanges) -> Self {
+        if peer_uid == 0 {
+            Self::Root
+        } else if peer_uid == SUBORDINATE_BUCKET_KEY || subordinate.contains(peer_uid) {
+            Self::Subordinate
+        } else {
+            Self::Account(peer_uid)
+        }
+    }
+
+    /// The account of a UID without subordinate ranges (the previous one-UID-one-account rule).
+    #[must_use]
+    pub const fn of_uid(peer_uid: u32) -> Self {
+        if peer_uid == 0 {
+            Self::Root
+        } else {
+            Self::Account(peer_uid)
+        }
+    }
+
+    /// Key of the per-account quotas: the UID, `0` for root, [`SUBORDINATE_BUCKET_KEY`] for
+    /// every subordinate UID.
+    #[must_use]
+    pub const fn quota_key(&self) -> u32 {
+        match self {
+            Self::Root => 0,
+            Self::Account(uid) => *uid,
+            Self::Subordinate => SUBORDINATE_BUCKET_KEY,
+        }
+    }
+}
 
 /// How a connection was admitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,59 +300,99 @@ impl PeerConnectionLimiter {
         }
     }
 
-    /// Tries to admit one connection of `peer_uid`; the permit is released on drop.
+    /// Tries to admit one connection of `peer_uid` counted as [`PeerAccount::of_uid`]; the
+    /// permit is released on drop.
     ///
     /// # Errors
     ///
     /// Returns the [`ConnectionRejection`] reason when the peer must be refused.
     pub fn try_acquire(&self, peer_uid: u32) -> Result<PeerConnectionPermit, ConnectionRejection> {
-        let shared = &self.shared;
-        let mut state = shared.lock();
-        if state.total >= shared.capacity {
-            return Err(ConnectionRejection::GlobalCapacity);
-        }
-        if peer_uid != 0 {
-            if state.unprivileged >= shared.unprivileged_capacity {
-                return Err(ConnectionRejection::ReservedForPrivileged);
-            }
-            let held = state.per_uid.get(&peer_uid).copied().unwrap_or(0);
-            if held >= shared.per_uid_cap {
-                return Err(ConnectionRejection::PerUidCap);
-            }
-            state.per_uid.insert(peer_uid, held.saturating_add(1));
-            state.unprivileged = state.unprivileged.saturating_add(1);
-        }
-        state.total = state.total.saturating_add(1);
-        drop(state);
-        Ok(PeerConnectionPermit {
-            shared: Arc::clone(&self.shared),
-            peer_uid,
-            class: AdmissionClass::Regular,
-        })
+        self.try_acquire_account(PeerAccount::of_uid(peer_uid))
     }
 
-    /// Admits one auth-reserved connection of an unprivileged `peer_uid` (ADR 2026-10-12,
-    /// S-3); the permit is released on drop. Checked in order: the global capacity, the
-    /// unprivileged capacity, then the UID's reserved permits. Nothing changes on refusal.
+    /// Tries to admit one connection of `account`; the permit is released on drop. Root is
+    /// bounded by the global capacity only; an unprivileged account by the unprivileged
+    /// capacity and its own cap (`max_connections_per_uid`, or
+    /// [`SUBORDINATE_BUCKET_CONNECTIONS`] for all subordinate UIDs together).
     ///
     /// # Errors
     ///
-    /// [`ConnectionRejection::GlobalCapacity`], [`ConnectionRejection::ReservedForPrivileged`],
-    /// or [`ConnectionRejection::PerUidCap`] when the UID already holds
-    /// [`AUTH_RESERVED_CONNECTIONS_PER_UID`] reserved permits, and for root (no per-UID cap,
-    /// never reserved).
-    pub fn try_acquire_auth_reserve(
+    /// Returns the [`ConnectionRejection`] reason when the peer must be refused.
+    pub fn try_acquire_account(
         &self,
-        peer_uid: u32,
+        account: PeerAccount,
     ) -> Result<PeerConnectionPermit, ConnectionRejection> {
         let shared = &self.shared;
         let mut state = shared.lock();
         if state.total >= shared.capacity {
             return Err(ConnectionRejection::GlobalCapacity);
         }
-        if peer_uid == 0 {
-            return Err(ConnectionRejection::PerUidCap);
+        let key = match account {
+            PeerAccount::Root => None,
+            PeerAccount::Account(_) | PeerAccount::Subordinate => {
+                if state.unprivileged >= shared.unprivileged_capacity {
+                    return Err(ConnectionRejection::ReservedForPrivileged);
+                }
+                let key = account.quota_key();
+                let cap = if account == PeerAccount::Subordinate {
+                    SUBORDINATE_BUCKET_CONNECTIONS
+                } else {
+                    shared.per_uid_cap
+                };
+                let held = state.per_uid.get(&key).copied().unwrap_or(0);
+                if held >= cap {
+                    return Err(ConnectionRejection::PerUidCap);
+                }
+                state.per_uid.insert(key, held.saturating_add(1));
+                state.unprivileged = state.unprivileged.saturating_add(1);
+                Some(key)
+            }
+        };
+        state.total = state.total.saturating_add(1);
+        drop(state);
+        Ok(PeerConnectionPermit {
+            shared: Arc::clone(&self.shared),
+            peer_uid: account.quota_key(),
+            key,
+            class: AdmissionClass::Regular,
+        })
+    }
+
+    /// Admits one auth-reserved connection of an unprivileged `peer_uid` counted as
+    /// [`PeerAccount::of_uid`] (ADR 2026-10-12, S-3); see [`Self::try_acquire_auth_reserve_account`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_acquire_auth_reserve_account`].
+    pub fn try_acquire_auth_reserve(
+        &self,
+        peer_uid: u32,
+    ) -> Result<PeerConnectionPermit, ConnectionRejection> {
+        self.try_acquire_auth_reserve_account(PeerAccount::of_uid(peer_uid))
+    }
+
+    /// Admits one auth-reserved connection of an unprivileged `account` (ADR 2026-10-12,
+    /// S-3); the permit is released on drop. Checked in order: the global capacity, the
+    /// unprivileged capacity, then the account's reserved permits. Nothing changes on refusal.
+    ///
+    /// # Errors
+    ///
+    /// [`ConnectionRejection::GlobalCapacity`], [`ConnectionRejection::ReservedForPrivileged`],
+    /// or [`ConnectionRejection::PerUidCap`] when the account already holds
+    /// [`AUTH_RESERVED_CONNECTIONS_PER_UID`] reserved permits, for root (no per-UID cap, never
+    /// reserved) and for subordinate UIDs (never reserved, GitHub #514).
+    pub fn try_acquire_auth_reserve_account(
+        &self,
+        account: PeerAccount,
+    ) -> Result<PeerConnectionPermit, ConnectionRejection> {
+        let shared = &self.shared;
+        let mut state = shared.lock();
+        if state.total >= shared.capacity {
+            return Err(ConnectionRejection::GlobalCapacity);
         }
+        let PeerAccount::Account(peer_uid) = account else {
+            return Err(ConnectionRejection::PerUidCap);
+        };
         if state.unprivileged >= shared.unprivileged_capacity {
             return Err(ConnectionRejection::ReservedForPrivileged);
         }
@@ -287,6 +409,7 @@ impl PeerConnectionLimiter {
         Ok(PeerConnectionPermit {
             shared: Arc::clone(&self.shared),
             peer_uid,
+            key: Some(peer_uid),
             class: AdmissionClass::AuthReserve,
         })
     }
@@ -322,11 +445,14 @@ impl PeerConnectionLimiter {
 pub struct PeerConnectionPermit {
     shared: Arc<LimiterShared>,
     peer_uid: u32,
+    /// Key of the per-account map holding this permit; `None` for root.
+    key: Option<u32>,
     class: AdmissionClass,
 }
 
 impl PeerConnectionPermit {
-    /// Kernel peer UID this permit was granted to.
+    /// Kernel peer UID this permit was granted to ([`SUBORDINATE_BUCKET_KEY`] for the shared
+    /// subordinate account).
     #[must_use]
     pub const fn peer_uid(&self) -> u32 {
         self.peer_uid
@@ -343,21 +469,17 @@ impl Drop for PeerConnectionPermit {
     fn drop(&mut self) {
         let mut state = self.shared.lock();
         state.total = state.total.saturating_sub(1);
-        if self.peer_uid != 0 {
+        if let Some(key) = self.key {
             state.unprivileged = state.unprivileged.saturating_sub(1);
             let map = match self.class {
                 AdmissionClass::Regular => &mut state.per_uid,
                 AdmissionClass::AuthReserve => &mut state.reserved_per_uid,
             };
-            let remaining = map
-                .get(&self.peer_uid)
-                .copied()
-                .unwrap_or(0)
-                .saturating_sub(1);
+            let remaining = map.get(&key).copied().unwrap_or(0).saturating_sub(1);
             if remaining == 0 {
-                map.remove(&self.peer_uid);
+                map.remove(&key);
             } else {
-                map.insert(self.peer_uid, remaining);
+                map.insert(key, remaining);
             }
         }
     }

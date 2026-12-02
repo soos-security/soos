@@ -16,16 +16,20 @@ use crate::consensus::{
     MAX_CAMERA_WAKE_WAIT_MS,
 };
 use crate::error::DaemonError;
+use crate::event_gate::{
+    EventDrop, EventGate, EVENT_SEAT_CHECK_TIMEOUT_MS, EVIDENCE_HEADROOM_DIVISOR,
+};
 use crate::health::HealthState;
 use crate::inference::{InferenceGate, InferencePriority, RequestDeadline};
 use crate::limits::{
-    AdmissionClass, ConnectionRejection, PeerConnectionLimiter, PeerLimitsConfig,
-    AUTH_RESERVE_FIRST_REQUEST_TIMEOUT_MS,
+    first_request_timeout, AdmissionClass, ConnectionRejection, PeerAccount, PeerConnectionLimiter,
+    PeerLimitsConfig, AUTH_RESERVE_FIRST_REQUEST_TIMEOUT_MS,
 };
 use crate::lock_state::{
     LockStateBoard, LockStateView, ScanEnd, LOCK_STATE_MAX_REQUESTS_PER_SEC,
     LOCK_STATE_MAX_TRACKED_UIDS, LOCK_STATE_RATE_WINDOW_NS, LOCK_STATE_SESSION_CHECK_TIMEOUT_MS,
 };
+use crate::log_throttle::{LogPermit, LogThrottle};
 use crate::logging::short_request_id;
 use crate::peercred::{get_peer_credentials, verify_peer_credentials, PeerCredentials};
 use crate::pipeline::{
@@ -42,8 +46,14 @@ use crate::session_policy::{
     DEFAULT_PROC_ROOT,
 };
 use crate::shutdown::BlockingTasks;
+use crate::subordinate_ids::{
+    SubordinateIdRanges, SubordinateIdSource, DEFAULT_SUBUID_PATH, SUBUID_EXAMINE_TIMEOUT_MS,
+    SUBUID_RECHECK_INTERVAL_MS,
+};
 use soos_camera_v4l::{Frame, PixelFormat};
-use soos_evidence_store::{EvidenceFrame, EvidencePixelFormat, EvidenceStore, FrameMetadata};
+use soos_evidence_store::{
+    CapHeadroom, EvidenceFrame, EvidencePixelFormat, EvidenceStore, FrameMetadata,
+};
 use soos_policy::{ConsensusDecision, RateLimitConfig, RateLimiter};
 use soos_protocol::codec::{encode, encode_preview, CodecError};
 use soos_protocol::message::{decode_client_message, ClientMessage, FrameFormat};
@@ -101,8 +111,10 @@ pub fn stamp_response(
     }
 }
 
-/// Evidence reason recorded for a `PasswordFailed` event snapshot.
-pub const PASSWORD_FAILED_EVIDENCE_REASON: &str = "PasswordFailed";
+/// Prefix of the evidence reason recorded for a `PasswordFailed` event snapshot; the full
+/// reason is `PasswordFailed:<service>` (GitHub #529,
+/// [`crate::event_gate::password_failed_evidence_reason`]).
+pub const PASSWORD_FAILED_EVIDENCE_REASON: &str = crate::event_gate::PASSWORD_FAILED_REASON_PREFIX;
 
 /// Evidence reason recorded for the capture that vetoed a request as a presentation
 /// attack (GitHub #261 / PAD-14).
@@ -163,9 +175,16 @@ fn evidence_pixel_format(format: PixelFormat) -> EvidencePixelFormat {
 /// Seals one camera capture into the evidence store under `reason` (GitHub #181, #261).
 ///
 /// The caller checks the opt-in `evidence.enabled` gate; the store itself enforces it again
-/// together with `daily_cap_per_uid`, the global daily cap, AES-256-GCM encryption and the
-/// retention rotation. Failures are logged without any pixel data and never propagate.
-fn store_evidence_capture(store: &EvidenceStore, uid: u32, reason: &str, frame: &Frame) {
+/// together with `daily_cap_per_uid`, the global daily cap (less `headroom`, GitHub #514,
+/// #529), AES-256-GCM encryption and the retention rotation. Failures are logged without any
+/// pixel data and never propagate.
+fn store_evidence_capture(
+    store: &EvidenceStore,
+    uid: u32,
+    reason: &str,
+    frame: &Frame,
+    headroom: CapHeadroom,
+) {
     // GitHub #181: persist the frame with its dimensions and pixel format so the evidence
     // can be decoded later.
     let evidence = EvidenceFrame {
@@ -178,7 +197,7 @@ fn store_evidence_capture(store: &EvidenceStore, uid: u32, reason: &str, frame: 
         },
         data: &frame.data,
     };
-    match store.store_frame_snapshot(uid, reason, &evidence, None, None) {
+    match store.store_frame_snapshot_with_headroom(uid, reason, &evidence, headroom, None, None) {
         Ok(snap_res) => {
             info!(
                 uid = uid,
@@ -214,7 +233,13 @@ pub struct ConnectionDispatcher {
     preview_peer_source: Arc<dyn LogindSource>,
     inference: InferenceGate,
     peer_limits: PeerLimitsConfig,
-    event_limiter: tokio::sync::Mutex<RateLimiter>,
+    /// `PasswordFailed` admission: remote services, trust rule, per-account and per-service
+    /// quotas, seat check (GitHub #511, #514, #529).
+    event_gate: tokio::sync::Mutex<EventGate>,
+    /// Subordinate UID ranges: every UID inside one is one shared account (GitHub #514).
+    subordinate_ids: Arc<SubordinateIdSource>,
+    /// Bound on client-attributable connection rejection lines (GitHub #521).
+    rejection_log: LogThrottle,
     expected_embedding_model: Option<String>,
     /// Tracked spoof and `PasswordFailed` evidence writes, drained at shutdown (GitHub #287,
     /// #310).
@@ -243,8 +268,7 @@ impl ConnectionDispatcher {
         let peer_limits = PeerLimitsConfig::default();
         let connection_limiter =
             PeerConnectionLimiter::new(config.max_concurrent_connections, &peer_limits);
-        let event_limiter =
-            tokio::sync::Mutex::new(RateLimiter::new(peer_limits.event_rate_limit_config()));
+        let event_gate = tokio::sync::Mutex::new(EventGate::new(&peer_limits));
         let session_validator = if config.enforce_active_session {
             SessionValidator::with_sessions_dir(config.logind_sessions_dir.clone())
         } else {
@@ -269,7 +293,9 @@ impl ConnectionDispatcher {
             preview_peer_source,
             inference: InferenceGate::default(),
             peer_limits,
-            event_limiter,
+            event_gate,
+            subordinate_ids: Arc::new(SubordinateIdSource::new(PathBuf::from(DEFAULT_SUBUID_PATH))),
+            rejection_log: LogThrottle::default(),
             expected_embedding_model: None,
             evidence_writes: BlockingTasks::new(),
             lock_state: LockStateBoard::new(),
@@ -287,8 +313,7 @@ impl ConnectionDispatcher {
         let peer_limits = PeerLimitsConfig::default();
         let connection_limiter =
             PeerConnectionLimiter::new(config.max_concurrent_connections, &peer_limits);
-        let event_limiter =
-            tokio::sync::Mutex::new(RateLimiter::new(peer_limits.event_rate_limit_config()));
+        let event_gate = tokio::sync::Mutex::new(EventGate::new(&peer_limits));
         let session_validator = if config.enforce_active_session {
             SessionValidator::with_sessions_dir(config.logind_sessions_dir.clone())
         } else {
@@ -313,7 +338,9 @@ impl ConnectionDispatcher {
             preview_peer_source,
             inference: InferenceGate::default(),
             peer_limits,
-            event_limiter,
+            event_gate,
+            subordinate_ids: Arc::new(SubordinateIdSource::new(PathBuf::from(DEFAULT_SUBUID_PATH))),
+            rejection_log: LogThrottle::default(),
             expected_embedding_model: None,
             evidence_writes: BlockingTasks::new(),
             lock_state: LockStateBoard::new(),
@@ -437,10 +464,67 @@ impl ConnectionDispatcher {
     pub fn with_peer_limits(mut self, limits: PeerLimitsConfig) -> Self {
         self.connection_limiter =
             PeerConnectionLimiter::new(self.config.max_concurrent_connections, &limits);
-        self.event_limiter =
-            tokio::sync::Mutex::new(RateLimiter::new(limits.event_rate_limit_config()));
+        self.event_gate = tokio::sync::Mutex::new(EventGate::new(&limits));
         self.peer_limits = limits;
         self
+    }
+
+    /// Overrides the subordinate UID source (default: [`DEFAULT_SUBUID_PATH`], GitHub #514).
+    #[must_use]
+    pub fn with_subordinate_id_source(mut self, source: SubordinateIdSource) -> Self {
+        self.subordinate_ids = Arc::new(source);
+        self
+    }
+
+    /// Overrides the connection-rejection log throttle (default: [`LogThrottle::default`],
+    /// GitHub #521).
+    #[must_use]
+    pub fn with_rejection_log_throttle(mut self, throttle: LogThrottle) -> Self {
+        self.rejection_log = throttle;
+        self
+    }
+
+    /// Runs `emit` with the number of lines suppressed since the last emitted one, unless the
+    /// rejection log budget of the current window is spent (GitHub #521).
+    fn log_rejection(&self, emit: impl FnOnce(u64)) {
+        if let LogPermit::Emit { suppressed } = self.rejection_log.permit() {
+            emit(suppressed);
+        }
+    }
+
+    /// Current subordinate UID ranges (GitHub #514) without file I/O on a Tokio worker: the
+    /// published ranges while younger than [`SUBUID_RECHECK_INTERVAL_MS`], otherwise one
+    /// bounded examination on the blocking pool. A failed or late examination keeps the last
+    /// published ranges, the source's own "keep the last good set" rule.
+    async fn subordinate_ranges(&self) -> Arc<SubordinateIdRanges> {
+        let max_age = Duration::from_millis(SUBUID_RECHECK_INTERVAL_MS);
+        if let Some(ranges) = self.subordinate_ids.cached_if_fresh(max_age) {
+            return ranges;
+        }
+        let source = Arc::clone(&self.subordinate_ids);
+        match timeout(
+            Duration::from_millis(SUBUID_EXAMINE_TIMEOUT_MS),
+            tokio::task::spawn_blocking(move || source.current()),
+        )
+        .await
+        {
+            Ok(Ok(ranges)) => ranges,
+            Ok(Err(_)) | Err(_) => self.subordinate_ids.cached(),
+        }
+    }
+
+    /// Serves one accepted connection and logs a failed handler through the rejection log
+    /// throttle (the accept loop's entry point, GitHub #521).
+    pub async fn serve_connection(&self, stream: UnixStream) {
+        if let Err(err) = self.handle_connection(stream).await {
+            self.log_rejection(|suppressed| {
+                warn!(
+                    error = %err,
+                    suppressed,
+                    "Connection handler finished with error"
+                );
+            });
+        }
     }
 
     /// Returns the active per-peer limits.
@@ -481,24 +565,38 @@ impl ConnectionDispatcher {
                 return Err(err);
             }
         };
+        // GitHub #514: every UID inside a subordinate range is one shared account.
+        let ranges = self.subordinate_ranges().await;
+        let account = PeerAccount::classify(peer.uid, ranges.as_ref());
         // ADR 2026-10-12 (S-3): a UID at its regular cap may still open one auth-reserved
         // connection, usable only by one `Auth` request (preview clients never starve the
         // user-level lock screen).
-        let admitted = match self.connection_limiter.try_acquire(peer.uid) {
-            Err(ConnectionRejection::PerUidCap) => self
-                .connection_limiter
-                .try_acquire_auth_reserve(peer.uid)
-                .map_err(|_| ConnectionRejection::PerUidCap),
-            other => other,
+        // GitHub #514: all subordinate UIDs share one bucket of one regular permit and never
+        // get the reserve; for root and a regular account the UID entry points count the
+        // peer exactly as `PeerAccount::of_uid` (equal to `account` outside the subordinate
+        // case).
+        let admitted = if account == PeerAccount::Subordinate {
+            self.connection_limiter.try_acquire_account(account)
+        } else {
+            match self.connection_limiter.try_acquire(peer.uid) {
+                Err(ConnectionRejection::PerUidCap) => self
+                    .connection_limiter
+                    .try_acquire_auth_reserve(peer.uid)
+                    .map_err(|_| ConnectionRejection::PerUidCap),
+                other => other,
+            }
         };
         let permit = match admitted {
             Ok(permit) => permit,
             Err(rejection) => {
-                warn!(
-                    peer_uid = peer.uid,
-                    reason = %rejection,
-                    "Connection limit reached; closing connection"
-                );
+                self.log_rejection(|suppressed| {
+                    warn!(
+                        peer_uid = peer.uid,
+                        reason = %rejection,
+                        suppressed,
+                        "Connection limit reached; closing connection"
+                    );
+                });
                 return Err(DaemonError::ConcurrencyLimitReached);
             }
         };
@@ -515,19 +613,25 @@ impl ConnectionDispatcher {
         let mut preview_state = PreviewPeerState::default();
         loop {
             if requests_processed >= self.peer_limits.max_requests_per_connection {
-                info!(
-                    peer_uid = peer.uid,
-                    requests = requests_processed,
-                    "Per-connection request cap reached; closing connection"
-                );
+                self.log_rejection(|suppressed| {
+                    info!(
+                        peer_uid = peer.uid,
+                        requests = requests_processed,
+                        suppressed,
+                        "Per-connection request cap reached; closing connection"
+                    );
+                });
                 break;
             }
             if opened_at.elapsed() >= self.peer_limits.max_connection_lifetime {
-                info!(
-                    peer_uid = peer.uid,
-                    requests = requests_processed,
-                    "Connection lifetime cap reached; closing connection"
-                );
+                self.log_rejection(|suppressed| {
+                    info!(
+                        peer_uid = peer.uid,
+                        requests = requests_processed,
+                        suppressed,
+                        "Connection lifetime cap reached; closing connection"
+                    );
+                });
                 break;
             }
 
@@ -536,9 +640,23 @@ impl ConnectionDispatcher {
             // producing a fully encoded in-memory response buffer (Option<Vec<u8>>).
             // Zero response bytes are written during this phase, guaranteeing that async cancellation
             // upon timeout will never leave partial response bytes on the wire.
+            // GitHub #558: root peers and the auth reserve must deliver their first frame
+            // quickly; later requests of a persistent connection keep `connection_timeout`.
+            let first_frame_timeout = if requests_processed == 0 {
+                first_request_timeout(peer.uid, admission)
+            } else {
+                None
+            };
             let res = timeout(
                 self.config.connection_timeout,
-                self.read_and_process(&mut stream, peer, admission, &mut preview_state),
+                self.read_and_process(
+                    &mut stream,
+                    peer,
+                    account,
+                    admission,
+                    first_frame_timeout,
+                    &mut preview_state,
+                ),
             )
             .await;
 
@@ -556,7 +674,9 @@ impl ConnectionDispatcher {
                 }
                 Err(_) => {
                     if requests_processed == 0 {
-                        warn!("Connection timed out");
+                        self.log_rejection(|suppressed| {
+                            warn!(peer_uid = peer.uid, suppressed, "Connection timed out");
+                        });
                         return Err(DaemonError::Timeout);
                     } else {
                         // After servicing requests, client went idle past timeout; disconnect gracefully.
@@ -591,7 +711,9 @@ impl ConnectionDispatcher {
         &self,
         stream: &mut UnixStream,
         peer: PeerCredentials,
+        account: PeerAccount,
         admission: AdmissionClass,
+        first_frame_timeout: Option<Duration>,
         preview_state: &mut PreviewPeerState,
     ) -> Result<ProcessedOutput, DaemonError> {
         // Start of the outer `connection_timeout` window for this request: every later budget
@@ -600,22 +722,31 @@ impl ConnectionDispatcher {
 
         // Step 1: Peer credentials were extracted once via SO_PEERCRED at admission.
 
-        // Steps 2-3: bounded frame read. An auth-reserved connection must deliver its whole
-        // first request within `AUTH_RESERVE_FIRST_REQUEST_TIMEOUT_MS` (nested inside the
-        // outer `connection_timeout`, ADR 2026-10-12 S-3).
-        let body_buffer = if admission == AdmissionClass::AuthReserve {
-            match timeout(
-                Duration::from_millis(AUTH_RESERVE_FIRST_REQUEST_TIMEOUT_MS),
-                read_client_frame(stream),
-            )
-            .await
-            {
+        // Steps 2-3: bounded frame read. The first frame of a root peer or of an auth-reserved
+        // connection must be complete within `first_request_timeout` (nested inside the outer
+        // `connection_timeout`; ADR 2026-10-12 S-3, GitHub #558).
+        let body_buffer = if let Some(window) = first_frame_timeout {
+            // The auth-reserved connection keeps its named window (ADR 2026-10-12 S-3); it
+            // equals `first_request_timeout(_, AuthReserve)`.
+            let read = if admission == AdmissionClass::AuthReserve {
+                timeout(
+                    Duration::from_millis(AUTH_RESERVE_FIRST_REQUEST_TIMEOUT_MS),
+                    read_client_frame(stream),
+                )
+                .await
+            } else {
+                timeout(window, read_client_frame(stream)).await
+            };
+            match read {
                 Ok(read) => read?,
                 Err(_) => {
-                    warn!(
-                        peer_uid = peer.uid,
-                        "Auth-reserved connection sent no complete request in time; closing connection"
-                    );
+                    self.log_rejection(|suppressed| {
+                        warn!(
+                            peer_uid = peer.uid,
+                            suppressed,
+                            "Connection sent no complete first request in time; closing connection"
+                        );
+                    });
                     return Err(DaemonError::Timeout);
                 }
             }
@@ -636,7 +767,14 @@ impl ConnectionDispatcher {
                 message
             }
             Err(err) => {
-                warn!(error = %err, "Rejected client message; closing connection");
+                self.log_rejection(|suppressed| {
+                    warn!(
+                        peer_uid = peer.uid,
+                        error = %err,
+                        suppressed,
+                        "Rejected client message; closing connection"
+                    );
+                });
                 return Err(DaemonError::Protocol(format!(
                     "Rejected client frame: {err}"
                 )));
@@ -648,10 +786,13 @@ impl ConnectionDispatcher {
         if admission == AdmissionClass::AuthReserve
             && !matches!(&message, ClientMessage::Request(req) if req.kind == RequestKind::Auth)
         {
-            warn!(
-                peer_uid = peer.uid,
-                "Non-Auth message on the auth-reserved connection; closing connection"
-            );
+            self.log_rejection(|suppressed| {
+                warn!(
+                    peer_uid = peer.uid,
+                    suppressed,
+                    "Non-Auth message on the auth-reserved connection; closing connection"
+                );
+            });
             return Err(DaemonError::Protocol(
                 "Only Auth is admitted on the auth-reserved connection".into(),
             ));
@@ -670,7 +811,7 @@ impl ConnectionDispatcher {
                 })
             }
             ClientMessage::Event(event) => {
-                self.handle_event(peer.uid, event).await?;
+                self.handle_event(account, peer.uid, event).await?;
                 Ok(ProcessedOutput {
                     encoded_response: None,
                     completion_error: None,
@@ -680,84 +821,131 @@ impl ConnectionDispatcher {
         }
     }
 
-    async fn handle_event(&self, peer_uid: u32, event: Event) -> Result<(), DaemonError> {
+    async fn handle_event(
+        &self,
+        account: PeerAccount,
+        peer_uid: u32,
+        event: Event,
+    ) -> Result<(), DaemonError> {
         if event.version != CURRENT_VERSION {
-            warn!(version = event.version, "Unsupported event version");
+            self.log_rejection(|suppressed| {
+                warn!(
+                    peer_uid,
+                    version = event.version,
+                    suppressed,
+                    "Unsupported event version"
+                );
+            });
             return Err(DaemonError::Protocol("Unsupported event version".into()));
         }
-
-        if event.kind == EventKind::PasswordFailed {
-            // Per-peer-UID event quota (GitHub #175 hardening): bounds how often any peer,
-            // root included, can make the daemon capture an evidence snapshot.
-            // Trust model (AI/DECISIONS.md, GitHub #175): a root peer (sudo, su, login,
-            // gdm-session-worker) may report for any UID; any other peer only for itself.
-            if peer_uid != 0 && event.uid.is_some_and(|claimed| claimed != peer_uid) {
-                warn!(
-                    peer_uid = peer_uid,
-                    claimed_uid = ?event.uid,
-                    "Unprivileged peer reported an event for another UID; dropping event"
-                );
-                return Ok(());
-            }
-            if !self.event_within_quota(peer_uid).await {
-                return Ok(());
-            }
-            let target_uid = event.uid.unwrap_or(peer_uid);
-            info!(
-                peer_uid = peer_uid,
-                target_uid = target_uid,
-                "Processing telemetry auth failure event"
-            );
-            if let Some(ref pipe) = self.pipeline {
-                if pipe.evidence_store.config().enabled {
-                    if let Some(frame) = pipe.camera.latest_frame() {
-                        // GitHub #310: encryption, fsync and the retention `flock` are
-                        // blocking; run them on the blocking pool, tracked in the same set as
-                        // the spoof evidence writes so that shutdown drains them, and never on
-                        // a Tokio worker.
-                        let store = Arc::clone(&pipe.evidence_store);
-                        self.evidence_writes.spawn_blocking(move || {
-                            store_evidence_capture(
-                                &store,
-                                target_uid,
-                                PASSWORD_FAILED_EVIDENCE_REASON,
-                                &frame,
-                            );
-                        });
-                    } else {
-                        warn!("No camera capture available for evidence snapshot");
-                    }
-                }
-            }
+        if event.kind != EventKind::PasswordFailed {
+            return Ok(());
         }
 
-        Ok(())
-    }
+        // GitHub #529: with evidence enabled, the camera is checked before any quota is
+        // consumed, so events sent while no capture exists cannot use up the quota that a
+        // later failure (camera warm) needs. `latest_frame` only clones an `Arc`.
+        let evidence_pipe = self
+            .pipeline
+            .as_ref()
+            .filter(|pipe| pipe.evidence_store.config().enabled);
+        let frame = match evidence_pipe {
+            Some(pipe) => match pipe.camera.latest_frame() {
+                Some(frame) => Some(frame),
+                None => {
+                    self.log_rejection(|suppressed| {
+                        warn!(
+                            peer_uid,
+                            suppressed, "No camera capture available for evidence snapshot"
+                        );
+                    });
+                    return Ok(());
+                }
+            },
+            None => None,
+        };
 
-    /// Records one `PasswordFailed` event of `peer_uid` against the per-peer quota.
-    ///
-    /// Returns `false` (event dropped, fail closed) when the quota is exhausted, the
-    /// limiter table is full, or the monotonic clock is unavailable.
-    async fn event_within_quota(&self, peer_uid: u32) -> bool {
         let now_ns = match self.now_nanos() {
             Ok(ns) => ns,
             Err(err) => {
                 warn!(error = %err, "Monotonic clock unavailable; dropping event");
-                return false;
+                return Ok(());
             }
         };
-        let mut limiter = self.event_limiter.lock().await;
-        match limiter.check_and_record(peer_uid, now_ns) {
-            Ok(()) => true,
-            Err(err) => {
-                warn!(
-                    peer_uid = peer_uid,
-                    error = %err,
-                    "Event quota exceeded for peer; dropping PasswordFailed event"
-                );
-                false
+        // Trust model (ADR 2026-09-30, refined by ADR 2026-11-20): remote-login services never
+        // capture; an unprivileged peer reports only for itself and only from a local seat
+        // session; quotas are per account, and per PAM service and target UID for root peers.
+        // The gate decides under its mutex without I/O: the seat predicate only records which
+        // UID must own a local seat session (asked after the quota, as before). The logind
+        // directory scan then runs on the blocking pool after the mutex is released (candid
+        // review of 2026-12-02); a failed or late scan means no seat session (fail closed).
+        let mut seat_check: Option<u32> = None;
+        let mut admitted =
+            self.event_gate
+                .lock()
+                .await
+                .admit(account, peer_uid, &event, now_ns, |uid| {
+                    seat_check = Some(uid);
+                    true
+                });
+        if let (Ok(_), Some(uid)) = (&admitted, seat_check) {
+            let validator = self.session_validator.clone();
+            let seat = timeout(
+                Duration::from_millis(EVENT_SEAT_CHECK_TIMEOUT_MS),
+                tokio::task::spawn_blocking(move || validator.has_local_seat_session(uid)),
+            )
+            .await;
+            if !matches!(seat, Ok(Ok(true))) {
+                admitted = Err(EventDrop::NoLocalSeatSession);
             }
         }
+        let capture = match admitted {
+            Ok(capture) => capture,
+            Err(reason) => {
+                if reason == EventDrop::RemoteService {
+                    debug!(
+                        peer_uid,
+                        "Event from a remote-login service; no evidence capture"
+                    );
+                } else {
+                    self.log_rejection(|suppressed| {
+                        warn!(
+                            peer_uid,
+                            claimed_uid = ?event.uid,
+                            reason = reason.as_str(),
+                            suppressed,
+                            "Dropping auth failure event"
+                        );
+                    });
+                }
+                return Ok(());
+            }
+        };
+        info!(
+            peer_uid = peer_uid,
+            target_uid = capture.target_uid,
+            "Processing telemetry auth failure event"
+        );
+        if let (Some(pipe), Some(frame)) = (evidence_pipe, frame) {
+            // GitHub #310: encryption, fsync and the retention `flock` are blocking; run them
+            // on the blocking pool, tracked in the same set as the spoof evidence writes so
+            // that shutdown drains them, and never on a Tokio worker. GitHub #514/#529: these
+            // captures leave the last slots of both daily caps to the reasons the daemon
+            // observed itself.
+            let store = Arc::clone(&pipe.evidence_store);
+            let headroom = CapHeadroom::fraction(
+                store.config().daily_cap_per_uid,
+                store.daily_cap_total(),
+                EVIDENCE_HEADROOM_DIVISOR,
+            );
+            let target_uid = capture.target_uid;
+            let reason = capture.reason;
+            self.evidence_writes.spawn_blocking(move || {
+                store_evidence_capture(&store, target_uid, &reason, &frame, headroom);
+            });
+        }
+
+        Ok(())
     }
 
     async fn handle_request(
@@ -770,7 +958,14 @@ impl ConnectionDispatcher {
     ) -> Result<ResponseOutput, DaemonError> {
         // Step 5a: Wire protocol validation (version and bounded fields)
         if let Err(val_err) = req.validate() {
-            warn!(error = %val_err, "Request wire validation failed; rejecting with ProtocolError");
+            self.log_rejection(|suppressed| {
+                warn!(
+                    peer_uid,
+                    error = %val_err,
+                    suppressed,
+                    "Request wire validation failed; rejecting with ProtocolError"
+                );
+            });
             let encoded = self.build_response(
                 req.request_id,
                 Verdict::ProtocolError,
@@ -816,11 +1011,14 @@ impl ConnectionDispatcher {
                     peer_uid,
                     requested_uid,
                 } => {
-                    warn!(
-                        peer_uid = peer_uid,
-                        target_uid = requested_uid,
-                        "Peer UID mismatch detected; rejecting"
-                    );
+                    self.log_rejection(|suppressed| {
+                        warn!(
+                            peer_uid = peer_uid,
+                            target_uid = requested_uid,
+                            suppressed,
+                            "Peer UID mismatch detected; rejecting"
+                        );
+                    });
                     (Verdict::ProtocolError, ReasonClass::UidMismatch)
                 }
                 _ => (Verdict::ProtocolError, ReasonClass::MalformedRequest),
@@ -849,12 +1047,15 @@ impl ConnectionDispatcher {
             Ok(())
         };
         if let Err(denial) = session_check {
-            warn!(
-                peer_uid = peer_uid,
-                target_uid = req.uid_hint,
-                reason = denial.as_str(),
-                "Local-session policy refused auth request; password fallback"
-            );
+            self.log_rejection(|suppressed| {
+                warn!(
+                    peer_uid = peer_uid,
+                    target_uid = req.uid_hint,
+                    reason = denial.as_str(),
+                    suppressed,
+                    "Local-session policy refused auth request; password fallback"
+                );
+            });
             let encoded = self.build_response(
                 req.request_id,
                 Verdict::ProtocolError,
@@ -895,11 +1096,14 @@ impl ConnectionDispatcher {
         };
 
         if req.deadline_monotonic_ns > 0 && now_ns >= req.deadline_monotonic_ns {
-            warn!(
-                now_ns = now_ns,
-                deadline = req.deadline_monotonic_ns,
-                "Request exceeded monotonic deadline before processing"
-            );
+            self.log_rejection(|suppressed| {
+                warn!(
+                    now_ns = now_ns,
+                    deadline = req.deadline_monotonic_ns,
+                    suppressed,
+                    "Request exceeded monotonic deadline before processing"
+                );
+            });
             let encoded =
                 self.build_response(req.request_id, Verdict::Unavailable, ReasonClass::Timeout)?;
             return Ok(ResponseOutput {
@@ -944,14 +1148,17 @@ impl ConnectionDispatcher {
                     enrolled_template.embedding.len(),
                 );
                 if binding == TemplateModelBinding::Foreign {
-                    warn!(
-                        uid = req.uid_hint,
-                        template_model = ?enrolled_template.model_id,
-                        template_dimension = enrolled_template.embedding.len(),
-                        loaded_model = %expected,
-                        "Enrolled template was recorded with a different embedding model; \
-                         re-enrollment required, returning Unavailable"
-                    );
+                    self.log_rejection(|suppressed| {
+                        warn!(
+                            uid = req.uid_hint,
+                            template_model = ?enrolled_template.model_id,
+                            template_dimension = enrolled_template.embedding.len(),
+                            loaded_model = %expected,
+                            suppressed,
+                            "Enrolled template was recorded with a different embedding model; \
+                             re-enrollment required, returning Unavailable"
+                        );
+                    });
                     let encoded = self.build_response(
                         req.request_id,
                         Verdict::Unavailable,
@@ -977,12 +1184,15 @@ impl ConnectionDispatcher {
                 )
                 .await;
                 if !binding.is_usable() {
-                    warn!(
-                        uid = req.uid_hint,
-                        binding = ?binding,
-                        "Enrolled template belongs to an account that no longer owns this UID; \
-                         re-enrollment required, returning Unavailable"
-                    );
+                    self.log_rejection(|suppressed| {
+                        warn!(
+                            uid = req.uid_hint,
+                            binding = ?binding,
+                            suppressed,
+                            "Enrolled template belongs to an account that no longer owns this \
+                             UID; re-enrollment required, returning Unavailable"
+                        );
+                    });
                     let encoded = self.build_response(
                         req.request_id,
                         Verdict::Unavailable,
@@ -1005,11 +1215,14 @@ impl ConnectionDispatcher {
             {
                 let mut engine = pipe.policy.write().await;
                 if let Err(err) = engine.record_attempt(req.uid_hint, now_ns) {
-                    warn!(
-                        uid = req.uid_hint,
-                        error = %err,
-                        "UID has exceeded rate limit quota; rejecting request immediately"
-                    );
+                    self.log_rejection(|suppressed| {
+                        warn!(
+                            uid = req.uid_hint,
+                            error = %err,
+                            suppressed,
+                            "UID has exceeded rate limit quota; rejecting request immediately"
+                        );
+                    });
                     let encoded = self.build_response(
                         req.request_id,
                         Verdict::ProtocolError,
@@ -1027,10 +1240,14 @@ impl ConnectionDispatcher {
             let enrolled_template = match template_lookup {
                 Ok(Some(tmpl)) => tmpl,
                 Ok(None) => {
-                    info!(
-                        uid = req.uid_hint,
-                        "Target UID is not enrolled; returning Unavailable"
-                    );
+                    // GitHub #521: every subordinate UID has its own attempt quota, so this
+                    // line is bounded by the rejection throttle, not by the quota.
+                    self.log_rejection(|suppressed| {
+                        info!(
+                            uid = req.uid_hint,
+                            suppressed, "Target UID is not enrolled; returning Unavailable"
+                        );
+                    });
                     let encoded = self.build_response(
                         req.request_id,
                         Verdict::Unavailable,
@@ -1042,11 +1259,14 @@ impl ConnectionDispatcher {
                     });
                 }
                 Err(err) => {
-                    warn!(
-                        error = %err,
-                        uid = req.uid_hint,
-                        "Biometric store error retrieving template"
-                    );
+                    self.log_rejection(|suppressed| {
+                        warn!(
+                            error = %err,
+                            uid = req.uid_hint,
+                            suppressed,
+                            "Biometric store error retrieving template"
+                        );
+                    });
                     let encoded = self.build_response(
                         req.request_id,
                         Verdict::Unavailable,
@@ -1147,6 +1367,14 @@ impl ConnectionDispatcher {
                     reason,
                     completion_error,
                 } => {
+                    // Outcome line of a reserved attempt (GitHub #521): bounded by the
+                    // per-UID attempt quota of an enrolled account, never throttled.
+                    info!(
+                        uid = req.uid_hint,
+                        verdict = ?verdict,
+                        reason = ?reason,
+                        "Face verification aborted before a decision"
+                    );
                     scan.finish(ScanEnd::NotRecognized, self.now_nanos().ok());
                     let encoded = self.build_response(req.request_id, verdict, reason)?;
                     return Ok(ResponseOutput {
@@ -1189,6 +1417,18 @@ impl ConnectionDispatcher {
                     decision.verdict()
                 }
             };
+            // Outcome line of a reserved attempt that reached no consensus (GitHub #521: the
+            // per-response line is `debug` now). The spoof veto has its own line in the
+            // consensus loop. Bounded by the attempt quota, never throttled.
+            if matches!(decision, ConsensusDecision::Pending(_)) {
+                info!(
+                    uid = req.uid_hint,
+                    captures_evaluated = frames_evaluated,
+                    verdict = ?final_verdict,
+                    reason = ?final_reason,
+                    "Face verification reached no consensus; refusing authentication"
+                );
+            }
 
             // 8f-1: Settle the lock-screen state: only `Allow` is `Recognized` (read as
             // `Idle`); every other verdict collapses into `NotRecognized` (GitHub #380).
@@ -1220,10 +1460,13 @@ impl ConnectionDispatcher {
         }
 
         // Fail-closed fallback: never authorize authentication without an initialized pipeline
-        warn!(
-            request_id = %short_request_id(&req.request_id),
-            "Rejecting authentication request: daemon pipeline is not initialized"
-        );
+        self.log_rejection(|suppressed| {
+            warn!(
+                request_id = %short_request_id(&req.request_id),
+                suppressed,
+                "Rejecting authentication request: daemon pipeline is not initialized"
+            );
+        });
         let encoded = self.build_response(
             req.request_id,
             Verdict::Unavailable,
@@ -1318,7 +1561,13 @@ impl ConnectionDispatcher {
         );
         let store = Arc::clone(&pipe.evidence_store);
         self.evidence_writes.spawn_blocking(move || {
-            store_evidence_capture(&store, target_uid, PAD_FAILED_EVIDENCE_REASON, &frame);
+            store_evidence_capture(
+                &store,
+                target_uid,
+                PAD_FAILED_EVIDENCE_REASON,
+                &frame,
+                CapHeadroom::NONE,
+            );
         });
     }
 
@@ -1344,12 +1593,15 @@ impl ConnectionDispatcher {
         preview_state: &mut PreviewPeerState,
     ) -> Result<ResponseOutput, DaemonError> {
         if let Err(denied) = authorize_preview(&self.preview, peer_uid, req.uid_hint) {
-            warn!(
-                peer_uid = peer_uid,
-                target_uid = req.uid_hint,
-                reason = %denied,
-                "Preview request refused by authorization policy"
-            );
+            self.log_rejection(|suppressed| {
+                warn!(
+                    peer_uid = peer_uid,
+                    target_uid = req.uid_hint,
+                    reason = %denied,
+                    suppressed,
+                    "Preview request refused by authorization policy"
+                );
+            });
             let encoded = self.build_response(
                 req.request_id,
                 Verdict::ProtocolError,
@@ -1375,28 +1627,37 @@ impl ConnectionDispatcher {
                     (origin, placement)
                 }
                 Err(_) => {
-                    warn!(
-                        peer_uid = peer_uid,
-                        "Preview peer cgroup unreadable or malformed; refusing preview request"
-                    );
+                    self.log_rejection(|suppressed| {
+                        warn!(
+                            peer_uid = peer_uid,
+                            suppressed,
+                            "Preview peer cgroup unreadable or malformed; refusing preview request"
+                        );
+                    });
                     return self.refuse_preview(req);
                 }
             }
         };
 
         if origin == PreviewPeerOrigin::RemoteCompanion && !self.preview.remote_view {
-            warn!(
-                peer_uid = peer_uid,
-                "Preview request from soos-remote refused: [preview] remote_view is false"
-            );
+            self.log_rejection(|suppressed| {
+                warn!(
+                    peer_uid = peer_uid,
+                    suppressed,
+                    "Preview request from soos-remote refused: [preview] remote_view is false"
+                );
+            });
             return self.refuse_preview(req);
         }
 
         if peer_uid != 0 && !self.session_validator.has_local_seat_session(peer_uid) {
-            warn!(
-                peer_uid = peer_uid,
-                "Preview peer has no active local seat session; refusing preview request"
-            );
+            self.log_rejection(|suppressed| {
+                warn!(
+                    peer_uid = peer_uid,
+                    suppressed,
+                    "Preview peer has no active local seat session; refusing preview request"
+                );
+            });
             let encoded = self.build_response(
                 req.request_id,
                 Verdict::ProtocolError,
@@ -1416,11 +1677,14 @@ impl ConnectionDispatcher {
                 .session_policy
                 .authorize_preview_placement(peer_uid, &placement)
             {
-                warn!(
-                    peer_uid = peer_uid,
-                    reason = denial.as_str(),
-                    "Preview peer placement refused; refusing preview request"
-                );
+                self.log_rejection(|suppressed| {
+                    warn!(
+                        peer_uid = peer_uid,
+                        reason = denial.as_str(),
+                        suppressed,
+                        "Preview peer placement refused; refusing preview request"
+                    );
+                });
                 return self.refuse_preview(req);
             }
         }
@@ -1444,11 +1708,14 @@ impl ConnectionDispatcher {
         {
             let mut limiter = self.preview_limiter.lock().await;
             if let Err(err) = limiter.check_and_record(peer_uid, now_ns) {
-                warn!(
-                    peer_uid = peer_uid,
-                    error = %err,
-                    "Preview request quota exceeded; refusing preview request"
-                );
+                self.log_rejection(|suppressed| {
+                    warn!(
+                        peer_uid = peer_uid,
+                        error = %err,
+                        suppressed,
+                        "Preview request quota exceeded; refusing preview request"
+                    );
+                });
                 let encoded = self.build_response(
                     req.request_id,
                     Verdict::ProtocolError,
@@ -1529,10 +1796,13 @@ impl ConnectionDispatcher {
         let encoded = match encode_preview(&preview_resp) {
             Ok(bytes) => Zeroizing::new(bytes),
             Err(CodecError::MessageTooLarge { .. }) => {
-                warn!(
-                    peer_uid = peer_uid,
-                    "Preview frame exceeds the preview message limit; sending an empty preview"
-                );
+                self.log_rejection(|suppressed| {
+                    warn!(
+                        peer_uid = peer_uid,
+                        suppressed,
+                        "Preview frame exceeds the preview message limit; sending an empty preview"
+                    );
+                });
                 Zeroizing::new(encode_preview(&empty_preview())?)
             }
             Err(err) => return Err(err.into()),
@@ -1598,7 +1868,9 @@ impl ConnectionDispatcher {
     ) -> Result<Zeroizing<Vec<u8>>, DaemonError> {
         let resp = stamp_response(request_id, verdict, reason_class, self.now_nanos());
 
-        info!(
+        // GitHub #521: one line per response would let any peer flood the journal; the
+        // security outcomes have their own lines (consensus, spoof veto, refusals).
+        debug!(
             verdict = ?resp.verdict,
             reason = ?resp.reason_class,
             "Rendered authentication response"
@@ -1619,7 +1891,9 @@ impl ConnectionDispatcher {
         })
         .await
         .map_err(|_| {
-            warn!("Response transmission timed out");
+            self.log_rejection(|suppressed| {
+                warn!(suppressed, "Response transmission timed out");
+            });
             DaemonError::Timeout
         })?
         .map_err(DaemonError::Io)?;
@@ -1655,7 +1929,8 @@ async fn read_client_frame(stream: &mut UnixStream) -> Result<Vec<u8>, DaemonErr
     })?;
 
     if declared_size > MAX_MESSAGE_SIZE || declared_size == 0 {
-        warn!(
+        // GitHub #521: logged once, throttled, by the connection handler's caller.
+        debug!(
             declared_size = declared_size,
             max = MAX_MESSAGE_SIZE,
             "Rejected oversized message"

@@ -120,6 +120,41 @@ impl DailyCounters {
     }
 }
 
+/// Slots of the daily caps a write must leave free (security review 2026-11-10, batch 12:
+/// GitHub #514, #529).
+///
+/// `soos-daemon` stores `PasswordFailed` snapshots, which unprivileged or remote parties can
+/// trigger, with a headroom, and `PadFailed` snapshots (a presentation attack the daemon itself
+/// observed) without one, so a flood of the former can never use the last slots of a day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CapHeadroom {
+    /// Slots of the per-UID daily cap that must stay free.
+    pub per_uid: u32,
+    /// Slots of the global daily cap that must stay free.
+    pub total: u32,
+}
+
+impl CapHeadroom {
+    /// No headroom: every slot of both caps is usable.
+    pub const NONE: Self = Self {
+        per_uid: 0,
+        total: 0,
+    };
+
+    /// Keeps `cap / divisor` of each cap free (integer division); a zero `divisor` is
+    /// [`Self::NONE`].
+    #[must_use]
+    pub const fn fraction(per_uid_cap: u32, total_cap: u32, divisor: u32) -> Self {
+        match (
+            per_uid_cap.checked_div(divisor),
+            total_cap.checked_div(divisor),
+        ) {
+            (Some(per_uid), Some(total)) => Self { per_uid, total },
+            _ => Self::NONE,
+        }
+    }
+}
+
 /// Primary evidence store engine.
 pub struct EvidenceStore {
     config: EvidenceConfig,
@@ -391,6 +426,7 @@ impl EvidenceStore {
             reason,
             None,
             image_data,
+            CapHeadroom::NONE,
             date_override,
             timestamp_override,
         )
@@ -415,22 +451,55 @@ impl EvidenceStore {
         date_override: Option<&str>,
         timestamp_override: Option<u64>,
     ) -> Result<SnapshotResult, EvidenceStoreError> {
-        self.store_record(
+        self.store_frame_snapshot_with_headroom(
             uid,
             reason,
-            Some(&frame.metadata),
-            frame.data,
+            frame,
+            CapHeadroom::NONE,
             date_override,
             timestamp_override,
         )
     }
 
+    /// [`Self::store_frame_snapshot`] that must leave `headroom` slots of the per-UID and of
+    /// the global daily cap free (GitHub #514, #529).
+    ///
+    /// # Errors
+    ///
+    /// [`EvidenceStoreError::DailyCapExceeded`] or [`EvidenceStoreError::GlobalDailyCapExceeded`]
+    /// (with the reduced cap) when the write would use a reserved slot; nothing is consumed.
+    /// Every other error of [`Self::store_frame_snapshot`].
+    pub fn store_frame_snapshot_with_headroom(
+        &self,
+        uid: u32,
+        reason: &str,
+        frame: &EvidenceFrame<'_>,
+        headroom: CapHeadroom,
+        date_override: Option<&str>,
+        timestamp_override: Option<u64>,
+    ) -> Result<SnapshotResult, EvidenceStoreError> {
+        self.store_record(
+            uid,
+            reason,
+            Some(&frame.metadata),
+            frame.data,
+            headroom,
+            date_override,
+            timestamp_override,
+        )
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "private sink of the public store entry points; the cap headroom (GitHub #514, #529) is the eighth"
+    )]
     fn store_record(
         &self,
         uid: u32,
         reason: &str,
         metadata: Option<&FrameMetadata>,
         image_data: &[u8],
+        headroom: CapHeadroom,
         date_override: Option<&str>,
         timestamp_override: Option<u64>,
     ) -> Result<SnapshotResult, EvidenceStoreError> {
@@ -522,19 +591,24 @@ impl EvidenceStore {
         } else {
             0
         };
-        if used >= self.config.daily_cap_per_uid {
+        let per_uid_cap = self
+            .config
+            .daily_cap_per_uid
+            .saturating_sub(headroom.per_uid);
+        if used >= per_uid_cap {
             return Err(EvidenceStoreError::DailyCapExceeded {
                 uid,
-                cap: self.config.daily_cap_per_uid,
+                cap: per_uid_cap,
                 date: date_str,
             });
         }
 
         // Enforce the global daily cap across all UIDs before any write; a refusal consumes
         // neither the per-UID nor the global quota (GitHub #276).
-        if counts.total >= self.daily_cap_total {
+        let total_cap = self.daily_cap_total.saturating_sub(headroom.total);
+        if counts.total >= total_cap {
             return Err(EvidenceStoreError::GlobalDailyCapExceeded {
-                cap: self.daily_cap_total,
+                cap: total_cap,
                 date: date_str,
             });
         }

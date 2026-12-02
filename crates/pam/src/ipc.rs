@@ -469,13 +469,16 @@ pub fn authenticate(config: &PamConfig, uid: u32) -> Result<(Verdict, ReasonClas
     authenticate_before(config, uid, ExchangeDeadline::start(config.timeout_ms))
 }
 
-/// [`authenticate`], calling `on_connected` once the daemon socket is connected and
-/// before the request is sent (GitHub #221).
+/// [`authenticate`], calling `on_connected` once the daemon socket is connected and the
+/// complete request has been written (GitHub #221; order since GitHub #558).
 ///
-/// `on_connected` is never called when the connection fails (daemon not installed or not
-/// running), so the caller only announces a face lookup that can actually happen. It
-/// runs inside the cumulative deadline: time it spends is deducted from the budget left
-/// for the exchange, which therefore stays bounded by the clamped `timeout_ms`.
+/// `on_connected` is never called when the connection or the write fails (daemon not
+/// installed or not running), so the caller only announces a face lookup that can actually
+/// happen. The request is written first so that an application conversation that blocks
+/// inside the callback (a setuid host writing to a terminal its invoker controls) can never
+/// hold an admitted daemon connection that carries no request. The callback runs inside the
+/// cumulative deadline: time it spends is deducted from the budget left for reading the
+/// response, which therefore stays bounded by the clamped `timeout_ms`.
 pub fn authenticate_with_progress<F: FnOnce()>(
     config: &PamConfig,
     uid: u32,
@@ -502,8 +505,8 @@ pub fn authenticate_before(
     authenticate_before_with_progress(config, uid, deadline, || {})
 }
 
-/// [`authenticate_before`], calling `on_connected` once the daemon socket is connected
-/// (see [`authenticate_with_progress`]; GitHub #221 / #222).
+/// [`authenticate_before`], calling `on_connected` once the daemon socket is connected and the
+/// request written (see [`authenticate_with_progress`]; GitHub #221 / #222 / #558).
 pub fn authenticate_before_with_progress<F: FnOnce()>(
     config: &PamConfig,
     uid: u32,
@@ -512,7 +515,6 @@ pub fn authenticate_before_with_progress<F: FnOnce()>(
 ) -> Result<(Verdict, ReasonClass), IpcError> {
     let connect_timeout = deadline.remaining()?;
     let mut stream = connect_with_timeout(&config.socket_path, connect_timeout)?;
-    on_connected();
 
     // Generate single-use cryptographic 256-bit nonce (never blocks, GitHub #311)
     let mut request_id = Zeroizing::new([0u8; REQUEST_ID_LEN]);
@@ -533,6 +535,10 @@ pub fn authenticate_before_with_progress<F: FnOnce()>(
     let encoded = Zeroizing::new(encode_request(&req).map_err(IpcError::Codec)?);
     write_all_before_deadline(&mut stream, &encoded, deadline)?;
     drop(encoded);
+
+    // GitHub #558: the daemon already holds the whole request when the application
+    // conversation runs, whatever that conversation does.
+    on_connected();
 
     // Read 4-byte big-endian length prefix with byte-counted completeness validation;
     // every read() re-arms SO_RCVTIMEO with the cumulative budget left.
