@@ -13,6 +13,21 @@ The `soos-biometric-store` crate provides secure, hardware-free, AES-256-GCM enc
 - **Model Migration Support**: Explicit tracking of `model_id`, `model_version`, `enrollment_timestamp`, and `embedding_dim`.
 - **Memory Zeroization**: Plaintext embeddings stored in `zeroize::Zeroizing<Vec<f32>>`, the CBOR plaintext returned by `BiometricTemplate::to_cbor` in a pre-reserved `Zeroizing<Vec<u8>>`, and master keys zeroized on drop.
 - **Fail-Closed Safety**: `#![forbid(unsafe_code)]` with robust `BiometricStoreError` handling.
+- **Key rotation and no silent minting** (GitHub #635): `rekey_template_store` rotates the master key crash-safely (§4.1.1); `MasterKey::load_or_create_for_store` never mints a key over existing templates; every key holder takes the shared `KeyLock`.
+
+### What encryption at rest does not protect (GitHub #501, BSTO-03)
+
+The AES-256-GCM key is a plain 32-byte file, `/var/lib/soos/master.key`, in the same state tree
+as the ciphertext. Encryption at rest therefore protects only against readers that cannot read
+`/var/lib/soos` as root. Without full-disk encryption, anyone who holds the disk, a disk image,
+or a snapshot or backup that includes `/var/lib/soos` (Timeshift, btrfs/LVM snapshots, an rsync
+of `/var`) reads the key together with the templates and decrypts every one of them. Exclude
+`/var/lib/soos` from backups, or back up `master.key` separately and protect it like a
+password. `soos-enroll rekey` retires a leaked key for the future, but a backup taken before the
+rotation still holds the old key next to the old files. Offline **write** access to an
+unencrypted disk is out of scope: it already allows editing `/etc/shadow` and the PAM stack.
+Sealing the key with `systemd-creds` and the TPM (`--with-key=host+tpm2`, opt-in) is the decided
+follow-up (ADR 2026-12-02 "Key Rotation, No Silent Key Minting and Root CLI Page Locking").
 
 ---
 
@@ -224,6 +239,41 @@ modified: a key leaked to `0644` stops the daemon instead of being used silently
 is created, missing parent directories are created with `KEY_PARENT_DIR_MODE` (`0755`, the
 `/var/lib/soos` contract that keeps `/var/lib/soos/models` traversable); an existing parent is
 never chmod-ed. The key file itself is created `0600` with `O_EXCL` and renamed into place.
+
+### 4.1.1 Key Rotation, Key Lock and Store-Aware Loading (GitHub #635, XCRY-01)
+
+- `MasterKey::load_or_create_for_store(key_path, store_dir)`: reads an existing key like
+  `load_or_create`; a missing key is minted only when `store_dir` is missing or holds no
+  `<uid>.cbor.enc` file. Otherwise `MissingKeyWithData` is returned and nothing is created, so
+  the templates stay decryptable once the key is restored. The probe examines at most
+  `MAX_KEY_PROBE_ENTRIES` (65,536) entries; an unreadable directory or a reached bound counts as
+  data present. `soos-daemon`, `soos-enroll` and `soos-gui` (system store) use it.
+- `KeyLock` on `<key dir>/.keys.lock` (`key_lock_path`, file `0600`, opened `O_NOFOLLOW`,
+  validated on the descriptor, never written): every process that keeps a key and may write
+  with it holds it **shared** (`acquire_shared`, attached to the store with
+  `BiometricStore::with_key_lock`); `soos-enroll rekey` takes it **exclusively**
+  (`try_acquire_exclusive`, `KeyInUse` while a holder runs).
+- `rekey_template_store(biometrics_dir, key_path)`: the caller holds the exclusive key lock;
+  the store lock is held for the whole pass.
+  1. The old key is opened read-write without following a symlink and validated; its handle
+     is kept.
+  2. The new key is staged as `master.key.next` (`O_CREAT | O_EXCL | O_NOFOLLOW`, `0600`,
+     synced), or an existing staged key is resumed.
+  3. Pre-flight, no write: every template must decrypt with the new key (already current) or
+     the old key; one that decrypts with neither stops the run (`RekeyUndecryptable`) and a
+     staged key created by this run is destroyed.
+  4. Each template under the old key is rewritten under the new key (bound v2 envelope,
+     temporary file, identity-checked atomic rename, directory `fsync`, best-effort overwrite of
+     the old inode) and read back.
+  5. All templates are verified under the new key (`RekeyIncomplete` keeps both keys).
+  6. `master.key.next` is renamed over `master.key`, the directory synced and the old key inode
+     overwritten (best effort).
+
+  A crash before step 6 leaves every template readable with one of the two keys on disk and
+  the next run resumes. `KeyRotationReport` holds counts only.
+- An unfinished rotation (`rotation_pending`) blocks the daemon start, the `soos-enroll` store
+  builds and the GUI system store with `KeyRotationInProgress` until `soos-enroll rekey` is run
+  again.
 
 ### 4.2 Biometric Store Operations (CRUD)
 

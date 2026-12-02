@@ -19,6 +19,10 @@ If any of these sensitive data buffers are paged to unencrypted swap space:
 2. Cold boot and swap file inspection attacks bypass file permission boundaries (`0600`).
 3. Core dumps or memory hibernation images could persist secrets indefinitely.
 
+`mlockall` does not protect against hibernation: the suspend-to-disk image contains every page
+in use, locked or not. Hosts that hibernate need encrypted swap and resume devices (or no
+hibernation); this is a requirement, not a residual that soos can close (GitHub #572).
+
 ---
 
 ## 2. Multi-Layer Defense Architecture
@@ -75,6 +79,15 @@ not run on a fatal signal. Two controls close this:
 
 Residual: **hibernation** writes all of RAM, locked pages included, into the hibernation image
 in swap. On hosts that hibernate, use encrypted swap or disable hibernation.
+
+### Root CLIs (`soos-enroll`, `soos-gui`) (GitHub #572)
+`soos-enroll` (every subcommand, right after the root check) and `soos-gui` (only when it opens
+the system store as root) hold the master key, decrypted templates and camera frames too. They
+lock their address space with `mlockall(MCL_CURRENT | MCL_FUTURE)` through the safe `nix`
+wrapper `soos_enrollment_cli::memory::lock_process_memory_best_effort` (no `unsafe`; the crates
+stay `#![forbid(unsafe_code)]`). A refusal prints (CLI) or logs at `warn` (GUI) one fixed line
+and never stops the tool. `soos-admin` holds no key. As for the daemon, hibernation images are
+not covered.
 
 ### `LockedBuffer<T>` and `mlock_slice` (available, not wired)
 `crates/daemon/src/mlock.rs` also provides `mlock_slice` / `munlock_slice` and the RAII wrapper `LockedBuffer<T>` (locks the pages of one buffer with `mlock(2)`, unlocks and zeroizes on drop). They are tested primitives but are **not wired** around any production buffer: the master keys live in `soos-biometric-store` / `soos-evidence-store`, the decrypted templates in `soos-biometric-store` and the live embeddings in `soos-inference-ort`, all `#![forbid(unsafe_code)]` crates that cannot call `mlock` and do not depend on the daemon. Wiring them would require an allocator-level design and a new ADR; until then, do not describe `LockedBuffer` as an active protection.

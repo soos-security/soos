@@ -10,7 +10,7 @@ In accordance with `AI/ARCHITECTURE.md` (§8 Monorepo Structure, §9 Privacy, Pe
 - **Root-Only Modification**: State-modifying operations (`enroll`, `delete`) mandate root execution (effective UID 0), preventing unauthorized tampering with biometric credentials. Arguments are parsed before the privilege check, so `--help`, `--version` and usage errors work for any user; every subcommand still requires root (GitHub #237).
 - **Single-Face Security Invariant**: The tool strictly enforces that exactly one human face is visible in any frame evaluated for enrollment or verification. Multi-face or zero-face candidate frames are rejected.
 - **Encrypted Persistence**: All biometric templates are serialized to canonical CBOR and encrypted using authenticated AES-256-GCM via `soos-biometric-store` under `/var/lib/soos/biometrics/<uid>.cbor.enc` with POSIX permissions `0600` owned by `root:root`.
-- **Template Erasure (honest scope)**: `delete` and re-`enroll` overwrite the discarded template file in place with kernel CSPRNG bytes (3 passes, each followed by `fsync()`) before it is unlinked or replaced, then sync the directory. This is **best effort only**: it does not reach the physical blocks on copy-on-write filesystems (btrfs, ZFS), with data journaling, snapshots or backups, or on SSD/eMMC media with wear levelling. The actual guarantee is that every template is AES-256-GCM ciphertext under `/var/lib/soos/master.key`; residual copies are unreadable without that key, and destroying the key (together with full-disk encryption for the key file itself) is the only complete erasure. See ADR 2026-09-30 "Biometric Template Erasure Model" in `AI/DECISIONS.md` and `Docs/BIOMETRIC_STORE_CRATE.md` §3.4.
+- **Template Erasure (honest scope)**: `delete` and re-`enroll` overwrite the discarded template file in place with kernel CSPRNG bytes (3 passes, each followed by `fsync()`) before it is unlinked or replaced, then sync the directory. This is **best effort only**: it does not reach the physical blocks on copy-on-write filesystems (btrfs, ZFS), with data journaling, snapshots or backups, or on SSD/eMMC media with wear levelling. The actual guarantee is that every template is AES-256-GCM ciphertext under `/var/lib/soos/master.key`; residual copies are unreadable without that key, and destroying the key (together with full-disk encryption for the key file itself) is the only complete erasure. Key destruction is **all-or-nothing**: one key encrypts every template, so per-user crypto-erasure is impossible while other users stay enrolled. `soos-enroll rekey` re-encrypts the remaining templates under a fresh key and retires the old one, which makes residual copies on the live disk undecryptable with the current key; it does not protect a backup taken before the rotation (the backup holds the old key too). The `delete` success line says so (GitHub #501, #635). See ADR 2026-09-30 "Biometric Template Erasure Model" in `AI/DECISIONS.md` and `Docs/BIOMETRIC_STORE_CRATE.md` §3.4.
 - **Zeroization**: Sensitive biometric vector buffers (`Vec<f32>`) implement `Zeroize` via `zeroize::Zeroizing` and are automatically scrubbed from memory when dropped.
 
 ---
@@ -65,8 +65,26 @@ sudo soos-enroll verify --uid 1000
   Every non-`Allow` verdict, including a spoof, makes `soos-enroll verify` exit with status 1 after printing the report. The PAD score is a calibration aid only: it is not a secret, and no frame or embedding is printed.
 - Latency breakdown: camera frame capture, neural vision pipeline, cosine matching, total roundtrip.
 
+### `soos-enroll rekey`
+Rotates `master.key` and, when it exists, `evidence.key` (GitHub #635; ADR 2026-12-02 "Key Rotation, No Silent Key Minting and Root CLI Page Locking"): a fresh key is generated, every template and snapshot is re-encrypted under it and read back, and the old key is retired only once every file is verified.
+
+```bash
+sudo systemctl stop soos-daemon      # and close soos-gui
+sudo soos-enroll rekey               # or: --format json, --evidence-dir, --evidence-key-file
+sudo systemctl start soos-daemon
+```
+
+- **Root only.** The command takes the key lock exclusively: while `soos-daemon`, a root `soos-gui` on the system store or another `soos-enroll` keeps a key, it changes nothing and exits with status `75` and the stop/start commands above. It never runs `systemctl` itself.
+- **Crash-safe**: the new key is staged as `master.key.next` / `evidence.key.next` (`0600`, created exclusively); every file must decrypt with the old or the staged key before anything is written; each file is rewritten atomically; the staged key is renamed over the key only after all files are verified, then the old key file is overwritten (best effort). After a crash or a failure, run the command again: it resumes with the staged key. Until then the daemon, the store commands and the GUI refuse to start with "A key rotation is in progress or unfinished".
+- **Refusals**: a file that decrypts with neither key stops the rotation before any write (the staged key of that run is destroyed). A missing `evidence.key` means evidence was never enabled: it is skipped and no key is created.
+- **Output**: counts only (rewritten, already current, resumed), never key bytes, fingerprints or file contents; exit status `1` when a store failed. The final line reminds that backups taken before the rotation still decrypt with the old key they hold: rekey does not protect a backup taken before it.
+- **No silent minting**: `enroll`, `import`, `list`, `delete`, `soos-gui` and `soos-daemon` never create a new key while templates (or snapshots) exist; a lost key is reported (`Key file ... is missing while the store holds encrypted data`) so it can be restored from a backup.
+- **Memory**: like every subcommand, `rekey` locks its pages with `mlockall` (best effort; a refusal prints one warning) so the keys do not reach swap.
+
+Verification: `crates/biometric-store/tests/key_rotation_tests.rs`, `crates/evidence-store/tests/key_rotation_tests.rs`, `crates/enrollment-cli/tests/rekey_tests.rs`, `crates/daemon/tests/key_rotation_guard_tests.rs`, `soos-invariants::key_protection_contract` (matrix rows KPR1–KPR19).
+
 ### `soos-enroll delete`
-Deletes an enrolled biometric template (best-effort in-place overwrite before unlink; see "Template Erasure" above for what this can and cannot guarantee):
+Deletes an enrolled biometric template (best-effort in-place overwrite before unlink; see "Template Erasure" above for what this can and cannot guarantee). The success line states that residual copies stay decryptable while the current master key exists and points to `soos-enroll rekey` and full-disk encryption; it never runs a rotation itself, because `delete` also runs from `soos-gui` while the daemon is up (owner decision 2026-12-02):
 
 ```bash
 sudo soos-enroll delete --uid 1000

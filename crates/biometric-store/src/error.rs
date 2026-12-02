@@ -1,5 +1,7 @@
 //! Error definitions for the biometric storage subsystem.
 
+use std::path::PathBuf;
+
 use thiserror::Error;
 
 /// Enumeration of errors that can occur during biometric store operations.
@@ -47,4 +49,43 @@ pub enum BiometricStoreError {
     /// store lock (GitHub #291): nothing was written and the enrolled template is unchanged.
     #[error("UID {0} is already enrolled; the existing template was left unchanged")]
     AlreadyEnrolled(u32),
+
+    /// The key file is missing while the store still holds encrypted data (GitHub #635): no
+    /// key is minted, so the data stays decryptable once the key is restored.
+    #[error(
+        "Key file '{}' is missing while the store holds encrypted data; restore the key from a \
+         backup or purge the store (no new key is created)",
+        key_path.display()
+    )]
+    MissingKeyWithData {
+        /// Path of the missing key file.
+        key_path: PathBuf,
+    },
+
+    /// A key rotation runs or was interrupted (`<key>.next` exists, or the key lock is held
+    /// exclusively): the key may not be used until `soos-enroll rekey` completes it.
+    #[error("A key rotation is in progress or unfinished; run 'soos-enroll rekey' to complete it")]
+    KeyRotationInProgress,
+
+    /// The key lock is held by a process that uses the key (`soos-daemon`, `soos-enroll`,
+    /// `soos-gui`): a rotation cannot start.
+    #[error(
+        "The key is in use by soos-daemon, soos-enroll or soos-gui; a key rotation cannot start"
+    )]
+    KeyInUse,
+
+    /// A stored file decrypts with neither the current nor the staged key: the rotation is
+    /// refused before any file is rewritten.
+    #[error(
+        "Stored file '{}' decrypts with neither the current nor the staged key; nothing was rewritten",
+        path.display()
+    )]
+    RekeyUndecryptable {
+        /// Path of the unreadable file.
+        path: PathBuf,
+    },
+
+    /// A rotation stopped after rewriting files: both keys are kept and a new run resumes.
+    #[error("Key rotation incomplete: {0}; both keys are kept, run 'soos-enroll rekey' again")]
+    RekeyIncomplete(String),
 }
