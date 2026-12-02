@@ -2,11 +2,18 @@
 
 - **Date**: 2026-12-02
 - **Target Branch**: `fix/camera-reresolution`
-- **Base (merge-base)**: `ee96b13`
-- **Reviewed-Diff-Fingerprint**: `ae34992b02d4c7f7471363da707e767330fd8370835e2090b01bcf0d3fdad730`
+- **Base (merge-base)**: `37e1ddf`
+- **Reviewed-Diff-Fingerprint**: `793cf4c6cab3b231027bef760949b620829da200e005bc27c99064800212a00f`
 - **Audited Files**: AI/ARCHITECTURE.md, AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/architect_spec_camera_reresolution.md, AI/auditor_constraints_camera_reresolution.md, AI/tester_contract_camera_reresolution.md, AI/walkthroughs/268_camera_reresolution.md, Docs/CAMERA_V4L_CRATE.md, Docs/DAEMON.md, Docs/VISION_CRATE.md, crates/camera-v4l/src/{error,image_controls,lib,manager,resolver,status,v4l_impl}.rs, crates/camera-v4l/src/v4l_impl/supervisor_tests.rs, crates/camera-v4l/tests/camera_reresolution_tests.rs, crates/daemon/src/{camera_trust,dispatcher,lib,main,pipeline}.rs, crates/daemon/src/presence/worker.rs, crates/daemon/tests/camera_trust_tests.rs, crates/vision/src/{ir_liveness,lib,pipeline}.rs, crates/vision/tests/content_modality_tests.rs
 
 ## 1. Executive Summary
+
+Rebind after rebasing onto `origin/main` `37e1ddf` (adds only #664, batch 13: `crates/remote`
+alerts and docs). The branch diff against the new base is identical to the approved diff at
+`4f9e97e` on `ee96b13` (`ae34992b…`), ignoring context, hunk headers and blank-only lines; the
+registers (`AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`) only gain this branch's entries, each
+once. `cargo fmt --all --check` passes. All findings below are carried over unchanged.
+
 
 Security batch 14 (GitHub #491; #502, #537, #538, #633). The capture supervisor pins the sensor
 type, `bus_info` and nine exposure-related image controls of the first accepted node. Later opens
