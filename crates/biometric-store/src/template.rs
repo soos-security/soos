@@ -20,6 +20,10 @@ pub struct BiometricTemplate {
     pub embedding_dim: usize,
     /// The biometric feature vector, automatically zeroized when dropped from memory.
     pub embedding: Zeroizing<Vec<f32>>,
+    /// Account name the template was enrolled for (GitHub #499, BSTO-01), stored inside the
+    /// AEAD-authenticated payload. `None` for a template written before the account binding
+    /// (or by a library caller that does not bind it): see [`classify_account_binding`].
+    pub account: Option<String>,
 }
 
 impl BiometricTemplate {
@@ -67,7 +71,20 @@ impl BiometricTemplate {
             enrollment_timestamp,
             embedding_dim,
             embedding,
+            account: None,
         })
+    }
+
+    /// Binds the template to the account name it is enrolled for (GitHub #499, BSTO-01).
+    ///
+    /// # Errors
+    /// Returns `BiometricStoreError::InvalidMetadata` when `name` fails
+    /// [`validate_account_name`].
+    pub fn with_account(mut self, name: impl Into<String>) -> Result<Self, BiometricStoreError> {
+        let name = name.into();
+        validate_account_name(&name)?;
+        self.account = Some(name);
+        Ok(self)
     }
 
     /// Serializes the template into canonical CBOR binary format.
@@ -84,6 +101,7 @@ impl BiometricTemplate {
             enrollment_timestamp: self.enrollment_timestamp,
             embedding_dim: self.embedding_dim,
             embedding: (*self.embedding).clone(),
+            account: self.account.clone(),
         };
 
         let mut bytes = Zeroizing::new(Vec::new());
@@ -93,7 +111,8 @@ impl BiometricTemplate {
             .checked_mul(CBOR_MAX_BYTES_PER_F32)
             .and_then(|n| n.checked_add(CBOR_METADATA_OVERHEAD))
             .and_then(|n| n.checked_add(self.model_id.len()))
-            .and_then(|n| n.checked_add(self.model_version.len()));
+            .and_then(|n| n.checked_add(self.model_version.len()))
+            .and_then(|n| n.checked_add(self.account.as_ref().map_or(0, String::len)));
         let reserved = match reserve {
             Some(n) => bytes.try_reserve_exact(n).map_err(|e| {
                 BiometricStoreError::Serialization(format!("CBOR buffer allocation failed: {e}"))
@@ -124,13 +143,17 @@ impl BiometricTemplate {
             )));
         }
 
-        Self::new(
+        let template = Self::new(
             wire.uid,
             wire.model_id,
             wire.model_version,
             wire.enrollment_timestamp,
             Zeroizing::new(wire.embedding),
-        )
+        )?;
+        match wire.account {
+            Some(name) => template.with_account(name),
+            None => Ok(template),
+        }
     }
 }
 
@@ -142,6 +165,7 @@ impl fmt::Debug for BiometricTemplate {
             .field("model_version", &self.model_version)
             .field("enrollment_timestamp", &self.enrollment_timestamp)
             .field("embedding_dim", &self.embedding_dim)
+            .field("account", &self.account)
             .field(
                 "embedding",
                 &format_args!("<redacted, dim: {}>", self.embedding_dim),
@@ -158,6 +182,9 @@ const CBOR_MAX_BYTES_PER_F32: usize = 9;
 const CBOR_METADATA_OVERHEAD: usize = 256;
 
 /// Internal wire format for CBOR serialization.
+///
+/// `account` is serialized only when present, so a template without an account name keeps
+/// exactly the bytes written before GitHub #499, and such a template reads back unbound.
 #[derive(Serialize, Deserialize)]
 struct TemplateWire {
     uid: u32,
@@ -166,6 +193,113 @@ struct TemplateWire {
     enrollment_timestamp: u64,
     embedding_dim: usize,
     embedding: Vec<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
+}
+
+/// Upper bound of a recorded account name, in bytes (GitHub #499).
+pub const MAX_ACCOUNT_NAME_LEN: usize = 256;
+
+/// Validates an account name recorded in a template (GitHub #499, BSTO-01).
+///
+/// The name must be non-empty, at most [`MAX_ACCOUNT_NAME_LEN`] bytes, and free of ASCII
+/// control characters, `:` (the passwd field separator) and `/`.
+///
+/// # Errors
+/// `BiometricStoreError::InvalidMetadata` when a rule is violated (the name is not echoed).
+pub fn validate_account_name(name: &str) -> Result<(), BiometricStoreError> {
+    if name.is_empty() {
+        return Err(BiometricStoreError::InvalidMetadata(
+            "account name cannot be empty".to_string(),
+        ));
+    }
+    if name.len() > MAX_ACCOUNT_NAME_LEN {
+        return Err(BiometricStoreError::InvalidMetadata(format!(
+            "account name exceeds {MAX_ACCOUNT_NAME_LEN} bytes"
+        )));
+    }
+    if name
+        .chars()
+        .any(|c| c.is_ascii_control() || c == ':' || c == '/')
+    {
+        return Err(BiometricStoreError::InvalidMetadata(
+            "account name contains a control character, ':' or '/'".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Relation between the account a template was enrolled for and the account that owns its
+/// UID now (GitHub #499, BSTO-01).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountBinding {
+    /// The recorded account still owns the UID.
+    Bound,
+    /// The template records no account (written before the binding): legacy behaviour.
+    Unbound,
+    /// The UID now belongs to another account (deleted account, UID reused).
+    Mismatch,
+    /// The UID has no account (or the account database could not answer).
+    NoAccount,
+}
+
+impl AccountBinding {
+    /// Whether a template with this binding may be matched (`Bound` or `Unbound`).
+    #[must_use]
+    pub fn is_usable(self) -> bool {
+        matches!(self, Self::Bound | Self::Unbound)
+    }
+}
+
+/// Classifies a template's recorded account against the current owner of its UID.
+///
+/// `recorded == None` is [`AccountBinding::Unbound`] whatever `current` is. Otherwise no
+/// current owner is [`AccountBinding::NoAccount`], an identical name (exact byte equality, no
+/// case folding or trimming) [`AccountBinding::Bound`], anything else
+/// [`AccountBinding::Mismatch`].
+#[must_use]
+pub fn classify_account_binding(recorded: Option<&str>, current: Option<&str>) -> AccountBinding {
+    match (recorded, current) {
+        (None, _) => AccountBinding::Unbound,
+        (Some(_), None) => AccountBinding::NoAccount,
+        (Some(recorded), Some(current)) if recorded == current => AccountBinding::Bound,
+        (Some(_), Some(_)) => AccountBinding::Mismatch,
+    }
+}
+
+/// The account recorded in a stored template, read without keeping the embedding
+/// (GitHub #499): see [`crate::BiometricStore::get_template_account`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateAccount {
+    /// Linux User ID (UID) owning the template file.
+    pub uid: u32,
+    /// Recorded account name (`None`: template written before the account binding).
+    pub account: Option<String>,
+}
+
+impl TemplateAccount {
+    /// Reads the UID and the account name from the CBOR form produced by
+    /// [`BiometricTemplate::to_cbor`]. The embedding array is skipped without being stored;
+    /// a recorded name must pass [`validate_account_name`].
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, BiometricStoreError> {
+        let wire: AccountWire = ciborium::from_reader(bytes)
+            .map_err(|e| BiometricStoreError::Serialization(e.to_string()))?;
+        if let Some(name) = wire.account.as_deref() {
+            validate_account_name(name)?;
+        }
+        Ok(Self {
+            uid: wire.uid,
+            account: wire.account,
+        })
+    }
+}
+
+/// Account view of [`TemplateWire`]: the embedding and the model fields are skipped.
+#[derive(Deserialize)]
+struct AccountWire {
+    uid: u32,
+    #[serde(default)]
+    account: Option<String>,
 }
 
 /// Template metadata read without materialising the embedding vector (GitHub #235, STO-19).
@@ -304,6 +438,7 @@ mod metadata_tests {
             enrollment_timestamp: 9,
             embedding_dim,
             embedding,
+            account: None,
         };
         let mut out = Vec::new();
         ciborium::into_writer(&wire, &mut out).unwrap();

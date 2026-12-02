@@ -5,7 +5,8 @@
 # Scans ADDED lines and ADDED/MODIFIED file names for:
 #   - Private keys and certificates (PEM blocks, key/cert file extensions)
 #   - Access tokens (GitHub, AWS, Slack, OpenAI/Anthropic-style API keys)
-#   - Biometric and evidence artifacts (*.enc, master.key, evidence.key)
+#   - Biometric and evidence artifacts (*.enc, master.key, evidence.key, *.key.next,
+#     sealed keys *.key.cred, *.key.cred.next and seal/unseal leftovers)
 #   - ONNX model weights (must be downloaded and attested, never committed)
 #
 # Usage:
@@ -86,6 +87,12 @@ readonly CONTENT_PATTERNS=(
     "AWS access key id|(AKIA|ASIA)[0-9A-Z]{16}"
     "Slack token|xox[abprs]-[A-Za-z0-9-]{10,}"
     "Generic API secret key|(^|[^A-Za-z0-9_-])sk-(ant-|proj-)?[A-Za-z0-9_-]{32,}"
+    # soos-remote companion secrets (GitHub #506): the Web Push store's VAPID signing key
+    # field and Tailscale auth keys.
+    # The value must be real key material (43 base64url characters), so a documented
+    # placeholder such as "<43 chars b64url>" in the history does not match.
+    "VAPID private key|\"vapid_private_key\"[[:space:]]*:[[:space:]]*\"[A-Za-z0-9_-]{43}\""
+    "Tailscale auth key|tskey-[a-z]+-[A-Za-z0-9]{8,}"
 )
 
 FINDINGS=0
@@ -139,7 +146,7 @@ scan_target() {
         base="$(basename "$file")"
         lower="${base,,}"
         case "$lower" in
-            *.enc|master.key|evidence.key)
+            *.enc|master.key|evidence.key|*.key.next|*.key.cred|*.key.cred.next|*.key.cred.tmp|*.key.unseal.tmp)
                 report "Encrypted biometric/evidence artifact or master key (must never be committed)" "$file ($label)" ;;
             *.pem|*.key|*.p12|*.pfx|*.jks|*.keystore|*.secret|id_rsa*|id_ecdsa*|id_ed25519*)
                 report "Sensitive key or certificate file" "$file ($label)" ;;
@@ -149,6 +156,9 @@ scan_target() {
                 report "Model weights (download and attest via scripts/download_models.sh instead)" "$file ($label)" ;;
             .env|.env.*)
                 report "Environment file" "$file ($label)" ;;
+            # Not remote.toml: tests/fixtures/setup/ tracks companion configuration fixtures.
+            remote-push.json|remote-passkeys.json|remote-passkeys-seen.json|remote-alerts.json|remote-network.json|enroll-code)
+                report "soos-remote companion state file (push keys, passkeys, enrollment code; GitHub #506)" "$file ($label)" ;;
         esac
 
         if ! added="$(added_lines "$target" "$file")"; then

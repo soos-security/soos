@@ -11,13 +11,18 @@ use std::io::{self, Write};
 
 use clap::Parser;
 
-use soos_enrollment_cli::args::{resolve_target_uid, Cli, Commands, OutputFormat};
+use soos_enrollment_cli::args::{resolve_target_uid, Cli, Commands, KeysSubcommand, OutputFormat};
 use soos_enrollment_cli::error::EnrollmentCliError;
+use soos_enrollment_cli::service::{format_account_warnings, MOCK_EMBEDDING_MODEL_ID};
 use soos_enrollment_cli::{
-    build_evidence_for_migration, build_full_service_with_notes, build_store_only,
-    build_templates_for_migration, check_privileges, format_enrolled_json, format_migration_json,
-    run_migration_with_reasons, EnrollmentService, MigrationSummary, EMBEDDING_MODEL_VERSION,
-    MODEL_ID_EMBEDDING,
+    build_evidence_for_migration, build_full_service_with_notes, build_key_paths,
+    build_rekey_paths, build_store_only, build_templates_for_migration, check_privileges,
+    format_enrolled_json, format_key_seal_json, format_migration_json, format_rekey_json,
+    lock_process_memory_best_effort, run_keys_seal, run_keys_unseal, run_migration_with_reasons,
+    run_rekey, EnrollmentService, KeySealSummary, MigrationSummary, RekeySummary,
+    DELETE_SUCCESS_MESSAGE, EMBEDDING_MODEL_VERSION, KEYS_DAEMON_RUNNING_HINT,
+    KEYS_EXIT_KEY_IN_USE, MEMORY_LOCK_REFUSED_WARNING, MODEL_ID_EMBEDDING, REKEY_BACKUP_REMINDER,
+    REKEY_DAEMON_RUNNING_HINT, REKEY_EXIT_KEY_IN_USE, SEAL_TPM_CLEAR_WARNING,
 };
 use soos_protocol::Verdict;
 
@@ -62,6 +67,44 @@ fn print_migration_summary(summary: &MigrationSummary) {
     print_reenrollment_notice(&summary.reenrollment_required);
 }
 
+/// Prints the human-readable `keys seal` / `keys unseal` summary: states only (GitHub #501).
+fn print_key_seal_summary(summary: &KeySealSummary, sealing: bool) {
+    println!("master.key:   {}", summary.master_key);
+    println!("evidence.key: {}", summary.evidence_key);
+    if sealing {
+        println!("[WARNING] {SEAL_TPM_CLEAR_WARNING}");
+    }
+}
+
+/// Prints the human-readable `rekey` summary: counts and reasons only, never key material.
+fn print_rekey_summary(summary: &RekeySummary) {
+    for (name, store) in [
+        ("Biometric templates (master.key)", &summary.templates),
+        ("Evidence snapshots (evidence.key)", &summary.evidence),
+    ] {
+        println!("{name}:");
+        if let Some(reason) = &store.skipped {
+            println!("  Skipped:         {reason}");
+            continue;
+        }
+        if let Some(error) = &store.failed {
+            println!("  [FAILED] {error}");
+            continue;
+        }
+        if store.resumed {
+            println!("  Resumed an interrupted rotation.");
+        }
+        println!("  Rewritten:       {}", store.rewritten);
+        println!("  Already current: {}", store.already_current);
+        if !store.old_key_overwritten {
+            println!(
+                "  [WARN] The old key file could not be overwritten in place (it is unlinked)."
+            );
+        }
+    }
+    println!("{REKEY_BACKUP_REMINDER}");
+}
+
 /// Prints one line per UID whose template belongs to another embedding model than the
 /// loaded one (GitHub #278): `migrate` never converts embeddings, the user must re-enroll.
 fn print_reenrollment_notice(uids: &[u32]) {
@@ -94,6 +137,10 @@ fn run() -> Result<(), EnrollmentCliError> {
     // subcommand still requires root (GitHub #237).
     let cli = Cli::parse();
     check_privileges(true)?;
+    // Keep the master key, templates and frames out of swap (GitHub #572); best effort.
+    if !lock_process_memory_best_effort() {
+        eprintln!("{MEMORY_LOCK_REFUSED_WARNING}");
+    }
 
     match &cli.command {
         Commands::Enroll(args) => {
@@ -107,6 +154,13 @@ fn run() -> Result<(), EnrollmentCliError> {
                      model '{MODEL_ID_EMBEDDING}' version '{EMBEDDING_MODEL_VERSION}': \
                      soos-daemon refuses templates bound to a different model.",
                     args.model_id, args.model_version
+                );
+            }
+            if cli.mock {
+                eprintln!(
+                    "[WARN] --mock: the capture and the embedding are simulated. The template \
+                     is recorded under model '{MOCK_EMBEDDING_MODEL_ID}', which soos-daemon \
+                     refuses, and never replaces a real template."
                 );
             }
             let service = build_camera_service(&cli)?;
@@ -179,14 +233,17 @@ fn run() -> Result<(), EnrollmentCliError> {
                 prompt_stdin(&prompt)
             })?;
 
-            println!(
-                "[OK] Biometric template overwritten (best effort) and removed; residual copies stay encrypted under the master key."
-            );
+            println!("{DELETE_SUCCESS_MESSAGE}");
         }
 
         Commands::List(args) => {
             let service = build_store_only(&cli)?;
             let summaries = service.list(args)?;
+            // GitHub #499: templates whose account no longer owns the UID (or that record no
+            // account) are flagged on standard error; the JSON document stays unchanged.
+            for line in format_account_warnings(&service.list_account_bindings()?) {
+                eprintln!("{line}");
+            }
 
             match args.format {
                 OutputFormat::Table => {
@@ -266,6 +323,70 @@ fn run() -> Result<(), EnrollmentCliError> {
             }
             if summary.has_failures() {
                 std::process::exit(1);
+            }
+        }
+
+        Commands::Rekey(args) => {
+            let paths = build_rekey_paths(&cli, args)?;
+            let summary = match run_rekey(
+                &paths.key_path,
+                &paths.biometrics_dir,
+                &paths.evidence_dir,
+                &paths.evidence_key_path,
+                true,
+            ) {
+                Ok(summary) => summary,
+                Err(EnrollmentCliError::BiometricStore(
+                    soos_biometric_store::BiometricStoreError::KeyInUse,
+                )) => {
+                    eprintln!("[ERROR] {REKEY_DAEMON_RUNNING_HINT}");
+                    std::process::exit(REKEY_EXIT_KEY_IN_USE);
+                }
+                Err(e) => return Err(e),
+            };
+            match args.format {
+                OutputFormat::Table => print_rekey_summary(&summary),
+                OutputFormat::Json => println!("{}", format_rekey_json(&summary)),
+            }
+            if summary.has_failures() {
+                std::process::exit(1);
+            }
+        }
+
+        Commands::Keys(keys) => {
+            // GitHub #501: opt-in sealing; the system systemd-creds, never a PATH lookup.
+            let sealer = soos_biometric_store::SystemdCreds::system();
+            let (result, format, sealing) = match &keys.command {
+                KeysSubcommand::Seal(args) => {
+                    let paths = build_key_paths(&cli, args.evidence_key_file.as_ref())?;
+                    (
+                        run_keys_seal(&paths.key_path, &paths.evidence_key_path, &sealer, true),
+                        args.format,
+                        true,
+                    )
+                }
+                KeysSubcommand::Unseal(args) => {
+                    let paths = build_key_paths(&cli, args.evidence_key_file.as_ref())?;
+                    (
+                        run_keys_unseal(&paths.key_path, &paths.evidence_key_path, &sealer, true),
+                        args.format,
+                        false,
+                    )
+                }
+            };
+            let summary = match result {
+                Ok(summary) => summary,
+                Err(EnrollmentCliError::BiometricStore(
+                    soos_biometric_store::BiometricStoreError::KeyInUse,
+                )) => {
+                    eprintln!("[ERROR] {KEYS_DAEMON_RUNNING_HINT}");
+                    std::process::exit(KEYS_EXIT_KEY_IN_USE);
+                }
+                Err(e) => return Err(e),
+            };
+            match format {
+                OutputFormat::Table => print_key_seal_summary(&summary, sealing),
+                OutputFormat::Json => println!("{}", format_key_seal_json(&summary)),
             }
         }
 

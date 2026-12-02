@@ -92,3 +92,14 @@ android/.kotlin/
 tests/browser/node_modules/
 tests/browser/test-results/
 tests/browser/playwright-report/
+
+# ---------------------------------------------------------------------------
+# soos-remote companion state (GitHub #506): never committed, also blocked by
+# scripts/secret_scan.sh. Not remote.toml: tests/fixtures/setup/ tracks fixtures.
+# ---------------------------------------------------------------------------
+remote-push.json
+remote-passkeys.json
+remote-passkeys-seen.json
+remote-alerts.json
+remote-network.json
+enroll-code

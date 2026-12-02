@@ -447,6 +447,12 @@ and pattern name without echoing the secret:
 - Key and certificate files (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, SSH keys, `.env`).
 - Biometric and evidence artifacts (`*.enc`, `master.key`, `evidence.key`).
 - ONNX model weights (`*.onnx`, `*.ort`), which are downloaded and attested instead.
+- soos-remote companion state (GitHub #506): the file names `remote-push.json` (VAPID signing key
+  and push subscription secrets), `remote-passkeys.json`, `remote-passkeys-seen.json`,
+  `remote-alerts.json`, `remote-network.json` and `enroll-code`, a JSON `vapid_private_key` field
+  holding 43 base64url characters (a documented placeholder does not match) and Tailscale auth keys (`tskey-<kind>-…`). `remote.toml` is not a name rule: the companion
+  configuration fixtures under `tests/fixtures/setup/` are tracked. `.gitignore` lists the same
+  state-file names.
 
 Additional guardrails:
 - **Branch protection (local)**: pre-commit refuses commits on `main`; pre-push refuses pushes to `main`.

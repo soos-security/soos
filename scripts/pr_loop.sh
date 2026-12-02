@@ -72,7 +72,7 @@ step "2/4: Pull Request Verification or Creation"
 if ! command -v gh &>/dev/null || ! gh auth status &>/dev/null; then
     warn "GitHub CLI ('gh') is not installed or not authenticated."
     warn "Branch '$CURRENT_BRANCH' has been safely committed and pushed to origin."
-    REPO_URL="https://github.com/Mysticaly622/soos"
+    REPO_URL="https://github.com/soos-security/soos"
     PR_URL="${REPO_URL}/pull/new/${CURRENT_BRANCH}"
     echo ""
     info "Direct URL to open and review your Pull Request in 1 click:"
@@ -133,7 +133,7 @@ $CLOSES_KEYWORD
     PR_NUMBER=$(gh pr view "$CURRENT_BRANCH" --json number -q .number)
     success "Pull Request #$PR_NUMBER created: $PR_URL"
 else
-    PR_URL="https://github.com/Mysticaly622/soos/pull/$PR_NUMBER"
+    PR_URL="https://github.com/soos-security/soos/pull/$PR_NUMBER"
     success "Existing Pull Request #$PR_NUMBER detected: $PR_URL"
 fi
 

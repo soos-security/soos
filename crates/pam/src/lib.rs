@@ -25,7 +25,8 @@
 //! 4. Otherwise: performs synchronous IPC authentication handshake with `soos-daemon`.
 //! 5. Renders `PAM_SUCCESS` exclusively upon receiving `Verdict::Allow`. All other outcomes return `PAM_IGNORE`.
 //! 6. `PAM_TEXT_INFO` feedback goes through [`PamFeedback`]; none is sent under `PAM_SILENT`, and
-//!    "Looking for face..." only once the daemon socket is connected.
+//!    "Looking for face..." only once the daemon socket is connected and the request written
+//!    (GitHub #558: a blocking conversation never holds an empty daemon connection).
 
 #![deny(clippy::all)]
 
@@ -202,9 +203,9 @@ impl SoosPam {
     ///
     /// `flags` are the Linux-PAM flags of the call: with `PAM_SILENT` no conversation
     /// message is ever sent (GitHub #221). "Looking for face..." is only sent once the
-    /// daemon socket is connected, so an absent or stopped daemon never announces a
-    /// lookup it cannot perform, and without a connection no outcome text is sent either
-    /// (fail quiet, GitHub #221).
+    /// daemon socket is connected and the request written (GitHub #558), so an absent or
+    /// stopped daemon never announces a lookup it cannot perform, and without a connection
+    /// no outcome text is sent either (fail quiet, GitHub #221).
     ///
     /// # Panic Safety Guarantee
     ///

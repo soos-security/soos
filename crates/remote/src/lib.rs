@@ -57,8 +57,11 @@ pub mod enroll;
 pub mod http;
 pub mod identity;
 pub mod journal;
+pub mod logging;
 pub mod logind;
 pub mod offline;
+pub mod passkey_watch;
+pub mod process_guard;
 pub mod push;
 pub mod routes;
 pub mod server;
@@ -93,7 +96,8 @@ pub const SOCKET_DIR_NAME: &str = "soos-remote";
 pub const SOCKET_FILE_NAME: &str = "remote.sock";
 /// Concurrent connections; further accepted streams are dropped at once.
 pub const MAX_CONNECTIONS: usize = 16;
-/// Concurrent `/api/events` streams; further ones get `503`.
+/// Concurrent tailnet `/api/events` streams; further ones get `503`. Funnel streams have
+/// their own cap, `MAX_FUNNEL_SSE_STREAMS`, and never take one of these (review RWEB-01).
 pub const MAX_SSE_STREAMS: usize = 4;
 /// Largest request head (bytes); larger → `431`.
 pub const MAX_REQUEST_HEAD_BYTES: usize = 8192;
@@ -109,8 +113,12 @@ pub const RESPONSE_WRITE_TIMEOUT_MS: u64 = 2000;
 pub const SSE_KEEPALIVE_MS: u64 = 15_000;
 /// Longest stream lifetime (30 min); the browser reconnects.
 pub const MAX_SSE_STREAM_MS: u64 = 1_800_000;
-/// Minimum interval between two accepted lock requests; sooner → `429`.
+/// Minimum interval between two accepted lock requests of one caller (the tailnet, or one
+/// Funnel web session); sooner → `429` (security review 2026-11-10, GitHub #607).
 pub const MIN_LOCK_INTERVAL_MS: u64 = 2000;
+/// The global soos kill switch, the same flag as `pam_soos.so` and `soos-daemon`: while any
+/// entry exists here, remote unlock and the remote camera view are refused (GitHub #637).
+pub const KILL_SWITCH_PATH: &str = "/etc/soos/disabled";
 /// Bound of every logind method call.
 pub const DBUS_CALL_TIMEOUT_MS: u64 = 500;
 /// Bound of the system bus connection.
@@ -190,11 +198,15 @@ pub const MAX_CHUNK_SIZE_DIGITS: usize = 8;
 pub const MAX_FUNNEL_CONNECTIONS: usize = 8;
 /// Funnel requests in flight without a valid web session.
 pub const MAX_ANONYMOUS_FUNNEL_CONNECTIONS: usize = 4;
+/// Funnel requests in flight without a valid web session from one client hint, so that one
+/// address never holds every anonymous slot (review RHTTP-01).
+pub const MAX_ANONYMOUS_FUNNEL_CONNECTIONS_PER_HINT: usize = 2;
 /// Concurrent anonymous body reads.
 pub const MAX_ANONYMOUS_BODY_READS: usize = 2;
 /// Concurrent anonymous body reads per client hint.
 pub const MAX_ANONYMOUS_BODY_READS_PER_HINT: usize = 1;
-/// Open SSE streams of Funnel session holders.
+/// Open SSE streams of Funnel session holders (a cap of their own, outside
+/// `MAX_SSE_STREAMS`).
 pub const MAX_FUNNEL_SSE_STREAMS: usize = 2;
 /// Anonymous limiter buckets kept in memory.
 pub const MAX_CLIENT_HINTS: usize = 64;
@@ -220,8 +232,11 @@ pub const CHALLENGE_BYTES: usize = 32;
 pub const CHALLENGE_TTL_MS: u64 = 120_000;
 /// `timeout` sent to the client.
 pub const WEBAUTHN_TIMEOUT_MS: u64 = 120_000;
-/// Pending challenges per authenticated pool.
+/// Pending challenges per authenticated pool (the Funnel unlock pool: per web session).
 pub const MAX_PENDING_CHALLENGES: usize = 4;
+/// Pending challenges of one tailnet unlock or camera-view pool, all callers together: each
+/// allowed login holds at most `MAX_PENDING_CHALLENGES` of them (review PTSN-03, GitHub #584).
+pub const MAX_PENDING_TAILNET_CHALLENGES: usize = MAX_PENDING_CHALLENGES * MAX_ALLOWED_LOGINS;
 /// Stored passkeys.
 pub const MAX_PASSKEYS: usize = 4;
 /// Credential store file bound.
@@ -234,6 +249,12 @@ pub const MAX_CREDENTIALS_PATH_LEN: usize = 4096;
 pub const MAX_WEB_SESSIONS: usize = 4;
 /// Web session idle lifetime.
 pub const WEB_SESSION_IDLE_MS: u64 = 900_000;
+/// Idle time after which a login with the same passkey may take over a session on a full
+/// table (least recently used first; review XDOS-02).
+pub const WEB_SESSION_EVICT_IDLE_MS: u64 = 60_000;
+/// Pending Funnel unlock challenges in total (each web session holds at most
+/// `MAX_PENDING_CHALLENGES` of them; review RWAN-01).
+pub const MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES: usize = MAX_PENDING_CHALLENGES * MAX_WEB_SESSIONS;
 /// Web session absolute lifetime (also the cookie `Max-Age`).
 pub const WEB_SESSION_ABSOLUTE_MS: u64 = 28_800_000;
 /// Session token length.
@@ -328,6 +349,10 @@ const _: () = assert!(MAX_FUNNEL_CONNECTIONS < MAX_CONNECTIONS);
 const _: () = assert!(MAX_CONNECTIONS - MAX_FUNNEL_CONNECTIONS >= 8);
 const _: () = assert!(MAX_ANONYMOUS_BODY_READS < MAX_ANONYMOUS_FUNNEL_CONNECTIONS);
 const _: () = assert!(MAX_ANONYMOUS_BODY_READS_PER_HINT <= MAX_ANONYMOUS_BODY_READS);
+const _: () = assert!(MAX_ANONYMOUS_FUNNEL_CONNECTIONS_PER_HINT < MAX_ANONYMOUS_FUNNEL_CONNECTIONS);
+const _: () =
+    assert!(MAX_ANONYMOUS_BODY_READS_PER_HINT <= MAX_ANONYMOUS_FUNNEL_CONNECTIONS_PER_HINT);
+const _: () = assert!(WEB_SESSION_EVICT_IDLE_MS < WEB_SESSION_IDLE_MS);
 const _: () = assert!(MAX_FUNNEL_SSE_STREAMS < MAX_SSE_STREAMS);
 const _: () = assert!(MAX_LOGIN_CHALLENGES_PER_HINT < MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES);
 const _: () = assert!(FUNNEL_REFUSAL_LINGER_MS < RESPONSE_WRITE_TIMEOUT_MS);
@@ -397,6 +422,10 @@ pub const MAX_ALERTS_THROUGH_DIGITS: usize = 20;
 pub const JOURNAL_READ_CHUNK_BYTES: usize = 4096;
 /// Idle tick of the follower: pending-check expiry with the wall clock and catch-up (ms).
 pub const JOURNAL_IDLE_TICK_MS: u64 = 2000;
+/// A follower whose newest read entry is more than this far behind the wall clock is
+/// lagging: an `active` view returns to `starting` until a fresh entry at most half this old
+/// is read, or an idle tick (ms; security review 2026-11-10 batch 13, GitHub #588).
+pub const JOURNAL_LAG_MAX_MS: u64 = 60_000;
 /// At most one acknowledgement-file write per this interval caused by a marker lowering
 /// (ms); an acknowledgement writes at once.
 pub const ALERTS_MARKER_FLUSH_MIN_INTERVAL_MS: u64 = 1000;
@@ -411,6 +440,8 @@ const _: () = assert!(JOURNAL_IDLE_TICK_MS * 1000 == PAIR_WINDOW_US);
 const _: () = assert!(JOURNAL_BATCH_PAUSE_MS < JOURNAL_IDLE_TICK_MS);
 const _: () = assert!(JOURNAL_READ_CHUNK_BYTES <= MAX_JOURNAL_LINE_BYTES);
 const _: () = assert!(ALERTS_EPOCH_HEX_LEN == 16);
+const _: () = assert!(JOURNAL_LAG_MAX_MS > JOURNAL_IDLE_TICK_MS);
+const _: () = assert!(JOURNAL_LAG_MAX_MS < PUSH_MAX_ATTEMPT_AGE_MS);
 
 // ---------------------------------------------------------------------------------------
 // Web Push (architect spec `AI/architect_spec_remote_web_push.md` §3.1).
@@ -618,6 +649,8 @@ pub const ACTION_CAMERA_STOP: &str = "camera-stop";
 
 // Compile-time relations of the live camera spec §3.2.
 const _: () = assert!(MAX_SSE_STREAMS + MAX_CAMERA_VIEWS < MAX_CONNECTIONS);
+const _: () =
+    assert!(MAX_SSE_STREAMS + MAX_FUNNEL_SSE_STREAMS + MAX_CAMERA_VIEWS < MAX_CONNECTIONS);
 const _: () = assert!(MAX_FUNNEL_SSE_STREAMS + MAX_CAMERA_VIEWS < MAX_FUNNEL_CONNECTIONS);
 const _: () = assert!(
     MIN_CAMERA_MAX_VIEW_S <= DEFAULT_CAMERA_MAX_VIEW_S
@@ -737,4 +770,39 @@ const _: () = assert!(!const_bytes_eq(
 const _: () = assert!(!const_bytes_eq(
     PUSH_OFFLINE_TOPIC.as_bytes(),
     PUSH_TEST_TOPIC.as_bytes()
+));
+
+// ---------------------------------------------------------------------------------------
+// Passkey visibility (security review 2026-11-10 batch 1, GitHub #478; ADR 2026-11-20
+// "Passkey-Set Notices, Funnel Unlock Notices and Attributed Audit Lines in `soos-remote`")
+// ---------------------------------------------------------------------------------------
+
+/// The fixed log filter directive of the service (never read from `RUST_LOG`).
+pub const SERVICE_LOG_DIRECTIVE: &str = "info";
+/// Baseline of the last passkey set seen by the service (sibling of the credential store).
+pub const PASSKEY_BASELINE_FILE_NAME: &str = "remote-passkeys-seen.json";
+/// Largest passkey baseline file.
+pub const MAX_PASSKEY_BASELINE_BYTES: usize = 1024;
+/// `Topic` of an activity notice (passkey set changed, Funnel unlock); ASCII letters only.
+pub const PUSH_ACTIVITY_TOPIC: &str = "soosactivity";
+/// Shortest spacing between two activity notices (notices noted in between are merged).
+pub const ACTIVITY_PUSH_MIN_INTERVAL_MS: u64 = 60_000;
+/// At most one `remote unlock refused` audit line per this interval.
+pub const UNLOCK_REFUSED_AUDIT_MIN_INTERVAL_MS: u64 = 5_000;
+
+// One digest line of 64 hex digits plus quotes and a comma per passkey, plus the frame.
+const _: () = assert!(MAX_PASSKEYS * 67 + 64 <= MAX_PASSKEY_BASELINE_BYTES);
+const _: () = assert!(PUSH_ACTIVITY_TOPIC.len() <= soos_push_protocol::MAX_TOPIC_LEN);
+const _: () = assert!(is_ascii_alphanumeric_topic(PUSH_ACTIVITY_TOPIC.as_bytes()));
+const _: () = assert!(!const_bytes_eq(
+    PUSH_ACTIVITY_TOPIC.as_bytes(),
+    PUSH_TOPIC.as_bytes()
+));
+const _: () = assert!(!const_bytes_eq(
+    PUSH_ACTIVITY_TOPIC.as_bytes(),
+    PUSH_TEST_TOPIC.as_bytes()
+));
+const _: () = assert!(!const_bytes_eq(
+    PUSH_ACTIVITY_TOPIC.as_bytes(),
+    PUSH_OFFLINE_TOPIC.as_bytes()
 ));

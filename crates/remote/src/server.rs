@@ -80,7 +80,7 @@ use crate::alerts::{run_follower, AckRefusal, AlertSettings, AlertsRuntime, Aler
 use crate::assets::asset;
 use crate::audit;
 use crate::auth::{
-    decode_assertion, decode_register_options, decode_registration, system_random,
+    decode_assertion, decode_register_options, decode_registration, system_random, AnonymousPermit,
     AssertionFailure, AuthState, BodyReadGuard, Capacity, FunnelStreamGuard, LimitKey,
     RandomSource, Verified,
 };
@@ -94,9 +94,11 @@ use crate::camera_slot::{SlotError, SlotPhase, ViewOwner, ViewToken};
 use crate::challenge::{
     ChallengeBinding, ChallengeError, ChallengePurpose, PendingRegistration, Taken,
 };
-use crate::config::{AndroidAppConfig, RemoteConfig};
+use crate::config::resolve_passkey_baseline_path;
+use crate::config::{AndroidAppConfig, RemoteConfig, RemoteGates};
 use crate::credentials::{
-    allow_credentials, CredentialStore, PasskeyFile, PasskeyRecord, StoreError, STORE_LOCK_RETRY_MS,
+    allow_credentials, credential_fingerprint, credential_hash, CredentialStore, PasskeyFile,
+    PasskeyRecord, StoreError, STORE_LOCK_RETRY_MS,
 };
 use crate::enroll::{normalized_code_hash, read_code_file, remove_code_file, EnrollError};
 use crate::http::{
@@ -104,15 +106,20 @@ use crate::http::{
     encode_sse_battery_event, encode_sse_event, encode_sse_head, parse_request, read_body,
     write_bounded, BodyError, HttpError, Method, ParsedRequest, RequestHead, Response, WriteError,
 };
-use crate::identity::{check_host, classify_request, client_hint, ClientHint, PathClass};
+use crate::identity::{
+    check_host, classify_request, client_hint, Caller, ClientHint, PathClass, TailnetCaller,
+};
 use crate::journal::JournalSource;
 use crate::logind::{SessionSource, SourceError};
 use crate::offline::{NetworkSource, OfflineClock, OfflineRuntime, OfflineSettings, OfflineView};
-use crate::push::{run_dispatcher, PushRuntime, PushSettings, PushTransport, PushView};
+use crate::passkey_watch::{PasskeyChangeSink, PasskeySetChange, PasskeyWatch};
+use crate::push::{
+    run_dispatcher, ActivityNotice, PushRuntime, PushSettings, PushTransport, PushView,
+};
 use crate::routes::{
     accepts_body, allow_header, camera_stream_token, check_alerts_ack_csrf, check_auth_csrf,
-    check_camera_csrf, check_lock_csrf, check_push_csrf, check_unlock_csrf, is_funnel_public,
-    parse_alerts_ack_headers, route, Route, ASSET_LINKS_PATH,
+    check_camera_csrf, check_lock_csrf, check_push_csrf, check_read_fetch_metadata,
+    check_unlock_csrf, is_funnel_public, parse_alerts_ack_headers, route, Route, ASSET_LINKS_PATH,
 };
 use crate::session::{select_session, SessionProps};
 use crate::status::{status_from, view_changed, Reading, StatusView};
@@ -120,6 +127,7 @@ use crate::webauthn::{
     b64url_encode, parse_client_data, verify_registration, CeremonyType, RelyingParty,
 };
 use crate::websession::{clear_cookie_header, session_token_hash, set_cookie_header, Touch};
+use crate::MAX_WEB_SESSIONS;
 use crate::OFFLINE_STOP_DEADLINE_MS;
 use crate::{
     ACTION_CAMERA_OPTIONS, ACTION_CAMERA_STOP, ACTION_CAMERA_STREAM, ACTION_CAMERA_VIEW,
@@ -136,6 +144,7 @@ use crate::{
 };
 use crate::{ACTION_PUSH_SUBSCRIBE, ACTION_PUSH_TEST, ACTION_PUSH_UNSUBSCRIBE};
 use crate::{ALERT_EVENT_MIN_INTERVAL_MS, MIN_ALERT_ACK_INTERVAL_MS};
+use crate::{MAX_PASSKEYS as PASSKEY_LIST_BOUND, UNLOCK_REFUSED_AUDIT_MIN_INTERVAL_MS};
 
 // Streams hold their connection permit for their whole lifetime; request permits must
 // always remain.
@@ -184,6 +193,8 @@ pub struct ServerState<S: SessionSource> {
     battery: Option<Arc<dyn BatterySource>>,
     offline: Option<OfflineWiring>,
     android: Option<AndroidAppConfig>,
+    gates: RemoteGates,
+    kill_switch: Option<PathBuf>,
 }
 
 impl<S: SessionSource> ServerState<S> {
@@ -209,7 +220,33 @@ impl<S: SessionSource> ServerState<S> {
             battery: None,
             offline: None,
             android: None,
+            gates: RemoteGates::permissive(),
+            kill_switch: None,
         }
+    }
+
+    /// Applies the remote gates read from `remote.toml` (security review 2026-11-10, GitHub
+    /// #607 and #595). Without this call the state keeps [`RemoteGates::permissive`]; the
+    /// service binary always applies the configured gates.
+    #[must_use]
+    pub fn with_gates(mut self, gates: RemoteGates) -> Self {
+        self.gates = gates;
+        self
+    }
+
+    /// Checks this kill-switch flag on every unlock and camera request (GitHub #637): any
+    /// entry at `path` (a dangling symlink included) refuses them, and so does any `lstat`
+    /// error other than "not found". The service binary wires `KILL_SWITCH_PATH`.
+    #[must_use]
+    pub fn with_kill_switch_path(mut self, path: PathBuf) -> Self {
+        self.kill_switch = Some(path);
+        self
+    }
+
+    /// The remote gates in force.
+    #[must_use]
+    pub fn gates(&self) -> RemoteGates {
+        self.gates
     }
 
     /// Wires the live camera view (production and tests): the settings resolved from the
@@ -398,10 +435,12 @@ struct Shared<S: SessionSource> {
     readings: watch::Sender<Option<Reading>>,
     /// Open streams (bounded by `MAX_SSE_STREAMS`).
     sse_slots: AtomicUsize,
-    /// Last accepted lock (the lock gate serializes the whole flow).
-    lock_gate: Mutex<Option<Instant>>,
+    /// Last accepted lock of each recent caller (the lock gate serializes the whole flow).
+    lock_gate: Mutex<LockGates>,
     /// Last accepted unlock (the unlock gate serializes the whole flow).
     unlock_gate: Mutex<Option<Instant>>,
+    /// Rate gate of the `remote unlock refused` audit line (GitHub #478).
+    unlock_refused_audit: AuditGate,
     /// Connection permits.
     connections: Arc<Semaphore>,
     /// Set to `true` at shutdown so every stream ends.
@@ -434,6 +473,7 @@ impl<S: SessionSource> Shared<S> {
         battery: Option<Arc<BatteryRuntime>>,
         offline: Option<Arc<OfflineRuntime>>,
     ) -> Self {
+        let push_for_watch = push.clone();
         Self {
             alerts,
             push,
@@ -445,16 +485,23 @@ impl<S: SessionSource> Shared<S> {
             poller_wake: Notify::new(),
             readings: watch::Sender::new(None),
             sse_slots: AtomicUsize::new(0),
-            lock_gate: Mutex::new(None),
+            lock_gate: Mutex::new(LockGates::default()),
             unlock_gate: Mutex::new(None),
+            unlock_refused_audit: AuditGate::new(UNLOCK_REFUSED_AUDIT_MIN_INTERVAL_MS),
             connections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
             closing: watch::Sender::new(false),
-            auth: Mutex::new(AuthState::new(
-                state
-                    .credentials_path
-                    .clone()
-                    .map(|path| CredentialStore::new(path, state.file_owner_uid)),
-            )),
+            auth: Mutex::new(AuthState::new(state.credentials_path.clone().map(|path| {
+                let store = CredentialStore::new(path.clone(), state.file_owner_uid);
+                match resolve_passkey_baseline_path(&path) {
+                    Ok(baseline) => store.with_watch(PasskeyWatch::new(
+                        baseline,
+                        state.file_owner_uid,
+                        Arc::clone(&state.random),
+                        passkey_change_sink(push_for_watch.clone()),
+                    )),
+                    Err(_) => store,
+                }
+            }))),
             capacity: Capacity::new(),
             rp: state.config.auth.rp_id.as_deref().map(|rp_id| {
                 let rp = RelyingParty::new(rp_id);
@@ -523,6 +570,43 @@ impl<S: SessionSource> Shared<S> {
     }
 
     /// One fresh view (D8).
+    /// Whether the kill switch is engaged (GitHub #637): an entry at the configured path, or
+    /// any `lstat` error other than "not found" (fail closed). `false` without a path.
+    fn kill_switch_engaged(&self) -> bool {
+        let Some(path) = self.state.kill_switch.as_deref() else {
+            return false;
+        };
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => true,
+            Err(err) if err.kind() == ErrorKind::NotFound => false,
+            Err(err) => {
+                debug!(kind = ?err.kind(), "kill switch unreadable: treated as engaged");
+                true
+            }
+        }
+    }
+
+    /// The owner's session for the camera lock-state gate (GitHub #595): `Ok(())` while the
+    /// gate is off or the selected session is locked; the refusal otherwise.
+    async fn camera_lock_gate(&self) -> Result<(), Response> {
+        if self.state.gates.camera_view_unlocked {
+            return Ok(());
+        }
+        let (_, result) = self.fresh_read().await;
+        let sessions = match result {
+            Ok(sessions) => sessions,
+            Err(err) => {
+                debug!(%err, "camera lock-state snapshot failed");
+                return Err(Response::json(503, "unavailable"));
+            }
+        };
+        match select_session(&sessions, self.uid()) {
+            None => Err(Response::json(409, "no_session")),
+            Some(session) if !session.locked => Err(Response::json(409, "session_unlocked")),
+            Some(_) => Ok(()),
+        }
+    }
+
     async fn fresh_view(&self) -> StatusView {
         let (checked_unix_ms, result) = self.fresh_read().await;
         status_from(&result, self.uid(), checked_unix_ms)
@@ -569,6 +653,58 @@ impl<S: SessionSource> Shared<S> {
             .lock()
             .await
             .record_failure(key, Instant::now(), &in_flight);
+    }
+
+    /// A counted unlock failure of `key` (GitHub #478): the refusal audit line (rate gated)
+    /// and, when this failure started the lockout, one `remote unlock locked out` line.
+    async fn fail_unlock(&self, key: LimitKey, class: PathClass) {
+        let in_flight = self.capacity.hints_in_flight();
+        let locked_out_now = {
+            let mut auth = self.auth.lock().await;
+            auth.record_failure(key, Instant::now(), &in_flight);
+            auth.locked_out(key, Instant::now())
+        };
+        self.audit_unlock_refused(class);
+        if locked_out_now {
+            audit::unlock_locked_out(class);
+        }
+    }
+
+    /// `WARN remote unlock refused`, at most once per `UNLOCK_REFUSED_AUDIT_MIN_INTERVAL_MS`.
+    fn audit_unlock_refused(&self, class: PathClass) {
+        if self.unlock_refused_audit.pass() {
+            audit::unlock_refused(class);
+        }
+    }
+
+    /// `GET|HEAD /api/passkeys` (GitHub #478): number (the 1-based index of
+    /// `soos-remote passkeys list|remove N`), registration time, backup class and the 8-hex
+    /// fingerprint of every stored passkey, in store order; never the id, key, handle,
+    /// counter or transports. A store error is `503 store_unavailable`.
+    async fn passkeys_view(&self) -> Response {
+        let snapshot = self.auth.lock().await.store_snapshot();
+        let file = match snapshot {
+            Ok(file) => file,
+            Err(err) => return store_error_response(err),
+        };
+        let records = file.map(|f| f.passkeys).unwrap_or_default();
+        let list: Vec<serde_json::Value> = (1usize..)
+            .zip(records.iter().take(PASSKEY_LIST_BOUND))
+            .map(|(number, record)| {
+                let backup = match (record.backup_eligible, record.backup_state) {
+                    (true, true) => "synced",
+                    (true, false) => "sync_capable",
+                    (false, _) => "device_bound",
+                };
+                serde_json::json!({
+                    "number": number,
+                    "created_unix_s": record.created_unix_s,
+                    "backup": backup,
+                    "fingerprint": credential_fingerprint(&record.credential_id),
+                })
+            })
+            .collect();
+        json_value(200, &serde_json::json!({ "passkeys": list }))
     }
 
     /// `GET /api/auth/state` (spec §4.6); never reads logind.
@@ -773,6 +909,57 @@ impl<S: SessionSource> Shared<S> {
     }
 }
 
+/// At most one pass per interval (tokio clock), lock-free (GitHub #478).
+struct AuditGate {
+    origin: Instant,
+    interval_ms: u64,
+    /// Milliseconds since `origin` plus one of the last pass (`0`: never).
+    last: AtomicU64,
+}
+
+impl AuditGate {
+    fn new(interval_ms: u64) -> Self {
+        Self {
+            origin: Instant::now(),
+            interval_ms,
+            last: AtomicU64::new(0),
+        }
+    }
+
+    /// Whether a line may be written now (the pass is recorded).
+    fn pass(&self) -> bool {
+        let now_ms = u64::try_from(
+            Instant::now()
+                .saturating_duration_since(self.origin)
+                .as_millis(),
+        )
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+        let last = self.last.load(Ordering::SeqCst);
+        if last != 0 && now_ms.saturating_sub(last) < self.interval_ms {
+            return false;
+        }
+        self.last
+            .compare_exchange(last, now_ms, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+}
+
+/// The sink of the passkey-set watch (GitHub #478): one `WARN passkey set changed` line and,
+/// when push is wired, an activity notice for every subscribed device.
+fn passkey_change_sink(push: Option<Arc<PushRuntime>>) -> PasskeyChangeSink {
+    Arc::new(move |change: PasskeySetChange| {
+        audit::passkey_set_changed(change);
+        if let Some(push) = push.as_ref() {
+            push.note_activity(ActivityNotice {
+                passkeys_added: change.added,
+                passkeys_removed: change.removed,
+                funnel_unlocks: 0,
+            });
+        }
+    })
+}
+
 /// Frees an SSE slot on every exit path.
 struct SlotGuard<S: SessionSource>(Arc<Shared<S>>);
 
@@ -874,6 +1061,9 @@ pub async fn serve<S: SessionSource>(
         .cloned();
     let stopper = offline.clone();
     let shared = Arc::new(Shared::new(state, alerts, push, battery, offline));
+    // The first observation of the passkey set: a change made while the service was stopped
+    // is reported now, before any request (GitHub #478).
+    shared.auth.lock().await.revoke();
     let connections: Arc<Mutex<JoinSet<()>>> = Arc::new(Mutex::new(JoinSet::new()));
     let mut supervised: JoinSet<ServeError> = JoinSet::new();
     supervised.spawn(poller(Arc::clone(&shared)));
@@ -1072,7 +1262,8 @@ fn served_linger() -> Duration {
     Duration::from_millis(RESPONSE_WRITE_TIMEOUT_MS)
 }
 
-/// The lingering bound of a refusal before classification or of a refused Funnel request.
+/// The lingering bound of a refusal before classification, of a refused Funnel request, and of
+/// any Funnel response without a web session (review RHTTP-01).
 fn refusal_linger() -> Duration {
     Duration::from_millis(FUNNEL_REFUSAL_LINGER_MS)
 }
@@ -1101,11 +1292,12 @@ async fn respond(stream: &mut UnixStream, method: Method, response: &Response) {
     respond_with(stream, method, response, served_linger()).await;
 }
 
-/// Class permits of one connection; every refusal releases them before lingering.
+/// Class permits of one connection; every refusal and every anonymous Funnel response
+/// releases them before lingering.
 #[derive(Default)]
 struct ClassPermits {
     funnel: Option<OwnedSemaphorePermit>,
-    anonymous: Option<OwnedSemaphorePermit>,
+    anonymous: Option<AnonymousPermit>,
     body_read: Option<BodyReadGuard>,
     stream: Option<FunnelStreamGuard>,
 }
@@ -1123,6 +1315,8 @@ struct RequestContext {
     prefix: Zeroizing<Vec<u8>>,
     normalized_host: String,
     class: PathClass,
+    /// The tailnet caller (`Some` exactly for the tailnet class).
+    tailnet: Option<TailnetCaller>,
     /// Anonymous rate-limit bucket (Funnel only; `UNKNOWN` on the tailnet, never used there).
     hint: ClientHint,
     /// SHA-256 of a valid web-session token (Funnel only).
@@ -1134,26 +1328,43 @@ impl RequestContext {
         &self.parsed.head
     }
 
-    /// The limiter key of the unlock routes.
+    /// The limiter key of the unlock, camera and register routes: the caller's own key on the
+    /// tailnet (review PTSN-03), one bucket per web session on Funnel (GitHub #607, review
+    /// RWAN-01). A Funnel request without a session never reaches these routes (they are not
+    /// Funnel-public); should one, it falls back to its anonymous bucket.
     fn unlock_key(&self) -> LimitKey {
-        match self.class {
-            PathClass::Tailnet => LimitKey::Tailnet,
-            PathClass::Funnel => LimitKey::FunnelSession,
+        match (self.tailnet, self.session) {
+            (Some(caller), _) => LimitKey::Tailnet(caller),
+            (None, Some(hash)) => LimitKey::FunnelSession(hash),
+            (None, None) => LimitKey::FunnelAnonymous(self.hint),
         }
     }
 
-    /// The binding of an unlock challenge of this caller.
+    /// The lock-gate caller of this request (GitHub #607).
+    fn lock_caller(&self) -> LockCaller {
+        match self.class {
+            PathClass::Tailnet => LockCaller::Tailnet,
+            PathClass::Funnel => LockCaller::FunnelSession(self.session.unwrap_or([0u8; 32])),
+        }
+    }
+
+    /// The binding of an unlock or camera-view challenge of this caller: the tailnet caller
+    /// (review PTSN-03) or the Funnel web session.
     fn unlock_binding(&self) -> ChallengeBinding {
-        match (self.class, self.session) {
-            (PathClass::Funnel, Some(hash)) => ChallengeBinding::WebSession(hash),
+        match (self.tailnet, self.class, self.session) {
+            (Some(caller), _, _) => ChallengeBinding::Tailnet(caller),
+            (None, PathClass::Funnel, Some(hash)) => ChallengeBinding::WebSession(hash),
             _ => ChallengeBinding::None,
         }
     }
 }
 
 /// Sends `response` for a request of `class`: a Funnel refusal (status ≥ 400) releases every
-/// class permit first and lingers at most `FUNNEL_REFUSAL_LINGER_MS`; anything else keeps the
-/// served-response linger.
+/// class permit first and lingers at most `FUNNEL_REFUSAL_LINGER_MS`; a served Funnel response
+/// without a web session (it holds an anonymous permit) releases every class permit once its
+/// bounded write is done and lingers at most `FUNNEL_REFUSAL_LINGER_MS` too, so that a client
+/// that never closes holds neither an anonymous, a Funnel nor, for long, a global connection
+/// permit (review RHTTP-01, caveat G202-02); anything else keeps the served-response linger.
 async fn answer(
     stream: &mut UnixStream,
     method: Method,
@@ -1164,6 +1375,18 @@ async fn answer(
     if class == PathClass::Funnel && response.status >= 400 {
         permits.release();
         respond_with(stream, method, response, refusal_linger()).await;
+    } else if class == PathClass::Funnel && permits.anonymous.is_some() {
+        let bytes = if method == Method::Head {
+            encode_response_head(response)
+        } else {
+            encode_response(response)
+        };
+        debug!(status = response.status, "response");
+        let written = write_bounded(stream, &bytes).await.is_ok();
+        permits.release();
+        if written {
+            finish(stream, refusal_linger()).await;
+        }
     } else {
         respond(stream, method, response).await;
     }
@@ -1265,6 +1488,18 @@ async fn handle_connection<S: SessionSource>(
         (normalized_host, caller, hint, presented)
     };
     let class = caller.class();
+    let tailnet = match &caller {
+        Caller::Tailnet(login) => match TailnetCaller::of(login, &config.allowed_logins) {
+            Some(tailnet) => Some(tailnet),
+            None => {
+                debug!("tailnet caller not resolved");
+                let response = Response::json(403, "forbidden");
+                respond_with(&mut stream, method, &response, refusal_linger()).await;
+                return;
+            }
+        },
+        Caller::Funnel => None,
+    };
     let mut permits = ClassPermits::default();
 
     if class == PathClass::Funnel {
@@ -1293,6 +1528,12 @@ async fn handle_connection<S: SessionSource>(
 
     let resolved = route(method, &parsed.head.path);
     debug!(?resolved, "request");
+    if let Err(err) = check_read_fetch_metadata(&parsed.head, resolved) {
+        debug!(%err, "cross-site read refused");
+        let response = Response::json(403, "forbidden");
+        answer(&mut stream, method, &response, class, &mut permits).await;
+        return;
+    }
     let mut session = None;
     if class == PathClass::Funnel {
         let touch = match resolved {
@@ -1315,7 +1556,7 @@ async fn handle_connection<S: SessionSource>(
             return;
         }
         if session.is_none() {
-            match shared.capacity.enter_anonymous() {
+            match shared.capacity.enter_anonymous_from(hint) {
                 Ok(permit) => permits.anonymous = Some(permit),
                 Err(_) => {
                     debug!("anonymous funnel capacity reached");
@@ -1332,6 +1573,7 @@ async fn handle_connection<S: SessionSource>(
         prefix,
         normalized_host,
         class,
+        tailnet,
         hint,
         session,
     };
@@ -1375,12 +1617,12 @@ async fn handle_connection<S: SessionSource>(
                     }
                 }
             }
-            serve_stream(stream, Arc::clone(&shared), ctx.session).await;
+            serve_stream(stream, Arc::clone(&shared), class, ctx.session).await;
             drop(permits);
             return;
         }
         Route::Lock => Some(match check_lock_csrf(ctx.head(), &ctx.normalized_host) {
-            Ok(()) => lock_flow(&shared).await,
+            Ok(()) => lock_route(&shared, &ctx).await,
             Err(err) => {
                 debug!(%err, "lock refused");
                 Response::json(403, "forbidden")
@@ -1398,6 +1640,7 @@ async fn handle_connection<S: SessionSource>(
         Route::AlertsAck => Some(alerts_ack(&shared, &ctx).await),
         Route::Push => Some(push_view_response(&shared).await),
         Route::Battery => Some(battery_response(&shared).await),
+        Route::Passkeys => Some(shared.passkeys_view().await),
         Route::Offline => Some(offline_response(&shared)),
         Route::PushSubscribe => {
             push_body_route(&shared, &ctx, &mut stream, PushBodyRoute::Subscribe).await
@@ -1579,6 +1822,10 @@ async fn unlock_options<S: SessionSource>(shared: &Shared<S>, ctx: &RequestConte
     if !shared.state.config.allow_unlock {
         return Response::json(403, "unlock_disabled");
     }
+    if shared.kill_switch_engaged() {
+        debug!("unlock options refused: kill switch engaged");
+        return Response::json(403, "unlock_disabled");
+    }
     if let Err(response) = rp_host_gate(shared, ctx) {
         return response;
     }
@@ -1697,7 +1944,7 @@ async fn login_verify<S: SessionSource>(
     let Ok(issued) = created else {
         return Some(Response::json(429, "too_many_sessions"));
     };
-    audit::login_accepted();
+    audit::login_accepted(PathClass::Funnel, &verified.credential_hash);
     let mut response = Response::json(200, "logged_in");
     response
         .extra_headers
@@ -1722,6 +1969,10 @@ async fn unlock_route<S: SessionSource>(
         debug!("unlock refused: allow_unlock is false");
         return Some(Response::json(403, "unlock_disabled"));
     }
+    if shared.kill_switch_engaged() {
+        debug!("unlock refused: kill switch engaged");
+        return Some(Response::json(403, "unlock_disabled"));
+    }
     if shared.state.config.auth.rp_id.is_none() {
         return Some(Response::json(403, "passkeys_not_configured"));
     }
@@ -1734,13 +1985,14 @@ async fn unlock_route<S: SessionSource>(
     }
     let key = ctx.unlock_key();
     if shared.auth.lock().await.locked_out(key, Instant::now()) {
+        shared.audit_unlock_refused(ctx.class);
         return Some(Response::json(429, "rate_limited"));
     }
     let body = match read_request_body(stream, ctx).await {
         BodyOutcome::Body(body) => body,
         BodyOutcome::Refuse(response, counted) => {
             if counted {
-                shared.fail(key).await;
+                shared.fail_unlock(key, ctx.class).await;
             }
             return Some(response);
         }
@@ -1748,14 +2000,14 @@ async fn unlock_route<S: SessionSource>(
     };
     let Ok(assertion) = decode_assertion(&body) else {
         drop(body);
-        shared.fail(key).await;
+        shared.fail_unlock(key, ctx.class).await;
         return Some(Response::json(400, "bad_request"));
     };
     drop(body);
     let Some(rp) = shared.rp.as_ref() else {
         return Some(Response::json(403, "passkeys_not_configured"));
     };
-    let checked = {
+    let (checked, locked_out_now) = {
         let mut auth = shared.auth.lock().await;
         let checked = auth.check_assertion(
             rp,
@@ -1765,16 +2017,22 @@ async fn unlock_route<S: SessionSource>(
             &assertion,
             Instant::now(),
         );
+        let mut locked_out_now = false;
         if matches!(checked, Err(AssertionFailure::Rejected)) {
             auth.record_failure(key, Instant::now(), &shared.capacity.hints_in_flight());
+            locked_out_now = auth.locked_out(key, Instant::now());
         }
-        checked
+        (checked, locked_out_now)
     };
     drop(assertion);
     let verified = match checked {
         Ok(verified) => verified,
         Err(AssertionFailure::Rejected) => {
             debug!("unlock refused: passkey assertion rejected");
+            shared.audit_unlock_refused(ctx.class);
+            if locked_out_now {
+                audit::unlock_locked_out(ctx.class);
+            }
             return Some(Response::json(403, "passkey_rejected"));
         }
         Err(AssertionFailure::Store(err)) => return Some(store_error_response(err)),
@@ -1783,7 +2041,7 @@ async fn unlock_route<S: SessionSource>(
         return Some(store_error_response(err));
     }
     permits.body_read = None;
-    Some(unlock_flow(shared).await)
+    Some(unlock_flow(shared, ctx.class, &verified.credential_hash).await)
 }
 
 /// The verdict on a typed enrollment code against the code file.
@@ -1803,7 +2061,7 @@ async fn register_options<S: SessionSource>(
     if let Err(response) = auth_route_gate(shared, ctx, ACTION_REGISTER_OPTIONS) {
         return Some(response);
     }
-    let key = LimitKey::Tailnet;
+    let key = ctx.unlock_key();
     {
         let mut auth = shared.auth.lock().await;
         let now = Instant::now();
@@ -1907,7 +2165,7 @@ async fn register_verify<S: SessionSource>(
     if let Err(response) = auth_route_gate(shared, ctx, ACTION_REGISTER) {
         return Some(response);
     }
-    let key = LimitKey::Tailnet;
+    let key = ctx.unlock_key();
     if shared.auth.lock().await.locked_out(key, Instant::now()) {
         return Some(Response::json(429, "rate_limited"));
     }
@@ -1970,6 +2228,7 @@ async fn register_verify<S: SessionSource>(
         return Some(Response::json(403, "passkey_rejected"));
     };
     let created_unix_s = shared.now_unix_s();
+    let registered_hash = credential_hash(&credential.credential_id);
     let written = shared
         .store_update(move |current| {
             let record = PasskeyRecord {
@@ -2009,8 +2268,14 @@ async fn register_verify<S: SessionSource>(
             if let Some(dir) = shared.socket_dir() {
                 remove_code_file(dir);
             }
-            shared.auth.lock().await.reset_code_attempts();
-            audit::passkey_registered();
+            {
+                let mut auth = shared.auth.lock().await;
+                auth.reset_code_attempts();
+                // Re-reads the store now, so the passkey-set watch reports the new passkey
+                // at once (GitHub #478).
+                auth.revoke();
+            }
+            audit::passkey_registered(&registered_hash);
             Some(Response::json(200, "registered"))
         }
         Err(StoreError::UserHandleConflict) => Some(Response::json(409, "registration_conflict")),
@@ -2020,19 +2285,91 @@ async fn register_verify<S: SessionSource>(
     }
 }
 
-/// D9: rate limit → fresh snapshot → `select_session` → `LockSession`, serialized under the
-/// lock gate and bounded by `LOCK_FLOW_DEADLINE_MS`. The interval is recorded only when
-/// `lock_session` is called (a failed call still counts; `409`/`503` from the snapshot do
-/// not).
-async fn lock_flow<S: SessionSource>(shared: &Shared<S>) -> Response {
+/// Who a lock-gate entry belongs to (GitHub #607). `Debug` redacted (session hash).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LockCaller {
+    /// Any tailnet caller.
+    Tailnet,
+    /// One Funnel web session (SHA-256 of its token).
+    FunnelSession([u8; 32]),
+}
+
+impl std::fmt::Debug for LockCaller {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Tailnet => f.write_str("LockCaller::Tailnet"),
+            Self::FunnelSession(_) => f.write_str("LockCaller::FunnelSession(<redacted>)"),
+        }
+    }
+}
+
+/// The last accepted lock of each recent caller: at most `MAX_WEB_SESSIONS + 1` entries
+/// (the tailnet and every web session that can be valid at once).
+#[derive(Default)]
+struct LockGates {
+    entries: Vec<(LockCaller, Instant)>,
+}
+
+impl LockGates {
+    fn interval() -> Duration {
+        Duration::from_millis(MIN_LOCK_INTERVAL_MS)
+    }
+
+    /// Drops the entries older than `MIN_LOCK_INTERVAL_MS`; true when `caller` still has one.
+    fn limited(&mut self, caller: LockCaller, now: Instant) -> bool {
+        self.entries
+            .retain(|(_, at)| now.saturating_duration_since(*at) < Self::interval());
+        self.entries.iter().any(|(c, _)| *c == caller)
+    }
+
+    /// Records an accepted lock of `caller` (after [`LockGates::limited`] answered false),
+    /// replacing the oldest entry when the table is full.
+    fn record(&mut self, caller: LockCaller, now: Instant) {
+        self.entries.retain(|(c, _)| *c != caller);
+        if self.entries.len() > MAX_WEB_SESSIONS {
+            let oldest = self
+                .entries
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, (_, at))| *at)
+                .map(|(index, _)| index);
+            if let Some(index) = oldest {
+                self.entries.remove(index);
+            }
+        }
+        self.entries.push((caller, now));
+    }
+}
+
+/// `POST /api/lock` after its CSRF check: `allow_lock` → `allow_lock_funnel` on the Funnel
+/// path → [`lock_flow`] (GitHub #607).
+async fn lock_route<S: SessionSource>(shared: &Shared<S>, ctx: &RequestContext) -> Response {
+    let gates = shared.state.gates;
+    if !gates.allow_lock {
+        debug!("lock refused: allow_lock is false");
+        return Response::json(403, "lock_disabled");
+    }
+    if ctx.class == PathClass::Funnel && !gates.allow_lock_funnel {
+        debug!("lock refused: allow_lock_funnel is false");
+        return Response::json(403, "lock_tailnet_only");
+    }
+    lock_flow(shared, ctx.class, ctx.lock_caller()).await
+}
+
+/// D9: rate limit of the caller → fresh snapshot → `select_session` → `LockSession`,
+/// serialized under the lock gate and bounded by `LOCK_FLOW_DEADLINE_MS`. The interval is
+/// recorded per caller only when `lock_session` is called (a failed call still counts;
+/// `409`/`503` from the snapshot do not). Every accepted lock leaves one `info` audit line
+/// naming the path class, without identity or session id.
+async fn lock_flow<S: SessionSource>(
+    shared: &Shared<S>,
+    class: PathClass,
+    caller: LockCaller,
+) -> Response {
     let flow = async {
         let mut gate = shared.lock_gate.lock().await;
-        if let Some(last) = *gate {
-            if Instant::now().saturating_duration_since(last)
-                < Duration::from_millis(MIN_LOCK_INTERVAL_MS)
-            {
-                return Response::json(429, "rate_limited");
-            }
+        if gate.limited(caller, Instant::now()) {
+            return Response::json(429, "rate_limited");
         }
         let (_, result) = shared.fresh_read().await;
         let sessions = match result {
@@ -2048,7 +2385,8 @@ async fn lock_flow<S: SessionSource>(shared: &Shared<S>) -> Response {
         if session.locked {
             return Response::json(409, "already_locked");
         }
-        *gate = Some(Instant::now());
+        gate.record(caller, Instant::now());
+        audit::lock_requested(class);
         match shared.state.source.lock_session(&session.id).await {
             Ok(()) => Response::json(202, "lock_requested"),
             Err(err) => {
@@ -2071,7 +2409,11 @@ async fn lock_flow<S: SessionSource>(shared: &Shared<S>) -> Response {
 /// [`lock_flow`]. The interval is recorded only when `unlock_session` is called. Every accepted
 /// unlock (one that reaches `unlock_session`) leaves one `info` audit line without identity or
 /// session id.
-async fn unlock_flow<S: SessionSource>(shared: &Shared<S>) -> Response {
+async fn unlock_flow<S: SessionSource>(
+    shared: &Shared<S>,
+    class: PathClass,
+    credential_hash: &[u8; 32],
+) -> Response {
     let flow = async {
         let mut gate = shared.unlock_gate.lock().await;
         if let Some(last) = *gate {
@@ -2095,10 +2437,26 @@ async fn unlock_flow<S: SessionSource>(shared: &Shared<S>) -> Response {
         if !session.locked {
             return Response::json(409, "already_unlocked");
         }
+        if shared.kill_switch_engaged() {
+            debug!("unlock refused: kill switch engaged before UnlockSession");
+            return Response::json(403, "unlock_disabled");
+        }
         *gate = Some(Instant::now());
-        audit::unlock_requested();
+        audit::unlock_requested(class, credential_hash);
         match shared.state.source.unlock_session(&session.id).await {
-            Ok(()) => Response::json(202, "unlock_requested"),
+            Ok(()) => {
+                // An accepted unlock from the Internet is pushed to every subscribed device
+                // (GitHub #478); a tailnet unlock is not.
+                if class == PathClass::Funnel {
+                    if let Some(push) = shared.push.as_ref() {
+                        push.note_activity(ActivityNotice {
+                            funnel_unlocks: 1,
+                            ..ActivityNotice::default()
+                        });
+                    }
+                }
+                Response::json(202, "unlock_requested")
+            }
             Err(err) => {
                 debug!(%err, "unlock call failed");
                 Response::json(503, "unavailable")
@@ -2342,6 +2700,10 @@ async fn camera_options<S: SessionSource>(shared: &Shared<S>, ctx: &RequestConte
     if let Err(response) = camera_gates(shared, ctx) {
         return response;
     }
+    if shared.kill_switch_engaged() {
+        debug!("camera options refused: kill switch engaged");
+        return Response::json(403, "camera_disabled");
+    }
     if let Err(response) = rp_host_gate(shared, ctx) {
         return response;
     }
@@ -2373,6 +2735,11 @@ async fn camera_start<S: SessionSource>(
     if let Err(response) = camera_gates(shared, ctx) {
         return Some(response);
     }
+    if shared.kill_switch_engaged() {
+        debug!("camera start refused: kill switch engaged");
+        shared.camera.audit_refused();
+        return Some(Response::json(403, "camera_disabled"));
+    }
     if rp_id.is_none() {
         return Some(Response::json(403, "passkeys_not_configured"));
     }
@@ -2390,6 +2757,10 @@ async fn camera_start<S: SessionSource>(
     if let Err(err) = shared.camera.check(Instant::now()) {
         shared.camera.audit_refused();
         return Some(camera_slot_refusal(err));
+    }
+    if let Err(response) = shared.camera_lock_gate().await {
+        shared.camera.audit_refused();
+        return Some(response);
     }
     let body = match read_request_body(stream, ctx).await {
         BodyOutcome::Body(body) => body,
@@ -2443,6 +2814,7 @@ async fn camera_start<S: SessionSource>(
         shared.camera.audit_refused();
         return Some(store_error_response(err));
     }
+    audit::camera_view_authorized(ctx.class, &verified.credential_hash);
     let mut bytes = Zeroizing::new([0u8; CAMERA_VIEW_TOKEN_BYTES]);
     if (shared.state.random)(bytes.as_mut_slice()).is_err() {
         shared.camera.audit_refused();
@@ -2519,6 +2891,12 @@ async fn camera_stream<S: SessionSource>(
         session: ctx.session,
     };
     let runtime = Arc::clone(&shared.camera);
+    // GitHub #637: a token issued just before the flag is never redeemed while it is engaged.
+    if shared.kill_switch_engaged() {
+        debug!("camera stream refused: kill switch engaged");
+        runtime.audit_refused();
+        return Some(Response::json(403, "camera_disabled"));
+    }
     let (ticket, stop_rx) = match runtime.begin(Instant::now(), owner, &token) {
         Ok(begun) => begun,
         Err(err) => {
@@ -2532,14 +2910,31 @@ async fn camera_stream<S: SessionSource>(
         runtime.audit_refused();
         return Some(Response::json(503, "camera_unavailable"));
     };
-    let session_check: Option<SessionCheck> = ctx.session.map(|hash| {
-        let checker = Arc::clone(shared);
-        let check: SessionCheck = Box::new(move || {
-            let checker = Arc::clone(&checker);
-            Box::pin(async move { checker.session_still_valid(&hash).await })
+    let lock_gate = !shared.state.gates.camera_view_unlocked;
+    let web_session = ctx.session;
+    let kill_switch = shared.state.kill_switch.is_some();
+    let session_check: Option<SessionCheck> = (web_session.is_some() || lock_gate || kill_switch)
+        .then(|| {
+            let checker = Arc::clone(shared);
+            let check: SessionCheck = Box::new(move || {
+                let checker = Arc::clone(&checker);
+                Box::pin(async move {
+                    if checker.kill_switch_engaged() {
+                        return Some(ViewEnd::KillSwitch);
+                    }
+                    if let Some(hash) = web_session {
+                        if !checker.session_still_valid(&hash).await {
+                            return Some(ViewEnd::SessionExpired);
+                        }
+                    }
+                    if lock_gate && checker.camera_lock_gate().await.is_err() {
+                        return Some(ViewEnd::SessionUnlocked);
+                    }
+                    None
+                })
+            });
+            check
         });
-        check
-    });
     let mut view = ViewContext {
         runtime: &runtime,
         ticket,
@@ -2622,6 +3017,8 @@ fn camera_first_frame_refusal(runtime: &CameraRuntime, end: ViewEnd) -> Option<R
         ViewEnd::DaemonRefused => Response::json(403, "camera_refused"),
         ViewEnd::CameraUnavailable | ViewEnd::Internal => Response::json(503, "camera_unavailable"),
         ViewEnd::UnsupportedFrame => Response::json(503, "camera_format_unsupported"),
+        ViewEnd::SessionUnlocked => Response::json(409, "session_unlocked"),
+        ViewEnd::KillSwitch => Response::json(403, "camera_disabled"),
         ViewEnd::Stopped
         | ViewEnd::ClientClosed
         | ViewEnd::Shutdown
@@ -2709,24 +3106,31 @@ async fn send_event<W: AsyncWrite + Unpin>(
 async fn serve_stream<S: SessionSource>(
     mut stream: UnixStream,
     shared: Arc<Shared<S>>,
+    class: PathClass,
     session: Option<[u8; 32]>,
 ) {
-    let acquired = shared
-        .sse_slots
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-            (n < MAX_SSE_STREAMS).then(|| n.saturating_add(1))
-        });
-    if acquired.is_err() {
-        debug!("stream limit reached");
-        respond(
-            &mut stream,
-            Method::Get,
-            &Response::json(503, "too_many_streams"),
-        )
-        .await;
-        return;
-    }
-    let _slot = SlotGuard(Arc::clone(&shared));
+    // A tailnet stream takes one of `MAX_SSE_STREAMS`; a Funnel stream already holds one of
+    // `MAX_FUNNEL_SSE_STREAMS` (taken by the caller) and never a tailnet slot (review RWEB-01).
+    let _slot = if class == PathClass::Tailnet {
+        let acquired = shared
+            .sse_slots
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < MAX_SSE_STREAMS).then(|| n.saturating_add(1))
+            });
+        if acquired.is_err() {
+            debug!("stream limit reached");
+            respond(
+                &mut stream,
+                Method::Get,
+                &Response::json(503, "too_many_streams"),
+            )
+            .await;
+            return;
+        }
+        Some(SlotGuard(Arc::clone(&shared)))
+    } else {
+        None
+    };
     let _ = shared
         .subscribers
         .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {

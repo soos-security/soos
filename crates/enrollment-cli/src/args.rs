@@ -67,6 +67,79 @@ pub enum Commands {
     DebugVision(DebugVisionArgs),
     /// Re-encrypt every legacy (v1) template and evidence snapshot to the AAD-bound v2 format
     Migrate(MigrateArgs),
+    /// Rotate master.key and evidence.key, re-encrypting every template and snapshot (crash-safe; soos-daemon must be stopped)
+    Rekey(RekeyArgs),
+    /// Seal master.key and evidence.key with systemd-creds (host key + TPM2, opt-in), or unseal them back to plain files (soos-daemon must be stopped)
+    Keys(KeysCommand),
+}
+
+/// `keys` command group (GitHub #501): opt-in TPM2 sealing of the store keys.
+#[derive(Args, Debug, Clone)]
+pub struct KeysCommand {
+    /// Sealing action.
+    #[command(subcommand)]
+    pub command: KeysSubcommand,
+}
+
+/// Actions of `soos-enroll keys`.
+#[derive(Subcommand, Debug, Clone)]
+pub enum KeysSubcommand {
+    /// Seal the plain key files into systemd-creds credentials bound to the host key and the
+    /// TPM2 (no PCR binding). A TPM2 clear or a mainboard swap then makes every template and
+    /// evidence snapshot unreadable.
+    Seal(KeysSealArgs),
+    /// Restore the plain key files from the sealed credentials and remove the credentials.
+    Unseal(KeysUnsealArgs),
+}
+
+/// Arguments of `keys seal` (GitHub #501). The global `--key-file` selects the master key.
+#[derive(Args, Debug, Clone, Default)]
+pub struct KeysSealArgs {
+    /// Seal with the host key plus the TPM2 (`systemd-creds --with-key=host+tpm2`); required:
+    /// it is the only supported mechanism and makes the opt-in explicit.
+    #[arg(long, required = true)]
+    pub tpm2: bool,
+
+    /// Output format of the summary (table or json).
+    #[arg(short = 'f', long, default_value = "table")]
+    pub format: OutputFormat,
+
+    /// Evidence key file (defaults to /var/lib/soos/evidence.key); skipped when missing.
+    #[arg(long)]
+    pub evidence_key_file: Option<PathBuf>,
+}
+
+/// Arguments of `keys unseal` (GitHub #501). The global `--key-file` selects the master key.
+#[derive(Args, Debug, Clone, Default)]
+pub struct KeysUnsealArgs {
+    /// Output format of the summary (table or json).
+    #[arg(short = 'f', long, default_value = "table")]
+    pub format: OutputFormat,
+
+    /// Evidence key file (defaults to /var/lib/soos/evidence.key); skipped when missing.
+    #[arg(long)]
+    pub evidence_key_file: Option<PathBuf>,
+}
+
+/// Arguments for `rekey` subcommand (GitHub #635).
+///
+/// Generates a new key, re-encrypts every file of the store under it and retires the old key
+/// once every file is verified. An interrupted run is resumed by running the command again.
+/// The global `--key-file` and `--biometrics-dir` select the template store.
+#[derive(Args, Debug, Clone, Default)]
+pub struct RekeyArgs {
+    /// Output format of the summary (table or json).
+    #[arg(short = 'f', long, default_value = "table")]
+    pub format: OutputFormat,
+
+    /// Evidence snapshot directory (defaults to /var/lib/soos/evidence).
+    #[arg(long)]
+    pub evidence_dir: Option<PathBuf>,
+
+    /// Evidence key file (defaults to /var/lib/soos/evidence.key). A missing key means
+    /// evidence was never enabled: evidence is skipped and no key is created.
+    #[arg(long)]
+    pub evidence_key_file: Option<PathBuf>,
 }
 
 /// Arguments for `migrate` subcommand (GitHub #287).

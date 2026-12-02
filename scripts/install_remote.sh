@@ -15,8 +15,12 @@
 # System Service"). The user unit installed here is the root-free alternative for hosts that
 # allow unprivileged user namespaces; on Ubuntu 23.10 and later it exits 226/NAMESPACE.
 #
-#   scripts/install_remote.sh              install or update
+#   scripts/install_remote.sh              install or update (running units are restarted)
 #   scripts/install_remote.sh --uninstall  stop the units, remove binaries and units, keep config
+#
+# An update restarts the user units that are running (`try-restart`, a no-op for a stopped
+# unit, never an enable) so a fix reaches the Internet-facing process (GitHub #599). The
+# Tailscale Serve/Funnel teardown after --uninstall is printed for the owner, never run.
 # =============================================================================
 
 set -euo pipefail
@@ -59,7 +63,13 @@ uninstall() {
     rm -f "${UNIT_PATH}" "${BIN_PATH}" "${SENDER_UNIT_PATH}" "${SENDER_BIN_PATH}"
     systemctl --user daemon-reload 2>/dev/null || true
     echo "Removed ${BIN_PATH}, ${UNIT_PATH}, ${SENDER_BIN_PATH} and ${SENDER_UNIT_PATH}."
-    echo "The configuration ${CONFIG_PATH} and the stores next to it were kept."
+    echo "The configuration ${CONFIG_PATH} and the stores next to it were kept:"
+    echo "  remote.toml (and remote.toml.bak-*), remote-passkeys.json, remote-push.json and the alert"
+    echo "  and network histories in ${CONFIG_DIR}. Delete them to revoke every registered passkey."
+    echo
+    echo "Tailscale still publishes the socket path until you stop it (run it yourself):"
+    echo "  tailscale serve reset            (removes every Serve/Funnel handler of this node)"
+    echo "  tailscale funnel --https=443 off (or only the Internet exposure on port 443)"
 }
 
 install_companion() {
@@ -153,6 +163,12 @@ TEMPLATE
 
     echo "Reloading the user manager..."
     systemctl --user daemon-reload
+    # An update must reach the running processes (GitHub #599): try-restart is a no-op for a
+    # stopped unit and never enables one.
+    echo "Restarting the companion units that are running (stopped units stay stopped)..."
+    if ! systemctl --user try-restart soos-remote.service soos-push-sender.service; then
+        echo "WARNING: could not restart the running units; run: systemctl --user restart soos-remote" >&2
+    fi
 
     echo
     echo "Next steps (run them yourself, no root needed):"
@@ -166,7 +182,11 @@ TEMPLATE
     echo "  5. Optional passkeys and internet access (Docs/REMOTE_COMPANION.md section 2b):"
     echo "     set rp_id = \"<this-pc>.<tailnet>.ts.net\" in ${CONFIG_PATH}, restart the service,"
     echo "     run soos-remote enroll-code and register the phone's passkey over the tailnet,"
-    echo "     then optionally set allow_funnel = true, restart, and publish on port 443 with:"
+    echo "     then optionally set allow_funnel = true, restart, check what this node already serves"
+    echo "     with: tailscale serve status"
+    echo "     (Funnel publishes every handler on port 443 of this node, not only the companion, and"
+    echo "     replaces the one at /: move any other port-443 handler to another port first),"
+    echo "     and publish on port 443 with:"
     echo "     tailscale funnel --bg unix:${SOCKET_PATH}"
     echo "  6. Optional push notifications on the phone (Docs/REMOTE_COMPANION.md section 2d):"
     echo "     set password_alerts = true and push_notifications = true; an administrator enables the"

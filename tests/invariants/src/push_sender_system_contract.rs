@@ -46,7 +46,7 @@ const WALKTHROUGH: &str = "AI/walkthroughs/255_push_sender_system_service.md";
 const SOCKET_LINES: [&str; 12] = [
     "[Unit]",
     "Description=soos push sender socket for uid %i",
-    "Documentation=https://github.com/Mysticaly622/soos/blob/main/Docs/REMOTE_COMPANION.md",
+    "Documentation=https://github.com/soos-security/soos/blob/main/Docs/REMOTE_COMPANION.md",
     "[Socket]",
     "ListenStream=/run/soos-push/%i/push.sock",
     "SocketUser=%i",
@@ -62,7 +62,7 @@ const SOCKET_LINES: [&str; 12] = [
 const SERVICE_LINES: [&str; 47] = [
     "[Unit]",
     "Description=soos push sender for uid %i (outbound Web Push for the remote companion)",
-    "Documentation=https://github.com/Mysticaly622/soos/blob/main/Docs/REMOTE_COMPANION.md",
+    "Documentation=https://github.com/soos-security/soos/blob/main/Docs/REMOTE_COMPANION.md",
     "Requires=soos-push-sender@%i.socket",
     "After=soos-push-sender@%i.socket",
     "[Service]",

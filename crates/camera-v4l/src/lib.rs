@@ -10,6 +10,7 @@ pub mod deep_grey;
 pub mod diagnostics;
 pub mod error;
 pub mod frame;
+pub mod image_controls;
 pub mod ir_emitter;
 pub mod ir_emitter_config;
 #[cfg(feature = "mock-camera")]
@@ -39,9 +40,9 @@ pub use manager::{CameraHealth, CameraManager};
 pub use mock::MockCameraManager;
 pub use resolver::{
     by_id_stem, explain_camera_resolution, is_auto_camera_device, parse_sensor_preference,
-    resolve_camera_device, CameraEnumerator, CameraResolution, CameraResolutionReport,
-    CameraResolutionSource, CandidateClassification, SelectionReason, SystemCameraEnumerator,
-    AUTO_CAMERA_DEVICE,
+    resolve_camera_device, resolve_camera_device_matching, CameraEnumerator, CameraResolution,
+    CameraResolutionReport, CameraResolutionSource, CandidateClassification, SelectionReason,
+    SystemCameraEnumerator, AUTO_CAMERA_DEVICE,
 };
 pub use sensor::{
     capture_device_from_probe, classify_sensor, classify_sensor_with_hints,

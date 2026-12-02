@@ -126,6 +126,29 @@ pub enum CameraError {
         message: String,
     },
 
+    /// The opened node is classified as another sensor type than the node the supervisor
+    /// accepted first (security review 2026-11-10 CAMV-01, GitHub #502): refused before any
+    /// stream, the camera stays not ready.
+    #[error(
+        "Refusing camera '{path}': sensor {found:?} differs from the pinned sensor {expected:?}"
+    )]
+    SensorMismatch {
+        /// Target device path.
+        path: PathBuf,
+        /// Sensor type pinned at the first accepted open.
+        expected: crate::sensor::SensorType,
+        /// Sensor type of the opened node.
+        found: crate::sensor::SensorType,
+    },
+
+    /// Image controls changed behind the daemon could not be restored to the values pinned at
+    /// the first accepted open (security review 2026-11-10 G301-01, GitHub #537): no stream.
+    #[error("Refusing camera '{path}': image controls changed outside soos-daemon could not be restored")]
+    ControlsTampered {
+        /// Target device path.
+        path: PathBuf,
+    },
+
     /// Device reports no supported capture formats.
     #[error("Camera device reports zero supported video capture formats")]
     NoSupportedFormats,

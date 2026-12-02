@@ -131,6 +131,15 @@ impl ModelRegistry {
         &self.manifest
     }
 
+    /// Production check, called right after [`Self::new`] and before [`Self::verify_integrity`]:
+    /// refuses the loaded manifest unless every entry is attested by the model hashes compiled
+    /// into this binary ([`crate::pinned::check_manifest_pinned`], GitHub #555). A tampered
+    /// deployed `manifest.toml` therefore cannot change which model bytes are accepted. Without
+    /// this call the registry accepts any well-formed manifest (synthetic test models).
+    pub fn verify_pinned(&self) -> Result<(), InferenceError> {
+        crate::pinned::check_manifest_pinned(&self.manifest)
+    }
+
     /// Read-only access to the configuration.
     pub fn config(&self) -> &RegistryConfig {
         &self.config

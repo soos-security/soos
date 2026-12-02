@@ -4,8 +4,8 @@ Priority: optional
 Maintainer: soos developers <dev@soos.local>
 Build-Depends: debhelper-compat (= 13), cargo, rustc, libpam0g-dev, pkg-config, clang, libclang-dev, libssl-dev
 Standards-Version: 4.6.2
-Homepage: https://github.com/Mysticaly622/soos
-Vcs-Git: https://github.com/Mysticaly622/soos.git
+Homepage: https://github.com/soos-security/soos
+Vcs-Git: https://github.com/soos-security/soos.git
 
 Package: soos
 Architecture: any

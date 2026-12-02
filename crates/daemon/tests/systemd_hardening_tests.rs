@@ -151,8 +151,12 @@ fn test_unit_keeps_peer_proc_and_camera_access() {
     );
     for v in &allows {
         let node = v.split_whitespace().next().unwrap_or_default();
+        // GitHub #501 (ADR 2026-12-02 "Opt-in TPM2 Sealing of the Store Keys"): the TPM2
+        // resource manager node, exactly, for `systemd-creds decrypt` of a sealed store key.
         assert!(
-            node.starts_with("char-video4linux") || node.starts_with("/dev/video"),
+            node.starts_with("char-video4linux")
+                || node.starts_with("/dev/video")
+                || v == "/dev/tpmrm0 rw",
             "unexpected device allowance `{v}`"
         );
     }
@@ -197,4 +201,85 @@ fn test_unit_never_grants_dangerous_capabilities() {
             "soos-daemon.service must not grant {cap}"
         );
     }
+}
+
+/// Paths of every active `InaccessiblePaths=` entry, without the `-` / `+` prefix, paired with
+/// whether the entry carried the `-` (ignore if missing) prefix.
+fn inaccessible_paths() -> Vec<(String, bool)> {
+    values("[Service]", "InaccessiblePaths")
+        .iter()
+        .flat_map(|v| {
+            v.split_whitespace()
+                .map(|p| {
+                    let optional = p.starts_with('-') || p.starts_with("+-");
+                    (p.trim_start_matches(['-', '+']).to_string(), optional)
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// GitHub #519 (DRUN-01): the root manager and varlink control sockets the daemon never uses
+/// are hidden, so code running inside the daemon cannot ask PID 1 for an unsandboxed transient
+/// unit through them. Every entry carries `-`: a socket absent on the running systemd version
+/// must not fail the start.
+#[test]
+fn test_unit_hides_root_manager_control_sockets() {
+    let hidden = inaccessible_paths();
+    for required in [
+        "/run/systemd/private",
+        "/run/systemd/io.systemd.Manager",
+        "/run/systemd/io.systemd.Login",
+        "/run/systemd/io.systemd.Credentials",
+        "/run/systemd/io.systemd.sysext",
+        "/run/systemd/io.systemd.SysUpdate",
+        "/run/systemd/io.systemd.FactoryReset",
+    ] {
+        assert!(
+            hidden.iter().any(|(p, _)| p == required),
+            "InaccessiblePaths= must hide {required}, got {hidden:?}"
+        );
+    }
+    for (path, optional) in &hidden {
+        assert!(
+            *optional,
+            "InaccessiblePaths={path} needs the `-` prefix (absent sockets must not fail the start)"
+        );
+    }
+}
+
+/// GitHub #519 (DRUN-01, verifier note): the sandbox keeps what the daemon uses: the notify
+/// socket (`Type=notify`), the journal sockets, userdb (NSS lookup of the `soos` group), the
+/// logind session files (session policy) and the system bus (presence `UnlockSession`).
+#[test]
+fn test_unit_keeps_notify_journal_userdb_sessions_and_bus() {
+    let kept = [
+        "/run/systemd/notify",
+        "/run/systemd/journal/socket",
+        "/run/systemd/journal/stdout",
+        "/run/systemd/userdb/io.systemd.Multiplexer",
+        "/run/systemd/sessions",
+        "/run/dbus/system_bus_socket",
+    ];
+    for key in ["InaccessiblePaths", "TemporaryFileSystem"] {
+        for value in values("[Service]", key) {
+            for path in value.split_whitespace() {
+                let path = path.trim_start_matches(['-', '+']).trim_end_matches('/');
+                let path = path.split(':').next().unwrap_or_default();
+                for needed in kept {
+                    assert!(
+                        !(needed == path || needed.starts_with(&format!("{path}/"))),
+                        "{key}={path} would hide {needed}, which the daemon needs"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// GitHub #520 (DRUN-02): systemd hands services `RLIMIT_CORE=infinity`; the unit lowers it to
+/// zero so a native crash never writes keys, templates or frames to systemd-coredump.
+#[test]
+fn test_unit_disables_core_dumps() {
+    assert_eq!(single("[Service]", "LimitCORE"), "0");
 }

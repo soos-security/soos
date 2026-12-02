@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::auth::RandomSource;
+use crate::passkey_watch::PasskeyWatch;
 use crate::webauthn::{b64url_decode, b64url_encode};
 use crate::{
     MAX_CREDENTIAL_ID_BYTES, MAX_CREDENTIAL_STORE_BYTES, MAX_PASSKEYS, STORE_LOCK_TIMEOUT_MS,
@@ -529,6 +530,8 @@ pub struct CredentialStore {
     path: PathBuf,
     uid: u32,
     cache: Option<(FileStamp, PasskeyFile)>,
+    /// Reports every change of the credential-id set (GitHub #478; service only).
+    watch: Option<PasskeyWatch>,
 }
 
 impl fmt::Debug for CredentialStore {
@@ -545,6 +548,7 @@ impl CredentialStore {
             path,
             uid,
             cache: None,
+            watch: None,
         }
     }
 
@@ -565,12 +569,25 @@ impl CredentialStore {
         };
         let Some((bytes, stamp)) = read else {
             self.cache = None;
+            if let Some(watch) = self.watch.as_mut() {
+                watch.observe(&[]);
+            }
             return Ok(None);
         };
         let fresh = !matches!(&self.cache, Some((cached, _)) if *cached == stamp);
         if fresh {
             match parse_store(&bytes) {
-                Ok(file) => self.cache = Some((stamp, file)),
+                Ok(file) => {
+                    if let Some(watch) = self.watch.as_mut() {
+                        let digests: Vec<[u8; 32]> = file
+                            .passkeys
+                            .iter()
+                            .map(|r| credential_hash(&r.credential_id))
+                            .collect();
+                        watch.observe(&digests);
+                    }
+                    self.cache = Some((stamp, file));
+                }
                 Err(err) => {
                     self.cache = None;
                     return Err(err);
@@ -578,6 +595,15 @@ impl CredentialStore {
             }
         }
         Ok(self.cache.as_ref().map(|(_, file)| file))
+    }
+
+    /// The same store with a passkey-set watch: every fresh parse (and a missing file) is
+    /// reported to `watch` (GitHub #478). The service's store has one; the local
+    /// `passkeys` subcommands do not.
+    #[must_use]
+    pub fn with_watch(mut self, watch: PasskeyWatch) -> Self {
+        self.watch = Some(watch);
+        self
     }
 
     /// Checks the parent directory, then one non-blocking attempt at the exclusive lock:
@@ -697,4 +723,16 @@ pub enum StoreError {
     /// The stored user handle differs from the registration's.
     #[error("registration conflicts with the stored user")]
     UserHandleConflict,
+}
+
+/// The short fingerprint of a credential: the first 8 lowercase hex digits of
+/// SHA-256(credential id), as `soos-remote passkeys list` prints it and as the audit lines and
+/// `GET /api/passkeys` carry it (never the id itself; GitHub #478).
+#[must_use]
+pub fn credential_fingerprint(credential_id: &[u8]) -> String {
+    credential_hash(credential_id)
+        .iter()
+        .take(4)
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }

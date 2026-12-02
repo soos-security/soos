@@ -9,7 +9,7 @@
 
 [Unit]
 Description=soos push sender socket for uid %i
-Documentation=https://github.com/Mysticaly622/soos/blob/main/Docs/REMOTE_COMPANION.md
+Documentation=https://github.com/soos-security/soos/blob/main/Docs/REMOTE_COMPANION.md
 
 [Socket]
 ListenStream=/run/soos-push/%i/push.sock

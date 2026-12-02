@@ -31,9 +31,16 @@ Verified crate versions: `pam-bindings` 0.3.0, `tokio` 1.53.3, `v4l` 0.14.0, `or
 - Camera frames and anti-intrusion evidence snapshots.
 - Socket integrity, daemon binary, ONNX model weights, and PAM configuration files.
 - System availability of lock screens, console logins, and `sudo`.
+- Remote unlock and the live camera view of the phone companion (§13): the passkey store (`remote-passkeys.json`, public keys), the web sessions, the one-time enrollment codes, and the push key and notification devices (`remote-push.json`).
 
 ### Threat Actors Considered
-Local unprivileged users, processes running under an attacker UID, rogue IPC socket clients, tampered ONNX model files, disconnected or captured webcams, and presentation attacks (printed photos, smartphone screens, recorded videos). Root attackers, kernel exploits, hardware camera replacement, and physical bus extraction are out of scope for Phase 1.
+- **Local**: local unprivileged users, processes running under an attacker UID, rogue IPC socket clients, tampered ONNX model files, disconnected or captured webcams, and presentation attacks (printed photos, smartphone screens, recorded videos).
+- **Malware running as the owner** (same-UID malware) in the owner's desktop session: it can drive a face `sudo` or polkit prompt while the owner sits in view, and reach the companion socket; accepted as equivalent to a compromised session (ADR 2026-09-30 "Local Session Binding" amendment), not defended against.
+- **The owner present but not consenting**: presence auto-unlock and face `sudo` need no intent, so a coerced or sleeping owner in front of the camera opens the session.
+- **Remote (phone companion, §13)**: an Internet client of the Tailscale Funnel address; the holder of a lost or stolen phone who can pass its user verification; whoever controls the cloud account of a synced passkey (iCloud Keychain, Google Password Manager); a compromised tailnet account, Tailscale control plane, or a `tailscaled` that stops stripping client copies of `Tailscale-User-Login` / `Tailscale-Funnel-Request` (the companion's request classes rely on it); a malicious push service (delivery metadata only, never content).
+- **Out of scope**: root attackers, kernel exploits, hardware camera replacement, and physical bus extraction. USB descriptor strings (card name, by-id name, VID:PID, serial) are chosen by the device and are never a camera identity: a USB gadget that clones them and takes the port of the removed camera is not detected. A camera change the daemon does see at runtime (re-resolution to another node, another device on the same path) suspends face authentication and presence until each account's next unlock or login without the face (ADR 2026-12-02 "Camera Identity Pin and Face Suspension After a Camera Change", GitHub #491).
+
+Remote unlock and the camera view are governed by the companion invariants RC-1..RC-5 (§13): never root, never a network socket, never an unlock without `allow_unlock = true` and a fresh passkey assertion with user verification. A remote unlock is a sufficient way into the session on its own, next to the password, the face and presence auto-unlock; the security of a host is that of its weakest enabled path. The per-feature residual risks, and the revocation and incident procedure, are in `Docs/REMOTE_COMPANION.md` §8 and §2l.
 
 ### Mandatory Security Invariants
 1. The PAM module returns `PAM_SUCCESS` **only** upon receiving a fresh `Allow` response matched to the kernel-verified socket UID (`SO_PEERCRED`); all other scenarios return `PAM_IGNORE`.
@@ -148,15 +155,21 @@ match ipc_auth(uid, service, deadline) {
 ### Universal PAM Stack Ordering
 
 ```pam
-# Placed AFTER mandatory faillock preauth, BEFORE pam_unix.
+# Placed AFTER the pre-credential gates (e.g. pam_faillock.so preauth), BEFORE the password module.
 auth  [success=done default=ignore]  pam_soos.so
 
-# Standard password verification. On failure: marks stack failed but continues.
-auth  [success=done default=bad]     pam_unix.so try_first_pass
+# The distribution's password module, unchanged (its success jump widened by one, so a
+# correct password still lands where it did: pam_env, pam_faillock.so authsucc, later factors).
 
-# Reached only if pam_unix fails. Zero secrets accessed.
+# Reached only if the password module fails. Zero secrets accessed.
 auth  optional                       pam_soos.so event=password-failed timeout_ms=20
+
+# The distribution's failure accounting and final rules, unchanged
+# (e.g. auth [default=die] pam_faillock.so authfail, auth requisite pam_deny.so).
 ```
+
+This is the ordering, not a template: only the two `pam_soos.so` lines are added, and the
+verbatim per-distribution stacks are in `Docs/DISTRIBUTION_DEPLOYMENT.md` §2–§5.
 
 **Arch Linux only** (ADR 2026-10-02 "Arch Face Match Runs the Stock Success Path", GitHub #318):
 the primary rule of `packaging/pam/arch/system-auth` is `auth  [success=4 default=ignore]  pam_soos.so`.
@@ -169,7 +182,7 @@ GDM keep `success=done`.
 
 | Family | Primary Auth File | Integration Strategy |
 |---|---|---|
-| Debian / Ubuntu | `/etc/pam.d/common-auth` | Managed via `pam-auth-update` profile; preserves `pam_unix` and `pam_faillock`. |
+| Debian / Ubuntu | `/etc/pam.d/common-auth` | Managed via `pam-auth-update` profile; preserves `pam_unix` and the lines of the other profiles (the stock `common-auth` has no `pam_faillock`). |
 | RHEL / Fedora | `/etc/pam.d/system-auth` | Managed via custom `authselect` profile; avoid direct manual edits. |
 | Arch Linux | `/etc/pam.d/system-auth` | Inserted into include chain; preserve `.pacnew` files during system updates. |
 | openSUSE | `/etc/pam.d/common-auth` | Managed via `pam-config`; inspect resulting stack before deployment. |
@@ -189,7 +202,12 @@ gates of a delegated stack that run before its credential module copied in front
 makes both fail closed), a shared `[success=N]` rule counts only when its jump lands on an auth
 rule of its own stack file, the analysis opens at most `MAX_PAM_STACK_READS` = 32 stack files,
 and `gdm enable` reads `gdm-password` through one `O_NOFOLLOW` descriptor and re-checks it
-before the atomic rename, like `gdm restore`.
+before the atomic rename, like `gdm restore`. Because `done` ends the whole stack (callers of an
+`include` included), `gdm enable` refuses to insert the block when the password path still runs
+an enforcing auth rule after the anchor (a second factor after `@include common-auth`), and
+`soos-admin pam check` reports the same skip for every service, including the Debian shared
+`common-auth` rule (GitHub #574, ADR 2026-11-20). `gdm disable`/`status` use only the flags the
+module reads for the service of `--pam-file` (GitHub #581).
 
 Before deployment, always maintain an active root rescue shell, verify fallback to password in a VM, and test screensavers (`swaylock`, `hyprlock`), TTY, SSH, and `sudo`.
 
@@ -289,7 +307,7 @@ soos/
 └── AI/                           # AI development guidelines and walkthroughs
 ```
 
-`#![forbid(unsafe_code)]` is strictly enforced in all business crates; the authoritative list is the invariant test `test_business_crates_forbid_unsafe_code` in `tests/invariants/src/lib.rs` (`protocol`, `policy`, `vision`, `inference-ort`, `biometric-store`, `evidence-store`, `enrollment-cli`, `admin-cli`, `gui`, `remote`, `push-protocol`, `push-sender`, `frame`). The portable subset shared with the separate `soos-macos` repository is guarded by `tests/invariants/src/portable_crates_contract.rs` (ADR 2026-10-13, `Docs/MACOS_PORT.md`). The adapter crates `pam` and `camera-v4l` confine documented `unsafe`.
+`#![forbid(unsafe_code)]` is strictly enforced in all business crates; the authoritative list is the invariant test `test_business_crates_forbid_unsafe_code` in `tests/invariants/src/lib.rs` (`protocol`, `policy`, `vision`, `inference-ort`, `biometric-store`, `evidence-store`, `enrollment-cli`, `admin-cli`, `gui`, `remote`, `push-protocol`, `push-sender`, `frame`). The portable subset shared with the macOS crates `crates/macos-*` of this repository (ADR 2026-12-01 "macOS Port in This Repository", isolation rules MSR1–MSR4) is guarded by `tests/invariants/src/portable_crates_contract.rs` (ADR 2026-10-13, `Docs/MACOS_PORT.md`). The adapter crates `pam` and `camera-v4l` confine documented `unsafe`.
 
 ---
 
@@ -323,6 +341,8 @@ ProtectSystem=strict
 ReadWritePaths=/var/lib/soos /run/soos
 DevicePolicy=closed
 DeviceAllow=char-video4linux rw
+# Opt-in TPM2 sealing of the store keys (GitHub #501)
+DeviceAllow=/dev/tpmrm0 rw
 RestrictAddressFamilies=AF_UNIX
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
@@ -367,9 +387,11 @@ session, offers a remote **lock** and, only when `allow_unlock = true`, a remote
 (ADR 2026-10-05 "Remote Companion `soos-remote`", ADR 2026-10-06 "Remote Unlock in
 `soos-remote`", ADR 2026-10-06 "Tailscale Funnel Access and In-House Passkey Authentication for
 `soos-remote`"; operator reference `Docs/REMOTE_COMPANION.md`). Every unlock needs a fresh
-WebAuthn passkey assertion with user verification, and the service is optionally reachable from
-the internet through Tailscale Funnel (opt-in, port 443, behind a passkey login); the default
-deployment stays tailnet-only. No crate depends on it; its only soos dependency is
+WebAuthn passkey assertion with user verification, and the service can be reachable from the
+internet through Tailscale Funnel (port 443, behind a passkey login): `allow_funnel` is off in
+code and on in the `remote.toml` written by `scripts/setup.sh`, and the public address exists only
+once the owner runs the printed `tailscale funnel` command; the manual install stays
+tailnet-only. No crate depends on it; its only soos dependency is
 `soos-protocol`, used by the opt-in live camera view (below); `pam_soos.so` and the IPC wire
 format are untouched.
 
@@ -411,7 +433,7 @@ Grey/RGB24 within 640x480 for the companion origin only.
 | Identity (tailnet class) | Exactly one `Tailscale-User-Login` header in the non-empty `allowed_logins` allowlist, else `403`; trusted only because `tailscaled` strips client copies and only `tailscaled` and the owner can open the socket. The **effective host** (`X-Forwarded-Host` as set by `tailscale serve`, otherwise `Host`; `Host` is not inspected when `X-Forwarded-Host` is present) must be an allowed `*.ts.net` name, and a proxied request must carry exactly one `X-Forwarded-Proto: https` (`421` otherwise; D5a′, verified with Tailscale 1.102.4 on 2026-10-06); `POST /api/lock` needs `X-Soos-Action: lock` plus same-origin `Sec-Fetch-Site`/`Origin` (compared with the effective host). |
 | Status | logind `LockedHint` / `IdleHint` / `IdleSinceHint` / `Active` of the owner's local seat `user` session (`Remote == false`, non-empty seat; active first, then the shortest id, then the greatest same-length id), read with fresh `Properties.GetAll` calls over the pinned system bus (same rules as the presence worker: `zbus::connection::Builder::address(SYSTEM_BUS_ADDRESS)`, no proxy, no cache, no signal stream, bounded calls). Server-Sent Events; the poller runs only while a stream is open; a logind failure is `unavailable`, never `unlocked`; readings carry a monotonic `seq` reserved when the read starts. |
 | Lock | `Manager.LockSession(id)` on a fresh snapshot, one per 2 s; success is confirmed through `LockedHint`, not assumed. |
-| Unlock (off by default in code; on with `scripts/setup.sh`) | `allow_unlock = true` in `remote.toml` (default `false`, else `403 unlock_disabled` without a logind call); `POST /api/unlock` with `X-Soos-Action: unlock` and the lock's CSRF rules **and a fresh `unlock`-purpose passkey assertion with user verification on every path** (`403 passkey_required` / `passkey_rejected` / `passkeys_not_configured` otherwise; a Funnel unlock also needs a web session); `Manager.UnlockSession(id)` on a fresh snapshot of the same selected session, one per 2 s (independent of the lock), 2 s flow bound, one `info` audit line without identity. No automatic re-lock (owner decision D-F, accepted risk in the ADR). The crate names `UnlockSession` exactly once and never `Unlock`, `SetLockedHint` or a session-ending method (RMC-S3 as amended). |
+| Unlock (off by default in code; `scripts/setup.sh` asks, off with `--yes` unless `--remote-unlock on`, GitHub #480) | `allow_unlock = true` in `remote.toml` (default `false`, else `403 unlock_disabled` without a logind call); `POST /api/unlock` with `X-Soos-Action: unlock` and the lock's CSRF rules **and a fresh `unlock`-purpose passkey assertion with user verification on every path** (`403 passkey_required` / `passkey_rejected` / `passkeys_not_configured` otherwise; a Funnel unlock also needs a web session); `Manager.UnlockSession(id)` on a fresh snapshot of the same selected session, one per 2 s (independent of the lock), 2 s flow bound, one `info` audit line without identity. No automatic re-lock (owner decision D-F, accepted risk in the ADR). The crate names `UnlockSession` exactly once and never `Unlock`, `SetLockedHint` or a session-ending method (RMC-S3 as amended). |
 | Bounds | 16 connections, 4 streams, 8 KiB head, 32 headers, 256-byte path, 5 s head deadline, 2 s write deadline, 1.5 s snapshot, 2 s lock flow, 2 s unlock flow, 15 s keep-alive, 30 min stream; request bodies only on the four passkey body routes, ≤ 8 KiB (`Content-Length` or strict chunked, ≤ 64 chunks), 5 s body deadline; Funnel ≤ 8 of 16 connections (anonymous ≤ 4, anonymous body reads ≤ 2, 1 per client hint), Funnel streams ≤ 2 of 4, `503 busy` otherwise; ≤ 4 pending challenges per authenticated pool, anonymous login pool ≤ 16 (≤ 2 per hint, oldest evicted); limiters 10 options / 60 s and 5 failures / 5 min per limiter key, ≤ 64 client-hint buckets; store lock wait ≤ 500 ms (`crates/remote/src/lib.rs`). |
 | Page design | The phone page follows the project-wide soos brand (ADR 2026-10-06 "soos Brand Direction Applied to the `soos-remote` Web App", `Docs/REMOTE_COMPANION.md` §2e, matrix RMC76–RMC88, walkthrough 190): CSS custom properties mirror the `crates/gui/src/theme.rs` constants by name and value, light by default with a dark variant under `prefers-color-scheme`, WCAG AA text contrast, system fonts only. Presentation only: the CSP, `app.js`, `sw.js`, the routes, the seven embedded assets and every element id and label are unchanged (amended by the Android support, ADR 2026-10-09: eleven embedded assets, the login label "Sign in with your passkey"). |
 | Privacy | No identity, header value, `Host`, path, session id, body, challenge, session token or its hash, camera view token, frame, JPEG, frame dimension or sequence, cookie, credential id, public key, user handle or enrollment code is ever logged, echoed or shown through `Debug` (RC-5, D-H); the status body has exactly five fields and no identity. |

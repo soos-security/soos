@@ -9,6 +9,7 @@ use crate::config::CameraConfig;
 use crate::deep_grey::{delivered_formats, select_wire_format, DeepGreyFormat};
 use crate::error::CameraError;
 use crate::frame::{Frame, PixelFormat};
+use crate::image_controls::{changed_controls, control_name, ImageControlSnapshot};
 use crate::manager::{CameraHealth, CameraManager};
 use crate::resolver::{CameraEnumerator, SystemCameraEnumerator, DEFAULT_BY_ID_DIR};
 use crate::sensor::{
@@ -39,9 +40,23 @@ use v4l::video::Capture;
 /// (`DeviceNotFound`, `UnsupportedCapability`), so that a camera re-enumerated under a new
 /// `/dev/videoN` index after suspend, replug or a boot race is picked up without a restart
 /// (GitHub #151). Returning `None` keeps retrying the current path with bounded backoff.
+///
+/// Once the supervisor accepted a node it pins that node's sensor type for its lifetime and
+/// calls [`DevicePathResolver::resolve_for`] with it (security review 2026-11-10 CAMV-01,
+/// GitHub #502); an opened node of another sensor type is refused anyway
+/// ([`CameraError::SensorMismatch`]).
 pub trait DevicePathResolver: Send + Sync {
     /// Returns the device path that should currently be used, if any candidate exists.
     fn resolve(&self) -> Option<PathBuf>;
+
+    /// Returns the device path to use when the supervisor pinned the sensor type `pinned`
+    /// (`None`: no node accepted yet). A resolver should return only a node of the pinned type.
+    /// The default ignores the pin and calls [`DevicePathResolver::resolve`]; the open-time
+    /// check still refuses a node of another type.
+    fn resolve_for(&self, pinned: Option<SensorType>) -> Option<PathBuf> {
+        let _ = pinned;
+        self.resolve()
+    }
 }
 
 impl<F> DevicePathResolver for F
@@ -64,6 +79,9 @@ struct NodeCapabilities {
     driver: String,
     /// `v4l2_capability.device_caps`, checked by [`virtual_node_rejection`].
     device_caps: u32,
+    /// `v4l2_capability.bus_info`: another value on the same path is another device (security
+    /// review 2026-11-10 G302-01, GitHub #538). Empty when unknown; never compared then.
+    bus_info: String,
 }
 
 /// Device operations below the capture supervisor (GitHub #198, CAM-16).
@@ -106,6 +124,16 @@ trait CaptureDevice {
         buffer_count: u32,
         poll_timeout: Duration,
     ) -> std::io::Result<Self::Stream<'_>>;
+    /// Readable, writable, active pinned image controls (GitHub #537). The default reports none,
+    /// so a device without controls is never verified.
+    fn read_image_controls(&self) -> ImageControlSnapshot {
+        ImageControlSnapshot::default()
+    }
+    /// `VIDIOC_S_CTRL` of one pinned control. The default refuses (`Unsupported`).
+    fn write_image_control(&self, id: u32, value: i32) -> std::io::Result<()> {
+        let _ = (id, value);
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+    }
 }
 
 /// Production [`CaptureBackend`]: V4L2 through the `v4l` crate and its panic guard.
@@ -136,7 +164,16 @@ impl CaptureDevice for v4l::Device {
             device_caps: caps.capabilities.bits(),
             driver: caps.driver,
             card: caps.card,
+            bus_info: caps.bus,
         })
+    }
+
+    fn read_image_controls(&self) -> ImageControlSnapshot {
+        crate::image_controls::read_pinned_controls(self.handle().fd())
+    }
+
+    fn write_image_control(&self, id: u32, value: i32) -> std::io::Result<()> {
+        crate::image_controls::write_control(self.handle().fd(), id, value)
     }
 
     fn pixel_formats(&self, path: &Path) -> Vec<FourCC> {
@@ -217,7 +254,20 @@ fn warrants_reresolution(err: &CameraError) -> bool {
         CameraError::DeviceNotFound { .. }
             | CameraError::UnsupportedCapability { .. }
             | CameraError::VirtualDevice { .. }
+            | CameraError::SensorMismatch { .. }
     )
+}
+
+/// What the supervisor pinned at its first accepted open (security review 2026-11-10 batch 14,
+/// GitHub #491). Kept for the supervisor lifetime.
+#[derive(Debug, Clone)]
+struct NodeIdentity {
+    /// Classification of the first accepted node; every later open must classify identically.
+    sensor_type: SensorType,
+    /// `bus_info` of the node last accepted (`None` until recorded or when unknown).
+    bus_info: Option<String>,
+    /// Pinned image controls of the node last accepted (`None` until recorded).
+    controls: Option<ImageControlSnapshot>,
 }
 
 /// State shared between the manager handle and the `soos-v4l-capture` supervisor thread.
@@ -231,9 +281,21 @@ struct SupervisorShared {
     status: Arc<CameraStatusCell>,
     /// CLOCK_MONOTONIC stamp of the current stream set-up (0 = unknown), GitHub #331.
     stream_started_ns: Arc<AtomicU64>,
+    /// Device changes after a node was accepted (GitHub #491); see
+    /// [`CameraManager::identity_changes`].
+    identity_changes: Arc<AtomicU64>,
 }
 
 impl SupervisorShared {
+    /// Counts one device change (saturating).
+    fn record_identity_change(&self) {
+        let _ = self
+            .identity_changes
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                Some(count.saturating_add(1))
+            });
+    }
+
     fn set_health(&self, health: CameraHealth) {
         self.health.store(encode_health(health), Ordering::Release);
     }
@@ -257,6 +319,7 @@ pub struct V4lCameraManager {
     device_path: Arc<RwLock<PathBuf>>,
     status: Arc<CameraStatusCell>,
     stream_started_ns: Arc<AtomicU64>,
+    identity_changes: Arc<AtomicU64>,
     worker_handle: Option<JoinHandle<()>>,
 }
 
@@ -294,6 +357,7 @@ impl V4lCameraManager {
         let device_path = Arc::new(RwLock::new(config.device_path.clone()));
         let status = Arc::new(CameraStatusCell::new());
         let stream_started_ns = Arc::new(AtomicU64::new(0));
+        let identity_changes = Arc::new(AtomicU64::new(0));
 
         let shared = SupervisorShared {
             latest_frame: Arc::clone(&latest_frame),
@@ -304,6 +368,7 @@ impl V4lCameraManager {
             device_path: Arc::clone(&device_path),
             status: Arc::clone(&status),
             stream_started_ns: Arc::clone(&stream_started_ns),
+            identity_changes: Arc::clone(&identity_changes),
         };
         let cfg = config.clone();
 
@@ -327,6 +392,7 @@ impl V4lCameraManager {
             device_path,
             status,
             stream_started_ns,
+            identity_changes,
             worker_handle: Some(handle),
         })
     }
@@ -411,6 +477,10 @@ impl CameraManager for V4lCameraManager {
             ns => Some(ns),
         }
     }
+
+    fn identity_changes(&self) -> u64 {
+        self.identity_changes.load(Ordering::Acquire)
+    }
 }
 
 impl Drop for V4lCameraManager {
@@ -464,9 +534,11 @@ fn supervise<B: CaptureBackend>(
 ) {
     let mut active = config.clone();
     let mut current_backoff = config.min_backoff;
+    // Pinned at the first accepted open, for the supervisor lifetime (GitHub #491).
+    let mut identity: Option<NodeIdentity> = None;
 
     while shared.running.load(Ordering::Acquire) {
-        match open_and_stream(backend, &active, shared) {
+        match open_and_stream(backend, &active, shared, &mut identity) {
             Ok(SupervisorAction::Shutdown) => {
                 // Clean shutdown requested
                 break;
@@ -538,14 +610,31 @@ fn supervise<B: CaptureBackend>(
 
                 // Re-resolve the device at most once per backoff period when the current path
                 // no longer designates a usable capture device (GitHub #151).
+                // Once a node was accepted, the resolver is asked for its sensor type only and a
+                // switch is a device change that suspends face authentication (GitHub #491).
                 if shared.running.load(Ordering::Acquire) && warrants_reresolution(&err) {
-                    if let Some(new_path) = resolver.and_then(DevicePathResolver::resolve) {
+                    let pinned = identity.as_ref().map(|pin| pin.sensor_type);
+                    if let Some(new_path) = resolver.and_then(|r| r.resolve_for(pinned)) {
                         if new_path != active.device_path {
-                            info!(
-                                "Camera re-resolved from '{}' to '{}'; reopening",
-                                active.device_path.display(),
-                                new_path.display()
-                            );
+                            if let Some(pin) = identity.as_mut() {
+                                shared.record_identity_change();
+                                pin.bus_info = None;
+                                pin.controls = None;
+                                warn!(
+                                    "Camera re-resolved from '{}' to '{}' ({:?} sensor) after a \
+                                     device loss; reopening. Face authentication and presence \
+                                     unlock are suspended until the next password unlock or login",
+                                    active.device_path.display(),
+                                    new_path.display(),
+                                    pin.sensor_type
+                                );
+                            } else {
+                                info!(
+                                    "Camera re-resolved from '{}' to '{}'; reopening",
+                                    active.device_path.display(),
+                                    new_path.display()
+                                );
+                            }
                             {
                                 let mut guard = shared
                                     .device_path
@@ -775,6 +864,7 @@ fn open_and_stream<B: CaptureBackend>(
     backend: &B,
     config: &CameraConfig,
     shared: &SupervisorShared,
+    identity: &mut Option<NodeIdentity>,
 ) -> Result<SupervisorAction, CameraError> {
     // The device is closed through the `v4l` guard on every return path (GitHub #314): `Drop
     // for v4l::device::Handle` unwraps `close(2)`. It is declared before the stream, so it is
@@ -840,6 +930,45 @@ fn open_and_stream<B: CaptureBackend>(
     let plan = plan_capture_with_hints(&caps.card, &supported, &hints, config)?;
     let target_format = plan.format;
 
+    // Identity pin (GitHub #491): a node of another sensor type than the first accepted node
+    // never streams (#502), and another device answering the same path is a device change
+    // (#538; a cloned gadget in the same port keeps the same bus and is not detected).
+    if let Some(pin) = identity.as_mut() {
+        if plan.sensor_type != pin.sensor_type {
+            warn!(
+                "Camera '{}' is classified {:?} but the pinned sensor is {:?}; refusing it \
+                 (camera not ready, password fallback)",
+                config.device_path.display(),
+                plan.sensor_type,
+                pin.sensor_type
+            );
+            return Err(CameraError::SensorMismatch {
+                path: config.device_path.clone(),
+                expected: pin.sensor_type,
+                found: plan.sensor_type,
+            });
+        }
+        if !caps.bus_info.is_empty() {
+            match pin.bus_info.as_deref() {
+                Some(recorded) if recorded != caps.bus_info => {
+                    shared.record_identity_change();
+                    warn!(
+                        "Camera '{}' is now answered on bus '{}' instead of '{}': another \
+                         device. Face authentication and presence unlock are suspended until \
+                         the next password unlock or login",
+                        config.device_path.display(),
+                        caps.bus_info,
+                        recorded
+                    );
+                    pin.bus_info = Some(caps.bus_info.clone());
+                    pin.controls = None;
+                }
+                Some(_) => {}
+                None => pin.bus_info = Some(caps.bus_info.clone()),
+            }
+        }
+    }
+
     let wire_format = select_wire_format(target_format, &fourccs);
     let fourcc = wire_format.fourcc();
 
@@ -894,6 +1023,24 @@ fn open_and_stream<B: CaptureBackend>(
             target_format,
             layout.format
         );
+    }
+
+    // Image controls (GitHub #537): pinned at the first accepted open, restored at every later
+    // open before the stream starts; a control that cannot be restored refuses the stream.
+    let controls = verify_image_controls(device, &config.device_path, identity.as_ref())?;
+    match identity.as_mut() {
+        Some(pin) => {
+            if pin.controls.is_none() {
+                pin.controls = Some(controls);
+            }
+        }
+        None => {
+            *identity = Some(NodeIdentity {
+                sensor_type: plan.sensor_type,
+                bus_info: (!caps.bus_info.is_empty()).then(|| caps.bus_info.clone()),
+                controls: Some(controls),
+            });
+        }
     }
 
     // Request the configured frame rate (VIDIOC_S_PARM, GitHub #193). Drivers without
@@ -969,6 +1116,57 @@ fn open_and_stream<B: CaptureBackend>(
     // borrows `device`, so it is torn down here, before the device handle closes.
     let teardown = guarded_v4l_drop(source);
     settle_stream_teardown(&config.device_path, session, teardown)
+}
+
+/// Reads the pinned image controls of the opened node and, when a baseline exists, restores
+/// every control whose value changed (GitHub #537). Returns the current snapshot (the baseline
+/// to record when none exists yet).
+///
+/// # Errors
+///
+/// [`CameraError::ControlsTampered`] when a changed control still differs after the restore.
+fn verify_image_controls<D: CaptureDevice>(
+    device: &D,
+    device_path: &Path,
+    identity: Option<&NodeIdentity>,
+) -> Result<ImageControlSnapshot, CameraError> {
+    let current = device.read_image_controls();
+    let Some(baseline) = identity.and_then(|pin| pin.controls.as_ref()) else {
+        return Ok(current);
+    };
+    let changed = changed_controls(baseline, &current);
+    if changed.is_empty() {
+        return Ok(current);
+    }
+    for pinned in &changed {
+        warn!(
+            "Camera '{}' control {} was changed outside soos-daemon; restoring {}",
+            device_path.display(),
+            control_name(pinned.id),
+            pinned.value
+        );
+        if let Err(err) = device.write_image_control(pinned.id, pinned.value) {
+            warn!(
+                "Camera '{}' control {} could not be restored: {}",
+                device_path.display(),
+                control_name(pinned.id),
+                err
+            );
+        }
+    }
+    let restored = device.read_image_controls();
+    if changed_controls(baseline, &restored).is_empty() {
+        Ok(restored)
+    } else {
+        warn!(
+            "Camera '{}' image controls could not be restored; refusing to stream (camera not \
+             ready, password fallback)",
+            device_path.display()
+        );
+        Err(CameraError::ControlsTampered {
+            path: device_path.to_path_buf(),
+        })
+    }
 }
 
 /// [`CaptureSource`] over a V4L2 MMAP stream.

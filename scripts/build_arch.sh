@@ -148,7 +148,7 @@ cat <<EOF > "${ARCH_STAGE}/.PKGINFO"
 pkgname = ${PKG_NAME}
 pkgver = ${VERSION}-${RELEASE}
 pkgdesc = Local facial biometric authentication PAM module and daemon for Linux
-url = https://github.com/Mysticaly622/soos
+url = https://github.com/soos-security/soos
 builddate = ${BUILD_DATE}
 packager = soos developers <dev@soos.local>
 size = ${SIZE}

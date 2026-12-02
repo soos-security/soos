@@ -55,6 +55,7 @@ use crate::webpush::{
     encode_subscription_keys, encrypt, parse_subscription_keys, JwtCache, UaKeys, VapidKey,
     WebPushError,
 };
+use crate::{ACTIVITY_PUSH_MIN_INTERVAL_MS, PUSH_ACTIVITY_TOPIC};
 use crate::{
     MAX_PUSH_PLAINTEXT_BYTES, MAX_PUSH_STORE_BYTES, MAX_PUSH_SUBSCRIBE_BODY_BYTES,
     MAX_PUSH_SUBSCRIPTIONS, PUSH_COALESCE_MS, PUSH_CONNECT_UNIX_TIMEOUT_MS,
@@ -1041,6 +1042,112 @@ pub fn back_online_payload(
 }
 
 // ---------------------------------------------------------------------------------------
+// Activity notice (GitHub #478; ADR 2026-11-20 "Passkey-Set Notices, Funnel Unlock Notices
+// and Attributed Audit Lines in `soos-remote`")
+// ---------------------------------------------------------------------------------------
+
+/// What happened on the companion since the last activity notice: counts only, never a
+/// fingerprint, a time or an identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ActivityNotice {
+    /// Passkeys added to the store (any means, a direct file edit included).
+    pub passkeys_added: u32,
+    /// Passkeys removed from the store.
+    pub passkeys_removed: u32,
+    /// Accepted remote unlocks over Tailscale Funnel.
+    pub funnel_unlocks: u32,
+}
+
+impl ActivityNotice {
+    /// Pure fold of two pending notices (saturating counts).
+    #[must_use]
+    pub fn merge(older: &Self, newer: &Self) -> Self {
+        Self {
+            passkeys_added: older.passkeys_added.saturating_add(newer.passkeys_added),
+            passkeys_removed: older
+                .passkeys_removed
+                .saturating_add(newer.passkeys_removed),
+            funnel_unlocks: older.funnel_unlocks.saturating_add(newer.funnel_unlocks),
+        }
+    }
+
+    /// Whether nothing is counted.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.passkeys_added == 0 && self.passkeys_removed == 0 && self.funnel_unlocks == 0
+    }
+}
+
+#[derive(Serialize)]
+struct ActivityPayload<'a> {
+    web_push: u32,
+    notification: NotificationText<'a>,
+    soos: PayloadActivity,
+}
+
+#[derive(Serialize)]
+struct PayloadActivity {
+    v: u32,
+    kind: &'static str,
+    passkeys_added: u32,
+    passkeys_removed: u32,
+    funnel_unlocks: u32,
+}
+
+/// The fixed-vocabulary sentences of a notice, unlocks first.
+fn activity_sentences(notice: &ActivityNotice) -> Vec<String> {
+    let mut parts = Vec::with_capacity(3);
+    match notice.funnel_unlocks {
+        0 => {}
+        1 => parts.push("PC unlocked over the Internet".to_string()),
+        n => parts.push(format!("{n} remote unlocks over the Internet")),
+    }
+    match notice.passkeys_added {
+        0 => {}
+        1 => parts.push("A passkey was added".to_string()),
+        n => parts.push(format!("{n} passkeys were added")),
+    }
+    match notice.passkeys_removed {
+        0 => {}
+        1 => parts.push("A passkey was removed".to_string()),
+        n => parts.push(format!("{n} passkeys were removed")),
+    }
+    parts
+}
+
+/// The Declarative Web Push JSON of an activity notice (≤ `MAX_PUSH_PLAINTEXT_BYTES`), built
+/// only from the notice's counts through a fixed vocabulary.
+///
+/// # Errors
+/// [`WebPushError::Encode`], [`WebPushError::PlaintextTooLarge`].
+pub fn activity_payload(
+    notice: &ActivityNotice,
+    previews: PushPreviews,
+    rp_id: &str,
+) -> Result<Vec<u8>, WebPushError> {
+    let (title, body) = match previews {
+        PushPreviews::Generic => ("Update from your PC", "Open soos for details".to_string()),
+        PushPreviews::Detailed => ("Activity on your PC", activity_sentences(notice).join("; ")),
+    };
+    render(&ActivityPayload {
+        web_push: DECLARATIVE_WEB_PUSH,
+        notification: NotificationText {
+            title,
+            body: &body,
+            navigate: format!("https://{rp_id}/"),
+            lang: "en",
+        },
+        soos: PayloadActivity {
+            v: PAYLOAD_VERSION,
+            kind: "activity",
+            passkeys_added: notice.passkeys_added,
+            passkeys_removed: notice.passkeys_removed,
+            funnel_unlocks: notice.funnel_unlocks,
+        },
+    })
+}
+
+// ---------------------------------------------------------------------------------------
 // Transport (spec §5.5)
 // ---------------------------------------------------------------------------------------
 
@@ -1397,6 +1504,8 @@ pub(crate) struct PushRuntime {
     scheduler: Mutex<PushScheduler>,
     wake: Notify,
     test_queued: AtomicBool,
+    /// The pending activity notice (merged until it is sent; GitHub #478).
+    activity: Mutex<Option<ActivityNotice>>,
     /// Shared gate of subscribe and unsubscribe.
     pub(crate) route_gate: tokio::sync::Mutex<Option<Instant>>,
     /// Gate of the test notification.
@@ -1435,6 +1544,7 @@ struct UnsubscribeBody {
 enum Message {
     Alert(PushSummary),
     BackOnline(OfflineNotice),
+    Activity(ActivityNotice),
     Test,
 }
 
@@ -1465,6 +1575,8 @@ struct DispatchState {
     known: Vec<PushEndpoint>,
     jwt: JwtCache,
     public_key: Option<String>,
+    /// When the last activity notice went out (dispatcher clock, ms).
+    last_activity_ms: Option<u64>,
 }
 
 impl DispatchState {
@@ -1529,6 +1641,7 @@ impl PushRuntime {
             scheduler: Mutex::new(PushScheduler::new()),
             wake: Notify::new(),
             test_queued: AtomicBool::new(false),
+            activity: Mutex::new(None),
             route_gate: tokio::sync::Mutex::new(None),
             test_gate: tokio::sync::Mutex::new(None),
         })
@@ -1583,6 +1696,22 @@ impl PushRuntime {
 
     /// The back-online notice sink handed to the offline runtime: notes the notice in the
     /// shared scheduler and wakes the dispatcher (no I/O, no await).
+    /// Queues an activity notice (merged into a pending one); dropped while push is not
+    /// active. Never blocks: one `std` mutex and a wake-up of the dispatcher.
+    pub(crate) fn note_activity(&self, notice: ActivityNotice) {
+        if !self.is_active() || notice.is_empty() {
+            return;
+        }
+        if let Ok(mut pending) = self.activity.lock() {
+            *pending = Some(match pending.as_ref() {
+                Some(held) => ActivityNotice::merge(held, &notice),
+                None => notice,
+            });
+            drop(pending);
+            self.wake.notify_one();
+        }
+    }
+
     pub(crate) fn offline_sink(self: &Arc<Self>) -> OfflineNoticeSink {
         let push = Arc::clone(self);
         Arc::new(move |notice: OfflineNotice| {
@@ -1860,6 +1989,10 @@ impl PushRuntime {
                 back_online_payload(&notice, self.settings.previews, &self.settings.rp_id)?,
                 PUSH_OFFLINE_TOPIC,
             ),
+            Message::Activity(notice) => (
+                activity_payload(&notice, self.settings.previews, &self.settings.rp_id)?,
+                PUSH_ACTIVITY_TOPIC,
+            ),
             Message::Test => (test_payload(&self.settings.rp_id)?, PUSH_TEST_TOPIC),
         };
         let payload = Zeroizing::new(payload);
@@ -2071,6 +2204,60 @@ impl PushRuntime {
         }
     }
 
+    /// When the pending activity notice may go out; `None` without one.
+    fn activity_due_at(&self, state: &DispatchState) -> Option<u64> {
+        let pending = self.activity.lock().ok()?.is_some();
+        if !pending {
+            return None;
+        }
+        Some(
+            state
+                .last_activity_ms
+                .map_or(0, |last| last.saturating_add(ACTIVITY_PUSH_MIN_INTERVAL_MS)),
+        )
+    }
+
+    /// The pending activity notice: one attempt per subscription (the test-notification
+    /// outcome table: `Gone` removes the subscription, anything else records the failure;
+    /// no retry, no carry, outside the alert budget).
+    async fn send_activity(&self, state: &mut DispatchState, notice: ActivityNotice) {
+        state.last_activity_ms = Some(self.now_ms());
+        let file = match self.store.load() {
+            Ok(Some(file)) => file,
+            Ok(None) | Err(_) => {
+                self.record_failure(LastDelivery::Failed);
+                return;
+            }
+        };
+        state.after_load(&file);
+        for sub in &file.subscriptions {
+            let Ok(request) = self.build_request(state, &file.key, sub, Message::Activity(notice))
+            else {
+                self.record_failure(LastDelivery::Failed);
+                continue;
+            };
+            match self.exchange(request).await {
+                Ok(reply) => {
+                    self.sender_reachable();
+                    match reply.outcome {
+                        Outcome::Delivered => self.record_delivered(),
+                        Outcome::Gone => self.remove_gone(&sub.endpoint).await,
+                        Outcome::Rejected | Outcome::Refused => {
+                            self.record_failure(LastDelivery::Rejected);
+                        }
+                        Outcome::Retry => self.record_failure(LastDelivery::Failed),
+                    }
+                }
+                Err(error) => {
+                    if error == TransportError::Unavailable {
+                        self.sender_unavailable();
+                    }
+                    self.record_failure(LastDelivery::Failed);
+                }
+            }
+        }
+    }
+
     /// Schedules the next retry of a back-online notice, or gives up (dropped, `failed`).
     fn retry_notice(
         &self,
@@ -2193,6 +2380,7 @@ impl PushRuntime {
             scheduled,
             state.retries.iter().map(|r| r.due_ms).min(),
             state.notice_retries.iter().map(|r| r.due_ms).min(),
+            self.activity_due_at(state),
         ]
         .into_iter()
         .flatten()
@@ -2220,6 +2408,17 @@ pub(crate) async fn run_dispatcher(push: Arc<PushRuntime>) {
         if push.test_queued.swap(false, Ordering::SeqCst) {
             push.send_test(&mut state).await;
             continue;
+        }
+        if push.activity_due_at(&state).is_some_and(|due| due <= now) {
+            let taken = push
+                .activity
+                .lock()
+                .ok()
+                .and_then(|mut pending| pending.take());
+            if let Some(notice) = taken {
+                push.send_activity(&mut state, notice).await;
+                continue;
+            }
         }
         if let Some(position) = state.retries.iter().position(|r| r.due_ms <= now) {
             let retry = state.retries.remove(position);

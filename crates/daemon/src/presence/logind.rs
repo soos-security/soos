@@ -20,7 +20,7 @@ use super::{
     DBUS_CALL_TIMEOUT_MS, DBUS_CONNECT_TIMEOUT_MS, MAX_LOGIND_ERROR_LEN,
     MAX_PRESENCE_SEAT_SESSIONS, SYSTEM_BUS_ADDRESS,
 };
-use crate::session_policy::{is_valid_session_id, non_empty, SessionRecord, MAX_SCANNED_SESSIONS};
+use crate::session_policy::{is_valid_session_id, non_empty, SessionRecord};
 
 /// logind bus name (a well-known name only root may own).
 const LOGIND_DESTINATION: &str = "org.freedesktop.login1";
@@ -123,9 +123,9 @@ pub trait PresenceLogind: Send + Sync + 'static {
     }
 
     /// Every session with a non-empty seat, mapped through
-    /// [`session_state_from_properties`]. More than `MAX_SCANNED_SESSIONS` listed, or more
-    /// than `MAX_PRESENCE_SEAT_SESSIONS` seat sessions, is `TooManySessions`; invalid IDs
-    /// are skipped; a session that vanished between the listing and its properties is
+    /// [`session_state_from_properties`]. More than `MAX_PRESENCE_SEAT_SESSIONS` seat
+    /// sessions is `TooManySessions` (sessions without a seat never count, GitHub #640);
+    /// invalid IDs are skipped; a session that vanished between the listing and its properties is
     /// skipped; any other per-session error fails the whole snapshot.
     fn seat_sessions(
         &self,
@@ -416,17 +416,7 @@ impl PresenceLogind for ZbusLogind {
         };
         let sessions: Vec<(String, u32, String, String, OwnedObjectPath)> =
             self.decode(&listing).await?;
-        if sessions.len() > MAX_SCANNED_SESSIONS {
-            return Err(PresenceLogindError::TooManySessions);
-        }
-        let seat_sessions: Vec<(SessionId, OwnedObjectPath)> = sessions
-            .into_iter()
-            .filter(|(_, _, _, seat, _)| !seat.is_empty())
-            .filter_map(|(id, _, _, _, path)| SessionId::parse(&id).map(|id| (id, path)))
-            .collect();
-        if seat_sessions.len() > MAX_PRESENCE_SEAT_SESSIONS {
-            return Err(PresenceLogindError::TooManySessions);
-        }
+        let seat_sessions = select_seat_sessions(sessions)?;
         let mut states = Vec::with_capacity(seat_sessions.len());
         for (id, path) in seat_sessions {
             if let Some(properties) = self.session_properties(path.as_str()).await? {
@@ -495,4 +485,32 @@ impl PresenceLogind for ZbusLogind {
             Err(CallFailure::Transport(err)) => Err(err),
         }
     }
+}
+
+/// Keeps the seat-attached entries of a `ListSessions` listing whose ID is valid, then applies
+/// [`MAX_PRESENCE_SEAT_SESSIONS`] (security review 2026-11-10, XDOS-01, GitHub #640): sessions
+/// without a seat (SSH logins of any account) never count towards the bound, so another account
+/// cannot switch presence off by holding many sessions. The listing itself is already decoded
+/// and logind bounds it with `SessionsMax`.
+///
+/// # Errors
+/// [`PresenceLogindError::TooManySessions`] when more than [`MAX_PRESENCE_SEAT_SESSIONS`] seat
+/// sessions remain.
+pub fn select_seat_sessions<P>(
+    listing: Vec<(String, u32, String, String, P)>,
+) -> Result<Vec<(SessionId, P)>, PresenceLogindError> {
+    let mut selected = Vec::new();
+    for (id, _, _, seat, path) in listing {
+        if seat.is_empty() {
+            continue;
+        }
+        let Some(id) = SessionId::parse(&id) else {
+            continue;
+        };
+        if selected.len() >= MAX_PRESENCE_SEAT_SESSIONS {
+            return Err(PresenceLogindError::TooManySessions);
+        }
+        selected.push((id, path));
+    }
+    Ok(selected)
 }

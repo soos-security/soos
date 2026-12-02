@@ -45,8 +45,19 @@ pub const MAX_CGROUP_FILE_SIZE: u64 = 16 * 1024;
 /// Maximum length of a logind session ID (IDs are short ASCII alphanumerics, e.g. `3`, `c2`).
 pub const MAX_SESSION_ID_LEN: usize = 64;
 
-/// Maximum number of directory entries scanned in the sessions directory. More fails closed.
+/// Maximum number of directory entries scanned in the sessions directory, and of session IDs
+/// listed by one user record. More fails closed.
 pub const MAX_SCANNED_SESSIONS: usize = 1024;
+
+/// Maximum size of a logind user record (`/run/systemd/users/<uid>`) read into memory.
+/// Reaching it fails closed (security review 2026-11-10, XDOS-01, GitHub #640).
+pub const MAX_USER_RECORD_SIZE: u64 = 16 * 1024;
+
+/// Directory name of logind session records; its sibling `users` holds the user records.
+const SESSIONS_DIR_NAME: &str = "sessions";
+
+/// Directory name of logind user records, next to [`SESSIONS_DIR_NAME`].
+const USERS_DIR_NAME: &str = "users";
 
 /// Required logind class of the caller's session for a root peer.
 const REQUIRED_SESSION_CLASS: &str = "user";
@@ -226,6 +237,18 @@ pub trait LogindSource: Send + Sync + Debug {
     /// # Errors
     /// Returns [`LogindError`] when the state cannot be read.
     fn sessions(&self) -> Result<Vec<SessionRecord>, LogindError>;
+
+    /// Returns the session records of `uid`'s sessions; the caller still filters them by UID.
+    ///
+    /// Other accounts' sessions must not be able to make this fail (security review
+    /// 2026-11-10, XDOS-01, GitHub #640). The default returns [`Self::sessions`].
+    ///
+    /// # Errors
+    /// Returns [`LogindError`] when the state cannot be read.
+    fn sessions_of_user(&self, uid: u32) -> Result<Vec<SessionRecord>, LogindError> {
+        let _ = uid;
+        self.sessions()
+    }
 
     /// Returns the raw `/proc/<pid>/cgroup` content of `pid`, if the process exists.
     ///
@@ -424,21 +447,76 @@ pub(crate) fn read_bounded(path: &Path, max: u64) -> Result<Option<String>, Logi
     Ok(Some(content))
 }
 
-/// Production [`LogindSource`] reading `/run/systemd/sessions` and `/proc`.
+/// Production [`LogindSource`] reading `/run/systemd/sessions`, `/run/systemd/users` and
+/// `/proc`.
 #[derive(Debug, Clone)]
 pub struct SystemLogind {
     sessions_dir: PathBuf,
     proc_root: PathBuf,
+    /// logind user records; `None` disables the per-user read (whole-directory scan only).
+    users_dir: Option<PathBuf>,
 }
 
 impl SystemLogind {
-    /// Creates a source over explicit sessions and procfs directories.
+    /// Creates a source over explicit sessions and procfs directories. When `sessions_dir` is
+    /// named `sessions`, the user records are read from its sibling `users` directory (as in
+    /// `/run/systemd`); otherwise only the whole-directory scan is used.
     #[must_use]
     pub fn with_paths(sessions_dir: PathBuf, proc_root: PathBuf) -> Self {
+        let users_dir = (sessions_dir.file_name() == Some(std::ffi::OsStr::new(SESSIONS_DIR_NAME)))
+            .then(|| {
+                sessions_dir
+                    .parent()
+                    .map(|parent| parent.join(USERS_DIR_NAME))
+            })
+            .flatten();
         Self {
             sessions_dir,
             proc_root,
+            users_dir,
         }
+    }
+
+    /// Reads the logind user records from `users_dir` instead of the derived directory.
+    #[must_use]
+    pub fn with_users_dir(mut self, users_dir: PathBuf) -> Self {
+        self.users_dir = Some(users_dir);
+        self
+    }
+
+    /// Session IDs listed by `SESSIONS=` in the user record of `uid`; `Ok(None)` when the
+    /// record does not exist. An oversized record or more than [`MAX_SCANNED_SESSIONS`] IDs is
+    /// an error; invalid IDs are ignored.
+    fn listed_session_ids(&self, uid: u32) -> Result<Option<Vec<String>>, LogindError> {
+        let Some(users_dir) = self.users_dir.as_ref() else {
+            return Ok(None);
+        };
+        let path = users_dir.join(uid.to_string());
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_file() => {}
+            Ok(_) => return Err(LogindError("user record is not a regular file".into())),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(LogindError(format!("stat failed: {err}"))),
+        }
+        let Some(content) = read_bounded(&path, MAX_USER_RECORD_SIZE)? else {
+            return Ok(None);
+        };
+        let mut ids = Vec::new();
+        for line in content.lines() {
+            let Some(list) = line.trim().strip_prefix("SESSIONS=") else {
+                continue;
+            };
+            for id in list.split_ascii_whitespace() {
+                if !is_valid_session_id(id) {
+                    continue;
+                }
+                if ids.len() >= MAX_SCANNED_SESSIONS {
+                    return Err(LogindError("too many sessions in the user record".into()));
+                }
+                ids.push(id.to_string());
+            }
+        }
+        Ok(Some(ids))
     }
 
     /// Reads one session record file if it is a regular file (symlinks are not followed).
@@ -485,6 +563,23 @@ impl LogindSource for SystemLogind {
         collect_session_records(
             entries.map(|entry| entry.map(|entry| (entry.file_name(), entry.path()))),
         )
+    }
+
+    /// Reads only the sessions listed by `/run/systemd/users/<uid>` (GitHub #640): the number
+    /// and content of other accounts' sessions no longer matter. A listed session that vanished
+    /// is skipped; any other read error fails closed. Without a user record the
+    /// whole-directory scan of [`Self::sessions`] is used.
+    fn sessions_of_user(&self, uid: u32) -> Result<Vec<SessionRecord>, LogindError> {
+        let Some(ids) = self.listed_session_ids(uid)? else {
+            return self.sessions();
+        };
+        let mut records = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(record) = Self::read_record(&self.sessions_dir.join(id))? {
+                records.push(record);
+            }
+        }
+        Ok(records)
     }
 }
 
@@ -632,19 +727,20 @@ impl LocalSessionPolicy {
     }
 
     /// Session-record rule of a caller under the systemd user manager of `uid` (shared by
-    /// the root `Auth` path and the preview placement rule): no record of `uid`, or without
-    /// UID, other than `REMOTE=0`, and at least one local seat session of `uid`.
+    /// the root `Auth` path and the preview placement rule): no record of `uid` other than
+    /// `REMOTE=0`, no record without UID at all (logind always writes `UID=`, so such a record
+    /// is malformed and counts as possibly remote whatever its `REMOTE=`, GitHub #640), and at
+    /// least one local seat session of `uid`.
     fn check_user_manager_records(
         source: &dyn LogindSource,
         uid: u32,
     ) -> Result<(), SessionDenial> {
         let records = source
-            .sessions()
+            .sessions_of_user(uid)
             .map_err(|_| SessionDenial::LogindUnavailable)?;
         if records
             .iter()
-            .filter(|r| r.uid.is_none() || r.uid == Some(uid))
-            .any(|r| r.remote != Some(false))
+            .any(|r| r.uid.is_none() || (r.uid == Some(uid) && r.remote != Some(false)))
         {
             return Err(SessionDenial::UserManagerCallerRemoteSessionActive);
         }
@@ -696,7 +792,7 @@ impl LocalSessionPolicy {
         target_uid: u32,
     ) -> Result<(), SessionDenial> {
         let records = source
-            .sessions()
+            .sessions_of_user(target_uid)
             .map_err(|_| SessionDenial::LogindUnavailable)?;
         if records
             .iter()

@@ -103,6 +103,47 @@ impl MasterKey {
 }
 
 impl MasterKey {
+    /// Loads the key of a store, minting one only while the store holds no template
+    /// (GitHub #635, XCRY-01).
+    ///
+    /// An existing key is validated like [`MasterKey::load_or_create`]. A missing key is
+    /// created only when `store_dir` is missing or holds no template file; otherwise
+    /// [`BiometricStoreError::MissingKeyWithData`] is returned and nothing is created, so the
+    /// templates stay decryptable once the key is restored. The probe is bounded by
+    /// [`crate::store::MAX_KEY_PROBE_ENTRIES`]; an unreadable directory or a reached bound
+    /// counts as data present (fail closed).
+    pub fn load_or_create_for_store<P: AsRef<Path>, Q: AsRef<Path>>(
+        path: P,
+        store_dir: Q,
+    ) -> Result<Self, BiometricStoreError> {
+        let path = path.as_ref();
+        Self::refuse_mint_over_data(path, store_dir.as_ref())?;
+        Self::load_or_create(path)
+    }
+
+    /// Refuses, before [`MasterKey::load_or_create`], to mint a key over existing data
+    /// (GitHub #635): `Ok(())` when the key file exists (it is then validated by the load) or
+    /// when the store holds no template; [`BiometricStoreError::MissingKeyWithData`] when the key is
+    /// missing and the store may hold one. Nothing is created.
+    pub fn refuse_mint_over_data<P: AsRef<Path>, Q: AsRef<Path>>(
+        path: P,
+        store_dir: Q,
+    ) -> Result<(), BiometricStoreError> {
+        let path = path.as_ref();
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if crate::store::store_may_hold_templates(store_dir.as_ref()) {
+                    return Err(BiometricStoreError::MissingKeyWithData {
+                        key_path: path.to_path_buf(),
+                    });
+                }
+                Ok(())
+            }
+            Err(e) => Err(BiometricStoreError::Io(e)),
+        }
+    }
+
     /// Loads an existing master key and never creates one, nor any directory (GitHub #287).
     ///
     /// Used by `soos-enroll migrate`, which must not mint a master key on a host without one.
@@ -159,7 +200,7 @@ fn publish_new_key(
 
 /// Flushes the directory entry of a just-published key, so a crash right after first-boot
 /// key creation cannot lose the key while templates encrypted with it survive.
-fn sync_parent_dir(path: &Path) -> std::io::Result<()> {
+pub(crate) fn sync_parent_dir(path: &Path) -> std::io::Result<()> {
     match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => std::fs::File::open(dir)?.sync_all(),
         _ => Ok(()),
@@ -178,11 +219,59 @@ fn write_and_sync(tmp_file: &mut std::fs::File, key: &MasterKey) -> std::io::Res
 /// `symlink_metadata` pre-check fails with `ELOOP`, a FIFO never blocks) and validated on the
 /// open descriptor: regular file, owned by root or by the effective UID, no group or world
 /// permission bit, exactly [`MASTER_KEY_LEN`] bytes. At most `MASTER_KEY_LEN + 1` bytes are read.
-fn read_existing_key(path: &Path) -> Result<MasterKey, BiometricStoreError> {
+pub(crate) fn read_existing_key(path: &Path) -> Result<MasterKey, BiometricStoreError> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
+    read_validated_key(file, path)
+}
+
+/// Opens an existing key file for a rotation (GitHub #635): read and write, never following
+/// a symlink, validated on the descriptor exactly like [`read_existing_key`]. The returned
+/// handle stays on the old key inode so that it can be overwritten once the rotation commits.
+pub(crate) fn open_key_for_rotation(
+    path: &Path,
+) -> Result<(MasterKey, std::fs::File), BiometricStoreError> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let handle = file.try_clone()?;
+    let key = read_validated_key(file, path)?;
+    Ok((key, handle))
+}
+
+/// Reads a staged key `<key>.next` left by an interrupted rotation, validated like a key file
+/// (no symlink followed, regular, owner, mode, length).
+pub(crate) fn read_staged_key(path: &Path) -> Result<MasterKey, BiometricStoreError> {
+    read_existing_key(path)
+}
+
+/// Creates the staged key of a rotation (GitHub #635): a fresh CSPRNG key written to `path`
+/// created exclusively (`O_CREAT | O_EXCL | O_NOFOLLOW`, mode `0600`), synced, then the
+/// directory synced. A partial file is removed on error.
+pub(crate) fn create_staged_key(path: &Path) -> Result<MasterKey, BiometricStoreError> {
+    let key = MasterKey::generate()?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    let written = write_and_sync(&mut file, &key).and_then(|()| sync_parent_dir(path));
+    drop(file);
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(path);
+        return Err(BiometricStoreError::Io(e));
+    }
+    Ok(key)
+}
+
+/// Validates an open key descriptor (regular file, owner root or euid, no group or world bit,
+/// exactly [`MASTER_KEY_LEN`] bytes) and reads at most `MASTER_KEY_LEN + 1` bytes.
+fn read_validated_key(file: std::fs::File, path: &Path) -> Result<MasterKey, BiometricStoreError> {
     let meta = file.metadata()?;
     if !meta.file_type().is_file() {
         return Err(BiometricStoreError::KeyError(format!(
@@ -221,7 +310,7 @@ fn read_existing_key(path: &Path) -> Result<MasterKey, BiometricStoreError> {
 ///
 /// Directories that already exist are never modified (GitHub #230): forcing `0700` on a
 /// pre-existing or shared parent such as `/var/lib/soos` broke non-root access to models.
-fn create_missing_key_parents(parent: &Path) -> Result<(), BiometricStoreError> {
+pub(crate) fn create_missing_key_parents(parent: &Path) -> Result<(), BiometricStoreError> {
     if parent.as_os_str().is_empty() || std::fs::symlink_metadata(parent).is_ok() {
         return Ok(());
     }

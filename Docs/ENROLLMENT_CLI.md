@@ -10,7 +10,7 @@ In accordance with `AI/ARCHITECTURE.md` (§8 Monorepo Structure, §9 Privacy, Pe
 - **Root-Only Modification**: State-modifying operations (`enroll`, `delete`) mandate root execution (effective UID 0), preventing unauthorized tampering with biometric credentials. Arguments are parsed before the privilege check, so `--help`, `--version` and usage errors work for any user; every subcommand still requires root (GitHub #237).
 - **Single-Face Security Invariant**: The tool strictly enforces that exactly one human face is visible in any frame evaluated for enrollment or verification. Multi-face or zero-face candidate frames are rejected.
 - **Encrypted Persistence**: All biometric templates are serialized to canonical CBOR and encrypted using authenticated AES-256-GCM via `soos-biometric-store` under `/var/lib/soos/biometrics/<uid>.cbor.enc` with POSIX permissions `0600` owned by `root:root`.
-- **Template Erasure (honest scope)**: `delete` and re-`enroll` overwrite the discarded template file in place with kernel CSPRNG bytes (3 passes, each followed by `fsync()`) before it is unlinked or replaced, then sync the directory. This is **best effort only**: it does not reach the physical blocks on copy-on-write filesystems (btrfs, ZFS), with data journaling, snapshots or backups, or on SSD/eMMC media with wear levelling. The actual guarantee is that every template is AES-256-GCM ciphertext under `/var/lib/soos/master.key`; residual copies are unreadable without that key, and destroying the key (together with full-disk encryption for the key file itself) is the only complete erasure. See ADR 2026-09-30 "Biometric Template Erasure Model" in `AI/DECISIONS.md` and `Docs/BIOMETRIC_STORE_CRATE.md` §3.4.
+- **Template Erasure (honest scope)**: `delete` and re-`enroll` overwrite the discarded template file in place with kernel CSPRNG bytes (3 passes, each followed by `fsync()`) before it is unlinked or replaced, then sync the directory. This is **best effort only**: it does not reach the physical blocks on copy-on-write filesystems (btrfs, ZFS), with data journaling, snapshots or backups, or on SSD/eMMC media with wear levelling. The actual guarantee is that every template is AES-256-GCM ciphertext under `/var/lib/soos/master.key`; residual copies are unreadable without that key, and destroying the key (together with full-disk encryption for the key file itself) is the only complete erasure. Key destruction is **all-or-nothing**: one key encrypts every template, so per-user crypto-erasure is impossible while other users stay enrolled. `soos-enroll rekey` re-encrypts the remaining templates under a fresh key and retires the old one, which makes residual copies on the live disk undecryptable with the current key; it does not protect a backup taken before the rotation (the backup holds the old key too). The `delete` success line says so (GitHub #501, #635). See ADR 2026-09-30 "Biometric Template Erasure Model" in `AI/DECISIONS.md` and `Docs/BIOMETRIC_STORE_CRATE.md` §3.4.
 - **Zeroization**: Sensitive biometric vector buffers (`Vec<f32>`) implement `Zeroize` via `zeroize::Zeroizing` and are automatically scrubbed from memory when dropped.
 
 ---
@@ -37,6 +37,7 @@ sudo soos-enroll enroll --username alice --yes
 **Options**:
 - `-i, --uid <UID>`: Target Linux User ID. Without `--uid` and `--username`, the target is the invoking user: the real UID when it is not root, otherwise `SUDO_UID` (then `PKEXEC_UID`) when it names a non-root user. Root is never an implicit target: with no such variable the command fails before any capture and asks for `--username`/`--uid`; `--uid 0` (or `--username root`) enrolls root explicitly. A malformed `SUDO_UID`/`PKEXEC_UID` fails closed. The resolved target UID is printed before capture (GitHub #184 / STO-11).
 - `-u, --username <NAME>`: Target username (resolved via system user database).
+- **Account binding** (GitHub #499, BSTO-01): the template records the name of the account that owns the target UID (`getpwuid_r`), inside the AES-GCM-authenticated payload. A UID without an account (or an account database that cannot answer) is refused with `EnrollmentCliError::AccountNotFound` before any capture; create the account first. `--mock` is exempt (its templates never authenticate, see Global Options).
 - `--frames <N>`: Number of candidate frames to capture and evaluate (default: 5, bounded 1–30).
   Each candidate after the first is a distinct capture: the CLI waits up to `ENROLL_FRESH_FRAME_TIMEOUT_MS` = 500 ms for a frame whose `sequence` is greater than the previous candidate's and fails with a starved-camera error otherwise (nothing stored). A frame rejected by presentation attack detection is an invalid candidate, shown as `PAD-rejected frames` in the confirmation summary, and does not abort the enrollment; if no candidate is valid and at least one was PAD-rejected, the PAD error is reported (GitHub #228 / STO-05). A face rejected by the pre-PAD quality gate (too small or too blurred, GitHub #218) is also an invalid candidate, never an abort; when no candidate is usable the enrollment ends with the low-quality error and nothing is stored (GitHub #285).
 - `-y, --yes`: Automatically confirm enrollment without interactive confirmation prompt. Without it, the confirmation summary warns when the user is already enrolled and saving replaces the existing template (`EnrollmentSummary::already_enrolled`, GitHub #233). When the user was not enrolled at the start of the capture, the confirmed write goes through `BiometricStore::enroll_if_absent` (GitHub #312, STO-NEW-2): a template another `enroll`, `import` or GUI save created during the capture or while the prompt was open is never replaced and the command fails with `EnrollmentCliError::AlreadyEnrolled` (`enroll_concurrent_template_tests.rs`, row SKE6). `--yes`, or a confirmation that showed the existing enrollment, still replaces.
@@ -64,8 +65,58 @@ sudo soos-enroll verify --uid 1000
   Every non-`Allow` verdict, including a spoof, makes `soos-enroll verify` exit with status 1 after printing the report. The PAD score is a calibration aid only: it is not a secret, and no frame or embedding is printed.
 - Latency breakdown: camera frame capture, neural vision pipeline, cosine matching, total roundtrip.
 
+### `soos-enroll rekey`
+Rotates `master.key` and, when it exists, `evidence.key` (GitHub #635; ADR 2026-12-02 "Key Rotation, No Silent Key Minting and Root CLI Page Locking"): a fresh key is generated, every template and snapshot is re-encrypted under it and read back, and the old key is retired only once every file is verified.
+
+```bash
+sudo systemctl stop soos-daemon      # and close soos-gui
+sudo soos-enroll rekey               # or: --format json, --evidence-dir, --evidence-key-file
+sudo systemctl start soos-daemon
+```
+
+- **Root only.** The command takes the key lock exclusively: while `soos-daemon`, a root `soos-gui` on the system store or another `soos-enroll` keeps a key, it changes nothing and exits with status `75` and the stop/start commands above. It never runs `systemctl` itself.
+- **Crash-safe**: the new key is staged as `master.key.next` / `evidence.key.next` (`0600`, created exclusively); every file must decrypt with the old or the staged key before anything is written; each file is rewritten atomically; the staged key is renamed over the key only after all files are verified, then the old key file is overwritten (best effort). After a crash or a failure, run the command again: it resumes with the staged key. Until then the daemon, the store commands and the GUI refuse to start with "A key rotation is in progress or unfinished".
+- **Refusals**: a file that decrypts with neither key stops the rotation before any write (the staged key of that run is destroyed). A missing `evidence.key` means evidence was never enabled: it is skipped and no key is created.
+- **Output**: counts only (rewritten, already current, resumed), never key bytes, fingerprints or file contents; exit status `1` when a store failed. The final line reminds that backups taken before the rotation still decrypt with the old key they hold: rekey does not protect a backup taken before it.
+- **No silent minting**: `enroll`, `import`, `list`, `delete`, `soos-gui` and `soos-daemon` never create a new key while templates (or snapshots) exist; a lost key is reported (`Key file ... is missing while the store holds encrypted data`) so it can be restored from a backup.
+- **Memory**: like every subcommand, `rekey` locks its pages with `mlockall` (best effort; a refusal prints one warning) so the keys do not reach swap.
+
+Verification: `crates/biometric-store/tests/key_rotation_tests.rs`, `crates/evidence-store/tests/key_rotation_tests.rs`, `crates/enrollment-cli/tests/rekey_tests.rs`, `crates/daemon/tests/key_rotation_guard_tests.rs`, `soos-invariants::key_protection_contract` (matrix rows KPR1–KPR19).
+
+### `soos-enroll keys seal --tpm2` / `soos-enroll keys unseal`
+
+Opt-in TPM2 sealing of `master.key` and `evidence.key` (GitHub #501, ADR 2026-12-02 "Opt-in TPM2
+Sealing of the Store Keys"). Plain key files stay the default; nothing seals automatically.
+
+```bash
+sudo systemctl stop soos-daemon
+sudo soos-enroll keys seal --tpm2        # master.key -> master.key.cred, evidence.key -> evidence.key.cred
+sudo systemctl start soos-daemon
+sudo soos-enroll keys unseal             # reverse (daemon stopped as well)
+```
+
+- Root only. `--tpm2` is required (the only mechanism: `systemd-creds --with-key=host+tpm2`, no
+  PCR binding). `--evidence-key-file` and the global `--key-file` select the keys; `--format
+  json` prints `{"master_key": ..., "evidence_key": ...}` with the states `sealed`,
+  `sealed_resumed`, `already_sealed`, `unsealed`, `unsealed_resumed`, `already_plain`, `no_key`
+  (never key material).
+- Refused with nothing changed: `systemd-creds` missing, systemd older than 250, no fully
+  supported TPM2 (`systemd-analyze has-tpm2`, falling back to `systemd-creds has-tpm2`, seal only), a signed PCR policy key present (seal
+  only), an unfinished rotation (`*.next`), or a key holder running (exit 75 with the stop/start
+  hint, like `rekey`; the CLI never runs `systemctl`).
+- Crash-safe: the new form is written, synced and verified to decrypt to the same key before the
+  old one is removed. After a crash both forms may exist; `soos-daemon`, `soos-gui` and the other
+  commands then refuse the key until the same command is run again.
+- `soos-enroll rekey` on a sealed store re-seals: the staged key is `*.key.cred.next` and no plain
+  key is written.
+- **Warning**: a TPM2 clear, a mainboard swap or a reinstall that loses
+  `/var/lib/systemd/credential.secret` makes every template and evidence snapshot unreadable for
+  good (face login falls back to the password; re-enroll). A stolen whole computer is not
+  protected without PCR binding. Backups taken before sealing still hold the plain keys: run
+  `soos-enroll rekey` after sealing to retire them.
+
 ### `soos-enroll delete`
-Deletes an enrolled biometric template (best-effort in-place overwrite before unlink; see "Template Erasure" above for what this can and cannot guarantee):
+Deletes an enrolled biometric template (best-effort in-place overwrite before unlink; see "Template Erasure" above for what this can and cannot guarantee). The success line states that residual copies stay decryptable while the current master key exists and points to `soos-enroll rekey` and full-disk encryption; it never runs a rotation itself, because `delete` also runs from `soos-gui` while the daemon is up (owner decision 2026-12-02):
 
 ```bash
 sudo soos-enroll delete --uid 1000
@@ -82,6 +133,12 @@ sudo soos-enroll list
 # Machine-readable JSON output
 sudo soos-enroll list --format json
 ```
+
+**Account warnings** (GitHub #499, BSTO-01): `list` also compares the account recorded in each template with the account that owns its UID now and prints, on stderr only (the table and the JSON are unchanged):
+- `[WARN] UID N: the template was enrolled for another account than the one that owns this UID now ...` or `[WARN] UID N: no account owns this UID (deleted account?) ...`, with `soos-enroll delete --uid N`: `soos-daemon` refuses such a template (`Unavailable`, password fallback);
+- `[INFO] UID N: the template records no account name ...`: a template enrolled before the account binding; it keeps working and should be re-enrolled to bind it.
+
+**Deleting an account**: run `sudo soos-enroll delete --uid <UID>` **before** `userdel`. A bound template is refused once the UID belongs to another account, but an account re-created with the same name and the same UID would match it again (no account-lifetime marker is available, ADR 2026-11-20 "Templates Bound to the Account Name; Explicit Enrollment Targets"), and an unbound legacy template is never refused.
 
 `list` reads each template through `BiometricStore::get_metadata`: the file is authenticated and decrypted, but the embedding vector is never materialised, and a template file larger than `MAX_TEMPLATE_FILE_BYTES` (64 KiB) is refused as corrupt before it is read (GitHub #235 / STO-19).
 
@@ -103,6 +160,7 @@ Input contract (`crates/enrollment-cli/src/service.rs`):
 - **Validated**: the template must belong to the loaded embedding model (`--model-id` defaults to `MODEL_ID_EMBEDDING` = `sface_2021dec`; a JSON or CBOR template of any other model, such as the retired `arcface_w600k_mbf`, is refused with `InvalidImport` because embeddings of two models are not convertible, GitHub #278), and the embedding must have exactly `IMPORT_EMBEDDING_DIM` (128) values, all finite (an overflowing JSON number such as `1e39` becomes infinity and is refused). Values are never echoed in errors.
 - **Zeroized**: the raw input and the parsed embedding live in `Zeroizing` buffers.
 - **File inputs** (`read_import_file`): opened with `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK` and checked on the open descriptor: regular file only (symlinks, directories and FIFOs are refused), at most 64 KiB, and, under `pkexec`, owned by the invoking user (`PKEXEC_UID`, parsed by `parse_pkexec_uid`), so a Polkit caller cannot make root import another user's file.
+- **Account binding** (GitHub #499): the imported template is bound to the account of the target UID; a UID without an account is refused with `AccountNotFound` (nothing stored).
 - Nothing is stored when any check fails.
 - **No silent overwrite** (GitHub #237): a file import onto a user who already has a template fails with `EnrollmentCliError::AlreadyEnrolled` before the file is read; pass `-y, --yes` to replace it. The same rule applies to the standard-input channel (`--file -`): the check runs before stdin is read, so a refused import never consumes its input. The GUI confirms the enrollment itself and therefore passes `--yes`. A replacement is reported (`EnrollmentOutcome::replaced_existing`), and the CLI prints a warning whenever a template was replaced. Without `--yes` the write itself goes through `BiometricStore::enroll_if_absent` (GitHub #291): the duplicate check is repeated under the store lock that covers the write, so a template enrolled by another `enroll`, `import` or GUI save between the early check and the write is never replaced and the import fails with `AlreadyEnrolled` (verified by `import_enroll_if_absent_tests.rs`, row SGU3).
 
@@ -196,12 +254,28 @@ sudo soos-enroll migrate --format json --evidence-dir /var/lib/soos/evidence --e
 
 Verification: `crates/enrollment-cli/tests/migrate_tests.rs`, `crates/biometric-store/tests/bulk_migration_tests.rs`, `crates/evidence-store/tests/legacy_migration_tests.rs` (matrix rows SMI1–SMI6, SMI10–SMI11).
 
+### Audit record of template writes (GitHub #500, BSTO-02)
+
+Every successful `enroll`, `import` and `delete` (and the `soos-gui` direct system-store save) sends one value-free record to the systemd journal (native protocol, `/run/systemd/journal/socket`, best effort: a missing socket never fails the write):
+
+| Field | Value |
+|---|---|
+| `MESSAGE_ID` | `6f0c1e0d8b5a4f7e9a2c3d4b5e6f7a81` (`TEMPLATE_AUDIT_MESSAGE_ID`, `crates/enrollment-cli/src/audit.rs`) |
+| `SYSLOG_IDENTIFIER` / `SYSLOG_FACILITY` / `PRIORITY` | `soos-enroll` or `soos-gui` / `10` (authpriv) / `5` (notice) |
+| `SOOS_TEMPLATE_OP` | `enroll`, `import` or `delete` |
+| `SOOS_TEMPLATE_UID`, `SOOS_TEMPLATE_ACCOUNT` | target UID, recorded account name (when bound) |
+| `SOOS_TEMPLATE_REPLACED` | `1` when an existing template was replaced |
+| `SOOS_INVOKER_UID` | `SUDO_UID` (else `PKEXEC_UID`), when valid |
+
+No embedding value, score or key material is ever part of the record. Watch it with `journalctl MESSAGE_ID=6f0c1e0d8b5a4f7e9a2c3d4b5e6f7a81`. A root attacker can suppress the record (root is outside the threat model); it is meant for honest-admin auditing and for noticing a mistaken enrollment.
+
 ## 3. Global Options
 
 - `--biometrics-dir <PATH>`: Override biometric template storage directory (default: `/var/lib/soos/biometrics`).
 - `--key-file <PATH>`: Override cryptographic master key path (default: `/var/lib/soos/master.key`).
 - `--models-dir <PATH>`: Override ONNX neural models directory (default: `/var/lib/soos/models`).
 - `--camera-device <PATH>`: Override V4L2 camera device node. Without it (or with `auto`/`default`), the device is resolved exactly like `soos-daemon` through the shared `soos_camera_v4l::resolve_camera_device`: `[pipeline] camera_device` from `/etc/soos/daemon.toml` if explicit, otherwise the capture node matching `[pipeline] sensor_preference` (default IR first), reported through its stable `/dev/v4l/by-id/` alias when udev created one, otherwise as the `/dev/videoN` node itself; with no capture node at all the `/dev/v4l/by-id/default-camera` sentinel is returned and opening it fails as "device not found" (GitHub #152, #197). The selection is pinned by the hermetic fixture table in `crates/enrollment-cli/tests/device_resolution_hermetic_tests.rs`. `daemon.toml` is read by the shared reader `soos_camera_v4l::daemon_config` (GitHub #289, `Docs/CAMERA_V4L_CRATE.md`): bounded to 1 MiB, opened without blocking, symbolic links followed like `soos-daemon` follows them (the same file the daemon reads); a missing, unusable or malformed file yields the soos-daemon defaults, and a key of the wrong type falls back to its own default while the other key still applies. Each case prints a `[WARN] camera settings: ...` line on stderr that names the key, never its value, with the configuration path sanitized like the `soos-admin` note. The notes are those of the very read the camera commands apply (GitHub #291): `enroll`, `verify` and `debug-vision` call `build_full_service_with_notes`, which resolves the device once through `resolve_camera_device_from_config_reported` and prints that call's notes before the device path is validated and before the camera or any model is opened; `daemon.toml` is never read a second time for the notes (verified by `full_service_config_notes_tests.rs`, row SGU6). The same read supplies `[pipeline] allow_virtual_camera` (`CameraDeviceChoice::allow_virtual_camera`, `false` when absent, mistyped or the file is unusable): `build_full_service_with_notes` opens the camera with `enrollment_camera_config(device_path, choice.allow_virtual_camera)`, so `soos-enroll` refuses a virtual or output-capable V4L2 node exactly like `soos-daemon` unless the operator opted in (GitHub #318, row VCO3).
+- `--mock`: Mock camera and synthetic inference, for testing without hardware (GitHub #524, ENRL-01). A template enrolled with `--mock` records the reserved model id `MOCK_EMBEDDING_MODEL_ID` = `soos_mock_embedding`, which `soos-daemon` refuses as a foreign model, so it never authenticates anyone; `--mock enroll` never replaces a template of another model (`EnrollmentCliError::MockWouldReplaceTemplate`, even with `--yes`), and only `--mock verify` accepts mock templates. The enroll command prints a warning that the capture is simulated. The flag keeps working against the default store because the packaging CI jobs enroll this way into a disposable container.
 
 ---
 

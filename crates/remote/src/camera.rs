@@ -109,6 +109,10 @@ pub enum ViewEnd {
     WriteFailed,
     /// The Funnel web session is gone.
     SessionExpired,
+    /// The owner's session is no longer locked (`camera_view_unlocked = false`; GitHub #595).
+    SessionUnlocked,
+    /// The kill switch (`/etc/soos/disabled`) was engaged during the view (GitHub #637).
+    KillSwitch,
     /// The server shuts down.
     Shutdown,
     /// The daemon refused the preview.
@@ -129,6 +133,8 @@ fn log_end(end: ViewEnd) {
         ViewEnd::ClientClosed => debug!("live view closed: client gone"),
         ViewEnd::WriteFailed => debug!("live view closed: part write failed"),
         ViewEnd::SessionExpired => debug!("live view closed: web session gone"),
+        ViewEnd::SessionUnlocked => debug!("live view closed: session no longer locked"),
+        ViewEnd::KillSwitch => debug!("live view closed: kill switch engaged"),
         ViewEnd::Shutdown => debug!("live view closed: server shutdown"),
         ViewEnd::DaemonRefused => debug!("live view closed: daemon refusal"),
         ViewEnd::CameraUnavailable => debug!("live view closed: no frame"),
@@ -438,9 +444,11 @@ impl Pacer {
     }
 }
 
-/// Re-validation of a Funnel web session (revocation first, `Touch::Keep`).
+/// Periodic re-check of a running view, every `CAMERA_SESSION_CHECK_MS`: the kill switch
+/// (GitHub #637), the Funnel web session (revocation first, `Touch::Keep`) and, unless
+/// `camera_view_unlocked`, the lock state of the owner's session. `None`: keep going; `Some(end)`: end the view.
 pub(crate) type SessionCheck =
-    Box<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
+    Box<dyn Fn() -> Pin<Box<dyn Future<Output = Option<ViewEnd>> + Send>> + Send + Sync>;
 
 /// Everything a view loop needs besides the socket halves.
 pub(crate) struct ViewContext<'a> {
@@ -452,7 +460,8 @@ pub(crate) struct ViewContext<'a> {
     pub(crate) stop_rx: watch::Receiver<u64>,
     /// Shutdown signal of the server.
     pub(crate) closing: watch::Receiver<bool>,
-    /// `Some` on the Funnel: re-validates the web session.
+    /// `Some` on the Funnel, with the lock-state gate or with a kill-switch path: the periodic
+    /// re-check.
     pub(crate) session_check: Option<SessionCheck>,
 }
 
@@ -469,7 +478,7 @@ enum Arm {
     End(ViewEnd),
     Continue,
     Step(Box<dyn PreviewSource>, StepOutcome),
-    SessionChecked(bool),
+    SessionChecked(Option<ViewEnd>),
 }
 
 impl ViewContext<'_> {
@@ -528,12 +537,12 @@ impl ViewContext<'_> {
             match arm {
                 Arm::End(end) => return FirstFrame::Ended(end),
                 Arm::Continue => {}
-                Arm::SessionChecked(true) => {
+                Arm::SessionChecked(None) => {
                     session_at = Instant::now()
                         .checked_add(Duration::from_millis(CAMERA_SESSION_CHECK_MS))
                         .unwrap_or_else(Instant::now);
                 }
-                Arm::SessionChecked(false) => return FirstFrame::Ended(ViewEnd::SessionExpired),
+                Arm::SessionChecked(Some(end)) => return FirstFrame::Ended(end),
                 Arm::Step(back, outcome) => {
                     let at = pacer.next(&outcome, Instant::now());
                     match outcome {
@@ -613,12 +622,12 @@ impl ViewContext<'_> {
             match arm {
                 Arm::End(end) => return end,
                 Arm::Continue => {}
-                Arm::SessionChecked(true) => {
+                Arm::SessionChecked(None) => {
                     session_at = Instant::now()
                         .checked_add(Duration::from_millis(CAMERA_SESSION_CHECK_MS))
                         .unwrap_or_else(Instant::now);
                 }
-                Arm::SessionChecked(false) => return ViewEnd::SessionExpired,
+                Arm::SessionChecked(Some(end)) => return end,
                 Arm::Step(back, outcome) => {
                     match &outcome {
                         StepOutcome::Frame(jpeg, sequence) => {

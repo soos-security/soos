@@ -12,7 +12,8 @@
 
 use crate::crypto::{decrypt_template_payload, encrypt_template_payload, MasterKey, PayloadFormat};
 use crate::error::BiometricStoreError;
-use crate::template::{BiometricTemplate, TemplateMetadata};
+use crate::keys::KeyLock;
+use crate::template::{BiometricTemplate, TemplateAccount, TemplateMetadata};
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 use std::fs::{DirBuilder, File, Metadata, OpenOptions};
@@ -44,6 +45,10 @@ pub const STORE_DIR_MODE: u32 = 0o700;
 /// Permission bits that must be clear on an existing store directory: group-writable and
 /// world-writable (`0o022`). The directory is never chmod-ed to clear them.
 pub const FORBIDDEN_STORE_DIR_BITS: u32 = 0o022;
+
+/// Bound on the directory entries examined when deciding whether a missing key may be minted
+/// (GitHub #635): reaching it counts as "templates present" (fail closed, no key minted).
+pub const MAX_KEY_PROBE_ENTRIES: usize = 65_536;
 
 /// Default bound on the wait for the advisory store lock (GitHub #289).
 pub const STORE_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -80,10 +85,10 @@ const SHRED_PASSES: usize = 3;
 const SHRED_BUFFER_SIZE: usize = 4096;
 
 /// Decrypted template plaintext (zeroized on drop) and the envelope format it was read from.
-type DecryptedTemplate = (Zeroizing<Vec<u8>>, PayloadFormat);
+pub(crate) type DecryptedTemplate = (Zeroizing<Vec<u8>>, PayloadFormat);
 
 /// A [`DecryptedTemplate`] with the identity of the file it was read from.
-type IdentifiedTemplate = (Zeroizing<Vec<u8>>, PayloadFormat, FileIdentity);
+pub(crate) type IdentifiedTemplate = (Zeroizing<Vec<u8>>, PayloadFormat, FileIdentity);
 
 /// Poll interval of a contended store lock (GitHub #289).
 const STORE_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -129,6 +134,9 @@ pub struct BiometricStore {
     base_dir: PathBuf,
     key: MasterKey,
     lock_timeout: Duration,
+    /// Shared key lock held for the lifetime of the store (GitHub #635): while it is held,
+    /// no key rotation can retire the key this store writes with.
+    key_lock: Option<KeyLock>,
 }
 
 impl BiometricStore {
@@ -186,6 +194,7 @@ impl BiometricStore {
             base_dir,
             key,
             lock_timeout: STORE_LOCK_TIMEOUT,
+            key_lock: None,
         })
     }
 
@@ -199,6 +208,20 @@ impl BiometricStore {
     pub fn with_lock_timeout(mut self, timeout: Duration) -> Self {
         self.lock_timeout = timeout;
         self
+    }
+
+    /// Attaches the shared key lock (GitHub #635, [`KeyLock::acquire_shared`]) for the lifetime
+    /// of the store: `soos-enroll rekey` cannot retire the key this store writes with while
+    /// the store, or any `Arc` of it, is alive.
+    #[must_use]
+    pub fn with_key_lock(mut self, lock: KeyLock) -> Self {
+        self.key_lock = Some(lock);
+        self
+    }
+
+    /// Whether a shared key lock is attached ([`BiometricStore::with_key_lock`]).
+    pub fn holds_key_lock(&self) -> bool {
+        self.key_lock.is_some()
     }
 
     /// Initializes a `BiometricStore` at the default path (`/var/lib/soos/biometrics`).
@@ -353,7 +376,7 @@ impl BiometricStore {
     /// lock. With `expected`, the destination must still be the file a migration read: a
     /// missing, replaced or rewritten file is refused with
     /// [`BiometricStoreError::ChangedConcurrently`] before the rename and left as found.
-    fn write_template(
+    pub(crate) fn write_template(
         &self,
         template: &BiometricTemplate,
         expected: Option<&FileIdentity>,
@@ -454,6 +477,26 @@ impl BiometricStore {
         let metadata = TemplateMetadata::from_cbor(&decrypted_bytes)?;
         check_uid(uid, metadata.uid)?;
         Ok(Some(metadata))
+    }
+
+    /// Reads the account name recorded in a user's template, without keeping the embedding
+    /// (GitHub #499, BSTO-01).
+    ///
+    /// The file is size-bounded, authenticated and its metadata validated (including the UID
+    /// check) exactly like [`BiometricStore::get_metadata`]; a recorded name must be valid.
+    /// Returns `Ok(None)` if no template exists.
+    pub fn get_template_account(
+        &self,
+        uid: u32,
+    ) -> Result<Option<TemplateAccount>, BiometricStoreError> {
+        let Some((decrypted_bytes, _format)) = self.read_decrypted(uid)? else {
+            return Ok(None);
+        };
+        let metadata = TemplateMetadata::from_cbor(&decrypted_bytes)?;
+        check_uid(uid, metadata.uid)?;
+        let account = TemplateAccount::from_cbor(&decrypted_bytes)?;
+        check_uid(uid, account.uid)?;
+        Ok(Some(account))
     }
 
     /// Reports the envelope format of a user's template (GitHub #266, STO-22).
@@ -590,7 +633,7 @@ impl BiometricStore {
     }
 
     /// [`Self::read_decrypted`], also reporting the identity of the file that was read.
-    fn read_decrypted_with_identity(
+    pub(crate) fn read_decrypted_with_identity(
         &self,
         uid: u32,
     ) -> Result<Option<IdentifiedTemplate>, BiometricStoreError> {
@@ -721,7 +764,7 @@ impl BiometricStore {
     ///
     /// A contended lock is retried every [`STORE_LOCK_POLL_INTERVAL`] until the lock timeout;
     /// past it, [`BiometricStoreError::LockTimeout`] is returned.
-    fn lock_store(&self) -> Result<Flock<File>, BiometricStoreError> {
+    pub(crate) fn lock_store(&self) -> Result<Flock<File>, BiometricStoreError> {
         let mut dir = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
@@ -757,7 +800,7 @@ impl BiometricStore {
 /// (GitHub #289). A writer that replaces the file (rename) changes the device or inode; one
 /// that rewrites it in place changes the size or the modification time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FileIdentity {
+pub(crate) struct FileIdentity {
     dev: u64,
     ino: u64,
     len: u64,
@@ -872,7 +915,7 @@ fn changed_concurrently(uid: u32) -> BiometricStoreError {
 }
 
 /// Refuses a template whose embedded UID differs from the UID of its file name.
-fn check_uid(expected: u32, found: u32) -> Result<(), BiometricStoreError> {
+pub(crate) fn check_uid(expected: u32, found: u32) -> Result<(), BiometricStoreError> {
     if found != expected {
         return Err(BiometricStoreError::CorruptFile(format!(
             "Mismatched UID in template: expected {expected}, found {found}"
@@ -1010,7 +1053,7 @@ fn open_existing_template_for_overwrite(path: &Path) -> Result<Option<File>, Bio
 /// Overwrites the whole content of `file` in place with CSPRNG bytes, `SHRED_PASSES` times,
 /// flushing each pass to the device with `fsync`. Best effort, see the module-level erasure
 /// model.
-fn overwrite_file_contents(file: &File) -> Result<(), BiometricStoreError> {
+pub(crate) fn overwrite_file_contents(file: &File) -> Result<(), BiometricStoreError> {
     let file_len = file.metadata()?.len();
     if file_len == 0 {
         return Ok(());
@@ -1042,16 +1085,53 @@ fn overwrite_file_contents(file: &File) -> Result<(), BiometricStoreError> {
 }
 
 /// Flushes a directory's entries (a completed rename or unlink) to the device.
-fn sync_dir(dir: &Path) -> Result<(), BiometricStoreError> {
+pub(crate) fn sync_dir(dir: &Path) -> Result<(), BiometricStoreError> {
     File::open(dir)?.sync_all()?;
     Ok(())
 }
 
 /// `<uid>.cbor.enc` with `<uid>` a canonical decimal `u32` (no sign, no leading zero except
 /// `0` itself).
-fn is_template_file_name(name: &str) -> bool {
+pub(crate) fn is_template_file_name(name: &str) -> bool {
     name.strip_suffix(TEMPLATE_EXTENSION)
         .is_some_and(|stem| stem.parse::<u32>().is_ok_and(|uid| uid.to_string() == stem))
+}
+
+/// Whether `dir` may hold a template, for the decision to mint a missing key (GitHub #635).
+///
+/// `false` only when the directory is missing, or is a real directory whose entries (at most
+/// [`MAX_KEY_PROBE_ENTRIES`], types not followed) include no regular `<uid>.cbor.enc` file.
+/// Any other outcome (unreadable, not a directory, symlink, bound reached) is `true`: a key is
+/// never minted when templates might exist.
+pub(crate) fn store_may_hold_templates(dir: &Path) -> bool {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.file_type().is_dir() => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        _ => return true,
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return true;
+    };
+    for (examined, entry) in entries.enumerate() {
+        if examined >= MAX_KEY_PROBE_ENTRIES {
+            return true;
+        }
+        let Ok(entry) = entry else {
+            return true;
+        };
+        let Ok(file_type) = entry.file_type() else {
+            return true;
+        };
+        if file_type.is_file()
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(is_template_file_name)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]

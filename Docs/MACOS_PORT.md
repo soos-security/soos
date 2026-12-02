@@ -1,9 +1,11 @@
-# macOS Port — Bootstrap Specification for `soos-macos`
+# macOS Port — Specification for the macOS Crates in This Repository
 
-- **Status**: preparation only. No Mac is available yet; this repository stays Linux-only.
-- **Decision**: ADR "[2026-10-13] macOS Port in a Separate Repository" (`AI/DECISIONS.md`), GitHub #360 (epic) and
-  #367 (this first PR). Owner decisions of 2026-10-12 and 2026-10-13.
-- **Spec**: `AI/architect_spec_macos_port_foundation.md`. Matrix rows `MAC1`–`MAC9` (`AI/VERIFICATION_MATRIX.md`).
+- **Status**: preparation only. No Mac is available yet (owner note of 2026-10-21 on #360); no macOS crate exists yet.
+- **Decision**: ADR "[2026-12-01] macOS Port in This Repository" (`AI/DECISIONS.md`, owner decision of 2026-12-01),
+  which supersedes the repository parts of ADR "[2026-10-13] macOS Port in a Separate Repository" (GitHub #360 epic,
+  #367). The macOS code lives in `crates/macos-*` of this repository; there is no separate `soos-macos` repository.
+- **Spec**: `AI/architect_spec_macos_port_foundation.md` (portable set, still valid). Matrix rows `MAC1`–`MAC9` and
+  `MSR1`–`MSR4` (`AI/VERIFICATION_MATRIX.md`).
 
 ## 1. Positioning and Security Tier
 
@@ -43,7 +45,7 @@ The Linux rule "the root daemon exclusively owns `/dev/video*`" therefore does n
 **capture agent** (app bundle or `LaunchAgent` in the user's GUI session) that holds the TCC grant, and a privileged
 **verifier** behind an authenticated local channel. `SO_PEERCRED` does not exist in the same form; XPC with `SecCode`
 code-signing requirement checks (or `LOCAL_PEERCRED` / `getpeereid` on a UDS) provides the kernel-backed peer identity.
-These are decisions for ADRs in `soos-macos`.
+These are decisions for later macOS ADRs of this register.
 
 ## 4. Inference on macOS
 
@@ -51,7 +53,7 @@ These are decisions for ADRs in `soos-macos`.
 `aarch64-apple-darwin`**, and only as its `coreml` build: the CoreML execution provider is compiled in but
 `soos-inference-ort` never registers it, so execution stays on the CPU provider exactly as on Linux (manifest, SHA-256
 attestation and shape checks reused unchanged). There is no `x86_64-apple-darwin` prebuilt: Intel Macs would need a
-source build of ONNX Runtime. Using CoreML is a separate decision for `soos-macos`, gated on producing the same
+source build of ONNX Runtime. Using CoreML is a separate later ADR, gated on producing the same
 embeddings within tolerance as the CPU baseline.
 
 ## 5. Portable Crates
@@ -101,46 +103,58 @@ actions as the Linux jobs, no secrets, read-only token. It is not a `CI Success`
 treats it as an advisory check through `scripts/pr_checks_gate.sh` (the other one is the system
 ONNX Runtime job, GitHub #375, ADR 2026-10-13 "Distribution Builds: System ONNX Runtime").
 
+When the first `crates/macos-*` crate lands, the same pull request extends this job to the `soos-macos-*` crates;
+making it a required check is a later owner decision.
+
 **Remediation rule** if the job is red: fix portable production code. If `soos-biometric-store` does not compile on
 macOS, classify it Linux-only, list the blocking calls here and remove it from the portable set in the same change,
 rather than adding untested `cfg` code. Never edit an existing test.
 
-## 6. Shared-Crate Tag Scheme
+## 6. Shared Crates Without Tags
 
-The shared crates are not published (`publish = false`). `soos-macos` uses git dependencies pinned to an immutable
-annotated tag of `soos-security/soos`, never a branch:
+The macOS crates are workspace members and use the portable crates through `workspace = true` path dependencies, so
+a change to a portable crate and its macOS consumer land in one commit and one review. The former `shared-v<MAJOR>.<MINOR>.<PATCH>`
+tag scheme of the 2026-10-13 ADR (git dependencies pinned to tags of `soos-security/soos`) is superseded: no
+`shared-v` tag is created. The shared crates stay unpublished (`publish = false`); crates.io publication is deferred
+and needs its own ADR.
 
-```toml
-[workspace.dependencies]
-soos-vision = { git = "https://github.com/soos-security/soos", tag = "shared-v0.1.0" }
-soos-protocol = { git = "https://github.com/soos-security/soos", tag = "shared-v0.1.0" }
+### 6.1 Isolation rules for `crates/macos-*`
+
+- Directory `crates/macos-<name>`, package `soos-macos-<name>`, normal workspace member.
+- Every dependency table (normal, dev and build, including `[...dependencies.<name>]` sub-tables) is
+  `[target.'cfg(target_os = "macos")'.dependencies]` (or `.dev-dependencies` / `.build-dependencies`). `Cargo.lock`
+  and `cargo-deny` (all targets, all features) still see these dependencies, so each must pass `deny.toml`.
+- The library root (`src/lib.rs` or the `[lib] path`) carries the inner attribute `#![cfg(target_os = "macos")]`;
+  every binary (`src/main.rs`, `src/bin/*.rs`) keeps a `#[cfg(not(target_os = "macos"))]` stub `main`. On Linux the
+  crate compiles to nothing.
+- No dependency on a Linux-only crate (§5.1 list plus `soos-lockstatus` and `soos-lock-widget`; `tokio`,
+  `tokio-macros` and the dev-only `soos-test-fixtures` excepted, their use is a macOS design decision; the OpenPAM
+  module is expected to stay runtime-free like `pam_soos.so`).
+- A `soos-macos-*` package lives only in `crates/macos-*`. No other workspace member (Linux, portable,
+  `tests/invariants`, `tests/fixtures`) and no root `[workspace.dependencies]` entry declares a macOS crate, by name,
+  `package =` rename or path.
+- Guarded by `soos-invariants::portable_crates_contract` (`MSR2`, with the hermetic proof `MSR3`).
+
+## 7. Planned Layout in This Repository
+
+- Same workspace, licence **AGPL-3.0-or-later**, maintainer identity `soos-security`, the same Conventional Commits
+  hooks, 4-phase TDD workflow, `AI/` + `Docs/` structure, `deny.toml` and `cargo-deny`, English only.
+
 ```
-
-- Tag format `shared-v<MAJOR>.<MINOR>.<PATCH>`, created on `main` by the owner when `soos-macos` needs a new shared
-  version; a breaking change to a portable crate's public API bumps `MAJOR` (or `MINOR` while `0.x`).
-- `soos-macos` commits its `Cargo.lock`, which records the resolved commit.
-- crates.io publication is deferred and needs its own ADR.
-
-## 7. Suggested Repository
-
-- Name `soos-security/soos-macos`, **private** at first, licence **AGPL-3.0-or-later** (it links AGPL code; any
-  distribution carries the AGPL obligations), maintainer identity `soos-security`.
-- Same Conventional Commits hooks, the same 4-phase TDD workflow and `AI/` + `Docs/` structure, English only; copy
-  `deny.toml` (permissive licence allow-list) and run `cargo-deny`.
-
-```
-soos-macos/
-  Cargo.toml                 # workspace; git deps on soos shared crates @ shared-v tag
+soos/
   crates/
-    capture-avf/             # AVFoundation capture (objc2), signed agent side
-    verifier/                # privileged verifier: vision + policy + store
-    xpc-transport/           # XPC with code-signing requirement checks (SO_PEERCRED analogue)
-    pam-openpam/             # pam_soos.so for sudo_local (phase 1 target)
-    authz-plugin/            # SecurityAgent mechanism (phase 3, experimental, opt-in)
-    gui/                     # menu-bar / enrollment app (shares the soos visual identity)
-  packaging/                 # .pkg, LaunchDaemon/LaunchAgent plists, entitlements
+    macos-capture-avf/       # AVFoundation capture (objc2), signed agent side
+    macos-verifier/          # privileged verifier: vision + policy + store
+    macos-xpc-transport/     # XPC with code-signing requirement checks (SO_PEERCRED analogue)
+    macos-pam-openpam/       # pam_soos.so for sudo_local (phase 1 target)
+    macos-authz-plugin/      # SecurityAgent mechanism (phase 3, experimental, opt-in)
+    macos-gui/               # menu-bar / enrollment app (shares the soos visual identity)
+  packaging/macos/           # .pkg, LaunchDaemon/LaunchAgent plists, entitlements
   .github/workflows/         # arm64 macOS runners; sign + notarize on tags only (when distribution is decided)
 ```
+
+The short names `capture-avf`, `xpc-transport`, `pam-openpam`, `authz-plugin` and the `menu-bar` app keep the
+meaning they had in the 2026-10-13 plan.
 
 ## 8. Phased Scope
 
@@ -154,22 +168,21 @@ soos-macos/
 - **Now**: ad-hoc signing (`codesign -s -`) for the owner's own Mac; no Apple Developer Program, no notarization.
 - **Only if distribution is decided** (owner action): Apple Developer Program ($99/yr), Developer ID signing, hardened
   runtime, notarization with `notarytool`. Signing secrets (Developer ID certificate, notarytool API key) live only in
-  GitHub encrypted secrets of `soos-macos`; the notarize job runs only on tags. An authorization plugin or a PAM module
+  GitHub encrypted secrets of this repository, scoped to a protected environment; the notarize job runs only on tags. An authorization plugin or a PAM module
   must be signed, or SecurityAgent and `sudo` (library validation) refuse to load it.
 
 ## 10. Owner checklist
 
-- [ ] Create the private repository `soos-security/soos-macos` (AGPL-3.0-or-later).
-- [ ] Enable branch protection and install the Conventional Commits hooks.
-- [ ] Create the first shared tag (`shared-v0.1.0`) on `main` once this PR is merged.
+- [x] ~~Create a separate repository~~ — dropped by the owner on 2026-12-01 (ADR "macOS Port in This Repository").
+- [ ] Get a Mac (Apple Silicon) to run the macOS crates and the store tests (row `MAC8`).
 - [ ] Enrol in the Apple Developer Program (only when distribution is wanted).
-- [ ] Add signing secrets to `soos-macos` (only then).
-- [ ] Add the README link "macOS: experimental, separate repository" once the repository exists.
+- [ ] Add signing secrets to this repository's protected environment (only then).
+- [ ] Add the README line "macOS: experimental" once the first macOS crate works.
 
 ## 11. Deferred Decisions
 
 - crates.io publication of the shared crates (own ADR).
 - soos-remote Mac support (logind lock/unlock has no macOS equivalent).
 - The reference Mac model and macOS version for physical validation rows.
-- The CoreML execution provider (an ADR of `soos-macos`).
+- The CoreML execution provider (a later ADR of this register).
 - Running the `soos-biometric-store` tests on macOS (row `MAC8`).

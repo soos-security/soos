@@ -398,14 +398,89 @@ where
 /// Returns the device resolver the capture supervisor consults after device loss.
 ///
 /// Only auto-selection mode re-enumerates; an explicitly configured device is retried as-is.
+/// The resolver is an [`AutoCameraResolver`] over the system enumerator: once the supervisor
+/// pinned a sensor type it never returns a node of another type (GitHub #502).
 pub fn camera_device_resolver(
     camera: &soos_camera_v4l::CameraConfig,
 ) -> Option<Arc<dyn soos_camera_v4l::DevicePathResolver>> {
     if !is_auto_select(camera) {
         return None;
     }
-    let preference = camera.sensor_preference;
-    Some(Arc::new(move || auto_select_camera_device(preference)))
+    Some(Arc::new(AutoCameraResolver::with_enumerator(
+        camera.sensor_preference,
+        soos_camera_v4l::SystemCameraEnumerator::default(),
+    )))
+}
+
+/// Auto-selection resolver of the capture supervisor (GitHub #151, #502).
+///
+/// - [`DevicePathResolver::resolve`] and `resolve_for(None)` (no node accepted yet: boot race,
+///   nothing at start-up) run the shared auto resolution with its fallback order, unchanged.
+/// - `resolve_for(Some(pinned))` returns only a node classified `pinned`
+///   ([`soos_camera_v4l::resolve_camera_device_matching`]), never the `Unknown` or first-node
+///   fallback; `None` keeps the supervisor on its current path, camera not ready (password
+///   fallback). The first refusal of a period is logged at `warn`, the end of it at `info`.
+///
+/// [`DevicePathResolver::resolve`]: soos_camera_v4l::DevicePathResolver::resolve
+pub struct AutoCameraResolver<E> {
+    preference: soos_camera_v4l::SensorPreference,
+    enumerator: E,
+    refusing: std::sync::atomic::AtomicBool,
+}
+
+impl<E> AutoCameraResolver<E>
+where
+    E: soos_camera_v4l::CameraEnumerator + Send + Sync,
+{
+    /// A resolver over `enumerator` for the configured sensor preference.
+    pub fn with_enumerator(preference: soos_camera_v4l::SensorPreference, enumerator: E) -> Self {
+        Self {
+            preference,
+            enumerator,
+            refusing: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+impl<E> soos_camera_v4l::DevicePathResolver for AutoCameraResolver<E>
+where
+    E: soos_camera_v4l::CameraEnumerator + Send + Sync,
+{
+    fn resolve(&self) -> Option<std::path::PathBuf> {
+        auto_detect_with(self.preference, &self.enumerator)
+    }
+
+    fn resolve_for(
+        &self,
+        pinned: Option<soos_camera_v4l::SensorType>,
+    ) -> Option<std::path::PathBuf> {
+        let Some(pinned) = pinned else {
+            return self.resolve();
+        };
+        let found = soos_camera_v4l::resolve_camera_device_matching(
+            self.preference,
+            pinned,
+            &self.enumerator,
+        );
+        let was_refusing = self
+            .refusing
+            .swap(found.is_none(), std::sync::atomic::Ordering::AcqRel);
+        match (&found, was_refusing) {
+            (None, false) => tracing::warn!(
+                pinned = ?pinned,
+                "No capture node of the pinned sensor type; another type is never adopted at \
+                 runtime (camera not ready, password fallback; restart soos-daemon to select \
+                 another camera)"
+            ),
+            (Some(path), true) => tracing::info!(
+                pinned = ?pinned,
+                device = %path.display(),
+                "A capture node of the pinned sensor type is present again"
+            ),
+            _ => {}
+        }
+        found
+    }
 }
 
 /// Largest synthetic frame side used by [`warm_up_vision_stages`] (1920 pixels).
@@ -559,12 +634,39 @@ fn log_temp_sweep(
     }
 }
 
+/// Bound on the wait for the shared key lock at daemon start (GitHub #635): a running
+/// `soos-enroll rekey` holds it exclusively. Below `TimeoutStartSec=60` of the unit.
+pub const DAEMON_KEY_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Takes the shared key lock of the daemon (GitHub #635) and refuses an unfinished key
+/// rotation of the master key or, when evidence is enabled, of the evidence key.
+///
+/// # Errors
+///
+/// [`crate::error::DaemonError::BiometricStore`] with `KeyRotationInProgress` while a rotation
+/// holds the lock past [`DAEMON_KEY_LOCK_WAIT`] or a staged key exists; lock-file validation
+/// and I/O errors otherwise. Every error stops the start (fail closed).
+pub fn acquire_daemon_key_lock(
+    config: &crate::config::PipelineConfig,
+) -> Result<soos_biometric_store::KeyLock, crate::error::DaemonError> {
+    let lock = soos_biometric_store::KeyLock::acquire_shared(
+        &soos_biometric_store::key_lock_path(&config.master_key_path),
+        DAEMON_KEY_LOCK_WAIT,
+    )?;
+    let evidence_pending = config.evidence.enabled
+        && soos_biometric_store::rotation_pending(&config.evidence.key_path);
+    if soos_biometric_store::rotation_pending(&config.master_key_path) || evidence_pending {
+        return Err(soos_biometric_store::BiometricStoreError::KeyRotationInProgress.into());
+    }
+    Ok(lock)
+}
+
 /// Initializes all production pipeline components from a strongly-typed [`PipelineConfig`].
 ///
 /// This includes:
 /// 0. Checking that the linked ONNX Runtime lists the CPU execution provider (GitHub #375).
 /// 1. Spawning the V4L2 camera capture supervisor (or instantiating the mock generator if configured).
-/// 2. Loading or creating cryptographic master keys for biometrics and anti-intrusion evidence.
+/// 2. Taking the shared key lock, then loading the master keys (minted only over empty stores).
 /// 3. Instantiating the encrypted biometric template store and evidence snapshot store.
 /// 4. Configuring the authorization policy engine and per-UID rate limiter.
 /// 5. Verifying the cryptographic SHA-256 integrity of all local ONNX models via `manifest.toml`.
@@ -601,19 +703,46 @@ pub fn initialize_pipeline(
         }
     };
 
-    // 2. Biometric Store & Master Key
-    let bio_key = soos_biometric_store::MasterKey::load_or_create(&config.master_key_path)?;
-    let biometric_store = Arc::new(soos_biometric_store::BiometricStore::new(
-        &config.biometrics_dir,
-        bio_key,
-    )?);
+    // 2. Key lock, Biometric Store & Master Key (GitHub #635): the shared key lock is taken
+    // before any key is read and held for the daemon's lifetime (attached to the store), an
+    // unfinished rotation stops the start, and no key is minted over existing templates.
+    // GitHub #501: a store sealed with `soos-enroll keys seal --tpm2` holds `<key>.cred` and
+    // no plain key; it is decrypted by `systemd-creds decrypt` (bounded child, host key plus
+    // TPM2). Any failure stops the start (fail closed: PAM falls back to the password), and a
+    // sealed store never reaches the minting path below.
+    let key_lock = acquire_daemon_key_lock(config)?;
+    let sealer = soos_biometric_store::SystemdCreds::system();
+    let bio_key =
+        match soos_biometric_store::unseal_key_if_sealed(&config.master_key_path, &sealer)? {
+            Some(bytes) => soos_biometric_store::MasterKey::from_bytes(*bytes),
+            None => {
+                soos_biometric_store::MasterKey::refuse_mint_over_data(
+                    &config.master_key_path,
+                    &config.biometrics_dir,
+                )?;
+                soos_biometric_store::MasterKey::load_or_create(&config.master_key_path)?
+            }
+        };
+    let biometric_store = Arc::new(
+        soos_biometric_store::BiometricStore::new(&config.biometrics_dir, bio_key)?
+            .with_key_lock(key_lock),
+    );
 
     // 3. Evidence Store & Master Key. The evidence key is loaded or created only when
     // `[pipeline.evidence] enabled` is set (GitHub #312, STO-NEW-5), like
     // `EvidenceStore::open`: a disabled store never touches `key_path` (a missing key keeps
     // meaning "never enabled") and holds an ephemeral in-memory key it never uses.
     let ev_key = if config.evidence.enabled {
-        soos_evidence_store::MasterKey::load_or_create(&config.evidence.key_path)?
+        match soos_biometric_store::unseal_key_if_sealed(&config.evidence.key_path, &sealer)? {
+            Some(bytes) => soos_evidence_store::MasterKey::from_bytes(*bytes),
+            None => {
+                soos_evidence_store::MasterKey::refuse_mint_over_data(
+                    &config.evidence.key_path,
+                    &config.evidence.base_dir,
+                )?;
+                soos_evidence_store::MasterKey::load_or_create(&config.evidence.key_path)?
+            }
+        }
     } else {
         soos_evidence_store::MasterKey::generate()?
     };
@@ -632,6 +761,9 @@ pub fn initialize_pipeline(
     // 5. Machine Learning Models & Vision Pipeline
     let reg_config = registry_config_for(config);
     let mut registry = soos_inference_ort::ModelRegistry::new(reg_config)?;
+    // The deployed manifest only selects among the model hashes compiled into this binary
+    // (GitHub #555): a rewritten manifest.toml is refused before any model is read.
+    registry.verify_pinned()?;
 
     // Cryptographic attestation: hash every model once; the verified in-memory bytes are what
     // get_or_load_session hands to ONNX Runtime (no re-open, no second hash, GitHub #246).

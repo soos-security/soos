@@ -17,6 +17,30 @@ The `soos-evidence-store` crate provides local, authenticated, AES-256-GCM encry
 - **Memory Zeroization**: Cryptographic keys implement `Zeroize` and `ZeroizeOnDrop`; decrypted plaintext buffers, the CBOR plaintext built before encryption and the reconstructed RGB image use `zeroize::Zeroizing`; the frame payload of an `EvidenceRecord` (`FrameBytes`) is zeroized on drop and redacted from `Debug`.
 - **Self-Describing Frames (GitHub #181, review finding STO-08)**: camera frames are stored with their width, height, pixel format, monotonic capture time and sequence inside the authenticated envelope (record version 2), so any snapshot can be decoded without out-of-band knowledge.
 
+### What encryption at rest does not protect (GitHub #501, BSTO-03)
+
+`/var/lib/soos/evidence.key` is a plain 32-byte file next to the snapshots it encrypts. Without
+full-disk encryption, a holder of the disk, a disk image, or a snapshot or backup of
+`/var/lib/soos` decrypts every intrusion snapshot. Exclude `/var/lib/soos` from backups or
+protect the key separately. `soos-enroll rekey` rotates `evidence.key` together with
+`master.key` (crash-safe, `rekey_snapshot_store`, same protocol as the template store in
+`Docs/BIOMETRIC_STORE_CRATE.md` §4.1.1); a backup taken before the rotation stays decryptable
+with the old key it holds. `EvidenceStore::open` and the daemon load the key with
+`MasterKey::load_or_create_for_store`, which never mints a key while snapshots exist
+(`MissingKeyWithData`).
+
+Opt-in TPM2 sealing (GitHub #501, ADR 2026-12-02 "Opt-in TPM2 Sealing of the Store Keys"):
+`soos-enroll keys seal --tpm2` seals `evidence.key` together with `master.key` into
+`evidence.key.cred` (`systemd-creds`, host key plus TPM2, no PCR binding, credential name
+`soos-evidence.key`); `keys unseal` restores it. The daemon decrypts it with
+`soos_biometric_store::unseal_key_if_sealed` before the plain path, so a sealed evidence key is
+never re-minted. `soos-enroll rekey` rotates a sealed evidence key through
+`rekey_snapshot_store_with` and the `RotationKeyCustody` trait (plain: `PlainKeyCustody`;
+sealed: an adapter over `soos_biometric_store::SealedKeyCustody` in `soos-enroll`), with the
+staged credential `evidence.key.cred.next`. **Data-loss warning**: a TPM2 clear, a mainboard swap
+or the loss of the host key makes every sealed snapshot unreadable; details and the crash-safe
+transitions are in `Docs/BIOMETRIC_STORE_CRATE.md` §1 "Opt-in TPM2 sealing".
+
 ---
 
 ## 2. Architecture & Modules
@@ -125,7 +149,7 @@ named those files `.webp.enc`; such legacy files are still listed, counted, decr
 | `snapshot_id` | text | UUID v4 |
 | `uid` | `u32` | target user |
 | `timestamp` | `u64` | wall-clock capture time, Unix seconds |
-| `reason` | text | `PasswordFailed` (password failure event) or `PadFailed` (capture that vetoed an `Auth` request as a presentation attack, GitHub #261) |
+| `reason` | text | `PasswordFailed:<service>` (password failure event with the sanitized PAM service, GitHub #529; `PasswordFailed` before) or `PadFailed` (capture that vetoed an `Auth` request as a presentation attack, GitHub #261) |
 | `frame` | map or absent | `FrameMetadata { width, height, pixel_format, captured_at_mono_ns, sequence }`; absent for opaque and legacy records |
 | `image_data` | byte string | raw payload exactly as captured (legacy records: array of integers, still accepted) |
 
@@ -186,6 +210,15 @@ caller names. `EvidenceStore` therefore also enforces a global cap across all UI
 `[pipeline.evidence] daily_cap_total` in `/etc/soos/daemon.toml`. Exceeding it returns
 `EvidenceStoreError::GlobalDailyCapExceeded { cap, date }` before anything is written, and a
 globally refused snapshot does not consume the per-UID quota.
+
+**Cap headroom** (GitHub #514, #529): `store_frame_snapshot_with_headroom(uid, reason, frame,
+CapHeadroom { per_uid, total }, ..)` refuses a write that would use one of the last `per_uid`
+slots of the per-UID cap or the last `total` slots of the global cap, with the same
+`DailyCapExceeded` / `GlobalDailyCapExceeded` errors (carrying the reduced cap) and without
+consuming anything. `CapHeadroom::fraction(per_uid_cap, total_cap, divisor)` keeps `cap /
+divisor` of each cap free. `soos-daemon` stores `PasswordFailed` captures, which other parties
+can trigger, with `divisor = 5` (defaults: the last 2 per-UID and the last 20 global slots) and
+`PadFailed` captures with `CapHeadroom::NONE`; `store_frame_snapshot` is the zero-headroom form.
 
 The in-memory counters track a single day: a snapshot for another date resets them to that
 date, so the map never holds more entries than the global cap (`tracked_daily_counters()`),

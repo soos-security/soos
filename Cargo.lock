@@ -3583,6 +3583,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "soos-camera-v4l",
+ "soos-pam",
  "soos-protocol",
  "tempfile",
  "thiserror 2.0.20",

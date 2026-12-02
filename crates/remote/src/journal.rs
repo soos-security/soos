@@ -46,6 +46,13 @@ pub const UNIX_CHKPWD_PATHS: [&str; 2] = ["/usr/bin/unix_chkpwd", "/usr/sbin/uni
 /// Setuid authenticators whose owner-UID `pam_unix` lines are root-side and trusted.
 pub const SETUID_AUTH_PROGRAMS: [&str; 2] = ["/usr/bin/sudo", "/usr/bin/su"];
 
+/// Setuid authenticators whose `pam_unix` / `pam_faillock` lines are accepted from any `_UID`
+/// (security review 2026-11-10 batch 13, GitHub #564): `su` authenticates the *target* account
+/// while keeping the invoker's real uid, so another account guessing the owner's or root's
+/// password through `su` logs with its own `_UID`. `sudo` is not listed: it authenticates the
+/// invoking account.
+pub const FOREIGN_UID_AUTH_PROGRAMS: [&str; 1] = ["/usr/bin/su"];
+
 /// PAM services of the lock-screen class.
 pub const LOCK_SCREEN_SERVICES: [&str; 7] = [
     "swaylock",
@@ -134,6 +141,27 @@ pub fn follow_args(start: &FollowStart) -> Vec<String> {
         }
     }
     args.push("SYSLOG_FACILITY=10".to_string());
+    args
+}
+
+/// Pure. The production follower argv (security review 2026-11-10 batch 13, GitHub #588):
+/// [`follow_args`] followed by the disjunction terms
+/// `_UID=0 + SYSLOG_FACILITY=10 _UID=<owner_uid> + SYSLOG_FACILITY=10 _EXE=/usr/bin/su`, one
+/// argv element each. journalctl ANDs terms of different fields within a group and ORs the
+/// groups separated by `+`, so only authpriv entries of root, of the owner and of the setuid
+/// `su` (any invoker) reach the pipe; entries of every other account are never read.
+#[must_use]
+pub fn scoped_follow_args(start: &FollowStart, owner_uid: u32) -> Vec<String> {
+    let mut args = follow_args(start);
+    args.push("_UID=0".to_string());
+    args.push("+".to_string());
+    args.push("SYSLOG_FACILITY=10".to_string());
+    args.push(format!("_UID={owner_uid}"));
+    for program in FOREIGN_UID_AUTH_PROGRAMS {
+        args.push("+".to_string());
+        args.push("SYSLOG_FACILITY=10".to_string());
+        args.push(format!("_EXE={program}"));
+    }
     args
 }
 
@@ -764,15 +792,29 @@ fn classify_locked_out(entry: &JournalEntry, ctx: &TrustContext, rest: &str) -> 
     })
 }
 
+/// Whether `_EXE` (after [`exe_for_comparison`]) is one of [`FOREIGN_UID_AUTH_PROGRAMS`].
+fn is_foreign_uid_program(entry: &JournalEntry) -> bool {
+    entry
+        .exe
+        .as_deref()
+        .is_some_and(|exe| FOREIGN_UID_AUTH_PROGRAMS.contains(&exe_for_comparison(exe.as_str())))
+}
+
 /// Pure; `None` for every entry that is not a signal. Common gate: `_TRANSPORT=syslog`,
-/// facility 10, `_UID` 0 or the owner's uid; then the three prefix-anchored grammars.
+/// facility 10, `_UID` 0 or the owner's uid, or (GitHub #564) `_EXE` one of
+/// [`FOREIGN_UID_AUTH_PROGRAMS`]; then the three prefix-anchored grammars. An entry of another
+/// uid (admitted by its `_EXE` only) yields only a `pam_unix` failure or a `pam_faillock`
+/// lock-out naming the owner or root.
 #[must_use]
 pub fn classify_entry(entry: &JournalEntry, ctx: &TrustContext) -> Option<Signal> {
-    if entry.transport.as_str() != "syslog"
-        || entry.facility != AUTHPRIV_FACILITY
-        || (entry.uid != 0 && entry.uid != ctx.owner_uid)
-    {
+    if entry.transport.as_str() != "syslog" || entry.facility != AUTHPRIV_FACILITY {
         return None;
+    }
+    if entry.uid != 0 && entry.uid != ctx.owner_uid {
+        if !is_foreign_uid_program(entry) {
+            return None;
+        }
+        return classify_foreign(entry, ctx);
     }
     let message = entry.message.as_str();
     if let Some(rest) = message.strip_prefix("password check failed for user (") {
@@ -785,6 +827,23 @@ pub fn classify_entry(entry: &JournalEntry, ctx: &TrustContext) -> Option<Signal
         return classify_locked_out(entry, ctx, rest);
     }
     None
+}
+
+/// A foreign-uid entry of a [`FOREIGN_UID_AUTH_PROGRAMS`] program: only the `pam_unix`
+/// failure and `pam_faillock` lock-out grammars, and only for the owner or root (another
+/// account guessing its own or a third account's password is not the owner's concern).
+fn classify_foreign(entry: &JournalEntry, ctx: &TrustContext) -> Option<Signal> {
+    let message = entry.message.as_str();
+    let signal = if let Some(rest) = message.strip_prefix("pam_unix(") {
+        classify_failure(entry, ctx, rest)?
+    } else {
+        classify_locked_out(entry, ctx, message.strip_prefix("pam_faillock(")?)?
+    };
+    let account = match signal {
+        Signal::Failure { account, .. } | Signal::LockedOut { account, .. } => account,
+        Signal::Check { .. } => return None,
+    };
+    matches!(account, AccountClass::Owner | AccountClass::Root).then_some(signal)
 }
 
 /// A boxed, sendable future (object-safe source seam).
@@ -920,7 +979,12 @@ impl JournalSource for JournalctlSource {
         start: FollowStart,
     ) -> BoxFuture<'_, Result<Box<dyn JournalLines>, JournalError>> {
         Box::pin(async move {
-            let (child, stdout) = spawn_journalctl(follow_args(&start))?;
+            // The follower runs inside the owner's service (which refuses uid 0), so the
+            // process uid is the `TrustContext::owner_uid` that `server.rs` passes (`main.rs`
+            // takes both from the same `getuid`): the match and the client gate agree by
+            // construction (GitHub #588).
+            let owner_uid = nix::unistd::getuid().as_raw();
+            let (child, stdout) = spawn_journalctl(scoped_follow_args(&start, owner_uid))?;
             Ok(Box::new(ChildLines {
                 child,
                 reader: BoundedLineReader::new(stdout),

@@ -16,21 +16,30 @@ The `soos` biometric PAM module (`pam_soos.so`) provides local facial verificati
 
 ## 2. Universal PAM Stack Architecture
 
-Across all screen lockers and display managers, `pam_soos.so` is placed **immediately after account lockout preauth (`pam_faillock`) and before `pam_unix.so`**:
+Across all screen lockers and display managers, `pam_soos.so` is placed **after the
+pre-credential gates (such as `pam_faillock.so preauth`) and before the distribution's password
+module**, which stays unchanged. This is a summary, not a template: the exact stacks are the
+per-distribution ones of `Docs/DISTRIBUTION_DEPLOYMENT.md` §2–§5 (Arch verbatim in §5.2).
 
 ```pam
-# 1. Account Lockout Pre-Authentication (enforces maximum failed attempts)
+# 1. Account lockout pre-authentication (the distribution's own rule, unchanged)
 auth  required                       pam_faillock.so preauth
 
-# 2. soos Local Biometric Facial Verification (deadline derived from the clamped timeout_ms)
+# 2. soos local facial verification (deadline derived from the clamped timeout_ms)
 auth  [success=done default=ignore]  pam_soos.so
 
-# 3. Standard Password Authentication (executed if facial verification returns PAM_IGNORE)
-auth  [success=done default=bad]     pam_unix.so try_first_pass nullok
+# 3. The distribution's password module, unchanged (its success jump widened by one so that
+#    a correct password still lands where it did and skips stage 4)
 
-# 4. Anti-Intrusion Telemetry Event (only reached on password authentication failure)
+# 4. Anti-intrusion event (only reached on a password failure; ignored whatever it returns)
 auth  optional                       pam_soos.so event=password-failed timeout_ms=20
+
+# 5. The distribution's failure accounting and final rules, unchanged
+auth  [default=die]                  pam_faillock.so authfail
 ```
+
+A wrong password reaches stage 5, so `pam_faillock.so authfail` counts it (the `faillock`
+check of §3.1 Test Case 2 relies on it).
 
 ---
 
@@ -295,9 +304,13 @@ No line may contain a user name above `debug`, a score, an embedding, a frame or
      per lock period (no evidence snapshot is written for presence vetoes). Record any unlock as
      a security defect.
 6. **Test Case 6 (Lid Closed / Screen Off)**:
-   - On a laptop with an external monitor and `HandleLidSwitch=ignore` (or `HandleLidSwitchDocked=ignore`
-     while docked), lock and close the lid. Separately, lock, leave, and let GNOME blank the
-     screen (Settings → Power → Screen Blank set to a short delay).
+   - On a laptop with an external monitor connected, lock and close the lid. With more than one
+     display (or docked) logind applies `HandleLidSwitchDocked`, whose default is `ignore`, so
+     the laptop keeps running; do not change `HandleLidSwitch`, which also governs the lid on
+     battery and is what suspends (and so locks) a closed laptop. Without an external monitor,
+     skip the lid part of this case rather than changing logind settings. Separately, lock,
+     leave, and let GNOME blank the screen (Settings → Power → Screen Blank set to a short
+     delay).
    - **Expected Result**: `Presence scan gated by the lid or the screen state` with
      `lid_closed="true"` (or `display_state="off"`), no scan, and the camera LED goes off after
      `[pipeline] idle_timeout_secs` (default 10 s). Opening the lid or waking the screen logs
@@ -334,11 +347,17 @@ observe presence alone.
 Plain `swaylock` and `hyprlock` never set `LockedHint` and never listen to logind, so presence
 never scans for them (expected: no `Presence scan finished` line at all). Install the wrapper
 and the `swayidle` hooks of `Docs/DISTRIBUTION_DEPLOYMENT.md` §5.5 (for `hyprlock`, use
-`hyprlock` in the wrapper and `pkill -USR1 hyprlock` as the `unlock` hook), then:
+`hyprlock` in the wrapper and `pkill -x -USR1 hyprlock` as the `unlock` hook; the `-x` keeps the
+hook from killing the `swaylock-presence` wrapper, GitHub #517), then:
 1. Lock with `loginctl lock-session`. Check `LockedHint` as in the KDE procedure (`b true`).
 2. **Test Case 1 (Unlock Hook)**: leave, return and face the camera.
    - **Expected Result**: The journal shows the unlock line, `swayidle` runs its `unlock` hook,
-     the locker exits, and the wrapper sets `LockedHint` back to `b false`.
+     the locker exits, and the wrapper sets `LockedHint` back to `b false`. Check the hint
+     explicitly after the presence unlock (`b false`) and that `pgrep -fl swaylock-presence`
+     lists nothing; then lock again and check that presence scans the new lock period.
+   - **Test Case 1b (Double Lock)**: with the screen locked, run `loginctl lock-session` twice.
+     **Expected Result**: the second wrapper exits at once (single instance), `LockedHint` is
+     still `b true`, and the screen stays locked by the first locker (GitHub #539).
 3. **Test Case 2 (Missing Hook)**: run `swaylock -C /dev/null -c 000000` directly, without the
    wrapper.
    - **Expected Result**: No scan and no unlock; the camera stays off until a password (or an
@@ -465,5 +484,10 @@ If a misconfigured PAM stack prevents login:
      sudo systemctl disable soos-daemon
      ```
 4. **Standard Restoration**:
-   - On Debian/Ubuntu: `sudo pam-auth-update --package --force`
-   - On Fedora: `sudo authselect select sssd with-faillock --force`
+   - On Debian/Ubuntu: `sudo pam-auth-update --package --remove soos soos-notify` (removes the
+     two soos profiles only; a forced regeneration would also drop hand-added lines such as
+     `pam_faillock`).
+   - On Fedora: `sudo authselect select $(cat /etc/soos/authselect.previous) --force`, the
+     profile and features recorded before the install (`authselect current --raw` lists what is
+     active now). Never select a fixed profile such as `sssd` or `local` instead: it drops every
+     feature it does not name (`without-nullok`, `with-pamaccess`, `with-pam-u2f-2fa`, ...).

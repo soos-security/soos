@@ -2,7 +2,7 @@
 
 ## 1. Overview & Purpose
 
-The `soos-vision` crate is the core image processing, landmark alignment, and facial template matching engine for the `soos` Linux Biometric PAM monorepo. It operates as a high-performance business crate positioned strictly between camera acquisition (`soos-camera-v4l`) and ONNX Runtime neural inference (`soos-inference-ort`). It consumes frames through the pure crate `soos-frame` (`Frame`, `PixelFormat`, `SensorType`; `Docs/FRAME_CRATE.md`) and has no dependency on `soos-camera-v4l` or `v4l`, so it builds on macOS for the separate `soos-macos` repository (GitHub #367, `Docs/MACOS_PORT.md`).
+The `soos-vision` crate is the core image processing, landmark alignment, and facial template matching engine for the `soos` Linux Biometric PAM monorepo. It operates as a high-performance business crate positioned strictly between camera acquisition (`soos-camera-v4l`) and ONNX Runtime neural inference (`soos-inference-ort`). It consumes frames through the pure crate `soos-frame` (`Frame`, `PixelFormat`, `SensorType`; `Docs/FRAME_CRATE.md`) and has no dependency on `soos-camera-v4l` or `v4l`, so it builds on macOS for the `crates/macos-*` crates of this repository (ADR 2026-12-01) (GitHub #367, `Docs/MACOS_PORT.md`).
 
 All operations are implemented in **100% pure Rust** with `#![forbid(unsafe_code)]` and zero third-party C/C++ computer vision libraries (strict prohibition of OpenCV).
 
@@ -158,7 +158,19 @@ sensor by default (`SensorPreference::PreferIr`). The pipeline therefore derives
 `PadInputModality` with `PadInputModality::for_frame` from `frame.format` **and**
 `frame.sensor_type`: any frame from an `Infrared` sensor is `Monochrome` whatever its pixel format
 (an IR node streaming YUYV or MJPEG never takes the colour path); otherwise `Grey` ⇒ `Monochrome`
-and `Rgb24`, `Yuyv`, `Nv12`, `Mjpeg` ⇒ `Color`. A monochrome frame never takes the colour PAD path:
+and `Rgb24`, `Yuyv`, `Nv12`, `Mjpeg` ⇒ `Color`. The modality is never taken from metadata alone
+(security review 2026-11-10 VPAD-03, GitHub #633): `process_frame` and `analyze_frame` call
+`PadInputModality::for_frame_content(frame, rgb)`, which turns a `Yuyv`, `Nv12` or `Mjpeg` frame
+whose converted content is achromatic into `Monochrome` (`rgb_is_achromatic`: every sampled pixel,
+at most `MAX_ACHROMATIC_SAMPLES = 4096` evenly strided, has `max(R,G,B) - min(R,G,B) <=
+ACHROMATIC_CHANNEL_TOLERANCE = 8`, about ±2.5 of neutral chroma; a greyscale `L8` JPEG expands to
+equal channels). An IR node classified `Rgb` or `Unknown` from its names, formats and sizes
+therefore still takes the IR policy. `Rgb24` keeps the format rule (no near-infrared UVC node
+streams RGB24), and an RGB camera with its saturation at 0 takes the stricter IR policy (fail
+closed). One exception (ADR camera re-resolution item 5, row CRR23): a perfectly uniform frame
+(every pixel identical) stamped `Unknown` keeps the colour/format PAD rule of its pixel format,
+so a flat frame from an unclassified node is not promoted to the IR policy. A monochrome frame
+never takes the colour PAD path:
 
 | Step | Monochrome (`Grey`) frame | Colour frame |
 |---|---|---|

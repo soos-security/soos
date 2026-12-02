@@ -98,6 +98,7 @@ const REGISTER_PATH = "/api/auth/register/verify";
 const ALERTS_PATH = "/api/alerts";
 const ALERTS_ACK_PATH = "/api/alerts/ack";
 const PUSH_PATH = "/api/push";
+const PASSKEYS_PATH = "/api/passkeys";
 const PUSH_SUBSCRIBE_PATH = "/api/push/subscribe";
 const PUSH_UNSUBSCRIBE_PATH = "/api/push/unsubscribe";
 const PUSH_TEST_PATH = "/api/push/test";
@@ -152,6 +153,15 @@ const MAX_NAMED_CREDENTIALS = 4;
 // Most transport names sent with a registration (the server refuses more than 8).
 const MAX_REGISTER_TRANSPORTS = 8;
 const PASSKEY_PROMPT_TEXT = "Confirm with your passkey (Face ID, fingerprint or screen lock)…";
+// The purpose of each passkey prompt, shown before the platform prompt, which names only the
+// site (GitHub #478): soos never shows a QR code to scan, so a prompt for a code on another
+// screen is not yours to approve.
+const PASSKEY_PROMPTS = {
+  login: "Sign in to soos. " + PASSKEY_PROMPT_TEXT,
+  unlock: "Unlock the PC. " + PASSKEY_PROMPT_TEXT,
+  cameraView: "Start the camera view. " + PASSKEY_PROMPT_TEXT,
+  enroll: "Add this device's passkey. " + PASSKEY_PROMPT_TEXT,
+};
 const PUSH_UNSUPPORTED_TEXT =
   "On iPhone, notifications need the home-screen app (iOS 16.4 or later); this browser does not support them";
 const PUSH_BLOCKED_TEXT = "Notifications are blocked: allow them for this site in the browser or phone settings";
@@ -200,7 +210,7 @@ const PASSKEY_REASONS = {
   login_required: "Please sign in again",
   rate_limited: "Too many attempts, please wait a moment",
   too_many_challenges: "Too many pending requests, please wait a moment",
-  too_many_sessions: "Too many signed-in devices, sign out elsewhere first",
+  too_many_sessions: "Too many signed-in devices, wait a minute and retry",
   store_unavailable: "The passkey store is unavailable on the PC",
   busy: "The PC is busy, try again",
   registration_conflict:
@@ -496,6 +506,7 @@ function showLogin(message) {
   pushView = null;
   stopCameraView(null);
   buildCameraCard().section.hidden = true;
+  buildPasskeysCard().section.hidden = true;
   loginButton.disabled = !browserCapabilities().webauthn;
   setText(loginFeedback, loginButton.disabled ? PASSKEY_UNSUPPORTED_TEXT : message || " ");
   // The feature tour never stays over the sign-in screen (it is not marked as seen).
@@ -693,6 +704,14 @@ function openStream() {
     // reopened stream sends its first battery frame.
     clearBattery();
     fetchStatus(true);
+    // A refused stream (503 too_many_streams, 403) is closed for good and never reconnects:
+    // the status is then polled at the server's keep-alive cadence until the next resume, so
+    // the page never turns stale and Lock now stays usable.
+    if (source !== null && source.readyState === EventSource.CLOSED && statusPoll === null) {
+      statusPoll = setInterval(function () {
+        fetchStatus(true);
+      }, STATUS_POLL_MS);
+    }
   };
 }
 
@@ -798,7 +817,7 @@ function renderAlerts(view) {
         summary += ": " + ALERT_REASONS[view.reason];
       }
     } else {
-      summary = "Password alerts starting";
+      summary = "Password alerts catching up with the system journal";
     }
     if (counts !== "") {
       summary += ". " + counts;
@@ -1060,7 +1079,9 @@ function requestLock() {
       }
       const reasons = {
         no_session: "No session to lock",
-        already_locked: "Already locked",
+        already_locked: "Already locked (as reported by the desktop)",
+        lock_disabled: "Remote lock is off on the PC (allow_lock = false in remote.toml)",
+        lock_tailnet_only: "Remote lock is available on the tailnet only (allow_lock_funnel)",
         rate_limited: "Please wait a moment before locking again",
         unavailable: "logind is unavailable",
         forbidden: "Request refused",
@@ -1098,7 +1119,8 @@ function unlockFailed(status, result) {
     already_unlocked: "Already unlocked",
     rate_limited: "Please wait a moment before unlocking again",
     unavailable: "logind is unavailable",
-    unlock_disabled: "Remote unlock is disabled (allow_unlock = false in remote.toml)",
+    unlock_disabled:
+      "Remote unlock is off on the PC (allow_unlock in remote.toml, or the soos kill switch)",
     forbidden: "Request refused",
   };
   setText(feedbackNode, reasonFor(result, reasons, "Unlock refused (" + status + ")"));
@@ -1115,7 +1137,7 @@ function requestUnlock() {
     return;
   }
   unlockButton.disabled = true;
-  setText(feedbackNode, PASSKEY_PROMPT_TEXT);
+  setText(feedbackNode, PASSKEY_PROMPTS.unlock);
 
   postJson(UNLOCK_OPTIONS_PATH, "unlock-options")
     .then(function (options) {
@@ -1172,7 +1194,7 @@ function requestLogin() {
     return;
   }
   loginButton.disabled = true;
-  setText(loginFeedback, PASSKEY_PROMPT_TEXT);
+  setText(loginFeedback, PASSKEY_PROMPTS.login);
   postJson(LOGIN_OPTIONS_PATH, "login-options")
     .then(function (options) {
       if (options.status !== 200) {
@@ -1198,10 +1220,55 @@ function requestLogin() {
     });
 }
 
+// Sign out also stops this phone's notifications (review RWEB-02, GitHub #616): the PC forgets
+// this browser's endpoint (the request of "Disable notifications") before the logout, and the
+// browser subscription is dropped in the background, so a slow push service never delays the
+// logout. Best effort: every failure is ignored and the logout is always sent.
+// Sign out never registers a worker: register() may never settle, which would hold the logout
+// back. It reuses the registration already made (registerServiceWorker() then answers at once)
+// or looks up an existing one without waiting for any installation; with neither, there is no
+// subscription to drop.
+function dropPushSubscription() {
+  if (!pushSupported()) {
+    return Promise.resolve(null);
+  }
+  const lookup =
+    pushRegistration !== null
+      ? registerServiceWorker()
+      : Promise.resolve()
+          .then(function () {
+            return navigator.serviceWorker.getRegistration();
+          })
+          .then(function (registration) {
+            return registration || null;
+          });
+  return lookup
+    .then(function (registration) {
+      return registration === null ? null : registration.pushManager.getSubscription();
+    })
+    .then(function (subscription) {
+      if (subscription === null) {
+        return null;
+      }
+      const endpoint = subscription.endpoint;
+      subscription.unsubscribe().catch(function () {
+        return false;
+      });
+      return postJson(PUSH_UNSUBSCRIBE_PATH, "push-unsubscribe", { endpoint: endpoint });
+    })
+    .catch(function () {
+      return null;
+    });
+}
+
 function requestLogout() {
-  postJson(LOGOUT_PATH, "logout").finally(function () {
-    showLogin("Signed out");
-  });
+  dropPushSubscription()
+    .then(function () {
+      return postJson(LOGOUT_PATH, "logout");
+    })
+    .finally(function () {
+      showLogin("Signed out");
+    });
 }
 
 // --- passkey enrollment (tailnet only, with a code from `soos-remote enroll-code`) -----
@@ -1238,7 +1305,7 @@ function requestEnroll() {
     return;
   }
   enrollButton.disabled = true;
-  setText(enrollFeedback, PASSKEY_PROMPT_TEXT);
+  setText(enrollFeedback, PASSKEY_PROMPTS.enroll);
   postJson(REGISTER_OPTIONS_PATH, "register-options", { code: code })
     .then(function (options) {
       if (options.status !== 200) {
@@ -1284,6 +1351,7 @@ function requestEnroll() {
       }
       enrollCode.value = "";
       setText(enrollFeedback, "Passkey added");
+      fetchPasskeys();
     })
     .catch(function (error) {
       setText(enrollFeedback, failureText(error, ENROLL_ERROR_TEXTS, "Enrollment cancelled"));
@@ -1657,7 +1725,11 @@ const CAMERA_REASONS = {
   camera_format_unsupported: "The camera format of the PC is not supported",
   view_in_progress: "A camera view is already in progress",
   camera_tailnet_only: "Camera view is available on the tailnet only",
-  camera_disabled: "The camera view is off on the PC (camera_view in remote.toml)",
+  camera_disabled:
+    "The camera view is off on the PC (camera_view in remote.toml, or the soos kill switch)",
+  session_unlocked:
+    "The camera view works only while the PC is locked (camera_view_unlocked in remote.toml)",
+  no_session: "No session on the PC",
   view_token_rejected: "The camera view expired, start it again",
   passkey_rejected: "The passkey was not accepted, try again",
 };
@@ -1931,6 +2003,90 @@ function renderCamera(view) {
   }
 }
 
+// --- passkeys (GitHub #478) -----------------------------------------------------------
+
+const PASSKEY_BACKUP_LABELS = {
+  synced: "synced",
+  sync_capable: "sync-capable, not backed up",
+  device_bound: "this device only",
+};
+const PASSKEYS_HINT_TEXT =
+  "A passkey you do not know? Remove it on the PC: soos-remote passkeys list, then soos-remote passkeys remove N";
+
+let passkeysCard = null;
+
+// The passkeys card is built here, like the camera card (no element id in index.html).
+function buildPasskeysCard() {
+  if (passkeysCard !== null) {
+    return passkeysCard;
+  }
+  const section = document.createElement("section");
+  section.className = "card";
+  section.hidden = true;
+  const title = document.createElement("h2");
+  setText(title, "Passkeys");
+  const summary = document.createElement("p");
+  summary.className = "detail";
+  setText(summary, " ");
+  const list = document.createElement("ul");
+  const hint = document.createElement("p");
+  hint.className = "detail";
+  setText(hint, PASSKEYS_HINT_TEXT);
+  section.appendChild(title);
+  section.appendChild(summary);
+  section.appendChild(list);
+  section.appendChild(hint);
+  pushSection.parentNode.insertBefore(section, pushSection);
+  passkeysCard = { section: section, summary: summary, list: list };
+  return passkeysCard;
+}
+
+// Number, fingerprint, backup class and registration time of every passkey, as
+// `soos-remote passkeys list` prints them; nothing else is ever received.
+function renderPasskeys(view) {
+  const card = buildPasskeysCard();
+  const passkeys = view && Array.isArray(view.passkeys) ? view.passkeys : [];
+  clearChildren(card.list);
+  setText(
+    card.summary,
+    passkeys.length === 0
+      ? "No passkey registered"
+      : passkeys.length === 1
+        ? "1 passkey can sign in, unlock and view the camera"
+        : passkeys.length + " passkeys can sign in, unlock and view the camera"
+  );
+  passkeys.forEach(function (entry) {
+    const item = document.createElement("li");
+    const number = typeof entry.number === "number" ? entry.number : "?";
+    const fingerprint = typeof entry.fingerprint === "string" ? entry.fingerprint : "?";
+    const backup = labelOf(PASSKEY_BACKUP_LABELS, entry.backup);
+    const when =
+      typeof entry.created_unix_s === "number"
+        ? new Date(entry.created_unix_s * 1000).toLocaleString()
+        : "?";
+    setText(item, "Passkey " + number + " (" + fingerprint + "), " + backup + ", added " + when);
+    card.list.appendChild(item);
+  });
+  card.section.hidden = false;
+}
+
+function fetchPasskeys() {
+  if (signedOut) {
+    return;
+  }
+  fetch(PASSKEYS_PATH, { method: "GET", cache: "no-store" })
+    .then(function (response) {
+      if (!response.ok) {
+        throw new Error("status " + response.status);
+      }
+      return response.json();
+    })
+    .then(renderPasskeys)
+    .catch(function () {
+      buildPasskeysCard().section.hidden = true;
+    });
+}
+
 function fetchCamera() {
   if (signedOut) {
     return;
@@ -2177,7 +2333,7 @@ function startCameraView() {
     return;
   }
   c.startButton.disabled = true;
-  setText(c.feedback, PASSKEY_PROMPT_TEXT);
+  setText(c.feedback, PASSKEY_PROMPTS.cameraView);
   postJson(CAMERA_OPTIONS_PATH, "camera-options")
     .then(function (options) {
       if (options.status !== 200) {
@@ -2266,7 +2422,7 @@ const TOUR_STEPS = [
   {
     title: "Internet access",
     text: "Tailscale Funnel makes the phone page reachable from the Internet without the VPN app on the phone. Every action still needs your passkey, but the page is then exposed beyond your tailnet.",
-    off: "Off: the page is reachable only from devices signed in to your tailnet.",
+    off: "Off: requests from the Internet are refused with 403, so only devices signed in to your tailnet can use the page; the public Funnel listener stays published until you run tailscale funnel --https=443 off on this PC.",
     where:
       "On this phone, Sign out ends this phone's session. On the PC: set allow_funnel = false and camera_view_funnel = false in ~/.config/soos/remote.toml and remove its [android] table if there is one, then run: systemctl --user restart soos-remote.service. Without an [android] table, Features in soos-gui does the same.",
     target: "logout",
@@ -2573,6 +2729,7 @@ function resume() {
       fetchStatus(true);
       fetchPush();
       fetchCamera();
+      fetchPasskeys();
     })
     .catch(function () {
       render(latest === null ? { state: "unreachable" } : latest, false);

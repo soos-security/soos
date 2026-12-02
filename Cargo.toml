@@ -31,7 +31,7 @@ edition = "2021"
 # locked dependencies (egui 0.35); built with exactly 1.92.0 by the system-onnxruntime CI job.
 rust-version = "1.92"
 license = "AGPL-3.0-or-later"
-repository = "https://github.com/Mysticaly622/soos"
+repository = "https://github.com/soos-security/soos"
 publish = false
 
 [workspace.dependencies]
@@ -126,6 +126,8 @@ soos-biometric-store = { path = "crates/biometric-store", version = "0.1.0" }
 soos-evidence-store = { path = "crates/evidence-store", version = "0.1.0" }
 soos-enrollment-cli = { path = "crates/enrollment-cli", version = "0.1.0", default-features = false }
 soos-admin-cli = { path = "crates/admin-cli", version = "0.1.0" }
+# Dev-dependency of soos-admin-cli only (GitHub #581): pins the `gdm` flag rule to the module.
+soos-pam = { path = "crates/pam", version = "0.1.0" }
 soos-gui = { path = "crates/gui", version = "0.1.0" }
 soos-remote = { path = "crates/remote", version = "0.1.0" }
 soos-push-protocol = { path = "crates/push-protocol", version = "0.1.0" }

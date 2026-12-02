@@ -2,15 +2,19 @@
 
 #![deny(clippy::undocumented_unsafe_blocks)]
 
+pub mod account_binding;
+pub mod camera_trust;
 pub mod check_config;
 pub mod config;
 pub mod consensus;
 pub mod dispatcher;
 pub mod error;
+pub mod event_gate;
 pub mod health;
 pub mod inference;
 pub mod limits;
 pub mod lock_state;
+pub mod log_throttle;
 pub mod logging;
 pub mod mlock;
 pub mod peercred;
@@ -24,6 +28,7 @@ pub mod session;
 pub mod session_policy;
 pub mod shutdown;
 pub mod socket;
+pub mod subordinate_ids;
 
 pub use config::{DaemonConfig, DispatcherConfig, PipelineConfig, SocketConfig};
 pub use error::DaemonError;

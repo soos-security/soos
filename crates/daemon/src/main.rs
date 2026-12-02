@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use tokio::signal::unix::{signal, SignalKind};
 use tracing::{error, info, warn};
 
+use soos_daemon::camera_trust::CameraTrust;
 use soos_daemon::check_config::{check_default_config, CheckStream};
 use soos_daemon::config::DaemonConfig;
 use soos_daemon::dispatcher::ConnectionDispatcher;
@@ -106,6 +107,10 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
 
     let health = Arc::new(HealthState::new());
 
+    // Core dump protection (GitHub #520): RLIMIT_CORE 0 and not dumpable, before any key,
+    // template or frame exists; a refusal is logged at warn level.
+    soos_daemon::mlock::disable_core_dumps();
+
     // Swap protection (GitHub #201): mlockall is the only page-locking layer; a refusal is
     // logged at warn level and recorded in HealthState::memory_locked.
     soos_daemon::mlock::enable_swap_protection(&health);
@@ -149,6 +154,10 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
     // Presence auto-unlock (GitHub #323) shares the pipeline and the inference gate with
     // the dispatcher (same camera, store, rate limiter and single inference slot).
     let presence_components = components.clone();
+    let trust_camera = Arc::clone(&components.camera);
+    // One camera trust shared by the PAM path, the presence worker and the re-arm monitor
+    // (GitHub #491).
+    let camera_trust = Arc::new(CameraTrust::new());
     let presence_gate = inference_gate.clone();
     let enforce_active_session = config.dispatcher.enforce_active_session;
     // One lock-screen state board shared by the PAM path and the presence worker (GitHub #380).
@@ -159,7 +168,8 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
             .with_preview_config(config.preview)
             .with_peer_limits(config.peer_limits)
             .with_expected_embedding_model(EMBEDDING_MODEL_ID)
-            .with_lock_state_board(lock_state.clone()),
+            .with_lock_state_board(lock_state.clone())
+            .with_camera_trust(Arc::clone(&camera_trust)),
     );
 
     let (listener, socket_guard) = bind_socket(&config.socket).await?;
@@ -211,6 +221,22 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
         Err(err) => warn!(error = %err, "Failed to report readiness to systemd"),
     }
 
+    // Face authentication re-arm after a camera change (GitHub #491): reads logind only while
+    // a suspension is active; started after READY=1 like presence. Without the local-session
+    // policy (harness mode, no logind) a suspension lasts until restart.
+    let trust_monitor = if enforce_active_session {
+        let (trust_stop, trust_rx) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn(soos_daemon::camera_trust::run_rearm_monitor(
+            ZbusLogind::new(),
+            Arc::clone(&camera_trust),
+            trust_camera,
+            trust_rx,
+        ));
+        Some((trust_stop, task))
+    } else {
+        None
+    };
+
     // Presence auto-unlock (GitHub #323): started only after READY=1, so startup never
     // waits for the system bus (the logind client connects lazily, with backoff).
     let presence = if config.presence.enabled && enforce_active_session {
@@ -225,7 +251,8 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
             presence_gate,
         )
         .with_expected_embedding_model(EMBEDDING_MODEL_ID)
-        .with_lock_state_board(lock_state.clone());
+        .with_lock_state_board(lock_state.clone())
+        .with_camera_trust(Arc::clone(&camera_trust));
         let worker_task = tokio::spawn(worker.run(presence_rx));
         let worker_abort = worker_task.abort_handle();
         // A dead worker never unlocks: a panic is logged once and never respawned.
@@ -279,6 +306,11 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
             warn!("Presence worker did not stop within its budget; aborting it");
         }
         worker_abort.abort();
+    }
+
+    if let Some((trust_stop, task)) = trust_monitor {
+        let _ = trust_stop.send(true);
+        task.abort();
     }
 
     // Stop accepting and unlink the socket before draining, so no new PAM client can

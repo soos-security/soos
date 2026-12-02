@@ -9,12 +9,60 @@
 //! page-locking layer in use; [`LockedBuffer`] and [`mlock_slice`] are tested primitives that
 //! are **not wired** around any production buffer. A refused `mlockall` is logged at `warn`
 //! level and recorded in [`HealthState::memory_locked`].
+//!
+//! Core dumps (GitHub #520): `soos-daemon` also calls [`disable_core_dumps`] once at startup,
+//! before [`enable_swap_protection`], so a native crash never writes locked memory to disk.
 
 use std::ops::{Deref, DerefMut};
 use tracing::{info, warn};
 use zeroize::Zeroize;
 
 use crate::health::HealthState;
+
+/// Outcome of [`disable_core_dumps`] (GitHub #520, review finding DRUN-02).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoreDumpProtection {
+    /// `setrlimit(RLIMIT_CORE, 0, 0)` succeeded: the kernel and systemd-coredump write no core.
+    pub core_limit_zero: bool,
+    /// `prctl(PR_SET_DUMPABLE, 0)` succeeded (ptrace hardening; not a core-dump control on
+    /// hosts with `fs.suid_dumpable=2`, where only the zero `RLIMIT_CORE` stops the dump).
+    pub non_dumpable: bool,
+}
+
+impl CoreDumpProtection {
+    /// `true` when both layers are in effect.
+    pub fn is_complete(&self) -> bool {
+        self.core_limit_zero && self.non_dumpable
+    }
+}
+
+/// Stops the daemon from ever writing a core dump (GitHub #520, review finding DRUN-02).
+///
+/// `mlockall` keeps keys, templates and frames out of swap, not out of a core dump: systemd
+/// hands services `RLIMIT_CORE=infinity`, and a native crash (ONNX Runtime, V4L2, an abort)
+/// would store the whole locked address space under `/var/lib/systemd/coredump`. This lowers
+/// the soft and hard `RLIMIT_CORE` to zero (also covering a manual run outside the unit, whose
+/// `LimitCORE=0` does the same) and clears the dumpable flag. A refusal never stops the
+/// daemon (defense in depth, like [`enable_swap_protection`]); it is logged at `warn` level.
+pub fn disable_core_dumps() -> CoreDumpProtection {
+    let core_limit_zero =
+        nix::sys::resource::setrlimit(nix::sys::resource::Resource::RLIMIT_CORE, 0, 0).is_ok();
+    let non_dumpable = nix::sys::prctl::set_dumpable(false).is_ok();
+    let outcome = CoreDumpProtection {
+        core_limit_zero,
+        non_dumpable,
+    };
+    if outcome.is_complete() {
+        info!("Core dump protection active: RLIMIT_CORE is 0 and the process is not dumpable");
+    } else {
+        warn!(
+            core_limit_zero,
+            non_dumpable,
+            "Core dump protection incomplete: a crash may write key material and camera frames to disk"
+        );
+    }
+    outcome
+}
 
 /// Locks the daemon address space with `mlockall` and records the outcome (GitHub #201).
 ///

@@ -95,12 +95,14 @@ impl CameraError {
             Self::QueryCapabilities { .. }
             | Self::UnsupportedCapability { .. }
             | Self::VirtualDevice { .. }
+            | Self::SensorMismatch { .. }
             | Self::SetFormat { .. }
             | Self::NoSupportedFormats
             | Self::NoCompatibleFormat { .. } => CameraErrorKind::UnsupportedDevice,
             Self::StreamCreate { .. }
             | Self::StreamTeardown { .. }
             | Self::BufferDequeue { .. }
+            | Self::ControlsTampered { .. }
             | Self::Stopped => CameraErrorKind::Io,
             Self::Starved => CameraErrorKind::Starved,
             Self::Simulated { code, .. } => CameraErrorKind::from_os_code(*code),

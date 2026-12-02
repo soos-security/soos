@@ -1,5 +1,6 @@
-//! Fixed-text audit lines of the passkey ceremonies and of the remote unlock (`remote login
-//! accepted`, `passkey registered`, `remote unlock requested`; ADR 2026-10-06 "Tailscale Funnel Access and In-House Passkey Authentication
+//! Fixed-text audit lines of the passkey ceremonies, of the remote unlock and of the remote
+//! lock (`remote login accepted`, `passkey registered`, `remote unlock requested`, `remote
+//! lock requested` (GitHub #607); ADR 2026-10-06 "Tailscale Funnel Access and In-House Passkey Authentication
 //! for `soos-remote`", constraint C15), and of the failed-password alerts (`password alerts
 //! active`, `password alerts unavailable`, `password alert acknowledgement not persisted`;
 //! ADR 2026-10-06 "Failed-Password Alerts in `soos-remote` From the System Journal", A-11), and of
@@ -12,17 +13,27 @@
 //! not persisted`; ADR 2026-10-13 "Offline History and Back-Online Push Notifications in
 //! `soos-remote`").
 //!
-//! Each line is one `INFO` or `WARN` event with a constant message and no field. It is dispatched to
+//! Each line is one `INFO` or `WARN` event with a constant message. The passkey and remote
+//! lock/unlock lines (security review 2026-11-10 batch 1, GitHub #478; ADR 2026-11-20
+//! "Passkey-Set Notices, Funnel Unlock Notices and Attributed Audit Lines in `soos-remote`")
+//! add fixed-vocabulary fields only: `path` (`tailnet` or `funnel`), `credential` (the 8-hex
+//! fingerprint of SHA-256(credential id) that `soos-remote passkeys list` prints, never the
+//! id) and the `added`/`removed` counts of a passkey-set change; every other line has no
+//! field. It is dispatched to
 //! the current subscriber after its own `enabled` check instead of through a `tracing` macro:
 //! a macro callsite caches its interest process-wide, so a callsite first reached on a thread
 //! without a subscriber would stay disabled for a subscriber scoped to another thread (the
-//! audit line would be lost). Nothing here ever carries a value.
+//! audit line would be lost). Nothing here ever carries an identity, a login, an address, a
+//! session id, a key or request data.
 
 use tracing::callsite::{Callsite, Identifier};
 use tracing::field::{FieldSet, Value};
 use tracing::metadata::Kind;
 use tracing::subscriber::Interest;
 use tracing::{Event, Level, Metadata};
+
+use crate::identity::PathClass;
+use crate::passkey_watch::PasskeySetChange;
 
 /// Static callsite of one audit line.
 struct AuditCallsite(&'static Metadata<'static>);
@@ -35,8 +46,14 @@ impl Callsite for AuditCallsite {
     }
 }
 
-/// The only field of an audit event.
+/// The only field of an audit event without attribution.
 const FIELDS: &[&str] = &["message"];
+/// Fields of an attributed passkey action (GitHub #478).
+const ATTRIBUTED: &[&str] = &["message", "path", "credential"];
+/// Fields of a remote lock or of an unlock refusal (GitHub #478).
+const PATH_ONLY: &[&str] = &["message", "path"];
+/// Fields of a passkey-set change (GitHub #478).
+const COUNTS: &[&str] = &["message", "added", "removed"];
 
 static CAMERA_STARTED_CALLSITE: AuditCallsite = AuditCallsite(&CAMERA_STARTED_META);
 static CAMERA_STARTED_META: Metadata<'static> = Metadata::new(
@@ -82,7 +99,7 @@ static LOGIN_META: Metadata<'static> = Metadata::new(
     Some(file!()),
     Some(line!()),
     Some(module_path!()),
-    FieldSet::new(FIELDS, Identifier(&LOGIN_CALLSITE)),
+    FieldSet::new(ATTRIBUTED, Identifier(&LOGIN_CALLSITE)),
     Kind::EVENT,
 );
 
@@ -94,7 +111,7 @@ static REGISTERED_META: Metadata<'static> = Metadata::new(
     Some(file!()),
     Some(line!()),
     Some(module_path!()),
-    FieldSet::new(FIELDS, Identifier(&REGISTERED_CALLSITE)),
+    FieldSet::new(ATTRIBUTED, Identifier(&REGISTERED_CALLSITE)),
     Kind::EVENT,
 );
 
@@ -106,7 +123,7 @@ static UNLOCK_META: Metadata<'static> = Metadata::new(
     Some(file!()),
     Some(line!()),
     Some(module_path!()),
-    FieldSet::new(FIELDS, Identifier(&UNLOCK_CALLSITE)),
+    FieldSet::new(ATTRIBUTED, Identifier(&UNLOCK_CALLSITE)),
     Kind::EVENT,
 );
 
@@ -242,8 +259,74 @@ static OFFLINE_NOT_PERSISTED_META: Metadata<'static> = Metadata::new(
     Kind::EVENT,
 );
 
+static CAMERA_AUTHORIZED_CALLSITE: AuditCallsite = AuditCallsite(&CAMERA_AUTHORIZED_META);
+static CAMERA_AUTHORIZED_META: Metadata<'static> = Metadata::new(
+    "camera view authorized",
+    "soos_remote::audit",
+    Level::INFO,
+    Some(file!()),
+    Some(line!()),
+    Some(module_path!()),
+    FieldSet::new(ATTRIBUTED, Identifier(&CAMERA_AUTHORIZED_CALLSITE)),
+    Kind::EVENT,
+);
+
+static UNLOCK_REFUSED_CALLSITE: AuditCallsite = AuditCallsite(&UNLOCK_REFUSED_META);
+static UNLOCK_REFUSED_META: Metadata<'static> = Metadata::new(
+    "remote unlock refused",
+    "soos_remote::audit",
+    Level::WARN,
+    Some(file!()),
+    Some(line!()),
+    Some(module_path!()),
+    FieldSet::new(PATH_ONLY, Identifier(&UNLOCK_REFUSED_CALLSITE)),
+    Kind::EVENT,
+);
+
+static UNLOCK_LOCKED_OUT_CALLSITE: AuditCallsite = AuditCallsite(&UNLOCK_LOCKED_OUT_META);
+static UNLOCK_LOCKED_OUT_META: Metadata<'static> = Metadata::new(
+    "remote unlock locked out",
+    "soos_remote::audit",
+    Level::WARN,
+    Some(file!()),
+    Some(line!()),
+    Some(module_path!()),
+    FieldSet::new(PATH_ONLY, Identifier(&UNLOCK_LOCKED_OUT_CALLSITE)),
+    Kind::EVENT,
+);
+
+static LOCK_CALLSITE: AuditCallsite = AuditCallsite(&LOCK_META);
+static LOCK_META: Metadata<'static> = Metadata::new(
+    "remote lock requested",
+    "soos_remote::audit",
+    Level::INFO,
+    Some(file!()),
+    Some(line!()),
+    Some(module_path!()),
+    FieldSet::new(PATH_ONLY, Identifier(&LOCK_CALLSITE)),
+    Kind::EVENT,
+);
+
+static PASSKEY_SET_CALLSITE: AuditCallsite = AuditCallsite(&PASSKEY_SET_META);
+static PASSKEY_SET_META: Metadata<'static> = Metadata::new(
+    "passkey set changed",
+    "soos_remote::audit",
+    Level::WARN,
+    Some(file!()),
+    Some(line!()),
+    Some(module_path!()),
+    FieldSet::new(COUNTS, Identifier(&PASSKEY_SET_CALLSITE)),
+    Kind::EVENT,
+);
+
 /// Dispatches one audit event whose message is the metadata name.
 fn emit(meta: &'static Metadata<'static>) {
+    emit_with(meta, &[]);
+}
+
+/// Dispatches one audit event whose message is the metadata name, with the fixed-vocabulary
+/// `extra` field values (each name must be a field of `meta`; an unknown name is skipped).
+fn emit_with(meta: &'static Metadata<'static>, extra: &[(&str, &dyn Value)]) {
     tracing::dispatcher::get_default(|dispatch| {
         if !dispatch.enabled(meta) {
             return;
@@ -253,25 +336,118 @@ fn emit(meta: &'static Metadata<'static>) {
             return;
         };
         let message: &str = meta.name();
-        let values = [(&field, Some(&message as &dyn Value))];
-        dispatch.event(&Event::new(meta, &fields.value_set(&values)));
+        let mut named = Vec::with_capacity(extra.len());
+        for (name, value) in extra {
+            if let Some(found) = fields.field(name) {
+                named.push((found, *value));
+            }
+        }
+        match named.as_slice() {
+            [] => {
+                let values = [(&field, Some(&message as &dyn Value))];
+                dispatch.event(&Event::new(meta, &fields.value_set(&values)));
+            }
+            [(a, va)] => {
+                let values = [(&field, Some(&message as &dyn Value)), (a, Some(*va))];
+                dispatch.event(&Event::new(meta, &fields.value_set(&values)));
+            }
+            [(a, va), (b, vb), ..] => {
+                let values = [
+                    (&field, Some(&message as &dyn Value)),
+                    (a, Some(*va)),
+                    (b, Some(*vb)),
+                ];
+                dispatch.event(&Event::new(meta, &fields.value_set(&values)));
+            }
+        }
     });
 }
 
-/// `INFO remote login accepted` (one line per accepted Funnel login).
-pub fn login_accepted() {
-    emit(&LOGIN_META);
+/// The fixed `path` value of a request class.
+fn path_word(path: PathClass) -> &'static str {
+    match path {
+        PathClass::Tailnet => "tailnet",
+        PathClass::Funnel => "funnel",
+    }
 }
 
-/// `INFO passkey registered` (one line per stored passkey).
-pub fn passkey_registered() {
-    emit(&REGISTERED_META);
+/// Emits `meta` with `path` and the 8-hex fingerprint of `credential_hash`
+/// (SHA-256(credential id)).
+fn emit_attributed(meta: &'static Metadata<'static>, path: PathClass, credential_hash: &[u8; 32]) {
+    let path = path_word(path);
+    let fingerprint: String = credential_hash
+        .iter()
+        .take(4)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let fingerprint: &str = fingerprint.as_str();
+    emit_with(
+        meta,
+        &[
+            ("path", &path as &dyn Value),
+            ("credential", &fingerprint as &dyn Value),
+        ],
+    );
 }
 
-/// `INFO remote unlock requested` (one line per accepted unlock, right before
-/// `UnlockSession`).
-pub fn unlock_requested() {
-    emit(&UNLOCK_META);
+/// Emits `meta` with `path` only.
+fn emit_path(meta: &'static Metadata<'static>, path: PathClass) {
+    let path = path_word(path);
+    emit_with(meta, &[("path", &path as &dyn Value)]);
+}
+
+/// `INFO remote login accepted path=… credential=…` (one line per accepted Funnel login).
+pub fn login_accepted(path: PathClass, credential_hash: &[u8; 32]) {
+    emit_attributed(&LOGIN_META, path, credential_hash);
+}
+
+/// `INFO passkey registered path=tailnet credential=…` (one line per stored passkey;
+/// registration is tailnet only).
+pub fn passkey_registered(credential_hash: &[u8; 32]) {
+    emit_attributed(&REGISTERED_META, PathClass::Tailnet, credential_hash);
+}
+
+/// `INFO remote unlock requested path=… credential=…` (one line per accepted unlock, right
+/// before `UnlockSession`).
+pub fn unlock_requested(path: PathClass, credential_hash: &[u8; 32]) {
+    emit_attributed(&UNLOCK_META, path, credential_hash);
+}
+
+/// `WARN remote unlock refused path=…` (a counted unlock refusal or a lockout refusal; rate
+/// gated by the caller to one line per `UNLOCK_REFUSED_AUDIT_MIN_INTERVAL_MS`).
+pub fn unlock_refused(path: PathClass) {
+    emit_path(&UNLOCK_REFUSED_META, path);
+}
+
+/// `WARN remote unlock locked out path=…` (the counted unlock failure that started a
+/// lockout; once per transition).
+pub fn unlock_locked_out(path: PathClass) {
+    emit_path(&UNLOCK_LOCKED_OUT_META, path);
+}
+
+/// `INFO remote lock requested path=…` (one line per accepted lock, right before
+/// `LockSession`; security review 2026-11-10, GitHub #607: a lock loop is visible in the
+/// journal).
+pub fn lock_requested(path: PathClass) {
+    emit_path(&LOCK_META, path);
+}
+
+/// `INFO camera view authorized path=… credential=…` (an accepted camera-start assertion;
+/// `camera view started` stays the field-less line of the first frame).
+pub fn camera_view_authorized(path: PathClass, credential_hash: &[u8; 32]) {
+    emit_attributed(&CAMERA_AUTHORIZED_META, path, credential_hash);
+}
+
+/// `WARN passkey set changed added=N removed=M` (the passkey-set watch saw a change of the
+/// stored credential ids, a direct file edit included).
+pub fn passkey_set_changed(change: PasskeySetChange) {
+    emit_with(
+        &PASSKEY_SET_META,
+        &[
+            ("added", &change.added as &dyn Value),
+            ("removed", &change.removed as &dyn Value),
+        ],
+    );
 }
 
 /// `INFO password alerts active` (once per transition to `active`).

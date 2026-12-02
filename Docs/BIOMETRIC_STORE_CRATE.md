@@ -13,6 +13,63 @@ The `soos-biometric-store` crate provides secure, hardware-free, AES-256-GCM enc
 - **Model Migration Support**: Explicit tracking of `model_id`, `model_version`, `enrollment_timestamp`, and `embedding_dim`.
 - **Memory Zeroization**: Plaintext embeddings stored in `zeroize::Zeroizing<Vec<f32>>`, the CBOR plaintext returned by `BiometricTemplate::to_cbor` in a pre-reserved `Zeroizing<Vec<u8>>`, and master keys zeroized on drop.
 - **Fail-Closed Safety**: `#![forbid(unsafe_code)]` with robust `BiometricStoreError` handling.
+- **Key rotation and no silent minting** (GitHub #635): `rekey_template_store` rotates the master key crash-safely (§4.1.1); `MasterKey::load_or_create_for_store` never mints a key over existing templates; every key holder takes the shared `KeyLock`.
+
+### What encryption at rest does not protect (GitHub #501, BSTO-03)
+
+The AES-256-GCM key is a plain 32-byte file, `/var/lib/soos/master.key`, in the same state tree
+as the ciphertext. Encryption at rest therefore protects only against readers that cannot read
+`/var/lib/soos` as root. Without full-disk encryption, anyone who holds the disk, a disk image,
+or a snapshot or backup that includes `/var/lib/soos` (Timeshift, btrfs/LVM snapshots, an rsync
+of `/var`) reads the key together with the templates and decrypts every one of them. Exclude
+`/var/lib/soos` from backups, or back up `master.key` separately and protect it like a
+password. `soos-enroll rekey` retires a leaked key for the future, but a backup taken before the
+rotation still holds the old key next to the old files. Offline **write** access to an
+unencrypted disk is out of scope: it already allows editing `/etc/shadow` and the PAM stack.
+Sealing the key with `systemd-creds` and the TPM2 is available as an opt-in (below).
+
+#### Opt-in TPM2 sealing (GitHub #501, ADR 2026-12-02 "Opt-in TPM2 Sealing of the Store Keys")
+
+Plain key files stay the default. `sudo soos-enroll keys seal --tpm2` (with `soos-daemon` stopped
+and `soos-gui` closed) replaces `master.key` (and `evidence.key` when present) by
+`master.key.cred`, a `systemd-creds` credential encrypted with the host key
+`/var/lib/systemd/credential.secret` **plus** the TPM2 (`--with-key=host+tpm2`), bound to **no**
+PCR (`--tpm2-pcrs=`), and named `soos-master.key` so a credential of another key is refused.
+`sudo soos-enroll keys unseal` restores the plain file. Module `sealing`:
+
+- `CredentialSealer` trait; `SystemdCreds` runs `/usr/bin/systemd-creds` (or `/bin/systemd-creds`,
+  never a `PATH` lookup) through `run_bounded`: argv only, cleared environment, stderr discarded,
+  stdout read into one `Zeroizing` buffer allocated once at `MAX_COMMAND_OUTPUT_BYTES` + 1 (no
+  stack probe buffer, no reallocation, so no unzeroized copy of a decrypted key), killed at
+  `SEAL_COMMAND_TIMEOUT` (10 s); output still open one second past the deadline (a grandchild
+  holding the pipe) is an error instead of an unbounded wait. A staged `<key>.cred.next` that
+  no longer decrypts stops `rekey` with an error naming the file and the manual remedy. Sealing is refused, with nothing changed, without the program,
+  below systemd 250, when neither `systemd-analyze has-tpm2` (preferred; same bounded runner,
+  `/usr/bin` or `/bin` only) nor the deprecated `systemd-creds has-tpm2` (fallback for an older
+  `systemd-analyze` without the verb) reports full support, or while a signed
+  PCR policy key `tpm2-pcr-public-key.pem` exists (it would bind the credential to PCR 11).
+- `seal_key_file` / `unseal_key_file` are crash-safe: the new form is written (`O_CREAT |
+  O_EXCL | O_NOFOLLOW`, `0600`, synced), read back and verified to hold the same key, published
+  with `link(2)` (never replacing), and only then is the old form unlinked and its inode
+  overwritten through a kept handle. Both forms present (`KeyStorage::Incomplete`) is an
+  interrupted command: every key holder refuses the key (`KeySealIncomplete`) until the command
+  is run again, which checks that both hold the same key (`SealedKeyMismatch` otherwise).
+- `unseal_key_if_sealed` is called first by the daemon, `soos-enroll` and `soos-gui`: a sealed
+  key is read only from a regular `0600` file owned by root (at most `MAX_SEALED_KEY_BYTES`) and
+  must decrypt to exactly 32 bytes; a sealed store never reaches the minting path.
+- `soos-enroll rekey` keeps a sealed store sealed: `SealedKeyCustody` implements the rotation
+  custody (`RotationKeyCustody`) of §4.1.1 with the staged credential `master.key.cred.next`; the
+  protocol steps are unchanged and no plain key is written. `rotation_pending` also reports a
+  staged credential.
+
+**Data-loss warning.** A sealed key decrypts only on this TPM2 with this installation's host
+key: a TPM2 clear (firmware setting, BIOS reset, some firmware updates of a firmware TPM), a
+mainboard or TPM replacement, or a reinstall that loses `/var/lib/systemd/credential.secret` makes
+every template unreadable for good. The daemon then refuses to start (fail closed: PAM falls back
+to the password) and users must re-enroll; `keys unseal` cannot recover it either. Without PCR binding
+a whole stolen computer that boots normally still decrypts the key; sealing protects a copied
+disk, image or backup of `/var/lib/soos`. A backup taken before sealing still holds the plain
+key: run `soos-enroll rekey` after sealing to retire it.
 
 ---
 
@@ -191,6 +248,14 @@ Recorded as ADR 2026-09-30 "Bounded Template Reads and Metadata-Only Listing".
 - At most `MAX_ENROLLMENT_PROBE_ENTRIES` (4096) entries are examined, non-UTF-8 names included: exactly 4096 non-matching entries give `false`, one more is `BiometricStoreError::InvalidPath`. A directory that cannot be listed (missing included) is `BiometricStoreError::Io`, never `false`.
 - A file with a template name counts even if it cannot be decrypted; the caller's per-UID `get` reports it later. `list_enrolled` (diagnostic API: unbounded, accepts non-canonical names) is not used for this.
 
+### 3.7 Account Binding (GitHub #499, BSTO-01)
+
+A template records the account name it was enrolled for: `BiometricTemplate::account: Option<String>`, set with `with_account(name)` (validated by `validate_account_name`: non-empty, at most `MAX_ACCOUNT_NAME_LEN` = 256 bytes, no ASCII control character, `:` or `/`). The name is a CBOR field of the plaintext, so it is authenticated by AES-GCM like the embedding; the AAD stays `template_aad(uid)` and the envelope format is unchanged. The field is serialized only when present: a template without a name keeps the exact bytes written before this change and reads back with `account == None` (`from_cbor` validates a present name). `TemplateMetadata` ignores the field.
+
+- `get_template_account(uid) -> Result<Option<TemplateAccount>, _>` reads the recorded name like `get_metadata` (bounded, authenticated, UID-checked) without keeping the embedding.
+- `classify_account_binding(recorded, current) -> AccountBinding` is the pure rule shared by `soos-daemon` and `soos-enroll`: `Unbound` without a recorded name, `NoAccount` when the UID has no current owner, `Bound` on an exact byte match, `Mismatch` otherwise; `AccountBinding::is_usable` is true for `Bound` and `Unbound`.
+- Residual (ADR 2026-11-20 "Templates Bound to the Account Name; Explicit Enrollment Targets", caveat `G202-04`): the name is the only account identity bound; an account re-created with the same name and UID matches again.
+
 ---
 
 ## 4. Public API & Usage
@@ -216,6 +281,41 @@ modified: a key leaked to `0644` stops the daemon instead of being used silently
 is created, missing parent directories are created with `KEY_PARENT_DIR_MODE` (`0755`, the
 `/var/lib/soos` contract that keeps `/var/lib/soos/models` traversable); an existing parent is
 never chmod-ed. The key file itself is created `0600` with `O_EXCL` and renamed into place.
+
+### 4.1.1 Key Rotation, Key Lock and Store-Aware Loading (GitHub #635, XCRY-01)
+
+- `MasterKey::load_or_create_for_store(key_path, store_dir)`: reads an existing key like
+  `load_or_create`; a missing key is minted only when `store_dir` is missing or holds no
+  `<uid>.cbor.enc` file. Otherwise `MissingKeyWithData` is returned and nothing is created, so
+  the templates stay decryptable once the key is restored. The probe examines at most
+  `MAX_KEY_PROBE_ENTRIES` (65,536) entries; an unreadable directory or a reached bound counts as
+  data present. `soos-daemon`, `soos-enroll` and `soos-gui` (system store) use it.
+- `KeyLock` on `<key dir>/.keys.lock` (`key_lock_path`, file `0600`, opened `O_NOFOLLOW`,
+  validated on the descriptor, never written): every process that keeps a key and may write
+  with it holds it **shared** (`acquire_shared`, attached to the store with
+  `BiometricStore::with_key_lock`); `soos-enroll rekey` takes it **exclusively**
+  (`try_acquire_exclusive`, `KeyInUse` while a holder runs).
+- `rekey_template_store(biometrics_dir, key_path)`: the caller holds the exclusive key lock;
+  the store lock is held for the whole pass.
+  1. The old key is opened read-write without following a symlink and validated; its handle
+     is kept.
+  2. The new key is staged as `master.key.next` (`O_CREAT | O_EXCL | O_NOFOLLOW`, `0600`,
+     synced), or an existing staged key is resumed.
+  3. Pre-flight, no write: every template must decrypt with the new key (already current) or
+     the old key; one that decrypts with neither stops the run (`RekeyUndecryptable`) and a
+     staged key created by this run is destroyed.
+  4. Each template under the old key is rewritten under the new key (bound v2 envelope,
+     temporary file, identity-checked atomic rename, directory `fsync`, best-effort overwrite of
+     the old inode) and read back.
+  5. All templates are verified under the new key (`RekeyIncomplete` keeps both keys).
+  6. `master.key.next` is renamed over `master.key`, the directory synced and the old key inode
+     overwritten (best effort).
+
+  A crash before step 6 leaves every template readable with one of the two keys on disk and
+  the next run resumes. `KeyRotationReport` holds counts only.
+- An unfinished rotation (`rotation_pending`) blocks the daemon start, the `soos-enroll` store
+  builds and the GUI system store with `KeyRotationInProgress` until `soos-enroll rekey` is run
+  again.
 
 ### 4.2 Biometric Store Operations (CRUD)
 

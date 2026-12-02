@@ -1,4 +1,4 @@
-//! Portable shared crates for the separate `soos-macos` repository (GitHub #360 / #367, ADR
+//! Portable shared crates for the macOS crates of this repository (GitHub #360 / #367, ADR
 //! "[2026-10-13] macOS Port in a Separate Repository"; spec
 //! `AI/architect_spec_macos_port_foundation.md` §3, §4, §9; matrix MAC1–MAC9):
 //!
@@ -24,7 +24,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Crates the `soos-macos` repository may consume (ADR 2026-10-13, spec D-3).
+/// Crates the `crates/macos-*` crates may consume (ADR 2026-10-13, spec D-3; ADR 2026-12-01).
 const PORTABLE_CRATES: [&str; 7] = [
     "soos-frame",
     "soos-protocol",
@@ -995,4 +995,450 @@ fn test_mac_macos_port_doc_covers_the_bootstrap_spec() {
     }
     let index = read("Docs/README.md");
     assert!(index.contains("(MACOS_PORT.md)") && index.contains("(FRAME_CRATE.md)"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// macOS port in this repository (ADR "[2026-12-01] macOS Port in This Repository", which
+// supersedes the separate-repository decision of 2026-10-13; GitHub #360; matrix MSR1–MSR4).
+// ---------------------------------------------------------------------------------------------
+
+const SAME_REPO_ADR_TITLE: &str = "macOS Port in This Repository";
+/// Directory prefix of every macOS-only crate under `crates/`.
+const MACOS_CRATE_DIR_PREFIX: &str = "macos-";
+/// Package prefix of every macOS-only crate.
+const MACOS_PACKAGE_PREFIX: &str = "soos-macos-";
+/// The only target predicate a macOS crate may put its dependency tables and code behind.
+const MACOS_CFG: &str = "cfg(target_os = \"macos\")";
+/// Entries of `FORBIDDEN_PORTABLE_DEPENDENCIES` a macOS-only crate may still use: the async
+/// runtime choice of a macOS service and the synthetic dev fixtures are macOS ADR decisions.
+const MACOS_CRATE_ALLOWED_FROM_FORBIDDEN: [&str; 3] =
+    ["tokio", "tokio-macros", "soos-test-fixtures"];
+/// Linux-only workspace crates a macOS crate may not use in addition to the portable list.
+const MACOS_CRATE_EXTRA_FORBIDDEN: [&str; 2] = ["soos-lockstatus", "soos-lock-widget"];
+
+/// One dependency declaration of a manifest: the table header it sits in, its key and the
+/// package it resolves to (`package = "..."` rename, else the key).
+struct DependencyEntry {
+    header: String,
+    key: String,
+    package: String,
+}
+
+/// Header of a TOML table line (`[a.b]` → `a.b`), `None` for any other line.
+fn table_header(line: &str) -> Option<String> {
+    let t = line.trim();
+    (t.starts_with('[') && !t.starts_with("[["))
+        .then(|| t.trim_matches(|c| c == '[' || c == ']').trim().to_string())
+}
+
+/// `true` when a table header is a dependency table in any form (`dependencies`,
+/// `dev-dependencies.foo`, `target.'cfg(...)'.build-dependencies`, `workspace.dependencies`).
+fn is_dependency_header(header: &str) -> bool {
+    header
+        .split('.')
+        .any(|seg| seg.trim().ends_with("dependencies"))
+}
+
+/// Value of `package = "..."` in an inline table or a dependency sub-table line.
+fn package_rename(text: &str) -> Option<String> {
+    let idx = text.find("package")?;
+    let rest = text[idx + "package".len()..]
+        .trim_start()
+        .strip_prefix('=')?;
+    let rest = rest.trim_start().strip_prefix('"')?;
+    rest.split('"').next().map(str::to_string)
+}
+
+/// Every dependency declaration of a manifest, in both the `key = ...` form and the
+/// `[dependencies.key]` sub-table form.
+fn dependency_entries(manifest: &str) -> Vec<DependencyEntry> {
+    let mut entries: Vec<DependencyEntry> = Vec::new();
+    let mut header = String::new();
+    let mut sub_table = false;
+    for line in manifest.lines() {
+        if let Some(h) = table_header(line) {
+            sub_table = false;
+            if is_dependency_header(&h) {
+                let last = h.rsplit('.').next().unwrap_or("").trim().to_string();
+                if !last.ends_with("dependencies") {
+                    sub_table = true;
+                    entries.push(DependencyEntry {
+                        header: h.clone(),
+                        package: last.clone(),
+                        key: last,
+                    });
+                }
+            }
+            header = h;
+            continue;
+        }
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') || !is_dependency_header(&header) {
+            continue;
+        }
+        if sub_table {
+            if let (Some(p), Some(e)) = (package_rename(t), entries.last_mut()) {
+                if t.trim_start().starts_with("package") {
+                    e.package = p;
+                }
+            }
+            continue;
+        }
+        if let Some((k, v)) = t.split_once('=') {
+            let key = k
+                .trim()
+                .trim_end_matches(".workspace")
+                .trim_matches('"')
+                .to_string();
+            let package = package_rename(v).unwrap_or_else(|| key.clone());
+            entries.push(DependencyEntry {
+                header: header.clone(),
+                key,
+                package,
+            });
+        }
+    }
+    entries
+}
+
+/// `name` of the `[package]` table of a manifest.
+fn package_name(manifest: &str) -> Option<String> {
+    let mut in_package = false;
+    for line in manifest.lines() {
+        if let Some(h) = table_header(line) {
+            in_package = h == "package";
+            continue;
+        }
+        if in_package {
+            if let Some((k, v)) = line.trim().split_once('=') {
+                if k.trim() == "name" {
+                    return Some(v.trim().trim_matches('"').to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// `path` of the `[lib]` table of a manifest, if set.
+fn lib_path(manifest: &str) -> Option<String> {
+    let mut in_lib = false;
+    for line in manifest.lines() {
+        if let Some(h) = table_header(line) {
+            in_lib = h == "lib";
+            continue;
+        }
+        if in_lib {
+            if let Some((k, v)) = line.trim().split_once('=') {
+                if k.trim() == "path" {
+                    return Some(v.trim().trim_matches('"').to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Member directories of a workspace: every `crates/*` directory with a manifest plus the
+/// explicit `members` entries of the root manifest (globs other than `crates/*` ignored).
+fn workspace_member_dirs(root: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(read) = fs::read_dir(root.join("crates")) {
+        dirs.extend(
+            read.map(|e| e.unwrap().path())
+                .filter(|p| p.join("Cargo.toml").is_file()),
+        );
+    }
+    if let Ok(manifest) = fs::read_to_string(root.join("Cargo.toml")) {
+        let mut in_members = false;
+        for line in manifest.lines() {
+            let t = line.trim();
+            if t.starts_with("members") {
+                in_members = true;
+            }
+            if in_members {
+                for part in t.split('"').skip(1).step_by(2) {
+                    let p = root.join(part);
+                    if !part.contains('*') && p.join("Cargo.toml").is_file() {
+                        dirs.push(p);
+                    }
+                }
+                if t.contains(']') {
+                    in_members = false;
+                }
+            }
+        }
+    }
+    dirs.sort();
+    dirs.dedup();
+    dirs
+}
+
+/// Every isolation violation of the macOS crates of the workspace at `root` (ADR 2026-12-01,
+/// items 2–3). Empty means the Linux build cannot see a macOS crate.
+fn macos_isolation_violations(root: &Path) -> Vec<String> {
+    let members = workspace_member_dirs(root);
+    let dir_name = |d: &Path| d.file_name().unwrap().to_string_lossy().to_string();
+    let is_macos_dir = |d: &Path| {
+        d.parent()
+            .and_then(Path::file_name)
+            .is_some_and(|p| p == "crates")
+            && dir_name(d).starts_with(MACOS_CRATE_DIR_PREFIX)
+    };
+    let gated_prefix = format!("target.'{MACOS_CFG}'.");
+    let inner_cfg = format!("#![{MACOS_CFG}]");
+    let stub_main = "#[cfg(not(target_os = \"macos\"))]";
+    let mut violations = Vec::new();
+    for dir in &members {
+        let name = dir_name(dir);
+        let manifest = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+        let pkg = package_name(&manifest);
+        let entries = dependency_entries(&manifest);
+        if !is_macos_dir(dir) {
+            if pkg
+                .as_deref()
+                .is_some_and(|p| p.starts_with(MACOS_PACKAGE_PREFIX))
+            {
+                violations.push(format!("{name}: macOS package outside crates/macos-*"));
+            }
+            for e in &entries {
+                if e.package.starts_with(MACOS_PACKAGE_PREFIX)
+                    || e.key.starts_with(MACOS_PACKAGE_PREFIX)
+                {
+                    violations.push(format!("{name}: depends on macOS crate {}", e.package));
+                }
+            }
+            if manifest.contains("/macos-") {
+                violations.push(format!("{name}: path dependency on a macOS crate"));
+            }
+            continue;
+        }
+        if !pkg
+            .as_deref()
+            .is_some_and(|p| p.starts_with(MACOS_PACKAGE_PREFIX))
+        {
+            violations.push(format!("{name}: package name {pkg:?} is not soos-macos-*"));
+        }
+        for line in manifest.lines() {
+            if let Some(h) = table_header(line) {
+                if is_dependency_header(&h) && !h.starts_with(&gated_prefix) {
+                    violations.push(format!("{name}: ungated dependency table [{h}]"));
+                }
+            }
+        }
+        for e in &entries {
+            let p = e.package.as_str();
+            if (FORBIDDEN_PORTABLE_DEPENDENCIES.contains(&p)
+                && !MACOS_CRATE_ALLOWED_FROM_FORBIDDEN.contains(&p))
+                || MACOS_CRATE_EXTRA_FORBIDDEN.contains(&p)
+            {
+                violations.push(format!(
+                    "{name}: Linux-only dependency {p} in [{}]",
+                    e.header
+                ));
+            }
+        }
+        let lib = dir.join(lib_path(&manifest).unwrap_or_else(|| String::from("src/lib.rs")));
+        if lib.is_file()
+            && !fs::read_to_string(&lib)
+                .unwrap()
+                .lines()
+                .any(|l| l.trim() == inner_cfg)
+        {
+            violations.push(format!("{name}: library root lacks {inner_cfg}"));
+        }
+        let mut bins = vec![dir.join("src/main.rs")];
+        if let Ok(read) = fs::read_dir(dir.join("src/bin")) {
+            bins.extend(read.map(|e| e.unwrap().path()));
+        }
+        for bin in bins.iter().filter(|b| b.is_file()) {
+            if !fs::read_to_string(bin).unwrap().contains(stub_main) {
+                let rel = bin.strip_prefix(dir).unwrap().display().to_string();
+                violations.push(format!("{name}: {rel} lacks a non-macOS stub main"));
+            }
+        }
+    }
+    if let Ok(root_manifest) = fs::read_to_string(root.join("Cargo.toml")) {
+        for e in dependency_entries(&root_manifest) {
+            if e.package.starts_with(MACOS_PACKAGE_PREFIX)
+                || e.key.starts_with(MACOS_PACKAGE_PREFIX)
+            {
+                violations.push(format!(
+                    "workspace: [{}] declares macOS crate {}",
+                    e.header, e.package
+                ));
+            }
+        }
+    }
+    violations
+}
+
+/// MSR1: the new ADR records the same-repository decision and supersedes the 2026-10-13 one,
+/// which stays in the register with a supersession note.
+#[test]
+fn test_msr_adr_records_the_same_repository_decision() {
+    let decisions = read("AI/DECISIONS.md");
+    let adr = decisions
+        .lines()
+        .find(|l| l.contains(SAME_REPO_ADR_TITLE) && l.contains("[2026-12-01]"))
+        .unwrap_or_else(|| panic!("AI/DECISIONS.md must record \"{SAME_REPO_ADR_TITLE}\""));
+    for needle in [
+        "#360",
+        "Supersedes",
+        ADR_TITLE,
+        "no separate repository",
+        "crates/macos-",
+        "soos-macos-",
+        MACOS_CFG,
+        "default build",
+        "Linux",
+        "shared-v",
+        "PAM_IGNORE",
+        "RGB-only",
+        "convenience factor",
+        "sudo_local",
+        "Portable crates (macOS, non-required)",
+        "AGPL",
+        "MSR1",
+    ] {
+        assert!(
+            adr.contains(needle),
+            "the 2026-12-01 ADR must mention `{needle}`"
+        );
+    }
+    let old = decisions
+        .lines()
+        .find(|l| l.contains(ADR_TITLE) && l.contains("[2026-10-13]"))
+        .expect("the 2026-10-13 ADR stays in the register");
+    assert!(
+        old.contains("Superseded") && old.contains(SAME_REPO_ADR_TITLE),
+        "the 2026-10-13 ADR carries a supersession note"
+    );
+}
+
+/// MSR2: every `crates/macos-*` crate is invisible to the Linux build (gated dependency tables,
+/// crate-level `cfg`, no Linux-only dependency) and no other crate depends on one.
+#[test]
+fn test_msr_macos_crates_are_isolated_from_the_linux_build() {
+    let violations = macos_isolation_violations(&workspace_root());
+    assert!(
+        violations.is_empty(),
+        "macOS crate isolation: {violations:#?}"
+    );
+}
+
+/// MSR3: the isolation check can fail. A hermetic workspace holds one compliant and one broken
+/// macOS crate, a stray `soos-macos-*` package outside `crates/macos-*`, and Linux members that
+/// reach the broken crate by name, by `package =` rename, by path, from `tests/` and from the
+/// root `[workspace.dependencies]`.
+#[test]
+fn test_msr_isolation_check_detects_every_violation_kind() {
+    let dir = std::env::temp_dir().join(format!("soos_msr_isolation_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let write = |rel: &str, body: &str| {
+        let p = dir.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    };
+    write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\", \"tests/inv\"]\n\n\
+         [workspace.dependencies]\nsoos-vision = { path = \"crates/vision\" }\n\
+         bad = { package = \"soos-macos-bad\", version = \"0.0.0\" }\n",
+    );
+    write(
+        "crates/macos-good/Cargo.toml",
+        "[package]\nname = \"soos-macos-good\"\n\n\
+         [target.'cfg(target_os = \"macos\")'.dependencies]\nsoos-vision.workspace = true\n\
+         tokio.workspace = true\n",
+    );
+    write(
+        "crates/macos-good/src/lib.rs",
+        "//! ok\n#![cfg(target_os = \"macos\")]\n",
+    );
+    write(
+        "crates/macos-good/src/bin/tool.rs",
+        "#[cfg(not(target_os = \"macos\"))]\nfn main() {}\n",
+    );
+    write(
+        "crates/macos-bad/Cargo.toml",
+        "[package]\nname = \"soos-macos-bad\"\n\n[lib]\npath = \"src/core.rs\"\n\n\
+         [dependencies]\nsoos-pam.workspace = true\n\n\
+         [target.'cfg(target_os = \"macos\")'.dependencies.v4l]\nversion = \"0.14\"\n\n\
+         [target.'cfg(target_os = \"macos\")'.dev-dependencies]\n\
+         lockstatus = { package = \"soos-lockstatus\", path = \"../lockstatus\" }\n",
+    );
+    write("crates/macos-bad/src/core.rs", "pub fn f() {}\n");
+    write("crates/macos-bad/src/bin/cli.rs", "fn main() {}\n");
+    write(
+        "crates/stray/Cargo.toml",
+        "[package]\nname = \"soos-macos-stray\"\n",
+    );
+    write(
+        "crates/user/Cargo.toml",
+        "[package]\nname = \"soos-user\"\n\n[dependencies]\nsoos-macos-bad = { path = \"../macos-bad\" }\n",
+    );
+    write(
+        "tests/inv/Cargo.toml",
+        "[package]\nname = \"soos-inv\"\n\n[dev-dependencies.renamed]\npackage = \"soos-macos-bad\"\n\
+         version = \"0.0.0\"\n",
+    );
+    let violations = macos_isolation_violations(&dir);
+    let _ = fs::remove_dir_all(&dir);
+    let expected = [
+        "macos-bad: ungated dependency table [dependencies]",
+        "macos-bad: Linux-only dependency soos-pam in [dependencies]",
+        "macos-bad: Linux-only dependency v4l in [target.'cfg(target_os = \"macos\")'.dependencies.v4l]",
+        "macos-bad: Linux-only dependency soos-lockstatus in [target.'cfg(target_os = \"macos\")'.dev-dependencies]",
+        "macos-bad: library root lacks #![cfg(target_os = \"macos\")]",
+        "macos-bad: src/bin/cli.rs lacks a non-macOS stub main",
+        "stray: macOS package outside crates/macos-*",
+        "user: depends on macOS crate soos-macos-bad",
+        "user: path dependency on a macOS crate",
+        "inv: depends on macOS crate soos-macos-bad",
+        "workspace: [workspace.dependencies] declares macOS crate soos-macos-bad",
+    ];
+    for e in expected {
+        assert!(
+            violations.iter().any(|v| v == e),
+            "missing `{e}` in {violations:#?}"
+        );
+    }
+    assert_eq!(violations.len(), expected.len(), "{violations:#?}");
+    assert!(!violations.iter().any(|v| v.contains("macos-good")));
+}
+
+/// MSR4: the project rules and the documentation describe the macOS port in this repository
+/// and no longer point to a separate `soos-macos` repository.
+#[test]
+fn test_msr_docs_describe_the_port_in_this_repository() {
+    let agents = read("AGENTS.md");
+    assert!(agents.contains("crates/macos-") || agents.contains("macos-*"));
+    assert!(agents.contains(SAME_REPO_ADR_TITLE));
+    let doc = read("Docs/MACOS_PORT.md");
+    assert!(doc
+        .lines()
+        .next()
+        .unwrap_or("")
+        .contains("in This Repository"));
+    assert!(doc.contains("crates/macos-") && doc.contains(SAME_REPO_ADR_TITLE));
+    for rel in [
+        "AGENTS.md",
+        "AI/ARCHITECTURE.md",
+        "Docs/README.md",
+        "Docs/FRAME_CRATE.md",
+        "Docs/VISION_CRATE.md",
+        "crates/frame/src/lib.rs",
+        "tests/invariants/src/lib.rs",
+        ".agents/skills/dev-workflow/references/project-facts.md",
+    ] {
+        let text = read(rel);
+        for stale in [
+            "separate `soos-macos`",
+            "private `soos-macos`",
+            "shared with soos-macos",
+        ] {
+            assert!(!text.contains(stale), "{rel} still says `{stale}`");
+        }
+    }
 }

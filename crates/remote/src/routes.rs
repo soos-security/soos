@@ -71,6 +71,9 @@ pub enum Route {
     /// `GET|HEAD /api/offline` (ADR 2026-10-13 "Offline History and Back-Online Push
     /// Notifications in `soos-remote`").
     Offline,
+    /// `GET|HEAD /api/passkeys` (GitHub #478): the stored passkeys (number, registration
+    /// time, backup class, fingerprint); authenticated, never Funnel-public.
+    Passkeys,
     /// `/.well-known/assetlinks.json`, every method (ADR 2026-10-13 "Native Android App for
     /// `soos-remote` (Kotlin and Jetpack Compose)"): the handler answers `404` unless an
     /// `[android]` binding is configured, then `200` on `GET`/`HEAD` and `405` otherwise.
@@ -114,6 +117,8 @@ pub const CAMERA_STREAM_PREFIX: &str = "/api/camera/stream/";
 pub const BATTERY_PATH: &str = "/api/battery";
 /// Path of `GET|HEAD /api/offline` (ADR 2026-10-13).
 pub const OFFLINE_PATH: &str = "/api/offline";
+/// Path of `GET|HEAD /api/passkeys` (GitHub #478).
+pub const PASSKEYS_PATH: &str = "/api/passkeys";
 /// Path of the Digital Asset Links statement (ADR 2026-10-13).
 pub const ASSET_LINKS_PATH: &str = "/.well-known/assetlinks.json";
 /// Path of the Web Push service worker.
@@ -195,6 +200,7 @@ pub fn route(method: Method, path: &str) -> Route {
         CAMERA_PATH => Some(Route::Camera),
         BATTERY_PATH => Some(Route::Battery),
         OFFLINE_PATH => Some(Route::Offline),
+        PASSKEYS_PATH => Some(Route::Passkeys),
         _ => None,
     };
     if path == ASSET_LINKS_PATH {
@@ -404,6 +410,51 @@ pub fn is_funnel_public(route: Route) -> bool {
             | Route::NotFound
             | Route::MethodNotAllowed
     )
+}
+
+/// Pure; the fetch-metadata rule of the API read routes (review RWEB-01): the tailnet path is
+/// authenticated by an identity header that `tailscale serve` adds to every request of a
+/// tailnet node, an ambient credential, so a read of `/api/status`, `/api/events`,
+/// `/api/auth/state`, `/api/alerts`, `/api/push`, `/api/camera`, `/api/camera/stream/<token>`,
+/// `/api/battery`, `/api/offline` or `/api/passkeys` needs at most one `Sec-Fetch-Site`, equal to `same-origin`
+/// (the page) or `none` (a typed or bookmarked address); browsers that send no fetch metadata
+/// and native clients are unaffected. The event stream also needs at most one
+/// `Sec-Fetch-Dest`, equal to `empty` (`EventSource`), so a navigation or a download never holds
+/// a stream slot. Every other route (the page and its assets included) passes.
+///
+/// # Errors
+///
+/// [`CsrfError::CrossSite`].
+pub fn check_read_fetch_metadata(head: &RequestHead, route: Route) -> Result<(), CsrfError> {
+    let read = matches!(
+        route,
+        Route::Status
+            | Route::Events
+            | Route::AuthState
+            | Route::Alerts
+            | Route::Push
+            | Route::Camera
+            | Route::CameraStream
+            | Route::Battery
+            | Route::Offline
+            | Route::Passkeys
+    );
+    if !read {
+        return Ok(());
+    }
+    match optional_single(head, "sec-fetch-site") {
+        Ok(None) => {}
+        Ok(Some(value)) if value == b"same-origin" || value == b"none" => {}
+        _ => return Err(CsrfError::CrossSite),
+    }
+    if route == Route::Events {
+        match optional_single(head, "sec-fetch-dest") {
+            Ok(None) => {}
+            Ok(Some(value)) if value == b"empty" => {}
+            _ => return Err(CsrfError::CrossSite),
+        }
+    }
+    Ok(())
 }
 
 /// Pure; the lock CSRF rules with the route's `action`, and `Origin` **required**: exactly

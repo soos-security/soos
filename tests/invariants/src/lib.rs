@@ -365,7 +365,8 @@ mod ir_active_contract;
 #[cfg(all(test, unix))]
 mod remote_cross_browser_contract;
 
-/// Portable shared crates for the separate `soos-macos` repository: dependency guard over the
+/// Portable shared crates for the macOS crates of this repository (`crates/macos-*`, ADR
+/// 2026-12-01 "macOS Port in This Repository", rows MSR1-MSR4): dependency guard over the
 /// resolved graph, pure `soos-frame`, camera-v4l re-exports, non-required SHA-pinned macOS job,
 /// advisory check of `pr_loop.sh`, ADR and bootstrap documentation (GitHub #360 / #367, ADR
 /// 2026-10-13 "macOS Port in a Separate Repository"; spec
@@ -4144,3 +4145,92 @@ mod tests {
 /// Created `daemon.toml`"; spec AI/architect_spec_daemon_check_config.md; rows DCC8-DCC10).
 #[cfg(all(test, unix))]
 mod daemon_check_config_contract;
+
+/// Security review 2026-11-10 batch 2 (GitHub #479): sign-out push clean-up, per-login tailnet
+/// limiter documentation, the tailnet local-listener gap and the sender TCP path (ADR
+/// 2026-11-20 "Per-Login Tailnet Limiters, Sign-Out Push Clean-Up and the Tailnet Local Listener
+/// Residual"; spec AI/architect_spec_remote_tailnet_identity.md; rows RTI4, RTI6-RTI9).
+#[cfg(all(test, unix))]
+mod remote_tailnet_identity_contract;
+
+/// Security review 2026-11-10 batch 10 (GitHub #487): the `custom/soos` authselect profile is
+/// local-accounts-only and its activation hint is gated on the recorded profile (#575); the
+/// deployment guide documents the post-include skip of `success=done`, `soos-admin pam check`
+/// (#574) and the per-service disable flag (#581). Spec AI/architect_spec_pam_success_done.md;
+/// rows PSK9-PSK11.
+#[cfg(all(test, unix))]
+mod pam_success_done_contract;
+
+/// Passkey visibility in `soos-remote`: a fixed log filter, purpose-named passkey prompts, the
+/// passkey list card, the activity notice of the service worker, and the documentation of
+/// security review batch 1 (GitHub #478; spec AI/architect_spec_remote_passkey_visibility.md;
+/// rows RPV1-RPV9).
+#[cfg(all(test, unix))]
+mod remote_passkey_visibility_contract;
+
+/// Uninstall, purge and update lifecycle: durable, fail-closed PAM rollback writes, include
+/// parents with numeric jumps, stale backups, authselect records, the remote companion report,
+/// the Debian purge and the push sender restart on update (security review 2026-11-10 batch 7,
+/// GitHub #484; spec AI/architect_spec_install_lifecycle.md; rows ILC1-ILC12).
+#[cfg(all(test, unix))]
+mod install_lifecycle_contract;
+
+/// What a remote passkey reaches (security review 2026-11-10, batch 4, GitHub #481): exact
+/// `pkill -x` unlock hooks and a single-instance `SetLockedHint` wrapper with an `EXIT` trap in
+/// the documentation (#517, caveat #539), the camera awareness paragraph naming presence scans
+/// (#591), and the kill switch and gates wired by the service binary (#637, #595); spec
+/// AI/architect_spec_remote_passkey_reach.md; row RPR9.
+#[cfg(all(test, unix))]
+mod remote_reach_contract;
+
+/// Unit sandboxing and core-dump protection: both services lower `RLIMIT_CORE` before any
+/// secret exists, the `soos-remote` user unit carries the namespace-free seccomp and memory
+/// hardening and never a directive that implies `PrivateUsers=`, and the documents record the
+/// residuals (GitHub #492, security review 2026-11-10 batch 15; ADR 2026-11-20 "Unit Sandboxing
+/// and Core-Dump Protection"; spec AI/architect_spec_unit_hardening.md; rows UHD5, UHD7-UHD9,
+/// UHD11).
+#[cfg(all(test, unix))]
+mod unit_hardening_contract;
+
+/// Security documentation of the 2026-11-10 review, batch 6: ordered remote-unlock revocation
+/// and incident section, manual GDM recipe second factors, feature-preserving authselect and
+/// pam-auth-update commands, `SECURITY.md`, conditional polkit statements, wlroots presence
+/// recipe, lid switch, generic PAM examples, camera-view setup wording, threat model (GitHub
+/// #483, refs #477; spec AI/architect_spec_security_docs.md; rows SDC1-SDC11).
+#[cfg(all(test, unix))]
+mod security_docs_contract;
+
+/// `soos-remote` stays reachable for its owner under load: the web app polls once its event
+/// stream is closed for good, the session-table refusal says to wait, and the documentation,
+/// ADR and walkthrough record the batch (GitHub #482, security review 2026-11-10 batch 5; ADR
+/// 2026-11-20 "Owner Reachability of `soos-remote` Under Load"; spec
+/// AI/architect_spec_remote_owner_reachability.md; rows ROR11-ROR13).
+#[cfg(all(test, unix))]
+mod remote_owner_reachability_contract;
+
+/// The failed-password alert follower reads only root, owner and `su` lines, shows a lag,
+/// and the documentation states the logged-out gap (GitHub #490, security review 2026-11-10
+/// batch 13; spec AI/architect_spec_remote_journal_alerts.md; row RJA11).
+#[cfg(all(test, unix))]
+mod remote_journal_alerts_contract;
+
+/// Key protection at rest and the rekey path: honest encryption-at-rest and hibernation
+/// documentation, page locking in the root CLIs, the shared key lock, no silent key minting,
+/// purge of staged keys and the ADR (GitHub #494, security review 2026-11-10 batch 17; refs
+/// #501, #572, #635; spec AI/architect_spec_key_protection.md; rows KPR15-KPR19).
+#[cfg(all(test, unix))]
+mod key_protection_contract;
+
+/// Opt-in TPM2 sealing of the store keys: the bounded `systemd-creds` adapter, the sealed-first
+/// key loads, the unit's TPM node, purge and scan coverage of the credentials, the docs and the
+/// ADR (GitHub #501, security review 2026-11-10 batch 17 part B; spec
+/// AI/architect_spec_key_sealing.md; rows KSL15-KSL17).
+#[cfg(all(test, unix))]
+mod key_sealing_contract;
+
+/// Supply-chain and repository hygiene: canonical repository URLs, production registries pinned
+/// to the compiled model hashes, the secret scan of the soos-remote state and the ADR (GitHub
+/// #493, security review 2026-11-10 batch 16, code part; spec
+/// AI/architect_spec_repo_hygiene.md; rows RH1, RH2, RH6, RH7, RH10).
+#[cfg(all(test, unix))]
+mod repo_hygiene_contract;

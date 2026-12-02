@@ -23,6 +23,7 @@ use super::{
     DBUS_CONNECT_TIMEOUT_MS, LOCK_POLL_INTERVAL_MS, MAX_ALLOW_TO_UNLOCK_MS,
     MAX_PRESENCE_SEAT_SESSIONS, PRESENCE_RESERVED_ATTEMPTS, PRESENCE_WAKE_SETTLE_MS,
 };
+use crate::camera_trust::CameraTrust;
 use crate::consensus::{
     run_face_consensus, wake_camera, ConsensusContext, ConsensusRun, MAX_CAMERA_WAKE_WAIT_MS,
 };
@@ -84,6 +85,8 @@ pub enum SkipReason {
     AccountRefused,
     /// The daemon is stopping: no new attempt is started.
     ShuttingDown,
+    /// Face authentication is suspended for the owner after a camera change (GitHub #491).
+    CameraTrustSuspended,
 }
 
 impl SkipReason {
@@ -111,6 +114,7 @@ impl SkipReason {
             Self::Backoff => "backoff",
             Self::AccountRefused => "account_refused",
             Self::ShuttingDown => "shutting_down",
+            Self::CameraTrustSuspended => "camera_trust_suspended",
         }
     }
 }
@@ -149,6 +153,8 @@ pub enum ScanOutcome {
     ShuttingDown,
     /// logind reported the lid closed at the re-check after the `Allow`.
     LidClosed,
+    /// The camera changed during the scan (GitHub #491); nothing is unlocked.
+    CameraChanged,
 }
 
 /// Result of one tick.
@@ -223,6 +229,8 @@ pub struct PresenceWorker<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> {
     lock_state: LockStateBoard,
     /// Start (attempt stamp) of the last scan, anchoring the post-scan hold (GitHub #380).
     last_scan_started_ns: Option<u64>,
+    /// Face authentication suspended after a camera change (GitHub #491).
+    camera_trust: Arc<CameraTrust>,
 }
 
 impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> std::fmt::Debug
@@ -272,6 +280,7 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             shutdown: None,
             lock_state: LockStateBoard::new(),
             last_scan_started_ns: None,
+            camera_trust: Arc::new(CameraTrust::new()),
         }
     }
 
@@ -287,6 +296,14 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
     #[must_use]
     pub fn with_lock_state_board(mut self, board: LockStateBoard) -> Self {
         self.lock_state = board;
+        self
+    }
+
+    /// Shares `trust` with the dispatcher and the re-arm monitor (GitHub #491). Without it the
+    /// worker keeps a private trust (suspended on a camera change until restart).
+    #[must_use]
+    pub fn with_camera_trust(mut self, trust: Arc<CameraTrust>) -> Self {
+        self.camera_trust = trust;
         self
     }
 
@@ -498,6 +515,16 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
                 last_drop = SkipReason::AccountRefused;
                 continue;
             };
+            // GitHub #499 (BSTO-01): a template recorded for another account than the
+            // session owner (UID reused after an account deletion) is never scanned.
+            if template
+                .account
+                .as_deref()
+                .is_some_and(|recorded| recorded != user_name.as_str())
+            {
+                last_drop = SkipReason::AccountRefused;
+                continue;
+            }
             if self.check_account(&user_name, entry.uid).await != AccountState::Usable {
                 last_drop = SkipReason::AccountRefused;
                 continue;
@@ -617,6 +644,18 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             Ok(candidate) => candidate,
             Err(reason) => return self.skip(reason),
         };
+        // 7b. Face authentication suspended after a camera change (GitHub #491): no attempt,
+        // no camera wake, until the owner's next unlock or login without the face.
+        let camera_epoch = self.pipeline.camera.identity_changes();
+        if self.camera_trust.sync(camera_epoch) {
+            crate::camera_trust::warn_suspended();
+        }
+        if !self
+            .camera_trust
+            .face_allowed(candidate.entry.uid, camera_epoch)
+        {
+            return self.skip(SkipReason::CameraTrustSuspended);
+        }
         // 8. Lid and screen gating ("when detectable").
         let lid = bounded(self.logind.lid_closed()).await;
         let screen = self.display.display_state();
@@ -662,7 +701,7 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         self.tracker.mark_scan_started(&candidate.id, attempt_ns);
         self.last_scan_started_ns = Some(attempt_ns);
         let published = self.lock_state.begin_scan(candidate.entry.uid, attempt_ns);
-        let outcome = self.scan(candidate).await;
+        let outcome = self.scan(candidate, camera_epoch).await;
         // Lock-screen state (GitHub #380): only an unlock is `Recognized`; a preempted or
         // stopped scan is abandoned; every other outcome collapses into `NotRecognized`.
         let end = match &outcome {
@@ -677,7 +716,8 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             | ScanOutcome::UnlockFailed
             | ScanOutcome::AccountRefused(_)
             | ScanOutcome::KillSwitchEngaged
-            | ScanOutcome::LidClosed => Some(ScanEnd::NotRecognized),
+            | ScanOutcome::LidClosed
+            | ScanOutcome::CameraChanged => Some(ScanEnd::NotRecognized),
         };
         match end {
             Some(end) => published.finish(end, (self.clock_fn)().ok()),
@@ -687,7 +727,7 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
     }
 
     /// Steps 11–14 of one scan.
-    async fn scan(&mut self, candidate: Candidate) -> ScanOutcome {
+    async fn scan(&mut self, candidate: Candidate, camera_epoch: u64) -> ScanOutcome {
         let Candidate {
             id,
             entry,
@@ -829,6 +869,15 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         }
         if self.stop_requested() {
             return ScanOutcome::ShuttingDown;
+        }
+        // The captures may come from another device if the camera changed (GitHub #491).
+        if self.pipeline.camera.identity_changes() != camera_epoch {
+            warn!(
+                uid,
+                session_id = id.as_str(),
+                "The camera changed during the presence scan; the session stays locked"
+            );
+            return ScanOutcome::CameraChanged;
         }
         let Ok(unlock_ns) = (self.clock_fn)() else {
             return ScanOutcome::AllowExpired;

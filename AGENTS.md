@@ -2,7 +2,7 @@
 
 ## Project Identity
 - **Name**: soos (formerly "Zero-Trust Linux Hello" / "ZTLH")
-- **Mission**: Local facial verification PAM module for Linux
+- **Mission**: Local facial verification PAM module for Linux; the macOS port lives in this repository, in isolated `crates/macos-*` crates (ADR 2026-12-01 "macOS Port in This Repository")
 - **Language**: Rust, Cargo workspace monorepo
 
 ---
@@ -75,6 +75,7 @@ For every functional feature or modification:
 - **AI**: `ort` (ONNX Runtime) CPU only. Absolute prohibition against OpenCV.
 - **Naming**: Shared object is `pam_soos.so`, background daemon is `soos-daemon`, project is `soos`.
 - **Commits**: Strict adherence to Conventional Commits 1.0.0 (enforced via `.githooks/commit-msg`).
+- **Platforms**: The decisions above are the Linux architecture and are never relaxed for macOS. macOS-only code lives only in `crates/macos-*` (packages `soos-macos-*`): every dependency table behind `cfg(target_os = "macos")`, `#![cfg(target_os = "macos")]` in `src/lib.rs`, no Linux-only dependency, and no other crate depends on it, so the Linux build is unchanged (ADR 2026-12-01 "macOS Port in This Repository", guarded by `tests/invariants/src/portable_crates_contract.rs` MSR1–MSR4).
 
 ---
 
@@ -99,7 +100,7 @@ soos/
 │   ├── pam/                # cdylib pam_soos.so
 │   ├── daemon/             # root binary, Tokio
 │   ├── camera-v4l/         # V4L2, mock-camera feature
-│   ├── frame/              # soos-frame pure frame types (portable, shared with soos-macos)
+│   ├── frame/              # soos-frame pure frame types (portable, shared with the macOS crates)
 │   ├── vision/             # preprocessing, alignment
 │   ├── inference-ort/      # isolated ONNX Runtime CPU
 │   ├── biometric-store/    # encrypted embeddings at rest
@@ -111,7 +112,8 @@ soos/
 │   ├── push-protocol/      # soos-push-protocol pure wire contract shared with the push sender
 │   ├── push-sender/        # soos-push-sender sandboxed outbound Web Push system service (DynamicUser, per-user socket)
 │   ├── lockstatus/         # soos-lockstatus user-level lock-screen scan-state bridge (hyprlock, --watch)
-│   └── lock-widget/        # soos-lock-widget swaylock-plugin layer-shell scan widget
+│   ├── lock-widget/        # soos-lock-widget swaylock-plugin layer-shell scan widget
+│   └── macos-*/            # macOS-only crates, cfg(target_os = "macos") (none yet; ADR 2026-12-01)
 ├── models/                 # manifest.toml + SHA-256 checksums
 ├── tests/
 │   ├── invariants/         # soos-invariants static repository checks

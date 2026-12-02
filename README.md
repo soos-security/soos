@@ -32,8 +32,8 @@ match value comes from mock models on synthetic data, not from the real models. 
 - **Privilege separation.** The PAM module never touches the camera. It asks a sandboxed root daemon over a
   Unix socket with small, bounded messages, and the daemon is the only process that opens `/dev/video*`.
 - **Your password always works.** Every error, timeout, missing camera or unknown face makes the module step
-  aside (`PAM_IGNORE`), and the usual password prompt continues. A kill switch turns face unlock and presence
-  auto-unlock off at once.
+  aside (`PAM_IGNORE`), and the usual password prompt continues. A kill switch turns face unlock, presence
+  auto-unlock and the phone companion's unlock and camera view off at once.
 - **Optional phone companion.** See from your phone whether the PC is locked, lock it remotely, unlock it
   with a passkey and watch the PC camera live, over your own Tailscale network or, through Tailscale Funnel,
   from the internet. The one-command setup turns these features on and a manual install leaves them off
@@ -49,7 +49,7 @@ Every feature below is merged on `main` and documented.
 |---|---|---|
 | Face verification in PAM | `pam_soos.so` for `sudo`, console login, screen lockers and GDM, with password fallback | [`Docs/PAM_MODULE.md`](Docs/PAM_MODULE.md), [`Docs/DISTRIBUTION_DEPLOYMENT.md`](Docs/DISTRIBUTION_DEPLOYMENT.md) |
 | Presence auto-unlock | Unlocks your locked local session when your face is seen (GNOME, KDE Plasma; wlroots lockers through `swayidle` hooks); respects `pam_faillock` and account expiry; on by default and easy to turn off | [`Docs/DAEMON.md`](Docs/DAEMON.md) §6 |
-| One-command setup | `scripts/setup.sh` detects the host, installs the build dependencies and the pinned Rust toolchain, builds, installs and enrolls your face; with your Tailscale login and node name it also sets up the phone companion with every feature on; PAM activation stays a separate step | [`Docs/PACKAGING_AND_PROVISIONING.md`](Docs/PACKAGING_AND_PROVISIONING.md) §3.0 |
+| One-command setup | `scripts/setup.sh` detects the host, installs the build dependencies and the pinned Rust toolchain, builds, installs and enrolls your face; with your Tailscale login and node name it also sets up the phone companion with every feature on except remote unlock and the camera view over Funnel, which it asks about; PAM activation stays a separate step | [`Docs/PACKAGING_AND_PROVISIONING.md`](Docs/PACKAGING_AND_PROVISIONING.md) §3.0 |
 | Packages and installer | `.deb`, `.rpm` and Arch packages, a fail-closed installer that rolls back on error, upgrade and uninstall procedures | [`Docs/PACKAGING_AND_PROVISIONING.md`](Docs/PACKAGING_AND_PROVISIONING.md) §7, §9 |
 | Desktop app `soos-gui` | Live diagnostic, guided enrollment with liveness checks, enrolled profiles, first-run tour with feature switches | [`Docs/GUI_APPLICATION.md`](Docs/GUI_APPLICATION.md) |
 | Lock-screen widget | Shows on the lock screen whether soos is scanning your face: a swaylock-plugin background widget, a hyprlock label and a GNOME Shell 45+ extension (a KDE Plasma adapter comes later) | [`Docs/LOCKSCREEN_WIDGET.md`](Docs/LOCKSCREEN_WIDGET.md) |
@@ -108,7 +108,8 @@ running it again is safe. It enrolls your face only from a local seat (from SSH 
 at the PC), stops `soos-daemon` during the enrollment (the daemon owns the camera) and starts it again. Presence
 auto-unlock stays on (`--presence off` turns it off). It does **not** activate PAM (step 4 stays explicit).
 With your Tailscale login and node name (`--tailscale-login you@example.com --rp-id mypc.tail1234.ts.net`, or
-asked interactively) it also sets up the phone companion as you, with every feature on (all but the failed-password
+asked interactively) it also sets up the phone companion as you, with every feature on except remote unlock and the
+camera view over Funnel, which it asks about (all but the failed-password
 alerts can be turned off later in soos-gui, and every key in `remote.toml` together with the keys that depend
 on it, see the [Security model](#security-model)), and prints the Tailscale and passkey steps it never runs
 itself; `--no-remote` skips it. A `remote.toml` you wrote yourself is first saved as
@@ -183,8 +184,14 @@ shell open until a password login has been tested:
 
 ```bash
 sudo pam-auth-update --package --enable soos soos-notify      # Debian / Ubuntu
-sudo authselect select custom/soos with-faillock --force      # Fedora / RHEL
+authselect current --raw                                      # Fedora / RHEL: note the enabled features
+sudo authselect select custom/soos with-faillock --force      # Fedora / RHEL: add those features before --force
 ```
+
+On Fedora / RHEL, `authselect select` turns off every feature it does not name: copy each feature
+printed by `authselect current --raw` (for example `without-nullok`, `with-pamaccess` or
+`with-pam-u2f-2fa`) into the command before `--force`, or you lose the empty-password refusal, the
+`access.conf` rules or the U2F second factor.
 
 Arch Linux, GDM (`soos-admin gdm enable`) and the full per-distribution procedure are described in
 [`Docs/DISTRIBUTION_DEPLOYMENT.md`](Docs/DISTRIBUTION_DEPLOYMENT.md). The password prompt always
@@ -194,12 +201,17 @@ remains available: when the daemon is stopped or the face does not match, `pam_s
 ### 5. Rescue and Uninstall
 
 ```bash
-sudo touch /etc/soos/disabled                    # immediate kill switch: pam_soos.so returns PAM_IGNORE, presence auto-unlock stops
+sudo touch /etc/soos/disabled                    # immediate kill switch: pam_soos.so returns PAM_IGNORE, presence auto-unlock, phone unlock and camera view stop
 sudo touch /etc/soos/presence.disable            # stop presence auto-unlock only (face PAM unchanged)
 sudo touch /etc/soos/gdm.disable                 # disable facial login for GDM only (presence auto-unlock keeps running)
 sudo ./scripts/uninstall.sh --keep-data          # restores the PAM stack, keeps templates and master key
 sudo ./scripts/uninstall.sh --purge-data         # also erases templates, master key and evidence
+scripts/install_remote.sh --uninstall            # as the desktop user: removes the remote companion
+tailscale serve reset                            # then stop publishing it on the tailnet and the Internet
 ```
+
+`uninstall.sh` never removes the per-user remote companion: while one is installed it lists it and
+exits `2` instead of reporting a clean uninstall.
 
 ---
 
@@ -284,8 +296,10 @@ Details: [`AI/ARCHITECTURE.md`](AI/ARCHITECTURE.md) and [`Docs/IPC_PROTOCOL.md`]
 
 ## Security model
 
-Face unlock is a convenience on top of your password, not a replacement for it. The password remains the root
-of trust.
+Face unlock is a convenience next to your password, not a stronger factor. Each enabled way in is enough on its
+own to open the session: the password, the face, presence auto-unlock at the lock screen (it needs no key press,
+only your face in view) and, with the phone companion, a passkey on your phone. The host is therefore only as
+strong as the weakest path you leave enabled; turn off the ones you do not need.
 
 - **The password is always available.** The module returns `PAM_SUCCESS` only for a fresh `Allow` bound to the
   kernel-verified UID of the request. A stopped daemon, a timeout, a panic, a missing camera, an unknown face or
@@ -297,7 +311,8 @@ of trust.
 - **Encrypted templates.** Templates are stored as AES-256-GCM files under `/var/lib/soos/biometrics/`, readable
   by root only ([`Docs/BIOMETRIC_STORE_CRATE.md`](Docs/BIOMETRIC_STORE_CRATE.md)).
 - **Kill switch.** `sudo touch /etc/soos/disabled` makes `pam_soos.so` return `PAM_IGNORE` at once and stops
-  presence auto-unlock.
+  presence auto-unlock, the phone companion's remote unlock and its camera view (remote lock and status keep
+  working).
 - **Anti-spoofing has limits.** Liveness uses one MiniFASNetV2 model at a single crop scale (2.7×). The second
   upstream model that the published accuracy assumes is attested but disabled until it is calibrated
   ([#212](https://github.com/soos-security/soos/issues/212)). On infrared frames the threshold is stricter but
@@ -305,15 +320,21 @@ of trust.
   or mask may still pass.
 - **Phone companion.** When it sets up the companion, the one-command setup (`scripts/setup.sh`) writes
   `remote.toml` (in `~/.config/soos/`, or `$XDG_CONFIG_HOME/soos/`) with Internet access through Tailscale
-  Funnel (`allow_funnel`), remote unlock (`allow_unlock`) and the live camera view, on the tailnet and over
-  Funnel (`camera_view`, `camera_view_funnel`), turned on, together with the failed-password, push and offline
-  alerts. Each of the four is passkey-protected: a request over Funnel needs a passkey sign-in, every unlock
+  Funnel (`allow_funnel`) and the live camera view on the tailnet (`camera_view`) turned on, together with the
+  failed-password, push and offline alerts. Remote unlock (`allow_unlock`) and the camera view over Funnel
+  (`camera_view_funnel`) stay off unless you pass `--remote-unlock on` or `--camera-view-funnel on`, answer
+  yes to their own question in an interactive run, or your `remote.toml` already sets them `true`; a re-run
+  never turns on a key your file leaves out. Setup also keeps your `allowed_hosts` (pinned to the node name),
+  `push_previews`, `battery_status`, `lock_screen_programs` and `credentials_path` when it rewrites the file.
+  Each of the four is passkey-protected: a request over Funnel needs a passkey sign-in, every unlock
   needs a fresh passkey check with user verification, and every camera view starts with one. On the tailnet,
   status and lock need no passkey. Funnel, remote unlock, the camera view, push and offline alerts each have an
   off switch in `soos-gui` (the feature switches of the `soos-gui` first-run tour, also reached with its
   **Features** button; the two phone tours, in the web app and in the native Android app, switch nothing and
   only say where each feature is turned off); turning Funnel or the camera view off there also sets
-  `camera_view_funnel` to `false`, and turning push off also sets `offline_alerts` to `false`. While
+  `camera_view_funnel` to `false`, and turning push off also sets `offline_alerts` to `false`. Turning Funnel
+  off there refuses every Funnel request with `403` but leaves the public Funnel listener published until you
+  remove it with the Tailscale command the tour shows. While
   `remote.toml` has an `[android]` table, `soos-gui` does not turn Internet access (`allow_funnel`) off: remove
   that table first. The failed-password alerts have no switch there. These offline alerts are the back-online
   notifications sent by `soos-remote` (`offline_alerts`, [`Docs/REMOTE_COMPANION.md`](Docs/REMOTE_COMPANION.md)
@@ -325,6 +346,11 @@ of trust.
   with `password_alerts`, `offline_alerts` with `push_notifications`, and an `[android]` table needs
   `allow_funnel`. A manual install (`scripts/install_remote.sh`) and the code defaults leave all of
   them off. Its residual risks are listed in [`Docs/REMOTE_COMPANION.md`](Docs/REMOTE_COMPANION.md) §8.
+- **Lost phone, compromised passkey account, stolen PC.** The revocation steps and the incident procedure are
+  in [`Docs/REMOTE_COMPANION.md`](Docs/REMOTE_COMPANION.md) §2l. Remove the passkey first
+  (`soos-remote passkeys remove N`): removing the phone from your tailnet does not stop a sign-in over Funnel,
+  and the kill switch `/etc/soos/disabled` refuses phone unlock and the camera view but does not stop the
+  companion itself (sign-in, status, lock and alerts keep working).
 
 The full threat model, the actors considered and the mandatory invariants are in
 [`AI/ARCHITECTURE.md`](AI/ARCHITECTURE.md) §2.
@@ -387,7 +413,8 @@ The one-command setup turns both keys on in `remote.toml` and creates the daemon
 <details>
 <summary><b>How do I turn it off?</b></summary>
 
-`sudo touch /etc/soos/disabled` turns face PAM and presence auto-unlock off at once.
+`sudo touch /etc/soos/disabled` turns face PAM, presence auto-unlock, and the phone unlock and camera view off at
+once.
 `/etc/soos/presence.disable` stops presence auto-unlock only, and `/etc/soos/gdm.disable` stops face login in
 GDM only. `scripts/uninstall.sh` restores the PAM stack (see the [Quick Start](#quick-start), step 5).
 </details>
@@ -460,7 +487,8 @@ Architecture and security reference:
   `.githooks/commit-msg`).
 - Secure coding rules: [`Docs/SECURITY_AND_QUALITY_GUIDELINES.md`](Docs/SECURITY_AND_QUALITY_GUIDELINES.md) and
   [`Docs/CI_CD_AND_SECURITY.md`](Docs/CI_CD_AND_SECURITY.md).
-- There is no separate `SECURITY.md` or `CONTRIBUTING.md` yet.
+- Reporting a vulnerability: see [`SECURITY.md`](SECURITY.md) (private report, never a public issue). There is
+  no separate `CONTRIBUTING.md` yet.
 
 ---
 

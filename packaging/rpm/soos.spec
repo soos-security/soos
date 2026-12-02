@@ -4,7 +4,7 @@ Release: 1%{?dist}
 Summary: Local facial biometric PAM module and daemon for Linux
 
 License:        AGPL-3.0-or-later
-URL:            https://github.com/Mysticaly622/soos
+URL:            https://github.com/soos-security/soos
 Source0:        %{name}-%{version}.tar.gz
 
 BuildRequires:  cargo
@@ -124,17 +124,46 @@ chown root:soos %{_rundir}/soos 2>/dev/null || :
 
 # Record the selected authselect profile (id + features) so that %preun can
 # restore it once custom/soos has been activated. The profile is never
-# activated automatically: run 'authselect select custom/soos with-faillock --force'.
+# activated automatically. custom/soos serves local accounts only (derived from
+# the "local" profile): on a local or minimal host run
+# 'authselect select custom/soos with-faillock <the other features of
+# authselect current --raw>' (a feature left out is turned off); never on an
+# sssd, winbind or nis host (GitHub #575, Docs/DISTRIBUTION_DEPLOYMENT.md 4.3).
+# The record is written through a temporary file, synced and renamed; any failure is
+# reported with the selection to restore by hand (GitHub #534), never masked.
 if command -v authselect >/dev/null 2>&1; then
-    current="$(authselect current --raw 2>/dev/null || :)"
-    case "${current}" in
-        ""|custom/soos*) : ;;
-        *)
-            mkdir -p %{_sysconfdir}/soos || :
-            echo "${current}" > %{_sysconfdir}/soos/authselect.previous || :
-            chmod 0644 %{_sysconfdir}/soos/authselect.previous || :
-            ;;
-    esac
+    if current="$(authselect current --raw 2>/dev/null)"; then
+        case "${current}" in
+            ""|custom/soos*) : ;;
+            *)
+                record_tmp=""
+                if mkdir -p %{_sysconfdir}/soos \
+                        && record_tmp="$(mktemp %{_sysconfdir}/soos/.authselect.previous.XXXXXX)" \
+                        && echo "${current}" > "${record_tmp}" \
+                        && chmod 0644 "${record_tmp}" \
+                        && sync "${record_tmp}" \
+                        && mv -f "${record_tmp}" %{_sysconfdir}/soos/authselect.previous; then
+                    sync %{_sysconfdir}/soos 2>/dev/null || :
+                else
+                    [ -z "${record_tmp}" ] || rm -f "${record_tmp}"
+                    echo "soos: WARNING: could not record the authselect selection '${current}' in %{_sysconfdir}/soos/authselect.previous." >&2
+                    echo "soos: WARNING: after removing soos, restore it by hand: authselect select ${current} --force" >&2
+                fi
+                ;;
+        esac
+        # Match the whole recorded profile, never a prefix-strip parameter expansion:
+        # RPM halves a doubled percent sign in scriptlets, so the expansion would strip
+        # only the last feature word and the warning would stay silent (GitHub #575).
+        case "${current}" in
+            sssd|winbind|nis|"sssd "*|"winbind "*|"nis "*)
+                echo "soos: WARNING: custom/soos serves local accounts only; selecting it on this host (authselect profile: ${current}) would remove the directory identity source. See Docs/DISTRIBUTION_DEPLOYMENT.md section 4.3." >&2
+                ;;
+            *) : ;;
+        esac
+    else
+        echo "soos: WARNING: 'authselect current' failed; nothing was recorded for the rollback." >&2
+        echo "soos: WARNING: note the selection to restore after removing soos (authselect current --raw)." >&2
+    fi
 fi
 
 %preun
@@ -173,7 +202,11 @@ if [ "$1" -eq 0 ]; then
 fi
 
 # On package removal, leave authselect on a valid profile before the custom
-# profile files disappear: restore the recorded profile, else a stock one.
+# profile files disappear: restore the recorded profile, else a stock one. rpm deletes
+# the custom/soos files right after this scriptlet, so keeping custom/soos selected is not
+# an option (GitHub #145); a stock profile chosen instead never comes silently: the
+# recorded selection is tried with its errors visible, and the fallback is announced as
+# a profile without its features (GitHub #534).
 if [ "$1" -eq 0 ] && command -v authselect >/dev/null 2>&1; then
     current="$(authselect current --raw 2>/dev/null || :)"
     case "${current}" in
@@ -183,21 +216,64 @@ if [ "$1" -eq 0 ] && command -v authselect >/dev/null 2>&1; then
                 previous="$(head -n 1 %{_sysconfdir}/soos/authselect.previous | tr -cd 'A-Za-z0-9/_. -')"
             fi
             case "${previous}" in
-                ""|custom/soos*) previous="local" ;;
+                custom/soos*) previous="" ;;
             esac
+            restored=""
             # Word splitting intended: profile id followed by feature names.
-            authselect select ${previous} --force >/dev/null 2>&1 \
-                || authselect select local --force >/dev/null 2>&1 \
-                || authselect select minimal --force >/dev/null 2>&1 \
-                || authselect select sssd --force >/dev/null 2>&1 \
-                || echo "soos: unable to restore an authselect profile, run 'authselect select <profile> --force' manually" >&2
+            if [ -n "${previous}" ] && authselect select ${previous} --force >/dev/null; then
+                restored="${previous}"
+            fi
+            if [ -z "${restored}" ]; then
+                echo "soos: WARNING: could not restore the recorded authselect selection '${previous:-none recorded}'." >&2
+                echo "soos: WARNING: falling back to a stock profile without its features (for example with-faillock," >&2
+                echo "soos: WARNING: with-pamaccess or directory accounts are NOT restored)." >&2
+                for fallback in local minimal sssd; do
+                    if authselect select "${fallback}" --force >/dev/null 2>&1; then
+                        restored="${fallback}"
+                        break
+                    fi
+                done
+                if [ -n "${restored}" ]; then
+                    echo "soos: WARNING: selected '${restored}'. Re-add your features now: authselect select <profile> <features> --force" >&2
+                else
+                    echo "soos: unable to restore an authselect profile, run 'authselect select <profile> --force' manually" >&2
+                fi
+            fi
             ;;
     esac
-    rm -f %{_sysconfdir}/soos/authselect.previous || :
+    rm -f %{_sysconfdir}/soos/authselect.previous || true
 fi
 
 %postun
 %systemd_postun_with_restart soos-daemon.service
+
+# Upgrade: a running push sender instance keeps the replaced binary and its old sandbox
+# until it is restarted (GitHub #606). Only soos-push-sender@<digits> names reach systemctl;
+# a stopped instance stays stopped (socket activation starts the new binary on demand).
+if [ "$1" -ge 1 ] && [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload || true
+    for link in /etc/systemd/system/sockets.target.wants/soos-push-sender@*.socket; do
+        [ -e "$link" ] || [ -L "$link" ] || continue
+        unit="${link##*/}"
+        instance="${unit#soos-push-sender@}"
+        instance="${instance%%.socket}"
+        case "$instance" in
+            ""|*[!0-9]*) continue ;;
+        esac
+        systemctl try-restart "soos-push-sender@${instance}.service" || true
+    done
+fi
+
+# Erase: rpm has no purge. The biometric templates, the intruder evidence and both keys
+# that decrypt them stay in /var/lib/soos (a reinstall reuses them); say so (GitHub #556).
+if [ "$1" -eq 0 ]; then
+    echo "soos: biometric templates, intruder evidence and their keys (master.key, evidence.key) were kept in /var/lib/soos;" >&2
+    echo "soos: a reinstall reuses them. To delete them for good (keys first):" >&2
+    echo "soos:   shred -u /var/lib/soos/master.key /var/lib/soos/evidence.key; rm -rf /var/lib/soos" >&2
+    echo "soos:   (an interrupted soos-enroll rekey also leaves /var/lib/soos/*.key.next: shred them too)" >&2
+    echo "soos:   (keys sealed with soos-enroll keys seal --tpm2 are /var/lib/soos/*.key.cred and *.key.cred.next: shred them too)" >&2
+    echo "soos: deleted files may stay recoverable on the disk; only full-disk encryption protects a disposed disk." >&2
+fi
 
 %posttrans
 # Restore the key if the upgrade transaction erased a %ghost-owned copy (walkthrough 106).
