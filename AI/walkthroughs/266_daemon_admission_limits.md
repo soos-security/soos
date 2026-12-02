@@ -4,7 +4,7 @@
 - **Issue**: GitHub #489 (security review 2026-11-10, batch 12; tracking #477), findings #514
   `DIPCC-01`, #558 `PAM-01`, #511 `DIPC-03`, #521 `DRUN-03`, #529 `EVID-02`, #640 `XDOS-01`; no
   backlog id — **Branch**: `fix/daemon-admission-limits`
-- **Matrix criteria**: DAL1–DAL15
+- **Matrix criteria**: DAL1–DAL16
 - **ADR**: 2026-11-20 "Account-Keyed Admission Limits, a First-Frame Deadline for Root Peers and
   Bounded Rejection Logging"
 - **Spec / plan gate**: `AI/architect_spec_daemon_admission_limits.md`,
@@ -53,7 +53,7 @@ is documented in `Docs/DAEMON.md`, `Docs/IPC_PROTOCOL.md` and `Docs/EVIDENCE_STO
 
 ## 4. Tester Contract
 
-41 tests in 8 new files (table in the contract file). No existing test was modified. DAL6 is
+42 tests in 9 new files (table in the contract file; DAL16 added after the first candid review). No existing test was modified. DAL6 is
 assertion-red on the base; DAL15 is assertion-red against the dispatcher that consulted the gate
 before the camera; the other suites fail on the specified, missing API only.
 
@@ -103,13 +103,30 @@ and the root window under `timeout(window, ..)` with `window` from `first_reques
 Fix-design caveats checked: #558 "session-policy denials of a foreign target must not count
 towards the target's rate limit" holds (the session policy runs before the attempt reservation
 in `handle_request`); #511 "rotating root targets" is bounded by the global evidence cap less
-the headroom (ADR residual); #521 "never aggregate security lines" holds (only rejection lines
-use the throttle).
+the headroom (ADR residual); #521 "never aggregate security lines" holds (only rejection and other
+non-outcome lines use the throttle).
 
 ## 7. Candid Review
 
-Not run by the implementer: the fingerprint-bound review is run by an independent reviewer
-before the push.
+First review (2026-12-02): CHANGES_REQUESTED. MAJOR: #521 was not closed, since every rendered
+response still logged an unthrottled `info` line and the stale-deadline, UID-mismatch and
+per-UID rate-limit `warn` lines were unthrottled, so one-shot connections of well-framed invalid
+requests could still reach journald's per-service limit. Two MINOR: `/etc/subuid` I/O on Tokio
+workers and the sessions scan under the `event_gate` mutex; one MINOR residual (`SESSIONS=`
+race); one suggestion (`Closes #558` in a commit message). The owner decided to fix it in code.
+
+Follow-up (TDD): `log_flood_tests::test_dal16_*` was written first and failed against `af6edaf`
+with hundreds of lines. Fix: every request-path line a peer can cause without a reserved attempt
+of an enrolled account goes through `log_rejection` (UID mismatch, local-session refusal, stale
+deadline, foreign or re-bound template, rate limit, "not enrolled", store error, missing
+pipeline, request and lifetime caps, write timeout, preview refusals); "Rendered authentication
+response" is `debug`; new never-throttled outcome lines for a reserved attempt that reached no
+consensus or was aborted keep the verdict visible at `info`. A per-UID connection-rate bound was
+considered and not taken (ADR). `SubordinateIdSource` publishes its last ranges and the
+dispatcher examines `/etc/subuid` on the blocking pool at most once per second; the event seat
+check runs on the blocking pool after the gate mutex is released. The `SESSIONS=` window is an
+ADR residual. The commit message now says `Refs #558`. A fresh independent review rewrites
+`AI/candid_review_report.md`.
 
 ## 8. Verification Results
 
@@ -128,4 +145,8 @@ Scoped gates (`CARGO_TARGET_DIR` dedicated to this branch):
 - Three distinct `soos` accounts can still fill the unprivileged capacity (by design).
 - PAM-01 deeper part: a per-real-UID or per-session cap on root peers is deferred.
 - The rejection throttle is dispatcher-wide; a flood also hides other peers' rejection lines
-  (counted in `suppressed`).
+  (counted in `suppressed`). Bound: at most 5 lines per 10 s (15 per 30 s journald window) from
+  any flood; outcome lines are bounded by the attempt and event quotas.
+- `log_level = debug` re-enables the per-response line (operator choice, outside the bound).
+- The user-manager rule trusts `SESSIONS=`; the short window before logind lists a new session
+  in the user record is documented, not fixed (a full scan would reintroduce #640).

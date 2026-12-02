@@ -30,6 +30,10 @@ pub const REMOTE_LOGIN_SERVICES: [&str; 5] =
 /// Per-service root limiters kept at once; further services share one overflow limiter.
 pub const MAX_EVENT_SERVICES: usize = 16;
 
+/// Bound of the dispatcher's local-seat-session check of an admitted unprivileged event, run on
+/// the blocking pool after the gate mutex is released; past it the event captures nothing.
+pub const EVENT_SEAT_CHECK_TIMEOUT_MS: u64 = 250;
+
 /// Maximum length of the service part of an evidence reason.
 pub const MAX_REASON_SERVICE_LEN: usize = 64;
 

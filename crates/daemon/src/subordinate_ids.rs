@@ -16,6 +16,7 @@ use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use thiserror::Error;
 use tracing::warn;
@@ -28,6 +29,14 @@ pub const MAX_SUBUID_FILE_BYTES: u64 = 65_536;
 
 /// Maximum number of ranges accepted from the subordinate UID file. More is an error.
 pub const MAX_SUBORDINATE_RANGES: usize = 1024;
+
+/// Age below which the dispatcher reuses the published ranges without examining the file
+/// again (candid review of 2026-12-02: at most one `stat` per interval reaches the blocking
+/// pool, whatever the connection rate).
+pub const SUBUID_RECHECK_INTERVAL_MS: u64 = 1_000;
+
+/// Bound of one examination on the blocking pool; past it the last published ranges apply.
+pub const SUBUID_EXAMINE_TIMEOUT_MS: u64 = 250;
 
 /// Error raised when the subordinate UID file cannot be used.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -136,11 +145,20 @@ struct SourceState {
     ranges: Arc<SubordinateIdRanges>,
 }
 
+/// Ranges last returned by [`SubordinateIdSource::current`] and when the file was examined.
+/// Its mutex is never held across I/O.
+#[derive(Debug, Default)]
+struct Published {
+    ranges: Arc<SubordinateIdRanges>,
+    checked_at: Option<Instant>,
+}
+
 /// Cached reader of the subordinate UID file.
 #[derive(Debug)]
 pub struct SubordinateIdSource {
     path: Option<PathBuf>,
     state: Mutex<SourceState>,
+    published: Mutex<Published>,
 }
 
 impl SubordinateIdSource {
@@ -150,6 +168,7 @@ impl SubordinateIdSource {
         Self {
             path: Some(path),
             state: Mutex::new(SourceState::default()),
+            published: Mutex::new(Published::default()),
         }
     }
 
@@ -159,13 +178,52 @@ impl SubordinateIdSource {
         Self {
             path: None,
             state: Mutex::new(SourceState::default()),
+            published: Mutex::new(Published::default()),
         }
     }
 
     /// Returns the current ranges: one `stat` per call, a bounded re-read only when the file
     /// changed. A missing file is the empty set; an unreadable, oversized or invalid file keeps
     /// the last good set and is reported once per change.
+    ///
+    /// Blocking (file system I/O): async callers run it on the blocking pool.
     pub fn current(&self) -> Arc<SubordinateIdRanges> {
+        let ranges = self.examine();
+        let mut published = self
+            .published
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        published.ranges = Arc::clone(&ranges);
+        published.checked_at = Some(Instant::now());
+        ranges
+    }
+
+    /// The ranges last returned by [`Self::current`] (the empty set before the first call),
+    /// without any I/O.
+    #[must_use]
+    pub fn cached(&self) -> Arc<SubordinateIdRanges> {
+        let published = self
+            .published
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(&published.ranges)
+    }
+
+    /// The ranges last returned by [`Self::current`] when that call is younger than
+    /// `max_age`, without any I/O; `None` when the file should be examined again.
+    #[must_use]
+    pub fn cached_if_fresh(&self, max_age: Duration) -> Option<Arc<SubordinateIdRanges>> {
+        let published = self
+            .published
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        published
+            .checked_at
+            .filter(|checked| checked.elapsed() < max_age)
+            .map(|_| Arc::clone(&published.ranges))
+    }
+
+    fn examine(&self) -> Arc<SubordinateIdRanges> {
         let Some(path) = self.path.as_ref() else {
             return Arc::new(SubordinateIdRanges::empty());
         };

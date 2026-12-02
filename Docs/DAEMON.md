@@ -159,7 +159,7 @@ larger frames decimated), because `soos-remote` has no image decoder.
 
 | Key | Type | Default | Validation / notes |
 |---|---|---|---|
-| `max_connections_per_uid` | integer | `2` | Concurrent connections of one unprivileged UID; at least 1. Root is exempt. Every UID inside an `/etc/subuid` range counts as one shared account holding at most one connection and no reserve (GitHub #514): membership of group `soos` extends to a member's subordinate UIDs. One extra **auth-reserved** connection per unprivileged UID (not configurable) is admitted only for one `Auth` request whose whole first request arrives within 200 ms (ADR 2026-10-12); anything else on it is closed unanswered. |
+| `max_connections_per_uid` | integer | `2` | Concurrent connections of one unprivileged UID; at least 1. Root is exempt. Every UID inside an `/etc/subuid` range counts as one shared account holding at most one connection and no reserve (GitHub #514): membership of group `soos` extends to a member's subordinate UIDs. `/etc/subuid` is examined on the blocking pool, at most once per second (`SUBUID_RECHECK_INTERVAL_MS`), never on a Tokio worker; a late (250 ms) or failed examination keeps the last published ranges. One extra **auth-reserved** connection per unprivileged UID (not configurable) is admitted only for one `Auth` request whose whole first request arrives within 200 ms (ADR 2026-10-12); anything else on it is closed unanswered. |
 | `reserved_root_connections` | integer | `2` | Permits usable only by root peers; strictly below `max_concurrent_connections`. |
 | `max_requests_per_connection` | integer | `1024` | At least 1. |
 | `max_connection_lifetime_ms` | integer (ms) | `30000` | At least 1. |
@@ -385,6 +385,22 @@ has just created, before it restarts the daemon (`Docs/PACKAGING_AND_PROVISIONIN
   correlate a request uses `request_id = %short_request_id(&req.request_id)`: the first 4 bytes of
   `SHA-256("soos.request-id.log.v1" || request_id)` as 8 hex digits, which reveals no nonce bit
   (enforced by `crates/daemon/tests/request_id_logging_tests.rs`).
+- **Bounded client-triggered logging** (GitHub #521, ADR 2026-11-20 "Account-Keyed Admission
+  Limits, a First-Frame Deadline for Root Peers and Bounded Rejection Logging"): journald drops a
+  service's lines once it logged more than `RateLimitBurst` (10 000) lines in
+  `RateLimitIntervalSec` (30 s). Every line that a peer can cause without a reserved
+  authentication attempt of an enrolled account goes through one dispatcher-wide throttle
+  (`soos_daemon::log_throttle`, `REJECTION_LOG_BURST` = 5 lines per `REJECTION_LOG_WINDOW_MS` =
+  10 s, the next emitted line carries `suppressed`): admission refusals, first-frame and idle
+  timeouts, malformed frames, wire-validation failures, UID mismatches, local-session refusals,
+  stale deadlines, foreign or re-bound templates, per-UID rate limits, "not enrolled", template
+  store errors, the missing pipeline, the per-connection request and lifetime caps, response write
+  timeouts, preview refusals and event drops. A flood therefore adds at most 15 lines per journald
+  window. The per-response "Rendered authentication response" line is `debug`. Security outcome
+  lines are never throttled: the `Allow` consensus, the presentation-attack veto, the
+  "no consensus" and "aborted" lines of a reserved attempt, evidence captures and presence unlocks;
+  they are bounded by the per-UID attempt quota of enrolled accounts, the event quotas and the
+  presence scanner.
 - **Response timestamps**: `build_response` stamps every `Response` from the dispatcher clock
   through the pure function `soos_daemon::dispatcher::stamp_response` (GitHub #287):
   `issued_monotonic_ns > 0` and `expires_monotonic_ns = issued + RESPONSE_VALIDITY_NS` (2 s) on every

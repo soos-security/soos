@@ -3,13 +3,13 @@
 - **Branch**: `fix/daemon-admission-limits` (written on base `3f7fbf5`, rebased onto `origin/main` `488bcf1`)
 - **Spec**: `AI/architect_spec_daemon_admission_limits.md` (`AI/plan_evaluator_report.md`: APPROVED)
 - **Auditor**: `AI/auditor_constraints_daemon_admission_limits.md` (C-1 to C-10, CLEARED)
-- **Matrix**: new component `daemon-admission-limits`, rows DAL1–DAL15
+- **Matrix**: new component `daemon-admission-limits`, rows DAL1–DAL16
 - **Findings**: #514 `DIPCC-01`, #558 `PAM-01`, #511 `DIPC-03`, #521 `DRUN-03`, #529 `EVID-02`, #640 `XDOS-01`
-- **Tests added**: 41 in 8 new files; no existing test or fixture changed
+- **Tests added**: 42 in 9 new files; no existing test or fixture changed (DAL16 added after the candid review of 2026-12-02)
 - **Red state**: DAL6 and DAL15 compile against the pre-fix code and fail on their assertion; every other suite fails to compile on the base on exactly the specified, not yet existing API (listed per file)
 
 Run (CI command form):
-`cargo test --locked -p soos-daemon --all-features --test subordinate_ids_tests --test admission_limits_tests --test event_gate_tests --test log_throttle_tests --test session_scope_tests --test event_camera_order_tests`,
+`cargo test --locked -p soos-daemon --all-features --test subordinate_ids_tests --test admission_limits_tests --test event_gate_tests --test log_throttle_tests --test session_scope_tests --test event_camera_order_tests --test log_flood_tests`,
 `cargo test --locked -p soos-evidence-store --all-features --test cap_headroom_tests`,
 `cargo test --locked -p soos-pam --all-features --test request_before_conversation_tests`.
 
@@ -79,6 +79,12 @@ Run (CI command form):
 | Test | Matrix | Red evidence |
 |---|---|---|
 | `test_dal15_events_without_a_camera_capture_consume_no_quota` | DAL15 | against the dispatcher that consults the gate before the camera: `left: 0, right: 2` — the four events sent while the camera was starved used the quota of 2 |
+
+### `crates/daemon/tests/log_flood_tests.rs` (candid review of 2026-12-02, MAJOR finding on #521; added before the fix)
+
+| Test | Matrix | Red evidence |
+|---|---|---|
+| `test_dal16_well_framed_invalid_request_flood_gives_bounded_lines` | DAL16 | against `af6edaf` (per-response `info` line, unthrottled stale-deadline, UID-mismatch and rate-limit `warn` lines): fails with hundreds of captured lines (one `Rendered authentication response` `INFO` plus one `WARN` per refused request) |
 
 ### `crates/evidence-store/tests/cap_headroom_tests.rs` (base: no `CapHeadroom`, `store_frame_snapshot_with_headroom`)
 
