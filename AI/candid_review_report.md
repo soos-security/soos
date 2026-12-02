@@ -2,11 +2,28 @@
 
 - **Date**: 2026-12-02
 - **Target Branch**: `fix/camera-reresolution`
-- **Base (merge-base)**: `37e1ddf`
-- **Reviewed-Diff-Fingerprint**: `793cf4c6cab3b231027bef760949b620829da200e005bc27c99064800212a00f`
-- **Audited Files**: AI/ARCHITECTURE.md, AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/architect_spec_camera_reresolution.md, AI/auditor_constraints_camera_reresolution.md, AI/tester_contract_camera_reresolution.md, AI/walkthroughs/268_camera_reresolution.md, Docs/CAMERA_V4L_CRATE.md, Docs/DAEMON.md, Docs/VISION_CRATE.md, crates/camera-v4l/src/{error,image_controls,lib,manager,resolver,status,v4l_impl}.rs, crates/camera-v4l/src/v4l_impl/supervisor_tests.rs, crates/camera-v4l/tests/camera_reresolution_tests.rs, crates/daemon/src/{camera_trust,dispatcher,lib,main,pipeline}.rs, crates/daemon/src/presence/worker.rs, crates/daemon/tests/camera_trust_tests.rs, crates/vision/src/{ir_liveness,lib,pipeline}.rs, crates/vision/tests/content_modality_tests.rs
+- **Base (merge-base)**: `39bc4d5`
+- **Reviewed-Diff-Fingerprint**: `5c7cc61700476624d6d8e8fb627ad43966353a93c1266bceeaef4085b74599ab`
+- **Audited Files**: AI/ARCHITECTURE.md, AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/architect_spec_camera_reresolution.md, AI/auditor_constraints_camera_reresolution.md, AI/tester_contract_camera_reresolution.md, AI/walkthroughs/268_camera_reresolution.md, Docs/CAMERA_V4L_CRATE.md, Docs/DAEMON.md, Docs/VISION_CRATE.md, crates/camera-v4l/src/{error,image_controls,lib,manager,resolver,status,v4l_impl}.rs, crates/camera-v4l/src/v4l_impl/supervisor_tests.rs, crates/camera-v4l/tests/camera_reresolution_tests.rs, crates/daemon/src/{camera_trust,dispatcher,lib,main,pipeline}.rs, crates/daemon/src/presence/worker.rs, crates/daemon/tests/camera_trust_tests.rs, crates/vision/src/{ir_liveness,lib,pipeline}.rs, crates/vision/tests/content_modality_tests.rs, crates/vision/tests/uniform_content_modality_tests.rs
 
 ## 1. Executive Summary
+
+Re-review after a rebase onto `origin/main` `39bc4d5` (adds only #666, batch 17 key protection)
+and one new production commit `c223e75` (CI follow-up for the V5 latency bench). Ignoring
+context and hunk headers, the branch diff below `c223e75` is identical to the approved diff; the
+registers only gain this branch's entries, each once (ADR "Camera Identity Pin and Face Suspension
+After a Camera Change" once, directly after the batch 17 ADR with no blank line; matrix
+`key-protection` and `camera-reresolution` sections once each). `cargo fmt --all --check` passes.
+
+New commit: `PadInputModality::for_frame_content` keeps the format rule (colour path) for a
+`Yuyv`/`Nv12`/`Mjpeg` frame only when it is stamped `SensorType::Unknown` **and** every converted
+RGB pixel is identical (`rgb_is_uniform`, full scan with early exit). `Rgb`-stamped frames and any
+non-uniform achromatic frame still take the IR policy; `Infrared` and `Grey` are unchanged. This
+restores exactly the pre-batch-14 (`main`) behaviour for that narrow class, so no deny that exists
+on `main` becomes an `Allow`. The earlier findings are carried over below. No CRITICAL or MAJOR
+defect.
+
+### Prior summary (carried over)
 
 Rebind after rebasing onto `origin/main` `37e1ddf` (adds only #664, batch 13: `crates/remote`
 alerts and docs). The branch diff against the new base is identical to the approved diff at
@@ -46,7 +63,35 @@ Mechanical listing from `target/candid_diff.patch`:
 - New test files: `camera_reresolution_tests.rs`, `camera_trust_tests.rs` (CRR8-CRR16),
   `content_modality_tests.rs` (CRR17-CRR19).
 
+- Commit `c223e75`: one new file `crates/vision/tests/uniform_content_modality_tests.rs` (CRR23,
+  four tests). `content_modality_tests.rs` (CRR17-CRR19), `camera_trust_tests.rs`,
+  `camera_reresolution_tests.rs` and `supervisor_tests.rs` are untouched since the approved commit
+  `a644663` (`git log` per file). The latency bench test is not modified; the fix is in production.
+  Existing CRR17/CRR18 inputs were rechecked against the new exception: the CRR17 flat frame is
+  stamped `Rgb` (still `LowContrast`), the CRR17 checker frames are non-uniform, the CRR18 NV12
+  frames are `Rgb`-stamped, and `GREY_16X8_JPEG` (stamped `Unknown`) decodes to 8 distinct luma
+  values (checked with Pillow), so it stays `Monochrome`.
+
 ## 3. Deep Reasoning Audit
+
+### Uniform-content exception (commit `c223e75`)
+- Can an attacker exploit it? It needs a frame stamped `Unknown` (production only when the node
+  classifier has no format and no hint, `sensor.rs` `NoSignal`; a stamp is a classifier output, not
+  attacker data) **and** a converted frame in which every RGB pixel is identical. Such a frame has
+  zero spatial information: it cannot contain a face or a presentation, a real detector returns no
+  face, and even a hallucinated detection would still need the colour PAD threshold and an
+  embedding match. A single differing byte anywhere (no sampling) removes the exception
+  (CRR23 `nearly`). -> PASS.
+- Deny-to-Allow? For the exempted class the result equals `main` (format rule `Color`), so no deny
+  present on `main` is relaxed. Relative to the unmerged batch-14 rule it relaxes only frames that
+  cannot hold a face. `Rgb` stamps (the #633 surface) never get it; `Infrared`/`Grey` return before
+  the match. -> PASS.
+- `rgb_is_uniform` bounds and panics: `as_chunks::<3>` (stable 1.88; MSRV 1.92, toolchain
+  1.98.1) cannot panic for `N = 3`; empty, 1-, 2- or 4-byte buffers return `false` (non-empty
+  `rest` or no first pixel); no indexing or arithmetic; O(n) over the already-bounded converted
+  frame, evaluated only after `rgb_is_achromatic` and the `Unknown` check (short-circuit). -> PASS.
+- A spoof verdict or a sub-threshold score on the exempted frame is still `PadFailed` at the colour
+  threshold (CRR23 test 2). -> PASS.
 
 ### Logic & Architecture
 - An IR pin followed by a re-resolution to an RGB node is refused. Both the pinned resolver and the
@@ -130,6 +175,10 @@ Mechanical listing from `target/candid_diff.patch`:
 
 ## 4. Detailed Findings & Action Items
 
+- **[MINOR]** `Docs/VISION_CRATE.md:162-170` - the content-modality paragraph still says an IR node
+  classified `Unknown` always takes the IR policy; it does not mention the uniform-`Unknown`
+  exception (`rgb_is_uniform`) that the ADR item (5), the rustdoc and the walkthrough now describe.
+  Add one sentence in a follow-up.
 - **[SUGGESTION]** `crates/camera-v4l/src/image_controls.rs` - controls changed while a stream is
   running are only caught at the next open. This is documented as a residual in the ADR, and a
   periodic `G_CTRL` read during streaming could close it later.
