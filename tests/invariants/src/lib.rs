@@ -4207,3 +4207,9 @@ mod security_docs_contract;
 /// AI/architect_spec_remote_owner_reachability.md; rows ROR11-ROR13).
 #[cfg(all(test, unix))]
 mod remote_owner_reachability_contract;
+
+/// The failed-password alert follower reads only root, owner and `su` lines, shows a lag,
+/// and the documentation states the logged-out gap (GitHub #490, security review 2026-11-10
+/// batch 13; spec AI/architect_spec_remote_journal_alerts.md; row RJA11).
+#[cfg(all(test, unix))]
+mod remote_journal_alerts_contract;

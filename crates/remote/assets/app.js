@@ -817,7 +817,7 @@ function renderAlerts(view) {
         summary += ": " + ALERT_REASONS[view.reason];
       }
     } else {
-      summary = "Password alerts starting";
+      summary = "Password alerts catching up with the system journal";
     }
     if (counts !== "") {
       summary += ". " + counts;

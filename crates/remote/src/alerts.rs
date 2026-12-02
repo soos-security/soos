@@ -39,9 +39,9 @@ use crate::server::UnixClock;
 use crate::{
     ALERTS_EPOCH_HEX_LEN, ALERTS_MARKER_FLUSH_MIN_INTERVAL_MS, ALERT_COALESCE_WINDOW_US,
     ANCHOR_WINDOW_US, HISTORY_REBUILD_WINDOW_S, JOURNAL_BATCH_PAUSE_MS, JOURNAL_IDLE_TICK_MS,
-    JOURNAL_LINES_PER_BATCH, JOURNAL_RESTART_MAX_MS, JOURNAL_RESTART_MIN_MS, JOURNAL_STABLE_RUN_MS,
-    MAX_ALERTS_ACK_FILE_BYTES, MAX_ALERT_HISTORY, MAX_LOCK_SCREEN_PROGRAMS, MAX_PENDING_CHECKS,
-    MAX_RECENT_FAILURES, PAIR_WINDOW_US, PUSH_MAX_ATTEMPT_AGE_MS,
+    JOURNAL_LAG_MAX_MS, JOURNAL_LINES_PER_BATCH, JOURNAL_RESTART_MAX_MS, JOURNAL_RESTART_MIN_MS,
+    JOURNAL_STABLE_RUN_MS, MAX_ALERTS_ACK_FILE_BYTES, MAX_ALERT_HISTORY, MAX_LOCK_SCREEN_PROGRAMS,
+    MAX_PENDING_CHECKS, MAX_RECENT_FAILURES, PAIR_WINDOW_US, PUSH_MAX_ATTEMPT_AGE_MS,
 };
 
 /// What happened.
@@ -371,6 +371,10 @@ pub enum Recorded {
 pub struct AlertBook {
     epoch: AlertsEpoch,
     started_us: u64,
+    /// The live floor: `started_us`, lowered by a backward clock step (GitHub #589).
+    live_floor_us: u64,
+    /// The follower caught up with the journal at least once (GitHub #588).
+    caught_up: bool,
     loaded_marker_us: u64,
     records: VecDeque<AlertRecord>,
     next_seq: u64,
@@ -387,6 +391,8 @@ impl AlertBook {
         Self {
             epoch,
             started_us,
+            live_floor_us: started_us,
+            caught_up: false,
             loaded_marker_us: acknowledged_until_us,
             records: VecDeque::with_capacity(MAX_ALERT_HISTORY.saturating_add(1)),
             next_seq: 1,
@@ -408,6 +414,43 @@ impl AlertBook {
         self.epoch
     }
 
+    /// The live floor (µs): the service start until a record time below it is observed,
+    /// then `now - PUSH_MAX_ATTEMPT_AGE_MS` of that observation (security review 2026-11-10
+    /// batch 13, GitHub #589). It never rises.
+    #[must_use]
+    pub fn live_floor_us(&self) -> u64 {
+        self.live_floor_us
+    }
+
+    /// Observes the wall clock (µs): a time below the live floor (a backward clock step)
+    /// lowers the floor to `now_us - PUSH_MAX_ATTEMPT_AGE_MS`, so an attempt that passes the
+    /// age bound is never hidden by the start comparison; a forward step changes nothing.
+    pub fn observe_clock(&mut self, now_us: u64) {
+        if now_us < self.live_floor_us {
+            self.live_floor_us =
+                now_us.saturating_sub(PUSH_MAX_ATTEMPT_AGE_MS.saturating_mul(1000));
+        }
+    }
+
+    /// Bounds the acknowledged high water (and therefore the marker) by `now_us`: a record
+    /// dated in the future (clock ahead) never yields a marker after the current time
+    /// (GitHub #589).
+    pub fn bound_acknowledged_to(&mut self, now_us: u64) {
+        self.ack_high_water_us = self.ack_high_water_us.min(now_us);
+    }
+
+    /// Records that the follower caught up with the journal (set at every transition to
+    /// `active`; it never resets for this book).
+    pub fn mark_caught_up(&mut self) {
+        self.caught_up = true;
+    }
+
+    /// Whether the follower caught up with the journal at least once since the start.
+    #[must_use]
+    pub fn caught_up(&self) -> bool {
+        self.caught_up
+    }
+
     /// Records one attempt (rule R: an attempt replayed from before the start and covered
     /// by the loaded marker is discarded, but still consumes a seq; otherwise it coalesces
     /// into the newest record or starts a new one).
@@ -420,7 +463,7 @@ impl AlertBook {
         let next = seq.checked_add(1).ok_or(BookError::Overflow)?;
         self.next_seq = next;
         self.highest_seq = seq;
-        if attempt.at_us <= self.loaded_marker_us && attempt.at_us < self.started_us {
+        if attempt.at_us <= self.loaded_marker_us && attempt.at_us < self.live_floor_us {
             return Ok(Recorded::Discarded);
         }
         if let Some(newest) = self.records.back_mut() {
@@ -802,6 +845,16 @@ pub fn is_live(at_us: u64, started_us: u64, now_us: u64) -> bool {
         && now_us.saturating_sub(at_us) <= PUSH_MAX_ATTEMPT_AGE_MS.saturating_mul(1000)
 }
 
+/// Pure (push trigger after the first catch-up; security review 2026-11-10 batch 13, GitHub
+/// #588, amending the Web Push ADR of 2026-10-06): [`is_live`] with the live floor as start
+/// or, once the follower has caught up with the journal (`caught_up`), any attempt at or
+/// after the floor whatever its age, so a lagging reader delays a push but cannot suppress
+/// it. Before the first catch-up the rule is exactly [`is_live`] (the replay is never pushed).
+#[must_use]
+pub fn is_pushable(at_us: u64, floor_us: u64, now_us: u64, caught_up: bool) -> bool {
+    is_live(at_us, floor_us, now_us) || (caught_up && at_us >= floor_us)
+}
+
 /// Receives each live attempt the book kept. Called by `AlertsRuntime::deliver_live` after
 /// the alerts runtime mutex is released, so the push scheduler mutex is never taken under it;
 /// it must not block, await or do I/O.
@@ -861,8 +914,17 @@ impl AlertsRuntime {
                     }
                     Some(Ok(None)) | None => 0,
                 };
-                last_written = marker;
                 let started_us = clock().saturating_mul(1000);
+                // A marker after the start (written while the clock ran ahead) would hide
+                // genuine attempts until real time passes it: invalid, like an unreadable file
+                // (GitHub #589).
+                let marker = if marker > started_us {
+                    audit::alerts_ack_not_persisted();
+                    0
+                } else {
+                    marker
+                };
+                last_written = marker;
                 inner.book = Some(AlertBook::new(marker, epoch, started_us));
                 let owner = settings.and_then(|s| s.owner_login.clone().map(|login| (s, login)));
                 match (settings, owner) {
@@ -880,12 +942,9 @@ impl AlertsRuntime {
                         context = Some(TrustContext {
                             owner_uid,
                             owner_login,
-                            lock_screen_programs: settings
-                                .lock_screen_programs
-                                .iter()
-                                .take(MAX_LOCK_SCREEN_PROGRAMS)
-                                .cloned()
-                                .collect(),
+                            lock_screen_programs: resolve_lock_screen_programs(
+                                &settings.lock_screen_programs,
+                            ),
                         });
                     }
                 }
@@ -964,8 +1023,13 @@ impl AlertsRuntime {
         if state == AlertsState::Unavailable && was != AlertsState::Unavailable {
             audit::alerts_unavailable();
         }
-        if state == AlertsState::Active && was != AlertsState::Active {
-            audit::alerts_active();
+        if state == AlertsState::Active {
+            if let Some(book) = inner.book.as_mut() {
+                book.mark_caught_up();
+            }
+            if was != AlertsState::Active {
+                audit::alerts_active();
+            }
         }
         self.bump();
     }
@@ -991,7 +1055,9 @@ impl AlertsRuntime {
             let Some(book) = inner.book.as_ref() else {
                 return;
             };
+            // Never a marker after the current time (GitHub #589).
             book.marker(inner.correlator.oldest_pending_us())
+                .min(self.now_us())
         };
         if marker == flush.last_written {
             flush.pending = false;
@@ -1045,7 +1111,7 @@ impl AlertsRuntime {
                 return Err(AckRefusal::Unavailable);
             };
             match book.acknowledge(epoch, through) {
-                Ok(()) => {}
+                Ok(()) => book.bound_acknowledged_to(self.now_us()),
                 Err(BookError::StaleView) => return Err(AckRefusal::StaleView),
                 Err(BookError::BeyondNewest | BookError::Overflow) => {
                     return Err(AckRefusal::BeyondNewest)
@@ -1070,6 +1136,7 @@ impl AlertsRuntime {
             let Some(book) = inner.book.as_mut() else {
                 break;
             };
+            book.observe_clock(now_us);
             match book.record(attempt) {
                 Err(_) => {
                     overflow = true;
@@ -1078,7 +1145,13 @@ impl AlertsRuntime {
                 Ok(Recorded::Discarded) => {}
                 Ok(Recorded::Kept) => {
                     changed = true;
-                    if self.live_sink.is_some() && is_live(attempt.at_us, book.started_us(), now_us)
+                    if self.live_sink.is_some()
+                        && is_pushable(
+                            attempt.at_us,
+                            book.live_floor_us(),
+                            now_us,
+                            book.caught_up(),
+                        )
                     {
                         live.push(attempt);
                     }
@@ -1116,13 +1189,48 @@ impl AlertsRuntime {
     }
 }
 
-/// Lock-screen coverage: at least one configured path is a regular file (no path is ever
-/// echoed; a stat failure counts as absent).
-fn coverage_of(programs: &[String]) -> LockScreenCoverage {
+/// The canonical form of a lock-screen path when it is a regular file usable as an `_EXE`
+/// value (valid UTF-8, no control byte, no ` (deleted)` suffix); `None` otherwise.
+fn canonical_program(path: &str) -> Option<String> {
+    let canonical = std::fs::canonicalize(path).ok()?;
+    if !std::fs::metadata(&canonical).is_ok_and(|m| m.is_file()) {
+        return None;
+    }
+    let canonical = canonical.into_os_string().into_string().ok()?;
+    let usable = !canonical.ends_with(crate::journal::EXE_DELETED_SUFFIX)
+        && !canonical.bytes().any(|b| b < 0x20 || b == 0x7f);
+    usable.then_some(canonical)
+}
+
+/// The trusted lock-screen `_EXE` values (security review 2026-11-10 batch 13, GitHub #590):
+/// every configured entry (at most `MAX_LOCK_SCREEN_PROGRAMS`) followed, when it resolves to
+/// a regular file, by its canonical path (not repeated when equal). journald's `_EXE` is the
+/// kernel-resolved path, so a symlink, a usr-merge alias, `//` or `/./` can only match
+/// through its canonical form; the raw entry stays (harmless, and usable once it appears).
+/// Resolved once per start: a symlink re-pointed later is followed at the next start.
+#[must_use]
+pub fn resolve_lock_screen_programs(configured: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(MAX_LOCK_SCREEN_PROGRAMS.saturating_mul(2));
+    for raw in configured.iter().take(MAX_LOCK_SCREEN_PROGRAMS) {
+        out.push(raw.clone());
+        if let Some(canonical) = canonical_program(raw) {
+            if canonical != *raw {
+                out.push(canonical);
+            }
+        }
+    }
+    out
+}
+
+/// Lock-screen coverage (GitHub #590): `Monitored` iff at least one entry is a regular file
+/// equal to its own canonical path (only such a path can equal journald's `_EXE`); no path
+/// is ever echoed; a failure counts as absent.
+#[must_use]
+pub fn lock_screen_coverage(programs: &[String]) -> LockScreenCoverage {
     let monitored = programs
         .iter()
-        .take(MAX_LOCK_SCREEN_PROGRAMS)
-        .any(|path| std::fs::metadata(path).is_ok_and(|m| m.is_file()));
+        .take(MAX_LOCK_SCREEN_PROGRAMS.saturating_mul(2))
+        .any(|path| canonical_program(path).is_some_and(|canonical| canonical == *path));
     if monitored {
         LockScreenCoverage::Monitored
     } else {
@@ -1216,7 +1324,17 @@ fn process_line(
         let Some(mut inner) = runtime.lock_inner() else {
             return false;
         };
-        if entry.realtime_us >= follow.started_us && inner.state == AlertsState::Starting {
+        // Lag (GitHub #588): an `active` view returns to `starting` while the reader reads
+        // entries more than `JOURNAL_LAG_MAX_MS` old, and becomes `active` again at an entry
+        // newer than the spawn and at most half that old (hysteresis), or at an idle tick.
+        let lag_us = runtime.now_us().saturating_sub(entry.realtime_us);
+        let lag_max_us = JOURNAL_LAG_MAX_MS.saturating_mul(1000);
+        if inner.state == AlertsState::Active && lag_us > lag_max_us {
+            runtime.set_state(&mut inner, AlertsState::Starting, None);
+        } else if entry.realtime_us >= follow.started_us
+            && inner.state == AlertsState::Starting
+            && lag_us <= lag_max_us / 2
+        {
             runtime.set_state(&mut inner, AlertsState::Active, None);
         }
         let mut attempts = Vec::new();
@@ -1323,7 +1441,7 @@ pub(crate) async fn run_follower(
         last_seen_us: None,
     };
     loop {
-        runtime.set_coverage(coverage_of(&context.lock_screen_programs));
+        runtime.set_coverage(lock_screen_coverage(&context.lock_screen_programs));
         if let Err(err) = source.probe().await {
             runtime.set_state_locked(AlertsState::Unavailable, Some(reason_of(err)));
             tokio::time::sleep(backoff).await;

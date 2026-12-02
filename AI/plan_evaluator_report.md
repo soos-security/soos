@@ -1,103 +1,88 @@
 # Plan Evaluation Report
-- **Date**: 2026-11-20
-- **Issue**: Security review 2026-11-10, batch 12 — account-keyed admission limits and a first-frame deadline for root peers (GitHub #489; findings #514, #558, #511, #521, #529, #640; no `AI/BACKLOG.md` id)
-- **Branch**: `fix/daemon-admission-limits`
-- **Base commit**: `3f7fbf5`
-- **Spec**: `AI/architect_spec_daemon_admission_limits.md`
+- **Date**: 2026-12-02 (re-evaluation after revision 2)
+- **Issue**: Security review 2026-11-10, batch 13: journal follower filtering and completeness of failed-password alerts (GitHub #490; findings #588 RALR-02, #564 PLOC-01, #587 RALR-01, #589 RALR-03, #590 RALR-04; no `AI/BACKLOG.md` id)
+- **Branch**: `fix/remote-journal-alerts`
+- **Base commit**: `ee96b13`
+- **Spec evaluated**: `AI/architect_spec_remote_journal_alerts.md` (revised for findings F-1 to F-7 of the first evaluation)
 
 ## 1. Coverage Matrix
 
-| Acceptance line (issue regression test or fix line) | Spec element | Status |
+| Acceptance line / verifier caveat | Spec element | Status |
 |---|---|---|
-| #514: six session-less (subordinate) UIDs do not keep a real UID out | §2 bucket of one, DAL3 | Covered |
-| #514: subordinate UIDs cannot fill the evidence store | §2 shared quota key (DAL4) + §4 seat gate (DAL7) + headroom (DAL11) | Covered |
-| #558: request frame reaches the daemon before a slow conversation callback | §3 PAM reorder, DAL6 | Covered |
-| #558: idle root connections closed within a short first-frame window | §3 `first_request_timeout`, DAL5 | Covered (pure function; see F2) |
-| #511 (a): unprivileged self-report without a local seat session stores nothing | §4 step 4, DAL7 | Covered |
-| #511 (b) / #529: a root flood for one target does not starve another target | §4 step 3, DAL8 | Covered |
-| #529: `sshd` events never capture | §4 step 1, DAL9 | Covered |
-| #529: evidence records the originating service | §4 reason `PasswordFailed:<service>`, DAL10 | Covered |
-| Batch "evidence quotas per reason" | §4 `CapHeadroom`, DAL11 | Covered |
-| #521: bounded `warn` lines for a malformed-connection flood | §5, DAL12 | Covered |
-| #640: 1100 foreign sessions (+ `.ref`) and a 5000-byte foreign record do not deny the target | §6, DAL13 | Covered |
-| #640: presence does not skip with `too_many_sessions` for 1100 foreign sessions | §6 `select_seat_sessions`, DAL14 | Covered |
-| #558 deeper: per-real-UID root cap | §9 deferred with rationale | Deferred (accepted) |
+| #490: UID match in the journal query | §2.1 `scoped_follow_args` | Covered |
+| #490: classify setuid `su`/`sudo` by executable before the UID gate | §3 (su only; the exclusion of sudo is justified) | Covered |
+| #490: replay attempts made while the companion was down | §6, documentation only (both #587 verifiers) | Covered as an accepted residual |
+| #490: bound clock steps | §4.1–4.4 | Covered |
+| #490: canonicalise `lock_screen_programs` | §5 | Covered |
+| #588 verifier (a) UID match terms, client gate kept | §2.1 | Covered |
+| #588 verifier (c) liveness from reader lag, not wall-clock age | §2.3 `is_pushable` | Covered (previous F-1) |
+| #588 verifier (d) "reader lagging" state | §2.2 with hysteresis | Covered (previous F-3) |
+| #588 verifier (b) do not count dropped lines | not taken; made unnecessary by (c), because the lag delays a push but no longer suppresses it | Acceptable |
+| #564 verifier: Owner/Root only, forgery in the ADR, pinned sudo loop untouched | §3 | Covered |
+| #564 verifier (audit): separate bucket | §3, rejected with reasons; the up-to-one-hour delay consequence is stated | Covered (previous F-4) |
+| #587 verifier: Docs §2c/§2d/§4 step 2 and the setup hint | §6 | Covered |
+| #589 verifier: future marker, clamp at acknowledgement, flush bound, no wall-clock start comparison | §4 | Covered; proof reworded (previous F-6) |
+| #590 verifier: canonical set, honest coverage, restart needed to follow a re-pointed symlink | §5 | Covered; tempdir note (previous F-5) |
+| Uid sources | §2.1 note | Covered (previous F-7) |
+| Test boundaries | RJA4/5/6 extended, RJA12 added | Covered (previous F-2) |
 
 ## 2. Facts Verified Against Code
 
 | Fact cited by plan | Code location | Actual value | Match |
 |---|---|---|---|
-| Unprivileged permits = capacity - root reserve | `crates/daemon/src/limits.rs` `new` | `8 - 2 = 6` | Yes |
-| Auth reserve first-frame window | `limits.rs` `AUTH_RESERVE_FIRST_REQUEST_TIMEOUT_MS` | 200 ms | Yes |
-| Root first read bounded only by `connection_timeout` | `dispatcher.rs` `read_and_process` | only `AuthReserve` gets the short window | Yes |
-| Default connection timeout | `config.rs` `DEFAULT_CONNECTION_TIMEOUT_MS` | 2500 ms | Yes |
-| PAM callback before nonce and write | `crates/pam/src/ipc.rs` `authenticate_before_with_progress` | connect, `on_connected()`, nonce, write | Yes |
-| Event quota key | `dispatcher.rs` `event_within_quota(peer_uid)` | peer UID only | Yes |
-| Event limiter eviction | `crates/policy/src/rate_limit.rs` `check_and_record` | LRU eviction at capacity | Yes |
-| Evidence caps | `crates/evidence-store/src/config.rs` | 10 per UID, 100 total | Yes |
-| Evidence reason consumers | `grep` over `crates/` | only tests compare `PadFailed`; no consumer parses `PasswordFailed` | Yes |
-| Session scan cap before name filter | `session_policy.rs` `collect_session_records` | index checked before `is_valid_session_id` | Yes |
-| Presence pre-filter cap | `presence/logind.rs` `seat_sessions` | `sessions.len() > MAX_SCANNED_SESSIONS` before the seat filter | Yes |
-| Log macros must not name `password`/`frame`/`image` | `crates/daemon/tests/logging_audit_test.rs` | line-level keyword scan | Yes (constraint for the developer) |
-| Existing `SystemLogind` tests use temp dirs without a users directory | `session_policy_tests.rs`, `session_followups_tests.rs` | expect the full-scan results | Yes: the spec falls back to the full scan when the user record is absent |
+| `follow_args` pinned exactly | `journal.rs:118-137`; `journal_tests.rs:102-160` | unchanged by an appending function | Yes |
+| `JournalctlSource` unit struct | `journal_process_tests.rs:189` | yes | Yes |
+| Follower uid equals `TrustContext::owner_uid` | `main.rs:157` → `server.rs:1015-1020` | same `getuid` value | Yes |
+| "Any other UID" loop uses sudo only | `journal_tests.rs:844-854` | `SUDO_EXE` | Yes |
+| `is_live` pinned, pure | `alerts.rs:800-803`; `push_tests.rs:304-315` | kept unchanged; `is_pushable` is a new function | Yes |
+| `set_state` has the `RuntimeState` (and so the book) in hand | `alerts.rs:952` `fn set_state(&self, inner: &mut RuntimeState, …)`; returns early when unchanged | `mark_caught_up` can run on the transition | Yes |
+| The transition to `Active` precedes classify/record of the same line | `alerts.rs:1219-1226` | yes | Yes (the catching-up line is already pushable) |
+| The push scheduler has no age check of its own | `grep PUSH_MAX_ATTEMPT_AGE_MS src/` → only `is_live` | yes | Yes: `is_pushable` is the only gate |
+| A push payload carries the journal times | `push.rs:595-614, 701-703` `first_unix_ms`/`last_unix_ms` from `at_us` | yes | A late push shows its real time (the verifier's "mark it delayed" is met by the timestamps) |
+| `JOURNAL_IDLE_TICK_MS` / `PUSH_MAX_ATTEMPT_AGE_MS` | `lib.rs:424`, `lib.rs:463` | 2000 / 300 000 | Yes (30 000 and 60 000 fit between them) |
+| No invariant pins the "300 s" wording | `grep "300 s\|recorded live" tests/invariants/src` | no hit | The ADR amendment is free |
+| `starting` page text not pinned | `assets/app.js:820`; `tests/invariants/src/remote_alerts_contract.rs:340-356` | not in the needle list | Yes |
 
 ## 3. Pillar Analysis
 
-### Pillar 1 — Architecture & threat model
-- Failure scenario considered: an administrator gives a regular account a subordinate range that
-  covers its own UID; that account is then bucketed with subordinate UIDs (one connection) and
-  loses face unlock while a preview client is open.
-- Result: FINDING (minor, F1). Documented residual; shadow's defaults (`SUB_UID_MIN` 100000) never
-  produce it.
-- Failure scenario considered: subordinate ranges served by NSS (`subid: sss`) are invisible to
-  the parser, so DIPCC-01 stays open on such hosts.
-- Result: FINDING (minor, F3). Documented residual in the ADR.
+### Pillar 1: Architecture & threat model
+- **Scenario A: the 24 h replay pushed by `is_pushable`.** The first follower replays with `Since(now − 24 h)`. Every replayed entry has `at_us < started_us = live_floor_us` (no backward step), so `at_us >= floor` fails and the entry is never pushable. This holds whether `caught_up` is true or false.
+  - The dangerous case is an idle tick firing in the middle of the replay: a slow `journalctl` scan of a large journal pauses for more than 2 s. That tick sets `caught_up` early. The floor still excludes the remaining replay lines, so they are recorded but not pushed.
+  - A pending replay check that the correlator resolves later keeps its own pre-start `at_us`, which the floor also excludes. PASS.
+- **Scenario B: the owner's pre-start login typos.** Typos at the greeter or tty happen before the user manager starts the service, so `at_us < started_us`, and the floor excludes them. This satisfies the #587 verifier caveat ("must exclude the owner's own failed logins from the login that started the service"). PASS.
+- **Scenario C: follower restarts after catch-up** (`caught_up` is never reset).
+  - With `AfterCursor`, the new run reads only entries newer than the last one read. When the previous run caught up, those are post-start entries, so pushing them late is correct (an outage gap).
+  - With the `Since(last seen)` fallback, `skip_through_us` drops everything already seen. PASS.
+- **Scenario D: a backward clock step lowers the floor while `caught_up` is set.** Only entries at or after `Z − 300 s` become pushable, whatever their age. Older replay entries have already been read and are never re-read in this run, and a restart resumes after the cursor or skips through the last seen time. PASS.
+- **Scenario E: an attacker forges a flood through the `_EXE=su` group.** Real attempts read late are now still pushed, with their true journal time. Forged lines spend the push budget, which delays genuine pushes by up to about an hour; §3 states this. The view shows `starting` while lagging. PASS.
 
-### Pillar 2 — PAM deadline & concurrency
-- Failure scenario considered: the reorder makes the callback run after a write that already
-  consumed most of the budget; the read still uses the same `ExchangeDeadline`, so the total stays
-  bounded by the clamped `timeout_ms`. A write failure now suppresses the "Looking for face"
-  message, which matches #221 (announce only a lookup that can happen).
-- Result: PASS.
-- Failure scenario considered: a root client other than PAM connects and writes after more than
-  200 ms (for example a GUI started as root that connects early). The GUI, `soos-admin` and the
-  PAM event path all write right after `connect`; a slow client is closed and reconnects.
-- Result: PASS.
+### Pillar 2: PAM deadline & concurrency
+- `crates/pam` is untouched. The new code is one clock read and one bool per line under the existing mutex, with no await under the lock. PASS.
 
-### Pillar 3 — Panic safety & fail-closed
-- Failure scenario considered: the new user-record reader returns an empty list for an oversized
-  or malformed record, turning an error into "no session" — that would still deny (fail closed),
-  but the spec requires `LogindError` (denial `logind_unavailable`) for oversized records and
-  more than `MAX_SCANNED_SESSIONS` IDs.
-- Result: PASS.
-- Failure scenario considered: the full-scan fallback when the user record is absent lets the
-  attacker force the old path. The record is written by logind for every user that owns a session,
-  so its absence means the target owns no session and is denied anyway.
-- Result: PASS.
+### Pillar 3: Panic safety & fail-closed
+- **Hysteresis.** Leaving lag requires `lag ≤ 30 s` and an entry at or after the run start (or an idle tick). Entering lag requires `lag > 60 s`. A reader hovering around 60 s toggles at most once per excursion. RJA4 pins this with alternating entries 59.9 s and 60.1 s old.
+- **Fail direction.** Every change errs towards more alerts or pushes, or towards an honest `starting`.
+- **Hysteresis and existing tests.** Every existing `Starting → Active` transition triggered by a line uses an entry about 0 s old (test 28, block 1, the restart/cursor test, push and android setups), or happens through an idle tick. PASS.
 
-### Pillar 4 — Dependencies
-- No new crate. Result: PASS.
+### Pillar 4: Dependencies
+- No new crate. `forbid(unsafe_code)` is unchanged. PASS.
 
-### Pillar 5 — Data confidentiality
-- Failure scenario considered: the service name embedded in the evidence reason carries
-  attacker-chosen bytes. It comes from a root PAM process or from the reporting user itself, is
-  reduced to `[A-Za-z0-9._-]`, bounded to 64 bytes and only stored inside the encrypted record.
-- Result: PASS.
+### Pillar 5: Data confidentiality
+- Nothing new is logged. Canonical paths stay in memory. Late pushes carry only the existing payload fields. PASS.
 
-### Pillar 6 — Test integrity
-- Failure scenario considered: tests run unprivileged, so the root first-frame window and the
-  root event quota cannot be reached through a real socket.
-- Result: FINDING (minor, F2). The spec routes both decisions through pure units
-  (`first_request_timeout`, `EventGate`) that the dispatcher calls verbatim; DAL5 and DAL8 test
-  those units with `peer_uid = 0`. No existing test is modified.
+### Pillar 6: Test integrity
+- **Existing push tests that expect an old attempt after `active` not to be pushed.** The only one is `push_server_tests` test 28 (`test_rwp_live_attempt_sends_one_coalesced_notification`, lines 1079-1086). After `setup` has reached `active`, it pushes `lock_screen_failure(start_us − 1 h)` and `sudo_failure(start_us − 61 min)`. Here `start_us` is "now" after `setup`, which is later than the book's `started_us`, so both lines are earlier than the floor and `is_pushable` stays false. `t.count() == 0` therefore still holds, and the later count of 2 calls (one per subscription for the three live failures) is unchanged.
+- **Other push tests.** `android_push_tests.rs:488`, `offline_server_tests.rs:1000` and `push_server_tests::sudo_burst` (line 414) push only fresh entries. `push_tests` checks only the pure `is_live` rule (kept). No test asserts that an attempt after the start that is more than 300 s late is *not* pushed.
+- **Alerts server tests.** None has a live sink that observes pushes. The lag and hysteresis analysis of the first evaluation still holds: old entries arrive while the view is `starting`, or the test waits through an idle tick.
+- **Test power.** RJA12 fails against "push whenever caught up, ignoring the floor" (a replayed pre-start line read after `active` must not be pushed). It also fails against "reset `caught_up` when lagging" (a late line while lagging must be pushed). RJA6's `is_pushable` truth table covers `caught_up = false` together with an old attempt. RJA4 and RJA5 pin the `>` boundaries. PASS.
 
 ## 4. Findings
-- **[MINOR] F1** Owner UID inside a subordinate range is bucketed — record as residual in the ADR.
-- **[MINOR] F2** Root-only paths are tested through pure units, not sockets — keep the dispatcher
-  wiring a one-line call into those units so the unit tests cover the decision.
-- **[MINOR] F3** NSS-provided subordinate ranges are not read — record as residual.
-- **[MINOR] F4** The `PasswordFailed` evidence reason becomes `PasswordFailed:<service>`; document
-  it in `Docs/DAEMON.md` §1.4.
+
+- **[MINOR] N-1: documentation drift in §2d and the alerts ADR wording.** `Docs/REMOTE_COMPANION.md` §2d says "Only attempts recorded live (not the 24 h replay at start)". The spec's §9 names only the ADR amendment and §2c. Also update §2d so that it says a push can arrive late, with its real time, once the view has caught up, and that the 300 s bound applies only before the first catch-up. The traceability agent can do this; no plan change is needed.
+- **[MINOR] N-2: RJA12 should name the "idle tick during replay" case.** A scripted replay pauses for more than `JOURNAL_IDLE_TICK_MS`, so the view becomes `active` and `caught_up` is set. More pre-start lines then arrive. They must be recorded but not pushed. This pins the floor as the only replay guard after an early catch-up. This is a test-contract addition, not a plan change.
+- **[OBSERVATION, pre-existing, out of scope]** After a backward clock step, a follower restart that falls back to `Since(last seen)` sets `skip_through_us` to the pre-step maximum. Post-step entries at or below it would be skipped (`alerts.rs:1201-1205`). This only happens when the cursor is refused right after a step. It predates this batch. Note it in the ADR as a residual or file a follow-up; it does not block this plan.
+
+Previous findings F-1 (MAJOR) and F-2 to F-7 (MINOR) are all resolved by revision 2.
 
 ## 5. Verdict
 VALIDATION_VERDICT: APPROVED
