@@ -4213,3 +4213,10 @@ mod remote_owner_reachability_contract;
 /// batch 13; spec AI/architect_spec_remote_journal_alerts.md; row RJA11).
 #[cfg(all(test, unix))]
 mod remote_journal_alerts_contract;
+
+/// Key protection at rest and the rekey path: honest encryption-at-rest and hibernation
+/// documentation, page locking in the root CLIs, the shared key lock, no silent key minting,
+/// purge of staged keys and the ADR (GitHub #494, security review 2026-11-10 batch 17; refs
+/// #501, #572, #635; spec AI/architect_spec_key_protection.md; rows KPR15-KPR19).
+#[cfg(all(test, unix))]
+mod key_protection_contract;
