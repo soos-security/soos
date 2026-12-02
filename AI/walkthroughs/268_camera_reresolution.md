@@ -63,6 +63,17 @@ breaking fix: suspend face authentication after a camera re-resolution until a p
 - `ir_liveness.rs`: `rgb_is_achromatic`, `ACHROMATIC_CHANNEL_TOLERANCE` (8),
   `MAX_ACHROMATIC_SAMPLES` (4096), `PadInputModality::for_frame_content`; `pipeline.rs` uses it
   in `process_frame` and the analysis path. `Rgb24` keeps the format rule.
+- CI follow-up: the V5 latency contract (`bench_tests::test_pipeline_latency_budget_under_150ms_p95`,
+  run only with `SOOS_LATENCY_BENCH=1`) feeds a uniform grey YUYV frame (`Frame::new`, stamp
+  `Unknown`) with a centred mock face and a live mock PAD. The content rule routed it to the IR
+  policy; the primary PAD crop of a uniform frame has a luma standard deviation of 0, so
+  `evaluate_ir_gate` returned `LowContrast` and `process_frame` returned
+  `IrLivenessGateFailed`. Fix in `for_frame_content`: an `Unknown`-stamped frame whose every pixel
+  is identical (`rgb_is_uniform`, new, full scan with early exit) keeps the format rule, because
+  uniform content is no sensor evidence and holds no face for a real detector. An `Rgb` stamp
+  never gets the exception (CRR17 flat frame still `LowContrast`), and any non-uniform
+  achromatic frame still takes the IR policy. Regression tests CRR23
+  (`uniform_content_modality_tests.rs`).
 
 ## 3. Verification
 
@@ -72,6 +83,7 @@ breaking fix: suspend face authentication after a camera re-resolution until a p
 | `cargo clippy -p soos-camera-v4l -p soos-daemon -p soos-vision --all-targets --all-features -- -D warnings` | green |
 | `cargo test -p soos-invariants` | 1004 passed |
 | `cargo fmt --all --check` | green |
+| CI follow-up: `SOOS_LATENCY_BENCH=1 cargo test -p soos-vision --all-features`, `cargo clippy -p soos-vision --all-targets --all-features -- -D warnings` | green (bench V5 included) |
 
 TDD red: on `ee96b13` the new tests failed to compile on the missing API only
 (`identity_changes`, `bus_info`, `image_controls`, `resolve_for`, `resolve_camera_device_matching`,

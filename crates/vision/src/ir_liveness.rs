@@ -83,6 +83,18 @@ pub fn rgb_is_achromatic(rgb: &[u8]) -> bool {
     })
 }
 
+/// `true` when an RGB24 buffer holds at least one pixel and every pixel equals the first one
+/// (content without any spatial information). The whole buffer is scanned, stopping at the first
+/// differing pixel, so a single varying pixel always decides; a length that is not a multiple of
+/// 3 is never uniform.
+pub fn rgb_is_uniform(rgb: &[u8]) -> bool {
+    let (pixels, rest) = rgb.as_chunks::<3>();
+    match pixels.split_first() {
+        Some((first, others)) if rest.is_empty() => others.iter().all(|pixel| pixel == first),
+        _ => false,
+    }
+}
+
 /// Colour modality of the pixels handed to the PAD stage, derived from the source pixel format
 /// and the sensor classification (see [`PadInputModality::for_source`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +141,14 @@ impl PadInputModality {
     /// [`PadInputModality::Monochrome`]. An IR node classified `Rgb` or `Unknown` from its
     /// metadata therefore still takes the IR policy (fail closed toward the stricter policy).
     /// `Rgb24` keeps the format rule: no near-infrared UVC node streams RGB24.
+    ///
+    /// A frame stamped [`SensorType::Unknown`] (no classifier ran: [`Frame::new`] default,
+    /// synthetic and mock sources, a node with no format and no hint) whose every pixel is
+    /// identical ([`rgb_is_uniform`]) keeps the format rule: a uniform frame carries no sensor
+    /// evidence (any colour sensor yields neutral chroma on a uniform grey scene) and holds no
+    /// face for a real detector, so the content rule has nothing to decide on. A frame stamped
+    /// [`SensorType::Rgb`] (a classified colour node, the exact #633 surface) never gets this
+    /// exception, and any non-uniform achromatic frame takes the IR policy whatever its stamp.
     pub fn for_frame_content(frame: &Frame, rgb: &[u8]) -> Self {
         let modality = Self::for_frame(frame);
         if modality.is_monochrome() {
@@ -136,7 +156,8 @@ impl PadInputModality {
         }
         match frame.format {
             PixelFormat::Yuyv | PixelFormat::Nv12 | PixelFormat::Mjpeg
-                if rgb_is_achromatic(rgb) =>
+                if rgb_is_achromatic(rgb)
+                    && !(frame.sensor_type == SensorType::Unknown && rgb_is_uniform(rgb)) =>
             {
                 Self::Monochrome
             }
