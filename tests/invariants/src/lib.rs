@@ -4234,3 +4234,10 @@ mod key_sealing_contract;
 /// AI/architect_spec_repo_hygiene.md; rows RH1, RH2, RH6, RH7, RH10).
 #[cfg(all(test, unix))]
 mod repo_hygiene_contract;
+
+/// Fast build and test loop for agents and contributors, and the crate-granularity rule:
+/// `CLAUDE.md` imports `AGENTS.md`, the mandatory loop and granularity sections, the developer
+/// guide, the shared facts, the architect checklist and the ADR (GitHub #670, #671; spec
+/// AI/architect_spec_agent_build_guide.md; rows BL1-BL6).
+#[cfg(all(test, unix))]
+mod build_loop_contract;

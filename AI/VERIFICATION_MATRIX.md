@@ -3461,3 +3461,16 @@ Owner decision of 2026-12-02: canonical repository URLs, model SHA-256 values co
 | RH8 | A `.cargo/config.toml` or `.cargo/config` in the checkout or a parent directory is refused by the preflight (exit 2, path named, nothing run or written); the build user's own `~/.cargo/config.toml` is accepted at `0644` and refused when group-writable | `soos-invariants::setup_contract::test_rh8_cargo_config_above_or_in_the_checkout_is_refused_before_build` | ✅ Verified |
 | RH9 | Started as the user, the build sees no inherited `CARGO_HOME`, `RUSTUP_HOME`, `RUSTFLAGS` (nor `CARGO_BUILD_TARGET`), keeps `--locked`; both flows pin `RUSTC_WRAPPER=`/`RUSTC_WORKSPACE_WRAPPER=`; the ancestor check runs before the build | `soos-invariants::setup_contract::test_rh9_user_flow_build_gets_a_clean_cargo_environment`; SET12 (root flow) unchanged and green | ✅ Verified |
 | RH10 | The ADR records the owner decision, the delivered items, the residuals and the deferred items | `soos-invariants::repo_hygiene_contract::test_rh10_adr_records_scope_and_deferrals` | ✅ Verified |
+
+## Component: `agent-build-guide` (GitHub #670 and the rule part of #671; no backlog id, `chore/agent-build-guide`, walkthrough 275)
+
+Owner decision of 2026-12-02: document the fast build and test loop for agents and contributors, and the crate-granularity rule, in the files every agent reads first.
+
+| ID | Criterion | Evidence | Status |
+|---|---|---|---|
+| BL1 | `CLAUDE.md` exists and its first non-empty line is `@AGENTS.md` | `soos-invariants::build_loop_contract::test_bl1_claude_md_imports_agents_md` | ✅ Verified |
+| BL2 | `AGENTS.md` "Fast Build and Test Loop (MANDATORY)" names the per-crate commands, the full CI gate, one heavy build at a time, no short `timeout`, and the `RUSTC_WRAPPER` boundary of the root build | `soos-invariants::build_loop_contract::test_bl2_agents_md_has_the_mandatory_fast_build_and_test_loop` | ✅ Verified |
+| BL3 | `AGENTS.md` "Crate Granularity (MANDATORY)" requires a crate per domain, the 20,000-line split threshold, the forbid-unsafe registration, the crate doc page and the `--timings` evidence | `soos-invariants::build_loop_contract::test_bl3_agents_md_has_the_crate_granularity_rule` | ✅ Verified |
+| BL4 | `Docs/DEVELOPMENT_WORKFLOW.md` section 11 documents the loop for humans; `project-facts.md` states the per-crate commands | `soos-invariants::build_loop_contract::test_bl4_developer_guide_and_shared_facts_document_the_loop` | ✅ Verified |
+| BL5 | The architect checklist applies the crate-granularity rule | `soos-invariants::build_loop_contract::test_bl5_architect_checklist_applies_crate_granularity` | ✅ Verified |
+| BL6 | The ADR records the decision and what it leaves to #669 and the #671 splits | `soos-invariants::build_loop_contract::test_bl6_adr_records_the_loop_and_the_granularity_rule` | ✅ Verified |
