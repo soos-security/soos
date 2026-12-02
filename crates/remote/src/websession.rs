@@ -2,10 +2,13 @@
 //! §4.3). Named `websession` because `session.rs` already means logind sessions.
 //!
 //! Only SHA-256 of a token is ever stored; the token itself exists once, in the
-//! `Set-Cookie` of the login that created it. At most `MAX_WEB_SESSIONS` records, never
-//! evicted; a record expires `WEB_SESSION_IDLE_MS` after its last request-level use or
-//! `WEB_SESSION_ABSOLUTE_MS` after its creation, whichever comes first. Every lookup compares
-//! every record in constant time.
+//! `Set-Cookie` of the login that created it. At most `MAX_WEB_SESSIONS` records; a record
+//! expires `WEB_SESSION_IDLE_MS` after its last request-level use or
+//! `WEB_SESSION_ABSOLUTE_MS` after its creation, whichever comes first. On a full table, a new
+//! login of the same passkey takes over that passkey's least recently used record idle for at
+//! least `WEB_SESSION_EVICT_IDLE_MS` (review XDOS-02: a record whose cookie was lost with an app
+//! process can no longer be signed out); a record of another passkey, or one used within that
+//! time, is never evicted. Every lookup compares every record in constant time.
 
 use std::fmt;
 use std::time::Duration;
@@ -18,7 +21,7 @@ use zeroize::Zeroizing;
 use crate::webauthn::{b64url_decode, b64url_encode};
 use crate::{
     MAX_WEB_SESSIONS, SESSION_COOKIE_ATTRIBUTES, SESSION_COOKIE_NAME, SESSION_TOKEN_BYTES,
-    WEB_SESSION_ABSOLUTE_MS, WEB_SESSION_IDLE_MS,
+    WEB_SESSION_ABSOLUTE_MS, WEB_SESSION_EVICT_IDLE_MS, WEB_SESSION_IDLE_MS,
 };
 
 /// Length of the base64url (unpadded) cookie value of a `SESSION_TOKEN_BYTES` token.
@@ -90,8 +93,11 @@ impl WebSessionStore {
         Self::default()
     }
 
-    /// Purges expired records; when the store is still full, [`WebSessionError::TooMany`]
-    /// (never evicts); otherwise stores the token hash and returns the cookie value.
+    /// Purges expired records; when the store is still full, evicts the least recently used
+    /// record of the same `credential_hash` idle for at least `WEB_SESSION_EVICT_IDLE_MS`, or
+    /// refuses with [`WebSessionError::TooMany`] when there is none; then stores the token
+    /// hash and returns the cookie value. Only called after a verified assertion of that
+    /// passkey (a fresh user verification of the same principal).
     ///
     /// # Errors
     ///
@@ -105,7 +111,13 @@ impl WebSessionStore {
         let token = Zeroizing::new(token);
         self.records.retain(|r| r.is_live(now));
         if self.records.len() >= MAX_WEB_SESSIONS {
-            return Err(WebSessionError::TooMany);
+            let victim = self.idle_record_of(now, &credential_hash);
+            match victim {
+                Some(index) if index < self.records.len() => {
+                    self.records.remove(index);
+                }
+                _ => return Err(WebSessionError::TooMany),
+            }
         }
         self.records.push(WebSessionRecord {
             token_hash: sha256(token.as_slice()),
@@ -148,6 +160,28 @@ impl WebSessionStore {
             record.last_used = now;
         }
         Some(record.token_hash)
+    }
+
+    /// Whether a record with `token_hash` exists (live, or expired and not yet purged).
+    #[must_use]
+    pub fn contains(&self, token_hash: &[u8; 32]) -> bool {
+        self.position(token_hash).is_some()
+    }
+
+    /// Index of the least recently used record of `credential_hash` idle for at least
+    /// `WEB_SESSION_EVICT_IDLE_MS` (every record's credential compared in constant time).
+    fn idle_record_of(&self, now: Instant, credential_hash: &[u8; 32]) -> Option<usize> {
+        let min_idle = Duration::from_millis(WEB_SESSION_EVICT_IDLE_MS);
+        let mut victim: Option<(usize, Instant)> = None;
+        for (index, record) in self.records.iter().enumerate() {
+            let same = bool::from(record.credential_hash.ct_eq(credential_hash));
+            let idle = now.saturating_duration_since(record.last_used) >= min_idle;
+            let older = victim.is_none_or(|(_, used)| record.last_used < used);
+            if same && idle && older {
+                victim = Some((index, record.last_used));
+            }
+        }
+        victim.map(|(index, _)| index)
     }
 
     /// Removes the record (logout); idempotent.

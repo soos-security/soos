@@ -80,7 +80,7 @@ use crate::alerts::{run_follower, AckRefusal, AlertSettings, AlertsRuntime, Aler
 use crate::assets::asset;
 use crate::audit;
 use crate::auth::{
-    decode_assertion, decode_register_options, decode_registration, system_random,
+    decode_assertion, decode_register_options, decode_registration, system_random, AnonymousPermit,
     AssertionFailure, AuthState, BodyReadGuard, Capacity, FunnelStreamGuard, LimitKey,
     RandomSource, Verified,
 };
@@ -118,8 +118,8 @@ use crate::push::{
 };
 use crate::routes::{
     accepts_body, allow_header, camera_stream_token, check_alerts_ack_csrf, check_auth_csrf,
-    check_camera_csrf, check_lock_csrf, check_push_csrf, check_unlock_csrf, is_funnel_public,
-    parse_alerts_ack_headers, route, Route, ASSET_LINKS_PATH,
+    check_camera_csrf, check_lock_csrf, check_push_csrf, check_read_fetch_metadata,
+    check_unlock_csrf, is_funnel_public, parse_alerts_ack_headers, route, Route, ASSET_LINKS_PATH,
 };
 use crate::session::{select_session, SessionProps};
 use crate::status::{status_from, view_changed, Reading, StatusView};
@@ -1262,7 +1262,8 @@ fn served_linger() -> Duration {
     Duration::from_millis(RESPONSE_WRITE_TIMEOUT_MS)
 }
 
-/// The lingering bound of a refusal before classification or of a refused Funnel request.
+/// The lingering bound of a refusal before classification, of a refused Funnel request, and of
+/// any Funnel response without a web session (review RHTTP-01).
 fn refusal_linger() -> Duration {
     Duration::from_millis(FUNNEL_REFUSAL_LINGER_MS)
 }
@@ -1291,11 +1292,12 @@ async fn respond(stream: &mut UnixStream, method: Method, response: &Response) {
     respond_with(stream, method, response, served_linger()).await;
 }
 
-/// Class permits of one connection; every refusal releases them before lingering.
+/// Class permits of one connection; every refusal and every anonymous Funnel response
+/// releases them before lingering.
 #[derive(Default)]
 struct ClassPermits {
     funnel: Option<OwnedSemaphorePermit>,
-    anonymous: Option<OwnedSemaphorePermit>,
+    anonymous: Option<AnonymousPermit>,
     body_read: Option<BodyReadGuard>,
     stream: Option<FunnelStreamGuard>,
 }
@@ -1327,13 +1329,14 @@ impl RequestContext {
     }
 
     /// The limiter key of the unlock, camera and register routes: the caller's own key on the
-    /// tailnet (review PTSN-03), one bucket per web session on Funnel (GitHub #607). The
-    /// dispatcher never routes a session-less Funnel request here; such a request would share
-    /// the all-zero bucket.
+    /// tailnet (review PTSN-03), one bucket per web session on Funnel (GitHub #607, review
+    /// RWAN-01). A Funnel request without a session never reaches these routes (they are not
+    /// Funnel-public); should one, it falls back to its anonymous bucket.
     fn unlock_key(&self) -> LimitKey {
-        match self.tailnet {
-            Some(caller) => LimitKey::Tailnet(caller),
-            None => LimitKey::FunnelSession(self.session.unwrap_or([0u8; 32])),
+        match (self.tailnet, self.session) {
+            (Some(caller), _) => LimitKey::Tailnet(caller),
+            (None, Some(hash)) => LimitKey::FunnelSession(hash),
+            (None, None) => LimitKey::FunnelAnonymous(self.hint),
         }
     }
 
@@ -1357,8 +1360,11 @@ impl RequestContext {
 }
 
 /// Sends `response` for a request of `class`: a Funnel refusal (status ≥ 400) releases every
-/// class permit first and lingers at most `FUNNEL_REFUSAL_LINGER_MS`; anything else keeps the
-/// served-response linger.
+/// class permit first and lingers at most `FUNNEL_REFUSAL_LINGER_MS`; a served Funnel response
+/// without a web session (it holds an anonymous permit) releases every class permit once its
+/// bounded write is done and lingers at most `FUNNEL_REFUSAL_LINGER_MS` too, so that a client
+/// that never closes holds neither an anonymous, a Funnel nor, for long, a global connection
+/// permit (review RHTTP-01, caveat G202-02); anything else keeps the served-response linger.
 async fn answer(
     stream: &mut UnixStream,
     method: Method,
@@ -1369,6 +1375,18 @@ async fn answer(
     if class == PathClass::Funnel && response.status >= 400 {
         permits.release();
         respond_with(stream, method, response, refusal_linger()).await;
+    } else if class == PathClass::Funnel && permits.anonymous.is_some() {
+        let bytes = if method == Method::Head {
+            encode_response_head(response)
+        } else {
+            encode_response(response)
+        };
+        debug!(status = response.status, "response");
+        let written = write_bounded(stream, &bytes).await.is_ok();
+        permits.release();
+        if written {
+            finish(stream, refusal_linger()).await;
+        }
     } else {
         respond(stream, method, response).await;
     }
@@ -1510,6 +1528,12 @@ async fn handle_connection<S: SessionSource>(
 
     let resolved = route(method, &parsed.head.path);
     debug!(?resolved, "request");
+    if let Err(err) = check_read_fetch_metadata(&parsed.head, resolved) {
+        debug!(%err, "cross-site read refused");
+        let response = Response::json(403, "forbidden");
+        answer(&mut stream, method, &response, class, &mut permits).await;
+        return;
+    }
     let mut session = None;
     if class == PathClass::Funnel {
         let touch = match resolved {
@@ -1532,7 +1556,7 @@ async fn handle_connection<S: SessionSource>(
             return;
         }
         if session.is_none() {
-            match shared.capacity.enter_anonymous() {
+            match shared.capacity.enter_anonymous_from(hint) {
                 Ok(permit) => permits.anonymous = Some(permit),
                 Err(_) => {
                     debug!("anonymous funnel capacity reached");
@@ -1593,7 +1617,7 @@ async fn handle_connection<S: SessionSource>(
                     }
                 }
             }
-            serve_stream(stream, Arc::clone(&shared), ctx.session).await;
+            serve_stream(stream, Arc::clone(&shared), class, ctx.session).await;
             drop(permits);
             return;
         }
@@ -3082,24 +3106,31 @@ async fn send_event<W: AsyncWrite + Unpin>(
 async fn serve_stream<S: SessionSource>(
     mut stream: UnixStream,
     shared: Arc<Shared<S>>,
+    class: PathClass,
     session: Option<[u8; 32]>,
 ) {
-    let acquired = shared
-        .sse_slots
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-            (n < MAX_SSE_STREAMS).then(|| n.saturating_add(1))
-        });
-    if acquired.is_err() {
-        debug!("stream limit reached");
-        respond(
-            &mut stream,
-            Method::Get,
-            &Response::json(503, "too_many_streams"),
-        )
-        .await;
-        return;
-    }
-    let _slot = SlotGuard(Arc::clone(&shared));
+    // A tailnet stream takes one of `MAX_SSE_STREAMS`; a Funnel stream already holds one of
+    // `MAX_FUNNEL_SSE_STREAMS` (taken by the caller) and never a tailnet slot (review RWEB-01).
+    let _slot = if class == PathClass::Tailnet {
+        let acquired = shared
+            .sse_slots
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < MAX_SSE_STREAMS).then(|| n.saturating_add(1))
+            });
+        if acquired.is_err() {
+            debug!("stream limit reached");
+            respond(
+                &mut stream,
+                Method::Get,
+                &Response::json(503, "too_many_streams"),
+            )
+            .await;
+            return;
+        }
+        Some(SlotGuard(Arc::clone(&shared)))
+    } else {
+        None
+    };
     let _ = shared
         .subscribers
         .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {

@@ -130,6 +130,16 @@ Consequences:
   route never accepts the unlock value and the unlock route never accepts `lock`.
 - Every passkey route (`/api/auth/*`) additionally needs its own `X-Soos-Action` value and an
   `Origin` equal to `https://<rp_id>` (required, not optional).
+- Every API read (`GET`/`HEAD` of `/api/status`, `/api/events`, `/api/auth/state`, `/api/alerts`,
+  `/api/push`, `/api/camera`, `/api/camera/stream/<token>`, `/api/battery`, `/api/offline`,
+  `/api/passkeys`) needs
+  at most one `Sec-Fetch-Site`, equal to `same-origin` or `none`, on both paths; anything else
+  (`same-site`, `cross-site`, an unknown or repeated value) is `403 forbidden`. `/api/events` also
+  needs at most one `Sec-Fetch-Dest`, equal to `empty`, so a navigation or a download never holds
+  an event-stream slot. The tailnet identity header is added to every request of a tailnet node,
+  so without this rule any web page the owner visits could open the event stream as the owner
+  and hold its slots (review RWEB-01, GitHub #615). The page and its assets stay reachable from a
+  link; clients that send no fetch metadata (the Android app, Shortcuts, `curl`) are unaffected.
 - Nothing about a request is logged: no identity, no `Host`, no path, no header value, no
   session id, no challenge, cookie, credential id, public key, user handle or enrollment code.
   Denials log their reason class only, at `debug`. The audit lines (target
@@ -324,7 +334,13 @@ allow_unlock = true               # optional, section 2a
 3. With the VPN off, open the same address in the browser or the installed web app: *Sign in
    with your passkey* creates a web session (cookie `__Host-soos_session`, `Secure`, `HttpOnly`,
    `SameSite=Strict`, 15 min idle, 8 h at most, at most 4 sessions, stored on the PC only as a
-   hash). Status, events and lock then work as on the tailnet; unlock asks for the passkey again.
+   hash). When the 4 sessions are taken, a new sign-in with a passkey takes over the least
+   recently used session of that same passkey that has been idle for at least a minute
+   (`WEB_SESSION_EVICT_IDLE_MS` = 60 000 ms in `crates/remote/src/lib.rs`): a session whose
+   cookie was lost (the Android app keeps it in memory only, and a killed app process cannot sign
+   out) no longer locks the owner out for 15 minutes. A session of another passkey, or one used
+   within the last minute, is never taken over; the refusal is then `429 too_many_sessions`
+   ("Too many signed-in devices, wait a minute and retry"; review XDOS-02, GitHub #641). Status, events and lock then work as on the tailnet; unlock asks for the passkey again.
    Sign-in names no credential (discoverable passkey, so the phone may offer a picker); the
    unlock and camera-start ceremonies, which already need a session or an allowed tailnet
    identity, name the registered passkeys (`allow_credentials`) so the phone goes straight to its
@@ -337,11 +353,22 @@ Rules on the Funnel path (requests carrying `Tailscale-Funnel-Request: ?1`):
   and `POST /api/auth/logout` are reachable; status, events, lock and unlock answer
   `403 {"result":"login_required"}`; the register routes answer `403 forbidden`;
 - limits: 10 challenges per minute and 5 failures per 5 minutes per limiter key (each allowed tailnet login,
-  signed-in Funnel owner, each anonymous client address; review finding PTSN-03, #584: a second
+  each Funnel web session, each anonymous client address; review finding PTSN-03, #584: a second
   allowed login cannot lock the owner's login out, and each allowed login has its own 4 pending
   unlock and 4 pending camera challenges; devices that share one login share its key), at most 8 of the 16 connections for
-  Funnel, 4 of them anonymous, 2 anonymous request bodies, 2 Funnel event streams; a refused
-  request is `503 busy` and never counts as a failure;
+  Funnel, 4 of them anonymous and at most 2 of those from one client address
+  (`MAX_ANONYMOUS_FUNNEL_CONNECTIONS_PER_HINT`), 2 anonymous request bodies, 2 Funnel event
+  streams (`MAX_FUNNEL_SSE_STREAMS`, a cap of their own: they never take one of the 4 tailnet
+  streams); a refused request is `503 busy` and never counts as a failure;
+- a response to a caller without a session releases its Funnel and anonymous slots as soon as it
+  is written and closes within 100 ms, so one Internet client that never reads or closes its
+  responses cannot keep the owner's sign-in out (review RHTTP-01, GitHub #600);
+- one web session cannot lock or exhaust another: the limiter key is per session and exists only
+  while that session does, and the Funnel unlock challenges are counted per session (at most 4
+  pending each, `MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES` = 16 in total; GitHub #607, review
+  RWAN-01, GitHub #614). The Funnel camera-view challenge pool is still shared (4 pending): a
+  stolen session cookie can keep it full and so delay the owner's camera view, never unlock or
+  watch;
 - removing a passkey (`soos-remote passkeys remove N`) ends the sessions it opened at their next
   request or keep-alive;
 - **Sign out** also turns off this phone's notifications (review finding RWEB-02, #616): before
@@ -1906,7 +1933,7 @@ nothing is written.
 |---|---|
 | `GET /`, `/index.html`, `/app.js`, `/style.css`, `/manifest.webmanifest`, `/icon.svg`, `/apple-touch-icon.png`, `/icon-192.png`, `/icon-512.png`, `/icon-maskable-512.png`, `/badge-96.png` | the embedded page (strict CSP `default-src 'self'`, no inline script, no CDN) |
 | `GET /api/status` | `200 application/json` `{state, active, idle, idle_since_unix_s, checked_unix_ms}`; one fresh logind read |
-| `GET /api/events` | `200 text/event-stream`; first event = the stream's own fresh read; then an event on every change and a keep-alive at least every 15 s; `503` beyond 4 streams; closed after 30 min (the browser reconnects). With the battery level on, an `event: battery` follows the first status (and alerts) event, then one on every change of the battery view (section 2g) |
+| `GET /api/events` | `200 text/event-stream`; first event = the stream's own fresh read; then an event on every change and a keep-alive at least every 15 s; `503` beyond 4 tailnet streams or 2 Funnel streams, `403 forbidden` for a cross-site request (section 2); closed after 30 min (the browser reconnects). With the battery level on, an `event: battery` follows the first status (and alerts) event, then one on every change of the battery view (section 2g) |
 | `POST /api/lock` | `202 {"result":"lock_requested"}`, `403 lock_disabled` (`allow_lock = false`) / `lock_tailnet_only` (`allow_lock_funnel = false`, Funnel), `409 no_session` / `already_locked`, `429 rate_limited` (one lock per 2 s and per caller: the tailnet, or one Funnel web session), `503 unavailable`; every accepted lock logs `remote lock requested` |
 | `POST /api/unlock` | JSON assertion body (section 2a). `403 unlock_disabled` (default, or the kill switch), `403 passkeys_not_configured`, `403 passkey_required` (no body), `403 passkey_rejected`, `400 bad_request`, `413 body_too_large`, `202 {"result":"unlock_requested"}`, `409 no_session` / `already_unlocked`, `429 rate_limited` (one unlock per 2 s, independent of the lock; or the failure lockout), `503 unavailable` / `store_unavailable` |
 | `GET /api/auth/state` | `{"mode":"tailnet"\|"funnel","authenticated",…}`; an anonymous Funnel caller gets only `{"mode":"funnel","authenticated":false}` |
@@ -1969,7 +1996,8 @@ reason classes.
 | `POST /api/lock` answers `403 lock_disabled` / `lock_tailnet_only` | `allow_lock = false`, or `allow_lock_funnel = false` on a Funnel request | Section 5 |
 | `POST /api/unlock` answers `403 unlock_disabled` | `allow_unlock` is absent or `false` | Section 2a, if you accept its risk |
 | "Unlock requested…" then "The desktop did not confirm the unlock (LockedHint unchanged)" | logind emitted `Unlock` but the locker ignored it (no `swayidle` `unlock` hook), or the wrapper did not clear `LockedHint` (an unanchored `pkill` also killed the wrapper) | Section 3; check `swayidle` runs with `unlock 'pkill -x -USR1 swaylock'` and the wrapper of `Docs/DISTRIBUTION_DEPLOYMENT.md` §5.5 |
-| `GET /api/events` answers `503` | Four streams are already open (old suspended tabs; two at most over Funnel) | Close other tabs; a stream ends by itself after 30 min |
+| `GET /api/events` answers `503` | Four tailnet streams (or two Funnel streams) are already open (old suspended tabs) | Close other tabs; a stream ends by itself after 30 min. The page keeps polling the status every 15 s meanwhile, so Lock now stays usable |
+| Sign-in answers `429 too_many_sessions` | Four sessions are signed in and none of the same passkey has been idle for a minute | Wait a minute and retry |
 | `POST /api/unlock` answers `403 passkey_required` | The request carried no passkey assertion (an old "Unlock PC" shortcut, section 4) | Unlock from the web page (passkey check) |
 | `403 passkeys_not_configured` | `rp_id` is not set | Section 2b |
 | Funnel page shows the sign-in screen again / `403 login_required` | The web session expired (15 min idle, 8 h at most), was signed out, or its passkey was removed | Sign in with your passkey again |
@@ -2108,7 +2136,9 @@ reason classes.
     administrative opt-in and an audit aid, not a boundary.
   - Whoever can pass the user verification (Face ID, fingerprint or screen lock) on a device
     holding your passkey (iCloud Keychain or Google Password Manager compromise included) can watch the camera; a stolen Funnel cookie alone gives no view, but can call
-    `POST /api/camera/stop` (harmless).
+    `POST /api/camera/stop` (harmless) and can keep the shared Funnel camera-view challenge pool
+    full, delaying the owner's camera view over Funnel (not the tailnet); it can no longer lock
+    the owner's limiter or unlock pool (per-session keys, section 2b).
   - A view holds one of your UID's 2 daemon connections and up to 10 of the 40 preview requests
     per second shared with `soos-gui`: with `soos-gui` open as well, a lock-screen face request
     uses the single auth-reserved connection; a process of your UID can occupy that reserve for

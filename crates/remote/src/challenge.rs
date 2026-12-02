@@ -24,8 +24,8 @@ use tokio::time::Instant;
 use crate::identity::{ClientHint, PathClass, TailnetCaller};
 use crate::{
     CHALLENGE_BYTES, CHALLENGE_TTL_MS, MAX_LOGIN_CHALLENGES_PER_HINT,
-    MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES, MAX_PENDING_CHALLENGES, MAX_PENDING_TAILNET_CHALLENGES,
-    MAX_WEB_SESSIONS, USER_HANDLE_BYTES,
+    MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES, MAX_PENDING_CHALLENGES,
+    MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES, MAX_PENDING_TAILNET_CHALLENGES, USER_HANDLE_BYTES,
 };
 
 /// Ceremony a challenge was issued for. Never rendered as text (invariant RMC-S3).
@@ -273,7 +273,7 @@ impl ChallengeStore {
                     })
                     .count();
                 if of_session >= MAX_PENDING_CHALLENGES
-                    || in_pool >= MAX_PENDING_CHALLENGES.saturating_mul(MAX_WEB_SESSIONS)
+                    || in_pool >= MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES
                 {
                     return Err(ChallengeError::PoolFull);
                 }

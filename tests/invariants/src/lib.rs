@@ -4199,3 +4199,11 @@ mod unit_hardening_contract;
 /// #483, refs #477; spec AI/architect_spec_security_docs.md; rows SDC1-SDC11).
 #[cfg(all(test, unix))]
 mod security_docs_contract;
+
+/// `soos-remote` stays reachable for its owner under load: the web app polls once its event
+/// stream is closed for good, the session-table refusal says to wait, and the documentation,
+/// ADR and walkthrough record the batch (GitHub #482, security review 2026-11-10 batch 5; ADR
+/// 2026-11-20 "Owner Reachability of `soos-remote` Under Load"; spec
+/// AI/architect_spec_remote_owner_reachability.md; rows ROR11-ROR13).
+#[cfg(all(test, unix))]
+mod remote_owner_reachability_contract;

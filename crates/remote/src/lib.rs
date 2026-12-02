@@ -96,7 +96,8 @@ pub const SOCKET_DIR_NAME: &str = "soos-remote";
 pub const SOCKET_FILE_NAME: &str = "remote.sock";
 /// Concurrent connections; further accepted streams are dropped at once.
 pub const MAX_CONNECTIONS: usize = 16;
-/// Concurrent `/api/events` streams; further ones get `503`.
+/// Concurrent tailnet `/api/events` streams; further ones get `503`. Funnel streams have
+/// their own cap, `MAX_FUNNEL_SSE_STREAMS`, and never take one of these (review RWEB-01).
 pub const MAX_SSE_STREAMS: usize = 4;
 /// Largest request head (bytes); larger → `431`.
 pub const MAX_REQUEST_HEAD_BYTES: usize = 8192;
@@ -197,11 +198,15 @@ pub const MAX_CHUNK_SIZE_DIGITS: usize = 8;
 pub const MAX_FUNNEL_CONNECTIONS: usize = 8;
 /// Funnel requests in flight without a valid web session.
 pub const MAX_ANONYMOUS_FUNNEL_CONNECTIONS: usize = 4;
+/// Funnel requests in flight without a valid web session from one client hint, so that one
+/// address never holds every anonymous slot (review RHTTP-01).
+pub const MAX_ANONYMOUS_FUNNEL_CONNECTIONS_PER_HINT: usize = 2;
 /// Concurrent anonymous body reads.
 pub const MAX_ANONYMOUS_BODY_READS: usize = 2;
 /// Concurrent anonymous body reads per client hint.
 pub const MAX_ANONYMOUS_BODY_READS_PER_HINT: usize = 1;
-/// Open SSE streams of Funnel session holders.
+/// Open SSE streams of Funnel session holders (a cap of their own, outside
+/// `MAX_SSE_STREAMS`).
 pub const MAX_FUNNEL_SSE_STREAMS: usize = 2;
 /// Anonymous limiter buckets kept in memory.
 pub const MAX_CLIENT_HINTS: usize = 64;
@@ -227,7 +232,7 @@ pub const CHALLENGE_BYTES: usize = 32;
 pub const CHALLENGE_TTL_MS: u64 = 120_000;
 /// `timeout` sent to the client.
 pub const WEBAUTHN_TIMEOUT_MS: u64 = 120_000;
-/// Pending challenges per authenticated pool.
+/// Pending challenges per authenticated pool (the Funnel unlock pool: per web session).
 pub const MAX_PENDING_CHALLENGES: usize = 4;
 /// Pending challenges of one tailnet unlock or camera-view pool, all callers together: each
 /// allowed login holds at most `MAX_PENDING_CHALLENGES` of them (review PTSN-03, GitHub #584).
@@ -244,6 +249,12 @@ pub const MAX_CREDENTIALS_PATH_LEN: usize = 4096;
 pub const MAX_WEB_SESSIONS: usize = 4;
 /// Web session idle lifetime.
 pub const WEB_SESSION_IDLE_MS: u64 = 900_000;
+/// Idle time after which a login with the same passkey may take over a session on a full
+/// table (least recently used first; review XDOS-02).
+pub const WEB_SESSION_EVICT_IDLE_MS: u64 = 60_000;
+/// Pending Funnel unlock challenges in total (each web session holds at most
+/// `MAX_PENDING_CHALLENGES` of them; review RWAN-01).
+pub const MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES: usize = MAX_PENDING_CHALLENGES * MAX_WEB_SESSIONS;
 /// Web session absolute lifetime (also the cookie `Max-Age`).
 pub const WEB_SESSION_ABSOLUTE_MS: u64 = 28_800_000;
 /// Session token length.
@@ -338,6 +349,10 @@ const _: () = assert!(MAX_FUNNEL_CONNECTIONS < MAX_CONNECTIONS);
 const _: () = assert!(MAX_CONNECTIONS - MAX_FUNNEL_CONNECTIONS >= 8);
 const _: () = assert!(MAX_ANONYMOUS_BODY_READS < MAX_ANONYMOUS_FUNNEL_CONNECTIONS);
 const _: () = assert!(MAX_ANONYMOUS_BODY_READS_PER_HINT <= MAX_ANONYMOUS_BODY_READS);
+const _: () = assert!(MAX_ANONYMOUS_FUNNEL_CONNECTIONS_PER_HINT < MAX_ANONYMOUS_FUNNEL_CONNECTIONS);
+const _: () =
+    assert!(MAX_ANONYMOUS_BODY_READS_PER_HINT <= MAX_ANONYMOUS_FUNNEL_CONNECTIONS_PER_HINT);
+const _: () = assert!(WEB_SESSION_EVICT_IDLE_MS < WEB_SESSION_IDLE_MS);
 const _: () = assert!(MAX_FUNNEL_SSE_STREAMS < MAX_SSE_STREAMS);
 const _: () = assert!(MAX_LOGIN_CHALLENGES_PER_HINT < MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES);
 const _: () = assert!(FUNNEL_REFUSAL_LINGER_MS < RESPONSE_WRITE_TIMEOUT_MS);
@@ -628,6 +643,8 @@ pub const ACTION_CAMERA_STOP: &str = "camera-stop";
 
 // Compile-time relations of the live camera spec §3.2.
 const _: () = assert!(MAX_SSE_STREAMS + MAX_CAMERA_VIEWS < MAX_CONNECTIONS);
+const _: () =
+    assert!(MAX_SSE_STREAMS + MAX_FUNNEL_SSE_STREAMS + MAX_CAMERA_VIEWS < MAX_CONNECTIONS);
 const _: () = assert!(MAX_FUNNEL_SSE_STREAMS + MAX_CAMERA_VIEWS < MAX_FUNNEL_CONNECTIONS);
 const _: () = assert!(
     MIN_CAMERA_MAX_VIEW_S <= DEFAULT_CAMERA_MAX_VIEW_S
