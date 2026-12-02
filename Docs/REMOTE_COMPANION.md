@@ -430,20 +430,37 @@ raw log line reaches the page, an event or a log.
    `pam_unix` lines are trusted. On a host whose locker lives outside `/usr/bin` (for example the
    driftwm `swaylock-plugin` in `~/.local/bin`) this key is **mandatory**: when none of the
    configured paths exists the page shows "Lock screen not monitored — see setup" and lock-screen
-   attempts are not counted (sudo, login and the other sources still are).
+   attempts are not counted (sudo, login and the other sources still are). A symlink (such as
+   `~/.local/bin/swaylock-plugin` pointing to a build output), a usr-merge alias such as
+   `/bin/swaylock`, or a path with `//` or `/./` is resolved once at each service start to the
+   real file, because journald records the resolved program path; a symlink re-pointed later is
+   followed at the next start. "Monitored" means that a configured path, or the file it resolves
+   to, is a regular file (security review 2026-11-10, #590).
 3. `systemctl --user restart soos-remote` (done by you; the unit file itself is unchanged).
 
 **How it works.** The service spawns `/usr/bin/journalctl --follow --output=json` with a fixed
-field list and the match `SYSLOG_FACILITY=10` (environment cleared, no shell, killed with the
-service). It first probes that a root-owned journal entry is visible (2 s bound); the view is
-`starting` while the last 24 hours are replayed and becomes `active` once caught up. A stopped
+field list and the match
+`SYSLOG_FACILITY=10 _UID=0 + SYSLOG_FACILITY=10 _UID=<your uid> + SYSLOG_FACILITY=10 _EXE=/usr/bin/su`
+(environment cleared, no shell, killed with the service): only authpriv lines of root, of your
+account and of the setuid `su` are read, so another account cannot slow the reader down with
+its own log lines (security review 2026-11-10, #588). It first probes that a root-owned journal
+entry is visible (2 s bound); the view is `starting` while the last 24 hours are replayed and
+becomes `active` once caught up. When the reader falls more than 60 s behind the journal (a
+flood of log lines), the view returns to `starting` and the page says
+"Password alerts catching up with the system journal" until it reads a line at most 30 s old, or the journal goes quiet
+for 2 s. A stopped
 reader restarts with a 1 s → 60 s backoff and resumes after the last cursor. One attempt is
 counted per real password check (`unix_chkpwd`), merged with the `pam_unix` failure line of the
 same attempt; attempts refused while `pam_faillock` locked the account are counted separately.
 Trust comes only from journald-set fields (`_UID`, `_EXE`, `_COMM`, `_TRANSPORT`): root-side
-lines, the setuid `sudo`/`su`, and the configured lock-screen programs; lines of other accounts
-and of other programs of yours (for example test binaries that write real
-`pam_unix(swaylock:auth)` lines) are ignored.
+lines, the setuid `sudo`/`su`, and the configured lock-screen programs; lines of other programs
+of yours (for example test binaries that write real `pam_unix(swaylock:auth)` lines) are
+ignored. Lines of other accounts are ignored too, with one exception (#564): another account
+running `su` keeps its own uid while `su` checks the password of the account it switches to, so
+a failed `su <you>` or `su -` (root) by another local account is reported (source "other",
+account "your account" or "root"); its `su` attempts on any other account, and its own `sudo`
+typos, are not. With `Defaults rootpw` or `targetpw` in sudoers, a `sudo` prompt of another
+account that asks for root's or your password is not reported.
 
 **Routes.** `GET /api/alerts` returns the view (`state` `disabled`/`starting`/`active`/
 `unavailable`, `reason`, `epoch`, `lock_screen`, the unacknowledged counts, the last attempt
@@ -460,7 +477,10 @@ passkey store); the history itself is rebuilt from the journal at each start.
 entries from memory, from the page and from the API at once (the `200` body, `GET /api/alerts`
 and the next `event: alerts` no longer contain them; records carry no acknowledgement flag).
 After a service restart, an attempt replayed from the journal whose time is at or before the
-stored marker is discarded and never shown again; only newer attempts appear. An entry that
+stored marker is discarded and never shown again; only newer attempts appear. The marker is
+never later than the current time when it is written, and a stored marker later than the
+service start (written while the PC clock ran ahead) is ignored as invalid, so every replayed
+attempt is shown again (#589). An entry that
 grew after the page displayed it (a new attempt merged into it) is kept as a whole with its new
 count, and a list that was just cleared may flash back for under a second when an event
 serialised just before the acknowledgement arrives (the next event corrects it). The residuals
@@ -505,8 +525,15 @@ section 2h). The message is end-to-end encrypted (RFC 8291): the push service (A
 only its size, time and the PC's public address, never its content. The page stays the source of truth: push delivery
 is best effort.
 
-**When.** Only attempts recorded live (not the 24 h replay at start): the first attempt of a
-burst is sent 3 s later as one summary; then at most one notification every 30 s and 20 per
+**When.** Only attempts made while the service runs (not the 24 h replay at start): until the
+reader has caught up with the journal once, an attempt is sent only when it is at most 300 s old
+when read; after that, an attempt read late (a reader slowed down by a flood of log lines) is
+still sent, with its real time, so a flood can delay a notification but not suppress it (#588).
+After the PC clock steps back (an NTP correction), attempts are still sent (#589). Nothing is
+monitored or pushed while you are logged out without linger (section 4 step 2), for example at
+the greeter after a reboot: those attempts appear in the page history at your next login, never
+as a notification (#587, accepted; the opt-in Android heartbeat of section 2h is the observer
+outside the PC). The first attempt of a burst is sent 3 s later as one summary; then at most one notification every 30 s and 20 per
 hour, the counts accumulating meanwhile (a failed delivery is retried twice, then its counts
 are added to the next notification, so the counts you receive add up). Any process running as
 you can forge lock-screen journal lines and therefore cause **false notifications** (bounded by
@@ -1753,8 +1780,12 @@ stripping as Funnel, so Tailscale 1.102.4 or later applies to `tailscale serve` 
    (`journalctl --user -u soos-remote` shows the socket path on start-up).
    *Optional:* `loginctl enable-linger "$USER"` keeps your user manager, and with it
    `soos-remote` and `$XDG_RUNTIME_DIR`, alive while no session of yours is open, so the page
-   still answers (`No session`) from the login screen after a reboot. Without linger the socket
-   disappears with your last session and comes back at the next login; nothing else changes.
+   still answers (`No session`) from the login screen after a reboot (it also keeps the page, and
+   its unlock and camera routes when enabled, reachable while you are away). Without linger the
+   socket disappears with your last session and comes back at the next login, and nothing is
+   monitored or pushed while you are logged out: failed passwords typed at the greeter after a
+   reboot, or at a console, reach the page history (section 2c) at your next login but never
+   trigger a notification (security review 2026-11-10, #587).
 3. Publish the socket on your tailnet:
    `tailscale serve --bg unix:$XDG_RUNTIME_DIR/soos-remote/remote.sock`
    (`--bg` persists the configuration across reboots; `tailscale serve status` shows it).
@@ -2111,7 +2142,13 @@ reason classes.
   wiped. A `journalctl` stalled for more than 2 s inside the 24 h replay, or silent for 2 s right
   after a cold start, can report `active` before the replay ends (later lines still count). A
   lock screen outside `lock_screen_programs` is not monitored; the page says so only when none
-  of the configured paths exists. `journalctl` inside the exact unit sandbox is verified on the
+  of the configured paths (or the files they resolve to at start) exists. Any local account can
+  forge `su` lines naming you or root through the same race (false alerts and false
+  notifications, sharing the 20-per-hour notification budget, so a genuine summary can arrive
+  up to an hour late with its counts intact) and can still make the reader lag with such lines
+  (the page then shows "catching up", and notifications arrive late, never lost). An `su`
+  replaced while running (`_EXE` ending in ` (deleted)`) is not matched by the journal query of
+  another account. Without linger nothing is monitored or pushed while you are logged out. `journalctl` inside the exact unit sandbox is verified on the
   owner's hardware (matrix row RMC59).
 - Push notifications (section 2d): a detailed notification is readable on the locked phone
   (iPhone: use *Show Previews: When Unlocked*; or `push_previews = "generic"`); vendor battery

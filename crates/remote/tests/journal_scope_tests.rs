@@ -13,6 +13,7 @@
     clippy::panic,
     clippy::indexing_slicing,
     clippy::arithmetic_side_effects,
+    clippy::assertions_on_constants,
     reason = "Contractual test suite utilizes direct assertions, unwrap, and indexing"
 )]
 
@@ -104,7 +105,11 @@ fn test_rja1_scoped_follow_args_restrict_the_match() {
             let base = follow_args(start);
             let scoped = scoped_follow_args(start, owner_uid);
             assert_eq!(scoped.len(), base.len() + 7);
-            assert_eq!(&scoped[..base.len()], &base[..], "the base argv is a prefix");
+            assert_eq!(
+                &scoped[..base.len()],
+                &base[..],
+                "the base argv is a prefix"
+            );
             assert_eq!(base.last().map(String::as_str), Some("SYSLOG_FACILITY=10"));
             let owner = format!("_UID={owner_uid}");
             assert_eq!(
@@ -125,7 +130,10 @@ fn test_rja1_scoped_follow_args_restrict_the_match() {
             for group in &groups {
                 assert!(group.iter().any(|arg| arg == "SYSLOG_FACILITY=10"));
             }
-            assert!(!scoped.iter().any(|arg| arg.contains(' ')), "no shell-like word");
+            assert!(
+                !scoped.iter().any(|arg| arg.contains(' ')),
+                "no shell-like word"
+            );
         }
     }
 }
@@ -184,7 +192,13 @@ fn test_rja2_foreign_su_lines_naming_owner_or_root_are_signals() {
         // No `_EXE`, or another program claiming `su`.
         assert_eq!(classify(&pam_unix_line("su", uid, None, OWNER, T)), None);
         assert_eq!(
-            classify(&pam_unix_line("su", uid, Some("/usr/local/bin/su"), OWNER, T)),
+            classify(&pam_unix_line(
+                "su",
+                uid,
+                Some("/usr/local/bin/su"),
+                OWNER,
+                T
+            )),
             None
         );
         assert_eq!(
@@ -214,7 +228,10 @@ fn test_rja2_foreign_su_lines_naming_owner_or_root_are_signals() {
     );
     // Wrong transport or facility still fails the common gate.
     assert_eq!(
-        classify(&pam_unix_line("su", OTHER_UID, Some(SU_EXE), OWNER, T).with_str("_TRANSPORT", "journal")),
+        classify(
+            &pam_unix_line("su", OTHER_UID, Some(SU_EXE), OWNER, T)
+                .with_str("_TRANSPORT", "journal")
+        ),
         None
     );
 }
@@ -242,7 +259,11 @@ fn test_rja6_live_floor_follows_backward_steps_only() {
     assert_eq!(b.live_floor_us(), back - AGE_US, "still never rises");
     let back2 = back - 7_200 * S;
     b.observe_clock(back2);
-    assert_eq!(b.live_floor_us(), back2 - AGE_US, "a second step lowers it again");
+    assert_eq!(
+        b.live_floor_us(),
+        back2 - AGE_US,
+        "a second step lowers it again"
+    );
     b.observe_clock(0);
     assert_eq!(b.live_floor_us(), 0, "saturating");
 }
@@ -254,7 +275,10 @@ fn test_rja6_rule_r_uses_the_live_floor() {
     let started = T + 1_000 * S;
     let marker = started - S;
     let mut b = AlertBook::new(marker, epoch(), started);
-    assert_eq!(b.record(wrong(started - 10 * S)).unwrap(), Recorded::Discarded);
+    assert_eq!(
+        b.record(wrong(started - 10 * S)).unwrap(),
+        Recorded::Discarded
+    );
     let now = started - 3_600 * S;
     b.observe_clock(now);
     let mut b2 = AlertBook::new(marker, epoch(), started);
@@ -280,7 +304,11 @@ fn test_rja6_acknowledged_high_water_is_bounded_by_now() {
     let future = started + 6 * 3_600 * S;
     b.record(wrong(future)).unwrap();
     b.acknowledge(epoch(), 1).unwrap();
-    assert_eq!(b.marker(None), future, "today: the journal time of the record");
+    assert_eq!(
+        b.marker(None),
+        future,
+        "today: the journal time of the record"
+    );
     b.bound_acknowledged_to(started + 10 * S);
     assert_eq!(b.marker(None), started + 10 * S);
     b.bound_acknowledged_to(started + 3_600 * S);
@@ -289,7 +317,11 @@ fn test_rja6_acknowledged_high_water_is_bounded_by_now() {
     c.record(wrong(started + S)).unwrap();
     c.acknowledge(epoch(), 1).unwrap();
     c.bound_acknowledged_to(started + 10 * S);
-    assert_eq!(c.marker(None), started + S, "a past high water is unchanged");
+    assert_eq!(
+        c.marker(None),
+        started + S,
+        "a past high water is unchanged"
+    );
 }
 
 /// RJA6 (#588 c): before the first catch-up `is_pushable` is exactly `is_live`; after it,
@@ -314,8 +346,14 @@ fn test_rja6_is_pushable_truth_table() {
     }
     assert!(is_pushable(floor, floor, floor + AGE_US + 1, true));
     assert!(is_pushable(floor + 5, floor, floor + 24 * 3_600 * S, true));
-    assert!(is_pushable(floor + 10 * S, floor, floor, true), "ahead of now");
-    assert!(!is_pushable(floor - 1, floor, floor, true), "before the floor");
+    assert!(
+        is_pushable(floor + 10 * S, floor, floor, true),
+        "ahead of now"
+    );
+    assert!(
+        !is_pushable(floor - 1, floor, floor, true),
+        "before the floor"
+    );
     assert!(!is_pushable(0, floor, floor + AGE_US + 1, true));
 }
 
@@ -362,28 +400,28 @@ fn test_rja9_resolve_lock_screen_programs() {
     let missing = format!("{base_s}/missing-locker");
 
     assert_eq!(
-        resolve_lock_screen_programs(&[target_s.clone()]),
+        resolve_lock_screen_programs(std::slice::from_ref(&target_s)),
         vec![target_s.clone()],
         "canonical: not repeated"
     );
     assert_eq!(
-        resolve_lock_screen_programs(&[link_s.clone()]),
+        resolve_lock_screen_programs(std::slice::from_ref(&link_s)),
         vec![link_s.clone(), target_s.clone()]
     );
     assert_eq!(
-        resolve_lock_screen_programs(&[double.clone()]),
+        resolve_lock_screen_programs(std::slice::from_ref(&double)),
         vec![double.clone(), target_s.clone()]
     );
     assert_eq!(
-        resolve_lock_screen_programs(&[dot.clone()]),
+        resolve_lock_screen_programs(std::slice::from_ref(&dot)),
         vec![dot.clone(), target_s.clone()]
     );
     assert_eq!(
-        resolve_lock_screen_programs(&[missing.clone()]),
+        resolve_lock_screen_programs(std::slice::from_ref(&missing)),
         vec![missing.clone()]
     );
     assert_eq!(
-        resolve_lock_screen_programs(&[base_s.clone()]),
+        resolve_lock_screen_programs(std::slice::from_ref(&base_s)),
         vec![base_s.clone()],
         "a directory is not a lock-screen program"
     );
@@ -416,13 +454,13 @@ fn test_rja9_lock_screen_coverage_needs_a_canonical_regular_file() {
         base_s.clone(),
     ] {
         assert_eq!(
-            lock_screen_coverage(&[alone.clone()]),
+            lock_screen_coverage(std::slice::from_ref(&alone)),
             LockScreenCoverage::NotConfigured,
             "{alone}"
         );
     }
     assert_eq!(
-        lock_screen_coverage(&[target_s.clone()]),
+        lock_screen_coverage(std::slice::from_ref(&target_s)),
         LockScreenCoverage::Monitored
     );
     assert_eq!(

@@ -3820,7 +3820,7 @@ print_companion_guide() {
     if [[ "${CAMERA_DAEMON}" == on && ( "${DAEMON_PREVIEW_STATE}" == manual || "${DAEMON_PREVIEW_STATE}" == link || "${DAEMON_PREVIEW_STATE}" == elsewhere ) ]]; then
         warn "  Camera view: $(daemon_preview_hint)"
     fi
-    info "  Optional: 'loginctl enable-linger ${TARGET_USER}' keeps the companion answering while you are logged out (setup never enables it)."
+    info "  Optional: 'loginctl enable-linger ${TARGET_USER}' keeps the companion answering while you are logged out (setup never enables it; it also keeps the companion exposed while you are away); without it nothing is monitored or pushed while you are logged out (greeter after a reboot included): such failed passwords appear in the page history at your next login."
     info "  Funnel, remote unlock, push, offline alerts and the camera view can be turned off later in soos-gui (Features); the failed-password alerts have no switch there: run setup again with --password-alerts off. Remove the companion with scripts/install_remote.sh --uninstall."
     if [[ "${FEATURE_VALUE[allow_funnel]}" == true ]]; then
         info "  Turning Funnel off in soos-gui makes Funnel requests answer 403 but keeps the public listener published: remove it with the Tailscale command of Docs/REMOTE_COMPANION.md section 2b (soos-gui shows it), then restore the tailnet handler with tailscale serve --bg unix:${REMOTE_SOCKET} if tailscale serve status no longer lists it."

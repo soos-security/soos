@@ -42,7 +42,10 @@ fn test_rja11_production_follower_uses_the_scoped_argv() {
         follow.contains("scoped_follow_args(&start, ") && follow.contains("getuid()"),
         "{follow}"
     );
-    assert!(!follow.contains("spawn_journalctl(follow_args("), "{follow}");
+    assert!(
+        !follow.contains("spawn_journalctl(follow_args("),
+        "{follow}"
+    );
 }
 
 /// RJA11 (#587, #588): documentation, setup hint and page text.

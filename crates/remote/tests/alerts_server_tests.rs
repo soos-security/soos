@@ -2356,6 +2356,8 @@ async fn test_rmc_alerts_existing_behaviour_unchanged_when_enabled() {
 // helper above is changed.
 // ---------------------------------------------------------------------------------------
 
+use soos_remote::JOURNAL_LAG_MAX_MS;
+
 /// RJA3 (#564): another account's `su` failure naming the owner, and its `su -` failure
 /// naming root, are recorded (`source: other`, accounts `owner` and `root`); its `su`
 /// failure naming a third account is not.
@@ -2367,8 +2369,20 @@ async fn test_rja3_foreign_su_failures_are_recorded() {
     until_active(&h, &j).await;
     let now = now_us(&h);
     j.push(&pam_unix_line("su", OTHER_UID, Some(SU_EXE), "guest", now));
-    j.push(&pam_unix_line("su", OTHER_UID, Some(SU_EXE), OWNER, now + SECOND_US));
-    j.push(&pam_unix_line("su-l", OTHER_UID, Some(SU_EXE), "root", now + 2 * SECOND_US));
+    j.push(&pam_unix_line(
+        "su",
+        OTHER_UID,
+        Some(SU_EXE),
+        OWNER,
+        now + SECOND_US,
+    ));
+    j.push(&pam_unix_line(
+        "su-l",
+        OTHER_UID,
+        Some(SU_EXE),
+        "root",
+        now + 2 * SECOND_US,
+    ));
     let v = view_settled(&h).await;
     assert_eq!(wrong_count(&v), 2, "{v}");
     let accounts: BTreeSet<(String, String)> = v["history"]
@@ -2436,13 +2450,24 @@ async fn test_rja4_lagging_reader_is_shown_as_catching_up() {
         h.advance_ms(2 * JOURNAL_LAG_MAX_MS).await;
         let now = now_us(&h);
         j.push(&sudo_failure(now - lag_us));
-        assert_eq!(view_settled(&h).await["state"], "active", "exactly the threshold");
+        assert_eq!(
+            view_settled(&h).await["state"],
+            "active",
+            "exactly the threshold"
+        );
         j.push(&sudo_failure(now + HOUR_US));
-        assert_eq!(view_settled(&h).await["state"], "active", "dated in the future");
+        assert_eq!(
+            view_settled(&h).await["state"],
+            "active",
+            "dated in the future"
+        );
         // A lagging line followed by an idle tick: caught up again.
         j.push(&sudo_failure(now - 2 * lag_us));
         assert_eq!(view_settled(&h).await["state"], "starting");
-        view_within(&h, 2 * JOURNAL_IDLE_TICK_MS, 250, |v| v["state"] == "active").await;
+        view_within(&h, 2 * JOURNAL_IDLE_TICK_MS, 250, |v| {
+            v["state"] == "active"
+        })
+        .await;
     }
 }
 
@@ -2478,7 +2503,10 @@ async fn test_rja5_future_ack_marker_is_ignored() {
         .await;
         assert_eq!(wrong_count(&v), u64::from(shown), "offset {offset}: {v}");
         assert_eq!(
-            count_lines(&capture.text(), "password alert acknowledgement not persisted"),
+            count_lines(
+                &capture.text(),
+                "password alert acknowledgement not persisted"
+            ),
             usize::from(shown),
             "offset {offset}"
         );
@@ -2500,7 +2528,11 @@ async fn test_rja8_acknowledged_marker_never_exceeds_now() {
     let r = ack(&h, &epoch_of(&v), &through_of(&v).to_string()).await;
     assert_eq!(r.status, 200, "{}", r.result_or_body());
     let marker = ack_marker(&env);
-    assert!(marker <= now_us(&h), "marker {marker} after now {}", now_us(&h));
+    assert!(
+        marker <= now_us(&h),
+        "marker {marker} after now {}",
+        now_us(&h)
+    );
     assert_eq!(marker, now_us(&h), "the frozen clock: exactly now");
     h.advance_ms(3000).await;
     assert!(ack_marker(&env) <= now_us(&h));
@@ -2538,7 +2570,13 @@ async fn test_rja10_non_canonical_locker_path_matches_resolved_exe() {
         let v = until_active(&h, &j).await;
         assert_eq!(v["lock_screen"], "monitored", "{kind}");
         let now = now_us(&h);
-        j.push(&pam_unix_line("swaylock", OWNER_UID, Some(&target), OWNER, now));
+        j.push(&pam_unix_line(
+            "swaylock",
+            OWNER_UID,
+            Some(&target),
+            OWNER,
+            now,
+        ));
         let v = view_settled(&h).await;
         let expected: BTreeMap<_, _> = [(key("lock_screen", "wrong_password"), 1)]
             .into_iter()

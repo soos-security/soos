@@ -422,6 +422,10 @@ pub const MAX_ALERTS_THROUGH_DIGITS: usize = 20;
 pub const JOURNAL_READ_CHUNK_BYTES: usize = 4096;
 /// Idle tick of the follower: pending-check expiry with the wall clock and catch-up (ms).
 pub const JOURNAL_IDLE_TICK_MS: u64 = 2000;
+/// A follower whose newest read entry is more than this far behind the wall clock is
+/// lagging: an `active` view returns to `starting` until a fresh entry at most half this old
+/// is read, or an idle tick (ms; security review 2026-11-10 batch 13, GitHub #588).
+pub const JOURNAL_LAG_MAX_MS: u64 = 60_000;
 /// At most one acknowledgement-file write per this interval caused by a marker lowering
 /// (ms); an acknowledgement writes at once.
 pub const ALERTS_MARKER_FLUSH_MIN_INTERVAL_MS: u64 = 1000;
@@ -436,6 +440,8 @@ const _: () = assert!(JOURNAL_IDLE_TICK_MS * 1000 == PAIR_WINDOW_US);
 const _: () = assert!(JOURNAL_BATCH_PAUSE_MS < JOURNAL_IDLE_TICK_MS);
 const _: () = assert!(JOURNAL_READ_CHUNK_BYTES <= MAX_JOURNAL_LINE_BYTES);
 const _: () = assert!(ALERTS_EPOCH_HEX_LEN == 16);
+const _: () = assert!(JOURNAL_LAG_MAX_MS > JOURNAL_IDLE_TICK_MS);
+const _: () = assert!(JOURNAL_LAG_MAX_MS < PUSH_MAX_ATTEMPT_AGE_MS);
 
 // ---------------------------------------------------------------------------------------
 // Web Push (architect spec `AI/architect_spec_remote_web_push.md` §3.1).

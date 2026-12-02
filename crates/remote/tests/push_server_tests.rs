@@ -2657,11 +2657,18 @@ mod renewal {
 // ---------------------------------------------------------------------------------------
 
 /// RJA7 (#589 b): after the wall clock steps back an hour below the service start, a fresh
-/// attempt is still pushed.
+/// attempt is still pushed. The service starts two hours after the harness base so that the
+/// stepped-back clock stays above `MIN_PLAUSIBLE_UNIX_S` (VAPID tokens need a plausible
+/// clock).
 #[tokio::test(start_paused = true)]
 async fn test_rja7_backward_clock_step_does_not_suppress_pushes() {
-    let endpoints = vec![apple_endpoint(1)];
-    let (env, j, t, h, _uas) = setup(&endpoints).await;
+    let env = Env::new();
+    env.clock.shift_ms(2 * HOUR_MS as i64);
+    let j = ScriptedJournal::new();
+    let t = FakeTransport::new();
+    let h = start_push(&env, &j, &t, PushOptions::enabled()).await;
+    until_active(&h, &j).await;
+    let _uas = subscribe_all(&h, &[apple_endpoint(1)]).await;
     env.clock.shift_ms(-(HOUR_MS as i64));
     idle(&h, 4_000, 500).await;
     assert_eq!(t.count(), 0);
