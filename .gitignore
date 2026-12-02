@@ -79,6 +79,14 @@ android/.kotlin/
 *.aab
 
 # ---------------------------------------------------------------------------
+# Nix build outputs (Docs/NIXOS.md)
+# ---------------------------------------------------------------------------
+# `nix build` creates a `result` symlink into /nix/store next to the flake, and
+# `--out-link` variants append a suffix. They are store pointers, never sources.
+/result
+/result-*
+
+# ---------------------------------------------------------------------------
 # soos-remote Playwright bench (GitHub #464): npm install tree and run output
 # ---------------------------------------------------------------------------
 tests/browser/node_modules/

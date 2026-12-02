@@ -57,11 +57,17 @@ Shared facts (crate map, constants, model contract, commands):
      `test_business_crates_forbid_unsafe_code` in `tests/invariants/src/lib.rs`.
    - New binaries: add to `scripts/install.sh`, `scripts/uninstall.sh`, `packaging/**`
      and the packaging invariant tests [75].
-8. **Dependencies.** Prefer workspace deps. Any new crate must be permissively licensed
+8. **Crate granularity** (`AGENTS.md` "Crate Granularity", GitHub #671). A feature with its own
+   domain goes into its own crate rather than growing an existing one; flag any crate the change
+   pushes past 20,000 lines of Rust and propose the split; keep pure logic free of Tokio, egui
+   and `ort`; dependencies point one way, with no catch-all "util" crate; every new crate gets
+   its `Docs/<NAME>_CRATE.md` page. A spec that creates or splits a crate asks for the
+   `cargo build --timings` critical path before and after.
+9. **Dependencies.** Prefer workspace deps. Any new crate must be permissively licensed
    (`deny.toml` `licenses.allow`), come from crates.io, and not add a duplicate version
    (`multiple-versions = "deny"`). Never: `opencv`, `nokhwa`, Tokio/async in `crates/pam`,
    network crates in `evidence-store`/`policy`.
-9. **Record drift.** If the issue contradicts `AI/DECISIONS.md` or prose constants, say so and
+10. **Record drift.** If the issue contradicts `AI/DECISIONS.md` or prose constants, say so and
    draft the ADR line to add; do not silently pick one.
 
 ## Hard Constraints (non-negotiable)

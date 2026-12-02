@@ -264,3 +264,46 @@ images. Rules when editing it:
 - Never add an image by hand: regenerate the screenshots with
   [`scripts/capture_readme_assets.sh`](../scripts/capture_readme_assets.sh) (section 9) and update the
   source commit the README states for them.
+
+---
+
+## 11. Fast Build and Test Loop
+
+The workspace has 20 members (18 crates under `crates/` with about 250,000 lines of Rust, plus
+`tests/invariants` and `tests/fixtures`, about 323,000 lines in all); a full `--release` build takes about
+4-5 minutes and a full test build up to 9 minutes on a 16-thread laptop (owner measurements of
+2026-12-02). The loop below rebuilds only what an edit touches. The mandatory version for agents is
+**Fast Build and Test Loop (MANDATORY)** in [`AGENTS.md`](../AGENTS.md) (ADR 2026-12-02 "Fast
+Build and Test Loop and Crate Granularity", GitHub #670).
+
+| Step | Command | When |
+|---|---|---|
+| Type-check one crate | `cargo check --locked -p <package>` | after each edit |
+| Test one crate | `cargo test --locked -p <package> --all-features` | while iterating |
+| Narrow to one test target | `cargo test --locked -p <package> --all-features --test <name>` | a failing suite |
+| Full gate (what CI runs) | `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, `cargo test --locked --workspace --all-targets --all-features`, `cargo deny --locked check` | once, before the commit (`./save.sh` runs it) |
+| Release build | `cargo build --release --locked --workspace` | install, packaging, Docker PAM matrix, release-path changes only |
+
+Rules that keep the machine responsive:
+
+- Run **one heavy build at a time**. A `--release` build next to a workspace test build (or two
+  worktrees building at once) competes for RAM and swap and makes both slower.
+- Never put a short `timeout` around a build: a killed build loses all its work. Run it in the
+  background and wait for it.
+- A worktree that builds with the same toolchain and flags can reuse the main checkout's cache:
+  `CARGO_TARGET_DIR=<checkout>/target`, for check and test builds only: a `--release` build there
+  overwrites `<checkout>/target/release`, which `scripts/install.sh` installs from by default.
+- To see the critical path of a build, run it with `--timings` and open
+  `target/cargo-timings/cargo-timing.html`. A PR that creates or splits a crate states this
+  critical path before and after (see Crate Granularity in `AGENTS.md`, GitHub #671).
+- Developer-only accelerators (a fast linker, a compiler cache, a parallel test runner) are set
+  through environment variables of your shell (`RUSTC_WRAPPER`, `RUSTFLAGS`,
+  `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER`), never in the repository and never in
+  `~/.cargo/config.toml`; their setup is tracked in GitHub #669. `scripts/setup.sh` removes every
+  inherited `CARGO_*` and `RUST*` variable and pins `RUSTC_WRAPPER=` /
+  `RUSTC_WORKSPACE_WRAPPER=` empty for the build that root installs, so that build never sees
+  them. It does accept the build user's own `~/.cargo/config.toml` (GitHub #621): a linker or
+  `rustflags` written there would link the installed binaries, `pam_soos.so` included. Only
+  `setup.sh` strips the variables: before a release build that `scripts/install.sh` will
+  install (`install.sh --build` runs a login shell, a manual `cargo build --release` keeps your
+  environment), unset them or install through `scripts/setup.sh`.

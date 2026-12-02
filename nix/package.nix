@@ -1,0 +1,135 @@
+# The soos workspace built the way the distribution packages build it
+# (Docs/PACKAGING_AND_PROVISIONING.md §"system-onnxruntime", Docs/NIXOS.md §2):
+# every default feature off, `system-onnxruntime` on, so libonnxruntime comes
+# from nixpkgs through pkg-config instead of the ort-sys binary download. The
+# output mirrors the FHS layout of packaging/arch/PKGBUILD under $out (bin/,
+# lib/security/, libexec/soos/, share/).
+{ lib
+, rustPlatform
+, pkg-config
+, makeWrapper
+, linux-pam
+, openssl
+, onnxruntime
+  # soos-gui dlopens its windowing and GL libraries at runtime (same list as
+  # scripts/check_build_deps.sh --print-packages gui); they are wrapped into
+  # LD_LIBRARY_PATH, never linked.
+, libxkbcommon
+, wayland
+, libglvnd
+, xorg
+}:
+
+rustPlatform.buildRustPackage {
+  pname = "soos";
+  # Single source of truth: [workspace.package] version, inherited by every
+  # member. Never a second copy to keep in step.
+  version = (builtins.fromTOML (builtins.readFile ../Cargo.toml)).workspace.package.version;
+
+  # Only what the build reads. With `lib.cleanSource ../.` every file of the
+  # repository is an input, so editing Docs/, AI/ or android/ rebuilds the whole
+  # workspace, and the `result` symlink of a previous build is an input that
+  # changes on every build. The list is exhaustive on purpose: a missing entry
+  # fails the build with the path it wanted, never silently.
+  #   - the workspace manifests, and every member listed in [workspace.members]
+  #     (cargo loads each member manifest even to build a single binary);
+  #   - all of packaging/, because soos-admin-cli embeds three fragments of it
+  #     with include_str! (crates/admin-cli/src/pam_stack.rs the Arch PAM
+  #     snippet, crates/admin-cli/src/network_lock.rs the polkit and udev rules)
+  #     and postInstall installs the lock-screen adapters from it;
+  #   - the one script postInstall installs.
+  src = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [
+      ../Cargo.toml
+      ../Cargo.lock
+      ../rust-toolchain.toml
+      ../crates
+      ../tests/invariants
+      ../tests/fixtures
+      ../packaging
+      ../scripts/provision_master_key.sh
+    ];
+  };
+  cargoLock.lockFile = ../Cargo.lock;
+
+  # soos-gui invokes its privileged helpers through fixed absolute paths
+  # (crates/gui/src/privileged.rs; the vector runs as root, so no PATH lookup).
+  # On NixOS the setuid pkexec lives in /run/wrappers/bin and the system tools
+  # in the current system profile, never /usr/bin.
+  postPatch = ''
+    substituteInPlace crates/gui/src/privileged.rs \
+      --replace-fail '"/usr/bin/pkexec"' '"/run/wrappers/bin/pkexec"' \
+      --replace-fail '"/usr/bin/systemctl"' '"/run/current-system/sw/bin/systemctl"' \
+      --replace-fail '"/usr/bin/touch"' '"/run/current-system/sw/bin/touch"' \
+      --replace-fail '"/usr/bin/rm"' '"/run/current-system/sw/bin/rm"'
+  '';
+
+  nativeBuildInputs = [
+    pkg-config
+    rustPlatform.bindgenHook
+    makeWrapper
+  ];
+
+  buildInputs = [
+    linux-pam
+    openssl
+    onnxruntime
+  ];
+
+  buildNoDefaultFeatures = true;
+  buildFeatures = [ "system-onnxruntime" ];
+  cargoBuildFlags = [ "--workspace" ];
+
+  env = {
+    # Never consult the ort-sys download cache (same guard as CI).
+    ORT_SKIP_DOWNLOAD = "1";
+    # soos-gui runs `pkexec <SOOS_BINDIR>/soos-enroll` and `<SOOS_BINDIR>/soos-admin`
+    # (crates/gui/build.rs); point it at this package's bin directory.
+    SOOS_BINDIR = "${placeholder "out"}/bin";
+  };
+
+  # The test suite needs the deployed models, a camera and the pinned toolchain;
+  # it runs through run_tests.sh in a checkout, not inside the sandbox.
+  doCheck = false;
+
+  postInstall = ''
+    # Linux-PAM loads pam_<name>.so; cargo names the cdylib libpam_soos.so.
+    install -d "$out/lib/security"
+    mv "$out/lib/libpam_soos.so" "$out/lib/security/pam_soos.so"
+
+    # Same libexec layout as the packages (packaging/soos-daemon.service,
+    # packaging/soos-push-sender@.service point into libexec/soos/).
+    install -d "$out/libexec/soos"
+    ln -s "$out/bin/soos-daemon" "$out/libexec/soos/soos-daemon"
+    ln -s "$out/bin/soos-push-sender" "$out/libexec/soos/soos-push-sender"
+    install -Dm755 scripts/provision_master_key.sh "$out/libexec/soos/provision-master-key"
+
+    # Lock-screen adapters (Docs/LOCKSCREEN_WIDGET.md).
+    for f in metadata.json extension.js stylesheet.css; do
+      install -Dm644 "packaging/gnome-shell/soos-lockscreen@soos/$f" \
+        "$out/share/gnome-shell/extensions/soos-lockscreen@soos/$f"
+    done
+    install -Dm644 packaging/lockscreen/hyprlock-soos.conf \
+      "$out/share/soos/lockscreen/hyprlock-soos.conf"
+
+    wrapProgram "$out/bin/soos-gui" \
+      --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [
+        libxkbcommon
+        wayland
+        libglvnd
+        xorg.libX11
+        xorg.libXcursor
+        xorg.libXi
+        xorg.libXrandr
+      ]}
+  '';
+
+  meta = {
+    description = "Local facial biometric authentication PAM module and daemon for Linux";
+    homepage = "https://github.com/soos-security/soos";
+    license = lib.licenses.agpl3Plus;
+    platforms = lib.platforms.linux;
+    mainProgram = "soos-gui";
+  };
+}
