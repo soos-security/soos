@@ -1,59 +1,55 @@
 # Plan Evaluation Report
 - **Date**: 2026-12-02
-- **Issue**: Security review 2026-11-10 batch 17 part B, opt-in TPM2 sealing of the store keys (GitHub #501 `BSTO-03`, tracking #494; no backlog id)
-- **Branch**: `feat/store-key-sealing`
-- **Base commit**: `f345d23`
-- **Plan**: `AI/architect_spec_key_sealing.md`
+- **Issue**: Security review 2026-11-10 batch 16, code part (GitHub #493; findings #617, #555, #621, #506; tracking #477; no backlog id)
+- **Branch**: `chore/repo-hygiene`
+- **Base commit**: `5ee31f3`
+- **Plan**: `AI/architect_spec_repo_hygiene.md`
 
 ## 1. Coverage Matrix
-| Acceptance line | Spec element | Status |
+| Acceptance line (owner decision 2026-12-02 + finding fix designs) | Spec element | Status |
 |---|---|---|
-| Plain key files stay the default; sealing only via `keys seal --tpm2` / `keys unseal` (root) | §1, §3 `Commands::Keys` | Covered |
-| Refuse with no data change: systemd < 250, no TPM2, `systemd-creds` missing, daemon running | §1 refusals, `check_available`, exclusive key lock | Covered |
-| Crash-safe seal/unseal: write sealed, verify, then remove plain (reverse for unseal) | §2 crash-safe transitions | Covered |
-| Daemon loads plain or sealed; failure → no start → password | §3 daemon wiring, §4 | Covered |
-| `rekey` re-seals a sealed store; part A protocol unchanged | §2 rotation plug-in (same steps, custody trait) | Covered |
-| Purge / uninstall / secret-scan lists cover the sealed files | §3 purge | Covered |
-| `soos-daemon.service` sandbox still allows the chosen mechanism; decision documented | §3 unit decision (`DeviceAllow=/dev/tpmrm0 rw`) | Covered |
-| Keys never logged, zeroized; no new `unsafe` | §4 | Covered |
-| Subprocess: argv only, absolute path, bounded output, timeout | §2 `run_bounded` | Covered |
-| Hardware-free tests (fake sealer) | §2 trait `CredentialSealer` | Covered |
-| Docs incl. TPM-clear data-loss warning; VISION_CRATE CRR23 sentence | header, §4 | Covered |
+| (1) Stale repository URLs (19 counted) replaced outside `AI/` | §(1) file list, RH1 invariant | Covered |
+| (2) Model SHA-256 values compiled into the binary; tampered `manifest.toml` cannot change them | §(2) `pinned` module, `verify_pinned`, three production callers | Covered |
+| (2) caveat: optional #212 members stay opt-in (allow-list, not byte equality) | §(2) opt-in constant equal to `optional_models.toml` (PVA2 kept) | Covered |
+| (2) caveat: absolute / `..` `filename`, key ≠ `id`, unbounded manifest read | §(2) `check_manifest_pinned`, `MAX_MANIFEST_BYTES` | Covered |
+| (3) No inherited `RUSTFLAGS` / `CARGO_*` in the build root installs | §(3) `as_build_user` both flows | Covered |
+| (3) No ancestor `.cargo/config` injection | §(3) `check_cargo_config_ancestors` | Covered (point-in-time; residual recorded) |
+| (3) `--locked` | §(3) unchanged build line, static test | Covered |
+| (4) Companion secret shapes in `secret_scan.sh`; fixture caveat (`remote.toml`) | §(4) name rule without `remote.toml`, content patterns, fixture test | Covered |
+| Deferred items recorded (required checks, signed tags) | Scope map, ADR | Covered |
 
 ## 2. Facts Verified Against Code
 | Fact cited by plan | Code location | Actual value | Match |
 |---|---|---|---|
-| Part A key read entry points | `crates/biometric-store/src/crypto.rs` | `read_existing_key`, `open_key_for_rotation`, `create_staged_key`, `read_staged_key` | Yes |
-| Rotation driver steps | `crates/biometric-store/src/rekey.rs`, `crates/evidence-store/src/rekey.rs` | open+handle, staged, preflight, rewrite, verify, rename, overwrite | Yes |
-| Daemon init literal order (KPR17, SORT-S4) | `crates/daemon/src/pipeline.rs::initialize_pipeline` | lock, `refuse_mint_over_data(` x2, `MasterKey::load_or_create(` | Yes: the sealed branch comes first, as an alternative, keeping the literals |
-| GUI contract KPR16 | `crates/gui/src/store_mode.rs::resolve_gui_store` | contains `load_or_create_for_store(` | Yes: kept in the plain branch |
-| Unit sandbox | `packaging/soos-daemon.service` | `DevicePolicy=closed`, video only; `io.systemd.Credentials` inaccessible; `ProtectSystem=strict` | Yes: the TPM node must be allowed |
-| `LoadCredential*=` missing-file rule | `systemd.exec(5)` (systemd 262) | missing is non-fatal only for the credstore search-path form | Yes: justifies the subprocess choice |
-| `--tpm2-pcrs=` empty = no PCRs; a signed policy key is used automatically | `systemd-creds(1)` | as stated | Yes: seal refuses while `tpm2-pcr-public-key.pem` exists |
-| Evidence key format | `crates/evidence-store/src/crypto.rs` | 32 raw bytes, same validation as the master key | Yes: byte-level sealing helpers serve both |
+| Production registries load `models_dir/manifest.toml` | `daemon/src/pipeline.rs` `initialize_pipeline`, `enrollment-cli/src/service.rs` `build_real_pipeline`, `gui/src/main.rs` | `ModelRegistry::new(RegistryConfig::new(..))` | Yes |
+| Synthetic-model tests use `ModelRegistry::new` with computed hashes | `inference-ort/tests/registry_*`, `daemon/tests/pad_ensemble_wiring_tests.rs` | yes | Yes: `new` must keep its behaviour |
+| Daemon tests through `initialize_pipeline` with a temp manifest | `daemon/tests/model_deployment_tests.rs` | only `scrfd_500m_kps` with the shipped hash, expects `ModelNotFound` / `ChecksumMismatch` | Yes: subset acceptance keeps them valid |
+| Optional member hash source | `models/optional_models.toml` | `minifasnet_v1se_pad`, `sha256 = a258…` | Yes |
+| No exhaustive `match` on `InferenceError` outside the crate | grep | none | Yes: a new variant is safe |
+| Setup harnesses live under `std::env::temp_dir()` | `setup_contract.rs`, `setup_user_phase_contract.rs` | `/tmp/soos_setup_*` | Yes: refusing other-writable ancestors would break them, hence deferred |
+| Non-root harness tests depend on inherited `STUB_*` variables | `setup_contract.rs` SET15 `STUB_CARGO_RC` | inherited env | Yes: a full `env -i` in the non-root flow would break SET15; the plan strips only `CARGO_*`/`RUST*` |
+| Empty `RUSTC_WRAPPER` overrides a config `rustc-wrapper` | real cargo, scratch crate with `rustc-wrapper = "/bin/false"` | build fails without, succeeds with the empty pin | Yes |
+| Tracked fixtures named `remote.toml` | `tests/fixtures/setup/` | `remote.toml`, `remote_android.toml`, `remote_carried.toml` | Yes: no `remote.toml` name rule |
 
 ## 3. Pillar Analysis
 ### Pillar 1 — Architecture & threat model
-- Scenario: the opt-in silently binds to PCR 11 through an installed signed-policy key. Result: FINDING (MAJOR, fixed in spec §1: seal refuses while such a key exists; owner question recorded).
-- Scenario: a stolen laptop. Result: residual accepted by D1 (no PCR binding), documented.
+- Scenario: a tampered manifest drops the PAD entry. Result: PASS: `get_or_load_session(PAD)` fails, the daemon does not start (password).
+- Scenario: a tampered manifest changes `output_shapes` / `input_layout` of a pinned graph. Result: PASS: the session shape attestation compares them with the pinned graph; any change only fails closed.
+- Scenario: an attacker swaps both a model and its manifest hash. Result: PASS: the compiled pin refuses before any model read.
 ### Pillar 2 — PAM deadline & concurrency
-- PAM untouched. Daemon start: key-lock wait 30 s + two decrypts bounded by 10 s each = 50 s < `TimeoutStartSec=60`. Result: PASS (tight; noted in the ADR).
-- Seal/unseal take the exclusive key lock: no holder can read a half-transitioned key. Result: PASS.
+- PAM untouched. One parse of two embedded strings at start-up. Result: PASS.
 ### Pillar 3 — Panic safety & fail-closed
-- Scenario: crash between writing `S` and removing `K`. Result: PASS: both present → `KeySealIncomplete` for every loader; the command resumes after verifying equality.
-- Scenario: overwriting `K` before its unlink would leave a garbage `K` next to `S`. Result: FINDING (MAJOR, fixed in spec §2: unlink first, overwrite through the kept handle).
-- Scenario: a child that never exits or floods stdout. Result: PASS: timeout + kill, `take(max + 1)`.
+- Scenario: a corrupt embedded manifest after a bad repository edit. Result: PASS: `ManifestNotPinned` at start, plus a unit test that fails CI first.
 ### Pillar 4 — Dependencies
-- No new crate (`std::process`, existing `zeroize`, `nix`, `getrandom`). Result: PASS.
+- No new crate (`toml`, `serde` already used). Result: PASS.
 ### Pillar 5 — Data confidentiality
-- The child's stdout holds the decrypted key: `Zeroizing` buffer; stderr discarded; errors carry the exit status only. Result: PASS.
+- The scan test strings are assembled at run time; no real secret is committed. Result: PASS.
 ### Pillar 6 — Test integrity
-- Existing contracts kept unchanged: KPR1–KPR19 (rotation, plain paths), SORT-S4, and the signatures of `rekey_template_store`, `rekey_snapshot_store`, `run_rekey`, `open_store_for_write` (new `_with` variants beside them).
+- Contract migration only for the URL literals (same exact assertions, canonical value). No assertion removed. Result: PASS.
 
 ## 4. Findings
-- **[MAJOR]** Unlink-then-overwrite ordering for the retired plain key — spec amended.
-- **[MAJOR]** Signed PCR policy auto-binding — spec amended (refusal).
-- **[MINOR]** The daemon start budget is tight (50 s of 60 s) — documented.
+- **[MINOR]** Non-root operators with a custom `RUSTUP_HOME`/`CARGO_HOME` lose it in the build (fails loudly, nothing installed) — document in the ADR.
+- **[MINOR]** The ancestor check is point-in-time for other-writable ancestors — the wrapper pins cover the code-execution keys; residual in the ADR.
 
 ## 5. Verdict
 VALIDATION_VERDICT: APPROVED

@@ -453,7 +453,7 @@ fn test_rmc_s34_sender_policy_literals() {
 const SENDER_UNIT_LINES: [&str; 38] = [
     "[Unit]",
     "Description=soos push sender (outbound Web Push for the remote companion)",
-    "Documentation=https://github.com/Mysticaly622/soos/blob/main/Docs/REMOTE_COMPANION.md",
+    "Documentation=https://github.com/soos-security/soos/blob/main/Docs/REMOTE_COMPANION.md",
     "[Service]",
     "Type=exec",
     "ExecStart=%h/.local/bin/soos-push-sender",

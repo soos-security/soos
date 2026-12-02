@@ -454,7 +454,7 @@ $CLOSES_KEYWORD
     fi
 
     if [[ "$PR_CREATED" != "true" ]]; then
-        REPO_URL="https://github.com/Mysticaly622/soos"
+        REPO_URL="https://github.com/soos-security/soos"
         PR_URL="${REPO_URL}/pull/new/${CURRENT_BRANCH}"
         echo ""
         info "Direct URL to open your Pull Request in 1 click:"

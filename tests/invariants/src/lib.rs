@@ -4227,3 +4227,10 @@ mod key_protection_contract;
 /// AI/architect_spec_key_sealing.md; rows KSL15-KSL17).
 #[cfg(all(test, unix))]
 mod key_sealing_contract;
+
+/// Supply-chain and repository hygiene: canonical repository URLs, production registries pinned
+/// to the compiled model hashes, the secret scan of the soos-remote state and the ADR (GitHub
+/// #493, security review 2026-11-10 batch 16, code part; spec
+/// AI/architect_spec_repo_hygiene.md; rows RH1, RH2, RH6, RH7, RH10).
+#[cfg(all(test, unix))]
+mod repo_hygiene_contract;

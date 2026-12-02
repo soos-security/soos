@@ -33,7 +33,7 @@ import shutil
 import subprocess
 import sys
 
-REPO = "Mysticaly622/soos"
+REPO = "soos-security/soos"
 BACKLOG_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "AI", "BACKLOG.md"
 )

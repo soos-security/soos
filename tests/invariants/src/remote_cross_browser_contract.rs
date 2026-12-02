@@ -1278,7 +1278,7 @@ fn test_rxb_s8_no_new_network_surface() {
     }
     let index = read(INDEX);
     assert_eq!(index.matches("https://").count(), 1, "only the source link");
-    assert!(index.contains("href=\"https://github.com/Mysticaly622/soos\""));
+    assert!(index.contains("href=\"https://github.com/soos-security/soos\""));
     assert!(!index.contains("http://"));
 }
 

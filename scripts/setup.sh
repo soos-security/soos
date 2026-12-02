@@ -1110,6 +1110,46 @@ check_target_dir_owner() {
     fi
 }
 
+# Read-only (GitHub #621): cargo loads .cargo/config and .cargo/config.toml from the
+# checkout and from every parent directory, then from CARGO_HOME (the build user's ~/.cargo),
+# so a file planted above the checkout could set build.rustc-wrapper, a linker, rustflags or
+# [env] for the build that root installs. Any such file is refused. The build user's own
+# ~/.cargo configuration is allowed, wherever the checkout is, only while the directory and the
+# file belong to the build user or root and are not group- or other-writable.
+check_cargo_config_ancestors() {
+    local dir name file cargo_dir own_home="" owned
+    # Cargo walks up from its physical working directory (getcwd), so the physical paths of
+    # the checkout and of ~/.cargo are the ones compared.
+    dir="$(cd -P -- "${WORKSPACE_ROOT}" && pwd -P)" || dir="${WORKSPACE_ROOT}"
+    if [[ -n "${BUILD_HOME}" && -n "${BUILD_UID}" && -d "${BUILD_HOME%/}/.cargo" ]]; then
+        own_home="$(cd -P -- "${BUILD_HOME%/}/.cargo" && pwd -P)" || own_home=""
+    fi
+    if [[ -n "${own_home}" ]]; then
+        for name in config config.toml; do
+            file="${own_home}/${name}"
+            [[ -e "${file}" || -L "${file}" ]] || continue
+            # Both the directory and the file must match (two lines printed).
+            owned="$(find -H "${own_home}" "${file}" -maxdepth 0 \( -uid "${BUILD_UID}" -o -uid 0 \) ! -perm /022 -print 2>/dev/null)" || owned=""
+            if [[ -L "${file}" || "${owned}" != *$'\n'* ]]; then
+                preflight_fail "The cargo configuration file $(printf '%q' "${file}") of the build user '${BUILD_USER}' is a symbolic link, is not owned by that user or root, or is group- or other-writable; cargo would load it for the build. Fix its owner and mode (chmod go-w) or remove it."
+            fi
+        done
+    fi
+    while :; do
+        cargo_dir="${dir%/}/.cargo"
+        if [[ -z "${own_home}" || "${cargo_dir}" != "${own_home}" ]]; then
+            for name in config config.toml; do
+                file="${cargo_dir}/${name}"
+                [[ -e "${file}" || -L "${file}" ]] || continue
+                preflight_fail "The cargo configuration file $(printf '%q' "${file}") would be loaded by the build (cargo reads .cargo/config* of the checkout and of every parent directory). Move the checkout or remove that file; setup never builds under a foreign cargo configuration."
+            done
+        fi
+        [[ "${dir}" == "/" || -z "${dir}" ]] && break
+        dir="${dir%/*}"
+        [[ -n "${dir}" ]] || dir="/"
+    done
+}
+
 # PAM module directory with the rule of scripts/install.sh (live install).
 resolve_pam_dir() {
     local candidate
@@ -3215,6 +3255,7 @@ fi
 TARGET_DIR="$(resolve_target_dir)"
 ARTIFACT_DIR="${TARGET_DIR}/release"
 check_target_dir_owner
+check_cargo_config_ancestors
 
 ESCALATE=()
 if [[ "${IS_ROOT}" != true ]]; then
@@ -3400,7 +3441,12 @@ as_root() {
 
 # Runs a command as the build user (never root): directly, or through runuser with
 # a cleared environment and an explicit allow-list, so that root's CARGO_HOME,
-# RUSTUP_HOME, RUSTFLAGS or any other variable never reaches the user build.
+# RUSTUP_HOME, RUSTFLAGS or any other variable never reaches the user build. Started
+# as the user, every inherited CARGO_* and RUST* variable (RUSTFLAGS, CARGO_BUILD_TARGET,
+# CARGO_HOME, RUSTUP_TOOLCHAIN, RUSTC_WRAPPER ...) is removed as well (GitHub #621). Both
+# flows set RUSTC_WRAPPER and RUSTC_WORKSPACE_WRAPPER empty: an empty value overrides any
+# build.rustc-wrapper of a cargo configuration file. Callers pass CARGO_TARGET_DIR
+# explicitly.
 as_build_user() {
     if [[ "${IS_ROOT}" == true ]]; then
         local -a keep=(HOME="${BUILD_HOME}" USER="${BUILD_USER}" LOGNAME="${BUILD_USER}"
@@ -3411,9 +3457,17 @@ as_build_user() {
                 keep+=("${name}=${!name}")
             fi
         done
-        runuser -u "${BUILD_USER}" -- env -i "${keep[@]}" "$@"
+        runuser -u "${BUILD_USER}" -- env -i "${keep[@]}" RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= "$@"
     else
-        env PATH="${BUILD_HOME}/.cargo/bin:${PATH}" "$@"
+        (
+            local name
+            while IFS= read -r name; do
+                case "${name}" in
+                    CARGO_*|RUST*) unset "${name}" ;;
+                esac
+            done < <(compgen -e)
+            env PATH="${BUILD_HOME}/.cargo/bin:${PATH}" RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= "$@"
+        )
     fi
 }
 

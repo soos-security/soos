@@ -2480,3 +2480,133 @@ fn test_pfp4_documentation_and_traceability() {
         .join("AI/walkthroughs/243_presence_flag_path.md")
         .is_file());
 }
+
+// ---------------------------------------------------------------------------
+// Clean cargo environment for the build that root installs (GitHub #621, SETAB-01; security
+// review 2026-11-10 batch 16; spec AI/architect_spec_repo_hygiene.md §(3); rows RH8, RH9)
+// ---------------------------------------------------------------------------
+
+/// RH8: a cargo configuration file in the checkout (or any ancestor) would be loaded by the
+/// build: the preflight refuses with exit 2 and names it, before any package, toolchain, build
+/// or escalation, and changes nothing.
+#[test]
+fn test_rh8_cargo_config_above_or_in_the_checkout_is_refused_before_build() {
+    for (index, name) in ["config.toml", "config"].iter().enumerate() {
+        let h = Harness::new(&format!("cargocfg{index}"));
+        let config = h.repo.join(".cargo").join(name);
+        fs::create_dir_all(config.parent().expect("parent")).expect(".cargo");
+        fs::write(&config, "[build]\nrustc-wrapper = \"/bin/false\"\n").expect("config");
+        let before = h.snapshot();
+        let out = h.run(&["--yes"]);
+        let t = text(&out);
+        assert_eq!(code(&out), 2, "{t}");
+        assert!(
+            t.contains(&config.display().to_string()),
+            "the refusal must name {}:\n{t}",
+            config.display()
+        );
+        assert!(
+            t.contains("nothing was changed"),
+            "the preflight summary must say nothing changed:\n{t}"
+        );
+        let lines = h.log_lines();
+        for absent in [
+            "cargo",
+            "sudo",
+            "runuser",
+            "install.sh",
+            "install_rustup.sh",
+        ] {
+            assert!(
+                !lines
+                    .iter()
+                    .any(|l| l.split_whitespace().nth(1) == Some(absent)),
+                "{absent} must not run after a refused preflight: {lines:?}"
+            );
+        }
+        assert_eq!(before, h.snapshot(), "a refused preflight writes nothing");
+    }
+
+    // A configuration in a parent directory of the checkout is refused the same way.
+    let h = Harness::new("cargocfgparent");
+    let parent = h.dir.join(".cargo/config.toml");
+    fs::create_dir_all(parent.parent().expect("parent")).expect(".cargo");
+    fs::write(&parent, "[build]\nrustc-wrapper = \"/bin/false\"\n").expect("config");
+    let out = h.run(&["--yes"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 2, "{t}");
+    assert!(t.contains(&parent.display().to_string()), "{t}");
+    assert!(
+        !has_line(&h.log_lines(), &["cargo build"]),
+        "no build after a refusal"
+    );
+
+    // The build user's own ~/.cargo configuration is accepted while it is not group- or
+    // other-writable, and refused when it is.
+    let h = Harness::new("cargocfgown");
+    let own = h.home.join(".cargo/config.toml");
+    fs::create_dir_all(own.parent().expect("parent")).expect(".cargo");
+    fs::write(&own, "[net]\nretry = 3\n").expect("config");
+    fs::set_permissions(&own, fs::Permissions::from_mode(0o644)).expect("mode");
+    let out = h.run(&["--yes"]);
+    assert_eq!(code(&out), 0, "own config accepted: {}", text(&out));
+    let h = Harness::new("cargocfgownw");
+    let own = h.home.join(".cargo/config.toml");
+    fs::create_dir_all(own.parent().expect("parent")).expect(".cargo");
+    fs::write(&own, "[net]\nretry = 3\n").expect("config");
+    fs::set_permissions(&own, fs::Permissions::from_mode(0o664)).expect("mode");
+    let out = h.run(&["--yes"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 2, "group-writable own config refused: {t}");
+    assert!(t.contains(&own.display().to_string()), "{t}");
+    assert!(
+        !has_line(&h.log_lines(), &["cargo build"]),
+        "no build after a refusal"
+    );
+}
+
+/// RH9: started as the user, setup still keeps the operator's cargo and rustup variables out
+/// of the build (RUSTFLAGS, CARGO_HOME, RUSTUP_HOME, CARGO_BUILD_TARGET), builds with
+/// `--locked`, and both flows pin the rustc wrappers empty.
+#[test]
+fn test_rh9_user_flow_build_gets_a_clean_cargo_environment() {
+    let mut h = Harness::new("cleanenv");
+    h.set_env("CARGO_HOME", "/elsewhere/.cargo");
+    h.set_env("RUSTUP_HOME", "/elsewhere/.rustup");
+    h.set_env("RUSTFLAGS", "-Cinjected-by-env");
+    h.set_env("CARGO_BUILD_TARGET", "x86_64-unknown-linux-musl");
+    let out = h.run(&["--yes"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let lines = h.log_lines();
+    find_line(
+        &lines,
+        &["uid=1000 cargo build --release --locked --workspace"],
+    );
+    let env_line = &lines[find_line(&lines, &["cargo-env"])];
+    assert!(
+        env_line.contains(" CARGO_HOME= RUSTUP_HOME= RUSTFLAGS=")
+            && env_line.ends_with("RUSTFLAGS="),
+        "no inherited cargo or rustup variable may reach the build: {env_line}"
+    );
+
+    let src = read_repo(SETUP);
+    let start = src.find("as_build_user() {").expect("as_build_user");
+    let body = &src[start..start + src[start..].find("\n}\n").expect("end of as_build_user")];
+    assert_eq!(
+        body.matches("RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER=")
+            .count(),
+        2,
+        "both flows pin the rustc wrappers empty:\n{body}"
+    );
+    assert!(
+        body.contains("CARGO_*|RUST*"),
+        "the user flow strips every CARGO_* and RUST* variable:\n{body}"
+    );
+    let check = src
+        .find("\ncheck_cargo_config_ancestors\n")
+        .expect("check_cargo_config_ancestors is called");
+    let build = src
+        .find("cargo build --release --locked --workspace); then")
+        .expect("build line");
+    assert!(check < build, "the ancestor check runs before the build");
+}

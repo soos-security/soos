@@ -761,6 +761,9 @@ pub fn initialize_pipeline(
     // 5. Machine Learning Models & Vision Pipeline
     let reg_config = registry_config_for(config);
     let mut registry = soos_inference_ort::ModelRegistry::new(reg_config)?;
+    // The deployed manifest only selects among the model hashes compiled into this binary
+    // (GitHub #555): a rewritten manifest.toml is refused before any model is read.
+    registry.verify_pinned()?;
 
     // Cryptographic attestation: hash every model once; the verified in-memory bytes are what
     // get_or_load_session hands to ONNX Runtime (no re-open, no second hash, GitHub #246).

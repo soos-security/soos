@@ -2151,6 +2151,8 @@ pub fn build_full_service_with_notes(
 /// Vision pipeline of a real (non-mock) `soos-enroll` service, from the attested models.
 fn build_real_pipeline(models_dir: PathBuf) -> Result<Arc<VisionPipeline>, EnrollmentCliError> {
     let mut registry = ModelRegistry::new(RegistryConfig::new(models_dir))?;
+    // Compiled model hashes only (GitHub #555), before any model read.
+    registry.verify_pinned()?;
     registry.verify_integrity()?;
 
     let det_session = registry.get_or_load_session(MODEL_ID_FACE_DETECTOR)?;

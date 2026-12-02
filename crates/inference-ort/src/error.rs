@@ -15,6 +15,11 @@ pub enum InferenceError {
     #[error("Failed to parse manifest TOML: {0}")]
     ManifestParse(#[from] toml::de::Error),
 
+    /// A manifest entry is not covered by the model hashes compiled into this binary, or the
+    /// compiled allow-list itself is malformed (GitHub #555; fail closed before any model read).
+    #[error("Model '{id}' is not attested by the compiled model hashes: {detail}")]
+    ManifestNotPinned { id: String, detail: String },
+
     /// The ONNX graph's I/O tensor shapes disagree with the manifest entry (fail closed).
     #[error("Model '{id}' tensor shapes do not match the manifest: {detail}")]
     ModelShapeMismatch { id: String, detail: String },

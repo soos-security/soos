@@ -1022,7 +1022,7 @@ fn test_rmc_s8_assets_exist_load_nothing_remote_and_have_no_inline_script() {
         "manifest.webmanifest",
         "apple-touch-icon.png",
         "apple-mobile-web-app-capable",
-        "https://github.com/Mysticaly622/soos",
+        "https://github.com/soos-security/soos",
     ] {
         assert!(
             html.contains(needle),
@@ -1030,7 +1030,7 @@ fn test_rmc_s8_assets_exist_load_nothing_remote_and_have_no_inline_script() {
         );
     }
     assert!(
-        lower.contains("<a ") && lower.contains("href=\"https://github.com/mysticaly622/soos\""),
+        lower.contains("<a ") && lower.contains("href=\"https://github.com/soos-security/soos\""),
         "the source link is a plain <a href> (ADR item 9)"
     );
     let css = read("crates/remote/assets/style.css");

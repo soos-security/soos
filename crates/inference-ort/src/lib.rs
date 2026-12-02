@@ -2,6 +2,7 @@
 //!
 //! Provides:
 //! - Cryptographic manifest attestation and model SHA-256 verification (`manifest`, `registry`)
+//! - Model SHA-256 allow-list compiled into the binary from the repository manifests (`pinned`)
 //! - Manifest I/O shape attestation of every loaded session (`manifest`, `registry`)
 //! - SCRFD 500M KPS face detection with 5-point landmarks and deterministic Rust NMS (`detector`)
 //! - 5-point facial landmark types (`landmarks`)
@@ -24,6 +25,7 @@ pub mod manifest;
 pub mod mock;
 pub mod outputs;
 pub mod pad;
+pub mod pinned;
 pub mod registry;
 pub mod runtime;
 

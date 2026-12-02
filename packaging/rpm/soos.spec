@@ -4,7 +4,7 @@ Release: 1%{?dist}
 Summary: Local facial biometric PAM module and daemon for Linux
 
 License:        AGPL-3.0-or-later
-URL:            https://github.com/Mysticaly622/soos
+URL:            https://github.com/soos-security/soos
 Source0:        %{name}-%{version}.tar.gz
 
 BuildRequires:  cargo
