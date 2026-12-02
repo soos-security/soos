@@ -26,8 +26,45 @@ of `/var`) reads the key together with the templates and decrypts every one of t
 password. `soos-enroll rekey` retires a leaked key for the future, but a backup taken before the
 rotation still holds the old key next to the old files. Offline **write** access to an
 unencrypted disk is out of scope: it already allows editing `/etc/shadow` and the PAM stack.
-Sealing the key with `systemd-creds` and the TPM (`--with-key=host+tpm2`, opt-in) is the decided
-follow-up (ADR 2026-12-02 "Key Rotation, No Silent Key Minting and Root CLI Page Locking").
+Sealing the key with `systemd-creds` and the TPM2 is available as an opt-in (below).
+
+#### Opt-in TPM2 sealing (GitHub #501, ADR 2026-12-02 "Opt-in TPM2 Sealing of the Store Keys")
+
+Plain key files stay the default. `sudo soos-enroll keys seal --tpm2` (with `soos-daemon` stopped
+and `soos-gui` closed) replaces `master.key` (and `evidence.key` when present) by
+`master.key.cred`, a `systemd-creds` credential encrypted with the host key
+`/var/lib/systemd/credential.secret` **plus** the TPM2 (`--with-key=host+tpm2`), bound to **no**
+PCR (`--tpm2-pcrs=`), and named `soos-master.key` so a credential of another key is refused.
+`sudo soos-enroll keys unseal` restores the plain file. Module `sealing`:
+
+- `CredentialSealer` trait; `SystemdCreds` runs `/usr/bin/systemd-creds` (or `/bin/systemd-creds`,
+  never a `PATH` lookup) through `run_bounded`: argv only, cleared environment, stderr discarded,
+  stdout read into a `Zeroizing` buffer bounded by `MAX_COMMAND_OUTPUT_BYTES`, killed at
+  `SEAL_COMMAND_TIMEOUT` (10 s). Sealing is refused, with nothing changed, without the program,
+  below systemd 250, when `systemd-creds has-tpm2` does not report full support, or while a signed
+  PCR policy key `tpm2-pcr-public-key.pem` exists (it would bind the credential to PCR 11).
+- `seal_key_file` / `unseal_key_file` are crash-safe: the new form is written (`O_CREAT |
+  O_EXCL | O_NOFOLLOW`, `0600`, synced), read back and verified to hold the same key, published
+  with `link(2)` (never replacing), and only then is the old form unlinked and its inode
+  overwritten through a kept handle. Both forms present (`KeyStorage::Incomplete`) is an
+  interrupted command: every key holder refuses the key (`KeySealIncomplete`) until the command
+  is run again, which checks that both hold the same key (`SealedKeyMismatch` otherwise).
+- `unseal_key_if_sealed` is called first by the daemon, `soos-enroll` and `soos-gui`: a sealed
+  key is read only from a regular `0600` file owned by root (at most `MAX_SEALED_KEY_BYTES`) and
+  must decrypt to exactly 32 bytes; a sealed store never reaches the minting path.
+- `soos-enroll rekey` keeps a sealed store sealed: `SealedKeyCustody` implements the rotation
+  custody (`RotationKeyCustody`) of §4.1.1 with the staged credential `master.key.cred.next`; the
+  protocol steps are unchanged and no plain key is written. `rotation_pending` also reports a
+  staged credential.
+
+**Data-loss warning.** A sealed key decrypts only on this TPM2 with this installation's host
+key: a TPM2 clear (firmware setting, BIOS reset, some firmware updates of a firmware TPM), a
+mainboard or TPM replacement, or a reinstall that loses `/var/lib/systemd/credential.secret` makes
+every template unreadable for good. The daemon then refuses to start (fail closed: PAM falls back
+to the password) and users must re-enroll; `keys unseal` cannot recover it either. Without PCR binding
+a whole stolen computer that boots normally still decrypts the key; sealing protects a copied
+disk, image or backup of `/var/lib/soos`. A backup taken before sealing still holds the plain
+key: run `soos-enroll rekey` after sealing to retire it.
 
 ---
 

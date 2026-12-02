@@ -9,11 +9,16 @@
 
 use std::path::{Path, PathBuf};
 
-use soos_biometric_store::{key_lock_path, rekey_template_store, KeyLock, DEFAULT_BIOMETRICS_DIR};
-use soos_evidence_store::{rekey_snapshot_store, DEFAULT_EVIDENCE_DIR};
+use soos_biometric_store::{
+    key_lock_path, key_storage, rekey_template_store, rekey_template_store_with,
+    BiometricStoreError, CredentialSealer, KeyLock, KeyStorage, SealedKeyCustody, SystemdCreds,
+    DEFAULT_BIOMETRICS_DIR,
+};
+use soos_evidence_store::{rekey_snapshot_store, rekey_snapshot_store_with, DEFAULT_EVIDENCE_DIR};
 
 use crate::args::{validate_fhs_path, Cli, RekeyArgs};
 use crate::error::EnrollmentCliError;
+use crate::keys::EvidenceSealedCustody;
 use crate::service::{check_privileges, DEFAULT_KEY_PATH};
 
 /// Exit status of `soos-enroll rekey` while a key holder runs (`EX_TEMPFAIL`).
@@ -111,7 +116,8 @@ pub fn build_rekey_paths(cli: &Cli, args: &RekeyArgs) -> Result<RekeyPaths, Enro
     })
 }
 
-/// Runs `soos-enroll rekey` (requires root when `require_root` is set).
+/// Runs `soos-enroll rekey` (requires root when `require_root` is set) with the system
+/// `systemd-creds` for sealed keys ([`run_rekey_with_sealer`]).
 ///
 /// # Errors
 ///
@@ -126,39 +132,62 @@ pub fn run_rekey(
     evidence_key_path: &Path,
     require_root: bool,
 ) -> Result<RekeySummary, EnrollmentCliError> {
+    run_rekey_with_sealer(
+        key_path,
+        biometrics_dir,
+        evidence_dir,
+        evidence_key_path,
+        &SystemdCreds::system(),
+        require_root,
+    )
+}
+
+/// [`run_rekey`] with an explicit [`CredentialSealer`] (GitHub #501): a sealed key is rotated
+/// through its credential and stays sealed (the staged key is `<key>.cred.next`); a plain key
+/// keeps the part A path, which never calls `sealer`.
+///
+/// # Errors
+///
+/// As [`run_rekey`].
+pub fn run_rekey_with_sealer(
+    key_path: &Path,
+    biometrics_dir: &Path,
+    evidence_dir: &Path,
+    evidence_key_path: &Path,
+    sealer: &dyn CredentialSealer,
+    require_root: bool,
+) -> Result<RekeySummary, EnrollmentCliError> {
     check_privileges(require_root)?;
     let _exclusive = KeyLock::try_acquire_exclusive(&key_lock_path(key_path))?;
 
-    let templates = if exists(key_path) {
-        match rekey_template_store(biometrics_dir, key_path) {
-            Ok(report) => StoreRekeySummary {
-                skipped: None,
-                rewritten: report.rewritten,
-                already_current: report.already_current,
-                resumed: report.resumed,
-                old_key_overwritten: report.old_key_overwritten,
-                failed: None,
-            },
-            Err(e) => StoreRekeySummary::failed(e.to_string()),
+    let templates = match key_storage(key_path) {
+        Ok(KeyStorage::Missing) => StoreRekeySummary::skipped(SKIPPED_NO_MASTER_KEY),
+        Ok(KeyStorage::Plain) => summarize(rekey_template_store(biometrics_dir, key_path)),
+        Ok(KeyStorage::Sealed) => summarize(
+            SealedKeyCustody::new(key_path, sealer)
+                .and_then(|mut custody| rekey_template_store_with(biometrics_dir, &mut custody)),
+        ),
+        Ok(KeyStorage::Incomplete) => {
+            StoreRekeySummary::failed(sealing_incomplete(key_path).to_string())
         }
-    } else {
-        StoreRekeySummary::skipped(SKIPPED_NO_MASTER_KEY)
+        Err(e) => StoreRekeySummary::failed(e.to_string()),
     };
 
-    let evidence = if exists(evidence_key_path) {
-        match rekey_snapshot_store(evidence_dir, evidence_key_path) {
-            Ok(report) => StoreRekeySummary {
-                skipped: None,
-                rewritten: report.rewritten,
-                already_current: report.already_current,
-                resumed: report.resumed,
-                old_key_overwritten: report.old_key_overwritten,
-                failed: None,
-            },
+    let evidence = match key_storage(evidence_key_path) {
+        Ok(KeyStorage::Missing) => StoreRekeySummary::skipped(SKIPPED_NO_EVIDENCE_KEY),
+        Ok(KeyStorage::Plain) => summarize(rekey_snapshot_store(evidence_dir, evidence_key_path)),
+        Ok(KeyStorage::Sealed) => match SealedKeyCustody::new(evidence_key_path, sealer) {
+            Ok(custody) => summarize(rekey_snapshot_store_with(
+                evidence_dir,
+                evidence_key_path,
+                &mut EvidenceSealedCustody(custody),
+            )),
             Err(e) => StoreRekeySummary::failed(e.to_string()),
+        },
+        Ok(KeyStorage::Incomplete) => {
+            StoreRekeySummary::failed(sealing_incomplete(evidence_key_path).to_string())
         }
-    } else {
-        StoreRekeySummary::skipped(SKIPPED_NO_EVIDENCE_KEY)
+        Err(e) => StoreRekeySummary::failed(e.to_string()),
     };
 
     Ok(RekeySummary {
@@ -167,9 +196,60 @@ pub fn run_rekey(
     })
 }
 
-/// Whether a path names an entry (a symlink counts and is refused later by the rotation).
-fn exists(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok()
+fn sealing_incomplete(key_path: &Path) -> BiometricStoreError {
+    BiometricStoreError::KeySealIncomplete {
+        key_path: key_path.to_path_buf(),
+    }
+}
+
+/// Converts a store rotation result into its summary (counts or the error text).
+fn summarize<R: Into<RotationCounts>, E: std::fmt::Display>(
+    result: Result<R, E>,
+) -> StoreRekeySummary {
+    match result {
+        Ok(report) => {
+            let counts = report.into();
+            StoreRekeySummary {
+                skipped: None,
+                rewritten: counts.rewritten,
+                already_current: counts.already_current,
+                resumed: counts.resumed,
+                old_key_overwritten: counts.old_key_overwritten,
+                failed: None,
+            }
+        }
+        Err(e) => StoreRekeySummary::failed(e.to_string()),
+    }
+}
+
+/// Counts shared by both store crates' rotation reports.
+struct RotationCounts {
+    rewritten: usize,
+    already_current: usize,
+    resumed: bool,
+    old_key_overwritten: bool,
+}
+
+impl From<soos_biometric_store::KeyRotationReport> for RotationCounts {
+    fn from(r: soos_biometric_store::KeyRotationReport) -> Self {
+        Self {
+            rewritten: r.rewritten,
+            already_current: r.already_current,
+            resumed: r.resumed,
+            old_key_overwritten: r.old_key_overwritten,
+        }
+    }
+}
+
+impl From<soos_evidence_store::KeyRotationReport> for RotationCounts {
+    fn from(r: soos_evidence_store::KeyRotationReport) -> Self {
+        Self {
+            rewritten: r.rewritten,
+            already_current: r.already_current,
+            resumed: r.resumed,
+            old_key_overwritten: r.old_key_overwritten,
+        }
+    }
 }
 
 /// Formats `soos-enroll rekey --format json` output.

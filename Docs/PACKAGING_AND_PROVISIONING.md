@@ -403,7 +403,22 @@ exclude it from backups (or protect the key files separately), and use encrypted
 hibernation (`Docs/MEMORY_PROTECTION_AND_SWAP.md`). `soos-enroll rekey` rotates both keys
 (`Docs/ENROLLMENT_CLI.md`); an interrupted rotation leaves `master.key.next` /
 `evidence.key.next`, which `uninstall.sh --purge-data` and `dpkg --purge` destroy with the keys.
-Opt-in TPM sealing is a decided follow-up.
+
+**Opt-in TPM2 sealing** (GitHub #501, ADR 2026-12-02 "Opt-in TPM2 Sealing of the Store Keys"):
+`sudo systemctl stop soos-daemon; sudo soos-enroll keys seal --tpm2; sudo systemctl start
+soos-daemon` replaces the plain keys by `master.key.cred` / `evidence.key.cred` (`systemd-creds`,
+host key plus TPM2, no PCR binding); `keys unseal` reverses it. Requirements: systemd >= 250,
+`systemd-creds has-tpm2` reporting full support, no signed PCR policy key
+(`tpm2-pcr-public-key.pem`). The daemon decrypts the credential at start by running
+`/usr/bin/systemd-creds decrypt` as a bounded child; `soos-daemon.service` therefore allows
+exactly `DeviceAllow=/dev/tpmrm0 rw` in addition to the camera group (§8). `LoadCredentialEncrypted=`
+is deliberately not used: the plain default must start unchanged and the opt-in must not need a
+generated drop-in plus `daemon-reload`. `uninstall.sh --purge-data` and `dpkg --purge` also
+destroy `*.key.cred`, `*.key.cred.next` and the seal/unseal leftovers (`*.key.cred.tmp`,
+`*.key.unseal.tmp`); the RPM and Arch removal hints name them; `scripts/secret_scan.sh` flags
+them. **A TPM2 clear, a mainboard swap or a reinstall that loses
+`/var/lib/systemd/credential.secret` makes a sealed host's templates and evidence unreadable for
+good** (the daemon fails closed, face login falls back to the password, users re-enroll).
 
 ### 7.4 Key Material Is Never Packaged (GitHub #144)
 
@@ -466,6 +481,7 @@ The daemon runs as `root:soos` but inside a bounded sandbox:
 | `ProtectKernelTunables/Modules/Logs=yes`, `ProtectControlGroups=yes`, `ProtectClock=yes`, `ProtectHostname=yes`, `RestrictNamespaces=yes`, `RestrictRealtime=yes` | No kernel, cgroup, clock, namespace or realtime access is needed |
 | `PrivateNetwork=yes`, `IPAddressDeny=any`, `RestrictAddressFamilies=AF_UNIX` | No network at all; the filesystem socket `/run/soos/daemon.sock` works inside a private network namespace, and so does the system bus `/run/dbus/system_bus_socket` used by the presence auto-unlock (GitHub #323) |
 | `DevicePolicy=closed`, `DeviceAllow=char-video4linux rw` | systemd does not expand globs in `DeviceAllow=` node paths, so `/dev/video*` alone matches nothing; the device group allows every V4L2 node |
+| `DeviceAllow=/dev/tpmrm0 rw` | Opt-in TPM2 sealing (GitHub #501, §7.3.1): the daemon runs `systemd-creds decrypt` for a sealed store key; only the TPM2 resource manager node, never the raw `/dev/tpm0`. A host without the node is unaffected (systemd skips it) |
 | `InaccessiblePaths=-/run/systemd/private -/run/systemd/io.systemd.Manager …` (18 entries, each with `-`) | Hides the root manager and varlink control sockets the daemon never uses (manager, login, credentials, sysext, import, sysupdate, sysinstall, repart, factory reset, cryptenroll, boot control, hostname, managed OOM, mute console, ask-password, machine, storage provider), which trust a UID-0 peer without polkit (GitHub #519). `-` skips a socket the running systemd does not have. `/run/systemd/notify`, the journal sockets, `/run/systemd/userdb` (NSS), `/run/systemd/sessions` (session policy) and the system bus stay reachable |
 | `LimitCORE=0` | No core dump of keys, templates or frames (GitHub #520); the daemon also lowers `RLIMIT_CORE` itself (`Docs/MEMORY_PROTECTION_AND_SWAP.md`) |
 | `Before=display-manager.service`, `Type=notify`, `NotifyAccess=main`, `TimeoutStartSec=60` | The daemon sends `READY=1` (`soos_daemon::sd_notify`) only after `/run/soos/daemon.sock` is bound, so the greeter waits until PAM requests can be served; a start that never reports readiness fails after 60 s (GitHub #203) |

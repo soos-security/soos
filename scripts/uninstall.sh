@@ -831,7 +831,7 @@ fi
 # or a full disk wipe protects a disposed disk.
 destroy_keys() {
     local dir="$1" key
-    for key in master.key evidence.key master.key.next evidence.key.next .master.key.upgrade; do
+    for key in master.key evidence.key master.key.next evidence.key.next master.key.cred evidence.key.cred master.key.cred.next evidence.key.cred.next master.key.cred.tmp evidence.key.cred.tmp master.key.unseal.tmp evidence.key.unseal.tmp .master.key.upgrade; do
         if [[ -L "${dir}/${key}" ]]; then
             rm -f -- "${dir}/${key}"
         elif [[ -f "${dir}/${key}" ]]; then

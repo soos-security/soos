@@ -151,8 +151,12 @@ fn test_unit_keeps_peer_proc_and_camera_access() {
     );
     for v in &allows {
         let node = v.split_whitespace().next().unwrap_or_default();
+        // GitHub #501 (ADR 2026-12-02 "Opt-in TPM2 Sealing of the Store Keys"): the TPM2
+        // resource manager node, exactly, for `systemd-creds decrypt` of a sealed store key.
         assert!(
-            node.starts_with("char-video4linux") || node.starts_with("/dev/video"),
+            node.starts_with("char-video4linux")
+                || node.starts_with("/dev/video")
+                || v == "/dev/tpmrm0 rw",
             "unexpected device allowance `{v}`"
         );
     }

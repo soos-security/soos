@@ -10,6 +10,7 @@ pub mod crypto;
 pub mod error;
 pub mod keys;
 pub mod rekey;
+pub mod sealing;
 pub mod store;
 pub mod template;
 
@@ -23,7 +24,17 @@ pub use keys::{
     key_lock_path, rotation_pending, staged_key_path, KeyLock, KEY_LOCK_FILE_NAME,
     STAGED_KEY_SUFFIX,
 };
-pub use rekey::{rekey_template_store, KeyRotationReport};
+pub use rekey::{
+    rekey_template_store, rekey_template_store_with, KeyRotationReport, PlainKeyCustody,
+    RotationKeyCustody,
+};
+pub use sealing::{
+    credential_name, key_storage, parse_systemd_version, run_bounded, seal_key_file,
+    sealed_key_path, unseal_key_file, unseal_key_if_sealed, CommandOutput, CredentialSealer,
+    KeyStorage, SealOutcome, SealedKeyCustody, SystemdCreds, MAX_COMMAND_OUTPUT_BYTES,
+    MAX_SEALED_KEY_BYTES, MIN_SYSTEMD_CREDS_VERSION, SEALED_KEY_SUFFIX, SEAL_COMMAND_TIMEOUT,
+    SIGNED_PCR_POLICY_KEY_PATHS, SYSTEMD_CREDS_PATHS,
+};
 pub use store::{
     BiometricStore, TempSweepReport, TemplateMigration, TemplateMigrationFailure,
     TemplateMigrationReport, DEFAULT_BIOMETRICS_DIR, MAX_KEY_PROBE_ENTRIES,

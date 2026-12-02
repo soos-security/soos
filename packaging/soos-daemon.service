@@ -74,6 +74,14 @@ DevicePolicy=closed
 # /dev/video* entry would match nothing); the char-video4linux device group
 # (major 81 in /proc/devices) allows every V4L2 node.
 DeviceAllow=char-video4linux rw
+# Opt-in TPM2 sealing (GitHub #501, ADR 2026-12-02 "Opt-in TPM2 Sealing of the Store Keys"):
+# a store sealed with 'soos-enroll keys seal --tpm2' is decrypted at start by the daemon running
+# /usr/bin/systemd-creds decrypt as a bounded child (root decrypts in-process: the blocked
+# io.systemd.Credentials socket is not needed; the host key /var/lib/systemd/credential.secret
+# is readable under ProtectSystem=strict). Only the TPM2 resource manager node is added; a
+# missing node is skipped by systemd. LoadCredentialEncrypted= is not used: the plain-key
+# default must start unchanged and the opt-in must not need a generated drop-in.
+DeviceAllow=/dev/tpmrm0 rw
 RestrictAddressFamilies=AF_UNIX
 LockPersonality=yes
 MemoryDenyWriteExecute=yes

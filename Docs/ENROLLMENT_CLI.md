@@ -83,6 +83,38 @@ sudo systemctl start soos-daemon
 
 Verification: `crates/biometric-store/tests/key_rotation_tests.rs`, `crates/evidence-store/tests/key_rotation_tests.rs`, `crates/enrollment-cli/tests/rekey_tests.rs`, `crates/daemon/tests/key_rotation_guard_tests.rs`, `soos-invariants::key_protection_contract` (matrix rows KPR1–KPR19).
 
+### `soos-enroll keys seal --tpm2` / `soos-enroll keys unseal`
+
+Opt-in TPM2 sealing of `master.key` and `evidence.key` (GitHub #501, ADR 2026-12-02 "Opt-in TPM2
+Sealing of the Store Keys"). Plain key files stay the default; nothing seals automatically.
+
+```bash
+sudo systemctl stop soos-daemon
+sudo soos-enroll keys seal --tpm2        # master.key -> master.key.cred, evidence.key -> evidence.key.cred
+sudo systemctl start soos-daemon
+sudo soos-enroll keys unseal             # reverse (daemon stopped as well)
+```
+
+- Root only. `--tpm2` is required (the only mechanism: `systemd-creds --with-key=host+tpm2`, no
+  PCR binding). `--evidence-key-file` and the global `--key-file` select the keys; `--format
+  json` prints `{"master_key": ..., "evidence_key": ...}` with the states `sealed`,
+  `sealed_resumed`, `already_sealed`, `unsealed`, `unsealed_resumed`, `already_plain`, `no_key`
+  (never key material).
+- Refused with nothing changed: `systemd-creds` missing, systemd older than 250, no fully
+  supported TPM2 (`systemd-creds has-tpm2`, seal only), a signed PCR policy key present (seal
+  only), an unfinished rotation (`*.next`), or a key holder running (exit 75 with the stop/start
+  hint, like `rekey`; the CLI never runs `systemctl`).
+- Crash-safe: the new form is written, synced and verified to decrypt to the same key before the
+  old one is removed. After a crash both forms may exist; `soos-daemon`, `soos-gui` and the other
+  commands then refuse the key until the same command is run again.
+- `soos-enroll rekey` on a sealed store re-seals: the staged key is `*.key.cred.next` and no plain
+  key is written.
+- **Warning**: a TPM2 clear, a mainboard swap or a reinstall that loses
+  `/var/lib/systemd/credential.secret` makes every template and evidence snapshot unreadable for
+  good (face login falls back to the password; re-enroll). A stolen whole computer is not
+  protected without PCR binding. Backups taken before sealing still hold the plain keys: run
+  `soos-enroll rekey` after sealing to retire them.
+
 ### `soos-enroll delete`
 Deletes an enrolled biometric template (best-effort in-place overwrite before unlink; see "Template Erasure" above for what this can and cannot guarantee). The success line states that residual copies stay decryptable while the current master key exists and points to `soos-enroll rekey` and full-disk encryption; it never runs a rotation itself, because `delete` also runs from `soos-gui` while the daemon is up (owner decision 2026-12-02):
 

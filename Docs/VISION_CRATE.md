@@ -167,7 +167,10 @@ ACHROMATIC_CHANNEL_TOLERANCE = 8`, about ±2.5 of neutral chroma; a greyscale `L
 equal channels). An IR node classified `Rgb` or `Unknown` from its names, formats and sizes
 therefore still takes the IR policy. `Rgb24` keeps the format rule (no near-infrared UVC node
 streams RGB24), and an RGB camera with its saturation at 0 takes the stricter IR policy (fail
-closed). A monochrome frame never takes the colour PAD path:
+closed). One exception (ADR camera re-resolution item 5, row CRR23): a perfectly uniform frame
+(every pixel identical) stamped `Unknown` keeps the colour/format PAD rule of its pixel format,
+so a flat frame from an unclassified node is not promoted to the IR policy. A monochrome frame
+never takes the colour PAD path:
 
 | Step | Monochrome (`Grey`) frame | Colour frame |
 |---|---|---|

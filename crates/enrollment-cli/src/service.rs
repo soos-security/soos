@@ -11,9 +11,9 @@ use nix::unistd::{Uid, User};
 use zeroize::Zeroizing;
 
 use soos_biometric_store::{
-    classify_account_binding, key_lock_path, rotation_pending, AccountBinding, BiometricStore,
-    BiometricStoreError, BiometricTemplate, KeyLock, MasterKey, DEFAULT_BIOMETRICS_DIR,
-    STORE_LOCK_TIMEOUT,
+    classify_account_binding, key_lock_path, rotation_pending, unseal_key_if_sealed,
+    AccountBinding, BiometricStore, BiometricStoreError, BiometricTemplate, CredentialSealer,
+    KeyLock, MasterKey, SystemdCreds, DEFAULT_BIOMETRICS_DIR, STORE_LOCK_TIMEOUT,
 };
 use soos_camera_v4l::{
     CameraConfigBuilder, CameraErrorKind, CameraManager, CameraStatus, Frame, MockCameraManager,
@@ -532,7 +532,12 @@ pub fn open_evidence_store_for_migration(
     evidence_dir: &Path,
     key_path: &Path,
 ) -> Result<Option<EvidenceStore>, EnrollmentCliError> {
-    match soos_evidence_store::MasterKey::load_existing(key_path) {
+    // GitHub #501: a sealed evidence key is decrypted through systemd-creds.
+    let loaded = match unseal_key_if_sealed(key_path, &SystemdCreds::system())? {
+        Some(bytes) => Ok(soos_evidence_store::MasterKey::from_bytes(*bytes)),
+        None => soos_evidence_store::MasterKey::load_existing(key_path),
+    };
+    match loaded {
         Ok(key) => Ok(Some(EvidenceStore::new(
             EvidenceConfig::enabled_with_dir(evidence_dir.to_path_buf(), key_path.to_path_buf()),
             key,
@@ -570,7 +575,12 @@ fn open_template_store_checked(
     bio_dir: &Path,
     key_path: &Path,
 ) -> Result<Result<BiometricStore, &'static str>, EnrollmentCliError> {
-    let key = match MasterKey::load_existing(key_path) {
+    // GitHub #501: a sealed master key is decrypted through systemd-creds.
+    let loaded = match sealed_store_key(key_path, &SystemdCreds::system())? {
+        Some(key) => Ok(key),
+        None => MasterKey::load_existing(key_path),
+    };
+    let key = match loaded {
         Ok(key) => key,
         Err(soos_biometric_store::BiometricStoreError::Io(e))
             if e.kind() == std::io::ErrorKind::NotFound =>
@@ -1963,9 +1973,46 @@ pub fn open_store_for_write(
     bio_dir: &Path,
 ) -> Result<BiometricStore, EnrollmentCliError> {
     let lock = acquire_store_key_lock(key_path)?;
-    MasterKey::refuse_mint_over_data(key_path, bio_dir)?;
-    let key = MasterKey::load_or_create(key_path)?;
+    // GitHub #501: a sealed key is decrypted through systemd-creds; otherwise the part A path.
+    let key = match sealed_store_key(key_path, &SystemdCreds::system())? {
+        Some(key) => key,
+        None => {
+            MasterKey::refuse_mint_over_data(key_path, bio_dir)?;
+            MasterKey::load_or_create(key_path)?
+        }
+    };
     Ok(BiometricStore::new(bio_dir, key)?.with_key_lock(lock))
+}
+
+/// [`open_store_for_write`] with an explicit [`CredentialSealer`] for a sealed key (GitHub
+/// #501; a fake in tests). Same steps: shared key lock, sealed key or guarded plain load.
+///
+/// # Errors
+///
+/// As [`open_store_for_write`], plus `KeySealIncomplete` and sealed-key read errors.
+pub fn open_store_for_write_with(
+    key_path: &Path,
+    bio_dir: &Path,
+    sealer: &dyn CredentialSealer,
+) -> Result<BiometricStore, EnrollmentCliError> {
+    let lock = acquire_store_key_lock(key_path)?;
+    let key = match sealed_store_key(key_path, sealer)? {
+        Some(key) => key,
+        None => {
+            MasterKey::refuse_mint_over_data(key_path, bio_dir)?;
+            MasterKey::load_or_create(key_path)?
+        }
+    };
+    Ok(BiometricStore::new(bio_dir, key)?.with_key_lock(lock))
+}
+
+/// The master key decrypted from `<key>.cred` when the store is sealed (GitHub #501);
+/// `None` for a plain or missing key. Both forms present is `KeySealIncomplete`.
+fn sealed_store_key(
+    key_path: &Path,
+    sealer: &dyn CredentialSealer,
+) -> Result<Option<MasterKey>, EnrollmentCliError> {
+    Ok(unseal_key_if_sealed(key_path, sealer)?.map(|bytes| MasterKey::from_bytes(*bytes)))
 }
 
 /// Takes the shared key lock of a store build (waiting at most [`STORE_LOCK_TIMEOUT`]) and
@@ -2062,8 +2109,14 @@ pub fn build_full_service_with_notes(
     // GitHub #635: shared key lock before the key, no minting over templates (the steps of
     // `open_store_for_write`, kept inline after the provider check of GitHub #375).
     let key_lock = acquire_store_key_lock(&key_path)?;
-    MasterKey::refuse_mint_over_data(&key_path, &bio_dir)?;
-    let key = MasterKey::load_or_create(&key_path)?;
+    // GitHub #501: a sealed key is decrypted through systemd-creds; otherwise the part A path.
+    let key = match sealed_store_key(&key_path, &SystemdCreds::system())? {
+        Some(key) => key,
+        None => {
+            MasterKey::refuse_mint_over_data(&key_path, &bio_dir)?;
+            MasterKey::load_or_create(&key_path)?
+        }
+    };
     let store = Arc::new(BiometricStore::new(bio_dir, key)?.with_key_lock(key_lock));
 
     let (camera, pipeline) = if cli.mock {

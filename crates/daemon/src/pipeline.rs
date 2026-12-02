@@ -706,12 +706,23 @@ pub fn initialize_pipeline(
     // 2. Key lock, Biometric Store & Master Key (GitHub #635): the shared key lock is taken
     // before any key is read and held for the daemon's lifetime (attached to the store), an
     // unfinished rotation stops the start, and no key is minted over existing templates.
+    // GitHub #501: a store sealed with `soos-enroll keys seal --tpm2` holds `<key>.cred` and
+    // no plain key; it is decrypted by `systemd-creds decrypt` (bounded child, host key plus
+    // TPM2). Any failure stops the start (fail closed: PAM falls back to the password), and a
+    // sealed store never reaches the minting path below.
     let key_lock = acquire_daemon_key_lock(config)?;
-    soos_biometric_store::MasterKey::refuse_mint_over_data(
-        &config.master_key_path,
-        &config.biometrics_dir,
-    )?;
-    let bio_key = soos_biometric_store::MasterKey::load_or_create(&config.master_key_path)?;
+    let sealer = soos_biometric_store::SystemdCreds::system();
+    let bio_key =
+        match soos_biometric_store::unseal_key_if_sealed(&config.master_key_path, &sealer)? {
+            Some(bytes) => soos_biometric_store::MasterKey::from_bytes(*bytes),
+            None => {
+                soos_biometric_store::MasterKey::refuse_mint_over_data(
+                    &config.master_key_path,
+                    &config.biometrics_dir,
+                )?;
+                soos_biometric_store::MasterKey::load_or_create(&config.master_key_path)?
+            }
+        };
     let biometric_store = Arc::new(
         soos_biometric_store::BiometricStore::new(&config.biometrics_dir, bio_key)?
             .with_key_lock(key_lock),
@@ -722,11 +733,16 @@ pub fn initialize_pipeline(
     // `EvidenceStore::open`: a disabled store never touches `key_path` (a missing key keeps
     // meaning "never enabled") and holds an ephemeral in-memory key it never uses.
     let ev_key = if config.evidence.enabled {
-        soos_evidence_store::MasterKey::refuse_mint_over_data(
-            &config.evidence.key_path,
-            &config.evidence.base_dir,
-        )?;
-        soos_evidence_store::MasterKey::load_or_create(&config.evidence.key_path)?
+        match soos_biometric_store::unseal_key_if_sealed(&config.evidence.key_path, &sealer)? {
+            Some(bytes) => soos_evidence_store::MasterKey::from_bytes(*bytes),
+            None => {
+                soos_evidence_store::MasterKey::refuse_mint_over_data(
+                    &config.evidence.key_path,
+                    &config.evidence.base_dir,
+                )?;
+                soos_evidence_store::MasterKey::load_or_create(&config.evidence.key_path)?
+            }
+        }
     } else {
         soos_evidence_store::MasterKey::generate()?
     };

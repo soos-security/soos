@@ -1,80 +1,59 @@
 # Plan Evaluation Report
 - **Date**: 2026-12-02
-- **Issue**: Security review 2026-11-10 batch 14, "fail safe after a camera re-resolution at runtime" (GitHub #491; findings #502, #537, #633, #538; no backlog id)
-- **Branch**: `fix/camera-reresolution`
-- **Base commit**: `ee96b13`
-- **Plan**: `AI/architect_spec_camera_reresolution.md`
+- **Issue**: Security review 2026-11-10 batch 17 part B, opt-in TPM2 sealing of the store keys (GitHub #501 `BSTO-03`, tracking #494; no backlog id)
+- **Branch**: `feat/store-key-sealing`
+- **Base commit**: `f345d23`
+- **Plan**: `AI/architect_spec_key_sealing.md`
 
 ## 1. Coverage Matrix
-| Acceptance line / regression test of the issue | Spec element | Status |
+| Acceptance line | Spec element | Status |
 |---|---|---|
-| #491: suspend presence and face authentication after a camera re-resolution until the next password login, log at warn | §3.1 identity counter, §4.1 `CameraTrust`, §4.2, §4.3, §4.4 monitor | Covered |
-| #491: never take the PAD modality from device metadata alone | §5 `for_frame_content` | Covered |
-| #491: verify camera controls and emitter state | §3.3 control pin; emitter read-back deferred to #353 (the daemon never drives the emitter) | Partly (stated) |
-| #491: strict IR mode (#353) | Out of scope, stated in §1 | Deferred |
-| #502 regression: IR node lost, enumerator returns only an RGB node: no switch, camera not ready | §3.1 `resolve_for`, §3.2 matching resolution, open-time `SensorMismatch` | Covered |
-| #502 regression: another by-id stem classified Infrared | §3.1 switch counted as an identity change, face suspended (the string pin is not an identity, #538) | Covered (suspension, not refusal) |
-| #502 better fix (3): security event on a camera change | `warn` line only; alert/push out of scope | Partly (stated) |
-| #537 regression: tampered controls get the baseline write and a read-back before the first frame | §3.3 open-path rule | Covered (baseline = first accepted open, not driver defaults) |
-| #537 regression: an all-`Underexposed` run is not `PadFailed` and stores no evidence | Not in "What to change"; deferred | Deferred (stated) |
-| #633 regression: YUYV U=V=128 with `Rgb`, L8 MJPEG with `Unknown` run the IR gate | §5 | Covered |
-| #538: document USB strings as attacker-controlled; check on every open | §3.1 `bus_info` on every reopen, §10 ARCHITECTURE line | Covered (residual named) |
+| Plain key files stay the default; sealing only via `keys seal --tpm2` / `keys unseal` (root) | §1, §3 `Commands::Keys` | Covered |
+| Refuse with no data change: systemd < 250, no TPM2, `systemd-creds` missing, daemon running | §1 refusals, `check_available`, exclusive key lock | Covered |
+| Crash-safe seal/unseal: write sealed, verify, then remove plain (reverse for unseal) | §2 crash-safe transitions | Covered |
+| Daemon loads plain or sealed; failure → no start → password | §3 daemon wiring, §4 | Covered |
+| `rekey` re-seals a sealed store; part A protocol unchanged | §2 rotation plug-in (same steps, custody trait) | Covered |
+| Purge / uninstall / secret-scan lists cover the sealed files | §3 purge | Covered |
+| `soos-daemon.service` sandbox still allows the chosen mechanism; decision documented | §3 unit decision (`DeviceAllow=/dev/tpmrm0 rw`) | Covered |
+| Keys never logged, zeroized; no new `unsafe` | §4 | Covered |
+| Subprocess: argv only, absolute path, bounded output, timeout | §2 `run_bounded` | Covered |
+| Hardware-free tests (fake sealer) | §2 trait `CredentialSealer` | Covered |
+| Docs incl. TPM-clear data-loss warning; VISION_CRATE CRR23 sentence | header, §4 | Covered |
 
 ## 2. Facts Verified Against Code
 | Fact cited by plan | Code location | Actual value | Match |
 |---|---|---|---|
-| Re-resolution kinds | `crates/camera-v4l/src/v4l_impl.rs` `warrants_reresolution` | `DeviceNotFound \| UnsupportedCapability \| VirtualDevice` | Yes |
-| Re-resolution logged at info | `v4l_impl.rs` `supervise` | `info!("Camera re-resolved ...")` | Yes |
-| Auto resolver | `crates/daemon/src/pipeline.rs` `camera_device_resolver` | closure over `auto_select_camera_device` | Yes |
-| Fallback chain | `crates/camera-v4l/src/sensor.rs` `select_camera_device_with` | wanted, `Unknown`, first | Yes |
-| `CameraResolution::sensor_type` exists | `resolver.rs` | `Option<SensorType>` | Yes |
-| No control ioctl in the open path | `open_and_stream` | caps, ENUM_FMT, frame sizes, S_FMT, S_PARM, stream | Yes |
-| Colour modality for YUYV/NV12/MJPEG | `crates/vision/src/ir_liveness.rs` `from_pixel_format` | `Color` | Yes |
-| A flat RGB24 frame keeps the colour path (existing contract) | `crates/vision/tests/ir_pad_policy_tests.rs::test_rgb_frame_keeps_rgb_threshold_and_skips_ir_gate` | asserted | Yes: the plan excludes `Rgb24` |
-| Mock camera YUYV content | `crates/camera-v4l/src/mock.rs` `generate_synthetic_frame` | byte ramp `i*31`, chroma not neutral | Yes: the mock stays colour |
-| Seat-bound predicate | `crates/daemon/src/session_policy.rs` `check_local_seat_session_of` | uid, active, local, seat, class `user` | Yes |
-| logind bounds | `crates/daemon/src/presence/mod.rs` | connect 1000 ms, call 500 ms, 16 seat sessions | Yes |
+| Part A key read entry points | `crates/biometric-store/src/crypto.rs` | `read_existing_key`, `open_key_for_rotation`, `create_staged_key`, `read_staged_key` | Yes |
+| Rotation driver steps | `crates/biometric-store/src/rekey.rs`, `crates/evidence-store/src/rekey.rs` | open+handle, staged, preflight, rewrite, verify, rename, overwrite | Yes |
+| Daemon init literal order (KPR17, SORT-S4) | `crates/daemon/src/pipeline.rs::initialize_pipeline` | lock, `refuse_mint_over_data(` x2, `MasterKey::load_or_create(` | Yes: the sealed branch comes first, as an alternative, keeping the literals |
+| GUI contract KPR16 | `crates/gui/src/store_mode.rs::resolve_gui_store` | contains `load_or_create_for_store(` | Yes: kept in the plain branch |
+| Unit sandbox | `packaging/soos-daemon.service` | `DevicePolicy=closed`, video only; `io.systemd.Credentials` inaccessible; `ProtectSystem=strict` | Yes: the TPM node must be allowed |
+| `LoadCredential*=` missing-file rule | `systemd.exec(5)` (systemd 262) | missing is non-fatal only for the credstore search-path form | Yes: justifies the subprocess choice |
+| `--tpm2-pcrs=` empty = no PCRs; a signed policy key is used automatically | `systemd-creds(1)` | as stated | Yes: seal refuses while `tpm2-pcr-public-key.pem` exists |
+| Evidence key format | `crates/evidence-store/src/crypto.rs` | 32 raw bytes, same validation as the master key | Yes: byte-level sealing helpers serve both |
 
 ## 3. Pillar Analysis
 ### Pillar 1 — Architecture & threat model
-- Failure scenario considered: an attacker plugs a UVC gadget with the cloned strings into the port of the removed camera; the alias and `bus_info` are identical, so no identity change is seen and the gadget streams.
-- Result: FINDING (accepted, documented): this is the named residual of #538 ("hardware camera replacement" stays out of scope). The plan states it in §1 and §10.
-- Failure scenario considered: the re-arm is triggered by a session the attacker can create without a credential (autologin of another account).
-- Result: PASS: re-arm is per UID; an autologin account needs no face authentication anyway.
-
+- Scenario: the opt-in silently binds to PCR 11 through an installed signed-policy key. Result: FINDING (MAJOR, fixed in spec §1: seal refuses while such a key exists; owner question recorded).
+- Scenario: a stolen laptop. Result: residual accepted by D1 (no PCR binding), documented.
 ### Pillar 2 — PAM deadline & concurrency
-- Failure scenario considered: the trust check blocks the dispatcher (mutex held across I/O).
-- Result: PASS: `CameraTrust` performs no I/O under its lock; the monitor releases it before any D-Bus call.
-
+- PAM untouched. Daemon start: key-lock wait 30 s + two decrypts bounded by 10 s each = 50 s < `TimeoutStartSec=60`. Result: PASS (tight; noted in the ADR).
+- Seal/unseal take the exclusive key lock: no holder can read a half-transitioned key. Result: PASS.
 ### Pillar 3 — Panic safety & fail-closed
-- Failure scenario considered: the camera changes between the start of a consensus and its `Allow` (the new device streams within the decision window).
-- Result: PASS: §4.2/§4.3 re-check the counter after `Allow`; tests must cover both paths.
-- Failure scenario considered: a poisoned trust mutex.
-- Result: PASS: poison-tolerant; the state only ever moves toward suspended until a re-arm.
-- Failure scenario considered: a camera whose read-back never equals the written value loops writes every backoff.
-- Result: FINDING (MINOR): bounded by the backoff (at most every 5 s), camera not ready (fail closed); acceptable, documented.
-
+- Scenario: crash between writing `S` and removing `K`. Result: PASS: both present → `KeySealIncomplete` for every loader; the command resumes after verifying equality.
+- Scenario: overwriting `K` before its unlink would leave a garbage `K` next to `S`. Result: FINDING (MAJOR, fixed in spec §2: unlink first, overwrite through the kept handle).
+- Scenario: a child that never exits or floods stdout. Result: PASS: timeout + kill, `take(max + 1)`.
 ### Pillar 4 — Dependencies
-- Result: PASS: no new crate; raw ioctls through `v4l::v4l2::ioctl` like `uvc_xu.rs`.
-
+- No new crate (`std::process`, existing `zeroize`, `nix`, `getrandom`). Result: PASS.
 ### Pillar 5 — Data confidentiality
-- Failure scenario considered: control logs leak frame content.
-- Result: PASS: control ids/values and device paths only; no frame, embedding or user name is logged by the new code.
-
+- The child's stdout holds the decrypted key: `Zeroizing` buffer; stderr discarded; errors carry the exit status only. Result: PASS.
 ### Pillar 6 — Test integrity
-- Failure scenario considered: the dispatcher check placed after the attempt reservation would still return `Unavailable` and pass a verdict-only test.
-- Result: FINDING (MAJOR, fixed in the test plan): the contract must assert that the remaining attempts and the camera wake counter are unchanged.
-- Failure scenario considered: re-arm on any unlocked session (no transition) passes a test that only unlocks after a lock.
-- Result: FINDING (MAJOR, fixed in the test plan): a session already unlocked at the baseline must not re-arm.
-- Failure scenario considered: an inactive (fast user switching) session seen locked but not bound, later unlocked and bound, never re-arms.
-- Result: FINDING (MAJOR, fixed in spec §4.1: locked ids are recorded whether bound or not).
-- Existing contracts kept: CCB1–CCB9 (supervisor), `test_rgb_frame_keeps_rgb_threshold_and_skips_ir_gate`, `camera_health_tests` (resolver signature unchanged). The supervisor fake gains a `bus_info` field and control storage (setup only, no assertion touched).
+- Existing contracts kept unchanged: KPR1–KPR19 (rotation, plain paths), SORT-S4, and the signatures of `rekey_template_store`, `rekey_snapshot_store`, `run_rekey`, `open_store_for_write` (new `_with` variants beside them).
 
 ## 4. Findings
-- **[MAJOR]** Locked-seen tracking must include unbound sessions — spec §4.1 amended (done).
-- **[MAJOR]** Tests must prove "no attempt, no wake" for a suspended UID and "no re-arm without a transition" — tester contract.
-- **[MINOR]** Same-port cloned gadget, gadget at boot, mid-stream control changes and emitter state are residuals — ADR and ARCHITECTURE.
-- **[MINOR]** A pin of `Rgb` set during a boot race refuses a later IR node after the RGB node disappears — fail closed, documented (a restart re-selects).
+- **[MAJOR]** Unlink-then-overwrite ordering for the retired plain key — spec amended.
+- **[MAJOR]** Signed PCR policy auto-binding — spec amended (refusal).
+- **[MINOR]** The daemon start budget is tight (50 s of 60 s) — documented.
 
 ## 5. Verdict
 VALIDATION_VERDICT: APPROVED

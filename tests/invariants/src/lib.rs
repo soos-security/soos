@@ -4220,3 +4220,10 @@ mod remote_journal_alerts_contract;
 /// #501, #572, #635; spec AI/architect_spec_key_protection.md; rows KPR15-KPR19).
 #[cfg(all(test, unix))]
 mod key_protection_contract;
+
+/// Opt-in TPM2 sealing of the store keys: the bounded `systemd-creds` adapter, the sealed-first
+/// key loads, the unit's TPM node, purge and scan coverage of the credentials, the docs and the
+/// ADR (GitHub #501, security review 2026-11-10 batch 17 part B; spec
+/// AI/architect_spec_key_sealing.md; rows KSL15-KSL17).
+#[cfg(all(test, unix))]
+mod key_sealing_contract;

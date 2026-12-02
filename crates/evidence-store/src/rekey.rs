@@ -50,6 +50,107 @@ pub fn staged_key_path(key_path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Who keeps the evidence key during a rotation (GitHub #501, batch 17 part B): the plain key
+/// file ([`PlainKeyCustody`], part A) or a sealed credential (adapter in `soos-enroll` over
+/// `soos_biometric_store::SealedKeyCustody`). The protocol of [`rekey_snapshot_store_with`] is
+/// the same for both.
+pub trait RotationKeyCustody {
+    /// Reads and validates the current key, keeping what the post-commit overwrite needs.
+    ///
+    /// # Errors
+    ///
+    /// `Io(NotFound)` without a key; validation and I/O errors.
+    fn open_current(&mut self) -> Result<MasterKey, EvidenceStoreError>;
+    /// Whether a staged key of an interrupted rotation exists.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the entry cannot be examined.
+    fn staged_exists(&self) -> Result<bool, EvidenceStoreError>;
+    /// Reads and validates the staged key (resume).
+    ///
+    /// # Errors
+    ///
+    /// Validation and I/O errors.
+    fn read_staged(&mut self) -> Result<MasterKey, EvidenceStoreError>;
+    /// Creates, persists and syncs a new staged key.
+    ///
+    /// # Errors
+    ///
+    /// CSPRNG and I/O errors; nothing is left behind.
+    fn create_staged(&mut self) -> Result<MasterKey, EvidenceStoreError>;
+    /// Destroys a staged key that no file uses (refused pre-flight); best effort.
+    fn discard_staged(&mut self);
+    /// Atomically replaces the current key by the staged key and syncs the directory.
+    ///
+    /// # Errors
+    ///
+    /// I/O errors (both keys stay on disk; the next run resumes).
+    fn commit_staged(&mut self) -> Result<(), EvidenceStoreError>;
+    /// Overwrites the retired key inode after the commit (best effort); `true` on success.
+    fn overwrite_retired(&mut self) -> bool;
+}
+
+/// Custody of a plain evidence key file `K` with the staged key `K.next` (part A behaviour).
+#[derive(Debug)]
+pub struct PlainKeyCustody {
+    key_path: PathBuf,
+    staged: PathBuf,
+    old_handle: Option<File>,
+}
+
+impl PlainKeyCustody {
+    /// Custody of the plain key file `key_path`.
+    #[must_use]
+    pub fn new(key_path: &Path) -> Self {
+        Self {
+            key_path: key_path.to_path_buf(),
+            staged: staged_key_path(key_path),
+            old_handle: None,
+        }
+    }
+}
+
+impl RotationKeyCustody for PlainKeyCustody {
+    fn open_current(&mut self) -> Result<MasterKey, EvidenceStoreError> {
+        let (key, handle) = open_key_for_rotation(&self.key_path)?;
+        self.old_handle = Some(handle);
+        Ok(key)
+    }
+
+    fn staged_exists(&self) -> Result<bool, EvidenceStoreError> {
+        match fs::symlink_metadata(&self.staged) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(EvidenceStoreError::Io(e)),
+        }
+    }
+
+    fn read_staged(&mut self) -> Result<MasterKey, EvidenceStoreError> {
+        read_staged_key(&self.staged)
+    }
+
+    fn create_staged(&mut self) -> Result<MasterKey, EvidenceStoreError> {
+        create_staged_key(&self.staged)
+    }
+
+    fn discard_staged(&mut self) {
+        discard_staged_key(&self.staged);
+    }
+
+    fn commit_staged(&mut self) -> Result<(), EvidenceStoreError> {
+        fs::rename(&self.staged, &self.key_path)?;
+        sync_parent_dir(&self.key_path)?;
+        Ok(())
+    }
+
+    fn overwrite_retired(&mut self) -> bool {
+        self.old_handle
+            .as_ref()
+            .is_some_and(|handle| overwrite_file_contents(handle).is_ok())
+    }
+}
+
 /// Rotates the evidence key of the snapshot store in `base_dir` (see the module docs).
 ///
 /// # Errors
@@ -64,12 +165,25 @@ pub fn rekey_snapshot_store(
     base_dir: &Path,
     key_path: &Path,
 ) -> Result<KeyRotationReport, EvidenceStoreError> {
-    let (old_key, old_handle) = open_key_for_rotation(key_path)?;
-    let staged = staged_key_path(key_path);
-    let (new_key, resumed) = match fs::symlink_metadata(&staged) {
-        Ok(_) => (read_staged_key(&staged)?, true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (create_staged_key(&staged)?, false),
-        Err(e) => return Err(EvidenceStoreError::Io(e)),
+    rekey_snapshot_store_with(base_dir, key_path, &mut PlainKeyCustody::new(key_path))
+}
+
+/// [`rekey_snapshot_store`] with the keys kept by `custody` (plain file or sealed credential).
+/// `key_path` names the evidence key in the store configuration only; it is not read here.
+///
+/// # Errors
+///
+/// As [`rekey_snapshot_store`], plus the custody's own errors.
+pub fn rekey_snapshot_store_with(
+    base_dir: &Path,
+    key_path: &Path,
+    custody: &mut dyn RotationKeyCustody,
+) -> Result<KeyRotationReport, EvidenceStoreError> {
+    let old_key = custody.open_current()?;
+    let (new_key, resumed) = if custody.staged_exists()? {
+        (custody.read_staged()?, true)
+    } else {
+        (custody.create_staged()?, false)
     };
 
     let mut report = KeyRotationReport {
@@ -80,7 +194,7 @@ pub fn rekey_snapshot_store(
         Ok(()) => {}
         Err(Phase::Preflight(e)) => {
             if !resumed {
-                discard_staged_key(&staged);
+                custody.discard_staged();
             }
             return Err(e);
         }
@@ -91,9 +205,8 @@ pub fn rekey_snapshot_store(
     drop(old_key);
     drop(new_key);
 
-    fs::rename(&staged, key_path)?;
-    sync_parent_dir(key_path)?;
-    report.old_key_overwritten = overwrite_file_contents(&old_handle).is_ok();
+    custody.commit_staged()?;
+    report.old_key_overwritten = custody.overwrite_retired();
     Ok(report)
 }
 

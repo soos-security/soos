@@ -24,7 +24,10 @@ pub use frame::{
     LEGACY_EVIDENCE_RECORD_VERSION, MAX_EVIDENCE_DIMENSION, MAX_EVIDENCE_FILE_BYTES,
     MAX_EVIDENCE_IMAGE_BYTES,
 };
-pub use rekey::{rekey_snapshot_store, staged_key_path, KeyRotationReport, STAGED_KEY_SUFFIX};
+pub use rekey::{
+    rekey_snapshot_store, rekey_snapshot_store_with, staged_key_path, KeyRotationReport,
+    PlainKeyCustody, RotationKeyCustody, STAGED_KEY_SUFFIX,
+};
 pub use snapshot::{
     EvidenceRecord, RetentionReport, SnapshotMigrationFailure, SnapshotMigrationReport,
     SnapshotResult,
