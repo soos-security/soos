@@ -469,7 +469,7 @@ impl VisionPipeline {
             frame.width,
             frame.height,
             &det.box_,
-            PadInputModality::for_frame(frame),
+            PadInputModality::for_frame_content(frame, rgb),
         );
 
         if let Ok(aligned) = align_face_112(rgb, frame.width, frame.height, landmarks) {
@@ -532,7 +532,8 @@ impl VisionPipeline {
     /// 5. Evaluates Presentation Attack Detection (PAD) liveness; short-circuits on spoof.
     ///    `Grey` frames and every frame from an `Infrared` sensor (whatever its pixel format)
     ///    first pass the fail-closed IR gate and are scored against the stricter IR threshold
-    ///    (GitHub #169); they never take the colour PAD path.
+    ///    (GitHub #169); they never take the colour PAD path. So do `Yuyv`, `Nv12` and `Mjpeg`
+    ///    frames whose content is achromatic, whatever their sensor stamp (GitHub #633).
     /// 6. Warps face to normalized 112x112 RGB crop using landmarks
     /// 7. Extracts L2-normalized biometric embedding
     pub fn process_frame(&self, frame: &Frame) -> Result<PipelineOutput, VisionError> {
@@ -580,7 +581,7 @@ impl VisionPipeline {
             frame.width,
             frame.height,
             &detection.box_,
-            PadInputModality::for_frame(frame),
+            PadInputModality::for_frame_content(frame, rgb),
         )?;
 
         // Step 5: Affine alignment to 112x112 using landmarks for recognition embedding

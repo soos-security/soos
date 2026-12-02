@@ -158,7 +158,16 @@ sensor by default (`SensorPreference::PreferIr`). The pipeline therefore derives
 `PadInputModality` with `PadInputModality::for_frame` from `frame.format` **and**
 `frame.sensor_type`: any frame from an `Infrared` sensor is `Monochrome` whatever its pixel format
 (an IR node streaming YUYV or MJPEG never takes the colour path); otherwise `Grey` ⇒ `Monochrome`
-and `Rgb24`, `Yuyv`, `Nv12`, `Mjpeg` ⇒ `Color`. A monochrome frame never takes the colour PAD path:
+and `Rgb24`, `Yuyv`, `Nv12`, `Mjpeg` ⇒ `Color`. The modality is never taken from metadata alone
+(security review 2026-11-10 VPAD-03, GitHub #633): `process_frame` and `analyze_frame` call
+`PadInputModality::for_frame_content(frame, rgb)`, which turns a `Yuyv`, `Nv12` or `Mjpeg` frame
+whose converted content is achromatic into `Monochrome` (`rgb_is_achromatic`: every sampled pixel,
+at most `MAX_ACHROMATIC_SAMPLES = 4096` evenly strided, has `max(R,G,B) - min(R,G,B) <=
+ACHROMATIC_CHANNEL_TOLERANCE = 8`, about ±2.5 of neutral chroma; a greyscale `L8` JPEG expands to
+equal channels). An IR node classified `Rgb` or `Unknown` from its names, formats and sizes
+therefore still takes the IR policy. `Rgb24` keeps the format rule (no near-infrared UVC node
+streams RGB24), and an RGB camera with its saturation at 0 takes the stricter IR policy (fail
+closed). A monochrome frame never takes the colour PAD path:
 
 | Step | Monochrome (`Grey`) frame | Colour frame |
 |---|---|---|

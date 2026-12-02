@@ -329,6 +329,28 @@ pub fn explain_camera_resolution(
     }
 }
 
+/// Auto resolution restricted to the sensor type `pinned` (security review 2026-11-10 CAMV-01,
+/// GitHub #502): the first enumerated capture node classified `pinned` (same classification as
+/// [`explain_camera_resolution`]), addressed by its by-id alias when one exists.
+///
+/// Unlike [`resolve_camera_device`] it never falls back to another sensor type, to an
+/// `Unknown` node or to the first node: `None` when no node of the pinned type exists, so the
+/// capture supervisor keeps its current path and the camera stays not ready (password
+/// fallback). `preference` is not used for the choice (the pin decides); it is kept so that
+/// callers pass the configured preference alongside the pin. It does not log.
+pub fn resolve_camera_device_matching(
+    preference: SensorPreference,
+    pinned: SensorType,
+    enumerator: &dyn CameraEnumerator,
+) -> Option<PathBuf> {
+    let _ = preference;
+    let aliases = enumerator.by_id_aliases();
+    classify_candidates(enumerator.capture_devices(), &aliases, enumerator)
+        .into_iter()
+        .find(|candidate| candidate.sensor_type == pinned)
+        .map(|chosen| chosen.by_id_alias.unwrap_or(chosen.device.path))
+}
+
 /// Returns the file name of `path` when it is itself a `/dev/v4l/by-id/` link.
 pub(crate) fn by_id_name_of_path(path: &Path) -> Option<String> {
     let parent = path.parent()?;

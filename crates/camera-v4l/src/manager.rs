@@ -99,4 +99,13 @@ pub trait CameraManager: Send + Sync {
     fn stream_started_mono_ns(&self) -> Option<u64> {
         None
     }
+
+    /// Number of times the device behind this manager changed at runtime: a re-resolution to
+    /// another path after a node was accepted, or another device (`bus_info`) answering the
+    /// same path (security review 2026-11-10 batch 14, GitHub #491). Monotonic, never
+    /// decreases; `0` for managers that cannot tell (mock, remote sources). The daemon
+    /// suspends face authentication when it increases.
+    fn identity_changes(&self) -> u64 {
+        0
+    }
 }

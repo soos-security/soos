@@ -20,8 +20,11 @@
 use super::*;
 use crate::capture::{BufferMeta, CaptureSource, C9_SHUTDOWN_BUDGET, MAX_STREAM_STALL};
 use crate::config::CameraConfigBuilder;
+use crate::image_controls::{
+    ImageControlSnapshot, ImageControlValue, V4L2_CID_EXPOSURE_AUTO, V4L2_CID_GAIN,
+};
 use crate::status::CameraErrorKind;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io;
 use std::sync::{Mutex, MutexGuard};
 
@@ -69,6 +72,12 @@ struct FakeNode {
     streams: VecDeque<StreamScript>,
     /// Number of upcoming stream teardowns that panic like `Drop for v4l::io::mmap::Stream`.
     teardown_panics: u32,
+    /// `v4l2_capability.bus_info` (batch 14, GitHub #491).
+    bus_info: String,
+    /// Readable pinned image controls (`id -> value`); empty: nothing to verify (#537).
+    controls: BTreeMap<u32, i32>,
+    /// `VIDIOC_S_CTRL` succeeds but the value does not change (a control that cannot be restored).
+    sticky_controls: bool,
 }
 
 impl FakeNode {
@@ -86,6 +95,9 @@ impl FakeNode {
             format_errors: VecDeque::new(),
             streams: VecDeque::from([StreamScript::Frames { fill }]),
             teardown_panics: 0,
+            bus_info: "usb-0000:00:14.0-1".into(),
+            controls: BTreeMap::new(),
+            sticky_controls: false,
         }
     }
 
@@ -142,6 +154,8 @@ struct FakeLog {
     format_requests: Vec<v4l::Format>,
     /// Calls of the test resolver.
     resolves: usize,
+    /// `VIDIOC_S_CTRL` writes `(path, id, value, streams started before the write)`.
+    control_writes: Vec<(PathBuf, u32, i32, usize)>,
 }
 
 #[derive(Debug, Default)]
@@ -240,8 +254,34 @@ impl CaptureDevice for FakeDevice {
             video_capture: node.video_capture,
             driver: node.driver.clone(),
             device_caps: node.device_caps,
+            bus_info: node.bus_info.clone(),
         })
         .ok_or_else(Self::gone)
+    }
+
+    fn read_image_controls(&self) -> ImageControlSnapshot {
+        self.node(|node| {
+            ImageControlSnapshot::from_values(
+                node.controls
+                    .iter()
+                    .map(|(&id, &value)| ImageControlValue { id, value }),
+            )
+        })
+        .unwrap_or_default()
+    }
+
+    fn write_image_control(&self, id: u32, value: i32) -> io::Result<()> {
+        let mut world = lock(&self.world);
+        let started = world.log.streams_started;
+        world
+            .log
+            .control_writes
+            .push((self.path.clone(), id, value, started));
+        let node = world.nodes.get_mut(&self.path).ok_or_else(Self::gone)?;
+        if !node.sticky_controls {
+            node.controls.insert(id, value);
+        }
+        Ok(())
     }
 
     fn pixel_formats(&self, _path: &Path) -> Vec<FourCC> {
@@ -1084,5 +1124,282 @@ fn test_igf_stream_start_stamp_is_none_before_any_stream() {
     );
     assert!(!camera.is_ready());
     assert_eq!(camera.stream_started_mono_ns(), None);
+    camera.stop();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Camera identity pin (security review 2026-11-10 batch 14, GitHub #491; matrix CRR2-CRR6)
+// ---------------------------------------------------------------------------------------------
+
+/// A resolver that records the sensor pin it is asked with and always returns `target`.
+#[derive(Clone)]
+struct PinRecordingResolver {
+    target: PathBuf,
+    pins: Arc<Mutex<Vec<Option<SensorType>>>>,
+}
+
+impl DevicePathResolver for PinRecordingResolver {
+    fn resolve(&self) -> Option<PathBuf> {
+        self.pins.lock().unwrap().push(None);
+        Some(self.target.clone())
+    }
+
+    fn resolve_for(&self, pinned: Option<SensorType>) -> Option<PathBuf> {
+        self.pins.lock().unwrap().push(pinned);
+        Some(self.target.clone())
+    }
+}
+
+fn controls(pairs: &[(u32, i32)]) -> BTreeMap<u32, i32> {
+    pairs.iter().copied().collect()
+}
+
+/// CRR2: after an IR node was accepted, a re-resolution to an RGB node never streams: the
+/// opened node is refused (`SensorMismatch`, kind `UnsupportedDevice`), the camera stays not
+/// ready, and the device change is counted.
+#[test]
+fn test_crr2_reresolution_to_another_sensor_type_never_streams() {
+    let ir_path = fake_path("by-id-ir");
+    let rgb_path = fake_path("video0");
+    let backend = FakeBackend::with_node(
+        &ir_path,
+        FakeNode::ir_grey(0x50).with_streams(&[StreamScript::VanishAfter {
+            fill: 0x50,
+            count: 3,
+        }]),
+    );
+    backend.insert(&rgb_path, FakeNode::rgb(0x51));
+    let resolver = backend.resolver(rgb_path.clone());
+    let camera = spawn(
+        &backend,
+        config(&ir_path, Duration::ZERO, Duration::from_millis(20)),
+        Some(resolver),
+    );
+    wait_for_frame(&camera);
+
+    assert!(
+        wait_until(|| backend.opens_of(&rgb_path) >= 2
+            && is_error_of_kind(camera.status(), CameraErrorKind::UnsupportedDevice)),
+        "the RGB node must be refused as another sensor type, status {:?}",
+        camera.status()
+    );
+    assert!(!camera.is_ready());
+    assert!(camera.latest_frame().is_none());
+    assert_eq!(
+        backend.log(|log| log.streams_started),
+        1,
+        "no stream on the node of another sensor type"
+    );
+    assert_eq!(camera.identity_changes(), 1);
+    camera.stop();
+}
+
+/// CRR3: the resolver is asked with no pin before any node was accepted, then with the sensor
+/// type of the accepted node; the first adoption is not an identity change.
+#[test]
+fn test_crr3_resolver_is_asked_with_the_pinned_sensor_type() {
+    let missing = fake_path("sentinel");
+    let ir_path = fake_path("by-id-ir");
+    let backend = FakeBackend::with_node(
+        &ir_path,
+        FakeNode::ir_grey(0x52).with_streams(&[
+            StreamScript::VanishAfter {
+                fill: 0x52,
+                count: 3,
+            },
+            StreamScript::Frames { fill: 0x53 },
+        ]),
+    );
+    let pins = Arc::new(Mutex::new(Vec::new()));
+    let resolver = PinRecordingResolver {
+        target: ir_path.clone(),
+        pins: Arc::clone(&pins),
+    };
+    let camera = spawn(
+        &backend,
+        config(&missing, Duration::ZERO, Duration::from_millis(20)),
+        Some(Arc::new(resolver)),
+    );
+    wait_for_frame(&camera);
+    assert_eq!(camera.current_device_path(), ir_path);
+    assert_eq!(
+        camera.identity_changes(),
+        0,
+        "the first adoption is not a change"
+    );
+    assert_eq!(pins.lock().unwrap().first().copied(), Some(None));
+
+    // The node vanishes once: the resolver is asked with the pin of the accepted node.
+    assert!(
+        wait_until(|| pins.lock().unwrap().contains(&Some(SensorType::Infrared))),
+        "pins asked: {:?}",
+        pins.lock().unwrap()
+    );
+    camera.stop();
+}
+
+/// CRR4: a switch to another path after a node was accepted counts exactly one identity
+/// change (same sensor type: the new node streams).
+#[test]
+fn test_crr4_switch_after_an_accepted_node_counts_one_identity_change() {
+    let old = fake_path("video0");
+    let new = fake_path("video4");
+    let backend = FakeBackend::with_node(
+        &old,
+        FakeNode::rgb(0x54).with_streams(&[StreamScript::VanishAfter {
+            fill: 0x54,
+            count: 3,
+        }]),
+    );
+    backend.insert(&new, FakeNode::rgb(0x55));
+    let resolver = backend.resolver(new.clone());
+    let camera = spawn(
+        &backend,
+        config(&old, Duration::ZERO, Duration::from_millis(20)),
+        Some(resolver),
+    );
+    assert_eq!(camera.identity_changes(), 0);
+    assert!(wait_until(|| camera
+        .latest_frame()
+        .is_some_and(|f| f.data[0] == 0x55)));
+    assert_eq!(camera.identity_changes(), 1);
+    camera.stop();
+}
+
+/// CRR5: the same path answered by a device on another bus is an identity change; the same
+/// bus is not.
+#[test]
+fn test_crr5_reopen_with_another_bus_info_counts_an_identity_change() {
+    for (bus, expected) in [("usb-0000:00:14.0-1", 0u64), ("usb-0000:00:14.0-4", 1u64)] {
+        let path = fake_path("by-id-cam");
+        let backend = FakeBackend::with_node(
+            &path,
+            FakeNode::rgb(0x56).with_streams(&[StreamScript::VanishAfter {
+                fill: 0x56,
+                count: 2,
+            }]),
+        );
+        let camera = spawn(
+            &backend,
+            config(&path, Duration::ZERO, Duration::from_millis(20)),
+            None,
+        );
+        wait_for_frame(&camera);
+        assert!(wait_until(|| is_error_of_kind(
+            camera.status(),
+            CameraErrorKind::DeviceNotFound
+        )));
+        backend.insert(
+            &path,
+            FakeNode {
+                bus_info: bus.into(),
+                ..FakeNode::rgb(0x57)
+            },
+        );
+        assert!(wait_until(|| camera
+            .latest_frame()
+            .is_some_and(|f| f.data[0] == 0x57)));
+        assert_eq!(camera.identity_changes(), expected, "bus {bus}");
+        camera.stop();
+    }
+}
+
+/// CRR6: controls changed behind the daemon are restored to the values of the first accepted
+/// open, before the next stream starts.
+#[test]
+fn test_crr6_tampered_controls_are_restored_before_the_stream() {
+    let path = fake_path("video0");
+    let backend = FakeBackend::with_node(
+        &path,
+        FakeNode {
+            controls: controls(&[(V4L2_CID_EXPOSURE_AUTO, 3), (V4L2_CID_GAIN, 10)]),
+            ..FakeNode::rgb(0x58).with_streams(&[StreamScript::VanishAfter {
+                fill: 0x58,
+                count: 2,
+            }])
+        },
+    );
+    let camera = spawn(
+        &backend,
+        config(&path, Duration::ZERO, Duration::from_millis(20)),
+        None,
+    );
+    wait_for_frame(&camera);
+    assert!(
+        backend.log(|log| log.control_writes.is_empty()),
+        "nothing to restore at first"
+    );
+    assert!(wait_until(|| is_error_of_kind(
+        camera.status(),
+        CameraErrorKind::DeviceNotFound
+    )));
+    // Another account switched the exposure to manual and the gain to 0 (#537).
+    backend.insert(
+        &path,
+        FakeNode {
+            controls: controls(&[(V4L2_CID_EXPOSURE_AUTO, 1), (V4L2_CID_GAIN, 0)]),
+            ..FakeNode::rgb(0x59)
+        },
+    );
+    assert!(wait_until(|| camera
+        .latest_frame()
+        .is_some_and(|f| f.data[0] == 0x59)));
+    let writes = backend.log(|log| log.control_writes.clone());
+    assert_eq!(
+        writes
+            .iter()
+            .map(|(_, id, value, started)| (*id, *value, *started))
+            .collect::<Vec<_>>(),
+        vec![(V4L2_CID_EXPOSURE_AUTO, 3, 1), (V4L2_CID_GAIN, 10, 1)],
+        "auto exposure first, both before the second stream"
+    );
+    assert_eq!(
+        lock(&backend.world).nodes[&path].controls,
+        controls(&[(V4L2_CID_EXPOSURE_AUTO, 3), (V4L2_CID_GAIN, 10)])
+    );
+    camera.stop();
+}
+
+/// CRR6: a control that cannot be restored keeps the camera not ready (no stream).
+#[test]
+fn test_crr6_controls_that_cannot_be_restored_refuse_to_stream() {
+    let path = fake_path("video0");
+    let backend = FakeBackend::with_node(
+        &path,
+        FakeNode {
+            controls: controls(&[(V4L2_CID_GAIN, 10)]),
+            ..FakeNode::rgb(0x5a).with_streams(&[StreamScript::VanishAfter {
+                fill: 0x5a,
+                count: 2,
+            }])
+        },
+    );
+    let camera = spawn(
+        &backend,
+        config(&path, Duration::ZERO, Duration::from_millis(20)),
+        None,
+    );
+    wait_for_frame(&camera);
+    assert!(wait_until(|| is_error_of_kind(
+        camera.status(),
+        CameraErrorKind::DeviceNotFound
+    )));
+    backend.insert(
+        &path,
+        FakeNode {
+            controls: controls(&[(V4L2_CID_GAIN, 0)]),
+            sticky_controls: true,
+            ..FakeNode::rgb(0x5b)
+        },
+    );
+    assert!(
+        wait_until(|| is_error_of_kind(camera.status(), CameraErrorKind::Io)
+            && backend.opens_of(&path) >= 4),
+        "status {:?}",
+        camera.status()
+    );
+    assert!(!camera.is_ready());
+    assert!(camera.latest_frame().is_none());
+    assert_eq!(backend.log(|log| log.streams_started), 1);
     camera.stop();
 }
