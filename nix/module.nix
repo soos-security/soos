@@ -149,7 +149,7 @@ in
     # ~/.local/bin. Never enabled by services.soos.enable alone.
     systemd.user.services.soos-remote = lib.mkIf cfg.remote.enable {
       description = "soos remote companion (lock status and remote lock over Tailscale Serve)";
-      documentation = [ "https://github.com/Mysticaly622/soos/blob/main/Docs/REMOTE_COMPANION.md" ];
+      documentation = [ "https://github.com/soos-security/soos/blob/main/Docs/REMOTE_COMPANION.md" ];
       wantedBy = [ "default.target" ];
 
       serviceConfig = {
@@ -172,7 +172,7 @@ in
 
     systemd.services.soos-daemon = {
       description = "soos Local Facial Biometric Authentication Daemon";
-      documentation = [ "https://github.com/Mysticaly622/soos" ];
+      documentation = [ "https://github.com/soos-security/soos" ];
       after = [ "local-fs.target" "systemd-udevd.service" ];
       wants = [ "systemd-udevd.service" ];
       # With Type=notify the greeter waits for READY=1 (socket bound), GitHub #203.

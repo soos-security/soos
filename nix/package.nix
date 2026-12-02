@@ -127,7 +127,7 @@ rustPlatform.buildRustPackage {
 
   meta = {
     description = "Local facial biometric authentication PAM module and daemon for Linux";
-    homepage = "https://github.com/Mysticaly622/soos";
+    homepage = "https://github.com/soos-security/soos";
     license = lib.licenses.agpl3Plus;
     platforms = lib.platforms.linux;
     mainProgram = "soos-gui";
