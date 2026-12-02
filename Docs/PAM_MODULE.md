@@ -123,6 +123,12 @@ auth optional                      pam_soos.so event=password-failed timeout_ms=
 auth [default=die]                 pam_faillock.so authfail
 ```
 
+The primary control above is per distribution, not universal: Fedora/RHEL and the GDM managed
+block use `[success=done default=ignore]` as shown; Debian/Ubuntu declares
+`[success=end default=ignore]`, which `pam-auth-update` rewrites into a numeric jump onto the
+generated success block (GitHub #574); Arch uses `[success=4 default=ignore]`. See
+`Docs/DISTRIBUTION_DEPLOYMENT.md` §2–§5 for the verbatim per-distribution stacks.
+
 ---
 
 ## 6. Non-Blocking Connect & Memory Zeroization

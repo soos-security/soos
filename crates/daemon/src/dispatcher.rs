@@ -32,6 +32,7 @@ use crate::lock_state::{
 };
 use crate::log_throttle::{LogPermit, LogThrottle};
 use crate::logging::short_request_id;
+use crate::peer_origin::{classify_root_peer_origin, PeerUidSource, ProcPeerUidSource};
 use crate::peercred::{get_peer_credentials, verify_peer_credentials, PeerCredentials};
 use crate::pipeline::{
     classify_template, current_monotonic_nanos, PipelineComponents, TemplateModelBinding,
@@ -232,6 +233,9 @@ pub struct ConnectionDispatcher {
     preview_limiter: tokio::sync::Mutex<RateLimiter>,
     /// Source of the peer cgroup for preview peer classification (GitHub #345).
     preview_peer_source: Arc<dyn LogindSource>,
+    /// Source of `/proc/<pid>/status` used to resolve the real UID of a root peer
+    /// (GitHub #558). Default: [`ProcPeerUidSource::default`].
+    peer_uid_source: Arc<dyn PeerUidSource>,
     inference: InferenceGate,
     peer_limits: PeerLimitsConfig,
     /// `PasswordFailed` admission: remote services, trust rule, per-account and per-service
@@ -295,6 +299,7 @@ impl ConnectionDispatcher {
             preview,
             preview_limiter,
             preview_peer_source,
+            peer_uid_source: Arc::new(ProcPeerUidSource::default()),
             inference: InferenceGate::default(),
             peer_limits,
             event_gate,
@@ -341,6 +346,7 @@ impl ConnectionDispatcher {
             preview,
             preview_limiter,
             preview_peer_source,
+            peer_uid_source: Arc::new(ProcPeerUidSource::default()),
             inference: InferenceGate::default(),
             peer_limits,
             event_gate,
@@ -453,6 +459,14 @@ impl ConnectionDispatcher {
     #[must_use]
     pub fn with_preview_peer_source(mut self, source: Arc<dyn LogindSource>) -> Self {
         self.preview_peer_source = source;
+        self
+    }
+
+    /// Test hook: overrides the source of `/proc/<pid>/status` used to classify root peers
+    /// (GitHub #558). The default is [`ProcPeerUidSource::default`].
+    #[must_use]
+    pub fn with_peer_uid_source(mut self, source: Arc<dyn PeerUidSource>) -> Self {
+        self.peer_uid_source = source;
         self
     }
 
@@ -592,6 +606,21 @@ impl ConnectionDispatcher {
         // case).
         let admitted = if account == PeerAccount::Subordinate {
             self.connection_limiter.try_acquire_account(account)
+        } else if peer.uid == 0 {
+            // GitHub #558: a setuid-root PAM host (sudo, su -, polkit-agent-helper-1) is an
+            // euid-0 peer whatever account launched it; resolve its real UID to bound it
+            // against its invoking account instead of the uncapped root path.
+            let (origin, reason) =
+                classify_root_peer_origin(peer.uid, peer.pid, self.peer_uid_source.as_ref());
+            if let Some(reason) = reason {
+                debug!(
+                    peer_uid = peer.uid,
+                    peer_pid = peer.pid,
+                    reason = %reason,
+                    "Root peer origin unresolved; admitting as a genuine root peer"
+                );
+            }
+            self.connection_limiter.try_acquire_root(origin)
         } else {
             match self.connection_limiter.try_acquire(peer.uid) {
                 Err(ConnectionRejection::PerUidCap) => self

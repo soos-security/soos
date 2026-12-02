@@ -53,10 +53,15 @@ RUN printf '%s\n' \
         'session required pam_unix.so' \
     > /etc/pam.d/test-soos
 
-# Configure standard Debian/Ubuntu common-auth integration
+# Configure standard Debian/Ubuntu common-auth integration. The soos primary rule's
+# control mirrors the pam-auth-update generated jump (GitHub #574 PSTK-01): on a real
+# host the pam-config declares the symbolic `[success=end default=ignore]`, which
+# pam-auth-update rewrites into a numeric success=N landing on the trailing
+# `required pam_permit.so` rule (rule 4 here, skipping pam_unix.so and pam_deny.so, as
+# the pam_unix jump already does).
 RUN printf '%s\n' \
         '# /etc/pam.d/common-auth integration for soos' \
-        'auth  [success=done default=ignore]  pam_soos.so timeout_ms=250' \
+        'auth  [success=2 default=ignore]  pam_soos.so timeout_ms=250' \
         'auth  [success=1 default=ignore]    pam_unix.so nullok' \
         'auth  requisite                      pam_deny.so' \
         'auth  required                       pam_permit.so' \
