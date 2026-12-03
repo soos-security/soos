@@ -395,6 +395,43 @@ pub struct EnrolledUserSummary {
     pub embedding_dim: usize,
 }
 
+/// Longest `model_version` accepted from an imported template (GitHub #527).
+pub const MAX_MODEL_VERSION_LEN: usize = 64;
+
+/// Validates the `model_version` of an imported template (GitHub #527, ENRL-04): at most
+/// [`MAX_MODEL_VERSION_LEN`] bytes and no control character, so no terminal escape sequence
+/// is ever stored.
+pub fn validate_model_version(model_version: &str) -> Result<(), EnrollmentCliError> {
+    if model_version.len() > MAX_MODEL_VERSION_LEN {
+        return Err(EnrollmentCliError::InvalidImport(format!(
+            "template model_version is longer than {MAX_MODEL_VERSION_LEN} bytes"
+        )));
+    }
+    if model_version.chars().any(char::is_control) {
+        return Err(EnrollmentCliError::InvalidImport(
+            "template model_version contains a control character".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Formats one `soos-enroll list` table row (GitHub #527, ENRL-04): the username, model
+/// identifier and model version go through `sanitize_display_text`, so a stored ANSI/OSC
+/// escape sequence never reaches the administrator's terminal.
+#[must_use]
+pub fn format_enrolled_table_row(s: &EnrolledUserSummary) -> String {
+    use soos_camera_v4l::diagnostics::sanitize_display_text;
+    format!(
+        "{:<8} {:<16} {:<16} {:<10} {:<12} {:<6}",
+        s.uid,
+        sanitize_display_text(&s.username),
+        sanitize_display_text(&s.model_id),
+        sanitize_display_text(&s.model_version),
+        s.enrollment_timestamp,
+        s.embedding_dim
+    )
+}
+
 /// Formats `soos-enroll list --format json` output with `serde_json` (GitHub #232).
 ///
 /// Every string field (username, model identifier and version) is escaped, so the output is
@@ -1802,11 +1839,13 @@ fn parse_import_payload(
     // Only templates of the loaded embedding model are importable (owner decision
     // 2026-10-01, GitHub #278): embeddings of two models are not convertible.
     if model_id != MODEL_ID_EMBEDDING {
+        let shown = soos_camera_v4l::diagnostics::sanitize_display_text(&model_id);
         return Err(EnrollmentCliError::InvalidImport(format!(
-            "template model '{model_id}' is not the loaded embedding model \
+            "template model '{shown}' is not the loaded embedding model \
              '{MODEL_ID_EMBEDDING}'; re-enroll with `soos-enroll enroll` instead"
         )));
     }
+    validate_model_version(&model_version)?;
     if count != IMPORT_EMBEDDING_DIM || embedding.len() != IMPORT_EMBEDDING_DIM {
         return Err(EnrollmentCliError::InvalidImport(format!(
             "invalid embedding dimension: expected {IMPORT_EMBEDDING_DIM}, found {count}"
