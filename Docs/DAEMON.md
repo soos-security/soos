@@ -31,7 +31,9 @@ starts from `DaemonConfig::runtime_default()`, so an absent file, an empty file 
 empty `[pipeline]` table produce the same configuration (GitHub #205, see §1.4).
 
 Parsing uses `toml` with `serde`: a malformed file or a value of the wrong type is a startup error
-(`DaemonError::Config`). **Unknown keys are ignored silently**, so check spelling against this page.
+(`DaemonError::Config`). **Unknown keys and tables are ignored**, but each one is reported once at startup and by
+`--check-config` as a configuration warning naming the key path, never its value (GitHub #522): a misspelt
+`[presence] enable = false` leaves presence on and says so. Check spelling against this page.
 Validation errors listed below are also startup errors; the daemon is fail-closed and never starts
 with a half-applied configuration.
 
@@ -106,9 +108,9 @@ logging is initialized; a warning names the key, never its value.
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `max_attempts` | integer | `40` | Attempts accepted per window and per target UID, shared by every face request (`sudo`, GDM, lock screens) and by presence scans (GitHub #323; was `5`). Presence never consumes the last 5 attempts of a window (`PRESENCE_RESERVED_ATTEMPTS`), so PAM always keeps at least the former budget. A value of `5` or less with presence enabled is accepted with a startup warning (presence then never scans). |
+| `max_attempts` | integer | `40` | Attempts accepted per window and per target UID, shared by every face request (`sudo`, GDM, lock screens) and by presence scans (GitHub #323; was `5`). Presence never consumes the last 5 attempts of a window (`PRESENCE_RESERVED_ATTEMPTS`), so PAM always keeps at least the former budget. A value of `5` or less with presence enabled is accepted with a startup warning (presence then never scans). A rate above 120 attempts per minute (`MAX_RATE_LIMIT_ATTEMPTS_PER_MINUTE`) is accepted with a startup warning that the brute-force limit is weakened (GitHub #523). |
 | `window_duration_secs` | integer (s) | `60` | Sliding window. |
-| `max_tracked_uids` | integer | `1024` | Bounded limiter table. |
+| `max_tracked_uids` | integer | `1024` | Bounded limiter table. Below `64` (`MIN_RATE_LIMIT_TRACKED_UIDS`) a startup warning says that LRU eviction can reset an active target's history (GitHub #523). |
 
 #### `[pipeline.face_backoff]` (escalating per-UID presentation-attack back-off, GitHub #507, remediation batch 8)
 
@@ -276,7 +278,7 @@ by `soos-admin camera ir-emitter configure` (see `Docs/CAMERA_V4L_CRATE.md`), in
 `soos-daemon --check-config [--config <FILE>]` loads the file exactly as the daemon start does and
 exits: the same `DaemonConfig::load_classified` path (`crates/daemon/src/config.rs`, which the start
 path `load_or_default_with_system_path` is built on), the same bounded reader, the same bounds and
-validation, and the same unknown-key policy (unknown keys are ignored, so they are accepted). A file
+validation, and the same unknown-key policy (unknown keys are ignored and reported as warnings, so they are accepted). A file
 is accepted exactly when the daemon would start with it. Without `--config`, `/etc/soos/daemon.toml`
 is checked, and its absence is valid (the built-in defaults apply).
 
