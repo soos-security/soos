@@ -2,302 +2,333 @@
 
 - **Date**: 2026-12-03
 - **Target Branch**: `fix/face-backoff-v3`
-- **Base (merge-base)**: `5db968c`
-- **Reviewed-Diff-Fingerprint**: `b9e2d6271ece1f6b33bf345d1aba50f7247b1215ad43540db2fe84b71f2ab5eb`
-- **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/architect_spec_face_backoff.md, AI/walkthroughs/276_face_backoff.md, Docs/DAEMON.md, Docs/EVIDENCE_STORE_CRATE.md, Docs/LOCKSCREEN_WIDGET.md, Docs/PAM_MODULE.md, Docs/POLICY_CRATE.md, Docs/VISION_CRATE.md, crates/daemon/src/{backoff_store.rs,config.rs,consensus.rs,dispatcher.rs,lib.rs,lock_state.rs,main.rs,pipeline.rs,presence/worker.rs}, crates/daemon/tests/{backoff_store_tests.rs,common/mod.rs,consensus_face_too_close_tests.rs,daemon_followups_tests.rs,denial_timing_oracle_tests.rs,inference_budget_tests.rs,log_flood_tests.rs,pad_evidence_tests.rs,pipeline_integration_tests.rs,rate_limit_reservation_tests.rs,sface_template_binding_tests.rs,template_account_binding_tests.rs,template_check_order_tests.rs,template_model_binding_tests.rs}, crates/evidence-store/src/{lib.rs,store.rs}, crates/evidence-store/tests/{cap_headroom_tests.rs,daily_cap_combined_tests.rs,daily_cap_persistence_tests.rs,daily_cap_tests.rs,daily_ring_eviction_tests.rs}, crates/pam/src/lib.rs, crates/pam/tests/{pam_feedback_tests.rs,pam_handle_tests.rs}, crates/policy/src/{face_backoff.rs,lib.rs,release_floor.rs}, crates/policy/tests/{face_backoff_tests.rs,release_floor_tests.rs}, crates/vision/src/{crop.rs,error.rs,lib.rs,pipeline.rs,quality.rs}, crates/vision/tests/pad_context_scale_tests.rs, tests/invariants/src/daemon_docs_contract.rs
+- **Base (merge-base)**: `f944682`
+- **Reviewed-Diff-Fingerprint**: `dcec254c5868082801ca99b0bf53f53190d050b17a9e17205af121d8b293c5bd`
+- **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/architect_spec_face_backoff.md,
+  AI/walkthroughs/276_face_backoff.md, Docs/DAEMON.md, Docs/EVIDENCE_STORE_CRATE.md,
+  Docs/LOCKSCREEN_WIDGET.md, Docs/PAM_MODULE.md, Docs/POLICY_CRATE.md, Docs/VISION_CRATE.md,
+  crates/daemon/src/{backoff_store.rs,config.rs,consensus.rs,dispatcher.rs,lib.rs,lock_state.rs,
+  main.rs,pipeline.rs,presence/worker.rs}, crates/daemon/tests/{backoff_store_tests.rs,
+  common/mod.rs,consensus_face_too_close_tests.rs,daemon_followups_tests.rs,
+  denial_timing_oracle_tests.rs,inference_budget_tests.rs,log_flood_tests.rs,pad_evidence_tests.rs,
+  pipeline_integration_tests.rs,rate_limit_reservation_tests.rs,sface_template_binding_tests.rs,
+  template_account_binding_tests.rs,template_check_order_tests.rs,template_model_binding_tests.rs},
+  crates/evidence-store/src/{lib.rs,store.rs}, crates/evidence-store/tests/{cap_headroom_tests.rs,
+  daily_cap_combined_tests.rs,daily_cap_persistence_tests.rs,daily_cap_tests.rs,
+  daily_ring_eviction_tests.rs}, crates/pam/src/lib.rs, crates/pam/tests/{pam_feedback_tests.rs,
+  pam_handle_tests.rs}, crates/policy/src/{face_backoff.rs,lib.rs,release_floor.rs},
+  crates/policy/tests/{face_backoff_tests.rs,release_floor_tests.rs},
+  crates/vision/src/{crop.rs,error.rs,lib.rs,pipeline.rs,quality.rs},
+  crates/vision/tests/pad_context_scale_tests.rs, tests/invariants/src/daemon_docs_contract.rs
 
-This report supersedes and replaces any prior report on this branch. The diff is the full 6-commit
-set against `origin/main` (`b322fb8`, `859edb1`, `c4b9027`, `18235fc`, `f79f2b8`). Although commits
-through `18235fc` were independently reviewed twice before (reaching `APPROVED` after fixing one
-MAJOR crash-safety ordering finding), this review re-derives every security-critical claim from the
-current code rather than trusting those prior verdicts; only the mechanics of `f79f2b8` (a small,
-self-contained documentation/invariants fix) were reviewed at a lighter but still concrete level, as
-instructed.
+This report **replaces** the file entirely (no concatenation with any prior report). It is a fresh,
+from-scratch review of the complete diff now on the branch: 8 commits on top of `origin/main`
+(`b322fb8`, `859edb1`, `c4b9027`, `18235fc`, `4a59cb9`, `f79f2b8`, `0ee59ee`, `d0a6321`), merge-base
+now `f944682`. Three prior reviews reached `APPROVED` on earlier states of this branch; this review
+does not defer to them — every claim below was re-derived from the current code.
 
-Note: this sandboxed worktree has no C linker (`cc`) on `PATH`, so `cargo test`/`cargo clippy` could
-not be executed here. Every finding below is backed by direct code reading (file:line), by manually
-tracing the `tests/invariants/src/matrix_citations.rs` and `daemon_docs_contract.rs` checker logic
-against the current `AI/VERIFICATION_MATRIX.md`/`Docs/DAEMON.md`/`crates/daemon/src/config.rs`
-text, and by `grep` existence checks for every test function named in evidence columns — not by a
-green CI run. This is disclosed as a limitation, not hidden.
+**Tooling disclosure (read before trusting any "no clippy issue" statement below)**: this sandboxed
+NixOS worktree has no `cc`/C linker on `PATH` (`cargo --version` → 1.95.0, no `rustc` binary
+directly reachable, no `cargo fmt` subcommand installed). **No `cargo build`, `cargo test` or
+`cargo clippy` was run in this review.** CI runs toolchain 1.98.1. Every finding below, including
+the clippy-lint analysis in §3.2, is backed by direct source reading and `grep`, not by a green
+tool run. This is stated plainly, not hidden.
 
-## 1. Executive Summary
+## 2. Test Changes (mechanical listing, with justification)
 
-The branch closes CH-LOCAL-03 (HIGH): a walk-up attacker at a locked screen previously had a
-response-latency oracle and a PAM-text oracle distinguishing "presentation-attack vetoed" from
-"live but non-matching", with no rate limit specific to spoof attempts. This diff adds:
+Ran the skill's mechanical listing commands against `target/candid_diff.patch` (6498 lines, 51
+files). Findings:
 
-1. A constant-time denial floor (`crates/policy/src/release_floor.rs` +
-   `crates/daemon/src/dispatcher.rs::hold_denial_until_floor`) holding every non-`Allow` verdict
-   that already started a scan until the request deadline.
-2. An escalating per-UID back-off keyed on presentation-attack vetoes only
-   (`crates/policy/src/face_backoff.rs`, persisted by `crates/daemon/src/backoff_store.rs`),
-   shared between the PAM dispatcher and the presence worker, with no IPC reset path.
-3. A `FaceTooClose` pre-PAD quality gate (`crates/vision/src/{crop,quality,pipeline}.rs`) mapped
-   exactly like `FaceTooSmall`/`FaceBlurred` in `crates/daemon/src/consensus.rs` — never a veto.
-4. A single uniform PAM denial text (`crates/pam/src/lib.rs::feedback_message`).
-5. A crash-safe write order in the evidence-store eviction path (`crates/evidence-store/src/
-   store.rs::store_record`): the new snapshot is committed and the counter write confirmed durable
-   *before* the eviction victim is removed.
-6. (`f79f2b8`) A narrow, non-behavioral fix registering `FaceBackoffConfigFile` in the invariants'
-   `CONFIG_FILE_TABLES` and repairing two verification-matrix citations that had drifted into
-   citing bare production paths / a renamed test.
-
-All six items were re-verified against the current code, not assumed from the prior reviews or the
-walkthrough prose. No CRITICAL or MAJOR finding. Two MINOR observations and one SUGGESTION, none
-blocking.
-
-## 2. Test Changes (mechanical listing)
-
-Test files touched: `crates/daemon/tests/{backoff_store_tests,common/mod,consensus_face_too_close_tests,daemon_followups_tests,denial_timing_oracle_tests,inference_budget_tests,log_flood_tests,pad_evidence_tests,pipeline_integration_tests,rate_limit_reservation_tests,sface_template_binding_tests,template_account_binding_tests,template_check_order_tests,template_model_binding_tests}.rs`,
-`crates/evidence-store/tests/{cap_headroom_tests,daily_cap_combined_tests,daily_cap_persistence_tests,daily_cap_tests,daily_ring_eviction_tests(new)}.rs`,
-`crates/pam/tests/{pam_feedback_tests,pam_handle_tests}.rs`,
-`crates/policy/tests/{face_backoff_tests(new),release_floor_tests(new)}.rs`,
-`crates/vision/tests/pad_context_scale_tests.rs(new)`, `tests/invariants/src/daemon_docs_contract.rs`.
-
-**Removed/changed assertions, with justification:**
-
-- `crates/evidence-store/tests/{cap_headroom_tests,daily_cap_combined_tests,daily_cap_persistence_tests,daily_cap_tests}.rs`:
-  every assertion that previously expected `Err(EvidenceStoreError::DailyCapExceeded {..})` at the
-  per-UID cap was changed to expect `Ok(..)` (an eviction instead of a refusal). This is a genuine
-  **behavior change**, not test weakening: it is explicitly specified in
-  `AI/architect_spec_face_backoff.md` §2.5 ("per-class keep-most-recent eviction… #571"), it is
-  plan-evaluator **APPROVED** (`AI/plan_evaluator_report.md` line 67), and it amends the "Combined
-  Evidence Daily Caps" ADR by addition (the cap ceiling itself is unchanged — `daily_count` after
-  the write is asserted to stay exactly at the cap in every rewritten test, e.g.
-  `cap_headroom_tests.rs::test_dal11_per_uid_headroom_is_kept_for_other_reasons` asserts
-  `daily_count == 8` and `== 10` before/after the two new eviction points). The new behavior closes
-  a real attack (covering the lens to burn the quota on blank frames, then uncovering it for the
-  attempts that matter) rather than relaxing a check. New dedicated test file
-  `daily_ring_eviction_tests.rs` (401 lines) exercises the eviction rule itself (class separation,
-  no-victim refusal, ordering).
-- `crates/evidence-store/src/store.rs` gained an inline `#[cfg(test)] mod eviction_ordering_contract`
-  with a structural (source-text) test proving `write_daily_count`'s call site precedes the victim
-  `fs::remove_file` call site textually — this is the regression test for the crash-safety ordering
-  fix from the prior review round (commit `c4b9027`), re-verified below to still hold in the current
-  source (line 775 vs 780).
-- `AI/VERIFICATION_MATRIX.md` / `tests/invariants/src/daemon_docs_contract.rs` (`f79f2b8`): no test
-  assertions changed; only matrix evidence citations and a config-table registration. Verified below.
-
-No `#[ignore]`, no `should_panic` escape hatch, no widened `tolerance`/`epsilon` beyond the
-deliberately-documented timing tolerance of `denial_timing_oracle_tests.rs` (a measurement test
-necessarily needs a tolerance; it is justified in the file's own doc comment and is "a small
-fraction of the pre-fix gap", not a loophole). No inline `mod tests` module was added or removed
-outside the one described above.
+- **Evidence-store daily-cap tests** (`cap_headroom_tests.rs`, `daily_cap_combined_tests.rs`,
+  `daily_cap_persistence_tests.rs`, `daily_cap_tests.rs`) have several `Err(DailyCapExceeded)`
+  assertions changed to `.expect(...)` / `assert!(.is_ok())`. **Justified**: GitHub #571 / PPHY-03
+  (`AI/architect_spec_face_backoff.md` §2.5, §8) changed the daily-cap behavior itself from "refuse
+  once the per-UID quota for the day is spent" to "evict the oldest same-class entry, one-in-one-out,
+  once a victim exists" — closing the "cover the lens for ten failures, burn the quota on frames of
+  nothing, then uncover and make the attempts that matter uncaptured" gap. Every changed test comment
+  cites #571/PPHY-03 and explains the new expected behavior before asserting it; none of the changes
+  make an assertion looser than the new contract requires (each still pins an exact count or an exact
+  success/failure split). A new file, `daily_ring_eviction_tests.rs` (401 lines), is the actual TDD
+  Red/Green evidence for the eviction policy itself (per-class keep-most-recent, Observed never
+  evicted by Telemetry, Telemetry only evicts Telemetry) — this is new coverage, not weakened old
+  coverage.
+- **`daily_cap_persistence_tests.rs::test_234_concurrent_writers_never_exceed_the_cap`**:
+  `assert_eq!(ok, 3)` → `assert_eq!(ok, 8, ...)`. Consistent with the same #571 behavior change:
+  under eviction every one of the 8 concurrent same-class writes now succeeds (one-in-one-out), and
+  the test still separately asserts storage never exceeds the cap (`store.daily_count(...) == 3`
+  unchanged below it) — the capacity invariant this test exists for is still checked, just the
+  success/failure split of the writes themselves changed to match the new contract.
+- **`pam_feedback_tests.rs` / `pam_handle_tests.rs`**: `test_feedback_deny_emits_lookup_then_not_recognized`
+  and `test_feedback_unavailable_and_protocol_error_emit_generic_text` merged into
+  `test_feedback_deny_unavailable_and_protocol_error_emit_the_same_text`; `test_unavailable_feedback_is_a_single_generic_text`
+  tightened `all.len() <= 2` → `assert_eq!(all.len(), 1, ...)`. **Justified and strengthening, not
+  weakening**: GitHub #634 / VPADB-01 made `Deny` share the exact text `Unavailable`/`ProtocolError`
+  already used; the old `<= 2` assertion could never fail under either a one-bucket or a two-bucket
+  design (acknowledged explicitly in the new doc comment, citing the plan-evaluator's own finding
+  F1), so tightening it to `== 1` is a quality fix, confirmed correct by the code at
+  `crates/pam/src/lib.rs:131-133` (see §3.1).
+- No `#[ignore]`, no `#[cfg(any())]`, no new `should_panic`, no loosened numeric tolerance outside
+  the two legitimate, already-justified timing-tolerance constants in
+  `denial_timing_oracle_tests.rs` (`TOLERANCE_MS`, documented rationale in the file's own doc
+  comment) and `pad_context_scale_tests.rs` (float comparison tolerance, unrelated to security
+  logic). No inline `mod tests` changes outside the new structural pinning test added to
+  `crates/evidence-store/src/store.rs` (see §3.1, eviction-ordering).
+- **Overall verdict on test integrity**: every assertion change traces to a cited, documented
+  behavior change in the architect spec, and no change makes a test pass against a plausibly wrong
+  implementation that the pre-change test would have caught. CLEAR.
 
 ## 3. Deep Reasoning Audit
 
-### Logic & Architecture
+### 3.1 Logic & Architecture
 
-- **Timing oracle** (`crates/policy/src/release_floor.rs`): `verdict_release_ns` is a pure, `const`
-  function selecting between its two `u64` inputs only — no arithmetic, so `u64::MAX` is a legal
-  floor and it cannot overflow. `verdict_waits_for_floor` is `true` for every non-`Allow` variant.
-  Production wiring is `crates/daemon/src/dispatcher.rs::hold_denial_until_floor` (lines 615-629):
-  it sleeps `deadline.remaining(now_ns)` when `verdict_waits_for_floor` holds, with `now_ns` falling
-  back to the step-7 clock reading on a clock-read error — this is equivalent to
-  `verdict_release_ns`'s semantics with `floor_ns` = the deadline instant (`max(decided_at, floor)`,
-  and `remaining == 0` when already past the floor, which matches "release at its own instant").
-  Scenario tried: is `verdict_release_ns` itself ever called in production, or only exported/tested?
-  Finding: it is **not called from dispatcher.rs** — the dispatcher re-implements the same semantics
-  with `Duration`/`Instant` arithmetic instead of calling the `u64`-based pure function. This is a
-  duplication, not a bug (see MINOR-1 below), and is independently proven correct by the *measured*
-  integration test `denial_timing_oracle_tests.rs` over a real `ConnectionDispatcher`/`UnixListener`
-  with an injected clock, which is the stronger of the two proofs anyway.
-  Call-site completeness verified (dispatcher.rs lines 1361-1391, 1466, 1536, 1548, 1637): the hold
-  is applied at every post-scan return path (`Unavailable`/final verdict/aborted) and explicitly
-  *not* applied to the pre-scan back-off refusal (line 1368-1391, comment explains why: no camera
-  wake occurred yet, so holding would only cost a connection slot without closing any new oracle).
-  This matches the architect spec (§ line 519) verbatim and `AI/DECISIONS.md`'s 2026-12-03 entry.
-- **Escalating back-off** (`crates/policy/src/face_backoff.rs`): `record_veto` computes
-  `new_vetoes = vetoes_before.saturating_add(1)`, cooldown
-  `base_cooldown_ns.checked_shl(k).unwrap_or(u64::MAX).min(max_cooldown_ns)` — no panic or wrap at
-  extreme veto counts (verified `checked_shl` is used, not `<<`). `FaceBackoff::new` clamps
-  `max_cooldown_ns >= base_cooldown_ns`. Decay uses *strict* greater-than so `u64::MAX` decay is
-  genuinely unreachable. Eviction (`insert_respecting_capacity`, lines 235-255) picks the oldest
-  `last_veto_unix_ns` **only** among entries whose `cooldown_until_unix_ns <= now`; if none qualify,
-  the new UID is silently not tracked (not evicting an active escalation) — this defeats the
-  specific bypass the spec calls out (an attacker walking a real target's entry out of the table by
-  spoofing against other UIDs). Scenario tried: entries with `cooldown_until_unix_ns == 0` (never
-  cooled down) — these satisfy `<= now` for any `now`, so they are eligible victims; correct, since
-  an entry with `vetoes <= free_vetoes` has no cool-down and should be evictable. Decode/encode
-  round-trip is pure, bounded, and never panics on malformed input (checked via `parse_state_line`
-  returning `Option`, not indexing).
-- **Gate wiring** (`crates/daemon/src/dispatcher.rs` lines 1361-1391, `crates/daemon/src/presence/
-  worker.rs` line 719): `check` is consulted before `record_attempt`'s camera-relevant work on both
-  paths; on the PAM path it runs after the rate-limit reservation (so a probe during cool-down still
-  costs an attempt — intentional, documented) and strictly before any camera wake.
-- **`FaceTooClose` gate** (`crates/vision/src/{quality.rs,crop.rs,pipeline.rs}`): `passes_min`
-  requires both operands finite; `effective_pad_scale_f64` rejects zero/non-finite image dimensions,
-  non-finite bbox coordinates and non-positive box width/height before any arithmetic — fail-closed.
-  `check_pad_context_scale` treats `min_pad_context_scale == 0.0` as "gate disabled" per spec, and
-  maps any geometry failure to `f32::NAN` which `passes_min` then rejects (never silently passes).
-  `crates/daemon/src/consensus.rs` lines 320-332 map `FaceTooSmall | FaceBlurred | FaceTooClose` to
-  `FrameEvaluation::no_face()` identically — confirmed by reading the match arm directly (not
-  inferred from the comment): none of the three ever reaches `FrameEvaluation::spoof(..)`, so the
-  back-off of (2) can never be armed by this gate. Scenario tried: can `FaceTooClose` be confused
-  with a genuine spoof class by e.g. ordering with `PadFailed`? No — `check_pad_context_scale` runs
-  (per the spec and `pipeline.rs` ordering) before PAD/embedding inference, so a rejection here never
-  reaches the PAD classifier at all.
-- **PAM text** (`crates/pam/src/lib.rs::feedback_message`, lines 123-135): `Ok((Verdict::Allow, _))`
-  is the only arm returning the "recognized" text; `Deny | Unavailable | ProtocolError` and every
-  `Err(_)` (IPC/transport error) collapse to the identical `"[soos] Face not recognized."`. Verified
-  this is a single match expression, not two call sites that could drift — only one string literal
-  exists for the non-Allow branch.
-- **Evidence-store ordering** (`crates/evidence-store/src/store.rs` lines 739-789): the new ciphertext
-  is written to a random temp path and renamed into place (739-758) *before* any counter/victim
-  mutation. `write_daily_count` is attempted at line 775; on failure the just-renamed `final_path` is
-  removed and the function returns `Err` (776-777) — the victim is untouched in this path, so a
-  counter-write failure cannot destroy both the victim and the new capture. Victim removal (779-781)
-  and ring persistence (782-786) happen only after the counter write already succeeded, and a crash
-  between counter-write-success and victim-removal leaves at most one extra file (never a lost
-  capture), exactly as both the code comment and the structural regression test assert. Re-verified
-  independently of the inline test's own string-search logic by reading the surrounding control flow
-  directly.
-- **Owner-decision boundary**: `crates/policy/src/rate_limit.rs:21`
-  `DEFAULT_MAX_ATTEMPTS: u32 = 40` — unchanged, confirmed by direct read (not grep-matched against a
-  comment). `AI/DECISIONS.md`'s 2026-12-03 entry explicitly states the rate limit is "not
-  relitigated" and additive only, consistent with the code.
+**Timing-oracle fix (VPAD-01, GitHub #631)** — `crates/policy/src/release_floor.rs` +
+`crates/daemon/src/dispatcher.rs::hold_denial_until_floor`.
 
-### PAM Concurrency & Deadlines
+- `release_floor.rs` is 36 lines of pure, `#![forbid(unsafe_code)]`-protected logic:
+  `verdict_waits_for_floor` is `!matches!(verdict, Verdict::Allow)` (every non-`Allow` verdict
+  waits, with no reason-class branch — so a PAD veto and a plain non-match are indistinguishable by
+  design, not just by accident); `verdict_release_ns` only *selects* between its two `u64` inputs
+  (no arithmetic), so it cannot overflow and `u64::MAX` is a legal `floor_ns`. Verified by direct
+  reading — this is exactly the exhaustive 3-row truth table the doc comment claims.
+- `dispatcher.rs::hold_denial_until_floor` (line 615) sleeps for `deadline.remaining(now_ns)` when
+  the verdict is non-`Allow` and some budget remains; `RequestDeadline::remaining_at`
+  (`crates/daemon/src/inference.rs:137`) takes the *minimum* of the client-bound deadline and the
+  `Instant`-domain outer `connection_timeout` bound, so the hold can never push a response past
+  either bound — the floor is capped by the same deadline the request was already bounded by, not
+  an independent unbounded wait. Clock-read failure falls back to the caller-supplied
+  `fallback_ns` rather than panicking or hanging. All four call sites (`dispatcher.rs:1466, 1536,
+  1548, 1637`) route every denial path (`Unavailable` on model error, a rendered `Verdict`, and the
+  final aborted/timed-out branch) through this one function, so there is one source of truth for
+  the hold, not four re-implementations.
+- Scenario tried: could an attacker induce the dispatcher to answer *before* the floor by racing the
+  clock or forcing a `now_nanos()` error? `unwrap_or(fallback_ns)` with `fallback_ns` always being an
+  earlier, real reading (never a sentinel like `0` that would let `remaining` be computed as
+  negative/huge) — `remaining_at` uses `saturating_sub`/`saturating_duration_since`, so a stale
+  fallback only ever *shortens* the apparent remaining budget, which the deadline framework already
+  tolerates (it would just release slightly early, not leak the identity of the failure class,
+  since both classes go through the identical code path). PASS.
+- `denial_timing_oracle_tests.rs` (395 lines) measures real wall-clock latency of a spoof-vetoed vs.
+  a live-non-match request over a real `ConnectionDispatcher`/`UnixListener`, not merely asserting a
+  constant exists — matching the spec's own stated bar for proof (§8, "the distinguishability test
+  explicitly required"). The tolerance rationale is documented and is a small fraction of the
+  pre-fix gap it must still distinguish from "fixed". PASS.
 
-No `tokio`, `async fn` or `.await` found anywhere in `crates/pam/src/lib.rs` (confirmed by direct
-grep with no matches). `feedback_message` is a pure, synchronous function with no I/O. The timing
-hold (`hold_denial_until_floor`) lives entirely in `crates/daemon` (a Tokio binary), never in the
-`.so`. No change in this diff touches the PAM-side blocking-socket/deadline code path.
+**Escalating face back-off (DDEC-01, GitHub #507)** — `crates/policy/src/face_backoff.rs` +
+`crates/daemon/src/backoff_store.rs`.
 
-### Panic Safety & Fail-Closed
+- `face_backoff.rs` is pure (`BTreeMap<u32, FaceBackoffEntry>`, zero I/O, zero clock reads — every
+  entry point takes `now_unix_ns` from the caller, `CLOCK_REALTIME` domain so the cool-down survives
+  a reboot). Escalation arithmetic (`checked_shl` with `.unwrap_or(u64::MAX)` before `.min(max_cooldown_ns)`)
+  cannot overflow or wrap for any `k`. `is_decayed` uses strict `>` against `decay_ns`, so
+  `decay_ns == u64::MAX` really is "never forget" (no finite elapsed time can exceed it) — verified
+  against the doc comment's own claim. `new` clamps `max_cooldown_ns` up to `base_cooldown_ns`
+  when misconfigured, preventing the escalation from *shrinking*, which would otherwise be a latent
+  security regression hidden in config. `insert_respecting_capacity` only evicts a victim whose
+  cool-down has already ended, which the code explicitly documents as closing a bypass: an attacker
+  could otherwise walk a real target's entry out of the bounded table (`max_tracked_uids`) by
+  presenting spoofed vetoes against other UIDs, resetting the target's escalation level. Verified
+  this guard is unconditional (not behind a feature flag) and applies even when the table is
+  completely full of cooling-down entries (decision is still computed/returned for the new UID, but
+  nothing is persisted — explicit, documented, not a silent drop of the *decision*).
+- `backoff_store.rs` (daemon-side persistence) never fails startup or auth on a directory/file
+  problem — `open` is `#[must_use] -> Self`, infallible, with every rejection path degrading to the
+  in-memory `FaceBackoff` (plan-evaluator finding F3, confirmed: no `FaceBackoffStoreError` type
+  exists anywhere in the crate). Directory validation mirrors `biometric-store`'s symlink/owner/mode
+  checks exactly (`FORBIDDEN_STORE_DIR_BITS`, `STORE_DIR_MODE`, reused constants, not re-derived).
+  File read is TOCTOU-safe (`O_NOFOLLOW | O_NONBLOCK`, bound-read via `.take(MAX+1)`, size checked
+  after read rather than trusting a pre-`open` `stat`). Persisted write is a proper atomic sequence:
+  `create_new` temp file in the same directory at mode `0600`, `write_all`, `sync_all`, `rename`,
+  then a best-effort directory `sync_all` — matches the stated contract exactly, verified by reading
+  `write_state_file` end to end. `Mutex` poisoning is handled with
+  `.unwrap_or_else(PoisonError::into_inner)` rather than `.unwrap()`, so a panicking holder (there
+  should be none, since this file contains no `unwrap`/`expect`/`panic!` outside the test module)
+  cannot wedge every subsequent auth attempt. PASS on all scenarios tried: misconfigured
+  `max_cooldown_ns < base_cooldown_ns`, table saturated with cooling-down UIDs, directory replaced
+  by a symlink mid-run, write failing mid-rename.
 
-Scanned every `+` line of every non-test-directory `.rs` file in the frozen patch for
-`unwrap()/expect(/panic!/unreachable!/todo!`: the only two hits
-(`crates/evidence-store/src/store.rs`, the `.expect(...)` calls inside
-`eviction_ordering_contract::test_victim_removal_happens_strictly_after_the_counter_write_succeeds`)
-are inside an inline `#[cfg(test)] mod`, explicitly annotated `#![allow(clippy::expect_used, reason =
-"unit test")]`, and operate on `include_str!` of the crate's own source — never reachable in a
-shipped binary. No new `unsafe` block was introduced anywhere in the touched files (confirmed empty
-grep across `backoff_store.rs`, `store.rs`, `face_backoff.rs`, `release_floor.rs`,
-`pipeline.rs`/`crop.rs`/`quality.rs`). `#![forbid(unsafe_code)]` remains present in
-`crates/evidence-store/src/lib.rs`, `crates/policy/src/lib.rs`, `crates/vision/src/lib.rs`.
-`FaceBackoffStore::open` is documented and coded as infallible (degrades to in-memory on any
-directory/file problem, lines 68-77 of `backoff_store.rs`) — never panics, never blocks startup,
-never locks the owner out on a filesystem problem, matching caveat `G202-01`.
+**`FaceTooClose` gate (VPAD-02, GitHub #632)** — `crates/vision/src/quality.rs`,
+`crates/vision/src/pipeline.rs`, `crates/daemon/src/consensus.rs`.
 
-### Test Integrity & Anti-Weakening
+- `pipeline.rs::check_pad_context_scale` fails closed on a non-computable geometry (`effective_pad_scale`
+  returning `None` is mapped to `f32::NAN` before the comparison) and `quality.rs::passes_min`
+  explicitly requires both operands finite before comparing, so `NaN` on either side rejects rather
+  than silently passing (`NaN >= x` is `false` in IEEE-754, but the function does not rely on that
+  implicitly — it checks `.is_finite()` first, which is the more defensive and auditable form).
+  `min_pad_context_scale == 0.0` is the documented, explicit escape hatch to disable the gate, not an
+  accidental one.
+- `consensus.rs:320-330` maps `FaceTooClose` into the *same* arm as `FaceTooSmall`/`FaceBlurred` →
+  `FrameEvaluation::no_face()`, never a spoof veto and never a pass, exactly as GitHub #507's
+  back-off must only ever be armed by a presentation-attack veto, never by a quality-gate miss on a
+  genuine user leaning toward the camera (the comment at the call site cites this requirement
+  explicitly, consistent with caveat `G202-01` referenced throughout `face_backoff.rs`). Verified by
+  reading the full match arm list — no other arm independently constructs a spoof veto from this
+  error variant. PASS.
 
-Covered in detail in §2. The only assertion-direction reversals (`Err(DailyCapExceeded)` →
-`Ok(..)`) correspond to an explicitly specced, plan-evaluator-approved behavior change (eviction
-instead of refusal), not a weakening: the replacement assertions are *more* specific in several
-cases (asserting the exact post-write count stays at the cap), and a brand-new 401-line test file
-was added to cover the eviction rule's edge cases (no-victim refusal, class separation) rather than
-removing coverage. Scenario tried: could a "plausible wrong implementation" (e.g. evicting an
-`Observed` entry on a `Telemetry` write) still pass these tests? No —
-`daily_ring_eviction_tests.rs` (new, 401 lines; its doc comment and class-separation rule were read
-directly) is the dedicated contract for that; the reused cap tests only assert the aggregate count
-and `Ok`/`Err`, which is consistent with, but does not by itself prove, class separation — that
-burden is correctly placed on the new file.
+**Uniform PAM text (VPADB-01, GitHub #634)** — `crates/pam/src/lib.rs::feedback_message`.
 
-### Memory, Bounds & Secrets
+- Lines 124-134: `Ok((Verdict::Allow, _))` → the success text; the single remaining arm
+  `Ok((Verdict::Deny | Verdict::Unavailable | Verdict::ProtocolError, _)) | Err(_)` → the one
+  "[soos] Face not recognized." text. Every non-`Allow` branch, including a transport-level
+  `IpcError`, collapses to the identical string — confirmed there is no other arm in the `match` and
+  no `ReasonClass`-keyed branch anywhere nearby that could reintroduce a second text on some other
+  call path. The doc comment correctly states the specific oracle this closes: before the fix,
+  `Unavailable` (reached when the last evaluated capture passed *both* PAD and identity and only
+  the k-of-n consensus was missing) read differently from `Deny`, certifying to an attacker that
+  their artefact had beaten liveness and identity. PASS.
 
-`MAX_FACE_BACKOFF_FILE_BYTES` (65 536) and `MAX_DAILY_RING_FILE_BYTES` (implied 65 536, referenced
-in `store.rs`) bound the persisted-state and ring-index reads before parsing — confirmed via
-`take(MAX_DAILY_RING_FILE_BYTES.saturating_add(1))` pattern in `store.rs`'s ring reader. State files
-are written via `create_new` temp + rename (atomic, symlink-safe — `write_new_file`/`write_ring`
-both go through a random temp name removed on any failure). No new log statement in the diff
-mentions frame bytes, embeddings, or `image_data` (grep across every added `warn!/debug!/info!/
-error!/trace!` line for `frame|embedding|image_data|biometric|crop|pixel` returned nothing). The
-back-off's persisted state is `<uid> <vetoes> <last_veto_unix_ns> <cooldown_until_unix_ns>` — no
-biometric content.
+**Evidence-eviction ordering (crash-safety, GitHub #571, previously found MAJOR and already
+fixed)** — `crates/evidence-store/src/store.rs::store_record` (~line 540-790).
 
-### Supply Chain & Automation
+- Re-verified the exact ordering from scratch: new snapshot `write_new_file` + symlink-check +
+  `rename` into `final_path` happens *first* (lines ~734-751); only after that succeeds does
+  `write_daily_count` run (line 775), and only after *that* succeeds is the victim removed (lines
+  779-781) and the ring persisted. The in-code comment correctly states the crash property: a
+  failure between the counter write and the victim removal leaves one extra file on disk (cleaned up
+  by the next write or retention), never losing the newest capture, and a counter-write failure
+  rolls back the new snapshot (`fs::remove_file(&final_path)`) while the victim — not yet
+  removed — survives. This is the correct fix for the MAJOR finding from the prior review (victim
+  removed before the counter write was confirmed, which could lose both the victim and the new
+  capture on a crash in between).
+- The structural pinning test (`store.rs` inline `#[cfg(test)]` module, ~line 1770-1800,
+  `test_victim_removal_happens_strictly_after_the_counter_write_succeeds`) `include_str!`s the file
+  itself and asserts the byte offset of the victim-removal call is strictly after the
+  `write_daily_count` call site — a deterministic, structural proof that survives refactoring of
+  the surrounding logic as long as the ordering invariant holds, and fails immediately if a future
+  change reorders them. This is a legitimate and clever "test the source" pattern for an invariant
+  that is otherwise hard to assert behaviorally (the race window is a crash between two syscalls).
+  Confirmed both `.expect(...)` calls flagged by my panic-free grep (§3.3) are inside this test
+  module, not production code.
 
-No `Cargo.toml`, `deny.toml`, `.github/`, `scripts/` or `.githooks/` file appears in the frozen
-diff's file list — this pillar is not applicable to this change.
+**Owner-decision boundary** — `crates/policy/src/rate_limit.rs::RateLimitConfig::DEFAULT_MAX_ATTEMPTS`.
 
-### English-Only Policy
+- `rate_limit.rs` is **not** in the diff's file list at all (confirmed: `grep` for the file path in
+  the patch only matches prose references inside `AI/DECISIONS.md`/`AI/architect_spec_face_backoff.md`,
+  never a `diff --git` header for the file itself). Read directly from the working tree:
+  `pub const DEFAULT_MAX_ATTEMPTS: u32 = 40;` and `DEFAULT_WINDOW_DURATION_NS` = 60 s, exactly as the
+  architect spec states ("40, unchanged"). Confirmed this branch does not touch the owner-decision
+  value. PASS.
 
-Every file read during this review (production code, tests, `AI/DECISIONS.md`,
-`AI/VERIFICATION_MATRIX.md`, `Docs/DAEMON.md`) is in English. No non-English token observed.
+### 3.2 Clippy / `print_stderr` Fix (this round's specific focus)
 
-## 4. `f79f2b8` Mechanical Verification (invariants/citation fix)
+Commit `d0a6321` removes a 4-line `eprintln!(...)` from
+`crates/daemon/tests/backoff_store_tests.rs::test_foreign_owned_state_dir_degrades_without_panicking_and_never_writes_through_the_symlink`
+(confirmed exact function via `git show d0a6321`), replacing it with a plain comment and keeping the
+unconditional `return;` when `euid != 0`. Read the referenced idiom,
+`crates/biometric-store/tests/directory_validation_tests.rs::test_new_ownership_rule_against_effective_uid`
+(lines 154-169): it gates the foreign-owner assertions behind `if euid == 0 { ... }` with **no**
+`else` branch at all — confirmed the commit's claim that this matches that idiom "exactly" is
+correct; the new code is actually slightly more conservative (an explicit early `return` plus a
+comment vs. an implicit fallthrough), but the externally observable behavior (silent skip when not
+root, no diagnostic output) is the same.
 
-- **`CONFIG_FILE_TABLES` entry**: `("FaceBackoffConfigFile", "pipeline.face_backoff")` added at
-  `tests/invariants/src/daemon_docs_contract.rs:48`. The struct exists at
-  `crates/daemon/src/config.rs:460-466` with fields `free_vetoes, base_cooldown_secs,
-  max_cooldown_secs, decay_secs, max_tracked_uids`. `Docs/DAEMON.md:113-131` documents the heading
-  `` `[pipeline.face_backoff]` `` (contains the literal substring `[pipeline.face_backoff]` the
-  checker greps for) and backtick-wraps every one of the five field names. The checker's logic
-  (`test_daemon_doc_documents_every_daemon_toml_key`, read in full) only requires `doc.contains("[{table}]")`
-  and `doc.contains("`{field}`")` for each non-sub-table field — both hold. **Accurate.**
-- **FBO3/FBO6 citation rewrite**: traced the `matrix_citations.rs` parser by hand. A bare
-  identifier in backticks that is neither a `/`-containing path, a `::`-qualified `test_*`/`prop_*`
-  name, nor a `name.ext` filename (e.g. `` `hold_denial_until_floor` ``, `` `Auth` ``,
-  `` `FaceBackoffStore` ``) is classified as `None` by `classify()` and is therefore never checked
-  as a citation at all — this is exactly why moving the old `` `crates/daemon/src/dispatcher.rs::
-  hold_denial_until_floor` `` style references into unquoted prose (or into bare backticked
-  identifiers with no `/`) removes them from the checker's scope instead of merely hiding a real
-  failure under different syntax. The remaining evidence-column citations —
-  `` `rate_limit_reservation_tests::*` ``, `` `denial_timing_oracle_tests::
-  test_vpad01_spoof_and_non_match_denials_are_latency_indistinguishable` `` (FBO3) and
-  `` `daemon_followups_tests::test_spoof_evidence_write_is_tracked_and_drained_at_shutdown` `` (FBO6)
-  — were each confirmed to exist with `grep -rn "fn <name>"`: all three resolve. **Accurate, not a
-  cosmetic dodge.**
-- **PHS1 citation fix**: new citation
-  `pam_feedback_tests::test_feedback_deny_unavailable_and_protocol_error_emit_the_same_text`
-  confirmed to exist at `crates/pam/tests/pam_feedback_tests.rs:141`. The two old names
-  (`test_feedback_deny_emits_lookup_then_not_recognized`,
-  `test_feedback_unavailable_and_protocol_error_emit_generic_text`) confirmed **absent** from the
-  repository (`grep` found zero matches) and are now wrapped inside an `*( ... )*` italic
-  annotation, which `strip_annotations()` removes before the checker ever looks for them — so their
-  absence cannot fail the citation check. **Accurate.**
-- `test_feedback_allow_emits_lookup_then_recognized` and
-  `pam_feedback_contract::test_pam_flow_reaches_libpam_only_through_feedback_adapter` (unchanged
-  parts of the PHS1 row) also confirmed to exist.
+Searched the **entire** frozen diff (`target/candid_diff.patch`, all 51 files, both added and
+removed lines, not just the one commit) for any other `eprintln!`, `println!`, `print!` or
+`eprint!` invocation:
 
-No behavioral code changed in `f79f2b8`; the commit message's claim ("non-behavioral... found by
-the full invariants suite") is consistent with the diff (`AI/VERIFICATION_MATRIX.md` and
-`tests/invariants/src/daemon_docs_contract.rs` only).
+```
+grep -nE '\b(eprintln!|println!|print!|eprint!)\(' target/candid_diff.patch
+```
 
-## 5. Detailed Findings & Action Items
+**Zero matches anywhere in the diff** — including context lines. I additionally grepped the whole
+`crates/` tree (not just the diff) for these macros to check whether any *already-existing*,
+untouched call site could newly trip `clippy::print_stderr`/`print_stdout` once CI's stricter
+toolchain runs over files this PR touches transitively (e.g. via a workspace-wide `-D warnings`
+lint pass): the only hits are in `crates/enrollment-cli/src/main.rs` (a CLI binary that legitimately
+prints to stdout/stderr for its interactive UI), which is **not part of this diff** and was already
+compiling clean under CI's existing lint configuration before this branch (enrollment-cli is a
+`bin` crate, which conventionally carries an allow for these print lints; this diff does not touch
+or interact with that crate). No other crate in the workspace contains any print macro, touched or
+untouched.
 
-- **MINOR-1** `crates/policy/src/release_floor.rs` / `crates/daemon/src/dispatcher.rs:608-629` —
-  `verdict_release_ns` is the documented "single function deciding when a rendered verdict may be
-  written to the PAM client" (file doc comment, line 3), re-exported from `soos_policy::lib.rs:35`,
-  and has its own exhaustive/proptest suite — but production code (`hold_denial_until_floor`) does
-  not call it; it re-derives the same two-branch logic independently with `Duration`/`Instant`
-  arithmetic. The two implementations are currently consistent (verified above) and the integration
-  test measures the real one, so this is not a correctness bug, but the "single function" framing
-  in the doc comment and the ADR is misleading, and the two could silently diverge on a future edit
-  to either without a compiler error. *Suggested follow-up (non-blocking): either have
-  `hold_denial_until_floor` call `verdict_release_ns` with `floor_ns = deadline`'s absolute instant,
-  or reword the doc comment to say "the policy this module specifies" rather than "the single
-  function deciding".*
-- **MINOR-2** `AI/DECISIONS.md`'s 2026-12-03 ADR entry and `AI/VERIFICATION_MATRIX.md` FBO3 both
-  state the hold is skipped for the back-off refusal "so a refused peer before any scan cannot pin a
-  connection slot for a full deadline" — this reasoning is sound for the back-off case (no camera
-  observable side effect yet) but the same unheld code path also covers the rate-limit and
-  missing-template pre-scan refusals per the dispatcher comment at line 1361-1366; worth double
-  checking in a future pass that the pre-scan non-back-off refusals genuinely carry no additional
-  observable signal beyond "no camera light" (out of scope for this specific review, flagged for
-  future attention only).
-- **SUGGESTION** `crates/evidence-store/src/store.rs`'s `eviction_ordering_contract` test proves
-  ordering by `include_str!` + substring search on the function's own source — a pragmatic choice
-  given the lack of an injectable fault seam (acknowledged in the test's own doc comment), but it is
-  fragile to a cosmetic rename of either call-site string; no action required now, just noting the
-  test will need a matching update if either line is ever reworded.
+**Disclosed limitation**: I could not run `cargo clippy` in this sandbox (no `cc`, no `rustc`
+binary, `cargo` reports 1.95.0 vs. CI's pinned 1.98.1) to confirm the fix actually silences the
+lint end-to-end; this conclusion rests entirely on source inspection and the fact that CI already
+flagged exactly this one call site on the real toolchain, which the commit removes. I did not
+claim, and did not attempt to fake, a clippy run.
 
-None of the above rises to MAJOR or CRITICAL: all are either already mitigated by an independent,
-stronger proof (the measured timing test) or are purely textual/documentation risks with no present
-security impact.
+### 3.3 PAM Concurrency & Deadlines
 
-## 6. Final Verdict
+No `tokio`, `async`, or thread spawn appears in `crates/pam/` (checked `crates/pam/src/lib.rs`, the
+only production file in the diff for this crate). `feedback_message` is pure, synchronous string
+selection — no I/O, no blocking call, nothing that could affect a deadline. PASS; unaffected by this
+diff beyond the text change already covered in §3.1.
+
+### 3.4 Panic Safety & Fail-Closed
+
+Grepped every added line across all 20 production (non-test) files touched by this diff
+(`backoff_store.rs`, `config.rs`, `consensus.rs`, `dispatcher.rs`, `lib.rs`, `lock_state.rs`,
+`main.rs`, `pipeline.rs`, `presence/worker.rs` in `daemon`; `store.rs`, `lib.rs` in `evidence-store`;
+`lib.rs` in `pam`; `face_backoff.rs`, `lib.rs`, `release_floor.rs` in `policy`; `crop.rs`, `error.rs`,
+`lib.rs`, `pipeline.rs`, `quality.rs` in `vision`) for `.unwrap()`, `.expect(`, `panic!`,
+`unreachable!`, `todo!`. The **only** two hits are the two `.expect(...)` calls inside the new
+`#[cfg(test)]` module of `evidence-store/src/store.rs` discussed in §3.1 (the structural ordering
+pinning test) — both inside a test function, both documented, acceptable per the project's own
+convention of `#[allow(clippy::unwrap_used, clippy::expect_used, ...)]` on contractual test
+suites. **Zero** panic-capable calls in production code added by this diff. `FaceBackoffStore::open`
+is explicitly infallible by design (§3.1); `write_state_file` returns `Result` and the one caller
+(`record_veto`) only logs on `Err`, never panics or propagates to the auth decision. PASS.
+
+### 3.5 Test Integrity & Anti-Weakening
+
+Covered fully in §2. No CRITICAL or MAJOR finding; all changes are either strengthening (PAM text
+test tightened from `<= 2` to `== 1`) or correctly track a documented, cited behavior change
+(evidence-store eviction policy, GitHub #571/PPHY-03).
+
+### 3.6 Memory, Bounds & Secrets
+
+- `MAX_FACE_BACKOFF_FILE_BYTES = 65_536` bounds the back-off state read; `read_bounded_state_file`
+  reads at most `MAX+1` bytes via `.take(...)` and rejects anything over the bound after the read,
+  never trusting a pre-`open` size. No frame, embedding or credential appears anywhere in
+  `face_backoff.rs`/`backoff_store.rs` — the persisted format is four decimal integers per UID
+  (`uid vetoes last_veto_unix_ns cooldown_until_unix_ns`), confirmed by reading `encode_state`/
+  `parse_state_line`. `warn_rejected_dir` logs only the path and mode bits, never a username or any
+  biometric datum, matching its own doc comment's stated constraint. PASS.
+- Evidence-store eviction touches only filenames/ring metadata, never frame content beyond what the
+  pre-existing encrypted-at-rest path already handled; no new plaintext exposure. PASS.
+
+### 3.7 Supply Chain & Automation
+
+`Cargo.lock` is touched only by the `origin/main` merge commit (`0ee59ee`), isolated and re-verified
+in this round: `git diff 4a59cb9 f944682 -- Cargo.lock` shows exactly one dependency bump,
+`pin-project-lite` 0.2.17 → 0.2.19 (checksum updated accordingly), matching the stated upstream fix
+for a yanked version. No other `Cargo.toml`/`Cargo.lock`/`deny.toml`/`.github/`/`scripts/`/
+`.githooks/` file is in this diff. No supply-chain concern.
+
+### 3.8 English-Only Policy
+
+Scanned the diff for common French function words as whole-word matches
+(`le|la|les|est|et|pour|avec|être|dans|sur|donc|alors`) — **zero matches**. Spot-checked the
+non-ASCII character hits (en dashes `--`/`×`/`≥`/typographic quotes) and confirmed they are
+ordinary English technical prose punctuation, not foreign-language leakage. PASS.
+
+## 4. Detailed Findings & Action Items
+
+No CRITICAL or MAJOR findings.
+
+- **[MINOR]** `crates/daemon/tests/backoff_store_tests.rs` (post-`d0a6321`) — the silent `return;`
+  on a non-root test run (mirroring `biometric-store`'s idiom) means this one assertion silently
+  never executes in ordinary (non-root) CI/local runs, same as the file it mirrors. This is an
+  accepted, pre-existing pattern across the workspace, not something this fix introduced or made
+  worse — flagging only because an entirely root-gated assertion is inherently weaker test coverage
+  than one that can run in both modes; not a blocking issue for this PR.
+- **[SUGGESTION]** `AI/candid_review_report.md` (this file) is now the sole historical record of
+  this review round; no action needed, noted for traceability continuity with the three prior
+  rounds.
+
+## 5. Final Verdict
 
 **VERDICT: APPROVED**
 
-Reasons: every security-critical mechanism named in the review scope (timing-oracle fix, escalating
-back-off with PAD-veto-only arming and no IPC reset, `FaceTooClose` gate mapped as a non-veto,
-uniform PAM denial text, crash-safe evidence eviction ordering, and the unchanged 40/60s rate-limit
-owner boundary) was independently re-derived from the current code and found correct, fail-closed,
-and panic-free in production paths. The test-assertion reversals in the evidence-store suite are a
-specced, approved, better-covered behavior change, not weakening. The `f79f2b8` invariants-citation
-commit is mechanically accurate: its new config-table entry and its three rewritten citations all
-resolve to real, existing code/tests, and the two removed stale citations are correctly retired
-behind a stripped history annotation. Findings are MINOR/SUGGESTION only and do not block.
+Reasons: every security-critical mechanism re-verified from scratch in this round (constant-time
+denial floor, escalating face back-off with its anti-bypass eviction-capacity rule, the
+`FaceTooClose` quality-gate-not-spoof-veto mapping, the now-uniform PAM denial text, the
+evidence-store crash-safe eviction ordering, and the unchanged 40/60s rate-limit boundary) holds up
+under independent, from-scratch source inspection; the `d0a6321` clippy fix correctly removes the
+one `eprintln!` CI's real toolchain flagged, exactly matches the established no-message root-gated
+idiom it cites, and a full-diff grep found no other print-macro call site that could trip the same
+lint; the `origin/main` merge touched only `Cargo.lock`'s `pin-project-lite` bump, re-confirmed
+isolated and benign; and no test change weakens a contract — every changed assertion traces to a
+cited, documented behavior change, with the PAM text test actually tightened. The inability to run
+`cargo test`/`cargo clippy` in this sandbox is disclosed as a limitation of the review environment,
+not elided, and does not change the verdict given the depth of direct source verification performed
+against every area explicitly called out for this round.
