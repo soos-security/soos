@@ -88,7 +88,8 @@ fn read_and_filter_file(
 
     for line in &tail {
         let redacted = filter.redact(line);
-        writeln!(out, "{redacted}").map_err(AdminCliError::SocketIo)?;
+        writeln!(out, "{}", crate::redact::sanitize_log_line(&redacted))
+            .map_err(AdminCliError::SocketIo)?;
     }
 
     out.flush().map_err(AdminCliError::SocketIo)?;
@@ -270,7 +271,8 @@ fn read_and_filter_journalctl(
                 AdminCliError::Logs(format!("error reading journalctl output: {e}"))
             })?;
             let redacted = filter.redact(&line);
-            writeln!(out, "{redacted}").map_err(AdminCliError::SocketIo)?;
+            writeln!(out, "{}", crate::redact::sanitize_log_line(&redacted))
+                .map_err(AdminCliError::SocketIo)?;
         }
     }
 
