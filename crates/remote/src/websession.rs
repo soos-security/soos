@@ -11,6 +11,7 @@
 //! time, is never evicted. Every lookup compares every record in constant time.
 
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -23,6 +24,47 @@ use crate::{
     MAX_WEB_SESSIONS, SESSION_COOKIE_ATTRIBUTES, SESSION_COOKIE_NAME, SESSION_TOKEN_BYTES,
     WEB_SESSION_ABSOLUTE_MS, WEB_SESSION_EVICT_IDLE_MS, WEB_SESSION_IDLE_MS,
 };
+
+/// `now` moved forward by the time the machine spent suspended, `boot_ms - mono_ms`
+/// (`CLOCK_BOOTTIME` minus `CLOCK_MONOTONIC`, GitHub #610). Adds nothing when `boot_ms` is not
+/// ahead of `mono_ms`.
+#[must_use]
+pub fn suspend_adjusted(now: Instant, boot_ms: u64, mono_ms: u64) -> Instant {
+    now.checked_add(Duration::from_millis(boot_ms.saturating_sub(mono_ms)))
+        .unwrap_or(now)
+}
+
+/// Largest suspend offset (ms) seen so far: the offset used is never smaller, so a failed or
+/// jittery clock read can never make a session look younger (review of GitHub #610).
+static SUSPEND_OFFSET_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Clock for web-session lifetimes (GitHub #610, RUNL-04): the monotonic `Instant` plus the
+/// time spent in suspend, so the 15 min idle and 8 h absolute limits count wall time across
+/// a suspend. The offset is non-decreasing: a failed kernel clock read reuses the largest
+/// offset already seen instead of falling back to the plain monotonic clock.
+#[must_use]
+pub fn suspend_aware_now() -> Instant {
+    let now = Instant::now();
+    if let (Some(boot), Some(mono)) = (
+        kernel_clock_ms(nix::time::ClockId::CLOCK_BOOTTIME),
+        kernel_clock_ms(nix::time::ClockId::CLOCK_MONOTONIC),
+    ) {
+        SUSPEND_OFFSET_MS.fetch_max(boot.saturating_sub(mono), Ordering::Relaxed);
+    }
+    suspend_adjusted(now, SUSPEND_OFFSET_MS.load(Ordering::Relaxed), 0)
+}
+
+/// One kernel clock in ms (`None` on failure).
+fn kernel_clock_ms(id: nix::time::ClockId) -> Option<u64> {
+    let spec = nix::time::clock_gettime(id).ok()?;
+    let seconds = u64::try_from(spec.tv_sec()).ok()?;
+    let nanos = u64::try_from(spec.tv_nsec()).ok()?;
+    Some(
+        seconds
+            .saturating_mul(1000)
+            .saturating_add(nanos / 1_000_000),
+    )
+}
 
 /// Length of the base64url (unpadded) cookie value of a `SESSION_TOKEN_BYTES` token.
 const COOKIE_VALUE_LEN: usize = 43;
