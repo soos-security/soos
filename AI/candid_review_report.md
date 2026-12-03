@@ -3,7 +3,7 @@
 - **Date**: 2026-12-03
 - **Target Branch**: `fix/face-service-scope-v2`
 - **Base (merge-base)**: `5339f10`
-- **Reviewed-Diff-Fingerprint**: `915a5b32a22bdeebb060c4a6fc4e2861b0966923482e2b877d1fcecccaf836c8`
+- **Reviewed-Diff-Fingerprint**: `735247bc69e1defc45639776086b2cd662bc884e2112d984e08976cc7e2fe489`
 - **Review mode**: static only (no cargo build or test was run by the reviewer; the test results quoted in the request were taken as reported, not re-measured).
 - **Audited Files**: `crates/protocol/src/{service.rs,types.rs,lib.rs}`, `crates/pam/src/config.rs`, `crates/daemon/src/{dispatcher.rs,lost_mode.rs,config.rs,account_binding.rs,main.rs,lib.rs,presence/account.rs,presence/switch.rs}`, `crates/admin-cli/src/{lost_mode.rs,gdm.rs,args.rs,main.rs,lib.rs,error.rs}`, `crates/gui/src/onboarding.rs`, `packaging/soos-daemon.service`, `nix/module.nix`, the new and changed tests under `crates/*/tests` and `tests/invariants`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `Docs/{DAEMON,IPC_PROTOCOL,PAM_MODULE}.md`, `AI/walkthroughs/277_face_service_scope.md`.
 
@@ -11,7 +11,7 @@
 
 The batch ships six changes: fail-closed disable-flag probing (PAM-02), alias canonicalisation of PAM service names (PAM-03), a shadow password-lock refusal on the `Auth` path (PSTKB-01), a lost-mode latch (PPHY-02), an `[auth] elevation` policy that defaults to `Allow` (DIPC-04), and the matching admin CLI changes.
 
-I found no CRITICAL or MAJOR defect. The MAJOR finding of the earlier review (the latch deleted by systemd on a daemon restart) is fixed in commit a0fbc9a. `RuntimeDirectoryPreserve=yes` is present in `packaging/soos-daemon.service:43` and `nix/module.nix:204`, and an invariant test pins both. The stale-socket path was checked: `bind_socket` already removes a stale socket node, so a preserved `/run/soos` does not break a restart. Every new refusal returns `Unavailable` (PAM maps it to `PAM_IGNORE`), and none of the new code can turn an error into `Allow`. One test assertion changed (unbound template lookup count 0 to 1); it is documented and discussed below. The remaining items are minor or owner-policy questions.
+I found no CRITICAL or MAJOR defect. The MAJOR finding of the earlier review (the latch deleted by systemd on a daemon restart) is fixed in commit a0fbc9a. `RuntimeDirectoryPreserve=yes` is present in `packaging/soos-daemon.service:43` and `nix/module.nix:204`, and an invariant test pins both. The stale-socket path was checked: `bind_socket` already removes a stale socket node, so a preserved `/run/soos` does not break a restart. Every new refusal returns `Unavailable` (PAM maps it to `PAM_IGNORE`), and none of the new code can turn an error into `Allow`. One test assertion changed (unbound template lookup count 0 to 1); it is documented and discussed below. The remaining items are minor or owner-policy questions. Re-review at 81fc1d2: the only change since the previous report is `AI/DECISIONS.md` (a new 2026-12-03 ADR recording the owner rulings on findings 1, 2 and 5, and the walkthrough marker now reading 277); its text was checked against the code and matches.
 
 ## 2. Test Changes (mechanical listing)
 
@@ -64,17 +64,19 @@ Removed or changed checks:
 
 ## 4. Detailed Findings & Action Items
 
-1. **[MINOR, owner-policy]** `crates/daemon/src/dispatcher.rs:1136` with `crates/daemon/src/lost_mode.rs:593` — the latch is global but any peer that can reach the socket (group `soos`) may arm it by declaring its own UID, and only root can clear it. A non-root `soos` member can therefore suspend face authentication and presence unlock for every user of the machine until root clears it or the machine reboots. The result is a denial of the convenience path, never an authentication bypass, and the fallback is the password; spec section 6 accepts it. No client in the repository sends this request (the CLI creates the file directly as root), so the exposure is a raw-socket one. Not blocking; recommend the owner confirms the policy, or restricts the request to root until a client exists.
-2. **[MINOR]** `crates/daemon/tests/template_account_binding_tests.rs` (assertion `before + 1`) — a previously immutable contract assertion was migrated. It is documented and exact, and the behaviour change (one extra account lookup for unbound templates, bounded by the existing timeout and slot pool) comes from the spec. No backlog acceptance line was changed; the matrix row FSS6 records it. Not blocking; the owner should be aware that this changes a tester-era test.
-3. **[MINOR]** `crates/daemon/src/account_binding.rs:53-70` — `classify(...)` (a synchronous `/etc/shadow` read, bounded by `MAX_SHADOW_BYTES`) runs directly on the async worker, not in `spawn_blocking`. It is a small bounded read and runs only after the earlier checks, but a slow filesystem would stall one worker. Consider `spawn_blocking` under the same slot pool.
-4. **[SUGGESTION]** `crates/daemon/src/dispatcher.rs:1767` — the `LostMode` acknowledgement uses `Verdict::Allow` with `ReasonClass::PolicyRefused`. Today only the PAM `Auth` client calls `is_allow()` and it never sends `LostMode`, but an `Allow` verdict that is not a biometric match is a standing hazard for a future client. A dedicated verdict or reason would remove the ambiguity.
-5. **[MINOR, owner-policy]** `crates/daemon/src/presence/account.rs` (`password_lock`) — a `*` password field counts as `Locked`, so an account with no password login (key-only or externally authenticated) is refused face on `Auth`. This matches the documented intent and the tests, and `passwd -l` uses `!`; the owner should confirm that `*` is meant to be refused.
-6. **[MINOR]** `AI/DECISIONS.md` (new 2026-12-02 ADR) still says "walkthrough TBD" while `AI/walkthroughs/277_face_service_scope.md` is part of this diff. Replace the marker with the walkthrough number.
+Re-verification of the ADR text added in 81fc1d2 against the code: (a) machine-wide latch and arming by any socket peer for its own UID: `authorize_lost_mode` (`crates/daemon/src/lost_mode.rs:105`) accepts `peer_uid == 0 || peer_uid == requested_uid`, matches; (b) a restart keeps the latch: `RuntimeDirectoryPreserve=yes` at `packaging/soos-daemon.service:43` and `nix/module.nix:204`, matches; (c) the test asserts exactly `before + 1` lookups (`crates/daemon/tests/template_account_binding_tests.rs:292`), matches "0 to exactly 1"; (d) `password_locked: password.starts_with('!') || password.starts_with('*')` (`crates/daemon/src/presence/account.rs:582`), matches the `*`/`!` rule. The "walkthrough TBD" marker is gone (finding 6 fixed).
+
+1. **[MINOR, owner-policy, RESOLVED by ruling]** `crates/daemon/src/dispatcher.rs:1136` with `crates/daemon/src/lost_mode.rs:593` — machine-wide latch armable by any `soos` group peer. Owner ruled it stays machine-wide (ADR 2026-12-03 (1)). No action.
+2. **[MINOR, RESOLVED by ruling]** `crates/daemon/tests/template_account_binding_tests.rs:292` — `before + 1` contract amendment, ruled by the owner and recorded (ADR 2026-12-03 (2)); still an exact count. No action.
+3. **[MINOR]** `crates/daemon/src/account_binding.rs:53-70` — `classify(...)` (a synchronous `/etc/shadow` read, bounded by `MAX_SHADOW_BYTES`) runs on the async worker, not in `spawn_blocking`. Small bounded read; consider `spawn_blocking` under the same slot pool. Not blocking.
+4. **[SUGGESTION]** `crates/daemon/src/dispatcher.rs:1767` — the `LostMode` acknowledgement uses `Verdict::Allow` with `ReasonClass::PolicyRefused`; a future client calling `is_allow()` could misread it. A dedicated verdict or reason would remove the ambiguity.
+5. **[MINOR, RESOLVED by ruling]** `crates/daemon/src/presence/account.rs:582` — a `*` password field counts as locked; owner ruled this is intended (ADR 2026-12-03 (3)). No action.
+6. **[MINOR, FIXED]** `AI/DECISIONS.md` walkthrough marker now 277.
 
 ## 5. Final Verdict
 
-No finding is a defect that must be fixed in this PR. Items 1 and 5 are owner-policy questions; items 2, 3, 4 and 6 are non-blocking.
+No finding is a defect that must be fixed in this PR. Findings 3 and 4 are non-blocking.
 
-What I could not verify (static review only): that the new and changed tests pass or fail as claimed, that the CI build with `--all-features` links, that `RuntimeDirectoryPreserve=yes` behaves as expected under a real systemd restart (only the unit text and the invariant test were read), and whether other components (for example the remote companion's unlock path) are meant to honour the latch, since the diff and the docs only claim it for `Auth` and presence.
+What I could not verify (static review only): that the new and changed tests pass or fail as claimed (the 75 pre-existing FHS failures of `soos-invariants --lib` on this NixOS host are taken as reported by the requester), that the CI build with `--all-features` links, that `RuntimeDirectoryPreserve=yes` behaves as expected under a real systemd restart (unit text and invariant test only), and whether other components (for example the remote companion's unlock path) should honour the latch.
 
 **VERDICT: APPROVED**
