@@ -1,30 +1,29 @@
 # Candid Review Report
 
-- **Date**: 2026-12-02
-- **Target Branch**: `ci/actions-bump`
-- **Base (merge-base)**: `efdac07`
-- **Reviewed-Diff-Fingerprint**: `fd6505c5b5622b1c610113ccbdcc158e4337ca6a92a33ee549485f15bc3b65a4`
-- **Audited Files**: `.github/workflows/android.yml`, `.github/workflows/ci.yml`
+- **Date**: 2026-12-03
+- **Target Branch**: `fix/yanked-pin-project-lite`
+- **Base (merge-base)**: `5db968c`
+- **Reviewed-Diff-Fingerprint**: `5fdd8aa37aebe3fc90a78d17363a67511a078b8b5293a778dea7ac56de0d8b3c`
+- **Audited Files**: `Cargo.lock`
 
 ## 1. Executive Summary
 
-The change bumps five pinned GitHub Actions references and nothing else: no Rust source, no
-test, no script, no packaging file, no documentation. It supersedes the stale dependabot PR
-#648, which has been red since 2026-11-17 and cannot go green on its own (see §4, finding 3).
+One lockfile entry moves: `pin-project-lite` `0.2.17` → `0.2.19`. No `Cargo.toml`, no source
+file, no test, no script, no workflow, no packaging file. No other package in the lockfile
+changes (`cargo update -p pin-project-lite` reported "Locking 1 package", and a re-run on the
+committed tree reports "Locking 0 packages").
 
-For a workflow-pin change the only question that matters is supply chain: does each new
-40-character SHA really belong to the tag written next to it, in the repository named by
-`uses:`? A pin whose comment says `v2.9.3` while the SHA points at an arbitrary commit would
-pass every other check in this repository and silently run attacker-chosen code with the
-workflow's token. Each of the five pins was therefore resolved from the upstream tag through
-the GitHub API and compared with the committed SHA before the commit was written. All five
-match. No CRITICAL or MAJOR finding.
+The daily scheduled RustSec/cargo-deny scan on `main` failed this morning (run
+`47038607141`, 04:53 UTC) with:
 
-**Merge of `main` (#653, NixOS support).** `main` advanced to `efdac07` and conflicted on this
-file only — `AI/candid_review_report.md` is a rolling, single-branch file and `main` carried
-the `feat/nixos-support` report. Resolved in favour of this branch's report. The merge moved
-the merge-base from `cb409b7` to `efdac07`, but **the fingerprint is unchanged**
-(`fd6505c5…`): `main` touched none of the five action pins, so the review diff is byte-identical.
+```
+error[yanked]: detected yanked crate (try `cargo update -p pin-project-lite`)
+```
+
+`0.2.17` was yanked upstream. Because `cargo deny check` runs on every pull request, that
+failure is inherited by **every open PR** regardless of content — #674 and #675 both show it
+while their Lint, Clippy and Test jobs pass. This change unblocks them at the source. No
+CRITICAL or MAJOR finding.
 
 ## 2. Test Changes (mechanical listing)
 
@@ -39,25 +38,15 @@ From `target/candid_diff.patch`:
 
 ### Logic & Architecture
 
-Five `uses:` lines change; no job, step, trigger, permission, concurrency group or secret
-reference changes. The repository policy of pinning actions to full commit SHAs with the tag
-in a trailing comment is preserved: every edited line keeps that exact shape.
+`pin-project-lite` is a proc-macro-free crate providing the `pin_project!` macro, pulled in
+transitively (Tokio and the HTTP stack). It is not referenced by name in any workspace
+`Cargo.toml`, so no version requirement is being relaxed: the move stays inside the existing
+`0.2` semver-compatible range, which is why only the lockfile changes.
 
-| Action | Before | After | Tag → SHA verified |
-|---|---|---|---|
-| `actions/setup-java` (android.yml:50) | `b843ebf9…` v6.1.0 | `d1374f8a…` v6.3.0 | yes |
-| `Swatinem/rust-cache` (ci.yml:165) | `6323deb1…` v2.9.2 | `d1527c8f…` v2.9.3 | yes |
-| `Swatinem/rust-cache` (ci.yml:225) | `6323deb1…` v2.9.2 | `d1527c8f…` v2.9.3 | yes |
-| `Swatinem/rust-cache` (ci.yml:684) | `6323deb1…` v2.9.2 | `d1527c8f…` v2.9.3 | yes |
-| `taiki-e/install-action` (ci.yml:286) | `1168f681…` v2.87.28 | `43dc658e…` v2.90.12 | yes |
-
-Verification method: `repos/<owner>/<repo>/git/ref/tags/<tag>`, dereferencing annotated tag
-objects through `repos/<owner>/<repo>/git/tags/<sha>` to the commit they point at, then an
-exact string comparison with the pin. All three `rust-cache` call sites moved together, so no
-job is left on the previous version.
-
-No old SHA remains anywhere under `.github/` (`grep` for the three previous pins returns
-nothing), so there is no half-applied bump.
+A yank is not a vulnerability advisory. It signals that the publisher withdrew that exact
+version; `cargo deny`'s `yanked` check treats it as an error because building from a yanked
+version means depending on an artefact upstream has disowned. The remedy is the mechanical one
+cargo itself prints.
 
 ### PAM Concurrency & Deadlines
 
@@ -65,34 +54,29 @@ No change in `crates/pam`. Not applicable.
 
 ### Panic Safety & Fail-Closed
 
-No Rust code is touched. Layer 1 re-verified the mechanical invariants: zero `unsafe`,
+No Rust source is touched. Layer 1 re-verified the mechanical invariants: zero `unsafe`,
 `unwrap`, `expect` or `panic!` additions in PAM pathways, no async runtime in `crates/pam`, no
 prohibited camera or OpenCV dependency, no stdout/stderr print in PAM production code.
 
 ### Test Integrity & Anti-Weakening
 
-Nothing weakened; see §2. The changed actions are build-time infrastructure (a JDK installer,
-a cargo cache, a tool installer); none of them gates, skips or relaxes an assertion.
+Nothing weakened; see §2.
 
 ### Memory, Bounds & Secrets
 
-No secret, token or permission is touched. The bumped actions receive the same inputs as
-before. `rust-cache` writes only to the runner cache; a cache-key or restore-behaviour change
-between v2.9.2 and v2.9.3 can at worst cause a cache miss and a slower job, never a changed
-test outcome, because the suite is run from source on every job.
+No secret, token, permission or configuration value is touched.
 
 ### Supply Chain & Automation
 
-This is the whole substance of the change, covered above: five pins, five verified tag→SHA
-resolutions, policy shape preserved. Moving to the current `install-action` tag rather than
-the v2.90.5 of the dependabot PR removes an immediate follow-up bump, since that project
-releases several times a week.
+This is the substance of the change. The new version is resolved by cargo from the crates.io
+index and recorded with its checksum in `Cargo.lock`, so the artefact is pinned exactly as
+before — only the pin moves. `0.2.19` is the current release of the `0.2` line and is not
+yanked, which is what the `yanked` check verifies.
 
-Worth recording for the owner: the layer-2 gate structurally blocks every dependabot PR, and
-the failure mode is silent decay rather than a visible refusal — the PR simply stays red until
-someone notices. That interacts with finding `CISC-01` (#504, "merge gate is client-side
-only") and is raised as a SUGGESTION in §4, not acted upon here, because changing the gate's
-policy is an owner decision.
+Worth recording for the owner: a yank upstream turns the whole repository red without any
+local change, and it does so through the *daily scheduled* scan first, then through every PR.
+That is the intended behaviour of the gate, but it means an unrelated PR author sees a red
+`Security` job they did not cause. Noted in §4 as INFO, no action proposed.
 
 ### English-Only Policy
 
@@ -102,17 +86,16 @@ All additions are English.
 
 | # | Severity | Finding | Status |
 |---|---|---|---|
-| 1 | INFO | Every new pin was verified tag→SHA against the upstream repository before commit; all five match. | Verified, no action. |
-| 2 | INFO | `taiki-e/install-action` was taken to v2.90.12 (current) rather than the v2.90.5 of PR #648. | Deliberate; recorded in the commit message. |
-| 3 | SUGGESTION | The fingerprint-bound layer-2 candid review gate cannot be satisfied by dependabot, so every dependency PR it opens is permanently red and must be rewritten by a human or an agent, as this branch does. PR #475 has been red for the same reason since October. | **Owner decision.** Options: exempt `dependabot[bot]` from layer 2 when the diff touches only lockfiles and pinned `uses:` lines, or keep the gate and adopt the rewrite-by-hand workflow explicitly. Not changed here: relaxing a security gate is not a reviewer's call. |
-| 4 | SUGGESTION | An untracked `result` symlink from `nix build` sits in the working tree on `main` and is picked up by the review diff, shifting the fingerprint. PR #653 adds `/result` to `.gitignore` but is not merged yet. | No action on this branch; resolved when #653 merges. |
+| 1 | INFO | `pin-project-lite 0.2.17` was yanked upstream, failing `cargo deny check` on `main` and on every open PR. | **Fixed** by this diff: `0.2.19`, same semver range, lockfile-only. |
+| 2 | INFO | Only one lockfile entry changes; a re-run of `cargo update -p pin-project-lite` on the committed tree reports "Locking 0 packages", confirming no collateral movement. | Verified, no action. |
+| 3 | INFO | `cargo deny` is not installed on the development host, so the fix is verified by reasoning plus the upstream index, and confirmed authoritatively by CI. | Stated plainly rather than claimed as a local pass. |
 
 No action item blocks this branch.
 
 ## 5. Final Verdict
 
-The change is confined to five pinned action references, each verified against its upstream
-tag, with the repository's pinning policy intact and no old SHA left behind. It weakens no
-test and no architectural invariant.
+A single lockfile pin moves off a yanked version, inside the same semver range, with no
+collateral change and no source, test or workflow impact. It restores the `Security`
+(cargo-deny) gate for the whole repository.
 
 **VERDICT: APPROVED**
