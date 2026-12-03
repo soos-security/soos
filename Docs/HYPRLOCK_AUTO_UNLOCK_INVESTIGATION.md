@@ -146,3 +146,22 @@ From a TTY (`Ctrl+Alt+F2`) as the user:
    being applied once locked.
 4. Possible soos follow-up: an optional minimum delay before a presence or PAM face `Allow` is
    returned to a screen locker. Not designed; would need an ADR.
+
+## 8. Recovery and a second hyprlock core dump (2026-12-03 16:52 to 16:53)
+
+- 16:52:37 the owner opened a TTY (`Getty on tty3`); the first login attempt failed
+  (`FAILED LOGIN 1`, `pam_faillock` `deny = 3`), the second succeeded (16:52:52). soos refused face
+  for `login` as designed (`caller_session_unresolved`, root PAM host with no logind session).
+- 16:53:02 the stuck lock-screen process was terminated
+  (`hyde-Hyprland-lockscreen.scope` ended after 7 min 23 s wall clock and 42.8 s of CPU; the
+  scope was busy for those 7 minutes because the label commands kept running).
+- 16:53:06 `systemd-coredump`: **a second `hyprlock` (PID 62992) died with SIGABRT**. It belongs to
+  `session-4.scope`, the TTY session, with the plain command line `hyprlock`, so it is a copy that
+  was started from the TTY (no Wayland display there), not the lock screen of the Hyprland session.
+  The trace is `main` calling `abort` (`hyprlock + 0x2452b`, no symbols), which is what a locker does
+  when it cannot connect to a compositor. **Considered unrelated to the race**: it does not
+  reproduce the frozen `Authenticating` state. The core is kept in
+  `/var/lib/systemd/coredump/core.hyprlock.1000.*.62992.*.zst` for later inspection.
+- Hyprland (PID 2086) is still running afterwards and no `lockscreen crashed` line was logged.
+
+Caution when testing: avoid more than two wrong passwords in a row (faillock `deny = 3`, 10 min).
