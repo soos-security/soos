@@ -317,6 +317,7 @@ async fn test_dipc04_documented_toml_example_reenables_sudo() {
     let fx = fixture(config.auth.elevation, None, always_not_locked).await;
     let resp = send(&fx, auth_request(fx.uid, "sudo")).await;
     assert_eq!(resp.verdict, Verdict::Allow);
+    assert_eq!(resp.reason_class, ReasonClass::FaceMatch);
 }
 
 /// With an explicit `Deny`, a `sudo` `Auth` is refused before any match, with `PolicyRefused`.

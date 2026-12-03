@@ -1,66 +1,61 @@
 # Candid Review Report
 
 - **Date**: 2026-12-03
-- **Target Branch**: `fix/face-backoff-v3`
-- **Base (merge-base)**: `eb69744`
-- **Reviewed-Diff-Fingerprint**: `a99ffc6603f73247f56a2806e16bc6f9da40f69e267a91ec477e06b236c55119`
-- **Audited Files**: the 60 files of `eb69744..HEAD` (policy `face_backoff.rs`/`release_floor.rs`, daemon `backoff_store.rs`/`dispatcher.rs`/`presence/worker.rs`/`pipeline.rs`/`config.rs`/`consensus.rs`/`main.rs`, vision `crop.rs`/`pipeline.rs`/`quality.rs`, evidence-store `store.rs`, pam `lib.rs`, their tests, AI/ and Docs/ files). Deepest pass on the back-off code and on the delta `f1603bc..HEAD`.
-
-Static review only: no cargo build, clippy or test was run. Test results quoted by the requester were not re-verified. This report supersedes the previous one (fingerprint `bd77c1be...`, CHANGES_REQUESTED) in full.
+- **Target Branch**: `fix/face-elevation-default`
+- **Base (merge-base)**: `origin/main` merge-base (see `--prepare`)
+- **Reviewed-Diff-Fingerprint**: `18374813728112090571b3fa0959bdae1b75a3d7d0538b1b201de1bcdc452e02`
+- **Audited Files**: AI/ARCHITECTURE.md, AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/walkthroughs/279_face_elevation_default.md, Docs/DAEMON.md, Docs/NETWORK_LOCK.md, Docs/NIXOS.md, README.md, crates/daemon/src/config.rs, crates/daemon/src/dispatcher.rs, crates/gui/src/onboarding.rs, 24 files under crates/daemon/tests/ (including auth_elevation_config_tests.rs and face_service_scope_tests.rs), tests/invariants/src/face_service_scope_contract.rs, tests/physical/screensaver_test.md
 
 ## 1. Executive Summary
 
-The previous MAJOR F1 (cool-down wrapped to 0 from veto 58) and MINOR F2 (`CLOCK_REALTIME` failure read as 0) are fixed correctly and completely. I found no remaining CRITICAL or MAJOR defect. Three non-blocking suggestions remain (clock-step behaviour, store-open clock fallback, ring file name validation).
+The change flips `DEFAULT_ELEVATION_POLICY`, `ElevationPolicy::default()` and `AuthConfig::default()` to `Deny`. Dispatcher step 6f (unchanged logic) then refuses every `Auth` whose canonical service is `sudo`, `su`, `runuser`, `polkit-1` or an alias. The refusal happens before the deadline check, rate-limit reservation, camera wake and pipeline, and it returns `Unavailable`/`PolicyRefused`. I found no path under the default config where an elevation-service `Auth` reaches the camera or the match. Test fixtures moved from `sudo` to `swaylock`, and the tests that pinned the old default were rewritten to pin the new one. No assertion is weakened (one small gap is noted under MINOR). Two stale documentation statements remain (MINOR). No production defect found.
 
-## 2. Test Changes (mechanical listing)
+## 2. Test Changes (mechanical listing from step 3)
 
-Re-run of the step-3 greps on `target/candid_diff.patch`:
-- Removed or changed assertions: `pam_feedback_tests.rs` (two tests merged into one stricter test for #634, same exact text for Deny/Unavailable/ProtocolError), `pam_handle_tests.rs` (`all.len() <= 2` tightened to `== 1`), the evidence-store `daily_cap_*`/`cap_headroom_*` files (`DailyCapExceeded` expectations migrated to eviction expectations, ceiling still asserted; justified by #571), `denial_timing_oracle`/matrix rows (text only). All justified by the cited issues; none is a weakening.
-- `face_service_scope_tests.rs` and the other daemon fixtures: pure addition of `min_pad_context_scale: 0.0` (and the back-off store argument) to shared fixtures; no assertion removed.
-- Delta since `f1603bc`: only additions (`backoff_clock_failure_tests.rs`, two policy tests, one presence test); `4dce84b` replaces a manual modulo with `is_multiple_of`, same semantics.
-- No `#[ignore]`, `should_panic` or new epsilon; the only tolerance is the documented `TOLERANCE_MS` of the timing-oracle measurement.
+- Test files touched: 24 daemon test files, `auth_elevation_config_tests.rs`, `face_service_scope_tests.rs`, `tests/invariants/src/face_service_scope_contract.rs`.
+- Removed/changed assertions (4 hits):
+  - `assert_eq!(DEFAULT_ELEVATION_POLICY, Allow)` became `Deny`, plus a new check that `ElevationPolicy::default()` equals the constant. This is a specification change justified by the owner ruling (ADR 2026-12-03). It is strengthened, not weakened.
+  - `config.auth.elevation == Allow` changed twice (default config, and empty `[auth]`) to `Deny`. Same justification.
+  - `assert_eq!(resp.reason_class, ReasonClass::FaceMatch)` was removed from the old `test_dipc04_allow_default_lets_sudo_through`. That test was replaced by `test_dipc04_explicit_allow_lets_every_elevation_service_through`, which asserts both verdict and reason for all 7 names. The new `test_dipc04_documented_toml_example_reenables_sudo` asserts only the verdict (see MINOR 2).
+- New escape hatches (`#[ignore]`, `should_panic`, tolerance): none.
+- Inline `mod tests` changes: none.
+- Fixture changes: 34 `service: "sudo"` lines became `swaylock`. This is necessary because `sudo` would now be refused before the pipeline, so tests that expect a match or a different refusal would pass or fail for the wrong reason. I checked that the remaining `"sudo"` occurrences in `crates/daemon/tests/` are unaffected. `event_gate_tests.rs` tests a pure helper. `password_failed_evidence_offload_tests.rs:162` is an `Event`, not an `Auth` request, so step 6f does not apply.
+- The invariants test is retargeted to `Deny`, and a new assertion pins `#[default]\n    Deny,`. Justified and stronger than before.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- F1 fix, `crates/policy/src/face_backoff.rs:196-205`: `1_u64.checked_shl(k)` is `None` only for `k >= 64`, otherwise exactly `2^k`; `base.checked_mul(2^k)` is `None` on any overflow; both map to `u64::MAX`, clamped by `max_cooldown_ns` (which `new()` raises to at least `base`). The sequence is therefore monotonic non-decreasing and capped for every `k` (u32 `k` saturates at 2^32, so `checked_shl` returns `None`, still the cap). Tried base = 30 s, k = 54..4e9: cap. Tried base = 1, k = 63: 2^63 clamped to max. Tried `max < base`: raised. PASS.
-- `base_cooldown_ns == 0` would yield no cool-down, but `config.rs:259` rejects 0 at load and the default is 30 s. PASS.
-- Other readers of the back-off time: `check` (`entry`/`is_decayed` use `saturating_sub`), `record_veto`, `prune`, `decode_state` (`saturating_sub`), `insert_respecting_capacity` (`<=` compare). No other shift or unchecked arithmetic on the time. `retry_after_ns` is clamped to `max_cooldown_ns` in both `check` and `record_veto`. PASS.
-- F2 fix, `dispatcher.rs:1556-1576`: a failed read at the Auth gate returns `Unavailable/InternalError` before any camera wake, so PAM maps it to `PAM_IGNORE` (password still works). The gate's instant is passed to `record_spoof_veto(uid, unix_now_ns)` (`dispatcher.rs:698-705`, call at `:1834`), which uses `now.max(gate)` or the gate on failure, never 0. `presence/worker.rs:719-721` skips the tick as `ClockUnavailable` before an attempt is consumed; `:759` uses the same max/gate idiom. The grep of `unix_now_nanos`/`unix_clock_fn` shows these are the only readers feeding the back-off; no `unwrap_or(0)` remains on that path. PASS.
-- `crates/daemon/src/pipeline.rs:185`: `build_face_backoff_store` still opens the store with `current_unix_nanos().unwrap_or(0)`. With `now = 0` `decode_state` drops nothing (`0.saturating_sub(last) = 0`), so persisted entries are kept: fail-safe direction (see S1).
-- Fail-closed scenario tried: attacker keeps vetoing while the clock read fails: every Auth is `Unavailable` (no scan), every presence tick is skipped, so no veto can be lost or cool-down bypassed. PASS.
-- Eviction (#571, `store.rs`): a victim is removed only after the counter write succeeded (structural test enforces the order); the global cap check is skipped only when a victim exists (file in, file out); a missing or oversize ring only loses eviction, never the cap. Observed writers evict Telemetry first, then the oldest Observed (newest wins by design); Telemetry never evicts Observed. PASS (see S2).
+- Scenario: request `service` is an alias (`sudo-i`, `su-l`, `runuser-l`). `is_elevation_service` canonicalises through the single shared table in `crates/protocol/src/service.rs`, so aliases are refused. PASS.
+- Scenario: case variants or whitespace (`SUDO`, `sudo `). These are not matched, which is by design (exact, case-sensitive, like `/etc/pam.d` names). PAM passes the real service name. A client can only affect its own verdict. Residual risk is documented in the ADR. PASS.
+- Scenario: other request kinds. Step 6f is gated on `RequestKind::Auth`. `Status`, `LockState`, `LostMode` and `PreviewFrame` return before it and never run the match. Presence is not an `Auth` and is documented as out of scope (FSS13/FSS14). PASS.
+- Scenario: ordering. Step 6f is before step 7 (deadline), the rate-limit reservation and every camera or pipeline step (`dispatcher.rs` around 1300 versus the 8x stages and `notify_activity`). Nothing before 6f wakes the camera for Auth. Session policy (6b) and lost mode (6e) only refuse. PASS.
+- Scenario: wiring. `main.rs:183` applies `config.auth` through `with_auth_config`. Without an `[auth]` table, `DaemonConfig::default()` gives `Deny` via `AuthConfig::default()` (manual impl using the constant). Config parse (`config.rs:953`) only overrides when the key is present. Unknown values are still a hard error. PASS.
+- Scenario: `ElevationPolicy::default()`, the constant and `AuthConfig::default()` could drift apart. Tests and the invariant pin all three. PASS.
 
 ### PAM Concurrency & Deadlines
-- `crates/pam/src/lib.rs` change is text selection only: no thread, async or blocking change. The new daemon-side gate response is immediate; holds remain bounded by the request deadline. PASS.
+No change in `crates/pam`. The refusal makes PAM fall through to `PAM_IGNORE` via `PolicyRefused`, as before. PASS.
 
 ### Panic Safety & Fail-Closed
-- No new `unwrap`/`expect`/indexing in production paths of the diff (`policy`, `daemon` back-off code, `store.rs` ring code use `Option`/`let-else`/saturating ops; mutex poisoning recovered). Every non-Allow reaches `PAM_IGNORE`. No error converted into Allow. PASS.
+No new `unwrap`/`expect` in production. The new branch returns `Unavailable` and never `Allow`. The only way to the old behaviour is an explicit `elevation = "allow"` written by the owner. PASS.
 
 ### Test Integrity & Anti-Weakening
-- New policy tests (veto 57 vs 58 with the default base, monotonic cap over a long sequence): against the old `base.checked_shl(k)` code veto 58 returns 0 (the requester measured "veto 57 gave 900000000000 ns, veto 58 gave 0 ns"); I confirmed by reasoning: `30e9 = 2^10 * 29296875`, so `base << 54` has no bit left in 64 and equals 0. They fail without the fix and pass with it.
-- `backoff_clock_failure_tests.rs`: with `unwrap_or(0)` the gate sees time 0, `check` finds every `cooldown_until > 0` still cooling or no entry (depending on decay), and the first scenario expects `Unavailable/InternalError`, so the old code returns Deny/PadFailed instead (matches the measured failure). The alternating clock (gate succeeds, record fails) makes the old code stamp vetoes at 0, which decay at once (`FIXED_UNIX_NS - 0 > decay`), so the escalation never starts; the test asserts the escalation. `is_multiple_of(2)` over a shared static is only used by one test, which the doc comment states. The presence test expects `Skipped(ClockUnavailable)`; the old code scanned (measured `Scanned(Unlocked)`). All can fail against a plausible wrong implementation. PASS.
+See section 2. The new tests loop over all 7 names for refusal and for opt-in, and also check that `swaylock`, `gdm-password` and `login` still match. A plausible wrong implementation (alias not handled, default left at Allow, `Deny` ignored) would fail them. PASS, with MINOR 2.
 
 ### Memory, Bounds & Secrets
-- Back-off state file: bounded read, `O_NOFOLLOW`, `create_new` temp mode 0600, fsync, rename, validated directory; tracked UIDs bounded. Logs carry paths, counts and error text only, no frame, embedding or credential. PASS.
+The log line adds a static hint string, with `uid` and `service` fields as before (no frame, embedding or credential data). PASS.
 
 ### Supply Chain & Automation
-- No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or `.githooks/` change in the diff. n/a.
+No `Cargo.*`, `.github/`, `scripts/` or hook changes. PASS.
 
 ### English-Only Policy
-- Added code, comments, docs, walkthrough 278 and matrix rows are English. PASS.
+All added text is English. A few em dashes in docs match the existing style. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-No CRITICAL, MAJOR or MINOR finding.
-
-- **[SUGGESTION] S1** `crates/daemon/src/pipeline.rs:185` — `build_face_backoff_store` falls back to `0` when the startup clock read fails. Behaviour is fail-safe (nothing is decayed or dropped), but it is the last `unwrap_or(0)` on the back-off path; consider a `warn!` or a comment saying why 0 is the safe value.
-- **[SUGGESTION] S2** `crates/evidence-store/src/store.rs` (`read_ring`/victim removal, `fs::remove_file(target_dir.join(&victim.filename))`) — the file name read back from the ring file is joined without checking that it contains no `/` or `..`. The ring is root-owned (0600, daemon-written), so this is not exploitable by an unprivileged user; a one-line rejection of names with path separators would make it defence in depth.
-- **[SUGGESTION] S3** `crates/policy/src/face_backoff.rs:185` — `last_veto = max(now, entry.last)` and absolute `cooldown_until` mean a root-initiated forward then backward `CLOCK_REALTIME` step can keep a UID cooling down until the old instant (the gate still refuses until `now >= cooldown_until`; only the reported `retry_after_ns` is clamped). Impact is a face-only lockout of one UID, password unaffected, and requires root; document it next to the `CLOCK_REALTIME` note or clamp `cooldown_until` to `now + max_cooldown_ns`.
-- **[SUGGESTION, owner policy, non-blocking]** the 40/60 s numeric budget and the 3 free / 30 s / 15 min / 1 h defaults of the back-off remain an owner decision (#507), recorded as open in the PR.
+- **[MINOR]** `AI/VERIFICATION_MATRIX.md:3506` (FSS12 row) — the description still says "the shipped elevation default stays `Allow`" while the referenced test is now `test_dipc04_elevation_default_is_deny`. Change the prose to "stays `Deny`".
+- **[MINOR]** `crates/daemon/tests/face_service_scope_tests.rs` (`test_dipc04_documented_toml_example_reenables_sudo`) — asserts only `Verdict::Allow`, where the replaced test also asserted `ReasonClass::FaceMatch`. The sibling test covers the reason for the opt-in path, so there is no coverage loss, but restoring the assertion keeps the contract tight.
+- **[MINOR]** `AI/architect_spec_face_service_scope.md:430` and `:539` (not touched by this diff) — still state the default is `"allow"`. Add a one-line "superseded by ADR 2026-12-03" note or update, to avoid misleading a fresh agent.
+- **[SUGGESTION]** Any fix above changes the diff fingerprint, so a new `--prepare` and a refreshed fingerprint are needed before the push.
 
 ## 5. Final Verdict
-
-Not verified: build, clippy and test outcomes (static only; the requester's measurements were taken on trust); `tests/invariants` behaviour (75 pre-existing FHS failures reported by the requester); the full text of `AI/VERIFICATION_MATRIX.md` rows beyond FBO11 and the eviction tests beyond the structural reading of `store.rs`; vision `crop.rs`/`pipeline.rs` (#632) were reviewed in the previous pass and not re-audited line by line here.
-
 **VERDICT: APPROVED**
