@@ -1,23 +1,25 @@
 # Candid Review Report
 
 - **Date**: 2026-12-03
-- **Target Branch**: `fix/admin-log-redaction`
-- **Base (merge-base)**: `bfb14737a`
-- **Reviewed-Diff-Fingerprint**: `672ebc8df3a83658c12b75e87d8ad75b9dcd3737dda11fe9f31a3a82144beb45`
-- **Audited Files**: `AI/candid_review_report.md`, `AI/walkthroughs/284_admin_log_redaction_shapes.md`, `crates/admin-cli/src/logs.rs`, `crates/admin-cli/src/redact.rs`, `crates/admin-cli/tests/redact_shapes_tests.rs`
+- **Target Branch**: `fix/debug-report-path`
+- **Base (merge-base)**: `bfb1473`
+- **Reviewed-Diff-Fingerprint**: `3ddcc3253eca2b4e298e524d1cf6c35dd752978171062720e18c8bf964e50ce0`
+- **Audited Files**: `crates/enrollment-cli/src/service.rs`, `crates/enrollment-cli/tests/debug_report_path_tests.rs`, `Docs/ENROLLMENT_CLI.md`, `AI/walkthroughs/285_debug_report_pinned_directory.md`
 
 Static review only.
 
 ## 1. Executive Summary
 
-The rebase onto origin/main merged correctly. `logs.rs` still spawns journalctl through `JOURNALCTL_PROGRAM` with `env_clear()` (GitHub #646 intact), and both `writeln!` output paths (file tail and journalctl stream) now go through `crate::redact::sanitize_log_line`. Nothing from main was reverted. `redact.rs` uses `.get()` for every slice, every loop advances (cursor or iterator always moves forward), and there is no `unwrap`/`expect` in production code. The only test change is a new file, `redact_shapes_tests.rs`, with no existing test modified. Added content is English only. No secret is logged.
+The change fixes GitHub #526 (ENRL-03). `write_debug_report` now pins the output directory with `open_pinned_report_dir`. That function opens each component with `O_PATH | O_DIRECTORY | O_NOFOLLOW` relative to the previous descriptor, and requires the final directory to be owned by the effective user and not group- or world-writable. The report is then created relative to the pinned descriptor with `O_CREAT | O_EXCL | O_NOFOLLOW` and mode 0600. The merge base equals `origin/main` (`bfb1473`), so the rebase is clean. The diff touches `service.rs` only in the imports and the new code, so `validate_model_version` and `format_enrolled_table_row` (#527) are intact. The new imports `File` and `AsRawFd` do not conflict. The production code has no `unwrap`, `expect` or `unsafe`, and the crate keeps `#![forbid(unsafe_code)]`. `libc`, `nix` and `tempfile` are already dependencies. Only new tests are added and no existing test is modified. All content is in English.
 
 ## 2. Findings
 
-1. SUGGESTION: `redact_cookie_header` redacts only the first `cookie:` occurrence on a line; a second header on the same line would pass through the cookie rule (the `cookie` key rule still catches the first `name=value`).
-2. SUGGESTION: `redact_long_base64` accepts `-` and `_`, so a long hyphenated mixed-case identifier of 40 characters or more could be redacted as a false positive; this fails closed and is acceptable.
-3. SUGGESTION: the diff also adds a walkthrough file and the report, which is expected by project workflow and carries no risk.
+1. SUGGESTION: `test_enrl03_create_is_relative_to_the_pinned_directory` is a source-text grep, so it is brittle. The behavioural tests cover the real contract.
+2. SUGGESTION: Intermediate components are protected against symlinks and swaps but their ownership is not checked. Only the final directory is. This is acceptable given the descriptor chain, and the walkthrough documents it.
+3. MINOR: The pinning depends on `/proc` being mounted. It fails closed with an Io error, which is acceptable.
+4. MINOR: Compatibility: output paths through symlinks (for example `/var/run`) are now refused. This is documented in walkthrough 285.
+5. SUGGESTION: The earlier `symlink_metadata` pre-checks are now redundant with the pinned open. They are harmless, give clearer error messages, and the final `O_EXCL | O_NOFOLLOW` open remains the authoritative check.
 
-No CRITICAL or MAJOR finding.
+No CRITICAL or MAJOR findings.
 
 **VERDICT: APPROVED**
