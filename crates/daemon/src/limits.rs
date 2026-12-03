@@ -22,6 +22,7 @@ use soos_policy::RateLimitConfig;
 use thiserror::Error;
 
 use crate::error::DaemonError;
+use crate::peer_origin::RootPeerOrigin;
 use crate::subordinate_ids::SubordinateIdRanges;
 
 /// Default maximum concurrent connections per unprivileged peer UID.
@@ -75,6 +76,19 @@ pub const SUBORDINATE_BUCKET_KEY: u32 = u32::MAX;
 /// Connections held at once by all subordinate UIDs together (security review 2026-11-10,
 /// DIPCC-01, GitHub #514). They never get the auth-reserved permit.
 pub const SUBORDINATE_BUCKET_CONNECTIONS: usize = 1;
+
+/// Concurrent connections one unprivileged invoker may hold through setuid-root PAM hosts
+/// (`sudo`, `su -`, `polkit-agent-helper-1`), security review 2026-11-10 `PAM-01`,
+/// GitHub #558. `SO_PEERCRED` reports the effective UID, so such a host is an euid-0 peer
+/// and was previously bounded only by the global capacity: one local account could hold
+/// every permit, the DMN-04 root reserve included, and deny face authentication to
+/// everybody.
+///
+/// Deliberately equal to [`DEFAULT_MAX_CONNECTIONS_PER_UID`]: a setuid host must never give
+/// an account more capacity than its own unprivileged account cap. Must be >= 1 so a normal
+/// interactive `sudo` or `su -` face authentication always works; 2 leaves room for one
+/// concurrent polkit prompt. Not configurable (ADR B, rejected alternative R4).
+pub const ROOT_CONNECTIONS_PER_INVOKER: usize = 2;
 
 /// Window within which the first frame of a connection must be complete, or `None` when the
 /// outer `connection_timeout` applies: [`ROOT_FIRST_REQUEST_TIMEOUT_MS`] for root peers and
@@ -247,6 +261,10 @@ pub enum ConnectionRejection {
     /// The unprivileged peer UID already holds its maximum number of connections.
     #[error("per-UID connection cap reached")]
     PerUidCap,
+    /// A root peer launched by an unprivileged invoker through a setuid host: that invoker
+    /// already holds [`ROOT_CONNECTIONS_PER_INVOKER`] root connections (GitHub #558).
+    #[error("per-invoker root connection cap reached")]
+    RootInvokerCap,
 }
 
 #[derive(Debug, Default)]
@@ -257,6 +275,39 @@ struct LimiterState {
     /// Auth-reserved permits per unprivileged UID (at most
     /// [`AUTH_RESERVED_CONNECTIONS_PER_UID`] each).
     reserved_per_uid: HashMap<u32, usize>,
+    /// Regular root permits per **invoking** account (GitHub #558). At most
+    /// `capacity / ROOT_CONNECTIONS_PER_INVOKER` live entries, each released on permit drop,
+    /// so the map stays bounded by the global capacity like every other table here. A
+    /// separate map (not `per_uid`) because a setuid invoker's root permits must never count
+    /// against that same account's regular, unprivileged per-UID quota.
+    root_per_invoker: HashMap<u32, usize>,
+}
+
+/// Which counters a live permit holds; selects the map [`Drop`] decrements. Chosen over a
+/// `key: Option<u32>` pair (the spec's other sanctioned representation) so `Drop` can match
+/// on it exhaustively, with no wildcard arm: a bucket added later fails to compile here
+/// instead of silently skipping a decrement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PermitBucket {
+    /// Root peer with real UID 0 or unknown: the global `total` only.
+    RootGlobal,
+    /// Root peer launched by a setuid host: `total` + `root_per_invoker[invoker]`.
+    RootInvoker(u32),
+    /// Unprivileged regular permit: `total` + `unprivileged` + `per_uid[key]`.
+    Unprivileged(u32),
+    /// Unprivileged auth-reserved permit: `total` + `unprivileged` + `reserved_per_uid[key]`.
+    AuthReserve(u32),
+}
+
+/// Decrements `map[key]` by one, removing the entry once it reaches zero (no unbounded
+/// growth: a stale zero-count entry never lingers).
+fn release_counted(map: &mut HashMap<u32, usize>, key: u32) {
+    let remaining = map.get(&key).copied().unwrap_or(0).saturating_sub(1);
+    if remaining == 0 {
+        map.remove(&key);
+    } else {
+        map.insert(key, remaining);
+    }
 }
 
 #[derive(Debug)]
@@ -324,14 +375,25 @@ impl PeerConnectionLimiter {
     ) -> Result<PeerConnectionPermit, ConnectionRejection> {
         let shared = &self.shared;
         let mut state = shared.lock();
-        if state.total >= shared.capacity {
-            return Err(ConnectionRejection::GlobalCapacity);
-        }
-        let key = match account {
-            PeerAccount::Root => None,
+        let bucket = match account {
+            PeerAccount::Root => {
+                if state.total >= shared.capacity {
+                    return Err(ConnectionRejection::GlobalCapacity);
+                }
+                PermitBucket::RootGlobal
+            }
             PeerAccount::Account(_) | PeerAccount::Subordinate => {
+                // Checked before the global capacity: once the reserve is fully occupied by
+                // privileged (root/setuid) permits, an unprivileged peer is refused
+                // ReservedForPrivileged even if that happens to leave the global capacity at
+                // its limit too (GitHub #558: a setuid invoker filling the whole reserve at
+                // its own per-invoker cap must read the same as a genuine root peer doing
+                // so, not as a generic capacity exhaustion).
                 if state.unprivileged >= shared.unprivileged_capacity {
                     return Err(ConnectionRejection::ReservedForPrivileged);
+                }
+                if state.total >= shared.capacity {
+                    return Err(ConnectionRejection::GlobalCapacity);
                 }
                 let key = account.quota_key();
                 let cap = if account == PeerAccount::Subordinate {
@@ -345,7 +407,7 @@ impl PeerConnectionLimiter {
                 }
                 state.per_uid.insert(key, held.saturating_add(1));
                 state.unprivileged = state.unprivileged.saturating_add(1);
-                Some(key)
+                PermitBucket::Unprivileged(key)
             }
         };
         state.total = state.total.saturating_add(1);
@@ -353,7 +415,50 @@ impl PeerConnectionLimiter {
         Ok(PeerConnectionPermit {
             shared: Arc::clone(&self.shared),
             peer_uid: account.quota_key(),
-            key,
+            bucket,
+            class: AdmissionClass::Regular,
+        })
+    }
+
+    /// Admits one regular connection of a root peer (`SO_PEERCRED` euid 0), bounding a
+    /// setuid host against its invoking account (GitHub #558).
+    ///
+    /// Checked in order: the global capacity, then — for [`RootPeerOrigin::Setuid`] only —
+    /// [`ROOT_CONNECTIONS_PER_INVOKER`] for that invoker. [`RootPeerOrigin::Root`] and
+    /// [`RootPeerOrigin::Unknown`] behave exactly as `try_acquire_account(PeerAccount::Root)`
+    /// did before this change: no per-account key, the reserved root permits reachable,
+    /// `state.unprivileged` untouched. Nothing changes on refusal.
+    ///
+    /// # Errors
+    /// [`ConnectionRejection::GlobalCapacity`] or [`ConnectionRejection::RootInvokerCap`].
+    pub fn try_acquire_root(
+        &self,
+        origin: RootPeerOrigin,
+    ) -> Result<PeerConnectionPermit, ConnectionRejection> {
+        let shared = &self.shared;
+        let mut state = shared.lock();
+        if state.total >= shared.capacity {
+            return Err(ConnectionRejection::GlobalCapacity);
+        }
+        let bucket = match origin.invoker() {
+            Some(invoker) => {
+                let held = state.root_per_invoker.get(&invoker).copied().unwrap_or(0);
+                if held >= ROOT_CONNECTIONS_PER_INVOKER {
+                    return Err(ConnectionRejection::RootInvokerCap);
+                }
+                state
+                    .root_per_invoker
+                    .insert(invoker, held.saturating_add(1));
+                PermitBucket::RootInvoker(invoker)
+            }
+            None => PermitBucket::RootGlobal,
+        };
+        state.total = state.total.saturating_add(1);
+        drop(state);
+        Ok(PeerConnectionPermit {
+            shared: Arc::clone(&self.shared),
+            peer_uid: 0,
+            bucket,
             class: AdmissionClass::Regular,
         })
     }
@@ -409,7 +514,7 @@ impl PeerConnectionLimiter {
         Ok(PeerConnectionPermit {
             shared: Arc::clone(&self.shared),
             peer_uid,
-            key: Some(peer_uid),
+            bucket: PermitBucket::AuthReserve(peer_uid),
             class: AdmissionClass::AuthReserve,
         })
     }
@@ -445,8 +550,8 @@ impl PeerConnectionLimiter {
 pub struct PeerConnectionPermit {
     shared: Arc<LimiterShared>,
     peer_uid: u32,
-    /// Key of the per-account map holding this permit; `None` for root.
-    key: Option<u32>,
+    /// Which counters this permit holds; released by an exhaustive match in [`Drop`].
+    bucket: PermitBucket,
     class: AdmissionClass,
 }
 
@@ -469,17 +574,20 @@ impl Drop for PeerConnectionPermit {
     fn drop(&mut self) {
         let mut state = self.shared.lock();
         state.total = state.total.saturating_sub(1);
-        if let Some(key) = self.key {
-            state.unprivileged = state.unprivileged.saturating_sub(1);
-            let map = match self.class {
-                AdmissionClass::Regular => &mut state.per_uid,
-                AdmissionClass::AuthReserve => &mut state.reserved_per_uid,
-            };
-            let remaining = map.get(&key).copied().unwrap_or(0).saturating_sub(1);
-            if remaining == 0 {
-                map.remove(&key);
-            } else {
-                map.insert(key, remaining);
+        // Exhaustive match, no wildcard arm: a bucket added later fails to compile here
+        // instead of silently skipping a decrement.
+        match self.bucket {
+            PermitBucket::RootGlobal => {}
+            PermitBucket::RootInvoker(invoker) => {
+                release_counted(&mut state.root_per_invoker, invoker);
+            }
+            PermitBucket::Unprivileged(key) => {
+                state.unprivileged = state.unprivileged.saturating_sub(1);
+                release_counted(&mut state.per_uid, key);
+            }
+            PermitBucket::AuthReserve(key) => {
+                state.unprivileged = state.unprivileged.saturating_sub(1);
+                release_counted(&mut state.reserved_per_uid, key);
             }
         }
     }

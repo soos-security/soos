@@ -98,7 +98,27 @@ pub fn module_flag_names(service: &str) -> Vec<String> {
         names.push("gdm.disable".to_string());
     }
     names.push(format!("{service}.disable"));
+    // PAM-03 (GitHub #560): a known alias (`sudo-i`, `su-l`, `runuser-l`) is also disabled by
+    // its canonical service's flag, matching `pam_soos::config::service_flag_names` exactly
+    // (cross-crate parity pinned by `gdm_flag_path_tests.rs`).
+    let canonical = soos_protocol::service::canonical_service(service);
+    if canonical != service {
+        names.push(format!("{canonical}.disable"));
+    }
     names
+}
+
+/// `true` when `path` exists as any directory entry, **and** on every stat error other than
+/// `NotFound` (fail closed, security review 2026-11-10, PAM-02 / GitHub #559). Identical rule
+/// to `pam_soos::config::flag_present` and `soos_daemon::presence::switch::PresenceSwitch::
+/// is_engaged`; duplicated here because `soos-pam` is only a `[dev-dependencies]` entry of this
+/// crate (GitHub #581), never a real one.
+#[must_use]
+fn flag_present(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 /// The flag `gdm disable` writes for `service`: `gdm.disable` for a `gdm*` service (shared by
@@ -119,8 +139,8 @@ pub fn module_disabled(flag_dir: &Path, service: Option<&str>) -> bool {
     match service {
         Some(service) => module_flag_names(service)
             .iter()
-            .any(|name| flag_dir.join(name).exists()),
-        None => flag_dir.join("disabled").exists(),
+            .any(|name| flag_present(&flag_dir.join(name))),
+        None => flag_present(&flag_dir.join("disabled")),
     }
 }
 
@@ -192,7 +212,7 @@ pub fn get_gdm_status(pam_file: &Path, disable_file: &Path) -> GdmStatus {
     // is the one of `disable_file` (`/etc/soos` in production, a temporary one in tests).
     let flag_dir = parent_dir(disable_file);
     let disabled = module_disabled(flag_dir, pam_service_name(pam_file))
-        || Path::new(DEFAULT_FLAG_DIR).join("disabled").exists();
+        || flag_present(Path::new(DEFAULT_FLAG_DIR).join("disabled").as_path());
     let enabled = installed && !disabled;
 
     GdmStatus {

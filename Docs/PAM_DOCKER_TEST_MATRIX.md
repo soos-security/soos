@@ -22,7 +22,7 @@ The PAM Docker Test Matrix provides a comprehensive, multi-distribution verifica
 
 #### Debian / Ubuntu (`/etc/pam.d/common-auth`)
 ```pam
-auth  [success=done default=ignore]  pam_soos.so timeout_ms=250
+auth  [success=2 default=ignore]  pam_soos.so timeout_ms=250
 auth  [success=1 default=ignore]    pam_unix.so nullok
 auth  requisite                      pam_deny.so
 auth  required                       pam_permit.so

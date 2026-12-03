@@ -64,6 +64,11 @@ pub enum AdminCliError {
     /// Network lock install or uninstall refusal (GitHub #365).
     #[error("network lock: {0}")]
     NetworkLock(String),
+
+    /// `lost-mode arm|clear` refusal or failure (security review 2026-11-10, PPHY-02 /
+    /// GitHub #570).
+    #[error("lost mode: {0}")]
+    LostMode(String),
 }
 
 impl From<getrandom::Error> for AdminCliError {

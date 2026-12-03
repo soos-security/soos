@@ -34,7 +34,8 @@ fn arb_request() -> impl Strategy<Value = Request> {
         prop_oneof![
             Just(RequestKind::Auth),
             Just(RequestKind::Status),
-            Just(RequestKind::PreviewFrame)
+            Just(RequestKind::PreviewFrame),
+            Just(RequestKind::LostMode)
         ],
         proptest::array::uniform32(any::<u8>()),
         any::<u32>(),

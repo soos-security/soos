@@ -1425,3 +1425,248 @@ mod auth_reserve {
         }
     }
 }
+
+/// `PeerConnectionLimiter::try_acquire_root` (security review 2026-11-10, `PAM-01`,
+/// GitHub #558, matrix DAL18): a setuid-root PAM host (euid 0, real UID the unprivileged
+/// invoker) is capped at `ROOT_CONNECTIONS_PER_INVOKER` connections per invoking account,
+/// independently of every other invoker, while a genuine root peer (`Root`) or an
+/// unresolvable origin (`Unknown`) stays uncapped up to the global capacity exactly as
+/// `try_acquire(0)` already behaves. `AI/architect_spec_pam_stack_and_peer_deadline.md` §4.2.
+///
+/// Phase 2 (TDD Red): `try_acquire_root`, `ConnectionRejection::RootInvokerCap` and
+/// `ROOT_CONNECTIONS_PER_INVOKER` do not exist yet in `crates/daemon/src/limits.rs`
+/// (production code this phase must not touch), so this module is expected to fail to
+/// compile until the Phase 4 developer adds them with these exact names — a sanctioned
+/// compile-error Red for genuinely new API (spec §4.1-§4.2).
+mod root_invoker_cap {
+    use super::*;
+    use soos_daemon::limits::{
+        first_request_timeout, AdmissionClass, ConnectionRejection, ROOT_CONNECTIONS_PER_INVOKER,
+        ROOT_FIRST_REQUEST_TIMEOUT_MS,
+    };
+    use soos_daemon::peer_origin::RootPeerOrigin;
+    use std::time::Duration;
+
+    const INVOKER_A: u32 = 1000;
+    const INVOKER_B: u32 = 1001;
+
+    /// DAL20 regression (GitHub #558/#663): a setuid-origin permit keeps the exact public
+    /// accessors a root permit always had — `peer_uid() == 0` and `class() ==
+    /// AdmissionClass::Regular` — so `first_request_timeout` still returns the 200 ms root
+    /// first-frame window for it, unaffected by the new per-invoker cap.
+    #[test]
+    fn test_dal20_setuid_origin_permit_keeps_the_root_first_frame_window() {
+        let limiter = PeerConnectionLimiter::new(8, &PeerLimitsConfig::default());
+        let permit = limiter
+            .try_acquire_root(RootPeerOrigin::Setuid(INVOKER_A))
+            .expect("setuid permit");
+        assert_eq!(
+            permit.peer_uid(),
+            0,
+            "a root permit (setuid origin included) reports peer_uid() == 0"
+        );
+        assert_eq!(permit.class(), AdmissionClass::Regular);
+        assert_eq!(
+            first_request_timeout(permit.peer_uid(), permit.class()),
+            Some(Duration::from_millis(ROOT_FIRST_REQUEST_TIMEOUT_MS)),
+            "the 200 ms root first-frame window is unchanged for a setuid-origin permit"
+        );
+        drop(permit);
+    }
+
+    #[test]
+    fn test_dal18_setuid_invoker_admits_exactly_the_cap_then_refuses() {
+        assert_eq!(ROOT_CONNECTIONS_PER_INVOKER, 2);
+        let limiter = PeerConnectionLimiter::new(8, &PeerLimitsConfig::default());
+        let mut held = Vec::new();
+        for _ in 0..ROOT_CONNECTIONS_PER_INVOKER {
+            held.push(
+                limiter
+                    .try_acquire_root(RootPeerOrigin::Setuid(INVOKER_A))
+                    .expect("admitted up to the per-invoker cap"),
+            );
+        }
+        assert_eq!(
+            limiter
+                .try_acquire_root(RootPeerOrigin::Setuid(INVOKER_A))
+                .err(),
+            Some(ConnectionRejection::RootInvokerCap),
+            "the (cap + 1)-th setuid connection of the same invoker is refused"
+        );
+        drop(held);
+        assert_eq!(limiter.in_use(), 0);
+    }
+
+    #[test]
+    fn test_dal18_setuid_invokers_are_independent() {
+        let limiter = PeerConnectionLimiter::new(8, &PeerLimitsConfig::default());
+        let mut a = Vec::new();
+        for _ in 0..ROOT_CONNECTIONS_PER_INVOKER {
+            a.push(
+                limiter
+                    .try_acquire_root(RootPeerOrigin::Setuid(INVOKER_A))
+                    .expect("invoker A admitted up to its cap"),
+            );
+        }
+        assert_eq!(
+            limiter
+                .try_acquire_root(RootPeerOrigin::Setuid(INVOKER_A))
+                .err(),
+            Some(ConnectionRejection::RootInvokerCap)
+        );
+        // Invoker B is unaffected by invoker A already holding its own cap.
+        let b1 = limiter
+            .try_acquire_root(RootPeerOrigin::Setuid(INVOKER_B))
+            .expect("a different invoker is independent");
+        let b2 = limiter
+            .try_acquire_root(RootPeerOrigin::Setuid(INVOKER_B))
+            .expect("second permit of invoker B");
+        assert_eq!(
+            limiter
+                .try_acquire_root(RootPeerOrigin::Setuid(INVOKER_B))
+                .err(),
+            Some(ConnectionRejection::RootInvokerCap)
+        );
+        drop((a, b1, b2));
+        assert_eq!(limiter.in_use(), 0);
+    }
+
+    #[test]
+    fn test_dal18_root_and_unknown_are_uncapped_up_to_global_capacity() {
+        let limiter = PeerConnectionLimiter::new(4, &PeerLimitsConfig::default());
+        // Root and Unknown behave exactly as try_acquire(0) already does: no per-invoker
+        // bound, bounded only by the global capacity.
+        let r1 = limiter
+            .try_acquire_root(RootPeerOrigin::Root)
+            .expect("root 1/4");
+        let r2 = limiter
+            .try_acquire_root(RootPeerOrigin::Unknown)
+            .expect("unknown 2/4 (fails open, admitted exactly like Root)");
+        let r3 = limiter
+            .try_acquire_root(RootPeerOrigin::Root)
+            .expect("root 3/4");
+        let r4 = limiter
+            .try_acquire_root(RootPeerOrigin::Unknown)
+            .expect("unknown 4/4");
+        assert_eq!(
+            limiter.try_acquire_root(RootPeerOrigin::Root).err(),
+            Some(ConnectionRejection::GlobalCapacity),
+            "the global capacity still bounds Root/Unknown peers"
+        );
+        drop((r1, r2, r3, r4));
+        assert_eq!(limiter.in_use(), 0);
+    }
+
+    /// DMN-04: a setuid-origin permit still reaches the root-reserved permits, exactly as
+    /// `try_acquire(0)` already does for a genuine root peer (mirrors
+    /// `test_limiter_reserves_permits_for_root_peers`).
+    #[test]
+    fn test_dal18_setuid_permit_still_reaches_the_root_reserve() {
+        let limiter = PeerConnectionLimiter::new(8, &PeerLimitsConfig::default());
+        let mut held = Vec::new();
+        let mut rejected = Vec::new();
+        for i in 0..8u32 {
+            match limiter.try_acquire(2000 + i / 2) {
+                Ok(permit) => held.push(permit),
+                Err(r) => rejected.push(r),
+            }
+        }
+        assert_eq!(
+            held.len(),
+            6,
+            "unprivileged peers may use capacity - reserve"
+        );
+        assert_eq!(
+            rejected,
+            vec![ConnectionRejection::ReservedForPrivileged; 2]
+        );
+
+        let setuid1 = limiter
+            .try_acquire_root(RootPeerOrigin::Setuid(INVOKER_A))
+            .expect("a setuid peer reaches the first reserved slot");
+        let setuid2 = limiter
+            .try_acquire_root(RootPeerOrigin::Setuid(INVOKER_A))
+            .expect("a setuid peer reaches the second reserved slot (still within its own cap)");
+        assert_eq!(
+            limiter.try_acquire(3000).err(),
+            Some(ConnectionRejection::ReservedForPrivileged),
+            "the reserve, once taken, is still never handed to an unprivileged peer"
+        );
+        drop((held, setuid1, setuid2));
+        assert_eq!(limiter.in_use(), 0);
+    }
+
+    /// The per-invoker counter is a map entirely separate from `state.unprivileged` and
+    /// `state.per_uid`: the numeric value of a setuid invoker's UID never counts against the
+    /// regular per-UID quota of an unprivileged peer connecting with that same raw UID.
+    #[test]
+    fn test_dal18_root_permits_never_touch_the_unprivileged_counters() {
+        let limiter = PeerConnectionLimiter::new(8, &PeerLimitsConfig::default());
+        let root_permits: Vec<_> = (0..ROOT_CONNECTIONS_PER_INVOKER)
+            .map(|_| {
+                limiter
+                    .try_acquire_root(RootPeerOrigin::Setuid(INVOKER_A))
+                    .expect("setuid permits of invoker A")
+            })
+            .collect();
+        assert_eq!(
+            limiter.tracked_uids(),
+            0,
+            "tracked_uids() counts unprivileged UIDs only; root/setuid permits are not \
+             unprivileged peers"
+        );
+        // The regular, unprivileged quota of the SAME raw UID number is fully available:
+        // if root permits incorrectly shared the per_uid/unprivileged counters, this would
+        // be refused instead.
+        let regular1 = limiter
+            .try_acquire(INVOKER_A)
+            .expect("the regular per-UID quota of this UID is untouched by its root permits");
+        let regular2 = limiter
+            .try_acquire(INVOKER_A)
+            .expect("second regular permit of the same raw UID");
+        assert_eq!(
+            limiter.try_acquire(INVOKER_A).err(),
+            Some(ConnectionRejection::PerUidCap),
+            "the regular per-UID cap (2) is unaffected by the 2 held root permits"
+        );
+        drop((root_permits, regular1, regular2));
+        assert_eq!(limiter.in_use(), 0);
+    }
+
+    /// Every permit is released on `Drop` and the per-invoker map entry is removed at zero
+    /// (mirrors `test_limiter_tracking_is_bounded_and_released`), proven behaviourally: once
+    /// the cap-filling permits are dropped, the invoker can acquire up to the cap again.
+    #[test]
+    fn test_dal18_setuid_permits_released_on_drop_free_the_invoker_cap() {
+        let limiter = PeerConnectionLimiter::new(8, &PeerLimitsConfig::default());
+        let first = limiter
+            .try_acquire_root(RootPeerOrigin::Setuid(INVOKER_A))
+            .expect("first permit");
+        let second = limiter
+            .try_acquire_root(RootPeerOrigin::Setuid(INVOKER_A))
+            .expect("second permit");
+        assert_eq!(
+            limiter
+                .try_acquire_root(RootPeerOrigin::Setuid(INVOKER_A))
+                .err(),
+            Some(ConnectionRejection::RootInvokerCap)
+        );
+        drop(first);
+        let third = limiter
+            .try_acquire_root(RootPeerOrigin::Setuid(INVOKER_A))
+            .expect("dropping one permit frees one slot of the cap");
+        drop((second, third));
+        assert_eq!(limiter.in_use(), 0, "every permit is released on drop");
+        // The map entry was removed at zero: the invoker can fill its cap again from
+        // scratch (a stale non-zero leftover would refuse this).
+        let again: Vec<_> = (0..ROOT_CONNECTIONS_PER_INVOKER)
+            .map(|_| {
+                limiter
+                    .try_acquire_root(RootPeerOrigin::Setuid(INVOKER_A))
+                    .expect("the invoker cap is fully available again")
+            })
+            .collect();
+        drop(again);
+        assert_eq!(limiter.in_use(), 0);
+    }
+}

@@ -27,7 +27,8 @@ use proptest::prelude::*;
 use soos_daemon::presence::account::{
     decode_tally_records, faillock_denies, find_shadow_entry, parse_faillock_conf,
     read_tally_records, scan_pam_faillock_options, shadow_refusal, AccountGuard, AccountRefusal,
-    AccountState, FaillockPolicy, ShadowEntry, SystemAccountGuard, TallyRecord, UserName,
+    AccountState, FaillockPolicy, PasswordLock, ShadowEntry, SystemAccountGuard, TallyRecord,
+    UserName,
 };
 use soos_daemon::presence::{
     MAX_FAILLOCK_CONF_BYTES, MAX_FAILLOCK_TIME_INTERVAL, MAX_PAM_DIR_ENTRIES, MAX_PAM_FILE_BYTES,
@@ -1443,4 +1444,81 @@ fn test_pau_guard_rereads_every_source_on_every_check() {
         refused(AccountRefusal::Faillocked),
         "a stricter deny in faillock.conf applies on the very next check"
     );
+}
+
+// ---------------------------------------------------------------------------
+// `SystemAccountGuard::password_lock` (security review 2026-11-10, PSTKB-01 /
+// GitHub #579): classifies only the password lock, never refusing on an
+// undeterminable shadow state.
+// ---------------------------------------------------------------------------
+
+/// PSTKB-01: a `!`-prefixed or `*`-prefixed password field is `Locked`.
+#[test]
+fn test_pstkb01_password_lock_detects_locked_markers() {
+    let accounts = Accounts::new();
+    for password in ["!$6$hash", "!", "!!", "*", "!*"] {
+        accounts.write_shadow(&format!("alice:{password}:19900:0:99999:7:::\n"));
+        assert_eq!(
+            accounts.guard().password_lock(&name("alice")),
+            PasswordLock::Locked,
+            "`{password}`"
+        );
+    }
+}
+
+/// PSTKB-01: an ordinary hash is `NotLocked`.
+#[test]
+fn test_pstkb01_password_lock_not_locked_for_a_hash() {
+    let accounts = Accounts::new();
+    accounts.write_shadow("alice:$6$secrethash:19900:0:99999:7:::\n");
+    assert_eq!(
+        accounts.guard().password_lock(&name("alice")),
+        PasswordLock::NotLocked
+    );
+}
+
+/// PSTKB-01: no shadow line for the user (NSS-only / `systemd-homed` account) is
+/// `Undeterminable`, never `Locked` — the `Auth` path must keep working for them.
+#[test]
+fn test_pstkb01_password_lock_undeterminable_when_no_shadow_line() {
+    let accounts = Accounts::new();
+    accounts.write_shadow("bob:$6$hash:19900:0:99999:7:::\n");
+    assert_eq!(
+        accounts.guard().password_lock(&name("alice")),
+        PasswordLock::Undeterminable
+    );
+}
+
+/// PSTKB-01: a missing shadow file is `Undeterminable`.
+#[test]
+fn test_pstkb01_password_lock_undeterminable_when_shadow_missing() {
+    let accounts = Accounts::new();
+    fs::remove_file(accounts.shadow()).unwrap();
+    assert_eq!(
+        accounts.guard().password_lock(&name("alice")),
+        PasswordLock::Undeterminable
+    );
+}
+
+/// PSTKB-01: a malformed or duplicated shadow line is `Undeterminable`, never `Locked`.
+#[test]
+fn test_pstkb01_password_lock_undeterminable_on_malformed_shadow() {
+    let accounts = Accounts::new();
+    let good = "alice:$6$h:19900:0:99999:7:::";
+    accounts.write_shadow(&format!("{good}\n{good}\n"));
+    assert_eq!(
+        accounts.guard().password_lock(&name("alice")),
+        PasswordLock::Undeterminable,
+        "duplicated line"
+    );
+}
+
+/// PSTKB-01: the password hash is never copied out of `password_lock`'s result.
+#[test]
+fn test_pstkb01_password_lock_never_leaks_the_hash() {
+    let accounts = Accounts::new();
+    accounts.write_shadow("alice:$6$TOPSECRETHASH:19900:0:99999:7:::\n");
+    let lock = accounts.guard().password_lock(&name("alice"));
+    let shown = format!("{lock:?}");
+    assert!(!shown.contains("TOPSECRET"), "{shown}");
 }

@@ -1,4 +1,4 @@
-# Walkthrough 276 — Escalating Face Back-off and Removal of the PAD Oracles
+# Walkthrough 278 — Escalating Face Back-off and Removal of the PAD Oracles
 
 - **Date**: 2026-12-03
 - **Issue**: GitHub #485 (security review 2026-11-10, remediation batch 8; part of tracking

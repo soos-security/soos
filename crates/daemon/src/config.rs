@@ -305,6 +305,35 @@ impl Default for PipelineConfig {
     }
 }
 
+/// `[auth]` face policy for privilege-granting PAM services (security review 2026-11-10,
+/// DIPC-04 / GitHub #512).
+///
+/// **Owner decision boundary** (GitHub #486): the review recommends `Deny`, but the recorded
+/// owner decision (ADR 2026-09-30 "Local Session Binding for Facial `Auth`") keeps face
+/// enabled for `sudo`; the owner has not ruled on changing it, so [`DEFAULT_ELEVATION_POLICY`]
+/// stays `Allow` and this type only ships the mechanism.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ElevationPolicy {
+    /// Face answers `sudo`, `su`, `runuser` and `polkit-1` (and their aliases) exactly as
+    /// before.
+    #[default]
+    Allow,
+    /// The daemon refuses every face `Auth` whose canonical service is a privilege-granting
+    /// service, before the rate-limit reservation and before any camera wake.
+    Deny,
+}
+
+/// The shipped default of [`AuthConfig::elevation`]. Changing this one constant is the whole
+/// of the owner's ruling on DIPC-04 / GitHub #512 (see `AI/DECISIONS.md`).
+pub const DEFAULT_ELEVATION_POLICY: ElevationPolicy = ElevationPolicy::Allow;
+
+/// `[auth]` table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AuthConfig {
+    /// Face policy for privilege-granting PAM services.
+    pub elevation: ElevationPolicy,
+}
+
 /// Global daemon configuration.
 #[derive(Debug, Clone)]
 pub struct DaemonConfig {
@@ -320,6 +349,8 @@ pub struct DaemonConfig {
     pub peer_limits: PeerLimitsConfig,
     /// Presence auto-unlock of locked local sessions (`[presence]`, GitHub #323).
     pub presence: PresenceConfig,
+    /// Face policy for privilege-granting PAM services (`[auth]`, GitHub #486/#512).
+    pub auth: AuthConfig,
     /// Logging filter directive (e.g. "info", "debug").
     pub log_level: String,
     /// Non-fatal problems found while loading the file (GitHub #315), for example an unknown
@@ -338,6 +369,7 @@ impl Default for DaemonConfig {
             preview: PreviewConfig::default(),
             peer_limits: PeerLimitsConfig::default(),
             presence: PresenceConfig::default(),
+            auth: AuthConfig::default(),
             log_level: "info".to_string(),
             warnings: Vec::new(),
         }
@@ -358,6 +390,8 @@ struct DaemonConfigFile {
     peer_limits: Option<PeerLimitsConfigFile>,
     #[serde(default)]
     presence: Option<PresenceConfigFile>,
+    #[serde(default)]
+    auth: Option<AuthConfigFile>,
     /// `[camera]` (only `[camera.ir_emitter]` is read, other keys are ignored with a warning),
     /// parsed by
     /// `soos_camera_v4l::ir_emitter_config::parse_camera_table`.
@@ -365,6 +399,27 @@ struct DaemonConfigFile {
     camera: Option<toml::Table>,
     #[serde(default)]
     log_level: Option<String>,
+}
+
+/// `[auth]` table (GitHub #486/#512): face policy for privilege-granting PAM services.
+#[derive(Debug, Deserialize)]
+struct AuthConfigFile {
+    /// `"allow"` (default) or `"deny"`, ASCII case-insensitive. Any other value is a hard
+    /// config error at load time (never a silent default and never a silent fail-closed
+    /// surprise), parsed by [`parse_elevation_policy`].
+    elevation: Option<String>,
+}
+
+/// Parses `[auth] elevation`. `None` on an unrecognized value: the caller turns that into
+/// [`DaemonError::Config`] naming the key, never the value.
+fn parse_elevation_policy(raw: &str) -> Option<ElevationPolicy> {
+    if raw.eq_ignore_ascii_case("allow") {
+        Some(ElevationPolicy::Allow)
+    } else if raw.eq_ignore_ascii_case("deny") {
+        Some(ElevationPolicy::Deny)
+    } else {
+        None
+    }
 }
 
 /// `[presence]` table (GitHub #323): presence auto-unlock of locked local sessions.
@@ -878,6 +933,19 @@ impl DaemonConfig {
             }
             if let Some(ms) = presence.lock_grace_ms {
                 config.presence.lock_grace = Duration::from_millis(ms);
+            }
+        }
+
+        if let Some(auth) = file.auth {
+            if let Some(raw) = auth.elevation {
+                match parse_elevation_policy(&raw) {
+                    Some(policy) => config.auth.elevation = policy,
+                    None => {
+                        return Err(DaemonError::Config(
+                            "[auth] elevation must be \"allow\" or \"deny\"".into(),
+                        ))
+                    }
+                }
             }
         }
 

@@ -36,7 +36,7 @@ Verified crate versions: `pam-bindings` 0.3.0, `tokio` 1.53.3, `v4l` 0.14.0, `or
 ### Threat Actors Considered
 - **Local**: local unprivileged users, processes running under an attacker UID, rogue IPC socket clients, tampered ONNX model files, disconnected or captured webcams, and presentation attacks (printed photos, smartphone screens, recorded videos).
 - **Malware running as the owner** (same-UID malware) in the owner's desktop session: it can drive a face `sudo` or polkit prompt while the owner sits in view, and reach the companion socket; accepted as equivalent to a compromised session (ADR 2026-09-30 "Local Session Binding" amendment), not defended against.
-- **The owner present but not consenting**: presence auto-unlock and face `sudo` need no intent, so a coerced or sleeping owner in front of the camera opens the session.
+- **The owner present but not consenting**: presence auto-unlock and face `sudo` need no intent, so a coerced or sleeping owner in front of the camera opens the session. (Security review 2026-11-10 batch 9, GitHub #486/#512: `[auth] elevation` in the daemon can scope face away from privilege-granting PAM services — `sudo`, `su`, `runuser`, `polkit-1` and their aliases — but the shipped default keeps today's behaviour; the owner has not ruled on flipping it, see `AI/DECISIONS.md` ADR 2026-09-30.)
 - **Remote (phone companion, §13)**: an Internet client of the Tailscale Funnel address; the holder of a lost or stolen phone who can pass its user verification; whoever controls the cloud account of a synced passkey (iCloud Keychain, Google Password Manager); a compromised tailnet account, Tailscale control plane, or a `tailscaled` that stops stripping client copies of `Tailscale-User-Login` / `Tailscale-Funnel-Request` (the companion's request classes rely on it); a malicious push service (delivery metadata only, never content).
 - **Out of scope**: root attackers, kernel exploits, hardware camera replacement, and physical bus extraction. USB descriptor strings (card name, by-id name, VID:PID, serial) are chosen by the device and are never a camera identity: a USB gadget that clones them and takes the port of the removed camera is not detected. A camera change the daemon does see at runtime (re-resolution to another node, another device on the same path) suspends face authentication and presence until each account's next unlock or login without the face (ADR 2026-12-02 "Camera Identity Pin and Face Suspension After a Camera Change", GitHub #491).
 
@@ -48,7 +48,7 @@ Remote unlock and the camera view are governed by the companion invariants RC-1.
 3. The daemon never trusts the username, PID, PAM service, or UID declared in payload messages: it strictly cross-references the numeric target UID with the kernel `SO_PEERCRED` credentials and the active `logind` session records (no user database lookup is made for a request; the PAM module resolves the username to a UID before the request is sent; the presence account guard reads the shadow and faillock records of a logind session owner, never of a payload identity).
 4. An `Allow` verdict is single-use, cryptographically bound to a 256-bit random nonce (`request_id`), target UID, service name, and monotonic deadline; it is never cached inside PAM.
 5. Any timeout, panic, disconnected socket, missing camera, ambiguous face, invalid model, or internal error degrades silently to password fallback, never to authorization.
-6. The daemon asks `logind` to unlock a session (presence auto-unlock, GitHub #323) only after a fresh, single-use `Allow` consensus of the unchanged pipeline for that session owner's UID, obtained after the lock grace period, and only if a `logind` re-check made after that `Allow` still shows the same session bound (local, active, `REMOTE=0`, seat, `CLASS=user`), locked and owned by that UID, and a fresh account check finds the owner neither locked by `pam_faillock` nor expired (account or password); every error, unknown state or timeout leaves the session locked.
+6. The daemon asks `logind` to unlock a session (presence auto-unlock, GitHub #323) only after a fresh, single-use `Allow` consensus of the unchanged pipeline for that session owner's UID, obtained after the lock grace period, and only if a `logind` re-check made after that `Allow` still shows the same session bound (local, active, `REMOTE=0`, seat, `CLASS=user`), locked and owned by that UID, and a fresh account check finds the owner neither locked by `pam_faillock` nor expired (account or password); every error, unknown state or timeout leaves the session locked. (Security review 2026-11-10 batch 9, GitHub #486/#570: the lost-mode latch, armed by root or by the session owner's own UID over the daemon socket and cleared only by root or a reboot, is an additional precondition of both `Auth` and presence — an armed latch refuses every face attempt until cleared.)
 
 ---
 
@@ -107,6 +107,7 @@ The runtime directory is provisioned via systemd, not opportunistic daemon `mkdi
 [Service]
 RuntimeDirectory=soos
 RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
 UMask=0077
 ```
 
@@ -116,7 +117,14 @@ On every incoming connection, the daemon queries `getsockopt(..., SO_PEERCRED)`:
 - `peer.uid == uid` of target identity (or documented rule for root PAM caller).
 - Target UID is an authorized local user and owns the active local graphical session. For a root PAM caller (`su`, `sudo`, `sshd`, display manager) the request is tied to the caller's own logind session through the `SO_PEERCRED` PID; that session must belong to the target UID, be active, local (`REMOTE=0`) and seat-attached (`CLASS=user`). Any lookup failure denies face verification (ADR 2026-09-30 "Local Session Binding", GitHub #160).
 - Bounded payload size and protocol version verified before deserialization.
-- Strict per-UID rate limits and global concurrent connection caps.
+- Strict per-UID rate limits and global concurrent connection caps; a reserved share of the
+  capacity (`reserved_root_connections`, default 2) is reachable only by `RootPeerOrigin::Root`
+  and `RootPeerOrigin::Unknown` peer origins, and a setuid-root PAM host (`sudo`, `su -`,
+  `polkit-agent-helper-1`: an euid-0 peer whose real UID is the unprivileged invoker, resolved
+  from `/proc/<pid>/status`) is additionally bounded at `ROOT_CONNECTIONS_PER_INVOKER` = 2
+  concurrent connections per invoking account, so one unprivileged account can no longer occupy
+  the whole capacity, root reserve included, through setuid hosts (security review 2026-11-10
+  `PAM-01`, GitHub #558; `Docs/IPC_PROTOCOL.md` §11).
 
 The socket must never be configured as `0666` or use abstract UDS namespace.
 
@@ -168,15 +176,20 @@ auth  optional                       pam_soos.so event=password-failed timeout_m
 # (e.g. auth [default=die] pam_faillock.so authfail, auth requisite pam_deny.so).
 ```
 
-This is the ordering, not a template: only the two `pam_soos.so` lines are added, and the
-verbatim per-distribution stacks are in `Docs/DISTRIBUTION_DEPLOYMENT.md` §2–§5.
+This is the ordering, not a template: only the two `pam_soos.so` lines are added, the control of
+the primary rule is per distribution (below), and the verbatim per-distribution stacks are in
+`Docs/DISTRIBUTION_DEPLOYMENT.md` §2–§5.
 
 **Arch Linux only** (ADR 2026-10-02 "Arch Face Match Runs the Stock Success Path", GitHub #318):
 the primary rule of `packaging/pam/arch/system-auth` is `auth  [success=4 default=ignore]  pam_soos.so`.
 On a face match it jumps onto the stock pambase success path (`pam_permit.so`, `pam_env.so`,
 `pam_faillock.so authsucc`) so the faillock tally is reset as after a correct password; a locked
-account still fails at `pam_faillock.so preauth`, which runs first. Debian/Ubuntu, Fedora/RHEL and
-GDM keep `success=done`.
+account still fails at `pam_faillock.so preauth`, which runs first. Fedora/RHEL and GDM keep
+`success=done`; Debian/Ubuntu declares `[success=end default=ignore]` (ADR 2026-12-02 "The Debian
+Face Rule Jumps Onto the Generated Success Block", GitHub #574), the symbolic end-of-profile
+marker `pam-auth-update` rewrites into a numeric jump onto the generated success block, so the
+face and password paths land on the same rule and the caller's rules after `@include
+common-auth` run on both.
 
 ### Distribution Adaptation Guidelines
 
@@ -332,6 +345,7 @@ RestartSec=2
 UMask=0077
 RuntimeDirectory=soos
 RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
 StateDirectory=soos
 StateDirectoryMode=0755
 NoNewPrivileges=yes

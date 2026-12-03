@@ -1208,8 +1208,9 @@ mod tests {
         assert!(
             deb_soos_content
                 .lines()
-                .any(is_default_timeout_primary_soos_rule),
-            "Debian soos profile must carry the primary rule relying on the default timeout"
+                .any(|l| is_default_timeout_soos_rule_with_control(l, DEBIAN_PRIMARY_SOOS_CONTROL)),
+            "Debian soos profile must carry the primary rule relying on the default timeout \
+             (GitHub #574: control is the symbolic `end` marker, not `done`)"
         );
         // TCI-NEW-2 (GitHub #316, owner approval 2026-10-02): the exact `Priority:` values are
         // parsed; pam-auth-update orders profiles by descending priority, so soos must sort
@@ -2904,8 +2905,17 @@ mod tests {
         is_default_timeout_soos_rule_with_control(line, PRIMARY_SOOS_CONTROL)
     }
 
-    /// Control of the primary soos rule on Debian, Fedora and GDM.
+    /// Control of the primary soos rule on Fedora and in the GDM managed block. Fedora keeps
+    /// `done` because its stock `pam_unix.so` is `sufficient`, so the password path already
+    /// ends a caller that splices `system-auth` (verifier correction on GitHub #574).
     const PRIMARY_SOOS_CONTROL: &str = "[success=done default=ignore]";
+
+    /// Control of the primary soos rule in the Debian/Ubuntu `pam-auth-update` profile
+    /// (GitHub #574 PSTK-01): `end` is the symbolic marker pam-auth-update rewrites into a
+    /// numeric jump onto the generated success block (`pam_permit.so`), the convention of
+    /// Debian's own `unix` profile and of libpam-fprintd. No literal `success=N` is written
+    /// (fix-design caveat G302-03).
+    const DEBIAN_PRIMARY_SOOS_CONTROL: &str = "[success=end default=ignore]";
 
     /// Control of the Arch primary soos rule: jumps onto `pam_permit.so` so that `pam_env.so`
     /// and `pam_faillock.so authsucc` run after a face match (GitHub #318, owner-approved
@@ -3486,9 +3496,39 @@ mod tests {
         for block in ["Auth", "Auth-Initial"] {
             let lines = soos_blocks.get(block).expect("soos Auth block");
             let (control, _) = split_pam_control(&lines[0]);
+            // GitHub #574 PSTK-01, contract migration (owner-approved): the Debian primary
+            // soos rule now carries the symbolic `end` marker, which pam-auth-update rewrites
+            // into a numeric jump onto the generated success block, so the face path lands on
+            // the same rule as a correct password and the caller's post-include rules run on
+            // both paths (see AI/architect_spec_pam_stack_and_peer_deadline.md §2-3).
             assert_eq!(
+                control, DEBIAN_PRIMARY_SOOS_CONTROL,
+                "soos {block}: biometric line must carry the symbolic success=end marker"
+            );
+            // Regression guard for the old bug this migration fixes: the control must never
+            // go back to the stack-ending `done` form.
+            assert_ne!(
                 control, "[success=done default=ignore]",
-                "soos {block}: biometric line must keep success=done"
+                "soos {block}: biometric line must not end the caller's stack (regression of \
+                 GitHub #574 PSTK-01)"
+            );
+            // Regression guard for the G302-03 trap: the control must never be a literal
+            // numeric jump count hand-written into the pam-config (only pam-auth-update may
+            // compute that number, into the *generated* common-auth, never into this source
+            // profile).
+            let control_body = control
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .split(' ')
+                .next()
+                .unwrap_or("");
+            let is_literal_jump = control_body
+                .strip_prefix("success=")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+            assert!(
+                !is_literal_jump,
+                "soos {block}: biometric control must not be a literal success=<digits> jump \
+                 (fix-design caveat G302-03); control was {control:?}"
             );
         }
 
@@ -3532,6 +3572,37 @@ mod tests {
         assert!(
             mock.contains("--record"),
             "mock_daemon.py must record received events"
+        );
+    }
+
+    /// DAL20 (security review 2026-11-10, `PAM-01`, GitHub #558; spec
+    /// `AI/architect_spec_pam_stack_and_peer_deadline.md` §4.7, DAL20): a structural guard
+    /// that `crates/pam/src/ipc.rs` still writes the complete request before invoking the
+    /// application's conversation callback (GitHub #663's fix). A textual/structural check
+    /// is sufficient here — `crates/daemon/tests/stalled_conversation_tests.rs` (DAL21) is
+    /// the real behavioural proof of the same ordering, end to end against a real
+    /// dispatcher.
+    #[test]
+    fn test_dal20_pam_ipc_writes_the_request_before_on_connected() {
+        let root = workspace_root();
+        let ipc = fs::read_to_string(root.join("crates/pam/src/ipc.rs")).expect("read ipc.rs");
+        let fn_start = ipc
+            .find("pub fn authenticate_before_with_progress")
+            .expect("authenticate_before_with_progress must exist in crates/pam/src/ipc.rs");
+        let body = &ipc[fn_start..];
+        let write_at = body
+            .find("write_all_before_deadline")
+            .expect("the request write call must exist inside authenticate_before_with_progress");
+        let on_connected_at = body
+            .find("on_connected();")
+            .expect("the on_connected() call must exist inside authenticate_before_with_progress");
+        assert!(
+            write_at < on_connected_at,
+            "crates/pam/src/ipc.rs: write_all_before_deadline (offset {write_at}) must precede \
+             on_connected() (offset {on_connected_at}) inside \
+             authenticate_before_with_progress — regression of GitHub #663 (and of the #558 \
+             fix, which assumes the request already reached the daemon before the \
+             application's conversation runs)"
         );
     }
 
@@ -4241,3 +4312,10 @@ mod repo_hygiene_contract;
 /// AI/architect_spec_agent_build_guide.md; rows BL1-BL6).
 #[cfg(all(test, unix))]
 mod build_loop_contract;
+
+/// Per-service face scoping, fail-closed PAM kill switches, the alias family rule, the
+/// shadow password-lock refusal and the lost-mode latch (GitHub #486, security review
+/// 2026-11-10 batch 9; refs #512, #559, #560, #570, #579; spec
+/// AI/architect_spec_face_service_scope.md).
+#[cfg(all(test, unix))]
+mod face_service_scope_contract;

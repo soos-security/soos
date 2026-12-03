@@ -46,6 +46,7 @@ const CONFIG_FILE_TABLES: [(&str, &str); 11] = [
     ("PeerLimitsConfigFile", "peer_limits"),
     ("PresenceConfigFile", "presence"),
     ("FaceBackoffConfigFile", "pipeline.face_backoff"),
+    ("AuthConfigFile", "auth"),
 ];
 
 /// Returns `(struct name, [(field, type)])` for every `struct *ConfigFile` in `source`.

@@ -208,6 +208,21 @@ pub struct ShadowEntry {
     pub expire: Option<i64>,
 }
 
+/// Whether the shadow entry of an account locks its password (`passwd -l`, `usermod -L`;
+/// security review 2026-11-10, PSTKB-01 / GitHub #579).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordLock {
+    /// The password field starts with `!` or `*`.
+    Locked,
+    /// A single well-formed shadow line whose password field is a hash.
+    NotLocked,
+    /// No shadow line, several lines, a malformed line, an oversized file, a read error or a
+    /// missing shadow source. **Not** a refusal on the `Auth` path: the set of accounts with
+    /// no `/etc/shadow` line (NSS-only, `systemd-homed`) is large and legitimate, and this
+    /// state can be forced by nothing the account owner controls.
+    Undeterminable,
+}
+
 /// Parses an unsigned decimal value (digits only, no sign, no prefix).
 fn parse_decimal<T: std::str::FromStr>(value: &str) -> Option<T> {
     if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
@@ -844,6 +859,29 @@ impl SystemAccountGuard {
             }
         }
         Ok(())
+    }
+
+    /// Classifies only the password lock of `user` (security review 2026-11-10, PSTKB-01 /
+    /// GitHub #579), reusing the same bounded, `O_NOFOLLOW` shadow reader and parser as
+    /// [`SystemAccountGuard::check_shadow`] (`read_source` under [`MAX_SHADOW_BYTES`],
+    /// [`find_shadow_entry`] under [`MAX_SHADOW_LINES`]).
+    ///
+    /// Unlike [`AccountGuard::check`] this reports expiry and faillock state nowhere and
+    /// never maps an undeterminable state to a refusal: the `Auth` path must keep working
+    /// for NSS-only and `systemd-homed` accounts, which have no `/etc/shadow` line at all.
+    #[must_use]
+    pub fn password_lock(&self, user: &UserName) -> PasswordLock {
+        let content = match read_source(&self.shadow, MAX_SHADOW_BYTES) {
+            Some(SourceRead::Content(content)) => content,
+            Some(SourceRead::Absent | SourceRead::Directory) | None => {
+                return PasswordLock::Undeterminable
+            }
+        };
+        match find_shadow_entry(&content, user) {
+            Some(entry) if entry.password_locked => PasswordLock::Locked,
+            Some(_) => PasswordLock::NotLocked,
+            None => PasswordLock::Undeterminable,
+        }
     }
 
     /// Step 6: shadow expiry.
