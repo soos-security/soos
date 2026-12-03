@@ -2,6 +2,7 @@
 
 Phase 1 deliverable. English only. Branch `feat/remote-ring` (from `main` 11ac64c).
 Owner decisions (issue comment 2026-12-03) are binding and are restated in section 0. **Amendment (owner, 2026-12-03, after the issue comment, supersedes answer 3 of the issue comment): prefer the internal speaker when the default sink is Bluetooth, USB or HDMI, but never fight the headphone jack.** It is specified in section 3.7 and reflected in sections 0, 3.2, 3.4, 4, 5, 6, 9, 10, 11, 12, 15 and 17.
+**Revision 2 (after the Phase 1.5 plan evaluation, `AI/plan_evaluator_report.md`, findings 1 to 12): section 19 lists how each finding was resolved and where.** Sections 3.3, 3.5, 4, 5, 6, 7, 8, 9.1, 11, 12, 14, 15, 16 and 17 were rewritten accordingly.
 Delivery is split in two pull requests; every item below is tagged **[PR1]** or **[PR2]**.
 Anything tagged **[OWNER]** needs an owner decision and is collected in section 17.
 
@@ -52,6 +53,7 @@ Anything tagged **[OWNER]** needs an owner decision and is collected in section 
    - `/run/current-system/sw/bin/wpctl get-volume @DEFAULT_AUDIO_SINK@` -> exit 0, `Volume: 0.78`.
    - `wpctl inspect @DEFAULT_AUDIO_SINK@` -> exit 0; first line `id 89, type PipeWire:Interface:Node`, plus `node.name`, `node.description`, `node.nick`, `media.class = "Audio/Sink"`.
    - `pw-cat --playback --raw --rate 48000 --channels 2 --format s16 --volume 0 -` fed raw PCM on stdin -> exit 0, played for the PCM duration (stdin playback works, no file needed).
+   - Re-run for revision 2 (2026-12-03) with `env -i XDG_RUNTIME_DIR=/run/user/<uid>` and no other variable: `pw-cat --playback --raw --rate 48000 --channels 1 --format s16 --media-role Alarm --latency 100ms --volume 0 --target alsa_output.pci-0000_80_1f.3.analog-stereo -` with PCM on stdin -> exit 0; `pw-dump` -> exit 0; `pw-cat` with a completely empty environment (no `XDG_RUNTIME_DIR`) -> exit 1 (fails closed). **Caveat found**: `pw-cat --target nonexistent.sink` also exits 0 (the stream is not refused, it is routed by the session manager's default policy), so the exit code proves nothing about the target; the adapter therefore re-validates that the chosen `node.name` is present in the enumeration immediately before it spawns the player, and R9 stays open for the cross-sink case.
    - With `env -i XDG_RUNTIME_DIR=/run/user/<uid>` alone `wpctl` works; with a fully empty environment it fails cleanly with `Could not connect to PipeWire` (so the adapter must pass `XDG_RUNTIME_DIR`, and nothing else).
    - **`pactl`, `pacat`, `paplay` are absent on this host**; `wpctl` and `pw-cat` are present, only under `/run/current-system/sw/bin` (a symlink into `/nix/store`); `/usr/bin/wpctl` does not exist.
    - Not verifiable here: the PulseAudio family, other distributions, Bluetooth sinks.
@@ -107,6 +109,7 @@ pub enum EndReason {
     Unlocked,         // locked -> unlocked edge observed
     KillSwitch,       // /etc/soos/disabled appeared
     SessionRevoked,   // the web session or passkey that started it is gone
+    SessionGone,      // the owner's logind session vanished while ringing (logout)
     PlaybackFailed,   // the playback child kept dying
     StartFailed,      // an override or playback step failed during start
     Shutdown,         // SIGTERM / SIGINT / handle dropped
@@ -136,10 +139,12 @@ pub enum RingError {
     #[error("audio server unavailable")]           AudioUnavailable,
     #[error("previous volume not restored yet")]   RestorePending,
     #[error("ring supervisor stopped")]            SupervisorGone,
+    #[error("start failed after the volume changed")] StartFailed,   // T3 after force_level; volume restored (finding 4)
+    #[error("start aborted by a stop")]             Aborted,         // Stop/Shutdown/unlock arrived during Starting (finding 7)
 }
 ```
 
-Mapping to HTTP (section 6.3): `AlreadyRinging`/`Busy` -> 409, `NoAudioTool`/`NoDefaultSink`/`AudioUnavailable`/`RestorePending`/`SupervisorGone` -> 503 with distinct `result` codes. No error variant carries a path, a command line or tool output (messages are fixed English text).
+Mapping to HTTP (section 6.3): `AlreadyRinging`/`Busy` -> 409, `NoAudioTool`/`NoDefaultSink`/`AudioUnavailable`/`RestorePending`/`SupervisorGone` -> 503 with distinct `result` codes, `StartFailed` -> `503 ring_failed` (the cooldown anchor is recorded, section 7 item 4; the volume was restored before the reply), `Aborted` -> `409 ring_aborted` (also anchors the cooldown). No error variant carries a path, a command line or tool output (messages are fixed English text).
 
 ```rust
 #[derive(Debug, thiserror::Error)]
@@ -165,6 +170,8 @@ pub trait AudioSink: Send + 'static {
     /// Unmute and set every channel to `volume_percent` of nominal (100 % = 1.000).
     fn force_level(&mut self, sink: &SinkInfo, volume_percent: u8) -> Result<(), AudioError>;
     fn read_level(&mut self, sink: &SinkInfo) -> Result<(Level, bool), AudioError>;     // re-assert check
+    /// Re-resolve a persisted record (backend, `sink_name`) to the sink's CURRENT handle, verifying name and `Audio/Sink` (section 8.5).
+    fn resolve(&mut self, sink_name: &SinkId) -> Result<SinkInfo, AudioError>;
     fn restore(&mut self, snapshot: &SinkSnapshot) -> Result<(), AudioError>;
     fn start_playback(&mut self, sink: &SinkInfo, tone: Tone) -> Result<Box<dyn Playback>, AudioError>;
 }
@@ -179,25 +186,58 @@ pub trait Playback: Send {
 #### 3.5 The supervisor (the thread that owns the guarantee)
 
 ```rust
+/// Monotonic time as an offset from the clock's own epoch, so that tests can fabricate it
+/// (a `std::time::Instant` cannot be constructed).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct ClockTime(pub Duration);
+
+/// The only time source of the supervisor (finding 3). `wait` is the one blocking call of the
+/// supervisor loop: it returns the next command, or `Timeout` once `timeout` of THIS clock's
+/// time elapsed without one.
+pub trait Clock: Send + Sync + 'static {
+    fn now(&self) -> ClockTime;
+    fn wait(&self, commands: &std::sync::mpsc::Receiver<Command>, timeout: Duration) -> WaitOutcome;
+}
+pub enum WaitOutcome { Command(Command), Timeout, Disconnected }
+pub struct SystemClock;                    // `Instant::now()` and `Receiver::recv_timeout`
+#[cfg(feature = "mock-audio")]
+pub struct ManualClock;                    // virtual time; `advance(d)` moves it and wakes `wait`
+
 pub trait RingControl: Send + Sync + 'static {            // what soos-remote holds (trait object, injectable)
-    fn start(&self, request: RingRequest) -> Result<RingStarted, RingError>;     // blocks <= START_DEADLINE_MS
-    fn stop(&self, reason: EndReason);                                           // non-blocking, queued
+    /// Blocks at most `START_DEADLINE_MS`. Raises the abort flag check points of section 5 (T14).
+    fn start(&self, request: RingRequest) -> Result<RingStarted, RingError>;
+    /// Non-blocking. Sets the shared abort flag at once (so a `Starting` thread sees it between steps) and queues the command.
+    fn stop(&self, reason: EndReason);
     fn phase(&self) -> RingPhase;
-    fn current_output(&self) -> Result<RingOutput, RingError>;                   // pre-start probe for GET (cached `OUTPUT_PROBE_CACHE_MS`)
-    fn shutdown(&self, deadline: Duration) -> bool;                              // true when idle and restored
+    /// Time since the last completed ring end on the supervisor's clock; `None` before any end.
+    /// An end is recorded at the completion of every `Stopping` that followed a `force_level`
+    /// attempt (all nine `EndReason`s, `StartFailed` included); a start that failed before any
+    /// mutation records none (finding 4).
+    fn since_last_end(&self) -> Option<Duration>;
+    /// Pre-start output probe for `GET /api/ring`. Never blocks behind a start or a stop: while
+    /// `Starting` or `Stopping` it returns `Ok(None)` at once, while `Ringing` the output in use,
+    /// while `Idle` a cached value (`OUTPUT_PROBE_CACHE_MS`) refreshed by a `Probe` command the
+    /// supervisor runs when idle, awaited at most `OUTPUT_PROBE_DEADLINE_MS` (finding 9).
+    fn current_output(&self) -> Result<Option<RingOutput>, RingError>;
+    /// Sets abort, queues `Shutdown`, waits for Idle up to `deadline`; true when idle and restored.
+    fn shutdown(&self, deadline: Duration) -> bool;
 }
-pub struct RingSupervisor { /* command Sender, Arc<Mutex<RingPhase>>, JoinHandle */ }
+pub struct RingSupervisor { /* command Sender, Arc<Mutex<RingPhase>>, abort AtomicBool, JoinHandle */ }
 impl RingSupervisor {
-    pub fn spawn<S: AudioSink>(sink: S, observer: Box<dyn RingObserver>, restore: RestoreFile) -> Self;
+    pub fn spawn<S: AudioSink>(sink: S, observer: Box<dyn RingObserver>, restore: RestoreFile) -> Self;  // SystemClock
+    pub fn spawn_with_clock<S: AudioSink>(sink: S, observer: Box<dyn RingObserver>, restore: RestoreFile,
+                                          clock: std::sync::Arc<dyn Clock>) -> Self;
 }
-impl Drop for RingSupervisor { /* sends Shutdown, joins within DROP_JOIN_MS */ }
+impl Drop for RingSupervisor { /* sets abort, sends Shutdown, joins within DROP_JOIN_MS */ }
 
 pub trait RingObserver: Send + 'static {                  // [PR1] hook, [PR2] implementation (lock-screen notice)
     fn phase_changed(&mut self, phase: RingPhase);        // default no-op observer provided
 }
 ```
 
-The supervisor is one `std::thread` (no async). It owns the `AudioSink`, the saved `SinkSnapshot`, the monotonic deadline (`std::time::Instant`) and receives commands through an `mpsc` channel with `recv_timeout(min(next_tick, deadline - now))`. **The deadline is enforced here, not in `soos-remote`**: even if the Tokio runtime stalls or the phone disconnects, the thread ends the ring at `deadline`. `deadline = accepted_at + duration`, computed when the command is dequeued, **before** the (bounded) setup, so setup time counts against the owner's chosen duration and the total never exceeds `duration` plus the restore time.
+**Time seam (finding 3), single design.** Every time decision of the supervisor (deadline, re-assert tick, cooldown anchor) goes through `Clock`; the deadline is a `ClockTime`. Production uses `SystemClock`; tests build the supervisor with `spawn_with_clock(.., ManualClock)` and `advance(Duration)`, so `test_rng_duration_enforced_by_supervisor_alone` advances 5 virtual seconds without waiting, and no test depends on real 5 s (the alternative "or real 5 s" of revision 1 is deleted). `RingRequest::new` keeps its bounds in tests: the minimum request (5 s) is already cheap on a virtual clock. `ManualClock::wait` polls the command channel in 5 ms real-time slices and returns `Timeout` once the virtual time passed `timeout`, so a test thread that calls `advance` after the supervisor blocked in `wait` is always observed. In `soos-remote`: `RingGate::check(now: tokio::time::Instant, since_last_end: Option<Duration>)` and `record_start(now)` take explicit times (the camera slot precedent, `camera_slot.rs` `check(now)`), the watcher interval is `RingSettings::watch_interval: Duration` (default `RING_SESSION_CHECK_MS`), and the server tests run on `tokio::time::pause()` like the camera tests; cross-clock tests advance `ManualClock` and tokio time explicitly. The 3,600 s window and the 10 s cooldown are tested by synthetic `Instant` arithmetic on the gate, never by waiting.
+
+The supervisor is one `std::thread` (no async). It owns the `AudioSink`, the saved `SinkSnapshot` and the deadline (`ClockTime`), and waits through `Clock::wait(&commands, min(next_tick, deadline - now))`. **The deadline is enforced here, not in `soos-remote`**: even if the Tokio runtime stalls or the phone disconnects, the thread ends the ring at `deadline`. `deadline = accepted_at + duration`, computed when the command is dequeued, **before** the (bounded) setup, so setup time counts against the owner's chosen duration and the total never exceeds `duration` plus the restore time.
 
 Panic safety: the thread body runs under `std::panic::catch_unwind`; a `RestoreGuard` (Drop) holds the snapshot and attempts one best-effort restore if the thread unwinds or the loop exits abnormally (release profile is `panic = "unwind"`). `unwrap`/`expect`/`panic!` are denied by workspace lints.
 
@@ -262,11 +302,15 @@ All in `soos-ring` unless marked `remote`. No literal copies elsewhere (tests im
 | `MAX_CHANNELS` / `MAX_LEVEL_MILLI` | 32 / 4000 | parser bounds on levels |
 | `RESTORE_FILE_NAME` | `soos-ring-restore.json` | in `$XDG_RUNTIME_DIR`, mode 0600 |
 | `MAX_RESTORE_FILE_BYTES` | 4 096 | read bound |
-| `RECOVERY_MAX_AGE_S` | 3600 | startup recovery restores only a file younger than this **[OWNER]** |
+| `RECOVERY_MAX_AGE_S` | 3600 | startup recovery restores only a file whose saved time is within `[now - 3600 s, now + RESTORE_FUTURE_SKEW_S]`; a jump forward beyond it or back beyond the skew discards the file (the volume is then left as is rather than written from stale data) |
 | `remote::RING_COOLDOWN_MS` | 10 000 | after any end, before a new start (equal to `CAMERA_VIEW_COOLDOWN_MS`) |
 | `remote::MAX_RINGS_PER_HOUR` | 12 | per PC, sliding 3,600 s window **[OWNER]** |
 | `remote::RING_SESSION_CHECK_MS` | 1000 | unlock edge poll (camera uses 5000; an unlock should silence faster) |
-| `remote::RING_RESTORE_DEADLINE_MS` | 2500 | awaited on shutdown (below `systemd` default `TimeoutStopSec` 90 s; above `RUNTIME_SHUTDOWN_TIMEOUT_MS` 1000, which is why it is awaited **before** the runtime is dropped) |
+| `remote::RING_RESTORE_DEADLINE_MS` | 4000 | awaited inside `serve` on shutdown: one in-flight setup step (`TOOL_DEADLINE_MS` 1500, setup is abort-aware, T14) plus `STOP_DEADLINE_MS` 2500. Below the `systemd` default `TimeoutStopSec` 90 s; above `RUNTIME_SHUTDOWN_TIMEOUT_MS` 1000, which is why it is awaited **inside `serve`**, before `run` returns and the runtime is dropped |
+| `OUTPUT_PROBE_DEADLINE_MS` | 2500 | the idle output probe (one `pw-dump` plus one `wpctl inspect`) |
+| `MAX_RESTORE_DIR_ENTRIES` | 4096 | orphan temp-file scan bound in `$XDG_RUNTIME_DIR` |
+| `RESTORE_FUTURE_SKEW_S` | 60 | a restore file stamped more than this in the future is stale (wall-clock jump back) |
+| `remote::RING_WATCH_INTERVAL` | `RING_SESSION_CHECK_MS` | injectable through `RingSettings::watch_interval` |
 | `remote::ACTION_RING_OPTIONS` / `ACTION_RING_START` / `ACTION_RING_STOP` | `ring-options` / `ring-start` / `ring-stop` | `X-Soos-Action` values |
 | `remote::RING_PATH` etc. | section 6 | route paths |
 
@@ -281,7 +325,7 @@ States: `Idle`, `Starting`, `Ringing`, `Stopping(reason)`. Extra flag on `Idle`:
 | T1 | Idle, no pending | `Start(req)` | `default_sink`; `list_sinks`; `choose_sink` (section 3.7; a `list_sinks` error means default); `snapshot` **of the chosen sink**; **persist** snapshot to the restore file (write temp 0600, fsync, rename); `deadline = now + duration` | Starting |
 | T1b | Idle, pending | `Start(req)` | retry `restore(pending)`; ok -> clear file, go to T1; fail -> reply `RestorePending` | Idle |
 | T2 | Starting | override ok | `force_level`; `start_playback`; reply `RingStarted` | Ringing |
-| T3 | Starting | any step fails or `START_DEADLINE_MS` passes | reply the error | Stopping(StartFailed) |
+| T3 | Starting | any step fails or `START_DEADLINE_MS` passes | reply `StartFailed` if `force_level` had been attempted, else the specific error (`NoAudioTool`, `NoDefaultSink`, `AudioUnavailable`); restore if anything was mutated | Stopping(StartFailed) (or Idle when nothing was mutated) |
 | T4 | Ringing | `Stop` command, `Unlocked`, `KillSwitch`, `SessionRevoked`, `Shutdown` (first one wins, later ones ignored) | `playback.stop()` **first** (silence before any volume change), then restore | Stopping(reason) |
 | T5 | Ringing | `now >= deadline` | same as T4 | Stopping(TimedOut) |
 | T6 | Ringing | playback child exited | restart up to `PLAYBACK_RESTARTS` times; then as T4 | Ringing / Stopping(PlaybackFailed) |
@@ -292,6 +336,9 @@ States: `Idle`, `Starting`, `Ringing`, `Stopping(reason)`. Extra flag on `Idle`:
 | T11 | Starting / Stopping | `Start` | reply `Busy` | unchanged |
 | T12 | Idle / Stopping | `Stop` | no-op | unchanged |
 | T13 | any | handle dropped, thread unwinds | `RestoreGuard` best-effort restore | gone |
+| T14 | Starting | `Stop(reason)`, `Shutdown` or an unlock event (they set the shared abort flag directly, they do not wait in the queue) | the supervisor checks the flag **between every setup step** (after `default_sink`, `list_sinks`, `snapshot`, persist, `force_level`, `start_playback`); on a hit it stops the playback if started, restores if the snapshot was persisted, replies `Aborted` to the pending `start()` | Stopping(reason) then Idle |
+| T15 | Starting | a single tool call overruns | each call is bounded by `TOOL_DEADLINE_MS`, so an abort is honoured within 1500 ms plus `STOP_DEADLINE_MS` (this sum is `RING_RESTORE_DEADLINE_MS` = 4000) | as T14 |
+| T16 | Stopping | `Stop`, `Shutdown` | ignored (already stopping); `shutdown()` waits for the Idle transition | unchanged |
 
 **Restore guarantee (the central invariant, RNG-S1)**: the previous level and mute are written to the restore file **before** the first mutation (T1), restored on every path into `Stopping` (T4, T5, T3, T13), retried (T9), and recovered after a crash (section 8.5). The one thing that can still skip a restore is SIGKILL, power loss, or a PipeWire server that refuses all writes; the first is covered by startup recovery, the other two are reported by `RestorePending` and by `warn!`, never silent. Silence precedes restore (T4) so a restoring volume never makes a transient blast. The saved snapshot is never overwritten while `restore_pending` is set (T1b), so a failed restore cannot cause the loud state to be remembered as "previous".
 
@@ -324,7 +371,7 @@ Request body (strict, `deny_unknown_fields`, at most `MAX_AUTH_BODY_BYTES`):
 Gate order (mirrors `camera_start` and `unlock`; **every refusal before the passkey check consumes nothing and counts no failure**):
 
 1. CSRF (`ring-start`) -> `403 forbidden`
-2. `ring` config on -> `403 ring_disabled`; Funnel class and `!allow_funnel` -> `403 ring_tailnet_only`
+2. `ring` config on -> `403 ring_disabled`. (There is **no** `ring_tailnet_only` result, finding 8: a Funnel request while `allow_funnel` is off is refused with `403 forbidden` by `classify_request(.., allow_funnel)` before any route, `server.rs` ~1474, exactly as for unlock; `camera_view_funnel` needs its own refusal only because it is a separate flag, and the ring has none.)
 3. kill switch engaged -> `403 ring_disabled`
 4. `rp_id` configured -> `403 passkeys_not_configured`; body present -> `403 passkey_required`; `rp_host_gate` -> `421 misdirected_request`
 5. `locked_out(unlock_key)` (the shared passkey-failure limiter) -> `429 rate_limited`
@@ -335,7 +382,7 @@ Gate order (mirrors `camera_start` and `unlock`; **every refusal before the pass
 10. `RingRequest::new` -> `400 invalid_volume` / `400 invalid_duration` (no failure counted: a legitimate client bug; the challenge stays unconsumed and expires)
 11. `check_assertion(.., ChallengePurpose::Ring, &ctx.unlock_binding(), ..)` with user verification, single-use challenge, counter -> `403 passkey_rejected` (counts a failure), `503 store_unavailable`; `persist_counter`
 12. `audit::ring_requested(class, credential_hash)`; `RingControl::start` on `spawn_blocking` under `START_DEADLINE_MS`; errors map as in 6.3
-13. record the start in the ring gate (cooldown anchor and hourly window), spawn the watcher (section 8), reply
+13. on `Ok(RingStarted)`: `record_start(now)` in the gate (hourly window), spawn the watcher (section 8.2), **if `ctx.class == PathClass::Funnel` and push is wired, `push.note_activity(ActivityNotice { funnel_rings: 1, ..Default::default() })` (section 8.7)**, reply `200`
 
 Success: `200`
 
@@ -360,9 +407,10 @@ Refusals of start, complete:
 |---|---|---|
 | 400 | `bad_request` | malformed JSON, unknown field, wrong type, nested assertion malformed |
 | 400 | `invalid_volume` / `invalid_duration` | out of range |
-| 403 | `forbidden` | CSRF |
+| 403 | `forbidden` | CSRF; also a Funnel request while `allow_funnel` is off (refused before routing) |
 | 403 | `ring_disabled` | config off, kill switch |
-| 403 | `ring_tailnet_only` | Funnel without `allow_funnel` |
+| 503 | `ring_failed` | `StartFailed`: a step failed after the volume changed; the previous volume was restored before the reply |
+| 409 | `ring_aborted` | a stop, shutdown or unlock arrived while the ring was starting |
 | 403 | `passkeys_not_configured` / `passkey_required` / `passkey_rejected` | passkey gates |
 | 409 | `already_ringing` / `ring_busy` | `AlreadyRinging` / `Busy` |
 | 409 | `no_session` | no owner logind session |
@@ -383,9 +431,9 @@ Every response body is a fixed `{"result": "<code>"}` (plus the numeric fields a
 "Shared with the existing remote action budget" is made precise as three layers:
 
 1. **Passkey failure lockout, shared**: the ring uses `ctx.unlock_key()` and `record_failure`/`locked_out` exactly as unlock and camera (5 failures per 300 s per tailnet caller or per web session). A caller locked out by wrong unlock assertions cannot ring and vice versa. This is the budget against a stolen cookie guessing.
-2. **Single slot + cooldown**: one `RingGate` (`Mutex` in `ring.rs`, same style as `unlock_gate`): `last_end: Option<Instant>`; a start within `RING_COOLDOWN_MS` of the previous **end** (any reason) answers `429 ring_cooldown` with `retry_after_s`. Rationale: stops a pulse-train harassment pattern (start, stop, start); an owner who stops and wants a different volume waits at most 10 s. The cooldown is anchored on the end, so a 120 s ring followed by a start is not blocked by its own length.
+2. **Single slot + cooldown**: one `RingGate` (`Mutex` in `ring.rs`) with `check(now: tokio::time::Instant, since_last_end: Option<Duration>) -> Result<(), GateRefusal>` and `record_start(now)`; the end time comes from `RingControl::since_last_end()` (the supervisor's clock, so a timeout that ends **inside the supervisor thread** is seen without any handler running; finding 4). A start within `RING_COOLDOWN_MS` of the previous **end** (any of the nine reasons, `StartFailed` and `Aborted` included) answers `429 ring_cooldown` with `retry_after_s`. Rationale: stops a pulse-train harassment pattern (start, stop, start); an owner who stops and wants a different volume waits at most 10 s. The cooldown is anchored on the end, so a 120 s ring followed by a start is not blocked by its own length.
 3. **Hourly cap**: `VecDeque<Instant>` of starts, pruned at 3,600 s, bounded at `MAX_RINGS_PER_HOUR` entries; the 13th start answers `429 ring_hourly_cap`. Worst-case noise per hour is `12 x 120 s` = 24 minutes, reachable only by the owner's own biometric-verified passkey (section 11); a total-seconds budget was considered and rejected as extra state for no extra threat coverage **[OWNER may disagree]**.
-4. The cooldown and cap are counted **at the successful start** (not at the attempt), so refused or failed starts never burn the owner's budget; a start that fails after the audio override (T3) still records the cooldown anchor (it made noise or changed the volume).
+4. The cooldown and cap are counted **at the successful start** (not at the attempt), so refused or failed starts never burn the owner's budget; a start that fails after the audio override (T3, `RingError::StartFailed`) or is aborted (`Aborted`) still records the cooldown anchor through `since_last_end` (it made noise or changed the volume) but not an hourly-cap entry; a start refused before any mutation (`NoAudioTool`, `NoDefaultSink`, `AudioUnavailable`, `RestorePending`) records neither.
 5. Connection capacity is unchanged: the routes are short, share the existing class permits and `MAX_CONNECTIONS`; no new long-lived stream (the phone polls `GET /api/ring` once per second only while a ring is displayed, a few bytes).
 
 All counters are in memory, reset on restart (a restart does not reset the audio state, which the restore file covers).
@@ -403,6 +451,7 @@ All counters are in memory, reset on restart (a restart does not reset the audio
 On a successful start the handler spawns one watcher task (`tokio::spawn`, owns `Arc<Shared>`, subscribes to `shared.closing`), initial observation `locked_at_start` from step 7 of the gate. Every `RING_SESSION_CHECK_MS` while `control.phase()` is `Ringing`:
 
 - `fresh_read()` + `select_session`: if the previous observation was `locked == true` and the new one is `locked == false` -> `control.stop(EndReason::Unlocked)`, watcher exits. A ring that started **unlocked** keeps ringing until the session locks and then unlocks again, or it times out (owner decision 5; documented sentence: "an unlock stops the ring"). Read errors keep the previous observation and never stop the ring (bounded by `duration` anyway) and never count as "unlocked".
+- `select_session` returns `None` (the owner's logind session vanished, for example a logout) -> `stop(SessionGone)`; a single `None` suffices because a missing session is not a transient read error (those surface as `Err` and are ignored as above).
 - kill switch engaged -> `stop(KillSwitch)`.
 - the starting web session (Funnel) no longer validates (`session_still_valid`: logout, passkey revoked, expiry) -> `stop(SessionRevoked)`. Tailnet starts have no web session; they are stopped by none of this (the kill switch and the unlock edge still apply). **[OWNER]** whether idle-expiry of a Funnel session during a ring (at most 15 minutes idle, a ring is at most 120 s) should also stop it; the spec chooses "yes, same as camera" for consistency.
 - `closing` fired -> `stop(Shutdown)`.
@@ -413,13 +462,57 @@ The watcher ends by itself when the phase leaves `Ringing`.
 
 Nothing ties the ring to the HTTP connection or an SSE stream; the supervisor deadline ends it. Acceptance criterion "never longer than `duration_s` even if the phone disconnects" is a supervisor property, tested without any `soos-remote` code.
 
-#### 8.4 SIGTERM and shutdown (verified against `main.rs`)
+#### 8.4 SIGTERM and shutdown (verified against `server.rs` and `main.rs`; finding 2)
 
-`serve(listener, state, shutdown)` returns after `closing`. New step in `run()` **between `serve` and the `ExitCode` return**: `ring.shutdown(Duration::from_millis(RING_RESTORE_DEADLINE_MS))` executed through `tokio::task::spawn_blocking(...).await` under `tokio::time::timeout`, so the restore completes before `runtime.shutdown_timeout(1000)` abandons blocking tasks. `RingSupervisor::drop` repeats it best-effort as a second net. Test: the integration test drives `serve` with a shutdown future, asserts the mock sink received `restore` and the process-level ordering (restore before `serve` future completion).
+The restore runs **inside `serve`**, not in `main.rs::run`, so a test can reach it. `serve` (`server.rs` ~1104-1135) already ends with `closing.send_replace(true)`, `abort_all` of the supervised tasks and a bounded offline stop marker; the marker only runs when `result` is `Ok`. The ring step is added right after the watchers end and **runs for both `Ok` and `Err`** (a failing server must still silence the PC and restore the volume):
 
-#### 8.5 Crash recovery
+```rust
+// after `while supervised.join_next().await.is_some() {}`
+shared.finish_ring(Duration::from_millis(RING_RESTORE_DEADLINE_MS)).await;   // not guarded by `result`
+```
 
-At startup (before binding the listener, after the config is valid), `RestoreFile::recover(&mut sink, now_unix_s)` (bounded to `START_DEADLINE_MS`): file absent -> nothing; present, valid JSON, version 1, size `<= MAX_RESTORE_FILE_BYTES`, owned by the current uid, mode 0600, age `<= RECOVERY_MAX_AGE_S` -> `restore`, delete, `info!("previous audio level restored after an unclean stop")` (fixed text); too old or malformed -> delete without restoring, `warn!`. A restore failure keeps the file (the next start refuses `RestorePending`, T1b). The file contains only: version, backend, sink id, level, mute, saved time. It is written under `$XDG_RUNTIME_DIR` (tmpfs, `0700` dir, removed at logout) with `OpenOptions::mode(0o600)` + `O_NOFOLLOW` via `custom_flags`? (`libc` constants are unavailable without a new dependency, so the writer instead creates a temp name with `create_new(true)` then `rename`, and the reader refuses a symlink through `symlink_metadata`). No `unsafe`.
+`finish_ring` aborts the ring watcher task, then runs `control.shutdown(deadline)` in `spawn_blocking` under `tokio::time::timeout(deadline)`. `RING_RESTORE_DEADLINE_MS` is 4000 (section 4: an in-flight setup step plus the stop sequence). `RingSupervisor::drop` repeats a best-effort restore as a second net, and `RestoreGuard` as a third. `main.rs::run` only builds the supervisor (section 8.1) and runs the startup recovery (section 8.5); it contains no ring shutdown code, which is why `RUNTIME_SHUTDOWN_TIMEOUT_MS` = 1000 cannot abandon it (the restore completed before `serve` returned).
+
+Tests: `test_rng_serve_restores_on_shutdown_ok` (drive `serve` with a shutdown future that fires during a ring; the mock sink saw `restore` and the returned future completed only after it), `test_rng_serve_restores_on_server_error` (the same through the test double that makes a supervised task end, the way the existing `serve` error tests do; if no reusable double exists the tester adds a `ServerState` test hook that ends the poller), `test_rng_shutdown_during_starting_restores` (T14), and the invariant `test_rng_s14_finish_ring_not_guarded_by_ok_result` (source check: the `finish_ring` call in `serve` is outside the `if let (Ok(())` guard).
+
+#### 8.5 Crash recovery and the restore file (findings 5 and 6)
+
+**Persisted record** (`RestoreFile`, JSON, version 1, at most `MAX_RESTORE_FILE_BYTES`): `backend` (`pipewire` or `pulse`), `sink_name` (the `node.name` or Pulse sink name, **never the numeric node id**), `level`, `muted`, `saved_unix_s`. The numeric PipeWire id is volatile (ids are reassigned when the server or the device restarts, which happens without a logout, so the runtime dir and this file survive it) and is therefore never trusted across a restart.
+
+**Re-resolution** (also used by T9 and by every in-process `restore`): `AudioSink::resolve(&mut self, record) -> Result<SinkInfo, AudioError>` enumerates (`pw-dump`; Pulse: `pactl list sinks`), finds the entry with `node.name == sink_name` **and** `media.class == "Audio/Sink"` and takes its **current** id. If `pw-dump` is not installed on the PipeWire family, the fallback is `wpctl inspect @DEFAULT_AUDIO_SINK@`: it is used only if its `node.name` equals `sink_name` and its `media.class` is `Audio/Sink`. Anything else (sink gone, name reused by a source, node no longer a sink, no enumerator and the default is a different sink) -> the file is discarded with `warn!("previous audio level not restored: output no longer present")` and **nothing is written**. Before any `wpctl set-*` write, the adapter re-runs `wpctl inspect <id>` and refuses the write when `node.name` differs from the expected one (defence against an id reused between resolution and write).
+
+**Startup** (before binding the listener): `RestoreFile::recover(&mut sink, now_unix_s)` bounded by `START_DEADLINE_MS`:
+1. remove orphan temp files (below), then
+2. file absent -> done; present: `symlink_metadata` must say regular file (a symlink is removed and refused); open it, then **`File::metadata()` of the opened handle** (fstat) must show a regular file, owner uid equal to the expected uid, mode `& 0o077 == 0`, length `<= MAX_RESTORE_FILE_BYTES` (the `lstat`-then-`open` window is harmless because the directory is the user's own 0700 `$XDG_RUNTIME_DIR` and the decision rests on the handle, not on the path);
+3. parse; version 1; `saved_unix_s` within `[now - RECOVERY_MAX_AGE_S, now + RESTORE_FUTURE_SKEW_S]`, else discard (a clock jump never causes a write from stale data; the cost is that after a large jump the volume stays as the crash left it, which is the safer failure);
+4. `resolve` then `restore`, delete the file on success, `info!("previous audio level restored after an unclean stop")`; on a restore error keep the file (the next start answers `restore_pending`, T1b).
+
+**Expected uid**: `RestoreFile::in_dir(dir: PathBuf, expected_uid: u32)`; `soos-remote` passes the `uid` it already has (`main.rs`), so the crate needs no `nix`. The ring crate additionally refuses a runtime directory whose own owner (`MetadataExt::uid` of `dir`) differs from `expected_uid` or whose mode has group or other bits.
+
+**Writer**: temp file `soos-ring-restore.json.<pid>.<n>.tmp` (`n` a process-wide counter), `create_new(true)`, mode 0600, write, `sync_all`, `rename` over `soos-ring-restore.json`; on any error the temp file is removed. A name collision is impossible within a process; a crashed predecessor's orphan has another pid, so it can never block `create_new` (a fixed temp name would have disabled the feature forever after one crash, finding 6). **Orphans**: at recovery, entries of the runtime dir whose name matches `soos-ring-restore.json.*.tmp` (at most `MAX_RESTORE_DIR_ENTRIES` entries scanned), that are regular files owned by the expected uid, are deleted; nothing else is touched.
+
+Tests: `test_rng_recover_re_resolves_changed_node_id` (record says `alsa_output.x`, the mock enumerates it under a new id, the write goes to the new id), `test_rng_recover_discards_when_sink_missing`, `test_rng_recover_discards_when_name_is_now_a_source`, `test_rng_recover_without_pw_dump_uses_default_only_if_name_matches`, `test_rng_write_refused_when_inspect_name_differs`, `test_rng_stale_temp_from_crashed_pid_does_not_block_persist`, `test_rng_orphan_temps_removed`, `test_rng_recover_rejects_foreign_uid_symlink_and_loose_mode`, `test_rng_recover_discards_future_and_too_old_saved_time`.
+
+#### 8.7 Funnel activity push (owner answer Q6, finding 1) [PR1]
+
+A Funnel ring that reached `RingStarted` is pushed to every subscribed device like a Funnel unlock (#478, ADR 2026-11-20 "Passkey-Set Notices, Funnel Unlock Notices and Attributed Audit Lines in `soos-remote`"). Verified against the code: `ActivityNotice` (`push.rs` ~1052) has `passkeys_added`, `passkeys_removed`, `funnel_unlocks`, with saturating `merge` and `is_empty`; `PayloadActivity` carries the counts with `v: PAYLOAD_VERSION` (1); `activity_sentences` produces the fixed vocabulary; the unlock handler calls `push.note_activity(..)` after `unlock_session` succeeded (`server.rs` ~2452); `assets/sw.js` (~49) only reads `soos.kind === "activity"` to pick the notification tag and never reads the counts.
+
+- **Field**: `ActivityNotice.funnel_rings: u32`; `merge` adds it saturating; `is_empty` also requires it to be 0. `Default` stays all-zero, so existing call sites (`..ActivityNotice::default()`) compile unchanged.
+- **Wire**: `PayloadActivity.funnel_rings: u32` (JSON name `funnel_rings`), serialized next to `funnel_unlocks`. `PAYLOAD_VERSION` **stays 1**: the field is additive, no consumer in the repo parses the counts (`sw.js` ignores them; the Android parser, PR 2, is told to ignore unknown keys), and bumping the version would invalidate nothing but churn tests. A test pins "unknown counts do not change `kind`".
+- **Sentences** (`activity_sentences`, order: unlocks, rings, passkeys added, passkeys removed; vector capacity 4): 1 ring -> `"PC rung over the Internet"`; n >= 2 -> `"{n} remote rings over the Internet"`. Under `PushPreviews::Generic` the existing fixed text ("Update from your PC", "Open soos for details") is unchanged and carries no ring word; under `Detailed` the title stays "Activity on your PC". The sentence says nothing about volume, duration or output.
+- **When it fires**: in step 13 of 6.1, **only** for `ctx.class == PathClass::Funnel` and only after `RingControl::start` returned `Ok(RingStarted)`. Never for a refusal, a lockout, `StartFailed`, `Aborted`, a tailnet start, or a stop. Same as the unlock rule ("only an accepted unlock from the Internet is pushed").
+- **sw.js**: no edit (it already handles `kind: "activity"` and tag `soos-activity`); a contract test asserts `sw.js` is unchanged in what it reads. The batching, debounce and delivery path of `note_activity` are reused as is.
+- **Files**: `crates/remote/src/push.rs` (struct, merge, is_empty, payload, sentences), `crates/remote/src/ring.rs` (the call), existing `crates/remote/tests/activity_push_tests.rs` (new cases only) and the push contract invariants that name the activity fields.
+- **Tests (matrix RNG13)**: `soos-remote::activity_push_tests::{test_rng_funnel_rings_merge_saturates, test_rng_notice_with_only_rings_is_not_empty, test_rng_sentences_one_and_many_rings, test_rng_generic_previews_hide_the_ring_word, test_rng_payload_carries_funnel_rings_and_version_one}`, `soos-remote::ring_server_tests::{test_rng_funnel_start_pushes_activity_once, test_rng_tailnet_start_does_not_push, test_rng_refused_start_does_not_push, test_rng_failed_start_does_not_push, test_rng_stop_does_not_push}`, invariant `remote_ring_contract::test_rng_f13_sw_js_reads_only_kind`.
+
+#### 8.8 Installer rule for `ring` (owner answer Q1, finding 12) [PR1]
+
+Verified in `scripts/setup.sh`: `COMPANION_KEYS` (line ~110) lists the boolean keys setup writes; `FEATURE_OPTION`, `FEATURE_LABEL`, `FEATURE_PREREQS` and `ASKED_KEYS` configure them; `resolve_features` makes every non-asked key **on** unless `--<feature> off` or an explicit `false` already in `remote.toml`; the config is written only when both `COMPANION_LOGIN` and `COMPANION_RP_ID` are known (lines ~2437, `render_remote_config` writes `rp_id` unconditionally), so **whenever setup writes `remote.toml`, passkeys are configured**. The rule, satisfying "writes `ring = true` only when passkeys are configured":
+- add `ring` to `COMPANION_KEYS` (last), `FEATURE_OPTION[ring]=--ring`, `FEATURE_LABEL[ring]="ring"`, the `case` lists of `allow_funnel|allow_unlock|...` at lines ~1928 and ~2134 (the file-bool parsers), the `--ring <on|off>` usage line, and the default summary lines (~3817-3818: "ring = true"). It is **not** an `ASKED_KEYS` member (owner Q1 is "yes, write it", not "ask"); no `FEATURE_PREREQS` entry (the prerequisite is `rp_id`, which setup always writes alongside; a config that is kept as the owner's own, `CONFIG_ACTION == kept`, is never edited);
+- an explicit `ring = false` in an existing file stays off ("kept off"), `--ring off` turns it off;
+- output sentence added to the companion summary and to `features_summary`: `ring: on (the phone can make this PC play an alarm; a passkey check is asked every time)`; for an off value, the existing note machinery prints `kept off` or `--ring off`;
+- `scripts/install_remote.sh` (the root-free installer) writes only a commented template, so it gets `# Optional: ring the PC from the phone at the chosen volume (section 2m). Needs rp_id and a fresh passkey check per ring.` and `# ring = false`; it never enables the feature;
+- tests (`tests/invariants/src/setup_deps_contract.rs`, extension, not weakening: `BOOL_KEYS` grows from 7 to 8 entries and each existing assertion keeps its meaning): `test_rng_installer_setup_writes_ring_true_with_rp_id`, `test_rng_installer_ring_off_option_and_kept_false`, `test_rng_installer_ring_not_an_asked_key`, `test_rng_installer_template_leaves_ring_commented`, `test_rng_installer_summary_sentence` (matrix RNG14); and the soos-remote side `config_tests::test_rng_ring_requires_rp_id_exit_78`. `Docs/REMOTE_COMPANION.md` section 5 gains the `ring` row.
 
 #### 8.6 Config (`remote.toml`) [PR1]
 
@@ -451,7 +544,7 @@ A candidate is accepted only if `std::fs::metadata` (follows symlinks, so `/run/
 
 Backend selection: **PipeWire family** when `wpctl`, `pw-cat` and `pw-dump` resolve (`pw-dump` ships in the same package as `pw-cat` on Arch, Fedora and Debian; if only `pw-dump` is missing the family still works and `list_sinks` returns an error, i.e. the default sink is used); else **PulseAudio family** when both `pactl` and `pacat` resolve; else `RingError::NoAudioTool` -> `503 audio_unavailable` (fail closed, nothing is attempted). A family is never mixed.
 
-Spawn helper (single place, like `spawn_journalctl`): `std::process::Command::new(<abs path>)` (first argument is never a bare name; an invariant test greps `Command::new(` in the crate and requires it to be fed only from `tools::resolve`), `.env_clear()`, `.env("XDG_RUNTIME_DIR", <validated absolute runtime dir>)` as the only variable (verified above: that alone is enough for `wpctl`), `.current_dir("/")`, `.stdin(null)` (pw-cat/pacat: `piped`), `.stderr(null)`, `.stdout(piped)` for queries, `kill_on_drop`-equivalent via explicit `kill` + `wait` in all paths, bounded by `TOOL_DEADLINE_MS` with a 10 ms `try_wait` poll (std only), stdout read through `take(MAX_TOOL_OUTPUT_BYTES + 1)` on a helper thread (over-size -> `AudioError::TooLarge`). Arguments are built from validated types only (`SinkId` regex, numbers formatted by the crate); an id starting with `-` is rejected so a hostile device name cannot become an option.
+Spawn helper (single place; unlike `spawn_journalctl`, which is `tokio::process` with `kill_on_drop`, this one is blocking `std::process` driven by a `try_wait` poll, so it shares the rule, not the code): `std::process::Command::new(<abs path>)` (first argument is never a bare name; an invariant test greps `Command::new(` in the crate and requires it to be fed only from `tools::resolve`), `.env_clear()`, `.env("XDG_RUNTIME_DIR", <validated absolute runtime dir>)` as the only variable (verified above: that alone is enough for `wpctl`), `.current_dir("/")`, stdio per tool class (finding 10): **query tools** (`wpctl inspect|get-volume`, `pw-dump`, `pactl list|get-*`): stdin null, stdout piped and read on a helper thread up to the bound, stderr null; **setter tools** (`wpctl set-*`, `pactl set-*`): stdin null, stdout null, stderr null (no pipe can fill and block the child); **playback tools** (`pw-cat`, `pacat`): stdin piped (written by the pump thread), stdout null, stderr null; `kill_on_drop`-equivalent via explicit `kill` + `wait` in all paths, bounded by `TOOL_DEADLINE_MS` with a 10 ms `try_wait` poll (std only), stdout read through `take(MAX_TOOL_OUTPUT_BYTES + 1)` on a helper thread (over-size -> `AudioError::TooLarge`). Arguments are built from validated types only (`SinkId` regex, numbers formatted by the crate); an id starting with `-` is rejected so a hostile device name cannot become an option.
 
 #### 9.2 PipeWire family (primary; verified on the owner's host)
 
@@ -506,10 +599,10 @@ The Pulse parsers are covered by fixture tests (recorded real outputs checked in
 | Threat | Assessment | Control |
 |---|---|---|
 | **Harassment of the owner** (someone with a stolen web cookie or a tailnet foothold rings the PC) | needs the owner's UV passkey assertion on every start on both paths; a stolen cookie alone cannot start | fresh UV assertion with purpose `Ring` (an unlock or camera challenge cannot start a ring, pools are separate), shared failure lockout, cooldown, hourly cap, audit line per start, kill switch |
-| **Owner's own phone is the attacker** (compromised phone with passkey) | can already unlock if `allow_unlock`; ring is strictly lower privilege (noise, no data) | same gates; push "activity" notice is **not** added (PR 1 does not push for rings; **[OWNER]** to add `Funnel ring` to activity notices like Funnel unlock) |
+| **Owner's own phone is the attacker** (compromised phone with passkey) | can already unlock if `allow_unlock`; ring is strictly lower privilege (noise, no data) | same gates; a Funnel ring sends an activity push to the owner's other subscribed devices (section 8.7, owner Q6), so an unexpected ring is noticed |
 | **Thief with the PC** | can power off, close the lid, mute at hardware level, plug headphones, or kill the user unit; ring helps find a nearby PC and draws attention, it is **not a theft deterrent or recovery tool**; the docs say so | re-assert (T7) beats software volume keys and mute toggles, nothing beats power-off; an unlock (the thief cannot, the owner can) silences it |
 | **Thief silences the ring through the web** | needs an authenticated session; stop needs no passkey (as camera stop) | accepted: a thief holding the owner's authenticated phone has bigger levers (lock/unlock). Cost: a stolen session can stop a ring started by the owner. |
-| **Funnel exposure** | ring routes are not Funnel-public; reachable only with a valid web session, same as unlock; without `allow_funnel` they answer `ring_tailnet_only` | per-session limiter key, per-session challenge pools |
+| **Funnel exposure** | ring routes are not Funnel-public; reachable only with a valid web session, same as unlock; without `allow_funnel` a Funnel request is refused with `403 forbidden` before routing | per-session limiter key, per-session challenge pools |
 | **Hearing damage** (100 % default with headphones on) | real, owner chose 100 %; the amendment moves a Bluetooth or USB default **away** from the user's headset onto the speakers, but a headphone **jack** still receives the ring | 1 s fade-in, fixed jack note on the card, 120 s cap, owner can lower the slider; a hard ceiling below 100 % was not chosen because it contradicts owner decision 1 **[OWNER]** |
 | **Argument/command injection through a hostile device name** | a USB or Bluetooth device name and properties are attacker-influenced, and `pw-dump` / `pactl list sinks` output is now parsed | `SinkId` charset `[A-Za-z0-9._:-]`, 1..128 bytes, no leading `-`; JSON parsed with `serde_json` into a minimal typed struct, text parsed line by line with a per-line bound; a sink whose name fails validation is dropped from the candidate list (never classified `InternalAnalog`); nothing from the enumeration is displayed or logged above `debug` |
 | **Binary planting** | `PATH` hijack | absolute candidate lists, root-owned, not group/world writable, `env_clear` |
@@ -526,12 +619,13 @@ Matrix prefix **`RNG`** (unused today; verified against the prefix list of `AI/V
 
 | ID | Invariant | Pinned by |
 |---|---|---|
-| RNG-S1 | previous level and mute restored on stop, timeout, unlock, kill switch, session revoked, shutdown/SIGTERM, drop, start failure, supervisor panic | `soos-ring::supervisor_tests::test_rng_restore_on_every_end_reason` (table over all 8 `EndReason`s with the mock sink asserting the restore call and final state), `::test_rng_restore_when_start_fails_after_force`, `::test_rng_restore_on_supervisor_drop`, `::test_rng_restore_when_sink_call_panics` |
-| RNG-S2 | a ring never outlasts `duration`, phone connection irrelevant | `soos-ring::supervisor_tests::test_rng_duration_enforced_by_supervisor_alone` (no caller ticks; paused clock via injected `Clock` trait, or real 5 s min with margin) and `test_rng_deadline_includes_setup_time` |
+| RNG-S1 | previous level and mute restored on stop, timeout, unlock, kill switch, session revoked, shutdown/SIGTERM, drop, start failure, supervisor panic | `soos-ring::supervisor_tests::test_rng_restore_on_every_end_reason` (table over all 9 `EndReason`s with the mock sink asserting the restore call and final state), `::test_rng_restore_when_start_fails_after_force`, `::test_rng_restore_on_supervisor_drop`, `::test_rng_restore_when_sink_call_panics` |
+| RNG-S2 | a ring never outlasts `duration`, phone connection irrelevant | `soos-ring::supervisor_tests::test_rng_duration_enforced_by_supervisor_alone` (the supervisor is built with `spawn_with_clock(.., ManualClock)`; the test advances 5 virtual seconds with no caller tick and no HTTP; no real waiting), `::test_rng_deadline_includes_setup_time`, `::test_rng_since_last_end_set_by_timeout_inside_supervisor` |
 | RNG-S3 | snapshot persisted before the first mutation; recovery at startup | `soos-ring::restore_file_tests::test_rng_file_written_before_force_level` (mock records call order), `::test_rng_recover_restores_fresh_file`, `::test_rng_recover_discards_old_or_malformed_file`, `::test_rng_file_is_0600_and_refuses_symlink` |
+| RNG-S3b | crash recovery cannot write to the wrong node, a crash cannot disable the feature, clock jumps are safe | `soos-ring::restore_file_tests::*` listed in section 8.5 (changed id, missing sink, name now a source, no `pw-dump`, inspect-name mismatch, stale temp, orphans, foreign uid/symlink/loose mode, future or too old time) |
 | RNG-S4 | a failed restore is never overwritten by a new ring | `soos-ring::machine_tests::test_rng_restore_pending_blocks_start_and_keeps_original` |
 | RNG-S5 | tools by absolute root-owned path, cleared environment, validated args | `soos-ring::tools_tests::test_rng_resolver_rejects_relative_writable_foreign_owned_and_missing`, `::test_rng_spawn_clears_environment_and_sets_only_runtime_dir` (spawns a test helper script via an injected candidate list), `::test_rng_sink_id_rejects_leading_dash_and_bad_charset`; invariant `remote_ring_contract::test_rng_s5_no_bare_command_name` (every `Command::new(` in `crates/ring/src` is fed by `tools::`, no string literal without a leading `/`, no `PATH`, no `which`) |
-| RNG-S6 | crate: forbid unsafe, no Tokio/network/async, bounded deps | `tests/invariants` `test_business_crates_forbid_unsafe_code` (add `ring`), `remote_ring_contract::test_rng_s6_dependency_allowlist` (`thiserror`, `serde`, `serde_json`, `tracing` only; no `tokio`, `zbus`, `nix`, `reqwest`/`ureq`, `soos-*`) |
+| RNG-S6 | crate: forbid unsafe, no Tokio/network/async, bounded deps; the package name `soos-ring` never collides with the cryptography crate `ring` | `remote_ring_contract::test_rng_s6_name_does_not_collide_with_crypto_ring` (the normal tree of `soos-remote` contains `soos-ring` and still not `ring`; the existing exact-name bans in `remote_passkey_contract` and `remote_push_contract` keep passing unchanged); `tests/invariants` `test_business_crates_forbid_unsafe_code` (add `ring`), `remote_ring_contract::test_rng_s6_dependency_allowlist` (`thiserror`, `serde`, `serde_json`, `tracing` only; no `tokio`, `zbus`, `nix`, `reqwest`/`ureq`, `soos-*`) |
 | RNG-S7 | no dependency added to `pam_soos.so` or the daemon | `remote_ring_contract::test_rng_s7_only_remote_depends_on_ring` (every other `Cargo.toml` lacks `soos-ring`; `cargo tree -p soos-pam` / `-p soos-daemon` text check by reading manifests, no build) |
 | RNG-S8 | start needs a fresh UV `Ring` assertion on tailnet and Funnel; other purposes cannot start; stop needs none | `soos-remote::ring_server_tests::{test_rng_start_without_assertion_refused, test_rng_start_with_unlock_challenge_refused, test_rng_start_without_uv_refused, test_rng_start_replayed_assertion_refused, test_rng_funnel_start_needs_web_session, test_rng_stop_needs_no_passkey}`; `soos-remote::challenge_tests::test_rng_ring_pools_are_separate` |
 | RNG-S9 | bounds, strict body, no clamping | `soos-ring::request_tests::{test_rng_bounds_table, prop_rng_request_never_panics_and_never_clamps}`; `soos-remote::ring_routes_tests::test_rng_body_rejects_unknown_fields_negative_float_string_null` |
@@ -539,7 +633,7 @@ Matrix prefix **`RNG`** (unused today; verified against the prefix list of `AI/V
 | RNG-S11 | audit lines exist, carry no volume, sink name or secret | `soos-remote::ring_server_tests::test_rng_audit_lines` (captures `tracing`), `remote_ring_contract::test_rng_s11_audit_fns_exist` (`audit::ring_requested/started/ended/refused`) |
 | RNG-S12 | kill switch refuses start and stops a running ring | `soos-remote::ring_server_tests::{test_rng_kill_switch_refuses_start, test_rng_kill_switch_stops_running_ring}` |
 | RNG-S13 | stop on unlock edge; unlocked start is not stopped immediately; read errors do not stop | `soos-remote::ring_server_tests::{test_rng_unlock_edge_stops_and_restores, test_rng_ring_started_unlocked_keeps_ringing, test_rng_logind_error_does_not_stop_ring}` |
-| RNG-S14 | SIGTERM path restores before runtime teardown | `soos-remote::ring_server_tests::test_rng_shutdown_restores_before_serve_returns`; `remote_ring_contract::test_rng_s14_main_awaits_ring_shutdown_before_runtime_drop` (source order check in `main.rs`) |
+| RNG-S14 | SIGTERM path restores inside `serve`, on `Ok` and `Err`, also during `Starting` | `soos-remote::ring_server_tests::{test_rng_serve_restores_on_shutdown_ok, test_rng_serve_restores_on_server_error, test_rng_shutdown_during_starting_restores}`; `remote_ring_contract::test_rng_s14_finish_ring_not_guarded_by_ok_result` (source check in `serve`) |
 | RNG-S15 | never names lock/unlock D-Bus calls | extend RMC-S3 scan (`remote_companion_contract`) to `crates/ring/src` and `crates/remote/src/ring.rs` |
 | RNG-S16 | crate registered per AGENTS.md | `remote_ring_contract::test_rng_s16_crate_registered` (workspace member and dependency, `Docs/RING_CRATE.md`, entries in `AGENTS.md` and `AI/ARCHITECTURE.md` trees, forbid list) |
 | RNG-S17 | unit file unchanged in sandbox properties | `remote_ring_contract::test_rng_s17_unit_keeps_hardening` (the existing unit contract keeps passing; asserts the ring needs no relaxed property) |
@@ -549,6 +643,8 @@ Matrix prefix **`RNG`** (unused today; verified against the prefix list of `AI/V
 | RNG-F3 | response and status carry only the `RingOutput` enum, never a name | `soos-remote::ring_server_tests::test_rng_start_response_has_output_enum_only`, `::test_rng_status_output_enum_only`; invariant `remote_ring_contract::test_rng_f3_no_device_name_in_responses` |
 | RNG-F9 | output selection (amendment): Bluetooth default plus one internal analog sink -> internal; USB default plus internal -> internal; HDMI default (also `device.bus = pci`) plus internal -> internal; internal default (jack or speaker, same sink) -> default; no internal sink -> default; two internal candidates (ambiguous) -> default; virtual or unknown default -> default; `list_sinks` error or oversize -> default; hostile sink name dropped | `soos-ring::routing_tests::{test_rng_bluetooth_default_with_internal_uses_internal, test_rng_usb_default_with_internal_uses_internal, test_rng_hdmi_pci_default_with_internal_uses_internal, test_rng_internal_default_with_jack_uses_default, test_rng_no_internal_uses_default, test_rng_two_internal_candidates_use_default, test_rng_unknown_default_uses_default, test_rng_list_error_uses_default, test_rng_hostile_sink_name_dropped}` (pure, fixtures from the real `pw-dump` of the owner's host trimmed to the sink nodes) |
 | RNG-F10 | override, re-assert, playback target and restore all apply to the sink actually used; the default sink is never modified | `soos-ring::supervisor_tests::{test_rng_override_and_restore_target_the_chosen_sink, test_rng_playback_targets_chosen_sink_not_default, test_rng_default_sink_never_modified_by_ring}` (mock records every call with its `SinkInfo`; asserts that no call names the default sink when `InternalSpeaker` was chosen, and that no `set_default`/port/profile operation exists on the trait); invariant `remote_ring_contract::test_rng_f10_no_port_profile_default_or_mixer_commands` (the crate sources contain none of `amixer`, `set-default`, `set-sink-port`, `set-card-profile`, `set-route`, `set-profile`) |
+| RNG-F11 | start aborted by Stop/Shutdown/unlock while Starting restores and replies `Aborted`; a failed start after the override replies `StartFailed`, restores and anchors the cooldown; a timeout inside the supervisor starts the cooldown | `soos-ring::supervisor_tests::{test_rng_stop_during_starting_aborts_and_restores, test_rng_shutdown_during_starting_restores_within_deadline, test_rng_start_failed_after_force_restores_and_reports}`, `soos-remote::ring_server_tests::{test_rng_timeout_end_starts_cooldown, test_rng_start_failed_counts_for_cooldown_not_hourly_cap, test_rng_aborted_maps_to_409}` |
+| RNG-F12 | GET output probe never blocks behind a start or stop, is bounded and rate-bounded; Funnel without `allow_funnel` is refused before routing; watcher stops on a vanished session | `soos-remote::ring_routes_tests::{test_rng_get_returns_null_output_while_starting, test_rng_get_probe_bounded_by_deadline, test_rng_get_probe_cached}`, `soos-remote::ring_server_tests::{test_rng_funnel_disabled_refused_403_before_routing, test_rng_watcher_stops_when_session_vanishes}` |
 | RNG-F4 | `GET /api/ring` shape and pre-start output | `soos-remote::ring_routes_tests::*` |
 | RNG-F5 | web app: Ring/Stop/slider/tour step, no inline style, strings fixed | `remote_ring_contract::test_rng_f5_web_app_*`, `remote_tour_contract` rows updated |
 | RNG-F6 | docs: section 2m limits (hardware mute, headphones/Bluetooth, offline/suspended PC), `RING_CRATE.md` | `remote_ring_contract::test_rng_f6_docs_state_limits` |
@@ -572,6 +668,8 @@ PAM requirement ("every PAM pathway needs a `PAM_IGNORE` fallback test"): not ap
 | Web app (and Android app) get Ring button with Start/Stop and volume slider; tour mentions it | web: RNG-F5 **[PR1]**; Android and its tour: **[PR2]** |
 | `Docs/REMOTE_COMPANION.md` gains a section with the limits (hardware mute, jack, Bluetooth/HDMI default, offline PC) | RNG-F6 |
 
+**Issue linkage (finding 11)**: PR 1 does not satisfy #678 on its own (the Android button, the tour step in the app and the lock-screen notice are PR 2), so its body says `Refs #678`, never `Closes`/`Fixes`; only PR 2 may close the issue (`scripts/sync_issue.py` and the traceability step must not tick the Android and lock-screen items in PR 1). PR 1 also states in its body, as merge conditions, the physical evidence of R1 and R9.
+
 Candid-review target for the PR body: AGENTS.md "Autonomous Loop" and the owner's PR rule (ultra-complete, self-sufficient for a fresh agent, no Claude footer in the body beyond the session attribution lines the harness requires).
 
 ---
@@ -587,11 +685,16 @@ Candid-review target for the PR body: AGENTS.md "Autonomous Loop" and the owner'
 
 **Modify [PR1]**
 - `Cargo.toml` (member, `[workspace.dependencies] soos-ring`), `Cargo.lock`
+- `crates/remote/src/challenge.rs`: the `ChallengeStore` doc comment (~130-133) is updated for the Ring pools: `(Tailnet, Ring)` is a caller-bound pool like unlock and camera and `(Funnel, Ring)` an authenticated pool like `(Funnel, CameraView)`, so the bound becomes `5 x MAX_PENDING_CHALLENGES + 3 x MAX_PENDING_TAILNET_CHALLENGES + MAX_PENDING_CHALLENGES x MAX_WEB_SESSIONS + MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES` (any test that sums the pools is updated with it; `challenge_tests::test_rng_ring_pools_are_separate` pins the new terms)
+- `crates/remote/src/push.rs` (section 8.7), `crates/remote/tests/activity_push_tests.rs` (new cases)
+- `scripts/setup.sh`, `scripts/install_remote.sh` (comment template only), `tests/invariants/src/setup_deps_contract.rs` (section 8.8)
 - `crates/remote/Cargo.toml` (`soos-ring`; dev-dep with `mock-audio`), `src/{lib.rs (constants, ACTION_RING_*), routes.rs (4 routes, `check_ring_csrf`), challenge.rs (Ring purpose and pools), server.rs (dispatch arms only, `with_ring`), audit.rs, config.rs, main.rs}`, `assets/{app.js,index.html,style.css,sw.js}`
 - `tests/invariants/src/{lib.rs, remote_companion_contract.rs, remote_battery_contract.rs, remote_camera_contract.rs, remote_tour_contract.rs}` (allow-lists and tour)
 - `Docs/REMOTE_COMPANION.md`, `AGENTS.md` and `AI/ARCHITECTURE.md` trees, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/BACKLOG.md`, `.claude/skills/dev-workflow/references/project-facts.md` (workspace map, forbid list count 15 -> 16, soos-remote bounds row)
 
-**Not modified**: `packaging/**`, `scripts/**` (except the **[OWNER]** question on the installer), `crates/{pam,daemon,policy,protocol,gui}`.
+**Not modified**: `packaging/**`, `scripts/**` other than `setup.sh` and `install_remote.sh`, `crates/remote/assets/sw.js` (it already handles `kind: "activity"`), `crates/{pam,daemon,policy,protocol,gui}`.
+
+**Naming (finding 12)**: directory `crates/ring`, package `soos-ring`. The existing bans on the cryptography crate `ring` compare exact crate names (`remote_passkey_contract.rs` `FORBIDDEN_CRATES`, `remote_push_contract.rs` tree checks), so `soos-ring` does not trip them; renaming the directory (for example `crates/ring-alarm`) was considered and rejected to stay with the owner's working name and the repo convention (directory = package without the `soos-` prefix). New invariants must compare names exactly and must never use a substring `ring` scan (`string`, `during` and `bring` would also match); `test_rng_s6_name_does_not_collide_with_crypto_ring` pins it.
 
 ---
 
@@ -599,7 +702,7 @@ Candid-review target for the PR body: AGENTS.md "Autonomous Loop" and the owner'
 
 ```
 | RNG1 | Request bounds: volume 1..=100 (default 100), duration 5..=120 s (default 30), nothing clamped, 0 refused | soos-ring::request_tests::* | pending |
-| RNG2 | Restore guarantee: previous level and mute restored on all eight end reasons, on drop and on supervisor panic; never longer than duration | soos-ring::supervisor_tests::* | pending |
+| RNG2 | Restore guarantee: previous level and mute restored on all nine end reasons, on drop and on supervisor panic; never longer than duration | soos-ring::supervisor_tests::* | pending |
 | RNG3 | Crash safety: restore file before the first mutation, startup recovery, RestorePending blocks a new ring | soos-ring::restore_file_tests::*, machine_tests::* | pending |
 | RNG4 | Tool execution: absolute root-owned candidates, cleared environment, validated sink ids, bounded output and time | soos-ring::tools_tests::*, remote_ring_contract::test_rng_s5_* | pending |
 | RNG5 | Adapters: wpctl/pw-cat/pw-dump and pactl/pacat parsers and argv, fail closed | soos-ring::pipewire_tests::*, pulse_tests::* | pending |
@@ -609,12 +712,15 @@ Candid-review target for the PR body: AGENTS.md "Autonomous Loop" and the owner'
 | RNG9 | Stop triggers: unlock edge, kill switch, revoked session, SIGTERM restore before runtime teardown | soos-remote::ring_server_tests::* | pending |
 | RNG10 | Crate hygiene: forbid unsafe, dependency allow-list, only remote depends on it, registered everywhere | remote_ring_contract::* | pending |
 | RNG11 | Web app and docs: card, tour step, limits section (including the jack limitation), section 9 moved | remote_ring_contract::test_rng_f5_*, f6_*, s18_*; remote_tour_contract | pending |
+| RNG13 | Funnel activity push: `funnel_rings` notice, wire field, fixed sentences, only Funnel starts that reached `RingStarted`, `sw.js` unchanged | soos-remote::activity_push_tests::test_rng_*, ring_server_tests::test_rng_*push*, remote_ring_contract::test_rng_f13_* | pending |
+| RNG14 | Installer: `setup.sh` writes `ring = true` whenever it writes `remote.toml` (passkeys configured), `--ring off` and an explicit false are kept, not an asked key, `install_remote.sh` template commented | setup_deps_contract::test_rng_installer_* | pending |
+| RNG15 | Hardening from the plan evaluation: clock seam, since-last-end cooldown, abort-aware start, crash recovery by name, restore file temp/uid/clock rules, output probe bounds | soos-ring::supervisor_tests::*, restore_file_tests::*, soos-remote::ring_server_tests::*, ring_routes_tests::* | pending |
 | RNG12 | Output selection: internal speaker preferred over a Bluetooth, USB or HDMI default when exactly one internal analog sink exists, otherwise the default; the default sink, ports, profiles and mixer never touched; only an enum reported | soos-ring::routing_tests::*, supervisor_tests::test_rng_*chosen*, remote_ring_contract::test_rng_f3_*, f10_* | pending |
 ```
 
 ADR text draft (`AI/DECISIONS.md`, appended, same bold-title style as the register):
 
-> **[2026-12-03] Find-My-PC Ring in `soos-remote` Through the New `soos-ring` Crate (GitHub #678; matrix RNG1–RNG11) — Status: Accepted (owner decisions of 2026-12-03: default volume 100 %, Funnel allowed with the unlock requirements, lock-screen notice, locked or unlocked, and the amendment on output: internal speaker preferred over a Bluetooth, USB or HDMI default, never the headphone jack's ports).** *Decision*: the owner can make the PC play one fixed alarm on the default audio output from the phone web app (the Android app follows in a later PR), at a chosen volume (1 to 100 %, default 100) for a chosen duration (5 to 120 s, default 30). A start needs the same proof as a remote unlock: an allowed tailnet identity, or a logged-in web session on Funnel, plus a fresh user-verified passkey assertion of its own purpose `Ring`; stop needs only an authenticated caller. New crate `soos-ring` (no Tokio, no network, `#![forbid(unsafe_code)]`) owns the request bounds, the state machine, a supervisor thread that alone enforces the deadline and always restores the previous sink volume and mute (stop, timeout, unlock, kill switch, revoked session, SIGTERM, drop, start failure, panic), a restore file in `$XDG_RUNTIME_DIR` written before the first change and replayed at startup after a crash, an `AudioSink` trait with a PipeWire (`wpctl`, `pw-cat`) and a PulseAudio (`pactl`, `pacat`) adapter, and a tone generated in code and streamed through a pipe (no embedded binary, no temp file). *Output*: the ring plays on the default sink, except that when the default sink is positively external (`device.bus` bluetooth or usb, or an HDMI, DisplayPort or IEC958 profile) and exactly one internal PCI analog sink exists, the playback stream is targeted at that sink without changing the default sink; the volume and mute override, the restore record and the restore use the sink actually used; ports, profiles and ALSA mixer controls are never touched, so headphones in the jack still hear the ring; any ambiguity falls back to the default sink; the phone is told `internal_speaker` or `default_output`, never a device name. External tools (`wpctl`, `pw-cat`, `pw-dump`, `pactl`, `pacat`) are resolved from fixed absolute candidate lists (root-owned, not group or world writable, so NixOS `/run/current-system/sw/bin` works), run with a cleared environment holding only `XDG_RUNTIME_DIR`, under a deadline and a stdout bound. `soos-remote` adds routes `GET /api/ring`, `POST /api/auth/ring/options`, `POST /api/ring/start`, `POST /api/ring/stop` in its own module, a one-per-second unlock-edge watcher, rate limits (the shared passkey-failure lockout, one ring at a time, 10 s cooldown after any end, 12 rings per hour) and audit lines. The unit sandbox is unchanged (verified with the unit's seccomp, MDWE and `AF_UNIX` settings). *Interaction with lost mode (#570)*: independent; both belong to the "Lost or stolen PC" story and share the revocation section; ringing never locks or unlocks. *Section 9*: "audio" in the camera out-of-scope bullet is narrowed to audio capture and camera audio; playback of the one embedded alarm is in scope, any phone-chosen sound, text-to-speech and remote volume control stay out. *Limits recorded*: hardware mute, headphones and Bluetooth sinks can make it inaudible, a suspended or offline PC cannot ring (#359), ringing is not a theft deterrent, PipeWire balance is flattened on restore, SIGKILL is recovered at the next start. *Consequences*: `soos-remote` gains one soos dependency (`soos-ring`); the allow-lists of `remote_companion_contract`, `remote_camera_contract` and `remote_battery_contract` are updated; forbid-unsafe list 15 -> 16.
+> **[2026-12-03] Find-My-PC Ring in `soos-remote` Through the New `soos-ring` Crate (GitHub #678; matrix RNG1–RNG15) — Status: Accepted (owner decisions of 2026-12-03: default volume 100 %, Funnel allowed with the unlock requirements, lock-screen notice, locked or unlocked, and the amendment on output: internal speaker preferred over a Bluetooth, USB or HDMI default, never the headphone jack's ports).** *Decision*: the owner can make the PC play one fixed alarm on the default audio output from the phone web app (the Android app follows in a later PR), at a chosen volume (1 to 100 %, default 100) for a chosen duration (5 to 120 s, default 30). A start needs the same proof as a remote unlock: an allowed tailnet identity, or a logged-in web session on Funnel, plus a fresh user-verified passkey assertion of its own purpose `Ring`; stop needs only an authenticated caller. New crate `soos-ring` (no Tokio, no network, `#![forbid(unsafe_code)]`) owns the request bounds, the state machine, a supervisor thread that alone enforces the deadline and always restores the previous sink volume and mute (stop, timeout, unlock, kill switch, revoked session, SIGTERM, drop, start failure, panic), a restore file in `$XDG_RUNTIME_DIR` written before the first change and replayed at startup after a crash, an `AudioSink` trait with a PipeWire (`wpctl`, `pw-cat`) and a PulseAudio (`pactl`, `pacat`) adapter, and a tone generated in code and streamed through a pipe (no embedded binary, no temp file). *Output*: the ring plays on the default sink, except that when the default sink is positively external (`device.bus` bluetooth or usb, or an HDMI, DisplayPort or IEC958 profile) and exactly one internal PCI analog sink exists, the playback stream is targeted at that sink without changing the default sink; the volume and mute override, the restore record and the restore use the sink actually used; ports, profiles and ALSA mixer controls are never touched, so headphones in the jack still hear the ring; any ambiguity falls back to the default sink; the phone is told `internal_speaker` or `default_output`, never a device name. External tools (`wpctl`, `pw-cat`, `pw-dump`, `pactl`, `pacat`) are resolved from fixed absolute candidate lists (root-owned, not group or world writable, so NixOS `/run/current-system/sw/bin` works), run with a cleared environment holding only `XDG_RUNTIME_DIR`, under a deadline and a stdout bound. `soos-remote` adds routes `GET /api/ring`, `POST /api/auth/ring/options`, `POST /api/ring/start`, `POST /api/ring/stop` in its own module, a one-per-second unlock-edge watcher, rate limits (the shared passkey-failure lockout, one ring at a time, 10 s cooldown after any end, 12 rings per hour) and audit lines. *Push and installer*: a Funnel ring that started sends the owner's other devices an activity notice (`funnel_rings`, "PC rung over the Internet", additive payload field, `PAYLOAD_VERSION` 1); `scripts/setup.sh` writes `ring = true` wherever it writes `remote.toml` (which implies passkeys are configured), keeps an explicit `false`, honours `--ring off`, and `install_remote.sh` only ships a commented template. *Shutdown*: the ring restore runs inside `serve` on both `Ok` and `Err`. The unit sandbox is unchanged (verified with the unit's seccomp, MDWE and `AF_UNIX` settings). *Interaction with lost mode (#570)*: independent; both belong to the "Lost or stolen PC" story and share the revocation section; ringing never locks or unlocks. *Section 9*: "audio" in the camera out-of-scope bullet is narrowed to audio capture and camera audio; playback of the one embedded alarm is in scope, any phone-chosen sound, text-to-speech and remote volume control stay out. *Limits recorded*: hardware mute, headphones and Bluetooth sinks can make it inaudible, a suspended or offline PC cannot ring (#359), ringing is not a theft deterrent, PipeWire balance is flattened on restore, SIGKILL is recovered at the next start. *Consequences*: `soos-remote` gains one soos dependency (`soos-ring`); the allow-lists of `remote_companion_contract`, `remote_camera_contract` and `remote_battery_contract` are updated; forbid-unsafe list 15 -> 16.
 
 ---
 
@@ -626,7 +732,7 @@ ADR text draft (`AI/DECISIONS.md`, appended, same bold-title style as the regist
    - Alternative rejected: carrying ring state through the daemon `LockState` request (root daemon would trust a user-level claim, cross-crate protocol change).
    - Tests: `lockstatus` format and poll tests, `lock_state_contract` / `lockscreen_*_contract` updates, `RingStateFile` tests; English-only fixed strings; no user data on the lock screen (so a thief sees only the fixed sentence).
 2. **Android app button** (#357, `android/`): Ring card with slider, duration, Start (uses the app's passkey path as for unlock) and Stop against the four routes; tour step; `android_native_contract` and tour contract updates; activity notice parity if the owner asks for one.
-3. Optional follow-ups noted by this spec: reuse the candidate-list resolver for `journalctl` and the lock-screen programs (NixOS drift, section 2 item 7); a `Funnel ring` push activity notice.
+3. Optional follow-ups noted by this spec: reuse the candidate-list resolver for `journalctl` and the lock-screen programs (NixOS drift, section 2 item 7). (The Funnel ring push notice is **not** a follow-up any more: the owner put it in PR 1, section 8.7; PR 2 only makes the Android parser ignore unknown activity counters and show the notice text it receives.)
 
 PR 2 must not change the PR 1 route contract; it only consumes it.
 
@@ -653,10 +759,10 @@ PR 2 must not change the PR 1 route contract; it only consumes it.
 - **R2 Pulse adapter unverified** (Q2).
 - **R3 Restore granularity.** PipeWire per-channel balance flattens on restore; a system with different left and right volume loses the balance. Documented. The Pulse family restores per channel.
 - **R4 Hardware and policy limits**: a hardware mute handled in firmware, an ALSA auto-mute of the speakers when the jack is used, or a suspended/offline PC cannot be overridden or reached; headphones in the jack receive the ring (same sink, other port; the amendment forbids touching ports). A default sink that changes mid-ring leaves the ring on the pinned sink; documented, not "fixed".
-- **R9 Cross-sink playback unverified on a live Bluetooth default.** The owner's host has no Bluetooth audio sink or HDMI sink active, so the "default is Bluetooth/HDMI, ring goes to the internal sink" path is verified only by the mock, by fixtures built from the real `pw-dump` of the internal card, and by `pw-cat --target` documentation. Physical evidence is required before merge: pair a Bluetooth sink or enable the HDMI profile, make it default, run the ring, check the speakers sound, the default is unchanged and the volume of both sinks is as before. `pw-dump` output size (284 KB here) is bounded at 1 MiB; a graph larger than that falls back to the default sink.
+- **R9 Cross-sink playback unverified on a live Bluetooth default (and `pw-cat --target` accepts an unknown target with exit 0, section 2 item 6).** The owner's host has no Bluetooth audio sink or HDMI sink active, so the "default is Bluetooth/HDMI, ring goes to the internal sink" path is verified only by the mock, by fixtures built from the real `pw-dump` of the internal card, and by `pw-cat --target` documentation. Physical evidence is required before merge: pair a Bluetooth sink or enable the HDMI profile, make it default, run the ring, check the speakers sound, the default is unchanged and the volume of both sinks is as before. `pw-dump` output size (284 KB here) is bounded at 1 MiB; a graph larger than that falls back to the default sink.
 - **R5 Unlock detection granularity**: polling at 1 s, so up to about 1 s of siren after an unlock; logind `LockedHint` depends on the locker setting it (all supported lockers do, as the camera gate already assumes).
 - **R6 Phone-side state**: after a stop is queued but restore fails (T9), the phone gets `stopped` with `restored:false`; it must show a warning; the next start is refused with `restore_pending` until a retry succeeds.
-- **R7 Test determinism**: the supervisor uses `Instant`; tests need an injected `Clock` trait (or a 5 s minimum duration with generous margins). The tester must prefer the injected clock to avoid flaky CI (matches the repo's flaky-test history).
+- **R7 Test determinism**: resolved by the `Clock` seam of section 3.5 (`ManualClock`, `RingGate` taking explicit times, injectable watcher interval); no test waits in real time. Residual: `ManualClock::wait` polls in 5 ms real slices, so a loaded CI host can stretch a test by milliseconds, never change its outcome.
 - **R8 `Cargo.lock` / `cargo deny`**: all four dependencies are already in the lock file; no new crate, no duplicate version.
 
 ---
@@ -664,3 +770,22 @@ PR 2 must not change the PR 1 route contract; it only consumes it.
 ### 18. Spec exit check
 
 Every acceptance line of #678 maps to a type, constant or behaviour above (section 13); every numeric field has a stated bound and out-of-range behaviour (sections 3.1, 4, 6); every error path ends in a refusal or a restore, never a silent success; the latency-budget section does not apply (the authentication path, PAM and the daemon are untouched).
+
+---
+
+### 19. Revision 2: resolution of the plan evaluation findings
+
+| # | Finding | Resolution | Where |
+|---|---|---|---|
+| 1 | Funnel activity push unspecified | New `ActivityNotice.funnel_rings`, wire field `funnel_rings`, `PAYLOAD_VERSION` stays 1 (additive, `sw.js` reads only `kind`, verified), sentences "PC rung over the Internet" / "{n} remote rings over the Internet", fired only for a Funnel start that reached `RingStarted`, files and tests listed, matrix RNG13; the contradicting text in 11, 14, 16 and the ADR removed | 8.7, 6.1 step 13, 11, 14, 15, 16 |
+| 2 | SIGTERM restore untestable | Restore moved inside `serve` (`finish_ring`, after the watchers end, for `Ok` and `Err`, precedent `server.rs` ~1116-1124 but unguarded); tests for both results and for `Starting`; `main.rs` keeps only the startup recovery | 8.4, RNG-S14 |
+| 3 | No clock seam | `Clock` trait (`now`, `wait`), `SystemClock`, `ManualClock`, `spawn_with_clock`, `ClockTime`; `RingGate::check(now, since_last_end)`/`record_start(now)`; injectable watcher interval; tokio paused time in server tests; the "or real 5 s" alternative deleted | 3.5, 7, 8.2, R7 |
+| 4 | Gate cannot see the end; T3 outcome missing | `RingControl::since_last_end()` on the supervisor clock (no observer composition, the single `RingObserver` stays for PR 2); `RingError::StartFailed` -> `503 ring_failed` and `Aborted` -> `409 ring_aborted`; cooldown rule per variant; tests | 3.3, 3.5, 7 item 2 and 4, 6.3, RNG-F11 |
+| 5 | Crash recovery could hit the wrong node | Persist `sink_name` and backend, never the id; `resolve` re-enumerates and verifies name and `Audio/Sink`; `wpctl inspect` name check before every write; without `pw-dump` only the default sink if its name matches; otherwise discard with `warn!`; tests | 8.5, RNG-S3b |
+| 6 | Restore file hardening | Temp name `...<pid>.<n>.tmp` with orphan cleanup (bounded scan); `in_dir(dir, expected_uid)` and the dir-owner check through `MetadataExt::uid`, no `nix`; decision on the opened handle's fstat; wall-clock window `[now - 3600, now + 60]`; tests including a stale temp | 8.5, 4 |
+| 7 | SIGTERM during `Starting` | Shared abort flag set directly by `stop`/`shutdown`, checked between all setup steps (T14, T15), `RING_RESTORE_DEADLINE_MS` 4000 = one tool call + stop sequence, T16 for Stopping; test | 5, 4, 8.4 |
+| 8 | `ring_tailnet_only` unreachable; vanished session | Row and test deleted, replaced by a test that Funnel without `allow_funnel` is `403 forbidden` before routing (`server.rs` ~1474, verified); watcher stops with the new reason `SessionGone` when `select_session` is `None` | 6.1, 6.3, 8.2, RNG-F12 |
+| 9 | GET probe location | `current_output` returns `Ok(None)` at once while Starting/Stopping, the output in use while Ringing, a cached value when Idle refreshed by a supervisor `Probe` command awaited via `spawn_blocking`-style wait <= `OUTPUT_PROBE_DEADLINE_MS`; `OUTPUT_PROBE_CACHE_MS` makes it per-PC rate-bounded; tests | 3.5, 4, RNG-F12 |
+| 10 | Sandbox claims and stdio | `pw-cat` and `pw-dump` re-run under `env -i XDG_RUNTIME_DIR` (exit 0), empty env fails closed (exit 1), and a new honest finding recorded: `pw-cat --target <unknown>` also exits 0, so the target is re-validated by enumeration and R9 stays open; stdio table per tool class; R1 and R9 evidence are PR 1 merge conditions | 2 item 6, 9.1, 13, R9 |
+| 11 | ADR and PR boundary | ADR range RNG1-RNG15, push and installer text added; PR 1 says `Refs #678`, only PR 2 closes | 15, 13 |
+| 12 | Installer design, `ring` collision, challenge doc | `setup.sh` rule verified in code and specified (`COMPANION_KEYS`, `--ring`, not asked, kept `false`, summary sentence, `install_remote.sh` template, tests, RNG14); naming decision justified with an exact-name invariant; `challenge.rs` doc formula updated (`5 x`, `3 x`) | 8.8, 14, RNG-S6 |
