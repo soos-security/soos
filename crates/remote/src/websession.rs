@@ -24,6 +24,42 @@ use crate::{
     WEB_SESSION_ABSOLUTE_MS, WEB_SESSION_EVICT_IDLE_MS, WEB_SESSION_IDLE_MS,
 };
 
+/// `now` moved forward by the time the machine spent suspended, `boot_ms - mono_ms`
+/// (`CLOCK_BOOTTIME` minus `CLOCK_MONOTONIC`, GitHub #610). Adds nothing when `boot_ms` is not
+/// ahead of `mono_ms`.
+#[must_use]
+pub fn suspend_adjusted(now: Instant, boot_ms: u64, mono_ms: u64) -> Instant {
+    now.checked_add(Duration::from_millis(boot_ms.saturating_sub(mono_ms)))
+        .unwrap_or(now)
+}
+
+/// Clock for web-session lifetimes (GitHub #610, RUNL-04): the monotonic `Instant` plus the
+/// time spent in suspend, so the 15 min idle and 8 h absolute limits count wall time across
+/// a suspend. A failed kernel clock read falls back to the plain monotonic clock.
+#[must_use]
+pub fn suspend_aware_now() -> Instant {
+    let now = Instant::now();
+    match (
+        kernel_clock_ms(nix::time::ClockId::CLOCK_BOOTTIME),
+        kernel_clock_ms(nix::time::ClockId::CLOCK_MONOTONIC),
+    ) {
+        (Some(boot), Some(mono)) => suspend_adjusted(now, boot, mono),
+        _ => now,
+    }
+}
+
+/// One kernel clock in ms (`None` on failure).
+fn kernel_clock_ms(id: nix::time::ClockId) -> Option<u64> {
+    let spec = nix::time::clock_gettime(id).ok()?;
+    let seconds = u64::try_from(spec.tv_sec()).ok()?;
+    let nanos = u64::try_from(spec.tv_nsec()).ok()?;
+    Some(
+        seconds
+            .saturating_mul(1000)
+            .saturating_add(nanos / 1_000_000),
+    )
+}
+
 /// Length of the base64url (unpadded) cookie value of a `SESSION_TOKEN_BYTES` token.
 const COOKIE_VALUE_LEN: usize = 43;
 

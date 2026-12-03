@@ -634,7 +634,8 @@ impl<S: SessionSource> Shared<S> {
         let mut auth = self.auth.lock().await;
         auth.revoke();
         let hash = presented?;
-        auth.sessions.validate(Instant::now(), &hash, touch)
+        auth.sessions
+            .validate(crate::websession::suspend_aware_now(), &hash, touch)
     }
 
     /// SSE keep-alive re-validation: revocation first, then [`Touch::Keep`].
@@ -642,7 +643,7 @@ impl<S: SessionSource> Shared<S> {
         let mut auth = self.auth.lock().await;
         auth.revoke();
         auth.sessions
-            .validate(Instant::now(), hash, Touch::Keep)
+            .validate(crate::websession::suspend_aware_now(), hash, Touch::Keep)
             .is_some()
     }
 
@@ -1938,8 +1939,11 @@ async fn login_verify<S: SessionSource>(
         if let Some(previous) = ctx.session {
             auth.sessions.remove(&previous);
         }
-        auth.sessions
-            .create(Instant::now(), *token, verified.credential_hash)
+        auth.sessions.create(
+            crate::websession::suspend_aware_now(),
+            *token,
+            verified.credential_hash,
+        )
     };
     let Ok(issued) = created else {
         return Some(Response::json(429, "too_many_sessions"));
