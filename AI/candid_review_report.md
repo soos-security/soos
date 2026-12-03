@@ -2,7 +2,7 @@
 
 - **Date**: 2026-12-03
 - **Target Branch**: `fix/face-backoff-defaults`
-- **Base (merge-base)**: `7ec7725`
+- **Base (merge-base)**: `af393bd`
 - **Reviewed-Diff-Fingerprint**: `9b8d49bd723ff61581415849222c877b7bb77423434ab0c3e62fcc754dd4b5f6`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/279_face_backoff_defaults.md`, `Docs/{DAEMON,EVIDENCE_STORE_CRATE,IPC_PROTOCOL,PAM_MODULE,POLICY_CRATE}.md`, `crates/daemon/src/{backoff_store,config,dispatcher,pipeline}.rs`, `crates/daemon/src/presence/{mod,period,worker}.rs`, `crates/pam/src/lib.rs`, `crates/policy/src/face_backoff.rs`, `crates/protocol/src/types.rs`, plus 9 new test files (daemon x5, pam, policy, protocol).
 
