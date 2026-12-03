@@ -1,9 +1,9 @@
 # Candid Review Report
 
-- **Date**: 2026-12-03
+- **Date**: 2026-12-04
 - **Target Branch**: `fix/setup-tailscale-daemon-version`
-- **Base (merge-base)**: `edbd98752`
-- **Reviewed-Diff-Fingerprint**: `2c6889f49befcb0841a0b0f3622ab14b06572610a883b70f2262b13ff64165a9`
+- **Base (merge-base)**: `e81ad54d3`
+- **Reviewed-Diff-Fingerprint**: `e806b60a98f5db6f6824088fc468ad259069d7420a9898799d4448c36cdd9f8b`
 - **Audited Files**: `scripts/setup.sh`, `scripts/install_remote.sh`, `Docs/REMOTE_COMPANION.md`, `AI/walkthroughs/289_setup_tailscale_daemon_version.md`, `tests/invariants/src/lib.rs`, `tests/invariants/src/setup_tailscale_daemon_contract.rs`
 
 Static review only.
@@ -21,6 +21,6 @@ Static review only.
 5. **MINOR**: Test `test_setbc01_setup_runs_only_tailscale_version` only asserts that the source contains `tailscale version --daemon`. Its name overstates what it checks, since the "only version" rule is enforced elsewhere. Consider renaming it to `..._setup_uses_daemon_flag`.
 6. **SUGGESTION**: New test module hygiene is fine. The stub dir is per-tag and per-pid with a Drop guard cleanup. The sed range extraction of `run_bounded`, `clean_value` and `tailscale_version` is sound (`{{` in `format!` renders `{`). The stub rejects any form other than `version --daemon` (exit 9). The module has the allow and reason attributes. Stub output is single-quote-free, so shell quoting is safe.
 7. **SUGGESTION**: English-only policy respected. The walkthrough, docs and installer text are in English. `bash -n` passes on `scripts/setup.sh` and `scripts/install_remote.sh`.
-8. **SUGGESTION**: The fingerprint in the header is the value supplied by the caller. Locally `git diff origin/main...HEAD | sha256sum` gave a different value (751437f4...), probably because the caller's computation excludes the report or walkthrough. This was not verified.
+8. **SUGGESTION**: Re-checked after the rebase onto the new `origin/main`. The three-dot diff and the direct `origin/main` vs `HEAD` diff touch the same files, so nothing from main is reverted, including the #610 web-session sentence in `Docs/REMOTE_COMPANION.md`. The branch contains only the #630 change (the setup.sh function, the installer hint, the two version-check sentences in the docs, the new test module with its mod line, walkthrough 289), plus this report.
 
 **VERDICT: APPROVED**
