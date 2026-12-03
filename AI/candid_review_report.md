@@ -1,24 +1,31 @@
 # Candid Review Report
 
 - **Date**: 2026-12-03
-- **Target Branch**: `fix/websession-suspend-clock`
-- **Base (merge-base)**: `bfb14737a`
-- **Reviewed-Diff-Fingerprint**: `e7ce1eba0a7b7864a8c0be02d9491e41919dfbe1d62133940a01f8ac28211d9b`
-- **Audited Files**: `AI/walkthroughs/286_websession_suspend_clock.md`, `Docs/REMOTE_COMPANION.md`, `crates/remote/src/server.rs`, `crates/remote/src/websession.rs`, `crates/remote/tests/websession_suspend_tests.rs`
+- **Target Branch**: `fix/daemon-unsafe-mode-warnings`
+- **Base (merge-base)**: `eda095dff`
+- **Reviewed-Diff-Fingerprint**: `2d25210c041a9e5b60f41f1f4a431177c371cb3df28163e9d78703051e2f3bd3`
+- **Audited Files**: `AI/walkthroughs/287_daemon_test_mode_warnings.md`, `Docs/DAEMON.md`, `crates/daemon/src/config.rs`, `crates/daemon/src/pipeline.rs`, `crates/daemon/tests/test_mode_warning_tests.rs`
 
-Static review only. The latest commit (5e76576) touches only the walkthrough (verified).
+Static review only.
 
 ## 1. Executive Summary
 
-The fix is sound. The only `WebSessionStore` methods that take an `Instant` are `create` and `validate`; every call site in `crates/remote/src` (request validation, SSE keep-alive validation, session creation in `login_verify`) uses `suspend_aware_now()`. The other `Instant::now()` calls feed challenges, failure windows, rate gates and camera pacing, which the walkthrough declares out of scope. The non-decreasing atomic offset is correct (Relaxed is sufficient for a monotone max), no production `unwrap` or `expect` was added, `forbid(unsafe_code)` holds, no existing test was modified, and the text is English.
+The change adds a configuration warning for `[dispatcher] enforce_active_session = false` in
+`DaemonConfig::from_toml_str` and upgrades the mock-camera startup log to `tracing::warn!`.
+No existing test, fixture or Docker script is affected: the only TOML configs containing
+`enforce_active_session = false` are in `daemon_review_minor_tests.rs` (which asserts
+acceptance or refusal, never the warning list) and the new test file. Every other occurrence
+in `crates/daemon/tests` is a struct literal that bypasses `from_toml_str`. DCC4 and DCC5 stay
+valid (mock-camera-only files raise no config warning). The Docker scripts only write
+`use_mock_camera = true` and no script greps the removed `Initializing mock camera` info text.
+Warning texts contain only static key names and values, no secrets. No `unwrap` in production
+code, English only, tests only added.
 
 ## 2. Findings
 
-1. **MINOR (RESOLVED in 5e76576)** - the walkthrough section 2 now describes the non-decreasing `AtomicU64::fetch_max` offset, matching the code.
-2. **MINOR** - `test_runl04_server_uses_the_suspend_aware_clock` greps the source text (`.validate(Instant::now()`); a rustfmt reflow would break it silently. Acceptable, since the other tests cover behaviour.
-3. **SUGGESTION** - `Docs/REMOTE_COMPANION.md`: the edited line is well over the wrap width of the surrounding paragraph. Re-wrap it.
-4. **SUGGESTION** - `suspend_aware_now` uses a process-global offset with Relaxed ordering. This is fine for a monotone max; a concurrent caller can only see a larger offset, which errs toward expiry. Reading boot then mono biases the offset a few ms low at most. No cross-test interference, since the offset is constant under paused-clock tests and the deterministic tests use the pure `suspend_adjusted`.
-
-No CRITICAL or MAJOR findings.
+1. **MINOR** `test_g30301_mock_camera_is_reported_at_startup` greps `src/pipeline.rs` for an exact rustfmt-dependent string (`warn!(\n            "[pipeline]...`); a reformat or message tweak breaks it, and it proves the source text rather than behavior. Acceptable given `initialize_pipeline` needs real models, but fragile.
+2. **MINOR** `Docs/DAEMON.md` near line 43 ("Non-fatal problems ...") enumerates the config warnings; it was not extended with the new `enforce_active_session` warning (the table row at line 83 does document it).
+3. **SUGGESTION** The warning is reachable only together with `use_mock_camera = true` (otherwise refused at config.rs:774), so the text "test harnesses only" is accurate; no change needed.
+4. **SUGGESTION** Walkthrough number 287 skips 285/286 on this branch; confirm no collision with other open branches before merge.
 
 **VERDICT: APPROVED**
