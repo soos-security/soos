@@ -248,7 +248,7 @@ fn query_daemon_socket(socket_path: &Path) -> Result<StatusResponse, AdminCliErr
 /// Inspects systemd unit state via `systemctl show` with safe fallback.
 fn inspect_systemd_unit(unit_name: &str) -> (String, String, Option<u32>) {
     inspect_systemd_unit_with(
-        OsStr::new("systemctl"),
+        OsStr::new(crate::programs::SYSTEMCTL_PROGRAM),
         unit_name,
         Duration::from_millis(SYSTEMCTL_SHOW_TIMEOUT_MS),
     )
