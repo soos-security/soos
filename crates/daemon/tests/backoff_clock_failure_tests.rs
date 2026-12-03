@@ -65,7 +65,10 @@ static GATE_ONLY_CALLS: AtomicUsize = AtomicUsize::new(0);
 /// the clock exactly twice -- once at the back-off gate (even: succeeds) and once to record
 /// the veto (odd: fails) -- so every veto is recorded through a failed read.
 fn gate_only_unix_clock() -> Result<u64, DaemonError> {
-    if GATE_ONLY_CALLS.fetch_add(1, Ordering::SeqCst) % 2 == 0 {
+    if GATE_ONLY_CALLS
+        .fetch_add(1, Ordering::SeqCst)
+        .is_multiple_of(2)
+    {
         Ok(FIXED_UNIX_NS)
     } else {
         Err(DaemonError::Clock(
