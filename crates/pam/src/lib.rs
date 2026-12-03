@@ -123,9 +123,13 @@ fn is_silent(flags: PamFlag) -> bool {
 fn feedback_message(outcome: &Result<(Verdict, ReasonClass), ipc::IpcError>) -> &'static str {
     match outcome {
         Ok((Verdict::Allow, _)) => "[soos] Face recognized. Unlocking...",
-        Ok((Verdict::Deny, _)) => "[soos] Face not recognized.",
-        Ok((Verdict::Unavailable, _)) | Ok((Verdict::ProtocolError, _)) | Err(_) => {
-            "[soos] Face verification unavailable."
+        // One text for every non-Allow outcome (review VPADB-01, GitHub #634): the verdict
+        // class itself was an oracle. `Unavailable` is reached when the last evaluated
+        // capture passed PAD *and* matched the owner and only the k-of-n consensus was
+        // missing, so "Face verification unavailable." certified to the person at the
+        // camera that their artefact had beaten both liveness and identity.
+        Ok((Verdict::Deny | Verdict::Unavailable | Verdict::ProtocolError, _)) | Err(_) => {
+            "[soos] Face not recognized."
         }
     }
 }

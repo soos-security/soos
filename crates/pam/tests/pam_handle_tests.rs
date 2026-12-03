@@ -323,8 +323,15 @@ fn test_deny_feedback_is_identical_for_every_reason_class() {
 }
 
 /// Every non-Allow, non-Deny outcome (Unavailable, ProtocolError, IPC error) collapses
-/// to one generic text that reveals neither camera state nor the failure class, and the
-/// whole failure surface uses at most two texts (denied / unavailable).
+/// to one generic text that reveals neither camera state nor the failure class, and
+/// (GitHub #634 / VPADB-01, `AI/architect_spec_face_backoff.md` §2.6) that text is now the
+/// *same* text `Deny` uses: the whole non-Allow failure surface uses exactly one text, not
+/// two. Before #634 this test's own tolerant `all.len() <= 2` assertion would have passed
+/// unmodified under either a one-bucket or a two-bucket design, which is exactly why it was
+/// never the pinning evidence for the fix (plan-evaluator finding F1; the real pinning test
+/// is `pam_feedback_tests::test_feedback_deny_unavailable_and_protocol_error_emit_the_same_text`).
+/// A looser assertion that can never fail is itself a finding, so it is tightened here to
+/// `== 1` now that there is genuinely only one non-Allow text.
 #[test]
 fn test_unavailable_feedback_is_a_single_generic_text() {
     let mut unavailable = BTreeSet::new();
@@ -376,5 +383,10 @@ fn test_unavailable_feedback_is_a_single_generic_text() {
     );
     let mut all = unavailable;
     all.insert(final_message(&deny));
-    assert!(all.len() <= 2, "at most two failure texts, got {all:?}");
+    assert_eq!(
+        all.len(),
+        1,
+        "GitHub #634: Deny must now share the exact same text as every other non-Allow \
+         outcome, got {all:?}"
+    );
 }

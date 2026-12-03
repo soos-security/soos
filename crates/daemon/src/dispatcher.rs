@@ -13,6 +13,7 @@ use crate::account_binding::{
     check_password_lock, check_template_account, system_account_name, system_password_lock,
     AccountNameFn, PasswordLockFn,
 };
+use crate::backoff_store::FaceBackoffStore;
 use crate::camera_trust::CameraTrust;
 use crate::config::{AuthConfig, DispatcherConfig, ElevationPolicy};
 use crate::consensus::{
@@ -39,7 +40,8 @@ use crate::lost_mode::{LostMode, LostModeArm};
 use crate::peer_origin::{classify_root_peer_origin, PeerUidSource, ProcPeerUidSource};
 use crate::peercred::{get_peer_credentials, verify_peer_credentials, PeerCredentials};
 use crate::pipeline::{
-    classify_template, current_monotonic_nanos, PipelineComponents, TemplateModelBinding,
+    classify_template, current_monotonic_nanos, current_unix_nanos, PipelineComponents,
+    TemplateModelBinding,
 };
 use crate::presence::account::PasswordLock;
 use crate::preview::{
@@ -61,7 +63,10 @@ use soos_camera_v4l::{Frame, PixelFormat};
 use soos_evidence_store::{
     CapHeadroom, EvidenceFrame, EvidencePixelFormat, EvidenceStore, FrameMetadata,
 };
-use soos_policy::{ConsensusDecision, RateLimitConfig, RateLimiter};
+use soos_policy::{
+    verdict_waits_for_floor, BackoffDecision, ConsensusDecision, FaceBackoffConfig, FrameClass,
+    RateLimitConfig, RateLimiter,
+};
 use soos_protocol::codec::{encode, encode_preview, CodecError};
 use soos_protocol::message::{decode_client_message, ClientMessage, FrameFormat};
 use soos_protocol::types::{
@@ -264,6 +269,12 @@ pub struct ConnectionDispatcher {
     lock_state_limiter: tokio::sync::Mutex<RateLimiter>,
     /// Account database used to check the account recorded in a template (GitHub #499).
     account_name_fn: AccountNameFn,
+    /// `CLOCK_REALTIME` clock of the escalating face back-off (GitHub #507); production
+    /// reads `CLOCK_REALTIME`, a test hook may inject another.
+    unix_clock_fn: fn() -> Result<u64, DaemonError>,
+    /// Escalating per-UID presentation-attack back-off, shared with the presence worker
+    /// (GitHub #507, #515).
+    face_backoff: Arc<FaceBackoffStore>,
     /// Shadow password-lock classifier (security review 2026-11-10, PSTKB-01 / GitHub #579).
     password_lock_fn: PasswordLockFn,
     /// Lost-mode latch (security review 2026-11-10, PPHY-02 / GitHub #570). `None` disables
@@ -271,6 +282,16 @@ pub struct ConnectionDispatcher {
     lost_mode: Option<LostMode>,
     /// Face policy for privilege-granting PAM services (DIPC-04 / GitHub #512).
     auth: AuthConfig,
+}
+
+/// The default escalating face back-off store: zero-configuration, never touches disk
+/// (GitHub #507). `main.rs` overrides it with a real, persisted store over
+/// `crate::backoff_store::DEFAULT_STATE_DIR` through [`ConnectionDispatcher::with_face_backoff_store`]
+/// (`crate::pipeline::build_face_backoff_store`); constructing a dispatcher without that
+/// call (every test that does not need the back-off) never validates a directory or logs
+/// about it.
+fn default_face_backoff_store() -> Arc<FaceBackoffStore> {
+    Arc::new(FaceBackoffStore::new_in_memory(FaceBackoffConfig::default()))
 }
 
 /// The `LockState` quota (`LOCK_STATE_MAX_REQUESTS_PER_SEC` per second per peer UID).
@@ -323,6 +344,8 @@ impl ConnectionDispatcher {
             camera_trust: Arc::new(CameraTrust::new()),
             lock_state_limiter: lock_state_limiter(),
             account_name_fn: system_account_name,
+            unix_clock_fn: current_unix_nanos,
+            face_backoff: default_face_backoff_store(),
             password_lock_fn: system_password_lock,
             lost_mode: None,
             auth: AuthConfig::default(),
@@ -373,6 +396,8 @@ impl ConnectionDispatcher {
             camera_trust: Arc::new(CameraTrust::new()),
             lock_state_limiter: lock_state_limiter(),
             account_name_fn: system_account_name,
+            unix_clock_fn: current_unix_nanos,
+            face_backoff: default_face_backoff_store(),
             password_lock_fn: system_password_lock,
             lost_mode: None,
             auth: AuthConfig::default(),
@@ -469,6 +494,23 @@ impl ConnectionDispatcher {
     #[must_use]
     pub fn with_clock_fn(mut self, clock_fn: fn() -> Result<u64, DaemonError>) -> Self {
         self.clock_fn = clock_fn;
+        self
+    }
+
+    /// Overrides the `CLOCK_REALTIME` clock of the escalating face back-off (GitHub #507),
+    /// which drives the back-off clock domain deterministically for tests.
+    #[must_use]
+    pub fn with_unix_clock_fn(mut self, unix_clock_fn: fn() -> Result<u64, DaemonError>) -> Self {
+        self.unix_clock_fn = unix_clock_fn;
+        self
+    }
+
+    /// Shares `store` (the escalating presentation-attack back-off, GitHub #507, #515) with
+    /// the presence worker. Without it the dispatcher keeps its own, independent store over
+    /// `crate::backoff_store::DEFAULT_STATE_DIR`.
+    #[must_use]
+    pub fn with_face_backoff_store(mut self, store: Arc<FaceBackoffStore>) -> Self {
+        self.face_backoff = store;
         self
     }
 
@@ -616,6 +658,51 @@ impl ConnectionDispatcher {
 
     fn now_nanos(&self) -> Result<u64, DaemonError> {
         (self.clock_fn)()
+    }
+
+    /// `CLOCK_REALTIME` reading for the escalating face back-off (GitHub #507).
+    fn unix_now_nanos(&self) -> Result<u64, DaemonError> {
+        (self.unix_clock_fn)()
+    }
+
+    /// Holds a non-`Allow` verdict until the request floor so that response latency carries
+    /// no information about what was presented to the camera (review VPAD-01, GitHub #631).
+    ///
+    /// The floor is the request deadline: `deadline.remaining` is the smaller of the client
+    /// bound and the outer `connection_timeout` bound, so the hold can never push the
+    /// response past either. `now` is a fresh [`Self::now_nanos`] falling back to
+    /// `fallback_ns` (the step-7 reading) when the clock read fails. `Allow` is never held.
+    async fn hold_denial_until_floor(
+        &self,
+        verdict: Verdict,
+        deadline: RequestDeadline,
+        fallback_ns: u64,
+    ) {
+        if !verdict_waits_for_floor(verdict) {
+            return;
+        }
+        let now_ns = self.now_nanos().unwrap_or(fallback_ns);
+        let remaining = deadline.remaining(now_ns);
+        if !remaining.is_zero() {
+            tokio::time::sleep(remaining).await;
+        }
+    }
+
+    /// Records one presentation-attack veto against the escalating face back-off
+    /// (GitHub #507), on the blocking pool (the set already used for evidence writes).
+    ///
+    /// `gate_unix_ns` is the `CLOCK_REALTIME` instant read by this request's back-off gate
+    /// (step 8c-1). The veto is stamped with a fresh read when it succeeds (never earlier
+    /// than the gate's), and with the gate's instant when it fails: a failed read never
+    /// stamps the veto at `0`, where it would decay at once and lose the escalation.
+    fn record_spoof_veto(&self, uid: u32, gate_unix_ns: u64) {
+        let store = Arc::clone(&self.face_backoff);
+        let unix_now_ns = self
+            .unix_now_nanos()
+            .map_or(gate_unix_ns, |now| now.max(gate_unix_ns));
+        self.evidence_writes.spawn_blocking(move || {
+            store.record_veto(uid, unix_now_ns);
+        });
     }
 
     /// Returns the number of currently available concurrency permits (root view: permits
@@ -1458,6 +1545,60 @@ impl ConnectionDispatcher {
                 }
             }
 
+            // 8c-1: Escalating presentation-attack back-off (GitHub #507). Checked after the
+            // attempt reservation (a probe during a cool-down still costs an attempt of the
+            // shared window) and before the camera wake, so a cool-down never turns the
+            // camera on. Not held (`hold_denial_until_floor`): it does not depend on what was
+            // presented to the camera, no scan has started yet, and holding it would let a
+            // refused peer pin a connection slot for a full deadline each time. An unreadable
+            // `CLOCK_REALTIME` fails closed (`Unavailable`/`InternalError`, so `PAM_IGNORE`):
+            // read as `0`, every recorded cool-down would look long expired.
+            let unix_now_ns = match self.unix_now_nanos() {
+                Ok(ns) => ns,
+                Err(err) => {
+                    self.log_rejection(|suppressed| {
+                        warn!(
+                            error = %err,
+                            suppressed,
+                            "Failed to read CLOCK_REALTIME for the face back-off; returning Unavailable"
+                        );
+                    });
+                    let encoded = self.build_response(
+                        req.request_id,
+                        Verdict::Unavailable,
+                        ReasonClass::InternalError,
+                    )?;
+                    return Ok(ResponseOutput {
+                        encoded_response: encoded,
+                        completion_error: None,
+                    });
+                }
+            };
+            if let BackoffDecision::CoolingDown {
+                retry_after_ns,
+                vetoes,
+            } = self.face_backoff.check(req.uid_hint, unix_now_ns)
+            {
+                self.log_rejection(|suppressed| {
+                    warn!(
+                        uid = req.uid_hint,
+                        vetoes,
+                        retry_after_ns,
+                        suppressed,
+                        "Face authentication is cooling down after presentation-attack vetoes"
+                    );
+                });
+                let encoded = self.build_response(
+                    req.request_id,
+                    Verdict::ProtocolError,
+                    ReasonClass::RateLimited,
+                )?;
+                return Ok(ResponseOutput {
+                    encoded_response: encoded,
+                    completion_error: None,
+                });
+            }
+
             // 8d: Answer a missing template or a store error (attempt already recorded),
             // still before the camera wake.
             let enrolled_template = match template_lookup {
@@ -1531,6 +1672,8 @@ impl ConnectionDispatcher {
             if !wake_camera(&pipe.camera, max_wake).await {
                 warn!("Camera is not ready; rejecting auth request");
                 scan.finish(ScanEnd::NotRecognized, self.now_nanos().ok());
+                self.hold_denial_until_floor(Verdict::Unavailable, deadline, now_ns)
+                    .await;
                 let encoded = self.build_response(
                     req.request_id,
                     Verdict::Unavailable,
@@ -1599,6 +1742,8 @@ impl ConnectionDispatcher {
                         "Face verification aborted before a decision"
                     );
                     scan.finish(ScanEnd::NotRecognized, self.now_nanos().ok());
+                    self.hold_denial_until_floor(verdict, deadline, now_ns)
+                        .await;
                     let encoded = self.build_response(req.request_id, verdict, reason)?;
                     return Ok(ResponseOutput {
                         encoded_response: encoded,
@@ -1609,6 +1754,8 @@ impl ConnectionDispatcher {
                     // An interactive run is never preempted; fail closed regardless.
                     warn!("Interactive consensus reported preemption; failing closed");
                     scan.finish(ScanEnd::NotRecognized, self.now_nanos().ok());
+                    self.hold_denial_until_floor(Verdict::Unavailable, deadline, now_ns)
+                        .await;
                     let encoded = self.build_response(
                         req.request_id,
                         Verdict::Unavailable,
@@ -1646,6 +1793,13 @@ impl ConnectionDispatcher {
                 ConsensusDecision::Pending(_) if last_capture_stale => {
                     (Verdict::Unavailable, ReasonClass::StaleFrame)
                 }
+                // VPADB-01 (#634): an unfinished consensus whose last capture passed PAD
+                // *and* matched must not be distinguishable from a non-match. `Unavailable`
+                // stays for the cases that do not depend on what was presented: no capture
+                // evaluated, a stale capture, an abort.
+                ConsensusDecision::Pending(Some(FrameClass::Passing)) => {
+                    (Verdict::Deny, ReasonClass::ScoreBelowThreshold)
+                }
                 ConsensusDecision::SpoofVetoed | ConsensusDecision::Pending(_) => {
                     decision.verdict()
                 }
@@ -1673,9 +1827,11 @@ impl ConnectionDispatcher {
             scan.finish(scan_end, self.now_nanos().ok());
 
             // 8g: Opt-in spoof evidence (GitHub #261 / PAD-14): one snapshot of the capture
-            // that vetoed the request, sealed off the response path.
+            // that vetoed the request, sealed off the response path. GitHub #507: the same
+            // veto arms the escalating face back-off.
             if decision == ConsensusDecision::SpoofVetoed {
                 self.capture_spoof_evidence(pipe, req.uid_hint, spoof_capture);
+                self.record_spoof_veto(req.uid_hint, unix_now_ns);
             }
 
             if req.service.contains("gdm")
@@ -1685,6 +1841,10 @@ impl ConnectionDispatcher {
                 pipe.camera.notify_activity();
             }
 
+            // VPAD-01 (#631): held after scan.finish and the spoof-evidence spawn, and
+            // immediately before build_response stamps issued_monotonic_ns.
+            self.hold_denial_until_floor(final_verdict, deadline, now_ns)
+                .await;
             let encoded = self.build_response(req.request_id, final_verdict, final_reason)?;
             return Ok(ResponseOutput {
                 encoded_response: encoded,

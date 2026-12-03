@@ -23,6 +23,7 @@ use super::{
     DBUS_CONNECT_TIMEOUT_MS, LOCK_POLL_INTERVAL_MS, MAX_ALLOW_TO_UNLOCK_MS,
     MAX_PRESENCE_SEAT_SESSIONS, PRESENCE_RESERVED_ATTEMPTS, PRESENCE_WAKE_SETTLE_MS,
 };
+use crate::backoff_store::FaceBackoffStore;
 use crate::camera_trust::CameraTrust;
 use crate::consensus::{
     run_face_consensus, wake_camera, ConsensusContext, ConsensusRun, MAX_CAMERA_WAKE_WAIT_MS,
@@ -34,10 +35,10 @@ use crate::inference::{
 use crate::lock_state::{LockStateBoard, ScanEnd, NOT_RECOGNIZED_REVEAL_FLOOR_MS, REVEAL_FLOOR_NS};
 use crate::pipeline::{
     classify_template, current_monotonic_nanos, current_monotonic_nanos_from_clock,
-    PipelineComponents, TemplateModelBinding, DECISION_BUDGET_MS,
+    current_unix_nanos, PipelineComponents, TemplateModelBinding, DECISION_BUDGET_MS,
 };
 use soos_biometric_store::BiometricTemplate;
-use soos_policy::ConsensusDecision;
+use soos_policy::{BackoffDecision, ConsensusDecision, FaceBackoffConfig};
 use soos_protocol::types::ReasonClass;
 
 /// Why a tick ended without a scan.
@@ -87,6 +88,9 @@ pub enum SkipReason {
     ShuttingDown,
     /// Face authentication is suspended for the owner after a camera change (GitHub #491).
     CameraTrustSuspended,
+    /// The owner is in the escalating presentation-attack back-off cool-down
+    /// (GitHub #507, #515).
+    FaceBackoff,
 }
 
 impl SkipReason {
@@ -115,6 +119,7 @@ impl SkipReason {
             Self::AccountRefused => "account_refused",
             Self::ShuttingDown => "shutting_down",
             Self::CameraTrustSuspended => "camera_trust_suspended",
+            Self::FaceBackoff => "face_backoff",
         }
     }
 }
@@ -231,6 +236,12 @@ pub struct PresenceWorker<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> {
     last_scan_started_ns: Option<u64>,
     /// Face authentication suspended after a camera change (GitHub #491).
     camera_trust: Arc<CameraTrust>,
+    /// CLOCK_REALTIME clock of the escalating face back-off (GitHub #507); production reads
+    /// `CLOCK_REALTIME`, a test hook may inject another.
+    unix_clock_fn: fn() -> Result<u64, DaemonError>,
+    /// Escalating per-UID presentation-attack back-off, shared with the dispatcher
+    /// (GitHub #507, #515).
+    face_backoff: Arc<FaceBackoffStore>,
 }
 
 impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> std::fmt::Debug
@@ -281,6 +292,11 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             lock_state: LockStateBoard::new(),
             last_scan_started_ns: None,
             camera_trust: Arc::new(CameraTrust::new()),
+            unix_clock_fn: current_unix_nanos,
+            // Zero-configuration default: never touches disk (GitHub #507). `main.rs`
+            // overrides it with a real, persisted store through
+            // `with_face_backoff_store`/`crate::pipeline::build_face_backoff_store`.
+            face_backoff: Arc::new(FaceBackoffStore::new_in_memory(FaceBackoffConfig::default())),
         }
     }
 
@@ -318,6 +334,23 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
     #[must_use]
     pub fn with_boot_clock_fn(mut self, boot_clock_fn: fn() -> Result<u64, DaemonError>) -> Self {
         self.boot_clock_fn = boot_clock_fn;
+        self
+    }
+
+    /// Replaces the `CLOCK_REALTIME` clock of the escalating face back-off (test hook;
+    /// GitHub #507).
+    #[must_use]
+    pub fn with_unix_clock_fn(mut self, unix_clock_fn: fn() -> Result<u64, DaemonError>) -> Self {
+        self.unix_clock_fn = unix_clock_fn;
+        self
+    }
+
+    /// Shares `store` (the escalating presentation-attack back-off, GitHub #507, #515) with
+    /// the dispatcher. Without it the worker keeps its own, independent store over
+    /// `crate::backoff_store::DEFAULT_STATE_DIR`.
+    #[must_use]
+    pub fn with_face_backoff_store(mut self, store: Arc<FaceBackoffStore>) -> Self {
+        self.face_backoff = store;
         self
     }
 
@@ -677,6 +710,20 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         if self.stop_requested() {
             return self.skip(SkipReason::ShuttingDown);
         }
+        // 9b. Escalating presentation-attack back-off (GitHub #507, #515): a scan that
+        // cannot run must not consume the shared window. Counts spoof vetoes only
+        // (caveat G202-01): an empty room, a passer-by or the owner's own non-match can
+        // never arm it.
+        // An unreadable `CLOCK_REALTIME` skips the tick (fail closed): read as `0`, every
+        // recorded cool-down would look long expired.
+        let Ok(unix_now_ns) = (self.unix_clock_fn)() else {
+            return self.skip(SkipReason::ClockUnavailable);
+        };
+        if let BackoffDecision::CoolingDown { .. } =
+            self.face_backoff.check(candidate.entry.uid, unix_now_ns)
+        {
+            return self.skip(SkipReason::FaceBackoff);
+        }
         // 10. One attempt in the shared limiter, keeping the PAM reserve, stamped with a
         // clock read taken under the policy write lock, right before recording.
         let policy = Arc::clone(&self.pipeline.policy);
@@ -701,7 +748,19 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         self.tracker.mark_scan_started(&candidate.id, attempt_ns);
         self.last_scan_started_ns = Some(attempt_ns);
         let published = self.lock_state.begin_scan(candidate.entry.uid, attempt_ns);
+        let target_uid = candidate.entry.uid;
         let outcome = self.scan(candidate, camera_epoch).await;
+        if outcome == ScanOutcome::SpoofVetoed {
+            // GitHub #507, #515: a presentation-attack veto on the presence path arms the
+            // same escalating back-off as the PAM path, on the blocking pool.
+            let store = Arc::clone(&self.face_backoff);
+            // Never earlier than the gate's instant; the gate's instant when the read fails,
+            // so a failed read never stamps the veto at `0` (it would decay at once).
+            let veto_ns = (self.unix_clock_fn)().map_or(unix_now_ns, |now| now.max(unix_now_ns));
+            drop(tokio::task::spawn_blocking(move || {
+                store.record_veto(target_uid, veto_ns);
+            }));
+        }
         // Lock-screen state (GitHub #380): only an unlock is `Recognized`; a preempted or
         // stopped scan is abandoned; every other outcome collapses into `NotRecognized`.
         let end = match &outcome {

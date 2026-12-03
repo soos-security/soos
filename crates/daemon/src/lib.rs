@@ -3,6 +3,7 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 pub mod account_binding;
+pub mod backoff_store;
 pub mod camera_trust;
 pub mod check_config;
 pub mod config;

@@ -349,6 +349,30 @@ Continuous-coordinate helpers (display overlays and generic crops):
    - Samples within half a pixel of the image replicate the border; regions further out are padded
      with black (zero).
 
+### 2.6.1 Minimum Effective PAD Context Scale (review VPAD-02, GitHub #632)
+
+`pad_crop_window`'s scale cap `min((H - 1) / h, (W - 1) / w, requested)` is silent: a face box
+large enough to push it below the model's trained 2.7× context window still produces a crop,
+just one that strips the bezel of a phone, the edge of a print or the hand holding it — exactly
+the cues PAD relies on. An attacker who brings a screen or print close to the lens therefore
+chooses a crop that is almost the face alone.
+
+`effective_pad_scale(bbox, scale, img_w, img_h) -> Option<f32>` (`crop.rs`) is the single
+source of truth for that cap, computed in `f64` and narrowed to `f32` for public use;
+`pad_crop_window` now calls the same `f64` helper internally, so the cap exists once.
+`VisionPipelineConfig::min_pad_context_scale` (default `DEFAULT_MIN_PAD_CONTEXT_SCALE` = 1.5,
+`crates/vision/src/quality.rs`; `0.0` disables the gate) is checked by both `process_frame`
+and `analyze_frame`, immediately after the face-size check and strictly before any crop, PAD
+or embedding inference: a face box below the floor is rejected with
+`VisionError::FaceTooClose` / `FaceQualityRejection::TooClose`, fail-closed on a non-computable
+geometry or a non-finite scale. `1.5` (not the reviewers' suggested `2.0`) rejects a box taller
+or wider than two thirds of the shipped 640×480 frame while still accepting the box produced by
+a user leaning toward a laptop screen, which a `2.0` floor would reject (a gate that is too
+strict is a lockout, not just a hardening). `crates/daemon/src/consensus.rs` maps
+`FaceTooClose` exactly like `FaceTooSmall`/`FaceBlurred` — an unusable capture, never a
+presentation-attack veto — so a user merely leaning toward the camera cannot arm the escalating
+face back-off of `Docs/POLICY_CRATE.md` §4.1 (fix-design caveat `G202-01`).
+
 ---
 
 ## 3. Performance & Latency Budget (Criterion V5)
@@ -390,3 +414,4 @@ evaluation of a lighter one.
 | **MJB1–MJB6** | Bounded, header-checked MJPEG decoding (GitHub #190) | `mjpeg_bounds_tests::*` (see `AI/VERIFICATION_MATRIX.md`) | ✅ Verified |
 | **PIR1–PIR5** | Format-aware PAD: `Grey` frames pass the fail-closed IR gate and the stricter IR threshold, colour path unchanged (GitHub #169) | `ir_pad_policy_tests::*`, `pipeline_integration_tests::test_169_*` (see `AI/VERIFICATION_MATRIX.md`) | ✅ Verified |
 | **IRA29–IRA35** | Active-illumination lit/unlit cues: shaded head passes, each attack fixture rejected by its cue, fail-closed input and configuration, proptests, zero-I/O invariants (GitHub #431); IRA36–IRA37 calibration on a real IR module pending | `ir_active_cues_tests::*`, `soos-invariants::ir_active_contract::*` (see `AI/VERIFICATION_MATRIX.md`) | ✅ Verified |
+| **FBO8–FBO9** | Minimum effective PAD context scale gate (§2.6.1, review VPAD-02, GitHub #632): a face box too close to preserve the 2.7× PAD context is rejected before any crop/PAD/embedding inference, and `crates/daemon/src/consensus.rs` maps the rejection like `FaceTooSmall`/`FaceBlurred` — never a presentation-attack veto, so it cannot arm the escalating back-off (batch 8, part of #485/#477) | `pad_context_scale_tests::*`, `crates/daemon/tests/consensus_face_too_close_tests.rs::test_g202_01_close_up_face_never_allows_and_never_arms_the_backoff` (see `AI/VERIFICATION_MATRIX.md`) | ✅ Verified |

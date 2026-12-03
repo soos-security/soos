@@ -1540,3 +1540,23 @@ async fn test_pau_kill_switch_engaged_before_unlock_never_unlocks() {
         assert_eq!(fx.logind.unlock_calls(), 0, "{variant}");
     }
 }
+
+fn failing_unix_clock() -> Result<u64, DaemonError> {
+    Err(DaemonError::Clock("injected CLOCK_REALTIME failure".into()))
+}
+
+/// GitHub #507 / post-merge candid review of PR #677 (F2): the escalating face back-off is
+/// keyed on `CLOCK_REALTIME`; when it cannot be read, the presence tick is skipped as
+/// `ClockUnavailable` before any attempt, camera wake or inference, instead of reading the
+/// back-off at instant `0` (where every cool-down looks long expired).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_pau_unix_clock_failure_at_the_backoff_gate_skips_the_scan() {
+    test_clock!(OFFSET, clock);
+    let mut fx = eligible(clock).await;
+    fx.worker = fx.worker.with_unix_clock_fn(failing_unix_clock);
+    assert_eq!(
+        tick_past_grace(&mut fx, &OFFSET).await,
+        PresenceTick::Skipped(SkipReason::ClockUnavailable)
+    );
+    assert_nothing_spent(&fx, "CLOCK_REALTIME failure at the back-off gate");
+}

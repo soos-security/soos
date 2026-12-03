@@ -128,6 +128,10 @@ impl TestPipelineFixture {
             pad_threshold: 0.80,
             target_width: 112,
             target_height: 112,
+            // GitHub #632: the mock detector's centered box is sized for a 640x480
+            // frame while this fixture's mock camera captures a smaller one; the
+            // PAD-context-scale gate is unrelated to what this test exercises.
+            min_pad_context_scale: 0.0,
             ..Default::default()
         };
         let vision = Arc::new(VisionPipeline::new(

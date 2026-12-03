@@ -10,7 +10,7 @@
     reason = "Contractual test suite utilizes direct assertions, unwrap, and indexing"
 )]
 
-use soos_evidence_store::{EvidenceConfig, EvidenceStore, EvidenceStoreError};
+use soos_evidence_store::{EvidenceConfig, EvidenceStore};
 use tempfile::TempDir;
 
 #[test]
@@ -38,24 +38,17 @@ fn test_daily_cap_per_uid_enforced() {
         assert_eq!(store.daily_count(1000, date), i);
     }
 
-    // 11th capture for UID 1000 must be rejected with DailyCapExceeded
+    // 11th capture for UID 1000 (GitHub #571, PPHY-03): the per-UID ring now evicts the
+    // oldest entry of an evictable class instead of refusing outright once a victim exists.
+    // Every prior capture here was written with CapHeadroom::NONE (Observed class, like this
+    // one), so the 11th write evicts capture #1 rather than failing with DailyCapExceeded.
     let res = store.store_snapshot(1000, "repeated_failure", frame, Some(date), None);
-    match res {
-        Err(EvidenceStoreError::DailyCapExceeded {
-            uid,
-            cap,
-            date: err_date,
-        }) => {
-            assert_eq!(uid, 1000);
-            assert_eq!(cap, 10);
-            assert_eq!(err_date, date);
-        }
-        other => {
-            panic!("ACCEPTANCE CRITERION E3 VIOLATION: Expected DailyCapExceeded, got {other:?}")
-        }
-    }
+    assert!(
+        res.is_ok(),
+        "an eviction-eligible write at the cap must succeed, got {res:?}"
+    );
 
-    // Capture count for UID 1000 must remain at 10
+    // Capture count for UID 1000 must remain at 10: an eviction is one file in, one file out.
     assert_eq!(store.daily_count(1000, date), 10);
 
     // UID 1001 must have its own independent quota and succeed
@@ -96,9 +89,12 @@ fn test_custom_daily_cap() {
         .store_snapshot(1000, "fail", b"2", Some(date), None)
         .is_ok());
 
+    // GitHub #571, PPHY-03: the 3rd write at a cap of 2 evicts the oldest same-class
+    // (Observed) entry instead of refusing; the per-UID count stays at the cap.
     let res = store.store_snapshot(1000, "fail", b"3", Some(date), None);
-    assert!(matches!(
-        res,
-        Err(EvidenceStoreError::DailyCapExceeded { .. })
-    ));
+    assert!(
+        res.is_ok(),
+        "an eviction-eligible write at the cap must succeed, got {res:?}"
+    );
+    assert_eq!(store.daily_count(1000, date), 2);
 }

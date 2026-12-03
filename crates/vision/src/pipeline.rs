@@ -10,14 +10,14 @@ use soos_inference_ort::{
 
 use crate::align::align_face_112;
 use crate::color::{convert_to_rgb, convert_to_rgb_cow};
-use crate::crop::crop_pad_context;
+use crate::crop::{crop_pad_context, effective_pad_scale};
 use crate::error::VisionError;
 use crate::ir_liveness::{evaluate_ir_gate, PadInputModality, DEFAULT_IR_PAD_THRESHOLD};
 use crate::matcher::{match_embeddings, MatchResult};
 use crate::pad_fusion::fuse_pad_results;
 use crate::quality::{
     face_size_px, laplacian_variance, passes_min, FaceQualityRejection, DEFAULT_MIN_FACE_WIDTH_PX,
-    DEFAULT_MIN_PAD_CROP_SHARPNESS,
+    DEFAULT_MIN_PAD_CONTEXT_SCALE, DEFAULT_MIN_PAD_CROP_SHARPNESS,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -85,6 +85,11 @@ pub struct VisionPipelineConfig {
     /// accepted before PAD (default [`DEFAULT_MIN_PAD_CROP_SHARPNESS`] = disabled,
     /// GitHub #218). Blurrier crops are rejected with [`VisionError::FaceBlurred`].
     pub min_pad_crop_sharpness: f32,
+    /// Minimum effective PAD context scale (default [`DEFAULT_MIN_PAD_CONTEXT_SCALE`],
+    /// GitHub #632). `0.0` disables the gate; a non-finite value is fail-closed and
+    /// rejects every face. Faces below this floor are rejected with
+    /// [`VisionError::FaceTooClose`].
+    pub min_pad_context_scale: f32,
 }
 
 impl Default for VisionPipelineConfig {
@@ -102,6 +107,7 @@ impl Default for VisionPipelineConfig {
             pad_bbox_scale: 2.7,
             min_face_width_px: DEFAULT_MIN_FACE_WIDTH_PX,
             min_pad_crop_sharpness: DEFAULT_MIN_PAD_CROP_SHARPNESS,
+            min_pad_context_scale: DEFAULT_MIN_PAD_CONTEXT_SCALE,
         }
     }
 }
@@ -448,6 +454,14 @@ impl VisionPipeline {
             return Some(FaceQualityRejection::TooSmall);
         }
 
+        // Pre-PAD context gate (GitHub #632): a close-up strips the 2.7x PAD context.
+        if self
+            .check_pad_context_scale(det, frame.width, frame.height)
+            .is_err()
+        {
+            return Some(FaceQualityRejection::TooClose);
+        }
+
         // The sharpness gate measures the primary PAD crop (upstream geometry, GitHub #213)
         // that the PAD model would score.
         if let Ok(crop) = crop_pad_context(
@@ -497,6 +511,31 @@ impl VisionPipeline {
             Err(VisionError::FaceTooSmall {
                 width_px: size,
                 min_width_px: min,
+            })
+        }
+    }
+
+    /// Pre-PAD context gate (GitHub #632). Fail-closed: a non-computable geometry, a
+    /// non-finite scale or a non-finite threshold rejects the face. `min_pad_context_scale
+    /// == 0.0` disables the gate entirely.
+    fn check_pad_context_scale(
+        &self,
+        detection: &FaceDetection,
+        img_w: u32,
+        img_h: u32,
+    ) -> Result<(), VisionError> {
+        let min = self.config.min_pad_context_scale;
+        if min == 0.0 {
+            return Ok(());
+        }
+        let scale = effective_pad_scale(&detection.box_, self.config.pad_bbox_scale, img_w, img_h)
+            .unwrap_or(f32::NAN);
+        if passes_min(scale, min) {
+            Ok(())
+        } else {
+            Err(VisionError::FaceTooClose {
+                scale,
+                min_scale: min,
             })
         }
     }
@@ -571,6 +610,8 @@ impl VisionPipeline {
 
         // Pre-PAD quality gate (GitHub #218): tiny faces give unreliable PAD scores.
         self.check_face_size(&detection)?;
+        // Pre-PAD context gate (GitHub #632): a close-up strips the 2.7x PAD context.
+        self.check_pad_context_scale(&detection, frame.width, frame.height)?;
 
         let landmarks = detection.landmarks.ok_or(VisionError::MissingLandmarks)?;
 

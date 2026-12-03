@@ -28,7 +28,8 @@ pub mod quality;
 pub use align::{align_face_112, TARGET_LANDMARKS_112};
 pub use color::{convert_to_rgb, convert_to_rgb_cow};
 pub use crop::{
-    crop_and_resize, crop_pad_context, expand_bbox_for_pad, pad_crop_window, PadCropWindow,
+    crop_and_resize, crop_pad_context, effective_pad_scale, expand_bbox_for_pad, pad_crop_window,
+    PadCropWindow,
 };
 pub use error::VisionError;
 pub use ir_active::{
@@ -52,5 +53,5 @@ pub use pipeline::{
 pub use pose::{compute_face_geometry, estimate_head_pose, FaceGeometry, HeadPose};
 pub use quality::{
     laplacian_variance, FaceQualityRejection, DEFAULT_MIN_FACE_WIDTH_PX,
-    DEFAULT_MIN_PAD_CROP_SHARPNESS,
+    DEFAULT_MIN_PAD_CONTEXT_SCALE, DEFAULT_MIN_PAD_CROP_SHARPNESS,
 };

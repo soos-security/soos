@@ -1,82 +1,66 @@
 # Candid Review Report
 
 - **Date**: 2026-12-03
-- **Target Branch**: `fix/face-service-scope-v2`
-- **Base (merge-base)**: `5339f10`
-- **Reviewed-Diff-Fingerprint**: `735247bc69e1defc45639776086b2cd662bc884e2112d984e08976cc7e2fe489`
-- **Review mode**: static only (no cargo build or test was run by the reviewer; the test results quoted in the request were taken as reported, not re-measured).
-- **Audited Files**: `crates/protocol/src/{service.rs,types.rs,lib.rs}`, `crates/pam/src/config.rs`, `crates/daemon/src/{dispatcher.rs,lost_mode.rs,config.rs,account_binding.rs,main.rs,lib.rs,presence/account.rs,presence/switch.rs}`, `crates/admin-cli/src/{lost_mode.rs,gdm.rs,args.rs,main.rs,lib.rs,error.rs}`, `crates/gui/src/onboarding.rs`, `packaging/soos-daemon.service`, `nix/module.nix`, the new and changed tests under `crates/*/tests` and `tests/invariants`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `Docs/{DAEMON,IPC_PROTOCOL,PAM_MODULE}.md`, `AI/walkthroughs/277_face_service_scope.md`.
+- **Target Branch**: `fix/face-backoff-v3`
+- **Base (merge-base)**: `eb69744`
+- **Reviewed-Diff-Fingerprint**: `a99ffc6603f73247f56a2806e16bc6f9da40f69e267a91ec477e06b236c55119`
+- **Audited Files**: the 60 files of `eb69744..HEAD` (policy `face_backoff.rs`/`release_floor.rs`, daemon `backoff_store.rs`/`dispatcher.rs`/`presence/worker.rs`/`pipeline.rs`/`config.rs`/`consensus.rs`/`main.rs`, vision `crop.rs`/`pipeline.rs`/`quality.rs`, evidence-store `store.rs`, pam `lib.rs`, their tests, AI/ and Docs/ files). Deepest pass on the back-off code and on the delta `f1603bc..HEAD`.
+
+Static review only: no cargo build, clippy or test was run. Test results quoted by the requester were not re-verified. This report supersedes the previous one (fingerprint `bd77c1be...`, CHANGES_REQUESTED) in full.
 
 ## 1. Executive Summary
 
-The batch ships six changes: fail-closed disable-flag probing (PAM-02), alias canonicalisation of PAM service names (PAM-03), a shadow password-lock refusal on the `Auth` path (PSTKB-01), a lost-mode latch (PPHY-02), an `[auth] elevation` policy that defaults to `Allow` (DIPC-04), and the matching admin CLI changes.
-
-I found no CRITICAL or MAJOR defect. The MAJOR finding of the earlier review (the latch deleted by systemd on a daemon restart) is fixed in commit a0fbc9a. `RuntimeDirectoryPreserve=yes` is present in `packaging/soos-daemon.service:43` and `nix/module.nix:204`, and an invariant test pins both. The stale-socket path was checked: `bind_socket` already removes a stale socket node, so a preserved `/run/soos` does not break a restart. Every new refusal returns `Unavailable` (PAM maps it to `PAM_IGNORE`), and none of the new code can turn an error into `Allow`. One test assertion changed (unbound template lookup count 0 to 1); it is documented and discussed below. The remaining items are minor or owner-policy questions. Re-review at 81fc1d2: the only change since the previous report is `AI/DECISIONS.md` (a new 2026-12-03 ADR recording the owner rulings on findings 1, 2 and 5, and the walkthrough marker now reading 277); its text was checked against the code and matches.
+The previous MAJOR F1 (cool-down wrapped to 0 from veto 58) and MINOR F2 (`CLOCK_REALTIME` failure read as 0) are fixed correctly and completely. I found no remaining CRITICAL or MAJOR defect. Three non-blocking suggestions remain (clock-step behaviour, store-open clock fallback, ring file name validation).
 
 ## 2. Test Changes (mechanical listing)
 
-Test files touched: `crates/admin-cli/tests/{gdm_flag_path_tests,lost_mode_cli_tests}.rs` (new content), `crates/daemon/tests/{auth_elevation_config_tests,face_service_scope_tests}.rs` (new), `crates/daemon/tests/{presence_account_tests,template_account_binding_tests}.rs` (extended or changed), `crates/pam/tests/config_tests.rs`, `crates/protocol/tests/wire_exclusivity_tests.rs`, `tests/invariants/src/{face_service_scope_contract,daemon_docs_contract,setup_user_phase_contract,lib}.rs`.
-
-Removed or changed checks:
-- `crates/daemon/tests/template_account_binding_tests.rs`: `test_bsto01_unbound_template_keeps_its_behaviour_without_lookup` now asserts `before + 1` lookups instead of `before`. This is a behaviour migration, not a deletion: step 8b''' resolves the owning account once for an unbound (pre-#499) template. It is justified in the file header, in `AI/architect_spec_face_service_scope.md` section 5 and in matrix row FSS6, and it still asserts an exact count (so a second lookup would fail it). It is a change to a previously immutable contract and is recorded as finding 2.
-- `tests/invariants/src/setup_user_phase_contract.rs`: the literal check `flag_dir.join("disabled").exists()` was replaced by two checks (`vec!["disabled".to_string()]` and `service_flag_names(&self.service)` plus `flag_present(...)`). The new checks are no weaker: they pin the global flag name and the fail-closed probe. Justified by PAM-02.
-- `tests/invariants/src/daemon_docs_contract.rs`: table count 10 to 11, adds `AuthConfigFile`. Additive.
-- `crates/protocol/tests/wire_exclusivity_tests.rs`: adds `LostMode` to the strategy. Additive (the line gains a trailing comma).
-- New escape hatches (`#[ignore]`, `should_panic`, tolerance): none found in the added lines.
+Re-run of the step-3 greps on `target/candid_diff.patch`:
+- Removed or changed assertions: `pam_feedback_tests.rs` (two tests merged into one stricter test for #634, same exact text for Deny/Unavailable/ProtocolError), `pam_handle_tests.rs` (`all.len() <= 2` tightened to `== 1`), the evidence-store `daily_cap_*`/`cap_headroom_*` files (`DailyCapExceeded` expectations migrated to eviction expectations, ceiling still asserted; justified by #571), `denial_timing_oracle`/matrix rows (text only). All justified by the cited issues; none is a weakening.
+- `face_service_scope_tests.rs` and the other daemon fixtures: pure addition of `min_pad_context_scale: 0.0` (and the back-off store argument) to shared fixtures; no assertion removed.
+- Delta since `f1603bc`: only additions (`backoff_clock_failure_tests.rs`, two policy tests, one presence test); `4dce84b` replaces a manual modulo with `is_multiple_of`, same semantics.
+- No `#[ignore]`, `should_panic` or new epsilon; the only tolerance is the documented `TOLERANCE_MS` of the timing-oracle measurement.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Latch lifetime across restart: PASS (see summary). I checked that `RuntimeDirectoryPreserve=yes` is the only unit change needed and that the socket guard and stale-socket handling still apply.
-- Peer authorisation of `LostMode` (`dispatcher.rs:1136`): step 6 (`verify_peer_credentials`) already enforces root-or-own-UID before step 6d', so `authorize_lost_mode` is redundant but consistent. PASS.
-- Step order for `Auth` (6b session policy, 6e lost mode, 6f elevation, 7 deadline, 8b''' password lock, 8c reservation): every refusal precedes the rate-limit reservation and any camera wake. PASS.
-- Alias table: exact, case-sensitive; a name merely ending in `-i` is untouched. `service=` module argument override is documented in `Docs/PAM_MODULE.md`. PASS.
-- Password lock: `Locked` is the only refusing state; `Undeterminable` never refuses, so NSS-only and homed accounts keep working. Scenario tried: duplicate shadow line, missing file, directory in place of the file, all `Undeterminable` (covered by tests). PASS. See finding 5 for the `*` marker.
-- Elevation default: `DEFAULT_ELEVATION_POLICY = Allow`, unknown value is a hard config error naming the key and not the value. PASS.
-- Scenario: any `soos`-group member arms the global latch for its own UID. FINDING 1 (owner-policy, non-blocking).
+- F1 fix, `crates/policy/src/face_backoff.rs:196-205`: `1_u64.checked_shl(k)` is `None` only for `k >= 64`, otherwise exactly `2^k`; `base.checked_mul(2^k)` is `None` on any overflow; both map to `u64::MAX`, clamped by `max_cooldown_ns` (which `new()` raises to at least `base`). The sequence is therefore monotonic non-decreasing and capped for every `k` (u32 `k` saturates at 2^32, so `checked_shl` returns `None`, still the cap). Tried base = 30 s, k = 54..4e9: cap. Tried base = 1, k = 63: 2^63 clamped to max. Tried `max < base`: raised. PASS.
+- `base_cooldown_ns == 0` would yield no cool-down, but `config.rs:259` rejects 0 at load and the default is 30 s. PASS.
+- Other readers of the back-off time: `check` (`entry`/`is_decayed` use `saturating_sub`), `record_veto`, `prune`, `decode_state` (`saturating_sub`), `insert_respecting_capacity` (`<=` compare). No other shift or unchecked arithmetic on the time. `retry_after_ns` is clamped to `max_cooldown_ns` in both `check` and `record_veto`. PASS.
+- F2 fix, `dispatcher.rs:1556-1576`: a failed read at the Auth gate returns `Unavailable/InternalError` before any camera wake, so PAM maps it to `PAM_IGNORE` (password still works). The gate's instant is passed to `record_spoof_veto(uid, unix_now_ns)` (`dispatcher.rs:698-705`, call at `:1834`), which uses `now.max(gate)` or the gate on failure, never 0. `presence/worker.rs:719-721` skips the tick as `ClockUnavailable` before an attempt is consumed; `:759` uses the same max/gate idiom. The grep of `unix_now_nanos`/`unix_clock_fn` shows these are the only readers feeding the back-off; no `unwrap_or(0)` remains on that path. PASS.
+- `crates/daemon/src/pipeline.rs:185`: `build_face_backoff_store` still opens the store with `current_unix_nanos().unwrap_or(0)`. With `now = 0` `decode_state` drops nothing (`0.saturating_sub(last) = 0`), so persisted entries are kept: fail-safe direction (see S1).
+- Fail-closed scenario tried: attacker keeps vetoing while the clock read fails: every Auth is `Unavailable` (no scan), every presence tick is skipped, so no veto can be lost or cool-down bypassed. PASS.
+- Eviction (#571, `store.rs`): a victim is removed only after the counter write succeeded (structural test enforces the order); the global cap check is skipped only when a victim exists (file in, file out); a missing or oversize ring only loses eviction, never the cap. Observed writers evict Telemetry first, then the oldest Observed (newest wins by design); Telemetry never evicts Observed. PASS (see S2).
 
 ### PAM Concurrency & Deadlines
-- `crates/pam` gained only `symlink_metadata` calls and one syslog line; no Tokio, threads or new blocking I/O beyond what the old `exists()` did. `crates/protocol` is a pure dependency. PASS.
-- The new probe list is longer by at most two stats. PASS.
+- `crates/pam/src/lib.rs` change is text selection only: no thread, async or blocking change. The new daemon-side gate response is immediate; holds remain bounded by the request deadline. PASS.
 
 ### Panic Safety & Fail-Closed
-- No `unwrap`, `expect`, indexing or `panic!` in the new production code (`service.rs`, `config.rs` PAM part, `lost_mode.rs`, dispatcher additions). Test code is `#[cfg(test)]` with explicit `allow`. PASS.
-- `flag_present`: every stat error other than `NotFound` counts as present, and in PAM that means `PAM_IGNORE` (face disabled), which is fail-closed. `/etc/soos` is installed 0755 (`scripts/install.sh:1127`), so unprivileged PAM hosts (lock screens) can still traverse it and the fail-closed rule does not turn off face for them in the normal install. PASS.
-- Scenario: error to `Allow`. The only new `Verdict::Allow` is the `LostMode` acknowledgement (finding 4); the PAM client sends only `Auth`. PASS with a suggestion.
-- Lost-mode `arm` error: answered `Unavailable/InternalError`, completion error propagated; never a success. PASS.
+- No new `unwrap`/`expect`/indexing in production paths of the diff (`policy`, `daemon` back-off code, `store.rs` ring code use `Option`/`let-else`/saturating ops; mutex poisoning recovered). Every non-Allow reaches `PAM_IGNORE`. No error converted into Allow. PASS.
 
 ### Test Integrity & Anti-Weakening
-- Step 3 listing reviewed (section 2). One migrated assertion, documented (finding 2). New tests cover refusal paths and assert the verdict and reason class (`Unavailable`/`PolicyRefused`), and the default `Allow` behaviour is pinned by a test that would fail if the default flipped. PASS with finding 2.
-- Mocks: password-lock and account-name lookups are injected function pointers; they do not mask a model contract. PASS.
+- New policy tests (veto 57 vs 58 with the default base, monotonic cap over a long sequence): against the old `base.checked_shl(k)` code veto 58 returns 0 (the requester measured "veto 57 gave 900000000000 ns, veto 58 gave 0 ns"); I confirmed by reasoning: `30e9 = 2^10 * 29296875`, so `base << 54` has no bit left in 64 and equals 0. They fail without the fix and pass with it.
+- `backoff_clock_failure_tests.rs`: with `unwrap_or(0)` the gate sees time 0, `check` finds every `cooldown_until > 0` still cooling or no entry (depending on decay), and the first scenario expects `Unavailable/InternalError`, so the old code returns Deny/PadFailed instead (matches the measured failure). The alternating clock (gate succeeds, record fails) makes the old code stamp vetoes at 0, which decay at once (`FIXED_UNIX_NS - 0 > decay`), so the escalation never starts; the test asserts the escalation. `is_multiple_of(2)` over a shared static is only used by one test, which the doc comment states. The presence test expects `Skipped(ClockUnavailable)`; the old code scanned (measured `Scanned(Unlocked)`). All can fail against a plausible wrong implementation. PASS.
 
 ### Memory, Bounds & Secrets
-- Shadow reading reuses `read_source` (`MAX_SHADOW_BYTES`) and `find_shadow_entry` (`MAX_SHADOW_LINES`), `O_NOFOLLOW`; the hash is never copied (test pins the Debug output). PASS.
-- Lookup slots: the legacy-template lookup reuses `LookupSlot` and `ACCOUNT_LOOKUP_TIMEOUT_MS`. PASS.
-- Latch file created with `create_new` (`O_EXCL`, does not follow a pre-planted symlink) and mode 0640 (effective 0600 under the unit's `UMask=0077`); readability by `root:soos` relies on directory traverse only, which `status` uses. PASS.
-- Logs: uid, service name and counts only; no credentials, frames or embeddings. Service name is wire-validated and logged through `%` display only after validation. PASS.
-- Blocking `/etc/shadow` read on a Tokio worker: finding 3.
+- Back-off state file: bounded read, `O_NOFOLLOW`, `create_new` temp mode 0600, fsync, rename, validated directory; tracked UIDs bounded. Logs carry paths, counts and error text only, no frame, embedding or credential. PASS.
 
 ### Supply Chain & Automation
-- No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` change. Unit file and Nix module each gain one directive. PASS.
+- No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or `.githooks/` change in the diff. n/a.
 
 ### English-Only Policy
-- Code, comments, docs and walkthrough are English. One stale marker: finding 6. PASS.
+- Added code, comments, docs, walkthrough 278 and matrix rows are English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-Re-verification of the ADR text added in 81fc1d2 against the code: (a) machine-wide latch and arming by any socket peer for its own UID: `authorize_lost_mode` (`crates/daemon/src/lost_mode.rs:105`) accepts `peer_uid == 0 || peer_uid == requested_uid`, matches; (b) a restart keeps the latch: `RuntimeDirectoryPreserve=yes` at `packaging/soos-daemon.service:43` and `nix/module.nix:204`, matches; (c) the test asserts exactly `before + 1` lookups (`crates/daemon/tests/template_account_binding_tests.rs:292`), matches "0 to exactly 1"; (d) `password_locked: password.starts_with('!') || password.starts_with('*')` (`crates/daemon/src/presence/account.rs:582`), matches the `*`/`!` rule. The "walkthrough TBD" marker is gone (finding 6 fixed).
+No CRITICAL, MAJOR or MINOR finding.
 
-1. **[MINOR, owner-policy, RESOLVED by ruling]** `crates/daemon/src/dispatcher.rs:1136` with `crates/daemon/src/lost_mode.rs:593` — machine-wide latch armable by any `soos` group peer. Owner ruled it stays machine-wide (ADR 2026-12-03 (1)). No action.
-2. **[MINOR, RESOLVED by ruling]** `crates/daemon/tests/template_account_binding_tests.rs:292` — `before + 1` contract amendment, ruled by the owner and recorded (ADR 2026-12-03 (2)); still an exact count. No action.
-3. **[MINOR]** `crates/daemon/src/account_binding.rs:53-70` — `classify(...)` (a synchronous `/etc/shadow` read, bounded by `MAX_SHADOW_BYTES`) runs on the async worker, not in `spawn_blocking`. Small bounded read; consider `spawn_blocking` under the same slot pool. Not blocking.
-4. **[SUGGESTION]** `crates/daemon/src/dispatcher.rs:1767` — the `LostMode` acknowledgement uses `Verdict::Allow` with `ReasonClass::PolicyRefused`; a future client calling `is_allow()` could misread it. A dedicated verdict or reason would remove the ambiguity.
-5. **[MINOR, RESOLVED by ruling]** `crates/daemon/src/presence/account.rs:582` — a `*` password field counts as locked; owner ruled this is intended (ADR 2026-12-03 (3)). No action.
-6. **[MINOR, FIXED]** `AI/DECISIONS.md` walkthrough marker now 277.
+- **[SUGGESTION] S1** `crates/daemon/src/pipeline.rs:185` — `build_face_backoff_store` falls back to `0` when the startup clock read fails. Behaviour is fail-safe (nothing is decayed or dropped), but it is the last `unwrap_or(0)` on the back-off path; consider a `warn!` or a comment saying why 0 is the safe value.
+- **[SUGGESTION] S2** `crates/evidence-store/src/store.rs` (`read_ring`/victim removal, `fs::remove_file(target_dir.join(&victim.filename))`) — the file name read back from the ring file is joined without checking that it contains no `/` or `..`. The ring is root-owned (0600, daemon-written), so this is not exploitable by an unprivileged user; a one-line rejection of names with path separators would make it defence in depth.
+- **[SUGGESTION] S3** `crates/policy/src/face_backoff.rs:185` — `last_veto = max(now, entry.last)` and absolute `cooldown_until` mean a root-initiated forward then backward `CLOCK_REALTIME` step can keep a UID cooling down until the old instant (the gate still refuses until `now >= cooldown_until`; only the reported `retry_after_ns` is clamped). Impact is a face-only lockout of one UID, password unaffected, and requires root; document it next to the `CLOCK_REALTIME` note or clamp `cooldown_until` to `now + max_cooldown_ns`.
+- **[SUGGESTION, owner policy, non-blocking]** the 40/60 s numeric budget and the 3 free / 30 s / 15 min / 1 h defaults of the back-off remain an owner decision (#507), recorded as open in the PR.
 
 ## 5. Final Verdict
 
-No finding is a defect that must be fixed in this PR. Findings 3 and 4 are non-blocking.
-
-What I could not verify (static review only): that the new and changed tests pass or fail as claimed (the 75 pre-existing FHS failures of `soos-invariants --lib` on this NixOS host are taken as reported by the requester), that the CI build with `--all-features` links, that `RuntimeDirectoryPreserve=yes` behaves as expected under a real systemd restart (unit text and invariant test only), and whether other components (for example the remote companion's unlock path) should honour the latch.
+Not verified: build, clippy and test outcomes (static only; the requester's measurements were taken on trust); `tests/invariants` behaviour (75 pre-existing FHS failures reported by the requester); the full text of `AI/VERIFICATION_MATRIX.md` rows beyond FBO11 and the eviction tests beyond the structural reading of `store.rs`; vision `crop.rs`/`pipeline.rs` (#632) were reviewed in the previous pass and not re-audited line by line here.
 
 **VERDICT: APPROVED**

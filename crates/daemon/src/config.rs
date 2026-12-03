@@ -191,6 +191,8 @@ pub struct PipelineConfig {
     /// `[camera.ir_emitter]` (GitHub #378, PR 1 of #353): validated fail-closed at load, `off`
     /// by default. Not driven by this version of `soos-daemon` (split item 4 of #353).
     pub ir_emitter: soos_camera_v4l::IrEmitterSettings,
+    /// Escalating per-UID face back-off tuning (`[pipeline.face_backoff]`, GitHub #507).
+    pub face_backoff: soos_policy::FaceBackoffConfig,
 }
 
 impl PipelineConfig {
@@ -248,6 +250,34 @@ impl PipelineConfig {
                 "[pipeline.evidence] retention_days must be at least 1".into(),
             ));
         }
+
+        // [pipeline.face_backoff] (GitHub #507): a silently disabled security control is
+        // the failure mode this validation exists for. The back-off can still be turned
+        // off, but only by writing a value the operator can see (base_cooldown_secs = 0
+        // is refused here, not silently accepted as "disabled").
+        let fb = &self.face_backoff;
+        if fb.base_cooldown_ns == 0 {
+            return Err(DaemonError::Config(
+                "[pipeline.face_backoff] base_cooldown_secs must be at least 1".into(),
+            ));
+        }
+        if fb.decay_ns == 0 {
+            return Err(DaemonError::Config(
+                "[pipeline.face_backoff] decay_secs must be at least 1".into(),
+            ));
+        }
+        if fb.max_tracked_uids == 0 {
+            return Err(DaemonError::Config(
+                "[pipeline.face_backoff] max_tracked_uids must be at least 1".into(),
+            ));
+        }
+        if fb.max_cooldown_ns < fb.base_cooldown_ns {
+            return Err(DaemonError::Config(
+                "[pipeline.face_backoff] max_cooldown_secs must be at least \
+                 base_cooldown_secs"
+                    .into(),
+            ));
+        }
         Ok(())
     }
 }
@@ -270,6 +300,7 @@ impl Default for PipelineConfig {
             use_mock_camera: false,
             inference_intra_threads: soos_inference_ort::default_intra_threads(),
             ir_emitter: soos_camera_v4l::IrEmitterSettings::default(),
+            face_backoff: soos_policy::FaceBackoffConfig::default(),
         }
     }
 }
@@ -452,6 +483,8 @@ struct PipelineConfigFile {
     #[serde(default)]
     rate_limit: Option<RateLimitConfigFile>,
     inference_intra_threads: Option<usize>,
+    #[serde(default)]
+    face_backoff: Option<FaceBackoffConfigFile>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -474,6 +507,16 @@ struct ThresholdConfigFile {
 struct RateLimitConfigFile {
     max_attempts: Option<u32>,
     window_duration_secs: Option<u64>,
+    max_tracked_uids: Option<usize>,
+}
+
+/// `[pipeline.face_backoff]` (GitHub #507): escalating per-UID face back-off tuning.
+#[derive(Debug, Deserialize)]
+struct FaceBackoffConfigFile {
+    free_vetoes: Option<u32>,
+    base_cooldown_secs: Option<u64>,
+    max_cooldown_secs: Option<u64>,
+    decay_secs: Option<u64>,
     max_tracked_uids: Option<usize>,
 }
 
@@ -797,6 +840,26 @@ impl DaemonConfig {
                 }
                 if let Some(max_uids) = rl.max_tracked_uids {
                     config.pipeline.rate_limit.max_tracked_uids = max_uids;
+                }
+            }
+
+            if let Some(fb) = pipe.face_backoff {
+                if let Some(free_vetoes) = fb.free_vetoes {
+                    config.pipeline.face_backoff.free_vetoes = free_vetoes;
+                }
+                if let Some(secs) = fb.base_cooldown_secs {
+                    config.pipeline.face_backoff.base_cooldown_ns =
+                        secs.saturating_mul(1_000_000_000);
+                }
+                if let Some(secs) = fb.max_cooldown_secs {
+                    config.pipeline.face_backoff.max_cooldown_ns =
+                        secs.saturating_mul(1_000_000_000);
+                }
+                if let Some(secs) = fb.decay_secs {
+                    config.pipeline.face_backoff.decay_ns = secs.saturating_mul(1_000_000_000);
+                }
+                if let Some(max_uids) = fb.max_tracked_uids {
+                    config.pipeline.face_backoff.max_tracked_uids = max_uids;
                 }
             }
         }

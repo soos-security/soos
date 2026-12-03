@@ -11,7 +11,11 @@
 //! with the sequence of its begin, so an early end (a presentation-attack veto stops at the
 //! first capture, a non-match only at the decision budget) is not observable at the locked
 //! screen, and a superseding or preempting scan advances the sequence identically whether the
-//! earlier scan had already ended or not.
+//! earlier scan had already ended or not. Since review VPAD-01 (GitHub #631, remediation
+//! batch 8), the same early end is also not observable on the PAM response-latency path
+//! (`crates/policy/src/release_floor.rs`, `ConnectionDispatcher::hold_denial_until_floor`):
+//! this board closed the oracle on the lock-screen side, the response hold closes it on the
+//! PAM side.
 //!
 //! The board holds per UID only counters and monotonic stamps: nothing biometric, no reason,
 //! no identifier other than the numeric UID. It is clockless (callers pass `now_ns`), never

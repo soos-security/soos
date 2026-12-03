@@ -74,14 +74,14 @@ fn test_clock_stepped_back_does_not_reopen_a_stored_day() {
         .store_snapshot(1000, "fail", b"c", Some(day2), None)
         .unwrap();
 
-    // Back to day 1: both the per-UID counter and the global total come from disk.
+    // Back to day 1: both the per-UID counter and the global total come from disk. GitHub
+    // #571, PPHY-03: at the per-UID cap a same-class (Observed) write now evicts its own
+    // oldest entry ("a") instead of being refused; the global total is unaffected (one
+    // file in, one file out).
     let per_uid = store.store_snapshot(1000, "fail", b"d", Some(day1), None);
     assert!(
-        matches!(
-            per_uid,
-            Err(EvidenceStoreError::DailyCapExceeded { uid: 1000, .. })
-        ),
-        "got {per_uid:?}"
+        per_uid.is_ok(),
+        "a same-class write at the per-UID cap must evict instead of refusing, got {per_uid:?}"
     );
     let global = store.store_snapshot(1002, "fail", b"e", Some(day1), None);
     assert!(
@@ -103,11 +103,14 @@ fn test_per_uid_refusal_does_not_consume_the_global_quota() {
     store
         .store_snapshot(1000, "fail", b"a", Some(date), None)
         .unwrap();
-    let refused = store.store_snapshot(1000, "fail", b"b", Some(date), None);
-    assert!(matches!(
-        refused,
-        Err(EvidenceStoreError::DailyCapExceeded { .. })
-    ));
+    // GitHub #571, PPHY-03: at the per-UID cap a same-class write now evicts instead of
+    // refusing, but the eviction is one file in, one file out, so the global quota this
+    // test is about is unaffected either way.
+    let evicted = store.store_snapshot(1000, "fail", b"b", Some(date), None);
+    assert!(
+        evicted.is_ok(),
+        "a same-class write at the per-UID cap must evict, got {evicted:?}"
+    );
     assert_eq!(store.daily_total(date), 1);
     store
         .store_snapshot(1001, "fail", b"c", Some(date), None)

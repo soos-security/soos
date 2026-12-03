@@ -227,23 +227,15 @@ pub struct PadCropWindow {
     pub height: u32,
 }
 
-/// Computes the PAD context window exactly like upstream Silent-Face-Anti-Spoofing
-/// `CropImage._get_new_box` + `CropImage.crop` (GitHub #213).
-///
-/// With `(x, y, box_w, box_h)` taken from the detector box (`x1`, `y1`, `x2 - x1`, `y2 - y1`):
-/// - the scale is capped by `(img_h - 1) / box_h` and `(img_w - 1) / box_w`;
-/// - the scaled box is centred on the face, shifted inward against `0` and the **last pixel
-///   index** `img_w - 1` / `img_h - 1` (inclusive bounds);
-/// - corners are truncated like Python `int()` and the slice is inclusive (`right + 1`).
+/// Full-precision scale cap shared by [`effective_pad_scale`] and [`pad_crop_window`]
+/// (review VPAD-02, GitHub #632): this is the single source of truth for
+/// `min((img_h - 1) / box_h, (img_w - 1) / box_w, requested)`, computed in `f64` so that
+/// `pad_crop_window`'s pixel-exact geometry is unaffected by the narrowing this function's
+/// public `f32` sibling applies.
 ///
 /// Returns `None` (fail-closed) for zero frame dimensions, non-finite or non-positive box
 /// sizes, or a non-finite / non-positive scale.
-pub fn pad_crop_window(
-    bbox: &BoundingBox,
-    scale: f32,
-    img_w: u32,
-    img_h: u32,
-) -> Option<PadCropWindow> {
+fn effective_pad_scale_f64(bbox: &BoundingBox, scale: f32, img_w: u32, img_h: u32) -> Option<f64> {
     if img_w == 0 || img_h == 0 || !scale.is_finite() || scale <= 0.0 {
         return None;
     }
@@ -265,9 +257,57 @@ pub fn pad_crop_window(
     // nearest 2.7). Widening the f32 would give 2.7000000477 and move a corner across an
     // integer boundary, so the scale is snapped to 6 decimals first.
     let requested = (f64::from(scale) * 1e6).round() / 1e6;
-    let scale = ((src_h - 1.0) / box_h)
-        .min((src_w - 1.0) / box_w)
-        .min(requested);
+    Some(
+        ((src_h - 1.0) / box_h)
+            .min((src_w - 1.0) / box_w)
+            .min(requested),
+    )
+}
+
+/// Effective PAD context scale of a face box, after the upstream cap (review VPAD-02,
+/// GitHub #632).
+///
+/// This is the `scale` that [`pad_crop_window`] actually applies:
+/// `min((img_h - 1) / box_h, (img_w - 1) / box_w, requested)`, where `requested` is `scale`
+/// snapped to 6 decimals exactly as upstream parses it. Returns `None` on the same
+/// fail-closed conditions as [`pad_crop_window`] (zero frame dimension, non-finite or
+/// non-positive box or scale), so a caller that cannot compute the geometry rejects the
+/// capture.
+#[must_use]
+pub fn effective_pad_scale(bbox: &BoundingBox, scale: f32, img_w: u32, img_h: u32) -> Option<f32> {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "Effective PAD context scale is a small positive ratio, well within f32 range"
+    )]
+    effective_pad_scale_f64(bbox, scale, img_w, img_h).map(|s| s as f32)
+}
+
+/// Computes the PAD context window exactly like upstream Silent-Face-Anti-Spoofing
+/// `CropImage._get_new_box` + `CropImage.crop` (GitHub #213).
+///
+/// With `(x, y, box_w, box_h)` taken from the detector box (`x1`, `y1`, `x2 - x1`, `y2 - y1`):
+/// - the scale is capped by `(img_h - 1) / box_h` and `(img_w - 1) / box_w`
+///   ([`effective_pad_scale_f64`], the same cap [`effective_pad_scale`] reports);
+/// - the scaled box is centred on the face, shifted inward against `0` and the **last pixel
+///   index** `img_w - 1` / `img_h - 1` (inclusive bounds);
+/// - corners are truncated like Python `int()` and the slice is inclusive (`right + 1`).
+///
+/// Returns `None` (fail-closed) for zero frame dimensions, non-finite or non-positive box
+/// sizes, or a non-finite / non-positive scale.
+pub fn pad_crop_window(
+    bbox: &BoundingBox,
+    scale: f32,
+    img_w: u32,
+    img_h: u32,
+) -> Option<PadCropWindow> {
+    let scale = effective_pad_scale_f64(bbox, scale, img_w, img_h)?;
+    // Recomputed from the already-validated box: effective_pad_scale_f64 would have
+    // returned None above had any of these been invalid.
+    let (x, y) = (f64::from(bbox.x1), f64::from(bbox.y1));
+    let box_w = f64::from(bbox.x2) - x;
+    let box_h = f64::from(bbox.y2) - y;
+    let src_w = f64::from(img_w);
+    let src_h = f64::from(img_h);
 
     let new_width = box_w * scale;
     let new_height = box_h * scale;

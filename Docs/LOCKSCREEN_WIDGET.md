@@ -45,6 +45,12 @@ There is no "recognized" state: the screen unlocking is the success signal. The 
 failure no earlier than 3.24 s after the scan started and holds it 3 s (`Docs/IPC_PROTOCOL.md`
 §14), so the screen never tells a presentation attack from an ordinary non-match. Transport errors
 look exactly like Idle on the screen; only `--watch` reports `"available":false` for diagnostics.
+Since review VPAD-01 (GitHub #631, remediation batch 8) this indistinguishability holds on the raw
+PAM response too, not only on this board: a face request answered directly over the socket (no
+locker involved) used to return in about one inference for a spoof veto versus near the full
+client budget for a non-match, a timing oracle this widget's own 3.24 s reveal floor never closed
+because it is a lock-screen-side mechanism, independent of the PAM wire response
+(`crates/daemon/src/lock_state.rs` header, `Docs/PAM_MODULE.md` §8).
 
 ## 3. Build and install
 

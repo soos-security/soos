@@ -163,6 +163,9 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
     let enforce_active_session = config.dispatcher.enforce_active_session;
     // One lock-screen state board shared by the PAM path and the presence worker (GitHub #380).
     let lock_state = LockStateBoard::new();
+    // One escalating face back-off store shared by the PAM path and the presence worker
+    // (GitHub #507): a spoof veto on either path escalates the same per-UID cool-down.
+    let face_backoff = soos_daemon::pipeline::build_face_backoff_store(&config.pipeline);
     // Lost-mode latch (security review 2026-11-10, PPHY-02 / GitHub #570): the daemon's own
     // runtime directory, so it latches consistently with a harness daemon that was given a
     // non-default `socket_dir` instead of reaching into the real `/run/soos`.
@@ -175,6 +178,7 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
             .with_expected_embedding_model(EMBEDDING_MODEL_ID)
             .with_lock_state_board(lock_state.clone())
             .with_camera_trust(Arc::clone(&camera_trust))
+            .with_face_backoff_store(Arc::clone(&face_backoff))
             .with_lost_mode(lost_mode.clone())
             .with_auth_config(config.auth),
     );
@@ -260,7 +264,8 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
         )
         .with_expected_embedding_model(EMBEDDING_MODEL_ID)
         .with_lock_state_board(lock_state.clone())
-        .with_camera_trust(Arc::clone(&camera_trust));
+        .with_camera_trust(Arc::clone(&camera_trust))
+        .with_face_backoff_store(Arc::clone(&face_backoff));
         let worker_task = tokio::spawn(worker.run(presence_rx));
         let worker_abort = worker_task.abort_handle();
         // A dead worker never unlocks: a panic is logged once and never respawned.

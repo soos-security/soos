@@ -18,15 +18,19 @@
 
 pub mod decision;
 pub mod error;
+pub mod face_backoff;
 pub mod pad_consensus;
 pub mod rate_limit;
+pub mod release_floor;
 pub mod threshold;
 
 pub use decision::{evaluate_decision, AuthContext, AuthorizationEngine};
 pub use error::PolicyError;
+pub use face_backoff::{BackoffDecision, FaceBackoff, FaceBackoffConfig, FaceBackoffEntry};
 pub use pad_consensus::{
     ConsensusDecision, FrameClass, FrameEvaluation, PadAggregator, PadConsensusConfig,
     DEFAULT_PAD_CONSENSUS_REQUIRED, DEFAULT_PAD_CONSENSUS_WINDOW, MAX_PAD_CONSENSUS_WINDOW,
 };
 pub use rate_limit::{RateLimitConfig, RateLimiter};
+pub use release_floor::{verdict_release_ns, verdict_waits_for_floor};
 pub use threshold::{ThresholdConfig, ThresholdConfigBuilder};
