@@ -80,7 +80,7 @@ logging is initialized; a warning names the key, never its value.
 | `sensor_preference` | string | `prefer_ir` | `prefer_ir`/`ir`, `prefer_rgb`/`rgb`, `any` (case-insensitive); an unknown value keeps the default and is logged as a configuration warning (GitHub #315). |
 | `idle_timeout_secs` | integer (s) | `10` | Inactivity delay before the capture thread drops to its idle rate / standby. |
 | `warmup_frames` | integer | `0` (`DAEMON_DEFAULT_WARMUP_FRAMES`) | Frames discarded after each camera (re)start. The daemon default is the same with and without a config file (GitHub #205); the camera crate's library default of 20 does not apply to the daemon. |
-| `use_mock_camera` | bool | `false` | Simulated camera (development only). |
+| `use_mock_camera` | bool | `false` | Simulated camera (development only). `true` is logged as a startup warning; `[dispatcher] enforce_active_session = false` is reported as a configuration warning at startup and by `--check-config` (GitHub #540). |
 | `models_dir` | path | `/var/lib/soos/models` | Directory holding `manifest.toml` and the attested ONNX models; checksums are verified before the socket opens (fail-closed). |
 | `inference_intra_threads` | integer | ONNX Runtime default (`soos_inference_ort::default_intra_threads()`) | ONNX Runtime intra-op threads per model session (GitHub #252); spin-waiting stays disabled. |
 | `biometrics_dir` | path | `/var/lib/soos/biometrics` | Encrypted templates (`0700 root:root`). |
