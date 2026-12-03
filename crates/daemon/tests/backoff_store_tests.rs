@@ -217,11 +217,10 @@ fn test_foreign_owned_state_dir_degrades_without_panicking_and_never_writes_thro
     let temp = TempDir::new().expect("tempdir");
     let euid = fs::metadata(temp.path()).expect("metadata").uid();
 
+    // Root-conditional, mirrors
+    // crates/biometric-store/tests/directory_validation_tests.rs::test_new_ownership_rule_against_effective_uid:
+    // the foreign-owner branch below is simply not exercised when not running as root.
     if euid != 0 {
-        eprintln!(
-            "skipping foreign-owner assertion: not running as root (euid={euid}), \
-             mirroring crates/biometric-store's root-conditional idiom"
-        );
         return;
     }
 
