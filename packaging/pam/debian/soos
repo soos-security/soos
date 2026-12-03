@@ -4,6 +4,6 @@ Priority: 260
 Conflicts:
 Auth-Type: Primary
 Auth:
-	[success=done default=ignore]	pam_soos.so
+	[success=end default=ignore]	pam_soos.so
 Auth-Initial:
-	[success=done default=ignore]	pam_soos.so
+	[success=end default=ignore]	pam_soos.so

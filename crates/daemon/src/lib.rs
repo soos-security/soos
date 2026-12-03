@@ -17,6 +17,7 @@ pub mod lock_state;
 pub mod log_throttle;
 pub mod logging;
 pub mod mlock;
+pub mod peer_origin;
 pub mod peercred;
 pub mod pipeline;
 pub mod presence;

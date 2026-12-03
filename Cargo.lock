@@ -3639,6 +3639,7 @@ dependencies = [
  "soos-camera-v4l",
  "soos-evidence-store",
  "soos-inference-ort",
+ "soos-pam",
  "soos-policy",
  "soos-protocol",
  "soos-test-fixtures",
