@@ -225,6 +225,8 @@ fn store_evidence_capture(
                 error = %err,
                 "Failed to store intrusion evidence snapshot"
             );
+            // GitHub #528: a refused write (cap reached, disk full) still expires old evidence.
+            crate::pipeline::enforce_evidence_retention(store);
         }
     }
 }
