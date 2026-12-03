@@ -690,9 +690,16 @@ impl ConnectionDispatcher {
 
     /// Records one presentation-attack veto against the escalating face back-off
     /// (GitHub #507), on the blocking pool (the set already used for evidence writes).
-    fn record_spoof_veto(&self, uid: u32) {
+    ///
+    /// `gate_unix_ns` is the `CLOCK_REALTIME` instant read by this request's back-off gate
+    /// (step 8c-1). The veto is stamped with a fresh read when it succeeds (never earlier
+    /// than the gate's), and with the gate's instant when it fails: a failed read never
+    /// stamps the veto at `0`, where it would decay at once and lose the escalation.
+    fn record_spoof_veto(&self, uid: u32, gate_unix_ns: u64) {
         let store = Arc::clone(&self.face_backoff);
-        let unix_now_ns = self.unix_now_nanos().unwrap_or(0);
+        let unix_now_ns = self
+            .unix_now_nanos()
+            .map_or(gate_unix_ns, |now| now.max(gate_unix_ns));
         self.evidence_writes.spawn_blocking(move || {
             store.record_veto(uid, unix_now_ns);
         });
@@ -1543,8 +1550,30 @@ impl ConnectionDispatcher {
             // shared window) and before the camera wake, so a cool-down never turns the
             // camera on. Not held (`hold_denial_until_floor`): it does not depend on what was
             // presented to the camera, no scan has started yet, and holding it would let a
-            // refused peer pin a connection slot for a full deadline each time.
-            let unix_now_ns = self.unix_now_nanos().unwrap_or(0);
+            // refused peer pin a connection slot for a full deadline each time. An unreadable
+            // `CLOCK_REALTIME` fails closed (`Unavailable`/`InternalError`, so `PAM_IGNORE`):
+            // read as `0`, every recorded cool-down would look long expired.
+            let unix_now_ns = match self.unix_now_nanos() {
+                Ok(ns) => ns,
+                Err(err) => {
+                    self.log_rejection(|suppressed| {
+                        warn!(
+                            error = %err,
+                            suppressed,
+                            "Failed to read CLOCK_REALTIME for the face back-off; returning Unavailable"
+                        );
+                    });
+                    let encoded = self.build_response(
+                        req.request_id,
+                        Verdict::Unavailable,
+                        ReasonClass::InternalError,
+                    )?;
+                    return Ok(ResponseOutput {
+                        encoded_response: encoded,
+                        completion_error: None,
+                    });
+                }
+            };
             if let BackoffDecision::CoolingDown {
                 retry_after_ns,
                 vetoes,
@@ -1802,7 +1831,7 @@ impl ConnectionDispatcher {
             // veto arms the escalating face back-off.
             if decision == ConsensusDecision::SpoofVetoed {
                 self.capture_spoof_evidence(pipe, req.uid_hint, spoof_capture);
-                self.record_spoof_veto(req.uid_hint);
+                self.record_spoof_veto(req.uid_hint, unix_now_ns);
             }
 
             if req.service.contains("gdm")

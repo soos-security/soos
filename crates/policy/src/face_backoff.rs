@@ -161,9 +161,10 @@ impl FaceBackoff {
     /// Records one presentation-attack veto and returns the resulting cool-down.
     ///
     /// Escalation: the first `free_vetoes` vetoes return `Allowed`; veto number
-    /// `free_vetoes + 1 + k` yields `min(base_cooldown_ns << k, max_cooldown_ns)`
-    /// (`checked_shl`, so an extreme `k` clamps to `max_cooldown_ns` instead of an
-    /// out-of-range shift or a wraparound).
+    /// `free_vetoes + 1 + k` yields `min(base_cooldown_ns * 2^k, max_cooldown_ns)`,
+    /// computed with a checked multiplication, so any `k` whose product overflows `u64`
+    /// clamps to `max_cooldown_ns`: the cool-down never decreases from one veto to the
+    /// next and never wraps back to zero.
     ///
     /// At capacity, the eviction candidate is the oldest `last_veto_unix_ns` among entries
     /// that are not currently cooling down. If every tracked entry is cooling down, the
@@ -193,9 +194,13 @@ impl FaceBackoff {
             let k = new_vetoes
                 .saturating_sub(self.config.free_vetoes)
                 .saturating_sub(1);
-            self.config
-                .base_cooldown_ns
+            // `base * 2^k`, saturating. Not `base.checked_shl(k)`: that only rejects
+            // `k >= 64` and silently shifts set bits out of the `u64` before that (with the
+            // 30 s default base the result is 0 from `k = 54` on), which turned a long
+            // escalation back into no cool-down at all.
+            1_u64
                 .checked_shl(k)
+                .and_then(|factor| self.config.base_cooldown_ns.checked_mul(factor))
                 .unwrap_or(u64::MAX)
                 .min(self.config.max_cooldown_ns)
         };

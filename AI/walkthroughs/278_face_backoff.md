@@ -6,7 +6,7 @@
   (partial), #530 `EVID-03` (partial), #571 `PPHY-03` (closed), #632 `VPAD-02` (closed),
   #634 `VPADB-01` (closed) — no backlog id (GitHub-only review finding) — **Branch**:
   `fix/face-backoff-v3`
-- **Matrix criteria**: FBO1–FBO10, amended rows LSF3 and PDM3
+- **Matrix criteria**: FBO1–FBO11, amended rows LSF3 and PDM3
 - **ADR**: "[2026-12-03] Escalating Face Back-off and Removal of the PAD Oracles" (amends ADR
   2026-10-13 "Read-Only Lock-Screen State Channel" item (3), the "Combined Evidence Daily
   Caps" ADR, and ADR 2026-10-02 "Presence Auto-Unlock Through logind" item (8) by addition
@@ -179,7 +179,7 @@ sibling assertion in the next test and preserving the same bound, now expressed 
   LOCKSCREEN_WIDGET.md` §2, `Docs/POLICY_CRATE.md` §4.1–4.2 (new), `Docs/VISION_CRATE.md`
   §2.6.1 (new) and its matrix-mapping table.
 - `AI/DECISIONS.md` (new ADR, three amendment annotations), `AI/VERIFICATION_MATRIX.md`
-  (FBO1–FBO10, amended LSF3/PDM3).
+  (FBO1–FBO11, amended LSF3/PDM3).
 
 ## 8. Verification Results
 
@@ -225,3 +225,23 @@ crate this change touches.
   mitigation; waking the camera from `PasswordFailed` is deliberately not implemented.
 - `cargo-deny` and the full `--all-features` workspace test were not run locally on this
   NixOS host; CI is authoritative for both.
+
+## 10. Post-Merge Update (after #675 and #674 landed)
+
+- **Merge**: `main` (`eb69744`) merged into the branch; conflicts kept both sides (dispatcher
+  fields and constructors, `main.rs` wiring, both ADR amendments of the 2026-10-02 presence
+  entry, both matrix components). This walkthrough was renumbered 276 → 278.
+- **Semantic merge fixes**: the shared fixture of `crates/daemon/tests/face_service_scope_tests.rs`
+  (from #674) now sets `min_pad_context_scale: 0.0` like the other shared daemon fixtures
+  (its 640x480 mock box on 320x240 frames tripped the #632 gate; no assertion changed), and
+  `CONFIG_FILE_TABLES` in `tests/invariants/src/daemon_docs_contract.rs` declares 12 entries.
+- **Escalation wrap (MAJOR, fixed)**: `base_cooldown_ns.checked_shl(k)` only rejects
+  `k >= 64`; with the 30 s default every set bit is shifted out from `k = 54` (veto 58), so the
+  cool-down fell back to 0 and a persistent attacker escaped the back-off. Now
+  `base * 2^k` with a checked multiplication (`crates/policy/src/face_backoff.rs`), pinned by
+  `test_default_config_escalation_never_falls_back_to_zero` and
+  `test_non_power_of_two_base_escalation_is_monotonic_up_to_saturation` (both failed first).
+- **Clock failure (MINOR, fixed)**: a failed `CLOCK_REALTIME` read fell back to `0`. The PAM
+  gate now answers `Unavailable`/`InternalError`, the presence gate skips as
+  `ClockUnavailable`, and a veto is stamped with the gate's instant when the later read fails
+  (FBO11; three new tests, all failed first).

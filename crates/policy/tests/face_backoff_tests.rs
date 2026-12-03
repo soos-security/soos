@@ -623,3 +623,68 @@ fn test_entry_fields_are_consistent_after_one_veto() {
         "within the free grace period, no cool-down is active"
     );
 }
+
+/// Drives `vetoes` charged vetoes for one UID at a fixed instant (so `retry_after_ns` equals
+/// the full cool-down of each veto) and returns the cool-down observed after each one
+/// (`0` for `Allowed`).
+fn cooldowns_at_fixed_instant(config: FaceBackoffConfig, vetoes: u32) -> Vec<u64> {
+    const NOW: u64 = 1_000_000_000_000_000_000;
+    let mut backoff = FaceBackoff::new(config);
+    (0..vetoes)
+        .map(|_| match backoff.record_veto(UID, NOW) {
+            BackoffDecision::CoolingDown { retry_after_ns, .. } => retry_after_ns,
+            BackoffDecision::Allowed => 0,
+        })
+        .collect()
+}
+
+/// Asserts that, past the free vetoes, every cool-down is non-zero, never shorter than the
+/// previous one, and never above `max_cooldown_ns`.
+fn assert_escalation_never_falls_back(config: FaceBackoffConfig, cooldowns: &[u64]) {
+    let free = config.free_vetoes as usize;
+    for (i, pair) in cooldowns.windows(2).enumerate() {
+        assert!(
+            pair[1] >= pair[0],
+            "cool-down must never decrease: veto {} gave {} ns, veto {} gave {} ns",
+            i + 1,
+            pair[0],
+            i + 2,
+            pair[1]
+        );
+    }
+    for (i, &cooldown) in cooldowns.iter().enumerate().skip(free) {
+        assert!(
+            cooldown > 0 && cooldown <= config.max_cooldown_ns,
+            "veto {} past the free vetoes must cool down within the cap, got {cooldown} ns",
+            i + 1
+        );
+    }
+}
+
+/// Escalation must clamp, never wrap: with the shipped defaults (30 s base, 15 min cap), a
+/// bare `base << k` shifts every set bit out of the `u64` from `k = 54` on (veto 58), which
+/// `checked_shl` does not detect (it only rejects `k >= 64`), so the cool-down fell back to
+/// zero and a persistent attacker escaped the back-off entirely (post-merge candid review of
+/// PR #677, MAJOR F1).
+#[test]
+fn test_default_config_escalation_never_falls_back_to_zero() {
+    let config = FaceBackoffConfig::default();
+    let cooldowns = cooldowns_at_fixed_instant(config, 200);
+    assert_escalation_never_falls_back(config, &cooldowns);
+    assert_eq!(cooldowns[199], config.max_cooldown_ns);
+}
+
+/// Same rule for a base that is not a power of two and an unbounded cap, where `base << k`
+/// silently drops high bits well before every bit is gone.
+#[test]
+fn test_non_power_of_two_base_escalation_is_monotonic_up_to_saturation() {
+    let config = FaceBackoffConfig {
+        free_vetoes: 1,
+        base_cooldown_ns: 3,
+        max_cooldown_ns: u64::MAX,
+        decay_ns: u64::MAX,
+        max_tracked_uids: 8,
+    };
+    let cooldowns = cooldowns_at_fixed_instant(config, 200);
+    assert_escalation_never_falls_back(config, &cooldowns);
+}

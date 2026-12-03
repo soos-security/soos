@@ -714,7 +714,11 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         // cannot run must not consume the shared window. Counts spoof vetoes only
         // (caveat G202-01): an empty room, a passer-by or the owner's own non-match can
         // never arm it.
-        let unix_now_ns = (self.unix_clock_fn)().unwrap_or(0);
+        // An unreadable `CLOCK_REALTIME` skips the tick (fail closed): read as `0`, every
+        // recorded cool-down would look long expired.
+        let Ok(unix_now_ns) = (self.unix_clock_fn)() else {
+            return self.skip(SkipReason::ClockUnavailable);
+        };
         if let BackoffDecision::CoolingDown { .. } =
             self.face_backoff.check(candidate.entry.uid, unix_now_ns)
         {
@@ -750,7 +754,9 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             // GitHub #507, #515: a presentation-attack veto on the presence path arms the
             // same escalating back-off as the PAM path, on the blocking pool.
             let store = Arc::clone(&self.face_backoff);
-            let veto_ns = (self.unix_clock_fn)().unwrap_or(0);
+            // Never earlier than the gate's instant; the gate's instant when the read fails,
+            // so a failed read never stamps the veto at `0` (it would decay at once).
+            let veto_ns = (self.unix_clock_fn)().map_or(unix_now_ns, |now| now.max(unix_now_ns));
             drop(tokio::task::spawn_blocking(move || {
                 store.record_veto(target_uid, veto_ns);
             }));

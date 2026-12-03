@@ -134,7 +134,18 @@ Escalation at the defaults: vetoes 1–3 free, veto 4 costs 30 s, 5 costs 60 s, 
 costs 240 s, 8 costs 480 s, 9 and beyond cost the 900 s cap — about 4 trials per hour at
 steady state instead of the roughly 43 200 hands-free presentation trials a day the presence
 path allowed before this batch (review DDEC-01 / DPRS-01, GitHub #507, #515; the numeric
-`rate_limit` budget itself stays open, see above).
+`rate_limit` budget itself stays open, see above). The cap holds for every later veto: the
+cool-down is `base * 2^k` with a checked multiplication, so it never decreases and never wraps
+back to zero (a bare `base << k` silently returned `0` from veto 58 on).
+
+On the PAM `Auth` path the gate runs after the attempt reservation and before the camera wake:
+a request refused by a cool-down (`ProtocolError`/`RateLimited`) still costs one attempt of the
+shared `[pipeline.rate_limit]` window, so probing during a cool-down also drains that budget,
+and never turns the camera on. The back-off is keyed on `CLOCK_REALTIME`; when it cannot be
+read, the gate fails closed — the `Auth` is answered `Unavailable`/`InternalError`
+(`PAM_IGNORE`, the password still works) and the presence tick is skipped as
+`clock_unavailable` — and a veto is stamped with the instant the gate read when a later read
+fails, never with `0` (where it would decay at once).
 
 ### 1.5 `[preview]` (camera preview for `soos-gui` and `soos-remote`, GitHub #143, #345)
 

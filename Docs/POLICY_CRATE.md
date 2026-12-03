@@ -123,8 +123,9 @@ capture or an empty-room presence scan (fix-design caveat `G202-01`). The numeri
 mechanism.
 
 - `FaceBackoffConfig::DEFAULT_FREE_VETOES` (3) vetoes cost nothing; veto number
-  `free_vetoes + 1 + k` costs `min(base_cooldown_ns << k, max_cooldown_ns)` (saturating
-  shift: an extreme veto count clamps instead of overflowing), from
+  `free_vetoes + 1 + k` costs `min(base_cooldown_ns * 2^k, max_cooldown_ns)` (checked
+  multiplication: an extreme veto count clamps to the cap; the cool-down never decreases
+  and never wraps back to zero, which a bare `base << k` did from veto 58 on), from
   `DEFAULT_BASE_COOLDOWN_NS` (30 s) up to `DEFAULT_MAX_COOLDOWN_NS` (15 min).
 - `DEFAULT_DECAY_NS` (1 h) of quiet forgets a UID's veto counter.
 - `DEFAULT_MAX_TRACKED_UIDS` (1024) bounds memory; the eviction candidate at capacity is the
