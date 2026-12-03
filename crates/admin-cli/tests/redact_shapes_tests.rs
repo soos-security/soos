@@ -95,3 +95,12 @@ fn test_admn02_logs_output_goes_through_sanitizer() {
     );
     assert!(src.matches("sanitize_log_line(").count() >= 2);
 }
+
+#[test]
+fn test_admn02_review_followups() {
+    // Every cookie of a Cookie header, a Bearer token after several spaces, and tabs kept.
+    let out = default_redact("Cookie: a=one111; b=two222");
+    assert!(!out.contains("one111") && !out.contains("two222"), "{out}");
+    leaks("Bearer   spaced333", "spaced333");
+    assert_eq!(sanitize_log_line("a\tb"), "a\tb");
+}

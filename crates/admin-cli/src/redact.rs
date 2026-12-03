@@ -51,7 +51,7 @@ pub const MIN_BASE64_SECRET_LEN: usize = 40;
 pub fn sanitize_log_line(line: &str) -> String {
     line.chars()
         .map(|c| {
-            if c.is_control()
+            if (c.is_control() && c != '\t')
                 || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
             {
                 '?'
@@ -87,6 +87,7 @@ fn redact_line(line: &str) -> String {
     for key in COMPOUND_SECRET_KEYS {
         result = redact_kv_field(&result, key);
     }
+    result = redact_cookie_header(&result);
 
     // 4. Redact master key and cryptographic key labels
     result = redact_kv_field(&result, "master_key");
@@ -277,6 +278,22 @@ fn redact_kv_field(input: &str, key: &str) -> String {
     out
 }
 
+/// Redacts the whole value of a `Cookie:` / `Set-Cookie:` header (every `name=value` pair up to
+/// the end of the line), since the key-value rule stops at the first `;` (GitHub #496).
+fn redact_cookie_header(input: &str) -> String {
+    let lower = ascii_lowered(input);
+    let Some(pos) = lower.find("cookie:") else {
+        return input.to_string();
+    };
+    let value_start = pos.saturating_add("cookie:".len());
+    let mut out = String::with_capacity(input.len());
+    if let Some(prefix) = input.get(..value_start) {
+        out.push_str(prefix);
+    }
+    out.push_str(" [REDACTED]");
+    out
+}
+
 /// Redacts every `<scheme><credential>` occurrence (`Bearer <token>`, `Basic <b64>`).
 fn redact_auth_scheme(input: &str, scheme: &str) -> String {
     let lower = ascii_lowered(input);
@@ -286,6 +303,14 @@ fn redact_auth_scheme(input: &str, scheme: &str) -> String {
         let token_start = cursor.saturating_add(pos).saturating_add(scheme.len());
         if let Some(prefix) = input.get(cursor..token_start) {
             out.push_str(prefix);
+        }
+        // Extra spaces between the scheme and the credential are kept as they are.
+        let spaces = input.get(token_start..).map_or(0, |rem| {
+            rem.len().saturating_sub(rem.trim_start_matches(' ').len())
+        });
+        let token_start = token_start.saturating_add(spaces);
+        if let Some(gap) = input.get(token_start.saturating_sub(spaces)..token_start) {
+            out.push_str(gap);
         }
         let mut token_len: usize = 0;
         if let Some(rem) = input.get(token_start..) {
