@@ -2,8 +2,8 @@
 
 - **Date**: 2026-12-02
 - **Target Branch**: `fix/pam-stack-and-peer-deadline-v2`
-- **Base (merge-base)**: `5db968c`
-- **Reviewed-Diff-Fingerprint**: `54407235066c12d36a333efd8152250a084166a9b32c8d8f995d3d57a6748c88` (updated after the Phase 6 traceability pass added docs/matrix/ADR/walkthrough files to the diff — see §6)
+- **Base (merge-base)**: `f944682`
+- **Reviewed-Diff-Fingerprint**: `3d36cb1043076cc6fb0fc2133cee477a49d9c2aaf69652cdfc232c87d435abff` (updated after the Phase 6 traceability pass added docs/matrix/ADR/walkthrough files to the diff — see §6)
 - **Audited Files**:
   - `AI/architect_spec_pam_stack_and_peer_deadline.md` (new)
   - `AI/auditor_constraints_pam_stack_and_peer_deadline.md` (new)
@@ -32,6 +32,15 @@
   - `tests/docker/Dockerfile.ubuntu`
   - `tests/docker/pam_rollback_test.sh`
   - `tests/invariants/src/lib.rs`
+
+## 0. Merge of `main` (2026-12-03)
+
+`main` advanced to `f944682` (#676, `pin-project-lite` off the yanked 0.2.17). This branch had
+its own `Cargo.lock` edit, so the lockfile auto-merged and the merge-base moved from `5db968c`
+to `f944682` — both shift the review diff, hence the rebound fingerprint above. The only
+conflict was `AI/candid_review_report.md`, the rolling single-branch review file, resolved in
+favour of this branch's report. No reviewed source, test or packaging file changed as a result
+of the merge; the findings and verdict below stand.
 
 ## 1. Executive Summary
 
