@@ -150,8 +150,10 @@ generated success block (GitHub #574); Arch uses `[success=4 default=ignore]`. S
 - **Disable flags** (checked before any socket activity; a match returns `PAM_IGNORE` silently):
   - `/etc/soos/disabled` — disables every service.
   - `/etc/soos/gdm.disable` — disables every service whose name contains `gdm` (written by `soos-admin gdm disable`).
-  - `/etc/soos/<service>.disable` — disables one service; only honored for names made of `[A-Za-z0-9._-]` that do not start with `.`, so a crafted service name can never reference a path outside `/etc/soos`.
+  - `/etc/soos/<service>.disable` — disables one service; only honored for names made of `[A-Za-z0-9._-]` that do not start with `.`, so a crafted service name can never reference a path outside `/etc/soos`. Since the security review of 2026-11-10 (PAM-03, GitHub #560) a known alias also probes its canonical service's flag: `sudo-i` additionally checks `sudo.disable`, `su-l` additionally checks `su.disable`, and `runuser-l` additionally checks `runuser.disable` (`soos_protocol::service::canonical_service`, the same table `soos-admin gdm`/`soos-daemon` read, so an operator writing `sudo.disable` also disables `sudo -i`).
   - `disabled` and `disable_if_file=<path>` PAM arguments.
+  - Every probe above is **fail closed** (security review 2026-11-10, PAM-02, GitHub #559): the flag file is checked with `symlink_metadata`, not `Path::exists()`, so a dangling symlink, a symlink loop, or a stat error other than "not found" (`EACCES`, `ELOOP`, `ENOTDIR`, `EIO`) counts as the flag being present and disables the service, instead of silently being treated as absent. One diagnostic line (naming the flag path and the `io::ErrorKind`, never a secret) is logged at `LOG_WARNING` when a probe is undeterminable, so the fail-closed path is never silent to an administrator.
+  - **`service=<name>` overrides `PAM_SERVICE`** (above): writing an explicit `service=` module argument on the stack line of an elevation service (`sudo`, `su`, `runuser`, `polkit-1`) defeats the canonicalisation and the `[auth] elevation` policy of `crates/daemon/src/dispatcher.rs` step 6f (DIPC-04, GitHub #512), because the daemon classifies whatever string the module sends. This needs root to configure and is called out here next to the policy so nobody sets it by accident.
 
 ---
 

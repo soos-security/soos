@@ -8,22 +8,40 @@ use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use super::{GLOBAL_DISABLE_FLAG, PRESENCE_DISABLE_FLAG};
+use crate::lost_mode::LostMode;
 
 /// Kill-switch flag files of one directory.
 #[derive(Debug, Clone)]
 pub struct PresenceSwitch {
     dir: PathBuf,
+    /// Runtime flag directory of the lost-mode latch (security review 2026-11-10, PPHY-02 /
+    /// GitHub #570). `None` disables the lost-mode clause of [`PresenceSwitch::is_engaged`],
+    /// which is what every pre-existing test harness wants: a switch built with [`new`] reads
+    /// nothing outside `dir`.
+    runtime_dir: Option<PathBuf>,
 }
 
 impl PresenceSwitch {
     /// Watches the flag files of `dir` (production: `DEFAULT_KILL_SWITCH_DIR`).
     #[must_use]
     pub const fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            runtime_dir: None,
+        }
+    }
+
+    /// Also stops presence when the lost-mode latch under `dir` is armed (production: the
+    /// daemon's socket runtime directory, `/run/soos`).
+    #[must_use]
+    pub fn with_runtime_dir(mut self, dir: PathBuf) -> Self {
+        self.runtime_dir = Some(dir);
+        self
     }
 
     /// `true` when `<dir>/disabled` or `<dir>/presence.disable` exists as any entry (a
-    /// dangling symlink counts), and on any stat error other than `NotFound` (fail closed).
+    /// dangling symlink counts), on any stat error other than `NotFound` (fail closed), or
+    /// when the lost-mode latch of [`PresenceSwitch::with_runtime_dir`] is armed.
     /// Re-evaluated on every call.
     #[must_use]
     pub fn is_engaged(&self) -> bool {
@@ -35,5 +53,9 @@ impl PresenceSwitch {
                     Err(err) => err.kind() != ErrorKind::NotFound,
                 },
             )
+            || self
+                .runtime_dir
+                .as_ref()
+                .is_some_and(|dir| LostMode::new(dir.clone()).is_engaged())
     }
 }

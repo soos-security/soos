@@ -96,7 +96,9 @@ impl Feature {
                 "While your session is locked, soos-daemon looks for your face every few \
                  seconds and unlocks the session when it is verified, without a keypress. The \
                  PC then opens whenever you are in front of it, even if you did not mean to \
-                 use it."
+                 use it. Presence does not run your lock screen's own PAM stack, so a second \
+                 factor you configured there (a security key, a one-time code) is not asked \
+                 for; presence unlock stops if an administrator arms lost mode."
             }
             Self::PhoneCompanion => {
                 "A small service in your user session shows the lock state of this PC on your \

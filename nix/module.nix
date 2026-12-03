@@ -199,6 +199,9 @@ in
 
         RuntimeDirectory = "soos";
         RuntimeDirectoryMode = "0750";
+        # Keep /run/soos across a daemon stop or restart: it holds the lost-mode
+        # latch, which only root or a reboot may clear (PPHY-02, GitHub #570).
+        RuntimeDirectoryPreserve = "yes";
         StateDirectory = "soos";
         StateDirectoryMode = "0755";
         ReadWritePaths = [ "/var/lib/soos" "/run/soos" ];

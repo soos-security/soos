@@ -73,6 +73,42 @@ pub enum Commands {
 
     /// Read-only PAM stack checks (GitHub #574).
     Pam(PamArgs),
+
+    /// Lost mode: stop face authentication and presence unlock until an administrator
+    /// clears it (security review 2026-11-10, PPHY-02 / GitHub #570).
+    LostMode(LostModeArgs),
+}
+
+/// Arguments for the `lost-mode` command (security review 2026-11-10, PPHY-02 / GitHub #570).
+#[derive(Parser, Debug, Clone)]
+pub struct LostModeArgs {
+    /// Action to perform.
+    #[command(subcommand)]
+    pub action: LostModeAction,
+}
+
+/// `lost-mode` actions.
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum LostModeAction {
+    /// Report whether the latch is armed (read-only; any user in group `soos`).
+    Status {
+        /// Daemon runtime directory holding the latch (a tempdir in tests).
+        #[arg(long, default_value = crate::lost_mode::DEFAULT_RUNTIME_FLAG_DIR)]
+        runtime_dir: PathBuf,
+    },
+    /// Arm the latch: stops face authentication and presence unlock (needs root — the
+    /// runtime directory is `0750 root:soos`).
+    Arm {
+        /// Daemon runtime directory holding the latch (a tempdir in tests).
+        #[arg(long, default_value = crate::lost_mode::DEFAULT_RUNTIME_FLAG_DIR)]
+        runtime_dir: PathBuf,
+    },
+    /// Clear the latch, restoring face authentication and presence unlock (needs root).
+    Clear {
+        /// Daemon runtime directory holding the latch (a tempdir in tests).
+        #[arg(long, default_value = crate::lost_mode::DEFAULT_RUNTIME_FLAG_DIR)]
+        runtime_dir: PathBuf,
+    },
 }
 
 /// Arguments for the `pam` command (GitHub #574).

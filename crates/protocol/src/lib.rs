@@ -43,6 +43,7 @@
 
 pub mod codec;
 pub mod message;
+pub mod service;
 pub mod types;
 
 pub use codec::{decode, encode};

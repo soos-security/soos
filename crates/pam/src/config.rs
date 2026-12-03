@@ -1,6 +1,6 @@
 //! PAM module argument parsing and runtime configuration.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Default socket path for the privileged background daemon.
 pub const DEFAULT_SOCKET_PATH: &str = "/run/soos/daemon.sock";
@@ -108,43 +108,89 @@ impl PamConfig {
     /// Returns true if PAM authentication is explicitly disabled for this service or globally.
     ///
     /// Checked flags (all under [`PamConfig::flag_dir`], `/etc/soos` by default):
-    /// `disabled` (global), `gdm.disable` (any service whose name contains `gdm`) and
-    /// `<service>.disable` (only for service names made of `[A-Za-z0-9._-]` that do not
-    /// start with `.`, so a crafted name can never reach outside the flag directory).
+    /// `disabled` (global), `gdm.disable` (any service whose name contains `gdm`),
+    /// `<service>.disable` and, when the service is a known alias (`sudo-i`, `su-l`,
+    /// `runuser-l`, security review 2026-11-10, PAM-03 / GitHub #560), the canonical name's
+    /// `<canonical>.disable` too (only for service names made of `[A-Za-z0-9._-]` that do
+    /// not start with `.`, so a crafted name can never reach outside the flag directory).
+    ///
+    /// Every probe is [`flag_present`] (fail closed on a stat error other than `NotFound`,
+    /// security review 2026-11-10, PAM-02 / GitHub #559): a dangling symlink, a symlink
+    /// loop, a flag directory that is not a directory, or a parent the PAM host cannot
+    /// traverse now disables face authentication instead of silently keeping it enabled.
     pub fn is_disabled(&self) -> bool {
         if self.disabled {
             return true;
         }
 
-        // Check global disable flag
-        if self.flag_dir.join("disabled").exists() {
-            return true;
-        }
-
         // Check custom disable file if provided
         if let Some(ref path) = self.disable_file {
-            if path.exists() {
+            if flag_present(path) {
                 return true;
             }
         }
 
-        // Check service-specific disable flag for GDM (gdm-password, gdm-fingerprint, ...)
-        if self.service.contains("gdm") && self.flag_dir.join("gdm.disable").exists() {
-            return true;
-        }
-
-        // Check the generic per-service flag
-        if is_flag_safe_service_name(&self.service)
-            && self
-                .flag_dir
-                .join(format!("{}.disable", self.service))
-                .exists()
-        {
-            return true;
-        }
-
-        false
+        service_flag_names(&self.service)
+            .iter()
+            .any(|name| flag_present(&self.flag_dir.join(name)))
     }
+}
+
+/// `true` when `path` exists as any directory entry, **and** on every stat error other than
+/// `NotFound` (fail closed, security review 2026-11-10, PAM-02 / GitHub #559).
+///
+/// `symlink_metadata` does not follow the final path component, so a dangling symlink or a
+/// symlink loop counts as present. `Path::exists()` (the former rule) returns `false` on
+/// `EACCES`, `ELOOP`, `ENOTDIR` and `EIO`, which silently kept face authentication enabled
+/// whenever an unprivileged PAM host could not stat the operator's kill switch. Byte-for-byte
+/// the rule of `soos_daemon::presence::switch::PresenceSwitch::is_engaged`. Re-evaluated on
+/// every call; no cache, so a TOCTOU swap of the entry is observed on the next probe.
+///
+/// When the probe is undeterminable (any error other than `NotFound`), one diagnostic line
+/// is logged through [`crate::syslog::log_warning`] naming the flag path and the
+/// `io::ErrorKind`, so the fail-closed path is never silent to an administrator who expected
+/// the flag to be absent. No secret and no caller-controlled payload is ever in that line:
+/// `path` is only ever a fixed name under [`PamConfig::flag_dir`] or [`DEFAULT_FLAG_DIR`].
+#[must_use]
+pub fn flag_present(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) => {
+            crate::syslog::log_warning(&format!(
+                "disable-flag probe of '{}' could not be resolved ({}); treating the flag as \
+                 present and disabling face authentication (fail closed)",
+                path.display(),
+                err.kind()
+            ));
+            true
+        }
+    }
+}
+
+/// Every flag file name [`PamConfig::is_disabled`] probes for `service`, in order:
+/// `disabled`, then `gdm.disable` when `service` contains `gdm`, then `<service>.disable`
+/// (when the name is flag-safe), then `<canonical>.disable` when the canonical name differs
+/// from `service` (security review 2026-11-10, PAM-03 / GitHub #560). Unsafe stems are
+/// skipped, never joined to the flag directory.
+#[must_use]
+pub fn service_flag_names(service: &str) -> Vec<String> {
+    let mut names = vec!["disabled".to_string()];
+
+    if service.contains("gdm") {
+        names.push("gdm.disable".to_string());
+    }
+
+    if is_flag_safe_service_name(service) {
+        names.push(format!("{service}.disable"));
+    }
+
+    let canonical = soos_protocol::service::canonical_service(service);
+    if canonical != service && is_flag_safe_service_name(canonical) {
+        names.push(format!("{canonical}.disable"));
+    }
+
+    names
 }
 
 /// True when `name` can be used verbatim as a flag file stem inside the flag directory.

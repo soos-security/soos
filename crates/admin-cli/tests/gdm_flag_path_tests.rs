@@ -230,3 +230,104 @@ fn test_pstkc01_cli_disable_refuses_flag_outside_module_dir() {
     );
     assert!(!flag.exists(), "nothing written");
 }
+
+// ---------------------------------------------------------------------------
+// Batch 9 extension (GitHub #486/#559/#560): the parity test above is extended
+// (never altered) with the alias family rule and the fail-closed probe rule,
+// so `module_disabled` and `PamConfig::is_disabled` keep agreeing after both
+// fixes land in the same PR.
+// ---------------------------------------------------------------------------
+
+/// PFL5 — PAM-03 (GitHub #560): `module_flag_names` includes the canonical service's flag
+/// for a known alias, exactly like `pam_soos::config::service_flag_names`.
+#[test]
+fn test_pstkc01_module_flag_names_includes_canonical_alias() {
+    assert_eq!(
+        module_flag_names("sudo-i"),
+        vec!["disabled", "sudo-i.disable", "sudo.disable"]
+    );
+    assert_eq!(
+        module_flag_names("su-l"),
+        vec!["disabled", "su-l.disable", "su.disable"]
+    );
+    assert_eq!(
+        module_flag_names("runuser-l"),
+        vec!["disabled", "runuser-l.disable", "runuser.disable"]
+    );
+    // Already canonical: no duplicate.
+    assert_eq!(module_flag_names("sudo"), vec!["disabled", "sudo.disable"]);
+}
+
+/// PFL5 — admin-cli and the PAM module agree on every alias service and every flag,
+/// including the case where only the canonical flag is present.
+#[test]
+fn test_pstkc01_alias_services_agree_with_module() {
+    for (alias, canonical) in [("sudo-i", "sudo"), ("su-l", "su"), ("runuser-l", "runuser")] {
+        for flag in [format!("{alias}.disable"), format!("{canonical}.disable")] {
+            let f = fixture();
+            fs::write(f.flag_dir.join(&flag), "disabled\n").unwrap();
+            assert_eq!(
+                module_disabled(&f.flag_dir, Some(alias)),
+                module_says_disabled(&f.flag_dir, alias),
+                "alias {alias}, flag {flag}"
+            );
+            assert!(
+                module_disabled(&f.flag_dir, Some(alias)),
+                "alias {alias} must be disabled by {flag}"
+            );
+        }
+    }
+}
+
+/// PFL6 — PAM-02 (GitHub #559): a dangling symlink flag disables in admin-cli exactly as it
+/// does in the PAM module (fail closed, real filesystem fixture, no mocking).
+#[test]
+fn test_pstkc01_dangling_symlink_flag_agrees_with_module() {
+    let f = fixture();
+    std::os::unix::fs::symlink(
+        f.flag_dir.join("never-exists"),
+        f.flag_dir.join("sddm.disable"),
+    )
+    .unwrap();
+    assert_eq!(
+        module_disabled(&f.flag_dir, Some("sddm")),
+        module_says_disabled(&f.flag_dir, "sddm"),
+    );
+    assert!(
+        module_disabled(&f.flag_dir, Some("sddm")),
+        "a dangling symlink flag must disable (fail closed)"
+    );
+    assert!(
+        !get_gdm_status(&f.pam_dir.join("sddm"), &f.flag_dir.join("sddm.disable")).enabled,
+        "gdm status must agree with the module on a dangling symlink flag"
+    );
+}
+
+/// PFL6 — an `ENOTDIR` flag directory (the directory configured as the flag dir is actually
+/// a regular file) disables in admin-cli exactly as it does in the PAM module.
+#[test]
+fn test_pstkc01_enotdir_flag_dir_agrees_with_module() {
+    let dir = tempdir().unwrap();
+    let not_a_dir = dir.path().join("flags-is-a-file");
+    fs::write(&not_a_dir, "").unwrap();
+    assert_eq!(
+        module_disabled(&not_a_dir, Some("sddm")),
+        module_says_disabled(&not_a_dir, "sddm"),
+    );
+    assert!(
+        module_disabled(&not_a_dir, Some("sddm")),
+        "an ENOTDIR flag dir must disable (fail closed)"
+    );
+}
+
+/// PFL6 — absence of every flag still reports enabled in both; the fail-closed rule must not
+/// over-trigger on the ordinary case.
+#[test]
+fn test_pstkc01_no_flags_present_agrees_enabled() {
+    let f = fixture();
+    assert_eq!(
+        module_disabled(&f.flag_dir, Some("sddm")),
+        module_says_disabled(&f.flag_dir, "sddm"),
+    );
+    assert!(!module_disabled(&f.flag_dir, Some("sddm")));
+}

@@ -4312,3 +4312,10 @@ mod repo_hygiene_contract;
 /// AI/architect_spec_agent_build_guide.md; rows BL1-BL6).
 #[cfg(all(test, unix))]
 mod build_loop_contract;
+
+/// Per-service face scoping, fail-closed PAM kill switches, the alias family rule, the
+/// shadow password-lock refusal and the lost-mode latch (GitHub #486, security review
+/// 2026-11-10 batch 9; refs #512, #559, #560, #570, #579; spec
+/// AI/architect_spec_face_service_scope.md).
+#[cfg(all(test, unix))]
+mod face_service_scope_contract;

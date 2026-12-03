@@ -2035,9 +2035,19 @@ fn test_srp1_rescue_kill_switch_matches_pam_and_daemon() {
         KILL_SWITCH_READ_PATH,
         "setup.sh and pam_soos.so agree"
     );
+    // Security review 2026-11-10, PAM-02 / GitHub #559: the probe is fail closed
+    // (`flag_present`, `symlink_metadata` + `ErrorKind::NotFound`), not `Path::exists()`.
+    // `"disabled"` is still the first flag name `service_flag_names` returns for every
+    // service, and `is_disabled` still probes every name it returns under `flag_dir`.
     assert!(
-        pam.contains("self.flag_dir.join(\"disabled\").exists()"),
-        "pam_soos.so checks <flag_dir>/disabled"
+        pam.contains("vec![\"disabled\".to_string()]"),
+        "pam_soos.so's service_flag_names must still start from the global \"disabled\" flag"
+    );
+    assert!(
+        pam.contains("service_flag_names(&self.service)")
+            && pam.contains(".any(|name| flag_present(&self.flag_dir.join(name)))"),
+        "pam_soos.so's is_disabled must probe every name of service_flag_names (which \
+         includes \"disabled\") under flag_dir, fail closed through flag_present"
     );
     let mut assignments = Vec::new();
     for entry in fs::read_dir(workspace_root().join("crates/pam/src"))

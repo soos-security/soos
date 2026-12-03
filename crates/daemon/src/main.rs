@@ -17,6 +17,7 @@ use soos_daemon::dispatcher::ConnectionDispatcher;
 use soos_daemon::health::HealthState;
 use soos_daemon::lock_state::LockStateBoard;
 use soos_daemon::logging::init_logging;
+use soos_daemon::lost_mode::LostMode;
 use soos_daemon::pipeline::{initialize_pipeline, warmed_inference_gate, EMBEDDING_MODEL_ID};
 use soos_daemon::presence::account::SystemAccountGuard;
 use soos_daemon::presence::display::SysfsDisplayProbe;
@@ -162,6 +163,10 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
     let enforce_active_session = config.dispatcher.enforce_active_session;
     // One lock-screen state board shared by the PAM path and the presence worker (GitHub #380).
     let lock_state = LockStateBoard::new();
+    // Lost-mode latch (security review 2026-11-10, PPHY-02 / GitHub #570): the daemon's own
+    // runtime directory, so it latches consistently with a harness daemon that was given a
+    // non-default `socket_dir` instead of reaching into the real `/run/soos`.
+    let lost_mode = LostMode::new(config.socket.socket_dir.clone());
     let dispatcher = Arc::new(
         ConnectionDispatcher::with_pipeline(config.dispatcher, health.clone(), components)
             .with_inference_gate(inference_gate)
@@ -169,7 +174,9 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
             .with_peer_limits(config.peer_limits)
             .with_expected_embedding_model(EMBEDDING_MODEL_ID)
             .with_lock_state_board(lock_state.clone())
-            .with_camera_trust(Arc::clone(&camera_trust)),
+            .with_camera_trust(Arc::clone(&camera_trust))
+            .with_lost_mode(lost_mode.clone())
+            .with_auth_config(config.auth),
     );
 
     let (listener, socket_guard) = bind_socket(&config.socket).await?;
@@ -245,7 +252,8 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
             config.presence.clone(),
             ZbusLogind::new(),
             SysfsDisplayProbe::new(PathBuf::from(DEFAULT_DRM_SYSFS_DIR)),
-            PresenceSwitch::new(PathBuf::from(DEFAULT_KILL_SWITCH_DIR)),
+            PresenceSwitch::new(PathBuf::from(DEFAULT_KILL_SWITCH_DIR))
+                .with_runtime_dir(lost_mode.dir().to_path_buf()),
             SystemAccountGuard::new(),
             presence_components,
             presence_gate,
