@@ -29,11 +29,12 @@ pub use rekey::{
     PlainKeyCustody, RotationKeyCustody, STAGED_KEY_SUFFIX,
 };
 pub use snapshot::{
-    EvidenceRecord, RetentionReport, SnapshotMigrationFailure, SnapshotMigrationReport,
-    SnapshotResult,
+    format_date_from_timestamp, EvidenceRecord, RetentionReport, SnapshotMigrationFailure,
+    SnapshotMigrationReport, SnapshotResult,
 };
 pub use store::{
     CapHeadroom, EvidenceStore, SnapshotClass, TempSweepReport, DAILY_COUNT_FILE_PREFIX,
-    DAILY_RING_FILE_PREFIX, EVIDENCE_LOCK_TIMEOUT, FRAME_SNAPSHOT_EXTENSION, MAX_KEY_PROBE_ENTRIES,
-    MAX_TEMP_SWEEP_REMOVALS, MAX_VALID_UID, OPAQUE_SNAPSHOT_EXTENSION, TEMP_SWEEP_MIN_AGE,
+    DAILY_RING_FILE_PREFIX, EVIDENCE_LOCK_TIMEOUT, FRAME_SNAPSHOT_EXTENSION,
+    FUTURE_PARTITION_TOLERANCE_DAYS, MAX_KEY_PROBE_ENTRIES, MAX_TEMP_SWEEP_REMOVALS, MAX_VALID_UID,
+    OPAQUE_SNAPSHOT_EXTENSION, TEMP_SWEEP_MIN_AGE,
 };

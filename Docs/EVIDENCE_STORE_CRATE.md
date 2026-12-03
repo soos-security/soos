@@ -11,7 +11,7 @@ The `soos-evidence-store` crate provides local, authenticated, AES-256-GCM encry
 - **Symlink Traversal Prevention**: Pre-creation and pre-write `symlink_metadata` inspections reject symbolic links targeting base or date directories, blocking symlink redirection attacks.
 - **Concurrent Rotation File Locking**: Retention rotation synchronizes across threads and daemon instances via exclusive RAII `nix::fcntl::Flock` on the evidence base directory.
 - **POSIX UID Bounds Validation**: Validates user identifiers against `MAX_VALID_UID = 2_147_483_647`, rejecting negative values cast to unsigned (sign bit set) and sentinel invalid UIDs (`(uid_t)-1`).
-- **Automated 7-Day Retention Rotation**: Scheduled cleanup purging dated directories older than the configured retention threshold (default: 7 days).
+- **Automated 7-Day Retention Rotation**: Scheduled cleanup purging dated directories older than the configured retention threshold (default: 7 days). `soos-daemon` runs it at startup, every hour and after a refused write, not only after a new snapshot (GitHub #528).
 - **Per-UID Daily Quotas**: Configurable daily cap (default: 10 snapshots per UID per day) to prevent disk exhaustion attacks.
 - **Zero Network Transmission**: Crate contains zero network dependencies (`std::net`, `tokio::net`, `reqwest`), strictly confining evidence to local disk.
 - **Memory Zeroization**: Cryptographic keys implement `Zeroize` and `ZeroizeOnDrop`; decrypted plaintext buffers, the CBOR plaintext built before encryption and the reconstructed RGB image use `zeroize::Zeroizing`; the frame payload of an `EvidenceRecord` (`FrameBytes`) is zeroized on drop and redacted from `Debug`.
@@ -363,6 +363,14 @@ create the key only when `enabled` is set (GitHub #312, row SKE7).
 let report = store.rotate_retention("2026-09-14")?;
 println!("Pruned {} expired date directories", report.directories_pruned);
 ```
+
+`rotate_retention_today()` runs the same pass against the current UTC date. `soos-daemon`
+calls it through `pipeline::enforce_evidence_retention` once at startup, every
+`EVIDENCE_RETENTION_INTERVAL` (one hour), after every stored snapshot and after a refused
+write (daily cap reached, disk full), whether or not capture is enabled, so frames written
+while capture was enabled still expire (GitHub #528, `EVID-01`). A partition dated more than
+`FUTURE_PARTITION_TOLERANCE_DAYS` (one day) after the current date, written while the clock was
+stepped forward, is deleted too instead of being kept until the wall clock passes it.
 
 ### 4.6 Orphaned Temporary File Sweep (GitHub #291)
 

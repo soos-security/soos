@@ -156,6 +156,22 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
     // the dispatcher (same camera, store, rate limiter and single inference slot).
     let presence_components = components.clone();
     let trust_camera = Arc::clone(&components.camera);
+    // GitHub #528: expire evidence on a timer, not only after a new snapshot is written. The
+    // pass takes a blocking `flock`, so it runs on the blocking pool.
+    let retention_store = Arc::clone(&components.evidence_store);
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(soos_daemon::pipeline::EVIDENCE_RETENTION_INTERVAL);
+        // The first tick fires at once; startup retention already ran in initialize_pipeline.
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            let store = Arc::clone(&retention_store);
+            let _ = tokio::task::spawn_blocking(move || {
+                soos_daemon::pipeline::enforce_evidence_retention(&store);
+            })
+            .await;
+        }
+    });
     // One camera trust shared by the PAM path, the presence worker and the re-arm monitor
     // (GitHub #491).
     let camera_trust = Arc::new(CameraTrust::new());
