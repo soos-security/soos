@@ -3,7 +3,7 @@
 - **Date**: 2026-12-03
 - **Target Branch**: `fix/face-elevation-default`
 - **Base (merge-base)**: `origin/main` merge-base (see `--prepare`)
-- **Reviewed-Diff-Fingerprint**: `18374813728112090571b3fa0959bdae1b75a3d7d0538b1b201de1bcdc452e02`
+- **Reviewed-Diff-Fingerprint**: `4becc84a1f2d91c106fece7e671360eedbb047fee03546d24c8cd8c1c722fee7`
 - **Audited Files**: AI/ARCHITECTURE.md, AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/walkthroughs/279_face_elevation_default.md, Docs/DAEMON.md, Docs/NETWORK_LOCK.md, Docs/NIXOS.md, README.md, crates/daemon/src/config.rs, crates/daemon/src/dispatcher.rs, crates/gui/src/onboarding.rs, 24 files under crates/daemon/tests/ (including auth_elevation_config_tests.rs and face_service_scope_tests.rs), tests/invariants/src/face_service_scope_contract.rs, tests/physical/screensaver_test.md
 
 ## 1. Executive Summary
@@ -59,3 +59,7 @@ All added text is English. A few em dashes in docs match the existing style. PAS
 
 ## 5. Final Verdict
 **VERDICT: APPROVED**
+
+## Post-review note
+
+The three MINOR findings (matrix FSS12 prose, FaceMatch assertion in the TOML opt-in test, stale default in the architect spec) were fixed in commit a05f882 after this review; the fingerprint above is of the final diff and the verdict is unchanged.
