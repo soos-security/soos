@@ -980,17 +980,36 @@ display_manager() {
 }
 
 tailscale_version() {
-    local out=""
+    local out="" line daemon="" first=""
     if ! command -v tailscale >/dev/null 2>&1; then
         printf 'not installed'
         return 0
     fi
-    # Read-only: `tailscale version` is the only Tailscale command setup ever runs.
-    # The whole (short) output is read, then cut to its first line: an early-closing
-    # pipe reader would turn a SIGPIPE into a lost version under pipefail.
-    out="$(run_bounded "${QUERY_TIMEOUT_S}" tailscale version 2>/dev/null)" || out=""
-    out="$(clean_value "${out%%$'\n'*}")"
-    printf '%s' "${out:-unknown}"
+    # Read-only: `tailscale version` is the only Tailscale command setup ever runs. The
+    # `--daemon` form also reports the running tailscaled, which is what strips the forged
+    # identity headers (GitHub #630): its version is the one compared with the floor. The
+    # whole (short) output is read: an early-closing pipe reader would turn a SIGPIPE into a
+    # lost version under pipefail.
+    out="$(run_bounded "${QUERY_TIMEOUT_S}" tailscale version --daemon 2>/dev/null)" || out=""
+    while IFS= read -r line; do
+        [[ -z "${first}" ]] && first="${line}"
+        case "${line}" in
+            Daemon:*)
+                daemon="${line#Daemon:}"
+                daemon="${daemon#"${daemon%%[![:space:]]*}"}"
+                daemon="$(clean_value "${daemon}")"
+                ;;
+        esac
+    done <<< "${out}"
+    if [[ -n "${daemon}" ]]; then
+        printf '%s' "${daemon}"
+    elif [[ -n "${first}" && "${first}" != Client:* ]]; then
+        # A bare version line: a client that prints no Client/Daemon split.
+        printf '%s' "$(clean_value "${first}")"
+    else
+        # The daemon did not answer: its version is unknown (the guide warns).
+        printf 'unknown'
+    fi
 }
 
 # The user who invoked a root shell through sudo, doas or pkexec (same rule as
