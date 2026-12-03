@@ -4,7 +4,7 @@
 - **Host**: Arch Linux (kernel 7.3.6), `soos-daemon` running as a systemd system service
 - **Camera**: USB `3277:0096` Shinetech "ASUS FHD webcam" (RGB node `/dev/video0`, IR node `/dev/video2`)
 - **Follows**: `Docs/IR_CAMERA_POST_INSTALL_REPORT.md`
-- **Status**: Root cause confirmed on hardware (known design limitation); RGB workaround proposed, IR PAD work deferred to a separate branch and PR
+- **Status**: Root cause confirmed on hardware (known design limitation); RGB workaround applied and working (enrollment done, face unlock confirmed by the owner); IR PAD work deferred to a separate branch and PR
 
 ## 1. Symptom
 

@@ -3,7 +3,7 @@
 - **Date**: 2026-12-03
 - **Host**: Arch Linux (kernel 7.3.6), `sddm 0.21.0-7`, `hyprlock 0.9.7-4`, `soos-daemon` as a systemd system service
 - **Follows**: `Docs/IR_CAMERA_POST_INSTALL_REPORT.md`, `Docs/IR_PAD_SPOOF_REPORT.md`
-- **Status**: Procedure documented from the repository docs and the host state; **nothing applied or validated on hardware yet**
+- **Status**: Applied on the host (2026-12-03): `system-auth` edited, face enrolled on the RGB sensor, `sudo` and face unlock confirmed working by the owner. SDDM and presence auto-unlock were not separately validated.
 
 ## 1. Current state
 
