@@ -3,7 +3,7 @@
 - **Date**: 2026-12-03
 - **Host**: Arch Linux, Hyprland with HyDE, `hyprlock v0.9.7`, `hypridle`, `soos-daemon` as a system service
 - **Follows**: `Docs/SDDM_HYPRLOCK_SETUP_REPORT.md`
-- **Status**: **Open.** No crash was captured yet; one concrete suspect found in the user's idle configuration; nothing changed on the host
+- **Status**: **Reproduced (2026-12-03 16:45).** Root cause is a lock/unlock race, not a crash: hyprlock freezes in `Authenticating` after two lock cycles in a row. Mitigation untested; nothing changed on the host
 
 ## 1. Symptom (reported by the owner)
 
@@ -84,3 +84,56 @@ or a custom wrapper not found on this host). Which path produced the crashes is 
   idle-hook side until a log shows otherwise.
 - `/etc/soos/presence.disable` (presence only) or `/etc/soos/disabled` switch auto-unlock off
   without a restart, which is a quick way to test whether the crash depends on it.
+
+## 7. Reproduction captured on 2026-12-03 (two locks in a row, then freeze)
+
+Journal timeline (local time, `loginctl lock-session` then face unlock, twice within about 2 s):
+
+| Time | Event |
+|---|---|
+| 16:45:36.7 | hypridle: `Got Lock from dbus`, starts `hyde-shell lockscreen.sh`, hyprlock starts |
+| 16:45:37.5 | soos: `Face verification consensus reached` (cold camera, 7 captures); hyprlock `Face recognized. Unlocking...` |
+| 16:45:38.3 | hyprlock `Unlocking session`, `Unlocked, exiting!`; hypridle `Wayland session got unlocked`. **First cycle clean.** |
+| 16:45:38.96 | second `Got Lock from dbus`, new hyprlock (PID 21551) starts |
+| 16:45:39.15 | hyprlock PAM starts at once: `[soos] Looking for face...` (no Enter needed) |
+| 16:45:39.255 | soos: consensus reached after **3 captures** (camera still warm); `Face recognized. Unlocking...` |
+| 16:45:39.259 | hyprlock: `Locking session`, then **`WARN Unlock called, but not locked yet. This can happen when dpms is off during the grace period.`** |
+| 16:45:39.276 | `onLockLocked called`; hypridle `Wayland session got locked` |
+| 16:45:40.43 | hyprlock `Authenticating`: last state logged. The unlock was dropped and nothing retries |
+| after | no `Unlocking session`, no exit; the label commands keep running (`Started hyprlock.sh` every second), so hyprlock is **alive but frozen on the lock screen** |
+
+Not seen: no `SIGSEGV`, no coredump, no `pkill`, no `Main process exited`. The SIGKILL suspect of
+section 3 is **not** what happened here (the first cycle exited cleanly with no kill).
+
+### Root cause (supported by the log, fix not yet tested)
+
+`hyprlock 0.9.7` starts its PAM conversation immediately, so the soos face check runs while the
+lock is still being acquired. With a warm camera (idle timeout 10 s) the match completes in about
+100 ms, so the PAM success arrives **before** the session is locked. hyprlock then calls unlock
+too early, logs `Unlock called, but not locked yet`, ignores it, finishes locking and stays in
+`Authenticating` with no further PAM attempt. The first cycle works because a cold camera needs
+about 0.8 s, which is longer than the lock setup. It is the interaction of an instant match with a
+locker that drops an early unlock.
+
+### Side observation (unrelated to soos)
+
+At the same time the kernel logs a Wi-Fi firmware crash loop (`rtw89_8852ce`: `SER catches error`,
+`firmware failed to ack`, `Hardware restart was requested`). It is not linked to hyprlock but is a
+system instability to keep in mind while testing.
+
+### Recovery when frozen
+
+From a TTY (`Ctrl+Alt+F2`) as the user:
+`XDG_RUNTIME_DIR=/run/user/1000 pkill -x -USR1 hyprlock` (clean unlock). A last resort is
+`pkill -x hyprlock` from the TTY, which can leave Hyprland on its "lockscreen crashed" screen.
+
+### Candidate mitigations (untested)
+
+1. Give hyprlock a short grace before PAM can succeed (for example a `sleep 0.5` in the lock
+   wrapper before `hyprlock`, or the hyprlock `general:grace` option), to be validated.
+2. Keep the camera cold between locks (lower `idle_timeout_secs` in `[pipeline]`), which only
+   narrows the window.
+3. Report upstream to hyprlock: an unlock requested before the lock is acquired is dropped instead of
+   being applied once locked.
+4. Possible soos follow-up: an optional minimum delay before a presence or PAM face `Allow` is
+   returned to a screen locker. Not designed; would need an ADR.
