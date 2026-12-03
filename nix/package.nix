@@ -63,6 +63,10 @@ rustPlatform.buildRustPackage {
       --replace-fail '"/usr/bin/systemctl"' '"/run/current-system/sw/bin/systemctl"' \
       --replace-fail '"/usr/bin/touch"' '"/run/current-system/sw/bin/touch"' \
       --replace-fail '"/usr/bin/rm"' '"/run/current-system/sw/bin/rm"'
+    substituteInPlace crates/admin-cli/src/programs.rs \
+      --replace-fail '"/usr/sbin/usermod"' '"/run/current-system/sw/bin/usermod"' \
+      --replace-fail '"/usr/bin/journalctl"' '"/run/current-system/sw/bin/journalctl"' \
+      --replace-fail '"/usr/bin/systemctl"' '"/run/current-system/sw/bin/systemctl"'
   '';
 
   nativeBuildInputs = [
