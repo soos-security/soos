@@ -757,22 +757,16 @@ impl EvidenceStore {
             return Err(EvidenceStoreError::Io(e));
         }
 
-        // The new snapshot is written and renamed into place first; only then is the victim
-        // (if any) removed and the ring and counter persisted (GitHub #571): a crash between
-        // the two leaves one extra file, which the next write and retention clean up, never
-        // the newest capture that was just written.
-        if let Some(victim) = &victim {
-            let _ = fs::remove_file(target_dir.join(&victim.filename));
-        }
-        ring.push(RingEntry {
-            class: writer_class,
-            filename,
-        });
-        let _ = write_ring(&target_dir, uid, &ring);
-
-        // The slot is consumed only once the snapshot is in place; if the counter cannot be
-        // persisted the snapshot is rolled back so that disk usage never escapes the cap.
-        // An eviction is one file in, one file out: `new_count` stays at `used`.
+        // The new snapshot is written and renamed into place first. The slot is consumed
+        // only once the counter is durably persisted; only *after* that succeeds is the
+        // victim (if any) removed and the ring persisted (GitHub #571, candid review
+        // finding): removing the victim before confirming the counter write would let a
+        // single counter-write failure during an eviction roll back the new snapshot while
+        // the victim was already gone, destroying both the evicted evidence and the capture
+        // that was supposed to replace it -- the exact opposite of "the newest capture is
+        // never the one that is lost". A crash between the counter write and the victim
+        // removal below leaves one extra file on disk, which the next write or retention
+        // cleans up, never the newest capture.
         let new_count = if victim.is_some() {
             used
         } else {
@@ -782,6 +776,15 @@ impl EvidenceStore {
             let _ = fs::remove_file(&final_path);
             return Err(e);
         }
+        if let Some(victim) = &victim {
+            let _ = fs::remove_file(target_dir.join(&victim.filename));
+        }
+        ring.push(RingEntry {
+            class: writer_class,
+            filename,
+        });
+        let _ = write_ring(&target_dir, uid, &ring);
+
         counts.per_uid.insert(uid, new_count);
         if victim.is_none() {
             counts.total = counts.total.saturating_add(1);
@@ -1760,5 +1763,41 @@ mod temp_sweep_fd_tests {
             .unwrap();
         assert_eq!(report.removed, 1);
         assert!(!partition.join(OPENED_TEMP).exists());
+    }
+}
+
+#[cfg(test)]
+mod eviction_ordering_contract {
+    #![allow(clippy::expect_used, reason = "unit test")]
+    //! Candid review finding (2026-12-03, GitHub #571 / PPHY-03): `store_record`'s eviction
+    //! path must never remove the chosen victim before `write_daily_count` has already
+    //! durably succeeded, or a single counter-write I/O failure during an eviction would
+    //! roll back the new capture (already committed to disk) while the victim was already
+    //! gone -- destroying both the evicted evidence and the capture that was supposed to
+    //! replace it, the exact opposite of "the newest capture is never the one that is
+    //! lost". Both operations are committed inside one synchronous, mutex-held critical
+    //! section with no injectable fault seam, so a runtime fault-injection test cannot
+    //! isolate "the new snapshot write already succeeded but the counter write specifically
+    //! fails" without adding a dedicated test-only hook to production code -- disproportionate
+    //! to this single ordering invariant. This structural check on the source of the
+    //! function that both statements live in is the practical, deterministic proof that the
+    //! fix (and any future change to this function) keeps the two in the required order.
+
+    #[test]
+    fn test_victim_removal_happens_strictly_after_the_counter_write_succeeds() {
+        let source = include_str!("store.rs");
+        let write_daily_count_call = source
+            .find("if let Err(e) = write_daily_count(&target_dir, uid, new_count) {")
+            .expect("write_daily_count's call site must exist in store_record");
+        let victim_removal = source
+            .find("let _ = fs::remove_file(target_dir.join(&victim.filename));")
+            .expect("the victim-removal call site must exist in store_record");
+        assert!(
+            victim_removal > write_daily_count_call,
+            "the eviction victim must be removed only after write_daily_count has already \
+             succeeded (candid review finding, GitHub #571): removing it earlier would let a \
+             counter-write failure during an eviction destroy both the victim and the new \
+             capture"
+        );
     }
 }
