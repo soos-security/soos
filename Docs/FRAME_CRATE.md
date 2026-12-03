@@ -20,8 +20,9 @@ The crate is a business crate: `#![forbid(unsafe_code)]`, no I/O, no logging, a 
 | `impl Zeroize for Frame` | wipes `data` (the vector is cleared, its whole capacity zeroed) |
 | `impl Drop for Frame` | wipes `data` on drop |
 
-`Frame` derives `Debug`, which prints the buffer bytes: never format a whole `Frame` in a log (no current log site
-does; a redacted `Debug` is a possible follow-up).
+`Frame` has a hand-written `Debug` that prints the metadata and `data: [REDACTED; <n> bytes]`, never the pixel
+bytes (GitHub #645, `XLOG-04`); `soos_protocol::types::PreviewResponse` follows the same rule. Still log only the
+fields you need.
 
 ## 3. Compatibility
 
@@ -37,6 +38,8 @@ consumer never compiles them. No feature exists today.
 
 - `crates/frame/tests/frame_contract_tests.rs`: FourCC strings, buffer sizes and saturation, constructor defaults,
   age and staleness, zeroize semantics, derives.
+- `crates/frame/tests/debug_redaction_tests.rs` and `crates/protocol/tests/preview_debug_redaction_tests.rs`: `{:?}` and
+  `{:#?}` of a frame or a preview frame never contain the pixel bytes (GitHub #645).
 - `crates/camera-v4l/tests/frame_drop_wipe_tests.rs`: a test-only allocator probe proves that dropping a `Frame` wipes
   its whole buffer capacity, with a non-vacuity twin, and that the camera types are the `soos-frame` types.
 - `tests/invariants/src/portable_crates_contract.rs`: purity, single definition, dependency guard.
