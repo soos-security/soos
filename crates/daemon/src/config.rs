@@ -193,6 +193,10 @@ pub struct PipelineConfig {
     pub ir_emitter: soos_camera_v4l::IrEmitterSettings,
     /// Escalating per-UID face back-off tuning (`[pipeline.face_backoff]`, GitHub #507).
     pub face_backoff: soos_policy::FaceBackoffConfig,
+    /// Charged spoof vetoes after which face is refused until a password success
+    /// (`[pipeline.face_backoff] password_required_vetoes`, GitHub #507, owner ruling of
+    /// 2026-12-03). At least 1: `0` is refused at load, never a silent "off".
+    pub face_backoff_password_required_vetoes: u32,
 }
 
 impl PipelineConfig {
@@ -271,6 +275,11 @@ impl PipelineConfig {
                 "[pipeline.face_backoff] max_tracked_uids must be at least 1".into(),
             ));
         }
+        if self.face_backoff_password_required_vetoes == 0 {
+            return Err(DaemonError::Config(
+                "[pipeline.face_backoff] password_required_vetoes must be at least 1".into(),
+            ));
+        }
         if fb.max_cooldown_ns < fb.base_cooldown_ns {
             return Err(DaemonError::Config(
                 "[pipeline.face_backoff] max_cooldown_secs must be at least \
@@ -301,6 +310,8 @@ impl Default for PipelineConfig {
             inference_intra_threads: soos_inference_ort::default_intra_threads(),
             ir_emitter: soos_camera_v4l::IrEmitterSettings::default(),
             face_backoff: soos_policy::FaceBackoffConfig::default(),
+            face_backoff_password_required_vetoes:
+                soos_policy::FaceBackoffConfig::DEFAULT_PASSWORD_REQUIRED_VETOES,
         }
     }
 }
@@ -518,6 +529,7 @@ struct FaceBackoffConfigFile {
     max_cooldown_secs: Option<u64>,
     decay_secs: Option<u64>,
     max_tracked_uids: Option<usize>,
+    password_required_vetoes: Option<u32>,
 }
 
 /// Validates a `tracing` filter directive without installing it.
@@ -860,6 +872,9 @@ impl DaemonConfig {
                 }
                 if let Some(max_uids) = fb.max_tracked_uids {
                     config.pipeline.face_backoff.max_tracked_uids = max_uids;
+                }
+                if let Some(vetoes) = fb.password_required_vetoes {
+                    config.pipeline.face_backoff_password_required_vetoes = vetoes;
                 }
             }
         }
