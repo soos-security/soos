@@ -739,7 +739,11 @@ pub fn initialize_pipeline(
     let camera_cfg =
         resolve_pipeline_camera(config, &soos_camera_v4l::SystemCameraEnumerator::default());
     let camera: Arc<dyn CameraManager> = if config.use_mock_camera {
-        tracing::info!("Initializing mock camera manager for simulation/testing");
+        // GitHub #540: never start silently in this test-harness mode.
+        tracing::warn!(
+            "[pipeline] use_mock_camera = true: no real camera is used and face authentication \
+             cannot succeed (test harnesses only)"
+        );
         Arc::new(soos_camera_v4l::MockCameraManager::new(camera_cfg))
     } else {
         tracing::info!(

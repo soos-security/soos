@@ -1132,6 +1132,16 @@ impl DaemonConfig {
         config.warnings.extend(presence_warnings);
         let rate_limit_warnings = config.rate_limit_ceiling_warnings();
         config.warnings.extend(rate_limit_warnings);
+        // GitHub #540: a disabled local-session policy is never silent. (The simulated camera
+        // is reported by the pipeline at startup instead: `--check-config` keeps calling a
+        // mock-camera file valid without warnings, contract DCC4.)
+        if !config.dispatcher.enforce_active_session {
+            config.warnings.push(
+                "[dispatcher] enforce_active_session = false: the local-session policy is \
+                 disabled, so remote and SSH peers reach the face path (test harnesses only)"
+                    .to_string(),
+            );
+        }
         config.warnings.extend(unknown_key_warnings(content));
 
         Ok(config)
