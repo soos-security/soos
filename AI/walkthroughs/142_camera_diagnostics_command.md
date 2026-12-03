@@ -112,7 +112,7 @@ turned it green. No pre-existing test was modified.
 On the development laptop (one RGB `Integrated Camera`, `uvcvideo`, `usb-0000:00:14.0-8`):
 `soos-admin camera list` listed `/dev/video0` as `candidate` (MJPG, YUYV, 1280x720 down to
 320x180, `rgb (colour_formats)`) and `/dev/video1` as `not_video_capture` (`META_CAPTURE`), then
-`selected: /dev/v4l/by-id/usb-Azurewave_Integrated_Camera_SN0001-video-index0`, `reason:
+`selected: /dev/v4l/by-id/usb-<vendor>_Integrated_Camera_<serial>-video-index0`, `reason:
 fallback_first_candidate` (no IR sensor, `prefer_ir`), exit status 0. `camera probe` of the by-id
 link probed `/dev/video0`; `camera probe /dev/video9` printed `probe_failed: not_found` and exited
 with status 1. No IR module was available.

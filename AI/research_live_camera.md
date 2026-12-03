@@ -9,7 +9,7 @@
   opt-in, fresh UV passkey assertion per view, push notification on view start, bounded duration /
   fps / resolution, one concurrent view, no recording, no pixel logging, zeroized buffers, audit log.
 - **Host commands run (read-only)**: `cat /run/systemd/sessions/*`, `loginctl list-sessions`,
-  `loginctl show-session|show-user` (read properties), `id willi363`, `stat`/`ls` of `/run/soos`
+  `loginctl show-session|show-user` (read properties), `id <owner>`, `stat`/`ls` of `/run/soos`
   and `/etc/soos`, `cat /etc/soos/daemon.toml`, `cat ~/.config/soos/remote.toml`,
   `systemctl [--user] show` (properties only), `/proc/<pid>/status` of `soos-remote`,
   `v4l2-ctl --list-formats-ext` (format enumeration, no streaming, no control change),
@@ -26,7 +26,7 @@
 |---|---|---|
 | systemd / Tailscale | `262-1` / `1.102.4-1` (CLI not run) | `pacman -Q` |
 | Rust toolchain | `rustc 1.98.1 (2026-09-01)` | `rustc --version` |
-| Camera | `/dev/v4l/by-id/usb-Azurewave_Integrated_Camera_SN0001-video-index0` ("Integrated Camera"), MJPG 320x180..1280x720 @30, YUYV 640x480/640x360/320x240 @30, 960x540 @20, 1280x720 @10 | `v4l2-ctl --list-formats-ext`, sysfs `name` |
+| Camera | `/dev/v4l/by-id/usb-<vendor>_Integrated_Camera_<serial>-video-index0` ("Integrated Camera"), MJPG 320x180..1280x720 @30, YUYV 640x480/640x360/320x240 @30, 960x540 @20, 1280x720 @10 | `v4l2-ctl --list-formats-ext`, sysfs `name` |
 | Daemon capture | `640x480, Yuyv, stride 1280, sensor Rgb` | `journalctl -u soos-daemon` |
 | `jpeg-encoder` | 0.7.1, `(MIT OR Apache-2.0) AND IJG`, MSRV 1.87 (crates.io) / 1.89 (repo `main`), deps only optional `wide`/`bytemuck` | https://crates.io/api/v1/crates/jpeg-encoder, https://github.com/vstroebel/jpeg-encoder |
 | `image` | 0.25.10 already in `Cargo.lock` (via `arboard`/`eframe` of `soos-gui`, no `jpeg` feature), `MIT OR Apache-2.0`, MSRV 1.88 | `Cargo.lock:1712`, `~/.cargo/registry/.../image-0.25.10/Cargo.toml:14,46,105-108` |
@@ -152,9 +152,9 @@ needing its own ADR, and ADR 2026-09-29 says frames go "exclusively towards the 
 
 | Fact | Value [host] |
 |---|---|
-| Groups of `willi363` (uid 1000) | `1000, 998 wheel, 992 input, 989 lp, 957 docker, 944 soos` |
+| Groups of the owner account | primary group, `wheel`, `soos` and other desktop groups |
 | Daemon socket | `/run/soos` `drwxr-x--- root:soos`, `daemon.sock` `srw-rw---- root:soos` → reachable by group `soos` |
-| Running `soos-remote` (pid 796339) | `Groups: 944 957 989 992 998 1000`, `NoNewPrivs: 1`, seccomp filters active → **has group `soos`** |
+| Running `soos-remote` | supplementary groups include `soos`, `NoNewPrivs: 1`, seccomp filters active → **has group `soos`** |
 | `/etc/soos/daemon.toml` (47 bytes, `0644 root:root`) | `[preview]` `enabled = true`, `allowed_uids = [1000]` (set for `soos-gui`; no other section) |
 | `soos-daemon` | active, `User=root` |
 | `soos-remote.service` | `~/.config/systemd/user/soos-remote.service`, identical to `packaging/soos-remote.service` |
