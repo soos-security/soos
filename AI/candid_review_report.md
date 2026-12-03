@@ -1,24 +1,22 @@
 # Candid Review Report
 
 - **Date**: 2026-12-03
-- **Target Branch**: `fix/evidence-retention`
-- **Base (merge-base)**: `7ec7725`
-- **Reviewed-Diff-Fingerprint**: `cb588c2da0ffd601c9f2febd54d09ff09e45cf78d02ff59708529b31fd35ee80`
-- **Audited Files**: `crates/daemon/src/dispatcher.rs`, `crates/daemon/src/main.rs`, `crates/daemon/src/pipeline.rs`, `crates/daemon/tests/evidence_retention_tests.rs`, `crates/evidence-store/src/lib.rs`, `crates/evidence-store/src/store.rs`, `crates/evidence-store/tests/retention_enforcement_tests.rs`, `AI/walkthroughs/279_evidence_retention_enforcement.md`, `Docs/DAEMON.md`, `Docs/EVIDENCE_STORE_CRATE.md`
+- **Target Branch**: `fix/frame-debug-redaction`
+- **Base (merge-base)**: `af393bd`
+- **Reviewed-Diff-Fingerprint**: `da41f2dde3faff18747239009466e84e57dcf9b5329687c33d127bd88e5a83e4`
+- **Audited Files**: `crates/frame/src/frame.rs`, `crates/protocol/src/types.rs`, `crates/frame/tests/debug_redaction_tests.rs`, `crates/protocol/tests/preview_debug_redaction_tests.rs`, `Docs/FRAME_CRATE.md`, `AI/walkthroughs/280_frame_debug_redaction.md`
 
-Static review only (no build or test execution).
+Static review only.
 
 ## 1. Executive Summary
 
-The change adds `rotate_retention_today`, a startup pass, an hourly blocking-pool task and a retention call on the refused-write path, and prunes partitions dated more than one day in the future. The date arithmetic is correct, there are no panic paths, no blocking work on Tokio workers (both callers of `store_evidence_capture` run inside `spawn_blocking`), and no lock is held across the retention calls. Only new test files were added; no existing test was modified; added content is English and ASCII. No CRITICAL or MAJOR issue found.
+The change replaces the derived `Debug` of `soos_frame::Frame` and `soos_protocol::types::PreviewResponse` with hand-written impls (GitHub #645, XLOG-04). Each impl prints every field except `data`, which is rendered as `[REDACTED; <n> bytes]` (length only). The field lists match the struct definitions exactly (Frame: 7 fields; PreviewResponse: 7 fields). `{:?}` and `{:#?}` both go through `debug_struct`, so no pixel content can leak. The remaining derives (`Clone`, `PartialEq`, `Eq`, `Serialize`, `Deserialize`) are unchanged, as are the `Zeroize` and `Drop` impls, so serde, equality and wipe behaviour are untouched. The impls contain no `unwrap`, `expect` or panic. Enclosing types that derive `Debug` delegate to these impls. A grep of `crates/` and `tests/` found no test or code asserting on derived `Frame` or `PreviewResponse` Debug output. Only tests were added, none weakened. All text is in English.
 
 ## 2. Findings
 
-1. **MINOR** `crates/evidence-store/src/store.rs` (rotate_retention, `from_future`): a backward clock step (NTP correction, manual fix) of more than one day deletes legitimately captured evidence dated ahead. This is the intended trade-off of #528 but is irreversible; consider documenting it explicitly (the doc comment only mentions "stepped forward").
-2. **MINOR** `crates/daemon/src/main.rs:~159-173`: the periodic task is detached and not tracked by the shutdown drain used for `evidence_writes`; at shutdown a pass may be cut mid-`remove_dir_all`. Harmless (idempotent, resumes next pass) but inconsistent with the #310 drain approach. The `JoinError` from `spawn_blocking` is silently ignored (`let _`), so a panic in a pass is not logged.
-3. **SUGGESTION** `crates/daemon/tests/evidence_retention_tests.rs`: three of the five tests are source-text greps (`fn_body` on `"\n}\n"`, `contains(...)`), which are brittle to refactors and do not prove runtime behavior (task actually scheduled, refused write rotating). Acceptable as invariants, but a behavioral test of the refused-write path would be stronger.
-4. **SUGGESTION** `crates/evidence-store/src/store.rs` (`rotate_retention_today`): the success path still calls `rotate_retention(&snap_res.date)` while `FUTURE_PARTITION_TOLERANCE_DAYS` pruning is based on the snapshot's own date; consistent because both use the same wall clock, no action required.
+1. **SUGGESTION** - The leak checks in the new tests are numeric-substring based (`"171"`, `"205"`). They cover the chosen fixture bytes (0xAB, 0xCD) only, and the Frame test's `"171"` guard could in principle collide with a metadata value. It does not today (metadata values are 8, 42, 7, 64). Using a distinctive byte pattern would make the check more robust. Not blocking.
+2. **SUGGESTION** - Both impls could be unified through a shared redaction helper to avoid the duplicated `format_args!("[REDACTED; {} bytes]")` string. This is cosmetic.
 
-Verified with no finding: date math (`age_days > retention_days`, future delta `> 1`, `saturating_sub`, i64 conversions) has no off-by-one; no `unwrap`/`expect` in production code; the `flock` is taken only inside `rotate_retention` and the `daily_counts` mutex is taken after the `flock` work without nesting inside the store's own locks (the dispatcher call happens after `store_frame_snapshot_with_headroom` returned); logs carry only counts and error text, no paths of frames, embeddings or credentials.
+No CRITICAL or MAJOR findings.
 
 **VERDICT: APPROVED**
