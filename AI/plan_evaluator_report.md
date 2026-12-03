@@ -1,136 +1,82 @@
-# Plan Evaluation Report
+# Plan Evaluation Report (revision 2 of the spec)
 - **Date**: 2026-12-03
 - **Issue**: GitHub #678 — feat(remote): ring the PC from the phone at a forced volume ("find my PC")
-- **Spec evaluated**: `AI/architect_spec_remote_ring.md` (commits 54f8b48, 787645a), with the owner decisions and the output-device amendment in the issue comments
+- **Spec evaluated**: `AI/architect_spec_remote_ring.md` at commit 9b551bf (revision 2, section 19), with the owner decisions and the output amendment in the issue comments
+- **Previous evaluation**: 12 findings at commit 68675a5 (REVISION_REQUIRED)
 - **Branch**: `feat/remote-ring`
-- **Base commit**: `11ac64c` (main at branch creation)
 
-## 1. Coverage Matrix
+## 1. Resolution of the 12 previous findings (checked against the code, not against section 19)
 
-| Issue acceptance line / owner decision | Spec element | Status |
-|---|---|---|
-| ADR, bounds, volume override, #570 interaction, "ring" moved out of section 9 | §15 ADR draft, RNG-S18 (`Docs/REMOTE_COMPANION.md:2287` is the bullet) | Covered. The ADR draft is inconsistent with the spec (finding 11) |
-| Route refuses no session / no fresh passkey / out of range / Funnel policy | §6.1 gates, §6.3 table, RNG-S8/S9/F4 | Covered, except the unreachable `ring_tailnet_only` row (finding 8) |
-| Restore after stop, timeout, unlock, SIGTERM; mock sink asserts each | §5, RNG-S1/S13/S14 | Partly: S14 is untestable as written (finding 2), crash recovery is unsafe as written (findings 5, 6), shutdown during Starting is a hole (finding 7) |
-| Never longer than `duration_s` when the phone disconnects | §3.5, §8.3, RNG-S2 | Mapped, but no time seam exists to test it (finding 3) |
-| Absolute tool paths, cleared environment, invariant forbids a bare name | §9.1, RNG-S5 | Covered (finding 10 for the unverified pw-cat/env claim) |
-| No new dependency on `pam_soos.so` or the daemon | §1, RNG-S7 | Covered |
-| Web Ring button + slider, tour step (Android in PR 2) | §10, RNG-F5, §16 | Covered for the web; Android is deferred, so PR 1 must not close #678 (finding 11) |
-| `Docs/REMOTE_COMPANION.md` limits section | RNG-F6 | Covered |
-| Owner Q1 installer writes `ring = true` only when passkeys are configured | §8.6 / §17 only as a question | **Not specified**: no file, script change or test for `scripts/install_remote.sh` / `setup.sh` (finding 12) |
-| Owner Q2 PulseAudio adapter in PR 1 | §9.3, RNG-F2 | Covered |
-| Owner Q3 re-assert every 1 s | T7, RNG-F8 | Covered |
-| Owner Q6 Funnel activity push in PR 1 | §11 says "not added", §14 and §16 exclude it | **Not specified** (finding 1) |
-| Output amendment (internal speaker, enum only) | §3.7, RNG-F9/F10/F3 | Covered |
-
-## 2. Facts Verified Against Code
-
-| Fact cited by the spec | Code location | Actual value | Match |
+| # | Previous finding | Resolution verified | Status |
 |---|---|---|---|
-| Unlock gate order, shared 5 failures / 300 s limiter | `crates/remote/src/lib.rs:267,269`; `server.rs:1335` (`unlock_key`) | `MAX_AUTH_FAILURES = 5`, `AUTH_FAILURE_WINDOW_MS = 300_000`, per tailnet caller or per Funnel web session | Yes |
-| Camera is the precedent (own purpose, options route, `check(now)`, `camera_stop` without passkey) | `server.rs:2693,2724,2854`; `camera_slot.rs:213` | Same shape. Camera's slot takes `now: Instant` as a parameter | Yes |
-| `ChallengePurpose` pools are separate per `(class, purpose)` | `challenge.rs:33-45,122,160-195,226-300` | `in_pool` keys on class and purpose. A `Ring` arm is needed in `pool_of` (5 combinations) and in the capacity doc formula | Yes. The doc formula at `challenge.rs:130-133` also needs updating |
-| `CAMERA_SESSION_CHECK_MS` 5000, `RUNTIME_SHUTDOWN_TIMEOUT_MS` 1000 | `lib.rs:603,713` | 5000 / 1000 | Yes |
-| `run()` awaits `serve`, then the runtime is dropped with `shutdown_timeout` | `main.rs:556,640`, `server.rs:1104-1124` | Yes. `serve` itself already awaits a bounded offline stop marker after the watchers end (`server.rs:1116-1124`, only when `result` is `Ok`) | Yes. The spec ignores this in-`serve` precedent (finding 2) |
-| `JOURNALCTL_PATH` is a single absolute path, `env_clear`, `current_dir("/")` | `journal.rs:38,911-926` | True, but it is `tokio::process::Command` with `kill_on_drop`. The ring uses blocking `std` | Yes. The spec's "same pattern" is only partly true |
-| Funnel without `allow_funnel` is refused before routing | `server.rs:1474` (`classify_request(.., allow_funnel)`) | The request never reaches a route handler | **No**: `ring_tailnet_only` is unreachable (finding 8) |
-| Kill switch is a `symlink_metadata` check, unreadable means engaged | `server.rs:575-587` | Yes | Yes |
-| Activity push payload | `push.rs:1052-1160`; `assets/sw.js:49` | `ActivityNotice { passkeys_added, passkeys_removed, funnel_unlocks }`, `PayloadActivity`, `activity_sentences`, `merge`, `is_empty`. Nothing for a ring | **No** (finding 1) |
-| Unit sandbox (MDWE, `AF_UNIX`, seccomp, no `Protect*`) | `packaging/soos-remote.service` | Matches. `LimitCORE=0` and `MemorySwapMax=0` also apply to the children | Yes |
-| `nix` and `getuid` are available in `soos-remote` only | `main.rs:157`, `config.rs:1099` | The ring crate is specified as no-`nix` | The spec never says how the ring crate learns the uid (finding 6) |
-| Existing exact-name bans on `ring` | `remote_passkey_contract.rs:60`, `remote_push_contract.rs:205,362` | Exact crate-name match, so `soos-ring` does not trip them | Yes. A directory `crates/ring` does invite substring greps (finding 12) |
-| Last walkthrough is 278, matrix prefix `RNG` unused | `AI/walkthroughs/`, `AI/VERIFICATION_MATRIX.md` | 278, no `RNG` row | Yes |
-| `MAX_AUTH_BODY_BYTES`, `read_request_body`, `decode_assertion`, `persist_counter` reused | `server.rs` camera and unlock paths | Present | Yes |
+| 1 | Funnel activity push unspecified | Section 8.7 specifies field, wire name, sentences, trigger (Funnel start that reached `RingStarted`), files and tests. Code facts match: `push.rs:1052-1160`, `server.rs:2452`, `sw.js:49` reads only `kind`. **But** it says existing call sites "compile unchanged" and lists no migration of existing tests; that is false (new finding A) | Resolved in design, new finding A |
+| 2 | SIGTERM test unreachable | `finish_ring` inside `serve`, unguarded by `result`, after the watchers end. Matches `server.rs:1104-1124` (the offline marker is the guarded precedent). Tests for Ok, Err and Starting are named | Resolved |
+| 3 | No clock seam | `Clock`/`SystemClock`/`ManualClock`, `spawn_with_clock`, `RingGate::check(now, since_last_end)`, injectable watcher interval, tokio paused time. Workable. Small API gaps in minor finding F | Resolved |
+| 4 | Gate cannot see the end; T3 outcome missing | `RingControl::since_last_end()`, `RingError::StartFailed` / `Aborted`. Rules for which ends anchor the cooldown contradict each other (new finding B) | Partly resolved, new finding B |
+| 5 | Wrong node after PipeWire id change | Record keyed by `sink_name`; `resolve` re-enumerates and verifies `Audio/Sink`; `wpctl inspect` name check before every write; discard when no enumerator and default differs | Resolved |
+| 6 | Restore file hardening | Unique temp name `<pid>.<n>.tmp` plus bounded orphan cleanup, `in_dir(dir, expected_uid)`, fstat on the opened handle, time window `[now-3600, now+60]`. No `nix` needed | Resolved |
+| 7 | SIGTERM during `Starting` | Shared abort flag, T14-T16, deadline 4000 = 1500 + 2500. The flag lifecycle is not defined (new finding B) | Partly resolved, new finding B |
+| 8 | `ring_tailnet_only` unreachable; vanished session | Verified: `server.rs:1474-1480` refuses a Funnel request without `allow_funnel` with `403 forbidden` before routing. `SessionGone` added | Resolved |
+| 9 | GET probe blocking | `current_output` returns `Ok(None)` while Starting/Stopping, cached when Idle, bounded by `OUTPUT_PROBE_DEADLINE_MS` | Resolved |
+| 10 | Sandbox claims, stdio | Re-verification recorded (`env -i` for `pw-cat`/`pw-dump`; `--target <unknown>` exits 0, so the target is re-validated by enumeration). Stdio table per tool class. R1 and R9 evidence are stated as PR 1 merge conditions (section 13, line 671, and R1/R9) | Resolved |
+| 11 | ADR range, PR boundary | ADR says RNG1-RNG15 and includes push and installer; PR 1 says `Refs #678` | Resolved |
+| 12 | Installer, naming, challenge doc | Installer rule specified and verified against `scripts/setup.sh` (`COMPANION_KEYS` line 110, `ASKED_KEYS` line 127, `resolve_features` line 597). Naming justified. The challenge formula is wrong (finding D) and the installer's effect on existing tests is unlisted (finding A) | Partly resolved |
 
-## 3. Pillar Analysis
+## 2. Facts re-verified in this pass
 
-### Pillar 1 — Architecture and threat model
-- Scenario: a thief with the owner's phone cookie rings the PC. A fresh UV passkey assertion of its own `Ring` purpose is required on both paths, so the claim holds.
-- Scenario: a SIGKILL during a ring leaves the sink at 100 %. The restore file is the only cover, and its design has holes. Result: FINDING (5, 6).
-- PAM and daemon are untouched and RNG-S7 pins it. PASS.
+| Fact | Code location | Actual | Match |
+|---|---|---|---|
+| Funnel without `allow_funnel` is refused before routing | `server.rs:1474-1480` | `403 forbidden` | Yes |
+| `serve` shutdown tail | `server.rs:1104-1135` | `closing`, `abort_all`, guarded offline marker, connection abort | Yes |
+| `sw.js` reads only `kind` | `sw.js:44-52` | tags only; counts never read | Yes (its header comment, lines 10-11, says "counts of passkey changes and Internet unlocks only" and needs updating) |
+| Activity payload keys are pinned by an existing test | `crates/remote/tests/activity_push_tests.rs:76-86` | asserts the exact key set `[funnel_unlocks, kind, passkeys_added, passkeys_removed, v]` | **Breaks** with `funnel_rings` |
+| `ActivityNotice` is built without `..Default` in tests | `activity_push_tests.rs:33-40` | struct literal with three fields | **Does not compile** with a fourth field |
+| Setup render fixture is byte-equal to setup output | `tests/fixtures/setup/remote.toml`, `crates/remote/tests/setup_render_tests.rs:6`, `setup_user_phase_contract.rs:42` | seven boolean keys | **Changes** (an `ring = true` line) |
+| `managed(.., [bool; 7], ..)` and `BOOL_KEYS: [&str; 7]` | `setup_deps_contract.rs:53,1261` (21 call sites), `setup_user_phase_contract.rs:42` | seven | Change needed in two files, not one |
+| Pool formula `4 ×` / `2 ×` | `challenge.rs:130-133`, `pool_of` at `160-195` | 4 authenticated pools (T-Register, T-Unlock, T-Camera, F-Camera), 2 tailnet pools | The new `5 ×` / `3 ×` is wrong (finding D) |
+| No test sums the pools | grep of `crates/remote/tests`, `tests/invariants` | `auth_store_tests.rs:278-313` iterates a list of three pools; no sum | Yes |
 
-### Pillar 2 — PAM deadline and concurrency
-- Not touched. PASS.
-- Inside soos-remote, the ring child processes run on a std thread, not on the current-thread Tokio runtime. A blocking GET probe could stall behind the supervisor (finding 9).
+## 3. Findings
 
-### Pillar 3 — Panic safety and fail-closed
-- Scenario: `list_sinks` fails, so the choice falls back to the default sink. Correct fail-safe.
-- Scenario: `SIGTERM` arrives during `Starting`. The spec guarantees a restore only within 2500 ms, but setup can take 3000 ms (finding 7). FINDING.
-- The `catch_unwind` plus `RestoreGuard` design is sound.
+A. **[MAJOR] The spec misstates how existing tests are affected and lists no contract migration.**
+   Evidence: section 8.7 says existing call sites "compile unchanged" because they use `..ActivityNotice::default()`, but `crates/remote/tests/activity_push_tests.rs:33-40` builds `ActivityNotice` with all three fields and no default, and `:76-86` asserts the exact key set of the `soos` object. Both fail when `funnel_rings` is added (compile error, then assertion). Section 8.8 names only `setup_deps_contract.rs`, but the always-on `ring` key also changes `tests/fixtures/setup/remote.toml` (byte-equal, asserted by `setup_render_tests.rs:6,24` and `setup_user_phase_contract.rs`), `BOOL_KEYS` in `setup_user_phase_contract.rs:42`, the 21 `managed(.., [bool; 7])` sites in `setup_deps_contract.rs`, and possibly `readme_contract.rs:679-690` (`COMPANION_EXPOSURE_KEYS`, the security text on default-on keys). The project rule (AGENTS.md test integrity; tester-agent "Contract Migration") requires every existing test to be listed with the acceptance line that justifies the change.
+   Required change: add a "Contract migration" subsection listing each existing test, fixture and constant to change, with the owner decision (Q1, Q6) that justifies it, and correct the sentence in 8.7. State whether the README security section needs a `ring` sentence.
 
-### Pillar 4 — Dependencies
-- Four light dependencies, all already in `Cargo.lock`, no Tokio, no network. PASS.
+B. **[MAJOR] The abort flag has no lifecycle, and the cooldown anchor rule contradicts itself.**
+   Evidence, flag: `RingControl::stop` "sets the shared abort flag at once" (§3.5, line 209) for any reason, including `Stop` while `Ringing` or `Idle`, and `shutdown` sets it too. Nothing says when it is cleared. A late "Stop" press in `Idle` (route returns `not_ringing`) or a completed ring leaves the flag set, and the next `start` aborts at its first check point and returns `Aborted`. A tester cannot write "start after stop works" or "start after timeout works" without guessing the rule. `Drop` and `shutdown` need the opposite (never cleared).
+   Evidence, anchor: §3.5 `since_last_end` says an end is recorded only when the `Stopping` followed a `force_level` attempt; §3.3 and §7 item 4 say `Aborted` "also anchors the cooldown", but an abort before `force_level` (steps `default_sink` to persist, T14) has no mutation and so, by §3.5, no anchor. `test_rng_aborted_maps_to_409` and the cooldown-after-abort test cannot be written both ways.
+   Required change: define that the flag is raised only when the phase is `Starting` (or by `shutdown`/`Drop`, which latch it), cleared when a `Start` command is dequeued, and ignored in other phases; add a test "stop while idle does not abort the next start". Pick one anchor rule for `Aborted` (record an end for every start that was accepted, mutation or not, or none) and align §3.3, §3.5, §7 item 4 and RNG-F11.
 
-### Pillar 5 — Data confidentiality
-- Scenario: a hostile Bluetooth device name. The `SinkId` charset, the no-leading-dash rule and the drop-from-candidates rule are well specified. PASS.
-- Scenario: the restore file under `$XDG_RUNTIME_DIR` with a stale temp. Result: FINDING (6).
+C. **[MINOR] The "unlock event during `Starting`" branch of T14 cannot occur.**
+   Evidence: the unlock watcher is spawned at step 13 of §6.1, after `RingControl::start` returned, so no unlock observation exists while `Starting`. The stale `locked_at_start` from step 7 already makes the first poll stop a ring started just before an unlock. T14, the `Aborted` comment (§3.3 line 143) and RNG-F11 ("Stop/Shutdown/unlock") promise a test that has no trigger.
+   Required change: drop "unlock" from T14 and RNG-F11, and add the test "unlock between step 7 and the first poll stops the ring at the first poll".
 
-### Pillar 6 — Test integrity
-- No existing test is weakened. The allow-list edits (`remote_companion_contract` lines ~684-697, the camera and battery contracts) are listed and justified by ADR. PASS.
-- Several named tests cannot be written without an unspecified seam (findings 2, 3, 4, 8).
+D. **[MINOR] The challenge-pool formula is wrong by the spec's own pool assignment.**
+   Evidence: §14 says `(Funnel, Ring)` is an authenticated pool like `(Funnel, CameraView)`. Existing authenticated pools are T-Register, T-Unlock, T-Camera, F-Camera (the "4 ×"); `Ring` adds T-Ring and F-Ring, so the term is `6 ×`, not `5 ×`; the tailnet term is `3 ×`. Also, a shared authenticated Funnel pool of 4 entries means one session can exhaust the ring challenges of the others, whereas Funnel unlock (which owner decision 2 says ring equals) has a per-session pool. No test sums the pools, so nothing breaks, but `test_rng_ring_pools_are_separate` "pins the new terms" and cannot be written from a wrong number.
+   Required change: state the pool of `(Funnel, Ring)` (per-session like unlock is the closer match) and derive the formula from it; extend the pool list of `auth_store_tests.rs:292` with the ring pools by addition only.
 
-## 4. Findings
+E. **[MINOR] The always-on default of `ring` silently enables a siren on re-run of setup for existing installs.**
+   Evidence: `resolve_features` (`setup.sh:597-640`) turns any absent non-asked key on. Owner Q1 asked for it ("writes `ring = true` only when passkeys are configured, and says so"), and §8.8 says the summary prints a sentence. The summary line applies on every run; no text says that an upgrade of an existing `remote.toml` that lacks `ring` adds it.
+   Required change: add one sentence and one test (`test_rng_installer_upgrade_adds_ring_and_says_so`) so the behaviour is deliberate, not accidental.
 
-1. **[MAJOR] Q6, the Funnel activity push, is not specified although the owner put it in PR 1.**
-   Evidence: spec §11 (line 509) says "push 'activity' notice is not added". §14 lists no `push.rs` or `sw.js` edit, and §16 item 3 calls it a "follow-up". §12/§13/§15 have no RNG row for it. The code shows what a Funnel unlock push needs: `ActivityNotice` has three counters (`push.rs:1052-1059`) and `merge`/`is_empty` (`1064,1077`). `PayloadActivity` carries `funnel_unlocks` (`1088-1095,1145`). `activity_sentences` has fixed English sentences (`1099-1103`). The notice is raised at `server.rs:2452`. `assets/sw.js:49` consumes the payload, and the Android app (PR 2) will consume it as well.
-   Required change: add a section that fixes the following:
-   - the new `ActivityNotice` field (for example `funnel_rings`) with saturating `merge` and `is_empty`;
-   - the wire field name and `PAYLOAD_VERSION` impact, and whether the Android parser and `sw.js` need a change;
-   - the exact English sentences for 1 and n rings, and the `Generic` previews behaviour;
-   - that only a Funnel start that reached `RingStarted` pushes (not refusals, not tailnet), and at which handler step;
-   - the files to modify (`push.rs`, `server.rs`, `ring.rs`, push tests, the push contract invariants);
-   - the test names, with matrix rows.
-   Also remove the contradictions in §11 and §16 and in the ADR draft.
+F. **[MINOR] Stale or contradictory text and API gaps remain.**
+   - §6 route table (line 353) still says `GET /api/ring` returns "the current output kind and name"; §6.3 and the owner amendment say enum only.
+   - §8.6 still carries "**[OWNER]** whether `scripts/install_remote.sh` / `setup.sh` writes `ring = true`"; §17 Q6 still says "not in this spec".
+   - §14 lists `sw.js` under Modify and also under Not modified; the `sw.js` header comment (lines 10-11) and `remote_passkey_visibility_contract.rs:143-146` text should be listed if the comment is edited.
+   - `ManualClock` is shown as a unit struct with no constructor or `advance` signature, and `Command` is used in the public `Clock` trait without a definition. A tester needs `ManualClock::new()`, `advance(Duration)` and whether `Command` is public.
+   - T4 lists the end triggers but omits `SessionGone` and `PlaybackFailed` handling in the same row.
+   Required change: fix each line.
 
-2. **[MAJOR] The SIGTERM restore is placed where the named test cannot observe it.**
-   Evidence: §8.4 puts the restore in `main.rs::run()` after `serve` returns. RNG-S14 (line 542) is `test_rng_shutdown_restores_before_serve_returns` and "drives `serve` with a shutdown future". A `serve`-level test never reaches `run()`, and `test_rng_s14_main_awaits_ring_shutdown_before_runtime_drop` is only a source-order grep. The existing precedent (`server.rs:1116-1124`) does the bounded shutdown work inside `serve`, but only when `result` is `Ok`, so a server error exits without the restore.
-   Required change: do the bounded `ring.shutdown(...)` inside `serve`, after the watchers end and on both `Ok` and `Err` results, like the offline stop marker. Then the integration test is meaningful. Add the `Err` path to RNG-S14. If it stays in `run()`, name a seam that lets a test call it.
-
-3. **[MAJOR] No time seam, so RNG-S2, the cooldown and the hourly-cap tests cannot be written.**
-   Evidence: §3.5 uses `Instant` and `recv_timeout`, and `RingSupervisor::spawn` has no clock parameter. R7 and RNG-S2 say "injected `Clock` trait, or real 5 s". `MIN_DURATION_S` is 5, so any timeout test costs at least 5 s of wall time. A fake clock cannot drive `recv_timeout`. The cooldown test needs a 10 s wait between 12 starts for `test_rng_hourly_cap_13th_start_429` (about 2 min), and the 3600 s window is never testable in real time. §7 describes `RingGate` as "same style as `unlock_gate`", which has no `now` parameter (`server.rs:441,2418`), whereas camera's `check(now: Instant)` does. The watcher polls every 1000 ms.
-   Required change: pick and specify one design:
-   - a `Clock` trait with `now()` and `wait(timeout)` on a command channel that the test advances, with a `spawn_with_clock` constructor; and
-   - `RingGate::check(now)` / `record_start(now)` taking an explicit `Instant`, with `tokio::time::pause` or an injectable interval for the watcher.
-   State which test uses which, and whether `RingRequest::new` has a test-only way to build a sub-5 s request. Delete the "or real 5 s" alternative.
-
-4. **[MAJOR] How the gate learns that a ring ended is unspecified, and a start-failure variant is missing.**
-   Evidence: §7 anchors the cooldown on the end "of any reason" (`last_end`), and a timeout end happens inside the supervisor thread. `RingControl` exposes only `phase()`. `RingObserver` is the only push channel, it is already consumed by `NoopObserver` in PR 1 and by `RingStateFile` in PR 2, and `RingSupervisor::spawn` takes a single `Box<dyn RingObserver>`. Item 4 of §7 says a failure after the override (T3) records the anchor, but `RingError` has no "start failed after override" variant (§3.3), so the handler cannot tell it from `NoAudioTool`.
-   Required change: specify who updates `last_end` (for example `RingControl::last_end() -> Option<Instant>`, or a composed observer chain with a defined ordering) and add the T3 outcome to `RingError` or to the start result, with its HTTP mapping. Add a test that a timeout end starts the cooldown and that a T3 failure counts.
-
-5. **[MAJOR] Crash recovery can write to the wrong PipeWire node.**
-   Evidence: §8.5 restores "sink id" from the file. §9.2 uses `wpctl set-volume <id>`, a numeric node id. PipeWire node ids are reassigned when the server or the device restarts, which happens without a logout, so `/run/user/<uid>` and the restore file survive. `SinkHandle::PipeWire` holds `node_id` and `node_name` (§3.4), and the spec does not say which one is persisted or how it is re-resolved. A stale id can set the volume and mute of an unrelated node (a source, or a stream). `wpctl` has no by-name addressing, so recovery needs `pw-dump`, which the backend selection (§9.1) treats as optional.
-   Required change: persist the `node.name` (and the backend), re-resolve the id through the enumeration, verify `media.class == Audio/Sink` and the same name before any write, and discard the file with a `warn!` if the sink is not found. Decide what happens when `pw-dump` is missing. Add tests for a changed id, a missing sink and a node that is no longer a sink.
-
-6. **[MAJOR] The restore file design can permanently disable the feature and its ownership check is not implementable as written.**
-   Evidence: §8.5 writes a temp name with `create_new(true)` then `rename`, and §5 T1 persists before the first mutation. No temp name is given. If it is fixed and a crash leaves it behind, every later `create_new` fails with `AlreadyExists` and every start then fails (T1 can never persist). If it is random, §8.5 does not say who cleans up orphans. "owned by the current uid" cannot be checked in a crate that has no `nix` (§1) and a `RestoreFile::in_dir(runtime_dir)` that takes no uid (§8.1). The reader uses `symlink_metadata` then `open`, a check-then-open window (the directory is 0700 and owned by the user, so this is acceptable only if it is stated). The `unix_s` age is wall-clock based.
-   Required change: define the temp name (a unique name per attempt, such as pid plus a counter, with orphans of that prefix removed at startup under the same checks), pass the uid into `RestoreFile` (or compare to the runtime directory owner via `MetadataExt::uid`), state that the open uses the metadata of the opened handle, and define the behaviour on a wall-clock jump. Add a test for a stale temp file left by a crash.
-
-7. **[MINOR] SIGTERM during `Starting` can leave the sink loud.**
-   Evidence: `START_DEADLINE_MS` is 3000 and `RING_RESTORE_DEADLINE_MS` / `STOP_DEADLINE_MS` is 2500 (§4). The state table (§5) defines no transition for `Shutdown`, `Stop` or an unlock event received while the thread is in `Starting`, and T11 only covers `Start`. Setup is processed sequentially on the supervisor thread, so a queued `Shutdown` waits for it.
-   Required change: make setup abort-aware (check a shared shutdown flag between steps) or set the shutdown deadline above start plus stop. Add the `Starting` x `{Stop, Shutdown}` rows to the table and a test.
-
-8. **[MINOR] Two route rows are not testable as specified, and the watcher is silent on a vanished session.**
-   Evidence: `403 ring_tailnet_only` for "Funnel class and `!allow_funnel`" (§6.1 step 2) cannot occur, because `classify_request(.., allow_funnel)` already refuses such a request (`server.rs:1474`), unlike `camera_view_funnel` which is a separate flag. In §8.2, `select_session` returning `None` (logout, session ended) while ringing is neither "unlocked" nor an error.
-   Required change: delete or re-describe the `ring_tailnet_only` row (and the matching test), and state what the watcher does when the owner session disappears (stop with a named reason, or keep ringing to the deadline).
-
-9. **[MINOR] The GET output probe is unbounded in where it runs.**
-   Evidence: `current_output` (§3.5) belongs to a trait whose sink is owned by the supervisor thread. It is called from the GET handler on the current-thread runtime and would block behind a 3 s start. §6.3 says it is cached for `OUTPUT_PROBE_CACHE_MS`, but not which thread spawns `pw-dump`.
-   Required change: state that the probe goes through `spawn_blocking` with `TOOL_DEADLINE_MS`, answers `null` while `Starting` or `Stopping` instead of waiting, and is rate-bounded per PC rather than per caller.
-
-10. **[MINOR] Two sandbox claims are only partly verified.**
-    Evidence: §2 item 6 shows `wpctl` works with `env -i XDG_RUNTIME_DIR`. The `pw-cat` playback line does not say it ran with a cleared environment, nor with `--target <node.name>` (R9 admits the target path is unverified). The stdio of `pw-cat`, `pacat` and the `set-*` commands is not specified (a piped but unread stdout can block the child).
-    Required change: re-run the `pw-cat` check with `env -i`, state the stdio for each tool class (null for everything except the bounded-read query tools), and have the physical evidence for R9 listed in the PR body as a merge condition.
-
-11. **[MINOR] The ADR draft and PR boundary disagree with the spec.**
-    Evidence: the ADR text says "matrix RNG1–RNG11" while §15 defines RNG12. It omits the push and the installer behaviour. §0 row S and the acceptance line "Android app gets a Ring button" mean PR 1 does not satisfy #678 on its own.
-    Required change: fix the range, add the push and installer text, and state that PR 1 uses "Refs #678" and only PR 2 closes it.
-
-12. **[MINOR] The installer decision (owner Q1) has no design.**
-    Evidence: §14 says `scripts/**` is "not modified (except the OWNER question on the installer)", and the owner answered yes. No script, condition ("only when passkeys are configured") or test is named. `Docs/REMOTE_COMPANION.md` section 5 and the config tests are also affected. A related hygiene point: the directory `crates/ring` next to the cryptography crate `ring` invites substring-based scans (the existing ones use exact names), and `challenge.rs:130-133` documents a pool-capacity formula that the new purpose changes.
-    Required change: name the script(s), the rule, the output sentence and the invariant or script test, and list the doc comment update in `challenge.rs`.
+## 4. Pillar summary
+- Architecture and threat model: the passkey-purpose gate, separate challenge purposes, Funnel session rules, push on Funnel start and stop-on-unlock behave as specified; no new attack surface found beyond finding D (shared Funnel pool).
+- PAM, daemon: untouched, pinned by RNG-S7.
+- Panic safety and fail-closed: `catch_unwind` plus `RestoreGuard`, three restore nets, `finish_ring` on `Err`; the only hole is finding B (a stale abort flag fails closed, but wrongly refuses a legitimate start).
+- Dependencies: unchanged (four light crates already in the lock file).
+- Confidentiality: restore record carries sink name and level only; no device name leaves the process.
+- Test integrity: the revision adds tests and does not weaken any, but it leaves the migration of existing tests unlisted (finding A).
 
 ## 5. Verdict
 
-The design is sound in its core: the passkey-purpose gate, the CSRF split, the supervisor owning the deadline, the output selection and the sandbox verification match the real code. A tester cannot yet write the full PR 1 contract without guessing, because of findings 1 to 6: the push is unspecified, the SIGTERM test is not reachable, there is no clock seam, the end-of-ring signal is missing, and crash recovery is unsafe or unbuildable as written.
+All 12 earlier findings are resolved in substance, and R1/R9 physical evidence is now an explicit PR 1 merge condition. Two defects remain that stop a tester from writing the contract without guessing: finding A (existing tests that will break are unlisted and one claim about them is false) and finding B (abort-flag lifecycle and the `Aborted` cooldown rule). Both are short edits. C to F are non-blocking notes.
 
 VALIDATION_VERDICT: REVISION_REQUIRED
