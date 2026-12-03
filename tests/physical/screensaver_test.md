@@ -211,12 +211,20 @@ Administrative privilege elevation from terminal sessions.
 Keep the distribution file (Arch: `auth include system-auth`). Do not add a `pam_soos.so`
 line of its own.
 
+Face for `sudo` is opt-in (ADR 2026-12-03 "Face Is Opt-In For Privilege-Granting Services"): the
+daemon refuses face for `sudo`, `su`, `runuser` and `polkit-1` unless `/etc/soos/daemon.toml`
+contains `[auth]` / `elevation = "allow"` and the daemon was restarted.
+
 #### Test Procedure:
 1. In a terminal of the local desktop session (not SSH), run `sudo -k`, then `sudo whoami`.
-2. **Test Case 1 (Nominal Sudo Elevation)**:
+2. **Test Case 0 (Default: Face Refused for `sudo`)**, with no `[auth]` table:
+   - Face the camera.
+   - **Expected Result**: the password prompt appears at once, the camera is not woken, and the
+     daemon log has one warning naming `[auth] elevation = deny`.
+3. **Test Case 1 (Nominal Sudo Elevation, opt-in)**, after setting `elevation = "allow"`:
    - Face the camera.
    - **Expected Result**: Command executes immediately and outputs `root` with zero password prompt.
-3. **Test Case 2 (Terminal Password Fallback)**:
+4. **Test Case 2 (Terminal Password Fallback)**:
    - Cover camera, run `sudo -k`, then `sudo whoami`.
    - **Expected Result**: Prompt `[sudo] password for <user>:` appears once face verification
      gives up, within the `timeout_ms` budget (default 1000 ms). Entering valid password

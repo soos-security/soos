@@ -365,7 +365,7 @@ async fn send_auth(sock_path: PathBuf, uid: u32, tag: u8) -> Response {
         kind: RequestKind::Auth,
         request_id: [tag; 32],
         uid_hint: uid,
-        service: "sudo".into(),
+        service: "swaylock".into(),
         deadline_monotonic_ns: u64::MAX,
     };
     let mut client = UnixStream::connect(&sock_path).await.unwrap();

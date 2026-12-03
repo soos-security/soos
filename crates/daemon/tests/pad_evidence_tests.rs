@@ -200,7 +200,7 @@ impl Fixture {
             kind: RequestKind::Auth,
             request_id: [tag; 32],
             uid_hint: self.current_uid,
-            service: "sudo".into(),
+            service: "swaylock".into(),
             deadline_monotonic_ns: u64::MAX,
         };
         let mut client = UnixStream::connect(&self.sock_path).await.expect("connect");

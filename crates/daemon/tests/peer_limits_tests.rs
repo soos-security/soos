@@ -91,7 +91,7 @@ fn auth_request(uid: u32) -> Request {
         kind: RequestKind::Auth,
         request_id: [0x5A; 32],
         uid_hint: uid,
-        service: "sudo".to_string(),
+        service: "swaylock".to_string(),
         deadline_monotonic_ns: u64::MAX,
     }
 }
@@ -748,7 +748,7 @@ async fn test_unprivileged_peer_cannot_report_event_for_foreign_uid() {
             kind: EventKind::PasswordFailed,
             request_id: Some([3u8; 32]),
             uid: Some(claimed),
-            service: "sudo".into(),
+            service: "swaylock".into(),
             timestamp_monotonic_ns: 1,
         };
         client

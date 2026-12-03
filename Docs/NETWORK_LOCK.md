@@ -123,9 +123,10 @@ Corrections", GitHub #639):
 - **setuid helper** (polkit older than 127, which includes the polkit shipped by Debian 12,
   Ubuntu 24.04, Fedora 40 and RHEL 9, or a host where `polkit-agent-helper.socket` is masked or
   disabled): your polkit agent starts the setuid helper inside your session or user manager, the
-  daemon accepts it like `sudo` in a terminal, and when face PAM is active the prompt also accepts
-  **your face**. The lock then still stops anyone who has neither your password nor your face, but
-  it is not a password-only barrier.
+  daemon accepts it like `sudo` in a terminal. Since ADR 2026-12-03 the daemon refuses face for
+  `polkit-1` by default (`[auth] elevation = "deny"`), so the prompt is password-only unless you
+  opted in with `elevation = "allow"` in `daemon.toml`; with that opt-in the prompt also accepts
+  **your face**, and the lock is then not a password-only barrier.
 
 Check the mode with `systemctl is-active polkit-agent-helper.socket`: `active` means the socket
 mode; no such unit, or a masked or inactive one, means the setuid mode. Making these prompts password-only on setuid-helper hosts would need a separate
