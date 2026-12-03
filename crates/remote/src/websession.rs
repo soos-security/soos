@@ -11,6 +11,7 @@
 //! time, is never evicted. Every lookup compares every record in constant time.
 
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -33,19 +34,24 @@ pub fn suspend_adjusted(now: Instant, boot_ms: u64, mono_ms: u64) -> Instant {
         .unwrap_or(now)
 }
 
+/// Largest suspend offset (ms) seen so far: the offset used is never smaller, so a failed or
+/// jittery clock read can never make a session look younger (review of GitHub #610).
+static SUSPEND_OFFSET_MS: AtomicU64 = AtomicU64::new(0);
+
 /// Clock for web-session lifetimes (GitHub #610, RUNL-04): the monotonic `Instant` plus the
 /// time spent in suspend, so the 15 min idle and 8 h absolute limits count wall time across
-/// a suspend. A failed kernel clock read falls back to the plain monotonic clock.
+/// a suspend. The offset is non-decreasing: a failed kernel clock read reuses the largest
+/// offset already seen instead of falling back to the plain monotonic clock.
 #[must_use]
 pub fn suspend_aware_now() -> Instant {
     let now = Instant::now();
-    match (
+    if let (Some(boot), Some(mono)) = (
         kernel_clock_ms(nix::time::ClockId::CLOCK_BOOTTIME),
         kernel_clock_ms(nix::time::ClockId::CLOCK_MONOTONIC),
     ) {
-        (Some(boot), Some(mono)) => suspend_adjusted(now, boot, mono),
-        _ => now,
+        SUSPEND_OFFSET_MS.fetch_max(boot.saturating_sub(mono), Ordering::Relaxed);
     }
+    suspend_adjusted(now, SUSPEND_OFFSET_MS.load(Ordering::Relaxed), 0)
 }
 
 /// One kernel clock in ms (`None` on failure).

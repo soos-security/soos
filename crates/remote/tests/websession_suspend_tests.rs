@@ -74,3 +74,13 @@ fn test_runl04_server_uses_the_suspend_aware_clock() {
     assert!(!src.contains(".create(Instant::now()"));
     assert!(src.matches("suspend_aware_now()").count() >= 2);
 }
+
+#[test]
+fn test_runl04_suspend_aware_clock_never_goes_backwards() {
+    let mut previous = suspend_aware_now();
+    for _ in 0..1000 {
+        let next = suspend_aware_now();
+        assert!(next >= previous);
+        previous = next;
+    }
+}
