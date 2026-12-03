@@ -1,4 +1,4 @@
-# Walkthrough 276 — Scope Face Authentication by PAM Service, Fail-Closed Kill Switches, Locked Passwords and Lost Mode
+# Walkthrough 277 — Scope Face Authentication by PAM Service, Fail-Closed Kill Switches, Locked Passwords and Lost Mode
 
 - **Date**: 2026-12-02
 - **Issue**: GitHub #486 (remediation batch 9 of the security review of 2026-11-10, base

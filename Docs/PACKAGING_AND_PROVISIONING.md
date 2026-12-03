@@ -227,6 +227,12 @@ auth  optional                       pam_soos.so event=password-failed timeout_m
 # 4. The distribution's failure accounting, unchanged (e.g. pam_faillock.so authfail, pam_deny.so)
 ```
 
+The control of line 1 is per distribution, not universal: Fedora/RHEL and the GDM managed block
+use `[success=done default=ignore]` as shown; Debian/Ubuntu declares
+`[success=end default=ignore]`, which `pam-auth-update` rewrites into a numeric jump onto the
+generated success block (GitHub #574); Arch uses `[success=4 default=ignore]`. See
+`Docs/DISTRIBUTION_DEPLOYMENT.md` §2–§5 for the verbatim per-distribution stacks.
+
 ### Distribution Adaptation Matrix
 
 #### Debian / Ubuntu (`pam-auth-update`)

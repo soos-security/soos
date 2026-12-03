@@ -279,14 +279,19 @@ auth_index_of() {
     echo "${n}"
 }
 
-# Primary soos rule relying on the module default deadline (GitHub #185).
-SOOS_PRIMARY_RE='\[success=done default=ignore\][[:space:]]+pam_soos\.so([[:space:]]+timeout_ms=1000)?[[:space:]]*$'
+# Primary soos rule relying on the module default deadline (GitHub #185), split per
+# distribution (GitHub #574 PSTK-01): Debian's pam-config declares the symbolic `end`
+# marker, which pam-auth-update rewrites into a numeric jump onto the generated success
+# block, while Fedora's authselect custom profile keeps the literal `done` form.
+SOOS_PRIMARY_JUMP_RE='\[success=[0-9]+ default=ignore\][[:space:]]+pam_soos\.so([[:space:]]+timeout_ms=1000)?[[:space:]]*$'
+SOOS_PRIMARY_DONE_RE='\[success=done default=ignore\][[:space:]]+pam_soos\.so([[:space:]]+timeout_ms=1000)?[[:space:]]*$'
 
-# Index of the primary soos rule among the auth lines of file $1 (fails if absent).
+# Index of the primary soos rule among the auth lines of file $1, matched against the
+# regex $2 (fails if absent).
 soos_primary_auth_index_of() {
     local n
-    n="$(auth_lines "$1" | grep -n -E -- "${SOOS_PRIMARY_RE}" | head -n 1 | cut -d: -f1)"
-    [[ -n "${n}" ]] || fail "$1: expected the primary pam_soos.so auth rule (default timeout)"
+    n="$(auth_lines "$1" | grep -n -E -- "$2" | head -n 1 | cut -d: -f1)"
+    [[ -n "${n}" ]] || fail "$1: expected the primary pam_soos.so auth rule (default timeout) matching '$2'"
     echo "${n}"
 }
 
@@ -351,8 +356,8 @@ EOF
     local ca=/etc/pam.d/common-auth
     info "D3: generated ${ca}:"
     auth_lines "${ca}" | sed 's/^/        /'
-    local soos unix_idx notify deny permit total jump
-    soos="$(soos_primary_auth_index_of "${ca}")"
+    local soos unix_idx notify deny permit total jump soos_jump soos_total
+    soos="$(soos_primary_auth_index_of "${ca}" "${SOOS_PRIMARY_JUMP_RE}")"
     unix_idx="$(auth_index_of "${ca}" "pam_unix.so")"
     notify="$(auth_index_of "${ca}" "pam_soos.so event=password-failed timeout_ms=20")"
     deny="$(auth_index_of "${ca}" "pam_deny.so")"
@@ -369,7 +374,18 @@ EOF
     total=$((unix_idx + jump + 1))
     [[ "${total}" -eq "${permit}" ]] \
         || fail "D3: pam_unix success=${jump} lands on auth line ${total}, expected pam_permit (${permit})"
-    success "D3: soos(${soos}) < unix(${unix_idx}, success=${jump} -> permit) < hook(${notify}) < deny(${deny}) < permit(${permit})"
+    # GitHub #574 PSTK-01: the primary soos rule's control is the Debian pam-config's
+    # symbolic `end` marker, rewritten by pam-auth-update into a numeric jump. Mirror the
+    # pam_unix landing arithmetic above: the jump must skip pam_unix, the notify hook and
+    # pam_deny and land exactly on the trailing 'required pam_permit.so' rule, i.e. the
+    # face path now lands on the same rule as a correct password, so the caller's rules
+    # after '@include common-auth' run on both paths.
+    soos_jump="$(auth_lines "${ca}" | sed -n "${soos}p" | sed -nE 's/.*success=([0-9]+).*/\1/p')"
+    [[ -n "${soos_jump}" ]] || fail "D3: primary soos line has no numeric success jump"
+    soos_total=$((soos + soos_jump + 1))
+    [[ "${soos_total}" -eq "${permit}" ]] \
+        || fail "D3: pam_soos success=${soos_jump} lands on auth line ${soos_total}, expected pam_permit (${permit})"
+    success "D3: soos(${soos}, success=${soos_jump} -> permit) < unix(${unix_idx}, success=${jump} -> permit) < hook(${notify}) < deny(${deny}) < permit(${permit})"
 
     info "D4: reachability of the password-failed hook (pam_exec probe at the same position)"
     local marker=/run/soos-probe.hit
@@ -394,6 +410,31 @@ EOF
     success "D4: hook reached on wrong password only; authentication outcome unchanged."
     rm -f /etc/pam.d/soos-probe /usr/local/sbin/soos-probe "${marker}"
     assert_password_auth soos-login
+
+    info "D7: regression test — a stub second factor after '@include common-auth' must still fail (GitHub #574 PSTK-01)"
+    local ca2fa=/etc/pam.d/common-auth-2fa d7svc=/etc/pam.d/soos-2fa
+    # Stand in for a second-factor module that always returns PAM_SUCCESS (e.g. a face
+    # match): swap only the primary rule's module, keep its control (the pam-auth-update
+    # generated jump) verbatim. No custom stub binary needed.
+    sed -E "/${SOOS_PRIMARY_JUMP_RE}/s/pam_soos\.so/pam_permit.so/" "${ca}" > "${ca2fa}"
+    grep -qE -- "${SOOS_PRIMARY_JUMP_RE//pam_soos/pam_permit}" "${ca2fa}" \
+        || fail "D7: fixture: pam_permit.so substitution on the primary rule failed"
+    cat > "${d7svc}" <<EOF
+#%PAM-1.0
+@include common-auth-2fa
+auth required pam_exec.so quiet /bin/false
+EOF
+    if echo "${TEST_PASS}" | pamtester soos-2fa "${TEST_USER}" authenticate >/dev/null 2>&1; then
+        fail "D7: an always-succeeding primary rule (stand-in for a face match) ended the \
+caller's stack before 'auth required pam_exec.so quiet /bin/false' could run (regression \
+of GitHub #574 PSTK-01: a 'done'-style control would have authenticated here)"
+    fi
+    success "D7: the caller's rule after '@include common-auth' still runs and fails authentication."
+    # Sanity control: the fixture above must not be trivially broken into always-failing;
+    # the stock, unmodified password path must still succeed.
+    assert_password_auth soos-login
+    success "D7: sanity control — the stock password path still succeeds."
+    rm -f "${ca2fa}" "${d7svc}"
 
     info "D5: scripts/uninstall.sh"
     run_uninstall D5
@@ -459,7 +500,7 @@ run_fedora() {
     authselect current --raw > /etc/soos/authselect.previous
     authselect select custom/soos with-faillock --force >/dev/null || fail "F1: activation failed"
     authselect check || fail "F1: authselect check failed"
-    grep -q -E -- "${SOOS_PRIMARY_RE}" /etc/pam.d/system-auth || fail "F1: soos line not generated"
+    grep -q -E -- "${SOOS_PRIMARY_DONE_RE}" /etc/pam.d/system-auth || fail "F1: soos line not generated"
     simulate_gdm_enable
     assert_verify_detects_drift F1 pam.d/system-auth pam.d/password-auth pam.d/gdm-password
     assert_password_auth system-auth

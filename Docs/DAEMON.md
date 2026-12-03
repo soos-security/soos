@@ -159,8 +159,8 @@ larger frames decimated), because `soos-remote` has no image decoder.
 
 | Key | Type | Default | Validation / notes |
 |---|---|---|---|
-| `max_connections_per_uid` | integer | `2` | Concurrent connections of one unprivileged UID; at least 1. Root is exempt. Every UID inside an `/etc/subuid` range counts as one shared account holding at most one connection and no reserve (GitHub #514): membership of group `soos` extends to a member's subordinate UIDs. `/etc/subuid` is examined on the blocking pool, at most once per second (`SUBUID_RECHECK_INTERVAL_MS`), never on a Tokio worker; a late (250 ms) or failed examination keeps the last published ranges. One extra **auth-reserved** connection per unprivileged UID (not configurable) is admitted only for one `Auth` request whose whole first request arrives within 200 ms (ADR 2026-10-12); anything else on it is closed unanswered. |
-| `reserved_root_connections` | integer | `2` | Permits usable only by root peers; strictly below `max_concurrent_connections`. |
+| `max_connections_per_uid` | integer | `2` | Concurrent connections of one unprivileged UID; at least 1. Root is exempt from this per-UID cap, but a setuid-root PAM host (real UID the unprivileged invoker, euid 0) is bounded by its own, separate, non-configurable `ROOT_CONNECTIONS_PER_INVOKER` = 2 concurrent connections per invoking account (`crates/daemon/src/limits.rs`, GitHub #558 `PAM-01`); a genuine root peer (real UID 0) or an unresolvable origin stays uncapped up to the global capacity. Every UID inside an `/etc/subuid` range counts as one shared account holding at most one connection and no reserve (GitHub #514): membership of group `soos` extends to a member's subordinate UIDs. `/etc/subuid` is examined on the blocking pool, at most once per second (`SUBUID_RECHECK_INTERVAL_MS`), never on a Tokio worker; a late (250 ms) or failed examination keeps the last published ranges. One extra **auth-reserved** connection per unprivileged UID (not configurable) is admitted only for one `Auth` request whose whole first request arrives within 200 ms (ADR 2026-10-12); anything else on it is closed unanswered. |
+| `reserved_root_connections` | integer | `2` | Permits usable only by root peers (`RootPeerOrigin::Root`/`Unknown`) and by setuid-root PAM hosts (`RootPeerOrigin::Setuid`, up to their own `ROOT_CONNECTIONS_PER_INVOKER` per invoker, GitHub #558); strictly below `max_concurrent_connections`. |
 | `max_requests_per_connection` | integer | `1024` | At least 1. |
 | `max_connection_lifetime_ms` | integer (ms) | `30000` | At least 1. |
 | `max_events_per_window` | integer | `5` | `PasswordFailed` events per account (all subordinate UIDs share one key), and per PAM service and target UID for root peers; `0` drops all events. |
@@ -269,8 +269,10 @@ has just created, before it restarts the daemon (`Docs/PACKAGING_AND_PROVISIONIN
 
 - One Tokio task per accepted connection, tracked in `soos_daemon::shutdown::ConnectionTasks`
   (never detached; finished handlers are reaped while the accept loop runs, see §5). `SO_PEERCRED` is read once, before any byte, and the
-  connection is admitted by `PeerConnectionLimiter` (global permits, root reservation, per-UID cap);
-  a refused peer is closed without being read (the PAM client sees EOF and returns `PAM_IGNORE`).
+  connection is admitted by `PeerConnectionLimiter` (global permits, root reservation, per-UID cap,
+  and — for a setuid-origin root peer — the per-invoker cap `ROOT_CONNECTIONS_PER_INVOKER`,
+  GitHub #558, `Docs/IPC_PROTOCOL.md` §11); a refused peer is closed without being read (the PAM
+  client sees EOF and returns `PAM_IGNORE`).
 - **Persistent loop**: an admitted connection serves framed messages until the client closes it, it
   stays idle past `connection_timeout_ms`, `max_requests_per_connection` requests were served, or
   `max_connection_lifetime_ms` elapsed. A connection that times out before its first request is

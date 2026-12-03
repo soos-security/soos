@@ -116,7 +116,14 @@ On every incoming connection, the daemon queries `getsockopt(..., SO_PEERCRED)`:
 - `peer.uid == uid` of target identity (or documented rule for root PAM caller).
 - Target UID is an authorized local user and owns the active local graphical session. For a root PAM caller (`su`, `sudo`, `sshd`, display manager) the request is tied to the caller's own logind session through the `SO_PEERCRED` PID; that session must belong to the target UID, be active, local (`REMOTE=0`) and seat-attached (`CLASS=user`). Any lookup failure denies face verification (ADR 2026-09-30 "Local Session Binding", GitHub #160).
 - Bounded payload size and protocol version verified before deserialization.
-- Strict per-UID rate limits and global concurrent connection caps.
+- Strict per-UID rate limits and global concurrent connection caps; a reserved share of the
+  capacity (`reserved_root_connections`, default 2) is reachable only by `RootPeerOrigin::Root`
+  and `RootPeerOrigin::Unknown` peer origins, and a setuid-root PAM host (`sudo`, `su -`,
+  `polkit-agent-helper-1`: an euid-0 peer whose real UID is the unprivileged invoker, resolved
+  from `/proc/<pid>/status`) is additionally bounded at `ROOT_CONNECTIONS_PER_INVOKER` = 2
+  concurrent connections per invoking account, so one unprivileged account can no longer occupy
+  the whole capacity, root reserve included, through setuid hosts (security review 2026-11-10
+  `PAM-01`, GitHub #558; `Docs/IPC_PROTOCOL.md` §11).
 
 The socket must never be configured as `0666` or use abstract UDS namespace.
 
@@ -168,15 +175,20 @@ auth  optional                       pam_soos.so event=password-failed timeout_m
 # (e.g. auth [default=die] pam_faillock.so authfail, auth requisite pam_deny.so).
 ```
 
-This is the ordering, not a template: only the two `pam_soos.so` lines are added, and the
-verbatim per-distribution stacks are in `Docs/DISTRIBUTION_DEPLOYMENT.md` §2–§5.
+This is the ordering, not a template: only the two `pam_soos.so` lines are added, the control of
+the primary rule is per distribution (below), and the verbatim per-distribution stacks are in
+`Docs/DISTRIBUTION_DEPLOYMENT.md` §2–§5.
 
 **Arch Linux only** (ADR 2026-10-02 "Arch Face Match Runs the Stock Success Path", GitHub #318):
 the primary rule of `packaging/pam/arch/system-auth` is `auth  [success=4 default=ignore]  pam_soos.so`.
 On a face match it jumps onto the stock pambase success path (`pam_permit.so`, `pam_env.so`,
 `pam_faillock.so authsucc`) so the faillock tally is reset as after a correct password; a locked
-account still fails at `pam_faillock.so preauth`, which runs first. Debian/Ubuntu, Fedora/RHEL and
-GDM keep `success=done`.
+account still fails at `pam_faillock.so preauth`, which runs first. Fedora/RHEL and GDM keep
+`success=done`; Debian/Ubuntu declares `[success=end default=ignore]` (ADR 2026-12-02 "The Debian
+Face Rule Jumps Onto the Generated Success Block", GitHub #574), the symbolic end-of-profile
+marker `pam-auth-update` rewrites into a numeric jump onto the generated success block, so the
+face and password paths land on the same rule and the caller's rules after `@include
+common-auth` run on both.
 
 ### Distribution Adaptation Guidelines
 
