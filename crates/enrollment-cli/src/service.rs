@@ -1,7 +1,8 @@
 //! Core business logic and service orchestration for enrollment CLI.
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1925,6 +1926,65 @@ pub fn resolve_debug_report_path(output: Option<&Path>) -> Result<PathBuf, Enrol
     )))
 }
 
+/// Opens `parent` (the directory of the debug report `path`) component by component with
+/// `O_PATH | O_DIRECTORY | O_NOFOLLOW`, each step relative to the previous descriptor through
+/// `/proc/self/fd`, so no component can be a symbolic link and no component can be swapped
+/// after its check (GitHub #526, ENRL-03). The pinned directory must be owned by the
+/// effective user and not writable by its group or others.
+fn open_pinned_report_dir(path: &Path, parent: &Path) -> Result<File, EnrollmentCliError> {
+    use std::os::unix::fs::MetadataExt;
+
+    let refuse = |reason: &str| EnrollmentCliError::DebugReportRefused {
+        path: path.to_path_buf(),
+        reason: reason.to_string(),
+    };
+    let open_dir = |p: &Path| {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(p)
+    };
+    if !parent.is_absolute() {
+        return Err(refuse("output directory is not an absolute path"));
+    }
+    let mut dir = open_dir(Path::new("/")).map_err(EnrollmentCliError::Io)?;
+    for component in parent.components() {
+        match component {
+            std::path::Component::RootDir => {}
+            std::path::Component::Normal(name) => {
+                let mut next = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+                next.push(name);
+                dir = open_dir(&next).map_err(|e| match e.raw_os_error() {
+                    Some(libc::ELOOP) | Some(libc::ENOTDIR) => refuse(
+                        "a component of the output path is a symbolic link or not a directory",
+                    ),
+                    _ => EnrollmentCliError::Io(e),
+                })?;
+            }
+            _ => {
+                return Err(refuse(
+                    "output path must not contain '.' or '..' components",
+                ))
+            }
+        }
+    }
+    let meta = dir.metadata()?;
+    if !meta.is_dir() {
+        return Err(refuse("parent path is not a directory"));
+    }
+    if meta.uid() != nix::unistd::geteuid().as_raw() {
+        return Err(refuse(
+            "output directory is not owned by the effective user",
+        ));
+    }
+    if meta.mode() & 0o022 != 0 {
+        return Err(refuse(
+            "output directory is writable by its group or by others",
+        ));
+    }
+    Ok(dir)
+}
+
 /// Writes the report to `path` with fail-closed filesystem semantics.
 ///
 /// The parent must be a real directory (a symbolic link is refused), nothing may
@@ -1973,12 +2033,23 @@ pub fn write_debug_report(path: &Path, html: &str) -> Result<(), EnrollmentCliEr
         Err(e) => return Err(EnrollmentCliError::Io(e)),
     }
 
+    // GitHub #526: pin the parent without following any symbolic link in any component,
+    // check it on the descriptor, then create the file relative to that descriptor.
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| EnrollmentCliError::DebugReportRefused {
+            path: path.to_path_buf(),
+            reason: "output path has no file name".to_string(),
+        })?;
+    let dir = open_pinned_report_dir(path, parent)?;
+    let mut target = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+    target.push(file_name);
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(DEBUG_REPORT_FILE_MODE)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
+        .open(&target)
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
                 EnrollmentCliError::DebugReportRefused {
