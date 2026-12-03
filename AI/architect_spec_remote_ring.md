@@ -634,7 +634,9 @@ PR 2 must not change the PR 1 route contract; it only consumes it.
 
 ### 17. Open risks and owner questions
 
-**Needs the owner (no guess made, a recommendation is given):**
+**Owner answers (2026-12-03, asked in the session that drives this branch):** Q1 yes (the installer writes `ring = true` only when passkeys are configured, and says so); Q2 (a), the PulseAudio adapter ships in PR 1, fixture-tested and documented as unverified on hardware; Q3 keep the 1 s re-assert; Q6 yes, a Funnel ring sends an activity push like a Funnel unlock (#478), now in PR 1 scope. Q4, Q5, Q7 and Q8 were not asked separately: the session took the recommendations below and told the owner, who did not object.
+
+**Questions as originally asked (kept for the record):**
 
 - **Q1 Default of `ring` and the installer.** Code default is `ring = false` (a feature that plays a 100 % siren must not be on by surprise, and it needs `rp_id`). Should `scripts/install_remote.sh` / `setup.sh` write `ring = true` the way it enables unlock? Recommendation: yes, only when passkeys are configured, and say so in the setup output.
 - **Q2 PulseAudio adapter in PR 1?** It covers Ubuntu 22.04 LTS and PulseAudio-only systems, but cannot be verified on the owner's NixOS host (no `pactl`). Options: (a) include with fixture-tested parsers and a clear "unverified on hardware" note, (b) PR 1 ships PipeWire only and a follow-up adds Pulse. Recommendation: (a), because without it Ubuntu 22.04 answers `audio_unavailable`.
