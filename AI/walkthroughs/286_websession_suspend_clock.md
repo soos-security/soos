@@ -15,7 +15,9 @@ time, so a copied cookie outlived both limits.
 
 - `crates/remote/src/websession.rs`: `suspend_aware_now()` returns the monotonic `Instant`
   plus the time spent in suspend (`CLOCK_BOOTTIME - CLOCK_MONOTONIC`); `suspend_adjusted` is
-  its pure form. A failed kernel clock read falls back to the plain monotonic clock.
+  its pure form. The offset is a process-wide non-decreasing maximum
+  (`AtomicU64::fetch_max`): a failed or jittery clock read reuses the largest offset already
+  seen, so a session can never look younger than it is.
 - `crates/remote/src/server.rs`: session creation, request-level validation and the SSE keep-alive re-validation use it. The store API and its
   existing tests are unchanged; under a paused Tokio clock the suspend offset is constant, so
   the existing time-travel tests behave as before.
