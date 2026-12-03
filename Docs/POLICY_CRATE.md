@@ -112,6 +112,59 @@ let now_monotonic_ns = 1_000_000_000;
 limiter.check_and_record(1000, now_monotonic_ns)?;
 ```
 
+### 4.1 Escalating Per-UID Presentation-Attack Back-off (`FaceBackoff`, review DDEC-01, GitHub #507)
+
+`FaceBackoffConfig` / `FaceBackoff` / `BackoffDecision` (`crates/policy/src/face_backoff.rs`)
+are a second, additive layer on top of `RateLimiter`, keyed on a dimension the sliding-window
+budget above never sees: **presentation-attack vetoes only**, never a non-match, a no-face
+capture or an empty-room presence scan (fix-design caveat `G202-01`). The numeric
+`RateLimitConfig::DEFAULT_MAX_ATTEMPTS` budget documented in §4 is an owner decision
+(`AI/DECISIONS.md` ADR 2026-10-02 item (8) / risk (b)) and is **not** changed by this
+mechanism.
+
+- `FaceBackoffConfig::DEFAULT_FREE_VETOES` (3) vetoes cost nothing; veto number
+  `free_vetoes + 1 + k` costs `min(base_cooldown_ns << k, max_cooldown_ns)` (saturating
+  shift: an extreme veto count clamps instead of overflowing), from
+  `DEFAULT_BASE_COOLDOWN_NS` (30 s) up to `DEFAULT_MAX_COOLDOWN_NS` (15 min).
+- `DEFAULT_DECAY_NS` (1 h) of quiet forgets a UID's veto counter.
+- `DEFAULT_MAX_TRACKED_UIDS` (1024) bounds memory; the eviction candidate at capacity is the
+  least recently vetoed UID that is **not** currently cooling down, so an attacker steering
+  the attacker-controlled `uid_hint` against other UIDs cannot walk a real target's
+  escalation out of the table.
+- The crate stays clockless and zero-I/O (`check`/`record_veto`/`prune` take the caller's
+  `now_unix_ns`, `CLOCK_REALTIME` because the state must survive a reboot, which
+  `CLOCK_MONOTONIC` cannot express) and `encode_state`/`decode_state` are a pure line codec
+  that never panics on arbitrary input; `soos-daemon`'s `FaceBackoffStore`
+  (`crates/daemon/src/backoff_store.rs`) is the only place this state touches disk, under
+  `/var/lib/soos/state/face-backoff.state` (mode `0600`), so this crate's zero-I/O contract
+  (§1, the portable-macOS set) is unaffected.
+- No IPC reset exists for the cool-down: it is a time-bounded, self-decaying mechanism, not
+  a lockout, so no peer-forgeable reset signal is needed (caveat `G202-01`).
+
+```rust
+use soos_policy::{FaceBackoff, FaceBackoffConfig, BackoffDecision};
+
+let mut backoff = FaceBackoff::new(FaceBackoffConfig::default());
+let now_unix_ns = 1_795_000_000_000_000_000;
+match backoff.record_veto(1000, now_unix_ns) {
+    BackoffDecision::Allowed => {}
+    BackoffDecision::CoolingDown { retry_after_ns, vetoes } => { /* refuse, log vetoes */ }
+}
+```
+
+### 4.2 Constant-Time Denial Floor (`verdict_release_ns`, review VPAD-01, GitHub #631)
+
+`crates/policy/src/release_floor.rs` is a pure, `const`, allocation-free function:
+`verdict_release_ns(verdict, decided_at_ns, floor_ns)` returns `decided_at_ns` for `Allow`
+(a success has no reason to wait) and `max(decided_at_ns, floor_ns)` for every other
+verdict, so a presentation-attack veto (which ends the daemon's consensus loop at the first
+spoof-classified capture), a non-match, a stale capture and an internal abort are all
+released no earlier than `floor_ns`, whatever instant they were actually decided at. There is
+no arithmetic — the function only selects between its two inputs — so it cannot overflow and
+`u64::MAX` is a legal `floor_ns`. `soos-daemon`'s `ConnectionDispatcher::hold_denial_until_floor`
+is the only caller: the floor is the request deadline, so the hold can never push a response
+past the client's own timeout.
+
 ---
 
 ## 5. Multi-Frame PAD Consensus (`PadAggregator`)

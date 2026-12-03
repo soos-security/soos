@@ -16,6 +16,8 @@ The `soos-evidence-store` crate provides local, authenticated, AES-256-GCM encry
 - **Zero Network Transmission**: Crate contains zero network dependencies (`std::net`, `tokio::net`, `reqwest`), strictly confining evidence to local disk.
 - **Memory Zeroization**: Cryptographic keys implement `Zeroize` and `ZeroizeOnDrop`; decrypted plaintext buffers, the CBOR plaintext built before encryption and the reconstructed RGB image use `zeroize::Zeroizing`; the frame payload of an `EvidenceRecord` (`FrameBytes`) is zeroized on drop and redacted from `Debug`.
 - **Self-Describing Frames (GitHub #181, review finding STO-08)**: camera frames are stored with their width, height, pixel format, monotonic capture time and sequence inside the authenticated envelope (record version 2), so any snapshot can be decoded without out-of-band knowledge.
+- **Per-Class Keep-Most-Recent Eviction (review PPHY-03, GitHub #571, remediation batch 8)**: the per-UID daily cap evicts the oldest entry of an evictable class instead of refusing outright once full, so covering the camera to burn the quota on telemetry frames of nothing no longer costs the presentation-attack snapshot that matters once the lens is uncovered (§4.3.2).
+- **Warm-Camera Window for `PasswordFailed` Snapshots (review EVID-03, GitHub #530, partial)**: a `PasswordFailed` snapshot can only be sealed while the daemon's camera is already producing frames (roughly `idle_timeout_secs`, default 10 s, after the last `Auth` request); the event is still recorded once that window has elapsed, but with no frame. Waking the camera from the event itself is deliberately not implemented, as that would let any `soos`-group peer of the target UID covertly switch the camera on (`Docs/DAEMON.md` §1.4).
 
 ### What encryption at rest does not protect (GitHub #501, BSTO-03)
 
@@ -293,12 +295,49 @@ Both caps are enforced in one critical section, in this order, before anything i
    the number of `*.enc` snapshot files already in the partition (persisted, survives a
    restart, counts only stored files).
 2. The per-UID count is read from `YYYY-MM-DD/.daily_count.<uid>`; `>= daily_cap_per_uid`
-   returns `DailyCapExceeded`.
+   attempts the per-class eviction of §4.3.2 before returning `DailyCapExceeded` — the
+   refusal is now the fallback of "no evictable victim exists", not the unconditional
+   outcome of being at the cap.
 3. The global total `>= daily_cap_total` returns `GlobalDailyCapExceeded` without touching
-   the per-UID counter.
+   the per-UID counter — skipped for an eviction, which is one file in, one file out and
+   therefore does not grow the global total (§4.3.2).
 4. The snapshot is written and renamed, then the per-UID counter is persisted; only then are
-   the per-UID entry and the global total of the in-memory view incremented. Any failure
-   leaves both quotas unconsumed.
+   the per-UID entry and the global total of the in-memory view incremented (or, for an
+   eviction, the victim removed and the entry left at the same count). Any failure leaves
+   both quotas unconsumed.
+
+### 4.3.2 Per-class keep-most-recent eviction (review PPHY-03, GitHub #571, remediation batch 8)
+
+Before this batch, reaching the per-UID cap always refused outright
+(`EvidenceStoreError::DailyCapExceeded`). That let an intruder who knows the daemon
+photographs failures cover the lens for ten wrong passwords — burning the quota on frames of
+nothing — then uncover it and make the attempts that matter, none of which were recorded.
+
+`SnapshotClass` splits writes into `Observed` (the daemon's own presentation-attack veto, full
+cap, no headroom) and `Telemetry` (an unprivileged/remote-triggerable event such as
+`PasswordFailed`, reduced cap; `CapHeadroom::class()` derives it: `CapHeadroom::NONE` is
+`Observed`, any other headroom is `Telemetry`). A per-UID, per-date write-order ring index
+(`YYYY-MM-DD/.daily_ring.<uid>`, `DAILY_RING_FILE_PREFIX`, mode matching the date partition,
+bounded at 65 536 bytes, never ending in `.enc` so it is never listed as a snapshot and is
+removed with its partition by retention) records each write's class and file name in order.
+Snapshot file names are random UUIDv4 and the capture time lives inside the encrypted record
+whose AAD is bound to the file name, so the ring is the only structure that can answer both
+"which of these is mine" and "which is oldest" without a key operation.
+
+Once the per-UID cap is reached, the victim is chosen by the writer's own class:
+
+- an `Observed` writer evicts the oldest `Telemetry` entry, or else the oldest `Observed`
+  entry;
+- a `Telemetry` writer evicts only the oldest `Telemetry` entry, and nothing else.
+
+With no evictable victim (an empty or absent ring, or no entry of an evictable class) the
+unchanged `DailyCapExceeded` refusal applies, so a lost or truncated ring index can only lose
+the ability to evict, never the cap itself. The new snapshot is written and renamed into
+place **before** the victim is removed and the ring/counter are persisted: a crash between the
+two can only leave one extra file on disk (cleaned up by the next write or by retention), never
+lose the capture that was just taken. An eviction leaves the global total unchanged (one file
+in, one file out), so the global refusal of §4.1.1 still applies in full to genuinely new
+files.
 
 ### 4.4 Evidence Key File (GitHub #230)
 

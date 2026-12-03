@@ -151,14 +151,20 @@ auth [default=die]                 pam_faillock.so authfail
 
 ## 8. User-Facing Messages
 
-Feedback is sent through `PAM_TEXT_INFO` to the **unauthenticated** user and therefore depends on the verdict class only, never on `ReasonClass` (review PAM-03, GitHub #174):
+Feedback is sent through `PAM_TEXT_INFO` to the **unauthenticated** user and therefore depends
+on the verdict class only, never on `ReasonClass` (review PAM-03, GitHub #174) — and, since
+review VPADB-01 (GitHub #634, remediation batch 8), the verdict class itself no longer
+distinguishes a denial from an "unavailable" outcome either: every non-`Allow` outcome reads
+the same text. Before #634, `Unavailable` read a distinct `[soos] Face verification
+unavailable.` text, which certified to the person at the camera that the last evaluated
+capture had passed PAD *and* matched the owner and only the k-of-n consensus was missing — a
+text oracle on top of the timing oracle VPAD-01 closes (`Docs/DAEMON.md` §3).
 
 | Outcome | Text |
 |---|---|
 | Request started | `[soos] Looking for face...` |
 | `Verdict::Allow` | `[soos] Face recognized. Unlocking...` |
-| `Verdict::Deny` (any reason, including a PAD / anti-spoofing rejection) | `[soos] Face not recognized.` |
-| `Verdict::Unavailable`, `Verdict::ProtocolError`, or any IPC error | `[soos] Face verification unavailable.` |
+| `Verdict::Deny`, `Verdict::Unavailable`, `Verdict::ProtocolError`, or any IPC error | `[soos] Face not recognized.` |
 
 Conversation rules (review PAM-08, GitHub #221):
 
@@ -173,6 +179,6 @@ Conversation rules (review PAM-08, GitHub #221):
   connection fails (`ENOENT`, `ECONNREFUSED`) no message at all is shown and the module returns
   `PAM_IGNORE`; the next module prompts as if soos were absent (matrix PHS7).
 
-Distinguishing a spoof rejection from a non-match would give a presentation attacker an oracle to iterate spoof material; distinguishing camera or model state would disclose device state to whoever sits at the locked machine. The detailed `ReasonClass` stays in the daemon logs only.
+Distinguishing a spoof rejection from a non-match would give a presentation attacker an oracle to iterate spoof material; distinguishing camera or model state would disclose device state to whoever sits at the locked machine; distinguishing a denial from an "unavailable" outcome would disclose whether the last capture passed PAD and matched (GitHub #634). The detailed `ReasonClass` stays in the daemon logs only.
 - **Memory Zeroization**: The `soos-protocol` `Request` and `Response` structs implement `zeroize::Zeroize` and `Drop`. In addition, intermediate buffers and cryptographic nonces (`request_id`, `len_buf`, `full_buf`, `encoded`) are wrapped in `Zeroizing` wrappers to guarantee prompt memory erasure when dropped.
 

@@ -88,7 +88,7 @@ logging is initialized; a warning names the key, never its value.
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `enabled` | bool | `false` | Strictly opt-in. When set, the daemon seals a snapshot for an admitted `PasswordFailed` event (reason `PasswordFailed:<service>`, the sanitized PAM service, GitHub #529; such captures leave the last `cap / 5` slots of the per-UID and of the global daily cap, defaults 2 and 20, to `PadFailed`; `Docs/IPC_PROTOCOL.md` §11 lists the admission rules) and for every `Auth` request vetoed as a presentation attack (reason `PadFailed`, the capture that triggered the veto, one per request, written on the blocking pool after the `Deny` / `PadFailed` response is rendered; GitHub #261). |
+| `enabled` | bool | `false` | Strictly opt-in. When set, the daemon seals a snapshot for an admitted `PasswordFailed` event (reason `PasswordFailed:<service>`, the sanitized PAM service, GitHub #529; such captures leave the last `cap / 5` slots of the per-UID and of the global daily cap, defaults 2 and 20, to `PadFailed`; `Docs/IPC_PROTOCOL.md` §11 lists the admission rules) and for every `Auth` request vetoed as a presentation attack (reason `PadFailed`, the capture that triggered the veto, one per request, written on the blocking pool after the `Deny` / `PadFailed` response is rendered; GitHub #261). A `PasswordFailed` snapshot can only be captured while the camera is already producing frames: for about `idle_timeout_secs` (default 10 s) after the last `Auth` request the camera stays warm, so a password failure in that window gets a frame; once the camera has gone idle, the event is still recorded but no frame can be sealed (review EVID-03, GitHub #530 — documented here as the accepted minimal mitigation; waking the camera from the event itself is deliberately not done, as that would let any `soos`-group peer of the target UID covertly switch the camera on). Since review PPHY-03 (GitHub #571, remediation batch 8), the per-UID daily cap no longer refuses outright once full: it evicts the oldest entry of an evictable class first (`soos-evidence-store`'s `SnapshotClass::{Observed, Telemetry}` ring, `Docs/EVIDENCE_STORE_CRATE.md` §"Per-class eviction"), so covering the camera to burn the quota on `PasswordFailed` frames of nothing no longer costs the presentation-attack snapshot that matters once the lens is uncovered. |
 | `base_dir` | path | `/var/lib/soos/evidence` | `0700 root:root`. |
 | `key_path` | path | `/var/lib/soos/evidence.key` | Evidence encryption key, loaded or created only when `enabled` is set (GitHub #312): a disabled store never touches it, so a missing key means evidence was never enabled. |
 | `retention_days` | integer | `7` | Snapshots older than this are purged. |
@@ -109,6 +109,32 @@ logging is initialized; a warning names the key, never its value.
 | `max_attempts` | integer | `40` | Attempts accepted per window and per target UID, shared by every face request (`sudo`, GDM, lock screens) and by presence scans (GitHub #323; was `5`). Presence never consumes the last 5 attempts of a window (`PRESENCE_RESERVED_ATTEMPTS`), so PAM always keeps at least the former budget. A value of `5` or less with presence enabled is accepted with a startup warning (presence then never scans). |
 | `window_duration_secs` | integer (s) | `60` | Sliding window. |
 | `max_tracked_uids` | integer | `1024` | Bounded limiter table. |
+
+#### `[pipeline.face_backoff]` (escalating per-UID presentation-attack back-off, GitHub #507, remediation batch 8)
+
+An additive mechanism layered on top of `[pipeline.rate_limit]`, keyed on a dimension that
+rate limit never sees — presentation-attack vetoes — rather than on raw attempt count. The
+numeric `[pipeline.rate_limit] max_attempts` budget above is an open owner decision
+(`AI/DECISIONS.md` ADR 2026-10-02 item (8) / risk (b)) and is **not** changed by this section;
+every key below is new and optional, every default preserves the pre-batch-8 behaviour of
+"never lock the owner out" while bounding repeated presentation-attack trials. Shared by the
+PAM `Auth` path and the presence worker: a spoof veto on either path escalates the same
+per-UID cool-down, persisted at `/var/lib/soos/state/face-backoff.state` (mode `0600`) so a
+reboot does not reset it.
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `free_vetoes` | integer | `3` | Presentation-attack vetoes that cost no cool-down. `0` escalates from the first veto. Range `0..=1000`. |
+| `base_cooldown_secs` | integer (s) | `30` | Cool-down applied to the first charged veto; doubles with each further veto up to `max_cooldown_secs`. Must be at least `1` (a silently disabled back-off is the failure mode this validation exists for). Range `1..=3600`. |
+| `max_cooldown_secs` | integer (s) | `900` | Upper bound of one cool-down. Must be at least `base_cooldown_secs`. Range `base..=86400`. |
+| `decay_secs` | integer (s) | `3600` | Quiet period after which a UID's veto counter is forgotten. Must be at least `1`. Range `60..=604800`. |
+| `max_tracked_uids` | integer | `1024` | Maximum UIDs tracked at once; the least recently vetoed UID not currently cooling down is evicted at capacity. Must be at least `1`. Range `1..=65536`. |
+
+Escalation at the defaults: vetoes 1–3 free, veto 4 costs 30 s, 5 costs 60 s, 6 costs 120 s, 7
+costs 240 s, 8 costs 480 s, 9 and beyond cost the 900 s cap — about 4 trials per hour at
+steady state instead of the roughly 43 200 hands-free presentation trials a day the presence
+path allowed before this batch (review DDEC-01 / DPRS-01, GitHub #507, #515; the numeric
+`rate_limit` budget itself stays open, see above).
 
 ### 1.5 `[preview]` (camera preview for `soos-gui` and `soos-remote`, GitHub #143, #345)
 
