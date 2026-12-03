@@ -107,6 +107,7 @@ The runtime directory is provisioned via systemd, not opportunistic daemon `mkdi
 [Service]
 RuntimeDirectory=soos
 RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
 UMask=0077
 ```
 
@@ -344,6 +345,7 @@ RestartSec=2
 UMask=0077
 RuntimeDirectory=soos
 RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
 StateDirectory=soos
 StateDirectoryMode=0755
 NoNewPrivileges=yes

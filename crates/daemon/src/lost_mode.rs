@@ -11,7 +11,9 @@
 //! of GitHub #486): the daemon needs no write access outside its own runtime directory, and a
 //! reboot — which clears `/run` — also destroys every locked session and forces the initial
 //! login through the password, because face never serves a login with no pre-existing session
-//! (ADR 2026-09-30 "Local Session Binding for Facial `Auth`").
+//! (ADR 2026-09-30 "Local Session Binding for Facial `Auth`"). A daemon stop, crash or restart
+//! does **not** clear the latch: the unit sets `RuntimeDirectoryPreserve=yes`, so systemd keeps
+//! `/run/soos` across restarts; without it `Restart=on-failure` would silently disarm lost mode.
 //!
 //! See §6 of `AI/architect_spec_face_service_scope.md` for why arming the latch can never be
 //! abused as a local denial of service against its own owner.

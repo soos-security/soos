@@ -181,3 +181,38 @@ fn test_pphy02_lost_mode_does_not_reference_etc_soos() {
         "the lost-mode latch must never be written under /etc/soos (G302-05)"
     );
 }
+
+/// PPHY-02 / GitHub #570: the lost-mode latch lives in `/run/soos`, the daemon's
+/// `RuntimeDirectory`. systemd deletes a runtime directory whenever its service stops unless
+/// `RuntimeDirectoryPreserve=yes`, so without it a daemon crash (`Restart=on-failure`), a
+/// package-upgrade restart or `systemctl restart soos-daemon` would silently disarm lost
+/// mode — a fail-open. Only root (`soos-admin lost-mode clear`) or a reboot may clear it.
+#[test]
+fn test_pphy02_runtime_directory_survives_a_daemon_restart() {
+    let unit = read("packaging/soos-daemon.service");
+    let directives: Vec<&str> = unit
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#'))
+        .collect();
+    assert!(
+        directives.contains(&"RuntimeDirectory=soos"),
+        "packaging/soos-daemon.service must still own /run/soos"
+    );
+    assert!(
+        directives.contains(&"RuntimeDirectoryPreserve=yes"),
+        "packaging/soos-daemon.service must set RuntimeDirectoryPreserve=yes, or a daemon \
+         restart deletes /run/soos/lost-mode and disarms lost mode (PPHY-02)"
+    );
+
+    let module = read("nix/module.nix");
+    assert!(
+        module.contains("RuntimeDirectory = \"soos\";"),
+        "nix/module.nix must still own /run/soos"
+    );
+    assert!(
+        module.contains("RuntimeDirectoryPreserve = \"yes\";"),
+        "nix/module.nix must set RuntimeDirectoryPreserve = \"yes\" like the packaged unit, \
+         or a daemon restart disarms lost mode (PPHY-02)"
+    );
+}

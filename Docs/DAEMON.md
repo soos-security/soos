@@ -444,7 +444,9 @@ worker panic is logged once (`error`) and disables presence until the next daemo
    The lost-mode latch (security review 2026-11-10, PPHY-02 / GitHub #570,
    `<socket.socket_dir>/lost-mode`, probed the same fail-closed way) is a third stop condition
    of this step, next to the two flag files above; it is cleared only by root
-   (`soos-admin lost-mode clear`) or a reboot.
+   (`soos-admin lost-mode clear`) or a reboot. A daemon stop, crash or restart does not clear
+   it: the unit sets `RuntimeDirectoryPreserve=yes`, so systemd keeps `/run/soos` and the
+   latch across restarts (pinned by `test_pphy02_runtime_directory_survives_a_daemon_restart`).
 2. Enrollment probe (GitHub #325): while the biometric store holds no template file (a bounded
    listing of `/var/lib/soos/biometrics`, at most 4096 entries, nothing opened or decrypted),
    the tick ends as `not_enrolled` before any D-Bus traffic (no connection, no snapshot) and
