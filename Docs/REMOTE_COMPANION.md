@@ -535,7 +535,8 @@ the greeter after a reboot: those attempts appear in the page history at your ne
 as a notification (#587, accepted; the opt-in Android heartbeat of section 2h is the observer
 outside the PC). The first attempt of a burst is sent 3 s later as one summary; then at most one notification every 30 s and 20 per
 hour, the counts accumulating meanwhile (a failed delivery is retried twice, then its counts
-are added to the next notification, so the counts you receive add up). Any process running as
+are added to the next notification and re-sent on their own every 15 minutes until delivered,
+GitHub #603, so the counts you receive add up even when no new attempt follows). Any process running as
 you can forge lock-screen journal lines and therefore cause **false notifications** (bounded by
 these limits), exactly like the false alerts of section 2c.
 

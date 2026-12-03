@@ -469,6 +469,10 @@ pub const PUSH_MAX_PER_HOUR: u32 = 20;
 pub const PUSH_MAX_ATTEMPT_AGE_MS: u64 = 300_000;
 /// Delays of the retries of one subscription for one message.
 pub const PUSH_RETRY_DELAYS_MS: [u64; 2] = [5_000, 30_000];
+/// Interval at which a summary that exhausted its retries (the per-endpoint carry) is
+/// re-sent without waiting for a new failed attempt (GitHub #603). At most four extra
+/// deliveries per hour and endpoint, within `PUSH_MAX_PER_HOUR`.
+pub const PUSH_CARRY_FLUSH_MS: u64 = 900_000;
 /// `TTL` header of every notification.
 pub const PUSH_TTL_S: u32 = 43_200;
 /// `Topic` of alert summaries (an offline phone receives only the newest). ASCII letters and
