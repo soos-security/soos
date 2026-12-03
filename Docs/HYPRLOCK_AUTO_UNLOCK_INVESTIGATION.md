@@ -165,3 +165,24 @@ From a TTY (`Ctrl+Alt+F2`) as the user:
 - Hyprland (PID 2086) is still running afterwards and no `lockscreen crashed` line was logged.
 
 Caution when testing: avoid more than two wrong passwords in a row (faillock `deny = 3`, 10 min).
+
+## 9. Session wrap-up (2026-12-03, about 17:00)
+
+- **After the TTY recovery the owner could not get back into Hyprland.** The compositor (PID 2086)
+  and the graphical session (logind session 2, tty1, `Active=no` only because the owner was on tty3)
+  were still alive. The stuck locker had been ended with a plain terminate (`Terminated` in the
+  journal), not with `SIGUSR1`. A session-lock client that disappears without sending its unlock
+  leaves Hyprland in its locked "lockscreen crashed" state, which refuses input until a new locker
+  takes over. Recovery commands given: `loginctl activate 2`, then
+  `hyprctl keyword misc:allow_session_lock_restore 1` and `WAYLAND_DISPLAY=wayland-1 hyprlock` from
+  the TTY with `XDG_RUNTIME_DIR` and `HYPRLAND_INSTANCE_SIGNATURE` set. Xwayland keymap warnings at
+  16:57 show the session came back to life. The owner chose to reboot by hand.
+- **Lesson:** always end a stuck hyprlock with `pkill -x -USR1 hyprlock`, never with a plain
+  `pkill`; consider `misc:allow_session_lock_restore = true` in the Hyprland config so a dead locker
+  can be replaced (a user config change, not applied by this project).
+- **Mitigation not applied yet.** The `[pipeline] idle_timeout_secs = 1` and `warmup_frames = 15`
+  test was proposed but `/etc/soos/daemon.toml` still holds only `[preview]` and
+  `[pipeline] sensor_preference = "prefer_rgb"`. A wrapper `sleep` before hyprlock was ruled out:
+  the race is inside hyprlock.
+- **Open items:** test the cold-camera mitigation after the reboot; report the dropped early unlock
+  to hyprlock upstream; decide on a soos minimum-delay option (needs an ADR).
