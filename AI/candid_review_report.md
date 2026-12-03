@@ -1,23 +1,23 @@
 # Candid Review Report
 
 - **Date**: 2026-12-03
-- **Target Branch**: `fix/enroll-metadata-display`
-- **Base (merge-base)**: `af393bd`
-- **Reviewed-Diff-Fingerprint**: `ea270421e4291c9aba088dacbc28526131f67089825e789dd34b573d701248cc`
-- **Audited Files**: `AI/walkthroughs/282_enroll_metadata_display.md`, `crates/enrollment-cli/src/lib.rs`, `crates/enrollment-cli/src/main.rs`, `crates/enrollment-cli/src/service.rs`, `crates/enrollment-cli/tests/metadata_display_tests.rs`
+- **Target Branch**: `fix/daemon-config-warnings`
+- **Base (merge-base)**: `0d1d45f29`
+- **Reviewed-Diff-Fingerprint**: `de208367d015b4e2240090025c9c21239828d3ca7f22d9d0a6ed2c5476c3091b`
+- **Audited Files**: `crates/daemon/src/config.rs`, `crates/daemon/tests/config_guard_rail_tests.rs`, `Docs/DAEMON.md`, `AI/walkthroughs/283_daemon_config_guard_rails.md`
 
 Static review only.
 
 ## 1. Executive Summary
 
-The change fixes GitHub #527 (ENRL-04). `soos-enroll list` now formats rows through `format_enrolled_table_row`, which passes username, model_id and model_version through `sanitize_display_text`. `is_unsafe_display_char` uses `char::is_control` (all of Cc, so ESC, BEL, newlines and the C1 range including U+009B CSI and U+0085) plus the bidi marks and overrides U+200E/F, U+202A-E and U+2066-9. Each is replaced 1-for-1 by `?`, so column padding is unchanged. The mismatch warning and the import "wrong model" error also sanitize model_id. Import now validates model_version (at most 64 bytes, no control character). The shipped `EMBEDDING_MODEL_VERSION` is "2.0.0", so no legitimate template is rejected. Production code adds no `unwrap` or `expect`, only tests were added, and all text is English. No CRITICAL or MAJOR issue found.
+The change adds non-fatal warnings for unknown `daemon.toml` keys (#522) and for a weak rate limiter (#523). `KNOWN_DAEMON_KEYS` was compared field by field with every `*ConfigFile` struct (root, auth, presence, preview, peer_limits, socket, dispatcher, pipeline, evidence, thresholds, rate_limit, face_backoff): all keys match, no `serde(rename/alias/flatten)` exists, and no table is missing. `[camera]` is skipped. The u128 comparison is exact (attempts * 60e9 > 120 * window_ns, max about 2^96, no overflow; 40/60 s default does not warn, 120/60 s does not warn, 4294967295/1 s warns). Warnings name only sanitized key paths, never values. No unwrap in production code; tests were only added; text is English. Existing fixtures (tests/fixtures/setup/daemon.toml, docker `[pipeline] use_mock_camera`, Docs/DAEMON.md example, nix module example) use only known keys; existing tests asserting exact warning counts use known keys and are unaffected.
 
 ## 2. Findings
 
-1. **MINOR** - `validate_model_version` uses `char::is_control` only, so bidi override characters (U+202E and similar) are still stored on import. They are neutralized on display by `sanitize_display_text`, so this is not exploitable, but reusing the same predicate for validation would give defense in depth.
-2. **MINOR** - Two tests (`test_enrl04_import_validates_model_version`, `test_enrl04_main_prints_table_through_sanitizer`) assert on source text via `read_to_string`. They are brittle and behavioral only by proxy. An extracted pure function for the import checks would be a stronger contract.
-3. **SUGGESTION** - Remaining raw prints in `crates/enrollment-cli/src` are safe. `main.rs` enroll summary prints `summary.model_id` and `summary.model_version` from CLI args, which are checked against the constants at `main.rs:150`. Import requires `model_id == MODEL_ID_EMBEDDING`. Templates imported before this fix may still hold an odd `model_version` in the store, but `list` sanitizes it on output and JSON output is escaped by serde.
-4. **SUGGESTION** - The stored `username` of a template is not validated on import. It is only sanitized on display. Other crates (for example `admin-cli`) that print template metadata are out of the scope of this diff and were not audited.
-5. **SUGGESTION** - The fingerprint recorded above was supplied by the caller. My own `sha256sum` of the raw `git diff origin/main...HEAD` differs from it, and I did not reproduce the project's fingerprint method (`scripts/candid_subagent.sh`). Verify it with `candid_subagent.sh` before push.
+1. SUGGESTION: `collect_unknown_keys` does not bound the length of the key path echoed in the warning (only control/bidi characters are sanitized). A very long key in a root-owned file only produces a long warning line; consider truncating.
+2. SUGGESTION: A known table key whose value is not a table (or arrays of tables) is rejected earlier by serde, so the walker's `Value::Table` guard is only defensive; behavior is sane. No change needed.
+3. SUGGESTION: `saturating_mul` on u128 in `rate_limit_ceiling_warnings` is unnecessary (products cannot overflow) but harmless.
+4. SUGGESTION: There is no test that a quoted dotted key (e.g. `"pipeline.evidence" = 1`) is reported; behavior is correct (reported as unknown), coverage only.
+5. SUGGESTION: The fingerprint in this header was supplied by the caller and not recomputed here (static review); `git diff origin/main...HEAD | sha256sum` gave a different value, so confirm the script's own hashing convention before push.
 
 **VERDICT: APPROVED**
