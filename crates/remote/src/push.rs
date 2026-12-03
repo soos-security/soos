@@ -2462,11 +2462,6 @@ pub(crate) async fn run_dispatcher(push: Arc<PushRuntime>) {
             push.send_notice_retry(&mut state, retry).await;
             continue;
         }
-        if state.carry_flush_ms.is_some_and(|due| due <= now) {
-            state.carry_flush_ms = None;
-            push.send_carry(&mut state).await;
-            continue;
-        }
         let taken = push.scheduler.lock().ok().and_then(|mut s| s.take_due(now));
         match taken {
             Some(DueMessage::Alert(summary)) => {
@@ -2478,6 +2473,12 @@ pub(crate) async fn run_dispatcher(push: Arc<PushRuntime>) {
                 continue;
             }
             None => {}
+        }
+        // After a due summary, which merges the carry itself (GitHub #603).
+        if state.carry_flush_ms.is_some_and(|due| due <= now) {
+            state.carry_flush_ms = None;
+            push.send_carry(&mut state).await;
+            continue;
         }
         match push.next_wake(&state) {
             Some(at) => {

@@ -14,13 +14,14 @@ attempt followed.
 
 ## 2. Changes (`crates/remote`)
 
-- `lib.rs`: `PUSH_CARRY_FLUSH_MS` (15 min; at most four extra deliveries per hour and
-  endpoint, within `PUSH_MAX_PER_HOUR`).
+- `lib.rs`: `PUSH_CARRY_FLUSH_MS` (15 min). Like the retries, these re-sends are outside the
+  scheduler's `PUSH_MAX_PER_HOUR` budget: at most four extra deliveries per hour and endpoint,
+  only while a summary is undelivered.
 - `push.rs`: the dispatcher arms `carry_flush_ms` while a carry exists and wakes for it;
   `send_carry` re-sends each carried summary once (endpoints with a pending retry are left to
   that retry). A failure folds the summary straight back into the carry (no 5 s / 30 s
-  retries), so the next flush tries again 15 minutes later. A new summary still merges the
-  carry as before.
+  retries), so the next flush tries again 15 minutes later. A due summary is handled first and still
+  merges the carry, so the two never go out as separate notifications.
 - `Docs/REMOTE_COMPANION.md`: the counts are re-sent on their own every 15 minutes.
 
 The interval is longer than every window the existing push contracts observe after a failed
