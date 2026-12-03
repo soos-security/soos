@@ -121,6 +121,13 @@ At the same time the kernel logs a Wi-Fi firmware crash loop (`rtw89_8852ce`: `S
 `firmware failed to ack`, `Hardware restart was requested`). It is not linked to hyprlock but is a
 system instability to keep in mind while testing.
 
+### Impact (owner report)
+
+Only the face path is stuck: the owner states the password still works and the machine itself is
+not frozen, so the lock screen stays usable with the password and the TTY recovery below is a
+fallback. The journal shows no password attempt yet at the time of writing, so this is the owner's
+observation, not a logged one.
+
 ### Recovery when frozen
 
 From a TTY (`Ctrl+Alt+F2`) as the user:
