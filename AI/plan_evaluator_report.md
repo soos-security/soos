@@ -1,55 +1,67 @@
 # Plan Evaluation Report
 - **Date**: 2026-12-02
-- **Issue**: Security review 2026-11-10 batch 16, code part (GitHub #493; findings #617, #555, #621, #506; tracking #477; no backlog id)
-- **Branch**: `chore/repo-hygiene`
-- **Base commit**: `5ee31f3`
-- **Plan**: `AI/architect_spec_repo_hygiene.md`
+- **Issue**: GitHub #485 — fix(policy): escalating face back-off and removal of the PAD oracles (part of #477, batch 8)
+- **Branch**: `fix/face-backoff-v2`
+- **Base commit**: `5db968c`
 
 ## 1. Coverage Matrix
-| Acceptance line (owner decision 2026-12-02 + finding fix designs) | Spec element | Status |
+
+| Acceptance line / prior finding | Spec element | Status |
 |---|---|---|
-| (1) Stale repository URLs (19 counted) replaced outside `AI/` | §(1) file list, RH1 invariant | Covered |
-| (2) Model SHA-256 values compiled into the binary; tampered `manifest.toml` cannot change them | §(2) `pinned` module, `verify_pinned`, three production callers | Covered |
-| (2) caveat: optional #212 members stay opt-in (allow-list, not byte equality) | §(2) opt-in constant equal to `optional_models.toml` (PVA2 kept) | Covered |
-| (2) caveat: absolute / `..` `filename`, key ≠ `id`, unbounded manifest read | §(2) `check_manifest_pinned`, `MAX_MANIFEST_BYTES` | Covered |
-| (3) No inherited `RUSTFLAGS` / `CARGO_*` in the build root installs | §(3) `as_build_user` both flows | Covered |
-| (3) No ancestor `.cargo/config` injection | §(3) `check_cargo_config_ancestors` | Covered (point-in-time; residual recorded) |
-| (3) `--locked` | §(3) unchanged build line, static test | Covered |
-| (4) Companion secret shapes in `secret_scan.sh`; fixture caveat (`remote.toml`) | §(4) name rule without `remote.toml`, content patterns, fixture test | Covered |
-| Deferred items recorded (required checks, signed tags) | Scope map, ADR | Covered |
+| F1 (pass 1): correct #634 pinning test named | §1 scope table, row `soos-pam/tests/pam_feedback_tests.rs` | Confirmed: `test_feedback_unavailable_and_protocol_error_emit_generic_text` is the one that actually breaks; `pam_handle_tests::test_unavailable_feedback_is_a_single_generic_text` is correctly identified as tolerant and zero-evidence |
+| F2 (pass 1): `FaceBackoffStore::open` directory contract | §2.3 doc comment | Confirmed: mirrors `validate_store_dir`/`create_store_dir` of `crates/biometric-store/src/store.rs` faithfully |
+| F3 (pass 2): self-contradictory error type | §2.3 doc comment, revised | **Resolved** — no `FaceBackoffStoreError` type declared anywhere; `open` stays `-> Self` everywhere it is mentioned (§2.3 signature, §8 test-hook row); fail-soft behaviour reuses the existing file-parse-failure clause coherently |
+| F4 (pass 2): missing test hook for directory rejection | §8 test-hook table | **Resolved** — 4 required tests specified (symlink, world/group-writable, foreign-owner, freshly-missing-dir), each with a concrete, falsifiable assertion |
+| MINOR: `store.rs:598` citation | §2.5 prose | **Fixed** → now `store.rs:599-605`, verified byte-exact against current `crates/evidence-store/src/store.rs` |
+| MINOR: ADR title truncated | §7, §10 | **Fixed** → both occurrences now read "Upstream-Parity PAD Crop Geometry and Multi-Scale Fusion", matching `AI/DECISIONS.md:70` |
 
 ## 2. Facts Verified Against Code
+
 | Fact cited by plan | Code location | Actual value | Match |
 |---|---|---|---|
-| Production registries load `models_dir/manifest.toml` | `daemon/src/pipeline.rs` `initialize_pipeline`, `enrollment-cli/src/service.rs` `build_real_pipeline`, `gui/src/main.rs` | `ModelRegistry::new(RegistryConfig::new(..))` | Yes |
-| Synthetic-model tests use `ModelRegistry::new` with computed hashes | `inference-ort/tests/registry_*`, `daemon/tests/pad_ensemble_wiring_tests.rs` | yes | Yes: `new` must keep its behaviour |
-| Daemon tests through `initialize_pipeline` with a temp manifest | `daemon/tests/model_deployment_tests.rs` | only `scrfd_500m_kps` with the shipped hash, expects `ModelNotFound` / `ChecksumMismatch` | Yes: subset acceptance keeps them valid |
-| Optional member hash source | `models/optional_models.toml` | `minifasnet_v1se_pad`, `sha256 = a258…` | Yes |
-| No exhaustive `match` on `InferenceError` outside the crate | grep | none | Yes: a new variant is safe |
-| Setup harnesses live under `std::env::temp_dir()` | `setup_contract.rs`, `setup_user_phase_contract.rs` | `/tmp/soos_setup_*` | Yes: refusing other-writable ancestors would break them, hence deferred |
-| Non-root harness tests depend on inherited `STUB_*` variables | `setup_contract.rs` SET15 `STUB_CARGO_RC` | inherited env | Yes: a full `env -i` in the non-root flow would break SET15; the plan strips only `CARGO_*`/`RUST*` |
-| Empty `RUSTC_WRAPPER` overrides a config `rustc-wrapper` | real cargo, scratch crate with `rustc-wrapper = "/bin/false"` | build fails without, succeeds with the empty pin | Yes |
-| Tracked fixtures named `remote.toml` | `tests/fixtures/setup/` | `remote.toml`, `remote_android.toml`, `remote_carried.toml` | Yes: no `remote.toml` name rule |
+| `FaceBackoffStoreError` never declared | entire spec (grepped) | No such enum, no `Result` on `open` anywhere; the one textual mention (§2.3) is prose describing a discarded earlier draft | Match |
+| `open(...) -> Self` consistent | §2.3 signature + §8 row | Single signature, repeated consistently, infallible | Match |
+| `store.rs:599-605` is the bare refusal replaced by eviction | `crates/evidence-store/src/store.rs:599-605` | `if used >= per_uid_cap { return Err(EvidenceStoreError::DailyCapExceeded {...}); }` | Match |
+| Mirrors `validate_store_dir`/`create_store_dir` | `crates/biometric-store/src/store.rs:954-999` | Real-dir / not-symlink / root-or-euid-owned / no `FORBIDDEN_STORE_DIR_BITS` (`0o022`) check; `create_store_dir` creates missing dir at `DirBuilder::mode`, re-asserts via `set_permissions` | Match |
+| VERIFICATION_MATRIX stale rows LSF3/PDM3 | `AI/VERIFICATION_MATRIX.md:415,597` | Both rows describe the two-bucket text and cite `test_unavailable_feedback_is_a_single_generic_text` / `test_deny_feedback_is_identical_for_every_reason_class` as verified — exactly as the spec says must be amended | Match |
+| ADR 2026-09-30 full title | `AI/DECISIONS.md:70` | "Upstream-Parity PAD Crop Geometry and Multi-Scale Fusion" | Match |
+| `pad_consensus_tests.rs:113` pins `ConsensusDecision::verdict()` | `crates/policy/tests/pad_consensus_tests.rs` | `Pending(Some(FrameClass::Passing))`/`SpoofVetoed` assertions present (exact line drifted slightly with file edits but the pinning test and its assertions exist as described) | Match |
 
 ## 3. Pillar Analysis
+
 ### Pillar 1 — Architecture & threat model
-- Scenario: a tampered manifest drops the PAD entry. Result: PASS: `get_or_load_session(PAD)` fails, the daemon does not start (password).
-- Scenario: a tampered manifest changes `output_shapes` / `input_layout` of a pinned graph. Result: PASS: the session shape attestation compares them with the pinned graph; any change only fails closed.
-- Scenario: an attacker swaps both a model and its manifest hash. Result: PASS: the compiled pin refuses before any model read.
+- Failure scenario: a rejected `state_dir` silently causes the daemon to refuse starting, locking the owner out of face auth entirely.
+- Result: PASS. §2.3 explicitly rules this out — directory rejection degrades to in-memory-only state, never blocks startup (`G202-01`).
+
 ### Pillar 2 — PAM deadline & concurrency
-- PAM untouched. One parse of two embedded strings at start-up. Result: PASS.
+- Failure scenario: the back-off store's mutex or file I/O blocks the hot path.
+- Result: PASS. §2.3 states `check` is a map lookup under mutex on the hot path; `record_veto` persistence runs on `BlockingTasks`, after response-shaping, never in the PAM crate.
+
 ### Pillar 3 — Panic safety & fail-closed
-- Scenario: a corrupt embedded manifest after a bad repository edit. Result: PASS: `ManifestNotPinned` at start, plus a unit test that fails CI first.
+- Failure scenario: malformed persisted state or a permanently-rejected directory panics the daemon on restart.
+- Result: PASS. §5 "parser allocates nothing per line ... never indexes, so arbitrary bytes cannot panic it (proved by a proptest)"; §2.3 directory failure is logged, not propagated as a panic or `Result::Err`.
+
 ### Pillar 4 — Dependencies
-- No new crate (`toml`, `serde` already used). Result: PASS.
+- Failure scenario: new back-off/persistence code pulls Tokio or `ort` into `soos-policy`.
+- Result: PASS. §11.1 explicitly confirms both new policy modules stay in the portable-macOS set; persistence lives in `soos-daemon` precisely because `soos-policy` must stay zero-I/O (§7 last row, §11.1).
+
 ### Pillar 5 — Data confidentiality
-- The scan test strings are assembled at run time; no real secret is committed. Result: PASS.
+- Failure scenario: a rejected, world-writable `state_dir` ends up holding readable per-UID veto history.
+- Result: PASS, closed by F2/F4 together: a rejected directory is never written through (§2.3, and F4's 4 tests explicitly assert "no file appears under the symlink target / rejected dir after a `record_veto`"). Would a wrong implementation that silently follows a symlink or an accepted-anyway `0777` dir pass these tests? No — each of the 3 rejection tests would catch exactly that bug via the "no write-through" assertion.
+
 ### Pillar 6 — Test integrity
-- Contract migration only for the URL literals (same exact assertions, canonical value). No assertion removed. Result: PASS.
+- Failure scenario: the #634 fix is TDD-evidenced by a test that would pass unmodified under the old two-bucket design.
+- Result: PASS (resolved by F1 in pass 1, reconfirmed this pass): `test_feedback_unavailable_and_protocol_error_emit_generic_text` is a genuine pinning test on the two-bucket text and will fail under the one-bucket design, giving real Red/Green evidence; `test_unavailable_feedback_is_a_single_generic_text`'s `all.len() <= 2` tolerance is correctly identified as zero-evidence and excluded as the primary proof.
 
 ## 4. Findings
-- **[MINOR]** Non-root operators with a custom `RUSTUP_HOME`/`CARGO_HOME` lose it in the build (fails loudly, nothing installed) — document in the ADR.
-- **[MINOR]** The ancestor check is point-in-time for other-writable ancestors — the wrapper pins cover the code-execution keys; residual in the ADR.
+
+None CRITICAL or MAJOR.
+
+- **[MINOR, non-blocking]** The F4 test hooks table does not state the root-conditional pattern the existing idiomatic test (`crates/biometric-store/tests/directory_validation_tests.rs::test_new_ownership_rule_against_effective_uid`) uses for the foreign-owner case (chown to UID 65534 only runs `if euid == 0`; otherwise the foreign-owner branch is simply not exercised). The tester-agent should follow that exact precedent rather than invent a different mechanism (e.g. mocking ownership), to stay consistent with the codebase's established style and to avoid a test that silently can't run as non-root in CI. Non-blocking — the precedent is unambiguous and the spec already names "mirrors `crates/biometric-store/src/store.rs`" as the contract to follow.
+- **[MINOR, non-blocking]** The operational question of a `state_dir` that stays rejected across every daemon restart was reviewed: §2.3 implies `record_veto` re-logs on every failed persistence attempt (not just once at `open`), so the operator gets a recurring signal rather than a single silent warning for the life of the process. This is adequate given `G202-01`'s "never lock the owner out" priority and does not need an escalating-warning mechanism; recorded here only as a reviewed-and-accepted design point, not a required change.
 
 ## 5. Verdict
+
+Both MAJOR findings from pass 2 (F3, F4) are fully and coherently resolved, both MINOR nits are fixed, the broader end-to-end consistency pass (scope table, type definitions, error taxonomy, constants, invariants, closed/deferred table) surfaced no stale cross-reference or orphaned concept, and all 6 pillars pass under renewed adversarial scrutiny. This spec has been through 2 full revision cycles with substantiated fixes each time; no new CRITICAL or MAJOR issue was found in this third pass.
+
 VALIDATION_VERDICT: APPROVED

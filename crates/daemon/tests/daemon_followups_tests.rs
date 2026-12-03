@@ -437,6 +437,10 @@ impl SpoofFixture {
                 pad_threshold: 0.80,
                 target_width: 112,
                 target_height: 112,
+                // GitHub #632: the mock detector's centered box is sized for a 640x480
+                // frame while this fixture's mock camera captures a smaller one; the
+                // PAD-context-scale gate is unrelated to what this test exercises.
+                min_pad_context_scale: 0.0,
                 ..Default::default()
             },
         ));
@@ -551,14 +555,17 @@ async fn test_spoof_evidence_write_is_tracked_and_drained_at_shutdown() {
     assert_eq!(resp.reason_class, ReasonClass::PadFailed);
 
     // The write was spawned before the response was rendered, so it is tracked now.
+    // GitHub #507: a spoof veto also records one escalating face back-off veto on the same
+    // blocking pool (`record_spoof_veto`, next to `capture_spoof_evidence`), so two jobs are
+    // tracked for the one vetoed request.
     let report = fixture
         .dispatcher
         .evidence_writes()
         .drain(Duration::from_secs(5))
         .await;
     assert_eq!(
-        report.completed, 1,
-        "the spoof evidence write must be tracked and drained"
+        report.completed, 2,
+        "the spoof evidence write and the face back-off veto must both be tracked and drained"
     );
     assert!(report.is_clean());
     // No polling: once drained, the snapshot is on disk.

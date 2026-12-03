@@ -33,6 +33,21 @@ pub const DEFAULT_MIN_FACE_WIDTH_PX: f32 = 48.0;
 /// "Pre-PAD Face Quality Gate").
 pub const DEFAULT_MIN_PAD_CROP_SHARPNESS: f32 = 0.0;
 
+/// Default floor on the effective PAD context scale (review VPAD-02, GitHub #632).
+///
+/// The PAD model is trained on a 2.7x context window: the bezel of a phone, the edge of a
+/// print, the hand holding it. `pad_crop_window` silently caps the scale at
+/// `(img - 1) / box`, so an attacker who brings a screen or print close to the lens chooses
+/// a crop that is almost the face alone and strips every one of those cues.
+///
+/// `1.5` rejects a face box taller or wider than `(img - 1) / 1.5` -- about 319 px on the
+/// 480 px height of the shipped 640x480 capture, two thirds of the frame. No genuine user
+/// seated at a laptop produces such a box, while a `2.0` floor would reject a box above
+/// about 239 px (half the frame height), which a user leaning toward the screen does
+/// produce: this gate denies face authentication, so a floor that is too high is a
+/// lockout. `0.0` disables the gate.
+pub const DEFAULT_MIN_PAD_CONTEXT_SCALE: f32 = 1.5;
+
 /// Reason a face was rejected by the quality gate (reported by `analyze_frame`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FaceQualityRejection {
@@ -40,6 +55,10 @@ pub enum FaceQualityRejection {
     TooSmall,
     /// PAD crop sharpness is below `min_pad_crop_sharpness` (or not finite).
     Blurred,
+    /// Effective PAD context scale is below `min_pad_context_scale` (or not computable):
+    /// the face fills too much of the frame for the PAD context window to exist
+    /// (review VPAD-02, GitHub #632).
+    TooClose,
 }
 
 /// Returns `true` when `size` passes `min` (fail-closed on any non-finite value).

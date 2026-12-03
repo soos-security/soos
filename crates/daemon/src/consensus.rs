@@ -317,11 +317,15 @@ pub async fn run_face_consensus(
                                 debug!("Face detected below confidence threshold");
                                 FrameEvaluation::no_face()
                             }
-                            // Pre-PAD quality gate (GitHub #218): an unusable capture,
-                            // never a pass and never an internal error.
+                            // Pre-PAD quality gate (GitHub #218, #632): an unusable capture,
+                            // never a pass and never a veto. `FaceTooClose` must map exactly
+                            // like `FaceTooSmall` / `FaceBlurred` (review VPAD-02, G202-01):
+                            // a user leaning toward the camera must never arm the escalating
+                            // back-off of GitHub #507.
                             Err(
                                 soos_vision::VisionError::FaceTooSmall { .. }
-                                | soos_vision::VisionError::FaceBlurred { .. },
+                                | soos_vision::VisionError::FaceBlurred { .. }
+                                | soos_vision::VisionError::FaceTooClose { .. },
                             ) => {
                                 debug!("Face rejected by the pre-PAD quality gate");
                                 FrameEvaluation::no_face()

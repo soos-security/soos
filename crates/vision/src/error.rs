@@ -67,6 +67,10 @@ pub enum VisionError {
     #[error("PAD crop sharpness {sharpness:.2} is below the required minimum {min_sharpness:.2}")]
     FaceBlurred { sharpness: f32, min_sharpness: f32 },
 
+    /// The effective PAD context scale is below the minimum (GitHub #632).
+    #[error("Effective PAD context scale {scale:.2} is below the required minimum {min_scale:.2}")]
+    FaceTooClose { scale: f32, min_scale: f32 },
+
     /// Face detection is missing required 5-point facial landmarks.
     #[error("Face detection is missing required 5-point landmarks")]
     MissingLandmarks,

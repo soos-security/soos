@@ -43,6 +43,37 @@ pub const OPAQUE_SNAPSHOT_EXTENSION: &str = ".opaque.enc";
 /// listed as a snapshot, and it is removed with its partition by retention.
 pub const DAILY_COUNT_FILE_PREFIX: &str = ".daily_count.";
 
+/// File name prefix of the per-UID eviction index inside a date partition
+/// (`YYYY-MM-DD/.daily_ring.<uid>`, review PPHY-03, GitHub #571). Never ends in `.enc`, so it
+/// is never listed as a snapshot, and retention removes it with its partition.
+///
+/// Why an explicit write-order index and not file timestamps: snapshot file names are random
+/// UUID v4, so [`EvidenceStore::list_snapshots_for_date`] sorts them in a random order, and
+/// the capture time lives inside the encrypted record whose AAD is bound to the file name.
+/// Ordering by record time would mean decrypting every snapshot on the write path, and
+/// renaming files to carry a timestamp would break the AAD binding. Filesystem mtime would
+/// work but cannot tell whose snapshot a file is: the UID is inside the ciphertext too. The
+/// index is therefore the only structure that answers both "which of these is mine" and
+/// "which is oldest" without a key operation.
+pub const DAILY_RING_FILE_PREFIX: &str = ".daily_ring.";
+
+/// Upper bound of one eviction index file, in bytes. A larger or unreadable file is ignored
+/// (no eviction, the cap refusal of today still applies; a lost or truncated index can only
+/// lose the ability to evict, never the cap itself).
+const MAX_DAILY_RING_FILE_BYTES: u64 = 65_536;
+
+/// Which caller wrote a snapshot, derived from the [`CapHeadroom`] of the write (review
+/// PPHY-03, GitHub #571).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapshotClass {
+    /// Written for a reason the daemon observed itself (a presentation-attack veto): no
+    /// headroom, full cap, and only this class may evict the other one.
+    Observed,
+    /// Written for a telemetry event an unprivileged or remote party can trigger
+    /// (`PasswordFailed`): reduced cap, may only evict its own class.
+    Telemetry,
+}
+
 /// Minimum age of an orphaned temporary file before the startup sweep removes it (GitHub #291).
 pub const TEMP_SWEEP_MIN_AGE: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -151,6 +182,18 @@ impl CapHeadroom {
         ) {
             (Some(per_uid), Some(total)) => Self { per_uid, total },
             _ => Self::NONE,
+        }
+    }
+
+    /// The class a write with this headroom belongs to (review PPHY-03, GitHub #571):
+    /// [`SnapshotClass::Observed`] for [`Self::NONE`], [`SnapshotClass::Telemetry`] for any
+    /// non-zero headroom.
+    #[must_use]
+    pub const fn class(self) -> SnapshotClass {
+        if self.per_uid == 0 && self.total == 0 {
+            SnapshotClass::Observed
+        } else {
+            SnapshotClass::Telemetry
         }
     }
 }
@@ -586,7 +629,12 @@ impl EvidenceStore {
             counts.roll_to(&date_str, persisted_total);
         }
 
-        // Enforce the per-UID daily cap from the persisted counter (survives restarts).
+        // Enforce the per-UID daily cap from the persisted counter (survives restarts); this
+        // counter stays the sole source of truth for `used` (review PPHY-03, GitHub #571:
+        // the eviction ring below is consulted only to pick a victim, never to recompute
+        // `used` itself, so a crash between writing the new file and persisting the ring or
+        // the counter can only undercount a later `used`, never overcount it into a false
+        // refusal of a genuinely new attempt).
         let used = if dir_exists {
             read_daily_count(&target_dir, uid)?
         } else {
@@ -596,18 +644,45 @@ impl EvidenceStore {
             .config
             .daily_cap_per_uid
             .saturating_sub(headroom.per_uid);
+        let writer_class = headroom.class();
+        let mut ring = if dir_exists {
+            read_ring(&target_dir, uid)
+        } else {
+            Vec::new()
+        };
+        // Victim selection (GitHub #571): an `Observed` writer evicts the oldest `Telemetry`
+        // entry, else the oldest `Observed` entry; a `Telemetry` writer evicts only the
+        // oldest `Telemetry` entry. No victim (empty/absent ring, or no evictable class) ⇒
+        // the unchanged refusal below, so a lost or truncated index can only lose the
+        // ability to evict, never the cap itself.
+        let mut victim: Option<RingEntry> = None;
         if used >= per_uid_cap {
-            return Err(EvidenceStoreError::DailyCapExceeded {
-                uid,
-                cap: per_uid_cap,
-                date: date_str,
-            });
+            let victim_index = match writer_class {
+                SnapshotClass::Observed => ring
+                    .iter()
+                    .position(|e| e.class == SnapshotClass::Telemetry)
+                    .or_else(|| ring.iter().position(|e| e.class == SnapshotClass::Observed)),
+                SnapshotClass::Telemetry => ring
+                    .iter()
+                    .position(|e| e.class == SnapshotClass::Telemetry),
+            };
+            match victim_index {
+                Some(idx) => victim = Some(ring.remove(idx)),
+                None => {
+                    return Err(EvidenceStoreError::DailyCapExceeded {
+                        uid,
+                        cap: per_uid_cap,
+                        date: date_str,
+                    });
+                }
+            }
         }
 
         // Enforce the global daily cap across all UIDs before any write; a refusal consumes
-        // neither the per-UID nor the global quota (GitHub #276).
+        // neither the per-UID nor the global quota (GitHub #276). Skipped for an eviction: it
+        // is one file in, one file out, so the global total does not grow (GitHub #571).
         let total_cap = self.daily_cap_total.saturating_sub(headroom.total);
-        if counts.total >= total_cap {
+        if victim.is_none() && counts.total >= total_cap {
             return Err(EvidenceStoreError::GlobalDailyCapExceeded {
                 cap: total_cap,
                 date: date_str,
@@ -650,7 +725,7 @@ impl EvidenceStore {
             OPAQUE_SNAPSHOT_EXTENSION
         };
         let filename = format!("{snapshot_id}{extension}");
-        let final_path = target_dir.join(filename);
+        let final_path = target_dir.join(&filename);
         let mut rand_bytes = [0u8; 8];
         getrandom::fill(&mut rand_bytes).map_err(|e| {
             EvidenceStoreError::Crypto(format!("Failed to generate random salt: {e}"))
@@ -682,15 +757,35 @@ impl EvidenceStore {
             return Err(EvidenceStoreError::Io(e));
         }
 
+        // The new snapshot is written and renamed into place first; only then is the victim
+        // (if any) removed and the ring and counter persisted (GitHub #571): a crash between
+        // the two leaves one extra file, which the next write and retention clean up, never
+        // the newest capture that was just written.
+        if let Some(victim) = &victim {
+            let _ = fs::remove_file(target_dir.join(&victim.filename));
+        }
+        ring.push(RingEntry {
+            class: writer_class,
+            filename,
+        });
+        let _ = write_ring(&target_dir, uid, &ring);
+
         // The slot is consumed only once the snapshot is in place; if the counter cannot be
         // persisted the snapshot is rolled back so that disk usage never escapes the cap.
-        let new_count = used.saturating_add(1);
+        // An eviction is one file in, one file out: `new_count` stays at `used`.
+        let new_count = if victim.is_some() {
+            used
+        } else {
+            used.saturating_add(1)
+        };
         if let Err(e) = write_daily_count(&target_dir, uid, new_count) {
             let _ = fs::remove_file(&final_path);
             return Err(e);
         }
         counts.per_uid.insert(uid, new_count);
-        counts.total = counts.total.saturating_add(1);
+        if victim.is_none() {
+            counts.total = counts.total.saturating_add(1);
+        }
         drop(counts);
 
         Ok(SnapshotResult {
@@ -1311,6 +1406,107 @@ fn write_daily_count(date_dir: &Path, uid: u32, count: u32) -> Result<(), Eviden
     }
     // rename(2) replaces a planted symlink itself and never follows it.
     if let Err(e) = fs::rename(&tmp_path, daily_count_path(date_dir, uid)) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(EvidenceStoreError::Io(e));
+    }
+    Ok(())
+}
+
+/// One entry of a per-UID eviction ring (review PPHY-03, GitHub #571): which file, and which
+/// [`SnapshotClass`] wrote it.
+#[derive(Debug, Clone)]
+struct RingEntry {
+    class: SnapshotClass,
+    filename: String,
+}
+
+fn ring_path(date_dir: &Path, uid: u32) -> PathBuf {
+    date_dir.join(format!("{DAILY_RING_FILE_PREFIX}{uid}"))
+}
+
+/// Reads the eviction ring of `uid` in `date_dir`, oldest entry first.
+///
+/// TOCTOU-safe: the read itself is bounded (`.take(MAX_DAILY_RING_FILE_BYTES.saturating_add(1))`
+/// then a length check), never a `stat` taken before the `open`. A missing, oversize,
+/// unreadable or malformed ring reads as empty: absent ⇒ no eviction, the cap refusal of
+/// today still applies.
+fn read_ring(date_dir: &Path, uid: u32) -> Vec<RingEntry> {
+    let path = ring_path(date_dir, uid);
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(_) => return Vec::new(),
+    };
+    let Ok(meta) = file.metadata() else {
+        return Vec::new();
+    };
+    if !meta.is_file() {
+        return Vec::new();
+    }
+    let mut text = String::new();
+    if file
+        .take(MAX_DAILY_RING_FILE_BYTES.saturating_add(1))
+        .read_to_string(&mut text)
+        .is_err()
+    {
+        return Vec::new();
+    }
+    if u64::try_from(text.len()).unwrap_or(u64::MAX) > MAX_DAILY_RING_FILE_BYTES {
+        return Vec::new();
+    }
+    let mut entries = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.splitn(2, ' ');
+        let (Some(tag), Some(name)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let class = match tag {
+            "O" => SnapshotClass::Observed,
+            "T" => SnapshotClass::Telemetry,
+            _ => continue,
+        };
+        if name.is_empty() {
+            continue;
+        }
+        entries.push(RingEntry {
+            class,
+            filename: name.to_string(),
+        });
+    }
+    entries
+}
+
+/// Atomically rewrites the eviction ring of `uid` in `date_dir` (mode `0600`), mirroring
+/// [`write_daily_count`]'s `create_new` temp + rename. A failure here is tolerated by the
+/// caller: a lost or truncated index can only lose the ability to evict, never the cap.
+fn write_ring(date_dir: &Path, uid: u32, entries: &[RingEntry]) -> Result<(), EvidenceStoreError> {
+    let mut content = String::new();
+    for entry in entries {
+        let tag = match entry.class {
+            SnapshotClass::Observed => 'O',
+            SnapshotClass::Telemetry => 'T',
+        };
+        content.push(tag);
+        content.push(' ');
+        content.push_str(&entry.filename);
+        content.push('\n');
+    }
+    let mut rand_bytes = [0u8; 8];
+    getrandom::fill(&mut rand_bytes)
+        .map_err(|e| EvidenceStoreError::Crypto(format!("Failed to generate random salt: {e}")))?;
+    let tmp_path = date_dir.join(format!(
+        ".tmp{DAILY_RING_FILE_PREFIX}{uid}.{}.{:016x}",
+        std::process::id(),
+        u64::from_ne_bytes(rand_bytes)
+    ));
+    if let Err(e) = write_new_file(&tmp_path, content.as_bytes()) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp_path, ring_path(date_dir, uid)) {
         let _ = fs::remove_file(&tmp_path);
         return Err(EvidenceStoreError::Io(e));
     }

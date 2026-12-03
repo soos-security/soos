@@ -158,6 +158,34 @@ pub fn current_monotonic_nanos() -> Result<u64, DaemonError> {
     current_monotonic_nanos_from_clock(nix::time::ClockId::CLOCK_MONOTONIC)
 }
 
+/// Retrieves the current `CLOCK_REALTIME` timestamp in nanoseconds (GitHub #507): the clock
+/// domain of the persisted escalating face back-off, because its state must survive a
+/// reboot, which `CLOCK_MONOTONIC` cannot express.
+///
+/// # Errors
+///
+/// Returns [`DaemonError::Clock`] if `clock_gettime` fails or reports negative values.
+pub fn current_unix_nanos() -> Result<u64, DaemonError> {
+    current_monotonic_nanos_from_clock(nix::time::ClockId::CLOCK_REALTIME)
+}
+
+/// Builds the escalating face back-off store over [`crate::backoff_store::DEFAULT_STATE_DIR`]
+/// with the configured `[pipeline.face_backoff]` tuning (GitHub #507). Shared by the
+/// dispatcher and the presence worker through
+/// `ConnectionDispatcher::with_face_backoff_store` / `PresenceWorker::with_face_backoff_store`
+/// so a spoof veto on either path escalates the same per-UID cool-down. A rejected or
+/// uncreatable state directory degrades gracefully to a non-persisted, in-process-only
+/// back-off (caveat `G202-01`); `main.rs` never fails to start because of it.
+pub fn build_face_backoff_store(
+    config: &crate::config::PipelineConfig,
+) -> std::sync::Arc<crate::backoff_store::FaceBackoffStore> {
+    std::sync::Arc::new(crate::backoff_store::FaceBackoffStore::open(
+        std::path::Path::new(crate::backoff_store::DEFAULT_STATE_DIR),
+        config.face_backoff,
+        current_unix_nanos().unwrap_or(0),
+    ))
+}
+
 /// Retrieves monotonic nanoseconds from the specified POSIX clock identifier.
 ///
 /// # Errors

@@ -162,6 +162,9 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
     let enforce_active_session = config.dispatcher.enforce_active_session;
     // One lock-screen state board shared by the PAM path and the presence worker (GitHub #380).
     let lock_state = LockStateBoard::new();
+    // One escalating face back-off store shared by the PAM path and the presence worker
+    // (GitHub #507): a spoof veto on either path escalates the same per-UID cool-down.
+    let face_backoff = soos_daemon::pipeline::build_face_backoff_store(&config.pipeline);
     let dispatcher = Arc::new(
         ConnectionDispatcher::with_pipeline(config.dispatcher, health.clone(), components)
             .with_inference_gate(inference_gate)
@@ -169,7 +172,8 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
             .with_peer_limits(config.peer_limits)
             .with_expected_embedding_model(EMBEDDING_MODEL_ID)
             .with_lock_state_board(lock_state.clone())
-            .with_camera_trust(Arc::clone(&camera_trust)),
+            .with_camera_trust(Arc::clone(&camera_trust))
+            .with_face_backoff_store(Arc::clone(&face_backoff)),
     );
 
     let (listener, socket_guard) = bind_socket(&config.socket).await?;
@@ -252,7 +256,8 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
         )
         .with_expected_embedding_model(EMBEDDING_MODEL_ID)
         .with_lock_state_board(lock_state.clone())
-        .with_camera_trust(Arc::clone(&camera_trust));
+        .with_camera_trust(Arc::clone(&camera_trust))
+        .with_face_backoff_store(Arc::clone(&face_backoff));
         let worker_task = tokio::spawn(worker.run(presence_rx));
         let worker_abort = worker_task.abort_handle();
         // A dead worker never unlocks: a panic is logged once and never respawned.

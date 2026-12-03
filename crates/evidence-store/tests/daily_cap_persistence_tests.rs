@@ -48,18 +48,15 @@ fn test_234_daily_cap_survives_store_restart() {
     // A new store on the same directory (daemon restart) must still see the consumed quota.
     let second = EvidenceStore::open(config(tmp.path(), 2)).unwrap();
     assert_eq!(second.daily_count(1000, date), 2);
+    // GitHub #571, PPHY-03: at the cap, a same-class write now evicts the oldest entry
+    // (persisted across the restart in the eviction ring) instead of being refused; the
+    // count stays at the cap, surviving the restart just as before.
     let res = second.store_snapshot(1000, "fail", b"c", Some(date), None);
     assert!(
-        matches!(
-            res,
-            Err(EvidenceStoreError::DailyCapExceeded {
-                uid: 1000,
-                cap: 2,
-                ..
-            })
-        ),
-        "the cap must hold across a restart, got {res:?}"
+        res.is_ok(),
+        "the cap must hold across a restart via eviction, got {res:?}"
     );
+    assert_eq!(second.daily_count(1000, date), 2);
     assert_eq!(second.list_snapshots_for_date(date).unwrap().len(), 2);
 
     // Another UID keeps its own independent quota after the restart.
@@ -207,7 +204,10 @@ fn test_234_concurrent_writers_never_exceed_the_cap() {
         .map(|h| h.join().unwrap())
         .filter(|ok| *ok)
         .count();
-    assert_eq!(ok, 3);
+    // GitHub #571, PPHY-03: once the cap is reached, every further same-class write
+    // evicts the previous oldest one instead of being refused, so all 8 concurrent
+    // writes succeed; storage for this UID never exceeds the cap regardless.
+    assert_eq!(ok, 8, "an eviction-eligible write always succeeds");
     assert_eq!(store.list_snapshots_for_date(date).unwrap().len(), 3);
     assert_eq!(store.daily_count(1000, date), 3);
 }

@@ -96,22 +96,24 @@ fn test_dal11_per_uid_headroom_is_kept_for_other_reasons() {
             )
             .expect("within the headroom");
     }
-    let refused = store.store_frame_snapshot_with_headroom(
-        1000,
-        "PasswordFailed:su-l",
-        &frame(&data),
-        headroom,
-        Some(DATE),
-        Some(TS),
-    );
-    assert!(
-        matches!(refused, Err(EvidenceStoreError::DailyCapExceeded { .. })),
-        "got {refused:?}"
-    );
+    // GitHub #571, PPHY-03: beyond the headroom-reduced per-UID cap, a Telemetry write now
+    // evicts its own oldest Telemetry entry instead of being refused outright (a same-class
+    // flood can only ever displace its own history, never the reserved headroom). The
+    // headroom-reduced ceiling still holds: an eviction is one-in-one-out.
+    store
+        .store_frame_snapshot_with_headroom(
+            1000,
+            "PasswordFailed:su-l",
+            &frame(&data),
+            headroom,
+            Some(DATE),
+            Some(TS),
+        )
+        .expect("beyond the headroom a Telemetry write evicts its own oldest entry");
     assert_eq!(
         store.daily_count(1000, DATE),
         8,
-        "a refusal consumes nothing"
+        "an eviction is one-in-one-out: the headroom-reduced ceiling still holds"
     );
 
     for _ in 0..2 {
@@ -119,10 +121,14 @@ fn test_dal11_per_uid_headroom_is_kept_for_other_reasons() {
             .store_frame_snapshot(1000, "PadFailed", &frame(&data), Some(DATE), Some(TS))
             .expect("the reserved slots stay usable without headroom");
     }
-    assert!(matches!(
-        store.store_frame_snapshot(1000, "PadFailed", &frame(&data), Some(DATE), Some(TS)),
-        Err(EvidenceStoreError::DailyCapExceeded { .. })
-    ));
+    assert_eq!(store.daily_count(1000, DATE), 10);
+
+    // At the full (non-reduced) cap, an Observed write without headroom evicts the oldest
+    // Telemetry entry first (still present from the writes above), never an Observed one.
+    store
+        .store_frame_snapshot(1000, "PadFailed", &frame(&data), Some(DATE), Some(TS))
+        .expect("an Observed write evicts the oldest Telemetry entry at the full cap");
+    assert_eq!(store.daily_count(1000, DATE), 10);
 }
 
 #[test]
@@ -187,15 +193,17 @@ fn test_dal11_zero_headroom_matches_the_plain_write() {
             )
             .expect("every slot is usable without headroom");
     }
-    assert!(matches!(
-        store.store_frame_snapshot_with_headroom(
+    // GitHub #571, PPHY-03: at the cap, a same-class (Observed) write now evicts its own
+    // oldest entry instead of being refused; the per-UID count stays at the cap.
+    store
+        .store_frame_snapshot_with_headroom(
             1000,
             "PasswordFailed:sudo",
             &frame(&data),
             CapHeadroom::NONE,
             Some(DATE),
             Some(TS),
-        ),
-        Err(EvidenceStoreError::DailyCapExceeded { .. })
-    ));
+        )
+        .expect("a same-class write at the cap evicts the oldest entry instead of refusing");
+    assert_eq!(store.daily_count(1000, DATE), 2);
 }

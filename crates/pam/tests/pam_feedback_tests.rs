@@ -127,27 +127,26 @@ fn test_feedback_allow_emits_lookup_then_recognized() {
     );
 }
 
+/// GitHub #634 / VPADB-01 (security review 2026-11-10, `AI/architect_spec_face_backoff.md`
+/// §2.6): `Deny`, `Unavailable` and `ProtocolError` all emit the *same* text,
+/// `"[soos] Face not recognized."`. Before this fix `Deny` read one text and
+/// `Unavailable`/`ProtocolError` another, so the verdict class itself was an oracle: a
+/// walk-up attacker could learn from the wording alone whether their artefact had merely
+/// failed to match (`Deny`) or had beaten PAD and identity and only missed the k-of-n
+/// consensus (`Unavailable`). This is the pinning test that actually breaks under the fix
+/// (plan-evaluator finding F1): `pam_handle_tests::test_unavailable_feedback_is_a_single_generic_text`
+/// already tolerates a one-bucket design via `all.len() <= 2` and gives no TDD evidence by
+/// itself.
 #[test]
-fn test_feedback_deny_emits_lookup_then_not_recognized() {
-    let mut rec = root_recorder();
-    let (code, _) = run(&mut rec, Some(ROOT_UID), Verdict::Deny, 0);
-    assert_eq!(code, PamResultCode::PAM_IGNORE);
-    assert_eq!(
-        rec.infos,
-        vec![LOOKING_FOR_FACE, "[soos] Face not recognized."]
-    );
-}
-
-#[test]
-fn test_feedback_unavailable_and_protocol_error_emit_generic_text() {
-    for verdict in [Verdict::Unavailable, Verdict::ProtocolError] {
+fn test_feedback_deny_unavailable_and_protocol_error_emit_the_same_text() {
+    for verdict in [Verdict::Deny, Verdict::Unavailable, Verdict::ProtocolError] {
         let mut rec = root_recorder();
         let (code, _) = run(&mut rec, Some(ROOT_UID), verdict, 0);
         assert_eq!(code, PamResultCode::PAM_IGNORE, "{verdict:?}");
         assert_eq!(
             rec.infos,
-            vec![LOOKING_FOR_FACE, "[soos] Face verification unavailable."],
-            "{verdict:?}"
+            vec![LOOKING_FOR_FACE, "[soos] Face not recognized."],
+            "{verdict:?}: every non-Allow outcome must read identically (GitHub #634)"
         );
     }
 }

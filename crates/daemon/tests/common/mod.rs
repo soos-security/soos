@@ -746,6 +746,15 @@ pub async fn build_pipeline(options: PipelineOptions) -> PipelineParts {
             pad_threshold: 0.80,
             target_width: 112,
             target_height: 112,
+            // GitHub #632: the mock detector's centered box is sized for a 640x480 frame
+            // (`MockFaceDetector::new_centered_face(640, 480, ..)` above) while the mock
+            // camera this fixture builds captures 320x240 frames; the PAD-context-scale
+            // gate correctly rejects that mismatched geometry as too close. This generic
+            // fixture is shared by tests unrelated to GitHub #632/#507, so the gate is
+            // disabled here; `crates/daemon/tests/consensus_face_too_close_tests.rs` and
+            // `crates/vision/tests/pad_context_scale_tests.rs` exercise it directly with
+            // self-consistent geometry.
+            min_pad_context_scale: 0.0,
             ..Default::default()
         },
     ));
