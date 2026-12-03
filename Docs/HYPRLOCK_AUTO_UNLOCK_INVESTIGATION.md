@@ -121,12 +121,14 @@ At the same time the kernel logs a Wi-Fi firmware crash loop (`rtw89_8852ce`: `S
 `firmware failed to ack`, `Hardware restart was requested`). It is not linked to hyprlock but is a
 system instability to keep in mind while testing.
 
-### Impact (owner report)
+### Impact (owner report, corrected)
 
-Only the face path is stuck: the owner states the password still works and the machine itself is
-not frozen, so the lock screen stays usable with the password and the TTY recovery below is a
-fallback. The journal shows no password attempt yet at the time of writing, so this is the owner's
-observation, not a logged one.
+Password entry does **not** work in this state: the owner reports that the password input of the
+lock screen is dead (the machine itself is not frozen). This fits the log: hyprlock stays in
+`Authenticating` after the dropped unlock, and the locker does not accept input while it believes an
+authentication is in progress. An earlier note in this report said the password still worked; that
+was a misreading and is corrected here. The only way out is a TTY (section below). No password
+attempt appears in the journal, which is consistent with input being disabled.
 
 ### Recovery when frozen
 
