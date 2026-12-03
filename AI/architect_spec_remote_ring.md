@@ -234,7 +234,7 @@ pub trait RingControl: Send + Sync + 'static {            // what soos-remote ho
     /// Latches `closing` (never cleared), raises abort when `Starting`, queues `Shutdown`, waits for Idle up to `deadline`; true when idle and restored.
     fn shutdown(&self, deadline: Duration) -> bool;
 }
-pub struct RingSupervisor { /* command Sender, Arc<Mutex<RingPhase>>, abort AtomicBool, JoinHandle */ }
+pub struct RingSupervisor { /* Mutex<VecDeque<Command>> + Signal, Arc<Mutex<RingPhase>>, abort + closing AtomicBool, JoinHandle */ }
 impl RingSupervisor {
     pub fn spawn<S: AudioSink>(sink: S, observer: Box<dyn RingObserver>, restore: RestoreFile) -> Self;  // SystemClock
     pub fn spawn_with_clock<S: AudioSink>(sink: S, observer: Box<dyn RingObserver>, restore: RestoreFile,
@@ -250,6 +250,7 @@ pub trait RingObserver: Send + 'static {                  // [PR1] hook, [PR2] i
 **Abort flag lifecycle (revision 3, B).** Two atomics and one mutex-protected phase: `abort: AtomicBool` with `abort_reason: Mutex<Option<EndReason>>`, and `closing: AtomicBool`.
 - `stop(reason)` takes the phase mutex; **only if the phase is `Starting`** it stores the reason and sets `abort`. In `Idle`, `Ringing` or `Stopping` it never touches `abort` (it just queues the command: a no-op when Idle, T4 when Ringing, T16 when Stopping). A late "Stop" press on an idle PC therefore cannot poison the next start.
 - The supervisor, when it dequeues a `Start`, takes the **same** phase mutex, sets the phase to `Starting` and clears `abort` and `abort_reason` in that one critical section, so a `stop` is ordered strictly before (ignored, phase was Idle) or strictly after (aborts) the start; there is no interleaving that loses or keeps a stale flag.
+- **No lost stop at the boundary (revision 4).** The last abort check is not between steps but **inside the phase-mutex critical section that sets `Ringing`** (T2). `stop` takes the same mutex: either it ran before that section (phase `Starting`, so `abort` is set and the final check sends the thread to `Stopping`) or after it (phase `Ringing`, so the queued `Stop` is handled by T4). There is no instant at which a stop is neither. Boundary test: `test_rng_stop_between_last_check_and_ringing_is_not_lost` (the mock sink has a hook that calls `stop` from inside `start_playback`, i.e. after the last between-step check and before the transition; the test asserts the ring ends Stopped with the volume restored, and that the start replied `Aborted`).
 - `abort` is also cleared when the supervisor leaves `Starting` (to `Ringing` or `Stopping`).
 - `shutdown()` and `Drop` set `closing`, which is **never cleared** and is checked at every check point and at every dequeue (after `closing`, any `Start` answers `SupervisorGone`).
 - Tests: `soos-ring::supervisor_tests::{test_rng_stop_while_idle_does_not_abort_the_next_start, test_rng_stop_after_a_completed_ring_does_not_abort_the_next_start, test_rng_stop_while_ringing_does_not_abort_the_next_start, test_rng_stop_during_starting_aborts, test_rng_closing_is_never_cleared}`.
@@ -344,7 +345,7 @@ States: `Idle`, `Starting`, `Ringing`, `Stopping(reason)`. Extra flag on `Idle`:
 |---|---|---|---|---|
 | T1 | Idle, no pending | `Start(req)` | `default_sink`; `list_sinks`; `choose_sink` (section 3.7; a `list_sinks` error means default); `snapshot` **of the chosen sink**; **persist** snapshot to the restore file (write temp 0600, fsync, rename); `deadline = now + duration` | Starting |
 | T1b | Idle, pending | `Start(req)` | retry `restore(pending)`; ok -> clear file, go to T1; fail -> reply `RestorePending` | Idle |
-| T2 | Starting | override ok | `force_level`; `start_playback`; reply `RingStarted` | Ringing |
+| T2 | Starting | override ok | `force_level`; `start_playback`; then **under the phase mutex** the final check: if `abort` or `closing` is set, go to Stopping(reason) and reply `Aborted` (the playback is stopped and the volume restored by T4's sequence); otherwise set the phase to `Ringing` in the same critical section and reply `RingStarted` | Ringing (or Stopping) |
 | T3 | Starting | any step fails or `START_DEADLINE_MS` passes | reply `StartFailed` if `force_level` had been attempted, else the specific error (`NoAudioTool`, `NoDefaultSink`, `AudioUnavailable`); restore if anything was mutated | Stopping(StartFailed) (or Idle when nothing was mutated) |
 | T4 | Ringing | `Stop` command, `Unlocked`, `KillSwitch`, `SessionRevoked`, `SessionGone`, `Shutdown` (first one wins, later ones ignored). `PlaybackFailed` is raised by T6 and enters the same sequence | `playback.stop()` **first** (silence before any volume change), then restore | Stopping(reason) |
 | T5 | Ringing | `now >= deadline` | same as T4 | Stopping(TimedOut) |
@@ -430,7 +431,7 @@ Refusals of start, complete:
 | 403 | `forbidden` | CSRF; also a Funnel request while `allow_funnel` is off (refused before routing) |
 | 403 | `ring_disabled` | config off, kill switch |
 | 503 | `ring_failed` | `StartFailed`: a step failed after the volume changed; the previous volume was restored before the reply |
-| 409 | `ring_aborted` | a stop, shutdown or unlock arrived while the ring was starting |
+| 409 | `ring_aborted` | a stop or a shutdown arrived while the ring was starting (an unlock cannot: the watcher does not exist yet, T14) |
 | 403 | `passkeys_not_configured` / `passkey_required` / `passkey_rejected` | passkey gates |
 | 409 | `already_ringing` / `ring_busy` | `AlreadyRinging` / `Busy` |
 | 409 | `no_session` | no owner logind session |
@@ -805,7 +806,7 @@ Every acceptance line of #678 maps to a type, constant or behaviour above (secti
 | 4 | Gate cannot see the end; T3 outcome missing | `RingControl::since_last_end()` on the supervisor clock (no observer composition, the single `RingObserver` stays for PR 2); `RingError::StartFailed` -> `503 ring_failed` and `Aborted` -> `409 ring_aborted`; cooldown rule per variant; tests | 3.3, 3.5, 7 item 2 and 4, 6.3, RNG-F11 |
 | 5 | Crash recovery could hit the wrong node | Persist `sink_name` and backend, never the id; `resolve` re-enumerates and verifies name and `Audio/Sink`; `wpctl inspect` name check before every write; without `pw-dump` only the default sink if its name matches; otherwise discard with `warn!`; tests | 8.5, RNG-S3b |
 | 6 | Restore file hardening | Temp name `...<pid>.<n>.tmp` with orphan cleanup (bounded scan); `in_dir(dir, expected_uid)` and the dir-owner check through `MetadataExt::uid`, no `nix`; decision on the opened handle's fstat; wall-clock window `[now - 3600, now + 60]`; tests including a stale temp | 8.5, 4 |
-| 7 | SIGTERM during `Starting` | Shared abort flag set directly by `stop`/`shutdown`, checked between all setup steps (T14, T15), `RING_RESTORE_DEADLINE_MS` 4000 = one tool call + stop sequence, T16 for Stopping; test | 5, 4, 8.4 |
+| 7 | SIGTERM during `Starting` | Abort flag raised by `stop`/`shutdown` only while `Starting` (lifecycle: section 3.5, revision 3 B; the revision-2 wording "set directly by stop" is superseded), checked between all setup steps (T14, T15), `RING_RESTORE_DEADLINE_MS` 4000 = one tool call + stop sequence, T16 for Stopping; test | 5, 4, 8.4 |
 | 8 | `ring_tailnet_only` unreachable; vanished session | Row and test deleted, replaced by a test that Funnel without `allow_funnel` is `403 forbidden` before routing (`server.rs` ~1474, verified); watcher stops with the new reason `SessionGone` when `select_session` is `None` | 6.1, 6.3, 8.2, RNG-F12 |
 | 9 | GET probe location | `current_output` returns `Ok(None)` at once while Starting/Stopping, the output in use while Ringing, a cached value when Idle refreshed by a supervisor `Probe` command awaited via `spawn_blocking`-style wait <= `OUTPUT_PROBE_DEADLINE_MS`; `OUTPUT_PROBE_CACHE_MS` makes it per-PC rate-bounded; tests | 3.5, 4, RNG-F12 |
 | 10 | Sandbox claims and stdio | `pw-cat` and `pw-dump` re-run under `env -i XDG_RUNTIME_DIR` (exit 0), empty env fails closed (exit 1), and a new honest finding recorded: `pw-cat --target <unknown>` also exits 0, so the target is re-validated by enumeration and R9 stays open; stdio table per tool class; R1 and R9 evidence are PR 1 merge conditions | 2 item 6, 9.1, 13, R9 |
@@ -836,9 +837,9 @@ Rule: every migration below only **adds** the new key, field or pool to a contra
 | 3 | `crates/remote/src/server.rs` ~954-958 (production, `passkey_change_sink`): `ActivityNotice { passkeys_added, passkeys_removed, funnel_unlocks: 0 }` without `..Default` | add `..ActivityNotice::default()` (the unlock site ~2452 already has it) | Q6 (compile fix, no behaviour change) |
 | 4 | `crates/remote/tests/passkey_visibility_server_tests.rs` ~489, 578, 596 | none: they read single keys (`notices[i]["soos"]["funnel_unlocks"]`), not the key set; verified by reading them | recorded so nobody edits them |
 | 5 | `tests/fixtures/setup/remote.toml`, `remote_android.toml`, `remote_carried.toml` (byte-equal to `render_remote_config`, asserted by `crates/remote/tests/setup_render_tests.rs` ~6, 25, 126, 155 and `setup_user_phase_contract.rs` ~1712-1729, `setup_deps_contract.rs` ~2074, ~2800) | each fixture gains the line `ring = true` after `camera_view_funnel = ...` (the position `COMPANION_KEYS` order gives); the byte-equality assertions are unchanged | Q1: `ring` is a `COMPANION_KEYS` member written on by setup |
-| 6 | `tests/invariants/src/setup_user_phase_contract.rs` `BOOL_KEYS: [&str; 7]` (~35), `managed_remote(values: [bool; 7])` (~831) and its 10 literal call sites (~1027, 1154, 1173, 1198, 1207, 1220, 1301, 1354, 1369, 1728) | arrays become `[&str; 8]` / `[bool; 8]`, `"ring"` appended last, every call site appends `true` as the eighth value | Q1 |
-| 7 | `tests/invariants/src/setup_deps_contract.rs` `BOOL_KEYS: [&str; 7]` (~53), `managed(.., [bool; 7], ..)` (~1261) and its 21 call sites, `SRD_DEFAULT: [bool; 7]` (~2457), `managed_carried(values: [bool; 7], ..)` (~2460) | same widening, every literal appends `true` (the `--yes` profile leaves `ring` on, like the other non-asked keys); the expected summary string at ~2180 (`"allow_funnel, allow_unlock, ..., camera_view, camera_view_funnel"`) gains `, ring` | Q1 |
-| 8 | `tests/invariants/src/readme_contract.rs` `COMPANION_EXPOSURE_KEYS: [&str; 4]` (~681) and `keys_set_true` over the fixture | the array gains `"ring"` (5 entries). The README security text is **extended**, not left silent: README lines ~56 and ~111 (the one-command setup "with every feature on except remote unlock and the camera view over Funnel") and ~323-329 (the "Each of the four is passkey-protected" paragraph) gain one `ring` sentence: "Ringing the PC from the phone (`ring`) is on after setup and asks a passkey check for every ring; turn it off with `ring = false` or `setup.sh --ring off`", and the count wording is adjusted. `COMPANION_DEFAULT_NEEDLES` (`scripts/setup.sh`, `passkey`, `soos-gui`, `remote.toml`) stay exact; `soos-gui` is satisfied by the existing sentence, and the new text states that `ring` has no switch in `soos-gui` in PR 1 | Q1: a default-on exposure must be in the README security text, which is what RDM10 to RDM11 enforce |
+| 6 | `tests/invariants/src/setup_user_phase_contract.rs` `BOOL_KEYS`, `managed_remote` and its 10 call sites | **per site, never by rule**: see section 20.1 (all ten sites resolve `ring` to `true`, each justified there) | Q1 |
+| 7 | `tests/invariants/src/setup_deps_contract.rs` `BOOL_KEYS`, `managed`, `SRD_DEFAULT`, `managed_carried`, the SDP14 and SDP27 tables and every call site | **per site, never by rule**: see section 20.2 (two sites resolve `ring` to `false`, all the others to `true`, each justified there) | Q1 |
+| 8 | `tests/invariants/src/readme_contract.rs` | see section 20.3 (README tests RDM10, RDM11, RDM12 and the README wording) | Q1 |
 | 9 | `README.md` line ~56 claims "all but the failed-password alerts can be turned off in `soos-gui`" | reworded to "all but the failed-password alerts and the ring" (GUI switch is a follow-up for the owner to schedule) | Q1 consequence; `crates/gui` unchanged |
 | 10 | `Docs/PACKAGING_AND_PROVISIONING.md` ~108 and ~117 (setup defaults and the feature list) | `ring` / `--ring` added | Q1 |
 | 11 | `tests/invariants/src/remote_tour_contract.rs` (PTR rows: the step list and the tour text) | one step **Find my PC** inserted between Remote lock and unlock and Internet access, expectations extended; `android_tour_contract.rs` is untouched until PR 2 | owner decision of the tour mention (acceptance line) |
@@ -847,4 +848,63 @@ Rule: every migration below only **adds** the new key, field or pool to a contra
 | 14 | `crates/remote/tests/auth_store_tests.rs` ~292 `test_rmc_challenge_pools_are_bounded_without_eviction` and any `camera_challenge_tests` / `challenge_tests` match over `ChallengePurpose` | pool list extended by addition (`(Tailnet, Ring, None)`, `(Funnel, Ring, session)`), match arms gain `Ring` | owner decision 2 (ring = unlock requirements) |
 | 15 | `crates/remote/assets/sw.js` header comment (lines 10-11) | comment-only edit (section 8.7); no test pins it | Q6 |
 | 16 | Search method (for the tester to repeat) | `grep -rn "ActivityNotice {\|funnel_unlocks\|camera_view_funnel\|BOOL_KEYS\|\[bool; 7\]\|COMPANION_EXPOSURE_KEYS\|fixtures/setup" crates tests scripts Docs README.md` was run for this revision; `crates/gui` (`feature_control.rs`, onboarding tests) and `android/` reference `camera_view_funnel` only for the camera feature and are unaffected because the GUI and the app are unchanged in PR 1 | |
+
+#### 20.1 `setup_user_phase_contract.rs`: value of the eighth element, site by site
+
+Widening: `BOOL_KEYS: [&str; 8]` (`"ring"` last, the order `COMPANION_KEYS` gives), `managed_remote(values: [bool; 8])`. The expected `ring` value is **what `scripts/setup.sh` resolves** for that scenario, read from the test body, never a blanket `true`: an explicit file value wins, `--ring off` gives `false`, an unreadable construct turns every key off, and an absent non-asked key is on. None of the ten scenarios has a `ring` line in its starting file (the key is new), passes `--ring`, or contains an unreadable construct, so all ten resolve to `true`; a tester who finds a site that does not must keep the resolved value, not force `true`.
+
+| Line | Test / scenario | Starting file and options | Expected `ring` | Why |
+|---|---|---|---|---|
+| ~1027 | default managed render, user phase | no file, default profile | `true` | absent non-asked key is on (Q1) |
+| ~1154 | `test_set_u8_explicit_false_is_kept_unless_its_flag_says_on`: the GUI turns off `allow_funnel`, `camera_view_funnel`, `push_notifications`, `offline_alerts`; re-run | managed file written by the first run (contains `ring = true`), `gui_turn_off` touches only the four keys | `true` | explicit file value `true` is kept; `ring` was not turned off |
+| ~1173 | same test, after refused runs: `--funnel on --push on` | same file, ring untouched | `true` | explicit file value |
+| ~1198 | `test_set_u9_..._cascade`: `--push off` | no file | `true` | `--push off` cascades only to `offline_alerts` |
+| ~1207 | same test, run 2: `--password-alerts off --funnel off` | no file | `true` | `ring` has no prerequisite among these keys (its prerequisite is `rp_id`, always written) |
+| ~1220 | same test, run 3: `--camera-view off` | no file | `true` | idem |
+| ~1301 | `test_set_u12_template_replaced_user_file_untouched`: a template (`allowed_logins = []`, a commented `# allow_funnel = false`) is replaced | no `ring` line, no unreadable construct | `true` | absent non-asked key is on |
+| ~1354 | user-file backup test (`mine` has `allow_funnel = false` and no `ring`) | `mine` | `true` | absent key |
+| ~1369 | same test, M2 re-run without options | same | `true` | absent key |
+| ~1728 | `test_set_u20_..._render_matches_fixture`: `managed_remote([..]) == tests/fixtures/setup/remote.toml` | default profile | `true`, and the fixture gains `ring = true` | the contract render and the parser fixture stay the same bytes |
+
+#### 20.2 `setup_deps_contract.rs`: value of the eighth element, site by site
+
+Widening: `BOOL_KEYS: [&str; 8]` (~53), `managed(login, values: [bool; 8], android)` (~1261), `SRD_DEFAULT: [bool; 8] = [true, false, true, true, true, true, false, true]` (~2457), `managed_carried(values: [bool; 8], ..)` (~2460). Same rule as 20.1: the eighth value is the resolved one. **Exactly two scenarios resolve to `false`**: the two where setup turns every feature key off because it cannot read the file.
+
+| Line | Test / scenario | Expected `ring` | Why |
+|---|---|---|---|
+| ~1440 | SDP12-style: a hand-written file `mine` replaced, `[false, false, true, true, true, true, false]` | `true` | `mine` has no `ring` line |
+| ~1486 | SDP10 user file with identity from the file | `true` | absent key |
+| ~1682 | **SDP14 expectation table** (`nospace`, `comment`, `quoted`, `yes`, `below`, `belowother`; ~1636 onward) | `true` in all six rows | none of the six bodies names `ring`; its doc comment "the seven booleans" becomes "the eight booleans"; the `value not recognized` rows keep naming only their own key |
+| ~1711, ~1743, ~1752, ~1837 | SDP15/SDP17 `managed(LOGIN, [true; 7], ..)` written as the file content | `[true; 8]` | the content is a managed file with every key explicitly `true`, so `ring = true` is an explicit file value |
+| ~1772 (two sites), ~1798 | SDP16: user file with an `[android]` block | `true` | no `ring` line |
+| ~1857 | SDP18: non-strict `[android]` table, `allow_funnel = false` | `true` | no `ring` line |
+| ~2179 (`escapedkey`), `[false; 7]` | SDP27 row `escapedkey`: `"allow\\u005ffunnel" = false` | **`false`** (`[false; 8]`) | the reader cannot tell which key it is, so every feature key is turned off, `ring` included; the expected needle list `"allow_funnel, ..., camera_view_funnel"` gains `, ring` |
+| ~2199 (all other SDP27 rows: `dquote`, `squote`, `quotedbad`, `mlstring`, `mlarray`, `twice`, `escapedquotes`) | per-row vectors | `true` | none names `ring` |
+| ~2523, ~2571, ~2591 (`srd2user`) | `SRD_DEFAULT` | `true` | |
+| ~2540, ~2557, ~2563 | SRD1/SRD2 `[true; 7]` (unlock and camera-view-funnel on through their options) | `[true; 8]` | the options turn on only the two asked keys; `ring` is on by default |
+| ~2591 (`srd2usertrue`) | `[true, true, true, true, true, true, false]` | `true` | |
+| ~2644 (SRD3: `srd3yn`, `srd3ny`, `srd3nn`) | answers to the two questions | `true` in all | `ring` is not asked |
+| ~2719 (SRD4: `literal`, `comment`, `instring`, `dotted`, `arrayescape`) | readable constructs | `true` in all five | readable, no `ring` line |
+| ~2753 (SRD5, five rows `openml`, `openarray`, `openstring`, `stray`, `backslash`), `[false; 7]` | unreadable construct, `every feature kept off` | **`false`** (`[false; 8]`) | same rule as `escapedkey`: every key in `COMPANION_KEYS` is turned off |
+| ~2787, ~2833 (SRD6 carried keys) | `SRD_DEFAULT` | `true`, and `remote_carried.toml` gains `ring = true` | |
+| ~1470 | `contains("turned on by setup's default profile: password_alerts, push_notifications, offline_alerts, camera_view")` | text unchanged (the list now ends `..., camera_view, ring`, so the substring still matches); the setup parenthetical `(switch them off in soos-gui)` becomes `(switch them off in soos-gui; ring is turned off with ring = false)` because `ring` has no switch there | |
+
+New rows added by this feature (not migrations): an explicit `ring = false` file value stays `false`; `--ring off` writes `false`; `--ring on` over `ring = false` writes `true`; the upgrade test of section 8.8.
+
+#### 20.3 README tests and wording (RDM10, RDM11, RDM12)
+
+- `readme_contract.rs` `COMPANION_EXPOSURE_KEYS: [&str; 5]` (`"ring"` appended last). **RDM12**: `assert_eq!(on, vec!["allow_funnel", "camera_view"], ..)` becomes `vec!["allow_funnel", "camera_view", "ring"]` (still an exact equality: the fixture now sets exactly those three exposure keys to `true`; its message text is updated to name `ring`).
+- **RDM10 needle (revision 4)**: the loop `security.contains(needle)` over the `on` keys would be satisfied for `ring` by the bare word inside "during", which proves nothing. The loop becomes `security.contains(&format!("`{needle}`"))`, i.e. the key must appear **as a code span**. This is stricter than before for the existing keys and is already true for them (the Security section writes `` `allow_funnel` `` and `` `camera_view` `` as code spans, README ~323-325); the new README sentence writes `` `ring` `` as a code span. RDM11 (helpers on synthetic input) is unchanged.
+- **README sentence "a re-run never turns on a key your file leaves out" (README ~326-327, `Docs/REMOTE_COMPANION.md` ~1741-1742).** It is **already inaccurate today**, independent of `ring`: `resolve_features` (`scripts/setup.sh` ~597-640) turns every absent key on except the two `ASKED_KEYS`; for example a managed file whose `push_notifications` line was deleted comes back `true`, which the existing test `SRD2` ("user file: an absent key is off and never named as turned on") only asserts for `allow_unlock` and `camera_view_funnel`, while `srd2user` expects `password_alerts`, `push_notifications` and the others `true` for an empty body. The accurate wording for **every** key, to replace the clause in both files: "a re-run never turns on remote unlock or the camera view over Funnel when your file leaves them out; any other key your file leaves out is written on (for example `ring`, new in this version), and an explicit `false` is always kept." No test pins the old clause (`grep` over `tests/` finds none), so the replacement is a documentation fix; it is part of PR 1 because `ring` makes the inaccuracy a security-relevant default.
+- The README security paragraph also gains: "Ringing the PC from the phone (`ring`) is on after setup and asks a passkey check for every ring; turn it off with `ring = false` or `setup.sh --ring off` (`soos-gui` has no switch for it)", and the sentence "Each of the four is passkey-protected" is changed to name the ring (five features).
+
+---
+
+### 19c. Revision 4: resolution of the re-evaluation of revision 3
+
+| # | Finding | Resolution | Where |
+|---|---|---|---|
+| 1 | Migration must never force `true` blindly | Rule replaced by a per-site resolved value; every site of `setup_user_phase_contract.rs` (10) and `setup_deps_contract.rs` (all 21 plus the SDP14, SDP27, SRD2-SRD6 tables) is listed with its line, scenario and expected `ring`, with the two `false` cases (`escapedkey`, SRD5) named; `SDP14` table named; `RDM12` assertion migrated; the README clause "never turns on a key your file leaves out" verified inaccurate today (`resolve_features`, SRD2) and given exact replacement wording for every key | 20.1, 20.2, 20.3, §20 items 6-8 |
+| 2 | Stop lost at the `Ringing` boundary | The final abort check moves inside the phase-mutex critical section that sets `Ringing` (T2); `stop` shares that mutex, so a stop is ordered before (aborts) or after (T4); boundary test with a mock hook | 3.5, T2 |
+| 3 | Stale text | `ring_aborted` row no longer mentions unlock; the `RingSupervisor` comment describes the queue and `Signal`; finding 7 of §19 marked superseded by §3.5; the RDM10 needle is the key as a code span | 6.3, 3.5, 19, 20.3 |
 
