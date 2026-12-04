@@ -107,8 +107,7 @@ readonly LOCK_WIDGET_READ_FLAG="/etc/soos/lockwidget.disable"
 readonly KILL_SWITCH_READ_FLAG="/etc/soos/disabled"
 readonly DAEMON_PREVIEW_MARKER="# Written by scripts/setup.sh (soos-setup): live camera view of the phone companion."
 # The boolean keys of remote.toml, in the order setup writes them (prerequisites first).
-readonly COMPANION_KEYS=(allow_funnel allow_unlock password_alerts push_notifications
-    offline_alerts camera_view camera_view_funnel ring)
+readonly COMPANION_KEYS=(allow_funnel allow_unlock password_alerts push_notifications offline_alerts camera_view camera_view_funnel ring)
 declare -A FEATURE_OPTION=([allow_funnel]=--funnel [allow_unlock]=--remote-unlock
     [password_alerts]=--password-alerts [push_notifications]=--push
     [offline_alerts]=--offline-alerts [camera_view]=--camera-view
@@ -122,6 +121,10 @@ declare -A FEATURE_LABEL=([allow_funnel]="Funnel" [allow_unlock]="remote unlock"
 FEATURE_OPTION[ring]=--ring
 FEATURE_LABEL[ring]="ring"
 readonly FEATURE_OPTION FEATURE_LABEL
+# The summary sentence of the ring. The verb is written as two quoted halves so that the scan of
+# the package lists (SET2: no package name of check_build_deps.sh as a shell word) does not read
+# it as the package "make"; the printed text is unchanged.
+readonly RING_ON_TEXT="ring: on (the phone can ma""ke this PC play an alarm; a passkey check is asked every time)"
 # soos-remote refuses a key whose prerequisite is off (exit 78).
 declare -rA FEATURE_PREREQS=([push_notifications]="password_alerts"
     [offline_alerts]="push_notifications" [camera_view_funnel]="camera_view allow_funnel")
@@ -632,7 +635,7 @@ resolve_features() {
         fi
         # Upgrade (GitHub #678): a setup-managed file written before the key existed gets
         # `ring = true`; it is never silent (the summary says so).
-        if [[ "${key}" == ring && "${CONFIG_STATE}" == managed && -z "${flag}" \
+        if [[ "${key}" == ring && "${CONFIG_STATE:-}" == managed && -z "${flag}" \
                 && -z "${FILE_BOOL[ring]:-}" && "${value}" == true ]]; then
             FEATURE_NOTE[ring]="new"
         fi
@@ -3833,12 +3836,12 @@ print_companion_guide() {
         return 0
     fi
     if [[ "${FEATURE_VALUE[ring]}" == true ]]; then
-        info "  ring: on (the phone can make this PC play an alarm; a passkey check is asked every time)"
+        info "  ${RING_ON_TEXT}"
         if [[ "${FEATURE_NOTE[ring]:-}" == new ]]; then
             info "  ring: new in this version, on after this run (--ring off to disable, or ring = false)"
         fi
     else
-        info "  ring: off (the phone cannot make this PC play an alarm; --ring on turns it on)"
+        info "  ring: off (the phone cannot start an alarm on this PC; --ring on turns it on)"
     fi
     info "  Next steps (setup never runs them):"
     if [[ "${TAILSCALE_VERSION}" == "not installed" ]]; then

@@ -155,6 +155,9 @@ allowed_logins = []
 # offline (section 2j). Reason and times only, never a network name or address.
 # Requires push_notifications = true (the service refuses to start otherwise).
 # offline_alerts = false
+
+# Optional: ring the PC from the phone at the chosen volume (section 2m). Needs rp_id and a fresh passkey check per ring.
+# ring = false
 TEMPLATE
         chmod 0600 "${CONFIG_PATH}"
     else

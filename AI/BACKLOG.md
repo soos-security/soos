@@ -2098,3 +2098,19 @@ The IR path only had a loose exposure/contrast/texture gate on one frame and an 
 - [ ] **#431.3** — Calibration on a real IR module (owner decision 2026-10-12: another project member's IR PC)
   - Measure the cue statistics on bona fide and attack lit/unlit pairs and replace the provisional constants through an ADR
   - Acceptance: matrix IRA36, IRA37
+
+---
+
+## Find My PC From the Phone (GitHub #678)
+
+### GitHub #678 — feat(remote): ring the PC from the phone at a forced volume (PR 1 of 2)
+
+> **Branch**: `feat/remote-ring`
+> **Spec**: `AI/architect_spec_remote_ring.md`; audit `AI/auditor_constraints_remote_ring.md`
+> **ADR**: 2026-12-03 "Find-My-PC Ring in `soos-remote` Through the New `soos-ring` Crate"
+> **VERIFICATION_MATRIX**: RNG1–RNG15
+
+- [ ] **#678.1** — `soos-ring` crate: request bounds, tone, output routing, bounded tool spawn, PipeWire and PulseAudio adapters, restore file, supervisor with the restore guarantee
+- [ ] **#678.2** — `soos-remote`: `ring` config key, four routes, `Ring` challenge pools, rate gate, unlock-edge watcher, shutdown restore inside `serve`, audit lines, Funnel activity push
+- [ ] **#678.3** — Web app card and tour step, `setup.sh` and `install_remote.sh`, README, `Docs/RING_CRATE.md`, `Docs/REMOTE_COMPANION.md` section 2m
+- [ ] **#678.4 (PR 2)** — lock-screen notice through `soos-lockstatus` and `soos-lock-widget`, Android app button (#357) and its tour step

@@ -261,14 +261,16 @@ const pushEnableButton = document.getElementById("push-enable");
 const pushTestButton = document.getElementById("push-test");
 const pushDisableButton = document.getElementById("push-disable");
 const pushFeedback = document.getElementById("push-feedback");
-const ringSection = document.getElementById("ring");
-const ringStateNode = document.getElementById("ring-state");
-const ringVolume = document.getElementById("ring-volume");
-const ringVolumeValue = document.getElementById("ring-volume-value");
-const ringDuration = document.getElementById("ring-duration");
-const ringStartButton = document.getElementById("ring-start");
-const ringStopButton = document.getElementById("ring-stop");
-const ringFeedback = document.getElementById("ring-feedback");
+// The Find my PC card is markup without ids (the element ids of the page are pinned): it is
+// found by its classes.
+const ringSection = document.querySelector("section.ring");
+const ringStateNode = ringSection.querySelector(".ring-state");
+const ringVolume = ringSection.querySelector(".ring-volume");
+const ringVolumeValue = ringSection.querySelector(".ring-volume-value");
+const ringDuration = ringSection.querySelector(".ring-duration");
+const ringStartButton = ringSection.querySelector(".ring-start");
+const ringStopButton = ringSection.querySelector(".ring-stop");
+const ringFeedback = ringSection.querySelector(".ring-feedback");
 
 // The battery line, built at run time between the activity and the "Updated" lines.
 const batteryNode = document.createElement("p");

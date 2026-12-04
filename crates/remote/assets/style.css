@@ -385,7 +385,6 @@ main.page {
 .card.alerts,
 .card.push,
 .card.enroll,
-.card.ring,
 .card.camera {
   transition: opacity var(--t-medium) var(--ease-enter), transform var(--t-medium) var(--ease-enter);
 }
@@ -1209,7 +1208,6 @@ html:not(.camera-lock)::view-transition-group(camera-stage) {
   .card.alerts,
   .card.push,
   .card.enroll,
-  .card.ring,
   .card.camera {
     opacity: 0;
     transform: translateY(var(--rise));
