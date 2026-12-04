@@ -665,6 +665,8 @@ pub const RING_HOURLY_WINDOW_S: u64 = 3_600;
 pub const RING_SESSION_CHECK_MS: u64 = 1_000;
 /// Deadline of the ring restore awaited inside `serve` on shutdown.
 pub const RING_RESTORE_DEADLINE_MS: u64 = 4_000;
+/// Minimum interval between two `ring refused` audit lines.
+pub const RING_REFUSED_AUDIT_MIN_INTERVAL_MS: u64 = 5_000;
 /// Pending Funnel ring challenges across all web sessions (own pool, same size as unlock).
 pub const MAX_PENDING_FUNNEL_RING_CHALLENGES: usize = MAX_PENDING_CHALLENGES * MAX_WEB_SESSIONS;
 

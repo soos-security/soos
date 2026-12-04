@@ -1070,14 +1070,17 @@ impl ActivityNotice {
                 .passkeys_removed
                 .saturating_add(newer.passkeys_removed),
             funnel_unlocks: older.funnel_unlocks.saturating_add(newer.funnel_unlocks),
-            funnel_rings: 0,
+            funnel_rings: older.funnel_rings.saturating_add(newer.funnel_rings),
         }
     }
 
     /// Whether nothing is counted.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.passkeys_added == 0 && self.passkeys_removed == 0 && self.funnel_unlocks == 0
+        self.passkeys_added == 0
+            && self.passkeys_removed == 0
+            && self.funnel_unlocks == 0
+            && self.funnel_rings == 0
     }
 }
 
@@ -1095,15 +1098,21 @@ struct PayloadActivity {
     passkeys_added: u32,
     passkeys_removed: u32,
     funnel_unlocks: u32,
+    funnel_rings: u32,
 }
 
-/// The fixed-vocabulary sentences of a notice, unlocks first.
+/// The fixed-vocabulary sentences of a notice: unlocks, rings, passkeys added, passkeys removed.
 fn activity_sentences(notice: &ActivityNotice) -> Vec<String> {
-    let mut parts = Vec::with_capacity(3);
+    let mut parts = Vec::with_capacity(4);
     match notice.funnel_unlocks {
         0 => {}
         1 => parts.push("PC unlocked over the Internet".to_string()),
         n => parts.push(format!("{n} remote unlocks over the Internet")),
+    }
+    match notice.funnel_rings {
+        0 => {}
+        1 => parts.push("PC rung over the Internet".to_string()),
+        n => parts.push(format!("{n} remote rings over the Internet")),
     }
     match notice.passkeys_added {
         0 => {}
@@ -1146,6 +1155,7 @@ pub fn activity_payload(
             passkeys_added: notice.passkeys_added,
             passkeys_removed: notice.passkeys_removed,
             funnel_unlocks: notice.funnel_unlocks,
+            funnel_rings: notice.funnel_rings,
         },
     })
 }

@@ -116,6 +116,8 @@ use crate::passkey_watch::{PasskeyChangeSink, PasskeySetChange, PasskeyWatch};
 use crate::push::{
     run_dispatcher, ActivityNotice, PushRuntime, PushSettings, PushTransport, PushView,
 };
+use crate::ring::{RingRuntime, RingSettings};
+use soos_ring::RingControl;
 use crate::routes::{
     accepts_body, allow_header, camera_stream_token, check_alerts_ack_csrf, check_auth_csrf,
     check_camera_csrf, check_lock_csrf, check_push_csrf, check_read_fetch_metadata,
@@ -144,7 +146,10 @@ use crate::{
 };
 use crate::{ACTION_PUSH_SUBSCRIBE, ACTION_PUSH_TEST, ACTION_PUSH_UNSUBSCRIBE};
 use crate::{ALERT_EVENT_MIN_INTERVAL_MS, MIN_ALERT_ACK_INTERVAL_MS};
+use crate::{RING_REFUSED_AUDIT_MIN_INTERVAL_MS, RING_RESTORE_DEADLINE_MS};
 use crate::{MAX_PASSKEYS as PASSKEY_LIST_BOUND, UNLOCK_REFUSED_AUDIT_MIN_INTERVAL_MS};
+
+mod ring_handlers;
 
 // Streams hold their connection permit for their whole lifetime; request permits must
 // always remain.
@@ -190,6 +195,7 @@ pub struct ServerState<S: SessionSource> {
     password_alerts: Option<(AlertSettings, Arc<dyn JournalSource>)>,
     push: Option<(PushSettings, Arc<dyn PushTransport>)>,
     camera: Option<(CameraSettings, PreviewSourceFactory)>,
+    ring: Option<(RingSettings, Arc<dyn RingControl>)>,
     battery: Option<Arc<dyn BatterySource>>,
     offline: Option<OfflineWiring>,
     android: Option<AndroidAppConfig>,
@@ -217,6 +223,7 @@ impl<S: SessionSource> ServerState<S> {
             password_alerts: None,
             push: None,
             camera: None,
+            ring: None,
             battery: None,
             offline: None,
             android: None,
@@ -260,13 +267,13 @@ impl<S: SessionSource> ServerState<S> {
         self
     }
 
-    /// Wires the find-my-PC ring (GitHub #678). Red stub: nothing is wired.
+    /// Wires the find-my-PC ring (GitHub #678): the watcher settings and the supervisor handle.
+    /// Ignored unless `config.ring.enabled` (opt-in, needs `rp_id`).
     #[must_use]
-    pub fn with_ring(
-        self,
-        _settings: crate::ring::RingSettings,
-        _control: Arc<dyn soos_ring::RingControl>,
-    ) -> Self {
+    pub fn with_ring(mut self, settings: RingSettings, control: Arc<dyn RingControl>) -> Self {
+        if self.config.ring.enabled {
+            self.ring = Some((settings, control));
+        }
         self
     }
 
@@ -473,6 +480,10 @@ struct Shared<S: SessionSource> {
     battery: Option<Arc<BatteryRuntime>>,
     /// Offline history (`None` when `offline_alerts` is off or not wired).
     offline: Option<Arc<OfflineRuntime>>,
+    /// Find-my-PC ring (`None` when `ring` is off or no supervisor is wired).
+    ring: Option<Arc<RingRuntime>>,
+    /// Rate gate of the `ring refused` audit line (GitHub #678).
+    ring_refused_audit: AuditGate,
 }
 
 impl<S: SessionSource> Shared<S> {
@@ -489,6 +500,11 @@ impl<S: SessionSource> Shared<S> {
             push,
             battery,
             offline,
+            ring: state
+                .ring
+                .as_ref()
+                .map(|(settings, control)| Arc::new(RingRuntime::new(*settings, Arc::clone(control)))),
+            ring_refused_audit: AuditGate::new(RING_REFUSED_AUDIT_MIN_INTERVAL_MS),
             seq: AtomicU64::new(state.seq_start),
             fatal: AtomicBool::new(false),
             subscribers: AtomicUsize::new(0),
@@ -620,6 +636,28 @@ impl<S: SessionSource> Shared<S> {
     async fn fresh_view(&self) -> StatusView {
         let (checked_unix_ms, result) = self.fresh_read().await;
         status_from(&result, self.uid(), checked_unix_ms)
+    }
+}
+
+impl<S: SessionSource> Shared<S> {
+    /// Shutdown of the ring (audit constraint 19): the watcher is aborted, then the supervisor
+    /// ends a ring in progress, restores the volume and latches closed, bounded by `deadline`.
+    async fn finish_ring(&self, deadline: Duration) {
+        let Some(ring) = self.ring.as_ref() else {
+            return;
+        };
+        ring.abort_watcher();
+        let was_active = ring.control().phase() != soos_ring::RingPhase::Idle;
+        let control = Arc::clone(ring.control());
+        let bound = deadline.saturating_add(Duration::from_secs(1));
+        let _ = timeout(
+            bound,
+            tokio::task::spawn_blocking(move || control.shutdown(deadline)),
+        )
+        .await;
+        if was_active {
+            audit::ring_ended();
+        }
     }
 }
 
@@ -1133,6 +1171,10 @@ pub async fn serve<S: SessionSource>(
         )
         .await;
     }
+    // The ring is silenced and its volume restored whatever ended the server (`Ok` or `Err`).
+    shared
+        .finish_ring(Duration::from_millis(RING_RESTORE_DEADLINE_MS))
+        .await;
     {
         let mut set = connections.lock().await;
         set.abort_all();
@@ -1666,10 +1708,10 @@ async fn handle_connection<S: SessionSource>(
         Route::CameraStop => Some(camera_stop(&shared, &ctx)),
         Route::CameraStream => camera_stream(&shared, &ctx, &mut stream).await,
         Route::AssetLinks => Some(asset_links_response(&shared, method)),
-        // Red stub: the ring routes are not served yet (GitHub #678).
-        Route::Ring | Route::RingOptions | Route::RingStart | Route::RingStop => {
-            Some(Response::json(404, "not_found"))
-        }
+        Route::Ring => Some(ring_handlers::ring_status(&shared).await),
+        Route::RingOptions => Some(ring_handlers::ring_options(&shared, &ctx).await),
+        Route::RingStart => ring_handlers::ring_start(&shared, &ctx, &mut stream).await,
+        Route::RingStop => Some(ring_handlers::ring_stop(&shared, &ctx).await),
         Route::NotFound => Some(Response::json(404, "not_found")),
         Route::MethodNotAllowed => {
             let mut response = Response::json(405, "method_not_allowed");

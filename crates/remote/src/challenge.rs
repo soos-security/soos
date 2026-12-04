@@ -25,7 +25,8 @@ use crate::identity::{ClientHint, PathClass, TailnetCaller};
 use crate::{
     CHALLENGE_BYTES, CHALLENGE_TTL_MS, MAX_LOGIN_CHALLENGES_PER_HINT,
     MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES, MAX_PENDING_CHALLENGES,
-    MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES, MAX_PENDING_TAILNET_CHALLENGES, USER_HANDLE_BYTES,
+    MAX_PENDING_FUNNEL_RING_CHALLENGES, MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES,
+    MAX_PENDING_TAILNET_CHALLENGES, USER_HANDLE_BYTES,
 };
 
 /// Ceremony a challenge was issued for. Never rendered as text (invariant RMC-S3).
@@ -134,10 +135,12 @@ impl Entry {
 }
 
 /// Pending challenges, in issuance order (oldest first). At most
-/// `4 × MAX_PENDING_CHALLENGES + 2 × MAX_PENDING_TAILNET_CHALLENGES +
-/// MAX_PENDING_CHALLENGES × MAX_WEB_SESSIONS + MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES` entries
-/// (the caller-bound tailnet entries count in their `(class, purpose)` pool together with any
-/// unbound one).
+/// `5 × MAX_PENDING_CHALLENGES + 3 × MAX_PENDING_TAILNET_CHALLENGES +
+/// 2 × MAX_PENDING_CHALLENGES × MAX_WEB_SESSIONS + MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES`
+/// entries: the authenticated pools (tailnet register, unlock, camera view and ring, Funnel
+/// camera view), the caller-bound tailnet pools (unlock, camera view, ring) and the per-session
+/// Funnel pools (unlock, ring). The caller-bound tailnet entries count in their
+/// `(class, purpose)` pool together with any unbound one.
 #[derive(Default)]
 pub struct ChallengeStore {
     entries: Vec<Entry>,
@@ -176,18 +179,21 @@ fn pool_of(
         }
         (
             PathClass::Tailnet,
-            ChallengePurpose::Unlock | ChallengePurpose::CameraView,
+            ChallengePurpose::Unlock | ChallengePurpose::CameraView | ChallengePurpose::Ring,
             ChallengeBinding::Tailnet(caller),
         ) => Some(Pool::Caller(*caller)),
         (PathClass::Tailnet, ChallengePurpose::Register, ChallengeBinding::EnrollCode(_))
         | (PathClass::Tailnet, ChallengePurpose::Unlock, ChallengeBinding::None)
         | (PathClass::Tailnet, ChallengePurpose::CameraView, ChallengeBinding::None)
+        | (PathClass::Tailnet, ChallengePurpose::Ring, ChallengeBinding::None)
         | (PathClass::Funnel, ChallengePurpose::CameraView, ChallengeBinding::WebSession(_)) => {
             Some(Pool::Authenticated)
         }
-        (PathClass::Funnel, ChallengePurpose::Unlock, ChallengeBinding::WebSession(hash)) => {
-            Some(Pool::PerSession(*hash))
-        }
+        (
+            PathClass::Funnel,
+            ChallengePurpose::Unlock | ChallengePurpose::Ring,
+            ChallengeBinding::WebSession(hash),
+        ) => Some(Pool::PerSession(*hash)),
         _ => None,
     }
 }
@@ -274,9 +280,11 @@ impl ChallengeStore {
                             )
                     })
                     .count();
-                if of_session >= MAX_PENDING_CHALLENGES
-                    || in_pool >= MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES
-                {
+                let total = match purpose {
+                    ChallengePurpose::Ring => MAX_PENDING_FUNNEL_RING_CHALLENGES,
+                    _ => MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES,
+                };
+                if of_session >= MAX_PENDING_CHALLENGES || in_pool >= total {
                     return Err(ChallengeError::PoolFull);
                 }
             }

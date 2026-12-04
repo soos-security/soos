@@ -646,8 +646,7 @@ struct FileConfig {
     camera_quality: Option<u8>,
     battery_status: Option<bool>,
     offline_alerts: Option<bool>,
-    /// Red stub (GitHub #678): the key is accepted and ignored until Phase 4.
-    #[allow(dead_code, reason = "Red scaffold of the ring key, read in Phase 4")]
+    /// Find-my-PC ring (GitHub #678); default `false`, needs `rp_id`.
     ring: Option<bool>,
     android: Option<FileAndroid>,
 }
@@ -1047,6 +1046,12 @@ pub fn parse_config_with_android(
     if offline.enabled && !push.enabled {
         return Err(ConfigError::OfflineRequiresPush);
     }
+    let ring = RingConfig {
+        enabled: file.ring.unwrap_or(false),
+    };
+    if ring.enabled && rp_id.is_none() {
+        return Err(ConfigError::RingRequiresRpId);
+    }
     let android = match file.android {
         Some(table) => Some(android_config(table, rp_id.as_deref(), allow_funnel)?),
         None => None,
@@ -1077,7 +1082,7 @@ pub fn parse_config_with_android(
             enabled: file.battery_status.unwrap_or(true),
         },
         offline,
-        ring: RingConfig::default(),
+        ring,
     };
     Ok(LoadedConfig {
         remote,

@@ -232,6 +232,11 @@ pub trait RingControl: Send + Sync + 'static {
     /// Latches `closing`, aborts a start, ends a ring and waits up to `deadline` for Idle;
     /// `true` when idle and restored.
     fn shutdown(&self, deadline: Duration) -> bool;
+    /// A restore failed and is still owed (the next start refuses with `RestorePending`).
+    /// Doubles that never fail a restore keep the default.
+    fn restore_pending(&self) -> bool {
+        false
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -986,6 +991,10 @@ impl RingControl for RingSupervisor {
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(RingError::SupervisorGone),
             Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
         }
+    }
+
+    fn restore_pending(&self) -> bool {
+        self.shared.lock().restore_pending
     }
 
     fn shutdown(&self, deadline: Duration) -> bool {
