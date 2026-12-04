@@ -2964,3 +2964,161 @@ fn test_srd9_adr_matrix_and_walkthrough() {
         .join("AI/walkthroughs/259_setup_remote_defaults.md")
         .is_file());
 }
+
+// ---------------------------------------------------------------------------
+// RNG14: the `ring` key of the find-my-PC ring (GitHub #678, spec
+// `AI/architect_spec_remote_ring.md` section 8.8, owner answer Q1). New tests; the
+// migrations of the existing tests are listed in section 20 of the spec.
+// ---------------------------------------------------------------------------
+
+/// A setup-managed `remote.toml` written before the `ring` key existed.
+fn managed_without_ring() -> String {
+    managed(LOGIN, SRD_DEFAULT, &[]).replace("ring = true\n", "")
+}
+
+/// RNG14: setup writes `ring = true` wherever it writes `remote.toml` (passkeys are then
+/// configured: `rp_id` is written beside it) and says so in the summary.
+#[test]
+fn test_rng_installer_setup_writes_ring_true_with_rp_id() {
+    let h = Harness::new("rng_on");
+    let out = h.run_companion(&[]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let written = fs::read_to_string(h.remote_toml()).unwrap();
+    assert_eq!(written, managed(LOGIN, SRD_DEFAULT, &[]));
+    assert!(written.contains("ring = true\n"), "{written}");
+    assert!(written.contains(&format!("rp_id = \"{RP_ID}\"")), "ring is never written without rp_id");
+    let t = text(&out);
+    assert!(!t.contains("new in this version"), "a first install prints no upgrade note: {t}");
+}
+
+/// RNG14: `--ring off` writes `false`, an explicit `false` is kept by a re-run, and
+/// `--ring on` turns it on again.
+#[test]
+fn test_rng_installer_ring_off_option_and_kept_false() {
+    let h = Harness::new("rng_off");
+    let out = h.run_companion(&["--ring", "off"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let mut off = SRD_DEFAULT;
+    off[7] = false;
+    assert_eq!(fs::read_to_string(h.remote_toml()).unwrap(), managed(LOGIN, off, &[]));
+    assert!(
+        text(&out).contains("--ring on"),
+        "the way back is named, like every other feature that is off: {}",
+        text(&out)
+    );
+    // A re-run without the option keeps the explicit false.
+    let out = h.run(&["--yes"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert_eq!(fs::read_to_string(h.remote_toml()).unwrap(), managed(LOGIN, off, &[]));
+    // Its own flag turns it on again.
+    let out = h.run_companion(&["--ring", "on"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert_eq!(fs::read_to_string(h.remote_toml()).unwrap(), managed(LOGIN, SRD_DEFAULT, &[]));
+}
+
+/// RNG14: `ring` is a `COMPANION_KEYS` member (last), has its option, label and the usage
+/// line, and is not an asked key (no question, no prerequisite entry).
+#[test]
+fn test_rng_installer_ring_not_an_asked_key() {
+    let setup = read_repo(SETUP);
+    let keys = setup
+        .lines()
+        .find(|l| l.contains("readonly COMPANION_KEYS=("))
+        .expect("COMPANION_KEYS");
+    let block = &setup[setup.find(keys).unwrap()..];
+    let list: String = block.chars().take_while(|c| *c != ')').collect();
+    let names: Vec<&str> = list
+        .split('(')
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .collect();
+    assert_eq!(names.last(), Some(&"ring"), "ring is the last companion key: {names:?}");
+    let asked = setup
+        .lines()
+        .find(|l| l.contains("ASKED_KEYS=("))
+        .expect("ASKED_KEYS");
+    assert!(!asked.contains("ring"), "ring is not asked (owner Q1): {asked}");
+    assert!(setup.contains("FEATURE_OPTION[ring]=--ring"), "FEATURE_OPTION[ring]");
+    assert!(setup.contains("FEATURE_LABEL[ring]="), "FEATURE_LABEL[ring]");
+    assert!(setup.contains("--ring <on|off>"), "the usage line names --ring <on|off>");
+    assert!(
+        !setup.contains("FEATURE_PREREQS[ring]"),
+        "no prerequisite entry: rp_id is always written beside it"
+    );
+}
+
+/// RNG14: the root-free installer only ships a commented template and never enables the ring.
+#[test]
+fn test_rng_installer_template_leaves_ring_commented() {
+    let script = read_repo("scripts/install_remote.sh");
+    assert!(
+        script.contains("# Optional: ring the PC from the phone at the chosen volume (section 2m). Needs rp_id and a fresh passkey check per ring."),
+        "the comment line of the template"
+    );
+    assert!(script.lines().any(|l| l.trim() == "# ring = false"), "the commented key");
+    assert!(
+        !script.lines().any(|l| l.trim_start().starts_with("ring =")),
+        "install_remote.sh never enables the feature"
+    );
+}
+
+/// RNG14: the companion summary says what the ring is and that every ring asks a passkey.
+#[test]
+fn test_rng_installer_summary_sentence() {
+    let h = Harness::new("rng_sum");
+    let out = h.run_companion(&[]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let t = text(&out);
+    assert!(
+        t.contains("ring: on (the phone can make this PC play an alarm; a passkey check is asked every time)"),
+        "{t}"
+    );
+    let line = config_plan_line(&t);
+    assert!(line.contains("ring on"), "the plan line names ring: {line}");
+    let h = Harness::new("rng_sum_off");
+    let out = h.run_companion(&["--ring", "off"]);
+    let t = text(&out);
+    assert!(
+        !t.contains("ring: on ("),
+        "an off ring is not described as on: {t}"
+    );
+}
+
+/// RNG14 (revision 3 E): re-running setup on a setup-managed file without a `ring` key turns it
+/// on, never silently; a first install prints no such note.
+#[test]
+fn test_rng_installer_upgrade_adds_ring_and_says_so() {
+    let h = Harness::new("rng_upgrade");
+    h.user_file(&managed_without_ring());
+    let out = h.run_companion(&[]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert_eq!(
+        fs::read_to_string(h.remote_toml()).unwrap(),
+        managed(LOGIN, SRD_DEFAULT, &[]),
+        "ring = true is written on the upgrade"
+    );
+    let t = text(&out);
+    assert!(
+        t.contains("new in this version, on after this run (--ring off to disable, or ring = false)"),
+        "the upgrade is never silent: {t}"
+    );
+    assert!(config_plan_line(&t).contains("ring on (new)"), "{}", config_plan_line(&t));
+
+    // A hand-written file (no managed marker) is never edited, so no note.
+    let h = Harness::new("rng_upgrade_hand");
+    h.user_file(&format!(
+        "allowed_logins = [\"{USER_LOGIN}\"]\nrp_id = \"{RP_ID}\"\nallow_funnel = false\n"
+    ));
+    let out = h.run_companion(&[]);
+    assert!(!text(&out).contains("new in this version"), "{}", text(&out));
+}
+
+/// RNG14: the soos-remote side is documented where the installer is (section 5 row, option).
+#[test]
+fn test_rng_installer_docs_name_the_ring_option() {
+    let doc = read_repo("Docs/PACKAGING_AND_PROVISIONING.md");
+    assert!(doc.contains("--ring"), "Docs/PACKAGING_AND_PROVISIONING.md lists --ring");
+    let remote = read_repo("Docs/REMOTE_COMPANION.md");
+    assert!(remote.contains("`ring`"), "Docs/REMOTE_COMPANION.md section 5 has the ring row");
+}
