@@ -83,7 +83,6 @@ pub enum RingError {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct ClockTime(pub Duration);
 
-
 /// Wake-up signal of the supervisor's command queue (opaque outside the crate).
 #[derive(Debug, Default)]
 pub struct Signal {
@@ -478,10 +477,7 @@ impl<S: AudioSink> Worker<S> {
                         self.tick();
                         continue;
                     }
-                    ring.deadline
-                        .0
-                        .min(ring.next_tick.0)
-                        .saturating_sub(now.0)
+                    ring.deadline.0.min(ring.next_tick.0).saturating_sub(now.0)
                 }
                 None => IDLE_WAIT,
             };
@@ -560,7 +556,11 @@ impl<S: AudioSink> Worker<S> {
         Ok(())
     }
 
-    fn setup(&mut self, request: RingRequest, accepted: ClockTime) -> Result<RingStarted, RingError> {
+    fn setup(
+        &mut self,
+        request: RingRequest,
+        accepted: ClockTime,
+    ) -> Result<RingStarted, RingError> {
         let deadline = plus(accepted, request.duration());
         self.retry_pending()?;
         self.guard(accepted)?;

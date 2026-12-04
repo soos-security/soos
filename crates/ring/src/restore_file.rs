@@ -147,9 +147,8 @@ fn is_temp_name(name: &str) -> bool {
         return false;
     };
     let mut parts = middle.split('.');
-    let digits = |p: Option<&str>| {
-        p.is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-    };
+    let digits =
+        |p: Option<&str>| p.is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
     digits(parts.next()) && digits(parts.next()) && parts.next().is_none()
 }
 

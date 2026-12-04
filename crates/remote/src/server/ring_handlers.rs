@@ -21,8 +21,8 @@ use soos_ring::{
 };
 
 use super::{
-    json_value, read_request_body, rp_host_gate, store_error_response,
-    BodyOutcome, OptionsCredentials, RequestContext, Shared,
+    json_value, read_request_body, rp_host_gate, store_error_response, BodyOutcome,
+    OptionsCredentials, RequestContext, Shared,
 };
 use crate::audit;
 use crate::auth::{decode_assertion_body, AssertionBody, AssertionFailure};
@@ -216,7 +216,9 @@ pub(super) async fn ring_start<S: SessionSource>(
     };
     drop(body);
     let request = match RingRequest::new(
-        decoded.volume_percent.unwrap_or(u64::from(DEFAULT_VOLUME_PERCENT)),
+        decoded
+            .volume_percent
+            .unwrap_or(u64::from(DEFAULT_VOLUME_PERCENT)),
         decoded.duration_s.unwrap_or(u64::from(DEFAULT_DURATION_S)),
     ) {
         Ok(request) => request,

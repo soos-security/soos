@@ -136,9 +136,7 @@ struct DumpEntry {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum DumpInfo {
-    Info {
-        props: Option<DumpProps>,
-    },
+    Info { props: Option<DumpProps> },
     Other(serde::de::IgnoredAny),
 }
 
@@ -175,7 +173,11 @@ pub fn parse_pw_dump(bytes: &[u8]) -> Result<Vec<SinkInfo>, AudioError> {
         let Some(Ok(name)) = props.node_name.as_deref().map(SinkId::new) else {
             continue;
         };
-        let class = classify(props.bus.as_deref(), props.profile.as_deref(), name.as_str());
+        let class = classify(
+            props.bus.as_deref(),
+            props.profile.as_deref(),
+            name.as_str(),
+        );
         found.push((id, name, class));
     }
     let mut seen_names = HashSet::new();

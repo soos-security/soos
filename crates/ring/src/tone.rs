@@ -93,5 +93,7 @@ impl Tone {
     reason = "the value is clamped to the i16 range before the cast"
 )]
 fn saturating_i16(value: f64) -> i16 {
-    value.round().clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16
+    value
+        .round()
+        .clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16
 }

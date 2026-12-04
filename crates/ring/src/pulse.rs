@@ -65,7 +65,11 @@ pub fn parse_list_sinks(bytes: &[u8]) -> Result<Vec<SinkInfo>, AudioError> {
         let Some(Ok(name)) = block.name.as_deref().map(SinkId::new) else {
             continue;
         };
-        let class = classify(block.bus.as_deref(), block.profile.as_deref(), name.as_str());
+        let class = classify(
+            block.bus.as_deref(),
+            block.profile.as_deref(),
+            name.as_str(),
+        );
         named.push((name, class));
     }
     let mut seen = HashSet::new();
@@ -102,11 +106,7 @@ pub fn parse_sink_volume(text: &str) -> Result<Level, AudioError> {
     let mut values = Vec::new();
     for channel in rest.split(',') {
         let (_, after) = channel.split_once(':').ok_or(AudioError::BadOutput)?;
-        let raw = after
-            .split('/')
-            .next()
-            .ok_or(AudioError::BadOutput)?
-            .trim();
+        let raw = after.split('/').next().ok_or(AudioError::BadOutput)?.trim();
         let raw: u32 = raw.parse().map_err(|_| AudioError::BadOutput)?;
         if raw > MAX_RAW_VOLUME {
             return Err(AudioError::BadOutput);

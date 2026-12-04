@@ -117,7 +117,6 @@ use crate::push::{
     run_dispatcher, ActivityNotice, PushRuntime, PushSettings, PushTransport, PushView,
 };
 use crate::ring::{RingRuntime, RingSettings};
-use soos_ring::RingControl;
 use crate::routes::{
     accepts_body, allow_header, camera_stream_token, check_alerts_ack_csrf, check_auth_csrf,
     check_camera_csrf, check_lock_csrf, check_push_csrf, check_read_fetch_metadata,
@@ -146,8 +145,9 @@ use crate::{
 };
 use crate::{ACTION_PUSH_SUBSCRIBE, ACTION_PUSH_TEST, ACTION_PUSH_UNSUBSCRIBE};
 use crate::{ALERT_EVENT_MIN_INTERVAL_MS, MIN_ALERT_ACK_INTERVAL_MS};
-use crate::{RING_REFUSED_AUDIT_MIN_INTERVAL_MS, RING_RESTORE_DEADLINE_MS};
 use crate::{MAX_PASSKEYS as PASSKEY_LIST_BOUND, UNLOCK_REFUSED_AUDIT_MIN_INTERVAL_MS};
+use crate::{RING_REFUSED_AUDIT_MIN_INTERVAL_MS, RING_RESTORE_DEADLINE_MS};
+use soos_ring::RingControl;
 
 mod ring_handlers;
 
@@ -500,10 +500,9 @@ impl<S: SessionSource> Shared<S> {
             push,
             battery,
             offline,
-            ring: state
-                .ring
-                .as_ref()
-                .map(|(settings, control)| Arc::new(RingRuntime::new(*settings, Arc::clone(control)))),
+            ring: state.ring.as_ref().map(|(settings, control)| {
+                Arc::new(RingRuntime::new(*settings, Arc::clone(control)))
+            }),
             ring_refused_audit: AuditGate::new(RING_REFUSED_AUDIT_MIN_INTERVAL_MS),
             seq: AtomicU64::new(state.seq_start),
             fatal: AtomicBool::new(false),

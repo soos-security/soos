@@ -331,10 +331,7 @@ impl Playback for ChildPlayback {
         if self.stopped || self.stop.load(Ordering::SeqCst) {
             return false;
         }
-        let pump_alive = matches!(
-            self.pump_done.try_recv(),
-            Err(mpsc::TryRecvError::Empty)
-        );
+        let pump_alive = matches!(self.pump_done.try_recv(), Err(mpsc::TryRecvError::Empty));
         matches!(self.child.try_wait(), Ok(None)) && pump_alive
     }
 
