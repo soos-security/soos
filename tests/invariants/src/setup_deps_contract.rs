@@ -3112,7 +3112,7 @@ fn test_rng_installer_summary_sentence() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     let t = text(&out);
     assert!(
-        t.contains("ring: on (the phone can make this PC play an alarm; a passkey check is asked every time)"),
+        t.contains("ring: on (the phone can ring this PC with an alarm; a passkey check is asked every time)"),
         "{t}"
     );
     let line = config_plan_line(&t);
