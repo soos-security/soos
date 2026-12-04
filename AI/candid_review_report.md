@@ -3,7 +3,7 @@
 - **Date**: 2026-12-04
 - **Target Branch**: `fix/presence-lost-mode-v2`
 - **Base (merge-base)**: `origin/main` merge-base
-- **Reviewed-Diff-Fingerprint**: `f10a57d20034920c774df2faeb8d0aa68d722fad943217ad690a1f53acf8c881`
+- **Reviewed-Diff-Fingerprint**: `d50aed535e34b6fc4ed06a60c8087c9b22cfde80803c48caded8b49f0f434aee`
 - **Audited Files**: 46 files (biometric-store presence marker, daemon consensus absence arm and worker, vision scene, enrollment-cli presence commands, remote lost mode client/route/UI, gui onboarding, scripts/setup.sh, invariants tests, docs)
 
 ## 1. Executive Summary
