@@ -2,9 +2,17 @@
 
 - **Date**: 2026-12-03
 - **Target Branch**: `fix/face-backoff-defaults`
-- **Base (merge-base)**: `af393bd`
-- **Reviewed-Diff-Fingerprint**: `9b8d49bd723ff61581415849222c877b7bb77423434ab0c3e62fcc754dd4b5f6`
+- **Base (merge-base)**: `b893040`
+- **Reviewed-Diff-Fingerprint**: `e2d01dcaa29267059c1bf8ff949fc8f708d63e1befb5846a689b54083bc416f8`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/279_face_backoff_defaults.md`, `Docs/{DAEMON,EVIDENCE_STORE_CRATE,IPC_PROTOCOL,PAM_MODULE,POLICY_CRATE}.md`, `crates/daemon/src/{backoff_store,config,dispatcher,pipeline}.rs`, `crates/daemon/src/presence/{mod,period,worker}.rs`, `crates/pam/src/lib.rs`, `crates/policy/src/face_backoff.rs`, `crates/protocol/src/types.rs`, plus 9 new test files (daemon x5, pam, policy, protocol).
+
+## 0. Merge of `main` (2026-12-04)
+
+`main` advanced past this branch's base. Two conflicts, both resolved without touching reviewed
+code: `AI/DECISIONS.md`, where both sides append an ADR to the register (kept both, chronological),
+and `AI/candid_review_report.md`, the rolling single-branch review file (kept this branch's). The
+merge moved the merge-base, so the fingerprint above was recomputed; the findings and verdict below
+stand.
 
 ## 1. Executive Summary
 
