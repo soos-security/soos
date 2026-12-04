@@ -161,7 +161,12 @@ fn test_rng_funnel_rings_merge_saturates() {
     );
     let mixed = ActivityNotice::merge(&notice(1, 2, 3), &rings(4));
     assert_eq!(
-        (mixed.passkeys_added, mixed.passkeys_removed, mixed.funnel_unlocks, mixed.funnel_rings),
+        (
+            mixed.passkeys_added,
+            mixed.passkeys_removed,
+            mixed.funnel_unlocks,
+            mixed.funnel_rings
+        ),
         (1, 2, 3, 4)
     );
 }
@@ -198,7 +203,9 @@ fn test_rng_sentences_one_and_many_rings() {
         assert_eq!(v["notification"]["title"], "Activity on your PC");
         assert_eq!(v["notification"]["body"], body, "{n:?}");
     }
-    let text = payload(&rings(3), PushPreviews::Detailed).to_string().to_lowercase();
+    let text = payload(&rings(3), PushPreviews::Detailed)
+        .to_string()
+        .to_lowercase();
     for word in ["volume", "duration", "speaker", "output"] {
         assert!(!text.contains(word), "{word} must not appear: {text}");
     }
@@ -212,7 +219,10 @@ fn test_rng_generic_previews_hide_the_ring_word() {
     assert_eq!(v["notification"]["body"], "Open soos for details");
     assert_eq!(v["soos"]["kind"], "activity");
     let visible = v["notification"].to_string().to_lowercase();
-    assert!(!visible.contains("ring") && !visible.contains("rung"), "{visible}");
+    assert!(
+        !visible.contains("ring") && !visible.contains("rung"),
+        "{visible}"
+    );
 }
 
 /// RNG13: the wire carries `funnel_rings` next to `funnel_unlocks`, `v` stays 1, and an
@@ -224,7 +234,10 @@ fn test_rng_payload_carries_funnel_rings_and_version_one() {
         let soos = v["soos"].as_object().unwrap();
         assert_eq!(soos["funnel_rings"], 5);
         assert_eq!(soos["funnel_unlocks"], 0);
-        assert_eq!(soos["v"], 1, "PAYLOAD_VERSION stays 1: the field is additive");
+        assert_eq!(
+            soos["v"], 1,
+            "PAYLOAD_VERSION stays 1: the field is additive"
+        );
         assert_eq!(soos["kind"], "activity");
     }
     let only_unlocks = payload(&notice(0, 0, 2), PushPreviews::Detailed);

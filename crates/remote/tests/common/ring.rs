@@ -230,7 +230,11 @@ impl RingRig {
     }
 
     pub fn ending(&self, reason: EndReason) -> bool {
-        self.phases.0.lock().unwrap().contains(&RingPhase::Stopping(reason))
+        self.phases
+            .0
+            .lock()
+            .unwrap()
+            .contains(&RingPhase::Stopping(reason))
     }
 }
 
@@ -261,11 +265,17 @@ pub async fn start_ring_with(options: Options, spec: RingSpec<'_>) -> RingRig {
         text.push_str("allow_funnel = true\n");
     }
     if !options.allowed_hosts.is_empty() {
-        let hosts: Vec<String> = options.allowed_hosts.iter().map(|h| format!("\"{h}\"")).collect();
+        let hosts: Vec<String> = options
+            .allowed_hosts
+            .iter()
+            .map(|h| format!("\"{h}\""))
+            .collect();
         text.push_str(&format!("allowed_hosts = [{}]\n", hosts.join(", ")));
     }
     if spec.push.is_some() {
-        text.push_str("password_alerts = true\npush_notifications = true\npush_previews = \"detailed\"\n");
+        text.push_str(
+            "password_alerts = true\npush_notifications = true\npush_previews = \"detailed\"\n",
+        );
     }
     if spec.ring {
         text.push_str("ring = true\n");
@@ -378,7 +388,8 @@ pub async fn ring_state(h: &Harness, via: &Via) -> Value {
 
 /// `POST /api/auth/ring/options` with `X-Soos-Action: ring-options` and the app origin.
 pub async fn ring_options(h: &Harness, via: &Via) -> HttpResponse {
-    h.ceremony(via, RING_OPTIONS_PATH, "ring-options", None).await
+    h.ceremony(via, RING_OPTIONS_PATH, "ring-options", None)
+        .await
 }
 
 /// `POST /api/ring/start` with `X-Soos-Action: ring-start` and the app origin.
@@ -388,8 +399,14 @@ pub async fn ring_start(h: &Harness, via: &Via, body: Option<&str>) -> HttpRespo
 
 /// `POST /api/ring/stop` with `X-Soos-Action: ring-stop` (no Origin, no body).
 pub async fn ring_stop(h: &Harness, via: &Via) -> HttpResponse {
-    h.send(via, "POST", RING_STOP_PATH, &[("X-Soos-Action", "ring-stop")], None)
-        .await
+    h.send(
+        via,
+        "POST",
+        RING_STOP_PATH,
+        &[("X-Soos-Action", "ring-stop")],
+        None,
+    )
+    .await
 }
 
 /// The JSON body of a start: `volume_percent` and `duration_s` when given, and `assertion`
@@ -420,7 +437,11 @@ pub async fn ring_start_with(
     }
     let challenge = h.challenge_of(&options);
     let assertion = h.valid_assertion(auth, &challenge);
-    let body = ring_body(&assertion, volume.map(Value::from), duration.map(Value::from));
+    let body = ring_body(
+        &assertion,
+        volume.map(Value::from),
+        duration.map(Value::from),
+    );
     ring_start(h, via, Some(&body)).await
 }
 

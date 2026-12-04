@@ -1,10 +1,10 @@
 //! PipeWire adapter (`wpctl`, `pw-cat`, `pw-dump`; spec section 9.2). Red stub: every parser
 //! refuses its input and the sink reports an unavailable server.
 
+use crate::sink::Playback;
 use crate::sink::{AudioError, AudioSink, Level, SinkClass, SinkId, SinkInfo, SinkSnapshot};
 use crate::tone::Tone;
 use crate::tools::ToolRunner;
-use crate::sink::Playback;
 
 /// Classification of one sink (spec 3.7 rule 3): `device.bus` and `device.profile.name` first,
 /// then the node name; never the ports.

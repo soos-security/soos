@@ -92,7 +92,10 @@ fn test_rng_default_request_is_100_percent_30_seconds() {
 
 #[test]
 fn test_rng_request_error_messages_are_fixed_text() {
-    assert_eq!(RequestError::VolumeOutOfRange.to_string(), "volume out of range");
+    assert_eq!(
+        RequestError::VolumeOutOfRange.to_string(),
+        "volume out of range"
+    );
     assert_eq!(
         RequestError::DurationOutOfRange.to_string(),
         "duration out of range"

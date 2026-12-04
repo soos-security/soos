@@ -66,7 +66,11 @@ fn test_rng_no_internal_uses_default() {
 
 #[test]
 fn test_rng_two_internal_candidates_use_default() {
-    let second = pw_sink(120, "alsa_output.pci-0000_03_00.0.analog-stereo", SinkClass::InternalAnalog);
+    let second = pw_sink(
+        120,
+        "alsa_output.pci-0000_03_00.0.analog-stereo",
+        SinkClass::InternalAnalog,
+    );
     let all = [bluetooth(), internal(), second];
     let (sink, out) = choose_sink(&bluetooth(), &all);
     assert_eq!(sink, bluetooth(), "two PCI analog cards are ambiguous");
@@ -113,7 +117,10 @@ fn test_rng_hostile_sink_name_dropped() {
         .unwrap()
         .clone();
     let (chosen, out) = choose_sink(&default, &sinks);
-    assert_eq!(chosen.id.as_str(), "alsa_output.pci-0000_80_1f.3.analog-stereo");
+    assert_eq!(
+        chosen.id.as_str(),
+        "alsa_output.pci-0000_80_1f.3.analog-stereo"
+    );
     assert_eq!(out, RingOutput::InternalSpeaker);
 }
 

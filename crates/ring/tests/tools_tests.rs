@@ -76,7 +76,10 @@ fn test_rng_resolver_rejects_relative_writable_foreign_owned_and_missing() {
     let uid = my_uid(dir.path());
     let good = make_file(dir.path(), "good", 0o755, "#!/bin/sh\n");
 
-    assert!(accept_candidate(&good, uid), "a root-owned (here: uid-owned) 0755 file is accepted");
+    assert!(
+        accept_candidate(&good, uid),
+        "a root-owned (here: uid-owned) 0755 file is accepted"
+    );
     // Foreign owner: the required uid differs from the file owner.
     assert!(!accept_candidate(&good, uid.wrapping_add(1)));
     // Relative paths.
@@ -108,12 +111,18 @@ fn test_rng_resolver_follows_symlinks_like_nixos() {
     let real = make_file(dir.path(), "real", 0o755, "#!/bin/sh\n");
     let link = dir.path().join("link");
     symlink(&real, &link).unwrap();
-    assert!(accept_candidate(&link, uid), "a symlink to a good file resolves");
+    assert!(
+        accept_candidate(&link, uid),
+        "a symlink to a good file resolves"
+    );
     let bad = make_file(dir.path(), "bad", 0o777, "x");
     fs::set_permissions(&bad, fs::Permissions::from_mode(0o777)).unwrap();
     let badlink = dir.path().join("badlink");
     symlink(&bad, &badlink).unwrap();
-    assert!(!accept_candidate(&badlink, uid), "a symlink to a writable file is refused");
+    assert!(
+        !accept_candidate(&badlink, uid),
+        "a symlink to a writable file is refused"
+    );
     let dangling = dir.path().join("dangling");
     symlink(dir.path().join("nowhere"), &dangling).unwrap();
     assert!(!accept_candidate(&dangling, uid));
@@ -192,14 +201,21 @@ fn spec(path: PathBuf, class: ToolClass, runtime_dir: &Path, deadline: Duration)
 fn test_rng_spawn_clears_environment_and_sets_only_runtime_dir() {
     let _guard = SPAWN_LOCK.lock().unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let script = make_file(dir.path(), "env.sh", 0o755, "#!/bin/sh\nexec /usr/bin/env\n");
+    let script = make_file(
+        dir.path(),
+        "env.sh",
+        0o755,
+        "#!/bin/sh\nexec /usr/bin/env\n",
+    );
     let runtime = dir.path().join("run");
     fs::create_dir(&runtime).unwrap();
     // The parent environment must not leak into the child.
     std::env::set_var("SOOS_RING_TEST_LEAK", "1");
     let out = run_tool(&spec(
         script,
-        ToolClass::Query { max_bytes: MAX_TOOL_OUTPUT_BYTES },
+        ToolClass::Query {
+            max_bytes: MAX_TOOL_OUTPUT_BYTES,
+        },
         &runtime,
         Duration::from_secs(10),
     ))
@@ -243,7 +259,13 @@ fn test_rng_spawn_setter_class_discards_all_streams() {
     // 2000 lines on stdout and stderr: a piped stream would fill and block the child.
     let body = "#!/bin/sh\ni=0\nwhile [ $i -lt 2000 ]; do echo 0123456789012345678901234567890123456789; echo err >&2; i=$((i+1)); done\n";
     let script = make_file(dir.path(), "noisy.sh", 0o755, body);
-    let out = run_tool(&spec(script, ToolClass::Setter, dir.path(), Duration::from_secs(10))).unwrap();
+    let out = run_tool(&spec(
+        script,
+        ToolClass::Setter,
+        dir.path(),
+        Duration::from_secs(10),
+    ))
+    .unwrap();
     assert!(out.is_empty(), "a setter returns no output");
 }
 
@@ -273,7 +295,11 @@ fn test_rng_spawn_oversize_output_is_too_large() {
         dir.path(),
         Duration::from_secs(10),
     ));
-    assert_eq!(r, Err(AudioError::TooLarge), "5100 bytes against a 1000 byte bound");
+    assert_eq!(
+        r,
+        Err(AudioError::TooLarge),
+        "5100 bytes against a 1000 byte bound"
+    );
     // The same output fits a larger bound and is returned whole.
     let ok = run_tool(&spec(
         script,
@@ -305,7 +331,11 @@ fn test_rng_spawn_deadline_kills_and_reaps_the_child() {
     assert_eq!(r, Err(AudioError::Timeout));
     // Generous real-time bound: it only has to prove the call did not wait for the child.
     assert!(started.elapsed() < Duration::from_secs(10));
-    let pid: u32 = fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+    let pid: u32 = fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
     assert!(
         !Path::new(&format!("/proc/{pid}")).exists(),
         "the child must be killed and reaped (no zombie left)"

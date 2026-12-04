@@ -24,7 +24,10 @@ use soos_ring::{
 };
 
 fn force_count(rig: &Rig) -> usize {
-    rig.calls().iter().filter(|c| matches!(c, Call::ForceLevel(..))).count()
+    rig.calls()
+        .iter()
+        .filter(|c| matches!(c, Call::ForceLevel(..)))
+        .count()
 }
 
 #[test]
@@ -35,14 +38,25 @@ fn test_rng_restore_pending_blocks_start_and_keeps_original() {
     rig.handle.fail_always(Op::Restore, AudioError::Exit(1));
     rig.sup.stop(EndReason::Stopped);
     rig.settle();
-    assert_eq!(rig.level(INTERNAL_NAME).0, Level::Uniform { milli: 1000 }, "still loud: the restore failed");
-    assert!(rig.restore.path().exists(), "the record is kept after a failed restore");
+    assert_eq!(
+        rig.level(INTERNAL_NAME).0,
+        Level::Uniform { milli: 1000 },
+        "still loud: the restore failed"
+    );
+    assert!(
+        rig.restore.path().exists(),
+        "the record is kept after a failed restore"
+    );
     assert!(rig.sup.since_last_end().is_some());
 
     // T1b: the retry fails again, the start is refused and nothing is forced.
     let forces = force_count(&rig);
     assert_eq!(rig.sup.start(req(100, 30)), Err(RingError::RestorePending));
-    assert_eq!(force_count(&rig), forces, "no mutation while a restore is pending");
+    assert_eq!(
+        force_count(&rig),
+        forces,
+        "no mutation while a restore is pending"
+    );
     assert!(rig.restore.path().exists());
 
     // The server recovers: the next start restores the ORIGINAL first, then rings.
@@ -50,7 +64,11 @@ fn test_rng_restore_pending_blocks_start_and_keeps_original() {
     rig.start_ok(100, 30);
     rig.sup.stop(EndReason::Stopped);
     rig.settle();
-    assert_eq!(rig.level(INTERNAL_NAME), original(), "the loud state was never remembered as 'previous'");
+    assert_eq!(
+        rig.level(INTERNAL_NAME),
+        original(),
+        "the loud state was never remembered as 'previous'"
+    );
     assert!(!rig.restore.path().exists());
 }
 
@@ -63,9 +81,17 @@ fn test_rng_restore_retries_before_giving_up() {
     }
     rig.sup.stop(EndReason::Stopped);
     rig.settle();
-    assert_eq!(rig.level(INTERNAL_NAME), original(), "the last attempt succeeds");
+    assert_eq!(
+        rig.level(INTERNAL_NAME),
+        original(),
+        "the last attempt succeeds"
+    );
     assert!(!rig.restore.path().exists());
-    let restores = rig.calls().iter().filter(|c| matches!(c, Call::Restore { .. })).count();
+    let restores = rig
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, Call::Restore { .. }))
+        .count();
     assert_eq!(restores, RESTORE_ATTEMPTS as usize);
     assert!(rig.sup.start(req(100, 30)).is_ok(), "no pending state left");
 }
@@ -89,8 +115,14 @@ fn test_rng_first_end_reason_wins_while_ringing() {
     rig.sup.stop(EndReason::KillSwitch);
     rig.wait_idle();
     let phases = rig.phases.0.lock().unwrap().clone();
-    assert!(phases.contains(&RingPhase::Stopping(EndReason::Unlocked)), "{phases:?}");
-    assert!(!phases.contains(&RingPhase::Stopping(EndReason::KillSwitch)), "later reasons are ignored: {phases:?}");
+    assert!(
+        phases.contains(&RingPhase::Stopping(EndReason::Unlocked)),
+        "{phases:?}"
+    );
+    assert!(
+        !phases.contains(&RingPhase::Stopping(EndReason::KillSwitch)),
+        "later reasons are ignored: {phases:?}"
+    );
 }
 
 #[test]
@@ -101,9 +133,15 @@ fn test_rng_ring_error_messages_are_fixed_text_without_paths() {
         (RingError::NoAudioTool, "no usable audio tool"),
         (RingError::NoDefaultSink, "no default output"),
         (RingError::AudioUnavailable, "audio server unavailable"),
-        (RingError::RestorePending, "previous volume not restored yet"),
+        (
+            RingError::RestorePending,
+            "previous volume not restored yet",
+        ),
         (RingError::SupervisorGone, "ring supervisor stopped"),
-        (RingError::StartFailed, "start failed after the volume changed"),
+        (
+            RingError::StartFailed,
+            "start failed after the volume changed",
+        ),
         (RingError::Aborted, "start aborted by a stop"),
     ];
     for (err, text) in table {

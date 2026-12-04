@@ -1438,7 +1438,11 @@ fn test_sdp9_user_file_backed_up_and_replaced() {
     assert_eq!(mode_of(&backups[0]), 0o600);
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(LOGIN, [false, false, true, true, true, true, false, true], &[])
+        managed(
+            LOGIN,
+            [false, false, true, true, true, true, false, true],
+            &[]
+        )
     );
     assert_eq!(mode_of(&h.remote_toml()), 0o600);
     assert!(
@@ -1796,7 +1800,11 @@ fn test_sdp16_user_android_block_carried_over() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(LOGIN, [true, false, true, true, true, true, false, true], &[FP_A])
+        managed(
+            LOGIN,
+            [true, false, true, true, true, true, false, true],
+            &[FP_A]
+        )
     );
     assert!(!text(&out).contains("not carried over (see the backup)"));
 }
@@ -1855,7 +1863,11 @@ fn test_sdp18_non_strict_user_android_table_not_carried() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(LOGIN, [false, false, true, true, true, true, false, true], &[])
+        managed(
+            LOGIN,
+            [false, false, true, true, true, true, false, true],
+            &[]
+        )
     );
     assert!(
         text(&out).contains("your [android] table was not carried over (see the backup)"),
@@ -2986,9 +2998,15 @@ fn test_rng_installer_setup_writes_ring_true_with_rp_id() {
     let written = fs::read_to_string(h.remote_toml()).unwrap();
     assert_eq!(written, managed(LOGIN, SRD_DEFAULT, &[]));
     assert!(written.contains("ring = true\n"), "{written}");
-    assert!(written.contains(&format!("rp_id = \"{RP_ID}\"")), "ring is never written without rp_id");
+    assert!(
+        written.contains(&format!("rp_id = \"{RP_ID}\"")),
+        "ring is never written without rp_id"
+    );
     let t = text(&out);
-    assert!(!t.contains("new in this version"), "a first install prints no upgrade note: {t}");
+    assert!(
+        !t.contains("new in this version"),
+        "a first install prints no upgrade note: {t}"
+    );
 }
 
 /// RNG14: `--ring off` writes `false`, an explicit `false` is kept by a re-run, and
@@ -3000,7 +3018,10 @@ fn test_rng_installer_ring_off_option_and_kept_false() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     let mut off = SRD_DEFAULT;
     off[7] = false;
-    assert_eq!(fs::read_to_string(h.remote_toml()).unwrap(), managed(LOGIN, off, &[]));
+    assert_eq!(
+        fs::read_to_string(h.remote_toml()).unwrap(),
+        managed(LOGIN, off, &[])
+    );
     assert!(
         text(&out).contains("--ring on"),
         "the way back is named, like every other feature that is off: {}",
@@ -3009,11 +3030,17 @@ fn test_rng_installer_ring_off_option_and_kept_false() {
     // A re-run without the option keeps the explicit false.
     let out = h.run(&["--yes"]);
     assert_eq!(code(&out), 0, "{}", text(&out));
-    assert_eq!(fs::read_to_string(h.remote_toml()).unwrap(), managed(LOGIN, off, &[]));
+    assert_eq!(
+        fs::read_to_string(h.remote_toml()).unwrap(),
+        managed(LOGIN, off, &[])
+    );
     // Its own flag turns it on again.
     let out = h.run_companion(&["--ring", "on"]);
     assert_eq!(code(&out), 0, "{}", text(&out));
-    assert_eq!(fs::read_to_string(h.remote_toml()).unwrap(), managed(LOGIN, SRD_DEFAULT, &[]));
+    assert_eq!(
+        fs::read_to_string(h.remote_toml()).unwrap(),
+        managed(LOGIN, SRD_DEFAULT, &[])
+    );
 }
 
 /// RNG14: `ring` is a `COMPANION_KEYS` member (last), has its option, label and the usage
@@ -3027,21 +3054,32 @@ fn test_rng_installer_ring_not_an_asked_key() {
         .expect("COMPANION_KEYS");
     let block = &setup[setup.find(keys).unwrap()..];
     let list: String = block.chars().take_while(|c| *c != ')').collect();
-    let names: Vec<&str> = list
-        .split('(')
-        .nth(1)
-        .unwrap()
-        .split_whitespace()
-        .collect();
-    assert_eq!(names.last(), Some(&"ring"), "ring is the last companion key: {names:?}");
+    let names: Vec<&str> = list.split('(').nth(1).unwrap().split_whitespace().collect();
+    assert_eq!(
+        names.last(),
+        Some(&"ring"),
+        "ring is the last companion key: {names:?}"
+    );
     let asked = setup
         .lines()
         .find(|l| l.contains("ASKED_KEYS=("))
         .expect("ASKED_KEYS");
-    assert!(!asked.contains("ring"), "ring is not asked (owner Q1): {asked}");
-    assert!(setup.contains("FEATURE_OPTION[ring]=--ring"), "FEATURE_OPTION[ring]");
-    assert!(setup.contains("FEATURE_LABEL[ring]="), "FEATURE_LABEL[ring]");
-    assert!(setup.contains("--ring <on|off>"), "the usage line names --ring <on|off>");
+    assert!(
+        !asked.contains("ring"),
+        "ring is not asked (owner Q1): {asked}"
+    );
+    assert!(
+        setup.contains("FEATURE_OPTION[ring]=--ring"),
+        "FEATURE_OPTION[ring]"
+    );
+    assert!(
+        setup.contains("FEATURE_LABEL[ring]="),
+        "FEATURE_LABEL[ring]"
+    );
+    assert!(
+        setup.contains("--ring <on|off>"),
+        "the usage line names --ring <on|off>"
+    );
     assert!(
         !setup.contains("FEATURE_PREREQS[ring]"),
         "no prerequisite entry: rp_id is always written beside it"
@@ -3056,7 +3094,10 @@ fn test_rng_installer_template_leaves_ring_commented() {
         script.contains("# Optional: ring the PC from the phone at the chosen volume (section 2m). Needs rp_id and a fresh passkey check per ring."),
         "the comment line of the template"
     );
-    assert!(script.lines().any(|l| l.trim() == "# ring = false"), "the commented key");
+    assert!(
+        script.lines().any(|l| l.trim() == "# ring = false"),
+        "the commented key"
+    );
     assert!(
         !script.lines().any(|l| l.trim_start().starts_with("ring =")),
         "install_remote.sh never enables the feature"
@@ -3100,10 +3141,16 @@ fn test_rng_installer_upgrade_adds_ring_and_says_so() {
     );
     let t = text(&out);
     assert!(
-        t.contains("new in this version, on after this run (--ring off to disable, or ring = false)"),
+        t.contains(
+            "new in this version, on after this run (--ring off to disable, or ring = false)"
+        ),
         "the upgrade is never silent: {t}"
     );
-    assert!(config_plan_line(&t).contains("ring on (new)"), "{}", config_plan_line(&t));
+    assert!(
+        config_plan_line(&t).contains("ring on (new)"),
+        "{}",
+        config_plan_line(&t)
+    );
 
     // A hand-written file (no managed marker) is never edited, so no note.
     let h = Harness::new("rng_upgrade_hand");
@@ -3111,14 +3158,24 @@ fn test_rng_installer_upgrade_adds_ring_and_says_so() {
         "allowed_logins = [\"{USER_LOGIN}\"]\nrp_id = \"{RP_ID}\"\nallow_funnel = false\n"
     ));
     let out = h.run_companion(&[]);
-    assert!(!text(&out).contains("new in this version"), "{}", text(&out));
+    assert!(
+        !text(&out).contains("new in this version"),
+        "{}",
+        text(&out)
+    );
 }
 
 /// RNG14: the soos-remote side is documented where the installer is (section 5 row, option).
 #[test]
 fn test_rng_installer_docs_name_the_ring_option() {
     let doc = read_repo("Docs/PACKAGING_AND_PROVISIONING.md");
-    assert!(doc.contains("--ring"), "Docs/PACKAGING_AND_PROVISIONING.md lists --ring");
+    assert!(
+        doc.contains("--ring"),
+        "Docs/PACKAGING_AND_PROVISIONING.md lists --ring"
+    );
     let remote = read_repo("Docs/REMOTE_COMPANION.md");
-    assert!(remote.contains("`ring`"), "Docs/REMOTE_COMPANION.md section 5 has the ring row");
+    assert!(
+        remote.contains("`ring`"),
+        "Docs/REMOTE_COMPANION.md section 5 has the ring row"
+    );
 }

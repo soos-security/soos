@@ -43,7 +43,9 @@ fn restore_pos(calls: &[Call]) -> Option<usize> {
 }
 
 fn stopped_pos(calls: &[Call]) -> Option<usize> {
-    calls.iter().position(|c| matches!(c, Call::PlaybackStopped(_)))
+    calls
+        .iter()
+        .position(|c| matches!(c, Call::PlaybackStopped(_)))
 }
 
 /// Asserts the central invariant after a ring ended: previous level and mute back, silence
@@ -54,23 +56,37 @@ fn assert_restored(rig: &Rig, label: &str) {
 
 fn assert_restored_with(rig: &Rig, label: &str, playback_started: bool) {
     let calls = rig.calls();
-    assert_eq!(rig.level(INTERNAL_NAME), original(), "{label}: level and mute restored");
+    assert_eq!(
+        rig.level(INTERNAL_NAME),
+        original(),
+        "{label}: level and mute restored"
+    );
     assert!(!rig.handle.playback_alive(), "{label}: playback stopped");
-    assert!(!rig.restore.path().exists(), "{label}: restore record deleted");
+    assert!(
+        !rig.restore.path().exists(),
+        "{label}: restore record deleted"
+    );
     assert_eq!(rig.sup.phase(), RingPhase::Idle, "{label}");
-    assert!(rig.sup.since_last_end().is_some(), "{label}: the end is recorded");
+    assert!(
+        rig.sup.since_last_end().is_some(),
+        "{label}: the end is recorded"
+    );
     let (stop, restore) = (stopped_pos(&calls), restore_pos(&calls));
     assert!(restore.is_some(), "{label}: {calls:?}");
     if playback_started {
         assert!(stop.is_some(), "{label}: {calls:?}");
-        assert!(stop < restore, "{label}: silence precedes the volume restore: {calls:?}");
+        assert!(
+            stop < restore,
+            "{label}: silence precedes the volume restore: {calls:?}"
+        );
     }
 }
 
 fn kill_until_playback_failed(rig: &Rig) {
     for i in 0..=PLAYBACK_RESTARTS {
         rig.handle.kill_playback();
-        rig.clock.advance(Duration::from_millis(REASSERT_INTERVAL_MS));
+        rig.clock
+            .advance(Duration::from_millis(REASSERT_INTERVAL_MS));
         if i < PLAYBACK_RESTARTS {
             wait_until("playback restarted", || {
                 rig.handle.playback_starts() == i + 2 && rig.handle.playback_alive()
@@ -89,12 +105,23 @@ fn test_rng_start_reports_output_volume_duration_and_forces_the_level() {
     let started = rig.sup.start(req(80, 30));
     assert_eq!(
         started,
-        Ok(RingStarted { output: RingOutput::DefaultOutput, volume_percent: 80, duration: secs(30) })
+        Ok(RingStarted {
+            output: RingOutput::DefaultOutput,
+            volume_percent: 80,
+            duration: secs(30)
+        })
     );
     assert!(is_ringing(rig.sup.phase()));
-    assert_eq!(rig.level(INTERNAL_NAME), (Level::Uniform { milli: 800 }, false), "forced and unmuted");
+    assert_eq!(
+        rig.level(INTERNAL_NAME),
+        (Level::Uniform { milli: 800 }, false),
+        "forced and unmuted"
+    );
     assert!(rig.handle.playback_alive());
-    assert!(rig.restore.path().exists(), "the record exists while ringing");
+    assert!(
+        rig.restore.path().exists(),
+        "the record exists while ringing"
+    );
 }
 
 #[test]
@@ -103,7 +130,9 @@ fn test_rng_observer_sees_the_phase_sequence() {
     rig.start_ok(100, 30);
     rig.sup.stop(EndReason::Stopped);
     rig.wait_idle();
-    wait_until("observer saw Idle", || rig.phases.0.lock().unwrap().last() == Some(&RingPhase::Idle));
+    wait_until("observer saw Idle", || {
+        rig.phases.0.lock().unwrap().last() == Some(&RingPhase::Idle)
+    });
     let seen = rig.phases.0.lock().unwrap().clone();
     let names: Vec<&str> = seen
         .iter()
@@ -115,17 +144,30 @@ fn test_rng_observer_sees_the_phase_sequence() {
             RingPhase::Stopping(_) => "stopping-other",
         })
         .collect();
-    assert_eq!(names, ["starting", "ringing", "stopping", "idle"], "{seen:?}");
+    assert_eq!(
+        names,
+        ["starting", "ringing", "stopping", "idle"],
+        "{seen:?}"
+    );
 }
 
 #[test]
 fn test_rng_start_while_ringing_is_already_ringing() {
     let rig = rig();
     rig.start_ok(100, 30);
-    let snapshots = || rig.calls().iter().filter(|c| matches!(c, Call::Snapshot(_))).count();
+    let snapshots = || {
+        rig.calls()
+            .iter()
+            .filter(|c| matches!(c, Call::Snapshot(_)))
+            .count()
+    };
     assert_eq!(snapshots(), 1);
     assert_eq!(rig.sup.start(req(50, 10)), Err(RingError::AlreadyRinging));
-    assert_eq!(snapshots(), 1, "a refused start must not take a second snapshot (it would remember the loud state)");
+    assert_eq!(
+        snapshots(),
+        1,
+        "a refused start must not take a second snapshot (it would remember the loud state)"
+    );
     assert_eq!(rig.level(INTERNAL_NAME).0, Level::Uniform { milli: 1000 });
 }
 
@@ -148,23 +190,34 @@ fn test_rng_restore_on_every_end_reason() {
         let rig = rig();
         match reason {
             EndReason::StartFailed => {
-                rig.handle.fail_always(Op::StartPlayback, AudioError::Exit(1));
+                rig.handle
+                    .fail_always(Op::StartPlayback, AudioError::Exit(1));
                 assert_eq!(rig.sup.start(req(100, 120)), Err(RingError::StartFailed));
             }
             _ => rig.start_ok(100, 120),
         }
         match reason {
             EndReason::TimedOut => rig.clock.advance(secs(120)),
-            EndReason::Shutdown => assert!(rig.sup.shutdown(secs(4)), "shutdown reports idle and restored"),
+            EndReason::Shutdown => assert!(
+                rig.sup.shutdown(secs(4)),
+                "shutdown reports idle and restored"
+            ),
             EndReason::PlaybackFailed => kill_until_playback_failed(&rig),
             EndReason::StartFailed => {}
             other => rig.sup.stop(other),
         }
         rig.wait_idle();
-        assert_restored_with(&rig, &format!("{reason:?}"), reason != EndReason::StartFailed);
+        assert_restored_with(
+            &rig,
+            &format!("{reason:?}"),
+            reason != EndReason::StartFailed,
+        );
         let seen = rig.phases.0.lock().unwrap().clone();
         if !matches!(reason, EndReason::StartFailed | EndReason::Shutdown) {
-            assert!(seen.contains(&RingPhase::Stopping(reason)), "{reason:?}: {seen:?}");
+            assert!(
+                seen.contains(&RingPhase::Stopping(reason)),
+                "{reason:?}: {seen:?}"
+            );
         }
     }
 }
@@ -175,10 +228,17 @@ fn test_rng_restore_when_start_fails_after_force() {
     rig.handle.fail_always(Op::StartPlayback, AudioError::Spawn);
     assert_eq!(rig.sup.start(req(100, 30)), Err(RingError::StartFailed));
     rig.wait_idle();
-    assert_eq!(rig.level(INTERNAL_NAME), original(), "the volume forced before the failure is restored");
+    assert_eq!(
+        rig.level(INTERNAL_NAME),
+        original(),
+        "the volume forced before the failure is restored"
+    );
     assert!(!rig.restore.path().exists());
     let calls = rig.calls();
-    assert!(calls.iter().any(|c| matches!(c, Call::ForceLevel(..))), "force had happened: {calls:?}");
+    assert!(
+        calls.iter().any(|c| matches!(c, Call::ForceLevel(..))),
+        "force had happened: {calls:?}"
+    );
     assert!(restore_pos(&calls).is_some());
 }
 
@@ -186,9 +246,15 @@ fn test_rng_restore_when_start_fails_after_force() {
 fn test_rng_restore_on_supervisor_drop() {
     let rig = rig();
     rig.start_ok(100, 120);
-    let common::Rig { sup, handle, dir, .. } = rig;
+    let common::Rig {
+        sup, handle, dir, ..
+    } = rig;
     drop(sup);
-    assert_eq!(handle.level_of(INTERNAL_NAME).unwrap(), original(), "dropping the handle restores");
+    assert_eq!(
+        handle.level_of(INTERNAL_NAME).unwrap(),
+        original(),
+        "dropping the handle restores"
+    );
     assert!(!handle.playback_alive());
     drop(dir);
 }
@@ -198,11 +264,15 @@ fn test_rng_restore_when_sink_call_panics() {
     let rig = rig();
     rig.start_ok(100, 120);
     rig.handle.panic_on(Op::ReadLevel);
-    rig.clock.advance(Duration::from_millis(REASSERT_INTERVAL_MS));
+    rig.clock
+        .advance(Duration::from_millis(REASSERT_INTERVAL_MS));
     wait_until("best-effort restore after the panic", || {
         rig.handle.level_of(INTERNAL_NAME).unwrap() == original()
     });
-    assert!(!rig.handle.playback_alive(), "the alarm is silenced when the supervisor unwinds");
+    assert!(
+        !rig.handle.playback_alive(),
+        "the alarm is silenced when the supervisor unwinds"
+    );
 }
 
 // ---- deadline (RNG-S2) --------------------------------------------------------------------
@@ -213,11 +283,19 @@ fn test_rng_duration_enforced_by_supervisor_alone() {
     rig.start_ok(100, 5);
     // No caller tick, no HTTP, no stop: only virtual time passes.
     rig.clock.advance(secs(4));
-    assert!(is_ringing(rig.sup.phase()), "still ringing one second before the deadline");
+    assert!(
+        is_ringing(rig.sup.phase()),
+        "still ringing one second before the deadline"
+    );
     rig.clock.advance(secs(1));
     rig.wait_idle();
     assert_restored(&rig, "timeout");
-    assert!(rig.phases.0.lock().unwrap().contains(&RingPhase::Stopping(EndReason::TimedOut)));
+    assert!(rig
+        .phases
+        .0
+        .lock()
+        .unwrap()
+        .contains(&RingPhase::Stopping(EndReason::TimedOut)));
 }
 
 #[test]
@@ -225,7 +303,8 @@ fn test_rng_deadline_includes_setup_time() {
     let rig = rig();
     let clock = Arc::clone(&rig.clock);
     // The setup (here: force_level) takes two virtual seconds.
-    rig.handle.set_hook(Op::ForceLevel, move || clock.advance(secs(2)));
+    rig.handle
+        .set_hook(Op::ForceLevel, move || clock.advance(secs(2)));
     rig.start_ok(100, 5);
     rig.clock.advance(secs(3));
     rig.wait_idle();
@@ -236,12 +315,22 @@ fn test_rng_deadline_includes_setup_time() {
 fn test_rng_since_last_end_set_by_timeout_inside_supervisor() {
     let rig = rig();
     rig.start_ok(100, 5);
-    assert_eq!(rig.sup.since_last_end(), None, "no end recorded while ringing");
+    assert_eq!(
+        rig.sup.since_last_end(),
+        None,
+        "no end recorded while ringing"
+    );
     rig.clock.advance(secs(5));
-    wait_until("end recorded by the supervisor itself", || rig.sup.since_last_end().is_some());
+    wait_until("end recorded by the supervisor itself", || {
+        rig.sup.since_last_end().is_some()
+    });
     rig.wait_idle();
     rig.clock.advance(secs(2));
-    assert_eq!(rig.sup.since_last_end(), Some(secs(2)), "measured on the supervisor's clock");
+    assert_eq!(
+        rig.sup.since_last_end(),
+        Some(secs(2)),
+        "measured on the supervisor's clock"
+    );
 }
 
 // ---- output choice (RNG-F10) --------------------------------------------------------------
@@ -255,7 +344,10 @@ fn test_rng_override_and_restore_target_the_chosen_sink() {
     rig.wait_idle();
     for call in rig.calls() {
         match call {
-            Call::Snapshot(n) | Call::ForceLevel(n, _) | Call::ReadLevel(n) | Call::StartPlayback(n)
+            Call::Snapshot(n)
+            | Call::ForceLevel(n, _)
+            | Call::ReadLevel(n)
+            | Call::StartPlayback(n)
             | Call::PlaybackStopped(n) => assert_eq!(n, INTERNAL_NAME, "wrong sink in {n}"),
             Call::Restore { sink, .. } => assert_eq!(sink, INTERNAL_NAME),
             Call::DefaultSink | Call::ListSinks | Call::Resolve(_) => {}
@@ -271,7 +363,13 @@ fn test_rng_playback_targets_chosen_sink_not_default() {
     let started: Vec<String> = rig
         .calls()
         .into_iter()
-        .filter_map(|c| if let Call::StartPlayback(n) = c { Some(n) } else { None })
+        .filter_map(|c| {
+            if let Call::StartPlayback(n) = c {
+                Some(n)
+            } else {
+                None
+            }
+        })
         .collect();
     assert_eq!(started, vec![INTERNAL_NAME.to_string()]);
 }
@@ -280,8 +378,13 @@ fn test_rng_playback_targets_chosen_sink_not_default() {
 fn test_rng_default_sink_never_modified_by_ring() {
     let rig = rig_bluetooth();
     rig.start_ok(100, 30);
-    assert_eq!(rig.level(BLUETOOTH_NAME), original(), "the default sink keeps its level while ringing");
-    rig.clock.advance(Duration::from_millis(REASSERT_INTERVAL_MS * 3));
+    assert_eq!(
+        rig.level(BLUETOOTH_NAME),
+        original(),
+        "the default sink keeps its level while ringing"
+    );
+    rig.clock
+        .advance(Duration::from_millis(REASSERT_INTERVAL_MS * 3));
     rig.sup.stop(EndReason::Stopped);
     rig.wait_idle();
     assert_eq!(rig.level(BLUETOOTH_NAME), original());
@@ -296,7 +399,10 @@ fn test_rng_default_sink_never_modified_by_ring() {
 #[test]
 fn test_rng_internal_default_rings_on_the_default_output() {
     let rig = build(internal(), vec![internal(), bluetooth(), hdmi()]);
-    assert_eq!(rig.sup.start(req(100, 30)).unwrap().output, RingOutput::DefaultOutput);
+    assert_eq!(
+        rig.sup.start(req(100, 30)).unwrap().output,
+        RingOutput::DefaultOutput
+    );
 }
 
 // ---- abort lifecycle (finding 7, revision 3 B and 4) --------------------------------------
@@ -315,7 +421,10 @@ fn test_rng_stop_during_starting_aborts_and_restores() {
     assert_eq!(rig.level(INTERNAL_NAME), original());
     assert!(!rig.handle.playback_alive());
     assert!(!rig.restore.path().exists());
-    assert!(rig.sup.since_last_end().is_some(), "aborted after the commit point anchors the cooldown");
+    assert!(
+        rig.sup.since_last_end().is_some(),
+        "aborted after the commit point anchors the cooldown"
+    );
 }
 
 #[test]
@@ -329,7 +438,10 @@ fn test_rng_shutdown_during_starting_restores_within_deadline() {
         }
     });
     assert_eq!(rig.sup.start(req(100, 30)), Err(RingError::Aborted));
-    assert!(rig.sup.shutdown(secs(4)), "idle and restored within the deadline");
+    assert!(
+        rig.sup.shutdown(secs(4)),
+        "idle and restored within the deadline"
+    );
     assert_eq!(rig.level(INTERNAL_NAME), original());
     assert!(!rig.restore.path().exists());
 }
@@ -348,9 +460,17 @@ fn test_rng_stop_between_last_check_and_ringing_is_not_lost() {
     assert_eq!(rig.sup.start(req(100, 30)), Err(RingError::Aborted));
     rig.wait_idle();
     assert_eq!(rig.level(INTERNAL_NAME), original());
-    assert!(!rig.handle.playback_alive(), "the playback that had just started is stopped");
+    assert!(
+        !rig.handle.playback_alive(),
+        "the playback that had just started is stopped"
+    );
     assert_restored(&rig, "boundary stop");
-    assert!(rig.phases.0.lock().unwrap().contains(&RingPhase::Stopping(EndReason::Stopped)));
+    assert!(rig
+        .phases
+        .0
+        .lock()
+        .unwrap()
+        .contains(&RingPhase::Stopping(EndReason::Stopped)));
 }
 
 #[test]
@@ -359,8 +479,14 @@ fn test_rng_stop_while_idle_does_not_abort_the_next_start() {
     rig.sup.stop(EndReason::Stopped);
     rig.sup.stop(EndReason::Unlocked);
     assert_eq!(rig.sup.phase(), RingPhase::Idle);
-    assert!(rig.calls().is_empty(), "a stop on an idle PC touches no sink");
-    assert!(rig.sup.start(req(100, 30)).is_ok(), "a late Stop press must not poison the next start");
+    assert!(
+        rig.calls().is_empty(),
+        "a stop on an idle PC touches no sink"
+    );
+    assert!(
+        rig.sup.start(req(100, 30)).is_ok(),
+        "a late Stop press must not poison the next start"
+    );
     assert!(is_ringing(rig.sup.phase()));
 }
 
@@ -384,7 +510,10 @@ fn test_rng_stop_while_ringing_does_not_abort_the_next_start() {
     rig.sup.stop(EndReason::Stopped);
     rig.wait_idle();
     rig.clock.advance(secs(1));
-    assert!(rig.sup.start(req(60, 30)).is_ok(), "the abort flag is cleared when a start is dequeued");
+    assert!(
+        rig.sup.start(req(60, 30)).is_ok(),
+        "the abort flag is cleared when a start is dequeued"
+    );
     assert!(is_ringing(rig.sup.phase()));
 }
 
@@ -399,7 +528,9 @@ fn test_rng_stop_during_starting_aborts() {
     });
     assert_eq!(rig.sup.start(req(100, 30)), Err(RingError::Aborted));
     assert!(
-        !rig.calls().iter().any(|c| matches!(c, Call::ForceLevel(..) | Call::StartPlayback(_))),
+        !rig.calls()
+            .iter()
+            .any(|c| matches!(c, Call::ForceLevel(..) | Call::StartPlayback(_))),
         "an abort at a check point stops the setup: nothing is forced after it"
     );
 }
@@ -410,8 +541,15 @@ fn test_rng_closing_is_never_cleared() {
     assert!(rig.sup.shutdown(secs(4)));
     assert_eq!(rig.sup.start(req(100, 30)), Err(RingError::SupervisorGone));
     rig.clock.advance(secs(10));
-    assert_eq!(rig.sup.start(req(100, 30)), Err(RingError::SupervisorGone), "closing stays latched");
-    assert!(rig.calls().iter().all(|c| !matches!(c, Call::ForceLevel(..))));
+    assert_eq!(
+        rig.sup.start(req(100, 30)),
+        Err(RingError::SupervisorGone),
+        "closing stays latched"
+    );
+    assert!(rig
+        .calls()
+        .iter()
+        .all(|c| !matches!(c, Call::ForceLevel(..))));
 }
 
 #[test]
@@ -441,9 +579,16 @@ fn test_rng_aborted_before_commit_does_not_anchor() {
     });
     assert_eq!(rig.sup.start(req(100, 30)), Err(RingError::Aborted));
     rig.wait_idle();
-    assert_eq!(rig.sup.since_last_end(), None, "no record was persisted, no end is recorded");
+    assert_eq!(
+        rig.sup.since_last_end(),
+        None,
+        "no record was persisted, no end is recorded"
+    );
     assert!(!rig.restore.path().exists());
-    assert!(rig.calls().iter().all(|c| !matches!(c, Call::ForceLevel(..) | Call::Restore { .. })));
+    assert!(rig
+        .calls()
+        .iter()
+        .all(|c| !matches!(c, Call::ForceLevel(..) | Call::Restore { .. })));
 }
 
 #[test]
@@ -460,27 +605,43 @@ fn test_rng_pre_commit_refusal_does_not_anchor() {
         assert!(
             matches!(
                 result,
-                Err(RingError::NoAudioTool | RingError::NoDefaultSink | RingError::AudioUnavailable)
+                Err(RingError::NoAudioTool
+                    | RingError::NoDefaultSink
+                    | RingError::AudioUnavailable)
             ),
             "{label}: {result:?}"
         );
         rig.wait_idle();
-        assert_eq!(rig.sup.since_last_end(), None, "{label}: nothing was persisted, nothing anchors");
+        assert_eq!(
+            rig.sup.since_last_end(),
+            None,
+            "{label}: nothing was persisted, nothing anchors"
+        );
         assert!(!rig.restore.path().exists(), "{label}");
-        assert!(rig.calls().iter().all(|c| !matches!(c, Call::ForceLevel(..))), "{label}");
+        assert!(
+            rig.calls()
+                .iter()
+                .all(|c| !matches!(c, Call::ForceLevel(..))),
+            "{label}"
+        );
     }
 }
 
 #[test]
 fn test_rng_start_failed_after_force_restores_and_reports() {
     let rig = rig();
-    rig.handle.fail_always(Op::StartPlayback, AudioError::Exit(1));
+    rig.handle
+        .fail_always(Op::StartPlayback, AudioError::Exit(1));
     assert_eq!(rig.sup.start(req(100, 30)), Err(RingError::StartFailed));
     rig.wait_idle();
     assert_eq!(rig.level(INTERNAL_NAME), original());
     assert!(!rig.restore.path().exists());
     rig.clock.advance(secs(4));
-    assert_eq!(rig.sup.since_last_end(), Some(secs(4)), "StartFailed after the commit point anchors the cooldown");
+    assert_eq!(
+        rig.sup.since_last_end(),
+        Some(secs(4)),
+        "StartFailed after the commit point anchors the cooldown"
+    );
     // A failure of force_level itself is also a StartFailed: the volume may have changed.
     let rig = self::rig();
     rig.handle.fail_always(Op::ForceLevel, AudioError::Exit(1));
@@ -497,7 +658,8 @@ fn within<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static)
     std::thread::spawn(move || {
         let _ = tx.send(f());
     });
-    rx.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| panic!("{what} blocked"))
+    rx.recv_timeout(Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("{what} blocked"))
 }
 
 /// Parks the supervisor inside `force_level` until the returned sender fires.
@@ -535,8 +697,14 @@ fn test_rng_current_output_does_not_block_while_starting() {
     in_hook.recv_timeout(Duration::from_secs(10)).unwrap();
     assert_eq!(rig.sup.phase(), RingPhase::Starting);
     let sup = Arc::clone(&rig.sup);
-    let out = within("current_output during Starting", move || sup.current_output());
-    assert_eq!(out, Ok(None), "while Starting the probe answers at once with nothing");
+    let out = within("current_output during Starting", move || {
+        sup.current_output()
+    });
+    assert_eq!(
+        out,
+        Ok(None),
+        "while Starting the probe answers at once with nothing"
+    );
     release.send(()).unwrap();
     assert!(first.join().unwrap().is_ok());
 }
@@ -544,18 +712,48 @@ fn test_rng_current_output_does_not_block_while_starting() {
 #[test]
 fn test_rng_current_output_idle_ringing_and_cache() {
     let rig = rig_bluetooth();
-    let list_calls = |rig: &Rig| rig.calls().iter().filter(|c| matches!(c, Call::ListSinks)).count();
-    assert_eq!(rig.sup.current_output(), Ok(Some(RingOutput::InternalSpeaker)));
+    let list_calls = |rig: &Rig| {
+        rig.calls()
+            .iter()
+            .filter(|c| matches!(c, Call::ListSinks))
+            .count()
+    };
+    assert_eq!(
+        rig.sup.current_output(),
+        Ok(Some(RingOutput::InternalSpeaker))
+    );
     assert_eq!(list_calls(&rig), 1);
-    assert_eq!(rig.sup.current_output(), Ok(Some(RingOutput::InternalSpeaker)));
-    assert_eq!(list_calls(&rig), 1, "a second probe inside OUTPUT_PROBE_CACHE_MS is served from the cache");
-    rig.clock.advance(Duration::from_millis(soos_ring::OUTPUT_PROBE_CACHE_MS));
-    assert_eq!(rig.sup.current_output(), Ok(Some(RingOutput::InternalSpeaker)));
-    assert_eq!(list_calls(&rig), 2, "the cache expires after OUTPUT_PROBE_CACHE_MS");
+    assert_eq!(
+        rig.sup.current_output(),
+        Ok(Some(RingOutput::InternalSpeaker))
+    );
+    assert_eq!(
+        list_calls(&rig),
+        1,
+        "a second probe inside OUTPUT_PROBE_CACHE_MS is served from the cache"
+    );
+    rig.clock
+        .advance(Duration::from_millis(soos_ring::OUTPUT_PROBE_CACHE_MS));
+    assert_eq!(
+        rig.sup.current_output(),
+        Ok(Some(RingOutput::InternalSpeaker))
+    );
+    assert_eq!(
+        list_calls(&rig),
+        2,
+        "the cache expires after OUTPUT_PROBE_CACHE_MS"
+    );
     rig.start_ok(100, 30);
-    assert_eq!(rig.sup.current_output(), Ok(Some(RingOutput::InternalSpeaker)), "the output in use while ringing");
+    assert_eq!(
+        rig.sup.current_output(),
+        Ok(Some(RingOutput::InternalSpeaker)),
+        "the output in use while ringing"
+    );
     let idle_default = build(internal(), vec![internal(), bluetooth()]);
-    assert_eq!(idle_default.sup.current_output(), Ok(Some(RingOutput::DefaultOutput)));
+    assert_eq!(
+        idle_default.sup.current_output(),
+        Ok(Some(RingOutput::DefaultOutput))
+    );
 }
 
 // ---- playback and re-assert (RNG-F7, RNG-F8) ----------------------------------------------
@@ -566,8 +764,17 @@ fn test_rng_playback_restart_then_fail() {
     rig.start_ok(100, 120);
     kill_until_playback_failed(&rig);
     rig.wait_idle();
-    assert_eq!(rig.handle.playback_starts(), 1 + PLAYBACK_RESTARTS, "restarted PLAYBACK_RESTARTS times");
-    assert!(rig.phases.0.lock().unwrap().contains(&RingPhase::Stopping(EndReason::PlaybackFailed)));
+    assert_eq!(
+        rig.handle.playback_starts(),
+        1 + PLAYBACK_RESTARTS,
+        "restarted PLAYBACK_RESTARTS times"
+    );
+    assert!(rig
+        .phases
+        .0
+        .lock()
+        .unwrap()
+        .contains(&RingPhase::Stopping(EndReason::PlaybackFailed)));
     assert_restored(&rig, "playback failed");
 }
 
@@ -576,9 +783,15 @@ fn test_rng_playback_restart_keeps_ringing_when_one_death_is_followed_by_success
     let rig = rig();
     rig.start_ok(100, 120);
     rig.handle.kill_playback();
-    rig.clock.advance(Duration::from_millis(REASSERT_INTERVAL_MS));
-    wait_until("one restart", || rig.handle.playback_starts() == 2 && rig.handle.playback_alive());
-    assert!(is_ringing(rig.sup.phase()), "a single child death is not the end of the ring");
+    rig.clock
+        .advance(Duration::from_millis(REASSERT_INTERVAL_MS));
+    wait_until("one restart", || {
+        rig.handle.playback_starts() == 2 && rig.handle.playback_alive()
+    });
+    assert!(
+        is_ringing(rig.sup.phase()),
+        "a single child death is not the end of the ring"
+    );
 }
 
 #[test]
@@ -586,8 +799,10 @@ fn test_rng_reassert_corrects_tampering() {
     let rig = rig();
     rig.start_ok(100, 120);
     // Somebody lowers the volume and mutes behind the ring's back.
-    rig.handle.set_level(INTERNAL_NAME, Level::Uniform { milli: 100 }, true);
-    rig.clock.advance(Duration::from_millis(REASSERT_INTERVAL_MS));
+    rig.handle
+        .set_level(INTERNAL_NAME, Level::Uniform { milli: 100 }, true);
+    rig.clock
+        .advance(Duration::from_millis(REASSERT_INTERVAL_MS));
     wait_until("level forced again", || {
         rig.handle.level_of(INTERNAL_NAME).unwrap() == (Level::Uniform { milli: 1000 }, false)
     });
@@ -602,24 +817,42 @@ fn test_rng_reassert_corrects_tampering() {
 fn test_rng_reassert_failure_is_not_fatal() {
     let rig = rig();
     rig.start_ok(100, 120);
-    rig.handle.set_level(INTERNAL_NAME, Level::Uniform { milli: 100 }, true);
+    rig.handle
+        .set_level(INTERNAL_NAME, Level::Uniform { milli: 100 }, true);
     rig.handle.fail_always(Op::ForceLevel, AudioError::Exit(1));
-    rig.clock.advance(Duration::from_millis(REASSERT_INTERVAL_MS));
+    rig.clock
+        .advance(Duration::from_millis(REASSERT_INTERVAL_MS));
     wait_until("the re-assert was attempted", || {
-        rig.calls().iter().filter(|c| matches!(c, Call::ForceLevel(..))).count() >= 2
+        rig.calls()
+            .iter()
+            .filter(|c| matches!(c, Call::ForceLevel(..)))
+            .count()
+            >= 2
     });
-    assert!(is_ringing(rig.sup.phase()), "a failed re-assert is counted, not fatal");
+    assert!(
+        is_ringing(rig.sup.phase()),
+        "a failed re-assert is counted, not fatal"
+    );
 }
 
 #[test]
 fn test_rng_reassert_does_nothing_when_the_level_is_intact() {
     let rig = rig();
     rig.start_ok(100, 120);
-    rig.clock.advance(Duration::from_millis(REASSERT_INTERVAL_MS * 2));
+    rig.clock
+        .advance(Duration::from_millis(REASSERT_INTERVAL_MS * 2));
     wait_until("two read-backs", || {
-        rig.calls().iter().filter(|c| matches!(c, Call::ReadLevel(_))).count() >= 2
+        rig.calls()
+            .iter()
+            .filter(|c| matches!(c, Call::ReadLevel(_)))
+            .count()
+            >= 2
     });
-    let forces = rig.calls().iter().filter(|c| matches!(c, Call::ForceLevel(..))).count();
+    let forces = rig
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, Call::ForceLevel(..)))
+        .count();
     assert_eq!(forces, 1, "an intact level is not forced again");
 }
 
@@ -627,9 +860,15 @@ fn test_rng_reassert_does_nothing_when_the_level_is_intact() {
 fn test_rng_ring_end_reason_variants_are_distinct() {
     // Guards the nine reasons the restore table enumerates.
     let all = [
-        EndReason::Stopped, EndReason::TimedOut, EndReason::Unlocked, EndReason::KillSwitch,
-        EndReason::SessionRevoked, EndReason::SessionGone, EndReason::PlaybackFailed,
-        EndReason::StartFailed, EndReason::Shutdown,
+        EndReason::Stopped,
+        EndReason::TimedOut,
+        EndReason::Unlocked,
+        EndReason::KillSwitch,
+        EndReason::SessionRevoked,
+        EndReason::SessionGone,
+        EndReason::PlaybackFailed,
+        EndReason::StartFailed,
+        EndReason::Shutdown,
     ];
     for (i, a) in all.iter().enumerate() {
         for b in &all[i + 1..] {

@@ -46,7 +46,11 @@ impl RingGate {
 
     /// Refuses a start inside the cooldown of `since_last_end` or over the hourly cap. Never
     /// records anything: a refusal burns no budget.
-    pub fn check(&self, _now: Instant, _since_last_end: Option<Duration>) -> Result<(), GateRefusal> {
+    pub fn check(
+        &self,
+        _now: Instant,
+        _since_last_end: Option<Duration>,
+    ) -> Result<(), GateRefusal> {
         Ok(())
     }
 

@@ -48,7 +48,10 @@ fn dependency_keys(manifest: &str) -> Vec<String> {
 
 fn ring_sources() -> Vec<(String, String)> {
     let files = rust_files(RING_SRC);
-    assert!(!files.is_empty(), "{RING_SRC} must hold the ring crate sources");
+    assert!(
+        !files.is_empty(),
+        "{RING_SRC} must hold the ring crate sources"
+    );
     files
 }
 
@@ -64,12 +67,24 @@ fn test_rng_s5_no_bare_command_name() {
     let mut spawns = 0;
     for (path, content) in ring_sources() {
         let code = strip_comments(production_part(&content));
-        for forbidden in ["which(", "\"PATH\"", "env::var(\"PATH", "search_path", "current_exe"] {
-            assert!(!code.contains(forbidden), "{path} must not use {forbidden} (RNG-S5)");
+        for forbidden in [
+            "which(",
+            "\"PATH\"",
+            "env::var(\"PATH",
+            "search_path",
+            "current_exe",
+        ] {
+            assert!(
+                !code.contains(forbidden),
+                "{path} must not use {forbidden} (RNG-S5)"
+            );
         }
         let count = code.matches("Command::new(").count();
         if count > 0 {
-            assert!(path.ends_with("/tools.rs"), "{path}: Command::new only in tools.rs (RNG-S5)");
+            assert!(
+                path.ends_with("/tools.rs"),
+                "{path}: Command::new only in tools.rs (RNG-S5)"
+            );
         }
         for (at, _) in code.match_indices("Command::new(") {
             let arg: String = code[at + "Command::new(".len()..]
@@ -86,15 +101,28 @@ fn test_rng_s5_no_bare_command_name() {
     }
     assert!(spawns >= 1, "tools.rs must spawn the audio tools (RNG-S5)");
     let tools = strip_comments(&read(&format!("{RING_SRC}/tools.rs")));
-    assert!(tools.contains(".env_clear()"), "the spawn clears the environment (RNG-S5)");
-    assert!(tools.contains("XDG_RUNTIME_DIR"), "and sets only the runtime dir (RNG-S5)");
+    assert!(
+        tools.contains(".env_clear()"),
+        "the spawn clears the environment (RNG-S5)"
+    );
+    assert!(
+        tools.contains("XDG_RUNTIME_DIR"),
+        "and sets only the runtime dir (RNG-S5)"
+    );
     assert!(
         tools.contains("current_dir(\"/\")"),
         "and runs in / (RNG-S5)"
     );
     for tool in ["wpctl", "pw-cat", "pw-dump", "pactl", "pacat"] {
-        for dir in ["/usr/bin/", "/run/current-system/sw/bin/", "/usr/local/bin/"] {
-            assert!(tools.contains(&format!("{dir}{tool}")), "candidate {dir}{tool}");
+        for dir in [
+            "/usr/bin/",
+            "/run/current-system/sw/bin/",
+            "/usr/local/bin/",
+        ] {
+            assert!(
+                tools.contains(&format!("{dir}{tool}")),
+                "candidate {dir}{tool}"
+            );
         }
     }
 }
@@ -113,7 +141,10 @@ fn test_rng_f10_no_port_profile_default_or_mixer_commands() {
             "set-profile",
             "set-source",
         ] {
-            assert!(!code.contains(word), "{path} must not contain `{word}` (RNG-F10)");
+            assert!(
+                !code.contains(word),
+                "{path} must not contain `{word}` (RNG-F10)"
+            );
         }
     }
 }
@@ -140,7 +171,10 @@ fn test_rng_s6_dependency_allowlist() {
         features.iter().any(|l| l.replace(' ', "") == "default=[]"),
         "default features are empty: {features:?}"
     );
-    assert!(features.iter().any(|l| l.starts_with("mock-audio")), "{features:?}");
+    assert!(
+        features.iter().any(|l| l.starts_with("mock-audio")),
+        "{features:?}"
+    );
     let lib = read("crates/ring/src/lib.rs");
     assert!(lib.contains("#![forbid(unsafe_code)]"));
     assert!(
@@ -153,7 +187,11 @@ fn test_rng_s6_dependency_allowlist() {
         .into_iter()
         .filter(|l| l.starts_with("soos-ring"))
         .collect();
-    assert_eq!(prod, ["soos-ring = { workspace = true }"], "no feature in the production line");
+    assert_eq!(
+        prod,
+        ["soos-ring = { workspace = true }"],
+        "no feature in the production line"
+    );
     assert!(
         toml_table(&remote, "dev-dependencies")
             .iter()
@@ -198,7 +236,11 @@ fn test_rng_s7_only_remote_depends_on_ring() {
     }
     assert!(manifests.len() >= 10);
     for manifest in manifests {
-        let rel = manifest.strip_prefix(&root).unwrap().to_string_lossy().into_owned();
+        let rel = manifest
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         let text = std::fs::read_to_string(&manifest).unwrap();
         let names_ring = text
             .lines()
@@ -219,8 +261,16 @@ fn test_rng_s7_only_remote_depends_on_ring() {
 #[test]
 fn test_rng_s11_audit_fns_exist() {
     let audit = strip_comments(&read(AUDIT_RS));
-    for name in ["ring_requested", "ring_started", "ring_ended", "ring_refused"] {
-        assert!(audit.contains(&format!("pub fn {name}(")), "audit::{name} (RNG-S11)");
+    for name in [
+        "ring_requested",
+        "ring_started",
+        "ring_ended",
+        "ring_refused",
+    ] {
+        assert!(
+            audit.contains(&format!("pub fn {name}(")),
+            "audit::{name} (RNG-S11)"
+        );
     }
     let requested = audit.split("pub fn ring_requested(").nth(1).unwrap_or("");
     let signature: String = requested.chars().take_while(|c| *c != '{').collect();
@@ -234,10 +284,22 @@ fn test_rng_s11_audit_fns_exist() {
 fn test_rng_f3_no_device_name_in_responses() {
     let ring = strip_comments(&read(RING_RS));
     for wire in ["\"internal_speaker\"", "\"default_output\""] {
-        assert!(ring.contains(wire), "{wire} is the whole output vocabulary (RNG-F3)");
+        assert!(
+            ring.contains(wire),
+            "{wire} is the whole output vocabulary (RNG-F3)"
+        );
     }
-    for forbidden in ["node_name", "sink_name", ".description", "SinkId", "node.name"] {
-        assert!(!ring.contains(forbidden), "ring.rs must not touch `{forbidden}` (RNG-F3)");
+    for forbidden in [
+        "node_name",
+        "sink_name",
+        ".description",
+        "SinkId",
+        "node.name",
+    ] {
+        assert!(
+            !ring.contains(forbidden),
+            "ring.rs must not touch `{forbidden}` (RNG-F3)"
+        );
     }
 }
 
@@ -246,10 +308,20 @@ fn test_rng_f3_no_device_name_in_responses() {
 #[test]
 fn test_rng_s14_finish_ring_not_guarded_by_ok_result() {
     let server = strip_comments(&read(SERVER_RS));
-    let serve = server.split("pub async fn serve").nth(1).expect("serve exists");
-    let at = serve.find("finish_ring(").expect("serve calls finish_ring (RNG-S14)");
-    let guard = serve.find("if let (Ok(()), Some(runtime))").expect("the offline stop guard");
-    assert!(guard < at, "the ring step comes after the watchers ended and the offline guard");
+    let serve = server
+        .split("pub async fn serve")
+        .nth(1)
+        .expect("serve exists");
+    let at = serve
+        .find("finish_ring(")
+        .expect("serve calls finish_ring (RNG-S14)");
+    let guard = serve
+        .find("if let (Ok(()), Some(runtime))")
+        .expect("the offline stop guard");
+    assert!(
+        guard < at,
+        "the ring step comes after the watchers ended and the offline guard"
+    );
     let mut depth = 0_i32;
     for c in serve[guard..at].chars() {
         match c {
@@ -258,7 +330,10 @@ fn test_rng_s14_finish_ring_not_guarded_by_ok_result() {
             _ => {}
         }
     }
-    assert_eq!(depth, 0, "finish_ring is outside the `if let (Ok(..` block (RNG-S14)");
+    assert_eq!(
+        depth, 0,
+        "finish_ring is outside the `if let (Ok(..` block (RNG-S14)"
+    );
     assert!(
         serve[at..].find("RING_RESTORE_DEADLINE_MS").is_some()
             || serve[at - 120..at + 120].contains("RING_RESTORE_DEADLINE_MS"),
@@ -273,8 +348,17 @@ fn test_rng_s15_ring_never_names_lock_calls() {
     sources.push((RING_RS.to_string(), read(RING_RS)));
     for (path, content) in sources {
         let code = strip_comments(&content);
-        for word in ["SetLockedHint", "UnlockSession", "LockSession", "unlock_session(", "lock_session("] {
-            assert!(!code.contains(word), "{path} must not name `{word}` (RNG-S15)");
+        for word in [
+            "SetLockedHint",
+            "UnlockSession",
+            "LockSession",
+            "unlock_session(",
+            "lock_session(",
+        ] {
+            assert!(
+                !code.contains(word),
+                "{path} must not name `{word}` (RNG-S15)"
+            );
         }
     }
 }
@@ -287,13 +371,20 @@ fn test_rng_s15_ring_never_names_lock_calls() {
 fn test_rng_s16_crate_registered() {
     assert!(exists(RING_DOC), "{RING_DOC} must exist (RNG-S16)");
     let doc = read(RING_DOC);
-    for needle in ["soos-ring", "supervisor", "RestoreFile", "AudioSink", "mock-audio"] {
+    for needle in [
+        "soos-ring",
+        "supervisor",
+        "RestoreFile",
+        "AudioSink",
+        "mock-audio",
+    ] {
         assert!(doc.contains(needle), "{RING_DOC} must describe `{needle}`");
     }
     for tree in ["AGENTS.md", "AI/ARCHITECTURE.md"] {
         let text = read(tree);
         assert!(
-            text.lines().any(|l| l.contains("ring/") && l.contains("soos-ring")),
+            text.lines()
+                .any(|l| l.contains("ring/") && l.contains("soos-ring")),
             "{tree} workspace tree must list crates/ring (soos-ring)"
         );
     }
@@ -314,9 +405,17 @@ fn test_rng_s17_unit_keeps_hardening() {
         "SystemCallFilter=@system-service",
         "RestrictNamespaces=yes",
     ] {
-        assert!(unit.lines().any(|l| l.trim() == property), "{UNIT} keeps {property}");
+        assert!(
+            unit.lines().any(|l| l.trim() == property),
+            "{UNIT} keeps {property}"
+        );
     }
-    for relaxed in ["PrivateDevices=no", "MemoryDenyWriteExecute=no", "AF_INET", "RestrictRealtime=no"] {
+    for relaxed in [
+        "PrivateDevices=no",
+        "MemoryDenyWriteExecute=no",
+        "AF_INET",
+        "RestrictRealtime=no",
+    ] {
         assert!(!unit.contains(relaxed), "{UNIT} must not relax: {relaxed}");
     }
 }
@@ -330,7 +429,10 @@ fn test_rng_s18_audio_moved_out_of_out_of_scope() {
         !doc.contains("live camera** view (section 2f), audio,"),
         "the bare word audio must leave the camera out-of-scope bullet"
     );
-    assert!(doc.contains("audio capture"), "audio capture and camera audio stay out of scope");
+    assert!(
+        doc.contains("audio capture"),
+        "audio capture and camera audio stay out of scope"
+    );
     assert!(doc.contains("2m"), "section 2m documents the ring");
 }
 
@@ -342,28 +444,50 @@ fn test_rng_s18_audio_moved_out_of_out_of_scope() {
 fn test_rng_f5_web_app_card_slider_buttons_and_fixed_strings() {
     let index = read(INDEX);
     let app = strip_comments(&read(APP_JS));
-    let at = index.find("Find my PC").expect("index.html has the Find my PC card (RNG-F5)");
+    let at = index
+        .find("Find my PC")
+        .expect("index.html has the Find my PC card (RNG-F5)");
     let card: String = index[at..].chars().take(4000).collect();
-    for needle in ["type=\"range\"", "min=\"1\"", "max=\"100\"", "value=\"100\""] {
+    for needle in [
+        "type=\"range\"",
+        "min=\"1\"",
+        "max=\"100\"",
+        "value=\"100\"",
+    ] {
         assert!(card.contains(needle), "the volume slider carries {needle}");
     }
     for seconds in ["5", "15", "30", "60", "120"] {
-        assert!(card.contains(&format!("value=\"{seconds}\"")), "duration option {seconds}");
+        assert!(
+            card.contains(&format!("value=\"{seconds}\"")),
+            "duration option {seconds}"
+        );
     }
     assert!(!card.contains(" style="), "no inline style (CSP)");
-    for text in [
-        "With headphones plugged into the PC, the ring plays in the headphones.",
-    ] {
-        assert!(index.contains(text) || app.contains(text), "fixed note: {text}");
+    for text in ["With headphones plugged into the PC, the ring plays in the headphones."] {
+        assert!(
+            index.contains(text) || app.contains(text),
+            "fixed note: {text}"
+        );
     }
-    for text in ["Ringing on the PC speakers", "Ringing on the current output"] {
+    for text in [
+        "Ringing on the PC speakers",
+        "Ringing on the current output",
+    ] {
         assert!(app.contains(text), "fixed status text `{text}`");
     }
-    for path in ["/api/ring", "/api/auth/ring/options", "/api/ring/start", "/api/ring/stop"] {
+    for path in [
+        "/api/ring",
+        "/api/auth/ring/options",
+        "/api/ring/start",
+        "/api/ring/stop",
+    ] {
         assert!(app.contains(&format!("\"{path}\"")), "app.js calls {path}");
     }
     for action in ["ring-options", "ring-start", "ring-stop"] {
-        assert!(app.contains(&format!("\"{action}\"")), "X-Soos-Action {action}");
+        assert!(
+            app.contains(&format!("\"{action}\"")),
+            "X-Soos-Action {action}"
+        );
     }
     for code in [
         "ring_cooldown",
@@ -375,14 +499,21 @@ fn test_rng_f5_web_app_card_slider_buttons_and_fixed_strings() {
     ] {
         assert!(app.contains(code), "a fixed English string for {code}");
     }
-    assert!(!app.contains("node_name") && !app.contains("sink_name"), "no device name is ever shown");
+    assert!(
+        !app.contains("node_name") && !app.contains("sink_name"),
+        "no device name is ever shown"
+    );
 }
 
 #[test]
 fn test_rng_f6_docs_state_limits() {
     let doc = read(REMOTE_DOC);
     let at = doc.find("2m").expect("section 2m");
-    let section: String = doc[at..].chars().take(9000).collect::<String>().to_lowercase();
+    let section: String = doc[at..]
+        .chars()
+        .take(9000)
+        .collect::<String>()
+        .to_lowercase();
     for needle in [
         "find my pc",
         "hardware mute",
@@ -395,9 +526,15 @@ fn test_rng_f6_docs_state_limits() {
         "ring = false",
         "restores",
     ] {
-        assert!(section.contains(needle), "{REMOTE_DOC} section 2m must state `{needle}` (RNG-F6)");
+        assert!(
+            section.contains(needle),
+            "{REMOTE_DOC} section 2m must state `{needle}` (RNG-F6)"
+        );
     }
-    assert!(doc.contains("/api/ring/start"), "the HTTP surface lists the ring routes");
+    assert!(
+        doc.contains("/api/ring/start"),
+        "the HTTP surface lists the ring routes"
+    );
 }
 
 /// RNG-F13: `sw.js` reads nothing but `kind` of the `soos` object; its header comment names
@@ -442,9 +579,14 @@ fn test_rng_adr_and_matrix_rows_exist() {
     let matrix = read("AI/VERIFICATION_MATRIX.md");
     for n in 1..=15 {
         assert!(
-            matrix.lines().any(|l| l.starts_with(&format!("| RNG{n} |"))),
+            matrix
+                .lines()
+                .any(|l| l.starts_with(&format!("| RNG{n} |"))),
             "matrix row RNG{n}"
         );
     }
-    assert!(read("AI/BACKLOG.md").contains("#678"), "backlog entry of GitHub #678");
+    assert!(
+        read("AI/BACKLOG.md").contains("#678"),
+        "backlog entry of GitHub #678"
+    );
 }

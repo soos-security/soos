@@ -35,7 +35,10 @@ fn internal_info() -> SinkInfo {
     let id = SinkId::new(INTERNAL).unwrap();
     SinkInfo {
         id: id.clone(),
-        handle: SinkHandle::PipeWire { node_id: 89, node_name: id },
+        handle: SinkHandle::PipeWire {
+            node_id: 89,
+            node_name: id,
+        },
         class: SinkClass::InternalAnalog,
     }
 }
@@ -43,21 +46,70 @@ fn internal_info() -> SinkInfo {
 #[test]
 fn test_rng_classify_table() {
     let table: [(Option<&str>, Option<&str>, &str, SinkClass); 12] = [
-        (Some("pci"), Some("analog-stereo"), "alsa_output.pci-0000_80_1f.3.analog-stereo", SinkClass::InternalAnalog),
-        (Some("pci"), Some("analog-surround-51"), "alsa_output.x", SinkClass::InternalAnalog),
-        (Some("pci"), Some("hdmi-stereo"), "alsa_output.pci-0000_02_00.1.hdmi-stereo", SinkClass::External),
-        (Some("pci"), Some("iec958-stereo"), "alsa_output.x", SinkClass::External),
-        (Some("pci"), Some("displayport-stereo"), "alsa_output.x", SinkClass::External),
-        (Some("pci"), None, "alsa_output.pci-0000_02_00.1.hdmi-stereo", SinkClass::External),
-        (Some("bluetooth"), Some("a2dp-sink"), "bluez_output.AA.1", SinkClass::External),
-        (Some("usb"), Some("analog-stereo"), "alsa_output.usb-Dock.analog-stereo", SinkClass::External),
+        (
+            Some("pci"),
+            Some("analog-stereo"),
+            "alsa_output.pci-0000_80_1f.3.analog-stereo",
+            SinkClass::InternalAnalog,
+        ),
+        (
+            Some("pci"),
+            Some("analog-surround-51"),
+            "alsa_output.x",
+            SinkClass::InternalAnalog,
+        ),
+        (
+            Some("pci"),
+            Some("hdmi-stereo"),
+            "alsa_output.pci-0000_02_00.1.hdmi-stereo",
+            SinkClass::External,
+        ),
+        (
+            Some("pci"),
+            Some("iec958-stereo"),
+            "alsa_output.x",
+            SinkClass::External,
+        ),
+        (
+            Some("pci"),
+            Some("displayport-stereo"),
+            "alsa_output.x",
+            SinkClass::External,
+        ),
+        (
+            Some("pci"),
+            None,
+            "alsa_output.pci-0000_02_00.1.hdmi-stereo",
+            SinkClass::External,
+        ),
+        (
+            Some("bluetooth"),
+            Some("a2dp-sink"),
+            "bluez_output.AA.1",
+            SinkClass::External,
+        ),
+        (
+            Some("usb"),
+            Some("analog-stereo"),
+            "alsa_output.usb-Dock.analog-stereo",
+            SinkClass::External,
+        ),
         (None, None, "easyeffects_sink", SinkClass::Unknown),
         (None, Some("analog-stereo"), "weird", SinkClass::Unknown),
-        (Some("pci"), Some("pro-audio"), "alsa_output.x", SinkClass::Unknown),
+        (
+            Some("pci"),
+            Some("pro-audio"),
+            "alsa_output.x",
+            SinkClass::Unknown,
+        ),
         (Some("pci"), None, "alsa_output.x", SinkClass::Unknown),
     ];
     for (bus, profile, name, expected) in table {
-        assert_eq!(classify(bus, profile, name), expected, "{bus:?} {profile:?} {name}");
+        assert_eq!(
+            classify(bus, profile, name),
+            expected,
+            "{bus:?} {profile:?} {name}"
+        );
     }
 }
 
@@ -70,7 +122,10 @@ fn test_rng_parse_inspect_default_sink_of_the_owner_host() {
 
 #[test]
 fn test_rng_parse_inspect_refuses_a_source_and_garbage() {
-    assert!(parse_inspect(&fixture("wpctl_inspect_source.txt")).is_err(), "Audio/Source is not a sink");
+    assert!(
+        parse_inspect(&fixture("wpctl_inspect_source.txt")).is_err(),
+        "Audio/Source is not a sink"
+    );
     for bad in [
         "",
         "garbage",
@@ -87,7 +142,10 @@ fn test_rng_parse_inspect_refuses_a_source_and_garbage() {
         "id 5, type PipeWire:Interface:Node\n  * media.class = \"Audio/Sink\"\n  * node.name = \"a\"\n  * x = \"{}\"\n",
         "y".repeat(2000)
     );
-    assert!(parse_inspect(&long_line).is_err(), "a line over MAX_TOOL_LINE_BYTES is refused");
+    assert!(
+        parse_inspect(&long_line).is_err(),
+        "a line over MAX_TOOL_LINE_BYTES is refused"
+    );
 }
 
 #[test]
@@ -100,16 +158,31 @@ fn test_rng_parse_get_volume() {
         parse_get_volume(&fixture("wpctl_get_volume_muted.txt")).unwrap(),
         (Level::Uniform { milli: 400 }, true)
     );
-    assert_eq!(parse_get_volume("Volume: 0.00\n").unwrap().0, Level::Uniform { milli: 0 });
-    assert_eq!(parse_get_volume("Volume: 4.00\n").unwrap().0, Level::Uniform { milli: 4000 });
+    assert_eq!(
+        parse_get_volume("Volume: 0.00\n").unwrap().0,
+        Level::Uniform { milli: 0 }
+    );
+    assert_eq!(
+        parse_get_volume("Volume: 4.00\n").unwrap().0,
+        Level::Uniform { milli: 4000 }
+    );
 }
 
 #[test]
 fn test_rng_parse_get_volume_fails_closed() {
     for bad in [
-        "", "garbage", "Volume:", "Volume: NaN", "Volume: inf", "Volume: -inf",
-        "Volume: -0.10", "Volume: 4.01", "Volume: 99999999999", "Volume: 0.5 0.5",
-        "volume: 0.50", "Mute: yes",
+        "",
+        "garbage",
+        "Volume:",
+        "Volume: NaN",
+        "Volume: inf",
+        "Volume: -inf",
+        "Volume: -0.10",
+        "Volume: 4.01",
+        "Volume: 99999999999",
+        "Volume: 0.5 0.5",
+        "volume: 0.50",
+        "Mute: yes",
     ] {
         assert!(parse_get_volume(bad).is_err(), "must refuse {bad:?}");
     }
@@ -119,21 +192,49 @@ fn test_rng_parse_get_volume_fails_closed() {
 fn test_rng_parse_pw_dump_owner_fixture() {
     let sinks = parse_pw_dump(&fixture_bytes("pw_dump_owner.json")).unwrap();
     let by_name = |n: &str| sinks.iter().find(|s| s.id.as_str() == n).unwrap();
-    assert_eq!(sinks.len(), 5, "five Audio/Sink nodes; the source and the hostile name are dropped: {sinks:?}");
+    assert_eq!(
+        sinks.len(),
+        5,
+        "five Audio/Sink nodes; the source and the hostile name are dropped: {sinks:?}"
+    );
     let internal = by_name(INTERNAL);
     assert_eq!(internal.class, SinkClass::InternalAnalog);
-    assert!(matches!(&internal.handle, SinkHandle::PipeWire { node_id: 89, node_name } if node_name.as_str() == INTERNAL));
-    assert_eq!(by_name("alsa_output.pci-0000_02_00.1.hdmi-stereo").class, SinkClass::External);
-    assert_eq!(by_name("bluez_output.AA_BB_CC_DD_EE_FF.1").class, SinkClass::External);
-    assert_eq!(by_name("alsa_output.usb-Dock-00.analog-stereo").class, SinkClass::External);
+    assert!(
+        matches!(&internal.handle, SinkHandle::PipeWire { node_id: 89, node_name } if node_name.as_str() == INTERNAL)
+    );
+    assert_eq!(
+        by_name("alsa_output.pci-0000_02_00.1.hdmi-stereo").class,
+        SinkClass::External
+    );
+    assert_eq!(
+        by_name("bluez_output.AA_BB_CC_DD_EE_FF.1").class,
+        SinkClass::External
+    );
+    assert_eq!(
+        by_name("alsa_output.usb-Dock-00.analog-stereo").class,
+        SinkClass::External
+    );
     assert_eq!(by_name("easyeffects_sink").class, SinkClass::Unknown);
-    assert!(sinks.iter().all(|s| s.id.as_str() != "alsa_input.pci-0000_80_1f.3.analog-stereo"));
+    assert!(sinks
+        .iter()
+        .all(|s| s.id.as_str() != "alsa_input.pci-0000_80_1f.3.analog-stereo"));
 }
 
 #[test]
 fn test_rng_parse_pw_dump_fails_closed_and_is_bounded() {
-    for bad in ["", "garbage", "{}", "null", "[1,2,3]x", "[{\"id\":", "\"text\""] {
-        assert!(parse_pw_dump(bad.as_bytes()).is_err(), "must refuse {bad:?}");
+    for bad in [
+        "",
+        "garbage",
+        "{}",
+        "null",
+        "[1,2,3]x",
+        "[{\"id\":",
+        "\"text\"",
+    ] {
+        assert!(
+            parse_pw_dump(bad.as_bytes()).is_err(),
+            "must refuse {bad:?}"
+        );
     }
     assert_eq!(parse_pw_dump(b"[]").unwrap(), Vec::new());
     // More than MAX_SINKS sinks: the extra ones are ignored, never an error, never a panic.
@@ -150,33 +251,64 @@ fn test_rng_parse_pw_dump_fails_closed_and_is_bounded() {
 
 #[test]
 fn test_rng_argv_builders() {
-    assert_eq!(inspect_args("@DEFAULT_AUDIO_SINK@"), s(&["inspect", "@DEFAULT_AUDIO_SINK@"]));
+    assert_eq!(
+        inspect_args("@DEFAULT_AUDIO_SINK@"),
+        s(&["inspect", "@DEFAULT_AUDIO_SINK@"])
+    );
     assert_eq!(inspect_args("89"), s(&["inspect", "89"]));
     assert_eq!(get_volume_args(89), s(&["get-volume", "89"]));
     assert_eq!(set_mute_args(89, false), s(&["set-mute", "89", "0"]));
     assert_eq!(set_mute_args(89, true), s(&["set-mute", "89", "1"]));
-    for (milli, text) in [(1000, "1.00"), (780, "0.78"), (400, "0.40"), (4000, "4.00"), (0, "0.00")] {
-        assert_eq!(set_volume_args(89, milli), s(&["set-volume", "89", text]), "milli {milli}");
+    for (milli, text) in [
+        (1000, "1.00"),
+        (780, "0.78"),
+        (400, "0.40"),
+        (4000, "4.00"),
+        (0, "0.00"),
+    ] {
+        assert_eq!(
+            set_volume_args(89, milli),
+            s(&["set-volume", "89", text]),
+            "milli {milli}"
+        );
     }
     let target = SinkId::new(INTERNAL).unwrap();
     assert_eq!(
         playback_args(&target),
         s(&[
-            "--playback", "--raw", "--rate", "48000", "--channels", "1", "--format", "s16",
-            "--media-role", "Alarm", "--latency", "100ms", "--volume", "1.0", "--target",
-            INTERNAL, "-",
+            "--playback",
+            "--raw",
+            "--rate",
+            "48000",
+            "--channels",
+            "1",
+            "--format",
+            "s16",
+            "--media-role",
+            "Alarm",
+            "--latency",
+            "100ms",
+            "--volume",
+            "1.0",
+            "--target",
+            INTERNAL,
+            "-",
         ])
     );
 }
 
-fn answering(name_for_inspect: &'static str) -> impl FnMut(Tool, &[String]) -> Result<Vec<u8>, AudioError> + Send {
-    move |tool, args| match (tool, args.first().map(String::as_str)) {
+fn answering(
+    name_for_inspect: &'static str,
+) -> impl FnMut(Tool, &[String]) -> Result<Vec<u8>, AudioError> + Send {
+    move |tool, args| {
+        match (tool, args.first().map(String::as_str)) {
         (Tool::Wpctl, Some("inspect")) => Ok(format!(
             "id 89, type PipeWire:Interface:Node\n  * media.class = \"Audio/Sink\"\n  * node.name = \"{name_for_inspect}\"\n"
         ).into_bytes()),
         (Tool::Wpctl, Some("get-volume")) => Ok(b"Volume: 0.78\n".to_vec()),
         (Tool::Wpctl, _) => Ok(Vec::new()),
         _ => Err(AudioError::NotFound),
+    }
     }
 }
 
@@ -188,7 +320,11 @@ fn test_rng_snapshot_reads_volume_and_mute_of_the_given_sink() {
     assert_eq!(snap.level, Level::Uniform { milli: 780 });
     assert!(!snap.muted);
     assert_eq!(snap.sink, internal_info());
-    assert!(calls.lock().unwrap().iter().any(|(t, a)| *t == Tool::Wpctl && *a == s(&["get-volume", "89"])));
+    assert!(calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(t, a)| *t == Tool::Wpctl && *a == s(&["get-volume", "89"])));
 }
 
 #[test]
@@ -196,12 +332,26 @@ fn test_rng_force_level_unmutes_then_sets_volume_after_a_name_check() {
     let (runner, calls) = ScriptedRunner::new(answering(INTERNAL));
     let mut sink = PipewireSink::with_runner(Box::new(runner));
     sink.force_level(&internal_info(), 37).unwrap();
-    let log: Vec<Vec<String>> = calls.lock().unwrap().iter().map(|(_, a)| a.clone()).collect();
-    let mute = log.iter().position(|a| *a == s(&["set-mute", "89", "0"])).expect("set-mute 0");
-    let vol = log.iter().position(|a| *a == s(&["set-volume", "89", "0.37"])).expect("set-volume 0.37");
+    let log: Vec<Vec<String>> = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, a)| a.clone())
+        .collect();
+    let mute = log
+        .iter()
+        .position(|a| *a == s(&["set-mute", "89", "0"]))
+        .expect("set-mute 0");
+    let vol = log
+        .iter()
+        .position(|a| *a == s(&["set-volume", "89", "0.37"]))
+        .expect("set-volume 0.37");
     assert!(mute < vol, "unmute first, then the volume: {log:?}");
     assert!(
-        log.iter().position(|a| *a == s(&["inspect", "89"])).unwrap() < mute,
+        log.iter()
+            .position(|a| *a == s(&["inspect", "89"]))
+            .unwrap()
+            < mute,
         "the node name is re-checked before the first write: {log:?}"
     );
 }
@@ -212,7 +362,11 @@ fn test_rng_write_refused_when_inspect_name_differs() {
     let (runner, calls) = ScriptedRunner::new(answering("alsa_output.some-other-node"));
     let mut sink = PipewireSink::with_runner(Box::new(runner));
     assert!(sink.force_level(&internal_info(), 100).is_err());
-    let snapshot = SinkSnapshot { sink: internal_info(), level: Level::Uniform { milli: 780 }, muted: false };
+    let snapshot = SinkSnapshot {
+        sink: internal_info(),
+        level: Level::Uniform { milli: 780 },
+        muted: false,
+    };
     assert!(sink.restore(&snapshot).is_err());
     let writes = calls
         .lock()
@@ -220,18 +374,36 @@ fn test_rng_write_refused_when_inspect_name_differs() {
         .iter()
         .filter(|(_, a)| a.first().is_some_and(|f| f.starts_with("set-")))
         .count();
-    assert_eq!(writes, 0, "no wpctl set-* may run when the node name differs");
+    assert_eq!(
+        writes, 0,
+        "no wpctl set-* may run when the node name differs"
+    );
 }
 
 #[test]
 fn test_rng_restore_sets_volume_then_mute() {
     let (runner, calls) = ScriptedRunner::new(answering(INTERNAL));
     let mut sink = PipewireSink::with_runner(Box::new(runner));
-    let snapshot = SinkSnapshot { sink: internal_info(), level: Level::Uniform { milli: 780 }, muted: true };
+    let snapshot = SinkSnapshot {
+        sink: internal_info(),
+        level: Level::Uniform { milli: 780 },
+        muted: true,
+    };
     sink.restore(&snapshot).unwrap();
-    let log: Vec<Vec<String>> = calls.lock().unwrap().iter().map(|(_, a)| a.clone()).collect();
-    let vol = log.iter().position(|a| *a == s(&["set-volume", "89", "0.78"])).expect("set-volume");
-    let mute = log.iter().position(|a| *a == s(&["set-mute", "89", "1"])).expect("set-mute 1");
+    let log: Vec<Vec<String>> = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, a)| a.clone())
+        .collect();
+    let vol = log
+        .iter()
+        .position(|a| *a == s(&["set-volume", "89", "0.78"]))
+        .expect("set-volume");
+    let mute = log
+        .iter()
+        .position(|a| *a == s(&["set-mute", "89", "1"]))
+        .expect("set-mute 1");
     assert!(vol < mute, "volume then mute: {log:?}");
 }
 
@@ -243,7 +415,11 @@ fn test_rng_adapter_never_runs_default_or_port_or_profile_commands() {
     let _ = sink.snapshot(&info);
     let _ = sink.force_level(&info, 100);
     let _ = sink.read_level(&info);
-    let _ = sink.restore(&SinkSnapshot { sink: info.clone(), level: Level::Uniform { milli: 500 }, muted: false });
+    let _ = sink.restore(&SinkSnapshot {
+        sink: info.clone(),
+        level: Level::Uniform { milli: 500 },
+        muted: false,
+    });
     for (_, args) in calls.lock().unwrap().iter() {
         let first = args.first().map(String::as_str).unwrap_or("");
         assert!(

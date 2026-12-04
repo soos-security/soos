@@ -42,7 +42,8 @@ use soos_remote::routes::{
     CsrfError, Route,
 };
 use soos_remote::{
-    ACTION_RING_OPTIONS, ACTION_RING_START, ACTION_RING_STOP, ACTION_CAMERA_STOP, MAX_AUTH_BODY_BYTES,
+    ACTION_CAMERA_STOP, ACTION_RING_OPTIONS, ACTION_RING_START, ACTION_RING_STOP,
+    MAX_AUTH_BODY_BYTES,
 };
 use soos_ring::mock::{Call, Op};
 use soos_ring::{RingControl, RingPhase, OUTPUT_PROBE_CACHE_MS, OUTPUT_PROBE_DEADLINE_MS};
@@ -67,7 +68,10 @@ fn head(method: Method, path: &str, headers: &[(&str, &[u8])]) -> RequestHead {
 #[test]
 fn test_rng_route_table() {
     assert_eq!(soos_remote::routes::RING_PATH, "/api/ring");
-    assert_eq!(soos_remote::routes::RING_OPTIONS_PATH, "/api/auth/ring/options");
+    assert_eq!(
+        soos_remote::routes::RING_OPTIONS_PATH,
+        "/api/auth/ring/options"
+    );
     assert_eq!(soos_remote::routes::RING_START_PATH, "/api/ring/start");
     assert_eq!(soos_remote::routes::RING_STOP_PATH, "/api/ring/stop");
     assert_eq!(ACTION_RING_OPTIONS, "ring-options");
@@ -112,9 +116,17 @@ fn test_rng_route_table() {
         assert!(!accepts_body(Method::Post, p), "{p}");
         assert!(!accepts_body(Method::Get, p), "{p}");
     }
-    assert!(accepts_body(Method::Post, "/api/unlock"), "existing body routes unchanged");
+    assert!(
+        accepts_body(Method::Post, "/api/unlock"),
+        "existing body routes unchanged"
+    );
     // Nothing ring-related is public on the Funnel.
-    for r in [Route::Ring, Route::RingOptions, Route::RingStart, Route::RingStop] {
+    for r in [
+        Route::Ring,
+        Route::RingOptions,
+        Route::RingStart,
+        Route::RingStop,
+    ] {
         assert!(!is_funnel_public(r), "{r:?}");
     }
 }
@@ -123,33 +135,105 @@ fn test_rng_route_table() {
 fn test_rng_ring_stop_csrf_rules() {
     let a = ACTION_RING_STOP.as_bytes();
     let check = |headers: &[(&str, &[u8])]| {
-        check_ring_csrf(&head(Method::Post, RING_STOP_PATH, headers), HOST, ACTION_RING_STOP)
+        check_ring_csrf(
+            &head(Method::Post, RING_STOP_PATH, headers),
+            HOST,
+            ACTION_RING_STOP,
+        )
     };
     assert_eq!(check(&[("x-soos-action", a)]), Ok(()));
     assert_eq!(check(&[]), Err(CsrfError::MissingActionHeader));
-    for wrong in [&b""[..], b"lock", b"unlock", b"ring-start", b"ring-options", b"camera-stop", b"RING-STOP", b"ring-stop "] {
-        assert_eq!(check(&[("x-soos-action", wrong)]), Err(CsrfError::MissingActionHeader), "{wrong:?}");
+    for wrong in [
+        &b""[..],
+        b"lock",
+        b"unlock",
+        b"ring-start",
+        b"ring-options",
+        b"camera-stop",
+        b"RING-STOP",
+        b"ring-stop ",
+    ] {
+        assert_eq!(
+            check(&[("x-soos-action", wrong)]),
+            Err(CsrfError::MissingActionHeader),
+            "{wrong:?}"
+        );
     }
-    assert_eq!(check(&[("x-soos-action", a), ("x-soos-action", a)]), Err(CsrfError::MissingActionHeader));
-    assert_eq!(check(&[("x-soos-action", a), ("sec-fetch-site", b"same-origin")]), Ok(()));
+    assert_eq!(
+        check(&[("x-soos-action", a), ("x-soos-action", a)]),
+        Err(CsrfError::MissingActionHeader)
+    );
+    assert_eq!(
+        check(&[("x-soos-action", a), ("sec-fetch-site", b"same-origin")]),
+        Ok(())
+    );
     for site in [&b"cross-site"[..], b"same-site", b"none", b""] {
-        assert_eq!(check(&[("x-soos-action", a), ("sec-fetch-site", site)]), Err(CsrfError::CrossSite), "{site:?}");
+        assert_eq!(
+            check(&[("x-soos-action", a), ("sec-fetch-site", site)]),
+            Err(CsrfError::CrossSite),
+            "{site:?}"
+        );
     }
-    assert_eq!(check(&[("x-soos-action", a), ("origin", b"https://pc.tail1234.ts.net")]), Ok(()), "Origin is optional but must match");
-    for origin in [&b"https://evil.ts.net"[..], b"http://pc.tail1234.ts.net", b"null", b""] {
-        assert_eq!(check(&[("x-soos-action", a), ("origin", origin)]), Err(CsrfError::OriginMismatch), "{origin:?}");
+    assert_eq!(
+        check(&[
+            ("x-soos-action", a),
+            ("origin", b"https://pc.tail1234.ts.net")
+        ]),
+        Ok(()),
+        "Origin is optional but must match"
+    );
+    for origin in [
+        &b"https://evil.ts.net"[..],
+        b"http://pc.tail1234.ts.net",
+        b"null",
+        b"",
+    ] {
+        assert_eq!(
+            check(&[("x-soos-action", a), ("origin", origin)]),
+            Err(CsrfError::OriginMismatch),
+            "{origin:?}"
+        );
     }
     // Any other action argument is refused, even with the matching header.
-    for action in ["", "lock", "unlock", ACTION_RING_START, ACTION_RING_OPTIONS, ACTION_CAMERA_STOP] {
-        let h = head(Method::Post, RING_STOP_PATH, &[("x-soos-action", action.as_bytes())]);
-        assert_eq!(check_ring_csrf(&h, HOST, action), Err(CsrfError::MissingActionHeader), "{action:?}");
+    for action in [
+        "",
+        "lock",
+        "unlock",
+        ACTION_RING_START,
+        ACTION_RING_OPTIONS,
+        ACTION_CAMERA_STOP,
+    ] {
+        let h = head(
+            Method::Post,
+            RING_STOP_PATH,
+            &[("x-soos-action", action.as_bytes())],
+        );
+        assert_eq!(
+            check_ring_csrf(&h, HOST, action),
+            Err(CsrfError::MissingActionHeader),
+            "{action:?}"
+        );
     }
     // Options and start: the auth CSRF rules, Origin required.
     for action in [ACTION_RING_OPTIONS, ACTION_RING_START] {
-        let with = head(Method::Post, RING_START_PATH, &[("x-soos-action", action.as_bytes()), ("origin", b"https://pc.tail1234.ts.net")]);
+        let with = head(
+            Method::Post,
+            RING_START_PATH,
+            &[
+                ("x-soos-action", action.as_bytes()),
+                ("origin", b"https://pc.tail1234.ts.net"),
+            ],
+        );
         assert_eq!(check_auth_csrf(&with, HOST, action), Ok(()));
-        let without = head(Method::Post, RING_START_PATH, &[("x-soos-action", action.as_bytes())]);
-        assert_eq!(check_auth_csrf(&without, HOST, action), Err(CsrfError::OriginMismatch));
+        let without = head(
+            Method::Post,
+            RING_START_PATH,
+            &[("x-soos-action", action.as_bytes())],
+        );
+        assert_eq!(
+            check_auth_csrf(&without, HOST, action),
+            Err(CsrfError::OriginMismatch)
+        );
     }
 }
 
@@ -189,7 +273,10 @@ async fn test_rng_get_status_shape_idle() {
     assert_eq!(v["max_duration_s"], 120);
     assert_eq!(v["default_duration_s"], 30);
     assert_eq!(v["cooldown_s"], 0);
-    assert_eq!(v["output"], "default_output", "the internal card is the default");
+    assert_eq!(
+        v["output"], "default_output",
+        "the internal card is the default"
+    );
     let head = rig.h.request("HEAD", RING_PATH, &[]).await;
     assert_eq!(head.status, 200);
     assert!(head.body.is_empty());
@@ -199,7 +286,11 @@ async fn test_rng_get_status_shape_idle() {
 async fn test_rng_get_output_enum_names_the_internal_speaker_for_a_bluetooth_default() {
     let rig = start_ring_with(
         Options::passkeys(),
-        RingSpec { default: bluetooth(), sinks: vec![bluetooth(), internal()], ..RingSpec::default() },
+        RingSpec {
+            default: bluetooth(),
+            sinks: vec![bluetooth(), internal()],
+            ..RingSpec::default()
+        },
     )
     .await;
     let r = rig.h.get_via(&Via::Tailnet, RING_PATH).await;
@@ -216,10 +307,23 @@ async fn test_rng_get_output_enum_names_the_internal_speaker_for_a_bluetooth_def
 #[tokio::test(start_paused = true)]
 async fn test_rng_get_status_while_ringing_and_after_cooldown() {
     let rig = start_ring(Options::passkeys()).await;
-    assert_result(&ring_start_with(&rig.h, &Via::Tailnet, &rig.h.owner.clone(), Some(80), Some(30)).await, 200, "ringing");
+    assert_result(
+        &ring_start_with(
+            &rig.h,
+            &Via::Tailnet,
+            &rig.h.owner.clone(),
+            Some(80),
+            Some(30),
+        )
+        .await,
+        200,
+        "ringing",
+    );
     let v = ring_state(&rig.h, &Via::Tailnet).await;
     assert_eq!(v["state"], "ringing");
-    let remaining = v["remaining_s"].as_u64().expect("remaining_s while ringing");
+    let remaining = v["remaining_s"]
+        .as_u64()
+        .expect("remaining_s while ringing");
     assert!((1..=30).contains(&remaining), "{v}");
     assert_eq!(v["output"], "default_output");
     assert_eq!(json_keys(&v), STATUS_KEYS.to_vec());
@@ -237,13 +341,32 @@ async fn test_rng_get_status_while_ringing_and_after_cooldown() {
 #[tokio::test(start_paused = true)]
 async fn test_rng_get_status_when_disabled_and_on_funnel() {
     // The ring is off: the document says so and every ring route refuses.
-    let off = start_ring_with(Options::passkeys(), RingSpec { ring: false, ..RingSpec::default() }).await;
+    let off = start_ring_with(
+        Options::passkeys(),
+        RingSpec {
+            ring: false,
+            ..RingSpec::default()
+        },
+    )
+    .await;
     let v = ring_state(&off.h, &Via::Tailnet).await;
     assert_eq!(v["enabled"], false, "{v}");
     assert_eq!(v["reachable"], false, "{v}");
-    assert_result(&ring_options(&off.h, &Via::Tailnet).await, 403, "ring_disabled");
-    assert_result(&held_ring_start(&off.h, &Via::Tailnet, 300).await, 403, "ring_disabled");
-    assert_result(&ring_stop(&off.h, &Via::Tailnet).await, 403, "ring_disabled");
+    assert_result(
+        &ring_options(&off.h, &Via::Tailnet).await,
+        403,
+        "ring_disabled",
+    );
+    assert_result(
+        &held_ring_start(&off.h, &Via::Tailnet, 300).await,
+        403,
+        "ring_disabled",
+    );
+    assert_result(
+        &ring_stop(&off.h, &Via::Tailnet).await,
+        403,
+        "ring_disabled",
+    );
 
     // Funnel: reachable follows allow_funnel (owner decision 2); anonymous callers log in first.
     let on = start_ring(Options::funnel()).await;
@@ -276,7 +399,10 @@ async fn test_rng_get_returns_null_output_while_starting() {
     let (in_hook, release) = park(&rig, Op::ForceLevel);
     let start = ring_default(&rig.h);
     let probe = async {
-        rig.wait_for("the supervisor entered force_level", || in_hook.try_recv().is_ok()).await;
+        rig.wait_for("the supervisor entered force_level", || {
+            in_hook.try_recv().is_ok()
+        })
+        .await;
         let v = ring_state(&rig.h, &Via::Tailnet).await;
         release.send(()).unwrap();
         v
@@ -295,12 +421,18 @@ async fn test_rng_get_probe_bounded_by_deadline() {
     let (in_hook, release) = park(&rig, Op::ListSinks);
     let get = rig.h.get_via(&Via::Tailnet, RING_PATH);
     let driver = async {
-        rig.wait_for("the probe entered list_sinks", || in_hook.try_recv().is_ok()).await;
+        rig.wait_for("the probe entered list_sinks", || {
+            in_hook.try_recv().is_ok()
+        })
+        .await;
         rig.h.advance_ms(OUTPUT_PROBE_DEADLINE_MS + 100).await;
     };
     let (r, ()) = tokio::join!(get, driver);
     release.send(()).unwrap();
-    assert_eq!(r.status, 200, "the status never hangs on a stuck audio server");
+    assert_eq!(
+        r.status, 200,
+        "the status never hangs on a stuck audio server"
+    );
     assert_eq!(r.json()["output"], Value::Null);
     assert_eq!(r.json()["state"], "idle");
 }
@@ -310,16 +442,32 @@ async fn test_rng_get_probe_bounded_by_deadline() {
 async fn test_rng_get_probe_cached() {
     let rig = start_ring_with(
         Options::passkeys(),
-        RingSpec { default: bluetooth(), sinks: vec![bluetooth(), internal()], ..RingSpec::default() },
+        RingSpec {
+            default: bluetooth(),
+            sinks: vec![bluetooth(), internal()],
+            ..RingSpec::default()
+        },
     )
     .await;
-    let lists = |rig: &RingRig| rig.mock.calls().iter().filter(|c| matches!(c, Call::ListSinks)).count();
+    let lists = |rig: &RingRig| {
+        rig.mock
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, Call::ListSinks))
+            .count()
+    };
     for _ in 0..5 {
-        assert_eq!(ring_state(&rig.h, &Via::Tailnet).await["output"], "internal_speaker");
+        assert_eq!(
+            ring_state(&rig.h, &Via::Tailnet).await["output"],
+            "internal_speaker"
+        );
     }
     assert_eq!(lists(&rig), 1, "five polls, one probe");
     rig.advance(OUTPUT_PROBE_CACHE_MS).await;
-    assert_eq!(ring_state(&rig.h, &Via::Tailnet).await["output"], "internal_speaker");
+    assert_eq!(
+        ring_state(&rig.h, &Via::Tailnet).await["output"],
+        "internal_speaker"
+    );
     assert_eq!(lists(&rig), 2, "the cache expired");
 }
 
@@ -362,7 +510,10 @@ async fn test_rng_body_rejects_unknown_fields_negative_float_string_null() {
         let control = ScriptedControl::ok();
         let rig = start_ring_with(
             Options::passkeys(),
-            RingSpec { control: Some(control.clone()), ..RingSpec::default() },
+            RingSpec {
+                control: Some(control.clone()),
+                ..RingSpec::default()
+            },
         )
         .await;
         let options = ring_options(&rig.h, &Via::Tailnet).await;
@@ -380,28 +531,48 @@ async fn test_rng_out_of_range_values_are_refused_without_a_failure() {
     let control = ScriptedControl::ok();
     let rig = start_ring_with(
         Options::passkeys(),
-        RingSpec { control: Some(control.clone()), ..RingSpec::default() },
+        RingSpec {
+            control: Some(control.clone()),
+            ..RingSpec::default()
+        },
     )
     .await;
     let owner = rig.h.owner.clone();
     let options = ring_options(&rig.h, &Via::Tailnet).await;
     let challenge = rig.h.challenge_of(&options);
     let assertion = rig.h.valid_assertion(&owner, &challenge);
-    let body = |v: Option<u64>, d: Option<u64>| ring_body(&assertion, v.map(Value::from), d.map(Value::from));
+    let body = |v: Option<u64>, d: Option<u64>| {
+        ring_body(&assertion, v.map(Value::from), d.map(Value::from))
+    };
     // More refusals than the lockout allows failures: none of them counts.
     for v in [0_u64, 101, 200, 65_536, u64::MAX] {
-        assert_result(&ring_start(&rig.h, &Via::Tailnet, Some(&body(Some(v), None))).await, 400, "invalid_volume");
+        assert_result(
+            &ring_start(&rig.h, &Via::Tailnet, Some(&body(Some(v), None))).await,
+            400,
+            "invalid_volume",
+        );
     }
     for d in [0_u64, 4, 121, 65_536, u64::MAX] {
-        assert_result(&ring_start(&rig.h, &Via::Tailnet, Some(&body(None, Some(d)))).await, 400, "invalid_duration");
+        assert_result(
+            &ring_start(&rig.h, &Via::Tailnet, Some(&body(None, Some(d)))).await,
+            400,
+            "invalid_duration",
+        );
     }
-    assert_eq!(control.start_count(), 0, "nothing reached the supervisor, nothing was clamped");
+    assert_eq!(
+        control.start_count(),
+        0,
+        "nothing reached the supervisor, nothing was clamped"
+    );
     // The same, still unconsumed, challenge starts the ring with valid values.
     let r = ring_start(&rig.h, &Via::Tailnet, Some(&body(Some(1), Some(5)))).await;
     assert_result(&r, 200, "ringing");
     let starts = control.starts.lock().unwrap().clone();
     assert_eq!(starts.len(), 1);
-    assert_eq!((starts[0].volume_percent(), starts[0].duration()), (1, Duration::from_secs(5)));
+    assert_eq!(
+        (starts[0].volume_percent(), starts[0].duration()),
+        (1, Duration::from_secs(5))
+    );
 }
 
 /// Absent fields mean the defaults (100 %, 30 s); the bounds are accepted exactly.
@@ -417,11 +588,19 @@ async fn test_rng_absent_fields_use_the_defaults_and_bounds_are_inclusive() {
         let control = ScriptedControl::ok();
         let rig = start_ring_with(
             Options::passkeys(),
-            RingSpec { control: Some(control.clone()), ..RingSpec::default() },
+            RingSpec {
+                control: Some(control.clone()),
+                ..RingSpec::default()
+            },
         )
         .await;
         let owner = rig.h.owner.clone();
-        assert_eq!(ring_start_with(&rig.h, &Via::Tailnet, &owner, volume, duration).await.status, 200);
+        assert_eq!(
+            ring_start_with(&rig.h, &Via::Tailnet, &owner, volume, duration)
+                .await
+                .status,
+            200
+        );
         let got = control.starts.lock().unwrap()[0];
         assert_eq!((got.volume_percent(), got.duration().as_secs()), expected);
     }
@@ -430,9 +609,22 @@ async fn test_rng_absent_fields_use_the_defaults_and_bounds_are_inclusive() {
 #[tokio::test(start_paused = true)]
 async fn test_rng_start_body_too_large_is_413() {
     let rig = start_ring(Options::passkeys()).await;
-    assert_result(&held_ring_start(&rig.h, &Via::Tailnet, MAX_AUTH_BODY_BYTES + 1).await, 413, "body_too_large");
+    assert_result(
+        &held_ring_start(&rig.h, &Via::Tailnet, MAX_AUTH_BODY_BYTES + 1).await,
+        413,
+        "body_too_large",
+    );
     // The stop route takes no body.
-    let r = rig.h.send(&Via::Tailnet, "POST", RING_STOP_PATH, &[("X-Soos-Action", "ring-stop")], Some("{}")).await;
+    let r = rig
+        .h
+        .send(
+            &Via::Tailnet,
+            "POST",
+            RING_STOP_PATH,
+            &[("X-Soos-Action", "ring-stop")],
+            Some("{}"),
+        )
+        .await;
     assert_eq!(r.status, 413, "{}", r.result_or_body());
     assert_eq!(rig.control.phase(), RingPhase::Idle);
 }

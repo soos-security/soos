@@ -13,8 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::sink::{
-    AudioError, AudioSink, Level, Playback, SinkClass, SinkHandle, SinkId, SinkInfo,
-    SinkSnapshot,
+    AudioError, AudioSink, Level, Playback, SinkClass, SinkHandle, SinkId, SinkInfo, SinkSnapshot,
 };
 use crate::tone::Tone;
 
@@ -96,7 +95,11 @@ pub struct MockHandle {
 impl MockSink {
     /// `initial` is the level and mute every sink starts with.
     #[must_use]
-    pub fn new(default: SinkInfo, all: Vec<SinkInfo>, initial: (Level, bool)) -> (Self, MockHandle) {
+    pub fn new(
+        default: SinkInfo,
+        all: Vec<SinkInfo>,
+        initial: (Level, bool),
+    ) -> (Self, MockHandle) {
         let levels = all
             .iter()
             .chain(std::iter::once(&default))

@@ -38,14 +38,25 @@ fn test_rng_ring_is_off_by_default() {
 fn test_rng_ring_on_with_rp_id() {
     assert!(parse(&format!("{RP}ring = true\n")).unwrap().ring.enabled);
     // Funnel follows allow_funnel and nothing else: there is no ring_funnel key.
-    assert!(parse(&format!("{RP}allow_funnel = true\nring = true\n")).unwrap().ring.enabled);
+    assert!(
+        parse(&format!("{RP}allow_funnel = true\nring = true\n"))
+            .unwrap()
+            .ring
+            .enabled
+    );
 }
 
 /// RNG15: a ring without passkeys is a configuration error (the process exits 78).
 #[test]
 fn test_rng_ring_requires_rp_id_exit_78() {
-    assert_eq!(parse("ring = true\n").map(|c| c.ring.enabled), Err(ConfigError::RingRequiresRpId));
-    assert_eq!(ConfigError::RingRequiresRpId.to_string(), "ring requires rp_id");
+    assert_eq!(
+        parse("ring = true\n").map(|c| c.ring.enabled),
+        Err(ConfigError::RingRequiresRpId)
+    );
+    assert_eq!(
+        ConfigError::RingRequiresRpId.to_string(),
+        "ring requires rp_id"
+    );
     // Off needs nothing.
     assert!(parse("ring = false\n").is_ok());
 }
@@ -59,7 +70,10 @@ fn test_rng_ring_has_no_volume_duration_or_funnel_keys() {
         "ring_volume_percent = 50\n",
         "ring_duration_s = 30\n",
     ] {
-        assert!(parse(&format!("{RP}ring = true\n{key}")).is_err(), "{key} must be an unknown key");
+        assert!(
+            parse(&format!("{RP}ring = true\n{key}")).is_err(),
+            "{key} must be an unknown key"
+        );
     }
 }
 

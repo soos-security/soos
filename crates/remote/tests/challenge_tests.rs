@@ -100,11 +100,21 @@ fn test_rng_ring_pools_are_separate() {
     for s in 3..=MAX_WEB_SESSIONS as u8 {
         for i in 0..4 {
             store
-                .issue(t0, Funnel, Ring, session(s), None, bytes(100 * u32::from(s) + i))
+                .issue(
+                    t0,
+                    Funnel,
+                    Ring,
+                    session(s),
+                    None,
+                    bytes(100 * u32::from(s) + i),
+                )
                 .unwrap();
         }
     }
-    assert_eq!(store.pending(Funnel, Ring), MAX_PENDING_FUNNEL_RING_CHALLENGES);
+    assert_eq!(
+        store.pending(Funnel, Ring),
+        MAX_PENDING_FUNNEL_RING_CHALLENGES
+    );
     assert_eq!(
         store.issue(t0, Funnel, Ring, session(99), None, bytes(999)),
         Err(ChallengeError::PoolFull),
@@ -117,7 +127,14 @@ fn test_rng_ring_pools_are_separate() {
             .issue(t0, Tailnet, Unlock, ChallengeBinding::None, None, bytes(i))
             .expect("tailnet unlock pool is not shared with the ring pool");
         store
-            .issue(t0, Tailnet, CameraView, ChallengeBinding::None, None, bytes(i + 10))
+            .issue(
+                t0,
+                Tailnet,
+                CameraView,
+                ChallengeBinding::None,
+                None,
+                bytes(i + 10),
+            )
             .expect("tailnet camera pool is not shared with the ring pool");
         store
             .issue(t0, Funnel, Unlock, session(1), None, bytes(i + 20))
@@ -138,7 +155,10 @@ fn test_rng_ring_pools_are_separate() {
             "{class:?} {binding:?}"
         );
     }
-    assert_eq!(fresh.pending(Tailnet, Ring) + fresh.pending(Funnel, Ring), 0);
+    assert_eq!(
+        fresh.pending(Tailnet, Ring) + fresh.pending(Funnel, Ring),
+        0
+    );
 
     // Purpose confusion, both ways: Mismatch and the entry is consumed.
     assert_eq!(
@@ -151,7 +171,11 @@ fn test_rng_ring_pools_are_separate() {
         Err(ChallengeError::Mismatch),
         "a Ring challenge never validates as CameraView"
     );
-    assert_eq!(store.pending(Tailnet, Ring), 2, "the confused entries were consumed");
+    assert_eq!(
+        store.pending(Tailnet, Ring),
+        2,
+        "the confused entries were consumed"
+    );
     assert_eq!(
         store.take(t0, Tailnet, Ring, &ChallengeBinding::None, &bytes(200)),
         Err(ChallengeError::Mismatch),

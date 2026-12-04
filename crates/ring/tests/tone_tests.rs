@@ -58,14 +58,21 @@ fn test_rng_tone_peak_bounded_and_never_clips() {
     assert!(max <= limit, "peak {max} exceeds {limit}");
     assert!(max < i32::from(i16::MAX), "the tone must never clip");
     // And it actually uses the headroom: a quiet tone would defeat the purpose.
-    assert!(max > limit * 3 / 4, "peak {max} is far below the specified {limit}");
+    assert!(
+        max > limit * 3 / 4,
+        "peak {max} is far below the specified {limit}"
+    );
 }
 
 #[test]
 fn test_rng_tone_is_not_silent_after_the_fade_in() {
     let all = chunks(CYCLE_CHUNKS);
     for (i, c) in all.iter().enumerate().skip(10) {
-        assert!(rms(c) > 1000.0, "chunk {i} is nearly silent: rms {}", rms(c));
+        assert!(
+            rms(c) > 1000.0,
+            "chunk {i} is nearly silent: rms {}",
+            rms(c)
+        );
     }
 }
 
@@ -89,7 +96,11 @@ fn test_rng_tone_is_periodic_with_the_two_second_cycle() {
     let all = chunks(2 * CYCLE_CHUNKS + 5);
     // After the fade-in, chunk i and chunk i + 20 are identical (one cycle apart).
     for i in 10..(CYCLE_CHUNKS + 5) {
-        assert_eq!(all[i], all[i + CYCLE_CHUNKS], "chunk {i} differs one cycle later");
+        assert_eq!(
+            all[i],
+            all[i + CYCLE_CHUNKS],
+            "chunk {i} differs one cycle later"
+        );
     }
 }
 

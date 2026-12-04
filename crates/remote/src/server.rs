@@ -262,7 +262,11 @@ impl<S: SessionSource> ServerState<S> {
 
     /// Wires the find-my-PC ring (GitHub #678). Red stub: nothing is wired.
     #[must_use]
-    pub fn with_ring(self, _settings: crate::ring::RingSettings, _control: Arc<dyn soos_ring::RingControl>) -> Self {
+    pub fn with_ring(
+        self,
+        _settings: crate::ring::RingSettings,
+        _control: Arc<dyn soos_ring::RingControl>,
+    ) -> Self {
         self
     }
 

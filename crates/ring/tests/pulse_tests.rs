@@ -30,13 +30,25 @@ fn s(v: &[&str]) -> Vec<String> {
 #[test]
 fn test_rng_pulse_parse_list_sinks_classifies_and_drops_hostile_names() {
     let sinks = parse_list_sinks(&fixture_bytes("pactl_list_sinks.txt")).unwrap();
-    assert_eq!(sinks.len(), 3, "the '-evil' sink must be dropped: {sinks:?}");
+    assert_eq!(
+        sinks.len(),
+        3,
+        "the '-evil' sink must be dropped: {sinks:?}"
+    );
     let by_name = |n: &str| sinks.iter().find(|s| s.id.as_str() == n).unwrap();
     let internal = by_name("alsa_output.pci-0000_00_1f.3.analog-stereo");
     assert_eq!(internal.class, SinkClass::InternalAnalog);
-    assert!(matches!(&internal.handle, SinkHandle::Pulse { name } if name.as_str() == internal.id.as_str()));
-    assert_eq!(by_name("bluez_output.AA_BB_CC_DD_EE_FF.1").class, SinkClass::External);
-    assert_eq!(by_name("alsa_output.pci-0000_02_00.1.hdmi-stereo").class, SinkClass::External);
+    assert!(
+        matches!(&internal.handle, SinkHandle::Pulse { name } if name.as_str() == internal.id.as_str())
+    );
+    assert_eq!(
+        by_name("bluez_output.AA_BB_CC_DD_EE_FF.1").class,
+        SinkClass::External
+    );
+    assert_eq!(
+        by_name("alsa_output.pci-0000_02_00.1.hdmi-stereo").class,
+        SinkClass::External
+    );
 }
 
 #[test]
@@ -51,10 +63,15 @@ fn test_rng_pulse_parse_list_sinks_bounded_and_fail_closed() {
     }
     let mut text = String::new();
     for i in 0..40 {
-        text.push_str(&format!("Sink #{i}\n\tName: sink{i}\n\tProperties:\n\t\tdevice.bus = \"pci\"\n\n"));
+        text.push_str(&format!(
+            "Sink #{i}\n\tName: sink{i}\n\tProperties:\n\t\tdevice.bus = \"pci\"\n\n"
+        ));
     }
     let sinks = parse_list_sinks(text.as_bytes()).unwrap();
-    assert!(sinks.len() <= soos_ring::MAX_SINKS, "at most MAX_SINKS blocks are read");
+    assert!(
+        sinks.len() <= soos_ring::MAX_SINKS,
+        "at most MAX_SINKS blocks are read"
+    );
 }
 
 #[test]
@@ -83,7 +100,10 @@ fn test_rng_pulse_parse_sink_volume_fails_closed() {
 
 #[test]
 fn test_rng_pulse_parse_sink_mute() {
-    assert_eq!(parse_sink_mute(&fixture("pactl_get_sink_mute.txt")), Ok(true));
+    assert_eq!(
+        parse_sink_mute(&fixture("pactl_get_sink_mute.txt")),
+        Ok(true)
+    );
     assert_eq!(parse_sink_mute("Mute: no\n"), Ok(false));
     for bad in ["", "Mute: maybe", "garbage", "Mute:"] {
         assert!(parse_sink_mute(bad).is_err(), "must refuse {bad:?}");
@@ -93,7 +113,9 @@ fn test_rng_pulse_parse_sink_mute() {
 #[test]
 fn test_rng_pulse_parse_default_sink() {
     assert_eq!(
-        parse_default_sink("alsa_output.pci-0000_00_1f.3.analog-stereo\n").unwrap().as_str(),
+        parse_default_sink("alsa_output.pci-0000_00_1f.3.analog-stereo\n")
+            .unwrap()
+            .as_str(),
         "alsa_output.pci-0000_00_1f.3.analog-stereo"
     );
     for bad in ["", "\n", "-x\n", "a b\n", "a\nb\n"] {
@@ -105,10 +127,22 @@ fn test_rng_pulse_parse_default_sink() {
 fn test_rng_pulse_argv_builders() {
     let sink = SinkId::new("alsa_output.pci-0000_00_1f.3.analog-stereo").unwrap();
     let n = sink.as_str();
-    assert_eq!(set_sink_mute_args(&sink, false), s(&["set-sink-mute", n, "0"]));
-    assert_eq!(set_sink_mute_args(&sink, true), s(&["set-sink-mute", n, "1"]));
-    assert_eq!(force_volume_args(&sink, 100), s(&["set-sink-volume", n, "100%"]));
-    assert_eq!(force_volume_args(&sink, 37), s(&["set-sink-volume", n, "37%"]));
+    assert_eq!(
+        set_sink_mute_args(&sink, false),
+        s(&["set-sink-mute", n, "0"])
+    );
+    assert_eq!(
+        set_sink_mute_args(&sink, true),
+        s(&["set-sink-mute", n, "1"])
+    );
+    assert_eq!(
+        force_volume_args(&sink, 100),
+        s(&["set-sink-volume", n, "100%"])
+    );
+    assert_eq!(
+        force_volume_args(&sink, 37),
+        s(&["set-sink-volume", n, "37%"])
+    );
     assert_eq!(
         restore_volume_args(&sink, &[36044, 40000]),
         s(&["set-sink-volume", n, "36044", "40000"])
@@ -116,8 +150,14 @@ fn test_rng_pulse_argv_builders() {
     assert_eq!(
         playback_args(&sink),
         s(&[
-            "--playback", "--raw", "--rate=48000", "--channels=1", "--format=s16le",
-            &format!("--device={n}"), "--volume=65536", "--latency-msec=100",
+            "--playback",
+            "--raw",
+            "--rate=48000",
+            "--channels=1",
+            "--format=s16le",
+            &format!("--device={n}"),
+            "--volume=65536",
+            "--latency-msec=100",
         ])
     );
 }

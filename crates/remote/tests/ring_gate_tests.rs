@@ -64,7 +64,11 @@ async fn test_rng_gate_cooldown_is_anchored_on_the_end() {
         gate.check(now, Some(secs(3))),
         Err(GateRefusal::Cooldown { retry_after_s: 7 })
     );
-    assert_eq!(gate.check(now, Some(ms(RING_COOLDOWN_MS))), Ok(()), "exactly the cooldown is allowed");
+    assert_eq!(
+        gate.check(now, Some(ms(RING_COOLDOWN_MS))),
+        Ok(()),
+        "exactly the cooldown is allowed"
+    );
     assert_eq!(gate.check(now, Some(secs(3_600))), Ok(()));
 }
 
@@ -79,11 +83,19 @@ async fn test_rng_gate_hourly_cap_13th_start_is_refused() {
     }
     let after = t0 + secs(MAX_RINGS_PER_HOUR as u64 * 15);
     assert_eq!(gate.check(after, None), Err(GateRefusal::HourlyCap));
-    assert_eq!(gate.check(t0 + secs(3_599), None), Err(GateRefusal::HourlyCap), "still inside the window of the first start");
+    assert_eq!(
+        gate.check(t0 + secs(3_599), None),
+        Err(GateRefusal::HourlyCap),
+        "still inside the window of the first start"
+    );
     // The first start leaves the sliding window: one slot is free again, not all of them.
     assert_eq!(gate.check(t0 + secs(3_601), None), Ok(()));
     gate.record_start(t0 + secs(3_601));
-    assert_eq!(gate.check(t0 + secs(3_602), None), Err(GateRefusal::HourlyCap), "the second start (t0 + 15 s) still counts");
+    assert_eq!(
+        gate.check(t0 + secs(3_602), None),
+        Err(GateRefusal::HourlyCap),
+        "the second start (t0 + 15 s) still counts"
+    );
     assert_eq!(gate.check(t0 + secs(3_616), None), Ok(()));
     // Long after everything: empty again.
     assert_eq!(gate.check(t0 + secs(100_000), None), Ok(()));
@@ -94,16 +106,27 @@ async fn test_rng_gate_refusals_burn_no_budget() {
     let gate = RingGate::new();
     let t0 = Instant::now();
     for i in 0..50 {
-        assert!(gate.check(t0, Some(secs(1))).is_err(), "cooldown refusal {i}");
+        assert!(
+            gate.check(t0, Some(secs(1))).is_err(),
+            "cooldown refusal {i}"
+        );
     }
     for i in 0..(MAX_RINGS_PER_HOUR as u64 - 1) {
         gate.record_start(t0 + secs(i));
     }
     for _ in 0..50 {
-        assert_eq!(gate.check(t0 + secs(100), None), Ok(()), "check alone never records");
+        assert_eq!(
+            gate.check(t0 + secs(100), None),
+            Ok(()),
+            "check alone never records"
+        );
     }
     gate.record_start(t0 + secs(100));
-    assert_eq!(gate.check(t0 + secs(101), None), Err(GateRefusal::HourlyCap), "exactly 12 were recorded");
+    assert_eq!(
+        gate.check(t0 + secs(101), None),
+        Err(GateRefusal::HourlyCap),
+        "exactly 12 were recorded"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -116,5 +139,9 @@ async fn test_rng_gate_history_is_bounded() {
         gate.record_start(t0 + ms(i));
     }
     assert_eq!(gate.check(t0 + secs(1), None), Err(GateRefusal::HourlyCap));
-    assert_eq!(gate.check(t0 + secs(3_601), None), Ok(()), "the window slid past every start");
+    assert_eq!(
+        gate.check(t0 + secs(3_601), None),
+        Ok(()),
+        "the window slid past every start"
+    );
 }

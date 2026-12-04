@@ -91,8 +91,11 @@ pub trait AudioSink: Send + 'static {
     fn read_level(&mut self, sink: &SinkInfo) -> Result<(Level, bool), AudioError>;
     fn resolve(&mut self, sink_name: &SinkId) -> Result<SinkInfo, AudioError>;
     fn restore(&mut self, snapshot: &SinkSnapshot) -> Result<(), AudioError>;
-    fn start_playback(&mut self, sink: &SinkInfo, tone: Tone)
-        -> Result<Box<dyn Playback>, AudioError>;
+    fn start_playback(
+        &mut self,
+        sink: &SinkInfo,
+        tone: Tone,
+    ) -> Result<Box<dyn Playback>, AudioError>;
 }
 
 pub trait Playback: Send {

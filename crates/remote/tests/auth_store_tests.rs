@@ -295,7 +295,12 @@ fn test_rmc_challenge_pools_are_bounded_without_eviction() {
         (Tailnet, Register, code, pending),
         (Funnel, Unlock, session, None),
         // GitHub #678 (spec section 20 item 14): the ring pools, added without touching the rest.
-        (Tailnet, ChallengePurpose::Ring, ChallengeBinding::None, None),
+        (
+            Tailnet,
+            ChallengePurpose::Ring,
+            ChallengeBinding::None,
+            None,
+        ),
         (
             Funnel,
             ChallengePurpose::Ring,

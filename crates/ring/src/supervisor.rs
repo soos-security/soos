@@ -79,7 +79,10 @@ pub struct Signal {
     condvar: Condvar,
 }
 
-#[allow(dead_code, reason = "used by the supervisor loop implemented in Phase 4")]
+#[allow(
+    dead_code,
+    reason = "used by the supervisor loop implemented in Phase 4"
+)]
 impl Signal {
     #[must_use]
     pub(crate) fn new() -> Self {

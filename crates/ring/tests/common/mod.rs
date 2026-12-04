@@ -55,7 +55,11 @@ pub fn bluetooth() -> SinkInfo {
 }
 
 pub fn usb() -> SinkInfo {
-    pw_sink(92, "alsa_output.usb-Dock-00.analog-stereo", SinkClass::External)
+    pw_sink(
+        92,
+        "alsa_output.usb-Dock-00.analog-stereo",
+        SinkClass::External,
+    )
 }
 
 pub fn virtual_sink() -> SinkInfo {
@@ -153,7 +157,14 @@ pub fn build(default: SinkInfo, all: Vec<SinkInfo>) -> Rig {
         restore.clone(),
         clock.clone(),
     ));
-    Rig { clock, handle, sup, dir, restore, phases }
+    Rig {
+        clock,
+        handle,
+        sup,
+        dir,
+        restore,
+        phases,
+    }
 }
 
 /// The owner's host: the internal card is the default.
@@ -171,7 +182,10 @@ pub fn rig_bluetooth() -> Rig {
 pub fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
     let start = Instant::now();
     while !cond() {
-        assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for: {what}");
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "timed out waiting for: {what}"
+        );
         std::thread::sleep(Duration::from_millis(2));
     }
 }
@@ -186,7 +200,10 @@ impl Rig {
     pub fn settle(&self) {
         let start = Instant::now();
         while self.sup.phase() != RingPhase::Idle {
-            assert!(start.elapsed() < Duration::from_secs(10), "never settled to Idle");
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "never settled to Idle"
+            );
             self.clock.advance(Duration::from_millis(250));
             std::thread::sleep(Duration::from_millis(2));
         }
