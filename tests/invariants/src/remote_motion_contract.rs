@@ -222,7 +222,7 @@ const ASSET_FILES: [&str; 11] = [
 ];
 
 /// Every element id of `index.html` at the base tree.
-const ELEMENT_IDS: [&str; 29] = [
+const ELEMENT_IDS: [&str; 30] = [
     "login",
     "login-button",
     "login-feedback",
@@ -234,6 +234,7 @@ const ELEMENT_IDS: [&str; 29] = [
     "unlock",
     "feedback",
     "logout",
+    "lost-mode",
     "alerts",
     "alerts-summary",
     "alerts-coverage",
@@ -255,11 +256,12 @@ const ELEMENT_IDS: [&str; 29] = [
 ];
 
 /// `(button id, label)` of `index.html`, unchanged.
-const BUTTON_LABELS: [(&str, &str); 9] = [
+const BUTTON_LABELS: [(&str, &str); 10] = [
     ("login-button", "Sign in with your passkey"),
     ("lock", "Lock now"),
     ("unlock", "Unlock now"),
     ("logout", "Sign out"),
+    ("lost-mode", "Lost mode"),
     ("alerts-ack", "Acknowledge"),
     ("push-enable", "Enable notifications"),
     ("push-test", "Send test notification"),

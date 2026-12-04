@@ -59,6 +59,7 @@ pub mod identity;
 pub mod journal;
 pub mod logging;
 pub mod logind;
+pub mod lost_mode;
 pub mod offline;
 pub mod passkey_watch;
 pub mod process_guard;
@@ -643,6 +644,14 @@ pub const CAMERA_STREAM_BOUNDARY: &str = "soosframe";
 /// `Content-Type` of the stream head: an opaque byte stream that the page parses itself, so
 /// no browser network stack applies its own `multipart/x-mixed-replace` handling.
 pub const CAMERA_STREAM_CONTENT_TYPE: &str = "application/octet-stream";
+/// Bound of the whole lost-mode arm flow (connect plus exchange with the daemon, plus margin).
+pub const LOST_MODE_FLOW_DEADLINE_MS: u64 =
+    CAMERA_DAEMON_CONNECT_TIMEOUT_MS + CAMERA_DAEMON_IO_TIMEOUT_MS + 500;
+/// `X-Soos-Action` of `POST /api/auth/lost-mode/options` (security review 2026-11-10, PPHY-02 /
+/// GitHub #570).
+pub const ACTION_LOST_MODE_OPTIONS: &str = "lost-mode-options";
+/// `X-Soos-Action` of `POST /api/lost-mode`.
+pub const ACTION_LOST_MODE: &str = "lost-mode";
 /// `X-Soos-Action` of `POST /api/auth/camera/options`.
 pub const ACTION_CAMERA_OPTIONS: &str = "camera-options";
 /// `X-Soos-Action` of `POST /api/camera/start`.

@@ -161,7 +161,8 @@ fn test_rdb_s1_login_ceremony_stays_discoverable() {
 }
 
 /// S-2 (RDB1, RDB2, spec D-1, OD-4): `unlock_options` and `camera_options` pass
-/// `OptionsCredentials::Registered`, no other handler does; `requestUnlock` and
+/// `OptionsCredentials::Registered`, and so does `lost_mode_options` (GitHub #570, the same
+/// session-gated shape); no other handler does; `requestUnlock` and
 /// `startCameraView` call `getAssertion(options.body, true)`, and nothing else names.
 #[test]
 fn test_rdb_s2_unlock_and_camera_name_the_registered_credentials() {
@@ -175,8 +176,8 @@ fn test_rdb_s2_unlock_and_camera_name_the_registered_credentials() {
         .collect();
     assert_eq!(
         naming,
-        vec!["unlock_options", "camera_options"],
-        "only the unlock and camera options name the credentials"
+        vec!["unlock_options", "lost_mode_options", "camera_options"],
+        "only the unlock, lost-mode and camera options name the credentials"
     );
     let discoverable: Vec<&str> = all
         .iter()
@@ -192,19 +193,23 @@ fn test_rdb_s2_unlock_and_camera_name_the_registered_credentials() {
     );
 
     let app = read(APP_JS);
-    for function in ["function requestUnlock(", "function startCameraView("] {
+    for function in [
+        "function requestUnlock(",
+        "function requestLostMode(",
+        "function startCameraView(",
+    ] {
         let body = top_level_item(&app, function);
         assert!(
             body.contains("getAssertion(options.body, true)"),
             "{function} names the credentials"
         );
     }
-    assert_eq!(app.matches("getAssertion(options.body, true)").count(), 2);
+    assert_eq!(app.matches("getAssertion(options.body, true)").count(), 3);
     assert_eq!(app.matches("getAssertion(options.body, false)").count(), 1);
     assert_eq!(
         app.matches("getAssertion(").count(),
-        4,
-        "the definition and exactly three call sites"
+        5,
+        "the definition and exactly four call sites"
     );
 }
 
@@ -303,7 +308,12 @@ fn test_rdb_s5_options_routes_are_not_funnel_public() {
     let routes = strip_comments(production_part(&read(ROUTES)));
     let public = top_level_item(&routes, "pub fn is_funnel_public(");
     assert!(public.contains("Route::LoginOptions"), "login stays public");
-    for route in ["UnlockOptions", "CameraOptions", "RegisterOptions"] {
+    for route in [
+        "UnlockOptions",
+        "CameraOptions",
+        "LostModeOptions",
+        "RegisterOptions",
+    ] {
         assert!(!public.contains(route), "{route} is never Funnel-public");
     }
     let server = strip_comments(production_part(&read(SERVER)));
@@ -317,9 +327,12 @@ fn test_rdb_s5_options_routes_are_not_funnel_public() {
         .into_iter()
         .filter(|(_, item)| item.contains("OptionsCredentials::Registered"))
         .count();
+    assert!(
+        server.contains("Route::LostModeOptions => Some(lost_mode_options(&shared, &ctx).await)")
+    );
     assert_eq!(
-        naming, 2,
-        "only the two non-public options handlers name credentials"
+        naming, 3,
+        "only the three non-public options handlers name credentials"
     );
 }
 

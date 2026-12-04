@@ -111,6 +111,7 @@ use crate::identity::{
 };
 use crate::journal::JournalSource;
 use crate::logind::{SessionSource, SourceError};
+use crate::lost_mode::LostModeSink;
 use crate::offline::{NetworkSource, OfflineClock, OfflineRuntime, OfflineSettings, OfflineView};
 use crate::passkey_watch::{PasskeyChangeSink, PasskeySetChange, PasskeyWatch};
 use crate::push::{
@@ -137,11 +138,13 @@ use crate::{
 use crate::{
     ACTION_LOGIN, ACTION_LOGIN_OPTIONS, ACTION_LOGOUT, ACTION_REGISTER, ACTION_REGISTER_OPTIONS,
     ACTION_UNLOCK_OPTIONS, CHALLENGE_BYTES, ENROLL_CODE_TTL_S, FUNNEL_REFUSAL_LINGER_MS,
-    LOCK_FLOW_DEADLINE_MS, MAX_CONNECTIONS, MAX_PASSKEYS, MAX_REQUEST_HEAD_BYTES, MAX_SSE_STREAMS,
-    MAX_SSE_STREAM_MS, MIN_LOCK_INTERVAL_MS, MIN_UNLOCK_INTERVAL_MS, REQUEST_HEAD_TIMEOUT_MS,
-    RESPONSE_WRITE_TIMEOUT_MS, SESSION_TOKEN_BYTES, SNAPSHOT_DEADLINE_MS, SSE_KEEPALIVE_MS,
-    STORE_LOCK_TIMEOUT_MS, UNLOCK_FLOW_DEADLINE_MS, USER_HANDLE_BYTES, WEBAUTHN_TIMEOUT_MS,
+    LOCK_FLOW_DEADLINE_MS, LOST_MODE_FLOW_DEADLINE_MS, MAX_CONNECTIONS, MAX_PASSKEYS,
+    MAX_REQUEST_HEAD_BYTES, MAX_SSE_STREAMS, MAX_SSE_STREAM_MS, MIN_LOCK_INTERVAL_MS,
+    MIN_UNLOCK_INTERVAL_MS, REQUEST_HEAD_TIMEOUT_MS, RESPONSE_WRITE_TIMEOUT_MS,
+    SESSION_TOKEN_BYTES, SNAPSHOT_DEADLINE_MS, SSE_KEEPALIVE_MS, STORE_LOCK_TIMEOUT_MS,
+    UNLOCK_FLOW_DEADLINE_MS, USER_HANDLE_BYTES, WEBAUTHN_TIMEOUT_MS,
 };
+use crate::{ACTION_LOST_MODE, ACTION_LOST_MODE_OPTIONS};
 use crate::{ACTION_PUSH_SUBSCRIBE, ACTION_PUSH_TEST, ACTION_PUSH_UNSUBSCRIBE};
 use crate::{ALERT_EVENT_MIN_INTERVAL_MS, MIN_ALERT_ACK_INTERVAL_MS};
 use crate::{MAX_PASSKEYS as PASSKEY_LIST_BOUND, UNLOCK_REFUSED_AUDIT_MIN_INTERVAL_MS};
@@ -195,6 +198,8 @@ pub struct ServerState<S: SessionSource> {
     android: Option<AndroidAppConfig>,
     gates: RemoteGates,
     kill_switch: Option<PathBuf>,
+    /// Arms the daemon's lost-mode latch (GitHub #570); `None` answers the route `503`.
+    lost_mode: Option<Arc<dyn LostModeSink>>,
 }
 
 impl<S: SessionSource> ServerState<S> {
@@ -222,7 +227,18 @@ impl<S: SessionSource> ServerState<S> {
             android: None,
             gates: RemoteGates::permissive(),
             kill_switch: None,
+            lost_mode: None,
         }
+    }
+
+    /// Wires the lost-mode sink (security review 2026-11-10, PPHY-02 / GitHub #570): the client
+    /// that asks the daemon to arm its latch. The service binary always wires the daemon
+    /// client; without it `POST /api/lost-mode` answers `503`. Arming is never gated by
+    /// `allow_unlock`, the unlock gates or the kill switch: it only ever adds a restriction.
+    #[must_use]
+    pub fn with_lost_mode(mut self, sink: Arc<dyn LostModeSink>) -> Self {
+        self.lost_mode = Some(sink);
+        self
     }
 
     /// Applies the remote gates read from `remote.toml` (security review 2026-11-10, GitHub
@@ -441,6 +457,8 @@ struct Shared<S: SessionSource> {
     unlock_gate: Mutex<Option<Instant>>,
     /// Rate gate of the `remote unlock refused` audit line (GitHub #478).
     unlock_refused_audit: AuditGate,
+    /// Rate gate of the `remote lost mode refused` audit line (GitHub #570).
+    lost_mode_refused_audit: AuditGate,
     /// Connection permits.
     connections: Arc<Semaphore>,
     /// Set to `true` at shutdown so every stream ends.
@@ -488,6 +506,7 @@ impl<S: SessionSource> Shared<S> {
             lock_gate: Mutex::new(LockGates::default()),
             unlock_gate: Mutex::new(None),
             unlock_refused_audit: AuditGate::new(UNLOCK_REFUSED_AUDIT_MIN_INTERVAL_MS),
+            lost_mode_refused_audit: AuditGate::new(UNLOCK_REFUSED_AUDIT_MIN_INTERVAL_MS),
             connections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
             closing: watch::Sender::new(false),
             auth: Mutex::new(AuthState::new(state.credentials_path.clone().map(|path| {
@@ -1635,6 +1654,8 @@ async fn handle_connection<S: SessionSource>(
         Route::LoginVerify => login_verify(&shared, &ctx, &mut stream, &mut permits).await,
         Route::Logout => Some(logout(&shared, &ctx).await),
         Route::UnlockOptions => Some(unlock_options(&shared, &ctx).await),
+        Route::LostModeOptions => Some(lost_mode_options(&shared, &ctx).await),
+        Route::LostMode => lost_mode_route(&shared, &ctx, &mut stream, &mut permits).await,
         Route::RegisterOptions => register_options(&shared, &ctx, &mut stream).await,
         Route::RegisterVerify => register_verify(&shared, &ctx, &mut stream).await,
         Route::Alerts => Some(alerts_response(200, &alerts_view(&shared))),
@@ -2046,6 +2067,151 @@ async fn unlock_route<S: SessionSource>(
     }
     permits.body_read = None;
     Some(unlock_flow(shared, ctx.class, &verified.credential_hash).await)
+}
+
+/// `POST /api/auth/lost-mode/options` (tailnet, or Funnel with a session): CSRF (Origin
+/// required) → `rp_id` and host → a `LostMode` challenge on the unlock limiter key (shared
+/// lockout). Not gated by `allow_unlock` or the kill switch (GitHub #570).
+async fn lost_mode_options<S: SessionSource>(shared: &Shared<S>, ctx: &RequestContext) -> Response {
+    let rp_id = shared.state.config.auth.rp_id.as_deref();
+    let csrf_host = rp_id.unwrap_or(ctx.normalized_host.as_str());
+    if let Err(err) = check_auth_csrf(ctx.head(), csrf_host, ACTION_LOST_MODE_OPTIONS) {
+        debug!(%err, "lost mode options refused");
+        return Response::json(403, "forbidden");
+    }
+    if let Err(response) = rp_host_gate(shared, ctx) {
+        return response;
+    }
+    shared
+        .issue_options(
+            ctx.unlock_key(),
+            ctx.class,
+            ChallengePurpose::LostMode,
+            ctx.unlock_binding(),
+            OptionsCredentials::Registered,
+        )
+        .await
+}
+
+/// A counted lost-mode failure of `key`: the shared lockout, and the refusal audit line (rate
+/// gated).
+async fn fail_lost_mode<S: SessionSource>(shared: &Shared<S>, key: LimitKey, class: PathClass) {
+    let in_flight = shared.capacity.hints_in_flight();
+    {
+        let mut auth = shared.auth.lock().await;
+        auth.record_failure(key, Instant::now(), &in_flight);
+    }
+    if shared.lost_mode_refused_audit.pass() {
+        audit::lost_mode_refused(class);
+    }
+}
+
+/// `POST /api/lost-mode` (GitHub #570): CSRF (Origin required) → `rp_id` → body present → host
+/// → lockout → bounded body → `LostMode` assertion with user verification (caller class and
+/// binding, single use) → counter persistence → the audit line → the daemon is asked to arm
+/// its latch. The route can only **arm**; no route clears lost mode (`soos-admin lost-mode
+/// clear` as root on the PC does), so a stolen session or passkey never removes the
+/// restriction.
+async fn lost_mode_route<S: SessionSource>(
+    shared: &Shared<S>,
+    ctx: &RequestContext,
+    stream: &mut UnixStream,
+    permits: &mut ClassPermits,
+) -> Option<Response> {
+    let rp_id = shared.state.config.auth.rp_id.as_deref();
+    let csrf_host = rp_id.unwrap_or(ctx.normalized_host.as_str());
+    if let Err(err) = check_auth_csrf(ctx.head(), csrf_host, ACTION_LOST_MODE) {
+        debug!(%err, "lost mode refused");
+        return Some(Response::json(403, "forbidden"));
+    }
+    if rp_id.is_none() {
+        return Some(Response::json(403, "passkeys_not_configured"));
+    }
+    if !ctx.parsed.has_body() {
+        debug!("lost mode refused: no passkey assertion");
+        return Some(Response::json(403, "passkey_required"));
+    }
+    if let Err(response) = rp_host_gate(shared, ctx) {
+        return Some(response);
+    }
+    let key = ctx.unlock_key();
+    if shared.auth.lock().await.locked_out(key, Instant::now()) {
+        if shared.lost_mode_refused_audit.pass() {
+            audit::lost_mode_refused(ctx.class);
+        }
+        return Some(Response::json(429, "rate_limited"));
+    }
+    let body = match read_request_body(stream, ctx).await {
+        BodyOutcome::Body(body) => body,
+        BodyOutcome::Refuse(response, counted) => {
+            if counted {
+                fail_lost_mode(shared, key, ctx.class).await;
+            }
+            return Some(response);
+        }
+        BodyOutcome::Close => return None,
+    };
+    let Ok(assertion) = decode_assertion(&body) else {
+        drop(body);
+        fail_lost_mode(shared, key, ctx.class).await;
+        return Some(Response::json(400, "bad_request"));
+    };
+    drop(body);
+    let Some(rp) = shared.rp.as_ref() else {
+        return Some(Response::json(403, "passkeys_not_configured"));
+    };
+    let checked = {
+        let mut auth = shared.auth.lock().await;
+        let checked = auth.check_assertion(
+            rp,
+            ctx.class,
+            ChallengePurpose::LostMode,
+            &ctx.unlock_binding(),
+            &assertion,
+            Instant::now(),
+        );
+        if matches!(checked, Err(AssertionFailure::Rejected)) {
+            auth.record_failure(key, Instant::now(), &shared.capacity.hints_in_flight());
+        }
+        checked
+    };
+    drop(assertion);
+    let verified = match checked {
+        Ok(verified) => verified,
+        Err(AssertionFailure::Rejected) => {
+            debug!("lost mode refused: passkey assertion rejected");
+            if shared.lost_mode_refused_audit.pass() {
+                audit::lost_mode_refused(ctx.class);
+            }
+            return Some(Response::json(403, "passkey_rejected"));
+        }
+        Err(AssertionFailure::Store(err)) => return Some(store_error_response(err)),
+    };
+    if let Err(err) = shared.persist_counter(&verified).await {
+        return Some(store_error_response(err));
+    }
+    permits.body_read = None;
+    let Some(sink) = shared.state.lost_mode.as_ref() else {
+        debug!("lost mode refused: no daemon client wired");
+        return Some(Response::json(503, "unavailable"));
+    };
+    audit::lost_mode_requested(ctx.class, &verified.credential_hash);
+    match timeout(
+        Duration::from_millis(LOST_MODE_FLOW_DEADLINE_MS),
+        sink.arm(),
+    )
+    .await
+    {
+        Ok(Ok(())) => Some(Response::json(202, "lost_mode_armed")),
+        Ok(Err(err)) => {
+            debug!(%err, "lost mode arm failed");
+            Some(Response::json(503, "unavailable"))
+        }
+        Err(_) => {
+            debug!("lost mode flow deadline");
+            Some(Response::json(503, "unavailable"))
+        }
+    }
 }
 
 /// The verdict on a typed enrollment code against the code file.
