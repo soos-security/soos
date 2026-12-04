@@ -1,81 +1,73 @@
 # Candid Review Report
 
 - **Date**: 2026-12-03
-- **Target Branch**: `fix/face-backoff-defaults`
-- **Base (merge-base)**: `b893040`
-- **Reviewed-Diff-Fingerprint**: `e2d01dcaa29267059c1bf8ff949fc8f708d63e1befb5846a689b54083bc416f8`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/279_face_backoff_defaults.md`, `Docs/{DAEMON,EVIDENCE_STORE_CRATE,IPC_PROTOCOL,PAM_MODULE,POLICY_CRATE}.md`, `crates/daemon/src/{backoff_store,config,dispatcher,pipeline}.rs`, `crates/daemon/src/presence/{mod,period,worker}.rs`, `crates/pam/src/lib.rs`, `crates/policy/src/face_backoff.rs`, `crates/protocol/src/types.rs`, plus 9 new test files (daemon x5, pam, policy, protocol).
+- **Target Branch**: `fix/face-elevation-default`
+- **Base (merge-base)**: `origin/main` merge-base (see `--prepare`)
+- **Reviewed-Diff-Fingerprint**: `f0f504e906f2fe4db0a78fa97eb4bfd268dd54717161b0e2a725b210a4abe99a`
+- **Audited Files**: AI/ARCHITECTURE.md, AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/walkthroughs/279_face_elevation_default.md, Docs/DAEMON.md, Docs/NETWORK_LOCK.md, Docs/NIXOS.md, README.md, crates/daemon/src/config.rs, crates/daemon/src/dispatcher.rs, crates/gui/src/onboarding.rs, 24 files under crates/daemon/tests/ (including auth_elevation_config_tests.rs and face_service_scope_tests.rs), tests/invariants/src/face_service_scope_contract.rs, tests/physical/screensaver_test.md
 
 ## 0. Merge of `main` (2026-12-04)
 
 `main` advanced past this branch's base. Two conflicts, both resolved without touching reviewed
 code: `AI/DECISIONS.md`, where both sides append an ADR to the register (kept both, chronological),
 and `AI/candid_review_report.md`, the rolling single-branch review file (kept this branch's). The
-merge moved the merge-base, so the fingerprint above was recomputed; the findings and verdict below
-stand.
+merge moved the merge-base, so the fingerprint above was recomputed; no reviewed source, test or
+packaging file changed as a result, and the findings and verdict below stand.
 
 ## 1. Executive Summary
 
-The change makes the escalating face back-off end in a terminal "password required" state, resets it only on a `PasswordSucceeded` event from a root peer, adds a per-lock-period cap and a counts-only summary on the presence path, and documents EVID-03. I found no CRITICAL or MAJOR defect. The invariants asked about hold: nothing converts an error to `PAM_SUCCESS`, no frame, embedding or credential is logged, only spoof vetoes are counted, and every existing test is untouched. Three MINOR items and two SUGGESTIONs are listed in section 4. None of them blocks the push.
+The change flips `DEFAULT_ELEVATION_POLICY`, `ElevationPolicy::default()` and `AuthConfig::default()` to `Deny`. Dispatcher step 6f (unchanged logic) then refuses every `Auth` whose canonical service is `sudo`, `su`, `runuser`, `polkit-1` or an alias. The refusal happens before the deadline check, rate-limit reservation, camera wake and pipeline, and it returns `Unavailable`/`PolicyRefused`. I found no path under the default config where an elevation-service `Auth` reaches the camera or the match. Test fixtures moved from `sudo` to `swaylock`, and the tests that pinned the old default were rewritten to pin the new one. No assertion is weakened (one small gap is noted under MINOR). Two stale documentation statements remain (MINOR). No production defect found.
 
-## 2. Test Changes (mechanical listing)
+## 2. Test Changes (mechanical listing from step 3)
 
-- Test files in the patch: 9, all with `new file mode` (`crates/daemon/tests/{backoff_password_required_store,face_backoff_password_required_config,password_succeeded_reset,presence_period_logging,presence_period}_tests.rs`, `crates/pam/tests/setcred_password_succeeded_tests.rs`, `crates/policy/tests/face_backoff_password_required_tests.rs`, `crates/protocol/tests/event_password_succeeded_tests.rs`).
-- Removed or changed assertion lines (`^-.*assert|#[test]|...`): none in code. The only grep hits are prose lines of `AI/DECISIONS.md`, which are edited in place as the ADR text.
-- New escape hatches (`#[ignore]`, `should_panic`, tolerance, epsilon): none.
-- Inline `mod tests` added or removed: none.
-- Production signature change: `FaceBackoff::reset_uid` now returns `bool`. Its only callers are `FaceBackoffStore::reset` and the new policy tests, so no test was relaxed.
-- Conclusion: zero existing tests modified, weakened or deleted.
+- Test files touched: 24 daemon test files, `auth_elevation_config_tests.rs`, `face_service_scope_tests.rs`, `tests/invariants/src/face_service_scope_contract.rs`.
+- Removed/changed assertions (4 hits):
+  - `assert_eq!(DEFAULT_ELEVATION_POLICY, Allow)` became `Deny`, plus a new check that `ElevationPolicy::default()` equals the constant. This is a specification change justified by the owner ruling (ADR 2026-12-03). It is strengthened, not weakened.
+  - `config.auth.elevation == Allow` changed twice (default config, and empty `[auth]`) to `Deny`. Same justification.
+  - `assert_eq!(resp.reason_class, ReasonClass::FaceMatch)` was removed from the old `test_dipc04_allow_default_lets_sudo_through`. That test was replaced by `test_dipc04_explicit_allow_lets_every_elevation_service_through`, which asserts both verdict and reason for all 7 names. The new `test_dipc04_documented_toml_example_reenables_sudo` asserts only the verdict (see MINOR 2).
+- New escape hatches (`#[ignore]`, `should_panic`, tolerance): none.
+- Inline `mod tests` changes: none.
+- Fixture changes: 34 `service: "sudo"` lines became `swaylock`. This is necessary because `sudo` would now be refused before the pipeline, so tests that expect a match or a different refusal would pass or fail for the wrong reason. I checked that the remaining `"sudo"` occurrences in `crates/daemon/tests/` are unaffected. `event_gate_tests.rs` tests a pure helper. `password_failed_evidence_offload_tests.rs:162` is an `Event`, not an `Auth` request, so step 6f does not apply.
+- The invariants test is retargeted to `Deny`, and a new assertion pins `#[default]\n    Deny,`. Justified and stronger than before.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Terminal state: `record_veto` sets `cooldown_until = u64::MAX` once `charged >= threshold`. Default 7 with 3 free vetoes makes the 10th veto terminal, which matches the docs.
-  - `is_decayed`, `prune` and `decode_state` all exempt it, so it never decays.
-  - `insert_respecting_capacity` never evicts it, because `u64::MAX <= now` is false.
-  - `check` reports `CoolingDown` and `retry_after` is clamped to `max_cooldown_ns`. PASS.
-- Config: `password_required_vetoes = 0` is refused at load. `with_password_required_after(0)` drops stale terminal entries, so an operator is never locked out by an old file. PASS.
-- Reset authorization: `apply_password_succeeded` requires `peer_uid == 0` (kernel `SO_PEERCRED`) and `event.uid = Some`. `handle_event` dispatches it before any `PasswordFailed` logic. An unprivileged peer gets a `debug!` and nothing else, and root-peer resets that find no entry cost no disk I/O. PASS.
-- Counting scope (G202-01): in the presence worker only `ScanOutcome::SpoofVetoed` is counted toward the cap and arms the back-off. `NoMatch` goes only into the summary counter. Empty-room, no-face, camera or skip outcomes (`_ => None`) are not counted. PASS.
-- Cap: `is_capped` is applied to `due` before the template read, camera wake and rate-limit attempt. The skip reason is `PeriodVetoCap`. Ledger memory is bounded because `retain_live` drops periods the tracker no longer holds.
-- Scenario tried: a lock period that restarts after a `tracker.clear()` (logind error, kill switch, no template) gets a fresh epoch and therefore a fresh cap. See MINOR-2.
-- Summary: the first counted scan of a period does not report, the cap always reports once, and later reports are at most one per 5 min and only when counts changed. The end of the period reports only unreported counts. No per-veto info log was added. PASS.
+- Scenario: request `service` is an alias (`sudo-i`, `su-l`, `runuser-l`). `is_elevation_service` canonicalises through the single shared table in `crates/protocol/src/service.rs`, so aliases are refused. PASS.
+- Scenario: case variants or whitespace (`SUDO`, `sudo `). These are not matched, which is by design (exact, case-sensitive, like `/etc/pam.d` names). PAM passes the real service name. A client can only affect its own verdict. Residual risk is documented in the ADR. PASS.
+- Scenario: other request kinds. Step 6f is gated on `RequestKind::Auth`. `Status`, `LockState`, `LostMode` and `PreviewFrame` return before it and never run the match. Presence is not an `Auth` and is documented as out of scope (FSS13/FSS14). PASS.
+- Scenario: ordering. Step 6f is before step 7 (deadline), the rate-limit reservation and every camera or pipeline step (`dispatcher.rs` around 1300 versus the 8x stages and `notify_activity`). Nothing before 6f wakes the camera for Auth. Session policy (6b) and lost mode (6e) only refuse. PASS.
+- Scenario: wiring. `main.rs:183` applies `config.auth` through `with_auth_config`. Without an `[auth]` table, `DaemonConfig::default()` gives `Deny` via `AuthConfig::default()` (manual impl using the constant). Config parse (`config.rs:953`) only overrides when the key is present. Unknown values are still a hard error. PASS.
+- Scenario: `ElevationPolicy::default()`, the constant and `AuthConfig::default()` could drift apart. Tests and the invariant pin all three. PASS.
 
 ### PAM Concurrency & Deadlines
-- `pam_sm_setcred` adds no thread or runtime. The only blocking operation is `ipc::notify_event`, bounded by `EVENT_TIMEOUT_MS` (20 ms) with a non-blocking connect.
-- The username to UID lookup (`getpwnam_r`) runs again in setcred and is not interruptible. It was already performed in `pam_sm_authenticate` of the same transaction, so it is normally cached. See SUGGESTION-1.
-- A missing or unreachable daemon returns `PAM_IGNORE` immediately. PASS.
+No change in `crates/pam`. The refusal makes PAM fall through to `PAM_IGNORE` via `PolicyRefused`, as before. PASS.
 
 ### Panic Safety & Fail-Closed
-- `setcred_flow` runs under `syslog::catch_entry`. The C export additionally runs under `catch_c_entry`, with null `pamh` guarded by `as_mut()` and argv read through `collect_argv_logged` (bounded).
-- Every path returns `PAM_IGNORE`. The only `PAM_SUCCESS` is still the `Allow` branch, which now also calls `note_face_grant`.
-- `FACE_GRANTS` is a bounded `Vec` (8). `remove(0)` is guarded by `len >= 8`, poison is handled with `into_inner`, and there is no `unwrap`, `expect` or indexing.
-- A stale grant only suppresses a later report, so face stays refused (fail closed). PASS.
-- An older daemon fails to decode kind 1 and drops the connection, which is also fail closed. PASS.
+No new `unwrap`/`expect` in production. The new branch returns `Unavailable` and never `Allow`. The only way to the old behaviour is an explicit `elevation = "allow"` written by the owner. PASS.
 
 ### Test Integrity & Anti-Weakening
-- See section 2. The new tests cover threshold, decay immunity, persistence, `0` disabling, the root-only reset, setcred flag, event-line and face-grant gating, and period cap and logging. PASS.
+See section 2. The new tests loop over all 7 names for refusal and for opt-in, and also check that `swaylock`, `gdm-password` and `login` still match. A plausible wrong implementation (alias not handled, default left at Allow, `Deny` ignored) would fail them. PASS, with MINOR 2.
 
 ### Memory, Bounds & Secrets
-- The ledger holds integer counters only. The summary log carries `uid`, counts and flags, with no user name, score, frame or embedding. The dispatcher log adds only a `password_required` bool.
-- The persisted state file is unchanged in format and still bounded by `max_tracked_uids`. PASS.
+The log line adds a static hint string, with `uid` and `service` fields as before (no frame, embedding or credential data). PASS.
 
 ### Supply Chain & Automation
-- No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or `.githooks/` changes. N/A.
+No `Cargo.*`, `.github/`, `scripts/` or hook changes. PASS.
 
 ### English-Only Policy
-- Code, comments, docs, ADR and walkthrough are in English. PASS.
+All added text is English. A few em dashes in docs match the existing style. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `crates/pam/src/lib.rs:244-264` (`setcred_flow`) — `pam_setcred(PAM_ESTABLISH_CRED)` proves the stack authenticated the user, not that a password was typed. A `sudo` timestamp or `NOPASSWD` rule, `pam_rootok` (`su` by root) and `pam_permit` stacks also reach it. The reset still needs a root peer and only targets the PAM user, so it adds no new attacker capability (a user who has `NOPASSWD` does not need the face). Optional fix: add one sentence to `Docs/PAM_MODULE.md` and `AI/DECISIONS.md` listing these cases as part of the accepted approximation.
-- **[MINOR]** `crates/daemon/src/presence/worker.rs:622-682,997` with `crates/daemon/src/presence/period.rs` — every `tracker.clear()` (logind error, kill switch, no template) gives the same physical lock a new epoch, which resets the per-period cap. Triggering it needs a transient fault or a root action, and the persisted back-off (10 vetoes) still bounds the attacker, so no change is required. Optional fix: add one sentence to `Docs/DAEMON.md` saying the cap is per observed lock period.
-- **[MINOR]** `crates/daemon/src/backoff_store.rs:130-140` (`reset`) — when the persist write fails, the in-memory reset applies but the terminal state returns after a daemon restart. This is fail closed and only logged at `warn`. No action is required.
-- **[SUGGESTION-1]** `crates/pam/src/lib.rs:258-263` — call `take_face_grant` before the UID lookup where the UID is already known, or cache the UID from `pam_sm_authenticate`, to avoid a second NSS lookup per login. Optional.
-- **[SUGGESTION-2]** `crates/daemon/src/dispatcher.rs:1058-1061` — the `PasswordSucceeded` branch returns before `event_gate` and so has no rate limit. It is harmless today (an unprivileged peer is rejected at once and a root peer's no-op costs no I/O), but a one-line comment would stop a future change from adding I/O ahead of the root check.
+- **[MINOR]** `AI/VERIFICATION_MATRIX.md:3506` (FSS12 row) — the description still says "the shipped elevation default stays `Allow`" while the referenced test is now `test_dipc04_elevation_default_is_deny`. Change the prose to "stays `Deny`".
+- **[MINOR]** `crates/daemon/tests/face_service_scope_tests.rs` (`test_dipc04_documented_toml_example_reenables_sudo`) — asserts only `Verdict::Allow`, where the replaced test also asserted `ReasonClass::FaceMatch`. The sibling test covers the reason for the opt-in path, so there is no coverage loss, but restoring the assertion keeps the contract tight.
+- **[MINOR]** `AI/architect_spec_face_service_scope.md:430` and `:539` (not touched by this diff) — still state the default is `"allow"`. Add a one-line "superseded by ADR 2026-12-03" note or update, to avoid misleading a fresh agent.
+- **[SUGGESTION]** Any fix above changes the diff fingerprint, so a new `--prepare` and a refreshed fingerprint are needed before the push.
 
 ## 5. Final Verdict
+**VERDICT: APPROVED**
 
-No CRITICAL or MAJOR finding after a real search of the invariants listed in the review brief (no `PAM_SUCCESS` on error, no sensitive logging, root-only reset, G202-01 counting scope, panic safety, bounded memory, test integrity, English-only).
+## Post-review note
 
-VERDICT: APPROVED
+The three MINOR findings (matrix FSS12 prose, FaceMatch assertion in the TOML opt-in test, stale default in the architect spec) were fixed in commit a05f882 after this review; the fingerprint above is of the final diff and the verdict is unchanged.

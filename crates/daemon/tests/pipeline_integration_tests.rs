@@ -281,7 +281,7 @@ async fn test_12_2_deadline_exceeded_returns_unavailable_timeout() {
         kind: RequestKind::Auth,
         request_id: [42u8; 32],
         uid_hint: fixture.current_uid,
-        service: "sudo".into(),
+        service: "swaylock".into(),
         deadline_monotonic_ns: 1, // Past deadline
     };
 
@@ -327,7 +327,7 @@ async fn test_12_3_missing_enrollment_returns_unavailable() {
         kind: RequestKind::Auth,
         request_id: [12u8; 32],
         uid_hint: fixture.current_uid,
-        service: "sudo".into(),
+        service: "swaylock".into(),
         deadline_monotonic_ns: u64::MAX,
     };
 
@@ -532,7 +532,7 @@ async fn test_12_5_rate_limit_exceeded_returns_protocol_error_rate_limited() {
             kind: RequestKind::Auth,
             request_id: [99u8; 32],
             uid_hint: fixture.current_uid,
-            service: "sudo".into(),
+            service: "swaylock".into(),
             deadline_monotonic_ns: u64::MAX,
         };
 
@@ -607,7 +607,7 @@ async fn test_12_6_all_four_verdict_paths() {
         kind: RequestKind::Auth,
         request_id: [1u8; 32],
         uid_hint: fixture.current_uid,
-        service: "sudo".into(),
+        service: "swaylock".into(),
         deadline_monotonic_ns: u64::MAX,
     };
     let resp_allow = send_req(&fixture.sock_path, req_allow).await;
@@ -621,7 +621,7 @@ async fn test_12_6_all_four_verdict_paths() {
             kind: RequestKind::Auth,
             request_id: [2u8; 32],
             uid_hint: 99999, // Mismatched UID
-            service: "sudo".into(),
+            service: "swaylock".into(),
             deadline_monotonic_ns: u64::MAX,
         };
         let resp_spoof = send_req(&fixture.sock_path, req_spoof).await;
@@ -635,7 +635,7 @@ async fn test_12_6_all_four_verdict_paths() {
         kind: RequestKind::Auth,
         request_id: [3u8; 32],
         uid_hint: fixture.current_uid,
-        service: "sudo".into(),
+        service: "swaylock".into(),
         deadline_monotonic_ns: 1, // expired
     };
     let resp_unavail = send_req(&fixture.sock_path, req_unavail).await;
@@ -703,7 +703,7 @@ async fn test_12_7_frozen_camera_returns_unavailable_stale_frame() {
         kind: RequestKind::Auth,
         request_id: [127u8; 32],
         uid_hint: fixture.current_uid,
-        service: "sudo".into(),
+        service: "swaylock".into(),
         deadline_monotonic_ns: u64::MAX,
     };
 
@@ -748,7 +748,7 @@ async fn test_15_pad_presentation_attack_spoof_returns_deny_pad_failed() {
         kind: RequestKind::Auth,
         request_id: [15u8; 32],
         uid_hint: fixture.current_uid,
-        service: "sudo".into(),
+        service: "swaylock".into(),
         deadline_monotonic_ns: u64::MAX,
     };
 
@@ -829,7 +829,7 @@ fn auth_request(uid: u32, tag: u8) -> Request {
         kind: RequestKind::Auth,
         request_id: [tag; 32],
         uid_hint: uid,
-        service: "sudo".into(),
+        service: "swaylock".into(),
         deadline_monotonic_ns: u64::MAX,
     }
 }

@@ -62,7 +62,7 @@ fn auth_request(uid: u32) -> Request {
         kind: RequestKind::Auth,
         request_id: [0x5A; 32],
         uid_hint: uid,
-        service: "sudo".to_string(),
+        service: "swaylock".to_string(),
         deadline_monotonic_ns: u64::MAX,
     }
 }

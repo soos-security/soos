@@ -277,6 +277,7 @@ scan_interval_ms = 2000
 lock_grace_ms = 3000
 
 [auth]
+# Opt in to face for sudo, su, runuser and polkit-1. The shipped default is "deny".
 elevation = "allow"
 ```
 
@@ -286,7 +287,7 @@ elevation = "allow"
 
 | Key | Type | Default | Validation / notes |
 |---|---|---|---|
-| `elevation` | string | `"allow"` | `"allow"` or `"deny"`, ASCII case-insensitive; any other value is a hard config error at load time, never a silent default. `"allow"` answers a privilege-granting PAM service (`sudo`, `su`, `runuser`, `polkit-1`, and the aliases `sudo-i`, `su-l`, `runuser-l`) exactly as before this batch — the recorded owner decision of ADR 2026-09-30 "Local Session Binding for Facial `Auth`". `"deny"` refuses every face `Auth` whose canonical service is one of those, before the rate-limit reservation and before any camera wake, answering `Unavailable`/`PolicyRefused`. **Owner decision still required** (`AI/DECISIONS.md`): the review recommends `"deny"` as the shipped default; this release keeps `"allow"` until the owner rules. |
+| `elevation` | string | `"deny"` | `"deny"` or `"allow"`, ASCII case-insensitive; any other value is a hard config error at load time, never a silent default. `"deny"` (the default since ADR 2026-12-03 "Face Is Opt-In For Privilege-Granting Services") refuses every face `Auth` whose canonical service is a privilege-granting one (`sudo`, `su`, `runuser`, `polkit-1`, and the aliases `sudo-i`, `su-l`, `runuser-l`, canonicalised by `soos_protocol::service`, the table the PAM module uses too), before the rate-limit reservation and before any camera wake, answering `Unavailable`/`PolicyRefused`; PAM then falls through to the password. The check is on the `service` field of the request inside the daemon, so a caller that sets the field itself gains nothing. `"allow"` opts in to face for those services. Rationale: `sudo` suppresses PAM module output, so with `"allow"` same-uid malware could obtain a silent root approved by the face of an owner who happens to be at the screen (review DIPC-04, attack chain CH-LOCAL-02). **Upgrade impact**: an existing install that used face for `sudo` stops getting it until it adds `[auth]` / `elevation = "allow"` to `/etc/soos/daemon.toml` and restarts `soos-daemon`; the password still works. |
 
 ### `[camera]` and `[camera.ir_emitter]` (GitHub #378, PR 1 of #353)
 

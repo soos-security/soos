@@ -152,19 +152,23 @@ fn test_wire_discriminants_are_pinned() {
     );
 }
 
-/// DIPC-04 / GitHub #512 (owner decision boundary, GitHub #486 §0): the shipped default must
-/// stay `Allow` until the owner rules otherwise. A change here is the entire scope of that
-/// ruling and must be deliberate, reviewed and documented in `AI/DECISIONS.md` — never an
-/// incidental refactor.
+/// DIPC-04 / GitHub #512 (owner ruling of 2026-12-03, ADR "Face Is Opt-In For
+/// Privilege-Granting Services"): the shipped default is `Deny`. Moving it back to `Allow` is a
+/// security regression of attack chain CH-LOCAL-02 and must be a deliberate, reviewed change
+/// documented in `AI/DECISIONS.md`, never an incidental refactor.
 #[test]
-fn test_dipc04_elevation_default_is_still_allow() {
+fn test_dipc04_elevation_default_is_deny() {
     let src = production("crates/daemon/src/config.rs");
     assert!(
         src.contains(
-            "pub const DEFAULT_ELEVATION_POLICY: ElevationPolicy = ElevationPolicy::Allow;"
+            "pub const DEFAULT_ELEVATION_POLICY: ElevationPolicy = ElevationPolicy::Deny;"
         ),
-        "DEFAULT_ELEVATION_POLICY must stay ElevationPolicy::Allow until the owner rules on \
-         GitHub #512 (see AI/DECISIONS.md and AI/architect_spec_face_service_scope.md §0)"
+        "DEFAULT_ELEVATION_POLICY must stay ElevationPolicy::Deny: privilege-granting services \
+         are opt-in (GitHub #512, AI/DECISIONS.md ADR 2026-12-03)"
+    );
+    assert!(
+        src.contains("#[default]\n    Deny,"),
+        "ElevationPolicy::default() must be Deny too, it seeds AuthConfig defaults"
     );
 }
 
