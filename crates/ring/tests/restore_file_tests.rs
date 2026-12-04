@@ -65,7 +65,7 @@ fn rewrite_json(path: &Path, f: impl FnOnce(&mut serde_json::Value)) {
 
 #[test]
 fn test_rng_file_is_0600_and_refuses_symlink() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::private_tempdir();
     let rf = file_in(dir.path());
     rf.persist(&record(NOW)).unwrap();
     let path = rf.path();
@@ -106,7 +106,7 @@ fn test_rng_file_is_0600_and_refuses_symlink() {
 
 #[test]
 fn test_rng_persist_refuses_loose_or_foreign_directory() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::private_tempdir();
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(
         file_in(dir.path()).persist(&record(NOW)),
@@ -131,7 +131,7 @@ fn test_rng_persist_refuses_loose_or_foreign_directory() {
 
 #[test]
 fn test_rng_stale_temp_from_crashed_pid_does_not_block_persist() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::private_tempdir();
     for n in 0..8 {
         fs::write(
             dir.path()
@@ -158,7 +158,7 @@ fn test_rng_stale_temp_from_crashed_pid_does_not_block_persist() {
 
 #[test]
 fn test_rng_orphan_temps_removed() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::private_tempdir();
     let orphan1 = dir.path().join("soos-ring-restore.json.123.0.tmp");
     let orphan2 = dir.path().join("soos-ring-restore.json.456.17.tmp");
     let unrelated = dir.path().join("pipewire-0.lock");
@@ -192,7 +192,7 @@ fn test_rng_orphan_temps_removed() {
 
 #[test]
 fn test_rng_recover_restores_fresh_file() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::private_tempdir();
     let rf = file_in(dir.path());
     rf.persist(&record(NOW - 10)).unwrap();
     let (mut sink, handle) = mock();
@@ -305,7 +305,7 @@ fn test_rng_recover_discards_old_or_malformed_file() {
         ),
     ];
     for (name, corrupt) in cases {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = common::private_tempdir();
         let rf = file_in(dir.path());
         rf.persist(&record(NOW - 5)).unwrap();
         corrupt(&rf.path());
@@ -339,7 +339,7 @@ fn test_rng_recover_discards_future_and_too_old_saved_time() {
         (0, false),
     ];
     for (saved, restored) in table {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = common::private_tempdir();
         let rf = file_in(dir.path());
         rf.persist(&record(saved)).unwrap();
         let (mut sink, handle) = mock();
@@ -361,7 +361,7 @@ fn test_rng_recover_discards_future_and_too_old_saved_time() {
 #[test]
 fn test_rng_recover_rejects_foreign_uid_symlink_and_loose_mode() {
     // Loose mode on the file.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::private_tempdir();
     let rf = file_in(dir.path());
     rf.persist(&record(NOW)).unwrap();
     fs::set_permissions(rf.path(), fs::Permissions::from_mode(0o644)).unwrap();
@@ -374,7 +374,7 @@ fn test_rng_recover_rejects_foreign_uid_symlink_and_loose_mode() {
     assert!(restore_calls(&handle).is_empty());
 
     // Foreign owner: the recoverer expects another uid than the file owner.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::private_tempdir();
     let rf = file_in(dir.path());
     rf.persist(&record(NOW)).unwrap();
     let foreign = RestoreFile::in_dir(
@@ -394,7 +394,7 @@ fn test_rng_recover_rejects_foreign_uid_symlink_and_loose_mode() {
     );
 
     // A directory that other users can write to is not trusted either.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::private_tempdir();
     let rf = file_in(dir.path());
     rf.persist(&record(NOW)).unwrap();
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o777)).unwrap();
@@ -410,7 +410,7 @@ fn test_rng_recover_rejects_foreign_uid_symlink_and_loose_mode() {
 
 #[test]
 fn test_rng_recover_keeps_file_when_restore_fails() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::private_tempdir();
     let rf = file_in(dir.path());
     rf.persist(&record(NOW)).unwrap();
     let (mut sink, handle) = mock();
@@ -472,7 +472,7 @@ fn writes(calls: &common::CallLog) -> Vec<Vec<String>> {
 #[test]
 fn test_rng_recover_re_resolves_changed_node_id() {
     // The file was written when the sink was node 89; the server restarted and it is node 120.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::private_tempdir();
     let rf = file_in(dir.path());
     rf.persist(&record(NOW)).unwrap();
     let (mut sink, calls) = pw_runner(
@@ -499,7 +499,7 @@ fn test_rng_recover_re_resolves_changed_node_id() {
 
 #[test]
 fn test_rng_recover_discards_when_sink_missing() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::private_tempdir();
     let rf = file_in(dir.path());
     rf.persist(&record(NOW)).unwrap();
     let (mut sink, calls) = pw_runner(
@@ -516,7 +516,7 @@ fn test_rng_recover_discards_when_sink_missing() {
 
 #[test]
 fn test_rng_recover_discards_when_name_is_now_a_source() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::private_tempdir();
     let rf = file_in(dir.path());
     rf.persist(&record(NOW)).unwrap();
     let (mut sink, calls) = pw_runner(
@@ -536,7 +536,7 @@ fn test_rng_recover_without_pw_dump_uses_default_only_if_name_matches() {
     let dump = || None;
     let default_key = "@DEFAULT_AUDIO_SINK@".to_string();
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::private_tempdir();
     let rf = file_in(dir.path());
     rf.persist(&record(NOW)).unwrap();
     let (mut sink, calls) = pw_runner(
@@ -561,7 +561,7 @@ fn test_rng_recover_without_pw_dump_uses_default_only_if_name_matches() {
         ("different default", "alsa_output.some-other", "Audio/Sink"),
         ("default is now a source", INTERNAL_NAME, "Audio/Source"),
     ] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = common::private_tempdir();
         let rf = file_in(dir.path());
         rf.persist(&record(NOW)).unwrap();
         let (mut sink, calls) = pw_runner(
@@ -580,7 +580,7 @@ fn test_rng_recover_without_pw_dump_uses_default_only_if_name_matches() {
 #[test]
 fn test_rng_recover_fixture_dump_of_the_owner_host() {
     // The recorded dump of the owner's host lists the internal card as node 89.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::private_tempdir();
     let rf = file_in(dir.path());
     rf.persist(&record(NOW)).unwrap();
     let (mut sink, calls) = pw_runner(
@@ -637,7 +637,7 @@ fn test_rng_file_written_before_force_level() {
 fn test_rng_recover_discards_out_of_bounds_levels() {
     use soos_ring::{MAX_CHANNELS, MAX_LEVEL_MILLI};
     // Baseline: a valid record round-trips (so a refusal below is about the level).
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::private_tempdir();
     let rf = file_in(dir.path());
     rf.persist(&record(NOW)).unwrap();
     assert!(rf.load(NOW).unwrap().is_some());
@@ -660,7 +660,7 @@ fn test_rng_recover_discards_out_of_bounds_levels() {
         ),
     ];
     for (label, level) in bad {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = common::private_tempdir();
         let rf = file_in(dir.path());
         let mut r = record(NOW);
         r.level = level;
@@ -684,12 +684,12 @@ fn test_rng_recover_discards_out_of_bounds_levels() {
 #[test]
 fn test_rng_recover_extreme_now_does_not_panic() {
     for now in [0, 1, 3_599, 3_600, u64::MAX - 1, u64::MAX] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = common::private_tempdir();
         let rf = file_in(dir.path());
         rf.persist(&record(now)).unwrap();
         let (mut sink, _handle) = mock();
         let _ = rf.recover(&mut sink, now);
-        let dir = tempfile::tempdir().unwrap();
+        let dir = common::private_tempdir();
         let rf = file_in(dir.path());
         rf.persist(&record(u64::MAX)).unwrap();
         let _ = rf.recover(&mut sink, now);
@@ -711,7 +711,7 @@ fn bounded<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static
 #[test]
 fn test_rng_recover_socket_or_directory_at_the_path_is_discarded() {
     for kind in ["socket", "directory", "fifo-like regular dir"] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = common::private_tempdir();
         let rf = file_in(dir.path());
         let path = rf.path();
         let _listener = match kind {
@@ -732,7 +732,7 @@ fn test_rng_recover_socket_or_directory_at_the_path_is_discarded() {
 /// regular files of the expected uid and leaves every lookalike alone.
 #[test]
 fn test_rng_orphan_cleanup_leaves_lookalikes_symlinks_and_foreign_files() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::private_tempdir();
     let real = dir.path().join("soos-ring-restore.json.77.1.tmp");
     let lookalikes = [
         "soos-ring-restore.json.tmp",
@@ -766,7 +766,7 @@ fn test_rng_orphan_cleanup_leaves_lookalikes_symlinks_and_foreign_files() {
     assert!(target.exists() && sub.is_dir());
 
     // A recoverer that expects another uid owns none of these files: nothing is deleted.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::private_tempdir();
     let orphan = dir.path().join("soos-ring-restore.json.5.5.tmp");
     fs::write(&orphan, b"x").unwrap();
     let foreign = RestoreFile::in_dir(

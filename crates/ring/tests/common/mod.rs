@@ -147,7 +147,7 @@ pub fn dir_uid(dir: &std::path::Path) -> u32 {
 
 pub fn build(default: SinkInfo, all: Vec<SinkInfo>) -> Rig {
     let (sink, handle) = MockSink::new(default, all, original());
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_tempdir();
     let restore = RestoreFile::in_dir(dir.path().to_path_buf(), dir_uid(dir.path()));
     let clock = ManualClock::new();
     let phases = Recorder::default();
@@ -225,4 +225,16 @@ impl Rig {
     pub fn weak(&self) -> std::sync::Weak<RingSupervisor> {
         Arc::downgrade(&self.sup)
     }
+}
+
+/// A temp directory with mode 0700 whatever the umask, like a real `$XDG_RUNTIME_DIR`: the
+/// restore file refuses a directory with group or other bits.
+pub fn private_tempdir() -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    dir
 }

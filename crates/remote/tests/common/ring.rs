@@ -297,7 +297,13 @@ pub async fn start_ring_with(options: Options, spec: RingSpec<'_>) -> RingRig {
     let clock_fn = Arc::clone(&clock);
 
     let (sink, mock) = MockSink::new(spec.default.clone(), spec.sinks.clone(), original());
+    // 0700 whatever the umask, like a real `$XDG_RUNTIME_DIR`.
     let restore_dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(
+        restore_dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
     let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(restore_dir.path()).unwrap());
     let restore = RestoreFile::in_dir(restore_dir.path().to_path_buf(), uid);
     let manual = ManualClock::new();
