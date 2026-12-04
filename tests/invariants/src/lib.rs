@@ -433,6 +433,9 @@ mod setup_contract;
 #[cfg(all(test, unix))]
 mod setup_user_phase_contract;
 
+#[cfg(all(test, unix))]
+mod setup_tailscale_daemon_contract;
+
 /// Additive static scanners for `scripts/setup.sh`: a quote-, substitution- and
 /// here-document-aware lexer that joins continuation lines, so a daemon `systemctl` call split
 /// with a backslash, a Tailscale command by absolute path or quoted name inside a substitution,

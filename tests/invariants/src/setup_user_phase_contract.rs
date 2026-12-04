@@ -2672,3 +2672,52 @@ fn test_pss17_companion_failure_names_the_kept_socket() {
         text(&out)
     );
 }
+
+/// GitHub #628 (SETB-04): behind an installed `tailscaled` older than the 1.102.4 floor (or one
+/// whose version cannot be read), a new companion config gets `allow_funnel = false` and the
+/// plan says why; `--funnel on` still forces it on; a file that already has
+/// `allow_funnel = true` keeps it (owner decision of 2026-12-04).
+#[test]
+fn test_set_u_setb04_old_tailscaled_keeps_funnel_off_by_default() {
+    let mut h = Harness::new("tsfloor");
+    h.set_env("STUB_TS_VERSION", "1.98.0");
+    let out = h.run_companion(&[]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let toml = fs::read_to_string(h.remote_toml()).unwrap();
+    assert!(toml.contains("allow_funnel = false\n"), "{toml}");
+    assert!(toml.contains("camera_view_funnel = false\n"), "{toml}");
+    assert!(
+        text(&out).contains("older than 1.102.4 or unknown"),
+        "{}",
+        text(&out)
+    );
+
+    let forced = Harness::new("tsfloorforce");
+    let mut forced = forced;
+    forced.set_env("STUB_TS_VERSION", "1.98.0");
+    let out = forced.run_companion(&["--funnel", "on"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let toml = fs::read_to_string(forced.remote_toml()).unwrap();
+    assert!(toml.contains("allow_funnel = true\n"), "{toml}");
+}
+
+/// GitHub #628: an existing setup-managed file with `allow_funnel = true` keeps Funnel on when
+/// the daemon later reports an old version; a current daemon keeps the default on.
+#[test]
+fn test_set_u_setb04_existing_funnel_is_kept_and_current_daemon_is_not_gated() {
+    let mut h = Harness::new("tsfloorkeep");
+    let first = h.run_companion(&[]);
+    assert_eq!(code(&first), 0, "{}", text(&first));
+    assert!(fs::read_to_string(h.remote_toml())
+        .unwrap()
+        .contains("allow_funnel = true\n"));
+    h.set_env("STUB_TS_VERSION", "1.90.1");
+    let out = h.run(&["--yes"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(
+        fs::read_to_string(h.remote_toml())
+            .unwrap()
+            .contains("allow_funnel = true\n"),
+        "an existing Funnel is never turned off by the floor"
+    );
+}

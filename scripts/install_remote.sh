@@ -175,7 +175,7 @@ TEMPLATE
     echo "  1. Put your Tailscale login in ${CONFIG_PATH}: allowed_logins = [\"you@example.com\"]"
     echo "  2. Start the service: systemctl --user enable --now soos-remote"
     echo "  3. Publish the socket on your tailnet."
-    echo "     Requires Tailscale 1.102.4 or later on this PC (check with: tailscale version);"
+    echo "     Requires Tailscale 1.102.4 or later on this PC (check the Daemon line of: tailscale version --daemon);"
     echo "     older releases were not verified to strip forged identity headers."
     echo "     tailscale serve --bg unix:${SOCKET_PATH}"
     echo "  4. Open https://<this-pc>.<tailnet>.ts.net on the phone and add it to the home screen."

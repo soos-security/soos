@@ -307,7 +307,9 @@ pub struct StatusResponse {
 }
 
 /// Video preview frame response returned by the daemon proxy to GUI or diagnostic clients.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `Debug` is hand-written and never prints the pixel bytes, only their length (GitHub #645).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreviewResponse {
     /// Protocol version.
     pub version: u8,
@@ -323,6 +325,23 @@ pub struct PreviewResponse {
     pub timestamp_monotonic_ns: u64,
     /// Raw frame pixel data. Bounded to [`MAX_PREVIEW_MESSAGE_SIZE`].
     pub data: Vec<u8>,
+}
+
+impl std::fmt::Debug for PreviewResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreviewResponse")
+            .field("version", &self.version)
+            .field("sequence", &self.sequence)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("format", &self.format)
+            .field("timestamp_monotonic_ns", &self.timestamp_monotonic_ns)
+            .field(
+                "data",
+                &format_args!("[REDACTED; {} bytes]", self.data.len()),
+            )
+            .finish()
+    }
 }
 
 impl zeroize::Zeroize for PreviewResponse {

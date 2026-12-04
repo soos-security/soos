@@ -101,6 +101,11 @@ pub struct TempSweepReport {
 /// (GitHub #310, STO-NEW-10). Override with [`EvidenceStore::with_lock_timeout`].
 pub const EVIDENCE_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Days a partition may be dated after the current date before retention deletes it
+/// (GitHub #528): absorbs a time-zone or small clock difference, while a partition written
+/// under a clock stepped far forward is not kept until the wall clock catches up.
+pub const FUTURE_PARTITION_TOLERANCE_DAYS: u32 = 1;
+
 /// Interval between two attempts to take a contended base-directory lock.
 const EVIDENCE_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -1103,7 +1108,21 @@ impl EvidenceStore {
         Ok(results)
     }
 
+    /// Runs [`Self::rotate_retention`] against the current wall-clock (UTC) date (GitHub #528).
+    ///
+    /// Lets the daemon enforce retention at startup and on a timer, independently of any new
+    /// snapshot and whether or not capture is enabled.
+    pub fn rotate_retention_today(&self) -> Result<RetentionReport, EvidenceStoreError> {
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| EvidenceStoreError::InvalidDate(format!("Clock error: {e}")))?
+            .as_secs();
+        self.rotate_retention(&format_date_from_timestamp(secs))
+    }
+
     /// Executes retention rotation: deletes date directories strictly older than `retention_days`.
+    /// A partition dated more than [`FUTURE_PARTITION_TOLERANCE_DAYS`] after `current_date`
+    /// (written while the clock was stepped forward) is deleted as well (GitHub #528).
     ///
     /// Synchronizes concurrent executions using an exclusive file lock (`flock`) on the evidence
     /// base directory, waited for at most the lock timeout ([`EVIDENCE_LOCK_TIMEOUT`] by default,
@@ -1147,7 +1166,10 @@ impl EvidenceStore {
                     if let Ok((y, m, d)) = parse_date(folder_name) {
                         let dir_days = days_since_epoch(y, m, d);
                         let age_days = current_days.saturating_sub(dir_days);
-                        if age_days > i64::from(self.config.retention_days) {
+                        let expired = age_days > i64::from(self.config.retention_days);
+                        let from_future = dir_days.saturating_sub(current_days)
+                            > i64::from(FUTURE_PARTITION_TOLERANCE_DAYS);
+                        if expired || from_future {
                             match fs::remove_dir_all(&path) {
                                 Ok(()) => pruned_dates.push(folder_name.to_string()),
                                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
