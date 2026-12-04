@@ -802,7 +802,7 @@ fn test_rdm_companion_wording_matches_setup_defaults() {
     }
     // GitHub #678 (spec section 20.3): a key must appear as a code span, so the bare word
     // `ring` inside "during" or "bring" can never satisfy the check.
-    for key in on.iter().copied() {
+    for key in &on {
         assert!(
             security.contains(&format!("`{key}`")),
             "the README security section must name the key as a code span `{key}` (setup turns {on:?} on)"

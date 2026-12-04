@@ -463,12 +463,11 @@ fn test_rng_f5_web_app_card_slider_buttons_and_fixed_strings() {
         );
     }
     assert!(!card.contains(" style="), "no inline style (CSP)");
-    for text in ["With headphones plugged into the PC, the ring plays in the headphones."] {
-        assert!(
-            index.contains(text) || app.contains(text),
-            "fixed note: {text}"
-        );
-    }
+    let note = "With headphones plugged into the PC, the ring plays in the headphones.";
+    assert!(
+        index.contains(note) || app.contains(note),
+        "fixed note: {note}"
+    );
     for text in [
         "Ringing on the PC speakers",
         "Ringing on the current output",
