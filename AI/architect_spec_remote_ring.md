@@ -944,3 +944,5 @@ Applied by the coordinating session, not by a new architect pass:
 1. README replacement wording (§20.3) now states the `--<feature> on` override of an explicit `false` and the option/prerequisite exceptions, and no longer claims the old clause is wrong for the two asked keys it was about.
 2. The `ring` upgrade note (§8.8) fires only for an existing setup-managed file without a `ring` key (`CONFIG_STATE == managed`), never on a first install; the upgrade test asserts both.
 3. §20.2 line references corrected: ~1772 and ~1798 are two sites in total; `srd2user` (~2576) and `srd2usertrue` share the assertion site ~2591.
+
+- `android/app/src/test/java/org/soos/remote/TourControllerTest.kt::stepsAreTheIntroductionThenTheFeaturesInOrder` (Android unit test, CI-only: no Gradle on the NixOS host), consequence of item 4: the exact enum order gains `TourStep.FIND_MY_PC` after `REMOTE_LOCK`; `TourState.TOTAL` 10 → 11, `TourState.LAST` 9 → 10, shared-with-web steps 8 → 9. Every assertion stays exact; recorded by the coordinating session after the developer reported it.

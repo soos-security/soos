@@ -45,6 +45,7 @@ class TourControllerTest {
                 TourStep.PHONE_COMPANION,
                 TourStep.BATTERY,
                 TourStep.REMOTE_LOCK,
+                TourStep.FIND_MY_PC,
                 TourStep.INTERNET_ACCESS,
                 TourStep.FAILED_PASSWORDS,
                 TourStep.PUSH_ALERTS,
@@ -54,10 +55,10 @@ class TourControllerTest {
             ),
             TourStep.entries.toList(),
         )
-        assertEquals(10, TourState.TOTAL)
-        assertEquals(9, TourState.LAST)
+        assertEquals(11, TourState.TOTAL)
+        assertEquals(10, TourState.LAST)
         val shared = TourStep.entries.filter { it.sharedWithWebTour }
-        assertEquals(8, shared.size)
+        assertEquals(9, shared.size)
         assertFalse(TourStep.INTRO.sharedWithWebTour)
         assertFalse(TourStep.PC_OFFLINE_ALERTS.sharedWithWebTour)
     }
