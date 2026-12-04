@@ -63,6 +63,14 @@ pub enum Route {
     CameraStart,
     /// `POST /api/camera/stop`.
     CameraStop,
+    /// `GET|HEAD /api/ring` (GitHub #678).
+    Ring,
+    /// `POST /api/auth/ring/options`.
+    RingOptions,
+    /// `POST /api/ring/start` (body: volume, duration and the passkey assertion).
+    RingStart,
+    /// `POST /api/ring/stop`.
+    RingStop,
     /// `GET /api/camera/stream/<token>`; the token is never kept in the route (it is
     /// `Debug`-logged), the handler re-reads it from the path.
     CameraStream,
@@ -110,6 +118,14 @@ pub const CAMERA_OPTIONS_PATH: &str = "/api/auth/camera/options";
 pub const CAMERA_START_PATH: &str = "/api/camera/start";
 /// Path of `POST /api/camera/stop`.
 pub const CAMERA_STOP_PATH: &str = "/api/camera/stop";
+/// Path of `GET|HEAD /api/ring` (GitHub #678).
+pub const RING_PATH: &str = "/api/ring";
+/// Path of `POST /api/auth/ring/options`.
+pub const RING_OPTIONS_PATH: &str = "/api/auth/ring/options";
+/// Path of `POST /api/ring/start`.
+pub const RING_START_PATH: &str = "/api/ring/start";
+/// Path of `POST /api/ring/stop`.
+pub const RING_STOP_PATH: &str = "/api/ring/stop";
 /// Prefix of `GET /api/camera/stream/<token>`.
 pub const CAMERA_STREAM_PREFIX: &str = "/api/camera/stream/";
 

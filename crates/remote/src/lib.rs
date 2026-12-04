@@ -63,6 +63,7 @@ pub mod offline;
 pub mod passkey_watch;
 pub mod process_guard;
 pub mod push;
+pub mod ring;
 pub mod routes;
 pub mod server;
 pub mod session;
@@ -646,6 +647,26 @@ pub const ACTION_CAMERA_VIEW: &str = "camera-view";
 pub const ACTION_CAMERA_STREAM: &str = "camera-stream";
 /// `X-Soos-Action` of `POST /api/camera/stop`.
 pub const ACTION_CAMERA_STOP: &str = "camera-stop";
+
+// Find-my-PC ring (GitHub #678; spec `AI/architect_spec_remote_ring.md` section 4).
+/// `X-Soos-Action` of `POST /api/auth/ring/options`.
+pub const ACTION_RING_OPTIONS: &str = "ring-options";
+/// `X-Soos-Action` of `POST /api/ring/start`.
+pub const ACTION_RING_START: &str = "ring-start";
+/// `X-Soos-Action` of `POST /api/ring/stop`.
+pub const ACTION_RING_STOP: &str = "ring-stop";
+/// Cooldown after any end of a ring before a new start.
+pub const RING_COOLDOWN_MS: u64 = 10_000;
+/// Rings per PC in the sliding 3,600 s window.
+pub const MAX_RINGS_PER_HOUR: usize = 12;
+/// Sliding window of the hourly cap.
+pub const RING_HOURLY_WINDOW_S: u64 = 3_600;
+/// Unlock edge poll of the ring watcher.
+pub const RING_SESSION_CHECK_MS: u64 = 1_000;
+/// Deadline of the ring restore awaited inside `serve` on shutdown.
+pub const RING_RESTORE_DEADLINE_MS: u64 = 4_000;
+/// Pending Funnel ring challenges across all web sessions (own pool, same size as unlock).
+pub const MAX_PENDING_FUNNEL_RING_CHALLENGES: usize = MAX_PENDING_CHALLENGES * MAX_WEB_SESSIONS;
 
 // Compile-time relations of the live camera spec §3.2.
 const _: () = assert!(MAX_SSE_STREAMS + MAX_CAMERA_VIEWS < MAX_CONNECTIONS);

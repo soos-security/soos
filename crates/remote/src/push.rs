@@ -1056,6 +1056,8 @@ pub struct ActivityNotice {
     pub passkeys_removed: u32,
     /// Accepted remote unlocks over Tailscale Funnel.
     pub funnel_unlocks: u32,
+    /// Accepted find-my-PC rings over Tailscale Funnel (GitHub #678).
+    pub funnel_rings: u32,
 }
 
 impl ActivityNotice {
@@ -1068,6 +1070,7 @@ impl ActivityNotice {
                 .passkeys_removed
                 .saturating_add(newer.passkeys_removed),
             funnel_unlocks: older.funnel_unlocks.saturating_add(newer.funnel_unlocks),
+            funnel_rings: 0,
         }
     }
 

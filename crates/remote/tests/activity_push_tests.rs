@@ -35,6 +35,7 @@ fn notice(added: u32, removed: u32, unlocks: u32) -> ActivityNotice {
         passkeys_added: added,
         passkeys_removed: removed,
         funnel_unlocks: unlocks,
+        funnel_rings: 0,
     }
 }
 
@@ -78,6 +79,7 @@ fn test_rpv_activity_payload_detailed_texts() {
         assert_eq!(
             keys,
             vec![
+                "funnel_rings",
                 "funnel_unlocks",
                 "kind",
                 "passkeys_added",
@@ -90,6 +92,7 @@ fn test_rpv_activity_payload_detailed_texts() {
         assert_eq!(soos["passkeys_added"], n.passkeys_added);
         assert_eq!(soos["passkeys_removed"], n.passkeys_removed);
         assert_eq!(soos["funnel_unlocks"], n.funnel_unlocks);
+        assert_eq!(soos["funnel_rings"], n.funnel_rings);
     }
 }
 
@@ -128,4 +131,103 @@ fn test_rpv_activity_payload_never_names_the_camera() {
         let v = payload(&notice(3, 3, 3), previews);
         assert!(!v.to_string().to_lowercase().contains("camera"));
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// Funnel ring notice (GitHub #678, spec `AI/architect_spec_remote_ring.md` section 8.7,
+// matrix RNG13, owner answer Q6). The migrations above only add the field.
+// ---------------------------------------------------------------------------------------
+
+fn rings(n: u32) -> ActivityNotice {
+    ActivityNotice {
+        funnel_rings: n,
+        ..ActivityNotice::default()
+    }
+}
+
+/// RNG13: merging adds the ring counts and saturates; `Default` stays all zero.
+#[test]
+fn test_rng_funnel_rings_merge_saturates() {
+    assert_eq!(ActivityNotice::default().funnel_rings, 0);
+    assert_eq!(
+        ActivityNotice::merge(&rings(2), &rings(3)),
+        rings(5),
+        "counts add"
+    );
+    assert_eq!(
+        ActivityNotice::merge(&rings(u32::MAX), &rings(1)).funnel_rings,
+        u32::MAX,
+        "saturating"
+    );
+    let mixed = ActivityNotice::merge(&notice(1, 2, 3), &rings(4));
+    assert_eq!(
+        (mixed.passkeys_added, mixed.passkeys_removed, mixed.funnel_unlocks, mixed.funnel_rings),
+        (1, 2, 3, 4)
+    );
+}
+
+/// RNG13: a notice that counts only rings is not empty (it must be sent).
+#[test]
+fn test_rng_notice_with_only_rings_is_not_empty() {
+    assert!(!rings(1).is_empty());
+    assert!(!rings(u32::MAX).is_empty());
+    assert!(ActivityNotice::default().is_empty());
+    assert!(rings(0).is_empty());
+}
+
+/// RNG13: the fixed vocabulary, order unlocks, rings, passkeys added, passkeys removed;
+/// nothing about volume, duration or output.
+#[test]
+fn test_rng_sentences_one_and_many_rings() {
+    let cases = [
+        (rings(1), "PC rung over the Internet"),
+        (rings(2), "2 remote rings over the Internet"),
+        (rings(17), "17 remote rings over the Internet"),
+        (
+            ActivityNotice {
+                passkeys_added: 1,
+                passkeys_removed: 1,
+                funnel_unlocks: 1,
+                funnel_rings: 1,
+            },
+            "PC unlocked over the Internet; PC rung over the Internet; A passkey was added; A passkey was removed",
+        ),
+    ];
+    for (n, body) in cases {
+        let v = payload(&n, PushPreviews::Detailed);
+        assert_eq!(v["notification"]["title"], "Activity on your PC");
+        assert_eq!(v["notification"]["body"], body, "{n:?}");
+    }
+    let text = payload(&rings(3), PushPreviews::Detailed).to_string().to_lowercase();
+    for word in ["volume", "duration", "speaker", "output"] {
+        assert!(!text.contains(word), "{word} must not appear: {text}");
+    }
+}
+
+/// RNG13: generic previews keep the neutral lock-screen text and never name a ring.
+#[test]
+fn test_rng_generic_previews_hide_the_ring_word() {
+    let v = payload(&rings(2), PushPreviews::Generic);
+    assert_eq!(v["notification"]["title"], "Update from your PC");
+    assert_eq!(v["notification"]["body"], "Open soos for details");
+    assert_eq!(v["soos"]["kind"], "activity");
+    let visible = v["notification"].to_string().to_lowercase();
+    assert!(!visible.contains("ring") && !visible.contains("rung"), "{visible}");
+}
+
+/// RNG13: the wire carries `funnel_rings` next to `funnel_unlocks`, `v` stays 1, and an
+/// unknown count never changes `kind`.
+#[test]
+fn test_rng_payload_carries_funnel_rings_and_version_one() {
+    for previews in [PushPreviews::Detailed, PushPreviews::Generic] {
+        let v = payload(&rings(5), previews);
+        let soos = v["soos"].as_object().unwrap();
+        assert_eq!(soos["funnel_rings"], 5);
+        assert_eq!(soos["funnel_unlocks"], 0);
+        assert_eq!(soos["v"], 1, "PAYLOAD_VERSION stays 1: the field is additive");
+        assert_eq!(soos["kind"], "activity");
+    }
+    let only_unlocks = payload(&notice(0, 0, 2), PushPreviews::Detailed);
+    assert_eq!(only_unlocks["soos"]["funnel_rings"], 0);
+    assert_eq!(only_unlocks["soos"]["kind"], "activity");
 }

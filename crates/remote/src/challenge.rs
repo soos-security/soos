@@ -39,6 +39,8 @@ pub enum ChallengePurpose {
     Unlock,
     /// Start of a live camera view (ADR 2026-10-07); its own pools, never an unlock.
     CameraView,
+    /// Start of a find-my-PC ring (GitHub #678); its own pools, never an unlock.
+    Ring,
 }
 
 /// What a challenge is bound to besides purpose and path. `Debug` is redacted; the derived

@@ -260,6 +260,12 @@ impl<S: SessionSource> ServerState<S> {
         self
     }
 
+    /// Wires the find-my-PC ring (GitHub #678). Red stub: nothing is wired.
+    #[must_use]
+    pub fn with_ring(self, _settings: crate::ring::RingSettings, _control: Arc<dyn soos_ring::RingControl>) -> Self {
+        self
+    }
+
     /// Binds the native Android app of the `[android]` table (ADR 2026-10-13): the Digital
     /// Asset Links route and the app origin of the login ceremony. Ignored without `rp_id`.
     #[must_use]
@@ -955,6 +961,7 @@ fn passkey_change_sink(push: Option<Arc<PushRuntime>>) -> PasskeyChangeSink {
                 passkeys_added: change.added,
                 passkeys_removed: change.removed,
                 funnel_unlocks: 0,
+                ..ActivityNotice::default()
             });
         }
     })
@@ -1655,6 +1662,10 @@ async fn handle_connection<S: SessionSource>(
         Route::CameraStop => Some(camera_stop(&shared, &ctx)),
         Route::CameraStream => camera_stream(&shared, &ctx, &mut stream).await,
         Route::AssetLinks => Some(asset_links_response(&shared, method)),
+        // Red stub: the ring routes are not served yet (GitHub #678).
+        Route::Ring | Route::RingOptions | Route::RingStart | Route::RingStop => {
+            Some(Response::json(404, "not_found"))
+        }
         Route::NotFound => Some(Response::json(404, "not_found")),
         Route::MethodNotAllowed => {
             let mut response = Response::json(405, "method_not_allowed");
