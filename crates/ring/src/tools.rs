@@ -67,3 +67,10 @@ pub fn resolve(_tool: Tool) -> Result<PathBuf, AudioError> {
 pub fn run_tool(_spec: &ToolSpec) -> Result<Vec<u8>, AudioError> {
     Err(AudioError::Spawn)
 }
+
+/// Seam between an adapter and the process spawner: tests script the answers of the tools,
+/// production runs [`run_tool`] on the resolved absolute path.
+pub trait ToolRunner: Send {
+    /// Runs `tool` with `args` and returns its bounded stdout (empty for a setter).
+    fn run(&mut self, tool: Tool, args: &[String]) -> Result<Vec<u8>, AudioError>;
+}

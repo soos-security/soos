@@ -1,0 +1,96 @@
+[
+ {
+  "id": 1,
+  "type": "PipeWire:Interface:Core",
+  "info": {}
+ },
+ {
+  "id": 89,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "props": {
+    "media.class": "Audio/Sink",
+    "node.name": "alsa_output.pci-0000_80_1f.3.analog-stereo",
+    "node.description": "d89",
+    "device.bus": "pci",
+    "device.profile.name": "analog-stereo"
+   }
+  }
+ },
+ {
+  "id": 90,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "props": {
+    "media.class": "Audio/Sink",
+    "node.name": "alsa_output.pci-0000_02_00.1.hdmi-stereo",
+    "node.description": "d90",
+    "device.bus": "pci",
+    "device.profile.name": "hdmi-stereo"
+   }
+  }
+ },
+ {
+  "id": 91,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "props": {
+    "media.class": "Audio/Sink",
+    "node.name": "bluez_output.AA_BB_CC_DD_EE_FF.1",
+    "node.description": "d91",
+    "device.bus": "bluetooth",
+    "device.profile.name": "a2dp-sink"
+   }
+  }
+ },
+ {
+  "id": 92,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "props": {
+    "media.class": "Audio/Sink",
+    "node.name": "alsa_output.usb-Dock-00.analog-stereo",
+    "node.description": "d92",
+    "device.bus": "usb",
+    "device.profile.name": "analog-stereo"
+   }
+  }
+ },
+ {
+  "id": 93,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "props": {
+    "media.class": "Audio/Sink",
+    "node.name": "easyeffects_sink",
+    "node.description": "d93"
+   }
+  }
+ },
+ {
+  "id": 94,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "props": {
+    "media.class": "Audio/Source",
+    "node.name": "alsa_input.pci-0000_80_1f.3.analog-stereo",
+    "node.description": "d94",
+    "device.bus": "pci",
+    "device.profile.name": "analog-stereo"
+   }
+  }
+ },
+ {
+  "id": 95,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "props": {
+    "media.class": "Audio/Sink",
+    "node.name": "-evil sink; rm -rf",
+    "node.description": "d95",
+    "device.bus": "pci",
+    "device.profile.name": "analog-stereo"
+   }
+  }
+ }
+]

@@ -1,0 +1,10 @@
+id 89, type PipeWire:Interface:Node
+    alsa.card = "1"
+    api.alsa.path = "front:1"
+    audio.channels = "2"
+    device.bus = "pci"
+  * device.id = "82"
+  * media.class = "Audio/Sink"
+  * node.description = "Built-in Audio Analog Stereo"
+  * node.name = "alsa_output.pci-0000_80_1f.3.analog-stereo"
+    node.nick = "ALC257 Analog"

@@ -4,7 +4,7 @@
 //!
 //! TDD Red scaffolding: the public API is declared as the spec fixes it and returns wrong
 //! values on purpose; the behaviour is implemented in Phase 4. The scripted sink and the
-//! manual clock behind the `mock-audio` feature are the test seam of the spec (section
+//! manual clock behind the `mock-audio` feature are the test seam of the spec (sections
 //! 3.4, 3.5) and are complete.
 
 #![forbid(unsafe_code)]

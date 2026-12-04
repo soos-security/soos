@@ -22,6 +22,9 @@ tracing = { workspace = true }
 [dev-dependencies]
 tempfile = { workspace = true }
 proptest = "1"
+# The scripted sink and manual clock are in the crate behind `mock-audio`; the integration tests
+# need them on a plain `cargo test -p soos-ring` (never a normal dependency).
+soos-ring = { path = ".", features = ["mock-audio"] }
 
 [lints]
 workspace = true
