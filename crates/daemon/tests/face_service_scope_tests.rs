@@ -244,17 +244,83 @@ fn lost_mode_request(uid: u32) -> Request {
 // DIPC-04 (GitHub #512): `[auth] elevation` policy.
 // ---------------------------------------------------------------------------
 
-/// With the shipped default (`Allow`), a `sudo` `Auth` is byte-identical to today: it reaches
-/// the match and is allowed.
+/// The seven privilege-granting service names of the owner ruling (ADR 2026-12-03): every
+/// canonical name plus its aliases.
+const ELEVATION_SERVICE_NAMES: [&str; 7] = [
+    "sudo",
+    "sudo-i",
+    "su",
+    "su-l",
+    "runuser",
+    "runuser-l",
+    "polkit-1",
+];
+
+/// The shipped default (what `ElevationPolicy::default()` and `AuthConfig::default()` give,
+/// the policy of every daemon without an `[auth]` table) refuses face for every
+/// privilege-granting service and every alias, before any match: face is opt-in there.
 #[tokio::test]
-async fn test_dipc04_allow_default_lets_sudo_through() {
+async fn test_dipc04_shipped_default_refuses_every_elevation_service() {
+    assert_eq!(AuthConfig::default().elevation, ElevationPolicy::Deny);
+    let fx = fixture(ElevationPolicy::default(), None, always_not_locked).await;
+    for service in ELEVATION_SERVICE_NAMES {
+        let resp = send(&fx, auth_request(fx.uid, service)).await;
+        assert_eq!(resp.verdict, Verdict::Unavailable, "service `{service}`");
+        assert_eq!(
+            resp.reason_class,
+            ReasonClass::PolicyRefused,
+            "service `{service}`"
+        );
+    }
+}
+
+/// The shipped default leaves non-privilege services (lock screens, display managers,
+/// console login) answering face exactly as before.
+#[tokio::test]
+async fn test_dipc04_shipped_default_does_not_affect_non_elevation_services() {
+    let fx = fixture(ElevationPolicy::default(), None, always_not_locked).await;
+    for service in ["swaylock", "gdm-password", "login"] {
+        let resp = send(&fx, auth_request(fx.uid, service)).await;
+        assert_eq!(resp.verdict, Verdict::Allow, "service `{service}`");
+        assert_eq!(
+            resp.reason_class,
+            ReasonClass::FaceMatch,
+            "service `{service}`"
+        );
+    }
+}
+
+/// The escape hatch: an owner who wrote `[auth] elevation = "allow"` gets face for every
+/// privilege-granting service again, a `sudo` `Auth` reaches the match and is allowed.
+#[tokio::test]
+async fn test_dipc04_explicit_allow_lets_every_elevation_service_through() {
     let fx = fixture(ElevationPolicy::Allow, None, always_not_locked).await;
+    for service in ELEVATION_SERVICE_NAMES {
+        let resp = send(&fx, auth_request(fx.uid, service)).await;
+        assert_eq!(resp.verdict, Verdict::Allow, "service `{service}`");
+        assert_eq!(
+            resp.reason_class,
+            ReasonClass::FaceMatch,
+            "service `{service}`"
+        );
+    }
+}
+
+/// The escape hatch end to end: the TOML an owner copies from `Docs/DAEMON.md`, parsed by the
+/// real config loader, wired through `with_auth_config` exactly as `main.rs` does, turns a
+/// refused `sudo` into an allowed one.
+#[tokio::test]
+async fn test_dipc04_documented_toml_example_reenables_sudo() {
+    let config =
+        soos_daemon::config::DaemonConfig::from_toml_str("[auth]\nelevation = \"allow\"\n")
+            .unwrap();
+    let fx = fixture(config.auth.elevation, None, always_not_locked).await;
     let resp = send(&fx, auth_request(fx.uid, "sudo")).await;
     assert_eq!(resp.verdict, Verdict::Allow);
     assert_eq!(resp.reason_class, ReasonClass::FaceMatch);
 }
 
-/// With `Deny`, a `sudo` `Auth` is refused before any match, with `PolicyRefused`.
+/// With an explicit `Deny`, a `sudo` `Auth` is refused before any match, with `PolicyRefused`.
 #[tokio::test]
 async fn test_dipc04_deny_refuses_sudo() {
     let fx = fixture(ElevationPolicy::Deny, None, always_not_locked).await;

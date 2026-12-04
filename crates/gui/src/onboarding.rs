@@ -87,10 +87,11 @@ impl Feature {
     pub fn explanation(self) -> &'static str {
         match self {
             Self::FaceUnlock => {
-                "soos checks your face with the camera when you log in, unlock the screen or \
-                 run sudo. Your password always remains accepted as a fallback, and a failed or \
-                 unavailable check never blocks it. A per-service switch \
-                 (/etc/soos/<service>.disable) can still turn it off for one service."
+                "soos checks your face with the camera when you log in or unlock the screen. \
+                 It is off for sudo, su and polkit unless you turn it on with [auth] elevation \
+                 = \"allow\" in /etc/soos/daemon.toml. Your password always remains accepted as \
+                 a fallback, and a failed or unavailable check never blocks it. A per-service \
+                 switch (/etc/soos/<service>.disable) can still turn it off for one service."
             }
             Self::PresenceUnlock => {
                 "While your session is locked, soos-daemon looks for your face every few \

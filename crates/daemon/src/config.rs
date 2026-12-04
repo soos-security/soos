@@ -319,30 +319,41 @@ impl Default for PipelineConfig {
 /// `[auth]` face policy for privilege-granting PAM services (security review 2026-11-10,
 /// DIPC-04 / GitHub #512).
 ///
-/// **Owner decision boundary** (GitHub #486): the review recommends `Deny`, but the recorded
-/// owner decision (ADR 2026-09-30 "Local Session Binding for Facial `Auth`") keeps face
-/// enabled for `sudo`; the owner has not ruled on changing it, so [`DEFAULT_ELEVATION_POLICY`]
-/// stays `Allow` and this type only ships the mechanism.
+/// **Privilege-granting services are opt-in** (owner ruling, ADR 2026-12-03 "Face Is Opt-In
+/// For Privilege-Granting Services", GitHub #512): [`DEFAULT_ELEVATION_POLICY`] is `Deny`, so
+/// `sudo`, `sudo-i`, `su`, `su-l`, `runuser`, `runuser-l` and `polkit-1` do not accept a face
+/// verdict until the owner writes `[auth] elevation = "allow"` in `daemon.toml`. `sudo`
+/// suppresses PAM module output, so an `Allow` default lets any process running as the user
+/// obtain a silent root while the owner looks at the screen (attack chain CH-LOCAL-02).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ElevationPolicy {
-    /// Face answers `sudo`, `su`, `runuser` and `polkit-1` (and their aliases) exactly as
-    /// before.
-    #[default]
+    /// Face answers `sudo`, `su`, `runuser` and `polkit-1` (and their aliases). Opt-in only.
     Allow,
     /// The daemon refuses every face `Auth` whose canonical service is a privilege-granting
-    /// service, before the rate-limit reservation and before any camera wake.
+    /// service, before the rate-limit reservation and before any camera wake. This is the
+    /// shipped default.
+    #[default]
     Deny,
 }
 
-/// The shipped default of [`AuthConfig::elevation`]. Changing this one constant is the whole
-/// of the owner's ruling on DIPC-04 / GitHub #512 (see `AI/DECISIONS.md`).
-pub const DEFAULT_ELEVATION_POLICY: ElevationPolicy = ElevationPolicy::Allow;
+/// The shipped default of [`AuthConfig::elevation`]: `Deny` (owner ruling on DIPC-04 /
+/// GitHub #512, see `AI/DECISIONS.md` ADR 2026-12-03). It must stay equal to
+/// `ElevationPolicy::default()`; `auth_elevation_config_tests.rs` asserts it.
+pub const DEFAULT_ELEVATION_POLICY: ElevationPolicy = ElevationPolicy::Deny;
 
 /// `[auth]` table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuthConfig {
     /// Face policy for privilege-granting PAM services.
     pub elevation: ElevationPolicy,
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            elevation: DEFAULT_ELEVATION_POLICY,
+        }
+    }
 }
 
 /// Global daemon configuration.
@@ -568,7 +579,7 @@ struct DaemonConfigFile {
 /// `[auth]` table (GitHub #486/#512): face policy for privilege-granting PAM services.
 #[derive(Debug, Deserialize)]
 struct AuthConfigFile {
-    /// `"allow"` (default) or `"deny"`, ASCII case-insensitive. Any other value is a hard
+    /// `"deny"` (default) or `"allow"` (opt-in), ASCII case-insensitive. Any other value is a hard
     /// config error at load time (never a silent default and never a silent fail-closed
     /// surprise), parsed by [`parse_elevation_policy`].
     elevation: Option<String>,

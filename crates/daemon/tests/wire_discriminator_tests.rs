@@ -153,7 +153,7 @@ async fn test_204_tagged_auth_request_is_served_as_request() {
         .expect("connect");
     let mut req = status_request(3);
     req.kind = RequestKind::Auth;
-    req.service = "sudo".into();
+    req.service = "swaylock".into();
     req.deadline_monotonic_ns = u64::MAX;
     send(&mut client, &encode_request(&req).expect("encode")).await;
     let frame = read_frame(&mut client).await.expect("auth response");
@@ -177,7 +177,7 @@ async fn test_204_tagged_event_is_consumed_without_response() {
         kind: EventKind::PasswordFailed,
         request_id: None,
         uid: Some(nix::unistd::getuid().as_raw()),
-        service: "sudo".into(),
+        service: "swaylock".into(),
         timestamp_monotonic_ns: 1,
     };
     send(&mut client, &encode_event(&event).expect("encode")).await;

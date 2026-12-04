@@ -420,7 +420,7 @@ fn request(kind: RequestKind, uid: u32, tag: u8, deadline_monotonic_ns: u64) -> 
         kind,
         request_id: [tag; 32],
         uid_hint: uid,
-        service: "sudo".into(),
+        service: "swaylock".into(),
         deadline_monotonic_ns,
     }
 }

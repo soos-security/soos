@@ -448,7 +448,7 @@ impl ConnectionDispatcher {
     }
 
     /// Replaces the `[auth]` face policy (DIPC-04 / GitHub #512). `soos-daemon` wires
-    /// `config.auth`; tests default to [`AuthConfig::default`] (`Allow`, today's behaviour).
+    /// `config.auth`; tests default to [`AuthConfig::default`] (`Deny`, the shipped default).
     #[must_use]
     pub fn with_auth_config(mut self, auth: AuthConfig) -> Self {
         self.auth = auth;
@@ -1335,11 +1335,12 @@ impl ConnectionDispatcher {
         }
 
         // Step 6f: Elevation policy (security review 2026-11-10, DIPC-04 / GitHub #512). With
-        // the shipped default (`[auth] elevation = "allow"`, `AI/DECISIONS.md` ADR 2026-09-30)
-        // this clause never fires: byte-identical to the behaviour before this batch. An
-        // administrator who opts into `"deny"` refuses every face `Auth` whose canonical
-        // service (aliases included, GitHub #560) grants privilege, before any pipeline
-        // step. This check is additive-only: it can never grant what the local-session and
+        // the shipped default (`[auth] elevation = "deny"`, owner ruling, `AI/DECISIONS.md`
+        // ADR 2026-12-03) every face `Auth` whose canonical service (aliases included, GitHub
+        // #560, one table shared with the PAM module) grants privilege is refused before any
+        // pipeline step: the daemon is the trust boundary, a caller that sets `service`
+        // itself gains nothing. Only an owner who wrote `elevation = "allow"` reaches the
+        // match. This check is additive-only: it can never grant what the local-session and
         // SO_PEERCRED checks above did not already allow (see §7 of
         // `AI/architect_spec_face_service_scope.md`).
         if req.kind == RequestKind::Auth
@@ -1352,7 +1353,8 @@ impl ConnectionDispatcher {
                     service = %req.service,
                     suppressed,
                     "[auth] elevation = deny refuses face authentication for a privilege-\
-                     granting service; password fallback"
+                     granting service; password fallback (set [auth] elevation = \"allow\" \
+                     in daemon.toml to opt in)"
                 );
             });
             let encoded = self.build_response(

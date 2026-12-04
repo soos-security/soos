@@ -1,6 +1,7 @@
 //! Contract tests for the `[auth] elevation` table (security review 2026-11-10, DIPC-04 /
-//! GitHub #512): default is `"allow"` (today's behaviour, owner decision pending), `"deny"`
-//! opts in, any other value is a hard config error at load time, never a silent default.
+//! GitHub #512): the default is `"deny"` (owner ruling, ADR 2026-12-03: privilege-granting
+//! services are opt-in), `"allow"` opts in, any other value is a hard config error at load
+//! time, never a silent default.
 
 #![allow(
     clippy::unwrap_used,
@@ -28,13 +29,15 @@ fn accepted(toml: &str) -> DaemonConfig {
         .unwrap_or_else(|e| panic!("`{toml}` must be accepted, got {e:?}"))
 }
 
-/// The shipped default equals the owner's recorded decision (ADR 2026-09-30): face is not
-/// scoped away from `sudo` until the owner rules otherwise.
+/// The shipped default is the owner's ruling (ADR 2026-12-03): face is scoped away from
+/// `sudo`, `su`, `runuser` and `polkit-1` until the owner opts in. The constant, the enum's
+/// own default and the config default must all agree.
 #[test]
-fn test_dipc04_default_is_allow() {
-    assert_eq!(DEFAULT_ELEVATION_POLICY, ElevationPolicy::Allow);
+fn test_dipc04_default_is_deny() {
+    assert_eq!(DEFAULT_ELEVATION_POLICY, ElevationPolicy::Deny);
+    assert_eq!(ElevationPolicy::default(), DEFAULT_ELEVATION_POLICY);
     let config = DaemonConfig::default();
-    assert_eq!(config.auth.elevation, ElevationPolicy::Allow);
+    assert_eq!(config.auth.elevation, ElevationPolicy::Deny);
 }
 
 /// An absent file, an empty file and an empty `[auth]` table all give the default.
@@ -42,11 +45,11 @@ fn test_dipc04_default_is_allow() {
 fn test_dipc04_absent_or_empty_gives_the_default() {
     for toml in ["", "[auth]\n"] {
         let config = accepted(toml);
-        assert_eq!(config.auth.elevation, ElevationPolicy::Allow, "`{toml}`");
+        assert_eq!(config.auth.elevation, ElevationPolicy::Deny, "`{toml}`");
     }
 }
 
-/// `"deny"` opts in, ASCII case-insensitively.
+/// `"deny"` is accepted ASCII case-insensitively (an explicit no-op: it is the default).
 #[test]
 fn test_dipc04_deny_is_accepted_case_insensitively() {
     for raw in ["deny", "Deny", "DENY", "DeNy"] {
@@ -56,7 +59,7 @@ fn test_dipc04_deny_is_accepted_case_insensitively() {
     }
 }
 
-/// `"allow"` is accepted case-insensitively too (an explicit no-op).
+/// `"allow"` is the opt-in, accepted ASCII case-insensitively.
 #[test]
 fn test_dipc04_allow_is_accepted_case_insensitively() {
     for raw in ["allow", "Allow", "ALLOW"] {
