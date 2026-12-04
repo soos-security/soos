@@ -93,3 +93,119 @@ impl ToolRunner for ScriptedRunner {
         (self.responder)(tool, args)
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Supervisor rig: ManualClock + MockSink + a restore file in a private temp directory.
+// ---------------------------------------------------------------------------------------------
+
+use std::os::unix::fs::MetadataExt;
+use std::time::{Duration, Instant};
+
+use soos_ring::mock::{Call, MockHandle, MockSink};
+use soos_ring::{
+    Level, ManualClock, RestoreFile, RingControl, RingObserver, RingPhase, RingRequest,
+    RingSupervisor,
+};
+use tempfile::TempDir;
+
+pub const INTERNAL_NAME: &str = "alsa_output.pci-0000_80_1f.3.analog-stereo";
+pub const BLUETOOTH_NAME: &str = "bluez_output.AA_BB_CC_DD_EE_FF.1";
+/// Level and mute every mock sink starts with: the state the ring must give back.
+pub fn original() -> (Level, bool) {
+    (Level::Uniform { milli: 420 }, true)
+}
+
+pub fn req(volume: u64, duration_s: u64) -> RingRequest {
+    RingRequest::new(volume, duration_s).unwrap()
+}
+
+#[derive(Clone, Default)]
+pub struct Recorder(pub Arc<Mutex<Vec<RingPhase>>>);
+
+impl RingObserver for Recorder {
+    fn phase_changed(&mut self, phase: RingPhase) {
+        self.0.lock().unwrap().push(phase);
+    }
+}
+
+pub struct Rig {
+    pub clock: Arc<ManualClock>,
+    pub handle: MockHandle,
+    pub sup: Arc<RingSupervisor>,
+    pub dir: TempDir,
+    pub restore: RestoreFile,
+    pub phases: Recorder,
+}
+
+pub fn dir_uid(dir: &std::path::Path) -> u32 {
+    std::fs::metadata(dir).unwrap().uid()
+}
+
+pub fn build(default: SinkInfo, all: Vec<SinkInfo>) -> Rig {
+    let (sink, handle) = MockSink::new(default, all, original());
+    let dir = tempfile::tempdir().unwrap();
+    let restore = RestoreFile::in_dir(dir.path().to_path_buf(), dir_uid(dir.path()));
+    let clock = ManualClock::new();
+    let phases = Recorder::default();
+    let sup = Arc::new(RingSupervisor::spawn_with_clock(
+        sink,
+        Box::new(phases.clone()),
+        restore.clone(),
+        clock.clone(),
+    ));
+    Rig { clock, handle, sup, dir, restore, phases }
+}
+
+/// The owner's host: the internal card is the default.
+pub fn rig() -> Rig {
+    build(internal(), vec![internal()])
+}
+
+/// A Bluetooth default plus the internal card and the HDMI function.
+pub fn rig_bluetooth() -> Rig {
+    build(bluetooth(), vec![bluetooth(), internal(), hdmi()])
+}
+
+/// Polls `cond` in real time (2 ms steps, 10 s ceiling); the ceiling only turns a hang into a
+/// failure, it is never the thing under test.
+pub fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !cond() {
+        assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for: {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+impl Rig {
+    pub fn wait_idle(&self) {
+        wait_until("phase Idle", || self.sup.phase() == RingPhase::Idle);
+    }
+
+    /// Like `wait_idle`, advancing the virtual clock in retry-sized steps (a restore retry may
+    /// wait on the clock).
+    pub fn settle(&self) {
+        let start = Instant::now();
+        while self.sup.phase() != RingPhase::Idle {
+            assert!(start.elapsed() < Duration::from_secs(10), "never settled to Idle");
+            self.clock.advance(Duration::from_millis(250));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    pub fn level(&self, name: &str) -> (Level, bool) {
+        self.handle.level_of(name).unwrap()
+    }
+
+    pub fn calls(&self) -> Vec<Call> {
+        self.handle.calls()
+    }
+
+    pub fn start_ok(&self, volume: u64, duration_s: u64) {
+        let started = self.sup.start(req(volume, duration_s));
+        assert!(started.is_ok(), "start must succeed, got {started:?}");
+    }
+
+    pub fn weak(&self) -> std::sync::Weak<RingSupervisor> {
+        Arc::downgrade(&self.sup)
+    }
+}

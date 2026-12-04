@@ -1,0 +1,47 @@
+//! The clock seam (spec section 3.5, finding 3): `SystemClock` and the virtual `ManualClock`.
+
+
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use soos_ring::{Clock, ClockTime, ManualClock, Signal, SystemClock};
+
+#[test]
+fn test_rng_manual_clock_starts_at_zero_and_moves_only_on_advance() {
+    let clock = ManualClock::new();
+    assert_eq!(clock.now(), ClockTime(Duration::ZERO));
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(clock.now(), ClockTime(Duration::ZERO), "real time must not move a virtual clock");
+    clock.advance(Duration::from_secs(5));
+    assert_eq!(clock.now(), ClockTime(Duration::from_secs(5)));
+    clock.advance(Duration::from_millis(250));
+    assert_eq!(clock.now(), ClockTime(Duration::from_millis(5250)));
+}
+
+#[test]
+fn test_rng_manual_clock_wait_returns_false_once_virtual_time_passed() {
+    let clock = ManualClock::new();
+    let waiter = {
+        let clock = Arc::clone(&clock);
+        std::thread::spawn(move || clock.wait_signal(&Signal::default(), Duration::from_secs(10)))
+    };
+    // Advance in steps, even after the waiter blocked: it must always observe the move.
+    for _ in 0..5 {
+        std::thread::sleep(Duration::from_millis(5));
+        clock.advance(Duration::from_secs(2));
+    }
+    assert!(!waiter.join().unwrap(), "the timeout elapsed on the virtual clock");
+}
+
+#[test]
+fn test_rng_system_clock_is_monotonic_and_really_waits() {
+    let clock = SystemClock;
+    let a = clock.now();
+    std::thread::sleep(Duration::from_millis(20));
+    let b = clock.now();
+    assert!(b >= ClockTime(a.0 + Duration::from_millis(20)), "{a:?} then {b:?}");
+    let t = Instant::now();
+    assert!(!clock.wait_signal(&Signal::default(), Duration::from_millis(30)));
+    assert!(t.elapsed() >= Duration::from_millis(30), "wait_signal must wait the timeout");
+}
