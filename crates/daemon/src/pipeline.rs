@@ -179,11 +179,14 @@ pub fn current_unix_nanos() -> Result<u64, DaemonError> {
 pub fn build_face_backoff_store(
     config: &crate::config::PipelineConfig,
 ) -> std::sync::Arc<crate::backoff_store::FaceBackoffStore> {
-    std::sync::Arc::new(crate::backoff_store::FaceBackoffStore::open(
-        std::path::Path::new(crate::backoff_store::DEFAULT_STATE_DIR),
-        config.face_backoff,
-        current_unix_nanos().unwrap_or(0),
-    ))
+    std::sync::Arc::new(
+        crate::backoff_store::FaceBackoffStore::open(
+            std::path::Path::new(crate::backoff_store::DEFAULT_STATE_DIR),
+            config.face_backoff,
+            current_unix_nanos().unwrap_or(0),
+        )
+        .with_password_required_after(config.face_backoff_password_required_vetoes),
+    )
 }
 
 /// Retrieves monotonic nanoseconds from the specified POSIX clock identifier.

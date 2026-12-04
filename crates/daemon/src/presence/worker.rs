@@ -16,6 +16,7 @@ use super::account::{AccountGuard, AccountRefusal, AccountState, UserName};
 use super::config::PresenceConfig;
 use super::display::{DisplayProbe, DisplayState};
 use super::logind::{LogindSessionState, PresenceLogind, PresenceLogindError, SessionId};
+use super::period::{Outcome as PeriodOutcome, PeriodLedger, Summary as PeriodSummary};
 use super::switch::PresenceSwitch;
 use super::tracker::{select_candidate, LockEntry, LockTracker};
 use super::{
@@ -91,6 +92,9 @@ pub enum SkipReason {
     /// The owner is in the escalating presentation-attack back-off cool-down
     /// (GitHub #507, #515).
     FaceBackoff,
+    /// Presence stopped scanning this lock period after too many presentation-attack vetoes:
+    /// the password is required until the session is next locked (GitHub #515).
+    PeriodVetoCap,
 }
 
 impl SkipReason {
@@ -120,6 +124,7 @@ impl SkipReason {
             Self::ShuttingDown => "shutting_down",
             Self::CameraTrustSuspended => "camera_trust_suspended",
             Self::FaceBackoff => "face_backoff",
+            Self::PeriodVetoCap => "period_veto_cap",
         }
     }
 }
@@ -188,6 +193,33 @@ impl Drop for InFlight {
     }
 }
 
+/// Logs one lock-period summary: counts only, never a frame, embedding, score or user name
+/// (GitHub #515). A period with a presentation-attack veto is a warning, otherwise `info`.
+fn log_period_summary(summary: &PeriodSummary) {
+    let PeriodSummary {
+        uid,
+        spoof_vetoes,
+        no_matches,
+        capped,
+        ended,
+    } = *summary;
+    if spoof_vetoes > 0 {
+        warn!(
+            uid,
+            spoof_vetoes,
+            no_matches,
+            capped,
+            ended,
+            "Presence lock period summary; the password is required once the cap is reached"
+        );
+    } else {
+        info!(
+            uid,
+            spoof_vetoes, no_matches, capped, ended, "Presence lock period summary"
+        );
+    }
+}
+
 /// Converts milliseconds to nanoseconds, saturating.
 const fn ms_to_ns(ms: u64) -> u64 {
     ms.saturating_mul(1_000_000)
@@ -242,6 +274,8 @@ pub struct PresenceWorker<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> {
     /// Escalating per-UID presentation-attack back-off, shared with the dispatcher
     /// (GitHub #507, #515).
     face_backoff: Arc<FaceBackoffStore>,
+    /// Counts of non-unlocking scans per lock period: the cap and the summary (GitHub #515).
+    periods: PeriodLedger,
 }
 
 impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> std::fmt::Debug
@@ -297,6 +331,7 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             // overrides it with a real, persisted store through
             // `with_face_backoff_store`/`crate::pipeline::build_face_backoff_store`.
             face_backoff: Arc::new(FaceBackoffStore::new_in_memory(FaceBackoffConfig::default())),
+            periods: PeriodLedger::default(),
         }
     }
 
@@ -651,6 +686,15 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         if let Err(reason) = self.tracker.observe(now_ns, &snapshot) {
             return self.skip(reason);
         }
+        // Lock periods that ended report their final counts and are forgotten (GitHub #515).
+        let ended = {
+            let tracker = &self.tracker;
+            self.periods
+                .retain_live(|id, epoch| tracker.get(id).is_some_and(|entry| entry.epoch == epoch))
+        };
+        for summary in ended {
+            log_period_summary(&summary);
+        }
         for id in self.tracker.expire_unconfirmed_unlocks(now_ns) {
             warn!(
                 session_id = id.as_str(),
@@ -664,6 +708,16 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         let due = self
             .tracker
             .due(now_ns, self.config.lock_grace, self.config.scan_interval);
+        // A lock period that reached the spoof-veto cap is not scanned again (GitHub #515),
+        // before any template read, camera wake or attempt.
+        let due_before_cap = due.len();
+        let due: Vec<(SessionId, LockEntry)> = due
+            .into_iter()
+            .filter(|(id, entry)| !self.periods.is_capped(id, entry.epoch))
+            .collect();
+        if due.is_empty() && due_before_cap > 0 {
+            return self.skip(SkipReason::PeriodVetoCap);
+        }
         if due.is_empty() {
             let reason = if self.tracker.any_in_grace(now_ns, self.config.lock_grace) {
                 SkipReason::InGrace
@@ -749,7 +803,24 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         self.last_scan_started_ns = Some(attempt_ns);
         let published = self.lock_state.begin_scan(candidate.entry.uid, attempt_ns);
         let target_uid = candidate.entry.uid;
+        let period_key = (candidate.id.clone(), candidate.entry.epoch);
         let outcome = self.scan(candidate, camera_epoch).await;
+        // GitHub #515: count the non-unlocking outcomes of this lock period. Only a
+        // presentation-attack veto counts toward the cap, never a non-match (caveat G202-01).
+        let counted = match &outcome {
+            ScanOutcome::SpoofVetoed => Some(PeriodOutcome::SpoofVetoed),
+            ScanOutcome::NoMatch => Some(PeriodOutcome::NoMatch),
+            _ => None,
+        };
+        if let Some(counted) = counted {
+            let at_ns = (self.clock_fn)().unwrap_or(attempt_ns);
+            if let Some(summary) =
+                self.periods
+                    .record(&period_key.0, period_key.1, target_uid, counted, at_ns)
+            {
+                log_period_summary(&summary);
+            }
+        }
         if outcome == ScanOutcome::SpoofVetoed {
             // GitHub #507, #515: a presentation-attack veto on the presence path arms the
             // same escalating back-off as the PAM path, on the blocking pool.

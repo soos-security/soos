@@ -42,6 +42,12 @@ impl FaceBackoffConfig {
     pub const DEFAULT_DECAY_NS: u64 = 3_600_000_000_000;
     /// Maximum number of UIDs tracked at once (default: 1024).
     pub const DEFAULT_MAX_TRACKED_UIDS: usize = 1024;
+    /// Charged spoof vetoes (vetoes beyond `free_vetoes`) after which a UID leaves the
+    /// time-bounded cool-down ladder for the terminal "password required" state (default: 7,
+    /// so the 10th veto with the default 3 free ones; owner ruling of 2026-12-03 on #507).
+    /// Not a field of [`FaceBackoffConfig`]; applied with
+    /// [`FaceBackoff::with_password_required_after`].
+    pub const DEFAULT_PASSWORD_REQUIRED_VETOES: u32 = 7;
 }
 
 impl Default for FaceBackoffConfig {
@@ -81,14 +87,23 @@ pub struct FaceBackoffEntry {
 ///
 /// Counts **spoof vetoes**, never non-matches, no-face captures or empty-room presence
 /// scans: a passer-by, an empty room and the owner's own failed match can never arm it
-/// (fix-design caveat `G202-01`). The escalation is a time-bounded cool-down that always
-/// expires by itself, never a lockout: the password path is untouched and face comes back
-/// without any reset signal, so no peer can either lock the owner out or forge a reset.
+/// (fix-design caveat `G202-01`). The escalation is a time-bounded cool-down ladder that
+/// expires by itself; only when [`Self::with_password_required_after`] is set does it end in
+/// a terminal "password required" state that only [`Self::reset_uid`] clears (the daemon
+/// calls it for a root peer's `PasswordSucceeded` event and nowhere else, so no
+/// unprivileged peer can forge a reset). The password path is never touched.
 #[derive(Debug, Clone)]
 pub struct FaceBackoff {
     config: FaceBackoffConfig,
     entries: BTreeMap<u32, FaceBackoffEntry>,
+    /// Charged vetoes after which a UID needs a password (`None`: never; the bounded ladder
+    /// only). See [`Self::with_password_required_after`].
+    password_required_after: Option<u32>,
 }
+
+/// `cooldown_until_unix_ns` marker of the terminal "password required" state: a cool-down
+/// that never ends by itself.
+const PASSWORD_REQUIRED_UNTIL: u64 = u64::MAX;
 
 impl FaceBackoff {
     /// Constructs a new, empty back-off. `max_cooldown_ns` smaller than `base_cooldown_ns`
@@ -103,7 +118,38 @@ impl FaceBackoff {
         Self {
             config,
             entries: BTreeMap::new(),
+            password_required_after: None,
         }
+    }
+
+    /// Enables the terminal "password required" state (owner ruling of 2026-12-03 on #507):
+    /// once a UID has `charged_vetoes` charged spoof vetoes (vetoes beyond `free_vetoes`), face
+    /// stays refused for it with no expiry and no decay until [`Self::reset_uid`]. The
+    /// escalation ladder before that point is unchanged. `0` disables the state again and
+    /// drops every terminal entry already loaded (an operator who turns the feature off must
+    /// not stay locked out by a stale file).
+    ///
+    /// Only spoof vetoes ever reach this type (caveat `G202-01`), and the reset is the
+    /// caller's to authorize: the daemon accepts it only from a root peer after a real
+    /// password success.
+    #[must_use]
+    pub fn with_password_required_after(mut self, charged_vetoes: u32) -> Self {
+        if charged_vetoes == 0 {
+            self.password_required_after = None;
+            self.entries
+                .retain(|_, entry| entry.cooldown_until_unix_ns != PASSWORD_REQUIRED_UNTIL);
+        } else {
+            self.password_required_after = Some(charged_vetoes);
+        }
+        self
+    }
+
+    /// Whether `uid` is in the terminal "password required" state (see
+    /// [`Self::with_password_required_after`]).
+    #[must_use]
+    pub fn password_required(&self, uid: u32, now_unix_ns: u64) -> bool {
+        self.entry(uid, now_unix_ns)
+            .is_some_and(|entry| entry.cooldown_until_unix_ns == PASSWORD_REQUIRED_UNTIL)
     }
 
     /// Access the (possibly clamped, see [`Self::new`]) configuration.
@@ -122,8 +168,10 @@ impl FaceBackoff {
     /// Whether `entry`'s last veto is older than `decay_ns` as of `now_unix_ns` (strictly
     /// older: an elapsed time exactly equal to `decay_ns` is not yet decayed, so
     /// `decay_ns == u64::MAX` can never be reached by any finite elapsed time).
+    /// A terminal "password required" entry never decays: only a reset ends it.
     fn is_decayed(&self, entry: &FaceBackoffEntry, now_unix_ns: u64) -> bool {
-        now_unix_ns.saturating_sub(entry.last_veto_unix_ns) > self.config.decay_ns
+        entry.cooldown_until_unix_ns != PASSWORD_REQUIRED_UNTIL
+            && now_unix_ns.saturating_sub(entry.last_veto_unix_ns) > self.config.decay_ns
     }
 
     /// Current entry of a UID, decay applied (a physically present but decayed entry reads
@@ -188,6 +236,10 @@ impl FaceBackoff {
             now_unix_ns.max(entry.last_veto_unix_ns)
         });
 
+        let charged = new_vetoes.saturating_sub(self.config.free_vetoes);
+        let terminal = self
+            .password_required_after
+            .is_some_and(|threshold| charged >= threshold);
         let cooldown_ns = if new_vetoes <= self.config.free_vetoes {
             0
         } else {
@@ -205,7 +257,9 @@ impl FaceBackoff {
                 .min(self.config.max_cooldown_ns)
         };
 
-        let cooldown_until_unix_ns = if cooldown_ns == 0 {
+        let cooldown_until_unix_ns = if terminal {
+            PASSWORD_REQUIRED_UNTIL
+        } else if cooldown_ns == 0 {
             0
         } else {
             last_veto_unix_ns.saturating_add(cooldown_ns)
@@ -262,13 +316,17 @@ impl FaceBackoff {
     /// Drops entries whose last veto is older than `decay_ns`.
     pub fn prune(&mut self, now_unix_ns: u64) {
         let decay_ns = self.config.decay_ns;
-        self.entries
-            .retain(|_, entry| now_unix_ns.saturating_sub(entry.last_veto_unix_ns) <= decay_ns);
+        self.entries.retain(|_, entry| {
+            entry.cooldown_until_unix_ns == PASSWORD_REQUIRED_UNTIL
+                || now_unix_ns.saturating_sub(entry.last_veto_unix_ns) <= decay_ns
+        });
     }
 
-    /// Clears one UID (used by the explicit administrative reset only, never by IPC).
-    pub fn reset_uid(&mut self, uid: u32) {
-        self.entries.remove(&uid);
+    /// Clears one UID, terminal "password required" state included; returns whether an entry
+    /// was removed. The only way out of the terminal state: the daemon calls it for a root
+    /// peer's `PasswordSucceeded` event and nowhere else.
+    pub fn reset_uid(&mut self, uid: u32) -> bool {
+        self.entries.remove(&uid).is_some()
     }
 
     /// Serializes the live state as the line format of §5. Pure: no I/O.
@@ -320,7 +378,10 @@ impl FaceBackoff {
                     }
                     // Dropped (not counted as malformed): an entry older than decay_ns at
                     // load time is forgotten, exactly as if the UID had never been seen.
-                    if now_unix_ns.saturating_sub(last_veto_unix_ns) > decay_ns {
+                    // A terminal "password required" entry is never forgotten.
+                    if cooldown_until_unix_ns != PASSWORD_REQUIRED_UNTIL
+                        && now_unix_ns.saturating_sub(last_veto_unix_ns) > decay_ns
+                    {
                         continue;
                     }
                     backoff.entries.insert(
