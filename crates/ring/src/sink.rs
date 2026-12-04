@@ -1,5 +1,6 @@
-//! Sink abstraction and value types (spec section 3.4). Red stub for the validated id.
+//! Sink abstraction and value types (spec section 3.4).
 
+use crate::restore_file::Backend;
 use crate::tone::Tone;
 
 pub const MAX_SINKS: usize = 32;
@@ -37,8 +38,19 @@ pub enum AudioError {
 pub struct SinkId(String);
 
 impl SinkId {
-    /// Red stub: accepts everything.
+    /// Byte-wise validation: 1 to 128 bytes of `[A-Za-z0-9._:-]`, no leading `-`.
     pub fn new(text: &str) -> Result<Self, AudioError> {
+        let bytes = text.as_bytes();
+        let charset_ok = bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'));
+        if bytes.is_empty()
+            || bytes.len() > MAX_SINK_ID_LEN
+            || bytes.first() == Some(&b'-')
+            || !charset_ok
+        {
+            return Err(AudioError::BadOutput);
+        }
         Ok(Self(text.to_string()))
     }
 
@@ -84,6 +96,15 @@ pub struct SinkSnapshot {
 }
 
 pub trait AudioSink: Send + 'static {
+    /// The audio family this sink drives; recorded in the restore file.
+    fn backend(&self) -> Backend {
+        Backend::PipeWire
+    }
+
+    /// Hint from a persisted record about which family to use for `resolve` (a sink that
+    /// selects its family lazily honours it; the others ignore it).
+    fn prefer_backend(&mut self, _backend: Backend) {}
+
     fn default_sink(&mut self) -> Result<SinkInfo, AudioError>;
     fn list_sinks(&mut self) -> Result<Vec<SinkInfo>, AudioError>;
     fn snapshot(&mut self, sink: &SinkInfo) -> Result<SinkSnapshot, AudioError>;

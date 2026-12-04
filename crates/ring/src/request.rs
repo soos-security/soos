@@ -1,4 +1,4 @@
-//! Request bounds (spec section 3.1). Red stub: every request is refused.
+//! Request bounds (spec section 3.1). Nothing is clamped: an out-of-range value is refused.
 
 use std::time::Duration;
 
@@ -17,15 +17,26 @@ pub struct RingRequest {
 
 impl RingRequest {
     /// Both values are range-checked; nothing is clamped.
-    pub fn new(_volume_percent: u64, _duration_s: u64) -> Result<Self, RequestError> {
-        Err(RequestError::VolumeOutOfRange)
+    pub fn new(volume_percent: u64, duration_s: u64) -> Result<Self, RequestError> {
+        let volume = u8::try_from(volume_percent)
+            .ok()
+            .filter(|v| (MIN_VOLUME_PERCENT..=MAX_VOLUME_PERCENT).contains(v))
+            .ok_or(RequestError::VolumeOutOfRange)?;
+        let duration = u16::try_from(duration_s)
+            .ok()
+            .filter(|d| (MIN_DURATION_S..=MAX_DURATION_S).contains(d))
+            .ok_or(RequestError::DurationOutOfRange)?;
+        Ok(Self {
+            volume_percent: volume,
+            duration: Duration::from_secs(u64::from(duration)),
+        })
     }
 
     #[must_use]
     pub const fn default_request() -> Self {
         Self {
-            volume_percent: 0,
-            duration: Duration::ZERO,
+            volume_percent: DEFAULT_VOLUME_PERCENT,
+            duration: Duration::from_secs(DEFAULT_DURATION_S as u64),
         }
     }
 
