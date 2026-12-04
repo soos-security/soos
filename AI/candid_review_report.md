@@ -3,7 +3,7 @@
 - **Date**: 2026-12-04
 - **Target Branch**: `fix/presence-lost-mode-v2`
 - **Base (merge-base)**: `origin/main` merge-base
-- **Reviewed-Diff-Fingerprint**: `5c762d12d1dab838e3e427aba48698c7cdd248f07f0f2cb0e70aaa0005e2ecef`
+- **Reviewed-Diff-Fingerprint**: `b8d60a57b9c75bbee83dc5a4242a80b4bc9ea9f1b25bb3b2010017fe8efb0167`
 - **Audited Files**: 46 files (biometric-store presence marker, daemon consensus absence arm and worker, vision scene, enrollment-cli presence commands, remote lost mode client/route/UI, gui onboarding, scripts/setup.sh, invariants tests, docs)
 
 ## 1. Executive Summary
@@ -29,6 +29,14 @@ Marker 0600, create_new, O_NOFOLLOW, fsync dir. Lost-mode reply length bounded b
 scripts/setup.sh: bounded read of authselect.conf, symlink refused, advisory only. PASS.
 ### English-Only Policy
 All added text English. PASS.
+
+### Post-merge note (origin/main a5e412a, PR #690)
+The independent review above covered the diff against `b893040`. Merging `a5e412a` changed the
+fingerprint and required one conflict resolution in `crates/daemon/src/presence/worker.rs`: the
+`PeriodVetoCap` skip reason, the `PeriodLedger` field and its period-end summary of #690 were kept
+next to the `PresenceNotEnabled` skip reason, the `absence_armed` set and its pruning of this change;
+both prune loops run each tick. `soos-daemon` (979 tests), `soos-policy` and `soos-pam` pass after the
+merge, and the `soos-invariants` failure set is unchanged against `a5e412a`.
 
 ## 4. Detailed Findings & Action Items
 - **[SUGGESTION]** Deleting a user's template does not remove the `<uid>.presence-off` marker; harmless (fails closed) but leaves a stale file.
