@@ -1,67 +1,40 @@
 # Plan Evaluation Report
-- **Date**: 2026-12-02
-- **Issue**: GitHub #485 — fix(policy): escalating face back-off and removal of the PAD oracles (part of #477, batch 8)
-- **Branch**: `fix/face-backoff-v2`
-- **Base commit**: `5db968c`
+- **Date**: 2026-12-04
+- **Issue**: GitHub #486 batch 9 findings #516 (DPRS-02), #518 (DPRSC-01), #570 (PPHY-02, remote half), part of #477
+- **Branch**: `fix/presence-lost-mode-v2` (continues the unreviewed draft commit `ad0af2f`, merged with `origin/main` `b893040`)
+- **Plan under evaluation**: the design recorded in walkthrough 291 section 1 and the amendment of 2026-12-03 to ADR "Presence Auto-Unlock Through logind"
 
 ## 1. Coverage Matrix
 
-| Acceptance line / prior finding | Spec element | Status |
+| Owner ruling | Plan element | Status |
 |---|---|---|
-| F1 (pass 1): correct #634 pinning test named | §1 scope table, row `soos-pam/tests/pam_feedback_tests.rs` | Confirmed: `test_feedback_unavailable_and_protocol_error_emit_generic_text` is the one that actually breaks; `pam_handle_tests::test_unavailable_feedback_is_a_single_generic_text` is correctly identified as tolerant and zero-evidence |
-| F2 (pass 1): `FaceBackoffStore::open` directory contract | §2.3 doc comment | Confirmed: mirrors `validate_store_dir`/`create_store_dir` of `crates/biometric-store/src/store.rs` faithfully |
-| F3 (pass 2): self-contradictory error type | §2.3 doc comment, revised | **Resolved** — no `FaceBackoffStoreError` type declared anywhere; `open` stays `-> Self` everywhere it is mentioned (§2.3 signature, §8 test-hook row); fail-soft behaviour reuses the existing file-parse-failure clause coherently |
-| F4 (pass 2): missing test hook for directory rejection | §8 test-hook table | **Resolved** — 4 required tests specified (symlink, world/group-writable, foreign-owner, freshly-missing-dir), each with a concrete, falsifiable assertion |
-| MINOR: `store.rs:598` citation | §2.5 prose | **Fixed** → now `store.rs:599-605`, verified byte-exact against current `crates/evidence-store/src/store.rs` |
-| MINOR: ADR title truncated | §7, §10 | **Fixed** → both occurrences now read "Upstream-Parity PAD Crop Geometry and Multi-Scale Fusion", matching `AI/DECISIONS.md:70` |
+| #516: per-user opt-in, default off for NEW enrollments only, existing enrollments never flipped | Marker `<uid>.presence-off`; absent marker = allowed; only `*_with_presence_default` enrollment paths write it; no migration | Covered; upgrade impact stated in the ADR, `Docs/DAEMON.md`, `Docs/ENROLLMENT_CLI.md` and the walkthrough |
+| #516: the absence arm must fail safe in poor light | `frame_scene_usable` (mean luma 40..=230, block spread >= 12) gates every zero-face capture; darkness ends the streak | Covered; mutation-checked test `test_dprs02h_darkness_never_arms_the_absence_signal` |
+| #518: documentation and warning minimum, not the name-based scan | ADR risk (d), `Docs/DAEMON.md`, GUI text, `setup.sh` reads `authselect.conf` for `with-pam-u2f-2fa` | Covered; contract `test_pdc_setup_warns_about_a_second_factor_without_scanning_pam` forbids `pam_u2f`/`pam_yubico`/`pam_oath` names in `setup.sh` |
+| #570: arming from the phone needs a passkey assertion, audited, not clearable by a stolen session | `ChallengePurpose::LostMode`, two routes, audit lines, no clearing route | Covered; `test_pdc_remote_has_no_route_that_clears_lost_mode` |
 
 ## 2. Facts Verified Against Code
 
-| Fact cited by plan | Code location | Actual value | Match |
-|---|---|---|---|
-| `FaceBackoffStoreError` never declared | entire spec (grepped) | No such enum, no `Result` on `open` anywhere; the one textual mention (§2.3) is prose describing a discarded earlier draft | Match |
-| `open(...) -> Self` consistent | §2.3 signature + §8 row | Single signature, repeated consistently, infallible | Match |
-| `store.rs:599-605` is the bare refusal replaced by eviction | `crates/evidence-store/src/store.rs:599-605` | `if used >= per_uid_cap { return Err(EvidenceStoreError::DailyCapExceeded {...}); }` | Match |
-| Mirrors `validate_store_dir`/`create_store_dir` | `crates/biometric-store/src/store.rs:954-999` | Real-dir / not-symlink / root-or-euid-owned / no `FORBIDDEN_STORE_DIR_BITS` (`0o022`) check; `create_store_dir` creates missing dir at `DirBuilder::mode`, re-asserts via `set_permissions` | Match |
-| VERIFICATION_MATRIX stale rows LSF3/PDM3 | `AI/VERIFICATION_MATRIX.md:415,597` | Both rows describe the two-bucket text and cite `test_unavailable_feedback_is_a_single_generic_text` / `test_deny_feedback_is_identical_for_every_reason_class` as verified — exactly as the spec says must be amended | Match |
-| ADR 2026-09-30 full title | `AI/DECISIONS.md:70` | "Upstream-Parity PAD Crop Geometry and Multi-Scale Fusion" | Match |
-| `pad_consensus_tests.rs:113` pins `ConsensusDecision::verdict()` | `crates/policy/tests/pad_consensus_tests.rs` | `Pending(Some(FrameClass::Passing))`/`SpoofVetoed` assertions present (exact line drifted slightly with file edits but the pinning test and its assertions exist as described) | Match |
+| Fact | Location | Match |
+|---|---|---|
+| Daemon accepts `RequestKind::LostMode` from any peer with `uid_hint` equal to the peer UID, so the companion needs no daemon change | `crates/daemon/src/dispatcher.rs` `handle_lost_mode_request` | Match |
+| ADR 2026-12-03 "Owner Rulings on the Batch 9 Review Residuals" keeps the latch machine-wide and lets any socket peer arm it | `AI/DECISIONS.md` | Consistent: the phone route only sends the same arm request; no clear path added |
+| `PresenceConfig` is built with every field in existing tests, so no config key is added; the arm is a builder (`with_absence_arm`) | `crates/daemon/src/presence/worker.rs` | Match |
+| `enroll` / `enroll_if_absent` stay neutral, so existing store tests keep their contract | `crates/biometric-store/src/store.rs` | Match |
 
 ## 3. Pillar Analysis
 
-### Pillar 1 — Architecture & threat model
-- Failure scenario: a rejected `state_dir` silently causes the daemon to refuse starting, locking the owner out of face auth entirely.
-- Result: PASS. §2.3 explicitly rules this out — directory rejection degrades to in-memory-only state, never blocks startup (`G202-01`).
-
-### Pillar 2 — PAM deadline & concurrency
-- Failure scenario: the back-off store's mutex or file I/O blocks the hot path.
-- Result: PASS. §2.3 states `check` is a map lookup under mutex on the hot path; `record_veto` persistence runs on `BlockingTasks`, after response-shaping, never in the PAM crate.
-
-### Pillar 3 — Panic safety & fail-closed
-- Failure scenario: malformed persisted state or a permanently-rejected directory panics the daemon on restart.
-- Result: PASS. §5 "parser allocates nothing per line ... never indexes, so arbitrary bytes cannot panic it (proved by a proptest)"; §2.3 directory failure is logged, not propagated as a panic or `Result::Err`.
-
-### Pillar 4 — Dependencies
-- Failure scenario: new back-off/persistence code pulls Tokio or `ort` into `soos-policy`.
-- Result: PASS. §11.1 explicitly confirms both new policy modules stay in the portable-macOS set; persistence lives in `soos-daemon` precisely because `soos-policy` must stay zero-I/O (§7 last row, §11.1).
-
-### Pillar 5 — Data confidentiality
-- Failure scenario: a rejected, world-writable `state_dir` ends up holding readable per-UID veto history.
-- Result: PASS, closed by F2/F4 together: a rejected directory is never written through (§2.3, and F4's 4 tests explicitly assert "no file appears under the symlink target / rejected dir after a `record_veto`"). Would a wrong implementation that silently follows a symlink or an accepted-anyway `0777` dir pass these tests? No — each of the 3 rejection tests would catch exactly that bug via the "no write-through" assertion.
-
-### Pillar 6 — Test integrity
-- Failure scenario: the #634 fix is TDD-evidenced by a test that would pass unmodified under the old two-bucket design.
-- Result: PASS (resolved by F1 in pass 1, reconfirmed this pass): `test_feedback_unavailable_and_protocol_error_emit_generic_text` is a genuine pinning test on the two-bucket text and will fail under the one-bucket design, giving real Red/Green evidence; `test_unavailable_feedback_is_a_single_generic_text`'s `all.len() <= 2` tolerance is correctly identified as zero-evidence and excluded as the primary proof.
+- Architecture and threat model: PASS. Remote arming only adds a restriction; presence default is opt-in for new users; no PAM path changes.
+- PAM deadline and concurrency: PASS. `pam_soos.so` is untouched; the scene check runs only on the Background (presence) priority inside the inference job.
+- Panic safety and fail-closed: PASS. No `unwrap`/`expect` in production code; an unreadable marker reads as off; an unmeasurable frame is not usable.
+- Dependencies: PASS. No new dependency; `soos-vision` stays free of Tokio.
+- Data confidentiality: PASS. No pixel, embedding or credential is logged; the remote logs a path class and an 8-hex credential fingerprint.
+- Test integrity: PASS with a note. Six exact-list contracts were extended by the new item (never loosened), listed in walkthrough 291 section 6.
 
 ## 4. Findings
 
 None CRITICAL or MAJOR.
 
-- **[MINOR, non-blocking]** The F4 test hooks table does not state the root-conditional pattern the existing idiomatic test (`crates/biometric-store/tests/directory_validation_tests.rs::test_new_ownership_rule_against_effective_uid`) uses for the foreign-owner case (chown to UID 65534 only runs `if euid == 0`; otherwise the foreign-owner branch is simply not exercised). The tester-agent should follow that exact precedent rather than invent a different mechanism (e.g. mocking ownership), to stay consistent with the codebase's established style and to avoid a test that silently can't run as non-root in CI. Non-blocking — the precedent is unambiguous and the spec already names "mirrors `crates/biometric-store/src/store.rs`" as the contract to follow.
-- **[MINOR, non-blocking]** The operational question of a `state_dir` that stays rejected across every daemon restart was reviewed: §2.3 implies `record_veto` re-logs on every failed persistence attempt (not just once at `open`), so the operator gets a recurring signal rather than a single silent warning for the life of the process. This is adequate given `G202-01`'s "never lock the owner out" priority and does not need an escalating-warning mechanism; recorded here only as a reviewed-and-accepted design point, not a required change.
-
-## 5. Verdict
-
-Both MAJOR findings from pass 2 (F3, F4) are fully and coherently resolved, both MINOR nits are fixed, the broader end-to-end consistency pass (scope table, type definitions, error taxonomy, constants, invariants, closed/deferred table) surfaced no stale cross-reference or orphaned concept, and all 6 pillars pass under renewed adversarial scrutiny. This spec has been through 2 full revision cycles with substantiated fixes each time; no new CRITICAL or MAJOR issue was found in this third pass.
+- **[MINOR, accepted]** The absence arm applies to existing enrollments (it is a property of the unlock, not of the opt-in): one behavioural change for users who rely on presence today, documented in the ADR and the PR.
 
 VALIDATION_VERDICT: APPROVED
