@@ -57,9 +57,8 @@ fn test_rng_pulse_parse_list_sinks_bounded_and_fail_closed() {
         parse_list_sinks(&vec![b'x'; MAX_ENUM_OUTPUT_BYTES + 1]),
         Err(AudioError::TooLarge)
     );
-    match parse_list_sinks(b"garbage that is not pactl output") {
-        Ok(v) => assert!(v.is_empty()),
-        Err(_) => {}
+    if let Ok(v) = parse_list_sinks(b"garbage that is not pactl output") {
+        assert!(v.is_empty());
     }
     let mut text = String::new();
     for i in 0..40 {

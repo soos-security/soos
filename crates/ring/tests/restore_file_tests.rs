@@ -1,6 +1,18 @@
 //! Restore record on disk and crash recovery (spec section 8.5, matrix RNG3, RNG15,
 //! invariants RNG-S3 and RNG-S3b).
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::manual_range_contains,
+    reason = "Contractual test suite utilizes direct assertions, unwrap, and indexing"
+)]
+
 mod common;
 
 use std::fs;
@@ -202,7 +214,8 @@ fn test_rng_recover_restores_fresh_file() {
 
 #[test]
 fn test_rng_recover_discards_old_or_malformed_file() {
-    let cases: Vec<(&str, Box<dyn Fn(&Path)>)> = vec![
+    type Corrupt = Box<dyn Fn(&Path)>;
+    let cases: Vec<(&str, Corrupt)> = vec![
         (
             "garbage",
             Box::new(|p| fs::write(p, b"not json at all").unwrap()),

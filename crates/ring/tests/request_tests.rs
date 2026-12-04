@@ -33,7 +33,8 @@ fn test_rng_bound_constants_are_the_owner_decisions() {
 #[test]
 fn test_rng_bounds_table() {
     // (volume, duration, expected)
-    let table: [(u64, u64, Result<(u8, u64), RequestError>); 16] = [
+    type Row = (u64, u64, Result<(u8, u64), RequestError>);
+    let table: [Row; 16] = [
         (1, 5, Ok((1, 5))),
         (100, 120, Ok((100, 120))),
         (50, 30, Ok((50, 30))),

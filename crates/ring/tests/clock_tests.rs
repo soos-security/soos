@@ -1,5 +1,17 @@
 //! The clock seam (spec section 3.5, finding 3): `SystemClock` and the virtual `ManualClock`.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::manual_range_contains,
+    reason = "Contractual test suite utilizes direct assertions, unwrap, and indexing"
+)]
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

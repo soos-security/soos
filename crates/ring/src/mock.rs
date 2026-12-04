@@ -5,6 +5,7 @@
 #![allow(
     clippy::expect_used,
     clippy::panic,
+    clippy::panic_in_result_fn,
     reason = "Test seam: scripted failures panic on purpose and the helper builders expect valid names"
 )]
 
