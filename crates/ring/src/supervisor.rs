@@ -7,7 +7,7 @@
 
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -245,13 +245,21 @@ pub trait RingControl: Send + Sync + 'static {
 type StartReply = mpsc::Sender<Result<RingStarted, RingError>>;
 type ProbeReply = mpsc::Sender<Result<Option<RingOutput>, RingError>>;
 
+/// The claim on a queued start: the supervisor takes it when it begins, the caller abandons it
+/// when it gives up; exactly one of the two wins the compare-and-swap.
+const CLAIM_PENDING: u8 = 0;
+const CLAIM_TAKEN: u8 = 1;
+const CLAIM_ABANDONED: u8 = 2;
+
 enum Command {
     Start {
         request: RingRequest,
         reply: StartReply,
+        claim: Arc<AtomicU8>,
     },
     Stop(EndReason),
-    Probe(ProbeReply),
+    /// One idle probe; its waiters are in `Inner::probe_waiters`.
+    Probe,
     Shutdown,
 }
 
@@ -271,6 +279,9 @@ struct Inner {
     output: Option<RingOutput>,
     last_end: Option<ClockTime>,
     probe: Option<(ClockTime, RingOutput)>,
+    /// A `Probe` command is queued or running: later callers join its waiters.
+    probe_active: bool,
+    probe_waiters: Vec<ProbeReply>,
     restore_pending: bool,
     /// The supervisor thread is gone (or never started): nothing will answer a command.
     closed: bool,
@@ -340,16 +351,18 @@ impl Shared {
         inner.phase = Phase::Idle;
         inner.output = None;
         let pending: Vec<Command> = inner.queue.drain(..).collect();
+        let waiters = std::mem::take(&mut inner.probe_waiters);
+        inner.probe_active = false;
         drop(inner);
+        for reply in waiters {
+            let _ = reply.send(Err(RingError::SupervisorGone));
+        }
         for command in pending {
             match command {
                 Command::Start { reply, .. } => {
                     let _ = reply.send(Err(RingError::SupervisorGone));
                 }
-                Command::Probe(reply) => {
-                    let _ = reply.send(Err(RingError::SupervisorGone));
-                }
-                Command::Stop(_) | Command::Shutdown => {}
+                Command::Probe | Command::Stop(_) | Command::Shutdown => {}
             }
         }
         self.changed.notify_all();
@@ -448,13 +461,17 @@ impl<S: AudioSink> Worker<S> {
         loop {
             while let Some(command) = self.shared.pop() {
                 match command {
-                    Command::Start { request, reply } => self.handle_start(request, &reply),
+                    Command::Start {
+                        request,
+                        reply,
+                        claim,
+                    } => self.handle_start(request, &reply, &claim),
                     Command::Stop(reason) => {
                         if self.ring.is_some() {
                             self.end(reason);
                         }
                     }
-                    Command::Probe(reply) => self.handle_probe(&reply),
+                    Command::Probe => self.handle_probe(),
                     Command::Shutdown => {
                         self.shared.closing.store(true, Ordering::SeqCst);
                     }
@@ -487,13 +504,31 @@ impl<S: AudioSink> Worker<S> {
 
     // ---- probe ------------------------------------------------------------------------------
 
-    fn handle_probe(&mut self, reply: &ProbeReply) {
-        if self.ring.is_some() {
-            let output = self.shared.lock().output;
-            let _ = reply.send(Ok(output));
-            return;
+    /// Answers every waiter with one tool run at most: a fresh cache answers without any tool.
+    fn handle_probe(&mut self) {
+        let answer = self.probe_answer();
+        let waiters = {
+            let mut inner = self.shared.lock();
+            inner.probe_active = false;
+            std::mem::take(&mut inner.probe_waiters)
+        };
+        for reply in waiters {
+            let _ = reply.send(answer.clone());
         }
-        let answer = match self.sink.default_sink() {
+    }
+
+    fn probe_answer(&mut self) -> Result<Option<RingOutput>, RingError> {
+        if self.ring.is_some() {
+            return Ok(self.shared.lock().output);
+        }
+        let cached = self.shared.lock().probe;
+        if let Some((at, output)) = cached {
+            let age = self.now().0.saturating_sub(at.0);
+            if age < Duration::from_millis(OUTPUT_PROBE_CACHE_MS) {
+                return Ok(Some(output));
+            }
+        }
+        match self.sink.default_sink() {
             Ok(default) => {
                 let all = self.sink.list_sinks().unwrap_or_default();
                 let (_, output) = choose_sink(&default, &all);
@@ -502,13 +537,25 @@ impl<S: AudioSink> Worker<S> {
                 Ok(Some(output))
             }
             Err(error) => Err(map_audio(&error)),
-        };
-        let _ = reply.send(answer);
+        }
     }
 
     // ---- start ------------------------------------------------------------------------------
 
-    fn handle_start(&mut self, request: RingRequest, reply: &StartReply) {
+    fn handle_start(&mut self, request: RingRequest, reply: &StartReply, claim: &AtomicU8) {
+        // A start whose caller already gave up never runs: no sink call, phase stays Idle.
+        if claim
+            .compare_exchange(
+                CLAIM_PENDING,
+                CLAIM_TAKEN,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_err()
+        {
+            let _ = reply.send(Err(RingError::Aborted));
+            return;
+        }
         if self.shared.is_closing() {
             let _ = reply.send(Err(RingError::SupervisorGone));
             return;
@@ -658,6 +705,7 @@ impl<S: AudioSink> Worker<S> {
         let Ok(Some(record)) = self.restore.load(unix_now()) else {
             return;
         };
+        self.sink.prefer_backend(record.backend);
         if let Ok(info) = self.sink.resolve(&record.sink_name) {
             self.held = Some(SinkSnapshot {
                 sink: info,
@@ -858,6 +906,8 @@ impl RingSupervisor {
                 output: None,
                 last_end: None,
                 probe: None,
+                probe_active: false,
+                probe_waiters: Vec::new(),
                 restore_pending: false,
                 closed: false,
             }),
@@ -922,13 +972,35 @@ impl RingControl for RingSupervisor {
                 Phase::Idle => {}
             }
         }
-        self.push(Command::Start { request, reply })?;
+        let claim = Arc::new(AtomicU8::new(CLAIM_PENDING));
+        self.push(Command::Start {
+            request,
+            reply,
+            claim: Arc::clone(&claim),
+        })?;
         let bound = Duration::from_millis(START_DEADLINE_MS + STOP_DEADLINE_MS + 500);
         match answer.recv_timeout(bound) {
             Ok(result) => result,
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(RingError::SupervisorGone),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                // Never leave a ring the caller no longer knows about.
+                // Abandon the queued start first: if the supervisor has not claimed it, it
+                // never runs (the answer below is then final).
+                if claim
+                    .compare_exchange(
+                        CLAIM_PENDING,
+                        CLAIM_ABANDONED,
+                        Ordering::SeqCst,
+                        Ordering::SeqCst,
+                    )
+                    .is_ok()
+                {
+                    return Err(RingError::AudioUnavailable);
+                }
+                // The supervisor already began it: its setup is bounded, wait for the answer
+                // and never leave a ring the caller no longer knows about.
+                if let Ok(result) = answer.recv_timeout(bound) {
+                    return result;
+                }
                 self.stop(EndReason::StartFailed);
                 Err(RingError::AudioUnavailable)
             }
@@ -968,8 +1040,8 @@ impl RingControl for RingSupervisor {
     fn current_output(&self) -> Result<Option<RingOutput>, RingError> {
         let (reply, answer) = mpsc::channel();
         {
-            let inner = self.shared.lock();
-            if inner.closed {
+            let mut inner = self.shared.lock();
+            if inner.closed || self.shared.is_closing() {
                 return Err(RingError::SupervisorGone);
             }
             match inner.phase {
@@ -984,8 +1056,14 @@ impl RingControl for RingSupervisor {
                     }
                 }
             }
+            // At most one probe is queued or running; later callers wait for its answer.
+            inner.probe_waiters.push(reply);
+            if !inner.probe_active {
+                inner.probe_active = true;
+                inner.queue.push_back(Command::Probe);
+            }
         }
-        self.push(Command::Probe(reply))?;
+        self.shared.signal.raise();
         match answer.recv_timeout(Duration::from_millis(OUTPUT_PROBE_DEADLINE_MS)) {
             Ok(result) => result,
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(RingError::SupervisorGone),
