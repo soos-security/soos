@@ -1,24 +1,26 @@
 # Candid Review Report
 
 - **Date**: 2026-12-04
-- **Target Branch**: `fix/push-carry-flush`
-- **Base (merge-base)**: `e81ad54`
-- **Reviewed-Diff-Fingerprint**: `ca860a0496f84d7a5bb25571697f9492824f7feb13ab4ab08c8087f3e1989fdc`
-- **Audited Files**: `crates/remote/src/push.rs`, `crates/remote/src/lib.rs`, `crates/remote/tests/push_server_tests.rs`, `Docs/REMOTE_COMPANION.md`, `AI/walkthroughs/288_push_carry_flush.md`
+- **Target Branch**: `fix/setup-tailscale-daemon-version`
+- **Base (merge-base)**: `c105ce94e`
+- **Reviewed-Diff-Fingerprint**: `8a4cfbb946145561e9c16d804f2804c7c17e148effe630d1ac00f3b236ef0568`
+- **Audited Files**: `scripts/setup.sh`, `scripts/install_remote.sh`, `Docs/REMOTE_COMPANION.md`, `AI/walkthroughs/289_setup_tailscale_daemon_version.md`, `tests/invariants/src/lib.rs`, `tests/invariants/src/setup_tailscale_daemon_contract.rs`
 
 Static review only.
 
 ## 1. Executive Summary
 
-After the rebase onto `origin/main` (which merged #610 and #697), `git diff origin/main...HEAD` contains only the GitHub #603 carry-flush change: `push.rs` (+40/-2: import, `carry_flush_ms` field, `send_carry`, `next_wake` entry, dispatcher arming and flush branch), the `PUSH_CARRY_FLUSH_MS` constant in `lib.rs`, one appended test in `push_server_tests.rs`, one docs line and walkthrough 288. Nothing from main is reverted (the only removed lines are the two edited import/doc lines of this change) and `websession.rs` / `server.rs` are untouched. The dispatcher cannot spin: the flush clears its timer before sending and the loop head re-arms it (now + 15 min) only while a carry exists; the flush runs after the scheduler `take_due` branch so a due summary merges the carry first. Retry-pending endpoints are skipped and keep their carry. No `unwrap`/`expect` in production, English only, no existing test modified, longest idle after a possible carry in existing tests is 600 s (< 900 s). No CRITICAL or MAJOR issue.
+`tailscale_version` now runs `tailscale version --daemon` and returns the `Daemon:` value, so the 1.102.4 floor is compared with the running tailscaled (GitHub #630). The shell is sound under `set -euo pipefail`. Existing contracts still hold. Only tests are added, and `lib.rs` gains one `mod` line. No CRITICAL or MAJOR finding.
 
 ## 2. Findings
 
-1. **MINOR (RESOLVED)** - Flushes bypass the scheduler budget like retries; the doc comment and walkthrough now state that explicitly.
-2. **MINOR** - `carry_flush_ms` is armed only when `None`, so a carry re-folded after a fresh failure keeps the old deadline and may be re-flushed sooner than 15 min later. Bounded, harmless.
-3. **MINOR (RESOLVED)** - The flush now runs after `take_due`, so a due summary takes the carry instead of two back-to-back pushes.
-4. **MINOR** - `record_failure` runs on each failed flush; the audit line fires only on the `delivery_failing` transition, so no audit noise every 15 min. Acceptable.
-5. **SUGGESTION** - A permanently Rejected/Refused endpoint is re-sent every 15 min (4/h) until a new summary or unsubscribe; consider dropping the carry on `Rejected`.
-6. **SUGGESTION** - The new test does not cover skip-when-retry-pending or a failed flush re-arming 15 min later.
+1. **SUGGESTION**: Shell correctness is fine. The here-string appends a newline, so a last line without one is still processed. `[[ -z ]] && first=...` is exempt from `set -e` and the `case` ends the loop body with status 0. The `${daemon#"${daemon%%[![:space:]]*}"}` leading-space trim is correct. `clean_value` is safe, quote-stripped and capped at 80 characters.
+2. **SUGGESTION**: A tailscale that rejects `--daemon` (non-zero exit) leaves `out` empty, so the result is `unknown` and the guide warns. This is fail-safe and acceptable.
+3. **SUGGESTION**: Daemon down or unreachable prints `Daemon:` with no value or no Daemon line, so the result is `unknown`. This is correct and fail-closed.
+4. **SUGGESTION**: Existing contracts hold. The `setup_user_phase_contract` stub matches `$1 == version` and prints a bare version, so `version --daemon` works, and the "only `tailscale version`" checks look at the subcommand word only. The SCN scanners (`followed_by_version`, setup_contract line 2001) accept extra flags after `version`. The `remote_security_hardening_contract` test_rsh_s2 installer echo still contains `tailscale version` and the floor.
+5. **MINOR**: Test `test_setbc01_setup_runs_only_tailscale_version` only asserts that the source contains `tailscale version --daemon`. Its name overstates what it checks, since the "only version" rule is enforced elsewhere. Consider renaming it to `..._setup_uses_daemon_flag`.
+6. **SUGGESTION**: New test module hygiene is fine. The stub dir is per-tag and per-pid with a Drop guard cleanup. The sed range extraction of `run_bounded`, `clean_value` and `tailscale_version` is sound (`{{` in `format!` renders `{`). The stub rejects any form other than `version --daemon` (exit 9). The module has the allow and reason attributes. Stub output is single-quote-free, so shell quoting is safe.
+7. **SUGGESTION**: English-only policy respected. The walkthrough, docs and installer text are in English. `bash -n` passes on `scripts/setup.sh` and `scripts/install_remote.sh`.
+8. **SUGGESTION**: Re-checked after the second rebase onto the new `origin/main` (which merged #603 and #540). The three-dot diff and the direct `origin/main` vs `HEAD` diff touch the same files, so nothing from main is reverted, including the #610 and #603 sentences in `Docs/REMOTE_COMPANION.md`. The branch contains only the #630 change (the setup.sh function, the installer hint, the two version-check sentences in the docs, the new test module with its mod line, walkthrough 289), plus this report.
 
 **VERDICT: APPROVED**

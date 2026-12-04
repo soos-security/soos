@@ -86,7 +86,9 @@ only while both hold:
 
 Reason 1 was verified on **Tailscale 1.102.4** (ADR 2026-10-12 "soos-remote Security
 Hardening"): run Tailscale 1.102.4 or later on this PC, for `tailscale serve` as for Funnel
-(check with `tailscale version`). The service cannot detect the proxy version.
+(check the `Daemon:` line of `tailscale version --daemon`: the running `tailscaled` is what
+strips the headers, and it can lag behind an upgraded client until it is restarted). The service
+cannot detect the proxy version.
 
 **Known gap: other local accounts (review finding RIDN-01, open issue #601).** Reason 2 protects
 the socket, not the proxy in front of it. When `tailscaled` runs in its default kernel (TUN)
@@ -275,7 +277,7 @@ Cloudflare Access) are not covered by this page or by the ADR.
 on this PC (the release whose stripping of client-supplied `Tailscale-User-Login` and
 `Tailscale-Funnel-Request` headers was verified; an older `tailscaled` might forward a forged
 identity header from an internet client, which the service would then treat as a tailnet
-caller; check with `tailscale version`), MagicDNS and HTTPS certificates enabled for the tailnet, and the `funnel` node attribute granted
+caller; check the `Daemon:` line of `tailscale version --daemon`), MagicDNS and HTTPS certificates enabled for the tailnet, and the `funnel` node attribute granted
 to this PC in the tailnet policy file, for example
 
 ```jsonc
