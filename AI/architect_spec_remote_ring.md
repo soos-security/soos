@@ -930,6 +930,16 @@ Decided by the coordinator on 2026-12-04 after the developer found six contract 
 | 5 | `ring_server_tests.rs::test_rng_stop_does_not_push`: the ring started with the default 30 s became `Some(120)` seconds. | 61 s of virtual time ended the default ring by timeout before the stop. |
 | 6 | `setup_deps_contract.rs::test_rng_installer_summary_sentence` and section 8.8 of this spec: `ring: on (the phone can make this PC play an alarm; a passkey check is asked every time)` became `ring: on (the phone can ring this PC with an alarm; a passkey check is asked every time)`. | `test_set_s2` forbids the shell word `make` in `setup.sh`; the `ma""ke` evasion is rejected. |
 
+#### 20.6 Regression tests from the candid review
+
+Three MINOR defects of the Phase 5 review, covered by new tests in `crates/ring/tests/candid_regression_tests.rs` (the mock gained `prefer_backend`, `require_backend_for_resolve` and `preferred_backend` for the third; no existing test changed):
+
+| Test | Defect |
+|---|---|
+| `test_rng_abandoned_queued_start_never_rings` | A `Start` still queued when its caller timed out (supervisor busy, here a probe parked in `list_sinks`) must not start the ring later: no snapshot, force, playback or restore record, phase stays Idle. Takes about the start deadline in real time. |
+| `test_rng_concurrent_probes_run_the_tools_at_most_once` | Idle probes past the cache age that queue behind a probe in flight run `default_sink` and `list_sinks` once between them; a later probe inside the fresh cache runs nothing. |
+| `test_rng_leftover_record_is_restored_through_its_own_backend` | `adopt_leftover_file` calls `prefer_backend(record.backend)` before `resolve`: a leftover Pulse record is restored (before the new ring forces the level), not discarded. |
+
 ### 19c. Revision 4: resolution of the re-evaluation of revision 3
 
 | # | Finding | Resolution | Where |

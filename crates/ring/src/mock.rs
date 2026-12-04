@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crate::restore_file::Backend;
 use crate::sink::{
     AudioError, AudioSink, Level, Playback, SinkClass, SinkHandle, SinkId, SinkInfo, SinkSnapshot,
 };
@@ -62,6 +63,10 @@ struct State {
     hooks: HashMap<Op, Hook>,
     playback_starts: u32,
     playback: Option<Arc<AtomicBool>>,
+    /// The family named by the last `prefer_backend` call.
+    preferred: Option<Backend>,
+    /// `resolve` answers `Gone` unless `preferred` equals this family (a two-backend sink).
+    resolve_requires: Option<Backend>,
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -117,6 +122,8 @@ impl MockSink {
             hooks: HashMap::new(),
             playback_starts: 0,
             playback: None,
+            preferred: None,
+            resolve_requires: None,
         }));
         (
             Self {
@@ -153,6 +160,10 @@ impl MockSink {
 }
 
 impl AudioSink for MockSink {
+    fn prefer_backend(&mut self, backend: Backend) {
+        lock(&self.state).preferred = Some(backend);
+    }
+
     fn default_sink(&mut self) -> Result<SinkInfo, AudioError> {
         self.enter(Op::DefaultSink, Call::DefaultSink)?;
         Ok(lock(&self.state).default.clone())
@@ -202,6 +213,9 @@ impl AudioSink for MockSink {
     fn resolve(&mut self, sink_name: &SinkId) -> Result<SinkInfo, AudioError> {
         self.enter(Op::Resolve, Call::Resolve(sink_name.as_str().to_string()))?;
         let s = lock(&self.state);
+        if s.resolve_requires.is_some() && s.preferred != s.resolve_requires {
+            return Err(AudioError::Gone);
+        }
         s.sinks
             .iter()
             .chain(std::iter::once(&s.default))
@@ -351,6 +365,18 @@ impl MockHandle {
         if let Some(alive) = lock(&self.state).playback.as_ref() {
             alive.store(false, Ordering::SeqCst);
         }
+    }
+
+    /// Makes `resolve` answer `Gone` until `prefer_backend(backend)` was called (a two-backend
+    /// sink that selects its family lazily).
+    pub fn require_backend_for_resolve(&self, backend: Backend) {
+        lock(&self.state).resolve_requires = Some(backend);
+    }
+
+    /// The family named by the last `prefer_backend` call.
+    #[must_use]
+    pub fn preferred_backend(&self) -> Option<Backend> {
+        lock(&self.state).preferred
     }
 
     /// Replaces the default sink (hot-plug).
