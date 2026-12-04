@@ -3,8 +3,16 @@
 - **Date**: 2026-12-03
 - **Target Branch**: `fix/face-elevation-default`
 - **Base (merge-base)**: `origin/main` merge-base (see `--prepare`)
-- **Reviewed-Diff-Fingerprint**: `4becc84a1f2d91c106fece7e671360eedbb047fee03546d24c8cd8c1c722fee7`
+- **Reviewed-Diff-Fingerprint**: `c0e9fa9cde19b5d096917313454a939f51f020124cd6bcc944a26b1f98418eab`
 - **Audited Files**: AI/ARCHITECTURE.md, AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/walkthroughs/279_face_elevation_default.md, Docs/DAEMON.md, Docs/NETWORK_LOCK.md, Docs/NIXOS.md, README.md, crates/daemon/src/config.rs, crates/daemon/src/dispatcher.rs, crates/gui/src/onboarding.rs, 24 files under crates/daemon/tests/ (including auth_elevation_config_tests.rs and face_service_scope_tests.rs), tests/invariants/src/face_service_scope_contract.rs, tests/physical/screensaver_test.md
+
+## 0. Merge of `main` (2026-12-04)
+
+`main` advanced past this branch's base. Two conflicts, both resolved without touching reviewed
+code: `AI/DECISIONS.md`, where both sides append an ADR to the register (kept both, chronological),
+and `AI/candid_review_report.md`, the rolling single-branch review file (kept this branch's). The
+merge moved the merge-base, so the fingerprint above was recomputed; no reviewed source, test or
+packaging file changed as a result, and the findings and verdict below stand.
 
 ## 1. Executive Summary
 
