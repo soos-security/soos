@@ -47,6 +47,9 @@ rustPlatform.buildRustPackage {
       ../crates
       ../tests/invariants
       ../tests/fixtures
+      # soos-inference-ort embeds the pinned model manifest with include_str!
+      # (crates/inference-ort/src/pinned.rs, GitHub #668).
+      ../models/manifest.toml
       ../packaging
       ../scripts/provision_master_key.sh
     ];
