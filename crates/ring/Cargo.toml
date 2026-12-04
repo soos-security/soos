@@ -1,0 +1,27 @@
+[package]
+name = "soos-ring"
+description = "Find-my-PC ring of the remote companion: bounded request, state machine, supervisor thread, PipeWire and PulseAudio adapters, generated alarm tone (GitHub #678)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# Scripted in-memory sink and manual clock for tests; never enabled in a production build.
+mock-audio = []
+
+[dependencies]
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+proptest = "1"
+
+[lints]
+workspace = true
