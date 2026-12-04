@@ -26,8 +26,9 @@ pub mod service;
 pub use args::{
     resolve_default_target_uid, sanitize_path, validate_camera_device_path, validate_fhs_path, Cli,
     Commands, DebugVisionArgs, DeleteArgs, EnrollArgs, ImportArgs, ImportCommand, KeysCommand,
-    KeysSealArgs, KeysSubcommand, KeysUnsealArgs, ListArgs, MigrateArgs, OutputFormat, RekeyArgs,
-    VerifyArgs, ALLOWED_FHS_PREFIXES,
+    KeysSealArgs, KeysSubcommand, KeysUnsealArgs, ListArgs, MigrateArgs, OutputFormat,
+    PresenceCommand, PresenceSubcommand, PresenceTargetArgs, RekeyArgs, VerifyArgs,
+    ALLOWED_FHS_PREFIXES,
 };
 pub use error::EnrollmentCliError;
 pub use guided_enrollment::{EnrollmentStep, EnrollmentStepFeedback, GuidedEnrollmentSession};

@@ -4,6 +4,7 @@
 //! from a consensus `Allow` followed by a fresh logind re-check of the candidate session, a
 //! fresh account check and a kill-switch re-check, within `MAX_ALLOW_TO_UNLOCK_MS`.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -20,8 +21,8 @@ use super::period::{Outcome as PeriodOutcome, PeriodLedger, Summary as PeriodSum
 use super::switch::PresenceSwitch;
 use super::tracker::{select_candidate, LockEntry, LockTracker};
 use super::{
-    presence_settle_window, reconnect_backoff, ACCOUNT_CHECK_TIMEOUT_MS, DBUS_CALL_TIMEOUT_MS,
-    DBUS_CONNECT_TIMEOUT_MS, LOCK_POLL_INTERVAL_MS, MAX_ALLOW_TO_UNLOCK_MS,
+    presence_settle_window, reconnect_backoff, ABSENCE_ARM_CAPTURES, ACCOUNT_CHECK_TIMEOUT_MS,
+    DBUS_CALL_TIMEOUT_MS, DBUS_CONNECT_TIMEOUT_MS, LOCK_POLL_INTERVAL_MS, MAX_ALLOW_TO_UNLOCK_MS,
     MAX_PRESENCE_SEAT_SESSIONS, PRESENCE_RESERVED_ATTEMPTS, PRESENCE_WAKE_SETTLE_MS,
 };
 use crate::backoff_store::FaceBackoffStore;
@@ -92,6 +93,10 @@ pub enum SkipReason {
     /// The owner is in the escalating presentation-attack back-off cool-down
     /// (GitHub #507, #515).
     FaceBackoff,
+    /// The owner has not opted in to presence auto-unlock: the per-user marker
+    /// `<uid>.presence-off` exists next to the template, or cannot be read (fail closed;
+    /// GitHub #516).
+    PresenceNotEnabled,
     /// Presence stopped scanning this lock period after too many presentation-attack vetoes:
     /// the password is required until the session is next locked (GitHub #515).
     PeriodVetoCap,
@@ -124,6 +129,7 @@ impl SkipReason {
             Self::ShuttingDown => "shutting_down",
             Self::CameraTrustSuspended => "camera_trust_suspended",
             Self::FaceBackoff => "face_backoff",
+            Self::PresenceNotEnabled => "presence_not_enabled",
             Self::PeriodVetoCap => "period_veto_cap",
         }
     }
@@ -163,6 +169,9 @@ pub enum ScanOutcome {
     ShuttingDown,
     /// logind reported the lid closed at the re-check after the `Allow`.
     LidClosed,
+    /// The consensus reached `Allow` but this lock period has not yet seen the room empty in
+    /// usable light (the "absence seen" arm, GitHub #516): nothing is unlocked.
+    AwaitingAbsence,
     /// The camera changed during the scan (GitHub #491); nothing is unlocked.
     CameraChanged,
 }
@@ -274,6 +283,12 @@ pub struct PresenceWorker<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> {
     /// Escalating per-UID presentation-attack back-off, shared with the dispatcher
     /// (GitHub #507, #515).
     face_backoff: Arc<FaceBackoffStore>,
+    /// The "absence seen" arm (GitHub #516): `None` = disabled (the pre-#516 behaviour, the
+    /// zero-configuration default of this struct); `Some(set)` = enabled, holding the lock
+    /// periods `(session, epoch)` that have seen the room empty in usable light. Pruned to
+    /// the tracked lock periods on every tick, so it is bounded by
+    /// `MAX_TRACKED_LOCKED_SESSIONS`.
+    absence_armed: Option<BTreeSet<(SessionId, u64)>>,
     /// Counts of non-unlocking scans per lock period: the cap and the summary (GitHub #515).
     periods: PeriodLedger,
 }
@@ -331,8 +346,21 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             // overrides it with a real, persisted store through
             // `with_face_backoff_store`/`crate::pipeline::build_face_backoff_store`.
             face_backoff: Arc::new(FaceBackoffStore::new_in_memory(FaceBackoffConfig::default())),
+            absence_armed: None,
             periods: PeriodLedger::default(),
         }
+    }
+
+    /// Requires, per lock period, that the camera has seen the room empty in usable light
+    /// ([`ABSENCE_ARM_CAPTURES`] consecutive zero-face captures of a bright, structured frame)
+    /// before a verified face may unlock the session (security review 2026-11-10, DPRS-02 /
+    /// GitHub #516). Darkness, a covered lens or a flat frame never arms it. `main.rs` always
+    /// enables it; the zero-configuration default of the struct leaves it off so that
+    /// harnesses without lighting-aware frames keep their contract.
+    #[must_use]
+    pub fn with_absence_arm(mut self) -> Self {
+        self.absence_armed = Some(BTreeSet::new());
+        self
     }
 
     /// Refuses templates of another embedding model (same rule as dispatcher Step 8b).
@@ -552,6 +580,12 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         let mut last_drop = SkipReason::NoCandidate;
         let mut kept: Vec<Candidate> = Vec::new();
         for (id, entry) in due {
+            // GitHub #516: the per-user opt-in is checked before the template is read or
+            // decrypted. A user enrolled before the feature has no marker and keeps presence.
+            if !self.pipeline.biometric_store.presence_enabled(entry.uid) {
+                last_drop = SkipReason::PresenceNotEnabled;
+                continue;
+            }
             let template = match self.pipeline.biometric_store.get(entry.uid) {
                 Ok(Some(template)) => template,
                 Ok(None) => {
@@ -685,6 +719,10 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         // 5. Lock periods.
         if let Err(reason) = self.tracker.observe(now_ns, &snapshot) {
             return self.skip(reason);
+        }
+        if let Some(armed) = self.absence_armed.as_mut() {
+            let tracker = &self.tracker;
+            armed.retain(|(id, epoch)| tracker.get(id).is_some_and(|entry| entry.epoch == *epoch));
         }
         // Lock periods that ended report their final counts and are forgotten (GitHub #515).
         let ended = {
@@ -847,6 +885,7 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             | ScanOutcome::AccountRefused(_)
             | ScanOutcome::KillSwitchEngaged
             | ScanOutcome::LidClosed
+            | ScanOutcome::AwaitingAbsence
             | ScanOutcome::CameraChanged => Some(ScanEnd::NotRecognized),
         };
         match end {
@@ -854,6 +893,25 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             None => drop(published),
         }
         self.scanned(outcome)
+    }
+
+    /// Arms the lock period `(id, epoch)` once `absence_streak` consecutive captures showed an
+    /// empty scene in usable light ([`ABSENCE_ARM_CAPTURES`]); a no-op when the arm is
+    /// disabled. A dark, bright or flat frame never reaches here as absence (it ends the
+    /// streak in the consensus loop).
+    fn note_absence(&mut self, id: &SessionId, epoch: u64, absence_streak: u32) {
+        if absence_streak < ABSENCE_ARM_CAPTURES {
+            return;
+        }
+        if let Some(armed) = self.absence_armed.as_mut() {
+            if armed.insert((id.clone(), epoch)) {
+                info!(
+                    session_id = id.as_str(),
+                    "Presence saw the room empty in usable light; this lock period may now \
+                     unlock on a verified face"
+                );
+            }
+        }
     }
 
     /// Steps 11–14 of one scan.
@@ -948,13 +1006,37 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             }
             ConsensusRun::Decided {
                 decision: ConsensusDecision::Pending(_),
+                absence_streak,
                 ..
-            } => return ScanOutcome::NoMatch,
+            } => {
+                // An empty room seen in usable light arms this lock period (GitHub #516).
+                self.note_absence(&id, entry.epoch, absence_streak);
+                return ScanOutcome::NoMatch;
+            }
             ConsensusRun::Decided {
                 decision: ConsensusDecision::Allow,
                 frames_evaluated,
+                absence_streak,
                 ..
-            } => frames_evaluated,
+            } => {
+                self.note_absence(&id, entry.epoch, absence_streak);
+                // The "absence seen" arm: a verified face unlocks only after this lock period
+                // has seen the room empty in usable light (this scan included). Without the
+                // arm enabled (`None`) nothing is required.
+                if self
+                    .absence_armed
+                    .as_ref()
+                    .is_some_and(|armed| !armed.contains(&(id.clone(), entry.epoch)))
+                {
+                    debug!(
+                        session_id = id.as_str(),
+                        "Presence match held back: this lock period has not seen the room empty \
+                         in usable light yet"
+                    );
+                    return ScanOutcome::AwaitingAbsence;
+                }
+                frames_evaluated
+            }
         };
 
         // 13. Fresh, single-use re-check of the candidate after the Allow.

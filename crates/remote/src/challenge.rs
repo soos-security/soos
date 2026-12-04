@@ -39,6 +39,9 @@ pub enum ChallengePurpose {
     Unlock,
     /// Start of a live camera view (ADR 2026-10-07); its own pools, never an unlock.
     CameraView,
+    /// Arming of lost mode (GitHub #570); its own pools, never an unlock: a lost-mode
+    /// assertion cannot unlock the PC and an unlock assertion cannot arm lost mode.
+    LostMode,
 }
 
 /// What a challenge is bound to besides purpose and path. `Debug` is redacted; the derived
@@ -174,13 +177,15 @@ fn pool_of(
         }
         (
             PathClass::Tailnet,
-            ChallengePurpose::Unlock | ChallengePurpose::CameraView,
+            ChallengePurpose::Unlock | ChallengePurpose::CameraView | ChallengePurpose::LostMode,
             ChallengeBinding::Tailnet(caller),
         ) => Some(Pool::Caller(*caller)),
         (PathClass::Tailnet, ChallengePurpose::Register, ChallengeBinding::EnrollCode(_))
         | (PathClass::Tailnet, ChallengePurpose::Unlock, ChallengeBinding::None)
         | (PathClass::Tailnet, ChallengePurpose::CameraView, ChallengeBinding::None)
-        | (PathClass::Funnel, ChallengePurpose::CameraView, ChallengeBinding::WebSession(_)) => {
+        | (PathClass::Tailnet, ChallengePurpose::LostMode, ChallengeBinding::None)
+        | (PathClass::Funnel, ChallengePurpose::CameraView, ChallengeBinding::WebSession(_))
+        | (PathClass::Funnel, ChallengePurpose::LostMode, ChallengeBinding::WebSession(_)) => {
             Some(Pool::Authenticated)
         }
         (PathClass::Funnel, ChallengePurpose::Unlock, ChallengeBinding::WebSession(hash)) => {

@@ -11,7 +11,9 @@ use std::io::{self, Write};
 
 use clap::Parser;
 
-use soos_enrollment_cli::args::{resolve_target_uid, Cli, Commands, KeysSubcommand, OutputFormat};
+use soos_enrollment_cli::args::{
+    resolve_target_uid, Cli, Commands, KeysSubcommand, OutputFormat, PresenceSubcommand,
+};
 use soos_enrollment_cli::error::EnrollmentCliError;
 use soos_enrollment_cli::service::{format_account_warnings, MOCK_EMBEDDING_MODEL_ID};
 use soos_enrollment_cli::{
@@ -298,6 +300,32 @@ fn run() -> Result<(), EnrollmentCliError> {
                 "[OK] Biometric template for UID {} imported successfully (embedding dim: {}).",
                 outcome.uid, outcome.embedding_dim
             );
+        }
+
+        Commands::Presence(cmd) => {
+            let service = build_store_only(&cli)?;
+            match &cmd.command {
+                PresenceSubcommand::On(target) => {
+                    let uid = service.set_presence(target, true)?;
+                    println!(
+                        "[OK] UID {uid} opted in to presence auto-unlock: while its session is \
+                         locked, soos-daemon unlocks it when the face is verified, without a \
+                         keypress. Presence does not run the lock screen's own PAM stack, so a \
+                         second factor (security key, one-time code) is not asked for."
+                    );
+                }
+                PresenceSubcommand::Off(target) => {
+                    let uid = service.set_presence(target, false)?;
+                    println!("[OK] UID {uid} opted out of presence auto-unlock.");
+                }
+                PresenceSubcommand::Status(target) => {
+                    let (uid, enabled) = service.presence_status(target)?;
+                    println!(
+                        "Presence auto-unlock for UID {uid}: {}",
+                        if enabled { "on" } else { "off" }
+                    );
+                }
+            }
         }
 
         Commands::Migrate(args) => {

@@ -1773,6 +1773,7 @@ impl ConnectionDispatcher {
                     consecutive_passing,
                     last_capture_stale,
                     spoof_capture,
+                    ..
                 } => (
                     decision,
                     frames_evaluated,

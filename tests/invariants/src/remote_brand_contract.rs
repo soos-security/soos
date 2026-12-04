@@ -259,7 +259,7 @@ pub const STROKE_CARD: f32 = 2.0;
 ";
 
 /// `(id, tag)`: the 29 ids of the page (spec §5), each exactly once on that tag.
-const PAGE_IDS: [(&str, &str); 29] = [
+const PAGE_IDS: [(&str, &str); 30] = [
     ("login", "section"),
     ("status-card", "section"),
     ("alerts", "section"),
@@ -283,6 +283,7 @@ const PAGE_IDS: [(&str, &str); 29] = [
     ("lock", "button"),
     ("unlock", "button"),
     ("logout", "button"),
+    ("lost-mode", "button"),
     ("alerts-ack", "button"),
     ("push-enable", "button"),
     ("push-test", "button"),
@@ -292,11 +293,12 @@ const PAGE_IDS: [(&str, &str); 29] = [
 ];
 
 /// `(button id, exact label)`.
-const BUTTON_LABELS: [(&str, &str); 9] = [
+const BUTTON_LABELS: [(&str, &str); 10] = [
     ("login-button", "Sign in with your passkey"),
     ("lock", "Lock now"),
     ("unlock", "Unlock now"),
     ("logout", "Sign out"),
+    ("lost-mode", "Lost mode"),
     ("alerts-ack", "Acknowledge"),
     ("push-enable", "Enable notifications"),
     ("push-test", "Send test notification"),

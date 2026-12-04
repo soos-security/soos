@@ -281,7 +281,10 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
         .with_expected_embedding_model(EMBEDDING_MODEL_ID)
         .with_lock_state_board(lock_state.clone())
         .with_camera_trust(Arc::clone(&camera_trust))
-        .with_face_backoff_store(Arc::clone(&face_backoff));
+        .with_face_backoff_store(Arc::clone(&face_backoff))
+        // GitHub #516: a verified face unlocks only after the room was seen empty in usable
+        // light during this lock period.
+        .with_absence_arm();
         let worker_task = tokio::spawn(worker.run(presence_rx));
         let worker_abort = worker_task.abort_handle();
         // A dead worker never unlocks: a panic is logged once and never respawned.

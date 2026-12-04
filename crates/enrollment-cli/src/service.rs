@@ -37,7 +37,7 @@ use soos_evidence_store::{
 
 use crate::args::{
     resolve_target_uid, validate_camera_device_path, validate_fhs_path, Cli, DebugVisionArgs,
-    DeleteArgs, EnrollArgs, ImportArgs, ListArgs, MigrateArgs, VerifyArgs,
+    DeleteArgs, EnrollArgs, ImportArgs, ListArgs, MigrateArgs, PresenceTargetArgs, VerifyArgs,
 };
 use crate::audit::{emit, invoker_uid, AuditSink, TemplateAuditOp, TemplateAuditRecord};
 use crate::error::EnrollmentCliError;
@@ -1111,13 +1111,13 @@ impl EnrollmentService {
         if args.yes || already_enrolled {
             // Explicit consent to replace: `--yes`, or a confirmation that showed
             // `summary.already_enrolled`.
-            self.store.enroll(&template)?;
+            self.store.enroll_with_presence_default(&template)?;
         } else {
             // GitHub #312 (STO-NEW-2): the administrator confirmed a first enrollment. A
             // template created by another tool since the `exists` check above (during the
             // capture or while the prompt was open) is never replaced: the check and the
             // write run under one store lock.
-            match self.store.enroll_if_absent(&template) {
+            match self.store.enroll_if_absent_with_presence_default(&template) {
                 Ok(()) => {}
                 Err(soos_biometric_store::BiometricStoreError::AlreadyEnrolled(uid)) => {
                     return Err(EnrollmentCliError::AlreadyEnrolled(uid));
@@ -1400,6 +1400,49 @@ impl EnrollmentService {
         Ok(true)
     }
 
+    /// Whether presence auto-unlock may serve the target user (`soos-enroll presence status`).
+    ///
+    /// # Errors
+    ///
+    /// Root is required; [`EnrollmentCliError::NotEnrolled`] when the user has no template.
+    pub fn presence_status(
+        &self,
+        args: &PresenceTargetArgs,
+    ) -> Result<(u32, bool), EnrollmentCliError> {
+        check_privileges(self.require_root)?;
+        let uid = resolve_target_uid(args.uid, args.username.as_deref())?;
+        if !self.store.exists(uid)? {
+            return Err(EnrollmentCliError::NotEnrolled(uid));
+        }
+        Ok((uid, self.store.presence_enabled(uid)))
+    }
+
+    /// Opts the target user in (`enabled`) or out of presence auto-unlock (`soos-enroll
+    /// presence on|off`), audited. Idempotent.
+    ///
+    /// # Errors
+    ///
+    /// Root is required; [`EnrollmentCliError::NotEnrolled`] when the user has no template.
+    pub fn set_presence(
+        &self,
+        args: &PresenceTargetArgs,
+        enabled: bool,
+    ) -> Result<u32, EnrollmentCliError> {
+        check_privileges(self.require_root)?;
+        let uid = resolve_target_uid(args.uid, args.username.as_deref())?;
+        if !self.store.exists(uid)? {
+            return Err(EnrollmentCliError::NotEnrolled(uid));
+        }
+        self.store.set_presence_enabled(uid, enabled)?;
+        let op = if enabled {
+            TemplateAuditOp::PresenceOn
+        } else {
+            TemplateAuditOp::PresenceOff
+        };
+        self.audit_write(op, uid, None, false);
+        Ok(uid)
+    }
+
     /// Lists all currently enrolled UIDs and metadata.
     pub fn list(&self, _args: &ListArgs) -> Result<Vec<EnrolledUserSummary>, EnrollmentCliError> {
         check_privileges(self.require_root)?;
@@ -1597,10 +1640,10 @@ impl EnrollmentService {
 
         let replaced_existing = if allow_overwrite {
             let existed = self.store.exists(uid)?;
-            self.store.enroll(&template)?;
+            self.store.enroll_with_presence_default(&template)?;
             existed
         } else {
-            match self.store.enroll_if_absent(&template) {
+            match self.store.enroll_if_absent_with_presence_default(&template) {
                 Ok(()) => false,
                 Err(soos_biometric_store::BiometricStoreError::AlreadyEnrolled(uid)) => {
                     return Err(EnrollmentCliError::AlreadyEnrolled(uid));

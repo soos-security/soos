@@ -36,6 +36,12 @@ pub const LOCK_POLL_INTERVAL_MS: u64 = 1000;
 /// always keeps at least the pre-#323 budget.
 pub const PRESENCE_RESERVED_ATTEMPTS: u32 = 5;
 
+/// Consecutive captures that must show an empty, usable scene (zero faces in a frame bright and
+/// structured enough to have shown one) before the "absence seen" arm of a lock period is set
+/// (security review 2026-11-10, DPRS-02 / GitHub #516). One capture is not enough: a single
+/// missed detection of a seated owner must not arm it.
+pub const ABSENCE_ARM_CAPTURES: u32 = 3;
+
 /// Bound of each logind step of the worker on an established connection; expiry is
 /// `PresenceLogindError::Timeout`. A step is the whole `seat_sessions` snapshot taken as one
 /// unit (one `ListSessions` plus one `GetAll` per seat session, at most

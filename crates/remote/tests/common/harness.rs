@@ -721,6 +721,8 @@ pub struct Options {
     /// Kill-switch flag path applied with `ServerState::with_kill_switch_path` (`None`: no
     /// kill-switch check).
     pub kill_switch: Option<PathBuf>,
+    /// Lost-mode sink applied with `ServerState::with_lost_mode` (`None`: not wired).
+    pub lost_mode: Option<Arc<dyn soos_remote::lost_mode::LostModeSink>>,
 }
 
 impl Options {
@@ -813,6 +815,9 @@ impl Harness {
         }
         if let Some(flag) = options.kill_switch.clone() {
             state = state.with_kill_switch_path(flag);
+        }
+        if let Some(sink) = options.lost_mode.clone() {
+            state = state.with_lost_mode(sink);
         }
         let listener = UnixListener::bind(&path).unwrap();
         let (tx, rx) = oneshot::channel::<()>();
@@ -1247,6 +1252,24 @@ impl Harness {
 
     pub async fn unlock_options(&self, via: &Via) -> HttpResponse {
         self.ceremony(via, "/api/auth/unlock/options", "unlock-options", None)
+            .await
+    }
+
+    /// `POST /api/auth/lost-mode/options` (GitHub #570).
+    pub async fn lost_mode_options(&self, via: &Via) -> HttpResponse {
+        self.ceremony(
+            via,
+            "/api/auth/lost-mode/options",
+            "lost-mode-options",
+            None,
+        )
+        .await
+    }
+
+    /// `POST /api/lost-mode` with `X-Soos-Action: lost-mode`, the app origin and an optional
+    /// JSON body (GitHub #570).
+    pub async fn post_lost_mode(&self, via: &Via, body: Option<&str>) -> HttpResponse {
+        self.ceremony(via, "/api/lost-mode", "lost-mode", body)
             .await
     }
 

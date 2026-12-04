@@ -71,6 +71,41 @@ pub enum Commands {
     Rekey(RekeyArgs),
     /// Seal master.key and evidence.key with systemd-creds (host key + TPM2, opt-in), or unseal them back to plain files (soos-daemon must be stopped)
     Keys(KeysCommand),
+    /// Show, enable or disable presence auto-unlock for one enrolled user (new enrollments default to off)
+    Presence(PresenceCommand),
+}
+
+/// `presence` command group (security review 2026-11-10, DPRS-02 / GitHub #516).
+#[derive(Args, Debug, Clone)]
+pub struct PresenceCommand {
+    /// Presence action.
+    #[command(subcommand)]
+    pub command: PresenceSubcommand,
+}
+
+/// Actions of `soos-enroll presence`.
+#[derive(Subcommand, Debug, Clone)]
+pub enum PresenceSubcommand {
+    /// Opt the user in: the daemon may unlock this user's locked session when their face is
+    /// verified, without a keypress. The lock screen's own PAM stack, a second factor
+    /// included, is not run by presence unlock.
+    On(PresenceTargetArgs),
+    /// Opt the user out (the default for enrollments created since this option exists).
+    Off(PresenceTargetArgs),
+    /// Report whether the user is opted in.
+    Status(PresenceTargetArgs),
+}
+
+/// Target of a `presence` action.
+#[derive(Args, Debug, Clone, Default)]
+pub struct PresenceTargetArgs {
+    /// Target Linux User ID (UID).
+    #[arg(short = 'i', long)]
+    pub uid: Option<u32>,
+
+    /// Target username.
+    #[arg(short = 'u', long, conflicts_with = "uid")]
+    pub username: Option<String>,
 }
 
 /// `keys` command group (GitHub #501): opt-in TPM2 sealing of the store keys.

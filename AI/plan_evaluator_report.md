@@ -1,36 +1,40 @@
 # Plan Evaluation Report
-- **Date**: 2026-12-03
-- **Issue**: GitHub #485 (part of #477, batch 8), findings #507 DDEC-01, #515 DPRS-01, #530 EVID-03, applied on the owner rulings of 2026-12-03
-- **Branch**: `fix/face-backoff-defaults`
-- **Base commit**: `7ec7725` (the merge base with `origin/main`)
-- **Note**: condensed plan gate written by the implementing agent (the change is an application of explicit owner rulings to an already merged mechanism, PR #677); the independent review is the candid review of `AI/candid_review_report.md`.
+- **Date**: 2026-12-04
+- **Issue**: GitHub #486 batch 9 findings #516 (DPRS-02), #518 (DPRSC-01), #570 (PPHY-02, remote half), part of #477
+- **Branch**: `fix/presence-lost-mode-v2` (continues the unreviewed draft commit `ad0af2f`, merged with `origin/main` `b893040`)
+- **Plan under evaluation**: the design recorded in walkthrough 291 section 1 and the amendment of 2026-12-03 to ADR "Presence Auto-Unlock Through logind"
 
 ## 1. Coverage Matrix
 
 | Owner ruling | Plan element | Status |
 |---|---|---|
-| #507: escalation on by default, scoped to spoof vetoes, 40/60 s budget kept | The PR #677 mechanism is already default-on; the budget constants are untouched; the escalation gains a terminal state | Covered |
-| #507: persisted counter ending in "password required" | `FaceBackoff::with_password_required_after`, `cooldown_until == u64::MAX`, exempt from decay/prune/eviction, persisted by `FaceBackoffStore` | Covered |
-| #507 caveat G202-01: never count empty-room scans or passers-by | The type has no input but `record_veto`, called only on `SpoofVetoed`; a test pins that non-matches never cap | Covered |
-| #507 caveat G202-01: reset only from a root peer after a real password success | `EventKind::PasswordSucceeded`, `apply_password_succeeded` (peer UID 0 only), sent from `pam_sm_setcred` when soos did not grant the transaction | Covered, with the documented approximation "any non-soos credential" |
-| #515 part 1: per-lock-period cap on non-unlocking presence scans | `PeriodLedger`, 5 `SpoofVetoed`, `SkipReason::PeriodVetoCap`, no camera/PAD/attempt past the cap | Covered |
-| #515 part 2: rate-limited counts-only summary | `log_period_summary`, at the cap, every 5 min while counts change, at period end; no embedding or frame | Covered |
-| #515: do not seal presence evidence, no per-veto info log | Neither added; a test pins the existing single per-period warn | Covered |
-| #530: document the limitation, no wake path | `Docs/EVIDENCE_STORE_CRATE.md`, `Docs/DAEMON.md`; no code | Covered |
-| ADR amendment, matrix, walkthrough | `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md` FBO12-FBO17, walkthrough 279 | Covered |
+| #516: per-user opt-in, default off for NEW enrollments only, existing enrollments never flipped | Marker `<uid>.presence-off`; absent marker = allowed; only `*_with_presence_default` enrollment paths write it; no migration | Covered; upgrade impact stated in the ADR, `Docs/DAEMON.md`, `Docs/ENROLLMENT_CLI.md` and the walkthrough |
+| #516: the absence arm must fail safe in poor light | `frame_scene_usable` (mean luma 40..=230, block spread >= 12) gates every zero-face capture; darkness ends the streak | Covered; mutation-checked test `test_dprs02h_darkness_never_arms_the_absence_signal` |
+| #518: documentation and warning minimum, not the name-based scan | ADR risk (d), `Docs/DAEMON.md`, GUI text, `setup.sh` reads `authselect.conf` for `with-pam-u2f-2fa` | Covered; contract `test_pdc_setup_warns_about_a_second_factor_without_scanning_pam` forbids `pam_u2f`/`pam_yubico`/`pam_oath` names in `setup.sh` |
+| #570: arming from the phone needs a passkey assertion, audited, not clearable by a stolen session | `ChallengePurpose::LostMode`, two routes, audit lines, no clearing route | Covered; `test_pdc_remote_has_no_route_that_clears_lost_mode` |
 
 ## 2. Facts Verified Against Code
 
 | Fact | Location | Match |
 |---|---|---|
-| The escalation is already default-on and wired in the daemon | `crates/daemon/src/main.rs` (`build_face_backoff_store`), `FaceBackoffConfig::default()` | Yes |
-| `BackoffDecision` is matched exhaustively by existing tests | `crates/policy/tests/face_backoff_tests.rs:87-93` | Yes: so no variant was added, the terminal state answers `CoolingDown` |
-| `FaceBackoffConfig` is built with full literals by existing tests | `face_backoff_tests.rs`, `backoff_store_tests.rs` | Yes: so the threshold is a builder, not a field |
-| `LockEntry` is built with a literal by an existing test | `crates/daemon/tests/presence_tracker_tests.rs:485` | Yes: so the per-period counters live in a separate ledger |
-| `pam_sm_setcred` was a constant `PAM_IGNORE` | `crates/pam/src/lib.rs` | Yes |
+| Daemon accepts `RequestKind::LostMode` from any peer with `uid_hint` equal to the peer UID, so the companion needs no daemon change | `crates/daemon/src/dispatcher.rs` `handle_lost_mode_request` | Match |
+| ADR 2026-12-03 "Owner Rulings on the Batch 9 Review Residuals" keeps the latch machine-wide and lets any socket peer arm it | `AI/DECISIONS.md` | Consistent: the phone route only sends the same arm request; no clear path added |
+| `PresenceConfig` is built with every field in existing tests, so no config key is added; the arm is a builder (`with_absence_arm`) | `crates/daemon/src/presence/worker.rs` | Match |
+| `enroll` / `enroll_if_absent` stay neutral, so existing store tests keep their contract | `crates/biometric-store/src/store.rs` | Match |
 
-## 3. Pillars
+## 3. Pillar Analysis
 
-Architecture (crates stay small, the new module is `presence/period.rs`, no new crate warranted): pass. PAM deadline and concurrency (the event keeps the 20 ms ceiling, no runtime): pass. Panic safety (`catch_unwind` on the new entry points, no `unwrap`/`expect`): pass. Dependencies (none added): pass. Confidentiality (counts and UIDs only, no frame/embedding/credential logged or sent): pass. Test integrity (no existing test edited): pass.
+- Architecture and threat model: PASS. Remote arming only adds a restriction; presence default is opt-in for new users; no PAM path changes.
+- PAM deadline and concurrency: PASS. `pam_soos.so` is untouched; the scene check runs only on the Background (presence) priority inside the inference job.
+- Panic safety and fail-closed: PASS. No `unwrap`/`expect` in production code; an unreadable marker reads as off; an unmeasurable frame is not usable.
+- Dependencies: PASS. No new dependency; `soos-vision` stays free of Tokio.
+- Data confidentiality: PASS. No pixel, embedding or credential is logged; the remote logs a path class and an 8-hex credential fingerprint.
+- Test integrity: PASS with a note. Six exact-list contracts were extended by the new item (never loosened), listed in walkthrough 291 section 6.
+
+## 4. Findings
+
+None CRITICAL or MAJOR.
+
+- **[MINOR, accepted]** The absence arm applies to existing enrollments (it is a property of the unlock, not of the opt-in): one behavioural change for users who rely on presence today, documented in the ADR and the PR.
 
 VALIDATION_VERDICT: APPROVED

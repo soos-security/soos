@@ -1693,7 +1693,42 @@ thief (a face cannot be changed like a password). In the Tailscale admin console
 node. On each phone delete the passkey registered for the PC's address from the password
 manager, remove the home-screen web app or the Android app, and turn notifications off for the
 PC's address, since the push key on the PC can still send notifications to your phones. Change
-the passwords of the accounts that used the PC.
+the passwords of the accounts that used the PC. If the PC is still online, arm **Lost mode** from
+the phone first (section 2m): it stops face unlock and presence unlock until an administrator
+clears it on the PC.
+
+## 2m. Lost mode from the phone (security review 2026-11-10, PPHY-02 / GitHub #570)
+
+When you learn that the PC is in someone else's hands, **Lost mode** (a button of the phone web
+page, next to Lock and Unlock) puts the PC in the safe state "password only": while it is armed
+the daemon answers no face `Auth` request (sudo, GDM, lock screens) and presence auto-unlock stops
+(`Docs/DAEMON.md` §6). The password keeps working everywhere.
+
+- **Arming needs a fresh passkey assertion**, like unlock and the camera view: the page asks
+  `POST /api/auth/lost-mode/options` for a challenge of its own purpose (`lost-mode`, 120 s,
+  single use, never accepted by the unlock or camera routes, and an unlock or camera assertion is
+  never accepted here), then `POST /api/lost-mode` with the assertion (user verification
+  required). It works on the tailnet and over Funnel with a signed-in session, and shares the
+  5-failures lockout of unlock. Funnel arming is allowed because it can only add a restriction.
+- **It is not gated by `allow_unlock`, `allow_lock`, `allow_lock_funnel` or the kill switch**: a PC that never
+  allows remote unlock can still be put in lost mode. It needs `rp_id` (passkeys configured).
+- **The companion cannot write `/run/soos`**, so it asks the daemon over its socket with
+  `RequestKind::LostMode` (the owner's own UID; the daemon peer must be root; the reply must be
+  fresh and bound to the request). The answer is `202 lost_mode_armed` only when the daemon
+  confirmed; any failure (daemon down, refusal, timeout) is `503 unavailable`, never "armed".
+- **Audited**: one `WARN remote lost mode requested path=… credential=…` line per accepted
+  request (the 8-hex credential fingerprint of `soos-remote passkeys list`), one rate-gated
+  `WARN remote lost mode refused path=…` line per rejected or locked-out request, and the
+  daemon's own `warn` line when the latch transitions to armed. No identity, challenge or
+  session id is logged.
+- **There is no way to clear it from the phone, by design**: no route, verb or path clears lost
+  mode, so a stolen session, phone or passkey can only ever add a restriction. It is cleared on
+  the PC, as root: `sudo soos-admin lost-mode clear` (check with `soos-admin lost-mode status`),
+  or by a reboot, which also closes every locked session. The latch survives a daemon restart.
+- The native Android app has no lost-mode action yet; use the web page or the API.
+
+What it does not do: it does not lock the screen (use Lock), does not stop a thief who knows the
+password, and does not report anything when the PC is offline (section 1, "after the fact").
 
 ## 3. Requirements on the desktop
 
@@ -1976,6 +2011,8 @@ nothing is written.
 | `POST /api/auth/login/options`, `POST /api/auth/login/verify` | Funnel only: passkey login (`200 logged_in` + `Set-Cookie`), `403 passkey_rejected`, `409 no_passkey`, `429 rate_limited` / `too_many_sessions`, `503 busy` |
 | `POST /api/auth/logout` | Funnel only: `200 logged_out`, clears the cookie |
 | `POST /api/auth/unlock/options` | tailnet, or Funnel with a session: an `unlock` challenge (`200 {allow_credentials, challenge, rp_id, timeout_ms}`; `allow_credentials` = every registered passkey as `{"id": <base64url>, "transports": [..]}`, store order, the stored transports or `["internal", "hybrid"]`). The login options stay `{challenge, rp_id, timeout_ms}` (no credential id) |
+| `POST /api/auth/lost-mode/options` | tailnet, or Funnel with a session: a `lost-mode` challenge (`X-Soos-Action: lost-mode-options`, `Origin` required; same `200` shape as the unlock options): `403 forbidden` / `passkeys_not_configured` / `login_required`, `421 misdirected_request`. Not gated by `allow_unlock` or the kill switch |
+| `POST /api/lost-mode` | `X-Soos-Action: lost-mode`, `Origin` required, JSON assertion body (section 2m): `202 {"result":"lost_mode_armed"}`, `403 forbidden` / `passkeys_not_configured` / `passkey_required` / `passkey_rejected` / `login_required`, `400 bad_request`, `413 body_too_large`, `429 rate_limited`, `503 unavailable` (daemon unreachable or refused) / `store_unavailable`. **Arms only; no route clears lost mode** |
 | `POST /api/auth/register/options`, `POST /api/auth/register/verify` | tailnet only, with the code of `soos-remote enroll-code`; the verify body may carry the optional `transports` of `getTransports()` (at most 8 entries of 16 bytes, else `400 bad_request`; only the six WebAuthn names are stored): `200 registered`, `403 enroll_code_rejected`, `409 passkey_limit` / `already_registered` / `registration_conflict` |
 | `GET /api/alerts` | tailnet, or Funnel with a session (`403 login_required` otherwise): `200` the alerts view (section 2c); `{"state":"disabled",…}` while `password_alerts` is off |
 | `POST /api/alerts/ack` | no body; `X-Soos-Action: alerts-ack`, `X-Soos-Alerts-Epoch`, `X-Soos-Alerts-Through`: `200` the new view, `403 forbidden` (CSRF), `403 alerts_disabled`, `400 bad_request` (headers, or a `through` beyond the newest attempt), `429 rate_limited` (one per second), `409 stale_view`, `503 unavailable` |
@@ -2002,7 +2039,7 @@ nothing is written.
 Every response carries `Cache-Control: no-store`, the CSP, `X-Content-Type-Options: nosniff`,
 `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY` and `Connection: close`. Requests are
 bounded: 16 connections, 8 KiB head, 32 headers, 256-byte path, 5 s to send the head, 2 s per
-write, no request body except on the four passkey body routes, `POST /api/camera/start` and the two
+write, no request body except on the four passkey body routes, `POST /api/camera/start`, `POST /api/lost-mode` and the two
 push subscription routes (`413 body_not_allowed` / `400`; on those routes at most 8 KiB, `Content-Length` or strict `Transfer-Encoding: chunked`,
 5 s to send it, `413 body_too_large`), 1.5 s per logind snapshot, 2 s per lock flow, 2 s per
 unlock flow. A camera stream keeps its connection (one of the 16, and one of the 8 Funnel
