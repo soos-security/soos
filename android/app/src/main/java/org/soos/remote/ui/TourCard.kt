@@ -58,6 +58,12 @@ private fun tourTexts(step: TourStep): TourTexts = when (step) {
         R.string.tour_remote_lock_off,
         R.string.tour_remote_lock_where,
     )
+    TourStep.FIND_MY_PC -> TourTexts(
+        R.string.tour_find_my_pc_title,
+        R.string.tour_find_my_pc_text,
+        R.string.tour_find_my_pc_off,
+        R.string.tour_find_my_pc_where,
+    )
     TourStep.INTERNET_ACCESS -> TourTexts(
         R.string.tour_internet_access_title,
         R.string.tour_internet_access_text,

@@ -209,7 +209,7 @@ pub fn gate_refusal_body(refusal: GateRefusal) -> (u16, Value) {
     match refusal {
         GateRefusal::Cooldown { retry_after_s } => (
             429,
-            json!({"result": "ring_cooldown", "retry_after_s": retry_after_s}),
+            json!({"result": "ring_too_soon", "retry_after_s": retry_after_s}),
         ),
         GateRefusal::HourlyCap => (429, json!({"result": "ring_hourly_cap"})),
     }
@@ -226,7 +226,7 @@ pub fn busy_response(phase: RingPhase) -> Option<(u16, &'static str)> {
 }
 
 /// The `GET /api/ring` document (spec 6.3). `output` is `None` when unknown or while a start or
-/// a stop is in flight; `cooldown_s` is the whole seconds left of the cooldown, rounded up.
+/// a stop is in flight; `retry_after_s` is the whole seconds left of the cooldown, rounded up.
 #[must_use]
 pub fn status_document(
     enabled: bool,
@@ -257,7 +257,7 @@ pub fn status_document(
         "max_duration_s": MAX_DURATION_S,
         "default_duration_s": DEFAULT_DURATION_S,
         "output": output.map(output_word),
-        "cooldown_s": cooldown_s,
+        "retry_after_s": cooldown_s,
     })
 }
 

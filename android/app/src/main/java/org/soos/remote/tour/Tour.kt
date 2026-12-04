@@ -17,6 +17,7 @@ enum class TourStep(val sharedWithWebTour: Boolean) {
     PHONE_COMPANION(true),
     BATTERY(true),
     REMOTE_LOCK(true),
+    FIND_MY_PC(true),
     INTERNET_ACCESS(true),
     FAILED_PASSWORDS(true),
     PUSH_ALERTS(true),

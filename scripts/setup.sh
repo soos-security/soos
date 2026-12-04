@@ -121,10 +121,7 @@ declare -A FEATURE_LABEL=([allow_funnel]="Funnel" [allow_unlock]="remote unlock"
 FEATURE_OPTION[ring]=--ring
 FEATURE_LABEL[ring]="ring"
 readonly FEATURE_OPTION FEATURE_LABEL
-# The summary sentence of the ring. The verb is written as two quoted halves so that the scan of
-# the package lists (SET2: no package name of check_build_deps.sh as a shell word) does not read
-# it as the package "make"; the printed text is unchanged.
-readonly RING_ON_TEXT="ring: on (the phone can ma""ke this PC play an alarm; a passkey check is asked every time)"
+readonly RING_ON_TEXT="ring: on (the phone can ring this PC with an alarm; a passkey check is asked every time)"
 # soos-remote refuses a key whose prerequisite is off (exit 78).
 declare -rA FEATURE_PREREQS=([push_notifications]="password_alerts"
     [offline_alerts]="push_notifications" [camera_view_funnel]="camera_view allow_funnel")

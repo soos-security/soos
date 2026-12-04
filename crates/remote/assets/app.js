@@ -2038,7 +2038,7 @@ const RING_RESTORE_FAILED_TEXT =
 const RING_GENERIC_TEXT = "The ring was refused";
 // Fixed English text by result code; an unknown code never shows its raw value.
 const RING_REASONS = {
-  ring_cooldown: "Please wait a few seconds before ringing again",
+  ring_too_soon: "Please wait a few seconds before ringing again",
   ring_hourly_cap: "The PC was rung too many times this hour, try again later",
   audio_unavailable: "The PC has no usable audio output right now",
   restore_pending: "The PC could not restore its previous volume yet, so it will not ring again until it can",
@@ -2087,8 +2087,8 @@ function ringState(view) {
   if (view.state === "stopping") {
     return "Stopping the ring…";
   }
-  if (view.cooldown_s > 0) {
-    return "Ready again in " + view.cooldown_s + " s";
+  if (view.retry_after_s > 0) {
+    return "Ready again in " + view.retry_after_s + " s";
   }
   return RING_IDLE_TEXT;
 }
@@ -2106,7 +2106,7 @@ function renderRing(view) {
   setText(ringStateNode, ringState(view));
   ringStartButton.hidden = busy;
   ringStopButton.hidden = !busy;
-  ringStartButton.disabled = !caps.webauthn || view.reachable === false || view.cooldown_s > 0;
+  ringStartButton.disabled = !caps.webauthn || view.reachable === false || view.retry_after_s > 0;
   if (!caps.webauthn) {
     setText(ringFeedback, PASSKEY_UNSUPPORTED_TEXT);
   }
