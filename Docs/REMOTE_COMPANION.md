@@ -268,7 +268,10 @@ Face ID, fingerprint or screen lock), verified by `soos-remote` itself.
 **Funnel is optional.** The code default and the manual install stay **tailnet-only**
 (`tailscale serve`, the phone connected to the tailnet with the Tailscale VPN). The one-command
 `scripts/setup.sh` turns Funnel on (ADR 2026-10-15 "Setup User Phase: Phone Companion Profile With
-Default-On Features" item (3)). With `allow_funnel` absent or `false` every Funnel request is `403`, and the passkeys still protect
+Default-On Features" item (3)), except behind an installed `tailscaled` older than 1.102.4 or
+whose version it cannot read: a new configuration then gets `allow_funnel = false` until you upgrade
+Tailscale and re-run setup with `--funnel on`; an existing `allow_funnel = true` is kept (ADR
+2026-12-04, GitHub #628). With `allow_funnel` absent or `false` every Funnel request is `403`, and the passkeys still protect
 every unlock (section 2a). Enable Funnel only if you accept the extra public exposure described
 under *Accepted risk* below. Other public exposure paths (for example Cloudflare Tunnel or
 Cloudflare Access) are not covered by this page or by the ADR.
