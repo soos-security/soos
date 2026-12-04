@@ -2,9 +2,9 @@
 
 - **Date**: 2026-12-04
 - **Target Branch**: `feat/remote-ring`
-- **Base (merge-base)**: `11ac64c`
-- **Reviewed-Diff-Fingerprint**: `a4dfa1dbcb3b44b2f33049f4dc4142539f004821fdb347313037d3e1e94d2496`
-- **Audited Files**: PR 1 of GitHub #678 (re-review at 65b3bc1: the code is unchanged since the approved 79cf86d; the delta is the Phase 6 documentation plus the fix of my two documentation findings): new crate `crates/ring` (supervisor, restore file, PipeWire and Pulse adapters, tools, tone, mock), `crates/remote/src/{ring.rs,server/ring_handlers.rs,server.rs,routes.rs,challenge.rs,auth.rs,audit.rs,push.rs,config.rs,main.rs,lib.rs}`, web assets (`app.js`, `index.html`, `style.css`, `sw.js`), `scripts/{setup.sh,install_remote.sh}`, Android tour step (`Tour.kt`, `TourCard.kt`, `strings.xml`, `TourControllerTest.kt`), setup fixtures, ring tests in `crates/ring/tests` and `crates/remote/tests`, `tests/invariants` (`remote_ring_contract.rs` plus migrations), `Docs/`, `AI/` and `README.md`.
+- **Base (merge-base)**: `2ae504a`
+- **Reviewed-Diff-Fingerprint**: `e83c24bedd8609c689f618dafac24e229d147758bfa341f4705502083aff71bf`
+- **Audited Files**: PR 1 of GitHub #678 (re-review at the merge commit 0a158e4 of `origin/main` (2ae504a, including #703 lost mode) into this branch; the ring code is unchanged since the approved 79cf86d, the documentation since 65b3bc1): new crate `crates/ring` (supervisor, restore file, PipeWire and Pulse adapters, tools, tone, mock), `crates/remote/src/{ring.rs,server/ring_handlers.rs,server.rs,routes.rs,challenge.rs,auth.rs,audit.rs,push.rs,config.rs,main.rs,lib.rs}`, web assets (`app.js`, `index.html`, `style.css`, `sw.js`), `scripts/{setup.sh,install_remote.sh}`, Android tour step (`Tour.kt`, `TourCard.kt`, `strings.xml`, `TourControllerTest.kt`), setup fixtures, ring tests in `crates/ring/tests` and `crates/remote/tests`, `tests/invariants` (`remote_ring_contract.rs` plus migrations), `Docs/`, `AI/` and `README.md`.
 
 ## 1. Executive Summary
 
@@ -12,7 +12,7 @@ The diff was read in full (static review, no build). The architecture holds: `so
 
 Every change to a pre-existing test or fixture matches spec sections 20, 20.4 and 20.5 and only adds a key, field, pool or step to an exact contract; no assertion got weaker (section 2). No volume, duration, device name or tool name reaches logs, audit lines, HTTP bodies or push payloads. No lexical contract is evaded (the `make` conflict was resolved by rewording, not by splitting the word). English-only policy is respected.
 
-Phase 6 delta (1db081d, `git diff 79cf86d HEAD`: `AI/VERIFICATION_MATRIX.md`, `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/walkthroughs/279_remote_ring.md`, `Docs/RING_CRATE.md`, `Docs/REMOTE_COMPANION.md`, documentation only, no code) was checked against the code and for honesty; see section 4. Findings: no CRITICAL, no MAJOR; the two MINOR documentation inaccuracies and the NOTE found in the previous round are fixed in 65b3bc1 (checked below). The three MINOR supervisor defects of the first round (an abandoned queued start could still ring unwatched, an unbounded stale-probe backlog, a missing backend hint when adopting a leftover record) are fixed in 79cf86d with regression tests in cadb01b; section 4 records the verification. Two suggestions remain, and the owed physical evidence R1 and R9 is not something the diff can prove; see the verdict note.
+Merge resolution (0a158e4) is reviewed in section 4 and found correct. Phase 6 delta (1db081d, `git diff 79cf86d HEAD`: `AI/VERIFICATION_MATRIX.md`, `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/walkthroughs/279_remote_ring.md`, `Docs/RING_CRATE.md`, `Docs/REMOTE_COMPANION.md`, documentation only, no code) was checked against the code and for honesty; see section 4. Findings: no CRITICAL, no MAJOR; the two MINOR documentation inaccuracies and the NOTE found in the previous round are fixed in 65b3bc1 (checked below). The three MINOR supervisor defects of the first round (an abandoned queued start could still ring unwatched, an unbounded stale-probe backlog, a missing backend hint when adopting a leftover record) are fixed in 79cf86d with regression tests in cadb01b; section 4 records the verification. Two suggestions remain, and the owed physical evidence R1 and R9 is not something the diff can prove; see the verdict note.
 
 ## 2. Test Changes (mechanical listing, with justification per change)
 
@@ -93,7 +93,21 @@ Section 2. New tests are specific: `test_rng_ring_pools_are_separate` proves pur
 
 ## 4. Detailed Findings & Action Items
 
-### Phase 6 documentation delta (1db081d)
+### Merge of `origin/main` (0a158e4), checked in the code
+
+- **`challenge.rs`.** `ChallengePurpose::{Ring, LostMode}` both exist. `pool_of`: tailnet caller-bound pools are Unlock, CameraView, Ring, LostMode; tailnet authenticated (unbound) are Register, Unlock, CameraView, Ring, LostMode; Funnel authenticated are CameraView, LostMode; Funnel per-session are Unlock and Ring, and only Ring gets its own total (`MAX_PENDING_FUNNEL_RING_CHALLENGES`). Pools are counted by `(class, purpose)`, so Ring and LostMode never share a pool with each other or with Unlock or CameraView, and a challenge of one purpose cannot validate as another (`challenge_tests.rs` still pins this for Ring; lost mode keeps main's own tests). The doc formula 7 x `MAX_PENDING_CHALLENGES` + 4 x `MAX_PENDING_TAILNET_CHALLENGES` + 2 x `MAX_PENDING_CHALLENGES x MAX_WEB_SESSIONS` + anonymous matches the code (authenticated: 5 tailnet plus 2 Funnel = 7; caller-bound tailnet = 4; per-session Funnel = 2). `auth_store_tests` keeps the three original pools plus my two ring pools; main's version of that test did not add lost-mode pools, so nothing was lost on either side.
+- **`routes.rs`.** `Route`, path constants, `post_route` and `accepts_body` contain both route sets (nine body routes: the previous eight plus `/api/lost-mode`); the ring `GET` is in the fetch-metadata read list; `is_funnel_public` still lists neither.
+- **`app.js`.** `PASSKEY_PROMPTS` has `ring` and `lostMode`; both click handlers and labels are registered. `getAssertion(options.body, true)` occurs 4 times and `getAssertion(` 6 times in the file, matching the combined contract.
+- **`setup.sh`.** The #628 Funnel version gate and the ring upgrade note are both in `resolve_features`, in that order, independent of each other.
+- **`remote_direct_biometric_contract.rs`.** Registered-credential handlers are exactly `unlock_options, lost_mode_options, camera_options, ring_options`; counts 4 / 6 and 4 non-public options handlers; the scan still covers `server.rs` and `ring_handlers.rs`; nothing weaker on either side, since each exact count is the sum of both sides. Cosmetic: the list of required JS functions contains `"function requestUnlock("` twice (one from each side); harmless but should be deduplicated.
+- **Docs and AI files.** DECISIONS, MATRIX and REMOTE_COMPANION keep both entries; the walkthrough is `292_remote_ring.md` (the next free number: 279 is used three times on main; no reference to the old name remains); no conflict marker remains in the tree. `main.rs` wires both `with_lost_mode` and `with_ring`.
+- **Semantic interactions between lost mode and ring (reported, no new requirement).** The two features are independent: the ring routes do not read lost-mode state, lost mode does not read ring state, and neither touches the other's audit lines, push notices or rate gate. They share the limiter key (`unlock_key`), as unlock does, so repeated failed lost-mode or unlock assertions lock out the ring and the reverse; this is consistent with the shared-lockout rule already documented for the ring. An armed lost mode does not stop or refuse a ring: the watcher still ends a ring on a password unlock (the daemon latch only removes face unlock), and ringing a lost PC is arguably wanted. The new suspend-aware session clock (`suspend_aware_now`) is used through `session_still_valid`, which the ring watcher already calls; its semantics for a revoked session are unchanged. If you want either feature to refuse or stop the other, that is a product decision, not a defect of the merge.
+
+Verification of the merge by the developer (not re-run here): fmt and clippy clean, `soos-ring` + `soos-remote` 759 passed, invariants 85 failures against 80 at 2ae504a, the 5 extra being the NixOS-unrunnable `test_rng_installer_*`.
+
+- **[SUGGESTION]** `tests/invariants/src/remote_direct_biometric_contract.rs:216-217` — remove the duplicated `"function requestUnlock("` entry left by the merge.
+
+### Phase 6 documentation delta (1db081d, then 65b3bc1)
 
 Verified:
 - Every test name cited in the added matrix and walkthrough text (about 106 names, extracted mechanically) exists as a `fn` in `crates/` or `tests/`; the only two non-matches are the glob prefixes `test_rng_` and `test_rng_installer_` used as wildcards.
@@ -129,7 +143,7 @@ No CRITICAL, MAJOR or open MINOR finding. The two code SUGGESTIONs are optional 
 ## 6. Not Verified
 
 - Nothing was built or run by this review; only `scripts/sync_issue.py --check` and `gh issue view` were run (the new tests were read, not executed; the 741 passing tests and the 10/10 of `candid_regression_tests` and `supervisor_tests` are the developer's report); fmt, clippy and the 738 passing tests are the developer's host facts. The invariants suite has 80 failures on this NixOS host against 75 at the base; I verified by reading that the 5 new ones are the `test_rng_installer_*` tests that need `/usr/bin/bash`, and I could not rule out a new failure hidden among the 75 baseline ones, so CI on a standard host is the real gate.
-- `matrix_citations` and the test runs reported in the walkthrough were not re-run by me.
+- The merge was verified by reading only; `matrix_citations` after the merge and the test runs reported in the walkthrough were not re-run by me.
 - Android (`Tour.kt`, `TourCard.kt`, `strings.xml`, `TourControllerTest.kt`) and `cargo deny` are CI-only here; I read the Kotlin test change and the Rust-side byte-equality contract but did not run either.
 - Real audio behaviour (R1 `wpctl` under `MemoryDenyWriteExecute`, R9 Bluetooth or HDMI default to internal speaker, ring while the lid is locked) and the PipeWire socket access under the unit's `RestrictAddressFamilies=AF_UNIX` were not exercised.
 - Spec section 9 and the Docs claims about distribution tool paths beyond `/usr/bin`, `/usr/local/bin` and the NixOS system profile were not checked on other distributions.
