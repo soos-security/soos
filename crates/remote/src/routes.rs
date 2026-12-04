@@ -269,6 +269,20 @@ pub fn check_camera_csrf(
     check_action_csrf(head, normalized_host, action)
 }
 
+/// Pure: the lock CSRF rules of `POST /api/ring/stop` (GitHub #678; Origin optional, same host
+/// when present). Red stub: refuses everything.
+///
+/// # Errors
+///
+/// [`CsrfError`].
+pub fn check_ring_csrf(
+    _head: &RequestHead,
+    _normalized_host: &str,
+    _action: &str,
+) -> Result<(), CsrfError> {
+    Err(CsrfError::MissingActionHeader)
+}
+
 /// CSRF refusal; every variant → `403`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum CsrfError {
