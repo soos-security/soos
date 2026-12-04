@@ -4,7 +4,7 @@
 
 `soos-ring` (`crates/ring`) lets `soos-remote` make the PC play one fixed alarm at a chosen volume so that the owner
 finds it (GitHub #678, ADR 2026-12-03 "Find-My-PC Ring in `soos-remote` Through the New `soos-ring` Crate", matrix
-RNG1 to RNG15, user-facing description `Docs/REMOTE_COMPANION.md` section 2m).
+RNG1 to RNG18, user-facing description `Docs/REMOTE_COMPANION.md` section 2m).
 
 It is a leaf business crate: `#![forbid(unsafe_code)]`, no Tokio, no network, no soos dependency. Its four normal
 dependencies are `thiserror`, `serde`, `serde_json` and `tracing`. Only `soos-remote` depends on it; `pam_soos.so`,
@@ -39,7 +39,9 @@ malformed, and writes nothing when the output is gone.
 
 The supervisor alone enforces the duration, on its own `Clock`: a stalled Tokio runtime or a phone that disconnected
 cannot extend a ring. A start is abort-aware at every setup step; a stop that arrives while starting ends the ring as
-`Aborted`, and a stop on an idle PC never poisons the next start.
+`Aborted`, and a stop on an idle PC never poisons the next start. A start still queued when its caller timed out
+never rings later (the caller's abandonment is checked before the first change), concurrent stale output probes run
+the tools at most once, and a leftover record is restored through the backend that wrote it.
 
 ## 4. Security properties
 

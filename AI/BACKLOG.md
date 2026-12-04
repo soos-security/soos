@@ -2108,9 +2108,10 @@ The IR path only had a loose exposure/contrast/texture gate on one frame and an 
 > **Branch**: `feat/remote-ring`
 > **Spec**: `AI/architect_spec_remote_ring.md`; audit `AI/auditor_constraints_remote_ring.md`
 > **ADR**: 2026-12-03 "Find-My-PC Ring in `soos-remote` Through the New `soos-ring` Crate"
-> **VERIFICATION_MATRIX**: RNG1–RNG15
+> **VERIFICATION_MATRIX**: RNG1–RNG18
+> **Status**: PR 1 delivered on this branch (`Refs #678`, the issue stays open); PR 2 pending. R1 and R9 owe physical evidence (RNG18).
 
-- [ ] **#678.1** — `soos-ring` crate: request bounds, tone, output routing, bounded tool spawn, PipeWire and PulseAudio adapters, restore file, supervisor with the restore guarantee
-- [ ] **#678.2** — `soos-remote`: `ring` config key, four routes, `Ring` challenge pools, rate gate, unlock-edge watcher, shutdown restore inside `serve`, audit lines, Funnel activity push
-- [ ] **#678.3** — Web app card and tour step, `setup.sh` and `install_remote.sh`, README, `Docs/RING_CRATE.md`, `Docs/REMOTE_COMPANION.md` section 2m
-- [ ] **#678.4 (PR 2)** — lock-screen notice through `soos-lockstatus` and `soos-lock-widget`, Android app button (#357) and its tour step
+- [x] **#678.1** — `soos-ring` crate: request bounds, tone, output routing, bounded tool spawn, PipeWire and PulseAudio adapters, restore file, supervisor with the restore guarantee
+- [x] **#678.2** — `soos-remote`: `ring` config key, four routes, `Ring` challenge pools, rate gate, unlock-edge watcher, shutdown restore inside `serve`, audit lines, Funnel activity push
+- [x] **#678.3** — Web app card and tour step, `setup.sh` and `install_remote.sh`, README, `Docs/RING_CRATE.md`, `Docs/REMOTE_COMPANION.md` section 2m
+- [ ] **#678.4 (PR 2)** — lock-screen notice through `soos-lockstatus` and `soos-lock-widget`, Android app ring button (#357); the Android tour step `FIND_MY_PC` already landed in PR 1
