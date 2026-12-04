@@ -91,4 +91,17 @@ The 25 `soos-ring` tests and the invariants that pass before implementation are 
 
 BLOCKED only on the two defective contract tests (T-1 audit leak scan keyed on timestamps and hex fingerprint, nondeterministic on a correct implementation; T-2 virtual-clock waiter race that can hang the suite). No spec change is required. The tester fixes T-1 and T-2 (and ideally adds T-3 to T-12), then the developer starts and must satisfy constraints 1 to 32. Re-clearance of the two fixes is a read of those two tests and needs no new audit pass.
 
-Clearance: BLOCKED
+### Re-check after the tester fixes (de43e50, 254eabf, a1e5d57)
+
+Read from the test code, not from the commit messages; nothing was built or run.
+
+- **T-1 fixed.** `capture_logs` now uses `.without_time()` and `.with_target(false)`, so no timestamp reaches the scan. `test_rng_audit_lines` scans only lines containing one of the four exact messages (and requires at least four). It strips the `credential=` token, compares `73` and `41` as whole alphanumeric tokens, and still forbids both device names, `alsa`, `bluez`, `speaker`, `volume`, plus the new `duration`, `output` and `%`. The secrets scan over the whole log text is unchanged. It is deterministic and at least as strict on real leaks.
+- **T-2 fixed.** The waiter loop advances the virtual clock by 2 s every millisecond until `is_finished()`, with a 20 s real-time ceiling that fails instead of hanging, so a late-scheduled waiter cannot be missed.
+- **T-3, T-4, T-5, T-6, T-8, T-9, T-11, T-12 read and sound.** T-3 persists out-of-bounds levels through the writer and accepts a refusing writer, which is correct; the baseline round-trip keeps the case from being vacuous. T-4 uses a real bound socket and a directory, with a 10 s watchdog, and the orphan lookalike and symlink cases are meaningful. T-5 and T-6 cover the supervisor-death and descendant-holding-stdout cases with bounds.
+- **Accepted as-is.**
+  - T-10 cannot prove that the cooldown/cap re-check runs under the gate mutex. It does prove a re-check exists after the passkey await, and the supervisor serialises starts anyway; the under-mutex property stays a code-review and candid-review item (constraint 21).
+  - The T-4 foreign-uid half passes vacuously until `recover` exists, but it asserts a real negative (nothing deleted) that the implementation can break, so it is acceptable.
+  - T-7 forbidden words are vacuous in Red (no code yet) and bite on the developed code; `ring_sources()` already asserts the sources exist. Acceptable.
+- No new defect found; the blocking reasons are gone. The developer starts and must satisfy constraints 1 to 32.
+
+Clearance: CLEARED
