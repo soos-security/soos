@@ -841,6 +841,15 @@ fn field(value: &str, max: usize) -> Result<Zeroizing<Vec<u8>>, BodyMalformed> {
 /// [`BodyMalformed`].
 pub fn decode_assertion(body: &[u8]) -> Result<DecodedAssertion, BodyMalformed> {
     let raw: AssertionBody = serde_json::from_slice(body).map_err(|_| BodyMalformed)?;
+    decode_assertion_body(&raw)
+}
+
+/// Decodes an already parsed [`AssertionBody`] (the nested assertion of the ring start body).
+///
+/// # Errors
+///
+/// [`BodyMalformed`].
+pub fn decode_assertion_body(raw: &AssertionBody) -> Result<DecodedAssertion, BodyMalformed> {
     let user_handle = match &raw.user_handle {
         Some(handle) => Some(field(handle, MAX_USER_HANDLE_FIELD_BYTES)?),
         None => None,

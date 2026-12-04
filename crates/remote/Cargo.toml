@@ -46,8 +46,12 @@ soos-push-protocol = { workspace = true }
 # other soos crate allowed, and a pure-Rust JPEG encoder (default features, no decoder).
 soos-protocol = { workspace = true }
 jpeg-encoder = { workspace = true }
+# Find-my-PC ring (GitHub #678): the only other soos crate besides soos-protocol and soos-push-protocol.
+soos-ring = { workspace = true }
 
 [dev-dependencies]
+# Scripted sink and manual clock of the ring server tests (never a production dependency line).
+soos-ring = { workspace = true, features = ["mock-audio"] }
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }
 proptest = "1"

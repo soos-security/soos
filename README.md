@@ -53,7 +53,7 @@ Every feature below is merged on `main` and documented.
 | Packages and installer | `.deb`, `.rpm` and Arch packages, a fail-closed installer that rolls back on error, upgrade and uninstall procedures | [`Docs/PACKAGING_AND_PROVISIONING.md`](Docs/PACKAGING_AND_PROVISIONING.md) §7, §9 |
 | Desktop app `soos-gui` | Live diagnostic, guided enrollment with liveness checks, enrolled profiles, first-run tour with feature switches | [`Docs/GUI_APPLICATION.md`](Docs/GUI_APPLICATION.md) |
 | Lock-screen widget | Shows on the lock screen whether soos is scanning your face: a swaylock-plugin background widget, a hyprlock label and a GNOME Shell 45+ extension (a KDE Plasma adapter comes later) | [`Docs/LOCKSCREEN_WIDGET.md`](Docs/LOCKSCREEN_WIDGET.md) |
-| Phone companion `soos-remote` | User-level service reached over Tailscale Serve, or Funnel from the internet: lock status, remote lock, passkey unlock, failed-password alerts, push notifications, live camera view after a passkey check, battery level, offline history, a first-run feature tour in the web app. The one-command setup turns Funnel, unlock, the camera view and the alerts on; a manual install leaves them off; all but the failed-password alerts can be turned off in `soos-gui`, and every key in `remote.toml` together with the keys that depend on it; `soos-gui` turns Internet access (`allow_funnel`) off only once the `[android]` table of the native Android app is removed from `remote.toml` | [`Docs/REMOTE_COMPANION.md`](Docs/REMOTE_COMPANION.md) |
+| Phone companion `soos-remote` | User-level service reached over Tailscale Serve, or Funnel from the internet: lock status, remote lock, passkey unlock, failed-password alerts, push notifications, live camera view after a passkey check, a find-my-PC ring that plays an alarm on the PC after a passkey check, battery level, offline history, a first-run feature tour in the web app. The one-command setup turns Funnel, unlock, the camera view and the alerts on; a manual install leaves them off; all but the failed-password alerts and the ring can be turned off in `soos-gui`, and every key in `remote.toml` together with the keys that depend on it; `soos-gui` turns Internet access (`allow_funnel`) off only once the `[android]` table of the native Android app is removed from `remote.toml` | [`Docs/REMOTE_COMPANION.md`](Docs/REMOTE_COMPANION.md) |
 | Native Android app | Sideloaded Kotlin app for the companion: PC status, remote lock, passkey sign-in over Funnel, failed-password alerts with acknowledgement, read-only battery and offline-history cards, PC offline alerts once turned on in its settings; unlock and the camera view stay in the web app | [`Docs/REMOTE_COMPANION.md`](Docs/REMOTE_COMPANION.md) §2j "Native Android app" |
 | Network lock | Opt-in polkit rule: changing the Wi-Fi network or turning the radio off asks for an administrator password | [`Docs/NETWORK_LOCK.md`](Docs/NETWORK_LOCK.md) |
 | Intrusion snapshots | Opt-in, encrypted camera snapshots of failed attempts, with daily caps and 7-day retention | [`Docs/EVIDENCE_STORE_CRATE.md`](Docs/EVIDENCE_STORE_CRATE.md) |
@@ -324,10 +324,16 @@ strong as the weakest path you leave enabled; turn off the ones you do not need.
   failed-password, push and offline alerts. Remote unlock (`allow_unlock`) and the camera view over Funnel
   (`camera_view_funnel`) stay off unless you pass `--remote-unlock on` or `--camera-view-funnel on`, answer
   yes to their own question in an interactive run, or your `remote.toml` already sets them `true`; a re-run
-  never turns on a key your file leaves out. Setup also keeps your `allowed_hosts` (pinned to the node name),
+  never turns on remote unlock or the camera view over Funnel when your file leaves them out; any other key
+  your file leaves out is written on unless its `--<feature> off` option or a missing prerequisite turns it
+  off (for example `ring`, new in this version); an explicit `false` in your file is kept unless you pass
+  that key's `--<feature> on`. Setup also keeps your `allowed_hosts` (pinned to the node name),
   `push_previews`, `battery_status`, `lock_screen_programs` and `credentials_path` when it rewrites the file.
-  Each of the four is passkey-protected: a request over Funnel needs a passkey sign-in, every unlock
-  needs a fresh passkey check with user verification, and every camera view starts with one. On the tailnet,
+  Each of the five is passkey-protected: a request over Funnel needs a passkey sign-in, every unlock
+  needs a fresh passkey check with user verification, and every camera view and every ring starts with one.
+  Ringing the PC from the phone (`ring`) is on after setup: it plays one alarm on the PC at the volume you
+  choose, restores the previous volume afterwards, and asks a passkey check for every ring; turn it off
+  with `ring = false` in `remote.toml` or `setup.sh --ring off` (`soos-gui` has no switch for it). On the tailnet,
   status and lock need no passkey. Funnel, remote unlock, the camera view, push and offline alerts each have an
   off switch in `soos-gui` (the feature switches of the `soos-gui` first-run tour, also reached with its
   **Features** button; the two phone tours, in the web app and in the native Android app, switch nothing and

@@ -99,6 +99,8 @@ pub struct RemoteConfig {
     /// Offline history and back-online push settings (ADR 2026-10-13 "Offline History and
     /// Back-Online Push Notifications in `soos-remote`").
     pub offline: OfflineConfig,
+    /// Find-my-PC ring settings (GitHub #678); `Default` = off.
+    pub ring: RingConfig,
 }
 
 /// Offline history and back-online push settings; `Default` = off.
@@ -116,6 +118,13 @@ pub enum CameraWidth {
     Full,
     /// 2x2 box downscale when the source is wider than `CAMERA_HALF_WIDTH`.
     Half,
+}
+
+/// Find-my-PC ring settings; `Default` = off (GitHub #678).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RingConfig {
+    /// `ring`; default `false`; requires `rp_id`.
+    pub enabled: bool,
 }
 
 /// Live camera view settings; `Default` = off with the default bounds.
@@ -342,6 +351,9 @@ pub enum ConfigError {
     /// `push_previews` is neither `detailed` nor `generic`.
     #[error("push_previews must be detailed or generic")]
     InvalidPushPreviews,
+    /// `ring = true` without `rp_id` (GitHub #678).
+    #[error("ring requires rp_id")]
+    RingRequiresRpId,
     /// `camera_view = true` without `rp_id`.
     #[error("camera_view requires rp_id")]
     CameraRequiresRpId,
@@ -634,6 +646,8 @@ struct FileConfig {
     camera_quality: Option<u8>,
     battery_status: Option<bool>,
     offline_alerts: Option<bool>,
+    /// Find-my-PC ring (GitHub #678); default `false`, needs `rp_id`.
+    ring: Option<bool>,
     android: Option<FileAndroid>,
 }
 
@@ -1032,6 +1046,12 @@ pub fn parse_config_with_android(
     if offline.enabled && !push.enabled {
         return Err(ConfigError::OfflineRequiresPush);
     }
+    let ring = RingConfig {
+        enabled: file.ring.unwrap_or(false),
+    };
+    if ring.enabled && rp_id.is_none() {
+        return Err(ConfigError::RingRequiresRpId);
+    }
     let android = match file.android {
         Some(table) => Some(android_config(table, rp_id.as_deref(), allow_funnel)?),
         None => None,
@@ -1062,6 +1082,7 @@ pub fn parse_config_with_android(
             enabled: file.battery_status.unwrap_or(true),
         },
         offline,
+        ring,
     };
     Ok(LoadedConfig {
         remote,

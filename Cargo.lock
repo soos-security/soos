@@ -3846,6 +3846,7 @@ dependencies = [
  "sha2 0.10.9",
  "soos-protocol",
  "soos-push-protocol",
+ "soos-ring",
  "subtle",
  "tempfile",
  "thiserror 2.0.20",
@@ -3855,6 +3856,19 @@ dependencies = [
  "tracing-subscriber",
  "zbus",
  "zeroize",
+]
+
+[[package]]
+name = "soos-ring"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "soos-ring",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tracing",
 ]
 
 [[package]]

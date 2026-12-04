@@ -21,6 +21,7 @@ Welcome to the technical documentation for **soos** (local zero-trust facial ver
 | [**Policy Crate**](POLICY_CRATE.md) | `soos-policy` zero-I/O authorization, rate limiting and PAD consensus logic. | Daemon Developers |
 | [**Camera V4L2 Crate**](CAMERA_V4L_CRATE.md) | `soos-camera-v4l` MMAP capture manager, format negotiation and `mock-camera` feature. | Daemon Developers |
 | [**Frame Crate**](FRAME_CRATE.md) | `soos-frame` pure, I/O-free `Frame`, `PixelFormat` and `SensorType` shared by capture and vision. | Vision Developers, Daemon Developers |
+| [**Ring Crate**](RING_CRATE.md) | `soos-ring` find-my-PC ring of the phone companion: generated alarm, audio-sink supervisor, restore guarantee. | Remote Companion Developers, Security Reviewers |
 | [**Vision Crate**](VISION_CRATE.md) | `soos-vision` preprocessing, alignment, PAD wiring and cosine matching. | Vision Developers |
 | [**Inference ORT Crate**](INFERENCE_ORT_CRATE.md) | `soos-inference-ort` isolated ONNX Runtime CPU sessions and manifest shape validation. | Vision Developers |
 | [**Biometric Store Crate**](BIOMETRIC_STORE_CRATE.md) | `soos-biometric-store` encrypted embeddings at rest. | Daemon Developers, Security Reviewers |

@@ -1,0 +1,4 @@
+id 61, type PipeWire:Interface:Node
+  * media.class = "Audio/Source"
+  * node.description = "Built-in Audio Analog Stereo"
+  * node.name = "alsa_input.pci-0000_80_1f.3.analog-stereo"

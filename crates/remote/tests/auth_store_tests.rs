@@ -294,6 +294,19 @@ fn test_rmc_challenge_pools_are_bounded_without_eviction() {
         (Tailnet, Unlock, ChallengeBinding::None, None),
         (Tailnet, Register, code, pending),
         (Funnel, Unlock, session, None),
+        // GitHub #678 (spec section 20 item 14): the ring pools, added without touching the rest.
+        (
+            Tailnet,
+            ChallengePurpose::Ring,
+            ChallengeBinding::None,
+            None,
+        ),
+        (
+            Funnel,
+            ChallengePurpose::Ring,
+            ChallengeBinding::WebSession(sha256(b"s")),
+            None,
+        ),
     ];
     let mut store = ChallengeStore::new();
     for (p, (class, purpose, binding, pending)) in pools.iter().enumerate() {

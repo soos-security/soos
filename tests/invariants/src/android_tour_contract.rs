@@ -58,7 +58,7 @@ const REMOTE_TOML: &str = "~/.config/soos/remote.toml";
 
 /// The steps in order: `TourStep` entry, resource key, title of the matching web step (`None`
 /// for the steps the web tour does not have).
-const STEPS: [(&str, &str, Option<&str>); 10] = [
+const STEPS: [(&str, &str, Option<&str>); 11] = [
     ("INTRO", "intro", None),
     (
         "PHONE_COMPANION",
@@ -67,6 +67,9 @@ const STEPS: [(&str, &str, Option<&str>); 10] = [
     ),
     ("BATTERY", "battery", Some("Battery level")),
     ("REMOTE_LOCK", "remote_lock", Some("Remote lock and unlock")),
+    // GitHub #678: the web tour's phone-only "Find my PC" step is mirrored (the Android ring
+    // button itself is PR 2, so the where line points to the web app).
+    ("FIND_MY_PC", "find_my_pc", Some("Find my PC")),
     (
         "INTERNET_ACCESS",
         "internet_access",
@@ -93,7 +96,13 @@ const LABELS: [(&str, &str); 5] = [
 ];
 
 /// Steps whose feature the app does not show itself: the where line points to the web app.
-const WEB_APP_STEPS: [&str; 4] = ["battery", "remote_lock", "push_alerts", "camera_view"];
+const WEB_APP_STEPS: [&str; 5] = [
+    "battery",
+    "remote_lock",
+    "find_my_pc",
+    "push_alerts",
+    "camera_view",
+];
 
 // ---------------------------------------------------------------------------------------------
 // Helpers

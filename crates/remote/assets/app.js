@@ -9,6 +9,8 @@
  * clock from the arrival of the last event, never by comparing checked_unix_ms with the
  * phone's clock.
  *
+ * Find my PC (GitHub #678): a card of index.html; every ring needs a tap, a confirmation and a fresh passkey assertion, the status text is one of fixed sentences chosen by the output word, and nothing a device reports ever reaches the page.
+ *
  * Passkeys: every WebAuthn ceremony is modal (a tap, then the passkey check:
  * Face ID, fingerprint or screen lock), always with user verification required, and never
  * names a credential: the server only answers with a challenge, so the phone offers the
@@ -163,6 +165,7 @@ const PASSKEY_PROMPTS = {
   login: "Sign in to soos. " + PASSKEY_PROMPT_TEXT,
   unlock: "Unlock the PC. " + PASSKEY_PROMPT_TEXT,
   cameraView: "Start the camera view. " + PASSKEY_PROMPT_TEXT,
+  ring: "Ring the PC. " + PASSKEY_PROMPT_TEXT,
   lostMode: "Put the PC in lost mode. " + PASSKEY_PROMPT_TEXT,
   enroll: "Add this device's passkey. " + PASSKEY_PROMPT_TEXT,
 };
@@ -263,6 +266,16 @@ const pushEnableButton = document.getElementById("push-enable");
 const pushTestButton = document.getElementById("push-test");
 const pushDisableButton = document.getElementById("push-disable");
 const pushFeedback = document.getElementById("push-feedback");
+// The Find my PC card is markup without ids (the element ids of the page are pinned): it is
+// found by its classes.
+const ringSection = document.querySelector("section.ring");
+const ringStateNode = ringSection.querySelector(".ring-state");
+const ringVolume = ringSection.querySelector(".ring-volume");
+const ringVolumeValue = ringSection.querySelector(".ring-volume-value");
+const ringDuration = ringSection.querySelector(".ring-duration");
+const ringStartButton = ringSection.querySelector(".ring-start");
+const ringStopButton = ringSection.querySelector(".ring-stop");
+const ringFeedback = ringSection.querySelector(".ring-feedback");
 
 // The battery line, built at run time between the activity and the "Updated" lines.
 const batteryNode = document.createElement("p");
@@ -2075,6 +2088,204 @@ function renderCamera(view) {
   }
 }
 
+// --- find my PC (GitHub #678) -----------------------------------------------------------
+
+const RING_PATH = "/api/ring";
+const RING_OPTIONS_PATH = "/api/auth/ring/options";
+const RING_START_PATH = "/api/ring/start";
+const RING_STOP_PATH = "/api/ring/stop";
+const RING_POLL_MS = 1000;
+const RING_START_LABEL = "Ring the PC";
+const RING_STOP_LABEL = "Stop the ring";
+// The output word of the PC picks one of two fixed sentences; anything else gets the third.
+const RING_OUTPUT_TEXTS = {
+  internal_speaker: "Ringing on the PC speakers",
+  default_output: "Ringing on the current output",
+};
+const RING_OUTPUT_UNKNOWN_TEXT = "Ringing";
+const RING_IDLE_TEXT = "Makes the PC play an alarm at the volume you choose.";
+const RING_DISABLED_TEXT = "Find my PC is off on the PC (ring in remote.toml)";
+const RING_RESTORE_FAILED_TEXT =
+  "The ring stopped, but the previous volume could not be restored yet: the next ring retries it";
+const RING_GENERIC_TEXT = "The ring was refused";
+// Fixed English text by result code; an unknown code never shows its raw value.
+const RING_REASONS = {
+  ring_too_soon: "Please wait a few seconds before ringing again",
+  ring_hourly_cap: "The PC was rung too many times this hour, try again later",
+  audio_unavailable: "The PC has no usable audio output right now",
+  restore_pending: "The PC could not restore its previous volume yet, so it will not ring again until it can",
+  already_ringing: "The PC is already ringing",
+  ring_busy: "The PC is busy with the previous ring, try again in a moment",
+  ring_disabled: RING_DISABLED_TEXT,
+  ring_failed: "The ring could not start on the PC; its previous volume is back",
+  ring_aborted: "The ring was stopped while starting",
+  invalid_volume: "The volume is out of range",
+  invalid_duration: "The duration is out of range",
+  no_session: "There is no session on the PC to ring",
+  unavailable: "logind is unavailable",
+  rate_limited: "Please wait a moment before trying again",
+  passkey_rejected: "The passkey check was refused",
+  forbidden: "Request refused",
+};
+let ringTimer = null;
+let ringView = null;
+
+function ringReason(result) {
+  if (typeof result === "string" && Object.prototype.hasOwnProperty.call(RING_REASONS, result)) {
+    return RING_REASONS[result];
+  }
+  return RING_GENERIC_TEXT;
+}
+
+function ringSelectedVolume() {
+  return Number.parseInt(ringVolume.value, 10);
+}
+
+function ringSelectedDuration() {
+  return Number.parseInt(ringDuration.value, 10);
+}
+
+function ringState(view) {
+  if (view.state === "ringing") {
+    const text = Object.prototype.hasOwnProperty.call(RING_OUTPUT_TEXTS, view.output)
+      ? RING_OUTPUT_TEXTS[view.output]
+      : RING_OUTPUT_UNKNOWN_TEXT;
+    const left = Number.isInteger(view.remaining_s) ? ", " + view.remaining_s + " s left" : "";
+    return text + left;
+  }
+  if (view.state === "starting") {
+    return "Starting the ring…";
+  }
+  if (view.state === "stopping") {
+    return "Stopping the ring…";
+  }
+  if (view.retry_after_s > 0) {
+    return "Ready again in " + view.retry_after_s + " s";
+  }
+  return RING_IDLE_TEXT;
+}
+
+function renderRing(view) {
+  ringView = view;
+  if (signedOut || !view || view.enabled !== true) {
+    ringSection.hidden = true;
+    stopRingPolling();
+    return;
+  }
+  ringSection.hidden = false;
+  const busy = view.state !== "idle";
+  const caps = browserCapabilities();
+  setText(ringStateNode, ringState(view));
+  ringStartButton.hidden = busy;
+  ringStopButton.hidden = !busy;
+  ringStartButton.disabled = !caps.webauthn || view.reachable === false || view.retry_after_s > 0;
+  if (!caps.webauthn) {
+    setText(ringFeedback, PASSKEY_UNSUPPORTED_TEXT);
+  }
+  if (busy) {
+    startRingPolling();
+  } else {
+    stopRingPolling();
+  }
+}
+
+function startRingPolling() {
+  if (ringTimer === null) {
+    ringTimer = setInterval(fetchRing, RING_POLL_MS);
+  }
+}
+
+function stopRingPolling() {
+  if (ringTimer !== null) {
+    clearInterval(ringTimer);
+    ringTimer = null;
+  }
+}
+
+function fetchRing() {
+  return fetch(RING_PATH, { method: "GET", cache: "no-store" })
+    .then(function (response) {
+      if (!response.ok) {
+        throw new Error("status " + response.status);
+      }
+      return response.json();
+    })
+    .then(renderRing)
+    .catch(function () {
+      stopRingPolling();
+    });
+}
+
+function requestRing() {
+  if (!browserCapabilities().webauthn) {
+    setText(ringFeedback, PASSKEY_UNSUPPORTED_TEXT);
+    return;
+  }
+  // A deliberate second tap, then the passkey check: a stray tap must never sound the alarm.
+  if (!window.confirm("Ring the PC now? It will play a loud alarm.")) {
+    return;
+  }
+  ringStartButton.disabled = true;
+  setText(ringFeedback, PASSKEY_PROMPTS.ring);
+  const volume = ringSelectedVolume();
+  const duration = ringSelectedDuration();
+  postJson(RING_OPTIONS_PATH, "ring-options")
+    .then(function (options) {
+      if (options.status !== 200) {
+        throw fixedError(ringReason(options.result));
+      }
+      return getAssertion(options.body, true);
+    })
+    .then(function (credential) {
+      return postJson(RING_START_PATH, "ring-start", {
+        volume_percent: volume,
+        duration_s: duration,
+        assertion: assertionBody(credential),
+      });
+    })
+    .then(function (outcome) {
+      if (outcome.result === "login_required") {
+        showLogin("Your session ended, please sign in again");
+        return;
+      }
+      if (outcome.status !== 200) {
+        throw fixedError(ringReason(outcome.result));
+      }
+      setText(ringFeedback, "The PC is ringing");
+    })
+    .catch(function (error) {
+      setText(ringFeedback, failureText(error, PASSKEY_ERROR_TEXTS, RING_GENERIC_TEXT));
+    })
+    .finally(function () {
+      fetchRing();
+    });
+}
+
+function stopRing() {
+  ringStopButton.disabled = true;
+  postJson(RING_STOP_PATH, "ring-stop")
+    .then(function (outcome) {
+      if (outcome.status !== 200) {
+        setText(ringFeedback, ringReason(outcome.result));
+      } else if (outcome.body.restored === false) {
+        setText(ringFeedback, RING_RESTORE_FAILED_TEXT);
+      } else {
+        setText(ringFeedback, "The ring stopped");
+      }
+    })
+    .catch(function () {
+      setText(ringFeedback, RING_GENERIC_TEXT);
+    })
+    .finally(function () {
+      ringStopButton.disabled = false;
+      fetchRing();
+    });
+}
+
+function ringVolumeChanged() {
+  setText(ringVolumeValue, String(ringSelectedVolume()));
+}
+
 // --- passkeys (GitHub #478) -----------------------------------------------------------
 
 const PASSKEY_BACKUP_LABELS = {
@@ -2492,6 +2703,14 @@ const TOUR_STEPS = [
     target: "status",
   },
   {
+    title: "Find my PC",
+    text: "The phone can make this PC play one loud alarm at the volume and for the time you choose, to find it. After a passkey check every time, the PC plays the alarm, keeps the volume up while it rings, and restores the previous volume when it ends. An unlock on the PC stops it, and so does the Stop button.",
+    off: "Off: the phone can no longer make this PC ring; a ring in progress still ends on its own.",
+    where:
+      "On the PC: set ring = false in ~/.config/soos/remote.toml, then run: systemctl --user restart soos-remote.service, or run setup.sh --ring off. A running ring stops with Stop the ring or when it times out.",
+    target: "ring",
+  },
+  {
     title: "Internet access",
     text: "Tailscale Funnel makes the phone page reachable from the Internet without the VPN app on the phone. Every action still needs your passkey, but the page is then exposed beyond your tailnet.",
     off: "Off: requests from the Internet are refused with 403, so only devices signed in to your tailnet can use the page; the public Funnel listener stays published until you run tailscale funnel --https=443 off on this PC.",
@@ -2672,6 +2891,8 @@ function tourTarget(name) {
     node = offlineSection;
   } else if (name === "camera" && camera !== null) {
     node = camera.section;
+  } else if (name === "ring") {
+    node = ringSection;
   }
   return node !== null && shownOnPage(node) ? node : null;
 }
@@ -2801,6 +3022,7 @@ function resume() {
       fetchStatus(true);
       fetchPush();
       fetchCamera();
+      fetchRing();
       fetchPasskeys();
     })
     .catch(function () {
@@ -2814,6 +3036,8 @@ setText(lostModeButton, LOST_MODE_LABEL);
 setText(pushEnableButton, PUSH_ENABLE_LABEL);
 setText(pushTestButton, PUSH_TEST_LABEL);
 setText(pushDisableButton, PUSH_DISABLE_LABEL);
+setText(ringStartButton, RING_START_LABEL);
+setText(ringStopButton, RING_STOP_LABEL);
 lockButton.addEventListener("click", requestLock);
 unlockButton.addEventListener("click", requestUnlock);
 lostModeButton.addEventListener("click", requestLostMode);
@@ -2824,11 +3048,15 @@ alertsAckButton.addEventListener("click", requestAlertsAck);
 pushEnableButton.addEventListener("click", enableNotifications);
 pushTestButton.addEventListener("click", sendTestNotification);
 pushDisableButton.addEventListener("click", disableNotifications);
+ringStartButton.addEventListener("click", requestRing);
+ringStopButton.addEventListener("click", stopRing);
+ringVolume.addEventListener("input", ringVolumeChanged);
 document.addEventListener("visibilitychange", function () {
   if (document.visibilityState === "visible") {
     resume();
   } else {
     closeStream();
+    stopRingPolling();
     stopCameraView("Camera view stopped (page hidden)");
   }
 });

@@ -678,11 +678,12 @@ fn test_rdm_comparison_cites_upstream_sources() {
 const SETUP_RENDER_FIXTURE: &str = "tests/fixtures/setup/remote.toml";
 /// Companion keys whose default the README describes: Funnel, remote unlock and the camera
 /// view (ADR 2026-10-15 "Setup User Phase: Phone Companion Profile With Default-On Features").
-const COMPANION_EXPOSURE_KEYS: [&str; 4] = [
+const COMPANION_EXPOSURE_KEYS: [&str; 5] = [
     "allow_funnel",
     "allow_unlock",
     "camera_view",
     "camera_view_funnel",
+    "ring",
 ];
 /// Needles the security section must contain while setup turns any of those keys on.
 const COMPANION_DEFAULT_NEEDLES: [&str; 4] =
@@ -793,14 +794,18 @@ fn test_rdm_companion_wording_matches_setup_defaults() {
         );
     }
     let security = section(&readme, "Security").expect("README.md must have a Security section");
-    for needle in COMPANION_DEFAULT_NEEDLES
-        .iter()
-        .copied()
-        .chain(on.iter().copied())
-    {
+    for needle in COMPANION_DEFAULT_NEEDLES {
         assert!(
             security.contains(needle),
             "the README security section must mention `{needle}` (setup turns {on:?} on)"
+        );
+    }
+    // GitHub #678 (spec section 20.3): a key must appear as a code span, so the bare word
+    // `ring` inside "during" or "bring" can never satisfy the check.
+    for key in &on {
+        assert!(
+            security.contains(&format!("`{key}`")),
+            "the README security section must name the key as a code span `{key}` (setup turns {on:?} on)"
         );
     }
 }
@@ -892,8 +897,8 @@ fn test_rdm_companion_opt_out_names_dependent_keys() {
     let on = keys_set_true(&read(SETUP_RENDER_FIXTURE));
     assert_eq!(
         on,
-        vec!["allow_funnel", "camera_view"],
-        "{SETUP_RENDER_FIXTURE} must set the exposure keys setup turns on (every one except remote unlock and the camera view over Funnel, GitHub #480) to `true` as `key = true` lines; update RDM10 and the README with the setup defaults"
+        vec!["allow_funnel", "camera_view", "ring"],
+        "{SETUP_RENDER_FIXTURE} must set the exposure keys setup turns on (every one except remote unlock and the camera view over Funnel, GitHub #480, plus `ring`, GitHub #678) to `true` as `key = true` lines; update RDM10 and the README with the setup defaults"
     );
     let readme = read("README.md");
     let independent: Vec<String> = text_units(&readme)

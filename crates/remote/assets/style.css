@@ -869,6 +869,35 @@ button.secondary.danger:disabled {
   transition: background-color var(--t-fast) var(--ease-standard), color var(--t-fast) var(--ease-standard), box-shadow var(--t-fast) var(--ease-standard), transform var(--t-spring) var(--ease-spring), opacity var(--t-short) var(--ease-enter);
 }
 
+/* Find my PC (GitHub #678): the volume slider and the duration select. */
+.ring label {
+  display: block;
+  margin: 12px 0 6px;
+  color: var(--text);
+  font-size: var(--f-body);
+  font-weight: 600;
+}
+
+.ring input[type="range"] {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+}
+
+.ring select {
+  display: block;
+  width: 100%;
+  min-height: 52px;
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border: var(--stroke-card) solid var(--input-border);
+  border-radius: var(--r-input);
+  background: var(--input-bg);
+  color: var(--text);
+  font-size: var(--f-body);
+}
+
 /* Enrollment code input. */
 #enroll-code {
   display: block;

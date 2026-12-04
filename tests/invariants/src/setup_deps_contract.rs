@@ -49,8 +49,8 @@ const SENTINEL: &str = "mailto:sentinel-7f3a@example.org";
 /// The fixed UTC stamp of the `date` stub (`STUB_DATE_FIXED=1`).
 const FIXED_STAMP: &str = "20261023T120000Z";
 
-/// The seven boolean keys, in the order setup writes them.
-const BOOL_KEYS: [&str; 7] = [
+/// The eight boolean keys, in the order setup writes them.
+const BOOL_KEYS: [&str; 8] = [
     "allow_funnel",
     "allow_unlock",
     "password_alerts",
@@ -58,6 +58,7 @@ const BOOL_KEYS: [&str; 7] = [
     "offline_alerts",
     "camera_view",
     "camera_view_funnel",
+    "ring",
 ];
 
 /// The scopes of `REQUIRED_TOOLS` (spec R1-4, R2-5).
@@ -1258,7 +1259,7 @@ fn has_line(lines: &[String], needles: &[&str]) -> bool {
 
 /// The managed `remote.toml` for this login and these booleans, with an optional `[android]`
 /// block (the fingerprints in order).
-fn managed(login: &str, values: [bool; 7], android: &[&str]) -> String {
+fn managed(login: &str, values: [bool; 8], android: &[&str]) -> String {
     let mut s = String::new();
     s.push_str(REMOTE_MARKER);
     s.push('\n');
@@ -1437,7 +1438,11 @@ fn test_sdp9_user_file_backed_up_and_replaced() {
     assert_eq!(mode_of(&backups[0]), 0o600);
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(LOGIN, [false, false, true, true, true, true, false], &[])
+        managed(
+            LOGIN,
+            [false, false, true, true, true, true, false, true],
+            &[]
+        )
     );
     assert_eq!(mode_of(&h.remote_toml()), 0o600);
     assert!(
@@ -1485,7 +1490,7 @@ fn test_sdp10_identity_from_the_user_file_else_kept() {
         fs::read_to_string(h.remote_toml()).unwrap(),
         managed(
             USER_LOGIN,
-            [true, false, true, true, true, true, false],
+            [true, false, true, true, true, true, false, true],
             &[]
         )
     );
@@ -1627,7 +1632,7 @@ fn test_sdp13_oversized_user_file_refused_before_change() {
     assert!(h.backups().is_empty());
 }
 
-/// SDP14 (SDP-B11, R2-1): the seven booleans of a user file are read at top level with a
+/// SDP14 (SDP-B11, R2-1): the eight booleans of a user file are read at top level with a
 /// tolerant, fail-safe rule: `key=false` and `key = false # c` are `false`, a value the rule does
 /// not recognize is `false` (named in the plan, never printed), and the same key below a table
 /// header (`[ android ]` included) is ignored.
@@ -1637,37 +1642,37 @@ fn test_sdp14_tolerant_fail_safe_booleans_of_a_user_file() {
         (
             "nospace",
             "allow_funnel=false\n",
-            [false, false, true, true, true, true, false],
+            [false, false, true, true, true, true, false, true],
             false,
         ),
         (
             "comment",
             "allow_funnel = false # tailnet only\n",
-            [false, false, true, true, true, true, false],
+            [false, false, true, true, true, true, false, true],
             false,
         ),
         (
             "quoted",
             "allow_funnel = \"false\"\n",
-            [false, false, true, true, true, true, false],
+            [false, false, true, true, true, true, false, true],
             true,
         ),
         (
             "yes",
             "camera_view = yes\n",
-            [true, false, true, true, true, false, false],
+            [true, false, true, true, true, false, false, true],
             true,
         ),
         (
             "below",
             "[ android ]\nallow_funnel = false\n",
-            [true, false, true, true, true, true, false],
+            [true, false, true, true, true, true, false, true],
             false,
         ),
         (
             "belowother",
             "[camera]\npush_notifications = false\n",
-            [true, false, true, true, true, true, false],
+            [true, false, true, true, true, true, false, true],
             false,
         ),
     ] {
@@ -1708,7 +1713,7 @@ fn test_sdp15_managed_grammar_keeps_a_trailing_android_block() {
     let first = h.run_companion(&[]);
     assert_eq!(code(&first), 0, "{}", text(&first));
     for fps in [&[FP_A][..], &[FP_A, FP_B]] {
-        let content = managed(LOGIN, [true; 7], fps);
+        let content = managed(LOGIN, [true; 8], fps);
         fs::write(h.remote_toml(), &content).unwrap();
         let before = h.snapshot();
         let out = h.run(&["--yes"]);
@@ -1740,7 +1745,7 @@ fn test_sdp15_managed_grammar_keeps_a_trailing_android_block() {
         let h = Harness::new(&format!("b10{tag}"));
         let first = h.run_companion(&[]);
         assert_eq!(code(&first), 0, "{}", text(&first));
-        let content = format!("{}{tail}", managed(LOGIN, [true; 7], &[]));
+        let content = format!("{}{tail}", managed(LOGIN, [true; 8], &[]));
         fs::write(h.remote_toml(), &content).unwrap();
         let out = h.run_companion(&[]);
         assert_eq!(code(&out), 0, "{tag}: {}", text(&out));
@@ -1749,7 +1754,7 @@ fn test_sdp15_managed_grammar_keeps_a_trailing_android_block() {
         assert_eq!(fs::read_to_string(&backups[0]).unwrap(), content);
         assert_eq!(
             fs::read_to_string(h.remote_toml()).unwrap(),
-            managed(LOGIN, [true; 7], &[]),
+            managed(LOGIN, [true; 8], &[]),
             "{tag}: a block that fails the strict grammar is not carried over"
         );
     }
@@ -1771,7 +1776,7 @@ fn test_sdp16_user_android_block_carried_over() {
         written,
         managed(
             LOGIN,
-            [true, false, true, true, true, true, false],
+            [true, false, true, true, true, true, false, true],
             &[FP_A, FP_B]
         )
     );
@@ -1795,7 +1800,11 @@ fn test_sdp16_user_android_block_carried_over() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(LOGIN, [true, false, true, true, true, true, false], &[FP_A])
+        managed(
+            LOGIN,
+            [true, false, true, true, true, true, false, true],
+            &[FP_A]
+        )
     );
     assert!(!text(&out).contains("not carried over (see the backup)"));
 }
@@ -1834,7 +1843,7 @@ fn test_sdp17_android_binding_needs_funnel() {
     let h = Harness::new("b13managed");
     let first = h.run_companion(&[]);
     assert_eq!(code(&first), 0, "{}", text(&first));
-    fs::write(h.remote_toml(), managed(LOGIN, [true; 7], &[FP_A])).unwrap();
+    fs::write(h.remote_toml(), managed(LOGIN, [true; 8], &[FP_A])).unwrap();
     let before = h.snapshot();
     let out = h.run_companion(&["--funnel", "off"]);
     assert_eq!(code(&out), 2, "{}", text(&out));
@@ -1854,7 +1863,11 @@ fn test_sdp18_non_strict_user_android_table_not_carried() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(LOGIN, [false, false, true, true, true, true, false], &[])
+        managed(
+            LOGIN,
+            [false, false, true, true, true, true, false, true],
+            &[]
+        )
     );
     assert!(
         text(&out).contains("your [android] table was not carried over (see the backup)"),
@@ -2138,37 +2151,37 @@ fn test_sdp27_quoted_keys_and_unparsed_lines_fail_safe() {
         (
             "dquote",
             "\"allow_funnel\" = false\n",
-            [false, false, true, true, true, true, false],
+            [false, false, true, true, true, true, false, true],
             None,
         ),
         (
             "squote",
             "'allow_unlock' = false # mine\n",
-            [true, false, true, true, true, true, false],
+            [true, false, true, true, true, true, false, true],
             None,
         ),
         (
             "quotedbad",
             "\"camera_view\"=maybe\n",
-            [true, false, true, true, true, false, false],
+            [true, false, true, true, true, false, false, true],
             Some("camera_view"),
         ),
         (
             "mlstring",
             "note = \"\"\"\n[not a table]\nallow_funnel = false\n\"\"\"\nallow_unlock = false\n",
-            [false, false, true, true, true, true, false],
+            [false, false, true, true, true, true, false, true],
             Some("allow_funnel"),
         ),
         (
             "mlarray",
             "lock_screen_programs = [\n  [\"swaylock\"],\n]\npush_notifications = false\n",
-            [true, false, true, false, false, true, false],
+            [true, false, true, false, false, true, false, true],
             None,
         ),
         (
             "twice",
             "allow_funnel = nope\nallow_funnel = also-nope\n",
-            [false, false, true, true, true, true, false],
+            [false, false, true, true, true, true, false, true],
             Some("allow_funnel"),
         ),
         // Lead review round 2: a key spelled with a TOML escape is the same key for soos-remote;
@@ -2176,15 +2189,15 @@ fn test_sdp27_quoted_keys_and_unparsed_lines_fail_safe() {
         (
             "escapedkey",
             "\"allow\\u005ffunnel\" = false\n",
-            [false; 7],
-            Some("allow_funnel, allow_unlock, password_alerts, push_notifications, offline_alerts, camera_view, camera_view_funnel"),
+            [false; 8],
+            Some("allow_funnel, allow_unlock, password_alerts, push_notifications, offline_alerts, camera_view, camera_view_funnel, ring"),
         ),
         // Lead review round 2: `\"""` inside a multi-line basic string does not end it, so its
         // `[x]` line is no header and the later top-level key is still read.
         (
             "escapedquotes",
             "note = \"\"\"\ntext \\\"\"\"\n[x]\n\"\"\"\nallow_funnel = false\n",
-            [false, false, true, true, true, true, false],
+            [false, false, true, true, true, true, false, true],
             None,
         ),
     ] {
@@ -2454,10 +2467,10 @@ fn test_sdp30_arch_matrix_never_partially_upgrades() {
 
 /// The feature values of the `--yes` default profile: remote unlock and the camera view over
 /// Funnel off, every other feature on.
-const SRD_DEFAULT: [bool; 7] = [true, false, true, true, true, true, false];
+const SRD_DEFAULT: [bool; 8] = [true, false, true, true, true, true, false, true];
 
 /// `managed` followed by the carried hardening lines (rendered after the feature keys).
-fn managed_carried(values: [bool; 7], carried: &str) -> String {
+fn managed_carried(values: [bool; 8], carried: &str) -> String {
     format!("{}{carried}", managed(LOGIN, values, &[]))
 }
 
@@ -2537,7 +2550,7 @@ fn test_srd1_yes_run_leaves_unlock_and_camera_view_funnel_off() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(LOGIN, [true; 7], &[])
+        managed(LOGIN, [true; 8], &[])
     );
 }
 
@@ -2554,13 +2567,13 @@ fn test_srd2_an_absent_key_is_never_turned_on_by_a_rerun() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(LOGIN, [true; 7], &[]),
+        managed(LOGIN, [true; 8], &[]),
         "an explicit true is kept"
     );
     assert!(text(&out).contains("[PLAN] companion config: already done"));
 
     // Managed file whose two lines were deleted by hand: the rewrite writes them off.
-    let content = managed(LOGIN, [true; 7], &[])
+    let content = managed(LOGIN, [true; 8], &[])
         .replace("allow_unlock = true\n", "")
         .replace("camera_view_funnel = true\n", "");
     fs::write(h.remote_toml(), &content).unwrap();
@@ -2577,7 +2590,7 @@ fn test_srd2_an_absent_key_is_never_turned_on_by_a_rerun() {
         (
             "srd2usertrue",
             "allow_unlock = true\n",
-            [true, true, true, true, true, true, false],
+            [true, true, true, true, true, true, false, true],
         ),
     ] {
         let h = Harness::new(tag);
@@ -2612,12 +2625,12 @@ fn test_srd3_interactive_run_asks_each_question_default_no() {
         (
             "srd3yn",
             "y\n\ny\n",
-            [true, true, true, true, true, true, false],
+            [true, true, true, true, true, true, false, true],
         ),
         (
             "srd3ny",
             "n\nyes\ny\n",
-            [true, false, true, true, true, true, true],
+            [true, false, true, true, true, true, true, true],
         ),
         ("srd3nn", "\n\ny\n", SRD_DEFAULT),
     ] {
@@ -2679,31 +2692,31 @@ fn test_srd4_reader_tracks_strings_comments_dotted_keys_and_escapes() {
         (
             "literal",
             "socket_path = '''/tmp/a\"\"\"\n\"\"\"\n[x]\n'''\nallow_funnel = false\ncamera_view = false\n",
-            [false, false, true, true, true, false, false],
+            [false, false, true, true, true, false, false, true],
             String::new(),
         ),
         (
             "comment",
             "push_previews = \"generic\" # quote style: \"\"\"\nsocket_path = \"\"\"\n[x]\n\"\"\"\nallow_funnel = false\n",
-            [false, false, true, true, true, true, false],
+            [false, false, true, true, true, true, false, true],
             "push_previews = \"generic\"\n".to_string(),
         ),
         (
             "instring",
             "lock_screen_programs = [\"swaylock'''\"]\nsocket_path = '''\n[x]\n'''\ncamera_view = false\n",
-            [true, false, true, true, true, false, false],
+            [true, false, true, true, true, false, false, true],
             String::new(),
         ),
         (
             "dotted",
             "notes.text = \"\"\"\n[x]\nallow_unlock = true\n\"\"\"\ncamera_view = false\n",
-            [true, false, true, true, true, false, false],
+            [true, false, true, true, true, false, false, true],
             String::new(),
         ),
         (
             "arrayescape",
             "allowed_hosts = [\"\\\"]\",\n  [\"x\"],\n]\ncamera_view = false\n",
-            [true, false, true, true, true, false, false],
+            [true, false, true, true, true, false, false, true],
             pinned.clone(),
         ),
     ] {
@@ -2750,7 +2763,7 @@ fn test_srd5_unreadable_construct_turns_every_feature_off() {
         assert_eq!(code(&out), 0, "{tag}: {t}");
         assert_eq!(
             fs::read_to_string(h.remote_toml()).unwrap(),
-            managed(LOGIN, [false; 7], &[]),
+            managed(LOGIN, [false; 8], &[]),
             "{tag}"
         );
         assert!(
@@ -2962,4 +2975,257 @@ fn test_srd9_adr_matrix_and_walkthrough() {
     assert!(workspace_root()
         .join("AI/walkthroughs/259_setup_remote_defaults.md")
         .is_file());
+}
+
+// ---------------------------------------------------------------------------
+// RNG14: the `ring` key of the find-my-PC ring (GitHub #678, spec
+// `AI/architect_spec_remote_ring.md` section 8.8, owner answer Q1). New tests; the
+// migrations of the existing tests are listed in section 20 of the spec.
+// ---------------------------------------------------------------------------
+
+/// A setup-managed `remote.toml` written before the `ring` key existed.
+fn managed_without_ring() -> String {
+    managed(LOGIN, SRD_DEFAULT, &[]).replace("ring = true\n", "")
+}
+
+/// RNG14: setup writes `ring = true` wherever it writes `remote.toml` (passkeys are then
+/// configured: `rp_id` is written beside it) and says so in the summary.
+#[test]
+fn test_rng_installer_setup_writes_ring_true_with_rp_id() {
+    let h = Harness::new("rng_on");
+    let out = h.run_companion(&[]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let written = fs::read_to_string(h.remote_toml()).unwrap();
+    assert_eq!(written, managed(LOGIN, SRD_DEFAULT, &[]));
+    assert!(written.contains("ring = true\n"), "{written}");
+    assert!(
+        written.contains(&format!("rp_id = \"{RP_ID}\"")),
+        "ring is never written without rp_id"
+    );
+    let t = text(&out);
+    assert!(
+        !t.contains("new in this version"),
+        "a first install prints no upgrade note: {t}"
+    );
+}
+
+/// RNG14: `--ring off` writes `false`, an explicit `false` is kept by a re-run, and
+/// `--ring on` turns it on again.
+#[test]
+fn test_rng_installer_ring_off_option_and_kept_false() {
+    let h = Harness::new("rng_off");
+    let out = h.run_companion(&["--ring", "off"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let mut off = SRD_DEFAULT;
+    off[7] = false;
+    assert_eq!(
+        fs::read_to_string(h.remote_toml()).unwrap(),
+        managed(LOGIN, off, &[])
+    );
+    assert!(
+        text(&out).contains("--ring on"),
+        "the way back is named, like every other feature that is off: {}",
+        text(&out)
+    );
+    // A re-run without the option keeps the explicit false.
+    let out = h.run(&["--yes"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert_eq!(
+        fs::read_to_string(h.remote_toml()).unwrap(),
+        managed(LOGIN, off, &[])
+    );
+    // Its own flag turns it on again.
+    let out = h.run_companion(&["--ring", "on"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert_eq!(
+        fs::read_to_string(h.remote_toml()).unwrap(),
+        managed(LOGIN, SRD_DEFAULT, &[])
+    );
+}
+
+/// RNG14: `ring` is a `COMPANION_KEYS` member (last), has its option, label and the usage
+/// line, and is not an asked key (no question, no prerequisite entry).
+#[test]
+fn test_rng_installer_ring_not_an_asked_key() {
+    let setup = read_repo(SETUP);
+    let keys = setup
+        .lines()
+        .find(|l| l.contains("readonly COMPANION_KEYS=("))
+        .expect("COMPANION_KEYS");
+    let block = &setup[setup.find(keys).unwrap()..];
+    let list: String = block.chars().take_while(|c| *c != ')').collect();
+    let names: Vec<&str> = list.split('(').nth(1).unwrap().split_whitespace().collect();
+    assert_eq!(
+        names.last(),
+        Some(&"ring"),
+        "ring is the last companion key: {names:?}"
+    );
+    let asked = setup
+        .lines()
+        .find(|l| l.contains("ASKED_KEYS=("))
+        .expect("ASKED_KEYS");
+    assert!(
+        !asked.contains("ring"),
+        "ring is not asked (owner Q1): {asked}"
+    );
+    assert!(
+        setup.contains("FEATURE_OPTION[ring]=--ring"),
+        "FEATURE_OPTION[ring]"
+    );
+    assert!(
+        setup.contains("FEATURE_LABEL[ring]="),
+        "FEATURE_LABEL[ring]"
+    );
+    assert!(
+        setup.contains("--ring <on|off>"),
+        "the usage line names --ring <on|off>"
+    );
+    assert!(
+        !setup.contains("FEATURE_PREREQS[ring]"),
+        "no prerequisite entry: rp_id is always written beside it"
+    );
+}
+
+/// RNG14: the root-free installer only ships a commented template and never enables the ring.
+#[test]
+fn test_rng_installer_template_leaves_ring_commented() {
+    let script = read_repo("scripts/install_remote.sh");
+    assert!(
+        script.contains("# Optional: ring the PC from the phone at the chosen volume (section 2m). Needs rp_id and a fresh passkey check per ring."),
+        "the comment line of the template"
+    );
+    assert!(
+        script.lines().any(|l| l.trim() == "# ring = false"),
+        "the commented key"
+    );
+    assert!(
+        !script.lines().any(|l| l.trim_start().starts_with("ring =")),
+        "install_remote.sh never enables the feature"
+    );
+}
+
+/// RNG14: the companion summary says what the ring is and that every ring asks a passkey.
+#[test]
+fn test_rng_installer_summary_sentence() {
+    let h = Harness::new("rng_sum");
+    let out = h.run_companion(&[]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let t = text(&out);
+    assert!(
+        t.contains("ring: on (the phone can ring this PC with an alarm; a passkey check is asked every time)"),
+        "{t}"
+    );
+    let line = config_plan_line(&t);
+    assert!(line.contains("ring on"), "the plan line names ring: {line}");
+    let h = Harness::new("rng_sum_off");
+    let out = h.run_companion(&["--ring", "off"]);
+    let t = text(&out);
+    assert!(
+        !t.contains("ring: on ("),
+        "an off ring is not described as on: {t}"
+    );
+}
+
+/// RNG14 (revision 3 E): re-running setup on a setup-managed file without a `ring` key turns it
+/// on, never silently; a first install prints no such note.
+#[test]
+fn test_rng_installer_upgrade_adds_ring_and_says_so() {
+    let h = Harness::new("rng_upgrade");
+    h.user_file(&managed_without_ring());
+    let out = h.run_companion(&[]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert_eq!(
+        fs::read_to_string(h.remote_toml()).unwrap(),
+        managed(LOGIN, SRD_DEFAULT, &[]),
+        "ring = true is written on the upgrade"
+    );
+    let t = text(&out);
+    assert!(
+        t.contains(
+            "new in this version, on after this run (--ring off to disable, or ring = false)"
+        ),
+        "the upgrade is never silent: {t}"
+    );
+    assert!(
+        config_plan_line(&t).contains("ring on (new)"),
+        "{}",
+        config_plan_line(&t)
+    );
+
+    // A hand-written file (no managed marker) is never edited, so no note.
+    let h = Harness::new("rng_upgrade_hand");
+    h.user_file(&format!(
+        "allowed_logins = [\"{USER_LOGIN}\"]\nrp_id = \"{RP_ID}\"\nallow_funnel = false\n"
+    ));
+    let out = h.run_companion(&[]);
+    assert!(
+        !text(&out).contains("new in this version"),
+        "{}",
+        text(&out)
+    );
+}
+
+/// RNG14: the soos-remote side is documented where the installer is (section 5 row, option).
+#[test]
+fn test_rng_installer_docs_name_the_ring_option() {
+    let doc = read_repo("Docs/PACKAGING_AND_PROVISIONING.md");
+    assert!(
+        doc.contains("--ring"),
+        "Docs/PACKAGING_AND_PROVISIONING.md lists --ring"
+    );
+    let remote = read_repo("Docs/REMOTE_COMPANION.md");
+    assert!(
+        remote.contains("`ring`"),
+        "Docs/REMOTE_COMPANION.md section 5 has the ring row"
+    );
+}
+
+/// T-11 (audit constraint 29): `ring = true` never appears without `rp_id` in the same file,
+/// because `ring = true` without `rp_id` makes the whole companion exit 78. Static part: the
+/// rendered fixtures and the order inside `render_remote_config`; behavioural part: the files
+/// the setup scenarios write.
+#[test]
+fn test_rng_installer_ring_true_always_comes_with_rp_id() {
+    let setup = read_repo(SETUP);
+    let render = setup
+        .split("render_remote_config() {")
+        .nth(1)
+        .expect("render_remote_config")
+        .split("\n}\n")
+        .next()
+        .unwrap();
+    let rp = render.find("rp_id = ").expect("render writes rp_id");
+    let keys = render
+        .find("COMPANION_KEYS")
+        .expect("render writes the companion keys");
+    assert!(rp < keys, "rp_id is written before the feature keys");
+    let list = setup
+        .lines()
+        .find(|l| l.contains("readonly COMPANION_KEYS=("))
+        .expect("COMPANION_KEYS");
+    assert!(
+        list.contains("ring"),
+        "ring is written by the same render as rp_id: {list}"
+    );
+    for name in ["remote.toml", "remote_carried.toml", "remote_android.toml"] {
+        let fixture = read_repo(&format!("tests/fixtures/setup/{name}"));
+        if fixture.lines().any(|l| l.trim() == "ring = true") {
+            assert!(fixture.lines().any(|l| l.starts_with("rp_id = ")), "{name}");
+        }
+    }
+    for (tag, extra) in [
+        ("rng_rp_default", vec![]),
+        ("rng_rp_on", vec!["--ring", "on"]),
+    ] {
+        let h = Harness::new(tag);
+        let out = h.run_companion(&extra);
+        assert_eq!(code(&out), 0, "{tag}: {}", text(&out));
+        let written = fs::read_to_string(h.remote_toml()).unwrap();
+        if written.lines().any(|l| l.trim() == "ring = true") {
+            assert!(
+                written.lines().any(|l| l.starts_with("rp_id = ")),
+                "{tag}: {written}"
+            );
+        }
+    }
 }

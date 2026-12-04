@@ -510,17 +510,19 @@ fn test_rbs_s6_no_new_dependency() {
         "soos-push-protocol",
         "soos-protocol",
         "jpeg-encoder",
+        // GitHub #678: the find-my-PC ring crate (spec section 20 item 12).
+        "soos-ring",
     ];
     expected.sort_unstable();
     assert_eq!(
         keys, expected,
-        "crates/remote [dependencies] must equal the post-#345 set (no new dependency)"
+        "crates/remote [dependencies] must equal the post-#345 set plus soos-ring (GitHub #678)"
     );
     let dev: Vec<&str> = toml_table(&manifest, "dev-dependencies");
     for line in &dev {
         let key = line.split('=').next().unwrap_or("").trim();
         assert!(
-            ["tokio", "tempfile", "proptest", "png"].contains(&key),
+            ["tokio", "tempfile", "proptest", "png", "soos-ring"].contains(&key),
             "no new dev-dependency: {line}"
         );
     }

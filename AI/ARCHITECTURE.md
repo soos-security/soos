@@ -302,6 +302,7 @@ soos/
 │   ├── admin-cli/                # non-biometric status diagnostic CLI
 │   ├── gui/                      # soos-gui diagnostic and enrollment GUI (eframe)
 │   ├── remote/                   # soos-remote user-level lock status, remote lock and opt-in unlock companion (§13)
+│   ├── ring/                     # soos-ring find-my-PC ring: alarm tone, audio-sink supervisor, restore guarantee (§13, ADR 2026-12-03)
 │   ├── push-protocol/            # soos-push-protocol pure push wire contract (§13)
 │   ├── push-sender/              # soos-push-sender sandboxed outbound Web Push user service (§13)
 │   ├── lockstatus/               # soos-lockstatus user-level lock-screen scan-state bridge (ADR 2026-10-15)

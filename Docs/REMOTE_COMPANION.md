@@ -60,13 +60,16 @@
 - unless `battery_status = false`, reads the battery level, charge state and mains presence
   from `/sys/class/power_supply` (read-only, bounded) and shows them on the status card
   (section 2g).
+- when `ring = true`, can make the PC play one fixed alarm at a chosen volume so that you find
+  it (the Find my PC section below), only after a fresh passkey assertion with user
+  verification, by running the PipeWire or PulseAudio command line tools of the user session.
 
 It runs as the session owner, never as root. It is **not** a camera owner (it never opens
 `/dev/video*`), a recorder (no frame, snapshot or video is ever stored), a second face
 verifier or a way to view the camera after a full logout. `pam_soos.so` and the IPC wire format
 are untouched; the daemon only gained the opt-in `[preview] remote_view` key and the local seat
-session rule for previews (section 2f). Its only soos dependency is `soos-protocol`; no other
-crate depends on `soos-remote`.
+session rule for previews (section 2f). Its soos dependencies are `soos-protocol`, `soos-push-protocol` and `soos-ring` (the
+find-my-PC ring, a leaf crate with no soos dependency); no other crate depends on `soos-remote`.
 
 ## 2. Trust model (read this before exposing anything)
 
@@ -1610,15 +1613,15 @@ A short tour explains every feature of the phone page, what it exposes and where
   first passkey sign-in over Funnel (never over the sign-in screen). **Feature tour** at the
   bottom of the page reopens it at any time. **Skip tour**, **Done** and Escape close it.
 - **Steps.** An introduction, then one step per feature: Phone companion, Battery level, Remote
-  lock and unlock, Internet access, Failed-password history, Push alerts, Live camera view,
-  Offline alerts. The six features the PC tour also covers keep its exact titles, explanations
+  lock and unlock, Find my PC, Internet access, Failed-password history, Push alerts, Live camera
+  view, Offline alerts. The six features the PC tour also covers keep its exact titles, explanations
   and "Off:" lines (`crates/gui/src/onboarding.rs`). Each step says where to turn the feature
   off: **Features** in `soos-gui` where it has a switch, otherwise the exact `remote.toml` key,
   always with the keys that depend on it (for example `push_notifications = false` together
   with `offline_alerts = false`, `allow_funnel = false` together with `camera_view_funnel =
   false` and no `[android]` table), because `soos-remote` refuses a file that leaves a dependent
   key on (exit 78). **Show it on this page** moves to the matching card when it is shown (the
-  status card, Sign out, the failed-password card, Notifications, Camera, Offline history).
+  status card, Find my PC, Sign out, the failed-password card, Notifications, Camera, Offline history).
 - **What it never does.** The tour switches nothing on its own, makes no request and shows fixed
   English text only: no server data (alert counts, devices, battery level, camera state) and no
   user data. The card and the footer button are built by `app.js` (no new markup id, no inline
@@ -1730,6 +1733,71 @@ the daemon answers no face `Auth` request (sudo, GDM, lock screens) and presence
 What it does not do: it does not lock the screen (use Lock), does not stop a thief who knows the
 password, and does not report anything when the PC is offline (section 1, "after the fact").
 
+## 2m. Find my PC (the ring: `ring`, on after `scripts/setup.sh`)
+
+GitHub #678, ADR 2026-12-03 "Find-My-PC Ring in `soos-remote` Through the New `soos-ring` Crate",
+matrix rows RNG1 to RNG18, invariant `remote_ring_contract`. The phone web app has a **Find my PC**
+card: a volume slider (1 to 100 %, default 100), a duration (5, 15, 30, 60 or 120 s, default 30)
+and **Ring the PC** / **Stop the ring**. The PC plays one alarm that is generated in code (a
+two-second siren with a one-second fade-in; no sound file, no temporary file) on its audio output,
+at the chosen volume, for at most the chosen time. The Android app and the lock-screen notice
+follow in a later pull request; the routes below are the contract they consume.
+
+- **Who may ring.** `ring = true` in `remote.toml` (it needs `rp_id`, exit 78 otherwise; there is no
+  separate Funnel key: Funnel follows `allow_funnel`, like remote unlock) and a fresh passkey
+  assertion with user verification for **every** start, on the tailnet and over Funnel (where a
+  logged-in web session is needed first). The assertion has its own purpose, `Ring`: an unlock or
+  camera-view challenge cannot start a ring and the other way round. Stopping needs only an
+  authenticated caller (no passkey): a stolen session can stop a ring that you started.
+- **Limits.** One ring at a time; a 10 s cooldown after any end before the next start; 12 starts
+  per hour; the failed-passkey lockout is shared with remote unlock and the camera view. Refusals
+  burn none of these budgets. Audit lines: `ring requested path=... credential=...`,
+  `ring started`, `ring ended`, `ring refused` (rate-gated); never a volume, a duration, an output
+  or a device name. The kill switch `/etc/soos/disabled` refuses a start and stops a running ring
+  within a second. A Funnel ring sends your other subscribed devices the activity notice "PC rung
+  over the Internet" (section 2d, "Activity notices").
+- **What the PC does with the volume.** Before it changes anything it writes the previous level and
+  mute of the output it will use to `$XDG_RUNTIME_DIR/soos-ring-restore.json` (mode 0600). It then
+  unmutes, sets the chosen volume and plays the alarm; every second it reads the level back and
+  sets it again if somebody lowered or muted it. When the ring ends, it first silences the alarm
+  and then restores the previous level and mute, on every end path: Stop, the end of the time (the
+  supervisor thread enforces it, even when the phone disconnects), an unlock, the kill switch, a
+  revoked session, `SIGTERM` (`systemctl --user stop`, logout), a failed start and a crash of the
+  supervisor. After `SIGKILL` or a power cut the record is replayed at the next start of the
+  service (only when it is at most an hour old, names the same output and passes every check); when a
+  restore keeps failing, the next ring is refused (`503 restore_pending`) so that the original level
+  is never lost. PipeWire reports one volume per output, so a left/right balance is flattened on
+  restore; the PulseAudio family restores each channel.
+- **Which output.** The default output, except when it is positively external (Bluetooth, USB, HDMI
+  or DisplayPort) and exactly one internal analog output exists: the alarm then plays on that
+  internal output (the stream is targeted at it) and nothing else is changed. The default output,
+  ports, profiles and the ALSA mixer are never touched. The phone is told `internal_speaker` or
+  `default_output`, never a device name.
+- **When it stops by itself.** At the end of the chosen time; when the session goes from locked to
+  unlocked while it rings (an unlock stops it; a ring started on an unlocked PC is not stopped by
+  being unlocked, only by a lock followed by an unlock); when the kill switch appears; when the owner's
+  session vanishes; when the Funnel web session that started it is signed out or revoked.
+- **Tools.** `wpctl`, `pw-cat` and `pw-dump` (PipeWire), or `pactl` and `pacat` (PulseAudio), found only
+  in fixed absolute locations (`/usr/bin`, `/run/current-system/sw/bin`, `/usr/local/bin`), root-owned
+  and not group or world writable, started with an empty environment except `XDG_RUNTIME_DIR`, a
+  deadline and an output bound. `packaging/soos-remote.service` is unchanged: the tools run under
+  its seccomp filter, `MemoryDenyWriteExecute` and `AF_UNIX` restriction. The PipeWire family was
+  verified on NixOS; the PulseAudio family is covered by recorded outputs only and is unverified on
+  hardware; a distribution build of `wpctl` that needs writable-executable memory would fail closed
+  (`503 audio_unavailable`).
+- **Limits you must know.** It cannot override a hardware mute handled in firmware, or an ALSA
+  auto-mute of the speakers when the headphone jack is used. With headphones plugged into the PC the
+  ring plays in the headphones (the jack and the speakers are two ports of one output, and the ring
+  never changes a port), which is why the card says so. A Bluetooth or HDMI default output sends
+  the alarm to the internal speakers only when exactly one internal analog output is detected. A
+  suspended or offline PC cannot ring (nothing runs; waking a suspended PC is a separate feature,
+  #359). Ringing helps you find a nearby PC and draws attention; it is **not** a theft deterrent or
+  a recovery tool (a thief can mute it, plug headphones in, power the PC off or kill the user
+  service). It is independent of a lost-mode feature: it never locks or unlocks the session.
+- **Turning it off.** `ring = false` in `~/.config/soos/remote.toml`, then `systemctl --user restart
+  soos-remote.service`, or run `scripts/setup.sh --ring off`. `soos-gui` has no switch for it. A
+  ring in progress ends by itself (and restores the volume) when the service stops.
+
 ## 3. Requirements on the desktop
 
 - **`LockedHint` must be set by the desktop.** GNOME, Plasma and niri set it natively;
@@ -1776,11 +1844,14 @@ password, and does not report anything when the PC is offline (section 1, "after
 
 **One command.** `./scripts/setup.sh --tailscale-login you@example.com --rp-id <this-pc>.<tailnet>.ts.net`
 (run as yourself, not with `sudo`) installs soos and then this companion with Funnel, the camera
-view, password alerts, push and offline alerts on (owner decisions of 2026-10-12 and 2026-10-15,
+view, password alerts, push and offline alerts and the find-my-PC ring on (owner decisions of 2026-10-12 and 2026-10-15,
 GitHub #400). Remote unlock and the camera view over Funnel stay off unless `--remote-unlock on` /
 `--camera-view-funnel on` is given, the existing `remote.toml` already sets them `true`, or you
-answer yes to their own question in an interactive run (default no); a re-run never turns on a key
-the file leaves out (security review 2026-11-10, GitHub #480). It writes a setup-managed `remote.toml`
+answer yes to their own question in an interactive run (default no); a re-run never turns on remote
+unlock or the camera view over Funnel when your file leaves them out; any other key your file leaves
+out is written on unless its `--<feature> off` option or a missing prerequisite turns it off (for
+example `ring`, new in this version); an explicit `false` in your file is kept unless you pass that
+key's `--<feature> on` (security review 2026-11-10, GitHub #480; GitHub #678). It writes a setup-managed `remote.toml`
 (mode 0600; a key you turned off later, for example in the soos-gui feature tour, stays off;
 a `remote.toml` you wrote yourself is first saved as `remote.toml.bak-<UTC>`, mode 0600, and its
 explicit `false` values, a valid trailing `[android]` table and the hardening keys `allowed_hosts`
@@ -1965,6 +2036,7 @@ the PC is unreachable (off, asleep, or Tailscale disconnected).
 | `camera_fps` | no | `5` | 1..=10; frames per second sent to the phone |
 | `camera_width` | no | `640` | `640` (source size, at most 640x480) or `320` (2x downscale); any other value → refused |
 | `camera_quality` | no | `70` | 50..=85; JPEG quality |
+| `ring` | no | `false` | TOML boolean; `true` lets the phone make this PC play an alarm at a chosen volume (the Find my PC section above, GitHub #678); requires `rp_id` (exit 78 otherwise); no volume, duration or Funnel key (the bounds are code constants and Funnel follows `allow_funnel`); `scripts/setup.sh` writes `ring = true` next to `rp_id`, `--ring off` or `ring = false` turns it off, `soos-gui` has no switch for it |
 | `offline_alerts` | no | `false` | TOML boolean; `true` records offline intervals and sends a back-online notification (section 2j "Offline history"); requires `push_notifications = true` (exit 78 otherwise) |
 | `battery_status` | no | `true` | TOML boolean; false disables every sysfs read (no battery line, `GET /api/battery` answers `disabled`, section 2g); any other type → refused |
 | `[android]` | no | absent (no binding) | table at the end of the file: `package` (Android application id, at most 128 bytes) and `sha256_cert_fingerprints` (1 or 2 upper-case `AA:BB:..` SHA-256 digests); requires `rp_id` and `allow_funnel = true`; serves `/.well-known/assetlinks.json` and accepts the app origin for the login ceremony (section 2j "Native Android app") |
@@ -2030,6 +2102,10 @@ nothing is written.
 | `POST /api/camera/start` | `X-Soos-Action: camera-view`, JSON assertion body (section 2f): `200 {"result":"view_ready","stream_path":"/api/camera/stream/<token>","token_ttl_ms":10000,…}`, `403 forbidden` / `camera_disabled` (also the kill switch) / `camera_tailnet_only` / `passkeys_not_configured` / `passkey_required` / `passkey_rejected`, `400 bad_request`, `413 body_too_large`, `409 view_in_progress` / `session_unlocked` / `no_session`, `429 rate_limited`, `503 unavailable` / `store_unavailable` |
 | `GET /api/camera/stream/<token>` | `X-Soos-Action: camera-stream`: `200 application/octet-stream` (`soosframe` JPEG parts until the view ends), or before the head `403 forbidden` / `camera_disabled` (also the kill switch) / `camera_tailnet_only` / `view_token_rejected` / `camera_refused`, `503 camera_unavailable` / `camera_format_unsupported`; `HEAD` → `405` |
 | `POST /api/camera/stop` | no body; `X-Soos-Action: camera-stop`: `200 stopped` / `no_view`, `403 forbidden` / `camera_disabled` |
+| `GET /api/ring` | tailnet, or Funnel with a session: `200 {enabled, reachable, state, remaining_s, min_volume_percent, max_volume_percent, default_volume_percent, min_duration_s, max_duration_s, default_duration_s, output, retry_after_s}`; `state` is `idle`, `starting`, `ringing` or `stopping`; `output` is `internal_speaker`, `default_output` or `null` (unknown, or a start or stop in flight), never a device name; answers `enabled: false` while `ring` is off |
+| `POST /api/auth/ring/options` | `X-Soos-Action: ring-options`, `Origin` = `https://<rp_id>`: a `Ring` challenge (same answer shape as the unlock options), `403 forbidden` / `ring_disabled` (also the kill switch), `429 rate_limited`, `503 audio_unavailable` |
+| `POST /api/ring/start` | `X-Soos-Action: ring-start`, JSON body `{"volume_percent"?: 1..=100, "duration_s"?: 5..=120, "assertion": {...}}` (absent fields mean 100 and 30; unknown fields, negative, fractional, string or `null` numbers are `400 bad_request`; out of range is `400 invalid_volume` / `invalid_duration`, never clamped): `200 {"result":"ringing","volume_percent","duration_s","output"}`, `403 forbidden` / `ring_disabled` / `passkeys_not_configured` / `passkey_required` / `passkey_rejected`, `409 already_ringing` / `ring_busy` / `ring_aborted` / `no_session`, `413`, `421`, `429 ring_too_soon` (with `retry_after_s`) / `ring_hourly_cap` / `rate_limited`, `503 ring_failed` / `restore_pending` / `audio_unavailable` / `unavailable` / `store_unavailable` |
+| `POST /api/ring/stop` | no body; `X-Soos-Action: ring-stop`, no passkey: `200 stopped` (plus `"restored": false` when the previous volume could not be restored yet) / `not_ringing`, `403 forbidden` / `ring_disabled` |
 | `HEAD` of a `GET` route | same headers, empty body |
 
 `state` is one of `locked`, `unlocked`, `no_session`, `unavailable`. Any logind failure is
@@ -2039,7 +2115,7 @@ nothing is written.
 Every response carries `Cache-Control: no-store`, the CSP, `X-Content-Type-Options: nosniff`,
 `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY` and `Connection: close`. Requests are
 bounded: 16 connections, 8 KiB head, 32 headers, 256-byte path, 5 s to send the head, 2 s per
-write, no request body except on the four passkey body routes, `POST /api/camera/start`, `POST /api/lost-mode` and the two
+write, no request body except on the four passkey body routes, `POST /api/camera/start`, `POST /api/ring/start`, `POST /api/lost-mode` and the two
 push subscription routes (`413 body_not_allowed` / `400`; on those routes at most 8 KiB, `Content-Length` or strict `Transfer-Encoding: chunked`,
 5 s to send it, `413 body_too_large`), 1.5 s per logind snapshot, 2 s per lock flow, 2 s per
 unlock flow. A camera stream keeps its connection (one of the 16, and one of the 8 Funnel
@@ -2327,9 +2403,11 @@ reason classes.
   notification, notification actions, and push hosts other than Apple,
   Google and Mozilla (section 2d covers failed-password alerts and the test notification, section
   2j "Offline history" the back-online notification).
-- Any recording, snapshot or still image of the **live camera** view (section 2f), audio,
+- Any recording, snapshot or still image of the **live camera** view (section 2f), audio capture and camera audio,
   H.264/WebRTC or any other live camera transport, an on-screen indicator, any image decoder
   inside `soos-remote` (the daemon converts frames for it), and any embedding or evidence access.
+- Any phone-chosen sound, text-to-speech or remote volume control: the ring (section 2m) plays one
+  embedded alarm only; audio capture of any kind stays out of scope.
 - Battery time-to-empty or time-to-full, battery health or cycle count, peripheral batteries
   (`scope=Device`), low-battery notifications, any write to sysfs, UPower.
 - Features of the native Android app beyond its first version (section 2j "Native Android app": unlock, camera, push, Keystore device key and release signing are later PRs under the ADR of 2026-10-13; the first version is no longer out of scope), FCM direct API keys, Edge desktop push (`*.notify.windows.com`; the page says so,

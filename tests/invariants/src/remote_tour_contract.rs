@@ -87,7 +87,7 @@ const TOUR_FUNCTIONS: [&str; 11] = [
 ];
 
 /// The steps in order: title, in-page target, substrings the "where" line must carry.
-const STEPS: [(&str, &str, &[&str]); 8] = [
+const STEPS: [(&str, &str, &[&str]); 9] = [
     (
         "Phone companion",
         "",
@@ -105,6 +105,13 @@ const STEPS: [(&str, &str, &[&str]); 8] = [
         "Remote lock and unlock",
         "status",
         &["soos-gui", "allow_unlock = false", "remote.toml", RESTART],
+    ),
+    // GitHub #678 (owner decision of the tour mention): phone-only step between the remote
+    // lock and the Internet access, with the exact off switch.
+    (
+        "Find my PC",
+        "ring",
+        &["ring = false", "remote.toml", RESTART],
     ),
     (
         "Internet access",
@@ -1089,7 +1096,7 @@ fn test_ptr_s4_no_other_storage_api() {
 fn test_ptr_s5_tour_text_is_fixed_english_with_the_gui_wording() {
     let app = app();
     let steps = tour_steps(&app);
-    assert_eq!(steps.len(), STEPS.len(), "eight feature steps");
+    assert_eq!(steps.len(), STEPS.len(), "nine feature steps");
     let titles: Vec<&str> = steps.iter().map(|s| field(s, "title")).collect();
     let expected: Vec<&str> = STEPS.iter().map(|s| s.0).collect();
     assert_eq!(titles, expected, "the steps, in order");
@@ -1159,10 +1166,18 @@ fn test_ptr_s5_tour_text_is_fixed_english_with_the_gui_wording() {
         .copied()
         .filter(|t| !SHARED_TITLES.contains(t))
         .collect();
-    assert_eq!(phone_only, ["Battery level", "Failed-password history"]);
+    assert_eq!(
+        phone_only,
+        ["Battery level", "Find my PC", "Failed-password history"]
+    );
     let battery = field(&steps[1], "text");
     assert!(battery.contains("battery level"), "{battery}");
-    let failed = field(&steps[4], "text");
+    let find = field(&steps[3], "text");
+    assert!(
+        find.contains("alarm") && find.contains("previous volume") && find.contains("unlock"),
+        "the Find my PC step says what it plays, that the volume is restored and that an unlock stops it: {find}"
+    );
+    let failed = field(&steps[5], "text");
     assert!(failed.contains("never the typed text"), "{failed}");
 
     for (name, value) in TOUR_LABELS {

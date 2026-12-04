@@ -14,7 +14,7 @@ use crate::{
     ACTION_PUSH_UNSUBSCRIBE, ACTION_UNLOCK, ALERTS_EPOCH_HEADER, ALERTS_THROUGH_HEADER,
     MAX_ALERTS_THROUGH_DIGITS,
 };
-use crate::{ACTION_CAMERA_STOP, ACTION_CAMERA_STREAM};
+use crate::{ACTION_CAMERA_STOP, ACTION_CAMERA_STREAM, ACTION_RING_STOP};
 
 /// Resolved route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +63,14 @@ pub enum Route {
     CameraStart,
     /// `POST /api/camera/stop`.
     CameraStop,
+    /// `GET|HEAD /api/ring` (GitHub #678).
+    Ring,
+    /// `POST /api/auth/ring/options`.
+    RingOptions,
+    /// `POST /api/ring/start` (body: volume, duration and the passkey assertion).
+    RingStart,
+    /// `POST /api/ring/stop`.
+    RingStop,
     /// `POST /api/auth/lost-mode/options` (GitHub #570).
     LostModeOptions,
     /// `POST /api/lost-mode` (body: the passkey assertion): arms lost mode, never clears it.
@@ -119,6 +127,14 @@ pub const LOST_MODE_OPTIONS_PATH: &str = "/api/auth/lost-mode/options";
 pub const LOST_MODE_PATH: &str = "/api/lost-mode";
 /// Path of `POST /api/camera/stop`.
 pub const CAMERA_STOP_PATH: &str = "/api/camera/stop";
+/// Path of `GET|HEAD /api/ring` (GitHub #678).
+pub const RING_PATH: &str = "/api/ring";
+/// Path of `POST /api/auth/ring/options`.
+pub const RING_OPTIONS_PATH: &str = "/api/auth/ring/options";
+/// Path of `POST /api/ring/start`.
+pub const RING_START_PATH: &str = "/api/ring/start";
+/// Path of `POST /api/ring/stop`.
+pub const RING_STOP_PATH: &str = "/api/ring/stop";
 /// Prefix of `GET /api/camera/stream/<token>`.
 pub const CAMERA_STREAM_PREFIX: &str = "/api/camera/stream/";
 
@@ -166,6 +182,9 @@ fn post_route(path: &str) -> Option<Route> {
         CAMERA_OPTIONS_PATH => Some(Route::CameraOptions),
         CAMERA_START_PATH => Some(Route::CameraStart),
         CAMERA_STOP_PATH => Some(Route::CameraStop),
+        RING_OPTIONS_PATH => Some(Route::RingOptions),
+        RING_START_PATH => Some(Route::RingStart),
+        RING_STOP_PATH => Some(Route::RingStop),
         LOST_MODE_OPTIONS_PATH => Some(Route::LostModeOptions),
         LOST_MODE_PATH => Some(Route::LostMode),
         _ => None,
@@ -209,6 +228,7 @@ pub fn route(method: Method, path: &str) -> Route {
         ALERTS_PATH => Some(Route::Alerts),
         PUSH_PATH => Some(Route::Push),
         CAMERA_PATH => Some(Route::Camera),
+        RING_PATH => Some(Route::Ring),
         BATTERY_PATH => Some(Route::Battery),
         OFFLINE_PATH => Some(Route::Offline),
         PASSKEYS_PATH => Some(Route::Passkeys),
@@ -259,6 +279,23 @@ pub fn check_camera_csrf(
     action: &str,
 ) -> Result<(), CsrfError> {
     if ![ACTION_CAMERA_STREAM, ACTION_CAMERA_STOP].contains(&action) {
+        return Err(CsrfError::MissingActionHeader);
+    }
+    check_action_csrf(head, normalized_host, action)
+}
+
+/// Pure: the lock CSRF rules of `POST /api/ring/stop` (GitHub #678; Origin optional, same host
+/// when present); any other `action` argument is refused.
+///
+/// # Errors
+///
+/// [`CsrfError`].
+pub fn check_ring_csrf(
+    head: &RequestHead,
+    normalized_host: &str,
+    action: &str,
+) -> Result<(), CsrfError> {
+    if action != ACTION_RING_STOP {
         return Err(CsrfError::MissingActionHeader);
     }
     check_action_csrf(head, normalized_host, action)
@@ -384,10 +421,10 @@ fn check_action_csrf(
 // Passkey routes (architect spec §4.7).
 // ---------------------------------------------------------------------------------------
 
-/// Pure: true exactly for the eight body routes, `POST` only, query ignored:
+/// Pure: true exactly for the nine body routes, `POST` only, query ignored:
 /// `/api/unlock`, `/api/auth/login/verify`, `/api/auth/register/options`,
 /// `/api/auth/register/verify`, `/api/push/subscribe`, `/api/push/unsubscribe`,
-/// `/api/camera/start`, `/api/lost-mode` (GitHub #570).
+/// `/api/camera/start`, `/api/ring/start`, `/api/lost-mode` (GitHub #570).
 #[must_use]
 pub fn accepts_body(method: Method, path: &str) -> bool {
     let path = path.split('?').next().unwrap_or(path);
@@ -401,6 +438,7 @@ pub fn accepts_body(method: Method, path: &str) -> bool {
                 | PUSH_SUBSCRIBE_PATH
                 | PUSH_UNSUBSCRIBE_PATH
                 | CAMERA_START_PATH
+                | RING_START_PATH
                 | LOST_MODE_PATH
         )
 }
@@ -428,7 +466,7 @@ pub fn is_funnel_public(route: Route) -> bool {
 /// authenticated by an identity header that `tailscale serve` adds to every request of a
 /// tailnet node, an ambient credential, so a read of `/api/status`, `/api/events`,
 /// `/api/auth/state`, `/api/alerts`, `/api/push`, `/api/camera`, `/api/camera/stream/<token>`,
-/// `/api/battery`, `/api/offline` or `/api/passkeys` needs at most one `Sec-Fetch-Site`, equal to `same-origin`
+/// `/api/ring`, `/api/battery`, `/api/offline` or `/api/passkeys` needs at most one `Sec-Fetch-Site`, equal to `same-origin`
 /// (the page) or `none` (a typed or bookmarked address); browsers that send no fetch metadata
 /// and native clients are unaffected. The event stream also needs at most one
 /// `Sec-Fetch-Dest`, equal to `empty` (`EventSource`), so a navigation or a download never holds
@@ -447,6 +485,7 @@ pub fn check_read_fetch_metadata(head: &RequestHead, route: Route) -> Result<(),
             | Route::Push
             | Route::Camera
             | Route::CameraStream
+            | Route::Ring
             | Route::Battery
             | Route::Offline
             | Route::Passkeys

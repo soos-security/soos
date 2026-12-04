@@ -15,6 +15,7 @@ members = [
     "crates/admin-cli",
     "crates/gui",
     "crates/remote",
+    "crates/ring",
     "crates/push-protocol",
     "crates/push-sender",
     "crates/lockstatus",
@@ -130,6 +131,8 @@ soos-admin-cli = { path = "crates/admin-cli", version = "0.1.0" }
 soos-pam = { path = "crates/pam", version = "0.1.0" }
 soos-gui = { path = "crates/gui", version = "0.1.0" }
 soos-remote = { path = "crates/remote", version = "0.1.0" }
+# Find-my-PC ring of soos-remote (GitHub #678); a leaf crate, no soos dependency
+soos-ring = { path = "crates/ring", version = "0.1.0" }
 soos-push-protocol = { path = "crates/push-protocol", version = "0.1.0" }
 soos-lockstatus = { path = "crates/lockstatus", version = "0.1.0" }
 

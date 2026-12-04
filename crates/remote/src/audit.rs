@@ -343,6 +343,54 @@ static PASSKEY_SET_META: Metadata<'static> = Metadata::new(
     Kind::EVENT,
 );
 
+static RING_REQUESTED_CALLSITE: AuditCallsite = AuditCallsite(&RING_REQUESTED_META);
+static RING_REQUESTED_META: Metadata<'static> = Metadata::new(
+    "ring requested",
+    "soos_remote::audit",
+    Level::INFO,
+    Some(file!()),
+    Some(line!()),
+    Some(module_path!()),
+    FieldSet::new(ATTRIBUTED, Identifier(&RING_REQUESTED_CALLSITE)),
+    Kind::EVENT,
+);
+
+static RING_STARTED_CALLSITE: AuditCallsite = AuditCallsite(&RING_STARTED_META);
+static RING_STARTED_META: Metadata<'static> = Metadata::new(
+    "ring started",
+    "soos_remote::audit",
+    Level::INFO,
+    Some(file!()),
+    Some(line!()),
+    Some(module_path!()),
+    FieldSet::new(FIELDS, Identifier(&RING_STARTED_CALLSITE)),
+    Kind::EVENT,
+);
+
+static RING_ENDED_CALLSITE: AuditCallsite = AuditCallsite(&RING_ENDED_META);
+static RING_ENDED_META: Metadata<'static> = Metadata::new(
+    "ring ended",
+    "soos_remote::audit",
+    Level::INFO,
+    Some(file!()),
+    Some(line!()),
+    Some(module_path!()),
+    FieldSet::new(FIELDS, Identifier(&RING_ENDED_CALLSITE)),
+    Kind::EVENT,
+);
+
+static RING_REFUSED_CALLSITE: AuditCallsite = AuditCallsite(&RING_REFUSED_META);
+static RING_REFUSED_META: Metadata<'static> = Metadata::new(
+    "ring refused",
+    "soos_remote::audit",
+    Level::WARN,
+    Some(file!()),
+    Some(line!()),
+    Some(module_path!()),
+    FieldSet::new(FIELDS, Identifier(&RING_REFUSED_CALLSITE)),
+    Kind::EVENT,
+);
+
 /// Dispatches one audit event whose message is the metadata name.
 fn emit(meta: &'static Metadata<'static>) {
     emit_with(meta, &[]);
@@ -556,4 +604,26 @@ pub fn offline_unavailable() {
 /// `WARN offline history not persisted` (once per streak of failed history writes).
 pub fn offline_not_persisted() {
     emit(&OFFLINE_NOT_PERSISTED_META);
+}
+
+/// `INFO ring requested path=… credential=…` (an accepted ring-start assertion, right before the
+/// ring is started; never a volume, a duration or an output).
+pub fn ring_requested(path: PathClass, credential_hash: &[u8; 32]) {
+    emit_attributed(&RING_REQUESTED_META, path, credential_hash);
+}
+
+/// `INFO ring started` (the PC began to play the alarm).
+pub fn ring_started() {
+    emit(&RING_STARTED_META);
+}
+
+/// `INFO ring ended` (once per ring, when it is over).
+pub fn ring_ended() {
+    emit(&RING_ENDED_META);
+}
+
+/// `WARN ring refused` (a refused ring start; rate gated by the caller to one line per
+/// `RING_REFUSED_AUDIT_MIN_INTERVAL_MS`).
+pub fn ring_refused() {
+    emit(&RING_REFUSED_META);
 }

@@ -107,16 +107,21 @@ readonly LOCK_WIDGET_READ_FLAG="/etc/soos/lockwidget.disable"
 readonly KILL_SWITCH_READ_FLAG="/etc/soos/disabled"
 readonly DAEMON_PREVIEW_MARKER="# Written by scripts/setup.sh (soos-setup): live camera view of the phone companion."
 # The boolean keys of remote.toml, in the order setup writes them (prerequisites first).
-readonly COMPANION_KEYS=(allow_funnel allow_unlock password_alerts push_notifications
-    offline_alerts camera_view camera_view_funnel)
-declare -rA FEATURE_OPTION=([allow_funnel]=--funnel [allow_unlock]=--remote-unlock
+readonly COMPANION_KEYS=(allow_funnel allow_unlock password_alerts push_notifications offline_alerts camera_view camera_view_funnel ring)
+declare -A FEATURE_OPTION=([allow_funnel]=--funnel [allow_unlock]=--remote-unlock
     [password_alerts]=--password-alerts [push_notifications]=--push
     [offline_alerts]=--offline-alerts [camera_view]=--camera-view
     [camera_view_funnel]=--camera-view-funnel)
-declare -rA FEATURE_LABEL=([allow_funnel]="Funnel" [allow_unlock]="remote unlock"
+declare -A FEATURE_LABEL=([allow_funnel]="Funnel" [allow_unlock]="remote unlock"
     [password_alerts]="password alerts" [push_notifications]="push"
     [offline_alerts]="offline alerts" [camera_view]="camera view"
     [camera_view_funnel]="camera view over Funnel")
+# Find my PC (GitHub #678): on like every other key, needs rp_id, which this script always
+# writes beside it; not an asked key and no FEATURE_PREREQS entry.
+FEATURE_OPTION[ring]=--ring
+FEATURE_LABEL[ring]="ring"
+readonly FEATURE_OPTION FEATURE_LABEL
+readonly RING_ON_TEXT="ring: on (the phone can ring this PC with an alarm; a passkey check is asked every time)"
 # soos-remote refuses a key whose prerequisite is off (exit 78).
 declare -rA FEATURE_PREREQS=([push_notifications]="password_alerts"
     [offline_alerts]="push_notifications" [camera_view_funnel]="camera_view allow_funnel")
@@ -309,6 +314,8 @@ are kept); without them it is left as it is:
   --camera-view-funnel <on|off>
                            Camera view over Funnel (camera_view_funnel; needs the
                            camera view and Funnel)
+  --ring <on|off>          Ring this PC from the phone (ring); on writes ring = true,
+                           and a passkey check is asked for every ring
   Setup runs no Tailscale command except the read-only version check: the serve or
   funnel command and the passkey enrollment are printed for you to run.
   --system-phase           Internal: root half, run by the user half through sudo
@@ -540,7 +547,7 @@ while [[ $# -gt 0 ]]; do
             COMPANION_OPTS=true
             shift 2
             ;;
-        --funnel|--remote-unlock|--password-alerts|--push|--offline-alerts|--camera-view|--camera-view-funnel)
+        --funnel|--remote-unlock|--password-alerts|--push|--offline-alerts|--camera-view|--camera-view-funnel|--ring)
             require_value "$@"
             case "$2" in
                 on|off) ;;
@@ -652,6 +659,12 @@ resolve_features() {
               && "${file_value}" != true ]] && tailscale_below_floor; then
             value=false
             FEATURE_NOTE[${key}]="Tailscale daemon ${TAILSCALE_VERSION} is older than ${MIN_TAILSCALE_VERSION} or unknown: upgrade it, or --funnel on to force"
+        fi
+        # Upgrade (GitHub #678): a setup-managed file written before the key existed gets
+        # `ring = true`; it is never silent (the summary says so).
+        if [[ "${key}" == ring && "${CONFIG_STATE:-}" == managed && -z "${flag}" \
+                && -z "${FILE_BOOL[ring]:-}" && "${value}" == true ]]; then
+            FEATURE_NOTE[ring]="new"
         fi
         for prereq in ${FEATURE_PREREQS[${key}]:-}; do
             [[ "${FEATURE_VALUE[${prereq}]}" == true ]] && continue
@@ -1974,7 +1987,7 @@ parse_user_remote_config() {
                 fi
                 fail_safe_line "${line}" ""
                 ;;
-            allow_funnel|allow_unlock|password_alerts|push_notifications|offline_alerts|camera_view|camera_view_funnel)
+            allow_funnel|allow_unlock|password_alerts|push_notifications|offline_alerts|camera_view|camera_view_funnel|ring)
                 USER_BOOL_PRESENT[${key}]=1
                 if [[ "${value}" =~ ${re_bool} ]]; then
                     # An explicit false wins over any other line of the same key.
@@ -2180,7 +2193,7 @@ classify_remote_config() {
                     managed=false
                 fi
                 ;;
-            allow_funnel|allow_unlock|password_alerts|push_notifications|offline_alerts|camera_view|camera_view_funnel)
+            allow_funnel|allow_unlock|password_alerts|push_notifications|offline_alerts|camera_view|camera_view_funnel|ring)
                 if [[ "${value}" == true || "${value}" == false ]]; then
                     FILE_BOOL[${key}]="${value}"
                 else
@@ -2329,7 +2342,7 @@ user_config_notes() {
             on+="${on:+, }${key}"
         fi
     done
-    [[ -n "${on}" ]] && printf "; turned on by setup's default profile: %s (switch them off in soos-gui)" "${on}"
+    [[ -n "${on}" ]] && printf "; turned on by setup's default profile: %s (switch them off in soos-gui; ring is turned off with ring = false)" "${on}"
     if [[ "${USER_UNMODELED}" == true ]]; then
         printf '; every feature kept off: the file has a construct setup cannot read (see the backup)'
     fi
@@ -3886,9 +3899,17 @@ print_companion_guide() {
     if [[ "${CONFIG_ACTION}" == kept ]]; then
         info "  ${REMOTE_CONFIG} is yours: setup did not edit it. The owner defaults it would write are:"
         info "  allowed_logins, rp_id, allow_funnel = true, allow_unlock = false (asked), password_alerts = true,"
-        info "  push_notifications = true, offline_alerts = true, camera_view = true, camera_view_funnel = false (asked)"
+        info "  push_notifications = true, offline_alerts = true, camera_view = true, camera_view_funnel = false (asked), ring = true"
         info "  (Docs/REMOTE_COMPANION.md section 5), then: systemctl --user enable --now soos-remote"
         return 0
+    fi
+    if [[ "${FEATURE_VALUE[ring]}" == true ]]; then
+        info "  ${RING_ON_TEXT}"
+        if [[ "${FEATURE_NOTE[ring]:-}" == new ]]; then
+            info "  ring: new in this version, on after this run (--ring off to disable, or ring = false)"
+        fi
+    else
+        info "  ring: off (the phone cannot start an alarm on this PC; --ring on turns it on)"
     fi
     info "  Next steps (setup never runs them):"
     if [[ "${TAILSCALE_VERSION}" == "not installed" ]]; then
