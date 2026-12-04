@@ -3,7 +3,7 @@
 - **Date**: 2026-12-03
 - **Target Branch**: `fix/face-elevation-default`
 - **Base (merge-base)**: `origin/main` merge-base (see `--prepare`)
-- **Reviewed-Diff-Fingerprint**: `c0e9fa9cde19b5d096917313454a939f51f020124cd6bcc944a26b1f98418eab`
+- **Reviewed-Diff-Fingerprint**: `f0f504e906f2fe4db0a78fa97eb4bfd268dd54717161b0e2a725b210a4abe99a`
 - **Audited Files**: AI/ARCHITECTURE.md, AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/walkthroughs/279_face_elevation_default.md, Docs/DAEMON.md, Docs/NETWORK_LOCK.md, Docs/NIXOS.md, README.md, crates/daemon/src/config.rs, crates/daemon/src/dispatcher.rs, crates/gui/src/onboarding.rs, 24 files under crates/daemon/tests/ (including auth_elevation_config_tests.rs and face_service_scope_tests.rs), tests/invariants/src/face_service_scope_contract.rs, tests/physical/screensaver_test.md
 
 ## 0. Merge of `main` (2026-12-04)
