@@ -274,7 +274,6 @@ fn test_rng_get_ring_refuses_cross_site_fetch_metadata() {
 // ---------------------------------------------------------------------------------------
 
 const STATUS_KEYS: [&str; 12] = [
-    "cooldown_s",
     "default_duration_s",
     "default_volume_percent",
     "enabled",
@@ -285,6 +284,7 @@ const STATUS_KEYS: [&str; 12] = [
     "output",
     "reachable",
     "remaining_s",
+    "retry_after_s",
     "state",
 ];
 
@@ -304,7 +304,7 @@ async fn test_rng_get_status_shape_idle() {
     assert_eq!(v["min_duration_s"], 5);
     assert_eq!(v["max_duration_s"], 120);
     assert_eq!(v["default_duration_s"], 30);
-    assert_eq!(v["cooldown_s"], 0);
+    assert_eq!(v["retry_after_s"], 0);
     assert_eq!(
         v["output"], "default_output",
         "the internal card is the default"
@@ -365,9 +365,9 @@ async fn test_rng_get_status_while_ringing_and_after_cooldown() {
     rig.advance(3_000).await;
     let v = ring_state(&rig.h, &Via::Tailnet).await;
     assert_eq!(v["state"], "idle");
-    assert_eq!(v["cooldown_s"], 7, "{v}");
+    assert_eq!(v["retry_after_s"], 7, "{v}");
     rig.advance(7_000).await;
-    assert_eq!(ring_state(&rig.h, &Via::Tailnet).await["cooldown_s"], 0);
+    assert_eq!(ring_state(&rig.h, &Via::Tailnet).await["retry_after_s"], 0);
 }
 
 #[tokio::test(start_paused = true)]

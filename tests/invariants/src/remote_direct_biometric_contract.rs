@@ -23,6 +23,7 @@ use crate::remote_companion_contract::{exists, production_part, read, strip_comm
 
 const APP_JS: &str = "crates/remote/assets/app.js";
 const SERVER: &str = "crates/remote/src/server.rs";
+const RING_HANDLERS: &str = "crates/remote/src/server/ring_handlers.rs";
 const ROUTES: &str = "crates/remote/src/routes.rs";
 const CREDENTIALS: &str = "crates/remote/src/credentials.rs";
 const REMOTE_DOC: &str = "Docs/REMOTE_COMPANION.md";
@@ -65,6 +66,18 @@ fn handlers(server: &str) -> Vec<(String, String)> {
         let item = top_level_item(&server[at + 1..], "async fn ").to_string();
         out.push((name, item));
     }
+    out
+}
+
+/// The handlers of `server.rs` and of the ring handler module `server/ring_handlers.rs` (GitHub
+/// #678: the ring is a third user-verification site and its code lives in its own file, so the
+/// scan must not get weaker by the move). The ring file spells its handlers `pub(super)`.
+fn all_handlers() -> Vec<(String, String)> {
+    let server = strip_comments(production_part(&read(SERVER)));
+    let ring = strip_comments(production_part(&read(RING_HANDLERS)))
+        .replace("\npub(super) async fn ", "\nasync fn ");
+    let mut out = handlers(&server);
+    out.extend(handlers(&ring));
     out
 }
 
@@ -160,13 +173,14 @@ fn test_rdb_s1_login_ceremony_stays_discoverable() {
     );
 }
 
-/// S-2 (RDB1, RDB2, spec D-1, OD-4): `unlock_options` and `camera_options` pass
-/// `OptionsCredentials::Registered`, no other handler does; `requestUnlock` and
-/// `startCameraView` call `getAssertion(options.body, true)`, and nothing else names.
+/// S-2 (RDB1, RDB2, spec D-1, OD-4): `unlock_options`, `camera_options` and (GitHub #678, the
+/// third user-verification site) `ring_options` pass `OptionsCredentials::Registered`, no other
+/// handler does; `requestUnlock`, `startCameraView` and `requestRing` call
+/// `getAssertion(options.body, true)`, and nothing else names.
 #[test]
 fn test_rdb_s2_unlock_and_camera_name_the_registered_credentials() {
     let server = strip_comments(production_part(&read(SERVER)));
-    let all = handlers(&server);
+    let all = all_handlers();
     assert!(all.len() >= 20, "handlers found: {}", all.len());
     let naming: Vec<&str> = all
         .iter()
@@ -175,8 +189,8 @@ fn test_rdb_s2_unlock_and_camera_name_the_registered_credentials() {
         .collect();
     assert_eq!(
         naming,
-        vec!["unlock_options", "camera_options"],
-        "only the unlock and camera options name the credentials"
+        vec!["unlock_options", "camera_options", "ring_options"],
+        "only the unlock, camera and ring options name the credentials"
     );
     let discoverable: Vec<&str> = all
         .iter()
@@ -192,19 +206,23 @@ fn test_rdb_s2_unlock_and_camera_name_the_registered_credentials() {
     );
 
     let app = read(APP_JS);
-    for function in ["function requestUnlock(", "function startCameraView("] {
+    for function in [
+        "function requestUnlock(",
+        "function startCameraView(",
+        "function requestRing(",
+    ] {
         let body = top_level_item(&app, function);
         assert!(
             body.contains("getAssertion(options.body, true)"),
             "{function} names the credentials"
         );
     }
-    assert_eq!(app.matches("getAssertion(options.body, true)").count(), 2);
+    assert_eq!(app.matches("getAssertion(options.body, true)").count(), 3);
     assert_eq!(app.matches("getAssertion(options.body, false)").count(), 1);
     assert_eq!(
         app.matches("getAssertion(").count(),
-        4,
-        "the definition and exactly three call sites"
+        5,
+        "the definition and exactly four call sites"
     );
 }
 
@@ -313,13 +331,13 @@ fn test_rdb_s5_options_routes_are_not_funnel_public() {
     );
     assert!(server.contains("Route::UnlockOptions => Some(unlock_options(&shared, &ctx).await)"));
     assert!(server.contains("Route::CameraOptions => Some(camera_options(&shared, &ctx).await)"));
-    let naming = handlers(&server)
+    let naming = all_handlers()
         .into_iter()
         .filter(|(_, item)| item.contains("OptionsCredentials::Registered"))
         .count();
     assert_eq!(
-        naming, 2,
-        "only the two non-public options handlers name credentials"
+        naming, 3,
+        "only the three non-public options handlers (unlock, camera, ring) name credentials"
     );
 }
 

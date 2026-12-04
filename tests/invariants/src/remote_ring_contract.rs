@@ -508,7 +508,7 @@ fn test_rng_f5_web_app_card_slider_buttons_and_fixed_strings() {
         );
     }
     for code in [
-        "ring_cooldown",
+        "ring_too_soon",
         "ring_hourly_cap",
         "audio_unavailable",
         "restore_pending",

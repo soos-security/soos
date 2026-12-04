@@ -499,13 +499,13 @@ async fn test_rng_cooldown_after_end_429() {
     ring_and_time_out(&rig).await;
     rig.advance(3_000).await;
     let r = held_ring_start(&rig.h, &Via::Tailnet, 300).await;
-    assert_result(&r, 429, "ring_cooldown");
+    assert_result(&r, 429, "ring_too_soon");
     assert_eq!(r.json()["retry_after_s"], 7, "{}", r.result_or_body());
     rig.advance(RING_COOLDOWN_MS - 3_000 - 1).await;
     assert_result(
         &held_ring_start(&rig.h, &Via::Tailnet, 300).await,
         429,
-        "ring_cooldown",
+        "ring_too_soon",
     );
     rig.advance(1).await;
     assert_result(&ring_default(&rig.h).await, 200, "ringing");
@@ -527,7 +527,7 @@ async fn test_rng_timeout_end_starts_cooldown() {
     assert_result(
         &held_ring_start(&rig.h, &Via::Tailnet, 300).await,
         429,
-        "ring_cooldown",
+        "ring_too_soon",
     );
 }
 
@@ -542,7 +542,7 @@ async fn test_rng_cooldown_not_shortened_by_stop() {
     assert_result(
         &held_ring_start(&rig.h, &Via::Tailnet, 300).await,
         429,
-        "ring_cooldown",
+        "ring_too_soon",
     );
     // A stop on an idle PC neither moves the anchor nor shortens the cooldown.
     rig.advance(6_000).await;
@@ -551,7 +551,7 @@ async fn test_rng_cooldown_not_shortened_by_stop() {
     assert_result(
         &held_ring_start(&rig.h, &Via::Tailnet, 300).await,
         429,
-        "ring_cooldown",
+        "ring_too_soon",
     );
     rig.advance(1).await;
     assert_result(&ring_default(&rig.h).await, 200, "ringing");
@@ -669,7 +669,7 @@ async fn test_rng_refused_start_does_not_burn_budget() {
         assert_result(
             &held_ring_start(&rig.h, &Via::Tailnet, 300).await,
             429,
-            "ring_cooldown",
+            "ring_too_soon",
         );
     }
     rig.advance(RING_COOLDOWN_MS + OPTIONS_WINDOW_MS / u64::from(MAX_OPTIONS_PER_WINDOW))
@@ -719,7 +719,7 @@ async fn test_rng_audit_lines() {
     assert_result(
         &held_ring_start(&rig.h, &Via::Tailnet, 300).await,
         429,
-        "ring_cooldown",
+        "ring_too_soon",
     );
     settle().await;
     let text = capture.text();
@@ -1123,7 +1123,7 @@ async fn test_rng_start_failed_counts_for_cooldown_not_hourly_cap() {
     assert_result(
         &held_ring_start(&rig.h, &Via::Tailnet, 300).await,
         429,
-        "ring_cooldown",
+        "ring_too_soon",
     );
     rig.mock.clear_failure(Op::StartPlayback);
     rig.advance(RING_COOLDOWN_MS + OPTIONS_WINDOW_MS / u64::from(MAX_OPTIONS_PER_WINDOW))
@@ -1362,7 +1362,7 @@ async fn test_rng_stop_does_not_push() {
     subscribe_one(&rig.h, &ua).await;
     let s = rig.h.session(IP_A).await;
     assert_result(
-        &ring_start_with(&rig.h, &s, &rig.h.owner.clone(), None, None).await,
+        &ring_start_with(&rig.h, &s, &rig.h.owner.clone(), None, Some(120)).await,
         200,
         "ringing",
     );
@@ -1409,7 +1409,7 @@ async fn test_rng_two_concurrent_starts_cannot_bypass_the_cooldown() {
         results,
         [
             (200, "ringing".to_string()),
-            (429, "ring_cooldown".to_string())
+            (429, "ring_too_soon".to_string())
         ],
         "exactly one start passes"
     );
