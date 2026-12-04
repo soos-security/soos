@@ -213,6 +213,10 @@ larger frames decimated), because `soos-remote` has no image decoder.
 | `scan_interval_ms` | integer (ms) | `2000` | Minimum time between the starts of two scans of one session; `1000..=60000`. `0` is refused (never "immediately" nor "disabled"). |
 | `lock_grace_ms` | integer (ms) | `3000` | Time a session must have been observed locked before any scan or unlock; `1000..=60000`. `0` is refused. |
 
+Presence is also a **per-user opt-in** (security review 2026-11-10, DPRS-02 / GitHub #516), stored
+next to the template and not in `daemon.toml`: see §6 "Per-user opt-in". `enabled = true` only
+starts the worker; a user enrolled since that change is skipped until `soos-enroll presence on`.
+
 Both intervals are validated even when `enabled = false`. When `ceil(window / scan_interval)`
 exceeds `max_attempts - 5`, a startup warning says that presence scans will be throttled by the
 rate limit. See §6 for the behaviour.
@@ -335,7 +339,7 @@ has just created, before it restarts the daemon (`Docs/PACKAGING_AND_PROVISIONIN
 | `RequestKind::LockState` | root peer for any UID (diagnostics), or an unprivileged peer for its own UID (GitHub #380) | wire validation, `SO_PEERCRED` UID versus `uid_hint`, clock, per-peer-UID quota (`LOCK_STATE_MAX_REQUESTS_PER_SEC` = 8 per second, own limiter), local seat session of `uid_hint`, then the lock-state snapshot (`crates/daemon/src/lock_state.rs`, `Docs/IPC_PROTOCOL.md` §14). Never an attempt, a camera wake, an inference or an unlock | `ProtocolError`/`UidMismatch` or `RateLimited`; no session or clock error: `LockStateResponse { Idle, 0 }` |
 | `RequestKind::LostMode` (security review 2026-11-10, PPHY-02 / GitHub #570) | root peer for any UID, or an unprivileged peer declaring its own UID (same `SO_PEERCRED` rule as `Auth`; no local-seat session required — the owner must be able to arm it from a session they no longer physically hold) | wire validation, `SO_PEERCRED` UID versus `uid_hint`, then idempotently creates `<runtime_dir>/lost-mode` (mode `0640`, `root:soos`). Never an attempt, a camera wake or an inference | `ProtocolError`/`UidMismatch`; on success `Allow`/`PolicyRefused` (meaning "the latch is now armed", never a biometric match); `Unavailable`/`InternalError` if no latch is configured or the create fails |
 | `Event` (`PasswordFailed`) | root peer for any UID, any other peer for itself from a local seat session | camera capture present (evidence enabled), remote-login service, target UID versus peer UID, event quota (per account; per service and target for root), local seat session of an unprivileged peer (GitHub #511, #514, #529) | dropped with a throttled `warn` (remote services: `debug`); events never get a response |
-| Presence auto-unlock (no message; daemon-internal, GitHub #323) | nobody: the daemon itself, for the owner of one locked local session | kill switch, logind snapshot (bound + `LockedHint`), lock grace and scan interval, template binding (model, and recorded account equal to the logind owner name, GitHub #499), account guard, lid/screen gates, PAM priority, rate-limit reserve, camera wake + PAD consensus + match, fresh logind re-check, fresh account check, kill-switch re-check, then `UnlockSession` (§6) | no unlock; the locker and its password path are untouched |
+| Presence auto-unlock (no message; daemon-internal, GitHub #323) | nobody: the daemon itself, for the owner of one locked local session | kill switch, logind snapshot (bound + `LockedHint`), lock grace and scan interval, per-user presence opt-in (GitHub #516), template binding (model, and recorded account equal to the logind owner name, GitHub #499), account guard, lid/screen gates, PAM priority, rate-limit reserve, camera wake + PAD consensus + match, the "absence seen" arm of the lock period (GitHub #516), fresh logind re-check, fresh account check, kill-switch re-check, then `UnlockSession` (§6) | no unlock; the locker and its password path are untouched |
 
 ## 4. Startup and Swap Protection
 
@@ -504,8 +508,10 @@ worker panic is logged once (`error`) and disables presence until the next daemo
 5. Grace: no scan until `lock_grace_ms` after the lock was first observed; a session seen
    unlocked, inactive or gone ends its lock period. Scans of one session are spaced by
    `scan_interval_ms`.
-6. Exactly one eligible session must have a current-model template and pass the account guard;
-   zero or several mean no scan (no attempt, no camera wake).
+6. Exactly one eligible session must belong to a user who has **opted in to presence** (the
+   per-user marker below; checked before the template is read or decrypted, `presence_not_enabled`),
+   have a current-model template and pass the account guard; zero or several mean no scan (no
+   attempt, no camera wake).
 7. Gates: no scan while logind reports the lid closed or every connected DRM connector is
    DPMS-off; an undetectable state does not gate. Screen-off detection is best effort: on
    atomic-KMS drivers the sysfs `dpms` attribute may stay `On` while the compositor blanks the
@@ -540,6 +546,57 @@ worker panic is logged once (`error`) and disables presence until the next daemo
    suspend in between expires the `Allow`; a boot-clock error refuses); then `UnlockSession` is called once (never retried for the
    same `Allow`) and one `info` line names the session ID and the UID. A locker still locked 5 s
    later is not scanned again until its next lock period.
+12. **"Absence seen" arm (GitHub #516).** Step 10's `Allow` is honoured only for a lock period
+   that has first seen the room empty **in usable light**; otherwise the scan ends as
+   `AwaitingAbsence` (nothing unlocked, the next scan follows the normal cadence). See "Absence
+   seen" below.
+
+**Per-user opt-in (security review 2026-11-10, DPRS-02 / GitHub #516).** Presence unlock is a
+per-user choice, recorded as an empty marker `<biometrics dir>/<uid>.presence-off` next to the
+template (`crates/biometric-store/src/presence.rs`, mode `0600`, never any data):
+
+| State | Meaning |
+|---|---|
+| no marker | presence allowed: **every enrollment made before this feature, and every one that is later opted in** |
+| marker present | presence off: **every enrollment created since this feature** (`soos-enroll enroll` and `import`, and the GUI direct-store enrollment) until `soos-enroll presence on` |
+| anything else at the marker path (symlink, directory, `lstat` error other than `NotFound`) | presence off (fail closed) |
+
+**Upgrade impact: nothing changes for a current enrollment.** A template without a marker keeps
+presence after the upgrade, re-enrolling such a user keeps it, and no migration runs. Do not
+"fix" this by writing markers for existing templates: it would silently remove an unlock path
+the owner relies on, which the owner ruled worse than the risk it closes. Replacing an existing
+template never touches the marker either, so a user's earlier choice survives re-enrollment.
+`soos-enroll presence on|off|status [-i UID | -u NAME]` (root) changes or reads it; the daemon
+only reads it, on every candidate selection, so a change applies within one tick without a
+restart.
+
+**Absence seen (GitHub #516).** A lock period unlocks on a verified face only after the camera
+has seen the room empty in usable light during that same period: `ABSENCE_ARM_CAPTURES` (3)
+consecutive captures in which the detector found zero faces **and** the frame was bright and
+structured enough to have shown one (`soos_vision::frame_scene_usable`, `crates/vision/src/scene.rs`:
+mean luma 40..=230 and a 10th-to-90th percentile spread of at least 12 luma levels over an 8 x 8
+grid of block means, so the amplified noise of a covered lens does not count as structure). Any
+other capture (a face, a quality rejection, a spoof veto, or a dark, blown-out or flat frame)
+ends the run: **darkness is not absence**, so covering the lens or waiting for dusk can never arm
+the signal. The arm is per lock period, in memory only, pruned every tick, and measured only on
+the presence path (the PAM path is unchanged). Consequences: locking the screen while still
+seated no longer unlocks it after the grace period (the owner leaves the view once, or types the
+password); a camera that never shows a usable empty scene (an infrared-only sensor, a very dim
+room) never unlocks by presence, the fail-safe direction. The thresholds are constants pending
+hardware calibration (`tests/physical`).
+
+**What presence does not run (accepted risk (d), security review DPRSC-01 / GitHub #518).**
+Presence unlock calls `Manager.UnlockSession`; it **does not run the locker's own PAM stack, so
+none of its auth modules, a second factor included** (`pam_u2f`, `pam_yubico`,
+`pam_oath`, smartcard modules). A host that protects the lock screen with a security key still
+gets a presence unlock from the face alone, for every user who opted in. The daemon does not try
+to detect this: a name-based scan of the PAM stacks would carry the same limits as the faillock
+scan below (a renamed module is not found) and would also disable presence on hosts that use U2F
+only for `sudo`. The limitation is stated where the choice is made instead: here, in the
+`soos-gui` Presence auto-unlock text, in the message of `soos-enroll presence on`, and as a
+warning of `scripts/setup.sh` when the selected authselect features contain
+`with-pam-u2f-2fa`. A user who needs the second factor at the lock screen leaves presence off
+(`soos-enroll presence off`, `soos-setup --presence off`, or `[presence] enabled = false`).
 
 **Account guard.** Owner rule: a presence unlock respects `pam_faillock` and account / password
 expiry; locked, expired **or undeterminable** means no unlock, and the password stays the only

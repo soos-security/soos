@@ -115,6 +115,23 @@ sudo soos-enroll keys unseal             # reverse (daemon stopped as well)
   protected without PCR binding. Backups taken before sealing still hold the plain keys: run
   `soos-enroll rekey` after sealing to retire them.
 
+### `soos-enroll presence on|off|status` (GitHub #516, DPRS-02)
+
+```bash
+sudo soos-enroll presence status --username alice   # Presence auto-unlock for UID 1000: off
+sudo soos-enroll presence on --username alice
+sudo soos-enroll presence off -i 1000
+```
+
+Presence auto-unlock is a per-user opt-in (`Docs/DAEMON.md` §6). **A new enrollment (`enroll` and
+`import`, and the GUI direct-store enrollment) defaults to off**; an enrollment made before the
+option existed keeps presence, and replacing a template never changes the choice. `presence on`
+removes the user's `<uid>.presence-off` marker, `presence off` creates it; both are idempotent,
+need root, refuse a user with no template (`NotEnrolled`), and leave one `authpriv` journal record
+(`presence-on` / `presence-off`, UID only, no biometric data). The daemon picks the change up on
+its next tick, no restart. `presence on` prints that presence does not run the lock screen's own
+auth modules, a second factor included.
+
 ### `soos-enroll delete`
 Deletes an enrolled biometric template (best-effort in-place overwrite before unlink; see "Template Erasure" above for what this can and cannot guarantee). The success line states that residual copies stay decryptable while the current master key exists and points to `soos-enroll rekey` and full-disk encryption; it never runs a rotation itself, because `delete` also runs from `soos-gui` while the daemon is up (owner decision 2026-12-02):
 

@@ -26,7 +26,8 @@ crates/vision/
     ├── letterbox.rs    # Letterbox params/resize (wrappers over soos_inference_ort::letterbox)
     ├── matcher.rs      # Cosine similarity and template verification
     ├── pipeline.rs     # VisionPipeline 3-model orchestrator, threshold constants, single-face invariant
-    └── pose.rs         # Head pose estimation (yaw/pitch/roll) from 5-point landmarks (GUI enrollment)
+    ├── pose.rs         # Head pose estimation (yaw/pitch/roll) from 5-point landmarks (GUI enrollment)
+    └── scene.rs        # Scene usability (light and structure) for the presence absence arm (#516)
 ```
 
 ### 2.1 Color Conversion (`color.rs`)
@@ -374,6 +375,22 @@ presentation-attack veto — so a user merely leaning toward the camera cannot a
 face back-off of `Docs/POLICY_CRATE.md` §4.1 (fix-design caveat `G202-01`).
 
 ---
+
+### 2.7 Scene Usability for the Presence Absence Arm (`scene.rs`, GitHub #516, DPRS-02)
+
+`soos_vision::frame_scene_usable(&Frame)` answers one question for the presence worker: could this
+frame have shown a face had one been present? A capture with zero detected faces proves an empty
+room only if so; a covered lens, dusk, a blown-out or a flat frame also produce zero faces, and
+counting them as absence would let an attacker arm the "absence seen" signal by darkness.
+
+A frame is usable only if the mean BT.601 luma is within `MIN_SCENE_MEAN_LUMA` (40) and
+`MAX_SCENE_MEAN_LUMA` (230) **and** the spread between the 10th and 90th percentile of the block
+means of an 8 x 8 grid (`SCENE_GRID`) is at least `MIN_SCENE_BLOCK_SPREAD` (12 luma levels); the
+per-block averaging removes the amplified sensor noise of a covered lens, so noise is not
+structure. A frame that cannot be converted or measured is not usable (fail safe). The function is
+pure, allocation-bounded (two 64-cell arrays), logs nothing and keeps no pixel. The daemon calls
+it only for zero-face captures of the presence (`Background`) consensus, never on the PAM path.
+The thresholds are pinned by `soos-invariants` and await hardware calibration (`tests/physical`).
 
 ## 3. Performance & Latency Budget (Criterion V5)
 

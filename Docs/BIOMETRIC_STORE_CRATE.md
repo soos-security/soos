@@ -258,6 +258,26 @@ A template records the account name it was enrolled for: `BiometricTemplate::acc
 
 ---
 
+### 3.8 Per-User Presence Opt-In Marker (GitHub #516, DPRS-02)
+
+Presence auto-unlock is a per-user choice kept next to the template as an empty file
+`<uid>.presence-off` (mode `0600`, `crates/biometric-store/src/presence.rs`):
+
+- **marker absent = presence allowed**: every enrollment made before the feature keeps presence
+  after an upgrade (nothing is migrated, nothing is written);
+- **marker present = presence off**; any entry of any type at the path, and any `lstat` error
+  other than `NotFound`, reads as off (`BiometricStore::presence_enabled`, fail closed, no cache);
+- `enroll_with_presence_default` / `enroll_if_absent_with_presence_default` write the marker
+  **before** the template when the user had none (a new enrollment defaults to off) and leave an
+  existing marker, and therefore the user's earlier choice, untouched when a template is replaced;
+- `set_presence_enabled(uid, bool)` creates or removes the marker under the store lock
+  (`soos-enroll presence on|off`);
+- the plain `enroll` / `enroll_if_absent` stay neutral (no marker), and `delete` leaves a marker
+  in place (it holds no data; a re-enrollment of the same UID then stays off, the safe side);
+- the marker is not a template: `has_enrolled_template` and `list_enrolled` never count it.
+
+The daemon only reads the marker (`presence_enabled`); only the root enrollment tools write it.
+
 ## 4. Public API & Usage
 
 ### 4.1 Master Key Management
