@@ -65,6 +65,24 @@
         <button id="logout" type="button" class="secondary" hidden>Sign out</button>
       </div>
     </section>
+    <section id="ring" class="card ring" hidden aria-live="polite">
+      <h2>Find my PC</h2>
+      <p id="ring-state" class="detail">&nbsp;</p>
+      <label for="ring-volume">Volume <span id="ring-volume-value">100</span> %</label>
+      <input id="ring-volume" type="range" min="1" max="100" step="1" value="100">
+      <label for="ring-duration">Duration</label>
+      <select id="ring-duration">
+        <option value="5">5 seconds</option>
+        <option value="15">15 seconds</option>
+        <option value="30" selected>30 seconds</option>
+        <option value="60">1 minute</option>
+        <option value="120">2 minutes</option>
+      </select>
+      <button id="ring-start" type="button" disabled>Ring the PC</button>
+      <button id="ring-stop" type="button" class="secondary" hidden>Stop the ring</button>
+      <p class="detail hint">With headphones plugged into the PC, the ring plays in the headphones.</p>
+      <p id="ring-feedback" class="feedback" role="status">&nbsp;</p>
+    </section>
     <section id="alerts" class="card alerts" hidden aria-live="polite">
       <h2>Failed passwords on the PC</h2>
       <p id="alerts-summary" class="alerts-summary banner">&nbsp;</p>

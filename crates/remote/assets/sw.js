@@ -7,9 +7,9 @@
 // push shows one notification (Safari revokes the permission after a push without a visible
 // notification); an absent or unreadable payload shows a generic text. A notification
 // carries counts and classes only, never a typed password; a back-online notice carries a
-// reason and a duration only (ADR 2026-10-13); an activity notice carries counts of passkey
-// changes and Internet unlocks only (GitHub #478). A tap focuses the open app or
-// opens the start page of this origin.
+// reason and a duration only (ADR 2026-10-13); an activity notice carries
+// counts of passkey changes, Internet unlocks and Internet rings only (GitHub #478). A tap
+// focuses the open app or opens the start page of this origin.
 "use strict";
 
 const FALLBACK_TITLE = "soos";
