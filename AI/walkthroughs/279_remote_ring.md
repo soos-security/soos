@@ -102,8 +102,8 @@ All on the NixOS host through `nix develop`, umask 022:
 
 - Developer gate under umask 022: 741 tests passed.
 - `cargo test --locked -p soos-ring --all-features`: all green (re-run in Phase 6).
-- `cargo test --locked -p soos-remote --all-features rng`: 5 + 1 + 2 + 5 + 5 + 14 + 42 passed in the ring test
-  binaries, 0 failed.
+- `cargo test --locked -p soos-remote --all-features rng`: every ring test binary green, 0 failed (re-run in
+  Phase 6; per-binary counts were not recorded).
 - `soos-invariants` differential against `main`: 80 failures versus 75 before the change; the 5 extra are the
   `setup_deps_contract::test_rng_installer_*` tests that run `setup.sh` and need `/usr/bin/bash` (absent on NixOS, a
   known host limitation). They pass under a bash emulation and are authoritative in CI. `matrix_citations` passes.
