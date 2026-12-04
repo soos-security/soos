@@ -31,8 +31,8 @@ const RP_ID: &str = "pc.tail1234.ts.net";
 const REMOTE_MARKER: &str =
     "# Managed by scripts/setup.sh (soos-setup): re-running setup rewrites this file.";
 
-/// The seven boolean keys, in the order setup writes them.
-const BOOL_KEYS: [&str; 7] = [
+/// The eight boolean keys, in the order setup writes them.
+const BOOL_KEYS: [&str; 8] = [
     "allow_funnel",
     "allow_unlock",
     "password_alerts",
@@ -40,6 +40,7 @@ const BOOL_KEYS: [&str; 7] = [
     "offline_alerts",
     "camera_view",
     "camera_view_funnel",
+    "ring",
 ];
 
 fn workspace_root() -> PathBuf {
@@ -828,7 +829,7 @@ fn assert_no_forbidden_calls(lines: &[String]) {
 }
 
 /// The managed `remote.toml` setup renders for these boolean values (in `BOOL_KEYS` order).
-fn managed_remote(values: [bool; 7]) -> String {
+fn managed_remote(values: [bool; 8]) -> String {
     let mut s = String::new();
     s.push_str(REMOTE_MARKER);
     s.push('\n');
@@ -1024,7 +1025,7 @@ fn test_set_u6_full_run_sets_up_the_default_on_companion() {
     let remote = h.remote_toml();
     assert_eq!(
         fs::read_to_string(&remote).expect("remote.toml"),
-        managed_remote([true, false, true, true, true, true, false])
+        managed_remote([true, false, true, true, true, true, false, true])
     );
     assert_eq!(mode_of(&remote), 0o600);
     assert_eq!(mode_of(remote.parent().unwrap()), 0o700);
@@ -1151,7 +1152,7 @@ fn test_set_u8_explicit_false_is_kept_unless_its_flag_says_on() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed_remote([false, true, true, false, false, true, false]),
+        managed_remote([false, true, true, false, false, true, false, true]),
         "keys turned off later stay off"
     );
     assert!(text(&out).contains("kept off"), "{}", text(&out));
@@ -1170,7 +1171,7 @@ fn test_set_u8_explicit_false_is_kept_unless_its_flag_says_on() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed_remote([true, true, true, true, false, true, false]),
+        managed_remote([true, true, true, true, false, true, false, true]),
         "only the keys named by an on flag come back; their dependents stay as they were"
     );
     let lines = h.log_lines();
@@ -1195,7 +1196,7 @@ fn test_set_u9_prerequisites_cascade_and_offline_needs_push() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed_remote([true, false, true, false, false, true, false])
+        managed_remote([true, false, true, false, false, true, false, true])
     );
     assert!(!h.user_unit("soos-push-sender.service", "enabled"));
 
@@ -1204,7 +1205,7 @@ fn test_set_u9_prerequisites_cascade_and_offline_needs_push() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed_remote([false, false, false, false, false, true, false])
+        managed_remote([false, false, false, false, false, true, false, true])
     );
     let t = text(&out);
     assert!(
@@ -1217,7 +1218,7 @@ fn test_set_u9_prerequisites_cascade_and_offline_needs_push() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed_remote([true, false, true, true, true, false, false])
+        managed_remote([true, false, true, true, true, false, false, true])
     );
     assert!(
         !h.daemon_toml().exists(),
@@ -1298,7 +1299,7 @@ fn test_set_u12_template_replaced_user_file_untouched() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed_remote([true, false, true, true, true, true, false])
+        managed_remote([true, false, true, true, true, true, false, true])
     );
     let backup = dir.join("remote.toml.soos-setup.bak");
     assert_eq!(fs::read_to_string(&backup).unwrap(), template);
@@ -1351,7 +1352,7 @@ fn test_set_u12_template_replaced_user_file_untouched() {
     assert_eq!(mode_of(&backups[0]), 0o600);
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed_remote([false, false, true, true, true, true, false])
+        managed_remote([false, false, true, true, true, true, false, true])
     );
     assert!(!has_line(&h.log_lines(), &["funnel --bg"]));
 
@@ -1366,7 +1367,7 @@ fn test_set_u12_template_replaced_user_file_untouched() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed_remote([false, false, true, true, true, true, false])
+        managed_remote([false, false, true, true, true, true, false, true])
             .replace(LOGIN, "me@example.com")
     );
     assert_eq!(backups_of(&dir).len(), 1);
@@ -1725,7 +1726,7 @@ fn test_set_u20_writable_config_dir_refused_and_render_matches_fixture() {
     assert_eq!(before, h.snapshot());
 
     assert_eq!(
-        managed_remote([true, false, true, true, true, true, false]),
+        managed_remote([true, false, true, true, true, true, false, true]),
         read_repo("tests/fixtures/setup/remote.toml"),
         "the contract render and the parser fixture are the same bytes"
     );

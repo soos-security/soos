@@ -10,6 +10,7 @@ push_notifications = true
 offline_alerts = true
 camera_view = true
 camera_view_funnel = false
+ring = true
 allowed_hosts = ["pc.tail1234.ts.net"]
 push_previews = "generic"
 battery_status = false

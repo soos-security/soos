@@ -49,8 +49,8 @@ const SENTINEL: &str = "mailto:sentinel-7f3a@example.org";
 /// The fixed UTC stamp of the `date` stub (`STUB_DATE_FIXED=1`).
 const FIXED_STAMP: &str = "20261023T120000Z";
 
-/// The seven boolean keys, in the order setup writes them.
-const BOOL_KEYS: [&str; 7] = [
+/// The eight boolean keys, in the order setup writes them.
+const BOOL_KEYS: [&str; 8] = [
     "allow_funnel",
     "allow_unlock",
     "password_alerts",
@@ -58,6 +58,7 @@ const BOOL_KEYS: [&str; 7] = [
     "offline_alerts",
     "camera_view",
     "camera_view_funnel",
+    "ring",
 ];
 
 /// The scopes of `REQUIRED_TOOLS` (spec R1-4, R2-5).
@@ -1258,7 +1259,7 @@ fn has_line(lines: &[String], needles: &[&str]) -> bool {
 
 /// The managed `remote.toml` for this login and these booleans, with an optional `[android]`
 /// block (the fingerprints in order).
-fn managed(login: &str, values: [bool; 7], android: &[&str]) -> String {
+fn managed(login: &str, values: [bool; 8], android: &[&str]) -> String {
     let mut s = String::new();
     s.push_str(REMOTE_MARKER);
     s.push('\n');
@@ -1437,7 +1438,7 @@ fn test_sdp9_user_file_backed_up_and_replaced() {
     assert_eq!(mode_of(&backups[0]), 0o600);
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(LOGIN, [false, false, true, true, true, true, false], &[])
+        managed(LOGIN, [false, false, true, true, true, true, false, true], &[])
     );
     assert_eq!(mode_of(&h.remote_toml()), 0o600);
     assert!(
@@ -1485,7 +1486,7 @@ fn test_sdp10_identity_from_the_user_file_else_kept() {
         fs::read_to_string(h.remote_toml()).unwrap(),
         managed(
             USER_LOGIN,
-            [true, false, true, true, true, true, false],
+            [true, false, true, true, true, true, false, true],
             &[]
         )
     );
@@ -1627,7 +1628,7 @@ fn test_sdp13_oversized_user_file_refused_before_change() {
     assert!(h.backups().is_empty());
 }
 
-/// SDP14 (SDP-B11, R2-1): the seven booleans of a user file are read at top level with a
+/// SDP14 (SDP-B11, R2-1): the eight booleans of a user file are read at top level with a
 /// tolerant, fail-safe rule: `key=false` and `key = false # c` are `false`, a value the rule does
 /// not recognize is `false` (named in the plan, never printed), and the same key below a table
 /// header (`[ android ]` included) is ignored.
@@ -1637,37 +1638,37 @@ fn test_sdp14_tolerant_fail_safe_booleans_of_a_user_file() {
         (
             "nospace",
             "allow_funnel=false\n",
-            [false, false, true, true, true, true, false],
+            [false, false, true, true, true, true, false, true],
             false,
         ),
         (
             "comment",
             "allow_funnel = false # tailnet only\n",
-            [false, false, true, true, true, true, false],
+            [false, false, true, true, true, true, false, true],
             false,
         ),
         (
             "quoted",
             "allow_funnel = \"false\"\n",
-            [false, false, true, true, true, true, false],
+            [false, false, true, true, true, true, false, true],
             true,
         ),
         (
             "yes",
             "camera_view = yes\n",
-            [true, false, true, true, true, false, false],
+            [true, false, true, true, true, false, false, true],
             true,
         ),
         (
             "below",
             "[ android ]\nallow_funnel = false\n",
-            [true, false, true, true, true, true, false],
+            [true, false, true, true, true, true, false, true],
             false,
         ),
         (
             "belowother",
             "[camera]\npush_notifications = false\n",
-            [true, false, true, true, true, true, false],
+            [true, false, true, true, true, true, false, true],
             false,
         ),
     ] {
@@ -1708,7 +1709,7 @@ fn test_sdp15_managed_grammar_keeps_a_trailing_android_block() {
     let first = h.run_companion(&[]);
     assert_eq!(code(&first), 0, "{}", text(&first));
     for fps in [&[FP_A][..], &[FP_A, FP_B]] {
-        let content = managed(LOGIN, [true; 7], fps);
+        let content = managed(LOGIN, [true; 8], fps);
         fs::write(h.remote_toml(), &content).unwrap();
         let before = h.snapshot();
         let out = h.run(&["--yes"]);
@@ -1740,7 +1741,7 @@ fn test_sdp15_managed_grammar_keeps_a_trailing_android_block() {
         let h = Harness::new(&format!("b10{tag}"));
         let first = h.run_companion(&[]);
         assert_eq!(code(&first), 0, "{}", text(&first));
-        let content = format!("{}{tail}", managed(LOGIN, [true; 7], &[]));
+        let content = format!("{}{tail}", managed(LOGIN, [true; 8], &[]));
         fs::write(h.remote_toml(), &content).unwrap();
         let out = h.run_companion(&[]);
         assert_eq!(code(&out), 0, "{tag}: {}", text(&out));
@@ -1749,7 +1750,7 @@ fn test_sdp15_managed_grammar_keeps_a_trailing_android_block() {
         assert_eq!(fs::read_to_string(&backups[0]).unwrap(), content);
         assert_eq!(
             fs::read_to_string(h.remote_toml()).unwrap(),
-            managed(LOGIN, [true; 7], &[]),
+            managed(LOGIN, [true; 8], &[]),
             "{tag}: a block that fails the strict grammar is not carried over"
         );
     }
@@ -1771,7 +1772,7 @@ fn test_sdp16_user_android_block_carried_over() {
         written,
         managed(
             LOGIN,
-            [true, false, true, true, true, true, false],
+            [true, false, true, true, true, true, false, true],
             &[FP_A, FP_B]
         )
     );
@@ -1795,7 +1796,7 @@ fn test_sdp16_user_android_block_carried_over() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(LOGIN, [true, false, true, true, true, true, false], &[FP_A])
+        managed(LOGIN, [true, false, true, true, true, true, false, true], &[FP_A])
     );
     assert!(!text(&out).contains("not carried over (see the backup)"));
 }
@@ -1834,7 +1835,7 @@ fn test_sdp17_android_binding_needs_funnel() {
     let h = Harness::new("b13managed");
     let first = h.run_companion(&[]);
     assert_eq!(code(&first), 0, "{}", text(&first));
-    fs::write(h.remote_toml(), managed(LOGIN, [true; 7], &[FP_A])).unwrap();
+    fs::write(h.remote_toml(), managed(LOGIN, [true; 8], &[FP_A])).unwrap();
     let before = h.snapshot();
     let out = h.run_companion(&["--funnel", "off"]);
     assert_eq!(code(&out), 2, "{}", text(&out));
@@ -1854,7 +1855,7 @@ fn test_sdp18_non_strict_user_android_table_not_carried() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(LOGIN, [false, false, true, true, true, true, false], &[])
+        managed(LOGIN, [false, false, true, true, true, true, false, true], &[])
     );
     assert!(
         text(&out).contains("your [android] table was not carried over (see the backup)"),
@@ -2138,37 +2139,37 @@ fn test_sdp27_quoted_keys_and_unparsed_lines_fail_safe() {
         (
             "dquote",
             "\"allow_funnel\" = false\n",
-            [false, false, true, true, true, true, false],
+            [false, false, true, true, true, true, false, true],
             None,
         ),
         (
             "squote",
             "'allow_unlock' = false # mine\n",
-            [true, false, true, true, true, true, false],
+            [true, false, true, true, true, true, false, true],
             None,
         ),
         (
             "quotedbad",
             "\"camera_view\"=maybe\n",
-            [true, false, true, true, true, false, false],
+            [true, false, true, true, true, false, false, true],
             Some("camera_view"),
         ),
         (
             "mlstring",
             "note = \"\"\"\n[not a table]\nallow_funnel = false\n\"\"\"\nallow_unlock = false\n",
-            [false, false, true, true, true, true, false],
+            [false, false, true, true, true, true, false, true],
             Some("allow_funnel"),
         ),
         (
             "mlarray",
             "lock_screen_programs = [\n  [\"swaylock\"],\n]\npush_notifications = false\n",
-            [true, false, true, false, false, true, false],
+            [true, false, true, false, false, true, false, true],
             None,
         ),
         (
             "twice",
             "allow_funnel = nope\nallow_funnel = also-nope\n",
-            [false, false, true, true, true, true, false],
+            [false, false, true, true, true, true, false, true],
             Some("allow_funnel"),
         ),
         // Lead review round 2: a key spelled with a TOML escape is the same key for soos-remote;
@@ -2176,15 +2177,15 @@ fn test_sdp27_quoted_keys_and_unparsed_lines_fail_safe() {
         (
             "escapedkey",
             "\"allow\\u005ffunnel\" = false\n",
-            [false; 7],
-            Some("allow_funnel, allow_unlock, password_alerts, push_notifications, offline_alerts, camera_view, camera_view_funnel"),
+            [false; 8],
+            Some("allow_funnel, allow_unlock, password_alerts, push_notifications, offline_alerts, camera_view, camera_view_funnel, ring"),
         ),
         // Lead review round 2: `\"""` inside a multi-line basic string does not end it, so its
         // `[x]` line is no header and the later top-level key is still read.
         (
             "escapedquotes",
             "note = \"\"\"\ntext \\\"\"\"\n[x]\n\"\"\"\nallow_funnel = false\n",
-            [false, false, true, true, true, true, false],
+            [false, false, true, true, true, true, false, true],
             None,
         ),
     ] {
@@ -2454,10 +2455,10 @@ fn test_sdp30_arch_matrix_never_partially_upgrades() {
 
 /// The feature values of the `--yes` default profile: remote unlock and the camera view over
 /// Funnel off, every other feature on.
-const SRD_DEFAULT: [bool; 7] = [true, false, true, true, true, true, false];
+const SRD_DEFAULT: [bool; 8] = [true, false, true, true, true, true, false, true];
 
 /// `managed` followed by the carried hardening lines (rendered after the feature keys).
-fn managed_carried(values: [bool; 7], carried: &str) -> String {
+fn managed_carried(values: [bool; 8], carried: &str) -> String {
     format!("{}{carried}", managed(LOGIN, values, &[]))
 }
 
@@ -2537,7 +2538,7 @@ fn test_srd1_yes_run_leaves_unlock_and_camera_view_funnel_off() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(LOGIN, [true; 7], &[])
+        managed(LOGIN, [true; 8], &[])
     );
 }
 
@@ -2554,13 +2555,13 @@ fn test_srd2_an_absent_key_is_never_turned_on_by_a_rerun() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(LOGIN, [true; 7], &[]),
+        managed(LOGIN, [true; 8], &[]),
         "an explicit true is kept"
     );
     assert!(text(&out).contains("[PLAN] companion config: already done"));
 
     // Managed file whose two lines were deleted by hand: the rewrite writes them off.
-    let content = managed(LOGIN, [true; 7], &[])
+    let content = managed(LOGIN, [true; 8], &[])
         .replace("allow_unlock = true\n", "")
         .replace("camera_view_funnel = true\n", "");
     fs::write(h.remote_toml(), &content).unwrap();
@@ -2577,7 +2578,7 @@ fn test_srd2_an_absent_key_is_never_turned_on_by_a_rerun() {
         (
             "srd2usertrue",
             "allow_unlock = true\n",
-            [true, true, true, true, true, true, false],
+            [true, true, true, true, true, true, false, true],
         ),
     ] {
         let h = Harness::new(tag);
@@ -2612,12 +2613,12 @@ fn test_srd3_interactive_run_asks_each_question_default_no() {
         (
             "srd3yn",
             "y\n\ny\n",
-            [true, true, true, true, true, true, false],
+            [true, true, true, true, true, true, false, true],
         ),
         (
             "srd3ny",
             "n\nyes\ny\n",
-            [true, false, true, true, true, true, true],
+            [true, false, true, true, true, true, true, true],
         ),
         ("srd3nn", "\n\ny\n", SRD_DEFAULT),
     ] {
@@ -2679,31 +2680,31 @@ fn test_srd4_reader_tracks_strings_comments_dotted_keys_and_escapes() {
         (
             "literal",
             "socket_path = '''/tmp/a\"\"\"\n\"\"\"\n[x]\n'''\nallow_funnel = false\ncamera_view = false\n",
-            [false, false, true, true, true, false, false],
+            [false, false, true, true, true, false, false, true],
             String::new(),
         ),
         (
             "comment",
             "push_previews = \"generic\" # quote style: \"\"\"\nsocket_path = \"\"\"\n[x]\n\"\"\"\nallow_funnel = false\n",
-            [false, false, true, true, true, true, false],
+            [false, false, true, true, true, true, false, true],
             "push_previews = \"generic\"\n".to_string(),
         ),
         (
             "instring",
             "lock_screen_programs = [\"swaylock'''\"]\nsocket_path = '''\n[x]\n'''\ncamera_view = false\n",
-            [true, false, true, true, true, false, false],
+            [true, false, true, true, true, false, false, true],
             String::new(),
         ),
         (
             "dotted",
             "notes.text = \"\"\"\n[x]\nallow_unlock = true\n\"\"\"\ncamera_view = false\n",
-            [true, false, true, true, true, false, false],
+            [true, false, true, true, true, false, false, true],
             String::new(),
         ),
         (
             "arrayescape",
             "allowed_hosts = [\"\\\"]\",\n  [\"x\"],\n]\ncamera_view = false\n",
-            [true, false, true, true, true, false, false],
+            [true, false, true, true, true, false, false, true],
             pinned.clone(),
         ),
     ] {
@@ -2750,7 +2751,7 @@ fn test_srd5_unreadable_construct_turns_every_feature_off() {
         assert_eq!(code(&out), 0, "{tag}: {t}");
         assert_eq!(
             fs::read_to_string(h.remote_toml()).unwrap(),
-            managed(LOGIN, [false; 7], &[]),
+            managed(LOGIN, [false; 8], &[]),
             "{tag}"
         );
         assert!(

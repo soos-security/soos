@@ -694,7 +694,7 @@ fn test_rmc_s4_remote_is_a_leaf_crate() {
         if let Some(key) = line.split([' ', '.', '=']).next() {
             if key.starts_with("soos-") {
                 assert!(
-                    key == "soos-protocol" || key == "soos-push-protocol",
+                    key == "soos-protocol" || key == "soos-push-protocol" || key == "soos-ring",
                     "crates/remote/Cargo.toml must not depend on {key} (RMC-S4)"
                 );
             }

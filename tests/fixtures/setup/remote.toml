@@ -10,3 +10,4 @@ push_notifications = true
 offline_alerts = true
 camera_view = true
 camera_view_funnel = false
+ring = true

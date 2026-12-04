@@ -536,6 +536,12 @@ mod android_alerts_feedback_contract;
 #[cfg(all(test, unix))]
 mod remote_tour_contract;
 
+/// Find-my-PC ring of `soos-remote` (GitHub #678, architect spec
+/// `AI/architect_spec_remote_ring.md`, matrix RNG1 to RNG15), grouped by theme in its own module
+/// and runnable with the filter `remote_ring_contract`.
+#[cfg(test)]
+mod remote_ring_contract;
+
 /// First-run feature tour of the native Android app: shared wording byte-equal to the web
 /// tour, off paths with the dependent `remote.toml` keys, every text a used `strings.xml`
 /// resource, one Boolean `tour_seen` in `SettingsStore`, no request, switch or logging in the
@@ -630,6 +636,7 @@ mod tests {
             "frame",
             "lockstatus",
             "lock-widget",
+            "ring",
         ];
 
         for crate_name in business_crates {
