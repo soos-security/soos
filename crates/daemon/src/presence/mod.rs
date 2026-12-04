@@ -11,6 +11,7 @@
 //! - [`logind`]: the logind access trait and its zbus implementation (pinned system bus);
 //! - [`display`]: lid/screen gating input from sysfs DRM connectors;
 //! - [`switch`]: the kill-switch flag files;
+//! - [`period`]: the per-lock-period cap and summary of non-unlocking scans (GitHub #515);
 //! - [`tracker`]: the pure lock-period tracker and candidate selection;
 //! - [`account`]: the account guard (`pam_faillock` tally and `/etc/shadow` expiry);
 //! - [`worker`]: the presence worker (one tick = one decision).
@@ -23,6 +24,7 @@ pub mod account;
 pub mod config;
 pub mod display;
 pub mod logind;
+pub mod period;
 pub mod switch;
 pub mod tracker;
 pub mod worker;
