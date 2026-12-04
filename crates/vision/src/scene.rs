@@ -62,7 +62,7 @@ pub fn scene_stats(rgb: &[u8], width: u32, height: u32) -> Option<SceneStats> {
     let mut counts = [0u64; CELLS];
     for (y, row) in rgb.chunks_exact(w.checked_mul(3)?).enumerate() {
         let cell_y = y.saturating_mul(SCENE_GRID).checked_div(h)?;
-        for (x, px) in row.chunks_exact(3).enumerate() {
+        for (x, px) in row.as_chunks::<3>().0.iter().enumerate() {
             let cell = cell_y
                 .saturating_mul(SCENE_GRID)
                 .saturating_add(x.saturating_mul(SCENE_GRID).checked_div(w)?);
