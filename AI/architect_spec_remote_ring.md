@@ -900,6 +900,23 @@ New rows added by this feature (not migrations): an explicit `ring = false` file
 
 ---
 
+#### 20.4 Compile-only migrations found by the tester
+
+Added by the tester under the coordinator's authorisation (2026-12-04). Section 8.1 gives `RemoteConfig` the field `ring: RingConfig` (`Default` = off), so every `RemoteConfig { .. }` struct literal needs `ring: soos_remote::config::RingConfig::default()`. Feature off is what those tests already assume; no assertion changes. Production literal: `crates/remote/src/config.rs` (`parse`, `ring: RingConfig::default()` until Phase 4).
+
+| File:line (after the edit) | Justification |
+|---|---|
+| `crates/remote/tests/server_tests.rs:777` | field added by section 8.1; ring off |
+| `crates/remote/tests/push_server_tests.rs:207` | idem |
+| `crates/remote/tests/android_app_tests.rs:682` | idem |
+| `crates/remote/tests/android_push_tests.rs:174` | idem |
+| `crates/remote/tests/offline_server_tests.rs:327` | idem |
+| `crates/remote/tests/passkey_visibility_server_tests.rs:131` | idem |
+| `crates/remote/tests/battery_server_tests.rs:132` | idem |
+| `crates/remote/tests/alerts_server_tests.rs:222` | idem |
+| `crates/remote/tests/common/harness.rs:796` | idem |
+| `crates/remote/tests/common/camera.rs:525` | idem |
+
 ### 19c. Revision 4: resolution of the re-evaluation of revision 3
 
 | # | Finding | Resolution | Where |
