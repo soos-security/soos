@@ -427,7 +427,7 @@ directory), with a `may_modify` usability guard that prints
 | `LOST_MODE_FLAG` | `crates/daemon/src/lost_mode.rs` | `"lost-mode"` | missing runtime directory ⇒ `ENOENT` ⇒ not engaged (a daemon with no runtime dir cannot be serving anything) |
 | `LOST_MODE_FLAG_MODE` | `crates/daemon/src/lost_mode.rs` | `0o640` | group `soos` reads the state; only root writes it |
 | `DEFAULT_RUNTIME_FLAG_DIR` | `crates/daemon/src/lost_mode.rs` | `"/run/soos"` | documentation and `soos-admin` default only. The daemon itself wires `config.socket.socket_dir` (same value by default, `SocketConfig::default`), so a harness daemon on another runtime directory latches consistently instead of reaching into the real `/run/soos` |
-| `[auth] elevation` | `crates/daemon/src/config.rs` | `"allow"` (default) | `"allow"` / `"deny"`, ASCII case-insensitive; **any other value is a hard config error**, never a silent default, so a typo can neither fail open nor surprise-fail closed |
+| `[auth] elevation` | `crates/daemon/src/config.rs` | `"deny"` (default since ADR 2026-12-03; was `"allow"` when this spec was written) | `"allow"` / `"deny"`, ASCII case-insensitive; **any other value is a hard config error**, never a silent default, so a typo can neither fail open nor surprise-fail closed |
 | `PresenceSwitch::runtime_dir` | `crates/daemon/src/presence/switch.rs` | `None` from `new` | `None` ⇒ the lost-mode clause is not evaluated (test harnesses read nothing outside their tempdir) |
 
 ## 4. Error taxonomy
@@ -536,8 +536,8 @@ Threat: any process of the owner (member of group `soos`, able to open the socke
 
 1. **`AI/DECISIONS.md`, ADR 2026-09-30 "Local Session Binding for Facial `Auth`" — amendment
    (2026-12-02, security review 2026-11-10 batch 9, GitHub #486/#512/#560/#579).** Records: the
-   per-service face policy now exists in the daemon (`[auth] elevation`, default `Allow`, which
-   keeps the recorded decision); the disable-flag family rule; the password-lock refusal; and that
+   per-service face policy now exists in the daemon (`[auth] elevation`, default `Allow` when this spec was
+   written, `Deny` since ADR 2026-12-03); the disable-flag family rule; the password-lock refusal; and that
    the "equivalent to the password case" rationale is understated because the password case
    requires the user to start the elevation.
 2. **`AI/DECISIONS.md`, ADR 2026-10-02 "Presence Auto-Unlock Through logind" — amendment.** Extends

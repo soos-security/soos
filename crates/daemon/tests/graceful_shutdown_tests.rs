@@ -180,7 +180,7 @@ async fn test_accept_loop_reaps_finished_handlers() {
             kind: RequestKind::Auth,
             request_id: [i; 32],
             uid_hint: uid,
-            service: "sudo".to_string(),
+            service: "swaylock".to_string(),
             deadline_monotonic_ns: u64::MAX,
         };
         client

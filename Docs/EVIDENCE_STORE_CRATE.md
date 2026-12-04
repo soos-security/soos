@@ -11,13 +11,13 @@ The `soos-evidence-store` crate provides local, authenticated, AES-256-GCM encry
 - **Symlink Traversal Prevention**: Pre-creation and pre-write `symlink_metadata` inspections reject symbolic links targeting base or date directories, blocking symlink redirection attacks.
 - **Concurrent Rotation File Locking**: Retention rotation synchronizes across threads and daemon instances via exclusive RAII `nix::fcntl::Flock` on the evidence base directory.
 - **POSIX UID Bounds Validation**: Validates user identifiers against `MAX_VALID_UID = 2_147_483_647`, rejecting negative values cast to unsigned (sign bit set) and sentinel invalid UIDs (`(uid_t)-1`).
-- **Automated 7-Day Retention Rotation**: Scheduled cleanup purging dated directories older than the configured retention threshold (default: 7 days).
+- **Automated 7-Day Retention Rotation**: Scheduled cleanup purging dated directories older than the configured retention threshold (default: 7 days). `soos-daemon` runs it at startup, every hour and after a refused write, not only after a new snapshot (GitHub #528).
 - **Per-UID Daily Quotas**: Configurable daily cap (default: 10 snapshots per UID per day) to prevent disk exhaustion attacks.
 - **Zero Network Transmission**: Crate contains zero network dependencies (`std::net`, `tokio::net`, `reqwest`), strictly confining evidence to local disk.
 - **Memory Zeroization**: Cryptographic keys implement `Zeroize` and `ZeroizeOnDrop`; decrypted plaintext buffers, the CBOR plaintext built before encryption and the reconstructed RGB image use `zeroize::Zeroizing`; the frame payload of an `EvidenceRecord` (`FrameBytes`) is zeroized on drop and redacted from `Debug`.
 - **Self-Describing Frames (GitHub #181, review finding STO-08)**: camera frames are stored with their width, height, pixel format, monotonic capture time and sequence inside the authenticated envelope (record version 2), so any snapshot can be decoded without out-of-band knowledge.
 - **Per-Class Keep-Most-Recent Eviction (review PPHY-03, GitHub #571, remediation batch 8)**: the per-UID daily cap evicts the oldest entry of an evictable class instead of refusing outright once full, so covering the camera to burn the quota on telemetry frames of nothing no longer costs the presentation-attack snapshot that matters once the lens is uncovered (§4.3.2).
-- **Warm-Camera Window for `PasswordFailed` Snapshots (review EVID-03, GitHub #530, partial)**: a `PasswordFailed` snapshot can only be sealed while the daemon's camera is already producing frames (roughly `idle_timeout_secs`, default 10 s, after the last `Auth` request); the event is still recorded once that window has elapsed, but with no frame. Waking the camera from the event itself is deliberately not implemented, as that would let any `soos`-group peer of the target UID covertly switch the camera on (`Docs/DAEMON.md` §1.4).
+- **Known Limitation: an Intruder Who Waits for the Camera to Go Cold Evades `PasswordFailed` Evidence (review EVID-03, GitHub #530, closed by documentation, owner ruling of 2026-12-03)**: a `PasswordFailed` snapshot can only be sealed while the daemon's camera is already producing frames, that is roughly `idle_timeout_secs` (default 10 s, `0` disables the idle expiry) after the last camera activity (an `Auth` request, a presence scan or a preview). An intruder at a `sudo`, TTY or greeter password prompt who waits longer than that before submitting a wrong password produces no snapshot: the event is logged (`No camera capture available for evidence snapshot`) and no frame is sealed. Even inside the window the sealed frame is the one captured by the face attempt, up to `idle_timeout_secs` old, not a frame taken at password submission; and on a stack without a `pam_soos.so` face line before the password module there is no recent frame at all. Evidence is opt-in and has no authentication impact, and covering the lens already defeats it, so the owner accepted this limit. Waking the camera from the event is **deliberately not implemented**: it would destroy the property that an event cannot switch the camera on, and the event socket accepts events from any `soos`-group peer for its own UID (`Docs/DAEMON.md` §1.4, `Docs/IPC_PROTOCOL.md` §11). Do not rely on `PasswordFailed` snapshots as complete intrusion evidence.
 
 ### What encryption at rest does not protect (GitHub #501, BSTO-03)
 
@@ -363,6 +363,14 @@ create the key only when `enabled` is set (GitHub #312, row SKE7).
 let report = store.rotate_retention("2026-09-14")?;
 println!("Pruned {} expired date directories", report.directories_pruned);
 ```
+
+`rotate_retention_today()` runs the same pass against the current UTC date. `soos-daemon`
+calls it through `pipeline::enforce_evidence_retention` once at startup, every
+`EVIDENCE_RETENTION_INTERVAL` (one hour), after every stored snapshot and after a refused
+write (daily cap reached, disk full), whether or not capture is enabled, so frames written
+while capture was enabled still expire (GitHub #528, `EVID-01`). A partition dated more than
+`FUTURE_PARTITION_TOLERANCE_DAYS` (one day) after the current date, written while the clock was
+stepped forward, is deleted too instead of being kept until the wall clock passes it.
 
 ### 4.6 Orphaned Temporary File Sweep (GitHub #291)
 

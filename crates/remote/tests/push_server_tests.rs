@@ -2701,3 +2701,29 @@ async fn test_rja12_late_attempt_after_catch_up_is_still_pushed() {
     assert_eq!(t.count(), 1, "a late attempt after the catch-up is pushed");
     assert_eq!(alerts_view(&h).await["unacknowledged_wrong_password"], 3);
 }
+
+/// GitHub #603 (RPSH-02): a summary that exhausted its retries is carried and re-sent every
+/// `PUSH_CARRY_FLUSH_MS` without waiting for a new failed attempt, so cutting the network
+/// during a burst no longer hides that burst from the owner.
+#[tokio::test(start_paused = true)]
+async fn test_rpsh02_carried_summary_is_resent_without_a_new_attempt() {
+    let (_env, j, t, h, _uas) = setup(&[apple_endpoint(1)]).await;
+    t.set_default(reply(Outcome::Retry, Some(503), None));
+    sudo_burst(&h, &j, 3).await;
+    wait_calls(&h, &t, 1, 10_000, 100).await;
+    let first = t.calls()[0].at_ms;
+    // Both retries fail too: the summary is carried.
+    wait_calls(&h, &t, 3, 60_000, 500).await;
+    assert_eq!(push_view(&h).await["last_delivery"], "failed");
+    // The network is back; no new attempt happens.
+    t.set_default(Scripted::Reply(DELIVERED));
+    wait_calls(&h, &t, 4, soos_remote::PUSH_CARRY_FLUSH_MS + 60_000, 5_000).await;
+    assert!(
+        t.calls()[3].at_ms >= first + 35_000 + soos_remote::PUSH_CARRY_FLUSH_MS,
+        "never before the flush interval"
+    );
+    assert_eq!(push_view(&h).await["last_delivery"], "delivered");
+    // Delivered: nothing is carried any more, so nothing is re-sent.
+    idle(&h, 2 * soos_remote::PUSH_CARRY_FLUSH_MS, 10_000).await;
+    assert_eq!(t.count(), 4, "a delivered carry is not re-sent");
+}

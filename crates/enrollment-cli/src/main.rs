@@ -11,16 +11,18 @@ use std::io::{self, Write};
 
 use clap::Parser;
 
-use soos_enrollment_cli::args::{resolve_target_uid, Cli, Commands, KeysSubcommand, OutputFormat};
+use soos_enrollment_cli::args::{
+    resolve_target_uid, Cli, Commands, KeysSubcommand, OutputFormat, PresenceSubcommand,
+};
 use soos_enrollment_cli::error::EnrollmentCliError;
 use soos_enrollment_cli::service::{format_account_warnings, MOCK_EMBEDDING_MODEL_ID};
 use soos_enrollment_cli::{
     build_evidence_for_migration, build_full_service_with_notes, build_key_paths,
     build_rekey_paths, build_store_only, build_templates_for_migration, check_privileges,
-    format_enrolled_json, format_key_seal_json, format_migration_json, format_rekey_json,
-    lock_process_memory_best_effort, run_keys_seal, run_keys_unseal, run_migration_with_reasons,
-    run_rekey, EnrollmentService, KeySealSummary, MigrationSummary, RekeySummary,
-    DELETE_SUCCESS_MESSAGE, EMBEDDING_MODEL_VERSION, KEYS_DAEMON_RUNNING_HINT,
+    format_enrolled_json, format_enrolled_table_row, format_key_seal_json, format_migration_json,
+    format_rekey_json, lock_process_memory_best_effort, run_keys_seal, run_keys_unseal,
+    run_migration_with_reasons, run_rekey, EnrollmentService, KeySealSummary, MigrationSummary,
+    RekeySummary, DELETE_SUCCESS_MESSAGE, EMBEDDING_MODEL_VERSION, KEYS_DAEMON_RUNNING_HINT,
     KEYS_EXIT_KEY_IN_USE, MEMORY_LOCK_REFUSED_WARNING, MODEL_ID_EMBEDDING, REKEY_BACKUP_REMINDER,
     REKEY_DAEMON_RUNNING_HINT, REKEY_EXIT_KEY_IN_USE, SEAL_TPM_CLEAR_WARNING,
 };
@@ -256,15 +258,7 @@ fn run() -> Result<(), EnrollmentCliError> {
                         );
                         println!("{:-<72}", "");
                         for s in &summaries {
-                            println!(
-                                "{:<8} {:<16} {:<16} {:<10} {:<12} {:<6}",
-                                s.uid,
-                                s.username,
-                                s.model_id,
-                                s.model_version,
-                                s.enrollment_timestamp,
-                                s.embedding_dim
-                            );
+                            println!("{}", format_enrolled_table_row(s));
                         }
                     }
                 }
@@ -284,7 +278,10 @@ fn run() -> Result<(), EnrollmentCliError> {
                     eprintln!(
                         "[WARN] UID {}: template model '{}' ({}-D) is not the loaded embedding \
                          model '{MODEL_ID_EMBEDDING}'; re-enroll with: sudo soos-enroll enroll -i {}",
-                        s.uid, s.model_id, s.embedding_dim, s.uid
+                        s.uid,
+                        soos_camera_v4l::diagnostics::sanitize_display_text(&s.model_id),
+                        s.embedding_dim,
+                        s.uid
                     );
                 }
             }
@@ -303,6 +300,32 @@ fn run() -> Result<(), EnrollmentCliError> {
                 "[OK] Biometric template for UID {} imported successfully (embedding dim: {}).",
                 outcome.uid, outcome.embedding_dim
             );
+        }
+
+        Commands::Presence(cmd) => {
+            let service = build_store_only(&cli)?;
+            match &cmd.command {
+                PresenceSubcommand::On(target) => {
+                    let uid = service.set_presence(target, true)?;
+                    println!(
+                        "[OK] UID {uid} opted in to presence auto-unlock: while its session is \
+                         locked, soos-daemon unlocks it when the face is verified, without a \
+                         keypress. Presence does not run the lock screen's own PAM stack, so a \
+                         second factor (security key, one-time code) is not asked for."
+                    );
+                }
+                PresenceSubcommand::Off(target) => {
+                    let uid = service.set_presence(target, false)?;
+                    println!("[OK] UID {uid} opted out of presence auto-unlock.");
+                }
+                PresenceSubcommand::Status(target) => {
+                    let (uid, enabled) = service.presence_status(target)?;
+                    println!(
+                        "Presence auto-unlock for UID {uid}: {}",
+                        if enabled { "on" } else { "off" }
+                    );
+                }
+            }
         }
 
         Commands::Migrate(args) => {

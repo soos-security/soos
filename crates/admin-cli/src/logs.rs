@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 
 use crate::args::LogsArgs;
 use crate::error::AdminCliError;
+use crate::programs::JOURNALCTL_PROGRAM;
 use crate::redact::RedactionFilter;
 
 /// Upper bound of the tail `logs --file` keeps (GitHub #312, STO-NEW-8); `-n 0` and larger
@@ -87,7 +88,8 @@ fn read_and_filter_file(
 
     for line in &tail {
         let redacted = filter.redact(line);
-        writeln!(out, "{redacted}").map_err(AdminCliError::SocketIo)?;
+        writeln!(out, "{}", crate::redact::sanitize_log_line(&redacted))
+            .map_err(AdminCliError::SocketIo)?;
     }
 
     out.flush().map_err(AdminCliError::SocketIo)?;
@@ -233,7 +235,10 @@ fn read_and_filter_journalctl(
     filter: &dyn RedactionFilter,
     out: &mut dyn Write,
 ) -> Result<(), AdminCliError> {
-    let mut cmd = Command::new("journalctl");
+    // GitHub #646: absolute path and a cleared environment; this CLI runs as root.
+    let mut cmd = Command::new(JOURNALCTL_PROGRAM);
+    cmd.env_clear();
+    cmd.env("LANG", "C.UTF-8");
     cmd.arg("-u").arg(&args.unit);
     cmd.arg("-n").arg(args.lines.to_string());
     cmd.arg("--no-pager");
@@ -266,7 +271,8 @@ fn read_and_filter_journalctl(
                 AdminCliError::Logs(format!("error reading journalctl output: {e}"))
             })?;
             let redacted = filter.redact(&line);
-            writeln!(out, "{redacted}").map_err(AdminCliError::SocketIo)?;
+            writeln!(out, "{}", crate::redact::sanitize_log_line(&redacted))
+                .map_err(AdminCliError::SocketIo)?;
         }
     }
 

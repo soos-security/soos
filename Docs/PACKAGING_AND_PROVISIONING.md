@@ -306,7 +306,7 @@ sudo soos-admin add-user <username>
 
 - Validates username against strict POSIX syntax (`^[a-z_][a-z0-9_-]*\$?$`, maximum 32 characters).
 - Verifies user existence via `nix::unistd::User::from_name`.
-- Dispatches `usermod -aG soos <username>`.
+- Dispatches `/usr/sbin/usermod -aG soos <username>`. `soos-admin` runs as root and never resolves a helper through the inherited `PATH`: `usermod`, `journalctl` (`logs`, also with a cleared environment) and `systemctl` (`status`) are spawned by the absolute paths of `crates/admin-cli/src/programs.rs`, rewritten to the system profile by `nix/package.nix` (GitHub #646).
 - Fails closed on invalid usernames, unknown users, or permission failures.
 
 ---

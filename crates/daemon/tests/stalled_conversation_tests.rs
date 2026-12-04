@@ -141,7 +141,7 @@ async fn test_dal21_stalled_conversation_frees_the_permit_before_it_returns() {
     let config = PamConfig {
         socket_path: sock_path.clone(),
         timeout_ms: DEADLINE_MS,
-        service: "sudo".to_string(),
+        service: "swaylock".to_string(),
         ..PamConfig::default()
     };
 

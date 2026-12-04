@@ -225,6 +225,8 @@ fn store_evidence_capture(
                 error = %err,
                 "Failed to store intrusion evidence snapshot"
             );
+            // GitHub #528: a refused write (cap reached, disk full) still expires old evidence.
+            crate::pipeline::enforce_evidence_retention(store);
         }
     }
 }
@@ -446,7 +448,7 @@ impl ConnectionDispatcher {
     }
 
     /// Replaces the `[auth]` face policy (DIPC-04 / GitHub #512). `soos-daemon` wires
-    /// `config.auth`; tests default to [`AuthConfig::default`] (`Allow`, today's behaviour).
+    /// `config.auth`; tests default to [`AuthConfig::default`] (`Deny`, the shipped default).
     #[must_use]
     pub fn with_auth_config(mut self, auth: AuthConfig) -> Self {
         self.auth = auth;
@@ -998,6 +1000,46 @@ impl ConnectionDispatcher {
         }
     }
 
+    /// Applies a `PasswordSucceeded` event: forgets the escalating face back-off of the
+    /// event's target UID, terminal "password required" state included (GitHub #507, owner
+    /// ruling of 2026-12-03). Returns whether an entry was reset.
+    ///
+    /// Accepted **only from a root peer** (`peer_uid == 0`, the kernel `SO_PEERCRED` UID) and
+    /// only for the UID the event names: a reset any peer can send is forgeable (caveat
+    /// `G202-01`), and an unprivileged peer is exactly the attacker the escalation exists to
+    /// stop. The event carries no credential: a PAM module reports that a non-face
+    /// credential was accepted, never the credential.
+    pub async fn apply_password_succeeded(&self, peer_uid: u32, event: &Event) -> bool {
+        if event.kind != EventKind::PasswordSucceeded {
+            return false;
+        }
+        if peer_uid != 0 {
+            debug!(
+                peer_uid,
+                "Ignoring a back-off reset report from an unprivileged peer"
+            );
+            return false;
+        }
+        let Some(target_uid) = event.uid else {
+            debug!("Ignoring a back-off reset report without a target UID");
+            return false;
+        };
+        let store = Arc::clone(&self.face_backoff);
+        // The encoded state does not depend on the clock; a failed read must not block a
+        // reset (it only relaxes a refusal the owner earned back with a password).
+        let now_unix_ns = self.unix_now_nanos().unwrap_or(0);
+        let reset = tokio::task::spawn_blocking(move || store.reset(target_uid, now_unix_ns)).await;
+        if matches!(reset, Ok(true)) {
+            info!(
+                target_uid,
+                "Face back-off reset after a password success from a root peer"
+            );
+            true
+        } else {
+            false
+        }
+    }
+
     async fn handle_event(
         &self,
         account: PeerAccount,
@@ -1014,6 +1056,10 @@ impl ConnectionDispatcher {
                 );
             });
             return Err(DaemonError::Protocol("Unsupported event version".into()));
+        }
+        if event.kind == EventKind::PasswordSucceeded {
+            self.apply_password_succeeded(peer_uid, &event).await;
+            return Ok(());
         }
         if event.kind != EventKind::PasswordFailed {
             return Ok(());
@@ -1289,11 +1335,12 @@ impl ConnectionDispatcher {
         }
 
         // Step 6f: Elevation policy (security review 2026-11-10, DIPC-04 / GitHub #512). With
-        // the shipped default (`[auth] elevation = "allow"`, `AI/DECISIONS.md` ADR 2026-09-30)
-        // this clause never fires: byte-identical to the behaviour before this batch. An
-        // administrator who opts into `"deny"` refuses every face `Auth` whose canonical
-        // service (aliases included, GitHub #560) grants privilege, before any pipeline
-        // step. This check is additive-only: it can never grant what the local-session and
+        // the shipped default (`[auth] elevation = "deny"`, owner ruling, `AI/DECISIONS.md`
+        // ADR 2026-12-03) every face `Auth` whose canonical service (aliases included, GitHub
+        // #560, one table shared with the PAM module) grants privilege is refused before any
+        // pipeline step: the daemon is the trust boundary, a caller that sets `service`
+        // itself gains nothing. Only an owner who wrote `elevation = "allow"` reaches the
+        // match. This check is additive-only: it can never grant what the local-session and
         // SO_PEERCRED checks above did not already allow (see §7 of
         // `AI/architect_spec_face_service_scope.md`).
         if req.kind == RequestKind::Auth
@@ -1306,7 +1353,8 @@ impl ConnectionDispatcher {
                     service = %req.service,
                     suppressed,
                     "[auth] elevation = deny refuses face authentication for a privilege-\
-                     granting service; password fallback"
+                     granting service; password fallback (set [auth] elevation = \"allow\" \
+                     in daemon.toml to opt in)"
                 );
             });
             let encoded = self.build_response(
@@ -1579,13 +1627,17 @@ impl ConnectionDispatcher {
                 vetoes,
             } = self.face_backoff.check(req.uid_hint, unix_now_ns)
             {
+                let password_required = self
+                    .face_backoff
+                    .password_required(req.uid_hint, unix_now_ns);
                 self.log_rejection(|suppressed| {
                     warn!(
                         uid = req.uid_hint,
                         vetoes,
                         retry_after_ns,
+                        password_required,
                         suppressed,
-                        "Face authentication is cooling down after presentation-attack vetoes"
+                        "Face authentication is refused after presentation-attack vetoes"
                     );
                 });
                 let encoded = self.build_response(
@@ -1721,6 +1773,7 @@ impl ConnectionDispatcher {
                     consecutive_passing,
                     last_capture_stale,
                     spoof_capture,
+                    ..
                 } => (
                     decision,
                     frames_evaluated,

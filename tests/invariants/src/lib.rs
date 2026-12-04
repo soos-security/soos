@@ -433,6 +433,9 @@ mod setup_contract;
 #[cfg(all(test, unix))]
 mod setup_user_phase_contract;
 
+#[cfg(all(test, unix))]
+mod setup_tailscale_daemon_contract;
+
 /// Additive static scanners for `scripts/setup.sh`: a quote-, substitution- and
 /// here-document-aware lexer that joins continuation lines, so a daemon `systemctl` call split
 /// with a backslash, a Tailscale command by absolute path or quoted name inside a substitution,
@@ -4326,3 +4329,8 @@ mod build_loop_contract;
 /// AI/architect_spec_face_service_scope.md).
 #[cfg(all(test, unix))]
 mod face_service_scope_contract;
+
+/// Presence defaults and the remote half of lost mode (GitHub #486 batch 9: findings #516,
+/// #518 and #570; owner rulings of 2026-12-03; matrix DPRS02-7, DPRSC01-1, RMCLM-3).
+#[cfg(all(test, unix))]
+mod presence_defaults_contract;

@@ -71,6 +71,10 @@ pub enum Route {
     RingStart,
     /// `POST /api/ring/stop`.
     RingStop,
+    /// `POST /api/auth/lost-mode/options` (GitHub #570).
+    LostModeOptions,
+    /// `POST /api/lost-mode` (body: the passkey assertion): arms lost mode, never clears it.
+    LostMode,
     /// `GET /api/camera/stream/<token>`; the token is never kept in the route (it is
     /// `Debug`-logged), the handler re-reads it from the path.
     CameraStream,
@@ -116,6 +120,11 @@ pub const CAMERA_PATH: &str = "/api/camera";
 pub const CAMERA_OPTIONS_PATH: &str = "/api/auth/camera/options";
 /// Path of `POST /api/camera/start`.
 pub const CAMERA_START_PATH: &str = "/api/camera/start";
+/// Path of `POST /api/auth/lost-mode/options` (security review 2026-11-10, GitHub #570).
+pub const LOST_MODE_OPTIONS_PATH: &str = "/api/auth/lost-mode/options";
+/// Path of `POST /api/lost-mode` (GitHub #570). There is deliberately no route that clears
+/// lost mode: clearing is `soos-admin lost-mode clear` as root on the PC.
+pub const LOST_MODE_PATH: &str = "/api/lost-mode";
 /// Path of `POST /api/camera/stop`.
 pub const CAMERA_STOP_PATH: &str = "/api/camera/stop";
 /// Path of `GET|HEAD /api/ring` (GitHub #678).
@@ -176,6 +185,8 @@ fn post_route(path: &str) -> Option<Route> {
         RING_OPTIONS_PATH => Some(Route::RingOptions),
         RING_START_PATH => Some(Route::RingStart),
         RING_STOP_PATH => Some(Route::RingStop),
+        LOST_MODE_OPTIONS_PATH => Some(Route::LostModeOptions),
+        LOST_MODE_PATH => Some(Route::LostMode),
         _ => None,
     }
 }
@@ -410,10 +421,10 @@ fn check_action_csrf(
 // Passkey routes (architect spec §4.7).
 // ---------------------------------------------------------------------------------------
 
-/// Pure: true exactly for the eight body routes, `POST` only, query ignored:
+/// Pure: true exactly for the nine body routes, `POST` only, query ignored:
 /// `/api/unlock`, `/api/auth/login/verify`, `/api/auth/register/options`,
 /// `/api/auth/register/verify`, `/api/push/subscribe`, `/api/push/unsubscribe`,
-/// `/api/camera/start`, `/api/ring/start`.
+/// `/api/camera/start`, `/api/ring/start`, `/api/lost-mode` (GitHub #570).
 #[must_use]
 pub fn accepts_body(method: Method, path: &str) -> bool {
     let path = path.split('?').next().unwrap_or(path);
@@ -428,6 +439,7 @@ pub fn accepts_body(method: Method, path: &str) -> bool {
                 | PUSH_UNSUBSCRIBE_PATH
                 | CAMERA_START_PATH
                 | RING_START_PATH
+                | LOST_MODE_PATH
         )
 }
 

@@ -26,8 +26,9 @@ pub mod service;
 pub use args::{
     resolve_default_target_uid, sanitize_path, validate_camera_device_path, validate_fhs_path, Cli,
     Commands, DebugVisionArgs, DeleteArgs, EnrollArgs, ImportArgs, ImportCommand, KeysCommand,
-    KeysSealArgs, KeysSubcommand, KeysUnsealArgs, ListArgs, MigrateArgs, OutputFormat, RekeyArgs,
-    VerifyArgs, ALLOWED_FHS_PREFIXES,
+    KeysSealArgs, KeysSubcommand, KeysUnsealArgs, ListArgs, MigrateArgs, OutputFormat,
+    PresenceCommand, PresenceSubcommand, PresenceTargetArgs, RekeyArgs, VerifyArgs,
+    ALLOWED_FHS_PREFIXES,
 };
 pub use error::EnrollmentCliError;
 pub use guided_enrollment::{EnrollmentStep, EnrollmentStepFeedback, GuidedEnrollmentSession};
@@ -46,9 +47,9 @@ pub use service::{
     acquire_store_key_lock, build_evidence_for_migration, build_full_service,
     build_full_service_with_notes, build_store_only, build_templates_for_migration,
     camera_config_notes, check_privileges, enrollment_camera_config, ensure_debug_report_dir,
-    format_enrolled_json, format_migration_json, open_evidence_store_for_migration,
-    open_store_for_write, open_store_for_write_with, open_template_store_for_migration,
-    resolve_camera_device, resolve_camera_device_from_config,
+    format_enrolled_json, format_enrolled_table_row, format_migration_json,
+    open_evidence_store_for_migration, open_store_for_write, open_store_for_write_with,
+    open_template_store_for_migration, resolve_camera_device, resolve_camera_device_from_config,
     resolve_camera_device_from_config_reported, resolve_camera_device_from_config_with,
     resolve_debug_report_path, run_migration, run_migration_with_reasons, write_debug_report,
     CameraDeviceChoice, DiagnosticVerificationReport, EnrolledUserSummary, EnrollmentOutcome,

@@ -189,6 +189,11 @@ attrset writes no file at all and the daemon runs on its built-in defaults. The 
 follows the `/etc` symlink into the store and checks the target is a regular file, so the
 indirection is safe.
 
+**Face for `sudo` is a second opt-in.** Listing `sudo` in `services.soos.pam.services` is not
+enough since ADR 2026-12-03: the daemon refuses face for `sudo`, `su`, `runuser` and `polkit-1`
+by default (`[auth] elevation = "deny"`). To get face `sudo` back, also set
+`services.soos.settings = { auth.elevation = "allow"; };` (the daemon restarts on the change).
+
 **PAM activation stays opt-in**, exactly as everywhere else in soos (`scripts/setup.sh` never
 activates PAM either). For each name in `services.soos.pam.services` the module inserts:
 

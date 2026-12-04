@@ -179,11 +179,14 @@ pub fn current_unix_nanos() -> Result<u64, DaemonError> {
 pub fn build_face_backoff_store(
     config: &crate::config::PipelineConfig,
 ) -> std::sync::Arc<crate::backoff_store::FaceBackoffStore> {
-    std::sync::Arc::new(crate::backoff_store::FaceBackoffStore::open(
-        std::path::Path::new(crate::backoff_store::DEFAULT_STATE_DIR),
-        config.face_backoff,
-        current_unix_nanos().unwrap_or(0),
-    ))
+    std::sync::Arc::new(
+        crate::backoff_store::FaceBackoffStore::open(
+            std::path::Path::new(crate::backoff_store::DEFAULT_STATE_DIR),
+            config.face_backoff,
+            current_unix_nanos().unwrap_or(0),
+        )
+        .with_password_required_after(config.face_backoff_password_required_vetoes),
+    )
 }
 
 /// Retrieves monotonic nanoseconds from the specified POSIX clock identifier.
@@ -599,6 +602,29 @@ pub fn registry_config_for(
         .with_intra_threads(config.inference_intra_threads)
 }
 
+/// Period of the daemon's evidence retention task (GitHub #528): snapshots expire by calendar
+/// day, so an hourly pass deletes an expired partition at most one hour late.
+pub const EVIDENCE_RETENTION_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Enforces evidence retention against the current date (GitHub #528), independently of any
+/// new snapshot and whether or not capture is enabled. Called once at startup, on the
+/// [`EVIDENCE_RETENTION_INTERVAL`] timer and after a refused evidence write. Housekeeping: a
+/// failure is logged and never propagates. Only counts are logged, never file content.
+pub fn enforce_evidence_retention(evidence: &soos_evidence_store::EvidenceStore) {
+    match evidence.rotate_retention_today() {
+        Ok(report) if report.directories_pruned > 0 => {
+            tracing::info!(
+                partitions_pruned = report.directories_pruned,
+                "Evidence retention pruned expired partitions"
+            );
+        }
+        Ok(_) => {}
+        Err(err) => {
+            tracing::warn!(error = %err, "Evidence retention pass failed");
+        }
+    }
+}
+
 /// Sweeps the temporary files an interrupted store write left behind (GitHub #291), once at
 /// startup: a blocking evidence write abandoned at the previous shutdown is never awaited, and
 /// an interrupted `soos-enroll` can leave a template temporary file.
@@ -716,7 +742,11 @@ pub fn initialize_pipeline(
     let camera_cfg =
         resolve_pipeline_camera(config, &soos_camera_v4l::SystemCameraEnumerator::default());
     let camera: Arc<dyn CameraManager> = if config.use_mock_camera {
-        tracing::info!("Initializing mock camera manager for simulation/testing");
+        // GitHub #540: never start silently in this test-harness mode.
+        tracing::warn!(
+            "[pipeline] use_mock_camera = true: no real camera is used and face authentication \
+             cannot succeed (test harnesses only)"
+        );
         Arc::new(soos_camera_v4l::MockCameraManager::new(camera_cfg))
     } else {
         tracing::info!(
@@ -779,6 +809,7 @@ pub fn initialize_pipeline(
             .with_daily_cap_total(config.evidence_daily_cap_total),
     );
     sweep_orphaned_store_temp_files(&biometric_store, &evidence_store);
+    enforce_evidence_retention(&evidence_store);
 
     // 4. Policy Engine & Rate Limiter
     let rate_limiter = soos_policy::RateLimiter::new(config.rate_limit);

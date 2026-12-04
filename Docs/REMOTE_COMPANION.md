@@ -89,7 +89,9 @@ only while both hold:
 
 Reason 1 was verified on **Tailscale 1.102.4** (ADR 2026-10-12 "soos-remote Security
 Hardening"): run Tailscale 1.102.4 or later on this PC, for `tailscale serve` as for Funnel
-(check with `tailscale version`). The service cannot detect the proxy version.
+(check the `Daemon:` line of `tailscale version --daemon`: the running `tailscaled` is what
+strips the headers, and it can lag behind an upgraded client until it is restarted). The service
+cannot detect the proxy version.
 
 **Known gap: other local accounts (review finding RIDN-01, open issue #601).** Reason 2 protects
 the socket, not the proxy in front of it. When `tailscaled` runs in its default kernel (TUN)
@@ -269,7 +271,10 @@ Face ID, fingerprint or screen lock), verified by `soos-remote` itself.
 **Funnel is optional.** The code default and the manual install stay **tailnet-only**
 (`tailscale serve`, the phone connected to the tailnet with the Tailscale VPN). The one-command
 `scripts/setup.sh` turns Funnel on (ADR 2026-10-15 "Setup User Phase: Phone Companion Profile With
-Default-On Features" item (3)). With `allow_funnel` absent or `false` every Funnel request is `403`, and the passkeys still protect
+Default-On Features" item (3)), except behind an installed `tailscaled` older than 1.102.4 or
+whose version it cannot read: a new configuration then gets `allow_funnel = false` until you upgrade
+Tailscale and re-run setup with `--funnel on`; an existing `allow_funnel = true` is kept (ADR
+2026-12-04, GitHub #628). With `allow_funnel` absent or `false` every Funnel request is `403`, and the passkeys still protect
 every unlock (section 2a). Enable Funnel only if you accept the extra public exposure described
 under *Accepted risk* below. Other public exposure paths (for example Cloudflare Tunnel or
 Cloudflare Access) are not covered by this page or by the ADR.
@@ -278,7 +283,7 @@ Cloudflare Access) are not covered by this page or by the ADR.
 on this PC (the release whose stripping of client-supplied `Tailscale-User-Login` and
 `Tailscale-Funnel-Request` headers was verified; an older `tailscaled` might forward a forged
 identity header from an internet client, which the service would then treat as a tailnet
-caller; check with `tailscale version`), MagicDNS and HTTPS certificates enabled for the tailnet, and the `funnel` node attribute granted
+caller; check the `Daemon:` line of `tailscale version --daemon`), MagicDNS and HTTPS certificates enabled for the tailnet, and the `funnel` node attribute granted
 to this PC in the tailnet policy file, for example
 
 ```jsonc
@@ -336,8 +341,8 @@ allow_unlock = true               # optional, section 2a
    command when Internet access is off).
 3. With the VPN off, open the same address in the browser or the installed web app: *Sign in
    with your passkey* creates a web session (cookie `__Host-soos_session`, `Secure`, `HttpOnly`,
-   `SameSite=Strict`, 15 min idle, 8 h at most, at most 4 sessions, stored on the PC only as a
-   hash). When the 4 sessions are taken, a new sign-in with a passkey takes over the least
+   `SameSite=Strict`, 15 min idle, 8 h at most, both counted in wall time including suspend
+   (GitHub #610), at most 4 sessions, stored on the PC only as a hash). When the 4 sessions are taken, a new sign-in with a passkey takes over the least
    recently used session of that same passkey that has been idle for at least a minute
    (`WEB_SESSION_EVICT_IDLE_MS` = 60 000 ms in `crates/remote/src/lib.rs`): a session whose
    cookie was lost (the Android app keeps it in memory only, and a killed app process cannot sign
@@ -538,7 +543,8 @@ the greeter after a reboot: those attempts appear in the page history at your ne
 as a notification (#587, accepted; the opt-in Android heartbeat of section 2h is the observer
 outside the PC). The first attempt of a burst is sent 3 s later as one summary; then at most one notification every 30 s and 20 per
 hour, the counts accumulating meanwhile (a failed delivery is retried twice, then its counts
-are added to the next notification, so the counts you receive add up). Any process running as
+are added to the next notification and re-sent on their own every 15 minutes until delivered,
+GitHub #603, so the counts you receive add up even when no new attempt follows). Any process running as
 you can forge lock-screen journal lines and therefore cause **false notifications** (bounded by
 these limits), exactly like the false alerts of section 2c.
 
@@ -1690,7 +1696,42 @@ thief (a face cannot be changed like a password). In the Tailscale admin console
 node. On each phone delete the passkey registered for the PC's address from the password
 manager, remove the home-screen web app or the Android app, and turn notifications off for the
 PC's address, since the push key on the PC can still send notifications to your phones. Change
-the passwords of the accounts that used the PC.
+the passwords of the accounts that used the PC. If the PC is still online, arm **Lost mode** from
+the phone first (section 2m): it stops face unlock and presence unlock until an administrator
+clears it on the PC.
+
+## 2m. Lost mode from the phone (security review 2026-11-10, PPHY-02 / GitHub #570)
+
+When you learn that the PC is in someone else's hands, **Lost mode** (a button of the phone web
+page, next to Lock and Unlock) puts the PC in the safe state "password only": while it is armed
+the daemon answers no face `Auth` request (sudo, GDM, lock screens) and presence auto-unlock stops
+(`Docs/DAEMON.md` §6). The password keeps working everywhere.
+
+- **Arming needs a fresh passkey assertion**, like unlock and the camera view: the page asks
+  `POST /api/auth/lost-mode/options` for a challenge of its own purpose (`lost-mode`, 120 s,
+  single use, never accepted by the unlock or camera routes, and an unlock or camera assertion is
+  never accepted here), then `POST /api/lost-mode` with the assertion (user verification
+  required). It works on the tailnet and over Funnel with a signed-in session, and shares the
+  5-failures lockout of unlock. Funnel arming is allowed because it can only add a restriction.
+- **It is not gated by `allow_unlock`, `allow_lock`, `allow_lock_funnel` or the kill switch**: a PC that never
+  allows remote unlock can still be put in lost mode. It needs `rp_id` (passkeys configured).
+- **The companion cannot write `/run/soos`**, so it asks the daemon over its socket with
+  `RequestKind::LostMode` (the owner's own UID; the daemon peer must be root; the reply must be
+  fresh and bound to the request). The answer is `202 lost_mode_armed` only when the daemon
+  confirmed; any failure (daemon down, refusal, timeout) is `503 unavailable`, never "armed".
+- **Audited**: one `WARN remote lost mode requested path=… credential=…` line per accepted
+  request (the 8-hex credential fingerprint of `soos-remote passkeys list`), one rate-gated
+  `WARN remote lost mode refused path=…` line per rejected or locked-out request, and the
+  daemon's own `warn` line when the latch transitions to armed. No identity, challenge or
+  session id is logged.
+- **There is no way to clear it from the phone, by design**: no route, verb or path clears lost
+  mode, so a stolen session, phone or passkey can only ever add a restriction. It is cleared on
+  the PC, as root: `sudo soos-admin lost-mode clear` (check with `soos-admin lost-mode status`),
+  or by a reboot, which also closes every locked session. The latch survives a daemon restart.
+- The native Android app has no lost-mode action yet; use the web page or the API.
+
+What it does not do: it does not lock the screen (use Lock), does not stop a thief who knows the
+password, and does not report anything when the PC is offline (section 1, "after the fact").
 
 ## 2m. Find my PC (the ring: `ring`, on after `scripts/setup.sh`)
 
@@ -2042,6 +2083,8 @@ nothing is written.
 | `POST /api/auth/login/options`, `POST /api/auth/login/verify` | Funnel only: passkey login (`200 logged_in` + `Set-Cookie`), `403 passkey_rejected`, `409 no_passkey`, `429 rate_limited` / `too_many_sessions`, `503 busy` |
 | `POST /api/auth/logout` | Funnel only: `200 logged_out`, clears the cookie |
 | `POST /api/auth/unlock/options` | tailnet, or Funnel with a session: an `unlock` challenge (`200 {allow_credentials, challenge, rp_id, timeout_ms}`; `allow_credentials` = every registered passkey as `{"id": <base64url>, "transports": [..]}`, store order, the stored transports or `["internal", "hybrid"]`). The login options stay `{challenge, rp_id, timeout_ms}` (no credential id) |
+| `POST /api/auth/lost-mode/options` | tailnet, or Funnel with a session: a `lost-mode` challenge (`X-Soos-Action: lost-mode-options`, `Origin` required; same `200` shape as the unlock options): `403 forbidden` / `passkeys_not_configured` / `login_required`, `421 misdirected_request`. Not gated by `allow_unlock` or the kill switch |
+| `POST /api/lost-mode` | `X-Soos-Action: lost-mode`, `Origin` required, JSON assertion body (section 2m): `202 {"result":"lost_mode_armed"}`, `403 forbidden` / `passkeys_not_configured` / `passkey_required` / `passkey_rejected` / `login_required`, `400 bad_request`, `413 body_too_large`, `429 rate_limited`, `503 unavailable` (daemon unreachable or refused) / `store_unavailable`. **Arms only; no route clears lost mode** |
 | `POST /api/auth/register/options`, `POST /api/auth/register/verify` | tailnet only, with the code of `soos-remote enroll-code`; the verify body may carry the optional `transports` of `getTransports()` (at most 8 entries of 16 bytes, else `400 bad_request`; only the six WebAuthn names are stored): `200 registered`, `403 enroll_code_rejected`, `409 passkey_limit` / `already_registered` / `registration_conflict` |
 | `GET /api/alerts` | tailnet, or Funnel with a session (`403 login_required` otherwise): `200` the alerts view (section 2c); `{"state":"disabled",…}` while `password_alerts` is off |
 | `POST /api/alerts/ack` | no body; `X-Soos-Action: alerts-ack`, `X-Soos-Alerts-Epoch`, `X-Soos-Alerts-Through`: `200` the new view, `403 forbidden` (CSRF), `403 alerts_disabled`, `400 bad_request` (headers, or a `through` beyond the newest attempt), `429 rate_limited` (one per second), `409 stale_view`, `503 unavailable` |
@@ -2072,7 +2115,7 @@ nothing is written.
 Every response carries `Cache-Control: no-store`, the CSP, `X-Content-Type-Options: nosniff`,
 `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY` and `Connection: close`. Requests are
 bounded: 16 connections, 8 KiB head, 32 headers, 256-byte path, 5 s to send the head, 2 s per
-write, no request body except on the four passkey body routes, `POST /api/camera/start`, `POST /api/ring/start` and the two
+write, no request body except on the four passkey body routes, `POST /api/camera/start`, `POST /api/ring/start`, `POST /api/lost-mode` and the two
 push subscription routes (`413 body_not_allowed` / `400`; on those routes at most 8 KiB, `Content-Length` or strict `Transfer-Encoding: chunked`,
 5 s to send it, `413 body_too_large`), 1.5 s per logind snapshot, 2 s per lock flow, 2 s per
 unlock flow. A camera stream keeps its connection (one of the 16, and one of the 8 Funnel

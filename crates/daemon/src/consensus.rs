@@ -78,6 +78,13 @@ pub enum ConsensusRun {
         last_capture_stale: bool,
         /// First spoof-classified capture (only used by the `Auth` evidence path).
         spoof_capture: Option<Arc<Frame>>,
+        /// Longest run of consecutive captures that showed an **empty but usable** scene: the
+        /// detector found zero faces **and** the frame was bright and structured enough to
+        /// have shown one ([`soos_vision::frame_scene_usable`]). Counted at
+        /// [`InferencePriority::Background`] only (always `0` for `Interactive`). Any capture
+        /// that is not such an observation (a face, a quality rejection, a dark, bright or
+        /// flat frame) ends the run: darkness never counts as absence (GitHub #516).
+        absence_streak: u32,
     },
     /// A failure the dispatcher answers with this verdict (clock error, inference job
     /// panic/cancel, `VisionError::Inference`, other `VisionError`).
@@ -122,6 +129,7 @@ fn decided(
     aggregator: &PadAggregator,
     last_capture_stale: bool,
     spoof_capture: Option<Arc<Frame>>,
+    absence_streak: u32,
 ) -> ConsensusRun {
     ConsensusRun::Decided {
         decision: aggregator.decision(),
@@ -129,6 +137,7 @@ fn decided(
         consecutive_passing: aggregator.consecutive_passing(),
         last_capture_stale,
         spoof_capture,
+        absence_streak,
     }
 }
 
@@ -167,6 +176,10 @@ pub async fn run_face_consensus(
     // First capture classified as a presentation attack (GitHub #261 / PAD-14),
     // kept only to seal it as opt-in evidence once the verdict is rendered.
     let mut spoof_capture: Option<Arc<Frame>> = None;
+    // Presence absence signal (GitHub #516): the current and the longest run of empty,
+    // usable-scene captures.
+    let mut absence_run: u32 = 0;
+    let mut absence_streak: u32 = 0;
 
     loop {
         let cur_ns = match (ctx.clock)() {
@@ -258,9 +271,21 @@ pub async fn run_face_consensus(
                         // worker stays free for the accept loop and Status requests.
                         let vision = Arc::clone(ctx.vision);
                         let job_frame = Arc::clone(&frame);
-                        let result = match ctx
+                        let measure_scene = ctx.priority == InferencePriority::Background;
+                        let (result, scene_usable) = match ctx
                             .inference
-                            .run(permit, move || vision.process_frame(&job_frame))
+                            .run(permit, move || {
+                                let result = vision.process_frame(&job_frame);
+                                // Only a zero-face capture of the background (presence) path
+                                // needs the lighting check; it never runs for PAM.
+                                let scene_usable = measure_scene
+                                    && matches!(
+                                        &result,
+                                        Err(soos_vision::VisionError::NoFaceDetected)
+                                    )
+                                    && soos_vision::frame_scene_usable(&job_frame);
+                                (result, scene_usable)
+                            })
                             .await
                         {
                             Ok(result) => result,
@@ -269,6 +294,15 @@ pub async fn run_face_consensus(
                                 return aborted(Verdict::Unavailable, ReasonClass::InternalError);
                             }
                         };
+
+                        // GitHub #516: a zero-face capture proves an empty room only when the
+                        // sensor could have seen a face (neither dark, blown out nor flat).
+                        if scene_usable {
+                            absence_run = absence_run.saturating_add(1);
+                            absence_streak = absence_streak.max(absence_run);
+                        } else {
+                            absence_run = 0;
+                        }
 
                         let evaluation = match result {
                             Ok(output) => {
@@ -385,5 +419,10 @@ pub async fn run_face_consensus(
         tokio::time::sleep(Duration::from_millis(FRAME_POLL_INTERVAL_MS).min(remaining)).await;
     }
 
-    decided(&aggregator, last_capture_stale, spoof_capture)
+    decided(
+        &aggregator,
+        last_capture_stale,
+        spoof_capture,
+        absence_streak,
+    )
 }

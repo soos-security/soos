@@ -82,6 +82,7 @@ const TICK_MS = 1000;
 // Button labels (the markup carries the same text for the no-script fallback).
 const LOCK_LABEL = "Lock now";
 const UNLOCK_LABEL = "Unlock now";
+const LOST_MODE_LABEL = "Lost mode";
 const PUSH_ENABLE_LABEL = "Enable notifications";
 const PUSH_TEST_LABEL = "Send test notification";
 const PUSH_DISABLE_LABEL = "Disable notifications";
@@ -95,6 +96,8 @@ const LOGIN_OPTIONS_PATH = "/api/auth/login/options";
 const LOGIN_PATH = "/api/auth/login/verify";
 const LOGOUT_PATH = "/api/auth/logout";
 const UNLOCK_OPTIONS_PATH = "/api/auth/unlock/options";
+const LOST_MODE_PATH = "/api/lost-mode";
+const LOST_MODE_OPTIONS_PATH = "/api/auth/lost-mode/options";
 const REGISTER_OPTIONS_PATH = "/api/auth/register/options";
 const REGISTER_PATH = "/api/auth/register/verify";
 const ALERTS_PATH = "/api/alerts";
@@ -163,6 +166,7 @@ const PASSKEY_PROMPTS = {
   unlock: "Unlock the PC. " + PASSKEY_PROMPT_TEXT,
   cameraView: "Start the camera view. " + PASSKEY_PROMPT_TEXT,
   ring: "Ring the PC. " + PASSKEY_PROMPT_TEXT,
+  lostMode: "Put the PC in lost mode. " + PASSKEY_PROMPT_TEXT,
   enroll: "Add this device's passkey. " + PASSKEY_PROMPT_TEXT,
 };
 const PUSH_UNSUPPORTED_TEXT =
@@ -237,6 +241,7 @@ const updatedNode = document.getElementById("updated");
 const feedbackNode = document.getElementById("feedback");
 const lockButton = document.getElementById("lock");
 const unlockButton = document.getElementById("unlock");
+const lostModeButton = document.getElementById("lost-mode");
 const statusCard = document.getElementById("status-card");
 const statTile = statusCard.querySelector(".stat-tile");
 const loginSection = document.getElementById("login");
@@ -571,6 +576,8 @@ function render(view, reachable) {
 
   lockButton.disabled = !(reachable && view.state === "unlocked");
   unlockButton.disabled = !(reachable && view.state === "locked" && browserCapabilities().webauthn);
+  // Lost mode only ever adds a restriction, so it is offered in every reachable state.
+  lostModeButton.disabled = !(reachable && browserCapabilities().webauthn);
   if (reachable && view.state === "locked" && lockRequestedAt !== 0) {
     confirmLock();
   }
@@ -1196,6 +1203,71 @@ function requestUnlock() {
     .catch(function (error) {
       unlockFailed(0, "cancelled");
       setText(feedbackNode, failureText(error, PASSKEY_ERROR_TEXTS, "Unlock cancelled or failed"));
+    });
+}
+
+// --- lost mode (a fresh passkey assertion every time; arms only, never clears) ----------
+
+function lostModeFailed(status, result) {
+  if (result === "login_required") {
+    showLogin("Your session ended, please sign in again");
+    return;
+  }
+  const reasons = {
+    unavailable: "The PC could not arm lost mode (is soos-daemon running?)",
+    rate_limited: "Too many attempts: please wait a moment",
+    forbidden: "Request refused",
+  };
+  setText(feedbackNode, reasonFor(result, reasons, "Lost mode refused (" + status + ")"));
+  lostModeButton.disabled = false;
+}
+
+function requestLostMode() {
+  if (!browserCapabilities().webauthn) {
+    setText(feedbackNode, PASSKEY_UNSUPPORTED_TEXT);
+    return;
+  }
+  // A deliberate second tap, then the passkey check. The PC can only be taken out of lost
+  // mode on the PC itself, by an administrator.
+  if (
+    !window.confirm(
+      "Put the PC in lost mode? Face unlock and presence unlock stop until an administrator " +
+        "clears it on the PC. Your password still works."
+    )
+  ) {
+    return;
+  }
+  lostModeButton.disabled = true;
+  setText(feedbackNode, PASSKEY_PROMPTS.lostMode);
+
+  postJson(LOST_MODE_OPTIONS_PATH, "lost-mode-options")
+    .then(function (options) {
+      if (options.status !== 200) {
+        lostModeFailed(options.status, options.result);
+        return null;
+      }
+      return getAssertion(options.body, true).then(function (credential) {
+        return postJson(LOST_MODE_PATH, "lost-mode", assertionBody(credential)).then(
+          function (outcome) {
+            if (outcome.status === 202) {
+              setText(
+                feedbackNode,
+                "Lost mode is on: face unlock and presence unlock are off until an administrator clears it on the PC"
+              );
+              lostModeButton.disabled = false;
+            } else {
+              lostModeFailed(outcome.status, outcome.result);
+            }
+          }
+        );
+      });
+    })
+    .catch(function (error) {
+      lostModeButton.disabled = false;
+      setText(
+        feedbackNode,
+        failureText(error, PASSKEY_ERROR_TEXTS, "Lost mode cancelled or failed")
+      );
     });
 }
 
@@ -2960,6 +3032,7 @@ function resume() {
 
 setText(lockButton, LOCK_LABEL);
 setText(unlockButton, UNLOCK_LABEL);
+setText(lostModeButton, LOST_MODE_LABEL);
 setText(pushEnableButton, PUSH_ENABLE_LABEL);
 setText(pushTestButton, PUSH_TEST_LABEL);
 setText(pushDisableButton, PUSH_DISABLE_LABEL);
@@ -2967,6 +3040,7 @@ setText(ringStartButton, RING_START_LABEL);
 setText(ringStopButton, RING_STOP_LABEL);
 lockButton.addEventListener("click", requestLock);
 unlockButton.addEventListener("click", requestUnlock);
+lostModeButton.addEventListener("click", requestLostMode);
 loginButton.addEventListener("click", requestLogin);
 logoutButton.addEventListener("click", requestLogout);
 enrollButton.addEventListener("click", requestEnroll);

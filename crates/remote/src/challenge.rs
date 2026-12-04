@@ -42,6 +42,9 @@ pub enum ChallengePurpose {
     CameraView,
     /// Start of a find-my-PC ring (GitHub #678); its own pools, never an unlock.
     Ring,
+    /// Arming of lost mode (GitHub #570); its own pools, never an unlock: a lost-mode
+    /// assertion cannot unlock the PC and an unlock assertion cannot arm lost mode.
+    LostMode,
 }
 
 /// What a challenge is bound to besides purpose and path. `Debug` is redacted; the derived
@@ -135,12 +138,12 @@ impl Entry {
 }
 
 /// Pending challenges, in issuance order (oldest first). At most
-/// `5 × MAX_PENDING_CHALLENGES + 3 × MAX_PENDING_TAILNET_CHALLENGES +
+/// `7 × MAX_PENDING_CHALLENGES + 4 × MAX_PENDING_TAILNET_CHALLENGES +
 /// 2 × MAX_PENDING_CHALLENGES × MAX_WEB_SESSIONS + MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES`
-/// entries: the authenticated pools (tailnet register, unlock, camera view and ring, Funnel
-/// camera view), the caller-bound tailnet pools (unlock, camera view, ring) and the per-session
-/// Funnel pools (unlock, ring). The caller-bound tailnet entries count in their
-/// `(class, purpose)` pool together with any unbound one.
+/// entries: the authenticated pools (tailnet register, unlock, camera view, ring and lost mode,
+/// Funnel camera view and lost mode), the caller-bound tailnet pools (unlock, camera view, ring,
+/// lost mode) and the per-session Funnel pools (unlock, ring). The caller-bound tailnet entries
+/// count in their `(class, purpose)` pool together with any unbound one.
 #[derive(Default)]
 pub struct ChallengeStore {
     entries: Vec<Entry>,
@@ -179,14 +182,19 @@ fn pool_of(
         }
         (
             PathClass::Tailnet,
-            ChallengePurpose::Unlock | ChallengePurpose::CameraView | ChallengePurpose::Ring,
+            ChallengePurpose::Unlock
+            | ChallengePurpose::CameraView
+            | ChallengePurpose::Ring
+            | ChallengePurpose::LostMode,
             ChallengeBinding::Tailnet(caller),
         ) => Some(Pool::Caller(*caller)),
         (PathClass::Tailnet, ChallengePurpose::Register, ChallengeBinding::EnrollCode(_))
         | (PathClass::Tailnet, ChallengePurpose::Unlock, ChallengeBinding::None)
         | (PathClass::Tailnet, ChallengePurpose::CameraView, ChallengeBinding::None)
         | (PathClass::Tailnet, ChallengePurpose::Ring, ChallengeBinding::None)
-        | (PathClass::Funnel, ChallengePurpose::CameraView, ChallengeBinding::WebSession(_)) => {
+        | (PathClass::Tailnet, ChallengePurpose::LostMode, ChallengeBinding::None)
+        | (PathClass::Funnel, ChallengePurpose::CameraView, ChallengeBinding::WebSession(_))
+        | (PathClass::Funnel, ChallengePurpose::LostMode, ChallengeBinding::WebSession(_)) => {
             Some(Pool::Authenticated)
         }
         (

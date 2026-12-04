@@ -170,7 +170,7 @@ async fn authenticate(fixture: &Fixture, tag: u8) -> Response {
         kind: RequestKind::Auth,
         request_id: [tag; 32],
         uid_hint: fixture.uid,
-        service: "sudo".into(),
+        service: "swaylock".into(),
         deadline_monotonic_ns: u64::MAX,
     };
     let mut client = UnixStream::connect(&fixture.sock_path)

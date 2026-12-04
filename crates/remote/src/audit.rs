@@ -295,6 +295,30 @@ static UNLOCK_LOCKED_OUT_META: Metadata<'static> = Metadata::new(
     Kind::EVENT,
 );
 
+static LOST_MODE_CALLSITE: AuditCallsite = AuditCallsite(&LOST_MODE_META);
+static LOST_MODE_META: Metadata<'static> = Metadata::new(
+    "remote lost mode requested",
+    "soos_remote::audit",
+    Level::WARN,
+    Some(file!()),
+    Some(line!()),
+    Some(module_path!()),
+    FieldSet::new(ATTRIBUTED, Identifier(&LOST_MODE_CALLSITE)),
+    Kind::EVENT,
+);
+
+static LOST_MODE_REFUSED_CALLSITE: AuditCallsite = AuditCallsite(&LOST_MODE_REFUSED_META);
+static LOST_MODE_REFUSED_META: Metadata<'static> = Metadata::new(
+    "remote lost mode refused",
+    "soos_remote::audit",
+    Level::WARN,
+    Some(file!()),
+    Some(line!()),
+    Some(module_path!()),
+    FieldSet::new(PATH_ONLY, Identifier(&LOST_MODE_REFUSED_CALLSITE)),
+    Kind::EVENT,
+);
+
 static LOCK_CALLSITE: AuditCallsite = AuditCallsite(&LOCK_META);
 static LOCK_META: Metadata<'static> = Metadata::new(
     "remote lock requested",
@@ -478,6 +502,18 @@ pub fn unlock_locked_out(path: PathClass) {
 /// journal).
 pub fn lock_requested(path: PathClass) {
     emit_path(&LOCK_META, path);
+}
+
+/// `WARN remote lost mode requested path=… credential=…` (one line per accepted lost-mode
+/// request, right before the daemon is asked to arm the latch; GitHub #570).
+pub fn lost_mode_requested(path: PathClass, credential_hash: &[u8; 32]) {
+    emit_attributed(&LOST_MODE_META, path, credential_hash);
+}
+
+/// `WARN remote lost mode refused path=…` (a counted lost-mode refusal or a lockout refusal;
+/// rate gated by the caller; GitHub #570).
+pub fn lost_mode_refused(path: PathClass) {
+    emit_path(&LOST_MODE_REFUSED_META, path);
 }
 
 /// `INFO camera view authorized path=… credential=…` (an accepted camera-start assertion;

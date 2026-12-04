@@ -31,7 +31,9 @@ starts from `DaemonConfig::runtime_default()`, so an absent file, an empty file 
 empty `[pipeline]` table produce the same configuration (GitHub #205, see §1.4).
 
 Parsing uses `toml` with `serde`: a malformed file or a value of the wrong type is a startup error
-(`DaemonError::Config`). **Unknown keys are ignored silently**, so check spelling against this page.
+(`DaemonError::Config`). **Unknown keys and tables are ignored**, but each one is reported once at startup and by
+`--check-config` as a configuration warning naming the key path, never its value (GitHub #522): a misspelt
+`[presence] enable = false` leaves presence on and says so. Check spelling against this page.
 Validation errors listed below are also startup errors; the daemon is fail-closed and never starts
 with a half-applied configuration.
 
@@ -78,7 +80,7 @@ logging is initialized; a warning names the key, never its value.
 | `sensor_preference` | string | `prefer_ir` | `prefer_ir`/`ir`, `prefer_rgb`/`rgb`, `any` (case-insensitive); an unknown value keeps the default and is logged as a configuration warning (GitHub #315). |
 | `idle_timeout_secs` | integer (s) | `10` | Inactivity delay before the capture thread drops to its idle rate / standby. |
 | `warmup_frames` | integer | `0` (`DAEMON_DEFAULT_WARMUP_FRAMES`) | Frames discarded after each camera (re)start. The daemon default is the same with and without a config file (GitHub #205); the camera crate's library default of 20 does not apply to the daemon. |
-| `use_mock_camera` | bool | `false` | Simulated camera (development only). |
+| `use_mock_camera` | bool | `false` | Simulated camera (development only). `true` is logged as a startup warning; `[dispatcher] enforce_active_session = false` is reported as a configuration warning at startup and by `--check-config` (GitHub #540). |
 | `models_dir` | path | `/var/lib/soos/models` | Directory holding `manifest.toml` and the attested ONNX models; checksums are verified before the socket opens (fail-closed). |
 | `inference_intra_threads` | integer | ONNX Runtime default (`soos_inference_ort::default_intra_threads()`) | ONNX Runtime intra-op threads per model session (GitHub #252); spin-waiting stays disabled. |
 | `biometrics_dir` | path | `/var/lib/soos/biometrics` | Encrypted templates (`0700 root:root`). |
@@ -88,10 +90,10 @@ logging is initialized; a warning names the key, never its value.
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `enabled` | bool | `false` | Strictly opt-in. When set, the daemon seals a snapshot for an admitted `PasswordFailed` event (reason `PasswordFailed:<service>`, the sanitized PAM service, GitHub #529; such captures leave the last `cap / 5` slots of the per-UID and of the global daily cap, defaults 2 and 20, to `PadFailed`; `Docs/IPC_PROTOCOL.md` §11 lists the admission rules) and for every `Auth` request vetoed as a presentation attack (reason `PadFailed`, the capture that triggered the veto, one per request, written on the blocking pool after the `Deny` / `PadFailed` response is rendered; GitHub #261). A `PasswordFailed` snapshot can only be captured while the camera is already producing frames: for about `idle_timeout_secs` (default 10 s) after the last `Auth` request the camera stays warm, so a password failure in that window gets a frame; once the camera has gone idle, the event is still recorded but no frame can be sealed (review EVID-03, GitHub #530 — documented here as the accepted minimal mitigation; waking the camera from the event itself is deliberately not done, as that would let any `soos`-group peer of the target UID covertly switch the camera on). Since review PPHY-03 (GitHub #571, remediation batch 8), the per-UID daily cap no longer refuses outright once full: it evicts the oldest entry of an evictable class first (`soos-evidence-store`'s `SnapshotClass::{Observed, Telemetry}` ring, `Docs/EVIDENCE_STORE_CRATE.md` §"Per-class eviction"), so covering the camera to burn the quota on `PasswordFailed` frames of nothing no longer costs the presentation-attack snapshot that matters once the lens is uncovered. |
+| `enabled` | bool | `false` | Strictly opt-in. When set, the daemon seals a snapshot for an admitted `PasswordFailed` event (reason `PasswordFailed:<service>`, the sanitized PAM service, GitHub #529; such captures leave the last `cap / 5` slots of the per-UID and of the global daily cap, defaults 2 and 20, to `PadFailed`; `Docs/IPC_PROTOCOL.md` §11 lists the admission rules) and for every `Auth` request vetoed as a presentation attack (reason `PadFailed`, the capture that triggered the veto, one per request, written on the blocking pool after the `Deny` / `PadFailed` response is rendered; GitHub #261). A `PasswordFailed` snapshot can only be captured while the camera is already producing frames: for about `idle_timeout_secs` (default 10 s) after the last camera activity the camera stays warm, so a password failure in that window gets a frame; once the camera has gone idle, the event is still recorded but no frame can be sealed. **Known limitation (review EVID-03, GitHub #530, closed by this documentation on the owner ruling of 2026-12-03): an intruder who waits for the camera to go cold before submitting a wrong password evades `PasswordFailed` evidence capture.** Waking the camera from the event itself is deliberately not done, as that would destroy the property that an event cannot switch the camera on, and the event socket accepts events from any `soos`-group peer for its own UID (`Docs/EVIDENCE_STORE_CRATE.md` §Known Limitation). Since review PPHY-03 (GitHub #571, remediation batch 8), the per-UID daily cap no longer refuses outright once full: it evicts the oldest entry of an evictable class first (`soos-evidence-store`'s `SnapshotClass::{Observed, Telemetry}` ring, `Docs/EVIDENCE_STORE_CRATE.md` §"Per-class eviction"), so covering the camera to burn the quota on `PasswordFailed` frames of nothing no longer costs the presentation-attack snapshot that matters once the lens is uncovered. |
 | `base_dir` | path | `/var/lib/soos/evidence` | `0700 root:root`. |
 | `key_path` | path | `/var/lib/soos/evidence.key` | Evidence encryption key, loaded or created only when `enabled` is set (GitHub #312): a disabled store never touches it, so a missing key means evidence was never enabled. |
-| `retention_days` | integer | `7` | Snapshots older than this are purged. |
+| `retention_days` | integer | `7` | Snapshots older than this are purged: at startup, every hour, after every write and after a refused write, even while `enabled` is off (GitHub #528). |
 | `daily_cap_per_uid` | integer | `10` | Maximum snapshots per UID and day. |
 | `daily_cap_total` | integer | `100` (`DEFAULT_DAILY_CAP_TOTAL`) | Maximum snapshots per day across all UIDs (GitHub #276); refused before any write without consuming the per-UID quota. The day's total is derived from the snapshot files already stored, so it survives a restart. |
 
@@ -106,21 +108,23 @@ logging is initialized; a warning names the key, never its value.
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `max_attempts` | integer | `40` | Attempts accepted per window and per target UID, shared by every face request (`sudo`, GDM, lock screens) and by presence scans (GitHub #323; was `5`). Presence never consumes the last 5 attempts of a window (`PRESENCE_RESERVED_ATTEMPTS`), so PAM always keeps at least the former budget. A value of `5` or less with presence enabled is accepted with a startup warning (presence then never scans). |
+| `max_attempts` | integer | `40` | Attempts accepted per window and per target UID, shared by every face request (`sudo`, GDM, lock screens) and by presence scans (GitHub #323; was `5`). Presence never consumes the last 5 attempts of a window (`PRESENCE_RESERVED_ATTEMPTS`), so PAM always keeps at least the former budget. A value of `5` or less with presence enabled is accepted with a startup warning (presence then never scans). A rate above 120 attempts per minute (`MAX_RATE_LIMIT_ATTEMPTS_PER_MINUTE`) is accepted with a startup warning that the brute-force limit is weakened (GitHub #523). |
 | `window_duration_secs` | integer (s) | `60` | Sliding window. |
-| `max_tracked_uids` | integer | `1024` | Bounded limiter table. |
+| `max_tracked_uids` | integer | `1024` | Bounded limiter table. Below `64` (`MIN_RATE_LIMIT_TRACKED_UIDS`) a startup warning says that LRU eviction can reset an active target's history (GitHub #523). |
 
 #### `[pipeline.face_backoff]` (escalating per-UID presentation-attack back-off, GitHub #507, remediation batch 8)
 
 An additive mechanism layered on top of `[pipeline.rate_limit]`, keyed on a dimension that
-rate limit never sees — presentation-attack vetoes — rather than on raw attempt count. The
-numeric `[pipeline.rate_limit] max_attempts` budget above is an open owner decision
-(`AI/DECISIONS.md` ADR 2026-10-02 item (8) / risk (b)) and is **not** changed by this section;
-every key below is new and optional, every default preserves the pre-batch-8 behaviour of
-"never lock the owner out" while bounding repeated presentation-attack trials. Shared by the
-PAM `Auth` path and the presence worker: a spoof veto on either path escalates the same
-per-UID cool-down, persisted at `/var/lib/soos/state/face-backoff.state` (mode `0600`) so a
-reboot does not reset it.
+rate limit never sees — presentation-attack vetoes — rather than on raw attempt count. It is
+**on by default**: the owner ruled on 2026-12-03 (`AI/DECISIONS.md` ADR 2026-12-03 "Face
+Back-off Enabled by Default, Ending in Password Required") that the escalation stays enabled and
+ends in "password required"; the numeric `[pipeline.rate_limit] max_attempts` budget above
+(ADR 2026-10-02 item (8) / risk (b)) is unchanged and the escalation sits on top of it. Every
+key below is optional. Shared by the PAM `Auth` path and the presence worker: a spoof veto on
+either path escalates the same per-UID state, persisted at
+`/var/lib/soos/state/face-backoff.state` (mode `0600`) so neither a reboot nor a daemon restart
+resets it. Only presentation-attack vetoes count: never a non-match, a no-face capture, an
+empty-room presence scan or a passer-by (fix-design caveat `G202-01`).
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
@@ -129,6 +133,7 @@ reboot does not reset it.
 | `max_cooldown_secs` | integer (s) | `900` | Upper bound of one cool-down. Must be at least `base_cooldown_secs`. Range `base..=86400`. |
 | `decay_secs` | integer (s) | `3600` | Quiet period after which a UID's veto counter is forgotten. Must be at least `1`. Range `60..=604800`. |
 | `max_tracked_uids` | integer | `1024` | Maximum UIDs tracked at once; the least recently vetoed UID not currently cooling down is evicted at capacity. Must be at least `1`. Range `1..=65536`. |
+| `password_required_vetoes` | integer | `7` | Charged vetoes (vetoes beyond `free_vetoes`) after which the UID leaves the cool-down ladder for the terminal **password required** state: face is refused with no expiry and no decay (the 10th veto with the default 3 free ones) until a root peer reports a password success (below). Must be at least `1` (`0` is refused at load, never a silent "off"). |
 
 Escalation at the defaults: vetoes 1–3 free, veto 4 costs 30 s, 5 costs 60 s, 6 costs 120 s, 7
 costs 240 s, 8 costs 480 s, 9 and beyond cost the 900 s cap — about 4 trials per hour at
@@ -146,6 +151,40 @@ read, the gate fails closed — the `Auth` is answered `Unavailable`/`InternalEr
 (`PAM_IGNORE`, the password still works) and the presence tick is skipped as
 `clock_unavailable` — and a veto is stamped with the instant the gate read when a later read
 fails, never with `0` (where it would decay at once).
+
+**Terminal state: password required (owner ruling of 2026-12-03, GitHub #507).** After
+`password_required_vetoes` charged vetoes (the 10th veto at the defaults, roughly 30 + 60 + 120 +
+240 + 480 + 900 s of cool-downs into an attack) the cool-down no longer expires: every `Auth`
+request is answered `ProtocolError`/`RateLimited` (`PAM_IGNORE`, the password still works) and
+presence skips the owner as `face_backoff`, with no camera wake, until the state is reset. The
+state is never forgotten by decay, never evicted at capacity and survives a restart. What an
+existing install now experiences: an owner whose face is never presented as an attack sees no
+change; a UID that collects 10 spoof vetoes (for example a person holding up a phone replay at a
+locked laptop) must type its password once, which clears the state when the reset reaches the
+daemon.
+
+**The reset** is a `PasswordSucceeded` event (`Docs/IPC_PROTOCOL.md` §11) that the daemon
+honours **only from a root peer** (`SO_PEERCRED` UID 0) and only for the UID it names; an
+unprivileged peer, even one naming its own UID, resets nothing, because a reset any peer can send
+is forgeable (`G202-01`). `pam_soos.so` sends it from `pam_sm_setcred(PAM_ESTABLISH_CRED)` when
+the stack authenticated the user without a soos `Allow`, so it covers `sudo`, `su`, `login`,
+display managers and polkit helpers, which run as a root peer. **Limitation (accepted by the
+ruling)**: an unprivileged lock screen (`hyprlock`, `swaylock`) is a non-root peer, so a password
+typed there does not reset the state; the next `sudo`, TTY login or display-manager login does.
+Until then the lock screen keeps asking for the password, which is what "password required"
+means. Setting `password_required_vetoes` very high keeps the time-bounded ladder only.
+
+**Per-lock-period cap and summary on the presence path (GitHub #515, owner ruling of
+2026-12-03).** Independently of the persisted state, presence stops scanning a lock period after
+`PRESENCE_MAX_SPOOF_VETOES_PER_LOCK` (5, `crates/daemon/src/presence/period.rs`, not
+configurable) presentation-attack vetoes in that period (tick skipped as `period_veto_cap`, no
+camera wake, no attempt, no PAD trial): the password is required until the session is locked
+again. Only vetoes count, never a non-match or an empty room. Each lock period also logs a
+rate-limited summary (`Presence lock period summary`: `uid`, `spoof_vetoes`, `no_matches`,
+`capped`, `ended`; `warn` when a veto was seen, otherwise `info`): at the scan that reaches the
+cap, at most once per `PRESENCE_SUMMARY_INTERVAL_MS` (5 min) while counts change, and once when
+the period ends. It carries counts only: no embedding, frame, score or user name, and presence
+evidence is still never sealed (ADR 2026-10-02 decision (9)).
 
 ### 1.5 `[preview]` (camera preview for `soos-gui` and `soos-remote`, GitHub #143, #345)
 
@@ -211,6 +250,10 @@ larger frames decimated), because `soos-remote` has no image decoder.
 | `scan_interval_ms` | integer (ms) | `2000` | Minimum time between the starts of two scans of one session; `1000..=60000`. `0` is refused (never "immediately" nor "disabled"). |
 | `lock_grace_ms` | integer (ms) | `3000` | Time a session must have been observed locked before any scan or unlock; `1000..=60000`. `0` is refused. |
 
+Presence is also a **per-user opt-in** (security review 2026-11-10, DPRS-02 / GitHub #516), stored
+next to the template and not in `daemon.toml`: see §6 "Per-user opt-in". `enabled = true` only
+starts the worker; a user enrolled since that change is skipped until `soos-enroll presence on`.
+
 Both intervals are validated even when `enabled = false`. When `ceil(window / scan_interval)`
 exceeds `max_attempts - 5`, a startup warning says that presence scans will be throttled by the
 rate limit. See §6 for the behaviour.
@@ -238,6 +281,7 @@ scan_interval_ms = 2000
 lock_grace_ms = 3000
 
 [auth]
+# Opt in to face for sudo, su, runuser and polkit-1. The shipped default is "deny".
 elevation = "allow"
 ```
 
@@ -247,7 +291,7 @@ elevation = "allow"
 
 | Key | Type | Default | Validation / notes |
 |---|---|---|---|
-| `elevation` | string | `"allow"` | `"allow"` or `"deny"`, ASCII case-insensitive; any other value is a hard config error at load time, never a silent default. `"allow"` answers a privilege-granting PAM service (`sudo`, `su`, `runuser`, `polkit-1`, and the aliases `sudo-i`, `su-l`, `runuser-l`) exactly as before this batch — the recorded owner decision of ADR 2026-09-30 "Local Session Binding for Facial `Auth`". `"deny"` refuses every face `Auth` whose canonical service is one of those, before the rate-limit reservation and before any camera wake, answering `Unavailable`/`PolicyRefused`. **Owner decision still required** (`AI/DECISIONS.md`): the review recommends `"deny"` as the shipped default; this release keeps `"allow"` until the owner rules. |
+| `elevation` | string | `"deny"` | `"deny"` or `"allow"`, ASCII case-insensitive; any other value is a hard config error at load time, never a silent default. `"deny"` (the default since ADR 2026-12-03 "Face Is Opt-In For Privilege-Granting Services") refuses every face `Auth` whose canonical service is a privilege-granting one (`sudo`, `su`, `runuser`, `polkit-1`, and the aliases `sudo-i`, `su-l`, `runuser-l`, canonicalised by `soos_protocol::service`, the table the PAM module uses too), before the rate-limit reservation and before any camera wake, answering `Unavailable`/`PolicyRefused`; PAM then falls through to the password. The check is on the `service` field of the request inside the daemon, so a caller that sets the field itself gains nothing. `"allow"` opts in to face for those services. Rationale: `sudo` suppresses PAM module output, so with `"allow"` same-uid malware could obtain a silent root approved by the face of an owner who happens to be at the screen (review DIPC-04, attack chain CH-LOCAL-02). **Upgrade impact**: an existing install that used face for `sudo` stops getting it until it adds `[auth]` / `elevation = "allow"` to `/etc/soos/daemon.toml` and restarts `soos-daemon`; the password still works. |
 
 ### `[camera]` and `[camera.ir_emitter]` (GitHub #378, PR 1 of #353)
 
@@ -276,7 +320,7 @@ by `soos-admin camera ir-emitter configure` (see `Docs/CAMERA_V4L_CRATE.md`), in
 `soos-daemon --check-config [--config <FILE>]` loads the file exactly as the daemon start does and
 exits: the same `DaemonConfig::load_classified` path (`crates/daemon/src/config.rs`, which the start
 path `load_or_default_with_system_path` is built on), the same bounded reader, the same bounds and
-validation, and the same unknown-key policy (unknown keys are ignored, so they are accepted). A file
+validation, and the same unknown-key policy (unknown keys are ignored and reported as warnings, so they are accepted). A file
 is accepted exactly when the daemon would start with it. Without `--config`, `/etc/soos/daemon.toml`
 is checked, and its absence is valid (the built-in defaults apply).
 
@@ -333,7 +377,7 @@ has just created, before it restarts the daemon (`Docs/PACKAGING_AND_PROVISIONIN
 | `RequestKind::LockState` | root peer for any UID (diagnostics), or an unprivileged peer for its own UID (GitHub #380) | wire validation, `SO_PEERCRED` UID versus `uid_hint`, clock, per-peer-UID quota (`LOCK_STATE_MAX_REQUESTS_PER_SEC` = 8 per second, own limiter), local seat session of `uid_hint`, then the lock-state snapshot (`crates/daemon/src/lock_state.rs`, `Docs/IPC_PROTOCOL.md` §14). Never an attempt, a camera wake, an inference or an unlock | `ProtocolError`/`UidMismatch` or `RateLimited`; no session or clock error: `LockStateResponse { Idle, 0 }` |
 | `RequestKind::LostMode` (security review 2026-11-10, PPHY-02 / GitHub #570) | root peer for any UID, or an unprivileged peer declaring its own UID (same `SO_PEERCRED` rule as `Auth`; no local-seat session required — the owner must be able to arm it from a session they no longer physically hold) | wire validation, `SO_PEERCRED` UID versus `uid_hint`, then idempotently creates `<runtime_dir>/lost-mode` (mode `0640`, `root:soos`). Never an attempt, a camera wake or an inference | `ProtocolError`/`UidMismatch`; on success `Allow`/`PolicyRefused` (meaning "the latch is now armed", never a biometric match); `Unavailable`/`InternalError` if no latch is configured or the create fails |
 | `Event` (`PasswordFailed`) | root peer for any UID, any other peer for itself from a local seat session | camera capture present (evidence enabled), remote-login service, target UID versus peer UID, event quota (per account; per service and target for root), local seat session of an unprivileged peer (GitHub #511, #514, #529) | dropped with a throttled `warn` (remote services: `debug`); events never get a response |
-| Presence auto-unlock (no message; daemon-internal, GitHub #323) | nobody: the daemon itself, for the owner of one locked local session | kill switch, logind snapshot (bound + `LockedHint`), lock grace and scan interval, template binding (model, and recorded account equal to the logind owner name, GitHub #499), account guard, lid/screen gates, PAM priority, rate-limit reserve, camera wake + PAD consensus + match, fresh logind re-check, fresh account check, kill-switch re-check, then `UnlockSession` (§6) | no unlock; the locker and its password path are untouched |
+| Presence auto-unlock (no message; daemon-internal, GitHub #323) | nobody: the daemon itself, for the owner of one locked local session | kill switch, logind snapshot (bound + `LockedHint`), lock grace and scan interval, per-user presence opt-in (GitHub #516), template binding (model, and recorded account equal to the logind owner name, GitHub #499), account guard, lid/screen gates, PAM priority, rate-limit reserve, camera wake + PAD consensus + match, the "absence seen" arm of the lock period (GitHub #516), fresh logind re-check, fresh account check, kill-switch re-check, then `UnlockSession` (§6) | no unlock; the locker and its password path are untouched |
 
 ## 4. Startup and Swap Protection
 
@@ -502,8 +546,10 @@ worker panic is logged once (`error`) and disables presence until the next daemo
 5. Grace: no scan until `lock_grace_ms` after the lock was first observed; a session seen
    unlocked, inactive or gone ends its lock period. Scans of one session are spaced by
    `scan_interval_ms`.
-6. Exactly one eligible session must have a current-model template and pass the account guard;
-   zero or several mean no scan (no attempt, no camera wake).
+6. Exactly one eligible session must belong to a user who has **opted in to presence** (the
+   per-user marker below; checked before the template is read or decrypted, `presence_not_enabled`),
+   have a current-model template and pass the account guard; zero or several mean no scan (no
+   attempt, no camera wake).
 7. Gates: no scan while logind reports the lid closed or every connected DRM connector is
    DPMS-off; an undetectable state does not gate. Screen-off detection is best effort: on
    atomic-KMS drivers the sysfs `dpms` attribute may stay `On` while the compositor blanks the
@@ -538,6 +584,57 @@ worker panic is logged once (`error`) and disables presence until the next daemo
    suspend in between expires the `Allow`; a boot-clock error refuses); then `UnlockSession` is called once (never retried for the
    same `Allow`) and one `info` line names the session ID and the UID. A locker still locked 5 s
    later is not scanned again until its next lock period.
+12. **"Absence seen" arm (GitHub #516).** Step 10's `Allow` is honoured only for a lock period
+   that has first seen the room empty **in usable light**; otherwise the scan ends as
+   `AwaitingAbsence` (nothing unlocked, the next scan follows the normal cadence). See "Absence
+   seen" below.
+
+**Per-user opt-in (security review 2026-11-10, DPRS-02 / GitHub #516).** Presence unlock is a
+per-user choice, recorded as an empty marker `<biometrics dir>/<uid>.presence-off` next to the
+template (`crates/biometric-store/src/presence.rs`, mode `0600`, never any data):
+
+| State | Meaning |
+|---|---|
+| no marker | presence allowed: **every enrollment made before this feature, and every one that is later opted in** |
+| marker present | presence off: **every enrollment created since this feature** (`soos-enroll enroll` and `import`, and the GUI direct-store enrollment) until `soos-enroll presence on` |
+| anything else at the marker path (symlink, directory, `lstat` error other than `NotFound`) | presence off (fail closed) |
+
+**Upgrade impact: nothing changes for a current enrollment.** A template without a marker keeps
+presence after the upgrade, re-enrolling such a user keeps it, and no migration runs. Do not
+"fix" this by writing markers for existing templates: it would silently remove an unlock path
+the owner relies on, which the owner ruled worse than the risk it closes. Replacing an existing
+template never touches the marker either, so a user's earlier choice survives re-enrollment.
+`soos-enroll presence on|off|status [-i UID | -u NAME]` (root) changes or reads it; the daemon
+only reads it, on every candidate selection, so a change applies within one tick without a
+restart.
+
+**Absence seen (GitHub #516).** A lock period unlocks on a verified face only after the camera
+has seen the room empty in usable light during that same period: `ABSENCE_ARM_CAPTURES` (3)
+consecutive captures in which the detector found zero faces **and** the frame was bright and
+structured enough to have shown one (`soos_vision::frame_scene_usable`, `crates/vision/src/scene.rs`:
+mean luma 40..=230 and a 10th-to-90th percentile spread of at least 12 luma levels over an 8 x 8
+grid of block means, so the amplified noise of a covered lens does not count as structure). Any
+other capture (a face, a quality rejection, a spoof veto, or a dark, blown-out or flat frame)
+ends the run: **darkness is not absence**, so covering the lens or waiting for dusk can never arm
+the signal. The arm is per lock period, in memory only, pruned every tick, and measured only on
+the presence path (the PAM path is unchanged). Consequences: locking the screen while still
+seated no longer unlocks it after the grace period (the owner leaves the view once, or types the
+password); a camera that never shows a usable empty scene (an infrared-only sensor, a very dim
+room) never unlocks by presence, the fail-safe direction. The thresholds are constants pending
+hardware calibration (`tests/physical`).
+
+**What presence does not run (accepted risk (d), security review DPRSC-01 / GitHub #518).**
+Presence unlock calls `Manager.UnlockSession`; it **does not run the locker's own PAM stack, so
+none of its auth modules, a second factor included** (`pam_u2f`, `pam_yubico`,
+`pam_oath`, smartcard modules). A host that protects the lock screen with a security key still
+gets a presence unlock from the face alone, for every user who opted in. The daemon does not try
+to detect this: a name-based scan of the PAM stacks would carry the same limits as the faillock
+scan below (a renamed module is not found) and would also disable presence on hosts that use U2F
+only for `sudo`. The limitation is stated where the choice is made instead: here, in the
+`soos-gui` Presence auto-unlock text, in the message of `soos-enroll presence on`, and as a
+warning of `scripts/setup.sh` when the selected authselect features contain
+`with-pam-u2f-2fa`. A user who needs the second factor at the lock screen leaves presence off
+(`soos-enroll presence off`, `soos-setup --presence off`, or `[presence] enabled = false`).
 
 **Account guard.** Owner rule: a presence unlock respects `pam_faillock` and account / password
 expiry; locked, expired **or undeterminable** means no unlock, and the password stays the only

@@ -193,7 +193,7 @@ async fn auth(fx: &Fixture) -> Response {
         kind: RequestKind::Auth,
         request_id: [7u8; 32],
         uid_hint: fx.uid,
-        service: "sudo".into(),
+        service: "swaylock".into(),
         deadline_monotonic_ns: u64::MAX,
     };
     let mut client = UnixStream::connect(&fx.sock_path).await.unwrap();

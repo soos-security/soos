@@ -87,18 +87,23 @@ impl Feature {
     pub fn explanation(self) -> &'static str {
         match self {
             Self::FaceUnlock => {
-                "soos checks your face with the camera when you log in, unlock the screen or \
-                 run sudo. Your password always remains accepted as a fallback, and a failed or \
-                 unavailable check never blocks it. A per-service switch \
-                 (/etc/soos/<service>.disable) can still turn it off for one service."
+                "soos checks your face with the camera when you log in or unlock the screen. \
+                 It is off for sudo, su and polkit unless you turn it on with [auth] elevation \
+                 = \"allow\" in /etc/soos/daemon.toml. Your password always remains accepted as \
+                 a fallback, and a failed or unavailable check never blocks it. A per-service \
+                 switch (/etc/soos/<service>.disable) can still turn it off for one service."
             }
             Self::PresenceUnlock => {
                 "While your session is locked, soos-daemon looks for your face every few \
-                 seconds and unlocks the session when it is verified, without a keypress. The \
-                 PC then opens whenever you are in front of it, even if you did not mean to \
-                 use it. Presence does not run your lock screen's own PAM stack, so a second \
-                 factor you configured there (a security key, a one-time code) is not asked \
-                 for; presence unlock stops if an administrator arms lost mode."
+                 seconds and unlocks the session when it is verified, without a keypress. It \
+                 unlocks only after the camera has seen the room empty in good light, and only \
+                 for an account that turned it on (soos-enroll presence on; accounts enrolled \
+                 before this option existed keep it, newer ones start with it off). The PC \
+                 then opens whenever you are in front of it, even if you did not mean to use \
+                 it. Presence does not run your lock screen's own authentication modules, a \
+                 second factor included (a security key, a one-time code): none is asked for, \
+                 so keep presence off if your lock screen relies on one. Presence unlock stops \
+                 if an administrator arms lost mode."
             }
             Self::PhoneCompanion => {
                 "A small service in your user session shows the lock state of this PC on your \

@@ -24,6 +24,7 @@ pub mod pad_fusion;
 pub mod pipeline;
 pub mod pose;
 pub mod quality;
+pub mod scene;
 
 pub use align::{align_face_112, TARGET_LANDMARKS_112};
 pub use color::{convert_to_rgb, convert_to_rgb_cow};
@@ -54,4 +55,8 @@ pub use pose::{compute_face_geometry, estimate_head_pose, FaceGeometry, HeadPose
 pub use quality::{
     laplacian_variance, FaceQualityRejection, DEFAULT_MIN_FACE_WIDTH_PX,
     DEFAULT_MIN_PAD_CONTEXT_SCALE, DEFAULT_MIN_PAD_CROP_SHARPNESS,
+};
+pub use scene::{
+    frame_scene_usable, scene_stats, SceneStats, MAX_SCENE_MEAN_LUMA, MIN_SCENE_BLOCK_SPREAD,
+    MIN_SCENE_MEAN_LUMA, SCENE_GRID,
 };

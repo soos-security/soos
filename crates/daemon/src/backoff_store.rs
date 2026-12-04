@@ -85,6 +85,63 @@ impl FaceBackoffStore {
         }
     }
 
+    /// Enables the terminal "password required" state after `charged_vetoes` charged spoof
+    /// vetoes (`0` disables it, dropping any loaded terminal entry); see
+    /// [`FaceBackoff::with_password_required_after`]. Builder: call it right after
+    /// [`Self::open`], before the store is shared.
+    #[must_use]
+    pub fn with_password_required_after(self, charged_vetoes: u32) -> Self {
+        let Self {
+            state_dir,
+            persist,
+            inner,
+        } = self;
+        let backoff = inner
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self {
+            state_dir,
+            persist,
+            inner: Mutex::new(backoff.with_password_required_after(charged_vetoes)),
+        }
+    }
+
+    /// Whether `uid` is in the terminal "password required" state.
+    #[must_use]
+    pub fn password_required(&self, uid: u32, now_unix_ns: u64) -> bool {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.password_required(uid, now_unix_ns)
+    }
+
+    /// Forgets `uid` (cool-down, veto counter and terminal state) and persists the result;
+    /// returns whether an entry existed. Nothing is written for a UID that was not tracked,
+    /// so a routine password success costs no disk I/O.
+    ///
+    /// The caller authorizes it: the daemon calls it only for a root peer's
+    /// `PasswordSucceeded` event, never for an unprivileged peer (a reset any peer can send
+    /// is forgeable, caveat `G202-01`).
+    pub fn reset(&self, uid: u32, now_unix_ns: u64) -> bool {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !guard.reset_uid(uid) {
+            return false;
+        }
+        let encoded = guard.encode_state(now_unix_ns);
+        drop(guard);
+
+        if self.persist && ensure_state_dir(&self.state_dir) {
+            if let Err(path) = write_state_file(&self.state_dir, &encoded) {
+                warn!(path = %path.display(), "Face back-off state persistence failed; in-memory reset still applies");
+            }
+        }
+        true
+    }
+
     /// Gate consulted before any camera or vision work.
     #[must_use]
     pub fn check(&self, uid: u32, now_unix_ns: u64) -> BackoffDecision {

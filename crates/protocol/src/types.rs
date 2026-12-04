@@ -81,6 +81,15 @@ pub enum EventKind {
     /// Password authentication attempt failed.
     /// Potentially triggers anti-intrusion evidence capture (opt-in).
     PasswordFailed = 0,
+    /// A non-face credential was accepted for the target user (sent by the PAM module's
+    /// `pam_sm_setcred` when this transaction authenticated without a soos `Allow`).
+    ///
+    /// Resets the escalating face back-off of `uid` (GitHub #507, owner ruling of
+    /// 2026-12-03). The daemon honours it **only from a root peer** (`SO_PEERCRED` UID 0): a
+    /// reset any peer can send is forgeable (caveat `G202-01`). A daemon older than this
+    /// change fails to decode it and drops the connection, which only keeps face refused
+    /// (fail closed).
+    PasswordSucceeded = 1,
 }
 
 /// Authentication request payload sent by the PAM module.
@@ -298,7 +307,9 @@ pub struct StatusResponse {
 }
 
 /// Video preview frame response returned by the daemon proxy to GUI or diagnostic clients.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `Debug` is hand-written and never prints the pixel bytes, only their length (GitHub #645).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreviewResponse {
     /// Protocol version.
     pub version: u8,
@@ -314,6 +325,23 @@ pub struct PreviewResponse {
     pub timestamp_monotonic_ns: u64,
     /// Raw frame pixel data. Bounded to [`MAX_PREVIEW_MESSAGE_SIZE`].
     pub data: Vec<u8>,
+}
+
+impl std::fmt::Debug for PreviewResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreviewResponse")
+            .field("version", &self.version)
+            .field("sequence", &self.sequence)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("format", &self.format)
+            .field("timestamp_monotonic_ns", &self.timestamp_monotonic_ns)
+            .field(
+                "data",
+                &format_args!("[REDACTED; {} bytes]", self.data.len()),
+            )
+            .finish()
+    }
 }
 
 impl zeroize::Zeroize for PreviewResponse {

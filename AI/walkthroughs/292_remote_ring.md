@@ -1,4 +1,4 @@
-# Walkthrough 279 — Find My PC: ring the PC from the phone
+# Walkthrough 292 — Find My PC: ring the PC from the phone
 
 - **Date**: 2026-12-04
 - **Issue**: GitHub #678, PR 1 of 2 (GitHub-only feature issue, backlog section "Find My PC From the Phone",

@@ -115,6 +115,23 @@ sudo soos-enroll keys unseal             # reverse (daemon stopped as well)
   protected without PCR binding. Backups taken before sealing still hold the plain keys: run
   `soos-enroll rekey` after sealing to retire them.
 
+### `soos-enroll presence on|off|status` (GitHub #516, DPRS-02)
+
+```bash
+sudo soos-enroll presence status --username alice   # Presence auto-unlock for UID 1000: off
+sudo soos-enroll presence on --username alice
+sudo soos-enroll presence off -i 1000
+```
+
+Presence auto-unlock is a per-user opt-in (`Docs/DAEMON.md` §6). **A new enrollment (`enroll` and
+`import`, and the GUI direct-store enrollment) defaults to off**; an enrollment made before the
+option existed keeps presence, and replacing a template never changes the choice. `presence on`
+removes the user's `<uid>.presence-off` marker, `presence off` creates it; both are idempotent,
+need root, refuse a user with no template (`NotEnrolled`), and leave one `authpriv` journal record
+(`presence-on` / `presence-off`, UID only, no biometric data). The daemon picks the change up on
+its next tick, no restart. `presence on` prints that presence does not run the lock screen's own
+auth modules, a second factor included.
+
 ### `soos-enroll delete`
 Deletes an enrolled biometric template (best-effort in-place overwrite before unlink; see "Template Erasure" above for what this can and cannot guarantee). The success line states that residual copies stay decryptable while the current master key exists and points to `soos-enroll rekey` and full-disk encryption; it never runs a rotation itself, because `delete` also runs from `soos-gui` while the daemon is up (owner decision 2026-12-02):
 
@@ -185,7 +202,7 @@ sudo soos-enroll --mock debug-vision
 
 Filesystem and privacy contract (`crates/enrollment-cli/src/service.rs`):
 - **Atomic root-only creation**: the report is opened with `O_CREAT | O_EXCL | O_NOFOLLOW` and mode `DEBUG_REPORT_FILE_MODE` (`0600`) in a single `open(2)` call; the mode is never fixed up with `chmod` after the write.
-- **Never overwrite, never follow**: a pre-existing file or symbolic link at the output path, or a symbolic link in place of the parent directory, aborts the command with `EnrollmentCliError::DebugReportRefused` and leaves the existing target byte-identical. This closes the root truncate-through-symlink primitive of the former `std::fs::write` into the current working directory.
+- **Never overwrite, never follow**: a pre-existing file or symbolic link at the output path, a symbolic link in any component of the output directory, or an output directory not owned by the effective user or writable by its group or others, aborts the command with `EnrollmentCliError::DebugReportRefused` and leaves the existing target byte-identical. This closes the root truncate-through-symlink primitive of the former `std::fs::write` into the current working directory. The directory is opened component by component with `O_PATH | O_DIRECTORY | O_NOFOLLOW` and the report is created relative to that pinned descriptor, so no component can be swapped between the check and the write (GitHub #526).
 - **Safe default location**: without `--output`, reports go to `DEFAULT_DEBUG_REPORT_DIR` (`/var/lib/soos/debug`), created with `DEBUG_REPORT_DIR_MODE` (`0700`) when missing; an existing directory is accepted as is and never `chmod`-ed. An explicit `--output` passes `validate_fhs_path` (absolute, no `..`, allowed FHS prefix) and is validated before the camera is touched.
 - **Frame embedding is opt-in**: by default the report contains only detection geometry and resolution. `--embed-frame` embeds the raw RGB24 frame as base64; the report then carries a visible privacy warning and the CLI prints a reminder to delete it after use. The raw frame is biometric data (`AI/ARCHITECTURE.md` lists storing raw frames on disk as an anti-pattern), so embedding is a deliberate, per-invocation administrator decision.
 - **Detector errors are propagated**: a failing detector aborts the command (`EnrollmentCliError::Inference`) instead of silently producing a report with zero detections, and no file is created.

@@ -65,6 +65,7 @@ use soos_remote::enroll::{write_code_file, CodeFile, EnrollCode};
 use soos_remote::journal::{JournalctlSource, OwnerLogin};
 use soos_remote::logging::service_filter;
 use soos_remote::logind::ZbusSessionSource;
+use soos_remote::lost_mode::DaemonLostModeClient;
 use soos_remote::offline::{OfflineClock, OfflineSettings, SystemOfflineClock, ZbusNetworkSource};
 use soos_remote::push::{
     push_socket_candidates, subscription_line, PushSettings, PushStore, PushStoreError,
@@ -633,7 +634,13 @@ async fn run(
     let mut state = ServerState::new(config, uid, ZbusSessionSource::new())
         .with_credentials_path(credentials_path)
         .with_gates(gates)
-        .with_kill_switch_path(PathBuf::from(KILL_SWITCH_PATH));
+        .with_kill_switch_path(PathBuf::from(KILL_SWITCH_PATH))
+        // GitHub #570: arming lost mode from the phone, always wired; the route needs a fresh
+        // passkey assertion and can only arm, never clear.
+        .with_lost_mode(Arc::new(DaemonLostModeClient::new(
+            PathBuf::from(CAMERA_DAEMON_SOCKET_PATH),
+            uid,
+        )));
     if let Some(app) = android {
         state = state.with_android_app(app);
     }

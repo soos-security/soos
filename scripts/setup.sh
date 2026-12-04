@@ -601,6 +601,29 @@ asked_key() {
     return 1
 }
 
+# Version a.b.c of the detected Tailscale daemon is at least MIN_TAILSCALE_VERSION.
+tailscale_recent_enough() {
+    local have="$1" min="${MIN_TAILSCALE_VERSION}" i
+    [[ "${have}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 1
+    local -a a=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
+    [[ "${min}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
+    local -a b=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
+    for i in 0 1 2; do
+        (( 10#${a[i]} > 10#${b[i]} )) && return 0
+        (( 10#${a[i]} < 10#${b[i]} )) && return 1
+    done
+    return 0
+}
+
+# GitHub #628 (SETB-04): an installed tailscaled older than MIN_TAILSCALE_VERSION, or one whose
+# version cannot be read, was not verified to strip forged identity headers, so setup does not
+# turn Funnel on by default. Tailscale not installed yet is not gated (the guide asks for a
+# current release), nor is the early option check that runs before detection.
+tailscale_below_floor() {
+    [[ -n "${TAILSCALE_VERSION:-}" && "${TAILSCALE_VERSION}" != "not installed" ]] || return 1
+    ! tailscale_recent_enough "${TAILSCALE_VERSION}"
+}
+
 resolve_features() {
     local use_file="$1" key flag prereq value file_value
     FEATURE_VALUE=()
@@ -629,6 +652,13 @@ resolve_features() {
                 value=false
                 FEATURE_NOTE[${key}]="${FEATURE_OPTION[${key}]} on to turn it on"
             fi
+        fi
+        # GitHub #628: Funnel is off by default behind a too old or silent tailscaled; an
+        # explicit --funnel on, or allow_funnel = true already in the file, still wins.
+        if [[ "${key}" == allow_funnel && "${value}" == true && "${flag}" != on \
+              && "${file_value}" != true ]] && tailscale_below_floor; then
+            value=false
+            FEATURE_NOTE[${key}]="Tailscale daemon ${TAILSCALE_VERSION} is older than ${MIN_TAILSCALE_VERSION} or unknown: upgrade it, or --funnel on to force"
         fi
         # Upgrade (GitHub #678): a setup-managed file written before the key existed gets
         # `ring = true`; it is never silent (the summary says so).
@@ -993,17 +1023,36 @@ display_manager() {
 }
 
 tailscale_version() {
-    local out=""
+    local out="" line daemon="" first=""
     if ! command -v tailscale >/dev/null 2>&1; then
         printf 'not installed'
         return 0
     fi
-    # Read-only: `tailscale version` is the only Tailscale command setup ever runs.
-    # The whole (short) output is read, then cut to its first line: an early-closing
-    # pipe reader would turn a SIGPIPE into a lost version under pipefail.
-    out="$(run_bounded "${QUERY_TIMEOUT_S}" tailscale version 2>/dev/null)" || out=""
-    out="$(clean_value "${out%%$'\n'*}")"
-    printf '%s' "${out:-unknown}"
+    # Read-only: `tailscale version` is the only Tailscale command setup ever runs. The
+    # `--daemon` form also reports the running tailscaled, which is what strips the forged
+    # identity headers (GitHub #630): its version is the one compared with the floor. The
+    # whole (short) output is read: an early-closing pipe reader would turn a SIGPIPE into a
+    # lost version under pipefail.
+    out="$(run_bounded "${QUERY_TIMEOUT_S}" tailscale version --daemon 2>/dev/null)" || out=""
+    while IFS= read -r line; do
+        [[ -z "${first}" ]] && first="${line}"
+        case "${line}" in
+            Daemon:*)
+                daemon="${line#Daemon:}"
+                daemon="${daemon#"${daemon%%[![:space:]]*}"}"
+                daemon="$(clean_value "${daemon}")"
+                ;;
+        esac
+    done <<< "${out}"
+    if [[ -n "${daemon}" ]]; then
+        printf '%s' "${daemon}"
+    elif [[ -n "${first}" && "${first}" != Client:* ]]; then
+        # A bare version line: a client that prints no Client/Daemon split.
+        printf '%s' "$(clean_value "${first}")"
+    else
+        # The daemon did not answer: its version is unknown (the guide warns).
+        printf 'unknown'
+    fi
 }
 
 # The user who invoked a root shell through sudo, doas or pkexec (same rule as
@@ -2872,7 +2921,40 @@ ensure_soos_conf_dir() {
     fi
 }
 
+# True when the selected profile lists the with-pam-u2f-2fa feature (a security key required at
+# the lock screen; security review 2026-11-10, DPRSC-01 / GitHub #518). The selection is read
+# from <sysconfdir>/authselect/authselect.conf, the file the tool itself keeps (profile id on
+# the first line, one feature per following line): setup never runs the tool (contract SET3),
+# an absent or unreadable file is "no", and the warning is advice, never a gate and never a
+# name-based scan of the PAM stacks (owner ruling: that heuristic over-refuses hosts that use
+# U2F only for sudo).
+authselect_has_u2f_2fa() {
+    local conf="${SYSCONFDIR}/authselect/authselect.conf"
+    [[ -f "${conf}" && ! -L "${conf}" ]] || return 1
+    local line count=0
+    # Bounded read: at most 64 lines, the real file has a handful.
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        count=$((count + 1))
+        [[ "${count}" -le 64 ]] || return 1
+        [[ "${line//[$' \t\r']/}" == "with-pam-u2f-2fa" ]] && return 0
+    done < "${conf}" 2>/dev/null
+    return 1
+}
+
+# Presence auto-unlock does not run the locker's own auth modules: say so, at the moment the
+# user chooses it, when the host requires a security key there.
+presence_second_factor_warning() {
+    [[ "$(presence_requested)" == on ]] || return 0
+    authselect_has_u2f_2fa || return 0
+    warn "presence: ${SYSCONFDIR}/authselect/authselect.conf lists with-pam-u2f-2fa, but presence auto-unlock does not run the lock screen's own auth modules, a second factor included: a verified face alone unlocks a locked session for every user who opted in. Leave presence off for accounts that rely on the security key at the lock screen (soos-enroll presence off --username <user>, or ./scripts/setup.sh --presence off)."
+}
+
 phase_presence() {
+    phase_presence_flag || return $?
+    presence_second_factor_warning
+}
+
+phase_presence_flag() {
     if [[ -L "${PRESENCE_FLAG}" ]]; then
         error "${PRESENCE_FLAG} is a symbolic link; refusing to follow it"
         return 1
@@ -3131,6 +3213,8 @@ phase_enrollment() {
     fi
     if [[ "${rc}" -eq 0 ]]; then
         printf '[DONE] enrollment: %s enrolled\n' "${TARGET_USER}"
+        # GitHub #516: a new enrollment starts with presence auto-unlock off for that account.
+        info "Presence auto-unlock is off for the new enrollment of ${TARGET_USER}; to turn it on: sudo ${ENROLL_BIN} presence on --username ${TARGET_USER} (it does not run the lock screen's own auth modules, a second factor included)."
     else
         ENROLL_FAILED=true
         printf '[FAIL] enrollment: retry at the PC, in front of the camera: %s\n' "$(enroll_command)"
@@ -3806,19 +3890,6 @@ run_companion_phase() {
     fi
 }
 
-# Version a.b.c of the detected Tailscale client is at least MIN_TAILSCALE_VERSION.
-tailscale_recent_enough() {
-    local have="$1" min="${MIN_TAILSCALE_VERSION}" i
-    [[ "${have}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 1
-    local -a a=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
-    [[ "${min}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
-    local -a b=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
-    for i in 0 1 2; do
-        (( 10#${a[i]} > 10#${b[i]} )) && return 0
-        (( 10#${a[i]} < 10#${b[i]} )) && return 1
-    done
-    return 0
-}
 
 # Guided steps: printed for the owner, never run by setup.
 print_companion_guide() {

@@ -113,7 +113,7 @@ mappings. Clearance: CLEARED.
   matrix rows CAG1–CAG5.
 
 Real-hardware check (owner's laptop camera, Azurewave/IMC 13d3:54bf "Integrated Camera", RGB only,
-`uvcvideo`, by-id alias `usb-Azurewave_Integrated_Camera_SN0001-video-index0`; no frame stored):
+`uvcvideo`, by-id alias `usb-<vendor>_Integrated_Camera_<serial>-video-index0`; no frame stored):
 
 - `SOOS_HW_TESTS=1 cargo test -p soos-camera-v4l --test hardware_smoke_tests -- --ignored`: 2
   passed (enumeration, one frame streamed through the guarded create / teardown path).

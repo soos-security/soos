@@ -70,7 +70,7 @@ pub fn add_user_to_group(username: &str, group: &str) -> Result<(), AdminCliErro
         }
     }
 
-    let output = Command::new("usermod")
+    let output = Command::new(crate::programs::USERMOD_PROGRAM)
         .arg("-aG")
         .arg(group)
         .arg(username)

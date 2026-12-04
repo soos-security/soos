@@ -59,6 +59,7 @@ pub mod identity;
 pub mod journal;
 pub mod logging;
 pub mod logind;
+pub mod lost_mode;
 pub mod offline;
 pub mod passkey_watch;
 pub mod process_guard;
@@ -470,6 +471,11 @@ pub const PUSH_MAX_PER_HOUR: u32 = 20;
 pub const PUSH_MAX_ATTEMPT_AGE_MS: u64 = 300_000;
 /// Delays of the retries of one subscription for one message.
 pub const PUSH_RETRY_DELAYS_MS: [u64; 2] = [5_000, 30_000];
+/// Interval at which a summary that exhausted its retries (the per-endpoint carry) is
+/// re-sent without waiting for a new failed attempt (GitHub #603). Like the retries, these
+/// re-sends are outside the scheduler's `PUSH_MAX_PER_HOUR` budget; they add at most four
+/// deliveries per hour and endpoint, and only while a summary is undelivered.
+pub const PUSH_CARRY_FLUSH_MS: u64 = 900_000;
 /// `TTL` header of every notification.
 pub const PUSH_TTL_S: u32 = 43_200;
 /// `Topic` of alert summaries (an offline phone receives only the newest). ASCII letters and
@@ -639,6 +645,14 @@ pub const CAMERA_STREAM_BOUNDARY: &str = "soosframe";
 /// `Content-Type` of the stream head: an opaque byte stream that the page parses itself, so
 /// no browser network stack applies its own `multipart/x-mixed-replace` handling.
 pub const CAMERA_STREAM_CONTENT_TYPE: &str = "application/octet-stream";
+/// Bound of the whole lost-mode arm flow (connect plus exchange with the daemon, plus margin).
+pub const LOST_MODE_FLOW_DEADLINE_MS: u64 =
+    CAMERA_DAEMON_CONNECT_TIMEOUT_MS + CAMERA_DAEMON_IO_TIMEOUT_MS + 500;
+/// `X-Soos-Action` of `POST /api/auth/lost-mode/options` (security review 2026-11-10, PPHY-02 /
+/// GitHub #570).
+pub const ACTION_LOST_MODE_OPTIONS: &str = "lost-mode-options";
+/// `X-Soos-Action` of `POST /api/lost-mode`.
+pub const ACTION_LOST_MODE: &str = "lost-mode";
 /// `X-Soos-Action` of `POST /api/auth/camera/options`.
 pub const ACTION_CAMERA_OPTIONS: &str = "camera-options";
 /// `X-Soos-Action` of `POST /api/camera/start`.

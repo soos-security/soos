@@ -58,7 +58,7 @@ use crate::webpush::{
 use crate::{ACTIVITY_PUSH_MIN_INTERVAL_MS, PUSH_ACTIVITY_TOPIC};
 use crate::{
     MAX_PUSH_PLAINTEXT_BYTES, MAX_PUSH_STORE_BYTES, MAX_PUSH_SUBSCRIBE_BODY_BYTES,
-    MAX_PUSH_SUBSCRIPTIONS, PUSH_COALESCE_MS, PUSH_CONNECT_UNIX_TIMEOUT_MS,
+    MAX_PUSH_SUBSCRIPTIONS, PUSH_CARRY_FLUSH_MS, PUSH_COALESCE_MS, PUSH_CONNECT_UNIX_TIMEOUT_MS,
     PUSH_EXCHANGE_TIMEOUT_MS, PUSH_MAX_PER_HOUR, PUSH_MIN_INTERVAL_MS, PUSH_RETRY_DELAYS_MS,
     PUSH_ROUTE_MIN_INTERVAL_MS, PUSH_TEST_MIN_INTERVAL_MS, PUSH_TEST_TOPIC, PUSH_TOPIC, PUSH_TTL_S,
     PUSH_URGENCY, STORE_LOCK_TIMEOUT_MS,
@@ -1590,6 +1590,8 @@ struct DispatchState {
     public_key: Option<String>,
     /// When the last activity notice went out (dispatcher clock, ms).
     last_activity_ms: Option<u64>,
+    /// When the carried summaries are re-sent (GitHub #603); armed while a carry exists.
+    carry_flush_ms: Option<u64>,
 }
 
 impl DispatchState {
@@ -2380,6 +2382,29 @@ impl PushRuntime {
             .await;
     }
 
+    /// Re-sends every carried summary once (GitHub #603, RPSH-02). A failure folds the
+    /// summary straight back into the carry (no 5 s / 30 s retries), so the next flush tries
+    /// again `PUSH_CARRY_FLUSH_MS` later.
+    async fn send_carry(&self, state: &mut DispatchState) {
+        let file = match self.store.load() {
+            Ok(Some(file)) => file,
+            Ok(None) | Err(_) => {
+                self.record_failure(LastDelivery::Failed);
+                return;
+            }
+        };
+        state.after_load(&file);
+        for sub in &file.subscriptions {
+            if state.retries.iter().any(|r| r.endpoint == sub.endpoint) {
+                continue;
+            }
+            if let Some(carried) = state.take_carry(&sub.endpoint) {
+                self.deliver_alert(state, &file.key, sub, carried, PUSH_RETRY_DELAYS_MS.len())
+                    .await;
+            }
+        }
+    }
+
     fn next_wake(&self, state: &DispatchState) -> Option<u64> {
         let scheduled =
             self.scheduler
@@ -2394,6 +2419,7 @@ impl PushRuntime {
             state.retries.iter().map(|r| r.due_ms).min(),
             state.notice_retries.iter().map(|r| r.due_ms).min(),
             self.activity_due_at(state),
+            state.carry_flush_ms,
         ]
         .into_iter()
         .flatten()
@@ -2418,6 +2444,12 @@ pub(crate) async fn run_dispatcher(push: Arc<PushRuntime>) {
     let mut state = DispatchState::default();
     loop {
         let now = push.now_ms();
+        // GitHub #603: a carry is re-sent on a timer, not only with the next new summary.
+        if state.carry.is_empty() {
+            state.carry_flush_ms = None;
+        } else if state.carry_flush_ms.is_none() {
+            state.carry_flush_ms = Some(now.saturating_add(PUSH_CARRY_FLUSH_MS));
+        }
         if push.test_queued.swap(false, Ordering::SeqCst) {
             push.send_test(&mut state).await;
             continue;
@@ -2454,6 +2486,12 @@ pub(crate) async fn run_dispatcher(push: Arc<PushRuntime>) {
                 continue;
             }
             None => {}
+        }
+        // After a due summary, which merges the carry itself (GitHub #603).
+        if state.carry_flush_ms.is_some_and(|due| due <= now) {
+            state.carry_flush_ms = None;
+            push.send_carry(&mut state).await;
+            continue;
         }
         match push.next_wake(&state) {
             Some(at) => {

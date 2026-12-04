@@ -1,7 +1,8 @@
 //! Core business logic and service orchestration for enrollment CLI.
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -36,7 +37,7 @@ use soos_evidence_store::{
 
 use crate::args::{
     resolve_target_uid, validate_camera_device_path, validate_fhs_path, Cli, DebugVisionArgs,
-    DeleteArgs, EnrollArgs, ImportArgs, ListArgs, MigrateArgs, VerifyArgs,
+    DeleteArgs, EnrollArgs, ImportArgs, ListArgs, MigrateArgs, PresenceTargetArgs, VerifyArgs,
 };
 use crate::audit::{emit, invoker_uid, AuditSink, TemplateAuditOp, TemplateAuditRecord};
 use crate::error::EnrollmentCliError;
@@ -393,6 +394,43 @@ pub struct EnrolledUserSummary {
     pub model_version: String,
     pub enrollment_timestamp: u64,
     pub embedding_dim: usize,
+}
+
+/// Longest `model_version` accepted from an imported template (GitHub #527).
+pub const MAX_MODEL_VERSION_LEN: usize = 64;
+
+/// Validates the `model_version` of an imported template (GitHub #527, ENRL-04): at most
+/// [`MAX_MODEL_VERSION_LEN`] bytes and no control character, so no terminal escape sequence
+/// is ever stored.
+pub fn validate_model_version(model_version: &str) -> Result<(), EnrollmentCliError> {
+    if model_version.len() > MAX_MODEL_VERSION_LEN {
+        return Err(EnrollmentCliError::InvalidImport(format!(
+            "template model_version is longer than {MAX_MODEL_VERSION_LEN} bytes"
+        )));
+    }
+    if model_version.chars().any(char::is_control) {
+        return Err(EnrollmentCliError::InvalidImport(
+            "template model_version contains a control character".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Formats one `soos-enroll list` table row (GitHub #527, ENRL-04): the username, model
+/// identifier and model version go through `sanitize_display_text`, so a stored ANSI/OSC
+/// escape sequence never reaches the administrator's terminal.
+#[must_use]
+pub fn format_enrolled_table_row(s: &EnrolledUserSummary) -> String {
+    use soos_camera_v4l::diagnostics::sanitize_display_text;
+    format!(
+        "{:<8} {:<16} {:<16} {:<10} {:<12} {:<6}",
+        s.uid,
+        sanitize_display_text(&s.username),
+        sanitize_display_text(&s.model_id),
+        sanitize_display_text(&s.model_version),
+        s.enrollment_timestamp,
+        s.embedding_dim
+    )
 }
 
 /// Formats `soos-enroll list --format json` output with `serde_json` (GitHub #232).
@@ -1073,13 +1111,13 @@ impl EnrollmentService {
         if args.yes || already_enrolled {
             // Explicit consent to replace: `--yes`, or a confirmation that showed
             // `summary.already_enrolled`.
-            self.store.enroll(&template)?;
+            self.store.enroll_with_presence_default(&template)?;
         } else {
             // GitHub #312 (STO-NEW-2): the administrator confirmed a first enrollment. A
             // template created by another tool since the `exists` check above (during the
             // capture or while the prompt was open) is never replaced: the check and the
             // write run under one store lock.
-            match self.store.enroll_if_absent(&template) {
+            match self.store.enroll_if_absent_with_presence_default(&template) {
                 Ok(()) => {}
                 Err(soos_biometric_store::BiometricStoreError::AlreadyEnrolled(uid)) => {
                     return Err(EnrollmentCliError::AlreadyEnrolled(uid));
@@ -1362,6 +1400,49 @@ impl EnrollmentService {
         Ok(true)
     }
 
+    /// Whether presence auto-unlock may serve the target user (`soos-enroll presence status`).
+    ///
+    /// # Errors
+    ///
+    /// Root is required; [`EnrollmentCliError::NotEnrolled`] when the user has no template.
+    pub fn presence_status(
+        &self,
+        args: &PresenceTargetArgs,
+    ) -> Result<(u32, bool), EnrollmentCliError> {
+        check_privileges(self.require_root)?;
+        let uid = resolve_target_uid(args.uid, args.username.as_deref())?;
+        if !self.store.exists(uid)? {
+            return Err(EnrollmentCliError::NotEnrolled(uid));
+        }
+        Ok((uid, self.store.presence_enabled(uid)))
+    }
+
+    /// Opts the target user in (`enabled`) or out of presence auto-unlock (`soos-enroll
+    /// presence on|off`), audited. Idempotent.
+    ///
+    /// # Errors
+    ///
+    /// Root is required; [`EnrollmentCliError::NotEnrolled`] when the user has no template.
+    pub fn set_presence(
+        &self,
+        args: &PresenceTargetArgs,
+        enabled: bool,
+    ) -> Result<u32, EnrollmentCliError> {
+        check_privileges(self.require_root)?;
+        let uid = resolve_target_uid(args.uid, args.username.as_deref())?;
+        if !self.store.exists(uid)? {
+            return Err(EnrollmentCliError::NotEnrolled(uid));
+        }
+        self.store.set_presence_enabled(uid, enabled)?;
+        let op = if enabled {
+            TemplateAuditOp::PresenceOn
+        } else {
+            TemplateAuditOp::PresenceOff
+        };
+        self.audit_write(op, uid, None, false);
+        Ok(uid)
+    }
+
     /// Lists all currently enrolled UIDs and metadata.
     pub fn list(&self, _args: &ListArgs) -> Result<Vec<EnrolledUserSummary>, EnrollmentCliError> {
         check_privileges(self.require_root)?;
@@ -1559,10 +1640,10 @@ impl EnrollmentService {
 
         let replaced_existing = if allow_overwrite {
             let existed = self.store.exists(uid)?;
-            self.store.enroll(&template)?;
+            self.store.enroll_with_presence_default(&template)?;
             existed
         } else {
-            match self.store.enroll_if_absent(&template) {
+            match self.store.enroll_if_absent_with_presence_default(&template) {
                 Ok(()) => false,
                 Err(soos_biometric_store::BiometricStoreError::AlreadyEnrolled(uid)) => {
                     return Err(EnrollmentCliError::AlreadyEnrolled(uid));
@@ -1802,11 +1883,13 @@ fn parse_import_payload(
     // Only templates of the loaded embedding model are importable (owner decision
     // 2026-10-01, GitHub #278): embeddings of two models are not convertible.
     if model_id != MODEL_ID_EMBEDDING {
+        let shown = soos_camera_v4l::diagnostics::sanitize_display_text(&model_id);
         return Err(EnrollmentCliError::InvalidImport(format!(
-            "template model '{model_id}' is not the loaded embedding model \
+            "template model '{shown}' is not the loaded embedding model \
              '{MODEL_ID_EMBEDDING}'; re-enroll with `soos-enroll enroll` instead"
         )));
     }
+    validate_model_version(&model_version)?;
     if count != IMPORT_EMBEDDING_DIM || embedding.len() != IMPORT_EMBEDDING_DIM {
         return Err(EnrollmentCliError::InvalidImport(format!(
             "invalid embedding dimension: expected {IMPORT_EMBEDDING_DIM}, found {count}"
@@ -1886,6 +1969,65 @@ pub fn resolve_debug_report_path(output: Option<&Path>) -> Result<PathBuf, Enrol
     )))
 }
 
+/// Opens `parent` (the directory of the debug report `path`) component by component with
+/// `O_PATH | O_DIRECTORY | O_NOFOLLOW`, each step relative to the previous descriptor through
+/// `/proc/self/fd`, so no component can be a symbolic link and no component can be swapped
+/// after its check (GitHub #526, ENRL-03). The pinned directory must be owned by the
+/// effective user and not writable by its group or others.
+fn open_pinned_report_dir(path: &Path, parent: &Path) -> Result<File, EnrollmentCliError> {
+    use std::os::unix::fs::MetadataExt;
+
+    let refuse = |reason: &str| EnrollmentCliError::DebugReportRefused {
+        path: path.to_path_buf(),
+        reason: reason.to_string(),
+    };
+    let open_dir = |p: &Path| {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(p)
+    };
+    if !parent.is_absolute() {
+        return Err(refuse("output directory is not an absolute path"));
+    }
+    let mut dir = open_dir(Path::new("/")).map_err(EnrollmentCliError::Io)?;
+    for component in parent.components() {
+        match component {
+            std::path::Component::RootDir => {}
+            std::path::Component::Normal(name) => {
+                let mut next = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+                next.push(name);
+                dir = open_dir(&next).map_err(|e| match e.raw_os_error() {
+                    Some(libc::ELOOP) | Some(libc::ENOTDIR) => refuse(
+                        "a component of the output path is a symbolic link or not a directory",
+                    ),
+                    _ => EnrollmentCliError::Io(e),
+                })?;
+            }
+            _ => {
+                return Err(refuse(
+                    "output path must not contain '.' or '..' components",
+                ))
+            }
+        }
+    }
+    let meta = dir.metadata()?;
+    if !meta.is_dir() {
+        return Err(refuse("parent path is not a directory"));
+    }
+    if meta.uid() != nix::unistd::geteuid().as_raw() {
+        return Err(refuse(
+            "output directory is not owned by the effective user",
+        ));
+    }
+    if meta.mode() & 0o022 != 0 {
+        return Err(refuse(
+            "output directory is writable by its group or by others",
+        ));
+    }
+    Ok(dir)
+}
+
 /// Writes the report to `path` with fail-closed filesystem semantics.
 ///
 /// The parent must be a real directory (a symbolic link is refused), nothing may
@@ -1934,12 +2076,23 @@ pub fn write_debug_report(path: &Path, html: &str) -> Result<(), EnrollmentCliEr
         Err(e) => return Err(EnrollmentCliError::Io(e)),
     }
 
+    // GitHub #526: pin the parent without following any symbolic link in any component,
+    // check it on the descriptor, then create the file relative to that descriptor.
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| EnrollmentCliError::DebugReportRefused {
+            path: path.to_path_buf(),
+            reason: "output path has no file name".to_string(),
+        })?;
+    let dir = open_pinned_report_dir(path, parent)?;
+    let mut target = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+    target.push(file_name);
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(DEBUG_REPORT_FILE_MODE)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
+        .open(&target)
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
                 EnrollmentCliError::DebugReportRefused {

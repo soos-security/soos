@@ -45,7 +45,9 @@ impl PixelFormat {
 }
 
 /// A captured video frame with monotonic metadata.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` is hand-written and never prints the pixel bytes, only their length (GitHub #645).
+#[derive(Clone, PartialEq, Eq)]
 pub struct Frame {
     /// Raw pixel or compressed byte buffer.
     pub data: Vec<u8>,
@@ -66,6 +68,23 @@ pub struct Frame {
     /// colour format (YUYV, MJPEG). [`Frame::new`] sets [`SensorType::Unknown`]; capture
     /// backends that classify their device stamp it with [`Frame::with_sensor_type`].
     pub sensor_type: SensorType,
+}
+
+impl std::fmt::Debug for Frame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Frame")
+            .field(
+                "data",
+                &format_args!("[REDACTED; {} bytes]", self.data.len()),
+            )
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("timestamp_mono_ns", &self.timestamp_mono_ns)
+            .field("format", &self.format)
+            .field("sequence", &self.sequence)
+            .field("sensor_type", &self.sensor_type)
+            .finish()
+    }
 }
 
 impl Frame {
