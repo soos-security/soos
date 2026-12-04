@@ -48,15 +48,9 @@ use soos_remote::{
     PUSH_ACTIVITY_TOPIC, RING_COOLDOWN_MS, RING_SESSION_CHECK_MS,
 };
 use soos_ring::mock::{Call, Op};
-use soos_ring::{
-    AudioError, EndReason, RingControl, RingError, RingOutput, RingPhase, RingStarted,
-};
+use soos_ring::{AudioError, EndReason, RingControl, RingError, RingPhase};
 
 const IP_A: &str = "203.0.113.10";
-
-fn secs(n: u64) -> Duration {
-    Duration::from_secs(n)
-}
 
 fn touch(path: &Path) {
     std::fs::write(path, b"").unwrap();
@@ -293,13 +287,6 @@ async fn test_rng_stop_needs_no_passkey() {
         "stop restores the previous volume before the reply"
     );
     assert!(rig.ending(EndReason::Stopped));
-    assert!(
-        !rig.mock
-            .calls()
-            .iter()
-            .any(|c| matches!(c, Call::StartPlayback(_)) && false),
-        "no passkey call is involved"
-    );
 }
 
 #[tokio::test(start_paused = true)]

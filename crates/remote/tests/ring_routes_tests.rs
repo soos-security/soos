@@ -34,7 +34,6 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use harness::*;
-use passkey::*;
 use ring::*;
 use soos_remote::http::{Method, RequestHead};
 use soos_remote::routes::{
@@ -46,7 +45,7 @@ use soos_remote::{
     MAX_AUTH_BODY_BYTES,
 };
 use soos_ring::mock::{Call, Op};
-use soos_ring::{RingControl, RingPhase, OUTPUT_PROBE_CACHE_MS, OUTPUT_PROBE_DEADLINE_MS};
+use soos_ring::{RingPhase, OUTPUT_PROBE_CACHE_MS, OUTPUT_PROBE_DEADLINE_MS};
 
 const IP_A: &str = "203.0.113.10";
 
@@ -500,7 +499,7 @@ async fn test_rng_body_rejects_unknown_fields_negative_float_string_null() {
         ("null duration".into(), format!("{{\"duration_s\":null,\"assertion\":{a}}}")),
         ("assertion missing".into(), "{\"volume_percent\":50}".into()),
         ("assertion not an object".into(), "{\"assertion\":\"x\"}".into()),
-        ("assertion unknown field".into(), format!("{{\"assertion\":{{\"id\":\"AAAA\",\"client_data_json\":\"AAAA\",\"authenticator_data\":\"AAAA\",\"signature\":\"AAAA\",\"x\":1}}}}")),
+        ("assertion unknown field".into(), "{\"assertion\":{\"id\":\"AAAA\",\"client_data_json\":\"AAAA\",\"authenticator_data\":\"AAAA\",\"signature\":\"AAAA\",\"x\":1}}".to_string()),
         ("assertion missing signature".into(), "{\"assertion\":{\"id\":\"AAAA\",\"client_data_json\":\"AAAA\",\"authenticator_data\":\"AAAA\"}}".into()),
         ("array body".into(), "[]".into()),
         ("null body".into(), "null".into()),
