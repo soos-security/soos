@@ -634,6 +634,9 @@ struct FileConfig {
     camera_quality: Option<u8>,
     battery_status: Option<bool>,
     offline_alerts: Option<bool>,
+    /// Red stub (GitHub #678): the key is accepted and ignored until Phase 4.
+    #[allow(dead_code, reason = "Red scaffold of the ring key, read in Phase 4")]
+    ring: Option<bool>,
     android: Option<FileAndroid>,
 }
 
