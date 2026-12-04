@@ -749,19 +749,47 @@ async fn test_rng_audit_lines() {
     for line in text.lines().filter(|l| l.contains("ring refused")) {
         assert!(line.contains("WARN"), "{line}");
     }
-    // No volume, duration, output, device name or secret in any ring line.
-    for line in text.lines().filter(|l| l.contains("ring ")) {
+    // No volume, duration, output, device name or secret in any audit line. Only the four
+    // exact messages are scanned; the credential fingerprint is stripped first (it is hex
+    // and may legitimately contain digits), and the numbers are compared as whole tokens.
+    let audit: Vec<&str> = text
+        .lines()
+        .filter(|l| {
+            [
+                "ring requested",
+                "ring started",
+                "ring ended",
+                "ring refused",
+            ]
+            .iter()
+            .any(|m| l.contains(m))
+        })
+        .collect();
+    assert!(audit.len() >= 4, "{text}");
+    for line in audit {
+        let stripped: String = line
+            .split_whitespace()
+            .filter(|t| !t.starts_with("credential="))
+            .collect::<Vec<_>>()
+            .join(" ");
+        for token in stripped.split(|c: char| !c.is_ascii_alphanumeric()) {
+            assert!(
+                token != "73" && token != "41",
+                "the volume or the duration leaked as a token in {line}"
+            );
+        }
         for leak in [
-            "73",
-            "41",
             BLUETOOTH_NAME,
             INTERNAL_NAME,
             "alsa",
             "bluez",
             "speaker",
             "volume",
+            "duration",
+            "output",
+            "%",
         ] {
-            assert!(!line.contains(leak), "{leak} leaked into {line}");
+            assert!(!stripped.contains(leak), "{leak} leaked into {line}");
         }
     }
     for secret in rig.h.secrets.lock().unwrap().iter() {

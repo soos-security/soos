@@ -40,10 +40,17 @@ fn test_rng_manual_clock_wait_returns_false_once_virtual_time_passed() {
         let clock = Arc::clone(&clock);
         std::thread::spawn(move || clock.wait_signal(&Signal::default(), Duration::from_secs(10)))
     };
-    // Advance in steps, even after the waiter blocked: it must always observe the move.
-    for _ in 0..5 {
-        std::thread::sleep(Duration::from_millis(5));
+    // Keep advancing until the waiter finishes, however late it was scheduled: its target is
+    // fixed when it first runs, so a fixed number of advances could miss it. The real-time
+    // ceiling turns a hang into a failure.
+    let start = Instant::now();
+    while !waiter.is_finished() {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the waiter never observed the virtual time"
+        );
         clock.advance(Duration::from_secs(2));
+        std::thread::sleep(Duration::from_millis(1));
     }
     assert!(
         !waiter.join().unwrap(),

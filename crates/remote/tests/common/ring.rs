@@ -487,6 +487,8 @@ pub fn capture_logs() -> (LogCapture, tracing::subscriber::DefaultGuard) {
     let subscriber = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::TRACE)
         .with_ansi(false)
+        .without_time()
+        .with_target(false)
         .with_writer(capture.clone())
         .finish();
     let guard = tracing::subscriber::set_default(subscriber);
