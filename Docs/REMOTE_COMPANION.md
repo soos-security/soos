@@ -86,7 +86,9 @@ only while both hold:
 
 Reason 1 was verified on **Tailscale 1.102.4** (ADR 2026-10-12 "soos-remote Security
 Hardening"): run Tailscale 1.102.4 or later on this PC, for `tailscale serve` as for Funnel
-(check with `tailscale version`). The service cannot detect the proxy version.
+(check the `Daemon:` line of `tailscale version --daemon`: the running `tailscaled` is what
+strips the headers, and it can lag behind an upgraded client until it is restarted). The service
+cannot detect the proxy version.
 
 **Known gap: other local accounts (review finding RIDN-01, open issue #601).** Reason 2 protects
 the socket, not the proxy in front of it. When `tailscaled` runs in its default kernel (TUN)
@@ -266,7 +268,10 @@ Face ID, fingerprint or screen lock), verified by `soos-remote` itself.
 **Funnel is optional.** The code default and the manual install stay **tailnet-only**
 (`tailscale serve`, the phone connected to the tailnet with the Tailscale VPN). The one-command
 `scripts/setup.sh` turns Funnel on (ADR 2026-10-15 "Setup User Phase: Phone Companion Profile With
-Default-On Features" item (3)). With `allow_funnel` absent or `false` every Funnel request is `403`, and the passkeys still protect
+Default-On Features" item (3)), except behind an installed `tailscaled` older than 1.102.4 or
+whose version it cannot read: a new configuration then gets `allow_funnel = false` until you upgrade
+Tailscale and re-run setup with `--funnel on`; an existing `allow_funnel = true` is kept (ADR
+2026-12-04, GitHub #628). With `allow_funnel` absent or `false` every Funnel request is `403`, and the passkeys still protect
 every unlock (section 2a). Enable Funnel only if you accept the extra public exposure described
 under *Accepted risk* below. Other public exposure paths (for example Cloudflare Tunnel or
 Cloudflare Access) are not covered by this page or by the ADR.
@@ -275,7 +280,7 @@ Cloudflare Access) are not covered by this page or by the ADR.
 on this PC (the release whose stripping of client-supplied `Tailscale-User-Login` and
 `Tailscale-Funnel-Request` headers was verified; an older `tailscaled` might forward a forged
 identity header from an internet client, which the service would then treat as a tailnet
-caller; check with `tailscale version`), MagicDNS and HTTPS certificates enabled for the tailnet, and the `funnel` node attribute granted
+caller; check the `Daemon:` line of `tailscale version --daemon`), MagicDNS and HTTPS certificates enabled for the tailnet, and the `funnel` node attribute granted
 to this PC in the tailnet policy file, for example
 
 ```jsonc
@@ -333,8 +338,8 @@ allow_unlock = true               # optional, section 2a
    command when Internet access is off).
 3. With the VPN off, open the same address in the browser or the installed web app: *Sign in
    with your passkey* creates a web session (cookie `__Host-soos_session`, `Secure`, `HttpOnly`,
-   `SameSite=Strict`, 15 min idle, 8 h at most, at most 4 sessions, stored on the PC only as a
-   hash). When the 4 sessions are taken, a new sign-in with a passkey takes over the least
+   `SameSite=Strict`, 15 min idle, 8 h at most, both counted in wall time including suspend
+   (GitHub #610), at most 4 sessions, stored on the PC only as a hash). When the 4 sessions are taken, a new sign-in with a passkey takes over the least
    recently used session of that same passkey that has been idle for at least a minute
    (`WEB_SESSION_EVICT_IDLE_MS` = 60 000 ms in `crates/remote/src/lib.rs`): a session whose
    cookie was lost (the Android app keeps it in memory only, and a killed app process cannot sign
@@ -535,7 +540,8 @@ the greeter after a reboot: those attempts appear in the page history at your ne
 as a notification (#587, accepted; the opt-in Android heartbeat of section 2h is the observer
 outside the PC). The first attempt of a burst is sent 3 s later as one summary; then at most one notification every 30 s and 20 per
 hour, the counts accumulating meanwhile (a failed delivery is retried twice, then its counts
-are added to the next notification, so the counts you receive add up). Any process running as
+are added to the next notification and re-sent on their own every 15 minutes until delivered,
+GitHub #603, so the counts you receive add up even when no new attempt follows). Any process running as
 you can forge lock-screen journal lines and therefore cause **false notifications** (bounded by
 these limits), exactly like the false alerts of section 2c.
 

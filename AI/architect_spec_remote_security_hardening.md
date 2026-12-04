@@ -44,7 +44,7 @@ No finding was false. Nothing touches the root PAM path, `pam_soos.so`, the IPC 
 
 ## 1. Verification of the findings (evidence)
 
-### 1.1 S-1 (reproduced 2026-10-12 on the owner host, systemd 262, user `willi363` in `wheel`)
+### 1.1 S-1 (reproduced 2026-10-12 on the owner host, systemd 262, the owner account in `wheel`)
 
 `/var/log/journal` is `drwxr-sr-x+ root:systemd-journal` (the `+` ACL grants `wheel`/`adm` read). Transient user
 units (`systemd-run --user --wait --pipe`, not a soos unit) were run with the sender's directives (`ProtectSystem=strict`,

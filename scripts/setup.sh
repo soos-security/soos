@@ -594,6 +594,29 @@ asked_key() {
     return 1
 }
 
+# Version a.b.c of the detected Tailscale daemon is at least MIN_TAILSCALE_VERSION.
+tailscale_recent_enough() {
+    local have="$1" min="${MIN_TAILSCALE_VERSION}" i
+    [[ "${have}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 1
+    local -a a=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
+    [[ "${min}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
+    local -a b=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
+    for i in 0 1 2; do
+        (( 10#${a[i]} > 10#${b[i]} )) && return 0
+        (( 10#${a[i]} < 10#${b[i]} )) && return 1
+    done
+    return 0
+}
+
+# GitHub #628 (SETB-04): an installed tailscaled older than MIN_TAILSCALE_VERSION, or one whose
+# version cannot be read, was not verified to strip forged identity headers, so setup does not
+# turn Funnel on by default. Tailscale not installed yet is not gated (the guide asks for a
+# current release), nor is the early option check that runs before detection.
+tailscale_below_floor() {
+    [[ -n "${TAILSCALE_VERSION:-}" && "${TAILSCALE_VERSION}" != "not installed" ]] || return 1
+    ! tailscale_recent_enough "${TAILSCALE_VERSION}"
+}
+
 resolve_features() {
     local use_file="$1" key flag prereq value file_value
     FEATURE_VALUE=()
@@ -622,6 +645,13 @@ resolve_features() {
                 value=false
                 FEATURE_NOTE[${key}]="${FEATURE_OPTION[${key}]} on to turn it on"
             fi
+        fi
+        # GitHub #628: Funnel is off by default behind a too old or silent tailscaled; an
+        # explicit --funnel on, or allow_funnel = true already in the file, still wins.
+        if [[ "${key}" == allow_funnel && "${value}" == true && "${flag}" != on \
+              && "${file_value}" != true ]] && tailscale_below_floor; then
+            value=false
+            FEATURE_NOTE[${key}]="Tailscale daemon ${TAILSCALE_VERSION} is older than ${MIN_TAILSCALE_VERSION} or unknown: upgrade it, or --funnel on to force"
         fi
         for prereq in ${FEATURE_PREREQS[${key}]:-}; do
             [[ "${FEATURE_VALUE[${prereq}]}" == true ]] && continue
@@ -980,17 +1010,36 @@ display_manager() {
 }
 
 tailscale_version() {
-    local out=""
+    local out="" line daemon="" first=""
     if ! command -v tailscale >/dev/null 2>&1; then
         printf 'not installed'
         return 0
     fi
-    # Read-only: `tailscale version` is the only Tailscale command setup ever runs.
-    # The whole (short) output is read, then cut to its first line: an early-closing
-    # pipe reader would turn a SIGPIPE into a lost version under pipefail.
-    out="$(run_bounded "${QUERY_TIMEOUT_S}" tailscale version 2>/dev/null)" || out=""
-    out="$(clean_value "${out%%$'\n'*}")"
-    printf '%s' "${out:-unknown}"
+    # Read-only: `tailscale version` is the only Tailscale command setup ever runs. The
+    # `--daemon` form also reports the running tailscaled, which is what strips the forged
+    # identity headers (GitHub #630): its version is the one compared with the floor. The
+    # whole (short) output is read: an early-closing pipe reader would turn a SIGPIPE into a
+    # lost version under pipefail.
+    out="$(run_bounded "${QUERY_TIMEOUT_S}" tailscale version --daemon 2>/dev/null)" || out=""
+    while IFS= read -r line; do
+        [[ -z "${first}" ]] && first="${line}"
+        case "${line}" in
+            Daemon:*)
+                daemon="${line#Daemon:}"
+                daemon="${daemon#"${daemon%%[![:space:]]*}"}"
+                daemon="$(clean_value "${daemon}")"
+                ;;
+        esac
+    done <<< "${out}"
+    if [[ -n "${daemon}" ]]; then
+        printf '%s' "${daemon}"
+    elif [[ -n "${first}" && "${first}" != Client:* ]]; then
+        # A bare version line: a client that prints no Client/Daemon split.
+        printf '%s' "$(clean_value "${first}")"
+    else
+        # The daemon did not answer: its version is unknown (the guide warns).
+        printf 'unknown'
+    fi
 }
 
 # The user who invoked a root shell through sudo, doas or pkexec (same rule as
@@ -3793,19 +3842,6 @@ run_companion_phase() {
     fi
 }
 
-# Version a.b.c of the detected Tailscale client is at least MIN_TAILSCALE_VERSION.
-tailscale_recent_enough() {
-    local have="$1" min="${MIN_TAILSCALE_VERSION}" i
-    [[ "${have}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 1
-    local -a a=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
-    [[ "${min}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
-    local -a b=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
-    for i in 0 1 2; do
-        (( 10#${a[i]} > 10#${b[i]} )) && return 0
-        (( 10#${a[i]} < 10#${b[i]} )) && return 1
-    done
-    return 0
-}
 
 # Guided steps: printed for the owner, never run by setup.
 print_companion_guide() {

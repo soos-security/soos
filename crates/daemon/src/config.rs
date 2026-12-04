@@ -387,6 +387,159 @@ impl Default for DaemonConfig {
     }
 }
 
+/// Highest `[pipeline.rate_limit]` rate, in attempts per minute, accepted without a warning
+/// (GitHub #523, DRUN-05): three times the default 40 per 60 s.
+pub const MAX_RATE_LIMIT_ATTEMPTS_PER_MINUTE: u32 = 120;
+
+/// Smallest `[pipeline.rate_limit] max_tracked_uids` accepted without a warning (GitHub #523):
+/// below it, LRU eviction can reset the history of a UID under active attack.
+pub const MIN_RATE_LIMIT_TRACKED_UIDS: usize = 64;
+
+/// Keys every `daemon.toml` table accepts (GitHub #522, DRUN-04). Kept in step with the
+/// `*ConfigFile` structs below; `[camera]` is checked by its own parser. A key outside this
+/// schema is reported as a warning naming the key path, never its value.
+const KNOWN_DAEMON_KEYS: &[(&str, &[&str])] = &[
+    (
+        "",
+        &[
+            "socket",
+            "dispatcher",
+            "pipeline",
+            "preview",
+            "peer_limits",
+            "presence",
+            "auth",
+            "camera",
+            "log_level",
+        ],
+    ),
+    ("auth", &["elevation"]),
+    (
+        "presence",
+        &["enabled", "scan_interval_ms", "lock_grace_ms"],
+    ),
+    (
+        "preview",
+        &[
+            "enabled",
+            "allowed_uids",
+            "max_requests_per_sec",
+            "remote_view",
+        ],
+    ),
+    (
+        "peer_limits",
+        &[
+            "max_connections_per_uid",
+            "reserved_root_connections",
+            "max_requests_per_connection",
+            "max_connection_lifetime_ms",
+            "max_events_per_window",
+            "event_window_ms",
+        ],
+    ),
+    (
+        "socket",
+        &[
+            "socket_path",
+            "socket_dir",
+            "socket_mode",
+            "enforce_root_owner",
+            "socket_group",
+        ],
+    ),
+    (
+        "dispatcher",
+        &[
+            "max_concurrent_connections",
+            "connection_timeout_ms",
+            "enforce_active_session",
+            "logind_sessions_dir",
+        ],
+    ),
+    (
+        "pipeline",
+        &[
+            "camera_device",
+            "sensor_preference",
+            "allow_virtual_camera",
+            "idle_timeout_secs",
+            "warmup_frames",
+            "use_mock_camera",
+            "models_dir",
+            "biometrics_dir",
+            "master_key_path",
+            "evidence",
+            "thresholds",
+            "rate_limit",
+            "inference_intra_threads",
+            "face_backoff",
+        ],
+    ),
+    (
+        "pipeline.evidence",
+        &[
+            "enabled",
+            "base_dir",
+            "key_path",
+            "retention_days",
+            "daily_cap_per_uid",
+            "daily_cap_total",
+        ],
+    ),
+    ("pipeline.thresholds", &["match_threshold", "pad_threshold"]),
+    (
+        "pipeline.rate_limit",
+        &["max_attempts", "window_duration_secs", "max_tracked_uids"],
+    ),
+    (
+        "pipeline.face_backoff",
+        &[
+            "free_vetoes",
+            "base_cooldown_secs",
+            "max_cooldown_secs",
+            "decay_secs",
+            "max_tracked_uids",
+        ],
+    ),
+];
+
+/// Warnings for keys outside [`KNOWN_DAEMON_KEYS`] (GitHub #522). Only key paths are named.
+fn unknown_key_warnings(content: &str) -> Vec<String> {
+    let Ok(root) = toml::from_str::<toml::Table>(content) else {
+        return Vec::new();
+    };
+    let mut warnings = Vec::new();
+    collect_unknown_keys("", &root, &mut warnings);
+    warnings
+}
+
+fn collect_unknown_keys(prefix: &str, table: &toml::Table, warnings: &mut Vec<String>) {
+    let Some((_, known)) = KNOWN_DAEMON_KEYS.iter().find(|(path, _)| *path == prefix) else {
+        return;
+    };
+    for (key, value) in table {
+        let path = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        if !known.contains(&key.as_str()) {
+            let shown = soos_camera_v4l::diagnostics::sanitize_display_text(&path);
+            warnings.push(format!(
+                "daemon.toml key '{shown}' is not recognized and is ignored (check its spelling)"
+            ));
+            continue;
+        }
+        if path == "camera" {
+            continue;
+        }
+        if let toml::Value::Table(child) = value {
+            collect_unknown_keys(&path, child, warnings);
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct DaemonConfigFile {
     #[serde(default)]
@@ -641,6 +794,31 @@ impl DaemonConfig {
             .validate(self.dispatcher.max_concurrent_connections)?;
         self.presence.validate()?;
         Ok(())
+    }
+
+    /// `[pipeline.rate_limit]` values that weaken the face brute-force limit (GitHub #523,
+    /// DRUN-05). Non-fatal, like the PAD floors' sibling checks: the daemon still starts.
+    fn rate_limit_ceiling_warnings(&self) -> Vec<String> {
+        let rl = &self.pipeline.rate_limit;
+        let mut warnings = Vec::new();
+        // attempts / window > ceiling / 60 s, compared without division or overflow.
+        let attempts_scaled = u128::from(rl.max_attempts).saturating_mul(60_000_000_000);
+        let ceiling_scaled = u128::from(MAX_RATE_LIMIT_ATTEMPTS_PER_MINUTE)
+            .saturating_mul(u128::from(rl.window_duration_ns));
+        if attempts_scaled > ceiling_scaled {
+            warnings.push(format!(
+                "[pipeline.rate_limit] max_attempts allows more than \
+                 {MAX_RATE_LIMIT_ATTEMPTS_PER_MINUTE} face attempts per minute; this weakens \
+                 the brute-force limit (default 40 per 60 s)"
+            ));
+        }
+        if rl.max_tracked_uids < MIN_RATE_LIMIT_TRACKED_UIDS {
+            warnings.push(format!(
+                "[pipeline.rate_limit] max_tracked_uids is below {MIN_RATE_LIMIT_TRACKED_UIDS}; \
+                 evicting a tracked UID resets its attempt history"
+            ));
+        }
+        warnings
     }
 
     /// Non-fatal interactions between `[presence]` and `[pipeline.rate_limit]` (GitHub #323).
@@ -963,6 +1141,19 @@ impl DaemonConfig {
         config.validate()?;
         let presence_warnings = config.presence_rate_limit_warnings();
         config.warnings.extend(presence_warnings);
+        let rate_limit_warnings = config.rate_limit_ceiling_warnings();
+        config.warnings.extend(rate_limit_warnings);
+        // GitHub #540: a disabled local-session policy is never silent. (The simulated camera
+        // is reported by the pipeline at startup instead: `--check-config` keeps calling a
+        // mock-camera file valid without warnings, contract DCC4.)
+        if !config.dispatcher.enforce_active_session {
+            config.warnings.push(
+                "[dispatcher] enforce_active_session = false: the local-session policy is \
+                 disabled, so remote and SSH peers reach the face path (test harnesses only)"
+                    .to_string(),
+            );
+        }
+        config.warnings.extend(unknown_key_warnings(content));
 
         Ok(config)
     }

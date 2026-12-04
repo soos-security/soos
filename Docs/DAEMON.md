@@ -31,7 +31,9 @@ starts from `DaemonConfig::runtime_default()`, so an absent file, an empty file 
 empty `[pipeline]` table produce the same configuration (GitHub #205, see §1.4).
 
 Parsing uses `toml` with `serde`: a malformed file or a value of the wrong type is a startup error
-(`DaemonError::Config`). **Unknown keys are ignored silently**, so check spelling against this page.
+(`DaemonError::Config`). **Unknown keys and tables are ignored**, but each one is reported once at startup and by
+`--check-config` as a configuration warning naming the key path, never its value (GitHub #522): a misspelt
+`[presence] enable = false` leaves presence on and says so. Check spelling against this page.
 Validation errors listed below are also startup errors; the daemon is fail-closed and never starts
 with a half-applied configuration.
 
@@ -78,7 +80,7 @@ logging is initialized; a warning names the key, never its value.
 | `sensor_preference` | string | `prefer_ir` | `prefer_ir`/`ir`, `prefer_rgb`/`rgb`, `any` (case-insensitive); an unknown value keeps the default and is logged as a configuration warning (GitHub #315). |
 | `idle_timeout_secs` | integer (s) | `10` | Inactivity delay before the capture thread drops to its idle rate / standby. |
 | `warmup_frames` | integer | `0` (`DAEMON_DEFAULT_WARMUP_FRAMES`) | Frames discarded after each camera (re)start. The daemon default is the same with and without a config file (GitHub #205); the camera crate's library default of 20 does not apply to the daemon. |
-| `use_mock_camera` | bool | `false` | Simulated camera (development only). |
+| `use_mock_camera` | bool | `false` | Simulated camera (development only). `true` is logged as a startup warning; `[dispatcher] enforce_active_session = false` is reported as a configuration warning at startup and by `--check-config` (GitHub #540). |
 | `models_dir` | path | `/var/lib/soos/models` | Directory holding `manifest.toml` and the attested ONNX models; checksums are verified before the socket opens (fail-closed). |
 | `inference_intra_threads` | integer | ONNX Runtime default (`soos_inference_ort::default_intra_threads()`) | ONNX Runtime intra-op threads per model session (GitHub #252); spin-waiting stays disabled. |
 | `biometrics_dir` | path | `/var/lib/soos/biometrics` | Encrypted templates (`0700 root:root`). |
@@ -91,7 +93,7 @@ logging is initialized; a warning names the key, never its value.
 | `enabled` | bool | `false` | Strictly opt-in. When set, the daemon seals a snapshot for an admitted `PasswordFailed` event (reason `PasswordFailed:<service>`, the sanitized PAM service, GitHub #529; such captures leave the last `cap / 5` slots of the per-UID and of the global daily cap, defaults 2 and 20, to `PadFailed`; `Docs/IPC_PROTOCOL.md` §11 lists the admission rules) and for every `Auth` request vetoed as a presentation attack (reason `PadFailed`, the capture that triggered the veto, one per request, written on the blocking pool after the `Deny` / `PadFailed` response is rendered; GitHub #261). A `PasswordFailed` snapshot can only be captured while the camera is already producing frames: for about `idle_timeout_secs` (default 10 s) after the last `Auth` request the camera stays warm, so a password failure in that window gets a frame; once the camera has gone idle, the event is still recorded but no frame can be sealed (review EVID-03, GitHub #530 — documented here as the accepted minimal mitigation; waking the camera from the event itself is deliberately not done, as that would let any `soos`-group peer of the target UID covertly switch the camera on). Since review PPHY-03 (GitHub #571, remediation batch 8), the per-UID daily cap no longer refuses outright once full: it evicts the oldest entry of an evictable class first (`soos-evidence-store`'s `SnapshotClass::{Observed, Telemetry}` ring, `Docs/EVIDENCE_STORE_CRATE.md` §"Per-class eviction"), so covering the camera to burn the quota on `PasswordFailed` frames of nothing no longer costs the presentation-attack snapshot that matters once the lens is uncovered. |
 | `base_dir` | path | `/var/lib/soos/evidence` | `0700 root:root`. |
 | `key_path` | path | `/var/lib/soos/evidence.key` | Evidence encryption key, loaded or created only when `enabled` is set (GitHub #312): a disabled store never touches it, so a missing key means evidence was never enabled. |
-| `retention_days` | integer | `7` | Snapshots older than this are purged. |
+| `retention_days` | integer | `7` | Snapshots older than this are purged: at startup, every hour, after every write and after a refused write, even while `enabled` is off (GitHub #528). |
 | `daily_cap_per_uid` | integer | `10` | Maximum snapshots per UID and day. |
 | `daily_cap_total` | integer | `100` (`DEFAULT_DAILY_CAP_TOTAL`) | Maximum snapshots per day across all UIDs (GitHub #276); refused before any write without consuming the per-UID quota. The day's total is derived from the snapshot files already stored, so it survives a restart. |
 
@@ -106,9 +108,9 @@ logging is initialized; a warning names the key, never its value.
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `max_attempts` | integer | `40` | Attempts accepted per window and per target UID, shared by every face request (`sudo`, GDM, lock screens) and by presence scans (GitHub #323; was `5`). Presence never consumes the last 5 attempts of a window (`PRESENCE_RESERVED_ATTEMPTS`), so PAM always keeps at least the former budget. A value of `5` or less with presence enabled is accepted with a startup warning (presence then never scans). |
+| `max_attempts` | integer | `40` | Attempts accepted per window and per target UID, shared by every face request (`sudo`, GDM, lock screens) and by presence scans (GitHub #323; was `5`). Presence never consumes the last 5 attempts of a window (`PRESENCE_RESERVED_ATTEMPTS`), so PAM always keeps at least the former budget. A value of `5` or less with presence enabled is accepted with a startup warning (presence then never scans). A rate above 120 attempts per minute (`MAX_RATE_LIMIT_ATTEMPTS_PER_MINUTE`) is accepted with a startup warning that the brute-force limit is weakened (GitHub #523). |
 | `window_duration_secs` | integer (s) | `60` | Sliding window. |
-| `max_tracked_uids` | integer | `1024` | Bounded limiter table. |
+| `max_tracked_uids` | integer | `1024` | Bounded limiter table. Below `64` (`MIN_RATE_LIMIT_TRACKED_UIDS`) a startup warning says that LRU eviction can reset an active target's history (GitHub #523). |
 
 #### `[pipeline.face_backoff]` (escalating per-UID presentation-attack back-off, GitHub #507, remediation batch 8)
 
@@ -277,7 +279,7 @@ by `soos-admin camera ir-emitter configure` (see `Docs/CAMERA_V4L_CRATE.md`), in
 `soos-daemon --check-config [--config <FILE>]` loads the file exactly as the daemon start does and
 exits: the same `DaemonConfig::load_classified` path (`crates/daemon/src/config.rs`, which the start
 path `load_or_default_with_system_path` is built on), the same bounded reader, the same bounds and
-validation, and the same unknown-key policy (unknown keys are ignored, so they are accepted). A file
+validation, and the same unknown-key policy (unknown keys are ignored and reported as warnings, so they are accepted). A file
 is accepted exactly when the daemon would start with it. Without `--config`, `/etc/soos/daemon.toml`
 is checked, and its absence is valid (the built-in defaults apply).
 

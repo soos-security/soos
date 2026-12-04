@@ -30,6 +30,7 @@ pub mod lost_mode;
 pub mod network_lock;
 pub mod pam_check;
 mod pam_stack;
+pub mod programs;
 pub mod redact;
 pub mod status;
 pub mod test_pam;

@@ -17,10 +17,10 @@ use soos_enrollment_cli::service::{format_account_warnings, MOCK_EMBEDDING_MODEL
 use soos_enrollment_cli::{
     build_evidence_for_migration, build_full_service_with_notes, build_key_paths,
     build_rekey_paths, build_store_only, build_templates_for_migration, check_privileges,
-    format_enrolled_json, format_key_seal_json, format_migration_json, format_rekey_json,
-    lock_process_memory_best_effort, run_keys_seal, run_keys_unseal, run_migration_with_reasons,
-    run_rekey, EnrollmentService, KeySealSummary, MigrationSummary, RekeySummary,
-    DELETE_SUCCESS_MESSAGE, EMBEDDING_MODEL_VERSION, KEYS_DAEMON_RUNNING_HINT,
+    format_enrolled_json, format_enrolled_table_row, format_key_seal_json, format_migration_json,
+    format_rekey_json, lock_process_memory_best_effort, run_keys_seal, run_keys_unseal,
+    run_migration_with_reasons, run_rekey, EnrollmentService, KeySealSummary, MigrationSummary,
+    RekeySummary, DELETE_SUCCESS_MESSAGE, EMBEDDING_MODEL_VERSION, KEYS_DAEMON_RUNNING_HINT,
     KEYS_EXIT_KEY_IN_USE, MEMORY_LOCK_REFUSED_WARNING, MODEL_ID_EMBEDDING, REKEY_BACKUP_REMINDER,
     REKEY_DAEMON_RUNNING_HINT, REKEY_EXIT_KEY_IN_USE, SEAL_TPM_CLEAR_WARNING,
 };
@@ -256,15 +256,7 @@ fn run() -> Result<(), EnrollmentCliError> {
                         );
                         println!("{:-<72}", "");
                         for s in &summaries {
-                            println!(
-                                "{:<8} {:<16} {:<16} {:<10} {:<12} {:<6}",
-                                s.uid,
-                                s.username,
-                                s.model_id,
-                                s.model_version,
-                                s.enrollment_timestamp,
-                                s.embedding_dim
-                            );
+                            println!("{}", format_enrolled_table_row(s));
                         }
                     }
                 }
@@ -284,7 +276,10 @@ fn run() -> Result<(), EnrollmentCliError> {
                     eprintln!(
                         "[WARN] UID {}: template model '{}' ({}-D) is not the loaded embedding \
                          model '{MODEL_ID_EMBEDDING}'; re-enroll with: sudo soos-enroll enroll -i {}",
-                        s.uid, s.model_id, s.embedding_dim, s.uid
+                        s.uid,
+                        soos_camera_v4l::diagnostics::sanitize_display_text(&s.model_id),
+                        s.embedding_dim,
+                        s.uid
                     );
                 }
             }
