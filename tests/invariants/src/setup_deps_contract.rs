@@ -3179,3 +3179,53 @@ fn test_rng_installer_docs_name_the_ring_option() {
         "Docs/REMOTE_COMPANION.md section 5 has the ring row"
     );
 }
+
+/// T-11 (audit constraint 29): `ring = true` never appears without `rp_id` in the same file,
+/// because `ring = true` without `rp_id` makes the whole companion exit 78. Static part: the
+/// rendered fixtures and the order inside `render_remote_config`; behavioural part: the files
+/// the setup scenarios write.
+#[test]
+fn test_rng_installer_ring_true_always_comes_with_rp_id() {
+    let setup = read_repo(SETUP);
+    let render = setup
+        .split("render_remote_config() {")
+        .nth(1)
+        .expect("render_remote_config")
+        .split("\n}\n")
+        .next()
+        .unwrap();
+    let rp = render.find("rp_id = ").expect("render writes rp_id");
+    let keys = render
+        .find("COMPANION_KEYS")
+        .expect("render writes the companion keys");
+    assert!(rp < keys, "rp_id is written before the feature keys");
+    let list = setup
+        .lines()
+        .find(|l| l.contains("readonly COMPANION_KEYS=("))
+        .expect("COMPANION_KEYS");
+    assert!(
+        list.contains("ring"),
+        "ring is written by the same render as rp_id: {list}"
+    );
+    for name in ["remote.toml", "remote_carried.toml", "remote_android.toml"] {
+        let fixture = read_repo(&format!("tests/fixtures/setup/{name}"));
+        if fixture.lines().any(|l| l.trim() == "ring = true") {
+            assert!(fixture.lines().any(|l| l.starts_with("rp_id = ")), "{name}");
+        }
+    }
+    for (tag, extra) in [
+        ("rng_rp_default", vec![]),
+        ("rng_rp_on", vec!["--ring", "on"]),
+    ] {
+        let h = Harness::new(tag);
+        let out = h.run_companion(&extra);
+        assert_eq!(code(&out), 0, "{tag}: {}", text(&out));
+        let written = fs::read_to_string(h.remote_toml()).unwrap();
+        if written.lines().any(|l| l.trim() == "ring = true") {
+            assert!(
+                written.lines().any(|l| l.starts_with("rp_id = ")),
+                "{tag}: {written}"
+            );
+        }
+    }
+}

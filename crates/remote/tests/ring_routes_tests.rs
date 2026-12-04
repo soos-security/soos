@@ -37,8 +37,8 @@ use harness::*;
 use ring::*;
 use soos_remote::http::{Method, RequestHead};
 use soos_remote::routes::{
-    accepts_body, allow_header, check_auth_csrf, check_ring_csrf, is_funnel_public, route,
-    CsrfError, Route,
+    accepts_body, allow_header, check_auth_csrf, check_read_fetch_metadata, check_ring_csrf,
+    is_funnel_public, route, CsrfError, Route,
 };
 use soos_remote::{
     ACTION_CAMERA_STOP, ACTION_RING_OPTIONS, ACTION_RING_START, ACTION_RING_STOP,
@@ -232,6 +232,39 @@ fn test_rng_ring_stop_csrf_rules() {
         assert_eq!(
             check_auth_csrf(&without, HOST, action),
             Err(CsrfError::OriginMismatch)
+        );
+    }
+}
+
+/// T-12 (audit constraint 23): `GET /api/ring` is a read route like the camera and battery
+/// ones: a cross-site fetch is refused (the tailnet identity header is an ambient credential).
+#[test]
+fn test_rng_get_ring_refuses_cross_site_fetch_metadata() {
+    for route in [Route::Ring, Route::Camera] {
+        let check = |headers: &[(&str, &[u8])]| {
+            check_read_fetch_metadata(&head(Method::Get, RING_PATH, headers), route)
+        };
+        assert_eq!(check(&[]), Ok(()), "{route:?}");
+        assert_eq!(
+            check(&[("sec-fetch-site", b"same-origin")]),
+            Ok(()),
+            "{route:?}"
+        );
+        assert_eq!(check(&[("sec-fetch-site", b"none")]), Ok(()), "{route:?}");
+        for site in [&b"cross-site"[..], b"same-site", b"", b"SAME-ORIGIN"] {
+            assert_eq!(
+                check(&[("sec-fetch-site", site)]),
+                Err(CsrfError::CrossSite),
+                "{route:?} {site:?}"
+            );
+        }
+        assert_eq!(
+            check(&[
+                ("sec-fetch-site", b"same-origin"),
+                ("sec-fetch-site", b"same-origin")
+            ]),
+            Err(CsrfError::CrossSite),
+            "{route:?}: a repeated header is refused"
         );
     }
 }

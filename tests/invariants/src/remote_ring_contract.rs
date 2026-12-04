@@ -67,6 +67,25 @@ fn test_rng_s5_no_bare_command_name() {
     let mut spawns = 0;
     for (path, content) in ring_sources() {
         let code = strip_comments(production_part(&content));
+        // T-7 (audit constraints 8, 10, 15): no shell, no env program, no unsafe escape hatch.
+        let hardened = code.replace("forbid(unsafe_code)", "");
+        for forbidden in [
+            "/bin/sh",
+            "sh -c",
+            "\"-c\"",
+            "bash",
+            "/usr/bin/env",
+            ".shell(",
+            "pre_exec",
+            "libc::",
+            "O_NOFOLLOW",
+            "unsafe",
+        ] {
+            assert!(
+                !hardened.contains(forbidden),
+                "{path} must not contain `{forbidden}` (RNG-S5, T-7)"
+            );
+        }
         for forbidden in [
             "which(",
             "\"PATH\"",

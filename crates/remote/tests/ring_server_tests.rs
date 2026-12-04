@@ -1376,3 +1376,46 @@ async fn test_rng_stop_does_not_push() {
         "positive control: the Funnel start itself was pushed"
     );
 }
+
+/// T-10 (audit constraint 21): two valid starts in flight together cannot both pass a cooldown
+/// that the first one's end created. The scripted control ends the first ring at once, so the
+/// second start must be refused by the gate check that follows the passkey verification (a
+/// pre-check alone, taken before the awaits, would let it through).
+#[tokio::test(start_paused = true)]
+async fn test_rng_two_concurrent_starts_cannot_bypass_the_cooldown() {
+    let control = ScriptedControl::ok();
+    control
+        .end_instantly
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let rig = start_ring_with(
+        Options::passkeys(),
+        RingSpec {
+            control: Some(control.clone()),
+            ..RingSpec::default()
+        },
+    )
+    .await;
+    let owner = rig.h.owner.clone();
+    let (a, b) = tokio::join!(
+        ring_start_with(&rig.h, &Via::Tailnet, &owner, None, None),
+        ring_start_with(&rig.h, &Via::Tailnet, &owner, None, None),
+    );
+    let mut results = [
+        (a.status, a.result_or_body()),
+        (b.status, b.result_or_body()),
+    ];
+    results.sort();
+    assert_eq!(
+        results,
+        [
+            (200, "ringing".to_string()),
+            (429, "ring_cooldown".to_string())
+        ],
+        "exactly one start passes"
+    );
+    assert_eq!(
+        control.start_count(),
+        1,
+        "the refused one never reached the supervisor"
+    );
+}

@@ -84,6 +84,8 @@ pub struct ScriptedControl {
     pub since_end: Mutex<Option<Duration>>,
     pub output: Mutex<Result<Option<RingOutput>, RingError>>,
     pub shutdowns: Mutex<Vec<Duration>>,
+    /// When set, a start ends at once: the phase stays idle and the end is recorded now.
+    pub end_instantly: std::sync::atomic::AtomicBool,
 }
 
 impl ScriptedControl {
@@ -100,6 +102,7 @@ impl ScriptedControl {
             since_end: Mutex::new(None),
             output: Mutex::new(Ok(Some(RingOutput::DefaultOutput))),
             shutdowns: Mutex::new(Vec::new()),
+            end_instantly: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -119,9 +122,13 @@ impl RingControl for ScriptedControl {
         self.starts.lock().unwrap().push(request);
         let result = self.start_result.lock().unwrap().clone();
         if let Ok(started) = &result {
-            *self.phase.lock().unwrap() = RingPhase::Ringing {
-                remaining: started.duration,
-            };
+            if self.end_instantly.load(std::sync::atomic::Ordering::SeqCst) {
+                *self.since_end.lock().unwrap() = Some(Duration::ZERO);
+            } else {
+                *self.phase.lock().unwrap() = RingPhase::Ringing {
+                    remaining: started.duration,
+                };
+            }
         }
         result
     }
