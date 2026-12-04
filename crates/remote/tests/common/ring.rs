@@ -265,7 +265,7 @@ pub async fn start_ring_with(options: Options, spec: RingSpec<'_>) -> RingRig {
         text.push_str(&format!("allowed_hosts = [{}]\n", hosts.join(", ")));
     }
     if spec.push.is_some() {
-        text.push_str("push_notifications = true\npush_previews = \"detailed\"\n");
+        text.push_str("password_alerts = true\npush_notifications = true\npush_previews = \"detailed\"\n");
     }
     if spec.ring {
         text.push_str("ring = true\n");
