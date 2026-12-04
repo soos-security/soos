@@ -70,8 +70,11 @@ use soos_remote::push::{
     push_socket_candidates, subscription_line, PushSettings, PushStore, PushStoreError,
     UnixPushTransport,
 };
+use soos_remote::ring::RingSettings;
 use soos_remote::server::{serve, ServerState};
 use soos_remote::socket::{bind_listener, prepare_socket_dir, SocketError};
+use soos_ring::tools::START_DEADLINE_MS;
+use soos_ring::{NoopObserver, RestoreFile, RingControl, RingSupervisor, SystemSink};
 use soos_remote::{
     CAMERA_DAEMON_SOCKET_PATH, ENROLL_CODE_TTL_S, EXIT_CONFIG, EXIT_RUNTIME, KILL_SWITCH_PATH,
     MAX_PASSKEYS, MAX_PUSH_SUBSCRIPTIONS, RUNTIME_SHUTDOWN_TIMEOUT_MS, STORE_LOCK_TIMEOUT_MS,
@@ -615,6 +618,11 @@ async fn run(
         (CameraSettings::from_config(&config.camera), factory)
     });
     let offline = offline_wiring(&config, &credentials_path);
+    let ring = if config.ring.enabled {
+        ring_wiring(uid).await
+    } else {
+        None
+    };
     let battery = if config.battery.enabled {
         Some(Arc::new(SysfsBattery::kernel()))
     } else {
@@ -638,6 +646,9 @@ async fn run(
     if let Some((settings, factory)) = camera {
         state = state.with_camera(settings, factory);
     }
+    if let Some((settings, control)) = ring {
+        state = state.with_ring(settings, control);
+    }
     if let Some(source) = battery {
         state = state.with_battery(source);
     }
@@ -653,6 +664,44 @@ async fn run(
             ExitCode::from(EXIT_RUNTIME)
         }
     }
+}
+
+/// The user's runtime directory for the ring: the absolute `$XDG_RUNTIME_DIR`, a real directory
+/// owned by `uid` without group or other access (it holds the restore record and the audio
+/// sockets). `None` leaves the ring unavailable; it is never replaced by `/tmp`.
+fn ring_runtime_dir(uid: u32) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let dir = PathBuf::from(env::var_os("XDG_RUNTIME_DIR")?);
+    if !dir.is_absolute() {
+        return None;
+    }
+    let meta = std::fs::symlink_metadata(&dir).ok()?;
+    (meta.is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0).then_some(dir)
+}
+
+/// The ring: startup recovery of an unclean stop (bounded, never fatal: a down audio server or a
+/// missing tool only logs one fixed line) and the supervisor. `None` without a usable runtime
+/// directory (the ring then answers `audio_unavailable`).
+async fn ring_wiring(uid: u32) -> Option<(RingSettings, Arc<dyn RingControl>)> {
+    let Some(dir) = ring_runtime_dir(uid) else {
+        warn!("runtime directory unusable: the ring is unavailable");
+        return None;
+    };
+    let restore = RestoreFile::in_dir(dir.clone(), uid);
+    let recover_file = restore.clone();
+    let recover_dir = dir.clone();
+    let recovery = tokio::task::spawn_blocking(move || {
+        let mut sink = SystemSink::new(recover_dir);
+        recover_file.recover(&mut sink, now_unix_s())
+    });
+    if tokio::time::timeout(Duration::from_millis(START_DEADLINE_MS), recovery)
+        .await
+        .is_err()
+    {
+        warn!("previous audio level recovery timed out: it is retried at the next ring");
+    }
+    let supervisor = RingSupervisor::spawn(SystemSink::new(dir), Box::new(NoopObserver), restore);
+    Some((RingSettings::default(), Arc::new(supervisor)))
 }
 
 /// The failed-password alert settings: the owner's login (passwd entry of `uid`; `None`
