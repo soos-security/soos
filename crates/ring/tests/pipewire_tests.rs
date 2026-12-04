@@ -428,3 +428,59 @@ fn test_rng_adapter_never_runs_default_or_port_or_profile_commands() {
         );
     }
 }
+
+fn node_json(id: u32, name: &str, bus: &str, profile: &str) -> String {
+    format!(
+        "{{\"id\":{id},\"type\":\"PipeWire:Interface:Node\",\"info\":{{\"props\":{{\"media.class\":\"Audio/Sink\",\"node.name\":\"{name}\",\"device.bus\":\"{bus}\",\"device.profile.name\":\"{profile}\"}}}}}}"
+    )
+}
+
+/// T-8 (constraint 12): a second sink claiming the internal card's `node.name` must not let
+/// either of them be chosen as the internal sink (both dropped, never first-wins).
+#[test]
+fn test_rng_duplicate_node_name_is_never_the_internal_sink() {
+    let dump = format!(
+        "[{},{},{}]",
+        node_json(89, INTERNAL, "pci", "analog-stereo"),
+        node_json(120, INTERNAL, "usb", "analog-stereo"),
+        node_json(
+            91,
+            "bluez_output.AA_BB_CC_DD_EE_FF.1",
+            "bluetooth",
+            "a2dp-sink"
+        ),
+    );
+    let sinks = parse_pw_dump(dump.as_bytes()).unwrap();
+    assert!(
+        sinks.iter().all(|s| s.id.as_str() != INTERNAL),
+        "an ambiguous name is dropped: {sinks:?}"
+    );
+    let default = sinks
+        .iter()
+        .find(|s| s.id.as_str().starts_with("bluez"))
+        .unwrap()
+        .clone();
+    let (chosen, out) = soos_ring::choose_sink(&default, &sinks);
+    assert_eq!(chosen.id, default.id);
+    assert_eq!(out, soos_ring::RingOutput::DefaultOutput);
+}
+
+/// T-8: the same numeric id on two nodes is ambiguous too.
+#[test]
+fn test_rng_duplicate_node_id_is_never_the_internal_sink() {
+    let dump = format!(
+        "[{},{}]",
+        node_json(89, INTERNAL, "pci", "analog-stereo"),
+        node_json(
+            89,
+            "alsa_output.usb-Evil-00.analog-stereo",
+            "usb",
+            "analog-stereo"
+        ),
+    );
+    let sinks = parse_pw_dump(dump.as_bytes()).unwrap();
+    assert!(
+        sinks.iter().all(|s| s.class != SinkClass::InternalAnalog),
+        "two nodes with one id: neither is trusted as internal: {sinks:?}"
+    );
+}

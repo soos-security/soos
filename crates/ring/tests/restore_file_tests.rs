@@ -217,6 +217,38 @@ fn test_rng_recover_discards_old_or_malformed_file() {
     type Corrupt = Box<dyn Fn(&Path)>;
     let cases: Vec<(&str, Corrupt)> = vec![
         (
+            "muted as a string",
+            Box::new(|p| rewrite_json(p, |v| v["muted"] = "false".into())),
+        ),
+        (
+            "unknown extra field",
+            Box::new(|p| rewrite_json(p, |v| v["extra"] = 1.into())),
+        ),
+        (
+            "sink_name with NUL",
+            Box::new(|p| rewrite_json(p, |v| v["sink_name"] = "a\u{0}b".into())),
+        ),
+        (
+            "sink_name with a space",
+            Box::new(|p| rewrite_json(p, |v| v["sink_name"] = "a b".into())),
+        ),
+        (
+            "sink_name non-ASCII",
+            Box::new(|p| rewrite_json(p, |v| v["sink_name"] = "caf\u{e9}".into())),
+        ),
+        (
+            "saved_unix_s u64::MAX",
+            Box::new(|p| rewrite_json(p, |v| v["saved_unix_s"] = u64::MAX.into())),
+        ),
+        (
+            "saved_unix_s zero",
+            Box::new(|p| rewrite_json(p, |v| v["saved_unix_s"] = 0.into())),
+        ),
+        (
+            "saved_unix_s negative",
+            Box::new(|p| rewrite_json(p, |v| v["saved_unix_s"] = (-5).into())),
+        ),
+        (
             "garbage",
             Box::new(|p| fs::write(p, b"not json at all").unwrap()),
         ),
@@ -596,4 +628,152 @@ fn test_rng_file_written_before_force_level() {
         rig.restore.path().exists(),
         "the record stays on disk while ringing"
     );
+}
+
+/// T-3 (audit constraint 16): a level outside the bounds is never written back. The record is
+/// produced through `persist` so the test does not depend on the JSON shape of `Level`; a
+/// writer that refuses such a record is also correct.
+#[test]
+fn test_rng_recover_discards_out_of_bounds_levels() {
+    use soos_ring::{MAX_CHANNELS, MAX_LEVEL_MILLI};
+    // Baseline: a valid record round-trips (so a refusal below is about the level).
+    let dir = tempfile::tempdir().unwrap();
+    let rf = file_in(dir.path());
+    rf.persist(&record(NOW)).unwrap();
+    assert!(rf.load(NOW).unwrap().is_some());
+    let bad: Vec<(&str, Level)> = vec![
+        (
+            "above MAX_LEVEL_MILLI",
+            Level::Uniform {
+                milli: MAX_LEVEL_MILLI + 1,
+            },
+        ),
+        ("u32::MAX", Level::Uniform { milli: u32::MAX }),
+        (
+            "too many channels",
+            Level::PerChannel(vec![100; MAX_CHANNELS + 1]),
+        ),
+        ("no channel", Level::PerChannel(Vec::new())),
+        (
+            "channel above max",
+            Level::PerChannel(vec![MAX_LEVEL_MILLI + 1]),
+        ),
+    ];
+    for (label, level) in bad {
+        let dir = tempfile::tempdir().unwrap();
+        let rf = file_in(dir.path());
+        let mut r = record(NOW);
+        r.level = level;
+        if rf.persist(&r).is_err() {
+            continue;
+        }
+        let (mut sink, handle) = mock();
+        assert_eq!(
+            rf.recover(&mut sink, NOW),
+            RecoverOutcome::Discarded,
+            "{label}"
+        );
+        assert!(
+            restore_calls(&handle).is_empty(),
+            "{label}: nothing is written"
+        );
+    }
+}
+
+/// T-3: the extreme wall-clock values never panic (checked arithmetic around `now`).
+#[test]
+fn test_rng_recover_extreme_now_does_not_panic() {
+    for now in [0, 1, 3_599, 3_600, u64::MAX - 1, u64::MAX] {
+        let dir = tempfile::tempdir().unwrap();
+        let rf = file_in(dir.path());
+        rf.persist(&record(now)).unwrap();
+        let (mut sink, _handle) = mock();
+        let _ = rf.recover(&mut sink, now);
+        let dir = tempfile::tempdir().unwrap();
+        let rf = file_in(dir.path());
+        rf.persist(&record(u64::MAX)).unwrap();
+        let _ = rf.recover(&mut sink, now);
+    }
+}
+
+/// Runs `f` on a thread and fails instead of hanging.
+fn bounded<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("{what} hung"))
+}
+
+/// T-4 (constraint 15): a socket or a directory in place of the file is discarded without being
+/// opened (a FIFO or socket must never block recovery) and nothing is written.
+#[test]
+fn test_rng_recover_socket_or_directory_at_the_path_is_discarded() {
+    for kind in ["socket", "directory", "fifo-like regular dir"] {
+        let dir = tempfile::tempdir().unwrap();
+        let rf = file_in(dir.path());
+        let path = rf.path();
+        let _listener = match kind {
+            "socket" => Some(std::os::unix::net::UnixListener::bind(&path).unwrap()),
+            _ => {
+                fs::create_dir(&path).unwrap();
+                None
+            }
+        };
+        let (mut sink, handle) = mock();
+        let outcome = bounded(kind, move || rf.recover(&mut sink, NOW));
+        assert_eq!(outcome, RecoverOutcome::Discarded, "{kind}");
+        assert!(restore_calls(&handle).is_empty(), "{kind}");
+    }
+}
+
+/// T-4 (constraint 17): orphan cleanup deletes only `soos-ring-restore.json.<digits>.<digits>.tmp`
+/// regular files of the expected uid and leaves every lookalike alone.
+#[test]
+fn test_rng_orphan_cleanup_leaves_lookalikes_symlinks_and_foreign_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("soos-ring-restore.json.77.1.tmp");
+    let lookalikes = [
+        "soos-ring-restore.json.tmp",
+        "soos-ring-restore.json.abc.def.tmp",
+        "soos-ring-restore.json.1.tmp",
+        "soos-ring-restore.json.1.2.3.tmp",
+        "soos-ring-restore.json.1.2.tmp.bak",
+        "xsoos-ring-restore.json.1.2.tmp",
+        "soos-ring-restore.json..tmp",
+    ];
+    fs::write(&real, b"x").unwrap();
+    for name in lookalikes {
+        fs::write(dir.path().join(name), b"x").unwrap();
+    }
+    let target = dir.path().join("target");
+    fs::write(&target, b"x").unwrap();
+    let link = dir.path().join("soos-ring-restore.json.88.1.tmp");
+    symlink(&target, &link).unwrap();
+    let sub = dir.path().join("soos-ring-restore.json.99.1.tmp");
+    fs::create_dir(&sub).unwrap();
+    let (mut sink, _h) = mock();
+    let _ = file_in(dir.path()).recover(&mut sink, NOW);
+    assert!(!real.exists(), "the real orphan is removed");
+    for name in lookalikes {
+        assert!(dir.path().join(name).exists(), "{name} must be left alone");
+    }
+    assert!(
+        fs::symlink_metadata(&link).is_ok(),
+        "a symlink is never followed or removed"
+    );
+    assert!(target.exists() && sub.is_dir());
+
+    // A recoverer that expects another uid owns none of these files: nothing is deleted.
+    let dir = tempfile::tempdir().unwrap();
+    let orphan = dir.path().join("soos-ring-restore.json.5.5.tmp");
+    fs::write(&orphan, b"x").unwrap();
+    let foreign = RestoreFile::in_dir(
+        dir.path().to_path_buf(),
+        dir_uid(dir.path()).wrapping_add(1),
+    );
+    let (mut sink, _h) = mock();
+    let _ = foreign.recover(&mut sink, NOW);
+    assert!(orphan.exists(), "a file of another uid is left alone");
 }

@@ -160,3 +160,17 @@ fn test_rng_pulse_argv_builders() {
         ])
     );
 }
+
+/// T-8 (constraint 12): two Pulse sinks with the same `Name:` are ambiguous and both dropped.
+#[test]
+fn test_rng_pulse_duplicate_sink_name_is_dropped() {
+    let one = "Sink #1\n\tName: alsa_output.pci-0000_00_1f.3.analog-stereo\n\tProperties:\n\t\tdevice.bus = \"pci\"\n\t\tdevice.profile.name = \"analog-stereo\"\n\n";
+    let two = "Sink #2\n\tName: alsa_output.pci-0000_00_1f.3.analog-stereo\n\tProperties:\n\t\tdevice.bus = \"usb\"\n\n";
+    let sinks = parse_list_sinks(format!("{one}{two}").as_bytes()).unwrap();
+    assert!(
+        sinks
+            .iter()
+            .all(|s| s.id.as_str() != "alsa_output.pci-0000_00_1f.3.analog-stereo"),
+        "{sinks:?}"
+    );
+}

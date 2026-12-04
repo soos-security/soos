@@ -876,3 +876,62 @@ fn test_rng_ring_end_reason_variants_are_distinct() {
         }
     }
 }
+
+/// T-5 (constraints 2 to 4): after the supervisor thread died on a panic, the phase is `Idle`
+/// (never `Ringing`), a start answers `SupervisorGone` within a bound, and `stop`, `shutdown` and
+/// `Drop` neither panic nor hang.
+#[test]
+fn test_rng_after_a_supervisor_panic_everything_stays_safe() {
+    let rig = rig();
+    rig.start_ok(100, 120);
+    rig.handle.panic_on(Op::ReadLevel);
+    rig.clock
+        .advance(Duration::from_millis(REASSERT_INTERVAL_MS));
+    wait_until("restore after the panic", || {
+        rig.handle.level_of(INTERNAL_NAME).unwrap() == original()
+    });
+    wait_until("phase Idle after the panic", || {
+        rig.sup.phase() == RingPhase::Idle
+    });
+    let sup = Arc::clone(&rig.sup);
+    let r = within("a start after the panic", move || sup.start(req(100, 30)));
+    assert_eq!(r, Err(RingError::SupervisorGone));
+    let sup = Arc::clone(&rig.sup);
+    within("stop and shutdown after the panic", move || {
+        sup.stop(EndReason::Stopped);
+        sup.stop(EndReason::Shutdown);
+        let _ = sup.shutdown(Duration::from_millis(200));
+        sup.phase()
+    });
+    assert_eq!(rig.sup.phase(), RingPhase::Idle);
+    assert!(!rig.handle.playback_alive());
+    let Rig { sup, dir, .. } = rig;
+    within("dropping a dead supervisor", move || drop(sup));
+    drop(dir);
+}
+
+/// T-9 (constraint 7): once a stop or the closing latch is pending, a dead playback is not
+/// restarted.
+#[test]
+fn test_rng_no_playback_restart_once_a_stop_or_closing_is_pending() {
+    for closing in [false, true] {
+        let rig = rig();
+        rig.start_ok(100, 120);
+        assert_eq!(rig.handle.playback_starts(), 1);
+        rig.handle.kill_playback();
+        if closing {
+            let _ = rig.sup.shutdown(Duration::ZERO);
+        } else {
+            rig.sup.stop(EndReason::Stopped);
+        }
+        rig.clock
+            .advance(Duration::from_millis(REASSERT_INTERVAL_MS));
+        rig.settle();
+        assert_eq!(
+            rig.handle.playback_starts(),
+            1,
+            "closing {closing}: no new start_playback while ending"
+        );
+        assert_eq!(rig.level(INTERNAL_NAME), original());
+    }
+}

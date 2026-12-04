@@ -353,3 +353,54 @@ fn test_rng_spawn_missing_binary_is_an_error() {
     ));
     assert!(r.is_err());
 }
+
+/// T-6 (constraint 11): a query tool whose backgrounded child keeps stdout open still returns by
+/// the deadline (no blocking on EOF), and a tool that floods stderr does not block.
+#[test]
+fn test_rng_spawn_returns_when_a_descendant_holds_stdout_open() {
+    let _guard = SPAWN_LOCK.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let flag = dir.path().join("keep-running");
+    fs::write(&flag, b"x").unwrap();
+    let body = format!(
+        "#!/bin/sh\n( while [ -e {} ]; do :; done ) &\necho hi\nexit 0\n",
+        flag.display()
+    );
+    let script = make_file(dir.path(), "grandchild.sh", 0o755, &body);
+    let started = Instant::now();
+    let r = run_tool(&spec(
+        script,
+        ToolClass::Query { max_bytes: 1024 },
+        dir.path(),
+        Duration::from_millis(500),
+    ));
+    let elapsed = started.elapsed();
+    fs::remove_file(&flag).unwrap();
+    assert!(
+        elapsed < Duration::from_secs(8),
+        "run_tool must not wait for the descendant to close stdout: {elapsed:?}"
+    );
+    assert!(
+        matches!(&r, Ok(out) if out == b"hi\n") || r == Err(AudioError::Timeout),
+        "bounded result, never a hang or another error: {r:?}"
+    );
+}
+
+#[test]
+fn test_rng_spawn_query_with_noisy_stderr_does_not_block() {
+    let _guard = SPAWN_LOCK.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let body = "#!/bin/sh\ni=0\nwhile [ $i -lt 3000 ]; do echo 0123456789012345678901234567890123456789012345678901234567890123 >&2; i=$((i+1)); done\necho ok\n";
+    let script = make_file(dir.path(), "stderr.sh", 0o755, body);
+    let r = run_tool(&spec(
+        script,
+        ToolClass::Query { max_bytes: 1024 },
+        dir.path(),
+        Duration::from_secs(10),
+    ));
+    assert_eq!(
+        r,
+        Ok(b"ok\n".to_vec()),
+        "192 KB on stderr must not fill a pipe"
+    );
+}
