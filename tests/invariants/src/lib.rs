@@ -4322,3 +4322,8 @@ mod build_loop_contract;
 /// AI/architect_spec_face_service_scope.md).
 #[cfg(all(test, unix))]
 mod face_service_scope_contract;
+
+/// Presence defaults and the remote half of lost mode (GitHub #486 batch 9: findings #516,
+/// #518 and #570; owner rulings of 2026-12-03; matrix DPRS02-7, DPRSC01-1, RMCLM-3).
+#[cfg(all(test, unix))]
+mod presence_defaults_contract;

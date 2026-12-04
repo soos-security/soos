@@ -229,6 +229,11 @@ impl BiometricStore {
         Self::new(DEFAULT_BIOMETRICS_DIR, key)
     }
 
+    /// The store directory (for the sibling per-user marker files of `crate::presence`).
+    pub(crate) fn base_dir_path(&self) -> &Path {
+        &self.base_dir
+    }
+
     /// Computes the absolute path for a user's biometric template file,
     /// verifying that the path is not a symlink.
     pub fn template_path(&self, uid: u32) -> Result<PathBuf, BiometricStoreError> {

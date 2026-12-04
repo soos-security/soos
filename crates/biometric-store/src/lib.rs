@@ -9,6 +9,7 @@
 pub mod crypto;
 pub mod error;
 pub mod keys;
+pub mod presence;
 pub mod rekey;
 pub mod sealing;
 pub mod store;
@@ -24,6 +25,7 @@ pub use keys::{
     key_lock_path, rotation_pending, staged_key_path, KeyLock, KEY_LOCK_FILE_NAME,
     STAGED_KEY_SUFFIX,
 };
+pub use presence::PRESENCE_OFF_SUFFIX;
 pub use rekey::{
     rekey_template_store, rekey_template_store_with, KeyRotationReport, PlainKeyCustody,
     RotationKeyCustody,

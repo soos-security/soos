@@ -2908,7 +2908,40 @@ ensure_soos_conf_dir() {
     fi
 }
 
+# True when the selected profile lists the with-pam-u2f-2fa feature (a security key required at
+# the lock screen; security review 2026-11-10, DPRSC-01 / GitHub #518). The selection is read
+# from <sysconfdir>/authselect/authselect.conf, the file the tool itself keeps (profile id on
+# the first line, one feature per following line): setup never runs the tool (contract SET3),
+# an absent or unreadable file is "no", and the warning is advice, never a gate and never a
+# name-based scan of the PAM stacks (owner ruling: that heuristic over-refuses hosts that use
+# U2F only for sudo).
+authselect_has_u2f_2fa() {
+    local conf="${SYSCONFDIR}/authselect/authselect.conf"
+    [[ -f "${conf}" && ! -L "${conf}" ]] || return 1
+    local line count=0
+    # Bounded read: at most 64 lines, the real file has a handful.
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        count=$((count + 1))
+        [[ "${count}" -le 64 ]] || return 1
+        [[ "${line//[$' \t\r']/}" == "with-pam-u2f-2fa" ]] && return 0
+    done < "${conf}" 2>/dev/null
+    return 1
+}
+
+# Presence auto-unlock does not run the locker's own auth modules: say so, at the moment the
+# user chooses it, when the host requires a security key there.
+presence_second_factor_warning() {
+    [[ "$(presence_requested)" == on ]] || return 0
+    authselect_has_u2f_2fa || return 0
+    warn "presence: ${SYSCONFDIR}/authselect/authselect.conf lists with-pam-u2f-2fa, but presence auto-unlock does not run the lock screen's own auth modules, a second factor included: a verified face alone unlocks a locked session for every user who opted in. Leave presence off for accounts that rely on the security key at the lock screen (soos-enroll presence off --username <user>, or ./scripts/setup.sh --presence off)."
+}
+
 phase_presence() {
+    phase_presence_flag || return $?
+    presence_second_factor_warning
+}
+
+phase_presence_flag() {
     if [[ -L "${PRESENCE_FLAG}" ]]; then
         error "${PRESENCE_FLAG} is a symbolic link; refusing to follow it"
         return 1
@@ -3167,6 +3200,8 @@ phase_enrollment() {
     fi
     if [[ "${rc}" -eq 0 ]]; then
         printf '[DONE] enrollment: %s enrolled\n' "${TARGET_USER}"
+        # GitHub #516: a new enrollment starts with presence auto-unlock off for that account.
+        info "Presence auto-unlock is off for the new enrollment of ${TARGET_USER}; to turn it on: sudo ${ENROLL_BIN} presence on --username ${TARGET_USER} (it does not run the lock screen's own auth modules, a second factor included)."
     else
         ENROLL_FAILED=true
         printf '[FAIL] enrollment: retry at the PC, in front of the camera: %s\n' "$(enroll_command)"

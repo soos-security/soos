@@ -249,8 +249,9 @@ fn run_task(store: &BiometricStore, task: StoreTask) -> StoreTaskOutcome {
     match task {
         StoreTask::Enroll(template) => StoreTaskOutcome::Enrolled {
             uid: template.uid,
+            // GitHub #516: a new enrollment defaults to presence auto-unlock off.
             result: store
-                .enroll(&template)
+                .enroll_with_presence_default(&template)
                 .map_err(|e| StoreTaskError::from(&e)),
         },
         StoreTask::Delete { uid } => StoreTaskOutcome::Deleted {

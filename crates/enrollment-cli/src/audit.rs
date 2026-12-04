@@ -39,6 +39,10 @@ pub enum TemplateAuditOp {
     Import,
     /// Deletion of a template.
     Delete,
+    /// The user opted in to presence auto-unlock (`soos-enroll presence on`, GitHub #516).
+    PresenceOn,
+    /// The user opted out of presence auto-unlock (`soos-enroll presence off`, GitHub #516).
+    PresenceOff,
 }
 
 impl TemplateAuditOp {
@@ -49,6 +53,8 @@ impl TemplateAuditOp {
             Self::Enroll => "enroll",
             Self::Import => "import",
             Self::Delete => "delete",
+            Self::PresenceOn => "presence-on",
+            Self::PresenceOff => "presence-off",
         }
     }
 }
@@ -103,6 +109,8 @@ pub fn format_journal_record(record: &TemplateAuditRecord) -> String {
         TemplateAuditOp::Enroll | TemplateAuditOp::Import if record.replaced => "replaced",
         TemplateAuditOp::Enroll | TemplateAuditOp::Import => "created",
         TemplateAuditOp::Delete => "deleted",
+        TemplateAuditOp::PresenceOn => "opted in to presence unlock",
+        TemplateAuditOp::PresenceOff => "opted out of presence unlock",
     };
     let account = record.account.as_deref().map(single_line);
     let mut message = format!(
