@@ -90,7 +90,7 @@ logging is initialized; a warning names the key, never its value.
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `enabled` | bool | `false` | Strictly opt-in. When set, the daemon seals a snapshot for an admitted `PasswordFailed` event (reason `PasswordFailed:<service>`, the sanitized PAM service, GitHub #529; such captures leave the last `cap / 5` slots of the per-UID and of the global daily cap, defaults 2 and 20, to `PadFailed`; `Docs/IPC_PROTOCOL.md` §11 lists the admission rules) and for every `Auth` request vetoed as a presentation attack (reason `PadFailed`, the capture that triggered the veto, one per request, written on the blocking pool after the `Deny` / `PadFailed` response is rendered; GitHub #261). A `PasswordFailed` snapshot can only be captured while the camera is already producing frames: for about `idle_timeout_secs` (default 10 s) after the last `Auth` request the camera stays warm, so a password failure in that window gets a frame; once the camera has gone idle, the event is still recorded but no frame can be sealed (review EVID-03, GitHub #530 — documented here as the accepted minimal mitigation; waking the camera from the event itself is deliberately not done, as that would let any `soos`-group peer of the target UID covertly switch the camera on). Since review PPHY-03 (GitHub #571, remediation batch 8), the per-UID daily cap no longer refuses outright once full: it evicts the oldest entry of an evictable class first (`soos-evidence-store`'s `SnapshotClass::{Observed, Telemetry}` ring, `Docs/EVIDENCE_STORE_CRATE.md` §"Per-class eviction"), so covering the camera to burn the quota on `PasswordFailed` frames of nothing no longer costs the presentation-attack snapshot that matters once the lens is uncovered. |
+| `enabled` | bool | `false` | Strictly opt-in. When set, the daemon seals a snapshot for an admitted `PasswordFailed` event (reason `PasswordFailed:<service>`, the sanitized PAM service, GitHub #529; such captures leave the last `cap / 5` slots of the per-UID and of the global daily cap, defaults 2 and 20, to `PadFailed`; `Docs/IPC_PROTOCOL.md` §11 lists the admission rules) and for every `Auth` request vetoed as a presentation attack (reason `PadFailed`, the capture that triggered the veto, one per request, written on the blocking pool after the `Deny` / `PadFailed` response is rendered; GitHub #261). A `PasswordFailed` snapshot can only be captured while the camera is already producing frames: for about `idle_timeout_secs` (default 10 s) after the last camera activity the camera stays warm, so a password failure in that window gets a frame; once the camera has gone idle, the event is still recorded but no frame can be sealed. **Known limitation (review EVID-03, GitHub #530, closed by this documentation on the owner ruling of 2026-12-03): an intruder who waits for the camera to go cold before submitting a wrong password evades `PasswordFailed` evidence capture.** Waking the camera from the event itself is deliberately not done, as that would destroy the property that an event cannot switch the camera on, and the event socket accepts events from any `soos`-group peer for its own UID (`Docs/EVIDENCE_STORE_CRATE.md` §Known Limitation). Since review PPHY-03 (GitHub #571, remediation batch 8), the per-UID daily cap no longer refuses outright once full: it evicts the oldest entry of an evictable class first (`soos-evidence-store`'s `SnapshotClass::{Observed, Telemetry}` ring, `Docs/EVIDENCE_STORE_CRATE.md` §"Per-class eviction"), so covering the camera to burn the quota on `PasswordFailed` frames of nothing no longer costs the presentation-attack snapshot that matters once the lens is uncovered. |
 | `base_dir` | path | `/var/lib/soos/evidence` | `0700 root:root`. |
 | `key_path` | path | `/var/lib/soos/evidence.key` | Evidence encryption key, loaded or created only when `enabled` is set (GitHub #312): a disabled store never touches it, so a missing key means evidence was never enabled. |
 | `retention_days` | integer | `7` | Snapshots older than this are purged: at startup, every hour, after every write and after a refused write, even while `enabled` is off (GitHub #528). |
@@ -115,14 +115,16 @@ logging is initialized; a warning names the key, never its value.
 #### `[pipeline.face_backoff]` (escalating per-UID presentation-attack back-off, GitHub #507, remediation batch 8)
 
 An additive mechanism layered on top of `[pipeline.rate_limit]`, keyed on a dimension that
-rate limit never sees — presentation-attack vetoes — rather than on raw attempt count. The
-numeric `[pipeline.rate_limit] max_attempts` budget above is an open owner decision
-(`AI/DECISIONS.md` ADR 2026-10-02 item (8) / risk (b)) and is **not** changed by this section;
-every key below is new and optional, every default preserves the pre-batch-8 behaviour of
-"never lock the owner out" while bounding repeated presentation-attack trials. Shared by the
-PAM `Auth` path and the presence worker: a spoof veto on either path escalates the same
-per-UID cool-down, persisted at `/var/lib/soos/state/face-backoff.state` (mode `0600`) so a
-reboot does not reset it.
+rate limit never sees — presentation-attack vetoes — rather than on raw attempt count. It is
+**on by default**: the owner ruled on 2026-12-03 (`AI/DECISIONS.md` ADR 2026-12-03 "Face
+Back-off Enabled by Default, Ending in Password Required") that the escalation stays enabled and
+ends in "password required"; the numeric `[pipeline.rate_limit] max_attempts` budget above
+(ADR 2026-10-02 item (8) / risk (b)) is unchanged and the escalation sits on top of it. Every
+key below is optional. Shared by the PAM `Auth` path and the presence worker: a spoof veto on
+either path escalates the same per-UID state, persisted at
+`/var/lib/soos/state/face-backoff.state` (mode `0600`) so neither a reboot nor a daemon restart
+resets it. Only presentation-attack vetoes count: never a non-match, a no-face capture, an
+empty-room presence scan or a passer-by (fix-design caveat `G202-01`).
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
@@ -131,6 +133,7 @@ reboot does not reset it.
 | `max_cooldown_secs` | integer (s) | `900` | Upper bound of one cool-down. Must be at least `base_cooldown_secs`. Range `base..=86400`. |
 | `decay_secs` | integer (s) | `3600` | Quiet period after which a UID's veto counter is forgotten. Must be at least `1`. Range `60..=604800`. |
 | `max_tracked_uids` | integer | `1024` | Maximum UIDs tracked at once; the least recently vetoed UID not currently cooling down is evicted at capacity. Must be at least `1`. Range `1..=65536`. |
+| `password_required_vetoes` | integer | `7` | Charged vetoes (vetoes beyond `free_vetoes`) after which the UID leaves the cool-down ladder for the terminal **password required** state: face is refused with no expiry and no decay (the 10th veto with the default 3 free ones) until a root peer reports a password success (below). Must be at least `1` (`0` is refused at load, never a silent "off"). |
 
 Escalation at the defaults: vetoes 1–3 free, veto 4 costs 30 s, 5 costs 60 s, 6 costs 120 s, 7
 costs 240 s, 8 costs 480 s, 9 and beyond cost the 900 s cap — about 4 trials per hour at
@@ -148,6 +151,40 @@ read, the gate fails closed — the `Auth` is answered `Unavailable`/`InternalEr
 (`PAM_IGNORE`, the password still works) and the presence tick is skipped as
 `clock_unavailable` — and a veto is stamped with the instant the gate read when a later read
 fails, never with `0` (where it would decay at once).
+
+**Terminal state: password required (owner ruling of 2026-12-03, GitHub #507).** After
+`password_required_vetoes` charged vetoes (the 10th veto at the defaults, roughly 30 + 60 + 120 +
+240 + 480 + 900 s of cool-downs into an attack) the cool-down no longer expires: every `Auth`
+request is answered `ProtocolError`/`RateLimited` (`PAM_IGNORE`, the password still works) and
+presence skips the owner as `face_backoff`, with no camera wake, until the state is reset. The
+state is never forgotten by decay, never evicted at capacity and survives a restart. What an
+existing install now experiences: an owner whose face is never presented as an attack sees no
+change; a UID that collects 10 spoof vetoes (for example a person holding up a phone replay at a
+locked laptop) must type its password once, which clears the state when the reset reaches the
+daemon.
+
+**The reset** is a `PasswordSucceeded` event (`Docs/IPC_PROTOCOL.md` §11) that the daemon
+honours **only from a root peer** (`SO_PEERCRED` UID 0) and only for the UID it names; an
+unprivileged peer, even one naming its own UID, resets nothing, because a reset any peer can send
+is forgeable (`G202-01`). `pam_soos.so` sends it from `pam_sm_setcred(PAM_ESTABLISH_CRED)` when
+the stack authenticated the user without a soos `Allow`, so it covers `sudo`, `su`, `login`,
+display managers and polkit helpers, which run as a root peer. **Limitation (accepted by the
+ruling)**: an unprivileged lock screen (`hyprlock`, `swaylock`) is a non-root peer, so a password
+typed there does not reset the state; the next `sudo`, TTY login or display-manager login does.
+Until then the lock screen keeps asking for the password, which is what "password required"
+means. Setting `password_required_vetoes` very high keeps the time-bounded ladder only.
+
+**Per-lock-period cap and summary on the presence path (GitHub #515, owner ruling of
+2026-12-03).** Independently of the persisted state, presence stops scanning a lock period after
+`PRESENCE_MAX_SPOOF_VETOES_PER_LOCK` (5, `crates/daemon/src/presence/period.rs`, not
+configurable) presentation-attack vetoes in that period (tick skipped as `period_veto_cap`, no
+camera wake, no attempt, no PAD trial): the password is required until the session is locked
+again. Only vetoes count, never a non-match or an empty room. Each lock period also logs a
+rate-limited summary (`Presence lock period summary`: `uid`, `spoof_vetoes`, `no_matches`,
+`capped`, `ended`; `warn` when a veto was seen, otherwise `info`): at the scan that reaches the
+cap, at most once per `PRESENCE_SUMMARY_INTERVAL_MS` (5 min) while counts change, and once when
+the period ends. It carries counts only: no embedding, frame, score or user name, and presence
+evidence is still never sealed (ADR 2026-10-02 decision (9)).
 
 ### 1.5 `[preview]` (camera preview for `soos-gui` and `soos-remote`, GitHub #143, #345)
 

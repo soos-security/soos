@@ -81,6 +81,15 @@ pub enum EventKind {
     /// Password authentication attempt failed.
     /// Potentially triggers anti-intrusion evidence capture (opt-in).
     PasswordFailed = 0,
+    /// A non-face credential was accepted for the target user (sent by the PAM module's
+    /// `pam_sm_setcred` when this transaction authenticated without a soos `Allow`).
+    ///
+    /// Resets the escalating face back-off of `uid` (GitHub #507, owner ruling of
+    /// 2026-12-03). The daemon honours it **only from a root peer** (`SO_PEERCRED` UID 0): a
+    /// reset any peer can send is forgeable (caveat `G202-01`). A daemon older than this
+    /// change fails to decode it and drops the connection, which only keeps face refused
+    /// (fail closed).
+    PasswordSucceeded = 1,
 }
 
 /// Authentication request payload sent by the PAM module.

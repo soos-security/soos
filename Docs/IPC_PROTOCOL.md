@@ -65,6 +65,7 @@ Requests and events share the socket and the framing. Since GitHub #204, every c
 | `RequestKind::LockState` | 3 |
 | `RequestKind::LostMode` | 4 |
 | `EventKind::PasswordFailed` | 0 |
+| `EventKind::PasswordSucceeded` | 1 |
 | `Verdict::Allow` | 0 |
 | `Verdict::Deny` | 1 |
 | `Verdict::Unavailable` | 2 |
@@ -141,7 +142,7 @@ The guard applies to every verdict (an expired `Deny` also degrades to the gener
 ### `Event`
 Best-effort telemetry notification sent by PAM following password failures:
 - `version: u8`: Protocol version (must be 1).
-- `kind: EventKind`: `PasswordFailed`.
+- `kind: EventKind`: `PasswordFailed` (0) or `PasswordSucceeded` (1, GitHub #507: a non-face credential was accepted; honoured only from a root peer, see §11).
 - `request_id: Option<RequestId>`: Related authentication request if applicable.
 - `uid: Option<u32>`: Target POSIX user ID whose authentication failed, if known.
 - `service: String`: PAM service name.
@@ -354,6 +355,10 @@ Constants live in `crates/daemon/src/limits.rs` (`DEFAULT_*`, `EVENT_RATE_MAX_TR
 3. An admitted connection serves requests until the client closes it, it stays idle past `connection_timeout`, `max_requests_per_connection` requests were served, or `max_connection_lifetime` has elapsed (checked before each read, so the worst-case lifetime is the cap plus one request/response cycle).
 4. An `Auth` request is one-shot: the daemon closes the connection right after writing its `Response` (the PAM client already drops it). `Status`, `PreviewFrame` and events may share one connection within the caps; `soos-gui` reconnects transparently (200 ms) when the daemon closes its preview connection.
 
+### `PasswordSucceeded` event (face back-off reset, GitHub #507)
+
+`EventKind::PasswordSucceeded` ends the terminal "password required" state of the escalating face back-off (`Docs/DAEMON.md` §1.4 `[pipeline.face_backoff]`). `ConnectionDispatcher::apply_password_succeeded` honours it **only from a root peer** (kernel `SO_PEERCRED` UID 0) and only for the UID the event names in `uid`: a reset signal any peer can send is forgeable (caveat `G202-01`), and an unprivileged peer, even one naming its own UID, is exactly the attacker the escalation exists to stop, so it is ignored (`debug` log, no response, no quota, no evidence). An event without `uid` resets nothing. The event carries no credential and no secret; it consumes none of the `PasswordFailed` quota and never captures a snapshot. The PAM module sends it from `pam_sm_setcred(PAM_ESTABLISH_CRED)` when the process did not obtain a soos `Allow` for that user in the same transaction (`Docs/PAM_MODULE.md` §3), bounded by the same 20 ms budget as every event. A daemon older than this change cannot decode kind `1` and drops the connection, which only keeps face refused (fail closed).
+
 ### `PasswordFailed` event quota
 
 `EventKind::PasswordFailed` events go through `soos_daemon::event_gate::EventGate` (GitHub #511, #514, #529; ADR 2026-11-20), in this order: with evidence enabled, a missing camera capture drops the event before any quota is consumed; an event of a remote-login service (`sshd`, `dropbear`, `cockpit`, `xrdp-sesman`, `remote`) never captures and consumes nothing; the target UID is authorized against the kernel peer UID (GitHub #175): a root peer (sudo, su, login, gdm-session-worker, polkit-agent-helper-1) may report for any UID, any other peer only for itself (`uid` absent or equal to its `SO_PEERCRED` UID); the quota (`soos_policy::RateLimiter` sliding windows, 256 tracked keys each) is counted per PAM service (16 limiters plus one shared overflow) and per target UID for root peers, and per account for other peers (one key for every subordinate UID); finally an unprivileged peer must own a local seat session. A dropped event logs a throttled `warn` with `peer_uid` and a value-free reason code, and no camera snapshot is taken. The snapshot reason is `PasswordFailed:<service>` (service reduced to `[A-Za-z0-9._-]`, at most 64 bytes). Events carry no response, so nothing changes on the wire.
@@ -371,7 +376,7 @@ u32 BE length | postcard(Request | Event) | message_tag:u8
 | Tag | Constant | Message |
 |---|---|---|
 | `0xA0` | `MESSAGE_TAG_REQUEST` | `Request` (`Auth`, `Status`, `PreviewFrame`, `LockState`) |
-| `0xA1` | `MESSAGE_TAG_EVENT` | `Event` (`PasswordFailed`) |
+| `0xA1` | `MESSAGE_TAG_EVENT` | `Event` (`PasswordFailed`, `PasswordSucceeded`) |
 
 `encode_request` / `encode_event` produce tagged frames (bounded by `MAX_MESSAGE_SIZE`, trailer included); `pam_soos.so`, `soos-admin` (`status`, `test-pam`) and `soos-gui` (preview) use them. Responses are unchanged.
 

@@ -1000,6 +1000,46 @@ impl ConnectionDispatcher {
         }
     }
 
+    /// Applies a `PasswordSucceeded` event: forgets the escalating face back-off of the
+    /// event's target UID, terminal "password required" state included (GitHub #507, owner
+    /// ruling of 2026-12-03). Returns whether an entry was reset.
+    ///
+    /// Accepted **only from a root peer** (`peer_uid == 0`, the kernel `SO_PEERCRED` UID) and
+    /// only for the UID the event names: a reset any peer can send is forgeable (caveat
+    /// `G202-01`), and an unprivileged peer is exactly the attacker the escalation exists to
+    /// stop. The event carries no credential: a PAM module reports that a non-face
+    /// credential was accepted, never the credential.
+    pub async fn apply_password_succeeded(&self, peer_uid: u32, event: &Event) -> bool {
+        if event.kind != EventKind::PasswordSucceeded {
+            return false;
+        }
+        if peer_uid != 0 {
+            debug!(
+                peer_uid,
+                "Ignoring a back-off reset report from an unprivileged peer"
+            );
+            return false;
+        }
+        let Some(target_uid) = event.uid else {
+            debug!("Ignoring a back-off reset report without a target UID");
+            return false;
+        };
+        let store = Arc::clone(&self.face_backoff);
+        // The encoded state does not depend on the clock; a failed read must not block a
+        // reset (it only relaxes a refusal the owner earned back with a password).
+        let now_unix_ns = self.unix_now_nanos().unwrap_or(0);
+        let reset = tokio::task::spawn_blocking(move || store.reset(target_uid, now_unix_ns)).await;
+        if matches!(reset, Ok(true)) {
+            info!(
+                target_uid,
+                "Face back-off reset after a password success from a root peer"
+            );
+            true
+        } else {
+            false
+        }
+    }
+
     async fn handle_event(
         &self,
         account: PeerAccount,
@@ -1016,6 +1056,10 @@ impl ConnectionDispatcher {
                 );
             });
             return Err(DaemonError::Protocol("Unsupported event version".into()));
+        }
+        if event.kind == EventKind::PasswordSucceeded {
+            self.apply_password_succeeded(peer_uid, &event).await;
+            return Ok(());
         }
         if event.kind != EventKind::PasswordFailed {
             return Ok(());
@@ -1581,13 +1625,17 @@ impl ConnectionDispatcher {
                 vetoes,
             } = self.face_backoff.check(req.uid_hint, unix_now_ns)
             {
+                let password_required = self
+                    .face_backoff
+                    .password_required(req.uid_hint, unix_now_ns);
                 self.log_rejection(|suppressed| {
                     warn!(
                         uid = req.uid_hint,
                         vetoes,
                         retry_after_ns,
+                        password_required,
                         suppressed,
-                        "Face authentication is cooling down after presentation-attack vetoes"
+                        "Face authentication is refused after presentation-attack vetoes"
                     );
                 });
                 let encoded = self.build_response(

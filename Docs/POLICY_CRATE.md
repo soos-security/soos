@@ -139,8 +139,17 @@ mechanism.
   (`crates/daemon/src/backoff_store.rs`) is the only place this state touches disk, under
   `/var/lib/soos/state/face-backoff.state` (mode `0600`), so this crate's zero-I/O contract
   (§1, the portable-macOS set) is unaffected.
-- No IPC reset exists for the cool-down: it is a time-bounded, self-decaying mechanism, not
-  a lockout, so no peer-forgeable reset signal is needed (caveat `G202-01`).
+- **Terminal "password required" state** (owner ruling of 2026-12-03, GitHub #507):
+  `FaceBackoff::with_password_required_after(n)` (default
+  `FaceBackoffConfig::DEFAULT_PASSWORD_REQUIRED_VETOES` = 7 charged vetoes, applied by the
+  daemon; a builder, not a `FaceBackoffConfig` field, so the plain `FaceBackoff::new` keeps the
+  bounded ladder) makes the `n`-th charged veto end the cool-down ladder: the entry's
+  `cooldown_until_unix_ns` becomes `u64::MAX`, `check` keeps answering `CoolingDown`,
+  `password_required(uid, now)` reports it, and the entry is exempt from decay, `prune`,
+  load-time decay and capacity eviction. `reset_uid(uid) -> bool` is the only way out; this crate
+  authorizes nothing, the daemon calls it only for a root peer's `PasswordSucceeded` event
+  (`Docs/DAEMON.md` §1.4). `with_password_required_after(0)` disables the state and drops loaded
+  terminal entries, so an operator is never held by a stale file.
 
 ```rust
 use soos_policy::{FaceBackoff, FaceBackoffConfig, BackoffDecision};
