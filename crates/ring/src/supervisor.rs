@@ -470,7 +470,7 @@ impl<S: AudioSink> Worker<S> {
                         continue;
                     }
                     if now >= ring.next_tick {
-                        self.tick(now);
+                        self.tick();
                         continue;
                     }
                     ring.deadline
@@ -681,6 +681,9 @@ impl<S: AudioSink> Worker<S> {
                 _ => EndReason::StartFailed,
             };
             self.begin_ending(reason);
+            if let Some(mut playback) = self.playback.take() {
+                playback.stop();
+            }
             self.restore_held();
         } else {
             if let Some(mut playback) = self.playback.take() {
@@ -694,11 +697,12 @@ impl<S: AudioSink> Worker<S> {
 
     // ---- ring loop --------------------------------------------------------------------------
 
-    fn tick(&mut self, now: ClockTime) {
+    fn tick(&mut self) {
         let Some(ring) = self.ring.as_mut() else {
             return;
         };
-        ring.next_tick = plus(now, Duration::from_millis(REASSERT_INTERVAL_MS));
+        // A clock jump of several intervals runs one read-back per missed interval.
+        ring.next_tick = plus(ring.next_tick, Duration::from_millis(REASSERT_INTERVAL_MS));
         let chosen = ring.chosen.clone();
         let volume = ring.volume_percent;
         let alive = self.playback.as_mut().is_some_and(|p| p.is_alive());
