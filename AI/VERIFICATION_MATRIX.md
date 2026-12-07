@@ -3586,3 +3586,22 @@ passkey assertion, audited, and with no remote way to clear it.
 | RNG16 | Candid review regression tests (spec 20.6): a start abandoned by its timed-out caller never rings later, concurrent stale probes run the tools at most once, a leftover record is restored through its own backend | `crates/ring/tests/candid_regression_tests.rs` (`candid_regression_tests::test_rng_abandoned_queued_start_never_rings`, `candid_regression_tests::test_rng_concurrent_probes_run_the_tools_at_most_once`, `candid_regression_tests::test_rng_leftover_record_is_restored_through_its_own_backend`) | ✅ Verified |
 | RNG17 | Android tour step `FIND_MY_PC` after `REMOTE_LOCK` (11 steps, 9 shared with the web tour; the Android ring button is PR 2) | `tests/invariants/src/android_tour_contract.rs` (`android_tour_contract::test_atr_s1_shared_wording_is_byte_equal_to_the_web_tour`), `android/app/src/test/java/org/soos/remote/TourControllerTest.kt` | 🟡 Implemented: the invariant is green on the host; the Android unit test `stepsAreTheIntroductionThenTheFeaturesInOrder` is CI-only (no Gradle on the NixOS host) |
 | RNG18 | Physical evidence owed before merge: R1 (the distribution `wpctl` and `pw-cat` under the unit's `MemoryDenyWriteExecute`) and R9 (a ring while a live Bluetooth or HDMI output is the default is routed to the internal speaker and restored) | none yet; to be recorded under `tests/physical/` or in the PR by the owner | ⏳ Pending hardware evidence (not verified; no automated test can prove it) |
+
+## Component: `brand-reveal` (GitHub #709, no backlog id; PR 1 `feat/logo-reveal` docs, walkthrough 293; PR 2 `soos-gui`, PR 3 web app pending)
+
+Start-up brand reveal V17 per `Docs/UI_MOTION.md` section 12 (ADR 2026-12-07 "Start-Up Brand Reveal (V17 "Pinwheel Exit") in soos-gui and the soos-remote Web App", spec `AI/architect_spec_brand_reveal.md`, prototype `Docs/prototypes/brand_reveal_prototype.html`).
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| BRV1 | ADR, `Docs/UI_MOTION.md` section 12, architect spec and self-contained prototype exist and agree (owner decisions 1 to 5 of #709) | `soos-invariants::brand_reveal_spec_contract::test_brv1_adr_records_the_owner_decisions`, `soos-invariants::brand_reveal_spec_contract::test_brv1_motion_doc_section_twelve_is_normative`, `soos-invariants::brand_reveal_spec_contract::test_brv1_spec_maps_every_matrix_row`, `soos-invariants::brand_reveal_spec_contract::test_brv1_prototype_is_self_contained_and_opens_on_v17` | ✅ Verified |
+| BRV2 | Timeline constants and step boundaries match section 12.2 | PR 2 | ⬜ Pending (PR 2) |
+| BRV3 | Star geometry: blade radius, unfold, window and rim rings without allocation per frame | PR 2 | ⬜ Pending (PR 2) |
+| BRV4 | GUI starts only after the motion preference resolves; never when reduced | PR 2 | ⬜ Pending (PR 2) |
+| BRV5 | GUI skip on click or key, event consumed | PR 2 | ⬜ Pending (PR 2) |
+| BRV6 | GUI idle budget: no repaint after the end; existing motion tests unmodified | PR 2 | ⬜ Pending (PR 2) |
+| BRV7 | `soos-brand-reveal` crate rules (forbid unsafe, no dependency, docs page, workspace trees) | PR 2 | ⬜ Pending (PR 2) |
+| BRV8 | Web asset served and embedded; CSP unchanged; recorded contract migrations | PR 3 | ⬜ Pending (PR 3) |
+| BRV9 | Web reduced motion: nothing created | PR 3 | ⬜ Pending (PR 3) |
+| BRV10 | Web skip on tap, key and page hide | PR 3 | ⬜ Pending (PR 3) |
+| BRV11 | Web truth first: overlay `aria-hidden`, app state written underneath, no state implied by step 13 | PR 3 | ⬜ Pending (PR 3) |
+| BRV12 | Owner check on the desktop (GNOME Wayland and X11) and on an iPhone, light and dark | Owner, after PR 3 | ⬜ Pending (owner device check) |

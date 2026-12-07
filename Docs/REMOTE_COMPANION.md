@@ -742,6 +742,10 @@ soos Brand Direction Applied to the `soos-remote` Web App" in `AI/DECISIONS.md`)
 - **Accessibility.** Text contrast at least 4.5:1 in both themes, a 3 px focus ring for keyboard
   focus, 48 px buttons and 44 px links, safe-area insets on all sides, reduced motion under
   `prefers-reduced-motion` (below), zoom kept.
+- **Start-up brand reveal** (GitHub #709, ADR 2026-12-07; `Docs/UI_MOTION.md` section 12): the web app will
+  copy the owner-chosen V17 sequence on every load, skippable with a tap or a key, never with
+  `prefers-reduced-motion`; it lands in PR 3 of #709 (one new asset `reveal.js`, CSP unchanged, recorded contract
+  migrations).
 - **Motion** (ADR "[2026-10-13] Motion System for soos-gui and soos-remote", normative document
   `Docs/UI_MOTION.md`; implemented by `feat/remote-motion`, GitHub #433, which merges only after the
   owner approves the prototype `Docs/prototypes/ui_motion_prototype.html`). Motion only explains a
