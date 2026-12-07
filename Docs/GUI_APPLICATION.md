@@ -489,6 +489,11 @@ passes (no "Widget rect changed id between passes" warning, no lost hover or scr
 
 ### 5.5 Motion
 
+**Start-up brand reveal** (GitHub #709, ADR 2026-12-07): the owner-chosen V17 sequence will play on every
+launch, skippable with a click or a key, never with reduced motion; the normative text is
+[`UI_MOTION.md`](UI_MOTION.md) section 12 and the implementation lands in PR 2 of #709 (new crate
+`soos-brand-reveal`, spec `AI/architect_spec_brand_reveal.md`).
+
 Motion follows [`UI_MOTION.md`](UI_MOTION.md) (ADR "[2026-10-13] Motion System for soos-gui and
 soos-remote"; GitHub #438, walkthrough 234). The tokens (durations, exits, stagger, easings, spring,
 `MAX_MOTION_DT`, `AMBIENT_REPAINT_MS`, `PORTAL_READ_DEADLINE_MS`, `RISE_PX`, `SLIDE_PX`,

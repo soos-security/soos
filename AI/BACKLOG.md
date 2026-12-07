@@ -2115,3 +2115,20 @@ The IR path only had a loose exposure/contrast/texture gate on one frame and an 
 - [x] **#678.2** — `soos-remote`: `ring` config key, four routes, `Ring` challenge pools, rate gate, unlock-edge watcher, shutdown restore inside `serve`, audit lines, Funnel activity push
 - [x] **#678.3** — Web app card and tour step, `setup.sh` and `install_remote.sh`, README, `Docs/RING_CRATE.md`, `Docs/REMOTE_COMPANION.md` section 2m
 - [ ] **#678.4 (PR 2)** — lock-screen notice through `soos-lockstatus` and `soos-lock-widget`, Android app ring button (#357); the Android tour step `FIND_MY_PC` already landed in PR 1
+
+---
+
+## Start-Up Brand Reveal (GitHub #709)
+
+### GitHub #709 — feat: start-up brand reveal (V17) in soos-gui and the soos-remote web app
+
+> **Branch**: `feat/logo-reveal` (PR 1); PR 2 and PR 3 branches to come
+> **Spec**: `AI/architect_spec_brand_reveal.md`; normative text `Docs/UI_MOTION.md` section 12
+> **ADR**: 2026-12-07 "Start-Up Brand Reveal (V17 "Pinwheel Exit") in soos-gui and the soos-remote Web App"
+> **VERIFICATION_MATRIX**: BRV1–BRV12
+> **Status**: PR 1 (docs) delivered on this branch (`Refs #709`, the issue stays open); PR 2 and PR 3 pending.
+
+- [x] **#709.1** — ADR amending the Motion System ADR, `Docs/UI_MOTION.md` section 12, architect spec, self-contained prototype `Docs/prototypes/brand_reveal_prototype.html`, invariant `brand_reveal_spec_contract.rs`
+- [ ] **#709.2 (PR 2)** — `soos-brand-reveal` crate and the `soos-gui` reveal (BRV2–BRV7)
+- [ ] **#709.3 (PR 3)** — web app reveal `reveal.js` and the recorded contract migrations (BRV8–BRV11)
+- [ ] **#709.4** — owner device check (BRV12)
