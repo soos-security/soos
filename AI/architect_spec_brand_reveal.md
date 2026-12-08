@@ -41,8 +41,9 @@ already takes all of `crates/`.
   `M148 148V296C148 214.262 81.7381 148 0 148Z` (both start at the centre; the second is the half-turn of the first).
 - `flatten(path, segments_per_cubic) -> Vec<[f32; 2]>` (allocation only at construction), `polyline_length`,
   `point_at_length` and `trail(polyline, at, back, travelled, step, n, out: &mut [[f32; 2]])` (fixed output buffer).
-- Fronts (V17 `out` mode): every wordmark contour unrolls both ways from the point nearest the centre to the far point
-  (`unroll`); laser trails only on the two outer contours (indices 0 and 2); the star contours unroll one way from the
+- Fronts (V17 `out` mode, as in the prototype): every wordmark contour unrolls both ways from its path start to a fixed
+  meeting point (`unroll`): `OUTER_L` from the centre to `(0, 164.25)`, `HOLE_L` from `(821.25, 164.25)` to
+  `(199.03, 54.75)`, and the half-turns of both; laser trails only on the two outer contours (indices 0 and 2); the star contours unroll one way from the
   centre. Trail: 34 samples, step 5.5 wordmark units / 0.8 star units.
 - Fills: the GUI rasterizes the same union contours (not `brand::WORDMARK`), so outline and fill never disagree; a test
   checks the union mask against the `WORDMARK` mask scaled per axis (x × 514/1752, y × 64/219), IoU ≥ 0.99.

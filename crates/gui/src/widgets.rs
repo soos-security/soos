@@ -988,14 +988,20 @@ impl Widget for BrandButton {
 /// Paints a pill toggle switch in `rect` and returns its response.
 ///
 /// `position` is `Some(on)` for a known state and `None` for an indeterminate one (no knob).
-/// The switch only senses clicks when `interactive` is true.
+/// The switch only senses clicks when `interactive` is true. `reveal_knob` is `None` outside
+/// the start-up reveal; during it (header daemon switch only, GitHub #709 N4) `Some(0.0)` draws
+/// the switch undetermined (track only, no knob) and `Some(k)` eases the knob into its real
+/// state, never on the side opposite to `position`; the spring keeps its real target.
 pub fn toggle_switch(
     ui: &Ui,
     rect: Rect,
     id: egui::Id,
     position: Option<bool>,
     interactive: bool,
+    reveal_knob: Option<f32>,
 ) -> Response {
+    // TDD Red stub (GitHub #709 PR 2, N4): the start-up reveal knob is not drawn yet.
+    let _ = reveal_knob;
     let sense = if interactive {
         Sense::click()
     } else {

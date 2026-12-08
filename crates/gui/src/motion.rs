@@ -813,8 +813,9 @@ impl MotionControl {
 
     /// Polls the source, installs a changed preference into `ctx` and, while the portal is
     /// pending, asks for one repaint after `AMBIENT_REPAINT_MS` so the deadline is observed on
-    /// an idle window.
-    pub fn apply(&mut self, ctx: &egui::Context) {
+    /// an idle window. Returns the preference and whether it is still pending (the start-up
+    /// reveal waits for it, GitHub #709 F8).
+    pub fn apply(&mut self, ctx: &egui::Context) -> (MotionPrefs, bool) {
         let (prefs, pending) = self.current(Instant::now());
         if self.installed != Some(prefs) {
             install_prefs(ctx, prefs);
@@ -823,5 +824,8 @@ impl MotionControl {
         if pending {
             ctx.request_repaint_after(Duration::from_millis(theme::AMBIENT_REPAINT_MS));
         }
+        // TDD Red stub (GitHub #709 PR 2): deliberately wrong until Phase 4.
+        let _ = (prefs, pending);
+        (MotionPrefs::REDUCED, true)
     }
 }

@@ -426,7 +426,8 @@ pub fn daemon_panel(ui: &mut Ui, rect: Rect, switch: &DaemonSwitch) -> Option<Pr
         return None;
     }
     let id = ui.id().with("soos_daemon_switch");
-    let response = widgets::toggle_switch(ui, toggle, id, switch.position, switch.interactive);
+    let response =
+        widgets::toggle_switch(ui, toggle, id, switch.position, switch.interactive, None);
     let response = response.on_hover_text(switch.tooltip());
     if response.clicked() {
         switch.click_action()
