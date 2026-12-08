@@ -364,8 +364,8 @@ the cubic out curve.
 | 9 | 6.58 | 6.85 | Star winds back to −10° (`cubic`) |
 | 10 | 6.85 | 7.20 | Star unfolds its two missing blades from the centre (`cubic`): four blades, equal rims |
 | 11 | 6.85 | 8.00 | Star turns to +125° (`ease`) while scaling 1 → 40 (`40^(p^2.1)`); the window onto the app grows inside it from 0 and trails the star by a constant margin (thin rim, 2 px pink curved edges only, fading 7.25–7.70) |
-| 12 | 6.85 | ≈8.6 | App cards settle: each card block starts 90 px deep, tilted towards the window centre (up to 11° about Y, 9° about X), and comes forward flat (`cubic`), outer blocks last; no in-plane rotation, brand marks never rescale |
-| 13 | 7.85 | 9.30 | Start-up details: daemon switch settles into its real state, never "on" when the daemon is not active (7.85–8.20), Refresh turns once (8.00–8.65), a laser glint runs round the main card (8.15–9.30), a load sweep crosses the first table row (8.25–8.95) |
+| 12 | 6.85 | ≈8.6 | App cards settle: each card block starts 90 px deep, tilted towards the window centre (up to 11° about Y, 9° about X), and comes forward flat (`cubic`), outer blocks last; no in-plane rotation, brand marks keep their proportions (they scale only uniformly, with their block). `soos-gui` has no perspective on live widgets: the depth is a uniform scale `1500 / (1500 + 90·k)` about the window centre (owner answer Q1) |
+| 13 | 7.85 | 9.30 | Start-up details: the daemon switch, drawn undetermined (no knob) until 7.85, eases into its real state — never "on" when the daemon is not active, never "off" when it is (7.85–8.20); a laser glint runs round the main card of the opening screen (8.15–9.30); where the opening screen has them, Refresh turns once (8.00–8.65) and a load sweep crosses the first table row (8.25–8.95). `soos-gui` opens on Live Model Diagnostic: switch and glint only (owner answer of 2026-12-08). The web app: status-tile glint and state-line sweep only (owner answer Q2) |
 | — | 9.50 | — | End: the app is settled; nothing moves any more |
 
 ### 12.3 Drawing rules
