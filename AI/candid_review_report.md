@@ -1,79 +1,103 @@
 # Candid Review Report
 
-- **Date**: 2026-12-07
-- **Target Branch**: `feat/logo-reveal`
-- **Base (merge-base)**: `cce6a9f`
-- **Reviewed-Diff-Fingerprint**: `b57a0e56caa65f487ab6e2c8d383b38fe332ec9d53683a68c103c5ead34ca656`
-- **Audited Files**: `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_brand_reveal.md`, `AI/walkthroughs/293_brand_reveal_spec.md`, `Docs/GUI_APPLICATION.md`, `Docs/REMOTE_COMPANION.md`, `Docs/UI_MOTION.md`, `Docs/prototypes/brand_reveal_prototype.html`, `tests/invariants/src/brand_reveal_spec_contract.rs`, `tests/invariants/src/lib.rs`
+- **Date**: 2026-12-09
+- **Target Branch**: `feat/gui-brand-reveal`
+- **Base (merge-base)**: `29de7cc`
+- **Reviewed-Diff-Fingerprint**: `86c7d13f18412a674def67e1bc52574ac26e6f14067ebe24e6ce3b3b576ef8b5`
+- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`, `AI/ARCHITECTURE.md`,
+  `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_brand_reveal.md`,
+  `AI/auditor_constraints_brand_reveal.md`, `AI/tester_contract_brand_reveal.md`,
+  `AI/walkthroughs/294_gui_brand_reveal.md`, `Cargo.lock`, `Cargo.toml`, `Docs/BRAND_REVEAL_CRATE.md`,
+  `Docs/GUI_APPLICATION.md`, `Docs/README.md`, `Docs/UI_MOTION.md`, `crates/brand-reveal/Cargo.toml`,
+  `crates/brand-reveal/src/{geometry,lib,star,timeline}.rs`, `crates/brand-reveal/tests/{common/mod,geometry_tests,timeline_tests}.rs`,
+  `crates/gui/Cargo.toml`, `crates/gui/src/{app,app/capture,header,lib,motion,onboarding_view,reveal,widgets}.rs`,
+  `crates/gui/tests/reveal_tests.rs`, `tests/invariants/src/brand_reveal_crate_contract.rs`, `tests/invariants/src/lib.rs`
 
 ## 1. Executive Summary
 
-Re-review after merging `origin/main` (`cce6a9f`, which only bumps `serde_json` in `Cargo.lock`) into the branch.
-The merge brings no change into the reviewed diff: the patch from the new merge-base still lists the same eleven
-files and yields the same content fingerprint. The diff itself was reviewed again from scratch.
+PR 2 of #709 adds the pure `soos-brand-reveal` crate (std only, `#![forbid(unsafe_code)]`, no dependency) and the
+`soos-gui` driver `crates/gui/src/reveal.rs` that plays the V17 start-up reveal as an `Order::Tooltip` overlay. The app
+is built unchanged underneath every frame; the only app-side changes are step 12 shape-range recording (inert outside
+`Running`), the daemon-switch reveal knob, and `MotionControl::apply` returning `(prefs, pending)`. No GUI-unrelated
+crate is touched; no PAM, daemon, IPC or secret-handling code is in the diff. No CRITICAL or MAJOR finding.
 
-PR 1 of GitHub #709 is documentation plus one static invariant module: the 2026-12-07 ADR amending the
-2026-10-13 Motion System ADR for the start-up brand reveal only, `Docs/UI_MOTION.md` section 12, the architect
-spec for PR 2 and PR 3, the self-contained prototype (94 551 bytes), pointers in the GUI and remote docs, matrix
-rows BRV1–BRV12, a backlog section, walkthrough 293, and `brand_reveal_spec_contract.rs` (BRV1). No production
-code, no `Cargo.*`, no script, CI or hook change. No blocking finding.
+Verified locally (nix toolchain 1.95; CI authoritative): `cargo test -p soos-brand-reveal --all-features` 42/42;
+`cargo test -p soos-gui --no-default-features --features system-onnxruntime,readme-capture --test reveal_tests --test
+readme_snapshots` 23/23 + 9/9 with the worktree clean afterwards (no screenshot regenerated);
+`cargo test -p soos-invariants --lib brand_reveal` 10/10; clippy `-D warnings` on both crates clean.
 
-## 2. Test Changes (mechanical listing from step 3, with justification per change)
+## 2. Test Changes
 
-- Test files touched: `tests/invariants/src/brand_reveal_spec_contract.rs` (new, four `#[test]`),
-  `tests/invariants/src/lib.rs` (adds `#[cfg(test)] mod brand_reveal_spec_contract;` and its doc comment only).
-- Removed or changed assertions (`^-` with assert/#[test]/proptest/should_panic): none.
-- New escape hatches (`#[ignore]`, `#[cfg(any())]`, `should_panic`, tolerance, epsilon): none.
-- Inline `mod tests` changes: none.
-- No existing test is modified. `Docs/UI_MOTION.md` sections 1 to 11 and the Motion System ADR line are untouched;
-  `cargo test -p soos-invariants -- brand_reveal ui_motion` → 13 passed, and the `remote_motion`,
-  `remote_brand` and `gui_motion` contracts stay green on this tree.
+Mechanical listing on `target/candid_diff.patch`:
+- Test files touched: `crates/brand-reveal/tests/{common/mod,geometry_tests,timeline_tests}.rs` (new),
+  `crates/gui/tests/reveal_tests.rs` (new), `tests/invariants/src/brand_reveal_crate_contract.rs` (new),
+  `tests/invariants/src/lib.rs` (additive: `"brand-reveal"` appended to `business_crates`, new `mod` declaration).
+- Removed/changed assertions (`^-` with assert/#[test]/proptest/should_panic): **none**.
+- New escape hatches (`#[ignore]`, `#[cfg(any())]`, `should_panic`, tolerance/epsilon): **none**.
+- Inline `mod tests` added/removed: **none**.
+Every change is additive; no existing contract was modified or weakened.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Timeline: V17 entry in the prototype is `outro: 8, intro: 7.4, speed: 1.25, end: 11.1`; 8 / 1.25 = 6.4
-  (`EXIT_START_S`, step 8 start), 7.4 / 1.25 = 5.92 (step 7 end), 11.1 − 8 + 6.4 = 9.5 (`REVEAL_TOTAL_S`, end row
-  of 12.2). Step 11 ends at 8.00 since the exit runs at its own pace. PASS.
-- `CHOSEN = 16` is zero-based and the 17th `VERSIONS` entry is `'Pinwheel exit'` (V17). Out-of-range `#vN` and
-  `?v=` are clamped to the list. PASS.
-- Truth first: section 12.1 and spec section 1 keep the overlay `aria-hidden`, skip-only, with the app state written
-  underneath, and step 13 settles the daemon switch into its real state, never "on" when the daemon is inactive. PASS.
-- Scope and granularity: Android, CSP, PAM, daemon and IPC out of scope; PR 2 plans a new std-only
-  `soos-brand-reveal` crate (gui is over the split threshold) with `#![forbid(unsafe_code)]` and its doc page;
-  PR 3 promises recorded (not silent) contract migrations. PASS.
-- ADR is one line, amends rather than replaces the Motion System ADR, and lists exceptions as "reveal only". PASS.
+- State machine (`timeline.rs` `Reveal`): `start` only from `Waiting`, `cancel` only `Waiting -> Finished`, `skip`
+  only `Running -> Finished`, `advance` clamps NaN/negative/inf and finishes at `REVEAL_TOTAL_S`; never replayed. PASS.
+- Skip in `Waiting` routes to `cancel`, in `Running` to `skip`; both reach `finish()` (masks/contours/buffers freed). PASS.
+- Hard cap (`reveal.rs:326-330`): accrues the unclamped `stable_dt` (egui 0.35 sets `stable_dt = unstable_dt` when an
+  immediate repaint was requested, which the driver always does while running), so a slow renderer cannot stretch the
+  12 s cap; pauses while `visible() == Some(false)`. `Waiting` is bounded by the motion portal deadline. PASS.
+- Truth first: the daemon switch `toggle_switch(.., reveal_knob)` (`widgets.rs:1054-1069`) draws track only at k = 0
+  (no knob, neutral `LINE` track) and otherwise moves the knob only from the track middle toward the *real* side, so it is
+  never drawn on the side opposite to `position`; `position == None` keeps the indeterminate drawing; NaN/inf sanitised;
+  `widget_info` reports the real position; `switch_knob()` is `None` once finished. A daemon state change mid-reveal is
+  picked up the same frame (`x_real` follows `on`). PASS.
+- Step 12 (`app.rs` `reveal_mark`/`reveal_block`/`apply_reveal_blocks`): recorded only while `Running`; ranges validated
+  against `next_idx()` inside the same `graphics_mut` and the transform validated (finite, scale in
+  `[depth_scale(0), 1]`) before `transform_range`. PASS.
+- Splash is light only; `soos-gui` forces `ThemePreference::Light` (`theme.rs:313`), consistent with 12.1. PASS.
 
 ### PAM Concurrency & Deadlines
-- No file under `crates/pam` or any runtime crate touched. PASS (not applicable).
+- Not touched (GUI only; no `crates/pam` change). N/A, PASS.
 
 ### Panic Safety & Fail-Closed
-- Only test code; `expect`/`panic!` are confined to the invariant module under the usual `#![allow]` with a reason.
-  No production path, no `Allow`/`PAM_SUCCESS` path. PASS.
+- No `unwrap/expect/panic!/unreachable!`; slice access through `.get(..n).unwrap_or(&[])`; `count_f32`, `mask_side`,
+  `unit_byte` guard every cast with documented `#[allow(.., reason)]`. `transform_block` cannot index out of range.
+  Mask side clamped to `[8, min(2048, max_texture_side)]`. No fail-open path exists (no authorization logic in scope). PASS.
 
 ### Test Integrity & Anti-Weakening
-- Tried plausible wrong states: removing the ADR's "never silently weakened" clause, dropping a BRV row from the
-  spec, adding an external `https://` font or `fetch(` to the prototype, or reselecting another default version;
-  each breaks a named needle. The checks are needle-based (docs consistency), which is the right strength for a
-  docs-only PR; behavioural tests are owed by PR 2 and PR 3 (BRV2–BRV11). PASS.
+- See section 2. New tests are discriminating: e.g. `test_brv5_skip_press_hold_is_bounded` counts leaked events and
+  clicks across four end conditions; `test_brv2_gui_toggle_switch_reveal_knob_is_sanitised` covers NaN/inf; BRV6 covers
+  repaint after finish and stalled clocks. PASS.
 
 ### Memory, Bounds & Secrets
-- The invariant reads four repository files; the prototype is capped at 128 KiB by the test. The prototype's
-  `innerHTML` sinks are fed only from in-file constants; `location.hash`, `?v` and `?t` are parsed as numbers and
-  clamped, never injected. No secret, frame or embedding anywhere. PASS.
+- Input that can never get stuck: while not finished, Key/Text/PointerButton/Paste/Copy/Cut/Ime are stripped and the
+  overlay `Area` holds the pointer; after the skip only the skipping button is held, ended by release, `PointerGone`,
+  `WindowFocused(false)`, button no longer down, or 1 s of input time (`reveal.rs:349-381`); keys are never held. PASS.
+- Idle repaint budget: `paint()` returns before any `request_repaint*` once `Finished` (including the finishing pass);
+  minimised = `request_repaint_after(100 ms)`. PASS.
+- Per-frame allocation: contours flattened once at start; ring/trail/glint samples in fixed boxed buffers; the remaining
+  per-frame `Vec`s (`reveal.rs:881`, `:932`, `:1153`) are the egui `Shape::line` / `closed_line` point vectors that C18
+  explicitly allows, bounded by the constant contour/ring sizes and independent of elapsed time; no `format!` per pass. PASS.
+- README capture determinism: `capture_app` uses `MotionControl::fixed(REDUCED)` with `pending = false`, so the first
+  `begin_frame` cancels before any paint, Area, texture or range; `readme_snapshots` green, no asset changed. PASS.
+- No logging of frames/embeddings; the only log is a fixed `tracing::debug!` string. PASS.
 
 ### Supply Chain & Automation
-- No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or `.githooks/` change in the reviewed diff (the
-  `serde_json` bump comes from `main`, outside the diff). PASS.
+- `Cargo.toml`/`Cargo.lock`: one new path crate with zero dependencies; no external crate added; no CI/script/hook
+  change. PASS.
 
 ### English-Only Policy
-- All added prose, comments, identifiers and prototype labels are English; the Layer 1 English check passes. PASS.
+- Code, comments, docs and walkthrough in English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[SUGGESTION]** `tests/invariants/src/brand_reveal_spec_contract.rs:136` — the self-contained check forbids
-  `http://`, `https://`, `<link`, `@import`, `fetch(` and `XMLHttpRequest` but not a protocol-relative
-  `src="//…"`; adding that needle would close the gap. Not blocking (the prototype has no such reference).
+- **[SUGGESTION]** `crates/gui/src/reveal.rs:306-326` — a reduced-motion preference that changes to reduced *after*
+  the reveal started does not cancel it (the preference is only read in `Waiting`). Section 12.1 only requires that the
+  start waits for a resolved preference, so this is compliant; cancelling on a mid-run switch to reduced would be a
+  cheap extra courtesy.
+- **[SUGGESTION]** `crates/gui/src/reveal.rs:232` — `Event::Zoom` (Ctrl+wheel) is not in the stripped set; C7 keeps
+  `MouseWheel` on purpose, and a zoom only changes the scale of the app under the overlay (no state, no action), so this
+  is cosmetic only.
 
 ## 5. Final Verdict
 
