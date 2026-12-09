@@ -1,0 +1,1337 @@
+<title>soos start-up brand reveal — prototype (V17 chosen, GitHub #709)</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* VOICE occasion, hushed: a brand sting, nothing else on screen
+   IDEA every iteration of the reveal kept as a version you can switch live; the latest exits through the star itself: CRT switch-off, wind-back, spinning zoom-through
+   PICTURE the full logo, built from the supplied vectors, on the brand blue
+   COLOUR #0047BB ground, #EDF1FF wordmark, #E59BDC star and sheen, #101820 for the dark variant
+   TYPE Inter Tight for the version rail and controls only
+   LAYOUT one full-bleed stage, logo centred, version rail across the top, controls in the bottom corner */
+:root{color-scheme:dark;--white:#EDF1FF;--pink:#E59BDC;--bg:#0047BB}
+html,body{height:100%}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--white);font:500 14px/1.4 system-ui,sans-serif;overflow:hidden;transition:background .5s ease}
+body.dark{--bg:#101820}
+.stage{position:fixed;inset:0;display:grid;place-items:center}
+.stage svg{width:min(100vw,100vh);height:min(100vw,100vh);display:block;overflow:visible}
+.blade{fill:var(--bg);transition:fill .5s ease}
+#fx{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:1}
+.gui{position:fixed;left:0;top:0;width:1120px;height:780px;transform-origin:0 0;display:none;color:#101820;font:500 13px/1.35 system-ui,sans-serif}
+.gui.on{display:block}
+.gui>*{position:absolute}
+.g-body{left:0;top:44px;width:1120px;height:736px;background:#EDF1FF}
+.g-blue{background:#0047BB}
+.g-pale{background:#EDF1FF}
+.g-tab{display:flex;align-items:center;gap:10px;color:#EDF1FF;font-weight:600;font-size:14px;height:44px;top:0}
+.g-tab svg{width:18px;height:18px}
+.g-active{left:617px;top:0;width:213px;height:48px;border-radius:14px 14px 0 0;color:#101820;justify-content:center}
+.g-pill{left:840px;top:0;width:250px;height:40px;border-radius:0 0 14px 14px;display:flex;align-items:center;justify-content:space-between;padding:0 20px 0 38px;font-weight:600;font-size:14px}
+.g-toggle{--k:1;width:76px;height:28px;border-radius:14px;background:color-mix(in srgb,#46BE82 calc(var(--k)*100%),#9AA3B2);position:relative}
+.g-toggle::after{content:"";position:absolute;right:calc(4px + (1 - var(--k)) * 32px);top:4px;width:36px;height:20px;border-radius:10px;background:#0047BB}
+.gui.pw{perspective:1500px;perspective-origin:560px 390px}
+.gf{display:none;border:2px solid #0047BB;border-radius:18px;pointer-events:none}
+.gui.pw .gf{display:block}
+.gui.dk .gf{border-color:#3D74D6}
+.g-sweep{position:absolute;top:0;bottom:0;left:-160px;width:160px;background:linear-gradient(90deg,transparent,rgba(255,255,255,.75),transparent);opacity:0;pointer-events:none}
+.gui.dk .g-sweep{background:linear-gradient(90deg,transparent,rgba(110,155,234,.25),transparent)}
+.g-title{left:54px;top:92px;font-size:19px;font-weight:600}
+.g-btn{left:686px;top:88px;width:100px;height:34px;border:2px solid #0047BB;border-radius:17px;color:#0047BB;display:flex;align-items:center;justify-content:center;gap:6px;font-size:14px}
+.g-desc{left:54px;top:136px;width:730px;font-size:11px;color:#5A6270}
+.g-info{left:54px;top:182px;width:732px;height:50px;border-radius:10px;background:#E4EAFD;border:1px solid #C9D6FA;border-left:3px solid #0047BB;padding:7px 14px 0 42px;font-size:12px}
+.g-info svg{position:absolute;left:14px;top:14px;width:18px;height:18px}
+.g-th{left:54px;top:256px;width:729px;height:36px;border-radius:12px 12px 0 0;color:#EDF1FF;font-size:11px;font-weight:600;letter-spacing:.02em}
+.g-tr{left:54px;top:292px;width:729px;height:60px;border-radius:0 0 12px 12px;background:#DCE4FC;font-size:13px;overflow:hidden}
+.g-th span,.g-tr span{position:absolute;top:50%;transform:translateY(-50%)}
+.g-del{border:1.5px solid #D92D45;color:#D92D45;border-radius:14px;padding:4px 12px;font-size:12px}
+.g-tplh{left:840px;top:66px;width:250px;height:50px;border-radius:18px 18px 0 0}
+.g-tplb{left:840px;top:116px;width:250px;height:200px;border-radius:0 0 18px 18px}
+.g-starcard{left:840px;top:330px;width:250px;height:420px;border-radius:18px}
+.g-tpll{left:858px;top:84px;font-size:11px;font-weight:700;letter-spacing:.03em}
+.g-num{left:840px;top:136px;width:250px;text-align:center;color:#fff;font-size:92px;font-weight:700;line-height:1}
+.g-cap{left:840px;top:262px;width:250px;text-align:center;color:#C9D6FA;font-size:11px}
+#guiLines{left:0;top:0;width:1120px;height:780px;overflow:visible}
+#cover{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;display:none}
+.g-own{display:none}
+.gui.own .g-own{display:block}
+.gui.own{border-radius:12px;overflow:hidden}
+body.desk{background:#0A0F15;--white:#EDF1FF}
+#winFrame{position:fixed;display:none;border-radius:12px;background:#0047BB;box-shadow:0 0 0 1px rgba(237,241,255,.16),0 28px 80px rgba(0,0,0,.6)}
+body.dark #winFrame{background:#101820}
+.gui.dk{color:#EDF1FF}
+.gui.dk .g-body{background:#101820}
+.gui.dk .g-pale{background:#1B2531;color:#EDF1FF}
+.gui.dk .g-tab{color:#EDF1FF}
+.gui.dk .g-desc{color:#9AA3B2}
+.gui.dk .g-info{background:#16202C;border-color:#2A3646;border-left-color:#3D74D6}
+.gui.dk .g-info svg{stroke:#6E9BEA}
+.gui.dk .g-btn{border-color:#3D74D6;color:#8FB2F2}
+.gui.dk .g-tr{background:#18222E}
+.gui.dk .g-del{border-color:#FF6B7F;color:#FF8798}
+.gui.dk .g-active svg rect{fill:#6E9BEA}
+.cur{position:fixed;left:0;right:0;background:var(--bg);display:none;transition:background .5s ease}
+#curTop{top:0}
+#curBot{bottom:0}
+.rail{position:fixed;top:0;left:0;right:0;padding:calc(12px + env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) 12px max(16px,env(safe-area-inset-left,0px));display:flex;gap:6px;overflow-x:auto;scrollbar-width:thin;scrollbar-color:rgba(237,241,255,.35) transparent;z-index:2}
+.rail::-webkit-scrollbar{height:6px}
+.rail::-webkit-scrollbar-thumb{background:rgba(237,241,255,.35);border-radius:3px}
+.chip{flex:none;font:inherit;color:var(--white);background:color-mix(in srgb,var(--white) 8%,transparent);border:1px solid color-mix(in srgb,var(--white) 22%,transparent);border-radius:999px;padding:8px 14px;min-height:40px;cursor:pointer;white-space:nowrap;transition:background .2s}
+.chip b{font-weight:600;opacity:.6;margin-right:6px;font-variant-numeric:tabular-nums}
+.chip:hover{background:color-mix(in srgb,var(--white) 18%,transparent)}
+.chip[aria-pressed=true]{background:var(--white);color:var(--bg);border-color:var(--white)}
+.chip[aria-pressed=true] b{opacity:.55}
+.chip:focus-visible,.bar button:focus-visible{outline:2px solid var(--pink);outline-offset:2px}
+.bar{position:fixed;right:max(16px,env(safe-area-inset-right,0px));bottom:calc(16px + env(safe-area-inset-bottom,0px));display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;z-index:2}
+.bar button{font:inherit;color:var(--white);background:color-mix(in srgb,var(--white) 10%,transparent);border:1px solid color-mix(in srgb,var(--white) 28%,transparent);border-radius:999px;padding:10px 16px;min-height:44px;cursor:pointer;transition:background .2s}
+.bar button:hover{background:color-mix(in srgb,var(--white) 20%,transparent)}
+.bar button[aria-pressed=true]{background:var(--white);color:var(--bg);border-color:var(--white)}
+.note{position:fixed;left:max(16px,env(safe-area-inset-left,0px));bottom:calc(22px + env(safe-area-inset-bottom,0px));margin:0;opacity:.7;max-width:calc(100vw - 320px);z-index:2}
+@media(max-width:600px){.note{display:none}}
+</style>
+
+<nav class="rail" id="rail" aria-label="Animation versions"></nav>
+
+<div id="winFrame" aria-hidden="true"></div>
+<div class="gui" id="gui" aria-hidden="true">
+  <div class="g-body s"></div>
+  <div class="g-tplb g-blue b"></div>
+  <div class="g-starcard g-blue b"></div>
+  <div class="g-tplh g-pale s"></div>
+  <svg id="guiLines" viewBox="0 0 1120 780" fill="none" stroke-width="2"></svg>
+  <div class="gf" style="left:30px;top:66px;width:780px;height:684px"></div>
+  <div class="gf" style="left:840px;top:66px;width:250px;height:250px"></div>
+  <div class="gf" style="left:840px;top:330px;width:250px;height:420px"></div>
+  <svg class="g-own" id="gLogo" viewBox="0 0 1752 219" style="left:30px;top:12px;width:145px;height:18.13px" fill="#EDF1FF"></svg>
+  <svg class="g-own" viewBox="0 0 296 296" style="left:840px;top:415px;width:250px;height:250px"><use href="#starShape" fill="#E59BDC"/></svg>
+  <div class="g-tab c" data-d="0" style="left:215px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><circle cx="10" cy="10" r="6.5"/><path d="M15 15l5.5 5.5"/></svg>Live Model Diagnostic</div>
+  <div class="g-tab c" data-d=".04" style="left:433px"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="7.5" r="4.5"/><path d="M3.5 21c0-4.7 3.8-8 8.5-8s8.5 3.3 8.5 8z"/></svg>Guided Enrollment</div>
+  <div class="g-tab g-active g-pale c" data-d=".08"><svg viewBox="0 0 24 24" fill="#0047BB"><rect x="5" y="3" width="14" height="14" rx="3"/><rect x="3" y="7" width="14" height="14" rx="3" fill="#0047BB" stroke="#EDF1FF" stroke-width="1.5"/></svg>Biometric Profiles</div>
+  <div class="g-pill g-pale c" data-d=".12">Daemon Active<span class="g-toggle"></span></div>
+  <div class="g-title c" data-d=".16">Enrolled Biometric Profiles</div>
+  <div class="g-btn c" data-d=".2"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 11a8 8 0 0 0-14.5-4.5M4 13a8 8 0 0 0 14.5 4.5"/><path d="M5 3v4h4M19 21v-4h-4"/></svg>Refresh</div>
+  <div class="g-desc c" data-d=".24">Biometric templates stored securely on disk, encrypted with AES-256-GCM. Deleting a template overwrites and removes it (best effort; see Docs).</div>
+  <div class="g-info c" data-d=".3"><svg viewBox="0 0 24 24" fill="none" stroke="#0047BB" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>System store (Polkit): templates live in the root-protected store used by PAM. Listing and deleting them asks for administrator authorization.</div>
+  <div class="g-th g-blue c" data-d=".38"><span style="left:14px">UID</span><span style="left:70px">USERNAME</span><span style="left:211px">MODEL ID</span><span style="left:388px">VERSION</span><span style="left:459px">TIMESTAMP</span><span style="left:564px">DIM</span><span style="left:611px">ACTIONS</span></div>
+  <div class="g-tr c" data-d=".46"><span style="left:14px">1000</span><span style="left:70px">alice</span><span style="left:211px">sface_2021dec</span><span style="left:388px">2.0.0</span><span style="left:459px">1790812800</span><span style="left:564px">128</span><span class="g-del" style="left:611px">Delete</span><i class="g-sweep" id="gSweep"></i></div>
+  <div class="g-tpll c" data-d=".28">TEMPLATES</div>
+  <div class="g-num c" data-d=".4">1</div>
+  <div class="g-cap c" data-d=".5">AES-256-GCM at rest</div>
+</div>
+
+<canvas id="cover" aria-hidden="true"></canvas>
+<div class="cur" id="curTop"></div><div class="cur" id="curBot"></div>
+<div class="stage">
+  <svg id="logo" viewBox="0 0 2000 2000" role="img" aria-label="soos logo">
+    <defs>
+      <radialGradient id="spark">
+        <stop offset="0" stop-color="#fff"/>
+        <stop offset=".12" stop-color="#fff" stop-opacity=".95"/>
+        <stop offset=".3" stop-color="#F6D3F1" stop-opacity=".45"/>
+        <stop offset="1" stop-color="#E59BDC" stop-opacity="0"/>
+      </radialGradient>
+      <radialGradient id="haloGrad">
+        <stop offset="0" stop-color="#EDF1FF" stop-opacity=".22"/>
+        <stop offset="1" stop-color="#EDF1FF" stop-opacity="0"/>
+      </radialGradient>
+      <linearGradient id="sheen" x1="0" x2="1">
+        <stop offset="0" stop-color="#E59BDC" stop-opacity="0"/>
+        <stop offset=".5" stop-color="#E59BDC" stop-opacity=".85"/>
+        <stop offset="1" stop-color="#E59BDC" stop-opacity="0"/>
+      </linearGradient>
+      <linearGradient id="sheenW" x1="0" x2="1">
+        <stop offset="0" stop-color="#FFFFFF" stop-opacity="0"/>
+        <stop offset=".5" stop-color="#FFFFFF" stop-opacity=".75"/>
+        <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+      </linearGradient>
+      <path id="starShape" d="M148 0C148 81.7381 214.262 148 296 148H148V296C148 214.262 81.7381 148 0 148H148V0Z"/>
+      <clipPath id="starClip"><use href="#starShape"/></clipPath>
+      <clipPath id="wmClip"></clipPath>
+      <clipPath id="cutOut"><rect x="-500" y="-200" width="1280" height="620"/><rect x="972" y="-200" width="1500" height="620"/></clipPath>
+      <clipPath id="cutIn"><rect x="774" y="-200" width="204" height="620"/></clipPath>
+      <mask id="ribOut" maskUnits="userSpaceOnUse" x="-500" y="-500" width="3000" height="1300"><path id="ribOutW" fill="none" stroke="#fff" stroke-linejoin="round"/><path id="ribOutB" fill="none" stroke="#000" stroke-linejoin="round"/></mask>
+      <mask id="wmMask" maskUnits="userSpaceOnUse" x="-500" y="-500" width="3000" height="1300"></mask>
+      <clipPath id="wipeClip"><rect id="wipeRect" x="876" y="-10" width="0" height="240"/></clipPath>
+      <clipPath id="qTL"><rect x="0" y="0" width="148" height="148"/></clipPath>
+      <clipPath id="qTR"><rect x="148" y="0" width="148" height="148"/></clipPath>
+      <clipPath id="qBR"><rect x="148" y="148" width="148" height="148"/></clipPath>
+      <clipPath id="qBL"><rect x="0" y="148" width="148" height="148"/></clipPath>
+      <g id="stripClips"></g>
+    </defs>
+    <g id="cam">
+      <ellipse id="halo" cx="1000" cy="1000" rx="1050" ry="420" fill="url(#haloGrad)" opacity="0" display="none"/>
+      <g id="starMove">
+      <g id="starG" transform="translate(1000 1000) scale(6.7568) translate(-148 -148)">
+        <circle id="ring" cx="148" cy="148" r="0" fill="none" stroke="#E59BDC" stroke-width="1.5" vector-effect="non-scaling-stroke" opacity="0"/>
+        <g id="aperture" opacity="0">
+          <circle id="iris" cx="148" cy="148" r="0" fill="#E59BDC"/>
+          <circle class="blade" clip-path="url(#qTL)" cx="0" cy="0" r="0"/>
+          <circle class="blade" clip-path="url(#qTR)" cx="296" cy="0" r="0"/>
+          <circle class="blade" clip-path="url(#qBR)" cx="296" cy="296" r="0"/>
+          <circle class="blade" clip-path="url(#qBL)" cx="0" cy="296" r="0"/>
+        </g>
+        <g id="strips"></g>
+        <path id="starA" fill="#E59BDC" opacity="0"/>
+        <path id="starB" fill="#E59BDC" opacity="0"/>
+        <use id="starFill" href="#starShape" fill="#E59BDC" opacity="0"/>
+        <g clip-path="url(#starClip)"><rect id="starSheen" x="-120" y="-20" width="80" height="336" fill="url(#sheenW)" transform="skewX(-20)" opacity="0"/></g>
+        <g id="starLine" fill="none" stroke="#E59BDC" stroke-width="1.6" vector-effect="non-scaling-stroke" opacity="0">
+          <path d="M148 148V0C148 81.7381 214.262 148 296 148Z"/>
+          <path d="M148 148V296C148 214.262 81.7381 148 0 148Z"/>
+        </g>
+        <g id="rays" stroke="#E59BDC" stroke-width="2.5" vector-effect="non-scaling-stroke" stroke-linecap="round"></g>
+        <g id="raySparks"></g>
+        <g id="starSparks"><circle r="0" fill="url(#spark)"/><circle r="0" fill="url(#spark)"/></g>
+      </g>
+      </g>
+      <g id="wmMove">
+      <g transform="translate(124 890.5)">
+        <g id="ribbon"></g>
+        <g id="fill" fill="#EDF1FF" opacity="0"></g>
+        <g id="line" fill="none" stroke="#EDF1FF" stroke-width="1.6" vector-effect="non-scaling-stroke"></g>
+        <g mask="url(#wmMask)"><rect id="sheenEl" x="-400" y="-40" width="360" height="300" fill="url(#sheen)" transform="skewX(-20)" opacity="0"/></g>
+        <g id="sparks"></g>
+      </g>
+      </g>
+    </g>
+  </svg>
+</div>
+
+<canvas id="fx" aria-hidden="true"></canvas>
+<p class="note" id="note"></p>
+<div class="bar">
+  <button id="starBtn" type="button" aria-pressed="true">Star</button>
+  <button id="darkBtn" type="button" aria-pressed="false">Dark</button>
+  <button id="replay" type="button">Replay</button>
+</div>
+
+<script>
+{
+  const $ = id => document.getElementById(id);
+
+  // ---------- geometry ----------
+  // The six pieces of the supplied SVG (each O is two touching pieces).
+  const PIECES = [
+    "M438 109.5H383.25V54.75H199.03C186.778 54.7502 183.773 71.805 195.287 75.9924L438 164.25V191.625C438 206.744 425.744 219 410.625 219H0V109.5H54.75V164.25H238.97C251.223 164.25 254.228 147.195 242.713 143.008L0 54.75V27.375C0 12.2562 12.2562 0 27.375 0H438V109.5Z",
+    "M1752 109.5H1697.25V54.75H1513.03C1500.78 54.7502 1497.77 71.805 1509.29 75.9924L1752 164.25V191.625C1752 206.744 1739.74 219 1724.62 219H1314V109.5H1368.75V164.25H1552.97C1565.22 164.25 1568.23 147.195 1556.71 143.008L1314 54.75V27.375C1314 12.2562 1326.26 0 1341.38 0H1752V109.5Z",
+    "M876 164.25C876 194.488 851.488 219 821.25 219H492.75C462.512 219 438 194.488 438 164.25H876ZM821.25 0C851.488 0 876 24.5124 876 54.75V109.5H821.25V82.125C821.25 67.0062 808.994 54.75 793.875 54.75H520.125C505.006 54.75 492.75 67.0062 492.75 82.125V109.5H438V54.75C438 24.5124 462.512 0 492.75 0H821.25Z",
+    "M821.25 164.25H876C876 134.012 851.488 109.5 821.25 109.5V164.25Z",
+    "M876 109.5H930.75V136.875C930.75 151.994 943.006 164.25 958.125 164.25H1231.88C1246.99 164.25 1259.25 151.994 1259.25 136.875V109.5H1314V164.25C1314 194.488 1289.49 219 1259.25 219H930.75C900.512 219 876 194.488 876 164.25V109.5ZM1259.25 0C1289.49 0 1314 24.5124 1314 54.75H1237.35V55.2954C1235.58 54.9363 1233.75 54.75 1231.88 54.75H876C876 24.5124 900.512 0 930.75 0H1259.25Z",
+    "M930.75 54.75H876C876 84.9876 900.512 109.5 930.75 109.5V54.75Z"
+  ];
+  // Hand-computed unions "S + O" and "O + S": an outer contour and one counter each (V8).
+  const MERGED = [
+    "M27.375 0H438V54.75C438 24.5124 462.512 0 492.75 0H821.25C851.488 0 876 24.5124 876 54.75V109.5H821.25C851.488 109.5 876 134.012 876 164.25C876 194.488 851.488 219 821.25 219H492.75C462.512 219 438 194.488 438 164.25V191.625C438 206.744 425.744 219 410.625 219H0V109.5H54.75V164.25H238.97C251.223 164.25 254.228 147.195 242.713 143.008L0 54.75V27.375C0 12.2562 12.2562 0 27.375 0Z",
+    "M438 109.5H383.25V54.75H199.03C186.778 54.7502 183.773 71.805 195.287 75.9924L438 164.25H821.25V82.125C821.25 67.0062 808.994 54.75 793.875 54.75H520.125C505.006 54.75 492.75 67.0062 492.75 82.125V109.5Z",
+    "M930.75 0H1259.25C1289.49 0 1314 24.5124 1314 54.75V27.375C1314 12.2562 1326.26 0 1341.38 0H1752V109.5H1697.25V54.75H1513.03C1500.78 54.7502 1497.77 71.805 1509.29 75.9924L1752 164.25V191.625C1752 206.744 1739.74 219 1724.62 219H1314V164.25C1314 194.488 1289.49 219 1259.25 219H930.75C900.512 219 876 194.488 876 164.25V109.5H930.75C900.512 109.5 876 84.9876 876 54.75C876 24.5124 900.512 0 930.75 0Z",
+    "M1314 54.75H930.75V136.875C930.75 151.994 943.006 164.25 958.125 164.25H1231.88C1246.99 164.25 1259.25 151.994 1259.25 136.875V109.5H1368.75V164.25H1552.97C1565.22 164.25 1568.23 147.195 1556.71 143.008Z"
+  ];
+  // Same unions re-started at the centre; the right half is the left half turned 180 degrees (V9+).
+  const OUTER_L = "M876 109.5H821.25C851.488 109.5 876 134.012 876 164.25C876 194.488 851.488 219 821.25 219H492.75C462.512 219 438 194.488 438 164.25V191.625C438 206.744 425.744 219 410.625 219H0V109.5H54.75V164.25H238.97C251.223 164.25 254.228 147.195 242.713 143.008L0 54.75V27.375C0 12.2562 12.2562 0 27.375 0H438V54.75C438 24.5124 462.512 0 492.75 0H821.25C851.488 0 876 24.5124 876 54.75Z";
+  const HOLE_L = "M821.25 164.25V82.125C821.25 67.0062 808.994 54.75 793.875 54.75H520.125C505.006 54.75 492.75 67.0062 492.75 82.125V109.5H383.25V54.75H199.03C186.778 54.7502 183.773 71.805 195.287 75.9924L438 164.25Z";
+  const rot = d => d.replace(/([MLCHVAZ])([^MLCHVAZ]*)/g, (_, cmd, args) => {
+    const n = args.trim() ? args.trim().split(/[\s,]+/).map(Number) : [];
+    if (cmd === 'H') return 'H' + n.map(x => +(1752 - x).toFixed(4)).join(' ');
+    if (cmd === 'V') return 'V' + n.map(y => +(219 - y).toFixed(4)).join(' ');
+    // a half-turn keeps radii and flags; only the end point moves
+    if (cmd === 'A') return 'A' + [n[0], n[1], n[2], n[3], n[4], +(1752 - n[5]).toFixed(4), +(219 - n[6]).toFixed(4)].join(' ');
+    return cmd + n.map((v, i) => +((i % 2 ? 219 : 1752) - v).toFixed(4)).join(' ');
+  });
+  const SYM = [OUTER_L, HOLE_L, rot(OUTER_L), rot(HOLE_L)];
+  // Closed O (V19): the gap that joins each O's counter to the S notch is filled, so the O becomes a ring and the
+  // single shared counter splits into the S notch and the O counter. The outer contours do not change.
+  const HOLE_LS = "M438 109.5H383.25V54.75H199.03C186.778 54.7502 183.773 71.805 195.287 75.9924L438 164.25Z";
+  const HOLE_LO = "M821.25 164.25V82.125C821.25 67.0062 808.994 54.75 793.875 54.75H520.125C505.006 54.75 492.75 67.0062 492.75 82.125V164.25Z";
+  const SYMC = [OUTER_L, HOLE_LS, HOLE_LO, rot(OUTER_L), rot(HOLE_LS), rot(HOLE_LO)];
+  // Separate letters (V20): S, O, O, S as four free-standing shapes (O closed as in V19), spread symmetrically
+  // around the centre so no two letters touch.
+  const shiftX = (d, dx) => d.replace(/([MLCHVZ])([^MLCHVZ]*)/g, (_, cmd, args) => {
+    const n = args.trim() ? args.trim().split(/[\s,]+/).map(Number) : [];
+    if (cmd === 'V') return cmd + n.join(' ');
+    if (cmd === 'H') return 'H' + n.map(x => +(x + dx).toFixed(4)).join(' ');
+    return cmd + n.map((v, i) => +(i % 2 ? v : v + dx).toFixed(4)).join(' ');
+  });
+  const GAP = 28;
+  const S_L = PIECES[0];
+  const O_L = "M492.75 0H821.25C851.488 0 876 24.5124 876 54.75V109.5H821.25C851.488 109.5 876 134.012 876 164.25C876 194.488 851.488 219 821.25 219H492.75C462.512 219 438 194.488 438 164.25V54.75C438 24.5124 462.512 0 492.75 0Z";
+  // Infinity (V22): the two O become one figure-eight ribbon in the mark's own language: stroke as thick as the
+  // letters (54.75), the same rounded corners, and 45-degree diagonals like the S, crossing at the centre.
+  const INF_LOOP_L = "M876 109.5L793.875 27.375H506.4375A41.0625 41.0625 0 0 0 465.375 68.4375V150.5625A41.0625 41.0625 0 0 0 506.4375 191.625H793.875Z";
+  const INF = "M876 109.5L793.875 27.375H506.4375A41.0625 41.0625 0 0 0 465.375 68.4375V150.5625A41.0625 41.0625 0 0 0 506.4375 191.625H793.875L958.125 27.375H1245.5625A41.0625 41.0625 0 0 1 1286.625 68.4375V150.5625A41.0625 41.0625 0 0 1 1245.5625 191.625H958.125Z";
+  const infRibbon = color => `<path d="${INF}" fill="none" stroke="${color}" stroke-width="54.75" stroke-linejoin="miter" stroke-miterlimit="4"/>`;
+  // Infinity ribbon (V23): one continuous figure-eight centreline, loops shaped like the O (rounded corners) and a
+  // smooth S-curve crossing with horizontal tangents. It starts and ends at the centre, so two fronts leaving the
+  // centre in opposite directions each run one loop and meet back at the centre.
+  const INF2 = "M876 109.5C906 150.5625 936 191.625 996 191.625H1245.5625A41.0625 41.0625 0 0 0 1286.625 150.5625V68.4375A41.0625 41.0625 0 0 0 1245.5625 27.375H996C876 27.375 876 191.625 756 191.625H506.4375A41.0625 41.0625 0 0 1 465.375 150.5625V68.4375A41.0625 41.0625 0 0 1 506.4375 27.375H756C816 27.375 846 68.4375 876 109.5";
+  const ribbon2 = (color, w) => `<path d="${INF2}" fill="none" stroke="${color}" stroke-width="${w}" stroke-linejoin="round"/>`;
+  // Twist (V24): the word is traced and filled as the real mark (S apart, O closed and joined), then the wall the two
+  // O share twists into an S-curve crossing and the pair becomes the infinity ribbon. infPath(dx) is the ribbon
+  // centreline with a crossing of half-span dx; dx = 0 is two loops sharing a straight wall.
+  const infPath = dx => {
+    const T = 27.375, B = 191.625, xa = 876 - dx, xb = 876 + dx;
+    // halves of the crossing cubic (xa,T)-(876,T)-(876,B)-(xb,B), split at the centre
+    const p01 = [(xa + 876) / 2, T], p012 = [((xa + 876) / 2 + 876) / 2, (T + 109.5) / 2];
+    const p123 = [(876 + (876 + xb) / 2) / 2, (109.5 + B) / 2], p23 = [(876 + xb) / 2, B];
+    return `M876 109.5C${p123} ${p23} ${xb} ${B}H1245.5625A41.0625 41.0625 0 0 0 1286.625 150.5625V68.4375A41.0625 41.0625 0 0 0 1245.5625 ${T}H${xb}`
+      + `C876 ${T} 876 ${B} ${xa} ${B}H506.4375A41.0625 41.0625 0 0 1 465.375 150.5625V68.4375A41.0625 41.0625 0 0 1 506.4375 ${T}H${xa}`
+      + `C${p01} ${p012} 876 109.5`;
+  };
+  // Reference infinity (V26): vectorised from the supplied reference image (one woven contour: the strand from the
+  // right loop's top to the left loop's bottom passes over, the other is interrupted on both sides of it). Scaled
+  // so its height is the letters' height, centred on the mark; the S keep the reference spacing (11 px there).
+  const INF_REF = "M465.37 -0.86C464.22 -0.86 462.21 -0.58 460.76 -0.29C457.88 0.00 451.26 1.15 448.95 2.02C442.03 3.75 430.51 11.81 425.03 18.73C423.88 19.88 422.44 21.61 421.57 22.76C420.42 23.92 419.56 25.36 418.41 27.66C417.54 29.68 416.10 32.27 415.24 34.00C412.93 37.75 412.35 40.34 410.62 52.44C409.76 57.92 409.76 154.16 410.34 164.54C411.20 176.06 413.79 183.56 419.85 193.07C422.73 197.96 424.17 199.69 427.05 202.29C428.49 203.73 431.08 205.74 432.52 207.19C435.12 209.78 435.41 209.78 441.75 213.24C449.53 216.98 449.81 216.98 456.44 217.85C459.32 218.42 462.78 219.00 464.51 219.00C466.82 219.58 484.68 219.58 622.13 219.58C782.92 219.58 784.08 219.58 789.55 218.42C790.71 218.14 793.59 217.85 795.60 217.56C797.62 217.27 799.64 217.27 800.50 216.98C801.08 216.69 802.81 216.69 803.96 216.41C805.69 216.12 807.71 215.83 808.86 215.25C810.01 214.68 812.03 214.10 813.47 213.81C816.64 212.95 825.57 208.63 829.89 205.46C831.62 204.02 833.93 202.58 835.08 202.00C842.29 197.68 850.07 191.05 859.00 181.25C861.88 178.37 864.76 175.20 865.91 174.05C867.07 172.89 868.22 171.45 868.51 170.59C869.95 168.28 872.54 164.54 874.85 161.94C876.29 160.79 877.15 159.06 878.02 157.62C878.88 155.89 879.75 154.16 881.19 153.01C882.34 151.57 883.20 150.13 883.78 148.98C884.07 148.11 884.93 146.38 885.80 145.23C886.37 144.37 887.24 142.93 887.53 142.06C887.81 141.49 888.68 140.04 889.54 138.89C890.41 138.03 891.85 135.72 892.71 133.99C896.17 127.65 897.04 125.93 898.48 123.91C899.34 123.04 900.49 121.03 901.07 119.87C901.65 118.72 902.80 116.99 903.66 116.13C904.82 114.69 906.83 111.52 909.43 106.04C910.29 104.31 911.44 102.58 912.60 101.43C913.46 100.28 914.90 98.26 915.77 96.82C916.34 95.38 917.49 93.65 918.36 92.50C919.51 91.63 920.38 89.91 921.24 88.46C921.82 86.74 922.97 85.29 924.12 83.85C926.72 81.26 928.73 78.38 929.89 76.65C931.33 74.06 932.48 72.62 934.78 70.60C936.22 69.73 938.24 67.72 939.39 66.56C944.01 61.95 952.07 57.34 959.85 55.04C961.01 54.75 969.65 53.31 975.13 53.02C983.19 52.16 1282.59 52.44 1284.32 53.31C1285.76 53.89 1287.49 55.61 1287.78 57.06C1288.35 58.50 1288.07 159.93 1287.49 161.37C1287.20 162.81 1286.05 164.25 1285.18 164.83C1284.03 165.69 981.18 165.98 975.70 165.40C973.97 165.11 971.38 164.83 969.65 164.83C961.01 164.83 952.65 161.66 944.87 155.61C943.43 154.74 941.41 153.30 940.26 152.44C937.38 150.71 932.19 145.23 931.04 143.21C929.89 141.20 928.16 138.89 926.14 136.59C925.28 136.01 923.83 133.99 922.97 132.26C918.07 125.06 915.19 125.93 910.29 136.01C907.70 141.20 907.12 142.06 904.82 144.66C904.24 145.52 903.09 147.25 902.51 148.40C901.93 149.84 900.78 151.57 900.21 152.44C897.90 155.61 895.02 160.50 894.15 162.23C893.58 163.39 892.42 165.11 891.56 166.56C887.53 171.17 886.95 173.76 889.83 177.51C891.56 179.81 899.63 188.46 901.93 190.47C903.09 191.05 905.39 193.35 907.12 195.08C910.00 197.68 910.87 198.54 912.88 199.41C914.61 199.98 916.05 201.13 917.21 202.29C918.65 203.44 920.09 204.30 921.53 205.17C922.97 205.74 924.70 206.90 925.56 207.47C927.29 208.91 928.44 209.49 930.75 210.07C931.90 210.36 933.92 211.51 935.94 212.08C937.67 212.95 939.97 214.10 941.12 214.39C942.28 214.68 944.01 215.25 945.16 215.83C946.31 216.12 948.04 216.41 949.77 216.69C951.50 216.98 954.09 217.27 955.82 217.56C957.26 217.85 960.43 218.42 962.74 218.42C964.75 218.71 967.92 219.00 969.65 219.00C974.26 219.86 1283.74 219.86 1289.22 219.29C1296.71 218.42 1303.91 216.41 1308.81 213.81C1320.92 207.76 1329.85 199.12 1335.32 187.88C1338.49 181.83 1338.78 180.96 1339.07 178.66C1339.36 177.51 1339.65 175.49 1339.93 174.34C1341.95 166.56 1341.66 170.30 1341.95 110.65C1341.95 54.46 1341.95 53.02 1340.80 47.55C1340.51 46.39 1339.93 43.51 1339.65 41.21C1338.78 36.31 1338.49 35.44 1336.19 31.70C1335.04 30.26 1333.59 27.66 1333.02 26.22C1331.58 23.63 1330.42 22.19 1326.68 17.58C1324.09 14.41 1317.75 9.51 1314.58 8.07C1313.14 7.49 1311.41 6.34 1310.25 5.47C1309.10 4.32 1307.95 3.75 1306.51 3.46C1305.36 3.17 1303.05 2.31 1301.61 1.73C1299.30 0.86 1298.44 0.58 1296.71 0.58C1295.56 0.58 1293.25 0.29 1291.81 0.00C1290.37 -0.29 1288.64 -0.58 1287.78 -0.58C1287.20 -0.58 1285.18 -0.86 1283.74 -1.15C1279.42 -1.73 978.58 -1.73 972.82 -0.86C970.52 -0.86 966.19 -0.29 963.60 -0.29C957.84 0.29 947.75 2.02 944.01 3.17C942.85 3.75 940.84 4.32 939.68 4.61C938.24 4.90 936.22 5.76 935.36 6.34C934.21 6.92 931.90 7.78 930.46 8.36C927.87 9.51 924.41 11.53 918.65 15.27C917.21 16.43 914.33 18.44 912.02 19.59C909.71 21.32 907.41 23.05 905.10 25.36C903.38 27.09 901.07 28.82 900.21 29.68C897.61 31.12 893.87 35.16 889.83 40.34C887.81 42.65 885.51 45.53 884.36 46.68C883.49 47.83 881.47 50.43 880.32 52.16C879.17 53.89 877.44 56.19 876.58 57.34C876.00 58.50 874.56 60.23 873.98 61.67C873.41 62.82 871.97 64.84 871.10 65.70C869.95 67.14 868.80 68.58 868.22 70.02C867.64 71.46 866.49 73.19 865.34 74.34C863.90 76.07 863.03 77.51 861.30 81.26C859.29 85.29 858.42 86.74 856.98 88.18C855.54 89.91 854.68 91.63 852.66 95.67C850.64 99.70 849.49 101.72 848.05 103.16C847.18 104.02 846.03 106.04 845.46 107.19C845.17 108.06 844.01 109.79 843.44 110.94C842.57 112.09 841.71 113.53 841.13 114.69C840.56 115.84 839.69 117.28 838.83 118.14C838.25 119.01 837.10 120.74 836.52 121.89C835.95 123.62 834.79 125.06 833.64 126.21C832.78 127.37 831.34 129.09 830.76 130.54C829.89 132.55 829.03 133.71 826.72 135.72C823.56 139.18 822.69 140.33 820.96 142.93C818.94 146.38 814.62 150.99 810.30 153.88C803.10 158.78 801.94 159.35 798.49 161.08C793.88 163.39 793.59 163.39 784.94 164.54L778.31 165.40L624.44 165.69C455.58 165.69 468.83 165.69 466.24 163.96C463.65 162.52 463.93 167.42 463.93 110.36C463.93 65.70 463.93 59.65 464.51 57.92C465.09 55.33 465.95 54.17 467.68 53.31C469.70 52.16 776.59 52.16 780.91 53.31C782.06 53.60 784.94 53.89 786.96 54.17C793.88 54.75 800.21 57.06 804.54 60.80C805.98 61.95 807.71 63.39 808.86 63.97C809.72 64.55 811.45 65.70 812.89 66.85C814.05 68.01 815.49 69.16 816.06 69.73C817.50 70.89 822.69 76.65 823.84 78.96C824.42 80.11 826.15 82.12 827.30 83.28C828.45 84.72 830.18 86.74 831.05 87.89C834.22 91.92 836.23 91.92 838.54 87.31C839.12 86.16 840.27 84.43 841.13 83.57C841.71 82.70 842.86 80.68 843.73 79.24C844.30 78.09 845.17 76.36 845.74 75.79C846.03 75.21 846.90 74.06 847.47 72.90C848.05 72.04 848.91 70.60 849.78 69.45C850.35 68.58 851.51 66.85 852.08 65.41C852.66 63.97 853.81 62.24 854.96 61.09C856.12 59.65 857.27 58.21 857.85 57.06C858.13 55.90 859.58 53.89 860.44 52.73C866.49 45.53 864.76 40.05 853.81 31.70C852.37 30.26 849.49 27.95 847.76 25.93C844.88 23.05 843.15 21.90 839.12 18.44C838.25 17.87 836.81 17.00 835.95 16.71C834.79 16.14 833.35 15.56 831.91 14.12C829.89 12.10 822.69 8.36 818.66 6.92C817.50 6.63 815.20 5.76 813.47 4.90C809.44 3.17 799.64 0.86 795.32 0.58C791.57 0.29 785.23 -0.29 780.04 -1.15C775.14 -1.73 468.26 -1.73 465.37 -0.86Z";
+  const REF_S_SHIFT = 59.1;
+  // oJoin (V21): the two O stay against each other as in the original mark; only the S stand apart
+  const lettersFor = oJoin => {
+    const sO = oJoin ? 0 : .5 * GAP, sS = oJoin ? GAP : 1.5 * GAP;
+    const L = [shiftX(S_L, -sS), shiftX(O_L, -sO), shiftX(HOLE_LO, -sO), shiftX(rot(O_L), sO), shiftX(rot(HOLE_LO), sO), shiftX(rot(S_L), sS)];
+    return { L, F: [L[0], L[1] + L[2], L[3] + L[4], L[5]], spread: 2 * sS };
+  };
+  const STAR_A = "M148 0C148 81.7381 214.262 148 296 148H148V0Z";
+  const STAR_B = "M148 296C148 214.262 81.7381 148 0 148H148V296Z";
+
+  // ---------- versions ----------
+  const VERSIONS = [
+    { title: 'clip', star: 'pop', end: 1.9, name: 'Minimal', note: 'The star grows from the centre, the wordmark opens from the middle.' },
+    { title: 'pieces', star: 'scale', end: 6.4, name: 'Light trace', note: 'A spark splits and traces the wordmark, fill, pink sheen, star grows.' },
+    { title: 'pieces', star: 'slide', end: 6.4, name: 'Star slides in', note: 'The two pink shapes slide in along the diagonal and lock together.' },
+    { title: 'pieces', star: 'rays', end: 6.6, name: 'Rays and sails', note: 'A flash fires four rays, the pink shapes inflate between them.' },
+    { title: 'pieces', star: 'lenticular', end: 6.6, name: 'Lenticular', note: 'The star pops in through lenticular strips that snap into register.' },
+    { title: 'pieces', star: 'aperture', end: 6.6, name: 'Aperture', note: 'A pink iris opens, corner blades carve the star like a camera aperture.' },
+    { title: 'pieces', star: 'traced', end: 7.4, name: 'Star traced', note: 'The star gets the title treatment: traced, filled, white sheen.' },
+    { title: 'merged', star: 'traced', end: 7.4, name: 'Clean outlines', note: 'No more seams inside the O: each half is one contour plus its counter.' },
+    { title: 'sym', star: 'traced', end: 7.4, name: 'Point symmetry', note: 'Both halves trace from the centre in exact 180-degree symmetry.' },
+    { title: 'fromS', star: 'traced', end: 7.4, name: 'From both S', note: 'A light wakes on each S, the outline unrolls both ways and closes at the centre.' },
+    { title: 'ltr', star: 'traced', end: 7.4, name: 'Left to right', note: 'One light on the left S; the outline runs to the centre, then on to the right S.' },
+    { title: 'out', star: 'traced', end: 7.4, name: 'Centre out', note: 'One light at the centre opens into four sparks that run along the top and bottom edges out to both S.' },
+    { title: 'out', star: 'traced', fx: 'weld', end: 7.6, name: 'Welding sparks', note: 'The tracing points become soldering-iron tips: a flickering hot core, sparks that fall and cool, a glowing seam.' },
+    { title: 'out', star: 'traced', fx: 'laser', end: 7.4, name: 'Tron lasers', note: 'No visible tips: only the neon trails are seen, like light cycles.' },
+    { title: 'out', star: 'traced', fx: 'laser', outro: 8, intro: 7.4, end: 11.4, name: 'Handoff to GUI', note: 'The logo settles into the app: wordmark to the header, star to its card, lasers trace the panels, content appears.' },
+    { title: 'out', star: 'traced', fx: 'laser', outro: 8, exit: 'curtain', intro: 7.4, end: 10.9, name: 'Generic exit', note: 'The logo un-traces back to the centre, a laser line crosses the screen and the blue opens along it onto whatever comes next.' },
+    { title: 'out', star: 'traced', fx: 'laser', outro: 8, exit: 'pinwheel', intro: 7.4, speed: 1.25, end: 11.1, name: 'Pinwheel exit', note: 'The wordmark switches off like a CRT, the star winds back, then spins and zooms through as one four-blade window onto the app; the cards settle forward in light 3D, then the app starts up. Dark switches the soos app to its dark theme.' },
+    { title: 'out', star: 'traced', fx: 'laser', outro: 5.4, exit: 'iris', intro: 5.4, speed: 1.25, skip: .75, thick: true, end: 8.0, name: 'Shared logo iris', note: 'Starts almost at once with bolder strokes; the star only appears as the wordmark leaves for the app header, then the two-blade star opens like an iris onto the app. Dark switches the soos app to its dark theme.' },
+    { title: 'out', star: 'traced', fx: 'laser', outro: 8, exit: 'pinwheel', intro: 7.4, speed: 1.25, end: 11.1, closedO: true, name: 'Pinwheel, closed O', note: 'V17 with each O closed into a ring. The wordmark switches off like a CRT, the star winds back, then spins and zooms through as one four-blade window onto the app; the cards settle forward in light 3D, then the app starts up. Dark switches the soos app to its dark theme.' },
+    { title: 'out', star: 'traced', fx: 'laser', outro: 8, exit: 'pinwheel', intro: 7.4, speed: 1.25, end: 11.1, letters: true, name: 'Pinwheel, separate letters', note: 'V19 with the four letters standing apart, none touching. The wordmark switches off like a CRT, the star winds back, then spins and zooms through as one four-blade window onto the app; the cards settle forward in light 3D, then the app starts up. Dark switches the soos app to its dark theme.' },
+    { title: 'out', star: 'traced', fx: 'laser', outro: 8, exit: 'pinwheel', intro: 7.4, speed: 1.25, end: 11.1, letters: true, oJoin: true, name: 'Pinwheel, S apart, O joined', note: 'V20 with the two O joined as in the original mark; only the S stand apart. The wordmark switches off like a CRT, the star winds back, then spins and zooms through as one four-blade window onto the app; the cards settle forward in light 3D, then the app starts up. Dark switches the soos app to its dark theme.' },
+    { title: 'out', star: 'traced', fx: 'laser', outro: 8, exit: 'pinwheel', intro: 7.4, speed: 1.25, end: 11.1, letters: true, oJoin: true, infinity: true, name: 'Pinwheel, infinity', note: 'V21 with the two O turned into one infinity sign, a ribbon as thick as the letters crossing at the centre. The wordmark switches off like a CRT, the star winds back, then spins and zooms through as one four-blade window onto the app; the cards settle forward in light 3D, then the app starts up. Dark switches the soos app to its dark theme.' },
+    { title: 'out', star: 'traced', fx: 'laser', outro: 8, exit: 'pinwheel', intro: 7.4, speed: 1.25, end: 11.1, letters: true, oJoin: true, infinity2: true, name: 'Pinwheel, infinity ribbon', note: 'The two O become one continuous infinity ribbon: traced in one gesture from the centre, then the line swells into the bold ribbon. The wordmark switches off like a CRT, the star winds back, then spins and zooms through as one four-blade window onto the app; the cards settle forward in light 3D, then the app starts up. Dark switches the soos app to its dark theme.' },
+    { title: 'out', star: 'traced', fx: 'laser', outro: 8, exit: 'pinwheel', intro: 7.4, speed: 1.25, end: 11.1, letters: true, oJoin: true, twist: true, name: 'Pinwheel, O twist into infinity', note: 'Traced and filled as the real mark, then the wall the two O share twists into an S-curve crossing and the pair becomes the infinity ribbon. The wordmark switches off like a CRT, the star winds back, then spins and zooms through as one four-blade window onto the app; the cards settle forward in light 3D, then the app starts up. Dark switches the soos app to its dark theme.' },
+    { title: 'out', star: 'traced', fx: 'laser', outro: 8, exit: 'pinwheel', intro: 7.4, speed: 1.25, end: 11.1, letters: true, oJoin: true, ribbonO: true, name: 'Pinwheel, one ribbon twist', note: 'The two O are one ribbon from the start (loops sharing a pinched wall, like the mark): traced, filled, then the same shape twists into the infinity, with no cut. The wordmark switches off like a CRT, the star winds back, then spins and zooms through as one four-blade window onto the app; the cards settle forward in light 3D, then the app starts up. Dark switches the soos app to its dark theme.' },
+    { title: 'out', star: 'traced', fx: 'laser', outro: 8, exit: 'pinwheel', intro: 7.4, speed: 1.25, end: 11.1, letters: true, oJoin: true, refInf: true, name: 'Pinwheel, reference infinity', note: 'S, infinity, S exactly as in the reference: a woven infinity (one strand over, the other broken around it), traced and filled like the letters.' },
+    { title: 'out', star: 'traced', fx: 'laser', outro: 8, exit: 'pinwheel', intro: 7.4, speed: 1.25, end: 11.1, letters: true, oJoin: true, junction: true, name: 'Pinwheel, infinity + V17 core', note: 'The reference infinity with its crossing replaced by the V17 core: the two O walls and their notches, where the pink star shows through.' }
+  ];
+
+  // ---------- easing ----------
+  const clamp = x => Math.min(1, Math.max(0, x));
+  const seg = (t, a, b) => clamp((t - a) / (b - a));
+  const outExpo = x => x === 1 ? 1 : 1 - 2 ** (-10 * x);
+  const inOut = x => x < .5 ? 4 * x ** 3 : 1 - (-2 * x + 2) ** 3 / 2;
+  const outCubic = x => 1 - (1 - x) ** 3;
+  const outQuart = x => 1 - (1 - x) ** 4;
+  const spring = x => x <= 0 ? 0 : x >= 1 ? 1 : 1 - Math.exp(-5 * x) * Math.cos(9 * x);
+  const lerp = (a, b, k) => a + (b - a) * k;
+  const mod = (a, n) => ((a % n) + n) % n;
+  const C = { x: 876, y: 109.5 };
+
+  // ---------- static star parts ----------
+  const N = 40, SW = 296 / N;
+  $('stripClips').innerHTML = Array.from({ length: N }, (_, i) =>
+    `<clipPath id="sc${i}"><rect x="${i * SW - .2}" y="-60" width="${SW + .4}" height="416"/></clipPath>`).join('');
+  $('strips').innerHTML = Array.from({ length: N }, (_, i) =>
+    `<g clip-path="url(#sc${i})" opacity="0"><g><use href="#starShape" fill="#E59BDC"/><use href="#starShape" fill="${i % 2 ? '#FFFFFF' : '#0047BB'}" opacity="0"/></g></g>`).join('');
+  const strips = [...$('strips').children].map((g, i) => {
+    const cx = (i + .5) * SW;
+    return { g, inner: g.firstElementChild, tint: g.firstElementChild.children[1], cx, delay: Math.abs(cx - 148) / 148 * .55, phase: Math.sin(i * 2.399) };
+  });
+  $('rays').innerHTML = '<line x1="148" y1="148" x2="148" y2="148" opacity="0"/>'.repeat(4);
+  $('raySparks').innerHTML = '<circle r="0" fill="url(#spark)"/>'.repeat(4);
+  const rayEls = [...$('rays').children], raySparkEls = [...$('raySparks').children];
+  const blades = [...document.querySelectorAll('.blade')];
+  const starLines = [...$('starLine').children];
+  const starLens = starLines.map(p => p.getTotalLength());
+  starLines.forEach((p, i) => { p.style.strokeDasharray = starLens[i]; });
+  const starSparks = [...$('starSparks').children];
+
+  // ---------- per-version wordmark setup ----------
+  let V = VERSIONS[VERSIONS.length - 1], lines = [], lens = [], sparks = [], ltr = null;
+  const lengthAt = (p, L, x, y) => {
+    let best = 0, bd = Infinity;
+    for (let i = 0; i <= 1600; i++) {
+      const l = L * i / 1600, q = p.getPointAtLength(l), d = (q.x - x) ** 2 + (q.y - y) ** 2;
+      if (d < bd) { bd = d; best = l; }
+    }
+    return best;
+  };
+  const setup = () => {
+    const pieces = V.title === 'clip' || V.title === 'pieces';
+    const LT = lettersFor(!!V.oJoin);
+    const refS = [shiftX(S_L, -REF_S_SHIFT), shiftX(rot(S_L), REF_S_SHIFT)];
+    const set = pieces ? PIECES : V.junction ? [refS[0], INF_REF, SYM[0], SYM[1], SYM[2], SYM[3], refS[1]] : V.refInf ? [refS[0], INF_REF, refS[1]] : V.ribbonO ? [LT.L[0], infPath(27.375), LT.L[5]] : V.infinity2 ? [LT.L[0], INF2, LT.L[5]] : V.infinity ? [LT.L[0], INF_LOOP_L, rot(INF_LOOP_L), LT.L[5]] : V.letters ? LT.L : V.closedO ? SYMC : V.title === 'merged' ? MERGED : SYM;
+    const fills = pieces ? PIECES : V.junction ? [refS[0], refS[1]] : V.refInf ? [refS[0], INF_REF, refS[1]] : V.ribbonO ? [LT.F[0], LT.F[3]] : V.infinity2 ? [LT.F[0], LT.F[3]] : V.infinity ? [LT.F[0], LT.F[3]] : V.letters ? LT.F : V.closedO ? [set[0] + set[1] + set[2], set[3] + set[4] + set[5]] : [set[0] + set[1], set[2] + set[3]];
+    // the app logo follows the same letterforms (wider viewBox when the letters are spread)
+    const junctionMarkup = (color, ids) => `<path d="${INF_REF}" fill="${color}" clip-path="url(#${ids[0]})"/>`
+      + `<path d="${SYM[0] + SYM[1]}" fill="${color}" fill-rule="evenodd" clip-path="url(#${ids[1]})"/>`
+      + `<path d="${SYM[2] + SYM[3]}" fill="${color}" fill-rule="evenodd" clip-path="url(#${ids[1]})"/>`;
+    const spread = V.refInf || V.junction ? 2 * REF_S_SHIFT : LT.spread;
+    const W = 1752 + spread;
+    $('gLogo').setAttribute('viewBox', V.letters ? `${-spread / 2} 0 ${W} 219` : '0 0 1752 219');
+    $('gLogo').style.height = V.letters ? `${145 * 219 / W}px` : '18.13px';
+    $('gLogo').style.top = V.letters ? `${12 + (18.13 - 145 * 219 / W) / 2}px` : '12px';
+    $('gLogo').innerHTML = (V.letters ? fills : V.closedO ? [SYMC[0] + SYMC[1] + SYMC[2], SYMC[3] + SYMC[4] + SYMC[5]] : [SYM[0] + SYM[1], SYM[2] + SYM[3]])
+      .filter((d, i) => !V.twist || i === 0 || i === 3)
+      .map(d => `<path d="${d}" fill-rule="evenodd"/>`).join('') + (V.infinity ? infRibbon('#EDF1FF') : '') + (V.infinity2 ? ribbon2('#EDF1FF', 54.75) : '')
+      + (V.twist || V.ribbonO ? `<path d="${infPath(120)}" fill="none" stroke="#EDF1FF" stroke-width="54.75" stroke-linejoin="round"/>` : '')
+      + (V.junction ? `<defs><clipPath id="gcutOut"><rect x="-500" y="-200" width="1280" height="620"/><rect x="972" y="-200" width="1500" height="620"/></clipPath><clipPath id="gcutIn"><rect x="774" y="-200" width="204" height="620"/></clipPath></defs>` + junctionMarkup('#EDF1FF', ['gcutOut', 'gcutIn']) : '');
+    const fillMarkup = fills.map(d => `<path d="${d}" fill-rule="evenodd" clip-rule="evenodd"/>`).join('');
+    $('fill').innerHTML = V.junction
+      ? fillMarkup + junctionMarkup('#EDF1FF', ['cutOut', 'cutIn'])
+      : V.ribbonO
+      ? fillMarkup + `<path id="ribFill" fill="none" stroke="#EDF1FF" stroke-width="54.75" stroke-linejoin="round"/>`
+      : V.twist
+      ? `<path d="${fills[0]}" fill-rule="evenodd"/><path d="${fills[3]}" fill-rule="evenodd"/><g id="ofill"><path d="${fills[1]}" fill-rule="evenodd"/><path d="${fills[2]}" fill-rule="evenodd"/></g>`
+      : fillMarkup + (V.infinity ? infRibbon('#EDF1FF') : '');
+    $('wmClip').innerHTML = fillMarkup;
+    $('wmMask').innerHTML = `<g fill="#fff">${fillMarkup}</g>` + (V.infinity ? infRibbon('#fff') : '') + (V.infinity2 ? ribbon2('#fff', 54.75) : '');
+    $('ribbon').innerHTML = V.ribbonO ? `<g id="ribOutG" mask="url(#ribOut)"><rect x="-300" y="-100" width="2400" height="420" fill="#EDF1FF"/></g>` : V.infinity2 ? ribbon2('#EDF1FF', 8) : V.twist ? `<path id="twistPath" fill="none" stroke="#EDF1FF" stroke-width="54.75" stroke-linejoin="round" opacity="0"/>` : '';
+    if (V.junction) $('wmMask').innerHTML += junctionMarkup('#fff', ['cutOut', 'cutIn']);
+    if (V.twist || V.ribbonO) $('wmMask').innerHTML += `<path id="twistMask" fill="none" stroke="#fff" stroke-width="54.75" stroke-linejoin="round"/>`;
+    if (V.title === 'clip') $('fill').setAttribute('clip-path', 'url(#wipeClip)');
+    else $('fill').removeAttribute('clip-path');
+    $('line').innerHTML = V.title === 'clip' ? '' : set.map(d => `<path d="${d}"/>`).join('');
+    $('line').setAttribute('stroke-width', V.thick ? 3 : 1.6);
+    $('starLine').setAttribute('stroke-width', V.thick ? 3 : 1.6);
+    lines = [...$('line').children];
+    lens = lines.map(p => p.getTotalLength());
+    const nSparks = { clip: 0, pieces: 6, merged: 4, sym: 4, fromS: 4, ltr: 2, out: 4 }[V.title];
+    $('sparks').innerHTML = '<circle r="0" fill="url(#spark)"/>'.repeat(nSparks);
+    if (V.fx) $('sparks').innerHTML = '';
+    sparks = [...$('sparks').children];
+    ltr = null;
+    if (V.closedO || V.letters) {
+      // every contour opens from its point nearest the centre and closes on its farthest point
+      ltr = lines.map((p, i) => {
+        let near = 0, far = 0, dn = Infinity, df = -1;
+        for (let j = 0; j <= 800; j++) {
+          const l = lens[i] * j / 800, q = p.getPointAtLength(l), d = (q.x - 876) ** 2 + (q.y - 109.5) ** 2;
+          if (d < dn) { dn = d; near = l; }
+          if (d > df) { df = d; far = l; }
+        }
+        return { s: near, e: far };
+      });
+      // the ribbon is one closed gesture: both fronts leave the centre and meet back there, half a length away
+      if (V.infinity2 || V.ribbonO) ltr[1] = { s: 0, e: lens[1] / 2 };
+      if (V.junction) lines.forEach((l, i) => { if (i >= 1 && i <= 5) l.setAttribute('clip-path', `url(#${i === 1 ? 'cutOut' : 'cutIn'})`); });
+      // V25: the middle line is only the ribbon's centreline (it drives the outline mask and the glow), never drawn
+      if (V.ribbonO) lines[1].style.stroke = 'none';
+    } else if (V.title === 'ltr' || V.title === 'out') {
+      // Left half: from the far left of the S to the centre (length 0). Right half: from the centre to the far right.
+      const far = V.title === 'out';
+      const eL = lengthAt(lines[0], lens[0], 0, 164.25), eH = lengthAt(lines[1], lens[1], 199.03, 54.75);
+      ltr = [
+        far ? { s: 0, e: eL } : { s: eL, e: 0 },
+        far ? { s: 0, e: eH } : { s: eH, e: 0 },
+        { s: 0, e: lengthAt(lines[2], lens[2], 1752, 54.75) },
+        { s: 0, e: lengthAt(lines[3], lens[3], 1552.97, 164.25) }
+      ];
+    }
+  };
+
+  // Draws the part of a closed contour that grows both ways from s until the two ends meet at e.
+  const unroll = (i, s, e, prog) => {
+    const p = lines[i], L = lens[i];
+    const d1 = mod(e - s, L) || L, d2 = L - d1;
+    const vis = prog * L;
+    p.style.strokeDasharray = `${vis} ${Math.max(0, L - vis) + .01}`;
+    p.style.strokeDashoffset = -mod(s - prog * d2, L);
+    p.setAttribute('opacity', prog > 0 ? 1 : 0);
+    return [mod(s + prog * d1, L), mod(s - prog * d2, L)];
+  };
+  const placeSpark = (c, p, at, r, on = true) => {
+    const q = p.getPointAtLength(at);
+    c.setAttribute('cx', q.x); c.setAttribute('cy', q.y);
+    c.setAttribute('r', Math.max(0, r)); c.setAttribute('opacity', on ? 1 : 0);
+  };
+
+  // ---------- shared timing (reversed during the generic exit, V16) ----------
+  const exiting = t => V.exit === 'curtain' && t >= V.outro;
+  const titleQ = t => exiting(t) ? 1 - inOut(seg(t - V.outro, .45, 1.45)) : inOut(seg(t, 1.1, 3.4));
+  const starD = t => exiting(t) ? 1 - inOut(seg(t - V.outro, .3, 1.25)) : inOut(seg(t, 4.4, 5.9));
+
+  // ---------- welding sparks (V13) ----------
+  // Everything lives in viewBox coordinates (the cam group's space) and is a pure function of t, so replays and
+  // scrubbing are identical. Particles are emitted on a fixed schedule from the tracing fronts, fly ballistically,
+  // and cool from white to red.
+  const fx = $('fx'), ctx = fx.getContext('2d');
+  let parts = null;
+  const WM = (x, y) => [x + 124, y + 890.5];
+  const ST = (x, y) => [1000 + (x - 148) * 2000 / 296, 1000 + (y - 148) * 2000 / 296];
+  const hash = n => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+  const wordFronts = t => {
+    // the 'out' tracing fronts in viewBox coordinates, with the direction the tail lies in
+    if (t < 1.1) return t > .25 ? [{ at: null, p: WM(C.x, C.y) }] : [];
+    const q = titleQ(t);
+    if (q >= 1 || q <= 0) return [];
+    const res = [];
+    (V.junction ? [0, 6] : V.infinity2 || V.ribbonO || V.refInf ? [0, 1, 2] : V.infinity ? [0, 1, 2, 3] : V.letters ? [0, 1, 3, 5] : V.closedO ? [0, 3] : [0, 2]).forEach(i => {
+      const L = lens[i], s0 = ltr[i].s, d1 = mod(ltr[i].e - s0, L) || L, d2 = L - d1;
+      [[mod(s0 + q * d1, L), -1, q * d1], [mod(s0 - q * d2, L), 1, q * d2]].forEach(([at, back, trav]) => {
+        const pt = lines[i].getPointAtLength(at);
+        res.push({ line: lines[i], L, at, back, trav, map: WM, p: WM(pt.x, pt.y) });
+      });
+    });
+    return res;
+  };
+  const starFronts = t => {
+    if (!withStar || t < 4.1 || V.exit === 'iris') return [];
+    if (t < 4.4) return [{ p: ST(148, 148) }];
+    const d = starD(t);
+    if (d >= 1 || d <= 0) return [];
+    return starLines.map((ln, i) => {
+      const at = starLens[i] * d, pt = ln.getPointAtLength(at);
+      return { line: ln, L: starLens[i], at, back: -1, trav: at, map: ST, p: ST(pt.x, pt.y), star: true };
+    });
+  };
+  const buildParticles = () => {
+    const P = [];
+    let n = 0;
+    const emit = (t, f, k, rate) => {
+      const count = hash(n * 3.1 + k) < rate ? 1 + (hash(n * 7.7 + k) < .35 ? 1 : 0) : 0;
+      for (let j = 0; j < count; j++, n++) {
+        const a = -Math.PI / 2 + (hash(n * 1.3) - .5) * Math.PI * 1.7;
+        const sp = 280 + hash(n * 2.9) * 900;
+        P.push({ te: t, x: f.p[0], y: f.p[1], vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 120,
+          life: .22 + hash(n * 4.3) ** 2 * .55, w: .6 + hash(n * 5.9) * 1.1 });
+      }
+      n++;
+    };
+    for (let t = .3; t < 3.45; t += 1 / 90) wordFronts(t).forEach((f, k) => emit(t, f, k, t < 1.1 ? .5 : .85));
+    for (let t = 4.1; t < 5.95; t += 1 / 90) starFronts(t).forEach((f, k) => emit(t, f, k + 9, t < 4.4 ? .5 : .9));
+    return P;
+  };
+  const sizeFx = () => {
+    const dpr = Math.min(2, devicePixelRatio || 1);
+    fx.width = Math.round(innerWidth * dpr); fx.height = Math.round(innerHeight * dpr);
+  };
+  sizeFx();
+  addEventListener('resize', () => { sizeFx(); });
+  const G = 2400;
+  const heat = k => k < .12 ? [255, 255, 255] : k < .35 ? [255, 236, 170] : k < .6 ? [255, 170, 70] : [255, 90, 30];
+  const drawWeld = t => {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, fx.width, fx.height);
+    if (!V.fx) return;
+    const m = $('cam').getScreenCTM();
+    const dpr = fx.width / innerWidth;
+    ctx.setTransform(m.a * dpr, m.b * dpr, m.c * dpr, m.d * dpr, m.e * dpr, m.f * dpr);
+    const px = 1 / (m.a || 1);
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.lineCap = 'round';
+    if (V.fx === 'laser') { drawLaser(t, px); ctx.globalCompositeOperation = 'source-over'; return; }
+    // falling, cooling sparks drawn as short motion-blurred streaks
+    for (const p of parts || []) {
+      const a = t - p.te;
+      if (a <= 0 || a >= p.life) continue;
+      const k = a / p.life;
+      const x = p.x + p.vx * a, y = p.y + p.vy * a + .5 * G * a * a;
+      const vx = p.vx, vy = p.vy + G * a;
+      const [r, g, b] = heat(k);
+      ctx.strokeStyle = `rgba(${r},${g},${b},${(1 - k) ** 1.4})`;
+      ctx.lineWidth = p.w * (1.4 - k) * 1.6 * px;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x - vx * .022, y - vy * .022);
+      ctx.stroke();
+    }
+    // glowing seam just behind each tip, then the flickering hot core
+    [...wordFronts(t), ...starFronts(t)].forEach((f, k) => {
+      if (f.line) {
+        for (let j = 1; j <= 10; j++) {
+          const pt = f.line.getPointAtLength(mod(f.at + f.back * Math.min(j * (f.star ? 2.2 : 9), f.trav), f.L));
+          const [x, y] = f.map(pt.x, pt.y);
+          const fade = 1 - j / 11;
+          ctx.fillStyle = `rgba(255,${120 + 100 * fade},${40 + 60 * fade},${.35 * fade})`;
+          ctx.beginPath(); ctx.arc(x, y, (2.5 + 2 * fade) * px, 0, 7); ctx.fill();
+        }
+      }
+      const fl = .75 + .5 * hash(Math.floor(t * 40) + k * 17);
+      const [x, y] = f.p;
+      const R = 34 * fl * px;
+      const g = ctx.createRadialGradient(x, y, 0, x, y, R);
+      g.addColorStop(0, 'rgba(255,255,255,1)');
+      g.addColorStop(.12, 'rgba(255,250,225,.95)');
+      g.addColorStop(.3, 'rgba(255,190,90,.45)');
+      g.addColorStop(1, 'rgba(255,110,30,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(x, y, R, 0, 7); ctx.fill();
+    });
+    ctx.globalCompositeOperation = 'source-over';
+  };
+
+  // ---------- Tron lasers (V14) ----------
+  // A small steady tip with a thin anamorphic streak, and a short neon trail that fades behind it.
+  const drawLaser = (t, px) => {
+    [...wordFronts(t), ...starFronts(t)].forEach(f => {
+      const tint = f.star || (f.map === ST) ? [244, 184, 236] : [190, 215, 255];
+      const [cr, cg, cb] = tint;
+      if (f.line) {
+        const step = f.star ? .8 : 5.5, n = 34;
+        const pts = [];
+        for (let j = 0; j <= n; j++) {
+          const pt = f.line.getPointAtLength(mod(f.at + f.back * Math.min(j * step, f.trav), f.L));
+          pts.push(f.map(pt.x, pt.y));
+        }
+        for (let j = 0; j < n; j++) {
+          const fade = 1 - j / n;
+          ctx.beginPath(); ctx.moveTo(...pts[j]); ctx.lineTo(...pts[j + 1]);
+          ctx.strokeStyle = `rgba(${cr},${cg},${cb},${.16 * fade})`;
+          ctx.lineWidth = (V.thick ? 11 : 7) * px; ctx.stroke();
+          ctx.strokeStyle = `rgba(255,255,255,${.9 * fade ** 1.5})`;
+          ctx.lineWidth = (V.thick ? 3.2 : 1.6) * px; ctx.stroke();
+        }
+      }
+    });
+  };
+
+  // ---------- handoff to the GUI (V15) ----------
+  // The final logo does not vanish: the wordmark flies to its header slot, the star to its card, then Tron lasers
+  // trace the panel outlines from their top centre, the pale surface fills, the traces become the blue borders,
+  // and the content settles in. Layout copied from the soos-gui Biometric Profiles screen (1120 x 780).
+  const gui = $('gui'), guiLines = $('guiLines');
+  const rr = (x, y, w, h, r) => `M${x + w / 2} ${y}H${x + w - r}A${r} ${r} 0 0 1 ${x + w} ${y + r}V${y + h - r}A${r} ${r} 0 0 1 ${x + w - r} ${y + h}H${x + r}A${r} ${r} 0 0 1 ${x} ${y + h - r}V${y + r}A${r} ${r} 0 0 1 ${x + r} ${y}Z`;
+  guiLines.innerHTML = [rr(30, 66, 780, 684, 18), rr(840, 66, 250, 250, 18), rr(840, 330, 250, 420, 18)]
+    .map(d => `<path class="card" d="${d}"/>`).join('') + ['M560 44H1120', 'M560 44H0'].map(d => `<path class="edge" d="${d}"/>`).join('');
+  const gPaths = [...guiLines.children].map(p => ({ p, L: p.getTotalLength(), card: p.classList.contains('card') }));
+  const gContent = [...gui.querySelectorAll('.c')].map(el => ({ el, d: +el.dataset.d }));
+  const gSurf = [...gui.querySelectorAll('.s')], gBlue = [...gui.querySelectorAll('.b')];
+  let gScale = 1, gLeft = 0, gTop = 0;
+  const layoutGui = () => {
+    const aw = innerWidth - 32, ah = innerHeight - 64 - 72;
+    gScale = Math.min(aw / 1120, ah / 780);
+    gLeft = (innerWidth - 1120 * gScale) / 2; gTop = 64 + (ah - 780 * gScale) / 2;
+    gui.style.transform = `translate(${gLeft}px, ${gTop}px) scale(${gScale})`;
+  };
+  layoutGui();
+  addEventListener('resize', layoutGui);
+  const toSvg = (x, y) => {
+    const m = $('logo').getScreenCTM().inverse();
+    const sx = gLeft + x * gScale, sy = gTop + y * gScale;
+    return [m.a * sx + m.c * sy + m.e, m.b * sx + m.d * sy + m.f];
+  };
+  const mixHex = (k) => `rgb(${Math.round(lerp(237, 0, k))},${Math.round(lerp(241, 71, k))},${Math.round(lerp(255, 187, k))})`;
+  let gFronts = [];
+  const showGuiStatic = () => {
+    $('wmMove').removeAttribute('transform'); $('starMove').removeAttribute('transform');
+    gPaths.forEach(g => {
+      g.p.style.strokeDasharray = 'none'; g.p.style.strokeDashoffset = 0;
+      g.p.setAttribute('stroke', isWin() && document.body.classList.contains('dark') ? '#3D74D6' : '#0047BB'); g.p.setAttribute('opacity', g.card ? 1 : 0);
+    });
+    [...gSurf, ...gBlue].forEach(el => { el.style.opacity = 1; });
+    gContent.forEach(c => { c.el.style.opacity = 1; c.el.style.translate = '0 0'; });
+  };
+  let curtain = null;
+  const renderCurtain = t => {
+    const on = V.exit === 'curtain';
+    $('curTop').style.display = $('curBot').style.display = on ? 'block' : 'none';
+    curtain = null;
+    if (!on) return;
+    const u = t - V.outro;
+    const r = $('logo').getBoundingClientRect();
+    const cy = r.top + r.height / 2;
+    const open = inOut(seg(u, 1.75, 2.75));
+    const H = innerHeight;
+    $('curTop').style.height = `${cy}px`;
+    $('curBot').style.height = `${H - cy}px`;
+    $('curTop').style.transform = `translateY(${-cy * open}px)`;
+    $('curBot').style.transform = `translateY(${(H - cy) * open}px)`;
+    curtain = { cy, line: outExpo(seg(u, 1.4, 1.8)), open, topY: cy - cy * open, botY: cy + (H - cy) * open };
+  };
+  const drawCurtain = () => {
+    if (!curtain || curtain.line <= 0) return;
+    const dpr = fx.width / innerWidth;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.globalCompositeOperation = 'lighter';
+    const W = innerWidth, cx = W / 2, half = W / 2 * curtain.line;
+    const fade = 1 - curtain.open;
+    [curtain.topY, curtain.botY].forEach((y, i) => {
+      if (i === 1 && curtain.open === 0) return;
+      const g = ctx.createLinearGradient(cx - half, 0, cx + half, 0);
+      g.addColorStop(0, 'rgba(190,215,255,0)');
+      g.addColorStop(.5, `rgba(255,255,255,${.95 * fade})`);
+      g.addColorStop(1, 'rgba(190,215,255,0)');
+      ctx.fillStyle = `rgba(190,215,255,${.18 * fade})`;
+      ctx.fillRect(cx - half, y - 3, half * 2, 6);
+      ctx.fillStyle = g;
+      ctx.fillRect(cx - half, y - .75, half * 2, 1.5);
+    });
+    ctx.globalCompositeOperation = 'source-over';
+  };
+  // ---------- pinwheel exit (V17) ----------
+  // The star is the transition: after a small wind-back it spins 90 degrees while zooming through. Its two pink
+  // blades are cut out of a cover that hides the next screen, and a second star a quarter-turn behind opens the
+  // two remaining quadrants. The wordmark first switches off like a CRT: flat line, then a point.
+  const cover = $('cover'), cctx = cover.getContext('2d');
+  const starPath = new Path2D(document.getElementById('starShape').getAttribute('d'));
+  // only the two curved edges get the pink rim: the straight edges run through the centre of the screen
+  const starCurves = new Path2D('M148 0C148 81.7381 214.262 148 296 148M148 296C148 214.262 81.7381 148 0 148');
+  const sizeCover = () => { const dpr = Math.min(2, devicePixelRatio || 1); cover.width = Math.round(innerWidth * dpr); cover.height = Math.round(innerHeight * dpr); };
+  sizeCover();
+  addEventListener('resize', sizeCover);
+  let pin = null, winZ = 1;
+  const isWin = () => V.exit === 'pinwheel' || V.exit === 'iris';
+  // two-blade iris (V18): the real mark's two blades widen like an aperture until they cover everything
+  const irisPaths = m => {
+    // fully open, each blade spans a little more than half a turn so the two overlap and leave no seam
+    const s = (90 + 110 * m) * Math.PI / 180, kap = .4477, beta = 1.3 * m, R = 148, c = 148;
+    const blade = new Path2D(), curves = new Path2D();
+    [0, Math.PI].forEach(o => {
+      const mid = -Math.PI / 4 + o, a0 = mid + s / 2, a1 = mid - s / 2;
+      const d0 = [Math.cos(a0), Math.sin(a0)], d1 = [Math.cos(a1), Math.sin(a1)], b = [Math.cos(mid), Math.sin(mid)];
+      const P1 = [c + R * d1[0], c + R * d1[1]], P0 = [c + R * d0[0], c + R * d0[1]];
+      const C1 = [c + R * (kap * d1[0] + beta * b[0]), c + R * (kap * d1[1] + beta * b[1])];
+      const C2 = [c + R * (kap * d0[0] + beta * b[0]), c + R * (kap * d0[1] + beta * b[1])];
+      blade.moveTo(c, c); blade.lineTo(...P1); blade.bezierCurveTo(...C1, ...C2, ...P0); blade.closePath();
+      curves.moveTo(...P1); curves.bezierCurveTo(...C1, ...C2, ...P0);
+    });
+    return { blade, curves };
+  };
+  const renderPinwheel = t => {
+    const on = isWin();
+    cover.style.display = on ? 'block' : 'none';
+    const clip = on ? `inset(${gTop}px ${innerWidth - gLeft - 1120 * gScale}px ${innerHeight - gTop - 780 * gScale}px ${gLeft}px round ${12 * gScale}px)` : '';
+    const stage = document.querySelector('.stage');
+    // the stage is resized to the window below, so its own clip is relative to that box, not to the viewport
+    stage.style.clipPath = on ? `inset(0 round ${12 * gScale}px)` : '';
+    fx.style.clipPath = clip;
+    // a visible desktop around a real-looking soos window, and a logo sized to the window
+    document.body.classList.toggle('desk', on);
+    gui.classList.toggle('dk', on && document.body.classList.contains('dark'));
+    const frame = $('winFrame');
+    frame.style.display = on ? 'block' : 'none';
+    if (on) {
+      const ww = 1120 * gScale, wh = 780 * gScale;
+      Object.assign(frame.style, { left: `${gLeft}px`, top: `${gTop}px`, width: `${ww}px`, height: `${wh}px` });
+      const u0 = t - V.outro;
+      const z = V.exit === 'iris' ? lerp(1.04, 1, outCubic(seg(u0, .45, 1.5))) : 1;
+      winZ = z;
+      gui.style.transform = `translate(${gLeft + (1 - z) * ww / 2}px, ${gTop + (1 - z) * wh / 2}px) scale(${gScale * z})`;
+      const ix = 560 * (1 - 1 / z), iy = 390 * (1 - 1 / z);
+      gui.style.clipPath = `inset(${iy}px ${ix}px round ${12 / z}px)`;
+      Object.assign(stage.style, { left: `${gLeft}px`, top: `${gTop}px`, width: `${ww}px`, height: `${wh}px`, right: 'auto', bottom: 'auto' });
+      const side = `${Math.round(Math.min(ww, wh) * .6)}px`;
+      $('logo').style.width = side; $('logo').style.height = side;
+    } else {
+      Object.assign(stage.style, { left: '', top: '', width: '', height: '', right: '', bottom: '' });
+      gui.style.clipPath = '';
+      gui.style.transform = `translate(${gLeft}px, ${gTop}px) scale(${gScale})`;
+      $('logo').style.width = ''; $('logo').style.height = '';
+    }
+    pin = null;
+    if (!on) return;
+    const u = t - V.outro;
+    if (V.exit === 'iris') { renderIris(t, u); return; }
+    // wordmark: CRT switch-off around the logo centre
+    const sy = u < 0 ? 1 : lerp(1, .012, inOut(seg(u, 0, .28)));
+    const sx = u < 0 ? 1 : 1 - (seg(u, .24, .46)) ** 2.2;
+    $('wmMove').setAttribute('transform', `translate(1000 1000) scale(${Math.max(0, sx)} ${sy}) translate(-1000 -1000)`);
+    $('wmMove').setAttribute('opacity', u < .46 ? 1 : 0);
+    // star: wind back, then the canvas takes over
+    const wind = -10 * outCubic(seg(u, .18, .45));
+    const p = seg(u, .45, 1.6);
+    const theta = wind + 135 * inOut(p);
+    $('starMove').setAttribute('transform', `rotate(${wind} 1000 1000)`);
+    $('starMove').setAttribute('opacity', u < .45 ? 1 : 0);
+    const r = $('logo').getBoundingClientRect();
+    pin = {
+      u, theta, done: p >= 1,
+      cx: r.left + r.width / 2, cy: r.top + r.height / 2, unit: r.width / 296,
+      k1: u < .45 ? 1 : 40 ** (p ** 2.1),
+      // the window onto the app grows from nothing inside the pink star and catches up with it
+      // it trails the pink star by a constant margin, so the pink rim stays thin however large the star gets
+      kw: u < .45 ? 0 : Math.max(0, Math.min(40 ** (p ** 2.1) * outCubic(seg(u, .5, .95)), 40 ** (p ** 2.1) - .05)),
+
+      fillA: 0, edgeA: 1 - seg(u, .85, 1.3),
+      dot: u > .36 && u < .68 ? Math.sin(Math.PI * seg(u, .36, .68)) : 0
+    };
+    const dpr = cover.width / innerWidth;
+    cctx.setTransform(1, 0, 0, 1, 0, 0);
+    cctx.clearRect(0, 0, cover.width, cover.height);
+    if (pin.done) return;
+    // everything happens inside the soos window only: the cover is the window's own brand-blue splash
+    const wx = gLeft, wy = gTop, ww = 1120 * gScale, wh = 780 * gScale, wr = 12 * gScale;
+    cctx.save();
+    cctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    cctx.beginPath(); cctx.roundRect(wx, wy, ww, wh, wr); cctx.clip();
+    cctx.fillStyle = document.body.classList.contains('dark') ? '#101820' : '#0047BB';
+    cctx.fillRect(wx, wy, ww, wh);
+    if (u < .45) { cctx.restore(); return; }
+    const place = (k, extra) => {
+      cctx.setTransform(1, 0, 0, 1, 0, 0);
+      cctx.scale(dpr, dpr);
+      cctx.translate(pin.cx, pin.cy);
+      cctx.rotate((theta + extra) * Math.PI / 180);
+      cctx.scale(pin.unit * k, pin.unit * k);
+      cctx.translate(-148, -148);
+    };
+    // the pink logo star keeps spinning and zooming; the window is cut through it from the centre outwards
+    // the logo star has two blades: it unfolds the other two from the centre, so the four edges match;
+    // a fine stroke of the same pink hides the anti-aliased seam where the halves meet
+    const k90 = pin.k1 * outCubic(seg(u, .45, .8));
+    cctx.fillStyle = cctx.strokeStyle = '#E59BDC';
+    [[pin.k1, 0], [k90, 90]].forEach(([k, extra]) => {
+      if (k <= 0) return;
+      place(k, extra);
+      cctx.fill(starPath);
+      cctx.lineWidth = 1.5 / (pin.unit * k);
+      cctx.stroke(starPath);
+    });
+    cctx.globalCompositeOperation = 'destination-out';
+    // one four-blade window (fill and stroke, so no anti-aliased hairline of the cover survives on shared edges)
+    [[pin.kw, 0], [pin.kw, 90]].forEach(([k, extra]) => {
+      if (k <= 0) return;
+      place(k, extra);
+      cctx.fill(starPath);
+      cctx.lineWidth = 3 / (pin.unit * k);
+      cctx.stroke(starPath);
+    });
+    cctx.globalCompositeOperation = 'source-over';
+    // the pink blades fade into windows; the two other blades open from the window colour at the same pace
+    if (pin.fillA > 0) {
+      place(pin.k1, 0);
+      cctx.fillStyle = `rgba(229,155,220,${pin.fillA})`; cctx.fill(starPath);
+      place(pin.k1, 90);
+      cctx.globalAlpha = pin.fillA;
+      cctx.fillStyle = document.body.classList.contains('dark') ? '#101820' : '#0047BB'; cctx.fill(starPath);
+      cctx.globalAlpha = 1;
+    }
+    [[pin.kw, 0], [pin.kw, 90]].forEach(([k, extra]) => {
+      if (k <= 0 || pin.edgeA <= 0) return;
+      place(k, extra);
+      cctx.lineWidth = 2 / (pin.unit * k);
+      cctx.strokeStyle = `rgba(229,155,220,${.9 * pin.edgeA})`;
+      cctx.stroke(starCurves);
+    });
+    cctx.restore();
+  };
+  const renderIris = (t, u) => {
+    // 2 + 3. the wordmark stays whole; the moment it leaves for the header the star appears behind it, and the
+    // wordmark lands exactly on the app logo while the iris opens
+    const rs = 1, ro = 1;
+    const e = inOut(seg(u, 0, 1.35));
+    const ww = 1120 * gScale, wh = 780 * gScale;
+    const sx = x => gLeft + (1 - winZ) * ww / 2 + x * gScale * winZ, sy = y => gTop + (1 - winZ) * wh / 2 + y * gScale * winZ;
+    const m = $('logo').getScreenCTM().inverse();
+    const toS = (x, y) => [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f];
+    const [hx, hy] = toS(sx(30), sy(12)), [hx2] = toS(sx(175), sy(12));
+    const kw = (hx2 - hx) / 1752;
+    const fromT = [1000 * (1 - rs), 1000 * (1 - rs)], toT = [hx - 124 * kw, hy - 890.5 * kw];
+    $('wmMove').setAttribute('transform', `translate(${lerp(fromT[0], toT[0], e)} ${lerp(fromT[1], toT[1], e)}) scale(${lerp(rs, kw, e)})`);
+    $('wmMove').setAttribute('opacity', lerp(ro, 1, e));
+    // the star (drawn whole, no tracing) grows from the centre behind the leaving wordmark
+    ['starLine', 'starSheen'].forEach(id => $(id).setAttribute('opacity', 0));
+    $('starFill').setAttribute('opacity', 1);
+    starSparks.forEach(c => c.setAttribute('r', 0));
+    // 4. the two-blade star itself opens as the iris
+    const wind = -10 * outCubic(seg(u, .18, .45));
+    const p = seg(u, .45, 1.6);
+    const theta = wind + 135 * inOut(p);
+    const mo = inOut(seg(u, .5, 1.2));
+    const grow = outExpo(seg(u, 0, .45));
+    $('starMove').setAttribute('transform', `translate(1000 1000) rotate(${wind}) scale(${grow}) translate(-1000 -1000)`);
+    $('starMove').setAttribute('opacity', u >= 0 && u < .45 ? 1 : 0);
+    const r = $('logo').getBoundingClientRect();
+    const k1 = u < .45 ? 1 : 40 ** (p ** 2.1);
+    pin = {
+      u, theta, done: p >= 1, dot: 0,
+      cx: r.left + r.width / 2, cy: r.top + r.height / 2, unit: r.width / 296,
+      k1, kw: u < .45 ? 0 : Math.max(0, Math.min(k1 * outCubic(seg(u, .5, .95)), k1 - .05)), edgeA: 1 - seg(u, .85, 1.3)
+    };
+    const dpr = cover.width / innerWidth;
+    cctx.setTransform(1, 0, 0, 1, 0, 0);
+    cctx.clearRect(0, 0, cover.width, cover.height);
+    if (pin.done) return;
+    const wx = gLeft, wy = gTop, wr = 12 * gScale;
+    cctx.save();
+    cctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    cctx.beginPath(); cctx.roundRect(wx, wy, ww, wh, wr); cctx.clip();
+    cctx.fillStyle = document.body.classList.contains('dark') ? '#101820' : '#0047BB';
+    cctx.fillRect(wx, wy, ww, wh);
+    if (u < .45) { cctx.restore(); return; }
+    const place = k => {
+      cctx.setTransform(1, 0, 0, 1, 0, 0);
+      cctx.scale(dpr, dpr);
+      cctx.translate(pin.cx, pin.cy);
+      cctx.rotate(theta * Math.PI / 180);
+      cctx.scale(pin.unit * k, pin.unit * k);
+      cctx.translate(-148, -148);
+    };
+    const { blade, curves } = irisPaths(mo);
+    place(pin.k1);
+    cctx.fillStyle = '#E59BDC'; cctx.fill(blade);
+    if (pin.kw > 0) {
+      cctx.globalCompositeOperation = 'destination-out';
+      place(pin.kw); cctx.fill(blade);
+      // a thin stroke clears the anti-aliased seam where the two blades overlap
+      cctx.lineWidth = 2 / (pin.unit * pin.kw); cctx.stroke(blade);
+      cctx.globalCompositeOperation = 'source-over';
+      if (pin.edgeA > 0) {
+        cctx.lineWidth = 2 / (pin.unit * pin.kw);
+        cctx.strokeStyle = `rgba(229,155,220,${.9 * pin.edgeA})`;
+        cctx.stroke(curves);
+      }
+    }
+    cctx.restore();
+  };
+  const drawPinDot = () => {
+    if (!pin || pin.dot <= 0) return;
+    const dpr = fx.width / innerWidth;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.globalCompositeOperation = 'lighter';
+    const R = 26 * pin.dot;
+    const g = ctx.createRadialGradient(pin.cx, pin.cy, 0, pin.cx, pin.cy, R);
+    g.addColorStop(0, `rgba(255,255,255,${pin.dot})`);
+    g.addColorStop(.3, `rgba(190,215,255,${.5 * pin.dot})`);
+    g.addColorStop(1, 'rgba(190,215,255,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(pin.cx, pin.cy, R, 0, 7); ctx.fill();
+    ctx.globalCompositeOperation = 'source-over';
+  };
+
+  // Components ride the pinwheel in: a wave from the window centre outwards, each one pulled slightly towards the
+  // centre, turned against the spin and scaled down, then settling with a small overshoot. Card borders laser-trace.
+  let flowItems = null;
+  const outBack = x => 1 + 2.2 * (x - 1) ** 3 + 1.2 * (x - 1) ** 2;
+  // Sober cascade: each module rises 12 px and fades in, top to bottom. No rotation, no scaling, no overshoot.
+  // The two right-hand cards move as blocks with their content, and every card border comes in with its card.
+  const CARDS = [{ x: 30, y: 66, w: 780, h: 684 }, { x: 840, y: 66, w: 250, h: 250 }, { x: 840, y: 330, w: 250, h: 420 }];
+  const cascadeStart = y => .45 + .5 * (y / 780);
+  // After the star, the motion runs out inside the app instead of stopping dead: every module (and each right-hand
+  // card as one block) starts slightly behind the spin and glides into place, decelerating, outer ones last.
+  // Then the screen "starts up": the daemon switch turns on, Refresh spins once, a load sweep crosses the row and a
+  // laser glint runs round the main card.
+  // After the star, the motion runs out inside the app instead of stopping dead, with a light 3D settle and no
+  // in-plane rotation: each card (with everything on it) and each header item starts a little deeper and tilted
+  // towards the window centre, like a shallow bowl, then comes forward flat, centre first. Then the screen
+  // "starts up": the daemon switch turns on, Refresh spins once, a load sweep crosses the row and a laser glint
+  // runs round the main card.
+  const flowGuiIn = u => {
+    gui.classList.add('pw');
+    if (!flowItems) {
+      const els = [...gui.querySelectorAll('.c, .b, .g-own, .g-tplh, .gf')];
+      flowItems = els.map(el => {
+        const cs = getComputedStyle(el);
+        const x = parseFloat(cs.left), y = parseFloat(cs.top), w = parseFloat(cs.width), h = parseFloat(cs.height);
+        const blk = CARDS.find(G => x + w / 2 > G.x && x + w / 2 < G.x + G.w && y + h / 2 > G.y && y + h / 2 < G.y + G.h);
+        const cx = blk ? blk.x + blk.w / 2 : x + w / 2, cy = blk ? blk.y + blk.h / 2 : y + h / 2;
+        el.style.transformOrigin = `${cx - x}px ${cy - y}px`;
+        return { el, ox: cx - 560, oy: cy - 390 };
+      });
+    }
+    flowItems.forEach(it => {
+      const d = Math.hypot(it.ox, it.oy) / 680;
+      const k = 1 - outCubic(seg(u, .45, 1.55 + .55 * d));
+      const s = it.el.style;
+      s.opacity = 1; s.rotate = ''; s.scale = ''; s.translate = '';
+      s.transform = k > 0 ? `translateZ(${-90 * k}px) rotateX(${(it.oy / 390) * 9 * k}deg) rotateY(${-(it.ox / 560) * 11 * k}deg)` : '';
+    });
+    gPaths.forEach(g => { if (g.card) g.p.setAttribute('opacity', 0); });
+    // start-up details
+    gui.querySelector('.g-toggle').style.setProperty('--k', inOut(seg(u, 1.45, 1.8)));
+    gui.querySelector('.g-btn svg').style.rotate = `${360 * inOut(seg(u, 1.6, 2.25))}deg`;
+    const sw = seg(u, 1.85, 2.55);
+    $('gSweep').style.opacity = sw > 0 && sw < 1 ? 1 : 0;
+    $('gSweep').style.translate = `${inOut(sw) * 900}px 0`;
+    const q = inOut(seg(u, 1.75, 2.9));
+    const g0 = gPaths[0];
+    gFronts = q > 0 && q < 1 ? [
+      { g: g0, at: q * g0.L / 2, back: -1, trav: q * g0.L / 2 },
+      { g: g0, at: mod(-q * g0.L / 2, g0.L), back: 1, trav: q * g0.L / 2 }
+    ] : [];
+  };
+  // V18: the app logo is the flying wordmark itself; the table row and the counter arrive a beat later
+  const flowIris = u => {
+    $('gLogo').style.visibility = 'hidden';
+    const row = gui.querySelector('.g-tr'), num = gui.querySelector('.g-num');
+    const a = outCubic(seg(u, 1.3, 1.7)), b = outCubic(seg(u, 1.5, 1.9));
+    row.style.opacity = a; row.style.translate = `0 ${(1 - a) * 10}px`;
+    num.style.opacity = b; num.style.translate = `0 ${(1 - b) * 14}px`;
+    gui.querySelector('.g-toggle').style.setProperty('--k', inOut(seg(u, 1.45, 1.75)));
+    gui.querySelector('.g-btn svg').style.rotate = `${360 * inOut(seg(u, 1.55, 2.05))}deg`;
+    const sw = seg(u, 1.75, 2.3);
+    $('gSweep').style.opacity = sw > 0 && sw < 1 ? 1 : 0;
+    $('gSweep').style.translate = `${inOut(sw) * 900}px 0`;
+    const q = inOut(seg(u, 1.6, 2.45));
+    const g0 = gPaths[0];
+    gFronts = q > 0 && q < 1 ? [
+      { g: g0, at: q * g0.L / 2, back: -1, trav: q * g0.L / 2 },
+      { g: g0, at: mod(-q * g0.L / 2, g0.L), back: 1, trav: q * g0.L / 2 }
+    ] : [];
+  };
+  const resetIris = () => {
+    $('gLogo').style.visibility = '';
+    const row = gui.querySelector('.g-tr'), num = gui.querySelector('.g-num');
+    row.style.translate = ''; num.style.translate = '';
+  };
+  const resetFlow = () => {
+    (flowItems || []).forEach(it => { const s = it.el.style; s.translate = ''; s.rotate = ''; s.scale = ''; s.transformOrigin = ''; s.transform = ''; });
+    gui.classList.remove('pw');
+    gui.querySelector('.g-toggle').style.removeProperty('--k'); gui.querySelector('.g-btn svg').style.rotate = ''; $('gSweep').style.opacity = 0;
+    gPaths.forEach(g => g.p.removeAttribute('transform'));
+    flowItems = null;
+  };
+
+  const renderGui = t => {
+    gui.classList.toggle('on', !!V.outro);
+    if (V.exit !== 'pinwheel') resetFlow();
+    if (V.exit !== 'iris') resetIris();
+    gui.classList.toggle('own', V.exit === 'curtain' || isWin());
+    $('wmMove').removeAttribute('opacity'); $('starMove').removeAttribute('opacity');
+    if (V.exit === 'pinwheel') { showGuiStatic(); gFronts = []; renderCurtain(t); renderPinwheel(t); if (t >= V.outro) flowGuiIn(t - V.outro); return; }
+    if (V.exit === 'iris') { showGuiStatic(); gFronts = []; renderCurtain(t); renderPinwheel(t); flowIris(t - V.outro); return; }
+    renderPinwheel(t);
+    if (V.exit === 'curtain') { showGuiStatic(); gFronts = []; renderCurtain(t); return; }
+    renderCurtain(t);
+    gFronts = [];
+    if (!V.outro) {
+      $('wmMove').removeAttribute('transform'); $('starMove').removeAttribute('transform');
+      return;
+    }
+    const u = t - V.outro;
+    // 1. the logo settles into its slots
+    const e = inOut(seg(u, 0, .9)), es = inOut(seg(u, .1, 1));
+    const [hx, hy] = toSvg(30, 12), [hx2] = toSvg(175, 12);
+    const kw = (hx2 - hx) / 1752;
+    $('wmMove').setAttribute('transform', `translate(${lerp(0, hx - 124 * kw, e)} ${lerp(0, hy - 890.5 * kw, e)}) scale(${lerp(1, kw, e)})`);
+    const [sx, sy] = toSvg(840, 415), [sx2] = toSvg(1090, 415);
+    const ks = (sx2 - sx) / 2000;
+    $('starMove').setAttribute('transform', `translate(${lerp(0, sx, es)} ${lerp(0, sy, es)}) scale(${lerp(1, ks, es)})`);
+    // 2. lasers trace the panels from their top centre and meet at the bottom centre; the edge runs out from the middle
+    const q = inOut(seg(u, .5, 1.6));
+    const k = seg(u, 1.4, 2);
+    gPaths.forEach(g => {
+      g.p.style.strokeDasharray = g.card ? `${q * g.L} ${Math.max(0, g.L - q * g.L) + .01}` : `${q * g.L} ${g.L + 1}`;
+      g.p.style.strokeDashoffset = g.card ? -mod(-q * g.L / 2, g.L) : 0;
+      g.p.setAttribute('stroke', g.card ? mixHex(k) : '#EDF1FF');
+      g.p.setAttribute('opacity', q > 0 ? (g.card ? 1 : 1 - k) : 0);
+      if (q > 0 && q < 1) {
+        if (g.card) {
+          gFronts.push({ g, at: q * g.L / 2, back: -1, trav: q * g.L / 2 });
+          gFronts.push({ g, at: mod(-q * g.L / 2, g.L), back: 1, trav: q * g.L / 2 });
+        } else gFronts.push({ g, at: q * g.L, back: -1, trav: q * g.L });
+      }
+    });
+    // 3. surfaces fill, then content settles in
+    const f = inOut(k);
+    gSurf.forEach(el => { el.style.opacity = f; });
+    gBlue.forEach(el => { el.style.opacity = seg(u, .5, 1.6); });
+    gContent.forEach(c => {
+      const a = outCubic(seg(u, 1.75 + c.d, 2.2 + c.d));
+      c.el.style.opacity = a;
+      c.el.style.translate = `0 ${(1 - a) * 8}px`;
+    });
+  };
+  const drawGuiFx = () => {
+    if (!gFronts.length) return;
+    const m = guiLines.getScreenCTM();
+    const dpr = fx.width / innerWidth;
+    ctx.setTransform(m.a * dpr, m.b * dpr, m.c * dpr, m.d * dpr, m.e * dpr, m.f * dpr);
+    const px = 1 / (m.a || 1);
+    const onPale = isWin() && !document.body.classList.contains('dark');
+    ctx.globalCompositeOperation = onPale ? 'source-over' : 'lighter';
+    ctx.lineCap = 'round';
+    gFronts.forEach(fr => {
+      const n = 34, step = 2.4, pts = [];
+      for (let j = 0; j <= n; j++) {
+        const pt = fr.g.p.getPointAtLength(mod(fr.at + fr.back * Math.min(j * step, fr.trav), fr.g.L));
+        pts.push([pt.x, pt.y]);
+      }
+      for (let j = 0; j < n; j++) {
+        const fade = 1 - j / n;
+        ctx.beginPath(); ctx.moveTo(...pts[j]); ctx.lineTo(...pts[j + 1]);
+        ctx.strokeStyle = onPale ? `rgba(0,71,187,${.12 * fade})` : `rgba(190,215,255,${.16 * fade})`; ctx.lineWidth = 7 * px; ctx.stroke();
+        ctx.strokeStyle = onPale ? `rgba(70,140,255,${.95 * fade ** 1.5})` : `rgba(255,255,255,${.9 * fade ** 1.5})`; ctx.lineWidth = 2.2 * px; ctx.stroke();
+      }
+    });
+    ctx.globalCompositeOperation = 'source-over';
+  };
+
+  // ---------- render ----------
+  let withStar = true;
+  const renderTitle = t => {
+    if (V.title === 'clip') {
+      const k = inOut(seg(t, .75, 1.75));
+      $('wipeRect').setAttribute('x', 876 - 880 * k);
+      $('wipeRect').setAttribute('width', 1760 * k);
+      $('fill').setAttribute('opacity', 1);
+      $('halo').setAttribute('opacity', 0);
+      $('sheenEl').setAttribute('opacity', 0);
+      return;
+    }
+    const born = outExpo(seg(t, .2, 1));
+    const pulse = t < 1.1 ? 1 + .12 * Math.sin(t * 9) : 1;
+    const sparkOut = 1 - seg(t, 3.1, 3.6);
+    if (V.title === 'pieces' || V.title === 'merged' || V.title === 'sym') {
+      const draw = inOut(seg(t, 1.1, 3.4));
+      const split = outCubic(seg(t, 1.1, 1.7));
+      lines.forEach((p, i) => {
+        p.style.strokeDasharray = lens[i];
+        p.style.strokeDashoffset = lens[i] * (1 - draw);
+        const q = p.getPointAtLength(lens[i] * draw);
+        const r = (t < 1.1 ? 110 * born * pulse : lerp(110, 55, split)) * sparkOut;
+        const c = sparks[i];
+        c.setAttribute('cx', lerp(C.x, q.x, split)); c.setAttribute('cy', lerp(C.y, q.y, split));
+        c.setAttribute('r', Math.max(0, r)); c.setAttribute('opacity', i === 0 || t >= 1.1 ? 1 : 0);
+      });
+    } else if (V.title === 'fromS') {
+      const draw = inOut(seg(t, 1.1, 3.4));
+      lines.forEach((p, i) => {
+        const [f, b] = unroll(i, lens[i] / 2, 0, draw);
+        if (i % 2) return;
+        const r = (t < 1.1 ? 90 * born * pulse : 60) * sparkOut;
+        placeSpark(sparks[i], p, f, r);
+        placeSpark(sparks[i + 1], p, b, r, t >= 1.1);
+      });
+    } else if (V.title === 'ltr') {
+      const q = inOut(seg(t, 1.1, 3.5));
+      const left = clamp(q * 2), right = clamp(q * 2 - 1);
+      const fronts = lines.map((p, i) => unroll(i, ltr[i].s, ltr[i].e, i < 2 ? left : right));
+      const active = right > 0 ? 2 : 0;
+      const r = (t < 1.1 ? 90 * born * pulse : 60) * sparkOut;
+      placeSpark(sparks[0], lines[active], fronts[active][0], r);
+      placeSpark(sparks[1], lines[active], fronts[active][1], r, t >= 1.1);
+    } else if (V.title === 'out') {
+      // Every contour opens from its point at the centre and closes on its far end, both halves at once.
+      const q = titleQ(t);
+      const fronts = lines.map((p, i) => unroll(i, ltr[i].s, ltr[i].e, q));
+      const r = (t < 1.1 ? 80 * born * (1 + .06 * Math.sin(t * 7)) : 48) * sparkOut;
+      if (sparks.length) (V.junction ? [0, 6] : V.infinity2 || V.ribbonO || V.refInf ? [0, 2] : V.infinity ? [0, 3] : V.letters ? [0, 5] : V.closedO ? [0, 3] : [0, 2]).forEach((li, k) => {
+        placeSpark(sparks[k * 2], lines[li], fronts[li][0], r, t >= 1.1 || k === 0);
+        placeSpark(sparks[k * 2 + 1], lines[li], fronts[li][1], r, t >= 1.1);
+      });
+    }
+    if (exiting(t)) {
+      const u = t - V.outro;
+      $('fill').setAttribute('opacity', 1 - inOut(seg(u, 0, .5)));
+      $('line').setAttribute('opacity', seg(u, 0, .3));
+    } else {
+      $('fill').setAttribute('opacity', inOut(seg(t, 3, 4)));
+      $('line').setAttribute('opacity', 1 - seg(t, 3.4, 4.2));
+    }
+    if (V.ribbonO) {
+      // one shape from start to end: the two O are the ribbon with its strands side by side (dx = 27.375); it is
+      // traced as an outline, filled like the letters, then the same ribbon twists into the infinity
+      const dx = lerp(27.375, 120, inOut(seg(t, 4.3, 5.3))), d = infPath(dx);
+      $('ribFill').setAttribute('d', d);
+      $('twistMask').setAttribute('d', d);
+      // each traced edge is as thin as the letters' outlines (1.6 px across the two halves of the mask)
+      const ux = $('cam').getScreenCTM().a || 1, lw = .8 / ux;
+      const w = $('ribOutW'), b = $('ribOutB'), c = lines[1];
+      w.setAttribute('d', d); b.setAttribute('d', d);
+      w.setAttribute('stroke-width', 54.75 + 2 * lw); b.setAttribute('stroke-width', Math.max(0, 54.75 - 2 * lw));
+      w.style.strokeDasharray = c.style.strokeDasharray; w.style.strokeDashoffset = c.style.strokeDashoffset;
+      $('ribOutG').setAttribute('opacity', t < 1.1 ? 0 : $('line').getAttribute('opacity'));
+    }
+    if (V.twist) {
+      // the ribbon slides in under the O at full strength, the O dissolve on top of it (never see-through); its two
+      // strands start side by side where the O walls are (dx = 27.375), then cross as they twist
+      const k = seg(t, 4.0, 4.3), dx = lerp(27.375, 120, inOut(seg(t, 4.3, 5.3)));
+      const tp = $('twistPath'), d = infPath(dx);
+      tp.setAttribute('d', d); tp.setAttribute('opacity', t >= 4.0 ? 1 : 0);
+      $('twistMask').setAttribute('d', d);
+      $('ofill').setAttribute('opacity', 1 - k);
+    }
+    const rb = V.twist ? null : $('ribbon').firstElementChild;
+    if (rb) {
+      const w = outCubic(seg(t, 3, 4.1));
+      rb.setAttribute('stroke-width', lerp(3, 54.75, w));
+      rb.setAttribute('opacity', t >= 3 ? 1 : 0);
+    }
+    $('halo').setAttribute('opacity', inOut(seg(t, 1.2, 3.6)) * (1 - .6 * seg(t, 4.4, 6)));
+    const sw = inOut(seg(t, 3.9, 5));
+    $('sheenEl').setAttribute('x', lerp(-300, 2100, sw));
+    $('sheenEl').setAttribute('opacity', sw > 0 && sw < 1 ? 1 : 0);
+  };
+
+  const hideStar = () => {
+    ['starA', 'starB', 'starFill', 'starSheen', 'starLine', 'ring', 'aperture'].forEach(id => $(id).setAttribute('opacity', 0));
+    strips.forEach(st => st.g.setAttribute('opacity', 0));
+    rayEls.forEach(l => l.setAttribute('opacity', 0));
+    [...raySparkEls, ...starSparks].forEach(c => c.setAttribute('r', 0));
+    ['starFill', 'starA', 'starB'].forEach(id => $(id).removeAttribute('transform'));
+  };
+  const ringAt = t => {
+    const rg = seg(t, 4.2, 5.2);
+    $('ring').setAttribute('r', 160 * outCubic(rg));
+    $('ring').setAttribute('opacity', rg > 0 ? .9 * (1 - rg) : 0);
+  };
+  const grow = k => {
+    $('starFill').setAttribute('opacity', 1);
+    $('starFill').setAttribute('transform', `translate(148 148) scale(${k}) translate(-148 -148)`);
+  };
+  const STAR = {
+    pop: t => grow(outExpo(seg(t, .25, 1.35))),
+    scale: t => grow(outExpo(seg(t, 4.5, 5.9))),
+    slide: t => {
+      const place = (id, d, a, b, dir) => {
+        const off = 222 * (1 - outQuart(seg(t, a, b)));
+        $(id).setAttribute('d', d);
+        $(id).setAttribute('opacity', 1);
+        $(id).setAttribute('transform', `translate(${dir * off} ${-dir * off})`);
+      };
+      place('starA', STAR_A, 4.3, 5.6, 1);
+      place('starB', STAR_B, 4.45, 5.75, -1);
+    },
+    rays: t => {
+      ringAt(t);
+      const ray = outExpo(seg(t, 4.2, 5));
+      const L = 148 * ray;
+      const tips = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+      rayEls.forEach((l, i) => {
+        l.setAttribute('x2', 148 + tips[i][0] * L); l.setAttribute('y2', 148 + tips[i][1] * L);
+        l.setAttribute('opacity', ray > 0 ? 1 - seg(t, 5, 5.7) : 0);
+        const c = raySparkEls[i];
+        c.setAttribute('cx', 148 + tips[i][0] * L); c.setAttribute('cy', 148 + tips[i][1] * L);
+        c.setAttribute('r', ray > 0 ? 12 * (1 - seg(t, 4.6, 5.1)) : 0);
+      });
+      const k = spring(seg(t, 4.65, 6.1));
+      const a = lerp(148, 81.7381, k), b = lerp(148, 214.262, k);
+      $('starA').setAttribute('d', `M148 ${148 - L}C148 ${a} ${b} 148 ${148 + L} 148H148Z`);
+      $('starB').setAttribute('d', `M148 ${148 + L}C148 ${b} ${a} 148 ${148 - L} 148H148Z`);
+      $('starA').setAttribute('opacity', 1); $('starB').setAttribute('opacity', 1);
+    },
+    lenticular: t => {
+      ringAt(t);
+      if (t >= 6.3) { $('starFill').setAttribute('opacity', 1); return; }
+      strips.forEach(st => {
+        const start = 4.25 + st.delay;
+        const on = t > start;
+        st.g.setAttribute('opacity', on ? Math.min(1, seg(t, start, start + .12)) : 0);
+        if (!on) return;
+        const u = 1 - spring(seg(t, start, start + 1.1));
+        st.inner.setAttribute('transform', `translate(${st.cx + 70 * u * st.phase} ${148 + 34 * u * (st.phase > 0 ? 1 : -1)}) scale(${1 + 2.2 * u} ${1 + .25 * u}) translate(${-st.cx} -148)`);
+        st.tint.setAttribute('opacity', Math.max(0, .55 * u));
+      });
+    },
+    aperture: t => {
+      if (t >= 6.2) { $('starFill').setAttribute('opacity', 1); return; }
+      $('aperture').setAttribute('opacity', 1);
+      $('iris').setAttribute('r', 148 * outExpo(seg(t, 4.15, 4.85)));
+      blades.forEach((c, i) => {
+        const start = 4.75 + (i % 2) * .12;
+        const k = i % 2 ? outExpo(seg(t, start, start + 1.2)) : outQuart(seg(t, start, start + .85));
+        c.setAttribute('r', (i % 2 ? 148 : 210) * k);
+      });
+    },
+    traced: t => {
+      const born = outExpo(seg(t, 4.1, 4.5));
+      const draw = starD(t);
+      const out = 1 - seg(t, 5.6, 6.1);
+      starLines.forEach((p, i) => {
+        p.style.strokeDashoffset = starLens[i] * (1 - draw);
+        const q = p.getPointAtLength(starLens[i] * draw);
+        if (V.fx) return;
+        const c = starSparks[i];
+        c.setAttribute('cx', q.x); c.setAttribute('cy', q.y);
+        const pulse = t < 4.4 ? 1 + .12 * Math.sin(t * 9) : 1;
+        c.setAttribute('r', Math.max(0, (t < 4.4 ? 16 * born * pulse : 9) * out));
+      });
+      if (exiting(t)) {
+        const u = t - V.outro;
+        $('starLine').setAttribute('opacity', seg(u, 0, .25) * (draw > 0 ? 1 : 0));
+        $('starFill').setAttribute('opacity', 1 - inOut(seg(u, 0, .4)));
+      } else {
+        $('starLine').setAttribute('opacity', t < 4.4 ? 0 : 1 - seg(t, 6, 6.7));
+        $('starFill').setAttribute('opacity', inOut(seg(t, 5.6, 6.5)));
+      }
+      const ss = inOut(seg(t, 6.3, 7.2));
+      $('starSheen').setAttribute('x', lerp(-120, 420, ss));
+      $('starSheen').setAttribute('opacity', ss > 0 && ss < 1 ? 1 : 0);
+    }
+  };
+
+  const render = t => {
+    const zoom = V.title === 'clip' ? 1 : lerp(.9, 1, outCubic(seg(t, 0, V.intro || V.end)));
+    $('cam').setAttribute('transform', `translate(1000 1000) scale(${zoom}) translate(-1000 -1000)`);
+    renderTitle(t);
+    hideStar();
+    $('starG').setAttribute('opacity', withStar ? 1 : 0);
+    STAR[V.star](t);
+    drawWeld(t);
+    renderGui(t);
+    drawGuiFx();
+    drawCurtain();
+    drawPinDot();
+  };
+
+  // ---------- playback ----------
+  let t0 = 0, raf = 0;
+  // V.speed plays the intro (everything before V.outro) faster; the exit keeps its own pace
+  const introWall = () => V.speed ? (V.outro - (V.skip || 0)) / V.speed : V.outro;
+  const realEnd = () => V.speed ? V.end - V.outro + introWall() : V.end;
+  const local = t => !V.speed ? t : t < introWall() ? t * V.speed + (V.skip || 0) : t - introWall() + V.outro;
+  const tick = now => {
+    const t = (now - t0) / 1000;
+    render(local(Math.min(t, realEnd())));
+    if (t < realEnd()) raf = requestAnimationFrame(tick);
+  };
+  const play = () => {
+    cancelAnimationFrame(raf);
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) { render(V.end); return; }
+    t0 = performance.now();
+    raf = requestAnimationFrame(tick);
+  };
+
+  // ---------- version rail ----------
+  const rail = $('rail');
+  // a plain vertical mouse wheel scrolls the version rail sideways
+  rail.addEventListener('wheel', e => {
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { rail.scrollLeft += e.deltaY; e.preventDefault(); }
+  }, { passive: false });
+  rail.innerHTML = VERSIONS.map((v, i) =>
+    `<button class="chip" type="button" data-i="${i}" aria-pressed="false"><b>V${i + 1}</b>${v.name}${i === 16 ? ' · chosen' : ''}</button>`).join('');
+  const chips = [...rail.children];
+  const select = (i, replay = true) => {
+    V = VERSIONS[i];
+    chips.forEach((c, j) => c.setAttribute('aria-pressed', String(i === j)));
+    chips[i].scrollIntoView({ inline: 'nearest', block: 'nearest' });
+    $('note').textContent = V.note;
+    setup();
+    parts = V.fx === 'weld' ? buildParticles() : null;
+    render(0);
+    if (replay) play();
+  };
+  rail.addEventListener('click', e => {
+    const c = e.target.closest('.chip');
+    if (!c) return;
+    const i = +c.dataset.i;
+    try { history.replaceState(null, '', '#v' + (i + 1)); } catch (_) {}
+    select(i);
+  });
+  const fromHash = () => {
+    const m = /^#v(\d+)$/.exec(location.hash);
+    const CHOSEN = 16; // V17 "Pinwheel exit", the owner's choice (GitHub #709)
+    const i = m ? +m[1] - 1 : CHOSEN;
+    return i >= 0 && i < VERSIONS.length ? i : CHOSEN;
+  };
+  addEventListener('hashchange', () => select(fromHash()));
+
+  const toggle = (btn, fn) => btn.addEventListener('click', () => {
+    const on = btn.getAttribute('aria-pressed') !== 'true';
+    btn.setAttribute('aria-pressed', String(on));
+    fn(on);
+    play();
+  });
+  toggle($('starBtn'), on => { withStar = on; if (V.fx === 'weld') parts = buildParticles(); });
+  toggle($('darkBtn'), on => document.body.classList.toggle('dark', on));
+  $('replay').addEventListener('click', play);
+  $('logo').addEventListener('click', play);
+
+  const params = new URLSearchParams(location.search);
+  if (params.get('still')) document.body.style.transition = 'none';
+  if (params.get('clean')) ['rail', 'note'].forEach(id => { $(id).style.display = 'none'; }), document.querySelector('.bar').style.display = 'none';
+  if (params.get('dark')) { document.body.style.transition = 'none'; document.body.classList.add('dark'); $('darkBtn').setAttribute('aria-pressed', 'true'); }
+  const qv = params.get('v');
+  const qn = Number.parseInt(qv || '', 10);
+  select(Number.isFinite(qn) ? Math.min(VERSIONS.length, Math.max(1, qn)) - 1 : fromHash(), false);
+  const fixed = params.get('t');
+  if (fixed !== null) render(local(Math.min(Math.max(0, +fixed || 0), realEnd())));
+  else play();
+}
+</script>

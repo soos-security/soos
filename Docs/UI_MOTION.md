@@ -317,3 +317,63 @@ allowed in the product, where the CSP and the rules of section 6 apply.
 
 Owner decision 3: the owner approves this prototype (matrix row **UIM7**) before `feat/remote-motion`
 and `feat/gui-motion` merge.
+
+## 12. Start-up brand reveal (ADR 2026-12-07)
+
+ADR "[2026-12-07] Start-Up Brand Reveal (V17 "Pinwheel Exit") in soos-gui and the soos-remote Web App" in
+`AI/DECISIONS.md` (GitHub #709, owner decisions 1 to 5 of 2026-12-07); architect spec
+`AI/architect_spec_brand_reveal.md`; prototype `Docs/prototypes/brand_reveal_prototype.html` (opens on V17;
+`?v=17&clean=1` hides the review controls, `?t=<seconds>` freezes one instant, `?dark=1` shows the app's dark
+theme); matrix BRV1–BRV12. This section is the only exception to principles 1 and 2 of section 1 and to the
+distance rule of section 4: the glow trails, the two sheens (gradients), the 2D canvas, the window-crossing zoom
+and the 3D tilt below are allowed **inside the reveal only**. Every other rule of this document still applies.
+
+### 12.1 Behaviour
+
+- **When**: once per launch of `soos-gui` and once per load of the web app, before the first interaction;
+  never replayed during a session.
+- **Skip**: a click, a tap or any key ends the reveal on that frame and shows the settled app (no fade); on the
+  web, the page becoming hidden (`visibilitychange`) ends it the same way.
+- **Truth first**: the app is built and its state written underneath from the first frame; the reveal is an
+  `aria-hidden` overlay that captures pointer input only to skip. It never delays, hides or replaces a security
+  state, a banner or a confirmation; a state change during the reveal is already in the app it opens onto.
+- **Reduced motion**: with `prefers-reduced-motion: reduce` (web) or a reduced `MotionPrefs` (GUI, section 8)
+  the reveal does not run at all. The GUI starts it only once the preference is resolved (at most 200 ms after
+  start), never on a provisional "full motion".
+- **Budget**: the reveal repaints every display frame while it runs and stops on its last frame; afterwards the
+  idle and per-frame rules of section 9 apply unchanged. No allocation per frame in the GUI timeline.
+- **Window only**: everything is drawn inside the app window, clipped to its rounded corners. The splash colour is
+  the window's own theme: `#0047BB` (light), `#101820` (dark).
+
+### 12.2 Timeline
+
+Times are wall-clock seconds from the start. The intro (steps 1 to 7) plays its timeline at 1.25× speed; the
+values below are already wall-clock. `ease` is the cubic in-out curve, `expo` the exponential out curve, `cubic`
+the cubic out curve.
+
+| Step | From | To | What |
+|---|---|---|---|
+| 1 | 0.00 | 0.88 | Plain splash colour (the laser tips are invisible; tracing starts from the wordmark centre) |
+| 2 | 0.88 | 2.72 | Wordmark contours unroll both ways from the centre (`ease`), each front leaving a short neon trail |
+| 3 | 2.40 | 3.20 | Wordmark fill fades in (`ease`); the contour lines fade out 2.72–3.36 |
+| 4 | 3.12 | 4.00 | Pink sheen crosses the wordmark left to right |
+| 5 | 3.52 | 4.72 | Star contours traced from the centre (`ease`), pink trails |
+| 6 | 4.48 | 5.20 | Star fill fades in; white sheen crosses the star 5.04–5.76 |
+| 7 | 0.00 | 5.92 | Whole logo eases from 90 % to 100 % size (`cubic`) |
+| 8 | 6.40 | 6.86 | Wordmark switches off: height to 1.2 % (`ease`, 0–0.28 s), then width to 0 (0.24–0.46 s) |
+| 9 | 6.58 | 6.85 | Star winds back to −10° (`cubic`) |
+| 10 | 6.85 | 7.20 | Star unfolds its two missing blades from the centre (`cubic`): four blades, equal rims |
+| 11 | 6.85 | 8.00 | Star turns to +125° (`ease`) while scaling 1 → 40 (`40^(p^2.1)`); the window onto the app grows inside it from 0 and trails the star by a constant margin (thin rim, 2 px pink curved edges only, fading 7.25–7.70) |
+| 12 | 6.85 | ≈8.6 | App cards settle: each card block starts 90 px deep, tilted towards the window centre (up to 11° about Y, 9° about X), and comes forward flat (`cubic`), outer blocks last; no in-plane rotation, brand marks never rescale |
+| 13 | 7.85 | 9.30 | Start-up details: daemon switch settles into its real state, never "on" when the daemon is not active (7.85–8.20), Refresh turns once (8.00–8.65), a laser glint runs round the main card (8.15–9.30), a load sweep crosses the first table row (8.25–8.95) |
+| — | 9.50 | — | End: the app is settled; nothing moves any more |
+
+### 12.3 Drawing rules
+
+- **Geometry**: the wordmark and the star are the published brand vectors (the unions "S + O" and "O + S" of the
+  wordmark, so no inner seam is traced); the logo occupies 60 % of the window's shorter side.
+- **Laser**: contour lines 1.6 px; trails of 34 samples behind each front, a 1.6 px white core (opacity up to
+  0.9) over a 7 px glow (`rgba(190, 215, 255, 0.16)` on the wordmark, `rgba(244, 184, 236, …)` on the star).
+- **Window**: the four-blade star cut-out reveals the real app; only its curved edges carry the pink rim, the
+  straight edges through the centre never draw a line; cut-outs are filled and stroked so no hairline survives.
+- **3D**: perspective 1500 px about the window centre; only `translateZ`, `rotateX`, `rotateY` on whole blocks.

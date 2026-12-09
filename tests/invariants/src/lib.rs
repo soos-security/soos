@@ -4334,3 +4334,8 @@ mod face_service_scope_contract;
 /// #518 and #570; owner rulings of 2026-12-03; matrix DPRS02-7, DPRSC01-1, RMCLM-3).
 #[cfg(all(test, unix))]
 mod presence_defaults_contract;
+
+/// Start-up brand reveal specification (GitHub #709, ADR 2026-12-07, matrix BRV1): the ADR, the
+/// normative `Docs/UI_MOTION.md` section 12, the architect spec and the self-contained prototype.
+#[cfg(test)]
+mod brand_reveal_spec_contract;
