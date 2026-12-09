@@ -74,23 +74,38 @@ the previous tag:
 
 Only a release pull request changes the version.
 
-### 2.2 Changelog (planned, PR 2)
+### 2.2 Changelog
 
 `CHANGELOG.md` at the repository root has one section per version, newest first:
 `## [<version>] - <YYYY-MM-DD>` with the groups "Breaking changes", "Features", "Fixes" and "Other
-changes". `scripts/release_notes.sh <from-ref> <to-ref>` builds the section from the first-parent
-squash subjects of `main` (git only, no network, the same bytes for the same range), turns the
-` (#NNN)` suffix into a pull request link and prints the suggested next version. The first release
-covers the history from the root commit. An invariant keeps the newest `CHANGELOG.md` version equal
-to `[workspace.package] version`.
+changes" (empty groups are left out). `scripts/release_notes.sh` builds a section from the
+first-parent squash subjects of `main` (git only, no network, the same bytes for the same range),
+turns the ` (#NNN)` suffix into a pull request link and suggests the next version:
+
+```bash
+scripts/release_notes.sh --suggest v0.1.0 main                       # next version only
+scripts/release_notes.sh v0.1.0 main                                 # section, suggested version, date of main
+scripts/release_notes.sh --version 0.2.0 --date 2026-12-20 v0.1.0 main
+scripts/release_notes.sh --date Unreleased ROOT main                 # first release, not tagged yet
+```
+
+`FROM-REF` is the previous release tag, or `ROOT` for the first release (the whole history). Six early
+commits of `main` have non-English subjects; `scripts/release_notes_subjects.tsv` maps their full SHA
+to the English subject used instead (English-only policy), and a malformed line is an error. Exit
+codes: `0` success, `1` unknown ref, empty range or bad value, `2` usage error. Only the newest
+section may be dated `Unreleased`; the release pull request regenerates it with its date. An
+invariant keeps the newest `CHANGELOG.md` version equal to `[workspace.package] version`, `pkgver`
+of the PKGBUILD and `Version:` of the RPM spec (`release_notes_contract`, RLW3–RLW4).
 
 ### 2.3 Release pull request
 
 Branch `chore/release-v<version>`, title `chore(release): v<version>`. It sets
 `[workspace.package] version` (and the matching `Cargo.lock` entries), `pkgver` of
 `packaging/arch/PKGBUILD` and `Version:` of `packaging/rpm/soos.spec` (the #210 invariant checks
-both), and adds the generated `CHANGELOG.md` section. It goes through the normal gate and squash
-merge.
+both), and adds the generated `CHANGELOG.md` section (it replaces an `Unreleased` section of the
+same version). It goes through the normal gate and squash merge. For the first release the version
+is already `0.1.0`: the release pull request only regenerates the `## [0.1.0] - Unreleased` section
+with `scripts/release_notes.sh --date <YYYY-MM-DD> ROOT main`.
 
 ### 2.4 Release signing key (SSH, not OpenPGP)
 

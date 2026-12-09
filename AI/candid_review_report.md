@@ -1,50 +1,54 @@
 # Candid Review Report
 
 - **Date**: 2026-12-09
-- **Target Branch**: `chore/release-workflow-adr`
-- **Base (merge-base)**: `c3f9b9a`
-- **Reviewed-Diff-Fingerprint**: `b2cf2bb90b0e226fe7cebe4d6795bd17cc3ce95fe5baed494363e343b6cc4fb4`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/297_release_workflow_adr.md`, `Docs/RELEASING.md`, `tests/invariants/src/lib.rs`, `tests/invariants/src/release_workflow_contract.rs`
+- **Target Branch**: `chore/release-notes`
+- **Base (merge-base)**: `0690a32`
+- **Reviewed-Diff-Fingerprint**: `74e0d8768f695b9f4b849218a42e0654aa41775dcc48c66ddec28a0c77d6b701`
+- **Audited Files**: `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/298_release_notes_and_changelog.md`, `CHANGELOG.md`, `Docs/RELEASING.md`, `scripts/release_notes.sh`, `scripts/release_notes_subjects.tsv`, `tests/invariants/src/lib.rs`, `tests/invariants/src/release_notes_contract.rs`
 
 ## 1. Executive Summary
-
-Docs-only change plus one new invariant test (RLW1), reviewed after `origin/main` was merged in. No production code, workflow, script or dependency changes. The ADR, `Docs/RELEASING.md` and the matrix rows agree with each other and with the repository (the #210 invariant does check `pkgver` and `Version:` in `onboarding_packaging_contract.rs`; walkthrough 297 is unique; the branch is not in `BRANCH_TO_ISSUE`). The tests `release_`, `rdr_` and `matrix_citations` pass (33 passed).
+Adds a git-only release notes generator, its English subject replacement table, the first
+`CHANGELOG.md`, documentation, matrix rows RLW2-RLW4 and 9 invariant tests (all pass). No production
+Rust code, no PAM/IPC path touched. No CRITICAL or MAJOR finding; three MINOR robustness notes.
 
 ## 2. Test Changes (mechanical listing)
-
-- Test files touched: `tests/invariants/src/release_workflow_contract.rs` (new) and one `mod` line in `tests/invariants/src/lib.rs`.
-- Removed or changed assertions: none (grep on `^-` lines for assert/#[test] is empty). No `#[ignore]`, `should_panic`, tolerance or epsilon added.
-- `release_dry_run_contract::test_rdr_s8_adr_and_docs` still passes against the rewritten `Docs/RELEASING.md`.
-- Matrix rows RDR-O1..O4 changed wording and section pointers only; they stay Pending, none is promoted to Verified.
+- Test files touched: `tests/invariants/src/release_notes_contract.rs` (new), `tests/invariants/src/lib.rs` (+4 lines, module registration only).
+- Removed or changed assertions: none (the patch removes only the three matrix `Pending` rows, which are replaced by `Verified` rows).
+- New escape hatches (`#[ignore]`, `should_panic`, tolerance): none.
+- Inline `mod tests`: none.
 
 ## 3. Deep Reasoning Audit
-
 ### Logic & Architecture
-Tried: contradictions between ADR items and RELEASING sections, version-bump table against the ADR text, matrix row numbering against the doc. Consistent. PASS (one MINOR citation nit below).
-
+Tried: `!` breaking, `BREAKING CHANGE` and `BREAKING-CHANGE` footers, indented footer, non-conventional subject
+with footer, capitalised type, two `(#N)` suffixes (greedy match keeps the last), empty groups, empty range,
+non-ancestor FROM-REF, `ROOT` suggestion, FROM-REF given as a SHA, missing Cargo.toml. 0.x/1.x bump rules match
+the header and the ADR. Regenerated `CHANGELOG.md` with `--date Unreleased ROOT origin/main`: byte-identical to
+the committed body. PASS.
 ### PAM Concurrency & Deadlines
-Not touched. PASS.
-
+Not applicable (no PAM code). PASS.
 ### Panic Safety & Fail-Closed
-New test uses unwrap/panic under an explicit `#![allow(... reason)]`, same as sibling contracts; no PAM path. The documented workflow is fail-closed (unsigned tag, non-main commit, version mismatch refuse). PASS.
-
+Shell: `set -euo pipefail`; unknown ref, bad version/date and malformed table fail with exit 1; usage exit 2.
+All expansions are quoted, subjects are only printed through `printf '%s\n'` (never evaluated); the hostile
+subject test proves backticks, `$()` and `%s` stay inert. PASS (see MINOR 1 and 2).
 ### Test Integrity & Anti-Weakening
-RLW1 asserts many needles and would fail if the ADR or doc were dropped or reworded; it is content-pinning, acceptable for a decision record. No weakening. PASS.
-
+Expected output is pinned byte for byte; the tests would fail against a wrong grouping, wrong bump or wrong
+ordering. PASS.
 ### Memory, Bounds & Secrets
-No secrets; the doc states the key is never in the repository, CI secrets or agent environment. PASS.
-
+No secrets, no network, no writes outside `target/` scratch dirs. PASS.
 ### Supply Chain & Automation
-No `.github/`, scripts or Cargo changes. The planned workflow is described least-privilege (`contents: write` on the draft job only, no Actions artifact). PASS.
-
+No `Cargo.*`, workflow or hook change; the script runs no `curl`, `gh`, `git push/tag/fetch`, enforced by a test. PASS.
 ### English-Only Policy
-All added text is English. PASS.
+Non-ASCII added characters are only em dashes (`CHANGELOG.md:66,69,70,247,261`, `scripts/release_notes.sh:3`,
+`Docs/RELEASING.md:44,45,98`, walkthrough title), which are typography, not non-English text. Full read of
+`CHANGELOG.md`: all six French squash subjects (bb1b79a, 45fb12c, 6a191e9, a5bad02, df38036, 83aaaa1) are
+replaced by English subjects from the table; no French word remains. French words appear only inside the test
+fixture that proves the replacement (`release_notes_contract.rs:418,443,476-482`), which is a needed test input.
+PASS.
 
 ## 4. Detailed Findings & Action Items
-
-- **[MINOR]** `AI/VERIFICATION_MATRIX.md:3000` (RDR-O1) cites `Docs/RELEASING.md` section 3 items 1-2, but item 2 is now "Done: 0.1.0" and the key work is item 1 only. Cosmetic; fix when PR 2 touches the matrix.
-- **[SUGGESTION]** `AI/DECISIONS.md:193` item (6) says owner steps are in `Docs/RELEASING.md` "section 2"; they are split between section 2.6 and section 3.
+- **[MINOR]** `scripts/release_notes.sh:127,148` — failures of the process-substituted `git log` are not seen by `set -e`; they surface only as "no commit in the range" (line 130) or silently as no breaking footer (line 148). Acceptable today (refs are validated at 109-116); consider `commits=$(git log ...)` to propagate failures.
+- **[MINOR]** `scripts/release_notes.sh:138` — a CRLF-edited `release_notes_subjects.tsv` would leave a trailing `\r` in the replacement subject. Strip it or reject it.
+- **[SUGGESTION]** `tests/invariants/src/release_notes_contract.rs:475-482` — the French-word guard lists 7 words; a future non-English subject would pass it. The tsv SHA list (461-468) is the real contract; consider a generic check that every `CHANGELOG.md` line is ASCII except em dashes.
 
 ## 5. Final Verdict
-
 **VERDICT: APPROVED**
