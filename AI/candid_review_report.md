@@ -1,78 +1,43 @@
 # Candid Review Report
 
 - **Date**: 2026-12-09
-- **Target Branch**: `fix/serde-yanked-1-0-229`
+- **Target Branch**: `fix/ring-button-wait`
 - **Base (merge-base)**: `29de7cc`
-- **Reviewed-Diff-Fingerprint**: `d0347d56ca2da90aff4cd1c4a705e70d58ff1f43643a6f4b82932318bb1ea213`
-- **Audited Files**: `Cargo.lock`
+- **Reviewed-Diff-Fingerprint**: `611011fa4bd3f237833e05024e64133db1a83afc148cae85fc85546bcac9c72c`
+- **Audited Files**: `crates/remote/assets/app.js`, `tests/invariants/src/remote_ring_contract.rs`
 
 ## 1. Executive Summary
+Re-review after merging `origin/main` (29de7cc) into the branch. The branch diff against the new merge base is byte-identical to the previously reviewed diff (same fingerprint); the merge brought no branch-side change. The web app ring card disabled "Ring the PC" while `retry_after_s > 0` but stopped polling `GET /api/ring` once the state was `idle`, so the button never re-enabled without a reload. The fix keeps polling while `busy || view.retry_after_s > 0`. One static contract test was added. No finding above SUGGESTION.
 
-The diff changes only `Cargo.lock`: `serde`, `serde_core` and `serde_derive` move from 1.0.229
-to 1.0.230, with their three registry checksums updated. Version 1.0.229 was yanked from
-crates.io, and `deny.toml` sets `yanked = "deny"`, so `cargo deny check` fails on every branch
-until the lock file leaves the yanked release. The change is a patch-level bump inside the
-existing `serde = { version = "1", ... }` workspace requirement (`Cargo.toml:40`). No manifest,
-source, test, script or workflow file is touched. This follows the precedents of PR #711
-(`serde_json`) and PR #654 (`url`). No findings.
-
-## 2. Test Changes
-
-Mechanical listing over `target/candid_diff.patch`:
-
-- Test files touched: none (the only `diff --git` line is `Cargo.lock`).
-- Removed or changed assertions: none.
-- New escape hatches (`#[ignore]`, `should_panic`, tolerances): none.
-- Inline test modules touched: none.
-
-No test changed, so there is nothing to justify.
+## 2. Test Changes (mechanical listing from step 3, with justification per change)
+- Test files touched: `tests/invariants/src/remote_ring_contract.rs` (one new test appended, `test_rng_f5_card_keeps_polling_until_the_cooldown_ends`).
+- Removed or changed assertions: none (no `^-` assertion lines in the patch).
+- New escape hatches (`#[ignore]`, `should_panic`, tolerance, epsilon): none.
+- Inline test modules: none added or removed.
 
 ## 3. Deep Reasoning Audit
-
 ### Logic & Architecture
-- Tried: a partial bump leaving the three serde crates on mixed versions. Checked: all three
-  lock entries read `1.0.230`, and they are the only `serde`/`serde_core`/`serde_derive`
-  entries in the lock file (no duplicate 1.0.229 left behind). The packaged manifests pin each
-  other exactly: `serde-1.0.230` requires `serde_core = "=1.0.230"`, and `serde_core-1.0.230`
-  requires `serde_derive = "=1.0.230"`, so a mixed lock could not resolve. PASS.
-- Tried: a semver-incompatible jump. 1.0.229 -> 1.0.230 is a patch release within the `1`
-  requirement. The dependency lists of the three lock entries are unchanged. PASS.
-
+- Polling ends with the wait: `retry_after_s` is computed server side as `ceil_secs(cooldown.saturating_sub(since))` (`crates/remote/src/ring.rs:245`), so it reaches 0 and the next `renderRing` takes `stopRingPolling()`. Polling is bounded by the cooldown (1 request per `RING_POLL_MS` = 1000 ms). PASS.
+- Fetch error: `fetchRing` catch calls `stopRingPolling()` (`app.js:2216`); unchanged behavior, recovery via the existing `visibilitychange` / action triggers. No regression. PASS.
+- Malformed `retry_after_s` (undefined, null, non-number): comparison is false, falls back to the old behavior. PASS.
+- Timer stacking: `startRingPolling` is guarded by `ringTimer === null`. PASS.
+- Signed-out or disabled ring: the early return at the top of `renderRing` still stops polling before the new condition. PASS.
+- The added comment says "wait", not "cooldown", so the app.js wording contract is respected. PASS.
 ### PAM Concurrency & Deadlines
-- No code change; `crates/pam` sources are untouched. PASS.
-
+Not touched. PASS.
 ### Panic Safety & Fail-Closed
-- No code change; no new path to `PAM_SUCCESS` or `Allow` can come from a lock-file-only bump
-  of a serialization crate at the same major version. PASS.
-
+No Rust production code changed. The UI change cannot start a ring or bypass the passkey check; the start button stays disabled on `!caps.webauthn`, `reachable === false` or `retry_after_s > 0`. PASS.
 ### Test Integrity & Anti-Weakening
-- No test file or inline test module touched (see section 2). PASS.
-
+The new test slices `renderRing` from the comment-stripped source (`strip_comments`, `read` imported from `remote_companion_contract`), finds the `if (` guarding `startRingPolling()` and asserts it mentions both `busy` and `retry_after_s`. Reverting to `if (busy)` fails it. `expect` is allowed in this test crate (`clippy::expect_used` allowed at the module head). It is a substring check and would not catch every wrong condition (for example `retry_after_s < 0`), but it is not tied to formatting. PASS.
 ### Memory, Bounds & Secrets
-- No code change; IPC bounds and zeroization paths are untouched. PASS.
-
+No allocation, logging or secret handling changed; the poll response is the same status view already fetched. PASS.
 ### Supply Chain & Automation
-- Tried: a tampered or mistyped checksum. Each new checksum matches the SHA-256 of the
-  crate archive in the local crates.io registry cache
-  (`~/.cargo/registry/cache/index.crates.io-1949cf8c6b5b557f/`):
-  - `serde-1.0.230.crate` = `8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9`
-  - `serde_core-1.0.230.crate` = `10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28`
-  - `serde_derive-1.0.230.crate` = `b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e`
-- Tried: a source change. All three entries keep
-  `source = "registry+https://github.com/rust-lang/crates.io-index"`. Same crates, same
-  publisher, same MIT OR Apache-2.0 licensing; no new crate enters the graph. PASS.
-- The fix removes the `error[yanked]` that `cargo deny check` reports for 1.0.229. `cargo deny`
-  and the build/test gate were not run locally (another heavy build was running on the machine);
-  `cargo metadata --locked` passed per the author, and CI (`cargo deny --locked check`, full
-  workspace test) is the authority.
-
+No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or `.githooks/` change in the branch diff (the serde_json advisory fix comes from main, not this diff). PASS.
 ### English-Only Policy
-- The diff contains no prose. This report is in English. PASS.
+Comment, test name and doc comment are English. PASS.
 
 ## 4. Detailed Findings & Action Items
-
-None.
+- **[SUGGESTION]** `tests/invariants/src/remote_ring_contract.rs:636` — the assertion could also require `> 0` in the condition to reject a wrong comparison operator. Optional; not blocking.
 
 ## 5. Final Verdict
-
 **VERDICT: APPROVED**

@@ -2182,7 +2182,9 @@ function renderRing(view) {
   if (!caps.webauthn) {
     setText(ringFeedback, PASSKEY_UNSUPPORTED_TEXT);
   }
-  if (busy) {
+  // Keep polling through the wait after a ring: the start button is disabled while
+  // retry_after_s > 0, and only a fresh status can enable it again without a reload.
+  if (busy || view.retry_after_s > 0) {
     startRingPolling();
   } else {
     stopRingPolling();
