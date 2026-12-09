@@ -48,6 +48,10 @@ mod pad_startup_contract;
 #[cfg(all(test, unix))]
 mod branch_name_contract;
 
+/// Release notes script and CHANGELOG.md (GitHub #716 PR 2).
+#[cfg(all(test, unix))]
+mod release_notes_contract;
+
 /// Release versioning, changelog, signing and tag workflow decisions (GitHub #716).
 #[cfg(test)]
 mod release_workflow_contract;
