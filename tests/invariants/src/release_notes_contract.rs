@@ -336,3 +336,72 @@ fn test_rlw4_release_versions_agree() {
         "section 2.2 is available now"
     );
 }
+
+#[test]
+fn test_rlw2_hostile_subjects_stay_inert_and_footers_always_count() {
+    let repo = scratch_repo("hostile", "1.0.0");
+    git(&repo, &["tag", "v1.0.0"]);
+    let hostile = "fix(x): `touch PWNED_A` $(touch PWNED_B) \"q\" 'q' \\ %s %H [l](u) (#7) (#8)";
+    commit(&repo, hostile);
+    let out = stdout_ok(&repo, &["--date", "2026-12-09", "v1.0.0", "main"]);
+    let url = "https://github.com/soos-security/soos/pull";
+    assert_eq!(
+        out,
+        format!(
+            "## [1.0.1] - 2026-12-09\n\n### Fixes\n\n\
+             - **x**: `touch PWNED_A` $(touch PWNED_B) \"q\" 'q' \\ %s %H [l](u) (#7) ([#8]({url}/8))\n"
+        )
+    );
+    assert!(!repo.join("PWNED_A").exists() && !repo.join("PWNED_B").exists());
+
+    // A breaking footer counts even when the subject is not a Conventional Commit, and an
+    // indented or mid-line marker does not.
+    commit(
+        &repo,
+        "Update everything\n\nBREAKING CHANGE: the config moved",
+    );
+    commit(
+        &repo,
+        "chore: note\n\n  BREAKING CHANGE: indented, not a footer",
+    );
+    let out = stdout_ok(&repo, &["--date", "2026-12-09", "v1.0.0", "main"]);
+    assert!(
+        out.contains("### Breaking changes\n\n- Update everything\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("### Other changes\n\n- chore: note\n"),
+        "{out}"
+    );
+    assert_eq!(suggest(&repo, "v1.0.0"), "2.0.0");
+
+    // A capitalised type is not a Conventional Commit type.
+    let repo = scratch_repo("capital", "0.3.0");
+    git(&repo, &["tag", "v0.3.0"]);
+    commit(&repo, "Feat: capital type");
+    assert_eq!(suggest(&repo, "v0.3.0"), "0.3.1");
+
+    // FROM-REF given as a commit: its [workspace.package] version is the base.
+    let base = git(&repo, &["rev-parse", "v0.3.0"]);
+    assert_eq!(suggest(&repo, &base), "0.3.1");
+}
+
+#[test]
+fn test_rlw2_missing_workspace_version_is_a_clean_failure() {
+    let repo = scratch_repo("noversion", "0.1.0");
+    git(&repo, &["rm", "-q", "Cargo.toml"]);
+    commit(&repo, "chore: drop the manifest");
+    let out = notes(&repo, &["ROOT", "main"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("[FAIL]") && !stderr.contains("fatal:"),
+        "{stderr}"
+    );
+    // An explicit --version does not need the manifest.
+    let out = stdout_ok(
+        &repo,
+        &["--version", "0.1.0", "--date", "2026-12-09", "ROOT", "main"],
+    );
+    assert!(out.starts_with("## [0.1.0] - 2026-12-09\n"), "{out}");
+}

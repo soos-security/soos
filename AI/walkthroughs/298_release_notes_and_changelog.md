@@ -39,6 +39,10 @@ commands, the `CHANGELOG.md` heading format and the agreement of the four versio
 
 ## 4. Verification
 
-- `cargo test --locked -p soos-invariants --all-features release_notes`: 6 passed; `release_`, `matrix_citations`,
+- Candid review round 1 (APPROVED, 3 MINOR) led to: a clean exit 1 when `TO-REF` has no workspace version
+  (and no manifest read when `--version` is given), a breaking footer counted on a non-Conventional subject, and
+  tests for hostile subjects (backticks, `$()`, quotes, `%s`), capitalised types and a commit as `FROM-REF`. The
+  script header states the bash >= 4.4 requirement.
+- `cargo test --locked -p soos-invariants --all-features release_notes`: 8 passed; `release_`, `matrix_citations`,
   `walkthrough` green.
 - `shellcheck scripts/release_notes.sh` clean.

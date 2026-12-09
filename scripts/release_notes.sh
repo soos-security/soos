@@ -31,7 +31,8 @@
 #   scripts/release_notes.sh --help
 #
 # Exit codes: 0 success, 1 failure (unknown ref, empty range, bad version),
-# 2 usage error.
+# 2 usage error. Needs bash >= 4.4 (associative arrays, empty arrays under
+# set -u) and git.
 # =============================================================================
 
 set -euo pipefail
@@ -106,10 +107,11 @@ else
     range=("${from_sha}..${to_sha}")
 fi
 
-# [workspace.package] version of a commit.
+# [workspace.package] version of a commit; empty when the commit has no
+# Cargo.toml or no such table (the caller turns that into a clean failure).
 workspace_version() {
-    git show "$1:Cargo.toml" | awk '
-        /^\[/ { in_ws = ($0 == "[workspace.package]") ; next }
+    { git show "$1:Cargo.toml" 2>/dev/null || true; } | awk '
+        /^\[/ { in_ws = ($1 == "[workspace.package]") ; next }
         in_ws && $1 == "version" { gsub(/[" ]/, "", $3); print $3; exit }'
 }
 
@@ -152,12 +154,16 @@ for line in "${commits[@]}"; do
         else
             other+=("- ${type}${scope:+(${scope})}: ${text}${link}")
         fi
+    elif [[ -n "${footer_breaking[$sha]:-}" ]]; then
+        breaking+=("- ${subject}${link}")
     else
         other+=("- ${subject}${link}")
     fi
 done
 
-if [[ "$from_ref" == "ROOT" ]]; then
+if [[ -n "$version" ]] && ((suggest_only == 0)); then
+    suggested="$version"
+elif [[ "$from_ref" == "ROOT" ]]; then
     suggested="$(workspace_version "$to_sha")"
     [[ "$suggested" =~ $SEMVER_RE ]] || die "no [workspace.package] version in ${to_ref}:Cargo.toml"
 else
