@@ -90,6 +90,9 @@ scripts/capture_readme_assets.sh   # refresh MANIFEST.toml afterwards
 - The script opens each scene in an already installed headless Chrome/Chromium with a throw-away
   profile at 390×844 CSS pixels, device scale factor 2, light and dark, then strips every PNG
   metadata chunk (`--strip-png`). It installs and downloads nothing and is never a CI step.
+- **No start-up brand reveal**: the shared Chrome flags include `--force-prefers-reduced-motion`
+  (GitHub #709 PR 3), so `reveal.js` sees `prefers-reduced-motion: reduce`, creates nothing and the
+  captures show the settled app, never the V17 overlay (`Docs/UI_MOTION.md` section 12; RBR-S10).
 - **Fixed synthetic clock**: every scene and theme shows the same instant,
   `soos_test_fixtures::readme_web::FIXED_CAPTURE_UNIX_MS` = 2026-10-01T09:41:00Z, never the real
   capture date. The server runs with `--clock fixed` and builds every body (status, alerts, offline
