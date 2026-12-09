@@ -17,7 +17,8 @@
 //! - RMC-S51 the header band carries the SOOS wordmark;
 //! - RMC-S52 `icon.svg` is the owner's star mark, the touch icon an opaque 180 x 180 RGB PNG;
 //! - RMC-S53 manifest and meta colors come from the palette;
-//! - RMC-S54 system fonts only and the fixed eleven-file asset set (amended by ADR 2026-10-09 Android);
+//! - RMC-S54 system fonts only and the fixed twelve-file asset set (amended by ADR 2026-10-09 Android
+//!   and by ADR 2026-12-07, which adds `reveal.js`, the start-up brand reveal);
 //! - RMC-S55 the design is documented and the ADR exists.
 
 #![allow(
@@ -341,9 +342,11 @@ const ENROLL_CODE_ATTRIBUTES: [(&str, &str); 8] = [
     ("aria-label", "Enrollment code"),
 ];
 
-const ASSET_FILES: [&str; 11] = [
+/// The fixed web asset set: eleven files plus `reveal.js` (GitHub #709 PR 3, ADR 2026-12-07).
+const ASSET_FILES: [&str; 12] = [
     "index.html",
     "app.js",
+    "reveal.js",
     "style.css",
     "sw.js",
     "manifest.webmanifest",
@@ -1914,7 +1917,10 @@ fn test_rmc_s48_mobile_frame_focus_touch_motion() {
 // ---------------------------------------------------------------------------------------------
 
 /// Test 68 (RMC81): CSP-clean markup and styles: no inline style, script, handler or
-/// `data:`/`blob:`/`javascript:` URL; inline SVGs take their colors from `style.css`.
+/// `data:`/`blob:`/`javascript:` URL; inline SVGs take their colors from `style.css`. Exactly two
+/// external classic scripts (GitHub #709 PR 3, architect spec 3.1 and 3.7): `reveal.js` as the first
+/// child of `<body>`, so the start-up brand reveal covers the page before anything paints, and
+/// `app.js` after it, unchanged.
 #[test]
 fn test_rmc_s49_no_inline_style_script_or_data_uri() {
     let html = read(INDEX);
@@ -1931,11 +1937,40 @@ fn test_rmc_s49_no_inline_style_script_or_data_uri() {
     }
     assert!(!lower.contains("<style"), "no <style> element");
     let scripts: Vec<&Tag> = tags.iter().filter(|t| t.name == "script").collect();
-    assert_eq!(scripts.len(), 1, "exactly one <script>");
-    assert_eq!(lower.matches("<script").count(), 1, "exactly one <script>");
+    assert_eq!(scripts.len(), 2, "exactly two <script> tags");
+    assert_eq!(
+        lower.matches("<script").count(),
+        2,
+        "exactly two <script> tags"
+    );
     assert!(
         html.contains(r#"<script src="app.js"></script>"#),
-        "the only script is <script src=\"app.js\"></script>"
+        "app.js keeps its tag <script src=\"app.js\"></script>"
+    );
+    for s in &scripts {
+        assert!(
+            s.attrs.len() == 1 && s.attrs[0].0 == "src",
+            "each <script> is a classic external script with `src` only (no defer, async, type, inline)"
+        );
+    }
+    let reveal_tag = r#"<script src="reveal.js"></script>"#;
+    let body_open = lower.find("<body").expect("<body>");
+    let body_end = body_open + html[body_open..].find('>').expect("end of <body>") + 1;
+    assert!(
+        html[body_end..].trim_start().starts_with(reveal_tag),
+        "the first child of <body> is {reveal_tag}"
+    );
+    let reveal_at = html.find(reveal_tag).expect("reveal.js tag");
+    let app_at = html
+        .find(r#"<script src="app.js"></script>"#)
+        .expect("app.js tag");
+    assert!(reveal_at < app_at, "reveal.js loads before app.js");
+    assert!(
+        html[app_at..]
+            .trim_start_matches(r#"<script src="app.js"></script>"#)
+            .trim_start()
+            .starts_with("</body>"),
+        "app.js stays the last element of <body>"
     );
     for scheme in ["javascript:", "data:", "blob:"] {
         assert!(
@@ -2399,8 +2434,8 @@ fn test_rmc_s53_manifest_and_meta_colors() {
 // Test 73 – RMC-S54
 // ---------------------------------------------------------------------------------------------
 
-/// Test 73 (RMC86): the system font stack only and the fixed eleven-file asset set (amended by
-/// ADR 2026-10-09 Android).
+/// Test 73 (RMC86): the system font stack only and the fixed twelve-file asset set (amended by
+/// ADR 2026-10-09 Android and ADR 2026-12-07, which adds `reveal.js`).
 #[test]
 fn test_rmc_s54_system_fonts_and_fixed_asset_set() {
     let rules = css_rules();
@@ -2429,13 +2464,13 @@ fn test_rmc_s54_system_fonts_and_fixed_asset_set() {
     assert_eq!(
         listed,
         sorted_strs(&ASSET_FILES),
-        "the asset directory holds exactly eleven files"
+        "the asset directory holds exactly twelve files"
     );
     let assets_rs = read(ASSETS_RS);
     assert_eq!(
         assets_rs.matches("include_bytes!(\"../assets/").count(),
-        11,
-        "assets.rs embeds eleven files"
+        12,
+        "assets.rs embeds twelve files"
     );
     for f in ASSET_FILES {
         assert!(

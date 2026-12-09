@@ -4345,3 +4345,11 @@ mod brand_reveal_spec_contract;
 /// `std` only, no I/O, only `soos-gui` depends on it, docs page, workspace trees, project facts.
 #[cfg(test)]
 mod brand_reveal_crate_contract;
+
+/// Web start-up brand reveal of the `soos-remote` app, `crates/remote/assets/reveal.js` (GitHub
+/// #709 PR 3, ADR 2026-12-07, matrix BRV8–BRV11): served and embedded, verbatim V17 contours and
+/// constants of `crates/brand-reveal`, early returns before any DOM write, one `aria-hidden`
+/// canvas, no id/HTML/eval/`Date`/network/storage/inline-style/app-state access, capture
+/// listeners, 12 s hard cap, step 12 block list, README captures under reduced motion.
+#[cfg(all(test, unix))]
+mod remote_brand_reveal_contract;

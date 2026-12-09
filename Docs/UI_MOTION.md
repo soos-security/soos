@@ -331,7 +331,8 @@ and the 3D tilt below are allowed **inside the reveal only**. Every other rule o
 ### 12.1 Behaviour
 
 - **When**: once per launch of `soos-gui` and once per load of the web app, before the first interaction;
-  never replayed during a session.
+  never replayed during a session. On the web, `reveal.js` runs once per load: a page restored from the
+  back-forward cache replays nothing (no `pageshow` handler), and `pagehide` ends a running reveal.
 - **Skip**: a click, a tap or any key ends the reveal on that frame and shows the settled app (no fade); on the
   web, the page becoming hidden (`visibilitychange`) ends it the same way.
 - **Truth first**: the app is built and its state written underneath from the first frame; the reveal is an

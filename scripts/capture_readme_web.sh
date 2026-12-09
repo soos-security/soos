@@ -176,7 +176,8 @@ for scene in "${SCENES[@]}"; do
             --disable-extensions --disable-sync --disable-background-networking
             --disable-component-update --hide-scrollbars --user-data-dir="$profile"
             --window-size="$VIEWPORT" --force-device-scale-factor="$SCALE"
-            --lang=en-US --accept-lang=en-US --virtual-time-budget="$SETTLE_MS")
+            --lang=en-US --accept-lang=en-US --virtual-time-budget="$SETTLE_MS"
+            --force-prefers-reduced-motion)
         if [[ "$variant" == "dark" ]]; then
             flags+=(--force-dark-mode --blink-settings=preferredColorScheme=0)
         else

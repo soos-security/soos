@@ -145,28 +145,92 @@ buffers owned by the caller; no allocation per frame.
   start/cancel, advance); `RevealDriver::paint(ctx, layout)` runs after `render_tour`. Skip tests press during
   `Waiting` and on the first `Running` frame.
 
-## 3. PR 3 — web app (`crates/remote/assets`)
+## 3. PR 3 — web app (`crates/remote/assets`) (revision 2, after `AI/plan_evaluator_report.md` round 1: F1–F13)
 
-- Owner decision 4: copy of V17. New asset `reveal.js` (the V17 engine trimmed to the reveal: no version rail, no GUI
-  mock), loaded by `<script src="reveal.js" defer>` before `app.js`; same-origin, so the CSP is unchanged. It creates
-  its overlay (one `<canvas>`, one inline `<svg>`) without element ids, `aria-hidden="true"`, and removes it at the
-  end. CSSOM writes (`element.style.*`) and SVG presentation attributes are used only by `reveal.js`; `app.js` keeps
-  every rule of `Docs/UI_MOTION.md` section 6.
-- Mapping of the prototype's GUI mock to the web app: the "window" is the viewport; step 12 settles the visible
-  top-level cards (`.card`, status tile) with the V17 3D tilt; step 13 runs the glint round the status tile and the
-  sweep across the state line; nothing in step 13 writes or implies a state.
-- Reduced motion (`prefers-reduced-motion: reduce`): `reveal.js` returns before creating anything. Skip on
-  `pointerdown`, `keydown`, and on `visibilitychange` to hidden.
-- Served like the other assets (`include_bytes!`, `Cache-Control: no-store`); route `GET /reveal.js`.
-- Contract migrations, recorded in the PR body and `AI/tester_contract_brand_reveal.md`: asset count 11 → 12
-  (`remote_motion_contract` RMO-S12, `remote_brand_contract` S54), one script tag → two (S49), the reveal-only
-  exception to the `.style.` / `requestAnimationFrame` bans (scoped to `reveal.js`), gradients and glow allowed in
-  `reveal.js` only (RMO-S6 scope), `remote_tour_contract` and `remote_cross_browser_contract` asset lists. Each
-  migration keeps the original check for `app.js`, `style.css` and `index.html`.
-- Tests: new invariant module `tests/invariants/src/remote_brand_reveal_contract.rs` (asset served and embedded, no
-  id created, `aria-hidden`, reduced-motion early return, skip listeners, no network call, no storage API) and a
-  Playwright spec `tests/browser/specs/reveal.spec.mjs` (runs and ends, tap skips, reduced motion shows nothing, no
-  console error) in the three engines.
+Owner decision 4: a copy of V17 — the same sequence, timing, colours, laser trails, sheens, CRT switch-off, unfolding
+star window and 3D settle — drawn on one `<canvas>`; owner answer Q2: step 13 = status-tile glint and state-line
+sweep. The geometry and the timeline are the ones of `crates/brand-reveal` (PR 2), copied into `reveal.js` verbatim.
+
+### 3.1 Loading and overlay (F1, F11, F12, F9)
+
+- `index.html` gains exactly one tag, `<script src="reveal.js"></script>` (classic, not `defer`), as the **first child
+  of `<body>`**, so the overlay exists before `app.js` (end of `<body>`) builds or paints anything. `style.css` is not
+  changed. The CSP is unchanged (`script-src 'self'`).
+- `reveal.js` returns at once, creating nothing, when: `matchMedia('(prefers-reduced-motion: reduce)').matches`, no
+  2D canvas context, no `requestAnimationFrame`, no `Path2D` (feature detection, F5).
+- Otherwise it creates one fixed full-viewport `<canvas>` (class `brand-reveal`, no id, `aria-hidden="true"`,
+  `z-index` above the camera stage's 100), styled only through CSSOM property writes (`el.style.x = …`, never
+  `setAttribute('style')` or `cssText`); `inset: 0` covers the safe areas. Splash colour from
+  `prefers-color-scheme`: `#0047BB` light, `#101820` dark (the app's own theme). Re-layout on `resize`.
+- Rendering is canvas only (F3): `Path2D` from the union contours, `clip()` for fills and sheens,
+  `createLinearGradient` for the sheens, `lighter` compositing for trails; no SVG, no `innerHTML`, no element id.
+  Draw order per frame: cover with the star window cut out, pink rim, contour lines, trails, fills, sheens, glow,
+  step-13 effects. Backing store: `devicePixelRatio` capped at 2 and at about 4 megapixels (F10).
+
+### 3.2 Input (F2, F13)
+
+- While the overlay exists, window **capture** listeners for `pointerdown`, `pointerup`, `click`, `touchstart`,
+  `touchend`, `keydown`, `keyup`, `wheel` call `preventDefault()` and `stopImmediatePropagation()`; the canvas has
+  `touch-action: none`. The first `pointerdown`, `touchstart`, `keydown` (not a bare modifier) or `wheel` skips.
+- After a skip the canvas is cleared and made transparent but **stays** and keeps swallowing `pointerup`, `click` and
+  `keyup` until the gesture ends (the `click`, or 600 ms after the `pointerup`), so iOS never delivers the follow-up
+  click to "Lock now" and Escape never reaches the tour (`tourKeydown`). Then everything is removed.
+
+### 3.3 Step 12 on the web (F4)
+
+- Blocks: a fixed selector list snapshotted once at 6.85 s (the visible top-level cards and `.stat-tile`), in document
+  order; no `perspective` on an ancestor (it would become the containing block of the fixed camera stage).
+- Each block gets `transform: perspective(1500px) translateZ(…) rotateX(…) rotateY(…)` with inline
+  `transition: none` while tilted; angles from the block centre normalised by the viewport and clamped to the V17
+  maxima (11° Y, 9° X). At the end, per block: clear `transform`, force a reflow, clear `transition` — no inline style
+  is left, and the existing `@starting-style`, `.is-pending`, `.stat-star` turn and camera View Transition are untouched.
+
+### 3.4 Fail-safe and lifetime (F5)
+
+- Every frame runs in `try`/`catch`; any exception tears the overlay down at once.
+- Time comes from the rAF timestamp / `performance.now()`, never `Date` (the Playwright fixture and the README
+  capture freeze `Date`).
+- Hard cap: a `setTimeout` of 12 s removes everything even if rAF stalls; `visibilitychange` to hidden, `pagehide` and
+  a change of `prefers-reduced-motion` to `reduce` skip.
+- Teardown removes the canvas, all listeners, the timers and every inline style it wrote.
+- `reveal.js` never reads or writes app state, `Date`, the network, storage APIs, cookies or element ids.
+
+### 3.5 Serving (checked by plan evaluation: fine)
+
+`AssetId::RevealJs` with `include_bytes!` in `crates/remote/src/assets.rs`, route `GET /reveal.js` in
+`crates/remote/src/routes.rs` (public like the other assets), `Content-Type: text/javascript`, the existing
+`Cache-Control: no-store`; `nix/package.nix` already takes `crates/`. The push-only `sw.js` is unaffected.
+
+### 3.6 Tests and captures stay deterministic (F7)
+
+- `tests/browser/playwright.config.mjs` sets `reducedMotion: "reduce"` for every project, so the existing specs never
+  see the reveal; `motion.spec.mjs`'s full-motion cases and the new reveal spec override it with `"no-preference"`.
+- `scripts/capture_readme_web.sh` passes `--force-prefers-reduced-motion`, so README web captures never contain the
+  reveal; documented in `Docs/README_ASSETS.md` and pinned by an invariant. No test-only branch in production code.
+
+### 3.7 Contract migrations (F6), each keeping the original check for `app.js`, `style.css` and `index.html`
+
+| Contract | File:line (evaluation) | Migration |
+|---|---|---|
+| RMO-S12 | `remote_motion_contract.rs` | asset set 11 → 12 (`reveal.js`); 30 element ids unchanged; still no `<style`, ` style=`, `view-transition` in `index.html` |
+| S49 | `remote_brand_contract.rs` | exactly two `<script src>` tags: `reveal.js` first child of `<body>`, `app.js` last; still no inline script/style/handlers |
+| S54 | `remote_brand_contract.rs` | fixed asset set gains `reveal.js` |
+| RXB-S8 | `remote_cross_browser_contract.rs:1256` | 11 → 12 files; the scheme-ban list includes `reveal.js` |
+| Fixture server | `tests/fixtures/mod.rs:316`, `readme_fixture_tests.rs:108` | serves `reveal.js` |
+| RPW-S3 | `remote_playwright_contract.rs:62` | 5 → 6 spec files (`reveal.spec.mjs`) |
+| Companion bans | `remote_companion_contract.rs:1073` (+ storage bans) | the `innerHTML`/`eval`/storage bans extend to `reveal.js` |
+| Unchanged | RMO-S8, PTR-S9, camera bans | they read `app.js` only and stay as they are; the 2026-10-13 ADR line is not edited (UIM-S1 pins "eleven-file asset set"); the new ADR line records the twelfth file |
+
+### 3.8 Tests (F8)
+
+- New invariant module `tests/invariants/src/remote_brand_reveal_contract.rs`: served and embedded; the
+  `crates/brand-reveal` contour strings and timeline constants appear verbatim in `reveal.js`; reduced-motion early
+  return before any DOM write; no id, no `innerHTML`, no `Date`, no network, no storage, no `setAttribute("style")`, no
+  `cssText`, no app-state access; capture listeners for every skip event; the 12 s hard cap; `aria-hidden`.
+- Playwright `tests/browser/specs/reveal.spec.mjs` (chromium, firefox, webkit with touch): overlay present at about
+  1 s and gone within 12 s; `#state` text correct while covered; tap and click on an enabled `#lock` during the reveal
+  send no `POST /api/lock`; Escape with the tour open leaves it open and unseen; key skip; a MutationObserver sees
+  nothing added under reduced motion; no inline style left on cards after the end; no console error.
 
 ## 4. Matrix (component `brand-reveal`)
 

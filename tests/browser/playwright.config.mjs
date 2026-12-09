@@ -24,6 +24,10 @@ export default defineConfig({
     video: "off",
     locale: "en-US",
     timezoneId: "UTC",
+    // Every spec runs under reduced motion, so the web start-up brand reveal (GitHub #709 PR 3)
+    // never covers or swallows its input; motion.spec.mjs and reveal.spec.mjs opt back into
+    // full motion with test.use({ reducedMotion: "no-preference" }).
+    reducedMotion: "reduce",
   },
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },

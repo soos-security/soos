@@ -29,6 +29,8 @@ pub enum AssetId {
     IconMaskable512,
     /// `/badge-96.png`: the monochrome notification badge (Android status bar).
     Badge96,
+    /// `/reveal.js`: the start-up brand reveal.
+    RevealJs,
 }
 
 /// One embedded asset.
@@ -87,6 +89,10 @@ pub fn asset(id: AssetId) -> Asset {
         AssetId::Badge96 => Asset {
             content_type: "image/png",
             body: include_bytes!("../assets/badge-96.png"),
+        },
+        AssetId::RevealJs => Asset {
+            content_type: "text/javascript; charset=utf-8",
+            body: include_bytes!("../assets/reveal.js"),
         },
     }
 }
