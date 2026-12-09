@@ -148,3 +148,52 @@ from `RawInput.time`).
    opposite to the real state, and an unknown state never gains one; the driver returns `None` once finished.
 7. The pending cover must be visible on the very first frame (no one-frame flash of the app): an `Area`'s
    sizing pass is invisible, so paint it with a layer painter.
+
+## Auditor round — tests T1–T8 (`AI/auditor_constraints_brand_reveal.md`, Clearance BLOCKED → tests added)
+
+Added only (`git diff --numstat 9d62c14`: 0 deleted lines in every test file). New public stub items in
+`crates/gui/src/reveal.rs` (wrong values): `REVEAL_HARD_CAP_S = 0.0`, `SKIP_HOLD_MAX_S = 0.0`,
+`MASK_MIN_SIDE_PX = 0`, `MASK_MAX_SIDE_PX = 0`, `block_transform(..) -> Some(TSTransform::IDENTITY)`,
+`transform_block(..)` (does nothing). No crate API was added (T6 uses the existing functions). The GUI harness
+gains a parameterised `Harness::step_with(FrameIn, events)` (input time, `predicted_dt`, `max_texture_side`,
+`RevealLayout`) in a new `impl` block; the existing `step` is untouched.
+
+| T | Test (path::name) | Auditor constraint | Red evidence (failure message) |
+|---|---|---|---|
+| T1 | `crates/gui/tests/reveal_tests.rs::test_brv5_skip_press_hold_is_bounded` | C6 (+ C7 keys / other buttons never held once `Finished`) | `the press skips the reveal` (Running vs Finished) |
+| T2 | `reveal_tests.rs::test_brv6_reveal_ends_on_slow_or_stalled_clocks` | C4, C5, C17 | `(a) the reveal ends` (Running vs Finished) |
+| T3 | `reveal_tests.rs::test_brv6_mask_textures_are_bounded_and_never_empty` | C8, C11 | `[1.0 1.0]: the reveal ends` (Running vs Finished) |
+| T4 | `reveal_tests.rs::test_brv2_overlay_shapes_are_finite_for_any_layout` | C9 | `window [1120.0 780.0], glint target Some(..): harness control, the overlay is painted` |
+| T5 | `reveal_tests.rs::test_brv6_skip_frees_both_masks` | C11 (skip path) | `the two masks are uploaded on the first Running frame` (0 vs 2) |
+| T6 | `crates/brand-reveal/tests/geometry_tests.rs::test_brv3_degenerate_inputs_stay_finite` | C10 | `trail(square, NaN, -1, 12): n + 1 samples` (0 vs 5) |
+| T7 | `reveal_tests.rs::test_brv2_step12_block_transform_and_guarded_range` | C2, C3 | `Waiting at 0: no step 12 transform` |
+| T8 | `reveal_tests.rs::test_brv2_gui_toggle_switch_reveal_knob_is_sanitised` | C12 | `reveal_knob NaN (state true): no knob, got [[[140.3 103.0] - [173.0 125.0]]]` |
+
+### Deviations from the auditor's literal T semantics (egui facts, found by the satisfiability run)
+
+1. **T3 (c)** uses `max_texture_side = Some(1024)` (sides in `[8, 1024]`), not 512: egui 0.35 itself panics
+   below 1024 (`epaint texture_atlas.rs:83` "Tiny texture atlas") before any driver code runs. The renderer
+   limit under `MASK_MAX_SIDE_PX` (2592 px logo → 1024) is still exercised.
+2. **T2 (c)** asserts `repaint_delay >= 100 ms − predicted_dt` and exempts the first minimised pass: egui
+   reports `request_repaint_after(d)` as `d − predicted_dt`, and the pass right after a `request_repaint()`
+   always reports zero (egui's "outstanding" second pass, `context.rs:109-140`). A continuous repaint while
+   minimised still fails the test from the second pass on.
+3. **Strengthened, consistent with C6/C7**: T1 also asserts the hold ends on the **input clock** (case c':
+   two frames 0.6 s apart end it; after `Finished` nothing repaints, so a frame-dt sum would hold for ~60
+   events), a lone release at 0.5 s is still stripped, and a secondary button is never held. Because egui
+   computes pointer clicks in `begin_pass` before `begin_frame` can strip events, T1 checks the hold through the
+   harness `leaked` counter (stripped vs delivered button events), plus click counts. T2 (c) adds 15 s of
+   minimised 4 Hz frames (more than `REVEAL_HARD_CAP_S`) to prove no hard-cap accrual. T7 adds the
+   out-of-range-scale, infinite-translation, other-layer and zero-size-block cases of C2/C3. T8 adds `−inf`.
+4. **T4** checks shape coordinates finite and clip rects NaN-free (egui may legitimately use infinite clip
+   rects, e.g. `Rect::EVERYTHING`).
+
+### Satisfiability (round 2)
+
+A throw-away reference implementation (prototype timeline and geometry; driver with an `Order::Tooltip`
+interactable `Area`, layer-painter cover, `input_mut` stripping, skip hold on `input.time`, clamped mask
+sizes, hard cap, `stable_dt → predicted_dt → 1/60` fallback, `request_repaint_after(100 ms)` while hidden,
+guarded `transform_range`; sanitised `reveal_knob`) passed every test: `soos-brand-reveal` 42/42 (17 geometry +
+25 timeline), `reveal_tests` 23/23, 10/10 consecutive runs. It was removed and the stubs restored byte for byte
+(`git diff` of `crates/*/src` = only the new stub items above). With the stubs: T1–T8 fail on their assertions;
+`cargo fmt --check` and `cargo clippy -p soos-brand-reveal -p soos-gui --all-targets -D warnings` are clean.

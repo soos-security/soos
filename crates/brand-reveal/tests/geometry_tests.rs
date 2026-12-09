@@ -623,3 +623,173 @@ fn test_brv3_per_frame_geometry_does_not_allocate() {
         "the geometry really was computed",
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Totality of the per-frame functions (auditor constraint C10, test T6)
+// ---------------------------------------------------------------------------------------------
+
+#[track_caller]
+fn finite_pt(p: [f32; 2], what: &str) {
+    assert!(
+        p[0].is_finite() && p[1].is_finite(),
+        "{what}: point {p:?} is not finite"
+    );
+}
+
+#[track_caller]
+fn finite_front(f: Front, what: &str) {
+    assert!(
+        f.at.is_finite() && f.back.is_finite() && f.travelled.is_finite(),
+        "{what}: front {f:?} is not finite"
+    );
+}
+
+#[test]
+fn test_brv3_degenerate_inputs_stay_finite() {
+    // unroll / trace_one_way: `rem_euclid(0.0)` is NaN, so a zero or non-finite length, start,
+    // end or progress must still give finite fronts.
+    for (len, start, end, q) in [
+        (0.0, 0.0, 0.0, 0.5),
+        (f32::NAN, 0.0, 100.0, 0.5),
+        (400.0, f32::NAN, 100.0, 0.5),
+        (400.0, 0.0, f32::NAN, 0.5),
+        (400.0, 0.0, 100.0, f32::NAN),
+        (f32::INFINITY, 0.0, 100.0, 0.5),
+        (-400.0, 0.0, 100.0, 0.5),
+        (400.0, f32::NEG_INFINITY, f32::INFINITY, f32::INFINITY),
+    ] {
+        for f in unroll(len, start, end, q) {
+            finite_front(f, &format!("unroll({len}, {start}, {end}, {q})"));
+        }
+    }
+    for (len, q) in [
+        (0.0, 0.5),
+        (f32::NAN, 0.5),
+        (f32::INFINITY, 0.5),
+        (STAR_LEN, f32::NAN),
+        (-1.0, 0.5),
+    ] {
+        finite_front(trace_one_way(len, q), &format!("trace_one_way({len}, {q})"));
+    }
+
+    // point_at_length / blade_radius on degenerate inputs.
+    let sq = square();
+    for length in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        finite_pt(
+            point_at_length(&sq, length),
+            "point_at_length(square, ±inf/NaN)",
+        );
+        finite_pt(
+            point_at_length(&[], length),
+            "point_at_length(empty, ±inf/NaN)",
+        );
+    }
+    let degenerate = [[f32::NAN, 1.0], [2.0, f32::INFINITY], [0.0, 0.0]];
+    finite_pt(
+        point_at_length(&degenerate, 1.0),
+        "point_at_length(non-finite polyline)",
+    );
+    for (theta, radius) in [
+        (f32::NAN, R),
+        (f32::INFINITY, R),
+        (0.3, f32::NAN),
+        (0.0, f32::INFINITY),
+        (FRAC_PI_4, f32::INFINITY),
+    ] {
+        assert!(
+            blade_radius(theta, radius).is_finite(),
+            "blade_radius({theta}, {radius}) is finite"
+        );
+    }
+
+    // trail: never past `out`, every written point finite, `min(n + 1, out.len())` written.
+    let mut out = [[0.0f32; 2]; 8];
+    let written = trail(&[], 10.0, -1.0, 50.0, 5.0, 4, &mut out);
+    assert!(
+        written <= out.len(),
+        "empty polyline: {written} > {}",
+        out.len()
+    );
+    for p in &out[..written] {
+        finite_pt(*p, "trail on an empty polyline");
+    }
+    for (at, back, travelled) in [
+        (f32::NAN, -1.0, 12.0),
+        (150.0, f32::NAN, 12.0),
+        (150.0, -1.0, f32::NAN),
+        (f32::INFINITY, 1.0, f32::INFINITY),
+    ] {
+        let mut out = [[f32::NAN; 2]; 8];
+        let written = trail(&sq, at, back, travelled, 5.0, 4, &mut out);
+        assert_eq!(
+            written, 5,
+            "trail(square, {at}, {back}, {travelled}): n + 1 samples"
+        );
+        for p in &out[..written] {
+            finite_pt(*p, &format!("trail(square, {at}, {back}, {travelled})"));
+        }
+    }
+    for step in [0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut out = [[f32::NAN; 2]; 8];
+        let written = trail(&sq, 150.0, -1.0, 12.0, step, 4, &mut out);
+        assert_eq!(written, 5, "trail with step {step}: n + 1 samples");
+        for p in &out[..written] {
+            finite_pt(*p, &format!("trail with step {step}"));
+        }
+    }
+    let mut short = [[f32::NAN; 2]; 3];
+    let written = trail(&sq, 150.0, -1.0, 12.0, 5.0, usize::MAX, &mut short);
+    assert_eq!(
+        written, 3,
+        "n = usize::MAX never overflows nor writes past out"
+    );
+    for p in &short {
+        finite_pt(*p, "trail with n = usize::MAX");
+    }
+
+    // star_ring: non-finite radii and rotation give finite points, one per angle.
+    let angles = [0.0, 0.1, FRAC_PI_4, 1.0, PI, 4.0, 3.0 * FRAC_PI_2, 6.0];
+    let mut ring = [[f32::NAN; 2]; 8];
+    let written = star_ring(
+        &angles,
+        f32::NAN,
+        f32::INFINITY,
+        f32::NAN,
+        [0.0, 0.0],
+        &mut ring,
+    );
+    assert_eq!(written, angles.len(), "one point per angle");
+    for p in &ring[..written] {
+        finite_pt(*p, "star_ring(NaN, inf, NaN)");
+    }
+    let mut ring = [[f32::NAN; 2]; 8];
+    let written = star_ring(
+        &[f32::NAN, f32::INFINITY, 0.5],
+        100.0,
+        100.0,
+        0.0,
+        [f32::NAN, 0.0],
+        &mut ring,
+    );
+    assert!(written <= 3, "never more points than angles");
+    for p in &ring[..written] {
+        finite_pt(*p, "star_ring(non-finite angles and centre)");
+    }
+
+    // flatten clamps segments_per_cubic to [1, 256] (bounded allocation).
+    let one = flatten(STAR_CONTOURS[0], 1);
+    assert!(
+        one.len() >= 3,
+        "the star blade flattens with one segment per cubic"
+    );
+    assert_eq!(flatten(STAR_CONTOURS[0], 0), one, "0 segments is read as 1");
+    let max = flatten(STAR_CONTOURS[0], 256);
+    assert!(max.len() > one.len(), "256 segments per cubic is honoured");
+    let huge = flatten(STAR_CONTOURS[0], usize::MAX);
+    assert!(
+        huge.len() <= max.len(),
+        "segments_per_cubic is clamped to 256: {} > {}",
+        huge.len(),
+        max.len()
+    );
+}
