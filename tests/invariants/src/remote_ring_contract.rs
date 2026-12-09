@@ -608,3 +608,31 @@ fn test_rng_adr_and_matrix_rows_exist() {
         "backlog entry of GitHub #678"
     );
 }
+
+/// Owner report on PR #704: after a ring ended, "Ring the PC" stayed disabled until the page
+/// was reloaded. `renderRing` disables the button while `retry_after_s > 0` but stopped polling
+/// as soon as the state was `idle`, so nothing ever fetched the end of the cooldown. The card
+/// must keep polling while a cooldown runs.
+#[test]
+fn test_rng_f5_card_keeps_polling_until_the_cooldown_ends() {
+    let app = strip_comments(&read(APP_JS));
+    let at = app
+        .find("function renderRing(")
+        .expect("app.js defines renderRing");
+    let rest = &app[at..];
+    let end = rest
+        .find("\nfunction ")
+        .expect("renderRing is followed by another function");
+    let body = &rest[..end];
+    let poll = body
+        .find("startRingPolling()")
+        .expect("renderRing starts the ring polling");
+    let condition_start = body[..poll]
+        .rfind("if (")
+        .expect("the polling start is guarded by a condition");
+    let condition = &body[condition_start..poll];
+    assert!(
+        condition.contains("busy") && condition.contains("retry_after_s"),
+        "renderRing must keep polling while busy or while retry_after_s > 0, got `{condition}`"
+    );
+}
