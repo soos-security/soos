@@ -53,7 +53,10 @@ not required to develop or test.
 ## Workflow
 
 1. Fork the repository and create a topic branch from `main`. Never commit to `main`.
-   Allowed prefixes: `feat/`, `fix/`, `test/`, `chore/` (for example `fix/pam-timeout`).
+   Allowed prefixes: `feat/`, `fix/`, `test/`, `chore/` (for example `fix/pam-timeout`), followed
+   by a lowercase kebab-case name. CI checks the branch of your pull request with
+   `scripts/check_branch_name.sh`: a pull request from your fork's `main` fails, so create the
+   topic branch before you open it. Only Dependabot uses `dependabot/` branches.
 2. Write the tests first (TDD). Tests are contracts: never weaken, delete or bypass a test to make
    it pass; fix the production code instead. Every PAM pathway needs a test asserting `PAM_IGNORE`
    on failure.

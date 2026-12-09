@@ -117,6 +117,11 @@ if [[ "$CURRENT_BRANCH" == "main" && "${ALLOW_MAIN_COMMIT:-0}" != "1" ]]; then
     exit 1
 fi
 
+# Enforce the branch-prefix policy (GitHub #715): the same script runs in the PR Title workflow.
+if [[ "$CURRENT_BRANCH" != "main" ]] && ! ./scripts/check_branch_name.sh -- "$CURRENT_BRANCH"; then
+    exit 1
+fi
+
 # Ensure .gitignore exists
 if [[ ! -f ".gitignore" ]]; then
     warn "No .gitignore detected. Creating minimal .gitignore..."

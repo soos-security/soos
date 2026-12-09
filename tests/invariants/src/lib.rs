@@ -44,6 +44,10 @@ mod dependency_tooling_contract;
 #[cfg(test)]
 mod pad_startup_contract;
 
+/// Branch-prefix policy enforced in CI and by `save.sh` / `scripts/pr_loop.sh` (GitHub #715).
+#[cfg(all(test, unix))]
+mod branch_name_contract;
+
 /// Traceability tooling contract for `scripts/sync_issue.py` (GitHub #188).
 #[cfg(all(test, unix))]
 mod sync_issue_contract;

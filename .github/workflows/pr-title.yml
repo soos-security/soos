@@ -4,6 +4,9 @@
 # The PR title becomes the commit subject on main (squash merge), so it is
 # validated with the same .githooks/commit-msg hook used locally. Runs on
 # 'edited' too, so retitling a PR re-validates it without re-running CI.
+# The same job enforces the branch-prefix policy of AGENTS.md on the PR head
+# branch with scripts/check_branch_name.sh (GitHub #715), so the existing
+# required check covers both rules.
 # =============================================================================
 
 name: PR Title
@@ -29,7 +32,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: .githooks
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.githooks/
+            /scripts/check_branch_name.sh
 
       - name: Validate PR title
         env:
@@ -48,3 +54,16 @@ jobs:
           msg_file="$(mktemp)"
           printf '%s\n' "$PR_TITLE" > "$msg_file"
           .githooks/commit-msg "$msg_file"
+
+      - name: Validate head branch name
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+        run: |
+          cross_repo=false
+          if [[ "$HEAD_REPO" != "$BASE_REPO" ]]; then
+            cross_repo=true
+          fi
+          scripts/check_branch_name.sh --author "$PR_AUTHOR" --cross-repo "$cross_repo" -- "$HEAD_REF"
