@@ -10,6 +10,7 @@
     clippy::expect_used,
     clippy::panic,
     clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
     reason = "Contract tests utilize direct assertions, panics, and indexing"
 )]
 
@@ -31,7 +32,11 @@ fn read(rel: &str) -> String {
 
 fn run(args: &[&str]) -> Output {
     Command::new("bash")
-        .arg(workspace_root().join("scripts").join("check_branch_name.sh"))
+        .arg(
+            workspace_root()
+                .join("scripts")
+                .join("check_branch_name.sh"),
+        )
         .args(args)
         .current_dir(workspace_root())
         .output()
@@ -102,9 +107,20 @@ fn test_brn2_other_names_are_rejected_with_an_explanation() {
 fn test_brn3_dependabot_exemption_needs_the_bot_author_and_same_repository() {
     let bot = "dependabot[bot]";
     let b = "dependabot/github_actions/actions-4430c5f07e";
-    assert_eq!(code(&["--author", bot, "--cross-repo", "false", "--", b]), 0);
-    assert_eq!(code(&["--author", bot, "--", b]), 0, "same repository is the default");
-    assert_eq!(code(&["--author", bot, "--cross-repo", "true", "--", b]), 1, "fork");
+    assert_eq!(
+        code(&["--author", bot, "--cross-repo", "false", "--", b]),
+        0
+    );
+    assert_eq!(
+        code(&["--author", bot, "--", b]),
+        0,
+        "same repository is the default"
+    );
+    assert_eq!(
+        code(&["--author", bot, "--cross-repo", "true", "--", b]),
+        1,
+        "fork"
+    );
     assert_eq!(code(&["--author", "someone", "--", b]), 1, "human author");
     assert_eq!(code(&["--", b]), 1, "no author (local use)");
     // The bot gets no other exemption.
@@ -118,7 +134,10 @@ fn test_brn3_dependabot_exemption_needs_the_bot_author_and_same_repository() {
 
 /// Parses `ALLOWED_PREFIXES=("a/" "b/")` and `ALLOWED_BRANCH_PREFIXES = ("a/", "b/")`.
 fn quoted_items(text: &str, marker: &str) -> Vec<String> {
-    let start = text.find(marker).unwrap_or_else(|| panic!("missing {marker}")) + marker.len();
+    let start = text
+        .find(marker)
+        .unwrap_or_else(|| panic!("missing {marker}"))
+        + marker.len();
     let rest = &text[start..];
     let end = rest.find(')').expect("closing parenthesis");
     rest[..end]
@@ -132,9 +151,15 @@ fn quoted_items(text: &str, marker: &str) -> Vec<String> {
 #[test]
 fn test_brn4_script_and_sync_issue_list_the_same_prefixes() {
     let script = quoted_items(&read("scripts/check_branch_name.sh"), "ALLOWED_PREFIXES=(");
-    let python = quoted_items(&read("scripts/sync_issue.py"), "ALLOWED_BRANCH_PREFIXES = (");
+    let python = quoted_items(
+        &read("scripts/sync_issue.py"),
+        "ALLOWED_BRANCH_PREFIXES = (",
+    );
     assert_eq!(script, ["feat/", "fix/", "test/", "chore/"]);
-    assert_eq!(script, python, "scripts/check_branch_name.sh and sync_issue.py drifted");
+    assert_eq!(
+        script, python,
+        "scripts/check_branch_name.sh and sync_issue.py drifted"
+    );
 }
 
 #[test]
@@ -144,7 +169,10 @@ fn test_brn5_ci_and_local_tools_call_the_check() {
         wf.contains("name: \"PR Title (Conventional Commits)\""),
         "the job keeps the name of the existing required check"
     );
-    assert!(wf.contains("/scripts/check_branch_name.sh"), "sparse checkout must include the script");
+    assert!(
+        wf.contains("/scripts/check_branch_name.sh"),
+        "sparse checkout must include the script"
+    );
     assert!(
         wf.contains("HEAD_REF: ${{ github.event.pull_request.head.ref }}"),
         "head.ref reaches the shell only through env:"
@@ -175,7 +203,13 @@ fn test_brn5_ci_and_local_tools_call_the_check() {
     }
     for rel in ["AGENTS.md", "CONTRIBUTING.md", "Docs/CI_CD_AND_SECURITY.md"] {
         let text = read(rel);
-        assert!(text.contains("scripts/check_branch_name.sh"), "{rel} must name the check");
-        assert!(text.contains("dependabot/"), "{rel} must state the Dependabot exemption");
+        assert!(
+            text.contains("scripts/check_branch_name.sh"),
+            "{rel} must name the check"
+        );
+        assert!(
+            text.contains("dependabot/"),
+            "{rel} must state the Dependabot exemption"
+        );
     }
 }
