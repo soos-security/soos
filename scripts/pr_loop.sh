@@ -46,6 +46,10 @@ if [[ "$CURRENT_BRANCH" == "main" || "$CURRENT_BRANCH" == "detached" ]]; then
     error "pr_loop.sh must be run on a dedicated topic branch (currently on: '$CURRENT_BRANCH')."
     exit 1
 fi
+# The same branch-prefix check as the PR Title workflow (GitHub #715).
+if ! ./scripts/check_branch_name.sh -- "$CURRENT_BRANCH"; then
+    exit 1
+fi
 
 # Ensure git hooks path is configured
 if [[ -d ".githooks" ]]; then
