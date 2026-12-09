@@ -1,0 +1,122 @@
+# =============================================================================
+# Release — draft GitHub Release from a signed v* tag (GitHub #716 PR 3)
+# =============================================================================
+# ADR 2026-12-09 "Release Versioning, Changelog, SSH Release Signing and a
+# Draft-Only Tag Workflow" item (5); Docs/RELEASING.md section 2.5.
+#
+#   verify  scripts/release_verify_tag.sh: annotated tag, SSH signature against
+#           packaging/release_signers of the tagged commit, commit on main,
+#           version and dated CHANGELOG.md section. Fails closed while no
+#           signer is registered.
+#   build   scripts/release_dry_run.sh on the tagged commit (read-only token).
+#   draft   the only job allowed to write contents: runs the dry run again, compares
+#           its SHA256SUMS with the build job (byte-identical or stop), then
+#           creates a DRAFT release with the two tarballs and SHA256SUMS.
+#
+# Never: a published (non-draft) release, a signature (the owner signs
+# SHA256SUMS locally), a push, an Actions artifact, or a secret. The owner
+# compares SHA256SUMS with a local dry run, uploads SHA256SUMS.sig and
+# publishes the draft by hand.
+# =============================================================================
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: "Release: verify the signed tag"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify the tag
+        id: verify
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          # Fetch the annotated tag object itself and the current main.
+          git fetch --no-tags --force origin "refs/tags/${TAG}:refs/tags/${TAG}" "+refs/heads/main:refs/remotes/origin/main"
+          version="$(scripts/release_verify_tag.sh --main-ref origin/main "$TAG")"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: "Release: reproducible tarballs"
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Install Rust toolchain (rust-toolchain.toml, host cargo vendor)
+        run: rustup toolchain install --profile minimal
+
+      - name: Release dry run on the tagged commit
+        run: scripts/release_dry_run.sh --out-dir "$RUNNER_TEMP/release"
+
+      - name: Record SHA256SUMS
+        id: sums
+        run: echo "sums=$(base64 -w0 < "$RUNNER_TEMP/release/SHA256SUMS")" >> "$GITHUB_OUTPUT"
+
+  draft:
+    name: "Release: draft GitHub Release"
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Install Rust toolchain (rust-toolchain.toml, host cargo vendor)
+        run: rustup toolchain install --profile minimal
+
+      - name: Rebuild and compare with the build job
+        env:
+          BUILD_SUMS: ${{ needs.build.outputs.sums }}
+        run: |
+          scripts/release_dry_run.sh --out-dir "$RUNNER_TEMP/release"
+          if [[ "$(base64 -w0 < "$RUNNER_TEMP/release/SHA256SUMS")" != "$BUILD_SUMS" ]]; then
+            echo "::error::SHA256SUMS differs between two builds of the same commit; no release is drafted."
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/release/SHA256SUMS"
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          # Release notes: the newest CHANGELOG.md section, without its heading.
+          awk 'NR > 1 && /^## \[/ { exit } found { print } /^## \[/ { found = 1 }' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" --draft --verify-tag \
+            --title "soos ${VERSION}" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            "$RUNNER_TEMP/release/soos-${VERSION}.tar.gz" \
+            "$RUNNER_TEMP/release/soos-${VERSION}-vendor.tar.zst" \
+            "$RUNNER_TEMP/release/SHA256SUMS"

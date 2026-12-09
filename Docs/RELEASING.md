@@ -128,19 +128,28 @@ OpenPGP is not used for soos releases. Channels that require it for their own up
 PPA, Debian) use the uploader's key, decided with stage 1 of #361. Rotation or revocation is a pull
 request on `packaging/release_signers` plus a `README.md` note.
 
-### 2.5 Tag workflow (planned, PR 3)
+### 2.5 Tag workflow
 
 `.github/workflows/release.yml` runs only on a pushed `v*` tag, with `contents: read` except in its
 last job:
 
-1. **verify**: the tag is annotated and signed by a key of `packaging/release_signers`, the tagged
-   commit is an ancestor of `origin/main`, and the tag equals `v` + `[workspace.package] version`.
-2. **build**: `scripts/release_dry_run.sh`, unchanged.
-3. **draft**: the only job with `contents: write`; it creates a **draft** GitHub Release for the
-   existing tag (`gh release create --draft --verify-tag`) with both tarballs and `SHA256SUMS`.
+1. **verify**: `scripts/release_verify_tag.sh --main-ref origin/main <tag>` accepts the tag only
+   when its name is `v<MAJOR.MINOR.PATCH>`, it is an annotated tag, the tagged commit is an
+   ancestor of `origin/main`, that commit carries `packaging/release_signers`, `git verify-tag`
+   accepts the SSH signature against that file, `[workspace.package] version` equals the tag
+   version, and the newest `CHANGELOG.md` section is that version with a date (not `Unreleased`).
+   It prints the version and nothing else. While `packaging/release_signers` does not exist, every
+   tag is refused (fail closed). Run it locally before pushing a tag:
+   `scripts/release_verify_tag.sh --main-ref origin/main v<version>`.
+2. **build**: `scripts/release_dry_run.sh` on the tagged commit; its `SHA256SUMS` is passed on as a
+   job output (text, not an artifact).
+3. **draft**: the only job allowed to write contents. It runs the dry run again, stops unless its
+   `SHA256SUMS` is byte-identical to the build job's, then creates a **draft** GitHub Release for the
+   existing tag (`gh release create --draft --verify-tag`) with both tarballs, `SHA256SUMS` and the
+   newest `CHANGELOG.md` section as notes. The token is given to that one step only.
 
-No job signs, publishes a non-draft release, pushes, or uploads an Actions artifact. Pull requests
-and pushes to `main` never run it.
+No job signs, publishes a non-draft release, pushes, uses a secret, or uploads an Actions artifact.
+Pull requests and pushes to `main` never run it.
 
 ### 2.6 Steps for one release
 

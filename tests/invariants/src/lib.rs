@@ -48,6 +48,10 @@ mod pad_startup_contract;
 #[cfg(all(test, unix))]
 mod branch_name_contract;
 
+/// Tag-triggered draft release workflow and its tag gate (GitHub #716 PR 3).
+#[cfg(all(test, unix))]
+mod release_tag_workflow_contract;
+
 /// Release notes script and CHANGELOG.md (GitHub #716 PR 2).
 #[cfg(all(test, unix))]
 mod release_notes_contract;

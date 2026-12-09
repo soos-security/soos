@@ -57,7 +57,9 @@ and flags run at every level, so a green local run predicts a green CI run.
 Triggers: pull requests to `main`, pushes to `main`, a daily schedule (supply-chain job only),
 and manual dispatch. Superseded pull-request runs are cancelled automatically; every other run
 has its own concurrency group (event + commit), so runs on `main` are never cancelled — they
-seed the shared caches. A separate workflow, `.github/workflows/pr-title.yml`, validates the PR
+seed the shared caches. `.github/workflows/release.yml` runs only on a pushed `v*` tag and
+creates a draft GitHub Release after `scripts/release_verify_tag.sh` (GitHub #716,
+`Docs/RELEASING.md` section 2.5). A separate workflow, `.github/workflows/pr-title.yml`, validates the PR
 title with `.githooks/commit-msg` on `opened`, `edited`, `reopened` and `synchronize`, so
 retitling a PR re-validates it without re-running the whole pipeline. The same job also checks
 the PR head branch with `scripts/check_branch_name.sh` (GitHub #715): `feat/`, `fix/`, `test/` or
