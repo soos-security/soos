@@ -341,7 +341,9 @@ and the 3D tilt below are allowed **inside the reveal only**. Every other rule o
   the reveal does not run at all. The GUI starts it only once the preference is resolved (at most 200 ms after
   start), never on a provisional "full motion".
 - **Budget**: the reveal repaints every display frame while it runs and stops on its last frame; afterwards the
-  idle and per-frame rules of section 9 apply unchanged. No allocation per frame in the GUI timeline.
+  idle and per-frame rules of section 9 apply unchanged. No allocation per frame in the GUI timeline. The GUI
+  pauses the reveal while its window is minimised or occluded (repaint at most every 100 ms) and ends it like a
+  skip after 12 s of visible wall-clock time, so a slow or stalled renderer never keeps the overlay up.
 - **Window only**: everything is drawn inside the app window, clipped to its rounded corners. The splash colour is
   the window's own theme: `#0047BB` (light), `#101820` (dark).
 

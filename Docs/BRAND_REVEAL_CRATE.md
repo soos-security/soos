@@ -37,6 +37,7 @@ no clock (time always comes from the caller), no Tokio, no egui, no logging. Onl
 
 | Item | Behaviour |
 |---|---|
+| `WORDMARK_SIZE` [1752, 219], `WORDMARK_CENTRE` (876, 109.5), `STAR_SIDE` 296, `Front` | the prototype's view boxes and centre; a front is a point on a contour with its arc length |
 | `WORDMARK_CONTOURS` | the V17 union contours `OUTER_L`, `HOLE_L` and their half-turns (prototype `SYM`): "S + O" and "O + S" without an inner seam; the outer contours start at the centre `(876, 109.5)` |
 | `STAR_CONTOURS` | the two star blades, both starting at the centre `(148, 148)` |
 | `WORDMARK_UNROLL_END_POINTS`, `LASER_CONTOURS`, `WORD_TRAIL_STEP` 5.5, `STAR_TRAIL_STEP` 0.8 | the `out` title mode meeting points, the contours that carry laser trails (0 and 2), the trail sample steps |
@@ -51,6 +52,7 @@ no clock (time always comes from the caller), no Tokio, no egui, no logging. Onl
 | Item | Behaviour |
 |---|---|
 | `blade_radius(θ, R)` | distance from the centre to the edge of the two-blade logo star: `R · (a − √max(a² − 1, 0))`, `a = abs(cos θ − sin θ)` inside a blade quadrant, 0 outside |
+| `RING_UNIFORM_ANGLES` 720, `RING_TIP_ANGLES` 16, `RING_LEN` 784 | sizes of a ring buffer |
 | `ring_angles(out)` | the `RING_LEN` = 784 local angles of a ring: 720 uniform angles plus 16 per tip clustered at `±(k/8)²°`, so the tips are reached exactly at any rotation |
 | `star_ring(angles, main_r, unfold_r, rotation, centre, out)` | one ring point per angle, radius `max(blade_radius(θ, main_r), blade_radius(θ − π/2, unfold_r))`: the pink star (two blades plus the two unfolded ones), the window and the rim of steps 10 and 11 |
 
@@ -67,7 +69,9 @@ input the app must not see while the reveal is up, skips on a click, a tap or an
 (static splash while pending), never starts under reduced motion, pauses while the window is minimised and ends at a
 12 s visible-time cap. Step 12 scales the recorded header and card shape ranges of the opening tab with
 `depth_scale(block_settle(t, d))` about the window centre, only while running; step 13 draws the header daemon switch
-undetermined, then settles it into its real state, and runs the glint round the main card. See `Docs/UI_MOTION.md`
+undetermined, then settles it into its real state, and runs the glint round the main card. The timeline's Refresh
+turn and row sweep (`RevealFrame::refresh_turn_deg`, `row_sweep`) are not used by `soos-gui`: they belong to the
+Profiles tab, and the GUI always opens on Live Model Diagnostic (owner answer of 2026-12-08). See `Docs/UI_MOTION.md`
 section 12 and `AI/auditor_constraints_brand_reveal.md` (C1–C20).
 
 ## 4. Tests
