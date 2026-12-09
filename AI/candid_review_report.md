@@ -2,8 +2,8 @@
 
 - **Date**: 2026-12-09
 - **Target Branch**: `feat/gui-brand-reveal`
-- **Base (merge-base)**: `29de7cc`
-- **Reviewed-Diff-Fingerprint**: `86c7d13f18412a674def67e1bc52574ac26e6f14067ebe24e6ce3b3b576ef8b5`
+- **Base (merge-base)**: `5c56aeb`
+- **Reviewed-Diff-Fingerprint**: `1348cd0c2192a5a17fa79d18a3f25f7e2e62f247e9bfbc7aeacf07510c0f55d4`
 - **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`, `AI/ARCHITECTURE.md`,
   `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_brand_reveal.md`,
   `AI/auditor_constraints_brand_reveal.md`, `AI/tester_contract_brand_reveal.md`,
@@ -20,6 +20,14 @@ PR 2 of #709 adds the pure `soos-brand-reveal` crate (std only, `#![forbid(unsaf
 is built unchanged underneath every frame; the only app-side changes are step 12 shape-range recording (inert outside
 `Running`), the daemon-switch reveal knob, and `MotionControl::apply` returning `(prefs, pending)`. No GUI-unrelated
 crate is touched; no PAM, daemon, IPC or secret-handling code is in the diff. No CRITICAL or MAJOR finding.
+
+Re-review after merging `origin/main` 5c56aeb (serde/serde_core/serde_derive 1.0.229 -> 1.0.230 in `Cargo.lock`) as
+`cb65557`: the frozen patch minus `Cargo.lock` is byte-identical to the previously reviewed diff (base `29de7cc`,
+fingerprint `86c7d13f…`), and the branch's `Cargo.lock` delta against `5c56aeb` is still exactly the two hunks it was
+before (the `soos-brand-reveal` 0.1.0 path package entry and the `soos-brand-reveal` dependency of `soos-gui`); only the
+hunk context shifted. `Cargo.lock` keeps serde/serde_core/serde_derive 1.0.230 from main. Re-run: `cargo metadata
+--locked` OK; `cargo test --locked -p soos-brand-reveal --all-features` 42/42; mechanical test-change listing unchanged
+(no removed assertion, no new escape hatch).
 
 Verified locally (nix toolchain 1.95; CI authoritative): `cargo test -p soos-brand-reveal --all-features` 42/42;
 `cargo test -p soos-gui --no-default-features --features system-onnxruntime,readme-capture --test reveal_tests --test
@@ -84,7 +92,8 @@ Every change is additive; no existing contract was modified or weakened.
 
 ### Supply Chain & Automation
 - `Cargo.toml`/`Cargo.lock`: one new path crate with zero dependencies; no external crate added; no CI/script/hook
-  change. PASS.
+  change. After the main merge the branch does not touch any serde line (1.0.230 kept); `cargo metadata --locked`
+  resolves without rewriting the lockfile. PASS.
 
 ### English-Only Policy
 - Code, comments, docs and walkthrough in English. PASS.
