@@ -213,6 +213,7 @@ pub fn route(method: Method, path: &str) -> Route {
     let read_route = match path {
         "/" | "/index.html" => Some(Route::Asset(AssetId::Index)),
         "/app.js" => Some(Route::Asset(AssetId::AppJs)),
+        "/reveal.js" => Some(Route::Asset(AssetId::RevealJs)),
         "/style.css" => Some(Route::Asset(AssetId::StyleCss)),
         "/manifest.webmanifest" => Some(Route::Asset(AssetId::Manifest)),
         "/icon.svg" => Some(Route::Asset(AssetId::IconSvg)),
