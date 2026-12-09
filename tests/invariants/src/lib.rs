@@ -44,6 +44,10 @@ mod dependency_tooling_contract;
 #[cfg(test)]
 mod pad_startup_contract;
 
+/// Branch-prefix policy enforced in CI and by `save.sh` / `scripts/pr_loop.sh` (GitHub #715).
+#[cfg(all(test, unix))]
+mod branch_name_contract;
+
 /// Release versioning, changelog, signing and tag workflow decisions (GitHub #716).
 #[cfg(test)]
 mod release_workflow_contract;

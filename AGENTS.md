@@ -148,6 +148,7 @@ Compile time and peak memory are set by the largest crates: rustc compiles one c
   - `test/<name>`: Tests, benchmarks, or fixtures (e.g. `test/fuzz-codec`)
   - `chore/<name>`: Tooling, CI, dependencies, docs (e.g. `chore/commit-convention`)
   - No other prefix is allowed (commit types such as `refactor` or `docs` are not branch prefixes). The merged historical branches `refactor/remove-ort-landmark-detector`, `refactor/vision-pipeline-3-model`, `refactor/model-ids-nextgen`, `refactor/mock-backends-nextgen` and `docs/nextgen-model-documentation` stay registered in `scripts/sync_issue.py` as frozen `LEGACY_BRANCHES`; `--check` rejects any new one.
+  - The name after the prefix is lowercase kebab-case (`[a-z0-9][a-z0-9._-]*`, at most 100 characters in total). `scripts/check_branch_name.sh` enforces the rule in `save.sh`, `scripts/pr_loop.sh` and the `PR Title (Conventional Commits)` CI job, on the head branch of every pull request (GitHub #715). A pull request from `main`, including a fork's `main`, fails. The only exemption is `dependabot/` branches opened by `dependabot[bot]` from this repository.
 - **Autonomous Loop to Merge (MANDATORY)**:
   1. **Phase 0 — Topic Branch**: `git checkout -b <type>/<name>`. Pre-commit hook prevents direct commits to `main`.
   2. **Phases 1 to 4 — TDD Cycle**: Architect → Tester → Auditor → Developer.

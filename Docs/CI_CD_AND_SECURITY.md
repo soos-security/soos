@@ -59,7 +59,11 @@ and manual dispatch. Superseded pull-request runs are cancelled automatically; e
 has its own concurrency group (event + commit), so runs on `main` are never cancelled — they
 seed the shared caches. A separate workflow, `.github/workflows/pr-title.yml`, validates the PR
 title with `.githooks/commit-msg` on `opened`, `edited`, `reopened` and `synchronize`, so
-retitling a PR re-validates it without re-running the whole pipeline.
+retitling a PR re-validates it without re-running the whole pipeline. The same job also checks
+the PR head branch with `scripts/check_branch_name.sh` (GitHub #715): `feat/`, `fix/`, `test/` or
+`chore/` plus a lowercase kebab-case name; a branch named `main` (a fork's default branch included)
+fails; `dependabot/` branches pass only when `dependabot[bot]` opened the PR from this repository.
+The head ref, author and head repository reach the shell only through `env:`.
 
 | Job | Purpose | Notes |
 |---|---|---|
@@ -459,6 +463,8 @@ Additional guardrails:
 - **Commit format**: `.githooks/commit-msg` enforces Conventional Commits 1.0.0 locally, and the
   `PR Title` workflow applies the same hook to the PR title (the squash commit subject), rejecting
   git-generated subjects (`Merge ...`, `Revert "..."`).
+- **Branch names**: `scripts/check_branch_name.sh` enforces the branch-prefix policy of `AGENTS.md`
+  in `save.sh`, `scripts/pr_loop.sh` and the `PR Title` job, so the existing required check covers it.
 - **Recommended repository settings** (not enforceable from the repository itself): require the
   `CI Success` and `PR Title` checks on `main` (branch protection or a ruleset) and add a CODEOWNERS
   entry for `scripts/`, `.githooks/` and `.github/`. Until then, a pull request can modify the gate

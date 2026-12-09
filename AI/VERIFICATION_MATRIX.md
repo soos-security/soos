@@ -3606,6 +3606,18 @@ Start-up brand reveal V17 per `Docs/UI_MOTION.md` section 12 (ADR 2026-12-07 "St
 | BRV11 | Web truth first: overlay `aria-hidden`, app state written underneath, no state implied by step 13 | `soos-invariants::remote_brand_reveal_contract::test_rbr_s5_one_aria_hidden_canvas_overlay`, `soos-invariants::remote_brand_reveal_contract::test_rbr_s6_no_html_eval_date_network_storage_style_id_or_app_state`, `soos-invariants::remote_brand_reveal_contract::test_rbr_s9_step12_blocks_and_step13_live_rectangles`, `soos-invariants::remote_brand_reveal_contract::test_rbr_s11_bfcache_safe_never_focusable_no_text_and_always_the_hit_target`, `tests/browser/specs/reveal.spec.mjs` (three engines: "the overlay covers the page at about one second and is gone within twelve seconds", "the state is true while the overlay covers it", "no inline style is left on the cards after the end", "no inline style is left on the cards after a skip", "an exception in a frame tears the overlay down at once", "the frame loop stops after the reveal", "the contour paths are parsed once", "no console error during the reveal") | ✅ Verified |
 | BRV12 | Owner check on the desktop (GNOME Wayland and X11) and on an iPhone, light and dark | Owner, after PR 3 | ⬜ Pending (owner device check) |
 
+## Component: `branch-name-check` (GitHub #715, no backlog id; branch `chore/ci-branch-name-check`, walkthrough 296)
+
+Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` in `save.sh`, `scripts/pr_loop.sh` and the `PR Title (Conventional Commits)` job of `.github/workflows/pr-title.yml`, on the head branch of every pull request.
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| BRN1 | `feat/`, `fix/`, `test/` and `chore/` plus a lowercase kebab-case name (`[a-z0-9][a-z0-9._-]*`, at most 100 characters) pass | `soos-invariants::branch_name_contract::test_brn1_allowed_prefixes_with_kebab_names_pass` | ✅ Verified |
+| BRN2 | Every other name fails with exit 1, the list of allowed prefixes and the name printed escaped: `ci/`, `docs/`, `refactor/`, `main`, `master`, empty, empty suffix, uppercase, nested `/`, spaces, shell syntax, newline, more than 100 characters | `soos-invariants::branch_name_contract::test_brn2_other_names_are_rejected_with_an_explanation` | ✅ Verified |
+| BRN3 | `dependabot/` passes only for the author `dependabot[bot]` from this repository (not a fork, not a human, not without an author); the bot gets no other exemption; usage errors exit 2 | `soos-invariants::branch_name_contract::test_brn3_dependabot_exemption_needs_the_bot_author_and_same_repository` | ✅ Verified |
+| BRN4 | The prefix list of the script equals `ALLOWED_BRANCH_PREFIXES` of `scripts/sync_issue.py` | `soos-invariants::branch_name_contract::test_brn4_script_and_sync_issue_list_the_same_prefixes` | ✅ Verified |
+| BRN5 | The required `PR Title (Conventional Commits)` job runs the script with the head ref, author and head repository passed only through `env:` (no expression inside a `run:` block); `save.sh` and `scripts/pr_loop.sh` run it on the current branch; `AGENTS.md`, `CONTRIBUTING.md` and `Docs/CI_CD_AND_SECURITY.md` name it and the Dependabot exemption | `soos-invariants::branch_name_contract::test_brn5_ci_and_local_tools_call_the_check` | ✅ Verified |
+
 ## Component: `release-workflow` (GitHub #716, slice 2 of #361, no backlog id; ADR 2026-12-09 "Release Versioning, Changelog, SSH Release Signing and a Draft-Only Tag Workflow"; PR 1 `chore/release-workflow-adr`, walkthrough 297)
 
 | # | Criterion | Test Method | Status |
