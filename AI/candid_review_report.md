@@ -2,52 +2,48 @@
 
 - **Date**: 2026-12-09
 - **Target Branch**: `chore/release-workflow-adr`
-- **Base (merge-base)**: `1d3a293`
-- **Reviewed-Diff-Fingerprint**: `21004976c9b9af6c30360c303d571fab887c8a3bf3c8130bb748009420aa2aa8`
+- **Base (merge-base)**: `c3f9b9a`
+- **Reviewed-Diff-Fingerprint**: `b2cf2bb90b0e226fe7cebe4d6795bd17cc3ce95fe5baed494363e343b6cc4fb4`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/297_release_workflow_adr.md`, `Docs/RELEASING.md`, `tests/invariants/src/lib.rs`, `tests/invariants/src/release_workflow_contract.rs`
 
 ## 1. Executive Summary
 
-Docs-only change plus one new invariant test (RLW1). The new ADR, the rewritten `Docs/RELEASING.md` and the matrix rows are consistent with the repository and with each other. The git and `ssh-keygen` commands were executed in a scratch repository and work as written. No production code changes; no existing test assertion was weakened. No CRITICAL or MAJOR finding.
+Docs-only change plus one new invariant test (RLW1), reviewed after `origin/main` was merged in. No production code, workflow, script or dependency changes. The ADR, `Docs/RELEASING.md` and the matrix rows agree with each other and with the repository (the #210 invariant does check `pkgver` and `Version:` in `onboarding_packaging_contract.rs`; walkthrough 297 is unique; the branch is not in `BRANCH_TO_ISSUE`). The tests `release_`, `rdr_` and `matrix_citations` pass (33 passed).
 
 ## 2. Test Changes (mechanical listing)
 
-- Test files touched: only the new `tests/invariants/src/release_workflow_contract.rs` and a `mod` line in `tests/invariants/src/lib.rs`.
-- Removed or changed assertions in the patch: none. Removed lines are only the old OpenPGP owner checklist text of `Docs/RELEASING.md` and the old wording of RDR-O1..O4 matrix rows (citations updated to the new section numbers).
-- The existing `release_dry_run_contract::test_rdr_s8_adr_and_docs` needles in `Docs/RELEASING.md` (`scripts/release_dry_run.sh`, `--dry-run`, `SHA256SUMS`, `Owner-only`, `OpenPGP`, `signed tag`, `GitHub Release`, `AUR`, `never`) all still hold; the test passes unchanged.
-- Run: `cargo test --locked -p soos-invariants --all-features -- release_ matrix_citations walkthrough` gives 54 passed, 0 failed; `cargo fmt --all -- --check` clean.
+- Test files touched: `tests/invariants/src/release_workflow_contract.rs` (new) and one `mod` line in `tests/invariants/src/lib.rs`.
+- Removed or changed assertions: none (grep on `^-` lines for assert/#[test] is empty). No `#[ignore]`, `should_panic`, tolerance or epsilon added.
+- `release_dry_run_contract::test_rdr_s8_adr_and_docs` still passes against the rewritten `Docs/RELEASING.md`.
+- Matrix rows RDR-O1..O4 changed wording and section pointers only; they stay Pending, none is promoted to Verified.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- ADR "amends items (3) and (5) of 2026-10-18": confirmed, item (3) is "Publishes nothing" and item (5) is the owner-only OpenPGP/tag/release list. PASS.
-- `pkgver=0.1.0` in `packaging/arch/PKGBUILD:7`, `Version: 0.1.0` in `packaging/rpm/soos.spec:2`, checked against Cargo.toml by `onboarding_packaging_contract.rs` (#210). `scripts/build_deb.sh` computes `VERSION="$(soos_pkg_version)"`, consistent with "Debian takes its version at build time". PASS.
-- `.github/workflows/pr-title.yml` exists and enforces titles. Tag workflow, `release_notes.sh`, `CHANGELOG.md` and `packaging/release_signers` do not exist yet; the doc marks them "planned, PR 2/PR 3" and the matrix rows are Pending. PASS.
-- Commands executed in a scratch repo: `git -c gpg.format=ssh -c user.signingkey=~/.ssh/soos_release.pub tag -s` works; `allowed_signers` line `soos-release namespaces="git,file" ssh-ed25519 AAAA...` is valid; `git verify-tag` with `gpg.ssh.allowedSignersFile` gives Good "git" signature; `ssh-keygen -Y sign -f KEY -n file SHA256SUMS` then `ssh-keygen -Y verify -f signers -I soos-release -n file -s SHA256SUMS.sig < SHA256SUMS` gives Good "file" signature. PASS.
+Tried: contradictions between ADR items and RELEASING sections, version-bump table against the ADR text, matrix row numbering against the doc. Consistent. PASS (one MINOR citation nit below).
 
 ### PAM Concurrency & Deadlines
 Not touched. PASS.
 
 ### Panic Safety & Fail-Closed
-Test file uses `unwrap/expect/panic` under the file-level `#![allow(...)]` with reason, same as sibling contract modules. PASS.
+New test uses unwrap/panic under an explicit `#![allow(... reason)]`, same as sibling contracts; no PAM path. The documented workflow is fail-closed (unsigned tag, non-main commit, version mismatch refuse). PASS.
 
 ### Test Integrity & Anti-Weakening
-No assertion removed. RLW1 is a needle-presence test (cannot fail against a wrong but well-worded doc); acceptable for a docs-only PR, the real checks are deferred to RLW2-RLW8. PASS.
+RLW1 asserts many needles and would fail if the ADR or doc were dropped or reworded; it is content-pinning, acceptable for a decision record. No weakening. PASS.
 
 ### Memory, Bounds & Secrets
-No secrets; the doc requires the key never enters the repository, CI secrets or agent environment. PASS.
+No secrets; the doc states the key is never in the repository, CI secrets or agent environment. PASS.
 
 ### Supply Chain & Automation
-No workflow change. The future `release.yml` will need RDR-S1/RDR-S7 (`release_dry_run_contract`) reviewed: they forbid sign/upload/release steps in the dry-run script and `ci.yml`; a separate `release.yml` is outside their scope but PR 3 must confirm. PASS.
+No `.github/`, scripts or Cargo changes. The planned workflow is described least-privilege (`contents: write` on the draft job only, no Actions artifact). PASS.
 
 ### English-Only Policy
-All text is English. PASS.
+All added text is English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[SUGGESTION]** `Docs/RELEASING.md:96-97` (section 2.6 step 2) — `user.signingkey=~/.ssh/soos_release.pub` is passed literally (bash does not expand `~` after `=`); it works because git expands `~/` itself (verified), but a short note or `$HOME` would be more robust.
-- **[SUGGESTION]** `AI/walkthroughs/297_release_workflow_adr.md` — numbering skips 296 (latest on this base is 295); confirm 296 is reserved by another branch to avoid a later collision.
-- **[SUGGESTION]** `tests/invariants/src/release_workflow_contract.rs:61` — RLW1 asserts `"### 2.2 Changelog"` only by prefix, so the "(planned, PR 2)" suffix can be dropped later without a test change; intended, no action.
+- **[MINOR]** `AI/VERIFICATION_MATRIX.md:3000` (RDR-O1) cites `Docs/RELEASING.md` section 3 items 1-2, but item 2 is now "Done: 0.1.0" and the key work is item 1 only. Cosmetic; fix when PR 2 touches the matrix.
+- **[SUGGESTION]** `AI/DECISIONS.md:193` item (6) says owner steps are in `Docs/RELEASING.md` "section 2"; they are split between section 2.6 and section 3.
 
 ## 5. Final Verdict
 
