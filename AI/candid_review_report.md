@@ -1,49 +1,55 @@
 # Candid Review Report
 
 - **Date**: 2026-12-09
-- **Target Branch**: `chore/release-workflow-adr`
-- **Base (merge-base)**: `c3f9b9a`
-- **Reviewed-Diff-Fingerprint**: `b2cf2bb90b0e226fe7cebe4d6795bd17cc3ce95fe5baed494363e343b6cc4fb4`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/297_release_workflow_adr.md`, `Docs/RELEASING.md`, `tests/invariants/src/lib.rs`, `tests/invariants/src/release_workflow_contract.rs`
+- **Target Branch**: `chore/release-notes`
+- **Base (merge-base)**: `0690a32`
+- **Reviewed-Diff-Fingerprint**: `57b4fdf545ad9d109f7d0ccfa810e5994c4c5c70acdc7b45d6e5429a58e43893`
+- **Audited Files**: `scripts/release_notes.sh`, `tests/invariants/src/release_notes_contract.rs`, `tests/invariants/src/lib.rs`, `CHANGELOG.md`, `Docs/RELEASING.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/298_release_notes_and_changelog.md`
 
 ## 1. Executive Summary
 
-Docs-only change plus one new invariant test (RLW1), reviewed after `origin/main` was merged in. No production code, workflow, script or dependency changes. The ADR, `Docs/RELEASING.md` and the matrix rows agree with each other and with the repository (the #210 invariant does check `pkgver` and `Version:` in `onboarding_packaging_contract.rs`; walkthrough 297 is unique; the branch is not in `BRANCH_TO_ISSUE`). The tests `release_`, `rdr_` and `matrix_citations` pass (33 passed).
+Adds a git-only release-notes generator, a generated CHANGELOG.md and invariants RLW2-RLW4. No CRITICAL or MAJOR defect found. The 19 tests of `release_notes_contract`, `release_workflow_contract` and `readme_contract` pass. Regenerating the 0.1.0 section with `--date Unreleased ROOT 0690a32` is byte-identical to the committed CHANGELOG section. Three MINOR and two SUGGESTION items remain.
 
 ## 2. Test Changes (mechanical listing)
 
-- Test files touched: `tests/invariants/src/release_workflow_contract.rs` (new) and one `mod` line in `tests/invariants/src/lib.rs`.
-- Removed or changed assertions: none (grep on `^-` lines for assert/#[test] is empty). No `#[ignore]`, `should_panic`, tolerance or epsilon added.
-- `release_dry_run_contract::test_rdr_s8_adr_and_docs` still passes against the rewritten `Docs/RELEASING.md`.
-- Matrix rows RDR-O1..O4 changed wording and section pointers only; they stay Pending, none is promoted to Verified.
+- Test files touched: `tests/invariants/src/lib.rs` (+4 lines, registers the module, `cfg(all(test, unix))`) and the new `tests/invariants/src/release_notes_contract.rs`.
+- Removed or changed assertions: none (the grep for removed `assert`/`#[test]` lines on the patch is empty). No `#[ignore]`, `should_panic`, tolerance or epsilon added.
+- `AI/VERIFICATION_MATRIX.md` flips RLW2-RLW4 from Pending to Verified; each cites tests that exist and pass. No existing criterion is weakened.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-Tried: contradictions between ADR items and RELEASING sections, version-bump table against the ADR text, matrix row numbering against the doc. Consistent. PASS (one MINOR citation nit below).
+- Hostile subjects (backticks, `$(touch PWNED)`, quotes, backslash, `%s`/`%H`, markdown link, double `(#7) (#8)`): output is inert, nothing executed, only a trailing `(#N)` becomes a link. PASS.
+- Footer detection: `-E --grep='^BREAKING[ -]CHANGE: '` matches only line-start footers. An indented or mid-line mention is not breaking. PASS.
+- SemVer: 0.x and >=1 branches verified by the tests; tag `vX.Y.Z` or a sha both resolve (sha falls back to the workspace version). PASS.
+- Determinism: `LC_ALL=C`, `TZ=UTC`, first-parent order, date from the TO-REF committer date. PASS.
+- `Feat: x` (capital) is "Other" and `wip!: x` is "Breaking" (any lowercase word accepted as a type). Consistent with the documented rule. See finding 3.
 
 ### PAM Concurrency & Deadlines
-Not touched. PASS.
+Not applicable (no PAM code touched). PASS.
 
 ### Panic Safety & Fail-Closed
-New test uses unwrap/panic under an explicit `#![allow(... reason)]`, same as sibling contracts; no PAM path. The documented workflow is fail-closed (unsigned tag, non-main commit, version mismatch refuse). PASS.
+`set -euo pipefail`, quoted expansions, `die`/`usage_error` exit codes pinned by `test_rlw2_refuses_bad_input`. Missing `Cargo.toml` is handled badly, see finding 1.
 
 ### Test Integrity & Anti-Weakening
-RLW1 asserts many needles and would fail if the ADR or doc were dropped or reworded; it is content-pinning, acceptable for a decision record. No weakening. PASS.
+The golden-output test pins grouping, order, links, empty-group omission, and the default and `Unreleased` dates. A wrong implementation (wrong group, wrong bump, footer ignored, clock date) would fail. Gaps: finding 2.
 
 ### Memory, Bounds & Secrets
-No secrets; the doc states the key is never in the repository, CI secrets or agent environment. PASS.
+No secrets, no network. The static test forbids curl/gh/push/tag/fetch/cargo. PASS.
 
 ### Supply Chain & Automation
-No `.github/`, scripts or Cargo changes. The planned workflow is described least-privilege (`contents: write` on the draft job only, no Actions artifact). PASS.
+No workflow or dependency change. PASS.
 
 ### English-Only Policy
-All added text is English. PASS.
+All new text is English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `AI/VERIFICATION_MATRIX.md:3000` (RDR-O1) cites `Docs/RELEASING.md` section 3 items 1-2, but item 2 is now "Done: 0.1.0" and the key work is item 1 only. Cosmetic; fix when PR 2 touches the matrix.
-- **[SUGGESTION]** `AI/DECISIONS.md:193` item (6) says owner steps are in `Docs/RELEASING.md` "section 2"; they are split between section 2.6 and section 3.
+1. **[MINOR]** `scripts/release_notes.sh:111,161,182` — when TO-REF has no `Cargo.toml` (or no `[workspace.package]`), `git show` aborts the `$(...)` under `pipefail`: exit 128 with a raw `fatal:` message, and the intended `die` on line 162 is unreachable. This also happens with an explicit `--version`, because `suggested` is always computed (reproduced with `ROOT main --version 1.0.0`). Fix: `workspace_version() { ... || true; }` so `die` emits exit 1, and skip the suggestion when `--version` is given with a tag FROM-REF.
+2. **[MINOR]** `tests/invariants/src/release_notes_contract.rs:107` — no test feeds hostile subjects (quotes, `$()`, backticks, `%`, markdown) although the claim "shell-safe" is relied on. Add one fixture commit with such a subject and assert it is printed verbatim and that no file is created. Also no test pins a sha as FROM-REF with a differing workspace version, nor the `Feat:` capital and `BREAKING CHANGE` in a non-conforming subject.
+3. **[MINOR]** `scripts/release_notes.sh:146-157` — a `BREAKING CHANGE:` footer on a commit whose subject is not Conventional (falls in `else`) is silently ignored, so the suggested version is not bumped. Treat footer-breaking commits as breaking in both branches, or document the limit.
+4. **[SUGGESTION]** `scripts/release_notes.sh:117,122` — `declare -A` and `"${arr[@]}"` on an empty array under `set -u` fail on bash < 4.4 (macOS 3.2). Acceptable while the script runs only on Linux/CI; note it in the header.
+5. **[SUGGESTION]** `scripts/release_notes.sh:112` — the awk match `$0 == "[workspace.package]"` fails on trailing whitespace; use `$1`.
 
 ## 5. Final Verdict
 
