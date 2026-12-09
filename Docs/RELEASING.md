@@ -89,7 +89,9 @@ scripts/release_notes.sh --version 0.2.0 --date 2026-12-20 v0.1.0 main
 scripts/release_notes.sh --date Unreleased ROOT main                 # first release, not tagged yet
 ```
 
-`FROM-REF` is the previous release tag, or `ROOT` for the first release (the whole history). Exit
+`FROM-REF` is the previous release tag, or `ROOT` for the first release (the whole history). Six early
+commits of `main` have non-English subjects; `scripts/release_notes_subjects.tsv` maps their full SHA
+to the English subject used instead (English-only policy), and a malformed line is an error. Exit
 codes: `0` success, `1` unknown ref, empty range or bad value, `2` usage error. Only the newest
 section may be dated `Unreleased`; the release pull request regenerates it with its date. An
 invariant keeps the newest `CHANGELOG.md` version equal to `[workspace.package] version`, `pkgver`

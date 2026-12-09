@@ -1,0 +1,9 @@
+# English subjects for early commits of main whose subject is not in English
+# (English-only policy of AGENTS.md). Read by scripts/release_notes.sh.
+# Format: <full 40-hex commit sha><TAB><Conventional Commit subject>
+bb1b79afa56f191c13e66e48b0676c6614311f8c	chore(automation): double Copilot GraphQL botIds trigger and sturdier checkout (#4)
+45fb12c01671509dc67ec329affb837f555b379f	feat(automation): wait for the Copilot review and block the merge on remarks (#3)
+6a191e9c12520e052aad279946ce62925670c383	chore(ci): add GitHub Actions CI/CD, cargo-deny and deny.toml
+a5bad0227e0b2b6dcc01d2357efc289869bdfc58	feat: set up the AI harness and the Cargo monorepo (protocol and pam skeleton)
+df38036986be51eb6d49093b336e0148d2308406	chore(infra): add Dockerfile, run_tests.sh, save.sh and AI docs
+83aaaa10b6c4ece4e5426186798bfae903868ac0	feat(automation): autonomous PR loop, Copilot review and auto-merge (#2)

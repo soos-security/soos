@@ -17,7 +17,14 @@
 # Groups: "Breaking changes" (a '!' after the type/scope or a footer
 # "BREAKING CHANGE:" / "BREAKING-CHANGE:"), "Features" (feat), "Fixes" (fix),
 # "Other changes" (any other subject, reverts and Dependabot included).
-# A trailing " (#NNN)" becomes a link to pull request NNN.
+# A trailing " (#NNN)" becomes a link to pull request NNN. A footer is any
+# body line that starts with "BREAKING CHANGE: " or "BREAKING-CHANGE: "
+# (git log --grep matches every line of the message, not only the trailer).
+#
+# English only: scripts/release_notes_subjects.tsv (or the file named by
+# RELEASE_NOTES_SUBJECTS) maps the full SHA of a commit whose subject is not
+# in English to the subject used instead, "<40-hex sha><TAB><subject>" per
+# line, '#' comments and blank lines allowed. A malformed line is an error.
 #
 # Next version (Semantic Versioning 2.0.0), from the version of FROM-REF:
 #   0.x:   breaking or feat -> minor, anything else -> patch
@@ -40,6 +47,7 @@ export LC_ALL=C
 export TZ=UTC
 
 REPO_URL="https://github.com/soos-security/soos"
+SUBJECTS_FILE="${RELEASE_NOTES_SUBJECTS:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/release_notes_subjects.tsv}"
 SEMVER_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 SUBJECT_RE='^([a-z]+)(\(([a-z0-9._/-]+)\))?(!)?: (.+)$'
 
@@ -121,6 +129,19 @@ mapfile -t commits < <(git log --first-parent --no-merges --format='%H %s' "${ra
 # merges; --no-merges keeps a manual merge out of the notes.
 ((${#commits[@]} > 0)) || die "no commit in the range ${from_ref}..${to_ref}"
 
+declare -A replacement=()
+if [[ -f "$SUBJECTS_FILE" ]]; then
+    line_no=0
+    while IFS= read -r entry || [[ -n "$entry" ]]; do
+        line_no=$((line_no + 1))
+        [[ -z "$entry" || "$entry" == \#* ]] && continue
+        if [[ ! "$entry" =~ ^([0-9a-f]{40})$'\t'(.+)$ ]]; then
+            die "${SUBJECTS_FILE}:${line_no}: expected '<40-hex sha><TAB><subject>'"
+        fi
+        replacement["${BASH_REMATCH[1]}"]="${BASH_REMATCH[2]}"
+    done <"$SUBJECTS_FILE"
+fi
+
 declare -A footer_breaking=()
 while read -r sha; do
     [[ -n "$sha" ]] && footer_breaking["$sha"]=1
@@ -133,6 +154,7 @@ other=()
 for line in "${commits[@]}"; do
     sha="${line%% *}"
     subject="${line#* }"
+    subject="${replacement[$sha]:-$subject}"
     link=""
     if [[ "$subject" =~ ^(.*)\ \(#([0-9]+)\)$ ]]; then
         subject="${BASH_REMATCH[1]}"

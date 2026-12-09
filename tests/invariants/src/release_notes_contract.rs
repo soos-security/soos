@@ -164,6 +164,12 @@ fn test_rlw2_groups_links_and_is_byte_identical() {
 
 #[test]
 fn test_rlw2_suggests_the_next_semver_version() {
+    // 0.x: a lone breaking change -> minor.
+    let repo = scratch_repo("semver0bang", "0.4.2");
+    git(&repo, &["tag", "v0.4.2"]);
+    commit(&repo, "fix(pam)!: only breaking");
+    assert_eq!(suggest(&repo, "v0.4.2"), "0.5.0");
+
     // 0.x: breaking or feat -> minor, anything else -> patch.
     let repo = scratch_repo("semver0", "0.4.2");
     git(&repo, &["tag", "v0.4.2"]);
@@ -404,4 +410,80 @@ fn test_rlw2_missing_workspace_version_is_a_clean_failure() {
         &["--version", "0.1.0", "--date", "2026-12-09", "ROOT", "main"],
     );
     assert!(out.starts_with("## [0.1.0] - 2026-12-09\n"), "{out}");
+}
+
+#[test]
+fn test_rlw2_subject_replacements_keep_the_changelog_english() {
+    let repo = scratch_repo("replace", "0.1.0");
+    commit(&repo, "chore(ci): ajout du pipeline (#2)");
+    commit(&repo, "fix: keep me");
+    let sha = git(&repo, &["rev-parse", "main~1"]);
+    let table = repo.join("subjects.tsv");
+    fs::write(
+        &table,
+        format!("# comment\n\n{sha}\tchore(ci): add the pipeline (#2)\n"),
+    )
+    .unwrap();
+    let out = Command::new("bash")
+        .arg(workspace_root().join("scripts").join("release_notes.sh"))
+        .args(["--date", "2026-12-09", "ROOT", "main"])
+        .current_dir(&repo)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("RELEASE_NOTES_SUBJECTS", &table)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains(
+            "- chore(ci): add the pipeline ([#2](https://github.com/soos-security/soos/pull/2))\n"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("ajout"), "{text}");
+    assert!(text.contains("- keep me"), "{text}");
+
+    // A malformed table is refused rather than ignored.
+    fs::write(&table, "not-a-sha\tsubject\n").unwrap();
+    let out = Command::new("bash")
+        .arg(workspace_root().join("scripts").join("release_notes.sh"))
+        .args(["ROOT", "main"])
+        .current_dir(&repo)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("RELEASE_NOTES_SUBJECTS", &table)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+
+    // The committed table covers the non-English subjects of the early history, and
+    // CHANGELOG.md contains none of them.
+    let committed = read("scripts/release_notes_subjects.tsv");
+    for sha in [
+        "bb1b79afa56f191c13e66e48b0676c6614311f8c",
+        "45fb12c01671509dc67ec329affb837f555b379f",
+        "6a191e9c12520e052aad279946ce62925670c383",
+        "a5bad0227e0b2b6dcc01d2357efc289869bdfc58",
+        "df38036986be51eb6d49093b336e0148d2308406",
+        "83aaaa10b6c4ece4e5426186798bfae903868ac0",
+    ] {
+        assert!(
+            committed.contains(&format!("{sha}\t")),
+            "{sha} needs an English subject"
+        );
+    }
+    let changelog = read("CHANGELOG.md");
+    for french in [
+        "ajout",
+        "mise en place",
+        "attente active",
+        "declencheur",
+        "harnais",
+        "boucle",
+        "revue",
+    ] {
+        assert!(
+            !changelog.contains(french),
+            "CHANGELOG.md must be English: `{french}`"
+        );
+    }
 }

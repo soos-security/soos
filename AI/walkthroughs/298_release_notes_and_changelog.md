@@ -43,6 +43,11 @@ commands, the `CHANGELOG.md` heading format and the agreement of the four versio
   (and no manifest read when `--version` is given), a breaking footer counted on a non-Conventional subject, and
   tests for hostile subjects (backticks, `$()`, quotes, `%s`), capitalised types and a commit as `FROM-REF`. The
   script header states the bash >= 4.4 requirement.
-- `cargo test --locked -p soos-invariants --all-features release_notes`: 8 passed; `release_`, `matrix_citations`,
+- Candid review round 2 (APPROVED) found French subjects of the early history copied into `CHANGELOG.md`:
+  `scripts/release_notes_subjects.tsv` now maps the six affected SHAs to English subjects (the script reads it,
+  or `RELEASE_NOTES_SUBJECTS` in tests, and refuses a malformed line), and a test pins that `CHANGELOG.md` has
+  none of them. A lone `fix!:` on 0.x is now tested on its own; the header documents that the footer match is
+  line-based.
+- `cargo test --locked -p soos-invariants --all-features release_notes`: 9 passed; `release_`, `matrix_citations`,
   `walkthrough` green.
 - `shellcheck scripts/release_notes.sh` clean.

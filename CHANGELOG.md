@@ -79,9 +79,9 @@ not tagged yet and is regenerated, with its date, by that pull request.
 - **tooling**: implement automated dual issue and sub-issue synchronization ([#29](https://github.com/soos-security/soos/pull/29))
 - **workspace**: update multiple crate implementations ([#25](https://github.com/soos-security/soos/pull/25))
 - **automation**: candid prepush review and streamlined CI merge ([#7](https://github.com/soos-security/soos/pull/7))
-- **automation**: attente active de la review Copilot et blocage fusion si remarques ([#3](https://github.com/soos-security/soos/pull/3))
-- **automation**: boucle autonome PR, revue Copilot et auto-merge ([#2](https://github.com/soos-security/soos/pull/2))
-- mise en place du harnais IA + monorepo Cargo (protocol + pam skeleton)
+- **automation**: wait for the Copilot review and block the merge on remarks ([#3](https://github.com/soos-security/soos/pull/3))
+- **automation**: autonomous PR loop, Copilot review and auto-merge ([#2](https://github.com/soos-security/soos/pull/2))
+- set up the AI harness and the Cargo monorepo (protocol and pam skeleton)
 
 ### Fixes
 
@@ -260,8 +260,8 @@ not tagged yet and is regenerated, with its date, by that pull request.
 - docs: update technical documentation ([#26](https://github.com/soos-security/soos/pull/26))
 - docs(ai): add development backlog — 16 issues, 70+ sub-issues ([#24](https://github.com/soos-security/soos/pull/24))
 - chore(docs): standardize workspace in english and enforce conventional commits ([#5](https://github.com/soos-security/soos/pull/5))
-- chore(automation): double declencheur Copilot GraphQL botIds et robustesse checkout ([#4](https://github.com/soos-security/soos/pull/4))
-- chore(ci): ajout GitHub Actions CI/CD + cargo-deny + deny.toml
+- chore(automation): double Copilot GraphQL botIds trigger and sturdier checkout ([#4](https://github.com/soos-security/soos/pull/4))
+- chore(ci): add GitHub Actions CI/CD, cargo-deny and deny.toml
 - chore: add .gitkeep to Docs directory
-- chore(infra): ajout Dockerfile, run_tests.sh, save.sh + docs AI
+- chore(infra): add Dockerfile, run_tests.sh, save.sh and AI docs
 - Initial commit
