@@ -824,8 +824,6 @@ impl MotionControl {
         if pending {
             ctx.request_repaint_after(Duration::from_millis(theme::AMBIENT_REPAINT_MS));
         }
-        // TDD Red stub (GitHub #709 PR 2): deliberately wrong until Phase 4.
-        let _ = (prefs, pending);
-        (MotionPrefs::REDUCED, true)
+        (prefs, pending)
     }
 }

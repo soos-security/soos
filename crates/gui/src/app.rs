@@ -44,6 +44,7 @@ use crate::onboarding::{
 };
 use crate::onboarding_view::{show_tour, TourEvent, TourView};
 use crate::privileged::{PkexecExecutor, PrivilegedAction, PrivilegedOutcome, TaskRunner};
+use crate::reveal::{self, RevealDriver, RevealLayout, RevealPhase};
 use crate::state::{EnrollmentGuiState, LatestFrameData, ProfilesGuiState};
 use crate::store_mode::GuiStore;
 use crate::store_tasks::{StoreTask, StoreTaskOutcome, StoreTaskRunner};
@@ -134,6 +135,23 @@ pub struct SoosApp {
 
     /// Source of the reduced-motion preference (GitHub #438, `Docs/UI_MOTION.md` §8).
     motion: MotionControl,
+
+    /// Start-up brand reveal (GitHub #709, `Docs/UI_MOTION.md` section 12).
+    reveal: RevealDriver,
+    /// Step 12 shape ranges recorded this frame (only while the reveal is running).
+    reveal_blocks: Vec<RevealBlock>,
+    /// Step 13 glint target of this frame: the main card of the opening tab, or the status card
+    /// shown instead (N3).
+    reveal_glint: Option<Rect>,
+}
+
+/// One step 12 block: a range of shapes of one layer and the rectangle it occupies.
+#[derive(Debug, Clone, Copy)]
+struct RevealBlock {
+    layer: egui::LayerId,
+    start: egui::layers::ShapeIdx,
+    end: egui::layers::ShapeIdx,
+    rect: Rect,
 }
 
 impl SoosApp {
@@ -257,6 +275,9 @@ impl SoosApp {
             feature_message: None,
             refresh_pending: false,
             motion: MotionControl::fixed(MotionPrefs::REDUCED),
+            reveal: RevealDriver::new(),
+            reveal_blocks: Vec::new(),
+            reveal_glint: None,
         };
         motion::install_prefs(&cc.egui_ctx, MotionPrefs::REDUCED);
         app.refresh_features();
@@ -536,6 +557,76 @@ impl SoosApp {
         }
     }
 
+    /// Start of a step 12 range on the layer of `ui`; `None` unless the reveal is running, so
+    /// nothing is recorded in `Waiting`, in `Finished` or in the README captures (C3).
+    fn reveal_mark(&self, ui: &egui::Ui) -> Option<egui::layers::ShapeIdx> {
+        (self.reveal.phase() == RevealPhase::Running)
+            .then(|| reveal::next_shape_idx(ui.ctx(), ui.layer_id()))
+    }
+
+    /// Records the shapes painted on the layer of `ui` since `start` as one step 12 block.
+    fn reveal_block(&mut self, ui: &egui::Ui, start: Option<egui::layers::ShapeIdx>, rect: Rect) {
+        let Some(start) = start else {
+            return;
+        };
+        let layer = ui.layer_id();
+        self.reveal_blocks.push(RevealBlock {
+            layer,
+            start,
+            end: reveal::next_shape_idx(ui.ctx(), layer),
+            rect,
+        });
+    }
+
+    /// Range start, top edge and available width before a centred status card.
+    fn status_card_mark(&self, ui: &egui::Ui) -> (Option<egui::layers::ShapeIdx>, f32, f32) {
+        (
+            self.reveal_mark(ui),
+            ui.cursor().min.y,
+            ui.available_width(),
+        )
+    }
+
+    /// Records the status card shown instead of the video as the step 12 block and the step 13
+    /// glint target (N3); its rectangle follows `widgets::status_card` (420 points wide at most,
+    /// centred).
+    fn status_card_block(
+        &mut self,
+        ui: &egui::Ui,
+        start: Option<egui::layers::ShapeIdx>,
+        top: f32,
+        avail: f32,
+    ) {
+        if start.is_none() {
+            return;
+        }
+        let width = 420.0_f32.min(avail);
+        let left = ui.max_rect().min.x + ((avail - width) / 2.0).max(0.0);
+        let rect = Rect::from_min_max(
+            Pos2::new(left, top),
+            Pos2::new(left + width, ui.min_rect().max.y),
+        );
+        self.reveal_block(ui, start, rect);
+        self.reveal_glint = Some(rect);
+    }
+
+    /// Step 12 (architect spec 2.2, owner answer Q1): each recorded block comes forward with a
+    /// uniform depth scale about the window centre; nothing is transformed once the reveal is
+    /// over.
+    fn apply_reveal_blocks(&self, ctx: &egui::Context) {
+        let phase = self.reveal.phase();
+        if phase != RevealPhase::Running {
+            return;
+        }
+        let frame = self.reveal.frame();
+        let window = ctx.content_rect();
+        for block in &self.reveal_blocks {
+            if let Some(transform) = reveal::block_transform(phase, &frame, window, block.rect) {
+                reveal::transform_block(ctx, block.layer, block.start, block.end, transform);
+            }
+        }
+    }
+
     /// Renders the tour window (when open) and applies its events.
     fn render_tour(&mut self, ctx: &egui::Context) {
         if !self.tour.is_open() {
@@ -670,6 +761,7 @@ impl SoosApp {
         let metrics = theme::Metrics::for_width(full.width());
         let band_h = theme::HEADER_H;
         header::paint_chrome(ui.painter(), full);
+        let wordmark_start = self.reveal_mark(ui);
 
         // Wordmark, 18 points high, vertically centered in the band.
         let wordmark = Rect::from_min_size(
@@ -677,6 +769,8 @@ impl SoosApp {
             Vec2::new(18.0 * 514.0 / 64.0, 18.0),
         );
         brand::paint_wordmark(ui, wordmark, theme::PALE);
+        self.reveal_block(ui, wordmark_start, wordmark);
+        let tabs_start = self.reveal_mark(ui);
 
         // Daemon panel hanging from the top edge, aligned with the right column.
         let panel = Rect::from_min_max(
@@ -745,6 +839,12 @@ impl SoosApp {
                 self.current_tab = *tab;
             }
         }
+        let tabs_rect = Rect::from_min_max(
+            Pos2::new(tabs_x0, full.min.y),
+            Pos2::new(x.max(tabs_x0), full.min.y + band_h),
+        );
+        self.reveal_block(ui, tabs_start, tabs_rect);
+        let panel_start = self.reveal_mark(ui);
 
         // Lock-free read of the state published by the background monitor (GitHub #154).
         let daemon_state = self
@@ -757,9 +857,15 @@ impl SoosApp {
             daemon_state,
             self.tasks.is_busy() || self.feature_runner.privileged_in_flight(),
         );
-        if let Some(action) = header::daemon_panel(ui, panel, &switch) {
+        // During the start-up reveal the switch is drawn undetermined, then settles into its
+        // real state (step 13); `None` once the reveal is over.
+        if let Some(action) =
+            header::daemon_panel_with_reveal(ui, panel, &switch, self.reveal.switch_knob())
+        {
             self.submit_privileged(action);
         }
+        self.reveal_block(ui, panel_start, panel);
+        let band_start = self.reveal_mark(ui);
 
         // Frame statistics (or the camera status title) in the band, left of the panel.
         let stats = if let Some(frame) = latest_frame {
@@ -815,6 +921,11 @@ impl SoosApp {
                 .interact(wordmark, ui.id().with("band_stats"), egui::Sense::hover())
                 .on_hover_text(text);
         }
+        let band_rect = Rect::from_min_max(
+            Pos2::new(x, full.min.y),
+            Pos2::new(panel.min.x, full.min.y + band_h),
+        );
+        self.reveal_block(ui, band_start, band_rect);
 
         theme::content_rect(full, &metrics)
     }
@@ -858,6 +969,7 @@ impl SoosApp {
         let metrics = theme::Metrics::for_width(ui.ctx().content_rect().width());
         let (main, column) = metrics.split_columns(area);
         ui.allocate_rect(area, egui::Sense::hover());
+        let main_start = self.reveal_mark(ui);
 
         // Video panel: 4:3 (frame aspect) fit, centered horizontally at the top of the main area.
         let aspect_ratio = (frame.width as f32) / (frame.height as f32);
@@ -947,6 +1059,10 @@ impl SoosApp {
                 ("Pose & Angles", &mut self.show_pose_stats),
             ],
         );
+        // Step 12 block and step 13 glint target: the video panel (main card of this tab).
+        self.reveal_block(ui, main_start, rect);
+        self.reveal_glint = Some(rect);
+        let column_start = self.reveal_mark(ui);
 
         // A match reference whose profile left the list (deleted, or a refresh that no longer
         // lists it) is cleared, so no score is computed against a template that is gone.
@@ -1202,6 +1318,7 @@ impl SoosApp {
             }
         });
         ui.set_opacity(restore);
+        self.reveal_block(ui, column_start, column);
     }
 
     /// Renders Tab 2: Apple FaceID-style guided multi-step enrollment flow.
@@ -2188,7 +2305,13 @@ impl eframe::App for SoosApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // Non-blocking poll of the reduced-motion source; installs a changed preference.
-        self.motion.apply(&ctx);
+        let (prefs, pending) = self.motion.apply(&ctx);
+        // Start-up brand reveal (GitHub #709): strips the input the app must not see while it
+        // runs, starts or cancels once the preference resolves. The app below is built exactly
+        // as without it (security truth first, `Docs/UI_MOTION.md` 12.1).
+        self.reveal.begin_frame(&ctx, prefs, pending);
+        self.reveal_blocks.clear();
+        self.reveal_glint = None;
 
         // Apply finished background privileged operations without blocking (GitHub #154).
         self.handle_task_outcomes();
@@ -2234,23 +2357,42 @@ impl eframe::App for SoosApp {
                 if let Some(frame) = frame_ref {
                     match self.current_tab {
                         AppTab::LiveInspection => self.render_live_inspection(ui, frame),
-                        AppTab::GuidedEnrollment => self.render_guided_enrollment(ui, frame),
-                        AppTab::Profiles => self.render_profiles(ui),
+                        AppTab::GuidedEnrollment => {
+                            let start = self.reveal_mark(ui);
+                            self.render_guided_enrollment(ui, frame);
+                            self.reveal_block(ui, start, content);
+                        }
+                        AppTab::Profiles => {
+                            let start = self.reveal_mark(ui);
+                            self.render_profiles(ui);
+                            self.reveal_block(ui, start, content);
+                        }
                     }
                 } else if let Some(notice) = camera_notice.as_deref() {
                     ui.add_space(60.0);
+                    let (start, top, avail) = self.status_card_mark(ui);
                     widgets::status_card(ui, |ui| {
                         widgets::card_title(ui, "Camera unavailable");
                         widgets::banner(ui, BannerKind::Warning, notice);
                     });
+                    self.status_card_block(ui, start, top, avail);
                 } else {
                     // Distinct, actionable camera state instead of a generic spinner (GitHub #155).
                     ui.add_space(60.0);
+                    let (start, top, avail) = self.status_card_mark(ui);
                     render_status_banner(ui, &camera_status_banner(&camera_status));
+                    self.status_card_block(ui, start, top, avail);
                 }
             });
         });
+        self.apply_reveal_blocks(&ctx);
         self.render_tour(&ctx);
+        self.reveal.paint(
+            &ctx,
+            &RevealLayout {
+                glint_target: self.reveal_glint,
+            },
+        );
     }
 }
 

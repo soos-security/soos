@@ -83,8 +83,16 @@ pub fn star_ring(
 ) -> usize {
     let rotation = if rotation.is_finite() { rotation } else { 0.0 };
     let centre = [
-        if centre[0].is_finite() { centre[0] } else { 0.0 },
-        if centre[1].is_finite() { centre[1] } else { 0.0 },
+        if centre[0].is_finite() {
+            centre[0]
+        } else {
+            0.0
+        },
+        if centre[1].is_finite() {
+            centre[1]
+        } else {
+            0.0
+        },
     ];
     let mut written = 0usize;
     for (theta, slot) in angles.iter().zip(out.iter_mut()) {

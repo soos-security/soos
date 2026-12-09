@@ -377,6 +377,17 @@ pub fn tab(
 ///
 /// Returns the privileged action requested by a click on the switch, if any.
 pub fn daemon_panel(ui: &mut Ui, rect: Rect, switch: &DaemonSwitch) -> Option<PrivilegedAction> {
+    daemon_panel_with_reveal(ui, rect, switch, None)
+}
+
+/// [`daemon_panel`] with the start-up reveal knob of the switch (GitHub #709, step 13):
+/// `reveal_knob` is passed to [`widgets::toggle_switch`] unchanged (`None` = normal drawing).
+pub fn daemon_panel_with_reveal(
+    ui: &mut Ui,
+    rect: Rect,
+    switch: &DaemonSwitch,
+    reveal_knob: Option<f32>,
+) -> Option<PrivilegedAction> {
     let painter = ui.painter().clone();
     painter.rect_filled(
         rect,
@@ -426,8 +437,14 @@ pub fn daemon_panel(ui: &mut Ui, rect: Rect, switch: &DaemonSwitch) -> Option<Pr
         return None;
     }
     let id = ui.id().with("soos_daemon_switch");
-    let response =
-        widgets::toggle_switch(ui, toggle, id, switch.position, switch.interactive, None);
+    let response = widgets::toggle_switch(
+        ui,
+        toggle,
+        id,
+        switch.position,
+        switch.interactive,
+        reveal_knob,
+    );
     let response = response.on_hover_text(switch.tooltip());
     if response.clicked() {
         switch.click_action()
