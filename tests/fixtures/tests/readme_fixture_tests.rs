@@ -105,7 +105,12 @@ fn test_rac_web_routes_serve_only_allow_listed_assets() {
         route(scene, "GET", "/index.html", 0),
         FixtureResponse::Asset("index.html")
     );
-    assert_eq!(ASSET_NAMES.len(), 11);
+    assert_eq!(ASSET_NAMES.len(), 12, "eleven base assets plus reveal.js");
+    assert_eq!(
+        route(scene, "GET", "/reveal.js", 0),
+        FixtureResponse::Asset("reveal.js"),
+        "the fixture server serves the start-up brand reveal (GitHub #709 PR 3)"
+    );
     let remote_assets =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/remote/assets");
     let mut on_disk: Vec<String> = std::fs::read_dir(&remote_assets)

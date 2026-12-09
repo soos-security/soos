@@ -206,8 +206,9 @@ function applyCameraFull() {
 /// The CSP of every response (`crates/remote/src/http.rs`), unchanged.
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-/// The eleven embedded web assets.
-const ASSET_FILES: [&str; 11] = [
+/// The twelve embedded web assets: the eleven of the base tree plus `reveal.js`, the start-up brand
+/// reveal (GitHub #709 PR 3, ADR 2026-12-07, recorded contract migration of architect spec 3.7).
+const ASSET_FILES: [&str; 12] = [
     "app.js",
     "apple-touch-icon.png",
     "badge-96.png",
@@ -217,6 +218,7 @@ const ASSET_FILES: [&str; 11] = [
     "icon.svg",
     "index.html",
     "manifest.webmanifest",
+    "reveal.js",
     "style.css",
     "sw.js",
 ];
@@ -1903,8 +1905,10 @@ fn test_rmo_s11_stagger_on_first_render_only() {
 // RMO-S12 — unchanged surface
 // ---------------------------------------------------------------------------------------------
 
-/// RMO-S12 (RMO12, Part B.1 item 12): the CSP, the eleven-file asset set, every element id and
-/// button label are those of the base tree; motion hooks live in `style.css` and `app.js` only.
+/// RMO-S12 (RMO12, Part B.1 item 12): the CSP, every element id and button label are those of the
+/// base tree; motion hooks live in `style.css` and `app.js` only. The asset set is the base tree's
+/// eleven files plus `reveal.js` (GitHub #709 PR 3, the start-up brand reveal of `Docs/UI_MOTION.md`
+/// section 12, which creates no element id either).
 #[test]
 fn test_rmo_s12_csp_assets_ids_and_labels_unchanged() {
     let http = read(HTTP_RS);
@@ -1928,12 +1932,15 @@ fn test_rmo_s12_csp_assets_ids_and_labels_unchanged() {
     files.sort();
     let mut expected: Vec<String> = ASSET_FILES.iter().map(|s| (*s).to_string()).collect();
     expected.sort();
-    assert_eq!(files, expected, "the eleven assets, no new file");
+    assert_eq!(
+        files, expected,
+        "the twelve assets (the base eleven plus reveal.js), no other new file"
+    );
     let assets = read(ASSETS_RS);
     assert_eq!(
         assets.matches("include_bytes!(\"../assets/").count(),
         ASSET_FILES.len(),
-        "eleven embedded assets"
+        "twelve embedded assets"
     );
 
     let html = read(INDEX);
@@ -1970,6 +1977,13 @@ fn test_rmo_s12_csp_assets_ids_and_labels_unchanged() {
         assert!(
             !app.contains(needle),
             "app.js creates no element id: `{needle}`"
+        );
+    }
+    let reveal = read(&format!("{ASSETS_DIR}/reveal.js"));
+    for needle in [".id = ", ".id=", "setAttribute(\"id\"", "setAttribute('id'"] {
+        assert!(
+            !reveal.contains(needle),
+            "reveal.js creates no element id: `{needle}`"
         );
     }
 }

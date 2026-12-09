@@ -58,8 +58,9 @@ const LOCKED_PACKAGES: [&str; 3] = [
 ];
 const IMAGE_PREFIX: &str = "readonly PLAYWRIGHT_IMAGE=\"mcr.microsoft.com/playwright:v";
 
-/// `(spec file, test titles it must define)`: the RXB behaviours of the owner decision.
-const SPECS: [(&str, &[&str]); 5] = [
+/// `(spec file, test titles it must define)`: the RXB behaviours of the owner decision, plus the
+/// web start-up brand reveal (GitHub #709 PR 3, architect spec 3.8, N6; recorded migration 3.7).
+const SPECS: [(&str, &[&str]); 6] = [
     (
         "tests/browser/specs/signin.spec.mjs",
         &["sign-in screen renders with an enabled passkey button"],
@@ -99,6 +100,26 @@ const SPECS: [(&str, &[&str]); 5] = [
             "the push card names the missing feature and hides its buttons",
             "without a service worker the card asks for a normal window",
             "with push the card offers Enable notifications",
+        ],
+    ),
+    (
+        "tests/browser/specs/reveal.spec.mjs",
+        &[
+            "the overlay covers the page at about one second and is gone within twelve seconds",
+            "the state is true while the overlay covers it",
+            "a click on Lock now during the reveal skips it and sends no lock",
+            "a tap on Lock now during the reveal skips it and sends no lock",
+            "Escape during the reveal skips it and leaves the tour open and unseen",
+            "a key skips the reveal and a bare modifier does not",
+            "a modifier combination skips without losing its default action",
+            "a hidden page skips the reveal",
+            "with reduced motion the reveal adds nothing",
+            "without Path2D the reveal adds nothing",
+            "an exception in a frame tears the overlay down at once",
+            "a stalled frame loop is ended by the hard cap",
+            "no inline style is left on the cards after the end",
+            "no inline style is left on the cards after a skip",
+            "no console error during the reveal",
         ],
     ),
 ];
@@ -424,7 +445,11 @@ fn test_rpw_s2_workflow_is_separate_and_advisory() {
 // ---------------------------------------------------------------------------------------------
 
 /// RPW-S3 (RPW1–RPW5, RPW8): the specs cover the RXB behaviours on the three engines, against the
-/// loopback fixture server only, with no trace, screenshot or video and a page-error guard.
+/// loopback fixture server only, with no trace, screenshot or video and a page-error guard. Since
+/// the web start-up brand reveal (GitHub #709 PR 3, architect spec 3.6, N6) every project runs
+/// under `reducedMotion: "reduce"`, so the existing specs never see the reveal; only
+/// `motion.spec.mjs` and `reveal.spec.mjs` opt back into full motion, and the touch cases of
+/// `reveal.spec.mjs` use `test.use({ hasTouch: true })` rather than a fourth project.
 #[test]
 fn test_rpw_s3_specs_cover_the_rxb_behaviours() {
     let config = read(CONFIG);
@@ -442,8 +467,39 @@ fn test_rpw_s3_specs_cover_the_rxb_behaviours() {
         "retries: 0",
         "timezoneId: \"UTC\"",
         "locale: \"en-US\"",
+        "reducedMotion: \"reduce\"",
     ] {
         assert!(config.contains(needle), "{CONFIG}: {needle}");
+    }
+    let shared_use = &config[config.find("  use: {").expect("the shared `use` block")..];
+    let shared_use = &shared_use[..shared_use.find("\n  },").expect("end of `use`")];
+    assert!(
+        shared_use.contains("reducedMotion: \"reduce\""),
+        "every project defaults to reduced motion (3.6)"
+    );
+    assert_eq!(
+        config.matches("{ name: \"").count(),
+        3,
+        "exactly three projects (N6: touch is a test.use, not a fourth project)"
+    );
+    for (file, _) in SPECS {
+        let full_motion = read(file).contains("reducedMotion: \"no-preference\"");
+        let allowed = file.ends_with("/motion.spec.mjs") || file.ends_with("/reveal.spec.mjs");
+        assert_eq!(
+            full_motion, allowed,
+            "{file}: only motion.spec.mjs and reveal.spec.mjs opt into full motion"
+        );
+    }
+    let reveal = read("tests/browser/specs/reveal.spec.mjs");
+    for needle in [
+        "test.use({ hasTouch: true })",
+        "page.touchscreen.tap(",
+        "\"/api/lock\"",
+        "MutationObserver",
+        "canvas.brand-reveal",
+        "REVEAL_END_TIMEOUT_MS = 13000",
+    ] {
+        assert!(reveal.contains(needle), "reveal.spec.mjs: {needle}");
     }
 
     let fixtures = read(FIXTURES);

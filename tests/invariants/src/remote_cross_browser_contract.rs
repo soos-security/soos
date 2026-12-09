@@ -1234,7 +1234,12 @@ fn test_rxb_s7_css_fallbacks() {
 // RXB-S8
 // ---------------------------------------------------------------------------------------------
 
-/// RXB-S8 (RXB8, spec D-10): no new network surface; CSP and the asset set unchanged.
+/// The start-up brand reveal (GitHub #709 PR 3), the twelfth web asset.
+const REVEAL_JS: &str = "crates/remote/assets/reveal.js";
+
+/// RXB-S8 (RXB8, spec D-10): no new network surface; CSP unchanged; the asset set is the base
+/// eleven files plus `reveal.js` (GitHub #709 PR 3, ADR 2026-12-07), which carries the same scheme
+/// bans as `app.js`.
 #[test]
 fn test_rxb_s8_no_new_network_surface() {
     let http = read(HTTP_RS);
@@ -1253,8 +1258,11 @@ fn test_rxb_s8_no_new_network_surface() {
         .filter_map(Result::ok)
         .filter(|e| e.path().is_file())
         .count();
-    assert_eq!(assets, 11, "the asset set keeps eleven files");
-    for rel in [APP_JS, SW_JS, STYLE, MANIFEST] {
+    assert_eq!(
+        assets, 12,
+        "the asset set keeps eleven files plus reveal.js"
+    );
+    for rel in [APP_JS, SW_JS, STYLE, MANIFEST, REVEAL_JS] {
         let text = read(rel).to_ascii_lowercase();
         for forbidden in [
             "http://",
