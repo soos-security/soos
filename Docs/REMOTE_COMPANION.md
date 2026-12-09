@@ -776,6 +776,16 @@ soos Brand Direction Applied to the `soos-remote` Web App" in `AI/DECISIONS.md`)
   - *Deterministic tests and captures*: the Playwright bench runs under `reducedMotion: "reduce"` except
     `motion.spec.mjs` and `reveal.spec.mjs`, and `scripts/capture_readme_web.sh` passes
     `--force-prefers-reduced-motion`, so README captures never contain the overlay.
+  - *Implementation choices* (recorded at delivery, within owner decision 4): the frame is painted in the order of
+    the V17 prototype render (splash cover, pink star and its unfolded blades, the four-blade window cut through
+    both, pink rim on the curved edges, wordmark, laser trails, centre glow, step-13 effects) rather than the order listed in spec section 3.1, so the result matches V17 pixel for
+    pixel; the star window is cut by filling the star `Path2D` (at 0° and 90°) with `destination-out` instead of
+    computing the polar window and rim rings of `crates/brand-reveal`, the geometry staying the same contours;
+    the clock is `performance.now()` with every frame step clamped to `MAX_STEP_S` (50 ms), so a stalled or slow
+    frame slows the reveal instead of jumping ahead, and the 12 s `setTimeout` hard cap still bounds it; the
+    step-13 glint uses `lighter` compositing with the laser tint and a white core in the dark theme and
+    `source-over` with the brand blue (`#0047BB` glow, a lighter blue core) in the light theme, where additive
+    light would vanish on the pale cards.
 - **Motion** (ADR "[2026-10-13] Motion System for soos-gui and soos-remote", normative document
   `Docs/UI_MOTION.md`; implemented by `feat/remote-motion`, GitHub #433, which merges only after the
   owner approves the prototype `Docs/prototypes/ui_motion_prototype.html`). Motion only explains a
@@ -2109,7 +2119,7 @@ nothing is written.
 
 | Method + path | Response |
 |---|---|
-| `GET /`, `/index.html`, `/app.js`, `/style.css`, `/manifest.webmanifest`, `/icon.svg`, `/apple-touch-icon.png`, `/icon-192.png`, `/icon-512.png`, `/icon-maskable-512.png`, `/badge-96.png` | the embedded page (strict CSP `default-src 'self'`, no inline script, no CDN) |
+| `GET /`, `/index.html`, `/app.js`, `/reveal.js`, `/style.css`, `/manifest.webmanifest`, `/icon.svg`, `/apple-touch-icon.png`, `/icon-192.png`, `/icon-512.png`, `/icon-maskable-512.png`, `/badge-96.png` | the embedded page (strict CSP `default-src 'self'`, no inline script, no CDN) |
 | `GET /api/status` | `200 application/json` `{state, active, idle, idle_since_unix_s, checked_unix_ms}`; one fresh logind read |
 | `GET /api/events` | `200 text/event-stream`; first event = the stream's own fresh read; then an event on every change and a keep-alive at least every 15 s; `503` beyond 4 tailnet streams or 2 Funnel streams, `403 forbidden` for a cross-site request (section 2); closed after 30 min (the browser reconnects). With the battery level on, an `event: battery` follows the first status (and alerts) event, then one on every change of the battery view (section 2g) |
 | `POST /api/lock` | `202 {"result":"lock_requested"}`, `403 lock_disabled` (`allow_lock = false`) / `lock_tailnet_only` (`allow_lock_funnel = false`, Funnel), `409 no_session` / `already_locked`, `429 rate_limited` (one lock per 2 s and per caller: the tailnet, or one Funnel web session), `503 unavailable`; every accepted lock logs `remote lock requested` |
