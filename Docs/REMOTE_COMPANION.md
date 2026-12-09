@@ -742,10 +742,40 @@ soos Brand Direction Applied to the `soos-remote` Web App" in `AI/DECISIONS.md`)
 - **Accessibility.** Text contrast at least 4.5:1 in both themes, a 3 px focus ring for keyboard
   focus, 48 px buttons and 44 px links, safe-area insets on all sides, reduced motion under
   `prefers-reduced-motion` (below), zoom kept.
-- **Start-up brand reveal** (GitHub #709, ADR 2026-12-07; `Docs/UI_MOTION.md` section 12): the web app will
-  copy the owner-chosen V17 sequence on every load, skippable with a tap or a key, never with
-  `prefers-reduced-motion`; it lands in PR 3 of #709 (one new asset `reveal.js`, CSP unchanged, recorded contract
-  migrations).
+- **Start-up brand reveal** (GitHub #709 PR 3, ADR 2026-12-07; `Docs/UI_MOTION.md` section 12; architect spec
+  `AI/architect_spec_brand_reveal.md` section 3; matrix BRV8–BRV11): on every load the web app plays a copy of the
+  owner-chosen V17 "Pinwheel exit" (same sequence, timing, colours, laser trails, sheens, CRT switch-off,
+  unfolding four-blade star window with its thin pink rim, 3D settle of the cards and centre glow), never a
+  simplified version.
+  - *Asset and loading*: the twelfth embedded asset `reveal.js` (`AssetId::RevealJs`, `GET /reveal.js`,
+    `text/javascript`, public like the other assets, the shared `Cache-Control: no-store` and the unchanged CSP)
+    is a classic script, the first child of `<body>` in `index.html`, so its overlay exists before `app.js` builds
+    or paints anything. `style.css` is unchanged: the overlay is styled through CSSOM property writes only.
+  - *Overlay*: one `<canvas class="brand-reveal" aria-hidden="true">`, fixed over the whole viewport
+    (`inset: 0`, `z-index` above the camera stage), no id, no other element, no SVG, no text drawn. The splash
+    colour follows `prefers-color-scheme` (`#0047BB` light, `#101820` dark). The timeline, the wordmark and star
+    union contours and every constant are verbatim copies of `crates/brand-reveal` (checked by RBR-S2 and
+    RBR-S3); the contours are parsed once at start; the backing store is capped at a device pixel ratio of 2
+    and about 4 megapixels.
+  - *Step 12 and 13 on the web*: at 6.85 s the visible blocks (`section.status > .stat-tile`,
+    `section.status > .card`, `main.page > .card:not([hidden])`, `.tour:not([hidden])`) start 90 px deep and
+    tilted (up to 11° about Y, 9° about X) about one shared vanishing point at the viewport centre, and come
+    forward flat; the inline `transform`, `transform-origin` and `transition` are cleared at the end or on a
+    skip. Step 13 is a laser glint round the status tile and a light sweep across the state line, drawn on
+    the canvas from the live rectangles; the sweep never hides the state word.
+  - *Truth first and input*: the app is built and its real state written under the overlay from the first
+    frame; `reveal.js` never reads or writes app state, storage, the network or element ids. A press, a tap, a
+    key (not a bare modifier), the wheel or a lone click skips at once and shows the settled app; the rest of
+    that gesture is swallowed (window capture listeners, `stopImmediatePropagation`) until its click or 600 ms
+    after its release, so it never reaches Lock now, Unlock or the tour. A shortcut held with Ctrl, Meta or Alt
+    keeps its default action.
+  - *Lifetime*: nothing is created under `prefers-reduced-motion: reduce`, on a hidden page or without a 2D
+    canvas, `requestAnimationFrame` or `Path2D`; a hidden page, `pagehide`, a switch to reduced motion, an
+    exception or the 12 s hard cap end it; the teardown removes every listener, timer, inline style and the
+    canvas. It runs once per load and is never replayed from the back-forward cache.
+  - *Deterministic tests and captures*: the Playwright bench runs under `reducedMotion: "reduce"` except
+    `motion.spec.mjs` and `reveal.spec.mjs`, and `scripts/capture_readme_web.sh` passes
+    `--force-prefers-reduced-motion`, so README captures never contain the overlay.
 - **Motion** (ADR "[2026-10-13] Motion System for soos-gui and soos-remote", normative document
   `Docs/UI_MOTION.md`; implemented by `feat/remote-motion`, GitHub #433, which merges only after the
   owner approves the prototype `Docs/prototypes/ui_motion_prototype.html`). Motion only explains a
@@ -1183,8 +1213,9 @@ owner decisions of 2026-10-13 on #355):
   The flags only hide or disable controls in the page: every server check (identity headers,
   CSRF, `Origin`, `Sec-Fetch-Site`, passkey user verification, web session) is the same for every
   browser, so a capability flag can never open a server path.
-- **No polyfill, no CDN, no framework, no bundler**: the CSP and the eleven-file asset set are
-  unchanged; per-feature messages only (no "this browser" panel).
+- **No polyfill, no CDN, no framework, no bundler**: the CSP is unchanged and the asset set is
+  the twelve embedded files (the eleven of this policy plus `reveal.js`, the start-up brand reveal of
+  GitHub #709); per-feature messages only (no "this browser" panel).
 
 What each feature does when the browser lacks it:
 
