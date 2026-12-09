@@ -1,52 +1,49 @@
 # Candid Review Report
 
 - **Date**: 2026-12-09
-- **Target Branch**: `chore/ci-branch-name-check`
-- **Base (merge-base)**: `1d3a293`
-- **Reviewed-Diff-Fingerprint**: `98dc397b3a6f4bd7966b6c9c1df561beb510c8b35026ec2a3fc6158edef55fe3`
-- **Audited Files**: `.github/workflows/pr-title.yml`, `AGENTS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/296_ci_branch_name_check.md`, `CONTRIBUTING.md`, `Docs/CI_CD_AND_SECURITY.md`, `save.sh`, `scripts/check_branch_name.sh`, `scripts/pr_loop.sh`, `tests/invariants/src/branch_name_contract.rs`, `tests/invariants/src/lib.rs`
+- **Target Branch**: `chore/release-workflow-adr`
+- **Base (merge-base)**: `c3f9b9a`
+- **Reviewed-Diff-Fingerprint**: `b2cf2bb90b0e226fe7cebe4d6795bd17cc3ce95fe5baed494363e343b6cc4fb4`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/297_release_workflow_adr.md`, `Docs/RELEASING.md`, `tests/invariants/src/lib.rs`, `tests/invariants/src/release_workflow_contract.rs`
 
 ## 1. Executive Summary
 
-The change adds `scripts/check_branch_name.sh` (prefix `feat/ fix/ test/ chore/` plus lowercase kebab-case suffix, 100 characters maximum, `main`/`master`/`HEAD` rejected, `dependabot/` allowed only for author `dependabot[bot]` from the same repository) and calls it from `save.sh`, `scripts/pr_loop.sh` and the existing required `PR Title` job. No production (PAM, daemon, IPC) code is touched. No test is removed or weakened. The five new invariant tests pass locally (`cargo test -p soos-invariants branch_name`: 5 passed). No CRITICAL or MAJOR finding.
+Docs-only change plus one new invariant test (RLW1), reviewed after `origin/main` was merged in. No production code, workflow, script or dependency changes. The ADR, `Docs/RELEASING.md` and the matrix rows agree with each other and with the repository (the #210 invariant does check `pkgver` and `Version:` in `onboarding_packaging_contract.rs`; walkthrough 297 is unique; the branch is not in `BRANCH_TO_ISSUE`). The tests `release_`, `rdr_` and `matrix_citations` pass (33 passed).
 
 ## 2. Test Changes (mechanical listing)
 
-- Test files touched: `tests/invariants/src/branch_name_contract.rs` (new, BRN1-BRN5) and a `mod` registration in `tests/invariants/src/lib.rs`.
-- Removed or changed assertions in the patch: none.
-- New escape hatches (`#[ignore]`, `should_panic`, tolerance): none. The crate-level `#![allow(clippy::unwrap_used ...)]` matches the convention of the other invariant modules.
-- Inline `mod tests`: none.
+- Test files touched: `tests/invariants/src/release_workflow_contract.rs` (new) and one `mod` line in `tests/invariants/src/lib.rs`.
+- Removed or changed assertions: none (grep on `^-` lines for assert/#[test] is empty). No `#[ignore]`, `should_panic`, tolerance or epsilon added.
+- `release_dry_run_contract::test_rdr_s8_adr_and_docs` still passes against the rewritten `Docs/RELEASING.md`.
+- Matrix rows RDR-O1..O4 changed wording and section pointers only; they stay Pending, none is promoted to Verified.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Tried: newline suffix (`fix/x\nfeat/y`): bash `=~` has no REG_NEWLINE, so `$` anchors at the true end and the name is rejected (verified by hand and by BRN2). Empty suffix, `feat/-x`, uppercase, nested `/`, `main`, 101-character name, exactly 100 characters: all behave as specified. Argument parser: `--` demands exactly one remaining argument, unknown options exit 2, duplicates exit 2. PASS.
-- Prefix list is pinned equal to `ALLOWED_BRANCH_PREFIXES` in `scripts/sync_issue.py:163` by BRN4. PASS.
-- Local tools run the check on the current branch; `detached` is rejected. PASS.
+Tried: contradictions between ADR items and RELEASING sections, version-bump table against the ADR text, matrix row numbering against the doc. Consistent. PASS (one MINOR citation nit below).
 
 ### PAM Concurrency & Deadlines
-Not applicable: no PAM or daemon code changed.
+Not touched. PASS.
 
 ### Panic Safety & Fail-Closed
-Script is `set -euo pipefail`; every unknown or malformed input falls through to `reject` (exit 1) or a usage error (exit 2). The dependabot exemption defaults to deny when the author is missing or the repository differs. PASS.
+New test uses unwrap/panic under an explicit `#![allow(... reason)]`, same as sibling contracts; no PAM path. The documented workflow is fail-closed (unsigned tag, non-main commit, version mismatch refuse). PASS.
 
 ### Test Integrity & Anti-Weakening
-Tests drive the real script as a subprocess and would fail against a wrong implementation (for example a prefix-only check, a missing fork test, a missing author test). BRN5 also scans the workflow for `${{` inside `run:` blocks. PASS.
+RLW1 asserts many needles and would fail if the ADR or doc were dropped or reworded; it is content-pinning, acceptable for a decision record. No weakening. PASS.
 
 ### Memory, Bounds & Secrets
-Branch length is bounded before use; names are printed through `printf '%q'`. No secrets involved. PASS.
+No secrets; the doc states the key is never in the repository, CI secrets or agent environment. PASS.
 
 ### Supply Chain & Automation
-`actions/checkout` stays pinned by SHA; `permissions: contents: read` unchanged; head ref, author and repository reach the shell only via `env:`; sparse checkout is limited to `.githooks/` and the one script. The job name of the required check is unchanged. PASS.
+No `.github/`, scripts or Cargo changes. The planned workflow is described least-privilege (`contents: write` on the draft job only, no Actions artifact). PASS.
 
 ### English-Only Policy
-All code, docs and walkthrough text are English. PASS.
+All added text is English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[SUGGESTION]** `scripts/check_branch_name.sh:112` — `$shown` already holds the `%q` form and the message wraps it in single quotes again, so a hostile name renders as `'$'fix/x\nfeat/y''`. Cosmetic only (no injection or forgery); drop the outer quotes if desired.
-- **[SUGGESTION]** `save.sh:121`, `scripts/pr_loop.sh:50` — the frozen `LEGACY_BRANCHES` of `scripts/sync_issue.py:167` are not exempt from the new local check. Harmless because those branches are merged; mention it in the docs if a legacy branch is ever reopened.
-- **[SUGGESTION]** `.github/workflows/pr-title.yml:9` — the workflow only triggers for PRs with base `main` (pre-existing); PRs targeting other bases are unchecked.
+- **[MINOR]** `AI/VERIFICATION_MATRIX.md:3000` (RDR-O1) cites `Docs/RELEASING.md` section 3 items 1-2, but item 2 is now "Done: 0.1.0" and the key work is item 1 only. Cosmetic; fix when PR 2 touches the matrix.
+- **[SUGGESTION]** `AI/DECISIONS.md:193` item (6) says owner steps are in `Docs/RELEASING.md` "section 2"; they are split between section 2.6 and section 3.
 
 ## 5. Final Verdict
 

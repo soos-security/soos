@@ -48,6 +48,10 @@ mod pad_startup_contract;
 #[cfg(all(test, unix))]
 mod branch_name_contract;
 
+/// Release versioning, changelog, signing and tag workflow decisions (GitHub #716).
+#[cfg(test)]
+mod release_workflow_contract;
+
 /// Traceability tooling contract for `scripts/sync_issue.py` (GitHub #188).
 #[cfg(all(test, unix))]
 mod sync_issue_contract;

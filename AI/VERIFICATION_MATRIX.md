@@ -2997,10 +2997,10 @@ Companion off-switch and opt-in wording aligned with the setup defaults (#400 an
 | RDR-S6 | Harness contents: two runs and `cmp`, `Dockerfile.system-ort`, `--network none`, only the run-1 directory mounted read-only, no repository or registry mount, exact build command, `.git` and registry checks, in-container guard | `soos-invariants::release_dry_run_contract::test_rdr_s6_harness_builds_offline_from_tarballs_only` | ✅ Verified |
 | RDR-S7 | CI: host toolchain then the harness (own `timeout-minutes: 40`) after the system harness in `system-onnxruntime`; read-only permissions, no cache save, no artifact or release step | `soos-invariants::release_dry_run_contract::test_rdr_s7_ci_runs_dry_run_in_advisory_system_job_without_upload` | ✅ Verified |
 | RDR-S8 | ADR, `Docs/RELEASING.md` owner-only checklist, packaging and CI pointers, docs index | `soos-invariants::release_dry_run_contract::test_rdr_s8_adr_and_docs` | ✅ Verified |
-| RDR-O1 | Owner: OpenPGP release key created and its fingerprint published | Manual step by the owner (`Docs/RELEASING.md` §2 items 1–2) | ⬜ Pending (owner-only step) |
-| RDR-O2 | Owner: `scripts/release_dry_run.sh` on the release commit on a second machine gives the same `SHA256SUMS` as CI | Manual check by the owner (`Docs/RELEASING.md` §2 item 3) | ⬜ Pending (owner-only step) |
-| RDR-O3 | Owner: signed `v<version>` tag, signed `SHA256SUMS`, GitHub Release with both tarballs | Manual step by the owner (`Docs/RELEASING.md` §2 items 4–6) | ⬜ Pending (owner-only step) |
-| RDR-O4 | Owner: packaging source URLs and channel submissions (AUR, COPR, PPA, OBS) | Manual step by the owner (`Docs/RELEASING.md` §2 items 7–9) | ⬜ Pending (owner-only step) |
+| RDR-O1 | Owner: release key created and its fingerprint published *(an SSH key since ADR 2026-12-09, was OpenPGP)* | Manual step by the owner (`Docs/RELEASING.md` §3 items 1–2) | ⬜ Pending (owner-only step) |
+| RDR-O2 | Owner: `scripts/release_dry_run.sh` on the release commit on a second machine gives the same `SHA256SUMS` as CI | Manual check by the owner (`Docs/RELEASING.md` §2.6 step 4) | ⬜ Pending (owner-only step) |
+| RDR-O3 | Owner: signed `v<version>` tag, signed `SHA256SUMS`, GitHub Release with both tarballs | Manual step by the owner (`Docs/RELEASING.md` §3 items 3–4) | ⬜ Pending (owner-only step) |
+| RDR-O4 | Owner: packaging source URLs and channel submissions (AUR, COPR, PPA, OBS) | Manual step by the owner (`Docs/RELEASING.md` §3 items 5–7) | ⬜ Pending (owner-only step) |
 
 ---
 
@@ -3617,3 +3617,16 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | BRN3 | `dependabot/` passes only for the author `dependabot[bot]` from this repository (not a fork, not a human, not without an author); the bot gets no other exemption; usage errors exit 2 | `soos-invariants::branch_name_contract::test_brn3_dependabot_exemption_needs_the_bot_author_and_same_repository` | ✅ Verified |
 | BRN4 | The prefix list of the script equals `ALLOWED_BRANCH_PREFIXES` of `scripts/sync_issue.py` | `soos-invariants::branch_name_contract::test_brn4_script_and_sync_issue_list_the_same_prefixes` | ✅ Verified |
 | BRN5 | The required `PR Title (Conventional Commits)` job runs the script with the head ref, author and head repository passed only through `env:` (no expression inside a `run:` block); `save.sh` and `scripts/pr_loop.sh` run it on the current branch; `AGENTS.md`, `CONTRIBUTING.md` and `Docs/CI_CD_AND_SECURITY.md` name it and the Dependabot exemption | `soos-invariants::branch_name_contract::test_brn5_ci_and_local_tools_call_the_check` | ✅ Verified |
+
+## Component: `release-workflow` (GitHub #716, slice 2 of #361, no backlog id; ADR 2026-12-09 "Release Versioning, Changelog, SSH Release Signing and a Draft-Only Tag Workflow"; PR 1 `chore/release-workflow-adr`, walkthrough 297)
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| RLW1 | The ADR and `Docs/RELEASING.md` record the versioning rule, the first version `0.1.0`, the changelog, the release pull request, the SSH release key, the draft-only tag workflow and the owner steps | `soos-invariants::release_workflow_contract::test_rlw1_adr_and_releasing_doc_record_the_release_flow` | ✅ Verified |
+| RLW2 | `scripts/release_notes.sh` groups squash subjects by type, links pull requests, suggests the next version and gives the same bytes for the same range | PR 2 of #716 | ⬜ Pending (PR 2) |
+| RLW3 | `CHANGELOG.md` exists; its newest version equals `[workspace.package] version` | PR 2 of #716 | ⬜ Pending (PR 2) |
+| RLW4 | A release pull request sets every version the #210 invariant checks | PR 2 of #716 | ⬜ Pending (PR 2) |
+| RLW5 | `release.yml` runs only on `v*` tags, pins actions by SHA, grants `contents: write` to the draft job only | PR 3 of #716 | ⬜ Pending (PR 3) |
+| RLW6 | `release.yml` refuses an unsigned tag, a tag signed by an unknown key, a commit outside `main` and a version mismatch | PR 3 of #716 | ⬜ Pending (PR 3) |
+| RLW7 | `release.yml` creates only a draft release, never signs, pushes or uploads an Actions artifact | PR 3 of #716 | ⬜ Pending (PR 3) |
+| RLW8 | Owner: SSH release key in `packaging/release_signers`, fingerprint in `README.md`, `v*` tag ruleset | Manual step by the owner (`Docs/RELEASING.md` §3 items 1 and 3) | ⬜ Pending (owner-only step) |
