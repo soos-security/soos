@@ -988,14 +988,19 @@ impl Widget for BrandButton {
 /// Paints a pill toggle switch in `rect` and returns its response.
 ///
 /// `position` is `Some(on)` for a known state and `None` for an indeterminate one (no knob).
-/// The switch only senses clicks when `interactive` is true.
+/// The switch only senses clicks when `interactive` is true. `reveal_knob` is `None` outside
+/// the start-up reveal; during it (header daemon switch only, GitHub #709 N4) `Some(0.0)` draws
+/// the switch undetermined (track only, no knob) and `Some(k)` eases the knob into its real
+/// state, never on the side opposite to `position`; the spring keeps its real target.
 pub fn toggle_switch(
     ui: &Ui,
     rect: Rect,
     id: egui::Id,
     position: Option<bool>,
     interactive: bool,
+    reveal_knob: Option<f32>,
 ) -> Response {
+    let reveal = reveal_knob.map(sanitize_reveal_knob);
     let sense = if interactive {
         Sense::click()
     } else {
@@ -1026,6 +1031,11 @@ pub fn toggle_switch(
                 theme::EASE_STANDARD,
             );
             let mut track = motion::mix_color(theme::LINE, theme::SUCCESS_TOGGLE, track_t);
+            if let Some(k) = reveal {
+                // Start-up reveal (GitHub #709, step 13): the track eases from neutral into
+                // its real colour with the knob.
+                track = motion::mix_color(theme::LINE, track, k);
+            }
             if interactive && response.hovered() {
                 track = theme::lighten(track, 0.1);
             }
@@ -1035,13 +1045,29 @@ pub fn toggle_switch(
             let knob_h = rect.height() - 2.0 * inset;
             let x_off = rect.min.x + inset;
             let x_on = rect.max.x - inset - knob_w;
-            let x = x_off + (x_on - x_off) * t;
-            let knob = Rect::from_min_size(Pos2::new(x, rect.min.y + inset), vec2(knob_w, knob_h));
-            let knob_color = if interactive {
+            let mut knob_color = if interactive {
                 theme::BLUE
             } else {
                 theme::INK_WEAK
             };
+            let x = match reveal {
+                // No reveal: the knob rides the spring.
+                None => x_off + (x_on - x_off) * t,
+                // Undetermined: track only, no knob (never "off" for an active daemon).
+                Some(k) if k <= 0.0 => {
+                    return finish_toggle(response, interactive, position);
+                }
+                // The knob grows out of the middle of the track towards the real side only,
+                // so it is never drawn on the side opposite to the real state; the spring
+                // keeps its real target, so the hand-over at k = 1 does not jump.
+                Some(k) => {
+                    let x_mid = rect.center().x - knob_w / 2.0;
+                    let x_real = if on { x_on } else { x_off };
+                    knob_color = knob_color.gamma_multiply(k);
+                    x_mid + (x_real - x_mid) * k
+                }
+            };
+            let knob = Rect::from_min_size(Pos2::new(x, rect.min.y + inset), vec2(knob_w, knob_h));
             painter.rect_filled(
                 knob,
                 CornerRadius::same((knob_h / 2.0).round().clamp(0.0, 255.0) as u8),
@@ -1049,6 +1075,21 @@ pub fn toggle_switch(
             );
         }
     }
+    finish_toggle(response, interactive, position)
+}
+
+/// The start-up reveal knob of [`toggle_switch`] made safe: NaN and negative values are 0 (no
+/// knob), values above 1 (and +inf) are 1 (the normal knob).
+fn sanitize_reveal_knob(k: f32) -> f32 {
+    if k.is_nan() {
+        0.0
+    } else {
+        k.clamp(0.0, 1.0)
+    }
+}
+
+/// Accessibility info and hover cursor of a [`toggle_switch`] response.
+fn finish_toggle(response: Response, interactive: bool, position: Option<bool>) -> Response {
     response.widget_info(|| {
         WidgetInfo::selected(
             WidgetType::Checkbox,

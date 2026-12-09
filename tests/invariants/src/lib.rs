@@ -640,6 +640,7 @@ mod tests {
             "lockstatus",
             "lock-widget",
             "ring",
+            "brand-reveal",
         ];
 
         for crate_name in business_crates {
@@ -4339,3 +4340,8 @@ mod presence_defaults_contract;
 /// normative `Docs/UI_MOTION.md` section 12, the architect spec and the self-contained prototype.
 #[cfg(test)]
 mod brand_reveal_spec_contract;
+
+/// `soos-brand-reveal` crate rules (GitHub #709 PR 2, ADR 2026-12-07, matrix BRV7): forbid unsafe,
+/// `std` only, no I/O, only `soos-gui` depends on it, docs page, workspace trees, project facts.
+#[cfg(test)]
+mod brand_reveal_crate_contract;

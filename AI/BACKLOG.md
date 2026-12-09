@@ -2122,13 +2122,13 @@ The IR path only had a loose exposure/contrast/texture gate on one frame and an 
 
 ### GitHub #709 — feat: start-up brand reveal (V17) in soos-gui and the soos-remote web app
 
-> **Branch**: `feat/logo-reveal` (PR 1); PR 2 and PR 3 branches to come
+> **Branch**: `feat/logo-reveal` (PR 1), `feat/gui-brand-reveal` (PR 2); PR 3 branch to come
 > **Spec**: `AI/architect_spec_brand_reveal.md`; normative text `Docs/UI_MOTION.md` section 12
 > **ADR**: 2026-12-07 "Start-Up Brand Reveal (V17 "Pinwheel Exit") in soos-gui and the soos-remote Web App"
 > **VERIFICATION_MATRIX**: BRV1–BRV12
-> **Status**: PR 1 (docs) delivered on this branch (`Refs #709`, the issue stays open); PR 2 and PR 3 pending.
+> **Status**: PR 1 (docs) merged; PR 2 (`soos-brand-reveal` crate and the `soos-gui` reveal, BRV2–BRV7 verified, walkthrough 294) delivered on its branch (`Refs #709`, the issue stays open); PR 3 (web app) and the owner device check pending.
 
 - [x] **#709.1** — ADR amending the Motion System ADR, `Docs/UI_MOTION.md` section 12, architect spec, self-contained prototype `Docs/prototypes/brand_reveal_prototype.html`, invariant `brand_reveal_spec_contract.rs`
-- [ ] **#709.2 (PR 2)** — `soos-brand-reveal` crate and the `soos-gui` reveal (BRV2–BRV7)
+- [x] **#709.2 (PR 2)** — `soos-brand-reveal` crate and the `soos-gui` reveal (BRV2–BRV7)
 - [ ] **#709.3 (PR 3)** — web app reveal `reveal.js` and the recorded contract migrations (BRV8–BRV11)
 - [ ] **#709.4** — owner device check (BRV12)

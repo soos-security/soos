@@ -20,6 +20,7 @@ members = [
     "crates/push-sender",
     "crates/lockstatus",
     "crates/lock-widget",
+    "crates/brand-reveal",
     "tests/invariants",
     "tests/fixtures",
 ]
@@ -135,6 +136,9 @@ soos-remote = { path = "crates/remote", version = "0.1.0" }
 soos-ring = { path = "crates/ring", version = "0.1.0" }
 soos-push-protocol = { path = "crates/push-protocol", version = "0.1.0" }
 soos-lockstatus = { path = "crates/lockstatus", version = "0.1.0" }
+# Pure timeline and geometry of the soos-gui start-up brand reveal (GitHub #709, ADR 2026-12-07);
+# std only, only soos-gui depends on it
+soos-brand-reveal = { path = "crates/brand-reveal", version = "0.1.0" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

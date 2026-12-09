@@ -3606,6 +3606,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "soos-brand-reveal"
+version = "0.1.0"
+
+[[package]]
 name = "soos-camera-v4l"
 version = "0.1.0"
 dependencies = [
@@ -3711,6 +3715,7 @@ dependencies = [
  "png",
  "serde_json",
  "soos-biometric-store",
+ "soos-brand-reveal",
  "soos-camera-v4l",
  "soos-enrollment-cli",
  "soos-frame",

@@ -20,96 +20,130 @@ Security invariants touched: none of the PAM/daemon ones. "Security truth first"
 is the binding one: the app is built and its state written under the reveal from the first frame; the reveal never
 shows a state that is not true (the start-up details only settle real widgets into their real state).
 
-## 2. PR 2 — `soos-gui`
+## 2. PR 2 — `soos-gui` (revision 2, after `AI/plan_evaluator_report.md` round 1: F1–F14)
 
 ### 2.1 New crate `crates/brand-reveal` (package `soos-brand-reveal`)
 
 Reason: `crates/gui` is above the 20 000-line split threshold (`AGENTS.md` crate granularity); the timeline and the
 geometry are pure and testable without egui. `#![forbid(unsafe_code)]`, workspace lints, no dependency (std only), no
-I/O, no Tokio, no egui; added to `test_business_crates_forbid_unsafe_code`; `Docs/BRAND_REVEAL_CRATE.md`; listed in
-the workspace trees of `AGENTS.md` and `AI/ARCHITECTURE.md`. Only `soos-gui` depends on it.
+I/O, no Tokio, no egui. Registration (F14): `[workspace.members]`, `[workspace.dependencies]`
+(`soos-brand-reveal = { path = "crates/brand-reveal" }`), `test_business_crates_forbid_unsafe_code`,
+`Docs/BRAND_REVEAL_CRATE.md` indexed in `Docs/README.md`, the workspace trees of `AGENTS.md` and
+`AI/ARCHITECTURE.md`, the crate table of `.agents/skills/dev-workflow/references/project-facts.md`, and the
+`cargo build --timings` critical path before/after in the PR body. Only `soos-gui` depends on it. `nix/package.nix`
+already takes all of `crates/`.
+
+**Geometry (F1).** The crate owns the V17 contours, copied from the prototype, in their own units:
+
+- Wordmark (1752 × 219): `OUTER_L`, `HOLE_L` and their half-turns (`SYM` of the prototype: the unions "S + O" and
+  "O + S", no inner seam). `OUTER_L` starts at the centre `(876, 109.5)`.
+- Star (296 × 296): `M148 148V0C148 81.7381 214.262 148 296 148Z` and
+  `M148 148V296C148 214.262 81.7381 148 0 148Z` (both start at the centre; the second is the half-turn of the first).
+- `flatten(path, segments_per_cubic) -> Vec<[f32; 2]>` (allocation only at construction), `polyline_length`,
+  `point_at_length` and `trail(polyline, at, back, travelled, step, n, out: &mut [[f32; 2]])` (fixed output buffer).
+- Fronts (V17 `out` mode, as in the prototype): every wordmark contour unrolls both ways from its path start to a fixed
+  meeting point (`unroll`): `OUTER_L` from the centre to `(0, 164.25)`, `HOLE_L` from `(821.25, 164.25)` to
+  `(199.03, 54.75)`, and the half-turns of both; laser trails only on the two outer contours (indices 0 and 2); the star contours unroll one way from the
+  centre. Trail: 34 samples, step 5.5 wordmark units / 0.8 star units.
+- Fills: the GUI rasterizes the same union contours (not `brand::WORDMARK`), so outline and fill never disagree; a test
+  checks the union mask against the `WORDMARK` mask scaled per axis (x × 514/1752, y × 64/219), IoU ≥ 0.99.
+
+**Timeline.** Constants (F13): `REVEAL_TOTAL_S = 9.5`, `INTRO_SPEED = 1.25`, `EXIT_START_S = 6.4`,
+`LOGO_SIDE_FRACTION = 0.6` (logo square side), `WORDMARK_WIDTH_FRACTION = 0.876` of the square (1752/2000), the star
+fills the square, `INTRO_ZOOM_FROM = 0.9`, `BLOCK_DEPTH_PX = 90`, `PERSPECTIVE_PX = 1500`, `ZOOM_MAX = 40`,
+`TRAIL_SAMPLES = 34`. Easings are the prototype's: `ease` (cubic in-out), `expo` (exponential out), `cubic` (cubic
+out). Every step of `Docs/UI_MOTION.md` 12.2 is one function of wall-clock `t`, including the V17 items the first
+revision missed: the CRT curves `sy = lerp(1, 0.012, ease(seg(u, 0, 0.28)))`, `sx = 1 − seg(u, 0.24, 0.46)^2.2`,
+and the centre glow `dot = sin(π · seg(u, 0.36, 0.68))` (radius 26 px, white to `rgba(190, 215, 255)`), with
+`u = t − EXIT_START_S`.
 
 ```rust
-pub const REVEAL_TOTAL_S: f32 = 9.5;          // Docs/UI_MOTION.md 12.2, end of step 13
-pub const INTRO_SPEED: f32 = 1.25;           // intro timeline speed (steps 1 to 7)
-pub const EXIT_START_S: f32 = 6.4;           // wall-clock start of step 8
-pub const LOGO_SIDE_FRACTION: f32 = 0.6;     // logo square = 60 % of the window's shorter side
-pub const BLOCK_DEPTH_PX: f32 = 90.0;        // step 12
-pub const TILT_MAX_Y_DEG: f32 = 11.0;        // step 12
-pub const TILT_MAX_X_DEG: f32 = 9.0;         // step 12
-pub const ZOOM_MAX: f32 = 40.0;              // step 11, 40^(p^2.1)
-pub const RAY_COUNT: usize = 720;            // polar sampling of the star window (no allocation per frame)
-
-pub enum RevealPhase { Waiting, Running, Finished }
-
-pub struct Reveal { /* elapsed: f32, phase: RevealPhase */ }
+pub enum RevealPhase { Waiting, Running, Finished }   // derive Clone, Copy, PartialEq, Eq, Debug
+pub struct Reveal { /* elapsed: f32, phase */ }
 impl Reveal {
-    pub fn new() -> Self;                                  // Waiting
-    pub fn start(&mut self);                               // Waiting -> Running (GUI: after MotionPrefs resolve, full motion only)
-    pub fn cancel(&mut self);                              // reduced motion: Waiting -> Finished, nothing drawn
-    pub fn skip(&mut self);                                // click / tap / key: Running -> Finished at once
-    pub fn advance(&mut self, dt: f32);                    // dt clamped like motion::clamp_dt; NaN/negative = 0
+    pub fn new() -> Self;                 // Waiting
+    pub fn start(&mut self);              // Waiting -> Running
+    pub fn cancel(&mut self);             // Waiting -> Finished (reduced motion)
+    pub fn skip(&mut self);               // Running -> Finished
+    pub fn advance(&mut self, dt: f32);   // clamped to [0, 0.05]; NaN/negative = 0; inf = 0.05
     pub fn phase(&self) -> RevealPhase;
-    pub fn frame(&self) -> RevealFrame;                    // pure function of elapsed, plain Copy data
+    pub fn frame(&self) -> RevealFrame;   // pure function of elapsed, plain Copy data
 }
-
-#[derive(Clone, Copy)]
-pub struct RevealFrame {
-    pub logo_scale: f32,                // step 7
-    pub word_trace: f32, pub word_fill: f32, pub word_lines: f32, pub word_sheen: Option<f32>,
-    pub star_trace: f32, pub star_fill: f32, pub star_lines: f32, pub star_sheen: Option<f32>,
-    pub crt: (f32, f32),                // step 8 (x, y) scale; (0, 0) hides the wordmark
-    pub star_angle_deg: f32,            // steps 9 and 11
-    pub star_unfold: f32,               // step 10, 0..=1 scale of the two extra blades
-    pub star_zoom: f32,                 // k1
-    pub window_zoom: f32,               // kw = min(k1 * cubic(...), k1 - 0.05) >= 0
-    pub rim_alpha: f32,                 // step 11 edge fade
-    pub cover_alpha: f32,               // 1 until the window covers the screen, then 0
-    pub block_depth: f32,               // step 12 progress per block is derived by `block_settle(distance)`
-    pub switch_on: f32, pub refresh_turn: f32, pub card_glint: Option<f32>, pub row_sweep: Option<f32>,
-}
-
-pub fn block_settle(elapsed_s: f32, distance_norm: f32) -> f32;           // 0 = deep/tilted, 1 = flat
-pub fn blade_radius(theta: f32) -> f32;     // two-blade star, unit square, closed form below
-pub fn star_radius(theta: f32, unfold: f32) -> f32; // max of the logo blades and the rotated blades * unfold
-pub fn unroll(length: f32, start: f32, end: f32, progress: f32) -> [(f32, f32); 2]; // dash ranges, both directions
+pub fn block_settle(t: f32, distance_norm: f32) -> f32;   // 0 = deep, 1 = flat; start 6.85, end 7.95 + 0.55·d
+pub fn depth_scale(settle: f32) -> f32;                   // 1500 / (1500 + 90·(1 − settle))
 ```
 
-Blade radius (centre at the origin, square half-side `R`, screen `y` down, blade in the quadrant `x >= 0, y <= 0`):
-the blade is that quadrant minus the disc of radius `R` centred on the outer corner `(R, -R)`. For a ray of direction
-`d = (cos θ, sin θ)` inside the quadrant, `r(θ) = R · (a − √(a² − 1))` with `a = cos θ − sin θ`; outside the blade
-quadrants `r = 0`. On the axes `a = 1` gives `r = R` (the tips). The window, the cover and the rim are polar rings
-sampled on `RAY_COUNT` fixed rays (a `[f32; RAY_COUNT]` buffer owned by the caller), so no polygon clipping, no
-allocation per frame, and the straight edges through the centre never become drawn lines.
+**Star window (F6).** The window, cover and rim are polar rings computed in the star's own (turning) frame on a fixed
+set of local angles: 720 uniform angles plus 16 extra angles within ±1° of each of the four tips, so the tips are
+reached exactly and their length does not flicker as the star turns; the ring is rotated afterwards.
+`blade_radius(θ) = R · (a − √(max(a² − 1, 0)))`, `a = cos θ − sin θ` in the blade quadrant, 0 elsewhere. Fixed-size
+buffers owned by the caller; no allocation per frame.
 
 ### 2.2 `soos-gui` integration
 
-- New module `crates/gui/src/reveal.rs` (painting only) and a `reveal: soos_brand_reveal::Reveal` field in `SoosApp`.
-- `ui()` (`crates/gui/src/app.rs`): the app renders exactly as today first; then, while `Running`, the reveal paints
-  on a foreground layer over the whole viewport: cover (polar ring from the window radius to beyond the corners, splash
-  colour), pink rim ring, contour polylines (brand polylines from `brand::wordmark_polylines` / `brand::star_polylines`
-  truncated with `unroll`), trails (34 segments), fills (the existing cached alpha-mask textures with opacity), sheens
-  (the same mask texture drawn as a mesh split into vertical strips whose vertex colours carry the gradient).
-- Start: when `MotionControl` stops reporting pending: full motion → `start()`; reduced → `cancel()`.
-- Skip: any pointer press or key press while `Running` → `skip()`; the event is consumed (it does not reach the app).
-- Repaint: `request_repaint()` every frame while `Running`; none once `Finished`. `--readme-capture` scenes construct
-  the app with the reveal `Finished` so committed screenshots do not change.
-- Step 12 in egui: egui has no perspective. Each card block (the main card, the right-hand cards, the header items) is
-  painted on its own layer and settled with an affine `TSTransform` (depth as a scale towards the window centre,
-  derived from the same perspective math) — owner question Q1.
-- Step 13: the daemon switch thumb eases from "off" to the **real** state (it never shows "on" if the daemon is not
-  active), Refresh turns once, the glint runs round the main card, the sweep crosses the first profile row only if one
-  exists.
+- `crates/gui/src/reveal.rs`: a `RevealDriver` that owns the `Reveal`, the two white mask textures and the flattened
+  contours, and is testable with a bare `egui::Context` and synthetic input (F11). `SoosApp` holds one.
+- **Pending preference (F8, F9)**: `MotionControl::apply` returns `(MotionPrefs, bool /* pending */)` (no allocation;
+  `motion_tests.rs` and GMO10 unaffected). While pending (at most 200 ms) the driver paints only the static splash
+  colour over the window (no motion), then `start()` on full motion or `cancel()` on reduced motion, which removes
+  the cover at once.
+- **Input (F3)**: while the driver is not `Finished` (and until the button of a skip press is released), the top of
+  `SoosApp::ui()` strips key, text and pointer-button events with `ctx.input_mut` before any widget, the
+  `CentralPanel` or `render_tour` runs, and an interactable `egui::Area` on `Order::Tooltip` covering the screen
+  holds the pointer. A click, a tap or any key calls `skip()`. The first-run tour `Modal` (`Order::Foreground`) is
+  therefore never closed or marked seen by a skip.
+- **Painting**: the overlay is painted on an `Area` on `Order::Tooltip` after the app: cover ring, pink rim, contour
+  polylines (`Shape::line`, 1.6 px), trails (34 segments), fills and sheens from the two white mask textures built
+  once at the final logo size and tinted with vertex colours (F5); sizes during steps 7–8 come from mesh positions,
+  never from a re-rasterization; sheens are slanted strips (−20°) whose vertex alpha carries the gradient. Both
+  textures are freed when the reveal finishes.
+- **Step 12 (F4, owner Q1)**: no extra layers. While `Running`, `SoosApp::ui()` records the shape index range of each
+  card block of the opening tab and of each header item, and applies `ctx.graphics_mut(...).transform_range` with
+  `depth_scale(block_settle(t, d))` about the window centre (uniform scale: brand marks keep their proportions and
+  scale with their block, owner answer of 2026-12-08). `d` is the block centre's distance from the window centre
+  divided by 0.607 × the window width (the prototype's 680 / 1120). Nothing is recorded or transformed once
+  `Finished`, so the README captures are unchanged.
+- **Step 13 (F2, F7; owner answer of 2026-12-08)**: the GUI opens on the Live Model Diagnostic tab, so step 13 is the
+  daemon switch and the glint round the main card of that tab (the video panel, or the "Camera unavailable" card).
+  Until 7.85 s the switch is drawn **undetermined** (track only, no knob), then its knob eases into the **real** state
+  (new `toggle_switch` parameter `reveal_knob: Option<f32>`); it is never drawn "off" for an active daemon. The
+  Refresh turn and the row sweep run only if the app opens on the Profiles tab.
+- **Budget (F10)**: `request_repaint()` every frame while not `Finished`; nothing afterwards (no overlay, no layer, no
+  repaint). The reveal pauses (`advance(0.0)`) while the window is minimised or hidden.
 
 ### 2.3 Tests (PR 2)
 
-`crates/brand-reveal/tests/` — timeline matches `Docs/UI_MOTION.md` 12.2 at the step boundaries; `frame()` finite for
-all `elapsed` including NaN/inf; `advance` monotonic and clamped; `skip` and `cancel` end at once; `blade_radius`
-tips equal `R`, zero outside the blades, symmetric under the half-turn; `unroll` covers exactly `progress · length`
-and meets at `end`. `crates/gui/tests/reveal_tests.rs` — not started while motion is pending; never started when
-reduced; a click or key skips and is not delivered to the app; no repaint request after `Finished`; readme capture
-builds with `Finished`. `responsiveness_tests.rs`, `motion_tests.rs`, `motion_flicker_tests.rs` stay green
-unmodified (GMO10 is untouched: the timeline lives outside `motion.rs`).
+- `crates/brand-reveal/tests/timeline_tests.rs`: every step boundary of 12.2 **and** mid-step values computed from the
+  prototype formulas (F12); `frame()` finite for any `elapsed` (NaN, ±inf); `advance` clamping; `skip`/`cancel`.
+- `crates/brand-reveal/tests/geometry_tests.rs`: union contours start at the centre and close; trail and unroll
+  lengths; `blade_radius` = R on the tips, 0 outside, half-turn symmetric, `a² − 1` clamped; ring tips reached
+  exactly at any rotation; `depth_scale` bounds.
+- `crates/gui/tests/reveal_tests.rs` (driver on a bare `egui::Context`): static cover while pending; never started
+  when reduced; started on full motion; a click and a key skip and are **not** delivered to a `Button` or to a `Modal`
+  underneath (the tour stays open and unseen); no repaint request after `Finished`; switch undetermined then real;
+  union mask vs `WORDMARK` mask IoU ≥ 0.99.
+- `responsiveness_tests.rs`, `motion_tests.rs`, `motion_flicker_tests.rs`, `brand_layout_tests.rs` and the README
+  capture comparison stay green unmodified.
+
+### 2.4 Round 2 refinements (plan evaluation round 2: APPROVED with N1–N8)
+
+- **N1**: `[workspace.dependencies]` entry `soos-brand-reveal = { path = "crates/brand-reveal", version = "0.1.0" }`
+  (`deny.toml` `wildcards = "deny"`).
+- **N2**: the two white masks are rasterized on the first `Running` frame at the logo size of that frame (100 % of
+  the logo square); later frames and window resizes only scale the meshes. Test: no texture upload after the first
+  `Running` frame.
+- **N3**: glint target = the main card of the opening tab, or the status banner of `render_status_banner` when it is
+  shown instead; the driver records the target rect every frame and the glint follows it if it moves.
+- **N4**: `toggle_switch` (`widgets.rs`) gains `reveal_knob: Option<f32>`; both callers (`header.rs`,
+  `onboarding_view.rs`) pass `None` except the header switch during the reveal; the spring keeps its real target, so
+  the knob does not jump when the reveal hands over at 8.20 s.
+- **N5**: trails are a 7 px glow (`rgba(190, 215, 255, 0.16 · fade)`, star: `rgba(244, 184, 236, …)`) under a
+  1.6 px white core (`0.9 · fade^1.5`); the centre glow radius is `26 · dot` px, additive blending; "any key" means any
+  `Event::Key` press (bare modifiers do not skip).
+- **N7**: the 16 extra angles per tip are clustered towards the tip (offsets `±(k/8)² °`, k = 1..8).
+- **N8**: `RevealDriver::begin_frame(ctx, prefs, pending)` is the first call of `SoosApp::ui()` (input stripping,
+  start/cancel, advance); `RevealDriver::paint(ctx, layout)` runs after `render_tour`. Skip tests press during
+  `Waiting` and on the first `Running` frame.
 
 ## 3. PR 3 — web app (`crates/remote/assets`)
 
@@ -151,7 +185,15 @@ unmodified (GMO10 is untouched: the timeline lives outside `motion.rs`).
 | BRV11 | Web truth first: overlay `aria-hidden`, app state written underneath, no state implied by step 13 | 3 |
 | BRV12 | Owner check on the desktop (GNOME Wayland/X11) and on an iPhone, light and dark | owner |
 
-## 5. Open questions for the owner
+## 5. Owner answers (2026-12-08, #709 comment 7521647813 and the PR 2 plan round)
+
+- **Q1**: accepted — GUI step 12 uses the affine depth scale per card block (same timing, no keystone).
+- **Q2**: accepted — web step 13 is only the status-tile glint and the state-line sweep.
+- **GUI step 13**: the daemon switch (undetermined, then its real state) and the glint round the main card of the
+  opening tab; Refresh and the row sweep only when the app opens on Profiles.
+- **Brand marks in step 12**: they scale uniformly with their block (proportions kept).
+
+## 6. Open questions for the owner (answered in section 5)
 
 - **Q1** (GUI step 12): egui cannot draw a true perspective tilt of live widgets. Proposed: the same timing with an
   affine depth scale per block (no keystone). The alternative (render each card to a texture and warp it) costs a

@@ -1,0 +1,14 @@
+[package]
+name = "soos-brand-reveal"
+description = "Pure timeline and geometry of the soos-gui start-up brand reveal (V17 \"Pinwheel Exit\", GitHub #709): no I/O, no dependency"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

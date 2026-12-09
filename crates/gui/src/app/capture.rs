@@ -357,5 +357,9 @@ pub fn capture_app(
         refresh_pending: false,
         // Captures are still images: reduced motion draws every widget at rest.
         motion: MotionControl::fixed(MotionPrefs::REDUCED),
+        // Reduced motion cancels the reveal in the first pass, before any paint (C15).
+        reveal: crate::reveal::RevealDriver::new(),
+        reveal_blocks: Vec::new(),
+        reveal_glint: None,
     })
 }

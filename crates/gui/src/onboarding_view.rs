@@ -272,7 +272,7 @@ fn feature_control(
                 let interactive = loaded && !view.busy && action.is_some();
                 let (rect, _) = ui.allocate_exact_size(widgets::TOGGLE_SIZE, egui::Sense::hover());
                 let id = egui::Id::new(("soos_tour_switch", feature, compact));
-                let response = widgets::toggle_switch(ui, rect, id, Some(on), interactive);
+                let response = widgets::toggle_switch(ui, rect, id, Some(on), interactive, None);
                 let hover = if on {
                     format!("Turn {} off", feature.title())
                 } else {

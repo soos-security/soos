@@ -489,10 +489,46 @@ passes (no "Widget rect changed id between passes" warning, no lost hover or scr
 
 ### 5.5 Motion
 
-**Start-up brand reveal** (GitHub #709, ADR 2026-12-07): the owner-chosen V17 sequence will play on every
-launch, skippable with a click or a key, never with reduced motion; the normative text is
-[`UI_MOTION.md`](UI_MOTION.md) section 12 and the implementation lands in PR 2 of #709 (new crate
-`soos-brand-reveal`, spec `AI/architect_spec_brand_reveal.md`).
+**Start-up brand reveal** (GitHub #709 PR 2, ADR 2026-12-07, walkthrough 294): the owner-chosen V17
+sequence plays once on every launch; the normative text is [`UI_MOTION.md`](UI_MOTION.md) section 12, the
+spec `AI/architect_spec_brand_reveal.md` section 2. The pure timeline and geometry live in the
+`soos-brand-reveal` crate ([`BRAND_REVEAL_CRATE.md`](BRAND_REVEAL_CRATE.md)); `crates/gui/src/reveal.rs`
+(`RevealDriver`, held by `SoosApp`) drives it in egui.
+
+- **Order in `SoosApp::ui()`**: `MotionControl::apply` returns `(MotionPrefs, pending)`;
+  `RevealDriver::begin_frame(ctx, prefs, pending)` runs right after it, before any widget; the whole app
+  (state reads, banners, header, tabs, first-run tour) is then built exactly as without the reveal (security
+  truth first); `RevealDriver::paint(ctx, layout)` runs after `render_tour` and paints the overlay on an
+  `Area` on `Order::Tooltip`.
+- **Motion preference**: while the preference is pending (at most the 200 ms portal deadline) only the static
+  splash colour `SPLASH_LIGHT` (`#0047BB`, the GUI is light-only) covers the window; full motion starts the
+  reveal, reduced motion cancels it before anything moves (no cover, no texture, no repaint). The README
+  capture scenes run with reduced motion, so the committed screenshots are unchanged.
+- **Skip**: a click, a tap or any key press (bare modifiers, releases and hover do not skip) ends the reveal at
+  once. While the reveal is up the driver strips key, text, pointer-button, paste, copy, cut and IME events
+  before any widget runs, and the interactable overlay `Area` holds the pointer, so the skipping press never
+  reaches a button, a field or the first-run tour modal (the tour stays open and unseen). The button of a
+  pointer skip is held back until its release, bounded by `SKIP_HOLD_MAX_S` (1 s), pointer gone or focus lost.
+- **Drawing**: two white masks (wordmark union and star) are rasterized once on the first running frame,
+  sized `[MASK_MIN_SIDE_PX, min(MASK_MAX_SIDE_PX, max_texture_side)]` (8 to 2048 px), tinted with vertex
+  colours and freed on every end path; laser trails, CRT switch-off, the four-blade star window as polar
+  rings, the pink rim and the centre glow are meshes and polylines from fixed buffers.
+- **Step 12**: while the reveal is running (never in `Waiting` or `Finished`), `SoosApp` records the shape
+  ranges of the header blocks (wordmark, tab band, band between the tabs and the daemon panel, daemon panel)
+  and of the opening tab (video panel or the status card shown instead, right column; the whole content
+  area on the other tabs), and scales each with the guarded `transform_range` by
+  `depth_scale(block_settle(t, d))` about the window centre (uniform scale, owner answer Q1).
+- **Step 13**: the GUI opens on Live Model Diagnostic, so step 13 is the header daemon switch, drawn
+  undetermined (track, no knob) until 7.85 s and then easing into its real state
+  (`toggle_switch(.., reveal_knob)`; never "off" for an active daemon, never "on" for an inactive one), and
+  the glint round the main card (the video panel, or the status card shown instead). The Refresh turn and the
+  first-row sweep are computed by the timeline (`RevealFrame::refresh_turn_deg`, `row_sweep`) but not wired:
+  they belong to the Profiles tab, which is never the opening screen.
+- **Budget**: `request_repaint()` every pass while waiting or running; while the window is minimised or
+  occluded the reveal pauses and repaints at most every 100 ms; `REVEAL_HARD_CAP_S` (12 s of visible
+  wall-clock time) ends it on a slow or stalled renderer; once `Finished` (natural end, skip, cap or
+  cancel) there is no overlay, no texture, no recorded range and no repaint request (BRV6). The reveal is
+  never replayed in the same session.
 
 Motion follows [`UI_MOTION.md`](UI_MOTION.md) (ADR "[2026-10-13] Motion System for soos-gui and
 soos-remote"; GitHub #438, walkthrough 234). The tokens (durations, exits, stagger, easings, spring,
