@@ -301,6 +301,7 @@ soos/
 │   ├── enrollment-cli/           # root enrollment CLI
 │   ├── admin-cli/                # non-biometric status diagnostic CLI
 │   ├── gui/                      # soos-gui diagnostic and enrollment GUI (eframe)
+│   ├── brand-reveal/             # soos-brand-reveal pure timeline and geometry of the GUI start-up brand reveal (ADR 2026-12-07)
 │   ├── remote/                   # soos-remote user-level lock status, remote lock and opt-in unlock companion (§13)
 │   ├── ring/                     # soos-ring find-my-PC ring: alarm tone, audio-sink supervisor, restore guarantee (§13, ADR 2026-12-03)
 │   ├── push-protocol/            # soos-push-protocol pure push wire contract (§13)
