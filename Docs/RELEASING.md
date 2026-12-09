@@ -1,8 +1,9 @@
 # Releasing soos
 
 Status: **no release has been published.** This page describes the release dry run that exists
-today and the owner-only steps that a real release will add later (epic #361; ADR 2026-10-18
-"Release Dry Run Publishes Nothing").
+today (ADR 2026-10-18 "Release Dry Run Publishes Nothing"), the release flow decided for the first
+release (ADR 2026-12-09 "Release Versioning, Changelog, SSH Release Signing and a Draft-Only Tag
+Workflow", GitHub #716, slice 2 of epic #361) and the steps only the owner can do.
 
 ## 1. Release Dry Run (available now, publishes nothing)
 
@@ -51,23 +52,115 @@ the release workspace in the clean Arch image under `--network none`, with no `.
 registry. Nothing is uploaded: the repository is public, so the dry run never creates a GitHub
 Actions artifact, a tag or a release ([CI_CD_AND_SECURITY.md](CI_CD_AND_SECURITY.md)).
 
-## 2. Owner-only Checklist (not automated, not done)
+## 2. Release Flow (ADR 2026-12-09, GitHub #716)
+
+The first public version is `0.1.0` (owner ruling of 2026-12-09); `1.0.0` comes only by a later
+owner decision after the physical validation of #296. Delivery: PR 1 (this page and the ADR), PR 2
+(`scripts/release_notes.sh`, `CHANGELOG.md`), PR 3 (`.github/workflows/release.yml`,
+`packaging/release_signers`). Until PR 2 and PR 3 are merged, the steps that use them are planned,
+not available.
+
+### 2.1 Versioning
+
+Semantic Versioning 2.0.0. The tag `v<version>` always equals `[workspace.package] version` of the
+tagged commit. The next version follows from the Conventional Commit squash subjects on `main` since
+the previous tag:
+
+| Change since the previous tag | While `0.x` | From `1.0.0` |
+|---|---|---|
+| Breaking change (`!` after the type, or a `BREAKING CHANGE` footer) | minor | major |
+| `feat` | minor | minor |
+| Anything else (`fix`, `perf`, `docs`, `chore`, `ci`, ...) | patch | patch |
+
+Only a release pull request changes the version.
+
+### 2.2 Changelog (planned, PR 2)
+
+`CHANGELOG.md` at the repository root has one section per version, newest first:
+`## [<version>] - <YYYY-MM-DD>` with the groups "Breaking changes", "Features", "Fixes" and "Other
+changes". `scripts/release_notes.sh <from-ref> <to-ref>` builds the section from the first-parent
+squash subjects of `main` (git only, no network, the same bytes for the same range), turns the
+` (#NNN)` suffix into a pull request link and prints the suggested next version. The first release
+covers the history from the root commit. An invariant keeps the newest `CHANGELOG.md` version equal
+to `[workspace.package] version`.
+
+### 2.3 Release pull request
+
+Branch `chore/release-v<version>`, title `chore(release): v<version>`. It sets
+`[workspace.package] version` (and the matching `Cargo.lock` entries), `pkgver` of
+`packaging/arch/PKGBUILD` and `Version:` of `packaging/rpm/soos.spec` (the #210 invariant checks
+both), and adds the generated `CHANGELOG.md` section. It goes through the normal gate and squash
+merge.
+
+### 2.4 Release signing key (SSH, not OpenPGP)
+
+The owner creates one ed25519 SSH key used only for releases, kept offline, never in the repository,
+in CI secrets or in an agent environment:
+
+```bash
+ssh-keygen -t ed25519-sk -C soos-release -f ~/.ssh/soos_release   # on a FIDO2 security key
+ssh-keygen -t ed25519    -C soos-release -f ~/.ssh/soos_release   # otherwise, with a passphrase
+```
+
+Its public key goes into `packaging/release_signers` (OpenSSH `allowed_signers` format) by its own
+pull request, and its fingerprint (`ssh-keygen -lf ~/.ssh/soos_release.pub`) into `README.md`:
+
+```text
+soos-release namespaces="git,file" ssh-ed25519 AAAA...
+```
+
+OpenPGP is not used for soos releases. Channels that require it for their own uploads (Launchpad
+PPA, Debian) use the uploader's key, decided with stage 1 of #361. Rotation or revocation is a pull
+request on `packaging/release_signers` plus a `README.md` note.
+
+### 2.5 Tag workflow (planned, PR 3)
+
+`.github/workflows/release.yml` runs only on a pushed `v*` tag, with `contents: read` except in its
+last job:
+
+1. **verify**: the tag is annotated and signed by a key of `packaging/release_signers`, the tagged
+   commit is an ancestor of `origin/main`, and the tag equals `v` + `[workspace.package] version`.
+2. **build**: `scripts/release_dry_run.sh`, unchanged.
+3. **draft**: the only job with `contents: write`; it creates a **draft** GitHub Release for the
+   existing tag (`gh release create --draft --verify-tag`) with both tarballs and `SHA256SUMS`.
+
+No job signs, publishes a non-draft release, pushes, or uploads an Actions artifact. Pull requests
+and pushes to `main` never run it.
+
+### 2.6 Steps for one release
+
+| # | Step | Who |
+|---|---|---|
+| 1 | Open the release pull request (section 2.3) and merge it when CI is green | Agent or owner |
+| 2 | `git switch main && git pull`, then the signed tag: `git -c gpg.format=ssh -c user.signingkey=~/.ssh/soos_release.pub tag -s v<version> -m "soos <version>"` and `git push origin v<version>` | Owner-only |
+| 3 | Wait for the draft GitHub Release created by the tag workflow | CI |
+| 4 | `scripts/release_dry_run.sh` on the tagged commit, on the owner's machine; its `SHA256SUMS` must equal the draft's, or the release stops | Owner-only |
+| 5 | `ssh-keygen -Y sign -f ~/.ssh/soos_release -n file SHA256SUMS`, then upload `SHA256SUMS.sig` to the draft | Owner-only |
+| 6 | Publish the draft | Owner-only |
+
+Anyone can verify a release:
+
+```bash
+git -c gpg.ssh.allowedSignersFile=packaging/release_signers verify-tag v<version>
+ssh-keygen -Y verify -f packaging/release_signers -I soos-release -n file -s SHA256SUMS.sig < SHA256SUMS
+sha256sum -c SHA256SUMS
+```
+
+## 3. Owner-only Checklist
 
 These steps need the owner's key, account or decision. No script or CI job in this repository
-performs them, and the dry run must never be extended to do so without a new ADR.
+performs them.
 
 | # | Step | Owner-only because | Status |
 |---|---|---|---|
-| 1 | Create the OpenPGP release key (offline primary key, signing subkey), publish its fingerprint (for example in `README.md`) | The key is the root of trust of every release | Owner-only, pending |
-| 2 | Choose the first version (`0.1.0` or `1.0.0`, #361 Q6) and set `[workspace.package] version` | Product decision | Owner-only, pending |
-| 3 | Run `scripts/release_dry_run.sh` on the release commit and check `SHA256SUMS` against a second machine | Verifies reproducibility outside CI | Owner-only, pending |
-| 4 | Create the signed tag `v<version>` (`git tag -s`) with the release key and push it | Needs the key and write access | Owner-only, pending |
-| 5 | Sign `SHA256SUMS` (detached OpenPGP signature `SHA256SUMS.asc`) | Needs the key | Owner-only, pending |
-| 6 | Create the GitHub Release for the tag and upload both tarballs, `SHA256SUMS` and `SHA256SUMS.asc` | Publishing; the repository is public | Owner-only, pending |
-| 7 | Point `packaging/arch/PKGBUILD` `source=()` (empty today) and the `Source0` of `packaging/rpm/soos.spec` at the published tarball URLs, with their checksums | Needs a published URL | Owner-only, pending |
-| 8 | Submit to channels: AUR, Fedora COPR, Ubuntu PPA, openSUSE OBS (then official repositories) | Accounts and maintainer identity (`soos-security`, maintainer email) | Owner-only, pending |
-| 9 | Decide the soos-models package (#361 Q3), the package split (Q5) and the app id / desktop file / AppStream metadata (Q2) | Product decisions | Owner-only, pending |
+| 1 | Create the SSH release key (section 2.4), commit its public key to `packaging/release_signers` and publish its fingerprint in `README.md` | The key is the root of trust of every release | Owner-only, pending |
+| 2 | Choose the first version | Product decision | Done: `0.1.0` (owner ruling of 2026-12-09) |
+| 3 | Restrict `v*` tags to the owner with a repository ruleset | Repository setting | Owner-only, pending |
+| 4 | Steps 2, 4, 5 and 6 of section 2.6 for each release: signed tag, local `SHA256SUMS` check, signature, publishing the GitHub Release | Needs the key and the final decision | Owner-only, pending |
+| 5 | Point `packaging/arch/PKGBUILD` `source=()` (empty today) and the `Source0` of `packaging/rpm/soos.spec` at the published tarball URLs, with their checksums | Needs a published URL | Owner-only, pending |
+| 6 | Submit to channels: AUR, Fedora COPR, Ubuntu PPA, openSUSE OBS (then official repositories) | Accounts and maintainer identity (`soos-security`, maintainer email) | Owner-only, pending |
+| 7 | Decide the soos-models package (#361 Q3), the package split (Q5) and the app id / desktop file / AppStream metadata (Q2) | Product decisions | Owner-only, pending |
 
-Never: a release from an unsigned tag, tarballs uploaded as CI artifacts, a key or passphrase in
-the repository or in CI secrets without a new ADR, or a release whose `SHA256SUMS` differs from a
-local dry run of the same commit.
+Never: a release from an unsigned tag, a signing key in the repository or in CI secrets,
+a non-draft release created by CI, tarballs uploaded as Actions artifacts, or a release whose
+`SHA256SUMS` differs from a local dry run of the same commit.
