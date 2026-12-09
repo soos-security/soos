@@ -308,3 +308,159 @@ test("no console error during the reveal", async ({ page, app }) => {
   await expect(page.locator(OVERLAY)).toHaveCount(0, { timeout: REVEAL_END_TIMEOUT_MS });
   expect(errors).toEqual([]);
 });
+
+// Auditor tests (AI/auditor_constraints_brand_reveal_web.md, WT1–WT10): input that is not a
+// press, cancelled or held gestures, page life-cycle edges, modified keys, listeners and frames
+// left after the end, and the per-frame cost of the contours.
+
+test("a click without a press skips the reveal and sends no lock", async ({ page, app }) => {
+  // Assistive technologies and voice control can activate a button with a click alone.
+  const locks = recordLocks(page);
+  await openApp(page, app);
+  await expect(page.locator("#lock")).toBeEnabled();
+  await expect(page.locator(OVERLAY)).toHaveCount(1);
+  await page.evaluate(() => document.querySelector("#lock").click());
+  await expect(page.locator(OVERLAY)).toHaveCount(0, { timeout: SKIP_TIMEOUT_MS });
+  await page.waitForTimeout(AFTER_GESTURE_MS);
+  expect(locks).toEqual([]);
+  await expect(page.locator("#lock")).not.toHaveClass(/is-pending/);
+});
+
+test("a cancelled pointer ends the swallow within the gesture bound", async ({ page, app }) => {
+  await openApp(page, app);
+  await expect(page.locator(OVERLAY)).toHaveCount(1);
+  await page.evaluate(() => {
+    const init = { bubbles: true, cancelable: true, pointerId: 7, pointerType: "touch", isPrimary: true };
+    document.body.dispatchEvent(new PointerEvent("pointerdown", init));
+    document.body.dispatchEvent(new PointerEvent("pointercancel", init));
+  });
+  await expect(page.locator(OVERLAY)).toHaveCount(0, { timeout: SKIP_TIMEOUT_MS });
+});
+
+test("a press held after the skip is ended by the hard cap", async ({ page, app }) => {
+  await openApp(page, app);
+  await expect(page.locator(OVERLAY)).toHaveCount(1);
+  await page.mouse.move(2, 2);
+  await page.mouse.down();
+  await expect(page.locator(OVERLAY)).toHaveCount(0, { timeout: REVEAL_END_TIMEOUT_MS });
+  await page.mouse.up();
+});
+
+test("pagehide ends the reveal", async ({ page, app }) => {
+  await openApp(page, app);
+  await expect(page.locator(OVERLAY)).toHaveCount(1);
+  await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+  await expect(page.locator(OVERLAY)).toHaveCount(0, { timeout: SKIP_TIMEOUT_MS });
+});
+
+test("switching to reduced motion ends the reveal", async ({ page, app }) => {
+  await openApp(page, app);
+  await expect(page.locator(OVERLAY)).toHaveCount(1);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(page.locator(OVERLAY)).toHaveCount(0, { timeout: SKIP_TIMEOUT_MS });
+});
+
+test("a modified Escape skips the reveal and leaves the tour open and unseen", async ({
+  page,
+  app,
+}) => {
+  // tourKeydown of app.js closes the tour on any Escape, modifiers included: a combination keeps
+  // its default action (N2) but never reaches the app.
+  await openApp(page, app, { tourSeen: false });
+  const tour = page.locator("section.tour");
+  await expect(tour).toBeVisible();
+  await expect(page.locator(OVERLAY)).toHaveCount(1);
+  await page.keyboard.press("Control+Escape");
+  await expect(page.locator(OVERLAY)).toHaveCount(0, { timeout: SKIP_TIMEOUT_MS });
+  await page.waitForTimeout(AFTER_GESTURE_MS);
+  await expect(tour).toBeVisible();
+  expect(await page.evaluate((key) => window.localStorage.getItem(key), TOUR_STORAGE_KEY)).toBeNull();
+});
+
+test("Lock now works once the reveal has ended", async ({ page, app }) => {
+  const locks = recordLocks(page);
+  await openApp(page, app);
+  await expect(page.locator(OVERLAY)).toHaveCount(1);
+  await page.keyboard.press("KeyA");
+  await expect(page.locator(OVERLAY)).toHaveCount(0, { timeout: SKIP_TIMEOUT_MS });
+  await page.waitForTimeout(AFTER_GESTURE_MS);
+  await expect(page.locator("#lock")).toBeEnabled();
+  const { x, y } = await centreOf(page, "#lock");
+  await page.mouse.click(x, y);
+  await expect.poll(() => locks.length).toBe(1);
+});
+
+test("an exception during setup leaves no overlay and no listener", async ({ page, app }) => {
+  // The registration of the wheel listener throws: whatever setup attached before it is removed.
+  await page.addInitScript(() => {
+    const real = window.addEventListener;
+    window.addEventListener = function addEventListener(type, listener, options) {
+      if (type === "wheel") {
+        throw new Error("synthetic setup failure");
+      }
+      return real.call(this, type, listener, options);
+    };
+  });
+  const locks = recordLocks(page);
+  await openApp(page, app);
+  await expect(page.locator("#state")).toHaveText("Unlocked");
+  await page.waitForTimeout(1500);
+  await expect(page.locator(OVERLAY)).toHaveCount(0);
+  await expect(page.locator("#lock")).toBeEnabled();
+  const { x, y } = await centreOf(page, "#lock");
+  await page.mouse.click(x, y);
+  await expect.poll(() => locks.length).toBe(1);
+});
+
+test("the frame loop stops after the reveal", async ({ page, app }) => {
+  // Counts every 2D canvas call (prototype methods: the page clock of openApp replaces
+  // requestAnimationFrame itself on some engines, so the frames are observed through their work).
+  await page.addInitScript(() => {
+    window.__canvasCalls = 0;
+    const proto = CanvasRenderingContext2D.prototype;
+    for (const name of Object.getOwnPropertyNames(proto)) {
+      const descriptor = Object.getOwnPropertyDescriptor(proto, name);
+      if (name === "constructor" || typeof descriptor.value !== "function") {
+        continue;
+      }
+      const original = descriptor.value;
+      proto[name] = function counted(...args) {
+        window.__canvasCalls += 1;
+        return original.apply(this, args);
+      };
+    }
+  });
+  await openApp(page, app);
+  await expect(page.locator(OVERLAY)).toHaveCount(1);
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => window.__canvasCalls)).toBeGreaterThan(0);
+  await page.keyboard.press("KeyA");
+  await expect(page.locator(OVERLAY)).toHaveCount(0, { timeout: SKIP_TIMEOUT_MS });
+  await page.waitForTimeout(300);
+  const settled = await page.evaluate(() => window.__canvasCalls);
+  await page.waitForTimeout(700);
+  expect(await page.evaluate(() => window.__canvasCalls)).toBe(settled);
+});
+
+test("the contour paths are parsed once", async ({ page, app }) => {
+  // Counts every Path2D built from path data; frames reuse the parsed contours.
+  await page.addInitScript(() => {
+    const Native = window.Path2D;
+    window.__parsedPaths = 0;
+    function CountingPath2D(arg) {
+      if (typeof arg === "string") {
+        window.__parsedPaths += 1;
+      }
+      return arg === undefined ? new Native() : new Native(arg);
+    }
+    CountingPath2D.prototype = Native.prototype;
+    window.Path2D = CountingPath2D;
+  });
+  await openApp(page, app);
+  await expect(page.locator(OVERLAY)).toHaveCount(1);
+  await page.waitForTimeout(1000);
+  const early = await page.evaluate(() => window.__parsedPaths);
+  await page.waitForTimeout(2500);
+  await expect(page.locator(OVERLAY)).toHaveCount(1);
+  expect(await page.evaluate(() => window.__parsedPaths)).toBe(early);
+});

@@ -22,7 +22,10 @@
 //!   skip, full teardown (BRV10, N3, N4);
 //! - RBR-S9 step 12 per-block perspective about the viewport centre on the exact N1 block list,
 //!   no ancestor perspective; step 13 drawn from live rectangles (BRV11, N1);
-//! - RBR-S10 the README web captures force reduced motion (3.6, N6).
+//! - RBR-S10 the README web captures force reduced motion (3.6, N6);
+//! - RBR-S11 (auditor W14, W15, W17, W19) bfcache-safe life cycle (no `unload`), the canvas is
+//!   never focusable or editable, the app is never made inert, the canvas draws no text (it can
+//!   never spoof a state) and stays the hit target until it is removed (no `pointer-events`).
 
 #![allow(
     clippy::unwrap_used,
@@ -1128,5 +1131,49 @@ fn test_rbr_s10_readme_web_captures_force_reduced_motion() {
     assert!(
         read(README_ASSETS_DOC).contains("--force-prefers-reduced-motion"),
         "Docs/README_ASSETS.md documents the reduced-motion flag of the web captures"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// RBR-S11 — auditor constraints (AI/auditor_constraints_brand_reveal_web.md)
+// ---------------------------------------------------------------------------------------------
+
+/// RBR-S11 (auditor W14, W15, W17, W19; spec 3.2 and 3.4, N4(d), BRV11): no `unload` or
+/// `beforeunload` listener (it would keep the page out of the back/forward cache; `pagehide` ends
+/// the reveal); the canvas is never focusable, editable or given a role and the app is never made
+/// `inert` (`aria-hidden` stays truthful, focus is never trapped, screen readers keep the app);
+/// the canvas draws no text, so it can never show a lock state of its own; no `pointer-events`
+/// write, so the canvas stays the hit target of every press until it is removed and no control
+/// underneath is pressed, focused or activated through it.
+#[test]
+fn test_rbr_s11_bfcache_safe_never_focusable_no_text_and_always_the_hit_target() {
+    let code = code();
+    for forbidden in [
+        "\"unload\"",
+        "'unload'",
+        "\"beforeunload\"",
+        "'beforeunload'",
+        "onunload",
+        "onbeforeunload",
+        "tabindex",
+        "tabIndex",
+        "autofocus",
+        "contentEditable",
+        "contenteditable",
+        "\"role\"",
+        "'role'",
+        "inert",
+        "fillText",
+        "strokeText",
+        "measureText",
+    ] {
+        assert!(
+            !code.contains(forbidden),
+            "reveal.js must not contain `{forbidden}`"
+        );
+    }
+    assert!(
+        css_writes(&code, "pointerEvents", "pointer-events").is_empty(),
+        "the canvas stays the hit target until it is removed (no pointer-events write)"
     );
 }

@@ -120,6 +120,17 @@ const SPECS: [(&str, &[&str]); 6] = [
             "no inline style is left on the cards after the end",
             "no inline style is left on the cards after a skip",
             "no console error during the reveal",
+            // Auditor tests WT1–WT10 (AI/auditor_constraints_brand_reveal_web.md).
+            "a click without a press skips the reveal and sends no lock",
+            "a cancelled pointer ends the swallow within the gesture bound",
+            "a press held after the skip is ended by the hard cap",
+            "pagehide ends the reveal",
+            "switching to reduced motion ends the reveal",
+            "a modified Escape skips the reveal and leaves the tour open and unseen",
+            "Lock now works once the reveal has ended",
+            "an exception during setup leaves no overlay and no listener",
+            "the frame loop stops after the reveal",
+            "the contour paths are parsed once",
         ],
     ),
 ];
