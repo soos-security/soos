@@ -155,6 +155,36 @@ struct PreviewPeerState {
     first_frame_announced: bool,
 }
 
+/// Which peers receive the detailed [`ReasonClass`] of a verdict (GitHub #573, review
+/// finding PROT-01).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReasonDisclosure {
+    /// Root peers receive the detailed reason. Every other peer receives a PAD rejection
+    /// (`PadFailed`) as a non-match (`ScoreBelowThreshold`), so a process of the user cannot
+    /// tell "the presentation-attack detector rejected the artifact" from "the face did not
+    /// match". The production default.
+    #[default]
+    RootOnly,
+    /// Every peer receives the detailed reason. For tests that verify the PAD gate through
+    /// the wire only.
+    AllPeers,
+}
+
+/// The reason a peer with `peer_uid` receives under `disclosure` (GitHub #573).
+#[must_use]
+pub fn disclosed_reason(
+    disclosure: ReasonDisclosure,
+    peer_uid: u32,
+    reason: ReasonClass,
+) -> ReasonClass {
+    match (disclosure, reason) {
+        (ReasonDisclosure::RootOnly, ReasonClass::PadFailed) if peer_uid != 0 => {
+            ReasonClass::ScoreBelowThreshold
+        }
+        _ => reason,
+    }
+}
+
 /// Default source of `/proc/<pid>/cgroup` for preview peer classification: procfs at
 /// [`DEFAULT_PROC_ROOT`], independent of `enforce_active_session` (fail closed when the
 /// file is absent, unreadable or oversized).
@@ -248,6 +278,8 @@ pub struct ConnectionDispatcher {
     /// Source of `/proc/<pid>/status` used to resolve the real UID of a root peer
     /// (GitHub #558). Default: [`ProcPeerUidSource::default`].
     peer_uid_source: Arc<dyn PeerUidSource>,
+    /// Which peers receive the detailed [`ReasonClass`] (GitHub #573).
+    reason_disclosure: ReasonDisclosure,
     inference: InferenceGate,
     peer_limits: PeerLimitsConfig,
     /// `PasswordFailed` admission: remote services, trust rule, per-account and per-service
@@ -335,6 +367,7 @@ impl ConnectionDispatcher {
             preview_limiter,
             preview_peer_source,
             peer_uid_source: Arc::new(ProcPeerUidSource::default()),
+            reason_disclosure: ReasonDisclosure::RootOnly,
             inference: InferenceGate::default(),
             peer_limits,
             event_gate,
@@ -387,6 +420,7 @@ impl ConnectionDispatcher {
             preview_limiter,
             preview_peer_source,
             peer_uid_source: Arc::new(ProcPeerUidSource::default()),
+            reason_disclosure: ReasonDisclosure::RootOnly,
             inference: InferenceGate::default(),
             peer_limits,
             event_gate,
@@ -549,6 +583,15 @@ impl ConnectionDispatcher {
     #[must_use]
     pub fn with_preview_peer_source(mut self, source: Arc<dyn LogindSource>) -> Self {
         self.preview_peer_source = source;
+        self
+    }
+
+    /// Test hook: which peers receive the detailed [`ReasonClass`] (GitHub #573). The
+    /// default, and the only value the daemon binary uses, is [`ReasonDisclosure::RootOnly`];
+    /// no configuration key selects another one.
+    #[must_use]
+    pub fn with_reason_disclosure(mut self, disclosure: ReasonDisclosure) -> Self {
+        self.reason_disclosure = disclosure;
         self
     }
 
@@ -1190,6 +1233,7 @@ impl ConnectionDispatcher {
                 );
             });
             let encoded = self.build_response(
+                peer_uid,
                 req.request_id,
                 Verdict::ProtocolError,
                 ReasonClass::MalformedRequest,
@@ -1246,7 +1290,7 @@ impl ConnectionDispatcher {
                 }
                 _ => (Verdict::ProtocolError, ReasonClass::MalformedRequest),
             };
-            let encoded = self.build_response(req.request_id, verdict, reason_class)?;
+            let encoded = self.build_response(peer_uid, req.request_id, verdict, reason_class)?;
             return Ok(ResponseOutput {
                 encoded_response: encoded,
                 completion_error: None,
@@ -1289,6 +1333,7 @@ impl ConnectionDispatcher {
                 );
             });
             let encoded = self.build_response(
+                peer_uid,
                 req.request_id,
                 Verdict::ProtocolError,
                 ReasonClass::UidMismatch,
@@ -1322,6 +1367,7 @@ impl ConnectionDispatcher {
                         );
                     });
                     let encoded = self.build_response(
+                        peer_uid,
                         req.request_id,
                         Verdict::Unavailable,
                         ReasonClass::PolicyRefused,
@@ -1358,6 +1404,7 @@ impl ConnectionDispatcher {
                 );
             });
             let encoded = self.build_response(
+                peer_uid,
                 req.request_id,
                 Verdict::Unavailable,
                 ReasonClass::PolicyRefused,
@@ -1377,6 +1424,7 @@ impl ConnectionDispatcher {
                     "Failed to query monotonic clock; returning Unavailable"
                 );
                 let encoded = self.build_response(
+                    peer_uid,
                     req.request_id,
                     Verdict::Unavailable,
                     ReasonClass::InternalError,
@@ -1397,8 +1445,12 @@ impl ConnectionDispatcher {
                     "Request exceeded monotonic deadline before processing"
                 );
             });
-            let encoded =
-                self.build_response(req.request_id, Verdict::Unavailable, ReasonClass::Timeout)?;
+            let encoded = self.build_response(
+                peer_uid,
+                req.request_id,
+                Verdict::Unavailable,
+                ReasonClass::Timeout,
+            )?;
             return Ok(ResponseOutput {
                 encoded_response: encoded,
                 completion_error: None,
@@ -1453,6 +1505,7 @@ impl ConnectionDispatcher {
                         );
                     });
                     let encoded = self.build_response(
+                        peer_uid,
                         req.request_id,
                         Verdict::Unavailable,
                         ReasonClass::ModelUnavailable,
@@ -1487,6 +1540,7 @@ impl ConnectionDispatcher {
                         );
                     });
                     let encoded = self.build_response(
+                        peer_uid,
                         req.request_id,
                         Verdict::Unavailable,
                         ReasonClass::InternalError,
@@ -1516,6 +1570,7 @@ impl ConnectionDispatcher {
                     );
                 });
                 let encoded = self.build_response(
+                    peer_uid,
                     req.request_id,
                     Verdict::Unavailable,
                     ReasonClass::CameraUnavailable,
@@ -1553,6 +1608,7 @@ impl ConnectionDispatcher {
                     );
                 });
                 let encoded = self.build_response(
+                    peer_uid,
                     req.request_id,
                     Verdict::Unavailable,
                     ReasonClass::PolicyRefused,
@@ -1582,6 +1638,7 @@ impl ConnectionDispatcher {
                         );
                     });
                     let encoded = self.build_response(
+                        peer_uid,
                         req.request_id,
                         Verdict::ProtocolError,
                         ReasonClass::RateLimited,
@@ -1612,6 +1669,7 @@ impl ConnectionDispatcher {
                         );
                     });
                     let encoded = self.build_response(
+                        peer_uid,
                         req.request_id,
                         Verdict::Unavailable,
                         ReasonClass::InternalError,
@@ -1641,6 +1699,7 @@ impl ConnectionDispatcher {
                     );
                 });
                 let encoded = self.build_response(
+                    peer_uid,
                     req.request_id,
                     Verdict::ProtocolError,
                     ReasonClass::RateLimited,
@@ -1665,6 +1724,7 @@ impl ConnectionDispatcher {
                         );
                     });
                     let encoded = self.build_response(
+                        peer_uid,
                         req.request_id,
                         Verdict::Unavailable,
                         ReasonClass::InternalError,
@@ -1684,6 +1744,7 @@ impl ConnectionDispatcher {
                         );
                     });
                     let encoded = self.build_response(
+                        peer_uid,
                         req.request_id,
                         Verdict::Unavailable,
                         ReasonClass::InternalError,
@@ -1727,6 +1788,7 @@ impl ConnectionDispatcher {
                 self.hold_denial_until_floor(Verdict::Unavailable, deadline, now_ns)
                     .await;
                 let encoded = self.build_response(
+                    peer_uid,
                     req.request_id,
                     Verdict::Unavailable,
                     ReasonClass::CameraUnavailable,
@@ -1797,7 +1859,7 @@ impl ConnectionDispatcher {
                     scan.finish(ScanEnd::NotRecognized, self.now_nanos().ok());
                     self.hold_denial_until_floor(verdict, deadline, now_ns)
                         .await;
-                    let encoded = self.build_response(req.request_id, verdict, reason)?;
+                    let encoded = self.build_response(peer_uid, req.request_id, verdict, reason)?;
                     return Ok(ResponseOutput {
                         encoded_response: encoded,
                         completion_error,
@@ -1810,6 +1872,7 @@ impl ConnectionDispatcher {
                     self.hold_denial_until_floor(Verdict::Unavailable, deadline, now_ns)
                         .await;
                     let encoded = self.build_response(
+                        peer_uid,
                         req.request_id,
                         Verdict::Unavailable,
                         ReasonClass::InternalError,
@@ -1898,7 +1961,8 @@ impl ConnectionDispatcher {
             // immediately before build_response stamps issued_monotonic_ns.
             self.hold_denial_until_floor(final_verdict, deadline, now_ns)
                 .await;
-            let encoded = self.build_response(req.request_id, final_verdict, final_reason)?;
+            let encoded =
+                self.build_response(peer_uid, req.request_id, final_verdict, final_reason)?;
             return Ok(ResponseOutput {
                 encoded_response: encoded,
                 completion_error: None,
@@ -1914,6 +1978,7 @@ impl ConnectionDispatcher {
             );
         });
         let encoded = self.build_response(
+            peer_uid,
             req.request_id,
             Verdict::Unavailable,
             ReasonClass::InternalError,
@@ -1942,8 +2007,12 @@ impl ConnectionDispatcher {
         request_id: RequestId,
     ) -> Result<ResponseOutput, DaemonError> {
         let Some(ref lost_mode) = self.lost_mode else {
-            let encoded =
-                self.build_response(request_id, Verdict::Unavailable, ReasonClass::InternalError)?;
+            let encoded = self.build_response(
+                peer_uid,
+                request_id,
+                Verdict::Unavailable,
+                ReasonClass::InternalError,
+            )?;
             return Ok(ResponseOutput {
                 encoded_response: encoded,
                 completion_error: None,
@@ -1962,6 +2031,7 @@ impl ConnectionDispatcher {
             Err(err) => {
                 warn!(error = %err, "Failed to arm lost mode");
                 let encoded = self.build_response(
+                    peer_uid,
                     request_id,
                     Verdict::Unavailable,
                     ReasonClass::InternalError,
@@ -1976,8 +2046,12 @@ impl ConnectionDispatcher {
         // `ReasonClass::PolicyRefused` keeps the daemon log unambiguous that this is a policy
         // action. `Response::is_allow` is consulted only by the PAM `Auth` client, which never
         // sends `LostMode`.
-        let encoded =
-            self.build_response(request_id, Verdict::Allow, ReasonClass::PolicyRefused)?;
+        let encoded = self.build_response(
+            peer_uid,
+            request_id,
+            Verdict::Allow,
+            ReasonClass::PolicyRefused,
+        )?;
         Ok(ResponseOutput {
             encoded_response: encoded,
             completion_error: None,
@@ -2012,8 +2086,12 @@ impl ConnectionDispatcher {
                 peer_uid = peer_uid,
                 "Lock-screen request quota exceeded; refusing"
             );
-            let encoded =
-                self.build_response(request_id, Verdict::ProtocolError, ReasonClass::RateLimited)?;
+            let encoded = self.build_response(
+                peer_uid,
+                request_id,
+                Verdict::ProtocolError,
+                ReasonClass::RateLimited,
+            )?;
             return Ok(ResponseOutput {
                 encoded_response: encoded,
                 completion_error: None,
@@ -2109,6 +2187,7 @@ impl ConnectionDispatcher {
                 );
             });
             let encoded = self.build_response(
+                peer_uid,
                 req.request_id,
                 Verdict::ProtocolError,
                 ReasonClass::UidMismatch,
@@ -2140,7 +2219,7 @@ impl ConnectionDispatcher {
                             "Preview peer cgroup unreadable or malformed; refusing preview request"
                         );
                     });
-                    return self.refuse_preview(req);
+                    return self.refuse_preview(peer_uid, req);
                 }
             }
         };
@@ -2153,7 +2232,7 @@ impl ConnectionDispatcher {
                     "Preview request from soos-remote refused: [preview] remote_view is false"
                 );
             });
-            return self.refuse_preview(req);
+            return self.refuse_preview(peer_uid, req);
         }
 
         if peer_uid != 0 && !self.session_validator.has_local_seat_session(peer_uid) {
@@ -2165,6 +2244,7 @@ impl ConnectionDispatcher {
                 );
             });
             let encoded = self.build_response(
+                peer_uid,
                 req.request_id,
                 Verdict::ProtocolError,
                 ReasonClass::UidMismatch,
@@ -2191,7 +2271,7 @@ impl ConnectionDispatcher {
                         "Preview peer placement refused; refusing preview request"
                     );
                 });
-                return self.refuse_preview(req);
+                return self.refuse_preview(peer_uid, req);
             }
         }
 
@@ -2200,6 +2280,7 @@ impl ConnectionDispatcher {
             Err(err) => {
                 warn!(error = %err, "Failed to query monotonic clock; refusing preview request");
                 let encoded = self.build_response(
+                    peer_uid,
                     req.request_id,
                     Verdict::Unavailable,
                     ReasonClass::InternalError,
@@ -2223,6 +2304,7 @@ impl ConnectionDispatcher {
                     );
                 });
                 let encoded = self.build_response(
+                    peer_uid,
                     req.request_id,
                     Verdict::ProtocolError,
                     ReasonClass::RateLimited,
@@ -2352,8 +2434,9 @@ impl ConnectionDispatcher {
     }
 
     /// Standard preview refusal: `ProtocolError` / `UidMismatch`, zero pixel bytes.
-    fn refuse_preview(&self, req: &Request) -> Result<ResponseOutput, DaemonError> {
+    fn refuse_preview(&self, peer_uid: u32, req: &Request) -> Result<ResponseOutput, DaemonError> {
         let encoded = self.build_response(
+            peer_uid,
             req.request_id,
             Verdict::ProtocolError,
             ReasonClass::UidMismatch,
@@ -2368,10 +2451,17 @@ impl ConnectionDispatcher {
     /// [`stamp_response`] (GitHub #258).
     fn build_response(
         &self,
+        peer_uid: u32,
         request_id: RequestId,
         verdict: Verdict,
         reason_class: ReasonClass,
     ) -> Result<Zeroizing<Vec<u8>>, DaemonError> {
+        // GitHub #573: the detailed reason stays in the daemon log; a non-root peer gets the
+        // disclosed one (no PAD-versus-match oracle on the wire).
+        if reason_class != disclosed_reason(self.reason_disclosure, peer_uid, reason_class) {
+            debug!(peer_uid, reason = ?reason_class, "Detailed reason withheld from a non-root peer");
+        }
+        let reason_class = disclosed_reason(self.reason_disclosure, peer_uid, reason_class);
         let resp = stamp_response(request_id, verdict, reason_class, self.now_nanos());
 
         // GitHub #521: one line per response would let any peer flood the journal; the

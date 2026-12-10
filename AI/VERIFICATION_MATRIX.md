@@ -3655,3 +3655,11 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | DUS1 | The `soos_daemon` library root denies `unsafe_code` (and undocumented unsafe blocks) with exactly one module-level exception, `mod mlock`; `main.rs` keeps `forbid(unsafe_code)` | `soos-invariants::daemon_unsafe_contract::test_dus1_daemon_library_denies_unsafe_with_one_named_exception` | ✅ Verified |
 | DUS2 | No daemon source file outside `crates/daemon/src/mlock.rs` contains `unsafe` code; `mlock.rs` holds exactly the two slice `mlock`/`munlock` blocks, each with a `SAFETY:` comment; `mlockall`/`munlockall` use the safe `nix` wrappers | `soos-invariants::daemon_unsafe_contract::test_dus2_unsafe_appears_only_in_mlock_and_every_block_is_documented`, `crates/daemon/tests/hardening_tests.rs`, `crates/daemon/tests/swap_protection_tests.rs` | ✅ Verified |
 | DUS3 | `AI/ARCHITECTURE.md` names the daemon exception and its guard | `soos-invariants::daemon_unsafe_contract::test_dus3_architecture_names_the_daemon_exception` | ✅ Verified |
+
+## Component: `reason-disclosure` (GitHub #573, review finding PROT-01; branch `fix/reason-class-oracle`, walkthrough 302; ADR 2026-12-10 "Detailed Reason Class on the Wire for Root Peers Only")
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| RDS1 | The default disclosure is `RootOnly`; under it no non-root UID ever receives `PadFailed` (it becomes `ScoreBelowThreshold`) and every other reason is unchanged | `crates/daemon/tests/reason_disclosure_tests.rs` (`test_573_default_policy_is_root_only`, `test_573_non_root_peer_receives_a_pad_rejection_as_a_non_match`) | ✅ Verified |
+| RDS2 | Root peers and the `AllPeers` test policy keep every detailed reason | `crates/daemon/tests/reason_disclosure_tests.rs` (`test_573_root_peer_and_test_policy_keep_the_detail`) | ✅ Verified |
+| RDS3 | End to end, a PAD veto answered to a non-root peer under the production default reads `(Deny, ScoreBelowThreshold)`, the reply of a non-match | `crates/daemon/tests/pipeline_integration_tests.rs` (`test_573_non_root_peer_cannot_tell_a_pad_rejection_from_a_non_match`) | ✅ Verified |
