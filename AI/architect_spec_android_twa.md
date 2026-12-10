@@ -1,15 +1,16 @@
 # Architect Spec — Android App as a Trusted Web Activity Shell (GitHub #735)
 
-Status: PR 1 of 4 (decision and spec, docs only). Owner decisions of 2026-12-11 on #735. Guiding rule from the
-owner: **"best optimized and least messy"** — less code, fewer files, fewer special cases, nothing duplicated.
+Status: PR 1 of 4 (decision and spec, docs only), revision 2 after plan evaluation round 1
+(`AI/plan_evaluator_report.md`, findings F1–F12). Owner decisions of 2026-12-11 on #735. Guiding rule from the owner:
+**"best optimized and least messy"** — less code, fewer files, fewer special cases, nothing duplicated.
 
 ## 1. Problem
 
-- `android/` is 2,806 Kotlin lines (23 files) that re-implement `crates/remote/assets/app.js` (status, lock,
-  passkey login, alerts and acknowledgement, battery and offline cards, the 11-step tour). Five invariant files
-  (4,446 lines) and 59 matrix rows keep the two copies byte-equal.
-- The app lacks unlock, camera view, Web Push, ring and lost mode, which the web app has. Its only exclusive
-  feature is the background "PC unreachable" heartbeat (#359 part C).
+- `android/` is 2,806 Kotlin lines (23 files) that re-implement `crates/remote/assets/app.js` (status, lock, passkey
+  login, alerts and acknowledgement, battery and offline cards, the 11-step tour). Five invariant files (4,446 lines)
+  and 59 matrix rows keep the two copies byte-equal.
+- The app lacks unlock, camera view, Web Push, ring and lost mode, which the web app has. Its only exclusive feature is
+  the background "PC unreachable" heartbeat (#359 part C).
 - Installing it takes about 17 manual steps (JDK 17, Android SDK, `keytool`, a hand-copied fingerprint, `apksigner`
   re-signing, sideload, typing the URL), and the APK is a debuggable debug build (#498).
 
@@ -18,111 +19,133 @@ owner: **"best optimized and least messy"** — less code, fewer files, fewer sp
 | # | Decision |
 |---|---|
 | D1 | The app is a **Trusted Web Activity** (TWA) shell around the soos-remote web app, plus one native module: the heartbeat. |
-| D2 | The APK is **prebuilt**: CI builds a reproducible, non-debuggable release APK; the owner signs it with one dedicated key; it is published with the GitHub release. Users need no JDK, SDK or `keytool`. |
+| D2 | The APK is **prebuilt**, reproducible and not debuggable, signed by the owner with one dedicated key, published with the GitHub release. Users need no JDK, SDK or `keytool`. |
 | D3 | **Both access paths** stay: tailnet without sign-in, Funnel with a passkey. Passkeys run in Chrome; the app has no credential code. |
-| D4 | **QR pairing**: `soos-remote phone` prints QR codes on the PC; scanning one opens the app already configured. |
+| D4 | **QR pairing**: `soos-remote phone` prints a QR code on the PC. |
 
-These supersede item (1) "Native, not a Trusted Web Activity" of ADR 2026-10-13 "Native Android App".
+These supersede item (1) "Native, not a Trusted Web Activity" of ADR 2026-10-13 "Native Android App". ADR 2026-12-09
+(release workflow) is **not** changed: CI never attaches or signs the APK (3.6).
 
 ## 3. Target design
 
-### 3.1 App (`android/app`, target: under 400 Kotlin lines, 4-5 files)
+### 3.1 Pairing flow (one QR, no custom scheme)
+
+`soos-remote phone` (PR 3) prints **one** QR code of `https://<rp_id>/#enroll=<code>` with a fresh one-time code
+(same generator, file, 300 s expiry and attempt limit as `soos-remote enroll-code`), plus the same URL as text.
+
+1. The phone camera opens the https URL in Chrome (reliable on every camera app; no other app can claim it). The
+   phone must be on the tailnet: registration stays tailnet-only, exactly as today.
+2. The web page reads `#enroll=<code>`, pre-fills it, drops the fragment (`history.replaceState`) and the user creates
+   the passkey in Chrome **right away**, inside the code's lifetime. Chrome and the TWA share the same passkey
+   provider. Over Funnel the page shows one line: "Connect Tailscale on this phone, then scan again".
+3. After a successful enrollment the page shows **"Open in the soos app"**: an
+   `intent://pair?origin=<origin>#Intent;scheme=soos;package=org.soos.remote;S.browser_fallback_url=<APK URL>;end`
+   link. It names the package explicitly (no other app receives it) and carries **no code**. Without the app installed,
+   Chrome follows the fallback to the APK download; after install, the user taps the link again.
+4. The app's `LinkActivity` validates the origin (`https`, host ending `.ts.net`, no path other than `/`, no port,
+   user info, query or fragment), shows **"Pair with <host>?"** with a checkbox **"Alert me when the PC is
+   unreachable"**, and stores the origin only after the user taps **Pair** (also when an origin is already stored:
+   re-pairing always asks). Invalid link → error text, nothing stored.
+
+### 3.2 App (`android/app`, target: under 400 Kotlin lines, 4 files)
 
 | File | Role |
 |---|---|
-| `MainActivity.kt` | Entry point. Reads the stored PC origin; none stored → shows one "Scan the QR code shown by `soos-remote phone`" screen. Origin stored → launches the TWA (`androidx.browser` `TrustedWebActivityIntentBuilder` through `TwaLauncher` of android-browser-helper, or the plain androidx API if it covers launch and fallback) at that origin. |
-| `PairActivity.kt` | Handles the `soos://pair?origin=https%3A%2F%2F<host>.ts.net&code=<code>` deep link: validates the origin (`https`, host ending `.ts.net`, no path, port, user info, query or fragment), stores it, launches the TWA at `<origin>/#enroll=<code>`. Invalid link → error text, nothing stored. |
-| `Heartbeat.kt` | The kept native module, reduced: a persisted JobScheduler job every 15 min; `GET <origin>/api/status` with a 5 s timeout, no redirect, no cookie; **any HTTP status from the server counts as reachable** (a `401 login_required` over Funnel proves the PC is up); two consecutive failures → one local notification "PC unreachable"; a later success → "PC reachable again". Opt-in from a switch (see 3.3). |
-| `Store.kt` (optional, may fold into the others) | SharedPreferences: the origin and the heartbeat on/off flag. Nothing else is stored. |
+| `Launcher.kt` | Extends android-browser-helper `LauncherActivity`, overrides `getLaunchingUrl()` with the stored origin (it also handles the Custom Tab fallback). No origin stored → `LinkActivity` with the "Scan the QR code shown by `soos-remote phone`" text. |
+| `LinkActivity.kt` | The `soos://pair` handler and confirmation screen of 3.1 step 4 (plain Views). The checkbox requests `POST_NOTIFICATIONS` and schedules or cancels the heartbeat job. |
+| `Heartbeat.kt` | Persisted JobScheduler job every 15 min. Skips when notifications are disabled (`areNotificationsEnabled()`) or when there is no validated network. `GET <origin>/api/status`, 5 s timeout, no redirects, system CAs only, no cookie. **Any HTTP response is "reachable"** (including `403 login_required` over Funnel and a `502` from `tailscale serve` when the PC is on but `soos-remote` is down); only no response (TLS or connect failure, timeout) counts as a failure. Two consecutive failures → one notification "PC unreachable"; the next success → "PC reachable again". A Funnel node that is offline yields no HTTP response (TLS ends on the node), so it never reads as reachable. Accepted residual, carried over: a phone with a network that does not reach the tailnet can raise a false alarm. |
+| `Store.kt` | SharedPreferences: the origin and the heartbeat flag. Nothing else. |
 
-- Manifest: `INTERNET`, `POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED`; one launcher activity, one deep-link
-  activity (`soos` scheme, host `pair`), the guarded `JobService`; `allowBackup=false`; cleartext off.
-- Dependencies: `androidx.browser` (and android-browser-helper if used), `core-ktx`. **No** Compose, no
-  Credential Manager, no coroutines, no WebView, no Firebase or Play Services. The UI outside the TWA is two
-  plain-View screens (pairing prompt and heartbeat switch), no framework.
+- **minSdk 29** (the old minSdk 34 existed only for Credential Manager); targetSdk/compileSdk unchanged.
+- Manifest: `INTERNET`, `POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED`; `Launcher` (launcher), `LinkActivity`
+  (`soos` scheme, host `pair`, `BROWSABLE`), the guarded `JobService`; the `<queries>` entry for
+  `android.support.customtabs.action.CustomTabsService`; `allowBackup=false`; cleartext off. If Web Push inside the
+  TWA needs android-browser-helper's notification `DelegationService`, PR 2 adds it after testing on a device; the
+  contract (4) allows exactly that optional service.
+- Dependencies: android-browser-helper (brings `androidx.browser`), `core-ktx`. **No** Compose, Credential Manager,
+  coroutines, WebView, Firebase or Play Services. `verification-metadata.xml` is regenerated for the new set.
 - Removed: everything else under `android/app/src/main` and the 12 JVM test files of the old features.
 
-### 3.2 Full screen versus address bar
+### 3.3 Full screen versus address bar
 
-Chrome hides its address bar only when it verifies the origin's Digital Asset Links statement for the app's
-signing key, through Google's public fetcher. That works over Funnel (public `*.ts.net`). A tailnet-only PC is
-not reachable from that fetcher: the TWA falls back to a Chrome Custom Tab with an address bar; everything still
-works. Documented, not worked around.
+Chrome verifies only the site → app Digital Asset Links statement, through Google's public fetcher, so a
+runtime-chosen origin needs no `asset_statements` in the app. That works over Funnel (public `*.ts.net`). A
+tailnet-only PC is not reachable from that fetcher: the TWA falls back to a Custom Tab with an address bar;
+everything still works. Documented, to be confirmed on a device in PR 2.
 
-### 3.3 Heartbeat switch
+### 3.4 Server (`crates/remote`) and the `[android]` table
 
-The switch lives in the web app (`app.js`), not in native UI: when the page runs inside the app (Chrome reports
-the TWA through `document.referrer` = `android-app://org.soos.remote/`), the settings card shows "Alert me when
-the PC is unreachable"; toggling it opens `soos://heartbeat?on=1|0`, handled by `PairActivity` (rename to
-`LinkActivity`), which also triggers the notification-permission request. If this proves unreliable in PR 2, the
-fallback is a native switch on the `MainActivity` screen reachable from a launcher shortcut; the choice is made in
-PR 2 with the evidence, not here.
-
-### 3.4 Server (`crates/remote`)
-
-- `/.well-known/assetlinks.json`: relation **`delegate_permission/common.handle_all_urls`** (TWA) instead of
-  `delegate_permission/common.get_login_creds`.
-- Remove the `android:apk-key-hash:` login origin (`WebOrAndroidApp`, `lib.rs:320`, `auth.rs:420-426`): passkeys
-  in a TWA use the web origin.
-- `[android]` table: becomes optional with a **built-in default** fingerprint (the owner's APK signing key, a
-  constant in `crates/remote/src/lib.rs`, filled in PR 4). The table stays only to override it (a self-built APK).
-- Keep everything else of the web app unchanged, except the enrollment page reading `#enroll=<code>` (pre-fill,
-  then `history.replaceState` to drop the fragment) and the heartbeat switch of 3.3.
+- `/.well-known/assetlinks.json`: relation **`delegate_permission/common.handle_all_urls`**, served on **every**
+  install with the built-in fingerprint (3.6); a public statement, harmless to serve.
+- Remove the `android:apk-key-hash:` login origin (`WebOrAndroidApp`, `lib.rs:320`, `auth.rs:420-426`): passkeys in a
+  TWA use the web origin, so `rp_id` works unchanged.
+- `[android]` becomes an **optional override** of the fingerprint (and package) for a self-built APK: keep it
+  parseable (existing files keep working under `deny_unknown_fields`), drop `AndroidRequiresFunnel` and
+  `AndroidRequiresRpId`. `setup.sh` leaves an existing table untouched and never renders one (its ~300 lines of table
+  handling go away in PR 4).
+- `app.js`: read `#enroll=<code>` (3.1 step 2), the "Open in the soos app" intent link after enrollment (3.1 step 3),
+  the Funnel hint. Nothing else in the web app changes.
 
 ### 3.5 `soos-remote phone` (PR 3)
 
-One subcommand that prints, in the terminal (UTF-8 half-block QR, a pure-Rust QR crate with no default features,
-licence checked by `cargo deny`):
-
-1. a QR code of the APK download URL of the latest release (constant pattern, no network call);
-2. a fresh one-time enrollment code (same generator, file and expiry as `soos-remote enroll-code`) and a QR code of
-   `soos://pair?origin=<rp_id origin>&code=<code>`;
-3. the same two values as text, for a phone that cannot scan.
-
-It refuses to run (exit 2, one line) when `rp_id` is not configured. The code stays a tailnet-only registration
-credential, exactly as today.
+Prints the one QR (UTF-8 half blocks, pure-Rust QR crate without default features, licence checked by
+`cargo deny`) and the URL as text; refuses with exit 2 and one line when `rp_id` is not configured. Persists the code
+exactly like `enroll-code` (same file, `0600`, expiry).
 
 ### 3.6 Distribution (PR 4)
 
-- `assembleRelease`, `isDebuggable=false`, `isMinifyEnabled=false` (no R8 config to maintain), reproducible
-  (`SOURCE_DATE_EPOCH`, fixed versionCode from the workspace version).
-- `.github/workflows/release.yml` builds the unsigned release APK and attaches it to the **draft** release; the
-  owner signs it with `apksigner` (Docs/RELEASING.md) before publishing. CI holds no key (ADR 2026-12-09 rule).
-- The built-in fingerprint constant (3.4) is that key's SHA-256.
-- Remove the dead Android scaffolding: `setup.sh` `[java]=android [unzip]=android`, the `[android]` table
-  re-rendering in `setup.sh` (about 300 lines; the default makes it unnecessary), `check_build_deps.sh` android
-  group, and the references to the never-written `scripts/setup_android.sh`.
-- Install guide (Docs/REMOTE_COMPANION.md §2j rewritten): 3 user steps (setup on the PC; Tailscale and the APK on
-  the phone; `soos-remote phone` and scan).
+- `assembleRelease`, `isDebuggable=false`, `isMinifyEnabled=false` (no R8 rules to maintain), VCS info and
+  dependency-info blocks disabled, no baseline profile; `versionCode = major*10000 + minor*100 + patch` of
+  `[workspace.package] version`, `versionName` = that version.
+- `.github/workflows/android.yml` builds the unsigned release APK **twice** and compares the SHA-256 (reproducibility
+  check); no upload, no artifact (ADR 2026-12-09 and RLW7 unchanged; `release.yml` untouched).
+- Owner step (Docs/RELEASING.md): rebuild the unsigned APK locally (`nix develop .#android`), compare its hash with
+  CI's, sign with `apksigner` and the dedicated key, attach it to the draft release under the fixed name
+  `soos-android.apk` (so `https://github.com/soos-security/soos/releases/latest/download/soos-android.apk` is stable).
+- The key's SHA-256 becomes the built-in fingerprint constant in `crates/remote/src/lib.rs`.
+- Remove the dead Android scaffolding: `setup.sh` `[java]=android [unzip]=android` and table rendering,
+  `check_build_deps.sh` android group, the references to the never-written `scripts/setup_android.sh`.
+- Install guide (Docs/REMOTE_COMPANION.md §2j rewritten, duplicate 2j numbering fixed): (1) `setup.sh` on the PC;
+  (2) Tailscale on the phone; (3) `soos-remote phone`, scan, create the passkey, tap "Open in the soos app" (installs
+  the APK the first time).
 
-## 4. Tests and invariants
+## 4. Affected files (complete list from the plan evaluation)
 
-- **Retired with the features they pin** (owner-approved by the 2026-12-11 refactor decision, recorded in the ADR):
-  `tests/invariants/src/android_native_contract.rs`, `android_tour_contract.rs`, `android_heartbeat_contract.rs`,
-  `android_alerts_feedback_contract.rs`; matrix rows ANA*, ATR*, AHB*, AAF* move to a "retired (#735)" note.
-  `remote_android_contract.rs` (web/PWA parity) stays. The ROR12 read of `SoosApp.kt` is re-pointed to `app.js`.
-- **New, small** (`tests/invariants/src/android_twa_contract.rs`, one module): manifest permissions and components
-  are exactly the list of 3.1; no forbidden dependency (Compose, Credential Manager, WebView, Firebase, Play
-  Services); no secret file; the release build type is not debuggable; the assetlinks relation is
-  `handle_all_urls`; the server has no `android:apk-key-hash` origin left.
-- **Kotlin JVM tests**: origin and deep-link validation, the heartbeat reachability rule (any HTTP status = up, two
-  failures = one notification). Nothing else.
-- **Rust tests**: assetlinks body, removed origin, `phone` output (QR present, code persisted like `enroll-code`,
-  refusal without `rp_id`), `#enroll=` handling covered by the Playwright bench.
+- **Retired with the features they pin** (owner-approved, ADR item 6): `tests/invariants/src/android_native_contract.rs`
+  (ANA*), `android_tour_contract.rs` (ATR*), `android_heartbeat_contract.rs` (AHB*), `android_alerts_feedback_contract.rs`
+  (AAF*); the Kotlin half of `remote_owner_reachability_contract.rs` ROR12 (dropped, not re-pointed).
+  `remote_android_contract.rs` (web/PWA) stays.
+- **Rust tests to migrate in PR 2/PR 4**: `crates/remote/tests/android_app_tests.rs` (30 tests: origin policy and table
+  rules), `crates/gui` `FunnelRequiredByAndroid` refusal, its onboarding note and `remote_android_edit_tests` (8 tests),
+  `setup_render_tests.rs` and `tests/fixtures/setup/remote_android.toml`, `setup_deps_contract` SDP1 and SDP15–SDP23,
+  `readme_contract` (lines ~867–874), `remote_tour_contract` (`[android]` in the tour text, `app.js:2724`).
+- **Build and CI**: `scripts/android_build.sh` permission allowlist (drop `USE_BIOMETRIC`, `USE_FINGERPRINT`) and tasks
+  (`assembleRelease`), `.github/workflows/android.yml` (job name, double build), `flake.nix` `devShells.android`,
+  `Docs/NIXOS.md` §7.
+- **Docs**: `Docs/REMOTE_COMPANION.md` (§2j, config and route tables, §8 residuals), `Docs/PACKAGING_AND_PROVISIONING.md`,
+  `README.md`, `Docs/RELEASING.md`.
+- **New contract** `tests/invariants/src/android_twa_contract.rs` (one module): manifest permissions and components exactly
+  as 3.2 (with the optional `DelegationService`); no forbidden dependency; no secret file; release build type not
+  debuggable; assetlinks relation `handle_all_urls`; no `android:apk-key-hash` origin left.
+- **Kotlin JVM tests**: origin and link validation, the heartbeat reachability rule. **Rust tests**: assetlinks body,
+  removed origin, `[android]` override parsing, `phone` output. **Playwright bench**: `#enroll=` pre-fill and the
+  intent link.
 
 ## 5. Delivery
 
 | PR | Scope | Closes |
 |---|---|---|
-| 1 | This spec, the ADR, matrix component `android-twa` (rows planned) | — |
-| 2 | App rewrite (3.1, 3.3), server 3.4 except the default fingerprint, invariant migration (4) | #357 |
-| 3 | `soos-remote phone` (3.5), `#enroll=` in `app.js` | — |
-| 4 | Release APK and signing (3.6), default fingerprint, setup cleanup, install guide | #498, #735 |
+| 1 | This spec, the ADR, matrix component `android-twa` (rows planned), BACKLOG entry for #735 | — |
+| 2 | App rewrite (3.1 step 4, 3.2, 3.3), server 3.4 (built-in fingerprint as a placeholder constant until PR 4), `app.js` 3.4, invariant and test migration (4) | #357 |
+| 3 | `soos-remote phone` (3.5) | — |
+| 4 | Release APK, reproducibility check, owner signing, fingerprint constant (3.6), setup cleanup, install guide | #498, #735 |
 
 ## 6. Risks
 
-- R1 TWA requires a browser that supports it (Chrome; other browsers fall back to a Custom Tab). Documented.
-- R2 Full screen depends on public Digital Asset Links verification (3.2). Documented.
-- R3 `document.referrer` detection of the TWA (3.3) is best effort; PR 2 decides with evidence.
-- R4 A single owner signing key becomes the trust anchor of every install; losing it means users reinstall.
-  Recorded next to the release key in Docs/RELEASING.md.
+- R1 TWA requires a browser that supports it (Chrome); others fall back to a Custom Tab. Documented.
+- R2 Full screen depends on public Digital Asset Links verification (3.3). Documented.
+- R3 Web Push inside a TWA may need the notification delegation service; tested on a device in PR 2.
+- R4 One owner signing key is the trust anchor of every install; losing it means users reinstall. Recorded next to the
+  release key in Docs/RELEASING.md.
+- R5 Re-pairing to another `*.ts.net` host is always confirmed by the user with the host shown (3.1 step 4); an
+  attacker site could still copy the public assetlinks statement and show full screen after a confirmed pairing.

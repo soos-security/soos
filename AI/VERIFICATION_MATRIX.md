@@ -3717,9 +3717,9 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 |---|---|---|---|
 | ATW1 | The decision, spec and delivery plan are recorded (owner decisions D1–D4 of 2026-12-11) | `AI/DECISIONS.md`, `AI/architect_spec_android_twa.md` | ✅ Verified |
 | ATW2 | The app is a TWA shell plus the heartbeat module only: manifest permissions and components exactly as spec §3.1; no Compose, Credential Manager, WebView, Firebase or Play Services | PR 2 of #735 | ⬜ Pending (PR 2) |
-| ATW3 | Deep link `soos://pair` validates the origin and stores nothing on an invalid link; the TWA opens at `#enroll=<code>` | PR 2 of #735 | ⬜ Pending (PR 2) |
-| ATW4 | The heartbeat treats any HTTP response as reachable and notifies once after two failures | PR 2 of #735 | ⬜ Pending (PR 2) |
-| ATW5 | Digital Asset Links uses `handle_all_urls`; no `android:apk-key-hash` login origin remains | PR 2 of #735 | ⬜ Pending (PR 2) |
-| ATW6 | `soos-remote phone` prints the download and pairing QR codes and persists the code like `enroll-code`; refuses without `rp_id` | PR 3 of #735 | ⬜ Pending (PR 3) |
-| ATW7 | The release APK is reproducible and not debuggable; the draft release carries it unsigned; the `[android]` fingerprint has a built-in default | PR 4 of #735 | ⬜ Pending (PR 4) |
+| ATW3 | Pairing: one https QR `#enroll=<code>` pre-fills the web enrollment; after enrollment an `intent://` link naming the package (no code, APK fallback) opens the app, which shows the host and stores it only after the user confirms; an invalid link stores nothing | PR 2 of #735 | ⬜ Pending (PR 2) |
+| ATW4 | The heartbeat treats any HTTP response as reachable, skips without notifications or validated network, and notifies once after two failures | PR 2 of #735 | ⬜ Pending (PR 2) |
+| ATW5 | Digital Asset Links uses `handle_all_urls` on every install; no `android:apk-key-hash` login origin remains; `[android]` is an optional override without Funnel or `rp_id` requirements | PR 2 of #735 | ⬜ Pending (PR 2) |
+| ATW6 | `soos-remote phone` prints one QR code of `https://<rp_id>/#enroll=<code>` and persists the code like `enroll-code`; refuses without `rp_id` | PR 3 of #735 | ⬜ Pending (PR 3) |
+| ATW7 | The release APK is reproducible (Android CI builds it twice and compares) and not debuggable; the owner signs it and attaches it as `soos-android.apk`; `release.yml` is unchanged; the fingerprint has a built-in default | PR 4 of #735 | ⬜ Pending (PR 4) |
 | ATW8 | The install guide has three user steps and the dead Android scaffolding of `setup.sh` / `check_build_deps.sh` is gone | PR 4 of #735 | ⬜ Pending (PR 4) |
