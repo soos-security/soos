@@ -3630,3 +3630,9 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | RLW6 | `release.yml` refuses an unsigned tag, a tag signed by an unknown key, a commit outside `main` and a version mismatch | PR 3 of #716 | ⬜ Pending (PR 3) |
 | RLW7 | `release.yml` creates only a draft release, never signs, pushes or uploads an Actions artifact | PR 3 of #716 | ⬜ Pending (PR 3) |
 | RLW8 | Owner: SSH release key in `packaging/release_signers`, fingerprint in `README.md`, `v*` tag ruleset | Manual step by the owner (`Docs/RELEASING.md` §3 items 1 and 3) | ⬜ Pending (owner-only step) |
+
+## Component: `ci-runner-pin` (GitHub #725; branch `fix/ci-i686-runner`, walkthrough 304)
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| CIR1 | The Clippy job, which installs `gcc-multilib` for the 32-bit type check, runs on `ubuntu-24.04`, never `ubuntu-latest` | `soos-invariants::ci_runner_contract::test_cir1_multilib_job_is_pinned_to_an_image_that_ships_it` | ✅ Verified |

@@ -56,6 +56,10 @@ mod release_notes_contract;
 #[cfg(test)]
 mod release_workflow_contract;
 
+/// CI jobs that need a specific runner image stay pinned (GitHub #725).
+#[cfg(test)]
+mod ci_runner_contract;
+
 /// Traceability tooling contract for `scripts/sync_issue.py` (GitHub #188).
 #[cfg(all(test, unix))]
 mod sync_issue_contract;
