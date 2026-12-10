@@ -59,6 +59,9 @@ pub enum FaceQualityRejection {
     /// the face fills too much of the frame for the PAD context window to exist
     /// (review VPAD-02, GitHub #632).
     TooClose,
+    /// The keypoints do not belong to the detection box (GitHub #508): PAD and the embedding
+    /// would score different faces.
+    InconsistentGeometry,
 }
 
 /// Returns `true` when `size` passes `min` (fail-closed on any non-finite value).
@@ -124,4 +127,65 @@ pub fn laplacian_variance(rgb: &[u8], width: u32, height: u32) -> Option<f32> {
     )]
     let variance = variance as f32;
     Some(variance)
+}
+
+/// Margin, as a fraction of the box side, by which a keypoint may lie outside the detection
+/// box (GitHub #508). Real detector keypoints sit well inside the box; keypoints regressed
+/// onto another face elsewhere in the frame lie far beyond this margin.
+pub const LANDMARK_BOX_MARGIN: f32 = 0.20;
+/// Smallest plausible inter-ocular distance as a fraction of the box width (GitHub #508).
+pub const MIN_IOD_BOX_RATIO: f32 = 0.2;
+/// Largest plausible inter-ocular distance as a fraction of the box width (GitHub #508).
+pub const MAX_IOD_BOX_RATIO: f32 = 0.7;
+
+/// Ties the five keypoints to the detection box (GitHub #508, review finding DDECB-01).
+///
+/// PAD scores a crop of the box while the embedding is warped from the keypoints; both
+/// decisions must cover the same face. Every keypoint must be finite and inside the box
+/// expanded by [`LANDMARK_BOX_MARGIN`], and the inter-ocular distance must lie within
+/// [`MIN_IOD_BOX_RATIO`]..=[`MAX_IOD_BOX_RATIO`] of the box width.
+///
+/// # Errors
+///
+/// [`VisionError::InconsistentFaceGeometry`] naming the failed rule.
+pub fn check_landmarks_bind_box(
+    face_box: &soos_inference_ort::BoundingBox,
+    landmarks: &soos_inference_ort::FaceLandmarks,
+) -> Result<(), crate::VisionError> {
+    let refuse =
+        |reason: &'static str| Err(crate::VisionError::InconsistentFaceGeometry { reason });
+    let (bw, bh) = (face_box.width(), face_box.height());
+    if !(bw.is_finite() && bh.is_finite() && bw > 0.0 && bh > 0.0) {
+        return refuse("degenerate box");
+    }
+    let (mx, my) = (bw * LANDMARK_BOX_MARGIN, bh * LANDMARK_BOX_MARGIN);
+    let points = [
+        landmarks.left_eye,
+        landmarks.right_eye,
+        landmarks.nose,
+        landmarks.mouth_left,
+        landmarks.mouth_right,
+    ];
+    for p in points {
+        if !(p.x.is_finite() && p.y.is_finite()) {
+            // Same error as the alignment step that used to catch it first.
+            return Err(crate::VisionError::AlignmentFailed(
+                "Non-finite source landmark coordinates".to_owned(),
+            ));
+        }
+        let inside = p.x >= face_box.x1 - mx
+            && p.x <= face_box.x2 + mx
+            && p.y >= face_box.y1 - my
+            && p.y <= face_box.y2 + my;
+        if !inside {
+            return refuse("keypoint outside the face box");
+        }
+    }
+    let dx = landmarks.right_eye.x - landmarks.left_eye.x;
+    let dy = landmarks.right_eye.y - landmarks.left_eye.y;
+    let iod_ratio = (dx * dx + dy * dy).sqrt() / bw;
+    if !(MIN_IOD_BOX_RATIO..=MAX_IOD_BOX_RATIO).contains(&iod_ratio) {
+        return refuse("implausible inter-ocular distance");
+    }
+    Ok(())
 }

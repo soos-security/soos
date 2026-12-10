@@ -71,6 +71,11 @@ pub enum VisionError {
     #[error("Effective PAD context scale {scale:.2} is below the required minimum {min_scale:.2}")]
     FaceTooClose { scale: f32, min_scale: f32 },
 
+    /// The keypoints do not belong to the detection box (GitHub #508): PAD and the
+    /// embedding would score different faces. An unusable capture, never a pass or a veto.
+    #[error("Face keypoints are inconsistent with the face box: {reason}")]
+    InconsistentFaceGeometry { reason: &'static str },
+
     /// Face detection is missing required 5-point facial landmarks.
     #[error("Face detection is missing required 5-point landmarks")]
     MissingLandmarks,
