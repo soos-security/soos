@@ -359,7 +359,9 @@ pub async fn run_face_consensus(
                             Err(
                                 soos_vision::VisionError::FaceTooSmall { .. }
                                 | soos_vision::VisionError::FaceBlurred { .. }
-                                | soos_vision::VisionError::FaceTooClose { .. },
+                                | soos_vision::VisionError::FaceTooClose { .. }
+                                // GitHub #508: keypoints not bound to the box.
+                                | soos_vision::VisionError::InconsistentFaceGeometry { .. },
                             ) => {
                                 debug!("Face rejected by the pre-PAD quality gate");
                                 FrameEvaluation::no_face()

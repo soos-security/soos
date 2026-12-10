@@ -1021,7 +1021,11 @@ impl EnrollmentService {
                 }
                 // Pre-PAD quality gate (GitHub #218): an unusable capture is an invalid
                 // candidate, like a frame without a face, never an abort (GitHub #285).
-                Err(VisionError::FaceTooSmall { .. } | VisionError::FaceBlurred { .. }) => {
+                Err(
+                    VisionError::FaceTooSmall { .. }
+                    | VisionError::FaceBlurred { .. }
+                    | VisionError::InconsistentFaceGeometry { .. },
+                ) => {
                     candidates.push(CandidateEvaluation {
                         frame_idx: idx,
                         detections: vec![],

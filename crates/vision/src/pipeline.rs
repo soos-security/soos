@@ -462,6 +462,12 @@ impl VisionPipeline {
             return Some(FaceQualityRejection::TooClose);
         }
 
+        // GitHub #508: PAD scores the box, the embedding the keypoints; the guided
+        // enrollment of soos-gui samples both, so they must be the same face here too.
+        if crate::quality::check_landmarks_bind_box(&det.box_, landmarks).is_err() {
+            return Some(FaceQualityRejection::InconsistentGeometry);
+        }
+
         // The sharpness gate measures the primary PAD crop (upstream geometry, GitHub #213)
         // that the PAD model would score.
         if let Ok(crop) = crop_pad_context(
@@ -614,6 +620,9 @@ impl VisionPipeline {
         self.check_pad_context_scale(&detection, frame.width, frame.height)?;
 
         let landmarks = detection.landmarks.ok_or(VisionError::MissingLandmarks)?;
+        // GitHub #508: PAD scores the box, the embedding the keypoints; both must be the
+        // same face before either model runs.
+        crate::quality::check_landmarks_bind_box(&detection.box_, &landmarks)?;
 
         // Step 4: Presentation Attack Detection on upstream-geometry context crops (2.7x
         // primary, plus any additional multi-scale members), fused and thresholded.
