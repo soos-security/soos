@@ -3663,3 +3663,11 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | RDS1 | The default disclosure is `RootOnly`; under it no non-root UID ever receives `PadFailed` (it becomes `ScoreBelowThreshold`) and every other reason is unchanged | `crates/daemon/tests/reason_disclosure_tests.rs` (`test_573_default_policy_is_root_only`, `test_573_non_root_peer_receives_a_pad_rejection_as_a_non_match`) | ✅ Verified |
 | RDS2 | Root peers and the `AllPeers` test policy keep every detailed reason | `crates/daemon/tests/reason_disclosure_tests.rs` (`test_573_root_peer_and_test_policy_keep_the_detail`) | ✅ Verified |
 | RDS3 | End to end, a PAD veto answered to a non-root peer under the production default reads `(Deny, ScoreBelowThreshold)`, the reply of a non-match | `crates/daemon/tests/pipeline_integration_tests.rs` (`test_573_non_root_peer_cannot_tell_a_pad_rejection_from_a_non_match`) | ✅ Verified |
+
+## Component: `remote-session-cap` (GitHub #609, review finding RUNL-03; branch `fix/remote-session-cap`, walkthrough 303; ADR 2026-12-10 "soos-remote Session Listing Bounded by logind's Own Ceiling")
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| RSC1 | 300 sessions of another uid do not hide the owner's session | `crates/remote/tests/session_cap_tests.rs` (`test_609_many_sessions_of_another_uid_do_not_hide_the_owner`) | ✅ Verified |
+| RSC2 | The listing bound is logind's default `SessionsMax` (8192): exactly 8192 rows pass, 8193 are refused | `crates/remote/tests/session_cap_tests.rs` (`test_609_listing_cap_is_the_logind_session_ceiling`), `crates/remote/tests/config_tests.rs` | ✅ Verified |
+| RSC3 | `MAX_OWN_SESSIONS` and the session-id filter still apply to the owner's sessions | `crates/remote/tests/session_cap_tests.rs` (`test_609_own_session_cap_and_id_filter_still_apply`) | ✅ Verified |

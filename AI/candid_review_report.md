@@ -1,55 +1,38 @@
 # Candid Review Report
 
 - **Date**: 2026-12-10
-- **Target Branch**: `fix/reason-class-oracle`
-- **Base (merge-base)**: `0e0c2c6`
-- **Reviewed-Diff-Fingerprint**: `915b4873ff01c7ddd9cd41ee708e160a2e28634d464b225f71f897b962cae083`
-- **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/walkthroughs/302_reason_disclosure.md, Docs/IPC_PROTOCOL.md, crates/daemon/src/dispatcher.rs, crates/daemon/tests/{daemon_followups_tests,lock_state_dispatcher_tests,pad_evidence_tests,pipeline_integration_tests,reason_disclosure_tests}.rs, crates/protocol/src/types.rs
+- **Target Branch**: `fix/remote-session-cap`
+- **Base (merge-base)**: `cf6281c`
+- **Reviewed-Diff-Fingerprint**: `4767e4b327c0ee3fa9b0ebfbecffac6efcdcb2a97558345b4d0fe3b86e2e2967`
+- **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/walkthroughs/303_remote_session_cap.md, crates/remote/src/lib.rs, crates/remote/src/logind.rs, crates/remote/tests/config_tests.rs, crates/remote/tests/session_cap_tests.rs
 
 ## 1. Executive Summary
-GitHub #573 (PROT-01): the daemon sent the detailed `ReasonClass` to every same-UID peer, a PAD-versus-match oracle.
-The change adds `ReasonDisclosure` (`RootOnly` default, `AllPeers` test hook) and `disclosed_reason`, applied in the
-single `build_response` choke point with the kernel `SO_PEERCRED` UID; `PadFailed` becomes `ScoreBelowThreshold` for
-non-root peers. The merge of origin/main was re-verified: the DECISIONS and matrix diffs against main only add this
-branch's ADR line and the RDS1-RDS3 block (no removed line). No finding after a real search.
+GitHub #609 (RUNL-03): `MAX_LISTED_SESSIONS` 256 -> 8192 (logind default `SessionsMax`), owner filter moved into pure `select_own_sessions`. After the merge of `origin/main`, the DECISIONS and matrix diffs against main only add this branch's ADR and the RSC1-RSC3 block (verified, one added line and eight added lines, no removals). No CRITICAL or MAJOR finding.
 
 ## 2. Test Changes (mechanical listing)
-- Test files touched: daemon_followups_tests, lock_state_dispatcher_tests, pad_evidence_tests, pipeline_integration_tests
-  (modified), reason_disclosure_tests (new).
-- Removed/changed assertions: none. The four modified fixtures only add `.with_reason_disclosure(ReasonDisclosure::AllPeers)`
-  (setup) plus import and re-indentation; no `assert*`, `#[test]`, name or expected value changed. Justified by the
-  owner-approved ADR item 3.
-- New escape hatches (`#[ignore]`, `should_panic`, tolerance): none. The new end-to-end test returns early when run as
-  uid 0 (the production-default scenario needs a non-root peer); acceptable, covered by the unit tests in that case.
+- `crates/remote/tests/config_tests.rs`: one removed assertion `MAX_LISTED_SESSIONS == 256`, replaced by `== 8192`. Justified by the owner-approved migration recorded in the ADR item (3); no other assertion changed.
+- `crates/remote/tests/session_cap_tests.rs`: new (3 tests). No `#[ignore]`, `should_panic`, tolerance or epsilon introduced.
 
 ## 3. Deep Reasoning Audit
 ### Logic & Architecture
-Tried: a response path bypassing `build_response` (only `stamp_response` caller in daemon src is `build_response`);
-a path passing a wrong UID (all call sites use the kernel peer UID, not `uid_hint`); a root peer losing detail; other
-reasons altered. PASS. The `disclosed_reason` call is evaluated twice in `build_response` (harmless, pure).
+Scenarios: 300 foreign sessions plus owner; exactly 8192 vs 8193 rows; 17 own sessions; invalid id `../evil`. Order of checks preserved (listing bound, uid and id filter, own cap); id validation still precedes any per-session call. PASS.
 ### PAM Concurrency & Deadlines
-No change in `crates/pam`. PASS.
+Not touched (`crates/pam` unchanged). PASS.
 ### Panic Safety & Fail-Closed
-No unwrap/expect/indexing added; the mapping only downgrades a diagnostic and never alters the verdict (`Deny` stays
-`Deny`). The default is the restrictive policy; `AllPeers` is reachable only from a test hook, no config key. PASS.
+No unwrap/expect/indexing in production code; overflow of either bound returns `TooManySessions` (still fail closed, unavailable/503). PASS.
 ### Test Integrity & Anti-Weakening
-Tried a plausible wrong implementation (hardcoded identity mapping, mapping root too, mapping all reasons): the
-exhaustive 14-variant loop in RDS1/RDS2 and the end-to-end test fail on each. PASS.
+Boundary tests would fail against an off-by-one (`>=`) or the old 256 cap; RSC1 fails against the old code. PASS.
 ### Memory, Bounds & Secrets
-Detailed reason goes to a debug log line with the UID only; no frame, embedding or credential. PASS.
+Decoded listing still bounded (8192 tuples, additionally bounded by the D-Bus message size limit); no secrets logged; the `to_string()` of object paths is per row, bounded. PASS.
 ### Supply Chain & Automation
-No Cargo, CI or script change; main's `deny(unsafe_code)` is untouched by the diff. PASS.
+No Cargo, CI or script change. PASS.
 ### English-Only Policy
-Code, comments, docs, ADR, walkthrough in English. PASS.
+All added text is English. PASS.
 
 ## 4. Detailed Findings & Action Items
-- **[SUGGESTION]** `crates/daemon/src/dispatcher.rs` (`build_response`) — compute `disclosed_reason` once and compare,
-  instead of calling it twice.
-- **[SUGGESTION]** `crates/daemon/tests/pipeline_integration_tests.rs` (`test_573_*`) — the spoof reply is asserted
-  equal to the documented non-match reason, not compared with a real non-match reply; acceptable.
-
-Gate evidence (run by the reviewer): 5 daemon suites green (16, 15, 6, 17, 3 passed); `clippy -p soos-daemon --lib
---bins -D warnings` clean; `soos-invariants` filters `daemon_unsafe matrix_citations walkthrough adr` 57 passed.
+- **[SUGGESTION]** `AI/architect_spec_remote_companion.md:468` still lists 256 for `MAX_LISTED_SESSIONS`; it is a historical spec, superseded by the ADR, so no change is required.
 
 ## 5. Final Verdict
+Gates run: `cargo test -p soos-remote` (session_cap 3, config 32, session 10, server 40) green; clippy `-D warnings` clean; soos-invariants `matrix_citations walkthrough adr` 52 passed.
+
 **VERDICT: APPROVED**
