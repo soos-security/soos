@@ -1,42 +1,39 @@
 # Candid Review Report
 
 - **Date**: 2026-12-10
-- **Target Branch**: `fix/deps-yanked-ecdsa`
-- **Base (merge-base)**: `10e3b34`
-- **Reviewed-Diff-Fingerprint**: `c055d2c0d4dc5ff47ea9cc25218b1077e4131326074ab4e3cc70f1ac4068dcf9`
-- **Audited Files**: `Cargo.lock`
+- **Target Branch**: `fix/ci-i686-runner`
+- **Base (merge-base)**: `356419f2`
+- **Reviewed-Diff-Fingerprint**: `72b58d7973c77bf043bed02137f534c6e50bf507612473347271726c39d4eb2a`
+- **Audited Files**: .github/workflows/ci.yml, AI/VERIFICATION_MATRIX.md, AI/walkthroughs/304_ci_runner_pin.md, tests/invariants/src/ci_runner_contract.rs, tests/invariants/src/lib.rs
 
 ## 1. Executive Summary
-Cargo.lock-only change: `ecdsa` 0.17.0 (yanked) to 0.17.1 with a new registry checksum. Two lines
-changed; no dependency list, source, other package or manifest moved.
+The Clippy job is pinned to `ubuntu-24.04` because gcc-multilib is missing on the 26.04 image. Minimal, correct, consistent with android.yml and browser.yml. New invariant test passes; no findings above MINOR.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
-No test files touched; no removed or changed assertions, no new escape hatches, no test modules.
+Only one new test file (ci_runner_contract.rs, registered in lib.rs). No assertion removed or changed, no #[ignore], no should_panic, no tolerance. No inline test modules added.
 
 ## 3. Deep Reasoning Audit
 ### Logic & Architecture
-Scenario: another package silently moved, or the dependency edges of ecdsa changed. The diff
-shows only the version and checksum lines of the ecdsa block. PASS.
+- Is `ubuntu-24.04` a valid hosted label: yes, it is already used by android.yml:42 and browser.yml:55. PASS.
+- Image-dependent steps in the clippy job: caches use `runner.os` (Linux) plus hashFiles(Cargo.lock), not the image version; Swatinem rust-cache keys on rustc, not the image. Pinning cannot poison caches. gcc-multilib is installed only in this job (ci.yml:207). PASS.
 ### PAM Concurrency & Deadlines
-Not affected (ecdsa is used by p256 in soos-remote only). PASS.
+Not touched. PASS.
 ### Panic Safety & Fail-Closed
-No production code changed. PASS.
+No production code. PASS.
 ### Test Integrity & Anti-Weakening
-`cargo test --locked -p soos-remote --all-features`: 632 passed, 0 failed (covers webauthn,
-credentials, push, webpush P-256 paths). PASS.
+- Job extraction: rest starts at "  clippy:"; the end is the first "\n  " followed by a lowercase letter on a line ending with ':' i.e. the next 2-space-indented job key (nested 4-space lines are skipped because the char after two spaces is a space; comment lines are skipped). It therefore stops at "  test:" (the preceding "# Job 3" comments stay in the slice, harmless). Verified by reading ci.yml: it isolates the clippy job. If the end were ever not found it would fall back to the rest of the file, but the `!contains("runs-on: ubuntu-latest")` check would then fail on the other jobs (fail-closed, not vacuous). The gcc-multilib assertion guards against an empty slice.
+- Test run: `cargo test --locked -p soos-invariants --all-features -- ci_runner` passes (1 test).
 ### Memory, Bounds & Secrets
-No code change. PASS.
+N/A. PASS.
 ### Supply Chain & Automation
-Plain patch release from the crates.io registry (source unchanged), `--locked` builds succeed.
-`cargo deny check`: advisories ok, licenses ok, sources ok. `bans` reports a wildcard
-dependency on `soos-ring` (dev-dependency path self-reference in crates/ring/Cargo.toml); this
-is unrelated to the diff (Cargo.toml untouched) and pre-existing. PASS for this change.
+No action or permission changes; runner label only. PASS.
 ### English-Only Policy
-No text added. PASS.
+PASS.
 
 ## 4. Detailed Findings & Action Items
-- **[SUGGESTION]** `crates/ring/Cargo.toml:27` — `cargo deny` bans check flags a wildcard on the
-  `soos-ring` dev self-dependency with the local cargo-deny version; pre-existing, out of scope.
+- **[MINOR]** `tests/invariants/src/ci_runner_contract.rs:31-52` — the extraction is convoluted (redundant `rest[3..].find` wrapper, repeated slicing, byte-offset +3 assumes 2-space indentation); a simple scan of lines for the next `^  [a-z]` key would be clearer. Not blocking.
+- **[MINOR]** `tests/invariants/src/ci_runner_contract.rs:55` — `contains("runs-on: ubuntu-24.04")` also matches `ubuntu-24.04-arm`; harmless here.
+- **[SUGGESTION]** `AI/walkthroughs/304_ci_runner_pin.md` — fine; the matrix row CIR1 matches the test name.
 
 ## 5. Final Verdict
 **VERDICT: APPROVED**
