@@ -3720,3 +3720,16 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | KPB3 | Half a margin outside passes, one and a half margins outside is refused; inter-ocular distance below 0.2 or above 0.7 of the box width is refused | `crates/vision/tests/keypoint_box_tests.rs` (`test_508_margin_and_inter_ocular_bounds`) | ✅ Verified |
 | KPB4 | Non-finite keypoints fail closed (`AlignmentFailed`, unchanged for the existing NaN test) | `crates/vision/tests/keypoint_box_tests.rs` (`test_508_non_finite_keypoints_fail_closed`), `crates/vision/tests/frame_robustness_tests.rs` | ✅ Verified |
 | KPB5 | `analyze_frame` (soos-gui guided enrollment) reports `InconsistentGeometry` with no PAD verdict, no embedding and no PAD call | `crates/vision/tests/keypoint_box_tests.rs` (`test_508_analyze_frame_reports_inconsistent_geometry_without_pad_or_embedding`) | ✅ Verified |
+
+## Component: `android-twa` (GitHub #735, epic; ADR 2026-12-11 "Android App as a Trusted Web Activity Shell With a One-QR Install"; spec `AI/architect_spec_android_twa.md`; PR 1 `feat/android-twa-spec`, walkthrough 312)
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| ATW1 | The decision, spec and delivery plan are recorded (owner decisions D1–D4 of 2026-12-11) | `AI/DECISIONS.md`, `AI/architect_spec_android_twa.md` | ✅ Verified |
+| ATW2 | The app is a TWA shell plus the heartbeat module only: manifest permissions and components exactly as spec §3.2; no Compose, Credential Manager, WebView, Firebase or Play Services | PR 2 of #735 | ⬜ Pending (PR 2) |
+| ATW3 | Pairing: one https QR `#enroll=<code>` pre-fills the web enrollment; after enrollment an `intent://` link naming the package (no code, APK fallback) opens the app, which shows the host and stores it only after the user confirms; an invalid link stores nothing | PR 2 of #735 | ⬜ Pending (PR 2) |
+| ATW4 | The heartbeat treats any HTTP response as reachable, skips without notifications or validated network, and notifies once after two failures | PR 2 of #735 | ⬜ Pending (PR 2) |
+| ATW5 | Digital Asset Links uses `handle_all_urls` on every install; no `android:apk-key-hash` login origin remains; `[android]` is an optional override without Funnel or `rp_id` requirements | PR 2 of #735 | ⬜ Pending (PR 2) |
+| ATW6 | `soos-remote phone` prints one QR code of `https://<rp_id>/#enroll=<code>` and persists the code like `enroll-code`; refuses without `rp_id` | PR 3 of #735 | ⬜ Pending (PR 3) |
+| ATW7 | The release APK is reproducible (Android CI builds it twice and compares) and not debuggable; the owner signs it and attaches it as `soos-android.apk`; `release.yml` is unchanged; the fingerprint has a built-in default | PR 4 of #735 | ⬜ Pending (PR 4) |
+| ATW8 | The install guide has three user steps and the dead Android scaffolding of `setup.sh` / `check_build_deps.sh` is gone | PR 4 of #735 | ⬜ Pending (PR 4) |
