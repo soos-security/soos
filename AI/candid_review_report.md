@@ -3,7 +3,7 @@
 - **Date**: 2026-12-10
 - **Target Branch**: `feat/ring-no-cooldown`
 - **Base (merge-base)**: `010b044`
-- **Reviewed-Diff-Fingerprint**: `65ef2e8ad2fb679b79ca4cf5fb73fec4ab01bf613402a73cc2ebfac736bb0c57`
+- **Reviewed-Diff-Fingerprint**: `9ed9291680328911eae87eae900fe0b38e27e6ded3cb6ce6c379fa607072d542`
 - **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AI/DECISIONS.md`,
   `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_remote_ring.md`, `AI/architect_spec_ring_no_cooldown.md`,
   `AI/auditor_constraints_remote_ring.md`, `AI/auditor_constraints_ring_no_cooldown.md`,
@@ -100,14 +100,16 @@ test migration this implies is authorized by that request"). No unrelated assert
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `crates/remote/src/server/ring_handlers.rs` (doc comment of `run_start`) — still says "the gate is
-  evaluated again after the passkey"; there is no gate any more. Reword to "the busy check is evaluated again".
-- **[SUGGESTION]** `AI/architect_spec_remote_ring.md:655` (RNG-S10 row) and `:734` (RNG8 row), `:468`, `:788`,
-  `:805` — still list `RingGate` and the deleted cooldown/cap tests without the "[Removed ... #739]" marker used
-  elsewhere in that spec. Historical spec, so optional.
+- **[MINOR, RESOLVED in a530695]** `crates/remote/src/server/ring_handlers.rs` (doc comment of `run_start`) now
+  says "the busy check is evaluated again"; previously it still named the removed gate.
+- **[SUGGESTION, RESOLVED in a530695]** `AI/architect_spec_remote_ring.md` lines 468, 655, 734, 788 and 805 now
+  carry the "[Gate, cooldown and hourly cap removed 2026-12-10, GitHub #739]" marker.
 - **[SUGGESTION]** `crates/remote/tests/ring_server_tests.rs` T-10 accepts either `already_ringing` or
   `ring_busy`; with the start awaited under the lock the phase is deterministically `Ringing`, so the assertion
   could be exact. The decisive `start_count() == 1` check remains, so this is not a weakening.
+
+Re-review of the delta (previous fingerprint `65ef2e8a...`): commit a530695 changes only the `run_start` doc
+comment and five spec annotations; no code, test or logic change. Re-verified line by line against the old patch.
 
 ## 5. Final Verdict
 
