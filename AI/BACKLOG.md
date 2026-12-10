@@ -2132,3 +2132,18 @@ The IR path only had a loose exposure/contrast/texture gate on one frame and an 
 - [x] **#709.2 (PR 2)** — `soos-brand-reveal` crate and the `soos-gui` reveal (BRV2–BRV7)
 - [x] **#709.3 (PR 3)** — web app reveal `reveal.js` and the recorded contract migrations (BRV8–BRV11)
 - [ ] **#709.4** — owner device check (BRV12)
+
+## Android App as a Trusted Web Activity Shell (GitHub #735)
+
+### GitHub #735 — feat(android): rebuild the phone app as a TWA shell with a one-QR install (epic)
+
+> **Branch**: `feat/android-twa-spec` (PR 1)
+> **Spec**: `AI/architect_spec_android_twa.md`
+> **ADR**: 2026-12-11 "Android App as a Trusted Web Activity Shell With a One-QR Install"
+> **VERIFICATION_MATRIX**: ATW1–ATW8
+> **Status**: PR 1 (decision and spec, docs only) in review; PRs 2–4 planned.
+
+- [ ] **#735.1 (PR 1)** — ADR, architect spec, matrix component `android-twa`
+- [ ] **#735.2 (PR 2)** — TWA shell and heartbeat app, server assetlinks and origin changes, `app.js` pairing links, invariant and test migration (ATW2–ATW5)
+- [ ] **#735.3 (PR 3)** — `soos-remote phone` one-QR pairing (ATW6)
+- [ ] **#735.4 (PR 4)** — reproducible release APK, owner signing, built-in fingerprint, setup cleanup, three-step install guide (ATW7–ATW8)
