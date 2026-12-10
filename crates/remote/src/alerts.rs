@@ -1222,6 +1222,28 @@ pub fn resolve_lock_screen_programs(configured: &[String]) -> Vec<String> {
     out
 }
 
+/// Canonical lock-screen targets remembered per configured entry across re-resolutions
+/// (GitHub #743, spec `AI/architect_spec_intruder_alarm.md` §1a.3).
+#[derive(Clone, Default)]
+pub struct LockScreenHistory {
+    _per_entry: Vec<VecDeque<String>>,
+}
+
+/// Re-resolves the configured lock-screen entries against the remembered targets.
+///
+/// TDD Red stub (GitHub #743, Phase 2): the old behaviour (no history); the developer phase
+/// implements spec §1a.3.
+#[must_use]
+pub fn reresolve_lock_screen_programs(
+    configured: &[String],
+    _previous: &LockScreenHistory,
+) -> (Vec<String>, LockScreenHistory) {
+    (
+        resolve_lock_screen_programs(configured),
+        LockScreenHistory::default(),
+    )
+}
+
 /// Lock-screen coverage (GitHub #590): `Monitored` iff at least one entry is a regular file
 /// equal to its own canonical path (only such a path can equal journald's `_EXE`); no path
 /// is ever echoed; a failure counts as absent.

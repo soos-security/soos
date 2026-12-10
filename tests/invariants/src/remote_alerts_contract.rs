@@ -95,9 +95,10 @@ fn manual_debug_impl(code: &str, ty: &str) -> Option<String> {
     None
 }
 
-/// Test 44 (RMC-S24, RMC52, A-1): exactly one `Command::new(` in the crate, in
-/// `journal.rs`, on `JOURNALCTL_PATH`, with `env_clear()`, `kill_on_drop(true)` and
-/// `Stdio::null()`; no shell, no `pre_exec`, no journal-widening option literal.
+/// Test 44 (RMC-S24, RMC52, A-1; migrated by M1, GitHub #743): exactly one `Command::new(`
+/// in the crate, in `journal.rs`, on the program resolved from `JOURNALCTL_CANDIDATES`, with
+/// `env_clear()`, `kill_on_drop(true)` and `Stdio::null()`; no shell, no `pre_exec`, no
+/// journal-widening option literal, no `PATH` lookup.
 #[test]
 fn test_rmc_s24_journal_reader_is_spawned_safely() {
     let files = remote_code();
@@ -113,11 +114,29 @@ fn test_rmc_s24_journal_reader_is_spawned_safely() {
     );
     let journal = code_of(JOURNAL_RS);
     assert_eq!(journal.matches("Command::new(").count(), 1);
+    // Contract migration M1 (GitHub #743, spec `AI/architect_spec_intruder_alarm.md` §1a.5,
+    // owner decision Q4 of 2026-12-10): the program is the first root-owned fixed candidate,
+    // never a `PATH` lookup.
     assert!(
-        journal.contains("Command::new(JOURNALCTL_PATH)"),
-        "the program is the absolute constant"
+        journal.contains("resolve_journalctl(&JOURNALCTL_CANDIDATES, 0)"),
+        "the program is resolved from the fixed candidates with required uid 0"
+    );
+    assert!(
+        journal.contains("Command::new(program)"),
+        "the spawn uses the resolved program"
     );
     assert!(journal.contains("pub const JOURNALCTL_PATH: &str = \"/usr/bin/journalctl\";"));
+    // Whitespace-normalized: rustfmt wraps the declaration past 100 columns.
+    let flat = journal.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains(
+        "pub const JOURNALCTL_CANDIDATES: [&str; 2] = [JOURNALCTL_PATH, \"/run/current-system/sw/bin/journalctl\"];"
+    ));
+    for needle in ["var_os(\"PATH\")", "var(\"PATH\")", "\"which\""] {
+        assert!(
+            !journal.contains(needle),
+            "journal.rs must not look journalctl up through {needle}"
+        );
+    }
     for needle in [
         "env_clear()",
         "kill_on_drop(true)",

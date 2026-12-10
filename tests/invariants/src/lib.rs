@@ -4386,3 +4386,8 @@ mod brand_reveal_crate_contract;
 /// listeners, 12 s hard cap, step 12 block list, README captures under reduced motion.
 #[cfg(all(test, unix))]
 mod remote_brand_reveal_contract;
+
+/// Intruder alarm (GitHub #743, spec AI/architect_spec_intruder_alarm.md): part 1a `ia1a`, the
+/// NixOS stable lock-screen path option (matrix ITA3).
+#[cfg(all(test, unix))]
+mod intruder_alarm_contract;

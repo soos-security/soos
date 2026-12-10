@@ -37,6 +37,21 @@ use crate::{
 /// Absolute path; never resolved through `PATH` (the environment is cleared).
 pub const JOURNALCTL_PATH: &str = "/usr/bin/journalctl";
 
+/// Fixed, ordered `journalctl` candidates. No PATH lookup, never a user-supplied path
+/// (GitHub #743, spec `AI/architect_spec_intruder_alarm.md` §1a.2).
+pub const JOURNALCTL_CANDIDATES: [&str; 2] =
+    [JOURNALCTL_PATH, "/run/current-system/sw/bin/journalctl"];
+
+/// The first candidate that is a regular file (symlinks followed) owned by `required_uid`,
+/// without group or other write bits, with an execute bit.
+///
+/// TDD Red stub (GitHub #743, Phase 2): always `None`; the developer phase implements the
+/// rule of spec §1a.2.
+#[must_use]
+pub fn resolve_journalctl(_candidates: &[&str], _required_uid: u32) -> Option<std::path::PathBuf> {
+    None
+}
+
 /// The kernel's suffix for an executable unlinked or replaced while running.
 pub const EXE_DELETED_SUFFIX: &str = " (deleted)";
 
