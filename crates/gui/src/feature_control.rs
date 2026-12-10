@@ -844,6 +844,8 @@ pub fn probe_snapshot(paths: &FeaturePaths, runner: &dyn ProgramRunner) -> Featu
         network_lock_rfkill_installed: entry_exists(&paths.network_lock_rfkill),
         daemon_presence_enabled,
         daemon_remote_view,
+        // Fed by the app from its `DaemonMonitor` (`FeatureSnapshot::with_daemon_state`).
+        daemon_running: None,
         global_disabled: entry_exists(&paths.etc_dir.join(GLOBAL_DISABLE_FLAG)),
         presence_disabled: entry_exists(&paths.etc_dir.join(PRESENCE_DISABLE_FLAG)),
         network_lock_installed: entry_exists(&paths.network_lock_rule),

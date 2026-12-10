@@ -29,6 +29,7 @@ use crate::camera_source::{
 };
 use crate::camera_status::{camera_status_banner, render_status_banner};
 use crate::daemon_control::{DaemonMonitor, DaemonState, SystemctlProbe, DAEMON_POLL_INTERVAL};
+use crate::daemon_pause::{CloseChoice, CloseStep, DaemonPauseGuard};
 use crate::enrollment_target::{
     replacement_needs_confirmation, require_primary_name, resolve_enrollment_target,
     system_name_of, system_uid_of, EnrollmentTarget, EnrollmentTargetError,
@@ -116,6 +117,9 @@ pub struct SoosApp {
     /// Whether the pending direct store write replaces a listed template (audit record).
     pending_store_replaced: bool,
     daemon_message: Option<(String, bool)>,
+    /// Remembers a daemon pause made by this session and holds the window close while it
+    /// lasts (GitHub #550, GUI-05).
+    pause_guard: DaemonPauseGuard,
     last_camera_status: Option<CameraStatus>,
 
     // Runtime camera-source switching driven by the daemon state (GitHub #154 / #150)
@@ -270,6 +274,7 @@ impl SoosApp {
             pending_store_username: None,
             pending_store_replaced: false,
             daemon_message: None,
+            pause_guard: DaemonPauseGuard::new(),
             last_camera_status: None,
             camera_source: None,
             switchable_camera: None,
@@ -432,7 +437,14 @@ impl SoosApp {
         if self.feature_runner.privileged_in_flight() {
             return Err("another privileged operation is already in progress".to_string());
         }
-        self.tasks.submit(action).map_err(|e| e.to_string())
+        let pause = matches!(action, PrivilegedAction::PauseDaemon);
+        self.tasks.submit(action).map_err(|e| e.to_string())?;
+        if pause {
+            // The pause counts from its submission: it may succeed after a close request.
+            self.pause_guard
+                .note_submitted(&PrivilegedAction::PauseDaemon);
+        }
+        Ok(())
     }
 
     /// Submits a privileged action, reporting a busy runner instead of blocking.
@@ -449,6 +461,7 @@ impl SoosApp {
     /// Applies the outcomes of finished background privileged operations (non-blocking).
     fn handle_task_outcomes(&mut self) {
         for outcome in self.tasks.poll() {
+            self.pause_guard.record(&outcome);
             match outcome {
                 PrivilegedOutcome::DaemonPaused(result)
                 | PrivilegedOutcome::DaemonResumed(result) => {
@@ -647,6 +660,103 @@ impl SoosApp {
         }
     }
 
+    /// Holds a window close while this session's daemon pause lasts, and closes the window
+    /// once the owner answered the resume question (GitHub #550, GUI-05).
+    fn handle_close_request(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.pause_guard.close_requested(self.daemon_state()) == CloseStep::Ask
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        if self.pause_guard.take_close() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// Renders the "Resume soos-daemon?" question shown when the window is closed after this
+    /// session paused the daemon, and applies the answer (GitHub #550, GUI-05).
+    fn render_close_prompt(&mut self, ctx: &egui::Context) {
+        let resuming = self.pause_guard.is_resuming();
+        if !self.pause_guard.is_asking() && !resuming {
+            return;
+        }
+        let error = self.pause_guard.error().map(str::to_owned);
+        let mut choice = None;
+        let modal_frame = egui::Frame::new()
+            .fill(theme::PALE)
+            .stroke(Stroke::new(theme::STROKE_CARD, theme::BLUE))
+            .corner_radius(egui::CornerRadius::same(theme::R_CARD))
+            .inner_margin(egui::Margin::same(24))
+            .shadow(ctx.global_style().visuals.window_shadow);
+        let modal = egui::Modal::new(egui::Id::new("soos_resume_daemon_on_close"))
+            .frame(modal_frame)
+            .backdrop_color(Color32::from_rgba_unmultiplied(16, 24, 32, 90))
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                widgets::card_title(ui, "Resume soos-daemon?");
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(CLOSE_PROMPT_TEXT)
+                            .size(14.0)
+                            .color(theme::INK),
+                    )
+                    .wrap(),
+                );
+                if let Some(error) = error.as_deref() {
+                    ui.add_space(8.0);
+                    widgets::banner(ui, BannerKind::Error, error);
+                }
+                if resuming {
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new("Waiting for authorization...")
+                            .size(theme::F_BODY)
+                            .color(theme::INK_MUTED),
+                    );
+                }
+                ui.add_space(16.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), 36.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        if ui
+                            .add_enabled(
+                                !resuming,
+                                widgets::BrandButton::primary("Resume and close"),
+                            )
+                            .clicked()
+                        {
+                            choice = Some(CloseChoice::ResumeAndClose);
+                        }
+                        if ui
+                            .add_enabled(
+                                !resuming,
+                                widgets::BrandButton::secondary("Keep paused and close"),
+                            )
+                            .clicked()
+                        {
+                            choice = Some(CloseChoice::KeepPausedAndClose);
+                        }
+                        if ui
+                            .add_enabled(!resuming, widgets::BrandButton::secondary("Cancel"))
+                            .clicked()
+                        {
+                            choice = Some(CloseChoice::Cancel);
+                        }
+                    },
+                );
+            });
+        // Escape or a click on the backdrop keeps the window open, never closes it.
+        if choice.is_none() && !resuming && modal.should_close() {
+            choice = Some(CloseChoice::Cancel);
+        }
+        if let Some(action) = choice.and_then(|c| self.pause_guard.choose(c)) {
+            if let Err(e) = self.submit_task(action) {
+                self.pause_guard.submit_failed(e);
+            }
+        }
+    }
+
     /// Renders the tour window (when open) and applies its events.
     fn render_tour(&mut self, ctx: &egui::Context) {
         if !self.tour.is_open() {
@@ -657,8 +767,11 @@ impl SoosApp {
             .feature_message
             .as_ref()
             .map(|(text, is_error)| (text.as_str(), *is_error));
+        // Face unlock, presence and the camera view show "Paused" while the daemon is
+        // stopped (GitHub #550, GUI-05).
+        let snapshot = self.features.with_daemon_state(self.daemon_state());
         let view = TourView {
-            snapshot: &self.features,
+            snapshot: &snapshot,
             loaded: self.features_loaded,
             busy,
             message,
@@ -2380,6 +2493,7 @@ impl eframe::App for SoosApp {
         self.handle_task_outcomes();
         self.handle_store_task_outcomes();
         self.handle_feature_outcomes();
+        self.handle_close_request(&ctx);
         self.sync_camera_source_generation();
         let camera_notice = self.current_camera_notice();
         let camera_status = self.camera.status();
@@ -2451,6 +2565,7 @@ impl eframe::App for SoosApp {
         });
         self.apply_reveal_blocks(&ctx);
         self.render_tour(&ctx);
+        self.render_close_prompt(&ctx);
         self.reveal.paint(
             &ctx,
             &RevealLayout {
@@ -2477,6 +2592,12 @@ fn column_entrances(ctx: &egui::Context, tab: AppTab) -> [motion::Entrance; 3] {
         )
     })
 }
+
+/// Text of the question shown when the window is closed while this session paused the daemon
+/// (GitHub #550, GUI-05).
+const CLOSE_PROMPT_TEXT: &str = "You paused soos-daemon from this window. It stays stopped after \
+     soos-gui closes, until the next boot or a manual start: face unlock, presence auto-unlock, \
+     failed-password evidence and the phone camera view stay off until then.";
 
 /// Success message of a feature change.
 fn applied_message(action: FeatureAction) -> String {

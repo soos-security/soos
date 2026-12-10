@@ -260,6 +260,13 @@ the header band reopens it at any time on its overview page (every feature with 
   `soos-remote.service` (3 s deadline), the keys of `~/.config/soos/remote.toml` (bounded,
   non-blocking, no symbolic link), and the Wi-Fi lock rule files (polkit rule and the optional
   rfkill udev rule). An unknown fact is shown as "Unknown", never guessed.
+  The daemon run state is not probed again: the app feeds the state of its `DaemonMonitor`
+  (`FeatureSnapshot::with_daemon_state`, field `daemon_running`). Face unlock, presence
+  auto-unlock and the live camera view, which `soos-daemon` provides, show "Paused" instead of
+  "On" while the daemon is known to be stopped (paused from the header, failed or not started),
+  with a note pointing to the header switch; a feature turned off stays "Off", an unknown run
+  state changes nothing, and the switch of a paused feature still turns it off
+  (`FeatureState::configured_on`; GitHub #550, GUI-05).
 - **Switches** (`onboarding::toggle_route`):
 
 | Feature | Off | On |
@@ -474,6 +481,23 @@ Pause/Resume buttons with a toggle switch (`header::DaemonSwitch`):
 The action goes through `submit_privileged` exactly as the buttons did, followed by
 `request_refresh()`. The result of a daemon action is shown as a success or error banner at
 the top of the body, under the developer-store banner when present.
+
+**Pause lifetime** (GitHub #550, GUI-05). `PauseDaemon` is `pkexec systemctl stop`, which lasts
+until the next boot or a manual start, not until soos-gui exits. `daemon_pause::DaemonPauseGuard`
+(a pure state machine on the UI thread) remembers a pause made by this session, from its
+submission until `DaemonPaused(Err)` or a successful `DaemonResumed`. When the window is asked to
+close while that pause is pending, or holds and the daemon is not seen running, the close is
+cancelled (`ViewportCommand::CancelClose`) and a "Resume soos-daemon?" modal names what stays
+off (face unlock, presence auto-unlock, failed-password evidence, the phone camera view):
+
+| Choice | Effect |
+|---|---|
+| Resume and close | submits exactly `PrivilegedAction::ResumeDaemon`; the window closes only after `DaemonResumed(Ok)`; a refused submission or a failed resume shows the modal again with the error |
+| Keep paused and close | closes with no privileged action |
+| Cancel, Escape or a click outside | keeps the window open; the next close asks again |
+
+A close without a pause by this session, or after the daemon was started again (from the header
+or outside the GUI), is never delayed. The guard does not cover a GUI killed by a signal.
 
 ### 5.4 Page Layout
 

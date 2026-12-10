@@ -16,6 +16,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+use crate::daemon_control::DaemonState;
 use crate::feature_control::{FeatureAction, RemoteSwitch, SystemFlag};
 
 /// Version of the tour content. Raising it shows the tour again to users who saw an older one.
@@ -207,12 +208,28 @@ pub enum FeatureState {
     On,
     /// The feature is disabled.
     Off,
+    /// The feature is enabled, but `soos-daemon`, which provides it, is stopped (paused from
+    /// the header, failed or not started), so it does not work now (GitHub #550, GUI-05).
+    Paused,
     /// The component providing the feature is not installed.
     NotInstalled,
     /// The feature does not exist in this version.
     NotAvailable,
     /// The state could not be determined.
     Unknown,
+}
+
+impl FeatureState {
+    /// Whether the feature is configured on (`Some(true)` for [`FeatureState::On`] and
+    /// [`FeatureState::Paused`], `Some(false)` for [`FeatureState::Off`]), the value its
+    /// switch shows; `None` when there is no switch state.
+    pub fn configured_on(self) -> Option<bool> {
+        match self {
+            Self::On | Self::Paused => Some(true),
+            Self::Off => Some(false),
+            Self::NotInstalled | Self::NotAvailable | Self::Unknown => None,
+        }
+    }
 }
 
 /// State of a systemd unit in the user's manager.
@@ -278,6 +295,10 @@ pub struct FeatureSnapshot {
     /// `[preview]` allows the remote camera view for this user (`enabled`, `remote_view` and
     /// the uid in `allowed_uids`; `None` = unreadable).
     pub daemon_remote_view: Option<bool>,
+    /// `soos-daemon.service` runs (`None` = unknown). Not probed by
+    /// [`crate::feature_control::probe_snapshot`]: the app feeds the state of its
+    /// `DaemonMonitor` through [`FeatureSnapshot::with_daemon_state`] (GitHub #550, GUI-05).
+    pub daemon_running: Option<bool>,
     /// `soos-remote.service` in the user's manager.
     pub remote_unit: UnitState,
     /// Keys of `remote.toml`.
@@ -296,14 +317,43 @@ impl FeatureSnapshot {
             network_lock_rfkill_installed: None,
             daemon_presence_enabled: None,
             daemon_remote_view: None,
+            daemon_running: None,
             remote_unit: UnitState::Unknown,
             remote_config: RemoteConfigState::Unknown,
             running_as_root: false,
         }
     }
 
-    /// State shown for `feature`, derived only from probed facts.
+    /// This snapshot with the daemon run state published by the `DaemonMonitor`
+    /// (`Active` = running, `Inactive` = stopped, `Unknown` = unknown).
+    #[must_use]
+    pub const fn with_daemon_state(mut self, daemon: DaemonState) -> Self {
+        self.daemon_running = match daemon {
+            DaemonState::Active => Some(true),
+            DaemonState::Inactive => Some(false),
+            DaemonState::Unknown => None,
+        };
+        self
+    }
+
+    /// State shown for `feature`, derived only from probed facts. A feature provided by
+    /// `soos-daemon` (face unlock, presence auto-unlock, live camera view) that would be
+    /// [`FeatureState::On`] is [`FeatureState::Paused`] while the daemon is known to be stopped.
     pub fn state(&self, feature: Feature) -> FeatureState {
+        let state = self.configured_state(feature);
+        let needs_daemon = matches!(
+            feature,
+            Feature::FaceUnlock | Feature::PresenceUnlock | Feature::CameraView
+        );
+        if needs_daemon && state == FeatureState::On && self.daemon_running == Some(false) {
+            FeatureState::Paused
+        } else {
+            state
+        }
+    }
+
+    /// State of `feature` from its configuration alone, without the daemon run state.
+    fn configured_state(&self, feature: Feature) -> FeatureState {
         match feature {
             Feature::FaceUnlock => bool_state(self.global_disabled.map(|d| !d)),
             Feature::PresenceUnlock => {
