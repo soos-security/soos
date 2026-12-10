@@ -1781,7 +1781,7 @@ password, and does not report anything when the PC is offline (section 1, "after
 ## 2m. Find my PC (the ring: `ring`, on after `scripts/setup.sh`)
 
 GitHub #678, ADR 2026-12-03 "Find-My-PC Ring in `soos-remote` Through the New `soos-ring` Crate",
-matrix rows RNG1 to RNG18, invariant `remote_ring_contract`. The phone web app has a **Find my PC**
+matrix rows RNG1 to RNG19, invariant `remote_ring_contract`. The phone web app has a **Find my PC**
 card: a volume slider (1 to 100 %, default 60 since GitHub #741; 100 % was too loud on laptop speakers), a duration (5, 15, 30, 60 or 120 s, default 30)
 and **Ring the PC** / **Stop the ring**. The PC plays one alarm that is generated in code (a
 firefighter PASS-style pattern of two alternating alarms, a high sweep then a pulsed tone with lower chords, about 3 to 4.3 kHz, repeating every 10.6 s, with a one-second fade-in; no sound file, no temporary file) on its audio output,
