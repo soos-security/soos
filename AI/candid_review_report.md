@@ -2,59 +2,49 @@
 
 - **Date**: 2026-12-10
 - **Target Branch**: `fix/pam-remote-host-silent`
-- **Base (merge-base)**: `ebb009c`
-- **Reviewed-Diff-Fingerprint**: `112664b3d686b855b776c5a6143b512376b714ba58b08cd39f6c236513544432`
-- **Audited Files**: AI/VERIFICATION_MATRIX.md, AI/walkthroughs/307_pam_remote_host.md, Docs/PAM_MODULE.md, crates/pam/src/lib.rs, crates/pam/tests/remote_host_tests.rs
+- **Base (merge-base)**: `a96caa4`
+- **Reviewed-Diff-Fingerprint**: `0bae9ce48fb2d21414a1e0d432d1982ce13dc016050651aae44006740238f9f1`
+- **Audited Files**: `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/307_pam_remote_host.md`, `Docs/PAM_MODULE.md`, `crates/pam/src/lib.rs`, `crates/pam/tests/remote_host_tests.rs`
 
 ## 1. Executive Summary
-GitHub #562 (PAM-05): the module now returns PAM_IGNORE silently for a non-local PAM_RHOST, before UID resolution,
-any daemon connection and any conversation message. No CRITICAL or MAJOR finding. Gate: soos-pam tests green, clippy
--D warnings clean, soos-invariants (pam, matrix_citations, walkthrough) 137 passed.
+GitHub #562: `pam_soos.so` now reads `PAM_RHOST` and returns `PAM_IGNORE` silently for a non-local client before any
+UID resolution, daemon connection or conversation message. The merge of origin/main is clean: the matrix diff against
+main only appends the `pam-remote-host` block (PRH1-PRH3). No finding.
 
 ## 2. Test Changes (mechanical listing)
-Only one new file (crates/pam/tests/remote_host_tests.rs). No removed or changed assertion, no #[ignore], no
-should_panic, no tolerance. No existing test touched. No existing test or Docker matrix script sets PAM_RHOST
-(grep of tests/, scripts/, crates/ finds only the new file).
+- Test files touched: only the new `crates/pam/tests/remote_host_tests.rs`.
+- Removed/changed assertions: none. New escape hatches (`#[ignore]`, `should_panic`, tolerance): none.
+- Inline test modules touched: none.
 
 ## 3. Deep Reasoning Audit
 ### Logic & Architecture
-Tried: remote value before the disable flags (placed after, so a disabled module stays quiet either way); loopback
-values; empty value; non-UTF-8; padded " 1.2.3.4". All classified as intended. PASS.
-Real-host behaviour (from knowledge of those projects, not verified on this machine): sshd sets PAM_RHOST to the
-peer address or resolved name (remote, ignored as intended; ssh to loopback gives 127.0.0.1/::1 or "localhost",
-still local, handled by the daemon binding). sudo, su, polkit-agent-helper-1, swaylock and hyprlock do not set
-PAM_RHOST (absent, None, unchanged). login(1) sets it only with -h. gdm sets it to the display hostname, empty for
-local displays, "" is local; remote XDMCP gets password anyway (initial login never uses face). sddm and lightdm
-use "localhost" or leave it unset for local seats (in the allow-list); remote XDMCP sets the peer. xrdp sets the
-client address: remote. No known local lock screen sets a non-local value, but a DM that put the seat's own
-hostname or FQDN there would silently lose face login, fail-closed (see finding 1).
+Tried: placement relative to the PHS11 fault-injection trigger (stays first, before any libpam call); disable flags
+(precede the new check); UID resolution (follows it); empty, `localhost`, `127.0.0.1`, `::1` stay local; whitespace,
+IPv4-mapped IPv6, non-UTF-8 and unknown spellings (`LOCALHOST`) count as remote, which is the safe direction (silent
+ignore, password fallback). Trait default `None` keeps all doubles and `Detached` unchanged. PASS.
 ### PAM Concurrency & Deadlines
-No threads, async or blocking calls added; check is a pure item read before connect. PASS.
+No new I/O, thread or async; the check is O(len) on a byte slice and runs inside the existing budget. PASS.
 ### Panic Safety & Fail-Closed
-No unwrap/expect/indexing; to_bytes().to_vec() is infallible; get_item errors map to None (treated local, then the
-daemon binding still decides, so no fail-open beyond prior behaviour). Whole flow remains inside catch_entry. The new
-branch returns PAM_IGNORE only; no error to PAM_SUCCESS path. The fault-injection trigger still runs first (PHS11
-tests pass); the RHOST read happens after with_pam_service, so it follows the same libpam-after-trigger ordering.
-setcred is a report-only hook that always returns PAM_IGNORE, unaffected. NoPamHandle uses the default None. PASS.
+No unwrap/expect/indexing in production; `get_item` error maps to `None`; the new path returns only `PAM_IGNORE`;
+runs inside `catch_entry`. Unreadable `PAM_RHOST` yields `None` (local) and the daemon session binding remains
+authoritative, so no new success path. PASS.
 ### Test Integrity & Anti-Weakening
-Remote test asserts PAM_IGNORE, empty infos, and a listener never contacted; the local test asserts the daemon is
-asked and SUCCESS, which would fail for an implementation ignoring all RHOST values. PASS (see finding 2).
+PRH1 uses a silent listener and `assert_never_contacted` plus an empty-message check, so a wrong implementation that
+connects or messages fails; PRH2 asserts `PAM_SUCCESS` from a real mock daemon for local/absent values (guards over-
+blocking); PRH3 covers classification. PASS.
 ### Memory, Bounds & Secrets
-PAM_RHOST copy is bounded by libpam's NUL-terminated item; it is never logged (log only has the service name) and
-never sent over IPC. PASS.
+`PAM_RHOST` is copied once (bounded by libpam item) and never logged; the syslog line names only the service. PASS.
 ### Supply Chain & Automation
-No Cargo, CI or script change. PASS.
+No Cargo/CI/script changes. PASS.
 ### English-Only Policy
-Code, docs, matrix and walkthrough in English. PASS.
+All code, docs and walkthrough text is English. PASS.
+
+Gates run in the worktree: `cargo test -p soos-pam --all-features --no-fail-fast` all green; `cargo clippy -p soos-pam
+--all-targets --all-features -- -D warnings` clean; `soos-invariants -- pam matrix_citations walkthrough` 137 passed.
 
 ## 4. Detailed Findings & Action Items
-- **[MINOR]** `crates/pam/src/lib.rs:68` -- exact, case-sensitive allow-list: "LOCALHOST", "localhost.localdomain",
-  "::ffff:127.0.0.1" or 127.0.0.2 count as remote and silently disable face login for such a local host. Fail-closed
-  and documented; consider widening only if a real host shows it.
-- **[MINOR]** `crates/pam/tests/remote_host_tests.rs:1` -- the real PamHandle::remote_host adapter (PAM_RHOST read
-  via pam_bindings) has no test; a test double is the only coverage and the trait default None would hide a missing
-  override. Optionally add a real-handle test (as pur tests do) or a Docker matrix case with PAM_RHOST set.
-- **[SUGGESTION]** `Docs/PAM_MODULE.md` -- mention that loopback sshd still reaches the daemon (and its messages).
+- **[SUGGESTION]** `crates/pam/src/lib.rs` `is_remote_host` — `localhost.localdomain` and upper-case `LOCALHOST` count as
+  remote; harmless (fails toward the password prompt), optional to widen later.
 
 ## 5. Final Verdict
 **VERDICT: APPROVED**
