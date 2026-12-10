@@ -2640,6 +2640,9 @@ async fn unlock_flow<S: SessionSource>(
     class: PathClass,
     credential_hash: &[u8; 32],
 ) -> Response {
+    // Set once `UnlockSession` is about to be written to the bus (GitHub #612): from then on
+    // logind may execute it whatever happens to the reply, so a timeout is "unconfirmed".
+    let sent = std::sync::atomic::AtomicBool::new(false);
     let flow = async {
         let mut gate = shared.unlock_gate.lock().await;
         if let Some(last) = *gate {
@@ -2669,6 +2672,7 @@ async fn unlock_flow<S: SessionSource>(
         }
         *gate = Some(Instant::now());
         audit::unlock_requested(class, credential_hash);
+        sent.store(true, std::sync::atomic::Ordering::SeqCst);
         match shared.state.source.unlock_session(&session.id).await {
             Ok(()) => {
                 // An accepted unlock from the Internet is pushed to every subscribed device
@@ -2683,6 +2687,10 @@ async fn unlock_flow<S: SessionSource>(
                 }
                 Response::json(202, "unlock_requested")
             }
+            Err(SourceError::Timeout) => {
+                debug!("unlock call sent, reply timed out");
+                unconfirmed_unlock(shared, class)
+            }
             Err(err) => {
                 debug!(%err, "unlock call failed");
                 Response::json(503, "unavailable")
@@ -2691,11 +2699,31 @@ async fn unlock_flow<S: SessionSource>(
     };
     match timeout(Duration::from_millis(UNLOCK_FLOW_DEADLINE_MS), flow).await {
         Ok(response) => response,
+        Err(_) if sent.load(std::sync::atomic::Ordering::SeqCst) => {
+            debug!("unlock flow deadline after UnlockSession was sent");
+            unconfirmed_unlock(shared, class)
+        }
         Err(_) => {
             debug!("unlock flow deadline");
             Response::json(503, "unavailable")
         }
     }
+}
+
+/// `UnlockSession` was written to the bus but its outcome is unknown (GitHub #612): logind may
+/// have unlocked the session, so the answer is `202 unlock_unconfirmed` and the page waits for
+/// the status stream instead of reporting a failure. A Funnel request is pushed like an
+/// accepted one, so the owner hears about a possible unlock from the Internet.
+fn unconfirmed_unlock<S: SessionSource>(shared: &Shared<S>, class: PathClass) -> Response {
+    if class == PathClass::Funnel {
+        if let Some(push) = shared.push.as_ref() {
+            push.note_activity(ActivityNotice {
+                funnel_unlocks: 1,
+                ..ActivityNotice::default()
+            });
+        }
+    }
+    Response::json(202, "unlock_unconfirmed")
 }
 
 // ---------------------------------------------------------------------------------------

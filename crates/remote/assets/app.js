@@ -1196,6 +1196,9 @@ function requestUnlock() {
           .then(function (outcome) {
             if (outcome.status !== 202) {
               unlockFailed(outcome.status, outcome.result);
+            } else if (outcome.result === "unlock_unconfirmed") {
+              // Sent to logind but not confirmed in time: keep waiting for the stream.
+              setText(feedbackNode, "Unlock sent, waiting for the desktop to confirm…");
             }
           });
       });
