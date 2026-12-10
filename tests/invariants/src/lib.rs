@@ -65,6 +65,14 @@ mod release_notes_contract;
 #[cfg(test)]
 mod release_workflow_contract;
 
+/// CI jobs that need a specific runner image stay pinned (GitHub #725).
+#[cfg(test)]
+mod ci_runner_contract;
+
+/// Root daemon library denies `unsafe_code` except in `mod mlock` (GitHub #647).
+#[cfg(test)]
+mod daemon_unsafe_contract;
+
 /// Presence faillock guard covers the daemon unit's private mounts (GitHub #642).
 #[cfg(test)]
 mod presence_tally_visibility_contract;

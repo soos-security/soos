@@ -1900,7 +1900,10 @@ async fn test_rmc_unlock_route_is_post_only() {
 }
 
 /// RMC25: the whole unlock flow is bounded by `UNLOCK_FLOW_DEADLINE_MS`: a hung
-/// `UnlockSession` answers `503 unavailable` at the deadline, never later.
+/// `UnlockSession` is answered at the deadline, never later. The call was already written to
+/// the bus and logind may still execute it, so the answer is `202 unlock_unconfirmed` (the
+/// page then waits for the stream), never `503 unavailable` (GitHub #612; owner-approved
+/// migration of the former `503 unavailable` expectation).
 #[tokio::test(start_paused = true)]
 async fn test_rmc_unlock_flow_deadline() {
     let h = Harness::start_unlock_enabled().await;
@@ -1926,10 +1929,10 @@ async fn test_rmc_unlock_flow_deadline() {
     );
     match unlock.await.unwrap() {
         Outcome::Response(r) => {
-            assert_eq!(r.status, 503);
-            assert_eq!(r.result(), "unavailable");
+            assert_eq!(r.status, 202);
+            assert_eq!(r.result(), "unlock_unconfirmed");
         }
-        other => panic!("expected a 503, got {other:?}"),
+        other => panic!("expected a 202, got {other:?}"),
     }
     assert_eq!(h.source.unlock_ids().len(), 1, "one attempt, no retry");
     h.source.release();
@@ -2923,4 +2926,28 @@ async fn test_rmc_allowed_hosts_apply_to_the_forwarded_host() {
         .await;
     assert_eq!(r.status, 200, "{:?}", String::from_utf8_lossy(&r.body));
     assert_eq!(h.source.reads(), 1);
+}
+
+/// GitHub #612: an `UnlockSession` whose reply timed out was sent and may have been executed:
+/// `202 unlock_unconfirmed`, one attempt, the interval recorded; a refusal by logind stays
+/// `503 unavailable` (RMC22).
+#[tokio::test(start_paused = true)]
+async fn test_612_timed_out_unlock_call_is_unconfirmed_not_unavailable() {
+    let h = Harness::start_unlock_enabled().await;
+    h.source.set_locked();
+    h.source.set_unlock_result(Err(SourceError::Timeout));
+    let r = h.unlock_with_passkey(&[]).await;
+    assert_eq!(r.status, 202);
+    assert_eq!(r.result(), "unlock_unconfirmed");
+    assert_eq!(h.source.unlock_ids().len(), 1, "exactly one attempt");
+    h.source.set_unlock_result(Ok(()));
+    assert_eq!(
+        h.unlock_with_passkey(&[]).await.status,
+        429,
+        "an unconfirmed unlock still counts against the interval"
+    );
+    h.advance_ms(MIN_UNLOCK_INTERVAL_MS + 1).await;
+    h.source.set_unlock_result(Err(SourceError::Call));
+    let r = h.unlock_with_passkey(&[]).await;
+    assert_eq!((r.status, r.result().as_str()), (503, "unavailable"));
 }

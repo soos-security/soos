@@ -30,7 +30,7 @@ use tokio::sync::RwLock;
 use soos_biometric_store::{BiometricStore, BiometricTemplate, MasterKey as BioMasterKey};
 use soos_camera_v4l::{CameraConfigBuilder, CameraManager, MockCameraManager, PixelFormat};
 use soos_daemon::config::DispatcherConfig;
-use soos_daemon::dispatcher::ConnectionDispatcher;
+use soos_daemon::dispatcher::{disclosed_reason, ConnectionDispatcher, ReasonDisclosure};
 use soos_daemon::health::HealthState;
 use soos_daemon::pipeline::PipelineComponents;
 use soos_evidence_store::{EvidenceConfig, EvidenceStore, MasterKey as EvMasterKey};
@@ -69,11 +69,43 @@ impl TestPipelineFixture {
         Self::new_with_format(enroll_current_user, rate_limit_max, PixelFormat::Rgb24).await
     }
 
-    /// Builds the fixture with a mock camera emitting frames in `format`.
+    /// Builds the fixture with a mock camera emitting frames in `format`. The PAD-gate tests
+    /// read the detailed reason on the wire, so this fixture discloses it to every peer
+    /// (GitHub #573); [`Self::new_with_disclosure`] builds the production default.
     pub async fn new_with_format(
         enroll_current_user: bool,
         rate_limit_max: u32,
         format: PixelFormat,
+    ) -> Self {
+        Self::build(
+            enroll_current_user,
+            rate_limit_max,
+            format,
+            ReasonDisclosure::AllPeers,
+        )
+        .await
+    }
+
+    /// Builds the fixture with an explicit reason-disclosure policy (GitHub #573).
+    pub async fn new_with_disclosure(
+        enroll_current_user: bool,
+        rate_limit_max: u32,
+        disclosure: ReasonDisclosure,
+    ) -> Self {
+        Self::build(
+            enroll_current_user,
+            rate_limit_max,
+            PixelFormat::Rgb24,
+            disclosure,
+        )
+        .await
+    }
+
+    async fn build(
+        enroll_current_user: bool,
+        rate_limit_max: u32,
+        format: PixelFormat,
+        disclosure: ReasonDisclosure,
     ) -> Self {
         let _ = tracing_subscriber::fmt().with_test_writer().try_init();
 
@@ -187,11 +219,10 @@ impl TestPipelineFixture {
             logind_sessions_dir: std::path::PathBuf::from("/run/systemd/sessions"),
         };
 
-        let dispatcher = Arc::new(ConnectionDispatcher::with_pipeline(
-            disp_config,
-            health.clone(),
-            components,
-        ));
+        let dispatcher = Arc::new(
+            ConnectionDispatcher::with_pipeline(disp_config, health.clone(), components)
+                .with_reason_disclosure(disclosure),
+        );
 
         Self {
             dispatcher,
@@ -975,4 +1006,52 @@ async fn test_147_k_consecutive_live_frames_allow_within_budget() {
         elapsed <= Duration::from_millis(soos_daemon::pipeline::DECISION_BUDGET_MS),
         "consensus must be reached within DECISION_BUDGET_MS, took {elapsed:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// GitHub #573 (review finding PROT-01): no PAD-versus-match oracle on the wire
+// ---------------------------------------------------------------------------
+
+async fn auth_once(fixture: &TestPipelineFixture, tag: u8) -> soos_protocol::types::Response {
+    let listener = fixture.start_listener();
+    let disp = fixture.dispatcher.clone();
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            let _ = disp.handle_connection(stream).await;
+        }
+    });
+    send_req(&fixture.sock_path, auth_request(fixture.current_uid, tag)).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_573_non_root_peer_cannot_tell_a_pad_rejection_from_a_non_match() {
+    if fixture_uid_is_root() {
+        return;
+    }
+    // A presentation attack rejected by the PAD gate.
+    let spoof = TestPipelineFixture::new_with_disclosure(true, 5, ReasonDisclosure::RootOnly).await;
+    spoof
+        .pad
+        .set_result(PadResult::spoof(0.04, AttackType::PrintPhoto));
+    let spoof_resp = auth_once(&spoof, 173).await;
+
+    assert_eq!(spoof_resp.verdict, Verdict::Deny);
+    assert_eq!(
+        spoof_resp.reason_class,
+        ReasonClass::ScoreBelowThreshold,
+        "a non-root peer receives a PAD rejection as a non-match"
+    );
+    assert_ne!(spoof_resp.reason_class, ReasonClass::PadFailed);
+    // A genuine non-match is `(Deny, ScoreBelowThreshold)` (LKS10 and the matcher), so the
+    // spoof reply is byte-for-byte the reply of a face that simply did not match.
+    let root_view = disclosed_reason(ReasonDisclosure::RootOnly, 0, ReasonClass::PadFailed);
+    assert_eq!(
+        root_view,
+        ReasonClass::PadFailed,
+        "root keeps the detail for diagnostics"
+    );
+}
+
+fn fixture_uid_is_root() -> bool {
+    nix::unistd::getuid().is_root()
 }
