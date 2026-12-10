@@ -57,9 +57,9 @@ logging is initialized; a warning names the key, never its value.
 | Key | Type | Default | Validation / notes |
 |---|---|---|---|
 | `socket_path` | path | `/run/soos/daemon.sock` | Must be a file name directly inside `socket_dir` (`SocketConfig::validate`, a startup error otherwise; GitHub #315): the stale-node checks resolve its file name relative to `socket_dir`; a stale symlink or non-socket node is refused. |
-| `socket_dir` | path | `/run/soos` | Validated at bind time: not a symlink, not world-writable; when `enforce_root_owner`, owned by root and, when `socket_group` is set, by that group (`socket::validate_directory_group`, GitHub #315). Under systemd it is created by `RuntimeDirectory=soos` with the unit's `Group=soos`. |
+| `socket_dir` | path | `/run/soos` | Validated at bind time: not a symlink, not writable by group or others unless the sticky bit is set (anyone who can write it could rename the socket and answer `pam_soos.so` in the daemon's place, GitHub #513); when `enforce_root_owner`, owned by root and, when `socket_group` is set, by that group (`socket::validate_directory_group`, GitHub #315). Under systemd it is created by `RuntimeDirectory=soos` with the unit's `Group=soos`. |
 | `socket_mode` | integer | `0o660` | Permission bits applied with `fchmodat`. Write it as a TOML octal literal (`0o660`). It must never grant world access (AGENTS.md prohibits `0666`); keep `0o660`. |
-| `enforce_root_owner` | bool | `true` | Require `socket_dir` to be owned by UID 0. Only test harnesses disable it. |
+| `enforce_root_owner` | bool | `true` | Require `socket_dir` to be owned by UID 0. `false` is refused unless `[pipeline] use_mock_camera = true` (test harnesses only, GitHub #513), like `enforce_active_session`. |
 | `socket_group` | string | `"soos"` | Group given to the socket node (`fchownat`); members of this group may connect. |
 
 ### 1.3 `[dispatcher]`

@@ -3694,3 +3694,11 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | PRH1 | A non-local `PAM_RHOST` (IPv4, IPv6, host name) yields `PAM_IGNORE` with no daemon connection and no conversation message | `crates/pam/tests/remote_host_tests.rs` (`test_562_remote_host_is_ignored_silently_without_contacting_the_daemon`) | ✅ Verified |
 | PRH2 | An absent, empty or loopback `PAM_RHOST` still reaches the daemon and its verdict | `crates/pam/tests/remote_host_tests.rs` (`test_562_local_or_absent_rhost_still_reaches_the_daemon`) | ✅ Verified |
 | PRH3 | `is_remote_host` treats any non-empty value other than `localhost`, `127.0.0.1` and `::1` (non-UTF-8 included) as remote | `crates/pam/tests/remote_host_tests.rs` (`test_562_remote_host_classification`) | ✅ Verified |
+
+## Component: `socket-dir-mode` (GitHub #513, review finding DIPCB-01; branch `fix/daemon-socket-dir-mode`, walkthrough 308)
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| SDM1 | A socket directory writable by group or others without the sticky bit is refused at bind time | `crates/daemon/tests/socket_dir_mode_tests.rs` (`test_513_group_or_other_writable_directory_is_refused`) | ✅ Verified |
+| SDM2 | Private (`0700`, `0750`, `0755`) and sticky (`1770`, `1777`) directories are accepted | `crates/daemon/tests/socket_dir_mode_tests.rs` (`test_513_private_and_sticky_directories_are_accepted`) | ✅ Verified |
+| SDM3 | `[socket] enforce_root_owner = false` is a configuration error unless `use_mock_camera = true` | `crates/daemon/tests/socket_dir_mode_tests.rs` (`test_513_enforce_root_owner_false_needs_the_mock_camera`) | ✅ Verified |
