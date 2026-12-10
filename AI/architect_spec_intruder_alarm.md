@@ -1,0 +1,1209 @@
+## Architect Spec — Intruder Alarm (GitHub #743), revision 2
+
+Status: Phase 1, revision 2 (2026-12-10). It answers the plan evaluation
+(`AI/plan_evaluator_report.md`, findings F1 to F16) and includes the binding owner answers of
+2026-12-10. English only. Consumers: plan-evaluator, tester-agent, auditor-agent, developer-agent.
+
+The owner-facing scope is unchanged. Delivery is split into **three PRs**, accepted from finding F8:
+
+| Part | Branch (proposal) | Content | Depends on |
+|---|---|---|---|
+| **1a** | `fix/remote-journalctl-nixos` | `journalctl` candidate list; lock-screen programs re-resolved during a run; NixOS module option for a stable lock-screen path; automated single-typo fixture test; host evidence E1/E3. Fixes the failed-password alerts on NixOS today. | — |
+| **1b** | `feat/intruder-alarm` (this branch) | crate `soos-intruder`, engine, config keys, status route, `soos-gui` switch, stop through ring stop, push notice, ADR | 1a |
+| **1c** | `feat/intruder-alarm-phone` | phone arm route, `IntruderDisarm` passkey purpose and disarm routes, phone card | 1b |
+| PR 2 / PR 3 | later | screen vignette (PR 2), Lenovo Legion ITE RGB (PR 3) | 1b; §S is the seam |
+
+Each part has its own test contract, matrix rows and doc list. Part 0 is shared.
+
+---
+
+## Part 0 — Shared
+
+### 0.1 Owner decisions (binding)
+
+| # | Decision (2026-12-10) |
+|---|---|
+| D1 | A switch on the PC arms the alarm. While it is armed, the **threshold**-th failed password on the **lock screen only** (source class `lock_screen`; never `sudo`, `login` or `other`) makes the PC ring at **100 %** for **30 s**, or until the session is unlocked, whichever comes first. The count starts when the session is locked. |
+| D2 | A successful unlock resets the count. Attempts refused while `pam_faillock` locked the account also count. |
+| D3 | It re-arms: after the 30 s, `threshold` more failures while still locked ring again. |
+| D4 | Threshold: default 3, range **1..=10** (Q6). Alarm volume 100 %, independent of the find-my-PC default of 60 % (#741). |
+| D5 | Arm and disarm from the PC (`soos-gui`) and from the phone card. A phone arm needs only a signed-in caller. A phone disarm needs a fresh user-verified passkey assertion with its own purpose. Stopping a ringing alarm needs only an authenticated caller. |
+| D6 | The phone gets a push notification when the alarm fires. |
+| Q1 | A **partial count** (below the threshold) **expires after 10 minutes without a new lock-screen failure**. This guards against the stuck lock flag of #706. Failures that arrive less than 10 minutes apart still reach the threshold. |
+| Q2 | Lid close and suspend stay out of scope (documented limit). |
+| Q3 | The NixOS module provides a stable root-owned path for the owner's quickshell locker, so that `lock_screen_programs` can name it. |
+| Q4 | `JOURNALCTL_PATH` is fixed with a fixed list of root-owned candidates. The migration of `test_rmc_s24_journal_reader_is_spawned_safely` is authorized. |
+| Q5 | An intruder alarm takes over a find-my-PC ring that is already playing. |
+| Q7 | Arming is allowed while the kill switch `/etc/soos/disabled` is present. The alarm stays inert, and the card and the GUI say so. |
+| Q8 | With `push_previews = "generic"` the notice uses the generic text and does not name the alarm. |
+| Q9 | The ×3 strobe is kept on the edges of the screen vignette (about 8.3 Hz inside a burst). The photosensitivity limit is recorded. The centre of the screen stays clear. |
+| Q10 | The vignette targets the owner's quickshell locker (exact strobe, documented QML snippet). hyprlock gets an approximation. Other lockers get no vignette. |
+| D7 | Lights (PR 2/3) follow the "strobe ×3" pattern. The screen part is a red **vignette** (red edges fading toward a transparent centre), drawn by the locker itself. |
+
+### 0.2 Facts established by reading the code and the host
+
+- **F-a.** `journal.rs:38` sets `JOURNALCTL_PATH = "/usr/bin/journalctl"`, and the only spawn is at
+  `:911`. The owner's NixOS host has `/run/current-system/sw/bin/journalctl` (systemd 260) and no
+  `/usr/bin/journalctl`, so the alerts follower is `unavailable / journal_reader_failed` there.
+- **F-b.** The owner's locker is not hyprlock. hypridle `lock_cmd` and `before_sleep_cmd` run a script
+  that calls `quickshell ipc … mono-lock-scene … lock lock` (user unit `mono-lock.service`). The scene
+  authenticates through PAM service `hyprlock` (in `LOCK_SCREEN_SERVICES`) and sets `LockedHint`
+  asynchronously through `busctl` (`mono-lock-scene/shell.qml:277`).
+- **F-c.** The journal lines of one wrong password on that lock screen are:
+  1. `pam_unix(hyprlock:auth): authentication failure; …`, with `_UID=1000`,
+     `_EXE=/nix/store/<hash>-quickshell-wrapped-0.3.1/bin/.quickshell-wrapped`;
+  2. `password check failed for user (belzebuth)` from `unix_chkpwd`, with `_UID=0`, no `_EXE`, no
+     `_COMM`;
+  3. the same message with `_UID=1000`, `_COMM=unix_chkpwd`, no `_EXE`.
+
+  The first line is trusted only when its `_EXE` is in the resolved lock-screen list
+  (`line_trust`, `journal.rs:681`). The store path changes with every quickshell upgrade.
+- **F-d.** `resolve_lock_screen_programs` runs **once per service start**
+  (`AlertsRuntime::setup`, `alerts.rs:945`). Only the coverage is re-evaluated at each follower start
+  (`:1444`). After a quickshell upgrade the old store path still exists, so coverage stays
+  `Monitored` while the new locker's `_EXE` is untrusted. That case is silent and stale today.
+- **F-e.** `Correlator::resolve` (`alerts.rs:123`) maps a root-side check with no root-side anchor to
+  `SourceClass::Other`, and an owner-side check with no owner-side anchor to nothing.
+- **F-f.** The alerts live sink exists only when push is active, and `record` gates on
+  `live_sink.is_some()` (`alerts.rs:1148`). `is_pushable` excludes the replay. Each kept attempt is
+  delivered individually.
+- **F-g.** `ring_wiring` (`main.rs:692`) returns `None` when `XDG_RUNTIME_DIR` is unusable, so
+  `ring = true` does **not** guarantee a `RingRuntime`.
+- **F-h.** Read routes accept `Sec-Fetch-Site` absent, `same-origin` or `none`
+  (`routes.rs:479`).
+- **F-i.** The forbid-unsafe list holds **17** crates today (`tests/invariants/src/lib.rs:659`). The
+  project-facts file says 16; that is drift. `test_rmc_s4_remote_is_a_leaf_crate` allows only
+  `soos-protocol`, `soos-push-protocol` and `soos-ring` as soos dependencies of `soos-remote`.
+- **F-j.** `soos-remote` is about 69,500 lines with tests, far past the 20,000-line split line
+  (AGENTS.md, #671). New domain logic goes into a new crate (§1b.1).
+- **F-k.** `soos-gui` keeps `remote.toml` keys off-only (`feature_control.rs` module doc), and
+  `REMOTE_KEY_NAMES` is in `feature_control.rs:388`. The GUI may run as root
+  (`FeaturePaths::running_as_root`). The GUI tests build `RemoteKeys` and `FeatureSnapshot` with
+  exhaustive struct literals, so this spec keeps both structs unchanged (§1b.9).
+- **F-l.** The activity push tests build `ActivityNotice` with exhaustive literals
+  (`activity_push_tests.rs:34`, `:192`), so this spec keeps `ActivityNotice` unchanged and carries the
+  alarm counts in a separate struct (§1b.8).
+
+---
+
+## Part 1a — `journalctl` on NixOS and a stable lock-screen path
+
+### 1a.1 Scope
+
+Files: `crates/remote/src/journal.rs`, `crates/remote/src/alerts.rs`, `crates/remote/src/lib.rs`,
+`nix/module.nix`, tests, docs. No new crate and no new route. Owner-visible effect: on NixOS,
+`password_alerts = true` works, and the owner can name a lock-screen program that survives upgrades.
+
+### 1a.2 `journalctl` candidates (F-a, Q4)
+
+```rust
+/// The FHS candidate; kept as the first entry (its value is pinned by existing tests).
+pub const JOURNALCTL_PATH: &str = "/usr/bin/journalctl";
+/// Fixed, ordered candidates. No PATH lookup, never a user-supplied path.
+pub const JOURNALCTL_CANDIDATES: [&str; 2] = [JOURNALCTL_PATH, "/run/current-system/sw/bin/journalctl"];
+
+/// Pure over the filesystem: the first candidate that `std::fs::metadata` (symlinks followed)
+/// shows as a regular file, owned by `required_uid`, without group or other write bits, with an
+/// execute bit. The rule is the one of `soos_ring::tools::accept_candidate`, reimplemented here
+/// (about 15 lines; no dependency on `soos-ring` internals).
+pub fn resolve_journalctl(candidates: &[&str], required_uid: u32) -> Option<PathBuf>;
+```
+
+- `spawn_journalctl` resolves on every call with `required_uid = 0`. When nothing resolves the
+  result is `JournalError::NotFound`.
+- There is still exactly one `Command::new(` in `journal.rs`. Its argument is the local `program`
+  binding returned by `resolve_journalctl(&JOURNALCTL_CANDIDATES, 0)`. Everything else is unchanged:
+  `env_clear`, `current_dir("/")`, stdio, `kill_on_drop(true)`, argv.
+- Out of scope: the follow match `_EXE=/usr/bin/su` and `UNIX_CHKPWD_PATHS` / `SETUID_AUTH_PROGRAMS`
+  stay FHS paths. On NixOS the `sudo` and `su` classes stay partly unseen. This is recorded in the
+  REMOTE_COMPANION section "Residual limitations". It does not affect the lock-screen class (F-c).
+
+### 1a.3 Lock-screen programs re-resolved during a run (F-d, F3)
+
+New constants in `lib.rs`:
+
+```rust
+/// Interval between re-resolutions of `lock_screen_programs` inside a follower run.
+pub const LOCK_SCREEN_RERESOLVE_MS: u64 = 10_000;
+/// Canonical targets remembered per configured entry (the current one included).
+pub const MAX_CANONICAL_HISTORY: usize = 3;
+/// Upper bound of the trusted list: raw entries plus their remembered targets.
+pub const MAX_TRUSTED_LOCK_SCREEN_EXES: usize = MAX_LOCK_SCREEN_PROGRAMS * (1 + MAX_CANONICAL_HISTORY); // 16
+```
+
+New pure function in `alerts.rs`. `resolve_lock_screen_programs` is kept unchanged for its
+existing tests.
+
+```rust
+/// Each configured entry (at most MAX_LOCK_SCREEN_PROGRAMS) is pushed raw. Then come its current
+/// canonical target (when it is a usable regular file) and the targets remembered for it in
+/// `previous`, newest first, deduplicated, at most MAX_CANONICAL_HISTORY per entry. A remembered
+/// target that is no longer a usable regular file is dropped. The result length is at most
+/// MAX_TRUSTED_LOCK_SCREEN_EXES.
+pub fn reresolve_lock_screen_programs(configured: &[String], previous: &LockScreenHistory) -> (Vec<String>, LockScreenHistory);
+pub struct LockScreenHistory { /* per configured index: VecDeque<String>, bounded */ }
+```
+
+Behaviour:
+- Data flow (R2): `run_follower(runtime, source, context, configured: Vec<String>)` is a
+  `pub(crate)` signature change. Its single caller (`server.rs:1141`) passes
+  `AlertSettings.lock_screen_programs`, the raw configured list. `TrustContext` itself holds only the
+  resolved list and is unchanged.
+- The `LockScreenHistory` is a local of `run_follower`, declared **outside** its restart loop, so
+  remembered targets survive follower restarts. A service restart starts it empty.
+- At each follower start (before `follow`), it re-resolves the list. During a run, it re-resolves at
+  the first idle tick or line once `LOCK_SCREEN_RERESOLVE_MS` has passed since the last
+  re-resolution. For a line, the re-resolution runs **before** that line is classified, so the line
+  that crosses the boundary is already judged against the new list. It replaces
+  `TrustContext.lock_screen_programs` (struct unchanged) and recomputes the coverage.
+- The effective interval is **10 to 12 s**. The check runs only when a line arrives or at an idle
+  tick, and the idle tick is `JOURNAL_IDLE_TICK_MS` = 2 s.
+- Coverage (R3) is `Monitored` only while the **current** target of at least one configured entry
+  exists. That means a configured raw entry that is itself a usable regular file, or whose
+  canonical target is one. Remembered history targets keep their trust for classification but never
+  make the coverage `Monitored`. A removed NixOS option whose old store path is not yet collected
+  therefore shows `lock_screen_not_monitored`.
+- `lock_screen_coverage` bounds its iteration with `MAX_TRUSTED_LOCK_SCREEN_EXES` (today
+  `MAX_LOCK_SCREEN_PROGRAMS * 2`).
+- Result after a `nixos-rebuild` that changes quickshell:
+  - within 10 s, the new store path is trusted through the stable symlink (§1a.4);
+  - the locker still running the **old** binary stays trusted until its store path is
+    garbage-collected or 3 newer targets have been seen;
+  - **no restart** of `soos-remote` or `mono-lock.service` is needed.
+- The silent case (a locker whose binary is in no configured entry) stays undetectable by design. It
+  is documented, and covered on the owner's host by E3.
+
+### 1a.4 NixOS option for a stable path (Q3)
+
+`nix/module.nix`, under `services.soos.remote`:
+
+```nix
+lockScreenPrograms = lib.mkOption {
+  type = lib.types.attrsOf lib.types.path;
+  default = { };
+  example = lib.literalExpression ''{ quickshell = "''${myQuickshell}/bin/.quickshell-wrapped"; }'';
+  description = ''
+    Lock-screen executables exposed at the stable root-owned path
+    /etc/soos/lock-screen/<name> (a symbolic link into the store, updated by every rebuild).
+    List that path in lock_screen_programs of remote.toml; soos-remote re-resolves it every
+    10 s, so an upgrade needs no restart. Names: [a-z0-9][a-z0-9-]{0,31}.
+  '';
+};
+```
+
+Config:
+- `environment.etc = lib.mapAttrs' (name: path: lib.nameValuePair "soos/lock-screen/${name}" { source = path; }) cfg.remote.lockScreenPrograms;`
+- `assertions` checks each name with `builtins.match "[a-z0-9][a-z0-9-]{0,31}"`. It is gated on
+  `cfg.enable` like every option (not on `cfg.remote.enable`; the path is harmless without the
+  companion).
+
+The option takes a path from the owner's configuration, because the owner's quickshell is not
+necessarily `pkgs.quickshell`. `/etc/soos/disabled` (the kill switch) is never managed by this option.
+
+Owner recipe (Docs):
+- `services.soos.remote.lockScreenPrograms.quickshell = "${<the quickshell package used by mono-lock>}/bin/.quickshell-wrapped";`
+- in `remote.toml`: `password_alerts = true` and
+  `lock_screen_programs = ["/etc/soos/lock-screen/quickshell"]`.
+- canonical resolution follows `/etc/soos/lock-screen/quickshell → /etc/static/… → /nix/store/…`.
+
+### 1a.5 Test contract (1a)
+
+Unit and server tests (`crates/remote/tests/`):
+1. `journal_resolver_tests.rs`:
+   - the candidate checks, run in temp dirs with `required_uid = getuid()`;
+   - a regular file with the execute bit is accepted;
+   - refused: group-writable, other-writable, no execute bit, a directory, a dangling symlink, another
+     uid (skip when the test runs as root);
+   - a symlink to an accepted file is accepted;
+   - the first accepted candidate wins;
+   - none → `None`;
+   - `JOURNALCTL_CANDIDATES == ["/usr/bin/journalctl", "/run/current-system/sw/bin/journalctl"]`.
+2. `lock_screen_reresolve_tests.rs` (temp dirs, symlinks):
+   - re-pointing a symlink adds the new target and keeps the old one while it exists;
+   - a removed old target is dropped;
+   - a 4th target evicts the oldest;
+   - the length stays ≤ 16;
+   - the raw entry is always kept;
+   - coverage is `Monitored` while the current target exists;
+   - (R3) symlink removed or dangling while a remembered target still exists → that target stays in
+     the trusted list but coverage is `NotConfigured`; re-creating the symlink → `Monitored` again.
+3. Follower re-resolution, with a scripted `JournalSource` and paused Tokio time:
+   - a trusted line whose `_EXE` is the **new** target, arriving before `LOCK_SCREEN_RERESOLVE_MS`
+     has passed, is untrusted;
+   - a line arriving after it is trusted, without a follower restart. That line itself triggers the
+     re-resolution, which runs before it is classified (R2).
+   - After a follower restart (the scripted source ends and restarts), the old target is still
+     trusted: the history survived.
+4. **Single typo fixture (F6)**, `lock_screen_typo_fixture_tests.rs`. Labelled in its doc comment as
+   a **characterization and regression test** (R4). It may pass against today's `Correlator`, which
+   is declared and allowed. It pins the owner host's three-line pattern so that a later correlator
+   change cannot double-count or reclassify it.
+   - Feed the three F-c lines in journal order (store hash of the fixture `_EXE` listed in
+     `lock_screen_programs`), then idle ticks past `PAIR_WINDOW_US`.
+   - Assert exactly **one** `Attempt { class: LockScreen, kind: WrongPassword }`.
+   - Assert that the root-side `unix_chkpwd` check yields no `LockScreen` attempt: it resolves to
+     `Other` or is absorbed by pairing, and it is never counted as lock screen.
+   - Repeat with the three lines in each of the 6 orders: still exactly one `LockScreen` attempt.
+   - Variant with the `_EXE` not listed: zero `LockScreen` attempts.
+
+Existing tests migrated (F5). Every other assertion of each test is kept.
+- M1. `tests/invariants/src/remote_alerts_contract.rs::test_rmc_s24_journal_reader_is_spawned_safely`
+  (authorized, Q4).
+  - Replace `journal.contains("Command::new(JOURNALCTL_PATH)")` with:
+    - `journal.contains("resolve_journalctl(&JOURNALCTL_CANDIDATES, 0)")`;
+    - `journal.contains("Command::new(program)")`.
+  - Keep `pub const JOURNALCTL_PATH: &str = "/usr/bin/journalctl";`.
+  - Add `pub const JOURNALCTL_CANDIDATES: [&str; 2] = [JOURNALCTL_PATH, "/run/current-system/sw/bin/journalctl"];`.
+  - Add (R6), on the comment-stripped code: `journal.rs` contains none of the needles
+    `var_os("PATH")`, `var("PATH")` and `"which"` (the quoted literal). A bare `PATH` is not a needle,
+    because `JOURNALCTL_PATH` contains it.
+  - Still exactly one `Command::new(` in the crate's spawn files (the `soos-ring` spawns live in
+    another crate).
+- M2. `crates/remote/tests/journal_process_tests.rs:180`
+  (`test_rmc_alerts_journalctl_source_kills_child_on_drop`).
+  - Skip condition `!Path::new(JOURNALCTL_PATH).exists()` → `resolve_journalctl(&JOURNALCTL_CANDIDATES, 0).is_none()`.
+  - The test now runs on NixOS instead of skipping. This is a strengthening of an existing test; the
+    owner confirmed on 2026-12-10 that the Q4 authorization covers it.
+- `crates/remote/tests/journal_tests.rs:103` (`JOURNALCTL_PATH == "/usr/bin/journalctl"`) stays valid:
+  **no change**.
+
+New invariants (`tests/invariants/src/intruder_alarm_contract.rs`, module part `ia1a`):
+- `nix/module.nix` contains `lockScreenPrograms`, `"soos/lock-screen/${name}"` and the name
+  assertion regex.
+- This static invariant `ia1a` is **the CI gate** for the option (CI has no `nix`).
+
+Module evaluation (R1), host evidence only, **not** a `cargo test`:
+- The value is a **string**, `"/run/current-system/sw/bin/sh"`. `lib.types.path` accepts an absolute
+  string, and a path literal would be refused by pure evaluation or copied into the store.
+- Exact command, run from the repository root on the owner's host:
+
+  ```sh
+  nix eval --impure --raw --expr '
+    let
+      flake = builtins.getFlake (toString ./.);
+      nixpkgs = flake.inputs.nixpkgs;
+      sys = nixpkgs.lib.nixosSystem {
+        system = "x86_64-linux";
+        modules = [ flake.nixosModules.default {
+          services.soos.enable = true;
+          services.soos.remote.lockScreenPrograms.quickshell = "/run/current-system/sw/bin/sh";
+          boot.loader.grub.enable = false; fileSystems."/".device = "none";
+          system.stateVersion = "26.05";
+        } ];
+      };
+    in sys.config.environment.etc."soos/lock-screen/quickshell".source'
+  ```
+
+- Expected output: `/run/current-system/sw/bin/sh`.
+- A second run with the name `"Bad_Name"` must fail with the module's assertion message. The
+  assertion is evaluated through `sys.config.system.build.toplevel.drvPath`, which forces the
+  assertions.
+- Optional follow-up (not in 1a): a flake `checks.x86_64-linux.lock-screen-option` output, run by
+  `nix flake check`.
+
+Evidence on the owner's host (recorded in the walkthrough):
+- E1: one real typo gives one attempt in `GET /api/alerts`.
+- E3: the follower is `active` on NixOS.
+- E4: the two `nix eval` runs above (output and refusal), copied into the walkthrough.
+
+### 1a.6 Matrix rows (prefix `ITA`)
+
+| Row | Requirement | Tests |
+|---|---|---|
+| ITA1 | `journalctl` from fixed root-owned candidates, one spawn site | 1, M1, M2 |
+| ITA2 | Lock-screen programs re-resolved every 10 s, bounded history, no restart after an upgrade | 2, 3 |
+| ITA3 | NixOS stable path `/etc/soos/lock-screen/<name>` | invariant `ia1a` (CI gate); E4 (host `nix eval`) |
+| ITA4 | One physical lock-screen typo gives exactly one lock-screen attempt; the root-side check never counts as lock screen | 4, E1 |
+
+### 1a.7 Docs (1a)
+
+- `Docs/REMOTE_COMPANION.md`:
+  - section "Failed-password alerts": the "How it works" paragraph at line 449 says "a fixed
+    `journalctl` (`/usr/bin/journalctl` or `/run/current-system/sw/bin/journalctl`, root-owned)";
+    add the NixOS recipe and the 10 s re-resolution;
+  - section "Residual limitations": `sudo`/`su` classes on NixOS.
+- `AI/DECISIONS.md`:
+  - amend ADR 2026-10-06 "Failed-Password Alerts …", which pins `/usr/bin/journalctl`;
+  - amend ADR 2026-12-02 "Journal Follower Scope … Canonical Lock-Screen Paths": once per start
+    becomes every 10 s, with history.
+- `nix/module.nix` option description; `Docs/LOCKSCREEN_WIDGET.md` (no change).
+- Walkthrough.
+
+---
+
+## Part 1b — The alarm on the PC
+
+### 1b.1 Scope and crate decision
+
+| Area | Change |
+|---|---|
+| `crates/intruder` (**new**, `soos-intruder`) | pure state machine, `Threshold`, constants, state-file codec plus bounded read and atomic write, strobe timing. Dependencies: `serde`, `serde_json`, `thiserror`, `libc` (only for `O_NOFOLLOW` and `O_CLOEXEC`). No Tokio, no soos crate. `#![forbid(unsafe_code)]`. |
+| `crates/remote` | config keys; `src/intruder.rs` (runtime and engine); `src/server/intruder_handlers.rs` (status route; the routes of 1c are added later); intruder live sink (`alerts.rs`); ring owner (`ring.rs`); audit lines; push alarm counts (`push.rs`); `main.rs` / `server.rs` wiring (dispatch lines only). |
+| `crates/gui` | new module `src/intruder_switch.rs` plus one row in the UI; `soos-intruder` dependency. |
+| `crates/ring` | unchanged |
+
+Crate granularity: this is the domain logic of a new feature, so it gets its own crate (AGENTS.md,
+#671). `soos-remote` only receives glue in new files. Dependencies go one way:
+`soos-remote → soos-intruder` and `soos-gui → soos-intruder`. The PR states the
+`cargo build --timings` critical path for `-p soos-remote -p soos-gui`, before and after.
+
+### 1b.2 Constants (single source of truth)
+
+`soos-intruder` (`lib.rs`):
+
+| Constant | Value |
+|---|---|
+| `MIN_THRESHOLD` / `DEFAULT_THRESHOLD` / `MAX_THRESHOLD` | 1 / 3 / 10 (`u8`) |
+| `ALARM_VOLUME_PERCENT` | 100 (`u8`) |
+| `ALARM_DURATION_S` | 30 (`u16`) |
+| `PARTIAL_COUNT_EXPIRY_MS` | `600_000` (Q1) |
+| `STATE_FILE_NAME` | `"remote-intruder-alarm.json"` |
+| `STATE_FILE_VERSION` | 1 |
+| `MAX_STATE_FILE_BYTES` | 256 |
+| `STROBE_FLASH_ON_MS` / `STROBE_FLASH_OFF_MS` / `STROBE_FLASHES_PER_BURST` / `STROBE_BURST_PAUSE_MS` | 60 / 60 / 3 / 400 |
+| `STROBE_PERIOD_MS` | `3 * (60 + 60) + 400` = 760 (compile-time assert) |
+
+`soos-remote` (`lib.rs`):
+- `INTRUDER_TICK_MS = 1000`: engine tick, also the state-file and logind poll.
+- `INTRUDER_REFUSED_AUDIT_MIN_INTERVAL_MS = 5000`.
+- `INTRUDER_ATTEMPT_CHANNEL = 32`.
+- `INTRUDER_ENGINE_RESTART_MS = 1000`.
+- `ENGINE_PANIC_LIMIT = 5`, `ENGINE_PANIC_WINDOW_MS = 60_000` (R7).
+- `INTRUDER_PATH = "/api/intruder-alarm"`.
+- Compile-time asserts: `ALARM_VOLUME_PERCENT` lies in `soos_ring::MIN_VOLUME_PERCENT..=MAX_VOLUME_PERCENT`,
+  and `ALARM_DURATION_S` lies in `MIN_DURATION_S..=MAX_DURATION_S`.
+- The request `RingRequest::new(ALARM_VOLUME_PERCENT.into(), ALARM_DURATION_S.into())` is built in
+  `intruder.rs` only. An `Err` there is mapped to `RingStartFailed` and cannot occur thanks to the
+  asserts; there is no `expect`.
+
+### 1b.3 Config (`config.rs`)
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IntruderConfig { pub enabled: bool, pub threshold: soos_intruder::Threshold }
+// RemoteConfig.intruder: IntruderConfig (Default: off, threshold 3)
+// RawFile: intruder_alarm: Option<bool>, intruder_alarm_threshold: Option<i64>
+```
+
+| Input | Result |
+|---|---|
+| keys absent | off, threshold 3 |
+| `intruder_alarm = true`, `password_alerts` not true | `ConfigError::IntruderAlarmRequiresPasswordAlerts` ("intruder_alarm requires password_alerts") |
+| `intruder_alarm = true`, `ring` not true | `ConfigError::IntruderAlarmRequiresRing` ("intruder_alarm requires ring") |
+| `intruder_alarm_threshold` integer outside 1..=10 (0, -1, 11) | `ConfigError::IntruderThreshold` ("intruder_alarm_threshold out of range (1..=10)") |
+| `intruder_alarm_threshold` float or string, `intruder_alarm` not a bool | `ConfigError::Syntax` (serde type error on `Option<i64>` / `Option<bool>`, F12) |
+| threshold valid, feature off | accepted, unused |
+
+Every error exits 78. Checks run after the `ring` check: password alerts first, then ring. Lock-screen
+coverage and `RingRuntime` availability are runtime states (§1b.6), not config errors.
+
+### 1b.4 `soos-intruder` API
+
+```rust
+#![forbid(unsafe_code)]
+pub struct Threshold(u8);                       // new(u64) -> Result<Self, ThresholdError>; default_threshold(); get()
+pub enum ThresholdError { OutOfRange }
+
+// ---- machine.rs (pure) ----
+pub enum LockObservation { Unknown, Locked, Unlocked }
+pub enum Phase { Watching, Triggered, Ringing }
+pub enum StopCause { Unlocked, Disarmed, KillSwitch, SessionGone }
+pub enum IgnoreReason { Disarmed, NotLocked, BeforeFloor, KillSwitch, Busy }
+pub enum FailureOutcome { Ignored(IgnoreReason), Counted { count: u8 }, Fired }
+pub enum Action { StartRing, StopRing(StopCause) }
+pub struct Step { pub action: Option<Action>, pub failure: Option<FailureOutcome>, pub expired: bool }
+
+/// Two clocks enter every input that needs time:
+/// - `now_us`: wall time (unix µs), only to compare with journal times (`floor_us`);
+/// - `mono_ms`: a monotonic reading (the engine passes `tokio::time::Instant` elapsed since the
+///   engine epoch; CLOCK_MONOTONIC, so suspend time is excluded), only for the Q1 expiry.
+pub enum Input {
+    Arm { now_us: u64, mono_ms: u64 },
+    Disarm,
+    Lock { locked: bool, now_us: u64 },
+    LockReadFailed,
+    SessionGone { now_us: u64 },
+    KillSwitch { engaged: bool, now_us: u64 },
+    LockScreenFailure { at_us: u64, now_us: u64, mono_ms: u64 },
+    Tick { mono_ms: u64 },
+    RingStarted,
+    RingStartFailed { now_us: u64 },
+    RingEnded { now_us: u64 },
+}
+
+pub struct IntruderMachine { /* armed, threshold, floor_us, count, last_counted_mono_ms, lock, phase, kill_switch, not_locked_seen */ }
+impl IntruderMachine {
+    pub fn new(threshold: Threshold, armed: bool, now_us: u64) -> Self;
+    pub fn step(&mut self, input: Input) -> Step;
+    pub fn armed(&self) -> bool; pub fn phase(&self) -> Phase; pub fn count(&self) -> u8;
+    pub fn lock(&self) -> LockObservation; pub fn kill_switch(&self) -> bool;
+    /// A lock-screen failure was ignored as NotLocked while the last observation was Unlocked,
+    /// and no Locked observation has come since (F7).
+    pub fn lock_state_not_reported(&self) -> bool;
+    /// armed && !kill_switch && (count > 0 || phase != Watching)
+    pub fn needs_lock_polling(&self) -> bool;
+}
+
+// ---- state_file.rs ---- (unchanged from revision 1)
+pub enum ArmSource { Pc, Phone }
+pub struct ArmedState { pub v: u32, pub armed: bool, pub changed_unix_ms: u64, pub by: ArmSource } // deny_unknown_fields
+pub struct FileStamp { pub dev: u64, pub ino: u64, pub len: u64, pub mtime_ns: i128 }
+pub enum StateFileError { NotRegular, WrongOwner, InsecureMode, TooLarge, Malformed, UnsafeDir, Io }
+pub fn read_state(path: &Path, uid: u32) -> Result<Option<(ArmedState, FileStamp)>, StateFileError>;
+pub fn stamp(path: &Path) -> Result<Option<FileStamp>, StateFileError>;
+pub fn write_state(path: &Path, uid: u32, armed: bool, by: ArmSource, now_unix_ms: u64) -> Result<(), StateFileError>;
+pub fn state_path_next_to(remote_toml: &Path) -> Option<PathBuf>;
+
+// ---- strobe.rs ----
+pub fn strobe_on(elapsed: Duration) -> bool;
+// p = elapsed_ms % 760; on iff p < 360 && p % 120 < 60  (on: [0,60), [120,180), [240,300))
+```
+
+State file rules:
+- `read_state` uses `O_NOFOLLOW | O_CLOEXEC`, then fstat checks: a regular file, owned by `uid`,
+  `mode & 0o077 == 0`, at most 256 bytes. It reads through `take(257)` and rejects `v != 1`.
+- `write_state` checks the parent directory (owned by `uid`, not group- or other-writable). It
+  creates a temp file with `O_EXCL | O_NOFOLLOW` and mode 0600, writes, fsyncs, renames, then fsyncs
+  the directory. On error it removes the temp file.
+- Missing file → disarmed. Unreadable → disarmed, `state_file: "unreadable"`, plus an audit line on
+  each transition.
+- Writers: `soos-remote` (1c, `by: phone`) and `soos-gui` (`by: pc`). Last rename wins.
+
+### 1b.5 Transition table (complete; unlisted pairs change nothing and return no action)
+
+Before the table, every input applies two shared rules:
+- **Clock rule (wall).** For an input with `now_us`: if `now_us < floor_us`, then `floor_us = now_us`.
+- **Expiry rule (Q1, monotonic).** For an input with `mono_ms`: if `count > 0` and
+  `mono_ms - last_counted_mono_ms >= PARTIAL_COUNT_EXPIRY_MS`, then `count = 0` and `expired = true`.
+  - The comparison uses `saturating_sub`.
+  - **Exactly 600,000 ms expires.**
+  - A failure is checked for expiry *before* it is counted. A failure arriving exactly at 600 s after
+    the previous one therefore starts at count 0 and counts as 1.
+
+| State | Input | Effect | Action / outcome |
+|---|---|---|---|
+| disarmed | `Arm` | armed; count 0; floor = now; lock Unknown; Watching; `last_counted_mono_ms = mono` | — |
+| armed | `Arm` | nothing (idempotent) | — |
+| disarmed | `LockScreenFailure` | — | `Ignored(Disarmed)` |
+| any | `KillSwitch{engaged}` | `kill_switch = engaged`, **tracked in every state, disarmed included** (F2); on engage: count 0; on release: floor = now | engage while Triggered/Ringing → `StopRing(KillSwitch)`, Watching |
+| armed Watching | `Disarm` | disarmed; count 0 | — |
+| armed Triggered/Ringing | `Disarm` | disarmed; count 0; Watching | `StopRing(Disarmed)` |
+| armed | `Lock{true}` | lock Locked; `not_locked_seen = false` | — |
+| armed | `Lock{false}` | lock Unlocked; count 0; floor = now | Triggered/Ringing → `StopRing(Unlocked)`, Watching |
+| armed | `LockReadFailed` | the previous observation is kept | — |
+| armed | `SessionGone` | lock Unknown; count 0; floor = now | Triggered/Ringing → `StopRing(SessionGone)`, Watching |
+| armed | `Tick` | expiry rule only | `expired` reported |
+| armed Watching | `LockScreenFailure` (after the expiry rule), kill switch on | — | `Ignored(KillSwitch)` |
+| … | `at_us <= floor_us` | — | `Ignored(BeforeFloor)` |
+| … | `lock != Locked` | if lock is Unlocked: `not_locked_seen = true` | `Ignored(NotLocked)` |
+| … | `count + 1 < threshold` | count += 1; `last_counted_mono_ms = mono` | `Counted{count}` |
+| … | `count + 1 >= threshold` | count 0; Triggered | `Fired`, `StartRing` |
+| armed Triggered/Ringing | `LockScreenFailure` | — (D3) | `Ignored(Busy)` |
+| Triggered | `RingStarted` | Ringing | — |
+| Triggered | `RingStartFailed` | Watching; count 0; floor = now | — |
+| Ringing | `RingEnded` | Watching; count 0; floor = now (re-arm) | — |
+
+Notes:
+- With threshold 1, the first failure fires.
+- `count` is a `u8` and stays below the threshold while Watching.
+- `needs_lock_polling` turns false once the count expires, so polling stops.
+- Failures 9 minutes apart keep the count alive and fire on the third.
+
+**F7 resolution (a locker that does not set `LockedHint`).** The `NotLocked` gate is kept, because
+D1 says "while locked". It is no longer silent:
+- `lock_state_not_reported()` becomes true after a lock-screen failure is ignored while logind says
+  "unlocked";
+- the status shows `watching: false, reason: "lock_state_not_reported"`;
+- one rate-gated audit line `intruder alarm lock state not reported`;
+- a card and GUI sentence;
+- it clears at the next `Lock{true}`.
+
+Owner host: the QML locker sets the hint asynchronously, so a typo within about 1 s of locking can be
+ignored. This race is recorded and accepted.
+
+### 1b.6 Engine (`src/intruder.rs`)
+
+`IntruderRuntime`:
+- `machine: std::sync::Mutex<IntruderMachine>`, whose poison is recovered with `into_inner`;
+- `state_path`;
+- `ring: Option<Arc<RingRuntime>>`;
+- `last_end: Mutex<Option<Duration>>`;
+- `notice_sink`;
+- audit gates;
+- `version: watch::Sender<u64>`.
+
+It is built in `serve` iff `config.intruder.enabled` and an `AlertsRuntime` exists.
+
+**Task lifetime (F16).**
+- The engine is **not** in the `supervised` JoinSet. A wrapper task loops: it runs the engine future
+  under `tokio::spawn`.
+- On `JoinError` (a panic) it writes the audit line `intruder alarm engine restarted` (rate-gated),
+  sleeps `INTRUDER_ENGINE_RESTART_MS` and runs it again. The machine state lives in the runtime and
+  survives.
+- Bound (R7): the wrapper keeps the timestamps of the last `ENGINE_PANIC_LIMIT` = 5 panics (a
+  `VecDeque`, monotonic). At the 5th panic within `ENGINE_PANIC_WINDOW_MS` = 60 000, it stops
+  restarting and sets `engine_failed` in the runtime. The status then gives `watching: false`,
+  `reason: "engine_failed"`, with one WARN audit line `intruder alarm engine failed`. An
+  intruder-owned ring is stopped (`EndReason::Shutdown`). A service restart clears it.
+- Why a visible state and not ending `serve`: ending `serve` would turn a bug in an optional feature
+  into a restart loop of the whole companion (`Restart=on-failure` every 5 s), taking down lock,
+  unlock, alerts and push with it. The status, the card and the GUI already exist to show an inert
+  alarm honestly.
+- The engine returns only when `closing` is raised. Before returning, it stops an intruder-owned
+  ring with `EndReason::Shutdown`.
+- The wrapper never ends `serve`.
+
+**Inputs.**
+- Attempt channel (bounded `INTRUDER_ATTEMPT_CHANNEL`, `try_send`; a full channel drops the attempt
+  with a rate-gated audit line). Per attempt:
+  1. skip when disarmed;
+  2. feed `KillSwitch` from `kill_switch_engaged()`;
+  3. when `lock != Locked`, do one fresh logind read and feed `Lock`, `LockReadFailed` or
+     `SessionGone`;
+  4. feed `LockScreenFailure`.
+- Tick (`INTRUDER_TICK_MS`):
+  1. stat the state file; when the stamp changed, read it and feed `Arm`/`Disarm`, with the audit line
+     `source=pc` when `by == Pc`;
+  2. feed `KillSwitch`;
+  3. feed `Tick{mono}`;
+  4. when `needs_lock_polling()`, do a fresh read;
+  5. ring-end detection (below);
+  6. apply actions; bump `version`.
+
+**Ring-end detection (F10).** While the machine is Triggered or Ringing, it receives `RingEnded` when
+any of these holds:
+- `ring.owner() != Some(Intruder)`;
+- `control.phase() == Idle`;
+
+Missing an `Idle` between a stop and a new find start is therefore impossible: the owner changed.
+The `since_last_end()` comparison of revision 2 is **dropped** (R5). It was wrong, because a recent
+previous end hides a new one, and it was redundant: the owner check and the `Idle` check suffice
+(test 23).
+
+**Trigger** (the only ring start without a passkey; it exists only in `intruder.rs`):
+1. Audit `intruder alarm triggered` (WARN).
+2. With no `RingRuntime` (F-g, F9): feed `RingStartFailed` and note the push `silent`. Status reason
+   `ring_unavailable`.
+3. Otherwise take `ring.start_lock()`. **All owner changes happen under it** (F10):
+   - if the phase is not `Idle` and the owner is `Find`: `ring.abort_watcher()`, `stop_and_wait` in
+     `spawn_blocking` (≤ `STOP_DEADLINE_MS`), audit `intruder alarm preempted find ring` (Q5);
+   - `ring.set_owner(Some(Intruder))`;
+   - `spawn_blocking(control.start(request))`;
+   - `Ok` → `RingStarted`, audit `intruder alarm ring started`, note push `alarms: 1`;
+   - `Err` → `set_owner(None)`, `RingStartFailed`, audit `intruder alarm ring failed`, note push
+     `silent: 1`.
+4. Stops from machine actions take `start_lock` too:
+   - `StopRing(cause)` → `control.stop(EndReason::{Unlocked|Stopped|KillSwitch|SessionGone})`, only
+     when `owner == Intruder`;
+   - `owner` is cleared (compare-then-clear) by whoever observes `Idle` under the lock.
+
+`RingRuntime` changes (`ring.rs`):
+- `owner: Mutex<Option<RingOwner>>`, with `pub enum RingOwner { Find, Intruder }`;
+- `set_owner` and `owner()`;
+- `ring_handlers::run_start` sets `Find` under its existing `start_lock`;
+- the find watcher clears `Find` (compare-then-clear) on exit.
+
+A find start during an intruder ring gets `409 already_ringing` through the existing precheck.
+`GET /api/ring` and `/api/ring/stop` are **unchanged**. A stop of the intruder ring through
+`/api/ring/stop` leads to `RingEnded`: the alarm re-arms and stays armed (D5).
+
+**Live sink (F-f).**
+- `AlertsRuntime::setup` gains `intruder_sink: Option<LiveAttemptSink>` next to the existing push
+  sink (signature `pub(crate)`; no external test calls it).
+- `record` collects live attempts iff at least one sink is present, under the unchanged
+  `is_pushable` rule. `deliver_live` calls both sinks outside the mutex.
+- The intruder sink forwards `class == LockScreen` attempts (both kinds) with `try_send`.
+- Push behaviour is unchanged.
+
+**Kill switch (Q7).**
+- While it is engaged, failures never count and an intruder ring stops within one tick.
+- Arming is allowed: the GUI in 1b, and the phone `200 armed` in 1c.
+- Status: `watching: false, reason: "kill_switch"`.
+- Disarming always works.
+
+### 1b.7 Status route `GET|HEAD /api/intruder-alarm`
+
+Read-route rules: authenticated before routing; `Sec-Fetch-Site` absent, `same-origin` or `none`
+(F13); `Route::IntruderAlarm` is added to `check_read_fetch_metadata`.
+
+```json
+{ "enabled": true, "armed": true, "watching": true, "reason": null,
+  "state": "disarmed|watching|triggered|ringing", "count": 0, "threshold": 3,
+  "remaining_s": null, "state_file": "ok|unreadable" }
+```
+
+Reasons when `watching` is false while armed, first match wins (exactly one, `null` iff `watching`):
+1. `engine_failed` (R7)
+2. `kill_switch`
+3. `ring_unavailable` (no `RingRuntime`)
+4. `alerts_unavailable` (alerts `unavailable`)
+5. `alerts_starting`
+6. `lock_screen_not_monitored` (coverage `NotConfigured`)
+7. `lock_state_not_reported` (§1b.5)
+
+Other fields:
+- `enabled == false` → `{"enabled": false, "armed": false, "watching": false, "reason": null, "state": "disarmed", "count": 0, "threshold": <t>, "remaining_s": null, "state_file": "ok"}`.
+- `remaining_s` is non-null only while `ringing` (`RingPhase::Ringing{remaining}`, rounded up).
+- The JSON carries no account, no time and no source.
+
+### 1b.8 Push (D6, Q8)
+
+`ActivityNotice` is **unchanged** (F-l). New `pub struct AlarmNotice { pub alarms: u32, pub silent: u32 }`
+with a saturating `merge` and `is_empty`.
+
+- `PushRuntime::note_alarm(AlarmNotice)` merges into a pending alarm notice.
+- The dispatcher sends one **activity** message (same topic, same 60 s spacing, same subscriptions)
+  built from the pending `ActivityNotice` and `AlarmNotice` together.
+- New `activity_payload_with(notice, alarm, previews, rp_id)`. The existing
+  `activity_payload(notice, previews, rp_id)` stays and equals
+  `activity_payload_with(notice, &AlarmNotice::default(), ..)` (test).
+- Payload fields `intruder_alarms` and `intruder_alarms_silent` are added (additive,
+  `PAYLOAD_VERSION` 1). No JS or Android consumer reads them.
+- Detailed sentences come **before** the existing ones:
+  - `1` → `Intruder alarm: the PC rang after wrong passwords on its lock screen`;
+  - `n` → `{n} intruder alarms on the PC after wrong passwords on its lock screen`;
+  - silent `1` → `Intruder alarm triggered, but the PC could not ring`;
+  - silent `n` → `{n} intruder alarms triggered, but the PC could not ring`.
+- Generic previews: `Update from your PC` / `Open soos for details`, no mention of the alarm (Q8).
+- Bound: plaintext ≤ `MAX_PUSH_PLAINTEXT_BYTES` with every counter at `u32::MAX`.
+- Sent only when push is active. The regular failed-password alert pushes continue unchanged.
+
+### 1b.9 `soos-gui` switch (F11)
+
+- New module `crates/gui/src/intruder_switch.rs`. `RemoteKeys`, `FeatureSnapshot`,
+  `REMOTE_KEY_NAMES` and `RemoteSwitch` are **unchanged**.
+- `pub struct IntruderSnapshot { pub feature_on: bool, pub threshold: u8, pub armed: Option<bool> /* None = unreadable */ }`.
+- `pub fn probe_intruder(remote_toml: &Path, uid: u32) -> Option<IntruderSnapshot>`:
+  - reads `remote.toml` through the existing bounded `read_user_file_bounded`;
+  - `intruder_alarm` true gives `feature_on`;
+  - threshold invalid or absent → 3;
+  - `soos_intruder::read_state(state_path_next_to(..), uid)`;
+  - `None` when `remote.toml` is missing or invalid.
+- A new variant `FeatureAction::SetIntruderAlarm(bool)` (not privileged) runs off the UI thread
+  through the existing `FeatureRunner`: `write_state(.., by: Pc, now)`. It never touches
+  `remote.toml`; no GUI path turns `intruder_alarm` on (or off).
+- **Root (F11).** When `running_as_root`, the row is shown disabled with the text
+  `Run soos-gui as your own user to arm the intruder alarm.` No write happens; root's own state file
+  is never created.
+- Row `Intruder alarm`, shown when `feature_on`. Subtitles:
+  - off: `Rings at full volume after {n} wrong passwords on the lock screen.`;
+  - on: `Armed. Disarm it here or from your phone.`;
+  - unreadable: `The saved setting could not be read; it is treated as off.`;
+  - on with the kill switch: `Armed, but soos is turned off on this PC (/etc/soos/disabled).`;
+  - `engine_failed` (R7) is not visible to the GUI, which reads only files and never calls the service; the phone card shows it, and the audit line records it;
+  - write failure: `Could not save the setting.`
+- Turning the switch off while the alarm rings stops it within one tick. This is the local stop when
+  #706 hides the unlock.
+
+### 1b.10 Audit lines (`audit.rs`; fixed text; never an account, a typed text, a volume or a device)
+
+| Function | Level | Text |
+|---|---|---|
+| `intruder_alarm_armed(source, path)` | INFO | `intruder alarm armed source=pc` or `source=phone path=tailnet\|funnel` (1c) |
+| `intruder_alarm_disarmed(source, path, credential)` | INFO | `… source=pc` or `… source=phone path=… credential=…` (1c) |
+| `intruder_alarm_triggered()` | WARN | `intruder alarm triggered` |
+| `intruder_alarm_ring_started()` / `_ring_failed()` / `_ring_ended()` | INFO / WARN / INFO | fixed |
+| `intruder_alarm_preempted_find_ring()` | INFO | fixed |
+| `intruder_alarm_state_unreadable()` | WARN | once per transition |
+| `intruder_alarm_lock_state_not_reported()` | WARN | rate-gated |
+| `intruder_alarm_attempt_dropped()` / `_engine_restarted()` | WARN | rate-gated |
+| `intruder_alarm_engine_failed()` | WARN | once (R7) |
+| `intruder_alarm_refused(path)` | INFO | rate-gated (1c) |
+
+### 1b.11 Test contract (1b)
+
+Timing rule (F14): every engine and server test uses a **scripted `RingControl` double** (phases
+driven by the test) and **paused Tokio time** (`tokio::time::pause`/`advance`). The real `soos-ring`
+supervisor with `mock-audio` appears only in test 27 (restore check, bounded real time). No 30 s
+sleep anywhere.
+
+`crates/intruder/tests/`:
+1. Threshold: 0 and 11 are refused; 1, 3 and 10 are accepted; the default is 3.
+2. Fires on the 3rd failure while locked (`Counted 1`, `Counted 2`, `Fired`, `StartRing`).
+   Threshold 1 fires on the first.
+3. Unlock resets the count; a late attempt with `at_us <= floor` is `BeforeFloor`.
+4. `NotLocked`:
+   - lock Unknown → ignored without the flag;
+   - lock Unlocked → ignored and `lock_state_not_reported()` becomes true;
+   - `Lock{true}` clears the flag;
+   - `LockReadFailed` keeps Locked.
+5. Re-arm: during the ring → `Busy`; after `RingEnded`, a new threshold fires. `RingStartFailed`
+   re-arms.
+6. Stop causes: disarm, unlock, kill switch and session gone each give the exact `StopCause`.
+7. Kill switch in every state (F2):
+   - engage while disarmed, `Arm`, 3 failures → all `Ignored(KillSwitch)`, no `StartRing`;
+   - release → floor moves; the next 3 failures fire;
+   - disarm under the kill switch works.
+8. Expiry (Q1, F1), with the monotonic clock only:
+   - 2 failures, a `Tick` at +599,999 ms → count 2;
+   - a `Tick` at +600,000 → count 0 and `expired`;
+   - a failure at exactly +600,000 after the previous one → `Counted 1`;
+   - 3 failures spaced 540,000 ms apart → `Fired`;
+   - a backward wall clock step does not expire a count; a forward wall clock step of 1 h does not
+     either (only `mono_ms` matters);
+   - `needs_lock_polling` becomes false after expiry.
+9. Clock rule: a backward `now_us` lowers the floor; a forward one changes nothing.
+10. `needs_lock_polling` truth table: kill switch false, armed, count or phase.
+11. Proptest over any input sequence:
+    - `count < threshold` while Watching;
+    - at most one `StartRing` between two `RingEnded`/`RingStartFailed`;
+    - no `StopRing` while Watching;
+    - nothing counts while the kill switch is on;
+    - no `StartRing` while disarmed.
+12. State file:
+    - round-trip;
+    - missing → `None`;
+    - refused: symlink, FIFO, wrong uid (skip as root), mode 0640, 257 bytes, an unknown field,
+      `v: 2`, bad JSON;
+    - a write creates mode 0600;
+    - a group-writable directory → `UnsafeDir`;
+    - no temp file is left after a failed write.
+13. Strobe (F4):
+    - `STROBE_PERIOD_MS == 760`;
+    - **on** at 0, 59, 120, 179, 240, 299, 760, 1000 (= 240 in the second period);
+    - **off** at 60, 119, 180, 239, 300, 359, 360, 759.
+
+`crates/remote/tests/intruder_*.rs` (scripted `SessionSource`, scripted `JournalSource`, scripted
+`RingControl`, paused time):
+
+14. Config:
+    - default off;
+    - the two prerequisite errors;
+    - threshold integers 0, -1, 11 → `IntruderThreshold`;
+    - threshold `2.5`, `"3"`, and `intruder_alarm = "yes"` → `Syntax`;
+    - a valid threshold with the feature off is accepted;
+    - exit code 78 through the existing harness.
+15. End to end:
+    - the 3 F-c line triples (the 1a fixture) while the session is locked → exactly one `start` on
+      the double with volume 100 and duration 30;
+    - no assertion is involved;
+    - the audit line `intruder alarm triggered` appears.
+16. Class filter:
+    - 3 `sudo`, `login` or `other` failures → no start;
+    - an untrusted `_EXE` → no start;
+    - faillock: 2 wrong passwords plus one `pam_faillock(hyprlock:auth)` lock-out → start.
+17. Unlock during the ring → `stop(Unlocked)` within 2 ticks; the owner is cleared.
+18. Re-arm: the double reports the end after a 30 s advance; 3 more failures → a second start; 2 → none.
+19. Kill switch:
+    - present at failure time → no start;
+    - appearing mid-ring → `stop(KillSwitch)`;
+    - arming through the state file under the kill switch → status `armed: true, watching: false, reason: "kill_switch"`.
+20. A GUI-style write of `armed: false` mid-ring → `stop(Stopped)` within 1 tick; status disarmed.
+21. Preemption (Q5): a find ring running (owner Find) → abort the watcher, `stop_and_wait`, then a
+    start with volume 100 and owner Intruder; audit `preempted`. A find start during the intruder
+    ring → `409 already_ringing`.
+22. `/api/ring/stop` during the intruder ring → `RingEnded`, still armed; 3 more failures → start.
+23. Ring-end race (F10): the double goes `Idle` and back to `Ringing` (owner Find) between two ticks →
+    the machine gets `RingEnded` (the owner changed) and never stops the find ring.
+24. No `RingRuntime` (F9): the status reason is `ring_unavailable`; a trigger → no panic, the push is
+    `silent: 1`, re-arm.
+25. Status document:
+    - exact key set;
+    - every reason in priority order;
+    - an unreadable state file → `state_file: "unreadable"` and disarmed;
+    - `Sec-Fetch-Site: none` accepted, `cross-site` refused;
+    - a lock-screen failure while logind says unlocked → `lock_state_not_reported`.
+26. Live sink:
+    - with push off, the intruder sink receives live lock-screen attempts;
+    - replayed attempts never reach it;
+    - with push on, the existing push tests pass **unmodified**.
+27. Real supervisor (`soos-ring` `mock-audio`, manual clock): an intruder start and an unlock stop
+    restore the previous volume (bounded real time).
+28. Push:
+    - the detailed sentence order with both notices;
+    - generic previews unchanged and never naming the alarm;
+    - merge saturates;
+    - the `u32::MAX` size bound;
+    - `activity_payload(..) == activity_payload_with(.., default, ..)`.
+29. Channel overflow: 40 attempts in one burst → no panic, at most one `attempt dropped` line per gate.
+30. Engine panic: an injected panic in the engine future → one audit line, restart after 1 s, the
+    armed state is kept, `serve` keeps running.
+    - (R7) 5 injected panics within 60 s of paused time → no 6th restart, status reason
+      `engine_failed`, one `engine failed` line, `serve` still running.
+    - 4 panics within 60 s, then a 5th after 61 s → still restarting.
+
+`crates/gui/tests/intruder_switch_tests.rs`:
+
+31. `probe_intruder`:
+    - feature key on and off;
+    - threshold default and invalid → 3;
+    - a malformed state file → `armed: None`.
+32. `SetIntruderAlarm(true/false)` writes `by: pc` with mode 0600; `remote.toml` bytes are unchanged
+    after either.
+33. Root: with `running_as_root`, no write occurs and the action reports the fixed refusal.
+
+Invariants (`tests/invariants/src/intruder_alarm_contract.rs`, module part `ia1b`):
+- `soos-intruder`:
+  - `lib.rs` starts with `#![forbid(unsafe_code)]`;
+  - `[dependencies]` are exactly `serde`, `serde_json`, `thiserror`, `libc`;
+  - only `crates/remote` and `crates/gui` depend on it;
+  - `Docs/INTRUDER_CRATE.md` exists.
+- In `crates/remote/src`:
+  - `RingRequest::new(` appears only in `server/ring_handlers.rs` and `intruder.rs`;
+  - `intruder.rs` names `ALARM_VOLUME_PERCENT` and `ALARM_DURATION_S`;
+  - `intruder.rs` holds no literal `100` or `30` next to `RingRequest`.
+- The literal `"remote-intruder-alarm.json"` appears only in `crates/intruder/src`.
+- No file under `crates/gui/src` contains `intruder_alarm = true`, and `intruder_switch.rs` never
+  opens `remote.toml` for writing.
+- The workspace trees of `AGENTS.md` and `AI/ARCHITECTURE.md` list `intruder/`.
+- The ADR line exists.
+
+Existing contracts migrated in 1b (F5):
+- M3. `tests/invariants/src/lib.rs::test_business_crates_forbid_unsafe_code`: add `crates/intruder`,
+  so the list goes from **17 to 18**. This is required by AGENTS.md for every business crate. It
+  strengthens the test and is additive.
+- M4. `tests/invariants/src/remote_companion_contract.rs:638`
+  (`test_rmc_s4_remote_is_a_leaf_crate`): the allowed `soos-*` keys of `crates/remote/Cargo.toml`
+  become `soos-protocol`, `soos-push-protocol`, `soos-ring`, `soos-intruder`. Justification: the
+  ADR of §A, and the same precedent as `soos-ring` (#678). Every forbidden entry and the "no crate
+  depends on `soos-remote`" loop are kept.
+- No migration is needed for `ActivityNotice`, `RemoteKeys`, `FeatureSnapshot` or `/api/ring`
+  (designed around them; F-k, F-l).
+- Drift fix: `.agents/skills/dev-workflow/references/project-facts.md` forbid count, 16 → 18.
+
+### 1b.12 Matrix rows (1b)
+
+| Row | Requirement | Tests |
+|---|---|---|
+| ITA5 | Threshold 1..=10, default 3; config prerequisites exit 78; type errors are `Syntax` | 1, 14 |
+| ITA6 | Fires on the threshold-th lock-screen failure while locked; only the lock-screen class; faillock counts | 2, 15, 16 |
+| ITA7 | Reset on observed unlock; late attempts ignored; partial count expires at exactly 600 s monotonic | 3, 8, 9 |
+| ITA8 | 100 % / 30 s without a passkey, only from `intruder.rs` | 15, invariant |
+| ITA9 | Stops on unlock, disarm, kill switch, session gone; volume restored | 6, 17, 19, 20, 27 |
+| ITA10 | Re-arm after the end or a failed start; failures during a ring ignored | 5, 18, 22 |
+| ITA11 | One ring at a time: preempts find (Q5), find refused during the alarm, owner changes under `start_lock` | 21, 23 |
+| ITA12 | Kill switch: arm allowed and inert, visible reason, release moves the floor | 7, 19 |
+| ITA13 | State file: 0600, owner, no symlink, bounded; unreadable → disarmed and visible | 12, 25 |
+| ITA14 | Status vocabulary and reason priority (including `ring_unavailable`, `lock_state_not_reported`) | 4, 24, 25 |
+| ITA15 | Live sink independent of push; replay excluded | 26 |
+| ITA16 | Push alarm sentences; generic previews stay generic; size bound | 28 |
+| ITA17 | GUI switch writes only the state file; refused as root | 31–33 |
+| ITA18 | Crate isolation: forbid unsafe (18), dependency set, consumers | invariant, M3, M4 |
+| ITA19 | Strobe seam: on windows [0,60), [120,180), [240,300) of a 760 ms period | 13 |
+| ITA20 | Engine robustness: channel bound, panic restart, never ends `serve` | 29, 30 |
+
+### 1b.13 Docs (1b)
+
+- `AI/DECISIONS.md`: the ADR of §A, plus a cross-reference line on ADR 2026-12-03 "Find-My-PC Ring …"
+  and on its #739 amendment.
+- `Docs/REMOTE_COMPANION.md` (sections named by title, because two sections are numbered `2m`):
+  - new section "Intruder alarm (`intruder_alarm`)": what counts, arming, stop, limits, the 10-minute
+    expiry, #706, the kill switch, `lock_state_not_reported`;
+  - "Failed-password alerts": the lock-screen class now also feeds the alarm;
+  - "Push notifications" → "Activity notices": the new sentences;
+  - "Find my PC": one ring at a time, preemption, "not a theft deterrent" narrowed;
+  - "Configuration (`remote.toml`)": the keys and exit 78;
+  - "HTTP surface": the status route;
+  - "Residual limitations": T2, T3, #706, the hint race;
+  - "Revocation and incident response" → "Lost or stolen PC": arm before you leave.
+- `Docs/INTRUDER_CRATE.md` (new).
+- The GUI docs page that documents the remote rows.
+- The workspace trees of `AGENTS.md` and `AI/ARCHITECTURE.md`; project-facts.
+- `AI/VERIFICATION_MATRIX.md` (ITA5–ITA20); `AI/BACKLOG.md`; walkthrough.
+- Commented template lines in the `install_remote.sh` `remote.toml` template and in
+  `scripts/setup.sh`. Setup never writes `intruder_alarm = true`.
+
+---
+
+## Part 1c — Phone arm and disarm, and the card
+
+### 1c.1 Scope
+
+`crates/remote/src/{challenge.rs, routes.rs, lib.rs, server.rs (dispatch), server/intruder_handlers.rs, audit.rs}`,
+`assets/{index.html, app.js, style.css}`, tests, docs. No new crate.
+
+Constants (`lib.rs`):
+- `ACTION_INTRUDER_ARM = "intruder-arm"`, `ACTION_INTRUDER_DISARM_OPTIONS = "intruder-disarm-options"`,
+  `ACTION_INTRUDER_DISARM = "intruder-disarm"`;
+- `INTRUDER_ARM_PATH = "/api/intruder-alarm/arm"`,
+  `INTRUDER_DISARM_OPTIONS_PATH = "/api/auth/intruder-alarm/disarm/options"`,
+  `INTRUDER_DISARM_PATH = "/api/intruder-alarm/disarm"`;
+- `MAX_PENDING_FUNNEL_INTRUDER_CHALLENGES = MAX_PENDING_CHALLENGES * MAX_WEB_SESSIONS`.
+
+### 1c.2 `POST /api/intruder-alarm/arm` (no passkey)
+
+Gate order:
+1. `check_intruder_arm_csrf`: a pure public helper mirroring `check_ring_csrf` (action header
+   required; Origin optional, same host when present).
+2. The caller is already authenticated before routing.
+3. Enabled, else `403 intruder_alarm_disabled`.
+4. Any body → `400 bad_request`.
+5. `write_state(true, Phone)`, then `Arm`.
+
+Answers:
+- `200 armed`, or `200 already_armed`;
+- `503 state_not_saved`: memory is unchanged;
+- `503 unavailable`: no runtime.
+
+The kill switch is **not** a refusal (Q7). The answer is `200 armed`, and the status then says
+`watching: false, reason: "kill_switch"`. Audit `intruder alarm armed source=phone path=…`.
+
+### 1c.3 Disarm (passkey, purpose `IntruderDisarm`)
+
+`ChallengePurpose::IntruderDisarm` gets pools `(Tailnet, IntruderDisarm)` (caller-bound) and
+`(Funnel, IntruderDisarm)` (per web session, at most `MAX_PENDING_FUNNEL_INTRUDER_CHALLENGES`),
+mirroring `Ring` exactly.
+
+Options route:
+1. `check_auth_csrf` (Origin required)
+2. enabled
+3. `rp_host_gate`
+4. `issue_options(unlock_key, class, IntruderDisarm, unlock_binding, Registered)`
+
+There is no kill-switch refusal on the options route.
+
+Disarm route:
+1. CSRF (Origin required)
+2. enabled
+3. `rp_id` set
+4. body present
+5. host
+6. `locked_out(unlock_key)` → `429 rate_limited`
+7. bounded body
+8. strict decode `{ "assertion": … }` (`deny_unknown_fields`)
+9. `check_assertion(.., IntruderDisarm, ..)` with user verification; `Rejected` → `record_failure`
+   and `403 passkey_rejected`
+10. persist the counter
+11. `write_state(false, Phone)` → `Disarm` (stops a ring)
+
+Answers:
+- `200 disarmed` (`{"result":"disarmed","stopped":true}` when a ring stopped), `200 already_disarmed`;
+- `503 state_not_saved`.
+
+Failures before step 9 consume nothing. Audit: `… disarmed source=phone path=… credential=<hash>`.
+
+### 1c.4 Phone card (fixed English strings only; no `innerHTML`)
+
+Section `card intruder`, after "Find my PC", shown iff `enabled`.
+
+| Element | Text |
+|---|---|
+| Title | `Intruder alarm` |
+| disarmed | `Off. Arm it before you leave the PC.` |
+| armed, watching | `Armed: after {threshold} wrong passwords on the lock screen, the PC rings at full volume for 30 seconds.` (+ ` Wrong passwords so far: {count}.` when count > 0) |
+| armed, not watching | `Armed, but the PC cannot count lock-screen passwords right now.` plus one reason line |
+| reason `kill_switch` | `soos is turned off on the PC (/etc/soos/disabled); the alarm stays silent until it is turned back on.` |
+| reason `ring_unavailable` | `The PC cannot play sound right now.` |
+| reason `alerts_unavailable` | `Failed-password alerts are not working on the PC.` |
+| reason `alerts_starting` | `The PC is still reading its journal.` |
+| reason `lock_screen_not_monitored` | `The lock screen is not monitored (lock_screen_programs in remote.toml).` |
+| reason `lock_state_not_reported` | `The lock screen does not tell the system it is locked, so its passwords are not counted.` |
+| reason `engine_failed` | `The alarm stopped working on the PC; restart soos-remote.` |
+| ringing / triggered | `The intruder alarm is ringing ({remaining_s} s left).` / `The intruder alarm is starting…` |
+| unreadable state | `The saved alarm setting on the PC could not be read; it is treated as off. Arm it again.` |
+| Buttons | `Arm the alarm`; `Disarm the alarm` (prompt `Disarm the intruder alarm. ` + `PASSKEY_PROMPT_TEXT`); `Stop the alarm` (only while ringing; calls `/api/ring/stop`) |
+| Feedback | `armed` → `Armed.`; `already_armed` → `Already armed.`; `disarmed` → `Disarmed.`; `disarmed` + `stopped` → `Disarmed, and the alarm stopped.`; `already_disarmed` → `Already off.`; `state_not_saved` → `The PC could not save the setting; nothing changed.`; `intruder_alarm_disabled` → `The intruder alarm is off on the PC (intruder_alarm in remote.toml).`; the passkey and rate-limit results reuse the existing texts; anything else → `The request was refused` |
+| Hint | `Only the lock screen counts, not sudo or the login screen. A closed lid, a suspended or switched-off PC cannot ring.` |
+
+Polling: on load and on visibility change; every `RING_POLL_MS` while ringing or triggered.
+
+### 1c.5 Test contract (1c)
+
+34. Arm:
+    - CSRF matrix: missing or other action → 403; cross-site → 403; a foreign Origin → 403; no
+      Origin → ok;
+    - disabled → 403;
+    - a body → 400;
+    - under the kill switch → `200 armed` and the status reason `kill_switch` (Q7);
+    - a write failure (read-only directory) → `503 state_not_saved` and still disarmed;
+    - Funnel session ok.
+35. Disarm:
+    - Origin required;
+    - no body → `passkey_required`;
+    - a `Ring`, `Unlock`, `CameraView` or `LostMode` challenge → `passkey_rejected`, with the failure
+      recorded;
+    - user verification missing → rejected;
+    - success → `disarmed`, with `stopped: true` while ringing;
+    - `already_disarmed`;
+    - under the kill switch it works;
+    - the 6th failure → 429 (shared with unlock);
+    - an `IntruderDisarm` challenge cannot unlock, ring, view the camera or arm lost mode.
+36. Challenge pools: bounds and bindings identical to `Ring` (table-driven).
+37. Card (static invariant on `app.js` / `index.html`):
+    - every intruder string is in the fixed table;
+    - no `innerHTML` in the card code;
+    - the stop calls `/api/ring/stop` with `ring-stop`.
+
+Invariants (`ia1c`):
+- `IntruderDisarm` is checked in `intruder_handlers.rs`;
+- the arm handler contains no `check_assertion`;
+- the arm handler contains no `kill_switch_engaged` refusal.
+
+Matrix rows:
+
+| Row | Requirement | Tests |
+|---|---|---|
+| ITA21 | Phone arm: signed-in caller, CSRF, no passkey, allowed under the kill switch | 34 |
+| ITA22 | Phone disarm: fresh UV passkey, own purpose and pools, shared lockout | 35, 36 |
+| ITA23 | Card: fixed strings, stop through ring stop | 37 |
+
+Docs (1c):
+- REMOTE_COMPANION:
+  - "Intruder alarm": the phone part;
+  - "HTTP surface": the 3 routes;
+  - "Page design (soos brand)": the card;
+  - "Feature tour (phone web app)" if a tour step is added (none in 1c).
+- Matrix; walkthrough.
+
+---
+
+## Part S — Seam for PR 2 (screen vignette) and PR 3 (Legion ITE RGB): specified, not implemented
+
+- Timing comes only from `soos_intruder::strobe`: 3 flashes of 60 ms on and 60 ms off, then a 400 ms
+  pause, a 760 ms period (about 8.3 Hz inside a burst). Q9: kept on the vignette edges, with the
+  photosensitivity limit (WCAG 2.3.1) recorded. The clear centre reduces the risk but does not remove
+  it.
+- PR 2/3 add `trait AlarmLight { fn start(&self) -> Result<(), LightError>; fn stop(&self); }`, driven
+  by the engine at `RingStarted` and at every end. Each adapter owns its restore guarantee (snapshot
+  before the first change, restore on every end path and after a crash). PR 3 is a separate adapter
+  crate for the ITE `048d:c193` / `048d:c197` hidraw devices. PR 1 adds no light code.
+- **The screen is a red edge vignette with a transparent centre.** The password field stays usable.
+  - `ext-session-lock-v1` lets no other client draw over a locked session, so the **locker draws it**.
+  - `soos-remote` will expose a runtime file `$XDG_RUNTIME_DIR/soos-intruder-alarm.json`
+    (`{"v":1,"ringing":bool,"started_monotonic_ms":u64}`, 0600; written at start and end; stale
+    after 35 s).
+  - Readers: `soos-lockstatus` (`--watch` field `alarm`, `--alarm-frame`), `soos-lock-widget`, and a
+    documented QML snippet.
+  - The daemon's `LockState` channel is not extended.
+- Locker coverage (Q10):
+
+| Locker | Fidelity |
+|---|---|
+| Owner's quickshell scene (`mono-lock-scene`) | exact: `FileView` + 60 ms `Timer` + gradient frame; QML snippet in `Docs/LOCKSCREEN_WIDGET.md` |
+| swaylock-plugin + `soos-lock-widget` | exact, to be prototyped for CPU cost |
+| hyprlock | approximation: the `image` `reload_time` is in whole seconds, so about a 1 s pulse or a static vignette; prototype first |
+| others | none (sound, push and card unaffected) |
+
+---
+
+## Threat model (all parts)
+
+| # | Threat | Handling / residual |
+|---|---|---|
+| T1 | False triggers by the owner | Threshold 1..=10; lock screen only; unlock resets; the Q1 expiry bounds a carry-over when #706 hides the unlock; an unlock, the GUI switch or the phone Stop ends a ring. Residual: with a stuck hint a ring may play its full 30 s unless stopped from the GUI or the phone. |
+| T2 | Forged journal lines by a same-uid process | Only `_EXE`-trusted or uid-0 lines count. Same-uid code can run the trusted quickshell binary. Worst case: a nuisance alarm, never an unlock. Accepted (same trust class as the passkey store). |
+| T3 | Lid close or suspend (Q2) | No alarm while suspended. The count survives, and the Q1 expiry uses a monotonic clock that excludes suspend time. A ring resumes for its remaining time. Out of scope. |
+| T4 | Power-off, a killed user service, headphones, hardware mute | Not covered (the ring limits). |
+| T5 | Logged-out greeter, other accounts, TTY, SSH | Not covered. |
+| T6 | Stolen phone or web session | Can arm and stop; cannot disarm without a UV passkey. Shared lockout. |
+| T7 | Thief at the locked PC | Only types passwords, which is the trigger. Cannot reach the GUI, the files or the kill switch. |
+| T8 | State-file tampering by another uid | Refused by owner, mode, `O_NOFOLLOW` and size checks. Unreadable means disarmed and is shown. |
+| T9 | Journal flood | Bounded by the alerts pipeline, the channel (32) and the machine (at most one ring per ring period). |
+| T10 | Privacy | Counts and fixed sentences only (O-2). |
+| T11 | Stale trust after a locker upgrade (F3) | 10 s re-resolution through the stable path, with a bounded history; no restart. |
+| T12 | Locker that never sets `LockedHint` (F7) | Visible `lock_state_not_reported`, never silent. |
+
+---
+
+## A. ADR draft (`AI/DECISIONS.md`)
+
+> * **[2026-12-10] Intruder Alarm: Local Lock-Screen Trigger of the Ring Through the New
+> `soos-intruder` Crate (GitHub #743; matrix ITA1–ITA23; amends ADR 2026-12-03 "Find-My-PC Ring …",
+> its #739 amendment, ADR 2026-10-06 "Failed-Password Alerts …" and ADR 2026-12-02 "Journal Follower
+> Scope …") — Status: Proposed (owner decisions and answers of 2026-12-10):**
+>
+> *Decision.* When `intruder_alarm = true` (it requires `password_alerts = true` and `ring = true`,
+> exit 78 otherwise) and the owner has armed the alarm, the PC plays the `soos-ring` alarm at 100 %
+> for 30 s. It does so at the `intruder_alarm_threshold`-th failed password (1..=10, default 3) at
+> the lock screen: journal class `lock_screen`, a wrong password or a `pam_faillock` lock-out, never
+> sudo, login or other services, and only while logind reports the session locked. Failures count
+> since the last reset: an observed unlock, arming, the end of an alarm, the kill switch released,
+> session loss or a service start. A partial count also expires after 10 minutes without a new
+> lock-screen failure (monotonic time, exactly 600 s expires). The ring stops at an observed unlock,
+> a disarm, the kill switch or session loss, with every `soos-ring` restore guarantee. After it ends,
+> failures count again.
+>
+> *Arming.* A state file `remote-intruder-alarm.json` next to `remote.toml` (0600, owner only;
+> missing or unreadable means disarmed and is shown), written by `soos-gui` (never as root) and by
+> `soos-remote`, polled every second. A phone arm needs a signed-in caller and is allowed under the
+> kill switch, where the alarm stays inert and says so. A phone disarm needs a fresh user-verified
+> passkey assertion of the new purpose `IntruderDisarm` (its own pools, shared lockout). Stopping
+> uses `POST /api/ring/stop` and keeps the alarm armed.
+>
+> *Amendments.* "Every start needs a fresh passkey" (ADR 2026-12-03) and the #739 rationale for
+> removing the cooldown and the hourly cap ("every start already needs a passkey") now apply to
+> phone-initiated rings only. The intruder trigger has no assertion and no cooldown. It is bounded
+> by its own machine: at most one ring per ring period, failures during a ring ignored, the threshold
+> needed again. It can only be caused by failed passwords that journald attributes to a configured
+> lock-screen program. Its worst abuse is a nuisance alarm, never an unlock. "Ringing is not a theft
+> deterrent" is narrowed: the find-my ring stays a locator; the intruder alarm is a best-effort
+> deterrent with the same limits. One ring at a time: an alarm takes over a playing find-my ring, and
+> a find-my start during an alarm is refused.
+>
+> *Push.* Alarm counts travel in the activity notice (`intruder_alarms`, `intruder_alarms_silent`,
+> additive, `PAYLOAD_VERSION` 1). Generic previews do not name the alarm.
+>
+> *Journal.* `journalctl` is resolved from fixed root-owned candidates (`/usr/bin`,
+> `/run/current-system/sw/bin`). Lock-screen programs are re-resolved every 10 s with a bounded
+> history of canonical targets. The NixOS module exposes stable root-owned paths
+> `/etc/soos/lock-screen/<name>` (`services.soos.remote.lockScreenPrograms`).
+>
+> *Crate.* `soos-intruder` (pure machine, state-file codec, strobe timing; no Tokio, no soos
+> dependency, `#![forbid(unsafe_code)]`; consumers `soos-remote` and `soos-gui`). The forbid-unsafe
+> list goes from 17 to 18, and the RMC-S4 allow-list gains `soos-intruder`.
+>
+> *Delivery.* Three PRs (1a journal and NixOS, 1b alarm on the PC, 1c phone).
+>
+> *Lights (PR 2/3).* Strobe ×3 (3 × (60 ms on, 60 ms off) + 400 ms). The screen part is a red edge
+> vignette with a clear centre, drawn by the locker because `ext-session-lock-v1` forbids other
+> clients. Exact on the quickshell scene and `soos-lock-widget`, approximated on hyprlock, none
+> elsewhere. The about 8.3 Hz in-burst rate on the edges is kept by the owner; the photosensitivity
+> limit (WCAG 2.3.1) is recorded.
+>
+> *Residuals.* #706 (stuck hint), the asynchronous hint race at lock (under 1 s), same-uid forgery,
+> no lid-close trigger, `sudo`/`su` classes on NixOS.
+
+---
+
+## Resolution of the plan evaluation (revision 2)
+
+| Finding | Resolution |
+|---|---|
+| F1 | §1b.5 expiry rule (monotonic, `>=` 600 000 ms, checked before counting), test 8, ITA7, ADR |
+| F2 | Kill switch tracked in every state (§1b.5); phone arm `200 armed` (§1c.2); GUI arm allowed; tests 7, 19, 34; ITA12, ITA21 |
+| F3 | Fact corrected (F-d); 10 s re-resolution with bounded history (§1a.3); `lockScreenPrograms` option (§1a.4); tests 2, 3, `ia1a`; ITA2, ITA3 |
+| F4 | Test 13 vectors corrected (300 ms is off; 240 and 299 are on) |
+| F5 | M1–M4 listed with exact assertions; ADR 2026-10-06 / 2026-12-02 and Docs line 449 amended; project-facts drift |
+| F6 | Test 4 (three-line fixture, all orders, root-side check never lock screen), ITA4 |
+| F7 | `lock_state_not_reported` reason, audit and card sentence (§1b.5) |
+| F8 | Split into 1a, 1b and 1c |
+| F9 | `ring_unavailable` reason; trigger → silent push and re-arm (§1b.6, test 24) |
+| F10 | Owner set and cleared under `start_lock`, compare-then-clear; end detected through the owner change (§1b.6, test 23) |
+| F11 | Separate GUI module; disabled as root; `REMOTE_KEY_NAMES` untouched (§1b.9, test 33) |
+| F12 | `Option<i64>` / `Option<bool>`: type errors are `Syntax`, range errors are `IntruderThreshold` (§1b.3, test 14) |
+| F13 | `Sec-Fetch-Site` absent, `same-origin` or `none` (§1b.7, test 25) |
+| F14 | Scripted `RingControl` and paused time; one bounded real-supervisor test (§1b.11) |
+| F15 | Owner answers folded in (Part 0); ADR narrows #739; Docs named by title |
+| F16 | Engine outside `supervised`, panic restart, ends only on `closing` (§1b.6, test 30) |
+
+## Revision 3 (2026-12-10): plan evaluation of revision 2 approved; minor findings folded in
+
+| Finding | Where |
+|---|---|
+| R1 | §1a.5: the `nix eval` check uses a string path, with the exact command; host evidence E4; the static invariant `ia1a` stays the CI gate; ITA3 |
+| R2 | §1a.3: the raw configured list reaches `run_follower`; the history survives follower restarts; re-resolution runs before the triggering line; the effective interval is 10–12 s; test 3 |
+| R3 | §1a.3: coverage is `Monitored` only while a configured entry's current target exists; test 2 |
+| R4 | §1a.5 test 4 is labelled a characterization and regression test |
+| R5 | §1b.6: the `since_last_end` end check is dropped (owner + `Idle` checks suffice) |
+| R6 | §1a.5 M1: exact needles `var_os("PATH")`, `var("PATH")` and `"which"` |
+| R7 | §1b.6: after 5 engine panics in 60 s, the status reason is `engine_failed` (priority 1, card sentence) instead of ending `serve`; test 30 |
+
+## Spec exit check
+
+- Every decision D1–D7 and Q1–Q10 maps to a rule, route, constant, test and matrix row in its part.
+- Every numeric value has a bound:
+  - threshold 1..=10;
+  - count `u8` below the threshold;
+  - expiry 600 000 ms;
+  - file ≤ 256 B;
+  - channel 32;
+  - trusted lock-screen list ≤ 16;
+  - history 3 per entry;
+  - pools as for the ring;
+  - saturating push counters.
+- Sentinels are defined: a missing or unreadable file means disarmed; an absent threshold is 3; 0 is
+  refused; a read error keeps the observation; a backward wall clock lowers the floor; a wall clock
+  step never touches the expiry.
+- Errors never ring and never disarm silently. Every inert state is visible. Every stop restores the
+  volume.
+- No change to PAM, the daemon or the authentication latency path.
