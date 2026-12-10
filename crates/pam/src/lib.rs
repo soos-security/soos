@@ -56,6 +56,20 @@ pub trait PamFeedback {
     fn user(&mut self) -> Option<String>;
     /// Returns the raw `PAM_SERVICE` item, or `None` when unset or unreadable.
     fn service(&mut self) -> Option<Vec<u8>>;
+    /// Returns the raw `PAM_RHOST` item, or `None` when unset or unreadable (GitHub #562).
+    fn remote_host(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+/// `true` when `rhost` names a remote client (GitHub #562): any non-empty `PAM_RHOST` other
+/// than `localhost`, `127.0.0.1` or `::1`. Non-UTF-8 counts as remote.
+#[must_use]
+pub fn is_remote_host(rhost: Option<&[u8]>) -> bool {
+    match rhost {
+        None => false,
+        Some(raw) => !matches!(raw, b"" | b"localhost" | b"127.0.0.1" | b"::1"),
+    }
 }
 
 /// Linux-PAM handle adapter. The handle comes from libpam (never a synthetic pointer: the
@@ -75,6 +89,13 @@ impl PamFeedback for PamHandle {
     fn service(&mut self) -> Option<Vec<u8>> {
         match self.get_item::<pam_bindings::items::Service<'_>>() {
             Ok(Some(service)) => Some(service.0.to_bytes().to_vec()),
+            _ => None,
+        }
+    }
+
+    fn remote_host(&mut self) -> Option<Vec<u8>> {
+        match self.get_item::<pam_bindings::items::RHost<'_>>() {
+            Ok(Some(rhost)) => Some(rhost.0.to_bytes().to_vec()),
             _ => None,
         }
     }
@@ -333,6 +354,18 @@ impl SoosPam {
             if config.is_disabled() {
                 syslog::log_info(&format!(
                     "soos authentication is disabled for service '{}'; ignoring",
+                    config.service
+                ));
+                return PamResultCode::PAM_IGNORE;
+            }
+
+            // GitHub #562: a PAM host serving a remote client (sshd, xrdp, cockpit) is never
+            // a face login; answer before any daemon contact or conversation message, so
+            // the client learns nothing about soos. The daemon's session binding stays the
+            // authoritative check for every other caller.
+            if is_remote_host(feedback.remote_host().as_deref()) {
+                syslog::log_info(&format!(
+                    "soos ignores service '{}' for a remote client",
                     config.service
                 ));
                 return PamResultCode::PAM_IGNORE;

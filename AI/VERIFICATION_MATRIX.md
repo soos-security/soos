@@ -3686,3 +3686,11 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | PTV1 | A configured tally `dir` under `/tmp`, `/var/tmp`, `/home`, `/root` or `/run/user` makes the guard `Undeterminable`; a prefix matches whole path components only | `crates/daemon/tests/presence_account_tests.rs` (`test_642_tally_dir_under_a_privatised_prefix_is_undeterminable`) | ✅ Verified |
 | PTV2 | In a shared sticky directory a tally owned by root or the user is read and one owned by any other uid is refused; a missing tally stays zero records; without an owner requirement the reader is unchanged | `crates/daemon/tests/presence_account_tests.rs` (`test_642_tally_owned_by_another_uid_in_a_shared_directory_is_refused`) | ✅ Verified |
 | PTV3 | `PRIVATE_MOUNT_PREFIXES` covers every path `PrivateTmp=yes` and `ProtectHome=yes` hide in `packaging/soos-daemon.service`, and the daemon binary never relaxes it | `soos-invariants::presence_tally_visibility_contract::test_ptv3_private_mount_prefixes_match_the_unit` | ✅ Verified |
+
+## Component: `pam-remote-host` (GitHub #562, review finding PAM-05; branch `fix/pam-remote-host-silent`, walkthrough 307)
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| PRH1 | A non-local `PAM_RHOST` (IPv4, IPv6, host name) yields `PAM_IGNORE` with no daemon connection and no conversation message | `crates/pam/tests/remote_host_tests.rs` (`test_562_remote_host_is_ignored_silently_without_contacting_the_daemon`) | ✅ Verified |
+| PRH2 | An absent, empty or loopback `PAM_RHOST` still reaches the daemon and its verdict | `crates/pam/tests/remote_host_tests.rs` (`test_562_local_or_absent_rhost_still_reaches_the_daemon`) | ✅ Verified |
+| PRH3 | `is_remote_host` treats any non-empty value other than `localhost`, `127.0.0.1` and `::1` (non-UTF-8 included) as remote | `crates/pam/tests/remote_host_tests.rs` (`test_562_remote_host_classification`) | ✅ Verified |
