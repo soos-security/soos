@@ -1,54 +1,42 @@
 # Candid Review Report
 
-- **Date**: 2026-12-09
-- **Target Branch**: `chore/release-notes`
-- **Base (merge-base)**: `0690a32`
-- **Reviewed-Diff-Fingerprint**: `74e0d8768f695b9f4b849218a42e0654aa41775dcc48c66ddec28a0c77d6b701`
-- **Audited Files**: `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/298_release_notes_and_changelog.md`, `CHANGELOG.md`, `Docs/RELEASING.md`, `scripts/release_notes.sh`, `scripts/release_notes_subjects.tsv`, `tests/invariants/src/lib.rs`, `tests/invariants/src/release_notes_contract.rs`
+- **Date**: 2026-12-10
+- **Target Branch**: `fix/daemon-unsafe-guard`
+- **Base (merge-base)**: `10e3b34f`
+- **Reviewed-Diff-Fingerprint**: `a6890c48a8b9b970d39a1c66226700b82e7322b797e7f8bcf7fa7e5a15550ef8`
+- **Audited Files**: AI/ARCHITECTURE.md, AI/VERIFICATION_MATRIX.md, AI/walkthroughs/301_daemon_unsafe_guard.md, crates/daemon/Cargo.toml, crates/daemon/src/lib.rs, crates/daemon/src/mlock.rs, tests/invariants/src/daemon_unsafe_contract.rs, tests/invariants/src/lib.rs
 
 ## 1. Executive Summary
-Adds a git-only release notes generator, its English subject replacement table, the first
-`CHANGELOG.md`, documentation, matrix rows RLW2-RLW4 and 9 invariant tests (all pass). No production
-Rust code, no PAM/IPC path touched. No CRITICAL or MAJOR finding; three MINOR robustness notes.
+Closes GitHub #647 (XUNS-01): the daemon library root now denies `unsafe_code` with a single module-level allow on `mod mlock`; `mlockall`/`munlockall` move to the safe `nix::sys::mman` wrappers; a new invariant module pins the policy. The change is behavior-preserving and no existing test was touched. Only minor guard-robustness findings remain.
 
-## 2. Test Changes (mechanical listing)
-- Test files touched: `tests/invariants/src/release_notes_contract.rs` (new), `tests/invariants/src/lib.rs` (+4 lines, module registration only).
-- Removed or changed assertions: none (the patch removes only the three matrix `Pending` rows, which are replaced by `Verified` rows).
+## 2. Test Changes (mechanical listing from step 3, with justification per change)
+- Test files in the patch: `tests/invariants/src/daemon_unsafe_contract.rs` (new) and `tests/invariants/src/lib.rs` (one `mod` line added).
+- Removed or changed assertions: none (the grep for removed `assert`/`#[test]` lines is empty).
 - New escape hatches (`#[ignore]`, `should_panic`, tolerance): none.
-- Inline `mod tests`: none.
+- Inline `mod tests` modules touched: none.
 
 ## 3. Deep Reasoning Audit
 ### Logic & Architecture
-Tried: `!` breaking, `BREAKING CHANGE` and `BREAKING-CHANGE` footers, indented footer, non-conventional subject
-with footer, capitalised type, two `(#N)` suffixes (greedy match keeps the last), empty groups, empty range,
-non-ancestor FROM-REF, `ROOT` suggestion, FROM-REF given as a SHA, missing Cargo.toml. 0.x/1.x bump rules match
-the header and the ADR. Regenerated `CHANGELOG.md` with `--date Unreleased ROOT origin/main`: byte-identical to
-the committed body. PASS.
+- `nix::sys::mman::mlockall(MCL_CURRENT | MCL_FUTURE).is_ok()` is equivalent to `libc::mlockall(..) == 0` (nix maps -1 to Err via errno). `munlockall` ignores its result, as before. PASS.
+- Only the slice `mlock`/`munlock` blocks stay `unsafe`, in a documented module. `deny` rather than `forbid` is required for the one exception. `main.rs` keeps `forbid`. No other `unsafe` exists in crates/daemon/src (grep). PASS.
+- Cargo: `mman` feature added to the existing workspace nix dependency; no new crate. PASS.
 ### PAM Concurrency & Deadlines
-Not applicable (no PAM code). PASS.
+Not touched (daemon only). PASS.
 ### Panic Safety & Fail-Closed
-Shell: `set -euo pipefail`; unknown ref, bad version/date and malformed table fail with exit 1; usage exit 2.
-All expansions are quoted, subjects are only printed through `printf '%s\n'` (never evaluated); the hostile
-subject test proves backticks, `$()` and `%s` stay inert. PASS (see MINOR 1 and 2).
+No unwrap/expect added in production code; mlockall failure still yields `false` and the existing warn/health path. PASS.
 ### Test Integrity & Anti-Weakening
-Expected output is pinned byte for byte; the tests would fail against a wrong grouping, wrong bump or wrong
-ordering. PASS.
+Ran: soos-invariants `daemon_unsafe forbid_unsafe` (8 passed), hardening_tests and swap_protection_tests (5 and 6 passed), daemon clippy on lib and bins with -D warnings (clean). The `arithmetic_side_effects` error in crates/daemon/tests/status_memory_locked_tests.rs:69 under --all-targets is pre-existing and outside the diff. Weaknesses of the new guard are in the findings below. PASS with MINOR findings.
 ### Memory, Bounds & Secrets
-No secrets, no network, no writes outside `target/` scratch dirs. PASS.
+No change in allocation or logging; the mlock semantics are unchanged. PASS.
 ### Supply Chain & Automation
-No `Cargo.*`, workflow or hook change; the script runs no `curl`, `gh`, `git push/tag/fetch`, enforced by a test. PASS.
+Only a nix feature flag; no deny.toml or CI change. PASS.
 ### English-Only Policy
-Non-ASCII added characters are only em dashes (`CHANGELOG.md:66,69,70,247,261`, `scripts/release_notes.sh:3`,
-`Docs/RELEASING.md:44,45,98`, walkthrough title), which are typography, not non-English text. Full read of
-`CHANGELOG.md`: all six French squash subjects (bb1b79a, 45fb12c, 6a191e9, a5bad02, df38036, 83aaaa1) are
-replaced by English subjects from the table; no French word remains. French words appear only inside the test
-fixture that proves the replacement (`release_notes_contract.rs:418,443,476-482`), which is a needed test input.
-PASS.
+All new text is English. PASS.
 
 ## 4. Detailed Findings & Action Items
-- **[MINOR]** `scripts/release_notes.sh:127,148` — failures of the process-substituted `git log` are not seen by `set -e`; they surface only as "no commit in the range" (line 130) or silently as no breaking footer (line 148). Acceptable today (refs are validated at 109-116); consider `commits=$(git log ...)` to propagate failures.
-- **[MINOR]** `scripts/release_notes.sh:138` — a CRLF-edited `release_notes_subjects.tsv` would leave a trailing `\r` in the replacement subject. Strip it or reject it.
-- **[SUGGESTION]** `tests/invariants/src/release_notes_contract.rs:475-482` — the French-word guard lists 7 words; a future non-English subject would pass it. The tsv SHA list (461-468) is the real contract; consider a generic check that every `CHANGELOG.md` line is ASCII except em dashes.
+- **[MINOR]** `tests/invariants/src/daemon_unsafe_contract.rs:98-101` — DUS2 matches only the literal tokens `unsafe {`, `unsafe fn`, `unsafe impl`. `unsafe extern "C" {`, `unsafe trait`, `#[unsafe(no_mangle)]` and the unformatted `unsafe{` are not detected. The compiler `deny(unsafe_code)` still catches them unless an `allow` is added elsewhere, so the invariant alone is incomplete. Suggest a word-boundary scan for `unsafe` followed by anything other than a comment, or an additional check that `unsafe_code` is not named in an `allow`/`expect` attribute outside lib.rs.
+- **[MINOR]** `tests/invariants/src/daemon_unsafe_contract.rs:38-45` — `code()` cuts each line at the first `//`, which also cuts at `//` inside a string literal (for example a URL), and ignores `/* */` blocks. An `unsafe` after such a string on the same line is hidden. The effect is limited by the compiler lint.
+- **[SUGGESTION]** `tests/invariants/src/daemon_unsafe_contract.rs:98` — DUS2 also does not cover `crates/daemon/build.rs` (none exists today) or a new `src/bin/`; the walk of `src/` does include bins, so only build.rs is open.
 
 ## 5. Final Verdict
 **VERDICT: APPROVED**
