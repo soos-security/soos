@@ -3630,3 +3630,11 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | RLW6 | `release.yml` refuses an unsigned tag, a tag signed by an unknown key, a commit outside `main` and a version mismatch | PR 3 of #716 | ⬜ Pending (PR 3) |
 | RLW7 | `release.yml` creates only a draft release, never signs, pushes or uploads an Actions artifact | PR 3 of #716 | ⬜ Pending (PR 3) |
 | RLW8 | Owner: SSH release key in `packaging/release_signers`, fingerprint in `README.md`, `v*` tag ruleset | Manual step by the owner (`Docs/RELEASING.md` §3 items 1 and 3) | ⬜ Pending (owner-only step) |
+
+## Component: `daemon-unsafe-guard` (GitHub #647, review finding XUNS-01; branch `fix/daemon-unsafe-guard`, walkthrough 301)
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| DUS1 | The `soos_daemon` library root denies `unsafe_code` (and undocumented unsafe blocks) with exactly one module-level exception, `mod mlock`; `main.rs` keeps `forbid(unsafe_code)` | `soos-invariants::daemon_unsafe_contract::test_dus1_daemon_library_denies_unsafe_with_one_named_exception` | ✅ Verified |
+| DUS2 | No daemon source file outside `crates/daemon/src/mlock.rs` contains `unsafe` code; `mlock.rs` holds exactly the two slice `mlock`/`munlock` blocks, each with a `SAFETY:` comment; `mlockall`/`munlockall` use the safe `nix` wrappers | `soos-invariants::daemon_unsafe_contract::test_dus2_unsafe_appears_only_in_mlock_and_every_block_is_documented`, `crates/daemon/tests/hardening_tests.rs`, `crates/daemon/tests/swap_protection_tests.rs` | ✅ Verified |
+| DUS3 | `AI/ARCHITECTURE.md` names the daemon exception and its guard | `soos-invariants::daemon_unsafe_contract::test_dus3_architecture_names_the_daemon_exception` | ✅ Verified |

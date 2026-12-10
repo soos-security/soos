@@ -1,5 +1,9 @@
 //! Privileged background daemon for soos local facial biometric PAM verification.
 
+// The root daemon library holds no `unsafe` code except the documented `mod mlock` below
+// (GitHub #647, invariant `daemon_unsafe_contract`). `deny`, not `forbid`, so that one module
+// can opt in; `main.rs` keeps `forbid(unsafe_code)`.
+#![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 pub mod account_binding;
@@ -18,6 +22,10 @@ pub mod lock_state;
 pub mod log_throttle;
 pub mod logging;
 pub mod lost_mode;
+#[allow(
+    unsafe_code,
+    reason = "mlock/munlock of a caller's slice: the libc and nix wrappers are both unsafe (GitHub #647)"
+)]
 pub mod mlock;
 pub mod peer_origin;
 pub mod peercred;
