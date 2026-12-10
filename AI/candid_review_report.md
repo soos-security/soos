@@ -1,35 +1,43 @@
 # Candid Review Report
 
 - **Date**: 2026-12-10
-- **Target Branch**: `chore/docs-review-findings`
-- **Base (merge-base)**: origin/main
-- **Reviewed-Diff-Fingerprint**: `406bdf08783115c76d5b83d3c254a2cb04f939f72f040c66c2774c7719f3343c`
-- **Audited Files**: AI/VERIFICATION_MATRIX.md, AI/walkthroughs/300_docs_review_findings.md, Docs/DISTRIBUTION_DEPLOYMENT.md, Docs/GUI_APPLICATION.md, Docs/NETWORK_LOCK.md, Docs/REMOTE_COMPANION.md, README.md, crates/admin-cli/src/args.rs, packaging/pam/fedora/soos/README, scripts/setup.sh, tests/invariants/src/docs_review_findings_contract.rs, tests/invariants/src/lib.rs
+- **Target Branch**: `fix/presence-tally-visibility`
+- **Base (merge-base)**: `92c34ed`
+- **Reviewed-Diff-Fingerprint**: `aa6f0802fdaed07fd0e9521c6361b8ca50db2ee2e8568b0dd365621ebee6b994`
+- **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/walkthroughs/306_presence_tally_visibility.md, Docs/DAEMON.md, crates/daemon/src/presence/account.rs, crates/daemon/tests/presence_account_tests.rs, crates/daemon/tests/presence_candid_review_tests.rs, crates/daemon/tests/presence_followups_pam_conf_tests.rs, tests/invariants/src/lib.rs, tests/invariants/src/presence_tally_visibility_contract.rs
 
 ## 1. Executive Summary
-Documentation-only corrections for #495, #497, #546, #552, #586, #604, plus printed text in setup.sh and one doc comment. The matrix diff only appends the docs-review-findings component (DRF1-DRF6); RLW1-RLW8 each appear once. Claims were checked against the code.
+The privatised-prefix refusal is sound. The shared-sticky owner rule is too strict: it requires uid 0, but `pam_faillock` chowns the tally to the target user, so every legitimate tally in a shared sticky directory is refused (fail-closed, presence permanently undeterminable there), contradicting the issue's own verifier note. One MAJOR finding.
 
-## 2. Test Changes
-One new test module (DRF1-DRF6) registered in lib.rs. No assertion removed or changed, no #[ignore]/tolerance added. No existing test touched.
+## 2. Test Changes (mechanical listing)
+- Test files touched: presence_account_tests.rs (import list, one setup line, two new tests), presence_candid_review_tests.rs and presence_followups_pam_conf_tests.rs (one setup line each), new tests/invariants contract.
+- Removed/changed assertions: none (the only removed `-` lines are the import list and the closing `.with_realtime_fn(now)` line that gained a chained call). No `#[ignore]`, `should_panic`, tolerance added.
+- The three `.with_private_mount_prefixes(Vec::new())` opt-outs are setup-only and are covered by the owner-approved ADR 2026-12-10 item 3. Verified: no assertion changed.
 
 ## 3. Deep Reasoning Audit
 ### Logic & Architecture
-Checked: W-11 exists in the architect spec and states the newest-summary Topic behaviour; the Arch profile uses success=4; the polkit rule file 49-soos-network-lock.rules exists; the GUI really calls ColorImage::from_rgb and load_texture; test-pam issues a real IPC verification request. PASS.
+- `dir = /var//tmp/x`, `/./tmp/x`: `Path::starts_with` compares components, which normalise repeated and interior-dot separators; matches. `..` is rejected by `parse_dir`, so `/run/user/../x` cannot be configured. `/tmpfoo` correctly not matched. PASS.
+- Check applied in `check_tally` via `tally_dir_state` for every policy from `self.policies()` (injected default and vendor ones included), before any filesystem access. PASS.
+- Owner check uses `file.metadata()` on the opened fd (after the O_NOFOLLOW open), not a path stat: no TOCTOU. PASS.
+- `/run/user` is hidden by `ProtectHome=yes` (systemd.exec: /home, /root, /run/user inaccessible/empty). PASS.
+- Real setups: Debian/Fedora default `/run/faillock` is 0755 root, so `Private`, no owner check. PASS. But in a shared sticky dir the owner rule is wrong, see finding 1. FINDING.
+- Residual (SUGGESTION): a parent component that is a symlink into `/tmp` is not detected; narrow.
 ### PAM Concurrency & Deadlines
-No PAM code touched. PASS.
+No PAM crate change. PASS.
 ### Panic Safety & Fail-Closed
-Only help text, doc comment and info lines changed. PASS.
+No unwrap/panic added; all new failures map to `Undeterminable`. PASS.
 ### Test Integrity & Anti-Weakening
-Tests pin wording and would fail on the old text. invariants run (docs_review, matrix_citations, walkthrough, release_): 80 passed. PASS.
+New tests fail against a no-op implementation (prefix test) and an owner-less reader. However no test drives the guard through a root-owned sticky directory, so the over-strict uid-0 rule is untested (finding 1). Daemon tests: 62+9+11+45 passed.
 ### Memory, Bounds & Secrets
-No change. The GUI doc residual is honestly stated. PASS.
+No new allocation or logging. PASS.
 ### Supply Chain & Automation
-setup.sh: two added info strings, no interpolation of untrusted data. PASS.
+No Cargo/CI changes. PASS.
 ### English-Only Policy
-All added text is English. PASS.
+PASS.
 
 ## 4. Detailed Findings & Action Items
-- **[SUGGESTION]** `crates/admin-cli/src/test_pam.rs:1,39,130` — internal docs and the printed banner still say "simulated"; consider aligning with the new wording in a follow-up.
+- **[MAJOR]** `crates/daemon/src/presence/account.rs:906-912` (and `:421`) — `SharedSticky` requires `Some(0)`, but `pam_faillock` fchowns the tally to the target user (`0660 user:root`), as the issue #642 verifier notes explicitly say ("owner must be root or the target user"). With a sticky shared `dir` every genuine tally is refused, so presence auto-unlock is permanently `Undeterminable` there. Required: accept `uid == 0 || uid == <target user's uid>` (`evaluate` already has `uid`; thread it into `check_tally`, change `required_uid` to an allow-list of two), and add a guard-level test with a root-owned sticky tally dir covering own-uid tally (accepted), foreign-uid tally (refused). Update the ADR, Docs/DAEMON.md and matrix PTV2 wording ("belong to root") accordingly.
+- **[SUGGESTION]** `account.rs` `tally_dir_state` — a symlinked parent component into a private prefix is not detected.
 
 ## 5. Final Verdict
-**VERDICT: APPROVED**
+**VERDICT: CHANGES_REQUESTED**
