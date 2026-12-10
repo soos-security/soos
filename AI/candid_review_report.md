@@ -1,54 +1,47 @@
 # Candid Review Report
 
-- **Date**: 2026-12-09
-- **Target Branch**: `chore/release-notes`
-- **Base (merge-base)**: `0690a32`
-- **Reviewed-Diff-Fingerprint**: `74e0d8768f695b9f4b849218a42e0654aa41775dcc48c66ddec28a0c77d6b701`
-- **Audited Files**: `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/298_release_notes_and_changelog.md`, `CHANGELOG.md`, `Docs/RELEASING.md`, `scripts/release_notes.sh`, `scripts/release_notes_subjects.tsv`, `tests/invariants/src/lib.rs`, `tests/invariants/src/release_notes_contract.rs`
+- **Date**: 2026-12-10
+- **Target Branch**: `chore/docs-review-findings`
+- **Base (merge-base)**: `10e3b34`
+- **Reviewed-Diff-Fingerprint**: `cc1b35288168c16afedf069e67c5001eb21dd34f4018b09779c1f179ee88e24b`
+- **Audited Files**: AI/VERIFICATION_MATRIX.md, AI/walkthroughs/300_docs_review_findings.md, Docs/DISTRIBUTION_DEPLOYMENT.md, Docs/GUI_APPLICATION.md, Docs/NETWORK_LOCK.md, Docs/REMOTE_COMPANION.md, README.md, crates/admin-cli/src/args.rs, packaging/pam/fedora/soos/README, scripts/setup.sh, tests/invariants/src/docs_review_findings_contract.rs, tests/invariants/src/lib.rs
 
 ## 1. Executive Summary
-Adds a git-only release notes generator, its English subject replacement table, the first
-`CHANGELOG.md`, documentation, matrix rows RLW2-RLW4 and 9 invariant tests (all pass). No production
-Rust code, no PAM/IPC path touched. No CRITICAL or MAJOR finding; three MINOR robustness notes.
+Documentation corrections for GitHub #495, #497, #546, #552, #586, #604, plus six pinning invariants (DRF1-DRF6). Every factual claim was checked against the code and packaging; all hold. The only non-doc code changes are a doc comment (`args.rs`) and two printed `info` lines (`setup.sh`). Three recommendation parts are left unaddressed, recorded as MINOR items below; none is a behaviour or security defect.
 
 ## 2. Test Changes (mechanical listing)
-- Test files touched: `tests/invariants/src/release_notes_contract.rs` (new), `tests/invariants/src/lib.rs` (+4 lines, module registration only).
-- Removed or changed assertions: none (the patch removes only the three matrix `Pending` rows, which are replaced by `Verified` rows).
-- New escape hatches (`#[ignore]`, `should_panic`, tolerance): none.
-- Inline `mod tests`: none.
+- New file `tests/invariants/src/docs_review_findings_contract.rs` (6 tests) and a `mod` line in `tests/invariants/src/lib.rs` (+5 lines).
+- Removed lines in the patch: 5 prose lines (NETWORK_LOCK gap bullet, GUI doc sentence, REMOTE_COMPANION "counts add up" sentence, README and args.rs test-pam wording). No assertion, `#[test]`, `#[ignore]`, `should_panic`, tolerance or existing test was removed or changed. DRF1/DRF2/DRF6 assert the old wording is gone, which is the intended contract.
+- `cargo test -p soos-invariants --lib -- drf`: 6 passed (verified after forcing a rebuild in this worktree).
 
 ## 3. Deep Reasoning Audit
 ### Logic & Architecture
-Tried: `!` breaking, `BREAKING CHANGE` and `BREAKING-CHANGE` footers, indented footer, non-conventional subject
-with footer, capitalised type, two `(#N)` suffixes (greedy match keeps the last), empty groups, empty range,
-non-ancestor FROM-REF, `ROOT` suggestion, FROM-REF given as a SHA, missing Cargo.toml. 0.x/1.x bump rules match
-the header and the ADR. Regenerated `CHANGELOG.md` with `--date Unreleased ROOT origin/main`: byte-identical to
-the committed body. PASS.
+- #495: polkit file is `packaging/polkit/49-soos-network-lock.rules`; `p` < `s` ordering is correct; the logind `allow_active=yes` power-off/reboot/firmware claim matches the issue's extracted policy; `systemctl --user stop soos-remote` matches the user-unit design (ADR 2026-10-06). PASS.
+- #497: `test_pam.rs` sends a real `RequestKind::Auth`; README and clap help now say so. PASS.
+- #546: `success=done` (Fedora system-auth/password-auth), `success=end` (Debian), `success=4` (Arch) verified in packaging. Effects (homed/ecryptfs/keyring) match the issue's trace. PASS.
+- #552: `ColorImage::from_rgb` + `ctx.load_texture` copies are real; doc is accurate. PASS (see MINOR 2).
+- #586: node-name statement added in REMOTE_COMPANION section 8 and both printed setup branches. PASS (see MINOR 3).
+- #604: `PUSH_TOPIC = "soosalerts"` (push.rs/lib.rs:484), `tag = "soos-alerts"` (sw.js:31) and the cleared carry on `Delivered` match; the old "add up" claim is replaced by the accepted residual (W-11). PASS.
 ### PAM Concurrency & Deadlines
-Not applicable (no PAM code). PASS.
+No PAM code touched. PASS.
 ### Panic Safety & Fail-Closed
-Shell: `set -euo pipefail`; unknown ref, bad version/date and malformed table fail with exit 1; usage exit 2.
-All expansions are quoted, subjects are only printed through `printf '%s\n'` (never evaluated); the hostile
-subject test proves backticks, `$()` and `%s` stay inert. PASS (see MINOR 1 and 2).
+No production logic changed. The PAM caveat text states the face path stays fail-closed. PASS.
 ### Test Integrity & Anti-Weakening
-Expected output is pinned byte for byte; the tests would fail against a wrong grouping, wrong bump or wrong
-ordering. PASS.
+Nothing weakened; new tests could fail against a plausible wrong edit (text reverted). They are text-pinning only, which is acceptable for a docs change. PASS.
 ### Memory, Bounds & Secrets
-No secrets, no network, no writes outside `target/` scratch dirs. PASS.
+N/A. The GUI doc now discloses the unwiped residual. PASS.
 ### Supply Chain & Automation
-No `Cargo.*`, workflow or hook change; the script runs no `curl`, `gh`, `git push/tag/fetch`, enforced by a test. PASS.
+`scripts/setup.sh`: only two added `info "..."` lines inside `print_companion_guide` (Funnel branch and Serve branch); no variable, control flow or command changed. No Cargo/CI changes. PASS.
 ### English-Only Policy
-Non-ASCII added characters are only em dashes (`CHANGELOG.md:66,69,70,247,261`, `scripts/release_notes.sh:3`,
-`Docs/RELEASING.md:44,45,98`, walkthrough title), which are typography, not non-English text. Full read of
-`CHANGELOG.md`: all six French squash subjects (bb1b79a, 45fb12c, 6a191e9, a5bad02, df38036, 83aaaa1) are
-replaced by English subjects from the table; no French word remains. French words appear only inside the test
-fixture that proves the replacement (`release_notes_contract.rs:418,443,476-482`), which is a needed test input.
-PASS.
+All added text is English. PASS.
 
 ## 4. Detailed Findings & Action Items
-- **[MINOR]** `scripts/release_notes.sh:127,148` — failures of the process-substituted `git log` are not seen by `set -e`; they surface only as "no commit in the range" (line 130) or silently as no breaking footer (line 148). Acceptable today (refs are validated at 109-116); consider `commits=$(git log ...)` to propagate failures.
-- **[MINOR]** `scripts/release_notes.sh:138` — a CRLF-edited `release_notes_subjects.tsv` would leave a trailing `\r` in the replacement subject. Strip it or reject it.
-- **[SUGGESTION]** `tests/invariants/src/release_notes_contract.rs:475-482` — the French-word guard lists 7 words; a future non-English subject would pass it. The tsv SHA list (461-468) is the real contract; consider a generic check that every `CHANGELOG.md` line is ASCII except em dashes.
+- **[MINOR]** `Docs/NETWORK_LOCK.md:108` — "allow_active=yes" is the stock default for power-off, but logind uses the `*-multiple-sessions` actions (admin auth) when other users are logged in, and some distributions override it. Consider adding "when no other user is logged in; distributions may override".
+- **[MINOR]** `Docs/GUI_APPLICATION.md:358` — #552's recommendation also asked for `RLIMIT_CORE=0` / `PR_SET_DUMPABLE=0` for the GUI; this is not done (remote has `process_guard.rs`, `crates/gui` has none). The doc says a core dump can contain frames, which is accurate; track the hardening as a follow-up and mention it in the PR.
+- **[MINOR]** `Docs/REMOTE_COMPANION.md:2238` — #586 items 2 and 3 (doctor warning on extra Serve handlers, second session secret) and #495's "also add to NETWORK_LOCK section 1 and REMOTE_COMPANION section 8" are not covered; the PR must not use closing keywords for those parts (or must open follow-ups). `Docs/NETWORK_LOCK.md` section 1 still only says "speed bump".
+- **[SUGGESTION]** `AI/DECISIONS.md` ADR 2026-10-06 (8) still says "delivered counts add up"; the REMOTE_COMPANION correction supersedes it. A short note could avoid contradiction.
 
 ## 5. Final Verdict
+Gate status: `soos-invariants` lib: 1032 passed, 85 failed; all 85 are the known host-only setup/installer/NixOS failures (no `/bin/bash`, install paths); none touches the new module or the changed docs.
+
 **VERDICT: APPROVED**
