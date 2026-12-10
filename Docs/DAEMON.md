@@ -736,6 +736,27 @@ truth: `crates/daemon/src/camera_trust.rs`.
   present (one `warn` when the refusal starts, `info` when it ends). Restart `soos-daemon` to
   select another camera.
 
+### 6.2 Suspend During a Face Consensus (GitHub #532)
+
+Security review 2026-11-10 finding G203-01 (ADR 2026-12-10 "A Face Consensus Interrupted by a
+System Suspend Never Returns `Allow`"). Source of truth: `crates/daemon/src/consensus.rs`. It
+applies to PAM `Auth` and to presence scans, which share `run_face_consensus`.
+
+- **Why.** The request deadline counts `CLOCK_MONOTONIC` and `Instant` time, which stop during a
+  system suspend. A run frozen after two passing captures kept its budget after resume, and an
+  inference in flight at freeze time (or a stale driver buffer published after thaw) could give
+  the third pass on a pre-suspend image.
+- **Rule.** The run reads `CLOCK_MONOTONIC` and `CLOCK_BOOTTIME` when it starts, at the top of
+  every iteration, and after every inference returns, before the capture is recorded. When the
+  boot clock moved ahead of the monotonic clock by more than `MAX_SUSPEND_GAP_NS` (50 ms), the run
+  ends as `Pending`: PAM gets no `Allow` (password fallback), presence reports `NoMatch` and
+  unlocks nothing. A boot clock that went backwards counts as a suspend; a clock read failure
+  aborts the run (`Unavailable` / `InternalError`). One `warn` line marks the detection.
+- **Scope.** This complements the presence rule that a suspend between the `Allow` and the unlock
+  expires the `Allow` (`MAX_ALLOW_TO_UNLOCK_MS`, both clocks). A consensus that starts after
+  resume runs normally: stale frames come in one burst and `k = 3` needs live ones. Carrying the
+  V4L2 driver timestamp into the frames is deferred camera hardening.
+
 ## 7. Lock-Screen State Snapshot (GitHub #380)
 
 `soos-daemon` creates one `LockStateBoard` (`crates/daemon/src/lock_state.rs`) and hands it to the
