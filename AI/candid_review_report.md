@@ -1,42 +1,58 @@
 # Candid Review Report
 
 - **Date**: 2026-12-10
-- **Target Branch**: `fix/pam-suspend-deadline`
-- **Base (merge-base)**: `46d0661`
-- **Reviewed-Diff-Fingerprint**: `770d865780ac4da6aa18900398610ccbc329f27edae613d288b0cba3e7439722`
-- **Audited Files**: AI/VERIFICATION_MATRIX.md, AI/walkthroughs/309_pam_suspend_deadline.md, Docs/PAM_MODULE.md, crates/pam/src/ipc.rs, crates/pam/tests/suspend_deadline_tests.rs
+- **Target Branch**: `fix/vision-keypoints-in-box`
+- **Base (merge-base)**: `c0e5ec42e`
+- **Reviewed-Diff-Fingerprint**: `97fe7a500c0635d951bd7f8f9aff2fc3e165c0cf34065049d9fb75f221cc8408`
+- **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/walkthroughs/310_keypoints_bind_box.md, Docs/VISION_CRATE.md, crates/daemon/src/consensus.rs, crates/enrollment-cli/src/service.rs, crates/vision/src/error.rs, crates/vision/src/pipeline.rs, crates/vision/src/quality.rs, crates/vision/tests/keypoint_box_tests.rs
 
 ## 1. Executive Summary
-GitHub #561 (PAM-04): the exchange now also records CLOCK_BOOTTIME at start and refuses a verdict (`IpcError::Timeout`, so `PAM_IGNORE`) when more boot time than the budget elapsed, or the boot clock is unreadable or backwards. The change is small, fail-closed and consistent with the issue. No CRITICAL or MAJOR finding.
+
+The check is correct and fail-closed on the `process_frame` path used by the daemon consensus and the enrollment CLI. One path still scores PAD and the embedding without it: `VisionPipeline::analyze_frame` (GUI guided enrollment). That is a MAJOR gap against the issue's goal, so changes are requested. Gates run on the NixOS host (system ORT) are green.
 
 ## 2. Test Changes (mechanical listing)
-- Test files touched: `crates/pam/tests/suspend_deadline_tests.rs` (new). No removed or changed assertions, no `#[ignore]`, `should_panic`, tolerance or epsilon additions, no inline test modules.
+
+- Test files touched: `crates/vision/tests/keypoint_box_tests.rs` (new, added only).
+- Removed or changed assertions (`^-.*assert|#[test]`): none. New escape hatches (`#[ignore]`, `should_panic`, tolerance): none.
+- Inline test modules touched: none. No existing test was modified or weakened; the ADR claim that existing fixtures are unchanged holds (full soos-vision and soos-enrollment-cli suites pass unmodified).
 
 ## 3. Deep Reasoning Audit
-### Logic & Architecture
-- Scenario: legitimate exchange near the budget edge. Boot start is read just before `Instant::now()` (microseconds earlier) and the check runs after `remaining()`, so boot elapsed can exceed the budget by microseconds only when the exchange already used almost the whole budget. CLOCK_BOOTTIME and CLOCK_MONOTONIC tick at the same (NTP-slewed) rate, so there is no drift beyond that. Result is a fail-closed `PAM_IGNORE` in a case that is a timeout anyway. PASS (see suggestion 1).
-- Scenario: suspend shorter than the remaining budget is not detected; the verdict is then still within the original budget (at most 5 s), same bound as before. PASS.
-- `notify_event` / `send_event` (ipc.rs:643) never reads a verdict and does not call the new check; unaffected. `lib.rs:348` shares one deadline start with the exchange, so the budget reference is identical. PASS.
-### PAM Concurrency & Deadlines
-- No new blocking call, no thread or async. `clock_gettime` is non-blocking. PASS.
-### Panic Safety & Fail-Closed
-- No unwrap/expect/indexing in production. `unwrap_or(u64::MAX)` on the budget conversion is fine (saturates to "never refuse by size", only reachable for absurd budgets clamped to 5000 ms). `checked_sub` handles backwards clock. Every error path is `Timeout` → `PAM_IGNORE`; no path to success. PASS.
-- 32-bit: `u64::try_from(tv_sec/tv_nsec)` mirrors `monotonic_nanos`; `libc::CLOCK_BOOTTIME` is defined for all linux targets in libc (i686, armv7 included). PASS (not cross-compiled locally).
-### Test Integrity & Anti-Weakening
-- Boundary tests (equal to budget accepted, +1 ns refused, 0, backwards, unreadable start) would fail against `>=`, missing-zero or missing-checked_sub variants. The include_str ordering test pins the textual order of the call, freshness and return, which is adequate as a regression pin but is source-text based (suggestion 2). PASS.
-### Memory, Bounds & Secrets
-- One `unsafe` with `// SAFETY:` in an adapter crate; no allocation, no logging. PASS.
-### Supply Chain & Automation
-- No Cargo, CI or script changes. PASS.
-### English-Only Policy
-- PASS.
 
-Gates run: `cargo test --locked --no-fail-fast -p soos-pam --all-features` green; `cargo clippy --locked -p soos-pam --all-targets --all-features -- -D warnings` clean; `cargo test -p soos-invariants -- pam matrix_citations walkthrough` 137 passed.
+### Logic & Architecture
+- Real SCRFD 500M decoding (`crates/inference-ort/src/detector.rs` ~l.640-690): box from distance-to-border, keypoints from anchor offsets, both clamped to the frame independently. Real eyes sit at roughly 0.3-0.45 of box width apart, nose and mouth inside the box; the 20 % margin has ample slack for frontal and moderately yawed faces. Yaw scales the IOD by about cos(yaw): frontal ~0.4 gives ~0.28 at 45 degrees (accepted), ~0.2 near 60 degrees (borderline). Profiles beyond that are refused as an unusable capture, which is acceptable for face unlock (fail-closed, not a veto). PASS, with a caveat: no real-model fixture exists in the repository, so the 0.2-0.7 range is analytical, not measured (MINOR below).
+- Attack from the issue (keypoints regressed onto another face): shifting by 200 px on a 100 px box is refused before PAD (`test_508_keypoints_on_another_face_are_refused_before_pad` asserts zero PAD calls). A larger or smaller second face fails the IOD ratio or the margin. A neighbouring face within 20 % of the box side is not excluded, but the single-face invariant (more than one detection is refused) already covers that. PASS.
+- Non-finite keypoints: `AlignmentFailed` as before; non-finite or degenerate box: `InconsistentFaceGeometry`. NaN fails every comparison, so the ordering is safe. PASS.
+- `analyze_frame` (GUI diagnostics and guided enrollment): `analyze_primary_face` (`crates/vision/src/pipeline.rs` ~l.440-495) does not call the check. It runs PAD on the box and aligns and embeds from the keypoints, and `feed_guided_enrollment` (`crates/gui/src/worker.rs` l.195-215) samples that embedding for enrollment. FINDING (MAJOR).
+- Daemon presence path: it goes through `run_face_consensus` to `process_frame`, so it is covered (`crates/daemon/src/consensus.rs` l.278). PASS.
+- Other `match` on `VisionError`: only `consensus.rs` and `enrollment-cli/src/service.rs` match the quality variants; GUI, admin-cli and remote have no exhaustive match (grep), and the build/clippy of vision, enrollment-cli and daemon pass. PASS. If a `FaceQualityRejection` variant is added for the fix, the GUI matches on it must be updated.
+- ADR justification (20 % vs 10 %): honest about the cause (existing mock fixtures place keypoints up to ~13 % outside the box), but the statement "real SCRFD keypoints sit well inside the box" is asserted, not measured; the margin was in effect fitted to mocks. Acceptable as a conservative bound, see MINOR.
+
+### PAM Concurrency & Deadlines
+No PAM code touched. PASS.
+
+### Panic Safety & Fail-Closed
+No unwrap/expect/indexing in the new function; comparisons are NaN-safe; every failure is an error, never a pass. PASS.
+
+### Test Integrity & Anti-Weakening
+New tests fail against a no-op implementation (another-face and bounds tests). `test_508_non_finite_keypoints_fail_closed` only asserts `is_err()`, not `AlignmentFailed`, although matrix KPB4 states `AlignmentFailed` (MINOR). No test covers the `analyze_frame` path.
+
+### Memory, Bounds & Secrets
+No allocation, no logging of keypoints or frames (the error carries a static reason). PASS.
+
+### Supply Chain & Automation
+No Cargo, CI or script changes. PASS.
+
+### English-Only Policy
+All new text is English. PASS.
 
 ## 4. Detailed Findings & Action Items
-- **[SUGGESTION]** `crates/pam/src/ipc.rs:229-263` — start-time boot read precedes `Instant::now()`; reading boot after the Instant would make the skew strictly favour acceptance. Optional.
-- **[SUGGESTION]** `crates/pam/tests/suspend_deadline_tests.rs:64-79` — the ordering test uses first-occurrence text search and does not prove the three strings sit in the same function; acceptable, could anchor on the function body.
-- **[SUGGESTION]** `Docs/PAM_MODULE.md:145` — could note that a suspend shorter than the remaining budget is not detected (bounded by `timeout_ms`).
+
+- **[MAJOR]** `crates/vision/src/pipeline.rs` (`analyze_primary_face`, ~l.452-495) — `analyze_frame` never calls `check_landmarks_bind_box`; the GUI guided enrollment (`crates/gui/src/worker.rs:195`) takes PAD and the embedding from a detection whose keypoints may belong to another face, which is the exact split-decision the issue closes. Add the check before PAD (new `FaceQualityRejection::InconsistentGeometry` or reuse a variant, update the GUI matches and the `worker.rs` feedback), add a test with shifted keypoints through `analyze_frame` asserting no PAD call and no embedding, and add a matrix row. Or, if deliberately out of scope, state it in the ADR and Docs/VISION_CRATE.md and open a follow-up issue.
+- **[MINOR]** `crates/vision/tests/keypoint_box_tests.rs` (non-finite test) — assert `AlignmentFailed` explicitly so it matches KPB4.
+- **[MINOR]** `crates/vision/src/quality.rs` constants / ADR item 2 — IOD range and margin are not validated on real SCRFD output (no real-model fixture); record this as a known limit, and consider a field-capture check before tightening.
+- **[SUGGESTION]** `walkthrough 310` section 4 says the GUI suite is green but the review gate did not run soos-gui; fine if the author ran it.
+
+Gates run here: soos-vision tests (all green), soos-enrollment-cli tests (green), clippy vision and enrollment-cli all-targets -D warnings (clean), clippy daemon lib+bins (clean), soos-invariants `vision matrix_citations walkthrough adr` (70 passed).
 
 ## 5. Final Verdict
-**VERDICT: APPROVED**
+**VERDICT: CHANGES_REQUESTED**
