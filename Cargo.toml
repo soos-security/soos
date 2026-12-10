@@ -232,8 +232,9 @@ overflow-checks = true
 debug = "line-tables-only"
 
 # Local optimized iteration only (GitHub #669): `cargo build --profile release-fast`. Inherits
-# panic = "unwind", overflow-checks and strip from [profile.release]; never used by packaging,
-# install or CI (the packaging contract refuses any `--profile` in those build paths).
+# panic = "unwind", overflow-checks, debug, debug-assertions and strip from [profile.release]
+# (build_perf_contract BP2); never used by packaging, install or CI (BP8 refuses any `--profile`,
+# `release-fast` or CARGO_PROFILE_RELEASE_* override in those build paths).
 [profile.release-fast]
 inherits = "release"
 lto = false

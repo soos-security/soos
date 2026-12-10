@@ -269,10 +269,10 @@ images. Rules when editing it:
 
 ## 11. Fast Build and Test Loop
 
-The workspace has 20 members (18 crates under `crates/` with about 250,000 lines of Rust, plus
-`tests/invariants` and `tests/fixtures`, about 323,000 lines in all); a full `--release` build takes about
-4-5 minutes and a full test build up to 9 minutes on a 16-thread laptop (owner measurements of
-2026-12-02). The loop below rebuilds only what an edit touches. The mandatory version for agents is
+The workspace has 22 members (20 crates under `crates/` with about 278,000 lines of Rust, plus
+`tests/invariants` and `tests/fixtures`, about 360,000 lines in all, tests included, 2026-12-10); a
+clean full `--release` build takes about 2 minutes since the thin-LTO release profile (GitHub #669)
+and a full test build up to 9 minutes on a 16-thread laptop (owner measurements of 2026-12-02). The loop below rebuilds only what an edit touches. The mandatory version for agents is
 **Fast Build and Test Loop (MANDATORY)** in [`AGENTS.md`](../AGENTS.md) (ADR 2026-12-02 "Fast
 Build and Test Loop and Crate Granularity", GitHub #670).
 
@@ -299,7 +299,8 @@ Rules that keep the machine responsive:
   critical path before and after (see Crate Granularity in `AGENTS.md`, GitHub #671).
 - Developer-only accelerators are shell environment variables, never in the repository and
   never in `~/.cargo/config.toml`. One-time setup (Arch: `sudo pacman -S mold clang sccache
-  cargo-nextest`; other distributions ship the same packages), then in your shell profile:
+  cargo-nextest`; other distributions: use the distribution packages where available, otherwise
+  `cargo install --locked cargo-nextest`), then in your shell profile:
 
   ```bash
   export RUSTC_WRAPPER=sccache                                   # compiler cache, shared by worktrees
@@ -315,5 +316,6 @@ Rules that keep the machine responsive:
   keeps the suites CI runs single-threaded in a serial group. It does not run doctests, and CI
   keeps `cargo test` as the reference command.
 - Measured on the owner's laptop (16 threads, 2026-12-02): a clean `cargo build --release --locked
-  --workspace` took 2 min 55 s with `lto = true`, `codegen-units = 1` (ADR 2026-12-02 "Release
-  Profile: Thin LTO and Parallel Codegen" records the figures after the change).
+  --workspace` took 2 min 55 s with `lto = true`, `codegen-units = 1` and 2 min 05 s with
+  `lto = "thin"`, `codegen-units = 16` (ADR 2026-12-02 "Release Profile: Thin LTO and Parallel
+  Codegen", which also records the rebuild times and binary sizes).

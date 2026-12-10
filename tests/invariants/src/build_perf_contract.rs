@@ -1,11 +1,12 @@
 //! Fast build and test loop, tooling part (GitHub #669; spec AI/architect_spec_build_perf.md;
-//! rows BP1-BP7).
+//! rows BP1-BP8).
 //!
 //! The release profile builds with thin LTO and parallel codegen units while every flag that
 //! carries a security property stays pinned (`panic = "unwind"`, `overflow-checks = true`,
 //! `strip = "symbols"`). A `release-fast` profile exists for local optimized iteration only and
-//! never reaches a packaging, install or CI build (the packaging contract already refuses any
-//! `--profile` there). Debug information of dev and test builds is line tables only. cargo-nextest
+//! never reaches a packaging, install or CI build: BP8 refuses any `--profile`, any `release-fast`
+//! and any `CARGO_PROFILE_RELEASE_*` override except `DEBUG` in every build path, and any Nix
+//! `buildType` other than `release`. Debug information of dev and test builds is line tables only. cargo-nextest
 //! runs the suites that CI runs single-threaded in a serial test group. The documents describe
 //! the developer accelerators as shell environment variables, never as `~/.cargo/config.toml`.
 
@@ -18,7 +19,7 @@
     reason = "Architectural invariant test runner utilizes direct assertions and panics"
 )]
 
-use crate::remote_companion_contract::read;
+use crate::remote_companion_contract::{read, workspace_root};
 
 /// The body of the TOML table `header` (up to the next table header).
 fn table<'a>(content: &'a str, header: &str) -> &'a str {
@@ -93,7 +94,8 @@ fn test_bp2_release_fast_profile_inherits_release_and_overrides_no_security_flag
         fast.iter().any(|l| l == "inherits = \"release\""),
         "[profile.release-fast] must inherit [profile.release]; found {fast:?}"
     );
-    for forbidden in ["panic", "overflow-checks", "debug-assertions"] {
+    // `debug` also covers `debug-assertions`; `strip` keeps the shipped flag of BP1 inherited.
+    for forbidden in ["panic", "overflow-checks", "debug", "strip"] {
         assert!(
             !fast.iter().any(|l| l.starts_with(forbidden)),
             "[profile.release-fast] must not override `{forbidden}` (it inherits the release \
@@ -215,7 +217,115 @@ fn test_bp7_adr_records_the_release_profile_decision() {
             "`overflow-checks = true`",
             "T10",
             "release-fast",
+            "BP8",
+            "`strip`",
         ],
         "the ADR entry",
     );
+}
+
+/// Build paths named one by one: install, packaging and release scripts and manifests. Every
+/// `tests/docker/*.sh`, `tests/docker/Dockerfile*`, `nix/*.nix` and `.github/workflows/*.yml`
+/// file is added by directory listing, so a new one is covered without editing this list.
+const NAMED_BUILD_PATHS: &[&str] = &[
+    "scripts/setup.sh",
+    "scripts/install.sh",
+    "scripts/install_remote.sh",
+    "scripts/build_deb.sh",
+    "scripts/build_rpm.sh",
+    "scripts/build_arch.sh",
+    "scripts/build_packages.sh",
+    "scripts/release_dry_run.sh",
+    "packaging/debian/rules",
+    "packaging/rpm/soos.spec",
+    "packaging/arch/PKGBUILD",
+    "flake.nix",
+    "save.sh",
+    "run_tests.sh",
+];
+
+/// Files of `dir` (relative to the workspace root) accepted by `keep`, sorted.
+fn listed(dir: &str, keep: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut files: Vec<String> = std::fs::read_dir(workspace_root().join(dir))
+        .unwrap_or_else(|e| panic!("Cannot list {dir}: {e}"))
+        .map(|entry| {
+            entry
+                .expect("directory entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| keep(name))
+        .map(|name| format!("{dir}/{name}"))
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn test_bp8_no_build_path_selects_another_profile_or_overrides_the_release_profile() {
+    let mut paths: Vec<String> = NAMED_BUILD_PATHS.iter().map(|p| (*p).to_string()).collect();
+    paths.extend(listed("tests/docker", |n| {
+        n.ends_with(".sh") || n.starts_with("Dockerfile")
+    }));
+    paths.extend(listed("nix", |n| n.ends_with(".nix")));
+    paths.extend(listed(".github/workflows", |n| {
+        n.ends_with(".yml") || n.ends_with(".yaml")
+    }));
+    assert!(
+        paths.iter().any(|p| p == "tests/docker/test_suite.sh")
+            && paths.iter().any(|p| p == "nix/package.nix")
+            && paths.iter().any(|p| p == ".github/workflows/ci.yml"),
+        "BP8 must scan the Docker scripts, the Nix package and the CI workflows; found {paths:?}"
+    );
+
+    for rel in &paths {
+        let text = read(rel);
+        for (n, line) in text.lines().enumerate() {
+            let at = format!("{rel}:{}: '{}'", n + 1, line.trim());
+            // Any line that mentions `cargo build`, wherever it starts (`bash -lc '...'`,
+            // `(cd ... && cargo build`, `BUILD_CMD=(cargo build`), comments and messages included.
+            if line.contains("cargo build") {
+                assert!(
+                    !line.contains("--profile"),
+                    "BP8: a build path selects a custom profile; installed, packaged and CI \
+                     artifacts come from [profile.release] only (GitHub #669): {at}"
+                );
+            }
+            assert!(
+                !line.contains("release-fast"),
+                "BP8: `release-fast` is for local iteration only and must never appear in a \
+                 build path (GitHub #669): {at}"
+            );
+            for (i, _) in line.match_indices("CARGO_PROFILE_RELEASE_") {
+                assert!(
+                    line[i..].starts_with("CARGO_PROFILE_RELEASE_DEBUG"),
+                    "BP8: a build path overrides [profile.release] through the environment; \
+                     only CARGO_PROFILE_RELEASE_DEBUG is allowed (GitHub #669): {at}"
+                );
+            }
+            if line.contains("buildType") {
+                assert_eq!(
+                    line.split('#').next().unwrap_or("").trim(),
+                    "buildType = \"release\";",
+                    "BP8: the Nix package must build with the release profile: {at}"
+                );
+            }
+        }
+    }
+
+    // The three install paths outside the PAM-01 packaging list must keep building release, so
+    // the scan above cannot pass vacuously.
+    for rel in [
+        "scripts/setup.sh",
+        "scripts/install.sh",
+        "scripts/install_remote.sh",
+    ] {
+        assert!(
+            read(rel)
+                .lines()
+                .any(|l| l.contains("cargo build") && l.contains("--release")),
+            "BP8: {rel} must build with `cargo build --release`"
+        );
+    }
 }

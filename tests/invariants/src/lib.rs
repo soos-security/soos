@@ -4371,6 +4371,6 @@ mod intruder_alarm_contract;
 
 /// Fast build and test loop, tooling part: thin-LTO release profile with the security flags
 /// pinned, the `release-fast` and line-tables-only profiles, the nextest serial group, the docs
-/// and the ADR (GitHub #669; spec AI/architect_spec_build_perf.md; rows BP1-BP7).
+/// and the ADR (GitHub #669; spec AI/architect_spec_build_perf.md; rows BP1-BP8).
 #[cfg(all(test, unix))]
 mod build_perf_contract;

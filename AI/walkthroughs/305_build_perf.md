@@ -4,7 +4,7 @@
 - **Issue**: GitHub #669. No backlog id.
 - **Branch**: `chore/build-perf` (from `origin/main` `c43fa80`, rebased on `0e0c2c6`)
 - **Spec**: `AI/architect_spec_build_perf.md`
-- **Matrix criteria**: BP1–BP7 verified
+- **Matrix criteria**: BP1–BP8 (contracts green on the rebased tree; full gate pending)
 - **ADR**: "[2026-12-02] Release Profile: Thin LTO and Parallel Codegen"
 
 ## 1. Context
@@ -23,17 +23,29 @@ fast build and test loop introduced by walkthrough 275.
   developer accelerators as environment variables only, because `scripts/setup.sh` accepts the
   build user's own `~/.cargo/config.toml` (#621).
 - **Tester**: `tests/invariants/src/build_perf_contract.rs` (BP1–BP7), red before any change
-  (7 failures). The existing PAM-01 contracts (`panic = "unwind"`, no `--profile` in packaging
-  build paths) keep guarding the shipped artifact.
+  (7 failures). The existing PAM-01 contracts (`panic = "unwind"`, `--release` and no
+  `--profile` on the lines that start with `cargo build` in the packaging scripts and manifests)
+  keep guarding the packaged artifact.
+- **Candid review (2026-12-10, CHANGES_REQUESTED)**: the claim that `release-fast` can never ship
+  was wider than PAM-01, which neither lists `scripts/setup.sh`, `scripts/install.sh`,
+  `scripts/install_remote.sh`, the Docker scripts nor `nix/package.nix`, nor sees a `cargo build`
+  that does not start its line; and BP2 did not forbid a `strip` override. BP2 now also forbids
+  `debug` (which covers `debug-assertions`) and `strip`; the new BP8 scans every install,
+  packaging, release, Docker, Nix and CI build path (see the spec). Each was seen red on a
+  temporary mutation before the docs were changed: `strip = "none"` and `debug = true` in
+  `[profile.release-fast]` (BP2), `--profile release-fast` in the `bash -lc` build of
+  `scripts/install.sh`, `--profile dev` in the subshell build of `scripts/install_remote.sh`,
+  `CARGO_PROFILE_RELEASE_LTO=false` in `tests/docker/release_dry_run_test.sh` and
+  `buildType = "debug"` in `nix/package.nix` (BP8).
 - **Auditor**: `panic = "unwind"`, `overflow-checks = true` and `strip = "symbols"` unchanged and
-  pinned exactly once; `release-fast` overrides no security flag and cannot reach a packaging
-  path; no Rust source, script or packaging change.
+  pinned exactly once; `release-fast` overrides no security flag (BP2) and no build path selects
+  it (BP8); no Rust source, script or packaging change.
 - **Developer**: the profiles in `Cargo.toml`; `.config/nextest.toml`; the guidelines table; the
   loop in `AGENTS.md` (nextest, `release-fast`, sccache and mold as environment variables, the
   real `install.sh --build` boundary, the exact scope of the full gate);
   `Docs/DEVELOPMENT_WORKFLOW.md` section 11; `project-facts.md`; the ADR and the matrix rows.
 
-## 3. Measurements (owner's laptop, i7-13620H, 16 threads, 16 GB)
+## 3. Measurements (owner's laptop, i7-13620H, 16 threads, 16 GB; on `c43fa80`, before the rebase on `0e0c2c6`)
 
 | | Before (`lto = true`, `codegen-units = 1`) | After (`lto = "thin"`, `codegen-units = 16`) |
 |---|---|---|
@@ -46,10 +58,17 @@ fast build and test loop introduced by walkthrough 275.
 
 ## 4. Verification
 
-`cargo test --locked -p soos-invariants --lib` (BP1–BP7, BL1–BL6, PAM-01 release-profile
-contracts), `cargo nextest run --locked --workspace --all-targets --all-features` compared with
-`cargo test` (same test count, all passing), then the full gate of `./save.sh` and the CI PAM
-integration job (T1–T15, T10 on the release-built artifact).
+Done on the rebased tree (`0e0c2c6` + this branch), in a 2-core container:
+`cargo test --locked -q -p soos-invariants --lib build_perf` (BP1–BP8), `... build_loop`
+(BL1–BL6) and the PAM-01 release-profile contract
+`test_release_profile_unwinds_so_pam_catch_unwind_is_effective`, plus `cargo fmt --all -- --check`
+and `cargo clippy --locked -q -p soos-invariants --all-targets --all-features -- -D warnings`.
+The WIP commit on `c43fa80` reports `cargo nextest run --locked --workspace --all-targets
+--all-features` against `cargo test` with the same test count, all passing; not repeated on the
+rebased tree.
+
+Pending, run by the owner on the laptop before the PR: the full gate of `./save.sh` on the rebased
+tree and the CI PAM integration job (T1–T15, T10 on the release-built artifact).
 
 ## 5. Follow-ups
 
