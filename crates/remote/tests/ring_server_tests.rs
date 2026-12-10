@@ -665,6 +665,8 @@ async fn test_rng_audit_lines() {
     );
     assert_result(&ring_stop(&rig.h, &Via::Tailnet).await, 200, "stopped");
     rig.wait_idle().await;
+    // Let the watcher log the end of the first ring (kept from the original test).
+    rig.advance(1_000).await;
     // GitHub #739: a second ring right after the end, then a refused third (one at a time).
     assert_result(&ring_default(&rig.h).await, 200, "ringing");
     assert_result(
