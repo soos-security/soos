@@ -2,38 +2,37 @@
 
 - **Date**: 2026-12-10
 - **Target Branch**: `fix/remote-session-cap`
-- **Base (merge-base)**: `356419f`
-- **Reviewed-Diff-Fingerprint**: `b7a7b429fefd40441f0431afaa2dd23f13045da2aa99822996a111c0fd834422`
+- **Base (merge-base)**: `cf6281c`
+- **Reviewed-Diff-Fingerprint**: `4767e4b327c0ee3fa9b0ebfbecffac6efcdcb2a97558345b4d0fe3b86e2e2967`
 - **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/walkthroughs/303_remote_session_cap.md, crates/remote/src/lib.rs, crates/remote/src/logind.rs, crates/remote/tests/config_tests.rs, crates/remote/tests/session_cap_tests.rs
 
 ## 1. Executive Summary
-Fixes GitHub #609 (RUNL-03): `MAX_LISTED_SESSIONS` 256 -> 8192 (logind default `SessionsMax`) and the owner filter moves into the pure `select_own_sessions`. Filtering semantics are unchanged apart from the bound. No CRITICAL or MAJOR finding; two minor wording/robustness notes.
+GitHub #609 (RUNL-03): `MAX_LISTED_SESSIONS` 256 -> 8192 (logind default `SessionsMax`), owner filter moved into pure `select_own_sessions`. After the merge of `origin/main`, the DECISIONS and matrix diffs against main only add this branch's ADR and the RSC1-RSC3 block (verified, one added line and eight added lines, no removals). No CRITICAL or MAJOR finding.
 
 ## 2. Test Changes (mechanical listing)
-- `crates/remote/tests/config_tests.rs:77-78`: one assertion changed, `MAX_LISTED_SESSIONS` 256 -> 8192. Justified by the owner ruling of 2026-12-10 recorded in ADR item (3) of AI/DECISIONS.md. No other assertion in the file changed (verified in the patch: a single removed assertion line).
-- `crates/remote/tests/session_cap_tests.rs`: new, 3 tests, no `#[ignore]`, `should_panic` or tolerance.
-- No removed or weakened check elsewhere.
+- `crates/remote/tests/config_tests.rs`: one removed assertion `MAX_LISTED_SESSIONS == 256`, replaced by `== 8192`. Justified by the owner-approved migration recorded in the ADR item (3); no other assertion changed.
+- `crates/remote/tests/session_cap_tests.rs`: new (3 tests). No `#[ignore]`, `should_panic`, tolerance or epsilon introduced.
 
 ## 3. Deep Reasoning Audit
 ### Logic & Architecture
-Old: len > 256 -> error; filter uid, filter valid id; own > 16 -> error. New: len > 8192 -> error; one filter with uid && valid id (same set); own > 16 -> error. Order of the two bounds is the same. Path: `OwnedObjectPath::to_string()` (Display) equals `as_str()`; `session_properties(&path)` takes `&str`. Session-id validation is preserved (test `..._id_filter_still_apply`). Tried: 300 foreign sessions plus owner (found), 8192 vs 8193 boundary, 17 own sessions, `../evil` id: PASS. logind's `SessionsMax` default is 8192 (logind.conf); logind refuses sessions beyond it, so another account cannot exceed the bound on a default system. PASS.
+Scenarios: 300 foreign sessions plus owner; exactly 8192 vs 8193 rows; 17 own sessions; invalid id `../evil`. Order of checks preserved (listing bound, uid and id filter, own cap); id validation still precedes any per-session call. PASS.
 ### PAM Concurrency & Deadlines
-Not touched. PASS.
+Not touched (`crates/pam` unchanged). PASS.
 ### Panic Safety & Fail-Closed
-No unwrap/expect/indexing in production code; over-bound still returns `TooManySessions` (fail closed). PASS.
+No unwrap/expect/indexing in production code; overflow of either bound returns `TooManySessions` (still fail closed, unavailable/503). PASS.
 ### Test Integrity & Anti-Weakening
-New tests fail against the old 256 bound (RSC1 and RSC2) and against a missing id filter or own cap (RSC3). PASS.
+Boundary tests would fail against an off-by-one (`>=`) or the old 256 cap; RSC1 fails against the old code. PASS.
 ### Memory, Bounds & Secrets
-The bound is checked after `message.body().deserialize`, so it never bounded the decode itself (true before this change too); the real decode bound is the D-Bus maximum message size, and 8192 rows is about 1 MB. The extra `String` per row (path) is at most 8192 small allocations per poll. No secrets. PASS with note M1.
+Decoded listing still bounded (8192 tuples, additionally bounded by the D-Bus message size limit); no secrets logged; the `to_string()` of object paths is per row, bounded. PASS.
 ### Supply Chain & Automation
 No Cargo, CI or script change. PASS.
 ### English-Only Policy
-PASS.
+All added text is English. PASS.
 
 ## 4. Detailed Findings & Action Items
-- **[MINOR]** `crates/remote/src/lib.rs:128` and `AI/DECISIONS.md` (new ADR, item 1) — the wording "the decoded listing stays bounded" slightly overstates: the cap is applied after decoding, so the decode is bounded by the bus message size limit, not by this constant. Behavior is unchanged from before; optional wording fix.
-- **[SUGGESTION]** `crates/remote/src/logind.rs:330-337` — `path.to_string()` allocates per foreign row; filtering on uid before building `ListedSession` would avoid up to 8192 allocations. Not required.
-- Gate: `cargo test -p soos-remote --all-features` 635 passed, 0 failed; clippy `-D warnings` clean; `cargo fmt --check` clean.
+- **[SUGGESTION]** `AI/architect_spec_remote_companion.md:468` still lists 256 for `MAX_LISTED_SESSIONS`; it is a historical spec, superseded by the ADR, so no change is required.
 
 ## 5. Final Verdict
+Gates run: `cargo test -p soos-remote` (session_cap 3, config 32, session 10, server 40) green; clippy `-D warnings` clean; soos-invariants `matrix_citations walkthrough adr` 52 passed.
+
 **VERDICT: APPROVED**
