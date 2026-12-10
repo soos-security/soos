@@ -1,65 +1,35 @@
 # Candid Review Report
 
 - **Date**: 2026-12-10
-- **Target Branch**: `chore/release-tag-workflow`
-- **Base (merge-base)**: `10e3b34f4`
-- **Reviewed-Diff-Fingerprint**: `40f66874eb4280098da312fe337e7272f5164aee0446dfc3057057131d2f6087`
-- **Audited Files**: .github/workflows/release.yml, scripts/release_verify_tag.sh, tests/invariants/src/release_tag_workflow_contract.rs, tests/invariants/src/lib.rs, AI/DECISIONS.md (amendment 5a), AI/VERIFICATION_MATRIX.md, AI/walkthroughs/299_release_tag_workflow.md, Docs/RELEASING.md, Docs/CI_CD_AND_SECURITY.md
+- **Target Branch**: `chore/docs-review-findings`
+- **Base (merge-base)**: origin/main
+- **Reviewed-Diff-Fingerprint**: `406bdf08783115c76d5b83d3c254a2cb04f939f72f040c66c2774c7719f3343c`
+- **Audited Files**: AI/VERIFICATION_MATRIX.md, AI/walkthroughs/300_docs_review_findings.md, Docs/DISTRIBUTION_DEPLOYMENT.md, Docs/GUI_APPLICATION.md, Docs/NETWORK_LOCK.md, Docs/REMOTE_COMPANION.md, README.md, crates/admin-cli/src/args.rs, packaging/pam/fedora/soos/README, scripts/setup.sh, tests/invariants/src/docs_review_findings_contract.rs, tests/invariants/src/lib.rs
 
 ## 1. Executive Summary
-
-Round 4 review of the draft-only tag release workflow. The four round-2 points are fixed and worded honestly:
-(a) docs, workflow header and ADR 5a state that the `v*` tag ruleset (with branch protection of `main`) is the control
-that matters and the environment only confirms an unmodified run; (b) the checklist says to create the environment
-before the first tag; (c) the gate refuses a tag object whose own `tag` header differs from the ref; (d) the draft job
-re-fetches the tag and compares the tag object with the verified one right before `gh release create`. No CRITICAL or
-MAJOR finding. Two MINOR documentation nits remain. The 11 `release_tag_workflow_contract` tests pass.
+Documentation-only corrections for #495, #497, #546, #552, #586, #604, plus printed text in setup.sh and one doc comment. The matrix diff only appends the docs-review-findings component (DRF1-DRF6); RLW1-RLW8 each appear once. Claims were checked against the code.
 
 ## 2. Test Changes
-
-Files touched: `tests/invariants/src/lib.rs` (4 added lines, module registration) and the new
-`release_tag_workflow_contract.rs`. No assertion removed or changed, no `#[ignore]`, `should_panic`, tolerance or
-epsilon added. Nothing weakened.
+One new test module (DRF1-DRF6) registered in lib.rs. No assertion removed or changed, no #[ignore]/tolerance added. No existing test touched.
 
 ## 3. Deep Reasoning Audit
-
 ### Logic & Architecture
-Tried: tag moved after verify (verify compares tag commit with `github.sha`; build and draft check out the SHA and compare
-`HEAD` with the verified commit); tag object replaced between verify and draft (draft re-fetch compares the object SHA,
-empty output fails closed); signed object re-pushed under another name (header check, test renamed); signer removed on
-main (signers read from the main tip); lightweight tag, off-main commit, version and undated changelog mismatches. PASS.
-Residual race between the final tag check and `gh release create` is a few seconds, and the result is only a draft the
-owner re-checks against a local dry run. Acceptable.
-
+Checked: W-11 exists in the architect spec and states the newest-summary Topic behaviour; the Arch profile uses success=4; the polkit rule file 49-soos-network-lock.rules exists; the GUI really calls ColorImage::from_rgb and load_texture; test-pam issues a real IPC verification request. PASS.
 ### PAM Concurrency & Deadlines
-Not touched. PASS.
-
+No PAM code touched. PASS.
 ### Panic Safety & Fail-Closed
-No signers file, empty signers file, missing outputs and unknown main ref all refuse. The `sed | head` pipeline under
-`pipefail` can only fail closed. PASS.
-
+Only help text, doc comment and info lines changed. PASS.
 ### Test Integrity & Anti-Weakening
-Tests use real throwaway ssh keys and scratch repositories; refusal paths assert the specific message. New tests cover
-rename and tag-object recheck and the doc wording. PASS.
-
+Tests pin wording and would fail on the old text. invariants run (docs_review, matrix_citations, walkthrough, release_): 80 passed. PASS.
 ### Memory, Bounds & Secrets
-No secret used; the token goes to one step; no Actions artifact; the SHA256SUMS job output is small text. PASS.
-
+No change. The GUI doc residual is honestly stated. PASS.
 ### Supply Chain & Automation
-Actions pinned by SHA, top-level `contents: read`, `contents: write` on the draft job only, `persist-credentials: false`
-everywhere, no `${{ }}` inside `run:` (all through `env:`), no `pull_request_target`, `v*` tag trigger only. The workflow
-file itself comes from the tagged commit; this is disclosed everywhere and the ruleset is named as the control. PASS.
-
+setup.sh: two added info strings, no interpolation of untrusted data. PASS.
 ### English-Only Policy
-Only typographic dashes in comments and headings; all text is English. PASS.
+All added text is English. PASS.
 
 ## 4. Detailed Findings & Action Items
-
-- **[MINOR]** `AI/walkthroughs/299_release_tag_workflow.md:19-20` — section 2 still says `packaging/release_signers` is read
-  "from the tagged commit"; the script and ADR 5a read it from the `main` tip. Correct the sentence.
-- **[MINOR]** `AI/DECISIONS.md` (5a) — "the environment `release`. the signed tag object" has a lowercase sentence start
-  after a full stop; capitalise.
+- **[SUGGESTION]** `crates/admin-cli/src/test_pam.rs:1,39,130` — internal docs and the printed banner still say "simulated"; consider aligning with the new wording in a follow-up.
 
 ## 5. Final Verdict
-
 **VERDICT: APPROVED**
