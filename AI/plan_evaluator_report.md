@@ -1,148 +1,131 @@
 # Plan Evaluation Report
 - **Date**: 2026-12-11
-- **Issue**: GitHub #735 (epic) — Android app as a Trusted Web Activity shell with a one-QR install (not in `AI/BACKLOG.md`)
+- **Issue**: GitHub #735 (epic) — Android app as a Trusted Web Activity shell with a one-QR install (`AI/BACKLOG.md` "Android App as a Trusted Web Activity Shell")
 - **Branch**: `feat/android-twa-spec`
-- **Base commit**: `c0e5ec4` (branch base); `origin/main` is now `b5d31fa`
-- **Plan evaluated**: `AI/architect_spec_android_twa.md`, ADR 2026-12-11 (`AI/DECISIONS.md` line 198), matrix ATW1–ATW8
+- **Base commit**: `b5d31fa` (`origin/main`, merged into the branch by `d7f80db`)
+- **Round**: 2. Plan evaluated: `AI/architect_spec_android_twa.md` revision 2, ADR 2026-12-11 (`AI/DECISIONS.md` line 199), matrix ATW1–ATW8, the new BACKLOG entry. Round 1 (`bf236a3`) raised F1–F12 with REVISION_REQUIRED.
 - **Owner rule applied**: "best optimized and least messy". Over-engineering counts as a defect, the same as an error.
 
-## 1. Coverage Matrix
+## 1. Round 1 Findings: Resolution
 
-| Epic #735 line | Spec element | Status |
+| # | Round 1 finding | Revision 2 | Status |
+|---|---|---|---|
+| F1 | `soos://` QR unreliable, exposes the code | §3.1: one QR `https://<rp_id>/#enroll=<code>`, passkey created in Chrome, then an `intent://pair?origin=…;package=org.soos.remote;S.browser_fallback_url=<APK URL>` link with no code; ADR (5) and ATW3/ATW6 match | Resolved (see N1 for the re-pair path) |
+| F2 | Silent re-pairing | §3.1 step 4: "Pair with <host>?" on every link, also when an origin is stored; invalid link stores nothing; R5 | Resolved |
+| F3 | Over-built heartbeat switch | §3.3 referrer and `soos://heartbeat` gone; one checkbox on the pairing screen; `areNotificationsEnabled()` skip | Resolved (see N4 for API < 33) |
+| F4 | Release path vs ADR 2026-12-09 / RLW7 | §3.6: `release.yml` and RLW7 untouched; `android.yml` builds twice and compares; owner rebuilds, compares, signs, attaches | Resolved (see N2 for which CI run the owner compares with) |
+| F5 | Incomplete affected-file list | §4 lists the round 1 items | Mostly resolved; residue in N6 |
+| F6 | `[android]` semantics | §3.4: optional override, still parsed (`deny_unknown_fields` safe), `AndroidRequiresFunnel`/`AndroidRequiresRpId` dropped, setup never renders it, assetlinks served on every install | Resolved |
+| F7 | Heartbeat facts | §3.2 `Heartbeat.kt`: `403 login_required`, `502` from `tailscale serve` = reachable, system CAs, no redirects, no cookie, no-network skip, residual carried over, offline-Funnel reasoning | Resolved |
+| F8 | Launcher library and manifest | `LauncherActivity` + `getLaunchingUrl()`, `<queries>` CustomTabsService, optional `DelegationService` allowed by the contract, `verification-metadata.xml` regenerated | Resolved (see N8, N10) |
+| F9 | minSdk | minSdk 29 | Resolved (see N4) |
+| F10 | Code lifetime and Funnel landing | Enrollment happens first, inside the 300 s; APK install comes after; Funnel hint line | Resolved (see N3, N5) |
+| F11 | Reproducibility details | versionCode `major*10000 + minor*100 + patch`, VCS info and dependency-info off, no baseline profile, no R8, fixed asset name `soos-android.apk`; `SOURCE_DATE_EPOCH` no longer claimed | Resolved (see N2, N9, N11) |
+| F12 | Housekeeping | ROR12 Kotlin half dropped; epic #735 now says retirement is in PR 2; BACKLOG entry added; duplicate 2j renumbered | Resolved |
+
+## 2. Coverage Matrix
+
+| Acceptance line (epic #735 / ATW) | Spec element | Status |
 |---|---|---|
-| PR 1: ADR and spec; retire the obsolete invariants and matrix rows; amend ADR 2026-10-13 | §2, §4, ADR (6); retirement moved to PR 2 | Mapped, but the epic text disagrees (F12) |
-| PR 2: TWA launcher and heartbeat, delete the duplicated Kotlin | §3.1, §3.3 | Mapped; launcher library left undecided (F8); heartbeat switch over-built (F3) |
-| PR 2: assetlinks `handle_all_urls`, remove `android:apk-key-hash` | §3.4 | Mapped; consumer list incomplete (F5, F6) |
-| PR 2: new small contract test | §4 `android_twa_contract.rs` | Mapped; the "exact manifest" rule leaves out required elements (F8) |
-| PR 3: `soos-remote phone` QR (URL and code), deep link, opens the passkey page | §3.5, §3.1 `PairActivity` | Mapped; scheme choice is unreliable and exposes the code (F1, F2) |
-| PR 4: release APK not debuggable (#498); unsigned APK on the draft; owner signs | §3.6 | Mapped; conflicts with ADR 2026-12-09 (5) and RLW7 (F4) |
-| PR 4: built-in fingerprint default; remove setup.sh / check_build_deps scaffolding | §3.4, §3.6 | Mapped; migration of existing `[android]` tables not specified (F6) |
-| PR 4: install guide of at most 5 steps | §3.6 (3 steps) | Mapped |
-| Target install, 3 user steps | §3.5, §3.6 | Mapped; the enrollment code expires during the flow (F10) |
+| ATW1 decision and spec recorded | ADR 2026-12-11, spec | Mapped |
+| ATW2 TWA shell + heartbeat only, exact manifest | §3.2 | Mapped; ATW2 points to "spec §3.1", the manifest is in §3.2 (N7) |
+| ATW3 one https QR, intent link, confirmed pairing | §3.1 | Mapped |
+| ATW4 heartbeat rule | §3.2 `Heartbeat.kt` | Mapped |
+| ATW5 `handle_all_urls`, no apk-key-hash origin, `[android]` override | §3.4 | Mapped |
+| ATW6 `soos-remote phone` | §3.5 | Mapped |
+| ATW7 reproducible, not debuggable, owner-signed, built-in fingerprint | §3.6 | Mapped; the CI comparison point is underspecified (N2) |
+| ATW8 three-step guide, scaffolding removed | §3.6 | Mapped |
 
 No backlog TDD test names exist for #735; ATW2–ATW8 are the acceptance lines.
 
-## 2. Facts Verified Against Code
+## 3. Facts Verified Against Code
 
 | Fact cited by plan | Code location | Actual value | Match |
 |---|---|---|---|
-| assetlinks relation is `get_login_creds` | `crates/remote/src/lib.rs:323` | `delegate_permission/common.get_login_creds` | Yes |
-| Android origin prefix at `lib.rs:320` | `lib.rs:320` | `android:apk-key-hash:` | Yes |
-| `WebOrAndroidApp` at `auth.rs:420-426` | `auth.rs:421-427`, `webauthn.rs:122,225` | login only | Yes |
-| assetlinks served only with `[android]` | `server.rs:1754-1757`, `server.rs:489` | `404` without the table | Yes (the default changes this, see F6) |
-| assetlinks is Funnel-public | `routes.rs:452-463` | `Route::AssetLinks` is in `is_funnel_public` | Yes |
-| Funnel `/api/status` without a session answers "`401 login_required`" (§3.1) | `server.rs:1621` | **`403 login_required`** | **No** (F7) |
-| The current heartbeat counts any HTTP status as reachable | `android/.../heartbeat/Heartbeat.kt` `classify` | a non-JSON refusal (for example a `502` from `tailscale serve`) is **UNREACHABLE** | Behaviour change, not stated (F7) |
-| The enrollment code is a tailnet-only credential | `server.rs:1617-1618`, `app.js:541` | register routes give `403` over Funnel; the page shows enrollment in tailnet mode only | Yes |
-| Enrollment code | `lib.rs:278-284` | 10 symbols, TTL **300 s**, **3** attempts | Relevant to F10 |
-| Registration attestation | `webauthn.rs:357` | `fmt == "none"` only | Relevant to F1 |
-| `rp_id` always written by setup | `scripts/setup.sh:1674` | yes | Yes (the `phone` refusal is OK) |
-| `[android]` requires `allow_funnel` and `rp_id` | `config.rs:381-387, 579-584` | exit 78 | Not addressed by the spec (F6) |
-| `FileConfig` / `FileAndroid` `deny_unknown_fields` | `config.rs:622, 656` | yes | Removing the table would break existing files (F6) |
-| Release workflow uploads exactly tarballs and SUMS; `upload-artifact` and `gh release upload` forbidden | `release.yml:170-176`, `release_tag_workflow_contract.rs:327-391` (RLW7) | yes | Conflicts with §3.6 (F4) |
-| Workspace version (for versionCode) | `Cargo.toml:30` | `0.1.0` | No mapping given (F11) |
-| APK permission allowlist | `scripts/android_build.sh:46-52` | includes `USE_BIOMETRIC`, `USE_FINGERPRINT` (from Credential Manager) | Not in the spec (F5) |
+| apk-key-hash prefix at `lib.rs:320` | `crates/remote/src/lib.rs:320` | `android:apk-key-hash:` | Yes |
+| `WebOrAndroidApp` at `auth.rs:420-426` | `auth.rs:419-427` | login only | Yes |
+| Funnel `/api/status` without session | `server.rs:1621` | `403 login_required` | Yes |
+| `AndroidRequiresFunnel` / `AndroidRequiresRpId` | `config.rs:383-387, 580-583` | present | Yes (to drop) |
+| `rp_id` host ends `.ts.net` (pair link validation) | `config.rs:896-899` `validate_rp_id` | valid DNS name ending `.ts.net` | Yes, the `LinkActivity` rule matches |
+| `#enroll` pre-fill works on the tailnet without sign-in | `server.rs:805` (`enrollment` = tailnet and `rp_id`), `app.js:541` `showApp` | the enroll section is shown in tailnet mode without login | Yes |
+| Over Funnel without a session the page lands on sign-in | `app.js` `resume()` → `showLogin()` | `showApp` (and `enrollSection`) never runs | Relevant to N5 |
+| First visit opens the 11-step tour | `app.js:2994` `offerTour` → `openTour` when no stored flag | a fresh Chrome profile on the phone sees the tour first | Relevant to N3 |
+| CSP does not block an `intent:` navigation | `http.rs:264` | no `navigate-to`; `form-action 'none'` only | Yes |
+| minSdk today | `android/app/build.gradle.kts:20` | 34 (compile/target 36) | Spec changes it to 29 |
+| `android.yml` triggers | `.github/workflows/android.yml:17-30` | PR/push on `android/**`, the build script, the workflow; `workflow_dispatch`; no tag, no `Cargo.toml` | Relevant to N2 |
+| Release job | `release.yml:162-170` | `gh release create --draft --verify-tag`, no prerelease flag | `releases/latest/download/` resolves once published (N9) |
+| Workspace version | `Cargo.toml:30` | `0.1.0` → versionCode 100 | Yes |
+| Repository | `git remote` | `soos-security/soos` | Matches the §3.6 URL |
 
-## 3. Pillar Analysis
+## 4. Pillar Analysis
 
 ### Pillar 1 — Architecture and threat model
-- Scenario A: a web page or another app opens `soos://pair?origin=https%3A%2F%2Fevil.<tailnet>.ts.net&code=x`. The spec stores the new origin with no confirmation. From then on the soos app opens the attacker's page. That page is full screen if it serves an assetlinks statement with the public package and fingerprint, which anyone can copy. It can show a fake status. The heartbeat then probes the attacker's server and stays quiet while the real PC is gone. → **F2 (MAJOR)**.
-- Scenario B: a malicious app on the phone declares the `soos` scheme and receives the `pair` intent with the code. It shares the phone's Tailscale VPN, so it passes the tailnet-only registration gate. Attestation is `none` (`webauthn.rs:357`), so it can register its own software key with a forged `clientDataJSON.origin`. It then holds a passkey for unlock. Today the code is typed into the page and never crosses an intent. → **F1 (MAJOR)**.
-- Passkeys in the TWA: the TWA is Chrome, with the real origin `https://<rp_id>`. WebAuthn and the Google Password Manager provider are the same as in Chrome, so `rp_id` and the server work unchanged, and `android:apk-key-hash` loses its only consumer (the native app). PASS.
-- `handle_all_urls` gives the signing key no more than full-screen display of the real site; `get_login_creds` (a native passkey trust anchor) goes away. This lowers the trust of the key. PASS.
+- Scenario: a page fires `intent://pair?origin=https://evil.<tailnet>.ts.net…`. The app shows "Pair with evil…?", and nothing is stored without a tap. Re-pairing always asks. PASS; the residual (a confirmed pairing with an attacker host gets full screen through a copied public statement) is recorded as R5.
+- Scenario: another app claims `soos://`. The link is an explicit-package `intent://` that carries no code, so a claiming app learns only the public origin. PASS.
+- Scenario: the user reinstalls the app or clears its data. The only path back to `LinkActivity` is the link shown after a *successful enrollment*, so each reinstall forces a new enrollment code and a duplicate passkey. Not a security hole, but messy. → N1 (MINOR).
 
 ### Pillar 2 — PAM deadline and concurrency
-- No change to `crates/pam`, the daemon IPC or a PAM path. N/A. The new `soos-remote phone` subcommand is a CLI path with no network call (§3.5). PASS.
+- No change to `crates/pam`, daemon IPC or any PAM path; `soos-remote phone` is an offline CLI path. N/A, PASS.
 
 ### Pillar 3 — Panic safety and fail-closed
-- Heartbeat over Funnel with the PC off: Funnel ingress forwards the TCP/TLS stream to the node, and TLS ends on the node. An offline node therefore gives a connect or TLS failure, never an HTTP status, so "any status = reachable" raises no false "reachable". This assumes TLS is validated against system CAs with no redirects, so a captive portal cannot produce a status. The spec should say so explicitly. With the PC up and soos-remote down, `tailscale serve` answers `502`; that becomes "reachable", unlike today. → **F7 (MINOR)**.
-- Phone without network: two failures raise "PC unreachable". This is the accepted risk of the 2026-10-17 amendment, which the spec drops silently. → F7.
+- Heartbeat, PC off on the tailnet: connect to the 100.x address times out → failure. PC on, soos-remote down: `tailscale serve` answers 502 → reachable (stated and intended). PC off, Funnel: TLS ends on the node, so no HTTP status → failure. A captive portal cannot produce a status because of system-CA validation and no redirects. PASS.
+- Phone on Wi-Fi with the Tailscale VPN switched off and a tailnet-only PC: two failures → false "PC unreachable". This is covered by the carried-over residual ("a network that does not reach the tailnet"), which is accepted. PASS.
+- `Launcher` with no origin stored: `LauncherActivity.onCreate` launches the TWA from `getLaunchingUrl()`, so the redirect to `LinkActivity` must happen before any launch, never with a null or empty URL. → N10 (MINOR).
 
 ### Pillar 4 — Dependencies
-- android-browser-helper (Apache-2.0) is a new Maven dependency. To the evaluator's knowledge it pulls only androidx.browser and androidx.core, with no Play Services; the dependency report must confirm this. It also needs a new trust-on-first-use bootstrap of `verification-metadata.xml` (ADR 2026-10-13 (6)), which the spec omits. A Rust QR crate with no default features, checked by `cargo deny`: fine (`qrcode` or `qrcodegen`, both MIT/Apache). → **F8 (MINOR)**.
+- android-browser-helper (Apache-2.0, brings `androidx.browser`) plus `core-ktx`; no Play Services, Firebase or Compose. The Rust QR crate has no default features and is checked by `cargo deny`. PASS. The Gradle TOFU bootstrap still needs its artifact upload, which §3.6 words contradict. → N8 (MINOR).
 
 ### Pillar 5 — Data confidentiality
-- The code in the URL fragment never reaches a server, and `history.replaceState` drops it from the page. Chrome's history may still keep the first entry (not verified). The risk is low: one use, 300 s, 3 attempts, tailnet only. The real exposure is the intent channel (F1).
+- The code lives only in the URL fragment (never sent to a server) and is cleared by `history.replaceState`; the intent link carries no code. The app stores only the origin and a flag. `allowBackup=false`. PASS.
 
 ### Pillar 6 — Test integrity
-- The spec retires four invariant files with an owner approval. That part is fine. But it changes many other existing tests and contracts without listing them (`crates/remote/tests/android_app_tests.rs`, 30 tests; GUI tests; `readme_contract`; `remote_tour_contract`; `setup_deps_contract` SDP1; `setup_render_tests`). Tester-agent "Contract Migration" requires each one to be listed. → **F5 (MAJOR)**.
-- Power of the planned tests: "manifest components exactly the list of 3.1" would fail against a *correct* app that needs `<queries>` or a delegation service (F8). As written it is a test that blocks the right implementation.
+- The retired invariant files are owner-approved (ADR item 6); the migrated Rust tests are listed by file. A few consumers are still missing from §4. → N6 (MINOR).
+- Test power: the "exact manifest" contract now allows the optional `DelegationService` and the `<queries>` entry, so it no longer blocks a correct app. The JVM rule "any HTTP response = reachable" fails against the old `classify` (non-JSON → unreachable), as required. The Playwright bench should also assert that the fragment is removed (`location.hash === ""` after load), or a wrong implementation that leaves the code in the URL passes. → part of N3.
 
-## 4. Findings
+## 5. New Findings (round 2)
 
-1. **[MAJOR] F1 — The `soos://pair` QR is unreliable and exposes the enrollment code to other apps.**
-   *Evidence*: the Google Lens / Pixel camera QR flow offers "open" for http(s) URLs. For custom schemes, results vary by camera app (the evaluator is not certain of every OEM; Lens often shows the text only). An implicit `soos://` intent can be claimed by any installed app, and the registration accepts `none` attestation from any client on the tailnet (`webauthn.rs:357`).
-   *Fix*: use **one** QR that encodes `https://<rp_id>/#enroll=<code>`. Every camera opens it in Chrome, and the passkey is created there; Chrome and the TWA share the provider. In tailnet mode, the page then offers "Open in the soos app": `intent://pair?origin=<location.origin>#Intent;scheme=soos;package=org.soos.remote;S.browser_fallback_url=<APK URL>;end`. This link names the package explicitly, carries **no code**, and falls back to the APK download. The `pair` deep link carries only the origin. The separate APK QR becomes optional (print the URL as text). Update ADR (5), §3.1, §3.5 and ATW3/ATW6.
+1. **[MINOR] N1 — Re-pairing and reinstall need a fresh enrollment.**
+   *Evidence*: §3.1 step 3 shows "Open in the soos app" only after a successful enrollment. After a reinstall, cleared app data, or the first-time install where the user taps the link before the APK finished installing and then reloads the page, the only way back to `LinkActivity` is a second code and a second passkey.
+   *Fix*: show the link whenever the page was opened from a `#enroll=` landing (tailnet mode), before and after the enrollment, with the code still kept out of the link. One condition, no detection. A re-pair is then "scan, tap the link", and an unused code simply expires. Note in the spec that Chrome uses `S.browser_fallback_url` only when the package is not installed, and that the fallback value must be URL-encoded inside the intent URI.
 
-2. **[MAJOR] F2 — Silent re-pairing.** Any page or app can replace the stored origin through the deep link (Scenario A).
-   *Fix*: `PairActivity` always shows the host and stores it only after an explicit tap. With an origin already stored, it says "Replace <old host> with <new host>?". Add a JVM test: a link with no confirmation stores nothing.
+2. **[MINOR] N2 — The CI hash the owner compares with may not exist for the release commit.**
+   *Evidence*: versionCode and versionName come from `[workspace.package] version` (`Cargo.toml`), but `android.yml` only runs on changes under `android/**`, the build script or the workflow (lines 17-30). The version bump of a release therefore changes the APK without any CI build of it.
+   *Fix*: state that `android.yml` also runs on `v*` tag pushes (or that the owner dispatches it on the tag through the existing `workflow_dispatch`) and prints the APK SHA-256 in the job summary. Pass the version from `scripts/android_build.sh` (for example `-PsoosVersion=`), instead of having Gradle parse `Cargo.toml`.
 
-3. **[MAJOR] F3 — The heartbeat switch (§3.3) is over-built and unreliable.**
-   *Evidence*: it adds `document.referrer` detection, `app.js` code, a second externally triggerable deep link (`soos://heartbeat`, which any page can fire) and a rename. Chrome sets `document.referrer = android-app://<package>/` only on the navigation that the TWA launch intent starts. A reload, a sign-in redirect or a later navigation loses it (spec R3 admits this).
-   *Fix*: drop §3.3. The opt-in becomes one checkbox on the pairing confirmation screen from F2 ("Alert me when the PC is unreachable"); checking it requests `POST_NOTIFICATIONS`. Turning it off uses Android's own per-app notification settings: the job checks `NotificationManager.areNotificationsEnabled()` and does nothing (no network) when they are off. This needs no `app.js` change, no second link and no detection. If detection is ever needed, use a launch-URL query parameter, not the referrer.
+3. **[MINOR] N3 — The first landing opens the 11-step tour over the enrollment.**
+   *Evidence*: `offerTour()` opens the tour on any first visit (`app.js:2994`). The phone's Chrome is a fresh visitor, so the tour covers the enroll card while the 300 s code is running.
+   *Fix*: do not offer the tour on a `#enroll=` landing (one condition next to the pre-fill). The tour is then offered at the first TWA launch, which shares Chrome's storage. The bench asserts the pre-fill, that the hash is cleared and that no tour opened.
 
-4. **[MAJOR] F4 — The release path conflicts with ADR 2026-12-09 and RLW7, and has the owner sign an artifact they did not reproduce.**
-   *Evidence*: ADR 2026-12-09 (5) has the draft job upload exactly the two tarballs and `SHA256SUMS`. RLW7 forbids `upload-artifact` and `gh release upload`, and compares two builds through `BUILD_SUMS`. Building the APK there needs a JDK, the SDK and Gradle (which executes downloaded plugins) inside the `environment: release` job that holds `contents: write`. The new ADR does not say it amends 2026-12-09 (5). In the 2026-12-09 flow, the owner signs only what they rebuilt locally.
-   *Fix (recommended, simplest)*: leave `release.yml` unchanged. `android.yml` builds the unsigned release APK twice and compares the hashes (reproducibility proof) on every Android PR and on `v*` tags. At release time the owner builds it locally (`scripts/android_build.sh release`, `devShells.android` on NixOS), checks that the hash equals CI's, signs it with `apksigner` and attaches it to the draft under a **fixed name** (for example `soos-remote.apk`). The APK v2/v3 signature authenticates the file, so no `SHA256SUMS` entry is needed. Document this in `Docs/RELEASING.md`. *Alternative*: keep CI in `release.yml`, but then the ADR must state that it amends 2026-12-09 (5), and RLW7 must be migrated and listed.
+4. **[MINOR] N4 — `POST_NOTIFICATIONS` with minSdk 29.**
+   *Evidence*: this runtime permission exists only from API 33. On API 29–32, requesting it is denied immediately, and the permission is not needed.
+   *Fix*: request it only when `SDK_INT >= 33`; `areNotificationsEnabled()` stays the single gate on every API level. Create the notification channel before the first notification (API 26+). `RECEIVE_BOOT_COMPLETED` is correctly present for the persisted job (`setPersisted(true)` throws without it), and the JobService is guarded by `BIND_JOB_SERVICE`. The 15-minute period is the JobScheduler minimum.
 
-5. **[MAJOR] F5 — The list of files and contracts touched is incomplete.**
-   The spec forgets these consumers. Each needs a PR assignment and, for tests, a justification:
-   - `crates/remote/tests/android_app_tests.rs` (30 tests on `[android]` and the apk-key-hash login) and the `webauthn.rs`/`config.rs` unit tests;
-   - `crates/gui/src/feature_control.rs:502-560` (`FunnelRequiredByAndroid`), `crates/gui/src/onboarding.rs:404-408`, `crates/gui/tests/remote_android_edit_tests.rs` (8 tests);
-   - `crates/remote/tests/setup_render_tests.rs`, `tests/fixtures/setup/remote_android.toml`;
-   - `tests/invariants/src/readme_contract.rs:867-874`;
-   - `remote_tour_contract.rs:123` (the "[android]" in the web tour's Internet-access step, `app.js:2724`) and `:1646-1663` ("native Android app" in §2k and walkthrough 222);
-   - `setup_deps_contract.rs` SDP1 (the `android` group);
-   - `scripts/android_build.sh` (permission allowlist: drop `USE_BIOMETRIC`/`USE_FINGERPRINT`; release mode);
-   - `.github/workflows/android.yml` (job name "Android (debug build)");
-   - `flake.nix` `devShells.android` and `Docs/NIXOS.md` §7 (keep or drop: decide);
-   - `Docs/PACKAGING_AND_PROVISIONING.md` lines 110, 118, 119, 137;
-   - `README.md` lines 56-57 and 339-352;
-   - `Docs/REMOTE_COMPANION.md` config table (line 2087) and route table (line 2139).
+5. **[MINOR] N5 — The Funnel hint must live on the sign-in path.**
+   *Evidence*: over Funnel without a session, `resume()` calls `showLogin()`, and `showApp()` (where the enroll section lives) never runs.
+   *Fix*: state that the `#enroll=` fragment is read before `resume()` branches, and that the "Connect Tailscale on this phone, then scan again" line shows on the sign-in screen. The fragment is cleared there too.
 
-6. **[MAJOR] F6 — The `[android]` semantics after the change are undecided.**
-   *Evidence*: under a TWA, `AndroidRequiresFunnel`/`AndroidRequiresRpId` protect nothing; a statement that cannot be fetched is harmless. Keeping them keeps the GUI refusal, the setup preflight refusal (`setup.sh:2514-2516`), the README and tour texts and their contracts. With a built-in default, assetlinks is served on every install, where today it answers `404` (a behaviour change for tests and docs). Removing the table outright breaks every existing file, because of `deny_unknown_fields`.
-   *Fix*: state the decision. Recommended: keep `[android]` only as an override, with its syntax checks, and **drop the `allow_funnel` requirement**. That deletes `FunnelRequiredByAndroid`, the onboarding note, the preflight refusal and the tour/README sentences. State the setup.sh behaviour for an existing table after the 300-line removal (dropped with the existing "not carried over" note, which is acceptable because the default covers the official APK). State that assetlinks is now always served when `rp_id` is set.
+6. **[MINOR] N6 — Residue of the affected-file list.**
+   Add to §4: `Docs/GUI_APPLICATION.md` (lines ~270-275, the `[android]` Internet-access refusal); `Docs/CI_CD_AND_SECURITY.md:82` and `tests/docker/setup_packages_test.sh` (`ALL_GROUPS`/`INSTALLED_GROUPS` contain `android`, SDP22); the "native Android app" texts of `remote_tour_contract.rs` (~1646-1663, §2k and walkthrough 222), beyond the `[android]` tour sentence; the `config.rs`/`webauthn.rs`/`auth.rs` unit tests of the removed origin policy; the `tests/invariants/src/lib.rs` module registrations. The web-Android tests (`android_webauthn_tests.rs`, `android_assets_tests.rs`, `android_push_tests.rs`, push-protocol/push-sender Android tests) are unaffected; say so, so that PR 2 does not touch them.
 
-7. **[MINOR] F7 — Heartbeat facts.**
-   - The Funnel refusal is `403 login_required` (`server.rs:1621`), not `401`.
-   - State that a `502` from `tailscale serve` (soos-remote down) now counts as reachable, a deliberate change from `Heartbeat.kt` `classify`.
-   - Require TLS validation against system CAs with no redirect.
-   - Carry over the accepted risk of a false alarm when the phone has no network (2026-10-17 amendment).
-   The offline-Funnel case is correct: an offline node gives no HTTP status.
+7. **[MINOR] N7 — Stale reference.** ATW2 says "exactly as spec §3.1"; the manifest is in §3.2. Fix the row.
 
-8. **[MINOR] F8 — Decide the launcher library now and make the manifest contract match reality.**
-   - Use android-browser-helper's `LauncherActivity`, subclassed only to override `getLaunchingUrl()` with the stored origin. That subclass is about 20 lines and gets provider choice, the Custom Tab / browser fallback and the splash screen for free. Plain androidx.browser has `TrustedWebActivityIntentBuilder` but not `TwaLauncher`'s fallback logic, so using it means rewriting that.
-   - The manifest needs `<queries><intent><action android:name="android.support.customtabs.action.CustomTabsService"/></intent></queries>` (package visibility, API 30+).
-   - Web Push inside a TWA may be delegated to the app through a `TrustedWebActivityService` (android-browser-helper `DelegationService`). The evaluator is unsure whether Chrome falls back to its own site permission when the app has none. PR 2 must test Web Push in the TWA on Android 13+, and the "exact components" contract must allow that service if it is needed.
-   - To the evaluator's knowledge, Chrome verifies only the site→app statement, through Google's Digital Asset Links API. A runtime-chosen origin therefore needs no `asset_statements` entry in the app, and §3.2 is correct. Confirm on a device.
-   - Plan the TOFU re-bootstrap of `verification-metadata.xml`.
+8. **[MINOR] N8 — `android.yml` "no upload, no artifact" contradicts the Gradle TOFU bootstrap.**
+   *Evidence*: the current workflow uploads the generated `verification-metadata.xml` and fails while it lists no component (header, lines 10-13). §3.2 regenerates that file for the new dependency set.
+   *Fix*: write "no APK upload"; the bootstrap artifact for the owner's review stays.
 
-9. **[MINOR] F9 — `minSdk`.** `minSdk = 34` was justified only by Credential Manager (ADR 2026-10-13 A-2). The spec must state the new value: a TWA works far lower, and a lower value reaches more phones.
+9. **[MINOR] N9 — `releases/latest/download/soos-android.apk` breaks on any published release without the APK.**
+   *Evidence*: `latest` resolves only to the newest published, non-prerelease release. A draft is invisible, so the attach-to-draft flow works. But a release published without the asset makes the fallback link of every installed `app.js` answer 404.
+   *Fix*: make attaching `soos-android.apk` a required checklist step before publishing in `Docs/RELEASING.md`, and never mark a release prerelease (or state the consequence).
 
-10. **[MINOR] F10 — Enrollment timing and Funnel landing.**
-    - The code lives 300 s with 3 attempts (`lib.rs:282-284`), but §3.5 prints it next to the APK QR, before the APK download, the "unknown sources" prompt and the install. Print the pairing QR only after a key press (or as `phone --pair`), or adopt F1, where the APK step comes first.
-    - A `#enroll=` landing over Funnel (Tailscale off) shows nothing (`app.js:541`). The page must say "Turn Tailscale on to add this phone".
+10. **[MINOR] N10 — `Launcher` without an origin.**
+    *Evidence*: `LauncherActivity` launches from `onCreate` using `getLaunchingUrl()`.
+    *Fix*: the spec should say the redirect to `LinkActivity` happens before the TWA launch, through the library's deferred-launch hook if it has one (to be verified against the pinned android-browser-helper version), otherwise by checking in `onCreate` and finishing. A JVM or contract test checks that a missing origin never yields a launch URL.
 
-11. **[MINOR] F11 — Reproducibility details.**
-    - Give the versionCode formula (for example `major*10000 + minor*100 + patch`): it must be monotonic, or a sideloaded update is refused.
-    - `SOURCE_DATE_EPOCH` is not, to the evaluator's knowledge, read by AGP; reproducibility comes from AGP's deterministic packaging, so do not claim it.
-    - Decide on the AGP `META-INF/version-control-info.textproto` (deterministic per commit, or `vcsInfo.include = false`) and on the baseline profile.
-    - The proof is two CI builds compared (F4).
-    - Pin the release asset name for `releases/latest/download/<name>`.
+11. **[MINOR] N11 — versionCode bound.** `major*10000 + minor*100 + patch` is monotonic only while minor and patch stay below 100. State that bound, and have `scripts/android_build.sh` refuse a version outside it.
 
-12. **[MINOR] F12 — Housekeeping.**
-    - ROR12 "re-pointed to `app.js`" is redundant: the JS half already asserts it, so simply drop the Kotlin half.
-    - Epic #735 says that PR 1 retires the invariants, while the spec (correctly) moves that to PR 2; align the epic.
-    - #735 has no `AI/BACKLOG.md` entry.
-    - `Docs/REMOTE_COMPANION.md` has two "2j" sections (lines 1304, 1382); the rewrite should renumber the Android one.
+Observations, not findings: `soos-remote phone` and `enroll-code` share the generator and file, which is right. Folding the QR into `enroll-code --qr` would be one subcommand fewer, but D4 names `phone`, so this is left to the owner. Between PR 2 and PR 4, assetlinks serves the placeholder fingerprint; this is harmless, because no APK matches it.
 
-## 5. Verdict
-VALIDATION_VERDICT: REVISION_REQUIRED
+## 6. Verdict
+VALIDATION_VERDICT: APPROVED
 
-The direction (TWA plus heartbeat, prebuilt APK, `handle_all_urls`, removing the apk-key-hash origin) is sound. Six MAJOR findings need a spec revision first:
-- F1, F2: pairing security and reliability;
-- F3: an over-built heartbeat switch;
-- F4: a release path that contradicts ADR 2026-12-09 and RLW7;
-- F5: an incomplete migration list;
-- F6: undecided `[android]` semantics.
+All six round 1 MAJOR findings (F1–F6) are resolved and the six MINOR ones are addressed. The revision is smaller and cleaner than revision 1: one QR, no custom-scheme QR, no referrer detection, `release.yml` untouched, and `[android]` reduced to an override. No new CRITICAL or MAJOR issue was found. N1–N11 are MINOR. Fold them into the spec text or into the PR that owns them (N1, N3, N4, N5, N7, N10 in PR 2; N2, N8, N9, N11 in PR 4; N6 split between PR 2 and PR 4) before the tester-agent writes the corresponding tests.
