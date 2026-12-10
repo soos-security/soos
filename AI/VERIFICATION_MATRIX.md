@@ -3630,3 +3630,11 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | RLW6 | `release.yml` refuses an unsigned tag, a tag signed by an unknown key, a commit outside `main` and a version mismatch | PR 3 of #716 | ⬜ Pending (PR 3) |
 | RLW7 | `release.yml` creates only a draft release, never signs, pushes or uploads an Actions artifact | PR 3 of #716 | ⬜ Pending (PR 3) |
 | RLW8 | Owner: SSH release key in `packaging/release_signers`, fingerprint in `README.md`, `v*` tag ruleset | Manual step by the owner (`Docs/RELEASING.md` §3 items 1 and 3) | ⬜ Pending (owner-only step) |
+
+## Component: `reason-disclosure` (GitHub #573, review finding PROT-01; branch `fix/reason-class-oracle`, walkthrough 302; ADR 2026-12-10 "Detailed Reason Class on the Wire for Root Peers Only")
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| RDS1 | The default disclosure is `RootOnly`; under it no non-root UID ever receives `PadFailed` (it becomes `ScoreBelowThreshold`) and every other reason is unchanged | `crates/daemon/tests/reason_disclosure_tests.rs` (`test_573_default_policy_is_root_only`, `test_573_non_root_peer_receives_a_pad_rejection_as_a_non_match`) | ✅ Verified |
+| RDS2 | Root peers and the `AllPeers` test policy keep every detailed reason | `crates/daemon/tests/reason_disclosure_tests.rs` (`test_573_root_peer_and_test_policy_keep_the_detail`) | ✅ Verified |
+| RDS3 | End to end, a PAD veto answered to a non-root peer under the production default reads `(Deny, ScoreBelowThreshold)`, the reply of a non-match | `crates/daemon/tests/pipeline_integration_tests.rs` (`test_573_non_root_peer_cannot_tell_a_pad_rejection_from_a_non_match`) | ✅ Verified |
