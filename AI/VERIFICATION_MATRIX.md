@@ -3661,6 +3661,14 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | DRF5 | `Docs/REMOTE_COMPANION.md` and the Serve/Funnel guide of `scripts/setup.sh` say the Tailscale node name must be dedicated to the companion (#586) | `soos-invariants::docs_review_findings_contract::test_drf5_node_name_must_be_dedicated` | ✅ Verified |
 | DRF6 | `Docs/REMOTE_COMPANION.md` §2d states the offline-phone newest-summary residual instead of promising summed counts (#604, spec W-11) | `soos-invariants::docs_review_findings_contract::test_drf6_push_summary_residual_is_accepted_and_stated` | ✅ Verified |
 
+## Component: `gui-non-dumpable` (GitHub #552 code part, review finding GUI-07; branch `fix/gui-zeroize-face-frames`, walkthrough 341)
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| GND1 | `soos_gui::process_guard::disable_core_dumps` leaves the soft and hard `RLIMIT_CORE` at 0 and the process not dumpable (`prctl::get_dumpable` false), idempotently | `crates/gui/tests/process_guard_tests.rs` (`test_gnd1_disable_core_dumps_zeroes_rlimit_core_and_clears_dumpable`) | ✅ Verified |
+| GND2 | `CoreDumpProtection::is_complete` is false when either layer was refused | `crates/gui/tests/process_guard_tests.rs` (`test_gnd2_protection_is_incomplete_when_one_layer_failed`) | ✅ Verified |
+| GND3 | The guard is the first statement of the GUI `main`, before the logger, `GuiArgs::parse`, the store and `eframe::run_native`; an incomplete outcome is logged at `warn`; the guard uses safe `nix` calls only and the crate stays `#![forbid(unsafe_code)]` | `crates/gui/tests/process_guard_tests.rs` (`test_gnd3_main_disables_core_dumps_before_anything_else`, `test_gnd3_guard_is_safe_code_through_nix`) | ✅ Verified |
+
 ## Component: `ci-runner-pin` (GitHub #725; branch `fix/ci-i686-runner`, walkthrough 304)
 
 | # | Criterion | Test Method | Status |

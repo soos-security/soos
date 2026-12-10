@@ -20,8 +20,19 @@ use soos_inference_ort::{
 use soos_vision::{VisionPipeline, VisionPipelineConfig};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // GitHub #552 (GUI-07): rendered face frames are copied into egui buffers and GPU textures
+    // that cannot be zeroized, so no crash may write a core dump: RLIMIT_CORE 0 and not dumpable,
+    // before anything else runs.
+    let core_dumps = soos_gui::process_guard::disable_core_dumps();
     // GitHub #155: install the stderr subscriber before anything logs (RUST_LOG honored).
     soos_gui::logging::init();
+    if !core_dumps.is_complete() {
+        tracing::warn!(
+            core_limit_zero = core_dumps.core_limit_zero,
+            non_dumpable = core_dumps.non_dumpable,
+            "Core dump protection incomplete: a crash may write camera frames to disk"
+        );
+    }
     let args = GuiArgs::parse();
 
     // 1. Select the biometric store explicitly (GitHub #156): system store, Polkit mode

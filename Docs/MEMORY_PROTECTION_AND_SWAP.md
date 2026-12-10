@@ -59,7 +59,7 @@ soos_daemon::mlock::enable_swap_protection(&health);
 - A refusal (no `CAP_IPC_LOCK`, an insufficient `RLIMIT_MEMLOCK`, a container, or a future `CapabilityBoundingSet` without `CAP_IPC_LOCK`) does not stop the daemon, but it is logged at `warn` level ("Swap protection disabled: mlockall refused ...") and recorded as `HealthState::memory_locked() == false`. Keys, templates and frames are then swappable: no other page-locking layer compensates. Operators who need the guarantee must keep `CAP_IPC_LOCK` (the shipped unit runs as root) or use encrypted swap / no swap.
 - `memory_locked` is informational and does not change `is_healthy`. It is carried by `StatusResponse::memory_locked` (GitHub #201, walkthrough 140) and shown by `soos-admin status` as `Swap Protection: LOCKED`, `NOT LOCKED (memory may be swapped out)` or `N/A` when the daemon cannot be contacted (`DaemonStatusReport::memory_locked: Option<bool>`, `null` in the JSON output; GitHub #287, walkthrough 147).
 
-### Core-Dump Suppression (GitHub #520, #593)
+### Core-Dump Suppression (GitHub #520, #593, #552)
 `mlockall` keeps pages out of swap, not out of a core dump. PID 1 hands every service
 `RLIMIT_CORE=infinity`, and with `kernel.core_pattern` piped to systemd-coredump a native crash
 (ONNX Runtime, the V4L2 adapter, an abort) would store the whole locked address space (master
@@ -76,6 +76,9 @@ not run on a fatal signal. Two controls close this:
   (`LimitCORE=0` and `MemorySwapMax=0` in its user unit,
   `soos_remote::process_guard::disable_core_dumps()` first in `main`); see
   `Docs/REMOTE_COMPANION.md` §2f.
+- `soos-gui`, whose rendered preview frames are copied into egui `ColorImage` buffers and GPU
+  textures that cannot be zeroized, calls `soos_gui::process_guard::disable_core_dumps()` as the
+  first statement of `main` (GitHub #552); see `Docs/GUI_APPLICATION.md` §3a.
 
 Residual: **hibernation** writes all of RAM, locked pages included, into the hibernation image
 in swap. On hosts that hibernate, use encrypted swap or disable hibernation.
@@ -115,7 +118,7 @@ They are explicitly dropped immediately after cosine similarity computation, ens
 
 Memory protection and zeroization are validated by automated unit and integration tests:
 - `crates/daemon/tests/hardening_tests.rs`: tests `mlock_slice`, `munlock_slice`, `mlock_process_address_space`, and `LockedBuffer` lifecycle.
-- `crates/daemon/tests/core_dump_protection_tests.rs` and `crates/remote/tests/process_guard_tests.rs`: `disable_core_dumps` leaves `RLIMIT_CORE` at 0/0 and the process not dumpable (GitHub #520, #593).
+- `crates/daemon/tests/core_dump_protection_tests.rs`, `crates/remote/tests/process_guard_tests.rs` and `crates/gui/tests/process_guard_tests.rs`: `disable_core_dumps` leaves `RLIMIT_CORE` at 0/0 and the process not dumpable (GitHub #520, #593, #552).
 - `crates/daemon/tests/swap_protection_tests.rs`: the `mlockall` outcome is recorded in `HealthState::memory_locked` and a refusal is logged at `warn` level (GitHub #201).
 - `tests/invariants/src/daemon_docs_contract.rs`: this document may only present `LockedBuffer` as an active layer once production code uses it.
 - `crates/inference-ort/tests/zeroize_tests.rs`: validates zeroization of `BiometricEmbedding`.

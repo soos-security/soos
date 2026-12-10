@@ -433,7 +433,7 @@ preview worker stops):
 Unknown format codes used to be decoded as RGB24 and an empty preview used to leave the last
 frame frozen on screen as `Ready`. The reply buffer and the published frame copies
 (`LatestFrameData::rgb`, `aligned_crop`) are `Zeroizing`, and `LatestFrameData`'s `Debug`
-prints only lengths (GitHub #314, CAM-NEW-6). That wiping covers only those buffers: every rendered frame is also copied by `egui::ColorImage::from_rgb` into an ordinary `Vec<Color32>` and uploaded with `ctx.load_texture` (the full frame and the 112x112 aligned crop). These `ColorImage` buffers and the GPU textures holding face frames cannot be zeroized and are freed normally, so a core dump or swapped page of the GUI process can still contain recent face frames (residual, GitHub #552). A daemon refusal (`Response` echoing the request nonce) is trusted
+prints only lengths (GitHub #314, CAM-NEW-6). That wiping covers only those buffers: every rendered frame is also copied by `egui::ColorImage::from_rgb` into an ordinary `Vec<Color32>` and uploaded with `ctx.load_texture` (the full frame and the 112x112 aligned crop). These `ColorImage` buffers and the GPU textures holding face frames cannot be zeroized and are freed normally, so a swapped page of the GUI process can still contain recent face frames (residual, GitHub #552). Core dumps are closed off at start-up: `soos-gui` is not dumpable and its `RLIMIT_CORE` is zero (§3a). A daemon refusal (`Response` echoing the request nonce) is trusted
 only after `Response::check_freshness` with the shared `MAX_RESPONSE_FUTURE_SKEW_NS` against
 CLOCK_MONOTONIC, exactly like `pam_soos.so` and `soos-admin test-pam`: a stale, unstamped or
 future-dated `Response` is `IpcPreviewError::Protocol`, and no `Response` is ever an authorized
@@ -454,6 +454,26 @@ operation failures. Frames, embeddings and credentials are never logged.
 
 Example: `RUST_LOG=soos_gui=debug,soos_camera_v4l=debug soos-gui`.
 
+## 3a. Core-Dump Protection (GitHub #552, review finding GUI-07)
+
+The `ColorImage` and texture copies of §2 cannot be wiped, so the first statement of `main.rs`,
+before the logger, the argument parser, the store, the camera and the window, is
+`soos_gui::process_guard::disable_core_dumps()`. It uses the safe `nix` wrappers only (the crate
+stays `#![forbid(unsafe_code)]`):
+
+- `setrlimit(RLIMIT_CORE, 0, 0)` lowers the soft and hard limits to zero, so a crash writes no
+  core file and systemd-coredump stores nothing, even under `fs.suid_dumpable=2`. The hard limit
+  is inherited by every helper the GUI starts (`pkexec`, `soos-enroll import`).
+- `prctl(PR_SET_DUMPABLE, 0)` clears the dumpable flag. Besides dumps, this blocks same-user
+  `ptrace` under the default Yama scope 1 and makes `/proc/<pid>` of the GUI unreadable to other
+  processes of the same user; the GUI's own `/proc/self/fd` reopening is unaffected.
+
+A refusal of either call is logged once at `warn` level
+(`Core dump protection incomplete: a crash may write camera frames to disk`) and never stops the
+GUI. Residuals: swap (use encrypted swap) and hibernation images, as for the daemon
+([MEMORY_PROTECTION_AND_SWAP.md](MEMORY_PROTECTION_AND_SWAP.md)); code already running as root
+can still read the process.
+
 ## 4. Verification
 
 Matrix rows GRE1–GRE6 and ISE1–ISE4 in `AI/VERIFICATION_MATRIX.md`; tests in
@@ -471,6 +491,7 @@ Visual design system: rows GUX1–GUX13, `crates/gui/tests/theme_tests.rs` and
 `crates/gui/tests/brand_layout_tests.rs`. Frame pacing and stable card ids: rows GFP1–GFP3,
 `crates/gui/tests/ipc_preview_cadence_tests.rs`, `crates/gui/tests/worker_pacing_tests.rs` and
 `crates/gui/tests/card_id_stability_tests.rs`.
+Core-dump protection: rows GND1–GND3, `crates/gui/tests/process_guard_tests.rs`.
 README screenshots: rows RAC1–RAC6, `crates/gui/tests/readme_snapshots.rs` (dev-only
 `readme-capture` feature; synthetic scenes from `soos_gui::app::capture`, headless CPU rendering,
 drift check against `Docs/assets/screenshots/gui-*.png`; see [README_ASSETS.md](README_ASSETS.md)).
