@@ -184,7 +184,11 @@ fn test_rng_tone_has_energy_in_the_pass_band() {
         }
         start += step;
     }
-    assert!(estimates.len() > 500, "too few voiced windows: {}", estimates.len());
+    assert!(
+        estimates.len() > 500,
+        "too few voiced windows: {}",
+        estimates.len()
+    );
     let min = estimates.iter().copied().fold(f64::MAX, f64::min);
     let max = estimates.iter().copied().fold(0.0, f64::max);
     assert!(max - min > 700.0, "the pattern must sweep: {min}..{max} Hz");
@@ -196,19 +200,34 @@ fn test_rng_tone_alternates_two_alarms() {
     for c in 0..3 {
         let base = f64::from(c) * 1.23;
         let (hi, lo) = (freq_at(&s, at(base + 0.05)), freq_at(&s, at(base + 0.38)));
-        assert!(hi - lo >= 300.0, "alarm 1 cycle {c} must sweep down: {hi} -> {lo} Hz");
+        assert!(
+            hi - lo >= 300.0,
+            "alarm 1 cycle {c} must sweep down: {hi} -> {lo} Hz"
+        );
         let (lo, hi) = (freq_at(&s, at(base + 0.66)), freq_at(&s, at(base + 0.97)));
-        assert!(hi - lo >= 300.0, "alarm 1 cycle {c} must sweep up: {lo} -> {hi} Hz");
+        assert!(
+            hi - lo >= 300.0,
+            "alarm 1 cycle {c} must sweep up: {lo} -> {hi} Hz"
+        );
         let gap = rms_at(&s, at(base + 0.585));
         assert!(gap < 50.0, "alarm 1 cycle {c} must have its gap: rms {gap}");
     }
     for k in 0..5 {
         let base = 3.69 + f64::from(k) * 1.39;
         let (a, b) = (freq_at(&s, at(base + 0.05)), freq_at(&s, at(base + 0.25)));
-        assert!((a - b).abs() < 150.0, "alarm 2 cycle {k} must hold its tone: {a} vs {b} Hz");
+        assert!(
+            (a - b).abs() < 150.0,
+            "alarm 2 cycle {k} must hold its tone: {a} vs {b} Hz"
+        );
         let gap = rms_at(&s, at(base + 1.33));
-        assert!(gap < 50.0, "alarm 2 cycle {k} must end with its gap: rms {gap}");
+        assert!(
+            gap < 50.0,
+            "alarm 2 cycle {k} must end with its gap: rms {gap}"
+        );
         let voiced = rms_at(&s, at(base + 0.585));
-        assert!(voiced > 2000.0, "alarm 2 cycle {k} must not reuse alarm 1's gap: rms {voiced}");
+        assert!(
+            voiced > 2000.0,
+            "alarm 2 cycle {k} must not reuse alarm 1's gap: rms {voiced}"
+        );
     }
 }
