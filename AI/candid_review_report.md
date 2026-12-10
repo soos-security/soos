@@ -2,8 +2,8 @@
 
 - **Date**: 2026-12-10
 - **Target Branch**: `feat/ring-pass-tone` (GitHub #737, PR #738)
-- **Base (merge-base)**: `b5d31fa`
-- **Reviewed-Diff-Fingerprint**: `59005d271c931c3706cefcb528c40c5a79fa2d34c15a8bc887a7ea0bd0ddcc0a`
+- **Base (merge-base)**: `7a538df` (origin/main merged in d416cff; the reviewed patch is line-identical to the one approved on base `b5d31fa`)
+- **Reviewed-Diff-Fingerprint**: `d3de8765e2b104d781845ac72605c19b068bc718fcedf56bf54cde8a772fc36b`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_remote_ring.md`,
   `AI/architect_spec_ring_pass_tone.md`, `AI/auditor_constraints_ring_pass_tone.md`,
   `AI/walkthroughs/311_ring_pass_tone.md`, `Docs/REMOTE_COMPANION.md`, `Docs/RING_CRATE.md`,
