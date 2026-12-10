@@ -24,7 +24,7 @@ pub mod logging;
 pub mod lost_mode;
 #[allow(
     unsafe_code,
-    reason = "mlock/munlock of a caller's slice: the libc and nix wrappers are both unsafe (GitHub #647)"
+    reason = "mlock/munlock of a caller's slice take raw pointers in libc and nix alike (GitHub #647)"
 )]
 pub mod mlock;
 pub mod peer_origin;

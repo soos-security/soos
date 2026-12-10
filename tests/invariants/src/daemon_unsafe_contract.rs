@@ -11,6 +11,7 @@
     clippy::expect_used,
     clippy::panic,
     clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
     reason = "Contract tests utilize direct assertions, panics, and indexing"
 )]
 
@@ -38,6 +39,16 @@ fn code(text: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// `true` when `word` occurs in `text` delimited by non-identifier characters.
+fn has_word(text: &str, word: &str) -> bool {
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    text.match_indices(word).any(|(i, _)| {
+        let before = text[..i].chars().next_back();
+        let after = text[i + word.len()..].chars().next();
+        !before.is_some_and(is_ident) && !after.is_some_and(is_ident)
+    })
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -84,6 +95,9 @@ fn test_dus2_unsafe_appears_only_in_mlock_and_every_block_is_documented() {
     let src = workspace_root().join("crates/daemon/src");
     let mut files = Vec::new();
     rust_files(&src, &mut files);
+    if workspace_root().join("crates/daemon/build.rs").exists() {
+        files.push(workspace_root().join("crates/daemon/build.rs"));
+    }
     assert!(files.len() > 10, "daemon sources found");
     for file in &files {
         let rel = file
@@ -95,12 +109,20 @@ fn test_dus2_unsafe_appears_only_in_mlock_and_every_block_is_documented() {
         if rel == "crates/daemon/src/mlock.rs" {
             continue;
         }
+        // Any whole-word `unsafe` (blocks, fns, impls, traits, `unsafe extern`,
+        // `#[unsafe(...)]`, `unsafe{`) and any lint override of `unsafe_code`.
         assert!(
-            !body.contains("unsafe {")
-                && !body.contains("unsafe fn")
-                && !body.contains("unsafe impl"),
+            !has_word(&body, "unsafe"),
             "{rel} must not contain unsafe code"
         );
+        // A module may forbid it (stricter) but never allow or expect it.
+        if rel != "crates/daemon/src/lib.rs" {
+            let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+            assert!(
+                !compact.contains("allow(unsafe_code") && !compact.contains("expect(unsafe_code"),
+                "{rel} must not relax the unsafe_code lint"
+            );
+        }
     }
     let mlock = read("crates/daemon/src/mlock.rs");
     let body = code(&mlock);
@@ -110,6 +132,11 @@ fn test_dus2_unsafe_appears_only_in_mlock_and_every_block_is_documented() {
         "only mlock and munlock of a slice"
     );
     assert!(!body.contains("unsafe fn") && !body.contains("unsafe impl"));
+    assert_eq!(
+        body.matches("unsafe").count(),
+        2,
+        "mlock.rs holds no other unsafe construct"
+    );
     assert!(!body.contains("libc::mlockall") && !body.contains("libc::munlockall"));
     assert!(body.contains("nix::sys::mman::mlockall"));
     assert!(body.contains("nix::sys::mman::munlockall"));
@@ -132,4 +159,29 @@ fn test_dus3_architecture_names_the_daemon_exception() {
     let arch = read("AI/ARCHITECTURE.md");
     assert!(arch.contains("crates/daemon/src/mlock.rs"));
     assert!(arch.contains("daemon_unsafe_contract"));
+}
+
+#[test]
+fn test_dus2_word_scan_self_test() {
+    for hit in [
+        "unsafe {",
+        "unsafe{",
+        "unsafe extern \"C\" {",
+        "#[unsafe(no_mangle)]",
+        "pub unsafe trait T {}",
+    ] {
+        assert!(has_word(hit, "unsafe"), "{hit}");
+    }
+    for miss in ["unsafe_code", "is_unsafe", "deny(unsafe_code)"] {
+        assert!(!has_word(miss, "unsafe"), "{miss}");
+    }
+}
+
+#[test]
+fn test_dus2_module_level_forbid_is_still_allowed() {
+    let lib = read("crates/daemon/src/camera_trust.rs");
+    assert!(
+        lib.contains("#![forbid(unsafe_code)]"),
+        "stricter module guards stay"
+    );
 }

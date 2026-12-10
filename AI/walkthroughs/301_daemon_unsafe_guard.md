@@ -31,6 +31,11 @@ module-level allow exists, on `mod mlock`; DUS2 scans every daemon source file a
 `mlock.rs`, which may hold exactly two documented blocks and must use `nix` for `mlockall`; DUS3 checks the
 architecture text. DUS1 and DUS2 fail on the previous `main`.
 
+Candid review round 1 (APPROVED, two MINOR on the scan) led to a stricter DUS2: any whole-word `unsafe` outside
+`mlock.rs` (including `unsafe extern`, `unsafe trait`, `#[unsafe(...)]`, `unsafe{`) and any `allow`/`expect` of
+`unsafe_code` outside `lib.rs` fail; module-level `forbid(unsafe_code)` stays allowed; `build.rs` is scanned if it
+appears; a self-test pins the word scan.
+
 ## 4. Verification
 
 - `cargo test -p soos-invariants -- daemon_unsafe forbid_unsafe`: 8 passed.
