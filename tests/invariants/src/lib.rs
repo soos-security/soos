@@ -69,6 +69,10 @@ mod release_workflow_contract;
 #[cfg(test)]
 mod ci_runner_contract;
 
+/// Root daemon library denies `unsafe_code` except in `mod mlock` (GitHub #647).
+#[cfg(test)]
+mod daemon_unsafe_contract;
+
 /// Traceability tooling contract for `scripts/sync_issue.py` (GitHub #188).
 #[cfg(all(test, unix))]
 mod sync_issue_contract;
