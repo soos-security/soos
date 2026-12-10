@@ -24,7 +24,8 @@ use soos_ring::{
 fn test_rng_bound_constants_are_the_owner_decisions() {
     assert_eq!(MIN_VOLUME_PERCENT, 1);
     assert_eq!(MAX_VOLUME_PERCENT, 100);
-    assert_eq!(DEFAULT_VOLUME_PERCENT, 100);
+    // Owner decision of 2026-12-10 (GitHub #741): 100 % was too loud with the PASS-style tone.
+    assert_eq!(DEFAULT_VOLUME_PERCENT, 60);
     assert_eq!(MIN_DURATION_S, 5);
     assert_eq!(MAX_DURATION_S, 120);
     assert_eq!(DEFAULT_DURATION_S, 30);
@@ -84,11 +85,12 @@ fn test_rng_over_range_is_refused_never_clamped() {
 }
 
 #[test]
-fn test_rng_default_request_is_100_percent_30_seconds() {
+fn test_rng_default_request_is_60_percent_30_seconds() {
+    // GitHub #741: the default volume is 60 % (was 100 %).
     let d = RingRequest::default_request();
-    assert_eq!(d.volume_percent(), 100);
+    assert_eq!(d.volume_percent(), 60);
     assert_eq!(d.duration(), Duration::from_secs(30));
-    assert_eq!(RingRequest::new(100, 30), Ok(d));
+    assert_eq!(RingRequest::new(60, 30), Ok(d));
 }
 
 #[test]

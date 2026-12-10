@@ -1781,8 +1781,8 @@ password, and does not report anything when the PC is offline (section 1, "after
 ## 2m. Find my PC (the ring: `ring`, on after `scripts/setup.sh`)
 
 GitHub #678, ADR 2026-12-03 "Find-My-PC Ring in `soos-remote` Through the New `soos-ring` Crate",
-matrix rows RNG1 to RNG18, invariant `remote_ring_contract`. The phone web app has a **Find my PC**
-card: a volume slider (1 to 100 %, default 100), a duration (5, 15, 30, 60 or 120 s, default 30)
+matrix rows RNG1 to RNG19, invariant `remote_ring_contract`. The phone web app has a **Find my PC**
+card: a volume slider (1 to 100 %, default 60 since GitHub #741; 100 % was too loud on laptop speakers), a duration (5, 15, 30, 60 or 120 s, default 30)
 and **Ring the PC** / **Stop the ring**. The PC plays one alarm that is generated in code (a
 firefighter PASS-style pattern of two alternating alarms, a high sweep then a pulsed tone with lower chords, about 3 to 4.3 kHz, repeating every 10.6 s, with a one-second fade-in; no sound file, no temporary file) on its audio output,
 at the chosen volume, for at most the chosen time. The Android app and the lock-screen notice
@@ -2152,7 +2152,7 @@ nothing is written.
 | `POST /api/camera/stop` | no body; `X-Soos-Action: camera-stop`: `200 stopped` / `no_view`, `403 forbidden` / `camera_disabled` |
 | `GET /api/ring` | tailnet, or Funnel with a session: `200 {enabled, reachable, state, remaining_s, min_volume_percent, max_volume_percent, default_volume_percent, min_duration_s, max_duration_s, default_duration_s, output}`; `state` is `idle`, `starting`, `ringing` or `stopping`; `output` is `internal_speaker`, `default_output` or `null` (unknown, or a start or stop in flight), never a device name; answers `enabled: false` while `ring` is off |
 | `POST /api/auth/ring/options` | `X-Soos-Action: ring-options`, `Origin` = `https://<rp_id>`: a `Ring` challenge (same answer shape as the unlock options), `403 forbidden` / `ring_disabled` (also the kill switch), `429 rate_limited`, `503 audio_unavailable` |
-| `POST /api/ring/start` | `X-Soos-Action: ring-start`, JSON body `{"volume_percent"?: 1..=100, "duration_s"?: 5..=120, "assertion": {...}}` (absent fields mean 100 and 30; unknown fields, negative, fractional, string or `null` numbers are `400 bad_request`; out of range is `400 invalid_volume` / `invalid_duration`, never clamped): `200 {"result":"ringing","volume_percent","duration_s","output"}`, `403 forbidden` / `ring_disabled` / `passkeys_not_configured` / `passkey_required` / `passkey_rejected`, `409 already_ringing` / `ring_busy` / `ring_aborted` / `no_session`, `413`, `421`, `429 rate_limited`, `503 ring_failed` / `restore_pending` / `audio_unavailable` / `unavailable` / `store_unavailable` |
+| `POST /api/ring/start` | `X-Soos-Action: ring-start`, JSON body `{"volume_percent"?: 1..=100, "duration_s"?: 5..=120, "assertion": {...}}` (absent fields mean 60 and 30; unknown fields, negative, fractional, string or `null` numbers are `400 bad_request`; out of range is `400 invalid_volume` / `invalid_duration`, never clamped): `200 {"result":"ringing","volume_percent","duration_s","output"}`, `403 forbidden` / `ring_disabled` / `passkeys_not_configured` / `passkey_required` / `passkey_rejected`, `409 already_ringing` / `ring_busy` / `ring_aborted` / `no_session`, `413`, `421`, `429 rate_limited`, `503 ring_failed` / `restore_pending` / `audio_unavailable` / `unavailable` / `store_unavailable` |
 | `POST /api/ring/stop` | no body; `X-Soos-Action: ring-stop`, no passkey: `200 stopped` (plus `"restored": false` when the previous volume could not be restored yet) / `not_ringing`, `403 forbidden` / `ring_disabled` |
 | `HEAD` of a `GET` route | same headers, empty body |
 

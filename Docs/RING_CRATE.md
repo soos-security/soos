@@ -15,7 +15,7 @@ cryptography crate `ring`, which the passkey and push code deliberately avoid (e
 
 | Module | Role |
 |---|---|
-| `request` | `RingRequest::new(volume, duration)`: volume 1..=100 (default 100), duration 5..=120 s (default 30); nothing is clamped, `0` is out of range |
+| `request` | `RingRequest::new(volume, duration)`: volume 1..=100 (default 60 since GitHub #741), duration 5..=120 s (default 30); nothing is clamped, `0` is out of range |
 | `tone` | `Tone`: the alarm, generated in code (mono `s16le`, 48 kHz, an SCBA PASS-style pattern of two alternating alarms: three cycles of a slightly grainy saw sweep between about 3.3 and 4.3 kHz, then five cycles of a pulsed 3.86 kHz tone broken by two lower chords, repeating every `TONE_PERIOD_MS` 10 640 ms; each alarm normalised on its own peak 0.89; one second of fade-in; GitHub #737); sequential and deterministic (fixed-seed per-voice PRNG), with every piece of state reset each period, so a 120 s ring loses no precision and the stream does not depend on the chunk size |
 | `sink` | `AudioSink` and `Playback` traits (the test seam), `SinkId` (`[A-Za-z0-9._:-]{1,128}`, never a leading `-`), `SinkInfo`, `SinkClass`, `Level`, `SinkSnapshot`, `RingOutput` |
 | `routing` | `choose_sink(default, all)`: the default output, except that a positively external default (Bluetooth, USB, HDMI, DisplayPort) is replaced by the one internal analog output when exactly one exists |
