@@ -221,18 +221,45 @@ pub struct ExchangeDeadline {
     start: Instant,
     total: Duration,
     deadline_monotonic_ns: u64,
+    /// `CLOCK_BOOTTIME` when the budget started (0 when unreadable): unlike `Instant` and
+    /// `CLOCK_MONOTONIC` it keeps counting during suspend (GitHub #561).
+    start_boot_ns: u64,
 }
 
 impl ExchangeDeadline {
     /// Starts a budget of `timeout_ms` milliseconds now.
     pub fn start(timeout_ms: u64) -> Self {
+        Self::start_with_boottime(timeout_ms, boottime_nanos())
+    }
+
+    /// Starts a budget of `timeout_ms` milliseconds now, with `start_boot_ns` as the
+    /// `CLOCK_BOOTTIME` reading of the start (injectable for tests).
+    pub fn start_with_boottime(timeout_ms: u64, start_boot_ns: u64) -> Self {
         let start = Instant::now();
         let now_ns = monotonic_nanos();
         Self {
             start,
             total: Duration::from_millis(timeout_ms),
             deadline_monotonic_ns: now_ns.saturating_add(timeout_ms.saturating_mul(1_000_000)),
+            start_boot_ns,
         }
+    }
+
+    /// Refuses a verdict when the system may have been suspended during the exchange
+    /// (GitHub #561): more `CLOCK_BOOTTIME` than the budget elapsed since the start, or the
+    /// boot clock was unreadable (0) or went backwards. `IpcError::Timeout` → `PAM_IGNORE`.
+    pub fn verify_not_suspended_at(&self, now_boot_ns: u64) -> Result<(), IpcError> {
+        if self.start_boot_ns == 0 || now_boot_ns == 0 {
+            return Err(IpcError::Timeout);
+        }
+        let elapsed = now_boot_ns
+            .checked_sub(self.start_boot_ns)
+            .ok_or(IpcError::Timeout)?;
+        let budget_ns = u64::try_from(self.total.as_nanos()).unwrap_or(u64::MAX);
+        if elapsed > budget_ns {
+            return Err(IpcError::Timeout);
+        }
+        Ok(())
     }
 
     /// Budget left, or `IpcError::Timeout` once it is spent (never `Duration::ZERO`).
@@ -598,6 +625,9 @@ pub fn authenticate_before_with_progress<F: FnOnce()>(
 
     // A verdict that completed after the deadline is never honored (fail closed).
     deadline.remaining()?;
+    // `Instant` and CLOCK_MONOTONIC stop during suspend: an `Allow` written before the lid
+    // closed must not be honoured on resume (GitHub #561).
+    deadline.verify_not_suspended_at(boottime_nanos())?;
 
     // Staleness guard (GitHub #287, ADR 2026-10-01 "PAM Client Enforces Response
     // Expiry"): the daemon stamps from CLOCK_MONOTONIC, the clock read here after the
@@ -632,6 +662,24 @@ pub fn notify_event(config: &PamConfig, uid: u32, event_kind: EventKind) -> Resu
     drop(stream);
 
     Ok(())
+}
+
+/// Returns the current `CLOCK_BOOTTIME` timestamp in nanoseconds (it counts suspend time),
+/// or 0 when the clock cannot be read (callers fail closed on 0; GitHub #561).
+fn boottime_nanos() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` points to a valid stack-allocated timespec struct passed to clock_gettime.
+    let ret = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) };
+    if ret != 0 {
+        return 0;
+    }
+    match (u64::try_from(ts.tv_sec), u64::try_from(ts.tv_nsec)) {
+        (Ok(sec), Ok(nsec)) => sec.saturating_mul(1_000_000_000).saturating_add(nsec),
+        _ => 0,
+    }
 }
 
 /// Returns the current monotonic clock timestamp in nanoseconds.
