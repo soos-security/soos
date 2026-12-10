@@ -23,4 +23,8 @@ simpler install, and chose: TWA shell plus heartbeat, prebuilt owner-signed APK,
   the native-feature invariants.
 - `AI/VERIFICATION_MATRIX.md`: component `android-twa`, ATW1 verified, ATW2–ATW8 pending.
 
+Plan evaluation: round 1 REVISION_REQUIRED (F1–F12: custom-scheme QR, silent re-pairing, heartbeat switch, release
+path, missing files, `[android]` meaning, heartbeat facts, launcher, minSdk, code lifetime, reproducibility,
+housekeeping) led to revision 2; round 2 APPROVED with minor notes N1–N11, folded into revision 3.
+
 No code changes in this PR.

@@ -3726,7 +3726,7 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | # | Criterion | Test Method | Status |
 |---|---|---|---|
 | ATW1 | The decision, spec and delivery plan are recorded (owner decisions D1–D4 of 2026-12-11) | `AI/DECISIONS.md`, `AI/architect_spec_android_twa.md` | ✅ Verified |
-| ATW2 | The app is a TWA shell plus the heartbeat module only: manifest permissions and components exactly as spec §3.1; no Compose, Credential Manager, WebView, Firebase or Play Services | PR 2 of #735 | ⬜ Pending (PR 2) |
+| ATW2 | The app is a TWA shell plus the heartbeat module only: manifest permissions and components exactly as spec §3.2; no Compose, Credential Manager, WebView, Firebase or Play Services | PR 2 of #735 | ⬜ Pending (PR 2) |
 | ATW3 | Pairing: one https QR `#enroll=<code>` pre-fills the web enrollment; after enrollment an `intent://` link naming the package (no code, APK fallback) opens the app, which shows the host and stores it only after the user confirms; an invalid link stores nothing | PR 2 of #735 | ⬜ Pending (PR 2) |
 | ATW4 | The heartbeat treats any HTTP response as reachable, skips without notifications or validated network, and notifies once after two failures | PR 2 of #735 | ⬜ Pending (PR 2) |
 | ATW5 | Digital Asset Links uses `handle_all_urls` on every install; no `android:apk-key-hash` login origin remains; `[android]` is an optional override without Funnel or `rp_id` requirements | PR 2 of #735 | ⬜ Pending (PR 2) |

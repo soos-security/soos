@@ -1,7 +1,7 @@
 # Architect Spec — Android App as a Trusted Web Activity Shell (GitHub #735)
 
-Status: PR 1 of 4 (decision and spec, docs only), revision 2 after plan evaluation round 1
-(`AI/plan_evaluator_report.md`, findings F1–F12). Owner decisions of 2026-12-11 on #735. Guiding rule from the owner:
+Status: PR 1 of 4 (decision and spec, docs only), revision 3: round 1 findings F1–F12 resolved, round 2 APPROVED
+with minor notes N1–N11 folded in (`AI/plan_evaluator_report.md`). Owner decisions of 2026-12-11 on #735. Guiding rule from the owner:
 **"best optimized and least messy"** — less code, fewer files, fewer special cases, nothing duplicated.
 
 ## 1. Problem
@@ -37,11 +37,15 @@ These supersede item (1) "Native, not a Trusted Web Activity" of ADR 2026-10-13 
    phone must be on the tailnet: registration stays tailnet-only, exactly as today.
 2. The web page reads `#enroll=<code>`, pre-fills it, drops the fragment (`history.replaceState`) and the user creates
    the passkey in Chrome **right away**, inside the code's lifetime. Chrome and the TWA share the same passkey
-   provider. Over Funnel the page shows one line: "Connect Tailscale on this phone, then scan again".
-3. After a successful enrollment the page shows **"Open in the soos app"**: an
+   provider. On an `#enroll=` landing the first-run tour is not offered (it would cover the enroll card while the
+   300 s code runs). Over Funnel without a session the page goes to the sign-in view; the fragment handling and the
+   one-line hint "Connect Tailscale on this phone, then scan again" run on that path too.
+3. On every `#enroll=` landing (before and after enrollment, so a reinstall or re-pair needs no new code and no
+   second passkey) the page shows **"Open in the soos app"**: an
    `intent://pair?origin=<origin>#Intent;scheme=soos;package=org.soos.remote;S.browser_fallback_url=<APK URL>;end`
-   link. It names the package explicitly (no other app receives it) and carries **no code**. Without the app installed,
-   Chrome follows the fallback to the APK download; after install, the user taps the link again.
+   link (the fallback URL URL-encoded). It names the package explicitly (no other app receives it) and carries **no
+   code**. Chrome uses the fallback only when the app is not installed: it then opens the APK download; after
+   install, the user taps the link again.
 4. The app's `LinkActivity` validates the origin (`https`, host ending `.ts.net`, no path other than `/`, no port,
    user info, query or fragment), shows **"Pair with <host>?"** with a checkbox **"Alert me when the PC is
    unreachable"**, and stores the origin only after the user taps **Pair** (also when an origin is already stored:
@@ -51,8 +55,8 @@ These supersede item (1) "Native, not a Trusted Web Activity" of ADR 2026-10-13 
 
 | File | Role |
 |---|---|
-| `Launcher.kt` | Extends android-browser-helper `LauncherActivity`, overrides `getLaunchingUrl()` with the stored origin (it also handles the Custom Tab fallback). No origin stored → `LinkActivity` with the "Scan the QR code shown by `soos-remote phone`" text. |
-| `LinkActivity.kt` | The `soos://pair` handler and confirmation screen of 3.1 step 4 (plain Views). The checkbox requests `POST_NOTIFICATIONS` and schedules or cancels the heartbeat job. |
+| `Launcher.kt` | Extends android-browser-helper `LauncherActivity`, overrides `getLaunchingUrl()` with the stored origin (it also handles the Custom Tab fallback). No origin stored → starts `LinkActivity` with the "Scan the QR code shown by `soos-remote phone`" text and finishes **before** any TWA launch (never a null URL; PR 2 uses the library's own hook if it has one, else checks in `onCreate` before `super`). |
+| `LinkActivity.kt` | The `soos://pair` handler and confirmation screen of 3.1 step 4 (plain Views). The checkbox creates the notification channel, requests `POST_NOTIFICATIONS` on API 33+ only, and schedules or cancels the heartbeat job. |
 | `Heartbeat.kt` | Persisted JobScheduler job every 15 min. Skips when notifications are disabled (`areNotificationsEnabled()`) or when there is no validated network. `GET <origin>/api/status`, 5 s timeout, no redirects, system CAs only, no cookie. **Any HTTP response is "reachable"** (including `403 login_required` over Funnel and a `502` from `tailscale serve` when the PC is on but `soos-remote` is down); only no response (TLS or connect failure, timeout) counts as a failure. Two consecutive failures → one notification "PC unreachable"; the next success → "PC reachable again". A Funnel node that is offline yields no HTTP response (TLS ends on the node), so it never reads as reachable. Accepted residual, carried over: a phone with a network that does not reach the tailnet can raise a false alarm. |
 | `Store.kt` | SharedPreferences: the origin and the heartbeat flag. Nothing else. |
 
@@ -98,10 +102,15 @@ exactly like `enroll-code` (same file, `0600`, expiry).
   dependency-info blocks disabled, no baseline profile; `versionCode = major*10000 + minor*100 + patch` of
   `[workspace.package] version`, `versionName` = that version.
 - `.github/workflows/android.yml` builds the unsigned release APK **twice** and compares the SHA-256 (reproducibility
-  check); no upload, no artifact (ADR 2026-12-09 and RLW7 unchanged; `release.yml` untouched).
+  check), also on `v*` tags, and prints the SHA-256 in the job summary so the owner can compare the release commit;
+  no APK upload (the existing `verification-metadata.xml` bootstrap upload is unchanged; ADR 2026-12-09 and RLW7
+  unchanged; `release.yml` untouched). `android_build.sh` passes the version and refuses a minor or patch above 99
+  (the versionCode formula's limit).
 - Owner step (Docs/RELEASING.md): rebuild the unsigned APK locally (`nix develop .#android`), compare its hash with
   CI's, sign with `apksigner` and the dedicated key, attach it to the draft release under the fixed name
   `soos-android.apk` (so `https://github.com/soos-security/soos/releases/latest/download/soos-android.apk` is stable).
+  Attaching the APK is a required checklist step: that URL follows the newest published, non-prerelease release, so
+  a release published without it breaks every fallback link.
 - The key's SHA-256 becomes the built-in fingerprint constant in `crates/remote/src/lib.rs`.
 - Remove the dead Android scaffolding: `setup.sh` `[java]=android [unzip]=android` and table rendering,
   `check_build_deps.sh` android group, the references to the never-written `scripts/setup_android.sh`.
@@ -123,7 +132,11 @@ exactly like `enroll-code` (same file, `0600`, expiry).
   (`assembleRelease`), `.github/workflows/android.yml` (job name, double build), `flake.nix` `devShells.android`,
   `Docs/NIXOS.md` §7.
 - **Docs**: `Docs/REMOTE_COMPANION.md` (§2j, config and route tables, §8 residuals), `Docs/PACKAGING_AND_PROVISIONING.md`,
-  `README.md`, `Docs/RELEASING.md`.
+  `README.md`, `Docs/RELEASING.md`, `Docs/GUI_APPLICATION.md`, `Docs/CI_CD_AND_SECURITY.md` (line ~82).
+- **Also**: `tests/docker/setup_packages_test.sh` (SDP22), the "native Android app" texts pinned by
+  `remote_tour_contract.rs`, the unit tests inside `crates/remote/src/{config,webauthn,auth}.rs`, the module
+  registrations in `tests/invariants/src/lib.rs`. The web/PWA Android tests (`remote_android_contract.rs`, RAN*) are
+  not affected.
 - **New contract** `tests/invariants/src/android_twa_contract.rs` (one module): manifest permissions and components exactly
   as 3.2 (with the optional `DelegationService`); no forbidden dependency; no secret file; release build type not
   debuggable; assetlinks relation `handle_all_urls`; no `android:apk-key-hash` origin left.
