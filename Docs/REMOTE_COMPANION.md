@@ -544,7 +544,7 @@ as a notification (#587, accepted; the opt-in Android heartbeat of section 2h is
 outside the PC). The first attempt of a burst is sent 3 s later as one summary; then at most one notification every 30 s and 20 per
 hour, the counts accumulating meanwhile (a failed delivery is retried twice, then its counts
 are added to the next notification and re-sent on their own every 15 minutes until delivered,
-GitHub #603, so the counts you receive add up even when no new attempt follows). Any process running as
+GitHub #603, so a failed delivery loses no counts on the PC side). **Accepted residual (GitHub #604, spec W-11 of `AI/architect_spec_remote_web_push.md`):** each summary carries only the attempts since the previous *accepted* send, and an offline phone receives only the newest summary, because the push service replaces an undelivered message with the same `Topic` (RFC 8030 section 5.4) and the service worker shows every alert under the same notification tag. A "Delivered" reply only means the push service accepted the message, so the replaced counts are not re-added: after many attempts and one more after 30 s, the lock screen can show "1 wrong password" instead of the real total. The page history lists every attempt and stays the source of truth. Any process running as
 you can forge lock-screen journal lines and therefore cause **false notifications** (bounded by
 these limits), exactly like the false alerts of section 2c.
 
@@ -2234,6 +2234,8 @@ reason classes.
 | `scripts/setup.sh`: `the Android app needs Funnel: remove the [android] table or keep Funnel on` | Your `remote.toml` has an `[android]` table and Funnel resolves off (`--funnel off` or `allow_funnel = false`); `soos-remote` refuses that combination | Keep Funnel on, or remove the `[android]` table first |
 
 ## 8. Residual limitations
+
+- **Dedicate the Tailscale node name to the companion** (review PWEB-01, GitHub #586). The browser-side defences assume that `https://<rp_id>` serves soos-remote and nothing else: the CSRF gate trusts any same-origin script that sends `X-Soos-Action`, the service worker is registered at scope `/`, and the session cookie is a host cookie, which browsers share across ports (RFC 6265 section 8.5). Any other web content published on the same `<pc>.<tailnet>.ts.net` name (another path of port 443 through `--set-path` is the same origin; port 8443 or 10000 is another origin with the same cookie jar) can therefore act with the companion session. Serve or Funnel nothing else on this node name; give other services their own node.
 
 - The user unit carries only namespace-free hardening (ADR 2026-11-20 "Unit Sandboxing and
   Core-Dump Protection", GitHub #596): `SystemCallFilter=@system-service`,

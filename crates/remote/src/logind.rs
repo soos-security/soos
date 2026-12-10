@@ -65,6 +65,41 @@ pub enum SourceError {
     TooManySessions,
 }
 
+/// One row of `Manager.ListSessions` that the companion uses: id, owner uid, object path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedSession {
+    /// logind session id.
+    pub id: String,
+    /// Owner uid of the session.
+    pub uid: u32,
+    /// D-Bus object path of the session.
+    pub path: String,
+}
+
+/// The `(id, object path)` of every valid session of `uid` in `listing` (GitHub #609).
+///
+/// `MAX_LISTED_SESSIONS` is logind's own default `SessionsMax` (8192): it bounds the decoded
+/// listing without letting another local account reach it on a default system, so other
+/// users' sessions can no longer make the owner's status, lock and unlock unavailable (the
+/// former bound of 256 could). `MAX_OWN_SESSIONS` still applies to the owner's sessions.
+pub fn select_own_sessions(
+    listing: Vec<ListedSession>,
+    uid: u32,
+) -> Result<Vec<(String, String)>, SourceError> {
+    if listing.len() > MAX_LISTED_SESSIONS {
+        return Err(SourceError::TooManySessions);
+    }
+    let own: Vec<(String, String)> = listing
+        .into_iter()
+        .filter(|session| session.uid == uid && is_valid_session_id(&session.id))
+        .map(|session| (session.id, session.path))
+        .collect();
+    if own.len() > MAX_OWN_SESSIONS {
+        return Err(SourceError::TooManySessions);
+    }
+    Ok(own)
+}
+
 /// Mockable logind access (the tester's injection point).
 pub trait SessionSource: Send + Sync + 'static {
     /// Every session of `uid` (ListSessions filtered on the uid column, then GetAll each);
@@ -292,21 +327,18 @@ impl SessionSource for ZbusSessionSource {
         };
         let sessions: Vec<(String, u32, String, String, OwnedObjectPath)> =
             self.decode(&listing).await?;
-        if sessions.len() > MAX_LISTED_SESSIONS {
-            return Err(SourceError::TooManySessions);
-        }
-        let own: Vec<(String, OwnedObjectPath)> = sessions
+        let listed = sessions
             .into_iter()
-            .filter(|(_, session_uid, _, _, _)| *session_uid == uid)
-            .filter(|(id, _, _, _, _)| is_valid_session_id(id))
-            .map(|(id, _, _, _, path)| (id, path))
+            .map(|(id, session_uid, _, _, path)| ListedSession {
+                id,
+                uid: session_uid,
+                path: path.to_string(),
+            })
             .collect();
-        if own.len() > MAX_OWN_SESSIONS {
-            return Err(SourceError::TooManySessions);
-        }
+        let own = select_own_sessions(listed, uid)?;
         let mut states = Vec::with_capacity(own.len());
         for (id, path) in own {
-            if let Some(properties) = self.session_properties(path.as_str()).await? {
+            if let Some(properties) = self.session_properties(&path).await? {
                 match session_props_from_properties(&id, &properties) {
                     Ok(props) => states.push(props),
                     Err(err) => {

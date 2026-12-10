@@ -74,7 +74,8 @@ fn test_rmc_constants_match_the_spec() {
     assert_eq!(MIN_LOCK_INTERVAL_MS, 2000);
     assert_eq!(DBUS_CALL_TIMEOUT_MS, 500);
     assert_eq!(DBUS_CONNECT_TIMEOUT_MS, 1000);
-    assert_eq!(MAX_LISTED_SESSIONS, 256);
+    // GitHub #609 (owner-approved migration): logind default SessionsMax, was 256.
+    assert_eq!(MAX_LISTED_SESSIONS, 8192);
     assert_eq!(MAX_OWN_SESSIONS, 16);
     assert_eq!(MAX_SESSION_ID_LEN, 64);
     assert_eq!(MAX_LOGIND_ERROR_LEN, 256);

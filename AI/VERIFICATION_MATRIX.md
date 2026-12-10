@@ -3631,6 +3631,47 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | RLW7 | `release.yml` verifies before building, rebuilds and compares `SHA256SUMS` in the draft job, creates only a draft (`--draft --verify-tag`), never signs, pushes, edits or uploads a release or an Actions artifact, uses no secret, hands the token to one step and keeps `${{ }}` out of `run:`; the docs describe it | `soos-invariants::release_tag_workflow_contract::test_rlw7_creates_only_a_draft_and_never_signs_or_uploads_artifacts`, `soos-invariants::release_tag_workflow_contract::test_rlw7_docs_describe_the_workflow`, `soos-invariants::release_tag_workflow_contract::test_rlw7_every_job_works_on_the_verified_commit_with_the_gate_from_main`, `soos-invariants::release_tag_workflow_contract::test_rlw7_release_notes_are_the_newest_changelog_section` | ✅ Verified |
 | RLW8 | Owner: SSH release key in `packaging/release_signers`, fingerprint in `README.md`, `v*` tag ruleset, required reviewer on the environment `release` | Manual step by the owner (`Docs/RELEASING.md` §3 items 1 and 3) | ⬜ Pending (owner-only step) |
 
+## Component: `docs-review-findings` (GitHub #495, #497, #546, #552, #586, #604; walkthrough 300)
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| DRF1 | `Docs/NETWORK_LOCK.md` §6 lists stopping the user-level companion, the passwordless power-off and the `49-polkit-pkla-compat.rules` ordering (#495) | `soos-invariants::docs_review_findings_contract::test_drf1_network_lock_lists_the_cheaper_offline_paths` | ✅ Verified |
+| DRF2 | README and the `test-pam` help describe a real authentication attempt, not a simulation (#497) | `soos-invariants::docs_review_findings_contract::test_drf2_test_pam_is_described_as_a_real_attempt` | ✅ Verified |
+| DRF3 | `Docs/DISTRIBUTION_DEPLOYMENT.md` and the Fedora profile README state that a face login hands no secret to systemd-homed, ecryptfs or gnome-keyring (#546) | `soos-invariants::docs_review_findings_contract::test_drf3_face_login_caveat_is_documented` | ✅ Verified |
+| DRF4 | `Docs/GUI_APPLICATION.md` states that `ColorImage` buffers and GPU textures with face frames cannot be zeroized (#552) | `soos-invariants::docs_review_findings_contract::test_drf4_gui_doc_states_the_unwiped_texture_residual` | ✅ Verified |
+| DRF5 | `Docs/REMOTE_COMPANION.md` and the Serve/Funnel guide of `scripts/setup.sh` say the Tailscale node name must be dedicated to the companion (#586) | `soos-invariants::docs_review_findings_contract::test_drf5_node_name_must_be_dedicated` | ✅ Verified |
+| DRF6 | `Docs/REMOTE_COMPANION.md` §2d states the offline-phone newest-summary residual instead of promising summed counts (#604, spec W-11) | `soos-invariants::docs_review_findings_contract::test_drf6_push_summary_residual_is_accepted_and_stated` | ✅ Verified |
+
+## Component: `ci-runner-pin` (GitHub #725; branch `fix/ci-i686-runner`, walkthrough 304)
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| CIR1 | The Clippy job, which installs `gcc-multilib` for the 32-bit type check, runs on `ubuntu-24.04`, never `ubuntu-latest` | `soos-invariants::ci_runner_contract::test_cir1_multilib_job_is_pinned_to_an_image_that_ships_it` | ✅ Verified |
+
+## Component: `daemon-unsafe-guard` (GitHub #647, review finding XUNS-01; branch `fix/daemon-unsafe-guard`, walkthrough 301)
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| DUS1 | The `soos_daemon` library root denies `unsafe_code` (and undocumented unsafe blocks) with exactly one module-level exception, `mod mlock`; `main.rs` keeps `forbid(unsafe_code)` | `soos-invariants::daemon_unsafe_contract::test_dus1_daemon_library_denies_unsafe_with_one_named_exception` | ✅ Verified |
+| DUS2 | No daemon source file outside `crates/daemon/src/mlock.rs` contains `unsafe` code; `mlock.rs` holds exactly the two slice `mlock`/`munlock` blocks, each with a `SAFETY:` comment; `mlockall`/`munlockall` use the safe `nix` wrappers | `soos-invariants::daemon_unsafe_contract::test_dus2_unsafe_appears_only_in_mlock_and_every_block_is_documented`, `crates/daemon/tests/hardening_tests.rs`, `crates/daemon/tests/swap_protection_tests.rs` | ✅ Verified |
+| DUS3 | `AI/ARCHITECTURE.md` names the daemon exception and its guard | `soos-invariants::daemon_unsafe_contract::test_dus3_architecture_names_the_daemon_exception` | ✅ Verified |
+
+## Component: `reason-disclosure` (GitHub #573, review finding PROT-01; branch `fix/reason-class-oracle`, walkthrough 302; ADR 2026-12-10 "Detailed Reason Class on the Wire for Root Peers Only")
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| RDS1 | The default disclosure is `RootOnly`; under it no non-root UID ever receives `PadFailed` (it becomes `ScoreBelowThreshold`) and every other reason is unchanged | `crates/daemon/tests/reason_disclosure_tests.rs` (`test_573_default_policy_is_root_only`, `test_573_non_root_peer_receives_a_pad_rejection_as_a_non_match`) | ✅ Verified |
+| RDS2 | Root peers and the `AllPeers` test policy keep every detailed reason | `crates/daemon/tests/reason_disclosure_tests.rs` (`test_573_root_peer_and_test_policy_keep_the_detail`) | ✅ Verified |
+| RDS3 | End to end, a PAD veto answered to a non-root peer under the production default reads `(Deny, ScoreBelowThreshold)`, the reply of a non-match | `crates/daemon/tests/pipeline_integration_tests.rs` (`test_573_non_root_peer_cannot_tell_a_pad_rejection_from_a_non_match`) | ✅ Verified |
+
+## Component: `remote-session-cap` (GitHub #609, review finding RUNL-03; branch `fix/remote-session-cap`, walkthrough 303; ADR 2026-12-10 "soos-remote Session Listing Bounded by logind's Own Ceiling")
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| RSC1 | 300 sessions of another uid do not hide the owner's session | `crates/remote/tests/session_cap_tests.rs` (`test_609_many_sessions_of_another_uid_do_not_hide_the_owner`) | ✅ Verified |
+| RSC2 | The listing bound is logind's default `SessionsMax` (8192): exactly 8192 rows pass, 8193 are refused | `crates/remote/tests/session_cap_tests.rs` (`test_609_listing_cap_is_the_logind_session_ceiling`), `crates/remote/tests/config_tests.rs` | ✅ Verified |
+| RSC3 | `MAX_OWN_SESSIONS` and the session-id filter still apply to the owner's sessions | `crates/remote/tests/session_cap_tests.rs` (`test_609_own_session_cap_and_id_filter_still_apply`) | ✅ Verified |
+
 ## Component: `remote-unlock-unconfirmed` (GitHub #612, review finding RUNLB-02; branch `fix/remote-unlock-unconfirmed`, walkthrough 305; ADR 2026-12-10 "An Unlock Sent to logind Without a Confirmed Reply Is `unlock_unconfirmed`, Not `unavailable`")
 
 | # | Criterion | Test Method | Status |

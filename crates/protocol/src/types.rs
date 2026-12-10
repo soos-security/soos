@@ -196,7 +196,9 @@ pub enum Verdict {
 }
 
 /// Detailed classification category for internal daemon observability.
-/// Must NEVER be exposed to unprivileged users or leaked into user logs.
+/// Must NEVER be exposed to unprivileged users or leaked into user logs: the daemon sends
+/// the PAD-versus-match distinction (`PadFailed`) to root peers only and every other peer
+/// receives it as `ScoreBelowThreshold` (GitHub #573, `ReasonDisclosure`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum ReasonClass {

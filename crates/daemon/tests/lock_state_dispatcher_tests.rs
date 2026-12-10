@@ -28,7 +28,7 @@ use tokio::net::{UnixListener, UnixStream};
 
 use common::{build_pipeline, Enrollment, PipelineOptions, PipelineParts};
 use soos_daemon::config::DispatcherConfig;
-use soos_daemon::dispatcher::ConnectionDispatcher;
+use soos_daemon::dispatcher::{ConnectionDispatcher, ReasonDisclosure};
 use soos_daemon::health::HealthState;
 use soos_daemon::inference::InferenceGate;
 use soos_daemon::lock_state::{
@@ -125,7 +125,9 @@ async fn harness(enrollment: Enrollment, sessions: Option<bool>) -> Harness {
         parts.components.clone(),
     )
     .with_inference_gate(gate.clone())
-    .with_lock_state_board(board.clone());
+    .with_lock_state_board(board.clone())
+    // The preconditions read the detailed reason on the wire (GitHub #573).
+    .with_reason_disclosure(ReasonDisclosure::AllPeers);
     if let Some(with_session) = sessions {
         if with_session {
             write_local_seat_session(&sessions_dir, peer_uid());
