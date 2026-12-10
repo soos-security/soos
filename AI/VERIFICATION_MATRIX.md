@@ -3647,3 +3647,11 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | # | Criterion | Test Method | Status |
 |---|---|---|---|
 | CIR1 | The Clippy job, which installs `gcc-multilib` for the 32-bit type check, runs on `ubuntu-24.04`, never `ubuntu-latest` | `soos-invariants::ci_runner_contract::test_cir1_multilib_job_is_pinned_to_an_image_that_ships_it` | ✅ Verified |
+
+## Component: `pam-remote-host` (GitHub #562, review finding PAM-05; branch `fix/pam-remote-host-silent`, walkthrough 307)
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| PRH1 | A non-local `PAM_RHOST` (IPv4, IPv6, host name) yields `PAM_IGNORE` with no daemon connection and no conversation message | `crates/pam/tests/remote_host_tests.rs` (`test_562_remote_host_is_ignored_silently_without_contacting_the_daemon`) | ✅ Verified |
+| PRH2 | An absent, empty or loopback `PAM_RHOST` still reaches the daemon and its verdict | `crates/pam/tests/remote_host_tests.rs` (`test_562_local_or_absent_rhost_still_reaches_the_daemon`) | ✅ Verified |
+| PRH3 | `is_remote_host` treats any non-empty value other than `localhost`, `127.0.0.1` and `::1` (non-UTF-8 included) as remote | `crates/pam/tests/remote_host_tests.rs` (`test_562_remote_host_classification`) | ✅ Verified |
