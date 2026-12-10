@@ -355,7 +355,7 @@ preview worker stops):
 Unknown format codes used to be decoded as RGB24 and an empty preview used to leave the last
 frame frozen on screen as `Ready`. The reply buffer and the published frame copies
 (`LatestFrameData::rgb`, `aligned_crop`) are `Zeroizing`, and `LatestFrameData`'s `Debug`
-prints only lengths (GitHub #314, CAM-NEW-6). A daemon refusal (`Response` echoing the request nonce) is trusted
+prints only lengths (GitHub #314, CAM-NEW-6). That wiping covers only those buffers: every rendered frame is also copied by `egui::ColorImage::from_rgb` into an ordinary `Vec<Color32>` and uploaded with `ctx.load_texture` (the full frame and the 112x112 aligned crop). These `ColorImage` buffers and the GPU textures holding face frames cannot be zeroized and are freed normally, so a core dump or swapped page of the GUI process can still contain recent face frames (residual, GitHub #552). A daemon refusal (`Response` echoing the request nonce) is trusted
 only after `Response::check_freshness` with the shared `MAX_RESPONSE_FUTURE_SKEW_NS` against
 CLOCK_MONOTONIC, exactly like `pam_soos.so` and `soos-admin test-pam`: a stale, unstamped or
 future-dated `Response` is `IpcPreviewError::Protocol`, and no `Response` is ever an authorized

@@ -48,6 +48,15 @@ mod pad_startup_contract;
 #[cfg(all(test, unix))]
 mod branch_name_contract;
 
+/// Tag-triggered draft release workflow and its tag gate (GitHub #716 PR 3).
+#[cfg(all(test, unix))]
+mod release_tag_workflow_contract;
+
+/// Documentation corrections of the 2026-11-10 security review (GitHub #495, #497, #546, #552,
+/// #586, #604).
+#[cfg(test)]
+mod docs_review_findings_contract;
+
 /// Release notes script and CHANGELOG.md (GitHub #716 PR 2).
 #[cfg(all(test, unix))]
 mod release_notes_contract;
@@ -55,6 +64,14 @@ mod release_notes_contract;
 /// Release versioning, changelog, signing and tag workflow decisions (GitHub #716).
 #[cfg(test)]
 mod release_workflow_contract;
+
+/// CI jobs that need a specific runner image stay pinned (GitHub #725).
+#[cfg(test)]
+mod ci_runner_contract;
+
+/// Root daemon library denies `unsafe_code` except in `mod mlock` (GitHub #647).
+#[cfg(test)]
+mod daemon_unsafe_contract;
 
 /// Traceability tooling contract for `scripts/sync_issue.py` (GitHub #188).
 #[cfg(all(test, unix))]
