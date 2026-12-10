@@ -3,7 +3,7 @@
 - **Date**: 2026-12-10
 - **Target Branch**: `feat/ring-default-volume`
 - **Base (merge-base)**: `e24960e`
-- **Reviewed-Diff-Fingerprint**: `69c93c1765657d3d2f70cf303024f7539aa1f568a6803c254413c868f0bc28a0`
+- **Reviewed-Diff-Fingerprint**: `750e18cc4c4382bdca1f7f3b8026b791e17a1d95660769e1083a46926cf2cd3c`
 - **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/314_ring_default_volume.md`, `Docs/REMOTE_COMPANION.md`, `Docs/RING_CRATE.md`, `crates/remote/assets/index.html`, `crates/remote/tests/ring_routes_tests.rs`, `crates/ring/src/request.rs`, `crates/ring/tests/request_tests.rs`, `tests/invariants/src/remote_ring_contract.rs`
 
 ## 1. Executive Summary
@@ -80,13 +80,15 @@ Commands run (NixOS host, `nix develop`):
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `AI/VERIFICATION_MATRIX.md:3579`: row RNG19 sits between RNG8 and RNG9, not after the last RNG row.
-  Move it after RNG18 for readability; no invariant depends on the order.
-- **[MINOR]** `Docs/REMOTE_COMPANION.md:1784`: the section intro still says "matrix rows RNG1 to RNG18"; RNG19 now
-  exists. Consider "RNG1 to RNG19".
+- **[MINOR, RESOLVED]** `AI/VERIFICATION_MATRIX.md`: row RNG19 was between RNG8 and RNG9; it now follows RNG18
+  (re-review of the delta: one row moved, content unchanged).
+- **[MINOR, RESOLVED]** `Docs/REMOTE_COMPANION.md:1784`: the section intro now says "matrix rows RNG1 to RNG19".
 - **[SUGGESTION]** `tests/invariants/src/remote_ring_contract.rs:726`: the new invariant pins the literal "60"; the
   equality checks between the constant and the HTML would keep their value if a later owner decision moved the default
   again. This is intentional as written (it pins an owner decision); noted only.
+
+Re-review (fingerprint 750e18cc…): the delta from the previous fingerprint (69c93c17…) is only these two
+documentation fixes; no code or test changed.
 
 ## 5. Final Verdict
 
