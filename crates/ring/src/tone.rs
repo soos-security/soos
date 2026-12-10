@@ -331,15 +331,23 @@ impl Pattern {
     }
 }
 
-/// Largest absolute raw value of one period, computed once per process.
-fn pattern_peak() -> f64 {
-    static PEAK: OnceLock<f64> = OnceLock::new();
-    *PEAK.get_or_init(|| {
+/// Largest absolute raw value of alarm 1 and of alarm 2 over one period, computed once per
+/// process. Each alarm is normalised on its own peak, so the chords of alarm 2 do not hold the
+/// sweeps of alarm 1 below the full level.
+fn alarm_peaks() -> (f64, f64) {
+    static PEAKS: OnceLock<(f64, f64)> = OnceLock::new();
+    *PEAKS.get_or_init(|| {
         let mut pattern = Pattern::new();
-        (0..PERIOD_SAMPLES)
-            .map(|_| pattern.next_raw().abs())
-            .fold(0.0_f64, f64::max)
-            .max(f64::EPSILON)
+        let (mut alarm1, mut alarm2) = (0.0_f64, 0.0_f64);
+        for position in 0..PERIOD_SAMPLES {
+            let value = pattern.next_raw().abs();
+            if position < ALARM1_SPAN {
+                alarm1 = alarm1.max(value);
+            } else {
+                alarm2 = alarm2.max(value);
+            }
+        }
+        (alarm1.max(f64::EPSILON), alarm2.max(f64::EPSILON))
     })
 }
 
@@ -347,8 +355,9 @@ fn pattern_peak() -> f64 {
 pub struct Tone {
     /// Index of the next sample, saturating (a 120 s ring is far below the bound).
     index: u64,
-    /// Scale from the raw pattern to the `i16` range, including [`TONE_PEAK`].
-    scale: f64,
+    /// Scales from the raw pattern to the `i16` range, including [`TONE_PEAK`], for alarm 1 and
+    /// for alarm 2.
+    scales: (f64, f64),
     pattern: Pattern,
 }
 
@@ -361,9 +370,11 @@ impl Default for Tone {
 impl Tone {
     #[must_use]
     pub fn new() -> Self {
+        let full = f64::from(TONE_PEAK) * f64::from(i16::MAX);
+        let (alarm1, alarm2) = alarm_peaks();
         Self {
             index: 0,
-            scale: f64::from(TONE_PEAK) * f64::from(i16::MAX) / pattern_peak(),
+            scales: (full / alarm1, full / alarm2),
             pattern: Pattern::new(),
         }
     }
@@ -380,7 +391,12 @@ impl Tone {
             } else {
                 (self.index as f64) / (FADE_SAMPLES as f64)
             };
-            *slot = saturating_i16(self.pattern.next_raw() * self.scale * gain);
+            let scale = if self.pattern.position < ALARM1_SPAN {
+                self.scales.0
+            } else {
+                self.scales.1
+            };
+            *slot = saturating_i16(self.pattern.next_raw() * scale * gain);
             self.index = self.index.saturating_add(1);
         }
     }
