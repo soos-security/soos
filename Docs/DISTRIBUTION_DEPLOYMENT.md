@@ -88,6 +88,14 @@ when it is `pam_faillock.so authsucc` and an enforcing `pam_faillock.so preauth`
 2. **Never convert error into `PAM_SUCCESS`**: Any internal panic or unhandled error strictly returns `PAM_IGNORE` via `catch_unwind`.
 3. **No stream pollution**: The PAM module must never write to `stdout` or `stderr` (`println!`, `dbg!`), which would corrupt display manager (GDM, LightDM, SDDM) and screen locker (swaylock, hyprlock) communications.
 
+### Face login hands no secret to password-consuming modules (GitHub #546)
+A face match ends the auth phase (`success=done` / `success=end` on Fedora and Debian, a `success=4` jump on Arch) before any module that consumes the typed password, and no `PAM_AUTHTOK` is ever set on the face path. Effects, all fail-closed:
+- **systemd-homed**: `pam_systemd_home.so` never gets the home key. The account phase asks for the password through the conversation; when the application cannot converse (a `pam_authenticate`-only locker), `pam_unix` decides, and a home suspended on sleep stays suspended until a password path re-acquires it.
+- **ecryptfs**: `pam_ecryptfs.so unwrap` gets no passphrase, so the private directory is not mounted (the data stays encrypted).
+- **gnome-keyring**: the login keyring stays locked until the password is typed.
+
+Use the password for these accounts and features; the profiles that enable `with-systemd-homed`, `with-ecryptfs` or `with-pam-gnome-keyring` keep working, only without the face shortcut for that secret.
+
 ### 2.1 GDM Login Integration (`soos-admin gdm`)
 
 GDM authenticates through its own service file, `/etc/pam.d/gdm-password`, with a longer

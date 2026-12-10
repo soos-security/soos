@@ -174,7 +174,7 @@ off with `sudo touch /etc/soos/presence.disable` or `[presence] enabled = false`
 
 ```bash
 soos-admin status                                # daemon, socket and unit health
-soos-admin test-pam                              # simulated authentication round trip and latency
+soos-admin test-pam                              # a REAL authentication attempt through the daemon (uses the camera, counts against rate limits)
 ```
 
 ### 4. Activate PAM (Explicit Step)
