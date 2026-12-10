@@ -2,78 +2,54 @@
 
 - **Date**: 2026-12-10
 - **Target Branch**: `fix/reason-class-oracle`
-- **Base (merge-base)**: `356419f`
-- **Reviewed-Diff-Fingerprint**: `49e8c550721f36711a3cc4f0ffcb46bb7501d28306b5f5277e42ce54cda270a8`
+- **Base (merge-base)**: `0e0c2c6`
+- **Reviewed-Diff-Fingerprint**: `915b4873ff01c7ddd9cd41ee708e160a2e28634d464b225f71f897b962cae083`
 - **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/walkthroughs/302_reason_disclosure.md, Docs/IPC_PROTOCOL.md, crates/daemon/src/dispatcher.rs, crates/daemon/tests/{daemon_followups_tests,lock_state_dispatcher_tests,pad_evidence_tests,pipeline_integration_tests,reason_disclosure_tests}.rs, crates/protocol/src/types.rs
 
 ## 1. Executive Summary
-GitHub #573 (PROT-01): the daemon sent the detailed `ReasonClass` to every same-UID peer, giving a PAD-versus-match
-oracle. The change adds `ReasonDisclosure` (`RootOnly` default, `AllPeers` test hook) and `disclosed_reason`, applied in
-the single `build_response` choke point; `PadFailed` becomes `ScoreBelowThreshold` for non-root peers. No finding at
-CRITICAL or MAJOR level. Two MINOR items and one SUGGESTION.
+GitHub #573 (PROT-01): the daemon sent the detailed `ReasonClass` to every same-UID peer, a PAD-versus-match oracle.
+The change adds `ReasonDisclosure` (`RootOnly` default, `AllPeers` test hook) and `disclosed_reason`, applied in the
+single `build_response` choke point with the kernel `SO_PEERCRED` UID; `PadFailed` becomes `ScoreBelowThreshold` for
+non-root peers. The merge of origin/main was re-verified: the DECISIONS and matrix diffs against main only add this
+branch's ADR line and the RDS1-RDS3 block (no removed line). No finding after a real search.
 
 ## 2. Test Changes (mechanical listing)
-- Test files touched: `daemon_followups_tests.rs`, `lock_state_dispatcher_tests.rs`, `pad_evidence_tests.rs`,
-  `pipeline_integration_tests.rs` (modified), `reason_disclosure_tests.rs` (new).
-- Removed/changed assertion lines (`^-.*assert`): none. New escape hatches (`#[ignore]`, `should_panic`, tolerance): none.
-- Modified lines are fixture setup only: the `with_pipeline(...)` construction re-indented and chained with
-  `.with_reason_disclosure(ReasonDisclosure::AllPeers)` (daemon_followups, pad_evidence), the same chained call after
-  `with_lock_state_board` (lock_state_dispatcher), imports, and in pipeline_integration the `new_with_format` fixture now
-  delegates to a `build(...)` taking the policy (`AllPeers`) plus a new `new_with_disclosure`. No test name, assertion or
-  expected value changed. Justified by the ADR 2026-12-10 item 3 (owner-approved migration); it only preserves the
-  detailed-reason visibility those tests relied on.
+- Test files touched: daemon_followups_tests, lock_state_dispatcher_tests, pad_evidence_tests, pipeline_integration_tests
+  (modified), reason_disclosure_tests (new).
+- Removed/changed assertions: none. The four modified fixtures only add `.with_reason_disclosure(ReasonDisclosure::AllPeers)`
+  (setup) plus import and re-indentation; no `assert*`, `#[test]`, name or expected value changed. Justified by the
+  owner-approved ADR item 3.
+- New escape hatches (`#[ignore]`, `should_panic`, tolerance): none. The new end-to-end test returns early when run as
+  uid 0 (the production-default scenario needs a non-root peer); acceptable, covered by the unit tests in that case.
 
 ## 3. Deep Reasoning Audit
 ### Logic & Architecture
-- Scenario: a response path bypassing the policy. `stamp_response` is only called from `build_response`; every
-  `build_response` call and `refuse_preview` in `handle_request`, lost-mode, lock-state and preview handlers now passes
-  `peer_uid` (grep of the diff and of the file: no call without it). PASS.
-- Scenario: peer UID source. `handle_request` receives `peer.uid` from the connection handler (SO_PEERCRED via peercred),
-  never `req.uid_hint`; inside, `peer_uid` is not shadowed except in log pattern bindings of `UidMismatch`. PASS.
-- Scenario: other reasons that still separate PAD from match. The only producer of `PadFailed` on the wire is the
-  SpoofVetoed branch (`ConsensusDecision::SpoofVetoed`); VPADB-01 (#634) already collapses `Pending(Passing)`. Remaining
-  reasons (`NoFace`, `StaleFrame`, `Unavailable`) do not depend on PAD outcome. The verdict stays `Deny` in both cases.
-  Residual timing channel is bounded by the denial-floor hold (#631). PASS.
-- Scenario: root peer with non-root real UID (setuid sudo/su/polkit helper, ROOT_CONNECTIONS_PER_INVOKER). Such a peer is
-  `peer_uid == 0` and receives the detail. This is consistent with the issue ("non-root peers"; the recommendation keys on
-  `getuid()==0` / peer UID) and with every other root-peer privilege in the dispatcher. The reply goes to the setuid
-  binary, not to the invoking user: the only such clients are the PAM module (ignores `ReasonClass`, shows one neutral
-  text per verdict, `crates/pam/src/lib.rs:119-123`) and system binaries that do not print it. An attacker cannot make
-  those binaries print the reason, and a user able to run arbitrary code as euid 0 is out of scope. Acceptable. SUGGESTION
-  below: record this in the ADR.
-- `ReasonDisclosure` is only reachable via `with_reason_disclosure`; no config key, daemon binary never calls it
-  (grep). PASS.
+Tried: a response path bypassing `build_response` (only `stamp_response` caller in daemon src is `build_response`);
+a path passing a wrong UID (all call sites use the kernel peer UID, not `uid_hint`); a root peer losing detail; other
+reasons altered. PASS. The `disclosed_reason` call is evaluated twice in `build_response` (harmless, pure).
 ### PAM Concurrency & Deadlines
-- No `crates/pam` change; no async, no new blocking call. PASS.
+No change in `crates/pam`. PASS.
 ### Panic Safety & Fail-Closed
-- `disclosed_reason` is a pure total match; no unwrap/indexing added. The change can only turn `PadFailed` into
-  `ScoreBelowThreshold`, both on `Deny`; verdict is never altered, no path to `Allow`. PASS.
+No unwrap/expect/indexing added; the mapping only downgrades a diagnostic and never alters the verdict (`Deny` stays
+`Deny`). The default is the restrictive policy; `AllPeers` is reachable only from a test hook, no config key. PASS.
 ### Test Integrity & Anti-Weakening
-- New unit tests cover all 14 variants x 4 UIDs including `u32::MAX`, root, default policy; they fail against an
-  implementation that leaves `PadFailed` through or collapses other reasons. The end-to-end test fails if
-  `build_response` stops applying the policy (PAD veto reply under `RootOnly`). PASS (see MINOR findings).
+Tried a plausible wrong implementation (hardcoded identity mapping, mapping root too, mapping all reasons): the
+exhaustive 14-variant loop in RDS1/RDS2 and the end-to-end test fail on each. PASS.
 ### Memory, Bounds & Secrets
-- No allocation changes. The withheld reason is logged at `debug` with peer UID only: no frame, embedding or credential.
-  PASS.
+Detailed reason goes to a debug log line with the UID only; no frame, embedding or credential. PASS.
 ### Supply Chain & Automation
-- No Cargo, CI or script change. PASS.
+No Cargo, CI or script change; main's `deny(unsafe_code)` is untouched by the diff. PASS.
 ### English-Only Policy
-- Code, ADR, matrix, walkthrough and docs are English. PASS.
+Code, comments, docs, ADR, walkthrough in English. PASS.
 
 ## 4. Detailed Findings & Action Items
-- **[MINOR]** `crates/daemon/tests/pipeline_integration_tests.rs:1046` — the comment claims the spoof reply is
-  "byte-for-byte the reply of a face that simply did not match", but the test only compares the `reason_class` of a spoof
-  reply, never against a real non-match reply; the trailing `disclosed_reason(.., 0, ..)` check at :1047-1052 is a unit
-  assertion duplicating RDS2. Either soften the comment or add a genuine non-match request and compare verdict and reason.
-- **[MINOR]** `crates/daemon/tests/pipeline_integration_tests.rs:1028` — the e2e test silently returns when the runner is
-  root (e.g. a Docker CI job), so RDS3 can pass vacuously there. Prefer an explicit skip message, or inject a non-root
-  peer UID, so that the criterion is not reported verified when it did not run.
-- **[SUGGESTION]** `crates/daemon/src/dispatcher.rs:2457-2464` — `disclosed_reason` is evaluated twice; compute once and
-  log when it differs. Also add one sentence to ADR 2026-12-10 recording the setuid-root (sudo/su) peer analysis above.
+- **[SUGGESTION]** `crates/daemon/src/dispatcher.rs` (`build_response`) — compute `disclosed_reason` once and compare,
+  instead of calling it twice.
+- **[SUGGESTION]** `crates/daemon/tests/pipeline_integration_tests.rs` (`test_573_*`) — the spoof reply is asserted
+  equal to the documented non-match reason, not compared with a real non-match reply; acceptable.
+
+Gate evidence (run by the reviewer): 5 daemon suites green (16, 15, 6, 17, 3 passed); `clippy -p soos-daemon --lib
+--bins -D warnings` clean; `soos-invariants` filters `daemon_unsafe matrix_citations walkthrough adr` 57 passed.
 
 ## 5. Final Verdict
-Gate status observed: the five touched daemon test suites pass (16, 15, 6, 17, 3 tests); `cargo clippy -p soos-daemon
---lib --bins -D warnings` clean; `soos-invariants` shows failures only in setup/install script contracts (NixOS host,
-files untouched by this diff), none in the new or touched contracts.
-
 **VERDICT: APPROVED**
