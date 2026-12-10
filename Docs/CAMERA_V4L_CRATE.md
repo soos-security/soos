@@ -170,7 +170,8 @@ by-id aliases (dangling aliases skipped); tests inject a hermetic `CameraEnumera
 - **Driver capture time and sequence (GitHub #503).** `V4lCaptureSource::next_buffer` copies the
   driver timestamp and `sequence` of every dequeued buffer into `BufferMeta` (`timestamp_ns`,
   `sequence`). The timestamp is trusted only when `V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC` is set
-  (`timestamp_is_monotonic`, `driver_timestamp_ns`; a zero, negative, out-of-range or overflowing
+  (`buffer_timestamp_ns` over the signed `timeval` fields, `timestamp_is_monotonic`,
+  `driver_timestamp_ns`; a zero, negative, out-of-range or overflowing
   stamp is untrusted). A published frame's `timestamp_mono_ns` is `frame_timestamp_ns`: the
   trusted driver stamp clamped between the stream set-up (read at loop entry, so the #331 bound
   below still holds) and the publication clock, or the publication clock when there is no trusted
@@ -184,7 +185,8 @@ by-id aliases (dangling aliases skipped); tests inject a hermetic `CameraEnumera
   publication stamp is used, so a driver with a mislabelled clock is not silenced. A jump in the
   driver sequence (`driver_sequence_jumped`: frames dropped while every buffer was full) publishes
   the next valid fresh buffer past the `idle_fps` throttle, so it replaces any backlog frame
-  already published. `Frame::sequence` stays the per-stream publication counter.
+  already published; at most one such forced publication happens per throttle interval, so a
+  driver that skips on every buffer cannot defeat the throttle. `Frame::sequence` stays the per-stream publication counter.
 - **Deep-greyscale buffers (GitHub #195).** A driver-returned `Y8I`/`Y10`/`Y12`/`Y16` format is
   validated by `validate_deep_grey_format` (2 bytes per pixel, wire stride kept) and every buffer by
   `validate_deep_grey_buffer`, which applies the same error-flag, `bytesused` and short-buffer

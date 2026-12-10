@@ -522,6 +522,19 @@ pub fn driver_timestamp_ns(monotonic: bool, sec: u64, usec: u64) -> Option<u64> 
         .checked_add(usec.checked_mul(1_000)?)
 }
 
+/// Converts the raw `v4l2_buffer` clock fields to a trusted driver capture time.
+///
+/// `flags` is `v4l2_buffer.flags`; `sec` and `usec` are the signed `timeval` fields (`time_t`,
+/// widened to `i64` so 32-bit targets share the rule). A negative field is invalid and leaves
+/// the stamp untrusted (`None`), like a clock other than `CLOCK_MONOTONIC`
+/// ([`timestamp_is_monotonic`]) or any stamp [`driver_timestamp_ns`] refuses.
+#[must_use]
+pub fn buffer_timestamp_ns(flags: u32, sec: i64, usec: i64) -> Option<u64> {
+    let sec = u64::try_from(sec).ok()?;
+    let usec = u64::try_from(usec).ok()?;
+    driver_timestamp_ns(timestamp_is_monotonic(flags), sec, usec)
+}
+
 /// Returns the timestamp of a published frame: the trusted driver capture time clamped to
 /// `[stream_start_ns, now_ns]`, or `now_ns` when there is none.
 ///
@@ -703,8 +716,11 @@ pub(crate) fn run_capture_loop<S: CaptureSource + ?Sized>(
     let mut stale_run: u32 = 0;
     let mut trust_driver_clock = true;
     // Set by a driver sequence jump: the next valid fresh buffer is published past the idle
-    // throttle, so it replaces any backlog frame already published.
+    // throttle, so it replaces any backlog frame already published. At most one forced
+    // publication per throttle interval, so a driver that skips on every buffer cannot defeat
+    // the idle_fps throttle.
     let mut force_publish = false;
+    let mut last_forced: Option<Instant> = None;
 
     // Records one poll timeout: Shutdown when requested, Starved once the stall budget is spent.
     let on_timeout = |stalls: &mut u32| -> Option<Result<StreamExit, CameraError>> {
@@ -799,14 +815,15 @@ pub(crate) fn run_capture_loop<S: CaptureSource + ?Sized>(
             return Ok(StreamExit::Suspend);
         }
 
-        // idle_fps publication throttle (same rule as the mock), checked before any copy.
-        if !force_publish
-            && !publish_due(
-                last_published.map(|t| t.elapsed()),
-                config.publish_fps(idle_elapsed),
-                config.fps,
-            )
-        {
+        // idle_fps publication throttle (same rule as the mock), checked before any copy. A
+        // pending forced publication passes it only once per throttle interval.
+        let publish_fps = config.publish_fps(idle_elapsed);
+        let throttle_open =
+            publish_due(last_published.map(|t| t.elapsed()), publish_fps, config.fps);
+        let forced = !throttle_open
+            && force_publish
+            && publish_due(last_forced.map(|t| t.elapsed()), publish_fps, config.fps);
+        if !throttle_open && !forced {
             continue;
         }
 
@@ -884,7 +901,11 @@ pub(crate) fn run_capture_loop<S: CaptureSource + ?Sized>(
             .health
             .store(targets.streaming_health, Ordering::Release);
         sequence = sequence.saturating_add(1);
-        last_published = Some(Instant::now());
+        let published_at = Instant::now();
+        last_published = Some(published_at);
+        if forced {
+            last_forced = Some(published_at);
+        }
         force_publish = false;
     }
 
@@ -1712,6 +1733,71 @@ mod tests {
             h.latest.load_full().unwrap().timestamp_mono_ns,
             10 * SECOND - 20 * MS
         );
+    }
+
+    /// Raw `v4l2_buffer` clock fields: a negative second or microsecond field, or a clock
+    /// other than `CLOCK_MONOTONIC` (`TIMESTAMP_COPY`, unknown), leaves the stamp untrusted.
+    #[test]
+    fn test_503_buffer_timestamp_from_raw_fields() {
+        const COPY: u32 = 0x0000_4000;
+        let mono = V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC;
+        assert_eq!(
+            buffer_timestamp_ns(mono, 5, 250_000),
+            Some(5 * SECOND + 250 * MS)
+        );
+        assert_eq!(
+            buffer_timestamp_ns(mono | 0x0000_0001, 5, 250_000),
+            Some(5 * SECOND + 250 * MS),
+            "flags outside the timestamp mask are ignored"
+        );
+        assert_eq!(buffer_timestamp_ns(mono, -1, 0), None, "negative seconds");
+        assert_eq!(
+            buffer_timestamp_ns(mono, 5, -1),
+            None,
+            "negative microseconds"
+        );
+        assert_eq!(buffer_timestamp_ns(mono, i64::MIN, i64::MIN), None);
+        assert_eq!(
+            buffer_timestamp_ns(COPY, 5, 250_000),
+            None,
+            "a TIMESTAMP_COPY stamp is set by the application, not the driver clock"
+        );
+        assert_eq!(
+            buffer_timestamp_ns(COPY | mono, 5, 250_000),
+            None,
+            "an undefined clock value in the mask is untrusted"
+        );
+        assert_eq!(buffer_timestamp_ns(0, 5, 250_000), None, "unknown clock");
+        assert_eq!(buffer_timestamp_ns(mono, 0, 0), None, "unset stamp");
+        assert_eq!(buffer_timestamp_ns(mono, 5, 1_000_000), None);
+        assert_eq!(buffer_timestamp_ns(mono, i64::MAX, 0), None, "overflow");
+        assert_eq!(
+            buffer_timestamp_ns(mono, i64::from(i32::MIN), 0),
+            None,
+            "a negative 32-bit time_t widened to i64"
+        );
+    }
+
+    /// A driver whose counter skips on every buffer cannot defeat the idle throttle: forced
+    /// publications are limited to one per throttle interval.
+    #[test]
+    fn test_503_sequence_jumps_are_rate_limited_by_idle_throttle() {
+        let mut h = Harness::new();
+        h.config.fps = 30;
+        h.config.idle_fps = 5;
+        h.config.idle_timeout = Duration::from_secs(10);
+        *h.activity.write().unwrap() = Instant::now() - Duration::from_secs(6);
+        let steps = (0u8..20)
+            .map(|i| stamped(i + 1, None, u32::from(i) * 2))
+            .collect();
+        let (result, _) = h.run_with_clock(steps, SECOND, 10 * SECOND);
+        assert_eq!(result.unwrap(), StreamExit::Shutdown);
+        let frame = h.latest.load_full().unwrap();
+        assert_eq!(
+            frame.sequence, 1,
+            "the first publication and one forced publication only, not one per jump"
+        );
+        assert_eq!(frame.data, vec![2; 16]);
     }
 
     /// While the idle throttle holds publication, the first buffer after a driver sequence
