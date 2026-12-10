@@ -3703,6 +3703,14 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | SDM2 | Private (`0700`, `0750`, `0755`) and sticky (`1770`, `1777`) directories are accepted | `crates/daemon/tests/socket_dir_mode_tests.rs` (`test_513_private_and_sticky_directories_are_accepted`) | ✅ Verified |
 | SDM3 | `[socket] enforce_root_owner = false` is a configuration error unless `use_mock_camera = true` | `crates/daemon/tests/socket_dir_mode_tests.rs` (`test_513_enforce_root_owner_false_needs_the_mock_camera`) | ✅ Verified |
 
+## Component: `pam-suspend-deadline` (GitHub #561, review finding PAM-04; branch `fix/pam-suspend-deadline`, walkthrough 309)
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| PSD1 | Boot time within the budget (including exactly the budget) keeps the verdict | `crates/pam/tests/suspend_deadline_tests.rs` (`test_561_boot_time_within_the_budget_is_accepted`) | ✅ Verified |
+| PSD2 | More boot time than the budget (a suspend during the exchange) refuses the verdict with `IpcError::Timeout` | `crates/pam/tests/suspend_deadline_tests.rs` (`test_561_a_suspend_longer_than_the_budget_refuses_the_verdict`) | ✅ Verified |
+| PSD3 | An unreadable (0) or backwards boot clock fails closed; the exchange checks the boot clock before freshness and before returning a verdict | `crates/pam/tests/suspend_deadline_tests.rs` (`test_561_unreadable_or_backwards_boot_clock_fails_closed`, `test_561_the_exchange_checks_boot_time_before_honouring_a_verdict`) | ✅ Verified |
+
 ## Component: `keypoints-bind-box` (GitHub #508, review finding DDECB-01; branch `fix/vision-keypoints-in-box`, walkthrough 310; ADR 2026-12-10 "Face Keypoints Must Belong to the Detection Box")
 
 | # | Criterion | Test Method | Status |
