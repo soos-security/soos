@@ -133,23 +133,33 @@ request on `packaging/release_signers` plus a `README.md` note.
 `.github/workflows/release.yml` runs only on a pushed `v*` tag, with `contents: read` except in its
 last job:
 
-1. **verify**: `scripts/release_verify_tag.sh --main-ref origin/main <tag>` accepts the tag only
-   when its name is `v<MAJOR.MINOR.PATCH>`, it is an annotated tag, the tagged commit is an
-   ancestor of `origin/main`, that commit carries `packaging/release_signers`, `git verify-tag`
-   accepts the SSH signature against that file, `[workspace.package] version` equals the tag
-   version, and the newest `CHANGELOG.md` section is that version with a date (not `Unreleased`).
-   It prints the version and nothing else. While `packaging/release_signers` does not exist, every
-   tag is refused (fail closed). Run it locally before pushing a tag:
-   `scripts/release_verify_tag.sh --main-ref origin/main v<version>`.
-2. **build**: `scripts/release_dry_run.sh` on the tagged commit; its `SHA256SUMS` is passed on as a
-   job output (text, not an artifact).
-3. **draft**: the only job allowed to write contents. It runs the dry run again, stops unless its
-   `SHA256SUMS` is byte-identical to the build job's, then creates a **draft** GitHub Release for the
-   existing tag (`gh release create --draft --verify-tag`) with both tarballs, `SHA256SUMS` and the
-   newest `CHANGELOG.md` section as notes. The token is given to that one step only.
+1. **verify**: checks out `main` and runs the gate from there, never from the tagged commit it
+   judges. The tag must still point at the commit that started the run. Then
+   `scripts/release_verify_tag.sh --main-ref origin/main <tag>` accepts the tag only when its name
+   is `v<MAJOR.MINOR.PATCH>`, it is an annotated tag, the tagged commit is an ancestor of
+   `origin/main`, the tip of `origin/main` carries `packaging/release_signers` with at least one
+   signer (the current list: a signer removed on `main` can no longer sign), `git verify-tag`
+   accepts the SSH signature against it, `[workspace.package] version` equals the tag version, and
+   the newest `CHANGELOG.md` section is that version with a date (not `Unreleased`). It prints the
+   version and nothing else. While no signer is registered, every tag is refused (fail closed).
+   Run it locally before pushing a tag: `scripts/release_verify_tag.sh --main-ref origin/main v<version>`.
+   The tag and `main` are fetched anonymously: this assumes a public repository.
+2. **build**: checks out the verified commit by SHA (never the tag name again, so a tag moved after
+   verification is not built) and runs `scripts/release_dry_run.sh`; its `SHA256SUMS` is passed on as
+   a job output (text, not an artifact).
+3. **draft**: the only job allowed to write contents, in the environment `release`. It checks out
+   the same commit, runs the dry run again, stops unless its `SHA256SUMS` is byte-identical to the
+   build job's, then creates a **draft** GitHub Release for the existing tag
+   (`gh release create --draft --verify-tag`) with both tarballs, `SHA256SUMS` and the newest
+   `CHANGELOG.md` section as notes. The token is given to that one step only.
 
 No job signs, publishes a non-draft release, pushes, uses a secret, or uploads an Actions artifact.
 Pull requests and pushes to `main` never run it.
+
+Limit: GitHub runs the workflow file of the tagged commit, so whoever can push a `v*` tag can also
+change these jobs. The guarantees above therefore hold only with two repository settings (section
+3): a tag ruleset that lets only the owner create `v*` tags, and a required reviewer (the owner) on
+the environment `release`, so no draft is created without the owner's approval of that run.
 
 ### 2.6 Steps for one release
 
@@ -179,7 +189,7 @@ performs them.
 |---|---|---|---|
 | 1 | Create the SSH release key (section 2.4), commit its public key to `packaging/release_signers` and publish its fingerprint in `README.md` | The key is the root of trust of every release | Owner-only, pending |
 | 2 | Choose the first version | Product decision | Done: `0.1.0` (owner ruling of 2026-12-09) |
-| 3 | Restrict `v*` tags to the owner with a repository ruleset | Repository setting | Owner-only, pending |
+| 3 | Restrict `v*` tags to the owner with a repository ruleset, and add the owner as required reviewer of the environment `release` (Settings, Environments) | Repository settings; without them the tag workflow is not a safeguard (section 2.5) | Owner-only, pending |
 | 4 | Steps 2, 4, 5 and 6 of section 2.6 for each release: signed tag, local `SHA256SUMS` check, signature, publishing the GitHub Release | Needs the key and the final decision | Owner-only, pending |
 | 5 | Point `packaging/arch/PKGBUILD` `source=()` (empty today) and the `Source0` of `packaging/rpm/soos.spec` at the published tarball URLs, with their checksums | Needs a published URL | Owner-only, pending |
 | 6 | Submit to channels: AUR, Fedora COPR, Ubuntu PPA, openSUSE OBS (then official repositories) | Accounts and maintainer identity (`soos-security`, maintainer email) | Owner-only, pending |

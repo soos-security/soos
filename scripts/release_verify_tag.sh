@@ -7,10 +7,11 @@
 # A release tag passes only when every check holds:
 #   1. its name is v<MAJOR.MINOR.PATCH> (no pre-release suffix);
 #   2. it is an annotated tag object (not a lightweight tag);
-#   3. the tagged commit is an ancestor of MAIN-REF (default origin/main), so
-#      the packaging/release_signers file it carries was reviewed and merged;
-#   4. that commit carries packaging/release_signers (OpenSSH allowed_signers
-#      format); without it no tag is ever accepted (fail closed);
+#   3. the tagged commit is an ancestor of MAIN-REF (default origin/main);
+#   4. the tip of MAIN-REF carries packaging/release_signers (OpenSSH
+#      allowed_signers format) with at least one signer: the reviewed, current
+#      list, so a signer removed on main can no longer sign; without it no tag
+#      is ever accepted (fail closed);
 #   5. git verify-tag accepts the SSH signature against that file (principal
 #      and namespace "git" checked by git);
 #   6. [workspace.package] version of the commit equals the tag version;
@@ -91,15 +92,15 @@ git merge-base --is-ancestor "$commit" "$main_sha" \
     || refuse "the tagged commit is not on ${main_ref}"
 ok "tagged commit is on ${main_ref}"
 
-# 4 and 5. Signature against the signers file of the tagged commit.
+# 4 and 5. Signature against the signers file of the main tip.
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-git show "${commit}:${SIGNERS_PATH}" >"${work}/allowed_signers" 2>/dev/null \
-    || refuse "${SIGNERS_PATH} is missing in the tagged commit; no release signer is registered (Docs/RELEASING.md section 2.4)"
+git show "${main_sha}:${SIGNERS_PATH}" >"${work}/allowed_signers" 2>/dev/null \
+    || refuse "${SIGNERS_PATH} is missing on ${main_ref}; no release signer is registered (Docs/RELEASING.md section 2.4)"
 grep -qvE '^[[:space:]]*(#|$)' "${work}/allowed_signers" \
     || refuse "${SIGNERS_PATH} lists no signer"
 if ! git -c gpg.format=ssh -c "gpg.ssh.allowedSignersFile=${work}/allowed_signers" \
-    verify-tag "$tag" >/dev/null 2>"${work}/verify.log"; then
+    verify-tag "refs/tags/${tag}" >/dev/null 2>"${work}/verify.log"; then
     refuse "the signature does not verify against ${SIGNERS_PATH}: $(tr '\n' ' ' <"${work}/verify.log" | cut -c1-300)"
 fi
 ok "SSH signature verified against ${SIGNERS_PATH}"

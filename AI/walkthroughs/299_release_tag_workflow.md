@@ -33,6 +33,19 @@ ed25519 keys (`ssh-keygen -N ""`) exercise every acceptance and refusal path of 
 workflow trigger, permissions, SHA-pinned actions, draft-only creation, the absence of signing, pushing, secrets and
 artifacts, the token scope and the `env:`-only rule for expressions.
 
-## 4. Verification
+## 4. Candid Review Round 1 (CHANGES_REQUESTED) and Fixes
+
+- MAJOR: `build` and `draft` checked out `github.ref` (the tag name, resolved again), so a tag moved after
+  verification would be built. Now `verify` checks that the tag still points at `github.sha` and outputs the
+  commit; `build` and `draft` check out `github.sha` and refuse any other `HEAD`.
+- MAJOR: the gate ran from the unverified tagged commit. `verify` now checks out `main` and runs the gate from it.
+  Because GitHub reads the workflow file itself from the tagged commit, the draft job runs in the environment
+  `release`, and the docs, ADR amendment (5a) and owner checklist require a `v*` tag ruleset and a required
+  reviewer on that environment.
+- MINOR: `verify-tag` uses `refs/tags/<tag>`; signers are read from the `main` tip, so a revocation applies.
+- Found while fixing: the release-notes `awk` exited on the first section heading and produced empty notes; a test
+  now runs the workflow's own `awk` program on a sample changelog.
+
+## 5. Verification
 
 - `cargo test --locked -p soos-invariants --all-features release_`: all green; `shellcheck` clean.

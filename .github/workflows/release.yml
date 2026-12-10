@@ -4,14 +4,22 @@
 # ADR 2026-12-09 "Release Versioning, Changelog, SSH Release Signing and a
 # Draft-Only Tag Workflow" item (5); Docs/RELEASING.md section 2.5.
 #
-#   verify  scripts/release_verify_tag.sh: annotated tag, SSH signature against
-#           packaging/release_signers of the tagged commit, commit on main,
-#           version and dated CHANGELOG.md section. Fails closed while no
-#           signer is registered.
-#   build   scripts/release_dry_run.sh on the tagged commit (read-only token).
+#   verify  scripts/release_verify_tag.sh, taken from main (never from the
+#           unverified tagged commit): annotated tag, SSH signature against
+#           packaging/release_signers of the main tip, commit on main, version
+#           and dated CHANGELOG.md section; the tag must still point at the
+#           commit that triggered the run. Fails closed while no signer is
+#           registered. Outputs the verified commit.
+#   build   scripts/release_dry_run.sh on the verified commit (checked out by
+#           SHA, never by tag name again; read-only token).
 #   draft   the only job allowed to write contents: runs the dry run again, compares
 #           its SHA256SUMS with the build job (byte-identical or stop), then
 #           creates a DRAFT release with the two tarballs and SHA256SUMS.
+#
+# This file itself is read from the tagged commit, so the guarantees hold only
+# while v* tags are restricted to the owner by a repository ruleset and the
+# draft job's environment "release" requires the owner's approval
+# (Docs/RELEASING.md sections 2.5 and 3).
 #
 # Never: a published (non-draft) release, a signature (the owner signs
 # SHA256SUMS locally), a push, an Actions artifact, or a secret. The owner
@@ -40,9 +48,12 @@ jobs:
     timeout-minutes: 10
     outputs:
       version: ${{ steps.verify.outputs.version }}
+      commit: ${{ steps.verify.outputs.commit }}
     steps:
+      # The gate script comes from main, not from the tagged commit it judges.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: main
           fetch-depth: 0
           persist-credentials: false
 
@@ -50,11 +61,19 @@ jobs:
         id: verify
         env:
           TAG: ${{ github.ref_name }}
+          TRIGGER_SHA: ${{ github.sha }}
         run: |
-          # Fetch the annotated tag object itself and the current main.
+          # Fetch the annotated tag object itself and the current main
+          # (anonymous fetch: the repository is public).
           git fetch --no-tags --force origin "refs/tags/${TAG}:refs/tags/${TAG}" "+refs/heads/main:refs/remotes/origin/main"
+          commit="$(git rev-parse --verify "refs/tags/${TAG}^{commit}")"
+          if [[ "$commit" != "$TRIGGER_SHA" ]]; then
+            echo "::error::The tag moved since the push that started this run; nothing is released."
+            exit 1
+          fi
           version="$(scripts/release_verify_tag.sh --main-ref origin/main "$TAG")"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "commit=${commit}" >> "$GITHUB_OUTPUT"
 
   build:
     name: "Release: reproducible tarballs"
@@ -66,13 +85,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
           persist-credentials: false
+
+      - name: Check out only the verified commit
+        env:
+          VERIFIED_COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          if [[ -z "$VERIFIED_COMMIT" || "$(git rev-parse HEAD)" != "$VERIFIED_COMMIT" ]]; then
+            echo "::error::The checked-out commit is not the verified one."
+            exit 1
+          fi
 
       - name: Install Rust toolchain (rust-toolchain.toml, host cargo vendor)
         run: rustup toolchain install --profile minimal
 
-      - name: Release dry run on the tagged commit
+      - name: Release dry run on the verified commit
         run: scripts/release_dry_run.sh --out-dir "$RUNNER_TEMP/release"
 
       - name: Record SHA256SUMS
@@ -84,13 +112,24 @@ jobs:
     needs: [verify, build]
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    # The owner protects this environment with a required reviewer (Docs/RELEASING.md section 3).
+    environment: release
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
           persist-credentials: false
+
+      - name: Check out only the verified commit
+        env:
+          VERIFIED_COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          if [[ -z "$VERIFIED_COMMIT" || "$(git rev-parse HEAD)" != "$VERIFIED_COMMIT" ]]; then
+            echo "::error::The checked-out commit is not the verified one."
+            exit 1
+          fi
 
       - name: Install Rust toolchain (rust-toolchain.toml, host cargo vendor)
         run: rustup toolchain install --profile minimal
@@ -113,7 +152,7 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           # Release notes: the newest CHANGELOG.md section, without its heading.
-          awk 'NR > 1 && /^## \[/ { exit } found { print } /^## \[/ { found = 1 }' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          awk '/^## \[/ { if (found) exit; found = 1; next } found { print }' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
           gh release create "$TAG" --draft --verify-tag \
             --title "soos ${VERSION}" \
             --notes-file "$RUNNER_TEMP/notes.md" \

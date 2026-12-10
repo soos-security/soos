@@ -403,3 +403,92 @@ fn test_rlw7_docs_describe_the_workflow() {
     let ci = read("Docs/CI_CD_AND_SECURITY.md");
     assert!(ci.contains(".github/workflows/release.yml"));
 }
+
+#[test]
+fn test_rlw6_signers_are_read_from_the_main_tip_so_a_revocation_applies() {
+    let f = fixture("revoked", "0.1.0", "2026-12-20", true);
+    let tagged = git(&f.repo, &["rev-parse", "main"]);
+    // The signer is removed on main after the release commit.
+    fs::write(
+        f.repo.join("packaging/release_signers"),
+        "# soos release signers\n# (revoked)\n",
+    )
+    .unwrap();
+    git(
+        &f.repo,
+        &["commit", "-q", "-am", "chore(release): revoke the signer"],
+    );
+    signed_tag(&f, &f.key, "v0.1.0", &tagged);
+    assert_refused(&verify(&f, "v0.1.0"), "lists no signer");
+}
+
+#[test]
+fn test_rlw7_every_job_works_on_the_verified_commit_with_the_gate_from_main() {
+    let wf = workflow();
+    let verify_job = job(&wf, "verify");
+    // The gate comes from main, not from the unverified tagged commit.
+    assert!(verify_job.contains("ref: main"), "verify checks out main");
+    assert!(verify_job.contains("scripts/release_verify_tag.sh"));
+    // The tag must still point at the commit that triggered the run.
+    assert!(verify_job.contains("TRIGGER_SHA: ${{ github.sha }}"));
+    assert!(verify_job.contains("\"$commit\" != \"$TRIGGER_SHA\""));
+    assert!(verify_job.contains("commit: ${{ steps.verify.outputs.commit }}"));
+    for id in ["build", "draft"] {
+        let j = job(&wf, id);
+        assert!(
+            j.contains("ref: ${{ github.sha }}") && !j.contains("ref: ${{ github.ref }}"),
+            "{id} checks out the triggering commit, never the tag name again"
+        );
+        assert!(
+            j.contains("VERIFIED_COMMIT: ${{ needs.verify.outputs.commit }}")
+                && j.contains("\"$(git rev-parse HEAD)\" != \"$VERIFIED_COMMIT\""),
+            "{id} refuses to run on another commit than the verified one"
+        );
+    }
+    // The draft job runs in a protected environment the owner configures.
+    assert!(job(&wf, "draft").contains("environment: release"));
+    let doc = read("Docs/RELEASING.md");
+    for needle in [
+        "environment `release`",
+        "ruleset",
+        "the workflow file of the tagged commit",
+        "public repository",
+    ] {
+        assert!(
+            doc.contains(needle),
+            "Docs/RELEASING.md must mention `{needle}`"
+        );
+    }
+}
+
+#[test]
+fn test_rlw7_release_notes_are_the_newest_changelog_section() {
+    let wf = workflow();
+    let line = wf
+        .lines()
+        .find(|l| l.trim_start().starts_with("awk '"))
+        .expect("the draft job extracts the notes with awk");
+    let program = line
+        .trim_start()
+        .strip_prefix("awk '")
+        .and_then(|rest| rest.split('\'').next())
+        .expect("awk program in single quotes");
+    let sample = "# Changelog\n\nIntro.\n\n## [0.2.0] - 2026-12-20\n\n### Fixes\n\n- new\n\n## [0.1.0] - 2026-12-01\n\n- old\n";
+    let dir = workspace_root()
+        .join("target")
+        .join("release_tag_workflow_contract")
+        .join(format!("notes_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("CHANGELOG.md");
+    fs::write(&file, sample).unwrap();
+    let out = Command::new("awk")
+        .arg(program)
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "\n### Fixes\n\n- new\n\n"
+    );
+}
