@@ -1,70 +1,106 @@
 # Candid Review Report
 
-- **Date**: 2026-12-11
-- **Target Branch**: `feat/android-twa-spec`
-- **Base (merge-base)**: `b5d31fa`
-- **Reviewed-Diff-Fingerprint**: `bd2647db4fb234df63c029a27a80d179abbe44578ab44e1b28de82679f43b1a7`
-- **Audited Files**: `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_android_twa.md`, `AI/walkthroughs/312_android_twa_spec.md` (`AI/plan_evaluator_report.md` is excluded from the patch by design)
+- **Date**: 2026-12-10
+- **Target Branch**: `feat/ring-pass-tone` (GitHub #737, PR #738)
+- **Base (merge-base)**: `7a538df` (origin/main merged in d416cff; the reviewed patch is line-identical to the one approved on base `b5d31fa`)
+- **Reviewed-Diff-Fingerprint**: `d3de8765e2b104d781845ac72605c19b068bc718fcedf56bf54cde8a772fc36b`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_remote_ring.md`,
+  `AI/architect_spec_ring_pass_tone.md`, `AI/auditor_constraints_ring_pass_tone.md`,
+  `AI/walkthroughs/311_ring_pass_tone.md`, `Docs/REMOTE_COMPANION.md`, `Docs/RING_CRATE.md`,
+  `crates/ring/src/tone.rs`, `crates/ring/tests/tone_tests.rs`
 
 ## 1. Executive Summary
 
-Docs-only PR 1 of epic #735. No file outside `AI/` changed. `git diff origin/main` on `AI/DECISIONS.md`,
-`AI/VERIFICATION_MATRIX.md` and `AI/BACKLOG.md` shows additions only (1, 13 and 15 lines), so the merge of main kept every
-other component intact. Spec, ADR, matrix, backlog and walkthrough agree on: one https QR `#enroll=<code>`, `intent://`
-link without a code, pairing confirmed by the user, heartbeat opt-in, `release.yml` unchanged, `[android]` as an
-optional override. Two minor factual inaccuracies in the spec's problem statement; nothing blocking.
+Fresh review of the whole branch (seven commits, 0e09285..ab14644; ab14644 is documentation only and resolves the MINOR finding below) after the two per-alarm
+normalisation commits made the previous report stale. The change replaces the two-second sine siren
+of `soos-ring` with a PASS-style pattern of two alternating alarms (3 x 1.23 s + 5 x 1.39 s =
+`TONE_PERIOD_MS` 10 640 ms), generated sequentially by three phase-continuous voices with per-voice
+SplitMix64 jitter, all state reset at sample 0 of each period. Since f1e1892 each alarm is scaled
+on its own peak (`OnceLock<(f64, f64)>`). The public API is unchanged except the new
+`TONE_PERIOD_MS`; the only callers (`supervisor.rs` lines 641 and 778, `Tone::new()`) are untouched.
+Three tone tests were migrated under the owner's recorded authorization and two new tests were
+added. Local evidence: `cargo test -p soos-ring --all-features` green (tone_tests 10/10),
+`cargo clippy -p soos-ring --all-targets --all-features -D warnings` clean, `cargo fmt --check` clean,
+`soos-invariants` 1050 passed / 85 failed, all 85 failures being installer/setup script contracts
+that need `/bin/bash` (pre-existing on this NixOS host, none touch this diff).
+No CRITICAL or MAJOR finding; one MINOR documentation staleness (resolved in ab14644) and one SUGGESTION.
 
-## 2. Test Changes (mechanical listing)
+## 2. Test Changes (mechanical listing from step 3)
 
-No test, fixture or source file is in the patch (`git diff origin/main --name-only` lists only `AI/` files). No removed
-assertions, no escape hatches. The retirement of the ANA/ATR/AHB/AAF invariants is announced (ADR item 6, owner-approved)
-but not performed here; it lands in PR 2. The matrix still carries those 47 rows as verified until then, which is consistent.
+- Test files touched: `crates/ring/tests/tone_tests.rs` only. No inline `mod tests` changed; no new
+  `#[ignore]`, `should_panic`, tolerance or epsilon escape hatch.
+- Removed/changed assertions (patch lines 847, 862, 867, 876, 902-904), all in three tests that pinned
+  the old siren and are migrated with the owner authorization recorded in the ADR amendment
+  (`AI/DECISIONS.md`, 2026-12-10) and in spec section 4:
+  - `test_rng_tone_fade_in_is_monotonic_over_the_first_second` -> `test_rng_tone_fade_in_scales_the_steady_pattern`:
+    chunk-peak monotonicity is impossible with a gapped pattern; the replacement pins all 48 000
+    fade-in samples to `round(steady * k / 48 000)` within 1 LSB (stricter); the "first 8 samples
+    < 2000" no-click check is kept verbatim.
+  - `test_rng_tone_is_periodic_with_the_two_second_cycle` -> `test_rng_tone_is_periodic_with_the_pattern_period`:
+    exact sample equality one period later over more than one full period, plus `TONE_PERIOD_MS == 10_640`.
+  - `test_rng_tone_has_energy_in_the_siren_band` -> `test_rng_tone_has_energy_in_the_pass_band`:
+    every voiced 10 ms window in 2.5-5 kHz, at least 500 voiced windows, sweep span over 700 Hz.
+- New: `test_rng_tone_alternates_two_alarms`, `test_rng_tone_each_alarm_reaches_the_full_peak`.
+- The implementation commit f1e1892 touched `tone_tests.rs` only for a rustfmt reflow of
+  `test_rng_tone_each_alarm_reaches_the_full_peak` (same closure, same `value * 100 >= limit * 97`
+  assertion); no semantic change to the red contract of df272ee.
+- Unchanged: format constants, peak bounded / never clips, not silent, deterministic, chunking invariance.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Spot-checked references: `OriginPolicy::WebOrAndroidApp` at `auth.rs:423` (inside the cited 420-426), `ANDROID_ORIGIN_PREFIX`
-  at `lib.rs:320`, `AndroidRequiresFunnel`/`AndroidRequiresRpId` exist, `minSdk = 34`, `USE_BIOMETRIC` in `android_build.sh`,
-  `app.js:2724` `[android]` in the tour text, `readme_contract` ~867-874, `SDP1/SDP15-SDP23`, `android_app_tests.rs` and
-  `remote_android.toml` exist, `scripts/setup_android.sh` indeed does not exist, `setup.sh` has `[java]=android [unzip]=android`,
-  `CI_CD_AND_SECURITY.md:82` mentions the android group, `REMOTE_COMPANION.md` has two `## 2j` headings (1304, 1382). All PASS.
-- "23 files, 2,806 Kotlin lines" matches `android/app/src/main`; 12 JVM test files match. PASS.
-- Retired invariant files: 4 listed files total 3,164 lines. PASS (see finding on 4,446).
-- ADR supersedes exactly item (1) "Native, not a Trusted Web Activity" of ADR 2026-10-13 and names the amendments it
-  affects; ADR 2026-12-09 and RLW7 are explicitly left unchanged and the owner (not CI) signs and attaches the APK, which
-  does not contradict RLW7 ("creates only a draft, never uploads"). PASS.
-- Scenario tried: pairing replay. The code travels only in the https QR (tailnet-only registration) and never in the intent
-  link; the intent link names the package; re-pairing always asks. No contradiction found with the registration model.
+- Scale selection vs. peak pass: `next_chunk` picks the scale from `pattern.position < ALARM1_SPAN`
+  *before* `next_raw` advances the position, and `alarm_peaks` classifies with the same predicate on
+  the same pre-advance position. Tried an off-by-one at the 3.69 s boundary: both sides agree, so no
+  alarm-1 sample is ever scaled with the alarm-2 factor or vice versa -> PASS.
+- Clipping with two scales: each raw peak is the max over its whole span of one exactly periodic
+  period (voices reset at position 0), so `|raw * scale| <= TONE_PEAK * i16::MAX` for every sample of
+  every period; fade only reduces it; `saturating_i16` backs it up -> PASS.
+- Boundary clicks from the scale jump (about 1.7x): alarm 1 ends with a 10 ms release to near zero
+  and alarm 2 starts with a 4 ms attack from zero; the period wraps after a 90 ms gap -> PASS.
+- Const assert binds `3 * ALARM1 + 5 * ALARM2` samples to `PERIOD_SAMPLES`; the `locate` fallback is
+  unreachable and returns silence, not a panic -> PASS.
+- Phase stays finite: frequency is always positive (min about 3 120 Hz minus at most 14 x 40 Hz of
+  jitter), phase taken `% TAU`; edges divide by `attack`/`release` of at least 2 ms; `n.max(1.0)`
+  guards a zero-length segment -> PASS.
+- Scope: production change confined to `tone.rs`; no caller, wire field, dependency or UI change -> PASS.
 
 ### PAM Concurrency & Deadlines
-No code touched. PASS.
+- Not applicable: `crates/pam` untouched. In `soos-ring` the first `Tone::new()` per process runs a
+  one-period peak pass (510 720 samples) synchronously on the supervisor path after `force_level`;
+  it is bounded, allocation-free and runs once (`OnceLock`) -> PASS (see SUGGESTION).
 
 ### Panic Safety & Fail-Closed
-No code touched. The heartbeat rule treats any HTTP response as reachable; a failure raises a notification only
-(fail-noisy, not an access path). PASS.
+- `tone.rs` has no `unwrap`/`expect`/`panic!`/`unreachable!`; the only slicing is the full-range
+  `&ALARM1[..]`/`&ALARM2[..]`; arithmetic on counts is `saturating_*`, modulo by non-zero consts,
+  `wrapping_*` only in the PRNG. No authentication decision is affected -> PASS.
 
 ### Test Integrity & Anti-Weakening
-Nothing weakened; ATW2-ATW8 are honestly marked Pending with the PR that will deliver them, ATW1 Verified by the docs.
-`cargo test -p soos-invariants -- matrix_citations walkthrough adr backlog sync_issue`: 65 passed, 0 failed.
+- Would a plausible wrong implementation fail? A single shared scale (the 5356872 behaviour) fails
+  `each_alarm_reaches_the_full_peak` (alarm 1 at about 0.58 of the limit); a missing period reset
+  fails the exact periodicity test; a chunk-dependent generator fails chunking invariance; a
+  missing fade or wrong fade length fails the sample-exact fade test; swapping alarm order or gaps
+  fails `alternates_two_alarms` -> PASS. Migrations are authorized and at least as strict -> PASS.
 
 ### Memory, Bounds & Secrets
-No code. The spec keeps the one-time code at 300 s, the same attempt limit and `0600` file as `enroll-code`; the code is
-not in the intent link. PASS.
+- No allocation per sample or chunk, `const`/`static` tables, no I/O, no logging, no secret or
+  biometric data involved; `#![forbid(unsafe_code)]` unchanged -> PASS.
 
 ### Supply Chain & Automation
-No workflow or manifest changed. The planned QR crate is subject to `cargo deny` (stated). PASS.
+- No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or `.githooks/` change; `std::sync::OnceLock` only -> PASS.
 
 ### English-Only Policy
-All added text is English. PASS.
+- Code, comments, docs, walkthrough and commit messages are English -> PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `AI/architect_spec_android_twa.md` section 1 — "Five invariant files (4,446 lines) and 59 matrix rows keep the two
-  copies byte-equal": the 4,446 total includes `remote_android_contract.rs` (1,282 lines, web/PWA, which stays per section 4
-  and ADR item 6); the four retired files are 3,164 lines and 47 rows (ANA, ATR, AHB, AAF), the 12 RAN rows belong to the
-  web file. Correct to "four files (3,164 lines) and 47 rows" before PR 2 relies on the figures.
-- **[SUGGESTION]** `AI/walkthroughs/312_android_twa_spec.md` and the ADR are dated 2026-12-11 while the commits are
-  dated 2026-12-10; harmless, but align the date if the PR merges on the 10th.
+- **[MINOR, RESOLVED in ab14644]** `AI/architect_spec_ring_pass_tone.md:122-125` — the paragraph that
+  said alarm 1 "peaks at 0.58 of the period peak" now states that each alarm reaches the full peak on its
+  own scale and that 0.58 applied to the shared-scale owner previews. Verified; no code change in ab14644.
+- **[SUGGESTION]** `crates/ring/src/tone.rs` `alarm_peaks` / `crates/ring/src/supervisor.rs:641` — the
+  first ring of a process pays the one-period peak pass between `force_level` and `start_playback`
+  (tens of ms in release). Acceptable and documented in the spec; it could be precomputed as
+  constants guarded by a test if start latency ever matters.
 
 ## 5. Final Verdict
 
