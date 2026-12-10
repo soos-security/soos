@@ -3702,3 +3702,12 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | SDM1 | A socket directory writable by group or others without the sticky bit is refused at bind time | `crates/daemon/tests/socket_dir_mode_tests.rs` (`test_513_group_or_other_writable_directory_is_refused`) | ✅ Verified |
 | SDM2 | Private (`0700`, `0750`, `0755`) and sticky (`1770`, `1777`) directories are accepted | `crates/daemon/tests/socket_dir_mode_tests.rs` (`test_513_private_and_sticky_directories_are_accepted`) | ✅ Verified |
 | SDM3 | `[socket] enforce_root_owner = false` is a configuration error unless `use_mock_camera = true` | `crates/daemon/tests/socket_dir_mode_tests.rs` (`test_513_enforce_root_owner_false_needs_the_mock_camera`) | ✅ Verified |
+
+## Component: `keypoints-bind-box` (GitHub #508, review finding DDECB-01; branch `fix/vision-keypoints-in-box`, walkthrough 310; ADR 2026-12-10 "Face Keypoints Must Belong to the Detection Box")
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| KPB1 | Canonical keypoints inside the box pass and reach PAD | `crates/vision/tests/keypoint_box_tests.rs` (`test_508_canonical_keypoints_inside_the_box_pass`) | ✅ Verified |
+| KPB2 | Keypoints on another face (shifted outside the box) are refused with `InconsistentFaceGeometry` before PAD runs | `crates/vision/tests/keypoint_box_tests.rs` (`test_508_keypoints_on_another_face_are_refused_before_pad`) | ✅ Verified |
+| KPB3 | Half a margin outside passes, one and a half margins outside is refused; inter-ocular distance below 0.2 or above 0.7 of the box width is refused | `crates/vision/tests/keypoint_box_tests.rs` (`test_508_margin_and_inter_ocular_bounds`) | ✅ Verified |
+| KPB4 | Non-finite keypoints fail closed (`AlignmentFailed`, unchanged for the existing NaN test) | `crates/vision/tests/keypoint_box_tests.rs` (`test_508_non_finite_keypoints_fail_closed`), `crates/vision/tests/frame_robustness_tests.rs` | ✅ Verified |

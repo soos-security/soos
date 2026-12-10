@@ -614,6 +614,9 @@ impl VisionPipeline {
         self.check_pad_context_scale(&detection, frame.width, frame.height)?;
 
         let landmarks = detection.landmarks.ok_or(VisionError::MissingLandmarks)?;
+        // GitHub #508: PAD scores the box, the embedding the keypoints; both must be the
+        // same face before either model runs.
+        crate::quality::check_landmarks_bind_box(&detection.box_, &landmarks)?;
 
         // Step 4: Presentation Attack Detection on upstream-geometry context crops (2.7x
         // primary, plus any additional multi-scale members), fused and thresholded.
