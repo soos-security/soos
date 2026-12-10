@@ -286,8 +286,8 @@ async fn snapshot_lock_state<S: SessionSource>(shared: &Shared<S>) -> Result<boo
     }
 }
 
-/// The start itself, serialised with every other start: the gate is evaluated again after the
-/// passkey (the pre-check ran before several awaits) and the start runs under the same lock.
+/// The start itself, serialised with every other start: the busy check is evaluated again after
+/// the passkey (the pre-check ran before several awaits) and the start runs under the same lock.
 async fn run_start<S: SessionSource>(
     shared: &Arc<Shared<S>>,
     ctx: &RequestContext,

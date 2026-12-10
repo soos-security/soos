@@ -1,106 +1,113 @@
 # Candid Review Report
 
 - **Date**: 2026-12-10
-- **Target Branch**: `feat/ring-pass-tone` (GitHub #737, PR #738)
-- **Base (merge-base)**: `7a538df` (origin/main merged in d416cff; the reviewed patch is line-identical to the one approved on base `b5d31fa`)
-- **Reviewed-Diff-Fingerprint**: `d3de8765e2b104d781845ac72605c19b068bc718fcedf56bf54cde8a772fc36b`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_remote_ring.md`,
-  `AI/architect_spec_ring_pass_tone.md`, `AI/auditor_constraints_ring_pass_tone.md`,
-  `AI/walkthroughs/311_ring_pass_tone.md`, `Docs/REMOTE_COMPANION.md`, `Docs/RING_CRATE.md`,
-  `crates/ring/src/tone.rs`, `crates/ring/tests/tone_tests.rs`
+- **Target Branch**: `feat/ring-no-cooldown`
+- **Base (merge-base)**: `010b044`
+- **Reviewed-Diff-Fingerprint**: `65ef2e8ad2fb679b79ca4cf5fb73fec4ab01bf613402a73cc2ebfac736bb0c57`
+- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AI/DECISIONS.md`,
+  `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_remote_ring.md`, `AI/architect_spec_ring_no_cooldown.md`,
+  `AI/auditor_constraints_remote_ring.md`, `AI/auditor_constraints_ring_no_cooldown.md`,
+  `AI/walkthroughs/313_ring_no_cooldown.md`, `Docs/REMOTE_COMPANION.md`, `crates/remote/assets/app.js`,
+  `crates/remote/src/lib.rs`, `crates/remote/src/ring.rs`, `crates/remote/src/server/ring_handlers.rs`,
+  `crates/remote/tests/ring_gate_tests.rs` (deleted), `crates/remote/tests/ring_routes_tests.rs`,
+  `crates/remote/tests/ring_server_tests.rs`, `tests/invariants/src/remote_ring_contract.rs`
 
 ## 1. Executive Summary
 
-Fresh review of the whole branch (seven commits, 0e09285..ab14644; ab14644 is documentation only and resolves the MINOR finding below) after the two per-alarm
-normalisation commits made the previous report stale. The change replaces the two-second sine siren
-of `soos-ring` with a PASS-style pattern of two alternating alarms (3 x 1.23 s + 5 x 1.39 s =
-`TONE_PERIOD_MS` 10 640 ms), generated sequentially by three phase-continuous voices with per-voice
-SplitMix64 jitter, all state reset at sample 0 of each period. Since f1e1892 each alarm is scaled
-on its own peak (`OnceLock<(f64, f64)>`). The public API is unchanged except the new
-`TONE_PERIOD_MS`; the only callers (`supervisor.rs` lines 641 and 778, `Tone::new()`) are untouched.
-Three tone tests were migrated under the owner's recorded authorization and two new tests were
-added. Local evidence: `cargo test -p soos-ring --all-features` green (tone_tests 10/10),
-`cargo clippy -p soos-ring --all-targets --all-features -D warnings` clean, `cargo fmt --check` clean,
-`soos-invariants` 1050 passed / 85 failed, all 85 failures being installer/setup script contracts
-that need `/bin/bash` (pre-existing on this NixOS host, none touch this diff).
-No CRITICAL or MAJOR finding; one MINOR documentation staleness (resolved in ab14644) and one SUGGESTION.
+GitHub #739 removes the find-my-PC ring cooldown (10 s, `429 ring_too_soon`, `retry_after_s`) and the hourly
+cap (12 per sliding hour, `429 ring_hourly_cap`) from `soos-remote`. The production change is a pure
+deletion: `RingGate`, `GateRefusal`, `gate_refusal_body`, the three constants, the `retry_after_s` status key
+and the matching web-app texts. The pre-check is reduced to the busy check, which still runs twice (before the
+body and again under `start_lock` after the passkey), so the one-ring-at-a-time guarantee and the T-10 race
+protection remain. Every start still requires a fresh user-verified `Ring` passkey assertion, and the shared
+lockout and options limiter are untouched. The owner decision and the authorized test migration are recorded in
+issue #739, the ADR amendment and the walkthrough. No CRITICAL or MAJOR finding.
 
-## 2. Test Changes (mechanical listing from step 3)
+Verification run on this host (via `nix develop`): `cargo fmt --all -- --check` clean;
+`cargo clippy --locked -p soos-remote -p soos-invariants --all-targets --all-features -- -D warnings` clean;
+`ring_server_tests` 40/40, `ring_routes_tests` 16/16, `soos-invariants -- remote_ring` 18/18 pass.
 
-- Test files touched: `crates/ring/tests/tone_tests.rs` only. No inline `mod tests` changed; no new
-  `#[ignore]`, `should_panic`, tolerance or epsilon escape hatch.
-- Removed/changed assertions (patch lines 847, 862, 867, 876, 902-904), all in three tests that pinned
-  the old siren and are migrated with the owner authorization recorded in the ADR amendment
-  (`AI/DECISIONS.md`, 2026-12-10) and in spec section 4:
-  - `test_rng_tone_fade_in_is_monotonic_over_the_first_second` -> `test_rng_tone_fade_in_scales_the_steady_pattern`:
-    chunk-peak monotonicity is impossible with a gapped pattern; the replacement pins all 48 000
-    fade-in samples to `round(steady * k / 48 000)` within 1 LSB (stricter); the "first 8 samples
-    < 2000" no-click check is kept verbatim.
-  - `test_rng_tone_is_periodic_with_the_two_second_cycle` -> `test_rng_tone_is_periodic_with_the_pattern_period`:
-    exact sample equality one period later over more than one full period, plus `TONE_PERIOD_MS == 10_640`.
-  - `test_rng_tone_has_energy_in_the_siren_band` -> `test_rng_tone_has_energy_in_the_pass_band`:
-    every voiced 10 ms window in 2.5-5 kHz, at least 500 voiced windows, sweep span over 700 Hz.
-- New: `test_rng_tone_alternates_two_alarms`, `test_rng_tone_each_alarm_reaches_the_full_peak`.
-- The implementation commit f1e1892 touched `tone_tests.rs` only for a rustfmt reflow of
-  `test_rng_tone_each_alarm_reaches_the_full_peak` (same closure, same `value * 100 >= limit * 97`
-  assertion); no semantic change to the red contract of df272ee.
-- Unchanged: format constants, peak bounded / never clips, not silent, deterministic, chunking invariance.
+## 2. Test Changes
+
+Mechanical listing from `target/candid_diff.patch`:
+
+- `crates/remote/tests/ring_gate_tests.rs` deleted: four `RingGate` unit tests (cooldown anchoring, hourly cap,
+  refusals burn no budget, bounded history) plus `test_rng_remote_constants`. Justification: the type under test
+  no longer exists (issue #739 acceptance line 1). The constants test is moved to `ring_routes_tests.rs`, keeping
+  the `RING_SESSION_CHECK_MS`, `RING_RESTORE_DEADLINE_MS` and `watch_interval` assertions; only the removed
+  constants' assertions are dropped.
+- `ring_server_tests.rs`: `test_rng_cooldown_after_end_429`, `test_rng_timeout_end_starts_cooldown`,
+  `test_rng_cooldown_not_shortened_by_stop`, `test_rng_hourly_cap_13th_start_429` replaced by
+  `test_rng_restart_right_after_end_accepted` and `test_rng_thirteenth_start_in_an_hour_accepted` (issue #739
+  acceptance line 2: "a start right after an end (and a 13th start in the hour) is accepted"). Both new tests
+  count `Call::Snapshot` on the mock, so a stub that answers `200` without starting would fail.
+- `test_rng_refused_start_does_not_burn_budget`, `test_rng_start_failed_counts_for_cooldown_not_hourly_cap`
+  (renamed `..._then_immediate_start_accepted`), `test_rng_audit_lines`, `test_rng_funnel_start_pushes_activity_once`
+  and `test_rng_start_gate_order`: cooldown waits and `429` expectations replaced by immediate acceptance or
+  `409 already_ringing`; the funnel test keeps the same 27 s spacing (17 000 ms literal replaces
+  `RING_COOLDOWN_MS + 7_000`). Audit test now asserts 2 requested / 2 started / 1 ended / at least 1 refused,
+  which is stricter than before.
+- T-10 `test_rng_two_concurrent_starts_cannot_bypass_the_cooldown` -> `test_rng_two_concurrent_starts_one_rings`:
+  `end_instantly` removed and the refusal expectation changed from `429 ring_too_soon` to `409 already_ringing`
+  or `409 ring_busy`. The kept `control.start_count() == 1` assertion still fails against an implementation
+  without the post-passkey re-check under `start_lock`.
+- `ring_routes_tests.rs`: `STATUS_KEYS` 12 -> 11 (drops `retry_after_s`), status assertions now require the key
+  to be absent; new `test_rng_status_has_no_retry_after`.
+- `tests/invariants/src/remote_ring_contract.rs`: `ring_too_soon` / `ring_hourly_cap` dropped from the
+  required web-app vocabulary; F5 polling test migrated (keeps the `busy` polling guard, now also bans
+  `retry_after_s` in `renderRing`/`ringState`); new `test_rng_no_cooldown_or_hourly_cap` bans the removed names
+  in `crates/remote/src` and `app.js`.
+- No new `#[ignore]`, `should_panic`, tolerance or epsilon escape hatch; no inline `mod tests` touched.
+
+Every removed assertion targets the removed behaviour and is authorized by the owner decision in #739 ("The
+test migration this implies is authorized by that request"). No unrelated assertion was weakened.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Scale selection vs. peak pass: `next_chunk` picks the scale from `pattern.position < ALARM1_SPAN`
-  *before* `next_raw` advances the position, and `alarm_peaks` classifies with the same predicate on
-  the same pre-advance position. Tried an off-by-one at the 3.69 s boundary: both sides agree, so no
-  alarm-1 sample is ever scaled with the alarm-2 factor or vice versa -> PASS.
-- Clipping with two scales: each raw peak is the max over its whole span of one exactly periodic
-  period (voices reset at position 0), so `|raw * scale| <= TONE_PEAK * i16::MAX` for every sample of
-  every period; fade only reduces it; `saturating_i16` backs it up -> PASS.
-- Boundary clicks from the scale jump (about 1.7x): alarm 1 ends with a 10 ms release to near zero
-  and alarm 2 starts with a 4 ms attack from zero; the period wraps after a 90 ms gap -> PASS.
-- Const assert binds `3 * ALARM1 + 5 * ALARM2` samples to `PERIOD_SAMPLES`; the `locate` fallback is
-  unreachable and returns silence, not a panic -> PASS.
-- Phase stays finite: frequency is always positive (min about 3 120 Hz minus at most 14 x 40 Hz of
-  jitter), phase taken `% TAU`; edges divide by `attack`/`release` of at least 2 ms; `n.max(1.0)`
-  guards a zero-length segment -> PASS.
-- Scope: production change confined to `tone.rs`; no caller, wire field, dependency or UI change -> PASS.
+- Two concurrent valid starts: both pass the early pre-check; the second takes `start_lock` after the first
+  `control.start` returned, re-runs `busy_response` on phase `Ringing`, gets `409`. PASS.
+- Start right after a stop: `wait_idle` guarantees the supervisor restored the sink before `Idle`, so the next
+  snapshot captures the restored volume, not the ring volume. PASS (asserted by `rig.restored()` in the tests).
+- Start after a failed restore: refused by the supervisor itself (`restore_pending`), independent of the removed
+  gate. PASS.
+- Consumers of the removed API: no remaining reference to `RingGate`, `gate()`, `gate_refusal_body` or the
+  constants in `crates/` or `tests/` (grep). `status_document` has one caller, updated. PASS.
+- Stale wording: see findings 1 and 2.
 
 ### PAM Concurrency & Deadlines
-- Not applicable: `crates/pam` untouched. In `soos-ring` the first `Tone::new()` per process runs a
-  one-period peak pass (510 720 samples) synchronously on the supervisor path after `force_level`;
-  it is bounded, allocation-free and runs once (`OnceLock`) -> PASS (see SUGGESTION).
+- No file under `crates/pam` touched. N/A, PASS.
 
 ### Panic Safety & Fail-Closed
-- `tone.rs` has no `unwrap`/`expect`/`panic!`/`unreachable!`; the only slicing is the full-range
-  `&ALARM1[..]`/`&ALARM2[..]`; arithmetic on counts is `saturating_*`, modulo by non-zero consts,
-  `wrapping_*` only in the PRNG. No authentication decision is affected -> PASS.
+- No new `unwrap`/`expect`/indexing in production; the change only deletes code. A ring start never grants
+  authentication; no path to `Allow` or `PAM_SUCCESS` involved. PASS.
 
 ### Test Integrity & Anti-Weakening
-- Would a plausible wrong implementation fail? A single shared scale (the 5356872 behaviour) fails
-  `each_alarm_reaches_the_full_peak` (alarm 1 at about 0.58 of the limit); a missing period reset
-  fails the exact periodicity test; a chunk-dependent generator fails chunking invariance; a
-  missing fade or wrong fade length fails the sample-exact fade test; swapping alarm order or gaps
-  fails `alternates_two_alarms` -> PASS. Migrations are authorized and at least as strict -> PASS.
+- See section 2; migrations are authorized and each new test can fail against a plausible wrong
+  implementation (missing snapshot, missing re-check, leftover `retry_after_s`). PASS.
 
 ### Memory, Bounds & Secrets
-- No allocation per sample or chunk, `const`/`static` tables, no I/O, no logging, no secret or
-  biometric data involved; `#![forbid(unsafe_code)]` unchanged -> PASS.
+- Removing the `VecDeque` history removes a bounded structure; nothing new is allocated. Abuse surface: unlimited
+  rings now require one user-verified passkey assertion each (at most 120 s per ring), the options limiter
+  bounds challenge issuance and the failed-passkey lockout is shared; the residual risk is documented in the ADR
+  amendment and `Docs/REMOTE_COMPANION.md`. No secrets in logs; audit lines unchanged. PASS.
 
 ### Supply Chain & Automation
-- No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or `.githooks/` change; `std::sync::OnceLock` only -> PASS.
+- No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or `.githooks/` change. N/A, PASS.
 
 ### English-Only Policy
-- Code, comments, docs, walkthrough and commit messages are English -> PASS.
+- All added code, comments, docs and walkthrough text are English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR, RESOLVED in ab14644]** `AI/architect_spec_ring_pass_tone.md:122-125` — the paragraph that
-  said alarm 1 "peaks at 0.58 of the period peak" now states that each alarm reaches the full peak on its
-  own scale and that 0.58 applied to the shared-scale owner previews. Verified; no code change in ab14644.
-- **[SUGGESTION]** `crates/ring/src/tone.rs` `alarm_peaks` / `crates/ring/src/supervisor.rs:641` — the
-  first ring of a process pays the one-period peak pass between `force_level` and `start_playback`
-  (tens of ms in release). Acceptable and documented in the spec; it could be precomputed as
-  constants guarded by a test if start latency ever matters.
+- **[MINOR]** `crates/remote/src/server/ring_handlers.rs` (doc comment of `run_start`) — still says "the gate is
+  evaluated again after the passkey"; there is no gate any more. Reword to "the busy check is evaluated again".
+- **[SUGGESTION]** `AI/architect_spec_remote_ring.md:655` (RNG-S10 row) and `:734` (RNG8 row), `:468`, `:788`,
+  `:805` — still list `RingGate` and the deleted cooldown/cap tests without the "[Removed ... #739]" marker used
+  elsewhere in that spec. Historical spec, so optional.
+- **[SUGGESTION]** `crates/remote/tests/ring_server_tests.rs` T-10 accepts either `already_ringing` or
+  `ring_busy`; with the start awaited under the lock the phase is deterministically `Ringing`, so the assertion
+  could be exact. The decisive `start_count() == 1` check remains, so this is not a weakening.
 
 ## 5. Final Verdict
 
