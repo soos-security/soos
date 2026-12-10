@@ -231,3 +231,21 @@ fn test_rng_tone_alternates_two_alarms() {
         );
     }
 }
+
+#[test]
+fn test_rng_tone_each_alarm_reaches_the_full_peak() {
+    // Owner decision of 2026-12-10 (after a loudness measurement): each alarm is normalised on its
+    // own peak, so the sweeps of alarm 1 are not held 4.7 dB down by the chords of alarm 2.
+    let limit = (f64::from(TONE_PEAK) * f64::from(i16::MAX)).ceil() as i32 + 1;
+    let p = period();
+    let s = samples(2 * p);
+    let alarm1_end = at(3.69);
+    let peak_of = |range: std::ops::Range<usize>| {
+        s[range].iter().map(|v| i32::from(*v).abs()).max().unwrap()
+    };
+    let (a1, a2) = (peak_of(p..alarm1_end), peak_of(alarm1_end..2 * p));
+    for (name, value) in [("alarm 1", a1), ("alarm 2", a2)] {
+        assert!(value <= limit, "{name} peak {value} exceeds {limit}");
+        assert!(value * 100 >= limit * 97, "{name} peak {value} is below the full peak {limit}");
+    }
+}

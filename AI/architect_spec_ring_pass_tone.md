@@ -71,10 +71,13 @@ period all voice state (phase, jitter, PRNG) is reset to its initial value, so t
 periodic after the fade-in and precision never degrades (no accumulator outlives a period). The period
 ends with 0.09 s of silence and starts with a 4 ms attack, so the reset is click-free.
 
-**Normalisation**: `scale = TONE_PEAK * i16::MAX / peak`, where `peak` is the largest absolute raw value
-of one period, computed once per process (`std::sync::OnceLock<f64>`, floor `f64::EPSILON`). Every
+**Normalisation** (amended 2026-12-10 after a loudness measurement, owner decision "alarm 1"): each alarm
+has its own scale, `scale = TONE_PEAK * i16::MAX / peak`, where `peak` is the largest absolute raw value
+of that alarm's span (alarm 1: the first 3.69 s, alarm 2: the rest) over one period. With one shared scale
+the chords of alarm 2 held alarm 1 at -5.7 dBFS peak (-10.5 dBFS RMS against -2.9 for the old siren);
+with its own scale alarm 1 reaches the full peak (+4.7 dB); alarm 2 is unchanged. The two peaks are computed once per process (`std::sync::OnceLock<(f64, f64)>`, each floored at `f64::EPSILON`). Every
 output sample is `round(raw * scale * fade)`, saturated to `i16`, `fade = min(1, index / 48 000)`.
-Because the peak covers the whole period and the pattern repeats exactly, no sample exceeds
+Because each peak covers its whole span and the pattern repeats exactly, no sample exceeds
 `TONE_PEAK * i16::MAX`.
 
 **Cost**: generation is sequential (sample by sample), so the stream does not depend on the chunk size.
@@ -94,6 +97,9 @@ Migrated (owner authorization of 2026-12-10, recorded in the ADR amendment and t
 | `test_rng_tone_is_periodic_with_the_two_second_cycle` | 20-chunk period | `test_rng_tone_is_periodic_with_the_pattern_period`: `TONE_PERIOD_MS == 10_640`; after the fade-in, sample `k` equals sample `k + period` over more than one full period |
 | `test_rng_tone_has_energy_in_the_siren_band` | 100..700 crossings per 100 ms (0.5–3.5 kHz) | `test_rng_tone_has_energy_in_the_pass_band`: every voiced 10 ms window (RMS > 2 000) of one period has a zero-crossing frequency estimate in 2 500..=5 000 Hz; the estimates span more than 700 Hz (it sweeps) |
 | `test_rng_tone_fade_in_is_monotonic_over_the_first_second` | chunk peaks non-decreasing, impossible with a gapped pattern | `test_rng_tone_fade_in_scales_the_steady_pattern`: for every `k < 48 000`, `|s[k] - round(s[k + period] * k / 48 000)| <= 1`; first 8 samples below 2 000 (no click) |
+
+New: `test_rng_tone_each_alarm_reaches_the_full_peak`: in the second period, the peak of alarm 1
+and the peak of alarm 2 are each within 97..=100 % of `TONE_PEAK * i16::MAX` (+1).
 
 New: `test_rng_tone_alternates_two_alarms` (plan evaluator finding 1). Offsets are inside the
 second period (`P` = `TONE_PERIOD_MS` in samples, no fade-in), frequency estimates are zero-crossing
