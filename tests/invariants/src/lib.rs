@@ -73,6 +73,10 @@ mod ci_runner_contract;
 #[cfg(test)]
 mod daemon_unsafe_contract;
 
+/// Presence faillock guard covers the daemon unit's private mounts (GitHub #642).
+#[cfg(test)]
+mod presence_tally_visibility_contract;
+
 /// Traceability tooling contract for `scripts/sync_issue.py` (GitHub #188).
 #[cfg(all(test, unix))]
 mod sync_issue_contract;

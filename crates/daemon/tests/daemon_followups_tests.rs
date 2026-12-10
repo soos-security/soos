@@ -34,7 +34,8 @@ use soos_biometric_store::{BiometricStore, BiometricTemplate, MasterKey as BioMa
 use soos_camera_v4l::{CameraConfigBuilder, CameraManager, MockCameraManager, PixelFormat};
 use soos_daemon::config::DispatcherConfig;
 use soos_daemon::dispatcher::{
-    stamp_response, ConnectionDispatcher, PAD_FAILED_EVIDENCE_REASON, RESPONSE_VALIDITY_NS,
+    stamp_response, ConnectionDispatcher, ReasonDisclosure, PAD_FAILED_EVIDENCE_REASON,
+    RESPONSE_VALIDITY_NS,
 };
 use soos_daemon::health::HealthState;
 use soos_daemon::pipeline::PipelineComponents;
@@ -479,16 +480,20 @@ impl SpoofFixture {
         health.set_socket_ready(true);
         health.set_camera_ready(camera.is_ready());
         health.set_models_verified(true);
-        let dispatcher = Arc::new(ConnectionDispatcher::with_pipeline(
-            DispatcherConfig {
-                max_concurrent_connections: 8,
-                connection_timeout: Duration::from_secs(5),
-                enforce_active_session: false,
-                logind_sessions_dir: PathBuf::from("/run/systemd/sessions"),
-            },
-            health,
-            components,
-        ));
+        let dispatcher = Arc::new(
+            ConnectionDispatcher::with_pipeline(
+                DispatcherConfig {
+                    max_concurrent_connections: 8,
+                    connection_timeout: Duration::from_secs(5),
+                    enforce_active_session: false,
+                    logind_sessions_dir: PathBuf::from("/run/systemd/sessions"),
+                },
+                health,
+                components,
+            )
+            // The spoof-evidence tests read the detailed reason on the wire (GitHub #573).
+            .with_reason_disclosure(ReasonDisclosure::AllPeers),
+        );
         Self {
             dispatcher,
             evidence_store,

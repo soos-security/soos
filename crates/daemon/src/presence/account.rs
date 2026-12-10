@@ -398,6 +398,18 @@ fn read_source(path: &Path, limit: usize) -> Option<SourceRead> {
 /// (`EACCES`, symlink, FIFO, directory, held exclusive lock, bad size) is `None`.
 #[must_use]
 pub fn read_tally_records(path: &Path) -> Option<Vec<TallyRecord>> {
+    read_tally_records_owned_by(path, None)
+}
+
+/// [`read_tally_records`] that also requires the opened file to belong to one of
+/// `allowed_uids` when a list is given (GitHub #642: in a shared sticky directory another
+/// account could pre-create, and later truncate, an empty tally of its own for the victim;
+/// `pam_faillock` itself leaves the tally owned by root or, after `fchown`, by the user).
+#[must_use]
+pub fn read_tally_records_owned_by(
+    path: &Path,
+    allowed_uids: Option<&[u32]>,
+) -> Option<Vec<TallyRecord>> {
     let file = match open_read_only(path, true) {
         Ok(file) => file,
         Err(err) if err.kind() == ErrorKind::NotFound => return Some(Vec::new()),
@@ -405,6 +417,9 @@ pub fn read_tally_records(path: &Path) -> Option<Vec<TallyRecord>> {
     };
     let metadata = file.metadata().ok()?;
     if !metadata.is_file() {
+        return None;
+    }
+    if allowed_uids.is_some_and(|uids| !uids.contains(&metadata.uid())) {
         return None;
     }
     let locked = Flock::lock(file, FlockArg::LockSharedNonblock).ok()?;
@@ -630,12 +645,29 @@ fn realtime_seconds() -> Result<u64, DaemonError> {
         .map(|ns| ns / 1_000_000_000)
 }
 
+/// Path prefixes that `packaging/soos-daemon.service` privatises (`PrivateTmp=yes`:
+/// `/tmp`, `/var/tmp`; `ProtectHome=yes`: `/home`, `/root`, `/run/user`). A faillock tally
+/// directory under one of them is invisible to the daemon (GitHub #642).
+pub const PRIVATE_MOUNT_PREFIXES: [&str; 5] = ["/tmp", "/var/tmp", "/home", "/root", "/run/user"];
+
+/// What the daemon sees of a faillock tally directory (GitHub #642).
+enum TallyDir {
+    /// Missing: no tally.
+    Absent,
+    /// Not writable by group or others.
+    Private,
+    /// A root-owned sticky directory writable by others: the tally must belong to root or
+    /// to the user.
+    SharedSticky,
+}
+
 /// Production account guard; every path is injectable for tests.
 #[derive(Debug, Clone)]
 pub struct SystemAccountGuard {
     faillock_conf: PathBuf,
     vendor_faillock_conf: PathBuf,
     default_faillock_dir: PathBuf,
+    private_mount_prefixes: Vec<PathBuf>,
     pam_dirs: Vec<PathBuf>,
     pam_conf: PathBuf,
     shadow: PathBuf,
@@ -664,6 +696,7 @@ impl SystemAccountGuard {
             faillock_conf: PathBuf::from(DEFAULT_FAILLOCK_CONF),
             vendor_faillock_conf: PathBuf::from(VENDOR_FAILLOCK_CONF),
             default_faillock_dir: PathBuf::from(DEFAULT_FAILLOCK_DIR),
+            private_mount_prefixes: PRIVATE_MOUNT_PREFIXES.iter().map(PathBuf::from).collect(),
             pam_dirs: DEFAULT_PAM_DIRS.iter().map(PathBuf::from).collect(),
             pam_conf: PathBuf::from(DEFAULT_PAM_CONF),
             shadow: PathBuf::from(DEFAULT_SHADOW_PATH),
@@ -689,6 +722,15 @@ impl SystemAccountGuard {
     #[must_use]
     pub fn with_default_faillock_dir(mut self, path: PathBuf) -> Self {
         self.default_faillock_dir = path;
+        self
+    }
+
+    /// Test hook: the privatised path prefixes (default [`PRIVATE_MOUNT_PREFIXES`]). Test
+    /// fixtures that build their tally trees in a temporary directory under `/tmp` pass
+    /// an empty list; the daemon never calls this (GitHub #642).
+    #[must_use]
+    pub fn with_private_mount_prefixes(mut self, prefixes: Vec<PathBuf>) -> Self {
+        self.private_mount_prefixes = prefixes;
         self
     }
 
@@ -828,11 +870,20 @@ impl SystemAccountGuard {
 
     /// The tally directory must be a real directory (not a symlink) that is not group- or
     /// other-writable, except a root-owned sticky directory. A missing directory holds no
-    /// tally (zero records).
-    fn tally_dir_is_safe(dir: &Path) -> StepResult<bool> {
+    /// tally (zero records). A directory under a path the daemon unit privatises
+    /// (`PrivateTmp`, `ProtectHome`: [`PRIVATE_MOUNT_PREFIXES`]) is not the one
+    /// `pam_faillock` writes, so it is undeterminable, never "no tally" (GitHub #642).
+    fn tally_dir_state(&self, dir: &Path) -> StepResult<TallyDir> {
+        if self
+            .private_mount_prefixes
+            .iter()
+            .any(|prefix| dir.starts_with(prefix))
+        {
+            return Err(AccountRefusal::Undeterminable);
+        }
         let metadata = match std::fs::symlink_metadata(dir) {
             Ok(metadata) => metadata,
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(TallyDir::Absent),
             Err(_) => return Err(AccountRefusal::Undeterminable),
         };
         if !metadata.file_type().is_dir() {
@@ -844,16 +895,28 @@ impl SystemAccountGuard {
         if writable_by_others && !root_sticky {
             return Err(AccountRefusal::Undeterminable);
         }
-        Ok(true)
+        Ok(if writable_by_others {
+            TallyDir::SharedSticky
+        } else {
+            TallyDir::Private
+        })
     }
 
     /// Step 5: the tally under every policy.
-    fn check_tally(&self, user: &UserName, now_s: u64) -> StepResult<()> {
+    fn check_tally(&self, user: &UserName, uid: u32, now_s: u64) -> StepResult<()> {
+        let tally_owners = [0, uid];
         for policy in self.policies()? {
-            if !Self::tally_dir_is_safe(&policy.dir)? {
-                continue;
-            }
-            let records = determinable(read_tally_records(&policy.dir.join(user.as_str())))?;
+            let allowed_uids = match self.tally_dir_state(&policy.dir)? {
+                TallyDir::Absent => continue,
+                TallyDir::Private => None,
+                // pam_faillock leaves the tally owned by root or by the user: a tally another
+                // account owns is not one.
+                TallyDir::SharedSticky => Some(&tally_owners[..]),
+            };
+            let records = determinable(read_tally_records_owned_by(
+                &policy.dir.join(user.as_str()),
+                allowed_uids,
+            ))?;
             if faillock_denies(&policy, &records, now_s) {
                 return Err(AccountRefusal::Faillocked);
             }
@@ -906,7 +969,7 @@ impl SystemAccountGuard {
         }
         let now_s = (self.realtime)().map_err(|_| AccountRefusal::Undeterminable)?;
         self.check_pam_stacks()?;
-        self.check_tally(user, now_s)?;
+        self.check_tally(user, uid, now_s)?;
         self.check_shadow(user, now_s)
     }
 }
