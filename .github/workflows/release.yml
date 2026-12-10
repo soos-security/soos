@@ -16,10 +16,11 @@
 #           its SHA256SUMS with the build job (byte-identical or stop), then
 #           creates a DRAFT release with the two tarballs and SHA256SUMS.
 #
-# This file itself is read from the tagged commit, so the guarantees hold only
-# while v* tags are restricted to the owner by a repository ruleset and the
-# draft job's environment "release" requires the owner's approval
-# (Docs/RELEASING.md sections 2.5 and 3).
+# This file itself is read from the tagged commit: whoever can push a v* tag
+# can rewrite every job here, including dropping the "release" environment.
+# The v* tag ruleset restricted to the owner (plus branch protection of main)
+# is therefore the control that matters; the environment's required reviewer
+# only stops an unmodified run started by mistake (Docs/RELEASING.md 2.5, 3).
 #
 # Never: a published (non-draft) release, a signature (the owner signs
 # SHA256SUMS locally), a push, an Actions artifact, or a secret. The owner
@@ -49,6 +50,7 @@ jobs:
     outputs:
       version: ${{ steps.verify.outputs.version }}
       commit: ${{ steps.verify.outputs.commit }}
+      tag_object: ${{ steps.verify.outputs.tag_object }}
     steps:
       # The gate script comes from main, not from the tagged commit it judges.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,6 +76,7 @@ jobs:
           version="$(scripts/release_verify_tag.sh --main-ref origin/main "$TAG")"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "commit=${commit}" >> "$GITHUB_OUTPUT"
+          echo "tag_object=$(git rev-parse --verify "refs/tags/${TAG}")" >> "$GITHUB_OUTPUT"
 
   build:
     name: "Release: reproducible tarballs"
@@ -144,6 +147,17 @@ jobs:
             exit 1
           fi
           cat "$RUNNER_TEMP/release/SHA256SUMS"
+
+      - name: Check that the tag was not replaced since verification
+        env:
+          TAG: ${{ github.ref_name }}
+          VERIFIED_TAG_OBJECT: ${{ needs.verify.outputs.tag_object }}
+        run: |
+          git fetch --no-tags --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          if [[ -z "$VERIFIED_TAG_OBJECT" || "$(git rev-parse --verify "refs/tags/${TAG}")" != "$VERIFIED_TAG_OBJECT" ]]; then
+            echo "::error::The tag object changed since verification; no release is drafted."
+            exit 1
+          fi
 
       - name: Create the draft release
         env:

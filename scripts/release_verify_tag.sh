@@ -6,7 +6,9 @@
 # =============================================================================
 # A release tag passes only when every check holds:
 #   1. its name is v<MAJOR.MINOR.PATCH> (no pre-release suffix);
-#   2. it is an annotated tag object (not a lightweight tag);
+#   2. it is an annotated tag object (not a lightweight tag) whose own "tag"
+#      header names this tag (a signed object cannot be re-pushed under
+#      another name);
 #   3. the tagged commit is an ancestor of MAIN-REF (default origin/main);
 #   4. the tip of MAIN-REF carries packaging/release_signers (OpenSSH
 #      allowed_signers format) with at least one signer: the reviewed, current
@@ -83,6 +85,9 @@ ok "name ${tag}"
     || refuse "not an annotated tag (create it with git tag -s)"
 commit="$(git rev-parse --verify --quiet "refs/tags/${tag}^{commit}")" \
     || refuse "the tag does not point at a commit"
+object_name="$(git cat-file tag "refs/tags/${tag}" | sed -n 's/^tag //p' | head -n 1)"
+[[ "$object_name" == "$tag" ]] \
+    || refuse "the signed tag object is named '${object_name}', not ${tag}"
 ok "annotated tag on ${commit}"
 
 # 3. On main.

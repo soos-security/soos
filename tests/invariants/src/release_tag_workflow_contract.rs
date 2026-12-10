@@ -492,3 +492,28 @@ fn test_rlw7_release_notes_are_the_newest_changelog_section() {
         "\n### Fixes\n\n- new\n\n"
     );
 }
+
+#[test]
+fn test_rlw6_a_signed_tag_object_cannot_be_reused_under_another_name() {
+    let f = fixture("renamed", "0.2.0", "2026-12-20", true);
+    signed_tag(&f, &f.key, "v0.1.0", "main");
+    let object = git(&f.repo, &["rev-parse", "refs/tags/v0.1.0"]);
+    git(&f.repo, &["update-ref", "refs/tags/v0.2.0", &object]);
+    assert_refused(&verify(&f, "v0.2.0"), "the signed tag object is named");
+}
+
+#[test]
+fn test_rlw7_the_draft_job_rechecks_the_tag_object_and_docs_state_the_real_control() {
+    let wf = workflow();
+    assert!(job(&wf, "verify").contains("tag_object: ${{ steps.verify.outputs.tag_object }}"));
+    let draft = job(&wf, "draft");
+    assert!(draft.contains("VERIFIED_TAG_OBJECT: ${{ needs.verify.outputs.tag_object }}"));
+    assert!(draft.contains("\"$VERIFIED_TAG_OBJECT\""));
+    let doc = read("Docs/RELEASING.md");
+    assert!(
+        doc.contains("the tag ruleset is the control that matters"),
+        "Docs/RELEASING.md must not overstate the environment"
+    );
+    assert!(doc.contains("Create the environment `release` before the first tag"));
+    assert!(!doc.contains("so no draft is created without the owner's approval of that run"));
+}

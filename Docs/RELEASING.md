@@ -157,9 +157,12 @@ No job signs, publishes a non-draft release, pushes, uses a secret, or uploads a
 Pull requests and pushes to `main` never run it.
 
 Limit: GitHub runs the workflow file of the tagged commit, so whoever can push a `v*` tag can also
-change these jobs. The guarantees above therefore hold only with two repository settings (section
-3): a tag ruleset that lets only the owner create `v*` tags, and a required reviewer (the owner) on
-the environment `release`, so no draft is created without the owner's approval of that run.
+rewrite these jobs, including removing `environment: release` from the draft job. So
+the tag ruleset is the control that matters: only the owner may create `v*` tags (section 3), and
+branch protection keeps `main`, where the gate and the signers live, reviewed. The required reviewer on the environment
+`release` adds a confirmation for an unmodified run started by mistake; it is not a defence against a
+modified workflow. The draft job also re-fetches the tag and stops if the tag object changed since
+verification.
 
 ### 2.6 Steps for one release
 
@@ -189,7 +192,7 @@ performs them.
 |---|---|---|---|
 | 1 | Create the SSH release key (section 2.4), commit its public key to `packaging/release_signers` and publish its fingerprint in `README.md` | The key is the root of trust of every release | Owner-only, pending |
 | 2 | Choose the first version | Product decision | Done: `0.1.0` (owner ruling of 2026-12-09) |
-| 3 | Restrict `v*` tags to the owner with a repository ruleset, and add the owner as required reviewer of the environment `release` (Settings, Environments) | Repository settings; without them the tag workflow is not a safeguard (section 2.5) | Owner-only, pending |
+| 3 | Restrict `v*` tags to the owner with a repository ruleset (the control that matters, section 2.5). Create the environment `release` before the first tag (GitHub would otherwise create it without protection), add the owner as required reviewer, leave "Prevent self-review" off (single owner) and limit its deployments to `v*` tags | Repository settings | Owner-only, pending |
 | 4 | Steps 2, 4, 5 and 6 of section 2.6 for each release: signed tag, local `SHA256SUMS` check, signature, publishing the GitHub Release | Needs the key and the final decision | Owner-only, pending |
 | 5 | Point `packaging/arch/PKGBUILD` `source=()` (empty today) and the `Source0` of `packaging/rpm/soos.spec` at the published tarball URLs, with their checksums | Needs a published URL | Owner-only, pending |
 | 6 | Submit to channels: AUR, Fedora COPR, Ubuntu PPA, openSUSE OBS (then official repositories) | Accounts and maintainer identity (`soos-security`, maintainer email) | Owner-only, pending |

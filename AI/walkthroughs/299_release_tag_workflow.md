@@ -46,6 +46,16 @@ artifacts, the token scope and the `env:`-only rule for expressions.
 - Found while fixing: the release-notes `awk` exited on the first section heading and produced empty notes; a test
   now runs the workflow's own `awk` program on a sample changelog.
 
-## 5. Verification
+## 5. Candid Review Round 2 (CHANGES_REQUESTED) and Fixes
+
+- MAJOR (docs): the environment was presented as a guarantee, but a pushed tag can rewrite the workflow and drop
+  it. The docs, workflow header and ADR amendment now name the `v*` tag ruleset (with branch protection of `main`)
+  as the control that matters, and the environment as a confirmation for unmodified runs only.
+- MINOR: the owner checklist says to create the environment before the first tag (GitHub would auto-create it
+  unprotected) and how to configure it.
+- MINOR: the gate refuses a signed tag object whose own `tag` header names another tag; the draft job re-fetches the
+  tag and stops if the tag object changed since verification.
+
+## 6. Verification
 
 - `cargo test --locked -p soos-invariants --all-features release_`: all green; `shellcheck` clean.
