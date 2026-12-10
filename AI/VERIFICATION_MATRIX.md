@@ -3641,3 +3641,9 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | DRF4 | `Docs/GUI_APPLICATION.md` states that `ColorImage` buffers and GPU textures with face frames cannot be zeroized (#552) | `soos-invariants::docs_review_findings_contract::test_drf4_gui_doc_states_the_unwiped_texture_residual` | ✅ Verified |
 | DRF5 | `Docs/REMOTE_COMPANION.md` and the Serve/Funnel guide of `scripts/setup.sh` say the Tailscale node name must be dedicated to the companion (#586) | `soos-invariants::docs_review_findings_contract::test_drf5_node_name_must_be_dedicated` | ✅ Verified |
 | DRF6 | `Docs/REMOTE_COMPANION.md` §2d states the offline-phone newest-summary residual instead of promising summed counts (#604, spec W-11) | `soos-invariants::docs_review_findings_contract::test_drf6_push_summary_residual_is_accepted_and_stated` | ✅ Verified |
+
+## Component: `ci-runner-pin` (GitHub #725; branch `fix/ci-i686-runner`, walkthrough 304)
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| CIR1 | The Clippy job, which installs `gcc-multilib` for the 32-bit type check, runs on `ubuntu-24.04`, never `ubuntu-latest` | `soos-invariants::ci_runner_contract::test_cir1_multilib_job_is_pinned_to_an_image_that_ships_it` | ✅ Verified |

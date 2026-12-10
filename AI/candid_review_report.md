@@ -1,35 +1,35 @@
 # Candid Review Report
 
 - **Date**: 2026-12-10
-- **Target Branch**: `chore/docs-review-findings`
-- **Base (merge-base)**: origin/main
-- **Reviewed-Diff-Fingerprint**: `406bdf08783115c76d5b83d3c254a2cb04f939f72f040c66c2774c7719f3343c`
-- **Audited Files**: AI/VERIFICATION_MATRIX.md, AI/walkthroughs/300_docs_review_findings.md, Docs/DISTRIBUTION_DEPLOYMENT.md, Docs/GUI_APPLICATION.md, Docs/NETWORK_LOCK.md, Docs/REMOTE_COMPANION.md, README.md, crates/admin-cli/src/args.rs, packaging/pam/fedora/soos/README, scripts/setup.sh, tests/invariants/src/docs_review_findings_contract.rs, tests/invariants/src/lib.rs
+- **Target Branch**: `fix/ci-i686-runner`
+- **Base (merge-base)**: `92c34ed`
+- **Reviewed-Diff-Fingerprint**: `8eb8db0489f117a7de5880ea5d572098cd4189d7ca1a2319f15ec23bc5ba383d`
+- **Audited Files**: `.github/workflows/ci.yml`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/304_ci_runner_pin.md`, `tests/invariants/src/ci_runner_contract.rs`, `tests/invariants/src/lib.rs`
 
 ## 1. Executive Summary
-Documentation-only corrections for #495, #497, #546, #552, #586, #604, plus printed text in setup.sh and one doc comment. The matrix diff only appends the docs-review-findings component (DRF1-DRF6); RLW1-RLW8 each appear once. Claims were checked against the code.
+The `clippy` job of ci.yml is pinned to `ubuntu-24.04` (GitHub #725) because it installs `gcc-multilib`, which the 26.04 image lacks. A new invariant test CIR1 locks the pin. The matrix diff only appends the `ci-runner-pin` component after main's docs-review block; no other rows changed.
 
-## 2. Test Changes
-One new test module (DRF1-DRF6) registered in lib.rs. No assertion removed or changed, no #[ignore]/tolerance added. No existing test touched.
+## 2. Test Changes (mechanical listing)
+Only one new test file (`ci_runner_contract.rs`) and its `mod` registration in lib.rs. No assertion removed or changed, no `#[ignore]`, no tolerance. Nothing weakened.
 
 ## 3. Deep Reasoning Audit
 ### Logic & Architecture
-Checked: W-11 exists in the architect spec and states the newest-summary Topic behaviour; the Arch profile uses success=4; the polkit rule file 49-soos-network-lock.rules exists; the GUI really calls ColorImage::from_rgb and load_texture; test-pam issues a real IPC verification request. PASS.
+Scenario: job-slicing helper in CIR1 mis-bounds the job. The slice runs from `  clippy:` to the next 2-space-indented key; 4-space job properties and deeper step lines are skipped. It is convoluted but correct, and it fails if `gcc-multilib` moves out of the job. PASS.
 ### PAM Concurrency & Deadlines
-No PAM code touched. PASS.
+Not touched. PASS.
 ### Panic Safety & Fail-Closed
-Only help text, doc comment and info lines changed. PASS.
+No production code. Test-only panics are allowed by the file-level `reason`. PASS.
 ### Test Integrity & Anti-Weakening
-Tests pin wording and would fail on the old text. invariants run (docs_review, matrix_citations, walkthrough, release_): 80 passed. PASS.
+Reverting to `ubuntu-latest` makes CIR1 fail. PASS. Targeted run (ci_runner, matrix_citations, walkthrough, docs_review): 38 passed.
 ### Memory, Bounds & Secrets
-No change. The GUI doc residual is honestly stated. PASS.
+N/A. PASS.
 ### Supply Chain & Automation
-setup.sh: two added info strings, no interpolation of untrusted data. PASS.
+Pinning a runner label does not touch action SHAs, permissions or `run:` interpolation. PASS.
 ### English-Only Policy
-All added text is English. PASS.
+All additions are English. Walkthrough 304 is unique. PASS.
 
 ## 4. Detailed Findings & Action Items
-- **[SUGGESTION]** `crates/admin-cli/src/test_pam.rs:1,39,130` — internal docs and the printed banner still say "simulated"; consider aligning with the new wording in a follow-up.
+- **[SUGGESTION]** `tests/invariants/src/ci_runner_contract.rs:30` — the job-end computation is hard to read; a simple line-by-line scan would be clearer. Optional.
 
 ## 5. Final Verdict
 **VERDICT: APPROVED**

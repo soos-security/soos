@@ -152,7 +152,9 @@ jobs:
   clippy:
     name: "Clippy (-D warnings)"
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    # Pinned (not ubuntu-latest): the 32-bit type check installs gcc-multilib, which the
+    # Ubuntu 26.04 runner image no longer provides (GitHub #725).
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
