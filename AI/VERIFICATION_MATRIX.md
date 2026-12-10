@@ -3630,3 +3630,11 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | RLW6 | `release.yml` refuses an unsigned tag, a tag signed by an unknown key, a commit outside `main` and a version mismatch | PR 3 of #716 | ⬜ Pending (PR 3) |
 | RLW7 | `release.yml` creates only a draft release, never signs, pushes or uploads an Actions artifact | PR 3 of #716 | ⬜ Pending (PR 3) |
 | RLW8 | Owner: SSH release key in `packaging/release_signers`, fingerprint in `README.md`, `v*` tag ruleset | Manual step by the owner (`Docs/RELEASING.md` §3 items 1 and 3) | ⬜ Pending (owner-only step) |
+
+## Component: `remote-session-cap` (GitHub #609, review finding RUNL-03; branch `fix/remote-session-cap`, walkthrough 303; ADR 2026-12-10 "soos-remote Session Listing Bounded by logind's Own Ceiling")
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| RSC1 | 300 sessions of another uid do not hide the owner's session | `crates/remote/tests/session_cap_tests.rs` (`test_609_many_sessions_of_another_uid_do_not_hide_the_owner`) | ✅ Verified |
+| RSC2 | The listing bound is logind's default `SessionsMax` (8192): exactly 8192 rows pass, 8193 are refused | `crates/remote/tests/session_cap_tests.rs` (`test_609_listing_cap_is_the_logind_session_ceiling`), `crates/remote/tests/config_tests.rs` | ✅ Verified |
+| RSC3 | `MAX_OWN_SESSIONS` and the session-id filter still apply to the owner's sessions | `crates/remote/tests/session_cap_tests.rs` (`test_609_own_session_cap_and_id_filter_still_apply`) | ✅ Verified |
