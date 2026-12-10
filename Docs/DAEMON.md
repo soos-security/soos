@@ -669,8 +669,9 @@ path. Before every scan and again after the `Allow`, the guard (files re-read ev
 - reads the tally `/run/faillock/<user>` (or the configured `dir`) with `O_NOFOLLOW` under a
   shared non-blocking `flock` and applies the `pam_faillock` `check_tally` rule; a tally
   directory that is a symlink or group/other-writable is undeterminable, except a root-owned
-  sticky directory, where the tally file itself must belong to root (another account could
-  otherwise pre-create an empty tally for the victim); a configured `dir` under a path the
+  sticky directory, where the tally file itself must belong to root or to the user, as
+  `pam_faillock` leaves it (another account could otherwise pre-create an empty tally for the
+  victim); a configured `dir` under a path the
   unit privatises (`PrivateTmp=yes`: `/tmp`, `/var/tmp`; `ProtectHome=yes`: `/home`, `/root`,
   `/run/user`) is undeterminable, because the daemon would read an empty private copy instead
   of the directory `pam_faillock` writes (GitHub #642); with `admin_group` set, the stricter

@@ -15,7 +15,7 @@ Separately, in a root-owned sticky shared directory the tally file was read with
 
 - `crates/daemon/src/presence/account.rs`: `PRIVATE_MOUNT_PREFIXES` and `tally_dir_state` (refuses a `dir` under a
   privatised prefix; classifies `Absent`, `Private`, `SharedSticky`); in a shared sticky directory the tally must be
-  owned by root (`read_tally_records_owned_by`). `read_tally_records` keeps its behaviour.
+  owned by root or the user, as `pam_faillock` leaves it (`read_tally_records_owned_by`). `read_tally_records` keeps its behaviour.
 - `with_private_mount_prefixes`: test hook; three guard fixtures that build trees under `/tmp` pass an empty list
   (owner-approved, no assertion changed).
 - `Docs/DAEMON.md` documents both rules.
@@ -24,6 +24,9 @@ Separately, in a root-owned sticky shared directory the tally file was read with
 
 PTV1 and PTV2 in `presence_account_tests.rs`; PTV3 (`tests/invariants/src/presence_tally_visibility_contract.rs`) ties the
 prefix list to the unit file.
+
+Candid review round 1 (CHANGES_REQUESTED): requiring root alone refused every legitimate tally, which
+`pam_faillock` `fchown`s to the user; the rule is now root or the user.
 
 ## 4. Verification
 

@@ -1557,9 +1557,10 @@ fn test_642_tally_dir_under_a_privatised_prefix_is_undeterminable() {
     assert_eq!(guard.check(&name("alice"), 1000), AccountState::Usable);
 }
 
-/// GitHub #642: in a root-owned sticky shared directory a tally must belong to root; a tally
-/// that another account pre-created is undeterminable. In a private directory the owner is
-/// not checked (the directory already excludes other accounts).
+/// GitHub #642: in a root-owned sticky shared directory a tally must belong to root or to the
+/// user (`pam_faillock` `fchown`s it to the user); a tally another account pre-created is
+/// undeterminable. In a private directory the owner is not checked. A root-owned sticky
+/// directory cannot be created without root, so the owner rule is tested on the reader.
 #[test]
 fn test_642_tally_owned_by_another_uid_in_a_shared_directory_is_refused() {
     let temp = tempfile::tempdir().unwrap();
@@ -1571,18 +1572,20 @@ fn test_642_tally_owned_by_another_uid_in_a_shared_directory_is_refused() {
         Some(1)
     );
     assert_eq!(
-        read_tally_records_owned_by(&file, Some(own_uid)).map(|r| r.len()),
-        Some(1)
+        read_tally_records_owned_by(&file, Some(&[0, own_uid])).map(|r| r.len()),
+        Some(1),
+        "the user's own tally is accepted"
     );
     if own_uid != 0 {
+        let other = own_uid.wrapping_add(1);
         assert_eq!(
-            read_tally_records_owned_by(&file, Some(0)),
+            read_tally_records_owned_by(&file, Some(&[0, other])),
             None,
-            "a non-root tally in a shared directory is refused"
+            "a tally owned by neither root nor the user is refused"
         );
     }
     assert_eq!(
-        read_tally_records_owned_by(&temp.path().join("absent"), Some(0)),
+        read_tally_records_owned_by(&temp.path().join("absent"), Some(&[0])),
         Some(Vec::new()),
         "a missing tally is still zero records"
     );

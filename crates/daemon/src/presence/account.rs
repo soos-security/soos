@@ -401,13 +401,14 @@ pub fn read_tally_records(path: &Path) -> Option<Vec<TallyRecord>> {
     read_tally_records_owned_by(path, None)
 }
 
-/// [`read_tally_records`] that also requires the opened file to belong to `required_uid`
-/// when one is given (GitHub #642: in a shared sticky directory another account could
-/// pre-create, and later truncate, an empty tally of its own for the victim).
+/// [`read_tally_records`] that also requires the opened file to belong to one of
+/// `allowed_uids` when a list is given (GitHub #642: in a shared sticky directory another
+/// account could pre-create, and later truncate, an empty tally of its own for the victim;
+/// `pam_faillock` itself leaves the tally owned by root or, after `fchown`, by the user).
 #[must_use]
 pub fn read_tally_records_owned_by(
     path: &Path,
-    required_uid: Option<u32>,
+    allowed_uids: Option<&[u32]>,
 ) -> Option<Vec<TallyRecord>> {
     let file = match open_read_only(path, true) {
         Ok(file) => file,
@@ -418,7 +419,7 @@ pub fn read_tally_records_owned_by(
     if !metadata.is_file() {
         return None;
     }
-    if required_uid.is_some_and(|uid| metadata.uid() != uid) {
+    if allowed_uids.is_some_and(|uids| !uids.contains(&metadata.uid())) {
         return None;
     }
     let locked = Flock::lock(file, FlockArg::LockSharedNonblock).ok()?;
@@ -655,7 +656,8 @@ enum TallyDir {
     Absent,
     /// Not writable by group or others.
     Private,
-    /// A root-owned sticky directory writable by others: the tally must belong to root.
+    /// A root-owned sticky directory writable by others: the tally must belong to root or
+    /// to the user.
     SharedSticky,
 }
 
@@ -901,17 +903,19 @@ impl SystemAccountGuard {
     }
 
     /// Step 5: the tally under every policy.
-    fn check_tally(&self, user: &UserName, now_s: u64) -> StepResult<()> {
+    fn check_tally(&self, user: &UserName, uid: u32, now_s: u64) -> StepResult<()> {
+        let tally_owners = [0, uid];
         for policy in self.policies()? {
-            let required_uid = match self.tally_dir_state(&policy.dir)? {
+            let allowed_uids = match self.tally_dir_state(&policy.dir)? {
                 TallyDir::Absent => continue,
                 TallyDir::Private => None,
-                // pam_faillock runs as root: a tally another account owns is not one.
-                TallyDir::SharedSticky => Some(0),
+                // pam_faillock leaves the tally owned by root or by the user: a tally another
+                // account owns is not one.
+                TallyDir::SharedSticky => Some(&tally_owners[..]),
             };
             let records = determinable(read_tally_records_owned_by(
                 &policy.dir.join(user.as_str()),
-                required_uid,
+                allowed_uids,
             ))?;
             if faillock_denies(&policy, &records, now_s) {
                 return Err(AccountRefusal::Faillocked);
@@ -965,7 +969,7 @@ impl SystemAccountGuard {
         }
         let now_s = (self.realtime)().map_err(|_| AccountRefusal::Undeterminable)?;
         self.check_pam_stacks()?;
-        self.check_tally(user, now_s)?;
+        self.check_tally(user, uid, now_s)?;
         self.check_shadow(user, now_s)
     }
 }
