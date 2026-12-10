@@ -1,50 +1,65 @@
 # Candid Review Report
 
 - **Date**: 2026-12-10
-- **Target Branch**: `fix/pam-remote-host-silent`
-- **Base (merge-base)**: `a96caa4`
-- **Reviewed-Diff-Fingerprint**: `0bae9ce48fb2d21414a1e0d432d1982ce13dc016050651aae44006740238f9f1`
-- **Audited Files**: `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/307_pam_remote_host.md`, `Docs/PAM_MODULE.md`, `crates/pam/src/lib.rs`, `crates/pam/tests/remote_host_tests.rs`
+- **Target Branch**: `fix/daemon-socket-dir-mode`
+- **Base (merge-base)**: `6b4c002`
+- **Reviewed-Diff-Fingerprint**: `9a718025ba9ac20d6fdd2f4f1a8db2d25de94fd511617c8e6e9698072249b8ce`
+- **Audited Files**: AI/VERIFICATION_MATRIX.md, AI/walkthroughs/308_socket_dir_mode.md, Docs/DAEMON.md, crates/daemon/src/config.rs, crates/daemon/src/socket.rs, crates/daemon/tests/socket_dir_mode_tests.rs
 
 ## 1. Executive Summary
-GitHub #562: `pam_soos.so` now reads `PAM_RHOST` and returns `PAM_IGNORE` silently for a non-local client before any
-UID resolution, daemon connection or conversation message. The merge of origin/main is clean: the matrix diff against
-main only appends the `pam-remote-host` block (PRH1-PRH3). No finding.
+
+The change makes the daemon fail closed on a group- or other-writable socket directory (unless sticky) and on
+`[socket] enforce_root_owner = false` outside the mock-camera harness (GitHub #513, DIPCB-01). The diff is small,
+matches the issue, and breaks no shipped layout or harness found. No finding above SUGGESTION.
 
 ## 2. Test Changes (mechanical listing)
-- Test files touched: only the new `crates/pam/tests/remote_host_tests.rs`.
-- Removed/changed assertions: none. New escape hatches (`#[ignore]`, `should_panic`, tolerance): none.
-- Inline test modules touched: none.
+
+- Touched test files: only the new `crates/daemon/tests/socket_dir_mode_tests.rs` (added).
+- Removed or changed assertions: none. New `#[ignore]`, `should_panic`, tolerance escape hatches: none. Inline test modules touched: none.
+- The claim "no existing test changed" is confirmed by the patch.
 
 ## 3. Deep Reasoning Audit
-### Logic & Architecture
-Tried: placement relative to the PHS11 fault-injection trigger (stays first, before any libpam call); disable flags
-(precede the new check); UID resolution (follows it); empty, `localhost`, `127.0.0.1`, `::1` stay local; whitespace,
-IPv4-mapped IPv6, non-UTF-8 and unknown spellings (`LOCALHOST`) count as remote, which is the safe direction (silent
-ignore, password fallback). Trait default `None` keeps all doubles and `Detached` unchanged. PASS.
-### PAM Concurrency & Deadlines
-No new I/O, thread or async; the check is O(len) on a byte slice and runs inside the existing budget. PASS.
-### Panic Safety & Fail-Closed
-No unwrap/expect/indexing in production; `get_item` error maps to `None`; the new path returns only `PAM_IGNORE`;
-runs inside `catch_entry`. Unreadable `PAM_RHOST` yields `None` (local) and the daemon session binding remains
-authoritative, so no new success path. PASS.
-### Test Integrity & Anti-Weakening
-PRH1 uses a silent listener and `assert_never_contacted` plus an empty-message check, so a wrong implementation that
-connects or messages fails; PRH2 asserts `PAM_SUCCESS` from a real mock daemon for local/absent values (guards over-
-blocking); PRH3 covers classification. PASS.
-### Memory, Bounds & Secrets
-`PAM_RHOST` is copied once (bounded by libpam item) and never logged; the syslog line names only the service. PASS.
-### Supply Chain & Automation
-No Cargo/CI/script changes. PASS.
-### English-Only Policy
-All code, docs and walkthrough text is English. PASS.
 
-Gates run in the worktree: `cargo test -p soos-pam --all-features --no-fail-fast` all green; `cargo clippy -p soos-pam
---all-targets --all-features -- -D warnings` clean; `soos-invariants -- pam matrix_citations walkthrough` 137 passed.
+### Logic & Architecture
+- Shipped layout: `RuntimeDirectoryMode=0750` (packaging/soos-daemon.service:40), Debian postinst and Arch install `chmod 0750 /run/soos`,
+  scripts/install.sh (0750 root:soos), tests/docker/test_suite.sh:171, tests/distro/{arch,debian,fedora}*_test.sh and
+  tests/physical/pam_integration_test.sh:209 all use 0750: pass the new check. PASS.
+- Daemon tests build their directories with `tempfile::tempdir()` (0700) or an explicit 0750 (socket_hardening_tests.rs:30): pass.
+- Sticky world-writable directory such as `/tmp`: a non-owner cannot rename or unlink the daemon's root-owned socket, and the socket
+  node itself stays 0660 root:soos, so impersonation by rename is closed. Residual: before the daemon starts, an attacker could pre-create
+  the node; the existing stale-node handling and fail-closed bind apply and are unchanged. PASS.
+- The mask `0o022` plus sticky `0o1000` and `mode & 0o7777` in the message are correct; setgid/setuid bits do not bypass. PASS.
+- `enforce_root_owner = false` rule mirrors `enforce_active_session`; placed before sub-validation; `use_mock_camera` read from the same file.
+  Every in-repo user of `enforce_root_owner = false` in TOML (config_tests.rs:33, check_config_tests.rs:291) also sets
+  `use_mock_camera = true`; struct-literal users (socket_tests.rs, socket_hardening_tests.rs) bypass `validate`. No docker/distro/packaging
+  template sets the key. PASS.
+- Scenario: `daemon.toml` with `socket_dir = "/tmp"` + real camera + root owner is still accepted (sticky); intended.
+
+### PAM Concurrency & Deadlines
+No PAM crate change. PASS.
+
+### Panic Safety & Fail-Closed
+No unwrap/expect/indexing added in production; both new checks return errors (fail closed). PASS.
+
+### Test Integrity & Anti-Weakening
+New tests cover modes 770/730/720/775/777/702 refused (all but 777 and 702 would have passed under the old code, so the test fails against it) and 700/750/755/1770/1777 accepted, plus the config rule both ways. PASS.
+
+### Memory, Bounds & Secrets
+No allocations, secrets or logging added. PASS.
+
+### Supply Chain & Automation
+No Cargo, CI or script changes. PASS.
+
+### English-Only Policy
+All added text is English. PASS.
 
 ## 4. Detailed Findings & Action Items
-- **[SUGGESTION]** `crates/pam/src/lib.rs` `is_remote_host` — `localhost.localdomain` and upper-case `LOCALHOST` count as
-  remote; harmless (fails toward the password prompt), optional to widen later.
+
+- **[SUGGESTION]** `crates/daemon/src/socket.rs:79-82` — the mode check ignores POSIX ACLs (a `setfacl` write grant on a 0750 directory would
+  not be seen). Out of scope for #513; could be noted in Docs/DAEMON.md or a follow-up.
+- **[SUGGESTION]** `AI/walkthroughs/308_socket_dir_mode.md:25` — the deeper fix (PAM client checking the server `SO_PEERCRED`) is deferred;
+  make sure a follow-up issue is linked in the PR.
 
 ## 5. Final Verdict
+Gate evidence: daemon tests socket_dir_mode, socket, socket_hardening, config, check_config all green; clippy -D warnings clean; soos-invariants matrix_citations, walkthrough, daemon_docs 39 passed.
 **VERDICT: APPROVED**
