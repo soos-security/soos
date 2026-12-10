@@ -1,179 +1,148 @@
 # Plan Evaluation Report
-- **Date**: 2026-12-09
-- **Issue**: Backlog "Start-Up Brand Reveal" — PR 3 web app (GitHub #709, sub-item #709.3)
-- **Branch**: `feat/remote-brand-reveal`
-- **Base commit**: `6d75eb6` (PR 1 #710 and PR 2 #713 merged)
-- **Plan under evaluation**: `AI/architect_spec_brand_reveal.md` section 3, matrix rows BRV8–BRV11 (section 4), owner
-  answers section 5 (Q2). Normative: `Docs/UI_MOTION.md` section 12, ADR 2026-12-07 (owner decisions 3 and 4).
+- **Date**: 2026-12-11
+- **Issue**: GitHub #735 (epic) — Android app as a Trusted Web Activity shell with a one-QR install (not in `AI/BACKLOG.md`)
+- **Branch**: `feat/android-twa-spec`
+- **Base commit**: `c0e5ec4` (branch base); `origin/main` is now `b5d31fa`
+- **Plan evaluated**: `AI/architect_spec_android_twa.md`, ADR 2026-12-11 (`AI/DECISIONS.md` line 198), matrix ATW1–ATW8
+- **Owner rule applied**: "best optimized and least messy". Over-engineering counts as a defect, the same as an error.
 
 ## 1. Coverage Matrix
 
-| Acceptance line / TDD test | Spec element (section 3) | Status |
+| Epic #735 line | Spec element | Status |
 |---|---|---|
-| BRV8 asset served and embedded | `include_bytes!`, `GET /reveal.js`, `no-store` | Covered; migration list wrong and incomplete (F6) |
-| BRV8 CSP unchanged | same-origin script | Covered; CSSOM-only rule not stated (F12) |
-| BRV8 recorded contract migrations | list in section 3 | **Incomplete** (F6) |
-| BRV9 reduced motion: nothing created | early return | Covered; Playwright "nothing created" probe not specified (F8) |
-| BRV10 skip on tap, key, page hide | `pointerdown`, `keydown`, `visibilitychange` | **Unsafe as written**: the skipping gesture reaches the app (F2) |
-| BRV11 truth first (aria-hidden, state underneath, step 13 implies nothing) | overlay `aria-hidden`, app built underneath | Partly: load order makes the app paint before the cover (F1); a stuck overlay hides the state (F5); no test that `#state` is true under the overlay (F8) |
-| Owner decision 4: copy of V17, never a simplified version | "V17 engine trimmed" | **No test can fail** against a simplified fade (F8); SVG/id plan contradicts the no-id rule (F3) |
-| Owner decision 3: every load, skippable | skip listeners | Covered except gesture leakage (F2) |
-| Step 12 (3D settle of cards) | "`.card`, status tile, V17 3D tilt" | **Under-specified and conflicts with existing CSS** (F4) |
-| Step 13 (Q2: tile glint, state-line sweep) | section 3 bullet 2 | Covered (see Pillar 6 note) |
-| README captures / Playwright determinism | not addressed | **Missing** (F7) |
+| PR 1: ADR and spec; retire the obsolete invariants and matrix rows; amend ADR 2026-10-13 | §2, §4, ADR (6); retirement moved to PR 2 | Mapped, but the epic text disagrees (F12) |
+| PR 2: TWA launcher and heartbeat, delete the duplicated Kotlin | §3.1, §3.3 | Mapped; launcher library left undecided (F8); heartbeat switch over-built (F3) |
+| PR 2: assetlinks `handle_all_urls`, remove `android:apk-key-hash` | §3.4 | Mapped; consumer list incomplete (F5, F6) |
+| PR 2: new small contract test | §4 `android_twa_contract.rs` | Mapped; the "exact manifest" rule leaves out required elements (F8) |
+| PR 3: `soos-remote phone` QR (URL and code), deep link, opens the passkey page | §3.5, §3.1 `PairActivity` | Mapped; scheme choice is unreliable and exposes the code (F1, F2) |
+| PR 4: release APK not debuggable (#498); unsigned APK on the draft; owner signs | §3.6 | Mapped; conflicts with ADR 2026-12-09 (5) and RLW7 (F4) |
+| PR 4: built-in fingerprint default; remove setup.sh / check_build_deps scaffolding | §3.4, §3.6 | Mapped; migration of existing `[android]` tables not specified (F6) |
+| PR 4: install guide of at most 5 steps | §3.6 (3 steps) | Mapped |
+| Target install, 3 user steps | §3.5, §3.6 | Mapped; the enrollment code expires during the flow (F10) |
+
+No backlog TDD test names exist for #735; ATW2–ATW8 are the acceptance lines.
 
 ## 2. Facts Verified Against Code
 
-| Fact cited or relied on | Code location | Actual value | Match |
+| Fact cited by plan | Code location | Actual value | Match |
 |---|---|---|---|
-| App script tag | `crates/remote/assets/index.html:118` | `<script src="app.js"></script>`, a classic parser-blocking script at the end of `<body>`, no `defer` | A `defer` script runs **after** it (F1) |
-| CSP | `crates/remote/src/http.rs:263-267` | `script-src 'self'; style-src 'self'` (no `unsafe-inline`): CSSOM property writes allowed, `style` attributes and `setAttribute("style")` blocked | Yes |
-| `Cache-Control: no-store` | `http.rs:263` (`MANDATORY_HEADERS`, every response) | global | Yes, nothing to add |
-| Asset routing | `crates/remote/src/routes.rs:213-224`; `assets.rs:9-92` | 11 `AssetId`s, 11 `include_bytes!` | One variant + route needed |
-| Funnel-public assets | `routes.rs:450-459` (`Route::Asset(_)`), `server.rs:1612` | every asset is public | Yes, automatic |
-| Nix source set | `nix/package.nix:41-55` | whole `crates/` | Yes, no change |
-| Service worker | `sw.js:60,119,131` | `push`, `pushsubscriptionchange`, `notificationclick` only; no `fetch` handler, no cache | Unaffected |
-| 11-asset pins | `remote_motion_contract.rs:210,1931,1936`; `remote_brand_contract.rs:344,2432,2435`; `remote_cross_browser_contract.rs:1256`; `tests/fixtures/mod.rs:316`; `tests/fixtures/tests/readme_fixture_tests.rs:108,118` | `11` | Spec names only 2 of the 5 places (F6) |
-| One-script pin | `remote_brand_contract.rs:1934-1938` (RMC-S49) | exactly one `<script src="app.js"></script>` | Yes (S49 named) |
-| `remote_tour_contract` asset lists | `remote_tour_contract.rs:864,930,1040` | storage bans over `[SW_JS, INDEX, STYLE]`/`[APP_JS, SW_JS, INDEX]`; no asset count | Spec's claimed migration does not exist (F6) |
-| RMO-S6 scope | `remote_motion_contract.rs:1198-1290` | parses `style.css` only | No migration needed; spec mislabels it (F6) |
-| `.style.`/rAF bans | RMO-S8 `:1416-1434`, PTR-S9 `remote_tour_contract.rs:1558-1566`, `remote_camera_contract.rs:1132` | read `app.js` only | Unchanged, keep as is (F6) |
-| `innerHTML`/`eval` bans | `remote_companion_contract.rs:1072-1087` (RMC-S8) | `app.js` only | Must be extended to `reveal.js` (F6) |
-| Playwright spec list | `remote_playwright_contract.rs:62-100,469-476` | exactly 5 spec files | Adding `reveal.spec.mjs` fails RPW-S3 (F6) |
-| Lock without confirmation | `app.js:1060-1072` (`requestLock`) | no `window.confirm` | A leaked tap locks the PC (F2) |
-| Escape handlers | `app.js:3001-3005,3071-3076`; `closeTour` `:2942-2950` | Escape closes the tour **and marks it seen**; exits camera full screen | A key skip that propagates breaks the tour (F2) |
-| Card transitions | `style.css:384-390,1193-1195` | `.card.login/.alerts/.push/.enroll/.camera` and `.tour` transition `transform` over `--t-medium` | Per-frame inline transforms would be smoothed and the end would animate (F4) |
-| Nested status tile | `index.html:47-68` | `.stat-tile` and `.card.actions` are children of `section.status`, not of `main` | Parent `perspective` would not reach them (F4) |
-| Camera stage | `style.css:1092-1095` | `.camera-stage.camera-full` fixed, `z-index: 100` | Overlay must sit above it; no ancestor transform/perspective may persist (F4, F11) |
-| Dark splash colour | `style.css:19,185-188` | `--ink: #101820` is the dark `--page` | Matches section 12.1 (F9) |
-| Fixture clock | `tests/fixtures/mod.rs:355-362`; `tests/browser/fixtures.mjs:172` | `Date` frozen (FixedDate, `page.clock.setFixedTime`) | A `Date`-timed reveal never ends (F5) |
-| README capture | `scripts/capture_readme_web.sh:43,176-199` | `--virtual-time-budget=4000`, no reduced-motion flag | Screenshot would catch the reveal at about 4 s (F7) |
-| GUI hard cap | `crates/gui/src/reveal.rs:40` | `REVEAL_HARD_CAP_S = 12.0` | No web equivalent in the plan (F5) |
-| Shared geometry and constants | `crates/brand-reveal/src/geometry.rs:8-45`, `timeline.rs:10-34` | union contours, start/end points, 9.5/1.25/6.4/0.6/0.9/90/1500/40/34/26 | No parity test planned (F8) |
+| assetlinks relation is `get_login_creds` | `crates/remote/src/lib.rs:323` | `delegate_permission/common.get_login_creds` | Yes |
+| Android origin prefix at `lib.rs:320` | `lib.rs:320` | `android:apk-key-hash:` | Yes |
+| `WebOrAndroidApp` at `auth.rs:420-426` | `auth.rs:421-427`, `webauthn.rs:122,225` | login only | Yes |
+| assetlinks served only with `[android]` | `server.rs:1754-1757`, `server.rs:489` | `404` without the table | Yes (the default changes this, see F6) |
+| assetlinks is Funnel-public | `routes.rs:452-463` | `Route::AssetLinks` is in `is_funnel_public` | Yes |
+| Funnel `/api/status` without a session answers "`401 login_required`" (§3.1) | `server.rs:1621` | **`403 login_required`** | **No** (F7) |
+| The current heartbeat counts any HTTP status as reachable | `android/.../heartbeat/Heartbeat.kt` `classify` | a non-JSON refusal (for example a `502` from `tailscale serve`) is **UNREACHABLE** | Behaviour change, not stated (F7) |
+| The enrollment code is a tailnet-only credential | `server.rs:1617-1618`, `app.js:541` | register routes give `403` over Funnel; the page shows enrollment in tailnet mode only | Yes |
+| Enrollment code | `lib.rs:278-284` | 10 symbols, TTL **300 s**, **3** attempts | Relevant to F10 |
+| Registration attestation | `webauthn.rs:357` | `fmt == "none"` only | Relevant to F1 |
+| `rp_id` always written by setup | `scripts/setup.sh:1674` | yes | Yes (the `phone` refusal is OK) |
+| `[android]` requires `allow_funnel` and `rp_id` | `config.rs:381-387, 579-584` | exit 78 | Not addressed by the spec (F6) |
+| `FileConfig` / `FileAndroid` `deny_unknown_fields` | `config.rs:622, 656` | yes | Removing the table would break existing files (F6) |
+| Release workflow uploads exactly tarballs and SUMS; `upload-artifact` and `gh release upload` forbidden | `release.yml:170-176`, `release_tag_workflow_contract.rs:327-391` (RLW7) | yes | Conflicts with §3.6 (F4) |
+| Workspace version (for versionCode) | `Cargo.toml:30` | `0.1.0` | No mapping given (F11) |
+| APK permission allowlist | `scripts/android_build.sh:46-52` | includes `USE_BIOMETRIC`, `USE_FINGERPRINT` (from Credential Manager) | Not in the spec (F5) |
 
 ## 3. Pillar Analysis
 
-### Pillar 1 — Architecture & threat model
-- Scenario: on iPhone, the user taps "where Lock now is" to skip; the overlay is removed on `pointerdown`; WebKit hit-tests the synthesized `click` after `touchend` and delivers it to `#lock`, so `POST /api/lock` goes out without a deliberate action. Result: **FINDING F2 (MAJOR)**.
-- Routes, CSP, auth and headers are unaffected (one more `Route::Asset`, public like the others). PASS.
+### Pillar 1 — Architecture and threat model
+- Scenario A: a web page or another app opens `soos://pair?origin=https%3A%2F%2Fevil.<tailnet>.ts.net&code=x`. The spec stores the new origin with no confirmation. From then on the soos app opens the attacker's page. That page is full screen if it serves an assetlinks statement with the public package and fingerprint, which anyone can copy. It can show a fake status. The heartbeat then probes the attacker's server and stays quiet while the real PC is gone. → **F2 (MAJOR)**.
+- Scenario B: a malicious app on the phone declares the `soos` scheme and receives the `pair` intent with the code. It shares the phone's Tailscale VPN, so it passes the tailnet-only registration gate. Attestation is `none` (`webauthn.rs:357`), so it can register its own software key with a forged `clientDataJSON.origin`. It then holds a passkey for unlock. Today the code is typed into the page and never crosses an intent. → **F1 (MAJOR)**.
+- Passkeys in the TWA: the TWA is Chrome, with the real origin `https://<rp_id>`. WebAuthn and the Google Password Manager provider are the same as in Chrome, so `rp_id` and the server work unchanged, and `android:apk-key-hash` loses its only consumer (the native app). PASS.
+- `handle_all_urls` gives the signing key no more than full-screen display of the real site; `get_login_creds` (a native passkey trust anchor) goes away. This lowers the trust of the key. PASS.
 
-### Pillar 2 — PAM deadline & concurrency
-- Not touched (web asset only). PASS, N/A.
+### Pillar 2 — PAM deadline and concurrency
+- No change to `crates/pam`, the daemon IPC or a PAM path. N/A. The new `soos-remote phone` subcommand is a CLI path with no network call (§3.5). PASS.
 
-### Pillar 3 — Panic safety & fail-closed (web equivalent: never hide the truth)
-- Scenario: `getContext("2d")` returns `null`, `Path2D`/`roundRect` throws on an old engine, or rAF stalls; the brand-blue cover stays over the status tile for good. Result: **FINDING F5 (MAJOR)**.
+### Pillar 3 — Panic safety and fail-closed
+- Heartbeat over Funnel with the PC off: Funnel ingress forwards the TCP/TLS stream to the node, and TLS ends on the node. An offline node therefore gives a connect or TLS failure, never an HTTP status, so "any status = reachable" raises no false "reachable". This assumes TLS is validated against system CAs with no redirects, so a captive portal cannot produce a status. The spec should say so explicitly. With the PC up and soos-remote down, `tailscale serve` answers `502`; that becomes "reachable", unlike today. → **F7 (MINOR)**.
+- Phone without network: two failures raise "PC unreachable". This is the accepted risk of the 2026-10-17 amendment, which the spec drops silently. → F7.
 
 ### Pillar 4 — Dependencies
-- No library, CDN, polyfill or `blob:`; Path2D with SVG data and `roundRect` are Baseline widely available by 2026-12 (ADR 2026-10-13 floor). PASS, provided F5 feature detection.
+- android-browser-helper (Apache-2.0) is a new Maven dependency. To the evaluator's knowledge it pulls only androidx.browser and androidx.core, with no Play Services; the dependency report must confirm this. It also needs a new trust-on-first-use bootstrap of `verification-metadata.xml` (ADR 2026-10-13 (6)), which the spec omits. A Rust QR crate with no default features, checked by `cargo deny`: fine (`qrcode` or `qrcodegen`, both MIT/Apache). → **F8 (MINOR)**.
 
 ### Pillar 5 — Data confidentiality
-- The reveal reads no frame, writes no storage, makes no request. The plan's "no network, no storage" checks hold if F8 adds them for `reveal.js`. PASS with F8.
+- The code in the URL fragment never reaches a server, and `history.replaceState` drops it from the page. Chrome's history may still keep the first entry (not verified). The risk is low: one use, 300 s, 3 attempts, tailnet only. The real exposure is the intent channel (F1).
 
 ### Pillar 6 — Test integrity
-- The planned tests pass against a one-second CSS-like fade (owner decision 4 violated). Five pinned contracts fail or silently stop covering the new file; the migration list names a tour migration that does not exist and misses RPW-S3, RXB-S8, the fixture allow-list and RMC-S8. Result: **FINDINGS F6, F7, F8 (MAJOR)**.
-- Step 13 (Q2): glint round `.stat-tile` and sweep across `#state`, drawn on the overlay canvas from live `getBoundingClientRect()`; nothing is written to the app. Acceptable, with F8's "writes no app state" invariant and a sweep alpha that never hides the state word.
+- The spec retires four invariant files with an owner approval. That part is fine. But it changes many other existing tests and contracts without listing them (`crates/remote/tests/android_app_tests.rs`, 30 tests; GUI tests; `readme_contract`; `remote_tour_contract`; `setup_deps_contract` SDP1; `setup_render_tests`). Tester-agent "Contract Migration" requires each one to be listed. → **F5 (MAJOR)**.
+- Power of the planned tests: "manifest components exactly the list of 3.1" would fail against a *correct* app that needs `<queries>` or a delegation service (F8). As written it is a test that blocks the right implementation.
 
 ## 4. Findings
 
-1. **[MAJOR] F1 — Wrong load order; the app paints before the cover** (spec line 151; `index.html:118`). A `defer` script runs after parsing, so after the classic `app.js`. The browser can paint the app, "Connecting" included, before the splash appears. *Required revision*: load `reveal.js` as a classic script, `<script src="reveal.js"></script>`, as the **first child of `<body>`**. The preload scanner still fetches `app.js` and `style.css` in parallel. It creates the overlay synchronously before the body content is parsed, and the `app.js` tag stays byte-identical (the `capture_page` marker in `tests/fixtures/mod.rs:366` still matches). Pin that exact order in the S49 migration. Otherwise, specify and test a "late start" rule: no reveal at all if it would start after the first paint.
+1. **[MAJOR] F1 — The `soos://pair` QR is unreliable and exposes the enrollment code to other apps.**
+   *Evidence*: the Google Lens / Pixel camera QR flow offers "open" for http(s) URLs. For custom schemes, results vary by camera app (the evaluator is not certain of every OEM; Lens often shows the text only). An implicit `soos://` intent can be claimed by any installed app, and the registration accepts `none` attestation from any client on the tailnet (`webauthn.rs:357`).
+   *Fix*: use **one** QR that encodes `https://<rp_id>/#enroll=<code>`. Every camera opens it in Chrome, and the passkey is created there; Chrome and the TWA share the provider. In tailnet mode, the page then offers "Open in the soos app": `intent://pair?origin=<location.origin>#Intent;scheme=soos;package=org.soos.remote;S.browser_fallback_url=<APK URL>;end`. This link names the package explicitly, carries **no code**, and falls back to the APK download. The `pair` deep link carries only the origin. The separate APK QR becomes optional (print the URL as text). Update ADR (5), §3.1, §3.5 and ATW3/ATW6.
 
-2. **[MAJOR] F2 — The skipping gesture leaks to the app** (spec line 158-159; `app.js:1060`, `:3001`, `:3071`, `:2949`). *Required revision*:
-   - **Pointer**: register the listeners at window **capture** phase with `{ passive: false }` and call `preventDefault()` and `stopImmediatePropagation()`. `pointerdown` ends the animation at once (canvas cleared, inline styles restored). The now-transparent overlay stays in place and keeps swallowing `pointerup`, `mousedown`/`mouseup`, `touchend` and `click` until the gesture's `click` arrives, or 600 ms after `pointerup`/`pointercancel`, then removes itself. Give the overlay `touch-action: none`.
-   - **Keys**: listen at window capture and stop `keydown` and `keyup` until the skipping key is released, so the tour is not closed and marked seen, Escape does not leave the camera, and Space/Enter do not activate a focused button. Bare modifiers do not skip, as in PR 2 N5.
-   - **Tests**: Playwright clicks and taps (`hasTouch` project or `page.touchscreen.tap`, WebKit included) at the centre of an enabled `#lock` in the `unlocked` scene: the reveal is skipped, no `POST /api/lock` is sent, and `#lock` is not `.is-pending`. Escape with the tour open: the reveal is skipped, the tour stays visible and `localStorage` is unchanged.
+2. **[MAJOR] F2 — Silent re-pairing.** Any page or app can replace the stored origin through the deep link (Scenario A).
+   *Fix*: `PairActivity` always shows the host and stores it only after an explicit tap. With an origin already stored, it says "Replace <old host> with <new host>?". Add a JVM test: a link with no confirmation stores nothing.
 
-3. **[MAJOR] F3 — "One inline `<svg>` without element ids" cannot copy V17** (spec line 152; prototype lines 146-190, 337-393). The V17 fills, sheens and masks use `<clipPath>`, `<mask>` and `<linearGradient>` referenced by `url(#id)`, and the prototype builds that markup with `innerHTML`. *Required revision*: canvas only, with no SVG. Build `Path2D` from the union contours of `crates/brand-reveal/src/geometry.rs` (`WORDMARK_CONTOURS`, `STAR_CONTOURS`), use `clip()` + `createLinearGradient` for the sheens and dashes or polylines for the traced fronts and trails (the PR 2 decisions on start points, meeting points, laser indices, trail step and ring sampling). If an SVG is kept, list every id it adds and migrate the id rules explicitly. Either way: no `innerHTML`, `createElementNS` only.
+3. **[MAJOR] F3 — The heartbeat switch (§3.3) is over-built and unreliable.**
+   *Evidence*: it adds `document.referrer` detection, `app.js` code, a second externally triggerable deep link (`soos://heartbeat`, which any page can fire) and a rename. Chrome sets `document.referrer = android-app://<package>/` only on the navigation that the TWA launch intent starts. A reload, a sign-in redirect or a later navigation loses it (spec R3 admits this).
+   *Fix*: drop §3.3. The opt-in becomes one checkbox on the pairing confirmation screen from F2 ("Alert me when the PC is unreachable"); checking it requests `POST_NOTIFICATIONS`. Turning it off uses Android's own per-app notification settings: the job checks `NotificationManager.areNotificationsEnabled()` and does nothing (no network) when they are off. This needs no `app.js` change, no second link and no detection. If detection is ever needed, use a launch-URL query parameter, not the referrer.
 
-4. **[MAJOR] F4 — Step 12 on the web DOM is under-specified and breaks existing rules** (spec line 155-156; `style.css:384-390,1193-1195,1092-1095`; `index.html:47-68`; `Docs/UI_MOTION.md` section 6 note). *Required revision*:
-   - **Perspective per block, not on an ancestor**: `transform-origin` = viewport centre relative to the block; `transform: perspective(1500px) translate(dx,dy) translateZ(-90k) rotateX(..) rotateY(..) translate(-dx,-dy)`. No `perspective`, `transform-style`, `will-change` or `filter` on any ancestor: they would make it the containing block of the fixed camera stage, and a parent `perspective` does not reach `.stat-tile`, a grandchild of `main`.
-   - **Transitions**: inline `transition: none` while a block is tilted. On end or skip, clear `transform` first, force a style flush, then clear `transition`, so the return is instant, not a 260 ms animation.
-   - **Block list**: an exact selector list, snapshotted at 6.85 s: `.tour`, `section.status > .stat-tile`, `section.status > .card`, `main.page > .card:not([hidden])`, restricted to blocks that intersect the viewport. Cards shown after the snapshot keep their `@starting-style` entry untouched. State whether the header band is tilted.
-   - **Portrait normalisation**: `ox/(innerWidth/2)` and `oy/(innerHeight/2)` clamped to [-1, 1]; `d` clamped so every block is flat by 8.6 s on an 844 px-tall phone.
-   - **Test**: after the end and after a skip, every block's inline `style` is empty and its computed `transform` is `none`.
+4. **[MAJOR] F4 — The release path conflicts with ADR 2026-12-09 and RLW7, and has the owner sign an artifact they did not reproduce.**
+   *Evidence*: ADR 2026-12-09 (5) has the draft job upload exactly the two tarballs and `SHA256SUMS`. RLW7 forbids `upload-artifact` and `gh release upload`, and compares two builds through `BUILD_SUMS`. Building the APK there needs a JDK, the SDK and Gradle (which executes downloaded plugins) inside the `environment: release` job that holds `contents: write`. The new ADR does not say it amends 2026-12-09 (5). In the 2026-12-09 flow, the owner signs only what they rebuilt locally.
+   *Fix (recommended, simplest)*: leave `release.yml` unchanged. `android.yml` builds the unsigned release APK twice and compares the hashes (reproducibility proof) on every Android PR and on `v*` tags. At release time the owner builds it locally (`scripts/android_build.sh release`, `devShells.android` on NixOS), checks that the hash equals CI's, signs it with `apksigner` and attaches it to the draft under a **fixed name** (for example `soos-remote.apk`). The APK v2/v3 signature authenticates the file, so no `SHA256SUMS` entry is needed. Document this in `Docs/RELEASING.md`. *Alternative*: keep CI in `release.yml`, but then the ADR must state that it amends 2026-12-09 (5), and RLW7 must be migrated and listed.
 
-5. **[MAJOR] F5 — No fail-safe for a stuck overlay** (truth first, section 12.1). *Required revision*:
-   - **Before creating anything**: feature-detect `getContext("2d") !== null`, `Path2D` and `roundRect`. On failure, create nothing.
-   - **During the run**: wrap each frame in `try`/`catch`; a throw tears the overlay down. Add a 12 s hard cap through `setTimeout`, independent of rAF (parity with `REVEAL_HARD_CAP_S`).
-   - **Time source**: rAF timestamps or `performance.now()` only, never `Date` (both benches freeze `Date`), with a stated per-frame `dt` clamp.
-   - **Teardown**: cancel rAF and the timer, remove every listener, set the canvas to 0×0 and remove it, restore every inline style. No replay on `pageshow` with `persisted`.
-   - **Also skip on** `pagehide` and on a `prefers-reduced-motion` change during the run.
+5. **[MAJOR] F5 — The list of files and contracts touched is incomplete.**
+   The spec forgets these consumers. Each needs a PR assignment and, for tests, a justification:
+   - `crates/remote/tests/android_app_tests.rs` (30 tests on `[android]` and the apk-key-hash login) and the `webauthn.rs`/`config.rs` unit tests;
+   - `crates/gui/src/feature_control.rs:502-560` (`FunnelRequiredByAndroid`), `crates/gui/src/onboarding.rs:404-408`, `crates/gui/tests/remote_android_edit_tests.rs` (8 tests);
+   - `crates/remote/tests/setup_render_tests.rs`, `tests/fixtures/setup/remote_android.toml`;
+   - `tests/invariants/src/readme_contract.rs:867-874`;
+   - `remote_tour_contract.rs:123` (the "[android]" in the web tour's Internet-access step, `app.js:2724`) and `:1646-1663` ("native Android app" in §2k and walkthrough 222);
+   - `setup_deps_contract.rs` SDP1 (the `android` group);
+   - `scripts/android_build.sh` (permission allowlist: drop `USE_BIOMETRIC`/`USE_FINGERPRINT`; release mode);
+   - `.github/workflows/android.yml` (job name "Android (debug build)");
+   - `flake.nix` `devShells.android` and `Docs/NIXOS.md` §7 (keep or drop: decide);
+   - `Docs/PACKAGING_AND_PROVISIONING.md` lines 110, 118, 119, 137;
+   - `README.md` lines 56-57 and 339-352;
+   - `Docs/REMOTE_COMPANION.md` config table (line 2087) and route table (line 2139).
 
-6. **[MAJOR] F6 — The contract-migration list is inaccurate and incomplete** (spec lines 161-165). *Required revision*: replace it with this list. Each item keeps its original checks for `app.js`, `style.css` and `index.html`.
-   - **(a)** `remote_motion_contract.rs:210` `ASSET_FILES` 11→12, plus the messages at `:1931` and `:1936` (RMO-S12, `:1909`). The CSP, the 30 `ELEMENT_IDS`, the labels and the `<style`/` style=` checks stay. The "creates no element id" check (`:1969-1975`) is extended to `reveal.js`.
-   - **(b)** `remote_brand_contract.rs:344` and the literals at `:2432` and `:2435` (RMC-S54, `:2405`) 11→12, with an `include_bytes!` per file.
-   - **(c)** RMC-S49 `remote_brand_contract.rs:1934-1938`: exactly two scripts, `<script src="reveal.js"></script>` before `<script src="app.js"></script>`; every other S49 check unchanged.
-   - **(d)** RXB-S8 `remote_cross_browser_contract.rs:1256` 11→12, and `reveal.js` added to the scheme ban list at `:1257` (`http(s)://`, `importscripts`, `blob:`, `unsafe-inline`).
-   - **(e)** `tests/fixtures/mod.rs:316` `ASSET_NAMES` 11→12 and `readme_fixture_tests.rs:108` (test `:98`). Without it, the fixture server answers 404 for `reveal.js` in Playwright and the captures.
-   - **(f)** RPW-S3 `remote_playwright_contract.rs:62` `SPECS` 5→6, with the `reveal.spec.mjs` titles.
-   - **(g)** Extend to `reveal.js`, in the new module: the RMC-S8 bans `remote_companion_contract.rs:1073-1087` and the storage bans of `remote_tour_contract.rs:864,930,1040`.
-   - **(h)** No change to RMO-S6, RMO-S8, PTR-S9 or the camera ban: they read only `style.css` or `app.js` and must stay as they are. Remove "`remote_tour_contract` asset lists" and "RMO-S6 scope" from the migration list; there is nothing to migrate in either.
-   - **(i)** Additive Rust tests: `routes_tests.rs:47-60,122-`, `server_tests.rs:1416` and a Funnel-anonymous `GET`/`HEAD /reveal.js` like `android_assets_tests.rs:186`.
-   - **(j)** Docs: `Docs/REMOTE_COMPANION.md:1186` and `AI/ARCHITECTURE.md:454` say "eleven". Do **not** rewrite the 2026-10-13 ADR line: UIM-S1 (`ui_motion_spec_contract.rs:558`) pins "eleven-file asset set". Record the change in the 2026-12-07 ADR instead.
+6. **[MAJOR] F6 — The `[android]` semantics after the change are undecided.**
+   *Evidence*: under a TWA, `AndroidRequiresFunnel`/`AndroidRequiresRpId` protect nothing; a statement that cannot be fetched is harmless. Keeping them keeps the GUI refusal, the setup preflight refusal (`setup.sh:2514-2516`), the README and tour texts and their contracts. With a built-in default, assetlinks is served on every install, where today it answers `404` (a behaviour change for tests and docs). Removing the table outright breaks every existing file, because of `deny_unknown_fields`.
+   *Fix*: state the decision. Recommended: keep `[android]` only as an override, with its syntax checks, and **drop the `allow_funnel` requirement**. That deletes `FunnelRequiredByAndroid`, the onboarding note, the preflight refusal and the tour/README sentences. State the setup.sh behaviour for an existing table after the 300-line removal (dropped with the existing "not carried over" note, which is acceptable because the default covers the official APK). State that assetlinks is now always served when `rp_id` is set.
 
-7. **[MAJOR] F7 — No deterministic plan for the existing bench and the README captures** (`playwright.config.mjs:21-27`, `capture_readme_web.sh:43,176-199`). The reveal would run in all five existing specs: clicks are intercepted for 9.5 s (degradation "lock keeps working", tour) and keys are swallowed. The 4000 ms virtual-time screenshot would capture the reveal. *Required revision*, with no production hook:
-   - **Playwright**: set `reducedMotion: "reduce"` in `use` of `playwright.config.mjs`. `motion.spec.mjs` "full motion" already overrides it with `no-preference`; `reveal.spec.mjs` uses `no-preference`. Record this as a bench migration and pin it in RPW-S3.
-   - **README captures**: add `--force-prefers-reduced-motion` to both Chrome runs of `capture_readme_web.sh`, document it in `Docs/README_ASSETS.md`, and have `readme_assets_contract` check the flag.
+7. **[MINOR] F7 — Heartbeat facts.**
+   - The Funnel refusal is `403 login_required` (`server.rs:1621`), not `401`.
+   - State that a `502` from `tailscale serve` (soos-remote down) now counts as reachable, a deliberate change from `Heartbeat.kt` `classify`.
+   - Require TLS validation against system CAs with no redirect.
+   - Carry over the accepted risk of a false alarm when the phone has no network (2026-10-17 amendment).
+   The offline-Funnel case is correct: an offline node gives no HTTP status.
 
-8. **[MAJOR] F8 — The tests cannot detect a non-V17 or a state-writing reveal** (spec lines 166-169; owner decision 4, BRV11). *Required revision*: add these to `remote_brand_reveal_contract.rs`:
-   - every `WORDMARK_CONTOURS`/`STAR_CONTOURS` string of `crates/brand-reveal` appears verbatim in `reveal.js`;
-   - the timeline constants (9.5, 1.25, 6.4, 0.6, 0.9, 90, 1500, 40, 34, 5.5, 0.8, 26, 680/1120) appear verbatim;
-   - `reveal.js` has no `Date`, `fetch`, `XMLHttpRequest`, `EventSource`, `WebSocket`, `sendBeacon`, `import(`, storage, `textContent`, `classList`, `.hidden`, `.disabled`, `data-state`, `setAttribute("style"` or `cssText`, and no `setAttribute` on nodes it did not create.
+8. **[MINOR] F8 — Decide the launcher library now and make the manifest contract match reality.**
+   - Use android-browser-helper's `LauncherActivity`, subclassed only to override `getLaunchingUrl()` with the stored origin. That subclass is about 20 lines and gets provider choice, the Custom Tab / browser fallback and the splash screen for free. Plain androidx.browser has `TrustedWebActivityIntentBuilder` but not `TwaLauncher`'s fallback logic, so using it means rewriting that.
+   - The manifest needs `<queries><intent><action android:name="android.support.customtabs.action.CustomTabsService"/></intent></queries>` (package visibility, API 30+).
+   - Web Push inside a TWA may be delegated to the app through a `TrustedWebActivityService` (android-browser-helper `DelegationService`). The evaluator is unsure whether Chrome falls back to its own site permission when the app has none. PR 2 must test Web Push in the TWA on Android 13+, and the "exact components" contract must allow that service if it is needed.
+   - To the evaluator's knowledge, Chrome verifies only the site→app statement, through Google's Digital Asset Links API. A runtime-chosen origin therefore needs no `asset_statements` entry in the app, and §3.2 is correct. Confirm on a device.
+   - Plan the TOFU re-bootstrap of `verification-metadata.xml`.
 
-   Add these Playwright tests on the three engines:
-   - the overlay is present at about 1 s and gone within 12 s under `page.clock.setFixedTime`;
-   - `#state` shows the scene's real state while the overlay is up;
-   - a key skips;
-   - under `reduce`, a `MutationObserver` installed by an init script sees no node added by `reveal.js`;
-   - no console error.
+9. **[MINOR] F9 — `minSdk`.** `minSdk = 34` was justified only by Credential Manager (ADR 2026-10-13 A-2). The spec must state the new value: a TWA works far lower, and a lower value reaches more phones.
 
-9. **[MINOR] F9 — Theme and viewport.** The splash colour comes from `matchMedia("(prefers-color-scheme: dark)")` (`#101820`, else `#0047BB`), as `style.css:185` does. The overlay is `position: fixed; inset: 0`, so it covers the safe areas under `viewport-fit=cover` (`index.html:5`). Re-lay out on `resize`, which covers orientation changes and the iOS toolbar.
-10. **[MINOR] F10 — Canvas budget.** Cap the DPR at 2 and the backing store at about 4 MP (a 4K desktop at DPR 2 is 33 MP). The prototype uses two canvases (cover `source-over`, trails `lighter` over transparent). If they become one, state the draw order, or the trails will add onto the blue cover.
-11. **[MINOR] F11 — Overlay stacking and addressability.** Use a `z-index` above the camera stage (`style.css:1095`, 100). Allow a fixed class name (no id, no `style.css` rule) so tests can find the overlay rather than the camera canvas.
-12. **[MINOR] F12 — State that `style.css` and `index.html` gain nothing but the script tag.** All overlay styling goes through CSSOM property writes (`el.style.x = …`, `setProperty`). `setAttribute("style")` and `style=` are blocked by `style-src 'self'` and would fail silently.
-13. **[MINOR] F13 — Wheel and trackpad scrolling** during the reveal scroll the page under the cover: either skip on `wheel`, or state that block rects are read every frame.
+10. **[MINOR] F10 — Enrollment timing and Funnel landing.**
+    - The code lives 300 s with 3 attempts (`lib.rs:282-284`), but §3.5 prints it next to the APK QR, before the APK download, the "unknown sources" prompt and the install. Print the pairing QR only after a key press (or as `phone --pair`), or adopt F1, where the APK step comes first.
+    - A `#enroll=` landing over Funnel (Tailscale off) shows nothing (`app.js:541`). The page must say "Turn Tailscale on to add this phone".
+
+11. **[MINOR] F11 — Reproducibility details.**
+    - Give the versionCode formula (for example `major*10000 + minor*100 + patch`): it must be monotonic, or a sideloaded update is refused.
+    - `SOURCE_DATE_EPOCH` is not, to the evaluator's knowledge, read by AGP; reproducibility comes from AGP's deterministic packaging, so do not claim it.
+    - Decide on the AGP `META-INF/version-control-info.textproto` (deterministic per commit, or `vcsInfo.include = false`) and on the baseline profile.
+    - The proof is two CI builds compared (F4).
+    - Pin the release asset name for `releases/latest/download/<name>`.
+
+12. **[MINOR] F12 — Housekeeping.**
+    - ROR12 "re-pointed to `app.js`" is redundant: the JS half already asserts it, so simply drop the Kotlin half.
+    - Epic #735 says that PR 1 retires the invariants, while the spec (correctly) moves that to PR 2; align the epic.
+    - #735 has no `AI/BACKLOG.md` entry.
+    - `Docs/REMOTE_COMPANION.md` has two "2j" sections (lines 1304, 1382); the rewrite should renumber the Android one.
 
 ## 5. Verdict
 VALIDATION_VERDICT: REVISION_REQUIRED
 
----
-
-# Round 2 — revision 2 of section 3 (subsections 3.1–3.8)
-- **Date**: 2026-12-09, base `6d75eb6`, worktree `feat/remote-brand-reveal`.
-
-## R2.1 Status of the round 1 findings
-
-| F | Status | Evidence (spec section 3 / code) |
-|---|---|---|
-| F1 load order | **Closed** | 3.1: classic `<script src="reveal.js"></script>` first child of `<body>` (`index.html:17`); `app.js` tag unchanged, so the fixture marker `tests/fixtures/mod.rs:357` (`CAPTURE_APP_SCRIPT_MARKER`) still matches once. `document.body`, `matchMedia`, `innerWidth` and `devicePixelRatio` are all available to a parser-blocking script in `<body>`. |
-| F2 gesture leak | **Closed** (notes N2, N3) | 3.2: window capture listeners, `preventDefault` + `stopImmediatePropagation`, canvas kept until the gesture's `click`/`keyup`; Playwright cases for `#lock` and the tour in 3.8. |
-| F3 SVG ids | **Closed** | 3.1: canvas only, `Path2D`, `clip()`, `createLinearGradient`; no SVG/`innerHTML`/id (also keeps RXB-S8's `http://` ban satisfiable: no SVG namespace string). |
-| F4 step 12 | **Mostly closed** (note N1) | 3.3: no ancestor perspective, inline `transition: none`, clear transform → reflow → clear transition, snapshot at 6.85 s, angles clamped to 11°/9° (prototype `:932`). Pivot and exact selector list left loose. |
-| F5 fail-safe | **Closed** (note N4) | 3.4: feature detection, per-frame `try`/`catch`, 12 s `setTimeout` cap (parity `REVEAL_HARD_CAP_S`), rAF/`performance.now()` only, `pagehide`/`visibilitychange`/reduce change skip, full teardown. |
-| F6 migrations | **Closed** (note N5) | 3.7 rows match the code: RMO-S12 (`remote_motion_contract.rs:210,1931,1936`), RMC-S49 (`remote_brand_contract.rs:1934-1938`), RMC-S54 (`:344,2432,2438`), RXB-S8 (`remote_cross_browser_contract.rs:1256-1257`), fixture `mod.rs:316` + `readme_fixture_tests.rs:108`, RPW-S3, RMC-S8 and storage bans; RMO-S8/PTR-S9/camera bans and the UIM-S1-pinned ADR line correctly left alone. |
-| F7 determinism | **Closed** (note N6) | 3.6: global `reducedMotion: "reduce"`; no existing spec other than `motion.spec.mjs` reads motion (grep of `cards`, `degradation`, `signin`, `tour` specs and `fixtures.mjs`: no `animation`/`transition`/`reduce`), and `motion.spec.mjs:23,34` already sets both values explicitly. Its full-motion case only reads computed styles of `#state`/`#lock` (no click), so the running reveal does not break it. `--force-prefers-reduced-motion` is a Chromium content switch, honoured by `--headless=new`. |
-| F8 test power | **Closed** | 3.8: contour strings and timeline constants verbatim (a simplified fade fails), state truth under cover, `#lock` tap/click, tour Escape, MutationObserver under reduce, no inline style left, no console error. |
-| F9 theme/viewport | **Closed** | 3.1: `#0047BB`/`#101820`, `inset: 0`, re-layout on `resize`. |
-| F10 canvas budget | **Closed** | 3.1: DPR ≤ 2, about 4 MP, single canvas with a stated draw order (trails drawn after the cover with the star window cut out). |
-| F11 stacking | **Closed** | 3.1: class `brand-reveal`, no id, `z-index` > 100. The only `z-index` in `style.css` is `:1095` (camera stage); `.tour` is a plain section, not a top-layer `<dialog>`. The only View Transition (`app.js:1941-1960`) is started by a user camera action, which the capture listeners swallow during the reveal, so the top-layer `::view-transition` cannot overlap it. |
-| F12 CSSOM only | **Closed** | 3.1 and 3.4: no `setAttribute('style')`, no `cssText`; `style.css` unchanged. |
-| F13 wheel | **Closed** | 3.2: `wheel` skips. |
-
-## R2.2 New findings (none blocking; binding notes for tester and developer)
-
-1. **N1 [MINOR] Step 12 pivot and block list** (spec 3.3; prototype `:31,932`). V17 tilts every block about one shared vanishing point (`perspective-origin` at the stage centre). `transform: perspective(1500px) …` on each block puts the vanishing point at the block's own centre, so the blocks do not converge. *Rule*: set the block's inline `transform-origin` to the viewport centre expressed in the block's coordinates (restored at teardown), or use the `translate(dx,dy) … translate(-dx,-dy)` sandwich of round 1 F4. Use the exact list `section.status > .stat-tile`, `section.status > .card`, `main.page > .card:not([hidden])`, `.tour:not([hidden])` that intersect the viewport. The header band is not tilted. The depth is `BLOCK_DEPTH_PX * k` with `BLOCK_DISTANCE_SCALE`. Test: at the end and after a skip, every listed block has an empty inline `style` and computed `transform: none`.
-2. **N2 [MINOR] Passive defaults** (spec 3.2). A `touchstart`/`wheel` listener on `window` is passive by default, so `preventDefault()` is silently ignored. *Rule*: register every capture listener with `{ capture: true, passive: false }`. Do not `preventDefault` a `keydown` that carries Ctrl, Meta or Alt, so browser shortcuts (reload, tab close) keep working. It still skips.
-3. **N3 [MINOR] End of the swallow phase** (spec 3.2). Define the end for every skip kind. Pointer: the `click`, or 600 ms after `pointerup` **or `pointercancel`**. Key: the matching `keyup`, or 600 ms after it. `wheel`, `visibilitychange`, `pagehide`, a reduce change, an exception and the hard cap remove at once. Without the `pointercancel` rule, a cancelled iOS touch keeps a transparent, input-eating layer until the 12 s cap.
-4. **N4 [MINOR] Lifetime edges** (spec 3.4). (a) Create nothing when `document.visibilityState === "hidden"` at start (a background-tab load would otherwise show a frozen cover on return). (b) Clamp the per-frame `dt` to `MAX_STEP_S` (0.05 s, `timeline.rs:30`), as round 1 F5 asked. (c) Wrap the whole IIFE, setup included, in `try`/`catch` with teardown. (d) The script runs once, so a bfcache restore replays nothing: state it in `Docs/UI_MOTION.md` section 12.
-5. **N5 [MINOR] Documentation rows missing from 3.7**: `Docs/REMOTE_COMPANION.md:1186` and `AI/ARCHITECTURE.md:454` ("eleven"), the doc comments `remote_motion_contract.rs:209,1906` ("motion hooks live in style.css and app.js only"), `remote_brand_contract.rs:20,2402`, and the matrix text of RMO12/RXB8/RAC8 (`AI/VERIFICATION_MATRIX.md:3038,2317,2613`). The additive Rust tests of round 1 F6(i) also belong in the list: `routes_tests`, `server_tests`, and an anonymous Funnel `GET`/`HEAD /reveal.js`.
-6. **N6 [MINOR] Bench and capture pins** (spec 3.6). Pin `reducedMotion: "reduce"` in the RPW-S3 config needles (`remote_playwright_contract.rs:430-446`). The touch case uses `test.use({ hasTouch: true })` inside `reveal.spec.mjs`, not a fourth project: RPW-S3 pins the three projects. The "gone within 12 s" assertion needs an explicit timeout of at least 13 s (the default `expect` timeout is 5 s, the test timeout 30 s). Under `page.clock.setFixedTime`, rAF and `setTimeout` keep running in real time. After adding the flag, rerun `capture_readme_web.sh` and update `screenshots/MANIFEST.toml` if any PNG changes (Docs/README_ASSETS.md: SHA-256, byte-identical reruns). Chromium was not available on this host to confirm the switch: the developer confirms it on the capture host, for example with a throw-away probe page.
-7. **N7 [MINOR] Verbatim parity check**: compare the Rust literals after normalisation (`9.5_f32`/`9.5`, `1752.0 / 2000.0`, `680.0 / 1120.0`). Compare the contour strings with the Rust string continuations (`\` + newline) removed, so that formatting alone cannot fail the check or let a wrong value through.
-
-## R2.3 Pillars (delta)
-- Pillar 1: the only new attack surface is a public static asset under the unchanged CSP. Leaked-gesture scenarios (iOS follow-up click on Lock now, Escape marking the tour as seen, Space/Enter on a focused button) are closed by 3.2 together with N2 and N3. PASS.
-- Pillar 3 (truth first): a stuck overlay is bounded by the feature detection, the per-frame catch, the 12 s cap and the N3/N4 edges. PASS.
-- Pillar 6: every migration rewrites a count or a list and keeps the original checks. No test is weakened. PASS.
-
-## R2.4 Verdict
-All of F1–F13 are closed with rules that can be implemented and tested. N1–N7 are binding notes for the tester and the developer, not blockers.
-
-VALIDATION_VERDICT: APPROVED
+The direction (TWA plus heartbeat, prebuilt APK, `handle_all_urls`, removing the apk-key-hash origin) is sound. Six MAJOR findings need a spec revision first:
+- F1, F2: pairing security and reliability;
+- F3: an over-built heartbeat switch;
+- F4: a release path that contradicts ADR 2026-12-09 and RLW7;
+- F5: an incomplete migration list;
+- F6: undecided `[android]` semantics.
