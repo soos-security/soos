@@ -121,8 +121,9 @@ tests compile and fail on their assertions against the old siren (finding 3).
 
 Dependency of an unchanged test (finding 4): `test_rng_tone_peak_bounded_and_never_clips` reads 45
 chunks (4.5 s); it passes because the first alarm 2 cycle (3.69 to 5.08 s) holds chords at 0.967 of the
-period peak (measured by the plan evaluator). Alarm 1 alone peaks at 0.58 of the period peak: alarm 1 is
-quieter than the chords, as in the owner preview, which was normalised the same way.
+period peak (measured by the plan evaluator). Since the per-alarm normalisation (section 3), each alarm
+reaches the full peak on its own scale, so the window also holds alarm 1 at the full peak; the owner
+previews used one shared scale, where alarm 1 peaked at 0.58 of the chords.
 
 Loudness (finding 4): the owner previews were rendered at peak 0.2 to 0.3 for headphone safety; the ring
 keeps `TONE_PEAK` 0.89 on purpose (the ring volume is set by the phone's slider).
