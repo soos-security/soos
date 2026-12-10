@@ -3710,3 +3710,16 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | PSD1 | Boot time within the budget (including exactly the budget) keeps the verdict | `crates/pam/tests/suspend_deadline_tests.rs` (`test_561_boot_time_within_the_budget_is_accepted`) | ✅ Verified |
 | PSD2 | More boot time than the budget (a suspend during the exchange) refuses the verdict with `IpcError::Timeout` | `crates/pam/tests/suspend_deadline_tests.rs` (`test_561_a_suspend_longer_than_the_budget_refuses_the_verdict`) | ✅ Verified |
 | PSD3 | An unreadable (0) or backwards boot clock fails closed; the exchange checks the boot clock before freshness and before returning a verdict | `crates/pam/tests/suspend_deadline_tests.rs` (`test_561_unreadable_or_backwards_boot_clock_fails_closed`, `test_561_the_exchange_checks_boot_time_before_honouring_a_verdict`) | ✅ Verified |
+
+## Component: `android-twa` (GitHub #735, epic; ADR 2026-12-11 "Android App as a Trusted Web Activity Shell With a One-QR Install"; spec `AI/architect_spec_android_twa.md`; PR 1 `feat/android-twa-spec`, walkthrough 312)
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| ATW1 | The decision, spec and delivery plan are recorded (owner decisions D1–D4 of 2026-12-11) | `AI/DECISIONS.md`, `AI/architect_spec_android_twa.md` | ✅ Verified |
+| ATW2 | The app is a TWA shell plus the heartbeat module only: manifest permissions and components exactly as spec §3.1; no Compose, Credential Manager, WebView, Firebase or Play Services | PR 2 of #735 | ⬜ Pending (PR 2) |
+| ATW3 | Deep link `soos://pair` validates the origin and stores nothing on an invalid link; the TWA opens at `#enroll=<code>` | PR 2 of #735 | ⬜ Pending (PR 2) |
+| ATW4 | The heartbeat treats any HTTP response as reachable and notifies once after two failures | PR 2 of #735 | ⬜ Pending (PR 2) |
+| ATW5 | Digital Asset Links uses `handle_all_urls`; no `android:apk-key-hash` login origin remains | PR 2 of #735 | ⬜ Pending (PR 2) |
+| ATW6 | `soos-remote phone` prints the download and pairing QR codes and persists the code like `enroll-code`; refuses without `rp_id` | PR 3 of #735 | ⬜ Pending (PR 3) |
+| ATW7 | The release APK is reproducible and not debuggable; the draft release carries it unsigned; the `[android]` fingerprint has a built-in default | PR 4 of #735 | ⬜ Pending (PR 4) |
+| ATW8 | The install guide has three user steps and the dead Android scaffolding of `setup.sh` / `check_build_deps.sh` is gone | PR 4 of #735 | ⬜ Pending (PR 4) |
