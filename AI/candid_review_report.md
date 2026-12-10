@@ -2,41 +2,46 @@
 
 - **Date**: 2026-12-10
 - **Target Branch**: `fix/daemon-unsafe-guard`
-- **Base (merge-base)**: `10e3b34f`
-- **Reviewed-Diff-Fingerprint**: `a6890c48a8b9b970d39a1c66226700b82e7322b797e7f8bcf7fa7e5a15550ef8`
+- **Base (merge-base)**: `origin/main`
+- **Reviewed-Diff-Fingerprint**: `aa778686b63e2532d4c4b3ad3382ea2d24b0ec6cf9ca9ed4a0eeabe22bfd84c5`
 - **Audited Files**: AI/ARCHITECTURE.md, AI/VERIFICATION_MATRIX.md, AI/walkthroughs/301_daemon_unsafe_guard.md, crates/daemon/Cargo.toml, crates/daemon/src/lib.rs, crates/daemon/src/mlock.rs, tests/invariants/src/daemon_unsafe_contract.rs, tests/invariants/src/lib.rs
 
 ## 1. Executive Summary
-Closes GitHub #647 (XUNS-01): the daemon library root now denies `unsafe_code` with a single module-level allow on `mod mlock`; `mlockall`/`munlockall` move to the safe `nix::sys::mman` wrappers; a new invariant module pins the policy. The change is behavior-preserving and no existing test was touched. Only minor guard-robustness findings remain.
+Round 2 review (round 1 was APPROVED with two MINOR on the scan). The daemon library root now
+denies `unsafe_code` with a single module-level allow on `mod mlock`; `mlockall`/`munlockall` moved to
+the safe `nix` wrappers (same success semantics: `is_ok()` equals `== 0`). The strengthened DUS2 scan
+closes the round-1 gaps. No production behavior change beyond the wrapper swap. Gate commands pass.
 
-## 2. Test Changes (mechanical listing from step 3, with justification per change)
-- Test files in the patch: `tests/invariants/src/daemon_unsafe_contract.rs` (new) and `tests/invariants/src/lib.rs` (one `mod` line added).
-- Removed or changed assertions: none (the grep for removed `assert`/`#[test]` lines is empty).
+## 2. Test Changes (mechanical listing)
+- Test files touched: `tests/invariants/src/daemon_unsafe_contract.rs` (new), `tests/invariants/src/lib.rs` (+4 lines, module registration).
+- Removed or changed assertions: none (grep of `-` lines for assert/#[test]/proptest/should_panic is empty).
 - New escape hatches (`#[ignore]`, `should_panic`, tolerance): none.
-- Inline `mod tests` modules touched: none.
+- No existing test was modified, weakened or deleted.
 
 ## 3. Deep Reasoning Audit
 ### Logic & Architecture
-- `nix::sys::mman::mlockall(MCL_CURRENT | MCL_FUTURE).is_ok()` is equivalent to `libc::mlockall(..) == 0` (nix maps -1 to Err via errno). `munlockall` ignores its result, as before. PASS.
-- Only the slice `mlock`/`munlock` blocks stay `unsafe`, in a documented module. `deny` rather than `forbid` is required for the one exception. `main.rs` keeps `forbid`. No other `unsafe` exists in crates/daemon/src (grep). PASS.
-- Cargo: `mman` feature added to the existing workspace nix dependency; no new crate. PASS.
+Tried: does `deny` plus a module `allow` actually permit the two blocks in `mlock.rs` and nothing else? Yes (clippy `-D warnings` clean on lib and bins). Is `nix` `mlockall` semantics identical to libc (flags, return)? Yes. `munlockall` error is ignored, as before. PASS.
 ### PAM Concurrency & Deadlines
-Not touched (daemon only). PASS.
+No PAM crate change. PASS.
 ### Panic Safety & Fail-Closed
-No unwrap/expect added in production code; mlockall failure still yields `false` and the existing warn/health path. PASS.
+No `unwrap/expect` added in production; failure of `mlockall` still yields `false`. PASS.
 ### Test Integrity & Anti-Weakening
-Ran: soos-invariants `daemon_unsafe forbid_unsafe` (8 passed), hardening_tests and swap_protection_tests (5 and 6 passed), daemon clippy on lib and bins with -D warnings (clean). The `arithmetic_side_effects` error in crates/daemon/tests/status_memory_locked_tests.rs:69 under --all-targets is pre-existing and outside the diff. Weaknesses of the new guard are in the findings below. PASS with MINOR findings.
+Round-1 gaps: `unsafe extern`, `unsafe trait`, `#[unsafe(..)]`, `unsafe{` are all caught by the whole-word scan of every daemon source file (self-test pins it, `unsafe_code` identifiers are not false hits). `allow(unsafe_code`/`expect(unsafe_code` outside `lib.rs` is rejected; `lib.rs` is limited to exactly one `#[allow(unsafe_code` placed before `pub mod mlock;`; `forbid` stays allowed (camera_trust.rs has one). `mlock.rs` is pinned to exactly 2 `unsafe` tokens, both `unsafe {` with a directly preceding `SAFETY:` comment. DUS1/DUS2 would fail on previous main. PASS (see MINORs for residual evasions).
 ### Memory, Bounds & Secrets
-No change in allocation or logging; the mlock semantics are unchanged. PASS.
+No allocation or secret handling change. PASS.
 ### Supply Chain & Automation
-Only a nix feature flag; no deny.toml or CI change. PASS.
+Only a `nix` feature (`mman`) added; no new crate, lockfile unchanged. PASS.
 ### English-Only Policy
-All new text is English. PASS.
+All added text is English. PASS.
 
 ## 4. Detailed Findings & Action Items
-- **[MINOR]** `tests/invariants/src/daemon_unsafe_contract.rs:98-101` — DUS2 matches only the literal tokens `unsafe {`, `unsafe fn`, `unsafe impl`. `unsafe extern "C" {`, `unsafe trait`, `#[unsafe(no_mangle)]` and the unformatted `unsafe{` are not detected. The compiler `deny(unsafe_code)` still catches them unless an `allow` is added elsewhere, so the invariant alone is incomplete. Suggest a word-boundary scan for `unsafe` followed by anything other than a comment, or an additional check that `unsafe_code` is not named in an `allow`/`expect` attribute outside lib.rs.
-- **[MINOR]** `tests/invariants/src/daemon_unsafe_contract.rs:38-45` — `code()` cuts each line at the first `//`, which also cuts at `//` inside a string literal (for example a URL), and ignores `/* */` blocks. An `unsafe` after such a string on the same line is hidden. The effect is limited by the compiler lint.
-- **[SUGGESTION]** `tests/invariants/src/daemon_unsafe_contract.rs:98` — DUS2 also does not cover `crates/daemon/build.rs` (none exists today) or a new `src/bin/`; the walk of `src/` does include bins, so only build.rs is open.
+- **[MINOR]** `tests/invariants/src/daemon_unsafe_contract.rs:274-277` and `:230-234` — the lint-override check matches the literal `allow(unsafe_code` / `#[allow(unsafe_code`, so `#[allow(unused, unsafe_code)]`, a reordered list, or `allow(warnings)` on a module is not caught. Optional hardening: reject any `allow(`/`expect(` attribute whose argument list contains `unsafe_code`.
+- **[MINOR]** `tests/invariants/src/daemon_unsafe_contract.rs:188-196` — `code()` cuts at the first `//`, so a string literal containing `//` earlier on a line hides a following `unsafe`. Theoretical; a line-with-string-aware stripper or rustc's own `deny` (which already fails compilation) covers it.
+- **[SUGGESTION]** `#[path = "..."]` modules outside `crates/daemon/src` are not scanned; the compiler `deny(unsafe_code)` still catches them unless an allow is added in `lib.rs`, which DUS1 pins.
+
+None of these is exploitable without also passing the compiler lint and the exact-count check in DUS1.
 
 ## 5. Final Verdict
+Commands run: `cargo test -p soos-invariants -- daemon_unsafe forbid_unsafe` (10 passed), `cargo clippy -p soos-daemon ... --lib --bins -D warnings` (clean), `cargo test -p soos-daemon ... --test hardening_tests --test swap_protection_tests` (5 + 6 passed), `cargo fmt --check` (clean).
+
 **VERDICT: APPROVED**
