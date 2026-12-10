@@ -3618,7 +3618,7 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | BRN4 | The prefix list of the script equals `ALLOWED_BRANCH_PREFIXES` of `scripts/sync_issue.py` | `soos-invariants::branch_name_contract::test_brn4_script_and_sync_issue_list_the_same_prefixes` | ✅ Verified |
 | BRN5 | The required `PR Title (Conventional Commits)` job runs the script with the head ref, author and head repository passed only through `env:` (no expression inside a `run:` block); `save.sh` and `scripts/pr_loop.sh` run it on the current branch; `AGENTS.md`, `CONTRIBUTING.md` and `Docs/CI_CD_AND_SECURITY.md` name it and the Dependabot exemption | `soos-invariants::branch_name_contract::test_brn5_ci_and_local_tools_call_the_check` | ✅ Verified |
 
-## Component: `release-workflow` (GitHub #716, slice 2 of #361, no backlog id; ADR 2026-12-09 "Release Versioning, Changelog, SSH Release Signing and a Draft-Only Tag Workflow"; PR 1 `chore/release-workflow-adr`, walkthrough 297; PR 2 `chore/release-notes`, walkthrough 298)
+## Component: `release-workflow` (GitHub #716, slice 2 of #361, no backlog id; ADR 2026-12-09 "Release Versioning, Changelog, SSH Release Signing and a Draft-Only Tag Workflow"; PR 1 `chore/release-workflow-adr`, walkthrough 297; PR 2 `chore/release-notes`, walkthrough 298; PR 3 `chore/release-tag-workflow`, walkthrough 299)
 
 | # | Criterion | Test Method | Status |
 |---|---|---|---|
@@ -3626,10 +3626,43 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | RLW2 | `scripts/release_notes.sh` groups squash subjects by type (breaking from `!` or a `BREAKING CHANGE` footer), links pull requests, leaves empty groups out, suggests the next SemVer version (0.x and ≥ 1 rules, `ROOT` = workspace version), gives the same bytes for the same range, dates from TO-REF or `--date`, refuses bad refs, ranges and values (a missing workspace version exits 1 cleanly), prints hostile subjects inert, counts a breaking footer on any subject, replaces the non-English early subjects from `scripts/release_notes_subjects.tsv` (malformed table refused), and reads only git | `soos-invariants::release_notes_contract::test_rlw2_groups_links_and_is_byte_identical`, `soos-invariants::release_notes_contract::test_rlw2_suggests_the_next_semver_version`, `soos-invariants::release_notes_contract::test_rlw2_refuses_bad_input`, `soos-invariants::release_notes_contract::test_rlw2_reads_only_git_and_never_publishes`, `soos-invariants::release_notes_contract::test_rlw2_hostile_subjects_stay_inert_and_footers_always_count`, `soos-invariants::release_notes_contract::test_rlw2_missing_workspace_version_is_a_clean_failure`, `soos-invariants::release_notes_contract::test_rlw2_subject_replacements_keep_the_changelog_english` | ✅ Verified |
 | RLW3 | `CHANGELOG.md` exists; its newest version equals `[workspace.package] version`; every heading is `## [x.y.z] - YYYY-MM-DD`, only the newest may be `Unreleased` | `soos-invariants::release_notes_contract::test_rlw3_changelog_newest_version_is_the_workspace_version` | ✅ Verified |
 | RLW4 | The workspace version, PKGBUILD `pkgver`, RPM `Version:` and the newest `CHANGELOG.md` section agree, and `Docs/RELEASING.md` documents the script | `soos-invariants::release_notes_contract::test_rlw4_release_versions_agree` | ✅ Verified |
-| RLW5 | `release.yml` runs only on `v*` tags, pins actions by SHA, grants `contents: write` to the draft job only | PR 3 of #716 | ⬜ Pending (PR 3) |
-| RLW6 | `release.yml` refuses an unsigned tag, a tag signed by an unknown key, a commit outside `main` and a version mismatch | PR 3 of #716 | ⬜ Pending (PR 3) |
-| RLW7 | `release.yml` creates only a draft release, never signs, pushes or uploads an Actions artifact | PR 3 of #716 | ⬜ Pending (PR 3) |
-| RLW8 | Owner: SSH release key in `packaging/release_signers`, fingerprint in `README.md`, `v*` tag ruleset | Manual step by the owner (`Docs/RELEASING.md` §3 items 1 and 3) | ⬜ Pending (owner-only step) |
+| RLW5 | `release.yml` runs only on `v*` tags (no PR, branch, schedule or manual trigger), is read-only by default, grants `contents: write` to the draft job only, pins every action by SHA and never keeps checkout credentials | `soos-invariants::release_tag_workflow_contract::test_rlw5_triggers_only_on_version_tags_with_least_privilege` | ✅ Verified |
+| RLW6 | `scripts/release_verify_tag.sh` accepts a correct SSH-signed annotated tag and prints only its version; refuses a lightweight, unsigned or foreign-key tag, a missing signers file (fail closed), a commit off `main`, a version mismatch, an `Unreleased` changelog section and malformed names | `soos-invariants::release_tag_workflow_contract::test_rlw6_a_correct_signed_tag_passes_and_prints_the_version`, `soos-invariants::release_tag_workflow_contract::test_rlw6_refuses_unsigned_lightweight_foreign_and_unregistered_tags`, `soos-invariants::release_tag_workflow_contract::test_rlw6_refuses_off_main_mismatched_and_undated_releases`, `soos-invariants::release_tag_workflow_contract::test_rlw6_signers_are_read_from_the_main_tip_so_a_revocation_applies` | ✅ Verified |
+| RLW7 | `release.yml` verifies before building, rebuilds and compares `SHA256SUMS` in the draft job, creates only a draft (`--draft --verify-tag`), never signs, pushes, edits or uploads a release or an Actions artifact, uses no secret, hands the token to one step and keeps `${{ }}` out of `run:`; the docs describe it | `soos-invariants::release_tag_workflow_contract::test_rlw7_creates_only_a_draft_and_never_signs_or_uploads_artifacts`, `soos-invariants::release_tag_workflow_contract::test_rlw7_docs_describe_the_workflow`, `soos-invariants::release_tag_workflow_contract::test_rlw7_every_job_works_on_the_verified_commit_with_the_gate_from_main`, `soos-invariants::release_tag_workflow_contract::test_rlw7_release_notes_are_the_newest_changelog_section` | ✅ Verified |
+| RLW8 | Owner: SSH release key in `packaging/release_signers`, fingerprint in `README.md`, `v*` tag ruleset, required reviewer on the environment `release` | Manual step by the owner (`Docs/RELEASING.md` §3 items 1 and 3) | ⬜ Pending (owner-only step) |
+
+## Component: `docs-review-findings` (GitHub #495, #497, #546, #552, #586, #604; walkthrough 300)
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| DRF1 | `Docs/NETWORK_LOCK.md` §6 lists stopping the user-level companion, the passwordless power-off and the `49-polkit-pkla-compat.rules` ordering (#495) | `soos-invariants::docs_review_findings_contract::test_drf1_network_lock_lists_the_cheaper_offline_paths` | ✅ Verified |
+| DRF2 | README and the `test-pam` help describe a real authentication attempt, not a simulation (#497) | `soos-invariants::docs_review_findings_contract::test_drf2_test_pam_is_described_as_a_real_attempt` | ✅ Verified |
+| DRF3 | `Docs/DISTRIBUTION_DEPLOYMENT.md` and the Fedora profile README state that a face login hands no secret to systemd-homed, ecryptfs or gnome-keyring (#546) | `soos-invariants::docs_review_findings_contract::test_drf3_face_login_caveat_is_documented` | ✅ Verified |
+| DRF4 | `Docs/GUI_APPLICATION.md` states that `ColorImage` buffers and GPU textures with face frames cannot be zeroized (#552) | `soos-invariants::docs_review_findings_contract::test_drf4_gui_doc_states_the_unwiped_texture_residual` | ✅ Verified |
+| DRF5 | `Docs/REMOTE_COMPANION.md` and the Serve/Funnel guide of `scripts/setup.sh` say the Tailscale node name must be dedicated to the companion (#586) | `soos-invariants::docs_review_findings_contract::test_drf5_node_name_must_be_dedicated` | ✅ Verified |
+| DRF6 | `Docs/REMOTE_COMPANION.md` §2d states the offline-phone newest-summary residual instead of promising summed counts (#604, spec W-11) | `soos-invariants::docs_review_findings_contract::test_drf6_push_summary_residual_is_accepted_and_stated` | ✅ Verified |
+
+## Component: `ci-runner-pin` (GitHub #725; branch `fix/ci-i686-runner`, walkthrough 304)
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| CIR1 | The Clippy job, which installs `gcc-multilib` for the 32-bit type check, runs on `ubuntu-24.04`, never `ubuntu-latest` | `soos-invariants::ci_runner_contract::test_cir1_multilib_job_is_pinned_to_an_image_that_ships_it` | ✅ Verified |
+
+## Component: `daemon-unsafe-guard` (GitHub #647, review finding XUNS-01; branch `fix/daemon-unsafe-guard`, walkthrough 301)
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| DUS1 | The `soos_daemon` library root denies `unsafe_code` (and undocumented unsafe blocks) with exactly one module-level exception, `mod mlock`; `main.rs` keeps `forbid(unsafe_code)` | `soos-invariants::daemon_unsafe_contract::test_dus1_daemon_library_denies_unsafe_with_one_named_exception` | ✅ Verified |
+| DUS2 | No daemon source file outside `crates/daemon/src/mlock.rs` contains `unsafe` code; `mlock.rs` holds exactly the two slice `mlock`/`munlock` blocks, each with a `SAFETY:` comment; `mlockall`/`munlockall` use the safe `nix` wrappers | `soos-invariants::daemon_unsafe_contract::test_dus2_unsafe_appears_only_in_mlock_and_every_block_is_documented`, `crates/daemon/tests/hardening_tests.rs`, `crates/daemon/tests/swap_protection_tests.rs` | ✅ Verified |
+| DUS3 | `AI/ARCHITECTURE.md` names the daemon exception and its guard | `soos-invariants::daemon_unsafe_contract::test_dus3_architecture_names_the_daemon_exception` | ✅ Verified |
+
+## Component: `reason-disclosure` (GitHub #573, review finding PROT-01; branch `fix/reason-class-oracle`, walkthrough 302; ADR 2026-12-10 "Detailed Reason Class on the Wire for Root Peers Only")
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| RDS1 | The default disclosure is `RootOnly`; under it no non-root UID ever receives `PadFailed` (it becomes `ScoreBelowThreshold`) and every other reason is unchanged | `crates/daemon/tests/reason_disclosure_tests.rs` (`test_573_default_policy_is_root_only`, `test_573_non_root_peer_receives_a_pad_rejection_as_a_non_match`) | ✅ Verified |
+| RDS2 | Root peers and the `AllPeers` test policy keep every detailed reason | `crates/daemon/tests/reason_disclosure_tests.rs` (`test_573_root_peer_and_test_policy_keep_the_detail`) | ✅ Verified |
+| RDS3 | End to end, a PAD veto answered to a non-root peer under the production default reads `(Deny, ScoreBelowThreshold)`, the reply of a non-match | `crates/daemon/tests/pipeline_integration_tests.rs` (`test_573_non_root_peer_cannot_tell_a_pad_rejection_from_a_non_match`) | ✅ Verified |
 
 ## Component: `remote-session-cap` (GitHub #609, review finding RUNL-03; branch `fix/remote-session-cap`, walkthrough 303; ADR 2026-12-10 "soos-remote Session Listing Bounded by logind's Own Ceiling")
 

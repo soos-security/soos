@@ -53,7 +53,8 @@ pub enum Commands {
     /// Query daemon health, process status, and systemd unit state.
     Status(StatusArgs),
 
-    /// Simulate a PAM authentication cycle and benchmark latency.
+    /// Run a real authentication attempt through the daemon and benchmark latency (it uses the
+    /// camera and counts against the per-user rate limits; it is not a simulation).
     TestPam(TestPamArgs),
 
     /// Display and filter daemon journal logs with sensitive data redaction.
