@@ -18,7 +18,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -248,6 +248,36 @@ pub fn companion_state_command() -> (&'static str, Vec<String>) {
         "--property=SubState",
         REMOTE_UNIT,
     ])
+}
+
+/// `systemctl --user show --property=ActiveState --property=SubState
+/// --property=ExecMainStartTimestampMonotonic soos-remote.service`: whether the running process
+/// started after an unconfirmed `remote.toml` write (GitHub #549).
+pub fn companion_start_command() -> (&'static str, Vec<String>) {
+    user_systemctl(&[
+        "show",
+        "--property=ActiveState",
+        "--property=SubState",
+        "--property=ExecMainStartTimestampMonotonic",
+        REMOTE_UNIT,
+    ])
+}
+
+/// `ExecMainStartTimestampMonotonic=` of `systemctl show` output, in microseconds of
+/// `CLOCK_MONOTONIC`. Missing, empty, `0` (never started) or not a `u64` is `None`.
+pub fn parse_main_start_monotonic(text: &str) -> Option<u64> {
+    text.lines()
+        .find_map(|line| line.strip_prefix("ExecMainStartTimestampMonotonic="))
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|value| *value > 0)
+}
+
+/// `CLOCK_MONOTONIC` now in microseconds, the clock of systemd's `…Monotonic` timestamps.
+fn monotonic_now_us() -> Option<u64> {
+    let now = nix::time::clock_gettime(nix::time::ClockId::CLOCK_MONOTONIC).ok()?;
+    let secs = u64::try_from(now.tv_sec()).ok()?;
+    let micros = u64::try_from(now.tv_nsec()).ok()?.checked_div(1_000)?;
+    secs.checked_mul(1_000_000)?.checked_add(micros)
 }
 
 /// State of the companion unit as read by a [`RestartCheck`].
@@ -869,6 +899,9 @@ pub struct SystemFeatureExecutor {
     paths: FeaturePaths,
     runner: Arc<dyn ProgramRunner>,
     restart_check: Option<RestartCheck>,
+    /// `CLOCK_MONOTONIC` microseconds of a `remote.toml` write whose restart is not confirmed
+    /// (`u64::MAX` when the clock could not be read: only a stopped unit clears it).
+    unconfirmed_write: Mutex<Option<u64>>,
 }
 
 impl SystemFeatureExecutor {
@@ -880,6 +913,7 @@ impl SystemFeatureExecutor {
             paths,
             runner,
             restart_check: None,
+            unconfirmed_write: Mutex::new(None),
         }
     }
 
@@ -894,6 +928,57 @@ impl SystemFeatureExecutor {
     pub fn with_restart_check(mut self, check: RestartCheck) -> Self {
         self.restart_check = Some(check);
         self
+    }
+
+    fn unconfirmed_write(&self) -> Option<u64> {
+        *self
+            .unconfirmed_write
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set_unconfirmed_write(&self, value: Option<u64>) {
+        *self
+            .unconfirmed_write
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = value;
+    }
+
+    /// Whether no `soos-remote` process older than the write at `written` (monotonic
+    /// microseconds) can still run: the unit is stopped, failed or restarting automatically, or
+    /// its main process started after the write. A failed or unparsable read is `false`.
+    fn restarted_since(&self, written: u64) -> bool {
+        let (program, args) = companion_start_command();
+        let text = match self.runner.run(
+            program,
+            &args,
+            Some(USER_SYSTEMCTL_TIMEOUT),
+            MAX_UNIT_SHOW_BYTES,
+        ) {
+            Ok(out) if out.success => String::from_utf8_lossy(&out.stdout).into_owned(),
+            _ => return false,
+        };
+        match parse_companion_state(&text) {
+            CompanionState::Inactive | CompanionState::Failed | CompanionState::AutoRestart => true,
+            CompanionState::Running | CompanionState::Changing | CompanionState::Stopping => {
+                parse_main_start_monotonic(&text).is_some_and(|start| start > written)
+            }
+            CompanionState::Unknown => false,
+        }
+    }
+
+    /// [`probe_snapshot`], with the `remote.toml` keys reported as
+    /// [`RemoteConfigState::Unconfirmed`] while a write is not confirmed (GitHub #549).
+    fn probe(&self) -> FeatureSnapshot {
+        let mut snapshot = probe_snapshot(&self.paths, self.runner.as_ref());
+        if let Some(written) = self.unconfirmed_write() {
+            if self.restarted_since(written) {
+                self.set_unconfirmed_write(None);
+            } else if let RemoteConfigState::Keys(keys) = snapshot.remote_config {
+                snapshot.remote_config = RemoteConfigState::Unconfirmed(keys);
+            }
+        }
+        snapshot
     }
 
     /// One bounded state read; a failed call (error or non-zero exit) is `Unknown` and its
@@ -961,10 +1046,25 @@ impl SystemFeatureExecutor {
         let text = read_user_text(path)?.ok_or_else(|| "remote.toml does not exist".to_string())?;
         let edited =
             disable_remote_keys(&text, switch.keys_to_clear()).map_err(|e| e.to_string())?;
-        let Some(edited) = edited else {
-            return Ok(());
-        };
-        write_user_file_atomically(path, &edited)?;
+        match edited {
+            Some(edited) => {
+                write_user_file_atomically(path, &edited)?;
+                // From here until a confirmed restart, a running process may hold the old keys.
+                self.set_unconfirmed_write(Some(monotonic_now_us().unwrap_or(u64::MAX)));
+            }
+            // Already off, but an earlier write is unconfirmed: retry the restart (#549).
+            None if self.unconfirmed_write().is_some() => {}
+            None => return Ok(()),
+        }
+        let result = self.restart_after_write();
+        if result.is_ok() {
+            self.set_unconfirmed_write(None);
+        }
+        result
+    }
+
+    /// `try-restart` after a `remote.toml` write, confirmed with the [`RestartCheck`] if any.
+    fn restart_after_write(&self) -> Result<(), String> {
         let check = self.restart_check.map(RestartCheck::clamped);
         // `try-restart` restarts nothing when the unit is stopped, failed or stopping.
         let was_running = check.map(|c| {
@@ -1033,9 +1133,7 @@ impl SystemFeatureExecutor {
 impl FeatureExecutor for SystemFeatureExecutor {
     fn execute(&self, action: FeatureAction) -> FeatureOutcome {
         match action {
-            FeatureAction::Refresh => {
-                FeatureOutcome::Refreshed(probe_snapshot(&self.paths, self.runner.as_ref()))
-            }
+            FeatureAction::Refresh => FeatureOutcome::Refreshed(self.probe()),
             other => FeatureOutcome::Applied {
                 action: other,
                 result: self.apply(other),

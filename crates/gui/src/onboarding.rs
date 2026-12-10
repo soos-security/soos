@@ -277,6 +277,10 @@ pub enum RemoteConfigState {
     Invalid,
     /// The keys read from the file.
     Keys(RemoteKeys),
+    /// The keys read from the file, which the GUI edited, while a running `soos-remote` is not
+    /// confirmed to have restarted since that write: it may still hold the previous keys in
+    /// memory, so the rows show "Unknown" (GitHub #549, review finding GUI-04).
+    Unconfirmed(RemoteKeys),
 }
 
 /// Facts probed by [`crate::feature_control::probe_snapshot`]. `None` = unknown.
@@ -387,9 +391,9 @@ impl FeatureSnapshot {
                 }
                 match self.remote_config {
                     RemoteConfigState::Missing => FeatureState::NotInstalled,
-                    RemoteConfigState::Unknown | RemoteConfigState::Invalid => {
-                        FeatureState::Unknown
-                    }
+                    RemoteConfigState::Unknown
+                    | RemoteConfigState::Invalid
+                    | RemoteConfigState::Unconfirmed(_) => FeatureState::Unknown,
                     RemoteConfigState::Keys(keys) => match feature {
                         Feature::RemoteUnlock => bool_state(Some(keys.allow_unlock)),
                         Feature::InternetAccess => bool_state(Some(keys.allow_funnel)),
@@ -558,7 +562,12 @@ pub fn toggle_route(snapshot: &FeatureSnapshot, feature: Feature, turn_on: bool)
                     remote_prerequisites(switch)
                 ));
             }
-            let has_keys = matches!(snapshot.remote_config, RemoteConfigState::Keys(_));
+            // Unconfirmed keys route to the executor too: turning the switch off again retries
+            // the restart (GitHub #549).
+            let has_keys = matches!(
+                snapshot.remote_config,
+                RemoteConfigState::Keys(_) | RemoteConfigState::Unconfirmed(_)
+            );
             if snapshot.running_as_root || !has_keys {
                 ToggleRoute::Command(remote_key_command(switch.key(), false))
             } else {

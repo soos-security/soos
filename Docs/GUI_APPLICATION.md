@@ -317,6 +317,23 @@ the header band reopens it at any time on its overview page (every feature with 
   a fixed state word, never `systemctl` output. Bounds: at most `MAX_RESTART_CHECK_POLLS` (10)
   reads, `MAX_RESTART_CHECK_INTERVAL` (1 s) between them, each call within the 3 s user-manager
   deadline; the default worst case is 6.5 s including `try-restart`.
+- **Unconfirmed restart shows Unknown** (GitHub #549, review finding GUI-04): when the executor
+  writes a `remote.toml` edit it records the write time on `CLOCK_MONOTONIC`. A successful
+  restart (confirmed by the restart check when there is one, or a unit that was not running)
+  clears that mark; any "Saved, but …" error keeps it, because the old `soos-remote` process may
+  still hold the previous keys in memory. While the mark is set, every probe (the refresh after
+  the action, a reopened tour, the Refresh button) also reads `systemctl --user show
+  --property=ActiveState --property=SubState --property=ExecMainStartTimestampMonotonic
+  soos-remote.service` (3 s deadline, 1 KiB): the mark is cleared when the unit is inactive,
+  failed or in an automatic restart, or when its main process started after the write
+  (systemd's monotonic timestamps use the same `CLOCK_MONOTONIC`, so wall-clock steps do not
+  matter). Otherwise the keys are reported as `RemoteConfigState::Unconfirmed` and remote
+  unlock, Internet access, push alerts, camera view and offline alerts show "Unknown", never the
+  file value. Turning a marked switch off again runs `try-restart` (and its confirmation) even
+  though the file already says `false`. The mark lives in the executor: it survives closing and
+  reopening the tour, not a restart of `soos-gui`. The GUI still reads the `remote.toml`
+  resolved from its own `XDG_CONFIG_HOME`/`HOME`, as setup and `scripts/install_remote.sh` do;
+  the review's mismatched-environment scenario needs a hand-installed unit and is not handled.
 - **Motion**: no animation yet. The page content is keyed by `Tour::generation`, the hook the
   motion system of #358 / #377 will use; reduced-motion preferences are therefore respected.
 
