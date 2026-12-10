@@ -702,7 +702,10 @@ fn test_rng_slider_starts_at_the_default_volume() {
     let request = read("crates/ring/src/request.rs");
     let default = request
         .lines()
-        .find_map(|l| l.trim().strip_prefix("pub const DEFAULT_VOLUME_PERCENT: u8 = "))
+        .find_map(|l| {
+            l.trim()
+                .strip_prefix("pub const DEFAULT_VOLUME_PERCENT: u8 = ")
+        })
         .and_then(|rest| rest.strip_suffix(';'))
         .expect("DEFAULT_VOLUME_PERCENT is declared in crates/ring/src/request.rs");
     assert_eq!(default, "60", "the owner chose 60 % (GitHub #741)");
@@ -716,7 +719,9 @@ fn test_rng_slider_starts_at_the_default_volume() {
         "the slider starts at {default}: {slider}"
     );
     assert!(
-        index.contains(&format!("<span class=\"ring-volume-value\">{default}</span>")),
+        index.contains(&format!(
+            "<span class=\"ring-volume-value\">{default}</span>"
+        )),
         "the slider label shows {default}"
     );
 }
