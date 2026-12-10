@@ -76,11 +76,14 @@ pub fn open_and_validate_directory(
         )));
     }
 
+    // GitHub #513: anyone who can write the directory can rename the socket and serve
+    // `Allow` to pam_soos.so, so a group- or other-writable directory is refused unless the
+    // sticky bit stops other accounts from renaming or unlinking the daemon's socket.
     let mode = stat.st_mode;
-    if (mode & 0o002) != 0 {
+    if (mode & 0o022) != 0 && (mode & 0o1000) == 0 {
         return Err(DaemonError::SocketDirValidation(format!(
-            "Directory is world-writable (mode {:o}): '{}'",
-            mode & 0o777,
+            "Directory is group- or world-writable without the sticky bit (mode {:o}): '{}'",
+            mode & 0o7777,
             dir.display()
         )));
     }

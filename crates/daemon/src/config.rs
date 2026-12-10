@@ -800,6 +800,16 @@ impl DaemonConfig {
                     .into(),
             ));
         }
+        // GitHub #513: the socket directory owner is what keeps a non-root process from
+        // impersonating the daemon; only a test harness may skip the check.
+        if !self.socket.enforce_root_owner && !self.pipeline.use_mock_camera {
+            return Err(DaemonError::Config(
+                "[socket] enforce_root_owner = false is only accepted with [pipeline] \
+                 use_mock_camera = true (test harnesses); a production daemon always requires \
+                 a root-owned socket directory"
+                    .into(),
+            ));
+        }
         self.pipeline.validate()?;
         self.preview.validate()?;
         self.peer_limits
