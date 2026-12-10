@@ -14,6 +14,12 @@
 //! - **Bounded DQBUF wait** (#194): [`dqbuf_poll_timeout`] is clamped to 150-250 ms so that the
 //!   capture thread re-checks its shutdown flag at least that often (Criterion C9); consecutive
 //!   timeouts escalate to [`CameraError::Starved`] after [`MAX_STREAM_STALL`].
+//! - **Driver capture time** (GitHub #503): a frame is stamped with the driver's
+//!   `CLOCK_MONOTONIC` capture time when `V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC` is set
+//!   ([`driver_timestamp_ns`], [`frame_timestamp_ns`]), never later than its publication; a
+//!   buffer older than [`stale_buffer_age_ns`] (the backlog drained after a stall) is not
+//!   published, and a jump in the driver sequence ([`driver_sequence_jumped`]) publishes the
+//!   first fresh frame past the idle throttle so it replaces any backlog frame.
 
 use crate::config::CameraConfig;
 use crate::deep_grey::DeepGreyFormat;
@@ -46,6 +52,21 @@ pub const MAX_CONSECUTIVE_REJECTED_FRAMES: u32 = 30;
 /// Rate used when a configuration carries a zero frame rate (struct literal bypassing the
 /// builder clamp).
 const FALLBACK_FPS: u32 = 30;
+
+/// `V4L2_BUF_FLAG_TIMESTAMP_MASK`: the bits of `v4l2_buffer.flags` naming the timestamp clock.
+pub const V4L2_BUF_FLAG_TIMESTAMP_MASK: u32 = 0x0000_e000;
+/// `V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC`: the buffer timestamp was taken from `CLOCK_MONOTONIC`.
+pub const V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC: u32 = 0x0000_2000;
+/// Floor of [`stale_buffer_age_ns`]: a buffer whose driver capture time is at least this old at
+/// publication is never published (GitHub #503).
+pub const MIN_STALE_BUFFER_AGE: Duration = Duration::from_millis(250);
+/// Frame intervals of [`stale_buffer_age_ns`] at the configured rate (GitHub #503).
+pub const STALE_BUFFER_FRAME_INTERVALS: u64 = 4;
+/// Consecutive stale buffers after which the driver clock is distrusted for the rest of the
+/// stream (GitHub #503). A drained backlog is at most the 4 MMAP buffers, so a longer run means
+/// the driver stamps are not `CLOCK_MONOTONIC` despite the flag: the publication stamp is used
+/// instead of silently dropping every frame.
+pub const MAX_CONSECUTIVE_STALE_BUFFERS: u32 = 30;
 
 fn effective_fps(fps: u32) -> u32 {
     if fps == 0 {
@@ -473,6 +494,66 @@ pub struct BufferMeta {
     pub bytesused: u32,
     /// Whether `V4L2_BUF_FLAG_ERROR` is set.
     pub error_flag: bool,
+    /// Driver capture time in `CLOCK_MONOTONIC` nanoseconds, `Some` only when the driver set
+    /// `V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC` and the stamp is valid ([`driver_timestamp_ns`]);
+    /// `None` keeps the publication stamp (GitHub #503).
+    pub timestamp_ns: Option<u64>,
+    /// Driver frame counter (`v4l2_buffer.sequence`), used to detect frames the driver dropped
+    /// while every buffer was full ([`driver_sequence_jumped`]).
+    pub sequence: u32,
+}
+
+/// Returns whether `v4l2_buffer.flags` declares a `CLOCK_MONOTONIC` timestamp.
+#[must_use]
+pub fn timestamp_is_monotonic(flags: u32) -> bool {
+    flags & V4L2_BUF_FLAG_TIMESTAMP_MASK == V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC
+}
+
+/// Converts a driver buffer timestamp (`timeval`) to `CLOCK_MONOTONIC` nanoseconds.
+///
+/// `None` (untrusted, the publication stamp is kept) when the clock is not monotonic, the stamp
+/// is zero (not set by the driver), the microseconds are out of range or the value overflows.
+#[must_use]
+pub fn driver_timestamp_ns(monotonic: bool, sec: u64, usec: u64) -> Option<u64> {
+    if !monotonic || usec >= 1_000_000 || (sec == 0 && usec == 0) {
+        return None;
+    }
+    sec.checked_mul(1_000_000_000)?
+        .checked_add(usec.checked_mul(1_000)?)
+}
+
+/// Returns the timestamp of a published frame: the trusted driver capture time clamped to
+/// `[stream_start_ns, now_ns]`, or `now_ns` when there is none.
+///
+/// The result is never later than the publication clock (a frame cannot look fresher than its
+/// copy) and never earlier than the stream set-up (GitHub #331 stays true).
+#[must_use]
+pub fn frame_timestamp_ns(driver_ns: Option<u64>, stream_start_ns: u64, now_ns: u64) -> u64 {
+    driver_ns.map_or(now_ns, |driver| driver.max(stream_start_ns).min(now_ns))
+}
+
+/// Age (nanoseconds) from which a dequeued buffer is the backlog of a stall and is not
+/// published: [`STALE_BUFFER_FRAME_INTERVALS`] frame intervals at `fps`, at least
+/// [`MIN_STALE_BUFFER_AGE`].
+#[must_use]
+pub fn stale_buffer_age_ns(fps: u32) -> u64 {
+    let floor = u64::try_from(MIN_STALE_BUFFER_AGE.as_nanos()).unwrap_or(u64::MAX);
+    let intervals = 1_000_000_000u64
+        .checked_div(u64::from(effective_fps(fps)))
+        .unwrap_or(0)
+        .saturating_mul(STALE_BUFFER_FRAME_INTERVALS);
+    intervals.max(floor)
+}
+
+/// Returns whether the driver skipped at least one frame between two dequeued buffers
+/// (`current` more than one ahead of `previous`, modulo `u32` wrap-around). A repeated or
+/// backwards counter is not a jump.
+#[must_use]
+pub fn driver_sequence_jumped(previous: Option<u32>, current: u32) -> bool {
+    previous.is_some_and(|prev| {
+        let ahead = current.wrapping_sub(prev);
+        ahead > 1 && ahead < 1 << 31
+    })
 }
 
 /// Validates one dequeued buffer against the negotiated layout and returns the frame payload.
@@ -614,6 +695,16 @@ pub(crate) fn run_capture_loop<S: CaptureSource + ?Sized>(
     let mut warmup_discarded: usize = 0;
     let mut sequence: u64 = 0;
     let mut last_published: Option<Instant> = None;
+    // GitHub #503: every frame of this stream is captured after this reading (VIDIOC_STREAMON
+    // runs at the first dequeue below), so it bounds the driver stamps from below.
+    let stream_start_ns = clock_ns();
+    let stale_age_ns = stale_buffer_age_ns(config.fps);
+    let mut last_driver_sequence: Option<u32> = None;
+    let mut stale_run: u32 = 0;
+    let mut trust_driver_clock = true;
+    // Set by a driver sequence jump: the next valid fresh buffer is published past the idle
+    // throttle, so it replaces any backlog frame already published.
+    let mut force_publish = false;
 
     // Records one poll timeout: Shutdown when requested, Starved once the stall budget is spent.
     let on_timeout = |stalls: &mut u32| -> Option<Result<StreamExit, CameraError>> {
@@ -679,6 +770,18 @@ pub(crate) fn run_capture_loop<S: CaptureSource + ?Sized>(
         };
         stalls = 0;
 
+        if driver_sequence_jumped(last_driver_sequence, meta.sequence) {
+            debug!(
+                "Camera '{}' driver skipped {} frame(s)",
+                settings.device_path.display(),
+                meta.sequence
+                    .wrapping_sub(last_driver_sequence.unwrap_or(meta.sequence))
+                    .saturating_sub(1)
+            );
+            force_publish = true;
+        }
+        last_driver_sequence = Some(meta.sequence);
+
         // Discard initial frames for auto-exposure convergence.
         if warmup_discarded < config.warmup_frames {
             warmup_discarded = warmup_discarded.saturating_add(1);
@@ -697,13 +800,35 @@ pub(crate) fn run_capture_loop<S: CaptureSource + ?Sized>(
         }
 
         // idle_fps publication throttle (same rule as the mock), checked before any copy.
-        if !publish_due(
-            last_published.map(|t| t.elapsed()),
-            config.publish_fps(idle_elapsed),
-            config.fps,
-        ) {
+        if !force_publish
+            && !publish_due(
+                last_published.map(|t| t.elapsed()),
+                config.publish_fps(idle_elapsed),
+                config.fps,
+            )
+        {
             continue;
         }
+
+        // GitHub #503: stamp with the driver capture time (never later than now), and drop a
+        // buffer that waited in the driver queue during a stall instead of publishing it as new.
+        // A stale buffer is not a rejection: it never counts toward a device reopen.
+        let now_ns = clock_ns();
+        let driver_ns = meta.timestamp_ns.filter(|_| trust_driver_clock);
+        let timestamp_ns = frame_timestamp_ns(driver_ns, stream_start_ns, now_ns);
+        if now_ns.saturating_sub(timestamp_ns) >= stale_age_ns {
+            stale_run = stale_run.saturating_add(1);
+            if stale_run >= MAX_CONSECUTIVE_STALE_BUFFERS {
+                warn!(
+                    "Camera '{}' reported {} consecutive stale buffer timestamps; using the publication time for this stream",
+                    settings.device_path.display(),
+                    stale_run
+                );
+                trust_driver_clock = false;
+            }
+            continue;
+        }
+        stale_run = 0;
 
         let validated = match settings.deep_grey {
             Some(deep) => validate_deep_grey_buffer(buf, meta, &settings.layout, deep),
@@ -746,7 +871,7 @@ pub(crate) fn run_capture_loop<S: CaptureSource + ?Sized>(
             data,
             settings.layout.width,
             settings.layout.height,
-            clock_ns(),
+            timestamp_ns,
             settings.layout.format,
             sequence,
         )
@@ -760,6 +885,7 @@ pub(crate) fn run_capture_loop<S: CaptureSource + ?Sized>(
             .store(targets.streaming_health, Ordering::Release);
         sequence = sequence.saturating_add(1);
         last_published = Some(Instant::now());
+        force_publish = false;
     }
 
     Ok(StreamExit::Shutdown)
@@ -908,6 +1034,45 @@ mod tests {
             }
         }
 
+        /// Runs the loop with a two-phase clock: `start_ns` for the first reading (the stream
+        /// set-up, GitHub #503), `now_ns` for every later reading (publication).
+        fn run_with_clock(
+            &self,
+            steps: Vec<Step>,
+            start_ns: u64,
+            now_ns: u64,
+        ) -> (Result<StreamExit, CameraError>, ScriptedSource) {
+            let mut source = ScriptedSource::new(steps, Arc::clone(&self.running));
+            let settings = StreamSettings {
+                config: &self.config,
+                device_path: &self.path,
+                layout: yuyv_4x2(),
+                sensor_type: SensorType::Rgb,
+                poll_timeout: MAX_DQBUF_POLL_TIMEOUT,
+                deep_grey: None,
+            };
+            let targets = StreamTargets {
+                latest_frame: &self.latest,
+                is_ready: &self.ready,
+                running: &self.running,
+                last_activity: &self.activity,
+                health: &self.health,
+                streaming_health: STREAMING,
+            };
+            let readings = std::cell::Cell::new(0u32);
+            let clock = || {
+                let n = readings.get();
+                readings.set(n.saturating_add(1));
+                if n == 0 {
+                    start_ns
+                } else {
+                    now_ns
+                }
+            };
+            let result = run_capture_loop(&mut source, &settings, &targets, &clock);
+            (result, source)
+        }
+
         fn run(
             &self,
             steps: Vec<Step>,
@@ -945,6 +1110,8 @@ mod tests {
             BufferMeta {
                 bytesused: 16,
                 error_flag: false,
+                timestamp_ns: None,
+                sequence: 0,
             },
         )
     }
@@ -957,6 +1124,8 @@ mod tests {
             BufferMeta {
                 bytesused: 16,
                 error_flag: true,
+                timestamp_ns: None,
+                sequence: 0,
             },
         );
         let (result, _) = h.run(vec![flagged], yuyv_4x2());
@@ -973,6 +1142,8 @@ mod tests {
             BufferMeta {
                 bytesused: 16,
                 error_flag: true,
+                timestamp_ns: None,
+                sequence: 0,
             },
         );
         let (result, _) = h.run(vec![flagged, good(7)], yuyv_4x2());
@@ -994,6 +1165,8 @@ mod tests {
             BufferMeta {
                 bytesused: 15,
                 error_flag: false,
+                timestamp_ns: None,
+                sequence: 0,
             },
         );
         let (result, _) = h.run(vec![short], yuyv_4x2());
@@ -1014,6 +1187,8 @@ mod tests {
             BufferMeta {
                 bytesused: 24,
                 error_flag: false,
+                timestamp_ns: None,
+                sequence: 0,
             },
         );
         let (result, _) = h.run(vec![step], layout);
@@ -1034,6 +1209,8 @@ mod tests {
                     BufferMeta {
                         bytesused: 4,
                         error_flag: false,
+                        timestamp_ns: None,
+                        sequence: 0,
                     },
                 )
             })
@@ -1245,6 +1422,8 @@ mod tests {
         let meta = |bytesused| BufferMeta {
             bytesused,
             error_flag: false,
+            timestamp_ns: None,
+            sequence: 0,
         };
         // Y16 little-endian, 2 px per row, 2 bytes of padding per row: keeps the high byte.
         let buf = [0x00, 0x10, 0x00, 0x20, 0xEE, 0xEE, 0x00, 0x30, 0x00, 0x40];
@@ -1259,7 +1438,9 @@ mod tests {
                 &buf,
                 BufferMeta {
                     bytesused: 10,
-                    error_flag: true
+                    error_flag: true,
+                    timestamp_ns: None,
+                    sequence: 0,
                 },
                 &layout,
                 DeepGreyFormat::Y16
@@ -1282,6 +1463,8 @@ mod tests {
                 BufferMeta {
                     bytesused: 4,
                     error_flag: false,
+                    timestamp_ns: None,
+                    sequence: 0,
                 },
             )],
             Arc::clone(&h.running),
@@ -1307,5 +1490,254 @@ mod tests {
         let frame = h.latest.load_full().unwrap();
         assert_eq!(frame.format, PixelFormat::Grey);
         assert_eq!(frame.data, vec![0x7F, 0x80]);
+    }
+
+    // ---- GitHub #503 (CAMV-02): driver capture time and sequence ----
+
+    const SECOND: u64 = 1_000_000_000;
+    const MS: u64 = 1_000_000;
+
+    /// A valid 4x2 YUYV buffer carrying a driver timestamp and sequence.
+    fn stamped(fill: u8, timestamp_ns: Option<u64>, sequence: u32) -> Step {
+        Step::Frame(
+            vec![fill; 16],
+            BufferMeta {
+                bytesused: 16,
+                error_flag: false,
+                timestamp_ns,
+                sequence,
+            },
+        )
+    }
+
+    #[test]
+    fn test_503_timestamp_flag_must_be_monotonic() {
+        assert!(timestamp_is_monotonic(V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC));
+        // Other flags (MAPPED | QUEUED | DONE | ERROR) around the clock bits do not matter.
+        assert!(timestamp_is_monotonic(
+            V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC | 0x0000_0047
+        ));
+        assert!(!timestamp_is_monotonic(0), "TIMESTAMP_UNKNOWN is untrusted");
+        assert!(
+            !timestamp_is_monotonic(0x0000_4000),
+            "TIMESTAMP_COPY is untrusted"
+        );
+        assert!(
+            !timestamp_is_monotonic(0x0000_6000),
+            "an undefined clock value in the mask is untrusted"
+        );
+    }
+
+    #[test]
+    fn test_503_driver_timestamp_conversion() {
+        assert_eq!(
+            driver_timestamp_ns(true, 5, 250_000),
+            Some(5 * SECOND + 250 * MS)
+        );
+        assert_eq!(driver_timestamp_ns(true, 0, 1), Some(1_000));
+        assert_eq!(
+            driver_timestamp_ns(false, 5, 250_000),
+            None,
+            "a non-monotonic stamp is never trusted"
+        );
+        assert_eq!(
+            driver_timestamp_ns(true, 0, 0),
+            None,
+            "a zero stamp was not set by the driver"
+        );
+        assert_eq!(
+            driver_timestamp_ns(true, 5, 1_000_000),
+            None,
+            "microseconds out of range"
+        );
+        assert_eq!(driver_timestamp_ns(true, u64::MAX, 0), None, "overflow");
+    }
+
+    #[test]
+    fn test_503_frame_timestamp_is_min_of_driver_and_publication() {
+        // Trusted driver stamp older than the publication: the driver stamp wins.
+        assert_eq!(
+            frame_timestamp_ns(Some(9 * SECOND), SECOND, 10 * SECOND),
+            9 * SECOND
+        );
+        // A driver stamp in the future never makes a frame look fresher than its copy.
+        assert_eq!(
+            frame_timestamp_ns(Some(11 * SECOND), SECOND, 10 * SECOND),
+            10 * SECOND
+        );
+        // No trusted stamp: the publication stamp is kept.
+        assert_eq!(frame_timestamp_ns(None, SECOND, 10 * SECOND), 10 * SECOND);
+        // A stamp before the stream set-up is clamped to it (GitHub #331 stays true).
+        assert_eq!(
+            frame_timestamp_ns(Some(SECOND / 2), SECOND, 10 * SECOND),
+            SECOND
+        );
+        // A broken clock (start after now) still never exceeds the publication stamp.
+        assert_eq!(
+            frame_timestamp_ns(Some(5 * SECOND), 20 * SECOND, 10 * SECOND),
+            10 * SECOND
+        );
+    }
+
+    #[test]
+    fn test_503_stale_buffer_age_bound() {
+        // 30 fps: four intervals (133 ms) are below the floor.
+        assert_eq!(
+            stale_buffer_age_ns(30),
+            u64::try_from(MIN_STALE_BUFFER_AGE.as_nanos()).unwrap()
+        );
+        // 5 fps: four intervals (800 ms) exceed the floor.
+        assert_eq!(stale_buffer_age_ns(5), 800 * MS);
+        // A zero rate falls back to the default rate, never to an unbounded age.
+        assert_eq!(stale_buffer_age_ns(0), stale_buffer_age_ns(FALLBACK_FPS));
+    }
+
+    #[test]
+    fn test_503_driver_sequence_jump_detection() {
+        assert!(!driver_sequence_jumped(None, 7), "first buffer of a stream");
+        assert!(!driver_sequence_jumped(Some(7), 8), "consecutive");
+        assert!(!driver_sequence_jumped(Some(7), 7), "repeated counter");
+        assert!(!driver_sequence_jumped(Some(7), 6), "backwards counter");
+        assert!(driver_sequence_jumped(Some(7), 9), "one frame dropped");
+        assert!(
+            driver_sequence_jumped(Some(u32::MAX), 1),
+            "jump across wrap"
+        );
+        assert!(!driver_sequence_jumped(Some(u32::MAX), 0), "plain wrap");
+    }
+
+    /// The issue's regression test: the published frame carries the driver capture time, not
+    /// the publication time.
+    #[test]
+    fn test_503_published_frame_carries_driver_timestamp() {
+        let h = Harness::new();
+        let driver = 10 * SECOND - 50 * MS;
+        let (result, _) = h.run_with_clock(vec![stamped(3, Some(driver), 0)], SECOND, 10 * SECOND);
+        assert_eq!(result.unwrap(), StreamExit::Shutdown);
+        let frame = h.latest.load_full().expect("a fresh frame is published");
+        assert_eq!(frame.data, vec![3; 16]);
+        assert_eq!(frame.timestamp_mono_ns, driver);
+    }
+
+    #[test]
+    fn test_503_untrusted_driver_timestamp_keeps_publication_stamp() {
+        let h = Harness::new();
+        let (result, _) = h.run_with_clock(vec![stamped(3, None, 0)], SECOND, 10 * SECOND);
+        assert_eq!(result.unwrap(), StreamExit::Shutdown);
+        assert_eq!(h.latest.load_full().unwrap().timestamp_mono_ns, 10 * SECOND);
+    }
+
+    #[test]
+    fn test_503_future_driver_timestamp_is_capped_at_publication() {
+        let h = Harness::new();
+        let (result, _) =
+            h.run_with_clock(vec![stamped(3, Some(11 * SECOND), 0)], SECOND, 10 * SECOND);
+        assert_eq!(result.unwrap(), StreamExit::Shutdown);
+        assert_eq!(h.latest.load_full().unwrap().timestamp_mono_ns, 10 * SECOND);
+    }
+
+    /// A buffer that waited in the driver queue while the capture thread stalled (driver
+    /// stamp one second older than the clock) is never published; the next fresh buffer is,
+    /// as the first frame of the stream.
+    #[test]
+    fn test_503_stale_backlog_buffer_is_not_published() {
+        let h = Harness::new();
+        let (result, _) =
+            h.run_with_clock(vec![stamped(1, Some(9 * SECOND), 0)], SECOND, 10 * SECOND);
+        assert_eq!(result.unwrap(), StreamExit::Shutdown);
+        assert!(
+            h.latest.load_full().is_none(),
+            "a one-second-old buffer must not be published"
+        );
+        assert!(!h.ready.load(Ordering::Acquire));
+
+        let h = Harness::new();
+        let steps = vec![
+            stamped(1, Some(9 * SECOND), 10),
+            stamped(2, Some(9 * SECOND + 33 * MS), 11),
+            stamped(3, Some(10 * SECOND - 10 * MS), 40),
+        ];
+        let (result, _) = h.run_with_clock(steps, SECOND, 10 * SECOND);
+        assert_eq!(result.unwrap(), StreamExit::Shutdown);
+        let frame = h.latest.load_full().expect("the fresh buffer is published");
+        assert_eq!(frame.data, vec![3; 16]);
+        assert_eq!(frame.timestamp_mono_ns, 10 * SECOND - 10 * MS);
+        assert_eq!(
+            frame.sequence, 0,
+            "dropped backlog never consumes a sequence"
+        );
+    }
+
+    /// Stale backlog buffers are not rejections: they never push the stream towards a reopen.
+    #[test]
+    fn test_503_stale_buffers_do_not_count_as_rejections() {
+        let h = Harness::new();
+        let steps = (0..MAX_CONSECUTIVE_REJECTED_FRAMES)
+            .map(|i| stamped(1, Some(SECOND + u64::from(i)), i))
+            .collect();
+        let (result, _) = h.run_with_clock(steps, SECOND, 10 * SECOND);
+        assert_eq!(result.unwrap(), StreamExit::Shutdown);
+        assert!(h.latest.load_full().is_none());
+    }
+
+    /// A driver whose every stamp is stale (a clock that is not `CLOCK_MONOTONIC` despite the
+    /// flag) does not silence the stream forever: past the bound its stamps are distrusted and
+    /// the publication stamp is used, the behaviour of a driver without the flag.
+    #[test]
+    fn test_503_persistently_stale_driver_clock_falls_back_to_publication_stamp() {
+        let h = Harness::new();
+        let mut steps: Vec<Step> = (0..MAX_CONSECUTIVE_STALE_BUFFERS)
+            .map(|i| stamped(1, Some(SECOND + u64::from(i)), i))
+            .collect();
+        steps.push(stamped(2, Some(2 * SECOND), MAX_CONSECUTIVE_STALE_BUFFERS));
+        let (result, _) = h.run_with_clock(steps, SECOND, 10 * SECOND);
+        assert_eq!(result.unwrap(), StreamExit::Shutdown);
+        let frame = h.latest.load_full().expect("the stream is not silenced");
+        assert_eq!(frame.data, vec![2; 16]);
+        assert_eq!(frame.timestamp_mono_ns, 10 * SECOND);
+    }
+
+    /// A short drained backlog resets the stale run: later fresh driver stamps stay trusted.
+    #[test]
+    fn test_503_short_backlog_keeps_driver_clock_trusted() {
+        let h = Harness::new();
+        let steps = vec![
+            stamped(1, Some(9 * SECOND), 0),
+            stamped(2, Some(9 * SECOND + 33 * MS), 1),
+            stamped(3, Some(10 * SECOND - 20 * MS), 9),
+        ];
+        let (result, _) = h.run_with_clock(steps, SECOND, 10 * SECOND);
+        assert_eq!(result.unwrap(), StreamExit::Shutdown);
+        assert_eq!(
+            h.latest.load_full().unwrap().timestamp_mono_ns,
+            10 * SECOND - 20 * MS
+        );
+    }
+
+    /// While the idle throttle holds publication, the first buffer after a driver sequence
+    /// jump (frames dropped during a stall) is published at once, so it replaces any backlog
+    /// frame already published.
+    #[test]
+    fn test_503_sequence_jump_publishes_past_idle_throttle() {
+        let mut h = Harness::new();
+        h.config.fps = 30;
+        h.config.idle_fps = 5;
+        h.config.idle_timeout = Duration::from_secs(10);
+        *h.activity.write().unwrap() = Instant::now() - Duration::from_secs(6);
+        let steps = vec![
+            stamped(1, None, 10),
+            stamped(2, None, 11),
+            stamped(3, None, 30),
+            stamped(4, None, 31),
+        ];
+        let (result, _) = h.run_with_clock(steps, SECOND, 10 * SECOND);
+        assert_eq!(result.unwrap(), StreamExit::Shutdown);
+        let frame = h.latest.load_full().unwrap();
+        assert_eq!(
+            frame.data,
+            vec![3; 16],
+            "the first frame after the jump is published; the throttle then applies again"
+        );
+        assert_eq!(frame.sequence, 1);
     }
 }

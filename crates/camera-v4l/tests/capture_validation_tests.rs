@@ -41,6 +41,8 @@ fn meta(bytesused: u32) -> BufferMeta {
     BufferMeta {
         bytesused,
         error_flag: false,
+        timestamp_ns: None,
+        sequence: 0,
     }
 }
 
@@ -198,6 +200,8 @@ fn test_validate_captured_buffer_rejects_error_flag() {
         BufferMeta {
             bytesused: 16,
             error_flag: true,
+            timestamp_ns: None,
+            sequence: 0,
         },
         &fmt,
     )
