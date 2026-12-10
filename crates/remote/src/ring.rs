@@ -1,12 +1,11 @@
 //! Find-my-PC ring of `soos-remote` (GitHub #678, spec `AI/architect_spec_remote_ring.md`
-//! sections 6 to 8): the rate gate, the runtime handed to the server, the fixed vocabulary of the
+//! sections 6 to 8; GitHub #739 removed its cooldown and hourly cap): the runtime handed to the server, the fixed vocabulary of the
 //! answers and the pure mapping of a ring error to an HTTP status.
 //!
 //! The route handlers and the session watcher live in `server/ring_handlers.rs` (they need the
 //! private server state); nothing here names a device, a sink, a tool or a volume of the audio
 //! server: the phone is told one of two output words, never more.
 
-use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant as StdInstant};
 
@@ -16,9 +15,8 @@ use soos_ring::{
     MAX_DURATION_S, MAX_VOLUME_PERCENT, MIN_DURATION_S, MIN_VOLUME_PERCENT, STOP_DEADLINE_MS,
 };
 use tokio::task::AbortHandle;
-use tokio::time::Instant;
 
-use crate::{MAX_RINGS_PER_HOUR, RING_COOLDOWN_MS, RING_HOURLY_WINDOW_S, RING_SESSION_CHECK_MS};
+use crate::RING_SESSION_CHECK_MS;
 
 /// Wiring of the ring in `ServerState::with_ring`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,82 +33,18 @@ impl Default for RingSettings {
     }
 }
 
-/// Why the gate refuses a start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GateRefusal {
-    /// Within `RING_COOLDOWN_MS` of the previous end; seconds to wait, rounded up.
-    Cooldown { retry_after_s: u64 },
-    /// `MAX_RINGS_PER_HOUR` starts inside the sliding hour.
-    HourlyCap,
-}
-
-/// Cooldown and hourly cap (spec section 7); explicit times, never a wall clock.
-#[derive(Debug, Default)]
-pub struct RingGate {
-    starts: Mutex<VecDeque<Instant>>,
-}
-
 /// Whole seconds in `d`, rounded up.
 fn ceil_secs(d: Duration) -> u64 {
     d.as_secs().saturating_add(u64::from(d.subsec_nanos() > 0))
 }
 
-impl RingGate {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Drops the starts that left the sliding window.
-    fn prune(starts: &mut VecDeque<Instant>, now: Instant) {
-        let window = Duration::from_secs(RING_HOURLY_WINDOW_S);
-        while starts
-            .front()
-            .is_some_and(|at| now.saturating_duration_since(*at) >= window)
-        {
-            starts.pop_front();
-        }
-    }
-
-    /// Refuses a start inside the cooldown of `since_last_end` or over the hourly cap. Never
-    /// records anything: a refusal burns no budget.
-    pub fn check(&self, now: Instant, since_last_end: Option<Duration>) -> Result<(), GateRefusal> {
-        let cooldown = Duration::from_millis(RING_COOLDOWN_MS);
-        if let Some(since) = since_last_end {
-            if since < cooldown {
-                return Err(GateRefusal::Cooldown {
-                    retry_after_s: ceil_secs(cooldown.saturating_sub(since)),
-                });
-            }
-        }
-        let mut starts = self.starts.lock().unwrap_or_else(PoisonError::into_inner);
-        Self::prune(&mut starts, now);
-        if starts.len() >= MAX_RINGS_PER_HOUR {
-            return Err(GateRefusal::HourlyCap);
-        }
-        Ok(())
-    }
-
-    /// Counts one accepted start (only `Ok(RingStarted)` calls this); the history never grows
-    /// past the cap.
-    pub fn record_start(&self, now: Instant) {
-        let mut starts = self.starts.lock().unwrap_or_else(PoisonError::into_inner);
-        Self::prune(&mut starts, now);
-        starts.push_back(now);
-        while starts.len() > MAX_RINGS_PER_HOUR {
-            starts.pop_front();
-        }
-    }
-}
-
-/// The ring as the server holds it: the supervisor handle, the gate, the start serialiser and
-/// the one session watcher.
+/// The ring as the server holds it: the supervisor handle, the start serialiser and the one
+/// session watcher.
 pub struct RingRuntime {
     control: Arc<dyn RingControl>,
     settings: RingSettings,
-    gate: RingGate,
-    /// Held across the gate re-check and the start, so two valid starts cannot both pass a
-    /// cooldown that the first one's end creates (audit constraint 21).
+    /// Held across the busy re-check and the start, so two valid starts in flight resolve to one
+    /// ring and one `409` (audit constraint 21 of #678; the cooldown it once guarded is gone, #739).
     start_lock: tokio::sync::Mutex<()>,
     watcher: Mutex<Option<AbortHandle>>,
 }
@@ -127,7 +61,6 @@ impl RingRuntime {
         Self {
             control,
             settings,
-            gate: RingGate::new(),
             start_lock: tokio::sync::Mutex::new(()),
             watcher: Mutex::new(None),
         }
@@ -141,11 +74,6 @@ impl RingRuntime {
     #[must_use]
     pub fn settings(&self) -> RingSettings {
         self.settings
-    }
-
-    #[must_use]
-    pub fn gate(&self) -> &RingGate {
-        &self.gate
     }
 
     #[must_use]
@@ -203,18 +131,6 @@ pub fn start_error_response(error: &RingError) -> (u16, &'static str) {
     }
 }
 
-/// The body of a gate refusal.
-#[must_use]
-pub fn gate_refusal_body(refusal: GateRefusal) -> (u16, Value) {
-    match refusal {
-        GateRefusal::Cooldown { retry_after_s } => (
-            429,
-            json!({"result": "ring_too_soon", "retry_after_s": retry_after_s}),
-        ),
-        GateRefusal::HourlyCap => (429, json!({"result": "ring_hourly_cap"})),
-    }
-}
-
 /// The pre-check answer for a phase that cannot start a ring.
 #[must_use]
 pub fn busy_response(phase: RingPhase) -> Option<(u16, &'static str)> {
@@ -226,24 +142,14 @@ pub fn busy_response(phase: RingPhase) -> Option<(u16, &'static str)> {
 }
 
 /// The `GET /api/ring` document (spec 6.3). `output` is `None` when unknown or while a start or
-/// a stop is in flight; `retry_after_s` is the whole seconds left of the cooldown, rounded up.
+/// a stop is in flight. There is no wait between rings (GitHub #739).
 #[must_use]
-pub fn status_document(
-    enabled: bool,
-    phase: RingPhase,
-    output: Option<RingOutput>,
-    since_last_end: Option<Duration>,
-) -> Value {
+pub fn status_document(enabled: bool, phase: RingPhase, output: Option<RingOutput>) -> Value {
     let (state, remaining) = match phase {
         RingPhase::Idle => ("idle", None),
         RingPhase::Starting => ("starting", None),
         RingPhase::Ringing { remaining } => ("ringing", Some(ceil_secs(remaining))),
         RingPhase::Stopping(_) => ("stopping", None),
-    };
-    let cooldown = Duration::from_millis(RING_COOLDOWN_MS);
-    let cooldown_s = match (phase, since_last_end) {
-        (RingPhase::Idle, Some(since)) => ceil_secs(cooldown.saturating_sub(since)),
-        _ => 0,
     };
     json!({
         "enabled": enabled,
@@ -257,7 +163,6 @@ pub fn status_document(
         "max_duration_s": MAX_DURATION_S,
         "default_duration_s": DEFAULT_DURATION_S,
         "output": output.map(output_word),
-        "retry_after_s": cooldown_s,
     })
 }
 

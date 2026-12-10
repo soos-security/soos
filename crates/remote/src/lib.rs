@@ -670,12 +670,6 @@ pub const ACTION_RING_OPTIONS: &str = "ring-options";
 pub const ACTION_RING_START: &str = "ring-start";
 /// `X-Soos-Action` of `POST /api/ring/stop`.
 pub const ACTION_RING_STOP: &str = "ring-stop";
-/// Cooldown after any end of a ring before a new start.
-pub const RING_COOLDOWN_MS: u64 = 10_000;
-/// Rings per PC in the sliding 3,600 s window.
-pub const MAX_RINGS_PER_HOUR: usize = 12;
-/// Sliding window of the hourly cap.
-pub const RING_HOURLY_WINDOW_S: u64 = 3_600;
 /// Unlock edge poll of the ring watcher.
 pub const RING_SESSION_CHECK_MS: u64 = 1_000;
 /// Deadline of the ring restore awaited inside `serve` on shutdown.

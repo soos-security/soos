@@ -44,8 +44,8 @@ use push::*;
 use ring::*;
 use soos_remote::server::ServeError;
 use soos_remote::{
-    ACTIVITY_PUSH_MIN_INTERVAL_MS, MAX_OPTIONS_PER_WINDOW, MAX_RINGS_PER_HOUR, OPTIONS_WINDOW_MS,
-    PUSH_ACTIVITY_TOPIC, RING_COOLDOWN_MS, RING_SESSION_CHECK_MS,
+    ACTIVITY_PUSH_MIN_INTERVAL_MS, MAX_OPTIONS_PER_WINDOW, OPTIONS_WINDOW_MS, PUSH_ACTIVITY_TOPIC,
+    RING_SESSION_CHECK_MS,
 };
 use soos_ring::mock::{Call, Op};
 use soos_ring::{AudioError, EndReason, RingControl, RingError, RingPhase};
@@ -74,11 +74,14 @@ async fn ring_and_time_out(rig: &RingRig) {
     rig.wait_idle().await;
 }
 
-/// One accepted start, its timeout and the cooldown, spaced so the options limiter never bites.
+/// The spacing between two challenges that keeps the options limiter from biting, with a
+/// 100 ms margin past its fixed-window edge (GitHub #739: nothing else spaces two rings).
+const OPTIONS_SPACING_MS: u64 = OPTIONS_WINDOW_MS / MAX_OPTIONS_PER_WINDOW as u64 + 100;
+
+/// One accepted start and its timeout, spaced so the options limiter never bites.
 async fn full_cycle(rig: &RingRig) {
     ring_and_time_out(rig).await;
-    rig.advance(RING_COOLDOWN_MS + OPTIONS_WINDOW_MS / u64::from(MAX_OPTIONS_PER_WINDOW))
-        .await;
+    rig.advance(OPTIONS_SPACING_MS).await;
 }
 
 async fn subscribe_one(h: &Harness, ua: &UaFixture) {
@@ -385,9 +388,9 @@ async fn test_rng_start_gate_order() {
         409,
         "already_ringing",
     );
-    // A body too large, after the ring ended and the cooldown passed.
+    // A body too large, right after the ring ended (GitHub #739: no cooldown to wait out).
     assert_result(&ring_stop(&rig.h, &Via::Tailnet).await, 200, "stopped");
-    rig.advance(RING_COOLDOWN_MS + 1_000).await;
+    rig.wait_idle().await;
     assert_result(
         &held_ring_start(&rig.h, &Via::Tailnet, soos_remote::MAX_AUTH_BODY_BYTES + 1).await,
         413,
@@ -468,7 +471,7 @@ async fn test_rng_aborted_maps_to_409() {
 }
 
 // ---------------------------------------------------------------------------------------
-// RNG-S10: single slot, cooldown, hourly cap, shared lockout
+// RNG-S10: single slot and shared lockout; no cooldown and no hourly cap (GitHub #739)
 // ---------------------------------------------------------------------------------------
 
 #[tokio::test(start_paused = true)]
@@ -493,74 +496,35 @@ async fn test_rng_second_start_while_ringing_409() {
     );
 }
 
+/// GitHub #739: a ring that ended, by timeout inside the supervisor thread or by a stop, can be
+/// started again at once; nothing is anchored on the end.
 #[tokio::test(start_paused = true)]
-async fn test_rng_cooldown_after_end_429() {
+async fn test_rng_restart_right_after_end_accepted() {
     let rig = start_ring(Options::passkeys()).await;
     ring_and_time_out(&rig).await;
-    rig.advance(3_000).await;
-    let r = held_ring_start(&rig.h, &Via::Tailnet, 300).await;
-    assert_result(&r, 429, "ring_too_soon");
-    assert_eq!(r.json()["retry_after_s"], 7, "{}", r.result_or_body());
-    rig.advance(RING_COOLDOWN_MS - 3_000 - 1).await;
-    assert_result(
-        &held_ring_start(&rig.h, &Via::Tailnet, 300).await,
-        429,
-        "ring_too_soon",
-    );
-    rig.advance(1).await;
+    assert!(rig.restored(), "the timeout end restored the sink");
     assert_result(&ring_default(&rig.h).await, 200, "ringing");
-}
-
-/// RNG-F11: a timeout that ends INSIDE the supervisor thread starts the cooldown without any
-/// handler running.
-#[tokio::test(start_paused = true)]
-async fn test_rng_timeout_end_starts_cooldown() {
-    let rig = start_ring(Options::passkeys()).await;
-    assert_result(
-        &ring_start_with(&rig.h, &Via::Tailnet, &rig.h.owner.clone(), None, Some(5)).await,
-        200,
-        "ringing",
-    );
-    rig.advance(5_000).await;
-    rig.wait_idle().await;
-    assert!(rig.restored());
-    assert_result(
-        &held_ring_start(&rig.h, &Via::Tailnet, 300).await,
-        429,
-        "ring_too_soon",
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn test_rng_cooldown_not_shortened_by_stop() {
-    let rig = start_ring(Options::passkeys()).await;
-    // A stop that ends a ring anchors the cooldown at the stop.
-    assert_result(&ring_default(&rig.h).await, 200, "ringing");
-    rig.advance(2_000).await;
     assert_result(&ring_stop(&rig.h, &Via::Tailnet).await, 200, "stopped");
     rig.wait_idle().await;
-    assert_result(
-        &held_ring_start(&rig.h, &Via::Tailnet, 300).await,
-        429,
-        "ring_too_soon",
-    );
-    // A stop on an idle PC neither moves the anchor nor shortens the cooldown.
-    rig.advance(6_000).await;
-    assert_result(&ring_stop(&rig.h, &Via::Tailnet).await, 200, "not_ringing");
-    rig.advance(3_999).await;
-    assert_result(
-        &held_ring_start(&rig.h, &Via::Tailnet, 300).await,
-        429,
-        "ring_too_soon",
-    );
-    rig.advance(1).await;
+    assert!(rig.restored(), "the stop end restored the sink");
     assert_result(&ring_default(&rig.h).await, 200, "ringing");
+    assert_eq!(
+        rig.mock
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, Call::Snapshot(_)))
+            .count(),
+        3,
+        "three accepted rings, three snapshots"
+    );
 }
 
+/// GitHub #739: there is no hourly cap; thirteen rings spaced only by the options limiter all
+/// ring, well inside one hour.
 #[tokio::test(start_paused = true)]
-async fn test_rng_hourly_cap_13th_start_429() {
+async fn test_rng_thirteenth_start_in_an_hour_accepted() {
     let rig = start_ring(Options::passkeys()).await;
-    for i in 0..MAX_RINGS_PER_HOUR {
+    for i in 0..13 {
         let r = ring_start_with(
             &rig.h,
             &Via::Tailnet,
@@ -569,21 +533,22 @@ async fn test_rng_hourly_cap_13th_start_429() {
             Some(5),
         )
         .await;
-        assert_result(&r, 200, "ringing");
+        assert_eq!(r.status, 200, "start {i}: {}", r.result_or_body());
+        assert_eq!(r.result(), "ringing", "start {i}");
         rig.advance(5_000).await;
         rig.wait_idle().await;
-        rig.advance(RING_COOLDOWN_MS + OPTIONS_WINDOW_MS / u64::from(MAX_OPTIONS_PER_WINDOW))
-            .await;
         assert!(rig.restored(), "ring {i} restored");
+        rig.advance(OPTIONS_SPACING_MS).await;
     }
-    assert_result(
-        &held_ring_start(&rig.h, &Via::Tailnet, 300).await,
-        429,
-        "ring_hourly_cap",
+    assert_eq!(
+        rig.mock
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, Call::Snapshot(_)))
+            .count(),
+        13,
+        "thirteen accepted rings"
     );
-    // The sliding hour passes: allowed again.
-    rig.advance(3_600_000).await;
-    assert_result(&ring_default(&rig.h).await, 200, "ringing");
 }
 
 #[tokio::test(start_paused = true)]
@@ -665,24 +630,9 @@ async fn test_rng_refused_start_does_not_burn_budget() {
     }
     rig.advance(5_000).await;
     rig.wait_idle().await;
-    for _ in 0..15 {
-        assert_result(
-            &held_ring_start(&rig.h, &Via::Tailnet, 300).await,
-            429,
-            "ring_too_soon",
-        );
-    }
-    rig.advance(RING_COOLDOWN_MS + OPTIONS_WINDOW_MS / u64::from(MAX_OPTIONS_PER_WINDOW))
-        .await;
-    for _ in 1..MAX_RINGS_PER_HOUR {
-        full_cycle(&rig).await;
-    }
-    // Exactly MAX_RINGS_PER_HOUR starts were counted: the refusals above counted for nothing.
-    assert_result(
-        &held_ring_start(&rig.h, &Via::Tailnet, 300).await,
-        429,
-        "ring_hourly_cap",
-    );
+    // GitHub #739: no budget exists to burn; the refusals left nothing behind and a start right
+    // after the end is accepted at once.
+    assert_result(&ring_default(&rig.h).await, 200, "ringing");
 }
 
 // ---------------------------------------------------------------------------------------
@@ -715,16 +665,19 @@ async fn test_rng_audit_lines() {
     );
     assert_result(&ring_stop(&rig.h, &Via::Tailnet).await, 200, "stopped");
     rig.wait_idle().await;
+    // Let the watcher log the end of the first ring (kept from the original test).
     rig.advance(1_000).await;
+    // GitHub #739: a second ring right after the end, then a refused third (one at a time).
+    assert_result(&ring_default(&rig.h).await, 200, "ringing");
     assert_result(
         &held_ring_start(&rig.h, &Via::Tailnet, 300).await,
-        429,
-        "ring_too_soon",
+        409,
+        "already_ringing",
     );
     settle().await;
     let text = capture.text();
-    assert_eq!(count_lines(&text, "ring requested"), 1, "{text}");
-    assert_eq!(count_lines(&text, "ring started"), 1, "{text}");
+    assert_eq!(count_lines(&text, "ring requested"), 2, "{text}");
+    assert_eq!(count_lines(&text, "ring started"), 2, "{text}");
     assert_eq!(count_lines(&text, "ring ended"), 1, "{text}");
     assert!(count_lines(&text, "ring refused") >= 1, "{text}");
     for line in text.lines().filter(|l| l.contains("ring requested")) {
@@ -1110,33 +1063,25 @@ async fn test_rng_shutdown_during_starting_restores() {
 }
 
 // ---------------------------------------------------------------------------------------
-// RNG-F11: start failure counts for the cooldown, not for the hourly cap
+// RNG-F11: a failed start restores and leaves nothing behind (GitHub #739)
 // ---------------------------------------------------------------------------------------
 
 #[tokio::test(start_paused = true)]
-async fn test_rng_start_failed_counts_for_cooldown_not_hourly_cap() {
+async fn test_rng_start_failed_then_immediate_start_accepted() {
     let rig = start_ring(Options::passkeys()).await;
     rig.mock.fail_always(Op::StartPlayback, AudioError::Exit(1));
     assert_result(&ring_default(&rig.h).await, 503, "ring_failed");
     rig.wait_idle().await;
     assert!(rig.restored(), "restored before the reply");
-    assert_result(
-        &held_ring_start(&rig.h, &Via::Tailnet, 300).await,
-        429,
-        "ring_too_soon",
-    );
     rig.mock.clear_failure(Op::StartPlayback);
-    rig.advance(RING_COOLDOWN_MS + OPTIONS_WINDOW_MS / u64::from(MAX_OPTIONS_PER_WINDOW))
-        .await;
-    // The failed start left no hourly-cap entry: twelve successful rings still fit.
-    for _ in 0..MAX_RINGS_PER_HOUR {
+    // No cooldown and no hourly-cap entry: the next start rings at once, and so do the next.
+    assert_result(&ring_default(&rig.h).await, 200, "ringing");
+    assert_result(&ring_stop(&rig.h, &Via::Tailnet).await, 200, "stopped");
+    rig.wait_idle().await;
+    rig.advance(OPTIONS_SPACING_MS).await;
+    for _ in 0..3 {
         full_cycle(&rig).await;
     }
-    assert_result(
-        &held_ring_start(&rig.h, &Via::Tailnet, 300).await,
-        429,
-        "ring_hourly_cap",
-    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -1259,10 +1204,11 @@ async fn test_rng_funnel_start_pushes_activity_once() {
             "{leak}: {text}"
         );
     }
-    // A second ring inside the activity interval merges into one more notice.
+    // A second ring inside the activity interval merges into one more notice. It starts 27 s
+    // after the first (10 s of steps above, 17 s here), as before GitHub #739.
     assert_result(&ring_stop(&rig.h, &s).await, 200, "stopped");
     rig.wait_idle().await;
-    rig.advance(RING_COOLDOWN_MS + 7_000).await;
+    rig.advance(17_000).await;
     assert_result(
         &ring_start_with(&rig.h, &s, &rig.h.owner.clone(), None, None).await,
         200,
@@ -1377,16 +1323,13 @@ async fn test_rng_stop_does_not_push() {
     );
 }
 
-/// T-10 (audit constraint 21): two valid starts in flight together cannot both pass a cooldown
-/// that the first one's end created. The scripted control ends the first ring at once, so the
-/// second start must be refused by the gate check that follows the passkey verification (a
-/// pre-check alone, taken before the awaits, would let it through).
+/// T-10 (audit constraint 21, migrated by GitHub #739): two valid starts in flight together
+/// resolve to one ring. The start lock serialises them; the second re-runs the busy check after
+/// its passkey verification and is refused (a pre-check alone, taken before the awaits, would
+/// let it through and the supervisor would be asked twice).
 #[tokio::test(start_paused = true)]
-async fn test_rng_two_concurrent_starts_cannot_bypass_the_cooldown() {
+async fn test_rng_two_concurrent_starts_one_rings() {
     let control = ScriptedControl::ok();
-    control
-        .end_instantly
-        .store(true, std::sync::atomic::Ordering::SeqCst);
     let rig = start_ring_with(
         Options::passkeys(),
         RingSpec {
@@ -1405,13 +1348,11 @@ async fn test_rng_two_concurrent_starts_cannot_bypass_the_cooldown() {
         (b.status, b.result_or_body()),
     ];
     results.sort();
-    assert_eq!(
-        results,
-        [
-            (200, "ringing".to_string()),
-            (429, "ring_too_soon".to_string())
-        ],
-        "exactly one start passes"
+    assert_eq!(results[0], (200, "ringing".to_string()), "{results:?}");
+    assert!(
+        results[1] == (409, "already_ringing".to_string())
+            || results[1] == (409, "ring_busy".to_string()),
+        "exactly one start passes, the other is refused as busy: {results:?}"
     );
     assert_eq!(
         control.start_count(),
