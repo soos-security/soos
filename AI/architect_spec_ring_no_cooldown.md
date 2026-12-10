@@ -93,7 +93,7 @@ ADR amendment (2026-12-10) under the 2026-12-03 entry, with the plain threat sta
 lines 327-328, 399, 440, 455-457, 468); `AI/auditor_constraints_remote_ring.md` constraints 21, 23 and 25 (note:
 superseded by #739); no new "cooldown" wording in camera sources or `server.rs` (`remote_camera_contract` bans it); `Docs/REMOTE_COMPANION.md` section 2m "Find my PC" (Limits bullet) and the HTTP surface row of
 `POST /api/ring/start` and `GET /api/ring`; `.claude/skills/dev-workflow/references/project-facts.md` ring row
-(drop the two constants); `AGENTS.md`-level docs untouched; matrix RNG8 (and RNG15 wording); walkthrough 312.
+(drop the two constants); `AGENTS.md`-level docs untouched; matrix RNG8 (and RNG15 wording); walkthrough 313 (312 was taken by #736).
 
 ## 5. Plan evaluation
 

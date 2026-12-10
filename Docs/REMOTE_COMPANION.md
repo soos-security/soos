@@ -1794,9 +1794,12 @@ follow in a later pull request; the routes below are the contract they consume.
   logged-in web session is needed first). The assertion has its own purpose, `Ring`: an unlock or
   camera-view challenge cannot start a ring and the other way round. Stopping needs only an
   authenticated caller (no passkey): a stolen session can stop a ring that you started.
-- **Limits.** One ring at a time; a 10 s cooldown after any end before the next start; 12 starts
-  per hour; the failed-passkey lockout is shared with remote unlock and the camera view. Refusals
-  burn none of these budgets. Audit lines: `ring requested path=... credential=...`,
+- **Limits.** One ring at a time; a new ring can start as soon as the previous one ends, with no
+  hourly cap (owner decision of 2026-12-10, GitHub #739); every start still needs a fresh passkey
+  assertion, and the failed-passkey lockout is shared with remote unlock and the camera view.
+  Without a cap, whoever holds a user-verified assertion of your passkey (in practice your unlocked
+  phone and your biometrics) can keep the PC ringing; the same person could already unlock it, and
+  any signed-in caller can stop a ring. Audit lines: `ring requested path=... credential=...`,
   `ring started`, `ring ended`, `ring refused` (rate-gated); never a volume, a duration, an output
   or a device name. The kill switch `/etc/soos/disabled` refuses a start and stops a running ring
   within a second. A Funnel ring sends your other subscribed devices the activity notice "PC rung
@@ -2147,9 +2150,9 @@ nothing is written.
 | `POST /api/camera/start` | `X-Soos-Action: camera-view`, JSON assertion body (section 2f): `200 {"result":"view_ready","stream_path":"/api/camera/stream/<token>","token_ttl_ms":10000,…}`, `403 forbidden` / `camera_disabled` (also the kill switch) / `camera_tailnet_only` / `passkeys_not_configured` / `passkey_required` / `passkey_rejected`, `400 bad_request`, `413 body_too_large`, `409 view_in_progress` / `session_unlocked` / `no_session`, `429 rate_limited`, `503 unavailable` / `store_unavailable` |
 | `GET /api/camera/stream/<token>` | `X-Soos-Action: camera-stream`: `200 application/octet-stream` (`soosframe` JPEG parts until the view ends), or before the head `403 forbidden` / `camera_disabled` (also the kill switch) / `camera_tailnet_only` / `view_token_rejected` / `camera_refused`, `503 camera_unavailable` / `camera_format_unsupported`; `HEAD` → `405` |
 | `POST /api/camera/stop` | no body; `X-Soos-Action: camera-stop`: `200 stopped` / `no_view`, `403 forbidden` / `camera_disabled` |
-| `GET /api/ring` | tailnet, or Funnel with a session: `200 {enabled, reachable, state, remaining_s, min_volume_percent, max_volume_percent, default_volume_percent, min_duration_s, max_duration_s, default_duration_s, output, retry_after_s}`; `state` is `idle`, `starting`, `ringing` or `stopping`; `output` is `internal_speaker`, `default_output` or `null` (unknown, or a start or stop in flight), never a device name; answers `enabled: false` while `ring` is off |
+| `GET /api/ring` | tailnet, or Funnel with a session: `200 {enabled, reachable, state, remaining_s, min_volume_percent, max_volume_percent, default_volume_percent, min_duration_s, max_duration_s, default_duration_s, output}`; `state` is `idle`, `starting`, `ringing` or `stopping`; `output` is `internal_speaker`, `default_output` or `null` (unknown, or a start or stop in flight), never a device name; answers `enabled: false` while `ring` is off |
 | `POST /api/auth/ring/options` | `X-Soos-Action: ring-options`, `Origin` = `https://<rp_id>`: a `Ring` challenge (same answer shape as the unlock options), `403 forbidden` / `ring_disabled` (also the kill switch), `429 rate_limited`, `503 audio_unavailable` |
-| `POST /api/ring/start` | `X-Soos-Action: ring-start`, JSON body `{"volume_percent"?: 1..=100, "duration_s"?: 5..=120, "assertion": {...}}` (absent fields mean 100 and 30; unknown fields, negative, fractional, string or `null` numbers are `400 bad_request`; out of range is `400 invalid_volume` / `invalid_duration`, never clamped): `200 {"result":"ringing","volume_percent","duration_s","output"}`, `403 forbidden` / `ring_disabled` / `passkeys_not_configured` / `passkey_required` / `passkey_rejected`, `409 already_ringing` / `ring_busy` / `ring_aborted` / `no_session`, `413`, `421`, `429 ring_too_soon` (with `retry_after_s`) / `ring_hourly_cap` / `rate_limited`, `503 ring_failed` / `restore_pending` / `audio_unavailable` / `unavailable` / `store_unavailable` |
+| `POST /api/ring/start` | `X-Soos-Action: ring-start`, JSON body `{"volume_percent"?: 1..=100, "duration_s"?: 5..=120, "assertion": {...}}` (absent fields mean 100 and 30; unknown fields, negative, fractional, string or `null` numbers are `400 bad_request`; out of range is `400 invalid_volume` / `invalid_duration`, never clamped): `200 {"result":"ringing","volume_percent","duration_s","output"}`, `403 forbidden` / `ring_disabled` / `passkeys_not_configured` / `passkey_required` / `passkey_rejected`, `409 already_ringing` / `ring_busy` / `ring_aborted` / `no_session`, `413`, `421`, `429 rate_limited`, `503 ring_failed` / `restore_pending` / `audio_unavailable` / `unavailable` / `store_unavailable` |
 | `POST /api/ring/stop` | no body; `X-Soos-Action: ring-stop`, no passkey: `200 stopped` (plus `"restored": false` when the previous volume could not be restored yet) / `not_ringing`, `403 forbidden` / `ring_disabled` |
 | `HEAD` of a `GET` route | same headers, empty body |
 
