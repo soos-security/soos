@@ -3630,3 +3630,14 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | RLW6 | `release.yml` refuses an unsigned tag, a tag signed by an unknown key, a commit outside `main` and a version mismatch | PR 3 of #716 | ⬜ Pending (PR 3) |
 | RLW7 | `release.yml` creates only a draft release, never signs, pushes or uploads an Actions artifact | PR 3 of #716 | ⬜ Pending (PR 3) |
 | RLW8 | Owner: SSH release key in `packaging/release_signers`, fingerprint in `README.md`, `v*` tag ruleset | Manual step by the owner (`Docs/RELEASING.md` §3 items 1 and 3) | ⬜ Pending (owner-only step) |
+
+## Component: `docs-review-findings` (GitHub #495, #497, #546, #552, #586, #604; walkthrough 300)
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| DRF1 | `Docs/NETWORK_LOCK.md` §6 lists stopping the user-level companion, the passwordless power-off and the `49-polkit-pkla-compat.rules` ordering (#495) | `soos-invariants::docs_review_findings_contract::test_drf1_network_lock_lists_the_cheaper_offline_paths` | ✅ Verified |
+| DRF2 | README and the `test-pam` help describe a real authentication attempt, not a simulation (#497) | `soos-invariants::docs_review_findings_contract::test_drf2_test_pam_is_described_as_a_real_attempt` | ✅ Verified |
+| DRF3 | `Docs/DISTRIBUTION_DEPLOYMENT.md` and the Fedora profile README state that a face login hands no secret to systemd-homed, ecryptfs or gnome-keyring (#546) | `soos-invariants::docs_review_findings_contract::test_drf3_face_login_caveat_is_documented` | ✅ Verified |
+| DRF4 | `Docs/GUI_APPLICATION.md` states that `ColorImage` buffers and GPU textures with face frames cannot be zeroized (#552) | `soos-invariants::docs_review_findings_contract::test_drf4_gui_doc_states_the_unwiped_texture_residual` | ✅ Verified |
+| DRF5 | `Docs/REMOTE_COMPANION.md` and the Serve/Funnel guide of `scripts/setup.sh` say the Tailscale node name must be dedicated to the companion (#586) | `soos-invariants::docs_review_findings_contract::test_drf5_node_name_must_be_dedicated` | ✅ Verified |
+| DRF6 | `Docs/REMOTE_COMPANION.md` §2d states the offline-phone newest-summary residual instead of promising summed counts (#604, spec W-11) | `soos-invariants::docs_review_findings_contract::test_drf6_push_summary_residual_is_accepted_and_stated` | ✅ Verified |

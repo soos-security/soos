@@ -48,6 +48,11 @@ mod pad_startup_contract;
 #[cfg(all(test, unix))]
 mod branch_name_contract;
 
+/// Documentation corrections of the 2026-11-10 security review (GitHub #495, #497, #546, #552,
+/// #586, #604).
+#[cfg(test)]
+mod docs_review_findings_contract;
+
 /// Release notes script and CHANGELOG.md (GitHub #716 PR 2).
 #[cfg(all(test, unix))]
 mod release_notes_contract;
