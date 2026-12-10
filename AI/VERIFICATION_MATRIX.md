@@ -3641,3 +3641,11 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | DRF4 | `Docs/GUI_APPLICATION.md` states that `ColorImage` buffers and GPU textures with face frames cannot be zeroized (#552) | `soos-invariants::docs_review_findings_contract::test_drf4_gui_doc_states_the_unwiped_texture_residual` | ✅ Verified |
 | DRF5 | `Docs/REMOTE_COMPANION.md` and the Serve/Funnel guide of `scripts/setup.sh` say the Tailscale node name must be dedicated to the companion (#586) | `soos-invariants::docs_review_findings_contract::test_drf5_node_name_must_be_dedicated` | ✅ Verified |
 | DRF6 | `Docs/REMOTE_COMPANION.md` §2d states the offline-phone newest-summary residual instead of promising summed counts (#604, spec W-11) | `soos-invariants::docs_review_findings_contract::test_drf6_push_summary_residual_is_accepted_and_stated` | ✅ Verified |
+
+## Component: `presence-tally-visibility` (GitHub #642, review finding XFSR-01; branch `fix/presence-tally-visibility`, walkthrough 306; ADR 2026-12-10 "Presence Faillock Guard: Privatised Tally Directories and Shared-Directory Tally Owner")
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| PTV1 | A configured tally `dir` under `/tmp`, `/var/tmp`, `/home`, `/root` or `/run/user` makes the guard `Undeterminable`; a prefix matches whole path components only | `crates/daemon/tests/presence_account_tests.rs` (`test_642_tally_dir_under_a_privatised_prefix_is_undeterminable`) | ✅ Verified |
+| PTV2 | In a shared sticky directory a tally owned by another uid is refused; a missing tally stays zero records; without an owner requirement the reader is unchanged | `crates/daemon/tests/presence_account_tests.rs` (`test_642_tally_owned_by_another_uid_in_a_shared_directory_is_refused`) | ✅ Verified |
+| PTV3 | `PRIVATE_MOUNT_PREFIXES` covers every path `PrivateTmp=yes` and `ProtectHome=yes` hide in `packaging/soos-daemon.service`, and the daemon binary never relaxes it | `soos-invariants::presence_tally_visibility_contract::test_ptv3_private_mount_prefixes_match_the_unit` | ✅ Verified |

@@ -668,8 +668,13 @@ path. Before every scan and again after the `Allow`, the guard (files re-read ev
   strictest wins); an unknown key or malformed value is undeterminable;
 - reads the tally `/run/faillock/<user>` (or the configured `dir`) with `O_NOFOLLOW` under a
   shared non-blocking `flock` and applies the `pam_faillock` `check_tally` rule; a tally
-  directory that is a symlink or group/other-writable is undeterminable; with `admin_group`
-  set, the stricter unlock time applies;
+  directory that is a symlink or group/other-writable is undeterminable, except a root-owned
+  sticky directory, where the tally file itself must belong to root (another account could
+  otherwise pre-create an empty tally for the victim); a configured `dir` under a path the
+  unit privatises (`PrivateTmp=yes`: `/tmp`, `/var/tmp`; `ProtectHome=yes`: `/home`, `/root`,
+  `/run/user`) is undeterminable, because the daemon would read an empty private copy instead
+  of the directory `pam_faillock` writes (GitHub #642); with `admin_group` set, the stricter
+  unlock time applies;
 - reads `/etc/shadow`: account expired or inactive, password expired, forced change
   (`lastchg = 0`) or locked password (a field starting with `!` or `*`, e.g. `*LK*`) refuse; a missing or duplicated line is
   undeterminable, so NSS-only (LDAP/SSSD) and systemd-homed users never get presence unlock.

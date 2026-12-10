@@ -26,9 +26,9 @@ use proptest::prelude::*;
 
 use soos_daemon::presence::account::{
     decode_tally_records, faillock_denies, find_shadow_entry, parse_faillock_conf,
-    read_tally_records, scan_pam_faillock_options, shadow_refusal, AccountGuard, AccountRefusal,
-    AccountState, FaillockPolicy, PasswordLock, ShadowEntry, SystemAccountGuard, TallyRecord,
-    UserName,
+    read_tally_records, read_tally_records_owned_by, scan_pam_faillock_options, shadow_refusal,
+    AccountGuard, AccountRefusal, AccountState, FaillockPolicy, PasswordLock, ShadowEntry,
+    SystemAccountGuard, TallyRecord, UserName, PRIVATE_MOUNT_PREFIXES,
 };
 use soos_daemon::presence::{
     MAX_FAILLOCK_CONF_BYTES, MAX_FAILLOCK_TIME_INTERVAL, MAX_PAM_DIR_ENTRIES, MAX_PAM_FILE_BYTES,
@@ -162,6 +162,9 @@ impl Accounts {
             .with_pam_conf(self.path("etc/pam.conf"))
             .with_shadow(self.shadow())
             .with_realtime_fn(now_realtime)
+            // The tally trees live in a temporary directory, usually under /tmp, which the
+            // production guard refuses as privatised (GitHub #642).
+            .with_private_mount_prefixes(Vec::new())
     }
     fn check(&self, user: &str) -> AccountState {
         self.guard().check(&name(user), 1000)
@@ -1521,4 +1524,66 @@ fn test_pstkb01_password_lock_never_leaks_the_hash() {
     let lock = accounts.guard().password_lock(&name("alice"));
     let shown = format!("{lock:?}");
     assert!(!shown.contains("TOPSECRET"), "{shown}");
+}
+
+/// GitHub #642 (review finding XFSR-01): a tally directory under a path the daemon unit
+/// privatises (`PrivateTmp`, `ProtectHome`) is not the one `pam_faillock` writes, so the
+/// guard is undeterminable, never "no tally"; a missing default `/run/faillock` stays "no tally".
+#[test]
+fn test_642_tally_dir_under_a_privatised_prefix_is_undeterminable() {
+    let accounts = Accounts::new();
+    for dir in [
+        "/var/tmp/faillock",
+        "/tmp/faillock",
+        "/home/faillock",
+        "/root/faillock",
+        "/run/user/0/faillock",
+    ] {
+        accounts.write_conf(&format!("dir = {dir}\n"));
+        let guard = accounts.guard().with_private_mount_prefixes(
+            PRIVATE_MOUNT_PREFIXES.iter().map(PathBuf::from).collect(),
+        );
+        assert_eq!(
+            guard.check(&name("alice"), 1000),
+            refused(AccountRefusal::Undeterminable),
+            "{dir}"
+        );
+    }
+    // A prefix only matches whole components: /tmpfoo is not /tmp.
+    accounts.write_conf(&format!("dir = {}\n", accounts.conf_tally_dir().display()));
+    let guard = accounts
+        .guard()
+        .with_private_mount_prefixes(vec![PathBuf::from("/nonexistent-prefix")]);
+    assert_eq!(guard.check(&name("alice"), 1000), AccountState::Usable);
+}
+
+/// GitHub #642: in a root-owned sticky shared directory a tally must belong to root; a tally
+/// that another account pre-created is undeterminable. In a private directory the owner is
+/// not checked (the directory already excludes other accounts).
+#[test]
+fn test_642_tally_owned_by_another_uid_in_a_shared_directory_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("alice");
+    fs::write(&file, tally_record(1, NOW_S - 10)).unwrap();
+    let own_uid = nix::unistd::getuid().as_raw();
+    assert_eq!(
+        read_tally_records_owned_by(&file, None).map(|r| r.len()),
+        Some(1)
+    );
+    assert_eq!(
+        read_tally_records_owned_by(&file, Some(own_uid)).map(|r| r.len()),
+        Some(1)
+    );
+    if own_uid != 0 {
+        assert_eq!(
+            read_tally_records_owned_by(&file, Some(0)),
+            None,
+            "a non-root tally in a shared directory is refused"
+        );
+    }
+    assert_eq!(
+        read_tally_records_owned_by(&temp.path().join("absent"), Some(0)),
+        Some(Vec::new()),
+        "a missing tally is still zero records"
+    );
 }

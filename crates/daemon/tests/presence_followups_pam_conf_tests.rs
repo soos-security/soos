@@ -85,6 +85,9 @@ impl Tree {
             .with_pam_conf(self.pam_conf())
             .with_shadow(self.path("etc/shadow"))
             .with_realtime_fn(now)
+            // The tally tree lives in a temporary directory, usually under /tmp, which the
+            // production guard refuses as privatised (GitHub #642).
+            .with_private_mount_prefixes(Vec::new())
     }
     fn check(&self) -> AccountState {
         self.guard().check(&UserName::parse("alice").unwrap(), 1000)
