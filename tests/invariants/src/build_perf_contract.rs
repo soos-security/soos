@@ -4,11 +4,15 @@
 //! The release profile builds with thin LTO and parallel codegen units while every flag that
 //! carries a security property stays pinned (`panic = "unwind"`, `overflow-checks = true`,
 //! `strip = "symbols"`). A `release-fast` profile exists for local optimized iteration only and
-//! never reaches a packaging, install or CI build: BP8 refuses any `--profile`, any `release-fast`
-//! and any `CARGO_PROFILE_RELEASE_*` override except `DEBUG` in every build path, and any Nix
-//! `buildType` other than `release`. Debug information of dev and test builds is line tables only. cargo-nextest
-//! runs the suites that CI runs single-threaded in a serial test group. The documents describe
-//! the developer accelerators as shell environment variables, never as `~/.cargo/config.toml`.
+//! never reaches a packaging, install or CI build: BP8 refuses, in every build path, any
+//! `--profile` or `--config profile.*` on a `cargo build` command (continued lines joined), any
+//! `release-fast`, any `CARGO_PROFILE_RELEASE_*` override except exactly `DEBUG`, any `RUSTFLAGS`
+//! that sets `panic`, `overflow-checks` or `debug-assertions`, and any Nix `buildType` other than
+//! `release`. BP2 also refuses per-package overrides of the security flags in both release
+//! profiles and any repository `.cargo/config*`. Debug information of dev and test builds is line
+//! tables only. cargo-nextest runs every suite that CI runs single-threaded in a serial test
+//! group, and the wall-clock denial-timing suite alone on the machine. The documents describe the
+//! developer accelerators as shell environment variables, never as `~/.cargo/config.toml`.
 
 #![allow(
     clippy::unwrap_used,
@@ -38,12 +42,22 @@ fn table<'a>(content: &'a str, header: &str) -> &'a str {
     &body[..end]
 }
 
-/// The non-comment `key = value` lines of a TOML table body, comments stripped.
+/// The non-comment `key = value` lines of a TOML table body, comments stripped and a quoted key
+/// (`"overflow-checks" = false`) unquoted, so a key compares the same however it is spelled.
 fn settings(body: &str) -> Vec<String> {
     body.lines()
-        .map(|l| l.split('#').next().unwrap_or("").trim().to_string())
+        .map(|l| normalize_setting(l.split('#').next().unwrap_or("")))
         .filter(|l| !l.is_empty())
         .collect()
+}
+
+/// One TOML `key = value` line with the quotes of its key removed and surrounding space trimmed.
+fn normalize_setting(line: &str) -> String {
+    let line = line.trim();
+    match line.split_once('=') {
+        Some((key, value)) => format!("{} = {}", key.trim().replace(['"', '\''], ""), value.trim()),
+        None => line.to_string(),
+    }
 }
 
 fn squash(text: &str) -> String {
@@ -94,15 +108,54 @@ fn test_bp2_release_fast_profile_inherits_release_and_overrides_no_security_flag
         fast.iter().any(|l| l == "inherits = \"release\""),
         "[profile.release-fast] must inherit [profile.release]; found {fast:?}"
     );
-    // `debug` also covers `debug-assertions`; `strip` keeps the shipped flag of BP1 inherited.
-    for forbidden in ["panic", "overflow-checks", "debug", "strip"] {
+    // `debug` also covers `debug-assertions`; `strip` keeps the shipped flag of BP1 inherited;
+    // `package` refuses dotted per-package keys such as `package."*".overflow-checks = false`.
+    for forbidden in ["panic", "overflow-checks", "debug", "strip", "package"] {
         assert!(
             !fast.iter().any(|l| l.starts_with(forbidden)),
             "[profile.release-fast] must not override `{forbidden}` (it inherits the release \
              value); found {fast:?}"
         );
     }
+
+    // Per-package and build-override sub-tables of both release profiles must not touch a
+    // security flag either: Cargo accepts `overflow-checks`, `debug-assertions` and `strip` there.
+    let mut header = String::new();
+    for (n, raw) in cargo.lines().enumerate() {
+        let line = normalize_setting(raw.split('#').next().unwrap_or(""));
+        if line.starts_with('[') {
+            header = line.replace(['"', '\'', ' '], "");
+            continue;
+        }
+        let sub_table = ["[profile.release.", "[profile.release-fast."]
+            .iter()
+            .any(|p| header.starts_with(p));
+        if sub_table {
+            for forbidden in SECURITY_FLAGS {
+                assert!(
+                    !line.starts_with(forbidden),
+                    "BP2: {header} overrides the security flag `{forbidden}` of the release \
+                     profile (GitHub #669): Cargo.toml:{}: '{line}'",
+                    n + 1
+                );
+            }
+        }
+    }
+
+    // A repository `.cargo/config` would reach every build of the workspace, packaging included.
+    for name in ["config", "config.toml"] {
+        let path = workspace_root().join(".cargo").join(name);
+        assert!(
+            !path.exists(),
+            "BP2: the repository must not carry {}: profiles and flags live in Cargo.toml only \
+             (GitHub #669)",
+            path.display()
+        );
+    }
 }
+
+/// The profile keys that carry a security property of the shipped artifacts.
+const SECURITY_FLAGS: [&str; 4] = ["panic", "overflow-checks", "debug-assertions", "strip"];
 
 #[test]
 fn test_bp3_dev_and_test_profiles_use_line_tables_only() {
@@ -120,30 +173,96 @@ fn test_bp3_dev_and_test_profiles_use_line_tables_only() {
     }
 }
 
+/// The `[[profile.default.overrides]]` blocks of `.config/nextest.toml`, as their settings.
+fn nextest_default_overrides(nextest: &str) -> Vec<Vec<String>> {
+    let mut blocks = Vec::new();
+    let mut current: Option<Vec<String>> = None;
+    for raw in nextest.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[') {
+            if let Some(block) = current.take() {
+                blocks.push(block);
+            }
+            if line == "[[profile.default.overrides]]" {
+                current = Some(Vec::new());
+            }
+        } else if !line.is_empty() {
+            if let Some(block) = current.as_mut() {
+                block.push(line.to_string());
+            }
+        }
+    }
+    blocks.extend(current);
+    blocks
+}
+
 #[test]
 fn test_bp4_nextest_runs_the_ci_single_threaded_suites_in_a_serial_group() {
     let nextest = read(".config/nextest.toml");
-    assert_mentions(
-        &nextest,
-        &[
-            "[test-groups.serial]",
-            "max-threads = 1",
-            "package(soos-vision) and binary(bench_tests)",
-            "package(soos-camera-v4l) and binary(shutdown_tests)",
-            "test-group = \"serial\"",
-        ],
-        ".config/nextest.toml",
+    let serial = settings(table(&nextest, "[test-groups.serial]"));
+    assert_eq!(
+        serial,
+        ["max-threads = 1"],
+        "[test-groups.serial] must run one test at a time"
     );
+    let overrides = nextest_default_overrides(&nextest);
+
+    // Every suite CI runs with `--test-threads=1`, read from ci.yml rather than listed here.
     let ci = read(".github/workflows/ci.yml");
-    for suite in [
-        "-p soos-vision --test bench_tests -- --test-threads=1",
-        "-p soos-camera-v4l --test shutdown_tests -- --test-threads=1",
-    ] {
+    let suites: Vec<(String, String)> = ci
+        .lines()
+        .filter(|l| l.contains("cargo test") && l.contains("--test-threads=1"))
+        .map(|l| {
+            let words: Vec<&str> = l.split_whitespace().collect();
+            let after = |flag: &str| {
+                words
+                    .iter()
+                    .position(|w| *w == flag)
+                    .and_then(|i| words.get(i + 1))
+                    .map(|w| (*w).to_string())
+                    .unwrap_or_else(|| panic!("ci.yml single-threaded line without {flag}: {l}"))
+            };
+            (after("-p"), after("--test"))
+        })
+        .collect();
+    assert!(
+        suites.len() >= 2,
+        "ci.yml must still run the latency and shutdown suites single-threaded; found {suites:?}"
+    );
+    for (package, binary) in &suites {
+        let selector = format!("package({package}) and binary({binary})");
         assert!(
-            ci.contains(suite),
-            "the serial group must mirror the single-threaded CI suites; CI no longer runs `{suite}`: update .config/nextest.toml"
+            overrides.iter().any(|block| {
+                block
+                    .iter()
+                    .any(|l| l.starts_with("filter =") && l.contains(&selector))
+                    && block.iter().any(|l| l == "test-group = \"serial\"")
+                    && block
+                        .iter()
+                        .any(|l| l == "threads-required = \"num-test-threads\"")
+            }),
+            "BP4: CI runs `-p {package} --test {binary}` single-threaded, so a \
+             [[profile.default.overrides]] block of .config/nextest.toml must put `{selector}` \
+             in test-group \"serial\" with threads-required = \"num-test-threads\" (one at \
+             a time and nothing else beside it); found {overrides:?}"
         );
     }
+
+    // The wall-clock denial-timing contract compares latencies within a tolerance: under the
+    // parallel load of a full nextest run it must run alone on the machine.
+    let alone = "package(soos-daemon) and binary(denial_timing_oracle_tests)";
+    assert!(
+        overrides.iter().any(|block| {
+            block
+                .iter()
+                .any(|l| l.starts_with("filter =") && l.contains(alone))
+                && block
+                    .iter()
+                    .any(|l| l == "threads-required = \"num-test-threads\"")
+        }),
+        "BP4: .config/nextest.toml must run `{alone}` with threads-required = \
+         \"num-test-threads\"; found {overrides:?}"
+    );
 }
 
 #[test]
@@ -225,8 +344,9 @@ fn test_bp7_adr_records_the_release_profile_decision() {
 }
 
 /// Build paths named one by one: install, packaging and release scripts and manifests. Every
-/// `tests/docker/*.sh`, `tests/docker/Dockerfile*`, `nix/*.nix` and `.github/workflows/*.yml`
-/// file is added by directory listing, so a new one is covered without editing this list.
+/// `tests/docker/*.sh`, `tests/docker/Dockerfile*`, `tests/distro/*.sh`, `nix/*.nix` and
+/// `.github/workflows/*.yml` file is added by directory listing, so a new one is covered without
+/// editing this list.
 const NAMED_BUILD_PATHS: &[&str] = &[
     "scripts/setup.sh",
     "scripts/install.sh",
@@ -242,6 +362,8 @@ const NAMED_BUILD_PATHS: &[&str] = &[
     "flake.nix",
     "save.sh",
     "run_tests.sh",
+    // The Docker PAM matrix image built by run_tests.sh (T10 runs against its pam_soos.so).
+    "Dockerfile",
 ];
 
 /// Files of `dir` (relative to the workspace root) accepted by `keep`, sorted.
@@ -262,35 +384,101 @@ fn listed(dir: &str, keep: impl Fn(&str) -> bool) -> Vec<String> {
     files
 }
 
+/// The install paths outside the PAM-01 packaging list: each `cargo build` there builds release.
+const INSTALL_PATHS: [&str; 3] = [
+    "scripts/setup.sh",
+    "scripts/install.sh",
+    "scripts/install_remote.sh",
+];
+
+/// The command segments of a logical line (split on `&&`, `||`, `;` and `|`) that run
+/// `cargo build`, or the whole line when it sets the Nix `cargoBuildFlags`. A `--profile` of
+/// another command on the same line (`rustup toolchain install --profile minimal && cargo build`)
+/// is therefore not mistaken for a build profile.
+fn build_segments(line: &str) -> Vec<String> {
+    if line.contains("cargoBuildFlags") {
+        return vec![line.to_string()];
+    }
+    line.replace("&&", ";")
+        .replace("||", ";")
+        .replace('|', ";")
+        .split(';')
+        .filter(|segment| segment.contains("cargo build"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The lines of `text` with shell continuations (`\` at the end of a line) joined, each with
+/// the 1-based number of its first physical line.
+fn logical_lines(text: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut pending: Option<(usize, String)> = None;
+    for (n, line) in text.lines().enumerate() {
+        let (start, mut joined) = pending.take().unwrap_or((n + 1, String::new()));
+        match line.trim_end().strip_suffix('\\') {
+            Some(head) => {
+                joined.push_str(head);
+                joined.push(' ');
+                pending = Some((start, joined));
+            }
+            None => {
+                joined.push_str(line);
+                out.push((start, joined));
+            }
+        }
+    }
+    out.extend(pending);
+    out
+}
+
 #[test]
 fn test_bp8_no_build_path_selects_another_profile_or_overrides_the_release_profile() {
     let mut paths: Vec<String> = NAMED_BUILD_PATHS.iter().map(|p| (*p).to_string()).collect();
     paths.extend(listed("tests/docker", |n| {
         n.ends_with(".sh") || n.starts_with("Dockerfile")
     }));
+    paths.extend(listed("tests/distro", |n| n.ends_with(".sh")));
     paths.extend(listed("nix", |n| n.ends_with(".nix")));
     paths.extend(listed(".github/workflows", |n| {
         n.ends_with(".yml") || n.ends_with(".yaml")
     }));
     assert!(
         paths.iter().any(|p| p == "tests/docker/test_suite.sh")
+            && paths
+                .iter()
+                .any(|p| p == "tests/distro/debian_ubuntu_test.sh")
             && paths.iter().any(|p| p == "nix/package.nix")
             && paths.iter().any(|p| p == ".github/workflows/ci.yml"),
-        "BP8 must scan the Docker scripts, the Nix package and the CI workflows; found {paths:?}"
+        "BP8 must scan the Docker and distro scripts, the Nix package and the CI workflows; \
+         found {paths:?}"
     );
 
     for rel in &paths {
-        let text = read(rel);
-        for (n, line) in text.lines().enumerate() {
-            let at = format!("{rel}:{}: '{}'", n + 1, line.trim());
-            // Any line that mentions `cargo build`, wherever it starts (`bash -lc '...'`,
-            // `(cd ... && cargo build`, `BUILD_CMD=(cargo build`), comments and messages included.
-            if line.contains("cargo build") {
+        for (n, line) in logical_lines(&read(rel)) {
+            let at = format!("{rel}:{n}: '{}'", line.trim());
+            // Every command segment that runs `cargo build`, wherever it starts
+            // (`bash -lc '...'`, `(cd ... && cargo build`, `BUILD_CMD=(cargo build`), comments and
+            // messages included, and every Nix `cargoBuildFlags` list.
+            for segment in build_segments(&line) {
                 assert!(
-                    !line.contains("--profile"),
+                    !segment.contains("--profile"),
                     "BP8: a build path selects a custom profile; installed, packaged and CI \
                      artifacts come from [profile.release] only (GitHub #669): {at}"
                 );
+                let lower = segment.to_ascii_lowercase();
+                assert!(
+                    !(lower.contains("--config")
+                        && (lower.contains("profile") || lower.contains("rustflags"))),
+                    "BP8: a build path overrides a profile or the compiler flags through \
+                     `--config`; installed, packaged and CI artifacts come from [profile.release] \
+                     only (GitHub #669): {at}"
+                );
+                if INSTALL_PATHS.contains(&rel.as_str()) && segment.contains("cargo build") {
+                    assert!(
+                        segment.contains("--release"),
+                        "BP8: every `cargo build` of {rel} must build `--release`: {at}"
+                    );
+                }
             }
             assert!(
                 !line.contains("release-fast"),
@@ -298,11 +486,28 @@ fn test_bp8_no_build_path_selects_another_profile_or_overrides_the_release_profi
                  build path (GitHub #669): {at}"
             );
             for (i, _) in line.match_indices("CARGO_PROFILE_RELEASE_") {
+                // Exactly `DEBUG`: `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS` is refused.
+                let exact_debug = line[i..]
+                    .strip_prefix("CARGO_PROFILE_RELEASE_DEBUG")
+                    .is_some_and(|rest| {
+                        !rest.starts_with(|c: char| c == '_' || c.is_ascii_alphanumeric())
+                    });
                 assert!(
-                    line[i..].starts_with("CARGO_PROFILE_RELEASE_DEBUG"),
+                    exact_debug,
                     "BP8: a build path overrides [profile.release] through the environment; \
                      only CARGO_PROFILE_RELEASE_DEBUG is allowed (GitHub #669): {at}"
                 );
+            }
+            if line.contains("RUSTFLAGS") {
+                // rustc accepts `-C overflow_checks` as well as `-C overflow-checks`.
+                let flags = line.replace('_', "-");
+                for flag in ["panic=", "overflow-checks", "debug-assertions"] {
+                    assert!(
+                        !flags.contains(flag),
+                        "BP8: a build path sets `{flag}` through RUSTFLAGS, which overrides \
+                         [profile.release] (GitHub #669): {at}"
+                    );
+                }
             }
             if line.contains("buildType") {
                 assert_eq!(
@@ -316,11 +521,7 @@ fn test_bp8_no_build_path_selects_another_profile_or_overrides_the_release_profi
 
     // The three install paths outside the PAM-01 packaging list must keep building release, so
     // the scan above cannot pass vacuously.
-    for rel in [
-        "scripts/setup.sh",
-        "scripts/install.sh",
-        "scripts/install_remote.sh",
-    ] {
+    for rel in INSTALL_PATHS {
         assert!(
             read(rel)
                 .lines()

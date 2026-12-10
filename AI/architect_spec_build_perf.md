@@ -17,15 +17,20 @@ invariant module.
 - `panic = "unwind"` (PAM-01 / #148), `overflow-checks = true`, `strip = "symbols"`: unchanged,
   pinned exactly once by BP1 next to the new values.
 - `release-fast` overrides none of `panic`, `overflow-checks`, `debug`, `debug-assertions` or
-  `strip` (BP2).
+  `strip`, nor any dotted `package.*` key; no per-package or build-override sub-table of either
+  release profile sets `panic`, `overflow-checks`, `debug-assertions` or `strip`; the repository
+  carries no `.cargo/config` (BP2).
 - One release profile for every packaging, install and CI path (BP8). The contract scans
   `scripts/setup.sh`, `scripts/install.sh`, `scripts/install_remote.sh`, `scripts/build_{deb,rpm,
   arch,packages}.sh`, `scripts/release_dry_run.sh`, `packaging/debian/rules`,
-  `packaging/rpm/soos.spec`, `packaging/arch/PKGBUILD`, `save.sh`, `run_tests.sh`, `flake.nix`
-  and, by directory listing, every `tests/docker/*.sh`, `tests/docker/Dockerfile*`, `nix/*.nix`
-  and `.github/workflows/*.y{a,}ml`. It refuses `--profile` on any line that *contains*
-  `cargo build` (so `bash -lc '… cargo build …'` and `(cd … && cargo build …)` are covered), any
-  `release-fast`, any `CARGO_PROFILE_RELEASE_*` other than `CARGO_PROFILE_RELEASE_DEBUG` (set to
+  `packaging/rpm/soos.spec`, `packaging/arch/PKGBUILD`, `save.sh`, `run_tests.sh`, `flake.nix`,
+  the root `Dockerfile` (Docker PAM matrix image) and, by directory listing, every
+  `tests/docker/*.sh`, `tests/docker/Dockerfile*`, `tests/distro/*.sh`, `nix/*.nix` and
+  `.github/workflows/*.y{a,}ml`, with shell continuation lines joined. It refuses `--profile` and
+  a `--config` profile override on any command that *contains* `cargo build` (so
+  `bash -lc '… cargo build …'` and `(cd … && cargo build …)` are covered), any `release-fast`,
+  any `RUSTFLAGS` setting `panic`, `overflow-checks` or `debug-assertions`, any
+  `CARGO_PROFILE_RELEASE_*` other than exactly `CARGO_PROFILE_RELEASE_DEBUG` (set to
   `0` by `tests/docker/release_dry_run_test.sh`, harmless: the release profile has no debug info)
   and any Nix `buildType` other than `release` (`nix/package.nix` sets none, so
   `buildRustPackage` builds `release`). `setup.sh`, `install.sh` and `install_remote.sh` must keep

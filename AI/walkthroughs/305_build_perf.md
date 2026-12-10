@@ -2,9 +2,9 @@
 
 - **Date**: 2026-12-02
 - **Issue**: GitHub #669. No backlog id.
-- **Branch**: `chore/build-perf` (from `origin/main` `c43fa80`, rebased on `0e0c2c6`)
+- **Branch**: `chore/build-perf` (from `origin/main` `c43fa80`, rebased on `cf6281c`)
 - **Spec**: `AI/architect_spec_build_perf.md`
-- **Matrix criteria**: BP1–BP8 (contracts green on the rebased tree; full gate pending)
+- **Matrix criteria**: BP1–BP8 (contracts and full gate green on the rebased tree; CI PAM job pending)
 - **ADR**: "[2026-12-02] Release Profile: Thin LTO and Parallel Codegen"
 
 ## 1. Context
@@ -37,6 +37,35 @@ fast build and test loop introduced by walkthrough 275.
   `scripts/install.sh`, `--profile dev` in the subshell build of `scripts/install_remote.sh`,
   `CARGO_PROFILE_RELEASE_LTO=false` in `tests/docker/release_dry_run_test.sh` and
   `buildType = "debug"` in `nix/package.nix` (BP8).
+- **Second candid review (2026-12-10, APPROVED with three MINOR findings and one suggestion)**,
+  all fixed on this branch: BP2 did not see per-package overrides (`package."*".overflow-checks`
+  inside `[profile.release-fast]`, `[profile.release.package.<crate>]` sub-tables) nor a
+  repository `.cargo/config`; BP8 missed `--config profile.release.*` on a build command, a
+  `--profile` on a continued line, `RUSTFLAGS` with `-C panic=abort`, and accepted
+  `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS` through a prefix match; BP8 did not scan the root
+  `Dockerfile` (Docker PAM matrix image) nor `tests/distro/*.sh`; BP4 only searched the nextest
+  file for text and hard-coded the two suites. BP2 now refuses `package` keys in `release-fast`,
+  the security flags in every release sub-table and any `.cargo/config`; BP8 joins shell
+  continuation lines, refuses `--config` profile overrides, security flags in `RUSTFLAGS` and any
+  `CARGO_PROFILE_RELEASE_*` other than exactly `DEBUG`, and scans both new paths; BP4 reads every
+  `--test-threads=1` suite from `ci.yml` and requires it in a `[[profile.default.overrides]]`
+  block of group `serial`. Each new check was seen red on a temporary mutation (11 mutations,
+  one per loophole) and green on the restored tree.
+- **nextest on the full workspace**: same counts as `cargo test` (5,544 tests in 556 binaries,
+  6 skipped), but `soos-daemon::denial_timing_oracle_tests` failed once (`median(spoof) = 250 ms`,
+  `median(non_match) = 338.5 ms`, tolerance 40 ms) under the load of a fully parallel run and
+  passed three times out of three alone. `.config/nextest.toml` now runs that binary with
+  `threads-required = "num-test-threads"` (nothing else runs beside it), pinned by BP4; the test
+  itself is unchanged and `cargo test`, which runs one binary at a time, needs no override.
+- **Third candid review (2026-12-10, APPROVED with three MINOR findings and three suggestions)**,
+  all fixed on this branch: BP8 now normalizes `_` to `-` in `RUSTFLAGS` (rustc accepts
+  `-C overflow_checks`), refuses a `--config` that sets `profile` or `rustflags` on a build
+  command, checks Nix `cargoBuildFlags` lists, checks each command segment of a line (split on
+  `&&`, `||`, `;`, `|`) so another command's `--profile` is not mistaken for a build profile, and
+  requires `--release` on every `cargo build` of the three install scripts; BP2 unquotes TOML keys
+  (`"overflow-checks" = false`); the CI single-threaded suites also run with
+  `threads-required = "num-test-threads"` (pinned by BP4), since a `max-threads = 1` group only
+  serializes its own members; the base of this branch is `cf6281c` everywhere.
 - **Auditor**: `panic = "unwind"`, `overflow-checks = true` and `strip = "symbols"` unchanged and
   pinned exactly once; `release-fast` overrides no security flag (BP2) and no build path selects
   it (BP8); no Rust source, script or packaging change.
@@ -58,17 +87,16 @@ fast build and test loop introduced by walkthrough 275.
 
 ## 4. Verification
 
-Done on the rebased tree (`0e0c2c6` + this branch), in a 2-core container:
-`cargo test --locked -q -p soos-invariants --lib build_perf` (BP1–BP8), `... build_loop`
-(BL1–BL6) and the PAM-01 release-profile contract
-`test_release_profile_unwinds_so_pam_catch_unwind_is_effective`, plus `cargo fmt --all -- --check`
-and `cargo clippy --locked -q -p soos-invariants --all-targets --all-features -- -D warnings`.
-The WIP commit on `c43fa80` reports `cargo nextest run --locked --workspace --all-targets
---all-features` against `cargo test` with the same test count, all passing; not repeated on the
-rebased tree.
+Done on the rebased tree (`cf6281c` + this branch) on the owner's laptop: `cargo fmt --all --
+--check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`,
+`cargo test --locked --workspace --all-targets --all-features` (5,544 passed, 0 failed,
+6 ignored, 556 binaries) and `cargo deny --locked check`, plus `cargo nextest run --locked
+--workspace --all-targets --all-features` with the same counts (see the nextest note above); then,
+after the second-review fixes, BP1–BP8 and the PAM-01 release-profile contract, and the full gate
+again (results in the PR description).
 
-Pending, run by the owner on the laptop before the PR: the full gate of `./save.sh` on the rebased
-tree and the CI PAM integration job (T1–T15, T10 on the release-built artifact).
+Pending: the CI PAM integration job (T1–T15, T10 on the release-built artifact), which is the
+only real proof for the thin-LTO `pam_soos.so`.
 
 ## 5. Follow-ups
 
