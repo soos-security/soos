@@ -1,58 +1,70 @@
 # Candid Review Report
 
-- **Date**: 2026-12-10
-- **Target Branch**: `fix/vision-keypoints-in-box`
-- **Base (merge-base)**: `c0e5ec42e`
-- **Reviewed-Diff-Fingerprint**: `310e2c40fff5817be2643e429230fe7d3108e82cf3b554268ce786e23cfa3dd1`
-- **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/walkthroughs/310_keypoints_bind_box.md, Docs/VISION_CRATE.md, crates/daemon/src/consensus.rs, crates/enrollment-cli/src/service.rs, crates/vision/src/error.rs, crates/vision/src/pipeline.rs, crates/vision/src/quality.rs, crates/vision/tests/keypoint_box_tests.rs
+- **Date**: 2026-12-11
+- **Target Branch**: `feat/android-twa-spec`
+- **Base (merge-base)**: `b5d31fa`
+- **Reviewed-Diff-Fingerprint**: `bd2647db4fb234df63c029a27a80d179abbe44578ab44e1b28de82679f43b1a7`
+- **Audited Files**: `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_android_twa.md`, `AI/walkthroughs/312_android_twa_spec.md` (`AI/plan_evaluator_report.md` is excluded from the patch by design)
 
 ## 1. Executive Summary
 
-Round 2 review (round 1 was CHANGES_REQUESTED). All three round-1 findings are fixed: `analyze_primary_face` now runs
-`check_landmarks_bind_box` before the sharpness gate, PAD and the embedding and reports
-`FaceQualityRejection::InconsistentGeometry` (KPB5 covers it through `analyze_frame`, asserting no PAD verdict, no embedding, zero PAD calls);
-the non-finite test asserts `AlignmentFailed`; the ADR records the unmeasured thresholds as a known limit. No regression found.
+Docs-only PR 1 of epic #735. No file outside `AI/` changed. `git diff origin/main` on `AI/DECISIONS.md`,
+`AI/VERIFICATION_MATRIX.md` and `AI/BACKLOG.md` shows additions only (1, 13 and 15 lines), so the merge of main kept every
+other component intact. Spec, ADR, matrix, backlog and walkthrough agree on: one https QR `#enroll=<code>`, `intent://`
+link without a code, pairing confirmed by the user, heartbeat opt-in, `release.yml` unchanged, `[android]` as an
+optional override. Two minor factual inaccuracies in the spec's problem statement; nothing blocking.
 
 ## 2. Test Changes (mechanical listing)
 
-- Test files touched: only `crates/vision/tests/keypoint_box_tests.rs` (new file).
-- Removed or changed assertions (`^-` lines): none.
-- New escape hatches (`#[ignore]`, `should_panic`, tolerance): none; the file-level `#![allow(clippy::unwrap_used ...)]` is the standard contract-test allowance.
-- Inline test modules added/removed: none.
-- No existing test modified; the 20 % margin was chosen so existing fixtures stay untouched.
+No test, fixture or source file is in the patch (`git diff origin/main --name-only` lists only `AI/` files). No removed
+assertions, no escape hatches. The retirement of the ANA/ATR/AHB/AAF invariants is announced (ADR item 6, owner-approved)
+but not performed here; it lands in PR 2. The matrix still carries those 47 rows as verified until then, which is consistent.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Scenario: keypoints shifted 200 px onto another face: refused in `process_frame` (before PAD, KPB2) and in `analyze_frame` (KPB5). PASS.
-- Scenario: NaN keypoint or degenerate box: `process_frame` returns `AlignmentFailed` / `InconsistentFaceGeometry`; in `analyze_frame` the rejection is `InconsistentGeometry` (previously a failed alignment, still unusable). PASS.
-- Scenario: boundary margin and inter-ocular ratio (inclusive range); KPB3 exercises half/one-and-a-half margins and both IOD bounds. PASS.
-- Consumers: `FaceQualityRejection` is used by gui `worker.rs:195` only through `.is_some()` (maps to FaceQualityTooLow), no exhaustive match elsewhere in crates/ or tests/. `VisionError::InconsistentFaceGeometry` is mapped like `FaceTooSmall` in daemon consensus and enrollment CLI (invalid candidate, no veto, no abort). No other crate matches `VisionError` exhaustively by grep. PASS.
+- Spot-checked references: `OriginPolicy::WebOrAndroidApp` at `auth.rs:423` (inside the cited 420-426), `ANDROID_ORIGIN_PREFIX`
+  at `lib.rs:320`, `AndroidRequiresFunnel`/`AndroidRequiresRpId` exist, `minSdk = 34`, `USE_BIOMETRIC` in `android_build.sh`,
+  `app.js:2724` `[android]` in the tour text, `readme_contract` ~867-874, `SDP1/SDP15-SDP23`, `android_app_tests.rs` and
+  `remote_android.toml` exist, `scripts/setup_android.sh` indeed does not exist, `setup.sh` has `[java]=android [unzip]=android`,
+  `CI_CD_AND_SECURITY.md:82` mentions the android group, `REMOTE_COMPANION.md` has two `## 2j` headings (1304, 1382). All PASS.
+- "23 files, 2,806 Kotlin lines" matches `android/app/src/main`; 12 JVM test files match. PASS.
+- Retired invariant files: 4 listed files total 3,164 lines. PASS (see finding on 4,446).
+- ADR supersedes exactly item (1) "Native, not a Trusted Web Activity" of ADR 2026-10-13 and names the amendments it
+  affects; ADR 2026-12-09 and RLW7 are explicitly left unchanged and the owner (not CI) signs and attaches the APK, which
+  does not contradict RLW7 ("creates only a draft, never uploads"). PASS.
+- Scenario tried: pairing replay. The code travels only in the https QR (tailnet-only registration) and never in the intent
+  link; the intent link names the package; re-pairing always asks. No contradiction found with the registration model.
 
 ### PAM Concurrency & Deadlines
-No change in `crates/pam`. PASS.
+No code touched. PASS.
 
 ### Panic Safety & Fail-Closed
-No unwrap/expect/indexing in production hunks; the check is pure float arithmetic, every failure is a refusal, none yields acceptance. PASS.
+No code touched. The heartbeat rule treats any HTTP response as reachable; a failure raises a notification only
+(fail-noisy, not an access path). PASS.
 
 ### Test Integrity & Anti-Weakening
-See section 2. KPB2/KPB5 would fail against an implementation that skips the check (PAD call count asserted 0). PASS.
+Nothing weakened; ATW2-ATW8 are honestly marked Pending with the PR that will deliver them, ATW1 Verified by the docs.
+`cargo test -p soos-invariants -- matrix_citations walkthrough adr backlog sync_issue`: 65 passed, 0 failed.
 
 ### Memory, Bounds & Secrets
-No allocation, no logging of keypoints; error reasons are static strings. PASS.
+No code. The spec keeps the one-time code at 300 s, the same attempt limit and `0600` file as `enroll-code`; the code is
+not in the intent link. PASS.
 
 ### Supply Chain & Automation
-No Cargo, CI or script changes. PASS.
+No workflow or manifest changed. The planned QR crate is subject to `cargo deny` (stated). PASS.
 
 ### English-Only Policy
 All added text is English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[SUGGESTION]** `crates/vision/src/quality.rs:135` — thresholds are unmeasured on real SCRFD output; already recorded as a known limit in the ADR (item 3). Validate on the physical suite later.
-- **[SUGGESTION]** `crates/vision/src/pipeline.rs:467` — in `analyze_frame` a non-finite keypoint is now reported as `InconsistentGeometry` rather than a failed alignment; harmless for the GUI (still a rejection).
-
-Gates (NixOS, system-onnxruntime): `cargo test` soos-vision, soos-gui, soos-enrollment-cli all green (0 failed); clippy `-D warnings` on the three crates clean; soos-invariants `vision matrix_citations walkthrough adr` 70 passed.
+- **[MINOR]** `AI/architect_spec_android_twa.md` section 1 — "Five invariant files (4,446 lines) and 59 matrix rows keep the two
+  copies byte-equal": the 4,446 total includes `remote_android_contract.rs` (1,282 lines, web/PWA, which stays per section 4
+  and ADR item 6); the four retired files are 3,164 lines and 47 rows (ANA, ATR, AHB, AAF), the 12 RAN rows belong to the
+  web file. Correct to "four files (3,164 lines) and 47 rows" before PR 2 relies on the figures.
+- **[SUGGESTION]** `AI/walkthroughs/312_android_twa_spec.md` and the ADR are dated 2026-12-11 while the commits are
+  dated 2026-12-10; harmless, but align the date if the PR merges on the 10th.
 
 ## 5. Final Verdict
 
