@@ -462,6 +462,12 @@ impl VisionPipeline {
             return Some(FaceQualityRejection::TooClose);
         }
 
+        // GitHub #508: PAD scores the box, the embedding the keypoints; the guided
+        // enrollment of soos-gui samples both, so they must be the same face here too.
+        if crate::quality::check_landmarks_bind_box(&det.box_, landmarks).is_err() {
+            return Some(FaceQualityRejection::InconsistentGeometry);
+        }
+
         // The sharpness gate measures the primary PAD crop (upstream geometry, GitHub #213)
         // that the PAD model would score.
         if let Ok(crop) = crop_pad_context(

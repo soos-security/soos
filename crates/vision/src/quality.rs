@@ -59,6 +59,9 @@ pub enum FaceQualityRejection {
     /// the face fills too much of the frame for the PAD context window to exist
     /// (review VPAD-02, GitHub #632).
     TooClose,
+    /// The keypoints do not belong to the detection box (GitHub #508): PAD and the embedding
+    /// would score different faces.
+    InconsistentGeometry,
 }
 
 /// Returns `true` when `size` passes `min` (fail-closed on any non-finite value).

@@ -24,7 +24,8 @@ use soos_inference_ort::{
     MockPadDetector, Point2f,
 };
 use soos_vision::quality::{
-    check_landmarks_bind_box, LANDMARK_BOX_MARGIN, MAX_IOD_BOX_RATIO, MIN_IOD_BOX_RATIO,
+    check_landmarks_bind_box, FaceQualityRejection, LANDMARK_BOX_MARGIN, MAX_IOD_BOX_RATIO,
+    MIN_IOD_BOX_RATIO,
 };
 use soos_vision::{VisionError, VisionPipeline, VisionPipelineConfig};
 
@@ -147,5 +148,37 @@ fn test_508_non_finite_keypoints_fail_closed() {
         canonical.mouth_left,
         canonical.mouth_right,
     );
-    assert!(check_landmarks_bind_box(&face_box(), &broken).is_err());
+    assert!(matches!(
+        check_landmarks_bind_box(&face_box(), &broken),
+        Err(VisionError::AlignmentFailed(_))
+    ));
+}
+
+/// The diagnostics / guided-enrollment path (`analyze_frame`, used by soos-gui) applies the
+/// same binding: no PAD verdict and no embedding for a mismatched detection.
+#[test]
+fn test_508_analyze_frame_reports_inconsistent_geometry_without_pad_or_embedding() {
+    let canonical = MockFaceDetector::canonical_landmarks_for_box(&face_box());
+    let detection =
+        FaceDetection::with_landmarks(face_box(), 0.95, shifted(&canonical, 200.0, 0.0));
+    let pad = Arc::new(MockPadDetector::new_live());
+    let config = VisionPipelineConfig {
+        min_face_width_px: 0.0,
+        min_pad_crop_sharpness: 0.0,
+        ..Default::default()
+    };
+    let pipeline = VisionPipeline::new(
+        Arc::new(MockFaceDetector::new_with_detections(vec![detection])),
+        pad.clone(),
+        Arc::new(MockEmbeddingExtractor::new(512)),
+        config,
+    );
+    let analysis = pipeline.analyze_frame(&frame()).unwrap();
+    assert_eq!(
+        analysis.quality_rejection,
+        Some(FaceQualityRejection::InconsistentGeometry)
+    );
+    assert!(analysis.pad_result.is_none());
+    assert!(analysis.embedding.is_none());
+    assert_eq!(pad.call_count(), 0);
 }
