@@ -3314,6 +3314,7 @@ print_summary() {
     case "${PAM_STACK_STATUS}" in
         active) info "  PAM: active in ${PAM_STACK_FILE}: an enrolled face is accepted now by every service that includes this stack (activated outside setup; see Docs/DISTRIBUTION_DEPLOYMENT.md to roll it back)." ;;
         unreadable) info "  PAM: unknown (setup cannot read ${PAM_STACK_FILE}): if it calls pam_soos.so, an enrolled face is accepted now by every service that includes it." ;;
+        unchecked) info "  PAM: not checked (${PAM_PROBE#"${WORKSPACE_ROOT}"/} did not answer): if the stack calls pam_soos.so, an enrolled face is accepted now by every service that includes it." ;;
         *) info "  PAM is not activated by this version: see Docs/DISTRIBUTION_DEPLOYMENT.md (test before activating)." ;;
     esac
     if [[ -n "${COMPANION_SKIP}" ]]; then

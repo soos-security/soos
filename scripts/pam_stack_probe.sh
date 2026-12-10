@@ -17,11 +17,15 @@
 #
 # Bounds: at most the four files above, each a regular file (symbolic links are resolved,
 # FIFOs and devices skipped), each read through `head -c MAX_STACK_BYTES`. Parsing follows
-# Linux-PAM: everything from '#' to the end of the line is a comment, a trailing backslash
-# joins the next line, the type is case-insensitive and may carry the '-' prefix, a bracketed
-# control may span several words. A rule counts only when its type is `auth` and its module
-# path ends in pam_soos.so. A rule with an `event=` argument is the password-failure
-# notification hook (it never authenticates); any other one is the face rule.
+# Linux-PAM (_pam_assemble_line): on each physical line everything from '#' to the end of the
+# line is a comment and is removed first, so a backslash inside a comment never continues the
+# line; a blank or comment-only line holds nothing and is skipped, even inside a continuation;
+# a backslash that ends what is left, trailing blanks ignored, joins the next line. The type is
+# case-insensitive and may carry the '-' prefix, a bracketed control may span several words.
+# A rule counts only when its type is `auth` and its module path ends in pam_soos.so. A rule
+# with the argument `event=password-failed` is the password-failure notification hook (it
+# never authenticates); any other one, an unknown `event=` value included (pam_soos.so warns
+# and runs it as the face rule, crates/pam/src/config.rs), is the face rule.
 #
 # Usage: pam_stack_probe.sh --sysconfdir <absolute dir> --family <arch|debian|fedora>
 # Output: exactly one line on stdout, the first that applies:
@@ -93,7 +97,7 @@ classify_line() {
     module="${words[control_end + 1]:-}"
     [[ "${module##*/}" == "pam_soos.so" ]] || return 0
     for arg in "${words[@]:control_end + 2}"; do
-        if [[ "${arg}" == event=* ]]; then
+        if [[ "${arg}" == "event=password-failed" ]]; then
             printf 'event\n'
             return 0
         fi
@@ -104,13 +108,18 @@ classify_line() {
 # Prints "face" when the file holds a face rule, else "event" when it holds the
 # notification rule, else nothing. Reads at most MAX_STACK_BYTES.
 scan_file() {
-    local file="$1" raw logical="" kind found=""
+    local file="$1" raw body logical="" kind found=""
     while IFS= read -r raw || [[ -n "${raw}" ]]; do
-        if [[ "${raw}" == *'\' ]]; then
-            logical+="${raw%\\} "
+        # Linux-PAM order: drop the comment, skip a line with nothing left (it never ends a
+        # continuation), drop trailing blanks, then test for the continuation backslash.
+        body="${raw%%#*}"
+        [[ "${body}" == *[![:blank:]]* ]] || continue
+        body="${body%"${body##*[![:blank:]]}"}"
+        if [[ "${body}" == *'\' ]]; then
+            logical+="${body%\\} "
             continue
         fi
-        logical+="${raw}"
+        logical+="${body}"
         kind="$(classify_line "${logical}")"
         logical=""
         if [[ "${kind}" == "face" ]]; then

@@ -23,8 +23,8 @@ the detection, plan, enrollment and summary lines, with the result recorded in t
   regular files only, `MAX_STACK_BYTES` = 65536 per file through `head -c`.
 - Parsing follows Linux-PAM: `#` to end of line is a comment, a trailing backslash joins lines, the type is
   case-insensitive with an optional `-`, a bracketed control may span words. An `auth` rule whose module
-  basename is `pam_soos.so` is the face rule unless it has an `event=` argument (the password-failure hook,
-  which never authenticates).
+  basename is `pam_soos.so` is the face rule unless it has the argument `event=password-failed` (the
+  password-failure hook, which never authenticates); see section 7 for the exact line assembly.
 - `setup.sh`: `PAM_PROBE_TIMEOUT_S` = 5, `probe_pam_stack` (runs the probe under `run_bounded`, validates the
   answer grammar, else `unchecked`), `pam_stack_detected`. The user half probes in its detection block; the
   root half (`--system-phase`) probes again after `resolve_pam_dir`. Optional state key `"pam_stack": "active"`,
@@ -90,7 +90,21 @@ checkout of `Harness::new` also copies `scripts/pam_stack_probe.sh`. No existing
 
 ## 7. Candid Review
 
-Not run on this branch yet (run before the push with `./scripts/candid_review.sh` and the candid reviewer).
+The first candid review (CHANGES_REQUESTED, MINOR findings only) was addressed in a follow-up commit:
+
+- Line assembly now follows Linux-PAM `_pam_assemble_line`: the comment is removed from each physical line
+  first, so a backslash inside a comment never continues the line; blank and comment-only lines are skipped
+  even inside a continuation; trailing blanks after a continuation backslash are ignored.
+- Only `event=password-failed` is the notification hook; any other `event=` value is the face rule, as
+  `crates/pam/src/config.rs` runs it.
+- The `unchecked` status has its own summary line, `PAM: not checked (scripts/pam_stack_probe.sh did not
+  answer): if the stack calls pam_soos.so, an enrolled face is accepted now by every service that includes
+  it.`
+- SPS3 asserts `unreadable` only when the `0o000` file really cannot be read (root bypasses the mode), like
+  `setup_user_phase_contract.rs`; the assertion is unchanged where it applies.
+- New contracts SPS7 (line assembly and `event=` value) and SPS8 (`unchecked` summary); with the previous
+  probe every `active` layout of SPS7 and the continued `event=password-failed` rule give the wrong
+  verdict, and SPS8 fails on the summary line.
 
 ## 8. Verification Results
 

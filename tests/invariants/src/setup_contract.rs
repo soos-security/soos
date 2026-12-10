@@ -2940,10 +2940,14 @@ fn test_sps3_probe_bounds_reads_and_skips_non_regular_files() {
 
     let locked = d.write("pam.d/system-auth", ARCH_STACK_ACTIVE);
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod");
-    assert_eq!(
-        probe_verdict(&d.probe("arch")),
-        format!("unreadable\t{}", locked.display())
-    );
+    // Mode 0o000 does not stop root (CAP_DAC_OVERRIDE): assert only when the file really is
+    // unreadable, like setup_user_phase_contract.rs.
+    if fs::read(&locked).is_err() {
+        assert_eq!(
+            probe_verdict(&d.probe("arch")),
+            format!("unreadable\t{}", locked.display())
+        );
+    }
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).expect("chmod");
 }
 
@@ -3088,6 +3092,99 @@ fn test_sps5_inactive_stack_keeps_the_not_activated_wording() {
     let out = h.run(&["--yes"]);
     assert_ne!(code(&out), 0, "{}", text(&out));
     assert!(text(&out).contains("invalid pam_stack"), "{}", text(&out));
+}
+
+/// SPS7: continuation and comment handling and the notification hook follow Linux-PAM and
+/// pam_soos.so exactly: a backslash followed by trailing blanks still continues the line, a
+/// backslash at the end of a comment (whole-line or trailing) never does, a blank or
+/// comment-only line inside a continuation is skipped, and only `event=password-failed` is the
+/// notification hook (any other `event=` value runs as the face rule, so it is `active`).
+#[test]
+fn test_sps7_probe_continuations_comments_and_event_value_follow_linux_pam() {
+    let d = ProbeDir::new("lines");
+    for stack in [
+        // Backslash followed by trailing blanks.
+        "auth [success=4 \\  \t\n    default=ignore] pam_soos.so\n",
+        // Backslash at the end of a trailing comment.
+        "auth required pam_env.so # see below \\\nauth sufficient pam_soos.so\n",
+        // Backslash at the end of a whole-line comment.
+        "# disabled for now \\\nauth sufficient pam_soos.so\n",
+        // Comment-only line inside a continuation.
+        "auth [success=4 \\\n# explanation\n    default=ignore] pam_soos.so\n",
+        // Indented comment-only line ending in a backslash inside a continuation.
+        "auth [success=4 \\\n   # explanation \\\n    default=ignore] pam_soos.so\n",
+        // Blank line inside a continuation.
+        "auth [success=4 \\\n\n    default=ignore] pam_soos.so\n",
+        // Unknown `event=` values run as the face rule.
+        "auth sufficient pam_soos.so event=bogus\n",
+        "auth sufficient pam_soos.so event=\n",
+        "auth sufficient pam_soos.so event=Password-Failed\n",
+    ] {
+        let file = d.write(
+            "pam.d/system-auth",
+            &format!("{ARCH_STACK_INACTIVE}{stack}auth optional pam_permit.so\n"),
+        );
+        assert_eq!(
+            probe_verdict(&d.probe("arch")),
+            format!("active\t{}", file.display()),
+            "{stack:?}"
+        );
+    }
+    for stack in [
+        "auth optional pam_soos.so event=password-failed\n",
+        "auth optional pam_soos.so timeout_ms=20 \\  \n    event=password-failed\n",
+    ] {
+        let file = d.write(
+            "pam.d/system-auth",
+            &format!("{ARCH_STACK_INACTIVE}{stack}"),
+        );
+        assert_eq!(
+            probe_verdict(&d.probe("arch")),
+            format!("notify-only\t{}", file.display()),
+            "{stack:?}"
+        );
+    }
+    // A comment line still never carries a rule, even inside a continuation.
+    d.write(
+        "pam.d/system-auth",
+        &format!(
+            "{ARCH_STACK_INACTIVE}auth optional pam_permit.so \\\n# auth sufficient pam_soos.so\n"
+        ),
+    );
+    assert_eq!(probe_verdict(&d.probe("arch")), "inactive");
+}
+
+/// SPS8: when the probe gives no answer (`unchecked`), the summary says the stack was not
+/// checked, with the same caution as `unknown`, never "PAM is not activated by this version".
+#[test]
+fn test_sps8_unchecked_probe_has_its_own_summary_wording() {
+    let h = Harness::new("pamunchecked");
+    fs::remove_file(h.repo.join(PAM_PROBE)).expect("remove the probe copy");
+    let out = h.run(&["--yes"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(
+        t.contains("[DETECT] PAM: not checked (scripts/pam_stack_probe.sh did not answer)"),
+        "{t}"
+    );
+    let summary = t.find("Summary:").expect("summary");
+    assert!(
+        t[summary..].contains(
+            "PAM: not checked (scripts/pam_stack_probe.sh did not answer): if the stack calls pam_soos.so, an enrolled face is accepted now by every service that includes it."
+        ),
+        "summary line:\n{t}"
+    );
+    assert!(
+        !t[summary..].contains("PAM is not activated by this version"),
+        "{t}"
+    );
+    let matrix = read_repo("AI/VERIFICATION_MATRIX.md");
+    for id in ["SPS7", "SPS8"] {
+        assert!(
+            matrix.contains(&format!("| {id} |")),
+            "matrix row {id} missing"
+        );
+    }
 }
 
 /// SPS6: documentation and traceability.
