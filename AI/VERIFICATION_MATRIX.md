@@ -3678,3 +3678,11 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 |---|---|---|---|
 | RUU1 | A hung `UnlockSession` cut by the flow deadline, or a timed-out reply, answers `202 unlock_unconfirmed`; one attempt; the unlock interval is recorded; a logind refusal stays `503 unavailable` | `crates/remote/tests/server_tests.rs` (`test_rmc_unlock_flow_deadline`, `test_612_timed_out_unlock_call_is_unconfirmed_not_unavailable`) | ✅ Verified |
 | RUU2 | The page keeps waiting for the stream on `unlock_unconfirmed` (no failure text) and the API table documents the result | `crates/remote/assets/app.js` (manual review), `Docs/REMOTE_COMPANION.md` | ✅ Verified |
+
+## Component: `presence-tally-visibility` (GitHub #642, review finding XFSR-01; branch `fix/presence-tally-visibility`, walkthrough 306; ADR 2026-12-10 "Presence Faillock Guard: Privatised Tally Directories and Shared-Directory Tally Owner")
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| PTV1 | A configured tally `dir` under `/tmp`, `/var/tmp`, `/home`, `/root` or `/run/user` makes the guard `Undeterminable`; a prefix matches whole path components only | `crates/daemon/tests/presence_account_tests.rs` (`test_642_tally_dir_under_a_privatised_prefix_is_undeterminable`) | ✅ Verified |
+| PTV2 | In a shared sticky directory a tally owned by root or the user is read and one owned by any other uid is refused; a missing tally stays zero records; without an owner requirement the reader is unchanged | `crates/daemon/tests/presence_account_tests.rs` (`test_642_tally_owned_by_another_uid_in_a_shared_directory_is_refused`) | ✅ Verified |
+| PTV3 | `PRIVATE_MOUNT_PREFIXES` covers every path `PrivateTmp=yes` and `ProtectHome=yes` hide in `packaging/soos-daemon.service`, and the daemon binary never relaxes it | `soos-invariants::presence_tally_visibility_contract::test_ptv3_private_mount_prefixes_match_the_unit` | ✅ Verified |

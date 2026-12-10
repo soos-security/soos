@@ -1,39 +1,38 @@
 # Candid Review Report
 
 - **Date**: 2026-12-10
-- **Target Branch**: `fix/remote-unlock-unconfirmed`
-- **Base (merge-base)**: `e9099d680`
-- **Reviewed-Diff-Fingerprint**: `4e10e6e8ec3485214f421a21eff7d3ebdf2a611211ff11d25a2d681dcc151064`
-- **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/walkthroughs/305_remote_unlock_unconfirmed.md, Docs/REMOTE_COMPANION.md, crates/remote/assets/app.js, crates/remote/src/server.rs, crates/remote/tests/server_tests.rs
+- **Target Branch**: `fix/presence-tally-visibility`
+- **Base (merge-base)**: `82d6b73`
+- **Reviewed-Diff-Fingerprint**: `7c82069029e66cdbf4297e345df683dfd6e5877f5b8d75183fd5fd1782ff3fba`
+- **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/walkthroughs/306_presence_tally_visibility.md, Docs/DAEMON.md, crates/daemon/src/presence/account.rs, crates/daemon/tests/presence_account_tests.rs, crates/daemon/tests/presence_candid_review_tests.rs, crates/daemon/tests/presence_followups_pam_conf_tests.rs, tests/invariants/src/lib.rs, tests/invariants/src/presence_tally_visibility_contract.rs
 
 ## 1. Executive Summary
-GitHub #612: an `UnlockSession` already written to the bus whose reply times out, or whose flow deadline passes after the send, now answers `202 unlock_unconfirmed` instead of `503 unavailable`. A logind refusal and any failure before the send stay `503`. The merge of origin/main is clean: DECISIONS.md adds only this branch's ADR line, the matrix adds only the RUU block plus the RMC25 row rewording. Gates re-run: server_tests and auth_server_tests (41 and 17 passed), clippy -D warnings clean, soos-invariants filtered run (75 passed). No findings.
+GitHub #642: the presence faillock guard now refuses (Undeterminable) a tally `dir` under a path the daemon unit privatises, and in a root-owned sticky shared directory requires the tally file to belong to root or the user. The merge of origin/main only appends this branch's lines (no `-` lines in DECISIONS, VERIFICATION_MATRIX or invariants lib.rs). No CRITICAL or MAJOR finding. Gate: the four daemon presence test binaries (62+9+11+45 tests) pass, clippy `-D warnings` on lib/bins is clean, soos-invariants filter (ptv, daemon_unsafe, matrix_citations, walkthrough, adr) passes 58 tests.
 
 ## 2. Test Changes
-- `test_rmc_unlock_flow_deadline` (server_tests.rs): 503 `unavailable` changed to 202 `unlock_unconfirmed` and the panic message updated. Justified: owner-approved RMC25 migration, ADR and matrix row amended in the same diff. The one-attempt assertion is kept.
-- New `test_612_timed_out_unlock_call_is_unconfirmed_not_unavailable`: asserts 202, one attempt, 429 on retry (interval recorded), and 503 for `SourceError::Call`. It fails against a plausible wrong implementation (blanket 503, or a Call mapped to 202).
-- No new ignore, should_panic or tolerance. No other assertion removed.
+Touched: presence_account_tests.rs, presence_candid_review_tests.rs, presence_followups_pam_conf_tests.rs, tests/invariants/src/lib.rs, presence_tally_visibility_contract.rs.
+- Removed or changed assertion lines (`^-` grep): none. Escape hatches (`#[ignore]`, `should_panic`, tolerance): none.
+- The three fixtures gain only `.with_private_mount_prefixes(Vec::new())` (setup only, owner-approved, needed because temp trees live under /tmp); the import list in presence_account_tests.rs only gains names. No assertion changed.
+- New tests: `test_642_*` (two) and PTV3 contract. They fail against a plausible wrong implementation (no prefix check, no owner check, substring prefix match, missing prefix in the const).
 
 ## 3. Deep Reasoning Audit
 ### Logic & Architecture
-The `sent` flag is set after the interval is recorded and the audit line is emitted, immediately before the await of `unlock_session`. Deadline expiry before that point (gate wait, snapshot) stays 503, which is correct because nothing was sent. The Timeout arm and the deadline arm both yield the same 202. Tried: a hung snapshot gives 503 (not sent); a hung unlock call gives 202. PASS.
+Tried: `/tmpfoo` vs `/tmp` (Path::starts_with is component-wise, PASS); missing default `/run/faillock` (not privatised, still Absent, PASS); sticky dir with another uid's tally (refused via fstat on the opened fd after O_NOFOLLOW, no TOCTOU, PASS); uid threaded from `check` to `check_tally` (PASS). Owner is checked before the flock/read. PASS.
 ### PAM Concurrency & Deadlines
-Not touched (no PAM crate change). The flow deadline is unchanged. PASS.
+No change in `crates/pam`. PASS.
 ### Panic Safety & Fail-Closed
-No unwrap or panic added. The new 202 does not authorize anything: the passkey and gate checks precede it, and the unlock is never reported as confirmed. The Funnel push notice is also sent on the unconfirmed path, so the owner is informed of a possible Internet unlock. PASS.
+No unwrap/expect/indexing in production (`&tally_owners[..]` is a full-range slice). Every new refusal path yields Undeterminable/None, never usable. PASS.
 ### Test Integrity & Anti-Weakening
-See section 2. PASS.
+See section 2. The owner-rule test cannot create a root-owned sticky dir, so it tests the reader directly; the `own_uid != 0` branch is skipped under root, acceptable. PASS.
 ### Memory, Bounds & Secrets
-An AtomicBool on the stack; no new logging of identifiers (debug lines are constant text). PASS.
+No new allocation, no logging. PASS.
 ### Supply Chain & Automation
-No change. PASS.
+No Cargo, CI or scripts change. PASS.
 ### English-Only Policy
-All additions are in English. PASS.
-### Client (app.js)
-The unconfirmed branch is guarded by `unlockRequestedAt !== 0`, so a stream confirmation that arrives first is not overwritten by the waiting text. Other 202 results behave as before. PASS.
+All added text is English. PASS.
 
 ## 4. Detailed Findings & Action Items
-- **[SUGGESTION]** `crates/remote/assets/app.js:1199` — RUU2 cites manual review only; no automated test covers the unconfirmed branch of the page. Optional.
+- **[SUGGESTION]** `crates/daemon/src/presence/account.rs` `tally_dir_state` — the prefix match is lexical: a root-controlled `faillock.conf` `dir` such as `/var/run/user/...` (symlink alias of `/run`) or one with `..` components is not caught. Only root can write that file, so this is not an attack surface; optionally normalise or document.
 
 ## 5. Final Verdict
 **VERDICT: APPROVED**
