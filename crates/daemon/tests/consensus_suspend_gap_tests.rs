@@ -8,7 +8,7 @@
 //! `CLOCK_BOOTTIME` and `CLOCK_MONOTONIC` when it starts and, at the top of every iteration
 //! and after every inference returns (before the capture is recorded), finalizes as `Pending`
 //! when the boot clock ran ahead of the monotonic clock by more than
-//! `MAX_SUSPEND_GAP_NS` (matrix CSG1–CSG7).
+//! `MAX_SUSPEND_GAP_NS` (matrix CSG1–CSG8).
 //!
 //! A suspend is simulated by advancing an injected boot clock (real `CLOCK_BOOTTIME` plus an
 //! offset) from the extractor hook, i.e. while an inference is running, with the monotonic
@@ -318,6 +318,87 @@ async fn test_csg_boot_clock_failure_aborts_before_any_inference() {
             other => panic!("{priority:?}: expected Aborted, got {}", describe(other)),
         }
         assert_eq!(parts.inferences(), 0, "{priority:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// CSG8: clock read order
+// ---------------------------------------------------------------------------------------
+
+/// Simulated preemption of the worker thread for [`PREEMPTION_NS`] (above the tolerance).
+const PREEMPTION_NS: u64 = MAX_SUSPEND_GAP_NS + 5 * MS_NS;
+/// Time the simulated preemption added to both clocks (no suspend: they move together).
+static PREEMPTED_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Whether the last clock read was a monotonic read.
+static LAST_READ_MONO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Boot clock reads so far, and whether the one-shot preemption already happened.
+static BOOT_READS: AtomicUsize = AtomicUsize::new(0);
+static PREEMPTION_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The camera's view of the preempted monotonic clock (frames are restamped with it; it
+/// records no read).
+fn preempted_frame_clock() -> Result<u64, DaemonError> {
+    current_monotonic_nanos().map(|now| now.saturating_add(PREEMPTED_NS.load(Ordering::SeqCst)))
+}
+
+fn preempted_mono_clock() -> Result<u64, DaemonError> {
+    let now = current_monotonic_nanos()?.saturating_add(PREEMPTED_NS.load(Ordering::SeqCst));
+    LAST_READ_MONO.store(true, Ordering::SeqCst);
+    Ok(now)
+}
+
+/// The thread is preempted once, right before the first boot clock read after the start pair
+/// that directly follows a monotonic read; the delay then shows on both clocks.
+fn preempted_boot_clock() -> Result<u64, DaemonError> {
+    let after_mono = LAST_READ_MONO.swap(false, Ordering::SeqCst);
+    let nth = BOOT_READS.fetch_add(1, Ordering::SeqCst) + 1;
+    if after_mono && nth > 1 && !PREEMPTION_DONE.swap(true, Ordering::SeqCst) {
+        PREEMPTED_NS.fetch_add(PREEMPTION_NS, Ordering::SeqCst);
+    }
+    current_boot_nanos().map(|now| now.saturating_add(PREEMPTED_NS.load(Ordering::SeqCst)))
+}
+
+/// CSG8: a worker thread preempted (longer than the tolerance) between two clock reads of
+/// the suspend check is not taken for a suspend: the check reads the boot clock before the
+/// monotonic clock, so the delay counts as monotonic time. Without a suspend the run still
+/// allows, for both callers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_csg_preemption_between_clock_reads_is_not_a_suspend() {
+    for priority in BOTH {
+        PREEMPTED_NS.store(0, Ordering::SeqCst);
+        LAST_READ_MONO.store(false, Ordering::SeqCst);
+        BOOT_READS.store(0, Ordering::SeqCst);
+        PREEMPTION_DONE.store(false, Ordering::SeqCst);
+        let parts = build_pipeline(PipelineOptions::new(preempted_frame_clock)).await;
+        let gate = InferenceGate::new(1, Duration::from_millis(80));
+        let ctx = ConsensusContext {
+            camera: &parts.components.camera,
+            vision: &parts.components.vision,
+            inference: &gate,
+            thresholds: ThresholdConfig::default(),
+            clock: preempted_mono_clock,
+            boot_clock: preempted_boot_clock,
+            priority,
+            uid: 1000,
+        };
+        let run = run_face_consensus(&ctx, &parts.frame_embedding, scan_deadline()).await;
+        assert!(
+            PREEMPTION_DONE.load(Ordering::SeqCst),
+            "{priority:?}: the preemption was simulated"
+        );
+        assert!(
+            matches!(
+                run,
+                ConsensusRun::Decided {
+                    decision: ConsensusDecision::Allow,
+                    frames_evaluated: 3,
+                    consecutive_passing: 3,
+                    ..
+                }
+            ),
+            "{priority:?}: expected Allow, got {}",
+            describe(&run)
+        );
     }
 }
 

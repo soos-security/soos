@@ -188,7 +188,12 @@ struct SuspendGuard {
 }
 
 impl SuspendGuard {
-    /// Reads both clocks (monotonic first, then boot, the order of [`Self::suspended`]).
+    /// Reads both clocks, monotonic first, then boot ([`Self::suspended`] reads them in the
+    /// opposite order). A delay between two reads (preemption on a loaded host) then always
+    /// counts as monotonic time rather than boot time, so it shrinks the measured gap and can
+    /// never fake a suspend. It opens no bypass: a suspend that lands between the two reads
+    /// of [`Self::suspended`] happened after the inference was recorded, like one right after
+    /// the check.
     fn start(ctx: &ConsensusContext<'_>) -> Result<Self, DaemonError> {
         let mono_start_ns = (ctx.clock)()?;
         let boot_start_ns = (ctx.boot_clock)()?;
@@ -198,10 +203,11 @@ impl SuspendGuard {
         })
     }
 
-    /// Whether a system suspend happened since [`Self::start`].
+    /// Whether a system suspend happened since [`Self::start`]. Reads the boot clock first,
+    /// then the monotonic clock (see [`Self::start`]).
     fn suspended(&self, ctx: &ConsensusContext<'_>) -> Result<bool, DaemonError> {
-        let mono_now_ns = (ctx.clock)()?;
         let boot_now_ns = (ctx.boot_clock)()?;
+        let mono_now_ns = (ctx.clock)()?;
         Ok(suspend_gap_exceeded(
             self.mono_start_ns,
             self.boot_start_ns,

@@ -752,6 +752,11 @@ applies to PAM `Auth` and to presence scans, which share `run_face_consensus`.
   ends as `Pending`: PAM gets no `Allow` (password fallback), presence reports `NoMatch` and
   unlocks nothing. A boot clock that went backwards counts as a suspend; a clock read failure
   aborts the run (`Unavailable` / `InternalError`). One `warn` line marks the detection.
+- **Read order.** The start reads the monotonic clock first, then the boot clock; every later
+  check reads the boot clock first, then the monotonic clock. A preemption of the worker thread
+  between two reads (loaded host) then counts as monotonic time, so it shrinks the measured gap
+  and never fails a legitimate login closed. It opens no bypass: a suspend between the two reads
+  of a check happened after the last recorded capture, like one right after the check.
 - **Scope.** This complements the presence rule that a suspend between the `Allow` and the unlock
   expires the `Allow` (`MAX_ALLOW_TO_UNLOCK_MS`, both clocks). A consensus that starts after
   resume runs normally: stale frames come in one burst and `k = 3` needs live ones. Carrying the

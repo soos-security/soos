@@ -2,7 +2,7 @@
 
 - **Date**: 2026-12-10
 - **Issue**: GitHub #532 (review finding G203-01, tracking #477; no backlog id) — **Branch**: `fix/consensus-suspend-gap`
-- **Matrix criteria**: CSG1–CSG7
+- **Matrix criteria**: CSG1–CSG8
 - **ADR**: 2026-12-10 "A Face Consensus Interrupted by a System Suspend Never Returns `Allow`"
 
 ## 1. Context
@@ -53,3 +53,16 @@ The three test files that build a `ConsensusContext` directly (`presence_consens
   runs on a heavily loaded host each stopped on a timing test outside this change
   (`soos-ring` `test_rng_restore_on_every_end_reason`, and `denial_timing_oracle_tests`); both pass when run
   alone and in the final full run. `cargo deny --locked check`: advisories, bans, licenses and sources ok.
+
+## 5. Candid Review Follow-up
+
+The candid review (MINOR) noted that `SuspendGuard::suspended` read the monotonic clock before the boot clock,
+like `start`: a worker thread preempted for more than 50 ms between the two reads of a check would see a fake
+suspend and fail a legitimate face login closed. `suspended` now reads `CLOCK_BOOTTIME` first, then
+`CLOCK_MONOTONIC`; `start` keeps monotonic first. Any delay between two reads now counts as monotonic time and
+shrinks the measured gap. This opens no bypass: a suspend that lands between the two reads of a check happened
+after the last recorded capture, like a suspend right after the check. New contract CSG8
+(`test_csg_preemption_between_clock_reads_is_not_a_suspend`): a one-shot 55 ms preemption injected right before
+the first boot clock read that follows a monotonic read; with the previous order the run ends `Pending`, now it
+allows for both callers. The second review finding (`pipeline::current_boot_nanos` duplicating the private
+`presence::worker::boot_nanos`) is left to the presence owners, outside this branch.
