@@ -15,6 +15,12 @@ AI/ARCHITECTURE.md section 5:
 3. pam_soos.so event=password-failed timeout_ms=20 (optional) notifies the
    daemon of a failed password attempt for the intrusion evidence store.
 
+A face login hands no secret to the modules that consume the typed password
+(GitHub #546): systemd-homed gets no home key (its account-phase check falls
+back to pam_unix and a home suspended on sleep stays suspended until a password
+path re-acquires it), pam_ecryptfs cannot mount an encrypted private directory
+and the gnome-keyring login keyring stays locked. Use the password for those.
+
 This profile serves local accounts only. It has no pam_sss/pam_winbind rule
 and no sss/winbind NSS source: do not select it on a host that uses the
 "sssd", "winbind" or "nis" profile (directory accounts would be locked out and
