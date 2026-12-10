@@ -2,36 +2,34 @@
 
 - **Date**: 2026-12-10
 - **Target Branch**: `fix/ci-i686-runner`
-- **Base (merge-base)**: `4de9e0ec`
-- **Reviewed-Diff-Fingerprint**: `3bf599cf9770b8e1a8e24e7c2f4fcba92694a850ef13dd3439ae33431488ce37`
-- **Audited Files**: .github/workflows/ci.yml, AI/VERIFICATION_MATRIX.md, AI/walkthroughs/304_ci_runner_pin.md, tests/invariants/src/ci_runner_contract.rs, tests/invariants/src/lib.rs
+- **Base (merge-base)**: `92c34ed`
+- **Reviewed-Diff-Fingerprint**: `8eb8db0489f117a7de5880ea5d572098cd4189d7ca1a2319f15ec23bc5ba383d`
+- **Audited Files**: `.github/workflows/ci.yml`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/304_ci_runner_pin.md`, `tests/invariants/src/ci_runner_contract.rs`, `tests/invariants/src/lib.rs`
 
 ## 1. Executive Summary
-The `clippy` job is pinned to `ubuntu-24.04` because `gcc-multilib` is unavailable on the Ubuntu 26.04 image behind `ubuntu-latest`. The change is one line plus a comment, consistent with `android.yml`. Re-review after the merge of origin/main: the matrix diff only appends the `ci-runner-pin` component; RLW1-RLW8 rows are main's, with no duplicates or stale rows. No findings above MINOR.
+The `clippy` job of ci.yml is pinned to `ubuntu-24.04` (GitHub #725) because it installs `gcc-multilib`, which the 26.04 image lacks. A new invariant test CIR1 locks the pin. The matrix diff only appends the `ci-runner-pin` component after main's docs-review block; no other rows changed.
 
-## 2. Test Changes (mechanical listing from step 3, with justification per change)
-- Added `tests/invariants/src/ci_runner_contract.rs` (CIR1) and its `#[cfg(test)]` registration in `lib.rs`.
-- No removed or changed assertions, no `#[ignore]`, `should_panic` or tolerance additions. Nothing weakened.
+## 2. Test Changes (mechanical listing)
+Only one new test file (`ci_runner_contract.rs`) and its `mod` registration in lib.rs. No assertion removed or changed, no `#[ignore]`, no tolerance. Nothing weakened.
 
 ## 3. Deep Reasoning Audit
 ### Logic & Architecture
-Scenario: the pinned job is the one that installs gcc-multilib (ci.yml:207) - PASS. Other jobs stay on ubuntu-latest, correct as they do not need multilib.
+Scenario: job-slicing helper in CIR1 mis-bounds the job. The slice runs from `  clippy:` to the next 2-space-indented key; 4-space job properties and deeper step lines are skipped. It is convoluted but correct, and it fails if `gcc-multilib` moves out of the job. PASS.
 ### PAM Concurrency & Deadlines
-Not applicable (no PAM code touched). PASS.
+Not touched. PASS.
 ### Panic Safety & Fail-Closed
-Only test code uses expect/panic, under an explicit allow with reason. PASS.
+No production code. Test-only panics are allowed by the file-level `reason`. PASS.
 ### Test Integrity & Anti-Weakening
-Scenario: reverting to `ubuntu-latest` fails the `runs-on: ubuntu-24.04` assertion; removing gcc-multilib fails the first assertion. PASS. Gate run: `cargo test -p soos-invariants -- ci_runner matrix_citations walkthrough` = 32 passed.
+Reverting to `ubuntu-latest` makes CIR1 fail. PASS. Targeted run (ci_runner, matrix_citations, walkthrough, docs_review): 38 passed.
 ### Memory, Bounds & Secrets
-No runtime code. PASS.
+N/A. PASS.
 ### Supply Chain & Automation
-No new actions, permissions or `${{ }}` interpolation; runner label pin only. PASS.
+Pinning a runner label does not touch action SHAs, permissions or `run:` interpolation. PASS.
 ### English-Only Policy
-All text English. PASS.
+All additions are English. Walkthrough 304 is unique. PASS.
 
 ## 4. Detailed Findings & Action Items
-- **[MINOR]** `tests/invariants/src/ci_runner_contract.rs:35` - the job-end detection is convoluted (nested find/map); it works but a simple scan for the next two-space-indented `name:` line would be clearer. Not blocking.
-- **[SUGGESTION]** `AI/walkthroughs/304_ci_runner_pin.md` - numbering jumps from 299 to 304; presumably reserved by in-flight branches. Verify no collision at merge.
+- **[SUGGESTION]** `tests/invariants/src/ci_runner_contract.rs:30` — the job-end computation is hard to read; a simple line-by-line scan would be clearer. Optional.
 
 ## 5. Final Verdict
 **VERDICT: APPROVED**
