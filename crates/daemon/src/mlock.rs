@@ -124,21 +124,14 @@ pub fn munlock_slice(slice: &[u8]) {
 /// heap/stack allocations made during authentication remain in physical RAM.
 /// Returns `true` if granted (typically requires root / `CAP_IPC_LOCK`), or `false` if unprivileged.
 pub fn mlock_process_address_space() -> bool {
-    let flags = libc::MCL_CURRENT | libc::MCL_FUTURE;
-    // SAFETY:
-    // `libc::mlockall` is a standard POSIX system call operating on the calling process.
-    // Flags `MCL_CURRENT | MCL_FUTURE` are valid kernel flags.
-    let res = unsafe { libc::mlockall(flags) };
-    res == 0
+    use nix::sys::mman::MlockAllFlags;
+    nix::sys::mman::mlockall(MlockAllFlags::MCL_CURRENT | MlockAllFlags::MCL_FUTURE).is_ok()
 }
 
 /// Unlocks all process virtual memory pages previously locked via `mlockall`.
 pub fn munlock_process_address_space() {
-    // SAFETY:
-    // `libc::munlockall` is a standard POSIX system call unpinning pages for the calling process.
-    unsafe {
-        libc::munlockall();
-    }
+    // A refusal leaves the pages locked, which is the safe direction; nothing to report.
+    let _ = nix::sys::mman::munlockall();
 }
 
 /// RAII memory-locked container that pins buffer pages into RAM and zeroizes on drop.

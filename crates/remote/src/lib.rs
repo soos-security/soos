@@ -125,8 +125,9 @@ pub const KILL_SWITCH_PATH: &str = "/etc/soos/disabled";
 pub const DBUS_CALL_TIMEOUT_MS: u64 = 500;
 /// Bound of the system bus connection.
 pub const DBUS_CONNECT_TIMEOUT_MS: u64 = 1000;
-/// Most sessions `ListSessions` may return.
-pub const MAX_LISTED_SESSIONS: usize = 256;
+/// Most sessions `ListSessions` may return: logind's default `SessionsMax`, so another local
+/// account cannot exceed it on a default system (GitHub #609; was 256).
+pub const MAX_LISTED_SESSIONS: usize = 8192;
 /// Most sessions of the own uid.
 pub const MAX_OWN_SESSIONS: usize = 16;
 /// Longest logind session id accepted.
