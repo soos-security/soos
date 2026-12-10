@@ -3,7 +3,7 @@
 - **Date**: 2026-12-10
 - **Target Branch**: `feat/ring-pass-tone` (GitHub #737, PR #738)
 - **Base (merge-base)**: `b5d31fa`
-- **Reviewed-Diff-Fingerprint**: `df9e0cf071ba65b57ebb07d2e1a44e7775ea8711e66b94e84b8ac984ec000671`
+- **Reviewed-Diff-Fingerprint**: `59005d271c931c3706cefcb528c40c5a79fa2d34c15a8bc887a7ea0bd0ddcc0a`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_remote_ring.md`,
   `AI/architect_spec_ring_pass_tone.md`, `AI/auditor_constraints_ring_pass_tone.md`,
   `AI/walkthroughs/311_ring_pass_tone.md`, `Docs/REMOTE_COMPANION.md`, `Docs/RING_CRATE.md`,
@@ -11,7 +11,7 @@
 
 ## 1. Executive Summary
 
-Fresh review of the whole branch (six commits, 0e09285..f1e1892) after the two per-alarm
+Fresh review of the whole branch (seven commits, 0e09285..ab14644; ab14644 is documentation only and resolves the MINOR finding below) after the two per-alarm
 normalisation commits made the previous report stale. The change replaces the two-second sine siren
 of `soos-ring` with a PASS-style pattern of two alternating alarms (3 x 1.23 s + 5 x 1.39 s =
 `TONE_PERIOD_MS` 10 640 ms), generated sequentially by three phase-continuous voices with per-voice
@@ -23,7 +23,7 @@ added. Local evidence: `cargo test -p soos-ring --all-features` green (tone_test
 `cargo clippy -p soos-ring --all-targets --all-features -D warnings` clean, `cargo fmt --check` clean,
 `soos-invariants` 1050 passed / 85 failed, all 85 failures being installer/setup script contracts
 that need `/bin/bash` (pre-existing on this NixOS host, none touch this diff).
-No CRITICAL or MAJOR finding; one MINOR documentation staleness and one SUGGESTION.
+No CRITICAL or MAJOR finding; one MINOR documentation staleness (resolved in ab14644) and one SUGGESTION.
 
 ## 2. Test Changes (mechanical listing from step 3)
 
@@ -94,11 +94,9 @@ No CRITICAL or MAJOR finding; one MINOR documentation staleness and one SUGGESTI
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `AI/architect_spec_ring_pass_tone.md:122-125` — the "Dependency of an unchanged test
-  (finding 4)" paragraph still says alarm 1 "peaks at 0.58 of the period peak: alarm 1 is quieter
-  than the chords", which the per-alarm normalisation (section 3 of the same spec, ADR amendment)
-  made false. Update it to state that each alarm now reaches the full peak, so
-  `test_rng_tone_peak_bounded_and_never_clips` passes on alarm 1 already.
+- **[MINOR, RESOLVED in ab14644]** `AI/architect_spec_ring_pass_tone.md:122-125` — the paragraph that
+  said alarm 1 "peaks at 0.58 of the period peak" now states that each alarm reaches the full peak on its
+  own scale and that 0.58 applied to the shared-scale owner previews. Verified; no code change in ab14644.
 - **[SUGGESTION]** `crates/ring/src/tone.rs` `alarm_peaks` / `crates/ring/src/supervisor.rs:641` — the
   first ring of a process pays the one-period peak pass between `force_level` and `start_playback`
   (tens of ms in release). Acceptable and documented in the spec; it could be precomputed as
