@@ -48,7 +48,9 @@
 # The phone companion (GitHub #400, PR 2 of #362; ADR 2026-10-15 "Setup User Phase:
 # Phone Companion Profile With Default-On Features") runs after the root half, as the
 # session owner, only when setup was started as that user. This version never
-# activates PAM and never changes the Tailscale configuration (later PRs of #362).
+# activates PAM and never changes the Tailscale configuration (later PRs of #362). It
+# only reports, read-only, whether the family's PAM stack already calls pam_soos.so
+# (scripts/pam_stack_probe.sh, GitHub #623).
 # =============================================================================
 
 set -euo pipefail
@@ -60,6 +62,8 @@ readonly MAX_STATE_BYTES=4096
 readonly READY_TIMEOUT_S=30
 readonly CAMERA_TIMEOUT_S=15
 readonly LOGINCTL_TIMEOUT_S=5
+# Bound of the read-only PAM stack probe (scripts/pam_stack_probe.sh, GitHub #623).
+readonly PAM_PROBE_TIMEOUT_S=5
 readonly MAX_USER_LEN=32
 readonly QUERY_TIMEOUT_S=10
 # Bound of every systemctl enable|disable|stop of the push sender socket
@@ -201,6 +205,7 @@ detected() { printf '[DETECT] %s\n' "$*"; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKSPACE_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+PAM_PROBE="${SCRIPT_DIR}/pam_stack_probe.sh"
 SCRIPT_PATH="${SCRIPT_DIR}/$(basename "${BASH_SOURCE[0]}")"
 
 ASSUME_YES=false
@@ -236,7 +241,8 @@ Installs soos from this checkout in one command: build dependencies, verified Ru
 toolchain, release build, system install (scripts/install.sh --start), socket access
 for the user, presence auto-unlock state, daemon health and camera check, and face
 enrollment when run from a local seat. Re-running it is safe: finished phases are
-reported as "already done". PAM is not activated by this version.
+reported as "already done". Setup never activates PAM: it only reports whether
+the PAM stack of the distribution already calls pam_soos.so.
 
 Options:
   -y, --yes                Non-interactive: do not ask for confirmation (required
@@ -1254,6 +1260,43 @@ pam_template_present() {
                 && cmp -s -- "${WORKSPACE_ROOT}/packaging/pam/debian/soos-notify" /usr/share/pam-configs/soos-notify
             ;;
         *) return 1 ;;
+    esac
+}
+
+# Read-only PAM stack probe (GitHub #623, review finding SETAB-03): scripts/pam_stack_probe.sh
+# parses, never runs, the family's shared auth stack below --sysconfdir, bounded in time here
+# and in bytes there. PAM_STACK_STATUS: active (a face rule of pam_soos.so is in
+# PAM_STACK_FILE), notify-only (only the password-failure notification rule), unreadable (no
+# verdict), inactive, or unchecked (no family, the probe is missing or failed, or its answer is
+# not one line of the documented grammar). Setup never edits the PAM stack.
+PAM_STACK_STATUS="unchecked"
+PAM_STACK_FILE=""
+probe_pam_stack() {
+    local out="" status file=""
+    PAM_STACK_STATUS="unchecked"
+    PAM_STACK_FILE=""
+    [[ -n "${FAMILY}" && -f "${PAM_PROBE}" ]] || return 0
+    out="$(run_bounded "${PAM_PROBE_TIMEOUT_S}" bash "${PAM_PROBE}" --sysconfdir "${SYSCONFDIR}" --family "${FAMILY}" 2>/dev/null)" || return 0
+    status="${out%%$'\t'*}"
+    [[ "${out}" == *$'\t'* ]] && file="${out#*$'\t'}"
+    [[ "${file}" != *[[:cntrl:]]* ]] || return 0
+    case "${status}" in
+        active|notify-only|unreadable) [[ "${file}" == /* ]] || return 0 ;;
+        inactive) [[ "${out}" == "inactive" ]] || return 0 ;;
+        *) return 0 ;;
+    esac
+    PAM_STACK_STATUS="${status}"
+    PAM_STACK_FILE="${file}"
+}
+
+# One line on the PAM stack for the detection block.
+pam_stack_detected() {
+    case "${PAM_STACK_STATUS}" in
+        active) printf 'active in %s' "${PAM_STACK_FILE}" ;;
+        notify-only) printf 'not activated (only the password-failure notification of soos is in %s)' "${PAM_STACK_FILE}" ;;
+        unreadable) printf 'unknown (cannot read %s; setup never edits the PAM stack)' "${PAM_STACK_FILE}" ;;
+        inactive) printf 'not activated (no pam_soos.so rule in the %s stack)' "${FAMILY}" ;;
+        *) printf 'not checked (%s did not answer)' "${PAM_PROBE#"${WORKSPACE_ROOT}"/}" ;;
     esac
 }
 
@@ -2712,6 +2755,7 @@ read_state() {
                 PREV_LW_FLAG_CREATED=true
                 ;;
             enrolled) [[ "${value}" == true || "${value}" == false ]] || state_invalid "invalid enrolled" ;;
+            pam_stack) [[ "${value}" == '"active"' ]] || state_invalid "invalid pam_stack" ;;
             group_added_by_setup)
                 [[ "${value}" == true || "${value}" == false ]] || state_invalid "invalid ${key}"
                 [[ "${value}" == true ]] && PREV_GROUP_ADDED=true
@@ -2756,6 +2800,11 @@ write_state() {
     fi
     if [[ -e "${LOCK_WIDGET_FLAG}" || -L "${LOCK_WIDGET_FLAG}" ]]; then
         lock_keys+=$'  "lock_widget": "off",\n'
+    fi
+    # Written only while the PAM stack calls pam_soos.so (GitHub #623), so a default file keeps
+    # its format-1 content exactly.
+    if [[ "${PAM_STACK_STATUS}" == "active" ]]; then
+        lock_keys+=$'  "pam_stack": "active",\n'
     fi
     content="$(printf '{\n  "format": %s,\n  "tool": "soos-setup",\n  "profile": "face",\n  "user": "%s",\n  "group_added_by_setup": %s,\n  "presence_flag_created_by_setup": %s,\n  "presence": "%s",\n%s  "enrolled": %s\n}' \
         "${SETUP_STATE_FORMAT}" "${TARGET_USER}" "${group}" "${flag}" "${presence}" "${lock_keys}" "${enrolled}")"
@@ -3239,6 +3288,9 @@ phase_enrollment() {
     fi
     if [[ "${rc}" -eq 0 ]]; then
         printf '[DONE] enrollment: %s enrolled\n' "${TARGET_USER}"
+        if [[ "${PAM_STACK_STATUS}" == "active" ]]; then
+            warn "PAM is active in ${PAM_STACK_FILE}: the new template of ${TARGET_USER} is accepted now by every service that includes this stack."
+        fi
         # GitHub #516: a new enrollment starts with presence auto-unlock off for that account.
         info "Presence auto-unlock is off for the new enrollment of ${TARGET_USER}; to turn it on: sudo ${ENROLL_BIN} presence on --username ${TARGET_USER} (it does not run the lock screen's own auth modules, a second factor included)."
     else
@@ -3259,7 +3311,11 @@ print_summary() {
     if [[ "${SYSTEM_PHASE}" != true && ${#LOCKERS[@]} -gt 0 ]]; then
         print_lockscreen_lines
     fi
-    info "  PAM is not activated by this version: see Docs/DISTRIBUTION_DEPLOYMENT.md (test before activating)."
+    case "${PAM_STACK_STATUS}" in
+        active) info "  PAM: active in ${PAM_STACK_FILE}: an enrolled face is accepted now by every service that includes this stack (activated outside setup; see Docs/DISTRIBUTION_DEPLOYMENT.md to roll it back)." ;;
+        unreadable) info "  PAM: unknown (setup cannot read ${PAM_STACK_FILE}): if it calls pam_soos.so, an enrolled face is accepted now by every service that includes it." ;;
+        *) info "  PAM is not activated by this version: see Docs/DISTRIBUTION_DEPLOYMENT.md (test before activating)." ;;
+    esac
     if [[ -n "${COMPANION_SKIP}" ]]; then
         info "  Phone companion: skipped (${COMPANION_SKIP})."
     fi
@@ -3335,6 +3391,7 @@ if [[ "${SYSTEM_PHASE}" == true ]]; then
         exit "${EXIT_REFUSED}"
     fi
     resolve_pam_dir
+    probe_pam_stack
     ARTIFACT_DIR="${ARTIFACT_DIR_ARG}"
     CAMERA_DAEMON="${FEATURE_FLAG[camera_view]:-off}"
     LOCAL_SEAT=false
@@ -3405,6 +3462,8 @@ else
     detected "session: remote or no local seat"
 fi
 detected "camera: ${CAMERA_NODES} V4L2 node(s) under /dev"
+probe_pam_stack
+detected "PAM: $(pam_stack_detected)"
 detect_lockers
 if [[ ${#LOCKERS[@]} -gt 0 ]]; then
     detected "lock screen: ${LOCKERS[*]}"
@@ -3518,6 +3577,11 @@ case "${LOCK_WIDGET}" in
         ;;
 esac
 plan verify "will run" "daemon health (wait_daemon_ready.sh) and camera report"
+# With pam_soos.so already in the stack, a new template is a credential at once (GitHub #623).
+PAM_EFFECT_NOTE=""
+if [[ "${PAM_STACK_STATUS}" == "active" ]]; then
+    PAM_EFFECT_NOTE="; PAM is active in ${PAM_STACK_FILE}: the template takes effect immediately for every service that includes this stack"
+fi
 if [[ "${ENROLL}" != true ]]; then
     plan enrollment "skipped (--no-enroll)" "$(enroll_command)"
 elif [[ -n "${TARGET_UID}" && -e "$(template_path)" ]]; then
@@ -3527,14 +3591,18 @@ elif enroll_other_user_refused; then
 elif [[ "${LOCAL_SEAT}" != true ]]; then
     plan enrollment "skipped (remote session or no local seat)" "run at the PC: $(enroll_command)"
 elif [[ -d "${BIOMETRICS_DIR}" && ! ( -r "${BIOMETRICS_DIR}" && -x "${BIOMETRICS_DIR}" ) ]]; then
-    plan enrollment "checked at run time (needs root)" "soos-enroll enroll --username ${TARGET_USER}, daemon stopped meanwhile"
+    plan enrollment "checked at run time (needs root)" "soos-enroll enroll --username ${TARGET_USER}, daemon stopped meanwhile${PAM_EFFECT_NOTE}"
 else
-    plan enrollment "will run" "soos-enroll enroll --username ${TARGET_USER}, daemon stopped meanwhile (needs a camera)"
+    plan enrollment "will run" "soos-enroll enroll --username ${TARGET_USER}, daemon stopped meanwhile (needs a camera)${PAM_EFFECT_NOTE}"
 fi
 plan state "will run" "${STATE_FILE} (opt-ins and results only, never a secret)"
 print_companion_plan
 print_lockscreen_plan
-plan later "not in this version" "PAM activation (Docs/DISTRIBUTION_DEPLOYMENT.md)"
+if [[ "${PAM_STACK_STATUS}" == "active" ]]; then
+    plan PAM "already active" "pam_soos.so in ${PAM_STACK_FILE} (activated outside setup; setup never edits the PAM stack)"
+else
+    plan later "not in this version" "PAM activation (Docs/DISTRIBUTION_DEPLOYMENT.md)"
+fi
 
 if [[ "${DRY_RUN}" == true ]]; then
     success "Dry run complete: nothing was changed."
