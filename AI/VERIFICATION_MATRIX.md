@@ -3631,11 +3631,6 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | RLW7 | `release.yml` verifies before building, rebuilds and compares `SHA256SUMS` in the draft job, creates only a draft (`--draft --verify-tag`), never signs, pushes, edits or uploads a release or an Actions artifact, uses no secret, hands the token to one step and keeps `${{ }}` out of `run:`; the docs describe it | `soos-invariants::release_tag_workflow_contract::test_rlw7_creates_only_a_draft_and_never_signs_or_uploads_artifacts`, `soos-invariants::release_tag_workflow_contract::test_rlw7_docs_describe_the_workflow`, `soos-invariants::release_tag_workflow_contract::test_rlw7_every_job_works_on_the_verified_commit_with_the_gate_from_main`, `soos-invariants::release_tag_workflow_contract::test_rlw7_release_notes_are_the_newest_changelog_section` | ✅ Verified |
 | RLW8 | Owner: SSH release key in `packaging/release_signers`, fingerprint in `README.md`, `v*` tag ruleset, required reviewer on the environment `release` | Manual step by the owner (`Docs/RELEASING.md` §3 items 1 and 3) | ⬜ Pending (owner-only step) |
 
-| RLW5 | `release.yml` runs only on `v*` tags, pins actions by SHA, grants `contents: write` to the draft job only | PR 3 of #716 | ⬜ Pending (PR 3) |
-| RLW6 | `release.yml` refuses an unsigned tag, a tag signed by an unknown key, a commit outside `main` and a version mismatch | PR 3 of #716 | ⬜ Pending (PR 3) |
-| RLW7 | `release.yml` creates only a draft release, never signs, pushes or uploads an Actions artifact | PR 3 of #716 | ⬜ Pending (PR 3) |
-| RLW8 | Owner: SSH release key in `packaging/release_signers`, fingerprint in `README.md`, `v*` tag ruleset | Manual step by the owner (`Docs/RELEASING.md` §3 items 1 and 3) | ⬜ Pending (owner-only step) |
-
 ## Component: `docs-review-findings` (GitHub #495, #497, #546, #552, #586, #604; walkthrough 300)
 
 | # | Criterion | Test Method | Status |
