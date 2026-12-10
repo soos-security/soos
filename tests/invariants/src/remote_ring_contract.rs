@@ -508,8 +508,6 @@ fn test_rng_f5_web_app_card_slider_buttons_and_fixed_strings() {
         );
     }
     for code in [
-        "ring_too_soon",
-        "ring_hourly_cap",
         "audio_unavailable",
         "restore_pending",
         "already_ringing",
@@ -609,21 +607,29 @@ fn test_rng_adr_and_matrix_rows_exist() {
     );
 }
 
-/// Owner report on PR #704: after a ring ended, "Ring the PC" stayed disabled until the page
-/// was reloaded. `renderRing` disables the button while `retry_after_s > 0` but stopped polling
-/// as soon as the state was `idle`, so nothing ever fetched the end of the cooldown. The card
-/// must keep polling while a cooldown runs.
-#[test]
-fn test_rng_f5_card_keeps_polling_until_the_cooldown_ends() {
-    let app = strip_comments(&read(APP_JS));
+/// Body of the top-level JavaScript `function <name>(` of `app` (comments already stripped), up
+/// to the next top-level declaration.
+fn js_function_body<'a>(app: &'a str, name: &str) -> &'a str {
     let at = app
-        .find("function renderRing(")
-        .expect("app.js defines renderRing");
+        .find(&format!("function {name}("))
+        .unwrap_or_else(|| panic!("app.js defines {name}"));
     let rest = &app[at..];
-    let end = rest
-        .find("\nfunction ")
-        .expect("renderRing is followed by another function");
-    let body = &rest[..end];
+    let end = ["\nfunction ", "\nasync function ", "\nconst ", "\nlet "]
+        .iter()
+        .filter_map(|marker| rest[1..].find(marker).map(|i| i + 1))
+        .min()
+        .unwrap_or(rest.len());
+    &rest[..end]
+}
+
+/// Owner report on PR #704: after a ring ended, "Ring the PC" stayed disabled until the page
+/// was reloaded. GitHub #739 removed the cooldown that caused it: `renderRing` polls while the
+/// ring is busy and nothing can keep the start button disabled after an end, so neither
+/// `renderRing` nor `ringState` reads `retry_after_s` any more.
+#[test]
+fn test_rng_f5_card_polls_while_busy_and_never_disables_after_an_end() {
+    let app = strip_comments(&read(APP_JS));
+    let body = js_function_body(&app, "renderRing");
     let poll = body
         .find("startRingPolling()")
         .expect("renderRing starts the ring polling");
@@ -632,7 +638,58 @@ fn test_rng_f5_card_keeps_polling_until_the_cooldown_ends() {
         .expect("the polling start is guarded by a condition");
     let condition = &body[condition_start..poll];
     assert!(
-        condition.contains("busy") && condition.contains("retry_after_s"),
-        "renderRing must keep polling while busy or while retry_after_s > 0, got `{condition}`"
+        condition.contains("busy"),
+        "renderRing must poll while the ring is busy, got `{condition}`"
     );
+    for name in ["renderRing", "ringState"] {
+        assert!(
+            !js_function_body(&app, name).contains("retry_after_s"),
+            "{name} must not read retry_after_s: no cooldown keeps the button disabled (GitHub #739)"
+        );
+    }
+}
+
+/// GitHub #739 (owner decision 2026-12-10): the ring has no cooldown and no hourly cap. No
+/// production source of `soos-remote` (comments stripped) names the removed constants or refusal
+/// codes, and the web app has no message for them nor any `retry_after_s` in its ring card.
+/// `crates/ring` is not scanned: `RingControl::since_last_end` stays there.
+#[test]
+fn test_rng_no_cooldown_or_hourly_cap() {
+    let banned = [
+        "RING_COOLDOWN_MS",
+        "MAX_RINGS_PER_HOUR",
+        "ring_too_soon",
+        "ring_hourly_cap",
+    ];
+    let files = rust_files("crates/remote/src");
+    assert!(!files.is_empty(), "crates/remote/src holds the sources");
+    for (path, src) in &files {
+        let code = strip_comments(src);
+        for word in banned {
+            assert!(
+                !code.contains(word),
+                "{path} still names `{word}` (GitHub #739 removed the ring cooldown and hourly cap)"
+            );
+        }
+    }
+    let app = strip_comments(&read(APP_JS));
+    for code in ["ring_too_soon", "ring_hourly_cap"] {
+        assert!(
+            !app.contains(code),
+            "app.js still has a message for `{code}` (GitHub #739)"
+        );
+    }
+    for name in [
+        "ringReason",
+        "ringState",
+        "renderRing",
+        "fetchRing",
+        "requestRing",
+        "stopRing",
+    ] {
+        assert!(
+            !js_function_body(&app, name).contains("retry_after_s"),
+            "the ring card function {name} must not read retry_after_s (GitHub #739)"
+        );
+    }
 }

@@ -42,7 +42,7 @@ use soos_remote::routes::{
 };
 use soos_remote::{
     ACTION_CAMERA_STOP, ACTION_RING_OPTIONS, ACTION_RING_START, ACTION_RING_STOP,
-    MAX_AUTH_BODY_BYTES,
+    MAX_AUTH_BODY_BYTES, RING_RESTORE_DEADLINE_MS, RING_SESSION_CHECK_MS,
 };
 use soos_ring::mock::{Call, Op};
 use soos_ring::{RingPhase, OUTPUT_PROBE_CACHE_MS, OUTPUT_PROBE_DEADLINE_MS};
@@ -273,7 +273,20 @@ fn test_rng_get_ring_refuses_cross_site_fetch_metadata() {
 // GET /api/ring
 // ---------------------------------------------------------------------------------------
 
-const STATUS_KEYS: [&str; 12] = [
+/// The constants of the ring in `soos-remote` (moved from `ring_gate_tests.rs`, deleted with the
+/// cooldown and the hourly cap by GitHub #739).
+#[test]
+fn test_rng_remote_constants() {
+    assert_eq!(RING_SESSION_CHECK_MS, 1_000);
+    assert_eq!(RING_RESTORE_DEADLINE_MS, 4_000);
+    assert_eq!(
+        soos_remote::ring::RingSettings::default().watch_interval,
+        Duration::from_millis(RING_SESSION_CHECK_MS)
+    );
+}
+
+/// The keys of the status document; `retry_after_s` left with the cooldown (GitHub #739).
+const STATUS_KEYS: [&str; 11] = [
     "default_duration_s",
     "default_volume_percent",
     "enabled",
@@ -284,7 +297,6 @@ const STATUS_KEYS: [&str; 12] = [
     "output",
     "reachable",
     "remaining_s",
-    "retry_after_s",
     "state",
 ];
 
@@ -304,7 +316,7 @@ async fn test_rng_get_status_shape_idle() {
     assert_eq!(v["min_duration_s"], 5);
     assert_eq!(v["max_duration_s"], 120);
     assert_eq!(v["default_duration_s"], 30);
-    assert_eq!(v["retry_after_s"], 0);
+    assert!(v.get("retry_after_s").is_none(), "{v}");
     assert_eq!(
         v["output"], "default_output",
         "the internal card is the default"
@@ -337,7 +349,7 @@ async fn test_rng_get_output_enum_names_the_internal_speaker_for_a_bluetooth_def
 }
 
 #[tokio::test(start_paused = true)]
-async fn test_rng_get_status_while_ringing_and_after_cooldown() {
+async fn test_rng_get_status_while_ringing_and_after_end() {
     let rig = start_ring(Options::passkeys()).await;
     assert_result(
         &ring_start_with(
@@ -359,15 +371,38 @@ async fn test_rng_get_status_while_ringing_and_after_cooldown() {
     assert!((1..=30).contains(&remaining), "{v}");
     assert_eq!(v["output"], "default_output");
     assert_eq!(json_keys(&v), STATUS_KEYS.to_vec());
-    // After the end the cooldown shows.
+    // Right after the end the ring is idle again: no cooldown, no `retry_after_s` (GitHub #739).
     assert_result(&ring_stop(&rig.h, &Via::Tailnet).await, 200, "stopped");
     rig.wait_idle().await;
-    rig.advance(3_000).await;
     let v = ring_state(&rig.h, &Via::Tailnet).await;
-    assert_eq!(v["state"], "idle");
-    assert_eq!(v["retry_after_s"], 7, "{v}");
-    rig.advance(7_000).await;
-    assert_eq!(ring_state(&rig.h, &Via::Tailnet).await["retry_after_s"], 0);
+    assert_eq!(v["state"], "idle", "{v}");
+    assert_eq!(v["remaining_s"], Value::Null, "{v}");
+    assert_eq!(json_keys(&v), STATUS_KEYS.to_vec(), "{v}");
+    assert!(v.get("retry_after_s").is_none(), "{v}");
+}
+
+/// GitHub #739: after a ring ended by timeout, `GET /api/ring` carries no `retry_after_s` key,
+/// at the end and a few seconds later.
+#[tokio::test(start_paused = true)]
+async fn test_rng_status_has_no_retry_after() {
+    let rig = start_ring(Options::passkeys()).await;
+    assert_result(
+        &ring_start_with(&rig.h, &Via::Tailnet, &rig.h.owner.clone(), None, Some(5)).await,
+        200,
+        "ringing",
+    );
+    rig.advance(5_000).await;
+    rig.wait_idle().await;
+    for wait in [0, 3_000] {
+        rig.advance(wait).await;
+        let v = ring_state(&rig.h, &Via::Tailnet).await;
+        assert_eq!(v["state"], "idle", "{v}");
+        assert!(
+            v.get("retry_after_s").is_none(),
+            "no retry_after_s after an end: {v}"
+        );
+        assert_eq!(json_keys(&v), STATUS_KEYS.to_vec(), "{v}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
