@@ -10,6 +10,8 @@ pub const TONE_CHANNELS: u16 = 1;
 pub const TONE_CHUNK_MS: u32 = 100;
 pub const TONE_FADE_IN_MS: u32 = 1_000;
 pub const TONE_PEAK: f32 = 0.89;
+/// Length of one full pattern (3 x alarm 1 + 5 x alarm 2), after which the stream repeats exactly.
+pub const TONE_PERIOD_MS: u32 = 10_640;
 
 /// Samples of one siren cycle (two seconds).
 const CYCLE_SAMPLES: u64 = 2 * TONE_SAMPLE_RATE_HZ as u64;
