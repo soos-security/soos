@@ -693,3 +693,29 @@ fn test_rng_no_cooldown_or_hourly_cap() {
         );
     }
 }
+
+/// GitHub #741: the phone card's volume slider starts at the default ring volume (60 %), and its
+/// label shows the same number, so the page and `GET /api/ring` agree before any interaction.
+#[test]
+fn test_rng_slider_starts_at_the_default_volume() {
+    let request = read("crates/ring/src/request.rs");
+    let default = request
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("pub const DEFAULT_VOLUME_PERCENT: u8 = "))
+        .and_then(|rest| rest.strip_suffix(';'))
+        .expect("DEFAULT_VOLUME_PERCENT is declared in crates/ring/src/request.rs");
+    assert_eq!(default, "60", "the owner chose 60 % (GitHub #741)");
+    let index = read(INDEX);
+    let slider = index
+        .lines()
+        .find(|l| l.contains("class=\"ring-volume\""))
+        .expect("index.html has the ring volume slider");
+    assert!(
+        slider.contains(&format!("value=\"{default}\"")),
+        "the slider starts at {default}: {slider}"
+    );
+    assert!(
+        index.contains(&format!("<span class=\"ring-volume-value\">{default}</span>")),
+        "the slider label shows {default}"
+    );
+}

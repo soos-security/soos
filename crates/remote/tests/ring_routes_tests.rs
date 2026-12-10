@@ -312,7 +312,8 @@ async fn test_rng_get_status_shape_idle() {
     assert_eq!(v["remaining_s"], Value::Null);
     assert_eq!(v["min_volume_percent"], 1);
     assert_eq!(v["max_volume_percent"], 100);
-    assert_eq!(v["default_volume_percent"], 100);
+    // GitHub #741: the default ring volume is 60 %.
+    assert_eq!(v["default_volume_percent"], 60);
     assert_eq!(v["min_duration_s"], 5);
     assert_eq!(v["max_duration_s"], 120);
     assert_eq!(v["default_duration_s"], 30);
