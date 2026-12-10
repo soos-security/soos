@@ -1,65 +1,42 @@
 # Candid Review Report
 
 - **Date**: 2026-12-10
-- **Target Branch**: `fix/daemon-socket-dir-mode`
-- **Base (merge-base)**: `6b4c002`
-- **Reviewed-Diff-Fingerprint**: `9a718025ba9ac20d6fdd2f4f1a8db2d25de94fd511617c8e6e9698072249b8ce`
-- **Audited Files**: AI/VERIFICATION_MATRIX.md, AI/walkthroughs/308_socket_dir_mode.md, Docs/DAEMON.md, crates/daemon/src/config.rs, crates/daemon/src/socket.rs, crates/daemon/tests/socket_dir_mode_tests.rs
+- **Target Branch**: `fix/pam-suspend-deadline`
+- **Base (merge-base)**: `46d0661`
+- **Reviewed-Diff-Fingerprint**: `770d865780ac4da6aa18900398610ccbc329f27edae613d288b0cba3e7439722`
+- **Audited Files**: AI/VERIFICATION_MATRIX.md, AI/walkthroughs/309_pam_suspend_deadline.md, Docs/PAM_MODULE.md, crates/pam/src/ipc.rs, crates/pam/tests/suspend_deadline_tests.rs
 
 ## 1. Executive Summary
-
-The change makes the daemon fail closed on a group- or other-writable socket directory (unless sticky) and on
-`[socket] enforce_root_owner = false` outside the mock-camera harness (GitHub #513, DIPCB-01). The diff is small,
-matches the issue, and breaks no shipped layout or harness found. No finding above SUGGESTION.
+GitHub #561 (PAM-04): the exchange now also records CLOCK_BOOTTIME at start and refuses a verdict (`IpcError::Timeout`, so `PAM_IGNORE`) when more boot time than the budget elapsed, or the boot clock is unreadable or backwards. The change is small, fail-closed and consistent with the issue. No CRITICAL or MAJOR finding.
 
 ## 2. Test Changes (mechanical listing)
-
-- Touched test files: only the new `crates/daemon/tests/socket_dir_mode_tests.rs` (added).
-- Removed or changed assertions: none. New `#[ignore]`, `should_panic`, tolerance escape hatches: none. Inline test modules touched: none.
-- The claim "no existing test changed" is confirmed by the patch.
+- Test files touched: `crates/pam/tests/suspend_deadline_tests.rs` (new). No removed or changed assertions, no `#[ignore]`, `should_panic`, tolerance or epsilon additions, no inline test modules.
 
 ## 3. Deep Reasoning Audit
-
 ### Logic & Architecture
-- Shipped layout: `RuntimeDirectoryMode=0750` (packaging/soos-daemon.service:40), Debian postinst and Arch install `chmod 0750 /run/soos`,
-  scripts/install.sh (0750 root:soos), tests/docker/test_suite.sh:171, tests/distro/{arch,debian,fedora}*_test.sh and
-  tests/physical/pam_integration_test.sh:209 all use 0750: pass the new check. PASS.
-- Daemon tests build their directories with `tempfile::tempdir()` (0700) or an explicit 0750 (socket_hardening_tests.rs:30): pass.
-- Sticky world-writable directory such as `/tmp`: a non-owner cannot rename or unlink the daemon's root-owned socket, and the socket
-  node itself stays 0660 root:soos, so impersonation by rename is closed. Residual: before the daemon starts, an attacker could pre-create
-  the node; the existing stale-node handling and fail-closed bind apply and are unchanged. PASS.
-- The mask `0o022` plus sticky `0o1000` and `mode & 0o7777` in the message are correct; setgid/setuid bits do not bypass. PASS.
-- `enforce_root_owner = false` rule mirrors `enforce_active_session`; placed before sub-validation; `use_mock_camera` read from the same file.
-  Every in-repo user of `enforce_root_owner = false` in TOML (config_tests.rs:33, check_config_tests.rs:291) also sets
-  `use_mock_camera = true`; struct-literal users (socket_tests.rs, socket_hardening_tests.rs) bypass `validate`. No docker/distro/packaging
-  template sets the key. PASS.
-- Scenario: `daemon.toml` with `socket_dir = "/tmp"` + real camera + root owner is still accepted (sticky); intended.
-
+- Scenario: legitimate exchange near the budget edge. Boot start is read just before `Instant::now()` (microseconds earlier) and the check runs after `remaining()`, so boot elapsed can exceed the budget by microseconds only when the exchange already used almost the whole budget. CLOCK_BOOTTIME and CLOCK_MONOTONIC tick at the same (NTP-slewed) rate, so there is no drift beyond that. Result is a fail-closed `PAM_IGNORE` in a case that is a timeout anyway. PASS (see suggestion 1).
+- Scenario: suspend shorter than the remaining budget is not detected; the verdict is then still within the original budget (at most 5 s), same bound as before. PASS.
+- `notify_event` / `send_event` (ipc.rs:643) never reads a verdict and does not call the new check; unaffected. `lib.rs:348` shares one deadline start with the exchange, so the budget reference is identical. PASS.
 ### PAM Concurrency & Deadlines
-No PAM crate change. PASS.
-
+- No new blocking call, no thread or async. `clock_gettime` is non-blocking. PASS.
 ### Panic Safety & Fail-Closed
-No unwrap/expect/indexing added in production; both new checks return errors (fail closed). PASS.
-
+- No unwrap/expect/indexing in production. `unwrap_or(u64::MAX)` on the budget conversion is fine (saturates to "never refuse by size", only reachable for absurd budgets clamped to 5000 ms). `checked_sub` handles backwards clock. Every error path is `Timeout` → `PAM_IGNORE`; no path to success. PASS.
+- 32-bit: `u64::try_from(tv_sec/tv_nsec)` mirrors `monotonic_nanos`; `libc::CLOCK_BOOTTIME` is defined for all linux targets in libc (i686, armv7 included). PASS (not cross-compiled locally).
 ### Test Integrity & Anti-Weakening
-New tests cover modes 770/730/720/775/777/702 refused (all but 777 and 702 would have passed under the old code, so the test fails against it) and 700/750/755/1770/1777 accepted, plus the config rule both ways. PASS.
-
+- Boundary tests (equal to budget accepted, +1 ns refused, 0, backwards, unreadable start) would fail against `>=`, missing-zero or missing-checked_sub variants. The include_str ordering test pins the textual order of the call, freshness and return, which is adequate as a regression pin but is source-text based (suggestion 2). PASS.
 ### Memory, Bounds & Secrets
-No allocations, secrets or logging added. PASS.
-
+- One `unsafe` with `// SAFETY:` in an adapter crate; no allocation, no logging. PASS.
 ### Supply Chain & Automation
-No Cargo, CI or script changes. PASS.
-
+- No Cargo, CI or script changes. PASS.
 ### English-Only Policy
-All added text is English. PASS.
+- PASS.
+
+Gates run: `cargo test --locked --no-fail-fast -p soos-pam --all-features` green; `cargo clippy --locked -p soos-pam --all-targets --all-features -- -D warnings` clean; `cargo test -p soos-invariants -- pam matrix_citations walkthrough` 137 passed.
 
 ## 4. Detailed Findings & Action Items
-
-- **[SUGGESTION]** `crates/daemon/src/socket.rs:79-82` — the mode check ignores POSIX ACLs (a `setfacl` write grant on a 0750 directory would
-  not be seen). Out of scope for #513; could be noted in Docs/DAEMON.md or a follow-up.
-- **[SUGGESTION]** `AI/walkthroughs/308_socket_dir_mode.md:25` — the deeper fix (PAM client checking the server `SO_PEERCRED`) is deferred;
-  make sure a follow-up issue is linked in the PR.
+- **[SUGGESTION]** `crates/pam/src/ipc.rs:229-263` — start-time boot read precedes `Instant::now()`; reading boot after the Instant would make the skew strictly favour acceptance. Optional.
+- **[SUGGESTION]** `crates/pam/tests/suspend_deadline_tests.rs:64-79` — the ordering test uses first-occurrence text search and does not prove the three strings sit in the same function; acceptable, could anchor on the function body.
+- **[SUGGESTION]** `Docs/PAM_MODULE.md:145` — could note that a suspend shorter than the remaining budget is not detected (bounded by `timeout_ms`).
 
 ## 5. Final Verdict
-Gate evidence: daemon tests socket_dir_mode, socket, socket_hardening, config, check_config all green; clippy -D warnings clean; soos-invariants matrix_citations, walkthrough, daemon_docs 39 passed.
 **VERDICT: APPROVED**
