@@ -85,11 +85,12 @@ fn test_rng_over_range_is_refused_never_clamped() {
 }
 
 #[test]
-fn test_rng_default_request_is_100_percent_30_seconds() {
+fn test_rng_default_request_is_60_percent_30_seconds() {
+    // GitHub #741: the default volume is 60 % (was 100 %).
     let d = RingRequest::default_request();
-    assert_eq!(d.volume_percent(), 100);
+    assert_eq!(d.volume_percent(), 60);
     assert_eq!(d.duration(), Duration::from_secs(30));
-    assert_eq!(RingRequest::new(100, 30), Ok(d));
+    assert_eq!(RingRequest::new(60, 30), Ok(d));
 }
 
 #[test]

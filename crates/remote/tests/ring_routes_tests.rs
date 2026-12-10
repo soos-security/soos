@@ -643,15 +643,15 @@ async fn test_rng_out_of_range_values_are_refused_without_a_failure() {
     );
 }
 
-/// Absent fields mean the defaults (100 %, 30 s); the bounds are accepted exactly.
+/// Absent fields mean the defaults (60 % since GitHub #741, 30 s); the bounds are accepted exactly.
 #[tokio::test(start_paused = true)]
 async fn test_rng_absent_fields_use_the_defaults_and_bounds_are_inclusive() {
     for (volume, duration, expected) in [
-        (None, None, (100, 30)),
+        (None, None, (60, 30)),
         (Some(1), Some(5), (1, 5)),
         (Some(100), Some(120), (100, 120)),
         (Some(37), None, (37, 30)),
-        (None, Some(61), (100, 61)),
+        (None, Some(61), (60, 61)),
     ] {
         let control = ScriptedControl::ok();
         let rig = start_ring_with(

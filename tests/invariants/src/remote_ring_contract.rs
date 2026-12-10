@@ -471,7 +471,8 @@ fn test_rng_f5_web_app_card_slider_buttons_and_fixed_strings() {
         "type=\"range\"",
         "min=\"1\"",
         "max=\"100\"",
-        "value=\"100\"",
+        // GitHub #741: the slider starts at the 60 % default.
+        "value=\"60\"",
     ] {
         assert!(card.contains(needle), "the volume slider carries {needle}");
     }
