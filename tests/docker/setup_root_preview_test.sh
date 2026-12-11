@@ -359,7 +359,8 @@ write_fake_checkout() {
 printf 'install.sh stub ran as uid %s\n' "\$(id -u)" >> "${TEST_DIR}/install.log"
 SH
     # Same contract as the real install_remote.sh: never root, installs two binaries
-    # and two user units, never enables a unit.
+    # and two user units plus the drop-in that pins soos-remote.service to the binary
+    # and remote.toml (GitHub #533, the bytes of render_dropin), never enables a unit.
     cat > "${CHECKOUT}/scripts/install_remote.sh" <<SH
 #!/usr/bin/env bash
 set -euo pipefail
@@ -372,6 +373,12 @@ for bin in soos-remote soos-push-sender; do
     chmod 0755 "\${HOME}/.local/bin/\${bin}"
     printf '[Service]\nExecStart=%s\n' "\${HOME}/.local/bin/\${bin}" > "\${conf}/systemd/user/\${bin}.service"
 done
+dropin="\${conf}/systemd/user/soos-remote.service.d/soos-config-path.conf"
+install -d -m 0755 "\${dropin%/*}"
+printf '# Managed by scripts/install_remote.sh and scripts/setup.sh (GitHub #533): pins the binary and\n# the configuration this unit runs to the paths the installer resolved and setup validated.\n[Service]\nExecStart=\nExecStart=%s --config %s\n' \\
+    "\${HOME}/.local/bin/soos-remote" "\${conf}/soos/remote.toml" > "\${dropin}.tmp.\$\$"
+chmod 0644 "\${dropin}.tmp.\$\$"
+mv -f "\${dropin}.tmp.\$\$" "\${dropin}"
 SH
     chmod 0755 "${CHECKOUT}/scripts/install.sh" "${CHECKOUT}/scripts/install_remote.sh"
     # `systemctl --user` emulation for the user half only (no user manager here).
