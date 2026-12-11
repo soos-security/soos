@@ -63,6 +63,7 @@ pub mod logind;
 pub mod lost_mode;
 pub mod offline;
 pub mod passkey_watch;
+pub mod phone;
 pub mod process_guard;
 pub mod push;
 pub mod ring;

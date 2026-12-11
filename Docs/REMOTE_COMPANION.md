@@ -307,6 +307,27 @@ allow_unlock = true               # optional, section 2a
    Open `https://<pc>.<tailnet>.ts.net`, type the code under *Add a passkey* and confirm with
    the phone's user verification (Face ID, fingerprint or screen lock). Registration is impossible from the internet: the register routes answer `403` on
    the Funnel path, and need an allowed Tailscale identity **and** the local code.
+
+   **One QR code instead of typing** (`soos-remote phone`, GitHub #735 PR 3, ADR 2026-12-11
+   "Android App as a Trusted Web Activity Shell With a One-QR Install"). On the PC run
+   `soos-remote phone`: it issues a fresh code through the same path as `enroll-code` (same
+   generator, same `enroll-code` file, `0600`, 5 minutes, single use, 3 wrong attempts) and
+   prints, once, on stdout:
+
+   - one QR code of `https://<rp_id>/#enroll=<code>` in UTF-8 half blocks (light modules drawn,
+     4-module quiet zone, error correction Medium; about 41 columns for a usual host name);
+   - the same URL as text, for a phone without a camera scanner;
+   - one line: scan with the phone camera while the phone is on the tailnet, create the passkey
+     right away, then tap *Open in the soos app*.
+
+   The web page pre-fills the code from the fragment and drops it from the address bar. The
+   code never reaches a log line. Without `rp_id` the command prints one line on stderr, writes
+   no code and exits `2`. Each run replaces the previous code.
+
+   | Command | Prints | Exit |
+   |---|---|---|
+   | `soos-remote enroll-code` | the code as `XXXXX-XXXXX` and where to type it | `0`; `78` without `rp_id` |
+   | `soos-remote phone` | the pairing QR code, its URL and one instruction line | `0`; `2` without `rp_id` |
 2. **Publish the socket on the internet** (owner action; neither the installer nor any
    agent runs `tailscale`):
 
@@ -2311,7 +2332,8 @@ reason classes.
 | `403 passkeys_not_configured` | `rp_id` is not set | Section 2b |
 | Funnel page shows the sign-in screen again / `403 login_required` | The web session expired (15 min idle, 8 h at most), was signed out, or its passkey was removed | Sign in with your passkey again |
 | `409 no_passkey` | No passkey registered yet | `soos-remote enroll-code`, then register over the tailnet (section 2b) |
-| `403 enroll_code_rejected` | No code, a wrong one (3 attempts delete it) or an expired one (5 min) | Run `soos-remote enroll-code` again |
+| `403 enroll_code_rejected` | No code, a wrong one (3 attempts delete it) or an expired one (5 min) | Run `soos-remote enroll-code` (or `soos-remote phone`) again |
+| `soos-remote phone` exits `2` with `rp_id is not configured` | `remote.toml` has no `rp_id` | Set `rp_id` to the full node name (section 2b), then run it again |
 | `503 store_unavailable` | The passkey store is unreadable, not `0600`, not yours, or busy | Fix the file mode/owner (`chmod 600`), check the journal |
 | `503 busy` over Funnel | The Funnel capacity is in use (many simultaneous internet requests) | Retry; the tailnet path is not affected |
 | `421` over Funnel only | The address used is not exactly `rp_id` (another name, a trailing dot, port 8443 or 10000) | Open `https://<rp_id>` exactly; keep Funnel on port 443 |
@@ -2545,7 +2567,9 @@ reason classes.
     a password manager) can sign in over Funnel, unlock the PC and watch the camera, and the
     server cannot tell the copies apart. Do not share it; the `credential` fingerprint of the
     audit lines and the activity notices of section 2d make such use visible, not impossible.
-  - **soos never shows a QR code** to scan. A cross-device sign-in (the "use a phone" QR code
+  - **soos never shows a QR code** to sign in, unlock or open the camera. The only QR code is
+    the pairing code that `soos-remote phone` prints in your own terminal; it opens the soos
+    address itself to register a passkey over the tailnet. A cross-device sign-in (the "use a phone" QR code
     of a browser on another computer, then Bluetooth proximity) lets that other computer ask
     your phone to approve a soos prompt on the real soos address: approving it there hands
     that screen the sign-in, the unlock or the camera view. The page names the action before
