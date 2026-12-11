@@ -1,4 +1,4 @@
-# Walkthrough 319 — Split plan for `soos-remote` and `soos-daemon` (spec and rule)
+# Walkthrough 320 — Split plan for `soos-remote` and `soos-daemon` (spec and rule)
 
 - **Date**: 2026-12-11
 - **Issue**: GitHub #671 (split part), PR 0 of the sequence in spec section 6 — **Branch**: `chore/split-remote-daemon`
@@ -11,15 +11,15 @@
 
 The rule part of #671 (walkthrough 275) asked for a split of any crate past about 20,000 lines of Rust, tests
 included. The assessment in `AI/architect_spec_split_remote_daemon.md` found that both crates are mostly tests
-(`remote` 23,340 lines of `src/` for 70,686 in total, `daemon` 16,055 for 54,043, measured at `8d8a666`), that the
+(`remote` 25,129 lines of `src/` for 77,101 in total, `daemon` 16,055 for 54,043, measured at `42cb8d8`), that the
 server core of `soos-remote` cannot drop below the threshold with its tests counted, and that the largest test-loop
-cost is the number of integration test binaries (63 and 121), each linking the full dependency stack.
+cost is the number of integration test binaries (71 and 121), each linking the full dependency stack.
 
 On 2026-12-10 the owner accepted the recommended answer of every question Q1–Q7 of the spec.
 
 ## 2. Content
 
-- `AI/architect_spec_split_remote_daemon.md`: baseline refreshed at `8d8a666`, the release-build fact (F3) worded so
+- `AI/architect_spec_split_remote_daemon.md`: baseline refreshed at `42cb8d8`, the release-build fact (F3) worded so
   that it holds for the fat LTO on `main` and the thin LTO proposed by #669, the conditional crates made firm, and
   section 8 rewritten as the owner's decisions.
 - `AI/DECISIONS.md`: both split ADRs now read Accepted and list the owner's answers; the remote ADR amends item (3)

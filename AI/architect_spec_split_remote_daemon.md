@@ -4,11 +4,11 @@
   remote and daemon" (P0). The rule part is merged (ADR 2026-12-02 "Fast Build and Test Loop and Crate
   Granularity", walkthrough 275, `AGENTS.md` "Crate Granularity"). This spec is the remaining part: the
   assessment and the plan, one ADR per split.
-- **Branch**: `chore/split-remote-daemon` (first written at `origin/main` `0e0c2c6`, rebased on `8d8a666`). This PR
+- **Branch**: `chore/split-remote-daemon` (first written at `origin/main` `0e0c2c6`, rebased on `42cb8d8`). This PR
   delivers the spec and the rule only: this spec, two ADR entries in `AI/DECISIONS.md`, the amended
   crate-granularity rule (owner answer Q1) in `AGENTS.md` and the architect checklist, matrix rows SPL1–SPL19 in
   `AI/VERIFICATION_MATRIX.md` (SPL18 and SPL19 verified, the rest pending their PR), the invariant module
-  `tests/invariants/src/crate_split_contract.rs` and walkthrough 319. No production code, manifest or file move: the
+  `tests/invariants/src/crate_split_contract.rs` and walkthrough 320. No production code, manifest or file move: the
   split itself is the follow-up PRs of section 6, and GitHub #671 stays open until they land.
 - **ADRs**: "[2026-12-10] Split of `soos-remote` Into Domain Crates" and "[2026-12-10] Split of `soos-daemon`:
   Admission Crate and Test-Binary Consolidation", both **Accepted** (owner decision of 2026-12-10, every
@@ -38,8 +38,8 @@ scan or pin these two crates (section 5): they must keep asserting the same prop
 | `crates/remote` | 23,220 | 46,431 | 69,651 | 60 (plus `tests/common/` helpers, 8 files) | none |
 | `crates/daemon` | 15,887 | 37,701 | 53,588 | 119 (plus `tests/common/mod.rs`) | one module (`peer_origin.rs`) |
 
-`AGENTS.md` quoted ~64,000 and ~47,000 lines. Re-measured at `8d8a666` when this PR was rebased (`src/` / `tests/` /
-total): `remote` 23,340 / 47,346 / 70,686, `daemon` 16,055 / 37,988 / 54,043 (63 and 121 test files). This PR writes
+`AGENTS.md` quoted ~64,000 and ~47,000 lines. Re-measured at `42cb8d8` when this PR was rebased (`src/` / `tests/` /
+total): `remote` 25,129 / 51,972 / 77,101, `daemon` 16,055 / 37,988 / 54,043 (71 and 121 test files). This PR writes
 the current figures into `AGENTS.md` together with the amended rule, and every split PR refreshes them (owner
 answer Q6).
 
@@ -47,13 +47,13 @@ Three facts drive the plan:
 
 - **F1. Both crates are test-heavy.** Tests are 67 % of `remote` and 70 % of `daemon`. The daemon's `src/` (15.9k)
   is already below the 20,000-line threshold; only its tests put it above.
-- **F2. Every file in `tests/` is its own crate and its own link.** 179 integration test binaries are compiled and
+- **F2. Every file in `tests/` is its own crate and its own link.** 179 integration test binaries (192 at `42cb8d8`) are compiled and
   linked by `cargo test -p soos-remote -p soos-daemon`. Every daemon test binary links the daemon library and through
   it `soos-inference-ort`/`ort` (ONNX Runtime), `soos-vision`, `soos-camera-v4l`, both stores and `zbus`; every
   remote test binary links `tokio`, `zbus` and the RustCrypto stack. For the test loop this is the largest single
   cost in these two crates, larger than anything a source split removes.
 - **F3. The release build is dominated by its final link-time optimisation step.** `main`'s `[profile.release]` is
-  `lto = true`, `codegen-units = 1` (fat LTO) at `cfddd8b`; GitHub #669 (branch `chore/build-perf`, unmerged) moves
+  `lto = true`, `codegen-units = 1` (fat LTO) at `42cb8d8`; GitHub #669 (branch `chore/build-perf`, unmerged) moves
   it to thin LTO. Either way a crate split shortens dev, check and test builds and the incremental rebuild of the
   hot crate, and barely changes a release build.
 
@@ -358,7 +358,7 @@ The owner accepted the recommended answer of every question on 2026-12-10. They 
   behind a test-only feature (`soos-web-crypto/soft-authenticator`, `soos-power-supply/fake-sysfs`) enabled only in
   `[dev-dependencies]` tables, as `soos-ring/mock-audio` already is: one copy (SPL11 pins the feature placement).
 - **Q6. Line counts in `AGENTS.md`.** Updated. Because Q1 rewrites the rule sentence that carries them, this PR
-  writes the figures measured at `cfddd8b` (`src/` and total); every split PR refreshes them.
+  writes the figures measured at `42cb8d8` (`src/` and total); every split PR refreshes them.
 - **Q7. Names.** Confirmed: `soos-web-crypto`, `soos-preview-jpeg`, `soos-companion-http`, `soos-power-supply`,
   `soos-admission`, `soos-companion-state`, `soos-password-alerts`, `soos-presence-core` (none contains
   `soos-remote` or `soos-daemon`).
@@ -372,5 +372,5 @@ iterating). See `AI/VERIFICATION_MATRIX.md`.
 
 ## 10. Out of scope
 
-`gui` (~14,600 lines of `src/`, ~27,700 total) and `admin-cli` (~10,100, ~20,900): assessed after these two. Splitting `push.rs` and `offline.rs`: re-assessed
+`gui` (~14,800 lines of `src/`, ~28,200 total) and `admin-cli` (~10,100, ~20,900): assessed after these two. Splitting `push.rs` and `offline.rs`: re-assessed
 after PR 9. Any change to the release profile (#669), to `pam_soos.so`, to IPC, to unit files or to installed paths.
