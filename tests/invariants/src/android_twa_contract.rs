@@ -50,7 +50,8 @@ const APP_JS: &str = "crates/remote/assets/app.js";
 const PACKAGE: &str = "org.soos.remote";
 
 /// The only permissions of the manifest (spec §3.2).
-const PERMISSIONS: [&str; 3] = [
+const PERMISSIONS: [&str; 4] = [
+    "android.permission.ACCESS_NETWORK_STATE",
     "android.permission.INTERNET",
     "android.permission.POST_NOTIFICATIONS",
     "android.permission.RECEIVE_BOOT_COMPLETED",
@@ -273,10 +274,11 @@ fn kotlin_main(file: &str) -> String {
 // ATW2: manifest
 // ---------------------------------------------------------------------------------------
 
-/// ATW2 (spec §3.2): exactly `INTERNET`, `POST_NOTIFICATIONS` and `RECEIVE_BOOT_COMPLETED`; no
+/// ATW2 (spec §3.2): exactly `ACCESS_NETWORK_STATE` (the heartbeat's validated-network check),
+/// `INTERNET`, `POST_NOTIFICATIONS` and `RECEIVE_BOOT_COMPLETED`; no
 /// other permission form and no declared permission.
 #[test]
-fn test_atw2_manifest_permissions_are_exactly_three() {
+fn test_atw2_manifest_permissions_are_exactly_four() {
     let xml = manifest();
     let declared: BTreeSet<String> = elements(&xml, "uses-permission")
         .iter()
