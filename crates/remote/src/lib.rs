@@ -56,6 +56,7 @@ pub mod credentials;
 pub mod enroll;
 pub mod http;
 pub mod identity;
+pub(crate) mod intruder;
 pub mod journal;
 pub mod logging;
 pub mod logind;

@@ -627,3 +627,176 @@ pub fn ring_ended() {
 pub fn ring_refused() {
     emit(&RING_REFUSED_META);
 }
+
+// ---------------------------------------------------------------------------------------
+// Intruder alarm (GitHub #743, spec `AI/architect_spec_intruder_alarm.md` §1b.10): fixed
+// texts, no field; never an account, a typed text, a path, a volume, a count or a device.
+// ---------------------------------------------------------------------------------------
+
+/// Declares the static callsite and metadata of one field-less audit line.
+macro_rules! intruder_meta {
+    ($callsite:ident, $meta:ident, $text:literal, $level:expr) => {
+        static $callsite: AuditCallsite = AuditCallsite(&$meta);
+        static $meta: Metadata<'static> = Metadata::new(
+            $text,
+            "soos_remote::audit",
+            $level,
+            Some(file!()),
+            Some(line!()),
+            Some(module_path!()),
+            FieldSet::new(FIELDS, Identifier(&$callsite)),
+            Kind::EVENT,
+        );
+    };
+}
+
+intruder_meta!(
+    IA_ARMED_PC_CS,
+    IA_ARMED_PC_META,
+    "intruder alarm armed source=pc",
+    Level::INFO
+);
+intruder_meta!(
+    IA_ARMED_PHONE_CS,
+    IA_ARMED_PHONE_META,
+    "intruder alarm armed source=phone",
+    Level::INFO
+);
+intruder_meta!(
+    IA_DISARMED_PC_CS,
+    IA_DISARMED_PC_META,
+    "intruder alarm disarmed source=pc",
+    Level::INFO
+);
+intruder_meta!(
+    IA_DISARMED_PHONE_CS,
+    IA_DISARMED_PHONE_META,
+    "intruder alarm disarmed source=phone",
+    Level::INFO
+);
+intruder_meta!(
+    IA_TRIGGERED_CS,
+    IA_TRIGGERED_META,
+    "intruder alarm triggered",
+    Level::WARN
+);
+intruder_meta!(
+    IA_RING_STARTED_CS,
+    IA_RING_STARTED_META,
+    "intruder alarm ring started",
+    Level::INFO
+);
+intruder_meta!(
+    IA_RING_FAILED_CS,
+    IA_RING_FAILED_META,
+    "intruder alarm ring failed",
+    Level::WARN
+);
+intruder_meta!(
+    IA_RING_ENDED_CS,
+    IA_RING_ENDED_META,
+    "intruder alarm ring ended",
+    Level::INFO
+);
+intruder_meta!(
+    IA_PREEMPTED_CS,
+    IA_PREEMPTED_META,
+    "intruder alarm preempted find ring",
+    Level::INFO
+);
+intruder_meta!(
+    IA_UNREADABLE_CS,
+    IA_UNREADABLE_META,
+    "intruder alarm state unreadable",
+    Level::WARN
+);
+intruder_meta!(
+    IA_NOT_REPORTED_CS,
+    IA_NOT_REPORTED_META,
+    "intruder alarm lock state not reported",
+    Level::WARN
+);
+intruder_meta!(
+    IA_DROPPED_CS,
+    IA_DROPPED_META,
+    "intruder alarm attempt dropped",
+    Level::WARN
+);
+intruder_meta!(
+    IA_RESTARTED_CS,
+    IA_RESTARTED_META,
+    "intruder alarm engine restarted",
+    Level::WARN
+);
+intruder_meta!(
+    IA_FAILED_CS,
+    IA_FAILED_META,
+    "intruder alarm engine failed",
+    Level::WARN
+);
+
+/// `INFO intruder alarm armed source=pc|phone` (the armed state turned on).
+pub fn intruder_alarm_armed(source: soos_intruder::ArmSource) {
+    match source {
+        soos_intruder::ArmSource::Pc => emit(&IA_ARMED_PC_META),
+        soos_intruder::ArmSource::Phone => emit(&IA_ARMED_PHONE_META),
+    }
+}
+
+/// `INFO intruder alarm disarmed source=pc|phone` (the armed state turned off).
+pub fn intruder_alarm_disarmed(source: soos_intruder::ArmSource) {
+    match source {
+        soos_intruder::ArmSource::Pc => emit(&IA_DISARMED_PC_META),
+        soos_intruder::ArmSource::Phone => emit(&IA_DISARMED_PHONE_META),
+    }
+}
+
+/// `WARN intruder alarm triggered` (once per firing).
+pub fn intruder_alarm_triggered() {
+    emit(&IA_TRIGGERED_META);
+}
+
+/// `INFO intruder alarm ring started`.
+pub fn intruder_alarm_ring_started() {
+    emit(&IA_RING_STARTED_META);
+}
+
+/// `WARN intruder alarm ring failed` (the alarm fired but the PC could not ring).
+pub fn intruder_alarm_ring_failed() {
+    emit(&IA_RING_FAILED_META);
+}
+
+/// `INFO intruder alarm ring ended`.
+pub fn intruder_alarm_ring_ended() {
+    emit(&IA_RING_ENDED_META);
+}
+
+/// `INFO intruder alarm preempted find ring` (Q5).
+pub fn intruder_alarm_preempted_find_ring() {
+    emit(&IA_PREEMPTED_META);
+}
+
+/// `WARN intruder alarm state unreadable` (once per transition to unreadable).
+pub fn intruder_alarm_state_unreadable() {
+    emit(&IA_UNREADABLE_META);
+}
+
+/// `WARN intruder alarm lock state not reported` (rate gated by the caller).
+pub fn intruder_alarm_lock_state_not_reported() {
+    emit(&IA_NOT_REPORTED_META);
+}
+
+/// `WARN intruder alarm attempt dropped` (rate gated by the caller).
+pub fn intruder_alarm_attempt_dropped() {
+    emit(&IA_DROPPED_META);
+}
+
+/// `WARN intruder alarm engine restarted` (rate gated by the caller).
+pub fn intruder_alarm_engine_restarted() {
+    emit(&IA_RESTARTED_META);
+}
+
+/// `WARN intruder alarm engine failed` (once; R7).
+pub fn intruder_alarm_engine_failed() {
+    emit(&IA_FAILED_META);
+}

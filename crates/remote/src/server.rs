@@ -109,6 +109,9 @@ use crate::http::{
 use crate::identity::{
     check_host, classify_request, client_hint, Caller, ClientHint, PathClass, TailnetCaller,
 };
+use crate::intruder::{
+    attempt_channel, spawn_engine, EngineProbe, IntruderRuntime, IntruderWiring,
+};
 use crate::journal::JournalSource;
 use crate::logind::{SessionSource, SourceError};
 use crate::lost_mode::LostModeSink;
@@ -152,6 +155,7 @@ use crate::{MAX_PASSKEYS as PASSKEY_LIST_BOUND, UNLOCK_REFUSED_AUDIT_MIN_INTERVA
 use crate::{RING_REFUSED_AUDIT_MIN_INTERVAL_MS, RING_RESTORE_DEADLINE_MS};
 use soos_ring::RingControl;
 
+mod intruder_handlers;
 mod ring_handlers;
 
 // Streams hold their connection permit for their whole lifetime; request permits must
@@ -206,6 +210,10 @@ pub struct ServerState<S: SessionSource> {
     kill_switch: Option<PathBuf>,
     /// Arms the daemon's lost-mode latch (GitHub #570); `None` answers the route `503`.
     lost_mode: Option<Arc<dyn LostModeSink>>,
+    /// The intruder alarm state file (GitHub #743); `None` keeps the alarm disarmed.
+    intruder_state_path: Option<PathBuf>,
+    /// Test hook of the intruder engine tick (GitHub #743); never set in production.
+    intruder_probe: Option<EngineProbe>,
 }
 
 impl<S: SessionSource> ServerState<S> {
@@ -235,6 +243,8 @@ impl<S: SessionSource> ServerState<S> {
             gates: RemoteGates::permissive(),
             kill_switch: None,
             lost_mode: None,
+            intruder_state_path: None,
+            intruder_probe: None,
         }
     }
 
@@ -356,18 +366,16 @@ impl<S: SessionSource> ServerState<S> {
     /// `soos_intruder::state_path_next_to(<remote.toml>)`. The engine runs iff
     /// `config.intruder.enabled` and the failed-password alerts are wired.
     #[must_use]
-    pub fn with_intruder_state_path(self, path: PathBuf) -> Self {
-        // TDD red stub (GitHub #743): not wired yet.
-        let _ = path;
+    pub fn with_intruder_state_path(mut self, path: PathBuf) -> Self {
+        self.intruder_state_path = Some(path);
         self
     }
 
     /// Test hook (GitHub #743, spec §1b.6 test 30): called at the start of every engine tick;
     /// a panic inside it is a panic of the engine future.
     #[must_use]
-    pub fn with_intruder_engine_probe(self, probe: Arc<dyn Fn() + Send + Sync>) -> Self {
-        // TDD red stub (GitHub #743): not wired yet.
-        let _ = probe;
+    pub fn with_intruder_engine_probe(mut self, probe: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.intruder_probe = Some(probe);
         self
     }
 
@@ -521,6 +529,8 @@ struct Shared<S: SessionSource> {
     ring: Option<Arc<RingRuntime>>,
     /// Rate gate of the `ring refused` audit line (GitHub #678).
     ring_refused_audit: AuditGate,
+    /// Intruder alarm (`None` when `intruder_alarm` is off or without the alerts runtime).
+    intruder: Option<Arc<IntruderRuntime>>,
 }
 
 impl<S: SessionSource> Shared<S> {
@@ -530,6 +540,8 @@ impl<S: SessionSource> Shared<S> {
         push: Option<Arc<PushRuntime>>,
         battery: Option<Arc<BatteryRuntime>>,
         offline: Option<Arc<OfflineRuntime>>,
+        ring: Option<Arc<RingRuntime>>,
+        intruder: Option<Arc<IntruderRuntime>>,
     ) -> Self {
         let push_for_watch = push.clone();
         Self {
@@ -537,9 +549,8 @@ impl<S: SessionSource> Shared<S> {
             push,
             battery,
             offline,
-            ring: state.ring.as_ref().map(|(settings, control)| {
-                Arc::new(RingRuntime::new(*settings, Arc::clone(control)))
-            }),
+            ring,
+            intruder,
             ring_refused_audit: AuditGate::new(RING_REFUSED_AUDIT_MIN_INTERVAL_MS),
             seq: AtomicU64::new(state.seq_start),
             fatal: AtomicBool::new(false),
@@ -996,7 +1007,7 @@ impl<S: SessionSource> Shared<S> {
 }
 
 /// At most one pass per interval (tokio clock), lock-free (GitHub #478).
-struct AuditGate {
+pub(crate) struct AuditGate {
     origin: Instant,
     interval_ms: u64,
     /// Milliseconds since `origin` plus one of the last pass (`0`: never).
@@ -1004,7 +1015,7 @@ struct AuditGate {
 }
 
 impl AuditGate {
-    fn new(interval_ms: u64) -> Self {
+    pub(crate) fn new(interval_ms: u64) -> Self {
         Self {
             origin: Instant::now(),
             interval_ms,
@@ -1013,7 +1024,7 @@ impl AuditGate {
     }
 
     /// Whether a line may be written now (the pass is recorded).
-    fn pass(&self) -> bool {
+    pub(crate) fn pass(&self) -> bool {
         let now_ms = u64::try_from(
             Instant::now()
                 .saturating_duration_since(self.origin)
@@ -1098,6 +1109,14 @@ pub async fn serve<S: SessionSource>(
     });
     // The sink ignores attempts until the store is open (`start`, after the alerts set-up).
     let live_sink = push.as_ref().map(PushRuntime::live_sink);
+    // The intruder alarm (GitHub #743): its attempt sender lives only in the alerts sink.
+    let (intruder_sink, intruder_attempts) =
+        if state.config.intruder.enabled && state.config.alerts.enabled {
+            let (sink, attempts) = attempt_channel();
+            (Some(sink), Some(attempts))
+        } else {
+            (None, None)
+        };
     let (alerts, follower) = if state.config.alerts.enabled {
         let (runtime, context) = AlertsRuntime::setup(
             state.password_alerts.as_ref().map(|(settings, _)| settings),
@@ -1106,6 +1125,7 @@ pub async fn serve<S: SessionSource>(
             state.file_owner_uid,
             state.uid,
             live_sink,
+            intruder_sink,
         );
         let follower = match (context, state.password_alerts.as_ref()) {
             (Some(context), Some((settings, source))) => Some((
@@ -1150,7 +1170,31 @@ pub async fn serve<S: SessionSource>(
         .filter(|runtime| runtime.is_active())
         .cloned();
     let stopper = offline.clone();
-    let shared = Arc::new(Shared::new(state, alerts, push, battery, offline));
+    let ring = state
+        .ring
+        .as_ref()
+        .map(|(settings, control)| Arc::new(RingRuntime::new(*settings, Arc::clone(control))));
+    let intruder = intruder_attempts.map(|attempts| {
+        Arc::new(IntruderRuntime::new(IntruderWiring {
+            threshold: state.config.intruder.threshold,
+            state_path: state.intruder_state_path.clone(),
+            file_owner_uid: state.file_owner_uid,
+            ring: ring.clone(),
+            push: push.clone(),
+            attempts,
+            probe: state.intruder_probe.clone(),
+            now_us: (state.unix_clock)().saturating_mul(1000),
+        }))
+    });
+    let shared = Arc::new(Shared::new(
+        state,
+        alerts,
+        push,
+        battery,
+        offline,
+        ring,
+        intruder.clone(),
+    ));
     // The first observation of the passkey set: a change made while the service was stopped
     // is reported now, before any request (GitHub #478).
     shared.auth.lock().await.revoke();
@@ -1190,6 +1234,8 @@ pub async fn serve<S: SessionSource>(
         Arc::clone(&shared),
         Arc::clone(&connections),
     ));
+    // Outside `supervised`: a failing alarm engine never ends `serve` (F16, R7).
+    let mut intruder_engine = intruder.map(|runtime| spawn_engine(runtime, Arc::clone(&shared)));
 
     let mut shutdown = pin!(shutdown);
     let result = tokio::select! {
@@ -1204,6 +1250,15 @@ pub async fn serve<S: SessionSource>(
     shared.closing.send_replace(true);
     supervised.abort_all();
     while supervised.join_next().await.is_some() {}
+    // The alarm engine stops its own ring on `closing`, bounded; then it is aborted.
+    if let Some(engine) = intruder_engine.as_mut() {
+        let _ = timeout(
+            Duration::from_millis(RING_RESTORE_DEADLINE_MS),
+            &mut *engine,
+        )
+        .await;
+        engine.abort();
+    }
     // Clean stop marker of the offline history, after the watcher ended (bounded).
     if let (Ok(()), Some(runtime)) = (&result, stopper.as_ref()) {
         let _ = timeout(
@@ -1752,6 +1807,7 @@ async fn handle_connection<S: SessionSource>(
         Route::CameraStream => camera_stream(&shared, &ctx, &mut stream).await,
         Route::AssetLinks => Some(asset_links_response(&shared, method)),
         Route::Ring => Some(ring_handlers::ring_status(&shared).await),
+        Route::IntruderAlarm => Some(intruder_handlers::intruder_status(&shared)),
         Route::RingOptions => Some(ring_handlers::ring_options(&shared, &ctx).await),
         Route::RingStart => ring_handlers::ring_start(&shared, &ctx, &mut stream).await,
         Route::RingStop => Some(ring_handlers::ring_stop(&shared, &ctx).await),

@@ -34,7 +34,7 @@ impl Default for RingSettings {
 }
 
 /// Whole seconds in `d`, rounded up.
-fn ceil_secs(d: Duration) -> u64 {
+pub(crate) fn ceil_secs(d: Duration) -> u64 {
     d.as_secs().saturating_add(u64::from(d.subsec_nanos() > 0))
 }
 
@@ -57,6 +57,9 @@ pub struct RingRuntime {
     /// ring and one `409` (audit constraint 21 of #678; the cooldown it once guarded is gone, #739).
     start_lock: tokio::sync::Mutex<()>,
     watcher: Mutex<Option<AbortHandle>>,
+    /// Who started the ring that plays (GitHub #743); set and cleared under `start_lock`,
+    /// except the compare-then-clear of a find watcher on exit.
+    owner: Mutex<Option<RingOwner>>,
 }
 
 impl std::fmt::Debug for RingRuntime {
@@ -73,6 +76,7 @@ impl RingRuntime {
             settings,
             start_lock: tokio::sync::Mutex::new(()),
             watcher: Mutex::new(None),
+            owner: Mutex::new(None),
         }
     }
 
@@ -93,15 +97,22 @@ impl RingRuntime {
 
     /// Sets the owner of the ring (call under [`RingRuntime::start_lock`]).
     pub fn set_owner(&self, owner: Option<RingOwner>) {
-        // TDD red stub (GitHub #743): the owner is not recorded yet.
-        let _ = owner;
+        *self.owner.lock().unwrap_or_else(PoisonError::into_inner) = owner;
+    }
+
+    /// Clears the owner only while it is still `owner` (compare-then-clear): a stale clear
+    /// never removes someone else's ring.
+    pub fn clear_owner_if(&self, owner: RingOwner) {
+        let mut held = self.owner.lock().unwrap_or_else(PoisonError::into_inner);
+        if *held == Some(owner) {
+            *held = None;
+        }
     }
 
     /// The owner of the ring, if any.
     #[must_use]
     pub fn owner(&self) -> Option<RingOwner> {
-        // TDD red stub (GitHub #743).
-        None
+        *self.owner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Remembers the watcher of the running ring (the previous one, if any, is aborted).

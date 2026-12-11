@@ -71,6 +71,8 @@ pub enum Route {
     RingStart,
     /// `POST /api/ring/stop`.
     RingStop,
+    /// `GET|HEAD /api/intruder-alarm` (GitHub #743): the read-only intruder alarm status.
+    IntruderAlarm,
     /// `POST /api/auth/lost-mode/options` (GitHub #570).
     LostModeOptions,
     /// `POST /api/lost-mode` (body: the passkey assertion): arms lost mode, never clears it.
@@ -230,6 +232,7 @@ pub fn route(method: Method, path: &str) -> Route {
         PUSH_PATH => Some(Route::Push),
         CAMERA_PATH => Some(Route::Camera),
         RING_PATH => Some(Route::Ring),
+        crate::INTRUDER_PATH => Some(Route::IntruderAlarm),
         BATTERY_PATH => Some(Route::Battery),
         OFFLINE_PATH => Some(Route::Offline),
         PASSKEYS_PATH => Some(Route::Passkeys),
@@ -487,6 +490,7 @@ pub fn check_read_fetch_metadata(head: &RequestHead, route: Route) -> Result<(),
             | Route::Camera
             | Route::CameraStream
             | Route::Ring
+            | Route::IntruderAlarm
             | Route::Battery
             | Route::Offline
             | Route::Passkeys

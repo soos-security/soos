@@ -668,6 +668,10 @@ struct FileConfig {
     offline_alerts: Option<bool>,
     /// Find-my-PC ring (GitHub #678); default `false`, needs `rp_id`.
     ring: Option<bool>,
+    /// Intruder alarm (GitHub #743); default `false`, needs `password_alerts` and `ring`.
+    intruder_alarm: Option<bool>,
+    /// Intruder alarm threshold (GitHub #743); `1..=10`, default 3; a type error is `Syntax`.
+    intruder_alarm_threshold: Option<i64>,
     android: Option<FileAndroid>,
 }
 
@@ -677,6 +681,31 @@ struct FileConfig {
 struct FileAndroid {
     package: Option<String>,
     sha256_cert_fingerprints: Option<Vec<String>>,
+}
+
+/// The intruder alarm keys (GitHub #743, spec §1b.3): the threshold range is checked even
+/// with the feature off; then `password_alerts`, then `ring`.
+fn intruder_config(
+    intruder_alarm: Option<bool>,
+    threshold: Option<i64>,
+    alerts_enabled: bool,
+    ring_enabled: bool,
+) -> Result<IntruderConfig, ConfigError> {
+    let threshold = match threshold {
+        None => soos_intruder::Threshold::default_threshold(),
+        Some(raw) => u64::try_from(raw)
+            .ok()
+            .and_then(|value| soos_intruder::Threshold::new(value).ok())
+            .ok_or(ConfigError::IntruderThreshold)?,
+    };
+    let enabled = intruder_alarm.unwrap_or(false);
+    if enabled && !alerts_enabled {
+        return Err(ConfigError::IntruderAlarmRequiresPasswordAlerts);
+    }
+    if enabled && !ring_enabled {
+        return Err(ConfigError::IntruderAlarmRequiresRing);
+    }
+    Ok(IntruderConfig { enabled, threshold })
 }
 
 /// The six camera keys of the file.
@@ -1072,6 +1101,12 @@ pub fn parse_config_with_android(
     if ring.enabled && rp_id.is_none() {
         return Err(ConfigError::RingRequiresRpId);
     }
+    let intruder = intruder_config(
+        file.intruder_alarm,
+        file.intruder_alarm_threshold,
+        alerts.enabled,
+        ring.enabled,
+    )?;
     let android = match file.android {
         Some(table) => Some(android_config(table, rp_id.as_deref(), allow_funnel)?),
         None => None,
@@ -1103,8 +1138,7 @@ pub fn parse_config_with_android(
         },
         offline,
         ring,
-        // TDD red stub (GitHub #743): the intruder keys are not parsed yet.
-        intruder: IntruderConfig::default(),
+        intruder,
     };
     Ok(LoadedConfig {
         remote,
