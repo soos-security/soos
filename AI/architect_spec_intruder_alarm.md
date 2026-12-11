@@ -1367,6 +1367,592 @@ Existing contracts touched (all additive, no weakening):
 
 ---
 
+## Part 2 — Screen vignette (PR 2 of #743)
+
+Base: `main` at `42cb8d8` (parts 1a, 1b and 1c merged). Branch `feat/intruder-vignette`.
+
+Scope decided by the coordinator (2026-12-11), kept small so that the owner gets the vignette on his
+own locker first:
+1. `soos-remote` writes a runtime **alarm signal file** while the intruder alarm rings.
+2. The `AlarmLight` seam, only as far as this one file light needs it.
+3. A documented QML snippet for a quickshell locker, with an invariant that ties its timing to
+   `soos_intruder::strobe`.
+
+Out of scope, recorded as follow-ups (§2.9): the `soos-lockstatus` `alarm` field, `soos-lock-widget`,
+the hyprlock approximation, and the PR 3 RGB adapter.
+
+### 2.1 Facts established by reading the code and the owner's host
+
+- **F2-a. Engine start and end points** (`crates/remote/src/intruder.rs`):
+  - the ring starts in `trigger` (`Ok` leads to `Input::RingStarted`, under `start_lock`);
+  - it ends through one of:
+    - `detect_ring_end` (timeout or `/api/ring/stop`, on the next tick, at most 1 s later);
+    - `stop_owned` (unlock, disarm by file, kill switch, session gone);
+    - `stop_and_wait_owned` (phone disarm, §1c.2);
+    - `run_engine`'s final `stop_owned(Shutdown)`;
+    - `supervise`'s `engine_failed` path;
+    - `start_failed` (never rang).
+  - Every state change already runs under the transition lock (§1c.2): `on_tick`, `on_attempt`,
+    `set_armed_from_phone`. That lock is the natural single place to keep the signal file in step.
+- **F2-b. Strobe constants** (`crates/intruder/src/lib.rs:43-51`): `STROBE_FLASH_ON_MS` 60,
+  `STROBE_FLASH_OFF_MS` 60, `STROBE_FLASHES_PER_BURST` 3, `STROBE_BURST_PAUSE_MS` 400,
+  `STROBE_PERIOD_MS` 760. The pure function is `strobe::strobe_on`.
+- **F2-c. Runtime directory.** `main.rs::ring_runtime_dir(uid)` already validates
+  `$XDG_RUNTIME_DIR`: absolute, a directory, owned by the uid, mode `& 0o077 == 0`. The ring restore
+  file `soos-ring-restore.json` lives there.
+- **F2-d. QML has no monotonic clock.** QML and JavaScript only see `Date.now()`, which is wall time.
+  A `started_monotonic_ms` written by Rust (CLOCK_MONOTONIC) could not be compared by the locker.
+  The file therefore carries **wall-clock** times (§2.2).
+- **F2-e. The owner's locker** (`/etc/nixos/home.nix`):
+  - `monoLockQml` (line 383) is the `shell.qml` of the `mono-lock-scene` derivation (line 1687, `cp
+    ${monoLockQml} $out/shell.qml`), run by `monoLockDaemon` (line 1700) as the user unit
+    `mono-lock.service` with the user's environment (so `XDG_RUNTIME_DIR` is set).
+  - In it, `ShellRoot { id: root … }` holds `property bool active` (true while locked, line ~617),
+    `readonly property bool preview`, Timers and Processes.
+  - `WlSessionLock { id: lock; WlSessionLockSurface { id: surf; color: "black"; Face { anchors.fill:
+    parent … } } }` is at line ~683.
+  - The `Face` component takes keyboard focus (`focus: true`, `Keys.onPressed: event =>
+    root.key(event)`, `forceActiveFocus()`), so the password is typed through `Face`. No pointer
+    input is needed.
+  - The preview window (`LazyLoader { active: root.preview; FloatingWindow { … Face { … } } }`) uses
+    the same `Face`.
+  - The QML lives inside a Nix indented string (`'' … ''`). In there, `${` and `''` are special, so
+    the snippet must contain neither (invariant, §2.7).
+- **F2-f. Atomic writes.** `soos-intruder::state_file::write_state` already implements the temp file
+  with `O_EXCL | O_NOFOLLOW | 0600`, the rename and the directory check. The signal file reuses that
+  helper code inside the same crate. A runtime file on tmpfs needs no fsync.
+
+### 2.2 The alarm signal file
+
+Path: `$XDG_RUNTIME_DIR/soos-intruder-alarm.json`. New constant `ALARM_SIGNAL_FILE_NAME`.
+
+Shape (justified change from the Part S draft: wall clock instead of a monotonic start, F2-d; an
+explicit expiry so that every reader applies one simple rule):
+
+```json
+{"v":1,"ringing":true,"started_unix_ms":1765450000000,"until_unix_ms":1765450035000}
+```
+
+- `ringing: false` is written as `{"v":1,"ringing":false,"started_unix_ms":0,"until_unix_ms":0}`.
+- Only `soos-remote` writes it, and only the intruder alarm sets `ringing: true`. A find-my-PC ring
+  never does.
+- `until_unix_ms = started_unix_ms + ALARM_SIGNAL_TTL_MS`, with
+  `ALARM_SIGNAL_TTL_MS = ALARM_DURATION_S * 1000 + 5000` = **35 000** (const-asserted). A writer
+  that crashed, was SIGKILLed, or whose machine lost power never leaves a vignette for longer than
+  35 s of wall time.
+
+**Reader rule** (one rule for every reader: the QML snippet, and later `soos-lockstatus` and
+`soos-lock-widget`). The signal is **live** iff all of these hold:
+- `v == 1` and `ringing == true`;
+- both times are numbers;
+- `started_unix_ms - ALARM_SIGNAL_SKEW_MS <= now < until_unix_ms`, with `ALARM_SIGNAL_SKEW_MS = 1000`.
+
+Anything else is not live: an absent file, unreadable data, more than `MAX_ALARM_SIGNAL_BYTES` = 256,
+bad JSON, or another version. A backward wall clock step of more than 1 s, or a forward step, ends
+the vignette early. That is the fail-off direction.
+
+`soos-intruder` adds a new module `alarm_signal.rs` (std fs only; the crate's dependency set is
+unchanged):
+
+```rust
+// Defined in crates/intruder/src/alarm_signal.rs, with exactly these line shapes (test 13 reads them).
+pub const ALARM_SIGNAL_FILE_NAME: &str = "soos-intruder-alarm.json";
+pub const ALARM_SIGNAL_VERSION: u32 = 1;
+pub const ALARM_SIGNAL_TTL_MS: u64 = ALARM_DURATION_S as u64 * 1000 + 5000; // 35_000
+pub const ALARM_SIGNAL_SKEW_MS: u64 = 1000;
+pub const MAX_ALARM_SIGNAL_BYTES: usize = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AlarmSignal { pub v: u32, pub ringing: bool, pub started_unix_ms: u64, pub until_unix_ms: u64 }
+
+impl AlarmSignal {
+    pub fn ringing(started_unix_ms: u64) -> Self;   // until = started.saturating_add(TTL)
+    pub fn idle() -> Self;                          // ringing false, times 0
+    /// The reader rule above (pure).
+    pub fn is_live(&self, now_unix_ms: u64) -> bool;
+}
+/// Pure: parses at most MAX_ALARM_SIGNAL_BYTES; None on any error.
+pub fn parse_alarm_signal(bytes: &[u8]) -> Option<AlarmSignal>;
+/// Same safety as write_state (dir owned by uid, not group/other-writable; temp file
+/// O_EXCL|O_NOFOLLOW|0600; rename over the path, which replaces a symlink planted there and never
+/// follows it; the temp file is removed on error). No fsync (runtime tmpfs).
+pub fn write_alarm_signal(dir: &Path, uid: u32, signal: &AlarmSignal) -> Result<(), StateFileError>;
+```
+
+The temp-file and directory code of `write_state` is factored into one private helper of the
+crate, shared by both writers:
+
+```rust
+enum Durability { Synced, Volatile }
+fn write_atomic_owned(dir: &Path, name: &str, uid: u32, bytes: &[u8], durability: Durability) -> Result<(), StateFileError>;
+```
+
+- `Durability::Synced`: fsync of the temp file and of the directory after the rename.
+  `write_state` always passes `Synced`, so its behaviour is unchanged.
+- `Durability::Volatile`: no fsync of either. `write_alarm_signal` passes `Volatile`, because the
+  signal is a runtime file on tmpfs that is meant to vanish at reboot.
+- Fsync proof without any feature or self dev-dependency (Revision 6). Under `#[cfg(test)]` only,
+  the helper increments a `thread_local!` `Cell<u64>` fsync counter: thread-local, so the parallel
+  unit tests do not interfere. A `#[cfg(test)] mod tests` inside `state_file.rs` reads it (test 5b).
+  The crate manifest is unchanged, so `test_ia1b_intruder_dependencies_are_exact` and
+  `test_ia1b_only_remote_and_gui_depend_on_intruder` hold with no migration.
+
+### 2.3 The `AlarmLight` seam (minimal)
+
+`crates/remote/src/intruder.rs`:
+
+```rust
+/// Something that shows the alarm while it rings (PR 2: the signal file; PR 3 may add more).
+pub(crate) trait AlarmLight: Send + Sync + 'static {
+    /// The alarm started ringing at `started_unix_ms` (wall clock). Must not block beyond a
+    /// bounded local write; never panics.
+    fn show(&self, started_unix_ms: u64);
+    /// The alarm is not ringing (any end path, start-up, shutdown).
+    fn clear(&self);
+}
+
+/// The production light: `write_alarm_signal` in the validated runtime directory.
+pub(crate) struct FileLight { dir: PathBuf, uid: u32, failed_gate: AuditGate }
+```
+
+- `IntruderWiring` and `IntruderRuntime` gain `light: Option<Arc<dyn AlarmLight>>`. It is a single
+  `Option`, not a list: PR 3 changes it if it needs more than one.
+- `main.rs` wires `FileLight` when `ring_runtime_dir(uid)` is `Some`, and `None` otherwise.
+- A write error emits one rate-gated WARN `intruder alarm light failed` (new fixed audit line, no
+  path). It never changes the alarm: the sound and the push are unaffected.
+- The calls are synchronous: a write of under 128 bytes to tmpfs, with no fsync. The engine already
+  does a bounded synchronous `read_state` per tick.
+
+**One sync point.** A new private `sync_light(&self, now_us)` compares the desired state with
+`light_shown: Mutex<Option<u64>>` (the shown start, in ms) and calls `show` or `clear` only on a
+change. The desired state is:
+
+```
+desired = machine.phase() == Phase::Ringing && ring.owner() == Some(RingOwner::Intruder)
+```
+
+`sync_light` is called:
+1. at the end of `on_tick`, `on_attempt` and `set_armed_from_phone`, still under the transition lock;
+   this covers the trigger (`RingStarted`), `detect_ring_end`, every `stop_owned` and
+   `stop_and_wait_owned`;
+2. after the final `stop_owned(Shutdown)` in `run_engine` (shutdown);
+3. after `stop_owned(Shutdown)` on the `engine_failed` path of `supervise`.
+
+`show` receives `started_unix_ms = now_us / 1000` of the sync that first sees `Ringing`. That is at
+most one tick after the actual start when the start came through a tick, and immediate when it came
+through `on_attempt`.
+
+**Server exit.** `serve` calls `IntruderRuntime::clear_light_final()` right after `finish_ring`, on
+both `Ok` and `Err`. The engine may have been aborted after the 4 s wait of `serve` before its own
+final `sync_light` ran.
+- `clear_light_final()` takes the `light_shown` mutex, sets `light_closed` (a plain `bool` inside that
+  mutex's state), then calls `light.clear()` unconditionally (idempotent), all under that one mutex.
+- `sync_light` takes the same mutex and returns at once while `light_closed` is set; the check and
+  the `show`/`clear` write happen under that mutex, so a `sync_light` can never pass the check and
+  then write `show` after the final clear (Revision 7). A phone request still in flight (the
+  connections are aborted only later in `serve`) can therefore never show the vignette again after
+  the final clear. Revision 6 picks the closed flag over reordering the abort of the connections:
+  it stays correct whatever `serve` does after it.
+
+**Startup (crash recovery).** `IntruderRuntime::new` calls `light.clear()` unconditionally, before
+the first tick. A file left `ringing: true` by a SIGKILLed or crashed previous run is overwritten at
+once. In any case it expires by `until_unix_ms`.
+
+A find-my-PC ring has owner `Find` and never makes `desired` true. A pre-empted find ring
+(Q5) followed by the alarm gives exactly one `show`.
+
+### 2.4 The QML snippet (`Docs/LOCKSCREEN_WIDGET.md`, new section "12. Intruder alarm vignette (quickshell)")
+
+Design:
+- **One reader and one strobe per locker process**, at `ShellRoot` level, so that every screen
+  flashes in step.
+- **The strobe is a table-driven single Timer** with intervals `[60, 60, 60, 60, 60, 460]` ms (on,
+  off, on, off, on, off + pause). Even steps are on. A fixed 60 ms tick cannot express the 400 ms
+  pause, which is not a multiple of 60, and it would drift. The table runs exactly
+  `STROBE_FLASHES_PER_BURST × (ON + OFF) + PAUSE` = 760 ms per burst, with 5 of its 6 steps at
+  60 ms.
+- **The burst origin is the moment the reader sees the signal go live.** It is not
+  `started_unix_ms`, so a late read never starts mid-burst.
+- **The vignette** is four gradient bands (top, bottom, left, right). Each band is red
+  (`Qt.rgba(1, 0, 0, 0.85)`) at the screen edge and fades to `Qt.rgba(1, 0, 0, 0)`. Each band is 18 %
+  of the smaller screen dimension deep, so **the central 64 % × 64 % is fully transparent** and the
+  clock and password field stay visible.
+- **It never takes input.** The item has `enabled: false`, no `MouseArea`, `focus: false` and
+  `activeFocusOnTab: false`. It is not visible except during an "on" step. `Face` keeps the keyboard
+  focus, so the password is still typed and checked.
+- **It is shown only while live**: the reader rule of §2.2, re-checked at every step; drawn only
+  while the session lock is active, or in the preview.
+- **No `${` and no `''`** in the snippet (F2-e). It uses string concatenation.
+
+Snippet part A, inside `ShellRoot { id: root … }`:
+
+```qml
+// soos intruder alarm vignette (Docs/LOCKSCREEN_WIDGET.md section 12).
+readonly property string soosAlarmPath: (Quickshell.env("XDG_RUNTIME_DIR") || "") + "/soos-intruder-alarm.json"
+readonly property bool soosAlarmReduced: Quickshell.env("SOOS_REDUCE_MOTION") === "1"
+readonly property var soosAlarmStrobeSteps: [60, 60, 60, 60, 60, 460]
+readonly property var soosAlarmReducedSteps: [500, 500]
+readonly property var soosAlarmSteps: soosAlarmReduced ? soosAlarmReducedSteps : soosAlarmStrobeSteps
+property real soosAlarmStarted: 0
+property real soosAlarmUntil: 0
+property int soosAlarmStep: 0
+property bool soosAlarmFlash: false
+
+function soosAlarmRead(text) {
+    let started = 0;
+    let until = 0;
+    if (text.length > 0 && text.length <= 256) {
+        try {
+            const s = JSON.parse(text);
+            if (s.v === 1 && s.ringing === true && typeof s.started_unix_ms === "number" && typeof s.until_unix_ms === "number") {
+                started = s.started_unix_ms;
+                until = s.until_unix_ms;
+            }
+        } catch (e) {
+        }
+    }
+    soosAlarmStarted = started;
+    soosAlarmUntil = until;
+}
+function soosAlarmLive() {
+    const now = Date.now();
+    return soosAlarmUntil > 0 && now >= soosAlarmStarted - 1000 && now < soosAlarmUntil;
+}
+
+FileView {
+    id: soosAlarmFile
+    path: root.soosAlarmPath
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.soosAlarmRead(text())
+    onLoadFailed: root.soosAlarmRead("")
+}
+// An atomic rename can drop the file watch: re-read every second while locked.
+Timer {
+    interval: 1000
+    repeat: true
+    running: root.active || root.preview
+    onTriggered: soosAlarmFile.reload()
+}
+Timer {
+    id: soosAlarmStrobe
+    repeat: true
+    running: (root.active || root.preview) && root.soosAlarmLive()
+    interval: root.soosAlarmSteps[root.soosAlarmStep]
+    onRunningChanged: {
+        root.soosAlarmStep = 0;
+        root.soosAlarmFlash = running;
+    }
+    onTriggered: {
+        if (!root.soosAlarmLive()) {
+            root.soosAlarmUntil = 0;
+            root.soosAlarmFlash = false;
+            return;
+        }
+        root.soosAlarmStep = (root.soosAlarmStep + 1) % root.soosAlarmSteps.length;
+        root.soosAlarmFlash = root.soosAlarmStep % 2 === 0;
+    }
+}
+```
+
+- `running` is a binding over `soosAlarmLive()`. It is re-evaluated when `soosAlarmUntil` changes,
+  which happens on each read. Expiry is caught by the `onTriggered` check, which zeroes
+  `soosAlarmUntil` and so stops the timer.
+- In Qt, changing `interval` on a running Timer restarts it with the new interval. Each step
+  therefore lasts exactly its table value from the edge.
+
+Snippet part B, a component next to `component Glass`:
+
+```qml
+component AlarmVignette: Item {
+    id: vignette
+
+    readonly property real band: Math.round(Math.min(width, height) * 0.18)
+    readonly property color edge: Qt.rgba(1, 0, 0, 0.85)
+    readonly property color clear: Qt.rgba(1, 0, 0, 0)
+
+    visible: root.soosAlarmFlash
+    enabled: false
+    focus: false
+    activeFocusOnTab: false
+    z: 1000
+
+    Rectangle {
+        anchors { left: parent.left; right: parent.right; top: parent.top }
+        height: vignette.band
+        gradient: Gradient { GradientStop { position: 0; color: vignette.edge } GradientStop { position: 1; color: vignette.clear } }
+    }
+    Rectangle {
+        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+        height: vignette.band
+        gradient: Gradient { GradientStop { position: 0; color: vignette.clear } GradientStop { position: 1; color: vignette.edge } }
+    }
+    Rectangle {
+        anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
+        width: vignette.band
+        gradient: Gradient { orientation: Gradient.Horizontal; GradientStop { position: 0; color: vignette.edge } GradientStop { position: 1; color: vignette.clear } }
+    }
+    Rectangle {
+        anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
+        width: vignette.band
+        gradient: Gradient { orientation: Gradient.Horizontal; GradientStop { position: 0; color: vignette.clear } GradientStop { position: 1; color: vignette.edge } }
+    }
+}
+```
+
+Snippet part C, the use. In `WlSessionLockSurface { id: surf … }`, **after** `Face { … }`:
+
+```qml
+AlarmVignette {
+    anchors.fill: parent
+}
+```
+
+Optionally, the same three lines go in the preview `FloatingWindow` after its `Face`. This allows a
+dry test with `MONO_LOCK_PREVIEW=1` and a hand-written signal file.
+
+**How it plugs into `/etc/nixos/home.nix`** (the coordinator applies it after the merge; the doc
+section says the same for any quickshell locker):
+1. Part A goes inside `ShellRoot { id: root` of `monoLockQml`, for example right after the `IpcHandler
+   { target: "lock" … }` block. It uses `root.active` (line ~617) and `root.preview`.
+2. Part B goes next to `component Glass: Rectangle { … }`, at the end of `ShellRoot`.
+3. Part C goes inside `WlSessionLockSurface { id: surf`, after the `Face { … }` element. It is a
+   sibling declared after `Face` with `z: 1000`, so it draws above the blurred capture, the clock and
+   the field. With `enabled: false` it receives no pointer or key events, and `Face` keeps the focus.
+4. Rebuild (`nixos-rebuild switch --flake /etc/nixos#nixos`), then
+   `systemctl --user restart mono-lock.service` (the scene runs as a daemon).
+5. Dry check:
+   ```sh
+   now=$(date +%s%3N)
+   printf '{"v":1,"ringing":true,"started_unix_ms":%s,"until_unix_ms":%s}' "$now" "$((now+35000))" > "$XDG_RUNTIME_DIR/soos-intruder-alarm.json"
+   ```
+   Then run `MONO_LOCK_PREVIEW=1` quickshell on the scene. The vignette flashes for 35 s, then stops
+   by itself.
+
+**Other quickshell lockers:** place part A at the root, part B anywhere, and part C as the last child
+of each `WlSessionLockSurface`. **Other lockers:** no vignette (follow-ups §2.9).
+
+**Photosensitivity (Q9, kept and recorded).** The edges flash at about 8.3 Hz inside a burst (3
+flashes of 60 ms on and 60 ms off, then 400 ms dark), in saturated red. That is above the WCAG 2.3.1
+general flash threshold of 3 flashes per second, and the red-flash rule applies. The transparent
+centre (64 % × 64 %) reduces the flashing area, but it does not remove the risk. The doc section
+opens with a warning. The mitigation is the reduced-motion switch of section 8 of the same doc:
+with `SOOS_REDUCE_MOTION=1` in the locker's environment (on the owner's host,
+`export SOOS_REDUCE_MOTION=1` in `monoLockDaemon`), the snippet uses `soosAlarmReducedSteps`
+`[500, 500]`. That is a 1 Hz pulse: 500 ms on, 500 ms off, even steps on. It is below the 3 Hz
+threshold. The owner's default stays the strobe (Q9). `--reduce-motion` is a flag of the soos
+binaries and does not apply to a QML locker; only the variable does.
+
+### 2.5 Threat model additions
+
+| # | Threat | Handling |
+|---|---|---|
+| V1 | A stale vignette after a crash or SIGKILL | `until_unix_ms` (35 s), the startup `clear()`, the 1 s re-read |
+| V2 | A same-uid process fakes the signal (nuisance flashing on the lock screen) | Same trust class as T2: `$XDG_RUNTIME_DIR` is 0700, so only the owner's uid (or root) can write; at most 35 s per write, and repeated writes are a nuisance only; no input is ever blocked |
+| V3 | The vignette hides or blocks the password field | Transparent centre; `enabled: false`; `Face` keeps the focus; invariant on the snippet |
+| V4 | A symlink planted at the path | The rename replaces it and never follows it; the temp file is created `O_EXCL | O_NOFOLLOW`; the directory is validated |
+| V5 | A find-my-PC ring flashes the screen | `desired` requires owner `Intruder`; test |
+| V6 | Photosensitivity | Recorded limit (Q9), warning in the doc; `SOOS_REDUCE_MOTION=1` gives a 1 Hz pulse |
+| V7 | Tail after the sound ends | The signal is cleared at the next `sync_light`. That is at most one tick (1 s) after an end the engine learns through `detect_ring_end` (timeout, `/api/ring/stop`); stops made by the engine clear at once. The QML fallback re-read adds up to 1 s more when the file watch was lost. During that tail, a find-my ring started in the same second can coincide with a still-flashing vignette. "A find ring never shows the vignette" holds for *starting* it (`desired` needs owner `Intruder`), not for that tail. Documented limit. |
+| V8 | Suspend during a ring | The ring supervisor's deadline excludes suspend (monotonic), so the sound resumes for its remaining time after resume. The signal's `until_unix_ms` is wall time, so the vignette may already be expired, and it stops while the sound continues. Documented limit: the alarm stays audible, and the next alarm writes a fresh signal. |
+
+### 2.6 Test contract (PR 2)
+
+`crates/intruder/tests/alarm_signal_tests.rs`:
+1. `ALARM_SIGNAL_TTL_MS == 35_000`, equal to `ALARM_DURATION_S * 1000 + 5000`.
+2. `AlarmSignal::ringing(s)` serializes to exactly
+   `{"v":1,"ringing":true,"started_unix_ms":s,"until_unix_ms":s+35000}` (key order and names);
+   `idle()` gives `false` and zeros; `ringing(u64::MAX - 1)` saturates.
+3. `is_live` is true at `s - 1000`, `s`, `s + 34_999`, and false at `s - 1001`, `s + 35_000`.
+   `idle()` is never live. `v: 2` is never live.
+4. `parse_alarm_signal`: round-trip; an unknown field, bad JSON, 257 bytes, and a string time each
+   give `None`.
+5. `write_alarm_signal`:
+   - mode 0600;
+   - a planted symlink at the path is replaced by a regular file, and the symlink's target is
+     unchanged;
+   - a group-writable directory gives `UnsafeDir`;
+   - no temp file is left after an error (read-only directory, skipped as root);
+   - the `write_state` tests are untouched and still pass;
+   - 5b, a `#[cfg(test)]` unit test inside `crates/intruder/src/state_file.rs` (not an integration
+     test): with the thread-local counter, one `write_state` raises it by 2 (file and directory) and
+     one `write_alarm_signal` by 0.
+
+`crates/remote/tests/intruder_light_tests.rs` (recording `AlarmLight` double, scripted ring double,
+paused time, as in 1b/1c):
+
+6. Startup: a `clear` is recorded before the first tick.
+7. A trigger gives exactly one `show(started)` with `started` the server clock in ms. Later ticks
+   while ringing record nothing.
+8. Each end path gives exactly one `clear` after the `show`:
+   - (a) timeout: the double goes `Idle`;
+   - (b) `/api/ring/stop`;
+   - (c) unlock;
+   - (d) a GUI disarm through the file;
+   - (e) a phone disarm (`stop_and_wait_owned`);
+   - (f) the kill switch;
+   - (g) session gone;
+   - (h) shutdown (`closing`);
+   - (h') engine really aborted (real time, bounded at about 6 s; Revision 7):
+     - this one test runs on a `#[tokio::test(flavor = "multi_thread", worker_threads = 2)]`
+       runtime in **real** time (no paused clock), so `serve`'s 4 s wait elapses on another worker;
+     - the alarm rings and the `show` is recorded;
+     - the existing engine probe (`with_intruder_engine_probe`) then sleeps 6 s in real time at the
+       start of the next tick (opt-in, test only), holding the engine past
+       `RING_RESTORE_DEADLINE_MS` = 4 s;
+     - `shutdown` fires, `serve` waits 4 s, then aborts the engine;
+     - the probe sleeps through `tokio::task::block_in_place` (a worker blocked in plain code keeps
+       its task in the LIFO slot, which Tokio does not steal);
+     - assert (Revision 7b): when `serve` returns, while the probe is still asleep, exactly one
+       `clear` is already recorded (this is the proof of the abort path: the engine never got to
+       its own final `sync_light`); the probe's call count is still 1; and nothing more is recorded
+       after the probe's sleep ends. "No engine `Shutdown` stop" is not used as proof, because
+       `finish_ring` has already idled the ring double.
+
+     Why not other seams: a blocked ring start never reaches `show` (the final `clear` would prove
+     nothing); the logind read cannot be held, because the engine host is the real server
+     (`impl IntruderHost for Shared`) and `fresh_read` gives up after `SNAPSHOT_DEADLINE_MS` 1.5 s;
+     a `std::thread::sleep` on the paused single-thread runtime freezes `serve` too, and a
+     `spawn_blocking` sleep stops paused time from advancing.
+   - (h''') closed-flag race (Revision 7b): `shown` and `closed` live in one struct inside the
+     `light_shown` mutex, so the race is excluded by construction; a `#[cfg(test)]` unit test inside
+     `intruder.rs` releases `sync_light` and `clear_light_final` together through a two-thread
+     `std::sync::Barrier` and asserts the light ends cleared; an integration smoke test repeats the
+     race through `serve` 200 times (not the proof, only a smoke test).
+   - (h'') closed flag: after `clear_light_final()`, with the machine still `Ringing` and owned by
+     the intruder alarm, a phone `already_armed` request (it ends with `sync_light`) records no
+     `show`;
+   - (i) `engine_failed` (5 injected panics).
+9. A start failure (`start_error`) and `ring_unavailable` never record a `show`.
+10. A find-my ring (owner `Find`, `Ringing`) through ticks and attempts never records a `show`.
+    Pre-emption from find to intruder records exactly one `show`.
+11. Re-arm: alarm, end, alarm again gives `show`, `clear`, `show`, `clear`.
+12. `FileLight` in a temp runtime directory: the file content after `show` and `clear` equals the
+    serialized signals; a write error (unsafe directory) gives one rate-gated
+    `intruder alarm light failed` line and the alarm still rings (the double's start was recorded).
+
+`tests/invariants/src/intruder_alarm_contract.rs`, module part `ia2`:
+
+13. Docs strobe contract, **text only**. `tests/invariants` takes **no** dependency on
+    `soos-intruder`: one would break `test_ia1b_only_remote_and_gui_depend_on_intruder` and the
+    zero-dependency rule of the invariant crate.
+    - The test reads `crates/intruder/src/lib.rs` and extracts the values of `STROBE_FLASH_ON_MS`,
+      `STROBE_FLASH_OFF_MS`, `STROBE_FLASHES_PER_BURST`, `STROBE_BURST_PAUSE_MS` and
+      `STROBE_PERIOD_MS` from their `pub const …: u64 = N;` lines. A missing or unparsable line fails
+      the test.
+    - It builds `[ON, OFF] × FLASHES` with the last OFF replaced by `OFF + PAUSE`.
+    - It asserts that `soosAlarmStrobeSteps: [ … ]` in the fenced `qml` block of section 12 equals
+      that table, that its length is `2 × FLASHES`, and that its sum is `STROBE_PERIOD_MS`.
+    - It asserts `soosAlarmReducedSteps: [500, 500]` and the `SOOS_REDUCE_MOTION` switch line.
+    - For test 14, the same text extraction reads `crates/intruder/src/alarm_signal.rs`. It accepts
+      exactly these line shapes: `pub const ALARM_SIGNAL_SKEW_MS: u64 = N;`,
+      `pub const MAX_ALARM_SIGNAL_BYTES: usize = N;` and
+      `pub const ALARM_SIGNAL_FILE_NAME: &str = "…";`. The `STROBE_*` values come from
+      `crates/intruder/src/lib.rs` (`pub const STROBE_…: u64 = N;`). A missing or reshaped line
+      fails the test.
+14. The snippet names `soos-intruder-alarm.json` (= `ALARM_SIGNAL_FILE_NAME`). It uses the keys `v`,
+    `ringing`, `started_unix_ms`, `until_unix_ms` and the literal `1000` (= `ALARM_SIGNAL_SKEW_MS`).
+    It has `text.length <= 256` (= `MAX_ALARM_SIGNAL_BYTES`).
+15. The snippet has `enabled: false`, `focus: false`, `z: 1000` and `Qt.rgba(1, 0, 0, 0)`, and the
+    factor `0.18` appears. The reader and strobe logic is pinned exactly: `soosAlarmStep % 2 === 0`,
+    `now >= soosAlarmStarted - 1000` and `now < soosAlarmUntil`.
+16. The snippet contains no `MouseArea`, no `${` and no `''`.
+17. Section 12 contains the photosensitivity warning: it names "WCAG 2.3.1", `SOOS_REDUCE_MOTION=1`
+    and the 1 Hz pulse.
+18. `write_alarm_signal(` appears in `crates/remote/src` only in `intruder.rs` (`FileLight`). `show(`
+    is reached only through `sync_light`: a static check that `sync_light` is the only caller of
+    `.show(`.
+
+The existing contracts are untouched. `lockscreen_adapters_contract.rs` pins sections of the same doc.
+The new section 12 is appended after section 11, without renumbering, so its anchors stay valid.
+
+Host evidence (walkthrough):
+- E5: the dry check of §2.4 step 5 on the owner's scene (a video or photos of on and off frames;
+  the password field still works while it flashes);
+- E6: a real alarm (3 typos), with the vignette visible within about 1 s and gone at unlock.
+- E7: `qmllint` against the installed quickshell 0.3.1, on the scene with parts A, B and C applied.
+  The expected result is **one** "Unqualified access" warning: `root.…` from inside the inline
+  `component AlarmVignette`. It is the same pattern as the owner's working `Face` component, and it
+  works at runtime because `root` is the `ShellRoot` id in the same file. There are no other
+  warnings and no errors. The command and its full output are recorded in the walkthrough.
+- E8: with `SOOS_REDUCE_MOTION=1` in `monoLockDaemon`, the dry check shows the 1 Hz pulse.
+
+### 2.7 Matrix rows
+
+| Row | Requirement | Tests |
+|---|---|---|
+| ITA26 | Alarm signal file: shape, 0600, atomic, never follows a symlink, 35 s expiry, reader rule | 1–5 |
+| ITA27 | Written only for the intruder alarm, at its start and on every end path (engine abort included), cleared at startup; state file still synced, signal not | 5b, 6–11 |
+| ITA28 | A light failure never changes the alarm; audit line | 12 |
+| ITA29 | Documented QML strobe equals the `soos-intruder` constants (text-pinned); reduced-motion 1 Hz switch; vignette never takes input; transparent centre; pastes into a Nix string | 13–17, E5, E7, E8 |
+| ITA30 | Photosensitivity limit and mitigation documented (Q9) | 17 |
+
+### 2.8 Docs and ADR
+
+- `Docs/LOCKSCREEN_WIDGET.md`: new section "12. Intruder alarm vignette (quickshell)". It holds:
+  - the warning first;
+  - the file and its reader rule;
+  - snippet parts A, B and C, and where they go;
+  - the dry check;
+  - the limits: other lockers, a stale-file bound of 35 s, and a vignette that may start up to about
+    1 s after the sound.
+- `Docs/REMOTE_COMPANION.md` "Intruder alarm": one paragraph on the vignette and its file.
+- `Docs/INTRUDER_CRATE.md`: the `alarm_signal` module.
+- `AI/DECISIONS.md`: one amendment line to ADR 2026-12-10 "Intruder Alarm …":
+  > *Amendment (PR 2, screen vignette)*: while the intruder alarm rings, `soos-remote` writes
+  > `$XDG_RUNTIME_DIR/soos-intruder-alarm.json` (`{"v":1,"ringing","started_unix_ms","until_unix_ms"}`,
+  > wall clock because QML has no monotonic clock, live only within `[started − 1 s, started + 35 s)`,
+  > 0600, atomic, never following a symlink, cleared on every end path and at startup). The locker
+  > draws a red edge vignette with a transparent centre, strobing ×3 (60/60 ms ×3 + 400 ms) from a
+  > documented quickshell snippet whose timing is pinned by an invariant against `soos_intruder`.
+  > Only the intruder alarm writes the signal; a find-my-PC ring never does. Out of scope:
+  > `soos-lockstatus`, `soos-lock-widget`, hyprlock. Photosensitivity (WCAG 2.3.1) stays a
+  > recorded limit (Q9), with a documented 1 Hz mitigation. Matrix ITA26–ITA30.
+- `AI/VERIFICATION_MATRIX.md` (ITA26–ITA30); walkthrough (next number).
+
+### Revision 5 (Part 2): resolution of the plan evaluation of 2026-12-11
+
+| Finding | Resolution |
+|---|---|
+| 1 (MAJOR) test 13 dependency | Text-only extraction from `crates/intruder/src/lib.rs`; `tests/invariants` gains no dependency (keeps `test_ia1b_only_remote_and_gui_depend_on_intruder` and the zero-dependency rule) (§2.6 test 13) |
+| 2 engine aborted | `serve` calls `clear_light_final()` after `finish_ring` on `Ok` and `Err` (§2.3); test 8(h') |
+| 3 limits | V7: the vignette may outlast the sound by up to about 1 s (+1 s on a lost watch) and overlap a find ring started then; the "find never shows" claim is restricted to starting it. V8: after a suspend the wall-clock expiry can end the vignette while the sound resumes (§2.5) |
+| 4 reduced motion | `SOOS_REDUCE_MOTION=1` switches the snippet to `[500, 500]` (1 Hz); the owner's default stays the strobe; E8 (§2.4) |
+| 5 doc invariants and qmllint | Test 15 pins `soosAlarmStep % 2 === 0`, `>= soosAlarmStarted - 1000`, `< soosAlarmUntil`; qmllint recorded as host evidence E7 |
+| 6 fsync | Shared helper with `Durability::{Synced, Volatile}`; the signal skips the file and directory fsync; test 5b proves `write_state` still syncs (§2.2) |
+
+### Revision 6 (Part 2): resolution of the second plan evaluation of 2026-12-11
+
+| Finding | Resolution |
+|---|---|
+| 1 (MAJOR) `test-hooks` feature and self dev-dependency | Dropped. Test 5b is a `#[cfg(test)]` unit test in `state_file.rs` with a `cfg(test)` thread-local fsync counter. The manifest is unchanged; no migration of existing tests (`test_ia1b_intruder_dependencies_are_exact`, `test_ia1b_only_remote_and_gui_depend_on_intruder`) |
+| 2 test 13 sources | `ALARM_SIGNAL_SKEW_MS` (`u64`), `MAX_ALARM_SIGNAL_BYTES` (`usize`), `ALARM_SIGNAL_FILE_NAME` (`&str`) read from `alarm_signal.rs` with exact line shapes; `STROBE_*` from `lib.rs` |
+| 3 final clear race | `clear_light_final()` sets `light_closed`; `sync_light` is a no-op once closed; test 8(h'') |
+| 4 qmllint evidence | E7 records the one expected "Unqualified access" warning (same pattern as `Face`), not "passed" |
+| 5 abort test | 8(h'): the engine is held inside a real-time 6 s `read_lock` while the alarm is shown, past the 4 s wait, so the abort path really runs; no engine `Shutdown` stop recorded; one final `clear` |
+
+**Revision 7 (Part 2)** (evaluator round 3)
+
+| Finding | Resolution |
+|---|---|
+| MAJOR test 8(h') cannot hold the logind read (real server host, `fresh_read` 1.5 s) and paused time defeats sleeps | 8(h') runs on a real-time multi-thread runtime and holds the engine through the existing probe sleeping 6 s at the start of a tick; asserts no engine `Shutdown` stop, one final `clear`, nothing after the probe returns |
+| Revision 7b (evaluator round 4, APPROVED) | 8(h') proof = the single `clear` present when `serve` returns while the probe sleeps (via `block_in_place`), probe count 1; closed flag and shown state in one struct; barrier unit test in `intruder.rs`, 200x run as smoke only |
+| MINOR closed flag checked outside the write lock | `light_closed` lives under the `light_shown` mutex; check and write in `sync_light` and set + clear in `clear_light_final` are under that mutex; new race test 8(h''') |
+
+### 2.9 Follow-ups (not in PR 2)
+
+- `soos-lockstatus`: an `alarm` field in `--watch`, using `parse_alarm_signal` and `is_live`.
+- `soos-lock-widget`: draw the vignette on its swaylock-plugin background; prototype the CPU cost.
+- hyprlock: an approximation through an `image` widget with `reload_time` (about 1 s), or a static
+  vignette; prototype first.
+- PR 3: the Legion ITE RGB adapter (`048d:c193` / `048d:c197`) as a second `AlarmLight`. It turns the
+  `Option` into a list then, and owns its own restore guarantee.
+- Optional: a `nix/module.nix` helper that ships the QML parts as files for quickshell lockers.
+
+---
+
 ## Part S — Seam for PR 2 (screen vignette) and PR 3 (Legion ITE RGB): specified, not implemented
 
 - Timing comes only from `soos_intruder::strobe`: 3 flashes of 60 ms on and 60 ms off, then a 400 ms
@@ -1377,6 +1963,7 @@ Existing contracts touched (all additive, no weakening):
   by the engine at `RingStarted` and at every end. Each adapter owns its restore guarantee (snapshot
   before the first change, restore on every end path and after a crash). PR 3 is a separate adapter
   crate for the ITE `048d:c193` / `048d:c197` hidraw devices. PR 1 adds no light code.
+- **The screen part is specified and delivered in Part 2** (it supersedes the draft below where they differ: wall-clock `started_unix_ms`/`until_unix_ms` instead of `started_monotonic_ms`).
 - **The screen is a red edge vignette with a transparent centre.** The password field stays usable.
   - `ext-session-lock-v1` lets no other client draw over a locked session, so the **locker draws it**.
   - `soos-remote` will expose a runtime file `$XDG_RUNTIME_DIR/soos-intruder-alarm.json`
