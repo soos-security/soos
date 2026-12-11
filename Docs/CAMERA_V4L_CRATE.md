@@ -12,7 +12,7 @@ When an authentication request arrives, consumer vision pipelines query `latest_
 
 ## Architectural Principles
 
-1. **Daemon Exclusive Ownership**: Only `soos-daemon` opens `/dev/video*`. The PAM module (`pam_soos.so`) never links this crate or accesses video devices.
+1. **Daemon Ownership Among soos Components**: Of the soos binaries, only `soos-daemon` opens `/dev/video*` while it runs (`soos-enroll` and the GUI direct mode only while it is stopped). The PAM module (`pam_soos.so`) never links this crate or accesses video devices. The daemon holds the device exclusively only while it streams; the operating system still lets other seat users (`uaccess` ACL) and `video` group members open it, for example during auto-standby. A resume from auto-standby refused with `EBUSY` is logged as such (`device_busy_warning`, GitHub #565, `Docs/DAEMON.md` §6.3).
 2. **Persistent Hardware Addressing (Criterion C4)**: Defaults to `/dev/v4l/by-id/...` stable paths, avoiding numerical device index races (`/dev/video0`) upon system restart.
 3. **Lock-Free RAM Snapshotting (Criterion C2)**: Background capture publishes frames using `arc_swap::ArcSwapOption`, guaranteeing < 5ms p95 retrieval latency.
 4. **Auto-Exposure Warmup Discard (Criterion C5)**: Discards the first 15–30 frames (default 20) during startup to let sensor auto-exposure and white balance stabilize before advertising `is_ready() == true`.

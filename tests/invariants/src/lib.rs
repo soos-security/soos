@@ -224,6 +224,12 @@ mod review_followups_contract;
 #[cfg(all(test, unix))]
 mod camera_vision_followups_contract;
 
+/// Camera ownership wording: no sole-ownership claim on `/dev/video*`, scoped rule in
+/// AGENTS.md and ARCHITECTURE, ADR, DAEMON doc, busy resume warning (GitHub #565, rows
+/// COW1-COW4, COW8).
+#[cfg(test)]
+mod camera_ownership_contract;
+
 /// Camera alias lookup of plain capture nodes, silent caught `v4l` panics and guarded stream
 /// teardown (GitHub #289, rows CAG1–CAG5).
 #[cfg(all(test, unix))]

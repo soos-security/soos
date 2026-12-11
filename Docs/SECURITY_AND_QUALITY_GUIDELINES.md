@@ -22,7 +22,7 @@ Because `soos` develops a biometric Linux PAM module (`pam_soos.so`) that runs d
                                                ▼
 ┌─────────────────────────────────────────────────────────────┐
 │ Privileged Background Daemon: soos-daemon (root:soos)       │
-│ - Exclusive owner of /dev/video* via v4l crate              │
+│ - Opens /dev/video* via v4l (exclusive while streaming)     │
 │ - Isolated ONNX Runtime CPU inference engine                │
 │ - Peer validation via kernel SO_PEERCRED                    │
 └─────────────────────────────────────────────────────────────┘
