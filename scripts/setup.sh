@@ -2547,6 +2547,16 @@ companion_skip() {
     fi
 }
 
+# GitHub #533 (owner decision Q2 a): a user manager whose environment differs from setup's or
+# cannot be read skips the companion phase only (fail closed for the companion), even when
+# companion options were given: nothing of the companion is written and the rest of setup runs
+# with its usual exit status. Only reached once companion work is requested.
+companion_skip_manager() {
+    COMPANION_SKIP_SHORT="user manager environment"
+    COMPANION_SKIP="${MANAGER_MISMATCH}"
+    warn "The phone companion is skipped (the rest of setup runs): ${MANAGER_MISMATCH}"
+}
+
 # Decides whether the companion runs and with what; asks the login and node name in an
 # interactive run. Never writes.
 resolve_companion() {
@@ -2636,7 +2646,7 @@ resolve_companion() {
                 return 0
             fi
             if ! check_manager_environment; then
-                companion_skip "user manager environment" "${MANAGER_MISMATCH}"
+                companion_skip_manager
                 return 0
             fi
             COMPANION_RUN=true
@@ -2681,7 +2691,7 @@ resolve_companion() {
         return 0
     fi
     if ! check_manager_environment; then
-        companion_skip "user manager environment" "${MANAGER_MISMATCH}"
+        companion_skip_manager
         return 0
     fi
     local use_file=false

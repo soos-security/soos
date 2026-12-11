@@ -2743,29 +2743,43 @@ fn test_set_u_setb04_existing_funnel_is_kept_and_current_daemon_is_not_gated() {
 // ---------------------------------------------------------------------------------------
 
 /// CPP4: when the user manager resolves another configuration directory than setup (its
-/// `XDG_CONFIG_HOME` or `HOME` differs, or its environment cannot be read), the companion is
-/// skipped before any change: with companion options the run is refused (exit 2) and nothing
-/// is written; without them a user file without identity is kept and nothing runs.
+/// `XDG_CONFIG_HOME` or `HOME` differs, or its environment cannot be read), the companion
+/// phase alone is skipped before any change of it, even with companion options (owner
+/// decision #533 Q2 a): the reason is printed, no companion file is written, the rest of setup
+/// runs and exits 0; without options a user file without identity is kept and nothing runs.
 #[test]
 fn test_cpp4_manager_environment_mismatch_skips_the_companion() {
+    // The companion skipped by a manager mismatch: reason printed, nothing of the companion
+    // written or started, the system phase still ran.
+    fn assert_companion_only_skipped(h: &Harness, out: &Output) {
+        assert_eq!(code(out), 0, "{}", text(out));
+        let t = text(out);
+        assert!(t.contains("[WARN]"), "{t}");
+        assert!(t.contains("user manager"), "{t}");
+        assert!(t.contains("Phone companion: skipped ("), "{t}");
+        assert!(!h.remote_toml().exists());
+        assert!(!h.home.join("cfg/soos/remote.toml").exists());
+        let lines = h.log_lines();
+        find_line(&lines, &["uid=0 install.sh"]);
+        assert!(!has_line(&lines, &["install_remote.sh"]), "{lines:?}");
+        assert!(!has_line(&lines, &["systemctl --user enable"]), "{lines:?}");
+        assert!(
+            !has_line(&lines, &["systemctl --user restart"]),
+            "{lines:?}"
+        );
+    }
+
     // The shell exports XDG_CONFIG_HOME, the manager does not.
     let mut h = Harness::new("cppxdg");
     let xdg = h.home.join("cfg");
     h.set_env("XDG_CONFIG_HOME", &xdg.display().to_string());
     h.set_env("STUB_MANAGER_ENV", &format!("HOME={}\\n", h.home.display()));
-    let before = h.snapshot();
     let out = h.run_companion(&[]);
-    assert_eq!(code(&out), 2, "{}", text(&out));
-    let t = text(&out);
-    assert!(t.contains("user manager"), "{t}");
-    assert!(t.contains(&xdg.display().to_string()), "{t}");
-    assert_eq!(before, h.snapshot(), "nothing is written");
-    let lines = h.log_lines();
-    assert!(!has_line(&lines, &["install_remote.sh"]), "{lines:?}");
-    assert!(!has_line(&lines, &["systemctl --user enable"]), "{lines:?}");
+    assert_companion_only_skipped(&h, &out);
     assert!(
-        !has_line(&lines, &["systemctl --user restart"]),
-        "{lines:?}"
+        text(&out).contains(&xdg.display().to_string()),
+        "{}",
+        text(&out)
     );
 
     // The reverse: the manager has XDG_CONFIG_HOME, the shell does not.
@@ -2778,29 +2792,14 @@ fn test_cpp4_manager_environment_mismatch_skips_the_companion() {
             h.home.display()
         ),
     );
-    let before = h.snapshot();
     let out = h.run_companion(&[]);
-    assert_eq!(code(&out), 2, "{}", text(&out));
-    assert_eq!(before, h.snapshot());
+    assert_companion_only_skipped(&h, &out);
 
     // Another HOME in the manager.
     let mut h = Harness::new("cpphome");
     h.set_env("STUB_MANAGER_ENV", "HOME=/home/someone-else\\n");
     let out = h.run_companion(&[]);
-    assert_eq!(code(&out), 2, "{}", text(&out));
-    assert!(!h.remote_toml().exists());
-
-    // The manager environment cannot be read: fail closed.
-    let mut h = Harness::new("cppenvfail");
-    h.set_env("STUB_MANAGER_ENV_RC", "1");
-    let out = h.run_companion(&[]);
-    assert_eq!(code(&out), 2, "{}", text(&out));
-    assert!(!h.remote_toml().exists());
-    h.unset_env("STUB_MANAGER_ENV_RC");
-    h.set_env("STUB_MANAGER_ENV", "PATH=/usr/bin\\n");
-    let out = h.run_companion(&[]);
-    assert_eq!(code(&out), 2, "no HOME in the manager: {}", text(&out));
-    assert!(!h.remote_toml().exists());
+    assert_companion_only_skipped(&h, &out);
 
     // Without companion options: a user file without identity is kept, the companion is
     // skipped with the reason and install_remote.sh never runs.
@@ -2823,6 +2822,57 @@ fn test_cpp4_manager_environment_mismatch_skips_the_companion() {
         fs::read_to_string(h.remote_toml()).unwrap(),
         "allowed_logins = []\nallow_unlock = true\n"
     );
+}
+
+/// CPP4 (owner decision #533 Q2 a): a user manager whose environment cannot be read (the query
+/// fails, or it reports no absolute HOME) skips only the companion phase, even with companion
+/// options and `--camera-view on`: a [WARN] line gives the reason, no companion file and no
+/// camera view section is written, the system phase runs and setup exits 0. A run that asks for
+/// no companion work never queries the user manager.
+#[test]
+fn test_cpp4_unreadable_manager_environment_skips_only_the_companion() {
+    for (name, key, value) in [
+        ("cppenvfail", "STUB_MANAGER_ENV_RC", "1"),
+        ("cppenvnohome", "STUB_MANAGER_ENV", "PATH=/usr/bin\\n"),
+    ] {
+        let mut h = Harness::new(name);
+        h.set_env(key, value);
+        let out = h.run_companion(&["--camera-view", "on"]);
+        assert_eq!(code(&out), 0, "{name}: {}", text(&out));
+        let t = text(&out);
+        assert!(
+            t.lines()
+                .any(|l| l.contains("[WARN]") && l.contains("user manager")),
+            "{name}: {t}"
+        );
+        assert!(t.contains("Phone companion: skipped ("), "{name}: {t}");
+        assert!(!t.contains("Preflight failed"), "{name}: {t}");
+        assert!(!h.remote_toml().exists(), "{name}");
+        assert!(!h.daemon_toml().exists(), "{name}");
+        let lines = h.log_lines();
+        find_line(&lines, &["systemctl --user show-environment"]);
+        find_line(&lines, &["uid=0 install.sh"]);
+        assert!(
+            !has_line(&lines, &["install_remote.sh"]),
+            "{name}: {lines:?}"
+        );
+        assert!(
+            !has_line(&lines, &["systemctl --user enable"]),
+            "{name}: {lines:?}"
+        );
+    }
+
+    // No companion work requested: the user manager is never asked.
+    let mut h = Harness::new("cppenvnone");
+    h.set_env("STUB_MANAGER_ENV_RC", "1");
+    let out = h.run(&["--yes"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let lines = h.log_lines();
+    assert!(
+        !has_line(&lines, &["systemctl --user show-environment"]),
+        "{lines:?}"
+    );
+    assert!(!text(&out).contains("user manager"), "{}", text(&out));
 }
 
 /// CPP4: matching environments (the default, or the same XDG_CONFIG_HOME in both) run the

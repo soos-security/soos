@@ -484,7 +484,7 @@ pub mod readme_web {
             WebScene::Unlocked => "{\"state\":\"active\",\"reason\":null,\"epoch\":null,\
                  \"lock_screen\":\"monitored\",\"unacknowledged_wrong_password\":0,\
                  \"unacknowledged_locked_out\":0,\"last_unix_ms\":null,\"last_source\":null,\
-                 \"through\":0,\"history\":[]}"
+                 \"through\":0,\"history\":[],\"acknowledged\":[]}"
                 .to_string(),
             WebScene::LockedWithAlerts => {
                 let last = now_unix_ms.saturating_sub(180_000);
@@ -495,7 +495,8 @@ pub mod readme_web {
                      \"unacknowledged_locked_out\":0,\"last_unix_ms\":{last},\
                      \"last_source\":\"sudo\",\"through\":2,\"history\":[{{\"id\":1,\
                      \"first_unix_ms\":{first},\"last_unix_ms\":{last},\"source\":\"sudo\",\
-                     \"account\":\"owner\",\"kind\":\"wrong_password\",\"count\":2}}]}}"
+                     \"account\":\"owner\",\"kind\":\"wrong_password\",\"count\":2}}],\
+                     \"acknowledged\":[]}}"
                 )
             }
         }

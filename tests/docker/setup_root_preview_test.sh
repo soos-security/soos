@@ -31,7 +31,8 @@
 #     build are not under test); wait_daemon_ready.sh and check_build_deps.sh
 #     are the real ones. The build user's cargo is a stub, and `systemctl
 #     --user` is emulated in the user half's PATH only (no user manager in the
-#     container); the root half gets sudo's secure_path and the real systemctl.
+#     container; its show-environment reports the test user's own HOME, as a real
+#     manager does); the root half gets sudo's secure_path and the real systemctl.
 #
 # Cases (each one starts from a stopped, reset unit and a healthy daemon):
 #   A1 /etc/soos and daemon.toml absent: daemon.toml created with exactly the
@@ -382,6 +383,13 @@ state="${TEST_DIR}/user/units"
 mkdir -p "\${state}"
 verb="\${1:-}"
 shift || true
+# The environment a real user manager of ${TEST_USER} reports (GitHub #533): its own HOME,
+# no XDG_CONFIG_HOME, independent of the caller's environment.
+if [[ "\${verb}" == show-environment ]]; then
+    printf 'HOME=%s\nLOGNAME=%s\nUSER=%s\nXDG_RUNTIME_DIR=/run/user/%s\n' \\
+        "/home/${TEST_USER}" "${TEST_USER}" "${TEST_USER}" "\$(id -u)"
+    exit 0
+fi
 now=0
 units=()
 for a in "\$@"; do

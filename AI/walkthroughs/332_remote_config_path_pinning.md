@@ -25,7 +25,10 @@ validated and reported one file (`[DONE]`) while the Internet-facing service kep
 - `scripts/setup.sh`: the same path rule (companion skipped as "unsafe path"); `check_manager_environment`
   reads `systemctl --user show-environment` (bounded) after the identity check, and in the "kept" branch
   of a user file without identity, and skips the companion when the manager's `HOME` or effective
-  configuration directory differs or cannot be read (exit 2 with companion options). After
+  configuration directory differs or cannot be read. Per owner decision Q2 a this skips only the
+  companion phase (`companion_skip_manager`: a `[WARN]` line with the reason, even with companion
+  options), the rest of setup runs and keeps its exit status; a run that asks for no companion work
+  never queries the manager. After
   `install_remote.sh` the unit is started or restarted only when the installed drop-in is byte-equal to
   `render_remote_dropin`; the drop-in is part of `installed_fingerprint`, so an update that adds it
   restarts a running unit.
@@ -46,6 +49,15 @@ validated and reported one file (`[DONE]`) while the Internet-facing service kep
   drop-in like the real one (`STUB_DROPIN_CONFIG` writes another path). The same two stub changes are made
   in `setup_deps_contract.rs`. `is_read_only_call` now also counts `systemctl --user show-environment` as
   read-only (the issue requires setup to ask the manager, a read-only query, during the dry run).
+- Follow-up on the same branch (CI of PR #764): the first version refused the whole run (preflight
+  error, exit 2) when companion options met an unreadable manager environment, which aborted the
+  Docker case A1 of `tests/docker/setup_root_preview_test.sh`, whose emulated `systemctl --user` had
+  no `show-environment`. Setup now skips only the companion; the Docker emulation answers
+  `show-environment` with the test user's own `HOME`, as a real user manager does, so A1 still runs
+  the companion. CPP4 asserts the skip-and-continue behaviour, and
+  `test_cpp4_unreadable_manager_environment_skips_only_the_companion` covers a failed query and a
+  manager without `HOME` (with `--camera-view on`: no companion file, no camera view section, exit 0)
+  and a run without companion work that never queries the manager.
 - `crates/remote/tests/phone_command_tests.rs` (CPP6–CPP7) runs the binary: the CLI output with and
   without a store, and the start-up line.
 
