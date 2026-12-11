@@ -3758,6 +3758,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "soos-intent"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "soos-intruder"
 version = "0.1.0"
 dependencies = [

@@ -657,6 +657,8 @@ mod tests {
             "brand-reveal",
             // GitHub #743: the intruder alarm machine (17 -> 18).
             "intruder",
+            // GitHub #680: the presence intent gesture machine (18 -> 19).
+            "intent",
         ];
 
         for crate_name in business_crates {
@@ -4388,6 +4390,11 @@ mod brand_reveal_crate_contract;
 /// listeners, 12 s hard cap, step 12 block list, README captures under reduced motion.
 #[cfg(all(test, unix))]
 mod remote_brand_reveal_contract;
+
+/// `soos-intent` crate rules (GitHub #680, ADR 2026-12-12, matrix DBI14-DBI15): forbid unsafe,
+/// `std` only, no I/O or logging, only the daemon may depend on it, docs page, trees, ADR.
+#[cfg(test)]
+mod intent_crate_contract;
 
 /// Intruder alarm (GitHub #743, spec AI/architect_spec_intruder_alarm.md): part 1a `ia1a`, the
 /// NixOS stable lock-screen path option (matrix ITA3).
