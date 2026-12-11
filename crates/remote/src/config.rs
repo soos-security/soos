@@ -200,7 +200,9 @@ pub struct PushConfig {
     /// `vapid_subject`; `None` → `https://<rp_id>` at resolution time.
     pub vapid_subject: Option<String>,
     /// `push_socket_path`; resolved to `$XDG_RUNTIME_DIR/soos-push/push.sock` when push is
-    /// enabled and the key is absent.
+    /// enabled and the key is absent. That derived value only marks "no explicit path": the
+    /// transport then uses the system socket alone (`push::push_socket_candidates`, GitHub
+    /// #752).
     pub socket_path: Option<PathBuf>,
     /// `push_previews`: `detailed` (default) or `generic`.
     pub previews: PushPreviews,

@@ -6,13 +6,15 @@
 //! - RMC-S32 the two new crates are registered, isolated and forbid raw-memory code;
 //! - RMC-S33 the TLS stack (ureq + rustls + ring + webpki-roots) lives in the sender only;
 //! - RMC-S34 the sender's outbound policy literals and its single filtering resolver;
-//! - RMC-S35 the sender unit is exactly the sandbox of spec §8.2 (plan-evaluator F-13:
-//!   `ProtectControlGroups=` is unsupported in per-user managers and is not part of it);
+//! - RMC-S35 `soos-remote.service` keeps `AF_UNIX` only (the exact sandbox of the retired
+//!   user unit `soos-push-sender.service` was removed with it, GitHub #752; the system unit
+//!   `soos-push-sender@.service` has its own exact contract, PSS1);
 //! - RMC-S36 production hygiene of the push code (no panicking construct, constant logs);
 //! - RMC-S37 the push modules never log and secret-bearing types are redacted;
 //! - RMC-S38 the page and the service worker;
 //! - RMC-S39 the feature is documented and the ADR exists;
-//! - RMC-S40 the installer installs the sender without enabling anything;
+//! - RMC-S40 the installer enables nothing and removes the retired sender leftovers on
+//!   `--uninstall` (it no longer installs the sender, GitHub #752);
 //! - RMC-S41 keys never reach the sender;
 //! - RMC-S42 the sender's logging is fixed and has no `log` bridge (plan-evaluator F-15:
 //!   `SubscriberInitExt::set_default()` installs the bridge as well and is forbidden).
@@ -40,7 +42,6 @@ const PROTOCOL_MANIFEST: &str = "crates/push-protocol/Cargo.toml";
 const SENDER_MANIFEST: &str = "crates/push-sender/Cargo.toml";
 const PUSH_RS: &str = "crates/remote/src/push.rs";
 const WEBPUSH_RS: &str = "crates/remote/src/webpush.rs";
-const SENDER_UNIT: &str = "packaging/soos-push-sender.service";
 const ADR_TITLE: &str =
     "Web Push Notifications for Failed-Password Alerts Through a Separate Sender Unit";
 
@@ -448,88 +449,11 @@ fn test_rmc_s34_sender_policy_literals() {
 // Test 45 — RMC-S35
 // ---------------------------------------------------------------------------------------
 
-/// The exact non-comment line set of `packaging/soos-push-sender.service` (spec §8.2 minus
-/// `ProtectControlGroups=yes`, plan-evaluator F-13).
-const SENDER_UNIT_LINES: [&str; 38] = [
-    "[Unit]",
-    "Description=soos push sender (outbound Web Push for the remote companion)",
-    "Documentation=https://github.com/soos-security/soos/blob/main/Docs/REMOTE_COMPANION.md",
-    "[Service]",
-    "Type=exec",
-    "ExecStart=%h/.local/bin/soos-push-sender",
-    "Restart=on-failure",
-    "RestartSec=5",
-    "RestartPreventExitStatus=78",
-    "RuntimeDirectory=soos-push",
-    "RuntimeDirectoryMode=0700",
-    "NoNewPrivileges=yes",
-    "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
-    "LockPersonality=yes",
-    "MemoryDenyWriteExecute=yes",
-    "RestrictRealtime=yes",
-    "RestrictSUIDSGID=yes",
-    "SystemCallArchitectures=native",
-    "ProtectSystem=strict",
-    "ProtectHome=tmpfs",
-    "BindReadOnlyPaths=%h/.local/bin/soos-push-sender",
-    "TemporaryFileSystem=/run:ro",
-    "InaccessiblePaths=-/var/log -/var/lib/systemd/coredump",
-    "PrivateTmp=yes",
-    "PrivateDevices=yes",
-    "PrivateIPC=yes",
-    "ProtectKernelTunables=yes",
-    "ProtectKernelModules=yes",
-    "ProtectKernelLogs=yes",
-    "ProtectClock=yes",
-    "ProtectHostname=yes",
-    "RestrictNamespaces=yes",
-    "CapabilityBoundingSet=",
-    "SystemCallFilter=@system-service",
-    "SystemCallErrorNumber=EPERM",
-    "UMask=0077",
-    "[Install]",
-    "WantedBy=default.target",
-];
-
-/// Test 45 (RMC-S35, RMC71, W-3, F-2, F-13): the sender unit is exactly the §8.2 sandbox
-/// (no line missing, none added, in order); the user manager's unsupported directives and
-/// every widening directive are absent; `soos-remote.service` keeps `AF_UNIX` only.
+/// Test 45 (RMC-S35, RMC71): `soos-remote.service` keeps `AF_UNIX` only. The exact §8.2
+/// sandbox of the retired user unit `packaging/soos-push-sender.service` was removed with the
+/// unit (GitHub #752); the system unit's exact line set is PSS1.
 #[test]
-fn test_rmc_s35_sender_unit_is_sandboxed() {
-    let unit = read(SENDER_UNIT);
-    let lines: Vec<&str> = unit
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with(';'))
-        .collect();
-    assert_eq!(
-        lines,
-        SENDER_UNIT_LINES.to_vec(),
-        "exact sandbox of spec §8.2"
-    );
-    for forbidden in [
-        "ProtectHome=read-only",
-        "ProtectHome=no",
-        "BindPaths=",
-        "ReadWritePaths=",
-        "ReadOnlyPaths=",
-        "SupplementaryGroups=",
-        "User=",
-        "Group=",
-        "DynamicUser=",
-        "AmbientCapabilities=",
-        "PrivateNetwork=",
-        "ProtectProc=",
-        "ProcSubset=",
-        "ProtectControlGroups=",
-        "Environment=",
-        "EnvironmentFile=",
-    ] {
-        assert!(
-            !lines.iter().any(|l| l.starts_with(forbidden)),
-            "{SENDER_UNIT} must not contain {forbidden}"
-        );
-    }
+fn test_rmc_s35_remote_unit_keeps_af_unix_only() {
     let remote_unit = read("packaging/soos-remote.service");
     let families: Vec<&str> = remote_unit
         .lines()
@@ -768,7 +692,7 @@ fn test_rmc_s39_push_is_documented() {
     for needle in [
         "push_notifications",
         "soos-push-sender.service",
-        "systemctl --user enable --now soos-push-sender",
+        "soos-push-sender@",
         "home-screen",
         "16.4",
         "Show Previews",
@@ -813,15 +737,13 @@ fn test_rmc_s39_push_is_documented() {
 // Test 50 — RMC-S40
 // ---------------------------------------------------------------------------------------
 
-/// Test 50 (RMC-S40, RMC73): the installer builds and installs the sender binary and unit,
-/// writes the commented template key, removes both on `--uninstall`, and only prints the
-/// enabling commands.
+/// Test 50 (RMC-S40, RMC73): the installer writes the commented template key, removes the
+/// retired sender binary and unit on `--uninstall`, and only prints the enabling commands.
+/// It no longer builds or installs the sender (GitHub #752, LPR1).
 #[test]
-fn test_rmc_s40_installer_installs_the_sender_without_enabling_it() {
+fn test_rmc_s40_installer_never_enables_the_sender() {
     let script = read("scripts/install_remote.sh");
     for needle in [
-        "-p soos-push-sender",
-        "packaging/soos-push-sender.service",
         "systemd/user/soos-push-sender.service",
         "# push_notifications = false",
     ] {
@@ -831,9 +753,8 @@ fn test_rmc_s40_installer_installs_the_sender_without_enabling_it() {
         );
     }
     assert!(
-        script.contains(".local/bin/soos-push-sender")
-            || script.contains("${BIN_DIR}/soos-push-sender"),
-        "install_remote.sh installs the sender binary"
+        script.contains("${BIN_DIR}/soos-push-sender"),
+        "install_remote.sh knows the retired sender binary path"
     );
     let uninstall = script
         .find("--uninstall")

@@ -2,27 +2,29 @@
 # =============================================================================
 # scripts/install_remote.sh — per-user installation of the soos remote companion
 # =============================================================================
-# Installs `soos-remote` (GitHub #339) and the optional Web Push sender `soos-push-sender`
-# (ADR 2026-10-06) for the current user only: both binaries under ~/.local/bin, both user
-# units under the systemd user directory and a configuration
+# Installs `soos-remote` (GitHub #339) for the current user only: the binary under
+# ~/.local/bin, the user unit under the systemd user directory and a configuration
 # template (only when absent) that refuses to start until the owner fills in the
 # Tailscale login. Never runs as root, never escalates privileges, never enables the
-# units and never touches the Tailscale configuration: those steps are printed for the
+# unit and never touches the Tailscale configuration: those steps are printed for the
 # owner to run.
 #
-# The push sender normally runs as the system service soos-push-sender@<uid>.socket installed by
+# The Web Push sender runs only as the system service soos-push-sender@<uid>.socket installed by
 # scripts/install.sh and enabled by scripts/setup.sh (ADR 2026-10-23 "Push Sender as a Sandboxed
-# System Service"). The user unit installed here is the root-free alternative for hosts that
-# allow unprivileged user namespaces; on Ubuntu 23.10 and later it exits 226/NAMESPACE.
+# System Service"). The legacy user unit soos-push-sender.service is retired (GitHub #752, ADR
+# 2026-12-11 "Retirement of the Legacy Push Sender User Unit"): a user manager cannot apply its
+# egress IP filter, and it exits 226/NAMESPACE on Ubuntu 23.10 and later. An install or update
+# disables, stops and removes an earlier install of it (unit, enablement link, binary).
 #
 #   scripts/install_remote.sh              install or update (running units are restarted)
-#   scripts/install_remote.sh --uninstall  stop the units, remove binaries and units, keep config
+#   scripts/install_remote.sh --uninstall  stop the unit, remove binary and unit (and any legacy
+#                                          push sender leftover), keep config
 #   scripts/install_remote.sh --uninstall --purge
 #                                          the same, then delete the companion stores in
 #                                          ~/.config/soos (remote.toml and its backups, the
 #                                          passkey, push and history stores; GitHub #557)
 #
-# An update restarts the user units that are running (`try-restart`, a no-op for a stopped
+# An update restarts soos-remote.service when it is running (`try-restart`, a no-op for a stopped
 # unit, never an enable) so a fix reaches the Internet-facing process (GitHub #599). The
 # Tailscale Serve/Funnel teardown after --uninstall is printed for the owner, never run.
 # =============================================================================
@@ -42,9 +44,10 @@ BIN_DIR="${HOME}/.local/bin"
 BIN_PATH="${BIN_DIR}/soos-remote"
 UNIT_SRC="${REPO_ROOT}/packaging/soos-remote.service"
 UNIT_PATH="${CONFIG_HOME}/systemd/user/soos-remote.service"
-SENDER_BIN_PATH="${BIN_DIR}/soos-push-sender"
-SENDER_UNIT_SRC="${REPO_ROOT}/packaging/soos-push-sender.service"
-SENDER_UNIT_PATH="${CONFIG_HOME}/systemd/user/soos-push-sender.service"
+# Leftovers of the retired legacy push sender user unit (GitHub #752): removed, never installed.
+LEGACY_SENDER_BIN_PATH="${BIN_DIR}/soos-push-sender"
+LEGACY_SENDER_UNIT_PATH="${CONFIG_HOME}/systemd/user/soos-push-sender.service"
+LEGACY_SENDER_LINK_PATH="${CONFIG_HOME}/systemd/user/default.target.wants/soos-push-sender.service"
 CONFIG_DIR="${CONFIG_HOME}/soos"
 CONFIG_PATH="${CONFIG_HOME}/soos/remote.toml"
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
@@ -79,18 +82,33 @@ purge_stores() {
     echo "A store moved elsewhere with credentials_path (or another path setting) was not removed."
 }
 
+# Retires an earlier install of the legacy push sender user unit (GitHub #752): disables and
+# stops it, then removes the unit, its enablement link (left behind when the user manager
+# could not be reached) and the binary. A no-op, without any systemctl call, when none of
+# them exists. Best effort: a systemctl failure never fails the caller.
+retire_legacy_sender() {
+    if [[ ! -e "${LEGACY_SENDER_UNIT_PATH}" && ! -L "${LEGACY_SENDER_UNIT_PATH}" \
+            && ! -e "${LEGACY_SENDER_LINK_PATH}" && ! -L "${LEGACY_SENDER_LINK_PATH}" \
+            && ! -e "${LEGACY_SENDER_BIN_PATH}" && ! -L "${LEGACY_SENDER_BIN_PATH}" ]]; then
+        return 0
+    fi
+    systemctl --user disable --now soos-push-sender.service 2>/dev/null || true
+    rm -f "${LEGACY_SENDER_UNIT_PATH}" "${LEGACY_SENDER_LINK_PATH}" "${LEGACY_SENDER_BIN_PATH}"
+    echo "Retired the legacy push sender user unit soos-push-sender.service (GitHub #752): removed"
+    echo "  ${LEGACY_SENDER_UNIT_PATH} and ${LEGACY_SENDER_BIN_PATH}. Push notifications use the"
+    echo "  system service soos-push-sender@$(id -u).socket (Docs/REMOTE_COMPANION.md section 2d)."
+}
+
 uninstall() {
-    echo "Stopping and disabling the user units (if present)..."
+    echo "Stopping and disabling the user unit (if present)..."
     systemctl --user stop soos-remote.service 2>/dev/null || true
     systemctl --user disable soos-remote.service 2>/dev/null || true
-    systemctl --user stop soos-push-sender.service 2>/dev/null || true
-    systemctl --user disable soos-push-sender.service 2>/dev/null || true
-    rm -f "${UNIT_PATH}" "${BIN_PATH}" "${SENDER_UNIT_PATH}" "${SENDER_BIN_PATH}"
-    # A disable that could not reach the user manager leaves the enablement links behind.
-    rm -f "${CONFIG_HOME}/systemd/user/default.target.wants/soos-remote.service" \
-        "${CONFIG_HOME}/systemd/user/default.target.wants/soos-push-sender.service"
+    rm -f "${UNIT_PATH}" "${BIN_PATH}"
+    # A disable that could not reach the user manager leaves the enablement link behind.
+    rm -f "${CONFIG_HOME}/systemd/user/default.target.wants/soos-remote.service"
+    retire_legacy_sender
     systemctl --user daemon-reload 2>/dev/null || true
-    echo "Removed ${BIN_PATH}, ${UNIT_PATH}, ${SENDER_BIN_PATH} and ${SENDER_UNIT_PATH}."
+    echo "Removed ${BIN_PATH} and ${UNIT_PATH}."
     if [[ "${1:-}" = purge ]]; then
         purge_stores
     else
@@ -106,17 +124,15 @@ uninstall() {
 }
 
 install_companion() {
-    echo "Building soos-remote and soos-push-sender (release, locked)..."
-    (cd "${REPO_ROOT}" && cargo build --release --locked -p soos-remote -p soos-push-sender)
+    echo "Building soos-remote (release, locked)..."
+    (cd "${REPO_ROOT}" && cargo build --release --locked -p soos-remote)
 
-    echo "Installing the binaries to ${BIN_DIR}..."
+    echo "Installing the binary to ${BIN_DIR}..."
     install -Dm755 "${TARGET_DIR}/release/soos-remote" "${BIN_PATH}"
-    install -Dm755 "${TARGET_DIR}/release/soos-push-sender" "${SENDER_BIN_PATH}"
 
-    echo "Installing the user units to ${CONFIG_HOME}/systemd/user/..."
+    echo "Installing the user unit to ${CONFIG_HOME}/systemd/user/..."
     install -Dm644 "${UNIT_SRC}" "${UNIT_PATH}"
-    # packaging/soos-push-sender.service: installed, never enabled by this script.
-    install -Dm644 "${SENDER_UNIT_SRC}" "${SENDER_UNIT_PATH}"
+    retire_legacy_sender
 
     if [[ -L "${CONFIG_PATH}" ]]; then
         echo "install_remote.sh: ${CONFIG_PATH} is a symbolic link; refusing to write through it" >&2
@@ -208,9 +224,9 @@ TEMPLATE
     systemctl --user daemon-reload
     # An update must reach the running processes (GitHub #599): try-restart is a no-op for a
     # stopped unit and never enables one.
-    echo "Restarting the companion units that are running (stopped units stay stopped)..."
-    if ! systemctl --user try-restart soos-remote.service soos-push-sender.service; then
-        echo "WARNING: could not restart the running units; run: systemctl --user restart soos-remote" >&2
+    echo "Restarting soos-remote.service if it is running (a stopped unit stays stopped)..."
+    if ! systemctl --user try-restart soos-remote.service; then
+        echo "WARNING: could not restart the running unit; run: systemctl --user restart soos-remote" >&2
     fi
 
     echo
@@ -235,9 +251,6 @@ TEMPLATE
     echo "     set password_alerts = true and push_notifications = true; an administrator enables the"
     echo "     system service installed by scripts/install.sh (scripts/setup.sh does it):"
     echo "       systemctl enable --now soos-push-sender@$(id -u).socket   (as root)"
-    echo "     Without root, on a host that allows unprivileged user namespaces (not Ubuntu 23.10 or"
-    echo "     later, where the user unit exits 226/NAMESPACE), run instead:"
-    echo "       systemctl --user enable --now soos-push-sender"
     echo "     Then restart soos-remote, open the web app on the phone (the home-screen app on iPhone)"
     echo "     and tap Enable notifications."
     echo "  7. Optional live camera view (Docs/REMOTE_COMPANION.md section 2f): set camera_view = true"

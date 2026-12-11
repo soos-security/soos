@@ -29,7 +29,10 @@ use crate::remote_companion_contract::{
     exists, production_part, read, rust_files, strip_comments, workspace_root,
 };
 
-const SENDER_UNIT: &str = "packaging/soos-push-sender.service";
+/// The push sender unit: the system template unit since the legacy user unit
+/// `packaging/soos-push-sender.service` was retired (GitHub #752); it carries the same
+/// `/run` and log-hiding lines.
+const SENDER_UNIT: &str = "packaging/soos-push-sender@.service";
 const REMOTE_DOC: &str = "Docs/REMOTE_COMPANION.md";
 const INSTALLER: &str = "scripts/install_remote.sh";
 const REMOTE_LIB: &str = "crates/remote/src/lib.rs";
@@ -493,8 +496,9 @@ fn test_rsh_s6_hardening_headers_exact_and_csp_unchanged() {
 
 /// RSH12 (spec §8): `main` probes the sandbox right after the root check, before reading
 /// `XDG_RUNTIME_DIR` and before binding; the refusal is exit 78 with one constant log line;
-/// the home anchor is the binary path relative to the home, equal to the unit's `ExecStart=`;
-/// `probe_sandbox` derives it from `current_exe()` with a bounded mount-table read.
+/// the home anchor is the binary path relative to the home; `probe_sandbox` derives it from
+/// `current_exe()` with a bounded mount-table read. (The check of the retired user unit's
+/// `ExecStart=` was removed with that unit, GitHub #752.)
 #[test]
 fn test_rsh_s7_sender_checks_its_sandbox_first() {
     let main = code_of(SENDER_MAIN);
@@ -534,16 +538,6 @@ fn test_rsh_s7_sender_checks_its_sandbox_first() {
             "{SENDER_LIB} must define {constant}"
         );
     }
-    let unit = read(SENDER_UNIT);
-    let exec: Vec<&str> = unit_lines(&unit)
-        .into_iter()
-        .filter(|l| l.starts_with("ExecStart="))
-        .collect();
-    assert_eq!(
-        exec,
-        vec!["ExecStart=%h/.local/bin/soos-push-sender"],
-        "ExecStart= is %h/ followed by SENDER_EXE_HOME_RELATIVE"
-    );
     for signature in [
         "pub fn home_from_exe(",
         "pub fn evaluate_sandbox(",

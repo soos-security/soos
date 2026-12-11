@@ -894,9 +894,7 @@ const STUB_INSTALL_REMOTE: &str = r#"
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 conf="${XDG_CONFIG_HOME:-$HOME/.config}"
 install -Dm755 "${CARGO_TARGET_DIR:?}/release/soos-remote" "${HOME}/.local/bin/soos-remote"
-install -Dm755 "${CARGO_TARGET_DIR}/release/soos-push-sender" "${HOME}/.local/bin/soos-push-sender"
 install -Dm644 "${repo}/packaging/soos-remote.service" "${conf}/systemd/user/soos-remote.service"
-install -Dm644 "${repo}/packaging/soos-push-sender.service" "${conf}/systemd/user/soos-push-sender.service"
 if [[ ! -e "${conf}/soos/remote.toml" ]]; then
     umask 077
     mkdir -p "${conf}/soos"
@@ -994,7 +992,6 @@ impl Harness {
             "scripts/provision_master_key.sh",
             "packaging/soos-daemon.service",
             "packaging/soos-remote.service",
-            "packaging/soos-push-sender.service",
             "packaging/soos-push-sender@.socket",
             "packaging/soos-push-sender@.service",
             "packaging/pam/arch/system-auth.snippet",

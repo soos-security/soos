@@ -3,9 +3,10 @@
 //! §5; matrix PSS10).
 //!
 //! - Without an explicit `push_socket_path` (the configured path equals the derived default
-//!   `$XDG_RUNTIME_DIR/soos-push/push.sock`), the candidates are the system socket
+//!   `$XDG_RUNTIME_DIR/soos-push/push.sock`), the only candidate is the system socket
 //!   `/run/soos-push/<uid>/push.sock` (peer uid 0: PID 1 listens for the socket-activated
-//!   system sender) and then the legacy per-user socket (peer uid = owner).
+//!   system sender). The legacy per-user socket of the retired user unit is never tried
+//!   (GitHub #752, matrix LPR5; this replaces the two-candidate list of PSS10).
 //! - An explicit path is the only candidate (peer uid = owner).
 //! - Per exchange the first candidate whose path exists is used, and only it: a refused
 //!   socket never falls through to the next candidate.
@@ -78,21 +79,29 @@ fn test_pss10_candidates_for_the_default_path() {
     let derived = PathBuf::from("/run/user/1000/soos-push/push.sock");
     assert_eq!(
         push_socket_candidates(&derived, Some(&derived), 1000),
-        vec![
-            PushSocketCandidate {
-                path: PathBuf::from("/run/soos-push/1000/push.sock"),
-                peer_uid: 0,
-            },
-            PushSocketCandidate {
-                path: derived.clone(),
-                peer_uid: 1000,
-            },
-        ]
+        vec![PushSocketCandidate {
+            path: PathBuf::from("/run/soos-push/1000/push.sock"),
+            peer_uid: 0,
+        }]
     );
     assert_eq!(
         push_socket_candidates(&derived, Some(&derived), 1000)[0].path,
         system_push_socket_path(1000)
     );
+}
+
+/// LPR5 (GitHub #752): for the derived default the runtime socket of the retired user unit is
+/// never a candidate, whatever the uid; only the system socket (peer uid 0) is.
+#[test]
+fn test_lpr5_default_path_never_tries_the_runtime_socket() {
+    for uid in [1, 1000, 60_001, 4_294_967_294] {
+        let derived = PathBuf::from(format!("/run/user/{uid}/soos-push/push.sock"));
+        let candidates = push_socket_candidates(&derived, Some(&derived), uid);
+        assert_eq!(candidates.len(), 1, "{candidates:?}");
+        assert_eq!(candidates[0].path, system_push_socket_path(uid));
+        assert_eq!(candidates[0].peer_uid, 0);
+        assert!(candidates.iter().all(|c| c.path != derived));
+    }
 }
 
 #[test]

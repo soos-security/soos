@@ -701,7 +701,7 @@ endpoint or the request. A 404/410 answer removes the device; other refusals are
 "The push service refused the last notification".
 
 **Why a system service (Ubuntu 23.10 and later).** Earlier versions ran the sender as the user
-unit `soos-push-sender.service` (`systemctl --user enable --now soos-push-sender`). The user
+unit `soos-push-sender.service` (retired since, see below). The user
 manager is unprivileged: each sandbox directive needs an unprivileged user namespace, which
 Ubuntu denies by default (`kernel.apparmor_restrict_unprivileged_userns=1`), so that unit exits
 with `status=226/NAMESPACE` ("Failed to set up mount namespacing: Operation not supported") and
@@ -719,11 +719,21 @@ instance so a running sender moves to the new binary and sandbox (GitHub #606); 
 with `scripts/setup.sh` or `scripts/install.sh` (live install) the installer does the same; after a
 staged (`--destdir`) or `--skip-systemd` install, run `sudo systemctl try-restart 'soos-push-sender@*.service'`
 yourself. `soos-remote`
-uses the system socket first and falls back to the user unit's `$XDG_RUNTIME_DIR/soos-push/push.sock`
-only when the system socket does not exist; an explicit `push_socket_path` is the only socket
-tried (its listener must then run as your uid). `scripts/install_remote.sh` still installs the
-user unit as the root-free alternative for hosts that allow unprivileged user namespaces; setup
-never enables it.
+uses the system socket `/run/soos-push/<uid>/push.sock` only; an explicit `push_socket_path` is
+the only socket tried (its listener must then run as your uid).
+
+**The user unit is retired (GitHub #752).** The earlier user unit `soos-push-sender.service` is
+no longer shipped: a user service manager cannot attach the cgroup program of an egress IP filter
+(`IPAddressDeny=`/`IPAddressAllow=`, review finding RPSHB-01, #605) and ignores those directives
+silently, and the unit exits `226/NAMESPACE` on Ubuntu 23.10 and later. `soos-remote` no longer
+falls back to its `$XDG_RUNTIME_DIR/soos-push/push.sock`, and `scripts/install_remote.sh` neither
+builds nor installs it: an install or update over an earlier one runs
+`systemctl --user disable --now soos-push-sender.service` and removes
+`~/.config/systemd/user/soos-push-sender.service` (and its enablement link) and
+`~/.local/bin/soos-push-sender`; `--uninstall` does the same. A host where nobody can enable the
+system service as root has no push notifications; the rest of the companion works unchanged. A
+user drop-in `~/.config/systemd/user/soos-push-sender.service.d/` written for the old unit is
+left in place and is inert; delete it if you like.
 
 **Limits.** A compromised sender keeps outbound network access, can reach **abstract**
 Unix sockets of the host (not files, so no sandbox directive hides them), and can forge
@@ -733,7 +743,7 @@ example `/run/NetworkManager/resolv.conf`), the sender cannot resolve names insi
 and every notification fails; `scripts/setup.sh` prints a warning when it detects this. The
 workaround is a drop-in (`systemctl edit soos-push-sender@.service`, as root) that adds
 `BindReadOnlyPaths=-<that file>`. The sandbox and the delivery to the iPhone are verified on the
-owner's hardware for the user unit (matrix rows RMC74 and RSH18); the system unit is verified
+owner's hardware for the retired user unit (matrix rows RMC74 and RSH18); the system unit is verified
 under a real systemd in Docker (row PSS14) and still needs the owner's check on Ubuntu 24.04.
 Check the unit with `systemd-analyze security soos-push-sender@<uid>.service`.
 
@@ -747,26 +757,6 @@ table containing a mount point that is not valid UTF-8 also makes it refuse to s
 closed). A bind added under `/run` by a drop-in (for example `BindReadOnlyPaths=/run/dbus`) is
 **not** detected: the resolver binds legitimately add files there.
 
-The user unit `soos-push-sender.service` (root-free alternative) keeps the earlier rules: its
-binary must be at `~/.local/bin/soos-push-sender`, the home directory under a path
-`ProtectHome=` covers, and on a host whose `/etc/resolv.conf` points into `/run/systemd/resolve/`
-it needs this opt-in user drop-in:
-
-```bash
-mkdir -p ~/.config/systemd/user/soos-push-sender.service.d
-cat > ~/.config/systemd/user/soos-push-sender.service.d/resolved.conf <<'EOF'
-[Service]
-# Expose only the systemd-resolved directory (stub resolv.conf and its local socket),
-# read-only; the rest of /run stays hidden.
-BindReadOnlyPaths=-/run/systemd/resolve
-EOF
-systemctl --user daemon-reload
-systemctl --user restart soos-push-sender
-```
-
-The drop-in widens the sandbox by that one read-only directory; the endpoint allowlist and the
-refusal of private addresses are unchanged (the stub resolver at `127.0.0.53` is only queried
-for names, never used as a push destination). Remove the file and run `daemon-reload` to undo.
 
 ## 2e. Page design (soos brand)
 
@@ -2105,7 +2095,7 @@ does not exist yet, and prints the steps below that need your Tailscale account 
 scripts/install_remote.sh
 ```
 
-The binaries are copied from the cargo target directory the build used: `CARGO_TARGET_DIR`
+The binary is copied from the cargo target directory the build used: `CARGO_TARGET_DIR`
 when set (relative to the checkout when relative), else `target/` of the checkout.
 
 The script refuses to run as root and never calls `sudo`. It builds `soos-remote` (release,
@@ -2162,7 +2152,7 @@ this handler with `tailscale serve --https=443 off`; the Internet exposure alone
 `tailscale funnel --https=443 off`): the script prints these commands and the stores it kept
 (`remote.toml`, `remote-passkeys.json`, `remote-push.json`; delete them to revoke every passkey),
 it never runs Tailscale (GitHub #599). Re-running `scripts/install_remote.sh` to update runs
-`systemctl --user try-restart soos-remote.service soos-push-sender.service` after the reload, so a
+`systemctl --user try-restart soos-remote.service` after the reload, so a
 running companion moves to the new binary at once; a stopped unit stays stopped. The system
 uninstaller `scripts/uninstall.sh` does not remove the companion by default: it lists every account
 that still has it, prints these steps and exits `2` (GitHub #557). With `--remove-companion` it runs
@@ -2269,7 +2259,7 @@ the PC is unreachable (off, asleep, or Tailscale disconnected).
 | `lock_screen_programs` | no | `["/usr/bin/swaylock", "/usr/bin/hyprlock", "/usr/bin/gtklock", "/usr/bin/waylock"]` | 0..=4 absolute paths (at most 4096 bytes each, no trailing `/`, no `..`, no control byte, not ending in ` (deleted)`), duplicates removed; the lock-screen programs whose `pam_unix` lines are trusted (section 2c) |
 | `push_notifications` | no | `false` | TOML boolean; `true` sends failed-password alerts as Web Push notifications (section 2d); requires `password_alerts = true` and `rp_id` |
 | `vapid_subject` | no | `https://<rp_id>` | `mailto:<you>@<domain>` or `https://<host>[/path]`, at most 256 printable bytes, no space, no port, no reserved name (`localhost`, `.local`, `.test`, `.example`, `.invalid`, `.internal`, `.home.arpa`) |
-| `push_socket_path` | no | `/run/soos-push/<uid>/push.sock` (system service, listener PID 1), else `$XDG_RUNTIME_DIR/soos-push/push.sock` (user unit, listener your uid) | absolute, at most 107 bytes; the socket of `soos-push-sender`; when set, it is the only socket tried and its listener must run as your uid |
+| `push_socket_path` | no | `/run/soos-push/<uid>/push.sock` (system service, listener PID 1; the retired user unit's `$XDG_RUNTIME_DIR/soos-push/push.sock` is no longer tried, GitHub #752) | absolute, at most 107 bytes; the socket of `soos-push-sender`; when set, it is the only socket tried and its listener must run as your uid |
 | `push_previews` | no | `"detailed"` | `"detailed"` (source, account, counts) or `"generic"` (fixed text on the lock screen) |
 | `camera_view` | no | `false` | TOML boolean; `true` enables the live camera view (section 2f); requires `rp_id`, and the daemon must allow it (`[preview] enabled`, `allowed_uids`, `remote_view`) |
 | `camera_view_funnel` | no | `false` | TOML boolean; `true` also allows the view over Funnel; requires `camera_view = true` and `allow_funnel = true` |
@@ -2411,8 +2401,7 @@ reason classes.
 | Camera: `503 camera_unavailable` | The daemon is stopped, the camera gives no frame, or the daemon connection failed | `systemctl status soos-daemon`; retry |
 | Camera: `503 camera_format_unsupported` | A daemon older than the 2026-10-12 hardening (it forwards NV12 or MJPEG previews, which `soos-remote` does not convert), or a frame the daemon could not convert | Update and restart `soos-daemon`; check the camera with `soos-gui` |
 | Camera: `403 camera_refused` while an SSH session of yours is open | An SSH session of yours, or a process left running from one (e.g. `tmux`), is open: the daemon refuses previews to processes under your user manager while your UID owns a remote session (a `soos-gui` started as a user unit is refused for the same reason) | `loginctl list-sessions` (a `remote` session of your user, possibly in state `closing`); end that process or run `loginctl terminate-session <id>` |
-| Push sender unit `failed`, exit status 78, "sandbox not detected" | The sender runs outside its packaged sandbox: started by hand, a drop-in weakened `ProtectHome=`, `TemporaryFileSystem=/run:ro` or `InaccessiblePaths=`, or mounted the home back, the binary is not at `~/.local/bin/soos-push-sender`, the binary was replaced while the sender was starting (its path then ends in ` (deleted)`; the self-check fails closed and a restart on the new binary passes), or the home directory lies outside `/home` | Reinstall with `scripts/install_remote.sh`, remove the drop-in, then `systemctl --user restart soos-push-sender` (section 2d, Limits) |
-| `soos-push-sender.service` (user unit) `failed` with `status=226/NAMESPACE`, "Failed to set up mount namespacing" (Ubuntu 23.10 and later) | The user manager needs an unprivileged user namespace for the sandbox and AppArmor denies it (`kernel.apparmor_restrict_unprivileged_userns=1`) | Use the system service: re-run `scripts/setup.sh` (it enables `soos-push-sender@<uid>.socket` and disables the user unit), or by hand `sudo systemctl enable --now soos-push-sender@$(id -u).socket` and `systemctl --user disable --now soos-push-sender` (section 2d) |
+| `soos-push-sender.service` (user unit) `failed` with `status=226/NAMESPACE`, "Failed to set up mount namespacing" (Ubuntu 23.10 and later) | The user manager needs an unprivileged user namespace for the sandbox and AppArmor denies it (`kernel.apparmor_restrict_unprivileged_userns=1`) | The user unit is retired (GitHub #752): re-run `scripts/install_remote.sh` (it disables and removes the user unit) and `scripts/setup.sh` (it enables `soos-push-sender@<uid>.socket`), or by hand `sudo systemctl enable --now soos-push-sender@$(id -u).socket` and `systemctl --user disable --now soos-push-sender` (section 2d) |
 | `soos-push-sender@<uid>.service` `failed`, exit status 78 | "sandbox not detected": a drop-in weakened the system unit's sandbox; "instance identity refused": it would run as root or as `<uid>` (`DynamicUser=` removed); "socket setup failed": started without its socket; "arguments refused": the instance is not a numeric uid | Remove the drop-in (`systemctl revert soos-push-sender@.service`), then `sudo systemctl restart soos-push-sender@<uid>.socket` (section 2d) |
 | "Push sender not running on the PC" with the system service | `soos-push-sender@<uid>.socket` is not enabled, or `/run/soos-push/<uid>/push.sock` is not owned by your uid | `systemctl status soos-push-sender@$(id -u).socket`; `sudo systemctl enable --now soos-push-sender@$(id -u).socket` |
 | Camera: `403 camera_tailnet_only` | Over Funnel without `camera_view_funnel = true` | Use the tailnet, or section 2f |

@@ -11,8 +11,8 @@
 //!   them, the RPM `%files` lists them;
 //! - documentation, ADR and walkthrough.
 //!
-//! The legacy user unit `packaging/soos-push-sender.service` and its contracts (RMC-S35, RSH9,
-//! RSH11) are unchanged.
+//! The legacy user unit `packaging/soos-push-sender.service` is retired (GitHub #752, rows
+//! LPR1-LPR6): the system unit is the only packaged sender unit.
 
 #![allow(
     clippy::unwrap_used,
@@ -206,8 +206,8 @@ fn test_pss1_system_units_are_exact() {
             "{SERVICE_UNIT} header comment must mention {needle}"
         );
     }
-    // The legacy user unit is kept as the root-free alternative (its exact contract is RMC-S35).
-    assert!(exists(LEGACY_UNIT), "{LEGACY_UNIT} is kept");
+    // The legacy user unit is retired (GitHub #752): the system unit is the only sender unit.
+    assert!(!exists(LEGACY_UNIT), "{LEGACY_UNIT} is retired");
 }
 
 // ---------------------------------------------------------------------------------------
