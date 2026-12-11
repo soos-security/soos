@@ -85,6 +85,16 @@ fn count_lines(text: &str, needle: &str) -> usize {
     text.lines().filter(|l| l.contains(needle)).count()
 }
 
+/// The 8-hex fingerprint of SHA-256(credential id) that `soos-remote passkeys list` prints and
+/// the attributed audit lines carry (GitHub #478, #591).
+fn credential_fingerprint(credential_id: &[u8]) -> String {
+    soos_remote::credentials::credential_hash(credential_id)
+        .iter()
+        .take(4)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// A camera start whose declared body is never sent: the answer must come before any body
 /// byte is read.
 async fn held_start(h: &Harness, via: &Via, declared: usize) -> HttpResponse {
@@ -1201,9 +1211,11 @@ async fn test_rlc_rate_limited_backs_off_without_ending() {
 // Test 34 — audit lines
 // ---------------------------------------------------------------------------------------
 
-/// Test 34 (RLC15, RLC-S11): exactly `camera view started` and `camera view ended` (INFO)
-/// for one view, `camera view refused` (WARN) for a rejected token, at most one refused
-/// line per `CAMERA_REFUSED_AUDIT_MIN_INTERVAL_MS`; no field, no token in any line.
+/// Test 34 (RLC15, RLC-S11, RCAT1): exactly `camera view started` and `camera view ended`
+/// (INFO) for one view, `camera view refused` (WARN) for a rejected token, at most one refused
+/// line per `CAMERA_REFUSED_AUDIT_MIN_INTERVAL_MS`; no token in any line. Since GitHub #591
+/// (owner decision Q4) `started` and `ended` carry exactly `path` and the 8-hex `credential`
+/// fingerprint of the passkey that authorized the view; `refused` still carries no field.
 #[tokio::test(start_paused = true)]
 async fn test_rlc_camera_audit_lines() {
     let (capture, _guard) = capture_logs();
@@ -1247,24 +1259,78 @@ async fn test_rlc_camera_audit_lines() {
     let text = capture.text();
     assert_eq!(count_lines(&text, "camera view refused"), 2, "{text}");
 
-    for (message, level) in [
-        ("camera view started", "INFO"),
-        ("camera view ended", "INFO"),
-        ("camera view refused", "WARN"),
-    ] {
+    let attribution = format!(
+        "path=\"tailnet\" credential=\"{}\"",
+        credential_fingerprint(&h.owner.credential_id)
+    );
+    for message in ["camera view started", "camera view ended"] {
         for line in text.lines().filter(|l| l.contains(message)) {
-            assert!(line.contains(level), "{line}");
+            assert!(line.contains("INFO"), "{line}");
             assert!(
-                line.trim_end().ends_with(message),
-                "an audit line carries no field: {line}"
+                line.trim_end().ends_with(&format!("{message} {attribution}")),
+                "a started or ended line carries exactly the path and the credential fingerprint: {line}"
             );
         }
+    }
+    for line in text.lines().filter(|l| l.contains("camera view refused")) {
+        assert!(line.contains("WARN"), "{line}");
+        assert!(
+            line.trim_end().ends_with("camera view refused"),
+            "a refused line carries no field: {line}"
+        );
     }
     for secret in h.secrets.lock().unwrap().iter() {
         assert!(
             !text.contains(secret.as_str()),
             "a secret leaked into the logs"
         );
+    }
+}
+
+/// RCAT2 (GitHub #591, owner decision Q4): a Funnel view's `camera view started` and `camera
+/// view ended` lines name the Funnel path class and the fingerprint of the passkey that
+/// authorized it, and never the web-session cookie, the view token, the stream path, the
+/// credential id or the client address.
+#[tokio::test(start_paused = true)]
+async fn test_rcat_funnel_view_lines_are_attributed() {
+    let (capture, _guard) = capture_logs();
+    let spy = SourceSpy::increasing();
+    let h = start_camera(Options::funnel(), camera_on_funnel(), &spy, None).await;
+    let s = h.session(IP_A).await;
+    let mut view = shown_view(&h, &spy, &s).await;
+    view.run(&h, &spy, 1_000, VIEW_STEP_MS).await;
+    assert_result(&camera_stop(&h, &s).await, 200, "stopped");
+    assert!(view.ends_within(&h, &spy, 2_000, 100).await.is_some());
+    settle().await;
+    let text = capture.text();
+    let attribution = format!(
+        "path=\"funnel\" credential=\"{}\"",
+        credential_fingerprint(&h.owner.credential_id)
+    );
+    for message in ["camera view started", "camera view ended"] {
+        let lines: Vec<&str> = text.lines().filter(|l| l.contains(message)).collect();
+        assert_eq!(lines.len(), 1, "{text}");
+        assert!(
+            lines[0]
+                .trim_end()
+                .ends_with(&format!("{message} {attribution}")),
+            "{}",
+            lines[0]
+        );
+    }
+    let mut forbidden: Vec<String> = h.secrets.lock().unwrap().clone();
+    forbidden.extend([
+        h.owner.credential_id_b64(),
+        IP_A.to_string(),
+        "session".to_string(),
+    ]);
+    for line in text
+        .lines()
+        .filter(|l| l.contains("camera view started") || l.contains("camera view ended"))
+    {
+        for needle in &forbidden {
+            assert!(!line.contains(needle.as_str()), "{line} leaks {needle}");
+        }
     }
 }
 

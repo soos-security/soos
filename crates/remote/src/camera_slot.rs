@@ -120,6 +120,25 @@ impl fmt::Debug for ViewOwner {
     }
 }
 
+/// Who authorized a view (GitHub #591, owner decision Q4 of 2026-12-10): the path class of the
+/// start request and SHA-256 of the credential id of the passkey that signed its `CameraView`
+/// assertion. Carried from the reservation to the ticket so that `camera view started` and
+/// `camera view ended` name the passkey and the path; never used to match a stream request.
+/// Manual redacted `Debug`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ViewAttribution {
+    /// Path class of the start request.
+    pub class: PathClass,
+    /// SHA-256 of the credential id (the audit lines print its 8-hex prefix only).
+    pub credential_hash: [u8; 32],
+}
+
+impl fmt::Debug for ViewAttribution {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ViewAttribution(<redacted>)")
+    }
+}
+
 /// Phase of the slot as reported by `GET /api/camera`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -152,6 +171,8 @@ pub struct ViewTicket {
     pub view: u64,
     /// End of the maximum view duration.
     pub ends_at: Instant,
+    /// Who authorized the view (the reservation's attribution).
+    pub attribution: ViewAttribution,
 }
 
 /// Internal slot state.
@@ -160,6 +181,7 @@ enum SlotState {
     Pending {
         token: ViewToken,
         owner: ViewOwner,
+        attribution: ViewAttribution,
         expires: Instant,
     },
     Starting {
@@ -220,7 +242,8 @@ impl ViewSlot {
         }
     }
 
-    /// Reserves the slot for `owner` with `token`, valid `CAMERA_VIEW_TOKEN_TTL_MS`.
+    /// Reserves the slot for `owner` with `token`, valid `CAMERA_VIEW_TOKEN_TTL_MS`;
+    /// `attribution` is handed to the ticket of the view that consumes the token.
     ///
     /// # Errors
     ///
@@ -230,11 +253,13 @@ impl ViewSlot {
         now: Instant,
         owner: ViewOwner,
         token: ViewToken,
+        attribution: ViewAttribution,
     ) -> Result<(), SlotError> {
         self.check(now)?;
         self.state = SlotState::Pending {
             token,
             owner,
+            attribution,
             expires: now
                 .checked_add(Duration::from_millis(CAMERA_VIEW_TOKEN_TTL_MS))
                 .unwrap_or(now),
@@ -260,6 +285,7 @@ impl ViewSlot {
         let SlotState::Pending {
             token,
             owner: reserved,
+            attribution,
             ..
         } = &self.state
         else {
@@ -271,6 +297,7 @@ impl ViewSlot {
         let Some(view) = self.next_view else {
             return Err(SlotError::Busy);
         };
+        let attribution = *attribution;
         self.next_view = view.checked_add(1);
         let ends_at = now.checked_add(max_view).unwrap_or(now);
         // The reserved token is dropped (and zeroized) here: single use.
@@ -279,7 +306,11 @@ impl ViewSlot {
             ends_at,
             stop: false,
         };
-        Ok(ViewTicket { view, ends_at })
+        Ok(ViewTicket {
+            view,
+            ends_at,
+            attribution,
+        })
     }
 
     /// `Starting(view)` → `Streaming(view)`, keeping `ends_at` and the stop flag.

@@ -31,7 +31,9 @@ use zeroize::Zeroizing;
 use crate::audit;
 use crate::camera_ipc::{PreviewError, PreviewSource, PreviewSourceFactory};
 use crate::camera_jpeg::{encode_preview_jpeg, FrameError, JpegFrame, JpegSettings};
-use crate::camera_slot::{SlotError, SlotPhase, ViewOwner, ViewSlot, ViewTicket, ViewToken};
+use crate::camera_slot::{
+    SlotError, SlotPhase, ViewAttribution, ViewOwner, ViewSlot, ViewTicket, ViewToken,
+};
 use crate::config::{CameraConfig, CameraWidth};
 use crate::http::{encode_camera_part_head, write_bounded, CAMERA_STREAM_TRAILER};
 use crate::{
@@ -193,7 +195,7 @@ impl CameraRuntime {
         }
     }
 
-    /// Reserves the slot with `token` for `owner`.
+    /// Reserves the slot with `token` for `owner`, attributed to `attribution` (GitHub #591).
     ///
     /// # Errors
     ///
@@ -203,9 +205,10 @@ impl CameraRuntime {
         now: Instant,
         owner: ViewOwner,
         token: ViewToken,
+        attribution: ViewAttribution,
     ) -> Result<(), SlotError> {
         match self.slot.lock() {
-            Ok(mut slot) => slot.reserve(now, owner, token),
+            Ok(mut slot) => slot.reserve(now, owner, token, attribution),
             Err(_) => Err(SlotError::Busy),
         }
     }
@@ -300,23 +303,29 @@ impl CameraRuntime {
 pub struct ViewGuard {
     runtime: Arc<CameraRuntime>,
     view: u64,
+    attribution: ViewAttribution,
     shown: bool,
 }
 
 impl ViewGuard {
-    /// The guard of `view`.
+    /// The guard of the view of `ticket`.
     #[must_use]
-    pub fn new(runtime: Arc<CameraRuntime>, view: u64) -> Self {
+    pub fn new(runtime: Arc<CameraRuntime>, ticket: &ViewTicket) -> Self {
         Self {
             runtime,
-            view,
+            view: ticket.view,
+            attribution: ticket.attribution,
             shown: false,
         }
     }
 
-    /// Records that pixels were shown (`camera view ended` at the end).
+    /// Records that pixels were shown and emits the attributed `camera view started` line
+    /// (`camera view ended` follows at the end; GitHub #591).
     pub fn set_shown(&mut self) {
-        self.shown = true;
+        if !self.shown {
+            self.shown = true;
+            audit::camera_view_started(self.attribution.class, &self.attribution.credential_hash);
+        }
     }
 }
 
@@ -324,7 +333,7 @@ impl Drop for ViewGuard {
     fn drop(&mut self) {
         self.runtime.end(self.view);
         if self.shown {
-            audit::camera_view_ended();
+            audit::camera_view_ended(self.attribution.class, &self.attribution.credential_hash);
         }
     }
 }

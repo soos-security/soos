@@ -7,7 +7,8 @@
 //!   `SetLockedHint` wrapper is single-instance (`flock -n`), clears the hint from an `EXIT`
 //!   trap and never `exec`s the locker (caveat `G302-04`);
 //! - #591 `RCAM-01`: the camera "Awareness" paragraph says that presence scans also light the
-//!   LED;
+//!   LED, and (owner decision Q4 of 2026-12-10, matrix RCAT3) `camera view started` and
+//!   `camera view ended` are attributed with `path` and `credential` in code and in the docs;
 //! - #637 `XDOC-02` and #595 `RCAMC-01`: the service binary wires the kill-switch path and the
 //!   configured gates into the server.
 
@@ -155,6 +156,48 @@ fn test_camera_awareness_names_presence_scans() {
     assert!(
         paragraph.contains("camera_view_unlocked"),
         "the Awareness paragraph must name the locked-session rule:\n{paragraph}"
+    );
+}
+
+/// RCAT3 (#591, owner decision Q4): the `camera view started` and `camera view ended` audit
+/// functions take the path class and the credential hash, every call site passes the view's
+/// attribution, and the audit table of `Docs/REMOTE_COMPANION.md` lists both lines with the
+/// `path` and `credential` fields.
+#[test]
+fn test_rcat_camera_view_lines_are_attributed() {
+    let audit = strip_comments(&read("crates/remote/src/audit.rs"));
+    for function in [
+        "pub fn camera_view_started(path: PathClass, credential_hash: &[u8; 32])",
+        "pub fn camera_view_ended(path: PathClass, credential_hash: &[u8; 32])",
+    ] {
+        assert!(
+            audit.contains(function),
+            "crates/remote/src/audit.rs defines `{function}`"
+        );
+    }
+    for rel in ["crates/remote/src/server.rs", "crates/remote/src/camera.rs"] {
+        let code = strip_comments(&read(rel));
+        for bare in ["audit::camera_view_started()", "audit::camera_view_ended()"] {
+            assert!(
+                !code.contains(bare),
+                "{rel}: `{bare}` drops the attribution of the view"
+            );
+        }
+    }
+    let doc = read("Docs/REMOTE_COMPANION.md");
+    for line in ["camera view started", "camera view ended"] {
+        let row = doc
+            .lines()
+            .find(|l| l.trim_start().starts_with(&format!("| `{line}` |")))
+            .unwrap_or_else(|| panic!("the audit table lists `{line}`"));
+        assert!(
+            row.contains("`path`") && row.contains("`credential`"),
+            "the `{line}` row names the `path` and `credential` fields: {row}"
+        );
+    }
+    assert!(
+        !doc.contains("`camera view started` stays field-less"),
+        "the docs no longer call `camera view started` field-less"
     );
 }
 

@@ -171,7 +171,9 @@ Consequences:
   | `remote unlock refused` | `warn` | `path` | a counted unlock refusal (`passkey_rejected`, `bad_request`) or a lockout `429`; at most one line per 5 s |
   | `remote unlock locked out` | `warn` | `path` | the failure that started an unlock lockout (once per lockout) |
   | `remote lock requested` | `info` | `path` | right before logind `LockSession` |
-  | `camera view authorized` | `info` | `path`, `credential` | an accepted camera-start assertion (`camera view started` stays field-less) |
+  | `camera view authorized` | `info` | `path`, `credential` | an accepted camera-start assertion |
+  | `camera view started` | `info` | `path`, `credential` | the first frame of a view was written (the path and passkey of its camera start; GitHub #591) |
+  | `camera view ended` | `info` | `path`, `credential` | a view that showed pixels ended (the same attribution as its `started` line) |
   | `passkey set changed` | `warn` | `added`, `removed` | the stored passkeys changed (section 8, "Passkey changes are reported") |
 
   The service's log filter is fixed in code at `info` and never reads `RUST_LOG`, so a
@@ -1089,11 +1091,15 @@ auto-unlock scans every few seconds and keeps the camera, and so the LED, on any
 (`Docs/DISTRIBUTION_DEPLOYMENT.md` §5.5), and some sensors have no LED that follows infrared
 capture (security review 2026-11-10, GitHub #591, accepted residual). With the default
 `camera_view_unlocked = false` a view runs only while the owner's session is locked; an
-on-screen sign on the lock screen during a view is not implemented yet. A view sends
+on-screen sign during a view is not implemented yet (feature issue #763, enabled by default
+once built). A view sends
 **no push notification**, even with push configured (section 2d): the notification sent at
 view start was removed at the owner's request (2026-10-07); push stays for the failed-password
 alerts only. The journal records `camera view started`, `camera view ended` and `camera view refused` (fixed
-text, at most one `refused` line per 5 s), and the daemon logs one `info` line per companion
+text, at most one `refused` line per 5 s); `started` and `ended` name the path class
+(`tailnet` or `funnel`) and the 8-hex fingerprint of the passkey that authorized the view (the
+one `soos-remote passkeys list` prints), so the owner can tell later which passkey and which
+path watched (GitHub #591), and the daemon logs one `info` line per companion
 connection on its first frame, without any pixel data.
 
 **No recording.** There is **no recording**, no snapshot and no still image: frames and JPEG
@@ -2624,8 +2630,9 @@ reason classes.
   - Pixels transit `tailscaled` (and, over Funnel, Tailscale's relays, TLS terminated on the
     PC); kernel socket buffers and `tailscaled`'s memory are outside soos' control; the phone
     can screen-record.
-  - There is no on-screen indicator, and the camera LED does not reveal a view while presence
-    scans keep the camera on (section 2f "Awareness", GitHub #591).
+  - There is no on-screen indicator yet (feature issue #763), and the camera LED does not
+    reveal a view while presence scans keep the camera on (section 2f "Awareness", GitHub
+    #591); the `camera view started` / `ended` journal lines name the path and passkey.
   - The daemon reads the peer cgroup by PID after `SO_PEERCRED`; PID reuse within a connection
     is theoretically possible and only affects this administrative classification.
 - Battery level (section 2g): the value is only as fine as the kernel and the firmware report

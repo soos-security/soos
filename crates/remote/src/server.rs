@@ -90,7 +90,7 @@ use crate::camera::{
     ViewContext, ViewEnd, ViewGuard,
 };
 use crate::camera_ipc::PreviewSourceFactory;
-use crate::camera_slot::{SlotError, SlotPhase, ViewOwner, ViewToken};
+use crate::camera_slot::{SlotError, SlotPhase, ViewAttribution, ViewOwner, ViewToken};
 use crate::challenge::{
     ChallengeBinding, ChallengeError, ChallengePurpose, PendingRegistration, Taken,
 };
@@ -3281,7 +3281,14 @@ async fn camera_start<S: SessionSource>(
         class: ctx.class,
         session: ctx.session,
     };
-    if let Err(err) = shared.camera.reserve(Instant::now(), owner, token) {
+    let attribution = ViewAttribution {
+        class: ctx.class,
+        credential_hash: verified.credential_hash,
+    };
+    if let Err(err) = shared
+        .camera
+        .reserve(Instant::now(), owner, token, attribution)
+    {
         shared.camera.audit_refused();
         return Some(camera_slot_refusal(err));
     }
@@ -3356,7 +3363,7 @@ async fn camera_stream<S: SessionSource>(
         }
     };
     drop(token);
-    let mut guard = ViewGuard::new(Arc::clone(&runtime), ticket.view);
+    let mut guard = ViewGuard::new(Arc::clone(&runtime), &ticket);
     let Some(source) = runtime.new_source() else {
         runtime.audit_refused();
         return Some(Response::json(503, "camera_unavailable"));
@@ -3436,10 +3443,9 @@ async fn camera_stream<S: SessionSource>(
         return None;
     }
     // From the first part on, pixels may reach the client even when the write fails half
-    // way: the view counts as shown (`camera view started` / `ended`) before that write,
-    // never after it.
+    // way: the view counts as shown (`camera view started` / `ended`, attributed to the path
+    // and passkey of the start; GitHub #591) before that write, never after it.
     guard.set_shown();
-    audit::camera_view_started();
     if crate::camera::write_part(&mut write_half, &jpeg)
         .await
         .is_err()
