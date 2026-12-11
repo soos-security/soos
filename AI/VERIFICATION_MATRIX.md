@@ -3856,10 +3856,6 @@ The owner accepted both ADRs and every recommended answer Q1–Q7 on 2026-12-10 
 | SPL17 | `soos-presence-core` (owner answer Q4) holds the presence state modules and `lost_mode`; the logind adapter and the worker stay in the daemon; the moved presence tests change only as the approved migration lists | `soos-invariants::crate_split_contract::test_spl17_presence_core_has_no_bus_or_runtime` (planned) | ⬜ Pending |
 | SPL18 | The owner approves, amends or rejects the two ADRs and answers Q1–Q7 of the spec before PR 1 starts; both ADRs record the answers and read Accepted, and the spec section 8 records every answer | `soos-invariants::crate_split_contract::test_spl18_split_adrs_are_accepted_with_the_owner_answers` | ✅ Verified |
 | SPL19 | The crate-granularity rule counts the lines of `src/` only (owner answer Q1): `AGENTS.md` "Crate Granularity (MANDATORY)" and the architect checklist item 8 say so and name test-binary consolidation for test volume, and ADR 2026-12-02 points at the amendment of its item (3) | `soos-invariants::crate_split_contract::test_spl19_granularity_rule_counts_src_lines` | ✅ Verified |
-## Component: `remote-pending-restart` (GitHub #549, review finding GUI-04; branch `fix/gui-remote-pending-restart`, walkthrough 321)
-## Component: `remote-pending-restart` (GitHub #549, review finding GUI-04; branch `fix/gui-remote-pending-restart`, walkthrough 320)
-## Component: `remote-pending-restart` (GitHub #549, review finding GUI-04; branch `fix/gui-remote-pending-restart`, walkthrough 321)
-## Component: `remote-pending-restart` (GitHub #549, review finding GUI-04; branch `fix/gui-remote-pending-restart`, walkthrough 322)
 ## Component: `remote-pending-restart` (GitHub #549, review finding GUI-04; branch `fix/gui-remote-pending-restart`, walkthrough 330)
 
 | # | Criterion | Test Method | Status |
