@@ -1,8 +1,8 @@
-# Walkthrough 305 — Thin-LTO Release Profile and the Developer Build Tooling
+# Walkthrough 316 — Thin-LTO Release Profile and the Developer Build Tooling
 
 - **Date**: 2026-12-02
 - **Issue**: GitHub #669. No backlog id.
-- **Branch**: `chore/build-perf` (from `origin/main` `c43fa80`, rebased on `cf6281c`)
+- **Branch**: `chore/build-perf` (from `origin/main` `c43fa80`, rebased on `8d8a666`)
 - **Spec**: `AI/architect_spec_build_perf.md`
 - **Matrix criteria**: BP1–BP8 (contracts and full gate green on the rebased tree; CI PAM job pending)
 - **ADR**: "[2026-12-02] Release Profile: Thin LTO and Parallel Codegen"
@@ -65,7 +65,7 @@ fast build and test loop introduced by walkthrough 275.
   requires `--release` on every `cargo build` of the three install scripts; BP2 unquotes TOML keys
   (`"overflow-checks" = false`); the CI single-threaded suites also run with
   `threads-required = "num-test-threads"` (pinned by BP4), since a `max-threads = 1` group only
-  serializes its own members; the base of this branch is `cf6281c` everywhere.
+  serializes its own members; the base of this branch is `8d8a666` everywhere.
 - **Auditor**: `panic = "unwind"`, `overflow-checks = true` and `strip = "symbols"` unchanged and
   pinned exactly once; `release-fast` overrides no security flag (BP2) and no build path selects
   it (BP8); no Rust source, script or packaging change.
@@ -74,7 +74,7 @@ fast build and test loop introduced by walkthrough 275.
   real `install.sh --build` boundary, the exact scope of the full gate);
   `Docs/DEVELOPMENT_WORKFLOW.md` section 11; `project-facts.md`; the ADR and the matrix rows.
 
-## 3. Measurements (owner's laptop, i7-13620H, 16 threads, 16 GB; on `c43fa80`, before the rebase on `0e0c2c6`)
+## 3. Measurements (owner's laptop, i7-13620H, 16 threads, 16 GB; on `c43fa80`, before the rebases on `0e0c2c6`, `cf6281c` and `8d8a666`)
 
 | | Before (`lto = true`, `codegen-units = 1`) | After (`lto = "thin"`, `codegen-units = 16`) |
 |---|---|---|
