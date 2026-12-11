@@ -41,6 +41,7 @@ fn config(sock: &Path, flag_dir: &Path) -> PamConfig {
         timeout_ms: 1000,
         socket_path: sock.to_path_buf(),
         flag_dir: flag_dir.to_path_buf(),
+        daemon_uid: common::fixture_daemon_uid(),
         ..Default::default()
     }
 }

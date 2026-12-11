@@ -54,6 +54,9 @@ fn module_args(socket: &Path, extra: &[&str]) -> Vec<CString> {
     let mut args = vec![
         CString::new(format!("socket={}", socket.display())).unwrap(),
         CString::new("timeout_ms=1000").unwrap(),
+        // GitHub #731: the mock daemon runs as the test user, not root (test-only
+        // argument of the `test-daemon-uid` feature).
+        CString::new(format!("daemon_uid={}", common::fixture_daemon_uid())).unwrap(),
     ];
     args.extend(extra.iter().map(|a| CString::new(*a).unwrap()));
     args
@@ -98,6 +101,7 @@ fn test_pur_real_handle_nonexistent_user_rust_entry_and_event_path() {
             socket_path: sock.clone(),
             flag_dir: tmp.path().to_path_buf(),
             event,
+            daemon_uid: common::fixture_daemon_uid(),
             ..Default::default()
         };
         let (code, messages) = with_pam_handle_as(SERVICE, UNKNOWN_USER, |h| {
@@ -154,7 +158,8 @@ fn test_pur_real_handle_uid_argument_matching_pam_user_authenticates() {
     let daemon = spawn_daemon(listener, Verdict::Allow, ReasonClass::FaceMatch);
     let args = module_args(&sock, &["uid=0"]);
     let refs: Vec<&CStr> = args.iter().map(CString::as_c_str).collect();
-    let config = parse_cstrs(refs);
+    let mut config = parse_cstrs(refs);
+    config.daemon_uid = common::fixture_daemon_uid();
     let (code, _) = with_pam_handle_as(SERVICE, CONTRACT_USER, |h| {
         SoosPam::authenticate_with_config(Some(h), &config)
     });
@@ -175,6 +180,7 @@ fn test_pur_resolver_failure_returns_ignore_without_daemon_contact() {
             socket_path: sock.clone(),
             flag_dir: tmp.path().to_path_buf(),
             event,
+            daemon_uid: common::fixture_daemon_uid(),
             ..Default::default()
         };
         let code = SoosPam::authenticate_with_uid_resolver(None, &config, |_| None);
@@ -209,6 +215,10 @@ fn detached_c_entry(uid: u32, expect_contact: bool) -> i32 {
 /// PUR7: the null-handle (`Detached`) path keeps the process UID as its PAM-user stand-in
 /// (libpam never passes a null handle): `uid=` equal to it authenticates, any other
 /// `uid=` falls back without contacting the daemon.
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_pur_detached_path_matches_uid_argument_against_process_uid() {
     let me = process_uid();

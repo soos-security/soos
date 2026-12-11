@@ -12,7 +12,7 @@
 
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::io::{FromRawFd, RawFd};
+use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -62,6 +62,15 @@ pub enum IpcError {
     UnsupportedVersion { version: u8 },
     /// Response stamps are unset, inconsistent, future-dated or expired (GitHub #287).
     StaleResponse(ResponseFreshnessError),
+    /// The server end of the socket is not the daemon (GitHub #731): its `SO_PEERCRED`
+    /// UID differs from `expected_uid`, or the credentials could not be read
+    /// (`peer_uid: None`). Nothing was sent to it.
+    UntrustedDaemon {
+        /// UID the kernel reported for the server end, `None` when unreadable.
+        peer_uid: Option<u32>,
+        /// UID the daemon must run as ([`PamConfig::daemon_uid`]).
+        expected_uid: u32,
+    },
 }
 
 impl core::fmt::Display for IpcError {
@@ -89,6 +98,20 @@ impl core::fmt::Display for IpcError {
                 write!(f, "unsupported response version {version}")
             }
             Self::StaleResponse(reason) => write!(f, "stale daemon response: {reason}"),
+            Self::UntrustedDaemon {
+                peer_uid: Some(peer),
+                expected_uid,
+            } => write!(
+                f,
+                "daemon socket server end runs as uid {peer}, expected uid {expected_uid}"
+            ),
+            Self::UntrustedDaemon {
+                peer_uid: None,
+                expected_uid,
+            } => write!(
+                f,
+                "daemon socket server end credentials are unreadable, expected uid {expected_uid}"
+            ),
         }
     }
 }
@@ -180,6 +203,22 @@ impl IpcError {
             Self::UnsupportedVersion { .. } => {
                 Some("daemon response rejected: unsupported protocol version".to_owned())
             }
+            // GitHub #731: UIDs are not secret and tell the administrator which account
+            // listens on the daemon socket path.
+            Self::UntrustedDaemon {
+                peer_uid: Some(peer),
+                expected_uid,
+            } => Some(format!(
+                "daemon socket refused: SO_PEERCRED reports server uid {peer}, expected uid \
+                 {expected_uid}; nothing was sent"
+            )),
+            Self::UntrustedDaemon {
+                peer_uid: None,
+                expected_uid,
+            } => Some(format!(
+                "daemon socket refused: SO_PEERCRED of the server end is unreadable, expected \
+                 uid {expected_uid}; nothing was sent"
+            )),
             _ => None,
         }
     }
@@ -489,6 +528,65 @@ pub fn connect_with_timeout(path: &Path, timeout: Duration) -> Result<UnixStream
     Ok(stream)
 }
 
+/// UID of the server end of a connected Unix socket, read with `SO_PEERCRED` (GitHub #731).
+///
+/// The kernel records the credentials of the process that called `listen()`, so they
+/// cannot be forged by the listener. One non-blocking `getsockopt`, no allocation.
+///
+/// # Errors
+///
+/// The `getsockopt` error, or `InvalidData` when the kernel returned a short structure.
+pub fn daemon_peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: u32::MAX,
+        gid: u32::MAX,
+    };
+    let expected_len = std::mem::size_of::<libc::ucred>();
+    let mut len = libc::socklen_t::try_from(expected_len)
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidData))?;
+    // SAFETY: the descriptor is owned by `stream` and open for the whole call; `cred` is a
+    // writable stack `ucred` and `len` holds its exact size, so the kernel writes at most
+    // that many bytes and keeps no pointer.
+    let ret = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            std::ptr::from_mut(&mut cred).cast::<libc::c_void>(),
+            &mut len,
+        )
+    };
+    if ret != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if usize::try_from(len).ok() != Some(expected_len) {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidData));
+    }
+    Ok(cred.uid)
+}
+
+/// Refuses a server end that does not run as `expected_uid` (GitHub #731, follow-up of
+/// #513): whatever the provisioning of the socket directory (mode, ownership, POSIX ACLs),
+/// only a listener owned by the daemon's UID is sent a request or trusted for a verdict.
+///
+/// # Errors
+///
+/// [`IpcError::UntrustedDaemon`] on a different UID or unreadable credentials.
+pub fn verify_daemon_peer(stream: &UnixStream, expected_uid: u32) -> Result<(), IpcError> {
+    match daemon_peer_uid(stream) {
+        Ok(uid) if uid == expected_uid => Ok(()),
+        Ok(uid) => Err(IpcError::UntrustedDaemon {
+            peer_uid: Some(uid),
+            expected_uid,
+        }),
+        Err(_) => Err(IpcError::UntrustedDaemon {
+            peer_uid: None,
+            expected_uid,
+        }),
+    }
+}
+
 /// Sends an authentication request to the daemon and awaits the verification verdict and reason.
 ///
 /// The budget is the clamped `timeout_ms`, starting now; see [`authenticate_before`].
@@ -542,6 +640,8 @@ pub fn authenticate_before_with_progress<F: FnOnce()>(
 ) -> Result<(Verdict, ReasonClass), IpcError> {
     let connect_timeout = deadline.remaining()?;
     let mut stream = connect_with_timeout(&config.socket_path, connect_timeout)?;
+    // GitHub #731: authenticate the server end before anything is sent or trusted.
+    verify_daemon_peer(&stream, config.daemon_uid)?;
 
     // Generate single-use cryptographic 256-bit nonce (never blocks, GitHub #311)
     let mut request_id = Zeroizing::new([0u8; REQUEST_ID_LEN]);
@@ -645,6 +745,8 @@ pub fn notify_event(config: &PamConfig, uid: u32, event_kind: EventKind) -> Resu
 
     let connect_timeout = deadline.remaining()?;
     let mut stream = connect_with_timeout(&config.socket_path, connect_timeout)?;
+    // GitHub #731: an event (UID, service, password outcome) goes to the daemon only.
+    verify_daemon_peer(&stream, config.daemon_uid)?;
 
     let event = Event {
         version: CURRENT_VERSION,

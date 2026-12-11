@@ -41,6 +41,10 @@ fn module_args(socket: &Path) -> Vec<CString> {
         CString::new(format!("socket={}", socket.display())).unwrap(),
         CString::new("timeout_ms=1000").unwrap(),
         CString::new("uid=0").unwrap(),
+        // GitHub #731: the mock daemon runs as the test user, not root. The argument
+        // exists only with the test-only `test-daemon-uid` feature; without it the tests
+        // that need a daemon answer are ignored (`cfg_attr` below).
+        CString::new(format!("daemon_uid={}", common::fixture_daemon_uid())).unwrap(),
     ]
 }
 
@@ -71,6 +75,10 @@ fn c_entry_with_daemon(flags: i32, verdict: Verdict) -> (i32, Vec<String>) {
 // ---------------------------------------------------------------------------
 
 /// `PAM_SILENT` + daemon `Allow`: authenticated, and not a single conversation call.
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_c_entry_pam_silent_allow_emits_no_conversation() {
     let (code, messages) = c_entry_with_daemon(PAM_SILENT as i32, Verdict::Allow);
@@ -82,6 +90,10 @@ fn test_c_entry_pam_silent_allow_emits_no_conversation() {
 }
 
 /// `PAM_SILENT` + daemon `Deny`: password fallback, no conversation.
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_c_entry_pam_silent_deny_emits_no_conversation() {
     let (code, messages) = c_entry_with_daemon(PAM_SILENT as i32, Verdict::Deny);
@@ -99,6 +111,10 @@ fn test_c_entry_pam_silent_daemon_absent_emits_no_conversation() {
 }
 
 /// `PAM_SILENT` combined with other flag bits is still silent (bit test, not equality).
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_c_entry_pam_silent_combined_with_other_flags_is_silent() {
     let flags = (PAM_SILENT | PAM_DISALLOW_NULL_AUTHTOK) as i32;
@@ -108,6 +124,10 @@ fn test_c_entry_pam_silent_combined_with_other_flags_is_silent() {
 }
 
 /// Without `PAM_SILENT` the connected flow keeps its two informational messages.
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_c_entry_without_silent_keeps_lookup_and_verdict_messages() {
     let (code, messages) = c_entry_with_daemon(PAM_DISALLOW_NULL_AUTHTOK as i32, Verdict::Allow);
@@ -126,6 +146,10 @@ fn test_c_entry_without_silent_keeps_lookup_and_verdict_messages() {
 // ---------------------------------------------------------------------------
 
 /// The `PamHooks` entry point honors `PAM_SILENT` as well.
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_pamhooks_sm_authenticate_pam_silent_emits_no_conversation() {
     let tmp = tempdir().unwrap();

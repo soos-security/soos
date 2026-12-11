@@ -57,6 +57,7 @@ fn test_dal6_request_reaches_the_daemon_before_the_conversation_callback() {
     let config = pam_soos::config::PamConfig {
         socket_path: sock_path,
         timeout_ms: 2000,
+        daemon_uid: fixture_daemon_uid(),
         ..Default::default()
     };
     let mut seen_before_callback_returned = false;
@@ -91,6 +92,7 @@ fn test_dal6_callback_is_not_called_when_the_daemon_is_absent() {
     let tmp = tempdir().expect("tempdir");
     let config = pam_soos::config::PamConfig {
         socket_path: tmp.path().join("absent.sock"),
+        daemon_uid: fixture_daemon_uid(),
         ..Default::default()
     };
     let mut called = false;
@@ -102,4 +104,11 @@ fn test_dal6_callback_is_not_called_when_the_daemon_is_absent() {
     );
     assert!(result.is_err());
     assert!(!called, "no announcement without a daemon (GitHub #221)");
+}
+
+/// Expected daemon UID for the mock daemons of this file: they run as the test user, not
+/// root (setup for GitHub #731, `SO_PEERCRED` check of the daemon end).
+fn fixture_daemon_uid() -> u32 {
+    // SAFETY: `geteuid()` takes no arguments and never fails.
+    unsafe { libc::geteuid() }
 }

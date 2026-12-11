@@ -40,10 +40,15 @@ const PAM_IGNORE: i32 = 25;
 
 /// Helper to format PAM argv with custom socket path and options.
 fn make_pam_args(args: &[&str]) -> (Vec<CString>, Vec<*const u8>) {
-    let cstrings: Vec<CString> = args
+    let mut cstrings: Vec<CString> = args
         .iter()
         .map(|s| CString::new(*s).expect("valid cstring"))
         .collect();
+    // GitHub #731: the mock daemons run as the test user, not root. The argument exists
+    // only with the test-only `test-daemon-uid` feature; the tests that need a daemon
+    // answer are ignored without it.
+    cstrings
+        .push(CString::new(format!("daemon_uid={}", fixture_daemon_uid())).expect("valid cstring"));
     let ptrs: Vec<*const u8> = cstrings.iter().map(|cs| cs.as_ptr().cast::<u8>()).collect();
     (cstrings, ptrs)
 }
@@ -67,6 +72,10 @@ fn test_ipc_offline_daemon_returns_ignore() {
 }
 
 /// PA2: PAM returns PAM_IGNORE when daemon hangs beyond timeout deadline.
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_ipc_slow_daemon_timeout() {
     let tmp = tempdir().expect("tempdir created");
@@ -102,6 +111,10 @@ fn test_ipc_slow_daemon_timeout() {
 }
 
 /// Nominal authentication success: daemon renders Allow -> PAM returns PAM_SUCCESS.
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_ipc_nominal_allow_returns_success() {
     let tmp = tempdir().expect("tempdir created");
@@ -148,6 +161,10 @@ fn test_ipc_nominal_allow_returns_success() {
 }
 
 /// Authentication denial: daemon renders Deny -> PAM returns PAM_IGNORE.
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_ipc_deny_returns_ignore() {
     let tmp = tempdir().expect("tempdir created");
@@ -192,6 +209,10 @@ fn test_ipc_deny_returns_ignore() {
 }
 
 /// Daemon unavailable: daemon renders Unavailable -> PAM returns PAM_IGNORE.
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_ipc_unavailable_returns_ignore() {
     let tmp = tempdir().expect("tempdir created");
@@ -236,6 +257,10 @@ fn test_ipc_unavailable_returns_ignore() {
 }
 
 /// Request ID mismatch: daemon returns response with incorrect nonce -> rejected with PAM_IGNORE.
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_ipc_request_id_mismatch_returns_ignore() {
     let tmp = tempdir().expect("tempdir created");
@@ -276,6 +301,10 @@ fn test_ipc_request_id_mismatch_returns_ignore() {
 }
 
 /// Oversized payload rejection: daemon writes length prefix > 4096 bytes -> rejected with PAM_IGNORE.
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_ipc_oversized_response_rejected() {
     let tmp = tempdir().expect("tempdir created");
@@ -306,6 +335,10 @@ fn test_ipc_oversized_response_rejected() {
 }
 
 /// Telemetry event: `event=password-failed` mode transmits Event to daemon within 20ms and returns PAM_IGNORE.
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_ipc_password_failed_event_notification() {
     let tmp = tempdir().expect("tempdir created");
@@ -366,6 +399,7 @@ fn test_ipc_notify_event_direct() {
 
     let config = pam_soos::config::PamConfig {
         socket_path: sock_path,
+        daemon_uid: fixture_daemon_uid(),
         ..Default::default()
     };
 
@@ -382,6 +416,7 @@ fn test_ipc_notify_event_offline() {
     let sock_path = tmp.path().join("notify_offline.sock");
     let config = pam_soos::config::PamConfig {
         socket_path: sock_path,
+        daemon_uid: fixture_daemon_uid(),
         ..Default::default()
     };
     let result = pam_soos::ipc::notify_event(&config, 1000, EventKind::PasswordFailed);
@@ -413,6 +448,10 @@ fn test_setcred_always_returns_ignore() {
 }
 
 /// Adversarial: daemon sends length prefix of 0 -> rejected cleanly with PAM_IGNORE.
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_ipc_empty_response_returns_ignore() {
     let tmp = tempdir().expect("tempdir created");
@@ -444,6 +483,10 @@ fn test_ipc_empty_response_returns_ignore() {
 
 /// Adversarial PA2: daemon sends 4-byte length prefix promptly, but hangs mid-stream before sending body.
 /// Client must enforce cumulative deadline and NOT allow secondary read to extend execution.
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_ipc_slow_daemon_body_timeout() {
     let tmp = tempdir().expect("tempdir created");
@@ -499,6 +542,7 @@ fn test_ipc_direct_authenticate_timeout_mapping() {
     let config = pam_soos::config::PamConfig {
         timeout_ms: 50,
         socket_path: sock_path,
+        daemon_uid: fixture_daemon_uid(),
         ..Default::default()
     };
 
@@ -514,6 +558,10 @@ fn test_ipc_direct_authenticate_timeout_mapping() {
 
 /// Daemon crash mid-request: connection closed immediately after accepting connection.
 /// Must degrade gracefully to PAM_IGNORE (Sub-issue #13.3).
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_ipc_daemon_crash_immediate_disconnect_returns_ignore() {
     let tmp = tempdir().expect("tempdir created");
@@ -544,6 +592,10 @@ fn test_ipc_daemon_crash_immediate_disconnect_returns_ignore() {
 
 /// Daemon crash mid-request: connection severed after sending partial 2-byte header.
 /// Must degrade gracefully to PAM_IGNORE (Sub-issue #13.3).
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_ipc_daemon_crash_partial_header_returns_ignore() {
     let tmp = tempdir().expect("tempdir created");
@@ -580,6 +632,10 @@ fn test_ipc_daemon_crash_partial_header_returns_ignore() {
 
 /// Daemon crash mid-request: connection severed after sending full length prefix but truncated payload body.
 /// Must degrade gracefully to PAM_IGNORE (Sub-issue #13.3).
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_ipc_daemon_crash_truncated_body_returns_ignore() {
     let tmp = tempdir().expect("tempdir created");
@@ -649,6 +705,7 @@ fn test_pam_ipc_detects_truncated_response() {
     let config = pam_soos::config::PamConfig {
         socket_path: sock_path.clone(),
         timeout_ms: 250,
+        daemon_uid: fixture_daemon_uid(),
         ..Default::default()
     };
 
@@ -687,6 +744,7 @@ fn test_pam_ipc_detects_truncated_response() {
     let config_hdr = pam_soos::config::PamConfig {
         socket_path: sock_path_hdr.clone(),
         timeout_ms: 250,
+        daemon_uid: fixture_daemon_uid(),
         ..Default::default()
     };
 
@@ -735,6 +793,7 @@ fn test_password_failed_event_includes_uid() {
 
     let config = pam_soos::config::PamConfig {
         socket_path: sock_path,
+        daemon_uid: fixture_daemon_uid(),
         ..Default::default()
     };
 
@@ -932,6 +991,10 @@ fn spawn_drip_feeding_allow_daemon(
 
 /// PAM-02 contract: 1 body byte per 70 ms with timeout_ms=100 must fail closed to
 /// PAM_IGNORE within the budget (previously Allow was honored after ~2.6 s).
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_ipc_drip_fed_body_respects_cumulative_deadline() {
     let tmp = tempdir().expect("tempdir created");
@@ -969,6 +1032,7 @@ fn test_ipc_direct_drip_fed_body_returns_timeout() {
     let config = pam_soos::config::PamConfig {
         timeout_ms: 100,
         socket_path: sock_path,
+        daemon_uid: fixture_daemon_uid(),
         ..Default::default()
     };
 
@@ -990,6 +1054,10 @@ fn test_ipc_direct_drip_fed_body_returns_timeout() {
 
 /// Regression guard for PAM-02: a fragmented response that completes inside the
 /// budget is still accepted (the cumulative deadline does not break partial reads).
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_ipc_fragmented_body_within_budget_is_accepted() {
     let tmp = tempdir().expect("tempdir created");
@@ -1004,4 +1072,11 @@ fn test_ipc_fragmented_body_within_budget_is_accepted() {
     assert_eq!(code, PAM_SUCCESS);
 
     let _ = server_handle.join();
+}
+
+/// Expected daemon UID for the mock daemons of this file: they run as the test user, not
+/// root (setup for GitHub #731, `SO_PEERCRED` check of the daemon end).
+fn fixture_daemon_uid() -> u32 {
+    // SAFETY: `geteuid()` takes no arguments and never fails.
+    unsafe { libc::geteuid() }
 }

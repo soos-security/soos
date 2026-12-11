@@ -58,7 +58,9 @@ fn config_from(args: &[String]) -> PamConfig {
         .iter()
         .map(|s| CString::new(s.as_str()).expect("valid cstring"))
         .collect();
-    parse_cstrs(cstrings.iter().map(CString::as_c_str))
+    let mut config = parse_cstrs(cstrings.iter().map(CString::as_c_str));
+    config.daemon_uid = fixture_daemon_uid();
+    config
 }
 
 /// Base arguments pointing at a private socket.
@@ -424,4 +426,11 @@ fn test_replayed_allow_response_is_rejected_by_request_id_binding() {
         "a replayed response must be rejected, got {replayed:?}"
     );
     server.join().expect("server thread");
+}
+
+/// Expected daemon UID for the mock daemons of this file: they run as the test user, not
+/// root (setup for GitHub #731, `SO_PEERCRED` check of the daemon end).
+fn fixture_daemon_uid() -> u32 {
+    // SAFETY: `geteuid()` takes no arguments and never fails.
+    unsafe { libc::geteuid() }
 }

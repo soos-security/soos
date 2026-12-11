@@ -169,6 +169,16 @@ pub const PAM_IGNORE: i32 = 25;
 // SoosPam and PamHooks Trait Implementation
 // ---------------------------------------------------------------------------
 
+/// Logs a best-effort event delivery only when it failed for a security reason (an
+/// untrusted daemon end, GitHub #731); plain unavailability stays silent, as before.
+fn log_event_rejection(outcome: Result<(), ipc::IpcError>) {
+    if let Err(err) = outcome {
+        if let Some(line) = err.security_log_message() {
+            syslog::log_warning(&line);
+        }
+    }
+}
+
 /// Main PAM module hook handler implementing [`PamHooks`].
 pub struct SoosPam;
 
@@ -282,7 +292,7 @@ impl SoosPam {
                 return PamResultCode::PAM_IGNORE;
             }
             // Best-effort telemetry bounded by the 20 ms event ceiling.
-            let _ = ipc::notify_event(config, uid, EventKind::PasswordSucceeded);
+            log_event_rejection(ipc::notify_event(config, uid, EventKind::PasswordSucceeded));
             PamResultCode::PAM_IGNORE
         });
         match result {
@@ -394,7 +404,7 @@ impl SoosPam {
                     ));
                 }
                 // Best-effort telemetry notification bounded by 20ms ceiling
-                let _ = ipc::notify_event(config, uid, EventKind::PasswordFailed);
+                log_event_rejection(ipc::notify_event(config, uid, EventKind::PasswordFailed));
                 return PamResultCode::PAM_IGNORE;
             }
 

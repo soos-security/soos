@@ -186,3 +186,10 @@ pub fn assert_never_contacted(listener: &UnixListener, context: &str) {
 
 /// Text announcing that the camera lookup started.
 pub const LOOKING_FOR_FACE: &str = "[soos] Looking for face...";
+
+/// Expected daemon UID for the mock daemons of the shared harness: they run as the test
+/// user, not root (setup for GitHub #731, `SO_PEERCRED` check of the daemon end).
+pub fn fixture_daemon_uid() -> u32 {
+    // SAFETY: `geteuid()` takes no arguments and never fails.
+    unsafe { libc::geteuid() }
+}

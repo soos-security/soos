@@ -21,6 +21,15 @@ pub const DEFAULT_SERVICE: &str = "pam_soos";
 /// (`disabled`, `gdm.disable`, `<service>.disable`).
 pub const DEFAULT_FLAG_DIR: &str = "/etc/soos";
 
+/// UID the daemon end of the socket must run as (GitHub #731): `soos-daemon` runs as root.
+///
+/// The module reads the server end's credentials with `SO_PEERCRED` right after connecting
+/// and returns `PAM_IGNORE` without sending anything when they differ. Not settable from
+/// PAM arguments; only code that builds a [`PamConfig`] (the unprivileged test harnesses)
+/// may expect another UID through [`PamConfig::daemon_uid`], and the test-only
+/// `daemon_uid=` argument exists only with the never-shipped `test-daemon-uid` feature.
+pub const DAEMON_UID: u32 = 0;
+
 /// Maximum length of a PAM argument string (bytes) to prevent unbounded reads.
 const MAX_ARG_LEN: usize = 256;
 
@@ -65,6 +74,11 @@ pub struct PamConfig {
     /// Directory holding the administrator disable flag files ([`DEFAULT_FLAG_DIR`]).
     /// Not settable from PAM arguments.
     pub flag_dir: PathBuf,
+    /// UID the daemon end of the socket must have ([`DAEMON_UID`], root, by default);
+    /// checked with `SO_PEERCRED` before any request or event is sent (GitHub #731).
+    /// Not settable from PAM arguments in production builds: the unprivileged test
+    /// harnesses set it in code (or with the test-only `test-daemon-uid` feature).
+    pub daemon_uid: u32,
     /// Optional `uid=` PAM argument. It never overrides `PAM_USER`: the flow honours it
     /// only when `PAM_USER` resolves to this UID and otherwise returns `PAM_IGNORE`
     /// (GitHub #302).
@@ -211,6 +225,7 @@ impl Default for PamConfig {
             service: DEFAULT_SERVICE.to_string(),
             service_from_args: false,
             flag_dir: PathBuf::from(DEFAULT_FLAG_DIR),
+            daemon_uid: DAEMON_UID,
             uid: None,
             disabled: false,
             disable_file: None,
@@ -429,11 +444,41 @@ fn apply_arg(config: &mut PamConfig, trimmed: &str, warnings: &mut Vec<ConfigWar
         }
     } else if let Some(val) = trimmed.strip_prefix("fault_inject=") {
         apply_fault_inject_arg(config, val.trim());
-    } else {
+    } else if !apply_test_daemon_uid_arg(config, trimmed, warnings) {
         warnings.push(ConfigWarning::UnknownArgument {
             key: echoable_key(trimmed),
         });
     }
+}
+
+/// Parses the test-only `daemon_uid=<uid>` argument (feature `test-daemon-uid` only,
+/// GitHub #731): the unprivileged contract tests that drive the C entry point with a mock
+/// daemon owned by the test user. Returns `true` when the argument was consumed.
+#[cfg(feature = "test-daemon-uid")]
+fn apply_test_daemon_uid_arg(
+    config: &mut PamConfig,
+    trimmed: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> bool {
+    let Some(val) = trimmed.strip_prefix("daemon_uid=") else {
+        return false;
+    };
+    match val.trim().parse::<u32>() {
+        Ok(parsed) => config.daemon_uid = parsed,
+        Err(_) => warnings.push(ConfigWarning::InvalidValue { key: "daemon_uid" }),
+    }
+    true
+}
+
+/// Production builds have no `daemon_uid=` argument: it is an unknown argument and the
+/// daemon end must always run as [`DAEMON_UID`] (GitHub #731).
+#[cfg(not(feature = "test-daemon-uid"))]
+fn apply_test_daemon_uid_arg(
+    _config: &mut PamConfig,
+    _trimmed: &str,
+    _warnings: &mut Vec<ConfigWarning>,
+) -> bool {
+    false
 }
 
 /// Parses the test-only `fault_inject=<mode>` argument (feature `fault-injection` only).

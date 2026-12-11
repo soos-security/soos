@@ -4434,3 +4434,7 @@ mod polkit_actions_contract;
 /// `setup_user_phase_contract`, CPP6-CPP7 in the soos-remote CLI tests).
 #[cfg(all(test, unix))]
 mod remote_config_path_pinning_contract;
+/// The PAM client authenticates the daemon end with `SO_PEERCRED` and the test-only
+/// `test-daemon-uid` feature is never shipped (GitHub #731; rows DPK8-DPK11).
+#[cfg(all(test, unix))]
+mod pam_daemon_peer_contract;

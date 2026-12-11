@@ -74,6 +74,7 @@ fn config(socket: &Path, flag_dir: &Path, uid: Option<u32>) -> PamConfig {
         socket_path: socket.to_path_buf(),
         uid,
         flag_dir: flag_dir.to_path_buf(),
+        daemon_uid: common::fixture_daemon_uid(),
         ..Default::default()
     }
 }
