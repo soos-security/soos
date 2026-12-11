@@ -2875,6 +2875,214 @@ fn test_srd6_hardening_keys_carried_over_and_allowed_hosts_pinned() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Intruder alarm part 1c F-1 (GitHub #743, spec AI/architect_spec_intruder_alarm.md §1c.6, R4b-5;
+// matrix ITA24): setup carries `intruder_alarm` and `intruder_alarm_threshold`, writes
+// `intruder_alarm = true` only when ring and password alerts resolve on, and never turns the
+// alarm on itself. The behavioral tests need /bin/bash and run in CI.
+// ---------------------------------------------------------------------------
+
+/// The user file of the SRD-IA tests: ring and password alerts on, the alarm `armed` with
+/// threshold 4.
+fn srd_ia_user_file(alarm: &str) -> String {
+    format!(
+        "allowed_logins = [\"{USER_LOGIN}\"]\nrp_id = \"{RP_ID}\"\n\
+         ring = true\npassword_alerts = true\n\
+         intruder_alarm = {alarm}\nintruder_alarm_threshold = 4\n"
+    )
+}
+
+/// The plan note of a carried `true` turned off (R4b-5).
+const SRD_IA_NOTE: &str = "intruder_alarm: off (needs ring and password_alerts)";
+
+/// SRD-IA (static, runs everywhere): `CARRIED_KEYS` gains `intruder_alarm` and
+/// `intruder_alarm_threshold`, after the existing keys, in that order.
+#[test]
+fn test_srd_ia_carried_keys_list_the_alarm_keys_last() {
+    let setup = read_repo(SETUP);
+    let line = setup
+        .lines()
+        .find(|l| l.starts_with("readonly CARRIED_KEYS=("))
+        .expect("CARRIED_KEYS");
+    assert_eq!(
+        line,
+        "readonly CARRIED_KEYS=(allowed_hosts push_previews battery_status lock_screen_programs credentials_path intruder_alarm intruder_alarm_threshold)",
+        "the alarm keys are carried after the existing ones"
+    );
+    assert!(
+        setup.contains(SRD_IA_NOTE),
+        "{SETUP} prints the plan note `{SRD_IA_NOTE}`"
+    );
+}
+
+/// SRD-IA1: a user file with ring, password alerts, `intruder_alarm = true` and threshold 4
+/// renders byte-equal to `tests/fixtures/setup/remote_carried_intruder.toml`, names the two keys
+/// as carried, prints no off note, and stays managed on the next run.
+#[test]
+fn test_srd_ia1_alarm_keys_carried_with_their_prerequisites() {
+    let h = Harness::new("srdia1");
+    h.user_file(&srd_ia_user_file("true"));
+    let out = h.run_companion(&[]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    let written = fs::read_to_string(h.remote_toml()).unwrap();
+    assert_eq!(
+        written,
+        managed_carried(
+            SRD_DEFAULT,
+            "intruder_alarm = true\nintruder_alarm_threshold = 4\n"
+        )
+    );
+    assert_eq!(
+        written,
+        read_repo("tests/fixtures/setup/remote_carried_intruder.toml"),
+        "the carried render equals the fixture soos-remote parses"
+    );
+    let line = config_plan_line(&t);
+    assert!(
+        line.contains("carried over: intruder_alarm, intruder_alarm_threshold"),
+        "{line}"
+    );
+    assert!(!line.contains("not carried over"), "{line}");
+    assert!(!t.contains(SRD_IA_NOTE), "{t}");
+
+    let before = h.snapshot();
+    let out = h.run(&["--yes"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(
+        text(&out).contains("[PLAN] companion config: already done"),
+        "the carried alarm keys keep the file managed: {}",
+        text(&out)
+    );
+    assert_eq!(before, h.snapshot());
+}
+
+/// SRD-IA2 (`--ring off`) and SRD-IA3 (`--password-alerts off`): a carried `true` is written
+/// `intruder_alarm = false` with the plan note (`--ring off` byte-equal to
+/// `remote_carried_intruder_off.toml`); the threshold is carried as is. With a carried `false`
+/// the render is the same and the note is absent (R4b-5).
+#[test]
+fn test_srd_ia2_ia3_alarm_turned_off_without_its_prerequisites() {
+    let off_lines = "intruder_alarm = false\nintruder_alarm_threshold = 4\n";
+    for (tag, option, values) in [
+        (
+            "srdia2",
+            "--ring",
+            [true, false, true, true, true, true, false, false],
+        ),
+        (
+            "srdia3",
+            "--password-alerts",
+            [true, false, false, false, false, true, false, true],
+        ),
+    ] {
+        for (carried, note) in [("true", true), ("false", false)] {
+            let h = Harness::new(&format!("{tag}{carried}"));
+            h.user_file(&srd_ia_user_file(carried));
+            let out = h.run_companion(&[option, "off"]);
+            let t = text(&out);
+            assert_eq!(code(&out), 0, "{tag} {carried}: {t}");
+            let written = fs::read_to_string(h.remote_toml()).unwrap();
+            assert_eq!(
+                written,
+                managed_carried(values, off_lines),
+                "{tag} {carried}: intruder_alarm = false, threshold kept"
+            );
+            if tag == "srdia2" {
+                assert_eq!(
+                    written,
+                    read_repo("tests/fixtures/setup/remote_carried_intruder_off.toml"),
+                    "{tag} {carried}: the off render equals the fixture"
+                );
+            }
+            assert_eq!(
+                t.contains(SRD_IA_NOTE),
+                note,
+                "{tag} {carried}: the note only when a carried true is turned off: {t}"
+            );
+        }
+    }
+}
+
+/// SRD-IA4: a value outside the strict grammar (`intruder_alarm` other than `true`/`false`,
+/// `intruder_alarm_threshold` other than 1 to 10) is dropped with the "not carried over" note;
+/// the edge values 1 and 10 are carried; absent keys stay absent (setup never adds them).
+#[test]
+fn test_srd_ia4_alarm_values_outside_the_grammar_are_dropped() {
+    let h = Harness::new("srdia4");
+    h.user_file(&format!(
+        "allowed_logins = [\"{USER_LOGIN}\"]\nrp_id = \"{RP_ID}\"\n\
+         intruder_alarm = \"yes\"\nintruder_alarm_threshold = 11\n"
+    ));
+    let out = h.run_companion(&[]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert_eq!(
+        fs::read_to_string(h.remote_toml()).unwrap(),
+        managed(LOGIN, SRD_DEFAULT, &[])
+    );
+    let line = config_plan_line(&t);
+    let dropped = line
+        .split("not carried over (names only, see the backup): ")
+        .nth(1)
+        .unwrap_or_else(|| panic!("dropped note: {line}"));
+    let dropped = dropped.split(';').next().unwrap_or("");
+    for key in ["intruder_alarm", "intruder_alarm_threshold"] {
+        assert!(
+            dropped.split(", ").any(|k| k == key),
+            "{key} dropped: {line}"
+        );
+    }
+    assert!(!t.contains("\"yes\""), "no value printed: {t}");
+
+    for (tag, threshold, carried) in [
+        ("srdia4zero", "0", false),
+        ("srdia4one", "1", true),
+        ("srdia4ten", "10", true),
+        ("srdia4str", "\"3\"", false),
+    ] {
+        let h = Harness::new(tag);
+        h.user_file(&format!(
+            "allowed_logins = [\"{USER_LOGIN}\"]\nrp_id = \"{RP_ID}\"\n\
+             intruder_alarm_threshold = {threshold}\n"
+        ));
+        let out = h.run_companion(&[]);
+        assert_eq!(code(&out), 0, "{tag}: {}", text(&out));
+        let expected = if carried {
+            managed_carried(
+                SRD_DEFAULT,
+                &format!("intruder_alarm_threshold = {threshold}\n"),
+            )
+        } else {
+            managed(LOGIN, SRD_DEFAULT, &[])
+        };
+        assert_eq!(
+            fs::read_to_string(h.remote_toml()).unwrap(),
+            expected,
+            "{tag}"
+        );
+    }
+
+    // Absent stays absent: setup never adds either key and never turns the alarm on.
+    let h = Harness::new("srdia4absent");
+    h.user_file(&format!(
+        "allowed_logins = [\"{USER_LOGIN}\"]\nrp_id = \"{RP_ID}\"\nring = true\npassword_alerts = true\n"
+    ));
+    let out = h.run_companion(&[]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let written = fs::read_to_string(h.remote_toml()).unwrap();
+    assert!(!written.contains("intruder_alarm"), "{written}");
+    let h = Harness::new("srdia4fresh");
+    let out = h.run_companion(&[]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(
+        !fs::read_to_string(h.remote_toml())
+            .unwrap()
+            .contains("intruder_alarm"),
+        "a fresh render never names the alarm"
+    );
+}
+
 /// SRD7 (SETB-03, SETB-01, GUI-03): with Funnel on, the guide checks `tailscale serve status`
 /// before the Funnel command, says Funnel publishes every handler on port 443 of the node,
 /// states what becomes reachable from the Internet behind a passkey, and says that turning Funnel
@@ -3207,7 +3415,13 @@ fn test_rng_installer_ring_true_always_comes_with_rp_id() {
         list.contains("ring"),
         "ring is written by the same render as rp_id: {list}"
     );
-    for name in ["remote.toml", "remote_carried.toml", "remote_android.toml"] {
+    for name in [
+        "remote.toml",
+        "remote_carried.toml",
+        "remote_android.toml",
+        "remote_carried_intruder.toml",
+        "remote_carried_intruder_off.toml",
+    ] {
         let fixture = read_repo(&format!("tests/fixtures/setup/{name}"));
         if fixture.lines().any(|l| l.trim() == "ring = true") {
             assert!(fixture.lines().any(|l| l.starts_with("rp_id = ")), "{name}");

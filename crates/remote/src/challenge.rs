@@ -45,6 +45,8 @@ pub enum ChallengePurpose {
     /// Arming of lost mode (GitHub #570); its own pools, never an unlock: a lost-mode
     /// assertion cannot unlock the PC and an unlock assertion cannot arm lost mode.
     LostMode,
+    /// Disarming of the intruder alarm (GitHub #743); its own pools, never an unlock.
+    IntruderDisarm,
 }
 
 /// What a challenge is bound to besides purpose and path. `Debug` is redacted; the derived

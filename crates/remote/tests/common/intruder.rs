@@ -93,6 +93,10 @@ pub struct AlarmControl {
     pub start_error: Mutex<Option<RingError>>,
     pub idle_on_stop: AtomicBool,
     pub shutdowns: Mutex<Vec<Duration>>,
+    /// Part 1c F-2 (opt-in, default `false` so every 1b test is unchanged): a start while the
+    /// phase is not `Idle` is refused with `RingError::Busy` (recorded first), like the real
+    /// supervisor (`supervisor.rs:969`).
+    pub refuse_while_busy: AtomicBool,
 }
 
 impl AlarmControl {
@@ -104,6 +108,7 @@ impl AlarmControl {
             start_error: Mutex::new(None),
             idle_on_stop: AtomicBool::new(true),
             shutdowns: Mutex::new(Vec::new()),
+            refuse_while_busy: AtomicBool::new(false),
         })
     }
 
@@ -129,6 +134,11 @@ impl RingControl for AlarmControl {
         self.starts.lock().unwrap().push(request);
         if let Some(error) = self.start_error.lock().unwrap().clone() {
             return Err(error);
+        }
+        if self.refuse_while_busy.load(Ordering::SeqCst)
+            && *self.phase.lock().unwrap() != RingPhase::Idle
+        {
+            return Err(RingError::Busy);
         }
         let duration = request.duration();
         *self.phase.lock().unwrap() = RingPhase::Ringing {
@@ -235,6 +245,16 @@ pub struct IntruderSpec<'a> {
     pub armed: Option<bool>,
     pub probe: Option<Arc<EngineProbe>>,
     pub journal: ScriptedJournal,
+    /// Part 1c: `allow_funnel = true` (Funnel sessions; default off).
+    pub allow_funnel: bool,
+    /// Part 1c: `allow_unlock = true` (unlock challenges and the shared lockout; default off).
+    pub allow_unlock: bool,
+    /// Part 1c: the failed-password alerts wired (default on). Off, the server has no intruder
+    /// runtime although `config.intruder.enabled` (the `503 unavailable` path).
+    pub password_alerts: bool,
+    /// Part 1c: the state file lives in this subdirectory of the temp dir (created 0700), so a
+    /// test can make that directory unsafe or read-only (`None`: the temp dir itself).
+    pub state_dir: Option<&'static str>,
 }
 
 impl Default for IntruderSpec<'_> {
@@ -248,6 +268,10 @@ impl Default for IntruderSpec<'_> {
             armed: Some(true),
             probe: None,
             journal: ScriptedJournal::new(),
+            allow_funnel: false,
+            allow_unlock: false,
+            password_alerts: true,
+            state_dir: None,
         }
     }
 }
@@ -299,15 +323,31 @@ pub async fn start_intruder(spec: IntruderSpec<'_>) -> IntruderRig {
         .unwrap()
         .to_string_lossy()
         .into_owned();
-    let state_path = dir.path().join(STATE_FILE);
+    let state_path = match spec.state_dir {
+        Some(name) => {
+            let sub = dir.path().join(name);
+            std::fs::create_dir(&sub).unwrap();
+            std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o700)).unwrap();
+            sub.join(STATE_FILE)
+        }
+        None => dir.path().join(STATE_FILE),
+    };
     if let Some(armed) = spec.armed {
         write_state_file(&state_path, armed, "pc");
     }
     let kill_switch = dir.path().join("disabled");
 
-    let mut text = format!(
-        "allowed_logins = [\"{LOGIN}\"]\nrp_id = \"{HOST}\"\npassword_alerts = true\nring = true\n"
-    );
+    let mut text = format!("allowed_logins = [\"{LOGIN}\"]\nrp_id = \"{HOST}\"\n");
+    if spec.password_alerts {
+        text.push_str("password_alerts = true\n");
+    }
+    text.push_str("ring = true\n");
+    if spec.allow_funnel {
+        text.push_str("allow_funnel = true\n");
+    }
+    if spec.allow_unlock {
+        text.push_str("allow_unlock = true\n");
+    }
     if spec.push.is_some() {
         text.push_str("push_notifications = true\npush_previews = \"detailed\"\n");
     }
@@ -337,9 +377,11 @@ pub async fn start_intruder(spec: IntruderSpec<'_>) -> IntruderRig {
         .with_unix_clock(Arc::new(move || clock_fn.now_ms()))
         .with_credentials_path(store_path.clone())
         .with_file_owner_uid(own_uid())
-        .with_kill_switch_path(kill_switch.clone())
-        .with_password_alerts(settings, Arc::new(spec.journal.clone()))
-        .with_intruder_state_path(state_path.clone());
+        .with_kill_switch_path(kill_switch.clone());
+    if spec.password_alerts {
+        state = state.with_password_alerts(settings, Arc::new(spec.journal.clone()));
+    }
+    state = state.with_intruder_state_path(state_path.clone());
     if let Some(probe) = &spec.probe {
         state = state.with_intruder_engine_probe(probe.hook());
     }
@@ -574,5 +616,94 @@ impl IntruderRig {
     /// Whether `serve` is still running.
     pub fn serving(&self) -> bool {
         self.h.server.as_ref().is_some_and(|s| !s.is_finished())
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Part 1c: the phone routes (spec §1c.4). Literal paths and actions on purpose: the route
+// table test asserts the production constants against the same literals.
+// ---------------------------------------------------------------------------------------
+
+/// `POST /api/intruder-alarm/arm` (no passkey).
+pub const ARM_PATH: &str = "/api/intruder-alarm/arm";
+/// `POST /api/auth/intruder-alarm/disarm/options`.
+pub const DISARM_OPTIONS_PATH: &str = "/api/auth/intruder-alarm/disarm/options";
+/// `POST /api/intruder-alarm/disarm` (body: `{"assertion": …}`).
+pub const DISARM_PATH: &str = "/api/intruder-alarm/disarm";
+pub const ARM_ACTION: &str = "intruder-arm";
+pub const DISARM_OPTIONS_ACTION: &str = "intruder-disarm-options";
+pub const DISARM_ACTION: &str = "intruder-disarm";
+
+/// The strict disarm body around an assertion body (`Harness::valid_assertion`).
+pub fn disarm_body(assertion: &str) -> String {
+    let assertion: Value = serde_json::from_str(assertion).unwrap();
+    serde_json::json!({ "assertion": assertion }).to_string()
+}
+
+impl IntruderRig {
+    /// The arm route with its action header and no Origin (Origin is optional).
+    pub async fn arm(&self, via: &Via) -> HttpResponse {
+        self.h
+            .send(
+                via,
+                "POST",
+                ARM_PATH,
+                &[("X-Soos-Action", ARM_ACTION)],
+                None,
+            )
+            .await
+    }
+
+    /// The disarm options ceremony (action header and the app origin).
+    pub async fn disarm_options(&self, via: &Via) -> HttpResponse {
+        self.h
+            .ceremony(via, DISARM_OPTIONS_PATH, DISARM_OPTIONS_ACTION, None)
+            .await
+    }
+
+    /// The disarm route with its action header, the app origin and `body`.
+    pub async fn disarm(&self, via: &Via, body: Option<&str>) -> HttpResponse {
+        self.h.ceremony(via, DISARM_PATH, DISARM_ACTION, body).await
+    }
+
+    /// Disarm options, then a valid UV assertion of the owner wrapped in the disarm body
+    /// (nothing is sent to the disarm route).
+    pub async fn disarm_body_now(&self, via: &Via) -> String {
+        let options = self.disarm_options(via).await;
+        let challenge = self.h.challenge_of(&options);
+        disarm_body(&self.h.valid_assertion(&self.h.owner.clone(), &challenge))
+    }
+
+    /// Disarm options, a valid owner assertion, the disarm route.
+    pub async fn disarm_now(&self, via: &Via) -> HttpResponse {
+        let options = self.disarm_options(via).await;
+        if options.status != 200 {
+            return options;
+        }
+        let challenge = self.h.challenge_of(&options);
+        let body = disarm_body(&self.h.valid_assertion(&self.h.owner.clone(), &challenge));
+        self.disarm(via, Some(&body)).await
+    }
+
+    /// A disarm whose declared body is never sent (with `extra` headers): the answer must come
+    /// before any body byte.
+    pub async fn held_disarm(&self, via: &Via, extra: &[(&str, &str)]) -> HttpResponse {
+        let mut held = self
+            .h
+            .hold(via, "POST", DISARM_PATH, extra, Some(300))
+            .await;
+        held.response_now()
+            .await
+            .expect("answered without reading the body")
+    }
+
+    /// The directory of the state file.
+    pub fn state_dir(&self) -> PathBuf {
+        self.state_path.parent().unwrap().to_path_buf()
+    }
+
+    /// Sets the mode of the state file's directory.
+    pub fn chmod_state_dir(&self, mode: u32) {
+        std::fs::set_permissions(self.state_dir(), std::fs::Permissions::from_mode(mode)).unwrap();
     }
 }

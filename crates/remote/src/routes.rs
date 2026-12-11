@@ -73,6 +73,12 @@ pub enum Route {
     RingStop,
     /// `GET|HEAD /api/intruder-alarm` (GitHub #743): the read-only intruder alarm status.
     IntruderAlarm,
+    /// `POST /api/intruder-alarm/arm` (GitHub #743 part 1c): arms from the phone, no passkey.
+    IntruderArm,
+    /// `POST /api/auth/intruder-alarm/disarm/options`.
+    IntruderDisarmOptions,
+    /// `POST /api/intruder-alarm/disarm` (body: the passkey assertion).
+    IntruderDisarm,
     /// `POST /api/auth/lost-mode/options` (GitHub #570).
     LostModeOptions,
     /// `POST /api/lost-mode` (body: the passkey assertion): arms lost mode, never clears it.
@@ -137,6 +143,12 @@ pub const RING_OPTIONS_PATH: &str = "/api/auth/ring/options";
 pub const RING_START_PATH: &str = "/api/ring/start";
 /// Path of `POST /api/ring/stop`.
 pub const RING_STOP_PATH: &str = "/api/ring/stop";
+/// Path of `POST /api/intruder-alarm/arm` (GitHub #743 part 1c).
+pub const INTRUDER_ARM_PATH: &str = "/api/intruder-alarm/arm";
+/// Path of `POST /api/auth/intruder-alarm/disarm/options`.
+pub const INTRUDER_DISARM_OPTIONS_PATH: &str = "/api/auth/intruder-alarm/disarm/options";
+/// Path of `POST /api/intruder-alarm/disarm`.
+pub const INTRUDER_DISARM_PATH: &str = "/api/intruder-alarm/disarm";
 /// Prefix of `GET /api/camera/stream/<token>`.
 pub const CAMERA_STREAM_PREFIX: &str = "/api/camera/stream/";
 
@@ -303,6 +315,22 @@ pub fn check_ring_csrf(
         return Err(CsrfError::MissingActionHeader);
     }
     check_action_csrf(head, normalized_host, action)
+}
+
+/// Pure: the lock CSRF rules of `POST /api/intruder-alarm/arm` (GitHub #743 part 1c; Origin
+/// optional, same host when present); any other `action` argument is refused.
+///
+/// TDD stub (Phase 2): refuses everything until the developer phase.
+///
+/// # Errors
+///
+/// [`CsrfError`].
+pub fn check_intruder_arm_csrf(
+    _head: &RequestHead,
+    _normalized_host: &str,
+    _action: &str,
+) -> Result<(), CsrfError> {
+    Err(CsrfError::MissingActionHeader)
 }
 
 /// CSRF refusal; every variant → `403`.

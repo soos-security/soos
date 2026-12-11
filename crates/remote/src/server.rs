@@ -1808,6 +1808,10 @@ async fn handle_connection<S: SessionSource>(
         Route::AssetLinks => Some(asset_links_response(&shared, method)),
         Route::Ring => Some(ring_handlers::ring_status(&shared).await),
         Route::IntruderAlarm => Some(intruder_handlers::intruder_status(&shared)),
+        // TDD stub (Phase 2): the phone routes are not dispatched yet.
+        Route::IntruderArm | Route::IntruderDisarmOptions | Route::IntruderDisarm => {
+            Some(Response::json(404, "not_found"))
+        }
         Route::RingOptions => Some(ring_handlers::ring_options(&shared, &ctx).await),
         Route::RingStart => ring_handlers::ring_start(&shared, &ctx, &mut stream).await,
         Route::RingStop => Some(ring_handlers::ring_stop(&shared, &ctx).await),
