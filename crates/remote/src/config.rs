@@ -419,6 +419,17 @@ impl fmt::Debug for AndroidAppConfig {
 }
 
 impl AndroidAppConfig {
+    /// The built-in app: [`ANDROID_APP_PACKAGE`] signed with
+    /// [`BUILT_IN_ANDROID_CERT_FINGERPRINT`] (ADR 2026-12-11), used when `remote.toml` has no
+    /// `[android]` override.
+    #[must_use]
+    pub fn built_in() -> Self {
+        Self {
+            package: crate::ANDROID_APP_PACKAGE.to_string(),
+            cert_fingerprints: vec![crate::BUILT_IN_ANDROID_CERT_FINGERPRINT],
+        }
+    }
+
     /// The application id, verbatim.
     #[must_use]
     pub fn package(&self) -> &str {

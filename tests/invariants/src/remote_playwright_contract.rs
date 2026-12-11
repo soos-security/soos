@@ -60,7 +60,7 @@ const IMAGE_PREFIX: &str = "readonly PLAYWRIGHT_IMAGE=\"mcr.microsoft.com/playwr
 
 /// `(spec file, test titles it must define)`: the RXB behaviours of the owner decision, plus the
 /// web start-up brand reveal (GitHub #709 PR 3, architect spec 3.8, N6; recorded migration 3.7).
-const SPECS: [(&str, &[&str]); 6] = [
+const SPECS: [(&str, &[&str]); 7] = [
     (
         "tests/browser/specs/signin.spec.mjs",
         &["sign-in screen renders with an enabled passkey button"],
@@ -73,6 +73,17 @@ const SPECS: [(&str, &[&str]); 6] = [
             "alerts card lists the failed passwords",
             "offline history card lists both periods, newest first",
             "status, battery, alerts and offline cards",
+        ],
+    ),
+    // The `#enroll=` landing of the pairing QR code (GitHub #735, spec
+    // AI/architect_spec_android_twa.md §3.1 steps 2 and 3, matrix ATW3).
+    (
+        "tests/browser/specs/pairing.spec.mjs",
+        &[
+            "an enroll link pre-fills the code, drops the fragment and offers no tour",
+            "an enroll link shows the Open in the soos app intent link",
+            "without an enroll link no intent link is shown",
+            "an enroll link over Funnel shows the sign-in screen with the Tailscale hint",
         ],
     ),
     (

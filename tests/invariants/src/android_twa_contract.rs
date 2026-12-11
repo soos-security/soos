@@ -1,0 +1,912 @@
+//! Static contract of the Android app as a Trusted Web Activity shell plus one native module,
+//! the heartbeat (GitHub #735, PR 2; ADR "[2026-12-11] Android App as a Trusted Web Activity
+//! Shell With a One-QR Install"; architect spec `AI/architect_spec_android_twa.md` §3.2–§3.4
+//! and §4; matrix ATW2–ATW5).
+//!
+//! Replaces the retired native-app contracts `android_native_contract` (ANA*),
+//! `android_tour_contract` (ATR*), `android_heartbeat_contract` (AHB*) and
+//! `android_alerts_feedback_contract` (AAF*), owner-approved by item (6) of the ADR. The Android
+//! tree cannot be built on the development host: these checks pin what can be verified
+//! statically; the JVM unit tests (`android/app/src/test`) pin the origin and heartbeat rules and
+//! the `Android` CI job builds the app.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "Architectural invariant test runner utilizes direct assertions, panics, and indexing"
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use crate::remote_companion_contract::{exists, read, rust_files, workspace_root};
+
+const ANDROID: &str = "android";
+const MANIFEST: &str = "android/app/src/main/AndroidManifest.xml";
+const APP_GRADLE: &str = "android/app/build.gradle.kts";
+const ROOT_GRADLE: &str = "android/build.gradle.kts";
+const SETTINGS_GRADLE: &str = "android/settings.gradle.kts";
+const CATALOG: &str = "android/gradle/libs.versions.toml";
+const METADATA: &str = "android/gradle/verification-metadata.xml";
+const GRADLE_PROPERTIES: &str = "android/gradle.properties";
+const NETWORK_CONFIG: &str = "android/app/src/main/res/xml/network_security_config.xml";
+const MAIN_SOURCES: &str = "android/app/src/main";
+const KOTLIN_MAIN: &str = "android/app/src/main/java/org/soos/remote";
+const JVM_TESTS: &str = "android/app/src/test/java/org/soos/remote";
+const BUILD_SCRIPT: &str = "scripts/android_build.sh";
+const SECRET_SCAN: &str = "scripts/secret_scan.sh";
+const REMOTE_LIB: &str = "crates/remote/src/lib.rs";
+const REMOTE_SRC: &str = "crates/remote/src";
+const GUI_SRC: &str = "crates/gui/src";
+const APP_JS: &str = "crates/remote/assets/app.js";
+
+/// The application id (also `ANDROID_PACKAGE` of `setup.sh` and the built-in package of
+/// `soos-remote`).
+const PACKAGE: &str = "org.soos.remote";
+
+/// The only permissions of the manifest (spec §3.2).
+const PERMISSIONS: [&str; 3] = [
+    "android.permission.INTERNET",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+];
+
+/// The four Kotlin sources of the app (spec §3.2), at most.
+const KOTLIN_FILES: [&str; 4] = ["Launcher.kt", "LinkActivity.kt", "Heartbeat.kt", "Store.kt"];
+
+/// Upper bound (exclusive) of the Kotlin main lines (spec §3.2 "under 400 Kotlin lines").
+const MAX_KOTLIN_LINES: usize = 400;
+
+/// The optional notification delegation service of android-browser-helper (spec §3.2, R3).
+const DELEGATION_SERVICE: &str = "com.google.androidbrowserhelper.trusted.DelegationService";
+
+/// The `<queries>` intent Chrome's Custom Tabs service answers (spec §3.2).
+const CUSTOM_TABS_ACTION: &str = "android.support.customtabs.action.CustomTabsService";
+
+/// The `group:name` of every catalog library (spec §3.2: android-browser-helper, `core-ktx`,
+/// and JUnit for the JVM tests).
+const LIBRARIES: [&str; 3] = [
+    "androidx.core:core-ktx",
+    "com.google.androidbrowserhelper:androidbrowserhelper",
+    "junit:junit",
+];
+
+// ---------------------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------------------
+
+/// Every file under `android/` that git tracks or would add (ignored files excluded).
+fn android_files() -> Vec<String> {
+    let output = Command::new("git")
+        .args([
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            ANDROID,
+        ])
+        .current_dir(workspace_root())
+        .output()
+        .expect("git ls-files");
+    assert!(output.status.success(), "git ls-files failed");
+    let text = String::from_utf8(output.stdout).expect("UTF-8 paths");
+    let files: Vec<String> = text
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .filter(|path| exists(path))
+        .collect();
+    assert!(
+        files.len() >= 8,
+        "the android/ tree is present ({} files)",
+        files.len()
+    );
+    files
+}
+
+/// Every regular file under `rel` (recursive), repo-relative.
+fn files_under(rel: &str) -> Vec<String> {
+    let root = workspace_root();
+    let mut out = Vec::new();
+    let mut stack = vec![root.join(rel)];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                out.push(
+                    path.strip_prefix(&root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// `xml` without its `<!-- ... -->` comments.
+fn strip_xml_comments(xml: &str) -> String {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        let end = rest[start..].find("-->").expect("unterminated XML comment") + start + 3;
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The manifest, comments removed.
+fn manifest() -> String {
+    strip_xml_comments(&read(MANIFEST))
+}
+
+/// Every `<tag ...>` element of `xml`: the opening tag, and the whole element up to
+/// `</tag>` when it is not self-closing.
+fn elements(xml: &str, tag: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let mut from = 0;
+    while let Some(found) = xml[from..].find(&open) {
+        let at = from + found;
+        let after = xml[at + open.len()..].chars().next().unwrap_or('>');
+        if !(after.is_whitespace() || after == '>' || after == '/') {
+            from = at + open.len();
+            continue;
+        }
+        let head_end = at + xml[at..].find('>').expect("an opening tag ends") + 1;
+        let head = xml[at..head_end].to_string();
+        let whole = if head.ends_with("/>") {
+            head.clone()
+        } else {
+            let end = head_end
+                + xml[head_end..]
+                    .find(&close)
+                    .unwrap_or_else(|| panic!("<{tag}> is closed"))
+                + close.len();
+            xml[at..end].to_string()
+        };
+        from = at + whole.len().max(open.len());
+        out.push((head, whole));
+    }
+    out
+}
+
+/// The value of `name="..."` in an opening tag.
+fn attr(head: &str, name: &str) -> Option<String> {
+    let needle = format!("{name}=\"");
+    let start = head.find(&needle)? + needle.len();
+    let end = head[start..].find('"')? + start;
+    Some(head[start..end].to_string())
+}
+
+/// A component name relative to the application package (`.Launcher` for both
+/// `.Launcher` and `org.soos.remote.Launcher`).
+fn relative_name(name: &str) -> String {
+    name.strip_prefix(PACKAGE)
+        .map_or_else(|| name.to_string(), str::to_string)
+}
+
+/// `[section]` of a TOML-like file: `key = value` lines (comments dropped).
+fn toml_section(text: &str, section: &str) -> BTreeMap<String, String> {
+    let header = format!("[{section}]");
+    let mut out = BTreeMap::new();
+    let mut inside = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            inside = trimmed == header;
+            continue;
+        }
+        if !inside || trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let (key, value) = trimmed.split_once('=').expect("key = value");
+        out.insert(key.trim().to_string(), value.trim().to_string());
+    }
+    out
+}
+
+/// `name = "value"` inside an inline table.
+fn inline_field(table: &str, name: &str) -> Option<String> {
+    let needle = format!("{name} = \"");
+    let start = table.find(&needle)? + needle.len();
+    let end = table[start..].find('"')? + start;
+    Some(table[start..end].to_string())
+}
+
+/// The brace-balanced body following the first `signature` in `code`.
+fn block_of(code: &str, signature: &str) -> String {
+    let at = code
+        .find(signature)
+        .unwrap_or_else(|| panic!("{signature} not found"));
+    let open = at + code[at..].find('{').expect("a body");
+    let mut depth = 0usize;
+    for (i, c) in code[open..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return code[open + 1..open + i].to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unbalanced body of {signature}");
+}
+
+/// The Kotlin and Java main sources, as `(file name, text)`.
+fn main_sources() -> Vec<(String, String)> {
+    files_under(MAIN_SOURCES)
+        .into_iter()
+        .filter(|p| p.ends_with(".kt") || p.ends_with(".java"))
+        .map(|p| {
+            let text = read(&p);
+            (p, text)
+        })
+        .collect()
+}
+
+/// The Kotlin main source named `file` (one of [`KOTLIN_FILES`]).
+fn kotlin_main(file: &str) -> String {
+    read(&format!("{KOTLIN_MAIN}/{file}"))
+}
+
+// ---------------------------------------------------------------------------------------
+// ATW2: manifest
+// ---------------------------------------------------------------------------------------
+
+/// ATW2 (spec §3.2): exactly `INTERNET`, `POST_NOTIFICATIONS` and `RECEIVE_BOOT_COMPLETED`; no
+/// other permission form and no declared permission.
+#[test]
+fn test_atw2_manifest_permissions_are_exactly_three() {
+    let xml = manifest();
+    let declared: BTreeSet<String> = elements(&xml, "uses-permission")
+        .iter()
+        .map(|(head, _)| attr(head, "android:name").expect("permission name"))
+        .collect();
+    let expected: BTreeSet<String> = PERMISSIONS.iter().map(|p| (*p).to_string()).collect();
+    assert_eq!(declared, expected, "{MANIFEST} permissions");
+    assert_eq!(
+        elements(&xml, "uses-permission").len(),
+        PERMISSIONS.len(),
+        "each permission once"
+    );
+    for forbidden in [
+        "<uses-permission-sdk-23",
+        "<permission ",
+        "<permission-group",
+        "USE_BIOMETRIC",
+        "USE_FINGERPRINT",
+        "USE_CREDENTIALS",
+    ] {
+        assert!(!xml.contains(forbidden), "{MANIFEST} contains {forbidden}");
+    }
+    // The APK check of the build script allows no credential permission any more.
+    let script = read(BUILD_SCRIPT);
+    let start = script
+        .find("readonly ALLOWED_PERMISSIONS=(")
+        .expect("ALLOWED_PERMISSIONS");
+    let block = &script[start..start + script[start..].find("\n)").expect("end of list")];
+    for permission in PERMISSIONS {
+        assert!(
+            block.contains(permission),
+            "{BUILD_SCRIPT} allows {permission}"
+        );
+    }
+    for removed in ["USE_BIOMETRIC", "USE_FINGERPRINT"] {
+        assert!(
+            !block.contains(removed),
+            "{BUILD_SCRIPT} no longer allows {removed} (Credential Manager is gone)"
+        );
+    }
+}
+
+/// ATW2 (spec §3.2): the components are exactly `Launcher` (the launcher activity extending
+/// android-browser-helper's `LauncherActivity`), `LinkActivity` (`soos://pair`, `BROWSABLE`),
+/// one guarded `JobService`, and optionally the library's notification `DelegationService`.
+#[test]
+fn test_atw2_manifest_components_are_the_shell_and_the_heartbeat() {
+    let xml = manifest();
+    let activities = elements(&xml, "activity");
+    let names: BTreeSet<String> = activities
+        .iter()
+        .map(|(head, _)| relative_name(&attr(head, "android:name").expect("activity name")))
+        .collect();
+    assert_eq!(
+        names,
+        BTreeSet::from([".Launcher".to_string(), ".LinkActivity".to_string()]),
+        "{MANIFEST} activities"
+    );
+    for tag in [
+        "receiver",
+        "provider",
+        "activity-alias",
+        "uses-library",
+        "property",
+    ] {
+        assert!(
+            elements(&xml, tag).is_empty(),
+            "{MANIFEST} declares no <{tag}>"
+        );
+    }
+
+    // Launcher: the only MAIN/LAUNCHER entry.
+    let launcher = activities
+        .iter()
+        .find(|(head, _)| attr(head, "android:name").is_some_and(|n| n.ends_with(".Launcher")))
+        .unwrap();
+    assert_eq!(
+        attr(&launcher.0, "android:exported").as_deref(),
+        Some("true")
+    );
+    assert!(launcher.1.contains("android.intent.action.MAIN"));
+    assert!(launcher.1.contains("android.intent.category.LAUNCHER"));
+    assert_eq!(xml.matches("android.intent.category.LAUNCHER").count(), 1);
+    assert!(
+        !launcher.1.contains("android:scheme"),
+        "the launcher claims no link"
+    );
+    let launcher_kt = kotlin_main("Launcher.kt");
+    assert!(
+        launcher_kt.contains(": LauncherActivity()"),
+        "Launcher extends android-browser-helper's LauncherActivity"
+    );
+    assert!(
+        launcher_kt.contains("getLaunchingUrl"),
+        "Launcher overrides getLaunchingUrl with the stored origin"
+    );
+
+    // Services: one guarded job service, plus the optional delegation service.
+    let services = elements(&xml, "service");
+    let mut jobs = 0;
+    for (head, whole) in &services {
+        let name = attr(head, "android:name").expect("service name");
+        if name == DELEGATION_SERVICE {
+            assert!(
+                whole.contains("android.support.customtabs.trusted.TRUSTED_WEB_ACTIVITY_SERVICE"),
+                "the delegation service answers only the TWA service action"
+            );
+            continue;
+        }
+        jobs += 1;
+        assert!(
+            relative_name(&name).starts_with('.'),
+            "{name}: the job service is the app's own class"
+        );
+        assert_eq!(attr(head, "android:exported").as_deref(), Some("false"));
+        assert_eq!(
+            attr(head, "android:permission").as_deref(),
+            Some("android.permission.BIND_JOB_SERVICE"),
+            "only the system scheduler binds the heartbeat job"
+        );
+        assert!(!whole.contains("<intent-filter"), "{name} has no filter");
+    }
+    assert_eq!(jobs, 1, "exactly one heartbeat job service");
+    assert!(
+        services.len() <= 2,
+        "at most the job and delegation services"
+    );
+
+    // Exactly two exported components (the two activities, plus the optional delegation
+    // service).
+    let exported = xml.matches("android:exported=\"true\"").count();
+    let delegation = usize::from(xml.contains(DELEGATION_SERVICE));
+    assert_eq!(exported, 2 + delegation, "exported components");
+
+    // `<queries>` names the Custom Tabs service so the TWA finds Chrome on API 30+.
+    let queries = elements(&xml, "queries");
+    assert_eq!(queries.len(), 1, "one <queries> block");
+    assert!(queries[0].1.contains(CUSTOM_TABS_ACTION));
+}
+
+/// ATW2 / ATW3 (spec §3.1 step 4): `LinkActivity` answers exactly `soos://pair` as a
+/// `BROWSABLE` view intent and claims no https App Link.
+#[test]
+fn test_atw3_link_activity_answers_only_soos_pair() {
+    let xml = manifest();
+    let activities = elements(&xml, "activity");
+    let link = activities
+        .iter()
+        .find(|(head, _)| attr(head, "android:name").is_some_and(|n| n.ends_with(".LinkActivity")))
+        .expect("LinkActivity");
+    assert_eq!(attr(&link.0, "android:exported").as_deref(), Some("true"));
+    let filters = elements(&link.1, "intent-filter");
+    assert_eq!(filters.len(), 1, "one intent filter");
+    let filter = &filters[0].1;
+    for needle in [
+        "android.intent.action.VIEW",
+        "android.intent.category.DEFAULT",
+        "android.intent.category.BROWSABLE",
+        "android:scheme=\"soos\"",
+        "android:host=\"pair\"",
+    ] {
+        assert!(
+            filter.contains(needle),
+            "LinkActivity filter needs {needle}"
+        );
+    }
+    for forbidden in [
+        "android:scheme=\"https\"",
+        "android:scheme=\"http\"",
+        "android:autoVerify",
+        "android:pathPrefix",
+        "android:pathPattern",
+        "android:port",
+    ] {
+        assert!(!xml.contains(forbidden), "{MANIFEST} contains {forbidden}");
+    }
+    assert_eq!(
+        xml.matches("android:scheme=").count(),
+        1,
+        "the soos scheme is the only link the app claims"
+    );
+    // The confirmation screen stores the origin only after the user taps Pair.
+    let link_kt = kotlin_main("LinkActivity.kt");
+    assert!(
+        link_kt.contains("OriginPolicy"),
+        "LinkActivity validates through OriginPolicy"
+    );
+    assert!(exists(&format!("{JVM_TESTS}/OriginPolicyTest.kt")));
+}
+
+/// ATW2 (spec §3.2): no backup, cleartext off, system CAs only.
+#[test]
+fn test_atw2_manifest_hardening() {
+    let xml = manifest();
+    let application = elements(&xml, "application");
+    assert_eq!(application.len(), 1);
+    let head = &application[0].0;
+    assert_eq!(attr(head, "android:allowBackup").as_deref(), Some("false"));
+    assert_eq!(
+        attr(head, "android:usesCleartextTraffic").as_deref(),
+        Some("false")
+    );
+    assert_eq!(
+        attr(head, "android:networkSecurityConfig").as_deref(),
+        Some("@xml/network_security_config")
+    );
+    assert!(
+        !xml.contains("android:debuggable"),
+        "no debuggable flag in the manifest"
+    );
+    let network = strip_xml_comments(&read(NETWORK_CONFIG));
+    assert!(network.contains("cleartextTrafficPermitted=\"false\""));
+    assert!(network.contains("<certificates src=\"system\" />"));
+    assert!(!network.contains("src=\"user\""), "never user-added CAs");
+    assert!(
+        !network.contains("<domain-config"),
+        "no per-domain exception"
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// ATW2: build, dependencies, secrets
+// ---------------------------------------------------------------------------------------
+
+/// ATW2 (spec §3.2): `minSdk` 29, `targetSdk` 36 unchanged, the application id, no Compose.
+#[test]
+fn test_atw2_min_sdk_29_and_application_id() {
+    let gradle = read(APP_GRADLE);
+    let lines: Vec<&str> = gradle.lines().map(str::trim).collect();
+    for expected in [
+        "minSdk = 29",
+        "targetSdk = 36",
+        "applicationId = \"org.soos.remote\"",
+        "namespace = \"org.soos.remote\"",
+    ] {
+        assert!(lines.contains(&expected), "{APP_GRADLE} needs `{expected}`");
+    }
+    assert!(
+        !gradle.contains("compose = true"),
+        "{APP_GRADLE}: no Compose build feature"
+    );
+}
+
+/// ATW2 (spec §3.2, §3.6): the release build type is not debuggable and not minified.
+#[test]
+fn test_atw2_release_build_type_is_not_debuggable() {
+    let gradle = read(APP_GRADLE);
+    let build_types = block_of(&gradle, "buildTypes {");
+    let release = block_of(&build_types, "release {");
+    let lines: Vec<&str> = release.lines().map(str::trim).collect();
+    assert!(
+        lines.contains(&"isDebuggable = false"),
+        "release {{ isDebuggable = false }}: {release}"
+    );
+    assert!(lines.contains(&"isMinifyEnabled = false"), "{release}");
+    assert!(
+        !gradle.contains("isDebuggable = true"),
+        "{APP_GRADLE} never makes a build type debuggable"
+    );
+}
+
+/// ATW2 (spec §3.2): the dependencies are android-browser-helper, `core-ktx` and JUnit, all
+/// exact pins from the catalog; no Compose, Credential Manager, coroutines, WebView, Firebase
+/// or Play Services anywhere, and none of them in the verified transitive set either.
+#[test]
+fn test_atw2_no_forbidden_dependency() {
+    let catalog = read(CATALOG);
+    let versions = toml_section(&catalog, "versions");
+    for (key, value) in &versions {
+        let bare = value.trim_matches('"');
+        assert!(
+            !bare.is_empty() && bare.chars().all(|c| c.is_ascii_digit() || c == '.'),
+            "[versions] {key}: exact numeric version only: {value}"
+        );
+    }
+    let libraries: BTreeSet<String> = toml_section(&catalog, "libraries")
+        .values()
+        .map(|table| {
+            assert!(
+                table.contains("version.ref"),
+                "{table}: pinned in the catalog"
+            );
+            format!(
+                "{}:{}",
+                inline_field(table, "group").expect("group"),
+                inline_field(table, "name").expect("name")
+            )
+        })
+        .collect();
+    let expected: BTreeSet<String> = LIBRARIES.iter().map(|l| (*l).to_string()).collect();
+    assert_eq!(libraries, expected, "{CATALOG} libraries");
+    let plugins: BTreeSet<String> = toml_section(&catalog, "plugins")
+        .values()
+        .map(|table| inline_field(table, "id").expect("plugin id"))
+        .collect();
+    assert_eq!(
+        plugins,
+        BTreeSet::from([
+            "com.android.application".to_string(),
+            "org.jetbrains.kotlin.android".to_string()
+        ]),
+        "{CATALOG} plugins (no Compose compiler plugin)"
+    );
+    let app = read(APP_GRADLE);
+    for line in app.lines().map(str::trim_start).filter(|t| {
+        t.starts_with("implementation(")
+            || t.starts_with("testImplementation(")
+            || t.starts_with("api(")
+    }) {
+        assert!(
+            line.contains("(libs."),
+            "dependencies come from the catalog only: {line}"
+        );
+    }
+    let settings = read(SETTINGS_GRADLE);
+    assert!(settings.contains("RepositoriesMode.FAIL_ON_PROJECT_REPOS"));
+    for forbidden in ["mavenLocal", "jitpack", "maven(\"", "maven {"] {
+        assert!(!settings.contains(forbidden), "settings: {forbidden}");
+    }
+
+    // Nothing in the app tree names a removed or forbidden library.
+    for path in android_files() {
+        if path == METADATA {
+            continue;
+        }
+        let lower = read(&path).to_ascii_lowercase();
+        for forbidden in [
+            "compose",
+            "androidx.credentials",
+            "credentialmanager",
+            "kotlinx-coroutines",
+            "kotlinx.coroutines",
+            "webview",
+            "firebase",
+            "google-services",
+            "play-services",
+            "com.google.android.gms",
+            "crashlytics",
+            "analytics",
+        ] {
+            assert!(!lower.contains(forbidden), "{path} mentions {forbidden}");
+        }
+    }
+    for path in [APP_GRADLE, ROOT_GRADLE] {
+        assert!(
+            !read(path).contains("kotlin.compose"),
+            "{path}: no Compose plugin"
+        );
+    }
+
+    // Dependency verification stays on and never trusts by rule; the verified set holds no
+    // Firebase, Play Services or Credential Manager artifact.
+    let metadata = read(METADATA);
+    assert!(metadata.contains("<verify-metadata>true</verify-metadata>"));
+    for forbidden in [
+        "<trusted-artifacts>",
+        "<trust ",
+        "<trust>",
+        "<ignored-keys>",
+        "group=\"com.google.firebase\"",
+        "group=\"com.google.android.gms\"",
+        "group=\"androidx.credentials\"",
+        "group=\"androidx.compose",
+    ] {
+        assert!(
+            !metadata.contains(forbidden),
+            "{METADATA} contains {forbidden}"
+        );
+    }
+    assert!(
+        !read(GRADLE_PROPERTIES).contains("org.gradle.dependency.verification"),
+        "verification mode is never relaxed"
+    );
+}
+
+/// ATW2 (spec §3.6, D2): no keystore, signing password, Firebase file, SDK path, APK or wrapper
+/// binary under `android/`; the owner signs outside the repository.
+#[test]
+fn test_atw2_no_secret_files_under_android() {
+    for path in android_files() {
+        let name = path.rsplit('/').next().unwrap().to_ascii_lowercase();
+        for suffix in [
+            ".jks",
+            ".keystore",
+            ".p12",
+            ".pfx",
+            ".pem",
+            ".key",
+            ".apk",
+            ".aab",
+            ".jar",
+            ".idsig",
+        ] {
+            assert!(!name.ends_with(suffix), "{path} must not be committed");
+        }
+        for forbidden in [
+            "keystore.properties",
+            "signing.properties",
+            "local.properties",
+            "google-services.json",
+            "gradlew",
+            "gradlew.bat",
+        ] {
+            assert_ne!(name, forbidden, "{path} must not be committed");
+        }
+        let text = read(&path);
+        for needle in [
+            "PRIVATE KEY",
+            "storePassword",
+            "keyPassword",
+            "signingConfigs",
+            "signingConfig =",
+            "sdk.dir",
+        ] {
+            assert!(!text.contains(needle), "{path} contains {needle}");
+        }
+    }
+    let ignore = read(".gitignore");
+    for pattern in [
+        "*.jks",
+        "*.keystore",
+        "*.p12",
+        "keystore.properties",
+        "local.properties",
+        "google-services.json",
+        "*.apk",
+        "*.aab",
+    ] {
+        assert!(
+            ignore.lines().any(|l| l.trim() == pattern),
+            ".gitignore must cover {pattern}"
+        );
+    }
+    let scan = read(SECRET_SCAN);
+    assert!(
+        scan.contains("*.jks|*.keystore|"),
+        "secret_scan rejects keystores"
+    );
+}
+
+/// ATW2 (spec §3.2): at most four Kotlin main sources, named as the spec lists them, under
+/// 400 lines in total; no Java source; the old native packages are gone.
+#[test]
+fn test_atw2_kotlin_sources_are_four_small_files() {
+    let sources = main_sources();
+    assert!(
+        !sources.is_empty() && sources.len() <= KOTLIN_FILES.len(),
+        "1 to {} Kotlin main sources, found {:?}",
+        KOTLIN_FILES.len(),
+        sources.iter().map(|(p, _)| p).collect::<Vec<_>>()
+    );
+    let mut lines = 0;
+    for (path, text) in &sources {
+        let file = Path::new(path)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            KOTLIN_FILES.contains(&file.as_str()),
+            "{path} is not one of {KOTLIN_FILES:?}"
+        );
+        assert_eq!(
+            path,
+            &format!("{KOTLIN_MAIN}/{file}"),
+            "the sources sit in the app package directory"
+        );
+        lines += text.lines().count();
+    }
+    assert!(
+        lines < MAX_KOTLIN_LINES,
+        "Kotlin main sources have {lines} lines (spec: under {MAX_KOTLIN_LINES})"
+    );
+    for file in ["Launcher.kt", "LinkActivity.kt", "Heartbeat.kt"] {
+        assert!(
+            exists(&format!("{KOTLIN_MAIN}/{file}")),
+            "{KOTLIN_MAIN}/{file} exists"
+        );
+    }
+    for (path, text) in &sources {
+        for forbidden in [
+            "android.webkit",
+            "androidx.compose",
+            "androidx.credentials",
+            "kotlinx.coroutines",
+            "Log.d(",
+            "Log.i(",
+            "Log.v(",
+            "println(",
+        ] {
+            assert!(!text.contains(forbidden), "{path} contains {forbidden}");
+        }
+    }
+}
+
+/// ATW4 (spec §3.2 `Heartbeat.kt`): a persisted 15-minute job that skips without notifications
+/// (the validated-network skip is pinned by the JVM tests of `ReachabilityTracker.shouldProbe`),
+/// probes `GET <origin>/api/status` with a 5 s timeout, no redirect and
+/// no cookie; its reachability rule lives in a pure class pinned by JVM tests.
+#[test]
+fn test_atw4_heartbeat_job_shape() {
+    let heartbeat = kotlin_main("Heartbeat.kt");
+    for needle in [
+        "JobService",
+        "setPersisted(true)",
+        "areNotificationsEnabled()",
+        "/api/status",
+        "instanceFollowRedirects = false",
+        "ReachabilityTracker",
+    ] {
+        assert!(heartbeat.contains(needle), "Heartbeat.kt needs {needle}");
+    }
+    assert!(
+        ["900_000", "15 * 60 * 1000", "TimeUnit.MINUTES.toMillis(15)",]
+            .iter()
+            .any(|period| heartbeat.contains(period)),
+        "Heartbeat.kt schedules every 15 minutes"
+    );
+    assert!(
+        heartbeat.contains("5_000") || heartbeat.contains("5000"),
+        "Heartbeat.kt uses a 5 s timeout"
+    );
+    for forbidden in [
+        "Cookie",
+        "CookieManager",
+        "setRequiresCharging",
+        "TrustManager",
+        "HostnameVerifier",
+        "http://",
+    ] {
+        assert!(
+            !heartbeat.contains(forbidden),
+            "Heartbeat.kt must not use {forbidden}"
+        );
+    }
+    assert!(exists(&format!("{JVM_TESTS}/ReachabilityTrackerTest.kt")));
+}
+
+// ---------------------------------------------------------------------------------------
+// ATW5: server side of the shell
+// ---------------------------------------------------------------------------------------
+
+/// ATW5 (spec §3.4): the Digital Asset Links statement uses
+/// `delegate_permission/common.handle_all_urls`, and `get_login_creds` is gone.
+#[test]
+fn test_atw5_asset_links_relation_is_handle_all_urls() {
+    let lib = read(REMOTE_LIB);
+    assert!(
+        lib.contains(
+            "pub const ASSET_LINKS_RELATION: &str = \"delegate_permission/common.handle_all_urls\";"
+        ),
+        "{REMOTE_LIB}: ASSET_LINKS_RELATION is handle_all_urls"
+    );
+    for (path, text) in rust_files(REMOTE_SRC) {
+        assert!(
+            !text.contains("get_login_creds"),
+            "{path} still names get_login_creds"
+        );
+    }
+}
+
+/// ATW5 (spec §3.4): no `android:apk-key-hash` login origin is left in `soos-remote`, and the
+/// `[android]` table carries no Funnel or `rp_id` requirement anywhere (server, GUI, web app).
+#[test]
+fn test_atw5_no_apk_key_hash_origin_left() {
+    for (path, text) in rust_files(REMOTE_SRC) {
+        for forbidden in [
+            "apk-key-hash",
+            "ANDROID_ORIGIN_PREFIX",
+            "WebOrAndroidApp",
+            "ClientOrigin::AndroidApp",
+            "androidPackageName",
+            "AndroidRequiresFunnel",
+            "AndroidRequiresRpId",
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "{path} still contains {forbidden}"
+            );
+        }
+    }
+    for (path, text) in rust_files(GUI_SRC) {
+        for forbidden in [
+            "FunnelRequiredByAndroid",
+            "FUNNEL_ANDROID_NOTE",
+            "requires allow_funnel = true for the Android app",
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "{path} still contains {forbidden}"
+            );
+        }
+    }
+    let app = read(APP_JS);
+    assert!(
+        !app.contains("[android]"),
+        "{APP_JS}: the tour no longer asks to remove the [android] table"
+    );
+    assert!(!app.contains("apk-key-hash"));
+}
+
+// ---------------------------------------------------------------------------------------
+// ATW3: web app side of the pairing
+// ---------------------------------------------------------------------------------------
+
+/// ATW3 (spec §3.1 steps 2 and 3, §3.6): `app.js` names the stable APK download of the latest
+/// release (the fallback of the intent link, read by the Playwright bench through `appText`),
+/// the fixed link and hint texts, the package of the intent and `history.replaceState`; the
+/// intent link carries no code (the bench `pairing.spec.mjs` pins the exact `href`).
+#[test]
+fn test_atw3_app_js_pairing_constants() {
+    let app = read(APP_JS);
+    for needle in [
+        "const ANDROID_APK_URL = \"https://github.com/soos-security/soos/releases/latest/download/soos-android.apk\";",
+        "Open in the soos app",
+        "Connect Tailscale on this phone, then scan again",
+        "intent://pair?origin=",
+        "#Intent;scheme=soos;package=org.soos.remote;S.browser_fallback_url=",
+        "history.replaceState(",
+        "#enroll=",
+    ] {
+        assert!(app.contains(needle), "{APP_JS} needs {needle}");
+    }
+    assert_eq!(
+        app.matches("intent://").count(),
+        1,
+        "one intent link builder"
+    );
+    assert!(
+        exists("tests/browser/specs/pairing.spec.mjs"),
+        "the bench pins the #enroll= landing"
+    );
+}

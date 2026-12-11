@@ -323,6 +323,13 @@ pub const ANDROID_ORIGIN_PREFIX: &str = "android:apk-key-hash:";
 pub const ASSET_LINKS_RELATION: &str = "delegate_permission/common.get_login_creds";
 /// Upper bound of the generated `assetlinks.json` body.
 pub const MAX_ASSET_LINKS_BYTES: usize = 1024;
+/// Application id of the soos Android app (the built-in `[android] package`; ADR 2026-12-11
+/// "Android App as a Trusted Web Activity Shell With a One-QR Install", GitHub #735).
+pub const ANDROID_APP_PACKAGE: &str = "org.soos.remote";
+/// SHA-256 of the owner's release signing certificate, the built-in
+/// `[android] sha256_cert_fingerprints` entry (ADR 2026-12-11). Placeholder until PR 4 of
+/// GitHub #735 sets the dedicated release key.
+pub const BUILT_IN_ANDROID_CERT_FINGERPRINT: [u8; 32] = [0; 32];
 
 /// Longest lingering close (ms) of a refused Funnel request or of a refusal before the
 /// request is classified (head errors, `421`, classification `403`): class permits are

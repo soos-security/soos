@@ -863,15 +863,24 @@ fn test_rdm_companion_wording_helpers() {
 
 /// Needles the security section must contain so a reader can turn a key off in `remote.toml`
 /// without `soos-remote` refusing the file (`crates/remote/src/config.rs`: `PushRequiresAlerts`,
-/// `OfflineRequiresPush`, `CameraFunnelRequiresCameraView`, `CameraFunnelRequiresFunnel`,
-/// `AndroidRequiresFunnel`, exit 78).
-const COMPANION_DEPENDENCY_NEEDLES: [&str; 6] = [
+/// `OfflineRequiresPush`, `CameraFunnelRequiresCameraView`, `CameraFunnelRequiresFunnel`, exit
+/// 78). `[android]` is no longer one of them: it is an optional override of the built-in app
+/// fingerprint without a Funnel requirement (ADR 2026-12-11, GitHub #735; contract migration
+/// of PR 2, matrix ATW5).
+const COMPANION_DEPENDENCY_NEEDLES: [&str; 5] = [
     "exit 78",
     "password_alerts",
     "push_notifications",
     "offline_alerts",
     "camera_view_funnel",
-    "[android]",
+];
+
+/// Claims of the retired `[android]` Funnel requirement the README must no longer make
+/// (ADR 2026-12-11, GitHub #735, matrix ATW5).
+const RETIRED_ANDROID_FUNNEL_CLAIMS: [&str; 3] = [
+    "an `[android]` table needs",
+    "only once the `[android]` table",
+    "does not turn Internet access (`allow_funnel`) off",
 ];
 
 /// Whether a unit says every companion key can be turned off in `remote.toml` on its own,
@@ -914,6 +923,13 @@ fn test_rdm_companion_opt_out_names_dependent_keys() {
         assert!(
             security.contains(needle),
             "the README security section must mention `{needle}` when it explains remote.toml opt-outs"
+        );
+    }
+    let flat = readme.split_whitespace().collect::<Vec<_>>().join(" ");
+    for claim in RETIRED_ANDROID_FUNNEL_CLAIMS {
+        assert!(
+            !flat.contains(claim),
+            "README.md must not say `{claim}`: `[android]` no longer requires Funnel (ADR 2026-12-11)"
         );
     }
 }
