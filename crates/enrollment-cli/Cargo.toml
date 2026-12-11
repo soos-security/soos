@@ -34,6 +34,8 @@ soos-evidence-store = { workspace = true }
 soos-camera-v4l = { workspace = true }
 soos-inference-ort = { workspace = true }
 soos-vision = { workspace = true }
+# GitHub #525: the shared `[pipeline.thresholds]` parser of soos-daemon.
+soos-policy = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

@@ -43,6 +43,9 @@ use crate::audit::{emit, invoker_uid, AuditSink, TemplateAuditOp, TemplateAuditR
 use crate::error::EnrollmentCliError;
 use crate::html_report::{base64_encode, generate_html_report};
 use crate::quality::{select_best_frame, CandidateEvaluation};
+use crate::thresholds::{
+    enrollment_pipeline_config, enrollment_thresholds_from_read, ThresholdSource,
+};
 
 /// Default master key path for biometric encryption.
 pub const DEFAULT_KEY_PATH: &str = "/var/lib/soos/master.key";
@@ -207,13 +210,25 @@ pub fn resolve_camera_device_from_config_reported(
     config_path: Option<&Path>,
     enumerator: &dyn soos_camera_v4l::CameraEnumerator,
 ) -> CameraDeviceChoice {
+    let read = config_path
+        .map(read_camera_settings_with_notes)
+        .unwrap_or_default();
+    resolve_camera_device_from_settings(cli_device, read, enumerator)
+}
+
+/// The device choice of [`resolve_camera_device_from_config_reported`] from settings already
+/// read, so a caller that reads `daemon.toml` once (GitHub #525) resolves the camera from
+/// that same read.
+fn resolve_camera_device_from_settings(
+    cli_device: Option<PathBuf>,
+    read: CameraSettingsRead,
+    enumerator: &dyn soos_camera_v4l::CameraEnumerator,
+) -> CameraDeviceChoice {
     let CameraSettingsRead {
         settings,
         notes,
         allow_virtual_camera,
-    } = config_path
-        .map(read_camera_settings_with_notes)
-        .unwrap_or_default();
+    } = read;
 
     let explicit = cli_device
         .filter(|p| !soos_camera_v4l::is_auto_camera_device(p))
@@ -269,10 +284,24 @@ struct CameraSettingsRead {
 
 /// Reads the camera settings through the shared reader and turns its outcome into notes.
 fn read_camera_settings_with_notes(path: &Path) -> CameraSettingsRead {
+    camera_settings_from(
+        path,
+        soos_camera_v4l::daemon_config::read_daemon_camera_config(path),
+    )
+}
+
+/// Turns the outcome of one camera-settings read of `path` into settings and notes.
+fn camera_settings_from(
+    path: &Path,
+    outcome: Result<
+        soos_camera_v4l::daemon_config::DaemonCameraConfig,
+        soos_camera_v4l::daemon_config::DaemonConfigError,
+    >,
+) -> CameraSettingsRead {
     // Same sanitizer as the `soos-admin camera list` note: control characters and
     // bidirectional overrides in the operator-supplied path become `?` (GitHub #289).
     let shown = soos_camera_v4l::diagnostics::sanitize_display_text(&path.to_string_lossy());
-    match soos_camera_v4l::daemon_config::read_daemon_camera_config(path) {
+    match outcome {
         Ok(config) => {
             let notes = config
                 .warnings()
@@ -327,6 +356,12 @@ pub struct EnrollmentSummary {
     /// `true` when the target user already has a template that confirming will replace
     /// (GitHub #233): the confirmation prompt must say so.
     pub already_enrolled: bool,
+    /// Cosine match threshold of the pipeline that captured the template (GitHub #525).
+    pub match_threshold: f32,
+    /// PAD liveness threshold the selected frame passed (GitHub #525).
+    pub pad_threshold: f32,
+    /// Where these thresholds come from (GitHub #525).
+    pub threshold_source: ThresholdSource,
 }
 
 /// Outcome of a successfully completed enrollment.
@@ -366,6 +401,8 @@ pub struct DiagnosticVerificationReport {
     pub pad_score: Option<f32>,
     /// Effective PAD threshold applied to the frame modality, when PAD ran (GitHub #236).
     pub pad_threshold: Option<f32>,
+    /// Where `match_threshold` and the PAD threshold come from (GitHub #525).
+    pub threshold_source: ThresholdSource,
     pub latency: LatencyBreakdown,
 }
 
@@ -768,6 +805,8 @@ pub struct EnrollmentService {
     mock_backends: bool,
     /// Where the audit record of each template write goes (GitHub #500).
     audit: AuditSink,
+    /// Where the pipeline thresholds come from, for the summary and report (GitHub #525).
+    threshold_source: ThresholdSource,
 }
 
 impl EnrollmentService {
@@ -787,6 +826,7 @@ impl EnrollmentService {
             require_account: false,
             mock_backends: false,
             audit: AuditSink::Disabled,
+            threshold_source: ThresholdSource::Caller,
         }
     }
 
@@ -801,6 +841,7 @@ impl EnrollmentService {
             require_account: false,
             mock_backends: false,
             audit: AuditSink::Disabled,
+            threshold_source: ThresholdSource::Caller,
         }
     }
 
@@ -834,6 +875,14 @@ impl EnrollmentService {
     #[must_use]
     pub fn with_audit_sink(mut self, sink: AuditSink) -> Self {
         self.audit = sink;
+        self
+    }
+
+    /// Records where the thresholds of the pipeline come from (GitHub #525); the enrollment
+    /// summary and the verification report print it. Defaults to [`ThresholdSource::Caller`].
+    #[must_use]
+    pub fn with_threshold_source(mut self, source: ThresholdSource) -> Self {
+        self.threshold_source = source;
         self
     }
 
@@ -1088,6 +1137,9 @@ impl EnrollmentService {
             model_overridden: model_id != MODEL_ID_EMBEDDING
                 || args.model_version != EMBEDDING_MODEL_VERSION,
             already_enrolled,
+            match_threshold: pipeline.config().match_threshold,
+            pad_threshold: pipeline.config().pad_threshold,
+            threshold_source: self.threshold_source.clone(),
         };
 
         // `--yes` is the explicit consent to replace an existing template; otherwise the
@@ -1213,6 +1265,7 @@ impl EnrollmentService {
                     verdict,
                     match_score: score,
                     match_threshold: threshold,
+                    threshold_source: self.threshold_source.clone(),
                     face_count: 1,
                     pad_result: "PASSED".to_string(),
                     pad_score: Some(output.pad_result.score),
@@ -1232,6 +1285,7 @@ impl EnrollmentService {
                     verdict: Verdict::Deny,
                     match_score: 0.0,
                     match_threshold: threshold,
+                    threshold_source: self.threshold_source.clone(),
                     face_count: 0,
                     pad_result: "NO_FACE".to_string(),
                     pad_score: None,
@@ -1251,6 +1305,7 @@ impl EnrollmentService {
                     verdict: Verdict::Deny,
                     match_score: 0.0,
                     match_threshold: threshold,
+                    threshold_source: self.threshold_source.clone(),
                     face_count: count,
                     pad_result: "MULTIPLE_FACES".to_string(),
                     pad_score: None,
@@ -1270,6 +1325,7 @@ impl EnrollmentService {
                     verdict: Verdict::Deny,
                     match_score: 0.0,
                     match_threshold: threshold,
+                    threshold_source: self.threshold_source.clone(),
                     face_count: 1,
                     pad_result: format!("LOW_CONFIDENCE({confidence:.2})"),
                     pad_score: None,
@@ -1294,6 +1350,7 @@ impl EnrollmentService {
                     verdict: Verdict::Deny,
                     match_score: 0.0,
                     match_threshold: threshold,
+                    threshold_source: self.threshold_source.clone(),
                     face_count: 1,
                     pad_result: format!("SPOOF(score={score:.3}, threshold={applied:.2})"),
                     pad_score: Some(score),
@@ -1314,6 +1371,7 @@ impl EnrollmentService {
                     verdict: Verdict::Deny,
                     match_score: 0.0,
                     match_threshold: threshold,
+                    threshold_source: self.threshold_source.clone(),
                     face_count: 1,
                     pad_result: format!("IR_GATE_REJECTED({reason})"),
                     pad_score: None,
@@ -1338,6 +1396,7 @@ impl EnrollmentService {
                     verdict: Verdict::Deny,
                     match_score: 0.0,
                     match_threshold: threshold,
+                    threshold_source: self.threshold_source.clone(),
                     face_count: 1,
                     pad_result: format!(
                         "FACE_TOO_SMALL(width={width_px:.1}px, min={min_width_px:.1}px)"
@@ -1362,6 +1421,7 @@ impl EnrollmentService {
                     verdict: Verdict::Deny,
                     match_score: 0.0,
                     match_threshold: threshold,
+                    threshold_source: self.threshold_source.clone(),
                     face_count: 1,
                     pad_result: format!(
                         "FACE_BLURRED(sharpness={sharpness:.1}, min={min_sharpness:.1})"
@@ -2243,13 +2303,27 @@ pub fn build_full_service_with_notes(
         .unwrap_or_else(|| PathBuf::from(DEFAULT_BIOMETRICS_DIR));
     let bio_dir = validate_fhs_path(&raw_bio_dir)?;
 
-    let choice = resolve_camera_device_from_config_reported(
+    // GitHub #525: one bounded read of daemon.toml gives both the camera settings and the
+    // `[pipeline.thresholds]` the daemon authenticates with.
+    let config_text = soos_camera_v4l::daemon_config::read_daemon_config_text(config_path);
+    let camera_settings = camera_settings_from(
+        config_path,
+        config_text
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|text| soos_camera_v4l::daemon_config::parse_daemon_camera_config(text)),
+    );
+    let choice = resolve_camera_device_from_settings(
         cli.camera_device.clone(),
-        Some(config_path),
+        camera_settings,
         &soos_camera_v4l::SystemCameraEnumerator::default(),
     );
     report_notes(&choice.notes);
     let device_path = validate_camera_device_path(&choice.path)?;
+    // Fail closed before the key, the store, the models and the camera: thresholds that
+    // soos-daemon would refuse are never replaced by the defaults (GitHub #525).
+    let applied = enrollment_thresholds_from_read(config_path, &config_text)?;
+    let pipeline_config = enrollment_pipeline_config(&applied.thresholds);
 
     let raw_models_dir = cli
         .models_dir
@@ -2282,7 +2356,6 @@ pub fn build_full_service_with_notes(
         let detector = Arc::new(MockFaceDetector::new_centered_face(640, 480, 0.95));
         let pad = Arc::new(MockPadDetector::new_live());
         let extractor = Arc::new(MockEmbeddingExtractor::new(IMPORT_EMBEDDING_DIM));
-        let pipeline_config = VisionPipelineConfig::default();
         let pipeline = Arc::new(VisionPipeline::new(
             detector,
             pad,
@@ -2293,7 +2366,7 @@ pub fn build_full_service_with_notes(
     } else {
         let camera_config = enrollment_camera_config(device_path, choice.allow_virtual_camera);
         let camera: Arc<dyn CameraManager> = Arc::new(V4lCameraManager::spawn(camera_config)?);
-        (camera, build_real_pipeline(models_dir)?)
+        (camera, build_real_pipeline(models_dir, pipeline_config)?)
     };
 
     // GitHub #499 / #524 / #500: production services bind templates to an existing account
@@ -2302,11 +2375,15 @@ pub fn build_full_service_with_notes(
     Ok(EnrollmentService::new(store, camera, pipeline, true)
         .with_required_account(!cli.mock)
         .with_mock_backends(cli.mock)
-        .with_audit_sink(AuditSink::system()))
+        .with_audit_sink(AuditSink::system())
+        .with_threshold_source(applied.source))
 }
 
 /// Vision pipeline of a real (non-mock) `soos-enroll` service, from the attested models.
-fn build_real_pipeline(models_dir: PathBuf) -> Result<Arc<VisionPipeline>, EnrollmentCliError> {
+fn build_real_pipeline(
+    models_dir: PathBuf,
+    pipeline_config: VisionPipelineConfig,
+) -> Result<Arc<VisionPipeline>, EnrollmentCliError> {
     let mut registry = ModelRegistry::new(RegistryConfig::new(models_dir))?;
     // Compiled model hashes only (GitHub #555), before any model read.
     registry.verify_pinned()?;
@@ -2316,9 +2393,9 @@ fn build_real_pipeline(models_dir: PathBuf) -> Result<Arc<VisionPipeline>, Enrol
     let pad_session = registry.get_or_load_session(MODEL_ID_PAD)?;
     let emb_session = registry.get_or_load_session(MODEL_ID_EMBEDDING)?;
 
-    // Enrollment captures templates under exactly the authentication thresholds
-    // (GitHub #251, #215): every value comes from the shared `VisionPipelineConfig`.
-    let pipeline_config = VisionPipelineConfig::default();
+    // The match and PAD thresholds are those soos-daemon applies (`[pipeline.thresholds]`
+    // of daemon.toml or the built-in defaults, GitHub #525); every other value is the shared
+    // `VisionPipelineConfig` default (GitHub #251, #215).
     let detector = Arc::new(OrtScrfdDetector::new(
         det_session,
         pipeline_config.min_face_confidence,

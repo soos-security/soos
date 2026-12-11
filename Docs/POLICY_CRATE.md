@@ -89,6 +89,15 @@ no override flag). `ThresholdConfig::new_raw` performs no validation and is neve
 
 ---
 
+### Shared `[pipeline.thresholds]` Parser (GitHub #525, ENRL-02)
+
+`threshold_file.rs` holds the one parser of the operator section `[pipeline.thresholds]` of `daemon.toml`, used by `soos-daemon` and `soos-enroll`:
+
+- `ThresholdConfigFile` (serde, optional `match_threshold` / `pad_threshold`) and `ThresholdConfigFile::apply_with_security_floor(base)`: the present keys are merged over `base` and validated with `build_with_security_floor`. `soos-daemon` deserializes it inside its own configuration structs.
+- `pipeline_thresholds_from_toml(text)`: parses a string, performs no I/O. `Ok(None)` when the section is absent (the defaults apply), `Ok(Some(config))` when it is present, and a `ThresholdFileError` (`Malformed`, `PipelineNotATable`, `ThresholdsMistyped`, `Invalid(PolicyError)`) otherwise; callers fail closed. Error texts name the section and the key, never a line of the file. Other keys of the file are not looked at, and unknown keys of the section are ignored as the daemon has always ignored them.
+
+The crate depends on `serde` and `toml` for this parser; both are portable, so the crate stays in the macOS portable set.
+
 ## 4. Deterministic Per-UID Rate Limiting (`RateLimiter`)
 
 Implements a sliding-window rate limiter tracking requests per target UID.

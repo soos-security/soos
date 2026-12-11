@@ -4392,3 +4392,8 @@ mod intruder_alarm_contract;
 /// and the ADR (GitHub #669; spec AI/architect_spec_build_perf.md; rows BP1-BP8).
 #[cfg(all(test, unix))]
 mod build_perf_contract;
+
+/// `soos-enroll` applies the `daemon.toml` `[pipeline.thresholds]` through the shared
+/// `soos-policy` parser (GitHub #525, ENRL-02; ADR 2026-12-11; matrix ETH21-ETH23).
+#[cfg(test)]
+mod enroll_thresholds_contract;
