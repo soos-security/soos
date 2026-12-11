@@ -34,6 +34,35 @@ pub const DEFAULT_CAMERA_WAKE_WAIT_MS: u64 = 1000;
 /// Poll interval of the camera wake wait (formerly the literal 15 ms).
 pub const CAMERA_WAKE_POLL_MS: u64 = 15;
 
+/// Largest excess of `CLOCK_BOOTTIME` elapsed time over `CLOCK_MONOTONIC` elapsed time
+/// tolerated inside one consensus run (GitHub #532, review finding G203-01).
+///
+/// Both clocks advance together while the system runs; only a suspend makes the boot clock
+/// run ahead. The tolerance absorbs the scheduling jitter between the two clock reads; a real
+/// suspend is never shorter than it.
+pub const MAX_SUSPEND_GAP_NS: u64 = 50_000_000;
+
+/// Whether a system suspend happened between the start readings (`mono_start_ns`,
+/// `boot_start_ns`) and the current readings (`mono_now_ns`, `boot_now_ns`): the boot clock
+/// (suspend included) advanced more than the monotonic clock (suspend excluded) by more than
+/// [`MAX_SUSPEND_GAP_NS`] (GitHub #532).
+///
+/// A boot clock that went backwards is reported as a suspend (fail closed). A monotonic clock
+/// ahead of the boot clock is never one.
+#[must_use]
+pub const fn suspend_gap_exceeded(
+    mono_start_ns: u64,
+    boot_start_ns: u64,
+    mono_now_ns: u64,
+    boot_now_ns: u64,
+) -> bool {
+    let Some(boot_elapsed) = boot_now_ns.checked_sub(boot_start_ns) else {
+        return true;
+    };
+    let mono_elapsed = mono_now_ns.saturating_sub(mono_start_ns);
+    boot_elapsed.saturating_sub(mono_elapsed) > MAX_SUSPEND_GAP_NS
+}
+
 /// Everything one consensus run reads; borrowed, nothing owned.
 pub struct ConsensusContext<'a> {
     /// Shared camera manager (only `latest_frame` is used here).
@@ -46,6 +75,9 @@ pub struct ConsensusContext<'a> {
     pub thresholds: ThresholdConfig,
     /// Monotonic clock of the caller.
     pub clock: fn() -> Result<u64, DaemonError>,
+    /// Boot clock of the caller (`CLOCK_BOOTTIME` in production, suspend included): read with
+    /// `clock` to finalize a run that a system suspend interrupted (GitHub #532).
+    pub boot_clock: fn() -> Result<u64, DaemonError>,
     /// Who runs the consensus.
     pub priority: InferencePriority,
     /// Target UID, for log lines only.
@@ -125,19 +157,72 @@ pub async fn wake_camera(camera: &Arc<dyn CameraManager>, max_wake: Duration) ->
 }
 
 /// Builds the `Decided` outcome from the aggregator state.
+///
+/// `suspended` (GitHub #532): a run that a system suspend interrupted never reports `Allow`
+/// (it is finalized as `Pending` before such a capture is recorded; this is the backstop).
 fn decided(
     aggregator: &PadAggregator,
     last_capture_stale: bool,
     spoof_capture: Option<Arc<Frame>>,
     absence_streak: u32,
+    suspended: bool,
 ) -> ConsensusRun {
+    let decision = match aggregator.decision() {
+        ConsensusDecision::Allow if suspended => ConsensusDecision::Pending(None),
+        decision => decision,
+    };
     ConsensusRun::Decided {
-        decision: aggregator.decision(),
+        decision,
         frames_evaluated: usize::try_from(aggregator.frames_evaluated()).unwrap_or(usize::MAX),
         consecutive_passing: aggregator.consecutive_passing(),
         last_capture_stale,
         spoof_capture,
         absence_streak,
+    }
+}
+
+/// Start readings of both clocks of one consensus run (GitHub #532).
+struct SuspendGuard {
+    mono_start_ns: u64,
+    boot_start_ns: u64,
+}
+
+impl SuspendGuard {
+    /// Reads both clocks, monotonic first, then boot ([`Self::suspended`] reads them in the
+    /// opposite order). A delay between two reads (preemption on a loaded host) then always
+    /// counts as monotonic time rather than boot time, so it shrinks the measured gap and can
+    /// never fake a suspend. It opens no bypass: a suspend that lands between the two reads
+    /// of [`Self::suspended`] happened after the inference was recorded, like one right after
+    /// the check.
+    fn start(ctx: &ConsensusContext<'_>) -> Result<Self, DaemonError> {
+        let mono_start_ns = (ctx.clock)()?;
+        let boot_start_ns = (ctx.boot_clock)()?;
+        Ok(Self {
+            mono_start_ns,
+            boot_start_ns,
+        })
+    }
+
+    /// Whether a system suspend happened since [`Self::start`]. Reads the boot clock first,
+    /// then the monotonic clock (see [`Self::start`]).
+    fn suspended(&self, ctx: &ConsensusContext<'_>) -> Result<bool, DaemonError> {
+        let boot_now_ns = (ctx.boot_clock)()?;
+        let mono_now_ns = (ctx.clock)()?;
+        Ok(suspend_gap_exceeded(
+            self.mono_start_ns,
+            self.boot_start_ns,
+            mono_now_ns,
+            boot_now_ns,
+        ))
+    }
+}
+
+/// `Aborted` for a clock that could not be read (the error is reported after the response).
+fn clock_aborted(err: DaemonError) -> ConsensusRun {
+    ConsensusRun::Aborted {
+        verdict: Verdict::Unavailable,
+        reason: ReasonClass::InternalError,
+        completion_error: Some(err),
     }
 }
 
@@ -157,6 +242,14 @@ const fn aborted(verdict: Verdict, reason: ReasonClass) -> ConsensusRun {
 /// interactive request is registered, and acquires the slot only through
 /// [`InferenceGate::try_acquire_background`] (a busy slot is polled again after
 /// `FRAME_POLL_INTERVAL_MS`, never waited for).
+///
+/// Suspend (GitHub #532): `CLOCK_MONOTONIC` and the `Instant` bound of `deadline` stop during
+/// a system suspend, so a run frozen part-way would keep its budget after resume and could
+/// record its final pass on a pre-suspend image. Both clocks are read when the run starts; at
+/// the top of every iteration and after every inference returns (before its capture is
+/// recorded, hence before any `Allow`), a boot clock ahead of the monotonic clock by more than
+/// [`MAX_SUSPEND_GAP_NS`] finalizes the run as `Pending` (fail closed). A clock read failure
+/// aborts it (`Unavailable` / `InternalError`).
 #[allow(
     clippy::too_many_lines,
     reason = "verbatim extraction of the dispatcher consensus loop (GitHub #323)"
@@ -180,19 +273,40 @@ pub async fn run_face_consensus(
     // usable-scene captures.
     let mut absence_run: u32 = 0;
     let mut absence_streak: u32 = 0;
+    // GitHub #532: a system suspend during the run finalizes it as `Pending`.
+    let suspend_guard = match SuspendGuard::start(ctx) {
+        Ok(guard) => guard,
+        Err(err) => {
+            warn!(error = %err, "Clock query failed starting the consensus run");
+            return clock_aborted(err);
+        }
+    };
+    let mut suspended = false;
 
     loop {
         let cur_ns = match (ctx.clock)() {
             Ok(ns) => ns,
             Err(err) => {
                 warn!(error = %err, "Monotonic clock query failed checking loop deadline");
-                return ConsensusRun::Aborted {
-                    verdict: Verdict::Unavailable,
-                    reason: ReasonClass::InternalError,
-                    completion_error: Some(err),
-                };
+                return clock_aborted(err);
             }
         };
+
+        match suspend_guard.suspended(ctx) {
+            Ok(false) => {}
+            Ok(true) => {
+                warn!(
+                    uid = ctx.uid,
+                    "System suspend detected during the consensus; finalizing without Allow"
+                );
+                suspended = true;
+                break;
+            }
+            Err(err) => {
+                warn!(error = %err, "Clock query failed checking for a system suspend");
+                return clock_aborted(err);
+            }
+        }
 
         if deadline.remaining(cur_ns).is_zero() {
             break;
@@ -294,6 +408,24 @@ pub async fn run_face_consensus(
                                 return aborted(Verdict::Unavailable, ReasonClass::InternalError);
                             }
                         };
+
+                        // GitHub #532: an inference in flight at suspend finishes after resume
+                        // on a pre-suspend image; never record it (no pass, no Allow).
+                        match suspend_guard.suspended(ctx) {
+                            Ok(false) => {}
+                            Ok(true) => {
+                                warn!(
+                                    uid = ctx.uid,
+                                    "System suspend detected during an inference; finalizing without Allow"
+                                );
+                                suspended = true;
+                                break;
+                            }
+                            Err(err) => {
+                                warn!(error = %err, "Clock query failed checking for a system suspend");
+                                return clock_aborted(err);
+                            }
+                        }
 
                         // GitHub #516: a zero-face capture proves an empty room only when the
                         // sensor could have seen a face (neither dark, blown out nor flat).
@@ -426,5 +558,6 @@ pub async fn run_face_consensus(
         last_capture_stale,
         spoof_capture,
         absence_streak,
+        suspended,
     )
 }

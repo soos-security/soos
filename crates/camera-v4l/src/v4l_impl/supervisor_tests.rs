@@ -386,6 +386,8 @@ impl CaptureSource for FakeStream<'_> {
         let meta = BufferMeta {
             bytesused: u32::try_from(self.frame_len).unwrap(),
             error_flag: false,
+            timestamp_ns: None,
+            sequence: 0,
         };
         Ok((self.buffer.as_slice(), meta))
     }

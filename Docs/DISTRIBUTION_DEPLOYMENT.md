@@ -96,6 +96,21 @@ A face match ends the auth phase (`success=done` / `success=end` on Fedora and D
 
 Use the password for these accounts and features; the profiles that enable `with-systemd-homed`, `with-ecryptfs` or `with-pam-gnome-keyring` keep working, only without the face shortcut for that secret.
 
+### `scripts/setup.sh` reports an activated stack (GitHub #623)
+
+`scripts/setup.sh` never activates PAM and never edits a stack file. It reads, through the
+bounded read-only parser `scripts/pam_stack_probe.sh`, the shared auth stack of the family
+(`system-auth` on Arch, `common-auth` on Debian and Ubuntu, `system-auth`, `password-auth` and
+their authselect-managed copies on Fedora) and the GDM service file `gdm-password` that
+`soos-admin gdm enable` edits (section 2.1). When the owner already activated `pam_soos.so` by
+following this page, setup prints `PAM: active in <file>` in its detection block and summary,
+and its enrollment plan line says that a new template takes effect immediately for every
+service that includes that stack: a face enrolled by that run opens `sudo`, `su` and the other
+callers at once. Commented-out lines and the password-failure notification rule alone do not
+count. When only `gdm-password` calls `pam_soos.so`, setup says
+`active for the GDM login only` and that a new template is accepted at the GDM password
+prompt. Other per-service files are not read: `soos-admin pam check` reports them. Details: `Docs/PACKAGING_AND_PROVISIONING.md` "PAM stack probe".
+
 ### 2.1 GDM Login Integration (`soos-admin gdm`)
 
 GDM authenticates through its own service file, `/etc/pam.d/gdm-password`, with a longer

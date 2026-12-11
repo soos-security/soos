@@ -979,6 +979,7 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
                 inference: &self.inference,
                 thresholds,
                 clock: self.clock_fn,
+                boot_clock: self.boot_clock_fn,
                 priority: InferencePriority::Background,
                 uid,
             };

@@ -539,6 +539,7 @@ impl Harness {
         for rel in [
             "scripts/setup.sh",
             "scripts/check_build_deps.sh",
+            "scripts/pam_stack_probe.sh",
             "scripts/provision_master_key.sh",
             "packaging/soos-daemon.service",
             "packaging/soos-remote.service",

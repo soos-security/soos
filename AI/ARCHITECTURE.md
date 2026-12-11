@@ -95,6 +95,8 @@ The daemon starts as a systemd service before login prompts, loads and validates
 
 **Multi-frame consensus (GitHub #147).** The `Allow` row is never satisfied by a single capture. The daemon evaluates successive distinct camera captures within the decision budget and feeds them to the zero-I/O `soos_policy::PadAggregator`: `Allow` requires `k = 3` consecutive captures (window `n = 5`) that are live at or above the PAD threshold and match at or above the cosine threshold, and any capture classified as a spoof vetoes `Allow` for the whole request. A request whose budget expires before consensus returns `Unavailable`/`Timeout`.
 
+**Suspend during the consensus (GitHub #532).** A run reads `CLOCK_MONOTONIC` and `CLOCK_BOOTTIME` when it starts, then again at the top of every iteration and after every inference, before the capture is recorded. If the boot clock moved ahead of the monotonic clock by more than `MAX_SUSPEND_GAP_NS` (50 ms), a system suspend happened during the run: it ends as `Pending` and never returns `Allow`, for PAM `Auth` and presence alike (ADR 2026-12-10 "A Face Consensus Interrupted by a System Suspend Never Returns `Allow`").
+
 ---
 
 ## 4. IPC Architecture (PAM ↔ Daemon)

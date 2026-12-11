@@ -565,6 +565,7 @@ impl Harness {
         let mut copied = vec![
             "scripts/setup.sh".to_string(),
             "scripts/check_build_deps.sh".to_string(),
+            "scripts/pam_stack_probe.sh".to_string(),
             "scripts/provision_master_key.sh".to_string(),
             "packaging/soos-daemon.service".to_string(),
             "packaging/pam/arch/system-auth.snippet".to_string(),

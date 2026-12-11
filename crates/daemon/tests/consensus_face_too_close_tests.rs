@@ -163,6 +163,7 @@ async fn test_g202_01_close_up_face_never_allows_and_never_arms_the_backoff() {
         inference: &gate,
         thresholds: ThresholdConfig::default(),
         clock: current_monotonic_nanos,
+        boot_clock: soos_daemon::pipeline::current_boot_nanos,
         priority: InferencePriority::Interactive,
         uid: 1000,
     };

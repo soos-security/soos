@@ -1,9 +1,9 @@
 //! Production V4L2 MMAP camera manager implementation.
 
 use crate::capture::{
-    apply_frame_rate, dqbuf_poll_timeout, run_capture_loop, validate_deep_grey_format,
-    validate_negotiated_format, BufferMeta, CaptureSource, StreamExit, StreamSettings,
-    StreamTargets,
+    apply_frame_rate, buffer_timestamp_ns, dqbuf_poll_timeout, run_capture_loop,
+    validate_deep_grey_format, validate_negotiated_format, BufferMeta, CaptureSource, StreamExit,
+    StreamSettings, StreamTargets,
 };
 use crate::config::CameraConfig;
 use crate::deep_grey::{delivered_formats, select_wire_format, DeepGreyFormat};
@@ -1185,11 +1185,24 @@ impl CaptureSource for V4lCaptureSource<'_> {
 
     fn next_buffer(&mut self) -> std::io::Result<(&[u8], BufferMeta)> {
         let (buf, meta) = CaptureStream::next(&mut self.stream)?;
+        // GitHub #503: keep the driver capture time (trusted only on CLOCK_MONOTONIC) and the
+        // driver sequence. A negative `timeval` field is invalid and leaves the stamp untrusted.
+        #[allow(
+            clippy::useless_conversion,
+            reason = "time_t is i32 on 32-bit targets and i64 on 64-bit targets"
+        )]
+        let timestamp_ns = buffer_timestamp_ns(
+            meta.flags.bits(),
+            i64::from(meta.timestamp.sec),
+            i64::from(meta.timestamp.usec),
+        );
         Ok((
             buf,
             BufferMeta {
                 bytesused: meta.bytesused,
                 error_flag: meta.flags.contains(v4l::buffer::Flags::ERROR),
+                timestamp_ns,
+                sequence: meta.sequence,
             },
         ))
     }

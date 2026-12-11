@@ -169,6 +169,17 @@ pub fn current_unix_nanos() -> Result<u64, DaemonError> {
     current_monotonic_nanos_from_clock(nix::time::ClockId::CLOCK_REALTIME)
 }
 
+/// Retrieves the current `CLOCK_BOOTTIME` timestamp in nanoseconds (GitHub #532): unlike
+/// `CLOCK_MONOTONIC` it keeps counting while the system is suspended, so the difference
+/// between the two clocks reveals a suspend in between two readings.
+///
+/// # Errors
+///
+/// Returns [`DaemonError::Clock`] if `clock_gettime` fails or reports negative values.
+pub fn current_boot_nanos() -> Result<u64, DaemonError> {
+    current_monotonic_nanos_from_clock(nix::time::ClockId::CLOCK_BOOTTIME)
+}
+
 /// Builds the escalating face back-off store over [`crate::backoff_store::DEFAULT_STATE_DIR`]
 /// with the configured `[pipeline.face_backoff]` tuning (GitHub #507). Shared by the
 /// dispatcher and the presence worker through
