@@ -110,7 +110,8 @@ use crate::identity::{
     check_host, classify_request, client_hint, Caller, ClientHint, PathClass, TailnetCaller,
 };
 use crate::intruder::{
-    attempt_channel, spawn_engine, EngineProbe, IntruderRuntime, IntruderWiring,
+    attempt_channel, spawn_engine, AlarmLight, EngineProbe, FileLight, IntruderRuntime,
+    IntruderWiring,
 };
 use crate::journal::JournalSource;
 use crate::logind::{SessionSource, SourceError};
@@ -222,16 +223,8 @@ pub struct ServerState<S: SessionSource> {
     /// Test hook of the intruder engine tick (GitHub #743); never set in production.
     intruder_probe: Option<EngineProbe>,
     /// The runtime directory of the alarm signal file (spec §2.3, `FileLight`).
-    #[allow(
-        dead_code,
-        reason = "TDD Red stub of spec §2.3: serve wires FileLight in the developer phase"
-    )]
     intruder_light_dir: Option<PathBuf>,
-    /// Test hook of the alarm light (spec §2.6 tests 6 to 11).
-    #[allow(
-        dead_code,
-        reason = "TDD Red stub of spec §2.3: serve wires the hook in the developer phase"
-    )]
+    /// Test hook of the alarm light (spec §2.6 tests 6 to 11); never set in production.
     intruder_light_hook: Option<IntruderLightHook>,
 }
 
@@ -411,7 +404,9 @@ impl<S: SessionSource> ServerState<S> {
     }
 
     /// Test hook (GitHub #743, spec §2.6 tests 6 to 11): replaces the light by a recording
-    /// double; `Some(started_unix_ms)` is a `show`, `None` a `clear`.
+    /// double; `Some(started_unix_ms)` is a `show`, `None` a `clear`. Never set in production;
+    /// it wins over `with_intruder_light_dir` when both are set.
+    #[doc(hidden)]
     #[must_use]
     pub fn with_intruder_light_hook(mut self, hook: IntruderLightHook) -> Self {
         self.intruder_light_hook = Some(hook);
@@ -1217,8 +1212,7 @@ pub async fn serve<S: SessionSource>(
             push: push.clone(),
             attempts,
             probe: state.intruder_probe.clone(),
-            // TDD Red stub (spec §2.3): the developer phase wires FileLight or the hook.
-            light: None,
+            light: intruder_light(&state),
             now_us: (state.unix_clock)().saturating_mul(1000),
         }))
     });
@@ -1307,6 +1301,11 @@ pub async fn serve<S: SessionSource>(
     shared
         .finish_ring(Duration::from_millis(RING_RESTORE_DEADLINE_MS))
         .await;
+    // The alarm light is cleared and closed for good, even when the engine was aborted before
+    // its own terminal clear (spec §2.3; auditor constraint C10).
+    if let Some(intruder) = shared.intruder.as_ref() {
+        intruder.clear_light_final();
+    }
     {
         let mut set = connections.lock().await;
         set.abort_all();
@@ -1322,6 +1321,31 @@ pub async fn serve<S: SessionSource>(
         Err(err) => debug!(%err, "server stopped"),
     }
     result
+}
+
+/// The alarm light of the intruder engine (spec §2.3): the test hook when set, else the
+/// production `FileLight` in the wired runtime directory, else none.
+fn intruder_light<S: SessionSource>(state: &ServerState<S>) -> Option<Arc<dyn AlarmLight>> {
+    if let Some(hook) = state.intruder_light_hook.clone() {
+        return Some(Arc::new(HookLight(hook)));
+    }
+    state
+        .intruder_light_dir
+        .clone()
+        .map(|dir| Arc::new(FileLight::new(dir, state.file_owner_uid)) as Arc<dyn AlarmLight>)
+}
+
+/// The adapter of [`IntruderLightHook`] (test rigs only).
+struct HookLight(IntruderLightHook);
+
+impl AlarmLight for HookLight {
+    fn show(&self, started_unix_ms: u64) {
+        (self.0)(Some(started_unix_ms));
+    }
+
+    fn clear(&self) {
+        (self.0)(None);
+    }
 }
 
 /// Reads logind every `poll_interval_ms` while at least one stream is open and publishes

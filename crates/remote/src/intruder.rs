@@ -30,6 +30,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use soos_intruder::alarm_signal::{write_alarm_signal, AlarmSignal};
 use soos_intruder::{
     read_state, write_state, Action, ArmSource, ArmedState, FailureOutcome, IgnoreReason, Input,
     IntruderMachine, LockObservation, Phase, StopCause, Threshold, ALARM_DURATION_S,
@@ -58,10 +59,6 @@ pub(crate) type EngineProbe = Arc<dyn Fn() + Send + Sync>;
 
 /// Something that shows the alarm while it rings (spec §2.3; PR 2: the signal file; PR 3 may
 /// add more).
-#[allow(
-    dead_code,
-    reason = "TDD Red stub of spec §2.3: called by sync_light and clear_light_final"
-)]
 pub(crate) trait AlarmLight: Send + Sync + 'static {
     /// The alarm started ringing at `started_unix_ms` (wall clock). Must not block beyond a
     /// bounded local write; never panics.
@@ -73,20 +70,12 @@ pub(crate) trait AlarmLight: Send + Sync + 'static {
 /// The production light (spec §2.3): `write_alarm_signal` in the validated runtime directory;
 /// a write error gives one rate-gated `intruder alarm light failed` line and never changes the
 /// alarm.
-#[allow(
-    dead_code,
-    reason = "TDD Red stub of spec §2.3: the developer phase writes the signal file"
-)]
 pub(crate) struct FileLight {
     dir: PathBuf,
     uid: u32,
     failed_gate: AuditGate,
 }
 
-#[allow(
-    dead_code,
-    reason = "TDD Red stub of spec §2.3: main wires FileLight through serve in the developer phase"
-)]
 impl FileLight {
     /// A light writing `dir/ALARM_SIGNAL_FILE_NAME` owned by `uid`.
     pub(crate) fn new(dir: PathBuf, uid: u32) -> Self {
@@ -96,26 +85,29 @@ impl FileLight {
             failed_gate: AuditGate::new(INTRUDER_REFUSED_AUDIT_MIN_INTERVAL_MS),
         }
     }
+
+    /// One synchronous, bounded write (auditor constraint C11): under 128 bytes, no fsync,
+    /// no retry. A failure gives one rate-gated fixed line and never changes the alarm.
+    fn write(&self, signal: &AlarmSignal) {
+        if write_alarm_signal(&self.dir, self.uid, signal).is_err() && self.failed_gate.pass() {
+            audit::intruder_alarm_light_failed();
+        }
+    }
 }
 
 impl AlarmLight for FileLight {
     fn show(&self, started_unix_ms: u64) {
-        // TDD Red stub.
-        let _ = started_unix_ms;
+        self.write(&AlarmSignal::ringing(started_unix_ms));
     }
 
     fn clear(&self) {
-        // TDD Red stub.
+        self.write(&AlarmSignal::idle());
     }
 }
 
 /// What the light shows, kept under one mutex (spec §2.3, Revision 7b): the shown start (ms)
 /// and the closed flag of the server exit, so no code can read `closed` without the guard.
 #[derive(Debug, Default)]
-#[allow(
-    dead_code,
-    reason = "TDD Red stub of spec §2.3: read by sync_light and clear_light_final"
-)]
 struct LightState {
     shown: Option<u64>,
     closed: bool,
@@ -213,16 +205,9 @@ pub(crate) struct IntruderRuntime {
     restarted_gate: AuditGate,
     probe: Option<EngineProbe>,
     /// The alarm light (spec §2.3); `None` without a runtime directory.
-    #[allow(
-        dead_code,
-        reason = "TDD Red stub of spec §2.3: driven by sync_light and clear_light_final"
-    )]
     light: Option<Arc<dyn AlarmLight>>,
-    /// The light state (spec §2.3, Revision 7b).
-    #[allow(
-        dead_code,
-        reason = "TDD Red stub of spec §2.3: driven by sync_light and clear_light_final"
-    )]
+    /// The light state (spec §2.3, Revision 7b). Lock order: `light_shown`, then `machine`,
+    /// then the ring owner (auditor constraint C7).
     light_shown: Mutex<LightState>,
 }
 
@@ -247,9 +232,10 @@ pub(crate) struct IntruderWiring {
 }
 
 impl IntruderRuntime {
-    /// A disarmed runtime; the first engine tick reads the state file.
+    /// A disarmed runtime; the first engine tick reads the state file. The light is cleared
+    /// once, unconditionally (start-up crash recovery, spec §2.3).
     pub(crate) fn new(wiring: IntruderWiring) -> Self {
-        Self {
+        let runtime = Self {
             threshold: wiring.threshold,
             machine: Mutex::new(IntruderMachine::new(wiring.threshold, false, wiring.now_us)),
             transition: tokio::sync::Mutex::new(()),
@@ -266,29 +252,72 @@ impl IntruderRuntime {
             probe: wiring.probe,
             light: wiring.light,
             light_shown: Mutex::new(LightState::default()),
+        };
+        if let Some(light) = runtime.light.as_ref() {
+            light.clear();
         }
+        runtime
+    }
+
+    /// The light state; a poisoned mutex is recovered.
+    fn light_state(&self) -> MutexGuard<'_, LightState> {
+        self.light_shown
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The one sync point of the light (spec §2.3): `desired = phase Ringing && owner
     /// Intruder`; `show(now_us / 1000)` or `clear()` only on a change, nothing once closed;
-    /// the check and the write happen under the `light_shown` mutex.
-    #[allow(
-        dead_code,
-        reason = "TDD Red stub of spec §2.3: called by the developer phase"
-    )]
+    /// the check and the write happen under the `light_shown` mutex. Never called while a
+    /// machine guard is alive (auditor constraint C7).
     fn sync_light(&self, now_us: u64) {
-        // TDD Red stub.
-        let _ = now_us;
+        let Some(light) = self.light.as_ref() else {
+            return;
+        };
+        let mut state = self.light_state();
+        if state.closed {
+            return;
+        }
+        // Computed under the guard, so a stale `desired` can never write a late `show`.
+        let desired = self.machine().phase() == Phase::Ringing
+            && self
+                .ring
+                .as_ref()
+                .is_some_and(|ring| ring.owner() == Some(RingOwner::Intruder));
+        if desired && state.shown.is_none() {
+            let started_unix_ms = now_us.saturating_div(1000);
+            state.shown = Some(started_unix_ms);
+            light.show(started_unix_ms);
+        } else if !desired && state.shown.is_some() {
+            state.shown = None;
+            light.clear();
+        }
     }
 
     /// The server exit (spec §2.3): under the `light_shown` mutex, sets `closed` and calls
-    /// `clear()` unconditionally.
-    #[allow(
-        dead_code,
-        reason = "TDD Red stub of spec §2.3: called by serve in the developer phase"
-    )]
+    /// `clear()` unconditionally (auditor constraint C10). Never takes the transition lock.
     pub(crate) fn clear_light_final(&self) {
-        // TDD Red stub.
+        let mut state = self.light_state();
+        state.closed = true;
+        state.shown = None;
+        if let Some(light) = self.light.as_ref() {
+            light.clear();
+        }
+    }
+
+    /// The engine's terminal paths (shutdown, `engine_failed`; auditor constraint C9): the
+    /// machine may still say `Ringing` there, so the light is closed for good and cleared,
+    /// once; a no-op when already closed.
+    fn close_light(&self) {
+        let mut state = self.light_state();
+        if state.closed {
+            return;
+        }
+        state.closed = true;
+        state.shown = None;
+        if let Some(light) = self.light.as_ref() {
+            light.clear();
+        }
     }
 
     /// The machine; a poisoned mutex (a panic in a step) is recovered.
@@ -367,6 +396,7 @@ impl IntruderRuntime {
         }
         self.apply(host, actions).await;
         self.detect_ring_end(host.now_us()).await;
+        self.sync_light(host.now_us());
     }
 
     /// The file-sync step shared by the tick and the phone API (R4b-4; auditor constraint C4
@@ -390,9 +420,16 @@ impl IntruderRuntime {
         }
     }
 
-    /// One live lock-screen attempt (spec §1b.6 "Inputs").
+    /// One live lock-screen attempt (spec §1b.6 "Inputs"); the light is synced on every
+    /// return, still under the transition lock (auditor constraint C8).
     async fn on_attempt<H: IntruderHost>(&self, host: &H, attempt: Attempt) {
         let _transition = self.transition.lock().await;
+        self.attempt_locked(host, attempt).await;
+        self.sync_light(host.now_us());
+    }
+
+    /// The body of [`Self::on_attempt`], under the transition lock.
+    async fn attempt_locked<H: IntruderHost>(&self, host: &H, attempt: Attempt) {
         let kill_switch = host.kill_switch_engaged();
         let now_us = host.now_us();
         let mut actions = Vec::new();
@@ -565,6 +602,13 @@ impl IntruderRuntime {
         let Some(path) = self.state_path.clone() else {
             return PhoneArmOutcome::Unavailable;
         };
+        let outcome = self.set_armed_locked(path, armed, now_us).await;
+        self.sync_light(now_us);
+        outcome
+    }
+
+    /// The body of [`Self::set_armed_from_phone`], under the transition lock.
+    async fn set_armed_locked(&self, path: PathBuf, armed: bool, now_us: u64) -> PhoneArmOutcome {
         let mut outside = Vec::new();
         self.sync_file(now_us, self.mono_ms(), &mut outside);
         self.apply_outside(outside).await;
@@ -771,6 +815,7 @@ async fn supervise<H: IntruderHost>(runtime: Arc<IntruderRuntime>, host: Arc<H>)
                     runtime.engine_failed.store(true, Ordering::SeqCst);
                     audit::intruder_alarm_engine_failed();
                     let _ = runtime.stop_owned(EndReason::Shutdown).await;
+                    runtime.close_light();
                     return;
                 }
                 if runtime.restarted_gate.pass() {
@@ -812,6 +857,7 @@ async fn run_engine<H: IntruderHost>(runtime: Arc<IntruderRuntime>, host: Arc<H>
         }
     }
     let _ = runtime.stop_owned(EndReason::Shutdown).await;
+    runtime.close_light();
 }
 
 #[cfg(test)]

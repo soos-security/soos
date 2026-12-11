@@ -708,6 +708,11 @@ async fn run(
     if let Some(path) = intruder_state_path {
         state = state.with_intruder_state_path(path);
     }
+    // The alarm signal file of the lock-screen vignette (GitHub #743, part 2) lives in the
+    // validated runtime directory; the light test hook is never wired here.
+    if let Some(dir) = ring_runtime_dir(uid) {
+        state = state.with_intruder_light_dir(dir);
+    }
     if let Some(source) = battery {
         state = state.with_battery(source);
     }
