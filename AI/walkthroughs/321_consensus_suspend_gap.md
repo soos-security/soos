@@ -1,4 +1,4 @@
-# Walkthrough 320 — A suspend during a face consensus never ends in Allow
+# Walkthrough 321 — A suspend during a face consensus never ends in Allow
 
 - **Date**: 2026-12-10
 - **Issue**: GitHub #532 (review finding G203-01, tracking #477; no backlog id) — **Branch**: `fix/consensus-suspend-gap`

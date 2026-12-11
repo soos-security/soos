@@ -1,4 +1,4 @@
-# Walkthrough 320 — Setup reports an already activated PAM stack
+# Walkthrough 322 — Setup reports an already activated PAM stack
 
 - **Date**: 2026-12-10
 - **Issue**: GitHub #623 (review finding SETAB-03, tracking #477; no backlog id) — **Branch**: `fix/setup-pam-stack-probe`
@@ -123,7 +123,7 @@ The second candid review approved the change with minor findings, fixed here:
   records `"pam_stack": "gdm"`. With no face rule anywhere the detection and summary lines name both
   the shared and the GDM stack. New contracts SPS9 (probe) and SPS10 (setup); before the fix SPS9 failed
   on `inactive` and SPS10 on the missing detection line.
-- **Walkthrough number.** 311 to 319 are taken on `main`; this walkthrough is 320, and SPS6, the ADR and the
+- **Walkthrough number.** 311 to 319 are taken on `main`; 320 and 321 are the camera driver timestamp and consensus suspend-gap walkthroughs grouped in the same pull request, so this walkthrough is 322, and SPS6, the ADR and the
   matrix header follow.
 - **ADR item (1) and SPS2.** Both stated the old rule (any `event=` argument makes the notification
   hook); they now state the code and SPS7: only exactly `event=password-failed` does.
