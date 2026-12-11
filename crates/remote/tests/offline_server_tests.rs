@@ -325,6 +325,7 @@ async fn start(
         camera: soos_remote::config::CameraConfig::default(),
         battery: soos_remote::config::BatteryConfig::default(),
         ring: soos_remote::config::RingConfig::default(),
+        intruder: soos_remote::config::IntruderConfig::default(),
         offline: OfflineConfig {
             enabled: opts.offline,
         },

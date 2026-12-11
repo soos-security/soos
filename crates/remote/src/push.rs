@@ -1084,6 +1084,33 @@ impl ActivityNotice {
     }
 }
 
+/// Intruder alarm counts carried by the activity notice (GitHub #743, spec §1b.8); kept apart
+/// from [`ActivityNotice`] so its exhaustive literals stay unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AlarmNotice {
+    /// Alarms that rang.
+    pub alarms: u32,
+    /// Alarms that fired but could not ring.
+    pub silent: u32,
+}
+
+impl AlarmNotice {
+    /// Pure fold of two pending alarm notices (saturating counts).
+    #[must_use]
+    pub fn merge(older: &Self, newer: &Self) -> Self {
+        // TDD red stub (GitHub #743): the newer notice replaces the older one.
+        let _ = older;
+        *newer
+    }
+
+    /// Whether nothing is counted.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        // TDD red stub (GitHub #743).
+        true
+    }
+}
+
 #[derive(Serialize)]
 struct ActivityPayload<'a> {
     web_push: u32,
@@ -1158,6 +1185,23 @@ pub fn activity_payload(
             funnel_rings: notice.funnel_rings,
         },
     })
+}
+
+/// [`activity_payload`] with the intruder alarm counts (GitHub #743, spec §1b.8): the alarm
+/// sentences come first; `intruder_alarms` and `intruder_alarms_silent` are added to the
+/// `soos` object; generic previews never name the alarm.
+///
+/// # Errors
+/// [`WebPushError::Encode`], [`WebPushError::PlaintextTooLarge`].
+pub fn activity_payload_with(
+    notice: &ActivityNotice,
+    alarm: &AlarmNotice,
+    previews: PushPreviews,
+    rp_id: &str,
+) -> Result<Vec<u8>, WebPushError> {
+    // TDD red stub (GitHub #743): the alarm counts are ignored.
+    let _ = alarm;
+    activity_payload(notice, previews, rp_id)
 }
 
 // ---------------------------------------------------------------------------------------

@@ -19,6 +19,7 @@ pub mod daemon_control;
 pub mod enrollment_target;
 pub mod feature_control;
 pub mod header;
+pub mod intruder_switch;
 pub mod ipc_camera;
 pub mod logging;
 pub mod motion;

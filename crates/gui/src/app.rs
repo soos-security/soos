@@ -2438,6 +2438,13 @@ fn applied_message(action: FeatureAction) -> String {
             false,
         ),
         FeatureAction::SetNetworkLock { installed } => (Feature::WifiLock, installed),
+        FeatureAction::SetIntruderAlarm(armed) => {
+            return if armed {
+                "Intruder alarm armed.".to_string()
+            } else {
+                "Intruder alarm disarmed.".to_string()
+            };
+        }
     };
     format!(
         "{} is now {}.",

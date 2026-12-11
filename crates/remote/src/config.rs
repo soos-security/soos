@@ -101,6 +101,17 @@ pub struct RemoteConfig {
     pub offline: OfflineConfig,
     /// Find-my-PC ring settings (GitHub #678); `Default` = off.
     pub ring: RingConfig,
+    /// Intruder alarm settings (GitHub #743); `Default` = off, threshold 3.
+    pub intruder: IntruderConfig,
+}
+
+/// Intruder alarm settings (GitHub #743, spec §1b.3); `Default` = off, threshold 3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct IntruderConfig {
+    /// `intruder_alarm`; default `false`; requires `password_alerts` and `ring`.
+    pub enabled: bool,
+    /// `intruder_alarm_threshold` in `1..=10`; default 3.
+    pub threshold: soos_intruder::Threshold,
 }
 
 /// Offline history and back-online push settings; `Default` = off.
@@ -354,6 +365,15 @@ pub enum ConfigError {
     /// `ring = true` without `rp_id` (GitHub #678).
     #[error("ring requires rp_id")]
     RingRequiresRpId,
+    /// `intruder_alarm = true` while `password_alerts` is not `true` (GitHub #743).
+    #[error("intruder_alarm requires password_alerts")]
+    IntruderAlarmRequiresPasswordAlerts,
+    /// `intruder_alarm = true` while `ring` is not `true` (GitHub #743).
+    #[error("intruder_alarm requires ring")]
+    IntruderAlarmRequiresRing,
+    /// `intruder_alarm_threshold` outside `1..=10` (GitHub #743).
+    #[error("intruder_alarm_threshold out of range (1..=10)")]
+    IntruderThreshold,
     /// `camera_view = true` without `rp_id`.
     #[error("camera_view requires rp_id")]
     CameraRequiresRpId,
@@ -1083,6 +1103,8 @@ pub fn parse_config_with_android(
         },
         offline,
         ring,
+        // TDD red stub (GitHub #743): the intruder keys are not parsed yet.
+        intruder: IntruderConfig::default(),
     };
     Ok(LoadedConfig {
         remote,

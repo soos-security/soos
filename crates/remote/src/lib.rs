@@ -846,3 +846,28 @@ const _: () = assert!(!const_bytes_eq(
     PUSH_ACTIVITY_TOPIC.as_bytes(),
     PUSH_OFFLINE_TOPIC.as_bytes()
 ));
+
+// Intruder alarm (GitHub #743; spec `AI/architect_spec_intruder_alarm.md` §1b.2).
+/// Engine tick: also the state-file and logind poll.
+pub const INTRUDER_TICK_MS: u64 = 1_000;
+/// Minimum interval between two rate-gated intruder audit lines.
+pub const INTRUDER_REFUSED_AUDIT_MIN_INTERVAL_MS: u64 = 5_000;
+/// Bound of the lock-screen attempt channel of the engine.
+pub const INTRUDER_ATTEMPT_CHANNEL: usize = 32;
+/// Delay before the engine runs again after a panic.
+pub const INTRUDER_ENGINE_RESTART_MS: u64 = 1_000;
+/// Engine panics within [`ENGINE_PANIC_WINDOW_MS`] after which it is not restarted (R7).
+pub const ENGINE_PANIC_LIMIT: usize = 5;
+/// Window of [`ENGINE_PANIC_LIMIT`] (R7).
+pub const ENGINE_PANIC_WINDOW_MS: u64 = 60_000;
+/// `GET|HEAD` status route of the intruder alarm.
+pub const INTRUDER_PATH: &str = "/api/intruder-alarm";
+
+const _: () = assert!(
+    soos_intruder::ALARM_VOLUME_PERCENT >= soos_ring::MIN_VOLUME_PERCENT
+        && soos_intruder::ALARM_VOLUME_PERCENT <= soos_ring::MAX_VOLUME_PERCENT
+);
+const _: () = assert!(
+    soos_intruder::ALARM_DURATION_S >= soos_ring::MIN_DURATION_S
+        && soos_intruder::ALARM_DURATION_S <= soos_ring::MAX_DURATION_S
+);

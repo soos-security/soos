@@ -38,6 +38,16 @@ fn ceil_secs(d: Duration) -> u64 {
     d.as_secs().saturating_add(u64::from(d.subsec_nanos() > 0))
 }
 
+/// Who started the ring that plays (GitHub #743, spec §1b.6): changed only under
+/// [`RingRuntime::start_lock`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RingOwner {
+    /// A find-my-PC start from the phone.
+    Find,
+    /// The intruder alarm.
+    Intruder,
+}
+
 /// The ring as the server holds it: the supervisor handle, the start serialiser and the one
 /// session watcher.
 pub struct RingRuntime {
@@ -79,6 +89,19 @@ impl RingRuntime {
     #[must_use]
     pub fn start_lock(&self) -> &tokio::sync::Mutex<()> {
         &self.start_lock
+    }
+
+    /// Sets the owner of the ring (call under [`RingRuntime::start_lock`]).
+    pub fn set_owner(&self, owner: Option<RingOwner>) {
+        // TDD red stub (GitHub #743): the owner is not recorded yet.
+        let _ = owner;
+    }
+
+    /// The owner of the ring, if any.
+    #[must_use]
+    pub fn owner(&self) -> Option<RingOwner> {
+        // TDD red stub (GitHub #743).
+        None
     }
 
     /// Remembers the watcher of the running ring (the previous one, if any, is aborted).

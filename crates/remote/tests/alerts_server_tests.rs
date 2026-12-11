@@ -220,6 +220,7 @@ async fn start_alerts(env: &Env, journal: &ScriptedJournal, options: AlertOption
         camera: soos_remote::config::CameraConfig::default(),
         battery: soos_remote::config::BatteryConfig::default(),
         ring: soos_remote::config::RingConfig::default(),
+        intruder: soos_remote::config::IntruderConfig::default(),
         offline: soos_remote::config::OfflineConfig::default(),
     };
     let settings = AlertSettings {

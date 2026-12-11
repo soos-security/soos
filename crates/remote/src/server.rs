@@ -352,6 +352,25 @@ impl<S: SessionSource> ServerState<S> {
         self
     }
 
+    /// Wires the intruder alarm state file (GitHub #743, spec §1b.6): the service binary passes
+    /// `soos_intruder::state_path_next_to(<remote.toml>)`. The engine runs iff
+    /// `config.intruder.enabled` and the failed-password alerts are wired.
+    #[must_use]
+    pub fn with_intruder_state_path(self, path: PathBuf) -> Self {
+        // TDD red stub (GitHub #743): not wired yet.
+        let _ = path;
+        self
+    }
+
+    /// Test hook (GitHub #743, spec §1b.6 test 30): called at the start of every engine tick;
+    /// a panic inside it is a panic of the engine future.
+    #[must_use]
+    pub fn with_intruder_engine_probe(self, probe: Arc<dyn Fn() + Send + Sync>) -> Self {
+        // TDD red stub (GitHub #743): not wired yet.
+        let _ = probe;
+        self
+    }
+
     /// Test hook: injected CSPRNG (scripted or failing).
     #[must_use]
     pub fn with_random(mut self, random: RandomSource) -> Self {

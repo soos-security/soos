@@ -27,6 +27,8 @@ soos-biometric-store = { workspace = true }
 soos-enrollment-cli = { workspace = true }
 # Pure timeline and geometry of the start-up brand reveal (GitHub #709, ADR 2026-12-07)
 soos-brand-reveal = { workspace = true }
+# Intruder alarm switch (GitHub #743): the armed-state file codec.
+soos-intruder = { workspace = true }
 
 clap = { workspace = true }
 tracing = { workspace = true }

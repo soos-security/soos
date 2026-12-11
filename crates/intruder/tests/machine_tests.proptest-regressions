@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 9db05774af5317bf9976fd7ca3d153de69d2a49f7cfb0af8e9750b7fa3df7bac # shrinks to n = 1, armed_at_start = false, inputs = [LockScreenFailure { at_us: 1699999980000000, now_us: 1699999980000000, mono_ms: 0 }]
