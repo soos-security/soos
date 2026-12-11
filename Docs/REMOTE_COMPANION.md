@@ -1949,7 +1949,7 @@ be caused by failed passwords that journald attributes to a configured lock-scre
 - **Arming.** A separate switch arms and disarms it: the **Intruder alarm** row of `soos-gui`
   (shown only while `intruder_alarm = true`; it writes `remote-intruder-alarm.json` next to
   `remote.toml`, mode 0600, and never touches `remote.toml`; refused when `soos-gui` runs as root),
-  and the phone card (section 2e, below). The service reads the file every second. A missing file
+  and the phone card (section 2e, above). The service reads the file every second. A missing file
   means disarmed; an unreadable file (wrong owner, open mode, symbolic link, too large, malformed)
   also means disarmed and is shown as `state_file: "unreadable"` with the audit line
   `intruder alarm state unreadable`. A file that goes missing or unreadable while armed disarms with
