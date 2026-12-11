@@ -1,4 +1,4 @@
-# Walkthrough 321 — Thin-LTO Release Profile and the Developer Build Tooling
+# Walkthrough 327 — Thin-LTO Release Profile and the Developer Build Tooling
 
 - **Date**: 2026-12-02
 - **Issue**: GitHub #669. No backlog id.
