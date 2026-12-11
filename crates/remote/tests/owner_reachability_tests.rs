@@ -4,7 +4,8 @@
 //!
 //! - #600 `RHTTP-01`: anonymous served Funnel responses release their permits and linger at
 //!   most 100 ms; one client hint holds at most two anonymous connections;
-//! - #614 `RWAN-01`: the Funnel limiter key and the Funnel unlock pool are per web session;
+//! - #614 `RWAN-01`: the Funnel limiter key and the Funnel unlock and camera-view pools are
+//!   per web session;
 //! - #615 `RWEB-01`: cross-site reads of the API are refused; tailnet and Funnel event
 //!   streams have separate caps;
 //! - #641 `XDOS-02`: a login with the same passkey takes over its least recently used session
@@ -45,8 +46,8 @@ use soos_remote::websession::{Touch, WebSessionError, WebSessionStore};
 use soos_remote::{
     CHALLENGE_BYTES, MAX_ANONYMOUS_FUNNEL_CONNECTIONS, MAX_ANONYMOUS_FUNNEL_CONNECTIONS_PER_HINT,
     MAX_AUTH_FAILURES, MAX_CONNECTIONS, MAX_FUNNEL_SSE_STREAMS, MAX_PENDING_CHALLENGES,
-    MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES, MAX_SSE_STREAMS, MAX_WEB_SESSIONS, SESSION_TOKEN_BYTES,
-    WEB_SESSION_EVICT_IDLE_MS, WEB_SESSION_IDLE_MS,
+    MAX_PENDING_FUNNEL_CAMERA_CHALLENGES, MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES, MAX_SSE_STREAMS,
+    MAX_WEB_SESSIONS, SESSION_TOKEN_BYTES, WEB_SESSION_EVICT_IDLE_MS, WEB_SESSION_IDLE_MS,
 };
 
 const IP_A: &str = "203.0.113.10";
@@ -357,6 +358,93 @@ const READ_PATHS: [&str; 10] = [
     "/api/offline",
     "/api/passkeys",
 ];
+
+/// ROR14 (#614, camera part): the `(Funnel, CameraView)` pool holds `MAX_PENDING_CHALLENGES`
+/// per web session and `MAX_PENDING_FUNNEL_CAMERA_CHALLENGES` in total, never evicting, kept
+/// apart from the unlock pool; one session's full share never refuses another session, and a
+/// camera challenge is taken by its own session only.
+#[test]
+fn test_ror14_funnel_camera_pool_is_per_session() {
+    assert_eq!(MAX_PENDING_FUNNEL_CAMERA_CHALLENGES, 16);
+    assert_eq!(
+        MAX_PENDING_FUNNEL_CAMERA_CHALLENGES,
+        MAX_PENDING_CHALLENGES * MAX_WEB_SESSIONS
+    );
+    let t0 = Instant::now();
+    let mut store = ChallengeStore::new();
+    let session = |n: u8| ChallengeBinding::WebSession([n; 32]);
+    let issue = |store: &mut ChallengeStore, n: u8, b: u32| {
+        store.issue(
+            t0,
+            PathClass::Funnel,
+            ChallengePurpose::CameraView,
+            session(n),
+            None,
+            bytes(b),
+        )
+    };
+    for i in 0..MAX_PENDING_CHALLENGES as u32 {
+        assert_eq!(issue(&mut store, 1, i), Ok(0));
+    }
+    assert_eq!(
+        issue(&mut store, 1, 50),
+        Err(ChallengeError::PoolFull),
+        "a session holds at most its own share"
+    );
+    for n in 2..=MAX_WEB_SESSIONS as u8 {
+        for i in 0..MAX_PENDING_CHALLENGES as u32 {
+            assert_eq!(
+                issue(&mut store, n, u32::from(n) * 100 + i),
+                Ok(0),
+                "session {n} keeps its own camera room"
+            );
+        }
+    }
+    assert_eq!(
+        store.pending(PathClass::Funnel, ChallengePurpose::CameraView),
+        MAX_PENDING_FUNNEL_CAMERA_CHALLENGES
+    );
+    assert_eq!(
+        issue(&mut store, 9, 900),
+        Err(ChallengeError::PoolFull),
+        "the camera pool total is bounded"
+    );
+    // The unlock pool is separate and still has room for every session.
+    for n in 1..=MAX_WEB_SESSIONS as u8 {
+        assert_eq!(
+            store.issue(
+                t0,
+                PathClass::Funnel,
+                ChallengePurpose::Unlock,
+                session(n),
+                None,
+                bytes(5000 + u32::from(n)),
+            ),
+            Ok(0),
+            "session {n} unlock room is not taken by the camera pool"
+        );
+    }
+    // Nothing was evicted, and a camera challenge is taken by its own session only.
+    assert!(store
+        .take(
+            t0,
+            PathClass::Funnel,
+            ChallengePurpose::CameraView,
+            &session(1),
+            &bytes(0)
+        )
+        .is_ok());
+    assert_eq!(
+        store.take(
+            t0,
+            PathClass::Funnel,
+            ChallengePurpose::CameraView,
+            &session(1),
+            &bytes(200)
+        ),
+        Err(ChallengeError::Mismatch)
+    );
+}
 
 /// ROR6 (#615): every read route accepts `Sec-Fetch-Site` absent, `same-origin` or `none` and
 /// refuses `same-site`, `cross-site`, an unknown or a repeated value; the event stream also

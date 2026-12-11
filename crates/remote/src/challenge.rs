@@ -2,13 +2,13 @@
 //! spec §4.2).
 //!
 //! Pools: the authenticated pools `(Tailnet, Register)`, `(Tailnet, Unlock)`,
-//! `(Funnel, Unlock)`, `(Tailnet, CameraView)` and `(Funnel, CameraView)` (ADR 2026-10-07)
-//! hold at most `MAX_PENDING_CHALLENGES` entries each and never evict; the server binds every
+//! `(Tailnet, CameraView)` (ADR 2026-10-07) hold at most `MAX_PENDING_CHALLENGES` entries
+//! each and never evict; the server binds every
 //! tailnet unlock and camera-view challenge to its caller (`ChallengeBinding::Tailnet`, review
 //! PTSN-03), which bounds each allowed login to `MAX_PENDING_CHALLENGES` entries of its own and
-//! the pool to `MAX_PENDING_TAILNET_CHALLENGES`; the `(Funnel, Unlock)` pool holds at most
-//! `MAX_PENDING_CHALLENGES` entries per web session and `MAX_PENDING_CHALLENGES ×
-//! MAX_WEB_SESSIONS` in all (GitHub #607);
+//! the pool to `MAX_PENDING_TAILNET_CHALLENGES`; the `(Funnel, Unlock)` and
+//! `(Funnel, CameraView)` pools hold at most `MAX_PENDING_CHALLENGES` entries per web session
+//! and `MAX_PENDING_CHALLENGES × MAX_WEB_SESSIONS` in all (GitHub #607, #614);
 //! the anonymous `(Funnel, Login)` pool holds at most `MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES`
 //! entries, at most `MAX_LOGIN_CHALLENGES_PER_HINT` per client hint, and evicts its oldest
 //! entry instead of refusing (eviction can only fail a ceremony, never admit one). An entry
@@ -25,8 +25,9 @@ use crate::identity::{ClientHint, PathClass, TailnetCaller};
 use crate::{
     CHALLENGE_BYTES, CHALLENGE_TTL_MS, MAX_LOGIN_CHALLENGES_PER_HINT,
     MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES, MAX_PENDING_CHALLENGES,
-    MAX_PENDING_FUNNEL_INTRUDER_CHALLENGES, MAX_PENDING_FUNNEL_RING_CHALLENGES,
-    MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES, MAX_PENDING_TAILNET_CHALLENGES, USER_HANDLE_BYTES,
+    MAX_PENDING_FUNNEL_CAMERA_CHALLENGES, MAX_PENDING_FUNNEL_INTRUDER_CHALLENGES,
+    MAX_PENDING_FUNNEL_RING_CHALLENGES, MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES,
+    MAX_PENDING_TAILNET_CHALLENGES, USER_HANDLE_BYTES,
 };
 
 /// Ceremony a challenge was issued for. Never rendered as text (invariant RMC-S3).
@@ -140,11 +141,11 @@ impl Entry {
 }
 
 /// Pending challenges, in issuance order (oldest first). At most
-/// `8 × MAX_PENDING_CHALLENGES + 5 × MAX_PENDING_TAILNET_CHALLENGES +
-/// 3 × MAX_PENDING_CHALLENGES × MAX_WEB_SESSIONS + MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES`
+/// `7 × MAX_PENDING_CHALLENGES + 5 × MAX_PENDING_TAILNET_CHALLENGES +
+/// 4 × MAX_PENDING_CHALLENGES × MAX_WEB_SESSIONS + MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES`
 /// entries: the authenticated pools (tailnet register, unlock, camera view, ring, lost mode and
-/// intruder disarm, Funnel camera view and lost mode), the caller-bound tailnet pools (unlock,
-/// camera view, ring, lost mode, intruder disarm) and the per-session Funnel pools (unlock,
+/// intruder disarm, Funnel lost mode), the caller-bound tailnet pools (unlock, camera view,
+/// ring, lost mode, intruder disarm) and the per-session Funnel pools (unlock, camera view,
 /// ring, intruder disarm). The caller-bound tailnet entries
 /// count in their `(class, purpose)` pool together with any unbound one.
 #[derive(Default)]
@@ -166,9 +167,10 @@ enum Pool {
     /// `MAX_PENDING_CHALLENGES` of them and `MAX_PENDING_TAILNET_CHALLENGES` in the whole
     /// `(class, purpose)` pool, never evicts (review PTSN-03).
     Caller(TailnetCaller),
-    /// The Funnel unlock pool (security review 2026-11-10, GitHub #607): at most
-    /// `MAX_PENDING_CHALLENGES` per web session and `MAX_PENDING_CHALLENGES ×
-    /// MAX_WEB_SESSIONS` in all, never evicts; one session cannot fill another's share.
+    /// The Funnel unlock, camera-view, ring and intruder-disarm pools (security review
+    /// 2026-11-10, GitHub #607, #614): at most `MAX_PENDING_CHALLENGES` per web session and
+    /// `MAX_PENDING_CHALLENGES × MAX_WEB_SESSIONS` in all, never evicts; one session cannot
+    /// fill another's share.
     PerSession([u8; 32]),
     /// The anonymous Funnel login pool of one hint.
     Anonymous(ClientHint),
@@ -198,13 +200,15 @@ fn pool_of(
         | (PathClass::Tailnet, ChallengePurpose::Ring, ChallengeBinding::None)
         | (PathClass::Tailnet, ChallengePurpose::LostMode, ChallengeBinding::None)
         | (PathClass::Tailnet, ChallengePurpose::IntruderDisarm, ChallengeBinding::None)
-        | (PathClass::Funnel, ChallengePurpose::CameraView, ChallengeBinding::WebSession(_))
         | (PathClass::Funnel, ChallengePurpose::LostMode, ChallengeBinding::WebSession(_)) => {
             Some(Pool::Authenticated)
         }
         (
             PathClass::Funnel,
-            ChallengePurpose::Unlock | ChallengePurpose::Ring | ChallengePurpose::IntruderDisarm,
+            ChallengePurpose::Unlock
+            | ChallengePurpose::CameraView
+            | ChallengePurpose::Ring
+            | ChallengePurpose::IntruderDisarm,
             ChallengeBinding::WebSession(hash),
         ) => Some(Pool::PerSession(*hash)),
         _ => None,
@@ -296,6 +300,7 @@ impl ChallengeStore {
                 let total = match purpose {
                     ChallengePurpose::Ring => MAX_PENDING_FUNNEL_RING_CHALLENGES,
                     ChallengePurpose::IntruderDisarm => MAX_PENDING_FUNNEL_INTRUDER_CHALLENGES,
+                    ChallengePurpose::CameraView => MAX_PENDING_FUNNEL_CAMERA_CHALLENGES,
                     _ => MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES,
                 };
                 if of_session >= MAX_PENDING_CHALLENGES || in_pool >= total {

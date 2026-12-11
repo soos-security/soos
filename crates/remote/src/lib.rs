@@ -267,6 +267,9 @@ pub const WEB_SESSION_EVICT_IDLE_MS: u64 = 60_000;
 /// Pending Funnel unlock challenges in total (each web session holds at most
 /// `MAX_PENDING_CHALLENGES` of them; review RWAN-01).
 pub const MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES: usize = MAX_PENDING_CHALLENGES * MAX_WEB_SESSIONS;
+/// Pending Funnel camera-view challenges in total (each web session holds at most
+/// `MAX_PENDING_CHALLENGES` of them; review RWAN-01, GitHub #614).
+pub const MAX_PENDING_FUNNEL_CAMERA_CHALLENGES: usize = MAX_PENDING_CHALLENGES * MAX_WEB_SESSIONS;
 /// Web session absolute lifetime (also the cookie `Max-Age`).
 pub const WEB_SESSION_ABSOLUTE_MS: u64 = 28_800_000;
 /// Session token length.

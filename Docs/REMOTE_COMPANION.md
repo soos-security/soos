@@ -404,11 +404,13 @@ Rules on the Funnel path (requests carrying `Tailscale-Funnel-Request: ?1`):
   is written and closes within 100 ms, so one Internet client that never reads or closes its
   responses cannot keep the owner's sign-in out (review RHTTP-01, GitHub #600);
 - one web session cannot lock or exhaust another: the limiter key is per session and exists only
-  while that session does, and the Funnel unlock challenges are counted per session (at most 4
-  pending each, `MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES` = 16 in total; GitHub #607, review
-  RWAN-01, GitHub #614). The Funnel camera-view challenge pool is still shared (4 pending): a
-  stolen session cookie can keep it full and so delay the owner's camera view, never unlock or
-  watch;
+  while that session does, and the Funnel unlock and camera-view challenges are counted per
+  session (at most 4 pending each, `MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES` = 16 and
+  `MAX_PENDING_FUNNEL_CAMERA_CHALLENGES` = 16 in total, refused without eviction when full;
+  GitHub #607, review RWAN-01, GitHub #614). A stolen session cookie can fill only its own
+  share and so can no longer delay the owner's unlock or camera view; it still reads the status
+  and locks the PC until its session expires (8 h at most) or the passkey that opened it is
+  removed;
 - removing a passkey (`soos-remote passkeys remove N`) ends the sessions it opened at their next
   request or keep-alive;
 - **Sign out** also turns off this phone's notifications (review finding RWEB-02, #616): before
@@ -2580,9 +2582,9 @@ reason classes.
     administrative opt-in and an audit aid, not a boundary.
   - Whoever can pass the user verification (Face ID, fingerprint or screen lock) on a device
     holding your passkey (iCloud Keychain or Google Password Manager compromise included) can watch the camera; a stolen Funnel cookie alone gives no view, but can call
-    `POST /api/camera/stop` (harmless) and can keep the shared Funnel camera-view challenge pool
-    full, delaying the owner's camera view over Funnel (not the tailnet); it can no longer lock
-    the owner's limiter or unlock pool (per-session keys, section 2b).
+    `POST /api/camera/stop` (harmless); it can no longer lock the owner's limiter nor fill the
+    owner's unlock or camera-view challenge room (per-session keys and pools, section 2b,
+    GitHub #614).
   - A view holds one of your UID's 2 daemon connections and up to 10 of the 40 preview requests
     per second shared with `soos-gui`: with `soos-gui` open as well, a lock-screen face request
     uses the single auth-reserved connection; a process of your UID can occupy that reserve for

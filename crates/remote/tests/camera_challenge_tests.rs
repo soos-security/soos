@@ -42,9 +42,9 @@ fn session(n: u8) -> ChallengeBinding {
     ChallengeBinding::WebSession([n; 32])
 }
 
-/// Test 40 (RLC6, RLC-S3): the pools `(Tailnet, CameraView, None)` and `(Funnel,
-/// CameraView, WebSession)` hold `MAX_PENDING_CHALLENGES` (4) each and refuse the 5th,
-/// separately from the unlock pools; any other binding variant is `Mismatch`; a
+/// Test 40 (RLC6, RLC-S3): the pool `(Tailnet, CameraView, None)` holds
+/// `MAX_PENDING_CHALLENGES` (4) and refuses the 5th, and `(Funnel, CameraView, WebSession)`
+/// holds 4 per web session (GitHub #614), separately from the unlock pools; any other binding variant is `Mismatch`; a
 /// `CameraView` challenge taken as `Unlock` (or the reverse) is `Mismatch` and removed;
 /// the Funnel session hash must match; expiry applies.
 #[test]
@@ -81,7 +81,8 @@ fn test_rlc_camera_view_challenge_pool() {
     );
     assert_eq!(store.pending(Tailnet, CameraView), 4);
 
-    // Funnel camera pool: 4 accepted, 5th refused.
+    // Funnel camera pool: 4 accepted for a session, its 5th refused; another web session
+    // keeps its own share (GitHub #614, owner-authorized migration of this assertion).
     for i in 10..14 {
         assert_eq!(
             store.issue(t0, Funnel, CameraView, session(1), None, bytes(i)),
@@ -90,10 +91,14 @@ fn test_rlc_camera_view_challenge_pool() {
         );
     }
     assert_eq!(
-        store.issue(t0, Funnel, CameraView, session(2), None, bytes(14)),
+        store.issue(t0, Funnel, CameraView, session(1), None, bytes(15)),
         Err(ChallengeError::PoolFull)
     );
-    assert_eq!(store.pending(Funnel, CameraView), 4);
+    assert_eq!(
+        store.issue(t0, Funnel, CameraView, session(2), None, bytes(14)),
+        Ok(0)
+    );
+    assert_eq!(store.pending(Funnel, CameraView), 5);
 
     // The unlock pools are separate and still have room.
     for i in 20..24 {
