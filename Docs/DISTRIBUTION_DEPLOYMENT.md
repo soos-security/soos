@@ -975,6 +975,80 @@ blanking the screen stops them when the driver reports DPMS off in sysfs (best e
 atomic-KMS drivers `dpms` may stay `On` while the compositor blanks, and scans continue). Every face path, `sudo` included, now accepts 40 attempts per
 minute and per user instead of 5.
 
+#### Lockers That Set `LockedHint` Themselves
+
+Some lockers write the hint themselves from their own lock state, for example a Quickshell
+shell (caelestia-shell and its forks) whose `WlSessionLock` calls `SetLockedHint` when its
+`locked` property changes, on Hyprland with `hypridle`. `LockedHint` must then have
+**exactly one writer**: the locker. logind keeps the value of the last call, whatever the screen shows,
+so two writers that race (the locker and an idle-daemon hook, or two lock surfaces stacked on
+each other) can leave `LockedHint = true` on an open desktop (GitHub #706). The rules:
+
+- The locker writes `true` once its session lock is confirmed by the compositor, and `false`
+  once the lock is released, on **every** unlock path: password, face at the lock prompt
+  through PAM, and the logind `Unlock` signal (presence auto-unlock and the `soos-remote`
+  unlock send `UnlockSession`, which only emits that signal).
+- The locker targets the user's graphical session, the `Display` session of
+  `loginctl show-user "$USER" -p Display --value`, the one presence and `soos-remote` read.
+  On systemd 256 and later the user manager has its own `manager` session, which they never
+  read: a hint written there changes nothing they show.
+- A lock request while the screen is already locked is a no-op: it never creates a second
+  lock surface and never writes the hint.
+- The idle daemon only forwards requests to the locker. Its hooks never call `SetLockedHint`
+  themselves: a hook that writes `false` can run before or after the locker writes `true`
+  for a re-lock, and the last write wins.
+
+With `hypridle` (adapt the two commands to your shell's lock interface; keep your idle
+timeouts and your suspend lock):
+
+```ini
+general {
+    lock_cmd = caelestia shell lock lock          # the locker writes LockedHint = true
+    unlock_cmd = caelestia shell lock unlock      # the locker writes LockedHint = false
+    before_sleep_cmd = loginctl lock-session
+}
+```
+
+`lock_cmd` runs on the logind `Lock` signal (`loginctl lock-session`, the `soos-remote` lock)
+and `unlock_cmd` on the logind `Unlock` signal (presence auto-unlock, `soos-remote` unlock).
+If the locker does not write the hint itself, use the `swaylock-presence` wrapper above
+instead: there the wrapper is the one writer.
+
+#### `LockedHint` Stays `true` After an Unlock
+
+Symptom: the desktop is open and in use, but
+`busctl --system get-property org.freedesktop.login1 /org/freedesktop/login1/session/auto org.freedesktop.login1.Session LockedHint`
+answers `b true` until the next lock and unlock. Consequences while it lasts:
+
+- presence keeps treating the session as locked: it scans with the camera (LED on), and once
+  it has called `UnlockSession` without seeing the hint cleared it logs "The screen locker
+  ignored UnlockSession" and stops scanning until the next lock period;
+- `soos-remote` and the phone show `Locked`, `POST /api/lock` answers `409 already_locked`, and
+  a remote unlock is refused or reports "The desktop did not confirm the unlock";
+- a find-my-PC ring is not stopped by the unlock (it stops on the locked-to-unlocked edge of the
+  hint), only by its timeout or **Stop**.
+
+soos never writes `LockedHint` itself, not even after a successful `UnlockSession` (ADR
+2026-12-11 "`LockedHint` Belongs to the Screen Locker"): logind accepts `UnlockSession` when
+it emits the signal, not when the locker obeys it, so a soos write of `false` would show an
+open desktop for a screen that is still locked and would hide the "locker ignored" detection.
+The stuck hint is therefore fixed in the locker configuration. To find the unlock path that
+leaves it stuck, watch every hint write and lock signal, then unlock once by each path
+(password, face at the prompt, presence, `soos-remote`). Monitoring the system bus needs
+root:
+
+```sh
+sudo busctl --system monitor org.freedesktop.login1
+```
+
+Each message prints its `Member=` (`SetLockedHint`, `UnlockSession`, `LockSession`, the
+`Lock` and `Unlock` signals, `PropertiesChanged` with `LockedHint`), its `Path=` (the session),
+its sender, and its arguments below it (`BOOLEAN true` or `BOOLEAN false` for
+`SetLockedHint`). The last `SetLockedHint` call before the desktop opens must carry `false`
+and come from the locker. A `true` written after it (a second lock surface, a hook racing the locker) or a write
+on another session path is the cause: apply the rules of the previous subsection.
+Lock and unlock once by hand to clear the stuck state.
+
 ## 6. Automated Validation Test Harness
 
 To execute the automated distribution validation suite:
