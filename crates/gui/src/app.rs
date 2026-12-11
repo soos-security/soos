@@ -663,6 +663,7 @@ impl SoosApp {
     /// Holds a window close while this session's daemon pause lasts, and closes the window
     /// once the owner answered the resume question (GitHub #550, GUI-05).
     fn handle_close_request(&mut self, ctx: &egui::Context) {
+        self.pause_guard.observe_daemon(self.daemon_state());
         if ctx.input(|i| i.viewport().close_requested())
             && self.pause_guard.close_requested(self.daemon_state()) == CloseStep::Ask
         {
@@ -2595,9 +2596,10 @@ fn column_entrances(ctx: &egui::Context, tab: AppTab) -> [motion::Entrance; 3] {
 
 /// Text of the question shown when the window is closed while this session paused the daemon
 /// (GitHub #550, GUI-05).
-const CLOSE_PROMPT_TEXT: &str = "You paused soos-daemon from this window. It stays stopped after \
-     soos-gui closes, until the next boot or a manual start: face unlock, presence auto-unlock, \
-     failed-password evidence and the phone camera view stay off until then.";
+const CLOSE_PROMPT_TEXT: &str = "You paused soos-daemon from this window, or a pause is still \
+     waiting for authorization. It stays stopped after soos-gui closes, until the next boot or a \
+     manual start: face unlock, presence auto-unlock, failed-password evidence and the phone \
+     camera view stay off until then.";
 
 /// Success message of a feature change.
 fn applied_message(action: FeatureAction) -> String {

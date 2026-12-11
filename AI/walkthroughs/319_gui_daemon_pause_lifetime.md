@@ -1,8 +1,8 @@
-# Walkthrough 315 — A daemon pause from soos-gui no longer outlives the window silently
+# Walkthrough 319 — A daemon pause from soos-gui no longer outlives the window silently
 
 - **Date**: 2026-12-10
 - **Issue**: GitHub #550 (review finding GUI-05, tracking #477; no backlog id) — **Branch**: `fix/gui-daemon-pause-lifetime`
-- **Matrix criteria**: GDP1–GDP6; ADR 2026-12-10 "A Daemon Pause From soos-gui Is Held at Window Close, and the Tour
+- **Matrix criteria**: GDP1–GDP7; ADR 2026-12-10 "A Daemon Pause From soos-gui Is Held at Window Close, and the Tour
   Shows Daemon Features as Paused"
 
 ## 1. Context
@@ -54,3 +54,27 @@ Full workspace gate on the shared target: `cargo fmt --all -- --check` clean, `c
 worktree in the shared target and on an unused shared test constant in the new suite (the suite now uses
 `common::SETTLE_TIMEOUT`); after touching the `soos-vision` and `soos-gui` sources, workspace clippy is clean and the
 18 tests of `daemon_pause_lifetime_tests` pass (all 387 `soos-gui` tests passed earlier in the iteration).
+
+## 5. Review follow-up (rebased onto `main`, renumbered from 315 to 319)
+
+The branch was rebased onto `origin/main`; walkthrough 315 was taken on `main` meanwhile, so this walkthrough is now
+319 (matrix component header, GDP6 and the ADR follow). The candid review approved the change with two minor findings
+in `crates/gui/src/daemon_pause.rs`, both fixed with tests first (GDP7):
+
+- **Question left open for a pause that no longer holds.** `record()` changed `paused_by_session` but not the phase:
+  a `DaemonPaused(Err)` (the close was asked while the Polkit dialog was open) or a header `DaemonResumed(Ok)` while
+  the question was shown left a modal asking to resume a daemon that was not paused by this session. `record()` now
+  moves an `Asking` guard with neither a pending nor a held pause to `Closing { close_sent: false }`: the close the
+  owner asked for goes ahead. A failed header resume keeps the question.
+- **Stale `Active` right after the pause.** `DaemonPaused(Ok)` is recorded before the monitor's next probe, so the
+  monitor still publishes the pre-pause `Active` for up to one poll interval; a close in that window was treated as
+  "started again elsewhere" and was not held. The guard now keeps `stopped_seen_since_pause`, reset by
+  `DaemonPaused(Ok)` and set by `observe_daemon` (fed every frame by `handle_close_request`, and by
+  `close_requested` itself) when the daemon is reported not `Active`; `Active` releases the close only after that.
+  The setup of `test_550_a_resume_by_this_session_or_a_running_daemon_releases_the_close` gains the
+  `observe_daemon(DaemonState::Inactive)` the monitor reports before a restart outside the GUI; its assertions are
+  unchanged.
+- `CLOSE_PROMPT_TEXT` now also covers a pause still waiting for authorization.
+
+The six new guard tests failed against the previous state machine (with an empty `observe_daemon` stub so the suite
+compiles) and pass with the fix.

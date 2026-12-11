@@ -57,6 +57,10 @@ pub struct DaemonPauseGuard {
     /// A `PauseDaemon` of this session is submitted and has no outcome yet (for example while
     /// the Polkit dialog is open): the daemon may still be seen running.
     pause_pending: bool,
+    /// The monitor reported the daemon not running at least once since the last
+    /// `DaemonPaused(Ok)`. Until then an `Active` state is the stale pre-pause probe and never
+    /// releases the close.
+    stopped_seen_since_pause: bool,
     phase: Phase,
     error: Option<String>,
 }
@@ -73,6 +77,7 @@ impl DaemonPauseGuard {
         Self {
             paused_by_session: false,
             pause_pending: false,
+            stopped_seen_since_pause: false,
             phase: Phase::Idle,
             error: None,
         }
@@ -108,12 +113,21 @@ impl DaemonPauseGuard {
         }
     }
 
+    /// Records the daemon state published by the monitor (fed every frame). A state other than
+    /// `Active` seen after `DaemonPaused(Ok)` lets a later `Active` mean "started again".
+    pub fn observe_daemon(&mut self, daemon: DaemonState) {
+        if self.paused_by_session && !self.pause_pending && daemon != DaemonState::Active {
+            self.stopped_seen_since_pause = true;
+        }
+    }
+
     /// Records the outcome of a privileged action.
     pub fn record(&mut self, outcome: &PrivilegedOutcome) {
         match outcome {
             PrivilegedOutcome::DaemonPaused(Ok(())) => {
                 self.paused_by_session = true;
                 self.pause_pending = false;
+                self.stopped_seen_since_pause = false;
             }
             PrivilegedOutcome::DaemonPaused(Err(_)) => {
                 self.paused_by_session = false;
@@ -132,17 +146,26 @@ impl DaemonPauseGuard {
             }
             _ => {}
         }
+        // A pause that failed, or a resume that succeeded, while the question is shown leaves
+        // nothing to resume: the close the owner asked for goes ahead.
+        if self.phase == Phase::Asking && !self.pause_pending && !self.paused_by_session {
+            self.error = None;
+            self.phase = Phase::Closing { close_sent: false };
+        }
     }
 
     /// Decides a window close request, given the daemon state published by the monitor. The
     /// close is held while this session's pause is pending, or while it holds and the daemon is
-    /// not seen running (a daemon started again elsewhere has nothing left to resume).
+    /// not seen running again since the monitor reported it stopped after the pause (a daemon
+    /// started again elsewhere has nothing left to resume).
     pub fn close_requested(&mut self, daemon: DaemonState) -> CloseStep {
         match self.phase {
             Phase::Closing { .. } => CloseStep::Close,
             Phase::Asking | Phase::Resuming => CloseStep::Ask,
             Phase::Idle => {
-                if self.pause_pending || (self.paused_by_session && daemon != DaemonState::Active) {
+                self.observe_daemon(daemon);
+                let started_again = daemon == DaemonState::Active && self.stopped_seen_since_pause;
+                if self.pause_pending || (self.paused_by_session && !started_again) {
                     self.error = None;
                     self.phase = Phase::Asking;
                     CloseStep::Ask

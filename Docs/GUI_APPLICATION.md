@@ -486,8 +486,8 @@ the top of the body, under the developer-store banner when present.
 until the next boot or a manual start, not until soos-gui exits. `daemon_pause::DaemonPauseGuard`
 (a pure state machine on the UI thread) remembers a pause made by this session, from its
 submission until `DaemonPaused(Err)` or a successful `DaemonResumed`. When the window is asked to
-close while that pause is pending, or holds and the daemon is not seen running, the close is
-cancelled (`ViewportCommand::CancelClose`) and a "Resume soos-daemon?" modal names what stays
+close while that pause is pending, or holds and the daemon is not seen running again, the close
+is cancelled (`ViewportCommand::CancelClose`) and a "Resume soos-daemon?" modal names what stays
 off (face unlock, presence auto-unlock, failed-password evidence, the phone camera view):
 
 | Choice | Effect |
@@ -496,8 +496,13 @@ off (face unlock, presence auto-unlock, failed-password evidence, the phone came
 | Keep paused and close | closes with no privileged action |
 | Cancel, Escape or a click outside | keeps the window open; the next close asks again |
 
-A close without a pause by this session, or after the daemon was started again (from the header
-or outside the GUI), is never delayed. The guard does not cover a GUI killed by a signal.
+"Running again" needs the `DaemonMonitor` to have reported the daemon not running at least once
+since `DaemonPaused(Ok)` (`DaemonPauseGuard::observe_daemon`, fed every frame): the monitor still
+publishes the pre-pause `Active` until its next probe, which must not release the close. If the
+pause fails, or a resume from the header succeeds, while the modal is shown, nothing is left to
+resume and the requested close goes ahead. A close without a pause by this session, or after the
+daemon was started again (from the header or outside the GUI), is never delayed. The guard does
+not cover a GUI killed by a signal.
 
 ### 5.4 Page Layout
 

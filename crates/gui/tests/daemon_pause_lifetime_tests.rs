@@ -1,4 +1,4 @@
-//! Contract (GitHub #550, security review finding GUI-05, matrix GDP1-GDP6): a daemon pause made
+//! Contract (GitHub #550, security review finding GUI-05, matrix GDP1-GDP7): a daemon pause made
 //! from the `soos-gui` header no longer outlives the window silently, and the Features tour no
 //! longer shows a daemon-backed feature as "On" while `soos-daemon` is stopped.
 //!
@@ -12,7 +12,9 @@
 //!   that pause still holds is cancelled and the owner is asked; "Resume and close" submits
 //!   exactly `PrivilegedAction::ResumeDaemon` and closes once it succeeded; "Keep paused" closes
 //!   without any action; "Cancel" keeps the window. A close without a pause by this session, or
-//!   with the daemon seen running again, is never delayed.
+//!   with the daemon seen running again after the monitor reported it stopped since the pause,
+//!   is never delayed. A pause that fails, or a resume that succeeds, while the question is
+//!   shown lets the requested close go ahead (GDP7).
 //! - `app.rs` wires the guard: every daemon outcome and submission is recorded, the close
 //!   request is cancelled through `ViewportCommand::CancelClose`, and the tour is rendered from
 //!   the snapshot with the daemon state.
@@ -285,8 +287,10 @@ fn test_550_a_resume_by_this_session_or_a_running_daemon_releases_the_close() {
         CloseStep::Close
     );
 
-    // Started again outside the GUI (for example `systemctl start`): nothing to resume.
+    // Started again outside the GUI (for example `systemctl start`): nothing to resume. The
+    // monitor first reported the daemon stopped after the pause (GDP7), then running again.
     let mut started_elsewhere = paused_guard();
+    started_elsewhere.observe_daemon(DaemonState::Inactive);
     assert_eq!(
         started_elsewhere.close_requested(DaemonState::Active),
         CloseStep::Close
@@ -321,6 +325,81 @@ fn test_550_cancel_keeps_the_window_and_asks_again_next_time() {
     assert!(!guard.take_close());
     assert!(guard.paused_by_session());
     assert_eq!(guard.close_requested(DaemonState::Inactive), CloseStep::Ask);
+}
+
+#[test]
+fn test_550_a_failed_pause_while_asking_closes_the_window() {
+    // The close was asked while the Polkit dialog of the pause was still open.
+    let mut guard = DaemonPauseGuard::new();
+    guard.note_submitted(&PrivilegedAction::PauseDaemon);
+    assert_eq!(guard.close_requested(DaemonState::Active), CloseStep::Ask);
+    guard.record(&PrivilegedOutcome::DaemonPaused(Err("denied".to_string())));
+    assert!(!guard.paused_by_session());
+    assert!(!guard.is_asking(), "nothing is left to resume");
+    assert!(
+        guard.take_close(),
+        "the close the owner asked for goes ahead"
+    );
+    assert!(!guard.take_close(), "the close command is sent once");
+}
+
+#[test]
+fn test_550_a_header_resume_while_asking_closes_the_window() {
+    let mut guard = paused_guard();
+    guard.observe_daemon(DaemonState::Inactive);
+    assert_eq!(guard.close_requested(DaemonState::Inactive), CloseStep::Ask);
+    // The header Resume (submitted before the close) succeeds while the question is shown.
+    guard.record(&PrivilegedOutcome::DaemonResumed(Ok(())));
+    assert!(!guard.paused_by_session());
+    assert!(!guard.is_asking(), "nothing is left to resume");
+    assert!(guard.error().is_none());
+    assert!(
+        guard.take_close(),
+        "the close the owner asked for goes ahead"
+    );
+    assert!(!guard.take_close(), "the close command is sent once");
+}
+
+#[test]
+fn test_550_a_failed_header_resume_while_asking_keeps_asking() {
+    let mut guard = paused_guard();
+    assert_eq!(guard.close_requested(DaemonState::Inactive), CloseStep::Ask);
+    guard.record(&PrivilegedOutcome::DaemonResumed(Err("denied".to_string())));
+    assert!(guard.paused_by_session());
+    assert!(guard.is_asking());
+    assert!(!guard.take_close());
+}
+
+#[test]
+fn test_550_a_stale_running_state_right_after_the_pause_still_holds_the_close() {
+    // `DaemonPaused(Ok)` arrives before the monitor's next probe: it still publishes `Active`.
+    let mut guard = paused_guard();
+    assert_eq!(guard.close_requested(DaemonState::Active), CloseStep::Ask);
+    assert!(guard.choose(CloseChoice::Cancel).is_none());
+
+    // Once the monitor reported the daemon stopped since the pause, `Active` means it was
+    // started again outside the GUI and the close is immediate.
+    guard.observe_daemon(DaemonState::Inactive);
+    assert_eq!(guard.close_requested(DaemonState::Active), CloseStep::Close);
+}
+
+#[test]
+fn test_550_a_stopped_state_seen_before_the_pause_succeeded_does_not_count() {
+    let mut guard = DaemonPauseGuard::new();
+    guard.note_submitted(&PrivilegedAction::PauseDaemon);
+    guard.observe_daemon(DaemonState::Inactive);
+    guard.record(&PrivilegedOutcome::DaemonPaused(Ok(())));
+    assert_eq!(guard.close_requested(DaemonState::Active), CloseStep::Ask);
+}
+
+#[test]
+fn test_550_a_new_pause_needs_a_new_stopped_state() {
+    let mut guard = paused_guard();
+    guard.observe_daemon(DaemonState::Inactive);
+    guard.record(&PrivilegedOutcome::DaemonResumed(Ok(())));
+    guard.note_submitted(&PrivilegedAction::PauseDaemon);
+    guard.record(&PrivilegedOutcome::DaemonPaused(Ok(())));
+    assert_eq!(guard.close_requested(DaemonState::Active), CloseStep::Ask);
 }
 
 /// Fake executor recording every action it receives.
@@ -455,6 +534,7 @@ fn test_550_app_holds_the_close_while_this_session_paused_the_daemon() {
         ".record(&outcome)",
         ".take_close()",
         ".submit_failed(",
+        ".observe_daemon(self.daemon_state())",
     ] {
         assert!(src.contains(needle), "app.rs must contain `{needle}`");
     }
