@@ -314,3 +314,244 @@ over 260 ms; the card fades in over 180 ms when the screen locks.
 | State `ERROR` | `journalctl --user -b -g soos-lockscreen` (or `journalctl -b /usr/bin/gnome-shell`); the stock lock screen is unchanged |
 | Card always idle | `soos-lockstatus` missing from `/usr/bin` and `/usr/local/bin`, not root-owned, or writable by group or others (one warning per lock in the journal); otherwise as in §9 |
 | No card at all | kill switch `/etc/soos/lockwidget.disable` present; extension disabled for this user |
+
+## 12. Intruder alarm vignette (quickshell)
+
+> **Photosensitivity warning.** While the intruder alarm rings, this vignette flashes the screen
+> edges in saturated red at about **8.3 Hz** inside each burst (3 flashes of 60 ms on and 60 ms off,
+> then 400 ms dark, a 760 ms period). That is above the **WCAG 2.3.1** general flash threshold of
+> 3 flashes per second, and the red-flash rule applies. The transparent centre (64 % × 64 % of the
+> screen) reduces the flashing area but does not remove the risk. If anyone who may see the screen
+> is sensitive to flashing light, set **`SOOS_REDUCE_MOTION=1` in the locker's environment**: the
+> vignette then pulses at **1 Hz** (500 ms on, 500 ms off), below the threshold. The
+> `--reduce-motion` flag of §8 belongs to the soos binaries and does not apply to a QML locker;
+> only the variable does. The strobe stays the default (owner decision Q9 of GitHub #743).
+
+GitHub #743 part 2, ADR 2026-12-10 "Intruder Alarm: Local Lock-Screen Trigger of the Ring Through
+the New `soos-intruder` Crate" (amendment "PR 2, screen vignette"), matrix ITA26 to ITA30. The
+alarm itself is described in `Docs/REMOTE_COMPANION.md` section 2n.
+
+### 12.1 The signal file
+
+While the intruder alarm rings, `soos-remote` writes
+`$XDG_RUNTIME_DIR/soos-intruder-alarm.json` (`soos_intruder::alarm_signal`, `Docs/INTRUDER_CRATE.md`):
+
+```json
+{"v":1,"ringing":true,"started_unix_ms":1765450000000,"until_unix_ms":1765450035000}
+```
+
+When it is not ringing the file says `{"v":1,"ringing":false,"started_unix_ms":0,"until_unix_ms":0}`.
+The times are wall-clock unix milliseconds (QML has no monotonic clock), and
+`until_unix_ms = started_unix_ms + 35000` (the 30 s alarm plus 5 s). The file is mode 0600, written
+atomically (temp file and rename; a symbolic link planted at the path is replaced, never followed),
+cleared on every end of the alarm and at every start of `soos-remote` while the intruder alarm is
+configured. Only the intruder alarm writes `ringing: true`; a find-my-PC ring never does.
+
+**Reader rule** (one rule for every reader). The signal is live only when `v` is `1`, `ringing` is
+`true`, both times are numbers, the file is at most 256 bytes, and
+
+```text
+started_unix_ms - 1000 <= now < until_unix_ms   and   now < started_unix_ms + 35000
+```
+
+The second bound caps a hand-written or forged expiry: a file shows the vignette for at most 35 s
+after its `started_unix_ms`, whatever `until_unix_ms` says. Anything else (no file, bad JSON, another
+version, a larger file) is not live. A wall clock that steps forward, or back by more than 1 s, ends
+the vignette early (fail-off).
+
+### 12.2 The snippet
+
+One reader and one strobe per locker process, at the root of the shell, so every screen flashes in
+step. The strobe is a table-driven single `Timer`: `[60, 60, 60, 60, 60, 460]` ms (on, off, on, off,
+on, off plus the 400 ms pause; even steps are on), which runs exactly the 760 ms period of
+`soos_intruder::strobe` (an invariant pins the table to the crate's constants). A burst starts when
+the reader sees the signal go live, never mid-burst. The vignette is four gradient bands, red at the
+edge and transparent inward, each 18 % of the smaller screen side deep, so the central 64 % × 64 %
+stays fully transparent and the clock and the password field stay visible. It never takes input:
+`enabled: false`, `focus: false`, `activeFocusOnTab: false`, no pointer or key handler. The
+password is typed and checked exactly as before. The snippet contains no `${` and no two single
+quotes in a row, so it pastes unchanged into a Nix indented string.
+
+**Part A**, at the root of the shell (inside `ShellRoot { id: root … }`; it uses `root.active`, true
+while the session lock is shown, and `root.preview`, true in a preview window; rename them to your
+locker's own properties):
+
+```qml
+// soos intruder alarm vignette (Docs/LOCKSCREEN_WIDGET.md section 12).
+readonly property string soosAlarmPath: (Quickshell.env("XDG_RUNTIME_DIR") || "") + "/soos-intruder-alarm.json"
+readonly property bool soosAlarmReduced: Quickshell.env("SOOS_REDUCE_MOTION") === "1"
+readonly property var soosAlarmStrobeSteps: [60, 60, 60, 60, 60, 460]
+readonly property var soosAlarmReducedSteps: [500, 500]
+readonly property var soosAlarmSteps: soosAlarmReduced ? soosAlarmReducedSteps : soosAlarmStrobeSteps
+property real soosAlarmStarted: 0
+property real soosAlarmUntil: 0
+property int soosAlarmStep: 0
+property bool soosAlarmFlash: false
+
+function soosAlarmRead(text) {
+    let started = 0;
+    let until = 0;
+    if (text.length > 0 && text.length <= 256) {
+        try {
+            const s = JSON.parse(text);
+            if (s.v === 1 && s.ringing === true && typeof s.started_unix_ms === "number" && typeof s.until_unix_ms === "number") {
+                started = s.started_unix_ms;
+                until = s.until_unix_ms;
+            }
+        } catch (e) {
+        }
+    }
+    soosAlarmStarted = started;
+    soosAlarmUntil = until;
+}
+function soosAlarmLive() {
+    const now = Date.now();
+    return soosAlarmUntil > 0 && now >= soosAlarmStarted - 1000 && now < soosAlarmUntil && now < soosAlarmStarted + 35000;
+}
+
+FileView {
+    id: soosAlarmFile
+    path: root.soosAlarmPath
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.soosAlarmRead(text())
+    onLoadFailed: root.soosAlarmRead("")
+}
+// An atomic rename can drop the file watch: re-read every second while locked.
+Timer {
+    interval: 1000
+    repeat: true
+    running: root.active || root.preview
+    onTriggered: soosAlarmFile.reload()
+}
+Timer {
+    id: soosAlarmStrobe
+    repeat: true
+    running: (root.active || root.preview) && root.soosAlarmLive()
+    interval: root.soosAlarmSteps[root.soosAlarmStep]
+    onRunningChanged: {
+        root.soosAlarmStep = 0;
+        root.soosAlarmFlash = running;
+    }
+    onTriggered: {
+        if (!root.soosAlarmLive()) {
+            root.soosAlarmUntil = 0;
+            root.soosAlarmFlash = false;
+            return;
+        }
+        root.soosAlarmStep = (root.soosAlarmStep + 1) % root.soosAlarmSteps.length;
+        root.soosAlarmFlash = root.soosAlarmStep % 2 === 0;
+    }
+}
+```
+
+- `running` of the strobe is a binding over `soosAlarmLive()`, re-evaluated on each read; the expiry
+  is caught by the `onTriggered` check, which zeroes `soosAlarmUntil` and so stops the timer.
+- Changing `interval` on a running Qt `Timer` restarts it, so each step lasts exactly its table value.
+- The `FileView` keeps its default asynchronous loading (never `blockLoading` or `blockAllReads`), so
+  a FIFO planted at the path can never freeze the locker's interface or the password entry.
+
+**Part B**, a component anywhere in the same file (for example next to the locker's other inline
+components):
+
+```qml
+component AlarmVignette: Item {
+    id: vignette
+
+    readonly property real band: Math.round(Math.min(width, height) * 0.18)
+    readonly property color edge: Qt.rgba(1, 0, 0, 0.85)
+    readonly property color clear: Qt.rgba(1, 0, 0, 0)
+
+    visible: root.soosAlarmFlash
+    enabled: false
+    focus: false
+    activeFocusOnTab: false
+    z: 1000
+
+    Rectangle {
+        anchors { left: parent.left; right: parent.right; top: parent.top }
+        height: vignette.band
+        gradient: Gradient { GradientStop { position: 0; color: vignette.edge } GradientStop { position: 1; color: vignette.clear } }
+    }
+    Rectangle {
+        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+        height: vignette.band
+        gradient: Gradient { GradientStop { position: 0; color: vignette.clear } GradientStop { position: 1; color: vignette.edge } }
+    }
+    Rectangle {
+        anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
+        width: vignette.band
+        gradient: Gradient { orientation: Gradient.Horizontal; GradientStop { position: 0; color: vignette.edge } GradientStop { position: 1; color: vignette.clear } }
+    }
+    Rectangle {
+        anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
+        width: vignette.band
+        gradient: Gradient { orientation: Gradient.Horizontal; GradientStop { position: 0; color: vignette.clear } GradientStop { position: 1; color: vignette.edge } }
+    }
+}
+```
+
+**Part C**, the use, as the **last** child of each `WlSessionLockSurface` (after the element that
+holds the clock and the password field):
+
+```qml
+AlarmVignette {
+    anchors.fill: parent
+}
+```
+
+Optionally, the same three lines go after the content of a preview window, which allows a dry test
+with a hand-written signal file.
+
+### 12.3 Plugging it into a quickshell locker
+
+**Any quickshell locker:** part A at the root, part B anywhere in the file, part C as the last child
+of each `WlSessionLockSurface`. Declared last with `z: 1000`, the vignette draws above the
+background, the clock and the field; with `enabled: false` it receives no pointer or key event, and
+the element that has the keyboard focus keeps it.
+
+**The owner's `mono-lock` scene** (NixOS home-manager: the QML is the `monoLockQml` string, copied as
+`shell.qml` of the `mono-lock-scene` derivation and run by the user unit `mono-lock.service`, so
+`XDG_RUNTIME_DIR` is set):
+
+1. Part A goes inside `ShellRoot { id: root`, for example right after the `IpcHandler { target:
+   "lock" … }` block; it uses the scene's `root.active` and `root.preview`.
+2. Part B goes next to `component Glass: Rectangle { … }`, at the end of `ShellRoot`.
+3. Part C goes inside `WlSessionLockSurface { id: surf`, after the `Face { … }` element (`Face` keeps
+   the keyboard focus, so the password is still typed and checked). Optionally also after the `Face`
+   of the preview `FloatingWindow`.
+4. For the 1 Hz pulse, add `export SOOS_REDUCE_MOTION=1` to the `monoLockDaemon` script.
+5. Rebuild (`sudo nixos-rebuild switch --flake /etc/nixos#nixos`), then
+   `systemctl --user restart mono-lock.service` (the scene runs as a daemon).
+
+**Dry check** (no alarm needed): write a live signal by hand, then open the preview
+(`MONO_LOCK_PREVIEW=1` on the owner's scene) or lock the screen:
+
+```sh
+now=$(date +%s%3N)
+printf '{"v":1,"ringing":true,"started_unix_ms":%s,"until_unix_ms":%s}' "$now" "$((now+35000))" > "$XDG_RUNTIME_DIR/soos-intruder-alarm.json"
+```
+
+The vignette flashes for 35 s, then stops by itself; the password field keeps working meanwhile.
+With `SOOS_REDUCE_MOTION=1` it pulses once per second instead.
+
+**Other lockers** (hyprlock, swaylock-plugin, GNOME): no vignette yet (follow-ups of GitHub #743).
+
+### 12.4 Limits
+
+- **Start and end delay.** The signal is written within about 1 s of the alarm start. After an end
+  the engine learns on its next tick (the 30 s timeout, `POST /api/ring/stop`), the vignette may
+  outlast the sound by up to about 1 s, plus up to 1 s more when the file watch was lost (the
+  1 s re-read). A find-my-PC ring started in that second can coincide with the last flashes; a find
+  ring never starts the vignette.
+- **Stale file.** A crashed or killed `soos-remote`, or a power loss, never leaves a vignette for
+  more than 35 s; the next start of `soos-remote` with the intruder alarm configured clears the file
+  at once. Without the intruder alarm configured, only the 35 s expiry applies.
+- **Suspend.** The sound's deadline excludes suspend, the signal's expiry is wall time: after a
+  resume the vignette may already have expired while the sound plays its remaining seconds.
+- **Same-uid writers.** `$XDG_RUNTIME_DIR` is private (0700), so only your uid (or root) can write the
+  file. A program running as you can fake it (a nuisance flash, at most 35 s per write, never an
+  input block) or delete it (no vignette; the sound is unaffected).
+- **A write failure** never changes the alarm: the sound, the push and the status go on, and
+  `soos-remote` writes one rate-gated audit line `intruder alarm light failed`.

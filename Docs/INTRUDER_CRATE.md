@@ -22,7 +22,8 @@ called). Only `soos-remote` and `soos-gui` depend on it (`ia1b` invariants).
 |---|---|
 | `lib` | the constants of spec §1b.2 (`MIN_THRESHOLD` 1, `DEFAULT_THRESHOLD` 3, `MAX_THRESHOLD` 10, `ALARM_VOLUME_PERCENT` 100, `ALARM_DURATION_S` 30, `PARTIAL_COUNT_EXPIRY_MS` 600 000, `STATE_FILE_NAME`, `STATE_FILE_VERSION` 1, `MAX_STATE_FILE_BYTES` 256, the strobe timing) and `Threshold` (checked `1..=10`) |
 | `machine` | `IntruderMachine`: the pure, total state machine of spec §1b.5 (inputs, phases, stop causes, ignore reasons) |
-| `state_file` | the armed-state file `remote-intruder-alarm.json` next to `remote.toml`: `read_state`, `stamp`, `write_state`, `state_path_next_to` |
+| `state_file` | the armed-state file `remote-intruder-alarm.json` next to `remote.toml`: `read_state`, `stamp`, `write_state`, `state_path_next_to`; the private atomic writer `write_atomic_owned` shared with `alarm_signal` |
+| `alarm_signal` | the runtime alarm signal file `soos-intruder-alarm.json` of the lock-screen vignette (Part 2): `AlarmSignal`, `is_live`, `parse_alarm_signal`, `write_alarm_signal` (§4a) |
 | `strobe` | `strobe_on(elapsed)`: the timing seam of the later light adapters (PR 2 and PR 3); no light code here |
 
 ## 3. The machine
@@ -63,11 +64,37 @@ disarmed included) and a vanished session stop a ring with their own cause.
 - Missing or unreadable means disarmed. The writers are `soos-gui` (`by: pc`) and `soos-remote` (`by: phone`, Part
   1c); the last rename wins.
 
+## 4a. The alarm signal file
+
+`soos-intruder-alarm.json` sits in the user's runtime directory (`$XDG_RUNTIME_DIR`, validated by
+`soos-remote`); it tells a lock screen that the intruder alarm rings (GitHub #743 part 2, matrix
+ITA26 and ITA27, `Docs/LOCKSCREEN_WIDGET.md` section 12). Content:
+`{"v":1,"ringing":<bool>,"started_unix_ms":<u64>,"until_unix_ms":<u64>}`, unknown fields refused;
+wall-clock times because QML has no monotonic clock.
+
+- Constants: `ALARM_SIGNAL_FILE_NAME`, `ALARM_SIGNAL_VERSION` 1, `ALARM_SIGNAL_TTL_MS` 35 000
+  (`ALARM_DURATION_S * 1000 + 5000`, const-asserted), `ALARM_SIGNAL_SKEW_MS` 1000,
+  `MAX_ALARM_SIGNAL_BYTES` 256. Their line shapes are read as text by the `ia2` invariants.
+- `AlarmSignal::ringing(started)` sets `until = started.saturating_add(ALARM_SIGNAL_TTL_MS)`;
+  `AlarmSignal::idle()` is `ringing: false` with zero times.
+- `is_live(now)`, the one reader rule: `v == 1`, `ringing`, `started - SKEW <= now < until` and
+  `now < started + ALARM_SIGNAL_TTL_MS` (saturating, no overflow). The last bound caps a forged
+  expiry: a file is live for at most 35 s after its start.
+- `parse_alarm_signal(bytes)` refuses more than 256 bytes before parsing; any error is `None`.
+- `write_alarm_signal(dir, uid, signal)` writes through the shared private helper
+  `write_atomic_owned(dir, name, uid, bytes, Durability)`: the directory is re-checked on every write
+  (owned by `uid`, not group- or other-writable, else `UnsafeDir`), a 0600 temp file
+  `.{name}.{pid}.{nanos}.{attempt}.tmp` with `O_EXCL | O_NOFOLLOW`, then a rename over the path (a
+  planted symbolic link is replaced, never followed); the temp file is removed on error. The signal
+  uses `Durability::Volatile` (no fsync, runtime tmpfs); `write_state` uses `Durability::Synced`
+  (fsync of the file and of the directory, unchanged behaviour).
+
 ## 5. Consumers
 
 - `soos-remote` (`src/intruder.rs`): the engine that feeds the machine from the alerts live sink, the state file
   (read every second), the kill switch and logind, and that starts and stops the ring; the status route
-  `GET|HEAD /api/intruder-alarm`.
+  `GET|HEAD /api/intruder-alarm`; the `FileLight` that writes the alarm signal file through one sync point while
+  the alarm rings.
 - `soos-gui` (`src/intruder_switch.rs`): the "Intruder alarm" switch, which writes only the state file and never as
   root.
 
@@ -76,4 +103,6 @@ disarmed included) and a vanished session stop a ring with their own cause.
 `crates/intruder/tests/`: `machine_tests.rs` (the transition table, the expiry, the clock rule, the kill switch, the
 F7 flag and a proptest over any input sequence), `state_file_tests.rs` (round trip, refusals including a symbolic
 link, a FIFO without blocking, a wrong owner, open modes, the size bound, malformed documents, a 0600 write, an unsafe
-directory, no temp file left) and `strobe_tests.rs`. Run them with `cargo test --locked -p soos-intruder`.
+directory, no temp file left), `strobe_tests.rs` and `alarm_signal_tests.rs` (constants, wire form, saturation,
+the reader rule and its 35 s cap, parse bounds, 0600 atomic write, a planted symbolic link, refused directories, no
+temp file left); the unit test of `state_file.rs` proves `write_state` fsyncs twice and the signal never. Run them with `cargo test --locked -p soos-intruder`.

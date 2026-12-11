@@ -766,6 +766,13 @@ intruder_meta!(
     "intruder alarm engine failed",
     Level::WARN
 );
+// Part 2 (spec §2.3; auditor constraint C12): no path, no errno, no time.
+intruder_meta!(
+    IA_LIGHT_FAILED_CS,
+    IA_LIGHT_FAILED_META,
+    "intruder alarm light failed",
+    Level::WARN
+);
 
 /// `INFO intruder alarm armed source=pc|phone` (the armed state turned on).
 pub fn intruder_alarm_armed(source: soos_intruder::ArmSource) {
@@ -855,4 +862,10 @@ pub fn intruder_alarm_engine_restarted() {
 /// `WARN intruder alarm engine failed` (once; R7).
 pub fn intruder_alarm_engine_failed() {
     emit(&IA_FAILED_META);
+}
+
+/// `WARN intruder alarm light failed` (the alarm signal file could not be written; rate gated
+/// by the caller; never changes the alarm).
+pub fn intruder_alarm_light_failed() {
+    emit(&IA_LIGHT_FAILED_META);
 }

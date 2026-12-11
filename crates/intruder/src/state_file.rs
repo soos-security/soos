@@ -163,14 +163,15 @@ pub fn stamp(path: &Path) -> Result<Option<FileStamp>, StateFileError> {
 /// How many unique temp names are tried before giving up.
 const TEMP_ATTEMPTS: u32 = 3;
 
-/// Creates a fresh temp file next to the state file, mode 0600, never following a link.
-fn create_temp(dir: &Path) -> Result<(File, PathBuf), StateFileError> {
+/// Creates a fresh temp file `.{name}.{pid}.{nanos}.{attempt}.tmp` in `dir`, mode 0600, never
+/// following a link.
+fn create_temp(dir: &Path, name: &str) -> Result<(File, PathBuf), StateFileError> {
     let pid = std::process::id();
     for attempt in 0..TEMP_ATTEMPTS {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let tmp = dir.join(format!(".{STATE_FILE_NAME}.{pid}.{nanos}.{attempt}.tmp"));
+        let tmp = dir.join(format!(".{name}.{pid}.{nanos}.{attempt}.tmp"));
         match OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -186,24 +187,90 @@ fn create_temp(dir: &Path) -> Result<(File, PathBuf), StateFileError> {
     Err(StateFileError::Io)
 }
 
-/// Writes the document to the temp file and renames it over `path`.
+/// Writes the document to the temp file, fsyncs it when `Synced`, and renames it over `path`.
 fn fill_and_rename(
     file: &mut File,
     tmp: &Path,
     path: &Path,
     uid: u32,
     bytes: &[u8],
+    durability: Durability,
 ) -> Result<(), StateFileError> {
     let meta = file.metadata().map_err(|_| StateFileError::Io)?;
     if meta.uid() != uid || meta.mode() & 0o777 != 0o600 {
         return Err(StateFileError::Io);
     }
     file.write_all(bytes).map_err(|_| StateFileError::Io)?;
-    file.sync_all().map_err(|_| StateFileError::Io)?;
+    if durability == Durability::Synced {
+        file.sync_all().map_err(|_| StateFileError::Io)?;
+        count_fsync();
+    }
     fs::rename(tmp, path).map_err(|_| StateFileError::Io)
 }
 
-/// Writes the file atomically with mode 0600.
+/// Whether the shared atomic writer fsyncs (spec §2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Durability {
+    /// Fsync of the temp file and of the directory after the rename (`write_state`).
+    Synced,
+    /// No fsync (the runtime alarm signal on tmpfs).
+    Volatile,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only fsync counter of the shared writer (spec §2.2, Revision 6): thread-local, so
+    /// the parallel unit tests do not interfere.
+    static FSYNC_COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Records one successful real `sync_all` (test builds only; auditor constraint C4).
+#[cfg(test)]
+fn count_fsync() {
+    FSYNC_COUNT.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+#[cfg(not(test))]
+fn count_fsync() {}
+
+/// The temp-file, rename and directory code shared by both writers (spec §2.2): `dir` owned by
+/// `uid` and not group- or other-writable; a temp file `O_EXCL | O_NOFOLLOW` mode 0600; write;
+/// with `Synced`, fsync of the temp file; rename over `dir/name`; with `Synced`, fsync of the
+/// directory. The temp file is removed on any error before or during the rename.
+pub(crate) fn write_atomic_owned(
+    dir: &Path,
+    name: &str,
+    uid: u32,
+    bytes: &[u8],
+    durability: Durability,
+) -> Result<(), StateFileError> {
+    let dir_meta = fs::metadata(dir).map_err(|_| StateFileError::UnsafeDir)?;
+    if !dir_meta.is_dir() || dir_meta.uid() != uid || dir_meta.mode() & 0o022 != 0 {
+        return Err(StateFileError::UnsafeDir);
+    }
+    let path = dir.join(name);
+    let (mut file, tmp) = create_temp(dir, name)?;
+    let written = fill_and_rename(&mut file, &tmp, &path, uid, bytes, durability);
+    drop(file);
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if durability == Durability::Volatile {
+        return Ok(());
+    }
+    // Make the rename durable; a failure here leaves a complete file in place.
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
+        .open(dir)
+        .and_then(|d| d.sync_all())
+        .map_err(|_| StateFileError::Io)?;
+    count_fsync();
+    Ok(())
+}
+
+/// Writes the file atomically with mode 0600 (fsync of the file and of the directory).
 ///
 /// # Errors
 /// [`StateFileError::UnsafeDir`], [`StateFileError::NotRegular`], [`StateFileError::Io`].
@@ -218,10 +285,10 @@ pub fn write_state(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .ok_or(StateFileError::Io)?;
-    let dir_meta = fs::metadata(parent).map_err(|_| StateFileError::UnsafeDir)?;
-    if !dir_meta.is_dir() || dir_meta.uid() != uid || dir_meta.mode() & 0o022 != 0 {
-        return Err(StateFileError::UnsafeDir);
-    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or(StateFileError::Io)?;
     let bytes = serde_json::to_vec(&ArmedState {
         v: STATE_FILE_VERSION,
         armed,
@@ -229,20 +296,7 @@ pub fn write_state(
         by,
     })
     .map_err(|_| StateFileError::Io)?;
-    let (mut file, tmp) = create_temp(parent)?;
-    let written = fill_and_rename(&mut file, &tmp, path, uid, &bytes);
-    drop(file);
-    if let Err(e) = written {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-    // Make the rename durable; a failure here leaves a complete file in place.
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
-        .open(parent)
-        .and_then(|d| d.sync_all())
-        .map_err(|_| StateFileError::Io)
+    write_atomic_owned(parent, name, uid, &bytes, Durability::Synced)
 }
 
 /// `<dir of remote_toml>/STATE_FILE_NAME`; `None` when `remote_toml` has no parent.
@@ -252,4 +306,56 @@ pub fn state_path_next_to(remote_toml: &Path) -> Option<PathBuf> {
         .parent()
         .filter(|_| remote_toml.file_name().is_some())
         .map(|dir| dir.join(STATE_FILE_NAME))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::arithmetic_side_effects,
+        reason = "Contractual unit test utilizes direct assertions and unwrap"
+    )]
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::{write_state, ArmSource, FSYNC_COUNT};
+    use crate::alarm_signal::{write_alarm_signal, AlarmSignal};
+    use crate::STATE_FILE_NAME;
+
+    fn fsyncs() -> u64 {
+        FSYNC_COUNT.with(std::cell::Cell::get)
+    }
+
+    /// ITA27 (spec §2.6 test 5b, Revision 6): one `write_state` fsyncs twice (the temp file
+    /// and the directory); one `write_alarm_signal` never fsyncs.
+    #[test]
+    fn test_ita27_state_file_is_synced_and_alarm_signal_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let uid = nix::unistd::getuid().as_raw();
+
+        let before = fsyncs();
+        write_state(
+            &dir.path().join(STATE_FILE_NAME),
+            uid,
+            true,
+            ArmSource::Pc,
+            1_700_000_000_000,
+        )
+        .unwrap();
+        assert_eq!(
+            fsyncs() - before,
+            2,
+            "write_state fsyncs the temp file and the directory"
+        );
+
+        let before = fsyncs();
+        assert_eq!(
+            write_alarm_signal(dir.path(), uid, &AlarmSignal::ringing(1_700_000_000_000)),
+            Ok(()),
+            "the alarm signal is written"
+        );
+        assert_eq!(fsyncs() - before, 0, "the alarm signal is never fsynced");
+    }
 }

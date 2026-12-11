@@ -30,6 +30,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use soos_intruder::alarm_signal::{write_alarm_signal, AlarmSignal};
 use soos_intruder::{
     read_state, write_state, Action, ArmSource, ArmedState, FailureOutcome, IgnoreReason, Input,
     IntruderMachine, LockObservation, Phase, StopCause, Threshold, ALARM_DURATION_S,
@@ -55,6 +56,62 @@ use crate::{
 
 /// The test hook of `ServerState::with_intruder_engine_probe`, called at every engine tick.
 pub(crate) type EngineProbe = Arc<dyn Fn() + Send + Sync>;
+
+/// Something that shows the alarm while it rings (spec §2.3; PR 2: the signal file; PR 3 may
+/// add more).
+pub(crate) trait AlarmLight: Send + Sync + 'static {
+    /// The alarm started ringing at `started_unix_ms` (wall clock). Must not block beyond a
+    /// bounded local write; never panics.
+    fn show(&self, started_unix_ms: u64);
+    /// The alarm is not ringing (any end path, start-up, shutdown).
+    fn clear(&self);
+}
+
+/// The production light (spec §2.3): `write_alarm_signal` in the validated runtime directory;
+/// a write error gives one rate-gated `intruder alarm light failed` line and never changes the
+/// alarm.
+pub(crate) struct FileLight {
+    dir: PathBuf,
+    uid: u32,
+    failed_gate: AuditGate,
+}
+
+impl FileLight {
+    /// A light writing `dir/ALARM_SIGNAL_FILE_NAME` owned by `uid`.
+    pub(crate) fn new(dir: PathBuf, uid: u32) -> Self {
+        Self {
+            dir,
+            uid,
+            failed_gate: AuditGate::new(INTRUDER_REFUSED_AUDIT_MIN_INTERVAL_MS),
+        }
+    }
+
+    /// One synchronous, bounded write (auditor constraint C11): under 128 bytes, no fsync,
+    /// no retry. A failure gives one rate-gated fixed line and never changes the alarm.
+    fn write(&self, signal: &AlarmSignal) {
+        if write_alarm_signal(&self.dir, self.uid, signal).is_err() && self.failed_gate.pass() {
+            audit::intruder_alarm_light_failed();
+        }
+    }
+}
+
+impl AlarmLight for FileLight {
+    fn show(&self, started_unix_ms: u64) {
+        self.write(&AlarmSignal::ringing(started_unix_ms));
+    }
+
+    fn clear(&self) {
+        self.write(&AlarmSignal::idle());
+    }
+}
+
+/// What the light shows, kept under one mutex (spec §2.3, Revision 7b): the shown start (ms)
+/// and the closed flag of the server exit, so no code can read `closed` without the guard.
+#[derive(Debug, Default)]
+struct LightState {
+    shown: Option<u64>,
+    closed: bool,
+}
 
 /// One fresh logind observation of the owner's session.
 pub(crate) enum LockRead {
@@ -147,6 +204,11 @@ pub(crate) struct IntruderRuntime {
     not_reported_gate: AuditGate,
     restarted_gate: AuditGate,
     probe: Option<EngineProbe>,
+    /// The alarm light (spec §2.3); `None` without a runtime directory.
+    light: Option<Arc<dyn AlarmLight>>,
+    /// The light state (spec §2.3, Revision 7b). Lock order: `light_shown`, then `machine`,
+    /// then the ring owner (auditor constraint C7).
+    light_shown: Mutex<LightState>,
 }
 
 impl std::fmt::Debug for IntruderRuntime {
@@ -165,12 +227,15 @@ pub(crate) struct IntruderWiring {
     pub(crate) attempts: mpsc::Receiver<Attempt>,
     pub(crate) probe: Option<EngineProbe>,
     pub(crate) now_us: u64,
+    /// The alarm light (spec §2.3).
+    pub(crate) light: Option<Arc<dyn AlarmLight>>,
 }
 
 impl IntruderRuntime {
-    /// A disarmed runtime; the first engine tick reads the state file.
+    /// A disarmed runtime; the first engine tick reads the state file. The light is cleared
+    /// once, unconditionally (start-up crash recovery, spec §2.3).
     pub(crate) fn new(wiring: IntruderWiring) -> Self {
-        Self {
+        let runtime = Self {
             threshold: wiring.threshold,
             machine: Mutex::new(IntruderMachine::new(wiring.threshold, false, wiring.now_us)),
             transition: tokio::sync::Mutex::new(()),
@@ -185,6 +250,73 @@ impl IntruderRuntime {
             not_reported_gate: AuditGate::new(INTRUDER_REFUSED_AUDIT_MIN_INTERVAL_MS),
             restarted_gate: AuditGate::new(INTRUDER_REFUSED_AUDIT_MIN_INTERVAL_MS),
             probe: wiring.probe,
+            light: wiring.light,
+            light_shown: Mutex::new(LightState::default()),
+        };
+        if let Some(light) = runtime.light.as_ref() {
+            light.clear();
+        }
+        runtime
+    }
+
+    /// The light state; a poisoned mutex is recovered.
+    fn light_state(&self) -> MutexGuard<'_, LightState> {
+        self.light_shown
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The one sync point of the light (spec §2.3): `desired = phase Ringing && owner
+    /// Intruder`; `show(now_us / 1000)` or `clear()` only on a change, nothing once closed;
+    /// the check and the write happen under the `light_shown` mutex. Never called while a
+    /// machine guard is alive (auditor constraint C7).
+    fn sync_light(&self, now_us: u64) {
+        let Some(light) = self.light.as_ref() else {
+            return;
+        };
+        let mut state = self.light_state();
+        if state.closed {
+            return;
+        }
+        // Computed under the guard, so a stale `desired` can never write a late `show`.
+        let desired = self.machine().phase() == Phase::Ringing
+            && self
+                .ring
+                .as_ref()
+                .is_some_and(|ring| ring.owner() == Some(RingOwner::Intruder));
+        if desired && state.shown.is_none() {
+            let started_unix_ms = now_us.saturating_div(1000);
+            state.shown = Some(started_unix_ms);
+            light.show(started_unix_ms);
+        } else if !desired && state.shown.is_some() {
+            state.shown = None;
+            light.clear();
+        }
+    }
+
+    /// The server exit (spec §2.3): under the `light_shown` mutex, sets `closed` and calls
+    /// `clear()` unconditionally (auditor constraint C10). Never takes the transition lock.
+    pub(crate) fn clear_light_final(&self) {
+        let mut state = self.light_state();
+        state.closed = true;
+        state.shown = None;
+        if let Some(light) = self.light.as_ref() {
+            light.clear();
+        }
+    }
+
+    /// The engine's terminal paths (shutdown, `engine_failed`; auditor constraint C9): the
+    /// machine may still say `Ringing` there, so the light is closed for good and cleared,
+    /// once; a no-op when already closed.
+    fn close_light(&self) {
+        let mut state = self.light_state();
+        if state.closed {
+            return;
+        }
+        state.closed = true;
+        state.shown = None;
+        if let Some(light) = self.light.as_ref() {
+            light.clear();
         }
     }
 
@@ -264,6 +396,7 @@ impl IntruderRuntime {
         }
         self.apply(host, actions).await;
         self.detect_ring_end(host.now_us()).await;
+        self.sync_light(host.now_us());
     }
 
     /// The file-sync step shared by the tick and the phone API (R4b-4; auditor constraint C4
@@ -287,9 +420,16 @@ impl IntruderRuntime {
         }
     }
 
-    /// One live lock-screen attempt (spec §1b.6 "Inputs").
+    /// One live lock-screen attempt (spec §1b.6 "Inputs"); the light is synced on every
+    /// return, still under the transition lock (auditor constraint C8).
     async fn on_attempt<H: IntruderHost>(&self, host: &H, attempt: Attempt) {
         let _transition = self.transition.lock().await;
+        self.attempt_locked(host, attempt).await;
+        self.sync_light(host.now_us());
+    }
+
+    /// The body of [`Self::on_attempt`], under the transition lock.
+    async fn attempt_locked<H: IntruderHost>(&self, host: &H, attempt: Attempt) {
         let kill_switch = host.kill_switch_engaged();
         let now_us = host.now_us();
         let mut actions = Vec::new();
@@ -462,6 +602,13 @@ impl IntruderRuntime {
         let Some(path) = self.state_path.clone() else {
             return PhoneArmOutcome::Unavailable;
         };
+        let outcome = self.set_armed_locked(path, armed, now_us).await;
+        self.sync_light(now_us);
+        outcome
+    }
+
+    /// The body of [`Self::set_armed_from_phone`], under the transition lock.
+    async fn set_armed_locked(&self, path: PathBuf, armed: bool, now_us: u64) -> PhoneArmOutcome {
         let mut outside = Vec::new();
         self.sync_file(now_us, self.mono_ms(), &mut outside);
         self.apply_outside(outside).await;
@@ -668,6 +815,7 @@ async fn supervise<H: IntruderHost>(runtime: Arc<IntruderRuntime>, host: Arc<H>)
                     runtime.engine_failed.store(true, Ordering::SeqCst);
                     audit::intruder_alarm_engine_failed();
                     let _ = runtime.stop_owned(EndReason::Shutdown).await;
+                    runtime.close_light();
                     return;
                 }
                 if runtime.restarted_gate.pass() {
@@ -709,4 +857,223 @@ async fn run_engine<H: IntruderHost>(runtime: Arc<IntruderRuntime>, host: Arc<H>
         }
     }
     let _ = runtime.stop_owned(EndReason::Shutdown).await;
+    runtime.close_light();
+}
+
+#[cfg(test)]
+mod light_tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        reason = "Contractual unit tests utilize direct assertions, unwrap, and indexing"
+    )]
+    //! The closed flag of the alarm light (GitHub #743, spec §2.3 and §2.6 tests 8(h'') and
+    //! 8(h'''); Revision 7b; matrix ITA27). `sync_light` and `clear_light_final` are private
+    //! to the crate, so these two contracts are unit tests: the integration test of 8(h''')
+    //! through `serve` is only a smoke test.
+
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::path::PathBuf;
+    use std::sync::{Arc, Barrier, Mutex};
+    use std::time::Duration;
+
+    use soos_intruder::{write_state, ArmSource, Input, Phase, Threshold, STATE_FILE_NAME};
+    use soos_ring::{
+        EndReason, RingControl, RingError, RingOutput, RingPhase, RingRequest, RingStarted,
+    };
+    use tokio::sync::mpsc;
+
+    use super::{AlarmLight, IntruderRuntime, IntruderWiring, PhoneArmOutcome};
+    use crate::ring::{RingOwner, RingRuntime, RingSettings};
+
+    /// Wall clock of the scenario, unix µs.
+    const T0: u64 = 1_765_450_000_000_000;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Call {
+        Show(u64),
+        Clear,
+    }
+
+    /// A light that records every call.
+    #[derive(Default)]
+    struct Recording(Mutex<Vec<Call>>);
+
+    impl Recording {
+        fn calls(&self) -> Vec<Call> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    impl AlarmLight for Recording {
+        fn show(&self, started_unix_ms: u64) {
+            self.0.lock().unwrap().push(Call::Show(started_unix_ms));
+        }
+
+        fn clear(&self) {
+            self.0.lock().unwrap().push(Call::Clear);
+        }
+    }
+
+    /// A ring that always plays.
+    struct Playing;
+
+    impl RingControl for Playing {
+        fn start(&self, request: RingRequest) -> Result<RingStarted, RingError> {
+            Ok(RingStarted {
+                output: RingOutput::DefaultOutput,
+                volume_percent: request.volume_percent(),
+                duration: request.duration(),
+            })
+        }
+
+        fn stop(&self, _reason: EndReason) {}
+
+        fn phase(&self) -> RingPhase {
+            RingPhase::Ringing {
+                remaining: Duration::from_secs(30),
+            }
+        }
+
+        fn since_last_end(&self) -> Option<Duration> {
+            None
+        }
+
+        fn current_output(&self) -> Result<Option<RingOutput>, RingError> {
+            Ok(Some(RingOutput::DefaultOutput))
+        }
+
+        fn shutdown(&self, _deadline: Duration) -> bool {
+            true
+        }
+    }
+
+    /// An armed runtime whose machine is `Ringing` and whose ring is owned by the intruder
+    /// alarm: `desired` of §2.3 is true. No sync ran yet.
+    fn ringing_runtime(
+        light: &Arc<Recording>,
+        state_path: Option<PathBuf>,
+        uid: u32,
+    ) -> IntruderRuntime {
+        let ring = Arc::new(RingRuntime::new(RingSettings::default(), Arc::new(Playing)));
+        ring.set_owner(Some(RingOwner::Intruder));
+        let (_sender, attempts) = mpsc::channel(1);
+        let shared: Arc<dyn AlarmLight> = Arc::clone(light) as Arc<dyn AlarmLight>;
+        let runtime = IntruderRuntime::new(IntruderWiring {
+            threshold: Threshold::new(1).unwrap(),
+            state_path,
+            file_owner_uid: uid,
+            ring: Some(ring),
+            push: None,
+            attempts,
+            probe: None,
+            now_us: T0,
+            light: Some(shared),
+        });
+        {
+            let mut machine = runtime.machine();
+            let _ = machine.step(Input::Arm {
+                now_us: T0,
+                mono_ms: 0,
+            });
+            let _ = machine.step(Input::Lock {
+                locked: true,
+                now_us: T0,
+            });
+            let _ = machine.step(Input::LockScreenFailure {
+                at_us: T0 + 1_000_000,
+                now_us: T0 + 1_000_000,
+                mono_ms: 1_000,
+            });
+            let _ = machine.step(Input::RingStarted);
+            assert_eq!(machine.phase(), Phase::Ringing, "scenario precondition");
+        }
+        runtime
+    }
+
+    /// ITA27 (test 8(h''), Revision 6): after `clear_light_final()`, with the machine still
+    /// `Ringing` and the ring owned by the alarm, a phone `already_armed` request (it ends
+    /// with `sync_light`) records no `show`: only the start-up clear and the final clear.
+    #[tokio::test]
+    async fn test_ita27_closed_light_never_shows_after_the_final_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let uid = std::fs::metadata(dir.path()).unwrap().uid();
+        let path = dir.path().join(STATE_FILE_NAME);
+        write_state(&path, uid, true, ArmSource::Pc, 1_700_000_000_000).unwrap();
+        let light = Arc::new(Recording::default());
+        let runtime = ringing_runtime(&light, Some(path), uid);
+        assert_eq!(light.calls(), vec![Call::Clear], "the start-up clear");
+
+        runtime.clear_light_final();
+        let outcome = runtime.set_armed_from_phone(true, T0 + 2_000_000).await;
+        assert_eq!(outcome, PhoneArmOutcome::AlreadyArmed);
+        assert_eq!(
+            light.calls(),
+            vec![Call::Clear, Call::Clear],
+            "start-up clear, final clear, and never a show once closed"
+        );
+    }
+
+    /// ITA27 (test 8(h'''), Revision 7b): `sync_light` and `clear_light_final` released
+    /// together through a two-thread barrier; whatever the order, the light ends cleared and
+    /// shows at most once; a later sync shows nothing.
+    #[test]
+    fn test_ita27_final_clear_wins_the_race_with_sync_light() {
+        for round in 0..200 {
+            let light = Arc::new(Recording::default());
+            let runtime = Arc::new(ringing_runtime(&light, None, 0));
+            let barrier = Arc::new(Barrier::new(2));
+            let syncing = {
+                let runtime = Arc::clone(&runtime);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    runtime.sync_light(T0 + 2_000_000);
+                })
+            };
+            let closing = {
+                let runtime = Arc::clone(&runtime);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    runtime.clear_light_final();
+                })
+            };
+            syncing.join().unwrap();
+            closing.join().unwrap();
+            let calls = light.calls();
+            assert_eq!(
+                calls.first(),
+                Some(&Call::Clear),
+                "round {round}: the start-up clear: {calls:?}"
+            );
+            assert_eq!(
+                calls.last(),
+                Some(&Call::Clear),
+                "round {round}: the light ends cleared: {calls:?}"
+            );
+            assert!(
+                calls.len() >= 2,
+                "round {round}: the final clear is recorded: {calls:?}"
+            );
+            let shows: Vec<&Call> = calls
+                .iter()
+                .filter(|c| matches!(c, Call::Show(_)))
+                .collect();
+            assert!(shows.len() <= 1, "round {round}: {calls:?}");
+            for show in shows {
+                assert_eq!(*show, Call::Show(T0 / 1000 + 2_000), "round {round}");
+            }
+            runtime.sync_light(T0 + 3_000_000);
+            assert_eq!(
+                light.calls(),
+                calls,
+                "round {round}: nothing after the final clear"
+            );
+        }
+    }
 }

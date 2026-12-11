@@ -668,3 +668,277 @@ mod ia1c {
         );
     }
 }
+
+/// Part 2: the screen vignette (spec §2.4, §2.6 tests 13 to 18, Revisions 5 to 7b; matrix
+/// ITA27, ITA29, ITA30). Text only: `tests/invariants` takes no dependency on
+/// `soos-intruder` (it would break `test_ia1b_only_remote_and_gui_depend_on_intruder`), so
+/// the constants are read from the crate's sources with their exact line shapes.
+mod ia2 {
+    use crate::remote_companion_contract::{production_part, read, rust_files, strip_comments};
+
+    const DOC: &str = "Docs/LOCKSCREEN_WIDGET.md";
+    const LIB: &str = "crates/intruder/src/lib.rs";
+    const SIGNAL: &str = "crates/intruder/src/alarm_signal.rs";
+    const ENGINE: &str = "crates/remote/src/intruder.rs";
+    const SECTION_12: &str = "## 12. Intruder alarm vignette (quickshell)";
+    const SECTION_11: &str = "## 11. GNOME Shell";
+
+    /// The value `N` of the line `pub const {name}: {ty} = N;` of `rel` (exact shape; a
+    /// missing or reshaped line fails).
+    fn const_line(rel: &str, name: &str, ty: &str) -> String {
+        let prefix = format!("pub const {name}: {ty} = ");
+        let src = read(rel);
+        let values: Vec<String> = src
+            .lines()
+            .map(str::trim)
+            .filter_map(|l| l.strip_prefix(prefix.as_str()))
+            .map(|rest| {
+                rest.strip_suffix(';')
+                    .unwrap_or_else(|| panic!("{rel}: `{prefix}…` must end with `;`: {rest}"))
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(
+            values.len(),
+            1,
+            "{rel} must define `{prefix}N;` exactly once (exact line shape)"
+        );
+        values[0].clone()
+    }
+
+    fn const_u64(rel: &str, name: &str) -> u64 {
+        let value = const_line(rel, name, "u64");
+        value
+            .parse()
+            .unwrap_or_else(|_| panic!("{rel}: {name} = {value} is not a plain integer"))
+    }
+
+    fn const_usize(rel: &str, name: &str) -> usize {
+        let value = const_line(rel, name, "usize");
+        value
+            .parse()
+            .unwrap_or_else(|_| panic!("{rel}: {name} = {value} is not a plain integer"))
+    }
+
+    fn const_str(rel: &str, name: &str) -> String {
+        let value = const_line(rel, name, "&str");
+        value
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .unwrap_or_else(|| panic!("{rel}: {name} = {value} is not a plain string literal"))
+            .to_string()
+    }
+
+    /// Section 12 of the doc (to the next `## ` heading), appended after section 11.
+    fn section_12() -> String {
+        let doc = read(DOC);
+        let start = doc
+            .find(SECTION_12)
+            .unwrap_or_else(|| panic!("{DOC} must have the section `{SECTION_12}`"));
+        let eleven = doc
+            .find(SECTION_11)
+            .unwrap_or_else(|| panic!("{DOC} keeps `{SECTION_11}`"));
+        assert!(start > eleven, "section 12 is appended after section 11");
+        let body_start = start + SECTION_12.len();
+        let end = doc[body_start..]
+            .find("\n## ")
+            .map_or(doc.len(), |i| body_start + i);
+        doc[start..end].to_string()
+    }
+
+    /// Every fenced ```qml block of section 12, joined.
+    fn snippet() -> String {
+        let section = section_12();
+        let mut out = String::new();
+        let mut rest = section.as_str();
+        while let Some(open) = rest.find("```qml\n") {
+            let body = &rest[open + "```qml\n".len()..];
+            let close = body.find("```").expect("closed qml block");
+            out.push_str(&body[..close]);
+            out.push('\n');
+            rest = &body[close + 3..];
+        }
+        assert!(!out.is_empty(), "section 12 holds the qml snippet");
+        out
+    }
+
+    /// The integers of the array on the line holding `name: [`.
+    fn qml_array(snippet: &str, name: &str) -> Vec<u64> {
+        let needle = format!("{name}: [");
+        let line = snippet
+            .lines()
+            .find(|l| l.contains(&needle))
+            .unwrap_or_else(|| panic!("the snippet defines `{needle}…]`"));
+        let open = line.find(&needle).unwrap() + needle.len();
+        let close = open + line[open..].find(']').expect("closed array");
+        line[open..close]
+            .split(',')
+            .map(|n| {
+                n.trim()
+                    .parse()
+                    .unwrap_or_else(|_| panic!("`{name}` holds integers only: {line}"))
+            })
+            .collect()
+    }
+
+    /// Test 13 (ITA29): the strobe table of the snippet equals `[ON, OFF] × FLASHES` with the
+    /// last OFF replaced by `OFF + PAUSE`, read from `crates/intruder/src/lib.rs`; its length
+    /// is `2 × FLASHES` and its sum `STROBE_PERIOD_MS`; the reduced-motion switch is present.
+    #[test]
+    fn test_ia2_snippet_strobe_matches_the_intruder_constants() {
+        let on = const_u64(LIB, "STROBE_FLASH_ON_MS");
+        let off = const_u64(LIB, "STROBE_FLASH_OFF_MS");
+        let flashes = const_u64(LIB, "STROBE_FLASHES_PER_BURST");
+        let pause = const_u64(LIB, "STROBE_BURST_PAUSE_MS");
+        let period = const_u64(LIB, "STROBE_PERIOD_MS");
+        let mut table = Vec::new();
+        for _ in 0..flashes {
+            table.push(on);
+            table.push(off);
+        }
+        *table.last_mut().expect("at least one flash") = off + pause;
+
+        let snippet = snippet();
+        let steps = qml_array(&snippet, "soosAlarmStrobeSteps");
+        assert_eq!(steps, table, "soosAlarmStrobeSteps");
+        assert_eq!(steps.len() as u64, 2 * flashes);
+        assert_eq!(steps.iter().sum::<u64>(), period);
+
+        assert_eq!(
+            qml_array(&snippet, "soosAlarmReducedSteps"),
+            [500, 500],
+            "the 1 Hz reduced-motion pulse"
+        );
+        for needle in [
+            "readonly property var soosAlarmReducedSteps: [500, 500]",
+            "readonly property bool soosAlarmReduced: Quickshell.env(\"SOOS_REDUCE_MOTION\") === \"1\"",
+            "readonly property var soosAlarmSteps: soosAlarmReduced ? soosAlarmReducedSteps : soosAlarmStrobeSteps",
+        ] {
+            assert!(snippet.contains(needle), "the snippet has `{needle}`");
+        }
+    }
+
+    /// Test 14 (ITA29): the snippet reads `ALARM_SIGNAL_FILE_NAME` with the keys of the
+    /// signal, the skew `ALARM_SIGNAL_SKEW_MS` and the size bound `MAX_ALARM_SIGNAL_BYTES`,
+    /// read from `crates/intruder/src/alarm_signal.rs`.
+    #[test]
+    fn test_ia2_snippet_reads_the_signal_contract() {
+        let name = const_str(SIGNAL, "ALARM_SIGNAL_FILE_NAME");
+        let skew = const_u64(SIGNAL, "ALARM_SIGNAL_SKEW_MS");
+        let max = const_usize(SIGNAL, "MAX_ALARM_SIGNAL_BYTES");
+        assert_eq!(name, "soos-intruder-alarm.json");
+        let snippet = snippet();
+        assert!(
+            snippet.contains(&format!("\"/{name}\"")),
+            "the snippet names {name}"
+        );
+        for needle in [
+            "s.v === 1".to_string(),
+            "s.ringing === true".to_string(),
+            "typeof s.started_unix_ms === \"number\"".to_string(),
+            "typeof s.until_unix_ms === \"number\"".to_string(),
+            format!("now >= soosAlarmStarted - {skew}"),
+            format!("text.length <= {max}"),
+        ] {
+            assert!(snippet.contains(&needle), "the snippet has `{needle}`");
+        }
+    }
+
+    /// Test 15 (ITA29, V3): the vignette never takes input and keeps a transparent centre;
+    /// the reader and strobe logic is pinned exactly.
+    #[test]
+    fn test_ia2_snippet_never_takes_input_and_pins_its_logic() {
+        let snippet = snippet();
+        for needle in [
+            "enabled: false",
+            "focus: false",
+            "activeFocusOnTab: false",
+            "z: 1000",
+            "Qt.rgba(1, 0, 0, 0)",
+            "0.18",
+            "soosAlarmStep % 2 === 0",
+            "now >= soosAlarmStarted - 1000",
+            "now < soosAlarmUntil",
+            // Auditor constraint C17 (V2): a forged expiry is capped at started + 35 s.
+            "now < soosAlarmStarted + 35000",
+        ] {
+            assert!(snippet.contains(needle), "the snippet has `{needle}`");
+        }
+    }
+
+    /// Test 16 (ITA29, F2-e): no `MouseArea`, and nothing a Nix indented string treats as
+    /// special (`${`, `''`).
+    #[test]
+    fn test_ia2_snippet_has_no_mouse_area_and_pastes_into_nix() {
+        let snippet = snippet();
+        for forbidden in ["MouseArea", "${", "''"] {
+            assert!(
+                !snippet.contains(forbidden),
+                "the snippet must not contain `{forbidden}`"
+            );
+        }
+    }
+
+    /// Test 17 (ITA30, Q9, V6): section 12 carries the photosensitivity warning and its
+    /// mitigation.
+    #[test]
+    fn test_ia2_section_warns_about_photosensitivity() {
+        let section = section_12();
+        for needle in ["WCAG 2.3.1", "SOOS_REDUCE_MOTION=1", "1 Hz"] {
+            assert!(section.contains(needle), "section 12 names `{needle}`");
+        }
+    }
+
+    /// The span of the body of `fn name` in `code` (signature to matching brace).
+    fn fn_span(code: &str, name: &str) -> (usize, usize) {
+        let start = code
+            .find(&format!("fn {name}("))
+            .unwrap_or_else(|| panic!("fn {name} not found"));
+        let open = start + code[start..].find('{').expect("body");
+        let mut depth = 0usize;
+        for (i, c) in code[open..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return (start, open + i + 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("fn {name} is not closed");
+    }
+
+    /// Test 18 (ITA27): `write_alarm_signal(` appears in `crates/remote/src` only in
+    /// `intruder.rs` (`FileLight`), and `.show(` only inside `fn sync_light` (the one sync
+    /// point of the light).
+    #[test]
+    fn test_ia2_signal_written_only_by_file_light_and_shown_only_by_sync_light() {
+        let mut writers = Vec::new();
+        let mut showers = Vec::new();
+        for (rel, content) in rust_files("crates/remote/src") {
+            let code = strip_comments(production_part(&content));
+            if code.contains("write_alarm_signal(") {
+                writers.push(rel.clone());
+            }
+            if code.contains(".show(") {
+                showers.push(rel);
+            }
+        }
+        assert_eq!(writers, [ENGINE], "write_alarm_signal( callers");
+        assert_eq!(showers, [ENGINE], ".show( callers");
+        let engine = strip_comments(production_part(&read(ENGINE)));
+        let (start, end) = fn_span(&engine, "sync_light");
+        let mut found = 0usize;
+        for (pos, _) in engine.match_indices(".show(") {
+            found += 1;
+            assert!(
+                (start..end).contains(&pos),
+                "{ENGINE}: `.show(` outside fn sync_light at byte {pos}"
+            );
+        }
+        assert!(found >= 1, "sync_light shows the light");
+    }
+}

@@ -29,7 +29,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -187,6 +187,14 @@ pub struct EngineProbe {
     pub calls: AtomicU32,
     pub panics_left: AtomicU32,
     pub panics: AtomicU32,
+    /// Part 2, test 8(h') (opt-in, default `0` so every earlier test is unchanged): the next
+    /// call sleeps this long in REAL time through `tokio::task::block_in_place` (a
+    /// multi-thread runtime only), holding the engine inside its tick.
+    pub sleep_next_ms: AtomicU64,
+    /// Calls that slept.
+    pub sleeps: AtomicU32,
+    /// A sleep is in progress.
+    pub sleeping: AtomicBool,
 }
 
 impl EngineProbe {
@@ -198,6 +206,15 @@ impl EngineProbe {
         let probe = Arc::clone(self);
         Arc::new(move || {
             probe.calls.fetch_add(1, Ordering::SeqCst);
+            let sleep_ms = probe.sleep_next_ms.swap(0, Ordering::SeqCst);
+            if sleep_ms > 0 {
+                probe.sleeps.fetch_add(1, Ordering::SeqCst);
+                probe.sleeping.store(true, Ordering::SeqCst);
+                tokio::task::block_in_place(|| {
+                    std::thread::sleep(Duration::from_millis(sleep_ms));
+                });
+                probe.sleeping.store(false, Ordering::SeqCst);
+            }
             let left = probe.panics_left.load(Ordering::SeqCst);
             if left > 0 {
                 probe.panics_left.store(left - 1, Ordering::SeqCst);
@@ -218,6 +235,122 @@ impl EngineProbe {
     pub fn arm_panics(&self, n: u32) {
         self.panics_left.store(n, Ordering::SeqCst);
     }
+
+    /// The next call sleeps `ms` in real time (multi-thread runtime only).
+    pub fn arm_sleep(&self, ms: u64) {
+        self.sleep_next_ms.store(ms, Ordering::SeqCst);
+    }
+
+    pub fn sleeps(&self) -> u32 {
+        self.sleeps.load(Ordering::SeqCst)
+    }
+
+    pub fn is_sleeping(&self) -> bool {
+        self.sleeping.load(Ordering::SeqCst)
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Part 2: the alarm light double (spec §2.3, §2.6 tests 6 to 12)
+// ---------------------------------------------------------------------------------------
+
+/// One call of the light.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LightCall {
+    /// `show(started_unix_ms)`.
+    Show(u64),
+    /// `clear()`.
+    Clear,
+}
+
+/// One recorded call: the call, the server clock (ms) at that moment, and the engine probe's
+/// call count then (`0` without a probe).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LightRecord {
+    pub call: LightCall,
+    pub clock_ms: u64,
+    pub ticks: u32,
+}
+
+/// A recording light, wired through `ServerState::with_intruder_light_hook`.
+#[derive(Default)]
+pub struct LightRecorder {
+    pub records: Mutex<Vec<LightRecord>>,
+    pub probe: Mutex<Option<Arc<EngineProbe>>>,
+}
+
+impl LightRecorder {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Records the probe's call count with every call (test 6: "before the first tick").
+    pub fn watch_probe(&self, probe: &Arc<EngineProbe>) {
+        *self.probe.lock().unwrap() = Some(Arc::clone(probe));
+    }
+
+    /// The hook: `Some(started)` is a `show`, `None` a `clear`.
+    pub fn hook(self: &Arc<Self>, clock: Arc<TestClock>) -> Arc<dyn Fn(Option<u64>) + Send + Sync> {
+        let recorder = Arc::clone(self);
+        Arc::new(move |call: Option<u64>| {
+            let ticks = recorder
+                .probe
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map_or(0, |p| p.calls());
+            let call = match call {
+                Some(started) => LightCall::Show(started),
+                None => LightCall::Clear,
+            };
+            recorder.records.lock().unwrap().push(LightRecord {
+                call,
+                clock_ms: clock.now_ms(),
+                ticks,
+            });
+        })
+    }
+
+    pub fn records(&self) -> Vec<LightRecord> {
+        self.records.lock().unwrap().clone()
+    }
+
+    pub fn calls(&self) -> Vec<LightCall> {
+        self.records().into_iter().map(|r| r.call).collect()
+    }
+
+    pub fn shows(&self) -> usize {
+        self.calls()
+            .into_iter()
+            .filter(|c| matches!(c, LightCall::Show(_)))
+            .count()
+    }
+
+    pub fn clears(&self) -> usize {
+        self.calls()
+            .into_iter()
+            .filter(|c| *c == LightCall::Clear)
+            .count()
+    }
+
+    /// The calls after the first `show` (empty without one).
+    pub fn after_first_show(&self) -> Vec<LightCall> {
+        let calls = self.calls();
+        match calls.iter().position(|c| matches!(c, LightCall::Show(_))) {
+            Some(i) => calls[i + 1..].to_vec(),
+            None => Vec::new(),
+        }
+    }
+}
+
+/// How the alarm light is wired.
+pub enum LightMode {
+    /// No light (every 1b/1c test).
+    Off,
+    /// The recording double.
+    Recorder(Arc<LightRecorder>),
+    /// The production `FileLight` in this subdirectory of the temp dir (created 0700).
+    Dir(&'static str),
 }
 
 // ---------------------------------------------------------------------------------------
@@ -255,6 +388,8 @@ pub struct IntruderSpec<'a> {
     /// Part 1c: the state file lives in this subdirectory of the temp dir (created 0700), so a
     /// test can make that directory unsafe or read-only (`None`: the temp dir itself).
     pub state_dir: Option<&'static str>,
+    /// Part 2: the alarm light (default off).
+    pub light: LightMode,
 }
 
 impl Default for IntruderSpec<'_> {
@@ -272,6 +407,7 @@ impl Default for IntruderSpec<'_> {
             allow_unlock: false,
             password_alerts: true,
             state_dir: None,
+            light: LightMode::Off,
         }
     }
 }
@@ -295,6 +431,8 @@ pub struct IntruderRig {
     /// Canonical path of the trusted locker.
     pub locker: String,
     pub probe: Option<Arc<EngineProbe>>,
+    /// Part 2: the runtime directory of `LightMode::Dir`.
+    pub light_dir: Option<PathBuf>,
 }
 
 /// Writes the state file as `soos-gui` does: JSON, mode 0600, through a rename.
@@ -385,6 +523,20 @@ pub async fn start_intruder(spec: IntruderSpec<'_>) -> IntruderRig {
     if let Some(probe) = &spec.probe {
         state = state.with_intruder_engine_probe(probe.hook());
     }
+    let light_dir = match &spec.light {
+        LightMode::Off => None,
+        LightMode::Recorder(recorder) => {
+            state = state.with_intruder_light_hook(recorder.hook(Arc::clone(&clock)));
+            None
+        }
+        LightMode::Dir(name) => {
+            let sub = dir.path().join(name);
+            std::fs::create_dir(&sub).unwrap();
+            std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o700)).unwrap();
+            state = state.with_intruder_light_dir(sub.clone());
+            Some(sub)
+        }
+    };
     if let Some(transport) = spec.push {
         state = state.with_push(
             PushSettings {
@@ -464,6 +616,7 @@ pub async fn start_intruder(spec: IntruderSpec<'_>) -> IntruderRig {
         kill_switch,
         locker,
         probe: spec.probe,
+        light_dir,
     }
 }
 
