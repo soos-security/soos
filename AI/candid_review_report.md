@@ -3,7 +3,7 @@
 - **Date**: 2026-12-11
 - **Target Branch**: `feat/android-twa-app`
 - **Base (merge-base)**: `8d8a666`
-- **Reviewed-Diff-Fingerprint**: `1969a20d5a262f059aa118c880228b91cc531b11c267b38cada231d3900d9816`
+- **Reviewed-Diff-Fingerprint**: `6286b627e0b81a7f42099466837cc191a4182b3cccdd409cdce6ec7ecef87967`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_android_twa.md`,
   `AI/auditor_report_android_twa.md`, `AI/walkthroughs/317_android_twa_shell.md`, `Docs/GUI_APPLICATION.md`,
   `Docs/NIXOS.md`, `Docs/REMOTE_COMPANION.md`, `README.md`, `android/app/build.gradle.kts`,
@@ -129,6 +129,12 @@ Re-review of commit `f2c0ab6` (delta against the previous fingerprint `3ad18c77�
 `Heartbeat.kt` (`catch (_: RuntimeException)` in the job thread, `jobFinished` still in `finally`) and
 the `test_atw2_no_forbidden_dependency` doc comment changed; no assertion changed, no other file
 changed. Earlier notes 1–3 are addressed.
+
+Re-review of commit `0d9dd93`: the only change is the restored
+`com.android.tools.build:aapt2:8.13.2-14304508` component of `android/gradle/verification-metadata.xml`
+(the `-linux.jar` and `.pom` SHA-256 values), byte-identical to the block on `origin/main` (same AGP 8.13.2);
+it was missing because the metadata was regenerated on NixOS, where the SDK's own aapt2 is used. No
+`<trust>`, no other file changed.
 
 - **[MINOR]** `android/app/src/main/java/org/soos/remote/LinkActivity.kt:54-57` — `CLEAR_TASK` finishes
   the old `Launcher`, but its `onDestroy` (which decrements `LauncherActivity.sLauncherActivitiesAlive`)
