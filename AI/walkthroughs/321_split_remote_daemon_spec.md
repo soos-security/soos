@@ -1,4 +1,4 @@
-# Walkthrough 320 — Split plan for `soos-remote` and `soos-daemon` (spec and rule)
+# Walkthrough 321 — Split plan for `soos-remote` and `soos-daemon` (spec and rule)
 
 - **Date**: 2026-12-11
 - **Issue**: GitHub #671 (split part), PR 0 of the sequence in spec section 6 — **Branch**: `chore/split-remote-daemon`
