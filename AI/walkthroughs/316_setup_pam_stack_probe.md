@@ -1,8 +1,8 @@
-# Walkthrough 311 — Setup reports an already activated PAM stack
+# Walkthrough 316 — Setup reports an already activated PAM stack
 
 - **Date**: 2026-12-10
 - **Issue**: GitHub #623 (review finding SETAB-03, tracking #477; no backlog id) — **Branch**: `fix/setup-pam-stack-probe`
-- **Matrix criteria**: SPS1, SPS2, SPS3, SPS4, SPS5, SPS6
+- **Matrix criteria**: SPS1 to SPS10
 
 ## 1. Context & Objectives
 
@@ -53,6 +53,10 @@ includes into per-service files). Verdict: approved.
 | `test_sps4_active_stack_is_reported_and_never_called_not_activated` | SPS4 |
 | `test_sps5_inactive_stack_keeps_the_not_activated_wording` | SPS5 |
 | `test_sps6_documentation_and_traceability` | SPS6 |
+| `test_sps7_probe_continuations_comments_and_event_value_follow_linux_pam` | SPS7 (review round 1) |
+| `test_sps8_unchecked_probe_has_its_own_summary_wording` | SPS8 (review round 1) |
+| `test_sps9_probe_reports_a_gdm_only_face_rule` | SPS9 (review round 2) |
+| `test_sps10_gdm_only_stack_is_reported_and_never_called_not_activated` | SPS10 (review round 2) |
 
 SPS4 and SPS5 are the issue's regression test: setup run against a fake `--sysconfdir` whose
 `pam.d/system-auth` calls `pam_soos.so` must not print "PAM is not activated". Red evidence: with the
@@ -92,7 +96,7 @@ checkout of `Harness::new` also copies `scripts/pam_stack_probe.sh`. No existing
 
 The first candid review (CHANGES_REQUESTED, MINOR findings only) was addressed in a follow-up commit:
 
-- Line assembly now follows Linux-PAM `_pam_assemble_line`: the comment is removed from each physical line
+- Line assembly (see section 8 for how it compares with the Linux-PAM sources): the comment is removed from each physical line
   first, so a backslash inside a comment never continues the line; blank and comment-only lines are skipped
   even inside a continuation; trailing blanks after a continuation backslash are ignored.
 - Only `event=password-failed` is the notification hook; any other `event=` value is the face rule, as
@@ -106,15 +110,47 @@ The first candid review (CHANGES_REQUESTED, MINOR findings only) was addressed i
   probe every `active` layout of SPS7 and the continued `event=password-failed` rule give the wrong
   verdict, and SPS8 fails on the summary line.
 
-## 8. Verification Results
+## 8. Second Review Round (after the rebase onto `main`)
+
+The second candid review approved the change with minor findings, fixed here:
+
+- **GDM stack.** On a host where `soos-admin gdm enable` added `pam_soos.so` to `pam.d/gdm-password`
+  while the shared stack has no face rule, setup said "not activated" although a face opens the GDM
+  login. The probe now also reads `<sysconfdir>/pam.d/gdm-password` for every family and answers
+  `gdm-active<TAB><file>` when the only face rule is there (a face rule in the shared stack still wins).
+  Setup prints `active for the GDM login only in <file>` in the detection block, the plan and the
+  summary, says the template is accepted at the GDM password prompt, warns after an enrollment and
+  records `"pam_stack": "gdm"`. With no face rule anywhere the detection and summary lines name both
+  the shared and the GDM stack. New contracts SPS9 (probe) and SPS10 (setup); before the fix SPS9 failed
+  on `inactive` and SPS10 on the missing detection line.
+- **Walkthrough number.** 311 is taken on `main`; this walkthrough is 316, and SPS6, the ADR and the
+  matrix header follow.
+- **ADR item (1) and SPS2.** Both stated the old rule (any `event=` argument makes the notification
+  hook); they now state the code and SPS7: only exactly `event=password-failed` does.
+- **Harness copies.** The fake checkouts of `setup_user_phase_contract.rs`, `lockscreen_installer_contract.rs`
+  and `setup_deps_contract.rs` also copy `scripts/pam_stack_probe.sh` (setup only, no assertion changed),
+  so those suites run setup with the probe instead of the `not checked` path.
+- **Downgrade.** `Docs/PACKAGING_AND_PROVISIONING.md` and the ADR say that an older `setup.sh` refuses a
+  `setup.json` holding `pam_stack`: remove the file before going back.
+- **Line assembly versus Linux-PAM.** Checked against the Linux-PAM sources (1.5 `_pam_assemble_line`
+  in `libpam/pam_handlers.c`; 1.6 to 1.7 `_pam_line_assemble` in `libpam_internal/pam_line.c`, the same
+  file in 1.6.1, 1.7.1 and the current master). Linux-PAM ends a logical line at every physical line
+  that holds a `#` after its content, even after a backslash; since 1.6 it also ends it at a blank or
+  comment-only line inside a continuation, which 1.5 skips. The claim that a backslash before a trailing
+  comment still continues the line is therefore not Linux-PAM's behaviour. The code is kept, and the
+  assumption is documented (probe header, ADR item (4), `Docs/PACKAGING_AND_PROVISIONING.md`): in these
+  cases Linux-PAM parses a broken rule that never runs `pam_soos.so`, while the probe may say `active`;
+  it never says `inactive` for a stack that runs `pam_soos.so`, the safe direction for a report.
+
+## 9. Verification Results
 
 See the commit gate: `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets
 --all-features -- -D warnings`, `cargo test --locked --workspace --all-targets --all-features`,
 `cargo deny --locked check`.
 
-## 9. Known Limitations / Follow-ups
+## 10. Known Limitations / Follow-ups
 
-- The probe reads only the shared stack of the family. A service file that calls `pam_soos.so` directly
-  (without the shared stack) is not reported; `soos-admin pam check` remains the per-service report.
+- The probe reads only the shared stack of the family and `pam.d/gdm-password`. Another service file that
+  calls `pam_soos.so` directly (without the shared stack) is not reported; `soos-admin pam check` remains the per-service report.
 - `@include` and `substack` lines are not followed.
 - A stack file larger than 64 KiB is read only up to the bound.

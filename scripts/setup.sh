@@ -1264,11 +1264,13 @@ pam_template_present() {
 }
 
 # Read-only PAM stack probe (GitHub #623, review finding SETAB-03): scripts/pam_stack_probe.sh
-# parses, never runs, the family's shared auth stack below --sysconfdir, bounded in time here
-# and in bytes there. PAM_STACK_STATUS: active (a face rule of pam_soos.so is in
-# PAM_STACK_FILE), notify-only (only the password-failure notification rule), unreadable (no
-# verdict), inactive, or unchecked (no family, the probe is missing or failed, or its answer is
-# not one line of the documented grammar). Setup never edits the PAM stack.
+# parses, never runs, the family's shared auth stack and the GDM service file below
+# --sysconfdir, bounded in time here and in bytes there. PAM_STACK_STATUS: active (a face rule
+# of pam_soos.so is in PAM_STACK_FILE, a shared stack file), gdm-active (the only face rule is
+# in PAM_STACK_FILE, the GDM service file that the soos-admin gdm subcommand edits),
+# notify-only (only the password-failure notification rule), unreadable (no verdict), inactive,
+# or unchecked (no family, the probe is missing or failed, or its answer is not one line of the
+# documented grammar). Setup never edits the PAM stack.
 PAM_STACK_STATUS="unchecked"
 PAM_STACK_FILE=""
 probe_pam_stack() {
@@ -1281,7 +1283,7 @@ probe_pam_stack() {
     [[ "${out}" == *$'\t'* ]] && file="${out#*$'\t'}"
     [[ "${file}" != *[[:cntrl:]]* ]] || return 0
     case "${status}" in
-        active|notify-only|unreadable) [[ "${file}" == /* ]] || return 0 ;;
+        active|gdm-active|notify-only|unreadable) [[ "${file}" == /* ]] || return 0 ;;
         inactive) [[ "${out}" == "inactive" ]] || return 0 ;;
         *) return 0 ;;
     esac
@@ -1293,9 +1295,10 @@ probe_pam_stack() {
 pam_stack_detected() {
     case "${PAM_STACK_STATUS}" in
         active) printf 'active in %s' "${PAM_STACK_FILE}" ;;
+        gdm-active) printf 'active for the GDM login only in %s (set up by soos-admin gdm; the shared %s stack has no pam_soos.so rule)' "${PAM_STACK_FILE}" "${FAMILY}" ;;
         notify-only) printf 'not activated (only the password-failure notification of soos is in %s)' "${PAM_STACK_FILE}" ;;
         unreadable) printf 'unknown (cannot read %s; setup never edits the PAM stack)' "${PAM_STACK_FILE}" ;;
-        inactive) printf 'not activated (no pam_soos.so rule in the %s stack)' "${FAMILY}" ;;
+        inactive) printf 'not activated (no pam_soos.so rule in the shared %s stack or in the GDM stack)' "${FAMILY}" ;;
         *) printf 'not checked (%s did not answer)' "${PAM_PROBE#"${WORKSPACE_ROOT}"/}" ;;
     esac
 }
@@ -2755,7 +2758,7 @@ read_state() {
                 PREV_LW_FLAG_CREATED=true
                 ;;
             enrolled) [[ "${value}" == true || "${value}" == false ]] || state_invalid "invalid enrolled" ;;
-            pam_stack) [[ "${value}" == '"active"' ]] || state_invalid "invalid pam_stack" ;;
+            pam_stack) [[ "${value}" == '"active"' || "${value}" == '"gdm"' ]] || state_invalid "invalid pam_stack" ;;
             group_added_by_setup)
                 [[ "${value}" == true || "${value}" == false ]] || state_invalid "invalid ${key}"
                 [[ "${value}" == true ]] && PREV_GROUP_ADDED=true
@@ -2805,6 +2808,8 @@ write_state() {
     # its format-1 content exactly.
     if [[ "${PAM_STACK_STATUS}" == "active" ]]; then
         lock_keys+=$'  "pam_stack": "active",\n'
+    elif [[ "${PAM_STACK_STATUS}" == "gdm-active" ]]; then
+        lock_keys+=$'  "pam_stack": "gdm",\n'
     fi
     content="$(printf '{\n  "format": %s,\n  "tool": "soos-setup",\n  "profile": "face",\n  "user": "%s",\n  "group_added_by_setup": %s,\n  "presence_flag_created_by_setup": %s,\n  "presence": "%s",\n%s  "enrolled": %s\n}' \
         "${SETUP_STATE_FORMAT}" "${TARGET_USER}" "${group}" "${flag}" "${presence}" "${lock_keys}" "${enrolled}")"
@@ -3290,6 +3295,8 @@ phase_enrollment() {
         printf '[DONE] enrollment: %s enrolled\n' "${TARGET_USER}"
         if [[ "${PAM_STACK_STATUS}" == "active" ]]; then
             warn "PAM is active in ${PAM_STACK_FILE}: the new template of ${TARGET_USER} is accepted now by every service that includes this stack."
+        elif [[ "${PAM_STACK_STATUS}" == "gdm-active" ]]; then
+            warn "PAM is active for the GDM login in ${PAM_STACK_FILE}: the new template of ${TARGET_USER} is accepted now at the GDM password prompt."
         fi
         # GitHub #516: a new enrollment starts with presence auto-unlock off for that account.
         info "Presence auto-unlock is off for the new enrollment of ${TARGET_USER}; to turn it on: sudo ${ENROLL_BIN} presence on --username ${TARGET_USER} (it does not run the lock screen's own auth modules, a second factor included)."
@@ -3313,9 +3320,10 @@ print_summary() {
     fi
     case "${PAM_STACK_STATUS}" in
         active) info "  PAM: active in ${PAM_STACK_FILE}: an enrolled face is accepted now by every service that includes this stack (activated outside setup; see Docs/DISTRIBUTION_DEPLOYMENT.md to roll it back)." ;;
+        gdm-active) info "  PAM: active for the GDM login only in ${PAM_STACK_FILE} (set up by soos-admin gdm): an enrolled face is accepted now at the GDM password prompt; the shared ${FAMILY} stack has no pam_soos.so rule (soos-admin gdm disable rolls it back)." ;;
         unreadable) info "  PAM: unknown (setup cannot read ${PAM_STACK_FILE}): if it calls pam_soos.so, an enrolled face is accepted now by every service that includes it." ;;
         unchecked) info "  PAM: not checked (${PAM_PROBE#"${WORKSPACE_ROOT}"/} did not answer): if the stack calls pam_soos.so, an enrolled face is accepted now by every service that includes it." ;;
-        *) info "  PAM is not activated by this version: see Docs/DISTRIBUTION_DEPLOYMENT.md (test before activating)." ;;
+        *) info "  PAM is not activated by this version: no pam_soos.so rule in the shared ${FAMILY} stack or in the GDM stack; see Docs/DISTRIBUTION_DEPLOYMENT.md (test before activating)." ;;
     esac
     if [[ -n "${COMPANION_SKIP}" ]]; then
         info "  Phone companion: skipped (${COMPANION_SKIP})."
@@ -3582,6 +3590,8 @@ plan verify "will run" "daemon health (wait_daemon_ready.sh) and camera report"
 PAM_EFFECT_NOTE=""
 if [[ "${PAM_STACK_STATUS}" == "active" ]]; then
     PAM_EFFECT_NOTE="; PAM is active in ${PAM_STACK_FILE}: the template takes effect immediately for every service that includes this stack"
+elif [[ "${PAM_STACK_STATUS}" == "gdm-active" ]]; then
+    PAM_EFFECT_NOTE="; PAM is active for the GDM login in ${PAM_STACK_FILE}: the template takes effect immediately at the GDM password prompt"
 fi
 if [[ "${ENROLL}" != true ]]; then
     plan enrollment "skipped (--no-enroll)" "$(enroll_command)"
@@ -3601,6 +3611,8 @@ print_companion_plan
 print_lockscreen_plan
 if [[ "${PAM_STACK_STATUS}" == "active" ]]; then
     plan PAM "already active" "pam_soos.so in ${PAM_STACK_FILE} (activated outside setup; setup never edits the PAM stack)"
+elif [[ "${PAM_STACK_STATUS}" == "gdm-active" ]]; then
+    plan PAM "active for the GDM login only" "pam_soos.so in ${PAM_STACK_FILE} (set up by soos-admin gdm; setup never edits the PAM stack)"
 else
     plan later "not in this version" "PAM activation (Docs/DISTRIBUTION_DEPLOYMENT.md)"
 fi

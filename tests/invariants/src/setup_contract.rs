@@ -3094,8 +3094,9 @@ fn test_sps5_inactive_stack_keeps_the_not_activated_wording() {
     assert!(text(&out).contains("invalid pam_stack"), "{}", text(&out));
 }
 
-/// SPS7: continuation and comment handling and the notification hook follow Linux-PAM and
-/// pam_soos.so exactly: a backslash followed by trailing blanks still continues the line, a
+/// SPS7: continuation and comment handling never under-reports against Linux-PAM 1.5 to 1.7
+/// (where it joins more lines than Linux-PAM, see ADR item (4)), and the notification hook
+/// follows pam_soos.so exactly: a backslash followed by trailing blanks still continues the line, a
 /// backslash at the end of a comment (whole-line or trailing) never does, a blank or
 /// comment-only line inside a continuation is skipped, and only `event=password-failed` is the
 /// notification hook (any other `event=` value runs as the face rule, so it is `active`).
@@ -3187,6 +3188,138 @@ fn test_sps8_unchecked_probe_has_its_own_summary_wording() {
     }
 }
 
+/// The managed rule `soos-admin gdm enable` puts into `pam.d/gdm-password`
+/// (`crates/admin-cli/src/gdm.rs` `GDM_PAM_LINE`).
+const GDM_STACK_ACTIVE: &str = "#%PAM-1.0\n\
+auth     requisite  pam_nologin.so\n\
+auth  [success=done default=ignore]  pam_soos.so timeout_ms=2500\n\
+auth     include    system-local-login\n";
+
+/// SPS9: the probe also reads `pam.d/gdm-password`, the service file `soos-admin gdm enable`
+/// edits, for every family. A face rule there with none in the shared stack is `gdm-active`;
+/// a face rule in the shared stack is still reported first; a commented-out or notification
+/// rule in the GDM file is never `gdm-active`.
+#[test]
+fn test_sps9_probe_reports_a_gdm_only_face_rule() {
+    let d = ProbeDir::new("gdm");
+    let gdm = d.write("pam.d/gdm-password", GDM_STACK_ACTIVE);
+    for family in ["arch", "debian", "fedora"] {
+        assert_eq!(
+            probe_verdict(&d.probe(family)),
+            format!("gdm-active\t{}", gdm.display()),
+            "{family}"
+        );
+    }
+    let shared = d.write("pam.d/system-auth", ARCH_STACK_ACTIVE);
+    assert_eq!(
+        probe_verdict(&d.probe("arch")),
+        format!("active\t{}", shared.display()),
+        "the shared stack is reported first"
+    );
+    d.write("pam.d/system-auth", ARCH_STACK_INACTIVE);
+    d.write(
+        "pam.d/gdm-password",
+        "auth requisite pam_nologin.so\n# auth sufficient pam_soos.so\n",
+    );
+    assert_eq!(probe_verdict(&d.probe("arch")), "inactive");
+}
+
+/// SPS10: with the face rule only in the GDM stack (`soos-admin gdm enable`), setup says so in
+/// the detection block, the plan, the enrollment result and the summary, records
+/// `"pam_stack": "gdm"`, and never prints "PAM is not activated" or "not in this version";
+/// without any face rule, the detection and summary lines name both the shared and the GDM
+/// stack, so they never claim more than the probe read.
+#[test]
+fn test_sps10_gdm_only_stack_is_reported_and_never_called_not_activated() {
+    let h = Harness::new("pamgdm");
+    let dir = h.root.join("etc").join("pam.d");
+    fs::create_dir_all(&dir).expect("pam.d");
+    let gdm = dir.join("gdm-password");
+    fs::write(&gdm, GDM_STACK_ACTIVE).expect("gdm stack");
+    let shown = gdm.display().to_string();
+
+    let out = h.run(&["--dry-run"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(
+        t.contains(&format!(
+            "[DETECT] PAM: active for the GDM login only in {shown}"
+        )),
+        "detection line:\n{t}"
+    );
+    assert!(
+        t.contains(&format!(
+            "[PLAN] PAM: active for the GDM login only - pam_soos.so in {shown}"
+        )),
+        "{t}"
+    );
+    let lines = output_lines(&out);
+    let enroll: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.starts_with("[PLAN] enrollment: will run"))
+        .collect();
+    assert_eq!(enroll.len(), 1, "{t}");
+    assert!(
+        enroll[0].contains("takes effect immediately at the GDM password prompt")
+            && enroll[0].contains(&shown),
+        "{}",
+        enroll[0]
+    );
+    assert!(!t.contains("not in this version"), "{t}");
+    assert!(!t.contains("PAM is not activated"), "{t}");
+
+    let out = h.run(&["--yes"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(!t.contains("PAM is not activated"), "{t}");
+    let summary = t.find("Summary:").expect("summary");
+    assert!(
+        t[summary..].contains(&format!("PAM: active for the GDM login only in {shown}")),
+        "summary line:\n{t}"
+    );
+    assert!(
+        t.contains(&format!(
+            "PAM is active for the GDM login in {shown}: the new template of alice is accepted now at the GDM password prompt"
+        )),
+        "{t}"
+    );
+    let state = fs::read_to_string(h.state_file()).expect("state");
+    assert!(
+        state.contains("  \"pam_stack\": \"gdm\",\n  \"enrolled\""),
+        "{state}"
+    );
+    let out = h.run(&["--yes"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(t.contains("[DONE] state: already up to date"), "{t}");
+
+    // Neither stack calls pam_soos.so: both are named, the old summary wording stays.
+    fs::write(&gdm, "auth requisite pam_nologin.so\n").expect("gdm stack");
+    let out = h.run(&["--yes"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(
+        t.contains(
+            "[DETECT] PAM: not activated (no pam_soos.so rule in the shared arch stack or in the GDM stack)"
+        ),
+        "{t}"
+    );
+    let summary = t.find("Summary:").expect("summary");
+    assert!(
+        t[summary..].contains("PAM is not activated by this version: no pam_soos.so rule in the shared arch stack or in the GDM stack"),
+        "{t}"
+    );
+    let state = fs::read_to_string(h.state_file()).expect("state");
+    assert!(!state.contains("\"pam_stack\""), "{state}");
+    let matrix = read_repo("AI/VERIFICATION_MATRIX.md");
+    for id in ["SPS9", "SPS10"] {
+        assert!(
+            matrix.contains(&format!("| {id} |")),
+            "matrix row {id} missing"
+        );
+    }
+}
+
 /// SPS6: documentation and traceability.
 #[test]
 fn test_sps6_documentation_and_traceability() {
@@ -3202,6 +3335,6 @@ fn test_sps6_documentation_and_traceability() {
         );
     }
     assert!(workspace_root()
-        .join("AI/walkthroughs/311_setup_pam_stack_probe.md")
+        .join("AI/walkthroughs/316_setup_pam_stack_probe.md")
         .exists());
 }

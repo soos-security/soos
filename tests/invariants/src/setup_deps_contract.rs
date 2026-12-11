@@ -990,6 +990,7 @@ impl Harness {
         for rel in [
             SETUP,
             DEPS,
+            "scripts/pam_stack_probe.sh",
             "scripts/provision_master_key.sh",
             "packaging/soos-daemon.service",
             "packaging/soos-remote.service",
