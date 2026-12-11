@@ -137,7 +137,10 @@ declare -rA FEATURE_QUESTION=(
 # RCFG-02): setup carries them over, validated by a strict grammar, when it rewrites
 # remote.toml, in this order after the feature keys. allowed_hosts is always written pinned to
 # the node name (rp_id must be a member of a non-empty list, so that list is the narrowest).
-readonly CARRIED_KEYS=(allowed_hosts push_previews battery_status lock_screen_programs credentials_path)
+# The intruder alarm keys (GitHub #743 part 1c F-1) are carried too: setup never adds them and
+# never turns the alarm on; `intruder_alarm = true` is written only while ring and password
+# alerts resolve on (intruder_alarm_prereqs_on), soos-remote refusing it otherwise (exit 78).
+readonly CARRIED_KEYS=(allowed_hosts push_previews battery_status lock_screen_programs credentials_path intruder_alarm intruder_alarm_threshold)
 # soos-remote bounds of the carried values (crates/remote/src/lib.rs MAX_LOCK_SCREEN_PROGRAMS,
 # MAX_CREDENTIALS_PATH_LEN; crates/remote/src/config.rs MAX_LOCK_SCREEN_PROGRAM_LEN).
 readonly MAX_CARRIED_PROGRAMS=4
@@ -1681,6 +1684,8 @@ render_remote_config() {
         [[ -n "${FILE_CARRIED[${key}]:-}" ]] || continue
         if [[ "${key}" == allowed_hosts ]]; then
             printf 'allowed_hosts = ["%s"]\n' "${COMPANION_RP_ID}"
+        elif [[ "${key}" == intruder_alarm ]] && ! intruder_alarm_prereqs_on; then
+            printf 'intruder_alarm = false\n'
         else
             printf '%s = %s\n' "${key}" "${FILE_CARRIED[${key}]}"
         fi
@@ -1817,12 +1822,29 @@ carry_path_ok() {
     [[ "${p}" != */ && "${p}/" != */../* ]]
 }
 
+# True when the features the intruder alarm needs resolve on (GitHub #743 part 1c F-1): the
+# ring and the failed-password alerts. Without them a carried `intruder_alarm = true` is
+# written `false`.
+intruder_alarm_prereqs_on() {
+    [[ "${FEATURE_VALUE[ring]:-}" == true && "${FEATURE_VALUE[password_alerts]:-}" == true ]]
+}
+
+# The plan note of a carried `intruder_alarm = true` turned off (only then; a carried false is
+# written silently).
+intruder_alarm_note() {
+    if [[ "${FILE_CARRIED[intruder_alarm]:-}" == true ]] && ! intruder_alarm_prereqs_on; then
+        printf ', intruder_alarm: off (needs ring and password_alerts)'
+    fi
+    return 0
+}
+
 # Prints the value setup writes for the carried key $1 whose TOML value is $2 (the text after
 # `=`, a trailing comment allowed); fails when $2 is outside the strict grammar. Any value of
 # allowed_hosts is written pinned to the node name.
 carried_value() {
     local key="$1" value="$2" rest path list="" n=0
     local re_bool='^[[:space:]]*(true|false)[[:space:]]*(#.*)?$'
+    local re_threshold='^[[:space:]]*(10|[1-9])[[:space:]]*(#.*)?$'
     local re_previews="^[[:space:]]*(\"(detailed|generic)\"|'(detailed|generic)')[[:space:]]*(#.*)?$"
     local re_path="^[[:space:]]*(\"([^\"]*)\"|'([^']*)')[[:space:]]*(#.*)?$"
     local re_list='^[[:space:]]*\[(.*)\][[:space:]]*(#.*)?$'
@@ -1835,8 +1857,12 @@ carried_value() {
             [[ "${value}" =~ ${re_previews} ]] || return 1
             printf '"%s"' "${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
             ;;
-        battery_status)
+        battery_status|intruder_alarm)
             [[ "${value}" =~ ${re_bool} ]] || return 1
+            printf '%s' "${BASH_REMATCH[1]}"
+            ;;
+        intruder_alarm_threshold)
+            [[ "${value}" =~ ${re_threshold} ]] || return 1
             printf '%s' "${BASH_REMATCH[1]}"
             ;;
         credentials_path)
@@ -1999,7 +2025,7 @@ parse_user_remote_config() {
                     fail_safe_line "${line}" ""
                 fi
                 ;;
-            allowed_hosts|push_previews|battery_status|lock_screen_programs|credentials_path)
+            allowed_hosts|push_previews|battery_status|lock_screen_programs|credentials_path|intruder_alarm|intruder_alarm_threshold)
                 # Carried over only from one line of the strict grammar (GitHub #480 RCFG-02).
                 if [[ -z "${carried_seen[${key}]:-}" ]] && carried="$(carried_value "${key}" "${value}")"; then
                     FILE_CARRIED[${key}]="${carried}"
@@ -2208,7 +2234,7 @@ classify_remote_config() {
                     managed=false
                 fi
                 ;;
-            push_previews|battery_status|lock_screen_programs|credentials_path)
+            push_previews|battery_status|lock_screen_programs|credentials_path|intruder_alarm|intruder_alarm_threshold)
                 # The carried keys in their rendered spelling only (GitHub #480 RCFG-02).
                 carried=""
                 carried="$(carried_value "${key}" "${value}")" || carried=""
@@ -2327,7 +2353,7 @@ features_summary() {
         [[ -n "${FEATURE_NOTE[${key}]:-}" ]] && item+=" (${FEATURE_NOTE[${key}]})"
         out+="${out:+, }${item}"
     done
-    printf '%s' "${out}"
+    printf '%s%s' "${out}" "$(intruder_alarm_note)"
 }
 
 # The notes of a backed-up user file, names only (spec R2-10, section 6.1 item 7, R2-11):
