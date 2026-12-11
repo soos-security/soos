@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod alarm_signal;
 pub mod machine;
 pub mod state_file;
 pub mod strobe;

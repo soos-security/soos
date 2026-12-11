@@ -192,6 +192,10 @@ type OfflineWiring = (
 /// Source of `checked_unix_ms` (Unix time in ms); production uses `SystemTime::now`.
 pub type UnixClock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
+/// The test hook of the intruder alarm light (spec §2.6): `Some(started_unix_ms)` for a
+/// `show`, `None` for a `clear`.
+pub type IntruderLightHook = Arc<dyn Fn(Option<u64>) + Send + Sync>;
+
 /// Shared server state: configuration, own uid, logind source and clocks.
 pub struct ServerState<S: SessionSource> {
     config: RemoteConfig,
@@ -217,6 +221,18 @@ pub struct ServerState<S: SessionSource> {
     intruder_state_path: Option<PathBuf>,
     /// Test hook of the intruder engine tick (GitHub #743); never set in production.
     intruder_probe: Option<EngineProbe>,
+    /// The runtime directory of the alarm signal file (spec §2.3, `FileLight`).
+    #[allow(
+        dead_code,
+        reason = "TDD Red stub of spec §2.3: serve wires FileLight in the developer phase"
+    )]
+    intruder_light_dir: Option<PathBuf>,
+    /// Test hook of the alarm light (spec §2.6 tests 6 to 11).
+    #[allow(
+        dead_code,
+        reason = "TDD Red stub of spec §2.3: serve wires the hook in the developer phase"
+    )]
+    intruder_light_hook: Option<IntruderLightHook>,
 }
 
 impl<S: SessionSource> ServerState<S> {
@@ -248,6 +264,8 @@ impl<S: SessionSource> ServerState<S> {
             lost_mode: None,
             intruder_state_path: None,
             intruder_probe: None,
+            intruder_light_dir: None,
+            intruder_light_hook: None,
         }
     }
 
@@ -379,6 +397,24 @@ impl<S: SessionSource> ServerState<S> {
     #[must_use]
     pub fn with_intruder_engine_probe(mut self, probe: Arc<dyn Fn() + Send + Sync>) -> Self {
         self.intruder_probe = Some(probe);
+        self
+    }
+
+    /// Wires the intruder alarm light (GitHub #743, spec §2.3): the service binary passes the
+    /// validated `$XDG_RUNTIME_DIR` (`ring_runtime_dir`); the engine writes
+    /// `soos_intruder::alarm_signal::ALARM_SIGNAL_FILE_NAME` there, owned by `file_owner_uid`,
+    /// while the alarm rings.
+    #[must_use]
+    pub fn with_intruder_light_dir(mut self, dir: PathBuf) -> Self {
+        self.intruder_light_dir = Some(dir);
+        self
+    }
+
+    /// Test hook (GitHub #743, spec §2.6 tests 6 to 11): replaces the light by a recording
+    /// double; `Some(started_unix_ms)` is a `show`, `None` a `clear`.
+    #[must_use]
+    pub fn with_intruder_light_hook(mut self, hook: IntruderLightHook) -> Self {
+        self.intruder_light_hook = Some(hook);
         self
     }
 
@@ -1181,6 +1217,8 @@ pub async fn serve<S: SessionSource>(
             push: push.clone(),
             attempts,
             probe: state.intruder_probe.clone(),
+            // TDD Red stub (spec §2.3): the developer phase wires FileLight or the hook.
+            light: None,
             now_us: (state.unix_clock)().saturating_mul(1000),
         }))
     });

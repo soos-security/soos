@@ -203,6 +203,43 @@ fn fill_and_rename(
     fs::rename(tmp, path).map_err(|_| StateFileError::Io)
 }
 
+/// Whether the shared atomic writer fsyncs (spec §2.2).
+#[allow(
+    dead_code,
+    reason = "TDD Red stub of spec §2.2: the developer phase routes write_state and write_alarm_signal through it"
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Durability {
+    /// Fsync of the temp file and of the directory after the rename (`write_state`).
+    Synced,
+    /// No fsync (the runtime alarm signal on tmpfs).
+    Volatile,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only fsync counter of the shared writer (spec §2.2, Revision 6): thread-local, so
+    /// the parallel unit tests do not interfere.
+    static FSYNC_COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The temp-file, rename and directory code shared by both writers (spec §2.2).
+#[allow(
+    dead_code,
+    reason = "TDD Red stub of spec §2.2: the developer phase routes write_state and write_alarm_signal through it"
+)]
+fn write_atomic_owned(
+    dir: &Path,
+    name: &str,
+    uid: u32,
+    bytes: &[u8],
+    durability: Durability,
+) -> Result<(), StateFileError> {
+    // TDD Red stub.
+    let _ = (dir, name, uid, bytes, durability);
+    Err(StateFileError::Io)
+}
+
 /// Writes the file atomically with mode 0600.
 ///
 /// # Errors
@@ -252,4 +289,56 @@ pub fn state_path_next_to(remote_toml: &Path) -> Option<PathBuf> {
         .parent()
         .filter(|_| remote_toml.file_name().is_some())
         .map(|dir| dir.join(STATE_FILE_NAME))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::arithmetic_side_effects,
+        reason = "Contractual unit test utilizes direct assertions and unwrap"
+    )]
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::{write_state, ArmSource, FSYNC_COUNT};
+    use crate::alarm_signal::{write_alarm_signal, AlarmSignal};
+    use crate::STATE_FILE_NAME;
+
+    fn fsyncs() -> u64 {
+        FSYNC_COUNT.with(std::cell::Cell::get)
+    }
+
+    /// ITA27 (spec §2.6 test 5b, Revision 6): one `write_state` fsyncs twice (the temp file
+    /// and the directory); one `write_alarm_signal` never fsyncs.
+    #[test]
+    fn test_ita27_state_file_is_synced_and_alarm_signal_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let uid = nix::unistd::getuid().as_raw();
+
+        let before = fsyncs();
+        write_state(
+            &dir.path().join(STATE_FILE_NAME),
+            uid,
+            true,
+            ArmSource::Pc,
+            1_700_000_000_000,
+        )
+        .unwrap();
+        assert_eq!(
+            fsyncs() - before,
+            2,
+            "write_state fsyncs the temp file and the directory"
+        );
+
+        let before = fsyncs();
+        assert_eq!(
+            write_alarm_signal(dir.path(), uid, &AlarmSignal::ringing(1_700_000_000_000)),
+            Ok(()),
+            "the alarm signal is written"
+        );
+        assert_eq!(fsyncs() - before, 0, "the alarm signal is never fsynced");
+    }
 }
