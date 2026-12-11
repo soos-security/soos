@@ -12,7 +12,8 @@ publish.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-# Only for `O_NOFOLLOW` and `O_CLOEXEC` of the state-file open flags.
+# Flag constants only (`O_NOFOLLOW`, `O_CLOEXEC`, `O_NONBLOCK`, `O_DIRECTORY`, `ELOOP`,
+# `ENXIO`); no `libc` function is called (`#![forbid(unsafe_code)]`).
 libc = { workspace = true }
 
 [dev-dependencies]

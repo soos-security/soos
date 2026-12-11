@@ -4,9 +4,6 @@
 //!
 //! No Tokio, no soos crate, no I/O outside [`state_file`]. Consumers: `soos-remote` (the
 //! engine) and `soos-gui` (the arm switch).
-//!
-//! TDD red phase: the public API is declared; the bodies are deliberately incomplete until
-//! the developer phase.
 
 #![forbid(unsafe_code)]
 
@@ -78,9 +75,11 @@ impl Threshold {
     /// # Errors
     /// [`ThresholdError::OutOfRange`] outside `MIN_THRESHOLD..=MAX_THRESHOLD`.
     pub fn new(value: u64) -> Result<Self, ThresholdError> {
-        // TDD red stub: no range check, value ignored.
-        let _ = value;
-        Ok(Self(DEFAULT_THRESHOLD))
+        u8::try_from(value)
+            .ok()
+            .filter(|v| (MIN_THRESHOLD..=MAX_THRESHOLD).contains(v))
+            .map(Self)
+            .ok_or(ThresholdError::OutOfRange)
     }
 
     /// [`DEFAULT_THRESHOLD`].

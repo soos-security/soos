@@ -5,9 +5,9 @@
 //! - `mono_ms`: a monotonic reading (CLOCK_MONOTONIC, suspend excluded), only for the Q1
 //!   expiry.
 //!
-//! TDD red phase: `step` and the accessors are deliberately incomplete.
+//! The machine is pure and total: no I/O, no clock, no allocation, no panic.
 
-use crate::Threshold;
+use crate::{Threshold, PARTIAL_COUNT_EXPIRY_MS};
 
 /// What logind last said about the session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,10 +172,8 @@ impl IntruderMachine {
     /// A machine with `threshold`, armed or not, its floor at `now_us`.
     #[must_use]
     pub fn new(threshold: Threshold, armed: bool, now_us: u64) -> Self {
-        // TDD red stub: `armed` is ignored.
-        let _ = armed;
         Self {
-            armed: false,
+            armed,
             threshold,
             floor_us: now_us,
             count: 0,
@@ -189,15 +187,154 @@ impl IntruderMachine {
 
     /// Applies one input (spec §1b.5).
     pub fn step(&mut self, input: Input) -> Step {
-        // TDD red stub: nothing changes, nothing is reported.
-        let _ = input;
-        let _ = (
-            self.threshold,
-            self.floor_us,
-            self.last_counted_mono_ms,
-            self.not_locked_seen,
-        );
-        Step::default()
+        let mut step = Step::default();
+        // Clock rule (wall): a backward wall clock lowers the floor. A lock-screen failure is
+        // judged against the floor as it stands: its own `now_us` never moves the floor, so a
+        // late line cannot pull the floor below itself (test 3); the engine feeds a wall
+        // clock with every tick, which catches a backward step within one tick.
+        if let Some(now_us) = input_now_us(input) {
+            if now_us < self.floor_us {
+                self.floor_us = now_us;
+            }
+        }
+        // Expiry rule (Q1, monotonic), before any counting.
+        if let Some(mono_ms) = input_mono_ms(input) {
+            step.expired = self.expire(mono_ms);
+        }
+        match input {
+            Input::Arm { now_us, mono_ms } => {
+                if !self.armed {
+                    self.armed = true;
+                    self.count = 0;
+                    self.floor_us = now_us;
+                    self.lock = LockObservation::Unknown;
+                    self.phase = Phase::Watching;
+                    self.last_counted_mono_ms = mono_ms;
+                    self.not_locked_seen = false;
+                }
+            }
+            Input::Disarm => {
+                if self.armed {
+                    step.action = self.stop(StopCause::Disarmed);
+                    self.armed = false;
+                    self.count = 0;
+                    self.phase = Phase::Watching;
+                    self.not_locked_seen = false;
+                }
+            }
+            Input::KillSwitch { engaged, now_us } => {
+                let was = self.kill_switch;
+                self.kill_switch = engaged;
+                if engaged {
+                    self.count = 0;
+                    step.action = self.stop(StopCause::KillSwitch);
+                    self.phase = Phase::Watching;
+                } else if !engaged && was {
+                    self.floor_us = now_us;
+                }
+            }
+            Input::Lock { locked, now_us } => {
+                if self.armed {
+                    if locked {
+                        self.lock = LockObservation::Locked;
+                        self.not_locked_seen = false;
+                    } else {
+                        self.lock = LockObservation::Unlocked;
+                        self.count = 0;
+                        self.floor_us = now_us;
+                        step.action = self.stop(StopCause::Unlocked);
+                        self.phase = Phase::Watching;
+                    }
+                }
+            }
+            Input::LockReadFailed | Input::Tick { .. } => {}
+            Input::SessionGone { now_us } => {
+                if self.armed {
+                    self.lock = LockObservation::Unknown;
+                    self.count = 0;
+                    self.floor_us = now_us;
+                    step.action = self.stop(StopCause::SessionGone);
+                    self.phase = Phase::Watching;
+                }
+            }
+            Input::LockScreenFailure { at_us, mono_ms, .. } => {
+                let (outcome, action) = self.failure(at_us, mono_ms);
+                step.failure = Some(outcome);
+                step.action = action;
+            }
+            Input::RingStarted => {
+                if self.armed && self.phase == Phase::Triggered {
+                    self.phase = Phase::Ringing;
+                }
+            }
+            Input::RingStartFailed { now_us } => {
+                if self.armed && self.phase == Phase::Triggered {
+                    self.rearm(now_us);
+                }
+            }
+            Input::RingEnded { now_us } => {
+                if self.armed && self.phase == Phase::Ringing {
+                    self.rearm(now_us);
+                }
+            }
+        }
+        step
+    }
+
+    /// The Q1 expiry: `true` when a partial count expired now.
+    fn expire(&mut self, mono_ms: u64) -> bool {
+        if self.count > 0
+            && mono_ms.saturating_sub(self.last_counted_mono_ms) >= PARTIAL_COUNT_EXPIRY_MS
+        {
+            self.count = 0;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// `StopRing(cause)` iff a ring is triggered or playing.
+    fn stop(&self, cause: StopCause) -> Option<Action> {
+        (self.phase != Phase::Watching).then_some(Action::StopRing(cause))
+    }
+
+    /// Back to Watching after a ring: count 0, floor at `now_us` (D3).
+    fn rearm(&mut self, now_us: u64) {
+        self.phase = Phase::Watching;
+        self.count = 0;
+        self.floor_us = now_us;
+    }
+
+    /// One lock-screen failure, after the shared rules.
+    fn failure(&mut self, at_us: u64, mono_ms: u64) -> (FailureOutcome, Option<Action>) {
+        if !self.armed {
+            return (FailureOutcome::Ignored(IgnoreReason::Disarmed), None);
+        }
+        if self.phase != Phase::Watching {
+            return (FailureOutcome::Ignored(IgnoreReason::Busy), None);
+        }
+        if self.kill_switch {
+            return (FailureOutcome::Ignored(IgnoreReason::KillSwitch), None);
+        }
+        if at_us <= self.floor_us {
+            return (FailureOutcome::Ignored(IgnoreReason::BeforeFloor), None);
+        }
+        if self.lock != LockObservation::Locked {
+            if self.lock == LockObservation::Unlocked {
+                self.not_locked_seen = true;
+            }
+            return (FailureOutcome::Ignored(IgnoreReason::NotLocked), None);
+        }
+        let next = self.count.saturating_add(1);
+        if next < self.threshold.get() {
+            self.count = next;
+            self.last_counted_mono_ms = mono_ms;
+            (FailureOutcome::Counted { count: next }, None)
+        } else {
+            self.count = 0;
+            self.phase = Phase::Triggered;
+            (FailureOutcome::Fired, Some(Action::StartRing))
+        }
     }
 
     /// Whether the alarm is armed.
@@ -234,14 +371,46 @@ impl IntruderMachine {
     /// `Unlocked`, and no `Locked` observation has come since (F7).
     #[must_use]
     pub fn lock_state_not_reported(&self) -> bool {
-        // TDD red stub.
-        false
+        self.armed && self.not_locked_seen
     }
 
     /// `armed && !kill_switch && (count > 0 || phase != Watching)`.
     #[must_use]
     pub fn needs_lock_polling(&self) -> bool {
-        // TDD red stub.
-        false
+        self.armed && !self.kill_switch && (self.count > 0 || self.phase != Phase::Watching)
+    }
+}
+
+/// The wall clock of `input` that the clock rule applies to, if any.
+fn input_now_us(input: Input) -> Option<u64> {
+    match input {
+        Input::Arm { now_us, .. }
+        | Input::Lock { now_us, .. }
+        | Input::SessionGone { now_us }
+        | Input::KillSwitch { now_us, .. }
+        | Input::RingStartFailed { now_us }
+        | Input::RingEnded { now_us } => Some(now_us),
+        Input::Disarm
+        | Input::LockReadFailed
+        | Input::LockScreenFailure { .. }
+        | Input::Tick { .. }
+        | Input::RingStarted => None,
+    }
+}
+
+/// The monotonic clock carried by `input`, if any.
+fn input_mono_ms(input: Input) -> Option<u64> {
+    match input {
+        Input::Arm { mono_ms, .. }
+        | Input::LockScreenFailure { mono_ms, .. }
+        | Input::Tick { mono_ms } => Some(mono_ms),
+        Input::Disarm
+        | Input::Lock { .. }
+        | Input::LockReadFailed
+        | Input::SessionGone { .. }
+        | Input::KillSwitch { .. }
+        | Input::RingStarted
+        | Input::RingStartFailed { .. }
+        | Input::RingEnded { .. } => None,
     }
 }
