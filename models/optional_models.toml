@@ -38,7 +38,9 @@ output_shapes = [[1, 3]]
 # Provenance (informational keys, ignored by the Rust and bash manifest parsers).
 # The fork file is numerically identical to the reproducible conversion of the upstream
 # checkpoint by scripts/convert_pad_models.py: all 149 initializers (428,486 parameters)
-# are bit-identical and the softmax outputs agree exactly (scripts/compare_pad_models.py).
+# are bit-identical and the softmax outputs agree exactly (scripts/compare_pad_models.py),
+# and its graph is structurally identical: same structural digest (scripts/onnx_graph_digest.py,
+# GitHub #554, walkthrough 337).
 upstream_repository = "https://github.com/minivision-ai/Silent-Face-Anti-Spoofing"
 upstream_license = "Apache-2.0"
 upstream_commit = "b6d5f04ad78778917853b25c778acef6d5626d15"
@@ -46,3 +48,4 @@ upstream_weights_url = "https://github.com/minivision-ai/Silent-Face-Anti-Spoofi
 upstream_weights_sha256 = "84ee1d37d96894d5e82de5a57df044ef80a58be2b218b5ed7cdfd875ec2f5990"
 conversion_script = "scripts/convert_pad_models.py"
 converted_sha256 = "335ddec8e675e2c0949b7c57fdfed8e452fbe345dfaff9ab22b857ebcdcbc072"
+structural_digest = "856f90b5c00d94194aa294f5f8b814859ca8c30b72ebd2c6125abfb9160c5ded"

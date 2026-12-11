@@ -116,6 +116,12 @@ Production models and the attestation manifest are deployed to `/var/lib/soos/mo
 
 1. **SCRFD 500M KPS (`scrfd_500m_kps`)**:
    - Upstream: InsightFace / [ykk648/face_lib](https://huggingface.co/ykk648/face_lib)
+   - Provenance: **unverified third-party file** (`provenance = "unverified-third-party"` in
+     `models/manifest.toml`). The file is a personal Hugging Face re-upload of the InsightFace export,
+     pinned by revision and SHA-256, so it cannot change after review; nothing yet proves that its graph
+     equals an official InsightFace release. A structural comparison with the official release
+     (`scripts/onnx_graph_digest.py`) is deferred (owner decision 2026-12-10, GitHub #554). A tampered
+     detector cannot create an SFace match or pass PAD on its own.
    - Architecture: Sample and Computation Redistribution for Efficient Face Detection (SCRFD) with 5-point keypoint regression
    - License: MIT
 
@@ -136,9 +142,18 @@ Production models and the attestation manifest are deployed to `/var/lib/soos/mo
      (Apache-2.0) at commit `584d4421d7ac42c59e640796f46e886b0095367a`, `onnx/2.7_80x80_MiniFASNetV2.onnx`
      (the shipped file, same SHA-256) and `onnx/4_0_0_80x80_MiniFASNetV1SE.onnx`.
    - Equivalence: `scripts/convert_pad_models.py` re-exports both checkpoints with the upstream
-     `src/model_lib/MiniFASNet.py` (pinned torch / onnx versions); `scripts/compare_pad_models.py` shows
-     every initializer bit-identical to the fork files and a softmax difference of exactly 0 on 156
-     inputs per convention (walkthrough 161). The fork ONNX files are therefore the upstream models.
+     `src/model_lib/MiniFASNet.py` (pinned torch / onnx versions; byte-reproducible output).
+     `scripts/compare_pad_models.py` first compares the graphs structurally with
+     `scripts/onnx_graph_digest.py` and refuses any difference, then shows every initializer
+     bit-identical to the fork files and a softmax difference of exactly 0 on 156 inputs per convention
+     (walkthroughs 161 and 337). Weights and sampled outputs alone could not exclude a trigger branch
+     whose constants sit in `Constant` nodes; the structural digest covers every node, edge, attribute,
+     `Constant` tensor and initializer byte (names ignored). The fork files and the conversions have
+     the same structural digest, recorded as `structural_digest` in both manifests and pinned in the
+     conversion script: V2 `c1eff45dec76268f2c4e461a46e0d8a0bd41688a7c0b448e930da77b03866a7e`
+     (104 nodes, 137 initializers), V1SE
+     `856f90b5c00d94194aa294f5f8b814859ca8c30b72ebd2c6125abfb9160c5ded` (122 nodes, 149 initializers).
+     The fork ONNX files therefore have exactly the graph and the weights of the upstream conversions.
    - Architecture: MiniFASNet 80×80, input `input` `[N, 3, 80, 80]` NCHW BGR, output `output` `[N, 3]`
      logits; classes `[print, live, replay]` (upstream `test.py`: `label == 1` is a real face).
 

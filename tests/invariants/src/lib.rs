@@ -4403,3 +4403,9 @@ mod enroll_thresholds_contract;
 /// rows MDH8-MDH10).
 #[cfg(all(test, unix))]
 mod model_store_contract;
+
+/// Structural provenance of third-party ONNX models (GitHub #554, review finding INFR-02): the
+/// stdlib-only graph digest tool, the comparison that refuses any structural difference, the
+/// per-model provenance rule of both manifests and the documentation (rows OGP1-OGP6).
+#[cfg(all(test, unix))]
+mod onnx_provenance_contract;

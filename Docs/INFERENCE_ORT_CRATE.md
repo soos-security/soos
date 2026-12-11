@@ -384,7 +384,11 @@ sudo ./scripts/download_models.sh --with-optional
 MiniFASNetV1SE PAD member, disabled by default (GitHub #212, walkthrough 161). Its provenance and the
 proof that the shipped and optional PAD ONNX files equal the upstream checkpoints come from
 `scripts/convert_pad_models.py` (reproducible `.pth` to ONNX export) and
-`scripts/compare_pad_models.py` (bit-identical initializers, zero softmax difference).
+`scripts/compare_pad_models.py` (identical structural digest from `scripts/onnx_graph_digest.py`:
+every node, edge, attribute, `Constant` tensor and initializer byte; then bit-identical initializers
+and zero softmax difference). Every attested model either comes from an allowlisted official host
+(`huggingface.co/opencv/`), records the `structural_digest` of the conversion it equals, or is the
+single documented unverified third-party file, SCRFD (GitHub #554, walkthrough 337, matrix OGP4).
 
 ---
 

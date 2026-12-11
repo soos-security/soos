@@ -39,6 +39,14 @@
 # The script prints, for each model, the SHA-256 and size of the exported file
 # and the max |torch - onnxruntime| softmax difference on fixed seeded inputs.
 # The ONNX bytes depend on the exact torch / onnx versions pinned above.
+#
+# It also computes the structural digest of each export with
+# scripts/onnx_graph_digest.py (whole graph: nodes, edges, attributes, Constant
+# tensors, initializer bytes; names ignored) and exits 1 when it differs from
+# EXPECTED_STRUCTURAL_DIGESTS below. The same digest is recorded as
+# `structural_digest` in models/manifest.toml and models/optional_models.toml:
+# the attested fork files have exactly the graph of this conversion, not only
+# its weights and sampled outputs (GitHub #554, walkthrough 337).
 # =============================================================================
 
 import argparse
@@ -48,6 +56,9 @@ import os
 import sys
 import urllib.request
 from collections import OrderedDict
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import onnx_graph_digest  # noqa: E402  (sibling script, standard library only)
 
 UPSTREAM_COMMIT = "b6d5f04ad78778917853b25c778acef6d5626d15"
 UPSTREAM_RAW = (
@@ -79,6 +90,15 @@ MODELS = [
         "4_0_0_80x80_MiniFASNetV1SE.onnx",
     ),
 ]
+
+# ONNX output file name -> structural digest (scripts/onnx_graph_digest.py) measured
+# on the conversion and on the attested fork file (identical; walkthrough 337).
+EXPECTED_STRUCTURAL_DIGESTS = {
+    "2.7_80x80_MiniFASNetV2.onnx":
+        "c1eff45dec76268f2c4e461a46e0d8a0bd41688a7c0b448e930da77b03866a7e",
+    "4_0_0_80x80_MiniFASNetV1SE.onnx":
+        "856f90b5c00d94194aa294f5f8b814859ca8c30b72ebd2c6125abfb9160c5ded",
+}
 
 INPUT_EDGE = 80
 # upstream src/utility.py get_kernel(80, 80) == ((80 + 15) // 16, (80 + 15) // 16)
@@ -196,6 +216,7 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
 
     print(f"torch {torch.__version__}, onnx {onnx.__version__}, onnxruntime {ort.__version__}")
+    mismatches = 0
     for rel_path, constructor, out_name in MODELS:
         checkpoint = verified_upstream_path(work_dir, rel_path, args.fetch)
         model = load_model(torch, module, constructor, checkpoint)
@@ -207,7 +228,13 @@ def main():
             f"{out_name}: sha256 {sha256_file(out_path)} size_bytes {os.path.getsize(out_path)} "
             f"max|torch-ort| softmax {worst:.3e}"
         )
-    return 0
+        with open(out_path, "rb") as handle:
+            digest = onnx_graph_digest.digest_bytes(handle.read())
+        expected = EXPECTED_STRUCTURAL_DIGESTS[out_name]
+        status = "matches" if digest == expected else f"DIFFERS from the pinned {expected}"
+        mismatches += int(digest != expected)
+        print(f"{out_name}: structural digest {digest} {status}")
+    return 1 if mismatches else 0
 
 
 if __name__ == "__main__":
