@@ -1,9 +1,9 @@
 # Candid Review Report
 
-- **Date**: 2026-12-11
+- **Date**: 2026-12-12 (re-review after fix commit c90d0f12)
 - **Target Branch**: `fix/remote-security-p1-batch`
 - **Base (merge-base)**: `10271fc8`
-- **Reviewed-Diff-Fingerprint**: `b9cf06948e98dba0fbdda02b511378f2f01d72163d5d64227b738d529b4fa1db`
+- **Reviewed-Diff-Fingerprint**: `69cfd860d6f4a18cee88977d7d3219b0c336cd253cffe1850af5987f3a089b12`
 - **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/tester_contract_alerts.md,
   AI/walkthroughs/332_remote_config_path_pinning.md, AI/walkthroughs/345_remote_self_origin.md,
   AI/walkthroughs/346_alerts_ack_keep_history.md, AI/walkthroughs/347_remote_funnel_camera_pool.md,
@@ -21,7 +21,8 @@
   crates/remote/tests/owner_reachability_tests.rs, crates/remote/tests/phone_command_tests.rs,
   crates/remote/tests/self_origin_tests.rs, crates/remote/tests/tailnet_caller_tests.rs,
   packaging/soos-push-sender@.service, scripts/install_remote.sh, scripts/setup.sh,
-  tests/docker/push_sender_system_unit_test.sh, tests/invariants/src/intruder_alarm_contract.rs,
+  tests/docker/push_sender_system_unit_test.sh, tests/docker/setup_root_preview_test.sh,
+  tests/fixtures/mod.rs, AI/architect_spec_readme_capture.md, tests/invariants/src/intruder_alarm_contract.rs,
   tests/invariants/src/lib.rs, tests/invariants/src/push_sender_system_contract.rs,
   tests/invariants/src/remote_alerts_contract.rs,
   tests/invariants/src/remote_config_path_pinning_contract.rs,
@@ -39,6 +40,39 @@ user-unit drop-in). The full diff was read against the owner decisions of 2026-1
 search found no fail-open path, no unbounded structure, no logged secret or address, and no
 unjustified test weakening. `crates/pam` is untouched. Two MINOR and two SUGGESTION items remain;
 none blocks the merge.
+
+## 1b. Delta Review of c90d0f12 (CI fix)
+
+- **`tests/fixtures/mod.rs`**: both synthetic `/api/alerts` bodies gain `"acknowledged":[]`. This
+  is the additive #563 key, so RAC9 matches `AlertsView` again. No assertion changes.
+- **`scripts/setup.sh`**: a mismatched or unreadable user-manager environment now calls
+  `companion_skip_manager`, which prints a `[WARN]` with the reason and skips the companion
+  phase only. Before, it called `companion_skip`, which failed preflight with exit 2 when
+  companion options were given. This matches owner decision #533 Q2 a ("skip the companion phase
+  with an explicit message, fail closed"). Nothing of the companion is written: there is no
+  `install_remote.sh`, no enable and no restart. The drop-in match check in
+  `run_companion_phase` is unchanged. The manager is still queried only on the paths that would
+  run the companion.
+- **`tests/docker/setup_root_preview_test.sh`**: the emulated `systemctl --user` answers
+  `show-environment` with the test user's own HOME, as a real user manager does. This is a
+  harness change only, and the case still runs the companion.
+- **CPP4 test change**: CPP4 was introduced on this branch, so no contract from main is
+  affected.
+  - Its exit-2 assertions become exit 0. The test now asserts:
+    - `[WARN]` and the "user manager" reason;
+    - `Phone companion: skipped (`;
+    - no `remote.toml` in either location;
+    - no `install_remote.sh`, enable or restart;
+    - the system phase ran (`uid=0 install.sh`).
+  - The whole-tree snapshot equality is replaced by these companion-specific checks. This is a
+    direct consequence of the decision, because the system phase now legitimately writes.
+  - The unreadable cases (query fails, no absolute HOME) moved to a new test that is stricter:
+    it also passes `--camera-view on`, checks that no camera section or `daemon.toml` is written
+    and that preflight did not fail, and proves that a run with no companion work never queries
+    the manager.
+- **Docs**: the ADR, matrix, provisioning doc, walkthrough 332 and spec F-6 are updated
+  consistently.
+- No other test changed. No finding.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
@@ -58,6 +92,7 @@ plus doc-comment and constant edits in test files.
 | `push_sender_system_contract::SERVICE_LINES` (PSS1) | The exact line set grows from 47 to 49 lines (`IPAddressDeny=`, `IPAddressAllow=`). | Owner-authorised #605 Q2 a. |
 | `push_sender_system_contract::test_pss20_*` (new) | Asserts that the legacy user unit is *absent*. | Matches the retirement already on main (#752). Stricter than #605 Q4 a ("document it as unprotected"). |
 | `intruder_alarm_contract::ia1c` | The store-size doc formula changes from `8×…+3×…` to `7×…+4×…`. | Direct consequence of #614: one pool moves from authenticated to per-session. |
+| `setup_user_phase_contract` CPP4 (branch-new tests, changed by c90d0f12) | Exit 2 becomes exit 0 with only the companion skipped; the unreadable cases move to a new, stricter test | #533 Q2 a | Yes (see 1b) |
 | `setup_user_phase_contract::is_read_only_call`, `setup_deps_contract` stubs | `systemctl --user show-environment` is classified as read-only. The stubs answer it, and the stub installer writes the drop-in. | Harness setup for #533; no assertion removed. |
 
 No new escape hatches were added (`#[ignore]`, `should_panic` or tolerances). No inline test
@@ -94,8 +129,8 @@ module was touched. No unrelated assertion was weakened.
   is a global clap argument.
   - Setup starts or restarts the unit only when the installed drop-in matches setup's own
     rendering byte for byte.
-  - Setup skips the companion when the user manager's HOME or XDG_CONFIG_HOME differs from its
-    own, or cannot be read.
+  - When the user manager's HOME or XDG_CONFIG_HOME differs from setup's own, or cannot be
+    read, setup skips only the companion phase and prints a `[WARN]` (c90d0f12, #533 Q2 a).
 
   PASS.
 - **#601 is only partly delivered**: the "web session on state-changing tailnet routes" half of
@@ -115,9 +150,9 @@ module was touched. No unrelated assertion was weakened.
   PASS.
 - **`alerts.rs::view`** now takes the inner lock mutably in order to expire old entries. A
   poisoned mutex still gives `unavailable`. PASS.
-- **`setup.sh check_manager_environment`**: each of these skips the companion: a `systemctl`
-  failure, a HOME that is not absolute, oversized output (SIGPIPE under `pipefail`), or a
-  mismatch. PASS.
+- **`setup.sh check_manager_environment`**: each of these skips the companion phase only, with a
+  `[WARN]`: a `systemctl` failure, a HOME that is not absolute, oversized output (SIGPIPE under
+  `pipefail`), or a mismatch. PASS.
 - **`run_companion_phase`**: a drop-in that is missing, a symbolic link or different calls
   `companion_failed` before any `try-restart` or enable. PASS.
 
