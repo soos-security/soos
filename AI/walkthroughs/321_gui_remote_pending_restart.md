@@ -1,4 +1,4 @@
-# Walkthrough 320 — GUI remote rows show Unknown until a restart is confirmed
+# Walkthrough 321 — GUI remote rows show Unknown until a restart is confirmed
 
 - **Date**: 2026-12-10
 - **Issue**: GitHub #549 (review finding GUI-04, severity INFO, tracking #477; no backlog id) — **Branch**: `fix/gui-remote-pending-restart`
