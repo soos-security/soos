@@ -1,4 +1,4 @@
-# Walkthrough 319 — Camera frames stamped with the driver capture time
+# Walkthrough 320 — Camera frames stamped with the driver capture time
 
 - **Date**: 2026-12-10
 - **Issue**: GitHub #503 (review finding CAMV-02, tracking #477; no backlog id) — **Branch**: `fix/camera-driver-timestamp`
