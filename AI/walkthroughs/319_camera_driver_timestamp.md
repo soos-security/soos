@@ -29,7 +29,8 @@ brand new and passed the daemon's 150 ms freshness rule (`is_frame_fresh`) and t
     `stale_buffer_age_ns` old (not a rejection, no sequence consumed), distrusts the driver clock
     after `MAX_CONSECUTIVE_STALE_BUFFERS` (30) stale buffers in a row (one warning), trusts it
     again after `MIN_CONSECUTIVE_FRESH_BUFFERS` (8) fresh driver stamps in a row (one info line; a
-    stale or missing stamp restarts the run; pure state machine `DriverClockTrust::classify`), and publishes past the `idle_fps` throttle after a driver sequence jump, at most
+    stale or missing stamp restarts the run; pure state machine `DriverClockTrust::classify`),
+    and publishes past the `idle_fps` throttle after a driver sequence jump, at most
     once per throttle interval (`last_forced`), so a driver that skips on every buffer cannot defeat
     the throttle.
   - `buffer_timestamp_ns(flags, sec, usec)`: pure conversion of the raw `v4l2_buffer` clock fields,
