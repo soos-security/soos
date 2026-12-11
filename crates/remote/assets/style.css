@@ -869,6 +869,15 @@ button.secondary.danger:disabled {
   transition: background-color var(--t-fast) var(--ease-standard), color var(--t-fast) var(--ease-standard), box-shadow var(--t-fast) var(--ease-standard), transform var(--t-spring) var(--ease-spring), opacity var(--t-short) var(--ease-enter);
 }
 
+/* Intruder alarm (GitHub #743): the firing banner above the state, the reason line below it. */
+.intruder .intruder-banner {
+  margin: 0 0 12px;
+}
+
+.intruder .intruder-reason {
+  margin-top: 6px;
+}
+
 /* Find my PC (GitHub #678): the volume slider and the duration select. */
 .ring label {
   display: block;

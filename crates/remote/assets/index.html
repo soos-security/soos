@@ -87,6 +87,17 @@
       <p class="detail hint">With headphones plugged into the PC, the ring plays in the headphones.</p>
       <p class="feedback ring-feedback" role="status">&nbsp;</p>
     </section>
+    <section class="card intruder" hidden aria-live="polite">
+      <h2>Intruder alarm</h2>
+      <p class="banner banner-warn intruder-banner" hidden>&nbsp;</p>
+      <p class="detail intruder-state">&nbsp;</p>
+      <p class="detail intruder-reason" hidden>&nbsp;</p>
+      <button class="intruder-arm" type="button" hidden>Arm the alarm</button>
+      <button class="intruder-disarm secondary" type="button" hidden>Disarm the alarm</button>
+      <button class="intruder-stop secondary danger" type="button" hidden>Stop the alarm</button>
+      <p class="detail hint">Only the lock screen counts, not sudo or the login screen. A closed lid, a suspended or switched-off PC cannot ring.</p>
+      <p class="feedback intruder-feedback" role="status">&nbsp;</p>
+    </section>
     <section id="alerts" class="card alerts" hidden aria-live="polite">
       <h2>Failed passwords on the PC</h2>
       <p id="alerts-summary" class="alerts-summary banner">&nbsp;</p>
