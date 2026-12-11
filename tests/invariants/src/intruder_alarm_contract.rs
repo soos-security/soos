@@ -859,6 +859,8 @@ mod ia2 {
             "soosAlarmStep % 2 === 0",
             "now >= soosAlarmStarted - 1000",
             "now < soosAlarmUntil",
+            // Auditor constraint C17 (V2): a forged expiry is capped at started + 35 s.
+            "now < soosAlarmStarted + 35000",
         ] {
             assert!(snippet.contains(needle), "the snippet has `{needle}`");
         }

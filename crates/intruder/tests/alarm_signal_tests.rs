@@ -340,3 +340,35 @@ fn test_ita26_failed_write_leaves_no_temp_file() {
     assert!(result.is_err(), "the write fails: {result:?}");
     assert!(entries(d.path()).is_empty(), "no temp file left");
 }
+
+/// ITA26 (auditor constraint C17, V2): a forged expiry never extends the window: live only
+/// while `now < min(until, started + ALARM_SIGNAL_TTL_MS)`, without overflow.
+#[test]
+fn test_ita26_is_live_caps_a_forged_expiry_at_the_ttl() {
+    let forged = AlarmSignal {
+        v: 1,
+        ringing: true,
+        started_unix_ms: S,
+        until_unix_ms: u64::MAX,
+    };
+    assert!(forged.is_live(S - 1000));
+    assert!(forged.is_live(S + 34_999));
+    assert!(!forged.is_live(S + 35_000));
+    assert!(!forged.is_live(S + 35_001), "capped at started + 35 s");
+    assert!(!forged.is_live(u64::MAX));
+    let top = AlarmSignal {
+        v: 1,
+        ringing: true,
+        started_unix_ms: u64::MAX,
+        until_unix_ms: u64::MAX,
+    };
+    assert!(top.is_live(u64::MAX - 1), "no overflow near u64::MAX");
+    let shorter = AlarmSignal {
+        v: 1,
+        ringing: true,
+        started_unix_ms: S,
+        until_unix_ms: S + 10_000,
+    };
+    assert!(shorter.is_live(S + 9_999));
+    assert!(!shorter.is_live(S + 10_000), "an earlier expiry still wins");
+}
