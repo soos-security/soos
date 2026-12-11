@@ -4334,6 +4334,12 @@ mod repo_hygiene_contract;
 #[cfg(all(test, unix))]
 mod build_loop_contract;
 
+/// Split of `soos-remote` and `soos-daemon` (GitHub #671, split part; spec
+/// AI/architect_spec_split_remote_daemon.md; rows SPL18-SPL19): the two split ADRs are Accepted
+/// with the owner's answers, and the crate-granularity rule counts `src/` lines.
+#[cfg(all(test, unix))]
+mod crate_split_contract;
+
 /// Per-service face scoping, fail-closed PAM kill switches, the alias family rule, the
 /// shadow password-lock refusal and the lost-mode latch (GitHub #486, security review
 /// 2026-11-10 batch 9; refs #512, #559, #560, #570, #579; spec
@@ -4368,3 +4374,9 @@ mod remote_brand_reveal_contract;
 /// NixOS stable lock-screen path option (matrix ITA3).
 #[cfg(all(test, unix))]
 mod intruder_alarm_contract;
+
+/// Fast build and test loop, tooling part: thin-LTO release profile with the security flags
+/// pinned, the `release-fast` and line-tables-only profiles, the nextest serial group, the docs
+/// and the ADR (GitHub #669; spec AI/architect_spec_build_perf.md; rows BP1-BP8).
+#[cfg(all(test, unix))]
+mod build_perf_contract;

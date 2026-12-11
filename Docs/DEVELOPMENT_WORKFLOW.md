@@ -269,19 +269,20 @@ images. Rules when editing it:
 
 ## 11. Fast Build and Test Loop
 
-The workspace has 20 members (18 crates under `crates/` with about 250,000 lines of Rust, plus
-`tests/invariants` and `tests/fixtures`, about 323,000 lines in all); a full `--release` build takes about
-4-5 minutes and a full test build up to 9 minutes on a 16-thread laptop (owner measurements of
-2026-12-02). The loop below rebuilds only what an edit touches. The mandatory version for agents is
+The workspace has 22 members (20 crates under `crates/` with about 278,000 lines of Rust, plus
+`tests/invariants` and `tests/fixtures`, about 360,000 lines in all, tests included, 2026-12-10); a
+clean full `--release` build takes about 2 minutes since the thin-LTO release profile (GitHub #669)
+and a full test build up to 9 minutes on a 16-thread laptop (owner measurements of 2026-12-02). The loop below rebuilds only what an edit touches. The mandatory version for agents is
 **Fast Build and Test Loop (MANDATORY)** in [`AGENTS.md`](../AGENTS.md) (ADR 2026-12-02 "Fast
 Build and Test Loop and Crate Granularity", GitHub #670).
 
 | Step | Command | When |
 |---|---|---|
 | Type-check one crate | `cargo check --locked -p <package>` | after each edit |
-| Test one crate | `cargo test --locked -p <package> --all-features` | while iterating |
+| Test one crate | `cargo nextest run --locked -p <package> --all-features` (or `cargo test --locked -p <package> --all-features`) | while iterating |
 | Narrow to one test target | `cargo test --locked -p <package> --all-features --test <name>` | a failing suite |
-| Full gate (what CI runs) | `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, `cargo test --locked --workspace --all-targets --all-features`, `cargo deny --locked check` | once, before the commit (`./save.sh` runs it) |
+| Full gate (the CI quality jobs) | `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, `cargo test --locked --workspace --all-targets --all-features`, `cargo deny --locked check` | once, before the commit (`./save.sh` runs it) |
+| Local optimized build | `cargo build --locked --profile release-fast` | performance checks while iterating (never installed or packaged) |
 | Release build | `cargo build --release --locked --workspace` | install, packaging, Docker PAM matrix, release-path changes only |
 
 Rules that keep the machine responsive:
@@ -296,14 +297,25 @@ Rules that keep the machine responsive:
 - To see the critical path of a build, run it with `--timings` and open
   `target/cargo-timings/cargo-timing.html`. A PR that creates or splits a crate states this
   critical path before and after (see Crate Granularity in `AGENTS.md`, GitHub #671).
-- Developer-only accelerators (a fast linker, a compiler cache, a parallel test runner) are set
-  through environment variables of your shell (`RUSTC_WRAPPER`, `RUSTFLAGS`,
-  `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER`), never in the repository and never in
-  `~/.cargo/config.toml`; their setup is tracked in GitHub #669. `scripts/setup.sh` removes every
-  inherited `CARGO_*` and `RUST*` variable and pins `RUSTC_WRAPPER=` /
-  `RUSTC_WORKSPACE_WRAPPER=` empty for the build that root installs, so that build never sees
-  them. It does accept the build user's own `~/.cargo/config.toml` (GitHub #621): a linker or
-  `rustflags` written there would link the installed binaries, `pam_soos.so` included. Only
-  `setup.sh` strips the variables: before a release build that `scripts/install.sh` will
-  install (`install.sh --build` runs a login shell, a manual `cargo build --release` keeps your
-  environment), unset them or install through `scripts/setup.sh`.
+- Developer-only accelerators are shell environment variables, never in the repository and
+  never in `~/.cargo/config.toml`. One-time setup (Arch: `sudo pacman -S mold clang sccache
+  cargo-nextest`; other distributions: use the distribution packages where available, otherwise
+  `cargo install --locked cargo-nextest`), then in your shell profile:
+
+  ```bash
+  export RUSTC_WRAPPER=sccache                                   # compiler cache, shared by worktrees
+  export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang      # fast linker:
+  export RUSTFLAGS="-C link-arg=-fuse-ld=mold"                   #   mold through clang
+  ```
+
+  The exact boundary with the build that root installs (what `scripts/setup.sh` strips, what
+  `scripts/install.sh --build` keeps, and why these must never go in `~/.cargo/config.toml`) is
+  stated once, in **Fast Build and Test Loop (MANDATORY)** of [`AGENTS.md`](../AGENTS.md): read
+  it before any release build that will be installed.
+- `cargo nextest run` runs every test in its own process across all cores; `.config/nextest.toml`
+  keeps the suites CI runs single-threaded in a serial group. It does not run doctests, and CI
+  keeps `cargo test` as the reference command.
+- Measured on the owner's laptop (16 threads, 2026-12-02): a clean `cargo build --release --locked
+  --workspace` took 2 min 55 s with `lto = true`, `codegen-units = 1` and 2 min 05 s with
+  `lto = "thin"`, `codegen-units = 16` (ADR 2026-12-02 "Release Profile: Thin LTO and Parallel
+  Codegen", which also records the rebuild times and binary sizes).

@@ -1,149 +1,124 @@
 # Candid Review Report
 
 - **Date**: 2026-12-11
-- **Target Branch**: `fix/camera-consensus-setup-probe` (GitHub #503, #532, #623)
-- **Base (merge-base)**: `cb1eac25`
-- **Reviewed-Diff-Fingerprint**: `dbeab93baf57b76c438c89804ad6db54fe100f91c4022387227896d686e28f0d`
-- **Audited Files**: `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-  `AI/walkthroughs/321_camera_driver_timestamp.md`, `AI/walkthroughs/322_consensus_suspend_gap.md`,
-  `AI/walkthroughs/323_setup_pam_stack_probe.md`, `Docs/CAMERA_V4L_CRATE.md`, `Docs/DAEMON.md`,
-  `Docs/DISTRIBUTION_DEPLOYMENT.md`, `Docs/PACKAGING_AND_PROVISIONING.md`,
-  `crates/camera-v4l/src/capture.rs`, `crates/camera-v4l/src/v4l_impl.rs`,
-  `crates/camera-v4l/src/v4l_impl/supervisor_tests.rs`,
-  `crates/camera-v4l/tests/capture_validation_tests.rs`, `crates/daemon/src/consensus.rs`,
-  `crates/daemon/src/dispatcher.rs`, `crates/daemon/src/pipeline.rs`,
-  `crates/daemon/src/presence/worker.rs`, `crates/daemon/tests/consensus_face_too_close_tests.rs`,
-  `crates/daemon/tests/consensus_suspend_gap_tests.rs`,
-  `crates/daemon/tests/presence_consensus_tests.rs`,
-  `crates/daemon/tests/presence_wake_settle_consensus_tests.rs`, `scripts/pam_stack_probe.sh`,
-  `scripts/setup.sh`, `tests/invariants/src/lockscreen_installer_contract.rs`,
-  `tests/invariants/src/setup_contract.rs`, `tests/invariants/src/setup_deps_contract.rs`,
-  `tests/invariants/src/setup_user_phase_contract.rs`
+- **Target Branch**: `chore/build-perf-and-crate-split-rule` (GitHub #669; GitHub #671 spec and rule part)
+- **Base (merge-base)**: `898da685`
+- **Reviewed-Diff-Fingerprint**: `e99e2cf4b91ca06b30638506880c268f650fa48c3a9056b31df949eaee4ed562`
+- **Audited Files**: `.agents/skills/architect-agent/SKILL.md`,
+  `.agents/skills/dev-workflow/references/project-facts.md`, `.config/nextest.toml`, `AGENTS.md`,
+  `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_build_perf.md`,
+  `AI/architect_spec_split_remote_daemon.md`, `AI/walkthroughs/327_build_perf.md`,
+  `AI/walkthroughs/328_split_remote_daemon_spec.md`, `Cargo.toml`, `Docs/DEVELOPMENT_WORKFLOW.md`,
+  `Docs/SECURITY_AND_QUALITY_GUIDELINES.md`, `tests/invariants/src/build_perf_contract.rs`,
+  `tests/invariants/src/crate_split_contract.rs`, `tests/invariants/src/lib.rs`
 
 ## 1. Executive Summary
 
-Three grouped fixes from the security review tracking issue #477:
+The diff switches `[profile.release]` from fat LTO / one codegen unit to `lto = "thin"` /
+`codegen-units = 16`, adds a local-only `[profile.release-fast]`, sets dev and test debug info to
+`line-tables-only`, adds a cargo-nextest configuration, and records the accepted ADRs and the
+amended crate-granularity rule (`src/` lines only) for the `soos-remote` / `soos-daemon` split,
+which is specified but not performed. No production Rust code changes. Every release-profile key
+that carries a security property (`panic = "unwind"`, `overflow-checks = true`, `strip =
+"symbols"`) is unchanged and now pinned by BP1; `lto` and `codegen-units` are optimization
+settings with no hardening scheme (no CFI) depending on them. No test was modified or removed; two
+new contract modules are added. No CRITICAL or MAJOR finding.
 
-- **#503 (CAMV-02)**: V4L2 frames are stamped with the driver `CLOCK_MONOTONIC` capture time
-  (only when `V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC` is set), clamped to
-  `[stream_start, publication]`; drained backlog buffers older than `stale_buffer_age_ns` are
-  dropped; a recoverable `DriverClockTrust` falls back to the publication stamp after 30 stale
-  stamps in a row and re-trusts after 8 fresh ones; a driver sequence jump forces one
-  publication past the idle throttle, rate-limited to one per throttle interval.
-- **#532 (G203-01)**: the face consensus reads `CLOCK_MONOTONIC` and `CLOCK_BOOTTIME` at start,
-  at the top of every iteration and after every inference (before recording the capture); a
-  boot clock ahead by more than 50 ms finalizes the run as `Pending`, a clock read failure
-  aborts with `Unavailable`/`InternalError`, and `decided()` carries an `Allow`-to-`Pending`
-  backstop. Wired into the PAM dispatcher and the presence worker.
-- **#623 (SETAB-03)**: a new read-only `scripts/pam_stack_probe.sh` parses (never runs) the
-  family's shared auth stack plus `pam.d/gdm-password`; `setup.sh` reports active / GDM-only /
-  notify-only / unreadable / inactive / unchecked in detection, plan, enrollment and summary,
-  and records `pam_stack` in `setup.json` only when active.
+## 2. Test Changes
 
-No CRITICAL or MAJOR defect found. Two MINOR observations are listed.
+Mechanical listing over `target/candid_diff.patch`:
 
-## 2. Test Changes (mechanical listing from step 3)
-
-- Test files touched: `crates/camera-v4l/src/v4l_impl/supervisor_tests.rs`,
-  `crates/camera-v4l/tests/capture_validation_tests.rs`,
-  `crates/daemon/tests/consensus_face_too_close_tests.rs`,
-  `crates/daemon/tests/consensus_suspend_gap_tests.rs` (new),
-  `crates/daemon/tests/presence_consensus_tests.rs`,
-  `crates/daemon/tests/presence_wake_settle_consensus_tests.rs`, and the four
-  `tests/invariants/src/*` contract modules; inline `mod tests` of `capture.rs` extended.
-- Removed or changed assertions (`^-` lines with `assert`/`#[test]`/`proptest!`/`should_panic`):
-  **none**.
-- New escape hatches (`#[ignore]`, `#[cfg(any())]`, `should_panic`): **none**. The only
-  `tolerance`/`epsilon` hits are the CSG1 documentation and tests of `MAX_SUSPEND_GAP_NS`
-  itself.
-- Changes to existing tests are setup-only: struct literals gain the new fields
-  (`BufferMeta { timestamp_ns: None, sequence: 0 }`, `ConsensusContext { boot_clock: ... }`),
-  which keep the previous behaviour (no driver stamp = publication stamp). Justified by the new
-  public fields; no assertion touched.
+- Test files touched: `.config/nextest.toml` (runner configuration, matched by the path filter),
+  `tests/invariants/src/build_perf_contract.rs` (new), `tests/invariants/src/crate_split_contract.rs`
+  (new), `tests/invariants/src/lib.rs` (two `mod` registrations added, nothing removed).
+- Removed or changed assertions (`^-...assert|#[test]|proptest!|should_panic`): **none**.
+- New escape hatches (`#[ignore]`, `#[cfg(any())]`, `should_panic`): **none**. The three `tolerance`
+  hits are comments: two in `.config/nextest.toml` / the walkthrough explaining the VPAD-01 40 ms
+  tolerance, one in BP4. The tolerance value of `denial_timing_oracle_tests` is not touched; nextest
+  only runs that binary alone (`threads-required = "num-test-threads"`), and CI still runs
+  `cargo test`, so no assertion is relaxed.
+- Inline `mod tests` changes: **none**.
+- Compatibility with existing contracts: `build_loop_contract` (BL rows) still finds "20,000 lines"
+  in `AGENTS.md` and the architect checklist after the rule rewording; no other invariant pins
+  `lto = true` or `codegen-units = 1` (grep over `tests/`, `scripts/`, `crates/`).
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- `driver_timestamp_ns`: zero stamp, `usec >= 1e6`, non-monotonic flag and overflow (`u64::MAX`
-  seconds) all give `None`; `buffer_timestamp_ns` rejects negative `time_t` (checked via
-  `i64::from(i32::MIN)` test). `timestamp_is_monotonic` masks with `0xe000`, so `COPY|MONOTONIC`
-  (0x6000) is untrusted. PASS.
-- `frame_timestamp_ns` clamps a future driver stamp to `now` (a frame never looks fresher than
-  its copy) and a pre-stream stamp to `stream_start` (#331 lower bound preserved). PASS.
-- `DriverClockTrust`: tried a driver whose clock is wrong forever (falls back after 30, never
-  silences the stream), a flapping clock (fresh run reset by a stale or `None` stamp), a drained
-  4-buffer backlog (cannot reach 8 fresh by itself, stale run reset by a fresh buffer). Counters
-  saturate. PASS.
-- Sequence-jump forcing: a driver skipping on every buffer is limited to one forced publication
-  per throttle interval (`last_forced`), test asserts it. Wrap-around handled with
-  `wrapping_sub` and the `< 1 << 31` half-range. PASS.
-- Stale classification happens after the throttle and before validation; a dropped stale buffer
-  does not update `last_published`, consumes no published sequence and is not a rejection
-  (cannot trigger a reopen). PASS.
-- Consensus: every `break` added sits directly in the outer `loop` (no inner loop), so the run
-  finalizes through `decided(..., suspended)`. The post-inference check runs before
-  `aggregator.record`, so a capture taken before a suspend is never recorded; the iteration-top
-  check catches a suspend while sleeping or before admission. Clock read order (mono-then-boot
-  at start, boot-then-mono on check) makes preemption shrink, never inflate, the gap (CSG8).
-  PASS.
-- Setup probe: walked `auth [success=1 default=ignore] pam_soos.so`, `-auth`, upper-case type,
-  multi-word bracket control, `include`/`substack` lines, continuation lines, comments with
-  backslashes, `event=password-failed`, unknown `event=` values. Classification matches the
-  documented grammar; deviations from Linux-PAM only over-report "active" (safe direction for
-  a report-only feature). `setup.sh` validates the probe output (one documented token, absolute
-  path, no control characters) and treats anything else as `unchecked`. `FAMILY` and
-  `SYSCONFDIR` are resolved (`detect_family`, `resolve_pam_dir`) before both `probe_pam_stack`
-  call sites. PASS.
+- Tried: a later edit sets `lto = "fat"` or adds `debug-assertions = false` to the release
+  profile. BP1 requires exactly the six reviewed settings, each once, so any extra or changed key
+  fails. PASS.
+- Tried: `release-fast` quietly overriding `panic = "abort"` or `package."*".overflow-checks = false`.
+  BP2 refuses `panic`, `overflow-checks`, `debug*`, `strip` and dotted `package` keys in the
+  profile, and the security flags in every `[profile.release.*]` / `[profile.release-fast.*]`
+  sub-table, and a repository `.cargo/config*`. PASS.
+- Tried: a build path selecting `release-fast` (`--profile`, `--config profile.*`,
+  `CARGO_PROFILE_RELEASE_PANIC`, `RUSTFLAGS=-C panic=abort`, Nix `buildType`). BP8 scans the
+  install/packaging scripts and manifests plus every Docker, distro, Nix and workflow file found by
+  directory listing, joins shell continuations, and refuses each case; a non-vacuity check requires
+  `--release` in the three install scripts. PASS.
+- nextest: the serial selectors match the binaries that `ci.yml` lines 272-273 run with
+  `--test-threads=1` (`soos-vision/bench_tests`, `soos-camera-v4l/shutdown_tests`, both exist), and
+  BP4 derives the list from `ci.yml` rather than hard-coding it. PASS.
+- The split part only records Accepted ADRs, the spec, matrix rows SPL1-SPL19 (most Pending, as
+  expected for a spec-only change) and the amended rule; SPL18/SPL19 contracts pin it. No scope
+  creep into code. PASS.
 
 ### PAM Concurrency & Deadlines
-- `crates/pam` is not touched. The daemon adds two non-blocking `clock_gettime` calls per
-  iteration; no new await point or unbounded wait. The setup probe is bounded by
-  `run_bounded 5` (timeout with kill-after) and `head -c 65536` per file, at most five files.
-  PASS.
+- No change under `crates/pam` or any runtime path. `panic = "unwind"` is preserved, so
+  `catch_unwind` in `pam_soos.so` stays effective; Docker case T10 remains the artifact-level proof
+  and is cited by the ADR. PASS.
 
 ### Panic Safety & Fail-Closed
-- No new `unwrap`/`expect`/indexing in production code (`stale_buffer_age_ns` uses
-  `checked_div`/`unwrap_or`; the probe uses `${words[i]:-}`). A failing boot clock aborts with
-  `Unavailable` (never `Allow`, CSG5/CSG6); a boot clock moving backwards counts as a suspend;
-  a suspended run with an `Allow` aggregator is rewritten to `Pending` as a backstop.
-  `SpoofVetoed` is left as is (already a denial). PASS.
+- Release profile still `panic = "unwind"`, `overflow-checks = true`; thin LTO does not alter
+  unwinding semantics. No production code changed, so no new `unwrap`/`expect` path. The test-only
+  `#![allow(clippy::unwrap_used, ...)]` in the two invariant modules matches the existing
+  convention of `tests/invariants`. PASS.
 
 ### Test Integrity & Anti-Weakening
-- No assertion removed or weakened (step 3). New tests would fail against plausible wrong
-  implementations: publication stamp instead of driver stamp (`test_503_published_frame_carries_driver_timestamp`),
-  an unclamped future stamp, a stale buffer published or counted as a rejection, forced
-  publication on every jump, a missing post-inference suspend check (CSG2 asserts no further
-  inference and `Pending`), and a reversed clock read order (CSG8). The suspend tests inject a
-  per-test static offset to stay parallel-safe. PASS.
+- Zero existing tests modified (section 2). New contracts can fail against plausible wrong
+  configurations (extra release key, `release-fast` in a script, missing serial group, Proposed
+  ADR status). PASS.
 
 ### Memory, Bounds & Secrets
-- No new allocation proportional to input in Rust; `BufferMeta` grows by two scalars. Log lines
-  carry the device path, counts and uid only: no frame, embedding or credential. The probe reads
-  at most 64 KiB per file, skips non-regular files, and never writes. `setup.json` gains a
-  constant enum value only. PASS.
+- No runtime code, logging, IPC or file-permission change. `strip = "symbols"` is kept for shipped
+  artifacts; `line-tables-only` only affects dev/test builds. PASS.
 
 ### Supply Chain & Automation
-- No `Cargo.*`, `deny.toml`, `.github/` or hook change. New script is strict bash
-  (`set -euo pipefail`), executable, read-only, no `eval`, arguments quoted, `read -a` (no glob
-  expansion). PASS.
+- No dependency, `Cargo.lock`, `deny.toml`, workflow or hook change. Accelerators (sccache, mold,
+  nextest) are documented as developer shell variables only, never in the repository or
+  `~/.cargo/config.toml`, with the `setup.sh` / `install.sh --build` boundary stated in
+  `AGENTS.md`. PASS.
 
 ### English-Only Policy
-- Code, comments, docs, matrix rows, ADRs and walkthroughs are in English. PASS.
+- All added code, comments, docs, ADRs and walkthroughs are English. PASS.
+
+### Registers (duplicate check)
+- `AI/DECISIONS.md`: the three new ADR titles each appear exactly once; the 2026-12-02 "Fast Build
+  and Test Loop" ADR is amended in place (one line), not duplicated. `AI/VERIFICATION_MATRIX.md`:
+  no duplicated row ID (BP1-BP8, SPL1-SPL19 unique; no duplicated ID anywhere in the matrix) and
+  no duplicated component heading. A pre-existing near-duplicate entry "[2026-12-03] Escalating Face
+  Back-off and Removal of the PAD Oracles" (lines 188 and 190) already exists on `origin/main` and
+  is not introduced by this diff.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `crates/camera-v4l/src/capture.rs:53-75` / `crates/daemon/src/pipeline.rs:16` —
-  frames are now stamped with the driver capture time, which UVC sets near the start of frame
-  transfer, while the daemon still accepts only frames at most `MAX_FRAME_AGE_NS` (150 ms) old
-  and the camera publishes up to `stale_buffer_age_ns` (250 ms floor, 4 intervals at low fps).
-  On a slow driver or a low configured `fps` the effective freshness margin shrinks and frames
-  may be published but judged stale by the consensus (fail closed, availability only). Consider
-  documenting the interaction or a physical-suite check on low-fps cameras.
-- **[MINOR]** `scripts/setup.sh` (`read_state`, `pam_stack` key) — an older `setup.sh`
-  (downgraded checkout) re-run against a `setup.json` written with the new `pam_stack` key will
-  reject it as invalid state. Only affects downgrades; the key is written only while PAM is
-  active. Worth a line in `Docs/PACKAGING_AND_PROVISIONING.md` if downgrades are supported.
+- **[MINOR]** `AI/VERIFICATION_MATRIX.md:3805` — the `## Component: build-perf` heading follows the
+  SPS10 table row with no blank line. GFM ends the table at the heading, so it renders, but add a
+  blank line for consistency with the rest of the matrix.
+- **[MINOR]** `AI/DECISIONS.md:211` — the ADR dated 2026-12-02 ("Release Profile: Thin LTO and
+  Parallel Codegen") is appended after the 2026-12-10 entries, breaking the chronological order of
+  the register. Consider moving it next to the other 2026-12-02 entries.
+- **[SUGGESTION]** `AI/DECISIONS.md:188/190` — pre-existing on `origin/main`, out of scope: two
+  entries share the title "Escalating Face Back-off and Removal of the PAD Oracles"; worth a
+  separate clean-up.
+- **[SUGGESTION]** `Docs/DEVELOPMENT_WORKFLOW.md` §11 — the "Narrow to one test target" row still
+  uses only `cargo test`; a `cargo nextest run ... -E 'binary(<name>)'` alternative would match the
+  updated "Test one crate" row.
 
 ## 5. Final Verdict
+
+No CRITICAL or MAJOR finding. No release-profile security flag is weakened, no test is weakened,
+and the ADR and matrix registers carry no duplicated entry introduced by this branch.
 
 **VERDICT: APPROVED**
