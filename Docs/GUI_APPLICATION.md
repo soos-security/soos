@@ -211,10 +211,35 @@ reads its local store in process at start-up (no prompt).
   extra Polkit prompt is needed to decide.
 - Until the list is loaded, the live verification combo on Live Model Diagnostic shows no profile.
 
-Not in this part (owner decision, GitHub #553 Q1): dedicated `org.soos.*` polkit actions with a
-soos-specific message and the replacement of `pkexec touch|rm` by `soos-admin` subcommands. They
-are tracked in GitHub #758; every privileged GUI operation still uses the generic
-`org.freedesktop.policykit.exec` dialog (`auth_admin`, not retained).
+### Dedicated polkit actions (GitHub #758, GUI-08, part B)
+
+The packages install `packaging/polkit/org.soos.policy` as
+`/usr/share/polkit-1/actions/org.soos.policy` (Arch and RPM recipes; the Debian package and
+`scripts/install.sh` with the default `/usr` prefix). It declares one action per soos binary
+(owner decision Q5 of 2026-12-10 on #553):
+
+| Action | `org.freedesktop.policykit.exec.path` | Used by soos-gui for |
+|---|---|---|
+| `org.soos.admin` | `/usr/bin/soos-admin` | face unlock and presence switches, Wi-Fi lock |
+| `org.soos.enroll` | `/usr/bin/soos-enroll` | listing, importing and deleting face profiles |
+
+`pkexec` matches an action by the absolute program path, so the dialog shows a soos message
+("Authentication is required to change a soos system setting ...") instead of the generic "run
+a program as the super user". Every action is `auth_admin` for any, inactive and active
+subjects, never `auth_admin_keep`: each use asks for the administrator password again.
+
+The face and presence switches no longer run `pkexec /usr/bin/touch` or `pkexec /usr/bin/rm`
+(assumption AS-2 of ADR 2026-10-13, now closed): they run `soos-admin face disable|enable` and
+`soos-admin presence disable|enable`, root-only subcommands with no path option that create
+(mode 0644, never through a symbolic link) or remove exactly `/etc/soos/disabled` and
+`/etc/soos/presence.disable`. An administrator can run the same commands with `sudo`, for
+example `sudo soos-admin face disable` or `sudo soos-admin presence enable`.
+
+Limits: the daemon pause switch still runs `pkexec /usr/bin/systemctl` and keeps the generic
+dialog, because a dedicated action cannot be bound to `systemctl` without changing the dialog of
+every `pkexec systemctl`. Under an install prefix other than `/usr` the policy is not
+installed (polkit reads only `/usr/share/polkit-1/actions`, and the binaries are not at the
+annotated paths): the GUI then keeps the generic dialog.
 
 Verification: `crates/gui/tests/profiles_lazy_load_tests.rs` (rows GLP1–GLP6).
 
@@ -299,8 +324,8 @@ the header band reopens it at any time on its overview page (every feature with 
 
 | Feature | Off | On |
 |---|---|---|
-| Face unlock | `pkexec /usr/bin/touch /etc/soos/disabled` | `pkexec /usr/bin/rm -f -- /etc/soos/disabled` |
-| Presence auto-unlock | `pkexec /usr/bin/touch /etc/soos/presence.disable` | `pkexec /usr/bin/rm -f -- /etc/soos/presence.disable`; shown command when `daemon.toml` disables it; unavailable while face unlock is off |
+| Face unlock | `pkexec soos-admin face disable` (creates `/etc/soos/disabled`) | `pkexec soos-admin face enable` (removes `/etc/soos/disabled`) |
+| Presence auto-unlock | `pkexec soos-admin presence disable` (creates `/etc/soos/presence.disable`) | `pkexec soos-admin presence enable` (removes `/etc/soos/presence.disable`); shown command when `daemon.toml` disables it; unavailable while face unlock is off |
 | Phone companion | `systemctl --user disable --now soos-remote.service` | `systemctl --user enable --now soos-remote.service` (masked unit: unmask command) |
 | Remote unlock, Internet access, push alerts, camera view, offline alerts | `remote.toml` key set to `false` (with `camera_view_funnel` when it depends on it, and `offline_alerts` when push alerts are turned off, because `soos-remote` refuses offline alerts without push), then `systemctl --user try-restart soos-remote.service`; a file ending with an `[android]` table is edited above it (see below) | shown key and restart command, with the prerequisites `soos-remote` checks |
 | Wi-Fi lock | `pkexec soos-admin network-lock uninstall` | `pkexec soos-admin network-lock install` only when the rfkill rule is known to be absent; otherwise the `--rfkill` command is shown |

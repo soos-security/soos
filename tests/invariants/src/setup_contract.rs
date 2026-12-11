@@ -2492,9 +2492,22 @@ fn test_pfp1_presence_read_path_matches_the_daemon() {
         "setup.sh and soos-gui agree"
     );
 
+    // GitHub #758: `soos-admin presence enable|disable` writes the same fixed path.
+    let admin = read_repo("crates/admin-cli/src/feature_switch.rs");
+    let admin_path = format!(
+        "{}/{}",
+        str_const(&admin, "SOOS_ETC_DIR"),
+        str_const(&admin, "PRESENCE_DISABLE_FLAG")
+    );
+    assert_eq!(
+        admin_path, PRESENCE_READ_FLAG_PATH,
+        "setup.sh and soos-admin agree"
+    );
+
     // Every shipped source naming the flag is a known reader (daemon, GUI) or the installer
     // scripts; a new reader must make setup.sh learn its read path.
     let known = [
+        "crates/admin-cli/src/feature_switch.rs",
         "crates/daemon/src/presence/mod.rs",
         "crates/daemon/src/presence/switch.rs",
         "crates/daemon/src/presence/worker.rs",

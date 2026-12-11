@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!--
+  Dedicated polkit actions of soos (GitHub #758, review finding GUI-08 part B; owner decisions
+  Q3-Q5 of 2026-12-10 on #553). Installed as /usr/share/polkit-1/actions/org.soos.policy.
+
+  `pkexec /usr/bin/soos-admin ...` and `pkexec /usr/bin/soos-enroll ...` (what soos-gui runs)
+  match these actions through `org.freedesktop.policykit.exec.path`, so the dialog names soos
+  instead of the generic "run a program as the super user". One action per binary; every use
+  asks for an administrator password again (`auth_admin`, never the retained variant).
+-->
+<policyconfig>
+  <vendor>soos</vendor>
+  <vendor_url>https://github.com/soos-security/soos</vendor_url>
+
+  <action id="org.soos.admin">
+    <description>Change soos system settings (soos-admin)</description>
+    <message>Authentication is required to change a soos system setting, such as turning face unlock, presence auto-unlock or the soos Wi-Fi lock on or off.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/soos-admin</annotate>
+  </action>
+
+  <action id="org.soos.enroll">
+    <description>Manage soos face profiles (soos-enroll)</description>
+    <message>Authentication is required to list, import or delete soos face profiles.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/soos-enroll</annotate>
+  </action>
+</policyconfig>

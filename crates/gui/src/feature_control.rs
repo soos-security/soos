@@ -3,8 +3,10 @@
 //! Every change is an explicit user click carried out off the UI thread by [`FeatureRunner`]:
 //!
 //! - root-owned state only through `pkexec` with fixed argument vectors and programs named by
-//!   absolute path: the two documented flag files ([`SystemFlag`], a closed set) and the
-//!   existing `soos-admin network-lock install|uninstall` (never `--rfkill`, never `--root`);
+//!   absolute path: the two documented flag files ([`SystemFlag`], a closed set) through
+//!   `soos-admin face|presence enable|disable` (GitHub #758), and the existing `soos-admin
+//!   network-lock install|uninstall` (never `--rfkill`, never `--root`); every one is a
+//!   `soos-admin` call, so the Polkit dialog is the dedicated `org.soos.admin` action;
 //! - the user companion through the user's own systemd manager (`systemctl --user`), never as
 //!   root;
 //! - `soos-remote` keys are only ever turned off, by an exact line edit verified by a TOML parse
@@ -27,8 +29,7 @@ use crate::onboarding::{
     UnitState, UserFileError,
 };
 use crate::privileged::{
-    read_bounded, Notify, PKEXEC_PROGRAM, RM_PROGRAM, SOOS_ADMIN_PROGRAM, SYSTEMCTL_PROGRAM,
-    TOUCH_PROGRAM,
+    read_bounded, Notify, PKEXEC_PROGRAM, SOOS_ADMIN_PROGRAM, SYSTEMCTL_PROGRAM,
 };
 
 /// Directory of the soos flag files.
@@ -77,6 +78,14 @@ impl SystemFlag {
         match self {
             Self::Global => GLOBAL_DISABLE_FLAG,
             Self::Presence => PRESENCE_DISABLE_FLAG,
+        }
+    }
+
+    /// The `soos-admin` subcommand that owns the flag (GitHub #758).
+    fn admin_subcommand(self) -> &'static str {
+        match self {
+            Self::Global => "face",
+            Self::Presence => "presence",
         }
     }
 }
@@ -179,20 +188,18 @@ pub enum FeatureOutcome {
 // Fixed argument vectors
 // ---------------------------------------------------------------------------------------------
 
-/// `pkexec touch <flag>` (create) or `pkexec rm -f -- <flag>` (remove).
+/// `pkexec soos-admin face|presence disable` (creates the flag, `present`) or `... enable`
+/// (removes it). `soos-admin` owns the fixed flag paths; the GUI passes no path (GitHub #758).
 pub fn system_flag_command(flag: SystemFlag, present: bool) -> (&'static str, Vec<String>) {
-    let path = flag.path().to_string_lossy().into_owned();
-    let args = if present {
-        vec![TOUCH_PROGRAM.to_string(), path]
-    } else {
+    let verb = if present { "disable" } else { "enable" };
+    (
+        PKEXEC_PROGRAM,
         vec![
-            RM_PROGRAM.to_string(),
-            "-f".to_string(),
-            "--".to_string(),
-            path,
-        ]
-    };
-    (PKEXEC_PROGRAM, args)
+            SOOS_ADMIN_PROGRAM.to_string(),
+            flag.admin_subcommand().to_string(),
+            verb.to_string(),
+        ],
+    )
 }
 
 /// `pkexec soos-admin network-lock install|uninstall`.
@@ -1091,10 +1098,11 @@ impl SystemFeatureExecutor {
             FeatureAction::SetSystemFlag { flag, present } => self.run_checked(
                 system_flag_command(flag, present),
                 None,
-                if present {
-                    "create the soos flag file"
-                } else {
-                    "remove the soos flag file"
+                match (flag, present) {
+                    (SystemFlag::Global, true) => "turn face unlock off",
+                    (SystemFlag::Global, false) => "turn face unlock on",
+                    (SystemFlag::Presence, true) => "turn presence auto-unlock off",
+                    (SystemFlag::Presence, false) => "turn presence auto-unlock on",
                 },
             ),
             FeatureAction::SetNetworkLock { installed } => self.run_checked(

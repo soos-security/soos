@@ -41,9 +41,7 @@ use soos_gui::feature_control::{
     PRESENCE_DISABLE_FLAG, REMOTE_UNIT, SOOS_ETC_DIR, USER_SYSTEMCTL_TIMEOUT,
 };
 use soos_gui::onboarding::{RemoteConfigState, RemoteKeys, UnitState};
-use soos_gui::privileged::{
-    PKEXEC_PROGRAM, RM_PROGRAM, SOOS_ADMIN_PROGRAM, SYSTEMCTL_PROGRAM, TOUCH_PROGRAM,
-};
+use soos_gui::privileged::{PKEXEC_PROGRAM, SOOS_ADMIN_PROGRAM, SYSTEMCTL_PROGRAM};
 
 fn workspace_file(relative: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -58,8 +56,10 @@ fn workspace_file(relative: &str) -> String {
 
 #[test]
 fn test_obt_programs_are_absolute() {
-    assert_eq!(TOUCH_PROGRAM, "/usr/bin/touch");
-    assert_eq!(RM_PROGRAM, "/usr/bin/rm");
+    // GitHub #758 (GPA6): the flag switches no longer run coreutils under pkexec.
+    let privileged = workspace_file("crates/gui/src/privileged.rs");
+    assert!(!privileged.contains("/usr/bin/touch"));
+    assert!(!privileged.contains("/usr/bin/rm"));
     let expected_admin = match option_env!("SOOS_BINDIR") {
         None => "/usr/bin/soos-admin".to_string(),
         Some(dir) => format!("{dir}/soos-admin"),
@@ -95,19 +95,59 @@ fn test_obt_flag_paths_are_the_closed_daemon_set() {
 
 #[test]
 fn test_obt_system_flag_commands_are_fixed_pkexec_vectors() {
+    // GitHub #758 (owner decision Q3 of 2026-12-10 on #553): the flags change through the
+    // dedicated `soos-admin face|presence enable|disable` subcommands, never touch/rm.
     let (program, args) = system_flag_command(SystemFlag::Presence, true);
     assert_eq!(program, PKEXEC_PROGRAM);
-    assert_eq!(args, vec![TOUCH_PROGRAM, "/etc/soos/presence.disable"]);
+    assert_eq!(args, vec![SOOS_ADMIN_PROGRAM, "presence", "disable"]);
     let (program, args) = system_flag_command(SystemFlag::Presence, false);
     assert_eq!(program, PKEXEC_PROGRAM);
-    assert_eq!(
-        args,
-        vec![RM_PROGRAM, "-f", "--", "/etc/soos/presence.disable"]
-    );
+    assert_eq!(args, vec![SOOS_ADMIN_PROGRAM, "presence", "enable"]);
     let (_, args) = system_flag_command(SystemFlag::Global, true);
-    assert_eq!(args, vec![TOUCH_PROGRAM, "/etc/soos/disabled"]);
+    assert_eq!(args, vec![SOOS_ADMIN_PROGRAM, "face", "disable"]);
     let (_, args) = system_flag_command(SystemFlag::Global, false);
-    assert_eq!(args, vec![RM_PROGRAM, "-f", "--", "/etc/soos/disabled"]);
+    assert_eq!(args, vec![SOOS_ADMIN_PROGRAM, "face", "enable"]);
+}
+
+/// GPA6 (GitHub #758): no GUI source runs `pkexec` on `/usr/bin/touch` or `/usr/bin/rm`; every
+/// `pkexec` argument vector names a soos program.
+#[test]
+fn test_gpa6_no_gui_path_runs_coreutils_under_pkexec() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut stack = vec![src];
+    let mut scanned = 0;
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension() == Some(OsStr::new("rs")) {
+                let text = std::fs::read_to_string(&path).unwrap();
+                scanned += 1;
+                for needle in [
+                    "/usr/bin/touch",
+                    "/usr/bin/rm",
+                    "TOUCH_PROGRAM",
+                    "RM_PROGRAM",
+                ] {
+                    assert!(
+                        !text.contains(needle),
+                        "{} still names {needle}",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
+    assert!(scanned > 10, "the GUI sources were scanned");
+    for flag in [SystemFlag::Global, SystemFlag::Presence] {
+        for present in [true, false] {
+            let (program, args) = system_flag_command(flag, present);
+            assert_eq!(program, PKEXEC_PROGRAM);
+            assert_eq!(args.first().map(String::as_str), Some(SOOS_ADMIN_PROGRAM));
+            assert_eq!(args.len(), 3);
+        }
+    }
 }
 
 #[test]

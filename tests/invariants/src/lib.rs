@@ -4422,3 +4422,8 @@ mod onnx_provenance_contract;
 /// (GitHub #752; rows LPR1-LPR6).
 #[cfg(all(test, unix))]
 mod legacy_push_sender_retirement_contract;
+
+/// Dedicated `org.soos.*` polkit actions and their packaging (GitHub #758, GUI-08 part B;
+/// rows GPA7-GPA12).
+#[cfg(all(test, unix))]
+mod polkit_actions_contract;

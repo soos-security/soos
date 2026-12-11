@@ -389,6 +389,11 @@ TARGET_GNOME_EXT_DIR="${DESTDIR}${PREFIX}/share/gnome-shell/extensions/${GNOME_E
 TARGET_LOCKSCREEN_SHARE_DIR="${DESTDIR}${PREFIX}/share/soos/lockscreen"
 GNOME_EXTENSION_SRC="${WORKSPACE_ROOT}/packaging/gnome-shell/${GNOME_EXTENSION_UUID}"
 HYPRLOCK_SNIPPET_SRC="${WORKSPACE_ROOT}/packaging/lockscreen/hyprlock-soos.conf"
+# Dedicated polkit actions (GitHub #758): polkit reads only /usr/share/polkit-1/actions, and
+# the exec.path annotations name /usr/bin/soos-admin and /usr/bin/soos-enroll, so the file is
+# installed only with the /usr prefix.
+TARGET_POLKIT_ACTIONS_DIR="${DESTDIR}/usr/share/polkit-1/actions"
+POLKIT_POLICY_SRC="${WORKSPACE_ROOT}/packaging/polkit/org.soos.policy"
 
 LIVE_INSTALL=false
 [[ -z "${DESTDIR}" ]] && LIVE_INSTALL=true
@@ -460,6 +465,11 @@ fi
 info "PAM Templates:      ${PAM_FAMILY:-invalid} (--distro ${DISTRO})"
 info "Lock screen:        ${TARGET_BIN_DIR}/soos-lockstatus, ${TARGET_BIN_DIR}/soos-lock-widget (when built),"
 info "                    ${TARGET_GNOME_EXT_DIR}, ${TARGET_LOCKSCREEN_SHARE_DIR}/hyprlock-soos.conf"
+if [[ "${PREFIX}" == "/usr" ]]; then
+    info "Polkit actions:     ${TARGET_POLKIT_ACTIONS_DIR}/org.soos.policy"
+else
+    info "Polkit actions:     not installed (prefix ${PREFIX} is not /usr)"
+fi
 info "==============================="
 
 # =============================================================================
@@ -1047,6 +1057,27 @@ if [[ -f "${HYPRLOCK_SNIPPET_SRC}" ]]; then
     ensure_dir "${TARGET_LOCKSCREEN_SHARE_DIR}" 0755
     tracked_install 0644 "${HYPRLOCK_SNIPPET_SRC}" "${TARGET_LOCKSCREEN_SHARE_DIR}/hyprlock-soos.conf"
     success "Installed the hyprlock snippet ${TARGET_LOCKSCREEN_SHARE_DIR}/hyprlock-soos.conf"
+fi
+
+# 4c. Dedicated polkit actions org.soos.admin and org.soos.enroll (GitHub #758): the dialogs of
+#     `pkexec soos-admin` / `pkexec soos-enroll` name soos instead of the generic
+#     org.freedesktop.policykit.exec action. Only with the /usr prefix (see above).
+if [[ "${PREFIX}" == "/usr" ]]; then
+    if [[ ! -f "${POLKIT_POLICY_SRC}" ]]; then
+        error "Missing ${POLKIT_POLICY_SRC}"
+        exit 1
+    fi
+    for polkit_dir in "${DESTDIR}/usr/share/polkit-1" "${TARGET_POLKIT_ACTIONS_DIR}"; do
+        if [[ -L "${polkit_dir}" ]]; then
+            error "Refusing to install through the symbolic link ${polkit_dir}"
+            exit 1
+        fi
+    done
+    ensure_dir "${TARGET_POLKIT_ACTIONS_DIR}" 0755
+    tracked_install 0644 "${POLKIT_POLICY_SRC}" "${TARGET_POLKIT_ACTIONS_DIR}/org.soos.policy"
+    success "Installed the polkit actions ${TARGET_POLKIT_ACTIONS_DIR}/org.soos.policy"
+else
+    info "org.soos.policy not installed: the prefix ${PREFIX} is not /usr, so soos-gui keeps the generic pkexec dialog."
 fi
 
 # 5. Install Systemd Service Unit (enabled only at the very end, step 8)
