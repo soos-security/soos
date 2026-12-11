@@ -239,11 +239,20 @@ impl IntruderMachine {
                         self.lock = LockObservation::Locked;
                         self.not_locked_seen = false;
                     } else {
+                        // An observed unlock (after a locked observation, or with a ring in
+                        // flight) resets the count and moves the floor. A first "unlocked"
+                        // read after Unknown is not an unlock edge: the count is already 0,
+                        // and a failure judged right after it is NotLocked (F7), never
+                        // BeforeFloor.
+                        let edge =
+                            self.lock == LockObservation::Locked || self.phase != Phase::Watching;
                         self.lock = LockObservation::Unlocked;
-                        self.count = 0;
-                        self.floor_us = now_us;
-                        step.action = self.stop(StopCause::Unlocked);
-                        self.phase = Phase::Watching;
+                        if edge {
+                            self.count = 0;
+                            self.floor_us = now_us;
+                            step.action = self.stop(StopCause::Unlocked);
+                            self.phase = Phase::Watching;
+                        }
                     }
                 }
             }
