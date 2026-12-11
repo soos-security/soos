@@ -27,6 +27,8 @@ class Heartbeat : JobService() {
         Thread {
             try {
                 run()
+            } catch (_: RuntimeException) {
+                // Never crash the app from the job thread; the next run probes again.
             } finally {
                 jobFinished(params, false)
             }

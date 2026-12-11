@@ -542,7 +542,8 @@ fn test_atw2_release_build_type_is_not_debuggable() {
 
 /// ATW2 (spec §3.2): the dependencies are android-browser-helper, `core-ktx` and JUnit, all
 /// exact pins from the catalog; no Compose, Credential Manager, coroutines, WebView, Firebase
-/// or Play Services anywhere, and none of them in the verified transitive set either.
+/// or Play Services declared or used by the app (androidx libraries may still pull coroutines
+/// into the verified transitive set).
 #[test]
 fn test_atw2_no_forbidden_dependency() {
     let catalog = read(CATALOG);

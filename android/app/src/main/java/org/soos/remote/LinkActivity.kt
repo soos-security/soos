@@ -50,7 +50,11 @@ class LinkActivity : Activity() {
                 store.heartbeat = alert.isChecked
                 store.tracker = ReachabilityTracker()
                 if (alert.isChecked) Heartbeat.schedule(this@LinkActivity) else Heartbeat.cancel(this@LinkActivity)
-                startActivity(Intent(this@LinkActivity, Launcher::class.java))
+                // A fresh task, so a live session of a previously paired PC never survives a re-pair.
+                startActivity(
+                    Intent(this@LinkActivity, Launcher::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+                )
                 finish()
             }
         }
