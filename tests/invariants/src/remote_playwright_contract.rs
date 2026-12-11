@@ -84,6 +84,8 @@ const SPECS: [(&str, &[&str]); 7] = [
             "an enroll link shows the Open in the soos app intent link",
             "without an enroll link no intent link is shown",
             "an enroll link over Funnel shows the sign-in screen with the Tailscale hint",
+            "a malformed enroll fragment is dropped and never pre-filled",
+            "an enroll landing sends no request with the code and stores nothing",
         ],
     ),
     (

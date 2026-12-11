@@ -113,3 +113,79 @@ test("an enroll link over Funnel shows the sign-in screen with the Tailscale hin
   await expect(page.locator("#enroll")).toBeHidden();
   await expect(page.locator("section.tour")).toBeHidden();
 });
+
+// Records every request of the page: method, URL and body.
+function recordRequests(page) {
+  const requests = [];
+  page.on("request", (request) => {
+    requests.push({ method: request.method(), url: request.url(), body: request.postData() || "" });
+  });
+  return requests;
+}
+
+// T8 (auditor C9, C10): a hostile, empty or oversized fragment is dropped and never pre-filled
+// or rendered.
+test("a malformed enroll fragment is dropped and never pre-filled", async ({ page, app }) => {
+  await ensureWebAuthnSurface(page);
+  await recordHistory(page);
+  await fulfillJson(page, "/api/auth/state", TAILNET_ENROLL_STATE);
+  await page.addInitScript(() => {
+    window.soosInjected = 0;
+  });
+  for (const value of [
+    "<img src=x onerror=\"window.soosInjected=1\">",
+    "",
+    "A".repeat(10240),
+    "ABCDE-FGHJK&x=1",
+    "ABCDE FGHJK",
+  ]) {
+    // A fresh document each time (a same-document fragment change would not rerun app.js).
+    await page.goto("about:blank");
+    await openApp(page, app, { tourSeen: false, hash: `#enroll=${encodeURIComponent(value)}` });
+    await expect(page.locator("#enroll")).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.location.hash)).toBe("");
+    await expect(page.locator("#enroll-code")).toHaveValue("");
+    await expect(page.locator("img[src='x']")).toHaveCount(0);
+    expect(await page.evaluate(() => window.soosInjected)).toBe(0);
+    const history = await page.evaluate(() => window.soosHistoryRecord);
+    expect(history.push).toBe(0);
+  }
+});
+
+// T9 (auditor C10): the landing sends no request carrying the code and submits nothing; over
+// Funnel the code reaches no storage and the fragment is replaced, never pushed.
+test("an enroll landing sends no request with the code and stores nothing", async ({ page, app }) => {
+  await ensureWebAuthnSurface(page);
+  await recordHistory(page);
+  await fulfillJson(page, "/api/auth/state", TAILNET_ENROLL_STATE);
+  const requests = recordRequests(page);
+  await openApp(page, app, { tourSeen: false, hash: `#enroll=${CODE}` });
+  await expect(page.locator("#enroll-code")).toHaveValue(CODE);
+  await expect(page.locator("#state")).toHaveText("Unlocked");
+  for (const request of requests) {
+    expect(request.url).not.toContain(CODE);
+    expect(request.body).not.toContain(CODE);
+    expect(request.method, request.url).not.toBe("POST");
+  }
+  expect(requests.some((request) => request.url.includes("/api/auth/register"))).toBe(false);
+  expect(await page.evaluate(() => Object.keys(window.sessionStorage))).toEqual([]);
+
+  const funnel = await page.context().newPage();
+  await ensureWebAuthnSurface(funnel);
+  await recordHistory(funnel);
+  await fulfillJson(funnel, "/api/auth/state", SIGN_IN_AUTH_STATE);
+  const funnelRequests = recordRequests(funnel);
+  await openApp(funnel, app, { tourSeen: false, hash: `#enroll=${CODE}` });
+  await expect(funnel.locator("#login")).toBeVisible();
+  await expect.poll(() => funnel.evaluate(() => window.location.hash)).toBe("");
+  const history = await funnel.evaluate(() => window.soosHistoryRecord);
+  expect(history.push).toBe(0);
+  expect(history.replace).toBeGreaterThanOrEqual(1);
+  expect(await funnel.evaluate(() => Object.keys(window.localStorage))).toEqual([]);
+  expect(await funnel.evaluate(() => Object.keys(window.sessionStorage))).toEqual([]);
+  for (const request of funnelRequests) {
+    expect(request.url).not.toContain(CODE);
+    expect(request.body).not.toContain(CODE);
+  }
+  await funnel.close();
+});

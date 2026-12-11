@@ -101,6 +101,22 @@ class ReachabilityTrackerTest {
         assertTrue(huge.failures in 0..2)
     }
 
+    /** Auditor C5: a (re-)pairing starts from a fresh state, also in the middle of an outage. */
+    @Test
+    fun resetStartsFresh() {
+        val tracker = ReachabilityTracker(failures = 2, alerted = true)
+        tracker.reset()
+        assertEquals(0, tracker.failures)
+        assertFalse(tracker.alerted)
+        // No "reachable again" for an outage of the previous pairing, and a new outage needs
+        // two fresh failures.
+        assertNull(tracker.record(true))
+        assertNull(tracker.record(false))
+        assertEquals(Notice.UNREACHABLE, tracker.record(false))
+        tracker.reset()
+        assertNull(tracker.record(false))
+    }
+
     @Test
     fun theNoticesHaveFixedTexts() {
         assertEquals("PC unreachable", Notice.UNREACHABLE.title)

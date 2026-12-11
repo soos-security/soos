@@ -115,6 +115,65 @@ class OriginPolicyTest {
     }
 
     @Test
+    fun refusesConfusableAndEncodedHosts() {
+        val label63 = "a".repeat(63)
+        val refused = listOf(
+            "https://p\u0441.tail1234.ts.net", // Cyrillic es, an IDN homograph
+            "https://pc.tail1234.ts.net\u3002",
+            "https://evil.example\\.ts.net",
+            "https:\\\\pc.ts.net",
+            "https://pc%2Etail1234.ts.net",
+            "https://pc.tail1234.ts.net%2F",
+            "https%3A%2F%2Fpc.tail1234.ts.net",
+            "https://-pc.ts.net",
+            "https://pc-.ts.net",
+            "https://pc.-tail.ts.net",
+            "https://${"a".repeat(64)}.ts.net",
+            "https://pc\t.ts.net",
+            "https://pc.ts.net\t",
+            "\thttps://pc.ts.net",
+            "https://pc .ts.net",
+            "https:/pc.ts.net",
+            "https:///pc.ts.net",
+            "https://pc.ts.net\u0000",
+            "https://pc+x.ts.net",
+            // Valid labels, but the host exceeds 253 bytes (auditor C1: 253 + 8 input cap).
+            "https://$label63.$label63.$label63.$label63.ts.net",
+            "https://pc.ts.net" + "/".repeat(300),
+        )
+        for (raw in refused) {
+            assertNull("must refuse <$raw>", OriginPolicy.parse(raw))
+        }
+        // The longest labels are still accepted when the host fits.
+        assertEquals("https://$label63.ts.net", OriginPolicy.parse("https://$label63.ts.net"))
+    }
+
+    @Test
+    fun decodesTheLinkExactlyOnceAndStrictly() {
+        val refused = listOf(
+            "soos://pair?origin=https%253A%252F%252Fpc.tail1234.ts.net",
+            "soos://pair?origin=https%3A%2F%2Fpc.tail1234.ts.net%2",
+            "soos://pair?origin=https%3A%2F%2Fpc.tail1234.ts.net%zz",
+            "soos://pair?origin=https%3A%2F%2Fpc%zz.ts.net",
+            "soos://pair?origin=https%3A%2F%2Fpc.tail1234.ts.net%00",
+            "soos://pair?origin=https%3A%2F%2Fpc%00.tail1234.ts.net",
+            "soos://pair?origin=https%3A%2F%2Fpc+x.tail1234.ts.net",
+            "soos://pair?origin=https%3A%2F%2Fpc.tail1234.ts.net+",
+            "soos://pair?origin=https%3A%2F%2Fevil.example%40pc.ts.net",
+            "soos://pair?origin=https%3A%2F%2Fevil.example@pc.ts.net",
+            "soos://pair?origin=https%3A%2F%2Fpc.tail1234.ts.net%23x",
+            "soos://pair?origin=https%3A%2F%2Fpc.tail1234.ts.net%26origin%3Dx",
+            "soos://pair?origin=https%3A%2F%2Fp%D1%81.tail1234.ts.net",
+            "soos://pair?origin=https%3A%5C%5Cpc.tail1234.ts.net",
+            "soos://pair?origin=https%3A%2F%2Fpc.tail1234.ts.net" + "%2F".repeat(5_000),
+            "soos://pair?origin=https%3A%2F%2F" + "a".repeat(10_000) + ".ts.net",
+        )
+        for (link in refused) {
+            assertNull("must refuse <${link.take(120)}>", OriginPolicy.fromLink(link))
+        }
+    }
+
+    @Test
     fun theQuestionNamesTheHost() {
         assertEquals("Pair with $host?", OriginPolicy.pairQuestion(origin))
     }

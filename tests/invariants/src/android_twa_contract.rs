@@ -912,3 +912,127 @@ fn test_atw3_app_js_pairing_constants() {
         "the bench pins the #enroll= landing"
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// Audit follow-ups (AI/auditor_report_android_twa.md, tester gaps T3–T7 and T10)
+// ---------------------------------------------------------------------------------------
+
+/// T3 (auditor C15–C16): the probe sets both timeouts, no cache, no redirect, and never reads
+/// the response body (the status code alone decides reachability).
+#[test]
+fn test_atw4_heartbeat_probe_hygiene() {
+    let heartbeat = kotlin_main("Heartbeat.kt");
+    for needle in [
+        "connectTimeout",
+        "readTimeout",
+        "useCaches = false",
+        "instanceFollowRedirects = false",
+        "responseCode",
+        "disconnect()",
+    ] {
+        assert!(heartbeat.contains(needle), "Heartbeat.kt needs {needle}");
+    }
+    for forbidden in [
+        "inputStream",
+        "errorStream",
+        "readBytes",
+        "readText",
+        "Authorization",
+        "CookieHandler",
+        "SSLSocketFactory",
+    ] {
+        assert!(
+            !heartbeat.contains(forbidden),
+            "Heartbeat.kt must not use {forbidden}"
+        );
+    }
+}
+
+/// T4 / T5 (auditor C6, C17): the heartbeat and the launcher re-validate the stored origin
+/// through `OriginPolicy`; the launcher never falls back to the library's default URL or to
+/// the launching intent's data.
+#[test]
+fn test_atw3_stored_origin_is_revalidated() {
+    let heartbeat = kotlin_main("Heartbeat.kt");
+    assert!(
+        heartbeat.contains("OriginPolicy.parse("),
+        "Heartbeat.kt re-validates the stored origin"
+    );
+    let launcher = kotlin_main("Launcher.kt");
+    assert!(
+        launcher.contains("OriginPolicy.parse("),
+        "Launcher.kt re-validates the stored origin"
+    );
+    for forbidden in [
+        "super.getLaunchingUrl",
+        "intent.data",
+        "intent?.data",
+        "getData()",
+    ] {
+        assert!(
+            !launcher.contains(forbidden),
+            "Launcher.kt must not use {forbidden}"
+        );
+    }
+}
+
+/// T6 (auditor C5): pairing (also a re-pair to the same origin) starts the heartbeat state
+/// fresh, through a new or reset `ReachabilityTracker` (pinned by `ReachabilityTrackerTest`).
+#[test]
+fn test_atw4_pairing_resets_the_heartbeat_state() {
+    let link = kotlin_main("LinkActivity.kt");
+    assert!(
+        link.contains("ReachabilityTracker()") || link.contains(".reset()"),
+        "LinkActivity.kt resets the heartbeat state when the user taps Pair"
+    );
+}
+
+/// T7 (auditor, old ANA9 pin): next to `allowBackup="false"`, the data extraction rules exclude
+/// every domain from cloud backup and device transfer.
+#[test]
+fn test_atw2_data_extraction_rules_exclude_everything() {
+    let xml = manifest();
+    let application = elements(&xml, "application");
+    assert_eq!(
+        attr(&application[0].0, "android:dataExtractionRules").as_deref(),
+        Some("@xml/data_extraction_rules")
+    );
+    let rules = strip_xml_comments(&read(
+        "android/app/src/main/res/xml/data_extraction_rules.xml",
+    ));
+    for section in ["cloud-backup", "device-transfer"] {
+        let blocks = elements(&rules, section);
+        assert_eq!(blocks.len(), 1, "one <{section}>");
+        for domain in ["root", "file", "database", "sharedpref", "external"] {
+            assert!(
+                blocks[0]
+                    .1
+                    .contains(&format!("<exclude domain=\"{domain}\" />")),
+                "<{section}> excludes {domain}"
+            );
+        }
+        assert!(
+            !blocks[0].1.contains("<include"),
+            "<{section}> includes nothing"
+        );
+    }
+}
+
+/// T10 (auditor C21): every `PendingIntent` is immutable.
+#[test]
+fn test_atw4_pending_intents_are_immutable() {
+    let heartbeat = kotlin_main("Heartbeat.kt");
+    assert!(
+        heartbeat.contains("FLAG_IMMUTABLE"),
+        "Heartbeat.kt notification PendingIntent is FLAG_IMMUTABLE"
+    );
+    for (path, text) in main_sources() {
+        assert!(!text.contains("FLAG_MUTABLE"), "{path} uses FLAG_MUTABLE");
+        if text.contains("PendingIntent.get") {
+            assert!(
+                text.contains("FLAG_IMMUTABLE"),
+                "{path}: immutable PendingIntent"
+            );
+        }
+    }
+}
