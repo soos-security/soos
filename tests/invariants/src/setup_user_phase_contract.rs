@@ -238,6 +238,18 @@ if [[ "${1:-}" == "--user" ]]; then
     shift
     verb="${1:-}"
     shift || true
+    # The user manager's environment (GitHub #533): by default the caller's HOME and
+    # XDG_CONFIG_HOME; STUB_MANAGER_ENV replaces the output, STUB_MANAGER_ENV_RC fails it.
+    if [[ "${verb}" == show-environment ]]; then
+        [[ "${STUB_MANAGER_ENV_RC:-0}" == 0 ]] || exit "${STUB_MANAGER_ENV_RC}"
+        if [[ -n "${STUB_MANAGER_ENV+x}" ]]; then
+            printf '%b' "${STUB_MANAGER_ENV}"
+        else
+            printf 'HOME=%s\n' "${HOME}"
+            [[ -z "${XDG_CONFIG_HOME:-}" ]] || printf 'XDG_CONFIG_HOME=%s\n' "${XDG_CONFIG_HOME}"
+        fi
+        exit 0
+    fi
     units=()
     now=0
     for a in "$@"; do
@@ -423,6 +435,12 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 conf="${XDG_CONFIG_HOME:-$HOME/.config}"
 install -Dm755 "${CARGO_TARGET_DIR:?}/release/soos-remote" "${HOME}/.local/bin/soos-remote"
 install -Dm644 "${repo}/packaging/soos-remote.service" "${conf}/systemd/user/soos-remote.service"
+# The drop-in that pins the binary and the configuration (GitHub #533); STUB_DROPIN_CONFIG
+# writes another configuration path into it.
+dropin="${conf}/systemd/user/soos-remote.service.d/soos-config-path.conf"
+mkdir -p "${dropin%/*}"
+printf '# Managed by scripts/install_remote.sh and scripts/setup.sh (GitHub #533): pins the binary and\n# the configuration this unit runs to the paths the installer resolved and setup validated.\n[Service]\nExecStart=\nExecStart=%s --config %s\n' \
+    "${HOME}/.local/bin/soos-remote" "${STUB_DROPIN_CONFIG:-${conf}/soos/remote.toml}" > "${dropin}"
 if [[ ! -e "${conf}/soos/remote.toml" ]]; then
     umask 077
     mkdir -p "${conf}/soos"
@@ -794,7 +812,8 @@ fn is_read_only_call(line: &str) -> bool {
         "systemctl" => {
             arg == "is-enabled"
                 || arg == "is-active"
-                || (arg == "--user" && (arg2 == "is-enabled" || arg2 == "is-active"))
+                || (arg == "--user"
+                    && (arg2 == "is-enabled" || arg2 == "is-active" || arg2 == "show-environment"))
         }
         "tailscale" => arg == "version",
         "download_models.sh" => line.contains(" --check-only"),
@@ -2716,4 +2735,139 @@ fn test_set_u_setb04_existing_funnel_is_kept_and_current_daemon_is_not_gated() {
             .contains("allow_funnel = true\n"),
         "an existing Funnel is never turned off by the floor"
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// GitHub #533 (G204-01): the configuration path of the running unit (matrix CPP4-CPP5;
+// ADR 2026-12-11 "Remote Companion Configuration Path Pinned in the User Unit")
+// ---------------------------------------------------------------------------------------
+
+/// CPP4: when the user manager resolves another configuration directory than setup (its
+/// `XDG_CONFIG_HOME` or `HOME` differs, or its environment cannot be read), the companion is
+/// skipped before any change: with companion options the run is refused (exit 2) and nothing
+/// is written; without them a user file without identity is kept and nothing runs.
+#[test]
+fn test_cpp4_manager_environment_mismatch_skips_the_companion() {
+    // The shell exports XDG_CONFIG_HOME, the manager does not.
+    let mut h = Harness::new("cppxdg");
+    let xdg = h.home.join("cfg");
+    h.set_env("XDG_CONFIG_HOME", &xdg.display().to_string());
+    h.set_env("STUB_MANAGER_ENV", &format!("HOME={}\\n", h.home.display()));
+    let before = h.snapshot();
+    let out = h.run_companion(&[]);
+    assert_eq!(code(&out), 2, "{}", text(&out));
+    let t = text(&out);
+    assert!(t.contains("user manager"), "{t}");
+    assert!(t.contains(&xdg.display().to_string()), "{t}");
+    assert_eq!(before, h.snapshot(), "nothing is written");
+    let lines = h.log_lines();
+    assert!(!has_line(&lines, &["install_remote.sh"]), "{lines:?}");
+    assert!(!has_line(&lines, &["systemctl --user enable"]), "{lines:?}");
+    assert!(
+        !has_line(&lines, &["systemctl --user restart"]),
+        "{lines:?}"
+    );
+
+    // The reverse: the manager has XDG_CONFIG_HOME, the shell does not.
+    let mut h = Harness::new("cppxdgrev");
+    h.set_env(
+        "STUB_MANAGER_ENV",
+        &format!(
+            "HOME={}\\nXDG_CONFIG_HOME={}/cfg\\n",
+            h.home.display(),
+            h.home.display()
+        ),
+    );
+    let before = h.snapshot();
+    let out = h.run_companion(&[]);
+    assert_eq!(code(&out), 2, "{}", text(&out));
+    assert_eq!(before, h.snapshot());
+
+    // Another HOME in the manager.
+    let mut h = Harness::new("cpphome");
+    h.set_env("STUB_MANAGER_ENV", "HOME=/home/someone-else\\n");
+    let out = h.run_companion(&[]);
+    assert_eq!(code(&out), 2, "{}", text(&out));
+    assert!(!h.remote_toml().exists());
+
+    // The manager environment cannot be read: fail closed.
+    let mut h = Harness::new("cppenvfail");
+    h.set_env("STUB_MANAGER_ENV_RC", "1");
+    let out = h.run_companion(&[]);
+    assert_eq!(code(&out), 2, "{}", text(&out));
+    assert!(!h.remote_toml().exists());
+    h.unset_env("STUB_MANAGER_ENV_RC");
+    h.set_env("STUB_MANAGER_ENV", "PATH=/usr/bin\\n");
+    let out = h.run_companion(&[]);
+    assert_eq!(code(&out), 2, "no HOME in the manager: {}", text(&out));
+    assert!(!h.remote_toml().exists());
+
+    // Without companion options: a user file without identity is kept, the companion is
+    // skipped with the reason and install_remote.sh never runs.
+    let mut h = Harness::new("cppkept");
+    fs::create_dir_all(h.remote_toml().parent().unwrap()).unwrap();
+    fs::write(
+        h.remote_toml(),
+        "allowed_logins = []\nallow_unlock = true\n",
+    )
+    .unwrap();
+    fs::set_permissions(h.remote_toml(), fs::Permissions::from_mode(0o600)).unwrap();
+    h.set_env("STUB_MANAGER_ENV", "HOME=/home/someone-else\\n");
+    let out = h.run(&["--yes"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let t = text(&out);
+    assert!(t.contains("Phone companion: skipped ("), "{t}");
+    assert!(t.contains("user manager"), "{t}");
+    assert!(!has_line(&h.log_lines(), &["install_remote.sh"]));
+    assert_eq!(
+        fs::read_to_string(h.remote_toml()).unwrap(),
+        "allowed_logins = []\nallow_unlock = true\n"
+    );
+}
+
+/// CPP4: matching environments (the default, or the same XDG_CONFIG_HOME in both) run the
+/// companion after asking the manager for its environment.
+#[test]
+fn test_cpp4_matching_environments_run_the_companion() {
+    let mut h = Harness::new("cppsame");
+    let xdg = h.home.join("cfg");
+    h.set_env("XDG_CONFIG_HOME", &xdg.display().to_string());
+    let out = h.run_companion(&[]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(xdg.join("soos/remote.toml").is_file());
+    assert!(h.user_unit("soos-remote.service", "enabled"));
+    find_line(&h.log_lines(), &["systemctl --user show-environment"]);
+}
+
+/// CPP5: setup starts the unit only when the drop-in installed next to it pins the binary and
+/// the exact configuration setup validated; a drop-in naming another file fails the companion
+/// (exit 5, the created configuration rolled back, the unit not enabled).
+#[test]
+fn test_cpp5_unit_started_only_with_a_matching_dropin() {
+    let h = Harness::new("cppdropin");
+    let out = h.run_companion(&[]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let dropin = h
+        .home
+        .join(".config/systemd/user/soos-remote.service.d/soos-config-path.conf");
+    assert_eq!(
+        fs::read_to_string(&dropin).unwrap(),
+        crate::remote_config_path_pinning_contract::expected_dropin(
+            &h.home.join(".local/bin/soos-remote").display().to_string(),
+            &h.remote_toml().display().to_string()
+        )
+    );
+
+    let mut h = Harness::new("cppdropinbad");
+    h.set_env("STUB_DROPIN_CONFIG", "/elsewhere/remote.toml");
+    let out = h.run_companion(&[]);
+    assert_eq!(code(&out), 5, "{}", text(&out));
+    assert!(
+        text(&out).contains("soos-config-path.conf"),
+        "{}",
+        text(&out)
+    );
+    assert!(!h.user_unit("soos-remote.service", "enabled"));
+    assert!(!h.user_unit("soos-remote.service", "active"));
+    assert!(!h.remote_toml().exists(), "the created file is rolled back");
 }

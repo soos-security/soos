@@ -433,9 +433,14 @@ Rules on the Funnel path (requests carrying `Tailscale-Funnel-Request: ?1`):
   sign-in to keep receiving them. A phone that is already gone is removed on the PC with
   `soos-remote push remove N`.
 
-Passkey management on the PC: `soos-remote passkeys list` prints, per passkey, its number, its
-registration time, its backup state and an 8-hex fingerprint (never the credential id);
-`soos-remote passkeys remove N` removes one. The store is
+Passkey management on the PC: `soos-remote passkeys list` first names the files it read
+(`Configuration: <remote.toml>`, then `Passkey store: <path>`), then prints, per passkey, its
+number, its registration time, its backup state and an 8-hex fingerprint (never the credential
+id). Without a store it prints `Passkey store not found at <path>.` instead of
+"No passkey registered.": compare that path with the `credentials_path` of the `configuration
+loaded` line in `journalctl --user -u soos-remote` before concluding there is nothing to revoke
+(GitHub #533). `soos-remote passkeys remove N` removes one; its "no such passkey" error names
+the store it looked at. The store is
 `<directory of remote.toml>/remote-passkeys.json` (`credentials_path` overrides it), mode `0600`,
 at most 4 passkeys, written atomically under a lock. Every subcommand refuses root.
 A stored sign counter never goes down: two concurrent assertions of one device-bound passkey
@@ -2154,7 +2159,13 @@ when set (relative to the checkout when relative), else `target/` of the checkou
 The script refuses to run as root and never calls `sudo`. It builds `soos-remote` (release,
 `--locked`), installs the binary to `~/.local/bin/soos-remote`, the user unit
 `packaging/soos-remote.service` to `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/soos-remote.service`,
-writes a commented configuration template to `${XDG_CONFIG_HOME:-$HOME/.config}/soos/remote.toml`
+installs next to it the drop-in `soos-remote.service.d/soos-config-path.conf`, which resets
+`ExecStart` and runs `~/.local/bin/soos-remote --config <absolute remote.toml>` (GitHub #533: the
+service loads the file the script resolved, not whatever the user manager's own
+`XDG_CONFIG_HOME`/`HOME` would name; the packaged unit stays intact; a `HOME` or
+`XDG_CONFIG_HOME` with a character other than letters, digits and `. _ / @ + -` is refused before
+the build, because `ExecStart=` would interpret it), writes a commented configuration template to
+`${XDG_CONFIG_HOME:-$HOME/.config}/soos/remote.toml`
 (mode `0600`, **only when absent**, with `allowed_logins = []` so the service refuses to start
 until you fill it in; it ends with a commented `# battery_status = true` line, section 2g),
 and runs `systemctl --user daemon-reload`. It refuses to write through a `remote.toml` that is a
@@ -2199,8 +2210,8 @@ stripping as Funnel, so Tailscale 1.102.4 or later applies to `tailscale serve` 
    → Add; Android: section 2h). The page then opens as a standalone web app with its own icon; it reconnects every
    time it is brought back to the foreground. No App Store, no account, no password.
 
-`scripts/install_remote.sh --uninstall` stops and disables the unit and removes the binary and
-the unit; the configuration is kept. To undo step 3 run `tailscale serve reset` (or remove only
+`scripts/install_remote.sh --uninstall` stops and disables the unit and removes the binary,
+the unit and its `soos-config-path.conf` drop-in; the configuration is kept. To undo step 3 run `tailscale serve reset` (or remove only
 this handler with `tailscale serve --https=443 off`; the Internet exposure alone with
 `tailscale funnel --https=443 off`): the script prints these commands and the stores it kept
 (`remote.toml`, `remote-passkeys.json`, `remote-push.json`; delete them to revoke every passkey),

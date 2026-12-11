@@ -717,6 +717,18 @@ if [[ "${1:-}" == "--user" ]]; then
     shift
     verb="${1:-}"
     shift || true
+    # The user manager's environment (GitHub #533): by default the caller's HOME and
+    # XDG_CONFIG_HOME; STUB_MANAGER_ENV replaces the output, STUB_MANAGER_ENV_RC fails it.
+    if [[ "${verb}" == show-environment ]]; then
+        [[ "${STUB_MANAGER_ENV_RC:-0}" == 0 ]] || exit "${STUB_MANAGER_ENV_RC}"
+        if [[ -n "${STUB_MANAGER_ENV+x}" ]]; then
+            printf '%b' "${STUB_MANAGER_ENV}"
+        else
+            printf 'HOME=%s\n' "${HOME}"
+            [[ -z "${XDG_CONFIG_HOME:-}" ]] || printf 'XDG_CONFIG_HOME=%s\n' "${XDG_CONFIG_HOME}"
+        fi
+        exit 0
+    fi
     units=()
     now=0
     for a in "$@"; do
@@ -895,6 +907,12 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 conf="${XDG_CONFIG_HOME:-$HOME/.config}"
 install -Dm755 "${CARGO_TARGET_DIR:?}/release/soos-remote" "${HOME}/.local/bin/soos-remote"
 install -Dm644 "${repo}/packaging/soos-remote.service" "${conf}/systemd/user/soos-remote.service"
+# The drop-in that pins the binary and the configuration (GitHub #533); STUB_DROPIN_CONFIG
+# writes another configuration path into it.
+dropin="${conf}/systemd/user/soos-remote.service.d/soos-config-path.conf"
+mkdir -p "${dropin%/*}"
+printf '# Managed by scripts/install_remote.sh and scripts/setup.sh (GitHub #533): pins the binary and\n# the configuration this unit runs to the paths the installer resolved and setup validated.\n[Service]\nExecStart=\nExecStart=%s --config %s\n' \
+    "${HOME}/.local/bin/soos-remote" "${STUB_DROPIN_CONFIG:-${conf}/soos/remote.toml}" > "${dropin}"
 if [[ ! -e "${conf}/soos/remote.toml" ]]; then
     umask 077
     mkdir -p "${conf}/soos"

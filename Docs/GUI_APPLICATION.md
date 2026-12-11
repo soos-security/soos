@@ -389,6 +389,10 @@ the header band reopens it at any time on its overview page (every feature with 
   reopening the tour, not a restart of `soos-gui`. The GUI still reads the `remote.toml`
   resolved from its own `XDG_CONFIG_HOME`/`HOME`, as setup and `scripts/install_remote.sh` do;
   the review's mismatched-environment scenario needs a hand-installed unit and is not handled.
+  Since GitHub #533 the unit itself runs with the explicit `--config` of its drop-in, and setup
+  refuses to run the companion when the user manager's environment differs from its own; the
+  GUI reading the effective path from the unit was left to GUI-04 (#549, owner decision of
+  2026-12-10, #533 Q3 a).
 - **Motion**: no animation yet. The page content is keyed by `Tour::generation`, the hook the
   motion system of #358 / #377 will use; reduced-motion preferences are therefore respected.
 

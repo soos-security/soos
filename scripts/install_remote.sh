@@ -27,6 +27,13 @@
 # An update restarts soos-remote.service when it is running (`try-restart`, a no-op for a stopped
 # unit, never an enable) so a fix reaches the Internet-facing process (GitHub #599). The
 # Tailscale Serve/Funnel teardown after --uninstall is printed for the owner, never run.
+#
+# The unit runs the binary and the configuration this script resolved, not the ones the user
+# manager's own XDG_CONFIG_HOME/HOME would name (GitHub #533, ADR 2026-12-11 "Remote Companion
+# Configuration Path Pinned in the User Unit"): an install writes the drop-in
+# soos-remote.service.d/soos-config-path.conf next to the unit, which resets ExecStart and runs
+# <binary> --config <remote.toml> with absolute paths; the packaged unit stays intact. A path
+# with a character systemd would interpret in ExecStart= is refused before anything is built.
 # =============================================================================
 
 set -euo pipefail
@@ -44,6 +51,8 @@ BIN_DIR="${HOME}/.local/bin"
 BIN_PATH="${BIN_DIR}/soos-remote"
 UNIT_SRC="${REPO_ROOT}/packaging/soos-remote.service"
 UNIT_PATH="${CONFIG_HOME}/systemd/user/soos-remote.service"
+DROPIN_DIR="${UNIT_PATH}.d"
+DROPIN_PATH="${DROPIN_DIR}/soos-config-path.conf"
 # Leftovers of the retired legacy push sender user unit (GitHub #752): removed, never installed.
 LEGACY_SENDER_BIN_PATH="${BIN_DIR}/soos-push-sender"
 LEGACY_SENDER_UNIT_PATH="${CONFIG_HOME}/systemd/user/soos-push-sender.service"
@@ -59,6 +68,36 @@ TARGET_DIR="${CARGO_TARGET_DIR:-${REPO_ROOT}/target}"
 
 usage() {
     echo "usage: scripts/install_remote.sh [--uninstall [--purge]]"
+}
+
+# True when $1 is an absolute path systemd reads verbatim in ExecStart=: letters, digits and
+# . _ / @ + - only (no space, quote, backslash, % specifier or $ variable).
+pinnable_path() {
+    [[ "$1" =~ ^/[A-Za-z0-9._/@+-]+$ ]]
+}
+
+# The drop-in that pins the binary and the configuration (GitHub #533). scripts/setup.sh
+# renders the same bytes and refuses to start the unit when the installed drop-in differs.
+render_dropin() {
+    printf '# Managed by scripts/install_remote.sh and scripts/setup.sh (GitHub #533): pins the binary and\n'
+    printf '# the configuration this unit runs to the paths the installer resolved and setup validated.\n'
+    printf '[Service]\n'
+    printf 'ExecStart=\n'
+    printf 'ExecStart=%s --config %s\n' "${BIN_PATH}" "${CONFIG_PATH}"
+}
+
+# Writes the drop-in (mode 0644) through a temporary file and a rename, never through a link.
+install_dropin() {
+    if [[ -L "${DROPIN_DIR}" || -L "${DROPIN_PATH}" ]]; then
+        echo "install_remote.sh: ${DROPIN_PATH} or its directory is a symbolic link; refusing to write through it" >&2
+        exit 1
+    fi
+    mkdir -p "${DROPIN_DIR}"
+    local tmp="${DROPIN_PATH}.tmp.$$"
+    rm -f "${tmp}"
+    render_dropin > "${tmp}"
+    chmod 0644 "${tmp}"
+    mv -f "${tmp}" "${DROPIN_PATH}"
 }
 
 # Deletes the companion stores in ${CONFIG_DIR} (GitHub #557): remote.toml, its remote.toml.bak-*
@@ -103,12 +142,13 @@ uninstall() {
     echo "Stopping and disabling the user unit (if present)..."
     systemctl --user stop soos-remote.service 2>/dev/null || true
     systemctl --user disable soos-remote.service 2>/dev/null || true
-    rm -f "${UNIT_PATH}" "${BIN_PATH}"
+    rm -f "${UNIT_PATH}" "${BIN_PATH}" "${DROPIN_PATH}"
+    rmdir "${DROPIN_DIR}" 2>/dev/null || true
     # A disable that could not reach the user manager leaves the enablement link behind.
     rm -f "${CONFIG_HOME}/systemd/user/default.target.wants/soos-remote.service"
     retire_legacy_sender
     systemctl --user daemon-reload 2>/dev/null || true
-    echo "Removed ${BIN_PATH} and ${UNIT_PATH}."
+    echo "Removed ${BIN_PATH}, ${UNIT_PATH} and its drop-in ${DROPIN_PATH}."
     if [[ "${1:-}" = purge ]]; then
         purge_stores
     else
@@ -124,6 +164,14 @@ uninstall() {
 }
 
 install_companion() {
+    local path
+    for path in "${BIN_PATH}" "${CONFIG_PATH}"; do
+        if ! pinnable_path "${path}"; then
+            echo "install_remote.sh: ${path} cannot be pinned in the user unit: use a HOME and XDG_CONFIG_HOME made of letters, digits and . _ / @ + - only (GitHub #533)" >&2
+            exit 1
+        fi
+    done
+
     echo "Building soos-remote (release, locked)..."
     (cd "${REPO_ROOT}" && cargo build --release --locked -p soos-remote)
 
@@ -132,6 +180,8 @@ install_companion() {
 
     echo "Installing the user unit to ${CONFIG_HOME}/systemd/user/..."
     install -Dm644 "${UNIT_SRC}" "${UNIT_PATH}"
+    echo "Pinning the unit to ${CONFIG_PATH} (${DROPIN_PATH})..."
+    install_dropin
     retire_legacy_sender
 
     if [[ -L "${CONFIG_PATH}" ]]; then

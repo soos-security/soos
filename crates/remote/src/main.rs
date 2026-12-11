@@ -232,9 +232,16 @@ fn main() -> ExitCode {
     match args.command {
         Some(Command::EnrollCode) => enroll_code(&config, uid),
         Some(Command::Phone) => phone(&config, uid),
-        Some(Command::Passkeys { action }) => passkeys(action, credentials_path, uid),
+        Some(Command::Passkeys { action }) => passkeys(action, &config_path, credentials_path, uid),
         Some(Command::Push { action }) => push_command(action, &credentials_path, uid),
         None => {
+            // Which files are in effect (GitHub #533): the journal names the configuration and
+            // the passkey store this service loaded, before anything else it does.
+            info!(
+                config_path = %config_path.display(),
+                credentials_path = %credentials_path.display(),
+                "configuration loaded"
+            );
             // The legacy default sender socket (no explicit `push_socket_path`): the system
             // socket is tried first (ADR 2026-10-23).
             let derived_push_socket = runtime_dir
@@ -376,26 +383,46 @@ fn phone(config: &RemoteConfig, uid: u32) -> ExitCode {
 }
 
 /// `soos-remote passkeys list|remove N` on the resolved credential store.
-fn passkeys(action: PasskeysAction, credentials_path: PathBuf, uid: u32) -> ExitCode {
-    let mut store = CredentialStore::new(credentials_path, uid);
+fn passkeys(
+    action: PasskeysAction,
+    config_path: &std::path::Path,
+    credentials_path: PathBuf,
+    uid: u32,
+) -> ExitCode {
+    let mut store = CredentialStore::new(credentials_path.clone(), uid);
     match action {
-        PasskeysAction::List => list_passkeys(&mut store),
-        PasskeysAction::Remove { index } => remove_passkey(&mut store, index),
+        PasskeysAction::List => list_passkeys(&mut store, config_path, &credentials_path),
+        PasskeysAction::Remove { index } => remove_passkey(&mut store, index, &credentials_path),
     }
 }
 
-/// Prints one line per stored passkey: index, registration time, backup state and the first
-/// 8 hex digits of SHA-256(credential id) (never the id itself).
-fn list_passkeys(store: &mut CredentialStore) -> ExitCode {
+/// Names the configuration and the store it read (GitHub #533), then prints one line per
+/// stored passkey: index, registration time, backup state and the first 8 hex digits of
+/// SHA-256(credential id) (never the id itself). A missing store is reported as such, never
+/// as "No passkey registered.".
+fn list_passkeys(
+    store: &mut CredentialStore,
+    config_path: &std::path::Path,
+    credentials_path: &std::path::Path,
+) -> ExitCode {
     let file = match store.load() {
         Ok(file) => file.cloned(),
         Err(err) => {
-            error!(%err, "credential store refused");
+            error!(%err, store = %credentials_path.display(), "credential store refused");
             return ExitCode::from(EXIT_RUNTIME);
         }
     };
-    let records = file.map(|f| f.passkeys).unwrap_or_default();
-    let mut lines = Vec::with_capacity(records.len().saturating_add(1));
+    let mut lines = Vec::with_capacity(MAX_PASSKEYS.saturating_add(3));
+    lines.push(format!("Configuration: {}", config_path.display()));
+    let Some(file) = file else {
+        lines.push(format!(
+            "Passkey store not found at {}.",
+            credentials_path.display()
+        ));
+        return say_lines(&lines);
+    };
+    lines.push(format!("Passkey store: {}", credentials_path.display()));
+    let records = file.passkeys;
     if records.is_empty() {
         lines.push("No passkey registered.".to_string());
     }
@@ -411,8 +438,13 @@ fn list_passkeys(store: &mut CredentialStore) -> ExitCode {
             record.created_unix_s
         ));
     }
+    say_lines(&lines)
+}
+
+/// Prints `lines` on stdout; `EXIT_RUNTIME` when stdout fails.
+fn say_lines(lines: &[String]) -> ExitCode {
     for line in lines {
-        if say(&line).is_err() {
+        if say(line).is_err() {
             return ExitCode::from(EXIT_RUNTIME);
         }
     }
@@ -420,9 +452,13 @@ fn list_passkeys(store: &mut CredentialStore) -> ExitCode {
 }
 
 /// Removes record `index` (1-based). The user handle is kept even when the last record goes.
-fn remove_passkey(store: &mut CredentialStore, index: usize) -> ExitCode {
+fn remove_passkey(
+    store: &mut CredentialStore,
+    index: usize,
+    credentials_path: &std::path::Path,
+) -> ExitCode {
     if index == 0 || index > MAX_PASSKEYS {
-        error!("no such passkey");
+        error!(store = %credentials_path.display(), "no such passkey");
         return ExitCode::from(EXIT_CONFIG);
     }
     let removed = store.update(&system_random(), |current| {
@@ -440,7 +476,7 @@ fn remove_passkey(store: &mut CredentialStore, index: usize) -> ExitCode {
             Err(_) => ExitCode::from(EXIT_RUNTIME),
         },
         Err(StoreError::NoSuchPasskey) => {
-            error!("no such passkey");
+            error!(store = %credentials_path.display(), "no such passkey");
             ExitCode::from(EXIT_CONFIG)
         }
         Err(err) => {
