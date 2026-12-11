@@ -3,7 +3,7 @@
 - **Date**: 2026-12-11
 - **Target Branch**: `feat/intruder-alarm-phone` (GitHub #743, part 1c)
 - **Base (merge-base)**: `cfddd8b` (origin/main merged in at `1f92cf7`)
-- **Reviewed-Diff-Fingerprint**: `3c7a033af9e5b4fb0d72d7b0da05a052a448332eecc4055630dd8d820aae4ae5`
+- **Reviewed-Diff-Fingerprint**: `fcb6b71fd31a3ea935d22065ca08294c4cf2db452151cfd0769d246222c4355f`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_intruder_alarm.md`,
   `AI/auditor_constraints_intruder_alarm_1c.md`, `AI/walkthroughs/319_intruder_alarm_phone.md`,
   `Docs/REMOTE_COMPANION.md`, `crates/remote/assets/{app.js,index.html,style.css}`,
@@ -19,7 +19,7 @@ Part 1c adds the phone arm (signed-in caller, no passkey), the phone disarm (fre
 new purpose `IntruderDisarm`, its own pools, shared unlock lockout), an async transition lock that
 serializes the engine and the phone routes, attributed audit lines, the class-only phone card, and
 the 1b follow-ups F-1 to F-4. The code matches spec Part 1c (Revisions 4 and 4b) and auditor
-constraints C1 to C29. No CRITICAL or MAJOR finding. One MINOR doc cross-reference error.
+constraints C1 to C29. No CRITICAL or MAJOR finding. The one MINOR doc cross-reference error is resolved (`9e03bde`).
 
 Evidence run on this host (NixOS, `nix develop`):
 - `cargo test -p soos-remote --all-features` on `intruder_phone_tests` (28/28),
@@ -132,9 +132,9 @@ Other test-file changes:
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `Docs/REMOTE_COMPANION.md:1952`: "the phone card (section 2e, below)". Section 2e
-  ("Page design", line 769) is above section 2n, not below. Change it to "(section 2e)" or "(section
-  2e, above)". Doc only, not blocking.
+- **[MINOR — RESOLVED in `9e03bde`]** `Docs/REMOTE_COMPANION.md:1952`: "section 2e, below" now reads
+  "section 2e, above". The re-prepared diff differs from the reviewed one (`3c7a033a…`) only by this
+  one word; no code changed.
 - **[SUGGESTION]** `crates/remote/src/intruder.rs::set_armed_from_phone`: if the connection future
   is dropped between the successful `write_state` and the machine step (only at shutdown today), the
   next tick applies the change with the field-less engine line instead of the attributed one. The
