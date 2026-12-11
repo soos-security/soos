@@ -104,6 +104,8 @@ logging is initialized; a warning names the key, never its value.
 | `match_threshold` | float | `0.50` | Must lie in `[0, 1]` and be at least `ThresholdConfig::MIN_MATCH_THRESHOLD` (0.40). Default calibrated for SFace (GitHub #278); a host that still sets the retired `0.70` keeps it. |
 | `pad_threshold` | float | `0.85` | Must lie in `[0, 1]` and be at least `ThresholdConfig::MIN_PAD_THRESHOLD` (0.50); PAD can never be disabled from the file (GitHub #170). |
 
+The section is parsed by `soos_policy::pipeline_thresholds_from_toml` / `soos_policy::ThresholdConfigFile`, shared with `soos-enroll` (GitHub #525): `soos-enroll enroll` and `soos-enroll verify` apply the same thresholds, merged over the defaults and validated with the same security floor, and print them with their source. A file whose section cannot be applied makes `soos-enroll` refuse to capture or compare, as `soos-daemon` refuses to start.
+
 #### `[pipeline.rate_limit]` (authentication attempts per target UID)
 
 | Key | Type | Default | Notes |

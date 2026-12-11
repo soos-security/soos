@@ -4392,3 +4392,20 @@ mod intruder_alarm_contract;
 /// and the ADR (GitHub #669; spec AI/architect_spec_build_perf.md; rows BP1-BP8).
 #[cfg(all(test, unix))]
 mod build_perf_contract;
+
+/// `soos-enroll` applies the `daemon.toml` `[pipeline.thresholds]` through the shared
+/// `soos-policy` parser (GitHub #525, ENRL-02; ADR 2026-12-11; matrix ETH21-ETH23).
+#[cfg(test)]
+mod enroll_thresholds_contract;
+
+/// Root-owned, read-only model store: `ReadOnlyPaths=/var/lib/soos/models` in the daemon unit,
+/// the euid-0 owner and mode check in every model loader, docs and ADR (GitHub #555 INFR-03;
+/// rows MDH8-MDH10).
+#[cfg(all(test, unix))]
+mod model_store_contract;
+
+/// Structural provenance of third-party ONNX models (GitHub #554, review finding INFR-02): the
+/// stdlib-only graph digest tool, the comparison that refuses any structural difference, the
+/// per-model provenance rule of both manifests and the documentation (rows OGP1-OGP6).
+#[cfg(all(test, unix))]
+mod onnx_provenance_contract;

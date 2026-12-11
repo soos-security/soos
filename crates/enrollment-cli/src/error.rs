@@ -119,6 +119,14 @@ pub enum EnrollmentCliError {
         template_dimension: usize,
     },
 
+    /// GitHub #525 (ENRL-02): `daemon.toml` exists but its `[pipeline.thresholds]` cannot be
+    /// applied; nothing is captured, compared or stored (fail closed, like soos-daemon).
+    #[error(
+        "{0}; soos-daemon refuses to start with this configuration, so soos-enroll does not \
+         capture or compare under thresholds the daemon would not apply"
+    )]
+    InvalidDaemonThresholds(String),
+
     #[error("Invalid path or path traversal attempt: {0}")]
     InvalidPath(String),
 

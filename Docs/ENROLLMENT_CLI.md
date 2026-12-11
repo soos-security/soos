@@ -45,6 +45,16 @@ sudo soos-enroll enroll --username alice --yes
 - `--model-version <VER>`: Override of the model version stored in template metadata. Default: `EMBEDDING_MODEL_VERSION` = `2.0.0`, the attested `models/manifest.toml` version (pinned by a test).
 - Any override that differs from the loaded model prints a warning before capture and sets `model_overridden` in the confirmation summary: `soos-daemon` refuses templates whose `model_id` differs from its loaded extractor (`Verdict::Unavailable` / `ReasonClass::ModelUnavailable`, PAM falls back to the next module), so such a template can never authenticate. Since the SFace switch (GitHub #278) a template is current only when its `model_id` is `sface_2021dec` and its vector has 128 values: any other id (including the former `mobilefacenet` / `1.0.0` alias and the retired `arcface_w600k_mbf`) or any other length is refused with `Verdict::Unavailable` / `ReasonClass::ModelUnavailable` before inference, so login falls back to the password. Embeddings are not convertible between models: re-enroll affected users (`soos-enroll list` warns about foreign templates; `soos-enroll migrate` lists them and never rebinds them).
 
+### Thresholds of `enroll` and `verify` (GitHub #525, ENRL-02)
+
+`enroll` and `verify` apply the match and PAD thresholds `soos-daemon` authenticates with: the `[pipeline.thresholds]` of `/etc/soos/daemon.toml`, read in the same bounded read as the camera settings and parsed by the shared `soos-policy` parser with the daemon's security floor (`crates/enrollment-cli/src/thresholds.rs`). Every other pipeline setting is the shared `VisionPipelineConfig` default.
+
+- No `daemon.toml`: the built-in defaults (`match_threshold = 0.50`, `pad_threshold = 0.85`), the values the daemon also runs with.
+- `daemon.toml` without the section: the same defaults, and the source says so.
+- `daemon.toml` whose section cannot be applied (not TOML, mistyped, below the security floor, out of range) or that cannot be read: the command fails with `InvalidDaemonThresholds` before the key, the store, the models or the camera are touched; nothing is captured or stored (fail closed, like the daemon start).
+
+The enrollment summary prints `Match threshold`, `PAD threshold` and `Threshold source`; the verification report prints `Threshold source` next to the match threshold and the PAD line. The liveness rule itself is unchanged: a PAD rejection is an invalid candidate, not an abort (ADR 2026-09-30, GitHub #228, kept by the owner decision of 2026-12-10).
+
 ### `soos-enroll verify`
 Performs a one-shot diagnostic verification against an enrolled biometric template. A template of another embedding model or vector length (for example the retired ArcFace `arcface_w600k_mbf`, 512D) is refused before any capture with `EnrollmentCliError::TemplateModelMismatch` ("re-enroll with `soos-enroll enroll`"), so two embedding spaces are never compared (GitHub #278):
 

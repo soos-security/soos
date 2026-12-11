@@ -834,6 +834,9 @@ pub fn initialize_pipeline(
     // The deployed manifest only selects among the model hashes compiled into this binary
     // (GitHub #555): a rewritten manifest.toml is refused before any model is read.
     registry.verify_pinned()?;
+    // Root-owned store (GitHub #555, owner decision Q3): running as root, the models directory,
+    // the manifest and every model file must be root-owned and not group- or world-writable.
+    registry.verify_store_owner_for_euid(nix::unistd::geteuid().as_raw())?;
 
     // Cryptographic attestation: hash every model once; the verified in-memory bytes are what
     // get_or_load_session hands to ONNX Runtime (no re-open, no second hash, GitHub #246).

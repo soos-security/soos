@@ -23,6 +23,7 @@ pub mod pad_consensus;
 pub mod rate_limit;
 pub mod release_floor;
 pub mod threshold;
+pub mod threshold_file;
 
 pub use decision::{evaluate_decision, AuthContext, AuthorizationEngine};
 pub use error::PolicyError;
@@ -34,3 +35,4 @@ pub use pad_consensus::{
 pub use rate_limit::{RateLimitConfig, RateLimiter};
 pub use release_floor::{verdict_release_ns, verdict_waits_for_floor};
 pub use threshold::{ThresholdConfig, ThresholdConfigBuilder};
+pub use threshold_file::{pipeline_thresholds_from_toml, ThresholdConfigFile, ThresholdFileError};

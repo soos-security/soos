@@ -11,10 +11,24 @@
 # Used to attest that a shipped or fork ONNX equals the conversion of the
 # upstream .pth by scripts/convert_pad_models.py (GitHub #212, walkthrough 161).
 #
+# Before any numerical step it compares the two graphs STRUCTURALLY with
+# scripts/onnx_graph_digest.py (operator sets, inputs and outputs, every node
+# with its edges and attributes, Constant tensors, initializers by exact bytes;
+# names ignored) and exits 1 on any difference: identical weights and outputs
+# on sampled inputs cannot exclude a trigger branch whose constants live in
+# Constant nodes (GitHub #554, review finding INFR-02). A malformed or
+# unsupported file exits 2. --structure-only stops after that check and needs
+# no third-party package.
+#
 # Inputs are synthetic (constants, gradients, checkerboards, seeded noise) plus
 # optional crops of public-domain / CC0 images from --images-dir (e.g. the
 # scikit-image v0.24.0 sample images astronaut, coffee, chelsea, rocket). Never
 # point it at personal face data; nothing it reads or prints is committed.
+#
+# Structure only (python3 standard library):
+#   python3 -I scripts/compare_pad_models.py --structure-only \
+#       --reference ~/.cache/soos-eval/pad/converted/2.7_80x80_MiniFASNetV2.onnx \
+#       --candidate /var/lib/soos/models/minifasnet_v2_80x80.onnx
 #
 # Usage (same venv as scripts/convert_pad_models.py, plus pillow==11.0.0):
 #   ~/.cache/soos-eval/venv/bin/python scripts/compare_pad_models.py \
@@ -26,6 +40,9 @@
 import argparse
 import os
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import onnx_graph_digest  # noqa: E402  (sibling script, standard library only)
 
 EDGE = 80
 CLASS_NAMES = ["print", "live", "replay"]
@@ -121,12 +138,30 @@ def main():
     parser.add_argument("--candidate", required=True)
     parser.add_argument("--images-dir", default=None)
     parser.add_argument(
+        "--structure-only",
+        action="store_true",
+        help="stop after the structural graph comparison (no numpy / onnxruntime needed)",
+    )
+    parser.add_argument(
         "--threshold",
         type=float,
         default=0.85,
         help="live threshold for the pass fractions (soos pad_threshold default 0.85)",
     )
     args = parser.parse_args()
+
+    reference_path = os.path.expanduser(args.reference)
+    candidate_path = os.path.expanduser(args.candidate)
+    try:
+        identical, message = onnx_graph_digest.compare_files(reference_path, candidate_path)
+    except (onnx_graph_digest.Unsupported, UnicodeDecodeError, OSError) as error:
+        print(f"structure: error: unsupported or malformed ONNX model: {error}", file=sys.stderr)
+        return 2
+    print("structure:", message)
+    if not identical:
+        return 1
+    if args.structure_only:
+        return 0
 
     import numpy
     import onnx

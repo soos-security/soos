@@ -89,7 +89,7 @@ pub fn pinned_model_hashes() -> Result<BTreeMap<String, String>, InferenceError>
 
 /// `true` when `filename` is exactly one plain path component (no separator, `.`, `..`, root
 /// or empty name), so joining it to the models directory stays inside that directory.
-fn is_single_normal_component(filename: &str) -> bool {
+pub(crate) fn is_single_normal_component(filename: &str) -> bool {
     let mut components = Path::new(filename).components();
     matches!(
         (components.next(), components.next()),

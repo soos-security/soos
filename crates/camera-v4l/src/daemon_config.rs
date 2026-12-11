@@ -158,6 +158,17 @@ impl DaemonCameraConfig {
 /// type is not an error: it is listed in [`DaemonCameraConfig::mistyped_keys`].
 pub fn read_daemon_camera_config(path: &Path) -> Result<DaemonCameraConfig, DaemonConfigError> {
     let text = read_bounded_regular_file(path)?;
+    parse_daemon_camera_config(&text)
+}
+
+/// The parsing half of [`read_daemon_camera_config`]: the camera settings of a `daemon.toml`
+/// text already read with [`read_daemon_config_text`]. `soos-enroll` reads the file once and
+/// takes both these settings and `[pipeline.thresholds]` from that text (GitHub #525).
+///
+/// # Errors
+///
+/// [`DaemonConfigError::Malformed`] when the text is not TOML or `[pipeline]` is not a table.
+pub fn parse_daemon_camera_config(text: &str) -> Result<DaemonCameraConfig, DaemonConfigError> {
     let table: toml::Table = text.parse().map_err(|_| DaemonConfigError::Malformed)?;
     let pipeline = match table.get("pipeline") {
         None => return Ok(DaemonCameraConfig::default()),
