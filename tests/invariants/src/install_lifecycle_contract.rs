@@ -946,10 +946,20 @@ fn run_postrm(dir: &Path, action: &str) -> Output {
     for literal in ["/var/lib/soos", "/run/soos", "/etc/soos"] {
         assert!(src.contains(literal), "postrm names {literal}");
     }
+    // `/run/systemd/system` is redirected too: the test never reaches the host's systemd
+    // (a real `systemctl daemon-reload` asks polkit for the user's password).
+    assert!(
+        src.contains("/run/systemd/system"),
+        "postrm guards systemctl with /run/systemd/system"
+    );
     let script = src
         .replace("/var/lib/soos", &dir.join("state").display().to_string())
         .replace("/run/soos", &dir.join("run").display().to_string())
-        .replace("/etc/soos", &dir.join("etc").display().to_string());
+        .replace("/etc/soos", &dir.join("etc").display().to_string())
+        .replace(
+            "/run/systemd/system",
+            &dir.join("no-systemd").display().to_string(),
+        );
     let path = dir.join("postrm");
     write_exec(&path, &script);
     Command::new("sh")
