@@ -707,12 +707,30 @@ and `fd7a:115c:a1e0::/48`, …), follows no redirect, uses no proxy, and gives u
 Its sandbox hides `/home`, `/root` and `/run` (except the two systemd-resolved `resolv.conf`
 files, read only, so names resolve on Ubuntu) and the system logs (`/var/log`, the journal
 included, and `/var/lib/systemd/coredump`), so it cannot read your files, `remote.sock`, the
-session bus, `tailscaled` or the system journal. These are file-system limits: over TCP the
-sender can still connect to this PC's own Tailscale address, where `tailscale serve` hands the
-request to `remote.sock` with your tailnet identity (section 2, known gap), and to loopback and
-LAN services; the address filter above applies to its own push requests only. An
-`IPAddressDeny=` egress filter for the system unit waits for an owner decision (review finding
-RPSHB-01, #605). At start-up it checks that sandbox itself (a
+session bus, `tailscaled` or the system journal. These are file-system limits: over TCP a
+compromised sender could otherwise connect to this PC's own Tailscale address, where
+`tailscale serve` hands the request to `remote.sock` with your tailnet identity (section 2,
+known gap), and to loopback services; the address filter above applies to its own push requests
+only. The system unit therefore also carries a kernel egress IP filter, `IPAddressDeny=` with
+`IPAddressAllow=` exceptions (review finding
+RPSHB-01, #605; ADR 2026-12-11 "Push Sender System Unit Egress IP Filter"):
+`IPAddressDeny=localhost link-local multicast 0.0.0.0/8 ::/128 100.64.0.0/10 fd7a:115c:a1e0::/48`
+with `IPAddressAllow=127.0.0.53/32 127.0.0.54/32 100.100.100.100/32 fd7a:115c:a1e0::53/128`.
+systemd enforces it with a cgroup BPF program on every packet of the service, whatever code
+sends it: loopback, link-local, multicast and the whole tailnet (`100.64.0.0/10`,
+`fd7a:115c:a1e0::/48`, this PC's own Tailscale address included) are unreachable, except the
+single-host DNS resolvers the sandbox uses (the systemd-resolved stubs `127.0.0.53` and
+`127.0.0.54`, Tailscale MagicDNS `100.100.100.100` and `fd7a:115c:a1e0::53`). Private LAN
+ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`) stay reachable on purpose,
+so a PC whose DNS server is on the LAN keeps its notifications; the sender's own resolver still
+refuses them as push destinations. A host whose resolver is another loopback or link-local
+address (for example a local `dnsmasq` or `unbound` on `127.0.0.1`, or an IPv6 router at
+`fe80::1`) cannot resolve names inside the sandbox and every notification fails (fail closed);
+the workaround is a drop-in (`systemctl edit soos-push-sender@.service`, as root) with
+`IPAddressAllow=<that address>/32` (or `/128`). The legacy user unit `soos-push-sender.service`
+has no egress IP filter: a user service manager cannot attach the BPF program and would ignore
+the directive without a word, so that unit is not protected against this path and is scheduled
+for removal (#752; setup never enables it). At start-up the sender checks that sandbox itself (a
 read-only tmpfs over `/run`, `/home` and `/root` with nothing mounted back inside the last two,
 and `/var/log` not listable) and refuses to start otherwise (exit 78).
 Its logging filter is fixed in code (no `RUST_LOG`): the HTTP and TLS libraries never log the
@@ -754,7 +772,8 @@ system service as root has no push notifications; the rest of the companion work
 user drop-in `~/.config/systemd/user/soos-push-sender.service.d/` written for the old unit is
 left in place and is inert; delete it if you like.
 
-**Limits.** A compromised sender keeps outbound network access, can reach **abstract**
+**Limits.** A compromised sender keeps outbound network access to public and LAN addresses
+(the egress filter above blocks loopback, link-local and the tailnet), can reach **abstract**
 Unix sockets of the host (not files, so no sandbox directive hides them), and can forge
 answers (at worst a wrong delivery state or a removed device). On a host whose
 `/etc/resolv.conf` points into `/run` somewhere else than the two systemd-resolved files (for

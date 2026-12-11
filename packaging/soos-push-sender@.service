@@ -40,6 +40,16 @@ RestartSec=5
 RestartPreventExitStatus=78
 NoNewPrivileges=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# Egress IP filter (ADR 2026-12-11 "Push Sender System Unit Egress IP Filter", GitHub #605):
+# a compromised sender must not reach host-local services over TCP/UDP: loopback, link-local,
+# multicast, the unspecified addresses, and the tailnet ranges (100.64.0.0/10,
+# fd7a:115c:a1e0::/48), where `tailscale serve` forwards to remote.sock. Only the single-host
+# DNS resolvers the sandbox uses are allowed back (IPAddressAllow= wins over IPAddressDeny=):
+# the systemd-resolved stubs and Tailscale MagicDNS. Private LAN ranges stay reachable so a LAN
+# DNS server keeps working; the sender's own resolver still refuses every non-public push
+# destination.
+IPAddressDeny=localhost link-local multicast 0.0.0.0/8 ::/128 100.64.0.0/10 fd7a:115c:a1e0::/48
+IPAddressAllow=127.0.0.53/32 127.0.0.54/32 100.100.100.100/32 fd7a:115c:a1e0::53/128
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 RestrictRealtime=yes

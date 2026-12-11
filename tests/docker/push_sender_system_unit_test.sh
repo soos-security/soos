@@ -26,6 +26,7 @@
 #      sender closes the connection without a reply (SO_PEERCRED uid 0 is not
 #      the instance uid).
 #   5. The instance uid 0 is refused (exit 78, not restarted).
+#      The egress IP filter of #605 is loaded (IPAddressDeny=/IPAddressAllow=).
 #   6. `systemctl disable --now` removes the socket.
 #   7. With `scripts/install.sh --prefix /usr/local` (staged), its drop-in
 #      soos-push-sender@.service.d/prefix.conf makes a new instance run
@@ -308,6 +309,13 @@ if grep -q "sandbox not detected" <<< "${journal}"; then
     fail "the sender did not detect its sandbox"
 fi
 success "Socket activation: ${SERVICE_UNIT} runs as dynamic uid ${sender_uid} with no capability and its sandbox self-check passed."
+ip_deny="$(systemctl show -p IPAddressDeny --value "${SERVICE_UNIT}")"
+ip_allow="$(systemctl show -p IPAddressAllow --value "${SERVICE_UNIT}")"
+[[ "${ip_deny}" == *"100.64.0.0/10"* && "${ip_deny}" == *"127.0.0.0/8"* ]] \
+    || fail "the egress IP filter is not loaded (IPAddressDeny=${ip_deny})"
+[[ "${ip_allow}" == *"127.0.0.53/32"* && "${ip_allow}" == *"100.100.100.100/32"* ]] \
+    || fail "the resolver exceptions are not loaded (IPAddressAllow=${ip_allow})"
+success "Egress IP filter loaded (#605): IPAddressDeny=${ip_deny}; IPAddressAllow=${ip_allow}."
 if [[ "${reply}" =~ \"status\":([0-9]{3}) ]]; then
     success "DNS, TLS and HTTP inside the sandbox: web.push.apple.com answered HTTP ${BASH_REMATCH[1]} (${reply#REPLY })."
 else
