@@ -330,7 +330,9 @@ the header band reopens it at any time on its overview page (every feature with 
   matter). Otherwise the keys are reported as `RemoteConfigState::Unconfirmed` and remote
   unlock, Internet access, push alerts, camera view and offline alerts show "Unknown", never the
   file value. Turning a marked switch off again runs `try-restart` (and its confirmation) even
-  though the file already says `false`. The mark lives in the executor: it survives closing and
+  though the file already says `false`. Turning the camera view on with unconfirmed keys whose
+  file value already enables `camera_view` shows only the daemon `[preview]` command, exactly as
+  with confirmed keys. The mark lives in the executor: it survives closing and
   reopening the tour, not a restart of `soos-gui`. The GUI still reads the `remote.toml`
   resolved from its own `XDG_CONFIG_HOME`/`HOME`, as setup and `scripts/install_remote.sh` do;
   the review's mismatched-environment scenario needs a hand-installed unit and is not handled.

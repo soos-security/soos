@@ -542,11 +542,16 @@ pub fn toggle_route(snapshot: &FeatureSnapshot, feature: Feature, turn_on: bool)
             };
             if turn_on {
                 // Widening remote exposure has prerequisites only soos-remote validates (AS-1).
+                // Unconfirmed keys already carry the file value: the key command would be a
+                // no-op, so only the daemon side is shown (GitHub #549).
                 let key_on = matches!(
                     (switch, snapshot.remote_config),
                     (
                         RemoteSwitch::CameraView,
                         RemoteConfigState::Keys(RemoteKeys {
+                            camera_view: true,
+                            ..
+                        }) | RemoteConfigState::Unconfirmed(RemoteKeys {
                             camera_view: true,
                             ..
                         })

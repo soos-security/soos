@@ -518,3 +518,33 @@ fn test_549_unconfirmed_keys_show_unknown_and_route_off_to_the_executor() {
     };
     assert_rows(&snapshot, FeatureState::NotInstalled);
 }
+
+/// RPR9: turning the camera view on with unconfirmed keys whose file value already enables
+/// `camera_view` routes like confirmed keys: only the daemon side is shown, not the
+/// `remote.toml` key command.
+#[test]
+fn test_549_unconfirmed_camera_view_key_routes_on_to_the_daemon_command() {
+    let keys = RemoteKeys {
+        camera_view: true,
+        ..RemoteKeys::default()
+    };
+    let confirmed = FeatureSnapshot {
+        remote_unit: UnitState::Active,
+        remote_config: RemoteConfigState::Keys(keys),
+        daemon_remote_view: Some(false),
+        ..FeatureSnapshot::unknown()
+    };
+    let unconfirmed = FeatureSnapshot {
+        remote_config: RemoteConfigState::Unconfirmed(keys),
+        ..confirmed
+    };
+    let expected = toggle_route(&confirmed, Feature::CameraView, true);
+    let ToggleRoute::Command(text) = &expected else {
+        panic!("confirmed keys must show a command: {expected:?}");
+    };
+    assert!(text.contains("[preview]"), "{text}");
+    assert_eq!(
+        toggle_route(&unconfirmed, Feature::CameraView, true),
+        expected
+    );
+}

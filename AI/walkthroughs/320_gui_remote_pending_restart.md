@@ -1,8 +1,8 @@
-# Walkthrough 321 — GUI remote rows show Unknown until a restart is confirmed
+# Walkthrough 320 — GUI remote rows show Unknown until a restart is confirmed
 
 - **Date**: 2026-12-10
 - **Issue**: GitHub #549 (review finding GUI-04, severity INFO, tracking #477; no backlog id) — **Branch**: `fix/gui-remote-pending-restart`
-- **Matrix criteria**: RPR1–RPR8
+- **Matrix criteria**: RPR1–RPR9
 
 ## 1. Context
 
@@ -21,7 +21,8 @@ effective-configuration endpoint on the Internet-exposed service.
   `RemoteConfigState::Unconfirmed`. A retry of an already-off switch while marked runs the restart again.
   `probe_snapshot` itself is unchanged (still one unit read).
 - `crates/gui/src/onboarding.rs`: new `RemoteConfigState::Unconfirmed(RemoteKeys)`: the five rows show "Unknown",
-  "off" still routes to the executor.
+  "off" still routes to the executor, and "on" for the camera view treats an unconfirmed
+  `camera_view = true` like a confirmed one (only the daemon `[preview]` command is shown, review suggestion).
 - `Docs/GUI_APPLICATION.md`: "Unconfirmed restart shows Unknown".
 
 Monotonic timestamps compare the GUI write with systemd's own `CLOCK_MONOTONIC` start time, so wall-clock steps do not
@@ -30,11 +31,13 @@ the verifier found needs a hand-installed unit) is not handled. `app.rs` was not
 
 ## 3. Tests
 
-`crates/gui/tests/remote_pending_restart_tests.rs` (new, 12 tests) with a fake user manager keyed by command. The red
+`crates/gui/tests/remote_pending_restart_tests.rs` (new, 13 tests) with a fake user manager keyed by command. The red
 phase was the missing API (`companion_start_command`, `parse_main_start_monotonic`,
 `RemoteConfigState::Unconfirmed`); the original issue regression (failed `try-restart` then "Off") is
 `test_549_failed_restart_marks_remote_rows_unknown`.
 
 ## 4. Verification
 
-Full workspace gate (fmt, clippy `-D warnings`, `cargo test --workspace --all-targets --all-features`, `cargo deny`).
+`cargo fmt --all -- --check`, `cargo clippy -p soos-gui --all-targets --all-features -- -D warnings`,
+`cargo test -p soos-gui --all-features` and `cargo test -p soos-invariants --all-features`; the full workspace gate
+runs in the pull request CI.
