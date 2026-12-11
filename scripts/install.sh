@@ -153,6 +153,32 @@ push_sender_prefix_ok() {
     esac
     return 0
 }
+
+# Bound, in seconds, of each `systemctl try-restart` of a push sender instance (step 8b).
+SENDER_RESTART_TIMEOUT_S=30
+
+# Step 8b (GitHub #606, owner decision of 2026-12-10 amending contract PSS11): a running
+# soos-push-sender@<uid>.service never exits on its own, so it would keep the replaced binary
+# and its old sandbox until a reboot. Every enabled soos-push-sender@<digits> instance is
+# try-restarted: a stopped instance stays stopped (socket activation starts the new binary on
+# demand), nothing is enabled or started. Only all-digit instance names reach systemctl; each
+# call is bounded; a failure is reported with the manual command and is not fatal.
+restart_running_senders() {
+    local link unit instance
+    for link in "${SYSCONFDIR}/systemd/system/sockets.target.wants/soos-push-sender@"*.socket; do
+        [[ -e "${link}" || -L "${link}" ]] || continue
+        unit="${link##*/}"
+        instance="${unit#soos-push-sender@}"
+        instance="${instance%.socket}"
+        [[ "${instance}" =~ ^[0-9]+$ ]] || continue
+        if timeout --kill-after=5 "${SENDER_RESTART_TIMEOUT_S}" systemctl try-restart "soos-push-sender@${instance}.service"; then
+            info "Push sender instance ${instance}: restarted if it was running (new binary)."
+        else
+            warn "Could not restart soos-push-sender@${instance}.service; it keeps the previous binary until: sudo systemctl restart soos-push-sender@${instance}.service"
+        fi
+    done
+    return 0
+}
 GNOME_EXTENSION_UUID="soos-lockscreen@soos"
 GNOME_EXTENSION_FILES=(metadata.json extension.js stylesheet.css)
 
@@ -1177,6 +1203,15 @@ if [[ "${UNIT_INSTALLED}" = true && "${SKIP_SYSTEMD}" = false && "${LIVE_INSTALL
 fi
 
 COMMITTED=true
+
+# 8b. Restart the running push sender instances on the new binary and units (GitHub #606),
+#     on every live install like soos-daemon (step 9). Runs after the daemon-reload of step 8
+#     (UNIT_ENABLED) so the new unit sandbox applies, and before the readiness wait of step 9,
+#     which may exit 70.
+if [[ -n "${ARTIFACT_PATHS[${PUSH_SENDER_ARTIFACT}]:-}" && "${LIVE_INSTALL}" = true && "${SKIP_SYSTEMD}" = false \
+        && "${UNIT_ENABLED}" = true && -d "/run/systemd/system" ]] && command -v systemctl >/dev/null 2>&1; then
+    restart_running_senders
+fi
 
 # 9. Optional start and bounded readiness wait (GitHub #211). The install itself
 #    is committed: a daemon that does not become ready is reported, not rolled back.
