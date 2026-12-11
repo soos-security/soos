@@ -3802,11 +3802,6 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | SPS8 | An `unchecked` probe (missing, failed, malformed answer) prints `PAM: not checked (...)` with the `unknown` caution in the summary, never `PAM is not activated by this version`; SPS3's unreadable-file case asserts only when mode `0o000` really denies the read (not as root) | `soos-invariants::setup_contract::test_sps8_unchecked_probe_has_its_own_summary_wording`, `test_sps3_probe_bounds_reads_and_skips_non_regular_files` | ✅ Verified |
 | SPS9 | The probe also reads `<sysconfdir>/pam.d/gdm-password` (the file `soos-admin gdm enable` edits) for every family: a face rule only there is `gdm-active<TAB><file>`; a face rule in the shared stack is still reported first as `active`; a commented-out rule in the GDM file is `inactive` | `soos-invariants::setup_contract::test_sps9_probe_reports_a_gdm_only_face_rule` | ✅ Verified |
 | SPS10 | With the face rule only in the GDM stack, setup prints `active for the GDM login only in <file>` in the detection block, the plan and the summary, says the template takes effect at the GDM password prompt, warns after the enrollment, writes `"pam_stack": "gdm"` (read back on the next run) and never prints `PAM is not activated` or `not in this version`; with no face rule anywhere the detection and summary lines name both the shared and the GDM stack | `soos-invariants::setup_contract::test_sps10_gdm_only_stack_is_reported_and_never_called_not_activated` | ✅ Verified |
-## Component: `build-perf` (GitHub #669; no backlog id, `chore/build-perf`, walkthrough 305)
-## Component: `build-perf` (GitHub #669; no backlog id, `chore/build-perf`, walkthrough 316)
-## Component: `build-perf` (GitHub #669; no backlog id, `chore/build-perf`, walkthrough 319)
-## Component: `build-perf` (GitHub #669; no backlog id, `chore/build-perf`, walkthrough 320)
-## Component: `build-perf` (GitHub #669; no backlog id, `chore/build-perf`, walkthrough 321)
 ## Component: `build-perf` (GitHub #669; no backlog id, `chore/build-perf`, walkthrough 327)
 
 Owner decision of 2026-12-02: the installed build as fast as possible without losing any security property, plus the developer tooling of the fast build and test loop.
