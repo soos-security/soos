@@ -3,9 +3,10 @@
 //! `AI/architect_spec_remote_auth_alerts.md` §2.5, A-14, tests 42–43; matrix RMC46, RMC52).
 //!
 //! Test 42 drives the bounded line reader over an in-memory `tokio::io::duplex` pipe.
-//! Test 43 spawns the real `/usr/bin/journalctl` (read-only, `--follow` from now) only when it
-//! exists, and checks that dropping the lines object kills and reaps the child; it never
-//! changes any journal configuration and returns early (with a note) without `journalctl`.
+//! Test 43 spawns the real `journalctl` (read-only, `--follow` from now) only when a fixed
+//! root-owned candidate resolves (migration M2, GitHub #743), and checks that dropping the
+//! lines object kills and reaps the child; it never changes any journal configuration and
+//! returns early (with a note) without `journalctl`.
 
 #![allow(
     clippy::unwrap_used,
@@ -20,13 +21,13 @@
     reason = "Contractual test suite utilizes direct assertions, unwrap, and indexing"
 )]
 
-use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::io::AsyncWriteExt;
 
 use soos_remote::journal::{
-    BoundedLineReader, FollowStart, JournalSource, JournalctlSource, LineRead, JOURNALCTL_PATH,
+    resolve_journalctl, BoundedLineReader, FollowStart, JournalSource, JournalctlSource, LineRead,
+    JOURNALCTL_CANDIDATES,
 };
 use soos_remote::{JOURNAL_READ_CHUNK_BYTES, MAX_JOURNAL_LINE_BYTES};
 
@@ -178,8 +179,11 @@ fn parent_pid_of(pid: u32) -> Option<u32> {
 /// process that is not our child).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_rmc_alerts_journalctl_source_kills_child_on_drop() {
-    if !Path::new(JOURNALCTL_PATH).exists() {
-        eprintln!("note: {JOURNALCTL_PATH} not present; test 43 skipped on this host");
+    // Contract migration M2 (GitHub #743, spec `AI/architect_spec_intruder_alarm.md` §1a.5,
+    // authorized by the owner on 2026-12-10): the skip uses the fixed candidate resolver, so
+    // the test runs on NixOS (`/run/current-system/sw/bin/journalctl`) instead of skipping.
+    if resolve_journalctl(&JOURNALCTL_CANDIDATES, 0).is_none() {
+        eprintln!("note: no root-owned journalctl candidate; test 43 skipped on this host");
         return;
     }
     let now_s = SystemTime::now()

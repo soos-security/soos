@@ -37,6 +37,37 @@ use crate::{
 /// Absolute path; never resolved through `PATH` (the environment is cleared).
 pub const JOURNALCTL_PATH: &str = "/usr/bin/journalctl";
 
+/// Fixed, ordered `journalctl` candidates. No PATH lookup, never a user-supplied path
+/// (GitHub #743, spec `AI/architect_spec_intruder_alarm.md` §1a.2).
+pub const JOURNALCTL_CANDIDATES: [&str; 2] =
+    [JOURNALCTL_PATH, "/run/current-system/sw/bin/journalctl"];
+
+/// The first candidate that is a regular file (symlinks followed) owned by `required_uid`,
+/// without group or other write bits, with an execute bit (GitHub #743, spec
+/// `AI/architect_spec_intruder_alarm.md` §1a.2; the rule of `soos_ring::tools::accept_candidate`).
+///
+/// The candidates are compile-time constants under root-only directories, so the check of the
+/// final file is the trust rule: only root can re-point any symlink hop on the way. No
+/// per-component ownership walk is made (`/nix/store` is `root:nixbld 1775`). Any `metadata`
+/// error (missing, dangling, permission, loop) refuses that candidate. The accepted candidate is
+/// returned as given; the caller spawns it at once.
+#[must_use]
+pub fn resolve_journalctl(candidates: &[&str], required_uid: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt as _;
+    candidates
+        .iter()
+        .find(|candidate| {
+            std::path::Path::new(candidate).is_absolute()
+                && std::fs::metadata(candidate).is_ok_and(|meta| {
+                    meta.is_file()
+                        && meta.uid() == required_uid
+                        && meta.mode() & 0o022 == 0
+                        && meta.mode() & 0o111 != 0
+                })
+        })
+        .map(std::path::PathBuf::from)
+}
+
 /// The kernel's suffix for an executable unlinked or replaced while running.
 pub const EXE_DELETED_SUFFIX: &str = " (deleted)";
 
@@ -901,14 +932,16 @@ pub trait JournalSource: Send + Sync + 'static {
     ) -> BoxFuture<'_, Result<Box<dyn JournalLines>, JournalError>>;
 }
 
-/// Production source: `journalctl` at [`JOURNALCTL_PATH`], environment cleared, working
-/// directory `/`, stdin and stderr closed, stdout piped, killed when its lines are dropped.
+/// Production source: `journalctl` resolved from [`JOURNALCTL_CANDIDATES`] at every spawn,
+/// environment cleared, working directory `/`, stdin and stderr closed, stdout piped, killed when its lines are dropped.
 #[derive(Debug, Default)]
 pub struct JournalctlSource;
 
 /// The single spawn helper of the crate.
 fn spawn_journalctl(args: Vec<String>) -> Result<(Child, ChildStdout), JournalError> {
-    let mut child = Command::new(JOURNALCTL_PATH)
+    // Fixed root-owned candidates only (GitHub #743): never `PATH`, never a configured path.
+    let program = resolve_journalctl(&JOURNALCTL_CANDIDATES, 0).ok_or(JournalError::NotFound)?;
+    let mut child = Command::new(program)
         .args(args)
         .env_clear()
         .current_dir("/")

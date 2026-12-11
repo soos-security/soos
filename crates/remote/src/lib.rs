@@ -411,6 +411,14 @@ pub const MAX_ALERTS_ACK_FILE_BYTES: usize = 256;
 pub const ALERTS_ACK_FILE_NAME: &str = "remote-alerts.json";
 /// Most `lock_screen_programs` entries.
 pub const MAX_LOCK_SCREEN_PROGRAMS: usize = 4;
+/// Interval between re-resolutions of `lock_screen_programs` inside a follower run (ms;
+/// GitHub #743, spec `AI/architect_spec_intruder_alarm.md` §1a.3).
+pub const LOCK_SCREEN_RERESOLVE_MS: u64 = 10_000;
+/// Canonical targets remembered per configured lock-screen entry (the current one included).
+pub const MAX_CANONICAL_HISTORY: usize = 3;
+/// Upper bound of the trusted lock-screen list: raw entries plus their remembered targets.
+pub const MAX_TRUSTED_LOCK_SCREEN_EXES: usize =
+    MAX_LOCK_SCREEN_PROGRAMS * (1 + MAX_CANONICAL_HISTORY);
 /// `X-Soos-Action` of `POST /api/alerts/ack`.
 pub const ACTION_ALERTS_ACK: &str = "alerts-ack";
 /// Header naming the per-start epoch of the acknowledged view (lowercased name).

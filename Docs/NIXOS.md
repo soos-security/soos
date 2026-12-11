@@ -337,6 +337,38 @@ curl -s --unix-socket "$XDG_RUNTIME_DIR/soos-remote/remote.sock" \
 A `403` means the login is not in `allowed_logins`; a `421` means the effective host or the
 transport was refused (`Docs/REMOTE_COMPANION.md` §7).
 
+### 5.8 Failed-password alerts: `journalctl` and a stable lock-screen path
+
+`password_alerts = true` works on NixOS without any extra step for the journal reader:
+`soos-remote` spawns the first root-owned candidate of the fixed list `/usr/bin/journalctl`,
+`/run/current-system/sw/bin/journalctl` (never a `PATH` lookup), so the NixOS profile path is
+found (#743).
+
+The lock screen needs one module option. journald records a locker's `_EXE` as its resolved
+store path, which changes at every upgrade, so `lock_screen_programs` in `remote.toml` cannot
+name it directly. `services.soos.remote.lockScreenPrograms` (an attribute set of paths, default
+`{ }`, names `[a-z0-9][a-z0-9-]{0,31}`, checked by an assertion) creates one root-owned symbolic
+link per entry, `/etc/soos/lock-screen/<name>`, into the store, updated by every rebuild:
+
+```nix
+services.soos.remote.lockScreenPrograms.quickshell =
+  "${<the quickshell package your locker runs>}/bin/.quickshell-wrapped";
+```
+
+```toml
+# ~/.config/soos/remote.toml
+password_alerts = true
+lock_screen_programs = ["/etc/soos/lock-screen/quickshell"]
+```
+
+`soos-remote` re-resolves the list every 10 s, so after a `nixos-rebuild` that upgrades the
+locker the new store path is trusted within about 10 s with no restart, and the old one stays
+trusted until it is garbage-collected or 3 newer targets have been seen. The target should be a
+store path; a plain string outside the store is linked as is and its ownership is not checked.
+The option only sets `source` (each entry stays a symbolic link) and never manages the kill
+switch `/etc/soos/disabled`. Like every option here it is gated on `services.soos.enable`.
+Details: `Docs/REMOTE_COMPANION.md` §2c.
+
 ---
 
 ## 6. Tailscale and the NixOS firewall
