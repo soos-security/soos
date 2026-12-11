@@ -38,6 +38,7 @@ use crate::feature_control::{
     SystemFeatureExecutor, SystemProgramRunner,
 };
 use crate::header;
+use crate::intruder_switch::{probe_intruder, row_subtitle, IntruderSnapshot, ROW_TITLE};
 use crate::motion::{self, portal::PortalReader, MotionControl, MotionPrefs};
 use crate::onboarding::{
     should_show_tour, tour_state_path, Feature, FeatureSnapshot, Tour, TourLoad, TourStore,
@@ -132,6 +133,12 @@ pub struct SoosApp {
     feature_message: Option<(String, bool)>,
     /// A refresh was requested while the feature runner was busy.
     refresh_pending: bool,
+    /// The intruder alarm switch (GitHub #743): probed with every feature refresh.
+    intruder: Option<IntruderSnapshot>,
+    /// `remote.toml` of the user and the identity the intruder switch probes with.
+    intruder_paths: FeaturePaths,
+    /// The fixed message of the last failed intruder switch write.
+    intruder_error: Option<String>,
 
     /// Source of the reduced-motion preference (GitHub #438, `Docs/UI_MOTION.md` §8).
     motion: MotionControl,
@@ -226,9 +233,10 @@ impl SoosApp {
             Tour::closed()
         };
         let feature_ctx = cc.egui_ctx.clone();
+        let intruder_paths = FeaturePaths::system();
         let feature_runner = FeatureRunner::new(
             Arc::new(SystemFeatureExecutor::for_desktop(
-                FeaturePaths::system(),
+                intruder_paths.clone(),
                 Arc::new(SystemProgramRunner),
             )),
             Arc::new(move || feature_ctx.request_repaint()),
@@ -274,6 +282,9 @@ impl SoosApp {
             feature_runner,
             feature_message: None,
             refresh_pending: false,
+            intruder: None,
+            intruder_paths,
+            intruder_error: None,
             motion: MotionControl::fixed(MotionPrefs::REDUCED),
             reveal: RevealDriver::new(),
             reveal_blocks: Vec::new(),
@@ -517,8 +528,17 @@ impl SoosApp {
                 FeatureOutcome::Refreshed(snapshot) => {
                     self.features = snapshot;
                     self.features_loaded = true;
+                    // Bounded, non-blocking reads, once per refresh (never per frame).
+                    self.intruder = self
+                        .intruder_paths
+                        .remote_config
+                        .as_deref()
+                        .and_then(|toml| probe_intruder(toml, self.intruder_paths.uid));
                 }
                 FeatureOutcome::Applied { action, result } => {
+                    if matches!(action, FeatureAction::SetIntruderAlarm(_)) {
+                        self.intruder_error = result.as_ref().err().cloned();
+                    }
                     self.feature_message = Some(match result {
                         Ok(()) => (applied_message(action), false),
                         Err(e) => {
@@ -956,6 +976,49 @@ impl SoosApp {
         }
         if shown {
             ui.add_space(theme::GAP_CARD - ui.spacing().item_spacing.y);
+        }
+    }
+
+    /// The intruder alarm row (GitHub #743), shown only when the `intruder_alarm` key is true in
+    /// `remote.toml`: a switch that writes the armed-state file, disabled as root.
+    fn render_intruder_row(&mut self, ui: &mut egui::Ui) {
+        let Some(snapshot) = self.intruder.filter(|s| s.feature_on) else {
+            return;
+        };
+        let root = self.intruder_paths.running_as_root;
+        let kill_switch = self.features.global_disabled == Some(true);
+        let subtitle = row_subtitle(&snapshot, root, kill_switch);
+        let armed = snapshot.armed == Some(true);
+        let interactive = !root && !self.tasks.is_busy() && !self.feature_runner.is_busy();
+        let mut toggled = false;
+        ui.horizontal(|ui| {
+            let (rect, _) =
+                ui.allocate_exact_size(egui::Vec2::new(44.0, 24.0), egui::Sense::hover());
+            let response = widgets::toggle_switch(
+                ui,
+                rect,
+                egui::Id::new("soos_intruder_alarm_switch"),
+                Some(armed),
+                interactive,
+                None,
+            );
+            toggled = response.clicked();
+            ui.vertical(|ui| {
+                ui.strong(ROW_TITLE);
+                ui.label(subtitle);
+                if let Some(error) = self.intruder_error.as_deref() {
+                    ui.colored_label(theme::DANGER_TEXT, error);
+                }
+            });
+        });
+        ui.add_space(theme::GAP_CARD - ui.spacing().item_spacing.y);
+        if toggled && interactive {
+            if let Err(e) = self
+                .feature_runner
+                .submit(FeatureAction::SetIntruderAlarm(!armed))
+            {
+                self.feature_message = Some((e.to_string(), true));
+            }
         }
     }
 
@@ -2353,6 +2416,7 @@ impl eframe::App for SoosApp {
             let content = self.render_header(ui, frame_ref);
             ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
                 self.render_notices(ui);
+                self.render_intruder_row(ui);
 
                 if let Some(frame) = frame_ref {
                     match self.current_tab {
