@@ -59,7 +59,7 @@ const SOCKET_LINES: [&str; 12] = [
 ];
 
 /// The exact non-comment line set of `packaging/soos-push-sender@.service` (spec §2.2).
-const SERVICE_LINES: [&str; 47] = [
+const SERVICE_LINES: [&str; 49] = [
     "[Unit]",
     "Description=soos push sender for uid %i (outbound Web Push for the remote companion)",
     "Documentation=https://github.com/soos-security/soos/blob/main/Docs/REMOTE_COMPANION.md",
@@ -77,6 +77,8 @@ const SERVICE_LINES: [&str; 47] = [
     "RestartPreventExitStatus=78",
     "NoNewPrivileges=yes",
     "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+    "IPAddressDeny=localhost link-local multicast 0.0.0.0/8 ::/128 100.64.0.0/10 fd7a:115c:a1e0::/48",
+    "IPAddressAllow=127.0.0.53/32 127.0.0.54/32 100.100.100.100/32 fd7a:115c:a1e0::53/128",
     "LockPersonality=yes",
     "MemoryDenyWriteExecute=yes",
     "RestrictRealtime=yes",
@@ -897,4 +899,120 @@ fn test_pss13_docs_adr_walkthrough() {
         "AI/DECISIONS.md must contain {ADR_TITLE}"
     );
     assert!(exists(WALKTHROUGH), "{WALKTHROUGH} must exist");
+}
+
+// ---------------------------------------------------------------------------------------
+// PSS20 — egress IP filter of the system unit (GitHub #605, review finding RPSHB-01)
+// ---------------------------------------------------------------------------------------
+
+const EGRESS_ADR_TITLE: &str = "[2026-12-11] Push Sender System Unit Egress IP Filter";
+const EGRESS_WALKTHROUGH: &str = "AI/walkthroughs/348_push_sender_ip_egress.md";
+
+/// The whitespace-separated values of the single `<key>=` line of a unit.
+fn directive_values<'a>(lines: &[&'a str], key: &str) -> Vec<&'a str> {
+    let prefix = format!("{key}=");
+    let matching: Vec<&str> = lines
+        .iter()
+        .filter_map(|l| l.strip_prefix(prefix.as_str()))
+        .collect();
+    assert_eq!(
+        matching.len(),
+        1,
+        "exactly one {key}= line, got {matching:?}"
+    );
+    matching[0].split_whitespace().collect()
+}
+
+/// PSS20: the system unit denies the host-local destinations a compromised sender could use
+/// (loopback, where tailscaled Serve and local daemons listen; link-local; multicast; the
+/// unspecified addresses; the tailnet ranges `100.64.0.0/10` and `fd7a:115c:a1e0::/48`, where
+/// `tailscale serve` forwards to `remote.sock`) and allows back only the single-host DNS
+/// resolvers the sandbox uses (systemd-resolved stub `127.0.0.53`/`127.0.0.54`, MagicDNS
+/// `100.100.100.100` and `fd7a:115c:a1e0::53`). Private LAN ranges stay reachable so a LAN DNS
+/// server keeps working (owner decision of 2026-12-10, #605 Q3 a). The legacy user unit, which
+/// could not carry the filter (Q4 a), is retired (GitHub #752) and must stay absent.
+#[test]
+fn test_pss20_system_unit_egress_ip_filter() {
+    let service = read(SERVICE_UNIT);
+    let lines = unit_lines(&service);
+
+    let deny = directive_values(&lines, "IPAddressDeny");
+    for required in [
+        "localhost",
+        "link-local",
+        "multicast",
+        "0.0.0.0/8",
+        "::/128",
+        "100.64.0.0/10",
+        "fd7a:115c:a1e0::/48",
+    ] {
+        assert!(
+            deny.contains(&required),
+            "{SERVICE_UNIT}: IPAddressDeny= must contain {required}: {deny:?}"
+        );
+    }
+    for widening in [
+        "any",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "fc00::/7",
+    ] {
+        assert!(
+            !deny.contains(&widening),
+            "{SERVICE_UNIT}: IPAddressDeny= must keep {widening} reachable (LAN DNS): {deny:?}"
+        );
+    }
+
+    let allow = directive_values(&lines, "IPAddressAllow");
+    assert_eq!(
+        allow,
+        vec![
+            "127.0.0.53/32",
+            "127.0.0.54/32",
+            "100.100.100.100/32",
+            "fd7a:115c:a1e0::53/128",
+        ],
+        "{SERVICE_UNIT}: IPAddressAllow= is exactly the single-host resolvers"
+    );
+    assert!(
+        !lines.iter().any(|l| l.starts_with("PrivateNetwork=")),
+        "{SERVICE_UNIT}: the sender needs the network, the filter is IP based"
+    );
+
+    // The legacy user unit could not carry the BPF filter (a user manager ignores it); it is
+    // retired (GitHub #752), so no unfiltered sender unit is shipped at all.
+    assert!(
+        !exists(LEGACY_UNIT),
+        "{LEGACY_UNIT}: retired (#752), no unfiltered sender unit is packaged"
+    );
+
+    let doc = read("Docs/REMOTE_COMPANION.md");
+    let push = section(&doc, "2d.");
+    for needle in [
+        "IPAddressDeny=",
+        "IPAddressAllow=",
+        "127.0.0.53",
+        "100.100.100.100",
+        "100.64.0.0/10",
+        "#605",
+        "no egress IP filter",
+    ] {
+        assert!(
+            push.contains(needle),
+            "REMOTE_COMPANION §2d must mention {needle}"
+        );
+    }
+    assert!(
+        !push.contains("egress filter for the system unit waits"),
+        "REMOTE_COMPANION §2d must no longer call the egress filter pending"
+    );
+    assert!(
+        read("AI/DECISIONS.md").contains(EGRESS_ADR_TITLE),
+        "AI/DECISIONS.md must contain {EGRESS_ADR_TITLE}"
+    );
+    assert!(
+        exists(EGRESS_WALKTHROUGH),
+        "{EGRESS_WALKTHROUGH} must exist"
+    );
 }

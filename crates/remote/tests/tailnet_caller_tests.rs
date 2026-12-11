@@ -45,6 +45,8 @@ use PathClass::Tailnet;
 /// The second allowed login of the server tests (synthetic).
 const OTHER: &str = "second@example.com";
 const CODE: &str = "ABCDE12345";
+const REGISTER_OPTIONS: &str = "/api/auth/register/options";
+const REGISTER_VERIFY: &str = "/api/auth/register/verify";
 
 fn login(text: &str) -> TailscaleLogin {
     TailscaleLogin::parse(text).unwrap()
@@ -318,7 +320,9 @@ async fn test_rti2_one_login_cannot_lock_another_out() {
 }
 
 /// RTI2 (PTSN-03): the register routes count on the caller's own key: malformed register
-/// bodies of the owner lock the owner (unchanged behaviour), never a second login.
+/// bodies of the owner lock the owner's register bucket, never a second login. Assertion
+/// migrated by the owner decision on GitHub #584 (Q1): before, the same bodies also locked
+/// the owner's unlock; now they have their own bucket (RTI10).
 #[tokio::test(start_paused = true)]
 async fn test_rti2_register_failures_count_on_the_callers_key() {
     let h = Harness::start_with(Options {
@@ -330,12 +334,23 @@ async fn test_rti2_register_failures_count_on_the_callers_key() {
     for _ in 0..5 {
         assert_result(&h.register_verify("{}").await, 400, "bad_request");
     }
-    assert_result(&h.unlock_options(&Via::Tailnet).await, 429, "rate_limited");
+    assert_result(&h.register_verify("{}").await, 429, "rate_limited");
+    assert_eq!(
+        h.unlock_options(&Via::Tailnet).await.status,
+        200,
+        "malformed register bodies never lock the owner's unlock (#584 Q1)"
+    );
     let other = Via::TailnetAs(OTHER.to_string());
     assert_eq!(
         h.unlock_options(&other).await.status,
         200,
         "the other login keeps its key"
+    );
+    assert_result(
+        &h.ceremony(&other, REGISTER_VERIFY, "register", Some("{}"))
+            .await,
+        400,
+        "bad_request",
     );
 }
 
@@ -376,4 +391,118 @@ async fn test_rti3_challenge_pool_of_one_login_is_not_the_owners() {
         "passkey_rejected",
     );
     assert!(h.source.unlock_ids().is_empty(), "no unlock");
+}
+
+// ---------------------------------------------------------------------------------------
+// RTI10 — malformed register bodies have their own bucket (GitHub #584, owner decision Q1)
+// ---------------------------------------------------------------------------------------
+
+/// RTI10 (#584 Q1): the register-body bucket of a tailnet caller is a key of its own, apart
+/// from the caller's unlock key; its `Debug` is redacted; failures on one never lock the other.
+#[test]
+fn test_rti10_register_body_key_is_its_own_bucket() {
+    let allowed = logins(2);
+    let caller = TailnetCaller::of(&allowed[0], &allowed).unwrap();
+    let other = TailnetCaller::of(&allowed[1], &allowed).unwrap();
+    let unlock = LimitKey::Tailnet(caller);
+    let register = LimitKey::TailnetRegister(caller);
+    assert_ne!(unlock, register);
+    assert_ne!(register, LimitKey::TailnetRegister(other));
+    assert_eq!(
+        format!("{register:?}"),
+        "LimitKey::TailnetRegister(<redacted>)"
+    );
+    let t0 = Instant::now();
+    let mut auth = AuthState::new(None);
+    for _ in 0..MAX_AUTH_FAILURES {
+        auth.record_failure(register, t0, &[]);
+    }
+    assert!(auth.locked_out(register, t0));
+    assert!(!auth.locked_out(unlock, t0), "the unlock key stays open");
+    assert!(!auth.locked_out(LimitKey::TailnetRegister(other), t0));
+    let mut auth = AuthState::new(None);
+    for _ in 0..MAX_AUTH_FAILURES {
+        auth.record_failure(unlock, t0, &[]);
+    }
+    assert!(auth.locked_out(unlock, t0));
+    assert!(
+        !auth.locked_out(register, t0),
+        "the register bucket stays open"
+    );
+}
+
+/// RTI10 (#584 Q1): malformed register-options bodies of the owner lock the owner's register
+/// routes only: the owner's unlock options and unlock still work, a second login can still
+/// register, and the register bucket reopens when its window ends.
+#[tokio::test(start_paused = true)]
+async fn test_rti10_malformed_register_bodies_never_lock_the_unlock() {
+    let h = Harness::start_with(Options {
+        extra_logins: vec![OTHER.to_string()],
+        ..Options::passkeys()
+    })
+    .await;
+    h.write_code(CODE, h.now_unix_s() + ENROLL_CODE_TTL_S);
+    for _ in 0..MAX_AUTH_FAILURES {
+        assert_result(
+            &h.ceremony(
+                &Via::Tailnet,
+                REGISTER_OPTIONS,
+                "register-options",
+                Some("{}"),
+            )
+            .await,
+            400,
+            "bad_request",
+        );
+    }
+    assert_result(&h.register_options(CODE).await, 429, "rate_limited");
+    assert_result(&h.register_verify("{}").await, 429, "rate_limited");
+    assert!(h.code_file_exists(), "the enrollment code is kept");
+
+    // The owner's unlock is untouched.
+    assert_eq!(
+        h.unlock_options(&Via::Tailnet).await.status,
+        200,
+        "the owner's unlock options"
+    );
+    h.source.set_locked();
+    let owner = h.owner.clone();
+    assert_result(
+        &h.unlock_with(&Via::Tailnet, &owner).await,
+        202,
+        "unlock_requested",
+    );
+
+    // A second login keeps its own register bucket.
+    let other = Via::TailnetAs(OTHER.to_string());
+    let body = format!("{{\"code\":\"{CODE}\"}}");
+    assert_eq!(
+        h.ceremony(&other, REGISTER_OPTIONS, "register-options", Some(&body))
+            .await
+            .status,
+        200,
+        "the other login's register options"
+    );
+
+    // The owner's register bucket ends with its window (a fresh code: the first one expired).
+    h.advance_ms(AUTH_FAILURE_WINDOW_MS).await;
+    h.write_code(CODE, h.now_unix_s() + ENROLL_CODE_TTL_S);
+    assert_eq!(h.register_options(CODE).await.status, 200, "window over");
+}
+
+/// RTI10 (#584 Q1): the separate bucket does not open a way around the unlock lockout: a
+/// caller locked out by counted unlock failures is still refused on both register routes.
+#[tokio::test(start_paused = true)]
+async fn test_rti10_unlock_lockout_still_refuses_register() {
+    let h = Harness::start_with(Options::passkeys()).await;
+    h.write_code(CODE, h.now_unix_s() + ENROLL_CODE_TTL_S);
+    for _ in 0..MAX_AUTH_FAILURES {
+        assert_result(
+            &h.post_unlock(&Via::Tailnet, Some("{}")).await,
+            400,
+            "bad_request",
+        );
+    }
+    assert_result(&h.register_options(CODE).await, 429, "rate_limited");
+    assert_result(&h.register_verify("{}").await, 429, "rate_limited");
 }

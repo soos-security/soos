@@ -514,8 +514,8 @@ mod ia1c {
         );
         assert!(
             prose(CHALLENGE).contains(
-                "8 × MAX_PENDING_CHALLENGES + 5 × MAX_PENDING_TAILNET_CHALLENGES + \
-                 3 × MAX_PENDING_CHALLENGES × MAX_WEB_SESSIONS + MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES"
+                "7 × MAX_PENDING_CHALLENGES + 5 × MAX_PENDING_TAILNET_CHALLENGES + \
+                 4 × MAX_PENDING_CHALLENGES × MAX_WEB_SESSIONS + MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES"
             ),
             "{CHALLENGE} store-size doc formula (§1c.3)"
         );

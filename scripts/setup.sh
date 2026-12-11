@@ -1697,6 +1697,8 @@ REMOTE_CONFIG=""
 REMOTE_BACKUP=""
 BIN_DIR=""
 USER_UNIT_DIR=""
+REMOTE_DROPIN=""
+MANAGER_MISMATCH=""
 REMOTE_SOCKET=""
 CONFIG_STATE=""
 CONFIG_ACTION=""
@@ -2371,6 +2373,52 @@ user_unit_query() {
     run_bounded "${QUERY_TIMEOUT_S}" systemctl --user "$1" --quiet "$2" 2>/dev/null
 }
 
+# True when $1 is an absolute path systemd reads verbatim in ExecStart=: letters, digits and
+# . _ / @ + - only (no space, quote, backslash, % specifier or $ variable). GitHub #533.
+pinnable_path() {
+    [[ "$1" =~ ^/[A-Za-z0-9._/@+-]+$ ]]
+}
+
+# GitHub #533 (ADR 2026-12-11 "Remote Companion Configuration Path Pinned in the User Unit"):
+# the user manager must resolve the same HOME and configuration directory as setup, or it would
+# not read the unit and drop-in setup installs and soos-remote.service would load another
+# remote.toml than the one setup validates. Read-only and bounded; sets MANAGER_MISMATCH and
+# returns 1 on a difference or when the environment cannot be read (fail closed).
+check_manager_environment() {
+    local out="" line="" mhome="" mxdg="" mconf=""
+    MANAGER_MISMATCH=""
+    if ! out="$(run_bounded "${QUERY_TIMEOUT_S}" systemctl --user show-environment 2>/dev/null | head -c 65536)"; then
+        MANAGER_MISMATCH="the environment of the user manager could not be read (systemctl --user show-environment); log in to a session of ${TARGET_USER} and re-run setup"
+        return 1
+    fi
+    while IFS= read -r line; do
+        case "${line}" in
+            HOME=*) mhome="${line#HOME=}" ;;
+            XDG_CONFIG_HOME=*) mxdg="${line#XDG_CONFIG_HOME=}" ;;
+        esac
+    done <<< "${out}"
+    if [[ "${mhome}" != /* ]]; then
+        MANAGER_MISMATCH="the user manager reports no absolute HOME (systemctl --user show-environment); log in to a session of ${TARGET_USER} and re-run setup"
+        return 1
+    fi
+    mconf="${mxdg:-${mhome}/.config}"
+    if [[ "${mhome%/}" != "${HOME%/}" || "${mconf%/}" != "${CONFIG_HOME%/}" ]]; then
+        MANAGER_MISMATCH="the user manager resolves its configuration under ${mconf} (HOME ${mhome}) but setup under ${CONFIG_HOME} (HOME ${HOME}), so soos-remote.service would load another remote.toml: set the same XDG_CONFIG_HOME for both (in ~/.config/environment.d/ and the shell profile, or in neither), log in again and re-run setup"
+        return 1
+    fi
+    return 0
+}
+
+# The drop-in scripts/install_remote.sh installs next to the unit (GitHub #533), byte for byte:
+# it resets ExecStart and runs the installed binary with the configuration setup validates.
+render_remote_dropin() {
+    printf '# Managed by scripts/install_remote.sh and scripts/setup.sh (GitHub #533): pins the binary and\n'
+    printf '# the configuration this unit runs to the paths the installer resolved and setup validated.\n'
+    printf '[Service]\n'
+    printf 'ExecStart=\n'
+    printf 'ExecStart=%s --config %s\n' "${BIN_DIR}/soos-remote" "${REMOTE_CONFIG}"
+}
+
 companion_units_current() {
     user_unit_query is-enabled soos-remote.service || return 1
     user_unit_query is-active soos-remote.service || return 1
@@ -2499,6 +2547,16 @@ companion_skip() {
     fi
 }
 
+# GitHub #533 (owner decision Q2 a): a user manager whose environment differs from setup's or
+# cannot be read skips the companion phase only (fail closed for the companion), even when
+# companion options were given: nothing of the companion is written and the rest of setup runs
+# with its usual exit status. Only reached once companion work is requested.
+companion_skip_manager() {
+    COMPANION_SKIP_SHORT="user manager environment"
+    COMPANION_SKIP="${MANAGER_MISMATCH}"
+    warn "The phone companion is skipped (the rest of setup runs): ${MANAGER_MISMATCH}"
+}
+
 # Decides whether the companion runs and with what; asks the login and node name in an
 # interactive run. Never writes.
 resolve_companion() {
@@ -2533,6 +2591,7 @@ resolve_companion() {
     REMOTE_BACKUP="${REMOTE_CONFIG}.soos-setup.bak"
     BIN_DIR="${HOME}/.local/bin"
     USER_UNIT_DIR="${CONFIG_HOME}/systemd/user"
+    REMOTE_DROPIN="${USER_UNIT_DIR}/soos-remote.service.d/soos-config-path.conf"
     REMOTE_SOCKET="${XDG_RUNTIME_DIR}/soos-remote/remote.sock"
     if [[ -e "${CONFIG_HOME}" && ! ( -d "${CONFIG_HOME}" && -O "${CONFIG_HOME}" ) && ! -L "${CONFIG_HOME}" ]]; then
         companion_skip "unsafe path" "${CONFIG_HOME} is not a directory owned by ${TARGET_USER}"
@@ -2565,6 +2624,13 @@ resolve_companion() {
         companion_skip "unsafe path" "${REMOTE_CONFIG} is not a readable regular file owned by ${TARGET_USER}"
         return 0
     fi
+    # The unit's drop-in carries both paths verbatim in ExecStart= (GitHub #533).
+    for path in "${BIN_DIR}/soos-remote" "${REMOTE_CONFIG}"; do
+        if ! pinnable_path "${path}"; then
+            companion_skip "unsafe path" "${path} cannot be pinned in the user unit: use a HOME and XDG_CONFIG_HOME made of letters, digits and . _ / @ + - only"
+            return 0
+        fi
+    done
     classify_remote_config
     CONFIG_FINGERPRINT="$(config_fingerprint)"
     if [[ "${CONFIG_STATE}" == user ]]; then
@@ -2577,6 +2643,10 @@ resolve_companion() {
         if [[ -z "${COMPANION_LOGIN}" || -z "${COMPANION_RP_ID}" ]]; then
             if [[ "${COMPANION_OPTS}" == true ]]; then
                 preflight_fail "${REMOTE_CONFIG} was not written by setup and names no usable Tailscale login and node name: pass --tailscale-login and --rp-id (setup then saves it as ${REMOTE_BACKUP_PREFIX}<UTC> and writes its own)."
+                return 0
+            fi
+            if ! check_manager_environment; then
+                companion_skip_manager
                 return 0
             fi
             COMPANION_RUN=true
@@ -2618,6 +2688,10 @@ resolve_companion() {
     fi
     if [[ -z "${COMPANION_LOGIN}" || -z "${COMPANION_RP_ID}" ]]; then
         companion_skip "needs the Tailscale login and node name" "re-run with --tailscale-login <you@example.com> --rp-id <pc>.<tailnet>.ts.net (Docs/REMOTE_COMPANION.md section 4)"
+        return 0
+    fi
+    if ! check_manager_environment; then
+        companion_skip_manager
         return 0
     fi
     local use_file=false
@@ -2684,7 +2758,7 @@ print_companion_plan() {
         plan companion "skipped (${COMPANION_SKIP_SHORT})" "${COMPANION_SKIP}"
         return 0
     fi
-    plan companion "will run" "scripts/install_remote.sh as ${TARGET_USER} (its own build of soos-remote, a second compile on the first run; binary in ${BIN_DIR}, user unit, removal of a retired push sender user unit; unchanged files are reported as already up to date)"
+    plan companion "will run" "scripts/install_remote.sh as ${TARGET_USER} (its own build of soos-remote, a second compile on the first run; binary in ${BIN_DIR}, user unit and its drop-in pinning ${REMOTE_CONFIG}, removal of a retired push sender user unit; unchanged files are reported as already up to date)"
     case "${CONFIG_ACTION}" in
         kept)
             plan "companion config" "kept" "${REMOTE_CONFIG} was not written by setup, which never edits it (the keys setup would write are printed at the end)"
@@ -3897,11 +3971,12 @@ companion_unit() {
     fi
 }
 
-# Checksums of the two files install_remote.sh installs ("absent" when missing). The legacy
+# Checksums of the three files install_remote.sh installs ("absent" when missing): the binary,
+# the unit and its configuration drop-in (GitHub #533). The legacy
 # push sender user unit and binary are retired (GitHub #752): install_remote.sh removes them.
 installed_fingerprint() {
     local file
-    for file in "${BIN_DIR}/soos-remote" "${USER_UNIT_DIR}/soos-remote.service"; do
+    for file in "${BIN_DIR}/soos-remote" "${USER_UNIT_DIR}/soos-remote.service" "${REMOTE_DROPIN}"; do
         if [[ -f "${file}" ]]; then
             cksum < "${file}"
         else
@@ -3972,6 +4047,13 @@ run_companion_phase() {
         printf '[DONE] companion: installed in %s\n' "${BIN_DIR}"
     else
         printf '[DONE] companion: already up to date (installed files unchanged)\n'
+    fi
+    # The unit must run the file setup validates (GitHub #533): never start or restart it with a
+    # drop-in that pins another configuration, or with none.
+    if [[ -L "${REMOTE_DROPIN}" || ! -f "${REMOTE_DROPIN}" ]] \
+            || ! cmp -s -- "${REMOTE_DROPIN}" <(render_remote_dropin); then
+        companion_failed "${REMOTE_DROPIN} does not pin ${REMOTE_CONFIG} (re-run scripts/install_remote.sh)"
+        return
     fi
     if [[ "${CONFIG_ACTION}" == kept ]]; then
         if [[ "${COMPANION_INSTALLED_NOW}" == true ]]; then

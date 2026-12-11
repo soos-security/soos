@@ -490,9 +490,12 @@ fn fn_body<'a>(code: &'a str, name: &str) -> Option<&'a str> {
     None
 }
 
-/// Test 53a (RMC-S21, F-2): `X-Forwarded-For` is a rate-limit hint only: its constant is
-/// defined once in `lib.rs`, named only inside `identity::client_hint`, and its literal
-/// appears nowhere else; `classify_request`, `authorize` and `check_host` never name it.
+/// Test 53a (RMC-S21, F-2): `X-Forwarded-For` never grants anything: its constant is defined
+/// once in `lib.rs`, named only inside `identity::client_hint` (Funnel rate-limit hint) and
+/// `self_origin::forwarded_source` (the tailnet self-origin refusal of GitHub #601, ADR
+/// 2026-12-11, whose only outcome is a refusal), and its literal appears nowhere else;
+/// `classify_request`, `authorize` and `check_host` never name it, and `self_origin.rs` never
+/// names a caller or the identity checks.
 #[test]
 fn test_rmc_s21_forwarded_for_is_read_only_by_client_hint() {
     for (rel, content) in passkey_sources() {
@@ -528,6 +531,36 @@ fn test_rmc_s21_forwarded_for_is_read_only_by_client_hint() {
                     !body.contains("FORWARDED_FOR_HEADER") && !body.contains("client_hint"),
                     "{function} never reads X-Forwarded-For"
                 );
+            }
+        } else if rel.ends_with("/self_origin.rs") {
+            assert_eq!(
+                literal_count, 0,
+                "self_origin.rs uses the constant, not the literal"
+            );
+            let source = fn_body(&code, "forwarded_source").expect("fn forwarded_source");
+            let inside = source.matches("FORWARDED_FOR_HEADER").count();
+            assert!(inside >= 1, "forwarded_source reads FORWARDED_FOR_HEADER");
+            assert!(
+                uses <= inside + 1,
+                "self_origin.rs names FORWARDED_FOR_HEADER only in forwarded_source (and its import)"
+            );
+            let check = fn_body(&code, "check_tailnet_origin").expect("fn check_tailnet_origin");
+            assert!(
+                code.contains("-> Result<(), OriginError>"),
+                "the self-origin check only ever refuses"
+            );
+            assert!(
+                !check.contains("Ok(Caller"),
+                "the self-origin check grants nothing"
+            );
+            for name in [
+                "Caller",
+                "TailnetCaller",
+                "authorize",
+                "classify_request",
+                "LimitKey",
+            ] {
+                assert!(!code.contains(name), "self_origin.rs never names {name}");
             }
         } else {
             assert_eq!(literal_count, 0, "{rel} never names x-forwarded-for");

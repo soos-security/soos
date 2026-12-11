@@ -4427,3 +4427,10 @@ mod legacy_push_sender_retirement_contract;
 /// rows GPA7-GPA12).
 #[cfg(all(test, unix))]
 mod polkit_actions_contract;
+
+/// The remote companion's configuration path is pinned in its user unit: the
+/// `soos-config-path.conf` drop-in of `install_remote.sh` and setup, unsafe paths refused,
+/// removal on uninstall, docs (GitHub #533, G204-01; rows CPP1-CPP3, CPP8; CPP4-CPP5 in
+/// `setup_user_phase_contract`, CPP6-CPP7 in the soos-remote CLI tests).
+#[cfg(all(test, unix))]
+mod remote_config_path_pinning_contract;

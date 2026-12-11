@@ -18,10 +18,11 @@
 //! "Passkey-Set Notices, Funnel Unlock Notices and Attributed Audit Lines in `soos-remote`")
 //! add fixed-vocabulary fields only: `path` (`tailnet` or `funnel`), `credential` (the 8-hex
 //! fingerprint of SHA-256(credential id) that `soos-remote passkeys list` prints, never the
-//! id) and the `added`/`removed` counts of a passkey-set change; every other line has no
-//! field. It is dispatched to
-//! the current subscriber after its own `enabled` check instead of through a `tracing` macro:
-//! a macro callsite caches its interest process-wide, so a callsite first reached on a thread
+//! id) and the `added`/`removed` counts of a passkey-set change; `camera view started` and
+//! `camera view ended` carry `path` and `credential` of the passkey that authorized the view
+//! (GitHub #591, owner decision Q4 of 2026-12-10); every other line has no field. It is
+//! dispatched to the current subscriber after its own `enabled` check instead of through a
+//! `tracing` macro: a macro callsite caches its interest process-wide, so a callsite first reached on a thread
 //! without a subscriber would stay disabled for a subscriber scoped to another thread (the
 //! audit line would be lost). Nothing here ever carries an identity, a login, an address, a
 //! session id, a key or request data.
@@ -63,7 +64,7 @@ static CAMERA_STARTED_META: Metadata<'static> = Metadata::new(
     Some(file!()),
     Some(line!()),
     Some(module_path!()),
-    FieldSet::new(FIELDS, Identifier(&CAMERA_STARTED_CALLSITE)),
+    FieldSet::new(ATTRIBUTED, Identifier(&CAMERA_STARTED_CALLSITE)),
     Kind::EVENT,
 );
 
@@ -75,7 +76,7 @@ static CAMERA_ENDED_META: Metadata<'static> = Metadata::new(
     Some(file!()),
     Some(line!()),
     Some(module_path!()),
-    FieldSet::new(FIELDS, Identifier(&CAMERA_ENDED_CALLSITE)),
+    FieldSet::new(ATTRIBUTED, Identifier(&CAMERA_ENDED_CALLSITE)),
     Kind::EVENT,
 );
 
@@ -575,14 +576,16 @@ pub fn push_unavailable() {
     emit(&PUSH_UNAVAILABLE_META);
 }
 
-/// `INFO camera view started` (head and first part of a live camera view written).
-pub fn camera_view_started() {
-    emit(&CAMERA_STARTED_META);
+/// `INFO camera view started path=… credential=…` (head and first part of a live camera view
+/// written; attributed to the path class and passkey of the camera start, GitHub #591).
+pub fn camera_view_started(path: PathClass, credential_hash: &[u8; 32]) {
+    emit_attributed(&CAMERA_STARTED_META, path, credential_hash);
 }
 
-/// `INFO camera view ended` (once per view that showed pixels, when it ends).
-pub fn camera_view_ended() {
-    emit(&CAMERA_ENDED_META);
+/// `INFO camera view ended path=… credential=…` (once per view that showed pixels, when it
+/// ends; the same attribution as its `camera view started` line, GitHub #591).
+pub fn camera_view_ended(path: PathClass, credential_hash: &[u8; 32]) {
+    emit_attributed(&CAMERA_ENDED_META, path, credential_hash);
 }
 
 /// `WARN camera view refused` (a refused camera start or stream request; rate gated by the

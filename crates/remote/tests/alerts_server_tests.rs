@@ -393,7 +393,9 @@ fn key(source: &str, kind: &str) -> (String, String) {
     (source.to_string(), kind.to_string())
 }
 
-const VIEW_KEYS: [&str; 10] = [
+// Contract extension (owner decision 2026-12-10, GitHub #563 Q1 a): `acknowledged` lists the
+// acknowledged records of the last 24 h, with the record key set.
+const VIEW_KEYS: [&str; 11] = [
     "state",
     "reason",
     "epoch",
@@ -404,6 +406,7 @@ const VIEW_KEYS: [&str; 10] = [
     "last_source",
     "through",
     "history",
+    "acknowledged",
 ];
 const RECORD_KEYS: [&str; 7] = [
     "id",
@@ -428,6 +431,10 @@ fn assert_view_shape(v: &Value) {
         let keys: BTreeSet<&str> = r.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(keys, RECORD_KEYS.into_iter().collect(), "{r}");
     }
+    for r in v["acknowledged"].as_array().expect("acknowledged array") {
+        let keys: BTreeSet<&str> = r.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, RECORD_KEYS.into_iter().collect(), "{r}");
+    }
     assert_eq!(
         v["state"] == "unavailable",
         !v["reason"].is_null(),
@@ -447,6 +454,7 @@ fn disabled_view() -> Value {
         "last_source": null,
         "through": 0,
         "history": [],
+        "acknowledged": [],
     })
 }
 
@@ -2585,4 +2593,79 @@ async fn test_rja10_non_canonical_locker_path_matches_resolved_exe() {
             .collect();
         assert_eq!(counts(&v), expected, "{kind}: {v}");
     }
+}
+
+/// GitHub #563 (PINT-02, owner decision 2026-12-10 Q1 a, Q2 a): an acknowledgement sent with a
+/// Funnel session cookie alone (no passkey assertion) can no longer erase the evidence. The
+/// acknowledged records leave `history` and the counts but stay listed in `acknowledged` in
+/// the `200` view, in `GET /api/alerts` (tailnet and Funnel), and after a restart (the
+/// covered replays are rebuilt as acknowledged); the file marker is unchanged.
+#[tokio::test(start_paused = true)]
+async fn test_rmc_alerts_ack_keeps_acknowledged_entries_visible() {
+    let env = Env::new();
+    let j = ScriptedJournal::new();
+    let h = start_alerts(&env, &j, AlertOptions::enabled().socket("k1.sock")).await;
+    until_active(&h, &j).await;
+    let t = now_us(&h);
+    let lines = [sudo_failure(t), polkit_failure(t + SECOND_US)];
+    for line in &lines {
+        j.push(line);
+    }
+    let v = view_settled(&h).await;
+    assert_eq!(through_of(&v), 2, "{v}");
+    let shown = v["history"].clone();
+    assert_eq!(shown.as_array().unwrap().len(), 2, "{v}");
+    assert_eq!(v["acknowledged"], json!([]), "{v}");
+
+    // Let the wall clock pass the newest attempt (the high water is bounded by now).
+    h.advance_ms(2000).await;
+    // A stolen Funnel session acknowledges everything it reads.
+    let s = h.session(IP_A).await;
+    let r = ack_via(&h, &s, &epoch_of(&v), "2").await;
+    assert_eq!(r.status, 200, "{}", r.result_or_body());
+    let acked = r.json();
+    assert_view_shape(&acked);
+    assert_eq!(acked["history"], json!([]), "{acked}");
+    assert_eq!(wrong_count(&acked), 0);
+    assert_eq!(
+        acked["acknowledged"], shown,
+        "the evidence stays visible: {acked}"
+    );
+    // The owner sees the same entries from the tailnet and from a Funnel session.
+    let tailnet = view_settled(&h).await;
+    assert_eq!(tailnet, acked);
+    let funnel = view_via(&h, &s).await;
+    assert_eq!(funnel["acknowledged"], shown);
+    h.advance_ms(3000).await;
+    assert_eq!(ack_marker(&env), t + SECOND_US);
+    h.shutdown().await.unwrap();
+    tokio::time::advance(ms(10_000)).await;
+
+    // Restart: the replayed attempts are covered by the marker; they are not unacknowledged
+    // again, but they are listed as acknowledged.
+    let j = ScriptedJournal::new();
+    let h = start_alerts(&env, &j, AlertOptions::enabled().socket("k2.sock")).await;
+    wait_follows(&h, &j, 1, 1000).await;
+    for line in &lines {
+        j.push(line);
+    }
+    let (v, _) = view_within(&h, 3 * JOURNAL_IDLE_TICK_MS, 250, |v| {
+        v["state"] == "active" && v["acknowledged"].as_array().is_some_and(|a| a.len() == 2)
+    })
+    .await;
+    assert_view_shape(&v);
+    assert_eq!(v["history"], json!([]), "{v}");
+    assert_eq!(wrong_count(&v), 0);
+    let acknowledged = v["acknowledged"].as_array().unwrap();
+    assert_eq!(acknowledged.len(), 2, "{v}");
+    assert_eq!(acknowledged[0]["source"], shown[0]["source"]);
+    assert_eq!(acknowledged[1]["source"], shown[1]["source"]);
+    assert_eq!(acknowledged[0]["first_unix_ms"], shown[0]["first_unix_ms"]);
+    assert_eq!(acknowledged[1]["first_unix_ms"], shown[1]["first_unix_ms"]);
+    h.advance_ms(3000).await;
+    assert_eq!(
+        ack_marker(&env),
+        t + SECOND_US,
+        "the file marker is unchanged"
+    );
 }

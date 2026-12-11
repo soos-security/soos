@@ -68,6 +68,7 @@ pub mod process_guard;
 pub mod push;
 pub mod ring;
 pub mod routes;
+pub mod self_origin;
 pub mod server;
 pub mod session;
 pub mod socket;
@@ -185,8 +186,14 @@ pub const FORWARDED_PROTO_HTTPS: &str = "https";
 pub const FUNNEL_HEADER: &str = "tailscale-funnel-request";
 /// The only accepted Funnel marker value.
 pub const FUNNEL_HEADER_VALUE: &str = "?1";
-/// `X-Forwarded-For` (lowercased name); read only by `identity::client_hint`.
+/// `X-Forwarded-For` (lowercased name); read only by `identity::client_hint` (Funnel rate
+/// buckets) and `self_origin::forwarded_source` (tailnet self-origin refusal, GitHub #601).
 pub const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
+/// Lifetime of the cached list of the host's own addresses (GitHub #601, review caveat
+/// G201-01): an address added to an interface is refused at most this long after it appears.
+pub const SELF_ADDRESS_CACHE_MS: u64 = 1000;
+/// Most interface addresses accepted from one enumeration; more fails closed (GitHub #601).
+pub const MAX_SELF_ADDRESSES: usize = 1024;
 /// Largest request body on a body route.
 pub const MAX_AUTH_BODY_BYTES: usize = 8192;
 /// Most entries accepted in the registration `transports` field (WebAuthn defines six).
@@ -260,6 +267,9 @@ pub const WEB_SESSION_EVICT_IDLE_MS: u64 = 60_000;
 /// Pending Funnel unlock challenges in total (each web session holds at most
 /// `MAX_PENDING_CHALLENGES` of them; review RWAN-01).
 pub const MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES: usize = MAX_PENDING_CHALLENGES * MAX_WEB_SESSIONS;
+/// Pending Funnel camera-view challenges in total (each web session holds at most
+/// `MAX_PENDING_CHALLENGES` of them; review RWAN-01, GitHub #614).
+pub const MAX_PENDING_FUNNEL_CAMERA_CHALLENGES: usize = MAX_PENDING_CHALLENGES * MAX_WEB_SESSIONS;
 /// Web session absolute lifetime (also the cookie `Max-Age`).
 pub const WEB_SESSION_ABSOLUTE_MS: u64 = 28_800_000;
 /// Session token length.
@@ -404,6 +414,12 @@ pub const MAX_PENDING_CHECKS: usize = 16;
 pub const MAX_RECENT_FAILURES: usize = 16;
 /// Alert records kept in memory; the oldest is evicted.
 pub const MAX_ALERT_HISTORY: usize = 32;
+/// Acknowledged alert records kept visible in the `acknowledged` list; the oldest is evicted
+/// (GitHub #563, owner decision 2026-12-10).
+pub const MAX_ACKNOWLEDGED_ALERTS: usize = 32;
+/// An acknowledged record stays listed this long after its newest attempt (s); equal to
+/// `HISTORY_REBUILD_WINDOW_S`, so a restart rebuilds the same window (GitHub #563).
+pub const ACKNOWLEDGED_ALERTS_RETENTION_S: u64 = HISTORY_REBUILD_WINDOW_S;
 /// Attempts of the same class, account, kind and acknowledgement state within this window
 /// join one record (µs).
 pub const ALERT_COALESCE_WINDOW_US: u64 = 60_000_000;

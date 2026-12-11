@@ -46,6 +46,7 @@ use soos_remote::alerts::{
     Attempt, AttemptKind, BookError, Correlator, LockScreenCoverage, Recorded, UnavailableReason,
 };
 use soos_remote::journal::{AccountClass, HelperSide, Signal, SourceClass};
+use soos_remote::{ACKNOWLEDGED_ALERTS_RETENTION_S, MAX_ACKNOWLEDGED_ALERTS};
 use soos_remote::{
     ACTION_ALERTS_ACK, ALERTS_ACK_FILE_NAME, ALERTS_EPOCH_HEADER, ALERTS_EPOCH_HEX_LEN,
     ALERTS_MARKER_FLUSH_MIN_INTERVAL_MS, ALERTS_THROUGH_HEADER, ALERT_COALESCE_WINDOW_US,
@@ -1152,6 +1153,9 @@ fn test_rmc_alerts_view_json_shape() {
         "last_source",
         "through",
         "history",
+        // Contract extension (owner decision 2026-12-10, GitHub #563 Q1 a): the acknowledged
+        // records of the last 24 h are listed separately.
+        "acknowledged",
     ]);
     let record_keys = set(&[
         "id",
@@ -1299,6 +1303,7 @@ fn test_rmc_alerts_view_json_shape() {
         last_source: None,
         through: 0,
         history: Vec::new(),
+        acknowledged: Vec::new(),
     };
     assert_eq!(
         serde_json::to_value(&disabled).unwrap(),
@@ -1313,6 +1318,7 @@ fn test_rmc_alerts_view_json_shape() {
             "last_source": null,
             "through": 0,
             "history": [],
+            "acknowledged": [],
         })
     );
     // An unavailable view carries its reason.
@@ -1478,4 +1484,171 @@ fn test_rmc_alerts_signal_and_attempt_are_plain_values() {
     assert_copy::<Signal>();
     assert_copy::<Attempt>();
     assert_copy::<AlertsEpoch>();
+}
+
+// ---------------------------------------------------------------------------------------
+// GitHub #563 (PINT-02, owner decision 2026-12-10 Q1 a, Q2 a): acknowledging hides the
+// records from the unacknowledged history but keeps them visible as acknowledged for 24 h
+// ---------------------------------------------------------------------------------------
+
+/// The retention window and the bound of the acknowledged list.
+#[test]
+fn test_rmc_alerts_acknowledged_constants() {
+    assert_eq!(ACKNOWLEDGED_ALERTS_RETENTION_S, 86_400);
+    assert_eq!(
+        ACKNOWLEDGED_ALERTS_RETENTION_S, HISTORY_REBUILD_WINDOW_S,
+        "a restart rebuilds exactly the retained window from the journal"
+    );
+    assert_eq!(MAX_ACKNOWLEDGED_ALERTS, 32);
+}
+
+/// Every acknowledgement (one rule for the tailnet and a Funnel session) moves the covered
+/// records to the acknowledged list, newest first, unchanged; the unacknowledged history,
+/// counts and marker behave as before.
+#[test]
+fn test_rmc_alerts_book_acknowledge_keeps_records_as_acknowledged() {
+    let mut b = book();
+    b.record(wrong(C::Sudo, T)).unwrap(); // seq 1, record 1
+    b.record(wrong(C::Sudo, T + S)).unwrap(); // seq 2, coalesces into record 1
+    b.record(attempt(C::Login, A::Owner, K::LockedOut, T + 2 * S))
+        .unwrap(); // seq 3, record 3
+    let before = view(&b);
+    assert!(before.acknowledged.is_empty(), "{before:?}");
+    let record1 = before.history[1].clone();
+    let record3 = before.history[0].clone();
+
+    // Refused acknowledgements move nothing.
+    assert_eq!(b.acknowledge(epoch(), 4), Err(BookError::BeyondNewest));
+    assert_eq!(
+        b.acknowledge(AlertsEpoch::from_u64(7), 1),
+        Err(BookError::StaleView)
+    );
+    assert_eq!(view(&b), before);
+
+    b.acknowledge(epoch(), 2).unwrap();
+    let v = view(&b);
+    assert_eq!(v.history, vec![record3.clone()], "{v:?}");
+    assert_eq!(v.acknowledged, vec![record1.clone()], "{v:?}");
+    assert_eq!(
+        v.unacknowledged_wrong_password, 0,
+        "acknowledged are not counted"
+    );
+    assert_eq!(v.unacknowledged_locked_out, 1);
+    assert_eq!(
+        b.marker(None),
+        T + S,
+        "the marker ignores the acknowledged list"
+    );
+
+    b.acknowledge(epoch(), 3).unwrap();
+    let v = view(&b);
+    assert!(v.history.is_empty(), "{v:?}");
+    assert_eq!(v.acknowledged, vec![record3, record1], "newest first");
+    assert_eq!(v.unacknowledged_locked_out, 0);
+    assert_eq!(
+        v.last_unix_ms, None,
+        "the summary covers unacknowledged records only"
+    );
+    assert_eq!(b.marker(None), T + 2 * S);
+    // Re-acknowledging never duplicates a record.
+    b.acknowledge(epoch(), 3).unwrap();
+    assert_eq!(view(&b).acknowledged.len(), 2);
+
+    // A new attempt never joins an acknowledged record, even within 60 s.
+    b.record(attempt(C::Login, A::Owner, K::LockedOut, T + 3 * S))
+        .unwrap();
+    let v = view(&b);
+    assert_eq!(v.history.len(), 1);
+    assert_eq!(v.history[0].id, 4);
+    assert_eq!(v.acknowledged.len(), 2);
+
+    // The serialized acknowledged records have the record key set (no hidden field).
+    let json = serde_json::to_value(&v).unwrap();
+    let record_keys = set(&[
+        "id",
+        "first_unix_ms",
+        "last_unix_ms",
+        "source",
+        "account",
+        "kind",
+        "count",
+    ]);
+    for r in json["acknowledged"].as_array().unwrap() {
+        assert_eq!(keys(r), record_keys, "{r}");
+    }
+}
+
+/// The acknowledged list keeps a record for `ACKNOWLEDGED_ALERTS_RETENTION_S` after its
+/// newest attempt, then drops it; the oldest records go first past `MAX_ACKNOWLEDGED_ALERTS`.
+#[test]
+fn test_rmc_alerts_book_acknowledged_retention_and_bound() {
+    let retention = ACKNOWLEDGED_ALERTS_RETENTION_S * S;
+    let mut b = book();
+    b.record(wrong(C::Sudo, T)).unwrap(); // record 1
+    b.record(wrong(C::Login, T + 120 * S)).unwrap(); // record 2
+    let through = view(&b).through;
+    b.acknowledge(epoch(), through).unwrap();
+    assert_eq!(view(&b).acknowledged.len(), 2);
+
+    b.expire_acknowledged(T + retention);
+    assert_eq!(view(&b).acknowledged.len(), 2, "kept at exactly 24 h");
+    b.expire_acknowledged(T + retention + 1);
+    let v = view(&b);
+    assert_eq!(v.acknowledged.len(), 1, "{v:?}");
+    assert_eq!(v.acknowledged[0].source, C::Login);
+    // A clock step backwards never resurrects or drops anything.
+    b.expire_acknowledged(T);
+    assert_eq!(view(&b).acknowledged.len(), 1);
+    b.expire_acknowledged(T + 120 * S + retention + 1);
+    assert!(view(&b).acknowledged.is_empty());
+
+    // Bound: acknowledging more records than the list holds keeps the newest ones.
+    let mut b = book();
+    let total = MAX_ACKNOWLEDGED_ALERTS as u64 + 5;
+    for i in 0..total {
+        b.record(wrong(C::Sudo, T + i * 120 * S)).unwrap();
+        let through = view(&b).through;
+        b.acknowledge(epoch(), through).unwrap();
+    }
+    let v = view(&b);
+    assert_eq!(v.acknowledged.len(), MAX_ACKNOWLEDGED_ALERTS);
+    assert_eq!(v.acknowledged[0].id, total, "newest first");
+    assert_eq!(
+        v.acknowledged.last().unwrap().id,
+        total - MAX_ACKNOWLEDGED_ALERTS as u64 + 1,
+        "the oldest are evicted"
+    );
+}
+
+/// After a restart, a replayed attempt covered by the loaded marker is still discarded from
+/// the unacknowledged history (rule R) but listed as acknowledged, so an acknowledgement made
+/// before the restart stays visible for the retention window.
+#[test]
+fn test_rmc_alerts_book_covered_replay_is_listed_as_acknowledged() {
+    let marker = T + 50 * S;
+    let started = T + 100 * S;
+    let mut b = AlertBook::new(marker, epoch(), started);
+    assert_eq!(b.record(wrong(C::Sudo, T)), Ok(Recorded::Discarded));
+    assert_eq!(b.record(wrong(C::Sudo, T + S)), Ok(Recorded::Discarded));
+    assert_eq!(
+        b.record(attempt(C::Login, A::Root, K::LockedOut, T + 2 * S)),
+        Ok(Recorded::Discarded)
+    );
+    assert_eq!(b.record(wrong(C::Other, marker + 1)), Ok(Recorded::Kept));
+    let v = view(&b);
+    assert_eq!(v.history.len(), 1, "{v:?}");
+    assert_eq!(v.history[0].source, C::Other);
+    assert_eq!(v.unacknowledged_wrong_password, 1);
+    assert_eq!(v.through, 4, "discarded replays consume a seq");
+    // The two sudo replays coalesce like live records; newest first.
+    assert_eq!(v.acknowledged.len(), 2, "{v:?}");
+    assert_eq!(v.acknowledged[0].kind, K::LockedOut);
+    assert_eq!(v.acknowledged[0].account, A::Root);
+    assert_eq!(v.acknowledged[1].source, C::Sudo);
+    assert_eq!(v.acknowledged[1].count, 2);
+    assert_eq!(v.acknowledged[1].id, 1);
+    assert_eq!(v.acknowledged[1].first_unix_ms, T / 1000);
+    assert_eq!(v.acknowledged[1].last_unix_ms, (T + S) / 1000);
+    // The marker is unchanged by the acknowledged list.
+    assert_eq!(b.marker(None), T + 50 * S);
 }

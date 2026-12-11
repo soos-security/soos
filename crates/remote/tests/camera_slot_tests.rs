@@ -23,7 +23,9 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use soos_remote::camera_slot::{SlotError, SlotPhase, ViewOwner, ViewSlot, ViewToken};
+use soos_remote::camera_slot::{
+    SlotError, SlotPhase, ViewAttribution, ViewOwner, ViewSlot, ViewToken,
+};
 use soos_remote::identity::PathClass;
 use soos_remote::{CAMERA_VIEW_TOKEN_B64_LEN, CAMERA_VIEW_TOKEN_BYTES, CAMERA_VIEW_TOKEN_TTL_MS};
 
@@ -59,6 +61,15 @@ fn funnel(session: u8) -> ViewOwner {
     }
 }
 
+/// The attribution of a reservation (GitHub #591): the path class and the credential hash of
+/// the passkey that authorized the view.
+fn attribution() -> ViewAttribution {
+    ViewAttribution {
+        class: PathClass::Tailnet,
+        credential_hash: [0x5A; 32],
+    }
+}
+
 fn phase(slot: &ViewSlot, now: Instant) -> SlotPhase {
     slot.phase(now)
 }
@@ -77,7 +88,7 @@ fn test_rlc_slot_reserve_begin_stream_end_cycle() {
     assert_eq!(slot.phase(t0), SlotPhase::Idle);
     assert_eq!(slot.check(t0), Ok(()));
 
-    slot.reserve(t0, tailnet(), token(1))
+    slot.reserve(t0, tailnet(), token(1), attribution())
         .expect("idle slot reserves");
     assert_eq!(phase(&slot, t0), SlotPhase::Pending);
 
@@ -99,7 +110,7 @@ fn test_rlc_slot_reserve_begin_stream_end_cycle() {
     assert_eq!(slot.check(t2), Ok(()), "no cooldown after a shown view");
 
     // A second cycle at the same instant gets a different view id.
-    slot.reserve(t2, tailnet(), token(2))
+    slot.reserve(t2, tailnet(), token(2), attribution())
         .expect("immediate reserve after a view ended");
     let second = slot.begin(t2, tailnet(), &token(2), MAX_VIEW).unwrap();
     assert_ne!(second.view, ticket.view, "view ids are never reused");
@@ -115,14 +126,21 @@ fn test_rlc_slot_reserve_begin_stream_end_cycle() {
 fn test_rlc_slot_single_global_view() {
     let t0 = Instant::now();
     let mut slot = ViewSlot::new();
-    slot.reserve(t0, tailnet(), token(1)).unwrap();
+    slot.reserve(t0, tailnet(), token(1), attribution())
+        .unwrap();
     for owner in [tailnet(), funnel(7)] {
         assert_eq!(slot.check(t0), Err(SlotError::Busy), "pending");
-        assert_eq!(slot.reserve(t0, owner, token(9)), Err(SlotError::Busy));
+        assert_eq!(
+            slot.reserve(t0, owner, token(9), attribution()),
+            Err(SlotError::Busy)
+        );
     }
     let ticket = slot.begin(t0, tailnet(), &token(1), MAX_VIEW).unwrap();
     assert_eq!(slot.check(t0), Err(SlotError::Busy), "starting");
-    assert_eq!(slot.reserve(t0, funnel(7), token(9)), Err(SlotError::Busy));
+    assert_eq!(
+        slot.reserve(t0, funnel(7), token(9), attribution()),
+        Err(SlotError::Busy)
+    );
     slot.mark_streaming(ticket.view);
     assert_eq!(
         slot.check(t0 + ms(60_000)),
@@ -130,7 +148,7 @@ fn test_rlc_slot_single_global_view() {
         "streaming"
     );
     assert_eq!(
-        slot.reserve(t0 + ms(60_000), tailnet(), token(9)),
+        slot.reserve(t0 + ms(60_000), tailnet(), token(9), attribution()),
         Err(SlotError::Busy)
     );
     // The busy reservation never replaced the running view.
@@ -148,7 +166,8 @@ fn test_rlc_slot_single_global_view() {
 fn test_rlc_slot_token_single_use_and_ttl() {
     let t0 = Instant::now();
     let mut slot = ViewSlot::new();
-    slot.reserve(t0, tailnet(), token(1)).unwrap();
+    slot.reserve(t0, tailnet(), token(1), attribution())
+        .unwrap();
     let ticket = slot
         .begin(
             t0 + ms(CAMERA_VIEW_TOKEN_TTL_MS - 1),
@@ -167,7 +186,8 @@ fn test_rlc_slot_token_single_use_and_ttl() {
 
     // Expiry: `begin` at exactly `expires` is rejected and the slot is Idle.
     let t1 = t0 + ms(100_000);
-    slot.reserve(t1, tailnet(), token(2)).unwrap();
+    slot.reserve(t1, tailnet(), token(2), attribution())
+        .unwrap();
     let at_expiry = t1 + ms(CAMERA_VIEW_TOKEN_TTL_MS);
     assert_eq!(
         slot.begin(at_expiry, tailnet(), &token(2), MAX_VIEW),
@@ -177,10 +197,11 @@ fn test_rlc_slot_token_single_use_and_ttl() {
     assert_eq!(slot.check(at_expiry), Ok(()));
     // The expired reservation also frees the slot for `check`/`reserve` without a `begin`.
     let t2 = t1 + ms(200_000);
-    slot.reserve(t2, tailnet(), token(3)).unwrap();
+    slot.reserve(t2, tailnet(), token(3), attribution())
+        .unwrap();
     let later = t2 + ms(CAMERA_VIEW_TOKEN_TTL_MS);
     assert_eq!(slot.check(later), Ok(()));
-    slot.reserve(later, tailnet(), token(4))
+    slot.reserve(later, tailnet(), token(4), attribution())
         .expect("expired pending is purged");
     assert_eq!(
         slot.begin(later, tailnet(), &token(3), MAX_VIEW),
@@ -208,7 +229,8 @@ fn test_rlc_slot_token_bound_to_owner() {
 
     // Funnel owner, session A.
     let mut slot = ViewSlot::new();
-    slot.reserve(t0, funnel(0xAA), token(1)).unwrap();
+    slot.reserve(t0, funnel(0xAA), token(1), attribution())
+        .unwrap();
     for (owner, presented) in [
         (tailnet(), token(1)),
         (funnel(0xBB), token(1)),
@@ -236,7 +258,8 @@ fn test_rlc_slot_token_bound_to_owner() {
 
     // Tailnet owner: a Funnel request with the right token is rejected.
     let mut slot = ViewSlot::new();
-    slot.reserve(t0, tailnet(), token(3)).unwrap();
+    slot.reserve(t0, tailnet(), token(3), attribution())
+        .unwrap();
     assert_eq!(
         slot.begin(t0, funnel(0xAA), &token(3), MAX_VIEW),
         Err(SlotError::TokenRejected)
@@ -256,7 +279,8 @@ fn test_rlc_slot_token_bound_to_owner() {
 fn test_rlc_slot_no_cooldown_after_any_view() {
     let t0 = Instant::now();
     let mut slot = ViewSlot::new();
-    slot.reserve(t0, tailnet(), token(1)).unwrap();
+    slot.reserve(t0, tailnet(), token(1), attribution())
+        .unwrap();
     let ticket = slot.begin(t0, tailnet(), &token(1), MAX_VIEW).unwrap();
     slot.mark_streaming(ticket.view);
 
@@ -269,7 +293,7 @@ fn test_rlc_slot_no_cooldown_after_any_view() {
     slot.end(ticket.view);
     assert_eq!(slot.phase(t1), SlotPhase::Idle);
     assert_eq!(slot.check(t1), Ok(()));
-    slot.reserve(t1, tailnet(), token(2))
+    slot.reserve(t1, tailnet(), token(2), attribution())
         .expect("immediate reserve after a shown view");
     let again = slot.begin(t1, tailnet(), &token(2), MAX_VIEW).unwrap();
     assert_ne!(again.view, ticket.view);
@@ -279,11 +303,12 @@ fn test_rlc_slot_no_cooldown_after_any_view() {
     assert_eq!(slot.check(t1), Ok(()), "a stopped view leaves no cooldown");
 
     // A view that never showed pixels (first frame failed): no cooldown either.
-    slot.reserve(t1, tailnet(), token(3)).unwrap();
+    slot.reserve(t1, tailnet(), token(3), attribution())
+        .unwrap();
     let failed = slot.begin(t1, tailnet(), &token(3), MAX_VIEW).unwrap();
     slot.end(failed.view);
     assert_eq!(slot.phase(t1), SlotPhase::Idle);
-    slot.reserve(t1, tailnet(), token(4))
+    slot.reserve(t1, tailnet(), token(4), attribution())
         .expect("immediate reserve after an unshown view");
 
     // A second `end` of an already ended view is a no-op as well.
@@ -322,7 +347,8 @@ fn test_rlc_slot_stop() {
     let mut slot = ViewSlot::new();
     assert!(!slot.stop(), "nothing to stop");
 
-    slot.reserve(t0, tailnet(), token(1)).unwrap();
+    slot.reserve(t0, tailnet(), token(1), attribution())
+        .unwrap();
     assert!(slot.stop());
     assert_eq!(slot.phase(t0), SlotPhase::Idle);
     assert_eq!(slot.check(t0), Ok(()));
@@ -333,7 +359,8 @@ fn test_rlc_slot_stop() {
     );
 
     // Stop during Starting: durable across mark_streaming.
-    slot.reserve(t0, tailnet(), token(2)).unwrap();
+    slot.reserve(t0, tailnet(), token(2), attribution())
+        .unwrap();
     let ticket = slot.begin(t0, tailnet(), &token(2), MAX_VIEW).unwrap();
     assert!(!slot.stop_requested(ticket.view));
     assert!(slot.stop());
@@ -362,7 +389,8 @@ fn test_rlc_slot_stop() {
 
     // Stop during Streaming without an earlier stop, right after the previous view (M13).
     let t1 = t0;
-    slot.reserve(t1, tailnet(), token(3)).unwrap();
+    slot.reserve(t1, tailnet(), token(3), attribution())
+        .unwrap();
     let ticket = slot.begin(t1, tailnet(), &token(3), MAX_VIEW).unwrap();
     slot.mark_streaming(ticket.view);
     assert!(!slot.stop_requested(ticket.view));
@@ -447,4 +475,35 @@ fn test_rlc_view_token_format_and_redaction() {
         "no session byte (0x5A = 90) in {debug}"
     );
     assert!(!debug.to_ascii_lowercase().contains("5a"), "{debug}");
+}
+
+// ---------------------------------------------------------------------------------------
+// RCAT4 — attribution of a view (GitHub #591)
+// ---------------------------------------------------------------------------------------
+
+/// RCAT4 (GitHub #591, owner decision Q4): the ticket of a started view carries the path class
+/// and credential hash of its reservation, so `camera view started` and `ended` name the
+/// passkey that authorized it; the attribution prints redacted.
+#[test]
+fn test_rcat_ticket_carries_the_reservation_attribution() {
+    let t0 = Instant::now();
+    let mut slot = ViewSlot::new();
+    let funnel_passkey = ViewAttribution {
+        class: PathClass::Funnel,
+        credential_hash: [0xC3; 32],
+    };
+    slot.reserve(t0, funnel(0x11), token(1), funnel_passkey)
+        .unwrap();
+    let ticket = slot
+        .begin(t0, funnel(0x11), &token(1), MAX_VIEW)
+        .expect("token accepted");
+    assert_eq!(ticket.attribution, funnel_passkey);
+    let printed = format!("{funnel_passkey:?}");
+    assert!(printed.contains("<redacted>"), "{printed}");
+    assert!(!printed.to_lowercase().contains("c3"), "{printed}");
+    assert!(!printed.contains("195"), "{printed}");
+    assert!(
+        format!("{ticket:?}").contains(&printed),
+        "the ticket prints the redacted attribution"
+    );
 }

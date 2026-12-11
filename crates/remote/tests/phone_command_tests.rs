@@ -428,3 +428,139 @@ fn test_atw6_each_phone_run_issues_a_fresh_code() {
     );
     assert_ne!(first.stdout, second.stdout);
 }
+
+// ---------------------------------------------------------------------------------------
+// The paths the binary acted on (GitHub #533, G204-01; ADR 2026-12-11 "Remote Companion
+// Configuration Path Pinned in the User Unit"; matrix CPP6-CPP7). These process tests share the
+// fixture above: one test binary for the CLI of soos-remote.
+// ---------------------------------------------------------------------------------------
+
+fn run_cli(fixture: &Fixture, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_soos-remote"))
+        .arg("--config")
+        .arg(&fixture.config)
+        .args(args)
+        .env_clear()
+        .env("HOME", fixture.dir.path())
+        .env("XDG_RUNTIME_DIR", fixture.dir.path())
+        .output()
+        .unwrap()
+}
+
+fn store_path(fixture: &Fixture) -> PathBuf {
+    fixture.dir.path().join(soos_remote::CREDENTIALS_FILE_NAME)
+}
+
+/// CPP6: without a passkey store `passkeys list` names the configuration and the store path it
+/// looked at and says the store was not found, never "No passkey registered."; it still exits 0
+/// (setup validates a fresh configuration with it).
+#[test]
+fn test_cpp6_passkeys_list_names_a_missing_store() {
+    if is_root() {
+        return;
+    }
+    let fixture = fixture(Some(RP_ID));
+    let output = run_cli(&fixture, &["passkeys", "list"]);
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let config_line = format!("Configuration: {}", fixture.config.display());
+    let missing_line = format!(
+        "Passkey store not found at {}.",
+        store_path(&fixture).display()
+    );
+    assert!(stdout.lines().any(|l| l == config_line), "{stdout:?}");
+    assert!(stdout.lines().any(|l| l == missing_line), "{stdout:?}");
+    assert!(!stdout.contains("No passkey registered."), "{stdout:?}");
+}
+
+/// CPP6: with an existing store `passkeys list` names the store it read, then lists it (here an
+/// empty store: "No passkey registered.").
+#[test]
+fn test_cpp6_passkeys_list_names_an_existing_store() {
+    if is_root() {
+        return;
+    }
+    let fixture = fixture(Some(RP_ID));
+    let mut store = soos_remote::credentials::CredentialStore::new(store_path(&fixture), own_uid());
+    store
+        .update(&scripted_random(), |_| {
+            Ok((
+                soos_remote::credentials::PasskeyFile {
+                    user_handle: [7u8; soos_remote::USER_HANDLE_BYTES],
+                    passkeys: Vec::new(),
+                },
+                (),
+            ))
+        })
+        .unwrap();
+    let output = run_cli(&fixture, &["passkeys", "list"]);
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(
+        lines,
+        vec![
+            format!("Configuration: {}", fixture.config.display()).as_str(),
+            format!("Passkey store: {}", store_path(&fixture).display()).as_str(),
+            "No passkey registered.",
+        ],
+        "{stdout:?}"
+    );
+}
+
+/// CPP7: the service logs, at start-up and before anything else it does, the configuration it
+/// loaded and the passkey store it uses (one `info` line), so `journalctl --user -u soos-remote`
+/// shows which file is in effect.
+#[test]
+fn test_cpp7_service_logs_the_loaded_paths_at_start_up() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    if is_root() {
+        return;
+    }
+    let fixture = fixture(Some(RP_ID));
+    fs::create_dir_all(&fixture.socket_dir).unwrap();
+    fs::set_permissions(&fixture.socket_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_soos-remote"))
+        .arg("--config")
+        .arg(&fixture.config)
+        .env_clear()
+        .env("HOME", fixture.dir.path())
+        .env("XDG_RUNTIME_DIR", fixture.dir.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let wanted_config = fixture.config.display().to_string();
+    let wanted_store = store_path(&fixture).display().to_string();
+    let mut seen = Vec::new();
+    let mut found = false;
+    while let Ok(line) = rx.recv_timeout(Duration::from_secs(60)) {
+        if line.contains("configuration loaded")
+            && line.contains(&wanted_config)
+            && line.contains(&wanted_store)
+        {
+            found = true;
+            break;
+        }
+        seen.push(line);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = reader.join();
+    assert!(found, "no start-up line with both paths in {seen:?}");
+}

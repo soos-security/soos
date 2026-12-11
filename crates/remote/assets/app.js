@@ -315,6 +315,18 @@ offlineSection.appendChild(offlineHistory);
 pushSection.parentNode.insertBefore(offlineSection, pushSection);
 setText(offlineTitle, "Offline history");
 
+// The "Acknowledged in the last 24 hours" list, built at run time before the Acknowledge
+// button (no markup id; GitHub #563).
+const alertsAcknowledgedTitle = document.createElement("p");
+alertsAcknowledgedTitle.className = "detail";
+alertsAcknowledgedTitle.hidden = true;
+const alertsAcknowledged = document.createElement("ul");
+alertsAcknowledged.className = "alerts-history alerts-acknowledged table";
+alertsAcknowledged.hidden = true;
+alertsAckButton.parentNode.insertBefore(alertsAcknowledgedTitle, alertsAckButton);
+alertsAckButton.parentNode.insertBefore(alertsAcknowledged, alertsAckButton);
+setText(alertsAcknowledgedTitle, "Acknowledged in the last 24 hours");
+
 let source = null;
 let statusPoll = null;
 let latest = null;
@@ -865,8 +877,22 @@ function renderAlerts(view) {
   while (alertsHistory.firstChild) {
     alertsHistory.removeChild(alertsHistory.firstChild);
   }
-  const history = Array.isArray(view.history) ? view.history.slice(0, ALERTS_HISTORY_SHOWN) : [];
-  history.forEach(function (record) {
+  appendAlertItems(alertsHistory, view.history);
+  // Acknowledged entries stay listed for 24 h (GitHub #563): an acknowledgement sent with a
+  // stolen session cannot hide the attempts from the owner.
+  while (alertsAcknowledged.firstChild) {
+    alertsAcknowledged.removeChild(alertsAcknowledged.firstChild);
+  }
+  const acknowledgedShown = appendAlertItems(alertsAcknowledged, view.acknowledged);
+  alertsAcknowledgedTitle.hidden = acknowledgedShown === 0;
+  alertsAcknowledged.hidden = acknowledgedShown === 0;
+  alertsAckButton.hidden = !(wrong > 0 || lockedOut > 0) || typeof view.epoch !== "string";
+}
+
+/** Appends one item per record (newest first) to the empty `list`; returns how many. */
+function appendAlertItems(list, records) {
+  const shown = Array.isArray(records) ? records.slice(0, ALERTS_HISTORY_SHOWN) : [];
+  shown.forEach(function (record) {
     const item = document.createElement("li");
     const count = typeof record.count === "number" ? record.count : 0;
     const what =
@@ -883,9 +909,9 @@ function renderAlerts(view) {
         ", " +
         what
     );
-    alertsHistory.appendChild(item);
+    list.appendChild(item);
   });
-  alertsAckButton.hidden = !(wrong > 0 || lockedOut > 0) || typeof view.epoch !== "string";
+  return shown.length;
 }
 
 function fetchAlerts() {

@@ -93,21 +93,31 @@ Hardening"): run Tailscale 1.102.4 or later on this PC, for `tailscale serve` as
 strips the headers, and it can lag behind an upgraded client until it is restarted). The service
 cannot detect the proxy version.
 
-**Known gap: other local accounts (review finding RIDN-01, open issue #601).** Reason 2 protects
-the socket, not the proxy in front of it. When `tailscaled` runs in its default kernel (TUN)
-mode, `tailscale serve` (and `tailscale funnel`) also listens on this PC's
-own Tailscale addresses, port 443, for connections opened on the PC itself, and stamps them with the
-identity of the PC's owner: the login `scripts/setup.sh` writes into `allowed_logins`. Any other
-local account, a service running under its own uid, a host-network container or a compromised
-push sender can therefore reach every route the tailnet identity alone opens: status, battery
-and offline history, the failed-password alerts and their acknowledgement, the notification
-devices, remote lock and camera stop. Unlock, the camera view and passkey registration still
-need a passkey assertion (and, for registration, an enrollment code). Both candidate fixes (refuse
-requests whose `X-Forwarded-For` is one of this PC's own addresses, or require a passkey session
-on the tailnet path too) change pinned contracts of the companion and wait for an owner decision.
-Until then, do not expose the companion with `tailscale serve` or `tailscale funnel` on a PC that
-other people or untrusted services log in to, and check `soos-remote push list` whenever in
-doubt. A `tailscaled` started with `--tun=userspace-networking` has no such local listener.
+**Known gap: other local accounts (review finding RIDN-01, #601), refused since 2026-12-11.**
+Reason 2 protects the socket, not the proxy in front of it. When `tailscaled` runs in its
+default kernel (TUN) mode, `tailscale serve` (and `tailscale funnel`) also listens on this PC's
+own Tailscale addresses, port 443, for connections opened on the PC itself, and stamps them with
+the identity of the PC's owner: the login `scripts/setup.sh` writes into `allowed_logins`.
+Before the fix any other local account, a service running under its own uid, a host-network
+container or a compromised push sender could therefore reach every route the tailnet identity
+alone opens: status, battery and offline history, the failed-password alerts and their
+acknowledgement, the notification devices, remote lock and camera stop (unlock, the camera view
+and passkey registration always needed a passkey assertion and, for registration, an
+enrollment code). `tailscale serve` sets `X-Forwarded-For` to the source address of the
+connection it proxies, and a connection opened on the PC itself comes from one of the PC's own
+addresses. `soos-remote` now refuses, on every route and before anything else, a tailnet request
+whose `X-Forwarded-For` is a loopback or unspecified address or one of the addresses of this
+PC's interfaces (IPv4 and IPv6, Tailscale, LAN and container bridges alike): `403 forbidden`.
+The interface list is read at request time with `getifaddrs` and kept for at most one second
+(`SELF_ADDRESS_CACHE_MS`), so a renumbered node or a new address is covered without any list
+written by setup; when the list cannot be read (or holds more than `MAX_SELF_ADDRESSES`
+entries) a forwarded tailnet request is `503 unavailable` (fail closed). A repeated or malformed
+`X-Forwarded-For` on the tailnet path is `403`. A request without the header is a direct client
+of the `0600` socket, that is the owner, and is served as before. `X-Forwarded-For` still never
+grants anything: it only refuses. The second remedy of the review, a web session on the
+state-changing tailnet routes, changes the one-tap tailnet contracts and is tracked by #751.
+Keep checking `soos-remote push list` whenever in doubt. A `tailscaled` started with
+`--tun=userspace-networking` has no such local listener.
 
 Consequences:
 
@@ -161,7 +171,9 @@ Consequences:
   | `remote unlock refused` | `warn` | `path` | a counted unlock refusal (`passkey_rejected`, `bad_request`) or a lockout `429`; at most one line per 5 s |
   | `remote unlock locked out` | `warn` | `path` | the failure that started an unlock lockout (once per lockout) |
   | `remote lock requested` | `info` | `path` | right before logind `LockSession` |
-  | `camera view authorized` | `info` | `path`, `credential` | an accepted camera-start assertion (`camera view started` stays field-less) |
+  | `camera view authorized` | `info` | `path`, `credential` | an accepted camera-start assertion |
+  | `camera view started` | `info` | `path`, `credential` | the first frame of a view was written (the path and passkey of its camera start; GitHub #591) |
+  | `camera view ended` | `info` | `path`, `credential` | a view that showed pixels ended (the same attribution as its `started` line) |
   | `passkey set changed` | `warn` | `added`, `removed` | the stored passkeys changed (section 8, "Passkey changes are reported") |
 
   The service's log filter is fixed in code at `info` and never reads `RUST_LOG`, so a
@@ -390,15 +402,26 @@ Rules on the Funnel path (requests carrying `Tailscale-Funnel-Request: ?1`):
   (`MAX_ANONYMOUS_FUNNEL_CONNECTIONS_PER_HINT`), 2 anonymous request bodies, 2 Funnel event
   streams (`MAX_FUNNEL_SSE_STREAMS`, a cap of their own: they never take one of the 4 tailnet
   streams); a refused request is `503 busy` and never counts as a failure;
+- malformed register bodies have a register bucket of their own: on the tailnet, a malformed
+  `POST /api/auth/register/options` or `/api/auth/register/verify` body counts on the caller's
+  register bucket (5 per 5 minutes), which refuses only that login's register routes with
+  `429 rate_limited`; it never locks the owner's unlock or camera view (owner decision on #584).
+  The register routes still honour the caller's unlock lockout. Accepted residuals (#584): devices
+  that share one login share its keys and pools until a trustworthy per-node signal exists (#601);
+  three wrong enrollment codes from any allowed login remove the shared code file (fail-closed: the
+  owner issues a new code); there is no local command to reset the limiter (it ends with its
+  window);
 - a response to a caller without a session releases its Funnel and anonymous slots as soon as it
   is written and closes within 100 ms, so one Internet client that never reads or closes its
   responses cannot keep the owner's sign-in out (review RHTTP-01, GitHub #600);
 - one web session cannot lock or exhaust another: the limiter key is per session and exists only
-  while that session does, and the Funnel unlock challenges are counted per session (at most 4
-  pending each, `MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES` = 16 in total; GitHub #607, review
-  RWAN-01, GitHub #614). The Funnel camera-view challenge pool is still shared (4 pending): a
-  stolen session cookie can keep it full and so delay the owner's camera view, never unlock or
-  watch;
+  while that session does, and the Funnel unlock and camera-view challenges are counted per
+  session (at most 4 pending each, `MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES` = 16 and
+  `MAX_PENDING_FUNNEL_CAMERA_CHALLENGES` = 16 in total, refused without eviction when full;
+  GitHub #607, review RWAN-01, GitHub #614). A stolen session cookie can fill only its own
+  share and so can no longer delay the owner's unlock or camera view; it still reads the status
+  and locks the PC until its session expires (8 h at most) or the passkey that opened it is
+  removed;
 - removing a passkey (`soos-remote passkeys remove N`) ends the sessions it opened at their next
   request or keep-alive;
 - **Sign out** also turns off this phone's notifications (review finding RWEB-02, #616): before
@@ -410,9 +433,14 @@ Rules on the Funnel path (requests carrying `Tailscale-Funnel-Request: ?1`):
   sign-in to keep receiving them. A phone that is already gone is removed on the PC with
   `soos-remote push remove N`.
 
-Passkey management on the PC: `soos-remote passkeys list` prints, per passkey, its number, its
-registration time, its backup state and an 8-hex fingerprint (never the credential id);
-`soos-remote passkeys remove N` removes one. The store is
+Passkey management on the PC: `soos-remote passkeys list` first names the files it read
+(`Configuration: <remote.toml>`, then `Passkey store: <path>`), then prints, per passkey, its
+number, its registration time, its backup state and an 8-hex fingerprint (never the credential
+id). Without a store it prints `Passkey store not found at <path>.` instead of
+"No passkey registered.": compare that path with the `credentials_path` of the `configuration
+loaded` line in `journalctl --user -u soos-remote` before concluding there is nothing to revoke
+(GitHub #533). `soos-remote passkeys remove N` removes one; its "no such passkey" error names
+the store it looked at. The store is
 `<directory of remote.toml>/remote-passkeys.json` (`credentials_path` overrides it), mode `0600`,
 at most 4 passkeys, written atomically under a lock. Every subcommand refuses root.
 A stored sign counter never goes down: two concurrent assertions of one device-bound passkey
@@ -527,7 +555,7 @@ account that asks for root's or your password is not reported.
 
 **Routes.** `GET /api/alerts` returns the view (`state` `disabled`/`starting`/`active`/
 `unavailable`, `reason`, `epoch`, `lock_screen`, the unacknowledged counts, the last attempt
-time and source, `through`, `history`). `POST /api/alerts/ack` has no body and needs
+time and source, `through`, `history`, `acknowledged`). `POST /api/alerts/ack` has no body and needs
 `X-Soos-Action: alerts-ack` plus exactly one `X-Soos-Alerts-Epoch` and one
 `X-Soos-Alerts-Through` header naming the view the page displayed; it acknowledges exactly the
 attempts of that view. A view from before a service restart is refused with `409 stale_view`
@@ -536,11 +564,18 @@ acknowledgement per second (`429`). The event stream adds `event: alerts` (at mo
 second). Only the acknowledgement marker is stored, in `remote-alerts.json` (`0600`, next to the
 passkey store); the history itself is rebuilt from the journal at each start.
 
-**Acknowledge removes the entries.** A successful acknowledgement removes the acknowledged
-entries from memory, from the page and from the API at once (the `200` body, `GET /api/alerts`
-and the next `event: alerts` no longer contain them; records carry no acknowledgement flag).
-After a service restart, an attempt replayed from the journal whose time is at or before the
-stored marker is discarded and never shown again; only newer attempts appear. The marker is
+**Acknowledge moves the entries to an "Acknowledged" list for 24 hours (#563).** A successful
+acknowledgement removes the acknowledged entries from `history` and from the unacknowledged
+counts at once (the `200` body, `GET /api/alerts` and the next `event: alerts`), and lists them
+unchanged in `acknowledged` (newest first, at most 32, same fields as `history`). The page (and
+the Android app, which shows the web page) displays them under *Acknowledged in the last 24
+hours*, muted. An entry leaves that list 24 hours after its newest attempt. The rule is the same
+for every acknowledgement, over the tailnet or a Funnel session: an acknowledgement can never
+erase the evidence, so whoever acknowledges with a stolen session cookie only moves the attempts
+to the list the owner still sees. After a service restart, an attempt replayed from the journal
+whose time is at or before the stored marker is not unacknowledged again: it is listed in
+`acknowledged` (the journal replay covers the same 24 hours); only newer attempts appear in
+`history`. The marker is
 never later than the current time when it is written, and a stored marker later than the
 service start (written while the PC clock ran ahead) is ignored as invalid, so every replayed
 attempt is shown again (#589). An entry that
@@ -688,12 +723,30 @@ and `fd7a:115c:a1e0::/48`, …), follows no redirect, uses no proxy, and gives u
 Its sandbox hides `/home`, `/root` and `/run` (except the two systemd-resolved `resolv.conf`
 files, read only, so names resolve on Ubuntu) and the system logs (`/var/log`, the journal
 included, and `/var/lib/systemd/coredump`), so it cannot read your files, `remote.sock`, the
-session bus, `tailscaled` or the system journal. These are file-system limits: over TCP the
-sender can still connect to this PC's own Tailscale address, where `tailscale serve` hands the
-request to `remote.sock` with your tailnet identity (section 2, known gap), and to loopback and
-LAN services; the address filter above applies to its own push requests only. An
-`IPAddressDeny=` egress filter for the system unit waits for an owner decision (review finding
-RPSHB-01, #605). At start-up it checks that sandbox itself (a
+session bus, `tailscaled` or the system journal. These are file-system limits: over TCP a
+compromised sender could otherwise connect to this PC's own Tailscale address, where
+`tailscale serve` hands the request to `remote.sock` with your tailnet identity (section 2,
+known gap), and to loopback services; the address filter above applies to its own push requests
+only. The system unit therefore also carries a kernel egress IP filter, `IPAddressDeny=` with
+`IPAddressAllow=` exceptions (review finding
+RPSHB-01, #605; ADR 2026-12-11 "Push Sender System Unit Egress IP Filter"):
+`IPAddressDeny=localhost link-local multicast 0.0.0.0/8 ::/128 100.64.0.0/10 fd7a:115c:a1e0::/48`
+with `IPAddressAllow=127.0.0.53/32 127.0.0.54/32 100.100.100.100/32 fd7a:115c:a1e0::53/128`.
+systemd enforces it with a cgroup BPF program on every packet of the service, whatever code
+sends it: loopback, link-local, multicast and the whole tailnet (`100.64.0.0/10`,
+`fd7a:115c:a1e0::/48`, this PC's own Tailscale address included) are unreachable, except the
+single-host DNS resolvers the sandbox uses (the systemd-resolved stubs `127.0.0.53` and
+`127.0.0.54`, Tailscale MagicDNS `100.100.100.100` and `fd7a:115c:a1e0::53`). Private LAN
+ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`) stay reachable on purpose,
+so a PC whose DNS server is on the LAN keeps its notifications; the sender's own resolver still
+refuses them as push destinations. A host whose resolver is another loopback or link-local
+address (for example a local `dnsmasq` or `unbound` on `127.0.0.1`, or an IPv6 router at
+`fe80::1`) cannot resolve names inside the sandbox and every notification fails (fail closed);
+the workaround is a drop-in (`systemctl edit soos-push-sender@.service`, as root) with
+`IPAddressAllow=<that address>/32` (or `/128`). The retired legacy user unit
+`soos-push-sender.service` had no egress IP filter: a user service manager cannot attach the BPF
+program and would ignore the directive without a word, so that unit was not protected against
+this path; it is no longer shipped and `scripts/install_remote.sh` removes an earlier copy (#752). At start-up the sender checks that sandbox itself (a
 read-only tmpfs over `/run`, `/home` and `/root` with nothing mounted back inside the last two,
 and `/var/log` not listable) and refuses to start otherwise (exit 78).
 Its logging filter is fixed in code (no `RUST_LOG`): the HTTP and TLS libraries never log the
@@ -735,7 +788,8 @@ system service as root has no push notifications; the rest of the companion work
 user drop-in `~/.config/systemd/user/soos-push-sender.service.d/` written for the old unit is
 left in place and is inert; delete it if you like.
 
-**Limits.** A compromised sender keeps outbound network access, can reach **abstract**
+**Limits.** A compromised sender keeps outbound network access to public and LAN addresses
+(the egress filter above blocks loopback, link-local and the tailnet), can reach **abstract**
 Unix sockets of the host (not files, so no sandbox directive hides them), and can forge
 answers (at worst a wrong delivery state or a removed device). On a host whose
 `/etc/resolv.conf` points into `/run` somewhere else than the two systemd-resolved files (for
@@ -1042,11 +1096,15 @@ auto-unlock scans every few seconds and keeps the camera, and so the LED, on any
 (`Docs/DISTRIBUTION_DEPLOYMENT.md` §5.5), and some sensors have no LED that follows infrared
 capture (security review 2026-11-10, GitHub #591, accepted residual). With the default
 `camera_view_unlocked = false` a view runs only while the owner's session is locked; an
-on-screen sign on the lock screen during a view is not implemented yet. A view sends
+on-screen sign during a view is not implemented yet (feature issue #763, enabled by default
+once built). A view sends
 **no push notification**, even with push configured (section 2d): the notification sent at
 view start was removed at the owner's request (2026-10-07); push stays for the failed-password
 alerts only. The journal records `camera view started`, `camera view ended` and `camera view refused` (fixed
-text, at most one `refused` line per 5 s), and the daemon logs one `info` line per companion
+text, at most one `refused` line per 5 s); `started` and `ended` name the path class
+(`tailnet` or `funnel`) and the 8-hex fingerprint of the passkey that authorized the view (the
+one `soos-remote passkeys list` prints), so the owner can tell later which passkey and which
+path watched (GitHub #591), and the daemon logs one `info` line per companion
 connection on its first frame, without any pixel data.
 
 **No recording.** There is **no recording**, no snapshot and no still image: frames and JPEG
@@ -2101,7 +2159,13 @@ when set (relative to the checkout when relative), else `target/` of the checkou
 The script refuses to run as root and never calls `sudo`. It builds `soos-remote` (release,
 `--locked`), installs the binary to `~/.local/bin/soos-remote`, the user unit
 `packaging/soos-remote.service` to `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/soos-remote.service`,
-writes a commented configuration template to `${XDG_CONFIG_HOME:-$HOME/.config}/soos/remote.toml`
+installs next to it the drop-in `soos-remote.service.d/soos-config-path.conf`, which resets
+`ExecStart` and runs `~/.local/bin/soos-remote --config <absolute remote.toml>` (GitHub #533: the
+service loads the file the script resolved, not whatever the user manager's own
+`XDG_CONFIG_HOME`/`HOME` would name; the packaged unit stays intact; a `HOME` or
+`XDG_CONFIG_HOME` with a character other than letters, digits and `. _ / @ + -` is refused before
+the build, because `ExecStart=` would interpret it), writes a commented configuration template to
+`${XDG_CONFIG_HOME:-$HOME/.config}/soos/remote.toml`
 (mode `0600`, **only when absent**, with `allowed_logins = []` so the service refuses to start
 until you fill it in; it ends with a commented `# battery_status = true` line, section 2g),
 and runs `systemctl --user daemon-reload`. It refuses to write through a `remote.toml` that is a
@@ -2146,8 +2210,8 @@ stripping as Funnel, so Tailscale 1.102.4 or later applies to `tailscale serve` 
    → Add; Android: section 2h). The page then opens as a standalone web app with its own icon; it reconnects every
    time it is brought back to the foreground. No App Store, no account, no password.
 
-`scripts/install_remote.sh --uninstall` stops and disables the unit and removes the binary and
-the unit; the configuration is kept. To undo step 3 run `tailscale serve reset` (or remove only
+`scripts/install_remote.sh --uninstall` stops and disables the unit and removes the binary,
+the unit and its `soos-config-path.conf` drop-in; the configuration is kept. To undo step 3 run `tailscale serve reset` (or remove only
 this handler with `tailscale serve --https=443 off`; the Internet exposure alone with
 `tailscale funnel --https=443 off`): the script prints these commands and the stores it kept
 (`remote.toml`, `remote-passkeys.json`, `remote-push.json`; delete them to revoke every passkey),
@@ -2550,7 +2614,9 @@ reason classes.
   beyond 18 s can cause a duplicate notification; a newer summary replaces a pending
   `Retry-After` retry and is sent at once;
   any signed-in caller (an allowed tailnet identity or a Funnel session) can register a device
-  (check the device list); a renewal without the old subscription (some browsers) or above the
+  (check the device list); a stolen Funnel session can acknowledge failed-password alerts, but
+  acknowledged entries stay listed under *Acknowledged in the last 24 hours* (section 2c, #563),
+  so it cannot hide them from the page; a renewal without the old subscription (some browsers) or above the
   2048-byte limit leaves the stale device until a 404/410 or `push remove`; the sender still
   reads world-readable files outside its hidden paths (`/etc`, `/usr`) and the `/proc` entries of
   your other processes, and its start-up check does not detect a bind added under `/run`; `ring`, `rustls` and the RustCrypto crates are not independently audited.
@@ -2561,9 +2627,9 @@ reason classes.
     administrative opt-in and an audit aid, not a boundary.
   - Whoever can pass the user verification (Face ID, fingerprint or screen lock) on a device
     holding your passkey (iCloud Keychain or Google Password Manager compromise included) can watch the camera; a stolen Funnel cookie alone gives no view, but can call
-    `POST /api/camera/stop` (harmless) and can keep the shared Funnel camera-view challenge pool
-    full, delaying the owner's camera view over Funnel (not the tailnet); it can no longer lock
-    the owner's limiter or unlock pool (per-session keys, section 2b).
+    `POST /api/camera/stop` (harmless); it can no longer lock the owner's limiter nor fill the
+    owner's unlock or camera-view challenge room (per-session keys and pools, section 2b,
+    GitHub #614).
   - A view holds one of your UID's 2 daemon connections and up to 10 of the 40 preview requests
     per second shared with `soos-gui`: with `soos-gui` open as well, a lock-screen face request
     uses the single auth-reserved connection; a process of your UID can occupy that reserve for
@@ -2575,8 +2641,9 @@ reason classes.
   - Pixels transit `tailscaled` (and, over Funnel, Tailscale's relays, TLS terminated on the
     PC); kernel socket buffers and `tailscaled`'s memory are outside soos' control; the phone
     can screen-record.
-  - There is no on-screen indicator, and the camera LED does not reveal a view while presence
-    scans keep the camera on (section 2f "Awareness", GitHub #591).
+  - There is no on-screen indicator yet (feature issue #763), and the camera LED does not
+    reveal a view while presence scans keep the camera on (section 2f "Awareness", GitHub
+    #591); the `camera view started` / `ended` journal lines name the path and passkey.
   - The daemon reads the peer cgroup by PID after `SO_PEERCRED`; PID reuse within a connection
     is theoretically possible and only affects this administrative classification.
 - Battery level (section 2g): the value is only as fine as the kernel and the firmware report
