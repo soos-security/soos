@@ -15,7 +15,9 @@
 #     and exact value, tensor attributes of Constant nodes included) and its
 #     input and output edges;
 #   - every initializer: element type, dimensions and the SHA-256 of its exact
-#     little-endian bytes, whatever protobuf field stored them.
+#     little-endian bytes, whatever protobuf field stored them;
+#   - every initializer also listed as a graph input (a default the caller may
+#     override), with its position among the inputs.
 # Tensor and node names are replaced by canonical names (graph input i, node n
 # output k, initializer first consumed by node n slot k), so two exports that
 # only name things differently have the same digest. A node, an operator, an
@@ -26,7 +28,8 @@
 # value_info shape hints and dim_param names (a symbolic dimension is "?").
 # Anything this tool cannot canonicalise fails closed with exit 2: external
 # data, sparse initializers, subgraph or type-proto attributes, functions,
-# training info, malformed protobuf.
+# training info, malformed protobuf, and a single-valued field that appears
+# more than once (ONNX Runtime would merge the repeated messages).
 #
 # The parser is a minimal protobuf wire-format reader written against the
 # public onnx.proto field numbers; it needs no onnx package, so the
@@ -119,17 +122,22 @@ def signed64(value):
     return value - (1 << 64) if value >= 1 << 63 else value
 
 
-def one(msg, number, default=None):
+def one(msg, number, what, default=None):
+    """Single-valued field. Protobuf parsers keep the last scalar but merge every occurrence
+    of an embedded message, so a repeated single-valued field fails closed: the digest must
+    never describe less than ONNX Runtime loads."""
     values = msg.get(number, [])
-    return values[-1][1] if values else default
+    if len(values) > 1:
+        raise Unsupported(f"single-valued field {what} (number {number}) appears {len(values)} times")
+    return values[0][1] if values else default
 
 
 def strings(msg, number):
     return [bytes(v).decode("utf-8", "strict") for _, v in msg.get(number, [])]
 
 
-def string(msg, number, default=""):
-    value = one(msg, number)
+def string(msg, number, what, default=""):
+    value = one(msg, number, what)
     return default if value is None else bytes(value).decode("utf-8", "strict")
 
 
@@ -166,16 +174,16 @@ def fixed(msg, number, width):
 
 def tensor_bytes(tensor):
     """Element type, dims and the exact little-endian bytes of a TensorProto."""
-    if tensor.get(13) or signed64(one(tensor, 14, 0)) != 0:
+    if tensor.get(13) or signed64(one(tensor, 14, "tensor data_location", 0)) != 0:
         raise Unsupported("external tensor data")
     if tensor.get(3):
         raise Unsupported("segmented tensor")
-    data_type = one(tensor, 2, 0)
+    data_type = one(tensor, 2, "tensor data_type", 0)
     if data_type not in DATA_TYPES:
         raise Unsupported(f"tensor element type {data_type}")
     dims = [signed64(d) for d in varints(tensor, 1)]
     name, fmt = DATA_TYPES[data_type]
-    raw = one(tensor, 9)
+    raw = one(tensor, 9, "tensor raw_data")
     if raw is not None:
         payload = bytes(raw)
     elif data_type == 8:
@@ -203,34 +211,37 @@ def canonical_tensor(tensor):
 
 
 def canonical_value_info(info):
-    type_proto = fields(bytes(one(info, 2, b"")))
+    type_proto = fields(bytes(one(info, 2, "value_info type", b"")))
     if 1 not in type_proto:
         raise Unsupported("non-tensor graph input or output")
-    tensor_type = fields(bytes(one(type_proto, 1)))
-    elem = one(tensor_type, 1, 0)
+    tensor_type = fields(bytes(one(type_proto, 1, "type tensor_type")))
+    elem = one(tensor_type, 1, "tensor_type elem_type", 0)
     shape = None
     if 2 in tensor_type:
         shape = []
-        for _, dim in fields(bytes(one(tensor_type, 2))).get(1, []):
+        for _, dim in fields(bytes(one(tensor_type, 2, "tensor_type shape"))).get(1, []):
             dim = fields(bytes(dim))
-            value = one(dim, 1)
+            if dim.get(1) and dim.get(2):
+                raise Unsupported("dimension with both dim_value and dim_param")
+            value = one(dim, 1, "dimension dim_value")
+            one(dim, 2, "dimension dim_param")
             shape.append(signed64(value) if value is not None else "?")
     return {"elem_type": DATA_TYPES.get(elem, (str(elem), None))[0], "shape": shape}
 
 
 def canonical_attribute(attr):
-    name = string(attr, 1)
+    name = string(attr, 1, "attribute name")
     if attr.get(21):
         raise Unsupported(f"attribute {name}: reference attribute")
-    kind = one(attr, 20, 0)
+    kind = one(attr, 20, f"attribute {name} type", 0)
     if kind == ATTR_FLOAT:
-        value = bytes(one(attr, 2, b"\0\0\0\0")).hex()
+        value = bytes(one(attr, 2, f"attribute {name} float", b"\0\0\0\0")).hex()
     elif kind == ATTR_INT:
-        value = signed64(one(attr, 3, 0))
+        value = signed64(one(attr, 3, f"attribute {name} int", 0))
     elif kind == ATTR_STRING:
-        value = bytes(one(attr, 4, b"")).hex()
+        value = bytes(one(attr, 4, f"attribute {name} string", b"")).hex()
     elif kind == ATTR_TENSOR:
-        value = canonical_tensor(fields(bytes(one(attr, 5, b""))))
+        value = canonical_tensor(fields(bytes(one(attr, 5, f"attribute {name} tensor attribute", b""))))
     elif kind == ATTR_FLOATS:
         value = fixed(attr, 7, 4).hex()
     elif kind == ATTR_INTS:
@@ -254,8 +265,8 @@ def canonical_model(data):
     opsets = []
     for _, opset in model.get(8, []):
         opset = fields(bytes(opset))
-        opsets.append([string(opset, 1), signed64(one(opset, 2, 0))])
-    graph_bytes = one(model, 7)
+        opsets.append([string(opset, 1, "opset_import domain"), signed64(one(opset, 2, "opset_import version", 0))])
+    graph_bytes = one(model, 7, "model graph")
     if graph_bytes is None:
         raise Unsupported("no graph")
     graph = fields(bytes(graph_bytes))
@@ -265,20 +276,24 @@ def canonical_model(data):
     initializers = {}
     for _, tensor in graph.get(5, []):
         tensor = fields(bytes(tensor))
-        tname = string(tensor, 8)
+        tname = string(tensor, 8, "initializer name")
         if tname in initializers:
             raise Unsupported(f"duplicate initializer {tname}")
         initializers[tname] = canonical_tensor(tensor)
 
     names = {"": ""}
     inputs = []
-    for _, info in graph.get(11, []):
+    overridable = {}
+    for position, (_, info) in enumerate(graph.get(11, [])):
         info = fields(bytes(info))
-        iname = string(info, 1)
-        if iname in initializers:
-            continue  # IR < 4 lists initializers among the graph inputs
-        if iname in names:
+        iname = string(info, 1, "graph input name")
+        if iname in names or iname in overridable:
             raise Unsupported(f"duplicate graph input {iname}")
+        if iname in initializers:
+            # An initializer listed as a graph input is a default the caller may override
+            # (IR < 4 lists every initializer this way): recorded below, never dropped.
+            overridable[iname] = (position, canonical_value_info(info))
+            continue
         names[iname] = f"input:{len(inputs)}"
         inputs.append(canonical_value_info(info))
 
@@ -307,9 +322,9 @@ def canonical_model(data):
             key=lambda a: a["name"],
         )
         nodes.append({
-            "domain": string(node, 7),
-            "op_type": string(node, 4),
-            "overload": string(node, 8),
+            "domain": string(node, 7, f"node {index} domain"),
+            "op_type": string(node, 4, f"node {index} op_type"),
+            "overload": string(node, 8, f"node {index} overload"),
             "inputs": node_inputs,
             "outputs": node_outputs,
             "attributes": attributes,
@@ -318,7 +333,7 @@ def canonical_model(data):
     outputs = []
     for _, info in graph.get(12, []):
         info = fields(bytes(info))
-        oname = string(info, 1)
+        oname = string(info, 1, "graph output name")
         if oname not in names:
             raise Unsupported(f"graph output {oname} is never produced")
         described = canonical_value_info(info)
@@ -326,7 +341,7 @@ def canonical_model(data):
         outputs.append(described)
 
     unused = sorted(n for n in initializers if n not in names)
-    return {
+    canonical = {
         "format": "soos-onnx-structure-v1",
         "opset_import": sorted(opsets),
         "inputs": inputs,
@@ -335,6 +350,14 @@ def canonical_model(data):
         "initializers": used_initializers,
         "unused_initializers": sorted(initializers[n]["sha256"] for n in unused),
     }
+    if overridable:
+        # Only present when the graph has one, so the digests of every other model are unchanged.
+        canonical["overridable_initializers"] = [
+            dict(info, position=position,
+                 tensor=names.get(iname, "unused:" + initializers[iname]["sha256"]))
+            for iname, (position, info) in sorted(overridable.items(), key=lambda item: item[1][0])
+        ]
+    return canonical
 
 
 def canonical_json(model):
@@ -365,6 +388,8 @@ def first_difference(reference, candidate):
             return f"initializer {key} differs: {a} vs {b}"
     if reference["unused_initializers"] != candidate["unused_initializers"]:
         return "unused initializers differ"
+    if reference.get("overridable_initializers") != candidate.get("overridable_initializers"):
+        return "initializers listed as graph inputs (overridable by the caller) differ"
     return None
 
 
@@ -478,6 +503,27 @@ def _self_test():
         checks.append(("external data fails closed", False))
     except Unsupported:
         checks.append(("external data fails closed", True))
+    # A repeated single-valued (embedded message) field is merged by ONNX Runtime: the digest
+    # must refuse it instead of keeping only the last occurrence.
+    hidden = _len(1, _node("Constant", [], ["h"], "hidden", _len(5, trigger)))
+    repeated = [
+        ("graph", base + _len(7, hidden)),
+        ("value_info type", _model([_node("Mul", ["x", "w"], ["y"])], [weight],
+                                   [_value_info("x", [2]) + _len(2, b"")], [_value_info("y", [2])])),
+        ("tensor attribute", _model([_node("Constant", [], ["y"], "c0",
+                                           _len(5, trigger + _len(5, _tensor("", [2], [0.0, 0.0]))))],
+                                    [], [], [_value_info("y", [2])])),
+    ]
+    for what, data in repeated:
+        try:
+            digest_bytes(data)
+            checks.append((f"a repeated {what} field fails closed", False))
+        except Unsupported as error:
+            checks.append((f"a repeated {what} field fails closed", what in str(error)))
+    overridable = _model([_node("Mul", ["x", "w"], ["y"], "mul0")], [weight],
+                         [_value_info("x", [2]), _value_info("w", [2])], [_value_info("y", [2])])
+    checks.append(("an initializer also listed as a graph input changes the digest",
+                   digest_bytes(overridable) != reference))
     failed = [name for name, ok in checks if not ok]
     for name, ok in checks:
         print(f"{'ok  ' if ok else 'FAIL'} {name}")

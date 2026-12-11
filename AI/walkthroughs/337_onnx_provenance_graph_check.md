@@ -6,7 +6,7 @@
   difference), Q2 a (document SCRFD as an unverified third-party file for now), Q3 a (downloads allowed in a
   temporary directory), Q4 a (state only what is proven), Q5 a (manifest invariant: official host or structural
   digest), Q6 a (after batches 8 and 9; launched by the owner with the P3 issues on 2026-12-11)
-- **ADR**: 2026-12-11 "Structural Provenance Check of Third-Party ONNX Models" — **Matrix criteria**: OGP1–OGP7
+- **ADR**: 2026-12-11 "Structural Provenance Check of Third-Party ONNX Models" — **Matrix criteria**: OGP1–OGP9
 
 ## 1. Context
 
@@ -69,6 +69,15 @@ falling back to "weights and sampled outputs identical".
 their own Rust protobuf encoder, independent of the Python tool. Red phase, with the implementation files of
 `origin/main`: OGP2, OGP4, OGP5 and OGP6 failed (no `--structure-only`, no `structural_digest`, no `provenance`
 marker, no ADR); OGP1 and OGP3 need the new script.
+
+Candid-review follow-up (OGP8, OGP9). The reader kept only the last occurrence of a single-valued field, while
+ONNX Runtime merges repeated embedded messages (`graph`, `type`, `shape`, a tensor attribute): a crafted file could
+carry nodes the digest never saw. Every single-valued field read now fails closed (exit 2, the error names the
+field) when it appears more than once. A graph input with the name of an initializer (a default the caller may
+override) was dropped from the canonical form; it is now recorded under `overridable_initializers`, emitted only
+when present, so the pinned PAD digests are unchanged (re-measured: V2 still `c1eff45d...`). The digest of
+`sface_2021dec.onnx`, which lists its initializers as inputs, changes; it comes from the official OpenCV host and
+records no structural digest. Red phase: OGP1 (four new self-test cases), OGP8 and OGP9 failed before the fix.
 
 ## 5. Deferred and residuals
 

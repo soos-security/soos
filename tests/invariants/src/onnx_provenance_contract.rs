@@ -1,5 +1,5 @@
 //! Structural provenance of third-party ONNX models (GitHub #554, review finding INFR-02;
-//! ADR 2026-12-11 "Structural Provenance Check of Third-Party ONNX Models"; rows OGP1-OGP6).
+//! ADR 2026-12-11 "Structural Provenance Check of Third-Party ONNX Models"; rows OGP1-OGP9).
 //!
 //! A SHA-256 pin proves a model file never changed after review, not that the pinned file is the
 //! upstream network. Comparing weights and sampled outputs cannot exclude a trigger branch whose
@@ -335,6 +335,87 @@ fn test_ogp3_malformed_model_fails_closed() {
             text(&out)
         );
     }
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// OGP8: a single-valued embedded message repeated in the file (here a second `graph` field
+/// carrying a hidden node) is merged by ONNX Runtime, so both scripts refuse it (exit 2, the
+/// error names the field) instead of digesting only the last occurrence.
+#[test]
+fn test_ogp8_repeated_single_valued_field_fails_closed() {
+    let dir = scratch_dir("ogp8");
+    let base = write(&dir, "base.onnx", &plain_model("x", "w", "y"));
+    let hidden = field_len(
+        1,
+        &node(
+            "Constant",
+            &[],
+            &["h"],
+            "hidden",
+            &constant_attr(&[0.0, 1.0]),
+        ),
+    );
+    let mut merged = plain_model("x", "w", "y");
+    merged.extend(field_len(7, &hidden));
+    let merged = write(&dir, "merged.onnx", &merged);
+
+    let out = python(DIGEST_SCRIPT, &[merged.as_os_str()]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    assert!(text(&out).contains("graph"), "{}", text(&out));
+    for out in [
+        python(
+            DIGEST_SCRIPT,
+            &["--compare".as_ref(), base.as_os_str(), merged.as_os_str()],
+        ),
+        compare_structure(&base, &merged),
+    ] {
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "repeated graph field not refused:\n{}",
+            text(&out)
+        );
+    }
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// OGP9: an initializer that is also listed as a graph input (a caller may override it) does
+/// not digest like the same graph where the initializer is a fixed constant.
+#[test]
+fn test_ogp9_initializer_listed_as_graph_input_changes_the_digest() {
+    let dir = scratch_dir("ogp9");
+    let base = write(&dir, "base.onnx", &plain_model("x", "w", "y"));
+    let mut graph = field_len(1, &node("Mul", &["x", "w"], &["y"], "mul0", &[]));
+    graph.extend(field_str(2, "g"));
+    graph.extend(field_len(5, &tensor("w", &[1.0, 2.0])));
+    graph.extend(field_len(11, &value_info("x", 2)));
+    graph.extend(field_len(11, &value_info("w", 2)));
+    graph.extend(field_len(12, &value_info("y", 2)));
+    let overridable = [
+        field_int(1, 7),
+        field_str(2, "contract"),
+        field_len(7, &graph),
+        field_len(8, &field_int(2, 11)),
+    ]
+    .concat();
+    let overridable = write(&dir, "overridable.onnx", &overridable);
+
+    let out = python(
+        DIGEST_SCRIPT,
+        &[
+            "--compare".as_ref(),
+            base.as_os_str(),
+            overridable.as_os_str(),
+        ],
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "overridable initializer accepted:\n{}",
+        text(&out)
+    );
+    let out = compare_structure(&base, &overridable);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
     fs::remove_dir_all(&dir).ok();
 }
 
