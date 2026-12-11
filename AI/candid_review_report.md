@@ -1,124 +1,156 @@
 # Candid Review Report
 
 - **Date**: 2026-12-11
-- **Target Branch**: `chore/build-perf-and-crate-split-rule` (GitHub #669; GitHub #671 spec and rule part)
-- **Base (merge-base)**: `898da685`
-- **Reviewed-Diff-Fingerprint**: `e99e2cf4b91ca06b30638506880c268f650fa48c3a9056b31df949eaee4ed562`
-- **Audited Files**: `.agents/skills/architect-agent/SKILL.md`,
-  `.agents/skills/dev-workflow/references/project-facts.md`, `.config/nextest.toml`, `AGENTS.md`,
-  `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_build_perf.md`,
-  `AI/architect_spec_split_remote_daemon.md`, `AI/walkthroughs/327_build_perf.md`,
-  `AI/walkthroughs/328_split_remote_daemon_spec.md`, `Cargo.toml`, `Docs/DEVELOPMENT_WORKFLOW.md`,
-  `Docs/SECURITY_AND_QUALITY_GUIDELINES.md`, `tests/invariants/src/build_perf_contract.rs`,
-  `tests/invariants/src/crate_split_contract.rs`, `tests/invariants/src/lib.rs`
+- **Target Branch**: `fix/gui-pause-and-remote-restart` (GitHub #550, review finding GUI-05; GitHub #549, review finding GUI-04)
+- **Base (merge-base)**: `b710a0f0`
+- **Reviewed-Diff-Fingerprint**: `5fe642180fb8fac49458d0e4c97fe895bb93fdcf5aa646e28c1b7a9c45332656`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/walkthroughs/329_gui_daemon_pause_lifetime.md`,
+  `AI/walkthroughs/330_gui_remote_pending_restart.md`, `Docs/GUI_APPLICATION.md`,
+  `crates/gui/src/app.rs`, `crates/gui/src/app/capture.rs`, `crates/gui/src/daemon_pause.rs`,
+  `crates/gui/src/feature_control.rs`, `crates/gui/src/lib.rs`, `crates/gui/src/onboarding.rs`,
+  `crates/gui/src/onboarding_view.rs`, `crates/gui/tests/daemon_pause_lifetime_tests.rs`,
+  `crates/gui/tests/onboarding_feature_tests.rs`, `crates/gui/tests/onboarding_view_tests.rs`,
+  `crates/gui/tests/remote_pending_restart_tests.rs`
 
 ## 1. Executive Summary
 
-The diff switches `[profile.release]` from fat LTO / one codegen unit to `lto = "thin"` /
-`codegen-units = 16`, adds a local-only `[profile.release-fast]`, sets dev and test debug info to
-`line-tables-only`, adds a cargo-nextest configuration, and records the accepted ADRs and the
-amended crate-granularity rule (`src/` lines only) for the `soos-remote` / `soos-daemon` split,
-which is specified but not performed. No production Rust code changes. Every release-profile key
-that carries a security property (`panic = "unwind"`, `overflow-checks = true`, `strip =
-"symbols"`) is unchanged and now pinned by BP1; `lto` and `codegen-units` are optimization
-settings with no hardening scheme (no CFI) depending on them. No test was modified or removed; two
-new contract modules are added. No CRITICAL or MAJOR finding.
+The diff is confined to `soos-gui` and documentation. #550: a new pure state machine
+`soos_gui::daemon_pause::DaemonPauseGuard` remembers a `PauseDaemon` submitted by this session and
+holds a window close (`ViewportCommand::CancelClose`) behind a "Resume soos-daemon?" modal with
+"Resume and close" (submits exactly `ResumeDaemon`, closes only after `DaemonResumed(Ok)`), "Keep
+paused and close" and "Cancel"; `FeatureSnapshot::with_daemon_state` makes face unlock, presence
+auto-unlock and the camera view show `Paused` instead of `On` while the monitor reports the daemon
+stopped. #549: `SystemFeatureExecutor` keeps an in-memory `CLOCK_MONOTONIC` mark of a `remote.toml`
+write whose restart is unconfirmed; while it holds, probes report `RemoteConfigState::Unconfirmed`
+(remote rows show "Unknown"), and the mark is cleared by a stopped/failed/auto-restarting unit or a
+main process started after the write (`ExecMainStartTimestampMonotonic`), or by a successful retry.
+No PAM, daemon, IPC, protocol or dependency change. No CRITICAL or MAJOR finding; two MINOR
+findings, one suggestion and one out-of-scope observation are listed below.
 
-## 2. Test Changes
+## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-Mechanical listing over `target/candid_diff.patch`:
-
-- Test files touched: `.config/nextest.toml` (runner configuration, matched by the path filter),
-  `tests/invariants/src/build_perf_contract.rs` (new), `tests/invariants/src/crate_split_contract.rs`
-  (new), `tests/invariants/src/lib.rs` (two `mod` registrations added, nothing removed).
-- Removed or changed assertions (`^-...assert|#[test]|proptest!|should_panic`): **none**.
-- New escape hatches (`#[ignore]`, `#[cfg(any())]`, `should_panic`): **none**. The three `tolerance`
-  hits are comments: two in `.config/nextest.toml` / the walkthrough explaining the VPAD-01 40 ms
-  tolerance, one in BP4. The tolerance value of `denial_timing_oracle_tests` is not touched; nextest
-  only runs that binary alone (`threads-required = "num-test-threads"`), and CI still runs
-  `cargo test`, so no assertion is relaxed.
+- Test files touched: `crates/gui/tests/daemon_pause_lifetime_tests.rs` (new),
+  `crates/gui/tests/remote_pending_restart_tests.rs` (new),
+  `crates/gui/tests/onboarding_feature_tests.rs`, `crates/gui/tests/onboarding_view_tests.rs`.
+- Removed or changed assertions / `#[test]` / `proptest!` / `should_panic` lines: **none**.
+- New escape hatches (`#[ignore]`, `#[cfg(any())]`, `should_panic`, tolerance, epsilon): **none**.
 - Inline `mod tests` changes: **none**.
-- Compatibility with existing contracts: `build_loop_contract` (BL rows) still finds "20,000 lines"
-  in `AGENTS.md` and the architect checklist after the rule rewording; no other invariant pins
-  `lto = true` or `codegen-units = 1` (grep over `tests/`, `scripts/`, `crates/`).
+- `onboarding_feature_tests.rs` (1 line) and `onboarding_view_tests.rs` (2 lines) only add
+  `daemon_running: None` to `FeatureSnapshot` struct literals: a setup-field addition required by
+  the new public field, with the value that preserves the previous behavior (`None` = unknown,
+  never `Paused`). No assertion touched. Allowed.
+- The RPR8 row asserts that the pre-existing contracts OBT12, OBT24 and GAK5 stay unchanged; their
+  test files are not in the diff, confirmed.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Tried: a later edit sets `lto = "fat"` or adds `debug-assertions = false` to the release
-  profile. BP1 requires exactly the six reviewed settings, each once, so any extra or changed key
-  fails. PASS.
-- Tried: `release-fast` quietly overriding `panic = "abort"` or `package."*".overflow-checks = false`.
-  BP2 refuses `panic`, `overflow-checks`, `debug*`, `strip` and dotted `package` keys in the
-  profile, and the security flags in every `[profile.release.*]` / `[profile.release-fast.*]`
-  sub-table, and a repository `.cargo/config*`. PASS.
-- Tried: a build path selecting `release-fast` (`--profile`, `--config profile.*`,
-  `CARGO_PROFILE_RELEASE_PANIC`, `RUSTFLAGS=-C panic=abort`, Nix `buildType`). BP8 scans the
-  install/packaging scripts and manifests plus every Docker, distro, Nix and workflow file found by
-  directory listing, joins shell continuations, and refuses each case; a non-vacuity check requires
-  `--release` in the three install scripts. PASS.
-- nextest: the serial selectors match the binaries that `ci.yml` lines 272-273 run with
-  `--test-threads=1` (`soos-vision/bench_tests`, `soos-camera-v4l/shutdown_tests`, both exist), and
-  BP4 derives the list from `ci.yml` rather than hard-coding it. PASS.
-- The split part only records Accepted ADRs, the spec, matrix rows SPL1-SPL19 (most Pending, as
-  expected for a spec-only change) and the amended rule; SPL18/SPL19 contracts pin it. No scope
-  creep into code. PASS.
+
+- Scenario: close with no pause by this session → `close_requested` in `Idle` returns `Close`
+  without `CancelClose`. PASS (`test_550_close_without_a_pause_by_this_session_is_immediate`).
+- Scenario: Polkit dialog for the pause still open when the window is closed → `pause_pending`
+  holds the close and asks. PASS.
+- Scenario: stale `Active` probe right after `DaemonPaused(Ok)` → `stopped_seen_since_pause` is
+  reset on `DaemonPaused(Ok)` and only set by a non-`Active` state observed after it, so a stale
+  `Active` cannot release the close; a daemon started elsewhere after a seen stop releases it.
+  PASS (GDP7 tests).
+- Scenario: "Resume and close" while the pause task is still in flight → `TaskRunner::submit`
+  refuses (one in-flight task), `submit_failed` returns to `Asking` with the error; the window
+  stays open. Safe (fail toward asking). PASS.
+- Scenario: pause fails or header resume succeeds while the question is shown → `record` moves
+  `Asking` to `Closing`, `take_close` fires exactly once. PASS.
+- Scenario: Escape / backdrop click on the modal → mapped to `Cancel`, never to close. PASS.
+- Scenario: every `PauseDaemon` path → the header is the only producer and all submissions go
+  through `SoosApp::submit_task`, which calls `note_submitted` after the runner accepted it; every
+  outcome passes through `pause_guard.record` before dispatch. PASS.
+- Scenario: `Paused` must not change the switch semantics → `configured_on` maps `Paused` to
+  `Some(true)`, so the switch shows on and turns the feature off; `Paused` only replaces `On` for
+  the three daemon-backed features and only when `daemon_running == Some(false)`. PASS.
+- Scenario (#549): clock read fails → mark `u64::MAX`, only a stopped unit clears it (fail toward
+  "Unknown"). Start timestamp `0`, missing, negative, overflowing or unparsable → mark kept.
+  `ActiveState` unknown or the read failing → mark kept. Main process started after the write →
+  cleared. Both timestamps are host `CLOCK_MONOTONIC` microseconds. PASS.
+- Scenario: already-off switch with a mark → `try-restart` retried without rewriting the file;
+  without a mark → no command runs (unchanged). PASS.
+- Scenario: `Unconfirmed` routing → off routes to `DisableRemote`, on stays a shown command; the
+  camera-view "on" route treats `Unconfirmed { camera_view: true }` like confirmed keys. PASS.
+- MINOR (traceability): the new matrix component reuses the IDs `RPR1`–`RPR9`, which already
+  belong to component `remote-passkey-reach` (`RPR1`–`RPR10`, cited by walkthrough 260 and
+  `crates/remote/tests/remote_reach_tests.rs`). See §4.
+- MINOR (UX): an `Unconfirmed` remote row shows the generic text "The current state could not be
+  read." under "Unknown", although the file was read and only the restart is unconfirmed. See §4.
+- Note: the #549 mark lives in the executor, so it does not survive a `soos-gui` restart; a new
+  session shows the file value again. Within the reviewed scope ("next probe and every later
+  probe", reopened tour) this matches RPR2; recorded as a known limit, not a finding.
 
 ### PAM Concurrency & Deadlines
-- No change under `crates/pam` or any runtime path. `panic = "unwind"` is preserved, so
-  `catch_unwind` in `pam_soos.so` stays effective; Docker case T10 remains the artifact-level proof
-  and is cited by the ADR. PASS.
+
+- Scenario: any change under `crates/pam` or the PAM IPC path → none in the diff. The new
+  `systemctl --user show` read reuses `USER_SYSTEMCTL_TIMEOUT` and `MAX_UNIT_SHOW_BYTES` (3 s,
+  1 KiB; `test_549_start_read_is_bounded`). PASS.
 
 ### Panic Safety & Fail-Closed
-- Release profile still `panic = "unwind"`, `overflow-checks = true`; thin LTO does not alter
-  unwinding semantics. No production code changed, so no new `unwrap`/`expect` path. The test-only
-  `#![allow(clippy::unwrap_used, ...)]` in the two invariant modules matches the existing
-  convention of `tests/invariants`. PASS.
+
+- Scenario: production `unwrap`/`expect`/indexing → none; the new `Mutex` uses
+  `unwrap_or_else(PoisonError::into_inner)`; `monotonic_now_us` uses checked conversions and
+  arithmetic. PASS.
+- Scenario: any path to an authentication `Allow` → the diff only changes GUI display and the
+  window lifetime; no authorization decision is touched. Every failure keeps the more cautious
+  state (close held, row "Unknown"). PASS.
 
 ### Test Integrity & Anti-Weakening
-- Zero existing tests modified (section 2). New contracts can fail against plausible wrong
-  configurations (extra release key, `release-fast` in a script, missing serial group, Proposed
-  ADR status). PASS.
+
+- Scenario: a weakened or deleted existing assertion → none (§2). PASS.
+- Scenario: new tests pass against a plausible wrong implementation → the guard tests cover the
+  stale-`Active` and earlier-stop cases that a naive "daemon is Active ⇒ close" would fail; the
+  #549 tests use a fake runner that returns old, equal, `0` and later start timestamps and check
+  both the mark and the exact call sequence. GDP5 is a source-text check of `app.rs` wiring
+  (weaker by nature, but complementary to the pure state-machine tests). PASS.
 
 ### Memory, Bounds & Secrets
-- No runtime code, logging, IPC or file-permission change. `strip = "symbols"` is kept for shipped
-  artifacts; `line-tables-only` only affects dev/test builds. PASS.
+
+- Scenario: unbounded read or new file write → the only new external read is bounded (above); no
+  new file is written (`remote.toml` keeps the existing atomic user-file write). No frame,
+  embedding, credential or key value is logged or shown; the modal shows only the runner's error
+  string. PASS.
 
 ### Supply Chain & Automation
-- No dependency, `Cargo.lock`, `deny.toml`, workflow or hook change. Accelerators (sccache, mold,
-  nextest) are documented as developer shell variables only, never in the repository or
-  `~/.cargo/config.toml`, with the `setup.sh` / `install.sh --build` boundary stated in
-  `AGENTS.md`. PASS.
+
+- Scenario: new dependency or feature → none in the diff; `nix` with the `time` feature is already
+  enabled for `soos-gui` on the base. No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or
+  `.githooks/` change. PASS.
 
 ### English-Only Policy
-- All added code, comments, docs, ADRs and walkthroughs are English. PASS.
 
-### Registers (duplicate check)
-- `AI/DECISIONS.md`: the three new ADR titles each appear exactly once; the 2026-12-02 "Fast Build
-  and Test Loop" ADR is amended in place (one line), not duplicated. `AI/VERIFICATION_MATRIX.md`:
-  no duplicated row ID (BP1-BP8, SPL1-SPL19 unique; no duplicated ID anywhere in the matrix) and
-  no duplicated component heading. A pre-existing near-duplicate entry "[2026-12-03] Escalating Face
-  Back-off and Removal of the PAD Oracles" (lines 188 and 190) already exists on `origin/main` and
-  is not introduced by this diff.
+- Scenario: non-English text in code, comments, UI strings, docs or commit subjects → none
+  found. PASS.
+
+### Documentation Duplicates
+
+- `AI/DECISIONS.md`: the diff adds exactly one entry (#550); no duplicate introduced. Out of scope:
+  `origin/main` already holds two identical "[2026-12-03] Escalating Face Back-off and Removal of
+  the PAD Oracles" entries (lines 188 and 190), not introduced by this diff.
+- `AI/VERIFICATION_MATRIX.md`: the GDP1–GDP7 and RPR1–RPR9 components each appear once; walkthrough
+  numbers 329 and 330 are free on `origin/main`. Only the RPR ID prefix collides (MINOR below).
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `AI/VERIFICATION_MATRIX.md:3805` — the `## Component: build-perf` heading follows the
-  SPS10 table row with no blank line. GFM ends the table at the heading, so it renders, but add a
-  blank line for consistency with the rest of the matrix.
-- **[MINOR]** `AI/DECISIONS.md:211` — the ADR dated 2026-12-02 ("Release Profile: Thin LTO and
-  Parallel Codegen") is appended after the 2026-12-10 entries, breaking the chronological order of
-  the register. Consider moving it next to the other 2026-12-02 entries.
-- **[SUGGESTION]** `AI/DECISIONS.md:188/190` — pre-existing on `origin/main`, out of scope: two
-  entries share the title "Escalating Face Back-off and Removal of the PAD Oracles"; worth a
-  separate clean-up.
-- **[SUGGESTION]** `Docs/DEVELOPMENT_WORKFLOW.md` §11 — the "Narrow to one test target" row still
-  uses only `cargo test`; a `cargo nextest run ... -E 'binary(<name>)'` alternative would match the
-  updated "Test one crate" row.
+- **[MINOR]** `AI/VERIFICATION_MATRIX.md:3863` (component `remote-pending-restart`, rows
+  `RPR1`–`RPR9`; also `AI/walkthroughs/330_gui_remote_pending_restart.md:5`) — the IDs already
+  belong to component `remote-passkey-reach` (`RPR1`–`RPR10`, line 3253 onward), so a citation of
+  "RPR3" is ambiguous. Rename the new rows to an unused prefix (for example `GRR1`–`GRR9`) in the
+  matrix, the walkthrough and the test doc comments.
+- **[MINOR]** `crates/gui/src/onboarding_view.rs` (`(FeatureState::Unknown, _)` arm) — for
+  `RemoteConfigState::Unconfirmed` the row says "The current state could not be read."; a
+  dedicated line such as "soos-remote has not restarted since the last change; turn it off again
+  to retry the restart." would tell the owner what to do.
+- **[SUGGESTION]** The matrix component headers and the ADR still name the pre-grouping branches
+  `fix/gui-daemon-pause-lifetime` and `fix/gui-remote-pending-restart`; harmless, but the grouped
+  branch is `fix/gui-pause-and-remote-restart`.
 
 ## 5. Final Verdict
 
-No CRITICAL or MAJOR finding. No release-profile security flag is weakened, no test is weakened,
-and the ADR and matrix registers carry no duplicated entry introduced by this branch.
+No CRITICAL or MAJOR finding. Test integrity holds (setup-field additions only).
 
 **VERDICT: APPROVED**
