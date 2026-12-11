@@ -1,112 +1,74 @@
 # Candid Review Report
 
 - **Date**: 2026-12-11
-- **Target Branch**: `feat/intruder-vignette` (GitHub #743 part 2, PR #750; re-review after the merge of `origin/main` in `45b863fe`)
-- **Base (merge-base)**: `6fd174da`
-- **Reviewed-Diff-Fingerprint**: `5ae5f8a3a7fc5d4aee65e2ae15dace88915a0400ab71d376e0b4e4f05a240b86`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-  `AI/architect_spec_intruder_alarm.md`, `AI/auditor_constraints_intruder_alarm_2.md`,
-  `AI/walkthroughs/320_intruder_alarm_vignette.md`, `Docs/INTRUDER_CRATE.md`,
-  `Docs/LOCKSCREEN_WIDGET.md`, `Docs/REMOTE_COMPANION.md`,
-  `crates/intruder/src/alarm_signal.rs`, `crates/intruder/src/lib.rs`,
-  `crates/intruder/src/state_file.rs`, `crates/intruder/tests/alarm_signal_tests.rs`,
-  `crates/remote/src/audit.rs`, `crates/remote/src/intruder.rs`, `crates/remote/src/main.rs`,
-  `crates/remote/src/server.rs`, `crates/remote/tests/common/intruder.rs`,
-  `crates/remote/tests/intruder_light_tests.rs`,
-  `tests/invariants/src/intruder_alarm_contract.rs`
-  (`AI/plan_evaluator_report.md` is excluded from the fingerprint by the script.)
+- **Target Branch**: `fix/install-packaging-hygiene-batch`
+- **Base (merge-base)**: `0c4ed490`
+- **Reviewed-Diff-Fingerprint**: `7ec09745bafb8f7b2fb20a72d6c2ed7ac1c80b4d271cc81b6c5190dcf497682a`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/339_retire_legacy_push_sender_unit.md`, `Docs/REMOTE_COMPANION.md`, `crates/remote/src/config.rs`, `crates/remote/src/push.rs`, `crates/remote/tests/push_system_socket_tests.rs`, `packaging/soos-push-sender.service` (deleted), `scripts/install_remote.sh`, `scripts/setup.sh`, `tests/invariants/src/install_lifecycle_contract.rs`, `tests/invariants/src/legacy_push_sender_retirement_contract.rs` (new), `tests/invariants/src/lib.rs`, `tests/invariants/src/push_sender_system_contract.rs`, `tests/invariants/src/remote_push_contract.rs`, `tests/invariants/src/remote_security_hardening_contract.rs`, `tests/invariants/src/setup_deps_contract.rs`, `tests/invariants/src/setup_user_phase_contract.rs`
 
 ## 1. Executive Summary
 
-Re-review of the full PR content against the new `main` after the merge commit `45b863fe`. The
-merge does not change the PR's production code: since the PR's previous base (`42cb8d8a`),
-`main` only touched `crates/remote/src/config.rs`, `crates/remote/tests/config_tests.rs` and
-`crates/remote/tests/setup_render_tests.rs` in the crates this PR changes, none of which
-intersect the intruder engine, the light, or the `server.rs` / `main.rs` wiring. The two
-conflicted documents were resolved without loss or duplication: `AI/DECISIONS.md` has the same
-209 ADR entries as `origin/main` plus one indented PR 2 amendment under the existing ADR
-"Intruder Alarm: Local Lock-Screen Trigger … `soos-intruder` Crate"; `AI/VERIFICATION_MATRIX.md`
-gains exactly the five rows ITA26–ITA30 (3971 → 3976 lines) right after ITA25, with no
-duplicated row ID in the file and no conflict marker anywhere in `AI/` or `Docs/`.
-Walkthrough 320 is unique (main's walkthroughs continue at 321 and later). No CRITICAL or MAJOR
-finding.
+GitHub #752: the legacy user unit `soos-push-sender.service` is deleted, `install_remote.sh`
+no longer builds or installs the sender and retires an earlier install (best-effort
+`systemctl --user disable --now`, then removal of unit, enablement link and binary) on install,
+update and `--uninstall`; `soos-remote` drops the `$XDG_RUNTIME_DIR` runtime-socket fallback and
+uses the system socket (peer uid 0) alone, or the explicit `push_socket_path` alone. Every changed
+or removed assertion targets the retired unit, its installation or its socket fallback; nothing
+unrelated was weakened, and the retirement is covered by six new LPR contracts. No CRITICAL or
+MAJOR finding.
 
-## 2. Test Changes
+## 2. Test Changes (mechanical listing, with justification)
 
-Mechanical listing on `target/candid_diff.patch`:
-- Test files touched: `crates/intruder/tests/alarm_signal_tests.rs` (new),
-  `crates/remote/tests/intruder_light_tests.rs` (new), `crates/remote/tests/common/intruder.rs`
-  (rig extended with the light hook), `tests/invariants/src/intruder_alarm_contract.rs` (new
-  `test_ia2_*` contracts).
-- Removed or changed assertions (`^-` with `assert`/`#[test]`/…): **none**.
-- New escape hatches (`#[ignore]`, `should_panic`, tolerance, epsilon): none in code; the only
-  hit is prose in the architect spec (the 1-or-2-clears tolerance of test 8(h), narrowed to
-  exactly 2 by auditor constraint C9).
-- Inline test modules: new `#[cfg(test)] mod tests` in `crates/intruder/src/state_file.rs`
-  (fsync counter, ITA27) and `mod light_tests` in `crates/remote/src/intruder.rs` (closed flag
-  and final-clear race, ITA27).
-- `common/intruder.rs`: the only removed line is the atomics import, widened with `AtomicU64`;
-  no helper behaviour was weakened.
+No `#[ignore]`, `should_panic`, tolerance or removed `#[test]` attribute was added. Changed or
+removed assertions:
+
+| File | Change | Justified by #752? |
+|---|---|---|
+| `crates/remote/tests/push_system_socket_tests.rs` PSS10 default path | two candidates → one (system socket, peer 0) | Yes: removal of the runtime-socket fallback is the issue's core; strengthened by new LPR5 test over four uids. Explicit-path and first-existing-candidate tests unchanged. |
+| `remote_push_contract.rs` RMC-S35 | exact 38-line sandbox of the user unit and forbidden-directive list removed; `soos-remote.service` `AF_UNIX` check kept | Yes: the file no longer exists; the system unit's exact line set is still enforced by PSS1. |
+| `remote_push_contract.rs` RMC-S39 | doc needle `systemctl --user enable --now soos-push-sender` → `soos-push-sender@` | Yes: the guide must no longer offer the user unit (LPR6 asserts its absence). |
+| `remote_push_contract.rs` RMC-S40 | needles `-p soos-push-sender`, `packaging/soos-push-sender.service`, binary install removed; uninstall-removal and "enable only printed" checks kept | Yes: LPR1 now asserts the inverse. |
+| `remote_security_hardening_contract.rs` RSH1 | `SENDER_UNIT` retargeted to `soos-push-sender@.service` | Yes, and not weaker: same `InaccessiblePaths=` line, directly after `TemporaryFileSystem=/run:ro`, verified present in the system unit. |
+| `remote_security_hardening_contract.rs` RSH12 | `ExecStart=%h/.local/bin/soos-push-sender` check removed | Yes: the unit holding that line is gone; the in-binary sandbox probe constants and signatures are still asserted. |
+| `push_sender_system_contract.rs` PSS1 | `exists(LEGACY_UNIT)` → `!exists(LEGACY_UNIT)` | Yes (inverted to the new behaviour). |
+| `install_lifecycle_contract.rs` ILC11 | try-restart of both units → `soos-remote.service` only; fixture no longer copies the deleted unit | Yes; reload-before-restart and "never enable" kept. |
+| `setup_user_phase_contract.rs` SET-U17 | sender binary installed → asserted absent; fixture/stub lines for the deleted unit removed | Yes. |
+| `setup_deps_contract.rs` | stub and fixture lines for the deleted unit removed (no assertion) | Yes (fixture only; copying a deleted file would panic). |
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Tried: a late `sync_light` after the server exit re-showing the vignette. `sync_light` reads
-  `closed` and computes `desired` under the `light_shown` mutex, and `clear_light_final` sets
-  `closed` under the same mutex: no show after the final clear (unit race test with a barrier,
-  200 rounds). PASS.
-- Tried: an engine abort or `engine_failed` leaving the file in `ringing`. `close_light()` runs
-  on both terminal engine paths, and `serve` calls `clear_light_final()` unconditionally after
-  `finish_ring`. PASS.
-- Tried: a find-my ring showing the vignette. `desired` needs `Phase::Ringing` and
-  `RingOwner::Intruder`. PASS.
-- Tried: a forged `until` far in the future. `is_live` caps the window at `started + 35 000` ms.
-  PASS.
-- Interaction with `main`: `ring_runtime_dir(uid)` (owner and 0700 validation shared with the
-  ring), `ServerState::file_owner_uid` and `IntruderWiring` are unchanged on `main`; the new
-  `light` field is set in the only `IntruderWiring` construction in `serve` and in the unit
-  test rig. PASS.
-- `write_state` refactor into `write_atomic_owned`: same directory check, same
-  `O_EXCL|O_NOFOLLOW` 0600 temp file, same uid and mode re-check, fsync of file and directory
-  kept for `Synced` (pinned by the ITA27 fsync counter). PASS.
+- Derived default equals configured → only `/run/soos-push/<uid>/push.sock` with peer uid 0; system socket absent → no fallback, push fails (fail-closed). Explicit path → only that path, peer = owner. PASS.
+- A config that writes the legacy runtime path explicitly equals the derived default and is now routed to the system socket with peer 0 checked: safe. PASS.
+- `setup.sh` fingerprint now covers the two installed files; its legacy migration (`legacy_sender_present`, `LEGACY_SENDER_UNIT`) is kept and is harmless once the unit is gone. PASS.
+- `scripts/uninstall.sh` still removes the legacy unit path. PASS.
 
 ### PAM Concurrency & Deadlines
-Not touched (no change under `crates/pam`). PASS.
+- No change under `crates/pam`. N/A.
 
 ### Panic Safety & Fail-Closed
-- No `unwrap`/`expect`/indexing in production hunks; poisoned mutexes are recovered with
-  `PoisonError::into_inner`; a serialization failure maps to `StateFileError::Io`.
-- A light failure never changes the alarm (ITA28). The vignette is display-only; no path
-  reaches an unlock or `PAM_SUCCESS`. PASS.
+- `push_socket_candidates` has no indexing or panics; no error path to `Allow`/`PAM_SUCCESS`. PASS.
 
 ### Test Integrity & Anti-Weakening
-No assertion removed or changed. The new tests fail against plausible wrong implementations
-(a missing cap, a missing final clear, an fsynced signal, a show after close). PASS.
+- See section 2. New LPR tests run the real `install_remote.sh` under `env_clear` with stub `cargo` and `systemctl` first on `PATH` and a temporary `HOME`; no real host `systemctl`, `sudo` or `pkexec` is reachable (the script calls none of the latter). PASS.
+- LPR2/LPR3 can fail against plausible wrong implementations (try-restart of the sender, no removal, disable after reload). PASS.
 
 ### Memory, Bounds & Secrets
-- Parse bounded to 256 bytes with `deny_unknown_fields`; the written document is under 128
-  bytes.
-- The new audit line `intruder alarm light failed` carries no path, errno, time or account and
-  is rate-gated. The signal file holds only a version, a flag and two wall-clock times. PASS.
+- No new allocation or logging of secrets. PASS.
 
 ### Supply Chain & Automation
-No `Cargo.toml`, `Cargo.lock`, `deny.toml`, workflow or script change. PASS.
+- `install_remote.sh`: all paths quoted, `rm -f` on fixed `${CONFIG_HOME}`/`${BIN_DIR}`-derived paths, symlinks removed rather than followed, `systemctl` best effort with `|| true`, no call when nothing exists, no privilege escalation, enable commands only printed. `setup.sh`: message/fingerprint edits and one `try-restart` argument dropped, still under `run_bounded`. PASS.
+- No `Cargo.*`, `deny.toml` or `.github/` change.
 
 ### English-Only Policy
-All code, comments and documents in English. PASS.
+- All added text is English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `crates/remote/src/intruder.rs:409` (called from `:473` and `sync_light`) —
-  `FileLight` performs a synchronous file write from async context (the constructor, the engine
-  tick and the phone routes). Bounded (runtime tmpfs, no fsync, auditor constraint C11), so
-  acceptable; the PR 3 RGB adapter must not reuse this pattern for a slow device.
-- **[SUGGESTION]** `crates/remote/tests/intruder_light_tests.rs` — adds one more integration
-  test binary to `soos-remote` while GitHub #671 plans to consolidate them into `tests/it`;
-  fold it in with that split.
-- **[SUGGESTION]** `AI/plan_evaluator_report.md` — the PR replaces `main`'s per-PR plan
-  evaluator report with its own; expected for this per-PR report, noted only so nobody reads it
-  as lost content.
+- **[MINOR]** `tests/invariants/src/legacy_push_sender_retirement_contract.rs:265` — the doc comment claims "a failing `systemctl` does not fail the install", but the stub `systemctl` always succeeds, so that property is not exercised. Add a stub mode that exits non-zero for `disable`, or drop the claim.
+- **[MINOR]** `AI/DECISIONS.md:226`, `AI/VERIFICATION_MATRIX.md:3978` — they name branch `chore/retire-legacy-push-sender-unit`, but the change ships on `fix/install-packaging-hygiene-batch`.
+- **[SUGGESTION]** `crates/push-sender/tests/sandbox_tests.rs:61` — the comment still refers to the deleted `packaging/soos-push-sender.service`; the binary's `RunMode::User` path is now unreachable from any shipped unit (deferred in the ADR; track the follow-up issue).
+- **[SUGGESTION]** `scripts/install_remote.sh:96` — under `set -e`, a directory at `~/.local/bin/soos-push-sender` makes `rm -f` abort the install. This fails closed, but the error is unclear.
 
 ## 5. Final Verdict
 
