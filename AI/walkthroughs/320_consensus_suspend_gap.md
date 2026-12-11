@@ -1,4 +1,4 @@
-# Walkthrough 310 — A suspend during a face consensus never ends in Allow
+# Walkthrough 320 — A suspend during a face consensus never ends in Allow
 
 - **Date**: 2026-12-10
 - **Issue**: GitHub #532 (review finding G203-01, tracking #477; no backlog id) — **Branch**: `fix/consensus-suspend-gap`
@@ -33,7 +33,7 @@ covered the gap between `Allow` and the unlock call.
 
 ## 3. Tests
 
-`crates/daemon/tests/consensus_suspend_gap_tests.rs` (new, 11 tests). A suspend is simulated by advancing an
+`crates/daemon/tests/consensus_suspend_gap_tests.rs` (new, 12 tests). A suspend is simulated by advancing an
 injected boot clock (real `CLOCK_BOOTTIME` plus an offset) from the extractor hook, which runs during an
 inference, while the monotonic clock is left alone. The tests cover the gap rule and its boundaries, a suspend
 during the final and the second inference (both priorities), a steady boot clock, a boot clock failure, PAM

@@ -3775,7 +3775,7 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | CDT4 | After `MAX_CONSECUTIVE_STALE_BUFFERS` stale buffers in a row the driver clock is distrusted and the publication stamp is used; after `MIN_CONSECUTIVE_FRESH_BUFFERS` fresh driver stamps in a row it is trusted again (a stale or missing stamp restarts the run) | `crates/camera-v4l/src/capture.rs` (`test_503_persistently_stale_driver_clock_falls_back_to_publication_stamp`, `test_503_driver_clock_trust_recovers_after_fresh_run`, `test_503_interrupted_fresh_run_keeps_driver_clock_distrusted`, `test_503_stream_re_trusts_recovered_driver_clock`) | ✅ Verified |
 | CDT5 | A driver sequence jump publishes the next fresh buffer past the `idle_fps` throttle, at most once per throttle interval | `crates/camera-v4l/src/capture.rs` (`test_503_driver_sequence_jump_detection`, `test_503_sequence_jump_publishes_past_idle_throttle`, `test_503_sequence_jumps_are_rate_limited_by_idle_throttle`) | ✅ Verified |
 
-## Component: `consensus-suspend-gap` (GitHub #532, review finding G203-01; branch `fix/consensus-suspend-gap`, walkthrough 310; ADR 2026-12-10 "A Face Consensus Interrupted by a System Suspend Never Returns `Allow`")
+## Component: `consensus-suspend-gap` (GitHub #532, review finding G203-01; branch `fix/consensus-suspend-gap`, walkthrough 320; ADR 2026-12-10 "A Face Consensus Interrupted by a System Suspend Never Returns `Allow`")
 
 | # | Criterion | Test Method | Status |
 |---|---|---|---|
