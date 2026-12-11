@@ -15,6 +15,12 @@
 //! panic (the machine, the attempt receiver, the monotonic epoch, the audit gates) lives in
 //! [`IntruderRuntime`].
 //!
+//! Every state change is serialized by one async transition lock (spec §1c.2): the engine's
+//! tick and attempt hold it for their whole body, and the phone API
+//! ([`IntruderRuntime::set_armed_from_phone`]) holds it across its re-read, decision, write,
+//! step and stop, so the engine never audits a transition a route made. Lock order is always
+//! the transition lock, then the ring's `start_lock`.
+//!
 //! Nothing here logs a path, an account, a typed text, a volume or a device.
 
 use std::collections::VecDeque;
@@ -25,14 +31,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use soos_intruder::{
-    read_state, Action, ArmSource, ArmedState, FailureOutcome, IgnoreReason, Input,
+    read_state, write_state, Action, ArmSource, ArmedState, FailureOutcome, IgnoreReason, Input,
     IntruderMachine, LockObservation, Phase, StopCause, Threshold, ALARM_DURATION_S,
     ALARM_VOLUME_PERCENT,
 };
 use soos_ring::{EndReason, RingError, RingPhase, RingRequest};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
-use tokio::time::{interval, sleep, Instant, MissedTickBehavior};
+use tokio::time::{interval, sleep, timeout, Instant, MissedTickBehavior};
 use tracing::debug;
 
 use crate::alerts::{Attempt, LiveAttemptSink};
@@ -43,7 +49,8 @@ use crate::ring::{stop_and_wait, RingOwner, RingRuntime};
 use crate::server::AuditGate;
 use crate::{
     ENGINE_PANIC_LIMIT, ENGINE_PANIC_WINDOW_MS, INTRUDER_ATTEMPT_CHANNEL,
-    INTRUDER_ENGINE_RESTART_MS, INTRUDER_REFUSED_AUDIT_MIN_INTERVAL_MS, INTRUDER_TICK_MS,
+    INTRUDER_ENGINE_RESTART_MS, INTRUDER_REFUSED_AUDIT_MIN_INTERVAL_MS,
+    INTRUDER_ROUTE_LOCK_WAIT_MS, INTRUDER_TICK_MS,
 };
 
 /// The test hook of `ServerState::with_intruder_engine_probe`, called at every engine tick.
@@ -102,10 +109,32 @@ pub(crate) struct IntruderSnapshot {
     pub(crate) ring: Option<Arc<RingRuntime>>,
 }
 
-/// The runtime of the alarm, shared by the engine and the status route.
+/// What a phone arm or disarm did (spec §1c.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PhoneArmOutcome {
+    /// The file says armed and the machine is armed.
+    Armed,
+    /// Already armed under the lock; nothing written.
+    AlreadyArmed,
+    /// The file says disarmed and the machine is disarmed; `stopped` when an alarm ring was
+    /// asked to stop, `restored` when the previous volume is back (`true` when nothing stopped).
+    Disarmed { stopped: bool, restored: bool },
+    /// Already disarmed under the lock; nothing written.
+    AlreadyDisarmed,
+    /// `write_state` failed; machine and file unchanged.
+    NotSaved,
+    /// No state path, or the transition lock was not obtained within
+    /// `INTRUDER_ROUTE_LOCK_WAIT_MS`; nothing changed.
+    Unavailable,
+}
+
+/// The runtime of the alarm, shared by the engine, the status route and the phone routes.
 pub(crate) struct IntruderRuntime {
     threshold: Threshold,
     machine: Mutex<IntruderMachine>,
+    /// Serializes every state change (spec §1c.2; auditor constraint C1 of part 1c): taken only
+    /// at the top of `on_tick`, `on_attempt` and `set_armed_from_phone`; never reentered.
+    transition: tokio::sync::Mutex<()>,
     state_path: Option<PathBuf>,
     file_owner_uid: u32,
     ring: Option<Arc<RingRuntime>>,
@@ -144,6 +173,7 @@ impl IntruderRuntime {
         Self {
             threshold: wiring.threshold,
             machine: Mutex::new(IntruderMachine::new(wiring.threshold, false, wiring.now_us)),
+            transition: tokio::sync::Mutex::new(()),
             state_path: wiring.state_path,
             file_owner_uid: wiring.file_owner_uid,
             ring: wiring.ring,
@@ -206,27 +236,17 @@ impl IntruderRuntime {
 
     /// One engine tick (spec §1b.6 "Tick").
     async fn on_tick<H: IntruderHost>(&self, host: &H) {
+        let _transition = self.transition.lock().await;
         if let Some(probe) = &self.probe {
             probe();
         }
-        let file = self.read_armed();
-        let kill_switch = host.kill_switch_engaged();
         let now_us = host.now_us();
         let mono_ms = self.mono_ms();
         let mut actions = Vec::new();
+        self.sync_file(now_us, mono_ms, &mut actions);
+        let kill_switch = host.kill_switch_engaged();
         let poll = {
             let mut machine = self.machine();
-            let was_armed = machine.armed();
-            let input = match file {
-                Some(state) if state.armed => Input::Arm { now_us, mono_ms },
-                _ => Input::Disarm,
-            };
-            collect(&mut actions, machine.step(input));
-            if machine.armed() != was_armed {
-                if let Some(state) = file {
-                    audit_arm_change(machine.armed(), state.by);
-                }
-            }
             collect(
                 &mut actions,
                 machine.step(Input::KillSwitch {
@@ -246,8 +266,30 @@ impl IntruderRuntime {
         self.detect_ring_end(host.now_us()).await;
     }
 
+    /// The file-sync step shared by the tick and the phone API (R4b-4; auditor constraint C4
+    /// of part 1c): reads the state file and steps `Arm` or `Disarm`. When `armed()` flips, a
+    /// readable file gives its `source=pc|phone` line, and a missing or unreadable file (which
+    /// can only disarm) gives `intruder alarm disarmed source=file` (F-3), once per transition.
+    fn sync_file(&self, now_us: u64, mono_ms: u64, actions: &mut Vec<Action>) {
+        let file = self.read_armed();
+        let mut machine = self.machine();
+        let was_armed = machine.armed();
+        let input = match file {
+            Some(state) if state.armed => Input::Arm { now_us, mono_ms },
+            _ => Input::Disarm,
+        };
+        collect(actions, machine.step(input));
+        if machine.armed() != was_armed {
+            match file {
+                Some(state) => audit_arm_change(machine.armed(), state.by),
+                None => audit::intruder_alarm_disarmed_by_file(),
+            }
+        }
+    }
+
     /// One live lock-screen attempt (spec §1b.6 "Inputs").
     async fn on_attempt<H: IntruderHost>(&self, host: &H, attempt: Attempt) {
+        let _transition = self.transition.lock().await;
         let kill_switch = host.kill_switch_engaged();
         let now_us = host.now_us();
         let mut actions = Vec::new();
@@ -317,15 +359,18 @@ impl IntruderRuntime {
         let control = Arc::clone(ring.control());
         let owner = ring.owner();
         let busy = control.phase() != RingPhase::Idle;
-        // An alarm ring of ours still stopping (a disarm and a re-arm within a tick) keeps its
-        // owner whatever this start gives.
-        let ours_still_playing = busy && owner == Some(RingOwner::Intruder);
-        if busy && owner != Some(RingOwner::Intruder) {
-            // One ring at a time (Q5): a find ring, playing or already stopping, gives way.
-            ring.abort_watcher();
+        if busy {
+            // One ring at a time (Q5): whatever plays or is still stopping (a find ring, or our
+            // own alarm ring after a disarm and a re-arm within a tick) is stopped and waited
+            // for, bounded by `STOP_DEADLINE_MS` (F-2: the trigger is never skipped).
+            if owner == Some(RingOwner::Find) {
+                ring.abort_watcher();
+            }
             let stopping = Arc::clone(&control);
             let _ = tokio::task::spawn_blocking(move || stop_and_wait(stopping.as_ref())).await;
-            ring.clear_owner_if(RingOwner::Find);
+            if let Some(previous) = owner {
+                ring.clear_owner_if(previous);
+            }
             if owner == Some(RingOwner::Find) {
                 audit::intruder_alarm_preempted_find_ring();
             }
@@ -364,9 +409,7 @@ impl IntruderRuntime {
                 });
             }
             Err(_) => {
-                if !ours_still_playing {
-                    ring.clear_owner_if(RingOwner::Intruder);
-                }
+                ring.clear_owner_if(RingOwner::Intruder);
                 self.start_failed(host.now_us());
             }
         }
@@ -405,6 +448,115 @@ impl IntruderRuntime {
         }
         control.stop(reason);
         true
+    }
+
+    /// The phone arm or disarm (spec §1c.2), serialized with the engine by the transition
+    /// lock; `now_us` from the server clock. Waits at most `INTRUDER_ROUTE_LOCK_WAIT_MS` for
+    /// the lock, re-reads the state file under it (R4b-4), decides, writes the file on the
+    /// blocking pool, then steps the machine; a disarm stops an alarm ring and waits for it.
+    pub(crate) async fn set_armed_from_phone(&self, armed: bool, now_us: u64) -> PhoneArmOutcome {
+        let wait = Duration::from_millis(INTRUDER_ROUTE_LOCK_WAIT_MS);
+        let Ok(_transition) = timeout(wait, self.transition.lock()).await else {
+            return PhoneArmOutcome::Unavailable;
+        };
+        let Some(path) = self.state_path.clone() else {
+            return PhoneArmOutcome::Unavailable;
+        };
+        let mut outside = Vec::new();
+        self.sync_file(now_us, self.mono_ms(), &mut outside);
+        self.apply_outside(outside).await;
+        let currently = self.machine().armed();
+        if armed && currently {
+            return PhoneArmOutcome::AlreadyArmed;
+        }
+        if !armed && !currently {
+            return PhoneArmOutcome::AlreadyDisarmed;
+        }
+        let uid = self.file_owner_uid;
+        let now_ms = now_us.saturating_div(1000);
+        let saved = tokio::task::spawn_blocking(move || {
+            write_state(&path, uid, armed, ArmSource::Phone, now_ms)
+        })
+        .await;
+        if !matches!(saved, Ok(Ok(()))) {
+            debug!("intruder alarm state not saved");
+            return PhoneArmOutcome::NotSaved;
+        }
+        let step = {
+            let mut machine = self.machine();
+            if armed {
+                let mono_ms = self.mono_ms();
+                machine.step(Input::Arm { now_us, mono_ms })
+            } else {
+                machine.step(Input::Disarm)
+            }
+        };
+        let mut stopped = false;
+        let mut restored = true;
+        if let Some(action) = step.action {
+            match action {
+                Action::StopRing(StopCause::Disarmed) => {
+                    (stopped, restored) = self.stop_and_wait_owned(now_us).await;
+                }
+                Action::StopRing(cause) => {
+                    if self.stop_owned(end_reason(cause)).await {
+                        audit::intruder_alarm_ring_ended();
+                    }
+                }
+                // Arm and Disarm never fire the alarm (machine transition table §1b.5).
+                Action::StartRing => {}
+            }
+        }
+        if armed {
+            PhoneArmOutcome::Armed
+        } else {
+            PhoneArmOutcome::Disarmed { stopped, restored }
+        }
+    }
+
+    /// The actions of a state-file change found by the phone API's re-read: the same
+    /// non-waiting stop as the engine's `apply` (an `Arm` or `Disarm` never fires the alarm).
+    async fn apply_outside(&self, actions: Vec<Action>) {
+        for action in actions {
+            match action {
+                Action::StopRing(cause) => {
+                    if self.stop_owned(end_reason(cause)).await {
+                        audit::intruder_alarm_ring_ended();
+                    }
+                }
+                Action::StartRing => {}
+            }
+        }
+    }
+
+    /// The waiting stop of a phone disarm (spec §1c.2 step 6; auditor constraint C6): under
+    /// `start_lock`, an alarm ring (never a find ring) is stopped and waited for on the
+    /// blocking pool, its owner cleared, and the machine fed `RingEnded`. Returns
+    /// `(stopped, restored)`; `restored` is `true` when nothing was stopped.
+    async fn stop_and_wait_owned(&self, now_us: u64) -> (bool, bool) {
+        let Some(ring) = self.ring.as_ref() else {
+            return (false, true);
+        };
+        let (stopped, restored) = {
+            let _serial = ring.start_lock().lock().await;
+            let control = Arc::clone(ring.control());
+            let ours = ring.owner() == Some(RingOwner::Intruder);
+            let outcome = if ours && control.phase() != RingPhase::Idle {
+                let restored = tokio::task::spawn_blocking(move || stop_and_wait(control.as_ref()))
+                    .await
+                    .unwrap_or(false);
+                (true, restored)
+            } else {
+                (false, true)
+            };
+            ring.clear_owner_if(RingOwner::Intruder);
+            outcome
+        };
+        let _ = self.machine().step(Input::RingEnded { now_us });
+        if stopped {
+            audit::intruder_alarm_ring_ended();
+        }
+        (stopped, restored)
     }
 
     /// Ring-end detection (F10, R5): while the machine is Triggered or Ringing, the ring ended

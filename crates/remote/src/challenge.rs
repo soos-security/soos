@@ -25,8 +25,8 @@ use crate::identity::{ClientHint, PathClass, TailnetCaller};
 use crate::{
     CHALLENGE_BYTES, CHALLENGE_TTL_MS, MAX_LOGIN_CHALLENGES_PER_HINT,
     MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES, MAX_PENDING_CHALLENGES,
-    MAX_PENDING_FUNNEL_RING_CHALLENGES, MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES,
-    MAX_PENDING_TAILNET_CHALLENGES, USER_HANDLE_BYTES,
+    MAX_PENDING_FUNNEL_INTRUDER_CHALLENGES, MAX_PENDING_FUNNEL_RING_CHALLENGES,
+    MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES, MAX_PENDING_TAILNET_CHALLENGES, USER_HANDLE_BYTES,
 };
 
 /// Ceremony a challenge was issued for. Never rendered as text (invariant RMC-S3).
@@ -45,6 +45,8 @@ pub enum ChallengePurpose {
     /// Arming of lost mode (GitHub #570); its own pools, never an unlock: a lost-mode
     /// assertion cannot unlock the PC and an unlock assertion cannot arm lost mode.
     LostMode,
+    /// Disarming of the intruder alarm (GitHub #743); its own pools, never an unlock.
+    IntruderDisarm,
 }
 
 /// What a challenge is bound to besides purpose and path. `Debug` is redacted; the derived
@@ -99,7 +101,7 @@ impl fmt::Debug for PendingRegistration {
 /// What a successful `take` hands back; `Debug` redacted.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Taken {
-    /// Login, unlock or camera-view challenge.
+    /// Login, unlock, camera-view, ring, lost-mode or intruder-disarm challenge.
     Plain,
     /// Register challenge with its pending user handle.
     Register(PendingRegistration),
@@ -138,11 +140,12 @@ impl Entry {
 }
 
 /// Pending challenges, in issuance order (oldest first). At most
-/// `7 × MAX_PENDING_CHALLENGES + 4 × MAX_PENDING_TAILNET_CHALLENGES +
-/// 2 × MAX_PENDING_CHALLENGES × MAX_WEB_SESSIONS + MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES`
-/// entries: the authenticated pools (tailnet register, unlock, camera view, ring and lost mode,
-/// Funnel camera view and lost mode), the caller-bound tailnet pools (unlock, camera view, ring,
-/// lost mode) and the per-session Funnel pools (unlock, ring). The caller-bound tailnet entries
+/// `8 × MAX_PENDING_CHALLENGES + 5 × MAX_PENDING_TAILNET_CHALLENGES +
+/// 3 × MAX_PENDING_CHALLENGES × MAX_WEB_SESSIONS + MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES`
+/// entries: the authenticated pools (tailnet register, unlock, camera view, ring, lost mode and
+/// intruder disarm, Funnel camera view and lost mode), the caller-bound tailnet pools (unlock,
+/// camera view, ring, lost mode, intruder disarm) and the per-session Funnel pools (unlock,
+/// ring, intruder disarm). The caller-bound tailnet entries
 /// count in their `(class, purpose)` pool together with any unbound one.
 #[derive(Default)]
 pub struct ChallengeStore {
@@ -185,7 +188,8 @@ fn pool_of(
             ChallengePurpose::Unlock
             | ChallengePurpose::CameraView
             | ChallengePurpose::Ring
-            | ChallengePurpose::LostMode,
+            | ChallengePurpose::LostMode
+            | ChallengePurpose::IntruderDisarm,
             ChallengeBinding::Tailnet(caller),
         ) => Some(Pool::Caller(*caller)),
         (PathClass::Tailnet, ChallengePurpose::Register, ChallengeBinding::EnrollCode(_))
@@ -193,13 +197,14 @@ fn pool_of(
         | (PathClass::Tailnet, ChallengePurpose::CameraView, ChallengeBinding::None)
         | (PathClass::Tailnet, ChallengePurpose::Ring, ChallengeBinding::None)
         | (PathClass::Tailnet, ChallengePurpose::LostMode, ChallengeBinding::None)
+        | (PathClass::Tailnet, ChallengePurpose::IntruderDisarm, ChallengeBinding::None)
         | (PathClass::Funnel, ChallengePurpose::CameraView, ChallengeBinding::WebSession(_))
         | (PathClass::Funnel, ChallengePurpose::LostMode, ChallengeBinding::WebSession(_)) => {
             Some(Pool::Authenticated)
         }
         (
             PathClass::Funnel,
-            ChallengePurpose::Unlock | ChallengePurpose::Ring,
+            ChallengePurpose::Unlock | ChallengePurpose::Ring | ChallengePurpose::IntruderDisarm,
             ChallengeBinding::WebSession(hash),
         ) => Some(Pool::PerSession(*hash)),
         _ => None,
@@ -290,6 +295,7 @@ impl ChallengeStore {
                     .count();
                 let total = match purpose {
                     ChallengePurpose::Ring => MAX_PENDING_FUNNEL_RING_CHALLENGES,
+                    ChallengePurpose::IntruderDisarm => MAX_PENDING_FUNNEL_INTRUDER_CHALLENGES,
                     _ => MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES,
                 };
                 if of_session >= MAX_PENDING_CHALLENGES || in_pool >= total {

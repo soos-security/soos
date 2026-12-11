@@ -693,6 +693,16 @@ pub const RING_REFUSED_AUDIT_MIN_INTERVAL_MS: u64 = 5_000;
 /// Pending Funnel ring challenges across all web sessions (own pool, same size as unlock).
 pub const MAX_PENDING_FUNNEL_RING_CHALLENGES: usize = MAX_PENDING_CHALLENGES * MAX_WEB_SESSIONS;
 
+// Intruder alarm phone routes (GitHub #743; spec `AI/architect_spec_intruder_alarm.md` §1c.1).
+/// `X-Soos-Action` of `POST /api/intruder-alarm/arm`.
+pub const ACTION_INTRUDER_ARM: &str = "intruder-arm";
+/// `X-Soos-Action` of `POST /api/auth/intruder-alarm/disarm/options`.
+pub const ACTION_INTRUDER_DISARM_OPTIONS: &str = "intruder-disarm-options";
+/// `X-Soos-Action` of `POST /api/intruder-alarm/disarm`.
+pub const ACTION_INTRUDER_DISARM: &str = "intruder-disarm";
+/// Pending Funnel intruder-disarm challenges across all web sessions (own pool).
+pub const MAX_PENDING_FUNNEL_INTRUDER_CHALLENGES: usize = MAX_PENDING_CHALLENGES * MAX_WEB_SESSIONS;
+
 // Compile-time relations of the live camera spec §3.2.
 const _: () = assert!(MAX_SSE_STREAMS + MAX_CAMERA_VIEWS < MAX_CONNECTIONS);
 const _: () =
@@ -868,6 +878,9 @@ pub const ENGINE_PANIC_LIMIT: usize = 5;
 pub const ENGINE_PANIC_WINDOW_MS: u64 = 60_000;
 /// `GET|HEAD` status route of the intruder alarm.
 pub const INTRUDER_PATH: &str = "/api/intruder-alarm";
+/// Wait of a phone route for the engine's transition lock (R4b-2): one logind read, one
+/// `stop_and_wait` and one real ring start fit in it.
+pub const INTRUDER_ROUTE_LOCK_WAIT_MS: u64 = 11_000;
 
 const _: () = assert!(
     soos_intruder::ALARM_VOLUME_PERCENT >= soos_ring::MIN_VOLUME_PERCENT

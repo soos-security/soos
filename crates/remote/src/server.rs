@@ -151,8 +151,11 @@ use crate::{
 use crate::{ACTION_LOST_MODE, ACTION_LOST_MODE_OPTIONS};
 use crate::{ACTION_PUSH_SUBSCRIBE, ACTION_PUSH_TEST, ACTION_PUSH_UNSUBSCRIBE};
 use crate::{ALERT_EVENT_MIN_INTERVAL_MS, MIN_ALERT_ACK_INTERVAL_MS};
+use crate::{
+    INTRUDER_REFUSED_AUDIT_MIN_INTERVAL_MS, RING_REFUSED_AUDIT_MIN_INTERVAL_MS,
+    RING_RESTORE_DEADLINE_MS,
+};
 use crate::{MAX_PASSKEYS as PASSKEY_LIST_BOUND, UNLOCK_REFUSED_AUDIT_MIN_INTERVAL_MS};
-use crate::{RING_REFUSED_AUDIT_MIN_INTERVAL_MS, RING_RESTORE_DEADLINE_MS};
 use soos_ring::RingControl;
 
 mod intruder_handlers;
@@ -531,6 +534,9 @@ struct Shared<S: SessionSource> {
     ring_refused_audit: AuditGate,
     /// Intruder alarm (`None` when `intruder_alarm` is off or without the alerts runtime).
     intruder: Option<Arc<IntruderRuntime>>,
+    /// Rate gate of the `intruder alarm disarm refused` audit line (GitHub #743 part 1c); used
+    /// only by the disarm route.
+    intruder_refused_audit: AuditGate,
 }
 
 impl<S: SessionSource> Shared<S> {
@@ -552,6 +558,7 @@ impl<S: SessionSource> Shared<S> {
             ring,
             intruder,
             ring_refused_audit: AuditGate::new(RING_REFUSED_AUDIT_MIN_INTERVAL_MS),
+            intruder_refused_audit: AuditGate::new(INTRUDER_REFUSED_AUDIT_MIN_INTERVAL_MS),
             seq: AtomicU64::new(state.seq_start),
             fatal: AtomicBool::new(false),
             subscribers: AtomicUsize::new(0),
@@ -1799,6 +1806,13 @@ async fn handle_connection<S: SessionSource>(
         Route::AssetLinks => Some(asset_links_response(&shared, method)),
         Route::Ring => Some(ring_handlers::ring_status(&shared).await),
         Route::IntruderAlarm => Some(intruder_handlers::intruder_status(&shared)),
+        Route::IntruderArm => Some(intruder_handlers::intruder_arm(&shared, &ctx).await),
+        Route::IntruderDisarmOptions => {
+            Some(intruder_handlers::intruder_disarm_options(&shared, &ctx).await)
+        }
+        Route::IntruderDisarm => {
+            intruder_handlers::intruder_disarm(&shared, &ctx, &mut stream).await
+        }
         Route::RingOptions => Some(ring_handlers::ring_options(&shared, &ctx).await),
         Route::RingStart => ring_handlers::ring_start(&shared, &ctx, &mut stream).await,
         Route::RingStop => Some(ring_handlers::ring_stop(&shared, &ctx).await),

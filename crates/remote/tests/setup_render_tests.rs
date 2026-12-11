@@ -174,3 +174,39 @@ fn test_srd6_carried_render_is_accepted() {
     assert!(config.camera.enabled);
     assert!(!config.camera.funnel);
 }
+
+/// SRD-IA (GitHub #743 part 1c, F-1): the two renders setup writes when it carries the alarm
+/// keys (`tests/fixtures/setup/remote_carried_intruder.toml` with ring and password alerts on,
+/// `remote_carried_intruder_off.toml` after `--ring off`; byte-equal to the render, asserted by
+/// `soos-invariants::setup_deps_contract::test_srd_ia*`) pass the real parser: the first arms
+/// the feature with threshold 4, the second keeps it off with the threshold, so `soos-remote`
+/// never exits 78 on a setup render.
+#[test]
+fn test_srd_ia_carried_renders_parse() {
+    let read = |name: &str| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../tests/fixtures/setup/{name}"));
+        fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    };
+    let on = parse_config(
+        &read("remote_carried_intruder.toml"),
+        Some(Path::new(RUNTIME_DIR)),
+    )
+    .expect("the carried intruder render is accepted");
+    assert!(on.intruder.enabled);
+    assert_eq!(on.intruder.threshold.get(), 4);
+    assert!(on.alerts.enabled);
+    assert!(on.ring.enabled);
+
+    let off = parse_config(
+        &read("remote_carried_intruder_off.toml"),
+        Some(Path::new(RUNTIME_DIR)),
+    )
+    .expect("the off render is accepted (no exit 78)");
+    assert!(!off.intruder.enabled);
+    assert_eq!(
+        off.intruder.threshold.get(),
+        4,
+        "the threshold is carried as is"
+    );
+}

@@ -634,8 +634,12 @@ pub fn ring_refused() {
 // ---------------------------------------------------------------------------------------
 
 /// Declares the static callsite and metadata of one field-less audit line.
+/// The optional last argument names the field set of an attributed phone line (part 1c).
 macro_rules! intruder_meta {
     ($callsite:ident, $meta:ident, $text:literal, $level:expr) => {
+        intruder_meta!($callsite, $meta, $text, $level, FIELDS);
+    };
+    ($callsite:ident, $meta:ident, $text:literal, $level:expr, $fields:expr) => {
         static $callsite: AuditCallsite = AuditCallsite(&$meta);
         static $meta: Metadata<'static> = Metadata::new(
             $text,
@@ -644,7 +648,7 @@ macro_rules! intruder_meta {
             Some(file!()),
             Some(line!()),
             Some(module_path!()),
-            FieldSet::new(FIELDS, Identifier(&$callsite)),
+            FieldSet::new($fields, Identifier(&$callsite)),
             Kind::EVENT,
         );
     };
@@ -673,6 +677,34 @@ intruder_meta!(
     IA_DISARMED_PHONE_META,
     "intruder alarm disarmed source=phone",
     Level::INFO
+);
+intruder_meta!(
+    IA_DISARMED_FILE_CS,
+    IA_DISARMED_FILE_META,
+    "intruder alarm disarmed source=file",
+    Level::INFO
+);
+// Part 1c (spec §1c.5): the phone lines, attributed (`path`, and `credential` for the disarm).
+intruder_meta!(
+    IA_ARMED_BY_PHONE_CS,
+    IA_ARMED_BY_PHONE_META,
+    "intruder alarm armed source=phone",
+    Level::INFO,
+    PATH_ONLY
+);
+intruder_meta!(
+    IA_DISARMED_BY_PHONE_CS,
+    IA_DISARMED_BY_PHONE_META,
+    "intruder alarm disarmed source=phone",
+    Level::INFO,
+    ATTRIBUTED
+);
+intruder_meta!(
+    IA_DISARM_REFUSED_CS,
+    IA_DISARM_REFUSED_META,
+    "intruder alarm disarm refused",
+    Level::WARN,
+    PATH_ONLY
 );
 intruder_meta!(
     IA_TRIGGERED_CS,
@@ -749,6 +781,30 @@ pub fn intruder_alarm_disarmed(source: soos_intruder::ArmSource) {
         soos_intruder::ArmSource::Pc => emit(&IA_DISARMED_PC_META),
         soos_intruder::ArmSource::Phone => emit(&IA_DISARMED_PHONE_META),
     }
+}
+
+/// `INFO intruder alarm disarmed source=file` (F-3: the state file went missing or unreadable
+/// while armed; once per transition).
+pub fn intruder_alarm_disarmed_by_file() {
+    emit(&IA_DISARMED_FILE_META);
+}
+
+/// `INFO intruder alarm armed source=phone path=…` (an accepted phone arm, after the state
+/// changed).
+pub fn intruder_alarm_armed_by_phone(path: PathClass) {
+    emit_path(&IA_ARMED_BY_PHONE_META, path);
+}
+
+/// `INFO intruder alarm disarmed source=phone path=… credential=…` (an accepted phone disarm,
+/// after the state changed; the credential is the 8-hex fingerprint).
+pub fn intruder_alarm_disarmed_by_phone(path: PathClass, credential_hash: &[u8; 32]) {
+    emit_attributed(&IA_DISARMED_BY_PHONE_META, path, credential_hash);
+}
+
+/// `WARN intruder alarm disarm refused path=…` (a lockout refusal or a counted disarm failure;
+/// rate gated by the caller).
+pub fn intruder_alarm_disarm_refused(path: PathClass) {
+    emit_path(&IA_DISARM_REFUSED_META, path);
 }
 
 /// `WARN intruder alarm triggered` (once per firing).

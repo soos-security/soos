@@ -326,3 +326,345 @@ mod ia1b {
         );
     }
 }
+
+/// Part 1c: phone arm and disarm, the card (spec §1c.3, §1c.4, §1c.7, §1c.8 "Invariants" and
+/// test 38; matrix ITA21, ITA22, ITA23).
+mod ia1c {
+    use crate::remote_companion_contract::{production_part, read, strip_comments};
+
+    const HANDLERS: &str = "crates/remote/src/server/intruder_handlers.rs";
+    const ENGINE: &str = "crates/remote/src/intruder.rs";
+    const ROUTES: &str = "crates/remote/src/routes.rs";
+    const CHALLENGE: &str = "crates/remote/src/challenge.rs";
+    const APP_JS: &str = "crates/remote/assets/app.js";
+    const INDEX: &str = "crates/remote/assets/index.html";
+
+    /// The doc and line comments of `rel` joined into one line, whitespace collapsed (a
+    /// wrapped sentence of a doc comment becomes searchable).
+    fn prose(rel: &str) -> String {
+        read(rel)
+            .lines()
+            .map(|l| l.trim_start().trim_start_matches('/').trim())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// The comment-free production code of `rel`.
+    fn code(rel: &str) -> String {
+        strip_comments(production_part(&read(rel)))
+    }
+
+    /// The top-level items of `code`, split at every line that starts (unindented) a function.
+    fn functions(code: &str) -> Vec<String> {
+        let starts = [
+            "fn ",
+            "async fn ",
+            "pub(super) ",
+            "pub(crate) ",
+            "pub fn ",
+            "pub async fn ",
+        ];
+        let mut out: Vec<String> = Vec::new();
+        let mut current = String::new();
+        for line in code.lines() {
+            let starts_fn = starts.iter().any(|s| line.starts_with(s)) && line.contains("fn ");
+            if starts_fn && !current.is_empty() {
+                out.push(std::mem::take(&mut current));
+            }
+            current.push_str(line);
+            current.push('\n');
+        }
+        if !current.is_empty() {
+            out.push(current);
+        }
+        out
+    }
+
+    /// The body of `fn name` in `code` (from its signature to the matching closing brace).
+    fn fn_body<'a>(code: &'a str, name: &str) -> &'a str {
+        let start = code
+            .find(&format!("fn {name}("))
+            .unwrap_or_else(|| panic!("fn {name} not found"));
+        let open = start + code[start..].find('{').expect("body");
+        let mut depth = 0usize;
+        for (i, c) in code[open..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &code[start..open + i + 1];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("fn {name} is not closed");
+    }
+
+    /// ITA22: the disarm handler checks the `IntruderDisarm` purpose.
+    #[test]
+    fn test_ia1c_disarm_checks_its_own_purpose() {
+        let handlers = code(HANDLERS);
+        assert!(
+            handlers.contains("ChallengePurpose::IntruderDisarm"),
+            "{HANDLERS} must issue and check ChallengePurpose::IntruderDisarm"
+        );
+        assert!(
+            handlers.contains("check_assertion("),
+            "{HANDLERS} checks the disarm assertion"
+        );
+    }
+
+    /// ITA21 (D5, Q7): the arm handler (the one function naming `ACTION_INTRUDER_ARM`) never
+    /// checks an assertion and never refuses on the kill switch.
+    #[test]
+    fn test_ia1c_arm_handler_has_no_passkey_and_no_kill_switch_refusal() {
+        let handlers = code(HANDLERS);
+        let arm: Vec<String> = functions(&handlers)
+            .into_iter()
+            .filter(|f| f.contains("ACTION_INTRUDER_ARM"))
+            .collect();
+        assert_eq!(
+            arm.len(),
+            1,
+            "exactly one arm handler in {HANDLERS} names ACTION_INTRUDER_ARM"
+        );
+        let arm = &arm[0];
+        for forbidden in [
+            "check_assertion",
+            "kill_switch",
+            "ChallengePurpose",
+            "read_request_body",
+        ] {
+            assert!(
+                !arm.contains(forbidden),
+                "the arm handler must not use {forbidden}:\n{arm}"
+            );
+        }
+        assert!(
+            arm.contains("check_intruder_arm_csrf"),
+            "the arm handler checks its CSRF rules"
+        );
+    }
+
+    /// §1c.2 step 4: `write_state(` appears in `intruder.rs` (the phone API writes the state
+    /// file) and only inside `spawn_blocking` (it fsyncs and checks directories).
+    #[test]
+    fn test_ia1c_engine_writes_the_state_file_on_the_blocking_pool() {
+        let engine = code(ENGINE);
+        let mut found = 0usize;
+        for (pos, _) in engine.match_indices("write_state(") {
+            found += 1;
+            let before = &engine[..pos];
+            let spawn = before
+                .rfind("spawn_blocking")
+                .unwrap_or_else(|| panic!("{ENGINE}: write_state( outside spawn_blocking"));
+            let between = &before[spawn..];
+            assert!(
+                between.len() < 400 && !between.contains("fn "),
+                "{ENGINE}: write_state( must be inside the spawn_blocking closure:\n{between}"
+            );
+        }
+        assert!(found >= 1, "{ENGINE} writes the state file for the phone");
+        assert!(
+            engine.contains("set_armed_from_phone"),
+            "{ENGINE} exposes the serialized phone API"
+        );
+        assert!(
+            engine.contains("INTRUDER_ROUTE_LOCK_WAIT_MS"),
+            "{ENGINE} bounds the wait for the transition lock"
+        );
+    }
+
+    /// F4: `accepts_body` lists `INTRUDER_DISARM_PATH` and not `INTRUDER_ARM_PATH` (nor the
+    /// options path).
+    #[test]
+    fn test_ia1c_accepts_body_lists_disarm_not_arm() {
+        let routes = code(ROUTES);
+        let body = fn_body(&routes, "accepts_body");
+        assert!(
+            body.contains("INTRUDER_DISARM_PATH"),
+            "accepts_body lists INTRUDER_DISARM_PATH:\n{body}"
+        );
+        for absent in ["INTRUDER_ARM_PATH", "INTRUDER_DISARM_OPTIONS_PATH"] {
+            assert!(
+                !body.contains(absent),
+                "accepts_body must not list {absent}"
+            );
+        }
+        assert!(
+            prose(ROUTES).contains("true exactly for the ten body routes"),
+            "the accepts_body doc comment counts ten routes"
+        );
+    }
+
+    /// Test 36: the per-session cap of the disarm pool is matched explicitly.
+    #[test]
+    fn test_ia1c_challenge_cap_arm_is_explicit() {
+        let challenge = code(CHALLENGE);
+        assert!(
+            challenge.contains(
+                "ChallengePurpose::IntruderDisarm => MAX_PENDING_FUNNEL_INTRUDER_CHALLENGES"
+            ),
+            "{CHALLENGE} matches the IntruderDisarm cap explicitly"
+        );
+        assert!(
+            prose(CHALLENGE).contains(
+                "8 × MAX_PENDING_CHALLENGES + 5 × MAX_PENDING_TAILNET_CHALLENGES + \
+                 3 × MAX_PENDING_CHALLENGES × MAX_WEB_SESSIONS + MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES"
+            ),
+            "{CHALLENGE} store-size doc formula (§1c.3)"
+        );
+    }
+
+    /// The `<section class="card intruder" …>` of the page (to its `</section>`).
+    fn intruder_section(html: &str) -> &str {
+        let open = "<section class=\"card intruder\" hidden aria-live=\"polite\">";
+        let start = html
+            .find(open)
+            .unwrap_or_else(|| panic!("{INDEX} has `{open}`"));
+        let end = start + html[start..].find("</section>").expect("closed section");
+        &html[start..end]
+    }
+
+    /// Test 38 (ITA23): the card is placed after "Find my PC", has no `id` and carries the
+    /// fixed classes; `app.js` finds every node through `intruderSection.querySelector`.
+    #[test]
+    fn test_ia1c_card_markup_is_class_only() {
+        let html = read(INDEX);
+        let section = intruder_section(&html);
+        let ring = html
+            .find("<section class=\"card ring\"")
+            .expect("the ring card");
+        assert!(
+            html.find(section).unwrap() > ring,
+            "the intruder card follows the Find my PC card"
+        );
+        assert!(!section.contains(" id="), "no new element id: {section}");
+        assert!(section.contains("<h2>Intruder alarm</h2>"), "{section}");
+        for class in [
+            "intruder-state",
+            "intruder-reason",
+            "intruder-banner",
+            "intruder-arm",
+            "intruder-disarm",
+            "intruder-stop",
+            "intruder-feedback",
+            "hint",
+        ] {
+            assert!(section.contains(class), "class {class} in the card");
+        }
+        let app = read(APP_JS);
+        assert!(
+            app.contains("document.querySelector(\"section.intruder\")"),
+            "{APP_JS} finds the card by class"
+        );
+        for class in [
+            "intruder-state",
+            "intruder-reason",
+            "intruder-banner",
+            "intruder-arm",
+            "intruder-disarm",
+            "intruder-stop",
+            "intruder-feedback",
+        ] {
+            assert!(
+                app.contains(&format!("intruderSection.querySelector(\".{class}\")")),
+                "{APP_JS} finds .{class} inside the card"
+            );
+        }
+    }
+
+    /// The fixed English strings of §1c.7; `{…}` marks a value inserted by the page, so each
+    /// literal piece between them must be present.
+    const CARD_TEXTS: &[&str] = &[
+        "Off. Arm it before you leave the PC.",
+        "Armed: after {threshold} wrong passwords on the lock screen, the PC rings at full volume for 30 seconds.",
+        "Armed: after 1 wrong password on the lock screen, the PC rings at full volume for 30 seconds.",
+        " Wrong passwords so far: {count}.",
+        "Armed, but the PC cannot count lock-screen passwords right now.",
+        "soos is turned off on the PC (/etc/soos/disabled); the alarm stays silent until it is turned back on.",
+        "The PC cannot play sound right now.",
+        "Failed-password alerts are not working on the PC.",
+        "The PC is still reading its journal.",
+        "The lock screen is not monitored (lock_screen_programs in remote.toml).",
+        "The lock screen does not tell the system it is locked, so its passwords are not counted.",
+        "The alarm stopped working on the PC; restart soos-remote.",
+        "The intruder alarm is starting…",
+        "The intruder alarm is ringing ({remaining_s} s left).",
+        "The saved alarm setting on the PC could not be read; it is treated as off. Arm it again.",
+        "Arm the alarm",
+        "Disarm the alarm",
+        "Stop the alarm",
+        "Armed.",
+        "Already armed.",
+        "Disarmed.",
+        "Disarmed, and the alarm stopped.",
+        "Disarmed. The alarm stopped, but the previous volume could not be restored yet.",
+        "Already off.",
+        "The PC could not save the setting; nothing changed.",
+        "The alarm is not available on the PC right now; nothing changed, try again.",
+        "The intruder alarm is off on the PC (intruder_alarm in remote.toml).",
+        "The alarm stopped. It stays armed.",
+        "The alarm is not ringing.",
+        "Only the lock screen counts, not sudo or the login screen. A closed lid, a suspended or switched-off PC cannot ring.",
+    ];
+
+    /// Test 38 (ITA23): every intruder string is in the fixed tables of `app.js` or the page,
+    /// the singular text for threshold 1 exists, no `innerHTML`, the disarm prompt key exists,
+    /// the phone routes and actions are named, and the stop goes through `/api/ring/stop` with
+    /// `ring-stop` (no intruder stop route).
+    #[test]
+    fn test_ia1c_card_strings_prompt_and_routes() {
+        let app = read(APP_JS);
+        let html = read(INDEX);
+        for text in CARD_TEXTS {
+            let mut rest = *text;
+            while !rest.is_empty() {
+                let (piece, tail) = match rest.find('{') {
+                    Some(open) => {
+                        let close = rest[open..].find('}').expect("closed placeholder") + open;
+                        (&rest[..open], &rest[close + 1..])
+                    }
+                    None => (rest, ""),
+                };
+                if !piece.trim().is_empty() {
+                    assert!(
+                        app.contains(piece) || html.contains(piece),
+                        "the card text piece `{piece}` (of `{text}`) is in {APP_JS} or {INDEX}"
+                    );
+                }
+                rest = tail;
+            }
+        }
+        assert!(!app.contains("innerHTML"), "{APP_JS} never uses innerHTML");
+        assert!(
+            app.contains("intruderDisarm: \"Disarm the intruder alarm. \" + PASSKEY_PROMPT_TEXT"),
+            "PASSKEY_PROMPTS.intruderDisarm"
+        );
+        assert!(
+            app.contains("PASSKEY_PROMPTS.intruderDisarm"),
+            "the disarm shows its prompt"
+        );
+        for needle in [
+            "/api/intruder-alarm/arm",
+            "\"intruder-arm\"",
+            "/api/auth/intruder-alarm/disarm/options",
+            "\"intruder-disarm-options\"",
+            "/api/intruder-alarm/disarm",
+            "\"intruder-disarm\"",
+            "/api/ring/stop",
+            "\"ring-stop\"",
+        ] {
+            assert!(app.contains(needle), "{APP_JS} names {needle}");
+        }
+        assert!(
+            !app.contains("/api/intruder-alarm/stop"),
+            "the stop goes through the ring stop, not an intruder stop route"
+        );
+    }
+}

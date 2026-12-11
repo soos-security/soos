@@ -167,6 +167,7 @@ const PASSKEY_PROMPTS = {
   cameraView: "Start the camera view. " + PASSKEY_PROMPT_TEXT,
   ring: "Ring the PC. " + PASSKEY_PROMPT_TEXT,
   lostMode: "Put the PC in lost mode. " + PASSKEY_PROMPT_TEXT,
+  intruderDisarm: "Disarm the intruder alarm. " + PASSKEY_PROMPT_TEXT,
   enroll: "Add this device's passkey. " + PASSKEY_PROMPT_TEXT,
 };
 const PUSH_UNSUPPORTED_TEXT =
@@ -278,6 +279,15 @@ const ringDuration = ringSection.querySelector(".ring-duration");
 const ringStartButton = ringSection.querySelector(".ring-start");
 const ringStopButton = ringSection.querySelector(".ring-stop");
 const ringFeedback = ringSection.querySelector(".ring-feedback");
+// The intruder alarm card (GitHub #743): class-only hooks, no element id.
+const intruderSection = document.querySelector("section.intruder");
+const intruderStateNode = intruderSection.querySelector(".intruder-state");
+const intruderReasonNode = intruderSection.querySelector(".intruder-reason");
+const intruderBanner = intruderSection.querySelector(".intruder-banner");
+const intruderArmButton = intruderSection.querySelector(".intruder-arm");
+const intruderDisarmButton = intruderSection.querySelector(".intruder-disarm");
+const intruderStopButton = intruderSection.querySelector(".intruder-stop");
+const intruderFeedback = intruderSection.querySelector(".intruder-feedback");
 
 // The battery line, built at run time between the activity and the "Updated" lines.
 const batteryNode = document.createElement("p");
@@ -527,6 +537,8 @@ function showLogin(message) {
   stopCameraView(null);
   buildCameraCard().section.hidden = true;
   buildPasskeysCard().section.hidden = true;
+  intruderSection.hidden = true;
+  stopIntruderPolling();
   loginButton.disabled = !browserCapabilities().webauthn;
   setText(loginFeedback, loginButton.disabled ? PASSKEY_UNSUPPORTED_TEXT : message || " ");
   // The feature tour never stays over the sign-in screen (it is not marked as seen).
@@ -2327,6 +2339,257 @@ function ringVolumeChanged() {
   setText(ringVolumeValue, String(ringSelectedVolume()));
 }
 
+// --- intruder alarm (GitHub #743) -------------------------------------------------------
+
+const INTRUDER_PATH = "/api/intruder-alarm";
+const INTRUDER_ARM_PATH = "/api/intruder-alarm/arm";
+const INTRUDER_DISARM_OPTIONS_PATH = "/api/auth/intruder-alarm/disarm/options";
+const INTRUDER_DISARM_PATH = "/api/intruder-alarm/disarm";
+const INTRUDER_MAX_THRESHOLD = 10;
+const INTRUDER_MAX_REMAINING_S = 30;
+const INTRUDER_OFF_TEXT = "Off. Arm it before you leave the PC.";
+const INTRUDER_ARMED_ONE_TEXT =
+  "Armed: after 1 wrong password on the lock screen, the PC rings at full volume for 30 seconds.";
+const INTRUDER_ARMED_PREFIX = "Armed: after ";
+const INTRUDER_ARMED_SUFFIX =
+  " wrong passwords on the lock screen, the PC rings at full volume for 30 seconds.";
+const INTRUDER_ARMED_FALLBACK_TEXT = "Armed.";
+const INTRUDER_COUNT_PREFIX = " Wrong passwords so far: ";
+const INTRUDER_NOT_WATCHING_TEXT = "Armed, but the PC cannot count lock-screen passwords right now.";
+const INTRUDER_STARTING_TEXT = "The intruder alarm is starting…";
+const INTRUDER_RINGING_PREFIX = "The intruder alarm is ringing (";
+const INTRUDER_RINGING_SUFFIX = " s left).";
+const INTRUDER_RINGING_TEXT = "The intruder alarm is ringing.";
+const INTRUDER_UNREADABLE_TEXT =
+  "The saved alarm setting on the PC could not be read; it is treated as off. Arm it again.";
+const INTRUDER_ARM_LABEL = "Arm the alarm";
+const INTRUDER_DISARM_LABEL = "Disarm the alarm";
+const INTRUDER_STOP_LABEL = "Stop the alarm";
+const INTRUDER_REFUSED_TEXT = "The request was refused";
+const INTRUDER_STOPPED_TEXT = "Disarmed, and the alarm stopped.";
+const INTRUDER_RESTORE_FAILED_TEXT =
+  "Disarmed. The alarm stopped, but the previous volume could not be restored yet.";
+// Fixed English text by status reason; an unknown reason shows no reason line.
+const INTRUDER_REASONS = {
+  kill_switch:
+    "soos is turned off on the PC (/etc/soos/disabled); the alarm stays silent until it is turned back on.",
+  ring_unavailable: "The PC cannot play sound right now.",
+  alerts_unavailable: "Failed-password alerts are not working on the PC.",
+  alerts_starting: "The PC is still reading its journal.",
+  lock_screen_not_monitored: "The lock screen is not monitored (lock_screen_programs in remote.toml).",
+  lock_state_not_reported:
+    "The lock screen does not tell the system it is locked, so its passwords are not counted.",
+  engine_failed: "The alarm stopped working on the PC; restart soos-remote.",
+};
+// Fixed English text by arm or disarm result; an unknown result never shows its raw value.
+const INTRUDER_RESULTS = {
+  armed: "Armed.",
+  already_armed: "Already armed.",
+  disarmed: "Disarmed.",
+  already_disarmed: "Already off.",
+  state_not_saved: "The PC could not save the setting; nothing changed.",
+  unavailable: "The alarm is not available on the PC right now; nothing changed, try again.",
+  intruder_alarm_disabled: "The intruder alarm is off on the PC (intruder_alarm in remote.toml).",
+};
+const INTRUDER_STOP_RESULTS = {
+  stopped: "The alarm stopped. It stays armed.",
+  not_ringing: "The alarm is not ringing.",
+};
+let intruderTimer = null;
+
+function hasKey(table, key) {
+  return typeof key === "string" && Object.prototype.hasOwnProperty.call(table, key);
+}
+
+// An integer of the status inside [min, max], else null (the clause is dropped).
+function boundedInteger(value, min, max) {
+  return Number.isInteger(value) && value >= min && value <= max ? value : null;
+}
+
+function intruderArmedText(view) {
+  const threshold = boundedInteger(view.threshold, 1, INTRUDER_MAX_THRESHOLD);
+  let text = INTRUDER_ARMED_FALLBACK_TEXT;
+  if (threshold === 1) {
+    text = INTRUDER_ARMED_ONE_TEXT;
+  } else if (threshold !== null) {
+    text = INTRUDER_ARMED_PREFIX + threshold + INTRUDER_ARMED_SUFFIX;
+  }
+  const count = boundedInteger(view.count, 0, INTRUDER_MAX_THRESHOLD);
+  if (count !== null && count > 0) {
+    text += INTRUDER_COUNT_PREFIX + count + ".";
+  }
+  return text;
+}
+
+function intruderBannerText(view) {
+  if (view.state === "triggered") {
+    return INTRUDER_STARTING_TEXT;
+  }
+  const remaining = boundedInteger(view.remaining_s, 0, INTRUDER_MAX_REMAINING_S);
+  return remaining === null
+    ? INTRUDER_RINGING_TEXT
+    : INTRUDER_RINGING_PREFIX + remaining + INTRUDER_RINGING_SUFFIX;
+}
+
+function renderIntruder(view) {
+  if (signedOut || !view || view.enabled !== true) {
+    intruderSection.hidden = true;
+    stopIntruderPolling();
+    return;
+  }
+  intruderSection.hidden = false;
+  const armed = view.armed === true;
+  const active = armed && (view.state === "triggered" || view.state === "ringing");
+  let stateText = INTRUDER_OFF_TEXT;
+  if (armed) {
+    stateText = view.watching === true ? intruderArmedText(view) : INTRUDER_NOT_WATCHING_TEXT;
+  }
+  setText(intruderStateNode, stateText);
+  let reasonText = null;
+  if (view.state_file === "unreadable") {
+    reasonText = INTRUDER_UNREADABLE_TEXT;
+  } else if (armed && hasKey(INTRUDER_REASONS, view.reason)) {
+    reasonText = INTRUDER_REASONS[view.reason];
+  }
+  intruderReasonNode.hidden = reasonText === null;
+  setText(intruderReasonNode, reasonText === null ? " " : reasonText);
+  intruderBanner.hidden = !active;
+  setText(intruderBanner, active ? intruderBannerText(view) : " ");
+  intruderArmButton.hidden = armed;
+  intruderDisarmButton.hidden = !armed;
+  intruderStopButton.hidden = !active;
+  // Poll only while the alarm fires or rings, and only while the page is visible.
+  if (active && document.visibilityState === "visible") {
+    startIntruderPolling();
+  } else {
+    stopIntruderPolling();
+  }
+}
+
+function startIntruderPolling() {
+  if (intruderTimer === null) {
+    intruderTimer = setInterval(fetchIntruder, RING_POLL_MS);
+  }
+}
+
+function stopIntruderPolling() {
+  if (intruderTimer !== null) {
+    clearInterval(intruderTimer);
+    intruderTimer = null;
+  }
+}
+
+function fetchIntruder() {
+  return fetch(INTRUDER_PATH, { method: "GET", cache: "no-store" })
+    .then(function (response) {
+      if (!response.ok) {
+        throw new Error("status " + response.status);
+      }
+      return response.json();
+    })
+    .then(renderIntruder)
+    .catch(function () {
+      stopIntruderPolling();
+    });
+}
+
+// The fixed text of an arm or disarm answer (never the raw result word).
+function intruderResultText(outcome) {
+  const body = outcome.body || {};
+  if (outcome.status === 200 && outcome.result === "disarmed" && body.stopped === true) {
+    return body.restored === false ? INTRUDER_RESTORE_FAILED_TEXT : INTRUDER_STOPPED_TEXT;
+  }
+  if (hasKey(INTRUDER_RESULTS, outcome.result)) {
+    return INTRUDER_RESULTS[outcome.result];
+  }
+  if (hasKey(PASSKEY_REASONS, outcome.result)) {
+    return PASSKEY_REASONS[outcome.result];
+  }
+  return INTRUDER_REFUSED_TEXT;
+}
+
+function armIntruder() {
+  intruderArmButton.disabled = true;
+  postJson(INTRUDER_ARM_PATH, "intruder-arm")
+    .then(function (outcome) {
+      if (outcome.result === "login_required") {
+        showLogin("Your session ended, please sign in again");
+        return;
+      }
+      setText(intruderFeedback, intruderResultText(outcome));
+    })
+    .catch(function () {
+      setText(intruderFeedback, INTRUDER_REFUSED_TEXT);
+    })
+    .finally(function () {
+      intruderArmButton.disabled = false;
+      fetchIntruder();
+    });
+}
+
+// A fresh user-verified passkey check every time; a failed disarm is never retried on its own
+// (a retry needs a new assertion).
+function disarmIntruder() {
+  if (!browserCapabilities().webauthn) {
+    setText(intruderFeedback, PASSKEY_UNSUPPORTED_TEXT);
+    return;
+  }
+  intruderDisarmButton.disabled = true;
+  setText(intruderFeedback, PASSKEY_PROMPTS.intruderDisarm);
+  postJson(INTRUDER_DISARM_OPTIONS_PATH, "intruder-disarm-options")
+    .then(function (options) {
+      if (options.status !== 200) {
+        throw fixedError(intruderResultText(options));
+      }
+      return getAssertion(options.body, true);
+    })
+    .then(function (credential) {
+      return postJson(INTRUDER_DISARM_PATH, "intruder-disarm", {
+        assertion: assertionBody(credential),
+      });
+    })
+    .then(function (outcome) {
+      if (outcome.result === "login_required") {
+        showLogin("Your session ended, please sign in again");
+        return;
+      }
+      setText(intruderFeedback, intruderResultText(outcome));
+    })
+    .catch(function (error) {
+      setText(intruderFeedback, failureText(error, PASSKEY_ERROR_TEXTS, INTRUDER_REFUSED_TEXT));
+    })
+    .finally(function () {
+      intruderDisarmButton.disabled = false;
+      fetchIntruder();
+    });
+}
+
+// Stopping a ringing alarm needs no passkey and goes through the ring stop; it stays armed.
+function stopIntruderRing() {
+  intruderStopButton.disabled = true;
+  postJson(RING_STOP_PATH, "ring-stop")
+    .then(function (outcome) {
+      const body = outcome.body || {};
+      if (outcome.status !== 200) {
+        setText(intruderFeedback, ringReason(outcome.result));
+      } else if (body.restored === false) {
+        setText(intruderFeedback, RING_RESTORE_FAILED_TEXT);
+      } else if (hasKey(INTRUDER_STOP_RESULTS, outcome.result)) {
+        setText(intruderFeedback, INTRUDER_STOP_RESULTS[outcome.result]);
+      } else {
+        setText(intruderFeedback, INTRUDER_REFUSED_TEXT);
+      }
+    })
+    .catch(function () {
+      setText(intruderFeedback, INTRUDER_REFUSED_TEXT);
+    })
+    .finally(function () {
+      intruderStopButton.disabled = false;
+      fetchIntruder();
+      fetchRing();
+    });
+}
+
 // --- passkeys (GitHub #478) -----------------------------------------------------------
 
 const PASSKEY_BACKUP_LABELS = {
@@ -3064,6 +3327,7 @@ function resume() {
       fetchPush();
       fetchCamera();
       fetchRing();
+      fetchIntruder();
       fetchPasskeys();
     })
     .catch(function () {
@@ -3079,6 +3343,9 @@ setText(pushTestButton, PUSH_TEST_LABEL);
 setText(pushDisableButton, PUSH_DISABLE_LABEL);
 setText(ringStartButton, RING_START_LABEL);
 setText(ringStopButton, RING_STOP_LABEL);
+setText(intruderArmButton, INTRUDER_ARM_LABEL);
+setText(intruderDisarmButton, INTRUDER_DISARM_LABEL);
+setText(intruderStopButton, INTRUDER_STOP_LABEL);
 lockButton.addEventListener("click", requestLock);
 unlockButton.addEventListener("click", requestUnlock);
 lostModeButton.addEventListener("click", requestLostMode);
@@ -3092,12 +3359,16 @@ pushDisableButton.addEventListener("click", disableNotifications);
 ringStartButton.addEventListener("click", requestRing);
 ringStopButton.addEventListener("click", stopRing);
 ringVolume.addEventListener("input", ringVolumeChanged);
+intruderArmButton.addEventListener("click", armIntruder);
+intruderDisarmButton.addEventListener("click", disarmIntruder);
+intruderStopButton.addEventListener("click", stopIntruderRing);
 document.addEventListener("visibilitychange", function () {
   if (document.visibilityState === "visible") {
     resume();
   } else {
     closeStream();
     stopRingPolling();
+    stopIntruderPolling();
     stopCameraView("Camera view stopped (page hidden)");
   }
 });

@@ -73,6 +73,12 @@ pub enum Route {
     RingStop,
     /// `GET|HEAD /api/intruder-alarm` (GitHub #743): the read-only intruder alarm status.
     IntruderAlarm,
+    /// `POST /api/intruder-alarm/arm` (GitHub #743 part 1c): arms from the phone, no passkey.
+    IntruderArm,
+    /// `POST /api/auth/intruder-alarm/disarm/options`.
+    IntruderDisarmOptions,
+    /// `POST /api/intruder-alarm/disarm` (body: the passkey assertion).
+    IntruderDisarm,
     /// `POST /api/auth/lost-mode/options` (GitHub #570).
     LostModeOptions,
     /// `POST /api/lost-mode` (body: the passkey assertion): arms lost mode, never clears it.
@@ -137,6 +143,12 @@ pub const RING_OPTIONS_PATH: &str = "/api/auth/ring/options";
 pub const RING_START_PATH: &str = "/api/ring/start";
 /// Path of `POST /api/ring/stop`.
 pub const RING_STOP_PATH: &str = "/api/ring/stop";
+/// Path of `POST /api/intruder-alarm/arm` (GitHub #743 part 1c).
+pub const INTRUDER_ARM_PATH: &str = "/api/intruder-alarm/arm";
+/// Path of `POST /api/auth/intruder-alarm/disarm/options`.
+pub const INTRUDER_DISARM_OPTIONS_PATH: &str = "/api/auth/intruder-alarm/disarm/options";
+/// Path of `POST /api/intruder-alarm/disarm`.
+pub const INTRUDER_DISARM_PATH: &str = "/api/intruder-alarm/disarm";
 /// Prefix of `GET /api/camera/stream/<token>`.
 pub const CAMERA_STREAM_PREFIX: &str = "/api/camera/stream/";
 
@@ -189,6 +201,9 @@ fn post_route(path: &str) -> Option<Route> {
         RING_STOP_PATH => Some(Route::RingStop),
         LOST_MODE_OPTIONS_PATH => Some(Route::LostModeOptions),
         LOST_MODE_PATH => Some(Route::LostMode),
+        INTRUDER_ARM_PATH => Some(Route::IntruderArm),
+        INTRUDER_DISARM_OPTIONS_PATH => Some(Route::IntruderDisarmOptions),
+        INTRUDER_DISARM_PATH => Some(Route::IntruderDisarm),
         _ => None,
     }
 }
@@ -300,6 +315,23 @@ pub fn check_ring_csrf(
     action: &str,
 ) -> Result<(), CsrfError> {
     if action != ACTION_RING_STOP {
+        return Err(CsrfError::MissingActionHeader);
+    }
+    check_action_csrf(head, normalized_host, action)
+}
+
+/// Pure: the lock CSRF rules of `POST /api/intruder-alarm/arm` (GitHub #743 part 1c; Origin
+/// optional, same host when present); any other `action` argument is refused.
+///
+/// # Errors
+///
+/// [`CsrfError`].
+pub fn check_intruder_arm_csrf(
+    head: &RequestHead,
+    normalized_host: &str,
+    action: &str,
+) -> Result<(), CsrfError> {
+    if action != crate::ACTION_INTRUDER_ARM {
         return Err(CsrfError::MissingActionHeader);
     }
     check_action_csrf(head, normalized_host, action)
@@ -425,10 +457,11 @@ fn check_action_csrf(
 // Passkey routes (architect spec §4.7).
 // ---------------------------------------------------------------------------------------
 
-/// Pure: true exactly for the nine body routes, `POST` only, query ignored:
+/// Pure: true exactly for the ten body routes, `POST` only, query ignored:
 /// `/api/unlock`, `/api/auth/login/verify`, `/api/auth/register/options`,
 /// `/api/auth/register/verify`, `/api/push/subscribe`, `/api/push/unsubscribe`,
-/// `/api/camera/start`, `/api/ring/start`, `/api/lost-mode` (GitHub #570).
+/// `/api/camera/start`, `/api/ring/start`, `/api/lost-mode` (GitHub #570) and
+/// `/api/intruder-alarm/disarm` (GitHub #743).
 #[must_use]
 pub fn accepts_body(method: Method, path: &str) -> bool {
     let path = path.split('?').next().unwrap_or(path);
@@ -444,6 +477,7 @@ pub fn accepts_body(method: Method, path: &str) -> bool {
                 | CAMERA_START_PATH
                 | RING_START_PATH
                 | LOST_MODE_PATH
+                | INTRUDER_DISARM_PATH
         )
 }
 
