@@ -1366,11 +1366,7 @@ fn run_install_remote(tag: &str, args: &[&str]) -> (Output, String) {
         fs::create_dir_all(d).unwrap();
     }
     write(&log, "");
-    for rel in [
-        INSTALL_REMOTE,
-        "packaging/soos-remote.service",
-        "packaging/soos-push-sender.service",
-    ] {
+    for rel in [INSTALL_REMOTE, "packaging/soos-remote.service"] {
         let dst = repo.join(rel);
         fs::create_dir_all(dst.parent().unwrap()).unwrap();
         fs::copy(workspace_root().join(rel), &dst).unwrap();
@@ -1403,8 +1399,8 @@ fn run_install_remote(tag: &str, args: &[&str]) -> (Output, String) {
     (out, logged)
 }
 
-/// ILC11: an install or update try-restarts both user units after the reload (never enables
-/// them); `--uninstall` prints the Serve/Funnel off commands and the kept stores.
+/// ILC11: an install or update try-restarts the companion user unit after the reload (never
+/// enables it; the legacy push sender user unit is retired, GitHub #752); `--uninstall` prints the Serve/Funnel off commands and the kept stores.
 #[test]
 fn test_ilc11_install_remote_restarts_and_prints_the_funnel_teardown() {
     let (out, logged) = run_install_remote("ilc11_install", &[]);
@@ -1416,8 +1412,8 @@ fn test_ilc11_install_remote_restarts_and_prints_the_funnel_teardown() {
         .expect("daemon-reload");
     let restart = lines
         .iter()
-        .position(|l| *l == "--user try-restart soos-remote.service soos-push-sender.service")
-        .unwrap_or_else(|| panic!("try-restart of both user units: {lines:?}"));
+        .position(|l| *l == "--user try-restart soos-remote.service")
+        .unwrap_or_else(|| panic!("try-restart of the companion user unit: {lines:?}"));
     assert!(reload < restart, "{lines:?}");
     assert!(
         !lines.iter().any(|l| l.contains("enable")),

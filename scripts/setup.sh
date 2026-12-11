@@ -2684,7 +2684,7 @@ print_companion_plan() {
         plan companion "skipped (${COMPANION_SKIP_SHORT})" "${COMPANION_SKIP}"
         return 0
     fi
-    plan companion "will run" "scripts/install_remote.sh as ${TARGET_USER} (its own build of soos-remote and soos-push-sender, a second compile on the first run; binaries in ${BIN_DIR}, user units; unchanged files are reported as already up to date)"
+    plan companion "will run" "scripts/install_remote.sh as ${TARGET_USER} (its own build of soos-remote, a second compile on the first run; binary in ${BIN_DIR}, user unit, removal of a retired push sender user unit; unchanged files are reported as already up to date)"
     case "${CONFIG_ACTION}" in
         kept)
             plan "companion config" "kept" "${REMOTE_CONFIG} was not written by setup, which never edits it (the keys setup would write are printed at the end)"
@@ -3897,11 +3897,11 @@ companion_unit() {
     fi
 }
 
-# Checksums of the four files install_remote.sh installs ("absent" when missing).
+# Checksums of the two files install_remote.sh installs ("absent" when missing). The legacy
+# push sender user unit and binary are retired (GitHub #752): install_remote.sh removes them.
 installed_fingerprint() {
     local file
-    for file in "${BIN_DIR}/soos-remote" "${BIN_DIR}/soos-push-sender" \
-            "${USER_UNIT_DIR}/soos-remote.service" "${USER_UNIT_DIR}/soos-push-sender.service"; do
+    for file in "${BIN_DIR}/soos-remote" "${USER_UNIT_DIR}/soos-remote.service"; do
         if [[ -f "${file}" ]]; then
             cksum < "${file}"
         else
@@ -3956,7 +3956,7 @@ run_companion_phase() {
         "already done") printf '[DONE] companion config: already done (%s)\n' "${REMOTE_CONFIG}" ;;
         kept) printf '[DONE] companion config: kept (%s was not written by setup)\n' "${REMOTE_CONFIG}" ;;
     esac
-    # install_remote.sh builds its own two packages (their feature set differs from the
+    # install_remote.sh builds its own soos-remote (its feature set differs from the
     # workspace build), so the decision is taken on the installed files, before and after.
     local before after
     before="$(installed_fingerprint)"
@@ -3975,7 +3975,7 @@ run_companion_phase() {
     fi
     if [[ "${CONFIG_ACTION}" == kept ]]; then
         if [[ "${COMPANION_INSTALLED_NOW}" == true ]]; then
-            run_bounded "${QUERY_TIMEOUT_S}" systemctl --user try-restart soos-remote.service soos-push-sender.service \
+            run_bounded "${QUERY_TIMEOUT_S}" systemctl --user try-restart soos-remote.service \
                 || { companion_failed "systemctl --user try-restart"; return; }
         fi
         COMPANION_ARMED=false
@@ -4002,10 +4002,10 @@ run_companion_phase() {
         sender_state="$(sender_socket_state)"
         case "${sender_state}" in
             missing)
-                printf '[SKIP] push sender: %s is not installed, so push notifications stay unavailable (scripts/install.sh installs it); a user unit of an earlier version is left as it is\n' "${SENDER_SOCKET_UNIT}"
+                printf '[SKIP] push sender: %s is not installed, so push notifications stay unavailable (scripts/install.sh installs it)\n' "${SENDER_SOCKET_UNIT}"
                 ;;
             unknown)
-                printf '[SKIP] push sender: the state of %s could not be read as %s (check: systemctl status %s); a user unit of an earlier version is left as it is\n' "${SENDER_SOCKET_UNIT}" "${TARGET_USER}" "${SENDER_SOCKET_UNIT}"
+                printf '[SKIP] push sender: the state of %s could not be read as %s (check: systemctl status %s)\n' "${SENDER_SOCKET_UNIT}" "${TARGET_USER}" "${SENDER_SOCKET_UNIT}"
                 ;;
             stopped)
                 companion_failed "${SENDER_SOCKET_UNIT} is not listening (journalctl -u ${SENDER_SOCKET_UNIT})"
@@ -4092,9 +4092,6 @@ print_companion_guide() {
     fi
     info "  2. On the phone open https://${COMPANION_RP_ID} and add it to the home screen."
     info "  3. Register the phone's passkey over the tailnet: at this PC run soos-remote enroll-code and type the code on the phone (it is shown only on this PC)."
-    if [[ "${FEATURE_VALUE[push_notifications]}" != true ]] && user_unit_query is-enabled soos-push-sender.service; then
-        info "  Push is off: soos-push-sender.service stays enabled but idle; stop it with: systemctl --user disable --now soos-push-sender.service"
-    fi
     if [[ "${FEATURE_VALUE[push_notifications]}" != true ]] && system_unit_query is-enabled "soos-push-sender@${TARGET_UID}.socket"; then
         info "  Push is off: soos-push-sender@${TARGET_UID}.socket stays enabled but idle (the sender only starts on a connection); stop it with: sudo systemctl disable --now soos-push-sender@${TARGET_UID}.socket"
     fi

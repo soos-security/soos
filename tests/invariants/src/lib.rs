@@ -4409,3 +4409,9 @@ mod model_store_contract;
 /// per-model provenance rule of both manifests and the documentation (rows OGP1-OGP6).
 #[cfg(all(test, unix))]
 mod onnx_provenance_contract;
+
+/// Retirement of the legacy push sender user unit `soos-push-sender.service`: no unit, no
+/// install, clean-up of an existing install, no runtime-socket fallback in `soos-remote`
+/// (GitHub #752; rows LPR1-LPR6).
+#[cfg(all(test, unix))]
+mod legacy_push_sender_retirement_contract;

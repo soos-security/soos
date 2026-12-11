@@ -1274,32 +1274,30 @@ pub struct PushSocketCandidate {
     pub peer_uid: u32,
 }
 
-/// The sockets `soos-remote` tries, in order (ADR 2026-10-23 "Push Sender as a Sandboxed
-/// System Service"). `configured` is `config.push.socket_path`; `derived_default` is
+/// The socket `soos-remote` tries (ADR 2026-10-23 "Push Sender as a Sandboxed System
+/// Service", amended by ADR 2026-12-11 "Retirement of the Legacy Push Sender User Unit").
+/// `configured` is `config.push.socket_path`; `derived_default` is
 /// `$XDG_RUNTIME_DIR/soos-push/push.sock` when it can be computed. When they are equal (no
-/// explicit `push_socket_path`): the system socket `/run/soos-push/<owner>/push.sock`, whose
-/// listener is PID 1 (peer uid 0, socket activation), then the legacy user unit's socket
-/// (peer uid = owner). An explicit path is the only candidate (peer uid = owner).
+/// explicit `push_socket_path`) the only candidate is the system socket
+/// `/run/soos-push/<owner>/push.sock`, whose listener is PID 1 (peer uid 0, socket
+/// activation): the runtime socket of the retired user unit is never tried (GitHub #752). An
+/// explicit path is the only candidate (peer uid = owner).
 #[must_use]
 pub fn push_socket_candidates(
     configured: &Path,
     derived_default: Option<&Path>,
     owner_uid: u32,
 ) -> Vec<PushSocketCandidate> {
-    let legacy = PushSocketCandidate {
-        path: configured.to_path_buf(),
-        peer_uid: owner_uid,
-    };
     if derived_default == Some(configured) {
-        vec![
-            PushSocketCandidate {
-                path: system_push_socket_path(owner_uid),
-                peer_uid: SYSTEM_SENDER_PEER_UID,
-            },
-            legacy,
-        ]
+        vec![PushSocketCandidate {
+            path: system_push_socket_path(owner_uid),
+            peer_uid: SYSTEM_SENDER_PEER_UID,
+        }]
     } else {
-        vec![legacy]
+        vec![PushSocketCandidate {
+            path: configured.to_path_buf(),
+            peer_uid: owner_uid,
+        }]
     }
 }
 

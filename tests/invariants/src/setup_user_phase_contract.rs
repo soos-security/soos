@@ -411,9 +411,10 @@ cp "${repo}/models/manifest.toml" "${localstatedir}/lib/soos/models/manifest.tom
 touch "${STUB_STATE}/unit_enabled" "${STUB_STATE}/unit_active"
 "#;
 
-/// Stub of `scripts/install_remote.sh` with the real contract: refuses root, installs the two
-/// binaries from `$CARGO_TARGET_DIR/release` and the two units, writes the template only when
-/// the configuration is absent, never enables a unit. `STUB_INSTALL_REMOTE_RC` fails it.
+/// Stub of `scripts/install_remote.sh` with the real contract: refuses root, installs the
+/// `soos-remote` binary from `$CARGO_TARGET_DIR/release` and its unit (the legacy push sender
+/// user unit is retired, GitHub #752), writes the template only when the configuration is
+/// absent, never enables a unit. `STUB_INSTALL_REMOTE_RC` fails it.
 const STUB_INSTALL_REMOTE: &str = r#"
 [[ "${STUB_AS_ROOT:-0}" == 1 ]] && exit 1
 [[ "${STUB_INSTALL_REMOTE_RC:-0}" == 0 ]] || exit "${STUB_INSTALL_REMOTE_RC}"
@@ -421,9 +422,7 @@ printf 'install-remote-env CARGO_TARGET_DIR=%s HOME=%s\n' "${CARGO_TARGET_DIR:-}
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 conf="${XDG_CONFIG_HOME:-$HOME/.config}"
 install -Dm755 "${CARGO_TARGET_DIR:?}/release/soos-remote" "${HOME}/.local/bin/soos-remote"
-install -Dm755 "${CARGO_TARGET_DIR}/release/soos-push-sender" "${HOME}/.local/bin/soos-push-sender"
 install -Dm644 "${repo}/packaging/soos-remote.service" "${conf}/systemd/user/soos-remote.service"
-install -Dm644 "${repo}/packaging/soos-push-sender.service" "${conf}/systemd/user/soos-push-sender.service"
 if [[ ! -e "${conf}/soos/remote.toml" ]]; then
     umask 077
     mkdir -p "${conf}/soos"
@@ -543,7 +542,6 @@ impl Harness {
             "scripts/provision_master_key.sh",
             "packaging/soos-daemon.service",
             "packaging/soos-remote.service",
-            "packaging/soos-push-sender.service",
             "packaging/pam/arch/system-auth.snippet",
             "models/manifest.toml",
         ] {
@@ -1749,11 +1747,7 @@ fn test_set_u17_install_remote_uses_cargo_target_dir() {
             fs::create_dir_all(d).unwrap();
         }
         fs::write(&log, "").unwrap();
-        for rel in [
-            INSTALL_REMOTE,
-            "packaging/soos-remote.service",
-            "packaging/soos-push-sender.service",
-        ] {
+        for rel in [INSTALL_REMOTE, "packaging/soos-remote.service"] {
             let dst = repo.join(rel);
             fs::create_dir_all(dst.parent().unwrap()).unwrap();
             fs::copy(workspace_root().join(rel), &dst).unwrap();
@@ -1799,9 +1793,9 @@ fn test_set_u17_install_remote_uses_cargo_target_dir() {
             "remote\n",
             "{tag}: binary copied from the cargo target directory"
         );
-        assert_eq!(
-            fs::read_to_string(home.join(".local/bin/soos-push-sender")).unwrap(),
-            "sender\n"
+        assert!(
+            !home.join(".local/bin/soos-push-sender").exists(),
+            "{tag}: the retired push sender binary is no longer installed (GitHub #752)"
         );
         assert!(target.join("release/soos-remote").exists());
         let _ = fs::remove_dir_all(&dir);
