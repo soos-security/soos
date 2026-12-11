@@ -1,4 +1,4 @@
-//! Contract (GitHub #549, review finding GUI-04, matrix RPR1–RPR8): after the GUI wrote a
+//! Contract (GitHub #549, review finding GUI-04, matrix GRR1–GRR8): after the GUI wrote a
 //! `remote.toml` edit, a `soos-remote` process that is not confirmed to have restarted since then
 //! may still hold the old keys in memory. Until a later probe sees the unit restarted after the
 //! write (its `ExecMainStartTimestampMonotonic` later than the write, on the same
@@ -215,7 +215,7 @@ fn marked_executor() -> (Fixture, Arc<KeyedRunner>, SystemFeatureExecutor) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// RPR1: command and parser
+// GRR1: command and parser
 // ---------------------------------------------------------------------------------------------
 
 #[test]
@@ -260,7 +260,7 @@ fn test_549_parse_main_start_monotonic() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// RPR2–RPR3: an unconfirmed restart marks the rows Unknown
+// GRR2–GRR3: an unconfirmed restart marks the rows Unknown
 // ---------------------------------------------------------------------------------------------
 
 #[test]
@@ -332,7 +332,7 @@ fn test_549_unreadable_or_old_start_keeps_the_mark() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// RPR4: a restart after the write, or a stopped unit, clears the mark
+// GRR4: a restart after the write, or a stopped unit, clears the mark
 // ---------------------------------------------------------------------------------------------
 
 #[test]
@@ -398,7 +398,7 @@ fn test_549_start_read_is_bounded() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// RPR5: retrying the switch while marked restarts even though the file is already off
+// GRR5: retrying the switch while marked restarts even though the file is already off
 // ---------------------------------------------------------------------------------------------
 
 #[test]
@@ -439,7 +439,7 @@ fn test_549_failed_retry_keeps_the_mark() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// RPR6: no mark without a write, nor after a confirmed restart
+// GRR6: no mark without a write, nor after a confirmed restart
 // ---------------------------------------------------------------------------------------------
 
 #[test]
@@ -479,7 +479,7 @@ fn test_549_no_mark_without_a_write_or_after_a_confirmed_restart() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// RPR7: state and routing of unconfirmed keys
+// GRR7: state and routing of unconfirmed keys
 // ---------------------------------------------------------------------------------------------
 
 #[test]
@@ -519,7 +519,7 @@ fn test_549_unconfirmed_keys_show_unknown_and_route_off_to_the_executor() {
     assert_rows(&snapshot, FeatureState::NotInstalled);
 }
 
-/// RPR9: turning the camera view on with unconfirmed keys whose file value already enables
+/// GRR9: turning the camera view on with unconfirmed keys whose file value already enables
 /// `camera_view` routes like confirmed keys: only the daemon side is shown, not the
 /// `remote.toml` key command.
 #[test]

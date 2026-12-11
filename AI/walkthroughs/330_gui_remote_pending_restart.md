@@ -2,7 +2,7 @@
 
 - **Date**: 2026-12-10
 - **Issue**: GitHub #549 (review finding GUI-04, severity INFO, tracking #477; no backlog id) — **Branch**: `fix/gui-remote-pending-restart`
-- **Matrix criteria**: RPR1–RPR9
+- **Matrix criteria**: GRR1–GRR9
 
 ## 1. Context
 
