@@ -275,7 +275,9 @@ New invariants (`tests/invariants/src/intruder_alarm_contract.rs`, module part `
 Module evaluation (R1), host evidence only, **not** a `cargo test`:
 - The value is a **string**, `"/run/current-system/sw/bin/sh"`. `lib.types.path` accepts an absolute
   string, and a path literal would be refused by pure evaluation or copied into the store.
-- Exact command, run from the repository root on the owner's host:
+- Exact command, run on the owner's host from a copy of the tree **without `target/` and `.git/`**
+  (from the repository root `getFlake` copies the whole working tree, including the build cache,
+  into the store; seen on 2026-12-11 with a 101 GB `target/`):
 
   ```sh
   nix eval --impure --raw --expr '
@@ -288,6 +290,7 @@ Module evaluation (R1), host evidence only, **not** a `cargo test`:
           services.soos.enable = true;
           services.soos.remote.lockScreenPrograms.quickshell = "/run/current-system/sw/bin/sh";
           boot.loader.grub.enable = false; fileSystems."/".device = "none";
+          fileSystems."/".fsType = "tmpfs";
           system.stateVersion = "26.05";
         } ];
       };
