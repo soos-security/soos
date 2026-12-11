@@ -1,138 +1,144 @@
 # Candid Review Report
 
 - **Date**: 2026-12-11
-- **Target Branch**: `feat/intruder-alarm`
-- **Base (merge-base)**: `def56b0c5`
-- **Reviewed-Diff-Fingerprint**: `ef74ff642fd8302f7f1e331954f62e8abd04572c78541304f1b78ca1d2d3da42`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_intruder_alarm.md`,
-  `AI/auditor_constraints_intruder_alarm_1a.md`, `AI/walkthroughs/315_intruder_alarm_journal_nixos.md`,
-  `Docs/NIXOS.md`, `Docs/REMOTE_COMPANION.md`, `crates/remote/src/alerts.rs`,
-  `crates/remote/src/journal.rs`, `crates/remote/src/lib.rs`, `crates/remote/src/server.rs`,
-  `crates/remote/tests/journal_process_tests.rs`, `crates/remote/tests/journal_resolver_tests.rs`,
-  `crates/remote/tests/lock_screen_reresolve_tests.rs`,
-  `crates/remote/tests/lock_screen_typo_fixture_tests.rs`, `nix/module.nix`,
-  `tests/invariants/src/intruder_alarm_contract.rs`, `tests/invariants/src/lib.rs`,
-  `tests/invariants/src/remote_alerts_contract.rs`
+- **Target Branch**: `feat/android-twa-app`
+- **Base (merge-base)**: `8d8a666`
+- **Reviewed-Diff-Fingerprint**: `1969a20d5a262f059aa118c880228b91cc531b11c267b38cada231d3900d9816`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_android_twa.md`,
+  `AI/auditor_report_android_twa.md`, `AI/walkthroughs/317_android_twa_shell.md`, `Docs/GUI_APPLICATION.md`,
+  `Docs/NIXOS.md`, `Docs/REMOTE_COMPANION.md`, `README.md`, `android/app/build.gradle.kts`,
+  `android/app/src/main/AndroidManifest.xml`, `android/app/src/main/java/org/soos/remote/{Launcher,LinkActivity,Heartbeat,Store}.kt`
+  (new), every removed native source under `android/app/src/main/java/org/soos/remote/{alerts,auth,cards,config,data,heartbeat,net,tour,ui}/`
+  and `MainActivity.kt`, `android/app/src/main/res/values/{colors,strings,themes}.xml`,
+  `android/app/src/test/java/org/soos/remote/{OriginPolicyTest,ReachabilityTrackerTest}.kt` (new) and the 12 removed JVM
+  test files, `android/build.gradle.kts`, `android/settings.gradle.kts`, `android/gradle/libs.versions.toml`,
+  `android/gradle/verification-metadata.xml`, `crates/gui/src/{feature_control,onboarding}.rs`,
+  `crates/gui/tests/remote_android_edit_tests.rs`, `crates/remote/assets/{app.js,index.html}`,
+  `crates/remote/src/{auth,config,lib,main,routes,server,webauthn}.rs`, `crates/remote/tests/android_app_tests.rs`,
+  `scripts/android_build.sh`, `tests/browser/fixtures.mjs`, `tests/browser/specs/pairing.spec.mjs`,
+  `tests/invariants/src/{android_twa_contract,lib,readme_contract,remote_companion_contract,remote_cross_browser_contract,remote_owner_reachability_contract,remote_playwright_contract,remote_tour_contract}.rs`,
+  removed `tests/invariants/src/{android_native_contract,android_heartbeat_contract,android_tour_contract,android_alerts_feedback_contract}.rs`.
 
 ## 1. Executive Summary
 
-Part 1a of GitHub #743 only (parts 1b/1c are specification text, no code). Three production
-changes in `soos-remote`, all user-level (no PAM, no daemon, no IPC change):
+PR 2 of GitHub #735: the native Compose app (about 2,800 Kotlin lines) is replaced by a Trusted Web Activity
+shell of four Kotlin files (`Launcher`, `LinkActivity`, `Heartbeat`, `Store`). `soos-remote` drops the
+`android:apk-key-hash:` login origin and serves a `handle_all_urls` Digital Asset Links statement on every install
+(the built-in placeholder fingerprint until PR 4, or the `[android]` override). The `[android]` table loses its
+`rp_id` and Funnel requirements, and the GUI loses its matching Funnel refusal. `app.js` gains the `#enroll=` landing
+with the "Open in the soos app" intent link. The diff matches ADR 2026-12-11 (items 1–9), spec revision 3
+and auditor constraints C1–C30. There is no CRITICAL or MAJOR finding, only two MINOR notes and two suggestions (§4).
 
-1. `journalctl` is resolved at every spawn from two compile-time candidates
-   (`/usr/bin/journalctl`, `/run/current-system/sw/bin/journalctl`): regular file after symlinks,
-   owned by uid 0, no group/other write bit, an execute bit. No `PATH` lookup, no configured path.
-   Failure maps to the existing `JournalError::NotFound` (fail-closed: alerts `Unavailable`).
-2. Lock-screen programs are re-resolved at every follower start and every 10 s inside a run
-   (before the line that crosses the interval is classified), with a bounded per-entry history of
-   3 canonical targets (trusted list at most 16) that survives follower restarts; coverage comes
-   from current targets only.
-3. NixOS option `services.soos.remote.lockScreenPrograms` exposing root-owned symlinks
-   `/etc/soos/lock-screen/<name>`, merged with `soos/daemon.toml` in one `environment.etc`, name
-   assertion `[a-z0-9][a-z0-9-]{0,31}`.
+Local evidence on this host (shared target dir): `soos-remote --test android_app_tests` 22/22 green;
+`soos-invariants` filtered on `android_twa`, `readme_contract`, `remote_companion`, `remote_cross_browser`,
+`remote_owner_reachability`, `remote_playwright`, `remote_tour`, `remote_android` 95/95 green;
+`soos-gui --test remote_android_edit_tests` 8/8 green; `scripts/android_build.sh ci` (assembleDebug, JVM tests,
+lint, merged-APK permission check) BUILD SUCCESSFUL. The Playwright bench (`pairing.spec.mjs`) was not run here,
+because the fixture server cannot start in this container; CI runs it.
 
-The two existing-test migrations (M1, M2) match the spec text and the owner authorization exactly
-and are strengthenings. No CRITICAL or MAJOR finding.
+## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-## 2. Test Changes (mechanical listing from step 3)
-
-- Removed/changed `assert`/`#[test]` lines (grep): **none** matched. Manual read of the patch
-  shows one replaced needle inside an `assert!` argument:
-  - `tests/invariants/src/remote_alerts_contract.rs::test_rmc_s24_journal_reader_is_spawned_safely`
-    (M1): `journal.contains("Command::new(JOURNALCTL_PATH)")` replaced by two assertions
-    (`resolve_journalctl(&JOURNALCTL_CANDIDATES, 0)` and `Command::new(program)`), plus a new exact
-    `JOURNALCTL_CANDIDATES` declaration check and three negative needles (`var_os("PATH")`,
-    `var("PATH")`, `"which"`). The `JOURNALCTL_PATH` constant check, the single `Command::new(`
-    count and every other needle are kept. Matches spec §1a.5 M1 word for word; owner-authorized
-    (Q4). Justified, stricter.
-  - `crates/remote/tests/journal_process_tests.rs::test_rmc_alerts_journalctl_source_kills_child_on_drop`
-    (M2): skip condition `!Path::new(JOURNALCTL_PATH).exists()` replaced by
-    `resolve_journalctl(&JOURNALCTL_CANDIDATES, 0).is_none()`; test body unchanged. The test now
-    runs on NixOS instead of skipping. Owner-authorized. Justified, stricter.
-- New escape hatches (`#[ignore]`, `should_panic`, tolerance): **none** in code (only a matrix row
-  stating the C16 no-`#[ignore]` rule).
-- Inline `mod tests` changes: **none**.
-- New test files: `journal_resolver_tests.rs` (7), `lock_screen_reresolve_tests.rs` (9),
-  `lock_screen_typo_fixture_tests.rs` (4), `tests/invariants/src/intruder_alarm_contract.rs` (2).
-  `journal_tests.rs:103` (`JOURNALCTL_PATH == "/usr/bin/journalctl"`) untouched.
+- The patch adds no `#[ignore]`, `#[cfg(any())]`, `should_panic`, tolerance, `@Ignore`, `test.skip` or `.only(`.
+- **Retired (owner-approved, ADR 2026-12-11 item 6, spec §4)**: `tests/invariants/src/android_native_contract.rs`
+  (ANA*), `android_tour_contract.rs` (ATR*), `android_heartbeat_contract.rs` (AHB*),
+  `android_alerts_feedback_contract.rs` (AAF*) and the 12 JVM tests of the removed native features
+  (`AlertsFeedbackTest`, `ApiJsonTest`, `CardModelTest`, `HeartbeatControllerTest`, `HeartbeatPolicyTest`,
+  `HeartbeatTextsTest`, `PasskeyJsonTest`, `PcUrlTest`, `SessionCookieTest`, `SharedApiTest`, `SoosApiTest`,
+  `TourControllerTest`). They pin code that no longer exists. `android_twa_contract.rs` (ATW2–ATW5),
+  `OriginPolicyTest` and `ReachabilityTrackerTest` replace them.
+- **`crates/remote/tests/android_app_tests.rs`** (spec §4 "Rust tests to migrate"): the `rp_id`/Funnel
+  requirement tests become `test_atw5_config_android_needs_neither_rp_id_nor_funnel`. The app-origin acceptance
+  tests (ANA2, login acceptance) become refusal tests (`test_atw5_app_origin_is_refused_by_the_verifier`,
+  `test_atw5_login_refuses_the_app_origin`, `test_atw5_check_assertion_refuses_the_app_origin_for_every_purpose`).
+  The byte-identical-404 and need-`rp_id` assetlinks tests become `test_atw5_asset_links_built_in_on_every_install`.
+  The package, fingerprint, redaction, ordering, method and host tests are kept. ADR items 3–4 and ATW5 justify the change.
+- **`crates/gui/tests/remote_android_edit_tests.rs`** GAK1/GAK3/GAK5/GAK6: the `FunnelRequiredByAndroid`
+  refusal is migrated to "Funnel turns off above `[android]`". The new assertions are stricter (byte-identical
+  table, exact line diff, one restart per change). ADR item 3 justifies it (the Funnel requirement is dropped).
+- **`readme_contract.rs`**: the `[android]` needle is removed from the dependent-key list, and a new negative check
+  forbids the retired Funnel claims (strengthening). Spec §4 lists it.
+- **`remote_companion_contract.rs` RMC-S8 / `remote_cross_browser_contract.rs` RXB-S8**: one `replacen(..., 1)`
+  exemption of the exact `ANDROID_APK_URL` constant line; any second https URL still fails. ADR item 9 records it.
+- **`remote_owner_reachability_contract.rs` ROR12**: the Kotlin half is dropped with `SoosApp.kt` (spec §4 names it).
+- **`remote_tour_contract.rs`**: the `[android]` and "native Android app" needles are dropped (spec §4).
+- **`remote_playwright_contract.rs`**: `pairing.spec.mjs` and its six titles are added (strengthening).
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Coverage equivalence: old coverage = any entry of the resolved list equal to its canonical
-  form; new = any configured entry whose `canonical_program` is `Some`. Because the old list always
-  contained that canonical form, both are equal at start; the new one ignores history targets (R3)
-  as specified. PASS.
-- Re-pointed symlink A→B→A: dedup keeps `[link, A, B]`, no repetition; 4th target evicts the
-  oldest (truncate after current + previous). PASS (tests ITA2 deterministic, checked by reading).
-- Remembered target replaced by a non-regular file / renamed: dropped because
-  `canonical_program(target) != Some(target)`. PASS.
-- Entries beyond `MAX_LOCK_SCREEN_PROGRAMS`: `take(4)` in both the list and the history; list
-  truncated to `MAX_TRUSTED_LOCK_SCREEN_EXES` (16 = 4 x 4, exact upper bound). PASS.
-- Interval check uses `tokio::time::Instant` (import at `alerts.rs:28`) and
-  `saturating_duration_since`; no `Instant + Duration` panic. Re-resolution runs on Line, Overlong
-  and idle tick, before `process_line`. PASS.
-- History and `last` live outside the restart loop (`LockScreenRefresh::new` before `loop`). PASS.
-- `server.rs` passes `settings.lock_screen_programs` (the validated config list), not the resolved
-  list, so raw entries are not double-resolved. PASS.
-- Trust-widening scenario: a user-writable configured symlink re-pointed by same-user malware to
-  another binary makes that `_EXE` "lock screen" for up to 3 generations. Same capability already
-  existed at start-up resolution, and the same user can edit `remote.toml`; impact is only the
-  source classification of an alert, never an unlock. No new privilege. PASS.
-- Nix: one `environment.etc` via `lib.mkMerge` avoids a duplicate attribute; `assertions` is defined
-  once inside `config = lib.mkIf cfg.enable`; the regex prevents `..`, `/` and empty names; the
-  kill switch is never managed. PASS.
+- `OriginPolicy.parse`: I tried `https://evil.com/.ts.net`, `https://a@b.ts.net`, `https://pc.ts.net:443`,
+  `https://pc.ts.net//`, `https://.ts.net`, `https://ts.net`, `https://pc.ts.net.`, an upper-case scheme and host,
+  a Cyrillic host and `%2E` inside the host. Every non-normal form is refused: a printable-ASCII prefilter runs
+  first, then labels are restricted to `[a-z0-9-]`, so `/`, `:`, `@`, `%` and `\` all land in a label and fail. PASS.
+- `fromLink`: `&`, `#`, double encoding (`%253A` decodes once to `%3A`, which the labels then refuse), malformed
+  escapes and non-ASCII after decoding are all refused. The prefix is matched literally. PASS.
+- `Launcher` without an origin: the android-browser-helper 2.6.2 bytecode confirms that `launchTwa()` returns
+  early on `isFinishing()`. `getLaunchingUrl()` uses only the stored, re-validated origin. PASS.
+- `Heartbeat`: two failures give one notice, and a success after an alert gives one notice. The counter is clamped. A skip
+  without notifications or without a validated network does not touch the counter. An invalid or absent origin cancels the job. PASS.
+- Server: `asset_links_json` is now formatted by hand. This is safe because `AndroidAppConfig` can only be built by
+  `built_in()` or by the validated `[android]` parser (package segments `[A-Za-z][A-Za-z0-9_]*`, hex digests), so
+  no JSON escaping is needed. The largest body is about 128 + 2×97 + 120 bytes, under `MAX_ASSET_LINKS_BYTES`. `rp` no longer
+  carries Android state, and `parse_client_data` compares the origin byte for byte. PASS.
+- `app.js`: the fragment is read once, before `resume()` (the first fetch) and before `buildTourCard`. The pattern is
+  `^#enroll=[0-9A-Za-z-]{1,16}$`, and `replaceState` runs on every `#enroll=` prefix. The code is written only to
+  `enrollCode.value`, with no auto-submit. The intent link is built from constants and `encodeURIComponent(location.origin)`
+  through `setAttribute`. `state.enrollment` stays true on the tailnet after enrollment
+  (`server.rs:796`), so the link is still reachable after the passkey is created (spec §3.1 step 3). PASS.
+- FINDING (MINOR, see §4): re-pairing while a previous TWA session is still alive does not switch the origin.
 
 ### PAM Concurrency & Deadlines
-- No file under `crates/pam` or `crates/daemon` touched; no PAM path changed. N/A, PASS.
-- Companion runtime is `new_current_thread` (`main.rs:540`): re-resolution is inline (at most 4
-  `canonicalize` + 12 history checks per 10 s). See MINOR-1 (documented residual, auditor C4).
+- No change under `crates/pam`, and no PAM path is touched. PASS (not applicable).
 
 ### Panic Safety & Fail-Closed
-- No `unwrap`/`expect`/indexing/arithmetic panic added in `src/` (`.get(index)`, `take`,
-  `truncate`, `saturating_*`). `resolve_journalctl` refuses on every `metadata` error; `None` maps to
-  `JournalError::NotFound` → alerts `Unavailable` with backoff, never a widened read. PASS.
-- `MAX_TRUSTED_LOCK_SCREEN_EXES` is a const product of small consts (no overflow). PASS.
+- There is no new `unwrap`/`expect`/`panic!`/indexing in `crates/remote/src` or `crates/gui/src` production code. The
+  old path where `unwrap_or_default()` in `asset_links_json` could serve an empty body is gone (C23). Removing the app origin
+  narrows acceptance to the web origin for every ceremony, so there is no fail-open path. PASS.
+- Kotlin: the job thread has `try/finally` without `catch`. The probe catches `IOException`/`RuntimeException`;
+  the rest (`getSystemService`, prefs) does not throw in practice. PASS, with a SUGGESTION.
 
 ### Test Integrity & Anti-Weakening
-- M1/M2 reviewed above: stricter, authorized, spec-exact.
-- Could a wrong implementation pass? Re-resolving on every line would still pass test 3's
-  positive half but fail its first half ("untrusted before the interval"); computing coverage from
-  the history-inclusive list fails `test_ita2_coverage_follows_current_target_not_history`;
-  resetting history at restart fails `test_ita2_history_survives_follower_restart`; dropping the
-  uid check fails `test_ita1_candidate_of_another_uid_is_refused`. PASS.
-- Executed: `cargo test --locked -p soos-remote --all-features` (all suites 0 failed);
-  `cargo test -p soos-invariants -- ia1a rmc_s24` (3 passed); `cargo clippy -p soos-remote
-  -p soos-invariants --all-targets --all-features -D warnings` clean; `cargo fmt --all --check`
-  clean. All via `nix develop`.
+- Every removed or changed assertion maps to ADR 2026-12-11 item 6 or item 9, or to spec §4 (see §2). The new
+  tests fail on plausible wrong implementations (lenient URI parsing, a re-read of `intent.data`, a mutable
+  `PendingIntent`, a body read, a missing timeout, `get_login_creds`). PASS.
+- A doc comment overstates what is checked: `test_atw2_no_forbidden_dependency` says coroutines are absent from the verified
+  transitive set, but `verification-metadata.xml` lists `kotlinx-coroutines-*` (pulled in transitively by `androidx.core` /
+  lifecycle and the Kotlin plugin). The check itself makes no such claim. MINOR, wording only.
 
 ### Memory, Bounds & Secrets
-- All new vectors pre-sized and bounded (16 trusted, 3 x 4 history). No new log, audit,
-  `tracing` or `eprintln!` in `src/` carries a path; `LockScreenHistory` derives no `Debug`
-  (paths may name the account). The only new `eprintln!` is in a test skip note with a fixed text.
-  PASS.
-- No file created; no permission change. PASS.
+- The enrollment code stays in `enrollCode.value` until the user taps Enroll, and the intent link carries no code;
+  Playwright T8/T9 pin both. `OriginPolicy` caps the input length before doing any work. The heartbeat sends no cookie or auth header, reads no body and
+  logs nothing, and its notification texts are fixed. `Store` keeps only the origin, the switch, the counter and the flag; backup and
+  device transfer are excluded. PASS.
 
 ### Supply Chain & Automation
-- No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or hook change. `nix/module.nix` adds an
-  option only; no new fetch or input. PASS.
+- Catalog: exact pins (`androidbrowserhelper` 2.6.2, `core-ktx` 1.17.0, JUnit), the Google Maven content filter,
+  `FAIL_ON_PROJECT_REPOS`, and metadata with SHA-256 only and no `<trust>`. `androidx.browser` resolves to `1.9.0-alpha04`
+  (a transitive dependency of android-browser-helper 2.6.2), noted. The `android_build.sh` allowlist is exactly the four permissions
+  plus the androidx receiver permission (C28). No workflow changes. C27's independent `dl.google.com`
+  cross-check belongs in the PR body.
+- `scripts/android_build.sh ci` run locally: BUILD SUCCESSFUL, and the merged-APK permission check passed.
 
 ### English-Only Policy
-- All added code, comments, docs and walkthrough text are English; non-ASCII limited to
-  typographic symbols (`§`, `→`, `≤`, `µ`, `✅`). PASS.
+- Code, comments, strings, docs, the walkthrough and the matrix rows are in English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `crates/remote/src/alerts.rs` (`LockScreenRefresh::run`, `reresolve_with_coverage`)
-  — `canonicalize`/`metadata` run inline on the current-thread runtime every 10 s; a configured
-  entry on a hung network/FUSE file system would stall the whole companion (HTTP, lock, ring) for
-  the duration of the `stat`, now periodically instead of once at start. Accepted residual (auditor
-  C4, the path is the owner's own configuration, `spawn_blocking` would break the paused-time
-  tests) and documented in `Docs/REMOTE_COMPANION.md`. No change required; consider a bounded
-  `spawn_blocking` with a timeout if a future test harness allows it.
-- **[SUGGESTION]** `AI/VERIFICATION_MATRIX.md` ITA4 — marked `✅ Verified` while host evidence E1/E3
-  is owed after deployment; the row states it, but the status could read "Verified (CI), host
-  evidence pending" to avoid over-claiming.
+Re-review of commit `f2c0ab6` (delta against the previous fingerprint `3ad18c77…`): only
+`LinkActivity.kt` (Pair starts `Launcher` with `FLAG_ACTIVITY_NEW_TASK or FLAG_ACTIVITY_CLEAR_TASK`),
+`Heartbeat.kt` (`catch (_: RuntimeException)` in the job thread, `jobFinished` still in `finally`) and
+the `test_atw2_no_forbidden_dependency` doc comment changed; no assertion changed, no other file
+changed. Earlier notes 1–3 are addressed.
+
+- **[MINOR]** `android/app/src/main/java/org/soos/remote/LinkActivity.kt:54-57` — `CLEAR_TASK` finishes
+  the old `Launcher`, but its `onDestroy` (which decrements `LauncherActivity.sLauncherActivitiesAlive`)
+  can run after the new `Launcher.onCreate`; the new instance then sees "TWA already running" with no
+  intent data and finishes without launching (the user lands on the home screen; tapping the icon
+  again opens the new origin). Hardening: also set the confirmed origin as the intent data
+  (`.setData(Uri.parse(origin))`), which skips that check while `Launcher` keeps ignoring the data
+  in favour of the stored origin. Confirm the re-pair path on the device test.
+- **[SUGGESTION]** PR body: state the SHA-256 cross-check of `androidbrowserhelper-2.6.2.aar` against
+  `dl.google.com` (C27) and mention the `androidx.browser` alpha transitive dependency.
 
 ## 5. Final Verdict
 
