@@ -3,7 +3,7 @@
 - **Date**: 2026-12-11
 - **Target Branch**: `fix/gui-pause-and-remote-restart` (GitHub #550, review finding GUI-05; GitHub #549, review finding GUI-04)
 - **Base (merge-base)**: `b710a0f0`
-- **Reviewed-Diff-Fingerprint**: `5fe642180fb8fac49458d0e4c97fe895bb93fdcf5aa646e28c1b7a9c45332656`
+- **Reviewed-Diff-Fingerprint**: `71d4f594e03e95a4a27b832ade45fc969643e09906417b5902102b79a4bddf33`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
   `AI/walkthroughs/329_gui_daemon_pause_lifetime.md`,
   `AI/walkthroughs/330_gui_remote_pending_restart.md`, `Docs/GUI_APPLICATION.md`,
@@ -25,8 +25,11 @@ stopped. #549: `SystemFeatureExecutor` keeps an in-memory `CLOCK_MONOTONIC` mark
 write whose restart is unconfirmed; while it holds, probes report `RemoteConfigState::Unconfirmed`
 (remote rows show "Unknown"), and the mark is cleared by a stopped/failed/auto-restarting unit or a
 main process started after the write (`ExecMainStartTimestampMonotonic`), or by a successful retry.
-No PAM, daemon, IPC, protocol or dependency change. No CRITICAL or MAJOR finding; two MINOR
-findings, one suggestion and one out-of-scope observation are listed below.
+No PAM, daemon, IPC, protocol or dependency change. No CRITICAL or MAJOR finding. Re-review after commit `d8a8a9ad`, which renamed the
+`remote-pending-restart` rows from `RPR1`–`RPR9` to `GRR1`–`GRR9` in the matrix, walkthrough 330
+and the `remote_pending_restart_tests.rs` doc comments (comment-only in the test file; no code or
+assertion change). The ID-collision MINOR is resolved; one MINOR, one suggestion and one
+out-of-scope observation remain.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
@@ -40,7 +43,7 @@ findings, one suggestion and one out-of-scope observation are listed below.
   `daemon_running: None` to `FeatureSnapshot` struct literals: a setup-field addition required by
   the new public field, with the value that preserves the previous behavior (`None` = unknown,
   never `Paused`). No assertion touched. Allowed.
-- The RPR8 row asserts that the pre-existing contracts OBT12, OBT24 and GAK5 stay unchanged; their
+- The GRR8 row asserts that the pre-existing contracts OBT12, OBT24 and GAK5 stay unchanged; their
   test files are not in the diff, confirmed.
 
 ## 3. Deep Reasoning Audit
@@ -75,14 +78,13 @@ findings, one suggestion and one out-of-scope observation are listed below.
   without a mark → no command runs (unchanged). PASS.
 - Scenario: `Unconfirmed` routing → off routes to `DisableRemote`, on stays a shown command; the
   camera-view "on" route treats `Unconfirmed { camera_view: true }` like confirmed keys. PASS.
-- MINOR (traceability): the new matrix component reuses the IDs `RPR1`–`RPR9`, which already
-  belong to component `remote-passkey-reach` (`RPR1`–`RPR10`, cited by walkthrough 260 and
-  `crates/remote/tests/remote_reach_tests.rs`). See §4.
+- Traceability: the new component uses `GRR1`–`GRR9` (renamed in `d8a8a9ad`); no other component
+  uses the `GRR` prefix and the matrix has no duplicated row ID. RESOLVED.
 - MINOR (UX): an `Unconfirmed` remote row shows the generic text "The current state could not be
   read." under "Unknown", although the file was read and only the restart is unconfirmed. See §4.
 - Note: the #549 mark lives in the executor, so it does not survive a `soos-gui` restart; a new
   session shows the file value again. Within the reviewed scope ("next probe and every later
-  probe", reopened tour) this matches RPR2; recorded as a known limit, not a finding.
+  probe", reopened tour) this matches GRR2; recorded as a known limit, not a finding.
 
 ### PAM Concurrency & Deadlines
 
@@ -131,16 +133,14 @@ findings, one suggestion and one out-of-scope observation are listed below.
 - `AI/DECISIONS.md`: the diff adds exactly one entry (#550); no duplicate introduced. Out of scope:
   `origin/main` already holds two identical "[2026-12-03] Escalating Face Back-off and Removal of
   the PAD Oracles" entries (lines 188 and 190), not introduced by this diff.
-- `AI/VERIFICATION_MATRIX.md`: the GDP1–GDP7 and RPR1–RPR9 components each appear once; walkthrough
-  numbers 329 and 330 are free on `origin/main`. Only the RPR ID prefix collides (MINOR below).
+- `AI/VERIFICATION_MATRIX.md`: the GDP1–GDP7 and GRR1–GRR9 components each appear once; walkthrough
+  numbers 329 and 330 are free on `origin/main`; no row ID is duplicated.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `AI/VERIFICATION_MATRIX.md:3863` (component `remote-pending-restart`, rows
-  `RPR1`–`RPR9`; also `AI/walkthroughs/330_gui_remote_pending_restart.md:5`) — the IDs already
-  belong to component `remote-passkey-reach` (`RPR1`–`RPR10`, line 3253 onward), so a citation of
-  "RPR3" is ambiguous. Rename the new rows to an unused prefix (for example `GRR1`–`GRR9`) in the
-  matrix, the walkthrough and the test doc comments.
+- **[MINOR — RESOLVED in `d8a8a9ad`]** `AI/VERIFICATION_MATRIX.md:3863` — the
+  `remote-pending-restart` rows reused the `RPR1`–`RPR9` IDs of `remote-passkey-reach`; they are
+  now `GRR1`–`GRR9` in the matrix, walkthrough 330 and the test doc comments.
 - **[MINOR]** `crates/gui/src/onboarding_view.rs` (`(FeatureState::Unknown, _)` arm) — for
   `RemoteConfigState::Unconfirmed` the row says "The current state could not be read."; a
   dedicated line such as "soos-remote has not restarted since the last change; turn it off again
@@ -151,6 +151,7 @@ findings, one suggestion and one out-of-scope observation are listed below.
 
 ## 5. Final Verdict
 
-No CRITICAL or MAJOR finding. Test integrity holds (setup-field additions only).
+No CRITICAL or MAJOR finding. Test integrity holds (setup-field additions and doc-comment ID
+renames only).
 
 **VERDICT: APPROVED**
