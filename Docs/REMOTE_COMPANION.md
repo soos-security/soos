@@ -117,7 +117,8 @@ Consequences:
   to). `tailscale funnel` on port 443 is supported only together with `allow_funnel = true`
   and `rp_id` (section 2b); without them a Funnel request is `403 forbidden`.
 - The **effective host** (`X-Forwarded-Host` as set by `tailscale serve`, or `Host` for a
-  direct local client) must be an allowed `*.ts.net` name (or a name from `allowed_hosts`);
+  direct local client) must be a name from `allowed_hosts` (which defaults to `[rp_id]` when
+  the key is absent and `rp_id` is set), or any valid `*.ts.net` name when the list is empty;
   anything else is `421 Misdirected Request`, which defeats DNS rebinding even if the socket
   were ever reached over plain HTTP. When `X-Forwarded-Host` is present the `Host` header
   (the proxy's backend name, `localhost` today) is not inspected at all.
@@ -2070,7 +2071,7 @@ key's `--<feature> on` (security review 2026-11-10, GitHub #480; GitHub #678). I
 a `remote.toml` you wrote yourself is first saved as `remote.toml.bak-<UTC>`, mode 0600, and its
 explicit `false` values, a valid trailing `[android]` table and the hardening keys `allowed_hosts`
 (written as `["<rp_id>"]`), `push_previews`, `battery_status`, `lock_screen_programs` and
-`credentials_path` are kept; a file setup cannot read entirely keeps every feature off),
+`credentials_path`, and the settings `vapid_subject` and `poll_interval_ms` (GitHub #597) are kept; a file setup cannot read entirely keeps every feature off),
 runs `scripts/install_remote.sh`, validates the file with `soos-remote passkeys list`, enables
 and starts the user units, creates the daemon `[preview]` section when `/etc/soos/daemon.toml`
 does not exist yet, and prints the steps below that need your Tailscale account (it runs no
@@ -2229,7 +2230,7 @@ the PC is unreachable (off, asleep, or Tailscale disconnected).
 | Key | Required | Default | Bounds / meaning |
 |---|---|---|---|
 | `allowed_logins` | yes | — | 1..=8 Tailscale logins (`Tailscale-User-Login` values), printable ASCII, compared case-insensitively; empty → the service refuses to start |
-| `allowed_hosts` | no | `[]` (any valid `*.ts.net` name) | 0..=4 DNS names accepted as the effective host (`X-Forwarded-Host`, or `Host`) (lowercased, no port, no scheme) |
+| `allowed_hosts` | no | `[rp_id]` when `rp_id` is set, else `[]`; an explicit `[]` accepts any valid `*.ts.net` name (GitHub #597) | 0..=4 DNS names accepted as the effective host (`X-Forwarded-Host`, or `Host`) (lowercased, no port, no scheme) |
 | `allow_unlock` | no | `false` | TOML boolean; `true` enables `POST /api/unlock` (section 2a); any other type → refused; without `rp_id` every unlock is refused (a warning is logged at start-up) |
 | `allow_lock` | no | `true` | TOML boolean; `false` turns the remote lock off on every path (`403 lock_disabled`, GitHub #607); any other type → refused |
 | `allow_lock_funnel` | no | `true` | TOML boolean; `false` keeps the remote lock on the tailnet only (`403 lock_tailnet_only` over Funnel); any other type → refused |

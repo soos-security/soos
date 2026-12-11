@@ -100,8 +100,9 @@ install_companion() {
 # start while this list is empty.
 allowed_logins = []
 
-# Optional: DNS names accepted in the Host header (0..=4). When absent, any syntactically
-# valid *.ts.net name is accepted.
+# Optional: DNS names accepted in the Host header (0..=4). When absent, only rp_id is
+# accepted once rp_id is set, else any syntactically valid *.ts.net name; an explicit empty
+# list accepts any *.ts.net name.
 # allowed_hosts = ["mypc.tail1234.ts.net"]
 
 # Optional: logind polling interval while a stream is open, in ms (250..=10000).

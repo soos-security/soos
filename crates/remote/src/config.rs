@@ -77,7 +77,9 @@ pub struct RemoteConfig {
     pub socket_path: PathBuf,
     /// `MIN_POLL_INTERVAL_MS..=MAX_POLL_INTERVAL_MS`.
     pub poll_interval_ms: u64,
-    /// 0..=`MAX_ALLOWED_HOSTS` lowercased DNS names; empty = any `*.ts.net` name.
+    /// 0..=`MAX_ALLOWED_HOSTS` lowercased DNS names; empty = any `*.ts.net` name. An absent
+    /// key defaults to `[rp_id]` when `rp_id` is set (GitHub #597 RCFG-02); an explicit list,
+    /// empty included, is kept as written.
     pub allowed_hosts: Vec<String>,
     /// `POST /api/unlock` enabled (ADR 2026-10-06); `false` unless the file says `true`.
     pub allow_unlock: bool,
@@ -1023,6 +1025,9 @@ pub fn parse_config_with_android(
         return Err(ConfigError::PollIntervalOutOfRange);
     }
 
+    // An absent key defaults to `[rp_id]` once `rp_id` is known (below); an explicit list,
+    // empty included, is the owner's choice (GitHub #597 RCFG-02).
+    let hosts_absent = file.allowed_hosts.is_none();
     let raw_hosts = file.allowed_hosts.unwrap_or_default();
     if raw_hosts.len() > MAX_ALLOWED_HOSTS {
         return Err(ConfigError::TooManyHosts {
@@ -1047,6 +1052,11 @@ pub fn parse_config_with_android(
         Some(raw) => Some(validate_rp_id(&raw, &allowed_hosts)?),
         None => None,
     };
+    if hosts_absent {
+        if let Some(rp) = &rp_id {
+            allowed_hosts.push(rp.clone());
+        }
+    }
     let allow_funnel = file.allow_funnel.unwrap_or(false);
     if allow_funnel && rp_id.is_none() {
         return Err(ConfigError::FunnelNeedsRpId);
