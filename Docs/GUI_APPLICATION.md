@@ -190,6 +190,34 @@ UID. At Save the name is resolved again and the template is written for that UID
 
 Verification: `crates/gui/tests/enrollment_target_tests.rs` (row EAB9).
 
+### No administrator prompt at start-up (GitHub #553, GUI-08, part A)
+
+soos-gui never submits a privileged action from its constructor. In Polkit mode, listing the
+profiles runs `pkexec soos-enroll list --format json` (an administrator password dialog); it now
+runs the first time the **Profiles** tab is opened (`profiles_load::ProfilesLoadGate`), never at
+launch, because the GUI opens on Live Model Diagnostic. A root session or `--dev-store` still
+reads its local store in process at start-up (no prompt).
+
+- The automatic load happens once: later frames on the tab, or reopening it, never submit it
+  again, so a dismissed Polkit dialog does not come back on its own. **Refresh** and the empty
+  state's **Load Profiles via System Authorization** button stay available. A load already
+  requested elsewhere (Refresh, the reload after an import or a delete) cancels the automatic one.
+- If the privileged runner is busy at the first open, the load is not retried; the Profiles tab
+  says why and Refresh loads the list.
+- Until a list was received, a guided-enrollment Save cannot know whether the account already
+  has a template, so the first Save always warns ("The enrolled profiles are not loaded yet ...")
+  and the button becomes **Replace the Existing Template**; the second click saves
+  (`profiles_load::save_needs_confirmation`). With a list, the #547 rule above is unchanged. No
+  extra Polkit prompt is needed to decide.
+- Until the list is loaded, the live verification combo on Live Model Diagnostic shows no profile.
+
+Not in this part (owner decision, GitHub #553 Q1): dedicated `org.soos.*` polkit actions with a
+soos-specific message and the replacement of `pkexec touch|rm` by `soos-admin` subcommands. They
+are tracked in GitHub #758; every privileged GUI operation still uses the generic
+`org.freedesktop.policykit.exec` dialog (`auth_admin`, not retained).
+
+Verification: `crates/gui/tests/profiles_lazy_load_tests.rs` (rows GLP1–GLP6).
+
 ## 1c. Guided Enrollment Liveness (GitHub #217 / #218)
 
 The worker feeds every analyzed frame to the guided enrollment session through

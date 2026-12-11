@@ -71,7 +71,7 @@ For every functional feature or modification:
 - **IPC**: Unix Domain Socket only (`SOCK_SEQPACKET` / framed `SOCK_STREAM`).
 - **PAM Module**: NEVER start an asynchronous runtime (Tokio). Blocking `std::os::unix::net::UnixStream` only. Every blocking PAM operation has an explicit deadline derived from the clamped `timeout_ms` (default 1000 ms, range 10–5000 ms, `crates/pam/src/config.rs`); nothing is ever unbounded (ADR 2026-09-30 "PAM Deadline Derived From Clamped `timeout_ms`").
 - **Panic Safety**: Mandatory `catch_unwind` wrapping all FFI boundaries, systematically returning `PAM_IGNORE`.
-- **Camera**: Root daemon is the exclusive owner of `/dev/video*`. `v4l` crate in production, not `nokhwa`.
+- **Camera**: Among soos components, the root daemon owns `/dev/video*` while it runs (`soos-enroll` and the GUI direct mode open it only while the daemon is stopped), and it holds the device exclusively only while it streams. The operating system still lets other seat users (systemd `uaccess` ACL) and members of the `video` group open the camera, for example during auto-standby; a foreign holder makes face authentication fail closed (ADR 2026-12-11 "The Daemon Holds the Camera Exclusively Only While It Streams", GitHub #565). `v4l` crate in production, not `nokhwa`.
 - **AI**: `ort` (ONNX Runtime) CPU only. Absolute prohibition against OpenCV.
 - **Naming**: Shared object is `pam_soos.so`, background daemon is `soos-daemon`, project is `soos`.
 - **Commits**: Strict adherence to Conventional Commits 1.0.0 (enforced via `.githooks/commit-msg`).

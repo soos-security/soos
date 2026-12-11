@@ -366,5 +366,11 @@ pub fn capture_app(
         reveal: crate::reveal::RevealDriver::new(),
         reveal_blocks: Vec::new(),
         reveal_glint: None,
+        // The capture shows a fixed list: it never submits the first-open load (GitHub #553).
+        profiles_load: {
+            let mut gate = crate::profiles_load::ProfilesLoadGate::new();
+            gate.note_listed();
+            gate
+        },
     })
 }

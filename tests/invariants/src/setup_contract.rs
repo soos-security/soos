@@ -349,11 +349,18 @@ esac
 /// described by `STUB_DESK_REMOTE` / `STUB_DESK_SEAT` (default local, `seat0`); any other id
 /// (the shell's own session, `self` or `XDG_SESSION_ID`) by `STUB_REMOTE` / `STUB_SEAT`.
 /// `STUB_SELF_FAIL=1` makes the own session unknown to logind (the call fails).
+/// `STUB_NO_DISPLAY_USER` names an account without a graphical session (`Display=` is empty).
 const STUB_LOGINCTL: &str = r#"
 [[ "${STUB_LOGINCTL_FAIL:-0}" == 1 ]] && exit 1
 desk="${STUB_DISPLAY_SESSION:-c2}"
 case "${1:-}" in
-    show-user) echo "Display=${desk}"; exit 0 ;;
+    show-user)
+        if [[ -n "${STUB_NO_DISPLAY_USER:-}" && "${2:-}" == "${STUB_NO_DISPLAY_USER}" ]]; then
+            echo "Display="
+        else
+            echo "Display=${desk}"
+        fi
+        exit 0 ;;
     show-session)
         if [[ "${2:-}" == "${desk}" ]]; then
             echo "Remote=${STUB_DESK_REMOTE:-no}"
@@ -761,6 +768,46 @@ impl Harness {
             cmd.env(k, v);
         }
         cmd.output().expect("run setup.sh")
+    }
+
+    /// An attended run: `script` (util-linux) gives setup.sh a terminal on stdin, as when an
+    /// operator types the command; stdout and stderr go to a file, so the output stays plain.
+    fn run_attended(&self, args: &[&str]) -> Output {
+        fs::write(&self.log, "").expect("reset log");
+        let script = ["/usr/bin/script", "/bin/script"]
+            .iter()
+            .map(PathBuf::from)
+            .find(|p| p.is_file())
+            .expect("script (util-linux) is required for the attended-run tests");
+        let out_file = self.dir.join("attended.out");
+        let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+        let mut line = vec![
+            quote(&bash_path().display().to_string()),
+            quote(&self.repo.join(SETUP).display().to_string()),
+        ];
+        line.extend(self.fake_root_args().iter().map(|a| quote(a)));
+        line.extend(args.iter().map(|a| quote(a)));
+        let command = format!(
+            "{} > {} 2>&1",
+            line.join(" "),
+            quote(&out_file.display().to_string())
+        );
+        let mut cmd = Command::new(script);
+        cmd.args(["-q", "-e", "-c", &command, "/dev/null"])
+            .current_dir(&self.dir)
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        for (k, v) in &self.env {
+            cmd.env(k, v);
+        }
+        let status = cmd.status().expect("run setup.sh under script");
+        Output {
+            status,
+            stdout: fs::read(&out_file).unwrap_or_default(),
+            stderr: Vec::new(),
+        }
     }
 
     fn log_lines(&self) -> Vec<String> {
@@ -1689,19 +1736,50 @@ fn test_set_skip_packages_prints_command_only() {
     assert!(text(&out).contains("pacman -S --needed --noconfirm clang libxi"));
 }
 
-/// SET13: when `loginctl show-session self` fails in the user half (a terminal under the user
-/// service manager), the user's graphical session decides; started as root there is no
-/// such fallback.
+/// SET13 (amended by GitHub #624, owner decision of 2026-12-10): when `loginctl show-session
+/// self` fails in the user half (a terminal under the user service manager), the operator's
+/// own graphical session decides, but only for an attended run (a terminal on stdin, so
+/// soos-enroll asks [y/N]); an unattended run (`--yes` without a terminal) never borrows the
+/// desk session and prints the enrollment command; started as root there is no such
+/// fallback.
 #[test]
 fn test_set_seat_falls_back_to_the_display_session_in_the_user_half() {
     let mut h = Harness::new("seatfallback");
     h.set_env("STUB_SELF_FAIL", "1");
-    let out = h.run(&["--yes"]);
+    let out = h.run_attended(&["--yes"]);
     assert_eq!(code(&out), 0, "{}", text(&out));
-    assert!(text(&out).contains("[DETECT] session: local seat"));
+    assert!(
+        text(&out).contains("[DETECT] session: local seat"),
+        "{}",
+        text(&out)
+    );
     let lines = h.log_lines();
     find_line(&lines, &["uid=1000 loginctl show-user alice"]);
     find_line(&lines, &["uid=0 soos-enroll", "enroll --username alice"]);
+
+    let mut h = Harness::new("seatfallback_unattended");
+    h.set_env("STUB_SELF_FAIL", "1");
+    let out = h.run(&["--yes"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let t = text(&out);
+    assert!(
+        t.contains("[DETECT] session: remote or no local seat"),
+        "{t}"
+    );
+    assert!(
+        t.contains("unattended run"),
+        "the detection says why the desk session is not used:\n{t}"
+    );
+    assert!(
+        t.contains("sudo soos-enroll enroll --username alice"),
+        "the exact command is printed:\n{t}"
+    );
+    let lines = h.log_lines();
+    assert!(
+        !has_line(&lines, &["loginctl show-user"]),
+        "no desk-session lookup in an unattended run: {lines:?}"
+    );
+    assert!(!has_line(&lines, &["soos-enroll"]), "no enrollment");
 
     let mut h = Harness::new("seatfallback_root");
     h.set_env("STUB_SELF_FAIL", "1");
@@ -1711,6 +1789,91 @@ fn test_set_seat_falls_back_to_the_display_session_in_the_user_half() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert!(text(&out).contains("[DETECT] session: remote or no local seat"));
     assert!(!has_line(&h.log_lines(), &["soos-enroll"]));
+}
+
+/// SDF1 (GitHub #624, SETAC-01): the user-half fallback reads the operator's own graphical
+/// session (`id -un`), never the `--user` target's: with `--enroll-other-user`, a sessionless
+/// shell relies only on the operator's own `Display` session (owner decision Q4).
+#[test]
+fn test_sdf1_fallback_reads_the_operator_session_not_the_target() {
+    let mut h = Harness::new("sdf1_operator");
+    h.set_env("STUB_SELF_FAIL", "1");
+    let out = h.run_attended(&["--yes", "--user", "bob", "--enroll-other-user"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(
+        text(&out).contains("[DETECT] session: local seat"),
+        "{}",
+        text(&out)
+    );
+    let lines = h.log_lines();
+    find_line(&lines, &["uid=1000 loginctl show-user alice"]);
+    assert!(
+        !has_line(&lines, &["loginctl show-user bob"]),
+        "the target's desk session is never queried: {lines:?}"
+    );
+    find_line(&lines, &["uid=0 soos-enroll", "enroll --username bob"]);
+
+    // Bob sits at his desk, the operator has no graphical session: not a local seat.
+    let mut h = Harness::new("sdf1_target_desk");
+    h.set_env("STUB_SELF_FAIL", "1");
+    h.set_env("STUB_NO_DISPLAY_USER", "alice");
+    let out = h.run_attended(&["--yes", "--user", "bob", "--enroll-other-user"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let t = text(&out);
+    assert!(
+        t.contains("[DETECT] session: remote or no local seat"),
+        "{t}"
+    );
+    assert!(
+        t.contains("sudo soos-enroll enroll --username bob"),
+        "the exact command is printed:\n{t}"
+    );
+    let lines = h.log_lines();
+    assert!(
+        !has_line(&lines, &["loginctl show-user bob"]),
+        "the target's desk session is never queried: {lines:?}"
+    );
+    assert!(!has_line(&lines, &["soos-enroll"]), "no enrollment");
+}
+
+/// SDF2 (GitHub #624, owner decision Q2 option 2): an unattended run (`--yes` without a
+/// terminal) never borrows a desk session, for its own account or with
+/// `--enroll-other-user`; the plan and the run print the enrollment command instead.
+#[test]
+fn test_sdf2_unattended_run_never_borrows_a_desk_session() {
+    for args in [
+        &["--yes"][..],
+        &["--yes", "--user", "bob", "--enroll-other-user"][..],
+    ] {
+        let mut h = Harness::new("sdf2_unattended");
+        h.set_env("STUB_SELF_FAIL", "1");
+        let target = if args.len() > 1 { "bob" } else { "alice" };
+        let mut dry: Vec<&str> = vec!["--dry-run"];
+        dry.extend_from_slice(&args[1..]);
+        let plan = h.run(&dry);
+        assert_eq!(code(&plan), 0, "{args:?}: {}", text(&plan));
+        assert!(
+            text(&plan).contains("[PLAN] enrollment: skipped (remote session or no local seat)"),
+            "{args:?}: {}",
+            text(&plan)
+        );
+        let out = h.run(args);
+        assert_eq!(code(&out), 0, "{args:?}: {}", text(&out));
+        let t = text(&out);
+        assert!(
+            t.contains(&format!("sudo soos-enroll enroll --username {target}")),
+            "{args:?}: the exact command is printed:\n{t}"
+        );
+        let lines = h.log_lines();
+        assert!(
+            !has_line(&lines, &["loginctl show-user"]),
+            "{args:?}: {lines:?}"
+        );
+        assert!(
+            !has_line(&lines, &["soos-enroll"]),
+            "{args:?}: no enrollment"
+        );
+    }
 }
 
 /// SET11: a damaged install is not "already done"; `--reinstall` forces the system phase; a

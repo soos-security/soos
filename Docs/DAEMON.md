@@ -762,6 +762,40 @@ applies to PAM `Auth` and to presence scans, which share `run_face_consensus`.
   resume runs normally: stale frames come in one burst and `k = 3` needs live ones. Carrying the
   V4L2 driver timestamp into the frames is deferred camera hardening.
 
+### 6.3 Camera Ownership and Foreign Holders (GitHub #565)
+
+Security review 2026-11-10 finding PLOC-02 (ADR 2026-12-11 "The Daemon Holds the Camera
+Exclusively Only While It Streams"). Source of truth: `supervise` and `device_busy_warning` in
+`crates/camera-v4l/src/v4l_impl.rs`.
+
+- **What soos guarantees.** Among soos components the daemon is the only one that opens the
+  camera while it runs (`soos-enroll` and the GUI direct mode only while it is stopped), and the
+  daemon holds the device exclusively while it streams. `DevicePolicy=closed` /
+  `DeviceAllow=char-video4linux rw` in `soos-daemon.service` restrict the daemon's own cgroup
+  only.
+- **What it does not.** soos ships no udev rule for video nodes, so the distribution defaults
+  stay in force: `root:video 0660` plus the systemd `uaccess` ACL for the active seat user.
+  Another local user who had the seat once (fast user switching) keeps an open descriptor after
+  the ACL moves back to the owner, and members of the `video` group can open the camera at any
+  time. During auto-standby (about `idle_timeout_secs`, default 10 s, after the last activity)
+  the daemon releases the device, so such a process can stream it (the camera LED lights) or
+  keep it busy.
+- **Consequence.** When the daemon resumes from auto-standby and the open fails with `EBUSY`,
+  face authentication, presence unlock, `PasswordFailed` evidence capture and the remote camera
+  view fail closed until the device is released; password authentication is unaffected. No
+  access is ever granted by this state.
+- **Journal warning.** The first and every following busy retry of such a resume log one `warn`
+  line in the journal: "could not be resumed from auto-standby: another process holds the device
+  (EBUSY); another local user ...", naming the device path, the possible holders (another local user with seat access or
+  a `video` group member) and the fail-closed effect. Any other `EBUSY` logs a plain line. The
+  daemon does not scan `/proc` for the holder and the state is not reported to the GUI,
+  `soos-admin status` or the companion (owner decision Q4 a). `sudo fuser -v /dev/video0` shows
+  the holder.
+- **Mitigation.** Remove other users from the `video` group and avoid leaving a second desktop
+  session running in the background. No opt-in udev rule that would remove `uaccess` is shipped
+  (owner decision Q1 a): it would also break the GUI direct mode and the owner's other camera
+  applications.
+
 ## 7. Lock-Screen State Snapshot (GitHub #380)
 
 `soos-daemon` creates one `LockStateBoard` (`crates/daemon/src/lock_state.rs`) and hands it to the

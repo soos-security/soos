@@ -31,8 +31,8 @@ use crate::camera_status::{camera_status_banner, render_status_banner};
 use crate::daemon_control::{DaemonMonitor, DaemonState, SystemctlProbe, DAEMON_POLL_INTERVAL};
 use crate::daemon_pause::{CloseChoice, CloseStep, DaemonPauseGuard};
 use crate::enrollment_target::{
-    replacement_needs_confirmation, require_primary_name, resolve_enrollment_target,
-    system_name_of, system_uid_of, EnrollmentTarget, EnrollmentTargetError,
+    require_primary_name, resolve_enrollment_target, system_name_of, system_uid_of,
+    EnrollmentTarget, EnrollmentTargetError,
 };
 use crate::feature_control::{
     FeatureAction, FeatureOutcome, FeaturePaths, FeatureRunner, FeatureRunnerError,
@@ -46,6 +46,7 @@ use crate::onboarding::{
 };
 use crate::onboarding_view::{show_tour, TourEvent, TourView};
 use crate::privileged::{PkexecExecutor, PrivilegedAction, PrivilegedOutcome, TaskRunner};
+use crate::profiles_load::{save_needs_confirmation, ProfilesLoadGate};
 use crate::reveal::{self, RevealDriver, RevealLayout, RevealPhase};
 use crate::state::{EnrollmentGuiState, LatestFrameData, ProfilesGuiState};
 use crate::store_mode::GuiStore;
@@ -154,6 +155,9 @@ pub struct SoosApp {
     /// Step 13 glint target of this frame: the main card of the opening tab, or the status card
     /// shown instead (N3).
     reveal_glint: Option<Rect>,
+    /// When the enrolled profiles are listed: never at start-up, the first time the Profiles
+    /// tab is opened (GitHub #553, GUI-08).
+    profiles_load: ProfilesLoadGate,
 }
 
 /// One step 12 block: a range of shapes of one layer and the rectangle it occupies.
@@ -294,11 +298,16 @@ impl SoosApp {
             reveal: RevealDriver::new(),
             reveal_blocks: Vec::new(),
             reveal_glint: None,
+            profiles_load: ProfilesLoadGate::new(),
         };
         motion::install_prefs(&cc.egui_ctx, MotionPrefs::REDUCED);
         app.refresh_features();
 
-        app.refresh_profiles();
+        // No privileged action at start-up (GitHub #553, GUI-08): a local store is read in
+        // process; the Polkit list waits for the first open of the Profiles tab.
+        if !app.store.uses_polkit() {
+            app.load_local_profiles();
+        }
         app
     }
 
@@ -390,6 +399,7 @@ impl SoosApp {
     /// list` on a background thread; the result arrives in [`Self::handle_task_outcomes`].
     pub fn refresh_profiles(&mut self) {
         if self.store.uses_polkit() {
+            self.profiles_load.note_requested();
             if let Err(e) = self.submit_task(PrivilegedAction::ListProfiles) {
                 self.profiles.status_message = Some((format!("Cannot load profiles: {e}"), true));
                 self.load_local_profiles();
@@ -406,6 +416,7 @@ impl SoosApp {
             self.profiles.profiles.clear();
             return;
         };
+        self.profiles_load.note_listed();
         let uids = store.list_enrolled().unwrap_or_default();
         let mut summaries = Vec::with_capacity(uids.len());
 
@@ -475,6 +486,7 @@ impl SoosApp {
                 }
                 PrivilegedOutcome::ProfilesListed(Ok(summaries)) => {
                     self.profiles.profiles = summaries;
+                    self.profiles_load.note_listed();
                 }
                 PrivilegedOutcome::ProfilesListed(Err(e)) => {
                     tracing::warn!("Loading system profiles failed: {e}");
@@ -1955,17 +1967,30 @@ impl SoosApp {
             }
         };
         let enrolled: Vec<u32> = self.profiles.profiles.iter().map(|p| p.uid).collect();
-        if replacement_needs_confirmation(target.uid, &enrolled, self.enrollment.replacement_armed)
-        {
+        // Before the Profiles tab was opened in Polkit mode the list is unknown: the target
+        // may already have a template, so the first Save warns (GitHub #553 keeps #547).
+        let listed = self.profiles_load.is_listed();
+        if save_needs_confirmation(
+            target.uid,
+            listed.then_some(enrolled.as_slice()),
+            self.enrollment.replacement_armed,
+        ) {
             self.enrollment.replacement_armed = Some(target.uid);
-            self.enrollment.status_message = Some((
+            let message = if listed {
                 format!(
                     "{} (UID {}) already has a face template. Check that {} is the person \
                      in front of the camera, then click \"Replace\" to overwrite it.",
                     target.username, target.uid, target.username
-                ),
-                true,
-            ));
+                )
+            } else {
+                format!(
+                    "The enrolled profiles are not loaded yet, so {} (UID {}) may already have \
+                     a face template. Check that {} is the person in front of the camera, then \
+                     click \"Replace\" to save (an existing template is overwritten).",
+                    target.username, target.uid, target.username
+                )
+            };
+            self.enrollment.status_message = Some((message, true));
             return;
         }
         let replacing = enrolled.contains(&target.uid);
@@ -2494,6 +2519,11 @@ impl eframe::App for SoosApp {
         self.handle_task_outcomes();
         self.handle_store_task_outcomes();
         self.handle_feature_outcomes();
+        // Profiles are listed on the first open of their tab, never at start-up (GitHub #553).
+        let profiles_shown = self.current_tab == AppTab::Profiles;
+        if self.profiles_load.take_first_open(profiles_shown) {
+            self.refresh_profiles();
+        }
         self.handle_close_request(&ctx);
         self.sync_camera_source_generation();
         let camera_notice = self.current_camera_notice();

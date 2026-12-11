@@ -272,7 +272,8 @@ then every 8 s while the session stays locked.
 
 **Install.** `scripts/install.sh` copies the extension to `/usr/share/gnome-shell/extensions/` and
 `soos-lockstatus` to `/usr/bin`, and `scripts/setup.sh` runs `gnome-extensions enable` for you from
-a local GNOME seat (§3). **Manual install**, the same steps by hand:
+a local GNOME seat (§3), for your own account only: with `--user <other>` it prints the command
+for that account's own session (GitHub #624). **Manual install**, the same steps by hand:
 
 ```sh
 cargo build --locked --release -p soos-lockstatus

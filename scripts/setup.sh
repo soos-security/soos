@@ -988,15 +988,21 @@ session_is_local() {
 }
 
 # Local-seat verdict (fail safe: any doubt means "not local"). The user half may
-# fall back to the user's graphical session ONLY when logind does not know the
-# shell's own session (a terminal started by the user service manager). A positive
-# answer (Remote=yes, or no seat; e.g. an operator over SSH running `su - alice`
-# while Alice sits at the desk) is final: remote. A root start never falls back
-# (a root shell over SSH must not borrow the desk session).
+# fall back to the operator's own graphical session (`id -un`, never the --user
+# target's) ONLY when logind does not know the shell's own session (a terminal
+# started by the user service manager) AND the run is attended (a terminal on
+# stdin, so soos-enroll asks [y/N] before it saves a face). An unattended run
+# (--yes without a terminal) never borrows the desk session: it prints the
+# enrollment command instead (GitHub #624). A positive answer (Remote=yes, or no
+# seat; e.g. an operator over SSH running `su - alice` while Alice sits at the
+# desk) is final: remote. A root start never falls back (a root shell over SSH
+# must not borrow the desk session).
 LOCAL_SEAT=false
+SEAT_NOTE=""
 detect_local_seat() {
-    local allow_display="$1" session="self" display="" line
+    local allow_display="$1" session="self" display="" line operator=""
     LOCAL_SEAT=false
+    SEAT_NOTE=""
     if [[ -n "${SSH_CONNECTION:-}" || -n "${SSH_CLIENT:-}" || -n "${SSH_TTY:-}" ]]; then
         return 0
     fi
@@ -1009,8 +1015,14 @@ detect_local_seat() {
         return 0
     fi
     # Positively remote or seatless: final. Only an unknown own session may fall back.
-    [[ "${verdict}" -eq 2 && "${allow_display}" == true && -n "${TARGET_USER}" ]] || return 0
-    line="$(run_bounded "${LOGINCTL_TIMEOUT_S}" loginctl show-user "${TARGET_USER}" \
+    [[ "${verdict}" -eq 2 && "${allow_display}" == true ]] || return 0
+    if [[ ! -t 0 ]]; then
+        SEAT_NOTE="own session unknown to logind; an unattended run never borrows the desk session"
+        return 0
+    fi
+    operator="$(id -un 2>/dev/null)" || return 0
+    valid_user_name "${operator}" || return 0
+    line="$(run_bounded "${LOGINCTL_TIMEOUT_S}" loginctl show-user "${operator}" \
         --property=Display 2>/dev/null)" || return 0
     display="${line#Display=}"
     if [[ -n "${display}" ]] && session_is_local "${display}"; then
@@ -1550,6 +1562,9 @@ gnome_desktop() {
 gnome_enable_blocker() {
     if [[ "${IS_ROOT}" == true ]]; then
         printf 'started as root'
+    elif [[ "$(session_user)" != "${TARGET_USER}" ]]; then
+        # gnome-extensions acts on the session of this shell, not on another account's.
+        printf '%s is not the user of this session' "${TARGET_USER}"
     elif [[ "${LOCAL_SEAT}" != true ]]; then
         printf 'remote session or no local seat'
     elif ! gnome_desktop; then
@@ -3500,6 +3515,8 @@ detected "display manager: ${DISPLAY_MANAGER}"
 detected "tailscale: ${TAILSCALE_VERSION} (read only; setup never runs serve or funnel)"
 if [[ "${LOCAL_SEAT}" == true ]]; then
     detected "session: local seat"
+elif [[ -n "${SEAT_NOTE}" ]]; then
+    detected "session: remote or no local seat (${SEAT_NOTE})"
 else
     detected "session: remote or no local seat"
 fi
