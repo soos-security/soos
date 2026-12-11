@@ -3335,6 +3335,6 @@ fn test_sps6_documentation_and_traceability() {
         );
     }
     assert!(workspace_root()
-        .join("AI/walkthroughs/319_setup_pam_stack_probe.md")
+        .join("AI/walkthroughs/320_setup_pam_stack_probe.md")
         .exists());
 }
