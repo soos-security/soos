@@ -315,6 +315,32 @@ the header band reopens it at any time on its overview page (every feature with 
 - **Motion**: no animation yet. The page content is keyed by `Tour::generation`, the hook the
   motion system of #358 / #377 will use; reduced-motion preferences are therefore respected.
 
+### Intruder alarm switch (GitHub #743)
+
+`crates/gui/src/intruder_switch.rs`, spec `AI/architect_spec_intruder_alarm.md` §1b.9, matrix ITA17,
+user-facing description `Docs/REMOTE_COMPANION.md` section 2n. An **Intruder alarm** row with a switch
+is shown above the tab content only while `intruder_alarm = true` in `remote.toml`; the GUI never turns
+that key on or off, and `RemoteKeys`, `FeatureSnapshot`, `REMOTE_KEY_NAMES` and `RemoteSwitch` are
+unchanged.
+
+- **Probe**: `probe_intruder` runs with every feature refresh (never per frame): `remote.toml` through
+  the bounded `read_user_file_bounded` (`intruder_alarm`, and `intruder_alarm_threshold` in 1..=10,
+  otherwise 3) and the state file `remote-intruder-alarm.json` next to it through
+  `soos_intruder::read_state` (`O_NOFOLLOW`, `O_NONBLOCK`, owner and mode checks). An unreadable file
+  shows as off.
+- **Switch**: `FeatureAction::SetIntruderAlarm(bool)` (not privileged, no Polkit) runs on the feature
+  worker thread and only writes the state file through `soos_intruder::write_state` (`by: pc`, mode
+  0600, atomic rename, a group- or world-writable directory refused). It never opens `remote.toml`
+  for writing and runs no program. Turning it off while the alarm rings stops the ring within a
+  second (the local stop when #706 hides the unlock).
+- **Root**: when `soos-gui` runs as root the row is shown disabled with "Run soos-gui as your own user
+  to arm the intruder alarm."; no write happens and root's own state file is never created.
+- **Texts**: off "Rings at full volume after {n} wrong passwords on the lock screen."; on "Armed.
+  Disarm it here or from your phone."; unreadable "The saved setting could not be read; it is treated
+  as off."; on with the kill switch "Armed, but soos is turned off on this PC (/etc/soos/disabled).";
+  a failed write "Could not save the setting." The `engine_failed` state is not visible to the GUI,
+  which reads only files and never calls the service; the phone card and the audit line show it.
+
 ## 2. Camera Error States (GitHub #155, review finding CAM-07)
 
 Every `CameraManager` exposes `status() -> CameraStatus` (see `Docs/CAMERA_V4L_CRATE.md`). When no

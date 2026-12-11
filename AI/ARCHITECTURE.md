@@ -304,6 +304,7 @@ soos/
 │   ├── brand-reveal/             # soos-brand-reveal pure timeline and geometry of the GUI start-up brand reveal (ADR 2026-12-07)
 │   ├── remote/                   # soos-remote user-level lock status, remote lock and opt-in unlock companion (§13)
 │   ├── ring/                     # soos-ring find-my-PC ring: alarm tone, audio-sink supervisor, restore guarantee (§13, ADR 2026-12-03)
+│   ├── intruder/                 # soos-intruder intruder alarm: pure machine, armed-state file codec, strobe timing (§13, ADR 2026-12-10)
 │   ├── push-protocol/            # soos-push-protocol pure push wire contract (§13)
 │   ├── push-sender/              # soos-push-sender sandboxed outbound Web Push user service (§13)
 │   ├── lockstatus/               # soos-lockstatus user-level lock-screen scan-state bridge (ADR 2026-10-15)

@@ -158,6 +158,12 @@ allowed_logins = []
 
 # Optional: ring the PC from the phone at the chosen volume (section 2m). Needs rp_id and a fresh passkey check per ring.
 # ring = false
+
+# Optional: the intruder alarm (section 2n). Once armed from soos-gui, the PC rings at full volume
+# after intruder_alarm_threshold (1 to 10, default 3) wrong passwords on the lock screen.
+# Requires password_alerts = true and ring = true (the service refuses to start otherwise).
+# intruder_alarm = false
+# intruder_alarm_threshold = 3
 TEMPLATE
         chmod 0600 "${CONFIG_PATH}"
     else
