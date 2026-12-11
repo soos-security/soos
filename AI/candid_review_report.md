@@ -1,9 +1,9 @@
 # Candid Review Report
 
-- **Date**: 2026-12-12 (re-review after fix commit c90d0f12)
+- **Date**: 2026-12-12 (re-review after fix commits c90d0f12 and 4ad07127)
 - **Target Branch**: `fix/remote-security-p1-batch`
 - **Base (merge-base)**: `10271fc8`
-- **Reviewed-Diff-Fingerprint**: `69cfd860d6f4a18cee88977d7d3219b0c336cd253cffe1850af5987f3a089b12`
+- **Reviewed-Diff-Fingerprint**: `d7bddc970260b10a08c0a5f325a50ac7c14f0dd7f0a5812809df24eb54132221`
 - **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/tester_contract_alerts.md,
   AI/walkthroughs/332_remote_config_path_pinning.md, AI/walkthroughs/345_remote_self_origin.md,
   AI/walkthroughs/346_alerts_ack_keep_history.md, AI/walkthroughs/347_remote_funnel_camera_pool.md,
@@ -73,6 +73,15 @@ none blocks the merge.
 - **Docs**: the ADR, matrix, provisioning doc, walkthrough 332 and spec F-6 are updated
   consistently.
 - No other test changed. No finding.
+
+## 1c. Delta Review of 4ad07127 (Docker harness)
+
+`tests/docker/setup_root_preview_test.sh`: the stubbed `install_remote.sh` now writes
+`soos-remote.service.d/soos-config-path.conf` through a temporary file, `chmod 0644` and `mv`. The
+content is byte-equal to `render_dropin` / `render_remote_dropin`: the same two comment lines,
+`[Service]`, an empty `ExecStart=`, then `<HOME>/.local/bin/soos-remote --config
+<conf>/soos/remote.toml`. With this, case A1 passes setup's unchanged drop-in match check. The
+change is to the harness only: no assertion and no production code changed. No finding.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
