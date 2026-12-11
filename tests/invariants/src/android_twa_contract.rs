@@ -1037,3 +1037,91 @@ fn test_atw4_pending_intents_are_immutable() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// ATW6: `soos-remote phone` (GitHub #735 PR 3, spec §3.5)
+// ---------------------------------------------------------------------------------------
+
+/// ATW6 (spec §3.5): the QR crate is the single pure-Rust `qrcodegen`, pinned exactly in the
+/// workspace with `default-features = false`, used only by `soos-remote` through the workspace
+/// entry; `Cargo.lock` holds one `qrcodegen` package without dependencies.
+#[test]
+fn test_atw6_qr_crate_is_pinned_without_default_features() {
+    let workspace = read("Cargo.toml");
+    let lines: Vec<&str> = workspace
+        .lines()
+        .filter(|l| l.trim_start().starts_with("qrcodegen"))
+        .collect();
+    assert_eq!(
+        lines,
+        ["qrcodegen = { version = \"=1.8.0\", default-features = false }"],
+        "one exact workspace pin without default features"
+    );
+    for qr in ["qrcode ", "qrcode=", "qr_code", "fast_qr", "qrencode"] {
+        assert!(
+            !workspace.contains(&format!("\n{qr}")),
+            "no second QR crate ({qr})"
+        );
+    }
+    let remote = read("crates/remote/Cargo.toml");
+    assert!(remote.contains("\nqrcodegen = { workspace = true }\n"));
+    let lock = read("Cargo.lock");
+    let package = lock
+        .split("[[package]]")
+        .find(|p| p.contains("\nname = \"qrcodegen\"\n"))
+        .expect("qrcodegen in Cargo.lock");
+    assert!(package.contains("\nversion = \"1.8.0\"\n"));
+    assert!(
+        !package.contains("dependencies"),
+        "qrcodegen has no dependency"
+    );
+    assert_eq!(lock.matches("\nname = \"qrcodegen\"\n").count(), 1);
+    for crate_dir in ["crates", "tests"] {
+        for entry in fs::read_dir(workspace_root().join(crate_dir)).unwrap() {
+            let manifest = entry.unwrap().path().join("Cargo.toml");
+            if manifest.ends_with("remote/Cargo.toml") || !manifest.exists() {
+                continue;
+            }
+            let text = fs::read_to_string(&manifest).unwrap();
+            assert!(
+                !text.contains("qrcodegen"),
+                "{} must not depend on the QR crate",
+                manifest.display()
+            );
+        }
+    }
+}
+
+/// ATW6 (spec §3.5): `phone` is a subcommand of `soos-remote` that reuses the enrollment-code
+/// issuance of `enroll-code` and exits `EXIT_PHONE_NO_RP_ID` without `rp_id`; the QR rendering
+/// lives in the library module `phone.rs`, which reads no clock, environment or file.
+#[test]
+fn test_atw6_phone_command_wiring() {
+    let main = read("crates/remote/src/main.rs");
+    for needle in [
+        "Some(Command::Phone) =>",
+        "EXIT_PHONE_NO_RP_ID",
+        "phone_lines(",
+    ] {
+        assert!(main.contains(needle), "main.rs needs {needle}");
+    }
+    let phone = read("crates/remote/src/phone.rs");
+    assert!(phone.contains("qrcodegen::"));
+    for forbidden in [
+        "std::env",
+        "std::fs",
+        "SystemTime",
+        "Instant",
+        "println!",
+        "eprintln!",
+        "tracing::",
+        ".unwrap()",
+        ".expect(",
+        "unsafe",
+    ] {
+        assert!(
+            !phone.contains(forbidden),
+            "phone.rs must not use {forbidden}"
+        );
+    }
+}

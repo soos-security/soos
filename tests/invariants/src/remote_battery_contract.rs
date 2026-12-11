@@ -514,11 +514,14 @@ fn test_rbs_s6_no_new_dependency() {
         "soos-ring",
         // GitHub #743: the intruder alarm crate (ADR "Intruder Alarm", spec §1b.1).
         "soos-intruder",
+        // GitHub #735 PR 3: the pairing QR code of `soos-remote phone` (spec §3.5 requires a
+        // pure-Rust QR crate; contract migration by the tester phase, ATW6).
+        "qrcodegen",
     ];
     expected.sort_unstable();
     assert_eq!(
         keys, expected,
-        "crates/remote [dependencies] must equal the post-#345 set plus soos-ring (GitHub #678) and soos-intruder (GitHub #743)"
+        "crates/remote [dependencies] must equal the post-#345 set plus soos-ring (GitHub #678), soos-intruder (GitHub #743) and qrcodegen (GitHub #735)"
     );
     let dev: Vec<&str> = toml_table(&manifest, "dev-dependencies");
     for line in &dev {

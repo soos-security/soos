@@ -1,0 +1,430 @@
+//! Contract tests of `soos-remote phone` (GitHub #735 PR 3; ADR 2026-12-11 "Android App as a
+//! Trusted Web Activity Shell With a One-QR Install"; architect spec
+//! `AI/architect_spec_android_twa.md` §3.1 and §3.5; matrix ATW6).
+//!
+//! The command prints one QR code of `https://<rp_id>/#enroll=<code>` (UTF-8 half blocks, the
+//! light modules drawn, a quiet zone of `PHONE_QR_QUIET_ZONE` modules), the same URL as text and
+//! a one-line instruction. The code is issued exactly like `soos-remote enroll-code` (one shared
+//! `issue_code`: same generator, same `enroll-code` file, `0600`, `ENROLL_CODE_TTL_S` expiry).
+//! Without `rp_id` it prints one line, writes no code and exits `EXIT_PHONE_NO_RP_ID` (2).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::manual_range_contains,
+    reason = "Contractual test suite utilizes direct assertions, unwrap, and indexing"
+)]
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use qrcodegen::{QrCode, QrCodeEcc};
+use soos_remote::auth::{RandomError, RandomSource};
+use soos_remote::enroll::{issue_code, normalized_code_hash, read_code_file, EnrollCode};
+use soos_remote::phone::{
+    pairing_url, phone_lines, qr_lines, PhoneError, EXIT_PHONE_NO_RP_ID, PHONE_INSTRUCTION,
+    PHONE_QR_QUIET_ZONE, PHONE_URL_FRAGMENT,
+};
+use soos_remote::{
+    ENROLL_CODE_ALPHABET, ENROLL_CODE_FILE_NAME, ENROLL_CODE_LEN, ENROLL_CODE_TTL_S,
+};
+
+const RP_ID: &str = "pc.tail1234.ts.net";
+
+/// Bytes `0xe0 + i`: only the low five bits select a symbol, so the code is "0123456789".
+fn scripted_random() -> RandomSource {
+    Arc::new(|buf: &mut [u8]| -> Result<(), RandomError> {
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = 0xe0u8.wrapping_add(i as u8);
+        }
+        Ok(())
+    })
+}
+
+fn failing_random() -> RandomSource {
+    Arc::new(|_: &mut [u8]| -> Result<(), RandomError> { Err(RandomError::Failed) })
+}
+
+fn scripted_code() -> EnrollCode {
+    EnrollCode::generate(&scripted_random()).unwrap()
+}
+
+fn own_uid() -> u32 {
+    nix::unistd::getuid().as_raw()
+}
+
+fn now_s() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// A private socket directory as `prepare_socket_dir` leaves it.
+fn socket_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    dir
+}
+
+/// Mirrors the app.js `ENROLL_FRAGMENT_PATTERN` (`^#enroll=[0-9A-Za-z-]{1,16}$`).
+fn web_app_accepts_fragment(fragment: &str) -> bool {
+    let Some(code) = fragment.strip_prefix("#enroll=") else {
+        return false;
+    };
+    (1..=16).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Decodes the half-block lines back into a light-module matrix (`true` = light). The last
+/// line of an odd-height symbol carries only its top half.
+fn decode_half_blocks(lines: &[String]) -> Vec<Vec<bool>> {
+    let mut rows = Vec::new();
+    for line in lines {
+        let mut top = Vec::new();
+        let mut bottom = Vec::new();
+        for c in line.chars() {
+            let (t, b) = match c {
+                '\u{2588}' => (true, true),
+                '\u{2580}' => (true, false),
+                '\u{2584}' => (false, true),
+                ' ' => (false, false),
+                other => panic!("unexpected character {other:?} in the QR block"),
+            };
+            top.push(t);
+            bottom.push(b);
+        }
+        rows.push(top);
+        rows.push(bottom);
+    }
+    rows
+}
+
+/// Asserts that `lines` draw exactly `QrCode::encode_text(text, Medium)` with the quiet zone.
+fn assert_lines_draw(lines: &[String], text: &str) {
+    let qr = QrCode::encode_text(text, QrCodeEcc::Medium).unwrap();
+    let size = usize::try_from(qr.size()).unwrap();
+    let side = size + 2 * PHONE_QR_QUIET_ZONE;
+    assert_eq!(
+        lines.len(),
+        side.div_ceil(2),
+        "one line per two module rows"
+    );
+    let widths: Vec<usize> = lines.iter().map(|l| l.chars().count()).collect();
+    assert!(
+        widths.iter().all(|w| *w == side),
+        "every QR line is {side} characters wide: {widths:?}"
+    );
+    let rows = decode_half_blocks(lines);
+    for (y, row) in rows.iter().enumerate().take(side) {
+        for (x, light) in row.iter().enumerate() {
+            let inside = (PHONE_QR_QUIET_ZONE..PHONE_QR_QUIET_ZONE + size).contains(&x)
+                && (PHONE_QR_QUIET_ZONE..PHONE_QR_QUIET_ZONE + size).contains(&y);
+            let expected_light = if inside {
+                let qx = i32::try_from(x - PHONE_QR_QUIET_ZONE).unwrap();
+                let qy = i32::try_from(y - PHONE_QR_QUIET_ZONE).unwrap();
+                !qr.get_module(qx, qy)
+            } else {
+                true
+            };
+            assert_eq!(*light, expected_light, "module ({x}, {y})");
+        }
+    }
+    if side % 2 == 1 {
+        let last = rows.last().unwrap();
+        assert!(
+            last.iter().all(|b| !b),
+            "the missing bottom half of an odd symbol stays blank"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Pure rendering
+// ---------------------------------------------------------------------------------------
+
+#[test]
+fn test_atw6_constants() {
+    assert_eq!(EXIT_PHONE_NO_RP_ID, 2);
+    assert_eq!(PHONE_QR_QUIET_ZONE, 4);
+    assert_eq!(PHONE_URL_FRAGMENT, "#enroll=");
+    assert!(!PHONE_INSTRUCTION.contains('\n'), "one-line instruction");
+    for needle in ["camera", "tailnet", "passkey", "\"Open in the soos app\""] {
+        assert!(
+            PHONE_INSTRUCTION.contains(needle),
+            "instruction names {needle}: {PHONE_INSTRUCTION}"
+        );
+    }
+    assert!(PHONE_INSTRUCTION.is_ascii());
+}
+
+#[test]
+fn test_atw6_code_fits_the_web_app_fragment_pattern() {
+    // The display form `XXXXX-XXXXX` must pass app.js `^#enroll=[0-9A-Za-z-]{1,16}$`.
+    assert!(ENROLL_CODE_ALPHABET.iter().all(u8::is_ascii_alphanumeric));
+    // The display adds one `-`: at most 16 characters.
+    let shown_len = ENROLL_CODE_LEN.checked_add(1).unwrap();
+    assert!(shown_len <= 16, "{shown_len}");
+    let url = pairing_url(RP_ID, &scripted_code());
+    let fragment = url.find('#').unwrap();
+    assert!(
+        web_app_accepts_fragment(&url[fragment..]),
+        "{}",
+        &url[fragment..]
+    );
+}
+
+#[test]
+fn test_atw6_pairing_url_shape_and_code_round_trip() {
+    let code = scripted_code();
+    let url = pairing_url(RP_ID, &code);
+    assert_eq!(
+        url.as_str(),
+        "https://pc.tail1234.ts.net/#enroll=01234-56789"
+    );
+    // The code of the URL is the code whose hash is stored.
+    let shown = url
+        .strip_prefix("https://pc.tail1234.ts.net/#enroll=")
+        .unwrap();
+    assert_eq!(normalized_code_hash(shown), Some(code.hash()));
+}
+
+#[test]
+fn test_atw6_qr_lines_draw_the_exact_symbol() {
+    let text = "https://pc.tail1234.ts.net/#enroll=01234-56789";
+    let lines = qr_lines(text).unwrap();
+    assert_lines_draw(&lines, text);
+    // Small enough for an 80-column terminal.
+    assert!(lines[0].chars().count() <= 80);
+}
+
+#[test]
+fn test_atw6_qr_lines_cover_the_longest_rp_id() {
+    // A 253-byte host name still encodes and draws within a terminal of 120 columns.
+    let label = "a".repeat(63);
+    let host = format!("{label}.{label}.{label}.{}.ts.net", "b".repeat(54));
+    assert_eq!(host.len(), 253);
+    let text = format!("https://{host}/#enroll=01234-56789");
+    let lines = qr_lines(&text).unwrap();
+    assert_lines_draw(&lines, &text);
+    assert!(lines[0].chars().count() <= 120);
+}
+
+#[test]
+fn test_atw6_qr_lines_refuse_oversized_text() {
+    assert_eq!(qr_lines(&"x".repeat(4096)), Err(PhoneError::Unencodable));
+    assert_eq!(qr_lines(""), Err(PhoneError::Unencodable));
+}
+
+#[test]
+fn test_atw6_phone_lines_layout() {
+    let code = scripted_code();
+    let lines = phone_lines(RP_ID, &code).unwrap();
+    let url = "https://pc.tail1234.ts.net/#enroll=01234-56789";
+    let qr = qr_lines(url).unwrap();
+    assert_eq!(lines.len(), qr.len() + 3);
+    assert_eq!(&lines[..qr.len()], qr.as_slice());
+    assert_eq!(lines[qr.len()], "");
+    assert_eq!(lines[qr.len() + 1], url);
+    assert_eq!(lines[qr.len() + 2], PHONE_INSTRUCTION);
+    // The code appears in the URL line only (the QR block draws it, the instruction does not).
+    let with_code: Vec<&String> = lines.iter().filter(|l| l.contains("01234-56789")).collect();
+    assert_eq!(with_code.len(), 1);
+}
+
+// ---------------------------------------------------------------------------------------
+// Shared code issuance (enroll-code and phone)
+// ---------------------------------------------------------------------------------------
+
+#[test]
+fn test_atw6_issue_code_persists_like_enroll_code() {
+    let dir = socket_dir();
+    let code = issue_code(dir.path(), 1_000, &scripted_random()).unwrap();
+    let path = dir.path().join(ENROLL_CODE_FILE_NAME);
+    let meta = fs::symlink_metadata(&path).unwrap();
+    assert!(meta.file_type().is_file());
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    let file = read_code_file(dir.path(), own_uid()).unwrap().unwrap();
+    assert_eq!(file.expires_unix_s, 1_000 + ENROLL_CODE_TTL_S);
+    assert_eq!(file.code_hash, code.hash());
+    assert_eq!(normalized_code_hash(&code.display()), Some(code.hash()));
+}
+
+#[test]
+fn test_atw6_issue_code_replaces_a_previous_code() {
+    let dir = socket_dir();
+    let first = issue_code(dir.path(), 1_000, &scripted_random()).unwrap();
+    let second = issue_code(dir.path(), 2_000, &scripted_random()).unwrap();
+    assert_eq!(first.hash(), second.hash());
+    let file = read_code_file(dir.path(), own_uid()).unwrap().unwrap();
+    assert_eq!(file.expires_unix_s, 2_000 + ENROLL_CODE_TTL_S);
+}
+
+#[test]
+fn test_atw6_issue_code_failures_write_nothing() {
+    let dir = socket_dir();
+    assert!(issue_code(dir.path(), 1_000, &failing_random()).is_err());
+    assert!(!dir.path().join(ENROLL_CODE_FILE_NAME).exists());
+    let missing = dir.path().join("absent");
+    assert!(issue_code(&missing, 1_000, &scripted_random()).is_err());
+    assert!(!missing.exists());
+}
+
+#[test]
+fn test_atw6_issue_code_saturates_the_expiry() {
+    let dir = socket_dir();
+    issue_code(dir.path(), u64::MAX, &scripted_random()).unwrap();
+    let file = read_code_file(dir.path(), own_uid()).unwrap().unwrap();
+    assert_eq!(file.expires_unix_s, u64::MAX);
+}
+
+#[test]
+fn test_atw6_main_uses_the_shared_issuance_for_both_commands() {
+    let main =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs")).unwrap();
+    assert_eq!(
+        main.matches("issue_code(").count(),
+        2,
+        "enroll-code and phone both call issue_code, once each"
+    );
+    assert!(
+        !main.contains("EnrollCode::generate") && !main.contains("write_code_file"),
+        "no second generator or file path in main.rs"
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// The binary
+// ---------------------------------------------------------------------------------------
+
+/// A private configuration directory with `remote.toml` (`socket_path` inside it).
+struct Fixture {
+    dir: tempfile::TempDir,
+    config: PathBuf,
+    socket_dir: PathBuf,
+}
+
+fn fixture(rp_id: Option<&str>) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let socket_dir = dir.path().join("sock");
+    let mut text = format!(
+        "allowed_logins = [\"owner@example.com\"]\nsocket_path = \"{}\"\n",
+        socket_dir.join("remote.sock").display()
+    );
+    if let Some(rp_id) = rp_id {
+        text.push_str(&format!("rp_id = \"{rp_id}\"\n"));
+    }
+    let config = dir.path().join("remote.toml");
+    fs::write(&config, text).unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+    Fixture {
+        dir,
+        config,
+        socket_dir,
+    }
+}
+
+fn run_phone(fixture: &Fixture) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_soos-remote"))
+        .arg("--config")
+        .arg(&fixture.config)
+        .arg("phone")
+        .env_clear()
+        .env("HOME", fixture.dir.path())
+        .env("XDG_RUNTIME_DIR", fixture.dir.path())
+        .output()
+        .unwrap()
+}
+
+/// The binary refuses root (EXIT_CONFIG): these process tests run as an ordinary user only.
+fn is_root() -> bool {
+    nix::unistd::geteuid().is_root()
+}
+
+#[test]
+fn test_atw6_phone_without_rp_id_exits_2_with_one_line_and_writes_nothing() {
+    if is_root() {
+        return;
+    }
+    let fixture = fixture(None);
+    let output = run_phone(&fixture);
+    assert_eq!(output.status.code(), Some(i32::from(EXIT_PHONE_NO_RP_ID)));
+    assert!(output.stdout.is_empty(), "nothing on stdout");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(lines.len(), 1, "exactly one line: {stderr:?}");
+    assert!(lines[0].contains("rp_id"), "{stderr:?}");
+    assert!(!fixture.socket_dir.join(ENROLL_CODE_FILE_NAME).exists());
+}
+
+#[test]
+fn test_atw6_phone_prints_the_qr_url_and_instruction_and_persists_the_code() {
+    if is_root() {
+        return;
+    }
+    let fixture = fixture(Some(RP_ID));
+    let before = now_s();
+    let output = run_phone(&fixture);
+    let after = now_s();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<String> = stdout.lines().map(str::to_string).collect();
+    assert!(lines.len() > 4, "{stdout}");
+    let n = lines.len();
+    assert_eq!(lines[n - 1], PHONE_INSTRUCTION);
+    let url = lines[n - 2].clone();
+    assert_eq!(lines[n - 3], "");
+    let prefix = format!("https://{RP_ID}/#enroll=");
+    let shown = url.strip_prefix(&prefix).expect("URL line shape");
+    assert!(web_app_accepts_fragment(&url[url.find('#').unwrap()..]));
+    // The QR block draws exactly that URL.
+    assert_lines_draw(&lines[..n - 3], &url);
+    // The code is persisted exactly like enroll-code: same file, 0600, TTL expiry.
+    let path = fixture.socket_dir.join(ENROLL_CODE_FILE_NAME);
+    let meta = fs::symlink_metadata(&path).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    let dir_meta = fs::symlink_metadata(&fixture.socket_dir).unwrap();
+    assert_eq!(dir_meta.permissions().mode() & 0o777, 0o700);
+    let file = read_code_file(&fixture.socket_dir, own_uid())
+        .unwrap()
+        .unwrap();
+    assert_eq!(normalized_code_hash(shown), Some(file.code_hash));
+    assert!((before + ENROLL_CODE_TTL_S..=after + ENROLL_CODE_TTL_S).contains(&file.expires_unix_s));
+    // The code is never logged: stderr does not carry it.
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stderr.contains(shown), "{stderr}");
+}
+
+#[test]
+fn test_atw6_each_phone_run_issues_a_fresh_code() {
+    if is_root() {
+        return;
+    }
+    let fixture = fixture(Some(RP_ID));
+    let first = run_phone(&fixture);
+    let first_hash = read_code_file(&fixture.socket_dir, own_uid())
+        .unwrap()
+        .unwrap()
+        .code_hash;
+    let second = run_phone(&fixture);
+    let second_hash = read_code_file(&fixture.socket_dir, own_uid())
+        .unwrap()
+        .unwrap()
+        .code_hash;
+    assert_eq!(first.status.code(), Some(0));
+    assert_eq!(second.status.code(), Some(0));
+    assert_ne!(
+        first_hash, second_hash,
+        "a fresh code replaces the previous one"
+    );
+    assert_ne!(first.stdout, second.stdout);
+}
