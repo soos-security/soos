@@ -55,7 +55,7 @@ use soos_intruder::{ALARM_DURATION_S, ALARM_VOLUME_PERCENT};
 use soos_remote::{
     ENGINE_PANIC_LIMIT, ENGINE_PANIC_WINDOW_MS, INTRUDER_ATTEMPT_CHANNEL,
     INTRUDER_ENGINE_RESTART_MS, INTRUDER_PATH, INTRUDER_REFUSED_AUDIT_MIN_INTERVAL_MS,
-    INTRUDER_TICK_MS, PUSH_ACTIVITY_TOPIC,
+    INTRUDER_TICK_MS, JOURNAL_IDLE_TICK_MS, PAIR_WINDOW_US, PUSH_ACTIVITY_TOPIC,
 };
 use soos_ring::{EndReason, Level, RingPhase};
 
@@ -702,10 +702,34 @@ async fn test_ita9_real_supervisor_unlock_restores_volume() {
     let real = rig.real.as_ref().unwrap();
     assert_eq!(real.mock.level_of(INTERNAL_NAME).unwrap(), original());
     rig.ready_locked().await;
-    rig.typos(3).await;
+    // Three typos one second apart (the ring is idle, so the manual clock may move).
+    for i in 0..3 {
+        if i > 0 {
+            rig.advance(1_000).await;
+        }
+        rig.push_typo();
+        pump().await;
+    }
+    // Flush the correlator in small steps. The real supervisor takes real time per start
+    // (it fsyncs its restore record) and measures its start deadline on the manual clock,
+    // so no clock moves once a start is in flight: wait in real time until it rings.
     let control = std::sync::Arc::clone(rig.control.as_ref().unwrap());
+    let flush_ms = PAIR_WINDOW_US / 1_000 + JOURNAL_IDLE_TICK_MS + 500;
+    let mut flushed = 0;
+    while flushed < flush_ms && control.phase() == RingPhase::Idle {
+        rig.advance(250).await;
+        flushed += 250;
+        // A bounded real-time look for a start in flight (the start runs on a blocking
+        // thread) before the clocks move again.
+        let looked = std::time::Instant::now();
+        while control.phase() == RingPhase::Idle && looked.elapsed() < Duration::from_millis(50) {
+            std::thread::sleep(Duration::from_millis(5));
+            pump().await;
+        }
+    }
+    let probe = std::sync::Arc::clone(&control);
     assert!(
-        rig.wait_real(move || matches!(control.phase(), RingPhase::Ringing { .. }))
+        rig.wait_real(move || matches!(probe.phase(), RingPhase::Ringing { .. }))
             .await,
         "the real supervisor rings"
     );
