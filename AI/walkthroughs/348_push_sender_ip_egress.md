@@ -61,3 +61,10 @@ itself are refused); this change removes the path from the sender's side as defe
   also exercises DNS, TLS and HTTP to `web.push.apple.com` inside the sandbox when the runner has
   network access.
 - Owner hardware check of the filter on Ubuntu 24.04 joins the pending PSS15 check.
+
+## 5. Integration With the Legacy Unit Retirement (#752)
+
+This fix ships in the grouped branch `fix/remote-security-p1-batch`, after #752 retired the legacy
+user unit `packaging/soos-push-sender.service`. PSS20 no longer reads that file: it asserts that
+the file stays absent (a stronger guarantee than "carries no IP filter", since no unfiltered sender
+unit is packaged at all), and §2d describes the retired unit as having been unprotected.

@@ -929,8 +929,8 @@ fn directive_values<'a>(lines: &[&'a str], key: &str) -> Vec<&'a str> {
 /// `tailscale serve` forwards to `remote.sock`) and allows back only the single-host DNS
 /// resolvers the sandbox uses (systemd-resolved stub `127.0.0.53`/`127.0.0.54`, MagicDNS
 /// `100.100.100.100` and `fd7a:115c:a1e0::53`). Private LAN ranges stay reachable so a LAN DNS
-/// server keeps working (owner decision of 2026-12-10, #605 Q3 a). The legacy user unit is
-/// unchanged and documented as unprotected (Q4 a).
+/// server keeps working (owner decision of 2026-12-10, #605 Q3 a). The legacy user unit, which
+/// could not carry the filter (Q4 a), is retired (GitHub #752) and must stay absent.
 #[test]
 fn test_pss20_system_unit_egress_ip_filter() {
     let service = read(SERVICE_UNIT);
@@ -980,14 +980,11 @@ fn test_pss20_system_unit_egress_ip_filter() {
         "{SERVICE_UNIT}: the sender needs the network, the filter is IP based"
     );
 
-    // The legacy user unit: a user manager cannot attach the BPF filter, so it carries none
-    // and the guide says so.
-    let legacy = read(LEGACY_UNIT);
+    // The legacy user unit could not carry the BPF filter (a user manager ignores it); it is
+    // retired (GitHub #752), so no unfiltered sender unit is shipped at all.
     assert!(
-        !unit_lines(&legacy)
-            .iter()
-            .any(|l| l.starts_with("IPAddressDeny=") || l.starts_with("IPAddressAllow=")),
-        "{LEGACY_UNIT}: no IP filter (a user manager ignores it); documented as unprotected"
+        !exists(LEGACY_UNIT),
+        "{LEGACY_UNIT}: retired (#752), no unfiltered sender unit is packaged"
     );
 
     let doc = read("Docs/REMOTE_COMPANION.md");

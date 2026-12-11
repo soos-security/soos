@@ -743,10 +743,10 @@ refuses them as push destinations. A host whose resolver is another loopback or 
 address (for example a local `dnsmasq` or `unbound` on `127.0.0.1`, or an IPv6 router at
 `fe80::1`) cannot resolve names inside the sandbox and every notification fails (fail closed);
 the workaround is a drop-in (`systemctl edit soos-push-sender@.service`, as root) with
-`IPAddressAllow=<that address>/32` (or `/128`). The legacy user unit `soos-push-sender.service`
-has no egress IP filter: a user service manager cannot attach the BPF program and would ignore
-the directive without a word, so that unit is not protected against this path and is scheduled
-for removal (#752; setup never enables it). At start-up the sender checks that sandbox itself (a
+`IPAddressAllow=<that address>/32` (or `/128`). The retired legacy user unit
+`soos-push-sender.service` had no egress IP filter: a user service manager cannot attach the BPF
+program and would ignore the directive without a word, so that unit was not protected against
+this path; it is no longer shipped and `scripts/install_remote.sh` removes an earlier copy (#752). At start-up the sender checks that sandbox itself (a
 read-only tmpfs over `/run`, `/home` and `/root` with nothing mounted back inside the last two,
 and `/var/log` not listable) and refuses to start otherwise (exit 78).
 Its logging filter is fixed in code (no `RUST_LOG`): the HTTP and TLS libraries never log the

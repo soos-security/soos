@@ -39,6 +39,11 @@ owner's camera view over Funnel for up to 8 hours.
 - **Migrated (owner-authorized, #614 Q1)** `camera_challenge_tests::test_rlc_camera_view_challenge_pool`:
   the assertion "session 2 is refused once session 1 holds 4" becomes "session 1's 5th is
   refused, session 2 is accepted" (pending 5). Every other assertion is unchanged.
+- **Updated with the formula (grouped branch `fix/remote-security-p1-batch`)**
+  `intruder_alarm_contract::ia1c::test_ia1c_challenge_cap_arm_is_explicit` pins the store-size doc
+  formula of `challenge.rs`; the `(Funnel, CameraView)` pool moving from the fixed pools to the
+  per-session pools turns `8 × … + 3 × … × MAX_WEB_SESSIONS` into `7 × … + 4 × … ×
+  MAX_WEB_SESSIONS`. The pinned text follows; the IntruderDisarm cap assertion is unchanged.
 
 ## 4. Documentation
 
