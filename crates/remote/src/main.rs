@@ -201,7 +201,7 @@ fn main() -> ExitCode {
             return ExitCode::from(EXIT_CONFIG);
         }
     };
-    // The `[android]` binding (ADR 2026-10-13), never logged: `load_config` has already
+    // The optional `[android]` override (ADR 2026-12-11), never logged: `load_config` has already
     // validated it; this second bounded read returns it, and a file that changed in between
     // refuses the start.
     let (android, gates) = match load_config_with_android(&config_path, runtime_dir.as_deref()) {

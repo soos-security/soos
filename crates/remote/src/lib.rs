@@ -305,8 +305,8 @@ pub const ACTION_REGISTER_OPTIONS: &str = "register-options";
 /// `X-Soos-Action` of `POST /api/auth/register/verify`.
 pub const ACTION_REGISTER: &str = "register";
 // ---------------------------------------------------------------------------------------
-// Native Android app binding (ADR 2026-10-13 "Native Android App for `soos-remote` (Kotlin
-// and Jetpack Compose)", GitHub #382)
+// Android app binding (ADR 2026-12-11 "Android App as a Trusted Web Activity Shell With a
+// One-QR Install", GitHub #735)
 // ---------------------------------------------------------------------------------------
 
 /// Longest accepted `[android] package` (bytes).
@@ -315,12 +315,9 @@ pub const MAX_ANDROID_PACKAGE_LEN: usize = 128;
 pub const MAX_ANDROID_CERT_FINGERPRINTS: usize = 2;
 /// Length of one `AA:BB:..` SHA-256 certificate digest (32 pairs, 31 colons).
 pub const ANDROID_CERT_FINGERPRINT_LEN: usize = 95;
-/// `clientDataJSON.origin` prefix of a native Android app (followed by the unpadded
-/// base64url SHA-256 of its signing certificate).
-pub const ANDROID_ORIGIN_PREFIX: &str = "android:apk-key-hash:";
-/// The only relation of the Digital Asset Links statement: Credential Manager may use the
-/// passkeys of `rp_id` in the configured app (no App Links, no other delegation).
-pub const ASSET_LINKS_RELATION: &str = "delegate_permission/common.get_login_creds";
+/// The only relation of the Digital Asset Links statement: the site vouches for the app, so
+/// Chrome opens it as a full-screen Trusted Web Activity (no other delegation).
+pub const ASSET_LINKS_RELATION: &str = "delegate_permission/common.handle_all_urls";
 /// Upper bound of the generated `assetlinks.json` body.
 pub const MAX_ASSET_LINKS_BYTES: usize = 1024;
 /// Application id of the soos Android app (the built-in `[android] package`; ADR 2026-12-11
