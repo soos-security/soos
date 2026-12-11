@@ -289,3 +289,25 @@ row**: 5/5 green. `cargo fmt --all --check` is clean for the test files.
    restart") was made on the round-2 build (`e8e3f28`); RMC75 needs its own owner check after the reinstall (rows
    disappear and do not return after a restart) — traceability must not mark RMC75 hardware-verified from that
    report (plan-evaluator F-4).
+
+## Round 4 — acknowledged entries stay listed for 24 h (GitHub #563, owner decision 2026-12-10 Q1 a, Q2 a)
+
+The 2026-10-06 removal of acknowledged records is amended: acknowledged records move to a new view key
+`acknowledged` (24 h, at most 32). Recorded contract extensions, additive only, with no assertion removed
+or relaxed:
+
+- `alerts_tests::test_rmc_alerts_view_json_shape`: the top-level key set and the disabled-view JSON gain
+  `acknowledged`; the `AlertsView` literal gains `acknowledged: Vec::new()`.
+- `alerts_server_tests`: `VIEW_KEYS` gains `acknowledged`, `disabled_view()` gains `"acknowledged": []`,
+  and `assert_view_shape` also checks the record keys of every `acknowledged` entry.
+
+Existing assertions that the acknowledged records leave `history` and the counts (tests 18, 19, 60) are
+unchanged and still hold. New tests: AKH1 to AKH6 (`AI/VERIFICATION_MATRIX.md`).
+
+One existing static test is migrated, because it encoded the superseded rule itself and the owner's
+decision explicitly reverses it: test 62 `remote_alerts_contract::test_rmc_s43_acknowledged_entries_are_not_kept`
+(no `acknowledged` identifier in the production code, no acknowledged row in the page or stylesheet)
+becomes `test_rmc_s43_acknowledged_records_are_moved_not_flagged` (AKH8). It keeps the "drop, never
+flag" intent (`AlertRecord` has no `acknowledged` field, no record flag anywhere), confines the
+identifier to `alerts.rs`, requires the page to render `view.acknowledged` and style its rows, and keeps
+the §2c and ADR checks. Its scanner self-tests are unchanged.

@@ -533,40 +533,71 @@ fn identifier_uses(code: &str, word: &str) -> Vec<String> {
 }
 
 /// Test 62 (RMC75, alerts round 3, owner request 2026-10-06 "once the acknowledge button is
-/// clicked, delete the entries"; plan-evaluator round-3 F-1): acknowledged records are
-/// removed, never kept behind a flag of any visibility: no `acknowledged` identifier
-/// (field, binding or access) in the production code of `crates/remote/src`; the page reads
-/// and styles no acknowledged row; `Docs/REMOTE_COMPANION.md` §2c states that journal
-/// entries are never deleted; the ADR amendment exists.
+/// clicked, delete the entries"; plan-evaluator round-3 F-1), migrated by GitHub #563 (PINT-02,
+/// owner decisions of 2026-12-10, #563 Q1 a and Q2 a; ADR 2026-12-11 "Acknowledged
+/// Failed-Password Alerts Stay Listed for 24 Hours"): acknowledged records leave the
+/// unacknowledged history and move to the bounded `acknowledged` list, never kept behind a flag:
+/// `AlertRecord` has no `acknowledged` field, every `acknowledged` identifier of the production
+/// code of `crates/remote/src` is in `alerts.rs` and none is a record flag; the page renders the
+/// list from `view.acknowledged` and styles its rows; `Docs/REMOTE_COMPANION.md` §2c states
+/// that journal entries are never deleted; both ADR amendments exist.
 #[test]
-fn test_rmc_s43_acknowledged_entries_are_not_kept() {
+fn test_rmc_s43_acknowledged_records_are_moved_not_flagged() {
     let alerts = code_of(ALERTS_RS);
+    let record_at = alerts
+        .find("pub struct AlertRecord {")
+        .expect("alerts.rs defines AlertRecord");
+    let record_end = record_at
+        + alerts[record_at..]
+            .find("\n}")
+            .expect("end of the AlertRecord definition");
     assert!(
-        !alerts.contains("pub acknowledged:"),
+        identifier_uses(&alerts[record_at..record_end], "acknowledged").is_empty(),
         "AlertRecord has no acknowledged field"
     );
-    let mut found = Vec::new();
+    assert!(
+        alerts.contains("pub acknowledged: Vec<AlertRecord>,"),
+        "AlertsView lists the acknowledged records"
+    );
+    let mut outside = Vec::new();
+    let mut flags = Vec::new();
     for (rel, code) in remote_code() {
         for line in identifier_uses(&blank_string_literals(&code), "acknowledged") {
-            found.push(format!("{rel}: {line}"));
+            if !rel.ends_with("src/alerts.rs") {
+                outside.push(format!("{rel}: {line}"));
+            }
+            let squashed: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+            if squashed.contains("acknowledged:bool")
+                || squashed.contains("record.acknowledged")
+                || squashed.contains("newest.acknowledged")
+                || squashed.contains("acknowledged=true")
+                || squashed.contains("acknowledged=false")
+            {
+                flags.push(format!("{rel}: {line}"));
+            }
         }
     }
     assert!(
-        found.is_empty(),
-        "acknowledged records must be removed, not flagged: {found:#?}"
+        outside.is_empty(),
+        "the acknowledged list lives in alerts.rs only: {outside:#?}"
+    );
+    assert!(
+        flags.is_empty(),
+        "acknowledged records must be moved, not flagged: {flags:#?}"
     );
 
     let app = read("crates/remote/assets/app.js");
-    for forbidden in [".acknowledged", "\"acknowledged\""] {
-        assert!(
-            !app.contains(forbidden),
-            "app.js must not contain {forbidden}"
-        );
+    for required in [
+        "view.acknowledged",
+        "\"Acknowledged in the last 24 hours\"",
+        "\"alerts-history alerts-acknowledged table\"",
+    ] {
+        assert!(app.contains(required), "app.js must contain {required}");
     }
     let css = read("crates/remote/assets/style.css");
     assert!(
-        !css.contains(".acknowledged"),
-        "style.css has no acknowledged row style"
+        css.contains(".alerts-acknowledged li"),
+        "style.css styles the acknowledged rows"
     );
 
     let docs = read("Docs/REMOTE_COMPANION.md");
@@ -588,6 +619,10 @@ fn test_rmc_s43_acknowledged_entries_are_not_kept() {
     assert!(
         decisions.contains("clear acknowledged entries"),
         "the ADR amendment exists"
+    );
+    assert!(
+        decisions.contains("Acknowledged Failed-Password Alerts Stay Listed for 24 Hours"),
+        "the GitHub #563 ADR exists"
     );
 }
 

@@ -759,6 +759,11 @@ button.secondary.danger:disabled {
   animation: soos-nudge var(--t-medium) var(--ease-standard) 2;
 }
 
+/* GitHub #563: acknowledged attempts stay listed for 24 h, muted. */
+.alerts-acknowledged li {
+  color: var(--text-muted);
+}
+
 /* W5: when attempts wait for acknowledgement, the summary nudges twice (never in a loop). */
 @keyframes soos-nudge {
   25% {

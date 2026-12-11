@@ -537,7 +537,7 @@ account that asks for root's or your password is not reported.
 
 **Routes.** `GET /api/alerts` returns the view (`state` `disabled`/`starting`/`active`/
 `unavailable`, `reason`, `epoch`, `lock_screen`, the unacknowledged counts, the last attempt
-time and source, `through`, `history`). `POST /api/alerts/ack` has no body and needs
+time and source, `through`, `history`, `acknowledged`). `POST /api/alerts/ack` has no body and needs
 `X-Soos-Action: alerts-ack` plus exactly one `X-Soos-Alerts-Epoch` and one
 `X-Soos-Alerts-Through` header naming the view the page displayed; it acknowledges exactly the
 attempts of that view. A view from before a service restart is refused with `409 stale_view`
@@ -546,11 +546,18 @@ acknowledgement per second (`429`). The event stream adds `event: alerts` (at mo
 second). Only the acknowledgement marker is stored, in `remote-alerts.json` (`0600`, next to the
 passkey store); the history itself is rebuilt from the journal at each start.
 
-**Acknowledge removes the entries.** A successful acknowledgement removes the acknowledged
-entries from memory, from the page and from the API at once (the `200` body, `GET /api/alerts`
-and the next `event: alerts` no longer contain them; records carry no acknowledgement flag).
-After a service restart, an attempt replayed from the journal whose time is at or before the
-stored marker is discarded and never shown again; only newer attempts appear. The marker is
+**Acknowledge moves the entries to an "Acknowledged" list for 24 hours (#563).** A successful
+acknowledgement removes the acknowledged entries from `history` and from the unacknowledged
+counts at once (the `200` body, `GET /api/alerts` and the next `event: alerts`), and lists them
+unchanged in `acknowledged` (newest first, at most 32, same fields as `history`). The page (and
+the Android app, which shows the web page) displays them under *Acknowledged in the last 24
+hours*, muted. An entry leaves that list 24 hours after its newest attempt. The rule is the same
+for every acknowledgement, over the tailnet or a Funnel session: an acknowledgement can never
+erase the evidence, so whoever acknowledges with a stolen session cookie only moves the attempts
+to the list the owner still sees. After a service restart, an attempt replayed from the journal
+whose time is at or before the stored marker is not unacknowledged again: it is listed in
+`acknowledged` (the journal replay covers the same 24 hours); only newer attempts appear in
+`history`. The marker is
 never later than the current time when it is written, and a stored marker later than the
 service start (written while the PC clock ran ahead) is ignored as invalid, so every replayed
 attempt is shown again (#589). An entry that
@@ -2560,7 +2567,9 @@ reason classes.
   beyond 18 s can cause a duplicate notification; a newer summary replaces a pending
   `Retry-After` retry and is sent at once;
   any signed-in caller (an allowed tailnet identity or a Funnel session) can register a device
-  (check the device list); a renewal without the old subscription (some browsers) or above the
+  (check the device list); a stolen Funnel session can acknowledge failed-password alerts, but
+  acknowledged entries stay listed under *Acknowledged in the last 24 hours* (section 2c, #563),
+  so it cannot hide them from the page; a renewal without the old subscription (some browsers) or above the
   2048-byte limit leaves the stale device until a 404/410 or `push remove`; the sender still
   reads world-readable files outside its hidden paths (`/etc`, `/usr`) and the `/proc` entries of
   your other processes, and its start-up check does not detect a bind added under `/run`; `ring`, `rustls` and the RustCrypto crates are not independently audited.

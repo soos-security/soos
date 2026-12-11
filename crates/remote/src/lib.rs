@@ -411,6 +411,12 @@ pub const MAX_PENDING_CHECKS: usize = 16;
 pub const MAX_RECENT_FAILURES: usize = 16;
 /// Alert records kept in memory; the oldest is evicted.
 pub const MAX_ALERT_HISTORY: usize = 32;
+/// Acknowledged alert records kept visible in the `acknowledged` list; the oldest is evicted
+/// (GitHub #563, owner decision 2026-12-10).
+pub const MAX_ACKNOWLEDGED_ALERTS: usize = 32;
+/// An acknowledged record stays listed this long after its newest attempt (s); equal to
+/// `HISTORY_REBUILD_WINDOW_S`, so a restart rebuilds the same window (GitHub #563).
+pub const ACKNOWLEDGED_ALERTS_RETENTION_S: u64 = HISTORY_REBUILD_WINDOW_S;
 /// Attempts of the same class, account, kind and acknowledgement state within this window
 /// join one record (µs).
 pub const ALERT_COALESCE_WINDOW_US: u64 = 60_000_000;

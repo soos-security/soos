@@ -5,7 +5,8 @@
 //! - [`Correlator`]: pure state machine turning journal [`Signal`]s into [`Attempt`]s (one
 //!   attempt per real password check, pairing window, anchors, bounded buffers).
 //! - [`AlertBook`]: bounded history (coalescing, eviction, saturating counts, per-start
-//!   epoch, acknowledgement, replay-only marker).
+//!   epoch, acknowledgement, replay-only marker) and the bounded list of acknowledged records
+//!   kept visible for 24 h (GitHub #563).
 //! - [`read_ack_file`] / [`write_ack_file`]: the `0600` acknowledgement marker file.
 //! - The follower task and the shared runtime used by `server.rs`.
 //!
@@ -37,11 +38,12 @@ use crate::journal::{
 };
 use crate::server::UnixClock;
 use crate::{
-    ALERTS_EPOCH_HEX_LEN, ALERTS_MARKER_FLUSH_MIN_INTERVAL_MS, ALERT_COALESCE_WINDOW_US,
-    ANCHOR_WINDOW_US, HISTORY_REBUILD_WINDOW_S, JOURNAL_BATCH_PAUSE_MS, JOURNAL_IDLE_TICK_MS,
-    JOURNAL_LAG_MAX_MS, JOURNAL_LINES_PER_BATCH, JOURNAL_RESTART_MAX_MS, JOURNAL_RESTART_MIN_MS,
-    JOURNAL_STABLE_RUN_MS, LOCK_SCREEN_RERESOLVE_MS, MAX_ALERTS_ACK_FILE_BYTES, MAX_ALERT_HISTORY,
-    MAX_CANONICAL_HISTORY, MAX_LOCK_SCREEN_PROGRAMS, MAX_PENDING_CHECKS, MAX_RECENT_FAILURES,
+    ACKNOWLEDGED_ALERTS_RETENTION_S, ALERTS_EPOCH_HEX_LEN, ALERTS_MARKER_FLUSH_MIN_INTERVAL_MS,
+    ALERT_COALESCE_WINDOW_US, ANCHOR_WINDOW_US, HISTORY_REBUILD_WINDOW_S, JOURNAL_BATCH_PAUSE_MS,
+    JOURNAL_IDLE_TICK_MS, JOURNAL_LAG_MAX_MS, JOURNAL_LINES_PER_BATCH, JOURNAL_RESTART_MAX_MS,
+    JOURNAL_RESTART_MIN_MS, JOURNAL_STABLE_RUN_MS, LOCK_SCREEN_RERESOLVE_MS,
+    MAX_ACKNOWLEDGED_ALERTS, MAX_ALERTS_ACK_FILE_BYTES, MAX_ALERT_HISTORY, MAX_CANONICAL_HISTORY,
+    MAX_LOCK_SCREEN_PROGRAMS, MAX_PENDING_CHECKS, MAX_RECENT_FAILURES,
     MAX_TRUSTED_LOCK_SCREEN_EXES, PAIR_WINDOW_US, PUSH_MAX_ATTEMPT_AGE_MS,
 };
 
@@ -307,8 +309,9 @@ impl AlertsEpoch {
     }
 }
 
-/// One history record (several coalesced unacknowledged attempts; acknowledged records
-/// are removed, never kept).
+/// One history record (several coalesced attempts). An acknowledged record leaves the
+/// unacknowledged history for the bounded `acknowledged` list, where it stays visible for
+/// `ACKNOWLEDGED_ALERTS_RETENTION_S` (GitHub #563).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct AlertRecord {
     /// Seq of the first attempt of the record.
@@ -368,7 +371,8 @@ pub enum Recorded {
     Discarded,
 }
 
-/// Bounded alert history of one service start (unacknowledged records only).
+/// Bounded alert history of one service start: the unacknowledged records, plus the
+/// acknowledged ones of the retention window (GitHub #563).
 pub struct AlertBook {
     epoch: AlertsEpoch,
     started_us: u64,
@@ -378,6 +382,8 @@ pub struct AlertBook {
     caught_up: bool,
     loaded_marker_us: u64,
     records: VecDeque<AlertRecord>,
+    /// Acknowledged records, oldest first, at most `MAX_ACKNOWLEDGED_ALERTS` (GitHub #563).
+    acknowledged: VecDeque<AlertRecord>,
     next_seq: u64,
     highest_seq: u64,
     ack_high_water_us: u64,
@@ -396,6 +402,7 @@ impl AlertBook {
             caught_up: false,
             loaded_marker_us: acknowledged_until_us,
             records: VecDeque::with_capacity(MAX_ALERT_HISTORY.saturating_add(1)),
+            acknowledged: VecDeque::with_capacity(MAX_ACKNOWLEDGED_ALERTS.saturating_add(1)),
             next_seq: 1,
             highest_seq: 0,
             ack_high_water_us: acknowledged_until_us,
@@ -465,35 +472,18 @@ impl AlertBook {
         self.next_seq = next;
         self.highest_seq = seq;
         if attempt.at_us <= self.loaded_marker_us && attempt.at_us < self.live_floor_us {
+            // Acknowledged before the restart: listed as acknowledged, never unacknowledged
+            // again (GitHub #563).
+            if !coalesce_into(self.acknowledged.back_mut(), &attempt, seq) {
+                self.acknowledged.push_back(new_record(&attempt, seq));
+                self.bound_acknowledged();
+            }
             return Ok(Recorded::Discarded);
         }
-        if let Some(newest) = self.records.back_mut() {
-            if newest.source == attempt.class
-                && newest.account == attempt.account
-                && newest.kind == attempt.kind
-                && attempt.at_us.abs_diff(newest.last_us) <= ALERT_COALESCE_WINDOW_US
-            {
-                newest.count = newest.count.saturating_add(1);
-                newest.first_us = newest.first_us.min(attempt.at_us);
-                newest.last_us = newest.last_us.max(attempt.at_us);
-                newest.last_seq = seq;
-                newest.first_unix_ms = newest.first_us / 1000;
-                newest.last_unix_ms = newest.last_us / 1000;
-                return Ok(Recorded::Kept);
-            }
+        if coalesce_into(self.records.back_mut(), &attempt, seq) {
+            return Ok(Recorded::Kept);
         }
-        self.records.push_back(AlertRecord {
-            id: seq,
-            first_unix_ms: attempt.at_us / 1000,
-            last_unix_ms: attempt.at_us / 1000,
-            source: attempt.class,
-            account: attempt.account,
-            kind: attempt.kind,
-            count: 1,
-            last_seq: seq,
-            first_us: attempt.at_us,
-            last_us: attempt.at_us,
-        });
+        self.records.push_back(new_record(&attempt, seq));
         while self.records.len() > MAX_ALERT_HISTORY {
             let Some(oldest) = self.records.pop_front() else {
                 break;
@@ -518,7 +508,9 @@ impl AlertBook {
     }
 
     /// Acknowledges every record whose `last_seq <= through`, for the current epoch only:
-    /// the high water absorbs their newest journal time, then they are removed from memory.
+    /// the high water absorbs their newest journal time, then they move from the
+    /// unacknowledged history to the acknowledged list (GitHub #563: an acknowledgement never
+    /// erases the evidence, whoever sends it).
     ///
     /// # Errors
     ///
@@ -534,12 +526,17 @@ impl AlertBook {
         if through > self.highest_seq {
             return Err(BookError::BeyondNewest);
         }
-        for record in &self.records {
+        let mut kept = VecDeque::with_capacity(self.records.len());
+        while let Some(record) = self.records.pop_front() {
             if record.last_seq <= through {
                 self.ack_high_water_us = self.ack_high_water_us.max(record.last_us);
+                self.acknowledged.push_back(record);
+            } else {
+                kept.push_back(record);
             }
         }
-        self.records.retain(|record| record.last_seq > through);
+        self.records = kept;
+        self.bound_acknowledged();
         if through >= self.evicted.max_seq {
             self.evicted = Evicted {
                 max_seq: self.evicted.max_seq,
@@ -547,6 +544,24 @@ impl AlertBook {
             };
         }
         Ok(())
+    }
+
+    /// Drops the acknowledged records whose newest attempt is more than
+    /// `ACKNOWLEDGED_ALERTS_RETENTION_S` before `now_us` (GitHub #563). A clock step
+    /// backwards drops nothing.
+    pub fn expire_acknowledged(&mut self, now_us: u64) {
+        let retention_us = ACKNOWLEDGED_ALERTS_RETENTION_S.saturating_mul(1_000_000);
+        self.acknowledged
+            .retain(|record| now_us.saturating_sub(record.last_us) <= retention_us);
+    }
+
+    /// Evicts the oldest acknowledged records beyond `MAX_ACKNOWLEDGED_ALERTS`.
+    fn bound_acknowledged(&mut self) {
+        while self.acknowledged.len() > MAX_ACKNOWLEDGED_ALERTS {
+            if self.acknowledged.pop_front().is_none() {
+                break;
+            }
+        }
     }
 
     /// The marker to persist (rule M): strictly below every attempt known to be
@@ -598,6 +613,7 @@ impl AlertBook {
             last_source: newest.map(|r| r.source),
             through: self.highest_seq,
             history: self.records.iter().rev().cloned().collect(),
+            acknowledged: self.acknowledged.iter().rev().cloned().collect(),
         }
     }
 
@@ -615,6 +631,44 @@ impl AlertBook {
         if let Some(newest) = self.records.back_mut() {
             newest.count = count;
         }
+    }
+}
+
+/// Coalesces `attempt` (seq `seq`) into `newest` when source, account and kind match within
+/// `ALERT_COALESCE_WINDOW_US`; `false` when it must start a new record.
+fn coalesce_into(newest: Option<&mut AlertRecord>, attempt: &Attempt, seq: u64) -> bool {
+    let Some(newest) = newest else {
+        return false;
+    };
+    if newest.source != attempt.class
+        || newest.account != attempt.account
+        || newest.kind != attempt.kind
+        || attempt.at_us.abs_diff(newest.last_us) > ALERT_COALESCE_WINDOW_US
+    {
+        return false;
+    }
+    newest.count = newest.count.saturating_add(1);
+    newest.first_us = newest.first_us.min(attempt.at_us);
+    newest.last_us = newest.last_us.max(attempt.at_us);
+    newest.last_seq = seq;
+    newest.first_unix_ms = newest.first_us / 1000;
+    newest.last_unix_ms = newest.last_us / 1000;
+    true
+}
+
+/// A one-attempt record.
+fn new_record(attempt: &Attempt, seq: u64) -> AlertRecord {
+    AlertRecord {
+        id: seq,
+        first_unix_ms: attempt.at_us / 1000,
+        last_unix_ms: attempt.at_us / 1000,
+        source: attempt.class,
+        account: attempt.account,
+        kind: attempt.kind,
+        count: 1,
+        last_seq: seq,
+        first_us: attempt.at_us,
+        last_us: attempt.at_us,
     }
 }
 
@@ -681,6 +735,9 @@ pub struct AlertsView {
     pub through: u64,
     /// Newest first, at most `MAX_ALERT_HISTORY`.
     pub history: Vec<AlertRecord>,
+    /// Acknowledged records of the last `ACKNOWLEDGED_ALERTS_RETENTION_S`, newest first, at
+    /// most `MAX_ACKNOWLEDGED_ALERTS` (GitHub #563); not counted in the totals.
+    pub acknowledged: Vec<AlertRecord>,
 }
 
 impl AlertsView {
@@ -698,6 +755,7 @@ impl AlertsView {
             last_source: None,
             through: 0,
             history: Vec::new(),
+            acknowledged: Vec::new(),
         }
     }
 
@@ -992,7 +1050,8 @@ impl AlertsRuntime {
 
     /// The current view, cloned under the mutex; a poisoned mutex is `unavailable`.
     pub(crate) fn view(&self) -> AlertsView {
-        let Some(inner) = self.lock_inner() else {
+        let now_us = self.now_us();
+        let Some(mut inner) = self.lock_inner() else {
             return AlertsView::empty(
                 AlertsState::Unavailable,
                 Some(UnavailableReason::JournalReaderFailed),
@@ -1003,8 +1062,13 @@ impl AlertsRuntime {
         } else {
             None
         };
-        match &inner.book {
-            Some(book) => book.view_with(inner.state, reason, inner.coverage),
+        let (state, coverage) = (inner.state, inner.coverage);
+        match inner.book.as_mut() {
+            Some(book) => {
+                // The acknowledged list past its retention window is dropped (GitHub #563).
+                book.expire_acknowledged(now_us);
+                book.view_with(state, reason, coverage)
+            }
             None => {
                 let mut view = AlertsView::empty(inner.state, reason);
                 view.lock_screen = inner.coverage;
