@@ -114,8 +114,9 @@ binary, the intruder engine, status, config and push tests included), the `soos-
 (`--no-default-features --features system-onnxruntime` on NixOS) and the `ia1b` invariants pass, with
 one exception:
 
-- **`test_ita9_real_supervisor_unlock_restores_volume` (test 27) fails, and the cause is in the
-  test.** The third typo pairs at once, so the trigger starts while `flush_attempts` then advances the
+- **`test_ita9_real_supervisor_unlock_restores_volume` (test 27) failed first, and the cause was in
+  the test (fixed by the tester in 9ba3244: the typos are spaced while idle, the clock moves in 250 ms
+  steps and waits in real time for `Ringing`; 10/10 runs; assertions unchanged).** The third typo pairs at once, so the trigger starts while `flush_attempts` then advances the
   rig's manual ring clock by 4.5 s in a few milliseconds of real time. The real supervisor needs about
   75 ms of real time for a start (it fsyncs its restore record), its `guard` sees the clock past
   `START_DEADLINE_MS` (3 s) and answers `StartFailed`. It passes only when `control.start` runs
