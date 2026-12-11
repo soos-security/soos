@@ -407,7 +407,9 @@ When someone types a wrong password on the PC (lock screen, `sudo`, GDM or conso
 other local PAM password check), the page shows a banner such as
 "3 failed password attempts, last at 14:07 (lock screen)", a short history and an
 *Acknowledge* button. The phone sees it on the tailnet and over a Funnel session; an anonymous
-Funnel visitor never does.
+Funnel visitor never does. Live attempts of the `lock_screen` class also feed the intruder alarm
+when it is on and armed (section "Intruder alarm (`intruder_alarm`)", GitHub #743); the page and
+the push alerts are unchanged.
 
 **What is shown, and what never is.** Each history row carries only the time, the source class
 (`lock_screen`, `sudo`, `login`, `other`), the account class ("your account", "root", "another
@@ -591,6 +593,15 @@ an identity. The first notice goes out at once, then at most one per minute (eve
 are merged); one attempt per device, no retry, outside the 20-per-hour alert budget. A Funnel
 login and a camera view send **no** notice (camera: owner decision of 2026-10-07; both are owner
 questions of #478).
+
+The **intruder alarm** (GitHub #743) adds its counts to the same activity notice, before the
+other sentences: "Intruder alarm: the PC rang after wrong passwords on its lock screen" (`n` alarms:
+"{n} intruder alarms on the PC after wrong passwords on its lock screen") and, when the alarm
+fired but the PC could not ring, "Intruder alarm triggered, but the PC could not ring" ("{n}
+intruder alarms triggered, but the PC could not ring"). The encrypted payload gains
+`intruder_alarms` and `intruder_alarms_silent` only when one of them is not zero
+(`PAYLOAD_VERSION` stays 1). With `push_previews = "generic"` the notice keeps "Update from your PC —
+Open soos for details" and never names the alarm.
 
 **Setup** (owner steps, nothing is enabled by `scripts/install_remote.sh`; `scripts/setup.sh` of section 4 does steps 1–3 for you):
 
@@ -1762,6 +1773,9 @@ new passkey.
 
 ### Lost or stolen PC
 
+Before you leave the PC unattended, arm the **intruder alarm** (section 2n) from `soos-gui`: a
+thief who types wrong passwords on the lock screen makes it ring at full volume.
+
 The PC holds the passkey **public** keys only (no phone can be impersonated with them), the push
 key and the notification devices of your phones (`remote-push.json`), and, under
 `/var/lib/soos`, the face templates encrypted with `master.key`, which sits on the same disk:
@@ -1868,12 +1882,79 @@ follow in a later pull request; the routes below are the contract they consume.
   never changes a port), which is why the card says so. A Bluetooth or HDMI default output sends
   the alarm to the internal speakers only when exactly one internal analog output is detected. A
   suspended or offline PC cannot ring (nothing runs; waking a suspended PC is a separate feature,
-  #359). Ringing helps you find a nearby PC and draws attention; it is **not** a theft deterrent or
-  a recovery tool (a thief can mute it, plug headphones in, power the PC off or kill the user
-  service). It is independent of a lost-mode feature: it never locks or unlocks the session.
+  #359). The find-my ring is a locator, **not** a theft deterrent or a recovery tool (a thief can
+  mute it, plug headphones in, power the PC off or kill the user service); the intruder alarm (2n)
+  is a best-effort deterrent with these limits. It never locks or unlocks the session.
 - **Turning it off.** `ring = false` in `~/.config/soos/remote.toml`, then `systemctl --user restart
   soos-remote.service`, or run `scripts/setup.sh --ring off`. `soos-gui` has no switch for it. A
   ring in progress ends by itself (and restores the volume) when the service stops.
+- **One ring at a time with the intruder alarm** (GitHub #743, Q5). An intruder alarm takes over a
+  find-my ring that is playing (the find ring is stopped and its volume restored first, audit line
+  `intruder alarm preempted find ring`), and a find-my start during an alarm is refused
+  (`409 already_ringing`). `GET /api/ring` shows the alarm ring like any ring, and
+  `POST /api/ring/stop` stops it; the alarm then stays armed.
+
+## 2n. Intruder alarm (`intruder_alarm`, off by default)
+
+GitHub #743, ADR 2026-12-10 "Intruder Alarm: Local Lock-Screen Trigger of the Ring Through the New
+`soos-intruder` Crate", matrix rows ITA1 to ITA20, crate `Docs/INTRUDER_CRATE.md`. When the alarm is
+**armed**, the PC rings at **100 %** for **30 s** at the `intruder_alarm_threshold`-th wrong password
+(default 3, 1 to 10) typed on the **lock screen** while the session is locked, or until the session
+is unlocked, whichever comes first. It is the only ring that starts without a passkey: it can only
+be caused by failed passwords that journald attributes to a configured lock-screen program.
+
+- **Turning the feature on.** `intruder_alarm = true` in `remote.toml` (it requires
+  `password_alerts = true` and `ring = true`; the service refuses to start with exit 78 otherwise),
+  optionally `intruder_alarm_threshold = 1..=10`, then `systemctl --user restart soos-remote.service`.
+  Setup never turns it on. On NixOS, name the stable lock-screen path of section 2c
+  (`/etc/soos/lock-screen/<name>`) in `lock_screen_programs`, or the lock screen is not monitored.
+- **Arming.** A separate switch arms and disarms it: the **Intruder alarm** row of `soos-gui`
+  (shown only while `intruder_alarm = true`; it writes `remote-intruder-alarm.json` next to
+  `remote.toml`, mode 0600, and never touches `remote.toml`; refused when `soos-gui` runs as root),
+  and, in a later part, the phone card. The service reads the file every second. A missing file means
+  disarmed; an unreadable file (wrong owner, open mode, symbolic link, too large, malformed) also
+  means disarmed and is shown as `state_file: "unreadable"` with the audit line
+  `intruder alarm state unreadable`.
+- **What counts.** Only the `lock_screen` class of section 2c: a wrong password or an attempt while
+  `pam_faillock` locked the account. Never `sudo`, the login screen or other services, and never while
+  logind says the session is unlocked. The count starts when the session is locked and is reset by an
+  observed unlock, by arming, by the end of an alarm, by releasing the kill switch, by session loss
+  and by a service start. A partial count also **expires after 10 minutes** without a new lock-screen
+  failure (monotonic time, exactly 600 s), which bounds a carry-over when the lock flag sticks (#706).
+- **When it stops.** At the end of the 30 s; at an observed unlock; when the alarm is disarmed (the
+  GUI switch turned off stops it within a second: the local stop when #706 hides the unlock); when
+  the kill switch appears; when the session vanishes; with `POST /api/ring/stop` (any signed-in
+  caller). Every stop restores the previous volume (the `soos-ring` guarantee). After an end, failures
+  count again: the next `threshold` failures while still locked ring again; failures during a ring are
+  ignored.
+- **Kill switch.** Arming is allowed while `/etc/soos/disabled` exists, but the alarm stays inert:
+  failures never count and a ring stops within a second. The status says `reason: "kill_switch"` and
+  the GUI row says "Armed, but soos is turned off on this PC (/etc/soos/disabled)."
+- **A lock screen that never says it is locked.** When a lock-screen failure arrives while logind
+  says the session is unlocked, the alarm cannot count it: the status shows
+  `reason: "lock_state_not_reported"` and the audit line `intruder alarm lock state not reported` is
+  written; the next "locked" observation clears it. The owner's quickshell locker sets the hint
+  asynchronously, so a typo within about one second of locking can be missed (accepted race).
+- **Status.** `GET|HEAD /api/intruder-alarm` (section 6) answers
+  `{"enabled","armed","watching","reason","state","count","threshold","remaining_s","state_file"}`;
+  `state` is `disarmed`, `watching`, `triggered` or `ringing`; `reason` is `null` while watching, else
+  the first of `engine_failed`, `kill_switch`, `ring_unavailable` (no audio supervisor),
+  `alerts_unavailable`, `alerts_starting`, `lock_screen_not_monitored`, `lock_state_not_reported`.
+  It carries no account, no time and no source.
+- **Push.** With push on, the phone gets the activity notice of section 2d when the alarm rings or
+  fires without being able to ring.
+- **Audit lines.** `intruder alarm armed source=pc`, `… disarmed source=pc`, `intruder alarm
+  triggered`, `… ring started`, `… ring failed`, `… ring ended`, `… preempted find ring`,
+  `… state unreadable`, `… lock state not reported`, `… attempt dropped`, `… engine restarted`,
+  `… engine failed`; never an account, a typed text, a path, a volume or a device.
+- **Robustness.** The engine runs beside the other tasks; a panic restarts it after one second with
+  its state kept, and five panics within a minute stop it with the visible reason `engine_failed`
+  (restart `soos-remote` to clear it). It never stops the rest of the companion.
+- **Limits.** It is a best-effort deterrent with the limits of the ring (section 2m): a closed lid, a
+  suspended or switched-off PC, a killed user service, headphones or a hardware mute cannot ring; the
+  logged-out greeter, other accounts, a TTY or SSH are not covered. A program running as your user can
+  produce counted failures (a nuisance alarm, never an unlock) or delete the state file (a silent
+  disarm), like it can edit `remote.toml`.
 
 ## 3. Requirements on the desktop
 
@@ -2114,6 +2195,8 @@ the PC is unreachable (off, asleep, or Tailscale disconnected).
 | `camera_width` | no | `640` | `640` (source size, at most 640x480) or `320` (2x downscale); any other value → refused |
 | `camera_quality` | no | `70` | 50..=85; JPEG quality |
 | `ring` | no | `false` | TOML boolean; `true` lets the phone make this PC play an alarm at a chosen volume (the Find my PC section above, GitHub #678); requires `rp_id` (exit 78 otherwise); no volume, duration or Funnel key (the bounds are code constants and Funnel follows `allow_funnel`); `scripts/setup.sh` writes `ring = true` next to `rp_id`, `--ring off` or `ring = false` turns it off, `soos-gui` has no switch for it |
+| `intruder_alarm` | no | `false` | TOML boolean; `true` enables the intruder alarm (section 2n, GitHub #743): armed from `soos-gui`, it rings at 100 % for 30 s at the threshold-th wrong lock-screen password while locked; requires `password_alerts = true` and `ring = true` (exit 78 otherwise, checked after `ring`); setup never writes it; any other type → refused |
+| `intruder_alarm_threshold` | no | `3` | integer 1..=10 (failures that ring); out of range → refused (exit 78) even with the feature off; a float or a string → refused as a syntax error |
 | `offline_alerts` | no | `false` | TOML boolean; `true` records offline intervals and sends a back-online notification (section 2j "Offline history"); requires `push_notifications = true` (exit 78 otherwise) |
 | `battery_status` | no | `true` | TOML boolean; false disables every sysfs read (no battery line, `GET /api/battery` answers `disabled`, section 2g); any other type → refused |
 | `[android]` | no | absent (the built-in app) | optional table at the end of the file: `package` (Android application id, at most 128 bytes) and `sha256_cert_fingerprints` (1 or 2 upper-case `AA:BB:..` SHA-256 digests); overrides the built-in app of `/.well-known/assetlinks.json` for a self-built APK; needs neither `rp_id` nor `allow_funnel` (section 2j "Native Android app") |
@@ -2182,6 +2265,7 @@ nothing is written.
 | `POST /api/auth/ring/options` | `X-Soos-Action: ring-options`, `Origin` = `https://<rp_id>`: a `Ring` challenge (same answer shape as the unlock options), `403 forbidden` / `ring_disabled` (also the kill switch), `429 rate_limited`, `503 audio_unavailable` |
 | `POST /api/ring/start` | `X-Soos-Action: ring-start`, JSON body `{"volume_percent"?: 1..=100, "duration_s"?: 5..=120, "assertion": {...}}` (absent fields mean 60 and 30; unknown fields, negative, fractional, string or `null` numbers are `400 bad_request`; out of range is `400 invalid_volume` / `invalid_duration`, never clamped): `200 {"result":"ringing","volume_percent","duration_s","output"}`, `403 forbidden` / `ring_disabled` / `passkeys_not_configured` / `passkey_required` / `passkey_rejected`, `409 already_ringing` / `ring_busy` / `ring_aborted` / `no_session`, `413`, `421`, `429 rate_limited`, `503 ring_failed` / `restore_pending` / `audio_unavailable` / `unavailable` / `store_unavailable` |
 | `POST /api/ring/stop` | no body; `X-Soos-Action: ring-stop`, no passkey: `200 stopped` (plus `"restored": false` when the previous volume could not be restored yet) / `not_ringing`, `403 forbidden` / `ring_disabled` |
+| `GET /api/intruder-alarm` | tailnet, or Funnel with a session (never anonymous: `403 login_required`); `Sec-Fetch-Site` absent, `same-origin` or `none`, else `403 forbidden`; read-only: `200 {enabled, armed, watching, reason, state, count, threshold, remaining_s, state_file}` (section 2n); `state` is `disarmed`, `watching`, `triggered` or `ringing`; `reason` is `null` iff `watching`, else `engine_failed`, `kill_switch`, `ring_unavailable`, `alerts_unavailable`, `alerts_starting`, `lock_screen_not_monitored` or `lock_state_not_reported`; `remaining_s` only while ringing; `state_file` is `ok` or `unreadable`; with `intruder_alarm` off the fixed `enabled: false` document; never an account, a time, a source or a path (GitHub #743) |
 | `HEAD` of a `GET` route | same headers, empty body |
 
 `state` is one of `locked`, `unlocked`, `no_session`, `unavailable`. Any logind failure is
@@ -2265,6 +2349,17 @@ reason classes.
 | `scripts/setup.sh`: `the Android app needs Funnel: remove the [android] table or keep Funnel on` | Your `remote.toml` has an `[android]` table and Funnel resolves off (`--funnel off` or `allow_funnel = false`); `soos-remote` refuses that combination | Keep Funnel on, or remove the `[android]` table first |
 
 ## 8. Residual limitations
+
+- **Intruder alarm** (section 2n, GitHub #743). A program running as your user can run the trusted
+  locker binary and produce counted lock-screen failures (T2: a nuisance alarm at 100 % for 30 s,
+  repeatable after each end, never an unlock), or delete or rewrite the state file and disarm the alarm
+  silently (the trust class of `remote.toml`). A group-writable configuration directory lets group
+  members delete the file; `soos-gui` refuses to write there ("Could not save the setting."). A lid
+  close or a suspend never rings (T3; the count survives, and the 10-minute expiry uses monotonic
+  time that excludes the suspension). With a stuck lock flag (#706) a ring may play its full 30 s
+  unless it is stopped from `soos-gui` or the phone. The owner's quickshell locker sets the lock
+  hint asynchronously, so a typo within about one second of locking can be missed. A disarm followed
+  by a re-arm within one second is seen as "armed", so a ring in progress continues.
 
 - **Dedicate the Tailscale node name to the companion** (review PWEB-01, GitHub #586). The browser-side defences assume that `https://<rp_id>` serves soos-remote and nothing else: the CSRF gate trusts any same-origin script that sends `X-Soos-Action`, the service worker is registered at scope `/`, and the session cookie is a host cookie, which browsers share across ports (RFC 6265 section 8.5). Any other web content published on the same `<pc>.<tailnet>.ts.net` name (another path of port 443 through `--set-path` is the same origin; port 8443 or 10000 is another origin with the same cookie jar) can therefore act with the companion session. Serve or Funnel nothing else on this node name; give other services their own node.
 

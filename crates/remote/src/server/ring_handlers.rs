@@ -32,7 +32,8 @@ use crate::identity::PathClass;
 use crate::logind::SessionSource;
 use crate::push::ActivityNotice;
 use crate::ring::{
-    busy_response, output_word, start_error_response, status_document, stop_and_wait, RingRuntime,
+    busy_response, output_word, start_error_response, status_document, stop_and_wait, RingOwner,
+    RingRuntime,
 };
 use crate::routes::check_ring_csrf;
 use crate::session::select_session;
@@ -307,6 +308,7 @@ async fn run_start<S: SessionSource>(
     match started {
         Ok(started) => {
             audit::ring_started();
+            ring.set_owner(Some(RingOwner::Find));
             spawn_watcher(shared, ring, locked_at_start, ctx.session);
             if ctx.class == PathClass::Funnel {
                 if let Some(push) = shared.push.as_ref() {
@@ -409,7 +411,10 @@ async fn watch<S: SessionSource>(
                 break;
             }
         }
-        if !matches!(control.phase(), RingPhase::Ringing { .. }) {
+        if !matches!(control.phase(), RingPhase::Ringing { .. })
+            || ring.owner() != Some(RingOwner::Find)
+        {
+            // Over, or another owner's ring now plays (the intruder alarm, GitHub #743).
             break;
         }
         if shared.kill_switch_engaged() {
@@ -439,5 +444,6 @@ async fn watch<S: SessionSource>(
             }
         }
     }
+    ring.clear_owner_if(RingOwner::Find);
     audit::ring_ended();
 }

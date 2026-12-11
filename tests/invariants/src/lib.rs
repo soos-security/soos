@@ -649,6 +649,8 @@ mod tests {
             "lock-widget",
             "ring",
             "brand-reveal",
+            // GitHub #743: the intruder alarm machine (17 -> 18).
+            "intruder",
         ];
 
         for crate_name in business_crates {

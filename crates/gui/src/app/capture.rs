@@ -354,6 +354,10 @@ pub fn capture_app(
         features_loaded: true,
         feature_runner: FeatureRunner::new(Arc::new(NoFeatureExecutor), Arc::new(|| {})),
         feature_message: None,
+        // Captures never read or write the intruder alarm state: no snapshot, no refresh.
+        intruder: None,
+        intruder_paths: crate::feature_control::FeaturePaths::system(),
+        intruder_error: None,
         refresh_pending: false,
         // Captures are still images: reduced motion draws every widget at rest.
         motion: MotionControl::fixed(MotionPrefs::REDUCED),

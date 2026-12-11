@@ -1084,6 +1084,33 @@ impl ActivityNotice {
     }
 }
 
+/// Intruder alarm counts carried by the activity notice (GitHub #743, spec §1b.8); kept apart
+/// from [`ActivityNotice`] so its exhaustive literals stay unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AlarmNotice {
+    /// Alarms that rang.
+    pub alarms: u32,
+    /// Alarms that fired but could not ring.
+    pub silent: u32,
+}
+
+impl AlarmNotice {
+    /// Pure fold of two pending alarm notices (saturating counts).
+    #[must_use]
+    pub fn merge(older: &Self, newer: &Self) -> Self {
+        Self {
+            alarms: older.alarms.saturating_add(newer.alarms),
+            silent: older.silent.saturating_add(newer.silent),
+        }
+    }
+
+    /// Whether nothing is counted.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.alarms == 0 && self.silent == 0
+    }
+}
+
 #[derive(Serialize)]
 struct ActivityPayload<'a> {
     web_push: u32,
@@ -1099,6 +1126,35 @@ struct PayloadActivity {
     passkeys_removed: u32,
     funnel_unlocks: u32,
     funnel_rings: u32,
+    /// Present iff the alarm notice is not empty (GitHub #743), so a notice without an alarm
+    /// keeps the exact bytes of before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    intruder_alarms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    intruder_alarms_silent: Option<u32>,
+}
+
+/// The fixed-vocabulary sentences of the intruder alarm counts (GitHub #743, spec §1b.8): rang,
+/// then could not ring.
+fn alarm_sentences(alarm: &AlarmNotice) -> Vec<String> {
+    let mut parts = Vec::with_capacity(2);
+    match alarm.alarms {
+        0 => {}
+        1 => parts.push(
+            "Intruder alarm: the PC rang after wrong passwords on its lock screen".to_string(),
+        ),
+        n => parts.push(format!(
+            "{n} intruder alarms on the PC after wrong passwords on its lock screen"
+        )),
+    }
+    match alarm.silent {
+        0 => {}
+        1 => parts.push("Intruder alarm triggered, but the PC could not ring".to_string()),
+        n => parts.push(format!(
+            "{n} intruder alarms triggered, but the PC could not ring"
+        )),
+    }
+    parts
 }
 
 /// The fixed-vocabulary sentences of a notice: unlocks, rings, passkeys added, passkeys removed.
@@ -1137,10 +1193,30 @@ pub fn activity_payload(
     previews: PushPreviews,
     rp_id: &str,
 ) -> Result<Vec<u8>, WebPushError> {
+    activity_payload_with(notice, &AlarmNotice::default(), previews, rp_id)
+}
+
+/// [`activity_payload`] with the intruder alarm counts (GitHub #743, spec §1b.8): the alarm
+/// sentences come first; `intruder_alarms` and `intruder_alarms_silent` are added to the
+/// `soos` object; generic previews never name the alarm.
+///
+/// # Errors
+/// [`WebPushError::Encode`], [`WebPushError::PlaintextTooLarge`].
+pub fn activity_payload_with(
+    notice: &ActivityNotice,
+    alarm: &AlarmNotice,
+    previews: PushPreviews,
+    rp_id: &str,
+) -> Result<Vec<u8>, WebPushError> {
     let (title, body) = match previews {
         PushPreviews::Generic => ("Update from your PC", "Open soos for details".to_string()),
-        PushPreviews::Detailed => ("Activity on your PC", activity_sentences(notice).join("; ")),
+        PushPreviews::Detailed => {
+            let mut parts = alarm_sentences(alarm);
+            parts.extend(activity_sentences(notice));
+            ("Activity on your PC", parts.join("; "))
+        }
     };
+    let with_alarm = !alarm.is_empty();
     render(&ActivityPayload {
         web_push: DECLARATIVE_WEB_PUSH,
         notification: NotificationText {
@@ -1156,6 +1232,8 @@ pub fn activity_payload(
             passkeys_removed: notice.passkeys_removed,
             funnel_unlocks: notice.funnel_unlocks,
             funnel_rings: notice.funnel_rings,
+            intruder_alarms: with_alarm.then_some(alarm.alarms),
+            intruder_alarms_silent: with_alarm.then_some(alarm.silent),
         },
     })
 }
@@ -1518,7 +1596,8 @@ pub(crate) struct PushRuntime {
     wake: Notify,
     test_queued: AtomicBool,
     /// The pending activity notice (merged until it is sent; GitHub #478).
-    activity: Mutex<Option<ActivityNotice>>,
+    /// The pending activity notice and intruder alarm counts (GitHub #743), sent together.
+    activity: Mutex<Option<(ActivityNotice, AlarmNotice)>>,
     /// Shared gate of subscribe and unsubscribe.
     pub(crate) route_gate: tokio::sync::Mutex<Option<Instant>>,
     /// Gate of the test notification.
@@ -1557,7 +1636,7 @@ struct UnsubscribeBody {
 enum Message {
     Alert(PushSummary),
     BackOnline(OfflineNotice),
-    Activity(ActivityNotice),
+    Activity(ActivityNotice, AlarmNotice),
     Test,
 }
 
@@ -1719,8 +1798,24 @@ impl PushRuntime {
         }
         if let Ok(mut pending) = self.activity.lock() {
             *pending = Some(match pending.as_ref() {
-                Some(held) => ActivityNotice::merge(held, &notice),
-                None => notice,
+                Some((held, alarm)) => (ActivityNotice::merge(held, &notice), *alarm),
+                None => (notice, AlarmNotice::default()),
+            });
+            drop(pending);
+            self.wake.notify_one();
+        }
+    }
+
+    /// Queues intruder alarm counts (GitHub #743, spec §1b.8), sent with the next activity
+    /// notice; dropped while push is not active. Never blocks: one `std` mutex and a wake-up.
+    pub(crate) fn note_alarm(&self, alarm: AlarmNotice) {
+        if !self.is_active() || alarm.is_empty() {
+            return;
+        }
+        if let Ok(mut pending) = self.activity.lock() {
+            *pending = Some(match pending.as_ref() {
+                Some((notice, held)) => (*notice, AlarmNotice::merge(held, &alarm)),
+                None => (ActivityNotice::default(), alarm),
             });
             drop(pending);
             self.wake.notify_one();
@@ -2004,8 +2099,13 @@ impl PushRuntime {
                 back_online_payload(&notice, self.settings.previews, &self.settings.rp_id)?,
                 PUSH_OFFLINE_TOPIC,
             ),
-            Message::Activity(notice) => (
-                activity_payload(&notice, self.settings.previews, &self.settings.rp_id)?,
+            Message::Activity(notice, alarm) => (
+                activity_payload_with(
+                    &notice,
+                    &alarm,
+                    self.settings.previews,
+                    &self.settings.rp_id,
+                )?,
                 PUSH_ACTIVITY_TOPIC,
             ),
             Message::Test => (test_payload(&self.settings.rp_id)?, PUSH_TEST_TOPIC),
@@ -2235,7 +2335,11 @@ impl PushRuntime {
     /// The pending activity notice: one attempt per subscription (the test-notification
     /// outcome table: `Gone` removes the subscription, anything else records the failure;
     /// no retry, no carry, outside the alert budget).
-    async fn send_activity(&self, state: &mut DispatchState, notice: ActivityNotice) {
+    async fn send_activity(
+        &self,
+        state: &mut DispatchState,
+        (notice, alarm): (ActivityNotice, AlarmNotice),
+    ) {
         state.last_activity_ms = Some(self.now_ms());
         let file = match self.store.load() {
             Ok(Some(file)) => file,
@@ -2246,7 +2350,8 @@ impl PushRuntime {
         };
         state.after_load(&file);
         for sub in &file.subscriptions {
-            let Ok(request) = self.build_request(state, &file.key, sub, Message::Activity(notice))
+            let Ok(request) =
+                self.build_request(state, &file.key, sub, Message::Activity(notice, alarm))
             else {
                 self.record_failure(LastDelivery::Failed);
                 continue;

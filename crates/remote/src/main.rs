@@ -233,6 +233,8 @@ fn main() -> ExitCode {
             let derived_push_socket = runtime_dir
                 .as_deref()
                 .map(|dir| dir.join(PUSH_SOCKET_DIR_NAME).join(PUSH_SOCKET_FILE_NAME));
+            // The intruder alarm state file sits next to the loaded remote.toml (GitHub #743).
+            let intruder_state_path = soos_intruder::state_path_next_to(&config_path);
             run_service(
                 config,
                 android,
@@ -240,6 +242,7 @@ fn main() -> ExitCode {
                 credentials_path,
                 uid,
                 derived_push_socket,
+                intruder_state_path,
             )
         }
     }
@@ -533,6 +536,7 @@ fn run_service(
     credentials_path: PathBuf,
     uid: u32,
     derived_push_socket: Option<PathBuf>,
+    intruder_state_path: Option<PathBuf>,
 ) -> ExitCode {
     if config.allow_unlock && config.auth.rp_id.is_none() {
         warn!("allow_unlock is set but rp_id is not: every remote unlock is refused");
@@ -554,6 +558,7 @@ fn run_service(
         credentials_path,
         uid,
         derived_push_socket,
+        intruder_state_path,
     ));
     // Blocking-pool tasks still running (a battery read stuck in a hung driver, a push store
     // write, which is temp file + fsync + rename) are abandoned after this bound (B-13).
@@ -569,6 +574,7 @@ async fn run(
     credentials_path: PathBuf,
     uid: u32,
     derived_push_socket: Option<PathBuf>,
+    intruder_state_path: Option<PathBuf>,
 ) -> ExitCode {
     let Some(parent) = config.socket_path.parent() else {
         error!("socket path has no parent directory");
@@ -655,6 +661,11 @@ async fn run(
     }
     if let Some((settings, control)) = ring {
         state = state.with_ring(settings, control);
+    }
+    // The intruder alarm state file (GitHub #743); without a path the alarm stays disarmed
+    // and its status says the file is unreadable. The engine probe is never wired here.
+    if let Some(path) = intruder_state_path {
+        state = state.with_intruder_state_path(path);
     }
     if let Some(source) = battery {
         state = state.with_battery(source);

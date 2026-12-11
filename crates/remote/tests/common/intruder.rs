@@ -1,0 +1,578 @@
+//! Intruder alarm fixtures of the remote contract tests (GitHub #743, architect spec
+//! `AI/architect_spec_intruder_alarm.md` §1b.6, §1b.7, §1b.11 tests 15 to 30).
+//!
+//! - [`start_intruder`]: `serve` with the failed-password alerts on a [`ScriptedJournal`],
+//!   the ring on an [`AlarmControl`] double (or the REAL `RingSupervisor` over the mock sink,
+//!   or no ring at all), optional Web Push, a kill-switch path in the temp dir (absent until
+//!   a test creates it), the intruder state file next to the other stores, and an optional
+//!   engine probe (the panic seam of test 30). Paused tokio time (timing rule F14).
+//! - The intruder configuration is set on the parsed `RemoteConfig` directly
+//!   (`config.intruder`), so the parsing contract stays in `intruder_config_tests.rs`.
+//! - The state file is written by the test as raw JSON (0600, atomic rename) exactly as
+//!   `soos-gui` would, without going through the codec under test.
+//!
+//! Contract choices where the spec is silent: the state file is checked against
+//! `ServerState::file_owner_uid` (the seam of the other stores); the state path is wired with
+//! `ServerState::with_intruder_state_path`; the panic seam is
+//! `ServerState::with_intruder_engine_probe`, called at the start of every engine tick.
+//!
+//! Include with `#[path = "common/passkey.rs"] mod passkey;`,
+//! `#[path = "common/harness.rs"] mod harness;`, `#[path = "common/push.rs"] mod push;`,
+//! `#[path = "common/ring.rs"] mod ring;`, `#[path = "common/journal.rs"] mod journal;`
+//! then `#[path = "common/intruder.rs"] mod intruder;`.
+
+#![allow(
+    dead_code,
+    unused_imports,
+    reason = "Shared test fixtures library used conditionally across test modules"
+)]
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::Value;
+use tempfile::TempDir;
+use tokio::net::UnixListener;
+use tokio::sync::oneshot;
+use tokio::task::yield_now;
+
+use soos_intruder::Threshold;
+use soos_remote::alerts::AlertSettings;
+use soos_remote::config::{parse_config, IntruderConfig, PushPreviews};
+use soos_remote::journal::OwnerLogin;
+use soos_remote::push::PushSettings;
+use soos_remote::ring::RingSettings;
+use soos_remote::server::{serve, ServerState};
+use soos_remote::{
+    CREDENTIALS_FILE_NAME, DEFAULT_POLL_INTERVAL_MS, INTRUDER_PATH, INTRUDER_TICK_MS,
+    JOURNAL_IDLE_TICK_MS, PAIR_WINDOW_US, PUSH_STORE_FILE_NAME,
+};
+use soos_ring::mock::{MockHandle, MockSink};
+use soos_ring::{
+    EndReason, Level, ManualClock, RestoreFile, RingControl, RingError, RingOutput, RingPhase,
+    RingRequest, RingStarted, RingSupervisor,
+};
+
+use super::harness::*;
+use super::journal::*;
+use super::passkey::*;
+use super::push::FakeTransport;
+use super::ring::{internal, original, Recorder, INTERNAL_NAME};
+
+/// The state file name of the spec (literal on purpose: the invariant keeps it out of
+/// `crates/remote/src`, not out of the tests).
+pub const STATE_FILE: &str = "remote-intruder-alarm.json";
+/// The fixed key set of the status document (spec §1b.7).
+pub const STATUS_KEYS: [&str; 9] = [
+    "armed",
+    "count",
+    "enabled",
+    "reason",
+    "remaining_s",
+    "state",
+    "state_file",
+    "threshold",
+    "watching",
+];
+/// Real-time ceiling of a wait on a blocking ring call.
+pub const REAL_WAIT: Duration = Duration::from_secs(5);
+
+// ---------------------------------------------------------------------------------------
+// Ring double
+// ---------------------------------------------------------------------------------------
+
+/// A `RingControl` double whose phase the test drives; every call is recorded. By default a
+/// stop ends the ring at once (`Idle`), like a supervisor that restores quickly.
+pub struct AlarmControl {
+    pub starts: Mutex<Vec<RingRequest>>,
+    pub stops: Mutex<Vec<EndReason>>,
+    pub phase: Mutex<RingPhase>,
+    pub start_error: Mutex<Option<RingError>>,
+    pub idle_on_stop: AtomicBool,
+    pub shutdowns: Mutex<Vec<Duration>>,
+}
+
+impl AlarmControl {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            starts: Mutex::new(Vec::new()),
+            stops: Mutex::new(Vec::new()),
+            phase: Mutex::new(RingPhase::Idle),
+            start_error: Mutex::new(None),
+            idle_on_stop: AtomicBool::new(true),
+            shutdowns: Mutex::new(Vec::new()),
+        })
+    }
+
+    pub fn start_count(&self) -> usize {
+        self.starts.lock().unwrap().len()
+    }
+
+    pub fn starts(&self) -> Vec<RingRequest> {
+        self.starts.lock().unwrap().clone()
+    }
+
+    pub fn stops(&self) -> Vec<EndReason> {
+        self.stops.lock().unwrap().clone()
+    }
+
+    pub fn set_phase(&self, phase: RingPhase) {
+        *self.phase.lock().unwrap() = phase;
+    }
+}
+
+impl RingControl for AlarmControl {
+    fn start(&self, request: RingRequest) -> Result<RingStarted, RingError> {
+        self.starts.lock().unwrap().push(request);
+        if let Some(error) = self.start_error.lock().unwrap().clone() {
+            return Err(error);
+        }
+        let duration = request.duration();
+        *self.phase.lock().unwrap() = RingPhase::Ringing {
+            remaining: duration,
+        };
+        Ok(RingStarted {
+            output: RingOutput::DefaultOutput,
+            volume_percent: request.volume_percent(),
+            duration,
+        })
+    }
+
+    fn stop(&self, reason: EndReason) {
+        self.stops.lock().unwrap().push(reason);
+        if self.idle_on_stop.load(Ordering::SeqCst) {
+            *self.phase.lock().unwrap() = RingPhase::Idle;
+        }
+    }
+
+    fn phase(&self) -> RingPhase {
+        *self.phase.lock().unwrap()
+    }
+
+    fn since_last_end(&self) -> Option<Duration> {
+        None
+    }
+
+    fn current_output(&self) -> Result<Option<RingOutput>, RingError> {
+        Ok(Some(RingOutput::DefaultOutput))
+    }
+
+    fn shutdown(&self, deadline: Duration) -> bool {
+        self.shutdowns.lock().unwrap().push(deadline);
+        *self.phase.lock().unwrap() = RingPhase::Idle;
+        true
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Engine probe (panic seam)
+// ---------------------------------------------------------------------------------------
+
+/// Counts engine ticks and panics while `panics_left > 0`.
+#[derive(Default)]
+pub struct EngineProbe {
+    pub calls: AtomicU32,
+    pub panics_left: AtomicU32,
+    pub panics: AtomicU32,
+}
+
+impl EngineProbe {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn hook(self: &Arc<Self>) -> Arc<dyn Fn() + Send + Sync> {
+        let probe = Arc::clone(self);
+        Arc::new(move || {
+            probe.calls.fetch_add(1, Ordering::SeqCst);
+            let left = probe.panics_left.load(Ordering::SeqCst);
+            if left > 0 {
+                probe.panics_left.store(left - 1, Ordering::SeqCst);
+                probe.panics.fetch_add(1, Ordering::SeqCst);
+                panic!("injected intruder engine panic");
+            }
+        })
+    }
+
+    pub fn calls(&self) -> u32 {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    pub fn panics(&self) -> u32 {
+        self.panics.load(Ordering::SeqCst)
+    }
+
+    pub fn arm_panics(&self, n: u32) {
+        self.panics_left.store(n, Ordering::SeqCst);
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Rig
+// ---------------------------------------------------------------------------------------
+
+pub enum RingMode {
+    /// The [`AlarmControl`] double.
+    Double,
+    /// The real `RingSupervisor` over the mock sink and a manual clock (test 27 only).
+    Real,
+    /// `ring = true` but no `RingRuntime` wired (F-g, F9).
+    Absent,
+}
+
+pub struct IntruderSpec<'a> {
+    /// `config.intruder.enabled`.
+    pub enabled: bool,
+    pub threshold: u64,
+    pub ring: RingMode,
+    pub push: Option<&'a FakeTransport>,
+    /// `None`: one existing locker file in the temp dir.
+    pub programs: Option<Vec<String>>,
+    /// The state file before the start (`None`: absent).
+    pub armed: Option<bool>,
+    pub probe: Option<Arc<EngineProbe>>,
+    pub journal: ScriptedJournal,
+}
+
+impl Default for IntruderSpec<'_> {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            threshold: 3,
+            ring: RingMode::Double,
+            push: None,
+            programs: None,
+            armed: Some(true),
+            probe: None,
+            journal: ScriptedJournal::new(),
+        }
+    }
+}
+
+pub struct RealRing {
+    pub clock: Arc<ManualClock>,
+    pub mock: MockHandle,
+    pub sup: Arc<RingSupervisor>,
+    pub restore_dir: TempDir,
+    pub phases: Recorder,
+}
+
+pub struct IntruderRig {
+    pub h: Harness,
+    pub journal: ScriptedJournal,
+    pub double: Option<Arc<AlarmControl>>,
+    pub control: Option<Arc<dyn RingControl>>,
+    pub real: Option<RealRing>,
+    pub state_path: PathBuf,
+    pub kill_switch: PathBuf,
+    /// Canonical path of the trusted locker.
+    pub locker: String,
+    pub probe: Option<Arc<EngineProbe>>,
+}
+
+/// Writes the state file as `soos-gui` does: JSON, mode 0600, through a rename.
+pub fn write_state_file(path: &std::path::Path, armed: bool, by: &str) {
+    let tmp = path.with_extension("tmp-test");
+    std::fs::write(
+        &tmp,
+        format!(r#"{{"v":1,"armed":{armed},"changed_unix_ms":1700000000000,"by":"{by}"}}"#),
+    )
+    .unwrap();
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::rename(&tmp, path).unwrap();
+}
+
+pub async fn start_intruder(spec: IntruderSpec<'_>) -> IntruderRig {
+    let frozen = FrozenClock::hold();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = dir.path().join("remote.sock");
+    let store_path = dir.path().join(CREDENTIALS_FILE_NAME);
+    let owner = Authenticator::owner();
+    write_store(&store_path, &[StoredPasskey::of(&owner)]);
+    let locker_path = dir.path().join("quickshell-wrapped");
+    std::fs::write(&locker_path, b"#!/bin/false\n").unwrap();
+    let locker = std::fs::canonicalize(&locker_path)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let state_path = dir.path().join(STATE_FILE);
+    if let Some(armed) = spec.armed {
+        write_state_file(&state_path, armed, "pc");
+    }
+    let kill_switch = dir.path().join("disabled");
+
+    let mut text = format!(
+        "allowed_logins = [\"{LOGIN}\"]\nrp_id = \"{HOST}\"\npassword_alerts = true\nring = true\n"
+    );
+    if spec.push.is_some() {
+        text.push_str("push_notifications = true\npush_previews = \"detailed\"\n");
+    }
+    let mut config = parse_config(&text, Some(dir.path())).expect("intruder harness config");
+    config.socket_path = path.clone();
+    config.poll_interval_ms = DEFAULT_POLL_INTERVAL_MS;
+    config.auth.credentials_path = Some(store_path.clone());
+    config.intruder = IntruderConfig {
+        enabled: spec.enabled,
+        threshold: Threshold::new(spec.threshold).unwrap_or_default(),
+    };
+
+    let programs = spec
+        .programs
+        .clone()
+        .unwrap_or_else(|| vec![locker.clone()]);
+    let settings = AlertSettings {
+        owner_login: Some(OwnerLogin::parse(OWNER).unwrap()),
+        lock_screen_programs: programs,
+        ack_path: None,
+    };
+
+    let source = MockSource::unlocked();
+    let clock = TestClock::new();
+    let clock_fn = Arc::clone(&clock);
+    let mut state = ServerState::new(config, UID, source.clone())
+        .with_unix_clock(Arc::new(move || clock_fn.now_ms()))
+        .with_credentials_path(store_path.clone())
+        .with_file_owner_uid(own_uid())
+        .with_kill_switch_path(kill_switch.clone())
+        .with_password_alerts(settings, Arc::new(spec.journal.clone()))
+        .with_intruder_state_path(state_path.clone());
+    if let Some(probe) = &spec.probe {
+        state = state.with_intruder_engine_probe(probe.hook());
+    }
+    if let Some(transport) = spec.push {
+        state = state.with_push(
+            PushSettings {
+                store_path: dir.path().join(PUSH_STORE_FILE_NAME),
+                subject: ORIGIN.to_string(),
+                previews: PushPreviews::Detailed,
+                rp_id: HOST.to_string(),
+            },
+            transport.transport(),
+        );
+    }
+    let (double, control, real) = match spec.ring {
+        RingMode::Double => {
+            let double = AlarmControl::new();
+            let control: Arc<dyn RingControl> = double.clone();
+            (Some(double), Some(control), None)
+        }
+        RingMode::Real => {
+            let (sink, mock) = MockSink::new(internal(), vec![internal()], original());
+            let restore_dir = tempfile::tempdir().unwrap();
+            std::fs::set_permissions(restore_dir.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+            let restore = RestoreFile::in_dir(restore_dir.path().to_path_buf(), own_uid());
+            let manual = ManualClock::new();
+            let phases = Recorder::default();
+            let sup = Arc::new(RingSupervisor::spawn_with_clock(
+                sink,
+                Box::new(phases.clone()),
+                restore,
+                manual.clone(),
+            ));
+            let control: Arc<dyn RingControl> = sup.clone();
+            (
+                None,
+                Some(control),
+                Some(RealRing {
+                    clock: manual,
+                    mock,
+                    sup,
+                    restore_dir,
+                    phases,
+                }),
+            )
+        }
+        RingMode::Absent => (None, None, None),
+    };
+    if let Some(control) = &control {
+        state = state.with_ring(RingSettings::default(), Arc::clone(control));
+    }
+
+    let listener = UnixListener::bind(&path).unwrap();
+    let (tx, rx) = oneshot::channel::<()>();
+    let server = tokio::spawn(serve(listener, Arc::new(state), async move {
+        let _ = rx.await;
+    }));
+    settle().await;
+    let h = Harness {
+        dir: dir.path().to_path_buf(),
+        _dir: dir,
+        path,
+        store_path,
+        owner,
+        source,
+        clock,
+        shutdown: Some(tx),
+        server: Some(server),
+        _frozen: frozen,
+        secrets: Mutex::new(Vec::new()),
+    };
+    IntruderRig {
+        h,
+        journal: spec.journal,
+        double,
+        control,
+        real,
+        state_path,
+        kill_switch,
+        locker,
+        probe: spec.probe,
+    }
+}
+
+/// Many scheduler rounds without moving the clock.
+pub async fn pump() {
+    for _ in 0..POLL_ROUNDS {
+        yield_now().await;
+    }
+}
+
+impl IntruderRig {
+    pub fn now_us(&self) -> u64 {
+        self.h.clock.now_ms() * 1000
+    }
+
+    pub fn double(&self) -> &Arc<AlarmControl> {
+        self.double.as_ref().expect("ring double")
+    }
+
+    /// Moves virtual time by `n` ms in 250 ms steps (the manual ring clock too).
+    pub async fn advance(&self, n: u64) {
+        let mut done = 0;
+        while done < n {
+            let step = 250.min(n - done);
+            if let Some(real) = &self.real {
+                real.clock.advance(Duration::from_millis(step));
+            }
+            self.h.advance_ms(step).await;
+            pump().await;
+            done += step;
+        }
+    }
+
+    /// `n` engine ticks.
+    pub async fn ticks(&self, n: u64) {
+        self.advance(n * INTRUDER_TICK_MS).await;
+    }
+
+    /// Waits until the journal follower runs, then past the first idle tick (alerts
+    /// `active`), and lets the engine read the state file.
+    pub async fn ready(&self) {
+        let mut waited = 0;
+        while !self.journal.has_follower() {
+            assert!(waited < 10_000, "the journal follower never started");
+            self.advance(50).await;
+            waited += 50;
+        }
+        self.advance(JOURNAL_IDLE_TICK_MS + 2 * INTRUDER_TICK_MS)
+            .await;
+    }
+
+    /// [`IntruderRig::ready`], then the session is locked and the engine ticks once.
+    pub async fn ready_locked(&self) {
+        self.ready().await;
+        self.h.source.set_locked();
+        self.ticks(1).await;
+    }
+
+    /// Pushes the three journal lines of one wrong password on the owner's lock screen
+    /// (spec fact F-c), stamped now.
+    pub fn push_typo(&self) {
+        let t = self.now_us();
+        self.journal.push(&pam_unix_line(
+            "hyprlock",
+            OWNER_UID,
+            Some(&self.locker),
+            OWNER,
+            t,
+        ));
+        self.journal
+            .push(&chkpwd_line(0, OWNER, t + 300).without("_COMM"));
+        self.journal.push(&chkpwd_line(OWNER_UID, OWNER, t + 600));
+    }
+
+    /// Lets the correlator emit every pending attempt (past the pairing window and an idle
+    /// tick) and the engine consume it.
+    pub async fn flush_attempts(&self) {
+        self.advance(PAIR_WINDOW_US / 1000 + JOURNAL_IDLE_TICK_MS + 500)
+            .await;
+    }
+
+    /// `n` lock-screen typos one second apart, then [`IntruderRig::flush_attempts`].
+    pub async fn typos(&self, n: usize) {
+        for i in 0..n {
+            if i > 0 {
+                self.advance(1_000).await;
+            }
+            self.push_typo();
+            pump().await;
+        }
+        self.flush_attempts().await;
+    }
+
+    /// Real-time wait (the ring start runs on a blocking thread) until `cond`; `false` after
+    /// [`REAL_WAIT`].
+    pub async fn wait_real(&self, mut cond: impl FnMut() -> bool) -> bool {
+        let start = std::time::Instant::now();
+        loop {
+            if cond() {
+                return true;
+            }
+            if start.elapsed() >= REAL_WAIT {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+            pump().await;
+        }
+    }
+
+    /// Waits until the double recorded `n` starts.
+    pub async fn wait_starts(&self, n: usize) -> bool {
+        let double = Arc::clone(self.double());
+        self.wait_real(move || double.start_count() >= n).await
+    }
+
+    /// Gives blocking work a short real-time chance to happen (for "nothing happens" checks).
+    pub async fn quiet(&self) {
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_millis(150) {
+            std::thread::sleep(Duration::from_millis(2));
+            pump().await;
+        }
+    }
+
+    pub fn set_armed_file(&self, armed: bool) {
+        write_state_file(&self.state_path, armed, "pc");
+    }
+
+    pub fn engage_kill_switch(&self) {
+        std::fs::write(&self.kill_switch, b"").unwrap();
+    }
+
+    pub fn release_kill_switch(&self) {
+        let _ = std::fs::remove_file(&self.kill_switch);
+    }
+
+    /// `GET /api/intruder-alarm` (200, JSON, the fixed key set).
+    pub async fn status(&self) -> Value {
+        let r = self.h.get_via(&Via::Tailnet, INTRUDER_PATH).await;
+        assert_eq!(r.status, 200, "GET {INTRUDER_PATH}: {}", r.result_or_body());
+        r.assert_mandatory_headers();
+        r.assert_json_body();
+        let v = r.json();
+        let mut keys: Vec<String> = v.as_object().expect("object").keys().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, STATUS_KEYS, "status key set: {v}");
+        v
+    }
+
+    /// Whether `serve` is still running.
+    pub fn serving(&self) -> bool {
+        self.h.server.as_ref().is_some_and(|s| !s.is_finished())
+    }
+}

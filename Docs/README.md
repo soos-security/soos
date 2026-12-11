@@ -23,6 +23,7 @@ Welcome to the technical documentation for **soos** (local zero-trust facial ver
 | [**Frame Crate**](FRAME_CRATE.md) | `soos-frame` pure, I/O-free `Frame`, `PixelFormat` and `SensorType` shared by capture and vision. | Vision Developers, Daemon Developers |
 | [**Brand Reveal Crate**](BRAND_REVEAL_CRATE.md) | `soos-brand-reveal` pure timeline and geometry of the `soos-gui` start-up brand reveal (V17). | GUI Developers |
 | [**Ring Crate**](RING_CRATE.md) | `soos-ring` find-my-PC ring of the phone companion: generated alarm, audio-sink supervisor, restore guarantee. | Remote Companion Developers, Security Reviewers |
+| [**Intruder Crate**](INTRUDER_CRATE.md) | `soos-intruder` intruder alarm of the phone companion: pure state machine, armed-state file codec, strobe timing. | Remote Companion Developers, Security Reviewers |
 | [**Vision Crate**](VISION_CRATE.md) | `soos-vision` preprocessing, alignment, PAD wiring and cosine matching. | Vision Developers |
 | [**Inference ORT Crate**](INFERENCE_ORT_CRATE.md) | `soos-inference-ort` isolated ONNX Runtime CPU sessions and manifest shape validation. | Vision Developers |
 | [**Biometric Store Crate**](BIOMETRIC_STORE_CRATE.md) | `soos-biometric-store` encrypted embeddings at rest. | Daemon Developers, Security Reviewers |

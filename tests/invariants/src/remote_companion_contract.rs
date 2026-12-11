@@ -693,8 +693,12 @@ fn test_rmc_s4_remote_is_a_leaf_crate() {
     for line in manifest.lines().map(str::trim) {
         if let Some(key) = line.split([' ', '.', '=']).next() {
             if key.starts_with("soos-") {
+                // GitHub #743 (ADR "Intruder Alarm"): soos-intruder joins soos-ring.
                 assert!(
-                    key == "soos-protocol" || key == "soos-push-protocol" || key == "soos-ring",
+                    key == "soos-protocol"
+                        || key == "soos-push-protocol"
+                        || key == "soos-ring"
+                        || key == "soos-intruder",
                     "crates/remote/Cargo.toml must not depend on {key} (RMC-S4)"
                 );
             }

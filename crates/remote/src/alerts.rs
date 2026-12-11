@@ -865,6 +865,9 @@ pub(crate) type LiveAttemptSink = Arc<dyn Fn(Attempt) + Send + Sync>;
 pub(crate) struct AlertsRuntime {
     /// Web Push trigger (only when push is active).
     live_sink: Option<LiveAttemptSink>,
+    /// Intruder alarm trigger (GitHub #743; only when `intruder_alarm` is on), independent of
+    /// push.
+    intruder_sink: Option<LiveAttemptSink>,
     inner: Mutex<RuntimeState>,
     flush: Mutex<FlushState>,
     /// Bumped on every visible change; streams subscribe.
@@ -886,6 +889,7 @@ impl AlertsRuntime {
         file_owner_uid: u32,
         owner_uid: u32,
         live_sink: Option<LiveAttemptSink>,
+        intruder_sink: Option<LiveAttemptSink>,
     ) -> (Arc<Self>, Option<TrustContext>) {
         let mut inner = RuntimeState {
             book: None,
@@ -953,6 +957,7 @@ impl AlertsRuntime {
         }
         let runtime = Arc::new(Self {
             live_sink,
+            intruder_sink,
             inner: Mutex::new(inner),
             flush: Mutex::new(FlushState {
                 last_written,
@@ -1146,7 +1151,7 @@ impl AlertsRuntime {
                 Ok(Recorded::Discarded) => {}
                 Ok(Recorded::Kept) => {
                     changed = true;
-                    if self.live_sink.is_some()
+                    if (self.live_sink.is_some() || self.intruder_sink.is_some())
                         && is_pushable(
                             attempt.at_us,
                             book.live_floor_us(),
@@ -1173,11 +1178,23 @@ impl AlertsRuntime {
 
     /// Hands live attempts to the live sink; called with no runtime mutex held.
     fn deliver_live(&self, live: Vec<Attempt>) {
-        if let Some(sink) = &self.live_sink {
-            for attempt in live {
+        for attempt in live {
+            if let Some(sink) = &self.live_sink {
+                sink(attempt);
+            }
+            if let Some(sink) = &self.intruder_sink {
                 sink(attempt);
             }
         }
+    }
+
+    /// The feature state and the lock-screen coverage, for the intruder alarm status (GitHub
+    /// #743); a poisoned mutex is `unavailable`.
+    pub(crate) fn state_and_coverage(&self) -> (AlertsState, Option<LockScreenCoverage>) {
+        self.lock_inner()
+            .map_or((AlertsState::Unavailable, None), |inner| {
+                (inner.state, inner.coverage)
+            })
     }
 
     fn set_coverage(&self, coverage: LockScreenCoverage) {
