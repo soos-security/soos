@@ -1040,6 +1040,43 @@ Matrix rows:
 | ITA22 | Phone disarm: fresh UV passkey, own purpose and pools, shared lockout | 35, 36 |
 | ITA23 | Card: fixed strings, stop through ring stop | 37 |
 
+### 1c.6 Follow-ups from the 1b candid review (PR #745, delivered with 1c)
+
+F-1. `scripts/setup.sh` keeps the alarm keys. When setup rewrites `remote.toml` it carries over
+`intruder_alarm` and `intruder_alarm_threshold` exactly as found (both in `CARRIED_KEYS`, after the
+existing ones), each through a strict grammar: `intruder_alarm` is `true` or `false`;
+`intruder_alarm_threshold` is an integer `1..=10` without sign, leading zero, quote or fraction. A
+value outside the grammar is dropped with the existing "not carried" warning. Setup never adds either
+key and never turns the alarm on. `scripts/install_remote.sh` already ships the commented template;
+setup's own template lines get the same two commented keys. Tests: the existing setup
+`CARRIED_KEYS` invariants are extended (new cases only: carried as is, an out-of-grammar value
+dropped, absent stays absent); they run in CI (they need `/bin/bash`, absent on the owner's NixOS
+host).
+
+F-2. No false "could not ring" while our own ring is stopping. In `intruder.rs` `trigger`, when the
+start fails because the ring in the way is still our own previous alarm ring in `Stopping`
+(the owner is still `Intruder`), the engine does not report `RingStartFailed` and sends no silent
+push: it treats the attempt as absorbed by the ring that is ending, and the count stays where the
+machine left it, so the next lock-screen failure triggers again. Test: an engine test with the
+scripted ring double holding `Stopping` with owner `Intruder` while a new trigger arrives: no
+`intruder alarm ring failed` audit line, no silent push count, and a trigger after the stop rings.
+
+F-3. Disarm by deleting the state file is audited. When the engine sees the state file go from armed
+to absent, it logs the same fixed audit line as any disarm, `intruder alarm disarmed`, exactly once
+for that transition (the status already shows disarmed). Test: an engine test deletes the file while
+armed and counts exactly one `intruder alarm disarmed` line over several ticks.
+
+F-4. Status route refusals over Funnel and for writes. `GET /api/intruder-alarm` over Funnel without
+a web session answers `403`; `POST` on the status path answers `405` (the arm route is
+`/api/intruder-alarm/arm`). Tests: two status-route tests (the auditor's T-c). These hold by code
+today, so they are regression tests and may pass at once.
+
+The suggestion to move the `soos-gui` state read into the background snapshot is not taken in 1c
+(bounded, non-blocking read; recorded as a possible later change).
+
+Matrix: ITA24 setup carries the alarm keys (F-1); ITA25 no false failure while our ring stops, and
+disarm by deletion audited (F-2, F-3); ITA14 gains the F-4 tests.
+
 Docs (1c):
 - REMOTE_COMPANION:
   - "Intruder alarm": the phone part;
