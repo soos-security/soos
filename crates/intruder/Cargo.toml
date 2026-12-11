@@ -1,0 +1,26 @@
+[package]
+name = "soos-intruder"
+description = "Pure intruder alarm state machine, armed-state file codec and strobe timing of soos (GitHub #743): no Tokio, no soos dependency"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+# Flag constants only (`O_NOFOLLOW`, `O_CLOEXEC`, `O_NONBLOCK`, `O_DIRECTORY`, `ELOOP`,
+# `ENXIO`); no `libc` function is called (`#![forbid(unsafe_code)]`).
+libc = { workspace = true }
+
+[dev-dependencies]
+# Test-only: `mkfifo`, the real uid and the root check of the state-file contract.
+nix = { workspace = true }
+tempfile = { workspace = true }
+proptest = "1"
+
+[lints]
+workspace = true

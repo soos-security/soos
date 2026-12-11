@@ -111,6 +111,7 @@ soos/
 │   ├── brand-reveal/       # soos-brand-reveal pure timeline and geometry of the GUI start-up brand reveal (std only)
 │   ├── remote/             # soos-remote user-level lock status, remote lock and opt-in unlock companion
 │   ├── ring/               # soos-ring find-my-PC ring: alarm tone, audio-sink supervisor and restore guarantee (leaf crate, no Tokio)
+│   ├── intruder/           # soos-intruder intruder alarm: pure state machine, armed-state file codec, strobe timing (leaf crate, no Tokio)
 │   ├── push-protocol/      # soos-push-protocol pure wire contract shared with the push sender
 │   ├── push-sender/        # soos-push-sender sandboxed outbound Web Push system service (DynamicUser, per-user socket)
 │   ├── lockstatus/         # soos-lockstatus user-level lock-screen scan-state bridge (hyprlock, --watch)

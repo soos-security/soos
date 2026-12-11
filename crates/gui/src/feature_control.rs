@@ -146,6 +146,9 @@ pub enum FeatureAction {
         /// Target state.
         installed: bool,
     },
+    /// Arm (`true`) or disarm the intruder alarm by writing its state file next to
+    /// `remote.toml` (GitHub #743); never touches `remote.toml`, refused as root.
+    SetIntruderAlarm(bool),
 }
 
 impl FeatureAction {
@@ -1030,6 +1033,9 @@ impl SystemFeatureExecutor {
                 )
             }
             FeatureAction::DisableRemote(switch) => self.disable_remote(switch),
+            FeatureAction::SetIntruderAlarm(armed) => {
+                crate::intruder_switch::set_intruder_alarm(&self.paths, armed)
+            }
         }
     }
 }

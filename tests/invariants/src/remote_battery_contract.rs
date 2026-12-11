@@ -512,11 +512,13 @@ fn test_rbs_s6_no_new_dependency() {
         "jpeg-encoder",
         // GitHub #678: the find-my-PC ring crate (spec section 20 item 12).
         "soos-ring",
+        // GitHub #743: the intruder alarm crate (ADR "Intruder Alarm", spec §1b.1).
+        "soos-intruder",
     ];
     expected.sort_unstable();
     assert_eq!(
         keys, expected,
-        "crates/remote [dependencies] must equal the post-#345 set plus soos-ring (GitHub #678)"
+        "crates/remote [dependencies] must equal the post-#345 set plus soos-ring (GitHub #678) and soos-intruder (GitHub #743)"
     );
     let dev: Vec<&str> = toml_table(&manifest, "dev-dependencies");
     for line in &dev {

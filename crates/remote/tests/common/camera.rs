@@ -523,6 +523,7 @@ pub async fn start_camera(
         camera: camera.clone(),
         battery: soos_remote::config::BatteryConfig::default(),
         ring: soos_remote::config::RingConfig::default(),
+        intruder: soos_remote::config::IntruderConfig::default(),
         offline: soos_remote::config::OfflineConfig::default(),
     };
     let source = MockSource::unlocked();

@@ -101,6 +101,17 @@ pub struct RemoteConfig {
     pub offline: OfflineConfig,
     /// Find-my-PC ring settings (GitHub #678); `Default` = off.
     pub ring: RingConfig,
+    /// Intruder alarm settings (GitHub #743); `Default` = off, threshold 3.
+    pub intruder: IntruderConfig,
+}
+
+/// Intruder alarm settings (GitHub #743, spec §1b.3); `Default` = off, threshold 3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct IntruderConfig {
+    /// `intruder_alarm`; default `false`; requires `password_alerts` and `ring`.
+    pub enabled: bool,
+    /// `intruder_alarm_threshold` in `1..=10`; default 3.
+    pub threshold: soos_intruder::Threshold,
 }
 
 /// Offline history and back-online push settings; `Default` = off.
@@ -354,6 +365,15 @@ pub enum ConfigError {
     /// `ring = true` without `rp_id` (GitHub #678).
     #[error("ring requires rp_id")]
     RingRequiresRpId,
+    /// `intruder_alarm = true` while `password_alerts` is not `true` (GitHub #743).
+    #[error("intruder_alarm requires password_alerts")]
+    IntruderAlarmRequiresPasswordAlerts,
+    /// `intruder_alarm = true` while `ring` is not `true` (GitHub #743).
+    #[error("intruder_alarm requires ring")]
+    IntruderAlarmRequiresRing,
+    /// `intruder_alarm_threshold` outside `1..=10` (GitHub #743).
+    #[error("intruder_alarm_threshold out of range (1..=10)")]
+    IntruderThreshold,
     /// `camera_view = true` without `rp_id`.
     #[error("camera_view requires rp_id")]
     CameraRequiresRpId,
@@ -648,6 +668,10 @@ struct FileConfig {
     offline_alerts: Option<bool>,
     /// Find-my-PC ring (GitHub #678); default `false`, needs `rp_id`.
     ring: Option<bool>,
+    /// Intruder alarm (GitHub #743); default `false`, needs `password_alerts` and `ring`.
+    intruder_alarm: Option<bool>,
+    /// Intruder alarm threshold (GitHub #743); `1..=10`, default 3; a type error is `Syntax`.
+    intruder_alarm_threshold: Option<i64>,
     android: Option<FileAndroid>,
 }
 
@@ -657,6 +681,31 @@ struct FileConfig {
 struct FileAndroid {
     package: Option<String>,
     sha256_cert_fingerprints: Option<Vec<String>>,
+}
+
+/// The intruder alarm keys (GitHub #743, spec §1b.3): the threshold range is checked even
+/// with the feature off; then `password_alerts`, then `ring`.
+fn intruder_config(
+    intruder_alarm: Option<bool>,
+    threshold: Option<i64>,
+    alerts_enabled: bool,
+    ring_enabled: bool,
+) -> Result<IntruderConfig, ConfigError> {
+    let threshold = match threshold {
+        None => soos_intruder::Threshold::default_threshold(),
+        Some(raw) => u64::try_from(raw)
+            .ok()
+            .and_then(|value| soos_intruder::Threshold::new(value).ok())
+            .ok_or(ConfigError::IntruderThreshold)?,
+    };
+    let enabled = intruder_alarm.unwrap_or(false);
+    if enabled && !alerts_enabled {
+        return Err(ConfigError::IntruderAlarmRequiresPasswordAlerts);
+    }
+    if enabled && !ring_enabled {
+        return Err(ConfigError::IntruderAlarmRequiresRing);
+    }
+    Ok(IntruderConfig { enabled, threshold })
 }
 
 /// The six camera keys of the file.
@@ -1052,6 +1101,12 @@ pub fn parse_config_with_android(
     if ring.enabled && rp_id.is_none() {
         return Err(ConfigError::RingRequiresRpId);
     }
+    let intruder = intruder_config(
+        file.intruder_alarm,
+        file.intruder_alarm_threshold,
+        alerts.enabled,
+        ring.enabled,
+    )?;
     let android = match file.android {
         Some(table) => Some(android_config(table, rp_id.as_deref(), allow_funnel)?),
         None => None,
@@ -1083,6 +1138,7 @@ pub fn parse_config_with_android(
         },
         offline,
         ring,
+        intruder,
     };
     Ok(LoadedConfig {
         remote,

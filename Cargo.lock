@@ -3720,6 +3720,7 @@ dependencies = [
  "soos-enrollment-cli",
  "soos-frame",
  "soos-inference-ort",
+ "soos-intruder",
  "soos-policy",
  "soos-protocol",
  "soos-test-fixtures",
@@ -3747,6 +3748,19 @@ dependencies = [
  "toml",
  "tracing",
  "zeroize",
+]
+
+[[package]]
+name = "soos-intruder"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -3849,6 +3863,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "soos-intruder",
  "soos-protocol",
  "soos-push-protocol",
  "soos-ring",

@@ -21,6 +21,7 @@ members = [
     "crates/lockstatus",
     "crates/lock-widget",
     "crates/brand-reveal",
+    "crates/intruder",
     "tests/invariants",
     "tests/fixtures",
 ]
@@ -139,6 +140,8 @@ soos-lockstatus = { path = "crates/lockstatus", version = "0.1.0" }
 # Pure timeline and geometry of the soos-gui start-up brand reveal (GitHub #709, ADR 2026-12-07);
 # std only, only soos-gui depends on it
 soos-brand-reveal = { path = "crates/brand-reveal", version = "0.1.0" }
+# Intruder alarm state machine, state file and strobe timing (GitHub #743).
+soos-intruder = { path = "crates/intruder", version = "0.1.0" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
