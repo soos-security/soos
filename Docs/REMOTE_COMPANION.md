@@ -1932,7 +1932,7 @@ follow in a later pull request; the routes below are the contract they consume.
 ## 2n. Intruder alarm (`intruder_alarm`, off by default)
 
 GitHub #743, ADR 2026-12-10 "Intruder Alarm: Local Lock-Screen Trigger of the Ring Through the New
-`soos-intruder` Crate", matrix rows ITA1 to ITA25, crate `Docs/INTRUDER_CRATE.md`. When the alarm is
+`soos-intruder` Crate", matrix rows ITA1 to ITA30, crate `Docs/INTRUDER_CRATE.md`. When the alarm is
 **armed**, the PC rings at **100 %** for **30 s** at the `intruder_alarm_threshold`-th wrong password
 (default 3, 1 to 10) typed on the **lock screen** while the session is locked, or until the session
 is unlocked, whichever comes first. It is the only ring that starts without a passkey: it can only
@@ -1996,13 +1996,35 @@ be caused by failed passwords that journald attributes to a configured lock-scre
   It carries no account, no time and no source.
 - **Push.** With push on, the phone gets the activity notice of section 2d when the alarm rings or
   fires without being able to ring.
+- **Lock-screen vignette** (part 2). While the alarm rings, the service writes the runtime signal
+  file `$XDG_RUNTIME_DIR/soos-intruder-alarm.json`
+  (`{"v":1,"ringing":true,"started_unix_ms":…,"until_unix_ms":…}`, wall-clock ms, mode 0600, atomic,
+  a planted symbolic link replaced and never followed, no fsync on the runtime tmpfs), and clears it
+  (`"ringing":false`) on every end path: the timeout, `/api/ring/stop`, an unlock, a GUI or phone
+  disarm, the kill switch, a vanished session, a service stop (even when the engine had to be
+  aborted) and an engine that gave up. It also clears it at every service start while the alarm is
+  configured (crash recovery). Only the intruder alarm writes `ringing: true`; a find-my-PC ring
+  never does. A quickshell locker draws a red edge vignette with a transparent centre from it,
+  strobing like `soos_intruder::strobe`, with the documented snippet of `Docs/LOCKSCREEN_WIDGET.md`
+  section 12. **Photosensitivity:** the strobe flashes at about 8.3 Hz inside a burst, above the
+  WCAG 2.3.1 threshold of 3 flashes per second; `SOOS_REDUCE_MOTION=1` in the locker's environment
+  gives a 1 Hz pulse instead (the strobe stays the default, owner decision Q9). Limits: the signal is
+  live only within `[started − 1 s, min(until, started + 35 s))`, so a stale file (a crash, a
+  SIGKILL, a power loss) and a same-uid forged file each show the vignette for at most 35 s per
+  write; without the alarm configured only that expiry clears a stale file. The vignette can outlast
+  the sound by about 1 s (an end learnt on the next tick, timeout or `/api/ring/stop`), plus up to
+  1 s when the locker lost its file watch, and a find-my ring started in that second can overlap its
+  last flashes. After a suspend the wall-clock expiry can end the vignette while the sound plays its
+  remaining time. A write failure never changes the alarm (sound, push and status go on) and gives
+  one rate-gated `intruder alarm light failed` line. Other lockers show no vignette yet.
 - **Audit lines.** `intruder alarm armed source=pc`, `… disarmed source=pc`, `… disarmed
   source=file`, the phone lines `intruder alarm armed source=phone path=tailnet|funnel` and
   `intruder alarm disarmed source=phone path=… credential=<8 hex>` (attributed, written after the
   change), the rate-gated WARN `intruder alarm disarm refused path=…` (a lockout or a counted
   disarm failure), `intruder alarm triggered`, `… ring started`, `… ring failed`, `… ring ended`, `… preempted find ring`,
   `… state unreadable`, `… lock state not reported`, `… attempt dropped`, `… engine restarted`,
-  `… engine failed`; never an account, a typed text, a path, a volume or a device.
+  `… engine failed`, `… light failed` (rate gated; the vignette signal file could not be written);
+  never an account, a typed text, a path, a volume or a device.
 - **Robustness.** The engine runs beside the other tasks; a panic restarts it after one second with
   its state kept, and five panics within a minute stop it with the visible reason `engine_failed`
   (restart `soos-remote` to clear it). It never stops the rest of the companion.
