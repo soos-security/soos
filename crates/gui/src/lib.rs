@@ -28,6 +28,7 @@ pub mod onboarding;
 pub mod onboarding_view;
 pub mod overlay;
 pub mod privileged;
+pub mod process_guard;
 pub mod profiles_load;
 pub mod reveal;
 pub mod state;

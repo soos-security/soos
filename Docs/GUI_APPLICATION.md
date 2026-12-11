@@ -211,10 +211,35 @@ reads its local store in process at start-up (no prompt).
   extra Polkit prompt is needed to decide.
 - Until the list is loaded, the live verification combo on Live Model Diagnostic shows no profile.
 
-Not in this part (owner decision, GitHub #553 Q1): dedicated `org.soos.*` polkit actions with a
-soos-specific message and the replacement of `pkexec touch|rm` by `soos-admin` subcommands. They
-are tracked in GitHub #758; every privileged GUI operation still uses the generic
-`org.freedesktop.policykit.exec` dialog (`auth_admin`, not retained).
+### Dedicated polkit actions (GitHub #758, GUI-08, part B)
+
+The packages install `packaging/polkit/org.soos.policy` as
+`/usr/share/polkit-1/actions/org.soos.policy` (Arch and RPM recipes; the Debian package and
+`scripts/install.sh` with the default `/usr` prefix). It declares one action per soos binary
+(owner decision Q5 of 2026-12-10 on #553):
+
+| Action | `org.freedesktop.policykit.exec.path` | Used by soos-gui for |
+|---|---|---|
+| `org.soos.admin` | `/usr/bin/soos-admin` | face unlock and presence switches, Wi-Fi lock |
+| `org.soos.enroll` | `/usr/bin/soos-enroll` | listing, importing and deleting face profiles |
+
+`pkexec` matches an action by the absolute program path, so the dialog shows a soos message
+("Authentication is required to change a soos system setting ...") instead of the generic "run
+a program as the super user". Every action is `auth_admin` for any, inactive and active
+subjects, never `auth_admin_keep`: each use asks for the administrator password again.
+
+The face and presence switches no longer run `pkexec /usr/bin/touch` or `pkexec /usr/bin/rm`
+(assumption AS-2 of ADR 2026-10-13, now closed): they run `soos-admin face disable|enable` and
+`soos-admin presence disable|enable`, root-only subcommands with no path option that create
+(mode 0644, never through a symbolic link) or remove exactly `/etc/soos/disabled` and
+`/etc/soos/presence.disable`. An administrator can run the same commands with `sudo`, for
+example `sudo soos-admin face disable` or `sudo soos-admin presence enable`.
+
+Limits: the daemon pause switch still runs `pkexec /usr/bin/systemctl` and keeps the generic
+dialog, because a dedicated action cannot be bound to `systemctl` without changing the dialog of
+every `pkexec systemctl`. Under an install prefix other than `/usr` the policy is not
+installed (polkit reads only `/usr/share/polkit-1/actions`, and the binaries are not at the
+annotated paths): the GUI then keeps the generic dialog.
 
 Verification: `crates/gui/tests/profiles_lazy_load_tests.rs` (rows GLP1–GLP6).
 
@@ -299,8 +324,8 @@ the header band reopens it at any time on its overview page (every feature with 
 
 | Feature | Off | On |
 |---|---|---|
-| Face unlock | `pkexec /usr/bin/touch /etc/soos/disabled` | `pkexec /usr/bin/rm -f -- /etc/soos/disabled` |
-| Presence auto-unlock | `pkexec /usr/bin/touch /etc/soos/presence.disable` | `pkexec /usr/bin/rm -f -- /etc/soos/presence.disable`; shown command when `daemon.toml` disables it; unavailable while face unlock is off |
+| Face unlock | `pkexec soos-admin face disable` (creates `/etc/soos/disabled`) | `pkexec soos-admin face enable` (removes `/etc/soos/disabled`) |
+| Presence auto-unlock | `pkexec soos-admin presence disable` (creates `/etc/soos/presence.disable`) | `pkexec soos-admin presence enable` (removes `/etc/soos/presence.disable`); shown command when `daemon.toml` disables it; unavailable while face unlock is off |
 | Phone companion | `systemctl --user disable --now soos-remote.service` | `systemctl --user enable --now soos-remote.service` (masked unit: unmask command) |
 | Remote unlock, Internet access, push alerts, camera view, offline alerts | `remote.toml` key set to `false` (with `camera_view_funnel` when it depends on it, and `offline_alerts` when push alerts are turned off, because `soos-remote` refuses offline alerts without push), then `systemctl --user try-restart soos-remote.service`; a file ending with an `[android]` table is edited above it (see below) | shown key and restart command, with the prerequisites `soos-remote` checks |
 | Wi-Fi lock | `pkexec soos-admin network-lock uninstall` | `pkexec soos-admin network-lock install` only when the rfkill rule is known to be absent; otherwise the `--rfkill` command is shown |
@@ -433,7 +458,7 @@ preview worker stops):
 Unknown format codes used to be decoded as RGB24 and an empty preview used to leave the last
 frame frozen on screen as `Ready`. The reply buffer and the published frame copies
 (`LatestFrameData::rgb`, `aligned_crop`) are `Zeroizing`, and `LatestFrameData`'s `Debug`
-prints only lengths (GitHub #314, CAM-NEW-6). That wiping covers only those buffers: every rendered frame is also copied by `egui::ColorImage::from_rgb` into an ordinary `Vec<Color32>` and uploaded with `ctx.load_texture` (the full frame and the 112x112 aligned crop). These `ColorImage` buffers and the GPU textures holding face frames cannot be zeroized and are freed normally, so a core dump or swapped page of the GUI process can still contain recent face frames (residual, GitHub #552). A daemon refusal (`Response` echoing the request nonce) is trusted
+prints only lengths (GitHub #314, CAM-NEW-6). That wiping covers only those buffers: every rendered frame is also copied by `egui::ColorImage::from_rgb` into an ordinary `Vec<Color32>` and uploaded with `ctx.load_texture` (the full frame and the 112x112 aligned crop). These `ColorImage` buffers and the GPU textures holding face frames cannot be zeroized and are freed normally, so a swapped page of the GUI process can still contain recent face frames (residual, GitHub #552). Core dumps are closed off at start-up: `soos-gui` is not dumpable and its `RLIMIT_CORE` is zero (§3a). A daemon refusal (`Response` echoing the request nonce) is trusted
 only after `Response::check_freshness` with the shared `MAX_RESPONSE_FUTURE_SKEW_NS` against
 CLOCK_MONOTONIC, exactly like `pam_soos.so` and `soos-admin test-pam`: a stale, unstamped or
 future-dated `Response` is `IpcPreviewError::Protocol`, and no `Response` is ever an authorized
@@ -454,6 +479,26 @@ operation failures. Frames, embeddings and credentials are never logged.
 
 Example: `RUST_LOG=soos_gui=debug,soos_camera_v4l=debug soos-gui`.
 
+## 3a. Core-Dump Protection (GitHub #552, review finding GUI-07)
+
+The `ColorImage` and texture copies of §2 cannot be wiped, so the first statement of `main.rs`,
+before the logger, the argument parser, the store, the camera and the window, is
+`soos_gui::process_guard::disable_core_dumps()`. It uses the safe `nix` wrappers only (the crate
+stays `#![forbid(unsafe_code)]`):
+
+- `setrlimit(RLIMIT_CORE, 0, 0)` lowers the soft and hard limits to zero, so a crash writes no
+  core file and systemd-coredump stores nothing, even under `fs.suid_dumpable=2`. The hard limit
+  is inherited by every helper the GUI starts (`pkexec`, `soos-enroll import`).
+- `prctl(PR_SET_DUMPABLE, 0)` clears the dumpable flag. Besides dumps, this blocks same-user
+  `ptrace` under the default Yama scope 1 and makes `/proc/<pid>` of the GUI unreadable to other
+  processes of the same user; the GUI's own `/proc/self/fd` reopening is unaffected.
+
+A refusal of either call is logged once at `warn` level
+(`Core dump protection incomplete: a crash may write camera frames to disk`) and never stops the
+GUI. Residuals: swap (use encrypted swap) and hibernation images, as for the daemon
+([MEMORY_PROTECTION_AND_SWAP.md](MEMORY_PROTECTION_AND_SWAP.md)); code already running as root
+can still read the process.
+
 ## 4. Verification
 
 Matrix rows GRE1–GRE6 and ISE1–ISE4 in `AI/VERIFICATION_MATRIX.md`; tests in
@@ -471,6 +516,7 @@ Visual design system: rows GUX1–GUX13, `crates/gui/tests/theme_tests.rs` and
 `crates/gui/tests/brand_layout_tests.rs`. Frame pacing and stable card ids: rows GFP1–GFP3,
 `crates/gui/tests/ipc_preview_cadence_tests.rs`, `crates/gui/tests/worker_pacing_tests.rs` and
 `crates/gui/tests/card_id_stability_tests.rs`.
+Core-dump protection: rows GND1–GND3, `crates/gui/tests/process_guard_tests.rs`.
 README screenshots: rows RAC1–RAC6, `crates/gui/tests/readme_snapshots.rs` (dev-only
 `readme-capture` feature; synthetic scenes from `soos_gui::app::capture`, headless CPU rendering,
 drift check against `Docs/assets/screenshots/gui-*.png`; see [README_ASSETS.md](README_ASSETS.md)).

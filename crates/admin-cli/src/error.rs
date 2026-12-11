@@ -69,6 +69,10 @@ pub enum AdminCliError {
     /// GitHub #570).
     #[error("lost mode: {0}")]
     LostMode(String),
+
+    /// `face|presence enable|disable` refusal or failure (GitHub #758).
+    #[error("feature switch: {0}")]
+    FeatureSwitch(String),
 }
 
 impl From<getrandom::Error> for AdminCliError {

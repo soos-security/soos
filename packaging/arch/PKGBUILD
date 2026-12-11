@@ -56,6 +56,8 @@ package() {
             "${pkgdir}/usr/share/gnome-shell/extensions/soos-lockscreen@soos/${_f}"
     done
     install -Dm644 "packaging/lockscreen/hyprlock-soos.conf" "${pkgdir}/usr/share/soos/lockscreen/hyprlock-soos.conf"
+    # Dedicated polkit actions for the pkexec dialogs of the soos binaries (GitHub #758).
+    install -Dm644 "packaging/polkit/org.soos.policy" "${pkgdir}/usr/share/polkit-1/actions/org.soos.policy"
 
     # 2. Install PAM module
     install -Dm644 "target/release/libpam_soos.so" "${pkgdir}/usr/lib/security/pam_soos.so"

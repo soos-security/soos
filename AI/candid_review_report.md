@@ -1,74 +1,133 @@
 # Candid Review Report
 
 - **Date**: 2026-12-11
-- **Target Branch**: `fix/install-packaging-hygiene-batch`
-- **Base (merge-base)**: `0c4ed490`
-- **Reviewed-Diff-Fingerprint**: `7ec09745bafb8f7b2fb20a72d6c2ed7ac1c80b4d271cc81b6c5190dcf497682a`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/339_retire_legacy_push_sender_unit.md`, `Docs/REMOTE_COMPANION.md`, `crates/remote/src/config.rs`, `crates/remote/src/push.rs`, `crates/remote/tests/push_system_socket_tests.rs`, `packaging/soos-push-sender.service` (deleted), `scripts/install_remote.sh`, `scripts/setup.sh`, `tests/invariants/src/install_lifecycle_contract.rs`, `tests/invariants/src/legacy_push_sender_retirement_contract.rs` (new), `tests/invariants/src/lib.rs`, `tests/invariants/src/push_sender_system_contract.rs`, `tests/invariants/src/remote_push_contract.rs`, `tests/invariants/src/remote_security_hardening_contract.rs`, `tests/invariants/src/setup_deps_contract.rs`, `tests/invariants/src/setup_user_phase_contract.rs`
+- **Target Branch**: `fix/gui-daemon-p3-batch`
+- **Base (merge-base)**: `7679b54c` (rebased onto #761)
+- **Reviewed-Diff-Fingerprint**: `cfd75d2dc7894009aa2b125d9cddf2dcd5bc8d8b865d0c486514ea47dd8dccff`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/walkthroughs/341_gui_non_dumpable.md`, `AI/walkthroughs/343_locked_hint_single_writer.md`,
+  `AI/walkthroughs/344_gui_polkit_actions.md`, `Docs/DISTRIBUTION_DEPLOYMENT.md`,
+  `Docs/GUI_APPLICATION.md`, `Docs/MEMORY_PROTECTION_AND_SWAP.md`,
+  `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/REMOTE_COMPANION.md`,
+  `crates/admin-cli/src/{args,error,feature_switch,lib,main}.rs`,
+  `crates/admin-cli/tests/feature_switch_tests.rs`, `crates/gui/Cargo.toml`,
+  `crates/gui/src/{feature_control,lib,main,privileged,process_guard}.rs`,
+  `crates/gui/tests/{feature_control_tests,process_guard_tests}.rs`, `packaging/arch/PKGBUILD`,
+  `packaging/polkit/org.soos.policy`, `packaging/rpm/soos.spec`, `scripts/install.sh`,
+  `scripts/uninstall.sh`, `tests/invariants/src/{lib,locked_hint_owner_contract,polkit_actions_contract,setup_contract}.rs`
 
 ## 1. Executive Summary
 
-GitHub #752: the legacy user unit `soos-push-sender.service` is deleted, `install_remote.sh`
-no longer builds or installs the sender and retires an earlier install (best-effort
-`systemctl --user disable --now`, then removal of unit, enablement link and binary) on install,
-update and `--uninstall`; `soos-remote` drops the `$XDG_RUNTIME_DIR` runtime-socket fallback and
-uses the system socket (peer uid 0) alone, or the explicit `push_socket_path` alone. Every changed
-or removed assertion targets the retired unit, its installation or its socket fallback; nothing
-unrelated was weakened, and the retirement is covered by six new LPR contracts. No CRITICAL or
-MAJOR finding.
+Three changes: (#552) `soos-gui` sets `RLIMIT_CORE` 0/0 and `PR_SET_DUMPABLE 0` as the first
+statement of `main`; (#706) documentation, ADR and a static invariant that no soos program writes
+logind `LockedHint`; (#758) a dedicated `org.soos.policy` (`org.soos.admin`, `org.soos.enroll`,
+bound by `exec.path`, `auth_admin` everywhere) plus root-only `soos-admin face|presence
+enable|disable`, which the GUI now runs through `pkexec` instead of `/usr/bin/touch` and
+`/usr/bin/rm`. No CRITICAL or MAJOR finding. The polkit defaults are identical in strength to the
+generic `org.freedesktop.policykit.exec` action they replace (`auth_admin` for any, inactive and
+active; no `_keep`, no `yes`). The two changed GUI assertions remain exact, fixed, absolute-path
+`pkexec` vectors.
 
-## 2. Test Changes (mechanical listing, with justification)
+Rebase re-check (onto `7679b54c`, #761 legacy push sender retirement): same 33 files and
++1881/-50 as the previous review; the only conflict, `tests/invariants/src/lib.rs`, keeps both
+`legacy_push_sender_retirement_contract` and `polkit_actions_contract` (no duplicate module).
+#761 does not touch `scripts/install.sh` or `scripts/uninstall.sh`; its `scripts/setup.sh`
+change adds no `SetLockedHint` call (LKH1 still sees only the excluded `info` line) and no new
+`presence.disable` reader (PFP1 known list still complete); its `Docs/REMOTE_COMPANION.md` and
+`AI/DECISIONS.md` / `AI/VERIFICATION_MATRIX.md` rows are intact next to this branch's
+additions. Removed assertions are the same six lines analysed in section 2.
 
-No `#[ignore]`, `should_panic`, tolerance or removed `#[test]` attribute was added. Changed or
-removed assertions:
+## 2. Test Changes
 
-| File | Change | Justified by #752? |
-|---|---|---|
-| `crates/remote/tests/push_system_socket_tests.rs` PSS10 default path | two candidates → one (system socket, peer 0) | Yes: removal of the runtime-socket fallback is the issue's core; strengthened by new LPR5 test over four uids. Explicit-path and first-existing-candidate tests unchanged. |
-| `remote_push_contract.rs` RMC-S35 | exact 38-line sandbox of the user unit and forbidden-directive list removed; `soos-remote.service` `AF_UNIX` check kept | Yes: the file no longer exists; the system unit's exact line set is still enforced by PSS1. |
-| `remote_push_contract.rs` RMC-S39 | doc needle `systemctl --user enable --now soos-push-sender` → `soos-push-sender@` | Yes: the guide must no longer offer the user unit (LPR6 asserts its absence). |
-| `remote_push_contract.rs` RMC-S40 | needles `-p soos-push-sender`, `packaging/soos-push-sender.service`, binary install removed; uninstall-removal and "enable only printed" checks kept | Yes: LPR1 now asserts the inverse. |
-| `remote_security_hardening_contract.rs` RSH1 | `SENDER_UNIT` retargeted to `soos-push-sender@.service` | Yes, and not weaker: same `InaccessiblePaths=` line, directly after `TemporaryFileSystem=/run:ro`, verified present in the system unit. |
-| `remote_security_hardening_contract.rs` RSH12 | `ExecStart=%h/.local/bin/soos-push-sender` check removed | Yes: the unit holding that line is gone; the in-binary sandbox probe constants and signatures are still asserted. |
-| `push_sender_system_contract.rs` PSS1 | `exists(LEGACY_UNIT)` → `!exists(LEGACY_UNIT)` | Yes (inverted to the new behaviour). |
-| `install_lifecycle_contract.rs` ILC11 | try-restart of both units → `soos-remote.service` only; fixture no longer copies the deleted unit | Yes; reload-before-restart and "never enable" kept. |
-| `setup_user_phase_contract.rs` SET-U17 | sender binary installed → asserted absent; fixture/stub lines for the deleted unit removed | Yes. |
-| `setup_deps_contract.rs` | stub and fixture lines for the deleted unit removed (no assertion) | Yes (fixture only; copying a deleted file would panic). |
+Mechanical listing (`target/candid_diff.patch`):
+
+- Removed/changed assertions: only `crates/gui/tests/feature_control_tests.rs` (patch lines
+  1219-1249):
+  - `test_obt_programs_are_absolute`: `assert_eq!(TOUCH_PROGRAM, "/usr/bin/touch")` and
+    `assert_eq!(RM_PROGRAM, "/usr/bin/rm")` replaced by assertions that `privileged.rs` no longer
+    names `/usr/bin/touch` / `/usr/bin/rm`. The constants were deleted by #758 (its acceptance:
+    the flags never run coreutils under `pkexec`, GPA6). The rest of the test, the exact
+    absolute `SOOS_ADMIN_PROGRAM` / `PKEXEC_PROGRAM` / `SYSTEMCTL_PROGRAM` checks, is unchanged.
+    Justified, not weakened.
+  - `test_obt_system_flag_commands_are_fixed_pkexec_vectors`: the four expected vectors changed
+    from `[TOUCH, <flag path>]` / `[RM, "-f", "--", <flag path>]` to exact
+    `[SOOS_ADMIN_PROGRAM, "presence"|"face", "disable"|"enable"]`, still `assert_eq!` on the
+    whole vector and on `PKEXEC_PROGRAM`. Equally strict: a fixed vector, absolute program, no
+    caller-controlled element; the flag path moved into `soos-admin`, where GPA2 pins it to the
+    daemon constants. Justified by #758 (owner decision Q3).
+- New escape hatches (`#[ignore]`, `should_panic`, tolerance): none.
+- Inline test modules changed: none.
+- New tests: GPA1-GPA5 (`admin-cli`), GPA6 (GUI source scan), GPA7-GPA12 (invariants), GND1-GND3,
+  LKH1-LKH4, one extra assertion in `setup_contract::test_pfp1_*` (additive).
+- `test_gpa5_binary_refuses_without_root` returns early as root: this only avoids mutating the
+  host `/etc/soos`; it is a new test, not a weakening of an existing contract.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Derived default equals configured → only `/run/soos-push/<uid>/push.sock` with peer uid 0; system socket absent → no fallback, push fails (fail-closed). Explicit path → only that path, peer = owner. PASS.
-- A config that writes the legacy runtime path explicitly equals the derived default and is now routed to the system socket with peer 0 checked: safe. PASS.
-- `setup.sh` fingerprint now covers the two installed files; its legacy migration (`legacy_sender_present`, `LEGACY_SENDER_UNIT`) is kept and is harmless once the unit is gone. PASS.
-- `scripts/uninstall.sh` still removes the legacy unit path. PASS.
+- Tried: GUI "presence on" removing the face flag or vice versa: `admin_subcommand` maps
+  Global to `face`, Presence to `presence`; `present=true` to `disable`. Same flag and effect as
+  the old touch/rm. PASS.
+- Tried: `soos-admin face disable /tmp/x`, `--root`, `--etc-dir`: clap refuses (GPA1); the
+  binary always uses the constant `/etc/soos`. PASS.
+- Tried: drift of flag names from the daemon: GPA2 and the PFP1 extension pin them. PASS.
+- Polkit: `exec.path` binds every `pkexec /usr/bin/soos-admin` (including `network-lock`) to
+  `org.soos.admin`; same `auth_admin` as before, so no privilege change, only the dialog text.
+  Under a non-`/usr` prefix the file is not installed and the generic action stays. PASS.
+- LockedHint: no shipped program calls `SetLockedHint` (grep: only an `info` line in
+  `scripts/setup.sh`, excluded explicitly by LKH1). PASS.
 
 ### PAM Concurrency & Deadlines
-- No change under `crates/pam`. N/A.
+- `crates/pam` untouched. N/A, PASS.
 
 ### Panic Safety & Fail-Closed
-- `push_socket_candidates` has no indexing or panics; no error path to `Allow`/`PAM_SUCCESS`. PASS.
+- `feature_switch.rs`: no `unwrap`/`expect`/indexing; every I/O error maps to
+  `AdminCliError::FeatureSwitch`. The root check precedes any change. PASS.
+- `disable` with an existing entry of any type (file, directory, symlink): reported success
+  without touching it; the daemon and PAM treat any entry as "off", so this is fail closed. PASS.
+- `enable` on a directory in place of the flag: error, face stays off. PASS.
+- `process_guard`: failures are reported and logged at `warn`, never abort start-up
+  (best-effort hardening, as the issue specifies). PASS.
 
 ### Test Integrity & Anti-Weakening
-- See section 2. New LPR tests run the real `install_remote.sh` under `env_clear` with stub `cargo` and `systemctl` first on `PATH` and a temporary `HOME`; no real host `systemctl`, `sudo` or `pkexec` is reachable (the script calls none of the latter). PASS.
-- LPR2/LPR3 can fail against plausible wrong implementations (try-restart of the sender, no removal, disable after reload). PASS.
+- See section 2. Tests can fail against plausible wrong implementations: GPA3 checks mode 0644
+  and zero length; GPA4 would catch a `File::create` (follows the link and creates the target);
+  GND3 would catch the guard moved after `logging::init()`. No test runs real `pkexec`,
+  `systemctl` or `sudo`: the only spawns are the built `soos-admin` as non-root (GPA5),
+  an optional `xmllint --noout`, and `bash scripts/install.sh|uninstall.sh` with `--destdir`
+  into a temporary stage plus `--skip-systemd --skip-models`. PASS.
 
 ### Memory, Bounds & Secrets
-- No new allocation or logging of secrets. PASS.
+- Symlink races in `/etc/soos` (root-owned 0755): `O_CREAT|O_EXCL` never follows a final
+  symlink; `unlink` removes the link itself; the mode is set by `fchmod` on the new descriptor,
+  independent of the umask. PASS.
+- Core dumps: hard `RLIMIT_CORE` 0 is inherited by helpers; `PR_SET_DUMPABLE 0` also blocks
+  same-user ptrace. The GUI reads no `/proc/self/*` file that non-dumpable would make
+  root-owned (grep). `pkexec` is setuid and passes its subject UID from `getuid()`, so polkit
+  subject resolution is unaffected. PASS.
+- No new logging of frames, embeddings or credentials. PASS.
 
 ### Supply Chain & Automation
-- `install_remote.sh`: all paths quoted, `rm -f` on fixed `${CONFIG_HOME}`/`${BIN_DIR}`-derived paths, symlinks removed rather than followed, `systemctl` best effort with `|| true`, no call when nothing exists, no privilege escalation, enable commands only printed. `setup.sh`: message/fingerprint edits and one `try-restart` argument dropped, still under `run_bounded`. PASS.
-- No `Cargo.*`, `deny.toml` or `.github/` change.
+- `nix` features `process` and `resource` added to `soos-gui` (crate already in the graph); no
+  new crate. `install.sh` refuses a symlinked `polkit-1` / `actions` directory before
+  `ensure_dir` and the atomic `tracked_install` 0644; `uninstall.sh` removes only
+  `org.soos.policy` and refuses through links; all expansions quoted. RPM `%files` and PKGBUILD
+  updated. PASS.
 
 ### English-Only Policy
-- All added text is English. PASS.
+- All code, comments, docs and commit messages reviewed are English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `tests/invariants/src/legacy_push_sender_retirement_contract.rs:265` — the doc comment claims "a failing `systemctl` does not fail the install", but the stub `systemctl` always succeeds, so that property is not exercised. Add a stub mode that exits non-zero for `disable`, or drop the claim.
-- **[MINOR]** `AI/DECISIONS.md:226`, `AI/VERIFICATION_MATRIX.md:3978` — they name branch `chore/retire-legacy-push-sender-unit`, but the change ships on `fix/install-packaging-hygiene-batch`.
-- **[SUGGESTION]** `crates/push-sender/tests/sandbox_tests.rs:61` — the comment still refers to the deleted `packaging/soos-push-sender.service`; the binary's `RunMode::User` path is now unreachable from any shipped unit (deferred in the ADR; track the follow-up issue).
-- **[SUGGESTION]** `scripts/install_remote.sh:96` — under `set -e`, a directory at `~/.local/bin/soos-push-sender` makes `rm -f` abort the install. This fails closed, but the error is unclear.
+- **[MINOR]** `scripts/install.sh:1070` — the symlink refusal checks only
+  `${DESTDIR}/usr/share/polkit-1` and `.../actions`, not `${DESTDIR}/usr/share` or
+  `${DESTDIR}/usr`. On a live system those are root-owned and a staging tree belongs to the
+  caller, so this is not exploitable; noted for consistency only.
+- **[SUGGESTION]** `crates/admin-cli/src/feature_switch.rs:81` — `disable` reports
+  `FileAction::Written` for a pre-existing directory or symlink; a distinct "already present"
+  message in `main.rs` would be clearer to an administrator. Behavior stays fail closed.
+- **[SUGGESTION]** `AI/walkthroughs/` — numbering jumps 337, 341, 343, 344; confirm 338-340 and
+  342 are reserved by parallel branches.
 
 ## 5. Final Verdict
 

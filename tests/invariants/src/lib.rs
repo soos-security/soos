@@ -4352,6 +4352,13 @@ mod build_loop_contract;
 #[cfg(all(test, unix))]
 mod crate_split_contract;
 
+/// `LockedHint` has exactly one writer, the screen locker: no soos component writes it, the
+/// deployment guide states the one-writer rule for lockers that set it themselves (Hyprland with
+/// hypridle) and the procedure for a hint stuck on `true` after an unlock (GitHub #706; ADR
+/// 2026-12-11 "`LockedHint` Belongs to the Screen Locker"; rows LKH1-LKH4).
+#[cfg(all(test, unix))]
+mod locked_hint_owner_contract;
+
 /// Per-service face scoping, fail-closed PAM kill switches, the alias family rule, the
 /// shadow password-lock refusal and the lost-mode latch (GitHub #486, security review
 /// 2026-11-10 batch 9; refs #512, #559, #560, #570, #579; spec
@@ -4415,3 +4422,8 @@ mod onnx_provenance_contract;
 /// (GitHub #752; rows LPR1-LPR6).
 #[cfg(all(test, unix))]
 mod legacy_push_sender_retirement_contract;
+
+/// Dedicated `org.soos.*` polkit actions and their packaging (GitHub #758, GUI-08 part B;
+/// rows GPA7-GPA12).
+#[cfg(all(test, unix))]
+mod polkit_actions_contract;

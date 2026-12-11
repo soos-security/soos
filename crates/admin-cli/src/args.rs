@@ -78,6 +78,32 @@ pub enum Commands {
     /// Lost mode: stop face authentication and presence unlock until an administrator
     /// clears it (security review 2026-11-10, PPHY-02 / GitHub #570).
     LostMode(LostModeArgs),
+
+    /// Turn face unlock (and presence, which needs it) on or off: removes or creates
+    /// /etc/soos/disabled (root only; GitHub #758).
+    Face(FeatureSwitchArgs),
+
+    /// Turn presence auto-unlock on or off: removes or creates its flag in /etc/soos
+    /// (root only; GitHub #758).
+    Presence(FeatureSwitchArgs),
+}
+
+/// Arguments for the `face` and `presence` commands (GitHub #758). There is deliberately no
+/// path option: the flags are the fixed files of `/etc/soos`.
+#[derive(Parser, Debug, Clone)]
+pub struct FeatureSwitchArgs {
+    /// Action to perform.
+    #[command(subcommand)]
+    pub action: SwitchAction,
+}
+
+/// `face` / `presence` actions.
+#[derive(Subcommand, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchAction {
+    /// Turn the feature on (removes its flag file).
+    Enable,
+    /// Turn the feature off (creates its flag file).
+    Disable,
 }
 
 /// Arguments for the `lost-mode` command (security review 2026-11-10, PPHY-02 / GitHub #570).

@@ -823,6 +823,24 @@ if [[ "${SOOS_SHARE_LINKED}" == false ]]; then
     rmdir "${SOOS_SHARE_DIR}" 2>/dev/null || true
 fi
 
+# 3c. Dedicated polkit actions (GitHub #758): only org.soos.policy, installed only with the /usr
+#     prefix, never removed through a symbolic link. In a staging tree the directories it
+#     emptied are removed too; on a live system the polkit package owns them.
+POLKIT_DIR="${DESTDIR}/usr/share/polkit-1"
+POLKIT_ACTIONS_DIR="${POLKIT_DIR}/actions"
+if [[ "${PREFIX}" != "/usr" ]]; then
+    :
+elif [[ -L "${POLKIT_DIR}" || -L "${POLKIT_ACTIONS_DIR}" ]]; then
+    warn "${POLKIT_ACTIONS_DIR} goes through a symbolic link: org.soos.policy left in place."
+elif [[ -f "${POLKIT_ACTIONS_DIR}/org.soos.policy" || -L "${POLKIT_ACTIONS_DIR}/org.soos.policy" ]]; then
+    rm -f "${POLKIT_ACTIONS_DIR}/org.soos.policy"
+    success "Removed the polkit actions ${POLKIT_ACTIONS_DIR}/org.soos.policy"
+    if [[ -n "${DESTDIR}" ]]; then
+        rmdir "${POLKIT_ACTIONS_DIR}" 2>/dev/null || true
+        rmdir "${POLKIT_DIR}" 2>/dev/null || true
+    fi
+fi
+
 for cand in "${PAM_CANDIDATES[@]}"; do
     if [[ -f "${cand}/pam_soos.so" ]]; then
         if [[ "${PAM_ROLLBACK_INCOMPLETE}" = true ]]; then

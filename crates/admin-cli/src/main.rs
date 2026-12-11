@@ -12,6 +12,7 @@ use std::path::PathBuf;
 
 use clap::{CommandFactory, FromArgMatches};
 use soos_admin_cli::args::NetworkLockAction;
+use soos_admin_cli::args::SwitchAction;
 use soos_admin_cli::args::{
     camera_list_sensor_preference_given, CameraAction, Cli, Commands, OutputFormat,
     DEFAULT_SOCKET_PATH,
@@ -21,6 +22,7 @@ use soos_admin_cli::camera::{
     collect_list_report, probe_report, resolve_list_settings, CameraEnvironment,
 };
 use soos_admin_cli::error::AdminCliError;
+use soos_admin_cli::feature_switch::{disable_feature, enable_feature, FeatureSwitch};
 use soos_admin_cli::ir_emitter::{
     check_ir_node, configure_ir_emitter, ensure_same_node, probe_ir_emitter, ConfigureRequest,
     IrEmitterEnv, WriteOutcome,
@@ -155,6 +157,10 @@ fn run() -> Result<(), AdminCliError> {
         Commands::NetworkLock(args) => run_network_lock(&args.action, cli.format)?,
 
         Commands::LostMode(args) => run_lost_mode(&args.action, cli.format)?,
+
+        Commands::Face(args) => run_feature_switch(FeatureSwitch::Face, args.action)?,
+
+        Commands::Presence(args) => run_feature_switch(FeatureSwitch::Presence, args.action)?,
 
         Commands::Pam(args) => match &args.action {
             soos_admin_cli::PamAction::Check { pam_dir, services } => {
@@ -435,6 +441,38 @@ fn run_lost_mode(
                     println!("[OK] Lost mode was not armed.");
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// `soos-admin face|presence enable|disable` (GitHub #758): the fixed flag of `/etc/soos`.
+fn run_feature_switch(switch: FeatureSwitch, action: SwitchAction) -> Result<(), AdminCliError> {
+    if !nix::unistd::geteuid().is_root() {
+        return Err(AdminCliError::FeatureSwitch(format!(
+            "changing {} needs root (use sudo)",
+            switch.flag_path().display()
+        )));
+    }
+    let etc_dir = std::path::Path::new(soos_admin_cli::feature_switch::SOOS_ETC_DIR);
+    let path = switch.flag_path();
+    match action {
+        SwitchAction::Disable => {
+            disable_feature(etc_dir, switch)?;
+            println!(
+                "[OK] {} turned off ({} present).",
+                switch.label(),
+                path.display()
+            );
+        }
+        SwitchAction::Enable => {
+            match enable_feature(etc_dir, switch)? {
+                FileAction::Removed => println!("[OK] Removed {}.", path.display()),
+                FileAction::Absent | FileAction::Written => {
+                    println!("[OK] {} was not present.", path.display());
+                }
+            }
+            println!("[OK] {} turned on.", switch.label());
         }
     }
     Ok(())

@@ -16,6 +16,9 @@
 //! - `lost-mode status|arm|clear`: the daemon's lost-mode latch (security review 2026-11-10,
 //!   PPHY-02 / GitHub #570); `status` is read-only for any user in group `soos`, `arm` and
 //!   `clear` need root
+//! - `face|presence enable|disable`: the two kill-switch flags of `/etc/soos` (see
+//!   [`feature_switch`]; GitHub #758); root only, run by `soos-gui` through `pkexec`
+//!   under the dedicated `org.soos.admin` polkit action
 
 #![forbid(unsafe_code)]
 
@@ -23,6 +26,7 @@ pub mod args;
 pub mod camera;
 pub mod daemon_config;
 pub mod error;
+pub mod feature_switch;
 pub mod gdm;
 pub mod ir_emitter;
 pub mod logs;
@@ -38,8 +42,9 @@ pub mod user;
 
 pub use args::{
     AddUserArgs, CameraAction, CameraArgs, CameraListArgs, CameraProbeArgs, Cli, Commands,
-    GdmAction, GdmArgs, LogsArgs, LostModeAction, LostModeArgs, NetworkLockAction, NetworkLockArgs,
-    OutputFormat, PamAction, PamArgs, StatusArgs, TestPamArgs,
+    FeatureSwitchArgs, GdmAction, GdmArgs, LogsArgs, LostModeAction, LostModeArgs,
+    NetworkLockAction, NetworkLockArgs, OutputFormat, PamAction, PamArgs, StatusArgs, SwitchAction,
+    TestPamArgs,
 };
 pub use camera::{CameraEnvironment, CameraListReport, CameraProbeReport};
 pub use error::AdminCliError;

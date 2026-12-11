@@ -66,6 +66,9 @@ for f in metadata.json extension.js stylesheet.css; do
 done
 install -d -m 0755 %{buildroot}%{_datadir}/soos/lockscreen
 install -m 0644 packaging/lockscreen/hyprlock-soos.conf %{buildroot}%{_datadir}/soos/lockscreen/hyprlock-soos.conf
+# Dedicated polkit actions for the pkexec dialogs of the soos binaries (GitHub #758).
+install -d -m 0755 %{buildroot}%{_datadir}/polkit-1/actions
+install -m 0644 packaging/polkit/org.soos.policy %{buildroot}%{_datadir}/polkit-1/actions/org.soos.policy
 
 # Install PAM module
 install -d -m 0755 %{buildroot}%{_libdir}/security
@@ -318,6 +321,7 @@ fi
 %dir %{_datadir}/soos
 %dir %{_datadir}/soos/lockscreen
 %{_datadir}/soos/lockscreen/hyprlock-soos.conf
+%{_datadir}/polkit-1/actions/org.soos.policy
 %{_libdir}/security/pam_soos.so
 %{_unitdir}/soos-daemon.service
 %{_unitdir}/soos-push-sender@.socket
