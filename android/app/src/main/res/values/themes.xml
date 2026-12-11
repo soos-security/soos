@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Window theme before Compose draws: brand pale background, brand blue system bars. -->
+<!-- Window theme of the pairing screen: brand pale background, brand blue system bars. -->
 <resources>
     <style name="Theme.Soos" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/soos_pale</item>

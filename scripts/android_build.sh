@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # =============================================================================
-# scripts/android_build.sh — Build and test the soos native Android app
+# scripts/android_build.sh — Build and test the soos Android app
 # =============================================================================
-# GitHub #382, ADR 2026-10-13 "Native Android App for `soos-remote` (Kotlin and
-# Jetpack Compose)". Needs a JDK 17 and the Android SDK (ANDROID_HOME); never
+# GitHub #735, ADR 2026-12-11 "Android App as a Trusted Web Activity Shell With
+# a One-QR Install". Needs a JDK 17 and the Android SDK (ANDROID_HOME); never
 # installs either. The Gradle distribution is the one pinned in
 # android/gradle/wrapper/gradle-wrapper.properties: it is downloaded over HTTPS
 # and refused unless its SHA-256 equals distributionSha256Sum. No gradlew and no
@@ -34,22 +34,19 @@ readonly CACHE="${SOOS_ANDROID_CACHE:-${HOME}/.cache/soos-android}"
 readonly TASKS=(assembleDebug testDebugUnitTest lintDebug)
 readonly BUILD_TOOLS_VERSION="35.0.0"
 readonly APK="${ANDROID_DIR}/app/build/outputs/apk/debug/app-debug.apk"
-# The only permissions the merged manifest may request: INTERNET, the
-# signature-level receiver permission androidx.core declares for the app itself,
-# the two install-time (normal) permissions androidx.biometric 1.1.0 declares as
-# a compile dependency of androidx.credentials 1.5.0 (owner decision 2026-10-15; the
-# app never calls androidx.biometric, and neither permission grants data access),
-# and the two permissions of the opt-in PC-offline heartbeat (owner decision
-# 2026-10-17, GitHub #359/#415): POST_NOTIFICATIONS (runtime prompt) and
-# RECEIVE_BOOT_COMPLETED (persisted job, no receiver). Pinned by
-# soos-invariants::android_heartbeat_contract.
+# The only permissions the merged manifest may request: the four of the
+# heartbeat (ACCESS_NETWORK_STATE for the validated-network check, INTERNET for
+# the probe, POST_NOTIFICATIONS for its runtime-prompted alerts,
+# RECEIVE_BOOT_COMPLETED for the persisted job; no receiver is declared) and the
+# signature-level receiver permission androidx.core declares for the app itself.
+# Any other permission, from a library included, fails the build. Pinned by
+# soos-invariants::android_twa_contract.
 readonly ALLOWED_PERMISSIONS=(
+    "android.permission.ACCESS_NETWORK_STATE"
     "android.permission.INTERNET"
-    "org.soos.remote.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
-    "android.permission.USE_BIOMETRIC"
-    "android.permission.USE_FINGERPRINT"
     "android.permission.POST_NOTIFICATIONS"
     "android.permission.RECEIVE_BOOT_COMPLETED"
+    "org.soos.remote.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
 )
 
 fail() {

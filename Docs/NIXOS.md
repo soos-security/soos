@@ -415,7 +415,7 @@ required for exit nodes and subnet routers (`services.tailscale.useRoutingFeatur
 
 A NixOS host has no Android SDK, and `scripts/android_build.sh` needs `ANDROID_HOME` with the
 platform and build-tools that `android/app/build.gradle.kts` pins (`compileSdk = 36`,
-`buildToolsVersion = "35.0.0"`, `minSdk = 34`, Java 17 source/target). `devShells.android`
+`buildToolsVersion = "35.0.0"`, `minSdk = 29`, Java 17 source/target). `devShells.android`
 provides exactly that:
 
 - `androidenv.composeAndroidPackages` with `platformVersions = [ "36" ]` and
