@@ -1,4 +1,4 @@
-# Walkthrough 319 — A daemon pause from soos-gui no longer outlives the window silently
+# Walkthrough 320 — A daemon pause from soos-gui no longer outlives the window silently
 
 - **Date**: 2026-12-10
 - **Issue**: GitHub #550 (review finding GUI-05, tracking #477; no backlog id) — **Branch**: `fix/gui-daemon-pause-lifetime`
@@ -55,10 +55,10 @@ worktree in the shared target and on an unused shared test constant in the new s
 `common::SETTLE_TIMEOUT`); after touching the `soos-vision` and `soos-gui` sources, workspace clippy is clean and the
 18 tests of `daemon_pause_lifetime_tests` pass (all 387 `soos-gui` tests passed earlier in the iteration).
 
-## 5. Review follow-up (rebased onto `main`, renumbered from 315 to 319)
+## 5. Review follow-up (rebased onto `main`, renumbered from 315 to 320)
 
-The branch was rebased onto `origin/main`; walkthrough 315 was taken on `main` meanwhile, so this walkthrough is now
-319 (matrix component header, GDP6 and the ADR follow). The candid review approved the change with two minor findings
+The branch was rebased onto `origin/main`; walkthroughs 315 to 319 were taken on `main` meanwhile, so this walkthrough is now
+320 (matrix component header, GDP6 and the ADR follow). The candid review approved the change with two minor findings
 in `crates/gui/src/daemon_pause.rs`, both fixed with tests first (GDP7):
 
 - **Question left open for a pause that no longer holds.** `record()` changed `paused_by_session` but not the phase:
@@ -78,3 +78,6 @@ in `crates/gui/src/daemon_pause.rs`, both fixed with tests first (GDP7):
 
 The six new guard tests failed against the previous state machine (with an empty `observe_daemon` stub so the suite
 compiles) and pass with the fix.
+
+After the rebase, `cargo fmt --all -- --check`, `cargo clippy --locked -p soos-gui --all-targets --all-features -- -D
+warnings`, every `soos-gui` test and the 1150 `soos-invariants` tests pass; the full workspace gate runs in CI.
