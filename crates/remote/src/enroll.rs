@@ -17,7 +17,8 @@ use zeroize::Zeroizing;
 use crate::auth::{RandomError, RandomSource};
 use crate::credentials::{read_owned_file, write_atomic, StoreError};
 use crate::{
-    ENROLL_CODE_ALPHABET, ENROLL_CODE_FILE_NAME, ENROLL_CODE_LEN, MAX_ENROLL_CODE_FILE_BYTES,
+    ENROLL_CODE_ALPHABET, ENROLL_CODE_FILE_NAME, ENROLL_CODE_LEN, ENROLL_CODE_TTL_S,
+    MAX_ENROLL_CODE_FILE_BYTES,
 };
 
 /// Longest raw input accepted by [`normalized_code_hash`].
@@ -191,6 +192,40 @@ pub fn write_code_file(
         random,
     )
     .map_err(|_| EnrollError::Io)
+}
+
+/// Issues a fresh code: generates it, then writes its hash with the expiry
+/// `now_unix_s + ENROLL_CODE_TTL_S` (saturating) to `<socket_dir>/ENROLL_CODE_FILE_NAME`
+/// through [`write_code_file`]. The one issuance path of `soos-remote enroll-code` and
+/// `soos-remote phone` (GitHub #735 PR 3): same generator, file, mode and expiry. Nothing is
+/// written when the generator fails.
+///
+/// # Errors
+///
+/// [`IssueCodeError`].
+pub fn issue_code(
+    socket_dir: &Path,
+    now_unix_s: u64,
+    random: &RandomSource,
+) -> Result<EnrollCode, IssueCodeError> {
+    let code = EnrollCode::generate(random).map_err(|_| IssueCodeError::Random)?;
+    let file = CodeFile {
+        code_hash: code.hash(),
+        expires_unix_s: now_unix_s.saturating_add(ENROLL_CODE_TTL_S),
+    };
+    write_code_file(socket_dir, &file, random).map_err(|_| IssueCodeError::Write)?;
+    Ok(code)
+}
+
+/// [`issue_code`] failure; value-free texts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum IssueCodeError {
+    /// The CSPRNG failed.
+    #[error("enrollment code not generated")]
+    Random,
+    /// The code file could not be written.
+    #[error("enrollment code not written")]
+    Write,
 }
 
 /// Reads the code file with the store's rules (regular file, owner `uid`, `mode & 0o077 ==
