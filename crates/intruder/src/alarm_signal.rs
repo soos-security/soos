@@ -4,15 +4,12 @@
 //!
 //! The file carries wall-clock times (QML has no monotonic clock) and an explicit expiry, so
 //! every reader applies one rule ([`AlarmSignal::is_live`]). Std fs only.
-//!
-//! TDD Red stub (Phase 2): the declarations of §2.2 with deliberately incomplete bodies; the
-//! developer phase implements them.
 
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::state_file::StateFileError;
+use crate::state_file::{write_atomic_owned, Durability, StateFileError};
 use crate::ALARM_DURATION_S;
 
 // The constant lines below keep exactly these shapes: `tests/invariants` reads them as text.
@@ -42,22 +39,19 @@ impl AlarmSignal {
     /// A ringing signal: `until = started.saturating_add(ALARM_SIGNAL_TTL_MS)`.
     #[must_use]
     pub fn ringing(started_unix_ms: u64) -> Self {
-        // TDD Red stub: wrong on purpose.
-        let _ = started_unix_ms;
         Self {
-            v: 0,
-            ringing: false,
-            started_unix_ms: 0,
-            until_unix_ms: 0,
+            v: ALARM_SIGNAL_VERSION,
+            ringing: true,
+            started_unix_ms,
+            until_unix_ms: started_unix_ms.saturating_add(ALARM_SIGNAL_TTL_MS),
         }
     }
 
     /// Not ringing, times `0`.
     #[must_use]
     pub fn idle() -> Self {
-        // TDD Red stub: wrong on purpose.
         Self {
-            v: 0,
+            v: ALARM_SIGNAL_VERSION,
             ringing: false,
             started_unix_ms: 0,
             until_unix_ms: 0,
@@ -65,27 +59,32 @@ impl AlarmSignal {
     }
 
     /// The reader rule (pure): `v == 1`, `ringing`, and
-    /// `started - ALARM_SIGNAL_SKEW_MS <= now < until`.
+    /// `started - ALARM_SIGNAL_SKEW_MS <= now < min(until, started + ALARM_SIGNAL_TTL_MS)`.
+    /// The cap at `started + ALARM_SIGNAL_TTL_MS` bounds a forged expiry (auditor constraint
+    /// C17): a same-uid forged file shows for at most 35 s per write.
     #[must_use]
     pub fn is_live(&self, now_unix_ms: u64) -> bool {
-        // TDD Red stub.
-        let _ = now_unix_ms;
-        false
+        self.v == ALARM_SIGNAL_VERSION
+            && self.ringing
+            && self.started_unix_ms.saturating_sub(ALARM_SIGNAL_SKEW_MS) <= now_unix_ms
+            && now_unix_ms < self.until_unix_ms
+            && now_unix_ms < self.started_unix_ms.saturating_add(ALARM_SIGNAL_TTL_MS)
     }
 }
 
 /// Pure: parses at most `MAX_ALARM_SIGNAL_BYTES`; `None` on any error.
 #[must_use]
 pub fn parse_alarm_signal(bytes: &[u8]) -> Option<AlarmSignal> {
-    // TDD Red stub.
-    let _ = bytes;
-    None
+    if bytes.len() > MAX_ALARM_SIGNAL_BYTES {
+        return None;
+    }
+    serde_json::from_slice(bytes).ok()
 }
 
 /// Writes `dir/ALARM_SIGNAL_FILE_NAME` with the same safety as `write_state` (directory owned
-/// by `uid` and not group- or other-writable; temp file `O_EXCL | O_NOFOLLOW` mode 0600; a
-/// rename over the path, which replaces a planted symlink and never follows it; the temp file
-/// removed on error), without any fsync (runtime tmpfs).
+/// by `uid` and not group- or other-writable, re-checked on every write; temp file
+/// `O_EXCL | O_NOFOLLOW` mode 0600; a rename over the path, which replaces a planted symlink
+/// and never follows it; the temp file removed on error), without any fsync (runtime tmpfs).
 ///
 /// # Errors
 /// [`StateFileError::UnsafeDir`], [`StateFileError::Io`].
@@ -94,7 +93,12 @@ pub fn write_alarm_signal(
     uid: u32,
     signal: &AlarmSignal,
 ) -> Result<(), StateFileError> {
-    // TDD Red stub.
-    let _ = (dir, uid, signal);
-    Err(StateFileError::Io)
+    let bytes = serde_json::to_vec(signal).map_err(|_| StateFileError::Io)?;
+    write_atomic_owned(
+        dir,
+        ALARM_SIGNAL_FILE_NAME,
+        uid,
+        &bytes,
+        Durability::Volatile,
+    )
 }
