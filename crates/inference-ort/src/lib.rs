@@ -10,6 +10,7 @@
 //! - Model-aware face embedding extraction with L2-normalized embeddings (`embedding`): the
 //!   shipped model is OpenCV Zoo SFace 2021dec (`sface_2021dec`, NCHW RGB raw input, 128-D)
 //! - MiniFASNetV2 presentation attack detection (`pad`)
+//! - Owner and mode check of the deployed model store for root processes (`store_owner`)
 //! - Hardware-free deterministic simulation mocks (`mock`)
 //! - In-place wiping of ORT-owned output tensors (`outputs`)
 //! - Fail-closed CPU execution provider start-up check of the linked ONNX Runtime (`runtime`)
@@ -28,6 +29,7 @@ pub mod pad;
 pub mod pinned;
 pub mod registry;
 pub mod runtime;
+pub mod store_owner;
 
 pub use detector::{
     letterbox_pad, letterbox_pad_into, nms, unproject, BoundingBox, FaceDetection, FaceDetector,

@@ -4397,3 +4397,9 @@ mod build_perf_contract;
 /// `soos-policy` parser (GitHub #525, ENRL-02; ADR 2026-12-11; matrix ETH21-ETH23).
 #[cfg(test)]
 mod enroll_thresholds_contract;
+
+/// Root-owned, read-only model store: `ReadOnlyPaths=/var/lib/soos/models` in the daemon unit,
+/// the euid-0 owner and mode check in every model loader, docs and ADR (GitHub #555 INFR-03;
+/// rows MDH8-MDH10).
+#[cfg(all(test, unix))]
+mod model_store_contract;

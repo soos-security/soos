@@ -3938,3 +3938,20 @@ The owner accepted both ADRs and every recommended answer Q1–Q7 on 2026-12-10 
 | ETH21 | The parser lives in `soos-policy` and performs no I/O | `tests/invariants/src/enroll_thresholds_contract.rs` (`test_eth_policy_owns_the_threshold_parser`) | ✅ Verified |
 | ETH22 | `soos-daemon` and `soos-enroll` use the shared parser; the CLI parses no TOML itself | `tests/invariants/src/enroll_thresholds_contract.rs` (`test_eth_daemon_and_cli_share_the_parser`) | ✅ Verified |
 | ETH23 | ADR, `Docs/DAEMON.md`, `Docs/ENROLLMENT_CLI.md` and `Docs/POLICY_CRATE.md` record the rule | `tests/invariants/src/enroll_thresholds_contract.rs` (`test_eth_decision_and_docs_are_recorded`) | ✅ Verified |
+
+## Component: `model-store` (security review 2026-11-10, GitHub #555 INFR-03, batch 16 #493; branch `fix/model-attestation-anchor`, walkthrough 336)
+
+Owner decisions of 2026-12-10 Q1-Q4: owner and mode check of the model store under euid 0 (fail closed), `ReadOnlyPaths=/var/lib/soos/models` with `ReadWritePaths=` unchanged, documentation corrected. ADR 2026-12-11 "Root-Owned Read-Only Model Store".
+
+| ID | Criterion | Evidence | Status |
+|---|---|---|---|
+| MDH1 | A store whose directory, manifest and model files are owned by the required UID and neither group- nor world-writable is accepted | `soos-inference-ort::model_store_owner_tests::test_mdh1_owned_store_without_group_or_world_write_is_accepted` | ✅ Verified |
+| MDH2 | A store owned by another UID is `ModelStoreNotTrusted` | `soos-inference-ort::model_store_owner_tests::test_mdh2_store_owned_by_another_uid_is_refused` | ✅ Verified |
+| MDH3 | A group- or world-writable directory, manifest or model file is refused | `soos-inference-ort::model_store_owner_tests::test_mdh3_group_or_world_writable_entries_are_refused` | ✅ Verified |
+| MDH4 | A symbolic link in place of the directory, the manifest or a model file is refused | `soos-inference-ort::model_store_owner_tests::test_mdh4_symlinked_entries_are_refused` | ✅ Verified |
+| MDH5 | A model file listed by the manifest but missing is refused without a panic | `soos-inference-ort::model_store_owner_tests::test_mdh5_missing_model_file_is_refused` | ✅ Verified |
+| MDH6 | Only euid 0 requires a root-owned store; any other euid skips the check | `soos-inference-ort::model_store_owner_tests::test_mdh6_only_euid_zero_requires_a_root_owned_store` | ✅ Verified |
+| MDH7 | An absolute, `..` or nested manifest `filename` is refused by the owner check itself | `soos-inference-ort::model_store_owner_tests::test_mdh7_non_plain_filename_is_refused` | ✅ Verified |
+| MDH8 | `soos-daemon.service` sets `ReadOnlyPaths=/var/lib/soos/models` once, keeps `ReadWritePaths=/var/lib/soos /run/soos` and starts only when the models manifest exists | `soos-invariants::model_store_contract::test_mdh8_daemon_unit_mounts_the_models_directory_read_only` | ✅ Verified |
+| MDH9 | `soos-daemon`, `soos-enroll` and `soos-gui` call `verify_store_owner_for_euid(geteuid())` after `verify_pinned()` and before `verify_integrity()` | `soos-invariants::model_store_contract::test_mdh9_model_loaders_check_the_store_owner_before_reading_models` | ✅ Verified |
+| MDH10 | `Docs/INFERENCE_ORT_CRATE.md` drops the overstated tamper claim and documents the check and the read-only mount; ADR and walkthrough 336 exist | `soos-invariants::model_store_contract::test_mdh10_docs_adr_walkthrough` | ✅ Verified |
