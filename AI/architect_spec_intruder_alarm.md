@@ -908,182 +908,462 @@ Existing contracts migrated in 1b (F5):
 
 ---
 
-## Part 1c — Phone arm and disarm, and the card
+## Part 1c — Phone arm and disarm, the card, and the 1b review follow-ups (revision 4)
+
+Base: `main` with 1a (#744) and 1b (#745) merged (walkthroughs 315 and 316). Branch
+`feat/intruder-alarm-phone`. Everything below is checked against the code that 1b shipped.
 
 ### 1c.1 Scope
 
-`crates/remote/src/{challenge.rs, routes.rs, lib.rs, server.rs (dispatch), server/intruder_handlers.rs, audit.rs}`,
-`assets/{index.html, app.js, style.css}`, tests, docs. No new crate.
+| File | Change |
+|---|---|
+| `crates/remote/src/intruder.rs` | the serialized phone API (§1c.2), the transition lock, the trigger fix F-2 (§1c.6), the deletion audit F-3 |
+| `crates/remote/src/server/intruder_handlers.rs` | the arm, disarm-options and disarm handlers (the status handler is already there) |
+| `crates/remote/src/server.rs` | dispatch lines only, plus one `AuditGate` for `intruder_alarm_refused` |
+| `crates/remote/src/routes.rs` | `Route::{IntruderArm, IntruderDisarmOptions, IntruderDisarm}`, the three path constants (they live here next to `RING_*_PATH` and `LOST_MODE_*`; `INTRUDER_PATH` stays in `lib.rs` where 1b put it), `post_route`, `accepts_body` (§1c.4), `check_intruder_arm_csrf` |
+| `crates/remote/src/lib.rs` | `ACTION_INTRUDER_ARM = "intruder-arm"`, `ACTION_INTRUDER_DISARM_OPTIONS = "intruder-disarm-options"`, `ACTION_INTRUDER_DISARM = "intruder-disarm"` (next to the ring actions), `MAX_PENDING_FUNNEL_INTRUDER_CHALLENGES = MAX_PENDING_CHALLENGES * MAX_WEB_SESSIONS`, `INTRUDER_ROUTE_LOCK_WAIT_MS = 11_000` (R4b-2) |
+| `crates/remote/src/challenge.rs` | `ChallengePurpose::IntruderDisarm`, three explicit `pool_of` arms, an explicit cap arm, the store-size doc formula (§1c.3) |
+| `crates/remote/src/audit.rs` | the attributed phone lines, the refusal line, the `source=file` line (§1c.5) |
+| `crates/remote/assets/{index.html, app.js, style.css}` | the card (§1c.7) |
+| `scripts/setup.sh` | F-1 (§1c.6) |
+| `tests/invariants/src/setup_deps_contract.rs`, `tests/fixtures/setup/` | F-1 tests and fixtures (additive) |
+| `crates/remote/tests/common/intruder.rs` | the opt-in `refuse_while_busy` flag of the ring double (F-2; the default keeps every 1b test unchanged) |
 
-Constants (`lib.rs`):
-- `ACTION_INTRUDER_ARM = "intruder-arm"`, `ACTION_INTRUDER_DISARM_OPTIONS = "intruder-disarm-options"`,
-  `ACTION_INTRUDER_DISARM = "intruder-disarm"`;
-- `INTRUDER_ARM_PATH = "/api/intruder-alarm/arm"`,
-  `INTRUDER_DISARM_OPTIONS_PATH = "/api/auth/intruder-alarm/disarm/options"`,
-  `INTRUDER_DISARM_PATH = "/api/intruder-alarm/disarm"`;
-- `MAX_PENDING_FUNNEL_INTRUDER_CHALLENGES = MAX_PENDING_CHALLENGES * MAX_WEB_SESSIONS`.
+Path constants (`routes.rs`):
+- `INTRUDER_ARM_PATH = "/api/intruder-alarm/arm"`
+- `INTRUDER_DISARM_OPTIONS_PATH = "/api/auth/intruder-alarm/disarm/options"`
+- `INTRUDER_DISARM_PATH = "/api/intruder-alarm/disarm"`
 
-### 1c.2 `POST /api/intruder-alarm/arm` (no passkey)
+### 1c.2 The serialized phone API of `IntruderRuntime` (route/engine race)
 
-Gate order:
-1. `check_intruder_arm_csrf`: a pure public helper mirroring `check_ring_csrf` (action header
-   required; Origin optional, same host when present).
-2. The caller is already authenticated before routing.
-3. Enabled, else `403 intruder_alarm_disabled`.
-4. Any body → `400 bad_request`.
-5. `write_state(true, Phone)`, then `Arm`.
+Problem: 1b made the state file authoritative. Each tick reads it and steps `Arm`/`Disarm`, and it
+audits when `armed()` flips. If a route wrote the file and then stepped the machine, a tick in
+between would see the change first. It would audit a line without a credential, stop the ring, and
+the route would answer `already_disarmed` without `stopped`.
+
+Rule: one async **transition lock** serializes every state change.
+- New field `transition: tokio::sync::Mutex<()>` in `IntruderRuntime`.
+- `on_tick` and `on_attempt` hold it for their whole body (read, step, apply, trigger,
+  `detect_ring_end`).
+- The phone API holds it across read, decide, write, step and apply.
+- Lock order is always `transition` → `ring.start_lock()`, never the reverse.
+- Since the route's write and step happen under the lock, the next tick finds file and machine in
+  agreement. **The engine therefore never audits a transition made by a route.**
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PhoneArmOutcome {
+    Armed,
+    AlreadyArmed,
+    Disarmed { stopped: bool, restored: bool },
+    AlreadyDisarmed,
+    /// write_state failed; machine and file unchanged.
+    NotSaved,
+    /// No state path, or the transition lock was not obtained within INTRUDER_ROUTE_LOCK_WAIT_MS.
+    Unavailable,
+}
+
+impl IntruderRuntime {
+    /// Serialized with the engine; `now_us` from the server clock.
+    pub(crate) async fn set_armed_from_phone(&self, armed: bool, now_us: u64) -> PhoneArmOutcome;
+}
+```
+
+Steps:
+1. `timeout(INTRUDER_ROUTE_LOCK_WAIT_MS, transition.lock())`, with `INTRUDER_ROUTE_LOCK_WAIT_MS` =
+   11 000 ms. On timeout → `Unavailable`.
+   - The engine holds the lock for at most: one logind read (about 1.5 s), plus a `stop_and_wait`
+     (≤ `STOP_DEADLINE_MS` = 2.5 s), plus one real ring start (bounded at
+     `START_DEADLINE_MS + STOP_DEADLINE_MS + 500`, up to about 6 s, `supervisor.rs:981`). That is
+     about 10 s, so 11 s covers the worst case.
+   - A phone **disarm** that still times out has already consumed its passkey assertion. It answers
+     `503 unavailable`, and nothing changes: the alarm stays armed (fail-safe). The owner retries
+     with a new assertion. This is documented in the card feedback for `unavailable` and in the
+     REMOTE_COMPANION section "Intruder alarm".
+2. No `state_path` → `Unavailable`.
+3. Re-read the state file **under the lock** (R4b-4), the same `read_armed` as the tick, before
+   deciding. A change made by the GUI or by hand since the last tick is stepped first: `Arm` or
+   `Disarm` with its usual engine audit line `source=pc|phone|file`. Then decide from the machine
+   **before** the write.
+   - Asking to arm while `machine.armed()` → `AlreadyArmed`, nothing written.
+   - Asking to disarm while not armed → `AlreadyDisarmed`, nothing written. An unreadable file stays
+     unreadable; the card already shows it, and an arm repairs it.
+4. `write_state(path, uid, armed, ArmSource::Phone, now_ms)` in `tokio::task::spawn_blocking`.
+   It is blocking (fsync, directory checks). `Err`, or a join error → `NotSaved`, and the machine is
+   not stepped.
+5. Step `Arm { now_us, mono_ms }` or `Disarm`. The kill switch is already tracked in the machine, so
+   an arm under the kill switch is inert (Q7).
+6. Apply the actions. For `StopRing(Disarmed)` the phone path **waits**:
+   - under `start_lock`, if `owner == Intruder` and the phase is not `Idle`, run
+     `stop_and_wait(control)` on the blocking pool (bounded by `STOP_DEADLINE_MS`; its `bool` is
+     `restored`), then `clear_owner_if(Intruder)`;
+   - feed `RingEnded` as `detect_ring_end` would;
+   - `stopped = true` iff a stop was asked;
+   - `restored = true` when nothing was stopped.
+7. The audit line comes from the route (§1c.5), not from the engine.
+
+The engine's own `apply` keeps the non-waiting `stop_owned` (1b behaviour unchanged).
+
+### 1c.3 Challenge purpose and pools
+
+`ChallengePurpose::IntruderDisarm`: "Disarming of the intruder alarm (GitHub #743); its own pools,
+never an unlock." `pool_of` gets explicit arms, mirroring `Ring`:
+- `(Tailnet, IntruderDisarm, Tailnet(caller))` → `Pool::Caller`: added to the existing
+  `Unlock | CameraView | Ring | LostMode` arm;
+- `(Tailnet, IntruderDisarm, None)` → `Pool::Authenticated`;
+- `(Funnel, IntruderDisarm, WebSession(hash))` → `Pool::PerSession`: added to the
+  `Unlock | Ring` arm.
+
+In `issue()`, the per-session total is matched explicitly:
+
+```rust
+let total = match purpose {
+    ChallengePurpose::Ring => MAX_PENDING_FUNNEL_RING_CHALLENGES,
+    ChallengePurpose::IntruderDisarm => MAX_PENDING_FUNNEL_INTRUDER_CHALLENGES,
+    _ => MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES,
+};
+```
+
+The store-size doc comment (`challenge.rs:140`) becomes:
+`8 × MAX_PENDING_CHALLENGES + 5 × MAX_PENDING_TAILNET_CHALLENGES + 3 × MAX_PENDING_CHALLENGES ×
+MAX_WEB_SESSIONS + MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES`, with "intruder disarm" added to each
+pool list.
+
+### 1c.4 Routes
+
+HTTP-layer facts (1b code):
+- A body on a route outside `accepts_body` is refused **before routing**: `413`, or `400` when
+  `Transfer-Encoding` is present (`http.rs:200`, `body_refusal_status`).
+- `post_route` gives `405` with `Allow: POST` for other methods.
+- Funnel callers without a session get `403 login_required` before routing, except on public routes.
+  None of the new routes is public.
+
+`accepts_body` gains `INTRUDER_DISARM_PATH` (POST only): nine routes become **ten**, and its doc
+comment is updated. The arm and options routes stay out of it. `post_route` gains the three paths.
+
+**`POST /api/intruder-alarm/arm`** (no passkey; D5, Q7):
+1. `check_intruder_arm_csrf(head, normalized_host, ACTION_INTRUDER_ARM)`: a pure public helper that
+   mirrors `check_ring_csrf` (action header required; Origin optional, same host when present). The
+   caller is already authenticated.
+2. `config.intruder.enabled`, else `403 intruder_alarm_disabled`.
+3. Runtime present, else `503 unavailable`.
+4. `set_armed_from_phone(true, now)`:
+   - `Armed` → `200 armed`;
+   - `AlreadyArmed` → `200 already_armed`;
+   - `NotSaved` → `503 state_not_saved`;
+   - `Unavailable` → `503 unavailable`.
+
+The kill switch is not a refusal. A body is impossible here (it gets `413` from the HTTP layer).
+
+**`POST /api/auth/intruder-alarm/disarm/options`**:
+1. `check_auth_csrf` (Origin required, `ACTION_INTRUDER_DISARM_OPTIONS`)
+2. enabled (`403 intruder_alarm_disabled`)
+3. runtime present (`503 unavailable`)
+4. `rp_host_gate`
+5. `issue_options(unlock_key, class, IntruderDisarm, unlock_binding, Registered)`
+
+There is no kill-switch refusal.
+
+**`POST /api/intruder-alarm/disarm`**. Gate order, mirroring `ring_start` (`ring_handlers.rs`):
+1. CSRF (Origin required, `ACTION_INTRUDER_DISARM`)
+2. enabled
+3. runtime present (`503 unavailable`, nothing consumed)
+4. `rp_id` set (`403 passkeys_not_configured`)
+5. body present (`403 passkey_required`)
+6. `rp_host_gate`
+7. `locked_out(unlock_key)` → `429 rate_limited` (+ refused audit)
+8. `read_request_body`: a refusal counted by the HTTP helper records a failure, as on the ring path
+9. strict decode `{ "assertion": AssertionBody }` (`deny_unknown_fields`); malformed JSON or an
+   undecodable assertion → `shared.fail(key)` and `400 bad_request` (**counted**, like the ring:
+   `ring_handlers.rs:203-229`)
+10. `check_assertion(.., IntruderDisarm, ..)` with user verification; `Rejected` → `record_failure`
+    and `403 passkey_rejected`; a store error → `store_error_response`
+11. `persist_counter`
+12. `set_armed_from_phone(false, now)`
 
 Answers:
-- `200 armed`, or `200 already_armed`;
-- `503 state_not_saved`: memory is unchanged;
-- `503 unavailable`: no runtime.
+- `200 disarmed`;
+- `200 {"result":"disarmed","stopped":true}` when a ring was stopped, with `"restored": false` added
+  when `stop_and_wait` did not see the previous volume back;
+- `200 already_disarmed` (the assertion is consumed);
+- `503 state_not_saved` and `503 unavailable` (the assertion is consumed, nothing changed; a retry
+  needs a new assertion).
 
-The kill switch is **not** a refusal (Q7). The answer is `200 armed`, and the status then says
-`watching: false, reason: "kill_switch"`. Audit `intruder alarm armed source=phone path=…`.
+Steps 1–7 consume nothing and count nothing. Steps 8–10 count a failure where stated. The kill switch
+never refuses a disarm.
 
-### 1c.3 Disarm (passkey, purpose `IntruderDisarm`)
+### 1c.5 Audit lines (attributed through `emit_attributed` / `emit_path`)
 
-`ChallengePurpose::IntruderDisarm` gets pools `(Tailnet, IntruderDisarm)` (caller-bound) and
-`(Funnel, IntruderDisarm)` (per web session, at most `MAX_PENDING_FUNNEL_INTRUDER_CHALLENGES`),
-mirroring `Ring` exactly.
+| Function | Fields | Text | Emitted by |
+|---|---|---|---|
+| `intruder_alarm_armed_by_phone(path)` | `PATH_ONLY` | `intruder alarm armed source=phone path=tailnet\|funnel` | arm route on `Armed` |
+| `intruder_alarm_disarmed_by_phone(path, credential_hash)` | `ATTRIBUTED` | `intruder alarm disarmed source=phone path=… credential=<8 hex>` | disarm route on `Disarmed` |
+| `intruder_alarm_disarm_refused(path)` | `PATH_ONLY`, WARN | `intruder alarm disarm refused path=…` | disarm route on 429, a counted malformed body or assertion, and `passkey_rejected`. Rate-gated by a new `AuditGate` (`INTRUDER_REFUSED_AUDIT_MIN_INTERVAL_MS`). This is the `intruder_alarm_refused` of §1b.10, renamed; nothing else emits it. |
+| `intruder_alarm_disarmed_by_file()` | none, INFO | `intruder alarm disarmed source=file` | engine, F-3 (§1c.6) |
 
-Options route:
-1. `check_auth_csrf` (Origin required)
-2. enabled
-3. `rp_host_gate`
-4. `issue_options(unlock_key, class, IntruderDisarm, unlock_binding, Registered)`
+- No line for `already_*`, `NotSaved`, CSRF, disabled or `unavailable`.
+- The existing field-less `intruder alarm armed|disarmed source=pc|phone` lines stay. The engine
+  emits them when it sees a file change it did not make (the GUI, or a file written by hand with
+  `"by":"phone"`).
+- The `credential` field is the 8-hex fingerprint, like the ring and lost-mode lines. There is never
+  an account or a path.
 
-There is no kill-switch refusal on the options route.
+### 1c.6 Follow-ups from the 1b candid review (revised)
 
-Disarm route:
-1. CSRF (Origin required)
-2. enabled
-3. `rp_id` set
-4. body present
-5. host
-6. `locked_out(unlock_key)` → `429 rate_limited`
-7. bounded body
-8. strict decode `{ "assertion": … }` (`deny_unknown_fields`)
-9. `check_assertion(.., IntruderDisarm, ..)` with user verification; `Rejected` → `record_failure`
-   and `403 passkey_rejected`
-10. persist the counter
-11. `write_state(false, Phone)` → `Disarm` (stops a ring)
+**F-1. `scripts/setup.sh` carries the alarm keys without breaking the start.**
+- `CARRIED_KEYS` gains `intruder_alarm` and `intruder_alarm_threshold`, after the existing ones.
+- Strict grammar: `intruder_alarm` is `true` or `false`; `intruder_alarm_threshold` is `[1-9]` or
+  `10`. A value outside the grammar is dropped with the existing "not carried over" note.
+- Prerequisite rule (new, F2 of the evaluation): at render time, `intruder_alarm = true` is written
+  only when `FEATURE_VALUE[ring]` and `FEATURE_VALUE[password_alerts]` both resolve to `true`.
+  Otherwise setup writes `intruder_alarm = false`. Only when the carried value was `true` (R4b-5)
+  does the plan gain the line `intruder_alarm: off (needs ring and password_alerts)`, in the
+  existing "needs …" style of `FEATURE_PREREQS` notes. A carried `false` is written silently.
+- The threshold is carried as is: it is valid with the feature off.
+- Setup never adds either key and never turns the alarm on. Setup's own template gets the two
+  commented keys.
+- Tests (additive; SRD6 and the fixture list at `setup_deps_contract.rs:3210` gain entries only):
+  - SRD-IA1: a user file with `ring = true`, `password_alerts = true`, `intruder_alarm = true`,
+    `intruder_alarm_threshold = 4` renders byte-equal to the new fixture
+    `tests/fixtures/setup/remote_carried_intruder.toml`.
+  - SRD-IA2: the same file run with `--ring off` → `intruder_alarm = false`, the plan note present,
+    byte-equal to `remote_carried_intruder_off.toml`.
+  - SRD-IA3: `--password-alerts off` → the same off render and note.
+  - SRD-IA2 and SRD-IA3 also run with a carried `intruder_alarm = false`: the same render, and the
+    note is **absent** (R4b-5).
+  - SRD-IA4: `intruder_alarm = "yes"` and `intruder_alarm_threshold = 11` → dropped with the
+    "not carried over" note; absent stays absent.
+  - `crates/remote/tests/setup_render_tests.rs` gains `test_srd_ia_carried_renders_parse`: both
+    fixtures pass `parse_config`. The first gives `intruder.enabled` and threshold 4; the second
+    gives `intruder.enabled == false`, so no exit 78.
+  - The setup invariants need `/bin/bash` and run in CI (absent on the owner's NixOS host).
 
-Answers:
-- `200 disarmed` (`{"result":"disarmed","stopped":true}` when a ring stopped), `200 already_disarmed`;
-- `503 state_not_saved`.
+**F-2. Our own alarm ring still stopping never yields a false "could not ring".** Machine facts:
+after a fire, `count = 0` and the phase is `Triggered`. `RingEnded` re-arms only from `Ringing`. So
+a trigger must always end in `RingStarted` or `RingStartFailed`, **never skipped** (a skip would
+leave the machine `Triggered`, ignoring every failure). New trigger logic under `start_lock`,
+replacing `ours_still_playing`:
+- `busy = control.phase() != Idle`.
+- When busy, whatever the owner:
+  - if `owner == Find`: `abort_watcher()` and audit `preempted find ring` after the wait;
+  - `stop_and_wait(control)` on the blocking pool (≤ `STOP_DEADLINE_MS`; the same call as the find
+    pre-emption; for our own `Stopping` ring it only waits);
+  - then, when `owner` is `Some(o)`, `clear_owner_if(o)` (`clear_owner_if` takes a `RingOwner`,
+    `ring.rs:105`; R4b-3).
+- Then the kill switch check, then `set_owner(Intruder)` and `start`.
+- `Ok` → `RingStarted`.
+- `Err` → `clear_owner_if(Intruder)` and `start_failed` (audit and silent push). This is now only
+  reached when the ring is genuinely unavailable, or when our old ring did not stop within 2.5 s
+  (truthful: the new alarm could not start).
 
-Failures before step 9 consume nothing. Audit: `… disarmed source=phone path=… credential=<hash>`.
+Test double: `AlarmControl` gains `refuse_while_busy: AtomicBool` (default `false`, so every 1b test
+is unchanged). When set, `start` returns `Err(RingError::Busy)` while the phase is not `Idle`, like
+the real supervisor (`supervisor.rs:969`).
 
-### 1c.4 Phone card (fixed English strings only; no `innerHTML`)
+Engine test (paused Tokio time does not move the blocking-pool wait, so a helper thread flips the
+phase in real time, bounded):
+- threshold 1, armed, locked, `refuse_while_busy`, and **`idle_on_stop = false`** (R4b-3).
+  Otherwise the double's `stop` sets `Idle` at once and the wait is never exercised;
+- the double holds `Stopping` with owner `Intruder`;
+- a helper thread sets `Idle` after 50 ms real time;
+- one lock-screen failure.
 
-Section `card intruder`, after "Find my PC", shown iff `enabled`.
+Assert:
+- a second `start` with volume 100;
+- the machine reaches `Ringing`;
+- no `intruder alarm ring failed` line;
+- no silent push count.
+
+Variant: the phase never goes `Idle`. After `STOP_DEADLINE_MS` (2.5 s real time, the one bounded
+real-time test), assert the start fails, one `ring failed` line, a silent push, and the machine back
+to `Watching` (it is never stuck `Triggered`).
+
+**F-3. Disarm by deletion or corruption of the state file is audited.**
+- In `on_tick`, when the machine flips from armed to disarmed and the file gave no state (missing
+  **or** unreadable), the engine emits `intruder alarm disarmed source=file` exactly once for that
+  transition.
+- An unreadable file also emits the existing `intruder alarm state unreadable` WARN, once per
+  transition. A readable file keeps its `source=pc|phone` line.
+- Tests:
+  - delete the file while armed and count exactly one `disarmed source=file` line over five ticks;
+  - corrupt it while armed and count one `state unreadable` line plus one `disarmed source=file`
+    line;
+  - re-creating the file `armed: true` gives one `armed source=…` line.
+
+**F-4. Status route refusals.** These hold by code today (`server.rs:1697` `403 login_required`,
+`routes.rs:247` `405`). Its two tests are **regression tests** and may pass at once.
+
+The suggestion to move the GUI state read into the background snapshot stays out of 1c (bounded,
+non-blocking read; recorded as a possible later change).
+
+### 1c.7 Phone card (fixed English strings; class-only, no `innerHTML`)
+
+- `<section class="card intruder" hidden aria-live="polite">`, after the "Find my PC" section.
+- **No new element `id`**: `test_rmc_s50` pins the 29 ids of the page. Like the ring card
+  (`app.js:269`), every node is found with `intruderSection.querySelector(".intruder-…")`: classes
+  `intruder-state`, `intruder-reason`, `intruder-banner`, `intruder-arm`, `intruder-disarm`,
+  `intruder-stop`, `intruder-feedback`, `hint`.
+- Shown iff the status has `enabled: true`.
+- `PASSKEY_PROMPTS` gains the key `intruderDisarm: "Disarm the intruder alarm. " + PASSKEY_PROMPT_TEXT`.
 
 | Element | Text |
 |---|---|
 | Title | `Intruder alarm` |
 | disarmed | `Off. Arm it before you leave the PC.` |
-| armed, watching | `Armed: after {threshold} wrong passwords on the lock screen, the PC rings at full volume for 30 seconds.` (+ ` Wrong passwords so far: {count}.` when count > 0) |
-| armed, not watching | `Armed, but the PC cannot count lock-screen passwords right now.` plus one reason line |
-| reason `kill_switch` | `soos is turned off on the PC (/etc/soos/disabled); the alarm stays silent until it is turned back on.` |
-| reason `ring_unavailable` | `The PC cannot play sound right now.` |
-| reason `alerts_unavailable` | `Failed-password alerts are not working on the PC.` |
-| reason `alerts_starting` | `The PC is still reading its journal.` |
-| reason `lock_screen_not_monitored` | `The lock screen is not monitored (lock_screen_programs in remote.toml).` |
-| reason `lock_state_not_reported` | `The lock screen does not tell the system it is locked, so its passwords are not counted.` |
-| reason `engine_failed` | `The alarm stopped working on the PC; restart soos-remote.` |
-| ringing / triggered | `The intruder alarm is ringing ({remaining_s} s left).` / `The intruder alarm is starting…` |
-| unreadable state | `The saved alarm setting on the PC could not be read; it is treated as off. Arm it again.` |
-| Buttons | `Arm the alarm`; `Disarm the alarm` (prompt `Disarm the intruder alarm. ` + `PASSKEY_PROMPT_TEXT`); `Stop the alarm` (only while ringing; calls `/api/ring/stop`) |
-| Feedback | `armed` → `Armed.`; `already_armed` → `Already armed.`; `disarmed` → `Disarmed.`; `disarmed` + `stopped` → `Disarmed, and the alarm stopped.`; `already_disarmed` → `Already off.`; `state_not_saved` → `The PC could not save the setting; nothing changed.`; `intruder_alarm_disabled` → `The intruder alarm is off on the PC (intruder_alarm in remote.toml).`; the passkey and rate-limit results reuse the existing texts; anything else → `The request was refused` |
+| armed, watching | `Armed: after {threshold} wrong passwords on the lock screen, the PC rings at full volume for 30 seconds.`; with threshold 1: `Armed: after 1 wrong password on the lock screen, the PC rings at full volume for 30 seconds.` |
+| count > 0 | appended ` Wrong passwords so far: {count}.` |
+| armed, not watching | `Armed, but the PC cannot count lock-screen passwords right now.` plus the reason line below |
+| `kill_switch` | `soos is turned off on the PC (/etc/soos/disabled); the alarm stays silent until it is turned back on.` |
+| `ring_unavailable` | `The PC cannot play sound right now.` |
+| `alerts_unavailable` | `Failed-password alerts are not working on the PC.` |
+| `alerts_starting` | `The PC is still reading its journal.` |
+| `lock_screen_not_monitored` | `The lock screen is not monitored (lock_screen_programs in remote.toml).` |
+| `lock_state_not_reported` | `The lock screen does not tell the system it is locked, so its passwords are not counted.` |
+| `engine_failed` | `The alarm stopped working on the PC; restart soos-remote.` |
+| triggered / ringing | `The intruder alarm is starting…` / `The intruder alarm is ringing ({remaining_s} s left).` |
+| `state_file: unreadable` | `The saved alarm setting on the PC could not be read; it is treated as off. Arm it again.` |
+| Buttons | `Arm the alarm`; `Disarm the alarm`; `Stop the alarm` (only while triggered or ringing) |
+| Arm/disarm feedback | `armed` → `Armed.`; `already_armed` → `Already armed.`; `disarmed` → `Disarmed.`; `disarmed` + `stopped` → `Disarmed, and the alarm stopped.`; + `restored: false` → `Disarmed. The alarm stopped, but the previous volume could not be restored yet.`; `already_disarmed` → `Already off.`; `state_not_saved` → `The PC could not save the setting; nothing changed.`; `unavailable` → `The alarm is not available on the PC right now; nothing changed, try again.`; `intruder_alarm_disabled` → `The intruder alarm is off on the PC (intruder_alarm in remote.toml).`; passkey, lockout and `forbidden` results reuse `PASSKEY_ERROR_TEXTS` and the existing rate-limit text; anything else → `The request was refused` |
+| Stop feedback (`POST /api/ring/stop`, action `ring-stop`) | `stopped` → `The alarm stopped. It stays armed.`; `restored: false` → the existing `RING_RESTORE_FAILED_TEXT`; `not_ringing` → `The alarm is not ringing.`; a non-200 → `ringReason(result)` |
 | Hint | `Only the lock screen counts, not sudo or the login screen. A closed lid, a suspended or switched-off PC cannot ring.` |
 
-Polling: on load and on visibility change; every `RING_POLL_MS` while ringing or triggered.
+Polling: on load and on visibility change; every `RING_POLL_MS` while triggered or ringing.
 
-### 1c.5 Test contract (1c)
+### 1c.8 Test contract (1c)
+
+Timing rule as in 1b: paused Tokio time and the scripted ring double, except the bounded real-time
+F-2 variant.
 
 34. Arm:
-    - CSRF matrix: missing or other action → 403; cross-site → 403; a foreign Origin → 403; no
-      Origin → ok;
-    - disabled → 403;
-    - a body → 400;
-    - under the kill switch → `200 armed` and the status reason `kill_switch` (Q7);
-    - a write failure (read-only directory) → `503 state_not_saved` and still disarmed;
-    - Funnel session ok.
+    - CSRF: missing or other action → 403; `Sec-Fetch-Site: cross-site` → 403; foreign Origin →
+      403; no Origin → ok;
+    - disabled → `403 intruder_alarm_disabled`;
+    - no runtime → `503 unavailable`;
+    - **a body → `413`, and `400` with `Transfer-Encoding`** (HTTP layer, before routing);
+    - `GET` → `405` with `Allow: POST`;
+    - under the kill switch → `200 armed`, then the status reason `kill_switch` (Q7);
+    - write failure → `503 state_not_saved` and still disarmed. Two variants: (a) a **group-writable
+      directory** (`UnsafeDir`; works as root), (b) a read-only directory (skipped when running as
+      root);
+    - `already_armed`;
+    - a Funnel session works;
+    - exactly one `armed source=phone path=…` line and **no** field-less engine line after the next
+      tick.
 35. Disarm:
     - Origin required;
     - no body → `passkey_required`;
-    - a `Ring`, `Unlock`, `CameraView` or `LostMode` challenge → `passkey_rejected`, with the failure
-      recorded;
+    - no runtime → `503 unavailable` with nothing counted;
+    - malformed JSON or an unknown field → `400 bad_request`, counted;
+    - a `Login`, `Unlock`, `CameraView`, `Ring` or `LostMode` challenge → `passkey_rejected`,
+      counted;
     - user verification missing → rejected;
-    - success → `disarmed`, with `stopped: true` while ringing;
+    - success → `disarmed`, with exactly one attributed `disarmed source=phone path=… credential=…`
+      line and no engine line after the next tick;
+    - while ringing → `stopped: true`, the double's stop is observed **before** the answer, and the
+      machine is `Watching` and disarmed;
+    - a double that never goes `Idle` → `restored: false`;
     - `already_disarmed`;
     - under the kill switch it works;
-    - the 6th failure → 429 (shared with unlock);
-    - an `IntruderDisarm` challenge cannot unlock, ring, view the camera or arm lost mode.
-36. Challenge pools: bounds and bindings identical to `Ring` (table-driven).
-37. Card (static invariant on `app.js` / `index.html`):
-    - every intruder string is in the fixed table;
-    - no `innerHTML` in the card code;
-    - the stop calls `/api/ring/stop` with `ring-stop`.
+    - the 6th failure → `429` (shared with unlock) and one rate-gated `disarm refused` line;
+    - an `IntruderDisarm` challenge cannot unlock, ring, view the camera or arm lost mode;
+    - write failure (both variants of test 34) → `503 state_not_saved`, still armed.
+36. Challenge pools:
+    - bounds and bindings identical to `Ring` (table-driven over the three `pool_of` arms);
+    - **independence**: a full `Ring`, `Unlock` or `LostMode` pool (tailnet caller and Funnel
+      session) leaves `IntruderDisarm` issuable, and a full `IntruderDisarm` pool leaves each of them
+      issuable;
+    - invariant: `challenge.rs` contains
+      `ChallengePurpose::IntruderDisarm => MAX_PENDING_FUNNEL_INTRUDER_CHALLENGES`.
+37. Race. The seam holds a tick inside a **blocking-pool wait** (R4b-1); it never blocks the
+    synchronous probe hook or an async gate under paused time.
+    - The test makes the tick trigger while the double holds an intruder `Ringing` phase with
+      `idle_on_stop = false` and `refuse_while_busy`. The tick sits in `stop_and_wait` on the
+      blocking pool, holding the transition lock.
+    - A disarm route started meanwhile waits on the lock.
+    - A helper thread sets `Idle` after 100 ms real time.
+    - Assert: the route completes after the tick, exactly one transition per actor, the route's
+      attributed line and no extra engine line, and the route answer reflects the state it found
+      under the lock.
+    - Disarm variant: a GUI-style write of `armed: false` placed before the route's lock → the
+      route's re-read (R4b-4) steps `Disarm` with the engine line `source=pc`, then answers
+      `already_disarmed`.
+    - an arm route during a trigger waits for the transition lock and answers `already_armed`.
+38. Card (static invariant on `app.js` and `index.html`):
+    - every intruder string is in the fixed tables;
+    - no `innerHTML`;
+    - no new `id` (the `test_rmc_s50` set unchanged);
+    - `PASSKEY_PROMPTS.intruderDisarm` exists;
+    - the stop calls `/api/ring/stop` with `ring-stop`;
+    - the singular text for threshold 1 exists.
+39. F-2 tests and F-3 tests (§1c.6); F-4 regression tests (two status tests).
+40. F-1: SRD-IA1 to SRD-IA4 and `test_srd_ia_carried_renders_parse`.
 
 Invariants (`ia1c`):
 - `IntruderDisarm` is checked in `intruder_handlers.rs`;
-- the arm handler contains no `check_assertion`;
-- the arm handler contains no `kill_switch_engaged` refusal.
+- the arm handler contains no `check_assertion` and no kill-switch refusal;
+- `write_state(` appears in `intruder.rs` only inside `spawn_blocking`;
+- `accepts_body` lists `INTRUDER_DISARM_PATH` and not `INTRUDER_ARM_PATH`.
 
-Matrix rows:
+Existing contracts touched (all additive, no weakening):
+- `ring_routes_tests.rs:118` keeps "existing body routes unchanged";
+- the `accepts_body` doc comment goes from nine to ten routes;
+- the 1b ring double gains an opt-in flag (default off);
+- `setup_deps_contract.rs:3210` gains the two fixture names.
+
+### 1c.9 Matrix rows
 
 | Row | Requirement | Tests |
 |---|---|---|
-| ITA21 | Phone arm: signed-in caller, CSRF, no passkey, allowed under the kill switch | 34 |
-| ITA22 | Phone disarm: fresh UV passkey, own purpose and pools, shared lockout | 35, 36 |
-| ITA23 | Card: fixed strings, stop through ring stop | 37 |
+| ITA21 | Phone arm: signed-in caller, CSRF, no passkey, allowed under the kill switch, `413` on a body, attributed audit | 34, 37 |
+| ITA22 | Phone disarm: fresh UV passkey, own purpose and independent pools, shared lockout, counted malformed bodies, waits for the stop | 35, 36, 37 |
+| ITA23 | Card: fixed strings, class-only, prompt key, stop through ring stop | 38 |
+| ITA24 | Setup carries the alarm keys; `intruder_alarm = true` only with ring and password alerts; the render parses | 40 |
+| ITA25 | No skipped trigger: our own stopping ring is waited for; disarm by deletion or corruption audited | 39 |
+| ITA14 (addition) | Status refusals over Funnel (`403`) and on `POST` (`405`) | 39 (F-4) |
 
-### 1c.6 Follow-ups from the 1b candid review (PR #745, delivered with 1c)
+### 1c.10 Docs (1c)
 
-F-1. `scripts/setup.sh` keeps the alarm keys. When setup rewrites `remote.toml` it carries over
-`intruder_alarm` and `intruder_alarm_threshold` exactly as found (both in `CARRIED_KEYS`, after the
-existing ones), each through a strict grammar: `intruder_alarm` is `true` or `false`;
-`intruder_alarm_threshold` is an integer `1..=10` without sign, leading zero, quote or fraction. A
-value outside the grammar is dropped with the existing "not carried" warning. Setup never adds either
-key and never turns the alarm on. `scripts/install_remote.sh` already ships the commented template;
-setup's own template lines get the same two commented keys. Tests: the existing setup
-`CARRIED_KEYS` invariants are extended (new cases only: carried as is, an out-of-grammar value
-dropped, absent stays absent); they run in CI (they need `/bin/bash`, absent on the owner's NixOS
-host).
-
-F-2. No false "could not ring" while our own ring is stopping. In `intruder.rs` `trigger`, when the
-start fails because the ring in the way is still our own previous alarm ring in `Stopping`
-(the owner is still `Intruder`), the engine does not report `RingStartFailed` and sends no silent
-push: it treats the attempt as absorbed by the ring that is ending, and the count stays where the
-machine left it, so the next lock-screen failure triggers again. Test: an engine test with the
-scripted ring double holding `Stopping` with owner `Intruder` while a new trigger arrives: no
-`intruder alarm ring failed` audit line, no silent push count, and a trigger after the stop rings.
-
-F-3. Disarm by deleting the state file is audited. When the engine sees the state file go from armed
-to absent, it logs the same fixed audit line as any disarm, `intruder alarm disarmed`, exactly once
-for that transition (the status already shows disarmed). Test: an engine test deletes the file while
-armed and counts exactly one `intruder alarm disarmed` line over several ticks.
-
-F-4. Status route refusals over Funnel and for writes. `GET /api/intruder-alarm` over Funnel without
-a web session answers `403`; `POST` on the status path answers `405` (the arm route is
-`/api/intruder-alarm/arm`). Tests: two status-route tests (the auditor's T-c). These hold by code
-today, so they are regression tests and may pass at once.
-
-The suggestion to move the `soos-gui` state read into the background snapshot is not taken in 1c
-(bounded, non-blocking read; recorded as a possible later change).
-
-Matrix: ITA24 setup carries the alarm keys (F-1); ITA25 no false failure while our ring stops, and
-disarm by deletion audited (F-2, F-3); ITA14 gains the F-4 tests.
-
-Docs (1c):
-- REMOTE_COMPANION:
-  - "Intruder alarm": the phone part;
-  - "HTTP surface": the 3 routes;
+- `Docs/REMOTE_COMPANION.md`:
+  - "Intruder alarm": the phone part, the `source=file` line, the setup prerequisite rule;
+  - "HTTP surface": the three routes, `413` on the arm route;
   - "Page design (soos brand)": the card;
-  - "Feature tour (phone web app)" if a tour step is added (none in 1c).
-- Matrix; walkthrough.
+  - "Configuration (`remote.toml`)": setup carrying the keys.
+- `AI/DECISIONS.md`, ADR 2026-12-10 "Intruder Alarm …":
+  - "matrix ITA1–ITA23" → "ITA1–ITA25";
+  - "part 1b on `feat/intruder-alarm-engine`, part 1c pending" → "part 1b merged in #745, part 1c
+    on `feat/intruder-alarm-phone`";
+  - the residual "same-uid deletion of the state file (silent disarm …)" becomes "same-uid deletion
+    or corruption of the state file disarms; it is audited as `intruder alarm disarmed source=file`
+    (same trust class as `remote.toml`)";
+  - add: the phone audit lines are attributed (`path`, `credential`).
+- `AI/VERIFICATION_MATRIX.md` (ITA21–ITA25, ITA14); walkthrough 317.
+
+### Revision 4 (1c): resolution of the plan evaluation of 2026-12-11
+
+| Finding | Resolution |
+|---|---|
+| F1 (F-2 not implementable) | §1c.6 F-2: never skipped; wait for our stopping ring with `stop_and_wait` under `start_lock`, then start; the double gets the opt-in `refuse_while_busy`; tests assert the second start, and the never-idle variant asserts a truthful failure and `Watching` |
+| F2 (F-1 carried past prerequisites) | §1c.6 F-1: `true` only when ring and password alerts resolve true, otherwise `false` with the plan note; SRD-IA1–4; `test_srd_ia_carried_renders_parse` |
+| F3 (route/engine race, audit) | §1c.2 transition lock and `set_armed_from_phone`; `write_state` on the blocking pool; §1c.5 attributed lines via `emit_path`/`emit_attributed`; `intruder_alarm_refused` placed as `intruder_alarm_disarm_refused` (disarm only); test 37 |
+| F4 (body handling) | §1c.4: arm stays out of `accepts_body` (`413`, `400` with `Transfer-Encoding`); disarm added (ten routes); `post_route` and `Allow` expectations; test 34 |
+| F5 (F-3 audit text) | §1c.6 F-3: `intruder alarm disarmed source=file` for missing or unreadable, once per transition; ADR residual updated (§1c.10) |
+| F6 (pool tests) | §1c.3 explicit `pool_of` and cap arms, store-size formula; test 36 independence and invariant; `Login` added to the wrong purposes (test 35) |
+| F7 (disarm gaps) | §1c.4: `503 unavailable` before consuming anything; malformed body or assertion counted; the disarm waits (`stop_and_wait`, `restored`) |
+| F8 (card conventions) | §1c.7: no new id, class-only; stop texts; `PASSKEY_PROMPTS.intruderDisarm`; singular for threshold 1 |
+| F9 (scope and docs) | §1c.1 path constants in `routes.rs`; `intruder.rs`, `setup.sh`, `setup_deps_contract.rs` in scope; §1c.10 ADR updates (ITA range, branch, residual) |
+| F10 (root-sensitive test) | Test 34 and 35 write failures also via a group-writable directory (`UnsafeDir`) |
+| F11 (F-4) | Already holds by code; regression tests only (§1c.6 F-4) |
+
+### Revision 4b (1c): minor findings of the approval of revision 4
+
+| Finding | Resolution |
+|---|---|
+| R4b-1 test 37 seam | The tick is held inside a blocking-pool `stop_and_wait` (double with `idle_on_stop = false`, released by a helper thread), never by blocking the synchronous probe or an async gate under paused time (§1c.8 test 37) |
+| R4b-2 route lock wait | `INTRUDER_ROUTE_LOCK_WAIT_MS` = 11 000 (logind about 1.5 s + `stop_and_wait` 2.5 s + real start up to about 6 s); a phone disarm that still times out answers `503 unavailable` after its passkey was consumed, alarm still armed (fail-safe, documented) (§1c.2 step 1) |
+| R4b-3 F-2 tests and owner type | The F-2 tests set `idle_on_stop = false`; `clear_owner_if` takes a `RingOwner` (`clear_owner_if(o)` for `Some(o)`) (§1c.6 F-2) |
+| R4b-4 stale decision | `set_armed_from_phone` re-reads the state file under the lock and steps any outside change before deciding (§1c.2 step 3; test 37 variant) |
+| R4b-5 setup note | The note prints only when a carried `true` is turned off; asserted present and absent in SRD-IA2 and SRD-IA3 (§1c.6 F-1) |
+
 
 ---
 
@@ -1138,7 +1418,7 @@ Docs (1c):
 ## A. ADR draft (`AI/DECISIONS.md`)
 
 > * **[2026-12-10] Intruder Alarm: Local Lock-Screen Trigger of the Ring Through the New
-> `soos-intruder` Crate (GitHub #743; matrix ITA1–ITA23; amends ADR 2026-12-03 "Find-My-PC Ring …",
+> `soos-intruder` Crate (GitHub #743; matrix ITA1–ITA25; amends ADR 2026-12-03 "Find-My-PC Ring …",
 > its #739 amendment, ADR 2026-10-06 "Failed-Password Alerts …" and ADR 2026-12-02 "Journal Follower
 > Scope …") — Status: Proposed (owner decisions and answers of 2026-12-10):**
 >
@@ -1191,7 +1471,9 @@ Docs (1c):
 > limit (WCAG 2.3.1) is recorded.
 >
 > *Residuals.* #706 (stuck hint), the asynchronous hint race at lock (under 1 s), same-uid forgery,
-> no lid-close trigger, `sudo`/`su` classes on NixOS.
+> same-uid deletion or corruption of the state file (it disarms, audited as `intruder alarm disarmed
+> source=file`; part 1c), no lid-close trigger, `sudo`/`su` classes on NixOS. Phone arm and disarm
+> audit lines carry `path` and the credential fingerprint (part 1c).
 
 ---
 
