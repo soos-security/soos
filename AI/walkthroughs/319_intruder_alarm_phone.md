@@ -67,14 +67,14 @@ phone card, and closes the follow-ups of the 1b candid review (F-1 to F-4).
 - Added (C26): `test_ita22_disarm_leaves_a_find_ring_alone`.
 - SRD-IA1 to SRD-IA4 need `/bin/bash` and run in CI only.
 
-## 5. Open contract findings (returned to the tester)
+## 5. Contract findings returned to the tester (resolved in 16b5e79)
 
-- `test_ita25_trigger_reports_failure_when_our_ring_never_stops` asserts one silent push about 22 s
+- `test_ita25_trigger_reports_failure_when_our_ring_never_stops` asserted one silent push about 22 s
   (paused time) after the first alarm's push, but §1b.8 keeps the 60 s activity spacing
-  (`ACTIVITY_PUSH_MIN_INTERVAL_MS`): the silent notice is queued and leaves at 60 s. The engine part
-  passes (one `ring failed` line, `Watching`, count 0).
+  (`ACTIVITY_PUSH_MIN_INTERVAL_MS`): the silent notice is queued and leaves at 60 s. The tester now
+  advances that interval plus 10 s before counting; every assertion is unchanged.
 - `remote_direct_biometric_contract::test_rdb_s2_unlock_and_camera_name_the_registered_credentials`
-  pins exactly five `getAssertion(` call sites in `app.js`; the disarm ceremony the card contract
-  requires is a sixth (`getAssertion(options.body, true)` in `disarmIntruder`).
-</content>
-</invoke>
+  pinned exactly five `getAssertion(` call sites in `app.js`; the disarm ceremony the card contract
+  requires is a sixth (`getAssertion(options.body, true)` in `disarmIntruder`). With the owner's
+  explicit authorization (2026-12-11) the test now lists `function disarmIntruder(` and its counts
+  went 4 -> 5 and 6 -> 7; nothing else changed.
