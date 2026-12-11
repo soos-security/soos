@@ -3805,10 +3805,11 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 ## Component: `build-perf` (GitHub #669; no backlog id, `chore/build-perf`, walkthrough 305)
 ## Component: `build-perf` (GitHub #669; no backlog id, `chore/build-perf`, walkthrough 316)
 ## Component: `build-perf` (GitHub #669; no backlog id, `chore/build-perf`, walkthrough 319)
+## Component: `build-perf` (GitHub #669; no backlog id, `chore/build-perf`, walkthrough 320)
 
 Owner decision of 2026-12-02: the installed build as fast as possible without losing any security property, plus the developer tooling of the fast build and test loop.
 
-The build times and binary sizes of the ADR and walkthrough 319 §3 were measured on `c43fa80`, before the rebases on `cf6281c`, `8d8a666` and `cfddd8b`. ✅ below means the contract passes on the rebased tree (`cargo test --locked -p soos-invariants --lib build_perf`) and the full gate passed on it (walkthrough 316 §4); the CI PAM integration job (T1–T15, T10 on the release-built artifact) is pending before the merge.
+The build times and binary sizes of the ADR and walkthrough 320 §3 were measured on `c43fa80`, before the rebases on `cf6281c`, `8d8a666`, `cfddd8b` and `42cb8d8`. ✅ below means the contract passes on the rebased tree (`cargo test --locked -p soos-invariants --lib build_perf`) and the full gate passed on an earlier base (walkthrough 320 §4; after the rebase on `42cb8d8` the full gate runs in the PR CI); the CI PAM integration job (T1–T15, T10 on the release-built artifact) is pending before the merge.
 
 | ID | Criterion | Evidence | Status |
 |---|---|---|---|
