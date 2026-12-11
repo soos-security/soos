@@ -4267,6 +4267,12 @@ mod remote_passkey_visibility_contract;
 #[cfg(all(test, unix))]
 mod install_lifecycle_contract;
 
+/// Opt-in removal of the per-user remote companion by `scripts/uninstall.sh
+/// --remove-companion` (`install_remote.sh --uninstall` run as the user through `runuser`,
+/// stores purged only with `--purge-data`), GitHub #557; rows UCR1-UCR6.
+#[cfg(all(test, unix))]
+mod uninstall_companion_contract;
+
 /// What a remote passkey reaches (security review 2026-11-10, batch 4, GitHub #481): exact
 /// `pkill -x` unlock hooks and a single-instance `SetLockedHint` wrapper with an `EXIT` trap in
 /// the documentation (#517, caveat #539), the camera awareness paragraph naming presence scans

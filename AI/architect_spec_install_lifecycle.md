@@ -36,7 +36,7 @@
 | `packaging/debian/postrm` | `purge`: keys destroyed first, then templates, evidence, models and state (snapshot kept), `/etc/soos` removed when empty | #556 |
 | `packaging/debian/postinst` | `configure <old-version>`: restarts running sender instances | #606 |
 | `packaging/arch/soos.install` | `post_upgrade`: restarts running sender instances; `post_remove`: prints where the data and keys remain and the wipe command | #606, #556 |
-| `scripts/install.sh` | Unchanged: step 8b deferred (contract PSS11, owner question) | #606 |
+| `scripts/install.sh` | Step 8b: bounded `try-restart` of every enabled `soos-push-sender@<digits>` instance on a live install (owner decision of 2026-12-10, amends PSS11; delivered by `fix/install-restart-push-sender`) | #606 |
 | `scripts/install_remote.sh` | `try-restart` of both user units after `daemon-reload`; `--uninstall` prints the Serve/Funnel off commands and the kept stores | #599 |
 | `tests/invariants/src/install_lifecycle_contract.rs` (new) | Contract ILC1–ILC12 | all |
 | `tests/docker/test_packages.sh` | Debian purge case | #556 |
@@ -160,7 +160,13 @@ missing or fails); a link is removed, never followed. The snapshot-keeping branc
   existing `daemon-reload`.
 - Arch `post_upgrade`: `post_install`, then the sender loop. `post_remove`: data/key note.
 
-## 5. `scripts/install.sh` step 8b (#606) — DEFERRED (Revision 1)
+## 5. `scripts/install.sh` step 8b (#606) — DEFERRED (Revision 1), DELIVERED 2026-12-11
+
+**Update 2026-12-11**: the owner accepted amending PSS11 (decision of 2026-12-10, #606 Q1 a,
+Q2 a, Q3 a): every live install try-restarts the enabled instances, bounded by `timeout`,
+after the step 8 `daemon-reload` and before the step 9 readiness wait; no idle exit. See
+walkthrough 326 and `test_ilc10_install_restarts_running_sender_instances_on_live_install`.
+The text below is the Revision 1 record.
 
 Not implemented: the existing contract PSS11
 (`push_sender_system_contract::test_pss11_scripts_and_packages_statically`) asserts that
@@ -225,7 +231,7 @@ GitHub #166 (rollback never leaves a broken stack; module kept when a reference 
 | ILC7 | RPM `%post` records via temp+sync+rename and warns on failure; `%preun` tries the record with visible errors and warns loudly before a feature-less fallback | #534 |
 | ILC8 | Debian purge destroys keys, templates and evidence, keeps `state/pam-backup`; Arch and RPM print the kept data on removal | #556 |
 | ILC9 | `--purge-data` destroys the keys before the state | #556 |
-| ILC10 | The deb/rpm/arch upgrade paths restart running sender instances, digit-only names (install.sh deferred) | #606 |
+| ILC10 | The deb/rpm/arch upgrade paths restart running sender instances, digit-only names; `install.sh` too on a live install (2026-12-11) | #606 |
 | ILC11 | `install_remote.sh` try-restarts the running user units; `--uninstall` prints the Serve/Funnel off commands and the kept stores | #599 |
 | ILC12 | Docs, ADR and walkthrough 263 | all |
 

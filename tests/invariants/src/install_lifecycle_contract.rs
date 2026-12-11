@@ -692,11 +692,21 @@ fn test_ilc5_remaining_companion_is_reported_not_cleanly_uninstalled() {
     }
 }
 
-/// ILC5 (static half): the uninstaller never runs a user manager, `runuser` or Tailscale.
+/// ILC5 (static half): the uninstaller never runs a user manager or Tailscale. Its only
+/// `runuser` call is the owner-requested `--remove-companion` path of #557 (owner decision
+/// 2026-12-10, Q1 b / Q2 a, contract UCR3): `scripts/install_remote.sh --uninstall` run as
+/// the user, never `systemctl --user` as root.
 #[test]
 fn test_ilc5_uninstaller_never_drives_the_user_manager() {
     let code = shell_code(&read(UNINSTALL));
     for line in code.lines().map(str::trim) {
+        if line.contains("runuser")
+            && (line.starts_with("if ! command -v runuser ")
+                || (line.contains("runuser -u \"${user}\" -- env -i ")
+                    && line.contains("\"${COMPANION_UNINSTALLER}\" --uninstall")))
+        {
+            continue;
+        }
         if line.contains("systemctl --user")
             || line.contains("runuser")
             || line.contains("tailscale ")
@@ -1096,17 +1106,15 @@ fn test_ilc9_purge_data_destroys_keys_first() {
 
 const SENDER_RESTART: &str = "try-restart \"soos-push-sender@${instance}.service\"";
 
-/// ILC10: the Debian `configure` upgrade, the RPM `%postun` upgrade and Arch `post_upgrade`
-/// try-restart every enabled `soos-push-sender@<digits>` instance. The `scripts/install.sh`
-/// half of #606 is deferred: the existing contract PSS11
-/// (`push_sender_system_contract::test_pss11_scripts_and_packages_statically`) pins that
-/// install.sh never runs systemctl on the sender; changing it needs an owner decision.
+/// ILC10: the Debian `configure` upgrade, the RPM `%postun` upgrade, Arch `post_upgrade` and
+/// `scripts/install.sh` (live install, owner decision of 2026-12-10 on #606 Q1, which amends
+/// PSS11) try-restart every enabled `soos-push-sender@<digits>` instance.
 #[test]
 fn test_ilc10_update_paths_restart_running_sender_instances() {
     let install = shell_code(&read(INSTALL));
     assert!(
-        !install.contains(SENDER_RESTART),
-        "install.sh keeps the PSS11 contract until the owner decides"
+        install.contains(SENDER_RESTART),
+        "install.sh try-restarts the running sender instances on a live install (#606)"
     );
 
     let postinst = read(DEB_POSTINST);
@@ -1138,6 +1146,121 @@ fn test_ilc10_update_paths_restart_running_sender_instances() {
             "{what}: the digit-only instance filter is applied"
         );
     }
+}
+
+/// ILC10 (install half of #606, owner decision of 2026-12-10 Q1/Q2): a live `scripts/install.sh`
+/// run (empty `DESTDIR`, no `--skip-systemd`, systemd running) try-restarts every enabled
+/// `soos-push-sender@<digits>` instance on every run, like soos-daemon, once the install is
+/// committed (after the sender files and the daemon-reload of step 8, before the daemon
+/// readiness wait that may exit 70; `UNIT_ENABLED` proves that daemon-reload ran, so the new
+/// unit sandbox applies). Each call is bounded by `timeout`; a failure is reported
+/// with the manual command and is not fatal; a name that is not all digits never reaches
+/// `systemctl`.
+#[test]
+fn test_ilc10_install_restarts_running_sender_instances_on_live_install() {
+    let install = read(INSTALL);
+    let code = shell_code(&install);
+    let helper = between(
+        &install,
+        "restart_running_senders() {",
+        "}",
+        "install.sh restart_running_senders",
+    );
+    assert!(
+        helper.contains("timeout ") && helper.contains(SENDER_RESTART),
+        "bounded try-restart: {helper}"
+    );
+    assert!(
+        helper.contains("[[ \"${instance}\" =~ ^[0-9]+$ ]] || continue"),
+        "digit-only instance filter: {helper}"
+    );
+
+    let sender_install = code
+        .find("tracked_install 0755 \"${ARTIFACT_PATHS[${PUSH_SENDER_ARTIFACT}]}\"")
+        .expect("sender binary install");
+    let reload = code
+        .find("\n    systemctl daemon-reload\n    UNIT_ENABLED=true")
+        .expect("step 8 daemon-reload");
+    let committed = code.find("\nCOMMITTED=true").expect("COMMITTED=true");
+    let call = code
+        .find("\n    restart_running_senders")
+        .expect("install.sh calls restart_running_senders");
+    let step9 = code
+        .find("scripts/wait_daemon_ready.sh")
+        .expect("step 9 readiness wait");
+    assert!(
+        sender_install < reload && reload < committed && committed < call && call < step9,
+        "after the committed install, before the readiness wait"
+    );
+    let guard_start = code[..call].rfind("\nif ").expect("guard of the call");
+    let guard = &code[guard_start..call];
+    for needle in [
+        "${ARTIFACT_PATHS[${PUSH_SENDER_ARTIFACT}]:-}",
+        "\"${LIVE_INSTALL}\" = true",
+        "\"${SKIP_SYSTEMD}\" = false",
+        "-d \"/run/systemd/system\"",
+        "command -v systemctl",
+        "\"${UNIT_ENABLED}\" = true",
+    ] {
+        assert!(guard.contains(needle), "guard needs `{needle}`: {guard}");
+    }
+
+    let dir = scratch("ilc10_install");
+    let etc = dir.join("etc");
+    let wants = etc.join("systemd/system/sockets.target.wants");
+    fs::create_dir_all(&wants).unwrap();
+    std::os::unix::fs::symlink(
+        "/nonexistent/soos-push-sender@.socket",
+        wants.join("soos-push-sender@1000.socket"),
+    )
+    .unwrap();
+    for name in [
+        "soos-push-sender@1001.socket",
+        "soos-push-sender@abc.socket",
+        "soos-push-sender@1;x.socket",
+        "soos-push-sender@.socket",
+        "other@1002.socket",
+    ] {
+        write(&wants.join(name), "");
+    }
+    let stubs = dir.join("stubs");
+    let log = dir.join("log");
+    write(&log, "");
+    write_exec(
+        &stubs.join("systemctl"),
+        &format!(
+            "#!{}\nprintf '%s\\n' \"$*\" >> {}\ncase \"$*\" in *@1000.service*) exit 5 ;; esac\nexit 0\n",
+            tool("bash").display(),
+            log.display()
+        ),
+    );
+    let script = format!(
+        "set -euo pipefail\nSYSCONFDIR={etc}\nSENDER_RESTART_TIMEOUT_S=30\ninfo() {{ printf '[INFO] %s\\n' \"$*\"; }}\nwarn() {{ printf '[WARN] %s\\n' \"$*\"; }}\n{helper}}}\nrestart_running_senders\necho done\n",
+        etc = etc.display()
+    );
+    let out = Command::new(tool("bash"))
+        .arg("-c")
+        .arg(&script)
+        .env("PATH", path_with(&stubs))
+        .stdin(Stdio::null())
+        .output()
+        .expect("run install.sh restart_running_senders");
+    let t = text(&out);
+    assert!(out.status.success() && t.contains("done"), "{t}");
+    let logged = fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        logged.lines().collect::<Vec<_>>(),
+        [
+            "try-restart soos-push-sender@1000.service",
+            "try-restart soos-push-sender@1001.service",
+        ],
+        "{t}"
+    );
+    assert!(
+        t.contains("[WARN]") && t.contains("systemctl restart soos-push-sender@1000.service"),
+        "the failed restart is reported with the manual command: {t}"
+    );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 const SETUP: &str = "scripts/setup.sh";

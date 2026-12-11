@@ -175,6 +175,25 @@ fn test_srd6_carried_render_is_accepted() {
     assert!(!config.camera.funnel);
 }
 
+/// SRD10 (GitHub #597 RCFG-02, owner decision Q3 a): the managed `remote.toml` that carries
+/// `vapid_subject` and `poll_interval_ms` (`tests/fixtures/setup/remote_carried_push.toml`,
+/// byte-equal to the render, asserted by `soos-invariants::setup_deps_contract::test_srd10`)
+/// is accepted by the real parser with both values kept, and its host allowlist, absent from
+/// the file, defaults to `[rp_id]` (RMC89).
+#[test]
+fn test_srd10_carried_push_render_is_accepted() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/setup/remote_carried_push.toml");
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let config = parse_config(&text, Some(Path::new(RUNTIME_DIR))).expect("render accepted");
+    assert_eq!(
+        config.push.vapid_subject.as_deref(),
+        Some("mailto:owner@example.org")
+    );
+    assert_eq!(config.poll_interval_ms, 500);
+    assert_eq!(config.allowed_hosts, vec!["pc.tail1234.ts.net".to_string()]);
+}
+
 /// SRD-IA (GitHub #743 part 1c, F-1): the two renders setup writes when it carries the alarm
 /// keys (`tests/fixtures/setup/remote_carried_intruder.toml` with ring and password alerts on,
 /// `remote_carried_intruder_off.toml` after `--ring off`; byte-equal to the render, asserted by

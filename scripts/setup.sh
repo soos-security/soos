@@ -145,10 +145,19 @@ declare -rA FEATURE_QUESTION=(
 # never turns the alarm on; `intruder_alarm = true` is written only while ring and password
 # alerts resolve on (intruder_alarm_prereqs_on), soos-remote refusing it otherwise (exit 78).
 readonly CARRIED_KEYS=(allowed_hosts push_previews battery_status lock_screen_programs credentials_path intruder_alarm intruder_alarm_threshold)
+# Owner settings without a security effect, the push contact and the polling interval (GitHub
+# #597 RCFG-02, owner decision Q3): carried the same way, after CARRIED_KEYS; setup never adds
+# them. ALL_CARRIED_KEYS is the render order.
+readonly CARRIED_SETTING_KEYS=(vapid_subject poll_interval_ms)
+readonly ALL_CARRIED_KEYS=("${CARRIED_KEYS[@]}" "${CARRIED_SETTING_KEYS[@]}")
 # soos-remote bounds of the carried values (crates/remote/src/lib.rs MAX_LOCK_SCREEN_PROGRAMS,
-# MAX_CREDENTIALS_PATH_LEN; crates/remote/src/config.rs MAX_LOCK_SCREEN_PROGRAM_LEN).
+# MAX_CREDENTIALS_PATH_LEN, MAX_VAPID_SUBJECT_LEN, MIN_POLL_INTERVAL_MS, MAX_POLL_INTERVAL_MS;
+# crates/remote/src/config.rs MAX_LOCK_SCREEN_PROGRAM_LEN).
 readonly MAX_CARRIED_PROGRAMS=4
 readonly MAX_CARRIED_PATH_LEN=4096
+readonly MAX_CARRIED_SUBJECT_LEN=256
+readonly MIN_CARRIED_POLL_MS=250
+readonly MAX_CARRIED_POLL_MS=10000
 # A remote.toml that setup did not write is saved as <config dir>/remote.toml.bak-<UTC>
 # (suffixes -1..-9 when the name exists) before setup writes its own (owner decision of
 # 2026-10-23; spec AI/architect_spec_one_command_setup.md section 6).
@@ -1726,7 +1735,7 @@ render_remote_config() {
     done
     # The hardening and privacy keys carried over from the existing file (GitHub #480 RCFG-02);
     # allowed_hosts is pinned to the node name.
-    for key in "${CARRIED_KEYS[@]}"; do
+    for key in "${ALL_CARRIED_KEYS[@]}"; do
         [[ -n "${FILE_CARRIED[${key}]:-}" ]] || continue
         if [[ "${key}" == allowed_hosts ]]; then
             printf 'allowed_hosts = ["%s"]\n' "${COMPANION_RP_ID}"
@@ -1868,6 +1877,17 @@ carry_path_ok() {
     [[ "${p}" != */ && "${p}/" != */../* ]]
 }
 
+# A vapid_subject setup can write back verbatim, a strict subset of what soos-remote accepts:
+# at most MAX_CARRIED_SUBJECT_LEN bytes, `mailto:<local>@<domain>` or `https://<host>[/<path>]`,
+# letters, digits and a few punctuation marks only (no space, quote, backslash, ? or #).
+carry_subject_ok() {
+    local s="$1"
+    local re_mailto='^mailto:[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$'
+    local re_https='^https://[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(/[A-Za-z0-9._~/%+-]*)?$'
+    [[ ${#s} -le ${MAX_CARRIED_SUBJECT_LEN} ]] || return 1
+    [[ "${s}" =~ ${re_mailto} || "${s}" =~ ${re_https} ]]
+}
+
 # True when the features the intruder alarm needs resolve on (GitHub #743 part 1c F-1): the
 # ring and the failed-password alerts. Without them a carried `intruder_alarm = true` is
 # written `false`.
@@ -1891,6 +1911,7 @@ carried_value() {
     local key="$1" value="$2" rest path list="" n=0
     local re_bool='^[[:space:]]*(true|false)[[:space:]]*(#.*)?$'
     local re_threshold='^[[:space:]]*(10|[1-9])[[:space:]]*(#.*)?$'
+    local re_interval='^[[:space:]]*([1-9][0-9]{0,4})[[:space:]]*(#.*)?$'
     local re_previews="^[[:space:]]*(\"(detailed|generic)\"|'(detailed|generic)')[[:space:]]*(#.*)?$"
     local re_path="^[[:space:]]*(\"([^\"]*)\"|'([^']*)')[[:space:]]*(#.*)?$"
     local re_list='^[[:space:]]*\[(.*)\][[:space:]]*(#.*)?$'
@@ -1916,6 +1937,18 @@ carried_value() {
             path="${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
             carry_path_ok "${path}" || return 1
             printf '"%s"' "${path}"
+            ;;
+        vapid_subject)
+            [[ "${value}" =~ ${re_path} ]] || return 1
+            path="${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
+            carry_subject_ok "${path}" || return 1
+            printf '"%s"' "${path}"
+            ;;
+        poll_interval_ms)
+            [[ "${value}" =~ ${re_interval} ]] || return 1
+            n="${BASH_REMATCH[1]}"
+            (( n >= MIN_CARRIED_POLL_MS && n <= MAX_CARRIED_POLL_MS )) || return 1
+            printf '%s' "${n}"
             ;;
         lock_screen_programs)
             [[ "${value}" =~ ${re_list} ]] || return 1
@@ -1948,7 +1981,7 @@ carried_value() {
 # key named by any other top-level line that is not parsed, such as a line inside a multi-line
 # string or array; a top-level construct TOML refuses, or a string or array still open at the
 # end, turns every feature key off and sets USER_UNMODELED), FILE_CARRIED and CARRY_REFUSED
-# (CARRIED_KEYS), USER_BOOL_PRESENT, USER_UNRECOGNIZED (each key once), USER_DROPPED_KEYS, and
+# (ALL_CARRIED_KEYS), USER_BOOL_PRESENT, USER_UNRECOGNIZED (each key once), USER_DROPPED_KEYS, and
 # FILE_ANDROID_FPS when the file ends with an [android] table of the strict grammar
 # (USER_ANDROID_DROPPED otherwise). Keys below a real table header are ignored.
 parse_user_remote_config() {
@@ -2071,7 +2104,7 @@ parse_user_remote_config() {
                     fail_safe_line "${line}" ""
                 fi
                 ;;
-            allowed_hosts|push_previews|battery_status|lock_screen_programs|credentials_path|intruder_alarm|intruder_alarm_threshold)
+            allowed_hosts|push_previews|battery_status|lock_screen_programs|credentials_path|intruder_alarm|intruder_alarm_threshold|vapid_subject|poll_interval_ms)
                 # Carried over only from one line of the strict grammar (GitHub #480 RCFG-02).
                 if [[ -z "${carried_seen[${key}]:-}" ]] && carried="$(carried_value "${key}" "${value}")"; then
                     FILE_CARRIED[${key}]="${carried}"
@@ -2102,7 +2135,7 @@ parse_user_remote_config() {
     for key in "${COMPANION_KEYS[@]}"; do
         [[ -n "${unrecognized[${key}]:-}" ]] && USER_UNRECOGNIZED+=("${key}")
     done
-    for key in "${CARRIED_KEYS[@]}"; do
+    for key in "${ALL_CARRIED_KEYS[@]}"; do
         [[ -n "${FILE_CARRIED[${key}]:-}" ]] && unset 'dropped[${key}]'
     done
     if [[ "${android}" == 3 && "${strict}" == true ]]; then
@@ -2280,7 +2313,7 @@ classify_remote_config() {
                     managed=false
                 fi
                 ;;
-            push_previews|battery_status|lock_screen_programs|credentials_path|intruder_alarm|intruder_alarm_threshold)
+            push_previews|battery_status|lock_screen_programs|credentials_path|intruder_alarm|intruder_alarm_threshold|vapid_subject|poll_interval_ms)
                 # The carried keys in their rendered spelling only (GitHub #480 RCFG-02).
                 carried=""
                 carried="$(carried_value "${key}" "${value}")" || carried=""
@@ -2418,7 +2451,7 @@ user_config_notes() {
     if [[ "${USER_UNMODELED}" == true ]]; then
         printf '; every feature kept off: the file has a construct setup cannot read (see the backup)'
     fi
-    for key in "${CARRIED_KEYS[@]}"; do
+    for key in "${ALL_CARRIED_KEYS[@]}"; do
         [[ -n "${FILE_CARRIED[${key}]:-}" ]] || continue
         if [[ "${key}" == allowed_hosts ]]; then
             carried+="${carried:+, }allowed_hosts (pinned to the node name)"

@@ -117,7 +117,8 @@ Consequences:
   to). `tailscale funnel` on port 443 is supported only together with `allow_funnel = true`
   and `rp_id` (section 2b); without them a Funnel request is `403 forbidden`.
 - The **effective host** (`X-Forwarded-Host` as set by `tailscale serve`, or `Host` for a
-  direct local client) must be an allowed `*.ts.net` name (or a name from `allowed_hosts`);
+  direct local client) must be a name from `allowed_hosts` (which defaults to `[rp_id]` when
+  the key is absent and `rp_id` is set), or any valid `*.ts.net` name when the list is empty;
   anything else is `421 Misdirected Request`, which defeats DNS rebinding even if the socket
   were ever reached over plain HTTP. When `X-Forwarded-Host` is present the `Host` header
   (the proxy's backend name, `localhost` today) is not inspected at all.
@@ -715,8 +716,9 @@ sender only starts when `soos-remote` connects) and setup prints how to disable 
 `pacman -R`, `apt remove`) or running `scripts/uninstall.sh` disables every instance; a package
 upgrade (`dpkg -i`, `dnf upgrade`, `pacman -U`) runs `systemctl try-restart` on every enabled
 instance so a running sender moves to the new binary and sandbox (GitHub #606); after an update
-with `scripts/setup.sh` the root half does the same after `scripts/install.sh`; after running `scripts/install.sh` on its own, run `sudo systemctl try-restart 'soos-push-sender@*.service'`
-yourself (owner decision pending). `soos-remote`
+with `scripts/setup.sh` or `scripts/install.sh` (live install) the installer does the same; after a
+staged (`--destdir`) or `--skip-systemd` install, run `sudo systemctl try-restart 'soos-push-sender@*.service'`
+yourself. `soos-remote`
 uses the system socket first and falls back to the user unit's `$XDG_RUNTIME_DIR/soos-push/push.sock`
 only when the system socket does not exist; an explicit `push_socket_path` is the only socket
 tried (its listener must then run as your uid). `scripts/install_remote.sh` still installs the
@@ -2070,7 +2072,7 @@ key's `--<feature> on` (security review 2026-11-10, GitHub #480; GitHub #678). I
 a `remote.toml` you wrote yourself is first saved as `remote.toml.bak-<UTC>`, mode 0600, and its
 explicit `false` values, a valid trailing `[android]` table and the hardening keys `allowed_hosts`
 (written as `["<rp_id>"]`), `push_previews`, `battery_status`, `lock_screen_programs` and
-`credentials_path` are kept; a file setup cannot read entirely keeps every feature off),
+`credentials_path`, and the settings `vapid_subject` and `poll_interval_ms` (GitHub #597) are kept; a file setup cannot read entirely keeps every feature off),
 runs `scripts/install_remote.sh`, validates the file with `soos-remote passkeys list`, enables
 and starts the user units, creates the daemon `[preview]` section when `/etc/soos/daemon.toml`
 does not exist yet, and prints the steps below that need your Tailscale account (it runs no
@@ -2140,8 +2142,12 @@ this handler with `tailscale serve --https=443 off`; the Internet exposure alone
 it never runs Tailscale (GitHub #599). Re-running `scripts/install_remote.sh` to update runs
 `systemctl --user try-restart soos-remote.service soos-push-sender.service` after the reload, so a
 running companion moves to the new binary at once; a stopped unit stays stopped. The system
-uninstaller `scripts/uninstall.sh` does not remove the companion: it lists every account that still
-has it, prints these steps and exits `2` (GitHub #557).
+uninstaller `scripts/uninstall.sh` does not remove the companion by default: it lists every account
+that still has it, prints these steps and exits `2` (GitHub #557). With `--remove-companion` it runs
+`scripts/install_remote.sh --uninstall` as each such user (`runuser`, cleared environment), and
+`--purge-data --remove-companion` adds `--purge`, which deletes `remote.toml`, its backups and the
+`remote-*.json` stores in `~/.config/soos` (a link is removed, never followed). Tailscale is never
+changed by either script.
 
 ### What `tailscale serve` forwards to the socket (verified)
 
@@ -2229,7 +2235,7 @@ the PC is unreachable (off, asleep, or Tailscale disconnected).
 | Key | Required | Default | Bounds / meaning |
 |---|---|---|---|
 | `allowed_logins` | yes | — | 1..=8 Tailscale logins (`Tailscale-User-Login` values), printable ASCII, compared case-insensitively; empty → the service refuses to start |
-| `allowed_hosts` | no | `[]` (any valid `*.ts.net` name) | 0..=4 DNS names accepted as the effective host (`X-Forwarded-Host`, or `Host`) (lowercased, no port, no scheme) |
+| `allowed_hosts` | no | `[rp_id]` when `rp_id` is set, else `[]`; an explicit `[]` accepts any valid `*.ts.net` name (GitHub #597) | 0..=4 DNS names accepted as the effective host (`X-Forwarded-Host`, or `Host`) (lowercased, no port, no scheme) |
 | `allow_unlock` | no | `false` | TOML boolean; `true` enables `POST /api/unlock` (section 2a); any other type → refused; without `rp_id` every unlock is refused (a warning is logged at start-up) |
 | `allow_lock` | no | `true` | TOML boolean; `false` turns the remote lock off on every path (`403 lock_disabled`, GitHub #607); any other type → refused |
 | `allow_lock_funnel` | no | `true` | TOML boolean; `false` keeps the remote lock on the tailnet only (`403 lock_tailnet_only` over Funnel); any other type → refused |
