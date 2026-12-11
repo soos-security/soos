@@ -2141,8 +2141,12 @@ this handler with `tailscale serve --https=443 off`; the Internet exposure alone
 it never runs Tailscale (GitHub #599). Re-running `scripts/install_remote.sh` to update runs
 `systemctl --user try-restart soos-remote.service soos-push-sender.service` after the reload, so a
 running companion moves to the new binary at once; a stopped unit stays stopped. The system
-uninstaller `scripts/uninstall.sh` does not remove the companion: it lists every account that still
-has it, prints these steps and exits `2` (GitHub #557).
+uninstaller `scripts/uninstall.sh` does not remove the companion by default: it lists every account
+that still has it, prints these steps and exits `2` (GitHub #557). With `--remove-companion` it runs
+`scripts/install_remote.sh --uninstall` as each such user (`runuser`, cleared environment), and
+`--purge-data --remove-companion` adds `--purge`, which deletes `remote.toml`, its backups and the
+`remote-*.json` stores in `~/.config/soos` (a link is removed, never followed). Tailscale is never
+changed by either script.
 
 ### What `tailscale serve` forwards to the socket (verified)
 

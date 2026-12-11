@@ -17,6 +17,10 @@
 #
 #   scripts/install_remote.sh              install or update (running units are restarted)
 #   scripts/install_remote.sh --uninstall  stop the units, remove binaries and units, keep config
+#   scripts/install_remote.sh --uninstall --purge
+#                                          the same, then delete the companion stores in
+#                                          ~/.config/soos (remote.toml and its backups, the
+#                                          passkey, push and history stores; GitHub #557)
 #
 # An update restarts the user units that are running (`try-restart`, a no-op for a stopped
 # unit, never an enable) so a fix reaches the Internet-facing process (GitHub #599). The
@@ -51,7 +55,28 @@ TARGET_DIR="${CARGO_TARGET_DIR:-${REPO_ROOT}/target}"
 [[ "${TARGET_DIR}" == /* ]] || TARGET_DIR="${REPO_ROOT}/${TARGET_DIR}"
 
 usage() {
-    echo "usage: scripts/install_remote.sh [--uninstall]"
+    echo "usage: scripts/install_remote.sh [--uninstall [--purge]]"
+}
+
+# Deletes the companion stores in ${CONFIG_DIR} (GitHub #557): remote.toml, its remote.toml.bak-*
+# backups and every remote-*.json* store (passkeys, push keys with the VAPID private key,
+# alert and network histories, temporary files). Only regular files and symbolic links
+# directly in that directory are removed; a link is removed itself, its target never followed.
+# A store moved elsewhere by credentials_path (or another path setting) is not removed.
+purge_stores() {
+    if [[ -L "${CONFIG_DIR}" ]]; then
+        echo "install_remote.sh: ${CONFIG_DIR} is a symbolic link; refusing to purge through it" >&2
+        exit 1
+    fi
+    if [[ ! -d "${CONFIG_DIR}" ]]; then
+        echo "No companion store to purge in ${CONFIG_DIR}."
+        return 0
+    fi
+    find "${CONFIG_DIR}" -mindepth 1 -maxdepth 1 \( -type f -o -type l \) \
+        \( -name 'remote.toml' -o -name 'remote.toml.bak-*' -o -name 'remote-*.json*' \) \
+        -print -delete
+    echo "Purged the companion stores in ${CONFIG_DIR}: every registered passkey is revoked."
+    echo "A store moved elsewhere with credentials_path (or another path setting) was not removed."
 }
 
 uninstall() {
@@ -61,11 +86,19 @@ uninstall() {
     systemctl --user stop soos-push-sender.service 2>/dev/null || true
     systemctl --user disable soos-push-sender.service 2>/dev/null || true
     rm -f "${UNIT_PATH}" "${BIN_PATH}" "${SENDER_UNIT_PATH}" "${SENDER_BIN_PATH}"
+    # A disable that could not reach the user manager leaves the enablement links behind.
+    rm -f "${CONFIG_HOME}/systemd/user/default.target.wants/soos-remote.service" \
+        "${CONFIG_HOME}/systemd/user/default.target.wants/soos-push-sender.service"
     systemctl --user daemon-reload 2>/dev/null || true
     echo "Removed ${BIN_PATH}, ${UNIT_PATH}, ${SENDER_BIN_PATH} and ${SENDER_UNIT_PATH}."
-    echo "The configuration ${CONFIG_PATH} and the stores next to it were kept:"
-    echo "  remote.toml (and remote.toml.bak-*), remote-passkeys.json, remote-push.json and the alert"
-    echo "  and network histories in ${CONFIG_DIR}. Delete them to revoke every registered passkey."
+    if [[ "${1:-}" = purge ]]; then
+        purge_stores
+    else
+        echo "The configuration ${CONFIG_PATH} and the stores next to it were kept:"
+        echo "  remote.toml (and remote.toml.bak-*), remote-passkeys.json, remote-push.json and the alert"
+        echo "  and network histories in ${CONFIG_DIR}. Delete them (or run --uninstall --purge) to"
+        echo "  revoke every registered passkey; a store moved with credentials_path is elsewhere."
+    fi
     echo
     echo "Tailscale still publishes the socket path until you stop it (run it yourself):"
     echo "  tailscale serve reset            (removes every Serve/Funnel handler of this node)"
@@ -238,7 +271,11 @@ case "${1:-}" in
         install_companion
         ;;
     --uninstall)
-        uninstall
+        case "${2:-}" in
+            "") [[ $# -eq 1 ]] || { usage >&2; exit 2; }; uninstall ;;
+            --purge) [[ $# -eq 2 ]] || { usage >&2; exit 2; }; uninstall purge ;;
+            *) usage >&2; exit 2 ;;
+        esac
         ;;
     -h|--help)
         usage

@@ -692,11 +692,21 @@ fn test_ilc5_remaining_companion_is_reported_not_cleanly_uninstalled() {
     }
 }
 
-/// ILC5 (static half): the uninstaller never runs a user manager, `runuser` or Tailscale.
+/// ILC5 (static half): the uninstaller never runs a user manager or Tailscale. Its only
+/// `runuser` call is the owner-requested `--remove-companion` path of #557 (owner decision
+/// 2026-12-10, Q1 b / Q2 a, contract UCR3): `scripts/install_remote.sh --uninstall` run as
+/// the user, never `systemctl --user` as root.
 #[test]
 fn test_ilc5_uninstaller_never_drives_the_user_manager() {
     let code = shell_code(&read(UNINSTALL));
     for line in code.lines().map(str::trim) {
+        if line.contains("runuser")
+            && (line.starts_with("if ! command -v runuser ")
+                || (line.contains("runuser -u \"${user}\" -- env -i ")
+                    && line.contains("\"${COMPANION_UNINSTALLER}\" --uninstall")))
+        {
+            continue;
+        }
         if line.contains("systemctl --user")
             || line.contains("runuser")
             || line.contains("tailscale ")

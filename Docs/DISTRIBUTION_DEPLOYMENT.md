@@ -534,11 +534,14 @@ against the pre-install snapshot `/var/lib/soos/state/pam-backup` (see §7).
 
 The remote companion is a separate per-user install and keeps unlocking through logind without the
 daemon: `scripts/uninstall.sh` lists every account that still has it and exits `2` instead of
-reporting a clean uninstall (GitHub #557). Remove it as that user, then stop the Tailscale
-publication:
+reporting a clean uninstall (GitHub #557). Either let the uninstaller remove it with
+`--remove-companion` (it runs `scripts/install_remote.sh --uninstall` as each such user through
+`runuser` with a cleared environment; with `--purge-data` too, the companion stores are deleted as
+well), or remove it as that user yourself, then stop the Tailscale publication:
 
 ```bash
-scripts/install_remote.sh --uninstall      # as the desktop user, never with sudo
+sudo ./scripts/uninstall.sh --keep-data --remove-companion   # or, as the desktop user:
+scripts/install_remote.sh --uninstall      # never with sudo; add --purge to delete the stores
 tailscale serve reset                      # or: tailscale funnel --https=443 off
 ```
 

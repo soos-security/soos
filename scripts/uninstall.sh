@@ -15,6 +15,9 @@
 #   --pam-dir <DIR>          Explicit PAM module directory
 #   --keep-data              Preserve biometric database, master key, and evidence (DEFAULT)
 #   --purge-data             Permanently purge all biometric templates and cryptographic keys
+#   --remove-companion       Also remove the per-user remote companion: runs
+#                            scripts/install_remote.sh --uninstall as each user that has it
+#                            (with --purge-data, --uninstall --purge also deletes its stores)
 #   --skip-systemd           Skip systemctl reload/disable operations
 #   --dry-run                Display uninstallation plan without modifying filesystem
 #   -h, --help               Display this help message
@@ -30,9 +33,13 @@
 #     discarded only once the PAM state is identical.
 #   - Biometric data and master key are preserved unless --purge-data is explicitly specified;
 #     --purge-data destroys the keys first (GitHub #556).
-#   - The per-user remote companion (scripts/install_remote.sh) is never stopped or removed
-#     from here: when one is found the script prints how to remove it and exits 2 instead
-#     of reporting a clean uninstall (GitHub #557).
+#   - The per-user remote companion (scripts/install_remote.sh) is removed only with
+#     --remove-companion, on the live system, by running scripts/install_remote.sh
+#     --uninstall as that user through runuser with a cleared environment: root never drives
+#     a user manager itself and never runs Tailscale. Its stores go only with --purge-data
+#     --remove-companion together. Any companion left (no option, a staged root or a failed
+#     removal) is reported with the removal commands and the script exits 2 instead of
+#     reporting a clean uninstall (GitHub #557, ADR 2026-12-11).
 #
 # Exit status: 0 clean uninstall; 1 incomplete PAM rollback (or a usage error); 2 the system
 # install is removed but a per-user remote companion is still installed.
@@ -72,6 +79,7 @@ RUNSTATEDIR="/run"
 PAM_DIR=""
 KEEP_DATA=true
 PURGE_DATA=false
+REMOVE_COMPANION=false
 SKIP_SYSTEMD=false
 DRY_RUN=false
 
@@ -90,6 +98,10 @@ Options:
   --pam-dir <DIR>          Explicit PAM module directory (auto-detected if omitted)
   --keep-data              Preserve biometric templates, evidence, and master key (DEFAULT)
   --purge-data             Permanently remove /var/lib/soos and cryptographic keys
+  --remove-companion       Also remove the per-user remote companion on the live system:
+                           runs scripts/install_remote.sh --uninstall as each user that has it
+                           (with --purge-data it also deletes the companion stores); the
+                           Tailscale Serve/Funnel commands are printed, never run
   --skip-systemd           Skip systemctl stop, disable, and reload operations
   --dry-run                Print actions without modifying filesystem
   -h, --help               Display this help message and exit
@@ -134,6 +146,10 @@ while [[ $# -gt 0 ]]; do
         --purge-data)
             PURGE_DATA=true
             KEEP_DATA=false
+            shift
+            ;;
+        --remove-companion)
+            REMOVE_COMPANION=true
             shift
             ;;
         --skip-systemd)
@@ -182,6 +198,7 @@ info "=== soos Uninstallation Plan ==="
 info "Destination root:   ${DESTDIR:-/}"
 info "Purge Biometrics:   ${PURGE_DATA}"
 info "Keep Biometrics:    ${KEEP_DATA}"
+info "Remove companion:   ${REMOVE_COMPANION}"
 info "================================="
 
 if [[ "${DRY_RUN}" = true ]]; then
@@ -866,12 +883,47 @@ fi
 
 # 6. Per-user remote companion (GitHub #557). scripts/install_remote.sh installs soos-remote
 #    per user (~/.local/bin, a user unit started at every login); it unlocks through logind
-#    without soos-daemon, so removing the system install does not stop it. It is never
-#    stopped from here (no `systemctl --user`, `runuser` or Tailscale command as root against
-#    a user's manager or tailnet node): the uninstaller only tests whether its files exist
-#    (nothing is read, written or followed) and prints how to remove it. Homes come from
-#    <destdir>/etc/passwd and, on a live run, from a valid SUDO_USER.
+#    without soos-daemon, so removing the system install does not stop it. Root never drives
+#    a user's manager or tailnet node itself (no `systemctl --user` or Tailscale command):
+#    the uninstaller tests whether the companion files exist (nothing is read, written or
+#    followed) and prints how to remove them. Only with --remove-companion, on the live
+#    system, it runs scripts/install_remote.sh --uninstall (plus --purge under --purge-data)
+#    as that user through runuser, with a cleared environment (ADR 2026-12-11 "Uninstaller
+#    Removes the Remote Companion on Request"). Homes come from <destdir>/etc/passwd and, on
+#    a live run, from a valid SUDO_USER. A companion configured under a non-standard
+#    XDG_CONFIG_HOME is not detected (documented residual).
 readonly EXIT_COMPANION_REMAINS=2
+COMPANION_UNINSTALLER="${SCRIPT_DIR}/install_remote.sh"
+BASH_BIN="${BASH}"
+
+# Runs scripts/install_remote.sh --uninstall [--purge] as <user> (uid <uid>, home <home>).
+# Refuses root, an invalid name or uid, a relative home and a missing or linked uninstaller
+# without running anything. Returns 0 when the user's uninstaller succeeded.
+remove_companion_as_user() {
+    local user="$1" uid="$2" home="$3" purge_flag=""
+    if [[ ! "${user}" =~ ^[a-z_][a-z0-9_-]{0,31}$ || ! "${uid}" =~ ^[0-9]{1,10}$ || "${uid}" -eq 0 || "${home}" != /?* ]]; then
+        warn "Not removing the companion of '${user}': invalid user name, uid or home, or root."
+        return 1
+    fi
+    if [[ ! -f "${COMPANION_UNINSTALLER}" || -L "${COMPANION_UNINSTALLER}" ]]; then
+        warn "Not removing the companion of '${user}': ${COMPANION_UNINSTALLER} is missing."
+        return 1
+    fi
+    if ! command -v runuser >/dev/null 2>&1; then
+        warn "Not removing the companion of '${user}': runuser is not available."
+        return 1
+    fi
+    if [[ "${PURGE_DATA}" = true ]]; then
+        purge_flag="--purge"
+    fi
+    info "Removing the remote companion of '${user}' as that user (install_remote.sh --uninstall ${purge_flag})..."
+    if ! runuser -u "${user}" -- env -i HOME="${home}" USER="${user}" LOGNAME="${user}" PATH=/usr/local/bin:/usr/bin:/bin:/run/current-system/sw/bin XDG_RUNTIME_DIR="/run/user/${uid}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${uid}/bus" "${BASH_BIN}" "${COMPANION_UNINSTALLER}" --uninstall ${purge_flag:+"${purge_flag}"}; then
+        warn "Removing the remote companion of '${user}' failed."
+        return 1
+    fi
+    return 0
+}
+
 readonly COMPANION_MARKERS=(
     ".config/systemd/user/soos-remote.service"
     ".local/bin/soos-remote"
@@ -880,36 +932,62 @@ readonly COMPANION_MARKERS=(
 )
 COMPANION_FOUND=false
 declare -A COMPANION_HOMES=()
+declare -A COMPANION_UIDS=()
 if [[ -f "${DESTDIR}/etc/passwd" && ! -L "${DESTDIR}/etc/passwd" ]]; then
-    while IFS=: read -r pw_name _ _ _ _ pw_home _; do
+    while IFS=: read -r pw_name _ pw_uid _ _ pw_home _; do
         [[ -n "${pw_name}" && "${pw_home}" == /?* ]] || continue
         COMPANION_HOMES["${pw_home}"]="${pw_name}"
+        COMPANION_UIDS["${pw_home}"]="${pw_uid}"
     done < "${DESTDIR}/etc/passwd"
 fi
 if [[ -z "${DESTDIR}" && "${SUDO_USER:-}" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && command -v getent >/dev/null 2>&1; then
-    sudo_home="$(getent passwd "${SUDO_USER}" | cut -d: -f6)" || sudo_home=""
+    sudo_entry="$(getent passwd "${SUDO_USER}")" || sudo_entry=""
+    sudo_home="$(printf '%s\n' "${sudo_entry}" | cut -d: -f6)"
     if [[ "${sudo_home}" == /?* ]]; then
         COMPANION_HOMES["${sudo_home}"]="${SUDO_USER}"
+        COMPANION_UIDS["${sudo_home}"]="$(printf '%s\n' "${sudo_entry}" | cut -d: -f3)"
     fi
 fi
-for home in "${!COMPANION_HOMES[@]}"; do
-    owner="${COMPANION_HOMES[${home}]}"
+companion_files() {
+    local home="$1" marker
     found=()
     for marker in "${COMPANION_MARKERS[@]}"; do
         if [[ -e "${DESTDIR}${home}/${marker}" || -L "${DESTDIR}${home}/${marker}" ]]; then
             found+=("${home}/${marker}")
         fi
     done
+}
+for home in "${!COMPANION_HOMES[@]}"; do
+    owner="${COMPANION_HOMES[${home}]}"
+    owner_uid="${COMPANION_UIDS[${home}]:-}"
+    companion_files "${home}"
     [[ ${#found[@]} -gt 0 ]] || continue
+    if [[ "${REMOVE_COMPANION}" = true && -z "${DESTDIR}" ]] && remove_companion_as_user "${owner}" "${owner_uid}" "${home}"; then
+        companion_files "${home}"
+        if [[ ${#found[@]} -eq 0 ]]; then
+            success "Removed the remote companion of '${owner}'."
+            info "  Tailscale may still publish its socket path; as '${owner}' run:"
+            info "    tailscale serve reset        (or: tailscale funnel --https=443 off)"
+            if [[ "${PURGE_DATA}" != true ]]; then
+                info "  Its configuration and stores in ${home}/.config/soos were kept (add --purge-data to delete them)."
+            fi
+            continue
+        fi
+    fi
+    if [[ "${REMOVE_COMPANION}" = true && -n "${DESTDIR}" ]]; then
+        warn "--remove-companion acts only on the live system: nothing was run for '${owner}' under ${DESTDIR}."
+    fi
     COMPANION_FOUND=true
     echo ""
     warn "The soos remote companion is still installed for user '${owner}': ${found[*]}"
     warn "  It unlocks this PC through logind without soos-daemon, so it keeps working over"
     warn "  Tailscale (and over the Internet with Funnel) after this uninstall. As '${owner}', run:"
     warn "    scripts/install_remote.sh --uninstall"
+    warn "  (or run this script again with --remove-companion, which runs it as '${owner}'),"
     warn "  then stop publishing it on the tailnet and the Internet:"
     warn "    tailscale serve reset        (or: tailscale funnel --https=443 off)"
-    warn "  Its configuration and stores in ${home}/.config/soos are kept, also by --purge-data:"
+    warn "  Its configuration and stores in ${home}/.config/soos are kept unless --purge-data and"
+    warn "  --remove-companion are given together (install_remote.sh --uninstall --purge):"
     warn "  remote.toml (and remote.toml.bak-*), remote-passkeys.json, remote-push.json and the"
     warn "  alert and network histories. Delete them to revoke every registered passkey."
 done
