@@ -440,13 +440,44 @@ raw log line reaches the page, an event or a log.
    configured paths exists the page shows "Lock screen not monitored — see setup" and lock-screen
    attempts are not counted (sudo, login and the other sources still are). A symlink (such as
    `~/.local/bin/swaylock-plugin` pointing to a build output), a usr-merge alias such as
-   `/bin/swaylock`, or a path with `//` or `/./` is resolved once at each service start to the
-   real file, because journald records the resolved program path; a symlink re-pointed later is
-   followed at the next start. "Monitored" means that a configured path, or the file it resolves
-   to, is a regular file (security review 2026-11-10, #590).
+   `/bin/swaylock`, or a path with `//` or `/./` is resolved to the real file, because journald
+   records the resolved program path. The list is resolved at each follower start and
+   **re-resolved every 10 s** while the service runs (10 to 12 s in practice: the check runs at
+   the next journal line or idle tick), so a symlink re-pointed later is followed without a
+   restart (#743). Each entry remembers its last 3 resolved targets (the current one included):
+   a locker still running an older binary stays trusted until that file is removed (for example
+   by garbage collection) or 3 newer targets have been seen. "Monitored" means that a configured
+   path, or the file it **currently** resolves to, is a regular file (security review 2026-11-10,
+   #590); a remembered older target keeps its trust but never makes the lock screen
+   "monitored".
 3. `systemctl --user restart soos-remote` (done by you; the unit file itself is unchanged).
 
-**How it works.** The service spawns `/usr/bin/journalctl --follow --output=json` with a fixed
+**NixOS.** `journalctl` is at `/run/current-system/sw/bin/journalctl`, which the service finds
+on its own (see "How it works"). A locker run from the Nix store changes path at every upgrade,
+so name it through the module option `services.soos.remote.lockScreenPrograms`, which exposes a
+stable root-owned symbolic link `/etc/soos/lock-screen/<name>` into the store (updated by every
+rebuild; names `[a-z0-9][a-z0-9-]{0,31}`; the target should be a store path). For a quickshell
+locker:
+
+```nix
+services.soos.remote.lockScreenPrograms.quickshell =
+  "${<the quickshell package your locker runs>}/bin/.quickshell-wrapped";
+```
+
+```toml
+# remote.toml
+password_alerts = true
+lock_screen_programs = ["/etc/soos/lock-screen/quickshell"]
+```
+
+The path resolves `/etc/soos/lock-screen/quickshell` → `/etc/static/…` → `/nix/store/…`, which is
+what journald records as `_EXE`. After a `nixos-rebuild` that upgrades the locker, the new store
+path is trusted within about 10 s; neither `soos-remote` nor the locker needs a restart.
+
+**How it works.** The service spawns a fixed `journalctl` (`/usr/bin/journalctl` or
+`/run/current-system/sw/bin/journalctl`, the first one that is a root-owned regular file without
+group or other write bits, with an execute bit; never a `PATH` lookup or a configured path,
+#743) as `journalctl --follow --output=json` with a fixed
 field list and the match
 `SYSLOG_FACILITY=10 _UID=0 + SYSLOG_FACILITY=10 _UID=<your uid> + SYSLOG_FACILITY=10 _EXE=/usr/bin/su`
 (environment cleared, no shell, killed with the service): only authpriv lines of root, of your
@@ -2311,7 +2342,19 @@ reason classes.
   wiped. A `journalctl` stalled for more than 2 s inside the 24 h replay, or silent for 2 s right
   after a cold start, can report `active` before the replay ends (later lines still count). A
   lock screen outside `lock_screen_programs` is not monitored; the page says so only when none
-  of the configured paths (or the files they resolve to at start) exists. Any local account can
+  of the configured paths (or the files they currently resolve to) exists. Lock-screen trust is
+  a string comparison of journald's kernel-resolved `_EXE` with the list; soos never runs a
+  lock-screen program, so the gap between a re-resolution and the comparison (at most about
+  12 s) can only mis-trust lines for one interval, never execute anything (#743). A process
+  running as you that can re-point a configured symlink you own can place up to 3 binaries of
+  its choice in the trusted list of that entry (the same false-alert class as above: a nuisance
+  alert, never an unlock); on NixOS the root-owned `/etc/soos/lock-screen/<name>` path closes
+  this. An old target stays trusted until it is removed or evicted by 3 newer ones. Each
+  re-resolution runs a few `stat` calls on the service's single thread: a configured entry on a
+  hung network file system can stall the service for the duration of one `stat` (the path is
+  your own configuration). On NixOS the `sudo` and `su` sources stay partly unseen, because the
+  setuid paths the reader matches (`/usr/bin/su`, `unix_chkpwd`) are FHS paths; the lock-screen
+  source is not affected. Any local account can
   forge `su` lines naming you or root through the same race (false alerts and false
   notifications, sharing the 20-per-hour notification budget, so a genuine summary can arrive
   up to an hour late with its counts intact) and can still make the reader lag with such lines
