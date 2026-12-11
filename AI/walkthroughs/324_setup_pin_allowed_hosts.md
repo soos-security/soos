@@ -1,4 +1,4 @@
-# Walkthrough 320 — `allowed_hosts` defaults to `rp_id`; setup carries the push settings
+# Walkthrough 324 — `allowed_hosts` defaults to `rp_id`; setup carries the push settings
 
 - **Date**: 2026-12-11
 - **Issue**: GitHub #597 (RCFG-02, security review 2026-11-10, tracking #477) — **Branch**:
@@ -8,7 +8,8 @@
 - **ADR**: 2026-12-11 "`soos-remote` Defaults an Absent `allowed_hosts` to `[rp_id]`; Setup Carries
   `vapid_subject` and `poll_interval_ms`" (amends ADR 2026-11-20 items (3) and (6))
 - **Matrix criteria**: RMC89, SRD10
-- **Number**: 320 is the next free number on `main` (319 is the intruder alarm part 1c).
+- **Number**: 319 is the last number on `main` and 320 to 323 are used by open pull requests;
+  the grouped install and setup batch carries 324 (this one, #597), 325 (#557) and 326 (#606).
 
 ## 1. Context
 

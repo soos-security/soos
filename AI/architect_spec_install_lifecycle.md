@@ -165,7 +165,7 @@ missing or fails); a link is removed, never followed. The snapshot-keeping branc
 **Update 2026-12-11**: the owner accepted amending PSS11 (decision of 2026-12-10, #606 Q1 a,
 Q2 a, Q3 a): every live install try-restarts the enabled instances, bounded by `timeout`,
 after the step 8 `daemon-reload` and before the step 9 readiness wait; no idle exit. See
-walkthrough 321 and `test_ilc10_install_restarts_running_sender_instances_on_live_install`.
+walkthrough 326 and `test_ilc10_install_restarts_running_sender_instances_on_live_install`.
 The text below is the Revision 1 record.
 
 Not implemented: the existing contract PSS11

@@ -3248,7 +3248,7 @@ Uninstall writes that are durable and fail closed, stale backups and include par
 | ILC11 | `install_remote.sh` `try-restart`s the running user units after `daemon-reload`; `--uninstall` prints (never runs) the Serve/Funnel teardown and names the kept stores (#599) | `soos-invariants::install_lifecycle_contract::test_ilc11_install_remote_restarts_and_prints_the_funnel_teardown` | ✅ Verified |
 | ILC12 | Documentation (`Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/DISTRIBUTION_DEPLOYMENT.md`, `Docs/REMOTE_COMPANION.md`, `README.md`), ADR and walkthrough 263 | `soos-invariants::install_lifecycle_contract::test_ilc12_docs_adr_and_walkthrough` | ✅ Verified |
 
-## Component: `uninstall-remove-companion` (GitHub #557 = finding INST-02, security review 2026-11-10, no backlog id, `fix/uninstall-remove-companion`, walkthrough 321)
+## Component: `uninstall-remove-companion` (GitHub #557 = finding INST-02, security review 2026-11-10, no backlog id, `fix/uninstall-remove-companion`, walkthrough 325)
 
 `scripts/uninstall.sh --remove-companion` removes the per-user remote companion by running `scripts/install_remote.sh --uninstall` as each user that has it; the stores go only with `--purge-data` too (ADR 2026-12-11 "Uninstaller Removes the Remote Companion on Request"). Contract: `tests/invariants/src/uninstall_companion_contract.rs` (scratch homes, stub `runuser` and `systemctl`; nothing reaches a real user manager).
 
@@ -3259,7 +3259,7 @@ Uninstall writes that are durable and fail closed, stale backups and include par
 | UCR3 | Off by default; the single `runuser -u "${user}" -- env -i` call lives in `remove_companion_as_user`, sets `HOME` and `XDG_RUNTIME_DIR=/run/user/<uid>` and runs `install_remote.sh --uninstall`; every call is gated by `--remove-companion` on the live system; `--purge` follows `--purge-data` | `soos-invariants::uninstall_companion_contract::test_ucr3_removal_is_opt_in_and_runs_as_the_user` | ✅ Verified |
 | UCR4 | Run as the user, the real function removes every companion file, keeps the stores without a purge and deletes them with one (unrelated files kept, a link removed without following it); root, an invalid name or uid and a missing `install_remote.sh` are refused without any `runuser` call | `soos-invariants::uninstall_companion_contract::test_ucr4_function_removes_as_user_and_purges_only_on_request` | ✅ Verified |
 | UCR5 | `install_remote.sh --uninstall --purge` deletes the stores and names the `credentials_path` limit; `--uninstall` alone keeps them; `--purge` alone or an unknown second argument exits 2 and removes nothing | `soos-invariants::uninstall_companion_contract::test_ucr5_install_remote_purge` | ✅ Verified |
-| UCR6 | `README.md`, `Docs/PACKAGING_AND_PROVISIONING.md` (with the `XDG_CONFIG_HOME` residual) and `Docs/DISTRIBUTION_DEPLOYMENT.md` describe the option; ADR and walkthrough 321 exist | `soos-invariants::uninstall_companion_contract::test_ucr6_docs_adr_and_walkthrough` | ✅ Verified |
+| UCR6 | `README.md`, `Docs/PACKAGING_AND_PROVISIONING.md` (with the `XDG_CONFIG_HOME` residual) and `Docs/DISTRIBUTION_DEPLOYMENT.md` describe the option; ADR and walkthrough 325 exist | `soos-invariants::uninstall_companion_contract::test_ucr6_docs_adr_and_walkthrough` | ✅ Verified |
 
 ## Component: `remote-passkey-reach` (security review 2026-11-10 batch 4, GitHub #481, no backlog id, `fix/remote-passkey-reach`, walkthrough 260)
 

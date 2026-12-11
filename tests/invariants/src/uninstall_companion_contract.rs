@@ -32,7 +32,7 @@ use crate::remote_companion_contract::{read, workspace_root};
 const UNINSTALL: &str = "scripts/uninstall.sh";
 const INSTALL_REMOTE: &str = "scripts/install_remote.sh";
 const ADR_TITLE: &str = "[2026-12-11] Uninstaller Removes the Remote Companion on Request";
-const WALKTHROUGH: &str = "AI/walkthroughs/321_uninstall_remove_companion.md";
+const WALKTHROUGH: &str = "AI/walkthroughs/325_uninstall_remove_companion.md";
 const EXIT_COMPANION_REMAINS: i32 = 2;
 const PASSWD: &str =
     "root:x:0:0:root:/root:/bin/bash\nalice:x:1000:1000:Alice:/home/alice:/bin/bash\n";
@@ -524,7 +524,7 @@ fn test_ucr5_install_remote_purge() {
 // ---------------------------------------------------------------------------------------
 
 /// UCR6: the operator docs describe `--remove-companion`, the purge pairing and the
-/// non-standard `XDG_CONFIG_HOME` residual; the ADR and walkthrough 321 exist.
+/// non-standard `XDG_CONFIG_HOME` residual; the ADR and walkthrough 325 exist.
 #[test]
 fn test_ucr6_docs_adr_and_walkthrough() {
     for (doc, needles) in [

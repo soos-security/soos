@@ -1,4 +1,4 @@
-# Walkthrough 321 — `install.sh` restarts the running push sender instances
+# Walkthrough 326 — `install.sh` restarts the running push sender instances
 
 - **Date**: 2026-12-11
 - **Issue**: GitHub #606 (review finding RPSHC-01, tracking #477) — **Branch**: `fix/install-restart-push-sender`

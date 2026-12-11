@@ -1,4 +1,4 @@
-# Walkthrough 321 — `uninstall.sh --remove-companion`
+# Walkthrough 325 — `uninstall.sh --remove-companion`
 
 - **Date**: 2026-12-11
 - **Issue**: GitHub #557 (finding INST-02, tracking #477, no backlog id) — **Branch**:
@@ -6,8 +6,8 @@
 - **Matrix criteria**: UCR1 to UCR6 (component `uninstall-remove-companion`); ILC5 wording updated
 - **ADR**: 2026-12-11 "Uninstaller Removes the Remote Companion on Request", which amends item (6)
   of ADR 2026-11-20 "Uninstall, Purge and Update Lifecycle"
-- **Number**: 319 is taken on `main` (`319_intruder_alarm_phone.md`) and 320 by the open intruder
-  vignette pull request, so this one is 321.
+- **Number**: 319 is the last number on `main` and 320 to 323 are used by open pull requests;
+  the grouped install and setup batch carries 324 (#597), 325 (this one, #557) and 326 (#606).
 
 ## 1. Context
 
