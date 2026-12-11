@@ -1,23 +1,46 @@
-//! The intruder alarm status route and the engine's view of the server (GitHub #743, spec
-//! `AI/architect_spec_intruder_alarm.md` §1b.6 and §1b.7).
+//! The intruder alarm routes and the engine's view of the server (GitHub #743, spec
+//! `AI/architect_spec_intruder_alarm.md` §1b.6, §1b.7 and §1c.4).
 //!
 //! A child of `server`, so it reads the private shared state without growing `server.rs`.
 //! `GET|HEAD /api/intruder-alarm` only snapshots the runtime: it never reads the state file,
-//! never steps the machine, never touches the ring and never takes `start_lock`. 1b adds no
-//! mutating intruder route.
+//! never steps the machine, never touches the ring and never takes `start_lock`.
+//!
+//! The three mutating phone routes (part 1c) change the state only through
+//! `IntruderRuntime::set_armed_from_phone`, serialized with the engine:
+//! - `POST /api/intruder-alarm/arm`: a signed-in caller, the custom action header, no passkey
+//!   and no body (D5, Q7);
+//! - `POST /api/auth/intruder-alarm/disarm/options`: an `IntruderDisarm` challenge on the
+//!   unlock limiter key (shared lockout);
+//! - `POST /api/intruder-alarm/disarm`: a fresh user-verified passkey assertion of purpose
+//!   `IntruderDisarm`. Every refusal before the body read consumes and counts nothing; a
+//!   malformed body, an undecodable or rejected assertion counts one failure.
+//!
+//! The kill switch never refuses an arm or a disarm.
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 use soos_intruder::Phase;
 use soos_ring::RingPhase;
+use tokio::net::UnixStream;
 use tokio::sync::watch;
+use tokio::time::Instant;
+use tracing::debug;
 
-use super::{json_value, Shared};
+use super::{
+    json_value, read_request_body, rp_host_gate, store_error_response, BodyOutcome,
+    OptionsCredentials, RequestContext, Shared,
+};
 use crate::alerts::{AlertsState, LockScreenCoverage};
+use crate::audit;
+use crate::auth::{decode_assertion_body, AssertionBody, AssertionFailure};
+use crate::challenge::ChallengePurpose;
 use crate::http::Response;
-use crate::intruder::{IntruderHost, IntruderSnapshot, LockRead};
+use crate::intruder::{IntruderHost, IntruderSnapshot, LockRead, PhoneArmOutcome};
 use crate::logind::SessionSource;
 use crate::ring::ceil_secs;
+use crate::routes::{check_auth_csrf, check_intruder_arm_csrf};
 use crate::session::select_session;
+use crate::{ACTION_INTRUDER_DISARM, ACTION_INTRUDER_DISARM_OPTIONS};
 
 impl<S: SessionSource> IntruderHost for Shared<S> {
     fn now_us(&self) -> u64 {
@@ -170,4 +193,212 @@ fn disabled_document(threshold: u8) -> Value {
         "remaining_s": null,
         "state_file": "ok",
     })
+}
+
+/// The strict body of `POST /api/intruder-alarm/disarm`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DisarmBody {
+    assertion: AssertionBody,
+}
+
+fn word(status: u16, result: &'static str) -> Response {
+    Response::json(status, result)
+}
+
+/// The rate-gated `intruder alarm disarm refused` line of a lockout or a counted refusal.
+fn disarm_refused<S: SessionSource>(
+    shared: &Shared<S>,
+    ctx: &RequestContext,
+    response: Response,
+) -> Response {
+    if shared.intruder_refused_audit.pass() {
+        audit::intruder_alarm_disarm_refused(ctx.class);
+    }
+    response
+}
+
+/// The Origin-required CSRF rules of the disarm ceremony (`rp_id` host when configured).
+fn disarm_csrf<S: SessionSource>(
+    shared: &Shared<S>,
+    ctx: &RequestContext,
+    action: &str,
+) -> Result<(), Response> {
+    let rp_id = shared.state.config.auth.rp_id.as_deref();
+    let csrf_host = rp_id.unwrap_or(ctx.normalized_host.as_str());
+    check_auth_csrf(ctx.head(), csrf_host, action).map_err(|err| {
+        debug!(%err, "intruder route refused");
+        word(403, "forbidden")
+    })
+}
+
+/// `POST /api/intruder-alarm/arm` (D5, Q7): CSRF (action header, Origin optional), enabled,
+/// runtime present, then the serialized arm. No passkey and no body.
+pub(super) async fn intruder_arm<S: SessionSource>(
+    shared: &Shared<S>,
+    ctx: &RequestContext,
+) -> Response {
+    if let Err(err) =
+        check_intruder_arm_csrf(ctx.head(), &ctx.normalized_host, crate::ACTION_INTRUDER_ARM)
+    {
+        debug!(%err, "intruder arm refused");
+        return word(403, "forbidden");
+    }
+    if !shared.state.config.intruder.enabled {
+        return word(403, "intruder_alarm_disabled");
+    }
+    let Some(runtime) = shared.intruder.as_ref() else {
+        return word(503, "unavailable");
+    };
+    let now_us = IntruderHost::now_us(shared);
+    match runtime.set_armed_from_phone(true, now_us).await {
+        PhoneArmOutcome::Armed => {
+            audit::intruder_alarm_armed_by_phone(ctx.class);
+            word(200, "armed")
+        }
+        PhoneArmOutcome::AlreadyArmed => word(200, "already_armed"),
+        PhoneArmOutcome::NotSaved => word(503, "state_not_saved"),
+        PhoneArmOutcome::Unavailable
+        | PhoneArmOutcome::Disarmed { .. }
+        | PhoneArmOutcome::AlreadyDisarmed => word(503, "unavailable"),
+    }
+}
+
+/// `POST /api/auth/intruder-alarm/disarm/options`: CSRF (Origin required), enabled, runtime
+/// present, `rp_id` and host, then an `IntruderDisarm` challenge on the unlock limiter key.
+pub(super) async fn intruder_disarm_options<S: SessionSource>(
+    shared: &Shared<S>,
+    ctx: &RequestContext,
+) -> Response {
+    if let Err(response) = disarm_csrf(shared, ctx, ACTION_INTRUDER_DISARM_OPTIONS) {
+        return response;
+    }
+    if !shared.state.config.intruder.enabled {
+        return word(403, "intruder_alarm_disabled");
+    }
+    if shared.intruder.is_none() {
+        return word(503, "unavailable");
+    }
+    if let Err(response) = rp_host_gate(shared, ctx) {
+        return response;
+    }
+    shared
+        .issue_options(
+            ctx.unlock_key(),
+            ctx.class,
+            ChallengePurpose::IntruderDisarm,
+            ctx.unlock_binding(),
+            OptionsCredentials::Registered,
+        )
+        .await
+}
+
+/// `POST /api/intruder-alarm/disarm` (spec §1c.4): CSRF, enabled, runtime, `rp_id`, body
+/// present, host, lockout, bounded body, strict decode, the `IntruderDisarm` assertion with
+/// user verification, the counter, then the serialized disarm (which waits for an alarm ring
+/// to stop). `None` when the connection is closed without an answer.
+pub(super) async fn intruder_disarm<S: SessionSource>(
+    shared: &Shared<S>,
+    ctx: &RequestContext,
+    stream: &mut UnixStream,
+) -> Option<Response> {
+    if let Err(response) = disarm_csrf(shared, ctx, ACTION_INTRUDER_DISARM) {
+        return Some(response);
+    }
+    if !shared.state.config.intruder.enabled {
+        return Some(word(403, "intruder_alarm_disabled"));
+    }
+    let Some(runtime) = shared.intruder.clone() else {
+        return Some(word(503, "unavailable"));
+    };
+    if shared.state.config.auth.rp_id.is_none() {
+        return Some(word(403, "passkeys_not_configured"));
+    }
+    if !ctx.parsed.has_body() {
+        return Some(word(403, "passkey_required"));
+    }
+    if let Err(response) = rp_host_gate(shared, ctx) {
+        return Some(response);
+    }
+    let key = ctx.unlock_key();
+    if shared.auth.lock().await.locked_out(key, Instant::now()) {
+        return Some(disarm_refused(shared, ctx, word(429, "rate_limited")));
+    }
+    let body = match read_request_body(stream, ctx).await {
+        BodyOutcome::Body(body) => body,
+        BodyOutcome::Refuse(response, counted) => {
+            if counted {
+                shared.fail(key).await;
+                return Some(disarm_refused(shared, ctx, response));
+            }
+            return Some(response);
+        }
+        BodyOutcome::Close => return None,
+    };
+    let Ok(decoded) = serde_json::from_slice::<DisarmBody>(&body) else {
+        drop(body);
+        shared.fail(key).await;
+        return Some(disarm_refused(shared, ctx, word(400, "bad_request")));
+    };
+    drop(body);
+    let Ok(assertion) = decode_assertion_body(&decoded.assertion) else {
+        drop(decoded);
+        shared.fail(key).await;
+        return Some(disarm_refused(shared, ctx, word(400, "bad_request")));
+    };
+    drop(decoded);
+    let Some(rp) = shared.rp.as_ref() else {
+        return Some(word(403, "passkeys_not_configured"));
+    };
+    let checked = {
+        let mut auth = shared.auth.lock().await;
+        let checked = auth.check_assertion(
+            rp,
+            ctx.class,
+            ChallengePurpose::IntruderDisarm,
+            &ctx.unlock_binding(),
+            &assertion,
+            Instant::now(),
+        );
+        if matches!(checked, Err(AssertionFailure::Rejected)) {
+            auth.record_failure(key, Instant::now(), &shared.capacity.hints_in_flight());
+        }
+        checked
+    };
+    drop(assertion);
+    let verified = match checked {
+        Ok(verified) => verified,
+        Err(AssertionFailure::Rejected) => {
+            return Some(disarm_refused(shared, ctx, word(403, "passkey_rejected")));
+        }
+        Err(AssertionFailure::Store(err)) => return Some(store_error_response(err)),
+    };
+    if let Err(err) = shared.persist_counter(&verified).await {
+        return Some(store_error_response(err));
+    }
+    let now_us = IntruderHost::now_us(shared);
+    let response = match runtime.set_armed_from_phone(false, now_us).await {
+        PhoneArmOutcome::Disarmed { stopped, restored } => {
+            audit::intruder_alarm_disarmed_by_phone(ctx.class, &verified.credential_hash);
+            disarmed_response(stopped, restored)
+        }
+        PhoneArmOutcome::AlreadyDisarmed => word(200, "already_disarmed"),
+        PhoneArmOutcome::NotSaved => word(503, "state_not_saved"),
+        PhoneArmOutcome::Unavailable | PhoneArmOutcome::Armed | PhoneArmOutcome::AlreadyArmed => {
+            word(503, "unavailable")
+        }
+    };
+    Some(response)
+}
+
+/// The fixed answer of an accepted disarm.
+fn disarmed_response(stopped: bool, restored: bool) -> Response {
+    match (stopped, restored) {
+        (false, _) => word(200, "disarmed"),
+        (true, true) => json_value(200, &json!({"result": "disarmed", "stopped": true})),
+        (true, false) => json_value(
+            200,
+            &json!({"result": "disarmed", "stopped": true, "restored": false}),
+        ),
+    }
 }

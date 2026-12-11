@@ -1144,3 +1144,51 @@ async fn test_ita22_disarm_rereads_the_state_file_under_the_lock() {
         "{text}"
     );
 }
+
+/// ITA22 (auditor constraint C26 of part 1c): a phone disarm while a **find** ring plays (the
+/// alarm armed and watching) answers `200 disarmed` with no `stopped` key; the find ring is
+/// never stopped by a disarm and keeps playing.
+#[tokio::test(start_paused = true)]
+async fn test_ita22_disarm_leaves_a_find_ring_alone() {
+    let rig = start_intruder(IntruderSpec::default()).await;
+    rig.ready_locked().await;
+    let options = ring_options(&rig.h, &Via::Tailnet).await;
+    let challenge = rig.h.challenge_of(&options);
+    let assertion = rig.h.valid_assertion(&rig.h.owner.clone(), &challenge);
+    let r = ring_start(
+        &rig.h,
+        &Via::Tailnet,
+        Some(&ring_body(&assertion, None, None)),
+    )
+    .await;
+    assert_result(&r, 200, "ringing");
+    assert_eq!(rig.double().start_count(), 1, "the find ring plays");
+    let s = rig.status().await;
+    assert_eq!(s["armed"], true, "{s}");
+    assert_eq!(s["state"], "watching", "{s}");
+
+    let r = rig.disarm_now(&Via::Tailnet).await;
+    assert_result(&r, 200, "disarmed");
+    assert_eq!(
+        json_keys(&r.json()),
+        vec!["result"],
+        "no stopped key: {}",
+        r.result_or_body()
+    );
+    assert!(
+        rig.double().stops().is_empty(),
+        "{:?}",
+        rig.double().stops()
+    );
+    let phase = soos_ring::RingControl::phase(rig.double().as_ref());
+    assert!(matches!(phase, RingPhase::Ringing { .. }), "{phase:?}");
+    rig.ticks(2).await;
+    assert!(
+        rig.double().stops().is_empty(),
+        "the engine leaves the find ring alone too: {:?}",
+        rig.double().stops()
+    );
+    assert_eq!(rig.status().await["armed"], false);
+    let ring = rig.h.get("/api/ring").await;
+    assert_eq!(ring.json()["state"], "ringing", "{}", ring.result_or_body());
+}

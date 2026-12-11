@@ -201,6 +201,9 @@ fn post_route(path: &str) -> Option<Route> {
         RING_STOP_PATH => Some(Route::RingStop),
         LOST_MODE_OPTIONS_PATH => Some(Route::LostModeOptions),
         LOST_MODE_PATH => Some(Route::LostMode),
+        INTRUDER_ARM_PATH => Some(Route::IntruderArm),
+        INTRUDER_DISARM_OPTIONS_PATH => Some(Route::IntruderDisarmOptions),
+        INTRUDER_DISARM_PATH => Some(Route::IntruderDisarm),
         _ => None,
     }
 }
@@ -320,17 +323,18 @@ pub fn check_ring_csrf(
 /// Pure: the lock CSRF rules of `POST /api/intruder-alarm/arm` (GitHub #743 part 1c; Origin
 /// optional, same host when present); any other `action` argument is refused.
 ///
-/// TDD stub (Phase 2): refuses everything until the developer phase.
-///
 /// # Errors
 ///
 /// [`CsrfError`].
 pub fn check_intruder_arm_csrf(
-    _head: &RequestHead,
-    _normalized_host: &str,
-    _action: &str,
+    head: &RequestHead,
+    normalized_host: &str,
+    action: &str,
 ) -> Result<(), CsrfError> {
-    Err(CsrfError::MissingActionHeader)
+    if action != crate::ACTION_INTRUDER_ARM {
+        return Err(CsrfError::MissingActionHeader);
+    }
+    check_action_csrf(head, normalized_host, action)
 }
 
 /// CSRF refusal; every variant → `403`.
@@ -453,10 +457,11 @@ fn check_action_csrf(
 // Passkey routes (architect spec §4.7).
 // ---------------------------------------------------------------------------------------
 
-/// Pure: true exactly for the nine body routes, `POST` only, query ignored:
+/// Pure: true exactly for the ten body routes, `POST` only, query ignored:
 /// `/api/unlock`, `/api/auth/login/verify`, `/api/auth/register/options`,
 /// `/api/auth/register/verify`, `/api/push/subscribe`, `/api/push/unsubscribe`,
-/// `/api/camera/start`, `/api/ring/start`, `/api/lost-mode` (GitHub #570).
+/// `/api/camera/start`, `/api/ring/start`, `/api/lost-mode` (GitHub #570) and
+/// `/api/intruder-alarm/disarm` (GitHub #743).
 #[must_use]
 pub fn accepts_body(method: Method, path: &str) -> bool {
     let path = path.split('?').next().unwrap_or(path);
@@ -472,6 +477,7 @@ pub fn accepts_body(method: Method, path: &str) -> bool {
                 | CAMERA_START_PATH
                 | RING_START_PATH
                 | LOST_MODE_PATH
+                | INTRUDER_DISARM_PATH
         )
 }
 
