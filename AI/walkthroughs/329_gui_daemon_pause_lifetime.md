@@ -1,4 +1,4 @@
-# Walkthrough 321 — A daemon pause from soos-gui no longer outlives the window silently
+# Walkthrough 329 — A daemon pause from soos-gui no longer outlives the window silently
 
 - **Date**: 2026-12-10
 - **Issue**: GitHub #550 (review finding GUI-05, tracking #477; no backlog id) — **Branch**: `fix/gui-daemon-pause-lifetime`

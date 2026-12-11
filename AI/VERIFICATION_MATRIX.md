@@ -3722,7 +3722,7 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | KPB4 | Non-finite keypoints fail closed (`AlignmentFailed`, unchanged for the existing NaN test) | `crates/vision/tests/keypoint_box_tests.rs` (`test_508_non_finite_keypoints_fail_closed`), `crates/vision/tests/frame_robustness_tests.rs` | ✅ Verified |
 | KPB5 | `analyze_frame` (soos-gui guided enrollment) reports `InconsistentGeometry` with no PAD verdict, no embedding and no PAD call | `crates/vision/tests/keypoint_box_tests.rs` (`test_508_analyze_frame_reports_inconsistent_geometry_without_pad_or_embedding`) | ✅ Verified |
 
-## Component: `gui-daemon-pause` (GitHub #550, review finding GUI-05; branch `fix/gui-daemon-pause-lifetime`, walkthrough 321; ADR 2026-12-10 "A Daemon Pause From soos-gui Is Held at Window Close, and the Tour Shows Daemon Features as Paused")
+## Component: `gui-daemon-pause` (GitHub #550, review finding GUI-05; branch `fix/gui-daemon-pause-lifetime`, walkthrough 329; ADR 2026-12-10 "A Daemon Pause From soos-gui Is Held at Window Close, and the Tour Shows Daemon Features as Paused")
 
 | # | Criterion | Test Method | Status |
 |---|---|---|---|
@@ -3731,7 +3731,7 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | GDP3 | A close without a pause by this session, after a failed pause, after a resume, or with the daemon running again is immediate; a pending pause or a pause holding with the daemon not running asks | `test_550_close_without_a_pause_by_this_session_is_immediate`, `test_550_a_failed_pause_does_not_hold_the_close`, `test_550_a_pause_still_awaiting_authorization_asks_on_close`, `test_550_a_resume_by_this_session_or_a_running_daemon_releases_the_close` | ✅ Verified |
 | GDP4 | "Keep paused" closes once with no action; Cancel keeps the window and asks again; "Resume and close" submits exactly `ResumeDaemon` through a fake executor and closes only after it succeeded; a failed or refused resume shows the question again with the error | `test_550_close_after_a_pause_asks_and_keep_paused_closes_without_action`, `test_550_cancel_keeps_the_window_and_asks_again_next_time`, `test_550_resume_and_close_submits_resume_daemon_then_closes`, `test_550_a_failed_resume_keeps_the_window_open_with_the_error`, `test_550_a_refused_resume_submission_asks_again_with_the_error` | ✅ Verified |
 | GDP5 | `app.rs` records every daemon submission and outcome in the guard, cancels the close with `ViewportCommand::CancelClose`, closes with `ViewportCommand::Close`, and renders the tour from the snapshot with the live daemon state | `test_550_app_holds_the_close_while_this_session_paused_the_daemon`, `test_550_app_renders_the_tour_with_the_daemon_state` | ✅ Verified |
-| GDP6 | ADR, `Docs/GUI_APPLICATION.md` (tour state, §5.3 pause lifetime), matrix rows and walkthrough 321 exist | `AI/DECISIONS.md`, `Docs/GUI_APPLICATION.md`, `AI/walkthroughs/321_gui_daemon_pause_lifetime.md` | ✅ Verified |
+| GDP6 | ADR, `Docs/GUI_APPLICATION.md` (tour state, §5.3 pause lifetime), matrix rows and walkthrough 329 exist | `AI/DECISIONS.md`, `Docs/GUI_APPLICATION.md`, `AI/walkthroughs/329_gui_daemon_pause_lifetime.md` | ✅ Verified |
 | GDP7 | Review follow-up: a pause that fails, or a header resume that succeeds, while the question is shown closes the window once; a failed header resume keeps asking; after `DaemonPaused(Ok)` an `Active` state holds the close until the monitor reported the daemon not running since the pause (a stopped state seen before the pause succeeded, or before an earlier resume, does not count); `app.rs` feeds `observe_daemon` every frame; the question also covers a pause still awaiting authorization | `test_550_a_failed_pause_while_asking_closes_the_window`, `test_550_a_header_resume_while_asking_closes_the_window`, `test_550_a_failed_header_resume_while_asking_keeps_asking`, `test_550_a_stale_running_state_right_after_the_pause_still_holds_the_close`, `test_550_a_stopped_state_seen_before_the_pause_succeeded_does_not_count`, `test_550_a_new_pause_needs_a_new_stopped_state`, `test_550_app_holds_the_close_while_this_session_paused_the_daemon` | ✅ Verified |
 
 ## Component: `android-twa` (GitHub #735, epic; ADR 2026-12-11 "Android App as a Trusted Web Activity Shell With a One-QR Install"; spec `AI/architect_spec_android_twa.md`; PR 1 `feat/android-twa-spec`, walkthrough 312)
@@ -3860,6 +3860,7 @@ The owner accepted both ADRs and every recommended answer Q1–Q7 on 2026-12-10 
 ## Component: `remote-pending-restart` (GitHub #549, review finding GUI-04; branch `fix/gui-remote-pending-restart`, walkthrough 320)
 ## Component: `remote-pending-restart` (GitHub #549, review finding GUI-04; branch `fix/gui-remote-pending-restart`, walkthrough 321)
 ## Component: `remote-pending-restart` (GitHub #549, review finding GUI-04; branch `fix/gui-remote-pending-restart`, walkthrough 322)
+## Component: `remote-pending-restart` (GitHub #549, review finding GUI-04; branch `fix/gui-remote-pending-restart`, walkthrough 330)
 
 | # | Criterion | Test Method | Status |
 |---|---|---|---|
