@@ -17,7 +17,6 @@ use nix::fcntl::OFlag;
 use serde::Deserialize;
 
 use crate::identity::is_valid_host_name;
-use crate::webauthn::b64url_encode;
 use crate::{
     ALERTS_ACK_FILE_NAME, CREDENTIALS_FILE_NAME, MAX_ALLOWED_HOSTS, MAX_ALLOWED_LOGINS,
     MAX_CONFIG_BYTES, MAX_CREDENTIALS_PATH_LEN, MAX_LOCK_SCREEN_PROGRAMS, MAX_LOGIN_LEN,
@@ -26,8 +25,8 @@ use crate::{
     SOCKET_FILE_NAME, TS_NET_SUFFIX,
 };
 use crate::{
-    ANDROID_CERT_FINGERPRINT_LEN, ANDROID_ORIGIN_PREFIX, ASSET_LINKS_RELATION,
-    MAX_ANDROID_CERT_FINGERPRINTS, MAX_ANDROID_PACKAGE_LEN,
+    ANDROID_CERT_FINGERPRINT_LEN, ASSET_LINKS_RELATION, MAX_ANDROID_CERT_FINGERPRINTS,
+    MAX_ANDROID_PACKAGE_LEN,
 };
 use crate::{
     CAMERA_FULL_WIDTH, CAMERA_HALF_WIDTH, DEFAULT_CAMERA_FPS, DEFAULT_CAMERA_MAX_VIEW_S,
@@ -398,13 +397,6 @@ pub enum ConfigError {
     /// `offline_alerts = true` without `push_notifications = true`.
     #[error("offline_alerts requires push_notifications")]
     OfflineRequiresPush,
-    /// `[android]` without `rp_id`.
-    #[error("[android] requires rp_id")]
-    AndroidRequiresRpId,
-    /// `[android]` without `allow_funnel = true`: the login ceremony is Funnel-only and the
-    /// Digital Asset Links check needs the public Funnel host.
-    #[error("[android] requires allow_funnel")]
-    AndroidRequiresFunnel,
     /// `[android] package` absent or not a valid application id (never echoed).
     #[error("[android] package is not a valid application id")]
     InvalidAndroidPackage,
@@ -423,9 +415,10 @@ pub enum ConfigError {
     },
 }
 
-/// `[android]`: the one native app allowed to use the passkeys of `rp_id` (ADR 2026-10-13
-/// "Native Android App for `soos-remote` (Kotlin and Jetpack Compose)"). Public data, but
-/// nothing of it is ever logged: `Debug` is redacted.
+/// The Android app named by the Digital Asset Links statement: the built-in app
+/// ([`AndroidAppConfig::built_in`]) or the optional `[android]` override for a self-built APK
+/// (ADR 2026-12-11 "Android App as a Trusted Web Activity Shell With a One-QR Install"). Public
+/// data, but nothing of it is ever logged: `Debug` is redacted.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AndroidAppConfig {
     package: String,
@@ -439,6 +432,17 @@ impl fmt::Debug for AndroidAppConfig {
 }
 
 impl AndroidAppConfig {
+    /// The built-in app: [`ANDROID_APP_PACKAGE`] signed with
+    /// [`BUILT_IN_ANDROID_CERT_FINGERPRINT`] (ADR 2026-12-11), used when `remote.toml` has no
+    /// `[android]` override.
+    #[must_use]
+    pub fn built_in() -> Self {
+        Self {
+            package: crate::ANDROID_APP_PACKAGE.to_string(),
+            cert_fingerprints: vec![crate::BUILT_IN_ANDROID_CERT_FINGERPRINT],
+        }
+    }
+
     /// The application id, verbatim.
     #[must_use]
     pub fn package(&self) -> &str {
@@ -452,38 +456,27 @@ impl AndroidAppConfig {
         &self.cert_fingerprints
     }
 
-    /// `ANDROID_ORIGIN_PREFIX` + unpadded base64url of each digest, same order.
-    #[must_use]
-    pub fn origins(&self) -> Vec<String> {
-        self.cert_fingerprints
-            .iter()
-            .map(|digest| format!("{ANDROID_ORIGIN_PREFIX}{}", b64url_encode(digest)))
-            .collect()
-    }
-
-    /// The Digital Asset Links body (one statement), at most `MAX_ASSET_LINKS_BYTES`.
+    /// The Digital Asset Links body: one `ASSET_LINKS_RELATION` statement, at most
+    /// `MAX_ASSET_LINKS_BYTES`, never empty. Built by formatting, not serialization: the package
+    /// is a validated application id (`[A-Za-z0-9_.]`) and the digests are hex, so nothing
+    /// needs escaping and there is no failure path.
     #[must_use]
     pub fn asset_links_json(&self) -> Vec<u8> {
         let fingerprints: Vec<String> = self
             .cert_fingerprints
             .iter()
             .map(|digest| {
-                digest
-                    .iter()
-                    .map(|byte| format!("{byte:02X}"))
-                    .collect::<Vec<_>>()
-                    .join(":")
+                let hex: Vec<String> = digest.iter().map(|byte| format!("{byte:02X}")).collect();
+                format!("\"{}\"", hex.join(":"))
             })
             .collect();
-        let statement = serde_json::json!([{
-            "relation": [ASSET_LINKS_RELATION],
-            "target": {
-                "namespace": "android_app",
-                "package_name": self.package,
-                "sha256_cert_fingerprints": fingerprints,
-            },
-        }]);
-        serde_json::to_vec(&statement).unwrap_or_default()
+        format!(
+            "[{{\"relation\":[\"{ASSET_LINKS_RELATION}\"],\"target\":{{\"namespace\":\"android_app\",\
+             \"package_name\":\"{}\",\"sha256_cert_fingerprints\":[{}]}}}}]",
+            self.package,
+            fingerprints.join(",")
+        )
+        .into_bytes()
     }
 }
 
@@ -589,19 +582,9 @@ fn upper_hex(byte: u8) -> Option<u8> {
     }
 }
 
-/// The `[android]` table (ADR 2026-10-13); check order: `rp_id`, `allow_funnel`, package,
-/// digest count, each digest (format, then duplicate).
-fn android_config(
-    table: FileAndroid,
-    rp_id: Option<&str>,
-    allow_funnel: bool,
-) -> Result<AndroidAppConfig, ConfigError> {
-    if rp_id.is_none() {
-        return Err(ConfigError::AndroidRequiresRpId);
-    }
-    if !allow_funnel {
-        return Err(ConfigError::AndroidRequiresFunnel);
-    }
+/// The optional `[android]` override of the built-in app (ADR 2026-12-11); check order:
+/// package, digest count, each digest (format, then duplicate).
+fn android_config(table: FileAndroid) -> Result<AndroidAppConfig, ConfigError> {
     let package = table
         .package
         .filter(|raw| valid_android_package(raw))
@@ -1003,13 +986,13 @@ pub fn parse_config(text: &str, runtime_dir: Option<&Path>) -> Result<RemoteConf
     parse_config_with_android(text, runtime_dir).map(|loaded| loaded.remote)
 }
 
-/// Pure: [`parse_config`] plus the `[android]` binding, validated after every other key
-/// (ADR 2026-10-13): `rp_id` required, a valid application id, 1..=`MAX_ANDROID_CERT_FINGERPRINTS`
-/// distinct `AA:BB:..` digests. Never echoes a value.
+/// Pure: [`parse_config`] plus the optional `[android]` override, validated after every other
+/// key (ADR 2026-12-11): a valid application id, 1..=`MAX_ANDROID_CERT_FINGERPRINTS` distinct
+/// `AA:BB:..` digests; no `rp_id` or Funnel requirement. Never echoes a value.
 ///
 /// # Errors
 ///
-/// Every [`parse_config`] error and the five `[android]` variants of [`ConfigError`].
+/// Every [`parse_config`] error and the three `[android]` variants of [`ConfigError`].
 pub fn parse_config_with_android(
     text: &str,
     runtime_dir: Option<&Path>,
@@ -1108,7 +1091,7 @@ pub fn parse_config_with_android(
         ring.enabled,
     )?;
     let android = match file.android {
-        Some(table) => Some(android_config(table, rp_id.as_deref(), allow_funnel)?),
+        Some(table) => Some(android_config(table)?),
         None => None,
     };
     let defaults = RemoteGates::default();

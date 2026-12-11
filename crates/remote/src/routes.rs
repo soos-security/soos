@@ -94,9 +94,9 @@ pub enum Route {
     /// `GET|HEAD /api/passkeys` (GitHub #478): the stored passkeys (number, registration
     /// time, backup class, fingerprint); authenticated, never Funnel-public.
     Passkeys,
-    /// `/.well-known/assetlinks.json`, every method (ADR 2026-10-13 "Native Android App for
-    /// `soos-remote` (Kotlin and Jetpack Compose)"): the handler answers `404` unless an
-    /// `[android]` binding is configured, then `200` on `GET`/`HEAD` and `405` otherwise.
+    /// `/.well-known/assetlinks.json`, every method (ADR 2026-12-11 "Android App as a Trusted
+    /// Web Activity Shell With a One-QR Install"): `200` on `GET`/`HEAD` on every install (the
+    /// built-in app unless `[android]` overrides it), `405` otherwise.
     AssetLinks,
     /// `404`.
     NotFound,

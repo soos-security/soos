@@ -244,8 +244,8 @@ first one always works, on the tailnet and over Funnel:
    status, lock, alerts and push keep working (section 2l). Delete the file once the next step
    is done.
 3. Turn the capability off: set `allow_unlock = false`, and `allow_funnel = false` to close the
-   Internet path (with `camera_view_funnel = false`, which depends on it; an `[android]` table also needs
-   `allow_funnel`, so remove it too, or the service refuses the file), then
+   Internet path (with `camera_view_funnel = false`, which depends on it, or the service refuses
+   the file), then
    `systemctl --user restart soos-remote`; or stop the companion altogether with
    `systemctl --user disable --now soos-remote`.
 4. Remove the notification devices: none of these steps removes a notification device that the
@@ -307,6 +307,27 @@ allow_unlock = true               # optional, section 2a
    Open `https://<pc>.<tailnet>.ts.net`, type the code under *Add a passkey* and confirm with
    the phone's user verification (Face ID, fingerprint or screen lock). Registration is impossible from the internet: the register routes answer `403` on
    the Funnel path, and need an allowed Tailscale identity **and** the local code.
+
+   **One QR code instead of typing** (`soos-remote phone`, GitHub #735 PR 3, ADR 2026-12-11
+   "Android App as a Trusted Web Activity Shell With a One-QR Install"). On the PC run
+   `soos-remote phone`: it issues a fresh code through the same path as `enroll-code` (same
+   generator, same `enroll-code` file, `0600`, 5 minutes, single use, 3 wrong attempts) and
+   prints, once, on stdout:
+
+   - one QR code of `https://<rp_id>/#enroll=<code>` in UTF-8 half blocks (light modules drawn,
+     4-module quiet zone, error correction Medium; about 41 columns for a usual host name);
+   - the same URL as text, for a phone without a camera scanner;
+   - one line: scan with the phone camera while the phone is on the tailnet, create the passkey
+     right away, then tap *Open in the soos app*.
+
+   The web page pre-fills the code from the fragment and drops it from the address bar. The
+   code never reaches a log line. Without `rp_id` the command prints one line on stderr, writes
+   no code and exits `2`. Each run replaces the previous code.
+
+   | Command | Prints | Exit |
+   |---|---|---|
+   | `soos-remote enroll-code` | the code as `XXXXX-XXXXX` and where to type it | `0`; `78` without `rp_id` |
+   | `soos-remote phone` | the pairing QR code, its URL and one instruction line | `0`; `2` without `rp_id` |
 2. **Publish the socket on the internet** (owner action; neither the installer nor any
    agent runs `tailscale`):
 
@@ -1505,11 +1526,19 @@ web app for now. The app is sideloaded only (no store) and its application id is
 - **Session.** The session cookie is kept in memory only and lost when the app process ends.
   The app never logs anything. Its storage is excluded from backups and device transfer.
 
-**Server binding (opt-in, needed for the Funnel sign-in).** A passkey used by a native app
-carries the origin `android:apk-key-hash:<base64url SHA-256 of the signing certificate>`.
-Android also requires the site to vouch for the app at `/.well-known/assetlinks.json`. Add this
-table at the **end of `remote.toml`**: TOML puts every key written after a table header inside
-that table, and an unknown key there is refused.
+**Server binding (every install; ADR 2026-12-11, GitHub #735).** The app is now a Trusted Web
+Activity around this web app, so a passkey used in it carries the web origin `https://<rp_id>`:
+`soos-remote` accepts no `android:apk-key-hash:` app origin for any ceremony. Chrome opens the
+app full screen only when the site vouches for it, so `soos-remote` serves
+`GET|HEAD /.well-known/assetlinks.json` on every install, anonymously like the page's assets:
+one statement with the single relation `delegate_permission/common.handle_all_urls`, the package
+`org.soos.remote` and the built-in fingerprint of the released APK. Chrome verifies it through
+Google's public fetcher, which reaches a Funnel host only; on a tailnet-only PC the app falls
+back to a Custom Tab with an address bar, and everything still works.
+
+An optional `[android]` table at the **end of `remote.toml`** overrides the package and
+fingerprint for a self-built APK (TOML puts every key written after a table header inside that
+table, and an unknown key there is refused):
 
 ```toml
 [android]
@@ -1517,23 +1546,13 @@ package = "org.soos.remote"
 sha256_cert_fingerprints = ["AA:BB:...:FF"]   # 1 or 2 entries, upper-case, 32 pairs
 ```
 
-The table requires `rp_id` and `allow_funnel = true`. The login is Funnel-only, and Google's
-Digital Asset Links check needs the public Funnel host. With the table, `soos-remote` does two
-more things:
+The table needs neither `rp_id` nor `allow_funnel`. An invalid table stops the service at
+start-up with exit status 78. Nothing about the table is logged.
 
-- It serves `GET|HEAD /.well-known/assetlinks.json`: one statement with the single relation
-  `delegate_permission/common.get_login_creds`, reachable anonymously like the page's assets.
-- It accepts the app origin for the **login** ceremony only. Unlock, the camera view and
-  passkey registration still require the web origin.
-
-Without the table nothing changes: the path answers `404`, exactly like any unknown path. An
-invalid table stops the service at start-up with exit status 78. Nothing about the table is
-logged.
-
-**Signing key (accepted risk).** The key whose fingerprint is listed becomes a login trust
-anchor. Whoever holds that private key, and gets a matching APK onto a phone where you then pass
-the passkey prompt, receives a Funnel web session: status, events, lock, alerts, push and
-battery, but no unlock and no camera.
+**Signing key.** The listed key is no longer a login trust anchor: passkeys run in Chrome under
+the web origin. It only decides which installed app Chrome shows full screen for this site; any
+`*.ts.net` site can copy that public statement, so pairing always asks the user to confirm the
+host (spec R5).
 
 - Use a **dedicated** key. Never use the default `~/.android/debug.keystore` (its password is
   `android`) or any CI key. Create one with
@@ -1720,7 +1739,7 @@ A short tour explains every feature of the phone page, what it exposes and where
   off: **Features** in `soos-gui` where it has a switch, otherwise the exact `remote.toml` key,
   always with the keys that depend on it (for example `push_notifications = false` together
   with `offline_alerts = false`, `allow_funnel = false` together with `camera_view_funnel =
-  false` and no `[android]` table), because `soos-remote` refuses a file that leaves a dependent
+  false`), because `soos-remote` refuses a file that leaves a dependent
   key on (exit 78). **Show it on this page** moves to the matching card when it is shown (the
   status card, Find my PC, Sign out, the failed-password card, Notifications, Camera, Offline history).
 - **What it never does.** The tour switches nothing on its own, makes no request and shows fixed
@@ -2236,7 +2255,7 @@ the PC is unreachable (off, asleep, or Tailscale disconnected).
 | `intruder_alarm_threshold` | no | `3` | integer 1..=10 (failures that ring); out of range → refused (exit 78) even with the feature off; a float or a string → refused as a syntax error; `scripts/setup.sh` carries `1` to `10` as is (any other spelling is not carried over) |
 | `offline_alerts` | no | `false` | TOML boolean; `true` records offline intervals and sends a back-online notification (section 2j "Offline history"); requires `push_notifications = true` (exit 78 otherwise) |
 | `battery_status` | no | `true` | TOML boolean; false disables every sysfs read (no battery line, `GET /api/battery` answers `disabled`, section 2g); any other type → refused |
-| `[android]` | no | absent (no binding) | table at the end of the file: `package` (Android application id, at most 128 bytes) and `sha256_cert_fingerprints` (1 or 2 upper-case `AA:BB:..` SHA-256 digests); requires `rp_id` and `allow_funnel = true`; serves `/.well-known/assetlinks.json` and accepts the app origin for the login ceremony (section 2j "Native Android app") |
+| `[android]` | no | absent (the built-in app) | optional table at the end of the file: `package` (Android application id, at most 128 bytes) and `sha256_cert_fingerprints` (1 or 2 upper-case `AA:BB:..` SHA-256 digests); overrides the built-in app of `/.well-known/assetlinks.json` for a self-built APK; needs neither `rp_id` nor `allow_funnel` (section 2j "Native Android app") |
 | `socket_path` | no | `$XDG_RUNTIME_DIR/soos-remote/remote.sock` | absolute, at most 107 bytes; `XDG_RUNTIME_DIR` unset or relative without `socket_path` → refused (no `/tmp` fallback) |
 
 A missing file, an unknown key or an invalid value exits with status 78 (`EX_CONFIG`), which the
@@ -2262,9 +2281,8 @@ edit, because each widens exposure and has prerequisites only the service valida
 
 With an `[android]` table (GitHub #429), the GUI edits the top-level keys above it and copies the
 table byte for byte, so remote unlock, push alerts, offline alerts and the camera view can still
-be turned off. Internet access is refused with a specific message: `[android]` requires
-`allow_funnel = true` (exit 78 otherwise), so remove the `[android]` table first, then set
-`allow_funnel = false`. Any other table, or a key of the switch inside a table, is refused and
+be turned off, and so can Internet access: `[android]` no longer requires `allow_funnel`
+(ADR 2026-12-11). Any other table, or a key of the switch inside a table, is refused and
 nothing is written.
 
 ## 6. HTTP surface
@@ -2288,7 +2306,7 @@ nothing is written.
 | `GET /api/passkeys` | tailnet, or Funnel with a session (`403 login_required` otherwise): `200 application/json` `{"passkeys":[{number, created_unix_s, backup, fingerprint}]}` in store order (`number` is the `N` of `soos-remote passkeys remove N`, `backup` is `synced`, `sync_capable` or `device_bound`, `fingerprint` the 8-hex digest prefix of `passkeys list`); `{"passkeys":[]}` without a store, `503 store_unavailable` for an unreadable one; never a credential id, key, handle, counter or transport (GitHub #478) |
 | `GET /api/battery` | tailnet, or Funnel with a session (`403 login_required` otherwise): `200 application/json` `{state, percent, charge, external_power}` (section 2g); `{"state":"disabled",…}` while `battery_status` is `false`; a reading at most 5 s old, or one bounded read |
 | `GET /api/offline` | tailnet, or Funnel with a session (`403 login_required` otherwise): `200 application/json` `{state, reason, network_monitor, intervals}` (section 2j "Offline history"); `state` is `disabled`, `active` or `unavailable` (`reason` `store_failed`), `network_monitor` is `unknown`, `active` or `unavailable`, `intervals` newest first as `{reason, start_unix_ms, end_unix_ms, duration_ms}` |
-| `GET /.well-known/assetlinks.json` | public (also anonymous over Funnel): `404` exactly like an unknown path unless `[android]` is configured; then `200 application/json` with one Digital Asset Links statement (`delegate_permission/common.get_login_creds`, the package and its certificate digests), `HEAD` the same head, `405` for other methods (section 2j "Native Android app") |
+| `GET /.well-known/assetlinks.json` | public (also anonymous over Funnel), on every install: `200 application/json` with one Digital Asset Links statement (`delegate_permission/common.handle_all_urls`, the package and its certificate digests: the built-in app, or the `[android]` override), `HEAD` the same head, `405` for other methods (section 2j "Native Android app") |
 | `GET /sw.js` | the service worker (public asset, `text/javascript`); it shows notifications and, on `pushsubscriptionchange` only, re-sends the renewed subscription once to `POST /api/push/subscribe`; the worker makes no request on push |
 | `GET /api/push` | tailnet, or Funnel with a session: `{state, reason, public_key, subscriptions, devices, last_delivery, sender}`; `{"state":"disabled",…}` while `push_notifications` is off |
 | `POST /api/push/subscribe` | `X-Soos-Action: push-subscribe`, the browser's subscription JSON (at most 2 KiB): `200 subscribed`, `400 bad_request` / `unsupported_push_service`, `403 forbidden` / `push_disabled`, `409 too_many_subscriptions`, `413 body_too_large`, `429 rate_limited` (one per second, shared with unsubscribe), `503 unavailable` / `store_unavailable` |
@@ -2352,7 +2370,8 @@ reason classes.
 | `403 passkeys_not_configured` | `rp_id` is not set | Section 2b |
 | Funnel page shows the sign-in screen again / `403 login_required` | The web session expired (15 min idle, 8 h at most), was signed out, or its passkey was removed | Sign in with your passkey again |
 | `409 no_passkey` | No passkey registered yet | `soos-remote enroll-code`, then register over the tailnet (section 2b) |
-| `403 enroll_code_rejected` | No code, a wrong one (3 attempts delete it) or an expired one (5 min) | Run `soos-remote enroll-code` again |
+| `403 enroll_code_rejected` | No code, a wrong one (3 attempts delete it) or an expired one (5 min) | Run `soos-remote enroll-code` (or `soos-remote phone`) again |
+| `soos-remote phone` exits `2` with `rp_id is not configured` | `remote.toml` has no `rp_id` | Set `rp_id` to the full node name (section 2b), then run it again |
 | `503 store_unavailable` | The passkey store is unreadable, not `0600`, not yours, or busy | Fix the file mode/owner (`chmod 600`), check the journal |
 | `503 busy` over Funnel | The Funnel capacity is in use (many simultaneous internet requests) | Retry; the tailnet path is not affected |
 | `421` over Funnel only | The address used is not exactly `rp_id` (another name, a trailing dot, port 8443 or 10000) | Open `https://<rp_id>` exactly; keep Funnel on port 443 |
@@ -2572,11 +2591,11 @@ reason classes.
 - The `bind` → `chmod 0600` window of the socket is closed by the `0700` parent directory and
   the unit's `UMask=0077`; the service must therefore be started through the unit (or with the
   same umask).
-- Native Android app (section 2j "Native Android app"): the listed signing key is a login trust anchor (accepted
-  risk); the session cookie lives in the app process only; the first Gradle verification
-  metadata is trusted on first use; the debug APK is debuggable; Credential Manager providers
-  other than Google Password Manager are best effort; the Digital Asset Links check needs the
-  public Funnel host.
+- Android app (section 2j "Native Android app"; ADR 2026-12-11): a Trusted Web Activity with no
+  credential code; the first Gradle verification metadata is trusted on first use; the Digital
+  Asset Links check needs the public Funnel host, so a tailnet-only PC opens in a Custom Tab with
+  an address bar; after a confirmed pairing, another `*.ts.net` site could copy the public
+  statement.
 - PC offline alerts of the Android app (section 2j "Native Android app"): the heartbeat is best effort. Doze and App
   Standby defer its checks, so an alert can come well after 30 minutes; a force stop cancels it
   until the app is opened again; with the phone's Tailscale VPN off, without any network
@@ -2593,7 +2612,9 @@ reason classes.
     a password manager) can sign in over Funnel, unlock the PC and watch the camera, and the
     server cannot tell the copies apart. Do not share it; the `credential` fingerprint of the
     audit lines and the activity notices of section 2d make such use visible, not impossible.
-  - **soos never shows a QR code** to scan. A cross-device sign-in (the "use a phone" QR code
+  - **soos never shows a QR code** to sign in, unlock or open the camera. The only QR code is
+    the pairing code that `soos-remote phone` prints in your own terminal; it opens the soos
+    address itself to register a passkey over the tailnet. A cross-device sign-in (the "use a phone" QR code
     of a browser on another computer, then Bluetooth proximity) lets that other computer ask
     your phone to approve a soos prompt on the real soos address: approving it there hands
     that screen the sign-in, the unlock or the camera view. The page names the action before

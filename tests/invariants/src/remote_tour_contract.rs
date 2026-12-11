@@ -120,7 +120,6 @@ const STEPS: [(&str, &str, &[&str]); 9] = [
             "Sign out",
             "allow_funnel = false",
             "camera_view_funnel = false",
-            "[android]",
             "soos-gui",
             "remote.toml",
             RESTART,
@@ -1638,14 +1637,7 @@ fn test_ptr_s10_documentation_adr_matrix_and_walkthrough() {
         .expect("Docs/REMOTE_COMPANION.md section 2k");
     let rest = &doc[start + 1..];
     let section = &rest[..rest[3..].find("\n## ").map_or(rest.len(), |e| e + 3)];
-    for needle in [
-        TOUR_KEY,
-        "Feature tour",
-        "Skip tour",
-        "private",
-        "native Android app",
-        "soos-gui",
-    ] {
+    for needle in [TOUR_KEY, "Feature tour", "Skip tour", "private", "soos-gui"] {
         assert!(section.contains(needle), "section 2k mentions {needle}");
     }
     let matrix = read(MATRIX);

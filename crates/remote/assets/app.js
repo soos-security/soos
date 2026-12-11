@@ -253,6 +253,8 @@ const enrollSection = document.getElementById("enroll");
 const enrollCode = document.getElementById("enroll-code");
 const enrollButton = document.getElementById("enroll-button");
 const enrollFeedback = document.getElementById("enroll-feedback");
+const openInAppLink = enrollSection.querySelector("a.open-in-app");
+const pairingHint = loginSection.querySelector("p.pairing-hint");
 const alertsSection = document.getElementById("alerts");
 const alertsSummary = document.getElementById("alerts-summary");
 const alertsCoverage = document.getElementById("alerts-coverage");
@@ -1460,6 +1462,45 @@ function requestEnroll() {
     .finally(function () {
       enrollButton.disabled = !browserCapabilities().webauthn;
     });
+}
+
+// --- pairing link of `soos-remote phone` (GitHub #735) -----------------------------------
+// The QR code opens /#enroll=<code>. The fragment is read once at start, before the tour and
+// any request: a well-formed code only pre-fills the enrollment field (never shown, stored or
+// sent until the user taps the enroll button), and the fragment is always dropped in place.
+// The page then offers the Android app through an intent link that names the package and
+// carries the page origin only, with the APK download as the browser fallback.
+
+const ANDROID_APK_URL = "https://github.com/soos-security/soos/releases/latest/download/soos-android.apk";
+const OPEN_IN_APP_TEXT = "Open in the soos app";
+const PAIRING_FUNNEL_HINT = "Connect Tailscale on this phone, then scan again";
+const ENROLL_FRAGMENT = "#enroll=";
+const ENROLL_FRAGMENT_PATTERN = /^#enroll=[0-9A-Za-z-]{1,16}$/;
+
+// Returns true on an #enroll= landing, after pre-filling a well-formed code, dropping the
+// fragment and showing the intent link (enroll card) and the Tailscale hint (sign-in screen).
+function readEnrollLanding() {
+  const hash = window.location.hash;
+  if (!hash.startsWith(ENROLL_FRAGMENT)) {
+    return false;
+  }
+  if (ENROLL_FRAGMENT_PATTERN.test(hash)) {
+    enrollCode.value = hash.slice(ENROLL_FRAGMENT.length);
+  }
+  window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  openInAppLink.setAttribute(
+    "href",
+    "intent://pair?origin=" +
+      encodeURIComponent(window.location.origin) +
+      "#Intent;scheme=soos;package=org.soos.remote;S.browser_fallback_url=" +
+      encodeURIComponent(ANDROID_APK_URL) +
+      ";end",
+  );
+  setText(openInAppLink, OPEN_IN_APP_TEXT);
+  openInAppLink.hidden = false;
+  setText(pairingHint, PAIRING_FUNNEL_HINT);
+  pairingHint.hidden = false;
+  return true;
 }
 
 // --- push notifications (iPhone home-screen app or a supporting browser) ---------------
@@ -2978,7 +3019,7 @@ const TOUR_STEPS = [
     text: "Tailscale Funnel makes the phone page reachable from the Internet without the VPN app on the phone. Every action still needs your passkey, but the page is then exposed beyond your tailnet.",
     off: "Off: requests from the Internet are refused with 403, so only devices signed in to your tailnet can use the page; the public Funnel listener stays published until you run tailscale funnel --https=443 off on this PC.",
     where:
-      "On this phone, Sign out ends this phone's session. On the PC: set allow_funnel = false and camera_view_funnel = false in ~/.config/soos/remote.toml and remove its [android] table if there is one, then run: systemctl --user restart soos-remote.service. Without an [android] table, Features in soos-gui does the same.",
+      "On this phone, Sign out ends this phone's session. On the PC: Features in soos-gui, or set allow_funnel = false and camera_view_funnel = false in ~/.config/soos/remote.toml, then run: systemctl --user restart soos-remote.service",
     target: "logout",
   },
   {
@@ -3343,6 +3384,11 @@ document.addEventListener("keydown", function (event) {
     exitCameraFullscreen(true);
   }
 });
+// No first-run tour on an #enroll= landing: it would cover the enroll card while the code runs
+// (it is not marked as seen either).
+if (readEnrollLanding()) {
+  tourOffered = true;
+}
 buildTourCard();
 window.addEventListener("pageshow", resume);
 setInterval(renderUpdated, TICK_MS);

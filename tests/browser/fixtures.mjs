@@ -167,8 +167,9 @@ export async function fulfillJson(page, path, body) {
 }
 
 // Opens the page with the clock frozen at the capture instant; `tourSeen` marks the feature
-// tour as closed first so it does not cover the cards.
-export async function openApp(page, app, { tourSeen = true } = {}) {
+// tour as closed first so it does not cover the cards; `hash` is the fragment of the visit
+// (for example the `#enroll=<code>` landing of the pairing QR code, GitHub #735).
+export async function openApp(page, app, { tourSeen = true, hash = "" } = {}) {
   await page.clock.setFixedTime(FIXED_CAPTURE_UNIX_MS);
   if (tourSeen) {
     await page.addInitScript(
@@ -182,5 +183,5 @@ export async function openApp(page, app, { tourSeen = true } = {}) {
       [TOUR_STORAGE_KEY, TOUR_STORAGE_SEEN],
     );
   }
-  await page.goto(`${app.url}/`);
+  await page.goto(`${app.url}/${hash}`);
 }

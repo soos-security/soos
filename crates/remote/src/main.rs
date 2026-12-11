@@ -3,7 +3,7 @@
 //! Start sequence: tracing to stderr (journald; the fixed `info` filter of
 //! `logging::service_filter`, never `RUST_LOG`, GitHub #478) → refuse root → command line → default
 //! configuration path → bounded configuration load → either one of the local subcommands
-//! (`enroll-code`, `passkeys list`, `passkeys remove N`) or the service: current-thread Tokio
+//! (`enroll-code`, `phone`, `passkeys list`, `passkeys remove N`) or the service: current-thread Tokio
 //! runtime → socket directory and listener → `serve` until SIGTERM / SIGINT.
 //! Configuration-class failures exit `EXIT_CONFIG` (78, never restarted by the user unit),
 //! runtime failures exit `EXIT_RUNTIME` (1, restarted).
@@ -35,7 +35,9 @@
 //!
 //! Subcommand output goes through `writeln!` on a locked stdout; nothing printed ever
 //! contains a credential id, a public key, a user handle or a Tailscale login. The enrollment
-//! code is printed exactly once, by `enroll-code`, and never logged.
+//! code is printed exactly once, by `enroll-code` or `phone` (inside the pairing URL and its QR
+//! code, GitHub #735 PR 3), and never logged. `phone` without `rp_id` exits
+//! `EXIT_PHONE_NO_RP_ID` (2) with one line and writes no code.
 
 #![forbid(unsafe_code)]
 
@@ -61,12 +63,13 @@ use soos_remote::config::{
     resolve_push_store_path, AndroidAppConfig, RemoteConfig, RemoteGates,
 };
 use soos_remote::credentials::{credential_fingerprint, CredentialStore, StoreError};
-use soos_remote::enroll::{write_code_file, CodeFile, EnrollCode};
+use soos_remote::enroll::{issue_code, remove_code_file};
 use soos_remote::journal::{JournalctlSource, OwnerLogin};
 use soos_remote::logging::service_filter;
 use soos_remote::logind::ZbusSessionSource;
 use soos_remote::lost_mode::DaemonLostModeClient;
 use soos_remote::offline::{OfflineClock, OfflineSettings, SystemOfflineClock, ZbusNetworkSource};
+use soos_remote::phone::{phone_lines, EXIT_PHONE_NO_RP_ID};
 use soos_remote::push::{
     push_socket_candidates, subscription_line, PushSettings, PushStore, PushStoreError,
     UnixPushTransport,
@@ -75,8 +78,8 @@ use soos_remote::ring::RingSettings;
 use soos_remote::server::{serve, ServerState};
 use soos_remote::socket::{bind_listener, prepare_socket_dir, SocketError};
 use soos_remote::{
-    CAMERA_DAEMON_SOCKET_PATH, ENROLL_CODE_TTL_S, EXIT_CONFIG, EXIT_RUNTIME, KILL_SWITCH_PATH,
-    MAX_PASSKEYS, MAX_PUSH_SUBSCRIPTIONS, RUNTIME_SHUTDOWN_TIMEOUT_MS, STORE_LOCK_TIMEOUT_MS,
+    CAMERA_DAEMON_SOCKET_PATH, EXIT_CONFIG, EXIT_RUNTIME, KILL_SWITCH_PATH, MAX_PASSKEYS,
+    MAX_PUSH_SUBSCRIPTIONS, RUNTIME_SHUTDOWN_TIMEOUT_MS, STORE_LOCK_TIMEOUT_MS,
 };
 use soos_ring::tools::START_DEADLINE_MS;
 use soos_ring::{NoopObserver, RestoreFile, RingControl, RingSupervisor, SystemSink};
@@ -104,6 +107,9 @@ enum Command {
     /// Print a one-time enrollment code (valid 5 minutes, single use) to register a passkey
     /// from the phone over the tailnet.
     EnrollCode,
+    /// Print one QR code that pairs the phone: it opens https://<rp_id>/#enroll=<code> with a
+    /// fresh one-time code (valid 5 minutes, single use) to create the passkey and open the app.
+    Phone,
     /// List or remove the registered passkeys.
     Passkeys {
         #[command(subcommand)]
@@ -201,7 +207,7 @@ fn main() -> ExitCode {
             return ExitCode::from(EXIT_CONFIG);
         }
     };
-    // The `[android]` binding (ADR 2026-10-13), never logged: `load_config` has already
+    // The optional `[android]` override (ADR 2026-12-11), never logged: `load_config` has already
     // validated it; this second bounded read returns it, and a file that changed in between
     // refuses the start.
     let (android, gates) = match load_config_with_android(&config_path, runtime_dir.as_deref()) {
@@ -225,6 +231,7 @@ fn main() -> ExitCode {
 
     match args.command {
         Some(Command::EnrollCode) => enroll_code(&config, uid),
+        Some(Command::Phone) => phone(&config, uid),
         Some(Command::Passkeys { action }) => passkeys(action, credentials_path, uid),
         Some(Command::Push { action }) => push_command(action, &credentials_path, uid),
         None => {
@@ -303,22 +310,13 @@ fn enroll_code(config: &RemoteConfig, uid: u32) -> ExitCode {
     if let Err(err) = prepare_socket_dir(socket_dir, uid) {
         return socket_failure(&err, "socket directory refused");
     }
-    let random = system_random();
-    let code = match EnrollCode::generate(&random) {
+    let code = match issue_code(socket_dir, now_unix_s(), &system_random()) {
         Ok(code) => code,
         Err(err) => {
-            error!(%err, "enrollment code not generated");
+            error!(%err, "enrollment code refused");
             return ExitCode::from(EXIT_RUNTIME);
         }
     };
-    let file = CodeFile {
-        code_hash: code.hash(),
-        expires_unix_s: now_unix_s().saturating_add(ENROLL_CODE_TTL_S),
-    };
-    if let Err(err) = write_code_file(socket_dir, &file, &random) {
-        error!(%err, "enrollment code not written");
-        return ExitCode::from(EXIT_RUNTIME);
-    }
     let shown = code.display();
     let printed = say(&format!(
         "Enrollment code: {shown} (valid 5 min, single use)"
@@ -328,6 +326,49 @@ fn enroll_code(config: &RemoteConfig, uid: u32) -> ExitCode {
             "Open https://{rp_id} on the phone over the tailnet (VPN on), then tap \"Add this device's passkey\" and type the code."
         ))
     });
+    match printed {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::from(EXIT_RUNTIME),
+    }
+}
+
+/// `soos-remote phone`: a fresh one-time code issued exactly like `enroll-code`, printed once
+/// as the QR code of `https://<rp_id>/#enroll=<code>`, the same URL as text and a one-line
+/// instruction (spec §3.5). Without `rp_id`: one line, no code, `EXIT_PHONE_NO_RP_ID`.
+fn phone(config: &RemoteConfig, uid: u32) -> ExitCode {
+    let Some(rp_id) = config.auth.rp_id.as_deref() else {
+        error!("rp_id is not configured in remote.toml: soos-remote phone needs the full node host name");
+        return ExitCode::from(EXIT_PHONE_NO_RP_ID);
+    };
+    let Some(socket_dir) = config.socket_path.parent() else {
+        error!("socket path has no parent directory");
+        return ExitCode::from(EXIT_CONFIG);
+    };
+    if let Err(err) = prepare_socket_dir(socket_dir, uid) {
+        return socket_failure(&err, "socket directory refused");
+    }
+    let code = match issue_code(socket_dir, now_unix_s(), &system_random()) {
+        Ok(code) => code,
+        Err(err) => {
+            error!(%err, "enrollment code refused");
+            return ExitCode::from(EXIT_RUNTIME);
+        }
+    };
+    let lines = match phone_lines(rp_id, &code) {
+        Ok(lines) => lines,
+        Err(err) => {
+            // A code nobody can see is withdrawn at once.
+            remove_code_file(socket_dir);
+            error!(%err, "pairing code not drawn");
+            return ExitCode::from(EXIT_RUNTIME);
+        }
+    };
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    let printed = lines
+        .iter()
+        .try_for_each(|line| writeln!(out, "{line}"))
+        .and_then(|()| out.flush());
     match printed {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::from(EXIT_RUNTIME),

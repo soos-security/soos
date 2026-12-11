@@ -536,30 +536,15 @@ mod readme_contract;
 #[cfg(all(test, unix))]
 mod companion_wording_contract;
 
-/// Native Android app foundation: no secret file, exact pins, verified Gradle distribution and
-/// dependency metadata, no analytics/Firebase/Play services, manifest hardening, brand colours
-/// and icon, Kotlin hygiene, pinned CI job and build script, login-only and silent app binding
-/// in `soos-remote`, documentation (GitHub #382, PR 1 of #357; ADR 2026-10-13 "Native Android
-/// App for `soos-remote` (Kotlin and Jetpack Compose)"; spec
-/// AI/architect_spec_android_native_app.md; rows ANA5-ANA13).
+/// Android app as a Trusted Web Activity shell plus the heartbeat module: manifest permissions
+/// and components, no forbidden dependency, no secret file, release build type not debuggable,
+/// at most four small Kotlin sources, Digital Asset Links `handle_all_urls`, no
+/// `android:apk-key-hash` login origin left in `soos-remote` (GitHub #735, PR 2; ADR 2026-12-11
+/// "Android App as a Trusted Web Activity Shell With a One-QR Install"; spec
+/// AI/architect_spec_android_twa.md; rows ATW2-ATW5). Replaces the retired native-app contracts
+/// (ANA*, AHB*, AAF*, ATR*; ADR item 6).
 #[cfg(all(test, unix))]
-mod android_native_contract;
-
-/// Opt-in PC-offline heartbeat of the native Android app: pinned APK permission allowlist,
-/// one guarded job service, Kotlin contract of the persisted platform job, fixed texts, docs
-/// (GitHub #415, part of #359 tier 3; ADR 2026-10-13 "Native Android App for `soos-remote`
-/// (Kotlin and Jetpack Compose)" item (8), amended 2026-10-17; spec
-/// AI/architect_spec_android_offline_heartbeat.md; rows AHB1-AHB8).
-#[cfg(all(test, unix))]
-mod android_heartbeat_contract;
-
-/// Acknowledgement feedback of the alerts card in the native Android app: the pure
-/// `AlertsFeedback` helper and its JVM tests, every refresh clearing the feedback first, the
-/// carried refusal of the follow-up refresh, the login-required text routed to the screen
-/// message, the unchanged Acknowledge rule in parity with the web app, documentation (GitHub
-/// #420, part of #357, follow-up of #404; rows AAF1-AAF4).
-#[cfg(all(test, unix))]
-mod android_alerts_feedback_contract;
+mod android_twa_contract;
 
 /// Phone onboarding tour of the `soos-remote` web app: the single marked `localStorage` block
 /// (one key `soos-remote-tour-v1`, one fixed value, every access in one `try`/`catch`), no
@@ -577,16 +562,6 @@ mod remote_tour_contract;
 /// and runnable with the filter `remote_ring_contract`.
 #[cfg(test)]
 mod remote_ring_contract;
-
-/// First-run feature tour of the native Android app: shared wording byte-equal to the web
-/// tour, off paths with the dependent `remote.toml` keys, every text a used `strings.xml`
-/// resource, one Boolean `tour_seen` in `SettingsStore`, no request, switch or logging in the
-/// tour code, wiring, theme roles, unchanged manifest and dependencies, documentation (GitHub
-/// #427, PR 3 of #363; ADR 2026-10-18 "Phone Onboarding Tour in the Native Android App"; spec
-/// AI/architect_spec_android_onboarding_tour.md; rows ATR2-ATR8, ATR1 being the JVM tests and
-/// ATR9 the owner's manual phone check).
-#[cfg(all(test, unix))]
-mod android_tour_contract;
 
 /// Installer opt-in of the lock-screen adapters: `install.sh` stages `soos-lockstatus`,
 /// `soos-lock-widget` (optional artifacts), the GNOME Shell system extension and the hyprlock

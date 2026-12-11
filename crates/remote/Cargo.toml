@@ -50,6 +50,8 @@ jpeg-encoder = { workspace = true }
 soos-ring = { workspace = true }
 # Intruder alarm (GitHub #743): the pure machine, state file and constants; a leaf crate.
 soos-intruder = { workspace = true }
+# Pairing QR code of `soos-remote phone` (GitHub #735 PR 3, spec §3.5): pure Rust, no dependency.
+qrcodegen = { workspace = true }
 
 [dev-dependencies]
 # Scripted sink and manual clock of the ring server tests (never a production dependency line).

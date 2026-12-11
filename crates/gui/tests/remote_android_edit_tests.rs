@@ -5,8 +5,10 @@
 //!   are edited line by line above `[android]`; the table and every other line stay
 //!   byte-identical, and the re-parsed result keeps `[android]` intact and satisfies the
 //!   cross-key rules of `soos-remote` (whose loader is not reachable: it is a leaf crate, RMC-S4).
-//! - Internet access (Funnel) stays refused with a specific error, because `soos-remote`
-//!   requires `allow_funnel` while `[android]` is configured (exit 78).
+//! - Internet access (Funnel) is edited the same way: `[android]` is an optional override of the
+//!   built-in app without a Funnel requirement (ADR 2026-12-11 "Android App as a Trusted Web
+//!   Activity Shell With a One-QR Install", GitHub #735, matrix ATW5; contract migration of
+//!   GAK3, GAK5 and GAK6, which pinned the retired `FunnelRequiredByAndroid` refusal).
 //! - Any other table, an array of tables, a sub-table, or a target key inside a table is
 //!   refused (`RemoteEditError::UnsupportedLayout`), as before.
 
@@ -111,9 +113,6 @@ fn load(text: &str) -> Result<Loaded, String> {
     let android = match table.get("android") {
         None => None,
         Some(toml::Value::Table(android)) => {
-            if !rp_id || !funnel {
-                return Err("[android] requires rp_id and allow_funnel".to_string());
-            }
             if android
                 .keys()
                 .any(|k| k != "package" && k != "sha256_cert_fingerprints")
@@ -171,16 +170,19 @@ fn sample() -> String {
 fn test_gak1_fixture_is_a_valid_android_configuration() {
     let loaded = load(&sample()).unwrap();
     assert!(loaded.android.is_some());
-    // The rule checker rejects what soos-remote rejects with exit 78: Funnel off under
-    // [android], and a dangling dependent key.
+    // The rule checker rejects what soos-remote rejects with exit 78: a dangling dependent key.
     for broken in [
-        sample().replace("allow_funnel = true", "allow_funnel = false"),
         sample().replace("push_notifications = true", "push_notifications = false"),
         sample().replace("camera_view = true", "camera_view = false"),
         format!("{}extra = 1\n", sample()),
     ] {
         assert!(load(&broken).is_err(), "{broken}");
     }
+    // `[android]` no longer needs Funnel (ADR 2026-12-11).
+    let funnel_off = sample()
+        .replace("allow_funnel = true", "allow_funnel = false")
+        .replace("camera_view_funnel = true", "camera_view_funnel = false");
+    assert!(load(&funnel_off).unwrap().android.is_some());
 }
 
 #[test]
@@ -261,20 +263,41 @@ fn test_gak2_already_off_above_android_writes_nothing() {
     );
 }
 
+/// Migrated from `test_gak3_funnel_is_refused_while_android_is_configured` (ADR 2026-12-11):
+/// Internet access turns off above `[android]` like every other switch, with
+/// `camera_view_funnel`; the table stays byte-identical and the result satisfies the
+/// `soos-remote` rules.
 #[test]
-fn test_gak3_funnel_is_refused_while_android_is_configured() {
+fn test_gak3_funnel_turns_off_above_android() {
     let original = sample();
-    let result = disable_remote_keys(&original, RemoteSwitch::Funnel.keys_to_clear());
-    assert_eq!(result, Err(RemoteEditError::FunnelRequiredByAndroid));
-    let message = RemoteEditError::FunnelRequiredByAndroid.to_string();
-    for needle in ["[android]", "allow_funnel", "Internet access"] {
-        assert!(message.contains(needle), "missing {needle:?} in {message}");
+    let out = disable_remote_keys(&original, RemoteSwitch::Funnel.keys_to_clear())
+        .expect("Funnel is no longer refused with [android]")
+        .expect("allow_funnel was on, the file must change");
+    assert!(out.ends_with(&android_table()), "[android] changed:\n{out}");
+    assert!(out.contains("\nallow_funnel = false\n"), "{out}");
+    assert!(out.contains("\ncamera_view_funnel = false\n"), "{out}");
+    let loaded = load(&out).unwrap_or_else(|e| panic!("the edit breaks a soos-remote rule: {e}"));
+    assert!(loaded.android.is_some());
+    let RemoteConfigState::Keys(state) = parse_remote_keys(&out) else {
+        panic!("edited file must parse");
+    };
+    assert!(!state.allow_funnel && !state.camera_view_funnel);
+    assert!(state.allow_unlock && state.camera_view && state.push_notifications);
+    let before: Vec<&str> = original.lines().collect();
+    let after: Vec<&str> = out.lines().collect();
+    assert_eq!(before.len(), after.len());
+    for (b, a) in before.iter().zip(&after) {
+        let key = b.split('=').next().unwrap_or("").trim();
+        if ["allow_funnel", "camera_view_funnel"].contains(&key) {
+            assert_eq!(*a, b.replacen("true", "false", 1));
+        } else {
+            assert_eq!(b, a, "unrelated line changed");
+        }
     }
-    // Already off or absent: still refused (soos-remote refuses that file anyway).
-    let off = original.replace("allow_funnel = true", "allow_funnel = false");
+    // Already off: nothing to write.
     assert_eq!(
-        disable_remote_keys(&off, RemoteSwitch::Funnel.keys_to_clear()),
-        Err(RemoteEditError::FunnelRequiredByAndroid)
+        disable_remote_keys(&out, RemoteSwitch::Funnel.keys_to_clear()),
+        Ok(None)
     );
     // Without `[android]`, Funnel is still turned off as before.
     let out = disable_remote_keys(TOP, RemoteSwitch::Funnel.keys_to_clear())
@@ -393,8 +416,11 @@ fn applied(outcome: FeatureOutcome) -> Result<(), String> {
     result
 }
 
+/// Migrated from `test_gak5_executor_edits_above_android_and_refuses_funnel`
+/// (ADR 2026-12-11): the executor edits above `[android]` for every switch, Internet access
+/// included, and restarts the companion after each change.
 #[test]
-fn test_gak5_executor_edits_above_android_and_refuses_funnel() {
+fn test_gak5_executor_edits_above_android_including_funnel() {
     let dir = tempfile::tempdir().unwrap();
     let (executor, config, runner) = executor(&dir);
     std::fs::write(&config, sample()).unwrap();
@@ -416,23 +442,26 @@ fn test_gak5_executor_edits_above_android_and_refuses_funnel() {
     );
     assert_eq!(runner.calls.lock().unwrap().len(), 1, "one try-restart");
 
-    let error =
-        applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Funnel))).unwrap_err();
-    assert!(error.contains("[android]"), "{error}");
     assert_eq!(
-        std::fs::read_to_string(&config).unwrap(),
-        text,
-        "nothing written"
+        applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Funnel))),
+        Ok(())
     );
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.contains("\nallow_funnel = false\n"), "{text}");
+    assert!(text.contains("\ncamera_view_funnel = false\n"), "{text}");
+    assert!(text.ends_with(&android_table()), "{text}");
+    assert!(load(&text).unwrap().android.is_some());
     assert_eq!(
         runner.calls.lock().unwrap().len(),
-        1,
-        "no restart after a refusal"
+        2,
+        "one try-restart per change"
     );
 }
 
+/// Migrated from `test_gak6_funnel_off_command_names_the_android_requirement`
+/// (ADR 2026-12-11): the Internet access off command no longer mentions `[android]`.
 #[test]
-fn test_gak6_funnel_off_command_names_the_android_requirement() {
+fn test_gak6_funnel_off_command_has_no_android_note() {
     let snapshot = FeatureSnapshot {
         remote_unit: UnitState::Active,
         remote_config: RemoteConfigState::Missing,
@@ -443,8 +472,7 @@ fn test_gak6_funnel_off_command_names_the_android_requirement() {
         panic!("expected a command");
     };
     assert!(text.contains("allow_funnel = false"), "{text}");
-    assert!(text.contains("[android]"), "{text}");
-    // Other switches keep their plain command.
+    assert!(!text.contains("[android]"), "{text}");
     let ToggleRoute::Command(text) = toggle_route(&snapshot, Feature::RemoteUnlock, false) else {
         panic!("expected a command");
     };

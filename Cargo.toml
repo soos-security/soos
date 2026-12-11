@@ -91,6 +91,10 @@ jpeg-decoder = { version = "0.3", default-features = false }
 # default features only (never `simd`), licence (MIT OR Apache-2.0) AND IJG (crate-scoped
 # exception in deny.toml)
 jpeg-encoder = { version = "=0.7.1" }
+# Pairing QR code of `soos-remote phone` (ADR 2026-12-11 "Android App as a Trusted Web Activity
+# Shell", spec §3.5): pure Rust, no dependency, MIT; no default features (the crate has none, the
+# flag pins that no renderer or image feature is ever pulled in)
+qrcodegen = { version = "=1.8.0", default-features = false }
 
 # Cryptography & binary serialization
 aes-gcm = "0.10"

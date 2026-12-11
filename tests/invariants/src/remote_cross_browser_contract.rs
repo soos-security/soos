@@ -1263,7 +1263,11 @@ fn test_rxb_s8_no_new_network_surface() {
         "the asset set keeps eleven files plus reveal.js"
     );
     for rel in [APP_JS, SW_JS, STYLE, MANIFEST, REVEAL_JS] {
-        let text = read(rel).to_ascii_lowercase();
+        // Only the APK fallback constant of the intent link (a tapped navigation target, never
+        // fetched) is exempt, once (ADR 2026-12-11, ATW3).
+        let text = read(rel)
+            .replacen(crate::remote_companion_contract::APK_URL_CONSTANT, "", 1)
+            .to_ascii_lowercase();
         for forbidden in [
             "http://",
             "https://",

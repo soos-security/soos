@@ -1073,7 +1073,9 @@ fn test_rmc_s8_app_js_is_textcontent_only_and_carries_the_ui_constants() {
             "crates/remote/assets/{asset} must exist (D11)"
         );
     }
-    let js = read("crates/remote/assets/app.js");
+    // The one https URL allowed is the APK fallback of the "Open in the soos app" intent link, a
+    // navigation target the user taps, never fetched by the page (ADR 2026-12-11, ATW3).
+    let js = read("crates/remote/assets/app.js").replacen(APK_URL_CONSTANT, "", 1);
     for forbidden in [
         "innerHTML",
         "outerHTML",
@@ -1477,3 +1479,6 @@ fn test_rmc_tour_storage_exception_is_one_marked_block() {
         );
     }
 }
+
+/// The APK fallback constant of `app.js`, the only https URL the web app may hold (ADR 2026-12-11).
+pub(crate) const APK_URL_CONSTANT: &str = "const ANDROID_APK_URL = \"https://github.com/soos-security/soos/releases/latest/download/soos-android.apk\";";

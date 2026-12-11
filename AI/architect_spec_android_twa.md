@@ -58,10 +58,10 @@ These supersede item (1) "Native, not a Trusted Web Activity" of ADR 2026-10-13 
 | `Launcher.kt` | Extends android-browser-helper `LauncherActivity`, overrides `getLaunchingUrl()` with the stored origin (it also handles the Custom Tab fallback). No origin stored → starts `LinkActivity` with the "Scan the QR code shown by `soos-remote phone`" text and finishes **before** any TWA launch (never a null URL; PR 2 uses the library's own hook if it has one, else checks in `onCreate` before `super`). |
 | `LinkActivity.kt` | The `soos://pair` handler and confirmation screen of 3.1 step 4 (plain Views). The checkbox creates the notification channel, requests `POST_NOTIFICATIONS` on API 33+ only, and schedules or cancels the heartbeat job. |
 | `Heartbeat.kt` | Persisted JobScheduler job every 15 min. Skips when notifications are disabled (`areNotificationsEnabled()`) or when there is no validated network. `GET <origin>/api/status`, 5 s timeout, no redirects, system CAs only, no cookie. **Any HTTP response is "reachable"** (including `403 login_required` over Funnel and a `502` from `tailscale serve` when the PC is on but `soos-remote` is down); only no response (TLS or connect failure, timeout) counts as a failure. Two consecutive failures → one notification "PC unreachable"; the next success → "PC reachable again". A Funnel node that is offline yields no HTTP response (TLS ends on the node), so it never reads as reachable. Accepted residual, carried over: a phone with a network that does not reach the tailnet can raise a false alarm. |
-| `Store.kt` | SharedPreferences: the origin and the heartbeat flag. Nothing else. |
+| `Store.kt` | SharedPreferences: the origin, the heartbeat flag and the heartbeat's state (consecutive failures, alerted). Nothing else. |
 
 - **minSdk 29** (the old minSdk 34 existed only for Credential Manager); targetSdk/compileSdk unchanged.
-- Manifest: `INTERNET`, `POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED`; `Launcher` (launcher), `LinkActivity`
+- Manifest: `ACCESS_NETWORK_STATE` (the validated-network check, so an offline phone never raises a false alarm), `INTERNET`, `POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED`; `Launcher` (launcher), `LinkActivity`
   (`soos` scheme, host `pair`, `BROWSABLE`), the guarded `JobService`; the `<queries>` entry for
   `android.support.customtabs.action.CustomTabsService`; `allowBackup=false`; cleartext off. If Web Push inside the
   TWA needs android-browser-helper's notification `DelegationService`, PR 2 adds it after testing on a device; the
