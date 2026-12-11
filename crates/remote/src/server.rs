@@ -303,8 +303,8 @@ impl<S: SessionSource> ServerState<S> {
         self
     }
 
-    /// Binds the native Android app of the `[android]` table (ADR 2026-10-13): the Digital
-    /// Asset Links route and the app origin of the login ceremony. Ignored without `rp_id`.
+    /// Overrides the built-in Android app of the Digital Asset Links statement with the
+    /// `[android]` table (a self-built APK; ADR 2026-12-11).
     #[must_use]
     pub fn with_android_app(mut self, app: AndroidAppConfig) -> Self {
         self.android = Some(app);
@@ -513,8 +513,8 @@ struct Shared<S: SessionSource> {
     capacity: Capacity,
     /// The relying party (`None` when `rp_id` is not configured).
     rp: Option<RelyingParty>,
-    /// The prebuilt `assetlinks.json` body (`None` without `rp_id` or `[android]`).
-    asset_links: Option<Vec<u8>>,
+    /// The prebuilt `assetlinks.json` body: the `[android]` override, else the built-in app.
+    asset_links: Vec<u8>,
     /// Failed-password alerts (`None` when `password_alerts` is off).
     alerts: Option<Arc<AlertsRuntime>>,
     /// Web Push (`None` when `push_notifications` is off or not wired).
@@ -577,20 +577,11 @@ impl<S: SessionSource> Shared<S> {
                 }
             }))),
             capacity: Capacity::new(),
-            rp: state.config.auth.rp_id.as_deref().map(|rp_id| {
-                let rp = RelyingParty::new(rp_id);
-                match &state.android {
-                    Some(app) => rp.with_android_app(app.package(), app.cert_fingerprints()),
-                    None => rp,
-                }
-            }),
-            asset_links: state
-                .config
-                .auth
-                .rp_id
-                .as_ref()
-                .and(state.android.as_ref())
-                .map(AndroidAppConfig::asset_links_json),
+            rp: state.config.auth.rp_id.as_deref().map(RelyingParty::new),
+            asset_links: state.android.as_ref().map_or_else(
+                || AndroidAppConfig::built_in().asset_links_json(),
+                AndroidAppConfig::asset_links_json,
+            ),
             camera: Arc::new(match &state.camera {
                 Some((settings, factory)) => {
                     CameraRuntime::new(*settings, Some(Arc::clone(factory)))
@@ -1826,18 +1817,14 @@ async fn handle_connection<S: SessionSource>(
     }
 }
 
-/// `/.well-known/assetlinks.json` (ADR 2026-10-13): without an `[android]` binding the exact
-/// unknown-path `404`; with it, the prebuilt statement on `GET`/`HEAD`, `405` otherwise. Never
-/// a cookie, never a log line about the binding.
+/// `/.well-known/assetlinks.json` (ADR 2026-12-11): the prebuilt statement on `GET`/`HEAD` on
+/// every install, `405` otherwise. Never a cookie, never a log line about the app.
 fn asset_links_response<S: SessionSource>(shared: &Shared<S>, method: Method) -> Response {
-    let Some(body) = shared.asset_links.as_ref() else {
-        return Response::json(404, "not_found");
-    };
     match method {
         Method::Get | Method::Head => Response {
             status: 200,
             content_type: "application/json",
-            body: body.clone(),
+            body: shared.asset_links.clone(),
             extra_headers: Vec::new(),
         },
         Method::Post | Method::Other => {

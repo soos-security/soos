@@ -4,8 +4,9 @@
 //!
 //! - ROR11 (#615 `RWEB-01`): when the event stream is closed for good (a `503` or `403`
 //!   answer), the web app falls back to polling the status every `STATUS_POLL_MS`;
-//! - ROR12 (#641 `XDOS-02`): the `too_many_sessions` texts of the web app and the Android app
-//!   tell the owner to wait, never to "sign out elsewhere";
+//! - ROR12 (#641 `XDOS-02`): the `too_many_sessions` text of the web app tells the owner to
+//!   wait, never to "sign out elsewhere" (the Kotlin half was dropped with the native app, ADR
+//!   2026-12-11 item 6: the Android app is a Trusted Web Activity around this web app);
 //! - ROR13: documentation, ADR and walkthrough.
 
 #![allow(
@@ -20,7 +21,6 @@
 use crate::remote_companion_contract::{exists, read};
 
 const APP_JS: &str = "crates/remote/assets/app.js";
-const SOOS_APP: &str = "android/app/src/main/java/org/soos/remote/ui/SoosApp.kt";
 const REMOTE_DOC: &str = "Docs/REMOTE_COMPANION.md";
 const DECISIONS: &str = "AI/DECISIONS.md";
 const WALKTHROUGH: &str = "AI/walkthroughs/261_remote_owner_reachability.md";
@@ -76,17 +76,13 @@ fn test_ror11_closed_event_stream_falls_back_to_polling() {
     assert!(close.contains("clearInterval(statusPoll)") && close.contains("statusPoll = null"));
 }
 
-/// ROR12 (#641): the session-table refusal tells the owner to wait, in both apps.
+/// ROR12 (#641): the session-table refusal of the web app tells the owner to wait.
 #[test]
 fn test_ror12_too_many_sessions_texts_say_to_wait() {
     let js = read(APP_JS);
     let line = line_with(&js, "too_many_sessions:");
     assert!(!line.contains("sign out elsewhere"), "{line}");
     assert!(line.contains("wait a minute"), "{line}");
-    let kotlin = read(SOOS_APP);
-    let refusal = body_of(&kotlin, "private fun refusalText(");
-    let case = line_with(&refusal, "\"too_many_sessions\" ->");
-    assert!(case.contains("Wait a minute"), "{case}");
 }
 
 /// ROR13: the companion documentation, the ADR and walkthrough 261 record the batch.

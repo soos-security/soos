@@ -509,14 +509,6 @@ pub enum RemoteEditError {
          the key inside a table)"
     )]
     UnsupportedLayout,
-    /// Internet access (`allow_funnel`) cannot be turned off while `[android]` is configured:
-    /// `soos-remote` requires `allow_funnel = true` with an `[android]` table (exit 78).
-    #[error(
-        "Internet access cannot be turned off while remote.toml has an [android] table: \
-         soos-remote requires allow_funnel = true for the Android app. Remove the [android] \
-         table first, then set allow_funnel = false"
-    )]
-    FunnelRequiredByAndroid,
     /// The key has a value other than `true` / `false` on its line.
     #[error("remote.toml sets `{0}` to a value that is not true or false")]
     UnsupportedValue(&'static str),
@@ -560,7 +552,7 @@ fn bool_with_comment(rest: &str) -> Option<(bool, &str)> {
     }
 }
 
-/// Top-level key of the native Android app binding of `soos-remote` (ADR 2026-10-13).
+/// Top-level key of the optional Android app override of `soos-remote` (ADR 2026-12-11).
 const ANDROID_TABLE: &str = "android";
 
 /// `true` when `trimmed` (a line without its leading whitespace) is exactly the `[android]`
@@ -590,17 +582,13 @@ fn is_android_header(trimmed: &str) -> bool {
 /// # Errors
 ///
 /// [`RemoteEditError`] when the text is not valid TOML, uses a table other than `[android]`
-/// or has a target key inside a table, targets `allow_funnel` while `[android]` is configured
-/// (`soos-remote` requires it), sets a target key to a value the edit does not handle, or the
+/// or has a target key inside a table, sets a target key to a value the edit does not handle, or the
 /// edited text does not verify.
 pub fn disable_remote_keys(
     text: &str,
     keys: &[&'static str],
 ) -> Result<Option<String>, RemoteEditError> {
     let original: toml::Table = text.parse().map_err(|_| RemoteEditError::Invalid)?;
-    if original.contains_key(ANDROID_TABLE) && keys.contains(&"allow_funnel") {
-        return Err(RemoteEditError::FunnelRequiredByAndroid);
-    }
     let mut out = String::with_capacity(text.len());
     let mut changed = false;
     let mut in_table = false;

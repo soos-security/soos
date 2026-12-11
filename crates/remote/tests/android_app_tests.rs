@@ -1,13 +1,17 @@
-//! Contract tests of the opt-in native Android app binding of `soos-remote` (GitHub #382, PR 1
-//! of #357, part 2 of #354; ADR "[2026-10-13] Native Android App for `soos-remote` (Kotlin and
-//! Jetpack Compose)"; architect spec `AI/architect_spec_android_native_app.md`; matrix
-//! ANA1–ANA6).
+//! Contract tests of the Android app binding of `soos-remote` after the switch to a Trusted Web
+//! Activity shell (GitHub #735, PR 2; ADR "[2026-12-11] Android App as a Trusted Web Activity
+//! Shell With a One-QR Install"; architect spec `AI/architect_spec_android_twa.md` §3.4; matrix
+//! ATW5). Migrated from the native-app binding contract (GitHub #382, matrix ANA1–ANA6) under
+//! item (6) of that ADR.
 //!
-//! - `[android]` configuration: strict, fail-closed validation, redacted `Debug`;
-//! - `GET|HEAD /.well-known/assetlinks.json`: `404` byte-identical to an unknown path without the
-//!   table, the exact Digital Asset Links statement with it, on the tailnet and on the Funnel path;
-//! - `clientDataJSON.origin = android:apk-key-hash:<digest>` accepted for the **login** ceremony
-//!   only, and only for a configured signing-certificate digest.
+//! - `[android]` is an optional override of the built-in app (package and signing-certificate
+//!   fingerprint): still strictly validated and redacted, but with no `rp_id` and no
+//!   `allow_funnel` requirement;
+//! - `GET|HEAD /.well-known/assetlinks.json` is served on every install, with the built-in
+//!   fingerprint unless `[android]` overrides it, as one `delegate_permission/common.handle_all_urls`
+//!   statement, on the tailnet and on the Funnel path;
+//! - the `android:apk-key-hash:` login origin is gone: a passkey in a Trusted Web Activity uses
+//!   the web origin, so an app origin is refused for every ceremony, with or without `[android]`.
 //!
 //! Same deterministic harness as `auth_server_tests.rs` (frozen paused clock, scripted logind,
 //! raw HTTP/1.1 over the Unix socket in a `TempDir`). No network, no logind, no `~/.config`.
@@ -31,10 +35,8 @@ mod passkey;
 #[path = "common/harness.rs"]
 mod harness;
 
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use proptest::prelude::*;
 use tokio::net::UnixListener;
 use tokio::sync::oneshot;
 
@@ -49,20 +51,20 @@ use soos_remote::routes::{
     accepts_body, allow_header, is_funnel_public, route, Route, ASSET_LINKS_PATH,
 };
 use soos_remote::server::{serve, ServerState};
-use soos_remote::webauthn::{
-    parse_client_data, parse_client_data_with_policy, CeremonyType, ClientOrigin, OriginPolicy,
-    RelyingParty, WebAuthnError,
-};
+use soos_remote::webauthn::{parse_client_data, CeremonyType, RelyingParty, WebAuthnError};
 use soos_remote::{
-    ANDROID_CERT_FINGERPRINT_LEN, ANDROID_ORIGIN_PREFIX, CREDENTIALS_FILE_NAME,
-    DEFAULT_POLL_INTERVAL_MS, MAX_ANDROID_CERT_FINGERPRINTS, MAX_ANDROID_PACKAGE_LEN,
-    MAX_ASSET_LINKS_BYTES,
+    ANDROID_APP_PACKAGE, ANDROID_CERT_FINGERPRINT_LEN, BUILT_IN_ANDROID_CERT_FINGERPRINT,
+    CREDENTIALS_FILE_NAME, DEFAULT_POLL_INTERVAL_MS, MAX_ANDROID_CERT_FINGERPRINTS,
+    MAX_ANDROID_PACKAGE_LEN, MAX_ASSET_LINKS_BYTES,
 };
 
-/// The application id of the soos app (assumption A-1 of the spec).
+/// The application id of the soos app.
 const PACKAGE: &str = "org.soos.remote";
 
-/// First signing-certificate digest of the fixtures.
+/// The one relation of the Digital Asset Links statement (spec §3.4).
+const RELATION: &str = "delegate_permission/common.handle_all_urls";
+
+/// First signing-certificate digest of the fixtures (a self-built APK).
 fn fp1() -> [u8; 32] {
     let mut out = [0u8; 32];
     for (i, b) in out.iter_mut().enumerate() {
@@ -85,15 +87,33 @@ fn colon_hex(bytes: &[u8]) -> String {
         .join(":")
 }
 
-/// The native app origin of `digest`.
+/// The retired native-app origin of `digest` (ADR 2026-10-13), now refused everywhere.
 fn android_origin(digest: &[u8; 32]) -> String {
     format!("android:apk-key-hash:{}", b64url(digest))
+}
+
+/// The exact Digital Asset Links body for `package` and `fingerprints`.
+fn links_body(package: &str, fingerprints: &[[u8; 32]]) -> String {
+    let list = fingerprints
+        .iter()
+        .map(|f| format!("\"{}\"", colon_hex(f)))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "[{{\"relation\":[\"{RELATION}\"],\
+         \"target\":{{\"namespace\":\"android_app\",\"package_name\":\"{package}\",\
+         \"sha256_cert_fingerprints\":[{list}]}}}}]"
+    )
 }
 
 const BASE: &str = "allowed_logins = [\"owner@example.com\"]\n\
 socket_path = \"/run/user/1000/soos-remote/remote.sock\"\n\
 rp_id = \"pc.tail1234.ts.net\"\n\
 allow_funnel = true\n";
+
+/// A configuration without `rp_id` and without Funnel (tailnet only, passkeys off).
+const TAILNET_ONLY: &str = "allowed_logins = [\"owner@example.com\"]\n\
+socket_path = \"/run/user/1000/soos-remote/remote.sock\"\n";
 
 fn with_android(table: &str) -> String {
     format!("{BASE}\n[android]\n{table}")
@@ -126,32 +146,31 @@ fn app_with(fingerprints: &[[u8; 32]]) -> AndroidAppConfig {
 }
 
 // ---------------------------------------------------------------------------------------
-// ANA1: configuration
+// ATW5: configuration (`[android]` is an optional override)
 // ---------------------------------------------------------------------------------------
 
 #[test]
-fn test_ana_config_constants() {
+fn test_atw5_config_constants() {
     assert_eq!(MAX_ANDROID_PACKAGE_LEN, 128);
     assert_eq!(MAX_ANDROID_CERT_FINGERPRINTS, 2);
     assert_eq!(ANDROID_CERT_FINGERPRINT_LEN, 95);
-    assert_eq!(ANDROID_ORIGIN_PREFIX, "android:apk-key-hash:");
     assert_eq!(MAX_ASSET_LINKS_BYTES, 1024);
-    assert_eq!(
-        soos_remote::ASSET_LINKS_RELATION,
-        "delegate_permission/common.get_login_creds"
-    );
+    assert_eq!(soos_remote::ASSET_LINKS_RELATION, RELATION);
     assert_eq!(ASSET_LINKS_PATH, "/.well-known/assetlinks.json");
+    assert_eq!(ANDROID_APP_PACKAGE, PACKAGE);
+    assert_eq!(BUILT_IN_ANDROID_CERT_FINGERPRINT.len(), 32);
 }
 
+/// Without `[android]` the parsed binding is absent (the built-in app applies at serve time).
 #[test]
-fn test_ana_config_without_android_table_is_unchanged() {
+fn test_atw5_config_without_android_table_is_unchanged() {
     let loaded = parse_config_with_android(BASE, None).unwrap();
     assert!(loaded.android.is_none());
     assert_eq!(loaded.remote, parse_config(BASE, None).unwrap());
 }
 
 #[test]
-fn test_ana_config_valid_android_table() {
+fn test_atw5_config_valid_android_override() {
     let text = with_android(&format!(
         "package = \"{PACKAGE}\"\nsha256_cert_fingerprints = [\"{}\", \"{}\"]\n",
         colon_hex(&fp1()),
@@ -162,53 +181,32 @@ fn test_ana_config_valid_android_table() {
     let app = loaded.android.expect("android table");
     assert_eq!(app.package(), PACKAGE);
     assert_eq!(app.cert_fingerprints(), &[fp1(), fp2()]);
-    assert_eq!(
-        app.origins(),
-        vec![android_origin(&fp1()), android_origin(&fp2())]
+}
+
+/// Migrated from `test_ana_config_android_requires_rp_id` and
+/// `test_ana_config_android_requires_funnel` (ADR 2026-12-11: `AndroidRequiresRpId` and
+/// `AndroidRequiresFunnel` are dropped): an `[android]` table is accepted without `rp_id`,
+/// without Funnel and with `allow_funnel = false`, and `parse_config` accepts it too.
+#[test]
+fn test_atw5_config_android_needs_neither_rp_id_nor_funnel() {
+    let no_rp_id = format!("{TAILNET_ONLY}\n[android]\n{}", valid_table());
+    let funnel_off = format!(
+        "{TAILNET_ONLY}rp_id = \"pc.tail1234.ts.net\"\nallow_funnel = false\n\n[android]\n{}",
+        valid_table()
     );
-    for origin in app.origins() {
-        assert!(origin.starts_with(ANDROID_ORIGIN_PREFIX));
-        assert!(!origin.contains('='), "unpadded base64url: {origin}");
-        assert!(!origin.contains('+') && !origin.contains('/'), "{origin}");
-        assert_eq!(origin.len(), ANDROID_ORIGIN_PREFIX.len() + 43);
+    let funnel_absent = format!(
+        "{TAILNET_ONLY}rp_id = \"pc.tail1234.ts.net\"\n\n[android]\n{}",
+        valid_table()
+    );
+    for text in [no_rp_id, funnel_off, funnel_absent] {
+        let loaded = parse_config_with_android(&text, None)
+            .unwrap_or_else(|e| panic!("[android] is an optional override: {e}\n{text}"));
+        let app = loaded.android.expect("android table");
+        assert_eq!(app.package(), PACKAGE);
+        assert_eq!(app.cert_fingerprints(), &[fp1()]);
+        assert!(!loaded.remote.auth.allow_funnel, "{text}");
+        assert!(parse_config(&text, None).is_ok(), "{text}");
     }
-}
-
-#[test]
-fn test_ana_config_android_requires_rp_id() {
-    let text = format!(
-        "allowed_logins = [\"owner@example.com\"]\n\
-         socket_path = \"/run/user/1000/soos-remote/remote.sock\"\n\n[android]\n{}",
-        valid_table()
-    );
-    assert_eq!(
-        parse_config_with_android(&text, None).unwrap_err(),
-        ConfigError::AndroidRequiresRpId
-    );
-    assert_eq!(
-        parse_config(&text, None).unwrap_err(),
-        ConfigError::AndroidRequiresRpId,
-        "parse_config validates the table too"
-    );
-}
-
-#[test]
-fn test_ana_config_android_requires_funnel() {
-    let text = format!(
-        "allowed_logins = [\"owner@example.com\"]\n\
-         socket_path = \"/run/user/1000/soos-remote/remote.sock\"\n\
-         rp_id = \"pc.tail1234.ts.net\"\n\n[android]\n{}",
-        valid_table()
-    );
-    assert_eq!(
-        parse_config_with_android(&text, None).unwrap_err(),
-        ConfigError::AndroidRequiresFunnel
-    );
-    let explicit_off = text.replace("\n\n[android]", "\nallow_funnel = false\n\n[android]");
-    assert_eq!(
-        parse_config(&explicit_off, None).unwrap_err(),
-        ConfigError::AndroidRequiresFunnel
-    );
 }
 
 #[test]
@@ -349,18 +347,21 @@ fn test_ana_config_checks_run_after_existing_ones() {
 }
 
 #[test]
-fn test_ana_config_values_never_reach_debug_or_errors() {
+fn test_atw5_config_values_never_reach_debug_or_errors() {
     let loaded = parse_config_with_android(&with_android(&valid_table()), None).unwrap();
     let fingerprint = colon_hex(&fp1());
-    let origin = android_origin(&fp1());
     for text in [
         format!("{:?}", loaded.android.as_ref().unwrap()),
         format!("{loaded:?}"),
+        format!("{:?}", AndroidAppConfig::built_in()),
     ] {
         assert!(!text.contains(PACKAGE), "{text}");
         assert!(!text.contains(&fingerprint), "{text}");
-        assert!(!text.contains(&origin), "{text}");
         assert!(!text.contains(&b64url(&fp1())), "{text}");
+        assert!(
+            !text.contains(&colon_hex(&BUILT_IN_ANDROID_CERT_FINGERPRINT)),
+            "{text}"
+        );
     }
     assert_eq!(
         format!("{:?}", loaded.android.unwrap()),
@@ -399,20 +400,20 @@ fn test_ana_load_config_with_android_reads_the_file() {
     );
 }
 
+/// ATW5: the statement is exactly one `handle_all_urls` statement naming the package and the
+/// digests, and stays under the bound for the largest accepted table.
 #[test]
-fn test_ana_asset_links_json_is_exact_and_bounded() {
+fn test_atw5_asset_links_json_is_exact_and_bounded() {
     let app = app_with(&[fp1(), fp2()]);
-    let expected = format!(
-        "[{{\"relation\":[\"delegate_permission/common.get_login_creds\"],\
-         \"target\":{{\"namespace\":\"android_app\",\"package_name\":\"{PACKAGE}\",\"sha256_cert_fingerprints\":\
-         [\"{}\",\"{}\"]}}}}]",
-        colon_hex(&fp1()),
-        colon_hex(&fp2())
-    );
     let body = app.asset_links_json();
-    assert_eq!(String::from_utf8(body.clone()).unwrap(), expected);
+    assert_eq!(
+        String::from_utf8(body.clone()).unwrap(),
+        links_body(PACKAGE, &[fp1(), fp2()])
+    );
     let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(parsed.as_array().unwrap().len(), 1, "exactly one statement");
+    assert_eq!(parsed[0]["relation"], serde_json::json!([RELATION]));
+    assert!(!String::from_utf8(body).unwrap().contains("get_login_creds"));
 
     // The largest accepted table stays under the bound.
     let longest = format!("a.{}", "b".repeat(MAX_ANDROID_PACKAGE_LEN - 2));
@@ -428,197 +429,68 @@ fn test_ana_asset_links_json_is_exact_and_bounded() {
     assert!(big.asset_links_json().len() <= MAX_ASSET_LINKS_BYTES);
 }
 
+/// ATW5 (spec §3.4, §3.6): the built-in app is the soos package with the built-in fingerprint
+/// (a placeholder until PR 4 sets the owner's release key), and its statement is exact.
+#[test]
+fn test_atw5_built_in_app_is_the_soos_package_and_fingerprint() {
+    let built_in = AndroidAppConfig::built_in();
+    assert_eq!(built_in.package(), ANDROID_APP_PACKAGE);
+    assert_eq!(
+        built_in.cert_fingerprints(),
+        &[BUILT_IN_ANDROID_CERT_FINGERPRINT]
+    );
+    assert_eq!(
+        String::from_utf8(built_in.asset_links_json()).unwrap(),
+        links_body(ANDROID_APP_PACKAGE, &[BUILT_IN_ANDROID_CERT_FINGERPRINT])
+    );
+    assert_ne!(
+        built_in,
+        app_with(&[fp1()]),
+        "an [android] override differs from the built-in app"
+    );
+}
+
 // ---------------------------------------------------------------------------------------
-// ANA2: origin policy of the WebAuthn verifier
+// ATW5: no app origin in the WebAuthn verifier
 // ---------------------------------------------------------------------------------------
 
 const CHALLENGE: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
-
-fn rp_with_app() -> RelyingParty {
-    RelyingParty::new(HOST).with_android_app(PACKAGE, &[fp1(), fp2()])
-}
 
 fn get_data(origin: &str, extra: &str) -> Vec<u8> {
     client_data("webauthn.get", CHALLENGE, origin, extra)
 }
 
+/// Migrated from `test_ana_android_origin_accepted_only_with_policy_for_get`: the verifier has
+/// one origin, the web origin of `rp_id`; an `android:apk-key-hash:` origin is refused for
+/// both ceremonies, with or without the `androidPackageName` member.
 #[test]
-fn test_ana_android_origin_accepted_only_with_policy_for_get() {
-    let rp = rp_with_app();
-    for digest in [fp1(), fp2()] {
-        let raw = get_data(&android_origin(&digest), "");
-        let parsed = parse_client_data_with_policy(
-            &rp,
-            &raw,
-            CeremonyType::Get,
-            OriginPolicy::WebOrAndroidApp,
-        )
-        .expect("configured app origin");
-        assert_eq!(parsed.origin, ClientOrigin::AndroidApp);
-        assert_eq!(b64url(&parsed.challenge), CHALLENGE);
-        assert_eq!(
-            parse_client_data(&rp, &raw, CeremonyType::Get).err(),
-            Some(WebAuthnError::OriginMismatch),
-            "parse_client_data stays web-only"
-        );
-        assert_eq!(
-            parse_client_data_with_policy(&rp, &raw, CeremonyType::Get, OriginPolicy::WebOnly)
-                .err(),
-            Some(WebAuthnError::OriginMismatch)
-        );
-        let create = client_data("webauthn.create", CHALLENGE, &android_origin(&digest), "");
-        assert_eq!(
-            parse_client_data_with_policy(
-                &rp,
-                &create,
-                CeremonyType::Create,
-                OriginPolicy::WebOrAndroidApp
-            )
-            .err(),
-            Some(WebAuthnError::OriginMismatch),
-            "never for a registration"
-        );
+fn test_atw5_app_origin_is_refused_by_the_verifier() {
+    let rp = RelyingParty::new(HOST);
+    for digest in [fp1(), fp2(), BUILT_IN_ANDROID_CERT_FINGERPRINT] {
+        for extra in ["", ",\"androidPackageName\":\"org.soos.remote\""] {
+            let get = get_data(&android_origin(&digest), extra);
+            assert_eq!(
+                parse_client_data(&rp, &get, CeremonyType::Get).err(),
+                Some(WebAuthnError::OriginMismatch)
+            );
+            let create = client_data(
+                "webauthn.create",
+                CHALLENGE,
+                &android_origin(&digest),
+                extra,
+            );
+            assert_eq!(
+                parse_client_data(&rp, &create, CeremonyType::Create).err(),
+                Some(WebAuthnError::OriginMismatch)
+            );
+        }
     }
     let web = get_data(ORIGIN, "");
-    for policy in [OriginPolicy::WebOnly, OriginPolicy::WebOrAndroidApp] {
-        let parsed = parse_client_data_with_policy(&rp, &web, CeremonyType::Get, policy).unwrap();
-        assert_eq!(parsed.origin, ClientOrigin::Web);
-    }
-    assert_eq!(
-        parse_client_data(&rp, &web, CeremonyType::Get)
-            .unwrap()
-            .origin,
-        ClientOrigin::Web
-    );
-}
-
-#[test]
-fn test_ana_android_origin_refused_without_app() {
-    let rp = RelyingParty::new(HOST);
-    let raw = get_data(&android_origin(&fp1()), "");
-    assert_eq!(
-        parse_client_data_with_policy(&rp, &raw, CeremonyType::Get, OriginPolicy::WebOrAndroidApp)
-            .err(),
-        Some(WebAuthnError::OriginMismatch)
-    );
-}
-
-#[test]
-fn test_ana_near_android_origins_are_refused() {
-    let rp = rp_with_app();
-    let good = android_origin(&fp1());
-    let padded = format!("{good}=");
-    let standard = format!(
-        "android:apk-key-hash:{}",
-        b64url(&fp1()).replace('-', "+").replace('_', "/")
-    );
-    let other = android_origin(&[0x01; 32]);
-    let colon_form = format!("android:apk-key-hash:{}", colon_hex(&fp1()));
-    let upper = good.replace("android:apk-key-hash:", "ANDROID:apk-key-hash:");
-    let slash = format!("{good}/");
-    let truncated = good[..good.len() - 1].to_string();
-    for origin in [padded, standard, other, colon_form, upper, slash, truncated] {
-        if origin == good {
-            continue;
-        }
-        let raw = get_data(&origin, "");
-        assert_eq!(
-            parse_client_data_with_policy(
-                &rp,
-                &raw,
-                CeremonyType::Get,
-                OriginPolicy::WebOrAndroidApp
-            )
-            .err(),
-            Some(WebAuthnError::OriginMismatch),
-            "{origin}"
-        );
-    }
-}
-
-#[test]
-fn test_ana_android_package_name_member_must_match_when_present() {
-    let rp = rp_with_app();
-    let origin = android_origin(&fp1());
-    let same = get_data(&origin, &format!(",\"androidPackageName\":\"{PACKAGE}\""));
-    assert!(parse_client_data_with_policy(
-        &rp,
-        &same,
-        CeremonyType::Get,
-        OriginPolicy::WebOrAndroidApp
-    )
-    .is_ok());
-    for other in [
-        "org.evil.app",
-        "org.soos.remote.debug",
-        "ORG.SOOS.REMOTE",
-        "",
-    ] {
-        let raw = get_data(&origin, &format!(",\"androidPackageName\":\"{other}\""));
-        assert_eq!(
-            parse_client_data_with_policy(
-                &rp,
-                &raw,
-                CeremonyType::Get,
-                OriginPolicy::WebOrAndroidApp
-            )
-            .err(),
-            Some(WebAuthnError::OriginMismatch),
-            "{other}"
-        );
-    }
-    let not_string = get_data(&origin, ",\"androidPackageName\":7");
-    assert!(parse_client_data_with_policy(
-        &rp,
-        &not_string,
-        CeremonyType::Get,
-        OriginPolicy::WebOrAndroidApp
-    )
-    .is_err());
-}
-
-#[test]
-fn test_ana_android_origin_keeps_cross_origin_rules() {
-    let rp = rp_with_app();
-    let origin = android_origin(&fp1());
-    let cross = format!(
-        "{{\"type\":\"webauthn.get\",\"challenge\":\"{CHALLENGE}\",\"origin\":\"{origin}\",\"crossOrigin\":true}}"
-    );
-    let top = get_data(&origin, ",\"topOrigin\":\"https://evil.example\"");
-    for raw in [cross.into_bytes(), top] {
-        assert_eq!(
-            parse_client_data_with_policy(
-                &rp,
-                &raw,
-                CeremonyType::Get,
-                OriginPolicy::WebOrAndroidApp
-            )
-            .err(),
-            Some(WebAuthnError::CrossOrigin)
-        );
-    }
-}
-
-proptest! {
-    #[test]
-    fn test_ana_arbitrary_origins_never_pass_as_android(origin in "[ -~]{0,120}") {
-        let rp = rp_with_app();
-        let accepted = [android_origin(&fp1()), android_origin(&fp2()), ORIGIN.to_string()];
-        let escaped = origin.replace('\\', "\\\\").replace('"', "\\\"");
-        let raw = get_data(&escaped, "");
-        let result = parse_client_data_with_policy(
-            &rp, &raw, CeremonyType::Get, OriginPolicy::WebOrAndroidApp,
-        );
-        if accepted.contains(&origin) {
-            prop_assert!(result.is_ok());
-        } else {
-            prop_assert!(result.is_err());
-        }
-    }
+    assert!(parse_client_data(&rp, &web, CeremonyType::Get).is_ok());
 }
 
 // ---------------------------------------------------------------------------------------
-// ANA3: route table
+// ANA3: route table (unchanged)
 // ---------------------------------------------------------------------------------------
 
 #[test]
@@ -653,10 +525,10 @@ fn test_ana_route_asset_links() {
 }
 
 // ---------------------------------------------------------------------------------------
-// ANA4–ANA6: server
+// ATW5: server
 // ---------------------------------------------------------------------------------------
 
-/// [`Harness::start_with`] with an optional `[android]` binding.
+/// [`Harness::start_with`] with an optional `[android]` override.
 async fn start(options: Options, android: Option<AndroidAppConfig>) -> Harness {
     let frozen = FrozenClock::hold();
     let dir = tempfile::tempdir().unwrap();
@@ -714,28 +586,51 @@ async fn start(options: Options, android: Option<AndroidAppConfig>) -> Harness {
     }
 }
 
-fn expected_links() -> Vec<u8> {
-    app_with(&[fp1()]).asset_links_json()
+/// The statement of the built-in app.
+fn built_in_links() -> Vec<u8> {
+    AndroidAppConfig::built_in().asset_links_json()
 }
 
+/// Migrated from `test_ana_asset_links_absent_is_byte_identical_404` and
+/// `test_ana_asset_links_need_rp_id_at_runtime` (ADR 2026-12-11: the statement is served on
+/// every install): without `[android]` the built-in statement is served, with or without
+/// `rp_id` and Funnel.
 #[tokio::test(start_paused = true)]
-async fn test_ana_asset_links_absent_is_byte_identical_404() {
+async fn test_atw5_asset_links_built_in_on_every_install() {
+    let expected = built_in_links();
+    for options in [Options::default(), Options::passkeys()] {
+        let h = start(options, None).await;
+        let r = h
+            .send(&Via::Tailnet, "GET", ASSET_LINKS_PATH, &[], None)
+            .await;
+        assert_eq!(r.status, 200, "{}", r.result_or_body());
+        assert_eq!(r.header("content-type"), Some("application/json"));
+        assert_eq!(r.body, expected);
+        r.assert_mandatory_headers();
+        assert!(r.header("set-cookie").is_none());
+    }
     let h = start(Options::funnel(), None).await;
     for via in [Via::Tailnet, Via::funnel("198.51.100.7")] {
-        for method in ["GET", "HEAD", "POST"] {
-            let links = h.send(&via, method, ASSET_LINKS_PATH, &[], None).await;
-            let unknown = h.send(&via, method, "/nope", &[], None).await;
-            assert_eq!(links.status, 404, "{method} {via:?}");
-            assert_eq!(links.headers, unknown.headers, "{method} {via:?}");
-            assert_eq!(links.body, unknown.body, "{method} {via:?}");
-        }
+        let r = h.send(&via, "GET", ASSET_LINKS_PATH, &[], None).await;
+        assert_eq!(r.status, 200, "{via:?}: {}", r.result_or_body());
+        assert_eq!(r.body, expected, "{via:?}");
+        let head = h.send(&via, "HEAD", ASSET_LINKS_PATH, &[], None).await;
+        assert_eq!(head.status, 200);
+        assert!(head.body.is_empty());
+        assert_eq!(
+            head.header("content-length"),
+            Some(expected.len().to_string().as_str())
+        );
     }
 }
 
+/// ATW5: an `[android]` override replaces the built-in app in the statement, on the tailnet
+/// and on the Funnel path, also on a tailnet-only install.
 #[tokio::test(start_paused = true)]
-async fn test_ana_asset_links_served_on_tailnet_and_funnel() {
+async fn test_atw5_asset_links_override_served_on_tailnet_and_funnel() {
+    let expected = app_with(&[fp1()]).asset_links_json();
+    assert_ne!(expected, built_in_links());
     let h = start(Options::funnel(), Some(app_with(&[fp1()]))).await;
-    let expected = expected_links();
     for via in [
         Via::Tailnet,
         Via::funnel("198.51.100.7"),
@@ -747,19 +642,15 @@ async fn test_ana_asset_links_served_on_tailnet_and_funnel() {
         assert_eq!(r.body, expected);
         r.assert_mandatory_headers();
         assert!(r.header("set-cookie").is_none(), "{via:?}");
-        let head = h.send(&via, "HEAD", ASSET_LINKS_PATH, &[], None).await;
-        assert_eq!(head.status, 200);
-        assert!(head.body.is_empty());
-        assert_eq!(
-            head.header("content-length"),
-            Some(expected.len().to_string().as_str())
-        );
-        head.assert_mandatory_headers();
         let query = h
             .send(&via, "GET", &format!("{ASSET_LINKS_PATH}?a=1"), &[], None)
             .await;
         assert_eq!(query.body, expected);
     }
+    let h = start(Options::passkeys(), Some(app_with(&[fp1()]))).await;
+    let r = h.get_via(&Via::Tailnet, ASSET_LINKS_PATH).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.body, expected);
 }
 
 #[tokio::test(start_paused = true)]
@@ -795,15 +686,6 @@ async fn test_ana_asset_links_other_methods_and_hosts() {
     assert_eq!(other_node.status, 421, "the Funnel host must be rp_id");
 }
 
-#[tokio::test(start_paused = true)]
-async fn test_ana_asset_links_need_rp_id_at_runtime() {
-    // A binding without rp_id (only reachable through the API, the file refuses it) never
-    // serves the statement.
-    let h = start(Options::default(), Some(app_with(&[fp1()]))).await;
-    let r = h.get_via(&Via::Tailnet, ASSET_LINKS_PATH).await;
-    assert_eq!(r.status, 404);
-}
-
 /// A login through `via` whose assertion carries `origin` and `extra` client-data members.
 async fn login_with_origin(h: &Harness, via: &Via, origin: &str, extra: &str) -> HttpResponse {
     let options = h.login_options(via).await;
@@ -821,57 +703,32 @@ async fn login_with_origin(h: &Harness, via: &Via, origin: &str, extra: &str) ->
     h.post_login(via, &body).await
 }
 
+/// Migrated from `test_ana_login_accepts_the_configured_app_origin` and
+/// `test_ana_login_refuses_app_origin_without_binding_or_other_digest`: with or without an
+/// `[android]` override, a login whose `clientDataJSON.origin` is an `android:apk-key-hash:`
+/// origin is refused (`403 passkey_rejected`, no cookie); the web origin still signs in.
 #[tokio::test(start_paused = true)]
-async fn test_ana_login_accepts_the_configured_app_origin() {
-    let h = start(Options::funnel(), Some(app_with(&[fp1(), fp2()]))).await;
-    let via = Via::funnel("198.51.100.7");
-    let extra = format!(",\"androidPackageName\":\"{PACKAGE}\"");
-    let r = login_with_origin(&h, &via, &android_origin(&fp2()), &extra).await;
-    assert_eq!(r.status, 200, "{}", r.result_or_body());
-    assert_eq!(r.result(), "logged_in");
-    let cookie = cookie_of(&r);
-    let state = h.auth_state(&via.with_cookie(&cookie)).await;
-    assert_eq!(state.json()["authenticated"], true);
-    let status = h.get_via(&via.with_cookie(&cookie), "/api/status").await;
-    assert_eq!(status.status, 200);
-    // The web origin still works next to it.
-    let web = login_with_origin(&h, &Via::funnel("198.51.100.8"), ORIGIN, "").await;
-    assert_eq!(web.status, 200, "{}", web.result_or_body());
-}
-
-#[tokio::test(start_paused = true)]
-async fn test_ana_login_refuses_app_origin_without_binding_or_other_digest() {
-    let h = start(Options::funnel(), None).await;
-    let r = login_with_origin(
-        &h,
-        &Via::funnel("198.51.100.7"),
-        &android_origin(&fp1()),
-        "",
-    )
-    .await;
-    assert_eq!(r.status, 403);
-    assert_eq!(r.result(), "passkey_rejected");
-    assert!(r.header("set-cookie").is_none());
-
-    let h = start(Options::funnel(), Some(app_with(&[fp1()]))).await;
-    let other = login_with_origin(
-        &h,
-        &Via::funnel("198.51.100.7"),
-        &android_origin(&fp2()),
-        "",
-    )
-    .await;
-    assert_eq!(other.status, 403);
-    assert_eq!(other.result(), "passkey_rejected");
-    let wrong_package = login_with_origin(
-        &h,
-        &Via::funnel("198.51.100.9"),
-        &android_origin(&fp1()),
-        ",\"androidPackageName\":\"org.evil.app\"",
-    )
-    .await;
-    assert_eq!(wrong_package.status, 403);
-    assert_eq!(wrong_package.result(), "passkey_rejected");
+async fn test_atw5_login_refuses_the_app_origin() {
+    for android in [None, Some(app_with(&[fp1(), fp2()]))] {
+        let h = start(Options::funnel(), android).await;
+        for (index, (digest, extra)) in [
+            (fp1(), String::new()),
+            (fp2(), format!(",\"androidPackageName\":\"{PACKAGE}\"")),
+            (BUILT_IN_ANDROID_CERT_FINGERPRINT, String::new()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let via = Via::funnel(&format!("198.51.100.{}", index + 7));
+            let r = login_with_origin(&h, &via, &android_origin(&digest), &extra).await;
+            assert_eq!(r.status, 403, "{}", r.result_or_body());
+            assert_eq!(r.result(), "passkey_rejected");
+            assert!(r.header("set-cookie").is_none());
+        }
+        let web = login_with_origin(&h, &Via::funnel("198.51.100.20"), ORIGIN, "").await;
+        assert_eq!(web.status, 200, "{}", web.result_or_body());
+        assert_eq!(web.result(), "logged_in");
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -920,17 +777,11 @@ async fn test_ana_unlock_and_registration_stay_web_origin_only() {
     );
 }
 
-/// The store path helper is used by the shared harness only; keeps the import set honest.
+/// Migrated from `test_ana_check_assertion_accepts_the_app_origin_for_login_only`: through
+/// `AuthState::check_assertion` (the single call site of every assertion), the app origin is
+/// refused for every purpose, `Login` included.
 #[test]
-fn test_ana_fixture_digests_differ() {
-    assert_ne!(fp1(), fp2());
-    assert!(Path::new(CREDENTIALS_FILE_NAME).extension().is_some());
-}
-
-/// ANA2: through `AuthState::check_assertion` (the single call site of every assertion), the
-/// app origin passes for `Login` only; `Unlock` and `CameraView` refuse the same assertion.
-#[test]
-fn test_ana_check_assertion_accepts_the_app_origin_for_login_only() {
+fn test_atw5_check_assertion_refuses_the_app_origin_for_every_purpose() {
     use soos_remote::auth::{AssertionFailure, AuthState, DecodedAssertion};
     use soos_remote::challenge::{ChallengeBinding, ChallengePurpose};
     use soos_remote::credentials::CredentialStore;
@@ -941,13 +792,13 @@ fn test_ana_check_assertion_accepts_the_app_origin_for_login_only() {
     let store_path = dir.path().join(CREDENTIALS_FILE_NAME);
     let owner = Authenticator::owner();
     write_store(&store_path, &[StoredPasskey::of(&owner)]);
-    let rp = rp_with_app();
+    let rp = RelyingParty::new(HOST);
     let cases = [
         (
             ChallengePurpose::Login,
             PathClass::Funnel,
             ChallengeBinding::Login(ClientHint::UNKNOWN),
-            true,
+            false,
         ),
         (
             ChallengePurpose::Unlock,

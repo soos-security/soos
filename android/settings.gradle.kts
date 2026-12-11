@@ -1,5 +1,6 @@
-// soos native Android app (GitHub #382, ADR 2026-10-13 "Native Android App for
-// `soos-remote` (Kotlin and Jetpack Compose)"). Not part of the Cargo workspace.
+// soos Android app: a Trusted Web Activity shell plus the heartbeat (GitHub #735, ADR
+// 2026-12-11 "Android App as a Trusted Web Activity Shell With a One-QR Install"). Not part of
+// the Cargo workspace.
 // Every dependency is pinned in gradle/libs.versions.toml and verified against
 // gradle/verification-metadata.xml; build through scripts/android_build.sh.
 

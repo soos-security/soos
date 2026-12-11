@@ -1,242 +1,158 @@
 # Candid Review Report
 
 - **Date**: 2026-12-11
-- **Target Branch**: `feat/intruder-alarm-engine` (GitHub #743, part 1b)
-- **Base (merge-base)**: `8d8a666ad`
-- **Reviewed-Diff-Fingerprint**: `686b3215e957da13974b9222dbae062ce79b1c4bde67dbb6334626ebd0c3bac8`
-- **Audited Files**: .agents/skills/dev-workflow/references/project-facts.md, AGENTS.md, AI/ARCHITECTURE.md, AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/auditor_constraints_intruder_alarm_1b.md, AI/walkthroughs/316_intruder_alarm_engine.md, Cargo.lock, Cargo.toml, Docs/GUI_APPLICATION.md, Docs/INTRUDER_CRATE.md, Docs/README.md, Docs/REMOTE_COMPANION.md, crates/gui/Cargo.toml, crates/gui/src/app.rs, crates/gui/src/app/capture.rs, crates/gui/src/feature_control.rs, crates/gui/src/intruder_switch.rs, crates/gui/src/lib.rs, crates/gui/tests/intruder_switch_tests.rs, crates/intruder/Cargo.toml, crates/intruder/src/lib.rs, crates/intruder/src/machine.rs, crates/intruder/src/state_file.rs, crates/intruder/src/strobe.rs, crates/intruder/tests/machine_tests.proptest-regressions, crates/intruder/tests/machine_tests.rs, crates/intruder/tests/state_file_tests.rs, crates/intruder/tests/strobe_tests.rs, crates/remote/Cargo.toml, crates/remote/src/alerts.rs, crates/remote/src/audit.rs, crates/remote/src/config.rs, crates/remote/src/intruder.rs, crates/remote/src/lib.rs, crates/remote/src/main.rs, crates/remote/src/push.rs, crates/remote/src/ring.rs, crates/remote/src/routes.rs, crates/remote/src/server.rs, crates/remote/src/server/intruder_handlers.rs, crates/remote/src/server/ring_handlers.rs, crates/remote/tests/alerts_server_tests.rs, crates/remote/tests/android_app_tests.rs, crates/remote/tests/android_push_tests.rs, crates/remote/tests/battery_server_tests.rs, crates/remote/tests/common/camera.rs, crates/remote/tests/common/harness.rs, crates/remote/tests/common/intruder.rs, crates/remote/tests/intruder_config_tests.rs, crates/remote/tests/intruder_engine_tests.rs, crates/remote/tests/intruder_push_tests.rs, crates/remote/tests/intruder_status_tests.rs, crates/remote/tests/lock_screen_reresolve_tests.rs, crates/remote/tests/offline_server_tests.rs, crates/remote/tests/passkey_visibility_server_tests.rs, crates/remote/tests/push_server_tests.rs, crates/remote/tests/server_tests.rs, scripts/install_remote.sh, tests/invariants/src/intruder_alarm_contract.rs, tests/invariants/src/lib.rs, tests/invariants/src/remote_battery_contract.rs, tests/invariants/src/remote_companion_contract.rs
+- **Target Branch**: `feat/android-twa-app`
+- **Base (merge-base)**: `c14b5ab` (after merge commit `c1999a5` of `origin/main`)
+- **Reviewed-Diff-Fingerprint**: `db6a5cf9d4ec352b37737cd0e123f6adf246bdf79cbb5a89cecdde5c7d4ff78c`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_android_twa.md`,
+  `AI/auditor_report_android_twa.md`, `AI/walkthroughs/317_android_twa_shell.md`, `Docs/GUI_APPLICATION.md`,
+  `Docs/NIXOS.md`, `Docs/REMOTE_COMPANION.md`, `README.md`, `android/app/build.gradle.kts`,
+  `android/app/src/main/AndroidManifest.xml`, `android/app/src/main/java/org/soos/remote/{Launcher,LinkActivity,Heartbeat,Store}.kt`
+  (new), every removed native source under `android/app/src/main/java/org/soos/remote/{alerts,auth,cards,config,data,heartbeat,net,tour,ui}/`
+  and `MainActivity.kt`, `android/app/src/main/res/values/{colors,strings,themes}.xml`,
+  `android/app/src/test/java/org/soos/remote/{OriginPolicyTest,ReachabilityTrackerTest}.kt` (new) and the 12 removed JVM
+  test files, `android/build.gradle.kts`, `android/settings.gradle.kts`, `android/gradle/libs.versions.toml`,
+  `android/gradle/verification-metadata.xml`, `crates/gui/src/{feature_control,onboarding}.rs`,
+  `crates/gui/tests/remote_android_edit_tests.rs`, `crates/remote/assets/{app.js,index.html}`,
+  `crates/remote/src/{auth,config,lib,main,routes,server,webauthn}.rs`, `crates/remote/tests/android_app_tests.rs`,
+  `scripts/android_build.sh`, `tests/browser/fixtures.mjs`, `tests/browser/specs/pairing.spec.mjs`,
+  `tests/invariants/src/{android_twa_contract,lib,readme_contract,remote_companion_contract,remote_cross_browser_contract,remote_owner_reachability_contract,remote_playwright_contract,remote_tour_contract}.rs`,
+  removed `tests/invariants/src/{android_native_contract,android_heartbeat_contract,android_tour_contract,android_alerts_feedback_contract}.rs`.
 
 ## 1. Executive Summary
 
-Part 1b adds the pure `soos-intruder` crate (machine, armed-state file codec, strobe timing),
-the alarm engine in `soos-remote` (the only ring start without a passkey, fed only from live
-lock-screen journal attempts), the read-only `GET|HEAD /api/intruder-alarm` status route, push
-alarm counts, the `soos-gui` arm switch, and the ADR amendments. I reviewed the raw diff against
-`AI/architect_spec_intruder_alarm.md` (Part 0, 1b, revision 3, owner answers D1–D7, Q1–Q10) and
-the auditor constraints C1–C22. The passkey-free start cannot be reached from any HTTP route.
-One ring plays at a time. The kill switch leaves the alarm armed but inert. The expiry uses the
-monotonic clock. State-file I/O is symlink-safe, FIFO-safe and atomic. No blocking call runs on
-the current-thread runtime. The four deviations recorded in walkthrough 316 are justified by the
-contract tests and do not weaken the threat model.
+PR 2 of GitHub #735: the native Compose app (about 2,800 Kotlin lines) is replaced by a Trusted Web Activity
+shell of four Kotlin files (`Launcher`, `LinkActivity`, `Heartbeat`, `Store`). `soos-remote` drops the
+`android:apk-key-hash:` login origin and serves a `handle_all_urls` Digital Asset Links statement on every install
+(the built-in placeholder fingerprint until PR 4, or the `[android]` override). The `[android]` table loses its
+`rp_id` and Funnel requirements, and the GUI loses its matching Funnel refusal. `app.js` gains the `#enroll=` landing
+with the "Open in the soos app" intent link. The diff matches ADR 2026-12-11 (items 1–9), spec revision 3
+and auditor constraints C1–C30. There is no CRITICAL or MAJOR finding, only two MINOR notes and two suggestions (§4).
 
-I ran these checks: `cargo test --locked -p soos-intruder -p soos-remote --all-features` on the
-machine, state-file, strobe, intruder config, engine, status and push binaries (27 + 16 + 3 + 8
-+ 29 + 7 + 12 tests, all green); `cargo clippy --locked -p soos-intruder -p soos-remote
---all-targets --all-features -- -D warnings` (clean); `cargo test -p soos-invariants -- ia1b
-rmc_s4 rbs_s6 forbid` (34 passed). I found no CRITICAL and no MAJOR finding, and five MINOR or
-SUGGESTION items.
-
-**Re-review delta (commit 50427bb, CI fix for `--all-features`).** The `readme-capture` feature's
-`SoosApp` literal in `crates/gui/src/app/capture.rs` gains `intruder: None`,
-`intruder_paths: FeaturePaths::system()` and `intruder_error: None`. With `intruder: None`,
-`render_intruder_row` returns at once, and the capture app never probes or writes the alarm state
-(`FeaturePaths::system()` only builds paths). This is a compile fix only, with no behaviour,
-security or test change. PASS.
+Local evidence on this host (shared target dir): `soos-remote --test android_app_tests` 22/22 green;
+`soos-invariants` filtered on `android_twa`, `readme_contract`, `remote_companion`, `remote_cross_browser`,
+`remote_owner_reachability`, `remote_playwright`, `remote_tour`, `remote_android` 95/95 green;
+`soos-gui --test remote_android_edit_tests` 8/8 green; `scripts/android_build.sh ci` (assembleDebug, JVM tests,
+lint, merged-APK permission check) BUILD SUCCESSFUL. The Playwright bench (`pairing.spec.mjs`) was not run here,
+because the fixture server cannot start in this container; CI runs it.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-- `grep '^-[^-].*(assert|#[test]|…)'`: **no removed or changed assertion line** in the patch.
-- `grep '^+.*(#[ignore|should_panic|tolerance|epsilon)'`: one hit only, line 180 of the auditor
-  constraints document (C22 text), not code.
-- `mod tests`: none.
-- Pre-existing test files modified (diff `8d8a666ad..HEAD`):
-  - **M3** `tests/invariants/src/lib.rs`: `"intruder"` appended to the forbid-unsafe list. This
-    strengthens the test. Authorized.
-  - **M4** `remote_companion_contract.rs::test_rmc_s4_remote_is_a_leaf_crate`: the allow-list
-    gains `soos-intruder`. Every other check and the reverse-dependency loop are unchanged.
-    Authorized.
-  - **M5** `remote_battery_contract.rs::test_rbs_s6_no_new_dependency`: the expected set gains
-    `soos-intruder` and the message names #743. The check is still exact set equality.
-    Authorized.
-  - **11 additive literals** `intruder: soos_remote::config::IntruderConfig::default(),` in the
-    `alerts_server`, `android_app`, `android_push`, `battery_server`, `common/camera`,
-    `common/harness`, `lock_screen_reresolve`, `offline_server`, `passkey_visibility_server`,
-    `push_server` and `server` tests. I verified that each file has exactly one `+` line and no
-    `-` line. Authorized.
-- **Test 27 rewrite (9ba3244)**, `test_ita9_real_supervisor_unlock_restores_volume`, in a file
-  this branch creates. I verified the claim against `git show 9ba3244`:
-  - `rig.typos(3)` became three spaced `push_typo` calls.
-  - The single flush became 250 ms clock steps, each followed by a bounded real-time look (50 ms)
-    for a start in flight.
-  - The `Ringing` assertion is the same predicate; only the captured variable changed
-    (`control` → `probe`).
-  - The assertions that follow (100 %, unlock stop, exact restore, `Stopping(Unlocked)`) are not
-    touched.
-
-  The cause given is credible: the real supervisor measures `START_DEADLINE_MS` on the manual
-  clock while it fsyncs in real time. Production keeps `spawn_blocking` (C3). This is a timing
-  change only, not a weakening.
-- The proptest regression file is new and kept.
+- The patch adds no `#[ignore]`, `#[cfg(any())]`, `should_panic`, tolerance, `@Ignore`, `test.skip` or `.only(`.
+- **Retired (owner-approved, ADR 2026-12-11 item 6, spec §4)**: `tests/invariants/src/android_native_contract.rs`
+  (ANA*), `android_tour_contract.rs` (ATR*), `android_heartbeat_contract.rs` (AHB*),
+  `android_alerts_feedback_contract.rs` (AAF*) and the 12 JVM tests of the removed native features
+  (`AlertsFeedbackTest`, `ApiJsonTest`, `CardModelTest`, `HeartbeatControllerTest`, `HeartbeatPolicyTest`,
+  `HeartbeatTextsTest`, `PasskeyJsonTest`, `PcUrlTest`, `SessionCookieTest`, `SharedApiTest`, `SoosApiTest`,
+  `TourControllerTest`). They pin code that no longer exists. `android_twa_contract.rs` (ATW2–ATW5),
+  `OriginPolicyTest` and `ReachabilityTrackerTest` replace them.
+- **`crates/remote/tests/android_app_tests.rs`** (spec §4 "Rust tests to migrate"): the `rp_id`/Funnel
+  requirement tests become `test_atw5_config_android_needs_neither_rp_id_nor_funnel`. The app-origin acceptance
+  tests (ANA2, login acceptance) become refusal tests (`test_atw5_app_origin_is_refused_by_the_verifier`,
+  `test_atw5_login_refuses_the_app_origin`, `test_atw5_check_assertion_refuses_the_app_origin_for_every_purpose`).
+  The byte-identical-404 and need-`rp_id` assetlinks tests become `test_atw5_asset_links_built_in_on_every_install`.
+  The package, fingerprint, redaction, ordering, method and host tests are kept. ADR items 3–4 and ATW5 justify the change.
+- **`crates/gui/tests/remote_android_edit_tests.rs`** GAK1/GAK3/GAK5/GAK6: the `FunnelRequiredByAndroid`
+  refusal is migrated to "Funnel turns off above `[android]`". The new assertions are stricter (byte-identical
+  table, exact line diff, one restart per change). ADR item 3 justifies it (the Funnel requirement is dropped).
+- **`readme_contract.rs`**: the `[android]` needle is removed from the dependent-key list, and a new negative check
+  forbids the retired Funnel claims (strengthening). Spec §4 lists it.
+- **`remote_companion_contract.rs` RMC-S8 / `remote_cross_browser_contract.rs` RXB-S8**: one `replacen(..., 1)`
+  exemption of the exact `ANDROID_APK_URL` constant line; any second https URL still fails. ADR item 9 records it.
+- **`remote_owner_reachability_contract.rs` ROR12**: the Kotlin half is dropped with `SoosApp.kt` (spec §4 names it).
+- **`remote_tour_contract.rs`**: the `[android]` and "native Android app" needles are dropped (spec §4).
+- **`remote_playwright_contract.rs`**: `pairing.spec.mjs` and its six titles are added (strengthening).
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-
-- **Passkey-free start unreachable over HTTP (C1).**
-  - `trigger` is a private `async fn` of `IntruderRuntime`, called only from `apply`, which only
-    the engine loop calls.
-  - The `mpsc::Sender` is created in `attempt_channel` and moved into the sink closure only. It
-    is not in `Shared`, `ServerState` or any handler-reachable struct.
-  - `Shared.intruder` exposes only the `pub(crate)` `snapshot()` to `intruder_handlers`.
-  - The status handler never steps the machine, never reads the file, never takes `start_lock`.
-  - `RingRequest::new(` appears only in `ring_handlers.rs` and `intruder.rs`, built from
-    `ALARM_VOLUME_PERCENT` and `ALARM_DURATION_S`, with a const assert on the ring bounds.
-  - `with_intruder_engine_probe` is a library builder that `main.rs` never calls.
-  - No route produces a `SourceClass::LockScreen` attempt: attempts come only from the journal
-    follower, under the unchanged `is_pushable` live rule. The replay before the first catch-up
-    is never live.
-  - PASS.
-- **One ring at a time and preemption (C8, C9).**
-  - Every owner change in the engine happens under `start_lock`. A busy ring that is not ours
-    (owner `Find` or `None`) is preempted: `abort_watcher`, then `stop_and_wait` in
-    `spawn_blocking` (bounded by `STOP_DEADLINE_MS`), then compare-then-clear of `Find`.
-  - The audit line is written only when the owner was `Find`.
-  - The kill switch is re-checked after the preemption.
-  - `abort_watcher` runs again before `set_owner(Intruder)`, so a leftover find watcher cannot
-    stop the alarm. The watcher also breaks when the owner is not `Find`.
-  - A find start during the alarm is refused by the unchanged precheck. Stops of the engine
-    happen only while the owner is `Intruder`.
-  - Scenario tried: a find ring ends naturally and a find start races the engine's owner clear
-    within one tick. `run_start` overwrites the owner with `Find`, and the engine then sees
-    `owner != Intruder`, so the machine re-arms. PASS.
-- **Kill switch armed but inert (C15).** The kill switch is tracked in every state. Arming under
-  it is allowed. Failures are ignored as `KillSwitch`. An engage resets the count and stops our
-  ring. A release moves the floor. The status reason `kill_switch` takes priority, after
-  `engine_failed`. PASS.
-- **10-minute expiry (C10, C11).**
-  - `mono_ms` comes from a tokio `Instant` against an epoch fixed once in `IntruderRuntime`, so
-    it survives a restart. Suspend time is excluded, as spec T3 says.
-  - `saturating_sub` with `>= 600_000`, checked before counting.
-  - The interval uses `MissedTickBehavior::Delay`.
-  - PASS.
-- **Deviations in walkthrough 316, judged.**
-  1. *A failure's own `now_us` never lowers the floor.* Test 3 requires it. The effect is at most
-     one tick after a backward wall-clock step during which failures are `BeforeFloor`. That
-     direction misses a count; it can never raise a false alarm. Only root or NTP can step the
-     wall clock. Acceptable.
-  2. *`Lock{false}` resets only after a `Locked` observation or with a ring in flight.* Counting
-     needs `Locked`, so with `Unknown` or `Unlocked` the count is already 0. Only the floor move
-     differs. Without this rule, F7 (`lock_state_not_reported`, test 25) could never rise: the
-     fresh read made for a failure would make that same failure `BeforeFloor`. Every stop rule
-     of D1, Q1 and T1 is kept. Acceptable.
-  3. *No `version` watch.* Nothing subscribes to it in 1b (1c polls). There is no behavioural
-     effect. Acceptable.
-  4. *`setup.sh` not touched.* This leaves a §1b.13 documentation item undone (see finding 1).
-- **Config (C20).** The threshold range is checked with the feature off. `password_alerts` is
-  checked, then `ring`, after `RingRequiresRpId`. There is no `as` cast. PASS.
-- **Push (C16).** The counts are additive and saturating. The keys are present iff the alarm
-  notice is not empty, so `activity_payload` is byte-identical. Generic previews are unchanged.
-  `note_alarm` returns at once when push is inactive and takes one `std` mutex. PASS.
+- `OriginPolicy.parse`: I tried `https://evil.com/.ts.net`, `https://a@b.ts.net`, `https://pc.ts.net:443`,
+  `https://pc.ts.net//`, `https://.ts.net`, `https://ts.net`, `https://pc.ts.net.`, an upper-case scheme and host,
+  a Cyrillic host and `%2E` inside the host. Every non-normal form is refused: a printable-ASCII prefilter runs
+  first, then labels are restricted to `[a-z0-9-]`, so `/`, `:`, `@`, `%` and `\` all land in a label and fail. PASS.
+- `fromLink`: `&`, `#`, double encoding (`%253A` decodes once to `%3A`, which the labels then refuse), malformed
+  escapes and non-ASCII after decoding are all refused. The prefix is matched literally. PASS.
+- `Launcher` without an origin: the android-browser-helper 2.6.2 bytecode confirms that `launchTwa()` returns
+  early on `isFinishing()`. `getLaunchingUrl()` uses only the stored, re-validated origin. PASS.
+- `Heartbeat`: two failures give one notice, and a success after an alert gives one notice. The counter is clamped. A skip
+  without notifications or without a validated network does not touch the counter. An invalid or absent origin cancels the job. PASS.
+- Server: `asset_links_json` is now formatted by hand. This is safe because `AndroidAppConfig` can only be built by
+  `built_in()` or by the validated `[android]` parser (package segments `[A-Za-z][A-Za-z0-9_]*`, hex digests), so
+  no JSON escaping is needed. The largest body is about 128 + 2×97 + 120 bytes, under `MAX_ASSET_LINKS_BYTES`. `rp` no longer
+  carries Android state, and `parse_client_data` compares the origin byte for byte. PASS.
+- `app.js`: the fragment is read once, before `resume()` (the first fetch) and before `buildTourCard`. The pattern is
+  `^#enroll=[0-9A-Za-z-]{1,16}$`, and `replaceState` runs on every `#enroll=` prefix. The code is written only to
+  `enrollCode.value`, with no auto-submit. The intent link is built from constants and `encodeURIComponent(location.origin)`
+  through `setAttribute`. `state.enrollment` stays true on the tailnet after enrollment
+  (`server.rs:796`), so the link is still reachable after the passkey is created (spec §3.1 step 3). PASS.
+- FINDING (MINOR, see §4): re-pairing while a previous TWA session is still alive does not switch the origin.
 
 ### PAM Concurrency & Deadlines
-
-- Not affected: `crates/pam` is untouched.
-- On the companion's current-thread runtime:
-  - The state-file read, the kill-switch stat and the machine steps run inline and are bounded.
-  - The ring `start` and `stop_and_wait` run in `spawn_blocking`.
-  - Stops use the non-blocking `control.stop`.
-  - Logind reads use the bounded `fresh_read`.
-  - No `std` mutex guard is held across an `.await`: each machine guard is dropped in its own
-    block before the await. Clippy is clean.
-- Shutdown: `closing` → the engine stops its own ring (`Shutdown`). `serve` awaits the wrapper
-  under `RING_RESTORE_DEADLINE_MS`, aborts it (which cascades through `AbortOnDrop`), and only
-  then calls `finish_ring`.
-- PASS.
+- No change under `crates/pam`, and no PAM path is touched. PASS (not applicable).
 
 ### Panic Safety & Fail-Closed
-
-- No `unwrap`, `expect`, `panic!` or indexing in the new production code. `unwrap_or` and
-  `unwrap_or_else(PoisonError::into_inner)` are used throughout.
-- A `JoinError` from the start maps to `AudioUnavailable`, which leads to a silent push and a
-  re-arm.
-- The engine restarts after a panic, and gives up after 5 panics within 60 s. `engine_failed` is
-  then visible in the status and an alarm ring is stopped. The engine never ends `serve`.
-- An unreadable state file, a missing path, or an engine without alerts all count as
-  **disarmed**. That is fail-safe toward "no false alarm", as Q7 and C7 require.
-- An unreadable kill-switch flag counts as engaged.
-- PASS.
+- There is no new `unwrap`/`expect`/`panic!`/indexing in `crates/remote/src` or `crates/gui/src` production code. The
+  old path where `unwrap_or_default()` in `asset_links_json` could serve an empty body is gone (C23). Removing the app origin
+  narrows acceptance to the web origin for every ceremony, so there is no fail-open path. PASS.
+- Kotlin: the job thread has `try/finally` without `catch`. The probe catches `IOException`/`RuntimeException`;
+  the rest (`getSystemService`, prefs) does not throw in practice. PASS, with a SUGGESTION.
 
 ### Test Integrity & Anti-Weakening
-
-See section 2: no assertion was removed, the migrations are authorized, and the test 27 claim
-holds. The machine proptest (512 cases) and the engine tests under paused time would fail
-against plausible wrong implementations:
-- counting while unlocked;
-- a missing preemption;
-- a stamp-only change detection;
-- a find watcher stopping the alarm.
-
-Gap: the auditor's recommended additive T-c test (status over Funnel without a session gives
-`403`, `POST` gives `405`) was not written (see finding 4). I verified both by code: the route is
-absent from `is_funnel_public`, and `route()` maps `POST` to `MethodNotAllowed`.
+- Every removed or changed assertion maps to ADR 2026-12-11 item 6 or item 9, or to spec §4 (see §2). The new
+  tests fail on plausible wrong implementations (lenient URI parsing, a re-read of `intent.data`, a mutable
+  `PendingIntent`, a body read, a missing timeout, `get_login_creds`). PASS.
+- A doc comment overstates what is checked: `test_atw2_no_forbidden_dependency` says coroutines are absent from the verified
+  transitive set, but `verification-metadata.xml` lists `kotlinx-coroutines-*` (pulled in transitively by `androidx.core` /
+  lifecycle and the Kotlin plugin). The check itself makes no such claim. MINOR, wording only.
 
 ### Memory, Bounds & Secrets
-
-- **`read_state`**:
-  - opens with `O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK`; `ELOOP` and `ENXIO` map to `NotRegular`;
-  - checks with fstat (never `lstat`-then-open): a regular file, the owner uid, `mode & 0o077`,
-    the size;
-  - reads through `take(257)`, allocates 257 bytes, and re-checks the length after the read;
-  - parses with `deny_unknown_fields` and checks the version.
-- **`write_state`**:
-  - refuses a parent directory not owned by the uid or group- or other-writable, before creating
-    anything;
-  - uses a unique temp name (`pid.nanos.attempt`), created with `create_new` + `0600` +
-    `O_NOFOLLOW`, with at most 3 attempts;
-  - re-checks the uid and mode with fstat, writes, fsyncs and renames, then fsyncs the
-    directory;
-  - removes the temp file on error, and never chmods or calls `create_dir_all`.
-- **GUI**: refuses as root before computing any path; writes only the state file; probes
-  `remote.toml` through the bounded `O_NOFOLLOW|O_NONBLOCK` user-file read.
-- **The attempt channel** is bounded at 32 and uses `try_send`, with a rate-gated drop line.
-- **Audit lines** are field-less static callsites. `ArmSource` is the only parameter. No path,
-  account, count, volume or device appears in them. The `debug!(?error)` prints only the
-  path-free `RingError` enum.
-- **The status document** carries no time, account, source or path.
-- PASS.
+- The enrollment code stays in `enrollCode.value` until the user taps Enroll, and the intent link carries no code;
+  Playwright T8/T9 pin both. `OriginPolicy` caps the input length before doing any work. The heartbeat sends no cookie or auth header, reads no body and
+  logs nothing, and its notification texts are fixed. `Store` keeps only the origin, the switch, the counter and the flag; backup and
+  device transfer are excluded. PASS.
 
 ### Supply Chain & Automation
-
-- The new crate depends on `serde`, `serde_json`, `thiserror` and `libc` (flag constants only,
-  under `#![forbid(unsafe_code)]`).
-- Dev-dependencies: `nix`, `tempfile`, `proptest`.
-- No new external crate. `Cargo.lock` gains only the package and its consumer edges.
-- `install_remote.sh` adds commented template lines only.
-- No workflow change.
-- PASS.
+- Catalog: exact pins (`androidbrowserhelper` 2.6.2, `core-ktx` 1.17.0, JUnit), the Google Maven content filter,
+  `FAIL_ON_PROJECT_REPOS`, and metadata with SHA-256 only and no `<trust>`. `androidx.browser` resolves to `1.9.0-alpha04`
+  (a transitive dependency of android-browser-helper 2.6.2), noted. The `android_build.sh` allowlist is exactly the four permissions
+  plus the androidx receiver permission (C28). No workflow changes. C27's independent `dl.google.com`
+  cross-check belongs in the PR body.
+- `scripts/android_build.sh ci` run locally: BUILD SUCCESSFUL, and the merged-APK permission check passed.
 
 ### English-Only Policy
-
-I scanned every added line for non-English text. Only typographic symbols (→, ≤, µ, §) and
-English prose remain. PASS.
+- Code, comments, strings, docs, the walkthrough and the matrix rows are in English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `scripts/setup.sh` (not in the diff): spec §1b.13 asks for commented
-  `intruder_alarm` lines in the `setup.sh` template, and that item is left owed in walkthrough
-  316 §7. More importantly, `setup.sh` rewrites `remote.toml` from `COMPANION_KEYS` and
-  `CARRIED_KEYS` only. A rerun of setup therefore silently drops an owner's
-  `intruder_alarm = true` and `intruder_alarm_threshold`. The alarm then turns off, and the GUI
-  row disappears without a word. This does not affect the owner's NixOS host. Track it for 1c:
-  carry the two keys, validated, the way `CARRIED_KEYS` are carried, without ever turning them
-  on.
-- **[MINOR]** `crates/remote/src/intruder.rs:367-371`: when `trigger` runs while our own previous
-  alarm ring is still `Stopping`, `control.start` fails. That gives `ring failed` and a
-  `silent: 1` push ("could not ring") although the ring had just played. The window is a few
-  milliseconds: a disarm, re-arm and threshold failures within one stop. The case is harmless
-  but misleading. Optionally, wait for `Idle` with `stop_and_wait` in that branch too.
-- **[MINOR]** `crates/remote/src/intruder.rs:225-229`: a disarm caused by a deleted state file
-  (`Ok(None)`) writes no `disarmed` audit line, because the source is unknown. Unreadable states
-  are audited; plain deletion is silent. That is consistent with the documented same-uid
-  residual, but a fixed `intruder alarm disarmed source=file` line (or a reuse of the unreadable
-  line) would make a silent disarm visible in the journal.
-- **[SUGGESTION]** `crates/remote/tests/intruder_status_tests.rs`: add the auditor's T-c test.
-  `GET /api/intruder-alarm` over Funnel without a session should give `403 login_required`, and
-  `POST` should give `405`. Both hold today by code.
-- **[SUGGESTION]** `crates/gui/src/app.rs:531-536`: `probe_intruder` runs on the UI thread when
-  a `Refreshed` outcome arrives, instead of inside the runner's snapshot. The reads are bounded
-  and non-blocking, and run once per refresh, so this is acceptable. Folding the probe into
-  `FeatureSnapshot` would keep all file I/O off the UI thread.
+Re-review of commit `f2c0ab6` (delta against the previous fingerprint `3ad18c77…`): only
+`LinkActivity.kt` (Pair starts `Launcher` with `FLAG_ACTIVITY_NEW_TASK or FLAG_ACTIVITY_CLEAR_TASK`),
+`Heartbeat.kt` (`catch (_: RuntimeException)` in the job thread, `jobFinished` still in `finally`) and
+the `test_atw2_no_forbidden_dependency` doc comment changed; no assertion changed, no other file
+changed. Earlier notes 1–3 are addressed.
+
+Re-review of commit `0d9dd93`: the only change is the restored
+`com.android.tools.build:aapt2:8.13.2-14304508` component of `android/gradle/verification-metadata.xml`
+(the `-linux.jar` and `.pom` SHA-256 values), byte-identical to the block on `origin/main` (same AGP 8.13.2);
+it was missing because the metadata was regenerated on NixOS, where the SDK's own aapt2 is used. No
+`<trust>`, no other file changed.
+
+Re-review after merge `c1999a5` of `origin/main` `c14b5ab` (intruder alarm 1b, #745): the
+branch's own diff against the new merge-base is identical to the previous reviewed diff (same 14,443 patch
+lines; only hunk context differs, in `AI/DECISIONS.md` where both ADR lines are kept, and in
+`crates/remote/src/config.rs` around the `ring`/intruder checks that precede the unchanged
+`android_config(table)` call). `c14b5ab` touches no `crates/remote/assets`, no `webauthn.rs`/`auth.rs` and
+no `android/` file, and no intruder code names a removed Android type, the app origin or the assetlinks
+route; `Route::AssetLinks` and `Shared::asset_links` are unchanged. PASS.
+
+- **[MINOR]** `android/app/src/main/java/org/soos/remote/LinkActivity.kt:54-57` — `CLEAR_TASK` finishes
+  the old `Launcher`, but its `onDestroy` (which decrements `LauncherActivity.sLauncherActivitiesAlive`)
+  can run after the new `Launcher.onCreate`; the new instance then sees "TWA already running" with no
+  intent data and finishes without launching (the user lands on the home screen; tapping the icon
+  again opens the new origin). Hardening: also set the confirmed origin as the intent data
+  (`.setData(Uri.parse(origin))`), which skips that check while `Launcher` keeps ignoring the data
+  in favour of the stored origin. Confirm the re-pair path on the device test.
+- **[SUGGESTION]** PR body: state the SHA-256 cross-check of `androidbrowserhelper-2.6.2.aar` against
+  `dl.google.com` (C27) and mention the `androidx.browser` alpha transitive dependency.
 
 ## 5. Final Verdict
 

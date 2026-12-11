@@ -1,17 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  soos native Android app (GitHub #382). Three permissions: INTERNET, POST_NOTIFICATIONS
-  (runtime prompt, asked only when the opt-in PC-offline heartbeat is turned on) and
-  RECEIVE_BOOT_COMPLETED (the persisted heartbeat job survives a reboot; no receiver is
-  declared). GitHub #415, owner decision of 2026-10-17 on #359. No backup, no cleartext, system
-  CAs only, exactly one exported component (the launcher activity); the heartbeat job service
-  is not exported and only the system scheduler may bind it.
+  soos Android app: a Trusted Web Activity shell around the soos-remote web app plus the opt-in
+  "PC unreachable" heartbeat (GitHub #735, ADR 2026-12-11). Four permissions: the heartbeat's
+  validated-network check, its probe, its notifications and its persisted job. Two exported
+  activities: the launcher and the soos://pair handler. No backup, no cleartext, system CAs only.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <queries>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="false"
@@ -24,17 +29,29 @@
         android:usesCleartextTraffic="false">
 
         <activity
-            android:name=".MainActivity"
-            android:exported="true"
-            android:windowSoftInputMode="adjustResize">
+            android:name=".Launcher"
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".LinkActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:taskAffinity="">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="soos" android:host="pair" />
+            </intent-filter>
+        </activity>
+
         <service
-            android:name=".heartbeat.HeartbeatJobService"
+            android:name=".Heartbeat"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
     </application>
