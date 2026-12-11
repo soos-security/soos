@@ -62,11 +62,115 @@ pub const V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC: u32 = 0x0000_2000;
 pub const MIN_STALE_BUFFER_AGE: Duration = Duration::from_millis(250);
 /// Frame intervals of [`stale_buffer_age_ns`] at the configured rate (GitHub #503).
 pub const STALE_BUFFER_FRAME_INTERVALS: u64 = 4;
-/// Consecutive stale buffers after which the driver clock is distrusted for the rest of the
-/// stream (GitHub #503). A drained backlog is at most the 4 MMAP buffers, so a longer run means
-/// the driver stamps are not `CLOCK_MONOTONIC` despite the flag: the publication stamp is used
-/// instead of silently dropping every frame.
+/// Consecutive stale buffers after which the driver clock is distrusted (GitHub #503). A drained
+/// backlog is at most the 4 MMAP buffers, so a longer run means the driver stamps are not
+/// `CLOCK_MONOTONIC` despite the flag: the publication stamp is used instead of silently
+/// dropping every frame, until [`MIN_CONSECUTIVE_FRESH_BUFFERS`] restore the trust.
 pub const MAX_CONSECUTIVE_STALE_BUFFERS: u32 = 30;
+/// Consecutive fresh driver stamps (younger than [`stale_buffer_age_ns`]) after which a
+/// distrusted driver clock is trusted again for the stream (GitHub #503). Twice the 4 MMAP
+/// buffers, so a drained backlog can never complete the run by itself.
+pub const MIN_CONSECUTIVE_FRESH_BUFFERS: u32 = 8;
+
+/// How [`DriverClockTrust::classify`] stamps one dequeued buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BufferStamp {
+    /// Publish the buffer with this monotonic timestamp (nanoseconds).
+    Publish(u64),
+    /// The buffer is backlog from a stall: drop it (not a rejection, no sequence consumed).
+    Stale,
+}
+
+/// Trust transition reported by [`DriverClockTrust::classify`], logged once by the loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriverClockEvent {
+    /// No transition.
+    None,
+    /// [`MAX_CONSECUTIVE_STALE_BUFFERS`] stale buffers in a row: the driver clock is distrusted.
+    Distrusted,
+    /// [`MIN_CONSECUTIVE_FRESH_BUFFERS`] fresh stamps in a row: the driver clock is trusted again.
+    Retrusted,
+}
+
+/// Per-stream trust in the driver capture clock (GitHub #503).
+///
+/// Trusted, a buffer is stamped with [`frame_timestamp_ns`] and dropped when it is at least the
+/// stale age old; a run of [`MAX_CONSECUTIVE_STALE_BUFFERS`] stale buffers distrusts the clock.
+/// Distrusted, every buffer is published with the publication stamp (never dropped), and a run
+/// of [`MIN_CONSECUTIVE_FRESH_BUFFERS`] fresh driver stamps restores the trust; a stale or
+/// missing stamp restarts that run. Both counters saturate, so the state stays bounded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriverClockTrust {
+    trusted: bool,
+    stale_run: u32,
+    fresh_run: u32,
+}
+
+impl Default for DriverClockTrust {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DriverClockTrust {
+    /// A new stream trusts the driver clock.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            trusted: true,
+            stale_run: 0,
+            fresh_run: 0,
+        }
+    }
+
+    /// Returns whether the driver capture clock is currently trusted.
+    #[must_use]
+    pub const fn is_trusted(&self) -> bool {
+        self.trusted
+    }
+
+    /// Classifies one dequeued buffer from its driver stamp (`None` when untrusted by the flags)
+    /// and returns how to stamp it plus any trust transition.
+    pub fn classify(
+        &mut self,
+        driver_ns: Option<u64>,
+        stream_start_ns: u64,
+        now_ns: u64,
+        stale_age_ns: u64,
+    ) -> (BufferStamp, DriverClockEvent) {
+        if self.trusted {
+            let timestamp_ns = frame_timestamp_ns(driver_ns, stream_start_ns, now_ns);
+            if now_ns.saturating_sub(timestamp_ns) < stale_age_ns {
+                self.stale_run = 0;
+                return (BufferStamp::Publish(timestamp_ns), DriverClockEvent::None);
+            }
+            self.stale_run = self.stale_run.saturating_add(1);
+            if self.stale_run < MAX_CONSECUTIVE_STALE_BUFFERS {
+                return (BufferStamp::Stale, DriverClockEvent::None);
+            }
+            self.trusted = false;
+            self.stale_run = 0;
+            self.fresh_run = 0;
+            return (BufferStamp::Stale, DriverClockEvent::Distrusted);
+        }
+
+        let fresh_stamp = driver_ns
+            .map(|driver| frame_timestamp_ns(Some(driver), stream_start_ns, now_ns))
+            .filter(|stamp| now_ns.saturating_sub(*stamp) < stale_age_ns);
+        let Some(stamp) = fresh_stamp else {
+            self.fresh_run = 0;
+            return (BufferStamp::Publish(now_ns), DriverClockEvent::None);
+        };
+        self.fresh_run = self.fresh_run.saturating_add(1);
+        if self.fresh_run < MIN_CONSECUTIVE_FRESH_BUFFERS {
+            return (BufferStamp::Publish(now_ns), DriverClockEvent::None);
+        }
+        self.trusted = true;
+        self.fresh_run = 0;
+        self.stale_run = 0;
+        (BufferStamp::Publish(stamp), DriverClockEvent::Retrusted)
+    }
+}
 
 fn effective_fps(fps: u32) -> u32 {
     if fps == 0 {
@@ -713,8 +817,7 @@ pub(crate) fn run_capture_loop<S: CaptureSource + ?Sized>(
     let stream_start_ns = clock_ns();
     let stale_age_ns = stale_buffer_age_ns(config.fps);
     let mut last_driver_sequence: Option<u32> = None;
-    let mut stale_run: u32 = 0;
-    let mut trust_driver_clock = true;
+    let mut clock_trust = DriverClockTrust::new();
     // Set by a driver sequence jump: the next valid fresh buffer is published past the idle
     // throttle, so it replaces any backlog frame already published. At most one forced
     // publication per throttle interval, so a driver that skips on every buffer cannot defeat
@@ -831,21 +934,25 @@ pub(crate) fn run_capture_loop<S: CaptureSource + ?Sized>(
         // buffer that waited in the driver queue during a stall instead of publishing it as new.
         // A stale buffer is not a rejection: it never counts toward a device reopen.
         let now_ns = clock_ns();
-        let driver_ns = meta.timestamp_ns.filter(|_| trust_driver_clock);
-        let timestamp_ns = frame_timestamp_ns(driver_ns, stream_start_ns, now_ns);
-        if now_ns.saturating_sub(timestamp_ns) >= stale_age_ns {
-            stale_run = stale_run.saturating_add(1);
-            if stale_run >= MAX_CONSECUTIVE_STALE_BUFFERS {
-                warn!(
-                    "Camera '{}' reported {} consecutive stale buffer timestamps; using the publication time for this stream",
-                    settings.device_path.display(),
-                    stale_run
-                );
-                trust_driver_clock = false;
-            }
-            continue;
+        let (stamp, event) =
+            clock_trust.classify(meta.timestamp_ns, stream_start_ns, now_ns, stale_age_ns);
+        match event {
+            DriverClockEvent::None => {}
+            DriverClockEvent::Distrusted => warn!(
+                "Camera '{}' reported {} consecutive stale buffer timestamps; using the publication time until {} fresh ones in a row",
+                settings.device_path.display(),
+                MAX_CONSECUTIVE_STALE_BUFFERS,
+                MIN_CONSECUTIVE_FRESH_BUFFERS
+            ),
+            DriverClockEvent::Retrusted => info!(
+                "Camera '{}' reported {} consecutive fresh buffer timestamps; using the driver capture time again",
+                settings.device_path.display(),
+                MIN_CONSECUTIVE_FRESH_BUFFERS
+            ),
         }
-        stale_run = 0;
+        let BufferStamp::Publish(timestamp_ns) = stamp else {
+            continue;
+        };
 
         let validated = match settings.deep_grey {
             Some(deep) => validate_deep_grey_buffer(buf, meta, &settings.layout, deep),
@@ -1716,6 +1823,97 @@ mod tests {
         let frame = h.latest.load_full().expect("the stream is not silenced");
         assert_eq!(frame.data, vec![2; 16]);
         assert_eq!(frame.timestamp_mono_ns, 10 * SECOND);
+    }
+
+    /// Trust in the driver clock is recoverable: a distrusted clock is trusted again after
+    /// `MIN_CONSECUTIVE_FRESH_BUFFERS` fresh monotonic stamps in a row, and that buffer already
+    /// carries the driver stamp.
+    #[test]
+    fn test_503_driver_clock_trust_recovers_after_fresh_run() {
+        let start = SECOND;
+        let now = 10 * SECOND;
+        let age = stale_buffer_age_ns(30);
+        let mut trust = DriverClockTrust::new();
+        assert!(trust.is_trusted());
+        for i in 1..MAX_CONSECUTIVE_STALE_BUFFERS {
+            assert_eq!(
+                trust.classify(Some(SECOND + u64::from(i)), start, now, age),
+                (BufferStamp::Stale, DriverClockEvent::None)
+            );
+        }
+        assert_eq!(
+            trust.classify(Some(SECOND), start, now, age),
+            (BufferStamp::Stale, DriverClockEvent::Distrusted)
+        );
+        assert!(!trust.is_trusted());
+        for i in 1..MIN_CONSECUTIVE_FRESH_BUFFERS {
+            assert_eq!(
+                trust.classify(Some(now - u64::from(i) * MS), start, now, age),
+                (BufferStamp::Publish(now), DriverClockEvent::None),
+                "a distrusted clock keeps the publication stamp until the fresh run completes"
+            );
+        }
+        assert_eq!(
+            trust.classify(Some(now - 5 * MS), start, now, age),
+            (
+                BufferStamp::Publish(now - 5 * MS),
+                DriverClockEvent::Retrusted
+            )
+        );
+        assert!(trust.is_trusted());
+        // Trusted again: the stale bound applies anew from an empty run.
+        assert_eq!(
+            trust.classify(Some(SECOND), start, now, age),
+            (BufferStamp::Stale, DriverClockEvent::None)
+        );
+    }
+
+    /// A stale or missing stamp while distrusted restarts the fresh run, so a clock that is
+    /// fresh only now and then is never trusted again.
+    #[test]
+    fn test_503_interrupted_fresh_run_keeps_driver_clock_distrusted() {
+        let start = SECOND;
+        let now = 10 * SECOND;
+        let age = stale_buffer_age_ns(30);
+        let mut trust = DriverClockTrust::new();
+        for _ in 0..MAX_CONSECUTIVE_STALE_BUFFERS {
+            trust.classify(Some(SECOND), start, now, age);
+        }
+        assert!(!trust.is_trusted());
+        for interruption in [Some(SECOND), None] {
+            for _ in 1..MIN_CONSECUTIVE_FRESH_BUFFERS {
+                trust.classify(Some(now - MS), start, now, age);
+            }
+            assert_eq!(
+                trust.classify(interruption, start, now, age),
+                (BufferStamp::Publish(now), DriverClockEvent::None),
+                "a distrusted clock never drops a buffer"
+            );
+            assert!(!trust.is_trusted());
+        }
+    }
+
+    /// End to end: after the fallback, a driver whose stamps become fresh again stamps the
+    /// published frames with its capture time once the fresh run completes.
+    #[test]
+    fn test_503_stream_re_trusts_recovered_driver_clock() {
+        let h = Harness::new();
+        let mut steps: Vec<Step> = (0..MAX_CONSECUTIVE_STALE_BUFFERS)
+            .map(|i| stamped(1, Some(SECOND + u64::from(i)), i))
+            .collect();
+        let fresh_from = MAX_CONSECUTIVE_STALE_BUFFERS;
+        for i in 0..MIN_CONSECUTIVE_FRESH_BUFFERS {
+            let stamp = 10 * SECOND - 40 * MS + u64::from(i) * MS;
+            steps.push(stamped(2, Some(stamp), fresh_from + i));
+        }
+        let (result, _) = h.run_with_clock(steps, SECOND, 10 * SECOND);
+        assert_eq!(result.unwrap(), StreamExit::Shutdown);
+        let frame = h.latest.load_full().expect("the stream is not silenced");
+        assert_eq!(
+            frame.timestamp_mono_ns,
+            10 * SECOND - 40 * MS + u64::from(MIN_CONSECUTIVE_FRESH_BUFFERS - 1) * MS,
+            "the recovered driver clock stamps the frame again"
+        );
     }
 
     /// A short drained backlog resets the stale run: later fresh driver stamps stay trusted.

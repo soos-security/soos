@@ -181,8 +181,12 @@ by-id aliases (dangling aliases skipped); tests inject a hermetic `CameraEnumera
   `MIN_STALE_BUFFER_AGE` = 250 ms) is the backlog drained after a capture-thread stall and is not
   published; it is not a rejection and does not consume a frame `sequence`. After
   `MAX_CONSECUTIVE_STALE_BUFFERS` (30) stale buffers in a row (a backlog holds at most the 4 MMAP
-  buffers), the driver clock is distrusted for the rest of the stream (one warning) and the
-  publication stamp is used, so a driver with a mislabelled clock is not silenced. A jump in the
+  buffers), the driver clock is distrusted (one warning) and the publication stamp is used, so a
+  driver with a mislabelled clock is not silenced. The trust is recoverable: while distrusted,
+  every buffer is published with the publication stamp, and `MIN_CONSECUTIVE_FRESH_BUFFERS` (8,
+  twice the MMAP buffers, so a drained backlog cannot complete it) fresh driver stamps in a row
+  restore it (one info line); a stale or missing stamp restarts that run. The state machine is
+  the pure `DriverClockTrust::classify` (`BufferStamp`, `DriverClockEvent`). A jump in the
   driver sequence (`driver_sequence_jumped`: frames dropped while every buffer was full) publishes
   the next valid fresh buffer past the `idle_fps` throttle, so it replaces any backlog frame
   already published; at most one such forced publication happens per throttle interval, so a
