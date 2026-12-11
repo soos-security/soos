@@ -93,21 +93,31 @@ Hardening"): run Tailscale 1.102.4 or later on this PC, for `tailscale serve` as
 strips the headers, and it can lag behind an upgraded client until it is restarted). The service
 cannot detect the proxy version.
 
-**Known gap: other local accounts (review finding RIDN-01, open issue #601).** Reason 2 protects
-the socket, not the proxy in front of it. When `tailscaled` runs in its default kernel (TUN)
-mode, `tailscale serve` (and `tailscale funnel`) also listens on this PC's
-own Tailscale addresses, port 443, for connections opened on the PC itself, and stamps them with the
-identity of the PC's owner: the login `scripts/setup.sh` writes into `allowed_logins`. Any other
-local account, a service running under its own uid, a host-network container or a compromised
-push sender can therefore reach every route the tailnet identity alone opens: status, battery
-and offline history, the failed-password alerts and their acknowledgement, the notification
-devices, remote lock and camera stop. Unlock, the camera view and passkey registration still
-need a passkey assertion (and, for registration, an enrollment code). Both candidate fixes (refuse
-requests whose `X-Forwarded-For` is one of this PC's own addresses, or require a passkey session
-on the tailnet path too) change pinned contracts of the companion and wait for an owner decision.
-Until then, do not expose the companion with `tailscale serve` or `tailscale funnel` on a PC that
-other people or untrusted services log in to, and check `soos-remote push list` whenever in
-doubt. A `tailscaled` started with `--tun=userspace-networking` has no such local listener.
+**Known gap: other local accounts (review finding RIDN-01, #601), refused since 2026-12-11.**
+Reason 2 protects the socket, not the proxy in front of it. When `tailscaled` runs in its
+default kernel (TUN) mode, `tailscale serve` (and `tailscale funnel`) also listens on this PC's
+own Tailscale addresses, port 443, for connections opened on the PC itself, and stamps them with
+the identity of the PC's owner: the login `scripts/setup.sh` writes into `allowed_logins`.
+Before the fix any other local account, a service running under its own uid, a host-network
+container or a compromised push sender could therefore reach every route the tailnet identity
+alone opens: status, battery and offline history, the failed-password alerts and their
+acknowledgement, the notification devices, remote lock and camera stop (unlock, the camera view
+and passkey registration always needed a passkey assertion and, for registration, an
+enrollment code). `tailscale serve` sets `X-Forwarded-For` to the source address of the
+connection it proxies, and a connection opened on the PC itself comes from one of the PC's own
+addresses. `soos-remote` now refuses, on every route and before anything else, a tailnet request
+whose `X-Forwarded-For` is a loopback or unspecified address or one of the addresses of this
+PC's interfaces (IPv4 and IPv6, Tailscale, LAN and container bridges alike): `403 forbidden`.
+The interface list is read at request time with `getifaddrs` and kept for at most one second
+(`SELF_ADDRESS_CACHE_MS`), so a renumbered node or a new address is covered without any list
+written by setup; when the list cannot be read (or holds more than `MAX_SELF_ADDRESSES`
+entries) a forwarded tailnet request is `503 unavailable` (fail closed). A repeated or malformed
+`X-Forwarded-For` on the tailnet path is `403`. A request without the header is a direct client
+of the `0600` socket, that is the owner, and is served as before. `X-Forwarded-For` still never
+grants anything: it only refuses. The second remedy of the review, a web session on the
+state-changing tailnet routes, changes the one-tap tailnet contracts and is tracked by #751.
+Keep checking `soos-remote push list` whenever in doubt. A `tailscaled` started with
+`--tun=userspace-networking` has no such local listener.
 
 Consequences:
 

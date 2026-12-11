@@ -723,6 +723,9 @@ pub struct Options {
     pub kill_switch: Option<PathBuf>,
     /// Lost-mode sink applied with `ServerState::with_lost_mode` (`None`: not wired).
     pub lost_mode: Option<Arc<dyn soos_remote::lost_mode::LostModeSink>>,
+    /// Source of the host's own addresses applied with `ServerState::with_self_addresses`
+    /// (`None`: the production `getifaddrs` source; GitHub #601).
+    pub self_addresses: Option<soos_remote::self_origin::SelfAddressSource>,
 }
 
 impl Options {
@@ -820,6 +823,9 @@ impl Harness {
         }
         if let Some(sink) = options.lost_mode.clone() {
             state = state.with_lost_mode(sink);
+        }
+        if let Some(source) = options.self_addresses.clone() {
+            state = state.with_self_addresses(source);
         }
         let listener = UnixListener::bind(&path).unwrap();
         let (tx, rx) = oneshot::channel::<()>();

@@ -6,8 +6,11 @@
 //! client-supplied headers with the real values, `X-Forwarded-Host`, `X-Forwarded-Proto` and
 //! `Tailscale-User-Login`, and these three are the only headers the host and identity checks
 //! rely on. Behind Serve the `Host` header is the proxy's backend name, so it is not inspected
-//! when `X-Forwarded-Host` is present; `X-Forwarded-For` is ignored. The owner forging their
-//! own headers on the socket is no escalation. The host check refuses anything whose effective
+//! when `X-Forwarded-Host` is present; `X-Forwarded-For` is never an identity input here (it
+//! only refuses a tailnet request forwarded from the host itself, `self_origin`, GitHub #601:
+//! `tailscaled` stamps the owner's login on connections that any local process opens to the
+//! node's own tailnet address). The owner forging their own headers on the socket is no
+//! escalation. The host check refuses anything whose effective
 //! host is not an allowed `*.ts.net` name (or a configured name), or whose proxied transport
 //! is not `https`, so that a misdirected, rebound or plain-HTTP request learns nothing.
 

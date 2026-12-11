@@ -3154,6 +3154,20 @@ Per-login tailnet limiters and challenge pools, sign-out push clean-up, and the 
 | RTI8 | Section 2d states that the sender sandbox does not stop TCP to the PC's own Tailscale address, loopback or the LAN, and that `IPAddressDeny=` waits for an owner decision (#605 RPSHB-01) | `soos-invariants::remote_tailnet_identity_contract::test_rti8_sender_isolation_states_the_tcp_path` | ✅ Verified |
 | RTI9 | Section 2b names one limiter key per allowed tailnet login and the sign-out clean-up; the ADR records the decisions and both deferred owner questions; walkthrough 258 exists | `soos-invariants::remote_tailnet_identity_contract::test_rti9_documentation_adr_and_walkthrough` | ✅ Verified |
 
+## Component: `remote-self-origin` (GitHub #601, security review 2026-11-10 finding RIDN-01, no backlog id, `fix/remote-self-origin`, walkthrough 345)
+
+Tailnet requests forwarded from the host itself are refused on every route (ADR 2026-12-11 "Tailnet Requests Forwarded From the Host Itself Are Refused").
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| RSO1 | `forwarded_source`: no `X-Forwarded-For` is `None`; exactly one OWS-trimmed IP is that address (IPv4-mapped IPv6 as IPv4); a repeated header, a list, a port, brackets, a zone or garbage is `Malformed` | `soos-remote::self_origin_tests::test_rso1_forwarded_source_parses_exactly_one_address` | ✅ Verified |
+| RSO2 | A forwarded source among the host's addresses (IPv4, IPv6, IPv4-mapped), a loopback or an unspecified address is `SelfOrigin`; a peer passes; a malformed header is refused before the list is read | `soos-remote::self_origin_tests::test_rso2_self_addresses_are_refused_and_peers_pass` | ✅ Verified |
+| RSO3 | An enumeration failure (or too many addresses) fails closed for a forwarded request; a request without the header never reads the list | `soos-remote::self_origin_tests::test_rso3_enumeration_failure_fails_closed_and_direct_clients_pass` | ✅ Verified |
+| RSO4 | The address cache is re-read once `SELF_ADDRESS_CACHE_MS` has passed and never within it; a failure is not cached; more than `MAX_SELF_ADDRESSES` is `TooMany` | `soos-remote::self_origin_tests::test_rso4_cache_rereads_after_its_lifetime_and_never_caches_failures` | ✅ Verified |
+| RSO5 | The production source (`getifaddrs`, nix `net` feature) lists the loopback address | `soos-remote::self_origin_tests::test_rso5_system_source_lists_the_loopback_address` | ✅ Verified |
+| RSO6 | Server: a tailnet request with the allowed login and a self address (IPv4, IPv6, loopback) in `X-Forwarded-For` is `403 forbidden` on every route without reading logind or locking; a peer address is served; a malformed header is `403`; an enumeration failure is `503 unavailable` for forwarded tailnet requests while a direct socket client is served; Funnel requests are not affected | `soos-remote::self_origin_tests::test_rso6_self_origin_tailnet_request_is_403_on_every_route`, `soos-remote::self_origin_tests::test_rso6_malformed_source_and_enumeration_failure_fail_closed`, `soos-remote::self_origin_tests::test_rso6_funnel_requests_are_not_classified_by_self_addresses` | ✅ Verified |
+| RSO7 | `X-Forwarded-For` still never grants: its constant is named only in `identity::client_hint` and `self_origin::forwarded_source`, the self-origin check returns `Result<(), OriginError>` and `self_origin.rs` never names a caller, the identity checks or a limiter key (RMC-S21 extended) | `soos-invariants::remote_passkey_contract::test_rmc_s21_forwarded_for_is_read_only_by_client_hint` | ✅ Verified |
+
 ## Component: `setup-remote-defaults` (security review 2026-11-10 batch 3 = GitHub #480, findings #548 #597 #625 #626 #627 #629, no backlog id, `fix/setup-remote-defaults`, walkthrough 259)
 
 Safe companion defaults and a fail-safe `remote.toml` reader (ADR 2026-11-20 "Setup Leaves Remote Unlock and the Camera View Over Funnel Off, Keeps the Owner's Hardening Keys and Reads `remote.toml` Fail-Safe").

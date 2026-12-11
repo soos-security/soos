@@ -68,6 +68,7 @@ pub mod process_guard;
 pub mod push;
 pub mod ring;
 pub mod routes;
+pub mod self_origin;
 pub mod server;
 pub mod session;
 pub mod socket;
@@ -185,8 +186,14 @@ pub const FORWARDED_PROTO_HTTPS: &str = "https";
 pub const FUNNEL_HEADER: &str = "tailscale-funnel-request";
 /// The only accepted Funnel marker value.
 pub const FUNNEL_HEADER_VALUE: &str = "?1";
-/// `X-Forwarded-For` (lowercased name); read only by `identity::client_hint`.
+/// `X-Forwarded-For` (lowercased name); read only by `identity::client_hint` (Funnel rate
+/// buckets) and `self_origin::forwarded_source` (tailnet self-origin refusal, GitHub #601).
 pub const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
+/// Lifetime of the cached list of the host's own addresses (GitHub #601, review caveat
+/// G201-01): an address added to an interface is refused at most this long after it appears.
+pub const SELF_ADDRESS_CACHE_MS: u64 = 1000;
+/// Most interface addresses accepted from one enumeration; more fails closed (GitHub #601).
+pub const MAX_SELF_ADDRESSES: usize = 1024;
 /// Largest request body on a body route.
 pub const MAX_AUTH_BODY_BYTES: usize = 8192;
 /// Most entries accepted in the registration `transports` field (WebAuthn defines six).

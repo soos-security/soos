@@ -127,6 +127,9 @@ use crate::routes::{
     check_camera_csrf, check_lock_csrf, check_push_csrf, check_read_fetch_metadata,
     check_unlock_csrf, is_funnel_public, parse_alerts_ack_headers, route, Route, ASSET_LINKS_PATH,
 };
+use crate::self_origin::{
+    check_tailnet_origin, system_self_addresses, OriginError, SelfAddressCache, SelfAddressSource,
+};
 use crate::session::{select_session, SessionProps};
 use crate::status::{status_from, view_changed, Reading, StatusView};
 use crate::webauthn::{
@@ -135,6 +138,7 @@ use crate::webauthn::{
 use crate::websession::{clear_cookie_header, session_token_hash, set_cookie_header, Touch};
 use crate::MAX_WEB_SESSIONS;
 use crate::OFFLINE_STOP_DEADLINE_MS;
+use crate::SELF_ADDRESS_CACHE_MS;
 use crate::{
     ACTION_CAMERA_OPTIONS, ACTION_CAMERA_STOP, ACTION_CAMERA_STREAM, ACTION_CAMERA_VIEW,
     CAMERA_FIRST_FRAME_TIMEOUT_MS, CAMERA_VIEW_TOKEN_BYTES, CAMERA_VIEW_TOKEN_TTL_MS,
@@ -226,6 +230,8 @@ pub struct ServerState<S: SessionSource> {
     intruder_light_dir: Option<PathBuf>,
     /// Test hook of the alarm light (spec §2.6 tests 6 to 11); never set in production.
     intruder_light_hook: Option<IntruderLightHook>,
+    /// The host's own addresses, read at request time (GitHub #601, review RIDN-01).
+    self_addresses: SelfAddressCache,
 }
 
 impl<S: SessionSource> ServerState<S> {
@@ -259,7 +265,21 @@ impl<S: SessionSource> ServerState<S> {
             intruder_probe: None,
             intruder_light_dir: None,
             intruder_light_hook: None,
+            self_addresses: SelfAddressCache::new(
+                Arc::new(system_self_addresses),
+                Duration::from_millis(SELF_ADDRESS_CACHE_MS),
+            ),
         }
+    }
+
+    /// Replaces the source of the host's own addresses (tests; production reads
+    /// `getifaddrs`). A tailnet request whose `X-Forwarded-For` is one of them is refused on
+    /// every route (GitHub #601, review RIDN-01).
+    #[must_use]
+    pub fn with_self_addresses(mut self, source: SelfAddressSource) -> Self {
+        self.self_addresses =
+            SelfAddressCache::new(source, Duration::from_millis(SELF_ADDRESS_CACHE_MS));
+        self
     }
 
     /// Wires the lost-mode sink (security review 2026-11-10, PPHY-02 / GitHub #570): the client
@@ -1689,6 +1709,23 @@ async fn handle_connection<S: SessionSource>(
                     return;
                 }
             };
+        if caller.class() == PathClass::Tailnet {
+            // GitHub #601 (review RIDN-01): a tailnet request forwarded from one of the host's
+            // own addresses was opened by a process of the PC itself; refused on every route.
+            let own = &shared.state.self_addresses;
+            let now = Instant::now().into_std();
+            if let Err(err) = check_tailnet_origin(&headers, || own.addresses(now)) {
+                debug!(%err, "tailnet origin refused");
+                let response = match err {
+                    OriginError::Unavailable => Response::json(503, "unavailable"),
+                    OriginError::SelfOrigin | OriginError::Malformed => {
+                        Response::json(403, "forbidden")
+                    }
+                };
+                respond_with(&mut stream, method, &response, refusal_linger()).await;
+                return;
+            }
+        }
         let (hint, presented) = if caller.class() == PathClass::Funnel {
             (client_hint(&headers), session_token_hash(&headers))
         } else {
