@@ -218,6 +218,7 @@ fn test_rdb_s2_unlock_and_camera_name_the_registered_credentials() {
         "function requestLostMode(",
         "function startCameraView(",
         "function requestRing(",
+        "function disarmIntruder(",
     ] {
         let body = top_level_item(&app, function);
         assert!(
@@ -225,12 +226,12 @@ fn test_rdb_s2_unlock_and_camera_name_the_registered_credentials() {
             "{function} names the credentials"
         );
     }
-    assert_eq!(app.matches("getAssertion(options.body, true)").count(), 4);
+    assert_eq!(app.matches("getAssertion(options.body, true)").count(), 5);
     assert_eq!(app.matches("getAssertion(options.body, false)").count(), 1);
     assert_eq!(
         app.matches("getAssertion(").count(),
-        6,
-        "the definition and exactly five call sites"
+        7,
+        "the definition and exactly six call sites"
     );
 }
 

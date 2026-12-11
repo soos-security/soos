@@ -52,7 +52,7 @@ use harness::*;
 use intruder::*;
 use push::*;
 use ring::{assert_result, capture_logs, count_lines};
-use soos_remote::{INTRUDER_PATH, PUSH_ACTIVITY_TOPIC};
+use soos_remote::{ACTIVITY_PUSH_MIN_INTERVAL_MS, INTRUDER_PATH, PUSH_ACTIVITY_TOPIC};
 use soos_ring::{EndReason, RingControl, RingPhase, STOP_DEADLINE_MS};
 
 // ---------------------------------------------------------------------------------------
@@ -225,6 +225,9 @@ async fn test_ita25_trigger_reports_failure_when_our_ring_never_stops() {
     assert_eq!(s["state"], "watching", "never stuck Triggered: {s}");
     assert_eq!(s["armed"], true, "{s}");
     assert_eq!(s["count"], 0, "{s}");
+    // Activity pushes keep ACTIVITY_PUSH_MIN_INTERVAL_MS between them: the silent notice
+    // queued after the first alarm's push leaves only once that interval has passed.
+    rig.advance(ACTIVITY_PUSH_MIN_INTERVAL_MS + 10_000).await;
     assert_eq!(silent_notices(&t, &ua), 1, "one silent push");
 }
 
