@@ -29,6 +29,7 @@ use soos_biometric_store::{BiometricStore, BiometricTemplate, MasterKey as BioMa
 use soos_camera_v4l::{CameraConfigBuilder, CameraManager, MockCameraManager, PixelFormat};
 use soos_daemon::account_binding::PasswordLockFn;
 use soos_daemon::config::{AuthConfig, DispatcherConfig, ElevationPolicy};
+use soos_daemon::dead_man::{BootClock, DeadManRule};
 use soos_daemon::dispatcher::ConnectionDispatcher;
 use soos_daemon::health::HealthState;
 use soos_daemon::lost_mode::LostMode;
@@ -71,6 +72,16 @@ async fn fixture(
     elevation: ElevationPolicy,
     lost_mode: Option<LostMode>,
     password_lock_fn: PasswordLockFn,
+) -> Fixture {
+    fixture_with_dead_man(elevation, lost_mode, password_lock_fn, None).await
+}
+
+/// [`fixture`] plus an optional dead-man rule (DMR13–DMR15).
+async fn fixture_with_dead_man(
+    elevation: ElevationPolicy,
+    lost_mode: Option<LostMode>,
+    password_lock_fn: PasswordLockFn,
+    dead_man: Option<Arc<DeadManRule>>,
 ) -> Fixture {
     let temp = tempdir().unwrap();
     let sock_path = temp.path().join("daemon.sock");
@@ -182,6 +193,9 @@ async fn fixture(
     .with_auth_config(AuthConfig { elevation });
     if let Some(lost_mode) = lost_mode {
         dispatcher = dispatcher.with_lost_mode(lost_mode);
+    }
+    if let Some(dead_man) = dead_man {
+        dispatcher = dispatcher.with_dead_man_rule(dead_man);
     }
 
     Fixture {
@@ -441,4 +455,110 @@ async fn test_pstkb01_undeterminable_password_lock_does_not_refuse() {
     let resp = send(&fx, auth_request(fx.uid, "sudo")).await;
     assert_eq!(resp.verdict, Verdict::Allow);
     assert_eq!(resp.reason_class, ReasonClass::FaceMatch);
+}
+
+// ---------------------------------------------------------------------------
+// PPHY-02 dead-man rule (GitHub #570, batch 9 / #486): dispatcher clauses.
+// ---------------------------------------------------------------------------
+
+const HOUR_NS: u64 = 3_600_000_000_000;
+
+fn settable_clock(now: &Arc<std::sync::atomic::AtomicU64>) -> BootClock {
+    let now = Arc::clone(now);
+    Arc::new(move || Ok(now.load(std::sync::atomic::Ordering::SeqCst)))
+}
+
+/// DMR13: once the window has expired, the next `Auth` arms the latch and is refused with
+/// `PolicyRefused`, before any match.
+#[tokio::test]
+async fn test_dmr13_expired_dead_man_arms_lost_mode_and_refuses_auth() {
+    let temp = tempdir().unwrap();
+    let now = Arc::new(std::sync::atomic::AtomicU64::new(HOUR_NS));
+    let latch = LostMode::new(temp.path().to_path_buf());
+    let dead_man = Arc::new(DeadManRule::open_with_clock(
+        latch.clone(),
+        Duration::from_secs(3600),
+        settable_clock(&now),
+    ));
+    let fx = fixture_with_dead_man(
+        ElevationPolicy::Allow,
+        Some(latch.clone()),
+        always_not_locked,
+        Some(dead_man),
+    )
+    .await;
+    now.store(2 * HOUR_NS + 1, std::sync::atomic::Ordering::SeqCst);
+    let resp = send(&fx, auth_request(fx.uid, "swaylock")).await;
+    assert_eq!(resp.verdict, Verdict::Unavailable);
+    assert_eq!(resp.reason_class, ReasonClass::PolicyRefused);
+    assert!(latch.is_engaged());
+}
+
+/// DMR14: inside the window `Auth` proceeds, and a face `Allow` restarts the countdown.
+#[tokio::test]
+async fn test_dmr14_face_allow_restarts_the_dead_man_countdown() {
+    let temp = tempdir().unwrap();
+    let now = Arc::new(std::sync::atomic::AtomicU64::new(HOUR_NS));
+    let latch = LostMode::new(temp.path().to_path_buf());
+    let dead_man = Arc::new(DeadManRule::open_with_clock(
+        latch.clone(),
+        Duration::from_secs(3600),
+        settable_clock(&now),
+    ));
+    let fx = fixture_with_dead_man(
+        ElevationPolicy::Allow,
+        Some(latch.clone()),
+        always_not_locked,
+        Some(Arc::clone(&dead_man)),
+    )
+    .await;
+    now.store(HOUR_NS + HOUR_NS / 2, std::sync::atomic::Ordering::SeqCst);
+    let resp = send(&fx, auth_request(fx.uid, "swaylock")).await;
+    assert_eq!(resp.verdict, Verdict::Allow);
+    assert_eq!(dead_man.last_success_ns(), HOUR_NS + HOUR_NS / 2);
+    assert!(!latch.is_engaged());
+}
+
+/// DMR15: a root peer's `PasswordSucceeded` restarts the countdown; an unprivileged peer's
+/// does not (the trust rule of the face back-off reset, GitHub #507).
+#[tokio::test]
+async fn test_dmr15_only_a_root_password_success_restarts_the_countdown() {
+    use soos_protocol::types::{Event, EventKind};
+
+    let temp = tempdir().unwrap();
+    let now = Arc::new(std::sync::atomic::AtomicU64::new(HOUR_NS));
+    let latch = LostMode::new(temp.path().to_path_buf());
+    let dead_man = Arc::new(DeadManRule::open_with_clock(
+        latch.clone(),
+        Duration::from_secs(3600),
+        settable_clock(&now),
+    ));
+    let fx = fixture_with_dead_man(
+        ElevationPolicy::Allow,
+        Some(latch),
+        always_not_locked,
+        Some(Arc::clone(&dead_man)),
+    )
+    .await;
+    let event = Event {
+        version: CURRENT_VERSION,
+        kind: EventKind::PasswordSucceeded,
+        request_id: None,
+        uid: Some(1000),
+        service: "login".into(),
+        timestamp_monotonic_ns: 0,
+    };
+    now.store(HOUR_NS + 10, std::sync::atomic::Ordering::SeqCst);
+    let _ = fx.dispatcher.apply_password_succeeded(1000, &event).await;
+    assert_eq!(
+        dead_man.last_success_ns(),
+        HOUR_NS,
+        "unprivileged peer ignored"
+    );
+    let _ = fx.dispatcher.apply_password_succeeded(0, &event).await;
+    assert_eq!(
+        dead_man.last_success_ns(),
+        HOUR_NS + 10,
+        "root peer honoured"
+    );
 }

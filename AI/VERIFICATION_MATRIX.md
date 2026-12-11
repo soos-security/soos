@@ -4085,3 +4085,27 @@ Owner decisions of 2026-12-10 Q1-Q4: owner and mode check of the model store und
 | DPK9 | The `test-daemon-uid` feature is declared once as `[]`, never default, parsed only under its `cfg` (the production stub consumes nothing), and no file under `scripts/`, `packaging/`, `tests/docker/`, `tests/distro/`, `.github/` nor the root build files names it or `daemon_uid=` | `soos-invariants::pam_daemon_peer_contract::test_dpk9_test_daemon_uid_feature_is_opt_in_and_never_packaged` | ✅ Verified |
 | DPK10 | `DAEMON_UID` is 0 and `PamConfig::default()` uses it | `soos-invariants::pam_daemon_peer_contract::test_dpk10_expected_daemon_uid_defaults_to_root` | ✅ Verified |
 | DPK11 | `Docs/PAM_MODULE.md` §2 and `Docs/IPC_PROTOCOL.md` §8 document the check and the test-only feature; the ADR exists | `soos-invariants::pam_daemon_peer_contract::test_dpk11_docs_and_adr_record_the_daemon_end_check` | ✅ Verified |
+
+## Component: `lost-mode-dead-man` (GitHub #570 / batch 9 #486; branch `fix/daemon-pam-service-scope`, walkthrough 352; ADR 2026-12-11 "Opt-In Dead-Man Rule Arms Lost Mode")
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| DMR1 | The rule is off by default: no file, an empty file, an empty `[lost_mode]` table and `auto_arm_after_hours = 0` leave it off, without a warning | `crates/daemon/tests/dead_man_rule_tests.rs::test_dmr1_rule_is_off_by_default` | ✅ Verified |
+| DMR2 | `auto_arm_after_hours` in `1..=8760` enables the rule with that window, without a warning | `crates/daemon/tests/dead_man_rule_tests.rs::test_dmr2_hours_in_range_enable_the_rule` | ✅ Verified |
+| DMR3 | Out-of-range, negative, string, float and boolean values are hard config errors naming the key | `crates/daemon/tests/dead_man_rule_tests.rs::test_dmr3_invalid_hours_are_hard_errors` | ✅ Verified |
+| DMR4 | An unknown `[lost_mode]` key is a warning naming the key path | `crates/daemon/tests/dead_man_rule_tests.rs::test_dmr4_unknown_lost_mode_key_is_a_warning` | ✅ Verified |
+| DMR5 | A first start (no stamp) counts from now and writes the stamp; exactly the window is not expired | `crates/daemon/tests/dead_man_rule_tests.rs::test_dmr5_first_start_counts_from_now_and_writes_the_stamp`; `crates/daemon/src/dead_man.rs` unit tests `expired_is_strictly_greater_than_the_window`, `prop_expired_matches_saturating_difference` | ✅ Verified |
+| DMR6 | Past the window the next evaluation arms the lost-mode latch | `crates/daemon/tests/dead_man_rule_tests.rs::test_dmr6_expired_window_arms_the_latch` | ✅ Verified |
+| DMR7 | A recorded success restarts the countdown and rewrites the stamp | `crates/daemon/tests/dead_man_rule_tests.rs::test_dmr7_success_restarts_the_countdown` | ✅ Verified |
+| DMR8 | A daemon restart resumes the countdown from the stamp | `crates/daemon/tests/dead_man_rule_tests.rs::test_dmr8_restart_resumes_from_the_stamp` | ✅ Verified |
+| DMR9 | A garbage, oversized, symlinked or directory stamp counts from boot (fail closed) | `crates/daemon/tests/dead_man_rule_tests.rs::test_dmr9_unusable_stamp_counts_from_boot` | ✅ Verified |
+| DMR10 | A stamp from the future is clamped to now | `crates/daemon/tests/dead_man_rule_tests.rs::test_dmr10_future_stamp_is_clamped_to_now` | ✅ Verified |
+| DMR11 | A clock failure arms nothing and records nothing; an armed latch is still reported | `crates/daemon/tests/dead_man_rule_tests.rs::test_dmr11_clock_failure_arms_and_records_nothing` | ✅ Verified |
+| DMR12 | A success after arming never disarms the latch | `crates/daemon/tests/dead_man_rule_tests.rs::test_dmr12_success_never_disarms_an_armed_latch` | ✅ Verified |
+| DMR13 | An expired rule arms the latch at the next face `Auth` and refuses it with `Unavailable`/`PolicyRefused` | `crates/daemon/tests/face_service_scope_tests.rs::test_dmr13_expired_dead_man_arms_lost_mode_and_refuses_auth` | ✅ Verified |
+| DMR14 | Inside the window `Auth` proceeds and a face `Allow` restarts the countdown | `crates/daemon/tests/face_service_scope_tests.rs::test_dmr14_face_allow_restarts_the_dead_man_countdown` | ✅ Verified |
+| DMR15 | Only a root peer's `PasswordSucceeded` restarts the countdown | `crates/daemon/tests/face_service_scope_tests.rs::test_dmr15_only_a_root_password_success_restarts_the_countdown` | ✅ Verified |
+| DMR16 | An expired rule stops presence at the kill-switch check (no camera, no unlock) and arms the latch | `crates/daemon/tests/dead_man_presence_tests.rs::test_dmr16_expired_dead_man_stops_presence_and_arms_lost_mode` | ✅ Verified |
+| DMR17 | A presence unlock restarts the countdown | `crates/daemon/tests/dead_man_presence_tests.rs::test_dmr17_presence_unlock_restarts_the_dead_man_countdown` | ✅ Verified |
+
+**Still open on #570:** the native Android app has no lost-mode action (the web page and the HTTP API do).

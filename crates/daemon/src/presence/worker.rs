@@ -30,6 +30,7 @@ use crate::camera_trust::CameraTrust;
 use crate::consensus::{
     run_face_consensus, wake_camera, ConsensusContext, ConsensusRun, MAX_CAMERA_WAKE_WAIT_MS,
 };
+use crate::dead_man::DeadManRule;
 use crate::error::DaemonError;
 use crate::inference::{
     InferenceGate, InferencePriority, RequestDeadline, RESPONSE_WRITE_MARGIN_MS,
@@ -291,6 +292,10 @@ pub struct PresenceWorker<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> {
     absence_armed: Option<BTreeSet<(SessionId, u64)>>,
     /// Counts of non-unlocking scans per lock period: the cap and the summary (GitHub #515).
     periods: PeriodLedger,
+    /// Opt-in dead-man rule of lost mode (PPHY-02 / GitHub #570, batch 9 / #486), shared with
+    /// the dispatcher: evaluated with both kill-switch checks, a presence unlock restarts its
+    /// countdown. `None` (the default) disables it.
+    dead_man: Option<Arc<DeadManRule>>,
 }
 
 impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> std::fmt::Debug
@@ -348,6 +353,7 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             face_backoff: Arc::new(FaceBackoffStore::new_in_memory(FaceBackoffConfig::default())),
             absence_armed: None,
             periods: PeriodLedger::default(),
+            dead_man: None,
         }
     }
 
@@ -415,6 +421,21 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
     pub fn with_face_backoff_store(mut self, store: Arc<FaceBackoffStore>) -> Self {
         self.face_backoff = store;
         self
+    }
+
+    /// Shares the opt-in dead-man rule of lost mode with the dispatcher (PPHY-02 / GitHub
+    /// #570, batch 9 / #486): an expired window stops presence at the kill-switch checks and
+    /// arms the latch; a presence unlock restarts the countdown.
+    #[must_use]
+    pub fn with_dead_man_rule(mut self, rule: Arc<DeadManRule>) -> Self {
+        self.dead_man = Some(rule);
+        self
+    }
+
+    /// The kill switches, the lost-mode latch, or an expired dead-man rule (which arms the
+    /// latch). Re-evaluated on every call.
+    fn stop_engaged(&self) -> bool {
+        self.switch.is_engaged() || self.dead_man.as_ref().is_some_and(|rule| rule.enforce())
     }
 
     /// Ticks every `LOCK_POLL_INTERVAL_MS` until `shutdown` turns `true`.
@@ -652,7 +673,7 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
     /// One deterministic iteration.
     pub async fn tick(&mut self) -> PresenceTick {
         // 1. Kill switch first (before any clock, D-Bus, store or camera access).
-        if self.switch.is_engaged() {
+        if self.stop_engaged() {
             self.tracker.clear();
             return self.skip(SkipReason::KillSwitch);
         }
@@ -1076,7 +1097,7 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         if bounded(self.logind.lid_closed()).await == Ok(true) {
             return ScanOutcome::LidClosed;
         }
-        if self.switch.is_engaged() {
+        if self.stop_engaged() {
             self.tracker.clear();
             return ScanOutcome::KillSwitchEngaged;
         }
@@ -1114,6 +1135,9 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         match bounded(self.logind.unlock_session(&id)).await {
             Ok(()) => {
                 self.tracker.mark_unlock_requested(&id, unlock_ns);
+                if let Some(ref rule) = self.dead_man {
+                    rule.record_success();
+                }
                 info!(
                     session_id = id.as_str(),
                     uid,

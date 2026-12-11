@@ -20,6 +20,7 @@ use crate::consensus::{
     run_face_consensus, wake_camera, ConsensusContext, ConsensusRun, DEFAULT_CAMERA_WAKE_WAIT_MS,
     MAX_CAMERA_WAKE_WAIT_MS,
 };
+use crate::dead_man::DeadManRule;
 use crate::error::DaemonError;
 use crate::event_gate::{
     EventDrop, EventGate, EVENT_SEAT_CHECK_TIMEOUT_MS, EVIDENCE_HEADROOM_DIVISOR,
@@ -317,6 +318,9 @@ pub struct ConnectionDispatcher {
     /// Lost-mode latch (security review 2026-11-10, PPHY-02 / GitHub #570). `None` disables
     /// the clause entirely, which is what every pre-existing test harness wants.
     lost_mode: Option<LostMode>,
+    /// Opt-in dead-man rule of lost mode (PPHY-02 / GitHub #570, batch 9 / #486). `None`
+    /// (the default and `[lost_mode] auto_arm_after_hours = 0`) disables it.
+    dead_man: Option<Arc<DeadManRule>>,
     /// Face policy for privilege-granting PAM services (DIPC-04 / GitHub #512).
     auth: AuthConfig,
 }
@@ -387,6 +391,7 @@ impl ConnectionDispatcher {
             face_backoff: default_face_backoff_store(),
             password_lock_fn: system_password_lock,
             lost_mode: None,
+            dead_man: None,
             auth: AuthConfig::default(),
         }
     }
@@ -441,6 +446,7 @@ impl ConnectionDispatcher {
             face_backoff: default_face_backoff_store(),
             password_lock_fn: system_password_lock,
             lost_mode: None,
+            dead_man: None,
             auth: AuthConfig::default(),
         }
     }
@@ -483,6 +489,16 @@ impl ConnectionDispatcher {
     #[must_use]
     pub fn with_lost_mode(mut self, lost_mode: LostMode) -> Self {
         self.lost_mode = Some(lost_mode);
+        self
+    }
+
+    /// Wires the opt-in dead-man rule (PPHY-02 / GitHub #570, batch 9 / #486): every `Auth`
+    /// first evaluates it (an expired window arms its latch and refuses, step 6e), a face
+    /// `Allow` and a root peer's `PasswordSucceeded` restart its countdown. Share the rule
+    /// with the presence worker so both paths count the same successes.
+    #[must_use]
+    pub fn with_dead_man_rule(mut self, dead_man: Arc<DeadManRule>) -> Self {
+        self.dead_man = Some(dead_man);
         self
     }
 
@@ -1080,6 +1096,11 @@ impl ConnectionDispatcher {
             debug!("Ignoring a back-off reset report without a target UID");
             return false;
         };
+        // A non-face credential accepted by a root PAM peer is a successful owner
+        // authentication: it restarts the dead-man countdown (GitHub #570, batch 9 / #486).
+        if let Some(ref rule) = self.dead_man {
+            rule.record_success();
+        }
         let store = Arc::clone(&self.face_backoff);
         // The encoded state does not depend on the clock; a failed read must not block a
         // reset (it only relaxes a refusal the owner earned back with a password).
@@ -1370,26 +1391,28 @@ impl ConnectionDispatcher {
         // any camera wake. Only `Auth` reaches this point (every other kind has already
         // returned above).
         if req.kind == RequestKind::Auth {
-            if let Some(ref lost_mode) = self.lost_mode {
-                if lost_mode.is_engaged() {
-                    self.log_rejection(|suppressed| {
-                        warn!(
-                            uid = req.uid_hint,
-                            suppressed,
-                            "Lost mode is armed; refusing face authentication (password fallback)"
-                        );
-                    });
-                    let encoded = self.build_response(
-                        peer_uid,
-                        req.request_id,
-                        Verdict::Unavailable,
-                        ReasonClass::PolicyRefused,
-                    )?;
-                    return Ok(ResponseOutput {
-                        encoded_response: encoded,
-                        completion_error: None,
-                    });
-                }
+            // The opt-in dead-man rule is evaluated first: an expired window arms the latch
+            // now, so this very request is refused (GitHub #570, batch 9 / #486).
+            let dead_man_engaged = self.dead_man.as_ref().is_some_and(|rule| rule.enforce());
+            let latch_engaged = self.lost_mode.as_ref().is_some_and(LostMode::is_engaged);
+            if dead_man_engaged || latch_engaged {
+                self.log_rejection(|suppressed| {
+                    warn!(
+                        uid = req.uid_hint,
+                        suppressed,
+                        "Lost mode is armed; refusing face authentication (password fallback)"
+                    );
+                });
+                let encoded = self.build_response(
+                    peer_uid,
+                    req.request_id,
+                    Verdict::Unavailable,
+                    ReasonClass::PolicyRefused,
+                )?;
+                return Ok(ResponseOutput {
+                    encoded_response: encoded,
+                    completion_error: None,
+                });
             }
         }
 
@@ -1950,6 +1973,11 @@ impl ConnectionDispatcher {
             // 8f-1: Settle the lock-screen state: only `Allow` is `Recognized` (read as
             // `Idle`); every other verdict collapses into `NotRecognized` (GitHub #380).
             let scan_end = if final_verdict == Verdict::Allow {
+                // A face `Allow` is a successful owner authentication: it restarts the
+                // dead-man countdown (GitHub #570, batch 9 / #486).
+                if let Some(ref rule) = self.dead_man {
+                    rule.record_success();
+                }
                 ScanEnd::Recognized
             } else {
                 ScanEnd::NotRecognized

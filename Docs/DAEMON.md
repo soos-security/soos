@@ -285,6 +285,11 @@ lock_grace_ms = 3000
 [auth]
 # Opt in to face for sudo, su, runuser and polkit-1. The shipped default is "deny".
 elevation = "allow"
+
+[lost_mode]
+# Opt-in dead-man rule: arm lost mode after 72 hours without a successful owner
+# authentication. The shipped default is 0 (off).
+auto_arm_after_hours = 72
 ```
 
 ---
@@ -294,6 +299,15 @@ elevation = "allow"
 | Key | Type | Default | Validation / notes |
 |---|---|---|---|
 | `elevation` | string | `"deny"` | `"deny"` or `"allow"`, ASCII case-insensitive; any other value is a hard config error at load time, never a silent default. `"deny"` (the default since ADR 2026-12-03 "Face Is Opt-In For Privilege-Granting Services") refuses every face `Auth` whose canonical service is a privilege-granting one (`sudo`, `su`, `runuser`, `polkit-1`, and the aliases `sudo-i`, `su-l`, `runuser-l`, canonicalised by `soos_protocol::service`, the table the PAM module uses too), before the rate-limit reservation and before any camera wake, answering `Unavailable`/`PolicyRefused`; PAM then falls through to the password. The check is on the `service` field of the request inside the daemon, so a caller that sets the field itself gains nothing. `"allow"` opts in to face for those services. Rationale: `sudo` suppresses PAM module output, so with `"allow"` same-uid malware could obtain a silent root approved by the face of an owner who happens to be at the screen (review DIPC-04, attack chain CH-LOCAL-02). **Upgrade impact**: an existing install that used face for `sudo` stops getting it until it adds `[auth]` / `elevation = "allow"` to `/etc/soos/daemon.toml` and restarts `soos-daemon`; the password still works. |
+
+### `[lost_mode]` (security review 2026-11-10, PPHY-02 / GitHub #570, batch 9 / GitHub #486)
+
+The root key `lost_mode` holds one table; it configures the opt-in dead-man rule only (arming and clearing lost mode
+by hand is `soos-admin lost-mode`, see §3).
+
+| Key | Type | Default | Validation / notes |
+|---|---|---|---|
+| `auto_arm_after_hours` | integer | `0` (off) | `0` or `1`..=`8760`; anything else (a negative number, a string, a float, a boolean, a value above one year) is a hard config error at load time naming the key. **Opt-in dead-man rule** (ADR 2026-12-11 "Opt-In Dead-Man Rule Arms Lost Mode"): once this many hours have passed on `CLOCK_BOOTTIME` (suspend and lid-closed time included) without a successful owner authentication, the daemon arms the lost-mode latch `<socket.socket_dir>/lost-mode` by itself, logging one `warn` line. A successful owner authentication is a face `Allow`, a presence unlock, or a non-face credential success reported by a **root** PAM peer (`PasswordSucceeded` from `pam_sm_setcred`, the trust rule of the face back-off reset; a screen locker running as the user does not count). The rule is evaluated at every face `Auth` (step 6e, before the elevation check, so the request that finds the window expired is already refused) and at both kill-switch checks of every presence tick; `soos-admin lost-mode status` shows the latch only once one of them ran after the deadline. The countdown is mirrored to `<socket.socket_dir>/dead-man-stamp` (`0640`, decimal boot-clock nanoseconds), so a daemon restart resumes it; a stamp that is not a regular file, is oversized or malformed counts from boot (fail closed), a stamp from the future is clamped to now, and a reboot clears both the stamp and the boot clock. Once armed, the latch behaves exactly like one armed by `soos-admin lost-mode arm` or the companion: face `Auth` and presence stop for every account, and only root (`sudo soos-admin lost-mode clear`) or a reboot clears it; a later success never disarms it. **What the owner experiences**: after more than `N` hours without using face, presence or a root-stack password (for example a trip with the laptop suspended), the next face attempt is refused and the password is required; run `sudo soos-admin lost-mode clear` (or reboot) to get face back. |
 
 ### `[camera]` and `[camera.ir_emitter]` (GitHub #378, PR 1 of #353)
 
@@ -530,6 +544,9 @@ worker panic is logged once (`error`) and disables presence until the next daemo
    (`soos-admin lost-mode clear`) or a reboot. A daemon stop, crash or restart does not clear
    it: the unit sets `RuntimeDirectoryPreserve=yes`, so systemd keeps `/run/soos` and the
    latch across restarts (pinned by `test_pphy02_runtime_directory_survives_a_daemon_restart`).
+   With `[lost_mode] auto_arm_after_hours` set, this step also evaluates the opt-in dead-man
+   rule (GitHub #570): an expired window arms the latch here, and a presence unlock restarts
+   the countdown.
 2. Enrollment probe (GitHub #325): while the biometric store holds no template file (a bounded
    listing of `/var/lib/soos/biometrics`, at most 4096 entries, nothing opened or decrypted),
    the tick ends as `not_enrolled` before any D-Bus traffic (no connection, no snapshot) and

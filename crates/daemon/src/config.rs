@@ -356,6 +356,16 @@ impl Default for AuthConfig {
     }
 }
 
+/// `[lost_mode]` table (security review 2026-11-10, PPHY-02 / GitHub #570, batch 9 / #486;
+/// ADR 2026-12-11 "Opt-In Dead-Man Rule Arms Lost Mode").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LostModeConfig {
+    /// `auto_arm_after_hours` as a duration: the daemon arms the lost-mode latch by itself
+    /// once this long has passed on the boot clock without a successful owner
+    /// authentication. `None` (the default, or `0`) disables the rule.
+    pub auto_arm_after: Option<Duration>,
+}
+
 /// Global daemon configuration.
 #[derive(Debug, Clone)]
 pub struct DaemonConfig {
@@ -373,6 +383,8 @@ pub struct DaemonConfig {
     pub presence: PresenceConfig,
     /// Face policy for privilege-granting PAM services (`[auth]`, GitHub #486/#512).
     pub auth: AuthConfig,
+    /// Opt-in dead-man rule of lost mode (`[lost_mode]`, GitHub #570; off by default).
+    pub lost_mode: LostModeConfig,
     /// Logging filter directive (e.g. "info", "debug").
     pub log_level: String,
     /// Non-fatal problems found while loading the file (GitHub #315), for example an unknown
@@ -392,6 +404,7 @@ impl Default for DaemonConfig {
             peer_limits: PeerLimitsConfig::default(),
             presence: PresenceConfig::default(),
             auth: AuthConfig::default(),
+            lost_mode: LostModeConfig::default(),
             log_level: "info".to_string(),
             warnings: Vec::new(),
         }
@@ -420,11 +433,13 @@ const KNOWN_DAEMON_KEYS: &[(&str, &[&str])] = &[
             "peer_limits",
             "presence",
             "auth",
+            "lost_mode",
             "camera",
             "log_level",
         ],
     ),
     ("auth", &["elevation"]),
+    ("lost_mode", &["auto_arm_after_hours"]),
     (
         "presence",
         &["enabled", "scan_interval_ms", "lock_grace_ms"],
@@ -567,6 +582,8 @@ struct DaemonConfigFile {
     presence: Option<PresenceConfigFile>,
     #[serde(default)]
     auth: Option<AuthConfigFile>,
+    #[serde(default)]
+    lost_mode: Option<LostModeConfigFile>,
     /// `[camera]` (only `[camera.ir_emitter]` is read, other keys are ignored with a warning),
     /// parsed by
     /// `soos_camera_v4l::ir_emitter_config::parse_camera_table`.
@@ -583,6 +600,39 @@ struct AuthConfigFile {
     /// config error at load time (never a silent default and never a silent fail-closed
     /// surprise), parsed by [`parse_elevation_policy`].
     elevation: Option<String>,
+}
+
+/// `[lost_mode]` table (GitHub #570): the opt-in dead-man rule.
+#[derive(Debug, Deserialize)]
+struct LostModeConfigFile {
+    /// Hours, `0` (off) or `MIN_AUTO_ARM_AFTER_HOURS..=MAX_AUTO_ARM_AFTER_HOURS`; read as a
+    /// raw TOML value so that every invalid shape is reported by [`parse_auto_arm_after`]
+    /// with the key name.
+    auto_arm_after_hours: Option<toml::Value>,
+}
+
+/// Parses `[lost_mode] auto_arm_after_hours`: `Ok(None)` for `0`, `Ok(Some(_))` for a value
+/// in range, `Err` naming the key (never the value) for anything else.
+fn parse_auto_arm_after(raw: &toml::Value) -> Result<Option<Duration>, DaemonError> {
+    use crate::dead_man::{MAX_AUTO_ARM_AFTER_HOURS, MIN_AUTO_ARM_AFTER_HOURS};
+
+    let invalid = || {
+        DaemonError::Config(format!(
+            "[lost_mode] auto_arm_after_hours must be 0 (off) or an integer from \
+             {MIN_AUTO_ARM_AFTER_HOURS} to {MAX_AUTO_ARM_AFTER_HOURS}"
+        ))
+    };
+    let hours = raw.as_integer().ok_or_else(invalid)?;
+    if hours == 0 {
+        return Ok(None);
+    }
+    let hours = u32::try_from(hours).map_err(|_| invalid())?;
+    if !(MIN_AUTO_ARM_AFTER_HOURS..=MAX_AUTO_ARM_AFTER_HOURS).contains(&hours) {
+        return Err(invalid());
+    }
+    Ok(Some(Duration::from_secs(
+        u64::from(hours).saturating_mul(3600),
+    )))
 }
 
 /// Parses `[auth] elevation`. `None` on an unrecognized value: the caller turns that into
@@ -1158,6 +1208,12 @@ impl DaemonConfig {
                         ))
                     }
                 }
+            }
+        }
+
+        if let Some(lost_mode) = file.lost_mode {
+            if let Some(raw) = lost_mode.auto_arm_after_hours {
+                config.lost_mode.auto_arm_after = parse_auto_arm_after(&raw)?;
             }
         }
 
