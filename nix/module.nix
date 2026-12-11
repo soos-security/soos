@@ -132,6 +132,28 @@ in
           `services.soos.enable`.
         '';
       };
+
+      # Stable root-owned lock-screen paths (GitHub #743, spec
+      # AI/architect_spec_intruder_alarm.md section 1a.4).
+      lockScreenPrograms = lib.mkOption {
+        type = lib.types.attrsOf lib.types.path;
+        default = { };
+        example = lib.literalExpression ''{ quickshell = "''${myQuickshell}/bin/.quickshell-wrapped"; }'';
+        description = ''
+          Lock-screen executables exposed at the stable root-owned path
+          /etc/soos/lock-screen/<name> (a symbolic link into the store, updated
+          by every rebuild). List that path in `lock_screen_programs` of
+          remote.toml; soos-remote re-resolves it every 10 s, so an upgrade
+          needs no restart. Names: [a-z0-9][a-z0-9-]{0,31}.
+
+          The target should be a store path (for example
+          `"''${pkg}/bin/.quickshell-wrapped"`). A plain string outside the
+          store is linked as is, not copied, and its ownership is not checked
+          by this module. The kill switch /etc/soos/disabled is never managed
+          by this option. Like every option here it is gated on
+          `services.soos.enable`, not on `remote.enable`.
+        '';
+      };
     };
   };
 
@@ -140,9 +162,24 @@ in
 
     environment.systemPackages = [ cfg.package ];
 
-    environment.etc."soos/daemon.toml" = lib.mkIf (cfg.settings != { }) {
-      source = daemonToml;
-    };
+    # One environment.etc definition: the daemon configuration and the stable
+    # lock-screen symbolic links (source only, so each entry stays a root-owned
+    # symlink into the store whose canonical path is what journald reports).
+    environment.etc = lib.mkMerge [
+      {
+        "soos/daemon.toml" = lib.mkIf (cfg.settings != { }) {
+          source = daemonToml;
+        };
+      }
+      (lib.mapAttrs' (
+        name: path: lib.nameValuePair "soos/lock-screen/${name}" { source = path; }
+      ) cfg.remote.lockScreenPrograms)
+    ];
+
+    assertions = lib.mapAttrsToList (name: _: {
+      assertion = builtins.match "[a-z0-9][a-z0-9-]{0,31}" name != null;
+      message = "services.soos.remote.lockScreenPrograms: the name `${name}` must match [a-z0-9][a-z0-9-]{0,31}.";
+    }) cfg.remote.lockScreenPrograms;
 
     # Per-user companion (GitHub #339): same sandbox as
     # packaging/soos-remote.service, binary from this package instead of
