@@ -78,6 +78,7 @@ async fn consensus(
         inference: gate,
         thresholds,
         clock,
+        boot_clock: soos_daemon::pipeline::current_boot_nanos,
         priority,
         uid: 1000,
     };

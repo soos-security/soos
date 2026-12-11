@@ -672,10 +672,12 @@ struct EvidenceConfigFile {
     daily_cap_total: Option<u32>,
 }
 
+/// `[pipeline.thresholds]`: the shared parser of `soos-policy`, also applied by `soos-enroll`
+/// (GitHub #525), so the daemon and the CLI read the section the same way.
 #[derive(Debug, Deserialize)]
+#[serde(transparent)]
 struct ThresholdConfigFile {
-    match_threshold: Option<f32>,
-    pad_threshold: Option<f32>,
+    keys: soos_policy::ThresholdConfigFile,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1023,16 +1025,12 @@ impl DaemonConfig {
             }
 
             if let Some(th) = pipe.thresholds {
-                let current_match = config.pipeline.thresholds.match_threshold();
-                let current_pad = config.pipeline.thresholds.pad_threshold();
-                let match_thresh = th.match_threshold.unwrap_or(current_match);
-                let pad_thresh = th.pad_threshold.unwrap_or(current_pad);
                 // Operator-editable thresholds are validated and floored (GitHub #170,
                 // PAD-04): `pad_threshold = 0` would otherwise disable anti-spoofing silently.
-                let validated = soos_policy::ThresholdConfig::builder()
-                    .match_threshold(match_thresh)
-                    .pad_threshold(pad_thresh)
-                    .build_with_security_floor()
+                // The merge and the floor are those `soos-enroll` applies (GitHub #525).
+                let validated = th
+                    .keys
+                    .apply_with_security_floor(config.pipeline.thresholds)
                     .map_err(|e| {
                         DaemonError::Config(format!("Invalid [pipeline.thresholds]: {e}"))
                     })?;

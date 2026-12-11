@@ -458,20 +458,51 @@ fn test_pss11_install_stages_the_system_sender_and_uninstall_removes_it() {
 
 /// PSS11: the scripts never enable an instance on their own; uninstall.sh disables every
 /// enabled instance (live install) before removing the units; the RPM `%files` lists the
-/// three files; the dry run of uninstall.sh exits before any removal.
+/// three files; the dry run of uninstall.sh exits before any removal. Amended by the owner
+/// decision of 2026-12-10 on #606 (Q1): the only `systemctl` call install.sh makes on the
+/// sender is a bounded `try-restart` of an already enabled `soos-push-sender@<digits>`
+/// instance (it never enables, starts, stops or disables one, and only `${instance}`, the
+/// digit-filtered name, is ever substituted into an instance name).
 #[test]
 fn test_pss11_scripts_and_packages_statically() {
     let install = strip_shell_comments(&read("scripts/install.sh"));
     for line in install.lines() {
-        assert!(
-            !(line.contains("systemctl") && line.contains("soos-push-sender")),
-            "install.sh never runs systemctl on the push sender (it installs the templates only): {line}"
-        );
-        assert!(
-            !line.contains("soos-push-sender@$") && !line.contains("soos-push-sender@${"),
-            "install.sh never names an instance: {line}"
-        );
+        // A printed hint (the manual command after a failed restart) runs nothing.
+        let message = ["info ", "warn ", "error ", "success "]
+            .iter()
+            .any(|f| line.trim_start().starts_with(f));
+        if !message && line.contains("systemctl") && line.contains("soos-push-sender") {
+            assert!(
+                line.contains("timeout ")
+                    && line
+                        .contains("systemctl try-restart \"soos-push-sender@${instance}.service\""),
+                "install.sh only try-restarts a sender instance, bounded: {line}"
+            );
+            for verb in [" enable", " start ", " stop", " disable", " restart "] {
+                assert!(
+                    !line.contains(&format!("systemctl{verb}")),
+                    "install.sh never runs systemctl{verb} on the sender: {line}"
+                );
+            }
+        }
+        if line.contains("soos-push-sender@$") {
+            assert!(
+                line.contains("soos-push-sender@${instance}."),
+                "install.sh names only digit-filtered instances: {line}"
+            );
+        }
     }
+    let filter = pos(
+        &install,
+        "[[ \"${instance}\" =~ ^[0-9]+$ ]] || continue",
+        "install.sh digit-only instance filter",
+    );
+    let first_use = pos(
+        &install,
+        "soos-push-sender@${instance}.",
+        "install.sh instance use",
+    );
+    assert!(filter < first_use, "the filter precedes every instance use");
     let uninstall = strip_shell_comments(&read("scripts/uninstall.sh"));
     let disable = pos(
         &uninstall,

@@ -176,6 +176,11 @@ fn run() -> Result<(), EnrollmentCliError> {
                 println!("Embedding dimension:  {}", summary.embedding_dim);
                 println!("Model ID:             {}", summary.model_id);
                 println!("Model Version:        {}", summary.model_version);
+                // GitHub #525: the thresholds soos-daemon applies, and where they come from.
+                let (matching, liveness) = (summary.match_threshold, summary.pad_threshold);
+                println!("Match threshold:      {matching:.4}");
+                println!("PAD threshold:        {liveness:.4}");
+                println!("Threshold source:     {}", summary.threshold_source);
                 if summary.already_enrolled {
                     println!(
                         "[WARN] UID {} is already enrolled: saving REPLACES the existing template.",
@@ -214,6 +219,7 @@ fn run() -> Result<(), EnrollmentCliError> {
             );
             println!("Face Count:          {}", report.face_count);
             println!("PAD Anti-Spoof:      {}", report.pad_status());
+            println!("Threshold source:    {}", report.threshold_source);
             println!("----------------------------------------------------");
             println!("Latency Breakdown:");
             println!("  Camera Capture:    {:.2} ms", report.latency.capture_ms);

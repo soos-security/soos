@@ -12,7 +12,7 @@ When an authentication request arrives, consumer vision pipelines query `latest_
 
 ## Architectural Principles
 
-1. **Daemon Exclusive Ownership**: Only `soos-daemon` opens `/dev/video*`. The PAM module (`pam_soos.so`) never links this crate or accesses video devices.
+1. **Daemon Ownership Among soos Components**: Of the soos binaries, only `soos-daemon` opens `/dev/video*` while it runs (`soos-enroll` and the GUI direct mode only while it is stopped). The PAM module (`pam_soos.so`) never links this crate or accesses video devices. The daemon holds the device exclusively only while it streams; the operating system still lets other seat users (`uaccess` ACL) and `video` group members open it, for example during auto-standby. A resume from auto-standby refused with `EBUSY` is logged as such (`device_busy_warning`, GitHub #565, `Docs/DAEMON.md` §6.3).
 2. **Persistent Hardware Addressing (Criterion C4)**: Defaults to `/dev/v4l/by-id/...` stable paths, avoiding numerical device index races (`/dev/video0`) upon system restart.
 3. **Lock-Free RAM Snapshotting (Criterion C2)**: Background capture publishes frames using `arc_swap::ArcSwapOption`, guaranteeing < 5ms p95 retrieval latency.
 4. **Auto-Exposure Warmup Discard (Criterion C5)**: Discards the first 15–30 frames (default 20) during startup to let sensor auto-exposure and white balance stabilize before advertising `is_ready() == true`.
@@ -167,6 +167,30 @@ by-id aliases (dangling aliases skipped); tests inject a hermetic `CameraEnumera
   buffer before calling `next()` again, so no buffer is queued twice and the device is not
   reopened. Only a timeout spends the stall budget: `EINTR` (in `next()`, `wait_ready` or the
   resync) never counts toward `Starved` (GitHub #285).
+- **Driver capture time and sequence (GitHub #503).** `V4lCaptureSource::next_buffer` copies the
+  driver timestamp and `sequence` of every dequeued buffer into `BufferMeta` (`timestamp_ns`,
+  `sequence`). The timestamp is trusted only when `V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC` is set
+  (`buffer_timestamp_ns` over the signed `timeval` fields, `timestamp_is_monotonic`,
+  `driver_timestamp_ns`; a zero, negative, out-of-range or overflowing
+  stamp is untrusted). A published frame's `timestamp_mono_ns` is `frame_timestamp_ns`: the
+  trusted driver stamp clamped between the stream set-up (read at loop entry, so the #331 bound
+  below still holds) and the publication clock, or the publication clock when there is no trusted
+  stamp. A frame therefore never looks fresher than its capture, so the daemon's 150 ms freshness
+  rule (`is_frame_fresh`) and the presence `not_before_ns` bound measure the age of the image, not
+  of the copy. A buffer at least `stale_buffer_age_ns(fps)` old (4 frame intervals, at least
+  `MIN_STALE_BUFFER_AGE` = 250 ms) is the backlog drained after a capture-thread stall and is not
+  published; it is not a rejection and does not consume a frame `sequence`. After
+  `MAX_CONSECUTIVE_STALE_BUFFERS` (30) stale buffers in a row (a backlog holds at most the 4 MMAP
+  buffers), the driver clock is distrusted (one warning) and the publication stamp is used, so a
+  driver with a mislabelled clock is not silenced. The trust is recoverable: while distrusted,
+  every buffer is published with the publication stamp, and `MIN_CONSECUTIVE_FRESH_BUFFERS` (8,
+  twice the MMAP buffers, so a drained backlog cannot complete it) fresh driver stamps in a row
+  restore it (one info line); a stale or missing stamp restarts that run. The state machine is
+  the pure `DriverClockTrust::classify` (`BufferStamp`, `DriverClockEvent`). A jump in the
+  driver sequence (`driver_sequence_jumped`: frames dropped while every buffer was full) publishes
+  the next valid fresh buffer past the `idle_fps` throttle, so it replaces any backlog frame
+  already published; at most one such forced publication happens per throttle interval, so a
+  driver that skips on every buffer cannot defeat the throttle. `Frame::sequence` stays the per-stream publication counter.
 - **Deep-greyscale buffers (GitHub #195).** A driver-returned `Y8I`/`Y10`/`Y12`/`Y16` format is
   validated by `validate_deep_grey_format` (2 bytes per pixel, wire stride kept) and every buffer by
   `validate_deep_grey_buffer`, which applies the same error-flag, `bytesused` and short-buffer

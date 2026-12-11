@@ -1,9 +1,9 @@
 //! Production V4L2 MMAP camera manager implementation.
 
 use crate::capture::{
-    apply_frame_rate, dqbuf_poll_timeout, run_capture_loop, validate_deep_grey_format,
-    validate_negotiated_format, BufferMeta, CaptureSource, StreamExit, StreamSettings,
-    StreamTargets,
+    apply_frame_rate, buffer_timestamp_ns, dqbuf_poll_timeout, run_capture_loop,
+    validate_deep_grey_format, validate_negotiated_format, BufferMeta, CaptureSource, StreamExit,
+    StreamSettings, StreamTargets,
 };
 use crate::config::CameraConfig;
 use crate::deep_grey::{delivered_formats, select_wire_format, DeepGreyFormat};
@@ -499,6 +499,58 @@ enum SupervisorAction {
     Suspend,
 }
 
+/// Whether the supervisor is resuming the device after an idle auto-standby (GitHub #565).
+///
+/// The context starts when activity wakes the supervisor from standby and lasts until the
+/// device streams again, so every `EBUSY` retry of that resume is reported as such.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct StandbyResume {
+    pending: bool,
+}
+
+impl StandbyResume {
+    /// Activity woke the supervisor from auto-standby.
+    fn entered(&mut self) {
+        self.pending = true;
+    }
+
+    /// The device published a frame or the stream ended cleanly: the resume is over.
+    fn streamed(&mut self) {
+        self.pending = false;
+    }
+
+    /// `true` when `err` is a busy device met while resuming from auto-standby.
+    fn busy_after_standby(&self, err: &CameraError) -> bool {
+        self.pending && err.is_device_busy()
+    }
+}
+
+/// Journal line for a camera open refused with `EBUSY` (GitHub #565, owner decision Q4 a).
+///
+/// The daemon holds the device exclusively only while it streams: during auto-standby another
+/// seat user (systemd `uaccess` ACL) or a member of the `video` group may open it. The line is
+/// written to the journal only, names no holder and never scans `/proc`.
+fn device_busy_warning(path: &Path, resuming_from_standby: bool, backoff: Duration) -> String {
+    if resuming_from_standby {
+        format!(
+            "Camera '{}' could not be resumed from auto-standby: another process holds the \
+             device (EBUSY); another local user with seat access or a member of the 'video' \
+             group may keep it open; face authentication, presence unlock and evidence capture \
+             fail closed until it is released (password authentication is unaffected). Backing \
+             off for {:?}",
+            path.display(),
+            backoff
+        )
+    } else {
+        format!(
+            "Camera '{}' is held by another process (EBUSY); face authentication fails closed \
+             until it is released. Backing off for {:?}",
+            path.display(),
+            backoff
+        )
+    }
+}
+
 /// Capture thread entry point: runs the supervisor loop inside `catch_unwind`.
 ///
 /// Under `panic = "unwind"` a panic in the capture thread would otherwise end the thread
@@ -536,6 +588,7 @@ fn supervise<B: CaptureBackend>(
     let mut current_backoff = config.min_backoff;
     // Pinned at the first accepted open, for the supervisor lifetime (GitHub #491).
     let mut identity: Option<NodeIdentity> = None;
+    let mut resume = StandbyResume::default();
 
     while shared.running.load(Ordering::Acquire) {
         match open_and_stream(backend, &active, shared, &mut identity) {
@@ -544,6 +597,7 @@ fn supervise<B: CaptureBackend>(
                 break;
             }
             Ok(SupervisorAction::Suspend) => {
+                resume.streamed();
                 shared.withdraw_frames();
                 shared.set_health(CameraHealth::Standby);
                 shared.status.set(CameraStatus::Suspended);
@@ -565,6 +619,7 @@ fn supervise<B: CaptureBackend>(
                         );
                         shared.set_health(CameraHealth::Starting);
                         shared.status.set(CameraStatus::Starting);
+                        resume.entered();
                         break;
                     }
                     thread::sleep(Duration::from_millis(50));
@@ -575,6 +630,7 @@ fn supervise<B: CaptureBackend>(
                 // count restarts instead of accumulating across healthy sessions.
                 if shared.latest_frame.load().is_some() {
                     shared.status.set(CameraStatus::Starting);
+                    resume.streamed();
                 }
                 shared.withdraw_frames();
                 shared.set_health(CameraHealth::Recovering);
@@ -582,10 +638,12 @@ fn supervise<B: CaptureBackend>(
 
                 if err.is_device_busy() {
                     warn!(
-                        "Camera '{}' is held by another process (EBUSY); the root daemon must be \
-                         the only owner of the device. Backing off for {:?}",
-                        active.device_path.display(),
-                        current_backoff
+                        "{}",
+                        device_busy_warning(
+                            &active.device_path,
+                            resume.busy_after_standby(&err),
+                            current_backoff
+                        )
                     );
                 } else {
                     warn!(
@@ -1185,11 +1243,24 @@ impl CaptureSource for V4lCaptureSource<'_> {
 
     fn next_buffer(&mut self) -> std::io::Result<(&[u8], BufferMeta)> {
         let (buf, meta) = CaptureStream::next(&mut self.stream)?;
+        // GitHub #503: keep the driver capture time (trusted only on CLOCK_MONOTONIC) and the
+        // driver sequence. A negative `timeval` field is invalid and leaves the stamp untrusted.
+        #[allow(
+            clippy::useless_conversion,
+            reason = "time_t is i32 on 32-bit targets and i64 on 64-bit targets"
+        )]
+        let timestamp_ns = buffer_timestamp_ns(
+            meta.flags.bits(),
+            i64::from(meta.timestamp.sec),
+            i64::from(meta.timestamp.usec),
+        );
         Ok((
             buf,
             BufferMeta {
                 bytesused: meta.bytesused,
                 error_flag: meta.flags.contains(v4l::buffer::Flags::ERROR),
+                timestamp_ns,
+                sequence: meta.sequence,
             },
         ))
     }
@@ -1265,6 +1336,65 @@ mod tests {
             settle_stream_teardown(path, Err(CameraError::Starved), Ok(())),
             Err(CameraError::Starved)
         ));
+    }
+
+    /// COW5 (GitHub #565): a resume from auto-standby refused with `EBUSY` names the standby,
+    /// the possible foreign holders and the fail-closed consequence, in the journal only.
+    #[test]
+    fn test_cow_busy_resume_from_standby_warning_names_foreign_holders() {
+        let path = Path::new("/dev/v4l/by-id/usb-test-video-index0");
+        let line = device_busy_warning(path, true, Duration::from_millis(400));
+        for needle in [
+            "/dev/v4l/by-id/usb-test-video-index0",
+            "auto-standby",
+            "EBUSY",
+            "another local user",
+            "'video' group",
+            "fail closed",
+            "400ms",
+        ] {
+            assert!(line.contains(needle), "missing {needle:?} in {line:?}");
+        }
+    }
+
+    /// COW6 (GitHub #565): any other `EBUSY` keeps a plain line, and neither line claims the
+    /// daemon is the only possible owner nor reports a `/proc` holder scan.
+    #[test]
+    fn test_cow_busy_warning_outside_resume_stays_plain_and_scan_free() {
+        let path = Path::new("/dev/video0");
+        let plain = device_busy_warning(path, false, Duration::from_millis(100));
+        assert!(
+            plain.contains("/dev/video0") && plain.contains("EBUSY"),
+            "{plain:?}"
+        );
+        assert!(!plain.contains("auto-standby"), "{plain:?}");
+        let resumed = device_busy_warning(path, true, Duration::from_millis(100));
+        for line in [&plain, &resumed] {
+            assert!(!line.contains("only owner"), "{line:?}");
+            assert!(!line.contains("/proc"), "{line:?}");
+        }
+    }
+
+    /// COW7 (GitHub #565): the resume context lasts until the device streams again, so every
+    /// `EBUSY` retry after a standby keeps the explicit warning, and a stream clears it.
+    #[test]
+    fn test_cow_resume_context_lasts_until_a_frame_is_published() {
+        let busy = CameraError::Simulated {
+            code: libc::EBUSY,
+            message: "busy".into(),
+        };
+        let other = CameraError::Starved;
+        let mut resume = StandbyResume::default();
+        assert!(!resume.busy_after_standby(&busy));
+        resume.entered();
+        assert!(resume.busy_after_standby(&busy));
+        assert!(
+            resume.busy_after_standby(&busy),
+            "a retry keeps the context"
+        );
+        assert!(!resume.busy_after_standby(&other), "not a busy device");
+        resume.streamed();
+        assert!(!resume.busy_after_standby(&busy));
     }
 }
 

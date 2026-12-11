@@ -990,6 +990,7 @@ impl Harness {
         for rel in [
             SETUP,
             DEPS,
+            "scripts/pam_stack_probe.sh",
             "scripts/provision_master_key.sh",
             "packaging/soos-daemon.service",
             "packaging/soos-remote.service",
@@ -1420,8 +1421,10 @@ fn test_sdp8_missing_base_command_refused_in_preflight() {
 #[test]
 fn test_sdp9_user_file_backed_up_and_replaced() {
     let h = Harness::new("b4");
+    // Both values are outside the grammar setup carries over (GitHub #597 SRD10: a space in
+    // the subject, an interval below 250), so they stay dropped and named.
     let mine = format!(
-        "# my own file\nallowed_logins = [\"{USER_LOGIN}\"]\nrp_id = \"{RP_ID}\"\nallow_funnel = false\nvapid_subject = \"{SENTINEL}\"\npoll_interval_ms = 500\n"
+        "# my own file\nallowed_logins = [\"{USER_LOGIN}\"]\nrp_id = \"{RP_ID}\"\nallow_funnel = false\nvapid_subject = \"{SENTINEL} x\"\npoll_interval_ms = 50\n"
     );
     h.user_file(&mine);
     let out = h.run_companion(&[]);
@@ -2789,7 +2792,7 @@ fn test_srd6_hardening_keys_carried_over_and_allowed_hosts_pinned() {
          battery_status = false\n\
          lock_screen_programs = [ \"/usr/bin/swaylock\", \"/opt/locker/bin/lock\" ]\n\
          credentials_path = \"/srv/soos-passkeys/remote-passkeys.json\"\n\
-         vapid_subject = \"{SENTINEL}\"\n"
+         vapid_subject = \"{SENTINEL} x\"\n"
     ));
     let out = h.run_companion(&[]);
     let t = text(&out);
@@ -3080,6 +3083,140 @@ fn test_srd_ia4_alarm_values_outside_the_grammar_are_dropped() {
             .unwrap()
             .contains("intruder_alarm"),
         "a fresh render never names the alarm"
+    );
+}
+
+/// The keys named by the "not carried over" note of the config plan line.
+fn dropped_names(line: &str) -> Vec<String> {
+    line.split("not carried over (names only, see the backup): ")
+        .nth(1)
+        .and_then(|rest| rest.split(';').next())
+        .map(|list| list.split(", ").map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+/// SRD10 (GitHub #597 RCFG-02, owner decision Q3 a): `vapid_subject` and `poll_interval_ms` of
+/// a rewritten file are carried over after strict validation, after the other carried keys;
+/// the render equals `tests/fixtures/setup/remote_carried_push.toml` (which `soos-remote`
+/// parses), stays managed on the next run, and no value is printed. A value outside the
+/// grammar (a subject that is not `mailto:<local>@<domain>` or `https://<host>[/<path>]`
+/// without space or quote, an interval outside 250 to 10000 or not a bare integer) is dropped
+/// and named; setup never adds either key.
+#[test]
+fn test_srd10_vapid_subject_and_poll_interval_carried_over() {
+    let h = Harness::new("srd10");
+    h.user_file(&format!(
+        "allowed_logins = [\"{USER_LOGIN}\"]\nrp_id = \"{RP_ID}\"\n\
+         poll_interval_ms = 500   # slower polling\n\
+         vapid_subject = 'mailto:owner@example.org'\n"
+    ));
+    let out = h.run_companion(&[]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    let written = fs::read_to_string(h.remote_toml()).unwrap();
+    assert_eq!(
+        written,
+        managed_carried(
+            SRD_DEFAULT,
+            "vapid_subject = \"mailto:owner@example.org\"\npoll_interval_ms = 500\n"
+        )
+    );
+    assert_eq!(
+        written.replace(&format!("\"{LOGIN}\""), "\"owner.login@example.com\""),
+        read_repo("tests/fixtures/setup/remote_carried_push.toml"),
+        "the carried render equals the fixture soos-remote parses"
+    );
+    let line = config_plan_line(&t);
+    assert!(
+        line.contains("carried over: vapid_subject, poll_interval_ms"),
+        "{line}"
+    );
+    assert!(dropped_names(&line).is_empty(), "nothing dropped: {line}");
+    assert!(
+        !t.contains("owner@example.org") && !t.contains("slower polling") && !line.contains("500"),
+        "no value printed: {t}"
+    );
+
+    let before = h.snapshot();
+    let out = h.run(&["--yes"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(
+        text(&out).contains("[PLAN] companion config: already done"),
+        "the carried keys keep the file managed: {}",
+        text(&out)
+    );
+    assert_eq!(before, h.snapshot());
+
+    // Edge values are carried; values outside the grammar are dropped and named.
+    for (tag, key, value, carried) in [
+        ("srd10min", "poll_interval_ms", "250", Some("250")),
+        ("srd10max", "poll_interval_ms", "10000", Some("10000")),
+        ("srd10low", "poll_interval_ms", "249", None),
+        ("srd10high", "poll_interval_ms", "10001", None),
+        ("srd10zero", "poll_interval_ms", "0500", None),
+        ("srd10str", "poll_interval_ms", "\"500\"", None),
+        ("srd10neg", "poll_interval_ms", "-500", None),
+        (
+            "srd10https",
+            "vapid_subject",
+            "\"https://push.example.org/contact\"",
+            Some("\"https://push.example.org/contact\""),
+        ),
+        ("srd10http", "vapid_subject", "\"http://example.org\"", None),
+        ("srd10nomail", "vapid_subject", "\"mailto:owner\"", None),
+        (
+            "srd10space",
+            "vapid_subject",
+            "\"mailto:a b@example.org\"",
+            None,
+        ),
+        (
+            "srd10quote",
+            "vapid_subject",
+            "\"mailto:a\\\"b@example.org\"",
+            None,
+        ),
+        ("srd10bare", "vapid_subject", "\"example.org\"", None),
+        ("srd10empty", "vapid_subject", "\"\"", None),
+        (
+            "srd10query",
+            "vapid_subject",
+            "\"https://example.org/?q\"",
+            None,
+        ),
+    ] {
+        let h = Harness::new(tag);
+        h.user_file(&format!(
+            "allowed_logins = [\"{USER_LOGIN}\"]\nrp_id = \"{RP_ID}\"\n{key} = {value}\n"
+        ));
+        let out = h.run_companion(&[]);
+        let t = text(&out);
+        assert_eq!(code(&out), 0, "{tag}: {t}");
+        let expected = match carried {
+            Some(v) => managed_carried(SRD_DEFAULT, &format!("{key} = {v}\n")),
+            None => managed(LOGIN, SRD_DEFAULT, &[]),
+        };
+        assert_eq!(
+            fs::read_to_string(h.remote_toml()).unwrap(),
+            expected,
+            "{tag}"
+        );
+        let dropped = dropped_names(&config_plan_line(&t));
+        assert_eq!(
+            dropped.iter().any(|k| k == key),
+            carried.is_none(),
+            "{tag}: {t}"
+        );
+    }
+
+    // Absent stays absent: a fresh render never names either key.
+    let h = Harness::new("srd10fresh");
+    let out = h.run_companion(&[]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let written = fs::read_to_string(h.remote_toml()).unwrap();
+    assert!(
+        !written.contains("vapid_subject") && !written.contains("poll_interval_ms"),
+        "{written}"
     );
 }
 

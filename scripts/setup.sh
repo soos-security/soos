@@ -48,7 +48,9 @@
 # The phone companion (GitHub #400, PR 2 of #362; ADR 2026-10-15 "Setup User Phase:
 # Phone Companion Profile With Default-On Features") runs after the root half, as the
 # session owner, only when setup was started as that user. This version never
-# activates PAM and never changes the Tailscale configuration (later PRs of #362).
+# activates PAM and never changes the Tailscale configuration (later PRs of #362). It
+# only reports, read-only, whether the family's PAM stack already calls pam_soos.so
+# (scripts/pam_stack_probe.sh, GitHub #623).
 # =============================================================================
 
 set -euo pipefail
@@ -60,6 +62,8 @@ readonly MAX_STATE_BYTES=4096
 readonly READY_TIMEOUT_S=30
 readonly CAMERA_TIMEOUT_S=15
 readonly LOGINCTL_TIMEOUT_S=5
+# Bound of the read-only PAM stack probe (scripts/pam_stack_probe.sh, GitHub #623).
+readonly PAM_PROBE_TIMEOUT_S=5
 readonly MAX_USER_LEN=32
 readonly QUERY_TIMEOUT_S=10
 # Bound of every systemctl enable|disable|stop of the push sender socket
@@ -141,10 +145,19 @@ declare -rA FEATURE_QUESTION=(
 # never turns the alarm on; `intruder_alarm = true` is written only while ring and password
 # alerts resolve on (intruder_alarm_prereqs_on), soos-remote refusing it otherwise (exit 78).
 readonly CARRIED_KEYS=(allowed_hosts push_previews battery_status lock_screen_programs credentials_path intruder_alarm intruder_alarm_threshold)
+# Owner settings without a security effect, the push contact and the polling interval (GitHub
+# #597 RCFG-02, owner decision Q3): carried the same way, after CARRIED_KEYS; setup never adds
+# them. ALL_CARRIED_KEYS is the render order.
+readonly CARRIED_SETTING_KEYS=(vapid_subject poll_interval_ms)
+readonly ALL_CARRIED_KEYS=("${CARRIED_KEYS[@]}" "${CARRIED_SETTING_KEYS[@]}")
 # soos-remote bounds of the carried values (crates/remote/src/lib.rs MAX_LOCK_SCREEN_PROGRAMS,
-# MAX_CREDENTIALS_PATH_LEN; crates/remote/src/config.rs MAX_LOCK_SCREEN_PROGRAM_LEN).
+# MAX_CREDENTIALS_PATH_LEN, MAX_VAPID_SUBJECT_LEN, MIN_POLL_INTERVAL_MS, MAX_POLL_INTERVAL_MS;
+# crates/remote/src/config.rs MAX_LOCK_SCREEN_PROGRAM_LEN).
 readonly MAX_CARRIED_PROGRAMS=4
 readonly MAX_CARRIED_PATH_LEN=4096
+readonly MAX_CARRIED_SUBJECT_LEN=256
+readonly MIN_CARRIED_POLL_MS=250
+readonly MAX_CARRIED_POLL_MS=10000
 # A remote.toml that setup did not write is saved as <config dir>/remote.toml.bak-<UTC>
 # (suffixes -1..-9 when the name exists) before setup writes its own (owner decision of
 # 2026-10-23; spec AI/architect_spec_one_command_setup.md section 6).
@@ -201,6 +214,7 @@ detected() { printf '[DETECT] %s\n' "$*"; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKSPACE_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+PAM_PROBE="${SCRIPT_DIR}/pam_stack_probe.sh"
 SCRIPT_PATH="${SCRIPT_DIR}/$(basename "${BASH_SOURCE[0]}")"
 
 ASSUME_YES=false
@@ -236,7 +250,8 @@ Installs soos from this checkout in one command: build dependencies, verified Ru
 toolchain, release build, system install (scripts/install.sh --start), socket access
 for the user, presence auto-unlock state, daemon health and camera check, and face
 enrollment when run from a local seat. Re-running it is safe: finished phases are
-reported as "already done". PAM is not activated by this version.
+reported as "already done". Setup never activates PAM: it only reports whether
+the PAM stack of the distribution already calls pam_soos.so.
 
 Options:
   -y, --yes                Non-interactive: do not ask for confirmation (required
@@ -973,15 +988,21 @@ session_is_local() {
 }
 
 # Local-seat verdict (fail safe: any doubt means "not local"). The user half may
-# fall back to the user's graphical session ONLY when logind does not know the
-# shell's own session (a terminal started by the user service manager). A positive
-# answer (Remote=yes, or no seat; e.g. an operator over SSH running `su - alice`
-# while Alice sits at the desk) is final: remote. A root start never falls back
-# (a root shell over SSH must not borrow the desk session).
+# fall back to the operator's own graphical session (`id -un`, never the --user
+# target's) ONLY when logind does not know the shell's own session (a terminal
+# started by the user service manager) AND the run is attended (a terminal on
+# stdin, so soos-enroll asks [y/N] before it saves a face). An unattended run
+# (--yes without a terminal) never borrows the desk session: it prints the
+# enrollment command instead (GitHub #624). A positive answer (Remote=yes, or no
+# seat; e.g. an operator over SSH running `su - alice` while Alice sits at the
+# desk) is final: remote. A root start never falls back (a root shell over SSH
+# must not borrow the desk session).
 LOCAL_SEAT=false
+SEAT_NOTE=""
 detect_local_seat() {
-    local allow_display="$1" session="self" display="" line
+    local allow_display="$1" session="self" display="" line operator=""
     LOCAL_SEAT=false
+    SEAT_NOTE=""
     if [[ -n "${SSH_CONNECTION:-}" || -n "${SSH_CLIENT:-}" || -n "${SSH_TTY:-}" ]]; then
         return 0
     fi
@@ -994,8 +1015,14 @@ detect_local_seat() {
         return 0
     fi
     # Positively remote or seatless: final. Only an unknown own session may fall back.
-    [[ "${verdict}" -eq 2 && "${allow_display}" == true && -n "${TARGET_USER}" ]] || return 0
-    line="$(run_bounded "${LOGINCTL_TIMEOUT_S}" loginctl show-user "${TARGET_USER}" \
+    [[ "${verdict}" -eq 2 && "${allow_display}" == true ]] || return 0
+    if [[ ! -t 0 ]]; then
+        SEAT_NOTE="own session unknown to logind; an unattended run never borrows the desk session"
+        return 0
+    fi
+    operator="$(id -un 2>/dev/null)" || return 0
+    valid_user_name "${operator}" || return 0
+    line="$(run_bounded "${LOGINCTL_TIMEOUT_S}" loginctl show-user "${operator}" \
         --property=Display 2>/dev/null)" || return 0
     display="${line#Display=}"
     if [[ -n "${display}" ]] && session_is_local "${display}"; then
@@ -1257,6 +1284,46 @@ pam_template_present() {
     esac
 }
 
+# Read-only PAM stack probe (GitHub #623, review finding SETAB-03): scripts/pam_stack_probe.sh
+# parses, never runs, the family's shared auth stack and the GDM service file below
+# --sysconfdir, bounded in time here and in bytes there. PAM_STACK_STATUS: active (a face rule
+# of pam_soos.so is in PAM_STACK_FILE, a shared stack file), gdm-active (the only face rule is
+# in PAM_STACK_FILE, the GDM service file that the soos-admin gdm subcommand edits),
+# notify-only (only the password-failure notification rule), unreadable (no verdict), inactive,
+# or unchecked (no family, the probe is missing or failed, or its answer is not one line of the
+# documented grammar). Setup never edits the PAM stack.
+PAM_STACK_STATUS="unchecked"
+PAM_STACK_FILE=""
+probe_pam_stack() {
+    local out="" status file=""
+    PAM_STACK_STATUS="unchecked"
+    PAM_STACK_FILE=""
+    [[ -n "${FAMILY}" && -f "${PAM_PROBE}" ]] || return 0
+    out="$(run_bounded "${PAM_PROBE_TIMEOUT_S}" bash "${PAM_PROBE}" --sysconfdir "${SYSCONFDIR}" --family "${FAMILY}" 2>/dev/null)" || return 0
+    status="${out%%$'\t'*}"
+    [[ "${out}" == *$'\t'* ]] && file="${out#*$'\t'}"
+    [[ "${file}" != *[[:cntrl:]]* ]] || return 0
+    case "${status}" in
+        active|gdm-active|notify-only|unreadable) [[ "${file}" == /* ]] || return 0 ;;
+        inactive) [[ "${out}" == "inactive" ]] || return 0 ;;
+        *) return 0 ;;
+    esac
+    PAM_STACK_STATUS="${status}"
+    PAM_STACK_FILE="${file}"
+}
+
+# One line on the PAM stack for the detection block.
+pam_stack_detected() {
+    case "${PAM_STACK_STATUS}" in
+        active) printf 'active in %s' "${PAM_STACK_FILE}" ;;
+        gdm-active) printf 'active for the GDM login only in %s (set up by soos-admin gdm; the shared %s stack has no pam_soos.so rule)' "${PAM_STACK_FILE}" "${FAMILY}" ;;
+        notify-only) printf 'not activated (only the password-failure notification of soos is in %s)' "${PAM_STACK_FILE}" ;;
+        unreadable) printf 'unknown (cannot read %s; setup never edits the PAM stack)' "${PAM_STACK_FILE}" ;;
+        inactive) printf 'not activated (no pam_soos.so rule in the shared %s stack or in the GDM stack)' "${FAMILY}" ;;
+        *) printf 'not checked (%s did not answer)' "${PAM_PROBE#"${WORKSPACE_ROOT}"/}" ;;
+    esac
+}
+
 # The push sender drop-in matches what scripts/install.sh leaves for this --prefix (review of
 # PR #473): another prefix needs <sysconfdir>/systemd/system/soos-push-sender@.service.d/
 # prefix.conf, a regular file (never a link) with install.sh's marker line for this prefix
@@ -1495,6 +1562,9 @@ gnome_desktop() {
 gnome_enable_blocker() {
     if [[ "${IS_ROOT}" == true ]]; then
         printf 'started as root'
+    elif [[ "$(session_user)" != "${TARGET_USER}" ]]; then
+        # gnome-extensions acts on the session of this shell, not on another account's.
+        printf '%s is not the user of this session' "${TARGET_USER}"
     elif [[ "${LOCAL_SEAT}" != true ]]; then
         printf 'remote session or no local seat'
     elif ! gnome_desktop; then
@@ -1680,7 +1750,7 @@ render_remote_config() {
     done
     # The hardening and privacy keys carried over from the existing file (GitHub #480 RCFG-02);
     # allowed_hosts is pinned to the node name.
-    for key in "${CARRIED_KEYS[@]}"; do
+    for key in "${ALL_CARRIED_KEYS[@]}"; do
         [[ -n "${FILE_CARRIED[${key}]:-}" ]] || continue
         if [[ "${key}" == allowed_hosts ]]; then
             printf 'allowed_hosts = ["%s"]\n' "${COMPANION_RP_ID}"
@@ -1822,6 +1892,17 @@ carry_path_ok() {
     [[ "${p}" != */ && "${p}/" != */../* ]]
 }
 
+# A vapid_subject setup can write back verbatim, a strict subset of what soos-remote accepts:
+# at most MAX_CARRIED_SUBJECT_LEN bytes, `mailto:<local>@<domain>` or `https://<host>[/<path>]`,
+# letters, digits and a few punctuation marks only (no space, quote, backslash, ? or #).
+carry_subject_ok() {
+    local s="$1"
+    local re_mailto='^mailto:[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$'
+    local re_https='^https://[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(/[A-Za-z0-9._~/%+-]*)?$'
+    [[ ${#s} -le ${MAX_CARRIED_SUBJECT_LEN} ]] || return 1
+    [[ "${s}" =~ ${re_mailto} || "${s}" =~ ${re_https} ]]
+}
+
 # True when the features the intruder alarm needs resolve on (GitHub #743 part 1c F-1): the
 # ring and the failed-password alerts. Without them a carried `intruder_alarm = true` is
 # written `false`.
@@ -1845,6 +1926,7 @@ carried_value() {
     local key="$1" value="$2" rest path list="" n=0
     local re_bool='^[[:space:]]*(true|false)[[:space:]]*(#.*)?$'
     local re_threshold='^[[:space:]]*(10|[1-9])[[:space:]]*(#.*)?$'
+    local re_interval='^[[:space:]]*([1-9][0-9]{0,4})[[:space:]]*(#.*)?$'
     local re_previews="^[[:space:]]*(\"(detailed|generic)\"|'(detailed|generic)')[[:space:]]*(#.*)?$"
     local re_path="^[[:space:]]*(\"([^\"]*)\"|'([^']*)')[[:space:]]*(#.*)?$"
     local re_list='^[[:space:]]*\[(.*)\][[:space:]]*(#.*)?$'
@@ -1870,6 +1952,18 @@ carried_value() {
             path="${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
             carry_path_ok "${path}" || return 1
             printf '"%s"' "${path}"
+            ;;
+        vapid_subject)
+            [[ "${value}" =~ ${re_path} ]] || return 1
+            path="${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
+            carry_subject_ok "${path}" || return 1
+            printf '"%s"' "${path}"
+            ;;
+        poll_interval_ms)
+            [[ "${value}" =~ ${re_interval} ]] || return 1
+            n="${BASH_REMATCH[1]}"
+            (( n >= MIN_CARRIED_POLL_MS && n <= MAX_CARRIED_POLL_MS )) || return 1
+            printf '%s' "${n}"
             ;;
         lock_screen_programs)
             [[ "${value}" =~ ${re_list} ]] || return 1
@@ -1902,7 +1996,7 @@ carried_value() {
 # key named by any other top-level line that is not parsed, such as a line inside a multi-line
 # string or array; a top-level construct TOML refuses, or a string or array still open at the
 # end, turns every feature key off and sets USER_UNMODELED), FILE_CARRIED and CARRY_REFUSED
-# (CARRIED_KEYS), USER_BOOL_PRESENT, USER_UNRECOGNIZED (each key once), USER_DROPPED_KEYS, and
+# (ALL_CARRIED_KEYS), USER_BOOL_PRESENT, USER_UNRECOGNIZED (each key once), USER_DROPPED_KEYS, and
 # FILE_ANDROID_FPS when the file ends with an [android] table of the strict grammar
 # (USER_ANDROID_DROPPED otherwise). Keys below a real table header are ignored.
 parse_user_remote_config() {
@@ -2025,7 +2119,7 @@ parse_user_remote_config() {
                     fail_safe_line "${line}" ""
                 fi
                 ;;
-            allowed_hosts|push_previews|battery_status|lock_screen_programs|credentials_path|intruder_alarm|intruder_alarm_threshold)
+            allowed_hosts|push_previews|battery_status|lock_screen_programs|credentials_path|intruder_alarm|intruder_alarm_threshold|vapid_subject|poll_interval_ms)
                 # Carried over only from one line of the strict grammar (GitHub #480 RCFG-02).
                 if [[ -z "${carried_seen[${key}]:-}" ]] && carried="$(carried_value "${key}" "${value}")"; then
                     FILE_CARRIED[${key}]="${carried}"
@@ -2056,7 +2150,7 @@ parse_user_remote_config() {
     for key in "${COMPANION_KEYS[@]}"; do
         [[ -n "${unrecognized[${key}]:-}" ]] && USER_UNRECOGNIZED+=("${key}")
     done
-    for key in "${CARRIED_KEYS[@]}"; do
+    for key in "${ALL_CARRIED_KEYS[@]}"; do
         [[ -n "${FILE_CARRIED[${key}]:-}" ]] && unset 'dropped[${key}]'
     done
     if [[ "${android}" == 3 && "${strict}" == true ]]; then
@@ -2234,7 +2328,7 @@ classify_remote_config() {
                     managed=false
                 fi
                 ;;
-            push_previews|battery_status|lock_screen_programs|credentials_path|intruder_alarm|intruder_alarm_threshold)
+            push_previews|battery_status|lock_screen_programs|credentials_path|intruder_alarm|intruder_alarm_threshold|vapid_subject|poll_interval_ms)
                 # The carried keys in their rendered spelling only (GitHub #480 RCFG-02).
                 carried=""
                 carried="$(carried_value "${key}" "${value}")" || carried=""
@@ -2372,7 +2466,7 @@ user_config_notes() {
     if [[ "${USER_UNMODELED}" == true ]]; then
         printf '; every feature kept off: the file has a construct setup cannot read (see the backup)'
     fi
-    for key in "${CARRIED_KEYS[@]}"; do
+    for key in "${ALL_CARRIED_KEYS[@]}"; do
         [[ -n "${FILE_CARRIED[${key}]:-}" ]] || continue
         if [[ "${key}" == allowed_hosts ]]; then
             carried+="${carried:+, }allowed_hosts (pinned to the node name)"
@@ -2712,6 +2806,7 @@ read_state() {
                 PREV_LW_FLAG_CREATED=true
                 ;;
             enrolled) [[ "${value}" == true || "${value}" == false ]] || state_invalid "invalid enrolled" ;;
+            pam_stack) [[ "${value}" == '"active"' || "${value}" == '"gdm"' ]] || state_invalid "invalid pam_stack" ;;
             group_added_by_setup)
                 [[ "${value}" == true || "${value}" == false ]] || state_invalid "invalid ${key}"
                 [[ "${value}" == true ]] && PREV_GROUP_ADDED=true
@@ -2756,6 +2851,13 @@ write_state() {
     fi
     if [[ -e "${LOCK_WIDGET_FLAG}" || -L "${LOCK_WIDGET_FLAG}" ]]; then
         lock_keys+=$'  "lock_widget": "off",\n'
+    fi
+    # Written only while the PAM stack calls pam_soos.so (GitHub #623), so a default file keeps
+    # its format-1 content exactly.
+    if [[ "${PAM_STACK_STATUS}" == "active" ]]; then
+        lock_keys+=$'  "pam_stack": "active",\n'
+    elif [[ "${PAM_STACK_STATUS}" == "gdm-active" ]]; then
+        lock_keys+=$'  "pam_stack": "gdm",\n'
     fi
     content="$(printf '{\n  "format": %s,\n  "tool": "soos-setup",\n  "profile": "face",\n  "user": "%s",\n  "group_added_by_setup": %s,\n  "presence_flag_created_by_setup": %s,\n  "presence": "%s",\n%s  "enrolled": %s\n}' \
         "${SETUP_STATE_FORMAT}" "${TARGET_USER}" "${group}" "${flag}" "${presence}" "${lock_keys}" "${enrolled}")"
@@ -3239,6 +3341,11 @@ phase_enrollment() {
     fi
     if [[ "${rc}" -eq 0 ]]; then
         printf '[DONE] enrollment: %s enrolled\n' "${TARGET_USER}"
+        if [[ "${PAM_STACK_STATUS}" == "active" ]]; then
+            warn "PAM is active in ${PAM_STACK_FILE}: the new template of ${TARGET_USER} is accepted now by every service that includes this stack."
+        elif [[ "${PAM_STACK_STATUS}" == "gdm-active" ]]; then
+            warn "PAM is active for the GDM login in ${PAM_STACK_FILE}: the new template of ${TARGET_USER} is accepted now at the GDM password prompt."
+        fi
         # GitHub #516: a new enrollment starts with presence auto-unlock off for that account.
         info "Presence auto-unlock is off for the new enrollment of ${TARGET_USER}; to turn it on: sudo ${ENROLL_BIN} presence on --username ${TARGET_USER} (it does not run the lock screen's own auth modules, a second factor included)."
     else
@@ -3259,7 +3366,13 @@ print_summary() {
     if [[ "${SYSTEM_PHASE}" != true && ${#LOCKERS[@]} -gt 0 ]]; then
         print_lockscreen_lines
     fi
-    info "  PAM is not activated by this version: see Docs/DISTRIBUTION_DEPLOYMENT.md (test before activating)."
+    case "${PAM_STACK_STATUS}" in
+        active) info "  PAM: active in ${PAM_STACK_FILE}: an enrolled face is accepted now by every service that includes this stack (activated outside setup; see Docs/DISTRIBUTION_DEPLOYMENT.md to roll it back)." ;;
+        gdm-active) info "  PAM: active for the GDM login only in ${PAM_STACK_FILE} (set up by soos-admin gdm): an enrolled face is accepted now at the GDM password prompt; the shared ${FAMILY} stack has no pam_soos.so rule (soos-admin gdm disable rolls it back)." ;;
+        unreadable) info "  PAM: unknown (setup cannot read ${PAM_STACK_FILE}): if it calls pam_soos.so, an enrolled face is accepted now by every service that includes it." ;;
+        unchecked) info "  PAM: not checked (${PAM_PROBE#"${WORKSPACE_ROOT}"/} did not answer): if the stack calls pam_soos.so, an enrolled face is accepted now by every service that includes it." ;;
+        *) info "  PAM is not activated by this version: no pam_soos.so rule in the shared ${FAMILY} stack or in the GDM stack; see Docs/DISTRIBUTION_DEPLOYMENT.md (test before activating)." ;;
+    esac
     if [[ -n "${COMPANION_SKIP}" ]]; then
         info "  Phone companion: skipped (${COMPANION_SKIP})."
     fi
@@ -3335,6 +3448,7 @@ if [[ "${SYSTEM_PHASE}" == true ]]; then
         exit "${EXIT_REFUSED}"
     fi
     resolve_pam_dir
+    probe_pam_stack
     ARTIFACT_DIR="${ARTIFACT_DIR_ARG}"
     CAMERA_DAEMON="${FEATURE_FLAG[camera_view]:-off}"
     LOCAL_SEAT=false
@@ -3401,10 +3515,14 @@ detected "display manager: ${DISPLAY_MANAGER}"
 detected "tailscale: ${TAILSCALE_VERSION} (read only; setup never runs serve or funnel)"
 if [[ "${LOCAL_SEAT}" == true ]]; then
     detected "session: local seat"
+elif [[ -n "${SEAT_NOTE}" ]]; then
+    detected "session: remote or no local seat (${SEAT_NOTE})"
 else
     detected "session: remote or no local seat"
 fi
 detected "camera: ${CAMERA_NODES} V4L2 node(s) under /dev"
+probe_pam_stack
+detected "PAM: $(pam_stack_detected)"
 detect_lockers
 if [[ ${#LOCKERS[@]} -gt 0 ]]; then
     detected "lock screen: ${LOCKERS[*]}"
@@ -3518,6 +3636,13 @@ case "${LOCK_WIDGET}" in
         ;;
 esac
 plan verify "will run" "daemon health (wait_daemon_ready.sh) and camera report"
+# With pam_soos.so already in the stack, a new template is a credential at once (GitHub #623).
+PAM_EFFECT_NOTE=""
+if [[ "${PAM_STACK_STATUS}" == "active" ]]; then
+    PAM_EFFECT_NOTE="; PAM is active in ${PAM_STACK_FILE}: the template takes effect immediately for every service that includes this stack"
+elif [[ "${PAM_STACK_STATUS}" == "gdm-active" ]]; then
+    PAM_EFFECT_NOTE="; PAM is active for the GDM login in ${PAM_STACK_FILE}: the template takes effect immediately at the GDM password prompt"
+fi
 if [[ "${ENROLL}" != true ]]; then
     plan enrollment "skipped (--no-enroll)" "$(enroll_command)"
 elif [[ -n "${TARGET_UID}" && -e "$(template_path)" ]]; then
@@ -3527,14 +3652,20 @@ elif enroll_other_user_refused; then
 elif [[ "${LOCAL_SEAT}" != true ]]; then
     plan enrollment "skipped (remote session or no local seat)" "run at the PC: $(enroll_command)"
 elif [[ -d "${BIOMETRICS_DIR}" && ! ( -r "${BIOMETRICS_DIR}" && -x "${BIOMETRICS_DIR}" ) ]]; then
-    plan enrollment "checked at run time (needs root)" "soos-enroll enroll --username ${TARGET_USER}, daemon stopped meanwhile"
+    plan enrollment "checked at run time (needs root)" "soos-enroll enroll --username ${TARGET_USER}, daemon stopped meanwhile${PAM_EFFECT_NOTE}"
 else
-    plan enrollment "will run" "soos-enroll enroll --username ${TARGET_USER}, daemon stopped meanwhile (needs a camera)"
+    plan enrollment "will run" "soos-enroll enroll --username ${TARGET_USER}, daemon stopped meanwhile (needs a camera)${PAM_EFFECT_NOTE}"
 fi
 plan state "will run" "${STATE_FILE} (opt-ins and results only, never a secret)"
 print_companion_plan
 print_lockscreen_plan
-plan later "not in this version" "PAM activation (Docs/DISTRIBUTION_DEPLOYMENT.md)"
+if [[ "${PAM_STACK_STATUS}" == "active" ]]; then
+    plan PAM "already active" "pam_soos.so in ${PAM_STACK_FILE} (activated outside setup; setup never edits the PAM stack)"
+elif [[ "${PAM_STACK_STATUS}" == "gdm-active" ]]; then
+    plan PAM "active for the GDM login only" "pam_soos.so in ${PAM_STACK_FILE} (set up by soos-admin gdm; setup never edits the PAM stack)"
+else
+    plan later "not in this version" "PAM activation (Docs/DISTRIBUTION_DEPLOYMENT.md)"
+fi
 
 if [[ "${DRY_RUN}" == true ]]; then
     success "Dry run complete: nothing was changed."

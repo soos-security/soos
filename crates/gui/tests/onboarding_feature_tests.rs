@@ -30,6 +30,7 @@ fn all_on() -> FeatureSnapshot {
         network_lock_rfkill_installed: Some(false),
         daemon_presence_enabled: Some(true),
         daemon_remote_view: Some(true),
+        daemon_running: None,
         remote_unit: UnitState::Active,
         remote_config: RemoteConfigState::Keys(RemoteKeys {
             allow_unlock: true,

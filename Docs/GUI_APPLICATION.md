@@ -190,6 +190,34 @@ UID. At Save the name is resolved again and the template is written for that UID
 
 Verification: `crates/gui/tests/enrollment_target_tests.rs` (row EAB9).
 
+### No administrator prompt at start-up (GitHub #553, GUI-08, part A)
+
+soos-gui never submits a privileged action from its constructor. In Polkit mode, listing the
+profiles runs `pkexec soos-enroll list --format json` (an administrator password dialog); it now
+runs the first time the **Profiles** tab is opened (`profiles_load::ProfilesLoadGate`), never at
+launch, because the GUI opens on Live Model Diagnostic. A root session or `--dev-store` still
+reads its local store in process at start-up (no prompt).
+
+- The automatic load happens once: later frames on the tab, or reopening it, never submit it
+  again, so a dismissed Polkit dialog does not come back on its own. **Refresh** and the empty
+  state's **Load Profiles via System Authorization** button stay available. A load already
+  requested elsewhere (Refresh, the reload after an import or a delete) cancels the automatic one.
+- If the privileged runner is busy at the first open, the load is not retried; the Profiles tab
+  says why and Refresh loads the list.
+- Until a list was received, a guided-enrollment Save cannot know whether the account already
+  has a template, so the first Save always warns ("The enrolled profiles are not loaded yet ...")
+  and the button becomes **Replace the Existing Template**; the second click saves
+  (`profiles_load::save_needs_confirmation`). With a list, the #547 rule above is unchanged. No
+  extra Polkit prompt is needed to decide.
+- Until the list is loaded, the live verification combo on Live Model Diagnostic shows no profile.
+
+Not in this part (owner decision, GitHub #553 Q1): dedicated `org.soos.*` polkit actions with a
+soos-specific message and the replacement of `pkexec touch|rm` by `soos-admin` subcommands. They
+are tracked in GitHub #758; every privileged GUI operation still uses the generic
+`org.freedesktop.policykit.exec` dialog (`auth_admin`, not retained).
+
+Verification: `crates/gui/tests/profiles_lazy_load_tests.rs` (rows GLP1–GLP6).
+
 ## 1c. Guided Enrollment Liveness (GitHub #217 / #218)
 
 The worker feeds every analyzed frame to the guided enrollment session through
@@ -260,6 +288,13 @@ the header band reopens it at any time on its overview page (every feature with 
   `soos-remote.service` (3 s deadline), the keys of `~/.config/soos/remote.toml` (bounded,
   non-blocking, no symbolic link), and the Wi-Fi lock rule files (polkit rule and the optional
   rfkill udev rule). An unknown fact is shown as "Unknown", never guessed.
+  The daemon run state is not probed again: the app feeds the state of its `DaemonMonitor`
+  (`FeatureSnapshot::with_daemon_state`, field `daemon_running`). Face unlock, presence
+  auto-unlock and the live camera view, which `soos-daemon` provides, show "Paused" instead of
+  "On" while the daemon is known to be stopped (paused from the header, failed or not started),
+  with a note pointing to the header switch; a feature turned off stays "Off", an unknown run
+  state changes nothing, and the switch of a paused feature still turns it off
+  (`FeatureState::configured_on`; GitHub #550, GUI-05).
 - **Switches** (`onboarding::toggle_route`):
 
 | Feature | Off | On |
@@ -310,6 +345,25 @@ the header band reopens it at any time on its overview page (every feature with 
   a fixed state word, never `systemctl` output. Bounds: at most `MAX_RESTART_CHECK_POLLS` (10)
   reads, `MAX_RESTART_CHECK_INTERVAL` (1 s) between them, each call within the 3 s user-manager
   deadline; the default worst case is 6.5 s including `try-restart`.
+- **Unconfirmed restart shows Unknown** (GitHub #549, review finding GUI-04): when the executor
+  writes a `remote.toml` edit it records the write time on `CLOCK_MONOTONIC`. A successful
+  restart (confirmed by the restart check when there is one, or a unit that was not running)
+  clears that mark; any "Saved, but …" error keeps it, because the old `soos-remote` process may
+  still hold the previous keys in memory. While the mark is set, every probe (the refresh after
+  the action, a reopened tour, the Refresh button) also reads `systemctl --user show
+  --property=ActiveState --property=SubState --property=ExecMainStartTimestampMonotonic
+  soos-remote.service` (3 s deadline, 1 KiB): the mark is cleared when the unit is inactive,
+  failed or in an automatic restart, or when its main process started after the write
+  (systemd's monotonic timestamps use the same `CLOCK_MONOTONIC`, so wall-clock steps do not
+  matter). Otherwise the keys are reported as `RemoteConfigState::Unconfirmed` and remote
+  unlock, Internet access, push alerts, camera view and offline alerts show "Unknown", never the
+  file value. Turning a marked switch off again runs `try-restart` (and its confirmation) even
+  though the file already says `false`. Turning the camera view on with unconfirmed keys whose
+  file value already enables `camera_view` shows only the daemon `[preview]` command, exactly as
+  with confirmed keys. The mark lives in the executor: it survives closing and
+  reopening the tour, not a restart of `soos-gui`. The GUI still reads the `remote.toml`
+  resolved from its own `XDG_CONFIG_HOME`/`HOME`, as setup and `scripts/install_remote.sh` do;
+  the review's mismatched-environment scenario needs a hand-installed unit and is not handled.
 - **Motion**: no animation yet. The page content is keyed by `Tour::generation`, the hook the
   motion system of #358 / #377 will use; reduced-motion preferences are therefore respected.
 
@@ -474,6 +528,28 @@ Pause/Resume buttons with a toggle switch (`header::DaemonSwitch`):
 The action goes through `submit_privileged` exactly as the buttons did, followed by
 `request_refresh()`. The result of a daemon action is shown as a success or error banner at
 the top of the body, under the developer-store banner when present.
+
+**Pause lifetime** (GitHub #550, GUI-05). `PauseDaemon` is `pkexec systemctl stop`, which lasts
+until the next boot or a manual start, not until soos-gui exits. `daemon_pause::DaemonPauseGuard`
+(a pure state machine on the UI thread) remembers a pause made by this session, from its
+submission until `DaemonPaused(Err)` or a successful `DaemonResumed`. When the window is asked to
+close while that pause is pending, or holds and the daemon is not seen running again, the close
+is cancelled (`ViewportCommand::CancelClose`) and a "Resume soos-daemon?" modal names what stays
+off (face unlock, presence auto-unlock, failed-password evidence, the phone camera view):
+
+| Choice | Effect |
+|---|---|
+| Resume and close | submits exactly `PrivilegedAction::ResumeDaemon`; the window closes only after `DaemonResumed(Ok)`; a refused submission or a failed resume shows the modal again with the error |
+| Keep paused and close | closes with no privileged action |
+| Cancel, Escape or a click outside | keeps the window open; the next close asks again |
+
+"Running again" needs the `DaemonMonitor` to have reported the daemon not running at least once
+since `DaemonPaused(Ok)` (`DaemonPauseGuard::observe_daemon`, fed every frame): the monitor still
+publishes the pre-pause `Active` until its next probe, which must not release the close. If the
+pause fails, or a resume from the header succeeds, while the modal is shown, nothing is left to
+resume and the requested close goes ahead. A close without a pause by this session, or after the
+daemon was started again (from the header or outside the GUI), is never delayed. The guard does
+not cover a GUI killed by a signal.
 
 ### 5.4 Page Layout
 

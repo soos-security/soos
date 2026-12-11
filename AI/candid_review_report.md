@@ -1,122 +1,154 @@
 # Candid Review Report
 
 - **Date**: 2026-12-11
-- **Target Branch**: `feat/intruder-vignette`
-- **Base (merge-base)**: `origin/main` merge-base of `feat/intruder-vignette` (commits `987b1cc`..`4d7fe21`)
-- **Reviewed-Diff-Fingerprint**: `97dbd6e8cd4080e4a7e13fa081ec4f04a1a08ead20149c09f5411a102ce7ab5c`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_intruder_alarm.md`,
-  `AI/auditor_constraints_intruder_alarm_2.md`, `AI/walkthroughs/320_intruder_alarm_vignette.md`,
-  `Docs/INTRUDER_CRATE.md`, `Docs/LOCKSCREEN_WIDGET.md`, `Docs/REMOTE_COMPANION.md`,
-  `crates/intruder/src/alarm_signal.rs`, `crates/intruder/src/lib.rs`, `crates/intruder/src/state_file.rs`,
-  `crates/intruder/tests/alarm_signal_tests.rs`, `crates/remote/src/audit.rs`, `crates/remote/src/intruder.rs`,
-  `crates/remote/src/main.rs`, `crates/remote/src/server.rs`, `crates/remote/tests/common/intruder.rs`,
-  `crates/remote/tests/intruder_light_tests.rs`, `tests/invariants/src/intruder_alarm_contract.rs`
+- **Target Branch**: `fix/p3-enroll-models-batch` (GitHub #525 ENRL-02, #555 INFR-03, #554 INFR-02)
+- **Base (merge-base)**: `32189b03`
+- **Reviewed-Diff-Fingerprint**: `5bd9e740ad25d96082699b55023a615ab3349e5eaf427e653ab7f33f339dc835`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/walkthroughs/335_enroll_daemon_thresholds.md`,
+  `AI/walkthroughs/336_model_store_owner_check.md`,
+  `AI/walkthroughs/337_onnx_provenance_graph_check.md`, `Cargo.lock`, `Docs/DAEMON.md`,
+  `Docs/ENROLLMENT_CLI.md`, `Docs/INFERENCE_ORT_CRATE.md`, `Docs/PACKAGING_AND_PROVISIONING.md`,
+  `Docs/POLICY_CRATE.md`, `crates/camera-v4l/src/daemon_config.rs`,
+  `crates/camera-v4l/tests/daemon_config_text_parse_tests.rs`, `crates/daemon/src/config.rs`,
+  `crates/daemon/src/pipeline.rs`, `crates/enrollment-cli/Cargo.toml`,
+  `crates/enrollment-cli/src/error.rs`, `crates/enrollment-cli/src/lib.rs`,
+  `crates/enrollment-cli/src/main.rs`, `crates/enrollment-cli/src/service.rs`,
+  `crates/enrollment-cli/src/thresholds.rs`,
+  `crates/enrollment-cli/tests/daemon_thresholds_tests.rs`, `crates/gui/src/main.rs`,
+  `crates/inference-ort/src/error.rs`, `crates/inference-ort/src/lib.rs`,
+  `crates/inference-ort/src/pinned.rs`, `crates/inference-ort/src/store_owner.rs`,
+  `crates/inference-ort/tests/model_store_owner_tests.rs`, `crates/policy/Cargo.toml`,
+  `crates/policy/src/lib.rs`, `crates/policy/src/threshold_file.rs`,
+  `crates/policy/tests/threshold_file_tests.rs`, `models/README.md`, `models/manifest.toml`,
+  `models/optional_models.toml`, `packaging/soos-daemon.service`,
+  `scripts/compare_pad_models.py`, `scripts/convert_pad_models.py`,
+  `scripts/onnx_graph_digest.py`, `tests/invariants/src/enroll_thresholds_contract.rs`,
+  `tests/invariants/src/lib.rs`, `tests/invariants/src/model_store_contract.rs`,
+  `tests/invariants/src/onnx_provenance_contract.rs`
 
 ## 1. Executive Summary
 
-GitHub #743 part 2 (lock-screen vignette). `soos-remote` writes `$XDG_RUNTIME_DIR/soos-intruder-alarm.json`
-while the intruder alarm rings, through a single sync point (`sync_light`) and a closed flag, and a
-documented quickshell snippet (`Docs/LOCKSCREEN_WIDGET.md` §12) draws a red edge vignette from it. The
-diff matches spec Part 2 (Revisions 5 to 7b) and auditor constraints C1 to C18, with C17 option (a)
-(both readers cap liveness at `started + 35 s`). No CRITICAL or MAJOR finding. Two MINOR and one
-SUGGESTION item, none blocking.
+Three P3 security-review fixes, each matching the bold owner option of 2026-12-10, plus one
+follow-up commit closing findings of the previous review of this branch:
 
-## 2. Test Changes
+- **#525**: `soos-enroll enroll` / `verify` build their `VisionPipelineConfig` from the
+  `[pipeline.thresholds]` of `daemon.toml` through the new shared, I/O-free parser
+  `soos_policy::pipeline_thresholds_from_toml` / `ThresholdConfigFile::apply_with_security_floor`.
+  The file is read once (bounded reader); a missing file yields the built-in defaults, and any
+  other read, parse or floor failure is `InvalidDaemonThresholds` before the key, store, models
+  or camera are touched. The daemon deserializes the same type (`#[serde(transparent)]`).
+- **#555**: `ModelRegistry::verify_store_owner_for_euid` refuses, under euid 0, a models
+  directory, manifest or model file that is not root-owned, is a symlink, or is group/world
+  writable; called by daemon, enroll and gui between `verify_pinned` and `verify_integrity`.
+  The daemon unit adds `ReadOnlyPaths=/var/lib/soos/models`.
+- **#554**: stdlib-only `scripts/onnx_graph_digest.py` computes a name-independent structural
+  digest; `compare_pad_models.py` checks it first and `convert_pad_models.py` pins the expected
+  digests; manifests record `structural_digest` or `provenance = "unverified-third-party"` (SCRFD).
+- **Follow-up (`316095fe`)**: the digest now fails closed (exit 2) on any repeated single-valued
+  field (ONNX Runtime merges repeated embedded messages) and records initializers also listed as
+  graph inputs (`overridable_initializers`, emitted only when present).
 
-Mechanical listing on `target/candid_diff.patch`:
-- Test files touched: `crates/intruder/tests/alarm_signal_tests.rs` (new), `crates/remote/tests/common/intruder.rs`,
-  `crates/remote/tests/intruder_light_tests.rs` (new), `tests/invariants/src/intruder_alarm_contract.rs`, plus the
-  inline `#[cfg(test)]` modules `state_file.rs` (5b) and `intruder.rs::light_tests` (8(h''), 8(h''')).
-- Removed or changed assertions (`^-` with assert/#[test]/proptest/should_panic): **none**.
-- New escape hatches (`#[ignore]`, `cfg(any())`, `should_panic`, tolerance/epsilon): none in code (the only
-  hits are prose in the auditor file).
-- Ownership check: `git diff --stat 5718c85..HEAD` on test paths is empty, and the developer commits
-  `405a0b8`, `fd35cde`, `cbcf922`, `4d7fe21` touch only `crates/*/src` production code (the one `#[cfg(test)]`
-  line added is the `count_fsync` helper next to the real `sync_all`, C4), docs and AI files. All tests come
-  from the tester commits `12c2362` and `5718c85`. No test weakened.
+Rebase check: the code diff (everything outside `AI/` and `Cargo.lock`) of the first three
+commits is identical to the previously reviewed version except one blank line. The 3-way union
+merge of `AI/DECISIONS.md` and `AI/VERIFICATION_MATRIX.md` adds exactly the three ADRs and the
+ETH1-ETH23, MDH1-MDH10, OGP1-OGP9 rows; no duplicated ADR, row ID or line (checked with
+`sort | uniq -d`; only generic table headers repeat).
+
+No CRITICAL or MAJOR finding. One MINOR note remains. No cargo build or test was run by this
+reviewer (instructed). The digest self-test was run (`python3 -I scripts/onnx_graph_digest.py
+--self-test`, all `ok`), and the pinned digests were reproduced on the local files: the deployed
+`minifasnet_v2_80x80.onnx` and the local V2 conversion both give `c1eff45d...`, the V1SE
+conversion gives `856f90b5...`, so the follow-up leaves the recorded digests valid.
+
+## 2. Test Changes (mechanical listing from step 3, with justification per change)
+
+- Removed or changed assertions (`^-` lines with `assert`/`#[test]`/`proptest!`/`should_panic`)
+  in the frozen patch: **none**.
+- New escape hatches (`#[ignore]`, `#[cfg(any())]`, `should_panic`, `tolerance`, `epsilon`):
+  **none**.
+- `mod tests` changes: **none**.
+- Test files touched, all new relative to `origin/main` (additive):
+  `crates/camera-v4l/tests/daemon_config_text_parse_tests.rs`,
+  `crates/enrollment-cli/tests/daemon_thresholds_tests.rs`,
+  `crates/inference-ort/tests/model_store_owner_tests.rs`,
+  `crates/policy/tests/threshold_file_tests.rs`,
+  `tests/invariants/src/{enroll_thresholds_contract,model_store_contract,onnx_provenance_contract}.rs`;
+  `tests/invariants/src/lib.rs` only registers the three modules. Within the branch, the
+  follow-up commit only adds OGP8/OGP9 and four self-test cases; it changes no earlier assertion.
+
+No existing test was modified, so no owner-decision mapping is required.
+
+Privileged host commands: none. The enroll tests use temporary directories and mock backends;
+the full-service refusal test names `/var/lib/soos/eth19-absent/...` paths only to assert they
+are never created. The store-owner tests check against the current UID of a temporary directory
+(`uid + 1` for the refusal case) and never `chown`. The provenance contracts run `python3 -I` on
+repository scripts over synthetic models in a scratch directory.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Signal write (`write_atomic_owned`, `Durability::Volatile`): directory re-checked each write (uid, `0o022`),
-  temp `.{name}.{pid}.{nanos}.{attempt}.tmp` `create_new` + 0600 + `O_NOFOLLOW`, uid/mode re-checked on the
-  fd, rename over the path (a planted symlink is replaced, never followed), temp removed on any error, no
-  fsync of file or directory for Volatile. PASS.
-- `write_state` (C1): same checks, still `Synced` (file fsync, rename, directory fsync, `Io` on directory
-  fsync failure with the complete file in place). Behaviour deltas: a non-UTF-8 or missing file name now
-  maps to `Io` and is checked before the directory check, and the temp name now derives from the real file
-  name. Every production path is `STATE_FILE_NAME`, so no practical change (noted in walkthrough 320 §3). PASS.
-- Find-my-PC ring: `desired = machine Ringing && ring.owner() == Some(Intruder)`; a find ring (owner
-  `FindMyPc`) or a failed start never shows; a pre-emption clears on the next sync. PASS.
-- End paths: `on_tick` ends with `sync_light` after `detect_ring_end` (timeout, `/api/ring/stop`, unlock,
-  kill switch, session gone); `on_attempt` and `set_armed_from_phone` sync on every return after the
-  transition lock via `attempt_locked` / `set_armed_locked` (C8; the two `Unavailable` returns skip it as
-  allowed); `close_light` after `stop_owned(Shutdown)` in `run_engine` and on `engine_failed` (C9);
-  `clear_light_final` in `serve` after `finish_ring`, reached on both `Ok` and `Err` (C10); unconditional
-  `clear()` in `IntruderRuntime::new` (start-up recovery). Scenario tried: engine aborted by the
-  `RING_RESTORE_DEADLINE_MS` timeout before `close_light` → `clear_light_final` still clears. Scenario: a
-  phone request arriving after server exit → `closed` returns early. PASS.
-- `main.rs` wires only `with_intruder_light_dir(ring_runtime_dir(uid))` (absolute, owned, `0o077 == 0`);
-  never the light hook or the probe; `file_owner_uid` is `getuid()`. PASS.
+- Daemon equivalence: the daemon merges the section over `config.pipeline.thresholds` (the
+  default at that point) and `pipeline_thresholds_from_toml` merges over
+  `ThresholdConfig::default()`; same type, same `build_with_security_floor`, same serde visitor.
+  Tried: `pad_threshold = 0`, `nan`, `inf`, `1.5`, string, array, `thresholds = 3`,
+  `pipeline = 1`, empty section, absent section: all handled and covered. PASS.
+- Enroll consumers: `build_real_pipeline` and the mock branch both receive the applied config;
+  `verify` reads `pipeline.config().match_threshold` (`service.rs:1244`). GUI capture still on
+  defaults is documented as out of scope in the ADR. PASS.
+- Store owner: directory checked first with `symlink_metadata`, then manifest (and its
+  directory when separate), then each manifest file in sorted id order, refusing a non-plain
+  `filename` before join. Non-root euid skips by design (owner decision Q3). Deployment paths
+  (`download_models.sh`, packages, Docker harness) produce root:root 0644/0755. PASS.
+- Digest follow-up: every `one()`/`string()` call now refuses more than one occurrence, which
+  covers `graph`, value-info `type`, `tensor_type`, `shape`, dimension fields, tensor attribute,
+  `data_type`, `raw_data`, `data_location` and names; a dimension carrying both `dim_value` and
+  `dim_param` is refused. Repeated scalars are refused too (stricter than protobuf's last-wins,
+  fail closed). Overridable initializers keep their input position and canonical tensor name;
+  a duplicate graph input name is still refused. The key is added only when non-empty, so
+  existing digests are unchanged (verified above). PASS.
 
 ### PAM Concurrency & Deadlines
-- No change in `crates/pam`. In `soos-remote`: `sync_light`, `close_light`, `clear_light_final` are
-  synchronous with no `.await` under the `light_shown` std mutex; lock order light → machine (temporary guard
-  in the `desired` expression) → ring owner; no caller holds a machine guard when calling them; no transition
-  lock in `clear_light_final`. The only blocking work on the current-thread runtime is one < 128-byte tmpfs
-  write + rename without fsync (C11). PASS.
+No change under `crates/pam`. The daemon-side check is a few `lstat` calls at start-up, before
+any model read, not in the request path. PASS.
 
 ### Panic Safety & Fail-Closed
-- No `unwrap`/`expect`/indexing in production; poisoned mutexes recovered with `into_inner`; serialization
-  and write errors map to `StateFileError`; a light failure never changes the machine, ring, push or status
-  (ITA28). Nothing here touches authentication results. PASS.
+- No `unwrap`/`expect`/indexing in the new production Rust (`thresholds.rs`, `threshold_file.rs`,
+  `store_owner.rs`).
+- An unreadable, oversized, non-UTF-8, non-regular or malformed `daemon.toml` makes enroll
+  refuse; only `NotFound` maps to defaults, as for the daemon. Every store defect is
+  `ModelStoreNotTrusted` propagated before `verify_integrity`. No path turns an error into
+  `Allow`. The digest scripts exit 2 on every `Unsupported` case. PASS.
 
 ### Test Integrity & Anti-Weakening
-- See §2. Contract tests can fail against plausible wrong implementations (forged-expiry cap, closed-flag
-  race barrier, fsync counter next to real `sync_all`, symlink target unchanged). Reviewer re-run:
-  `cargo test -p soos-intruder`, `-p soos-remote --test intruder_light_tests`, `--lib light_tests`,
-  `soos-invariants ia2`: all green (alarm_signal 14/14, intruder_light_tests 19/19 in 16.5 s, light unit
-  tests 2/2, ia2 contracts 6/6). The one `ia2`-filter failure,
-  `setup_deps_contract::test_srd_ia2_ia3_alarm_turned_off_without_its_prerequisites`, panics in
-  `bash_path()` ("bash available"): this NixOS host has no `/bin/bash` or `/usr/bin/bash`; the file is
-  untouched by this diff (pre-existing host limitation, passes on CI). PASS.
+Section 2: additive only. OGP8 builds a model with a second `graph` field holding a hidden
+`Constant` node and requires exit 2 from both scripts; OGP9 requires exit 1 when an initializer
+is also exposed as a graph input. Both would fail against the previous implementation. PASS.
 
 ### Memory, Bounds & Secrets
-- Parse bounded to 256 bytes before `serde_json`, `deny_unknown_fields`; `is_live` all saturating. Audit
-  line `intruder alarm light failed` is field-less (no path, errno, time). File 0600, atomic, symlink-safe.
-  QML `FileView` stays asynchronous (no `blockLoading`/`blockAllReads`). PASS.
+`daemon.toml` is read through the existing bounded reader; error messages name the sanitized
+path and the key, never a file line. No embedding, frame or key is logged.
+`onnx_graph_digest.py` reads at most `MAX_MODEL_BYTES + 1`. PASS.
 
 ### Supply Chain & Automation
-- No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or hook change; no new dependency. PASS.
+`soos-policy` gains `serde` and `toml`, both already workspace dependencies (no new package in
+`Cargo.lock`). Python scripts are stdlib only on the structural path and run with `-I`. No
+`.github/` or hook change. PASS.
 
 ### English-Only Policy
-- All code, comments, docs, ADR, matrix and walkthrough text are English. PASS.
-
-### QML snippet (C15, C16, C17)
-- Section 12 opens with the photosensitivity warning (8.3 Hz in a burst, WCAG 2.3.1, red-flash rule,
-  `SOOS_REDUCE_MOTION=1` → `[500, 500]` 1 Hz, `--reduce-motion` not applicable). Vignette item has
-  `enabled: false`, `focus: false`, `activeFocusOnTab: false`, no handlers; no `${`, no `''`; reader rule
-  includes `now < soosAlarmStarted + 35000`. Expiry: `onTriggered` zeroes `soosAlarmUntil` → `running`
-  false → `onRunningChanged` drops the flash; a 1 s reload restoring `until` re-evaluates to not-live under
-  the cap. Inline-component `root.` access matches the owner's working `Face` component. PASS.
+All added text is English; the only non-ASCII characters are the existing matrix status marks
+and en-dashes. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `crates/intruder/src/state_file.rs` (`write_state`) — the file-name extraction now runs before
-  the directory check, so an unsafe directory combined with a non-UTF-8 / missing file name reports `Io`
-  instead of `UnsafeDir`, and a non-UTF-8 name that used to succeed now fails. Unreachable in production
-  (`STATE_FILE_NAME` only) and documented in walkthrough 320 §3; acceptable, optionally move the name
-  extraction after the directory check in a follow-up to keep C1's "exact behaviour" literally.
-- **[MINOR]** `Docs/LOCKSCREEN_WIDGET.md` §12.2 part A — `text.length <= 256` counts UTF-16 code units, not
-  bytes, so the QML bound is looser than the Rust 256-byte bound for multi-byte content; and `FileView`
-  loads the whole file before that check. Same-uid nuisance only (the runtime directory is 0700); the
-  documented reader rule says "at most 256 bytes". No action required for this PR.
-- **[SUGGESTION]** `Docs/LOCKSCREEN_WIDGET.md` §12.2 — the strobe `running` binding is re-evaluated only on
-  property changes, so a signal read while `now < started − 1 s` (a forward-skewed writer clock) is not
-  picked up until the file changes. Not reachable with a same-host writer; mention-only.
+- **[MINOR]** `crates/inference-ort/src/store_owner.rs:72` — only the final models directory is
+  checked with `lstat`; a symlinked or non-root-writable ancestor (e.g. a configured
+  `models_dir` under a user-writable path) is not detected. Documented as out of scope in the
+  ADR and harmless for the default `/var/lib/soos/models` (root-owned 0755 parents); a later
+  ancestor walk would make a custom `models_dir` equally safe.
+- Resolved since the previous review: the repeated single-valued field gap and the
+  overridable-initializer suggestion in `scripts/onnx_graph_digest.py` (commit `316095fe`).
 
 ## 5. Final Verdict
-
-No CRITICAL or MAJOR finding; the developer commits change no test; every C1 to C18 item verified in the diff.
 
 **VERDICT: APPROVED**

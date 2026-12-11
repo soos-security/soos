@@ -40,8 +40,8 @@ use crate::lost_mode::{LostMode, LostModeArm};
 use crate::peer_origin::{classify_root_peer_origin, PeerUidSource, ProcPeerUidSource};
 use crate::peercred::{get_peer_credentials, verify_peer_credentials, PeerCredentials};
 use crate::pipeline::{
-    classify_template, current_monotonic_nanos, current_unix_nanos, PipelineComponents,
-    TemplateModelBinding,
+    classify_template, current_boot_nanos, current_monotonic_nanos, current_unix_nanos,
+    PipelineComponents, TemplateModelBinding,
 };
 use crate::presence::account::PasswordLock;
 use crate::preview::{
@@ -271,6 +271,9 @@ pub struct ConnectionDispatcher {
     session_validator: SessionValidator,
     session_policy: LocalSessionPolicy,
     clock_fn: fn() -> Result<u64, DaemonError>,
+    /// `CLOCK_BOOTTIME` clock read with `clock_fn` by the face consensus to detect a system
+    /// suspend during the run (GitHub #532); a test hook may inject another.
+    boot_clock_fn: fn() -> Result<u64, DaemonError>,
     preview: PreviewConfig,
     preview_limiter: tokio::sync::Mutex<RateLimiter>,
     /// Source of the peer cgroup for preview peer classification (GitHub #345).
@@ -363,6 +366,7 @@ impl ConnectionDispatcher {
             session_validator,
             session_policy,
             clock_fn: current_monotonic_nanos,
+            boot_clock_fn: current_boot_nanos,
             preview,
             preview_limiter,
             preview_peer_source,
@@ -416,6 +420,7 @@ impl ConnectionDispatcher {
             session_validator,
             session_policy,
             clock_fn: current_monotonic_nanos,
+            boot_clock_fn: current_boot_nanos,
             preview,
             preview_limiter,
             preview_peer_source,
@@ -530,6 +535,14 @@ impl ConnectionDispatcher {
     #[must_use]
     pub fn with_clock_fn(mut self, clock_fn: fn() -> Result<u64, DaemonError>) -> Self {
         self.clock_fn = clock_fn;
+        self
+    }
+
+    /// Overrides the `CLOCK_BOOTTIME` clock of the face consensus suspend guard (GitHub #532;
+    /// test hook, production reads `CLOCK_BOOTTIME`).
+    #[must_use]
+    pub fn with_boot_clock_fn(mut self, boot_clock_fn: fn() -> Result<u64, DaemonError>) -> Self {
+        self.boot_clock_fn = boot_clock_fn;
         self
     }
 
@@ -1810,6 +1823,7 @@ impl ConnectionDispatcher {
                 inference: &self.inference,
                 thresholds: *pipe.policy.read().await.thresholds(),
                 clock: self.clock_fn,
+                boot_clock: self.boot_clock_fn,
                 priority: InferencePriority::Interactive,
                 uid: req.uid_hint,
             };

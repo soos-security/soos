@@ -821,6 +821,69 @@ fn test_rmc_parse_config_rp_id_rules() {
     }
 }
 
+/// RMC89 (GitHub #597 RCFG-02, owner decision Q1/Q2 b): an absent `allowed_hosts` defaults
+/// to `[rp_id]` once `rp_id` is set, so a hand-written or setup-written file without the key
+/// accepts the node name only; an explicit list (empty included) is the owner's choice and is
+/// kept; without `rp_id` the absent key still means any `*.ts.net` name.
+#[test]
+fn test_rmc89_absent_allowed_hosts_defaults_to_rp_id() {
+    use soos_remote::identity::{check_host, HostError};
+
+    let config = parse_auth("rp_id = \"PC.Tail1234.TS.NET\"\n").unwrap();
+    assert_eq!(config.allowed_hosts, vec!["pc.tail1234.ts.net".to_string()]);
+    let host = |config: &RemoteConfig, name: &str| {
+        check_host(&[("Host", name.as_bytes())], &config.allowed_hosts)
+    };
+    assert_eq!(
+        host(&config, "pc.tail1234.ts.net"),
+        Ok("pc.tail1234.ts.net".to_string())
+    );
+    assert_eq!(
+        host(&config, "PC.tail1234.ts.net:443"),
+        Ok("pc.tail1234.ts.net".to_string())
+    );
+    for other in [
+        "other.tail1234.ts.net",
+        "pc.other-tailnet.ts.net",
+        "x.ts.net",
+    ] {
+        assert_eq!(
+            host(&config, other),
+            Err(HostError::NotAllowed),
+            "{other} is refused once the list defaults to rp_id"
+        );
+    }
+
+    // An explicit empty list keeps the documented "any *.ts.net name" meaning.
+    let config = parse_auth("allowed_hosts = []\nrp_id = \"pc.tail1234.ts.net\"\n").unwrap();
+    assert!(config.allowed_hosts.is_empty());
+    assert_eq!(
+        host(&config, "other.tail1234.ts.net"),
+        Ok("other.tail1234.ts.net".to_string())
+    );
+
+    // An explicit list is kept as written (lowercased), never widened or replaced.
+    let config = parse_auth(
+        "allowed_hosts = [\"PC.tail1234.ts.net\", \"lan-box.example\"]\nrp_id = \"pc.tail1234.ts.net\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        config.allowed_hosts,
+        vec![
+            "pc.tail1234.ts.net".to_string(),
+            "lan-box.example".to_string()
+        ]
+    );
+
+    // Without rp_id the absent key keeps its meaning.
+    let config = parse(LOGINS).unwrap();
+    assert!(config.allowed_hosts.is_empty());
+    assert_eq!(
+        host(&config, "any.tail1234.ts.net"),
+        Ok("any.tail1234.ts.net".to_string())
+    );
+}
+
 /// Test 4 (RMC28): `allow_funnel` is a TOML boolean, `false` by default, and requires
 /// `rp_id`; `allow_unlock` without `rp_id` stays a valid configuration.
 #[test]

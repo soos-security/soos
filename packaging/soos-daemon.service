@@ -44,6 +44,11 @@ RuntimeDirectoryPreserve=yes
 StateDirectory=soos
 StateDirectoryMode=0755
 ReadWritePaths=/var/lib/soos /run/soos
+# The attested models are read-only inside the daemon's namespace (GitHub #555, INFR-03): the
+# daemon never writes a model; scripts/download_models.sh deploys them from outside the unit.
+# The more specific path wins over ReadWritePaths= and StateDirectory=; the directory exists
+# whenever the unit starts (ConditionPathExists= above requires its manifest).
+ReadOnlyPaths=/var/lib/soos/models
 # Root manager and varlink control sockets the daemon never uses (GitHub #519, DRUN-01): PID 1
 # and these services trust a UID-0 peer without polkit, so code running inside the daemon could
 # otherwise ask for an unsandboxed transient unit. `-` skips a socket the running systemd does

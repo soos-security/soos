@@ -224,6 +224,12 @@ mod review_followups_contract;
 #[cfg(all(test, unix))]
 mod camera_vision_followups_contract;
 
+/// Camera ownership wording: no sole-ownership claim on `/dev/video*`, scoped rule in
+/// AGENTS.md and ARCHITECTURE, ADR, DAEMON doc, busy resume warning (GitHub #565, rows
+/// COW1-COW4, COW8).
+#[cfg(test)]
+mod camera_ownership_contract;
+
 /// Camera alias lookup of plain capture nodes, silent caught `v4l` panics and guarded stream
 /// teardown (GitHub #289, rows CAG1–CAG5).
 #[cfg(all(test, unix))]
@@ -4267,6 +4273,12 @@ mod remote_passkey_visibility_contract;
 #[cfg(all(test, unix))]
 mod install_lifecycle_contract;
 
+/// Opt-in removal of the per-user remote companion by `scripts/uninstall.sh
+/// --remove-companion` (`install_remote.sh --uninstall` run as the user through `runuser`,
+/// stores purged only with `--purge-data`), GitHub #557; rows UCR1-UCR6.
+#[cfg(all(test, unix))]
+mod uninstall_companion_contract;
+
 /// What a remote passkey reaches (security review 2026-11-10, batch 4, GitHub #481): exact
 /// `pkill -x` unlock hooks and a single-instance `SetLockedHint` wrapper with an `EXIT` trap in
 /// the documentation (#517, caveat #539), the camera awareness paragraph naming presence scans
@@ -4334,6 +4346,12 @@ mod repo_hygiene_contract;
 #[cfg(all(test, unix))]
 mod build_loop_contract;
 
+/// Split of `soos-remote` and `soos-daemon` (GitHub #671, split part; spec
+/// AI/architect_spec_split_remote_daemon.md; rows SPL18-SPL19): the two split ADRs are Accepted
+/// with the owner's answers, and the crate-granularity rule counts `src/` lines.
+#[cfg(all(test, unix))]
+mod crate_split_contract;
+
 /// Per-service face scoping, fail-closed PAM kill switches, the alias family rule, the
 /// shadow password-lock refusal and the lost-mode latch (GitHub #486, security review
 /// 2026-11-10 batch 9; refs #512, #559, #560, #570, #579; spec
@@ -4368,3 +4386,26 @@ mod remote_brand_reveal_contract;
 /// NixOS stable lock-screen path option (matrix ITA3).
 #[cfg(all(test, unix))]
 mod intruder_alarm_contract;
+
+/// Fast build and test loop, tooling part: thin-LTO release profile with the security flags
+/// pinned, the `release-fast` and line-tables-only profiles, the nextest serial group, the docs
+/// and the ADR (GitHub #669; spec AI/architect_spec_build_perf.md; rows BP1-BP8).
+#[cfg(all(test, unix))]
+mod build_perf_contract;
+
+/// `soos-enroll` applies the `daemon.toml` `[pipeline.thresholds]` through the shared
+/// `soos-policy` parser (GitHub #525, ENRL-02; ADR 2026-12-11; matrix ETH21-ETH23).
+#[cfg(test)]
+mod enroll_thresholds_contract;
+
+/// Root-owned, read-only model store: `ReadOnlyPaths=/var/lib/soos/models` in the daemon unit,
+/// the euid-0 owner and mode check in every model loader, docs and ADR (GitHub #555 INFR-03;
+/// rows MDH8-MDH10).
+#[cfg(all(test, unix))]
+mod model_store_contract;
+
+/// Structural provenance of third-party ONNX models (GitHub #554, review finding INFR-02): the
+/// stdlib-only graph digest tool, the comparison that refuses any structural difference, the
+/// per-model provenance rule of both manifests and the documentation (rows OGP1-OGP6).
+#[cfg(all(test, unix))]
+mod onnx_provenance_contract;

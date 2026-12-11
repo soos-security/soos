@@ -29,9 +29,10 @@ use crate::camera_source::{
 };
 use crate::camera_status::{camera_status_banner, render_status_banner};
 use crate::daemon_control::{DaemonMonitor, DaemonState, SystemctlProbe, DAEMON_POLL_INTERVAL};
+use crate::daemon_pause::{CloseChoice, CloseStep, DaemonPauseGuard};
 use crate::enrollment_target::{
-    replacement_needs_confirmation, require_primary_name, resolve_enrollment_target,
-    system_name_of, system_uid_of, EnrollmentTarget, EnrollmentTargetError,
+    require_primary_name, resolve_enrollment_target, system_name_of, system_uid_of,
+    EnrollmentTarget, EnrollmentTargetError,
 };
 use crate::feature_control::{
     FeatureAction, FeatureOutcome, FeaturePaths, FeatureRunner, FeatureRunnerError,
@@ -45,6 +46,7 @@ use crate::onboarding::{
 };
 use crate::onboarding_view::{show_tour, TourEvent, TourView};
 use crate::privileged::{PkexecExecutor, PrivilegedAction, PrivilegedOutcome, TaskRunner};
+use crate::profiles_load::{save_needs_confirmation, ProfilesLoadGate};
 use crate::reveal::{self, RevealDriver, RevealLayout, RevealPhase};
 use crate::state::{EnrollmentGuiState, LatestFrameData, ProfilesGuiState};
 use crate::store_mode::GuiStore;
@@ -116,6 +118,9 @@ pub struct SoosApp {
     /// Whether the pending direct store write replaces a listed template (audit record).
     pending_store_replaced: bool,
     daemon_message: Option<(String, bool)>,
+    /// Remembers a daemon pause made by this session and holds the window close while it
+    /// lasts (GitHub #550, GUI-05).
+    pause_guard: DaemonPauseGuard,
     last_camera_status: Option<CameraStatus>,
 
     // Runtime camera-source switching driven by the daemon state (GitHub #154 / #150)
@@ -150,6 +155,9 @@ pub struct SoosApp {
     /// Step 13 glint target of this frame: the main card of the opening tab, or the status card
     /// shown instead (N3).
     reveal_glint: Option<Rect>,
+    /// When the enrolled profiles are listed: never at start-up, the first time the Profiles
+    /// tab is opened (GitHub #553, GUI-08).
+    profiles_load: ProfilesLoadGate,
 }
 
 /// One step 12 block: a range of shapes of one layer and the rectangle it occupies.
@@ -270,6 +278,7 @@ impl SoosApp {
             pending_store_username: None,
             pending_store_replaced: false,
             daemon_message: None,
+            pause_guard: DaemonPauseGuard::new(),
             last_camera_status: None,
             camera_source: None,
             switchable_camera: None,
@@ -289,11 +298,16 @@ impl SoosApp {
             reveal: RevealDriver::new(),
             reveal_blocks: Vec::new(),
             reveal_glint: None,
+            profiles_load: ProfilesLoadGate::new(),
         };
         motion::install_prefs(&cc.egui_ctx, MotionPrefs::REDUCED);
         app.refresh_features();
 
-        app.refresh_profiles();
+        // No privileged action at start-up (GitHub #553, GUI-08): a local store is read in
+        // process; the Polkit list waits for the first open of the Profiles tab.
+        if !app.store.uses_polkit() {
+            app.load_local_profiles();
+        }
         app
     }
 
@@ -385,6 +399,7 @@ impl SoosApp {
     /// list` on a background thread; the result arrives in [`Self::handle_task_outcomes`].
     pub fn refresh_profiles(&mut self) {
         if self.store.uses_polkit() {
+            self.profiles_load.note_requested();
             if let Err(e) = self.submit_task(PrivilegedAction::ListProfiles) {
                 self.profiles.status_message = Some((format!("Cannot load profiles: {e}"), true));
                 self.load_local_profiles();
@@ -401,6 +416,7 @@ impl SoosApp {
             self.profiles.profiles.clear();
             return;
         };
+        self.profiles_load.note_listed();
         let uids = store.list_enrolled().unwrap_or_default();
         let mut summaries = Vec::with_capacity(uids.len());
 
@@ -432,7 +448,14 @@ impl SoosApp {
         if self.feature_runner.privileged_in_flight() {
             return Err("another privileged operation is already in progress".to_string());
         }
-        self.tasks.submit(action).map_err(|e| e.to_string())
+        let pause = matches!(action, PrivilegedAction::PauseDaemon);
+        self.tasks.submit(action).map_err(|e| e.to_string())?;
+        if pause {
+            // The pause counts from its submission: it may succeed after a close request.
+            self.pause_guard
+                .note_submitted(&PrivilegedAction::PauseDaemon);
+        }
+        Ok(())
     }
 
     /// Submits a privileged action, reporting a busy runner instead of blocking.
@@ -449,6 +472,7 @@ impl SoosApp {
     /// Applies the outcomes of finished background privileged operations (non-blocking).
     fn handle_task_outcomes(&mut self) {
         for outcome in self.tasks.poll() {
+            self.pause_guard.record(&outcome);
             match outcome {
                 PrivilegedOutcome::DaemonPaused(result)
                 | PrivilegedOutcome::DaemonResumed(result) => {
@@ -462,6 +486,7 @@ impl SoosApp {
                 }
                 PrivilegedOutcome::ProfilesListed(Ok(summaries)) => {
                     self.profiles.profiles = summaries;
+                    self.profiles_load.note_listed();
                 }
                 PrivilegedOutcome::ProfilesListed(Err(e)) => {
                     tracing::warn!("Loading system profiles failed: {e}");
@@ -647,6 +672,104 @@ impl SoosApp {
         }
     }
 
+    /// Holds a window close while this session's daemon pause lasts, and closes the window
+    /// once the owner answered the resume question (GitHub #550, GUI-05).
+    fn handle_close_request(&mut self, ctx: &egui::Context) {
+        self.pause_guard.observe_daemon(self.daemon_state());
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.pause_guard.close_requested(self.daemon_state()) == CloseStep::Ask
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        if self.pause_guard.take_close() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// Renders the "Resume soos-daemon?" question shown when the window is closed after this
+    /// session paused the daemon, and applies the answer (GitHub #550, GUI-05).
+    fn render_close_prompt(&mut self, ctx: &egui::Context) {
+        let resuming = self.pause_guard.is_resuming();
+        if !self.pause_guard.is_asking() && !resuming {
+            return;
+        }
+        let error = self.pause_guard.error().map(str::to_owned);
+        let mut choice = None;
+        let modal_frame = egui::Frame::new()
+            .fill(theme::PALE)
+            .stroke(Stroke::new(theme::STROKE_CARD, theme::BLUE))
+            .corner_radius(egui::CornerRadius::same(theme::R_CARD))
+            .inner_margin(egui::Margin::same(24))
+            .shadow(ctx.global_style().visuals.window_shadow);
+        let modal = egui::Modal::new(egui::Id::new("soos_resume_daemon_on_close"))
+            .frame(modal_frame)
+            .backdrop_color(Color32::from_rgba_unmultiplied(16, 24, 32, 90))
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                widgets::card_title(ui, "Resume soos-daemon?");
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(CLOSE_PROMPT_TEXT)
+                            .size(14.0)
+                            .color(theme::INK),
+                    )
+                    .wrap(),
+                );
+                if let Some(error) = error.as_deref() {
+                    ui.add_space(8.0);
+                    widgets::banner(ui, BannerKind::Error, error);
+                }
+                if resuming {
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new("Waiting for authorization...")
+                            .size(theme::F_BODY)
+                            .color(theme::INK_MUTED),
+                    );
+                }
+                ui.add_space(16.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), 36.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        if ui
+                            .add_enabled(
+                                !resuming,
+                                widgets::BrandButton::primary("Resume and close"),
+                            )
+                            .clicked()
+                        {
+                            choice = Some(CloseChoice::ResumeAndClose);
+                        }
+                        if ui
+                            .add_enabled(
+                                !resuming,
+                                widgets::BrandButton::secondary("Keep paused and close"),
+                            )
+                            .clicked()
+                        {
+                            choice = Some(CloseChoice::KeepPausedAndClose);
+                        }
+                        if ui
+                            .add_enabled(!resuming, widgets::BrandButton::secondary("Cancel"))
+                            .clicked()
+                        {
+                            choice = Some(CloseChoice::Cancel);
+                        }
+                    },
+                );
+            });
+        // Escape or a click on the backdrop keeps the window open, never closes it.
+        if choice.is_none() && !resuming && modal.should_close() {
+            choice = Some(CloseChoice::Cancel);
+        }
+        if let Some(action) = choice.and_then(|c| self.pause_guard.choose(c)) {
+            if let Err(e) = self.submit_task(action) {
+                self.pause_guard.submit_failed(e);
+            }
+        }
+    }
+
     /// Renders the tour window (when open) and applies its events.
     fn render_tour(&mut self, ctx: &egui::Context) {
         if !self.tour.is_open() {
@@ -657,8 +780,11 @@ impl SoosApp {
             .feature_message
             .as_ref()
             .map(|(text, is_error)| (text.as_str(), *is_error));
+        // Face unlock, presence and the camera view show "Paused" while the daemon is
+        // stopped (GitHub #550, GUI-05).
+        let snapshot = self.features.with_daemon_state(self.daemon_state());
         let view = TourView {
-            snapshot: &self.features,
+            snapshot: &snapshot,
             loaded: self.features_loaded,
             busy,
             message,
@@ -1841,17 +1967,30 @@ impl SoosApp {
             }
         };
         let enrolled: Vec<u32> = self.profiles.profiles.iter().map(|p| p.uid).collect();
-        if replacement_needs_confirmation(target.uid, &enrolled, self.enrollment.replacement_armed)
-        {
+        // Before the Profiles tab was opened in Polkit mode the list is unknown: the target
+        // may already have a template, so the first Save warns (GitHub #553 keeps #547).
+        let listed = self.profiles_load.is_listed();
+        if save_needs_confirmation(
+            target.uid,
+            listed.then_some(enrolled.as_slice()),
+            self.enrollment.replacement_armed,
+        ) {
             self.enrollment.replacement_armed = Some(target.uid);
-            self.enrollment.status_message = Some((
+            let message = if listed {
                 format!(
                     "{} (UID {}) already has a face template. Check that {} is the person \
                      in front of the camera, then click \"Replace\" to overwrite it.",
                     target.username, target.uid, target.username
-                ),
-                true,
-            ));
+                )
+            } else {
+                format!(
+                    "The enrolled profiles are not loaded yet, so {} (UID {}) may already have \
+                     a face template. Check that {} is the person in front of the camera, then \
+                     click \"Replace\" to save (an existing template is overwritten).",
+                    target.username, target.uid, target.username
+                )
+            };
+            self.enrollment.status_message = Some((message, true));
             return;
         }
         let replacing = enrolled.contains(&target.uid);
@@ -2380,6 +2519,12 @@ impl eframe::App for SoosApp {
         self.handle_task_outcomes();
         self.handle_store_task_outcomes();
         self.handle_feature_outcomes();
+        // Profiles are listed on the first open of their tab, never at start-up (GitHub #553).
+        let profiles_shown = self.current_tab == AppTab::Profiles;
+        if self.profiles_load.take_first_open(profiles_shown) {
+            self.refresh_profiles();
+        }
+        self.handle_close_request(&ctx);
         self.sync_camera_source_generation();
         let camera_notice = self.current_camera_notice();
         let camera_status = self.camera.status();
@@ -2451,6 +2596,7 @@ impl eframe::App for SoosApp {
         });
         self.apply_reveal_blocks(&ctx);
         self.render_tour(&ctx);
+        self.render_close_prompt(&ctx);
         self.reveal.paint(
             &ctx,
             &RevealLayout {
@@ -2477,6 +2623,13 @@ fn column_entrances(ctx: &egui::Context, tab: AppTab) -> [motion::Entrance; 3] {
         )
     })
 }
+
+/// Text of the question shown when the window is closed while this session paused the daemon
+/// (GitHub #550, GUI-05).
+const CLOSE_PROMPT_TEXT: &str = "You paused soos-daemon from this window, or a pause is still \
+     waiting for authorization. It stays stopped after soos-gui closes, until the next boot or a \
+     manual start: face unlock, presence auto-unlock, failed-password evidence and the phone \
+     camera view stay off until then.";
 
 /// Success message of a feature change.
 fn applied_message(action: FeatureAction) -> String {

@@ -22,6 +22,7 @@ pub mod memory;
 pub mod quality;
 pub mod rekey;
 pub mod service;
+pub mod thresholds;
 
 pub use args::{
     resolve_default_target_uid, sanitize_path, validate_camera_device_path, validate_fhs_path, Cli,
@@ -58,4 +59,8 @@ pub use service::{
     DEFAULT_CAMERA_DEVICE, DEFAULT_DEBUG_REPORT_DIR, DEFAULT_KEY_PATH, DEFAULT_MODELS_DIR,
     DELETE_SUCCESS_MESSAGE, EMBEDDING_MODEL_VERSION, MODEL_ID_EMBEDDING, MODEL_ID_FACE_DETECTOR,
     MODEL_ID_PAD, REQUIRED_MODEL_IDS,
+};
+pub use thresholds::{
+    enrollment_pipeline_config, enrollment_thresholds_from_read, read_enrollment_thresholds,
+    EnrollmentThresholds, ThresholdSource,
 };

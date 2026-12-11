@@ -22,7 +22,7 @@ Because `soos` develops a biometric Linux PAM module (`pam_soos.so`) that runs d
                                                ▼
 ┌─────────────────────────────────────────────────────────────┐
 │ Privileged Background Daemon: soos-daemon (root:soos)       │
-│ - Exclusive owner of /dev/video* via v4l crate              │
+│ - Opens /dev/video* via v4l (exclusive while streaming)     │
 │ - Isolated ONNX Runtime CPU inference engine                │
 │ - Peer validation via kernel SO_PEERCRED                    │
 └─────────────────────────────────────────────────────────────┘
@@ -43,14 +43,25 @@ Configured centrally in root `Cargo.toml`:
 ```toml
 [profile.release]
 opt-level = 3
-lto = true
-codegen-units = 1
+lto = "thin"
+codegen-units = 16
 panic = "unwind"
 overflow-checks = true
 strip = "symbols"
 
 [profile.dev]
 overflow-checks = true
+debug = "line-tables-only"
+
+[profile.test]
+overflow-checks = true
+debug = "line-tables-only"
+
+[profile.release-fast]     # local optimized iteration only, never packaged
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
 ```
 
 ### Rationale
@@ -58,10 +69,12 @@ overflow-checks = true
 | Flag | Value | Security Justification |
 |---|---|---|
 | `overflow-checks` | `true` (Release & Dev) | In default Rust release builds, integer overflows wrap modulo $2^N$ (`overflow-checks = false`). In authentication logic where buffer lengths and counts are validated, wrapping can create critical logic bypasses or out-of-bounds access. Enforcing `overflow-checks = true` turns an overflow into a panic, which `catch_unwind` in `pam_soos.so` converts into `PAM_IGNORE` — this only holds because the profile unwinds (see `panic` below). |
-| `lto` | `true` | Cross-crate Link-Time Optimization optimizes call graphs across crate boundaries, eliminating unused symbols and hardening indirect calls. |
-| `codegen-units` | `1` | Maximizes compiler optimization visibility and eliminates codegen discrepancies across compilation units. |
+| `lto` | `"thin"` | **Optimization setting, not a security control** (ADR 2026-12-02 "Release Profile: Thin LTO and Parallel Codegen", GitHub #669; it supersedes the former `true`). Thin LTO still optimizes and removes unused code across crate boundaries, in parallel. Neither fat nor thin LTO adds control-flow integrity: no CFI scheme is enabled in this workspace, so the former "hardening indirect calls" justification did not hold. |
+| `codegen-units` | `16` | **Optimization setting, not a security control** (same ADR; it supersedes the former `1`). Parallel codegen units produce deterministic, behaviourally identical code; `1` only allowed slightly more inlining at the cost of a single-core final phase. The heavy compute of soos runs in the prebuilt ONNX Runtime library, which this setting does not touch. |
 | `panic` | `"unwind"` | **Mandatory for panic safety of `pam_soos.so`** (ADR 2026-09-29, review finding PAM-01 / GitHub #148). Under `panic = "abort"` every `catch_unwind` in the module is a no-op: a panic (including an overflow trapped by `overflow-checks`) aborts the PAM host process — gdm, sudo, login, the screen locker — instead of degrading to `PAM_IGNORE` and password fallback (ARCHITECTURE.md invariant 5). The panic strategy cannot be set per package, and every packaging path builds with `[profile.release]`, so the whole workspace unwinds. Rust already aborts when a panic escapes an `extern "C"` function, so the defense-in-depth that `abort` used to provide at the FFI boundary is retained for free. `tests/invariants::test_release_profile_unwinds_so_pam_catch_unwind_is_effective` pins this value and Docker case T10 proves it on the release-built artifact. |
 | `[profile.dev.package.<crate>] opt-level` | `3` for `soos-vision`, `soos-inference-ort`, `jpeg-decoder`, `zeroize`, `jpeg-encoder` | Development and test builds only (`[profile.test]` inherits `[profile.dev]`): keeps `cargo run -p soos-gui` usable (about 6 analyzed frames per second unoptimized) and keeps the debug-build JPEG encodes of the `soos-remote` camera tests within their per-frame budget. A per-package override changes only the optimization level; `overflow-checks`, debug assertions and the unwind strategy still come from `[profile.dev]`, and shipped artifacts use `[profile.release]`. |
+| `debug` (dev and test) | `"line-tables-only"` | Development and test builds only (GitHub #669): backtraces keep file and line, without the full variable debug information that made rustc slower and hungrier. |
+| `[profile.release-fast]` | inherits `release`, `lto = false`, `codegen-units = 16`, `incremental = true` | **Local optimized iteration only** (`cargo build --profile release-fast`, GitHub #669). It inherits `panic = "unwind"`, `overflow-checks`, `debug`, `debug-assertions` and `strip` from `[profile.release]`: `tests/invariants` `build_perf_contract` BP2 refuses an override of any of them. Packaging, install and CI never select it: BP8 refuses any `--profile` or `--config` profile or `rustflags` override on a `cargo build` command or Nix `cargoBuildFlags`, any `release-fast`, any `CARGO_PROFILE_RELEASE_*` override other than exactly `DEBUG` and any `RUSTFLAGS` that sets `panic`, `overflow-checks` or `debug-assertions` in every install, packaging, release, Docker, distro and CI build path, and any Nix `buildType` other than `release`, so every shipped artifact, and Docker case T10, still comes from `[profile.release]`. |
 | `strip` | `"symbols"` | Strips internal debug symbols from the compiled shared object to minimize exposed metadata. |
 
 ### Proving panic safety on the shipped artifact

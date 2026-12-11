@@ -349,11 +349,18 @@ esac
 /// described by `STUB_DESK_REMOTE` / `STUB_DESK_SEAT` (default local, `seat0`); any other id
 /// (the shell's own session, `self` or `XDG_SESSION_ID`) by `STUB_REMOTE` / `STUB_SEAT`.
 /// `STUB_SELF_FAIL=1` makes the own session unknown to logind (the call fails).
+/// `STUB_NO_DISPLAY_USER` names an account without a graphical session (`Display=` is empty).
 const STUB_LOGINCTL: &str = r#"
 [[ "${STUB_LOGINCTL_FAIL:-0}" == 1 ]] && exit 1
 desk="${STUB_DISPLAY_SESSION:-c2}"
 case "${1:-}" in
-    show-user) echo "Display=${desk}"; exit 0 ;;
+    show-user)
+        if [[ -n "${STUB_NO_DISPLAY_USER:-}" && "${2:-}" == "${STUB_NO_DISPLAY_USER}" ]]; then
+            echo "Display="
+        else
+            echo "Display=${desk}"
+        fi
+        exit 0 ;;
     show-session)
         if [[ "${2:-}" == "${desk}" ]]; then
             echo "Remote=${STUB_DESK_REMOTE:-no}"
@@ -587,6 +594,7 @@ impl Harness {
         for rel in [
             "scripts/setup.sh",
             "scripts/check_build_deps.sh",
+            "scripts/pam_stack_probe.sh",
             "scripts/provision_master_key.sh",
             "packaging/soos-daemon.service",
             "packaging/pam/arch/system-auth.snippet",
@@ -760,6 +768,46 @@ impl Harness {
             cmd.env(k, v);
         }
         cmd.output().expect("run setup.sh")
+    }
+
+    /// An attended run: `script` (util-linux) gives setup.sh a terminal on stdin, as when an
+    /// operator types the command; stdout and stderr go to a file, so the output stays plain.
+    fn run_attended(&self, args: &[&str]) -> Output {
+        fs::write(&self.log, "").expect("reset log");
+        let script = ["/usr/bin/script", "/bin/script"]
+            .iter()
+            .map(PathBuf::from)
+            .find(|p| p.is_file())
+            .expect("script (util-linux) is required for the attended-run tests");
+        let out_file = self.dir.join("attended.out");
+        let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+        let mut line = vec![
+            quote(&bash_path().display().to_string()),
+            quote(&self.repo.join(SETUP).display().to_string()),
+        ];
+        line.extend(self.fake_root_args().iter().map(|a| quote(a)));
+        line.extend(args.iter().map(|a| quote(a)));
+        let command = format!(
+            "{} > {} 2>&1",
+            line.join(" "),
+            quote(&out_file.display().to_string())
+        );
+        let mut cmd = Command::new(script);
+        cmd.args(["-q", "-e", "-c", &command, "/dev/null"])
+            .current_dir(&self.dir)
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        for (k, v) in &self.env {
+            cmd.env(k, v);
+        }
+        let status = cmd.status().expect("run setup.sh under script");
+        Output {
+            status,
+            stdout: fs::read(&out_file).unwrap_or_default(),
+            stderr: Vec::new(),
+        }
     }
 
     fn log_lines(&self) -> Vec<String> {
@@ -1688,19 +1736,50 @@ fn test_set_skip_packages_prints_command_only() {
     assert!(text(&out).contains("pacman -S --needed --noconfirm clang libxi"));
 }
 
-/// SET13: when `loginctl show-session self` fails in the user half (a terminal under the user
-/// service manager), the user's graphical session decides; started as root there is no
-/// such fallback.
+/// SET13 (amended by GitHub #624, owner decision of 2026-12-10): when `loginctl show-session
+/// self` fails in the user half (a terminal under the user service manager), the operator's
+/// own graphical session decides, but only for an attended run (a terminal on stdin, so
+/// soos-enroll asks [y/N]); an unattended run (`--yes` without a terminal) never borrows the
+/// desk session and prints the enrollment command; started as root there is no such
+/// fallback.
 #[test]
 fn test_set_seat_falls_back_to_the_display_session_in_the_user_half() {
     let mut h = Harness::new("seatfallback");
     h.set_env("STUB_SELF_FAIL", "1");
-    let out = h.run(&["--yes"]);
+    let out = h.run_attended(&["--yes"]);
     assert_eq!(code(&out), 0, "{}", text(&out));
-    assert!(text(&out).contains("[DETECT] session: local seat"));
+    assert!(
+        text(&out).contains("[DETECT] session: local seat"),
+        "{}",
+        text(&out)
+    );
     let lines = h.log_lines();
     find_line(&lines, &["uid=1000 loginctl show-user alice"]);
     find_line(&lines, &["uid=0 soos-enroll", "enroll --username alice"]);
+
+    let mut h = Harness::new("seatfallback_unattended");
+    h.set_env("STUB_SELF_FAIL", "1");
+    let out = h.run(&["--yes"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let t = text(&out);
+    assert!(
+        t.contains("[DETECT] session: remote or no local seat"),
+        "{t}"
+    );
+    assert!(
+        t.contains("unattended run"),
+        "the detection says why the desk session is not used:\n{t}"
+    );
+    assert!(
+        t.contains("sudo soos-enroll enroll --username alice"),
+        "the exact command is printed:\n{t}"
+    );
+    let lines = h.log_lines();
+    assert!(
+        !has_line(&lines, &["loginctl show-user"]),
+        "no desk-session lookup in an unattended run: {lines:?}"
+    );
+    assert!(!has_line(&lines, &["soos-enroll"]), "no enrollment");
 
     let mut h = Harness::new("seatfallback_root");
     h.set_env("STUB_SELF_FAIL", "1");
@@ -1710,6 +1789,91 @@ fn test_set_seat_falls_back_to_the_display_session_in_the_user_half() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert!(text(&out).contains("[DETECT] session: remote or no local seat"));
     assert!(!has_line(&h.log_lines(), &["soos-enroll"]));
+}
+
+/// SDF1 (GitHub #624, SETAC-01): the user-half fallback reads the operator's own graphical
+/// session (`id -un`), never the `--user` target's: with `--enroll-other-user`, a sessionless
+/// shell relies only on the operator's own `Display` session (owner decision Q4).
+#[test]
+fn test_sdf1_fallback_reads_the_operator_session_not_the_target() {
+    let mut h = Harness::new("sdf1_operator");
+    h.set_env("STUB_SELF_FAIL", "1");
+    let out = h.run_attended(&["--yes", "--user", "bob", "--enroll-other-user"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(
+        text(&out).contains("[DETECT] session: local seat"),
+        "{}",
+        text(&out)
+    );
+    let lines = h.log_lines();
+    find_line(&lines, &["uid=1000 loginctl show-user alice"]);
+    assert!(
+        !has_line(&lines, &["loginctl show-user bob"]),
+        "the target's desk session is never queried: {lines:?}"
+    );
+    find_line(&lines, &["uid=0 soos-enroll", "enroll --username bob"]);
+
+    // Bob sits at his desk, the operator has no graphical session: not a local seat.
+    let mut h = Harness::new("sdf1_target_desk");
+    h.set_env("STUB_SELF_FAIL", "1");
+    h.set_env("STUB_NO_DISPLAY_USER", "alice");
+    let out = h.run_attended(&["--yes", "--user", "bob", "--enroll-other-user"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let t = text(&out);
+    assert!(
+        t.contains("[DETECT] session: remote or no local seat"),
+        "{t}"
+    );
+    assert!(
+        t.contains("sudo soos-enroll enroll --username bob"),
+        "the exact command is printed:\n{t}"
+    );
+    let lines = h.log_lines();
+    assert!(
+        !has_line(&lines, &["loginctl show-user bob"]),
+        "the target's desk session is never queried: {lines:?}"
+    );
+    assert!(!has_line(&lines, &["soos-enroll"]), "no enrollment");
+}
+
+/// SDF2 (GitHub #624, owner decision Q2 option 2): an unattended run (`--yes` without a
+/// terminal) never borrows a desk session, for its own account or with
+/// `--enroll-other-user`; the plan and the run print the enrollment command instead.
+#[test]
+fn test_sdf2_unattended_run_never_borrows_a_desk_session() {
+    for args in [
+        &["--yes"][..],
+        &["--yes", "--user", "bob", "--enroll-other-user"][..],
+    ] {
+        let mut h = Harness::new("sdf2_unattended");
+        h.set_env("STUB_SELF_FAIL", "1");
+        let target = if args.len() > 1 { "bob" } else { "alice" };
+        let mut dry: Vec<&str> = vec!["--dry-run"];
+        dry.extend_from_slice(&args[1..]);
+        let plan = h.run(&dry);
+        assert_eq!(code(&plan), 0, "{args:?}: {}", text(&plan));
+        assert!(
+            text(&plan).contains("[PLAN] enrollment: skipped (remote session or no local seat)"),
+            "{args:?}: {}",
+            text(&plan)
+        );
+        let out = h.run(args);
+        assert_eq!(code(&out), 0, "{args:?}: {}", text(&out));
+        let t = text(&out);
+        assert!(
+            t.contains(&format!("sudo soos-enroll enroll --username {target}")),
+            "{args:?}: the exact command is printed:\n{t}"
+        );
+        let lines = h.log_lines();
+        assert!(
+            !has_line(&lines, &["loginctl show-user"]),
+            "{args:?}: {lines:?}"
+        );
+        assert!(
+            !has_line(&lines, &["soos-enroll"]),
+            "{args:?}: no enrollment"
+        );
+    }
 }
 
 /// SET11: a damaged install is not "already done"; `--reinstall` forces the system phase; a
@@ -2609,4 +2773,731 @@ fn test_rh9_user_flow_build_gets_a_clean_cargo_environment() {
         .find("cargo build --release --locked --workspace); then")
         .expect("build line");
     assert!(check < build, "the ancestor check runs before the build");
+}
+
+// ---------------------------------------------------------------------------
+// PAM stack probe (GitHub #623, review finding SETAB-03; matrix SPS1-SPS5)
+// ---------------------------------------------------------------------------
+
+const PAM_PROBE: &str = "scripts/pam_stack_probe.sh";
+
+/// The stock Arch `system-auth` with the soos face rule and the notification rule
+/// (packaging/pam/arch/system-auth, shortened).
+const ARCH_STACK_ACTIVE: &str = "#%PAM-1.0\n\
+auth       required                    pam_faillock.so      preauth\n\
+auth       [success=4 default=ignore]  pam_soos.so\n\
+-auth      [success=3 default=ignore]  pam_systemd_home.so\n\
+auth       [success=2 default=bad]     pam_unix.so          try_first_pass nullok\n\
+auth       optional                    pam_soos.so event=password-failed timeout_ms=20\n\
+auth       [default=die]               pam_faillock.so      authfail\n\
+auth       optional                    pam_permit.so\n";
+
+/// The stock stack without soos, a commented-out face rule and a soos path given only as the
+/// argument of another module or in another management group.
+const ARCH_STACK_INACTIVE: &str = "#%PAM-1.0\n\
+auth       required                    pam_faillock.so      preauth\n\
+# auth     [success=4 default=ignore]  pam_soos.so\n\
+   #auth   sufficient                  pam_soos.so\n\
+auth       optional                    pam_exec.so /usr/lib/security/pam_soos.so\n\
+account    sufficient                  pam_soos.so\n\
+auth       [success=1 default=bad]     pam_unix.so          try_first_pass nullok # pam_soos.so\n\
+auth       optional                    pam_permit.so\n";
+
+/// Scratch directory for direct probe runs.
+struct ProbeDir {
+    dir: PathBuf,
+}
+
+impl ProbeDir {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("soos_pam_probe_{tag}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("etc/pam.d")).expect("pam.d");
+        fs::create_dir_all(dir.join("etc/authselect")).expect("authselect");
+        Self { dir }
+    }
+
+    fn etc(&self) -> PathBuf {
+        self.dir.join("etc")
+    }
+
+    fn write(&self, rel: &str, content: &str) -> PathBuf {
+        let path = self.etc().join(rel);
+        fs::write(&path, content).expect("write stack file");
+        path
+    }
+
+    fn probe(&self, family: &str) -> Output {
+        probe_with(&[
+            "--sysconfdir",
+            &self.etc().display().to_string(),
+            "--family",
+            family,
+        ])
+    }
+}
+
+impl Drop for ProbeDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn probe_with(args: &[&str]) -> Output {
+    Command::new(bash_path())
+        .arg(workspace_root().join(PAM_PROBE))
+        .args(args)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").expect("PATH"))
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run pam_stack_probe.sh")
+}
+
+/// The single stdout line of a successful probe run.
+fn probe_verdict(out: &Output) -> String {
+    assert_eq!(code(out), 0, "{}", text(out));
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    assert_eq!(stdout.matches('\n').count(), 1, "one line: {stdout:?}");
+    stdout.trim_end_matches('\n').to_string()
+}
+
+/// The probe's code without comment-only lines.
+fn probe_code() -> String {
+    read_repo(PAM_PROBE)
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// SPS1: the probe is a strict, read-only parser. It runs no PAM tool, never writes (no
+/// redirection into a file, no file-changing command), reads each stack file only through
+/// `head -c MAX_STACK_BYTES` (64 KiB), and setup.sh calls it bounded with its own
+/// `--sysconfdir` and family, while setup.sh itself still never names a stack path (SET3).
+#[test]
+fn test_sps1_probe_is_bounded_read_only_and_never_runs_pam_tools() {
+    let path = workspace_root().join(PAM_PROBE);
+    let mode = fs::metadata(&path)
+        .expect("scripts/pam_stack_probe.sh must exist")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o111, 0o111, "the probe must be executable");
+    let text = read_repo(PAM_PROBE);
+    assert!(text.starts_with("#!/usr/bin/env bash\n"));
+    assert!(text.lines().any(|l| l.trim() == "set -euo pipefail"));
+    assert!(text
+        .lines()
+        .any(|l| l.trim() == "readonly MAX_STACK_BYTES=65536"));
+    let code = probe_code();
+    // Shell words: a path component such as `${SYSCONFDIR}/authselect/system-auth` stays inside
+    // its word, a command name stands alone.
+    for word in code.split(|c: char| c.is_whitespace() || ";|&()\"'`".contains(c)) {
+        for banned in [
+            "eval",
+            "source",
+            "authselect",
+            "pam-auth-update",
+            "pamtester",
+            "rm",
+            "mv",
+            "cp",
+            "ln",
+            "touch",
+            "chmod",
+            "chown",
+            "install",
+            "tee",
+            "mkdir",
+            "truncate",
+            "dd",
+        ] {
+            assert_ne!(word, banned, "the probe must never run `{banned}`");
+        }
+    }
+    assert!(!code.contains("sed -i"), "the probe must never edit a file");
+    for line in code.lines() {
+        // Single-quoted text (the usage message) is data, not a redirection.
+        let unquoted: String = line.split('\'').step_by(2).collect();
+        let without_fd_dup = unquoted.replace(">&2", "");
+        assert!(
+            !without_fd_dup.contains('>'),
+            "the probe writes only to stdout and stderr: {line}"
+        );
+    }
+    let reads: Vec<&str> = code.lines().filter(|l| l.contains("head ")).collect();
+    assert_eq!(reads.len(), 1, "one bounded read: {reads:?}");
+    assert!(
+        reads[0].contains("head -c \"${MAX_STACK_BYTES}\" -- \"${file}\""),
+        "{}",
+        reads[0]
+    );
+    for read_cmd in ["cat ", "grep ", "awk ", "< \"${file}\"", "<\"${file}\""] {
+        assert!(
+            !code.contains(read_cmd),
+            "every stack read goes through the bounded head: {read_cmd}"
+        );
+    }
+
+    let setup = setup_code();
+    assert!(
+        setup.contains("readonly PAM_PROBE_TIMEOUT_S=5"),
+        "setup.sh bounds the probe"
+    );
+    assert!(
+        setup.contains(
+            "run_bounded \"${PAM_PROBE_TIMEOUT_S}\" bash \"${PAM_PROBE}\" --sysconfdir \"${SYSCONFDIR}\" --family \"${FAMILY}\""
+        ),
+        "setup.sh runs the probe bounded, with its own --sysconfdir and family"
+    );
+    assert!(
+        !setup.contains("/pam.d"),
+        "setup.sh itself never names a PAM stack path (SET3)"
+    );
+}
+
+/// SPS2: the probe parses like Linux-PAM: only an uncommented `auth` rule whose module is
+/// pam_soos.so counts (any control, `-` prefix, upper-case type, a bracketed control split over
+/// words or over a continuation line, a full module path); comments (whole-line or trailing),
+/// another management group and a pam_soos.so argument of another module never count; a rule
+/// with `event=` alone is the notification hook.
+#[test]
+fn test_sps2_probe_parses_the_family_stack_like_linux_pam() {
+    let d = ProbeDir::new("parse");
+    let etc = d.etc().display().to_string();
+
+    // No stack file at all.
+    assert_eq!(probe_verdict(&d.probe("arch")), "inactive");
+
+    let arch = d.write("pam.d/system-auth", ARCH_STACK_ACTIVE);
+    assert_eq!(
+        probe_verdict(&d.probe("arch")),
+        format!("active\t{}", arch.display())
+    );
+    // Arch reads system-auth only, Debian common-auth only.
+    assert_eq!(probe_verdict(&d.probe("debian")), "inactive");
+
+    d.write("pam.d/system-auth", ARCH_STACK_INACTIVE);
+    assert_eq!(probe_verdict(&d.probe("arch")), "inactive");
+
+    let notify = d.write(
+        "pam.d/system-auth",
+        &format!(
+            "{ARCH_STACK_INACTIVE}auth optional pam_soos.so event=password-failed timeout_ms=20\n"
+        ),
+    );
+    assert_eq!(
+        probe_verdict(&d.probe("arch")),
+        format!("notify-only\t{}", notify.display())
+    );
+
+    for rule in [
+        "auth sufficient pam_soos.so",
+        "-auth [success=4 default=ignore] pam_soos.so",
+        "AUTH [default=ignore] /usr/lib/security/pam_soos.so timeout_ms=900",
+        "\tauth\t[success=end\tdefault=ignore]\tpam_soos.so",
+        "auth [success=4 \\\n    default=ignore] pam_soos.so",
+    ] {
+        let file = d.write(
+            "pam.d/system-auth",
+            &format!("{ARCH_STACK_INACTIVE}{rule}\nauth optional pam_permit.so\n"),
+        );
+        assert_eq!(
+            probe_verdict(&d.probe("arch")),
+            format!("active\t{}", file.display()),
+            "{rule:?}"
+        );
+    }
+    // A last line without a newline still counts.
+    let file = d.write("pam.d/system-auth", "auth sufficient pam_soos.so");
+    assert_eq!(
+        probe_verdict(&d.probe("arch")),
+        format!("active\t{}", file.display())
+    );
+    fs::remove_file(d.etc().join("pam.d/system-auth")).expect("rm");
+
+    // Debian: common-auth as written by pam-auth-update with both soos profiles.
+    let common = d.write(
+        "pam.d/common-auth",
+        "auth\t[success=3 default=ignore]\tpam_soos.so\n\
+         auth\t[success=2 default=ignore]\tpam_unix.so nullok\n\
+         auth\t[default=ignore]\tpam_soos.so event=password-failed timeout_ms=20\n\
+         auth\trequisite\t\t\tpam_deny.so\n\
+         auth\trequired\t\t\tpam_permit.so\n",
+    );
+    assert_eq!(
+        probe_verdict(&d.probe("debian")),
+        format!("active\t{}", common.display())
+    );
+    assert_eq!(probe_verdict(&d.probe("arch")), "inactive");
+
+    // Fedora: the authselect-managed files are read too.
+    assert_eq!(probe_verdict(&d.probe("fedora")), "inactive");
+    let managed = d.write(
+        "authselect/password-auth",
+        &read_repo("packaging/pam/fedora/soos/password-auth")
+            .lines()
+            .filter(|l| !l.contains('{'))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    assert_eq!(
+        probe_verdict(&d.probe("fedora")),
+        format!("active\t{}", managed.display())
+    );
+    let system = d.write("pam.d/system-auth", ARCH_STACK_ACTIVE);
+    assert_eq!(
+        probe_verdict(&d.probe("fedora")),
+        format!("active\t{}", system.display()),
+        "the pam.d file is reported first"
+    );
+
+    // Usage errors.
+    for args in [
+        vec!["--sysconfdir", "etc", "--family", "arch"],
+        vec!["--sysconfdir", etc.as_str(), "--family", "suse"],
+        vec!["--sysconfdir", etc.as_str()],
+        vec!["--family", "arch"],
+        vec!["--sysconfdir", etc.as_str(), "--family", "arch", "--extra"],
+    ] {
+        let out = probe_with(&args);
+        assert_eq!(code(&out), 2, "{args:?}: {}", text(&out));
+        assert!(out.stdout.is_empty(), "{args:?}");
+    }
+}
+
+/// SPS3: the probe is bounded and never follows a non-regular file: a rule past the first
+/// 64 KiB is not read, a directory or FIFO in place of a stack file is skipped, and a stack
+/// file it cannot read gives no verdict (`unreadable`), never "inactive".
+#[test]
+fn test_sps3_probe_bounds_reads_and_skips_non_regular_files() {
+    let d = ProbeDir::new("bounds");
+    let padding = format!("# {}\n", "x".repeat(1021)).repeat(64);
+    assert_eq!(padding.len(), 65536);
+    d.write(
+        "pam.d/system-auth",
+        &format!("{padding}auth sufficient pam_soos.so\n"),
+    );
+    assert_eq!(
+        probe_verdict(&d.probe("arch")),
+        "inactive",
+        "only the first 64 KiB are read"
+    );
+    fs::remove_file(d.etc().join("pam.d/system-auth")).expect("rm");
+
+    fs::create_dir(d.etc().join("pam.d/system-auth")).expect("dir");
+    assert_eq!(probe_verdict(&d.probe("arch")), "inactive");
+    fs::remove_dir(d.etc().join("pam.d/system-auth")).expect("rmdir");
+
+    let fifo = d.etc().join("pam.d/common-auth");
+    let made = Command::new("mkfifo").arg(&fifo).status();
+    if made.is_ok_and(|s| s.success()) {
+        assert_eq!(
+            probe_verdict(&d.probe("debian")),
+            "inactive",
+            "a FIFO is never opened"
+        );
+        fs::remove_file(&fifo).expect("rm fifo");
+    }
+
+    let locked = d.write("pam.d/system-auth", ARCH_STACK_ACTIVE);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod");
+    // Mode 0o000 does not stop root (CAP_DAC_OVERRIDE): assert only when the file really is
+    // unreadable, like setup_user_phase_contract.rs.
+    if fs::read(&locked).is_err() {
+        assert_eq!(
+            probe_verdict(&d.probe("arch")),
+            format!("unreadable\t{}", locked.display())
+        );
+    }
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).expect("chmod");
+}
+
+/// The fake root's Arch stack (`<sysconfdir>/pam.d/system-auth`).
+fn write_fake_stack(h: &Harness, content: &str) -> PathBuf {
+    let dir = h.root.join("etc").join("pam.d");
+    fs::create_dir_all(&dir).expect("pam.d");
+    let path = dir.join("system-auth");
+    fs::write(&path, content).expect("stack");
+    path
+}
+
+/// SPS4: with pam_soos.so active in the stack of the fake `--sysconfdir`, setup reports it in
+/// the detection block, the enrollment plan line (the template takes effect at once), the plan
+/// line that replaces "not in this version", the enrollment result and the summary, records
+/// `"pam_stack": "active"` in the state file, and never prints "PAM is not activated". The dry run
+/// still writes nothing.
+#[test]
+fn test_sps4_active_stack_is_reported_and_never_called_not_activated() {
+    let h = Harness::new("pamactive");
+    let stack = write_fake_stack(&h, ARCH_STACK_ACTIVE);
+    let shown = stack.display().to_string();
+
+    let before = h.snapshot();
+    let out = h.run(&["--dry-run"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert_eq!(before, h.snapshot(), "the dry run writes nothing");
+    assert!(
+        t.contains(&format!("[DETECT] PAM: active in {shown}")),
+        "detection line:\n{t}"
+    );
+    let lines = output_lines(&out);
+    let enroll: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.starts_with("[PLAN] enrollment: will run"))
+        .collect();
+    assert_eq!(enroll.len(), 1, "{t}");
+    assert!(
+        enroll[0].contains("takes effect immediately") && enroll[0].contains(&shown),
+        "{}",
+        enroll[0]
+    );
+    assert!(
+        t.contains(&format!(
+            "[PLAN] PAM: already active - pam_soos.so in {shown}"
+        )),
+        "{t}"
+    );
+    assert!(!t.contains("not in this version"), "{t}");
+    assert!(!t.contains("PAM is not activated"), "{t}");
+
+    let out = h.run(&["--yes"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(!t.contains("PAM is not activated"), "{t}");
+    assert!(!t.contains("not in this version"), "{t}");
+    let summary = t.find("Summary:").expect("summary");
+    assert!(
+        t[summary..].contains(&format!("PAM: active in {shown}")),
+        "summary line:\n{t}"
+    );
+    assert!(
+        t.contains("[DONE] enrollment: alice enrolled")
+            && t.contains(&format!(
+                "PAM is active in {shown}: the new template of alice is accepted now"
+            )),
+        "{t}"
+    );
+    let state = fs::read_to_string(h.state_file()).expect("state");
+    assert_eq!(
+        state,
+        "{\n  \"format\": 1,\n  \"tool\": \"soos-setup\",\n  \"profile\": \"face\",\n  \"user\": \"alice\",\n  \"group_added_by_setup\": true,\n  \"presence_flag_created_by_setup\": false,\n  \"presence\": \"on\",\n  \"pam_stack\": \"active\",\n  \"enrolled\": true\n}\n"
+    );
+
+    // A second run reads its own state file back and changes nothing.
+    let out = h.run(&["--yes"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(t.contains("[DONE] state: already up to date"), "{t}");
+
+    // Once the owner removes the rule, the key goes away and the old wording is back.
+    write_fake_stack(&h, ARCH_STACK_INACTIVE);
+    let out = h.run(&["--yes"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(t.contains("PAM is not activated by this version"), "{t}");
+    let state = fs::read_to_string(h.state_file()).expect("state");
+    assert!(!state.contains("\"pam_stack\""), "{state}");
+}
+
+/// SPS5: without a pam_soos.so face rule (no stack, only commented-out or notification rules),
+/// setup keeps the current wording everywhere, and a state file with an invalid `pam_stack` value is
+/// refused like any other unexpected content.
+#[test]
+fn test_sps5_inactive_stack_keeps_the_not_activated_wording() {
+    let h = Harness::new("pamoff");
+    let out = h.run(&["--dry-run"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(t.contains("[DETECT] PAM: not activated"), "{t}");
+    assert!(
+        t.contains(
+            "[PLAN] later: not in this version - PAM activation (Docs/DISTRIBUTION_DEPLOYMENT.md)"
+        ),
+        "{t}"
+    );
+    assert!(!t.contains("takes effect immediately"), "{t}");
+
+    let stack = write_fake_stack(
+        &h,
+        &format!("{ARCH_STACK_INACTIVE}auth optional pam_soos.so event=password-failed\n"),
+    );
+    let out = h.run(&["--dry-run"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(
+        t.contains(&format!(
+            "[DETECT] PAM: not activated (only the password-failure notification of soos is in {})",
+            stack.display()
+        )),
+        "{t}"
+    );
+    assert!(t.contains("[PLAN] later: not in this version"), "{t}");
+
+    let out = h.run(&["--yes"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    let summary = t.find("Summary:").expect("summary");
+    assert!(
+        t[summary..].contains("PAM is not activated by this version"),
+        "{t}"
+    );
+    let state = fs::read_to_string(h.state_file()).expect("state");
+    assert!(!state.contains("\"pam_stack\""), "{state}");
+
+    let tampered = state.replace(
+        "  \"enrolled\"",
+        "  \"pam_stack\": \"inactive\",\n  \"enrolled\"",
+    );
+    fs::write(h.state_file(), tampered).expect("tamper");
+    let out = h.run(&["--yes"]);
+    assert_ne!(code(&out), 0, "{}", text(&out));
+    assert!(text(&out).contains("invalid pam_stack"), "{}", text(&out));
+}
+
+/// SPS7: continuation and comment handling never under-reports against Linux-PAM 1.5 to 1.7
+/// (where it joins more lines than Linux-PAM, see ADR item (4)), and the notification hook
+/// follows pam_soos.so exactly: a backslash followed by trailing blanks still continues the line, a
+/// backslash at the end of a comment (whole-line or trailing) never does, a blank or
+/// comment-only line inside a continuation is skipped, and only `event=password-failed` is the
+/// notification hook (any other `event=` value runs as the face rule, so it is `active`).
+#[test]
+fn test_sps7_probe_continuations_comments_and_event_value_follow_linux_pam() {
+    let d = ProbeDir::new("lines");
+    for stack in [
+        // Backslash followed by trailing blanks.
+        "auth [success=4 \\  \t\n    default=ignore] pam_soos.so\n",
+        // Backslash at the end of a trailing comment.
+        "auth required pam_env.so # see below \\\nauth sufficient pam_soos.so\n",
+        // Backslash at the end of a whole-line comment.
+        "# disabled for now \\\nauth sufficient pam_soos.so\n",
+        // Comment-only line inside a continuation.
+        "auth [success=4 \\\n# explanation\n    default=ignore] pam_soos.so\n",
+        // Indented comment-only line ending in a backslash inside a continuation.
+        "auth [success=4 \\\n   # explanation \\\n    default=ignore] pam_soos.so\n",
+        // Blank line inside a continuation.
+        "auth [success=4 \\\n\n    default=ignore] pam_soos.so\n",
+        // Unknown `event=` values run as the face rule.
+        "auth sufficient pam_soos.so event=bogus\n",
+        "auth sufficient pam_soos.so event=\n",
+        "auth sufficient pam_soos.so event=Password-Failed\n",
+    ] {
+        let file = d.write(
+            "pam.d/system-auth",
+            &format!("{ARCH_STACK_INACTIVE}{stack}auth optional pam_permit.so\n"),
+        );
+        assert_eq!(
+            probe_verdict(&d.probe("arch")),
+            format!("active\t{}", file.display()),
+            "{stack:?}"
+        );
+    }
+    for stack in [
+        "auth optional pam_soos.so event=password-failed\n",
+        "auth optional pam_soos.so timeout_ms=20 \\  \n    event=password-failed\n",
+    ] {
+        let file = d.write(
+            "pam.d/system-auth",
+            &format!("{ARCH_STACK_INACTIVE}{stack}"),
+        );
+        assert_eq!(
+            probe_verdict(&d.probe("arch")),
+            format!("notify-only\t{}", file.display()),
+            "{stack:?}"
+        );
+    }
+    // A comment line still never carries a rule, even inside a continuation.
+    d.write(
+        "pam.d/system-auth",
+        &format!(
+            "{ARCH_STACK_INACTIVE}auth optional pam_permit.so \\\n# auth sufficient pam_soos.so\n"
+        ),
+    );
+    assert_eq!(probe_verdict(&d.probe("arch")), "inactive");
+}
+
+/// SPS8: when the probe gives no answer (`unchecked`), the summary says the stack was not
+/// checked, with the same caution as `unknown`, never "PAM is not activated by this version".
+#[test]
+fn test_sps8_unchecked_probe_has_its_own_summary_wording() {
+    let h = Harness::new("pamunchecked");
+    fs::remove_file(h.repo.join(PAM_PROBE)).expect("remove the probe copy");
+    let out = h.run(&["--yes"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(
+        t.contains("[DETECT] PAM: not checked (scripts/pam_stack_probe.sh did not answer)"),
+        "{t}"
+    );
+    let summary = t.find("Summary:").expect("summary");
+    assert!(
+        t[summary..].contains(
+            "PAM: not checked (scripts/pam_stack_probe.sh did not answer): if the stack calls pam_soos.so, an enrolled face is accepted now by every service that includes it."
+        ),
+        "summary line:\n{t}"
+    );
+    assert!(
+        !t[summary..].contains("PAM is not activated by this version"),
+        "{t}"
+    );
+    let matrix = read_repo("AI/VERIFICATION_MATRIX.md");
+    for id in ["SPS7", "SPS8"] {
+        assert!(
+            matrix.contains(&format!("| {id} |")),
+            "matrix row {id} missing"
+        );
+    }
+}
+
+/// The managed rule `soos-admin gdm enable` puts into `pam.d/gdm-password`
+/// (`crates/admin-cli/src/gdm.rs` `GDM_PAM_LINE`).
+const GDM_STACK_ACTIVE: &str = "#%PAM-1.0\n\
+auth     requisite  pam_nologin.so\n\
+auth  [success=done default=ignore]  pam_soos.so timeout_ms=2500\n\
+auth     include    system-local-login\n";
+
+/// SPS9: the probe also reads `pam.d/gdm-password`, the service file `soos-admin gdm enable`
+/// edits, for every family. A face rule there with none in the shared stack is `gdm-active`;
+/// a face rule in the shared stack is still reported first; a commented-out or notification
+/// rule in the GDM file is never `gdm-active`.
+#[test]
+fn test_sps9_probe_reports_a_gdm_only_face_rule() {
+    let d = ProbeDir::new("gdm");
+    let gdm = d.write("pam.d/gdm-password", GDM_STACK_ACTIVE);
+    for family in ["arch", "debian", "fedora"] {
+        assert_eq!(
+            probe_verdict(&d.probe(family)),
+            format!("gdm-active\t{}", gdm.display()),
+            "{family}"
+        );
+    }
+    let shared = d.write("pam.d/system-auth", ARCH_STACK_ACTIVE);
+    assert_eq!(
+        probe_verdict(&d.probe("arch")),
+        format!("active\t{}", shared.display()),
+        "the shared stack is reported first"
+    );
+    d.write("pam.d/system-auth", ARCH_STACK_INACTIVE);
+    d.write(
+        "pam.d/gdm-password",
+        "auth requisite pam_nologin.so\n# auth sufficient pam_soos.so\n",
+    );
+    assert_eq!(probe_verdict(&d.probe("arch")), "inactive");
+}
+
+/// SPS10: with the face rule only in the GDM stack (`soos-admin gdm enable`), setup says so in
+/// the detection block, the plan, the enrollment result and the summary, records
+/// `"pam_stack": "gdm"`, and never prints "PAM is not activated" or "not in this version";
+/// without any face rule, the detection and summary lines name both the shared and the GDM
+/// stack, so they never claim more than the probe read.
+#[test]
+fn test_sps10_gdm_only_stack_is_reported_and_never_called_not_activated() {
+    let h = Harness::new("pamgdm");
+    let dir = h.root.join("etc").join("pam.d");
+    fs::create_dir_all(&dir).expect("pam.d");
+    let gdm = dir.join("gdm-password");
+    fs::write(&gdm, GDM_STACK_ACTIVE).expect("gdm stack");
+    let shown = gdm.display().to_string();
+
+    let out = h.run(&["--dry-run"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(
+        t.contains(&format!(
+            "[DETECT] PAM: active for the GDM login only in {shown}"
+        )),
+        "detection line:\n{t}"
+    );
+    assert!(
+        t.contains(&format!(
+            "[PLAN] PAM: active for the GDM login only - pam_soos.so in {shown}"
+        )),
+        "{t}"
+    );
+    let lines = output_lines(&out);
+    let enroll: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.starts_with("[PLAN] enrollment: will run"))
+        .collect();
+    assert_eq!(enroll.len(), 1, "{t}");
+    assert!(
+        enroll[0].contains("takes effect immediately at the GDM password prompt")
+            && enroll[0].contains(&shown),
+        "{}",
+        enroll[0]
+    );
+    assert!(!t.contains("not in this version"), "{t}");
+    assert!(!t.contains("PAM is not activated"), "{t}");
+
+    let out = h.run(&["--yes"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(!t.contains("PAM is not activated"), "{t}");
+    let summary = t.find("Summary:").expect("summary");
+    assert!(
+        t[summary..].contains(&format!("PAM: active for the GDM login only in {shown}")),
+        "summary line:\n{t}"
+    );
+    assert!(
+        t.contains(&format!(
+            "PAM is active for the GDM login in {shown}: the new template of alice is accepted now at the GDM password prompt"
+        )),
+        "{t}"
+    );
+    let state = fs::read_to_string(h.state_file()).expect("state");
+    assert!(
+        state.contains("  \"pam_stack\": \"gdm\",\n  \"enrolled\""),
+        "{state}"
+    );
+    let out = h.run(&["--yes"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(t.contains("[DONE] state: already up to date"), "{t}");
+
+    // Neither stack calls pam_soos.so: both are named, the old summary wording stays.
+    fs::write(&gdm, "auth requisite pam_nologin.so\n").expect("gdm stack");
+    let out = h.run(&["--yes"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(
+        t.contains(
+            "[DETECT] PAM: not activated (no pam_soos.so rule in the shared arch stack or in the GDM stack)"
+        ),
+        "{t}"
+    );
+    let summary = t.find("Summary:").expect("summary");
+    assert!(
+        t[summary..].contains("PAM is not activated by this version: no pam_soos.so rule in the shared arch stack or in the GDM stack"),
+        "{t}"
+    );
+    let state = fs::read_to_string(h.state_file()).expect("state");
+    assert!(!state.contains("\"pam_stack\""), "{state}");
+    let matrix = read_repo("AI/VERIFICATION_MATRIX.md");
+    for id in ["SPS9", "SPS10"] {
+        assert!(
+            matrix.contains(&format!("| {id} |")),
+            "matrix row {id} missing"
+        );
+    }
+}
+
+/// SPS6: documentation and traceability.
+#[test]
+fn test_sps6_documentation_and_traceability() {
+    let deploy = read_repo("Docs/DISTRIBUTION_DEPLOYMENT.md");
+    assert!(deploy.contains("scripts/pam_stack_probe.sh"));
+    let provisioning = read_repo("Docs/PACKAGING_AND_PROVISIONING.md");
+    assert!(provisioning.contains("\"pam_stack\": \"active\""));
+    let matrix = read_repo("AI/VERIFICATION_MATRIX.md");
+    for id in ["SPS1", "SPS2", "SPS3", "SPS4", "SPS5", "SPS6"] {
+        assert!(
+            matrix.contains(&format!("| {id} |")),
+            "matrix row {id} missing"
+        );
+    }
+    assert!(workspace_root()
+        .join("AI/walkthroughs/323_setup_pam_stack_probe.md")
+        .exists());
 }

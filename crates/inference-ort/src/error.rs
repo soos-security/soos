@@ -20,6 +20,12 @@ pub enum InferenceError {
     #[error("Model '{id}' is not attested by the compiled model hashes: {detail}")]
     ManifestNotPinned { id: String, detail: String },
 
+    /// A root process found the models directory, the manifest or a model file not owned by
+    /// root, group- or world-writable, a symbolic link, missing, or named by a `filename` that
+    /// is not one plain file name (GitHub #555; fail closed before any model read).
+    #[error("Model store entry {path:?} is not trusted: {detail}")]
+    ModelStoreNotTrusted { path: PathBuf, detail: String },
+
     /// The ONNX graph's I/O tensor shapes disagree with the manifest entry (fail closed).
     #[error("Model '{id}' tensor shapes do not match the manifest: {detail}")]
     ModelShapeMismatch { id: String, detail: String },

@@ -75,6 +75,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut registry = ModelRegistry::new(RegistryConfig::new(&args.models_dir))?;
         // Compiled model hashes only (GitHub #555), before any model read.
         registry.verify_pinned()?;
+        // Root-owned store under euid 0 (GitHub #555), before any model read.
+        registry.verify_store_owner_for_euid(nix::unistd::geteuid().as_raw())?;
         registry.verify_integrity()?;
 
         let det_session = registry.get_or_load_session(MODEL_ID_FACE_DETECTOR)?;

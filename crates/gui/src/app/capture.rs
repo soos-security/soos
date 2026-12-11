@@ -343,6 +343,7 @@ pub fn capture_app(
         pending_store_username: None,
         pending_store_replaced: false,
         daemon_message: None,
+        pause_guard: crate::daemon_pause::DaemonPauseGuard::new(),
         last_camera_status: None,
         camera_source: None,
         switchable_camera: None,
@@ -365,5 +366,11 @@ pub fn capture_app(
         reveal: crate::reveal::RevealDriver::new(),
         reveal_blocks: Vec::new(),
         reveal_glint: None,
+        // The capture shows a fixed list: it never submits the first-open load (GitHub #553).
+        profiles_load: {
+            let mut gate = crate::profiles_load::ProfilesLoadGate::new();
+            gate.note_listed();
+            gate
+        },
     })
 }

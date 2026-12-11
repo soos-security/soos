@@ -76,6 +76,7 @@ async fn run(
         inference: gate,
         thresholds: ThresholdConfig::default(),
         clock: current_monotonic_nanos,
+        boot_clock: soos_daemon::pipeline::current_boot_nanos,
         priority,
         uid: 1000,
     };

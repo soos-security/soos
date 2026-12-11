@@ -169,6 +169,17 @@ pub fn current_unix_nanos() -> Result<u64, DaemonError> {
     current_monotonic_nanos_from_clock(nix::time::ClockId::CLOCK_REALTIME)
 }
 
+/// Retrieves the current `CLOCK_BOOTTIME` timestamp in nanoseconds (GitHub #532): unlike
+/// `CLOCK_MONOTONIC` it keeps counting while the system is suspended, so the difference
+/// between the two clocks reveals a suspend in between two readings.
+///
+/// # Errors
+///
+/// Returns [`DaemonError::Clock`] if `clock_gettime` fails or reports negative values.
+pub fn current_boot_nanos() -> Result<u64, DaemonError> {
+    current_monotonic_nanos_from_clock(nix::time::ClockId::CLOCK_BOOTTIME)
+}
+
 /// Builds the escalating face back-off store over [`crate::backoff_store::DEFAULT_STATE_DIR`]
 /// with the configured `[pipeline.face_backoff]` tuning (GitHub #507). Shared by the
 /// dispatcher and the presence worker through
@@ -823,6 +834,9 @@ pub fn initialize_pipeline(
     // The deployed manifest only selects among the model hashes compiled into this binary
     // (GitHub #555): a rewritten manifest.toml is refused before any model is read.
     registry.verify_pinned()?;
+    // Root-owned store (GitHub #555, owner decision Q3): running as root, the models directory,
+    // the manifest and every model file must be root-owned and not group- or world-writable.
+    registry.verify_store_owner_for_euid(nix::unistd::geteuid().as_raw())?;
 
     // Cryptographic attestation: hash every model once; the verified in-memory bytes are what
     // get_or_load_session hands to ONNX Runtime (no re-open, no second hash, GitHub #246).
