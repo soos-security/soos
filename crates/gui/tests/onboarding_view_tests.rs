@@ -48,6 +48,7 @@ fn snapshots() -> Vec<FeatureSnapshot> {
         network_lock_rfkill_installed: Some(false),
         daemon_presence_enabled: Some(true),
         daemon_remote_view: Some(true),
+        daemon_running: None,
         remote_unit: UnitState::Active,
         remote_config: RemoteConfigState::Keys(RemoteKeys {
             allow_unlock: true,
@@ -67,6 +68,7 @@ fn snapshots() -> Vec<FeatureSnapshot> {
         network_lock_rfkill_installed: None,
         daemon_presence_enabled: Some(false),
         daemon_remote_view: None,
+        daemon_running: None,
         remote_unit: UnitState::NotInstalled,
         remote_config: RemoteConfigState::Missing,
         running_as_root: true,

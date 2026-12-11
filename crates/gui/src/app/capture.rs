@@ -343,6 +343,7 @@ pub fn capture_app(
         pending_store_username: None,
         pending_store_replaced: false,
         daemon_message: None,
+        pause_guard: crate::daemon_pause::DaemonPauseGuard::new(),
         last_camera_status: None,
         camera_source: None,
         switchable_camera: None,

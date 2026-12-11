@@ -182,6 +182,11 @@ fn page(ui: &mut egui::Ui, page: TourPage, view: &TourView<'_>, events: &mut Vec
     }
 }
 
+/// Shown under a feature that is on but does not work because `soos-daemon` is stopped
+/// (GitHub #550, GUI-05).
+pub const PAUSED_NOTE: &str = "This feature is on, but soos-daemon is paused or stopped, so it \
+     does not work now. Resume the daemon with the switch in the header.";
+
 fn state_label(state: FeatureState, loaded: bool) -> (&'static str, Color32) {
     if !loaded {
         return ("Checking...", theme::INK_MUTED);
@@ -189,6 +194,7 @@ fn state_label(state: FeatureState, loaded: bool) -> (&'static str, Color32) {
     match state {
         FeatureState::On => ("On", theme::SUCCESS_TEXT),
         FeatureState::Off => ("Off", theme::INK),
+        FeatureState::Paused => ("Paused", theme::WARN_TEXT),
         FeatureState::NotInstalled => ("Not installed", theme::INK_MUTED),
         FeatureState::NotAvailable => ("Not available in this version", theme::INK_MUTED),
         FeatureState::Unknown => ("Unknown", theme::WARN_TEXT),
@@ -242,11 +248,8 @@ fn feature_control(
 ) {
     let state = view.snapshot.state(feature);
     let loaded = view.loaded;
-    let current_on = match state {
-        FeatureState::On => Some(true),
-        FeatureState::Off => Some(false),
-        _ => None,
-    };
+    // A paused feature is still configured on: its switch shows on and turns it off.
+    let current_on = state.configured_on();
     let switch_route = current_on.map(|on| toggle_route(view.snapshot, feature, !on));
     ui.horizontal(|ui| {
         if compact {
@@ -303,8 +306,15 @@ fn feature_control(
         return;
     }
     ui.add_space(6.0);
+    if state == FeatureState::Paused {
+        muted(ui, PAUSED_NOTE);
+        ui.add_space(6.0);
+    }
     match (state, switch_route) {
-        (FeatureState::On | FeatureState::Off, Some(ToggleRoute::Command(command))) => {
+        (
+            FeatureState::On | FeatureState::Off | FeatureState::Paused,
+            Some(ToggleRoute::Command(command)),
+        ) => {
             let caption = if current_on == Some(true) {
                 "To turn it off, run or apply:"
             } else {
@@ -312,7 +322,10 @@ fn feature_control(
             };
             command_block(ui, caption, &command);
         }
-        (FeatureState::On | FeatureState::Off, Some(ToggleRoute::Unavailable(reason))) => {
+        (
+            FeatureState::On | FeatureState::Off | FeatureState::Paused,
+            Some(ToggleRoute::Unavailable(reason)),
+        ) => {
             muted(ui, reason);
         }
         (FeatureState::Unknown, _) => {
