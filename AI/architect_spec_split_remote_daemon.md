@@ -8,7 +8,7 @@
   delivers the spec and the rule only: this spec, two ADR entries in `AI/DECISIONS.md`, the amended
   crate-granularity rule (owner answer Q1) in `AGENTS.md` and the architect checklist, matrix rows SPL1–SPL19 in
   `AI/VERIFICATION_MATRIX.md` (SPL18 and SPL19 verified, the rest pending their PR), the invariant module
-  `tests/invariants/src/crate_split_contract.rs` and walkthrough 321. No production code, manifest or file move: the
+  `tests/invariants/src/crate_split_contract.rs` and walkthrough 322. No production code, manifest or file move: the
   split itself is the follow-up PRs of section 6, and GitHub #671 stays open until they land.
 - **ADRs**: "[2026-12-10] Split of `soos-remote` Into Domain Crates" and "[2026-12-10] Split of `soos-daemon`:
   Admission Crate and Test-Binary Consolidation", both **Accepted** (owner decision of 2026-12-10, every

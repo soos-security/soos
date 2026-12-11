@@ -3806,10 +3806,11 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 ## Component: `build-perf` (GitHub #669; no backlog id, `chore/build-perf`, walkthrough 316)
 ## Component: `build-perf` (GitHub #669; no backlog id, `chore/build-perf`, walkthrough 319)
 ## Component: `build-perf` (GitHub #669; no backlog id, `chore/build-perf`, walkthrough 320)
+## Component: `build-perf` (GitHub #669; no backlog id, `chore/build-perf`, walkthrough 321)
 
 Owner decision of 2026-12-02: the installed build as fast as possible without losing any security property, plus the developer tooling of the fast build and test loop.
 
-The build times and binary sizes of the ADR and walkthrough 320 §3 were measured on `c43fa80`, before the rebases on `cf6281c`, `8d8a666`, `cfddd8b` and `42cb8d8`. ✅ below means the contract passes on the rebased tree (`cargo test --locked -p soos-invariants --lib build_perf`) and the full gate passed on an earlier base (walkthrough 320 §4; after the rebase on `42cb8d8` the full gate runs in the PR CI); the CI PAM integration job (T1–T15, T10 on the release-built artifact) is pending before the merge.
+The build times and binary sizes of the ADR and walkthrough 321 §3 were measured on `c43fa80`, before the rebases on `cf6281c`, `8d8a666`, `cfddd8b`, `42cb8d8` and `cb1eac2`. ✅ below means the contract passes on the rebased tree (`cargo test --locked -p soos-invariants --lib build_perf`) and the full gate passed on an earlier base (walkthrough 321 §4; after the rebase on `cb1eac2` the full gate runs in the PR CI); the CI PAM integration job (T1–T15, T10 on the release-built artifact) is pending before the merge.
 
 | ID | Criterion | Evidence | Status |
 |---|---|---|---|
@@ -3822,7 +3823,7 @@ The build times and binary sizes of the ADR and walkthrough 320 §3 were measure
 | BP7 | The ADR records the decision, the pinned security flags, T10 and `release-fast` | `soos-invariants::build_perf_contract::test_bp7_adr_records_the_release_profile_decision` | ✅ Verified |
 | BP8 | No build path selects another profile or overrides the release profile: in `scripts/setup.sh`, `scripts/install.sh`, `scripts/install_remote.sh`, `scripts/build_{deb,rpm,arch,packages}.sh`, `scripts/release_dry_run.sh`, the deb/rpm/Arch manifests, `save.sh`, `run_tests.sh`, `flake.nix`, the root `Dockerfile`, every `tests/docker/*.sh` and `Dockerfile*`, `tests/distro/*.sh`, `nix/*.nix` and `.github/workflows/*.yml`, with shell continuation lines joined, no command segment running `cargo build` (and no Nix `cargoBuildFlags`) has `--profile` or a `--config` that sets `profile` or `rustflags`, no line mentions `release-fast`, no `CARGO_PROFILE_RELEASE_*` other than exactly `DEBUG`, no `RUSTFLAGS` sets `panic`, `overflow-checks` or `debug-assertions` (either spelling `-`/`_`), and any Nix `buildType` is `release`; every `cargo build` of `setup.sh`, `install.sh` and `install_remote.sh` builds `--release`, and each keeps one | `soos-invariants::build_perf_contract::test_bp8_no_build_path_selects_another_profile_or_overrides_the_release_profile` | ✅ Verified |
 
-## Component: `crate-split` (GitHub #671, split part; no backlog id; spec `AI/architect_spec_split_remote_daemon.md`; ADRs 2026-12-10 "Split of `soos-remote` Into Domain Crates" and "Split of `soos-daemon`: Admission Crate and Test-Binary Consolidation", both Accepted by the owner on 2026-12-10; branch `chore/split-remote-daemon`, walkthrough 321)
+## Component: `crate-split` (GitHub #671, split part; no backlog id; spec `AI/architect_spec_split_remote_daemon.md`; ADRs 2026-12-10 "Split of `soos-remote` Into Domain Crates" and "Split of `soos-daemon`: Admission Crate and Test-Binary Consolidation", both Accepted by the owner on 2026-12-10; branch `chore/split-remote-daemon`, walkthrough 322)
 
 The owner accepted both ADRs and every recommended answer Q1–Q7 on 2026-12-10 (SPL18); the amended crate-granularity rule is SPL19. SPL1–SPL10 apply to every extraction PR of section 6 of the spec; SPL11–SPL17 to one PR each. Evidence module: `tests/invariants/src/crate_split_contract.rs`, created with SPL18–SPL19; the extraction PRs add their checks to it (one theme module, run with a test-name filter while iterating).
 
