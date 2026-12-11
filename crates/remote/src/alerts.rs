@@ -40,8 +40,9 @@ use crate::{
     ALERTS_EPOCH_HEX_LEN, ALERTS_MARKER_FLUSH_MIN_INTERVAL_MS, ALERT_COALESCE_WINDOW_US,
     ANCHOR_WINDOW_US, HISTORY_REBUILD_WINDOW_S, JOURNAL_BATCH_PAUSE_MS, JOURNAL_IDLE_TICK_MS,
     JOURNAL_LAG_MAX_MS, JOURNAL_LINES_PER_BATCH, JOURNAL_RESTART_MAX_MS, JOURNAL_RESTART_MIN_MS,
-    JOURNAL_STABLE_RUN_MS, MAX_ALERTS_ACK_FILE_BYTES, MAX_ALERT_HISTORY, MAX_LOCK_SCREEN_PROGRAMS,
-    MAX_PENDING_CHECKS, MAX_RECENT_FAILURES, PAIR_WINDOW_US, PUSH_MAX_ATTEMPT_AGE_MS,
+    JOURNAL_STABLE_RUN_MS, LOCK_SCREEN_RERESOLVE_MS, MAX_ALERTS_ACK_FILE_BYTES, MAX_ALERT_HISTORY,
+    MAX_CANONICAL_HISTORY, MAX_LOCK_SCREEN_PROGRAMS, MAX_PENDING_CHECKS, MAX_RECENT_FAILURES,
+    MAX_TRUSTED_LOCK_SCREEN_EXES, PAIR_WINDOW_US, PUSH_MAX_ATTEMPT_AGE_MS,
 };
 
 /// What happened.
@@ -1207,7 +1208,8 @@ fn canonical_program(path: &str) -> Option<String> {
 /// a regular file, by its canonical path (not repeated when equal). journald's `_EXE` is the
 /// kernel-resolved path, so a symlink, a usr-merge alias, `//` or `/./` can only match
 /// through its canonical form; the raw entry stays (harmless, and usable once it appears).
-/// Resolved once per start: a symlink re-pointed later is followed at the next start.
+/// Used for the initial trust context; the follower then re-resolves the list every
+/// `LOCK_SCREEN_RERESOLVE_MS` with [`reresolve_lock_screen_programs`] (GitHub #743).
 #[must_use]
 pub fn resolve_lock_screen_programs(configured: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(MAX_LOCK_SCREEN_PROGRAMS.saturating_mul(2));
@@ -1223,25 +1225,73 @@ pub fn resolve_lock_screen_programs(configured: &[String]) -> Vec<String> {
 }
 
 /// Canonical lock-screen targets remembered per configured entry across re-resolutions
-/// (GitHub #743, spec `AI/architect_spec_intruder_alarm.md` §1a.3).
+/// (GitHub #743, spec `AI/architect_spec_intruder_alarm.md` §1a.3): one queue per configured
+/// index (at most `MAX_LOCK_SCREEN_PROGRAMS`), newest first, deduplicated, at most
+/// `MAX_CANONICAL_HISTORY` targets each, the current one included. No `Debug`: the targets
+/// are paths that may name the account.
 #[derive(Clone, Default)]
 pub struct LockScreenHistory {
-    _per_entry: Vec<VecDeque<String>>,
+    per_entry: Vec<VecDeque<String>>,
 }
 
-/// Re-resolves the configured lock-screen entries against the remembered targets.
-///
-/// TDD Red stub (GitHub #743, Phase 2): the old behaviour (no history); the developer phase
-/// implements spec §1a.3.
+/// One re-resolution: the trusted list, the next history and the coverage computed from the
+/// configured entries' current targets only (R3; remembered targets never count).
+fn reresolve_with_coverage(
+    configured: &[String],
+    previous: &LockScreenHistory,
+) -> (Vec<String>, LockScreenHistory, LockScreenCoverage) {
+    let mut out = Vec::with_capacity(MAX_TRUSTED_LOCK_SCREEN_EXES);
+    let mut per_entry = Vec::with_capacity(MAX_LOCK_SCREEN_PROGRAMS);
+    let mut monitored = false;
+    for (index, raw) in configured.iter().take(MAX_LOCK_SCREEN_PROGRAMS).enumerate() {
+        let mut targets: VecDeque<String> = VecDeque::with_capacity(MAX_CANONICAL_HISTORY);
+        if let Some(current) = canonical_program(raw) {
+            monitored = true;
+            targets.push_back(current);
+        }
+        if let Some(remembered) = previous.per_entry.get(index) {
+            for target in remembered.iter().take(MAX_CANONICAL_HISTORY) {
+                if targets.len() >= MAX_CANONICAL_HISTORY {
+                    break;
+                }
+                if targets.contains(target) {
+                    continue;
+                }
+                // Kept only while it is still a usable regular file and its own canonical
+                // path: anything else can never equal a kernel-resolved `_EXE`.
+                if canonical_program(target).as_deref() == Some(target.as_str()) {
+                    targets.push_back(target.clone());
+                }
+            }
+        }
+        targets.truncate(MAX_CANONICAL_HISTORY);
+        out.push(raw.clone());
+        out.extend(targets.iter().filter(|target| *target != raw).cloned());
+        per_entry.push(targets);
+    }
+    out.truncate(MAX_TRUSTED_LOCK_SCREEN_EXES);
+    let coverage = if monitored {
+        LockScreenCoverage::Monitored
+    } else {
+        LockScreenCoverage::NotConfigured
+    };
+    (out, LockScreenHistory { per_entry }, coverage)
+}
+
+/// Re-resolves the configured lock-screen entries against the remembered targets (GitHub
+/// #743, spec §1a.3). Each configured entry (at most `MAX_LOCK_SCREEN_PROGRAMS`) is pushed
+/// raw, then its current canonical target (when it is a usable regular file) and the targets
+/// remembered for it in `previous`, newest first, deduplicated, at most
+/// `MAX_CANONICAL_HISTORY` per entry. A remembered target that is no longer a usable regular
+/// file equal to its canonical path is dropped. The list is at most
+/// `MAX_TRUSTED_LOCK_SCREEN_EXES` long.
 #[must_use]
 pub fn reresolve_lock_screen_programs(
     configured: &[String],
-    _previous: &LockScreenHistory,
+    previous: &LockScreenHistory,
 ) -> (Vec<String>, LockScreenHistory) {
-    (
-        resolve_lock_screen_programs(configured),
-        LockScreenHistory::default(),
-    )
+    let (list, history, _) = reresolve_with_coverage(configured, previous);
+    (list, history)
 }
 
 /// Lock-screen coverage (GitHub #590): `Monitored` iff at least one entry is a regular file
@@ -1251,7 +1301,7 @@ pub fn reresolve_lock_screen_programs(
 pub fn lock_screen_coverage(programs: &[String]) -> LockScreenCoverage {
     let monitored = programs
         .iter()
-        .take(MAX_LOCK_SCREEN_PROGRAMS.saturating_mul(2))
+        .take(MAX_TRUSTED_LOCK_SCREEN_EXES)
         .any(|path| canonical_program(path).is_some_and(|canonical| canonical == *path));
     if monitored {
         LockScreenCoverage::Monitored
@@ -1403,10 +1453,49 @@ struct FollowRun {
     newest_us: u64,
 }
 
+/// The lock-screen re-resolution state of the follower task (GitHub #743, spec §1a.3). It
+/// lives outside the restart loop, so remembered targets survive follower restarts; it is
+/// owned by the follower task alone (no lock).
+struct LockScreenRefresh {
+    /// The validated configured entries (`AlertSettings.lock_screen_programs`).
+    configured: Vec<String>,
+    history: LockScreenHistory,
+    last: Instant,
+}
+
+impl LockScreenRefresh {
+    fn new(configured: Vec<String>) -> Self {
+        Self {
+            configured,
+            history: LockScreenHistory::default(),
+            last: Instant::now(),
+        }
+    }
+
+    /// Re-resolves now (inline, bounded `canonicalize`/`metadata` calls), replaces the trusted
+    /// list and updates the coverage (bumped only on a change).
+    fn run(&mut self, runtime: &AlertsRuntime, context: &mut TrustContext) {
+        let (list, history, coverage) = reresolve_with_coverage(&self.configured, &self.history);
+        context.lock_screen_programs = list;
+        self.history = history;
+        self.last = Instant::now();
+        runtime.set_coverage(coverage);
+    }
+
+    /// Re-resolves once `LOCK_SCREEN_RERESOLVE_MS` has passed since the last re-resolution.
+    fn run_if_due(&mut self, runtime: &AlertsRuntime, context: &mut TrustContext) {
+        let interval = Duration::from_millis(LOCK_SCREEN_RERESOLVE_MS);
+        if Instant::now().saturating_duration_since(self.last) >= interval {
+            self.run(runtime, context);
+        }
+    }
+}
+
 /// Reads one follower until it ends (bounded batches, idle ticks).
 async fn run_lines(
     runtime: &AlertsRuntime,
-    context: &TrustContext,
+    context: &mut TrustContext,
+    refresh: &mut LockScreenRefresh,
     lines: &mut dyn JournalLines,
     follow: &mut FollowRun,
     resume: &mut Resume,
@@ -1422,6 +1511,7 @@ async fn run_lines(
         };
         let Some(read) = read else {
             idle_at = later(Instant::now(), idle);
+            refresh.run_if_due(runtime, context);
             if idle_tick(runtime) {
                 return RunEnd::Overflow;
             }
@@ -1430,9 +1520,15 @@ async fn run_lines(
         idle_at = later(Instant::now(), idle);
         match read {
             LineRead::End => return RunEnd::Ended { got_line },
-            LineRead::Overlong => got_line = true,
+            LineRead::Overlong => {
+                got_line = true;
+                refresh.run_if_due(runtime, context);
+            }
             LineRead::Line(bytes) => {
                 got_line = true;
+                // Before the line is classified: the line that crosses the interval is
+                // already judged against the re-resolved list (R2).
+                refresh.run_if_due(runtime, context);
                 if process_line(runtime, context, &bytes, follow, resume) {
                     return RunEnd::Overflow;
                 }
@@ -1449,11 +1545,14 @@ async fn run_lines(
 
 /// The follower task: probe, follow, catch up, restart with backoff. Never returns while
 /// the server runs (after a seq overflow it parks forever); aborted at shutdown, which
-/// drops (kills) the child.
+/// drops (kills) the child. `configured` is the validated `lock_screen_programs` list,
+/// re-resolved at each follower start and every `LOCK_SCREEN_RERESOLVE_MS` during a run
+/// (GitHub #743).
 pub(crate) async fn run_follower(
     runtime: Arc<AlertsRuntime>,
     source: Arc<dyn JournalSource>,
-    context: TrustContext,
+    mut context: TrustContext,
+    configured: Vec<String>,
 ) {
     let min_backoff = Duration::from_millis(JOURNAL_RESTART_MIN_MS);
     let mut backoff = min_backoff;
@@ -1462,8 +1561,9 @@ pub(crate) async fn run_follower(
         cursor: None,
         last_seen_us: None,
     };
+    let mut refresh = LockScreenRefresh::new(configured);
     loop {
-        runtime.set_coverage(lock_screen_coverage(&context.lock_screen_programs));
+        refresh.run(&runtime, &mut context);
         if let Err(err) = source.probe().await {
             runtime.set_state_locked(AlertsState::Unavailable, Some(reason_of(err)));
             tokio::time::sleep(backoff).await;
@@ -1489,7 +1589,15 @@ pub(crate) async fn run_follower(
             newest_us: 0,
         };
         let run_started = Instant::now();
-        let end = run_lines(&runtime, &context, lines.as_mut(), &mut follow, &mut resume).await;
+        let end = run_lines(
+            &runtime,
+            &mut context,
+            &mut refresh,
+            lines.as_mut(),
+            &mut follow,
+            &mut resume,
+        )
+        .await;
         drop(lines);
         let got_line = match end {
             RunEnd::Overflow => {

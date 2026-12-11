@@ -1089,9 +1089,12 @@ pub async fn serve<S: SessionSource>(
             live_sink,
         );
         let follower = match (context, state.password_alerts.as_ref()) {
-            (Some(context), Some((_, source))) => {
-                Some((Arc::clone(&runtime), Arc::clone(source), context))
-            }
+            (Some(context), Some((settings, source))) => Some((
+                Arc::clone(&runtime),
+                Arc::clone(source),
+                context,
+                settings.lock_screen_programs.clone(),
+            )),
             _ => None,
         };
         (Some(runtime), follower)
@@ -1135,10 +1138,10 @@ pub async fn serve<S: SessionSource>(
     let connections: Arc<Mutex<JoinSet<()>>> = Arc::new(Mutex::new(JoinSet::new()));
     let mut supervised: JoinSet<ServeError> = JoinSet::new();
     supervised.spawn(poller(Arc::clone(&shared)));
-    if let Some((runtime, source, context)) = follower {
+    if let Some((runtime, source, context, configured)) = follower {
         // The follower never ends `serve` on its own (C-26): a panic is `TaskPanicked`.
         supervised.spawn(async move {
-            run_follower(runtime, source, context).await;
+            run_follower(runtime, source, context, configured).await;
             std::future::pending::<ServeError>().await
         });
     }
