@@ -4,11 +4,15 @@
   remote and daemon" (P0). The rule part is merged (ADR 2026-12-02 "Fast Build and Test Loop and Crate
   Granularity", walkthrough 275, `AGENTS.md` "Crate Granularity"). This spec is the remaining part: the
   assessment and the plan, one ADR per split.
-- **Branch**: `chore/split-remote-daemon` (from `origin/main` `0e0c2c6`). This PR is documentation only: this spec,
-  two ADR entries with status **Proposed** in `AI/DECISIONS.md`, and pending matrix rows SPL1–SPL18 in
-  `AI/VERIFICATION_MATRIX.md`. No Rust code, manifest, test or file move.
+- **Branch**: `chore/split-remote-daemon` (first written at `origin/main` `0e0c2c6`, rebased on `8d8a666`). This PR
+  delivers the spec and the rule only: this spec, two ADR entries in `AI/DECISIONS.md`, the amended
+  crate-granularity rule (owner answer Q1) in `AGENTS.md` and the architect checklist, matrix rows SPL1–SPL19 in
+  `AI/VERIFICATION_MATRIX.md` (SPL18 and SPL19 verified, the rest pending their PR), the invariant module
+  `tests/invariants/src/crate_split_contract.rs` and walkthrough 319. No production code, manifest or file move: the
+  split itself is the follow-up PRs of section 6, and GitHub #671 stays open until they land.
 - **ADRs**: "[2026-12-10] Split of `soos-remote` Into Domain Crates" and "[2026-12-10] Split of `soos-daemon`:
-  Admission Crate and Test-Binary Consolidation", both **Proposed, pending owner approval**.
+  Admission Crate and Test-Binary Consolidation", both **Accepted** (owner decision of 2026-12-10, every
+  recommended answer of section 8).
 - **Delivery**: ten follow-up PRs (section 6), each independently mergeable, each with its own branch, walkthrough
   and `cargo build --timings` evidence.
 
@@ -16,7 +20,7 @@
 
 In scope: measured baseline, module-level analysis of `crates/remote` and `crates/daemon`, the proposed crates,
 their one-way dependency graph, the PR sequence with acceptance criteria, the mechanical rules every extraction PR
-follows, the invariant and documentation migrations each one needs, risks, and the questions the owner must decide.
+follows, the invariant and documentation migrations each one needs, risks, and the owner's decisions (section 8).
 
 Not in scope: `gui` and `admin-cli` (assessed after these two, per `AGENTS.md`); the release profile and developer
 accelerators (GitHub #669, branch `chore/build-perf`); any behaviour change. Every follow-up PR is a pure move: no
@@ -34,8 +38,10 @@ scan or pin these two crates (section 5): they must keep asserting the same prop
 | `crates/remote` | 23,220 | 46,431 | 69,651 | 60 (plus `tests/common/` helpers, 8 files) | none |
 | `crates/daemon` | 15,887 | 37,701 | 53,588 | 119 (plus `tests/common/mod.rs`) | one module (`peer_origin.rs`) |
 
-`AGENTS.md` quotes ~64,000 and ~47,000 lines; the figures above are the current ones and replace them in the
-follow-up PRs (open question Q6).
+`AGENTS.md` quoted ~64,000 and ~47,000 lines. Re-measured at `8d8a666` when this PR was rebased (`src/` / `tests/` /
+total): `remote` 23,340 / 47,346 / 70,686, `daemon` 16,055 / 37,988 / 54,043 (63 and 121 test files). This PR writes
+the current figures into `AGENTS.md` together with the amended rule, and every split PR refreshes them (owner
+answer Q6).
 
 Three facts drive the plan:
 
@@ -46,9 +52,10 @@ Three facts drive the plan:
   it `soos-inference-ort`/`ort` (ONNX Runtime), `soos-vision`, `soos-camera-v4l`, both stores and `zbus`; every
   remote test binary links `tokio`, `zbus` and the RustCrypto stack. For the test loop this is the largest single
   cost in these two crates, larger than anything a source split removes.
-- **F3. `main`'s release profile is `lto = true`, `codegen-units = 1`.** A crate split shortens dev, check and test
-  builds and the incremental rebuild of the hot crate; it barely changes the final fat-LTO step of a release build
-  (GitHub #669 moves that to thin LTO separately).
+- **F3. The release build is dominated by its final link-time optimisation step.** `main`'s `[profile.release]` is
+  `lto = true`, `codegen-units = 1` (fat LTO) at `cfddd8b`; GitHub #669 (branch `chore/build-perf`, unmerged) moves
+  it to thin LTO. Either way a crate split shortens dev, check and test builds and the incremental rebuild of the
+  hot crate, and barely changes a release build.
 
 ## 3. Analysis
 
@@ -93,7 +100,8 @@ Findings:
   `push_server_tests`, `alerts_server_tests`, `auth_server_tests`, `camera_server_tests`, `ring_server_tests`,
   `battery_server_tests`, `offline_server_tests`, `passkey_visibility_server_tests`, `lost_mode_server_tests`;
   about 17,300 lines with `tests/common/harness.rs`) drive the whole service through that harness. No extraction makes `crates/remote` drop below 20,000 lines **tests included**; after
-  waves A and B it holds about 17,600 lines of `src/` and about 39,000 of tests (open question Q1).
+  waves A and B it holds about 17,600 lines of `src/` and about 39,000 of tests. Owner answer Q1: the threshold
+  counts `src/` only, which these extractions reach.
 - **R-E. No other crate depends on `soos-remote`** (RMC-S4 forbids it). Its public API is consumed only by its own
   integration tests (`soos_remote::config` 82 references, `auth` 19, `routes` 16, `http` 15, …, and about 20 crate-root
   constants such as `soos_remote::MAX_AUTH_BODY_BYTES`).
@@ -123,10 +131,10 @@ Findings:
   tests reach it through `DaemonConfig`). It never touches tokio, ort, the camera or the stores.
 - **D-C. Presence state is coupled to `DaemonError` through tests.** `presence_account_tests.rs` (1,524 lines) and 13
   other presence suites name `DaemonError` (clocks typed `fn() -> Result<u64, DaemonError>`, matches on its variants); moving
-  `presence/account` out changes those signatures, which is a test change (open question Q4).
+  `presence/account` out changes those signatures, which is a test change (approved, owner answer Q4).
 - **D-D. Almost every daemon test goes through the full stack.** At least 86 of 119 test files import `config`,
   `dispatcher`, `pipeline` or `health`. Extraction moves at most 700 lines of daemon tests (admission) or about
-  3,800 (presence, conditional). The test-binary count (F2) is the daemon's real lever.
+  3,800 (presence, PR 10). The test-binary count (F2) is the daemon's real lever.
 - **D-E. No other crate depends on `soos-daemon`** (doc comments in `admin-cli`, `pam`, `protocol` and
   `inference-ort` name `soos_daemon::…` items by path; they are text, not edges).
 - **D-F. Unsafe policy** (GitHub #647/#723): `lib.rs` has `#![deny(unsafe_code)]` with the single `#[allow]` on
@@ -182,9 +190,9 @@ any other manifest) or `soos-daemon`; names say the domain, not the parent.
 | 3 | `crates/companion-http`, `soos-companion-http` | `http.rs` and its 10 constants (head/body bounds, write deadline, camera stream boundary) | tokio (`io-util`, `time`), `httparse`, `zeroize`, `thiserror` | ~750 / ~950 | `httparse` |
 | 4 | `crates/power-supply`, `soos-power-supply` | `battery.rs` and its 8 constants | tokio (`time`, `rt`), `nix`, `serde`, `tracing`, `thiserror` | ~700 / ~1,070 | — |
 | 5 | `crates/admission`, `soos-admission` | daemon admission group (2,768 lines) + `PeerCredentials` + `DEFAULT_PROC_ROOT`; own `AdmissionConfigError` mapped by `From` to `DaemonError::Config` with the same message | `soos-policy`, `soos-protocol`, `libc`, `tracing`, `thiserror` | ~2,800 / ~700 | — (no tokio in it) |
-| 8 | `crates/companion-state`, `soos-companion-state` (conditional, Q3) | owner-checked state-file primitives of `credentials.rs` (`read_owned_file*`, `check_parent_dir`, `write_atomic`, `try_lock_file`, `StoreLock`, the I/O part of `StoreError`), the `UnixClock` and `BoxFuture` aliases | `nix`, `thiserror` | ~450 / tests stay | — |
-| 9 | `crates/password-alerts`, `soos-password-alerts` (conditional) | `journal.rs` parser and follower trait (the `journalctl` child adapter stays in `soos-remote`: RMC-S27), `alerts.rs` | tokio (no `process`), `nix`, `serde_json`, `soos-companion-state`, `soos-web-crypto` (CSPRNG seam only) | ~2,300 / ~3,650 | — |
-| 10 | `crates/presence-core`, `soos-presence-core` (conditional, Q4) | `presence/{period, tracker, display, switch, config, account}`, the presence constants of `presence/mod.rs`, `lost_mode`, the session id and state types of `presence/logind` and `worker::SkipReason` | `soos-admission` (session records), `nix`, `libc`, `tracing`, `thiserror` | ~2,100 / ~3,800 | — |
+| 8 | `crates/companion-state`, `soos-companion-state` (Q3 accepted) | owner-checked state-file primitives of `credentials.rs` (`read_owned_file*`, `check_parent_dir`, `write_atomic`, `try_lock_file`, `StoreLock`, the I/O part of `StoreError`), the `UnixClock` and `BoxFuture` aliases | `nix`, `thiserror` | ~450 / tests stay | — |
+| 9 | `crates/password-alerts`, `soos-password-alerts` | `journal.rs` parser and follower trait (the `journalctl` child adapter stays in `soos-remote`: RMC-S27), `alerts.rs` | tokio (no `process`), `nix`, `serde_json`, `soos-companion-state`, `soos-web-crypto` (CSPRNG seam only) | ~2,300 / ~3,650 | — |
+| 10 | `crates/presence-core`, `soos-presence-core` (Q4 accepted) | `presence/{period, tracker, display, switch, config, account}`, the presence constants of `presence/mod.rs`, `lost_mode`, the session id and state types of `presence/logind` and `worker::SkipReason` | `soos-admission` (session records), `nix`, `libc`, `tracing`, `thiserror` | ~2,100 / ~3,800 | — |
 
 What stays: in `soos-remote`, the server core, routes, auth/challenge/websession/enroll/passkey store, identity,
 config, camera adapter and slot, logind/session/status (all `zbus` code), offline, push, ring glue, lost mode,
@@ -270,8 +278,8 @@ Pure-logic crates first; each PR is mergeable alone and leaves `main` green.
 
 | # | Branch | Change | Depends on | Expected gain (estimate, to be measured) |
 |---|---|---|---|---|
-| 0 | `chore/split-remote-daemon` | this spec, two Proposed ADRs, SPL1–SPL18 | — | none (docs) |
-| 1 | `chore/extract-web-crypto` | `soos-web-crypto` | 0 approved | ~5 % of `soos-remote` lib source leaves the hot unit with the most generic-heavy code (p256/aes-gcm monomorphizations); 3 test binaries leave `soos-remote`; `cargo test -p soos-web-crypto` builds without tokio or zbus |
+| 0 | `chore/split-remote-daemon` | this spec, two Accepted ADRs, the amended rule, SPL1–SPL19 | — | none (docs and rule) |
+| 1 | `chore/extract-web-crypto` | `soos-web-crypto` | 0 | ~5 % of `soos-remote` lib source leaves the hot unit with the most generic-heavy code (p256/aes-gcm monomorphizations); 3 test binaries leave `soos-remote`; `cargo test -p soos-web-crypto` builds without tokio or zbus |
 | 2 | `chore/extract-preview-jpeg` | `soos-preview-jpeg` | 0 | small; JPEG tests run without tokio |
 | 3 | `chore/extract-companion-http` | `soos-companion-http` | 0 | ~3 % of `soos-remote` source; HTTP framing tests isolated |
 | 4 | `chore/extract-power-supply` | `soos-power-supply` | 0 | ~3 %; battery tests isolated |
@@ -325,40 +333,44 @@ Acceptance per PR (numbered; matrix rows in parentheses):
   lines of source are not proposed alone (`camera_jpeg` is the smallest, justified by the `jpeg-encoder` licence
   exception moving with it).
 - **The release build barely changes** (F3); the gain is in dev/test builds and incremental rebuilds. The ADRs say so.
-- **Branch `chore/build-perf` (#669) is unmerged** and touches `Cargo.toml` profiles and `AGENTS.md`; the follow-up
-  PRs rebase on it after it merges (no overlap with crate members expected).
+- **Branch `chore/build-perf` (#669) is unmerged** and touches `Cargo.toml` profiles and `AGENTS.md` (including the
+  line-count sentence of "Crate Granularity" that this PR rewrites); whichever merges second resolves that one
+  paragraph, and the follow-up PRs rebase on it after it merges (no overlap with crate members expected). The ADRs
+  word the release-build consequence so that it holds for fat and thin LTO alike.
 
-## 8. Questions for the owner
+## 8. Owner decisions (2026-12-10)
 
-- **Q1. Threshold measure.** The rule counts tests in the 20,000 lines. The server core of `soos-remote` cannot go
-  below it (R-D), and `soos-daemon`'s `src/` is already below (F1). Proposal: the split rule counts `src/` lines;
-  test volume is handled by test-binary consolidation (PRs 6–7) and test-name filters. Amend the 2026-12-02 ADR
-  item (3) and `AGENTS.md` accordingly?
-- **Q2. Order.** Extraction first (as listed), or test-binary consolidation first because it is the larger, cheaper
-  gain (it would then re-point matrix paths twice for files that later move)?
-- **Q3. Companion state crate.** Accept `soos-companion-state` (bounded API allow-list), or keep the state-file
-  primitives in `soos-remote` and stop the remote split after wave A (PRs 1–4) plus PR 7?
-- **Q4. Presence core.** PR 10 needs a Planned Contract Migration of the presence test files that move (up to ten of the 14 that name `DaemonError`): clock seams typed
-  `Result<u64, DaemonError>` become `Result<u64, PresenceError>`, and `DaemonError` matches become `PresenceError`
-  matches with the same variants and messages. Approve it, or keep presence in the daemon (the daemon's `src/` is
-  under the threshold anyway)?
-- **Q5. Shared test helpers.** `tests/common/passkey.rs` (software authenticator) and `tests/common/battery.rs` are
-  used by tests that move and tests that stay. Proposal: expose them from the new crate behind a test-only feature
-  (`soos-web-crypto/soft-authenticator`, `soos-power-supply/fake-sysfs`), enabled only in `[dev-dependencies]`, as
-  `soos-ring/mock-audio` already is. Alternative: a verbatim copy in each crate.
-- **Q6. Line counts in `AGENTS.md`** (~64,000 / ~47,000): update to the measured 69,651 / 53,588 in PR 1, with the
-  rule that each split PR refreshes them?
-- **Q7. Names.** `soos-web-crypto`, `soos-preview-jpeg`, `soos-companion-http`, `soos-power-supply`,
-  `soos-admission`, `soos-companion-state`, `soos-password-alerts`, `soos-presence-core`: confirm or rename (they may
-  not contain `soos-remote`).
+The owner accepted the recommended answer of every question on 2026-12-10. They are recorded in both ADRs.
+
+- **Q1. Threshold measure.** The split rule counts the lines of `src/` only; integration-test volume is handled by
+  test-binary consolidation (PRs 6–7) and test-name filters. This PR amends ADR 2026-12-02 item (3), `AGENTS.md`
+  "Crate Granularity (MANDATORY)" and the architect checklist item 8 (SPL19). Under it, `soos-remote` (about 24,600
+  lines of `src/`) is above the threshold and reaches it after waves A and B; `soos-daemon` (about 16,100) is below
+  it and is split for the test loop and the `DaemonError` coupling.
+- **Q2. Order.** Extraction first, in the order of section 6, so matrix paths of files that move are re-pointed
+  once; test-binary consolidation follows (PR 6 after PR 5, PR 7 after PRs 1–4).
+- **Q3. Companion state crate.** `soos-companion-state` is accepted, with its closed public-API allow-list (SPL13).
+- **Q4. Presence core.** Approved: the presence test files that move (up to ten of the 14 that name `DaemonError`)
+  migrate mechanically, clock seams typed `Result<u64, DaemonError>` become `Result<u64, PresenceError>` and
+  `DaemonError` matches become `PresenceError` matches with the same variants and messages; no assertion is weakened.
+  PR 10 lists each migrated file in its tester contract.
+- **Q5. Shared test helpers.** `tests/common/passkey.rs` and `tests/common/battery.rs` are exposed by the new crate
+  behind a test-only feature (`soos-web-crypto/soft-authenticator`, `soos-power-supply/fake-sysfs`) enabled only in
+  `[dev-dependencies]` tables, as `soos-ring/mock-audio` already is: one copy (SPL11 pins the feature placement).
+- **Q6. Line counts in `AGENTS.md`.** Updated. Because Q1 rewrites the rule sentence that carries them, this PR
+  writes the figures measured at `cfddd8b` (`src/` and total); every split PR refreshes them.
+- **Q7. Names.** Confirmed: `soos-web-crypto`, `soos-preview-jpeg`, `soos-companion-http`, `soos-power-supply`,
+  `soos-admission`, `soos-companion-state`, `soos-password-alerts`, `soos-presence-core` (none contains
+  `soos-remote` or `soos-daemon`).
 
 ## 9. Matrix rows
 
-Component `crate-split` (GitHub #671), rows SPL1–SPL18, all `⬜ Pending` until their PR lands. Proposed evidence
+Component `crate-split` (GitHub #671), rows SPL1–SPL19. SPL18 (owner decisions recorded) and SPL19 (amended rule)
+are verified by this PR; SPL1–SPL17 stay `⬜ Pending` until their PR lands. Proposed evidence
 module: `tests/invariants/src/crate_split_contract.rs` (one theme module, run with a test-name filter while
 iterating). See `AI/VERIFICATION_MATRIX.md`.
 
 ## 10. Out of scope
 
-`gui` (~24,500) and `admin-cli` (~20,000): assessed after these two. Splitting `push.rs` and `offline.rs`: re-assessed
+`gui` (~14,600 lines of `src/`, ~27,700 total) and `admin-cli` (~10,100, ~20,900): assessed after these two. Splitting `push.rs` and `offline.rs`: re-assessed
 after PR 9. Any change to the release profile (#669), to `pam_soos.so`, to IPC, to unit files or to installed paths.

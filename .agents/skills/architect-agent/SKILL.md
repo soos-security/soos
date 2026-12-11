@@ -59,7 +59,8 @@ Shared facts (crate map, constants, model contract, commands):
      and the packaging invariant tests [75].
 8. **Crate granularity** (`AGENTS.md` "Crate Granularity", GitHub #671). A feature with its own
    domain goes into its own crate rather than growing an existing one; flag any crate the change
-   pushes past 20,000 lines of Rust and propose the split; keep pure logic free of Tokio, egui
+   pushes past 20,000 lines of Rust in its `src/` (integration tests excluded: group them into few
+   test binaries instead) and propose the split; keep pure logic free of Tokio, egui
    and `ort`; dependencies point one way, with no catch-all "util" crate; every new crate gets
    its `Docs/<NAME>_CRATE.md` page. A spec that creates or splits a crate asks for the
    `cargo build --timings` critical path before and after.
