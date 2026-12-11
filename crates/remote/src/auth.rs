@@ -109,6 +109,11 @@ pub enum LimitKey {
     /// Tailnet caller (register, unlock options, unlock, camera view), one key per allowed
     /// login (review PTSN-03, GitHub #584).
     Tailnet(TailnetCaller),
+    /// Malformed request bodies of the tailnet register routes, one bucket per allowed login
+    /// (owner decision Q1 on GitHub #584): a malformed register body locks the caller's
+    /// register routes only, never its unlock and camera view. The register routes also
+    /// honour the caller's [`LimitKey::Tailnet`] lockout.
+    TailnetRegister(TailnetCaller),
     /// Funnel caller holding a valid web session (unlock options, unlock, camera), one bucket
     /// per session (the SHA-256 of its token; security review 2026-11-10, GitHub #607 and
     /// review RWAN-01): one session's failures never lock another session out, and a window
@@ -122,6 +127,7 @@ impl fmt::Debug for LimitKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Tailnet(_) => f.write_str("LimitKey::Tailnet(<redacted>)"),
+            Self::TailnetRegister(_) => f.write_str("LimitKey::TailnetRegister(<redacted>)"),
             Self::FunnelSession(_) => f.write_str("LimitKey::FunnelSession(<redacted>)"),
             Self::FunnelAnonymous(_) => f.write_str("LimitKey::FunnelAnonymous(<redacted>)"),
         }
@@ -217,7 +223,9 @@ impl AuthState {
         let sessions = &self.sessions;
         let keep = |key: &LimitKey, _: &mut Window| match key {
             LimitKey::FunnelSession(hash) => sessions.contains(hash),
-            LimitKey::Tailnet(_) | LimitKey::FunnelAnonymous(_) => true,
+            LimitKey::Tailnet(_) | LimitKey::TailnetRegister(_) | LimitKey::FunnelAnonymous(_) => {
+                true
+            }
         };
         self.options_windows.retain(keep);
         self.failure_windows.retain(keep);
@@ -262,7 +270,7 @@ impl AuthState {
                 };
                 return Some(map.entry(key).or_default());
             }
-            LimitKey::Tailnet(_) => {
+            LimitKey::Tailnet(_) | LimitKey::TailnetRegister(_) => {
                 let map = match limiter {
                     Limiter::Options => &mut self.options_windows,
                     Limiter::Failures => &mut self.failure_windows,

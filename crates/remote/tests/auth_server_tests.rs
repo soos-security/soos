@@ -1130,12 +1130,30 @@ async fn test_rmc_interleaved_registrations_on_an_empty_store() {
     );
     assert_eq!(fs::read(&h.store_path).unwrap(), bytes, "nothing written");
     assert!(h.code_file_exists(), "the code is kept");
-    // Not counted: four malformed bodies leave the tailnet key open, the fifth locks it.
+    // Not counted: four malformed bodies leave the register route open, the fifth locks it.
+    // Assertion migrated by the owner decision on GitHub #584 (Q1): malformed register
+    // bodies count on the caller's register bucket, never on its unlock lockout.
     for _ in 0..4 {
         assert_result(&h.register_verify("{}").await, 400, "bad_request");
     }
-    assert_ne!(h.unlock_options(&Via::Tailnet).await.status, 429);
     assert_result(&h.register_verify("{}").await, 400, "bad_request");
+    assert_result(&h.register_verify("{}").await, 429, "rate_limited");
+    assert_ne!(h.unlock_options(&Via::Tailnet).await.status, 429);
+    // Nor did the conflict count on the unlock lockout: four counted unlock failures leave
+    // it open, the fifth locks it.
+    for _ in 0..4 {
+        assert_result(
+            &h.post_unlock(&Via::Tailnet, Some("{}")).await,
+            400,
+            "bad_request",
+        );
+    }
+    assert_ne!(h.unlock_options(&Via::Tailnet).await.status, 429);
+    assert_result(
+        &h.post_unlock(&Via::Tailnet, Some("{}")).await,
+        400,
+        "bad_request",
+    );
     assert_result(&h.unlock_options(&Via::Tailnet).await, 429, "rate_limited");
 }
 

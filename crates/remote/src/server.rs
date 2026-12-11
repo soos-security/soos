@@ -1569,6 +1569,16 @@ impl RequestContext {
         }
     }
 
+    /// The limiter key of malformed register bodies (owner decision Q1 on GitHub #584): the
+    /// caller's own register bucket on the tailnet, apart from its unlock key, so a malformed
+    /// register request never locks the caller's unlock or camera view. The register routes
+    /// are tailnet only; should another caller reach them, it falls back to
+    /// [`Self::unlock_key`].
+    fn register_body_key(&self) -> LimitKey {
+        self.tailnet
+            .map_or_else(|| self.unlock_key(), LimitKey::TailnetRegister)
+    }
+
     /// The lock-gate caller of this request (GitHub #607).
     fn lock_caller(&self) -> LockCaller {
         match self.class {
@@ -2466,10 +2476,14 @@ async fn register_options<S: SessionSource>(
         return Some(response);
     }
     let key = ctx.unlock_key();
+    let body_key = ctx.register_body_key();
     {
         let mut auth = shared.auth.lock().await;
         let now = Instant::now();
-        if auth.locked_out(key, now) || auth.options_exhausted(key, now) {
+        if auth.locked_out(key, now)
+            || auth.locked_out(body_key, now)
+            || auth.options_exhausted(key, now)
+        {
             return Some(Response::json(429, "rate_limited"));
         }
     }
@@ -2477,7 +2491,7 @@ async fn register_options<S: SessionSource>(
         BodyOutcome::Body(body) => body,
         BodyOutcome::Refuse(response, counted) => {
             if counted {
-                shared.fail(key).await;
+                shared.fail(body_key).await;
             }
             return Some(response);
         }
@@ -2485,7 +2499,7 @@ async fn register_options<S: SessionSource>(
     };
     let Ok(code) = decode_register_options(&body) else {
         drop(body);
-        shared.fail(key).await;
+        shared.fail(body_key).await;
         return Some(Response::json(400, "bad_request"));
     };
     drop(body);
@@ -2570,14 +2584,19 @@ async fn register_verify<S: SessionSource>(
         return Some(response);
     }
     let key = ctx.unlock_key();
-    if shared.auth.lock().await.locked_out(key, Instant::now()) {
-        return Some(Response::json(429, "rate_limited"));
+    let body_key = ctx.register_body_key();
+    {
+        let mut auth = shared.auth.lock().await;
+        let now = Instant::now();
+        if auth.locked_out(key, now) || auth.locked_out(body_key, now) {
+            return Some(Response::json(429, "rate_limited"));
+        }
     }
     let body = match read_request_body(stream, ctx).await {
         BodyOutcome::Body(body) => body,
         BodyOutcome::Refuse(response, counted) => {
             if counted {
-                shared.fail(key).await;
+                shared.fail(body_key).await;
             }
             return Some(response);
         }
@@ -2585,7 +2604,7 @@ async fn register_verify<S: SessionSource>(
     };
     let Ok(registration) = decode_registration(&body) else {
         drop(body);
-        shared.fail(key).await;
+        shared.fail(body_key).await;
         return Some(Response::json(400, "bad_request"));
     };
     drop(body);

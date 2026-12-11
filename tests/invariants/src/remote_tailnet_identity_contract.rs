@@ -7,7 +7,8 @@
 //! - RTI6 (PTSN-02, #583): the revocation steps name the notification devices;
 //! - RTI7 (RIDN-01, #601): the trust model states the tailnet local-listener gap;
 //! - RTI8 (RPSHB-01, #605): the sender isolation sentences state the TCP path;
-//! - RTI9: per-login limiter documentation, ADR, walkthrough.
+//! - RTI9: per-login limiter documentation, ADR, walkthrough;
+//! - RTI11 (PTSN-03, #584): register-body bucket documentation, ADR, walkthrough.
 //!
 //! The behaviour of the sign-out clean-up is proven by the browser bench (RTI5,
 //! `tests/browser/specs/signin.spec.mjs`); the limiter behaviour by
@@ -232,4 +233,50 @@ fn test_rti9_documentation_adr_and_walkthrough() {
         assert!(adr.contains(needle), "ADR: {needle}");
     }
     assert!(exists(WALKTHROUGH), "{WALKTHROUGH}");
+}
+
+const WALKTHROUGH_REGISTER_BUCKET: &str = "AI/walkthroughs/349_remote_register_decode_bucket.md";
+const ADR_REGISTER_BUCKET: &str =
+    "[2026-12-11] Malformed Tailnet Register Bodies Count on a Register Bucket of Their Own";
+
+/// RTI11 (#584): section 2b states the register-body bucket and the accepted residuals; the
+/// ADR records owner decisions Q1-Q4 and the migrated assertions; walkthrough 349 exists.
+#[test]
+fn test_rti11_register_bucket_documentation_adr_and_walkthrough() {
+    let doc = read(REMOTE_DOC);
+    let funnel = section(
+        &doc,
+        "## 2b. Internet access through Tailscale Funnel, and passkeys",
+    );
+    for needle in [
+        "malformed register bodies have a register bucket of their own",
+        "it never locks the owner's unlock or camera view",
+        "The register routes still honour the caller's unlock lockout.",
+        "that share one login share its keys and pools",
+        "there is no local command to reset the limiter",
+    ] {
+        assert!(funnel.contains(needle), "section 2b: {needle}");
+    }
+    let decisions = read(DECISIONS);
+    let adr = &decisions[decisions
+        .find(ADR_REGISTER_BUCKET)
+        .expect("register bucket ADR present")..];
+    let adr = &adr[..adr.find("\n* **[").unwrap_or(adr.len())];
+    for needle in [
+        "#584",
+        "LimitKey::TailnetRegister(TailnetCaller)",
+        "Q1",
+        "Q2",
+        "Q3",
+        "Q4",
+        "test_rmc_interleaved_registrations_on_an_empty_store",
+        "test_rti2_register_failures_count_on_the_callers_key",
+        "#601",
+    ] {
+        assert!(adr.contains(needle), "ADR: {needle}");
+    }
+    assert!(
+        exists(WALKTHROUGH_REGISTER_BUCKET),
+        "{WALKTHROUGH_REGISTER_BUCKET}"
+    );
 }

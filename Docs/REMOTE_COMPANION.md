@@ -400,6 +400,15 @@ Rules on the Funnel path (requests carrying `Tailscale-Funnel-Request: ?1`):
   (`MAX_ANONYMOUS_FUNNEL_CONNECTIONS_PER_HINT`), 2 anonymous request bodies, 2 Funnel event
   streams (`MAX_FUNNEL_SSE_STREAMS`, a cap of their own: they never take one of the 4 tailnet
   streams); a refused request is `503 busy` and never counts as a failure;
+- malformed register bodies have a register bucket of their own: on the tailnet, a malformed
+  `POST /api/auth/register/options` or `/api/auth/register/verify` body counts on the caller's
+  register bucket (5 per 5 minutes), which refuses only that login's register routes with
+  `429 rate_limited`; it never locks the owner's unlock or camera view (owner decision on #584).
+  The register routes still honour the caller's unlock lockout. Accepted residuals (#584): devices
+  that share one login share its keys and pools until a trustworthy per-node signal exists (#601);
+  three wrong enrollment codes from any allowed login remove the shared code file (fail-closed: the
+  owner issues a new code); there is no local command to reset the limiter (it ends with its
+  window);
 - a response to a caller without a session releases its Funnel and anonymous slots as soon as it
   is written and closes within 100 ms, so one Internet client that never reads or closes its
   responses cannot keep the owner's sign-in out (review RHTTP-01, GitHub #600);
