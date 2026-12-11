@@ -394,6 +394,7 @@ case "${args[*]}" in
     "-u") if (( root )); then echo 0; else echo "${STUB_UID}"; fi ;;
     "-un") if (( root )); then echo root; else echo alice; fi ;;
     "-u alice") echo "${STUB_UID}" ;;
+    "-u bob") echo "$((STUB_UID + 1))" ;;
     "-u root") echo 0 ;;
     "-nG alice")
         if [[ -e "${STUB_STATE}/in_group" ]]; then echo "alice wheel soos"; else echo "alice wheel"; fi ;;
@@ -405,6 +406,7 @@ const STUB_GETENT: &str = r#"
 case "$*" in
     "group soos") [[ -e "${STUB_STATE}/group_soos" ]] && echo "soos:x:964:alice" || exit 2 ;;
     "passwd alice"|"passwd ${STUB_UID}") echo "alice:x:${STUB_UID}:${STUB_UID}:Alice:${STUB_HOME}:/bin/bash" ;;
+    "passwd bob"|"passwd $((STUB_UID + 1))") echo "bob:x:$((STUB_UID + 1)):$((STUB_UID + 1)):Bob:/home/bob:/bin/bash" ;;
     "passwd root"|"passwd 0") echo "root:x:0:0:root:/root:/bin/bash" ;;
     *) exit 2 ;;
 esac
@@ -1011,6 +1013,39 @@ fn test_lki9_no_enable_off_seat_or_when_off_and_no_user_config_write() {
             "setup.sh must not contain {forbidden}"
         );
     }
+}
+
+/// SDF3 (GitHub #624, SETAC-01 item b): `gnome-extensions enable` acts on the session of the
+/// shell, so it never runs for another `--user` account and setup never reports the card
+/// "enabled for" that account; the plan and the run print the command for that account's
+/// own GNOME session.
+#[test]
+fn test_sdf3_gnome_enable_never_runs_for_another_account() {
+    let h = Harness::new("gnome_other", &["gnome-shell"]);
+    let plan = h.run(&["--dry-run", "--user", "bob"]);
+    assert_eq!(code(&plan), 0, "{}", text(&plan));
+    assert!(
+        text(&plan).contains(
+            "[PLAN] lock screen (GNOME): printed only (bob is not the user of this session)"
+        ),
+        "{}",
+        text(&plan)
+    );
+    let out = h.run(&["--yes", "--user", "bob"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let t = text(&out);
+    assert!(!t.contains("enabled for bob"), "{t}");
+    assert!(
+        t.contains(
+            "in bob's local GNOME session run: gnome-extensions enable soos-lockscreen@soos"
+        ),
+        "{t}"
+    );
+    let lines = h.log_lines();
+    assert!(
+        !has_line(&lines, &["gnome-extensions enable"]),
+        "never enabled in the operator's session for another account: {lines:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
