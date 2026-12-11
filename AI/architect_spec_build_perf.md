@@ -11,7 +11,7 @@ invariant module.
   `tests/invariants/src/build_perf_contract.rs`.
 - `Cargo.toml`: the `[profile.release-fast]` comment names BP2 and BP8.
 - Docs: `Docs/SECURITY_AND_QUALITY_GUIDELINES.md` §2, `AGENTS.md` loop, `Docs/DEVELOPMENT_WORKFLOW.md`
-  §11, `project-facts.md` §5, ADR, matrix BP1–BP8, walkthrough 316.
+  §11, `project-facts.md` §5, ADR, matrix BP1–BP8, walkthrough 319.
 
 ## Security Invariants Kept
 - `panic = "unwind"` (PAM-01 / #148), `overflow-checks = true`, `strip = "symbols"`: unchanged,

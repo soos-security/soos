@@ -3804,10 +3804,11 @@ Branch-prefix policy of `AGENTS.md` enforced by `scripts/check_branch_name.sh` i
 | SPS10 | With the face rule only in the GDM stack, setup prints `active for the GDM login only in <file>` in the detection block, the plan and the summary, says the template takes effect at the GDM password prompt, warns after the enrollment, writes `"pam_stack": "gdm"` (read back on the next run) and never prints `PAM is not activated` or `not in this version`; with no face rule anywhere the detection and summary lines name both the shared and the GDM stack | `soos-invariants::setup_contract::test_sps10_gdm_only_stack_is_reported_and_never_called_not_activated` | ✅ Verified |
 ## Component: `build-perf` (GitHub #669; no backlog id, `chore/build-perf`, walkthrough 305)
 ## Component: `build-perf` (GitHub #669; no backlog id, `chore/build-perf`, walkthrough 316)
+## Component: `build-perf` (GitHub #669; no backlog id, `chore/build-perf`, walkthrough 319)
 
 Owner decision of 2026-12-02: the installed build as fast as possible without losing any security property, plus the developer tooling of the fast build and test loop.
 
-The build times and binary sizes of the ADR and walkthrough 316 §3 were measured on `c43fa80`, before the rebases on `cf6281c` and `8d8a666`. ✅ below means the contract passes on the rebased tree (`cargo test --locked -p soos-invariants --lib build_perf`) and the full gate passed on it (walkthrough 316 §4); the CI PAM integration job (T1–T15, T10 on the release-built artifact) is pending before the merge.
+The build times and binary sizes of the ADR and walkthrough 319 §3 were measured on `c43fa80`, before the rebases on `cf6281c`, `8d8a666` and `cfddd8b`. ✅ below means the contract passes on the rebased tree (`cargo test --locked -p soos-invariants --lib build_perf`) and the full gate passed on it (walkthrough 316 §4); the CI PAM integration job (T1–T15, T10 on the release-built artifact) is pending before the merge.
 
 | ID | Criterion | Evidence | Status |
 |---|---|---|---|
