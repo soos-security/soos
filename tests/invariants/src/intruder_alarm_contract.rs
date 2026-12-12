@@ -613,6 +613,9 @@ mod ia1c {
         "The alarm stopped. It stays armed.",
         "The alarm is not ringing.",
         "Only the lock screen counts, not sudo or the login screen. A closed lid, a suspended or switched-off PC cannot ring.",
+        // Part 2b (§2b.5, test 21): the `flashing` state and the hint sentence.
+        "The alarm went off. The lock screen keeps flashing until you disarm the alarm or the PC is unlocked.",
+        "Disarming stops the alarm; it never unlocks the PC.",
     ];
 
     /// Test 38 (ITA23): every intruder string is in the fixed tables of `app.js` or the page,
@@ -821,34 +824,85 @@ mod ia2 {
         }
     }
 
-    /// Test 14 (ITA29): the snippet reads `ALARM_SIGNAL_FILE_NAME` with the keys of the
-    /// signal, the skew `ALARM_SIGNAL_SKEW_MS` and the size bound `MAX_ALARM_SIGNAL_BYTES`,
-    /// read from `crates/intruder/src/alarm_signal.rs`.
+    /// The TTL of `alarm_signal.rs`, read as text: the line
+    /// `pub const ALARM_SIGNAL_TTL_MS: u64 = ALARM_DURATION_S as u64 * 1000 + 5000; // N` with
+    /// `ALARM_DURATION_S` from `lib.rs`; the trailing `N` must equal the computed value.
+    fn ttl_ms() -> u64 {
+        let prefix =
+            "pub const ALARM_SIGNAL_TTL_MS: u64 = ALARM_DURATION_S as u64 * 1000 + 5000; // ";
+        let src = read(SIGNAL);
+        let lines: Vec<&str> = src
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with(prefix))
+            .collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "{SIGNAL} keeps the TTL line shape `{prefix}N`"
+        );
+        let commented: u64 = lines[0][prefix.len()..]
+            .replace('_', "")
+            .trim()
+            .parse()
+            .expect("the TTL comment is an integer");
+        let duration: u64 = const_line(LIB, "ALARM_DURATION_S", "u16")
+            .parse()
+            .expect("ALARM_DURATION_S is a plain integer");
+        assert_eq!(
+            commented,
+            duration * 1000 + 5000,
+            "{SIGNAL}: the TTL comment"
+        );
+        commented
+    }
+
+    /// Test 14 (ITA29), migrated by Part 2b test 19 (§2b.9; ITA33): the snippet reads
+    /// `ALARM_SIGNAL_FILE_NAME` with the keys of the v2 signal, the skew
+    /// `ALARM_SIGNAL_SKEW_MS`, the TTL bound relative to the last refresh and the size bound
+    /// `MAX_ALARM_SIGNAL_BYTES`, read from `crates/intruder/src/alarm_signal.rs`; the version
+    /// line is `pub const ALARM_SIGNAL_VERSION: u32 = 2;`; nothing of v1 is left.
     #[test]
     fn test_ia2_snippet_reads_the_signal_contract() {
         let name = const_str(SIGNAL, "ALARM_SIGNAL_FILE_NAME");
         let skew = const_u64(SIGNAL, "ALARM_SIGNAL_SKEW_MS");
         let max = const_usize(SIGNAL, "MAX_ALARM_SIGNAL_BYTES");
+        let ttl = ttl_ms();
         assert_eq!(name, "soos-intruder-alarm.json");
+        assert_eq!(
+            const_line(SIGNAL, "ALARM_SIGNAL_VERSION", "u32"),
+            "2",
+            "pub const ALARM_SIGNAL_VERSION: u32 = 2;"
+        );
         let snippet = snippet();
         assert!(
             snippet.contains(&format!("\"/{name}\"")),
             "the snippet names {name}"
         );
         for needle in [
-            "s.v === 1".to_string(),
-            "s.ringing === true".to_string(),
-            "typeof s.started_unix_ms === \"number\"".to_string(),
+            "s.v === 2".to_string(),
+            "s.flash === true".to_string(),
+            "typeof s.refreshed_unix_ms === \"number\"".to_string(),
             "typeof s.until_unix_ms === \"number\"".to_string(),
-            format!("now >= soosAlarmStarted - {skew}"),
+            format!("now >= soosAlarmRefreshed - {skew}"),
+            "now < soosAlarmUntil".to_string(),
+            format!("now < soosAlarmRefreshed + {ttl}"),
             format!("text.length <= {max}"),
         ] {
             assert!(snippet.contains(&needle), "the snippet has `{needle}`");
         }
+        for gone in [
+            "soosAlarmStarted",
+            "ringing",
+            "started_unix_ms",
+            "s.v === 1",
+        ] {
+            assert!(!snippet.contains(gone), "the v2 snippet has no `{gone}`");
+        }
     }
 
     /// Test 15 (ITA29, V3): the vignette never takes input and keeps a transparent centre;
-    /// the reader and strobe logic is pinned exactly.
+    /// the reader and strobe logic is pinned exactly (signal v2 since Part 2b test 19).
     #[test]
     fn test_ia2_snippet_never_takes_input_and_pins_its_logic() {
         let snippet = snippet();
@@ -860,10 +914,12 @@ mod ia2 {
             "Qt.rgba(1, 0, 0, 0)",
             "0.18",
             "soosAlarmStep % 2 === 0",
-            "now >= soosAlarmStarted - 1000",
+            // Part 2b test 19 (§2b.9): the window is relative to the last refresh.
+            "now >= soosAlarmRefreshed - 1000",
             "now < soosAlarmUntil",
-            // Auditor constraint C17 (V2): a forged expiry is capped at started + 35 s.
-            "now < soosAlarmStarted + 35000",
+            // Auditor constraint C17 (V2): a forged expiry is capped at refreshed + 35 s.
+            "now < soosAlarmRefreshed + 35000",
+            "property real soosAlarmRefreshed: 0",
         ] {
             assert!(snippet.contains(needle), "the snippet has `{needle}`");
         }
@@ -943,5 +999,150 @@ mod ia2 {
             );
         }
         assert!(found >= 1, "sync_light shows the light");
+    }
+}
+
+/// Part 2b: the flash until disarm or unlock (spec §2b.3, §2b.4, §2b.7 test 20, §2b.8 V10;
+/// matrix ITA33, ITA34). Text only, like `ia2`.
+mod ia2b {
+    use crate::remote_companion_contract::{
+        production_part, read, remote_family_rust_files, strip_comments,
+    };
+
+    const SIGNAL: &str = "crates/intruder/src/alarm_signal.rs";
+    const ENGINE: &str = "crates/remote/src/intruder.rs";
+    const HANDLERS: &str = "crates/remote/src/server/intruder_handlers.rs";
+    const WIDGET_DOC: &str = "Docs/LOCKSCREEN_WIDGET.md";
+    const COMPANION_DOC: &str = "Docs/REMOTE_COMPANION.md";
+    const NEVER_UNLOCKS: &str = "Disarming never unlocks the PC.";
+
+    /// The section of `doc` that starts with the heading line beginning with `heading`, to the
+    /// next heading of the same level.
+    fn section(rel: &str, heading: &str) -> String {
+        let doc = read(rel);
+        let start = doc
+            .find(heading)
+            .unwrap_or_else(|| panic!("{rel} has the heading `{heading}…`"));
+        let level = heading.split(' ').next().unwrap_or("##");
+        let marker = format!("\n{level} ");
+        let body = start + heading.len();
+        let end = doc[body..].find(&marker).map_or(doc.len(), |i| body + i);
+        doc[start..end].to_string()
+    }
+
+    /// The span of the body of `fn name` in `code` (signature to matching brace).
+    fn fn_body<'a>(code: &'a str, name: &str) -> &'a str {
+        let start = code
+            .find(&format!("fn {name}("))
+            .unwrap_or_else(|| panic!("fn {name} not found"));
+        let open = start + code[start..].find('{').expect("body");
+        let mut depth = 0usize;
+        for (i, c) in code[open..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &code[start..=open + i];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("fn {name} is not closed");
+    }
+
+    /// Test 20 (ITA34, V10): `LOCKSCREEN_WIDGET.md` §12 and the "Intruder alarm" section of
+    /// `REMOTE_COMPANION.md` say that disarming never unlocks the PC; §12 says the flash lasts
+    /// until the alarm is disarmed or the PC is unlocked.
+    #[test]
+    fn test_ia2b_docs_say_disarm_never_unlocks() {
+        let widget = section(WIDGET_DOC, "## 12. Intruder alarm vignette (quickshell)");
+        assert!(
+            widget.contains(NEVER_UNLOCKS),
+            "{WIDGET_DOC} §12 says `{NEVER_UNLOCKS}`"
+        );
+        assert!(
+            widget.contains("until the alarm is disarmed or the PC is unlocked"),
+            "{WIDGET_DOC} §12 warning names how the flash ends"
+        );
+        let companion = section(COMPANION_DOC, "## 2n. Intruder alarm");
+        assert!(
+            companion.contains(NEVER_UNLOCKS),
+            "{COMPANION_DOC} \"Intruder alarm\" says `{NEVER_UNLOCKS}`"
+        );
+        assert!(
+            companion.contains("`flashing`"),
+            "{COMPANION_DOC} \"Intruder alarm\" names the status value `flashing`"
+        );
+    }
+
+    /// Test 20 (ITA33): `alarm_signal.rs` has the exact heartbeat line and the compile-time
+    /// assert that three missed heartbeats fit in the TTL.
+    #[test]
+    fn test_ia2b_signal_has_the_heartbeat_constant_and_assert() {
+        let src = read(SIGNAL);
+        let lines: Vec<&str> = src.lines().map(str::trim).collect();
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|l| **l == "pub const ALARM_SIGNAL_REFRESH_MS: u64 = 10_000;")
+                .count(),
+            1,
+            "{SIGNAL} has `pub const ALARM_SIGNAL_REFRESH_MS: u64 = 10_000;` once"
+        );
+        assert!(
+            lines.iter().any(|l| l.starts_with(
+                "const _: () = assert!(ALARM_SIGNAL_REFRESH_MS * 3 < ALARM_SIGNAL_TTL_MS);"
+            )),
+            "{SIGNAL} asserts `ALARM_SIGNAL_REFRESH_MS * 3 < ALARM_SIGNAL_TTL_MS` at compile time"
+        );
+    }
+
+    /// Test 20 (ITA31, ITA35): `sync_light` computes `desired` from `flashing()` of the
+    /// machine and no longer from the ring phase or the ring owner; it is the only caller of
+    /// `.refresh(` in `crates/remote/src`.
+    #[test]
+    fn test_ia2b_sync_light_follows_the_flashing_flag() {
+        let engine = strip_comments(production_part(&read(ENGINE)));
+        let body = fn_body(&engine, "sync_light");
+        assert!(
+            body.contains(".flashing()"),
+            "{ENGINE}: sync_light reads the machine's flashing(): {body}"
+        );
+        for gone in ["RingOwner::Intruder", ".owner()", "Phase::Ringing"] {
+            assert!(
+                !body.contains(gone),
+                "{ENGINE}: sync_light no longer depends on `{gone}`"
+            );
+        }
+        assert!(body.contains(".refresh("), "sync_light sends the heartbeat");
+        let mut refreshers = Vec::new();
+        for (rel, content) in remote_family_rust_files() {
+            let code = strip_comments(production_part(&content));
+            if code.contains(".refresh(") && rel.starts_with("crates/remote/src") {
+                refreshers.push(rel);
+            }
+        }
+        assert_eq!(
+            refreshers,
+            [ENGINE],
+            "`.refresh(` callers in crates/remote/src"
+        );
+    }
+
+    /// V10 (§2b.8): no disarm path can unlock the PC: the engine and the intruder handlers
+    /// never call logind's `unlock_session`.
+    #[test]
+    fn test_ia2b_disarm_never_calls_unlock() {
+        for rel in [ENGINE, HANDLERS] {
+            let code = strip_comments(production_part(&read(rel)));
+            for forbidden in ["unlock_session(", "UnlockSession"] {
+                assert!(
+                    !code.contains(forbidden),
+                    "{rel} must never call `{forbidden}`"
+                );
+            }
+        }
     }
 }

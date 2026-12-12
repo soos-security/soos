@@ -63,6 +63,16 @@ pub(crate) trait AlarmLight: Send + Sync + 'static {
     /// The alarm started ringing at `started_unix_ms` (wall clock). Must not block beyond a
     /// bounded local write; never panics.
     fn show(&self, started_unix_ms: u64);
+    /// A heartbeat while the flash lasts (spec §2b.4): `since_unix_ms` is the `show` time,
+    /// `now_unix_ms` the wall clock of this refresh. The default body does nothing, so the
+    /// recording doubles keep counting only `show` and `clear`.
+    #[expect(
+        dead_code,
+        reason = "Part 2b TDD stub (GitHub #743): sync_light sends the heartbeat in the developer phase"
+    )]
+    fn refresh(&self, since_unix_ms: u64, now_unix_ms: u64) {
+        let _ = (since_unix_ms, now_unix_ms);
+    }
     /// The alarm is not ringing (any end path, start-up, shutdown).
     fn clear(&self);
 }
@@ -97,7 +107,7 @@ impl FileLight {
 
 impl AlarmLight for FileLight {
     fn show(&self, started_unix_ms: u64) {
-        self.write(&AlarmSignal::ringing(started_unix_ms));
+        self.write(&AlarmSignal::flashing(started_unix_ms, started_unix_ms));
     }
 
     fn clear(&self) {

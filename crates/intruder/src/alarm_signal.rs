@@ -16,59 +16,67 @@ use crate::ALARM_DURATION_S;
 pub const ALARM_SIGNAL_FILE_NAME: &str = "soos-intruder-alarm.json";
 pub const ALARM_SIGNAL_VERSION: u32 = 1;
 pub const ALARM_SIGNAL_TTL_MS: u64 = ALARM_DURATION_S as u64 * 1000 + 5000; // 35_000
+pub const ALARM_SIGNAL_REFRESH_MS: u64 = 10_000;
 pub const ALARM_SIGNAL_SKEW_MS: u64 = 1000;
 pub const MAX_ALARM_SIGNAL_BYTES: usize = 256;
 
 const _: () = assert!(ALARM_SIGNAL_TTL_MS == 35_000);
 
-/// The file content.
+/// The file content (signal v2, spec §2b.3): `flash: true` means "the lights should flash
+/// now", whatever the reader is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AlarmSignal {
     /// Always `ALARM_SIGNAL_VERSION`.
     pub v: u32,
-    /// The intruder alarm rings.
-    pub ringing: bool,
-    /// Wall clock of the start, unix ms (`0` when not ringing).
-    pub started_unix_ms: u64,
-    /// Wall clock of the expiry, unix ms (`0` when not ringing).
+    /// The lights should flash.
+    pub flash: bool,
+    /// Wall clock of the first fire of this flash, unix ms (`0` when idle); informational.
+    pub since_unix_ms: u64,
+    /// Wall clock of the writer's last heartbeat, unix ms (`0` when idle).
+    pub refreshed_unix_ms: u64,
+    /// Wall clock of the expiry, unix ms (`0` when idle).
     pub until_unix_ms: u64,
 }
 
 impl AlarmSignal {
-    /// A ringing signal: `until = started.saturating_add(ALARM_SIGNAL_TTL_MS)`.
+    /// A flashing signal: `until = refreshed.saturating_add(ALARM_SIGNAL_TTL_MS)`.
+    ///
+    /// Part 2b TDD stub (GitHub #743): the expiry is still derived from `since`.
     #[must_use]
-    pub fn ringing(started_unix_ms: u64) -> Self {
+    pub fn flashing(since_unix_ms: u64, refreshed_unix_ms: u64) -> Self {
         Self {
             v: ALARM_SIGNAL_VERSION,
-            ringing: true,
-            started_unix_ms,
-            until_unix_ms: started_unix_ms.saturating_add(ALARM_SIGNAL_TTL_MS),
+            flash: true,
+            since_unix_ms,
+            refreshed_unix_ms,
+            until_unix_ms: since_unix_ms.saturating_add(ALARM_SIGNAL_TTL_MS),
         }
     }
 
-    /// Not ringing, times `0`.
+    /// Not flashing, times `0`.
     #[must_use]
     pub fn idle() -> Self {
         Self {
             v: ALARM_SIGNAL_VERSION,
-            ringing: false,
-            started_unix_ms: 0,
+            flash: false,
+            since_unix_ms: 0,
+            refreshed_unix_ms: 0,
             until_unix_ms: 0,
         }
     }
 
-    /// The reader rule (pure): `v == 1`, `ringing`, and
-    /// `started - ALARM_SIGNAL_SKEW_MS <= now < min(until, started + ALARM_SIGNAL_TTL_MS)`.
-    /// The cap at `started + ALARM_SIGNAL_TTL_MS` bounds a forged expiry (auditor constraint
-    /// C17): a same-uid forged file shows for at most 35 s per write.
+    /// The reader rule (pure): `v == 2`, `flash`, and
+    /// `refreshed - ALARM_SIGNAL_SKEW_MS <= now < min(until, refreshed + ALARM_SIGNAL_TTL_MS)`.
+    ///
+    /// Part 2b TDD stub (GitHub #743): the window is still relative to `since`.
     #[must_use]
     pub fn is_live(&self, now_unix_ms: u64) -> bool {
         self.v == ALARM_SIGNAL_VERSION
-            && self.ringing
-            && self.started_unix_ms.saturating_sub(ALARM_SIGNAL_SKEW_MS) <= now_unix_ms
+            && self.flash
+            && self.since_unix_ms.saturating_sub(ALARM_SIGNAL_SKEW_MS) <= now_unix_ms
             && now_unix_ms < self.until_unix_ms
-            && now_unix_ms < self.started_unix_ms.saturating_add(ALARM_SIGNAL_TTL_MS)
+            && now_unix_ms < self.since_unix_ms.saturating_add(ALARM_SIGNAL_TTL_MS)
     }
 }
 

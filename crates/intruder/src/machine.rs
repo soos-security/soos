@@ -166,6 +166,10 @@ pub struct IntruderMachine {
     phase: Phase,
     kill_switch: bool,
     not_locked_seen: bool,
+    /// The lights should flash: set when the alarm fires (siren or not), kept after the siren
+    /// ends, cleared only by a disarm, an observed unlock, session loss or the kill switch
+    /// (owner decision 2026-12-12, spec §2b.2).
+    flashing: bool,
 }
 
 impl IntruderMachine {
@@ -182,6 +186,7 @@ impl IntruderMachine {
             phase: Phase::Watching,
             kill_switch: false,
             not_locked_seen: false,
+            flashing: false,
         }
     }
 
@@ -381,6 +386,14 @@ impl IntruderMachine {
     #[must_use]
     pub fn lock_state_not_reported(&self) -> bool {
         self.armed && self.not_locked_seen
+    }
+
+    /// The lights should flash (spec §2b.2).
+    ///
+    /// Part 2b TDD stub (GitHub #743): no transition sets the flag yet.
+    #[must_use]
+    pub fn flashing(&self) -> bool {
+        self.flashing
     }
 
     /// `armed && !kill_switch && (count > 0 || phase != Watching)`.

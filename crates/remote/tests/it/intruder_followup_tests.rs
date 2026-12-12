@@ -212,7 +212,8 @@ async fn test_ita25_trigger_reports_failure_when_our_ring_never_stops() {
         "{text}"
     );
     let s = rig.status().await;
-    assert_eq!(s["state"], "watching", "never stuck Triggered: {s}");
+    // Part 2b (§2b.9, QF1): never stuck Triggered; the fire without a siren flashes.
+    assert_eq!(s["state"], "flashing", "never stuck Triggered: {s}");
     assert_eq!(s["armed"], true, "{s}");
     assert_eq!(s["count"], 0, "{s}");
     // Activity pushes keep ACTIVITY_PUSH_MIN_INTERVAL_MS between them: the silent notice

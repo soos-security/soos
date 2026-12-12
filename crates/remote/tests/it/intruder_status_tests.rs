@@ -323,3 +323,61 @@ async fn test_ita14_status_names_no_account_time_or_source() {
         assert!(!text.contains(leak), "{leak} in {text}");
     }
 }
+
+/// ITA34 (Part 2b test 17; spec §2b.4 and the Revision 8 precedence: `engine_failed` ->
+/// `triggered`/`ringing` -> `flashing` -> `watching`/`disarmed`): `state: "flashing"` after a
+/// siren timeout while armed and locked, with `remaining_s` null and the key set unchanged;
+/// `ringing` takes precedence during a new alarm; an observed unlock gives `watching`.
+#[tokio::test(start_paused = true)]
+async fn test_ita34_status_flashing_after_siren_and_precedence() {
+    let rig = start_intruder(IntruderSpec::default()).await;
+    rig.ready_locked().await;
+    rig.typos(3).await;
+    assert!(rig.wait_starts(1).await);
+    rig.double().set_phase(RingPhase::Ringing {
+        remaining: Duration::from_millis(29_200),
+    });
+    rig.ticks(1).await;
+    assert_eq!(rig.status().await["state"], "ringing");
+
+    rig.advance(30_000).await;
+    rig.double().set_phase(RingPhase::Idle);
+    rig.ticks(2).await;
+    let s = rig.status().await;
+    assert_eq!(
+        s,
+        json!({
+            "enabled": true, "armed": true, "watching": true, "reason": null,
+            "state": "flashing", "count": 0, "threshold": 3,
+            "remaining_s": null, "state_file": "ok"
+        }),
+        "flashing after the siren timeout"
+    );
+    rig.ticks(5).await;
+    assert_eq!(rig.status().await["state"], "flashing", "it lasts");
+
+    // A new alarm while flashing: `ringing` wins, with its remaining seconds.
+    rig.typos(3).await;
+    assert!(rig.wait_starts(2).await, "a second alarm");
+    rig.double().set_phase(RingPhase::Ringing {
+        remaining: Duration::from_millis(14_500),
+    });
+    rig.ticks(1).await;
+    let s = rig.status().await;
+    assert_eq!(s["state"], "ringing", "ringing takes precedence: {s}");
+    assert_eq!(s["remaining_s"], 15, "{s}");
+
+    rig.double().set_phase(RingPhase::Idle);
+    rig.ticks(2).await;
+    let s = rig.status().await;
+    assert_eq!(s["state"], "flashing", "{s}");
+    assert_eq!(s["remaining_s"], Value::Null, "{s}");
+
+    rig.h.source.set_unlocked();
+    rig.ticks(2).await;
+    assert_eq!(
+        rig.status().await["state"],
+        "watching",
+        "the unlock ends it"
+    );
+}

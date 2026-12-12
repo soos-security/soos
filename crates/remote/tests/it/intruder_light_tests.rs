@@ -32,6 +32,8 @@ use crate::common::ring;
 
 use crate::common::intruder;
 
+use crate::common::push;
+
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::sync::Arc;
 use std::time::Duration;
@@ -41,9 +43,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use harness::*;
 use intruder::*;
 use passkey::own_uid;
+use push::*;
 use ring::{assert_result, capture_logs, count_lines, ring_default, ring_stop};
 use soos_intruder::alarm_signal::{AlarmSignal, ALARM_SIGNAL_FILE_NAME, ALARM_SIGNAL_TTL_MS};
-use soos_remote::{INTRUDER_TICK_MS, JOURNAL_IDLE_TICK_MS, PAIR_WINDOW_US};
+use soos_remote::{
+    ACTIVITY_PUSH_MIN_INTERVAL_MS, INTRUDER_TICK_MS, JOURNAL_IDLE_TICK_MS, PAIR_WINDOW_US,
+    PUSH_ACTIVITY_TOPIC,
+};
 use soos_ring::{RingError, RingPhase};
 
 /// A rig with the recording light (and the given spec otherwise).
@@ -86,6 +92,69 @@ fn assert_one_clear_after_the_show(recorder: &LightRecorder, path: &str) {
         vec![LightCall::Clear],
         "{path}: exactly one clear after the show"
     );
+}
+
+/// The fixed audit line of the end of a flash (spec §2b.4).
+const FLASH_ENDED: &str = "intruder alarm flash ended";
+
+/// The siren times out: 30 s pass and the double goes `Idle`; the engine sees the end.
+async fn siren_times_out(rig: &IntruderRig) {
+    rig.advance(30_000).await;
+    if let Some(double) = rig.double.as_ref() {
+        double.set_phase(RingPhase::Idle);
+    }
+    rig.ticks(2).await;
+    rig.quiet().await;
+    rig.ticks(2).await;
+}
+
+/// Exactly one show and no clear after it: the flash is on.
+fn assert_flash_on(recorder: &LightRecorder, path: &str) {
+    assert_eq!(
+        recorder.shows(),
+        1,
+        "{path}: one show: {:?}",
+        recorder.calls()
+    );
+    assert!(
+        recorder.after_first_show().is_empty(),
+        "{path}: no clear after the show: {:?}",
+        recorder.calls()
+    );
+}
+
+/// Subscribes one Web Push endpoint (to observe the alarm notices).
+async fn subscribe(rig: &IntruderRig, ua: &UaFixture) {
+    let r = rig
+        .h
+        .send(
+            &Via::Tailnet,
+            "POST",
+            "/api/push/subscribe",
+            &[("X-Soos-Action", "push-subscribe"), ("Origin", ORIGIN)],
+            Some(&subscribe_body(&apple_endpoint(1), ua)),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", r.result_or_body());
+}
+
+/// The sum of a numeric `soos` field over the decrypted activity notices.
+fn notice_sum(t: &FakeTransport, ua: &UaFixture, field: &str) -> u64 {
+    t.calls_with_topic(PUSH_ACTIVITY_TOPIC)
+        .iter()
+        .map(|call| decrypt_json(&call.request.body, ua))
+        .map(|v: serde_json::Value| v["soos"][field].as_u64().unwrap_or(0))
+        .sum()
+}
+
+/// The silent ("could not ring") alarms announced so far.
+fn silent_notices(t: &FakeTransport, ua: &UaFixture) -> u64 {
+    notice_sum(t, ua, "intruder_alarms_silent")
+}
+
+/// The rung alarms announced so far.
+fn alarm_notices(t: &FakeTransport, ua: &UaFixture) -> u64 {
+    notice_sum(t, ua, "intruder_alarms")
 }
 
 // ---------------------------------------------------------------------------------------
@@ -159,24 +228,42 @@ async fn test_ita27_trigger_shows_once_with_the_server_clock() {
 // Test 8 — every end path clears once (ITA27)
 // ---------------------------------------------------------------------------------------
 
-/// ITA27 (test 8(a)): the ring times out (the double goes `Idle`) → one clear.
+/// ITA31 (Part 2b test 10; migrated from `test_ita27_timeout_clears_once`, §2b.9): the flash
+/// outlives the siren: the ring times out (the double goes `Idle`) → **no** clear and status
+/// `state: "flashing"`; an observed unlock → exactly one clear and one `flash ended` line.
 #[tokio::test(start_paused = true)]
-async fn test_ita27_timeout_clears_once() {
+async fn test_ita31_timeout_keeps_the_flash_until_unlock() {
+    let (logs, _guard) = capture_logs();
     let recorder = LightRecorder::new();
     let rig = light_rig(&recorder, IntruderSpec::default()).await;
     rig.ready_locked().await;
     trigger(&rig, &recorder).await;
-    rig.advance(30_000).await;
-    rig.double().set_phase(RingPhase::Idle);
+    siren_times_out(&rig).await;
+    assert_flash_on(&recorder, "after the siren timeout");
+    let s = rig.status().await;
+    assert_eq!(s["state"], "flashing", "{s}");
+    assert_eq!(s["armed"], true, "{s}");
+    assert_eq!(
+        count_lines(&logs.text(), FLASH_ENDED),
+        0,
+        "the flash goes on"
+    );
+
+    rig.h.source.set_unlocked();
     rig.ticks(2).await;
     rig.quiet().await;
-    rig.ticks(2).await;
-    assert_one_clear_after_the_show(&recorder, "timeout");
+    rig.ticks(1).await;
+    assert_one_clear_after_the_show(&recorder, "unlock after the siren");
+    let text = logs.text();
+    assert_eq!(count_lines(&text, FLASH_ENDED), 1, "{text}");
+    assert_eq!(rig.status().await["state"], "watching");
 }
 
-/// ITA27 (test 8(b)): `/api/ring/stop` → one clear.
+/// ITA31 (Part 2b test 11; migrated from `test_ita27_ring_stop_route_clears_once`, §2b.9):
+/// `/api/ring/stop` ends the siren, not the flash; a GUI disarm through the state file then
+/// clears it once.
 #[tokio::test(start_paused = true)]
-async fn test_ita27_ring_stop_route_clears_once() {
+async fn test_ita31_ring_stop_keeps_the_flash_until_file_disarm() {
     let recorder = LightRecorder::new();
     let rig = light_rig(&recorder, IntruderSpec::default()).await;
     rig.ready_locked().await;
@@ -186,7 +273,47 @@ async fn test_ita27_ring_stop_route_clears_once() {
     rig.ticks(2).await;
     rig.quiet().await;
     rig.ticks(2).await;
-    assert_one_clear_after_the_show(&recorder, "/api/ring/stop");
+    assert_flash_on(&recorder, "after /api/ring/stop");
+    assert_eq!(rig.status().await["state"], "flashing");
+
+    rig.set_armed_file(false);
+    rig.ticks(2).await;
+    rig.quiet().await;
+    rig.ticks(1).await;
+    assert_one_clear_after_the_show(&recorder, "file disarm after /api/ring/stop");
+    assert_eq!(rig.status().await["state"], "disarmed");
+}
+
+/// ITA31 (Part 2b test 11): the same flash after `/api/ring/stop`, ended by the phone disarm
+/// (passkey): one clear, already recorded when the disarm answers; `stopped` is absent (no
+/// siren played any more), and the PC stays locked.
+#[tokio::test(start_paused = true)]
+async fn test_ita31_ring_stop_keeps_the_flash_until_phone_disarm() {
+    let recorder = LightRecorder::new();
+    let rig = light_rig(&recorder, IntruderSpec::default()).await;
+    rig.ready_locked().await;
+    trigger(&rig, &recorder).await;
+    let r = ring_stop(&rig.h, &Via::Tailnet).await;
+    assert_eq!(r.status, 200, "{}", r.result_or_body());
+    rig.ticks(2).await;
+    rig.quiet().await;
+    assert_flash_on(&recorder, "after /api/ring/stop");
+
+    let r = rig.disarm_now(&Via::Tailnet).await;
+    assert_result(&r, 200, "disarmed");
+    assert_ne!(
+        r.json()["stopped"],
+        true,
+        "no siren was stopped by the disarm"
+    );
+    assert_one_clear_after_the_show(&recorder, "phone disarm after /api/ring/stop");
+    rig.ticks(2).await;
+    rig.quiet().await;
+    assert_one_clear_after_the_show(&recorder, "phone disarm after /api/ring/stop");
+    assert!(
+        rig.h.source.unlock_ids().is_empty(),
+        "disarming never unlocks the PC"
+    );
 }
 
 /// ITA27 (test 8(c)): an unlock → one clear.
@@ -479,38 +606,107 @@ async fn test_ita27_engine_failed_clears_once() {
 // Test 9 — no show without a ring (ITA27)
 // ---------------------------------------------------------------------------------------
 
-/// ITA27 (test 9): a ring start failure never shows (only the start-up clear).
+/// ITA31 (Part 2b test 15b, QF1; migrated from `test_ita27_start_failure_never_shows`,
+/// §2b.9): a ring start failure still flashes: exactly one show, the `ring failed` line and
+/// the silent push unchanged, status `flashing`, heartbeats, and one clear at the disarm.
 #[tokio::test(start_paused = true)]
-async fn test_ita27_start_failure_never_shows() {
+async fn test_ita31_start_failure_still_flashes_until_disarm() {
+    let (logs, _guard) = capture_logs();
+    let t = FakeTransport::new();
+    let ua = UaFixture::new(1);
     let recorder = LightRecorder::new();
-    let rig = light_rig(&recorder, IntruderSpec::default()).await;
+    let rig = light_rig(
+        &recorder,
+        IntruderSpec {
+            push: Some(&t),
+            ..IntruderSpec::default()
+        },
+    )
+    .await;
+    subscribe(&rig, &ua).await;
     rig.ready_locked().await;
     *rig.double().start_error.lock().unwrap() = Some(RingError::AudioUnavailable);
     rig.typos(3).await;
     assert!(rig.wait_starts(1).await, "the start was tried");
     rig.ticks(3).await;
     rig.quiet().await;
-    assert_eq!(recorder.calls(), vec![LightCall::Clear], "no show");
+    assert_flash_on(&recorder, "start failure");
+    let text = logs.text();
+    assert_eq!(
+        count_lines(&text, "intruder alarm ring failed"),
+        1,
+        "{text}"
+    );
+    assert_eq!(rig.status().await["state"], "flashing");
+
+    rig.advance(25_000).await;
+    rig.quiet().await;
+    assert!(
+        recorder.refreshes().len() >= 2,
+        "heartbeats while flashing without a siren: {:?}",
+        recorder.refreshes()
+    );
+    assert_flash_on(&recorder, "25 s later");
+    assert_eq!(silent_notices(&t, &ua), 1, "one silent push");
+    assert_eq!(alarm_notices(&t, &ua), 0, "no rang notice");
+
+    rig.set_armed_file(false);
+    rig.ticks(2).await;
+    rig.quiet().await;
+    rig.ticks(1).await;
+    assert_one_clear_after_the_show(&recorder, "disarm after a start failure");
+    assert_eq!(rig.double().start_count(), 1);
 }
 
-/// ITA27 (test 9): `ring_unavailable` (no `RingRuntime`) never shows.
+/// ITA31 (Part 2b test 15b, QF1; migrated from `test_ita27_ring_unavailable_never_shows`,
+/// §2b.9): `ring_unavailable` (no `RingRuntime`) still flashes: one show, the reason and the
+/// `ring failed` line kept, status `flashing`; an observed unlock then clears once.
 #[tokio::test(start_paused = true)]
-async fn test_ita27_ring_unavailable_never_shows() {
+async fn test_ita31_ring_unavailable_still_flashes_until_unlock() {
+    let (logs, _guard) = capture_logs();
+    let t = FakeTransport::new();
+    let ua = UaFixture::new(1);
     let recorder = LightRecorder::new();
     let rig = light_rig(
         &recorder,
         IntruderSpec {
             ring: RingMode::Absent,
+            push: Some(&t),
             ..IntruderSpec::default()
         },
     )
     .await;
+    subscribe(&rig, &ua).await;
     rig.ready_locked().await;
     rig.typos(3).await;
     rig.ticks(3).await;
     rig.quiet().await;
-    assert_eq!(rig.status().await["reason"], "ring_unavailable");
-    assert_eq!(recorder.calls(), vec![LightCall::Clear], "no show");
+    let s = rig.status().await;
+    assert_eq!(s["reason"], "ring_unavailable", "{s}");
+    assert_eq!(s["state"], "flashing", "{s}");
+    assert_flash_on(&recorder, "ring unavailable");
+    let text = logs.text();
+    assert_eq!(
+        count_lines(&text, "intruder alarm ring failed"),
+        1,
+        "{text}"
+    );
+
+    rig.advance(25_000).await;
+    rig.quiet().await;
+    assert!(
+        recorder.refreshes().len() >= 2,
+        "heartbeats while flashing without a ring runtime: {:?}",
+        recorder.refreshes()
+    );
+    assert_eq!(silent_notices(&t, &ua), 1, "one silent push");
+
+    rig.h.source.set_unlocked();
+    rig.ticks(2).await;
+    rig.quiet().await;
+    rig.ticks(1).await;
+    assert_one_clear_after_the_show(&recorder, "unlock after ring_unavailable");
+    assert_eq!(count_lines(&logs.text(), FLASH_ENDED), 1);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -551,40 +747,46 @@ async fn test_ita27_find_ring_never_shows_and_preemption_shows_once() {
 // Test 11 — re-arm (ITA27)
 // ---------------------------------------------------------------------------------------
 
-/// ITA27 (test 11): alarm, end, alarm again → show, clear, show, clear (after the start-up
-/// clear).
+/// ITA32 (Part 2b test 13; migrated from `test_ita27_rearm_shows_and_clears_each_time`,
+/// §2b.9): alarm, siren end, three failures, a second siren, its end → exactly one show in
+/// total and no clear in between (the flash is continuous), and one push notice per siren.
 #[tokio::test(start_paused = true)]
-async fn test_ita27_rearm_shows_and_clears_each_time() {
+async fn test_ita32_rearm_while_flashing_keeps_one_continuous_flash() {
+    let t = FakeTransport::new();
+    let ua = UaFixture::new(1);
     let recorder = LightRecorder::new();
-    let rig = light_rig(&recorder, IntruderSpec::default()).await;
+    let rig = light_rig(
+        &recorder,
+        IntruderSpec {
+            push: Some(&t),
+            ..IntruderSpec::default()
+        },
+    )
+    .await;
+    subscribe(&rig, &ua).await;
     rig.ready_locked().await;
     trigger(&rig, &recorder).await;
-    rig.advance(30_000).await;
-    rig.double().set_phase(RingPhase::Idle);
-    rig.ticks(2).await;
+    let LightCall::Show(first) = recorder.calls()[1] else {
+        panic!("clear, show: {:?}", recorder.calls());
+    };
+    siren_times_out(&rig).await;
+    assert_flash_on(&recorder, "between the sirens");
     rig.typos(3).await;
-    assert!(rig.wait_starts(2).await, "a second alarm");
-    wait_shows(&rig, &recorder, 2).await;
-    rig.advance(30_000).await;
-    rig.double().set_phase(RingPhase::Idle);
+    assert!(rig.wait_starts(2).await, "a second alarm while flashing");
     rig.ticks(2).await;
     rig.quiet().await;
-    let calls = recorder.calls();
-    assert_eq!(calls.len(), 5, "{calls:?}");
-    let (LightCall::Show(first), LightCall::Show(second)) = (calls[1], calls[3]) else {
-        panic!("show, clear, show, clear: {calls:?}");
-    };
+    assert_eq!(rig.status().await["state"], "ringing");
+    siren_times_out(&rig).await;
     assert_eq!(
-        calls,
-        vec![
-            LightCall::Clear,
-            LightCall::Show(first),
-            LightCall::Clear,
-            LightCall::Show(second),
-            LightCall::Clear,
-        ]
+        recorder.calls(),
+        vec![LightCall::Clear, LightCall::Show(first)],
+        "one show in total, no clear in between"
     );
-    assert!(second > first, "a fresh start: {calls:?}");
+    assert_eq!(rig.status().await["state"], "flashing");
+    rig.advance(ACTIVITY_PUSH_MIN_INTERVAL_MS + 10_000).await;
+    rig.quiet().await;
+    assert_eq!(alarm_notices(&t, &ua), 2, "one alarm notice per siren");
+    assert_eq!(silent_notices(&t, &ua), 0);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -600,16 +802,23 @@ fn read_signal(rig: &IntruderRig) -> Option<String> {
     std::fs::read_to_string(signal_path(rig)).ok()
 }
 
-/// ITA27 (test 12): `FileLight` in a temp runtime directory: the file content after the
-/// start-up clear, the `show` and the final `clear` equals the serialized signals; mode 0600.
+/// ITA33 (Part 2b test 16; migrated from `test_ita27_file_light_writes_the_signal`, §2b.9):
+/// `FileLight` in a temp runtime directory writes the v2 content: idle after the start-up
+/// clear; `flashing(since, since)` at the show; after a heartbeat the file read back has
+/// `refreshed_unix_ms` the refresh time, `since` unchanged and `until = refreshed + 35000`;
+/// the siren end leaves it flashing; the disarm writes the idle form; mode 0600.
 #[tokio::test(start_paused = true)]
-async fn test_ita27_file_light_writes_the_signal() {
+async fn test_ita33_file_light_writes_the_v2_signal() {
     let rig = start_intruder(IntruderSpec {
         light: LightMode::Dir("run"),
         ..IntruderSpec::default()
     })
     .await;
     let idle = serde_json::to_string(&AlarmSignal::idle()).unwrap();
+    assert_eq!(
+        idle,
+        r#"{"v":2,"flash":false,"since_unix_ms":0,"refreshed_unix_ms":0,"until_unix_ms":0}"#
+    );
     assert_eq!(
         read_signal(&rig).as_deref(),
         Some(idle.as_str()),
@@ -628,29 +837,70 @@ async fn test_ita27_file_light_writes_the_signal() {
     );
     let text = read_signal(&rig).unwrap();
     let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-    let started = value["started_unix_ms"].as_u64().unwrap();
+    let since = value["since_unix_ms"].as_u64().unwrap();
     assert!(
-        before_ms <= started && started <= rig.h.clock.now_ms(),
-        "started {started} is the server clock"
+        before_ms <= since && since <= rig.h.clock.now_ms(),
+        "since {since} is the server clock"
     );
+    assert_eq!(value["v"], 2, "{text}");
+    assert_eq!(value["flash"], true, "{text}");
+    assert_eq!(value["refreshed_unix_ms"].as_u64(), Some(since), "{text}");
     assert_eq!(
         text,
-        serde_json::to_string(&AlarmSignal::ringing(started)).unwrap()
+        serde_json::to_string(&AlarmSignal::flashing(since, since)).unwrap()
     );
     assert_eq!(
         value["until_unix_ms"].as_u64().unwrap(),
-        started + ALARM_SIGNAL_TTL_MS
+        since + ALARM_SIGNAL_TTL_MS
     );
     let meta = std::fs::symlink_metadata(signal_path(&rig)).unwrap();
     assert!(meta.file_type().is_file());
     assert_eq!(meta.mode() & 0o777, 0o600);
     assert_eq!(meta.uid(), own_uid());
 
-    rig.advance(30_000).await;
-    rig.double().set_phase(RingPhase::Idle);
+    // The siren ends; the flash and its heartbeats go on.
+    siren_times_out(&rig).await;
+    rig.advance(12_000).await;
+    rig.quiet().await;
+    let now_ms = rig.h.clock.now_ms();
+    let text = read_signal(&rig).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["v"], 2, "still flashing after the siren: {text}");
+    assert_eq!(
+        value["flash"], true,
+        "still flashing after the siren: {text}"
+    );
+    assert_eq!(
+        value["since_unix_ms"].as_u64(),
+        Some(since),
+        "since unchanged"
+    );
+    let refreshed = value["refreshed_unix_ms"].as_u64().unwrap();
+    assert!(
+        refreshed >= since + 10_000 && refreshed + 11_000 >= now_ms && refreshed <= now_ms,
+        "refreshed {refreshed} is the last heartbeat (since {since}, now {now_ms})"
+    );
+    assert_eq!(
+        value["until_unix_ms"].as_u64(),
+        Some(refreshed + 35_000),
+        "until = refreshed + 35000"
+    );
+    assert_eq!(
+        text,
+        serde_json::to_string(&AlarmSignal::flashing(since, refreshed)).unwrap()
+    );
+    let meta = std::fs::symlink_metadata(signal_path(&rig)).unwrap();
+    assert!(meta.file_type().is_file());
+    assert_eq!(meta.mode() & 0o777, 0o600);
+
+    rig.set_armed_file(false);
     rig.ticks(2).await;
     rig.quiet().await;
-    assert_eq!(read_signal(&rig).as_deref(), Some(idle.as_str()), "cleared");
+    assert_eq!(
+        read_signal(&rig).as_deref(),
+        Some(idle.as_str()),
+        "cleared by the disarm"
+    );
 }
 
 /// ITA28 (test 12): a write error (a group-writable runtime directory) gives one rate-gated
@@ -699,4 +949,253 @@ async fn test_ita28_light_failure_never_changes_the_alarm() {
         );
     }
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+// ---------------------------------------------------------------------------------------
+// Part 2b — heartbeat, find ring, engine_failed (spec §2b.4, §2b.7 tests 12, 14, 16b)
+// ---------------------------------------------------------------------------------------
+
+/// The `since` of the one recorded show.
+fn shown_since(recorder: &LightRecorder) -> u64 {
+    recorder
+        .calls()
+        .into_iter()
+        .find_map(|c| match c {
+            LightCall::Show(since) => Some(since),
+            LightCall::Clear => None,
+        })
+        .expect("a show")
+}
+
+/// ITA33 (Part 2b test 12): while flashing, a heartbeat every 10 to 11 s over 60 s of paused
+/// time (5 or 6 refreshes, across the siren end), each with the `since` of the show; the
+/// refreshes never appear in `calls()`, `shows()` or `clears()`.
+#[tokio::test(start_paused = true)]
+async fn test_ita33_heartbeat_every_ten_seconds_while_flashing() {
+    let recorder = LightRecorder::new();
+    let rig = light_rig(&recorder, IntruderSpec::default()).await;
+    rig.ready_locked().await;
+    trigger(&rig, &recorder).await;
+    let since = shown_since(&recorder);
+    let show_at = recorder
+        .records()
+        .iter()
+        .find(|r| matches!(r.call, LightCall::Show(_)))
+        .unwrap()
+        .clock_ms;
+    rig.advance(30_000).await;
+    rig.double().set_phase(RingPhase::Idle);
+    rig.advance(30_000).await;
+    rig.quiet().await;
+
+    let refreshes = recorder.refreshes();
+    assert!(
+        (5..=6).contains(&refreshes.len()),
+        "5 or 6 refreshes over 60 s: {refreshes:?}"
+    );
+    let mut previous = show_at;
+    for (s, now) in &refreshes {
+        assert_eq!(
+            *s, since,
+            "every refresh carries the show's since: {refreshes:?}"
+        );
+        let gap = now - previous;
+        assert!(
+            (10_000..=11_000).contains(&gap),
+            "a refresh 10 to 11 s after the previous one ({gap} ms): {refreshes:?}"
+        );
+        previous = *now;
+    }
+    assert_eq!(
+        recorder.calls(),
+        vec![LightCall::Clear, LightCall::Show(since)],
+        "refreshes are not shows or clears"
+    );
+    assert_eq!((recorder.shows(), recorder.clears()), (1, 1));
+}
+
+/// ITA33 (Part 2b test 12): a backward wall clock step while flashing triggers an immediate
+/// refresh (at the next sync), and only one.
+#[tokio::test(start_paused = true)]
+async fn test_ita33_backward_clock_step_refreshes_at_once() {
+    let recorder = LightRecorder::new();
+    let rig = light_rig(&recorder, IntruderSpec::default()).await;
+    rig.ready_locked().await;
+    trigger(&rig, &recorder).await;
+    siren_times_out(&rig).await;
+    rig.advance(15_000).await;
+    rig.quiet().await;
+    let before = recorder.refreshes();
+    let last = before.last().copied().expect("heartbeats while flashing").1;
+    rig.h.clock.shift_ms(-30_000);
+    rig.ticks(1).await;
+    rig.quiet().await;
+    let after = recorder.refreshes();
+    assert_eq!(
+        after.len(),
+        before.len() + 1,
+        "one immediate refresh after the backward step: {after:?}"
+    );
+    let (_, stepped) = *after.last().unwrap();
+    assert!(
+        stepped < last,
+        "the refresh carries the stepped-back clock: {after:?}"
+    );
+    rig.ticks(1).await;
+    rig.quiet().await;
+    assert_eq!(
+        recorder.refreshes().len(),
+        after.len(),
+        "no second refresh on the next tick"
+    );
+    assert_flash_on(&recorder, "backward clock step");
+}
+
+/// ITA33 (Part 2b test 12): no refresh while not flashing: disarmed; armed and idle; after a
+/// clear.
+#[tokio::test(start_paused = true)]
+async fn test_ita33_no_heartbeat_while_not_flashing() {
+    // Disarmed.
+    let recorder = LightRecorder::new();
+    let rig = light_rig(
+        &recorder,
+        IntruderSpec {
+            armed: Some(false),
+            ..IntruderSpec::default()
+        },
+    )
+    .await;
+    rig.ready_locked().await;
+    rig.advance(30_000).await;
+    rig.quiet().await;
+    assert!(
+        recorder.refreshes().is_empty(),
+        "disarmed: {:?}",
+        recorder.refreshes()
+    );
+
+    // Armed and idle.
+    let recorder = LightRecorder::new();
+    let rig = light_rig(&recorder, IntruderSpec::default()).await;
+    rig.ready_locked().await;
+    rig.typos(2).await;
+    rig.advance(30_000).await;
+    rig.quiet().await;
+    assert!(
+        recorder.refreshes().is_empty(),
+        "armed, idle: {:?}",
+        recorder.refreshes()
+    );
+    assert_eq!(recorder.calls(), vec![LightCall::Clear]);
+
+    // After a clear.
+    let recorder = LightRecorder::new();
+    let rig = light_rig(&recorder, IntruderSpec::default()).await;
+    rig.ready_locked().await;
+    trigger(&rig, &recorder).await;
+    siren_times_out(&rig).await;
+    rig.h.source.set_unlocked();
+    rig.ticks(2).await;
+    rig.quiet().await;
+    assert_one_clear_after_the_show(&recorder, "unlock");
+    let at_clear = recorder.refreshes().len();
+    rig.advance(30_000).await;
+    rig.quiet().await;
+    assert_eq!(
+        recorder.refreshes().len(),
+        at_clear,
+        "no refresh after the clear: {:?}",
+        recorder.refreshes()
+    );
+}
+
+/// ITA33/ITA35 (Part 2b tests 12 and 14): a find ring alone (owner `Find`, no fire) over
+/// 30 s never shows and never refreshes.
+#[tokio::test(start_paused = true)]
+async fn test_ita35_find_ring_alone_never_shows_or_refreshes() {
+    let recorder = LightRecorder::new();
+    let rig = light_rig(&recorder, IntruderSpec::default()).await;
+    rig.ready_locked().await;
+    assert_result(&ring_default(&rig.h).await, 200, "ringing");
+    assert_eq!(rig.double().start_count(), 1, "the find ring");
+    rig.advance(30_000).await;
+    rig.quiet().await;
+    assert_eq!(
+        recorder.calls(),
+        vec![LightCall::Clear],
+        "a find ring never starts the flash"
+    );
+    assert!(
+        recorder.refreshes().is_empty(),
+        "no heartbeat during a find ring alone: {:?}",
+        recorder.refreshes()
+    );
+    assert_eq!(rig.status().await["state"], "watching");
+}
+
+/// ITA35 (Part 2b test 14): a find ring started while an earlier alarm still flashes leaves
+/// the flash on (no clear), during the find ring and after it ends; heartbeats go on.
+#[tokio::test(start_paused = true)]
+async fn test_ita35_find_ring_while_flashing_keeps_the_flash() {
+    let recorder = LightRecorder::new();
+    let rig = light_rig(&recorder, IntruderSpec::default()).await;
+    rig.ready_locked().await;
+    trigger(&rig, &recorder).await;
+    siren_times_out(&rig).await;
+    assert_flash_on(&recorder, "before the find ring");
+    assert_result(&ring_default(&rig.h).await, 200, "ringing");
+    assert_eq!(rig.double().start_count(), 2, "the find ring started");
+    let at_find = recorder.refreshes().len();
+    rig.ticks(3).await;
+    rig.quiet().await;
+    assert_flash_on(&recorder, "during the find ring");
+    rig.advance(15_000).await;
+    rig.double().set_phase(RingPhase::Idle);
+    rig.ticks(3).await;
+    rig.quiet().await;
+    assert_flash_on(&recorder, "after the find ring");
+    assert!(
+        recorder.refreshes().len() > at_find,
+        "heartbeats go on during the find ring: {:?}",
+        recorder.refreshes()
+    );
+    assert!(
+        rig.double().stops().is_empty(),
+        "the find ring is never stopped"
+    );
+}
+
+/// ITA34 (Part 2b test 16b, Revision 8): `engine_failed` while flashing (5 injected panics
+/// after the siren ended): status `state` is `"watching"` with reason `engine_failed`, never
+/// `"flashing"`; the light records exactly one clear after the show. The phone card renders
+/// the `engine_failed` reason text from that document (§1c.7 mapping).
+#[tokio::test(start_paused = true)]
+async fn test_ita34_engine_failed_while_flashing_is_never_flashing() {
+    let recorder = LightRecorder::new();
+    let probe = EngineProbe::new();
+    let rig = light_rig(
+        &recorder,
+        IntruderSpec {
+            probe: Some(probe.clone()),
+            ..IntruderSpec::default()
+        },
+    )
+    .await;
+    rig.ready_locked().await;
+    trigger(&rig, &recorder).await;
+    siren_times_out(&rig).await;
+    assert_flash_on(&recorder, "flashing before the failure");
+    assert_eq!(rig.status().await["state"], "flashing");
+    probe.arm_panics(u32::MAX);
+    rig.advance(20_000).await;
+    rig.quiet().await;
+    assert_eq!(probe.panics(), 5, "the engine was given up");
+    let s = rig.status().await;
+    assert_eq!(s["reason"], "engine_failed", "{s}");
+    assert_eq!(
+        s["state"], "watching",
+        "engine_failed is never flashing: {s}"
+    );
+    assert_eq!(s["watching"], false, "{s}");
+    assert_one_clear_after_the_show(&recorder, "engine_failed while flashing");
 }

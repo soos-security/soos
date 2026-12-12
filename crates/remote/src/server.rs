@@ -212,6 +212,10 @@ pub type SessionClock = Arc<dyn Fn() -> Instant + Send + Sync>;
 /// `show`, `None` for a `clear`.
 pub type IntruderLightHook = Arc<dyn Fn(Option<u64>) + Send + Sync>;
 
+/// The test hook of the intruder alarm light heartbeat (spec §2b.4, Revision 8): called with
+/// `(since_unix_ms, now_unix_ms)` for every `refresh` while the flash lasts.
+pub type IntruderLightRefreshHook = Arc<dyn Fn(u64, u64) + Send + Sync>;
+
 /// Shared server state: configuration, own uid, logind source and clocks.
 pub struct ServerState<S: SessionSource> {
     config: RemoteConfig,
@@ -243,6 +247,7 @@ pub struct ServerState<S: SessionSource> {
     intruder_light_dir: Option<PathBuf>,
     /// Test hook of the alarm light (spec §2.6 tests 6 to 11); never set in production.
     intruder_light_hook: Option<IntruderLightHook>,
+    intruder_light_refresh_hook: Option<IntruderLightRefreshHook>,
     /// The host's own addresses, read at request time (GitHub #601, review RIDN-01).
     self_addresses: SelfAddressCache,
 }
@@ -279,6 +284,7 @@ impl<S: SessionSource> ServerState<S> {
             intruder_probe: None,
             intruder_light_dir: None,
             intruder_light_hook: None,
+            intruder_light_refresh_hook: None,
             self_addresses: SelfAddressCache::new(
                 Arc::new(system_self_addresses),
                 Duration::from_millis(SELF_ADDRESS_CACHE_MS),
@@ -444,6 +450,16 @@ impl<S: SessionSource> ServerState<S> {
     #[must_use]
     pub fn with_intruder_light_hook(mut self, hook: IntruderLightHook) -> Self {
         self.intruder_light_hook = Some(hook);
+        self
+    }
+
+    /// Test hook (GitHub #743, spec §2b.4 and §2b.7 test 12, Revision 8): records every
+    /// heartbeat `refresh(since_unix_ms, now_unix_ms)` of the light set by
+    /// `with_intruder_light_hook`; without that hook it does nothing. Never set in production.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_intruder_light_refresh_hook(mut self, hook: IntruderLightRefreshHook) -> Self {
+        self.intruder_light_refresh_hook = Some(hook);
         self
     }
 
@@ -1427,7 +1443,10 @@ pub async fn serve<S: SessionSource>(
 /// production `FileLight` in the wired runtime directory, else none.
 fn intruder_light<S: SessionSource>(state: &ServerState<S>) -> Option<Arc<dyn AlarmLight>> {
     if let Some(hook) = state.intruder_light_hook.clone() {
-        return Some(Arc::new(HookLight(hook)));
+        return Some(Arc::new(HookLight {
+            show_clear: hook,
+            refresh: state.intruder_light_refresh_hook.clone(),
+        }));
     }
     state
         .intruder_light_dir
@@ -1436,15 +1455,24 @@ fn intruder_light<S: SessionSource>(state: &ServerState<S>) -> Option<Arc<dyn Al
 }
 
 /// The adapter of [`IntruderLightHook`] (test rigs only).
-struct HookLight(IntruderLightHook);
+struct HookLight {
+    show_clear: IntruderLightHook,
+    refresh: Option<IntruderLightRefreshHook>,
+}
 
 impl AlarmLight for HookLight {
     fn show(&self, started_unix_ms: u64) {
-        (self.0)(Some(started_unix_ms));
+        (self.show_clear)(Some(started_unix_ms));
+    }
+
+    fn refresh(&self, since_unix_ms: u64, now_unix_ms: u64) {
+        if let Some(hook) = self.refresh.as_ref() {
+            hook(since_unix_ms, now_unix_ms);
+        }
     }
 
     fn clear(&self) {
-        (self.0)(None);
+        (self.show_clear)(None);
     }
 }
 

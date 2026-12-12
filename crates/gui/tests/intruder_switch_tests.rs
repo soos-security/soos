@@ -23,8 +23,9 @@ use soos_gui::feature_control::{
     SystemFeatureExecutor,
 };
 use soos_gui::intruder_switch::{
-    probe_intruder, subtitle_off, IntruderSnapshot, ROOT_REFUSAL, ROW_TITLE, SUBTITLE_ARMED,
-    SUBTITLE_KILL_SWITCH, SUBTITLE_UNREADABLE, WRITE_FAILED,
+    probe_intruder, probe_intruder_in, row_subtitle, subtitle_off, IntruderSnapshot, ROOT_REFUSAL,
+    ROW_TITLE, SUBTITLE_ARMED, SUBTITLE_FLASHING, SUBTITLE_KILL_SWITCH, SUBTITLE_UNREADABLE,
+    WRITE_FAILED,
 };
 
 const STATE_FILE: &str = "remote-intruder-alarm.json";
@@ -106,6 +107,7 @@ fn test_ita17_probe_feature_key_and_state() {
             feature_on: true,
             threshold: 3,
             armed: Some(false),
+            flashing: false,
         }),
         "no state file: disarmed"
     );
@@ -265,5 +267,148 @@ fn test_ita17_row_texts() {
     assert_eq!(
         SUBTITLE_KILL_SWITCH,
         "Armed, but soos is turned off on this PC (/etc/soos/disabled)."
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// Part 2b test 18 — the flashing state from the runtime signal file (ITA34)
+// ---------------------------------------------------------------------------------------
+
+const SIGNAL_FILE: &str = "soos-intruder-alarm.json";
+const SINCE: u64 = 1_765_450_000_000;
+const REFRESHED: u64 = SINCE + 20_000;
+
+/// The v2 signal of a flash refreshed at `refreshed`.
+fn v2_signal(refreshed: u64) -> String {
+    format!(
+        "{{\"v\":2,\"flash\":true,\"since_unix_ms\":{SINCE},\"refreshed_unix_ms\":{refreshed},\"until_unix_ms\":{}}}",
+        refreshed + 35_000
+    )
+}
+
+/// A 0700 runtime directory holding `body` (mode 0600) as the signal file.
+fn runtime_dir(body: &str) -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    fs::set_permissions(d.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    write_state(&d.path().join(SIGNAL_FILE), body);
+    d
+}
+
+/// ITA34 (Part 2b test 18): a live v2 signal file in the given runtime directory gives
+/// `flashing: true` and, while armed, the flashing subtitle (which says disarming never
+/// unlocks the PC).
+#[test]
+fn test_ita34_probe_in_live_signal_gives_flashing_and_subtitle() {
+    assert_eq!(
+        SUBTITLE_FLASHING,
+        "The alarm went off: the lock screen flashes until you disarm it here or from your phone, or unlock the PC. Disarming never unlocks the PC."
+    );
+    let (d, toml) = config_dir("intruder_alarm = true\n");
+    write_state(
+        &d.path().join(STATE_FILE),
+        r#"{"v":1,"armed":true,"changed_unix_ms":1,"by":"pc"}"#,
+    );
+    let run = runtime_dir(&v2_signal(REFRESHED));
+    for now in [REFRESHED - 1000, REFRESHED, REFRESHED + 34_999] {
+        let snap = probe_intruder_in(&toml, uid(), Some(run.path()), now).unwrap();
+        assert!(snap.flashing, "live at {now}");
+        assert_eq!(snap.armed, Some(true));
+        assert_eq!(
+            row_subtitle(&snap, false, false),
+            SUBTITLE_FLASHING,
+            "armed and flashing at {now}"
+        );
+    }
+    let quiet = probe_intruder_in(&toml, uid(), Some(run.path()), REFRESHED + 35_000).unwrap();
+    assert!(!quiet.flashing, "expired");
+    assert_eq!(row_subtitle(&quiet, false, false), SUBTITLE_ARMED);
+}
+
+/// ITA34 (Part 2b test 18): a v1, expired, oversized, idle, malformed or symlinked file, a
+/// missing file and `runtime_dir: None` all give `flashing: false`.
+#[test]
+fn test_ita34_probe_in_refuses_stale_or_foreign_signals() {
+    let (_d, toml) = config_dir("intruder_alarm = true\n");
+    let now = REFRESHED + 1000;
+    let v1 = format!(
+        "{{\"v\":1,\"ringing\":true,\"started_unix_ms\":{REFRESHED},\"until_unix_ms\":{}}}",
+        REFRESHED + 35_000
+    );
+    let live = v2_signal(REFRESHED);
+    let oversized = format!("{live:<257}");
+    assert_eq!(oversized.len(), 257);
+    let cases = [
+        ("v1", v1),
+        ("expired", v2_signal(now - 35_000)),
+        ("oversized", oversized),
+        (
+            "idle",
+            r#"{"v":2,"flash":false,"since_unix_ms":0,"refreshed_unix_ms":0,"until_unix_ms":0}"#
+                .to_string(),
+        ),
+        ("malformed", "{not json".to_string()),
+    ];
+    for (name, body) in cases {
+        let run = runtime_dir(&body);
+        let snap = probe_intruder_in(&toml, uid(), Some(run.path()), now).unwrap();
+        assert!(!snap.flashing, "{name}");
+    }
+
+    // The same live document is accepted at 256 bytes (the bound is the parser's).
+    let at_limit = format!("{live:<256}");
+    let run = runtime_dir(&at_limit);
+    assert!(
+        probe_intruder_in(&toml, uid(), Some(run.path()), now)
+            .unwrap()
+            .flashing,
+        "256 bytes are read"
+    );
+
+    // A symlink to a live file is never followed.
+    let target_dir = runtime_dir(&live);
+    let run = tempfile::tempdir().unwrap();
+    fs::set_permissions(run.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    std::os::unix::fs::symlink(
+        target_dir.path().join(SIGNAL_FILE),
+        run.path().join(SIGNAL_FILE),
+    )
+    .unwrap();
+    assert!(
+        !probe_intruder_in(&toml, uid(), Some(run.path()), now)
+            .unwrap()
+            .flashing,
+        "symlink"
+    );
+
+    // Missing file; no runtime directory.
+    let empty = tempfile::tempdir().unwrap();
+    assert!(
+        !probe_intruder_in(&toml, uid(), Some(empty.path()), now)
+            .unwrap()
+            .flashing,
+        "missing file"
+    );
+    assert!(
+        !probe_intruder_in(&toml, uid(), None, now).unwrap().flashing,
+        "runtime_dir: None"
+    );
+}
+
+/// ITA34 (Part 2b test 18): `probe_intruder` never reads a runtime directory: it equals
+/// `probe_intruder_in(.., None, 0)` and stays `flashing: false` even when a signal live at
+/// time 0 sits next to `remote.toml`.
+#[test]
+fn test_ita34_probe_intruder_never_reads_a_runtime_dir() {
+    let (d, toml) = config_dir("intruder_alarm = true\n");
+    write_state(&d.path().join(SIGNAL_FILE), &v2_signal(0));
+    let snap = probe_intruder(&toml, uid()).unwrap();
+    assert!(!snap.flashing);
+    assert_eq!(Some(snap), probe_intruder_in(&toml, uid(), None, 0));
+    // The same file is live at 0 when it is read as a runtime directory.
+    assert!(
+        probe_intruder_in(&toml, uid(), Some(d.path()), 0)
+            .unwrap()
+            .flashing,
+        "the file next to remote.toml is live at time 0"
     );
 }

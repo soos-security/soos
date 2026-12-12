@@ -32,6 +32,8 @@ pub const SUBTITLE_UNREADABLE: &str = "The saved setting could not be read; it i
 /// Subtitle while armed under the kill switch.
 pub const SUBTITLE_KILL_SWITCH: &str =
     "Armed, but soos is turned off on this PC (/etc/soos/disabled).";
+/// Subtitle while armed and the lock screen flashes (spec §2b.5).
+pub const SUBTITLE_FLASHING: &str = "The alarm went off: the lock screen flashes until you disarm it here or from your phone, or unlock the PC. Disarming never unlocks the PC.";
 /// The message of a failed write.
 pub const WRITE_FAILED: &str = "Could not save the setting.";
 
@@ -44,6 +46,9 @@ pub struct IntruderSnapshot {
     pub threshold: u8,
     /// The state file: `None` when unreadable (treated as off), `Some(false)` when missing.
     pub armed: Option<bool>,
+    /// A live v2 alarm signal file says the lights should flash (spec §2b.5); `false` without
+    /// a runtime directory.
+    pub flashing: bool,
 }
 
 /// The subtitle while disarmed: `Rings at full volume after {n} wrong passwords on the lock
@@ -53,9 +58,26 @@ pub fn subtitle_off(threshold: u8) -> String {
     format!("Rings at full volume after {threshold} wrong passwords on the lock screen.")
 }
 
-/// Reads the switch state; `None` when `remote.toml` is missing or invalid.
+/// Reads the switch state; `None` when `remote.toml` is missing or invalid. Never reads a
+/// runtime directory: equals `probe_intruder_in(remote_toml, uid, None, 0)`.
 #[must_use]
 pub fn probe_intruder(remote_toml: &Path, uid: u32) -> Option<IntruderSnapshot> {
+    probe_intruder_in(remote_toml, uid, None, 0)
+}
+
+/// [`probe_intruder`], plus `flashing` from `runtime_dir/soos-intruder-alarm.json` (bounded
+/// read, no symlink following, `parse_alarm_signal` and `is_live(now_unix_ms)`; spec §2b.5,
+/// Revision 8). `runtime_dir: None` gives `flashing: false`.
+///
+/// Part 2b TDD stub (GitHub #743): the runtime directory is not read yet.
+#[must_use]
+pub fn probe_intruder_in(
+    remote_toml: &Path,
+    uid: u32,
+    runtime_dir: Option<&Path>,
+    now_unix_ms: u64,
+) -> Option<IntruderSnapshot> {
+    let _ = (runtime_dir, now_unix_ms);
     let bytes = read_user_file_bounded(remote_toml, MAX_REMOTE_CONFIG_BYTES).ok()??;
     let text = String::from_utf8(bytes).ok()?;
     let table = text.parse::<toml::Table>().ok()?;
@@ -83,6 +105,7 @@ pub fn probe_intruder(remote_toml: &Path, uid: u32) -> Option<IntruderSnapshot> 
         feature_on,
         threshold,
         armed,
+        flashing: false,
     })
 }
 
