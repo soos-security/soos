@@ -178,6 +178,58 @@ needs root and reports `CameraBusy` next to a running daemon.
 Verification: `crates/enrollment-cli/tests/presence_distance_calibration_tests.rs` (matrix rows
 PCAL1-PCAL12) and `tests/invariants/src/presence_calibration_contract.rs` (PCAL13-PCAL15).
 
+### `soos-enroll presence calibrate-attention` (GitHub #686)
+
+```bash
+sudo systemctl stop soos-daemon                              # the daemon owns the camera
+sudo soos-enroll presence calibrate-attention                # 30 frames, table output
+sudo soos-enroll presence calibrate-attention --frames 60 -f json
+sudo systemctl start soos-daemon
+```
+
+Calibration helper of the presence attention gate (`[presence] attention = "head"`,
+`Docs/DAEMON.md` §6.4). Sit alone at your usual seat and look at the middle of the screen while it
+runs. It captures `--frames` distinct camera frames (`5..=60`, default `30`, a few seconds with the
+detector in the loop), runs the loaded face detector only (no PAD, no embedding, no template is
+read or written), and keeps a frame as a sample only when it holds exactly one face at or above
+`min_face_confidence` with its five keypoints. The head pose of each sample comes from the same
+5-point estimator the presence scan uses (`soos_vision::estimate_head_pose`).
+
+The pure `soos_policy::suggest_attention_window` (`Docs/POLICY_CRATE.md` §5.2) turns the samples
+into a window: the lower median yaw and pitch are the centre; the margin on each axis is 10 degrees
+plus twice the median absolute deviation (MAD) of that axis; the yaw bound is
+`ceil(|median yaw| + margin)` and the pitch window `floor(median - margin)..=ceil(median + margin)`,
+clamped to the daemon bounds (`5..=45`, `-60..=60`). The dwell stays at its default.
+
+The report prints the snippet to paste into `/etc/soos/daemon.toml`:
+
+```toml
+[presence]
+attention = "head"
+attention_max_yaw_deg = 10
+attention_min_pitch_deg = -2
+attention_max_pitch_deg = 18
+```
+
+**It never writes `daemon.toml`**: merge the keys into your `[presence]` table as root and restart
+`soos-daemon`. The suggested angles are printed on purpose: this is the owner's own calibration
+tool, run by root at the seat, and the window is what the owner pastes. **No per-frame pose, no
+median and no frame is logged, printed or stored**; the daemon itself never logs a pose (matrix
+PATN10). `-f json` prints exactly `attention_max_yaw_deg`, `attention_min_pitch_deg`,
+`attention_max_pitch_deg`, `usable_frames` and `evaluated_frames`.
+
+It fails closed, with exit code 1 and no suggestion, when fewer than five frames give a pose
+(`CalibrationInsufficientFrames`, counts only), when a pose is not finite, when the MAD of an axis
+is above 8 degrees (the head moved too much: keep looking at the screen and retry), when the median
+pose lies outside every window the daemon accepts (the head was not facing the screen), when
+`--frames` is out of range, and on any camera or detector error. Like `enroll`, it needs root and
+reports `CameraBusy` next to a running daemon.
+
+Verification: `crates/policy/tests/attention_calibration_tests.rs` (PACAL1-PACAL7),
+`crates/enrollment-cli/tests/presence_attention_calibration_tests.rs` (PACAL8-PACAL12) and
+`tests/invariants/src/presence_attention_calibration_contract.rs` (PACAL13-PACAL15). Calibration
+on the real camera is pending (PACAL16).
+
 ### `soos-enroll delete`
 Deletes an enrolled biometric template (best-effort in-place overwrite before unlink; see "Template Erasure" above for what this can and cannot guarantee). The success line states that residual copies stay decryptable while the current master key exists and points to `soos-enroll rekey` and full-disk encryption; it never runs a rotation itself, because `delete` also runs from `soos-gui` while the daemon is up (owner decision 2026-12-02):
 
@@ -358,7 +410,7 @@ No embedding value, score or key material is ever part of the record. Watch it w
 
 ### Camera busy (`Camera is busy: another process holds the camera device ...`)
 
-`soos-daemon` is the exclusive owner of the camera while it runs, so `soos-enroll enroll`, `verify`, `debug-vision` or `presence calibrate-distance` started next to a running daemon cannot open the device (`EBUSY`). When the capture budget expires without a frame (`FIRST_FRAME_TIMEOUT_MS` = 2 s for the first frame, `ENROLL_FRESH_FRAME_TIMEOUT_MS` = 500 ms for each later candidate) and the camera reports `CameraStatus::Error { kind: CameraErrorKind::DeviceBusy, .. }`, `EnrollmentService::acquire_frame_after` returns `EnrollmentCliError::CameraBusy` instead of the generic starved-camera error (GitHub #337). The message is static text (no device path, user or runtime value) and names both ways out:
+`soos-daemon` is the exclusive owner of the camera while it runs, so `soos-enroll enroll`, `verify`, `debug-vision`, `presence calibrate-distance` or `presence calibrate-attention` started next to a running daemon cannot open the device (`EBUSY`). When the capture budget expires without a frame (`FIRST_FRAME_TIMEOUT_MS` = 2 s for the first frame, `ENROLL_FRESH_FRAME_TIMEOUT_MS` = 500 ms for each later candidate) and the camera reports `CameraStatus::Error { kind: CameraErrorKind::DeviceBusy, .. }`, `EnrollmentService::acquire_frame_after` returns `EnrollmentCliError::CameraBusy` instead of the generic starved-camera error (GitHub #337). The message is static text (no device path, user or runtime value) and names both ways out:
 
 - enroll from `soos-gui`, which captures through the daemon preview IPC while the daemon keeps running; or
 - stop the daemon (`sudo systemctl stop soos-daemon`), run `soos-enroll enroll`, then start it again (`sudo systemctl start soos-daemon`).

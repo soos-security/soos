@@ -4486,6 +4486,11 @@ mod desktop_metadata_contract;
 /// `test-daemon-uid` feature is never shipped (GitHub #731; rows DPK8-DPK11).
 #[cfg(all(test, unix))]
 mod pam_daemon_peer_contract;
+/// Calibration helper of the presence attention gate: policy and helper modules print, log and
+/// write nothing, the subcommand never writes `daemon.toml`, docs, ADR and walkthrough
+/// (GitHub #686; rows PACAL13-PACAL15).
+#[cfg(test)]
+mod presence_attention_calibration_contract;
 /// Calibration helper of the presence face distance gate: daemon bounds mirrored, no output
 /// or write from the measurement, docs, ADR and walkthrough (GitHub #766; rows PCAL13-PCAL15).
 #[cfg(test)]
