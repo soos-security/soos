@@ -705,6 +705,7 @@ mod tests {
             // GitHub #817: the physical security key logic and its adapter (32 -> 34).
             "hwkey",
             "hwkey-adapter",
+            "ctap-pin",
             // GitHub #682: the BlueZ bonding client of `soos-admin proximity pair` (34 -> 35).
             "bluez-pairing",
         ];
@@ -3663,21 +3664,24 @@ mod tests {
     fn test_dal20_pam_ipc_writes_the_request_before_on_connected() {
         let root = workspace_root();
         let ipc = fs::read_to_string(root.join("crates/pam/src/ipc.rs")).expect("read ipc.rs");
+        // GitHub #817 PR 3: the exchange body moved to `authenticate_before_with_conversation`
+        // (`authenticate_before_with_progress` wraps it) and the callback is
+        // `conversation.connected()`.
         let fn_start = ipc
-            .find("pub fn authenticate_before_with_progress")
-            .expect("authenticate_before_with_progress must exist in crates/pam/src/ipc.rs");
+            .find("pub fn authenticate_before_with_conversation")
+            .expect("authenticate_before_with_conversation must exist in crates/pam/src/ipc.rs");
         let body = &ipc[fn_start..];
-        let write_at = body
-            .find("write_all_before_deadline")
-            .expect("the request write call must exist inside authenticate_before_with_progress");
+        let write_at = body.find("write_all_before_deadline").expect(
+            "the request write call must exist inside authenticate_before_with_conversation",
+        );
         let on_connected_at = body
-            .find("on_connected();")
-            .expect("the on_connected() call must exist inside authenticate_before_with_progress");
+            .find("conversation.connected();")
+            .expect("the connected() call must exist inside authenticate_before_with_conversation");
         assert!(
             write_at < on_connected_at,
             "crates/pam/src/ipc.rs: write_all_before_deadline (offset {write_at}) must precede \
-             on_connected() (offset {on_connected_at}) inside \
-             authenticate_before_with_progress — regression of GitHub #663 (and of the #558 \
+             conversation.connected() (offset {on_connected_at}) inside \
+             authenticate_before_with_conversation — regression of GitHub #663 (and of the #558 \
              fix, which assumes the request already reached the daemon before the \
              application's conversation runs)"
         );
@@ -4581,3 +4585,8 @@ mod remote_locate_contract;
 /// consumers limited (never PAM, not wired into the daemon yet), docs, ADR, trees, facts.
 #[cfg(test)]
 mod hwkey_crate_contract;
+
+/// The PIN blind relay and the unlock modes of a physical security key (GitHub #817 PR 3, ADR
+/// 2026-12-12 "Physical Security Key PIN Blind Relay and Unlock Modes", row HWK30).
+#[cfg(test)]
+mod hwkey_relay_contract;

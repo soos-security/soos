@@ -78,7 +78,10 @@ fn all_files(dir: &Path, out: &mut Vec<PathBuf>) {
 fn test_dpk8_both_exchanges_check_the_daemon_end_before_writing() {
     let ipc = read(IPC);
     for signature in [
-        "pub fn authenticate_before_with_progress",
+        // GitHub #817 PR 3: the body of the `Auth` exchange moved from
+        // `authenticate_before_with_progress` (now a wrapper) to
+        // `authenticate_before_with_conversation`, which also runs the security key relay.
+        "pub fn authenticate_before_with_conversation",
         "pub fn notify_event",
     ] {
         let body = fn_body(&ipc, signature);
