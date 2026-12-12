@@ -2,8 +2,8 @@
 
 - **Date**: 2026-12-12
 - **Target Branch**: `feat/intruder-lights` (GitHub #743 part 3, `soos-lights`)
-- **Base (merge-base)**: `c78499f` (re-bound after the origin/main merge 0e8807a: every changed line identical to the approved diff at base `bf44088`; the matrix ITA36–ITA42 rows intact, nothing from main leaks in)
-- **Reviewed-Diff-Fingerprint**: `b19c9450fcd0d57fabc82f068d8fcd47d4eaef7b0231fe9e6272888c7b2fa8f8`
+- **Base (merge-base)**: `81d8205` (re-bound after the origin/main merge a4780b0 and fix 26e81d2: every changed line per file identical to the approved diff except `crates/lights/src/record.rs` `from_hex`, which now zips even and odd bytes after the unchanged odd-length check (equivalent, no indexing; record_tests 20/20); conflict resolutions in AGENTS.md, AI/ARCHITECTURE.md and project-facts.md keep main's `proximity` rows and add only this branch's lines; nothing from main leaks into or is dropped from the branch diff)
+- **Reviewed-Diff-Fingerprint**: `5e06256ea6668074087e7eda039fa100b1d77d7377c2312b079070acd92ec0dc`
 - **Audited Files**:
   - Agent and project docs: `.agents/skills/dev-workflow/references/project-facts.md`,
     `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
@@ -157,6 +157,8 @@ identity hash is passed in memory to the driver thread and is never logged. **PA
   - **Why it is acceptable:** it is far narrower than before. It is bounded by C13 (the index
     comes from the device as last read) and covered by R-2 and L1.
   - **Suggested correction:** document it next to R-2.
+
+- **[MINOR]** `.agents/skills/dev-workflow/references/project-facts.md:56`: the forbid-unsafe summary still says "30 crates" and does not name `lights`, while `test_business_crates_forbid_unsafe_code` now lists 31 (the `(29 -> 30)` comment in `tests/invariants/src/lib.rs` is stale after main's additions). Documentation drift only; refresh in a follow-up.
 
 ## 5. Final Verdict
 
