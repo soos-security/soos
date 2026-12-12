@@ -909,3 +909,51 @@ fn test_rmc_s42_sender_logging_is_fixed_and_bridgeless() {
         "tracing-subscriber exactly from the workspace, no added feature: {deps:?}"
     );
 }
+
+/// PMP4 (GitHub #602, RPSH-01): every notification body is padded to one length. The only
+/// production caller of the RFC 8291 primitive `encrypt_with` (unpadded, kept for the RFC
+/// Appendix A known answer) is the padded `encrypt` of `soos-web-crypto`; no other production
+/// source of the companion family calls it. The documentation no longer claims the push service sees
+/// "only its size, time and the PC's public address" and lists the real delivery metadata.
+#[test]
+fn test_pmp4_bodies_are_padded_and_the_push_metadata_is_documented() {
+    for (rel, content) in crate::remote_companion_contract::remote_family_rust_files() {
+        if rel == WEBPUSH_RS {
+            continue;
+        }
+        let code = strip_comments(production_part(&content));
+        assert!(
+            !code.contains("encrypt_with("),
+            "{rel}: production code must send push bodies through the padded `encrypt`"
+        );
+    }
+    let webpush = code_of(WEBPUSH_RS);
+    let encrypt_fn = webpush
+        .split("pub fn encrypt(")
+        .nth(1)
+        .expect("webpush.rs defines `encrypt`");
+    let encrypt_fn = encrypt_fn.split("\npub ").next().unwrap_or(encrypt_fn);
+    assert!(
+        encrypt_fn.contains("PADDED_RECORD_PLAINTEXT_BYTES"),
+        "`encrypt` pads the record to the fixed length"
+    );
+    let doc = read("Docs/REMOTE_COMPANION.md")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        !doc.contains("only its size, time and the PC's public address"),
+        "the understated push metadata claim is gone"
+    );
+    for needle in [
+        "zero-padded to one fixed length",
+        "the `Topic` header",
+        "the VAPID `sub`",
+        "`vapid_subject = \"mailto:",
+    ] {
+        assert!(
+            doc.contains(needle),
+            "Docs/REMOTE_COMPANION.md names {needle}"
+        );
+    }
+}

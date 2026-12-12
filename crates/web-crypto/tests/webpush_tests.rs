@@ -31,8 +31,8 @@ use soos_web_crypto::webpush::{
 };
 use soos_web_crypto::{RandomError, RandomSource};
 use soos_web_crypto::{
-    MAX_PUSH_PLAINTEXT_BYTES, MIN_PLAUSIBLE_UNIX_S, PUSH_RECORD_SIZE, VAPID_JWT_LIFETIME_S,
-    VAPID_JWT_REUSE_S,
+    MAX_PUSH_PLAINTEXT_BYTES, MIN_PLAUSIBLE_UNIX_S, PUSH_ENCRYPTED_BODY_BYTES, PUSH_RECORD_SIZE,
+    VAPID_JWT_LIFETIME_S, VAPID_JWT_REUSE_S,
 };
 
 // RFC 8291 Appendix A (research §3.1), base64url.
@@ -440,4 +440,89 @@ fn test_rwp_vapid_key_generation_and_redaction() {
     ] {
         assert!(!e.to_string().is_empty());
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// GitHub #602 (RPSH-01) — fixed-length bodies
+// ---------------------------------------------------------------------------------------
+
+/// PMP1 (GitHub #602, RFC 8188 §2, RFC 8291 §4): every body `encrypt` produces has the one
+/// length `PUSH_ENCRYPTED_BODY_BYTES` = 86-byte header + `MAX_PUSH_PLAINTEXT_BYTES` + 1
+/// delimiter + 16-byte tag (1127), within one `PUSH_RECORD_SIZE` record and the 4096-byte
+/// push-service limit; the receiver strips the zero padding and reads the exact plaintext.
+#[test]
+fn test_pmp1_encrypt_pads_every_body_to_one_length() {
+    assert_eq!(
+        PUSH_ENCRYPTED_BODY_BYTES,
+        86 + MAX_PUSH_PLAINTEXT_BYTES + 1 + 16
+    );
+    assert_eq!(PUSH_ENCRYPTED_BODY_BYTES, 1127);
+    const { assert!(PUSH_ENCRYPTED_BODY_BYTES - 86 <= PUSH_RECORD_SIZE as usize) };
+    const { assert!(PUSH_ENCRYPTED_BODY_BYTES <= soos_push_protocol::MAX_PUSH_BODY_BYTES) };
+    let ua_fixture = ua_keys();
+    let ua = ua_fixture.ua_keys();
+    let random = scripted_random(Vec::new());
+    for len in [
+        0usize,
+        1,
+        5,
+        41,
+        100,
+        512,
+        1000,
+        MAX_PUSH_PLAINTEXT_BYTES - 1,
+        MAX_PUSH_PLAINTEXT_BYTES,
+    ] {
+        let plaintext: Vec<u8> = (0..len).map(|i| b'a' + (i % 26) as u8).collect();
+        let body = encrypt(&plaintext, &ua, &random).unwrap();
+        assert_eq!(
+            body.len(),
+            PUSH_ENCRYPTED_BODY_BYTES,
+            "plaintext of {len} bytes"
+        );
+        assert_eq!(&body[16..20], &PUSH_RECORD_SIZE.to_be_bytes()[..]);
+        assert_eq!(body[20], 65);
+        assert_eq!(
+            decrypt_aes128gcm(&body, &ua_fixture),
+            plaintext,
+            "{len} bytes"
+        );
+    }
+    // The bound is unchanged: one byte more is still refused before any draw.
+    let over = vec![b'x'; MAX_PUSH_PLAINTEXT_BYTES + 1];
+    assert_eq!(
+        encrypt(&over, &ua, &failing_random()).map(|_| ()),
+        Err(WebPushError::PlaintextTooLarge)
+    );
+}
+
+/// PMP2 (GitHub #602): the padding is the RFC 8188 form, `plaintext ‖ 0x02 ‖ 0x00…`: with the
+/// same keys and salt, the padded body and the unpadded RFC body (`encrypt_with`) share the
+/// header and both decrypt to the same plaintext; only the padded one has the fixed length.
+#[test]
+fn test_pmp2_padding_is_rfc8188_zero_padding_after_the_delimiter() {
+    let ua_fixture = ua_keys();
+    let ua = ua_fixture.ua_keys();
+    let random = scripted_random(vec![vec![0x11], vec![0x22]]);
+    let padded = encrypt(b"hello", &ua, &random).unwrap();
+    let as_secret = [0x11u8; 32];
+    let unpadded = encrypt_with(b"hello", &ua, &as_secret, &[0x22; 16]).unwrap();
+    assert_eq!(
+        unpadded.len(),
+        86 + 5 + 1 + 16,
+        "encrypt_with stays the RFC primitive"
+    );
+    assert_eq!(padded.len(), PUSH_ENCRYPTED_BODY_BYTES);
+    assert_eq!(
+        &padded[..86],
+        &unpadded[..86],
+        "same salt, rs, idlen and key"
+    );
+    assert_eq!(
+        &padded[86..86 + 6],
+        &unpadded[86..86 + 6],
+        "CTR keystream: same ciphertext prefix for `hello` and the delimiter"
+    );
+    assert_eq!(decrypt_aes128gcm(&padded, &ua_fixture), b"hello");
+    assert_eq!(decrypt_aes128gcm(&unpadded, &ua_fixture), b"hello");
 }
