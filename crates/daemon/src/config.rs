@@ -433,6 +433,9 @@ pub struct DaemonConfig {
     /// presence unchanged) or `DoubleBlink`. `LongClose` is never produced by the parser (owner
     /// decision of 2026-12-12: double blink only).
     pub presence_intent: soos_intent::PresenceIntent,
+    /// Absence lock of the maximum security mode (`[presence] absence_lock*`, GitHub #811); off
+    /// by default.
+    pub presence_absence_lock: crate::presence::absence_lock::AbsenceLockConfig,
     /// Face policy for privilege-granting PAM services (`[auth]`, GitHub #486/#512).
     pub auth: AuthConfig,
     /// Opt-in dead-man rule of lost mode (`[lost_mode]`, GitHub #570; off by default).
@@ -460,6 +463,7 @@ impl Default for DaemonConfig {
             presence_face_distance: PresenceFaceDistanceConfig::default(),
             presence_attention: PresenceAttentionConfig::default(),
             presence_intent: soos_intent::PresenceIntent::None,
+            presence_absence_lock: crate::presence::absence_lock::AbsenceLockConfig::default(),
             auth: AuthConfig::default(),
             lost_mode: LostModeConfig::default(),
             proximity: ProximitySettings::default(),
@@ -516,6 +520,8 @@ const KNOWN_DAEMON_KEYS: &[(&str, &[&str])] = &[
             "attention_min_pitch_deg",
             "attention_max_pitch_deg",
             "presence_intent",
+            "absence_lock",
+            "absence_lock_delay_s",
         ],
     ),
     (
@@ -788,6 +794,91 @@ struct PresenceConfigFile {
     /// `"none"` (default) or `"double_blink"` (GitHub #680), parsed by
     /// [`presence_intent_from_file`].
     presence_intent: Option<String>,
+    /// `"off"` (default) or `"on"` (GitHub #811); read raw so every invalid shape is reported
+    /// with the key name, by [`presence_absence_lock_from_file`].
+    absence_lock: Option<toml::Value>,
+    /// Seconds, `3..=120` (default 8); read raw for the same reason.
+    absence_lock_delay_s: Option<toml::Value>,
+}
+
+/// Prefix of the `[presence]` keys of the absence lock (GitHub #811), compared ASCII
+/// case-insensitively, together with [`ABSENCE_LOCK_KEY_STEM`]. An unknown key that looks like
+/// an absence lock key is a hard error, not the usual warning: a typo must never leave the owner
+/// believing the maximum security mode is on.
+const ABSENCE_LOCK_KEY_PREFIX: &str = "abs";
+/// Stem of the absence lock keys (`absense_lock` misses it, `my_absence_lock` contains it).
+const ABSENCE_LOCK_KEY_STEM: &str = "absen";
+
+/// Whether `key` looks like an absence lock key (ASCII case-insensitive).
+fn looks_like_absence_lock_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.starts_with(ABSENCE_LOCK_KEY_PREFIX) || lower.contains(ABSENCE_LOCK_KEY_STEM)
+}
+
+/// Refuses, naming the key path (sanitized) and never its value, every key that looks like an
+/// absence lock key ([`looks_like_absence_lock_key`]) except exactly `presence.absence_lock` and
+/// `presence.absence_lock_delay_s`: a misspelt key in `[presence]`, and the keys placed at the
+/// root or in another table.
+fn refuse_unknown_absence_lock_keys(content: &str) -> Result<(), DaemonError> {
+    let Ok(root) = toml::from_str::<toml::Table>(content) else {
+        return Ok(());
+    };
+    refuse_absence_lock_keys_in("", &root)
+}
+
+fn refuse_absence_lock_keys_in(prefix: &str, table: &toml::Table) -> Result<(), DaemonError> {
+    for (key, value) in table {
+        let path = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        let allowed = path == "presence.absence_lock" || path == "presence.absence_lock_delay_s";
+        if !allowed && looks_like_absence_lock_key(key) {
+            let shown = soos_camera_v4l::diagnostics::sanitize_display_text(&path);
+            return Err(DaemonError::Config(format!(
+                "daemon.toml key '{shown}' is not a known key; the absence lock keys are \
+                 [presence] absence_lock and absence_lock_delay_s"
+            )));
+        }
+        if let toml::Value::Table(child) = value {
+            refuse_absence_lock_keys_in(&path, child)?;
+        }
+    }
+    Ok(())
+}
+
+/// Builds the validated `[presence] absence_lock*` configuration (GitHub #811): `absence_lock`
+/// is exactly `"off"` or `"on"`, `absence_lock_delay_s` an integer within `3..=120`. Every
+/// error names the key, never the value.
+fn presence_absence_lock_from_file(
+    file: &PresenceConfigFile,
+) -> Result<crate::presence::absence_lock::AbsenceLockConfig, DaemonError> {
+    use crate::presence::absence_lock::{
+        AbsenceLockConfig, AbsenceLockMode, MAX_ABSENCE_LOCK_DELAY_S, MIN_ABSENCE_LOCK_DELAY_S,
+    };
+    let mut config = AbsenceLockConfig::default();
+    if let Some(raw) = &file.absence_lock {
+        config.mode = raw
+            .as_str()
+            .and_then(AbsenceLockMode::parse)
+            .ok_or_else(|| {
+                DaemonError::Config("[presence] absence_lock must be \"off\" or \"on\"".into())
+            })?;
+    }
+    if let Some(raw) = &file.absence_lock_delay_s {
+        config.delay_s = raw
+            .as_integer()
+            .and_then(|v| u64::try_from(v).ok())
+            .filter(|v| (MIN_ABSENCE_LOCK_DELAY_S..=MAX_ABSENCE_LOCK_DELAY_S).contains(v))
+            .ok_or_else(|| {
+                DaemonError::Config(format!(
+                    "[presence] absence_lock_delay_s must be an integer from \
+                     {MIN_ABSENCE_LOCK_DELAY_S} to {MAX_ABSENCE_LOCK_DELAY_S}"
+                ))
+            })?;
+    }
+    Ok(config)
 }
 
 /// Parses `[presence] presence_intent` (GitHub #680): exactly `"none"` or `"double_blink"`.
@@ -1079,6 +1170,16 @@ impl DaemonConfig {
             .validate(self.dispatcher.max_concurrent_connections)?;
         self.presence.validate()?;
         self.presence_face_distance.validate()?;
+        self.presence_absence_lock.validate()?;
+        // GitHub #811: the absence lock runs inside the presence worker; with presence off it
+        // could never lock, and the owner must not believe it is on.
+        if self.presence_absence_lock.mode == crate::presence::absence_lock::AbsenceLockMode::On
+            && !self.presence.enabled
+        {
+            return Err(DaemonError::Config(
+                "[presence] absence_lock = \"on\" needs [presence] enabled = true".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -1154,6 +1255,9 @@ impl DaemonConfig {
 
     /// Parses a complete daemon configuration from a TOML string.
     pub fn from_toml_str(content: &str) -> Result<Self, DaemonError> {
+        // Before the typed parse: a table that denies unknown fields would otherwise report a
+        // misplaced absence lock key with its source line, value included.
+        refuse_unknown_absence_lock_keys(content)?;
         let file: DaemonConfigFile = toml::from_str(content)
             .map_err(|e| DaemonError::Config(format!("Failed to parse TOML configuration: {e}")))?;
 
@@ -1401,6 +1505,7 @@ impl DaemonConfig {
         if let Some(presence) = file.presence {
             config.presence_attention = presence_attention_from_file(&presence)?;
             config.presence_intent = presence_intent_from_file(&presence)?;
+            config.presence_absence_lock = presence_absence_lock_from_file(&presence)?;
             if let Some(enabled) = presence.enabled {
                 config.presence.enabled = enabled;
             }

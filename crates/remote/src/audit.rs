@@ -58,6 +58,21 @@ const PATH_ONLY: &[&str] = &["message", "path"];
 const COUNTS: &[&str] = &["message", "added", "removed"];
 /// Fields of `web sessions revoked` (GitHub #749).
 const ENDED: &[&str] = &["message", "ended"];
+/// Fields of `remote location request` (GitHub #679): the outcome word only, never a
+/// position, a path class or a credential.
+const OUTCOME: &[&str] = &["message", "outcome"];
+
+static LOCATE_CALLSITE: AuditCallsite = AuditCallsite(&LOCATE_META);
+static LOCATE_META: Metadata<'static> = Metadata::new(
+    "remote location request",
+    "soos_remote::audit",
+    Level::INFO,
+    Some(file!()),
+    Some(line!()),
+    Some(module_path!()),
+    FieldSet::new(OUTCOME, Identifier(&LOCATE_CALLSITE)),
+    Kind::EVENT,
+);
 
 static CAMERA_STARTED_CALLSITE: AuditCallsite = AuditCallsite(&CAMERA_STARTED_META);
 static CAMERA_STARTED_META: Metadata<'static> = Metadata::new(
@@ -635,6 +650,14 @@ pub fn offline_not_persisted() {
 /// ring is started; never a volume, a duration or an output).
 pub fn ring_requested(path: PathClass, credential_hash: &[u8; 32]) {
     emit_attributed(&RING_REQUESTED_META, path, credential_hash);
+}
+
+/// `INFO remote location request outcome=…` (GitHub #679): one line per locate request that
+/// reached the passkey or the location service, with the fixed outcome word only (the journal
+/// adds the time). Never a position, an accuracy, a path class or a credential.
+pub fn locate_request(outcome: soos_locate::LocateOutcome) {
+    let word: &str = outcome.as_str();
+    emit_with(&LOCATE_META, &[("outcome", &word as &dyn Value)]);
 }
 
 /// `INFO ring started` (the PC began to play the alarm).

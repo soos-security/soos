@@ -355,6 +355,18 @@ pub enum ConfigError {
     /// `ring = true` without `rp_id` (GitHub #678).
     #[error("ring requires rp_id")]
     RingRequiresRpId,
+    /// `locate` is neither `off` nor `on_request` (GitHub #679; the value is never echoed).
+    #[error("locate must be off or on_request")]
+    InvalidLocate,
+    /// `locate = "on_request"` without `rp_id` (GitHub #679).
+    #[error("locate requires rp_id")]
+    LocateRequiresRpId,
+    /// `locate_funnel = true` while `locate` is not `on_request` (GitHub #679).
+    #[error("locate_funnel requires locate = on_request")]
+    LocateFunnelRequiresLocate,
+    /// `locate_funnel = true` without `allow_funnel = true` (GitHub #679).
+    #[error("locate_funnel requires allow_funnel")]
+    LocateFunnelRequiresAllowFunnel,
     /// `intruder_alarm = true` while `password_alerts` is not `true` (GitHub #743).
     #[error("intruder_alarm requires password_alerts")]
     IntruderAlarmRequiresPasswordAlerts,
@@ -522,6 +534,11 @@ pub struct LoadedConfig {
     pub android: Option<AndroidAppConfig>,
     /// `allow_lock`, `allow_lock_funnel` and `camera_view_unlocked`.
     pub gates: RemoteGates,
+    /// `locate` (GitHub #679): `off` (default) or `on_request`; needs `rp_id`.
+    pub locate: soos_locate::LocateMode,
+    /// `locate_funnel` (GitHub #679): default `false`, the locate routes answer Funnel callers
+    /// `403 locate_tailnet_only`.
+    pub locate_funnel: bool,
 }
 
 /// An Android application id: 1..=`MAX_ANDROID_PACKAGE_LEN` bytes, at least two `.`-separated
@@ -646,6 +663,11 @@ struct FileConfig {
     intruder_alarm: Option<bool>,
     /// Intruder alarm threshold (GitHub #743); `1..=10`, default 3; a type error is `Syntax`.
     intruder_alarm_threshold: Option<i64>,
+    /// Locate the PC on request (GitHub #679); `off` (default) or `on_request`, needs `rp_id`.
+    locate: Option<String>,
+    /// Locate over Funnel too (GitHub #679); default `false` (tailnet only), needs `locate =
+    /// "on_request"` and `allow_funnel = true`, like `camera_view_funnel`.
+    locate_funnel: Option<bool>,
     android: Option<FileAndroid>,
 }
 
@@ -1089,6 +1111,20 @@ pub fn parse_config_with_android(
         alerts.enabled,
         ring.enabled,
     )?;
+    let locate = match file.locate.as_deref() {
+        None => soos_locate::LocateMode::Off,
+        Some(raw) => soos_locate::LocateMode::parse(raw).ok_or(ConfigError::InvalidLocate)?,
+    };
+    if locate.enabled() && rp_id.is_none() {
+        return Err(ConfigError::LocateRequiresRpId);
+    }
+    let locate_funnel = file.locate_funnel.unwrap_or(false);
+    if locate_funnel && !locate.enabled() {
+        return Err(ConfigError::LocateFunnelRequiresLocate);
+    }
+    if locate_funnel && !allow_funnel {
+        return Err(ConfigError::LocateFunnelRequiresAllowFunnel);
+    }
     let android = match file.android {
         Some(table) => Some(android_config(table)?),
         None => None,
@@ -1126,6 +1162,8 @@ pub fn parse_config_with_android(
         remote,
         android,
         gates,
+        locate,
+        locate_funnel,
     })
 }
 

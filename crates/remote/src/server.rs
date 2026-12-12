@@ -76,7 +76,7 @@ use tokio::time::{sleep, sleep_until, timeout, timeout_at, Instant};
 use tracing::debug;
 
 use subtle::ConstantTimeEq;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::alerts::{run_follower, AckRefusal, AlertSettings, AlertsRuntime, AlertsView};
 use crate::assets::asset;
@@ -172,6 +172,7 @@ use crate::{MAX_PASSKEYS as PASSKEY_LIST_BOUND, UNLOCK_REFUSED_AUDIT_MIN_INTERVA
 use soos_ring::RingControl;
 
 mod intruder_handlers;
+mod locate_handlers;
 mod ring_handlers;
 
 // Streams hold their connection permit for their whole lifetime; request permits must
@@ -243,6 +244,12 @@ pub struct ServerState<S: SessionSource> {
     kill_switch: Option<PathBuf>,
     /// Arms the daemon's lost-mode latch (GitHub #570); `None` answers the route `503`.
     lost_mode: Option<Arc<dyn LostModeSink>>,
+    /// The position source of `locate = "on_request"` (GitHub #679); `None` (the `off`
+    /// default) hides both locate routes behind `404`.
+    locate: Option<Arc<dyn soos_locate::PositionSource>>,
+    /// `locate_funnel` (GitHub #679); `false` (the default) answers Funnel callers of both
+    /// locate routes `403 locate_tailnet_only`.
+    locate_funnel: bool,
     /// The intruder alarm state file (GitHub #743); `None` keeps the alarm disarmed.
     intruder_state_path: Option<PathBuf>,
     /// Test hook of the intruder engine tick (GitHub #743); never set in production.
@@ -284,6 +291,8 @@ impl<S: SessionSource> ServerState<S> {
             gates: RemoteGates::permissive(),
             kill_switch: None,
             lost_mode: None,
+            locate: None,
+            locate_funnel: false,
             intruder_state_path: None,
             intruder_probe: None,
             intruder_light_dir: None,
@@ -313,6 +322,27 @@ impl<S: SessionSource> ServerState<S> {
     #[must_use]
     pub fn with_lost_mode(mut self, sink: Arc<dyn LostModeSink>) -> Self {
         self.lost_mode = Some(sink);
+        self
+    }
+
+    /// Wires locate-on-request (GitHub #679): `source` is kept only when `mode` is
+    /// `on_request`; otherwise both locate routes answer `404` and `source` is never asked for a
+    /// fix. The service binary builds the GeoClue source only for `on_request`.
+    #[must_use]
+    pub fn with_locate(
+        mut self,
+        mode: soos_locate::LocateMode,
+        source: Arc<dyn soos_locate::PositionSource>,
+    ) -> Self {
+        self.locate = mode.enabled().then_some(source);
+        self
+    }
+
+    /// Lets Funnel callers locate too (`locate_funnel = true`, GitHub #679); without this call
+    /// the locate routes are tailnet only, like the camera view without `camera_view_funnel`.
+    #[must_use]
+    pub fn with_locate_funnel(mut self, funnel: bool) -> Self {
+        self.locate_funnel = funnel;
         self
     }
 
@@ -640,6 +670,8 @@ struct Shared<S: SessionSource> {
     /// Rate gate of the `intruder alarm disarm refused` audit line (GitHub #743 part 1c); used
     /// only by the disarm route.
     intruder_refused_audit: AuditGate,
+    /// Locate-on-request (GitHub #679); `None` while `locate` is `off`.
+    locate: Option<locate_handlers::LocateRuntime>,
 }
 
 impl<S: SessionSource> Shared<S> {
@@ -661,6 +693,10 @@ impl<S: SessionSource> Shared<S> {
             ring,
             intruder,
             ring_refused_audit: AuditGate::new(RING_REFUSED_AUDIT_MIN_INTERVAL_MS),
+            locate: state
+                .locate
+                .clone()
+                .map(|source| locate_handlers::LocateRuntime::new(source, state.locate_funnel)),
             intruder_refused_audit: AuditGate::new(INTRUDER_REFUSED_AUDIT_MIN_INTERVAL_MS),
             seq: AtomicU64::new(state.seq_start),
             fatal: AtomicBool::new(false),
@@ -1617,13 +1653,17 @@ async fn respond_with(
     response: &Response,
     linger: Duration,
 ) {
-    let bytes = if method == Method::Head {
+    let mut bytes = if method == Method::Head {
         encode_response_head(response)
     } else {
         encode_response(response)
     };
     debug!(status = response.status, "response");
-    if write_bounded(stream, &bytes).await.is_ok() {
+    let written = write_bounded(stream, &bytes).await.is_ok();
+    // GitHub #679: the encoded copy of the body (a located answer carries the position) is
+    // wiped as soon as it is written; the caller wipes the response itself.
+    bytes.zeroize();
+    if written {
         finish(stream, linger).await;
     }
 }
@@ -1755,13 +1795,14 @@ async fn answer(
         permits.release();
         respond_with(stream, method, response, refusal_linger()).await;
     } else if class == PathClass::Funnel && permits.anonymous.is_some() {
-        let bytes = if method == Method::Head {
+        let mut bytes = if method == Method::Head {
             encode_response_head(response)
         } else {
             encode_response(response)
         };
         debug!(status = response.status, "response");
         let written = write_bounded(stream, &bytes).await.is_ok();
+        bytes.zeroize();
         permits.release();
         if written {
             finish(stream, refusal_linger()).await;
@@ -1925,7 +1966,8 @@ async fn handle_connection<S: SessionSource>(
         }
     }
 
-    let resolved = route(method, &parsed.head.path);
+    let resolved =
+        locate_handlers::visible(&shared, route(method, &parsed.head.path), &parsed.head.path);
     debug!(?resolved, "request");
     if let Err(err) = check_read_fetch_metadata(&parsed.head, resolved) {
         debug!(%err, "cross-site read refused");
@@ -2058,6 +2100,8 @@ async fn handle_connection<S: SessionSource>(
         Route::UnlockOptions => Some(unlock_options(&shared, &ctx).await),
         Route::LostModeOptions => Some(lost_mode_options(&shared, &ctx).await),
         Route::LostMode => lost_mode_route(&shared, &ctx, &mut stream, &mut permits).await,
+        Route::LocateOptions => Some(locate_handlers::locate_options(&shared, &ctx).await),
+        Route::Locate => locate_handlers::locate(&shared, &ctx, &mut stream, &mut permits).await,
         Route::RegisterOptions => register_options(&shared, &ctx, &mut stream).await,
         Route::RegisterVerify => register_verify(&shared, &ctx, &mut stream).await,
         Route::Alerts => Some(alerts_response(200, &alerts_view(&shared))),
@@ -2102,7 +2146,12 @@ async fn handle_connection<S: SessionSource>(
         }
     };
     match response {
-        Some(response) => answer(&mut stream, method, &response, class, &mut permits).await,
+        Some(mut response) => {
+            answer(&mut stream, method, &response, class, &mut permits).await;
+            // GitHub #679: every answered body is wiped once written (bounded: at most the
+            // body just sent), so a located answer leaves no copy of the position behind.
+            response.body.zeroize();
+        }
         None => debug!("connection closed without a response"),
     }
 }

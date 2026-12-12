@@ -219,6 +219,8 @@ fn test_rdb_s2_unlock_and_camera_name_the_registered_credentials() {
         "function startCameraView(",
         "function requestRing(",
         "function disarmIntruder(",
+        // GitHub #679: the locate step-up.
+        "function requestLocate(",
     ] {
         let body = top_level_item(&app, function);
         assert!(
@@ -226,12 +228,12 @@ fn test_rdb_s2_unlock_and_camera_name_the_registered_credentials() {
             "{function} names the credentials"
         );
     }
-    assert_eq!(app.matches("getAssertion(options.body, true)").count(), 5);
+    assert_eq!(app.matches("getAssertion(options.body, true)").count(), 6);
     assert_eq!(app.matches("getAssertion(options.body, false)").count(), 1);
     assert_eq!(
         app.matches("getAssertion(").count(),
-        7,
-        "the definition and exactly six call sites"
+        8,
+        "the definition and exactly seven call sites"
     );
 }
 

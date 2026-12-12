@@ -20,6 +20,7 @@ use soos_daemon::lock_state::LockStateBoard;
 use soos_daemon::logging::init_logging;
 use soos_daemon::lost_mode::LostMode;
 use soos_daemon::pipeline::{initialize_pipeline, warmed_inference_gate, EMBEDDING_MODEL_ID};
+use soos_daemon::presence::absence_lock::AbsenceLockMode;
 use soos_daemon::presence::account::SystemAccountGuard;
 use soos_daemon::presence::display::SysfsDisplayProbe;
 use soos_daemon::presence::logind::ZbusLogind;
@@ -385,7 +386,16 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
         .with_intent(config.presence_intent.gesture(), None)
         // GitHub #516: a verified face unlocks only after the room was seen empty in usable
         // light during this lock period.
-        .with_absence_arm();
+        .with_absence_arm()
+        // GitHub #811: opt-in maximum security mode (`[presence] absence_lock = "on"`).
+        .with_absence_lock(config.presence_absence_lock);
+        if config.presence_absence_lock.mode == AbsenceLockMode::On {
+            info!(
+                delay_s = config.presence_absence_lock.delay_s,
+                "Absence lock on: the camera samples the owner while the session is unlocked and \
+                 the owner's seat sessions lock once the owner is not seen for the delay"
+            );
+        }
         if config.presence_intent.gesture().is_some() {
             warn!(
                 "[presence] presence_intent is set but no eye-state model is installed yet \
@@ -413,6 +423,14 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
         });
         info!("Presence auto-unlock of locked local sessions started");
         Some((presence_stop, worker_abort, monitor))
+    } else if config.presence_absence_lock.mode == AbsenceLockMode::On {
+        // GitHub #811: the absence lock runs inside the presence worker, which needs the
+        // local-session policy; never leave the owner believing it is on.
+        warn!(
+            "[presence] absence_lock is on but the presence worker is not started \
+             ([dispatcher] enforce_active_session = false): the absence lock is inactive"
+        );
+        None
     } else {
         info!(
             enabled = config.presence.enabled,

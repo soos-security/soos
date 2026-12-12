@@ -72,6 +72,7 @@ mod peercred_tests;
 mod pipeline_init_tests;
 mod policy_concurrency_tests;
 mod presence_absence_arm_tests;
+mod presence_absence_lock_tests;
 mod presence_account_binding_tests;
 mod presence_attention_tests;
 mod presence_candid_review_tests;

@@ -3943,6 +3943,7 @@ dependencies = [
  "soos-proximity",
  "tempfile",
  "thiserror 2.0.20",
+ "toml",
 ]
 
 [[package]]
@@ -4186,6 +4187,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "soos-locate"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "soos-locate",
+ "thiserror 2.0.20",
+ "tokio",
+ "zbus",
+ "zeroize",
+]
+
+[[package]]
 name = "soos-lock-widget"
 version = "0.1.0"
 dependencies = [
@@ -4359,6 +4373,7 @@ dependencies = [
  "soos-companion-http",
  "soos-companion-state",
  "soos-intruder",
+ "soos-locate",
  "soos-password-alerts",
  "soos-power-supply",
  "soos-preview-jpeg",

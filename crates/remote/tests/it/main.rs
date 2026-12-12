@@ -54,6 +54,7 @@ mod journal_process_tests;
 mod journal_resolver_tests;
 mod journal_scope_tests;
 mod journal_tests;
+mod locate_server_tests;
 mod lock_screen_reresolve_tests;
 mod lock_screen_typo_fixture_tests;
 mod logind_error_name_tests;

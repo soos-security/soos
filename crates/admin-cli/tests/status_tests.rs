@@ -146,3 +146,58 @@ fn test_status_report_json_serialization() {
     assert!(json_str.contains("\"uptime_secs\": 3600"));
     assert!(json_str.contains("\"socket_ready\": true"));
 }
+
+// ---------------------------------------------------------------------------------------
+// ABL7 — the `Absence Lock:` line of `soos-admin status` (GitHub #811)
+// ---------------------------------------------------------------------------------------
+
+fn summary_of(text: Option<&str>) -> String {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("daemon.toml");
+    if let Some(text) = text {
+        std::fs::write(&path, text).expect("write daemon.toml");
+    }
+    soos_admin_cli::presence_mode::absence_lock_summary(&path)
+}
+
+#[test]
+fn test_abl7_absence_lock_line_shows_the_mode() {
+    assert_eq!(summary_of(None), "off", "no daemon.toml: the default");
+    assert_eq!(summary_of(Some("")), "off");
+    assert_eq!(summary_of(Some("[presence]\nenabled = true\n")), "off");
+    assert_eq!(
+        summary_of(Some(
+            "[presence]\nabsence_lock = \"off\"\nabsence_lock_delay_s = 30\n"
+        )),
+        "off"
+    );
+    let on = summary_of(Some("[presence]\nabsence_lock = \"on\"\n"));
+    assert!(on.starts_with("ON (locks after 8 s"), "{on}");
+    assert!(on.contains("camera stays on"), "{on}");
+    let on = summary_of(Some(
+        "[presence]\nabsence_lock = \"on\"\nabsence_lock_delay_s = 45\n",
+    ));
+    assert!(on.starts_with("ON (locks after 45 s"), "{on}");
+}
+
+#[test]
+fn test_abl7_invalid_settings_read_unknown_without_the_value() {
+    for text in [
+        "[presence]\nabsence_lock = \"maximum\"\n",
+        "[presence]\nabsence_lock = true\n",
+        "[presence]\nabsence_lock_delay_s = 999\n",
+        "[presence]\nabsense_lock = \"on\"\n",
+        "[presence\n",
+        // Candid review of #811, MINOR 2: case-insensitive, `absen` anywhere, other tables.
+        "[presence]\nAbsence_Lock = \"on\"\n",
+        "[presence]\nmy_absence_lock = \"on\"\n",
+        "absence_lock = \"on\"\n",
+        "[pipeline]\nabsence_lock_delay_s = 8\n",
+    ] {
+        let line = summary_of(Some(text));
+        assert!(line.starts_with("unknown ("), "{text}: {line}");
+        for leaked in ["maximum", "999", "absense"] {
+            assert!(!line.contains(leaked), "{text}: {line}");
+        }
+    }
+}

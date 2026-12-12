@@ -654,6 +654,10 @@ pub const LOST_MODE_FLOW_DEADLINE_MS: u64 =
 pub const ACTION_LOST_MODE_OPTIONS: &str = "lost-mode-options";
 /// `X-Soos-Action` of `POST /api/lost-mode`.
 pub const ACTION_LOST_MODE: &str = "lost-mode";
+/// `X-Soos-Action` of `POST /api/auth/locate/options` (GitHub #679).
+pub const ACTION_LOCATE_OPTIONS: &str = "locate-options";
+/// `X-Soos-Action` of `POST /api/locate` (GitHub #679).
+pub const ACTION_LOCATE: &str = "locate";
 /// `X-Soos-Action` of `POST /api/auth/camera/options`.
 pub const ACTION_CAMERA_OPTIONS: &str = "camera-options";
 /// `X-Soos-Action` of `POST /api/camera/start`.

@@ -48,6 +48,8 @@ pub enum ChallengePurpose {
     LostMode,
     /// Disarming of the intruder alarm (GitHub #743); its own pools, never an unlock.
     IntruderDisarm,
+    /// One position of the PC (GitHub #679); its own pools, never an unlock.
+    Locate,
 }
 
 /// What a challenge is bound to besides purpose and path. `Debug` is redacted; the derived
@@ -192,7 +194,8 @@ fn pool_of(
             | ChallengePurpose::CameraView
             | ChallengePurpose::Ring
             | ChallengePurpose::LostMode
-            | ChallengePurpose::IntruderDisarm,
+            | ChallengePurpose::IntruderDisarm
+            | ChallengePurpose::Locate,
             ChallengeBinding::Tailnet(caller),
         ) => Some(Pool::Caller(*caller)),
         (PathClass::Tailnet, ChallengePurpose::Register, ChallengeBinding::EnrollCode(_))
@@ -209,7 +212,8 @@ fn pool_of(
             ChallengePurpose::Unlock
             | ChallengePurpose::CameraView
             | ChallengePurpose::Ring
-            | ChallengePurpose::IntruderDisarm,
+            | ChallengePurpose::IntruderDisarm
+            | ChallengePurpose::Locate,
             ChallengeBinding::WebSession(hash),
         ) => Some(Pool::PerSession(*hash)),
         _ => None,

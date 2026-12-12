@@ -1,139 +1,149 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `feat/intruder-lights` (GitHub #743 part 3, `soos-lights`)
-- **Base (merge-base)**: `81d8205` (re-bound after the origin/main merge a4780b0 and fix 26e81d2: every changed line per file identical to the approved diff except `crates/lights/src/record.rs` `from_hex`, which now zips even and odd bytes after the unchanged odd-length check (equivalent, no indexing; record_tests 20/20); conflict resolutions in AGENTS.md, AI/ARCHITECTURE.md and project-facts.md keep main's `proximity` rows and add only this branch's lines; nothing from main leaks into or is dropped from the branch diff)
-- **Reviewed-Diff-Fingerprint**: `5e06256ea6668074087e7eda039fa100b1d77d7377c2312b079070acd92ec0dc`
-- **Audited Files**:
-  - Agent and project docs: `.agents/skills/dev-workflow/references/project-facts.md`,
-    `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-    `AI/architect_spec_intruder_alarm.md`, `AI/auditor_constraints_intruder_alarm_3.md`,
-    `AI/walkthroughs/405_intruder_lights_openrgb.md`.
-  - Workspace manifests: `Cargo.lock`, `Cargo.toml`.
-  - Docs: `Docs/INTRUDER_CRATE.md`, `Docs/LIGHTS_CRATE.md`, `Docs/NIXOS.md`, `Docs/README.md`,
-    `Docs/REMOTE_COMPANION.md`.
-  - `crates/intruder`: `src/{alarm_signal,strobe}.rs` and `tests/lights_seam_tests.rs`.
-  - `crates/lights/**`: `Cargo.toml`, `src/*`, `src/sdk/*` and `tests/*`.
-  - Nix: `nix/module.nix`, `nix/package.nix`.
-  - Packaging: `packaging/arch/PKGBUILD`, `packaging/debian/rules`, `packaging/rpm/soos.spec`,
-    `packaging/soos-lights.service`.
-  - Scripts: `scripts/install.sh`, `scripts/uninstall.sh`.
-  - Invariants: `tests/invariants/src/{intruder_alarm_contract,lib,lights_contract}.rs`.
+- **Target Branch**: `feat/presence-absence-lock`
+- **Base (merge-base)**: `be2b0c4a`
+- **Reviewed-Diff-Fingerprint**: `fbba3c45be8209dc899015a4646ed2d9b38b765ed1d7a1c173d25102f081ca18`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_presence_absence_lock.md`,
+  `AI/walkthroughs/408_presence_absence_lock.md`, `Cargo.lock`, `Docs/DAEMON.md`,
+  `crates/admin-cli/Cargo.toml`, `crates/admin-cli/src/lib.rs`, `crates/admin-cli/src/main.rs`,
+  `crates/admin-cli/src/presence_mode.rs`, `crates/admin-cli/tests/status_tests.rs`,
+  `crates/daemon/src/config.rs`, `crates/daemon/src/main.rs`, `crates/daemon/src/presence/logind.rs`,
+  `crates/daemon/src/presence/mod.rs`, `crates/daemon/src/presence/worker.rs`,
+  `crates/daemon/src/presence/worker/absence_lock.rs`, `crates/daemon/tests/common/mod.rs`,
+  `crates/daemon/tests/it/main.rs`, `crates/daemon/tests/it/presence_absence_lock_tests.rs`,
+  `crates/presence-core/src/absence_lock.rs`, `crates/presence-core/src/lib.rs`,
+  `crates/presence-core/tests/it/absence_lock_tests.rs`, `crates/presence-core/tests/it/main.rs`,
+  `tests/invariants/src/absence_lock_contract.rs`, `tests/invariants/src/lib.rs`
 
 ## 1. Executive Summary
 
-This is the second pass. The first pass, at fingerprint `805f6623…`, ended in
-CHANGES_REQUESTED with 2 MAJOR, 2 MINOR and 2 SUGGESTION findings. Fix commits `9df96cd` and
-`9402a36` address all six.
+This is the second review of GitHub #811, the opt-in maximum security mode (`[presence] absence_lock`).
+The branch was rebased onto `be2b0c4a` (#816).
 
-I reviewed the delta `3b5b137..HEAD` and the code it affects:
-- the transport error path;
-- the driver session open;
-- the `match_record` callers in the activation carry-over, the replay and `locate`;
-- the RPM sections.
+The first review (fingerprint `df3e362c…`) raised one MAJOR and two MINOR findings. All three are fixed:
+- **MAJOR, per-user presence opt-in ignored.** `absence_sample` now returns `Err((PresenceNotEnabled, false))` before the template read and before any lid, camera or inference access.
+- **MINOR, typo guard.** The key-typo guard is now ASCII case-insensitive and also catches keys containing `absen`. It walks every table, allows only `presence.absence_lock` and `presence.absence_lock_delay_s`, and runs before the typed parse. The daemon and `soos-admin` apply the same rule.
+- **MINOR, lock log.** The outcome log distinguishes three cases: nothing to lock, all sessions asked, and partial failure (the failed count is now logged).
 
-**First-pass findings:**
+The rest of the design is unchanged from the first review and still holds:
+- **No unlock path:** the watch never unlocks.
+- **No authentication side effects:** no rate-limit attempt, no back-off record, no lock-screen publication.
+- **Bounded locking:** the lock action is bounded and goes through the single `LockSession` literal.
+- **Off is unchanged:** with the mode off, the tick is the pre-#811 skip.
 
-| # | First-pass finding | Status after the fixes |
-|---|---|---|
-| 1 | RPM `%files` lines placed inside `%install` | **Fixed.** Both lines are now in `%files`, next to `soos-lock-widget`. A new additive invariant parses the two sections. |
-| 2 | C5: a header refusal does not break the connection | **Fixed.** Any `read_packet` error (header refusal, short read, deadline) now sets `broken`. The listing therefore takes the C6 reconnect. A new test covers the oversized-header and bad-magic recovery. |
-| 3 | `match_record` takes a full identity without a uniqueness check | **Fixed.** A full identity must now be unique on both sides. The `id_stable` fallback already required that, so no current device is matched twice. In the deactivation path, two identical devices are still restored through their verified index hints. After a crash, the replay skips them as ambiguous, which is the spec's skip rule. |
-| 4 | Stale index before a driver's first change | **Fixed** (detailed below). |
-| 5 | `ClientInfoChanged()` side effect of each confirm | **Recorded** in `Docs/LIGHTS_CRATE.md` and the walkthrough. |
-| 6 | C26b carry-over instead of a replay at activation | **Recorded** as a deviation in the walkthrough and the ADR. |
+Tests run (through the build lock, shared target):
 
-**Finding 4 in detail.** Every driver connection now re-reads its device before its first
-change: `Session::open` calls `controller(index)` after negotiating. The device must pass all of
-these checks:
-- its full identity matches the hash that the activation passes through `run_driver_checked`;
-- the plan's mode index is below the mode count;
-- the mode at that index has the same name;
-- for a per-LED plan, the LED count is unchanged.
-
-A `DEVICE_LIST_UPDATED` seen during the re-read triggers one more re-read, then a drop. A device
-that fails the checks is dropped, and the restore still re-identifies it (C14). A stale index
-therefore never reaches the server's mode table.
-
-The public `run_driver` passes no identity, so the pinned driver tests keep their behaviour.
+| Suite | Filter | Result |
+| --- | --- | --- |
+| `soos-daemon --test it` | `absence` | 31 passed |
+| `soos-daemon --test it` | `config` | 108 passed |
+| `soos-invariants` | `abl` | 85 passed |
+| `soos-admin-cli --test status_tests` | — | 6 passed |
+| `soos-presence-core` | — | 10 + 96 passed |
 
 ## 2. Test Changes
 
-| Range | Removed or changed test lines | Additions |
-|---|---|---|
-| `3b5b137..HEAD` | **None** (`git diff 3b5b137 HEAD -- 'crates/*/tests' tests/`, `^-` lines: empty) | `crates/lights/tests/developer_tests.rs` gains 3 tests: `test_ita37_bad_header_breaks_the_connection_and_the_listing_reconnects`, `test_ita40_identical_devices_never_match_one_entry_twice` and `test_ita38_driver_never_writes_to_a_stale_index`. `tests/invariants/src/lights_contract.rs` gains `test_lights_rpm_files_section_lists_binary_and_unit`. |
-| Whole patch | **None.** There is no new `#[ignore]`, `should_panic` or tolerance. | — |
+The mechanical listing from `target/candid_diff.patch` finds:
+- no removed or changed `assert`, `#[test]` or `#[tokio::test]` line;
+- no `#[ignore]`, `should_panic`, tolerance or epsilon;
+- no inline `mod tests` change.
 
-**Earlier contract changes.** The tester's red contract `695fd0e` made two migrations:
-- the `ia1b` allow-list gains `crates/lights`;
-- the forbid-unsafe list gains `lights`.
+**Test files touched, compared with `main`:**
+- `crates/admin-cli/tests/status_tests.rs`: ABL7 tests appended. The invalid-settings list now also holds four refusal cases:
+  - a mixed-case key;
+  - a key containing `absen`;
+  - the key at the root;
+  - the key in `[pipeline]`.
+- `crates/daemon/tests/common/mod.rs`: fixture only. `MockPresenceLogind` gains `request_lock` and lock counters. No assertion changed.
+- `crates/daemon/tests/it/main.rs`, `crates/presence-core/tests/it/main.rs`: module registration only.
+- `tests/invariants/src/lib.rs`: the `absence_lock_contract` module was registered. The rebase reordered it next to `remote_locate_contract` (#816), and that module's text is unchanged.
+- New suites:
+  - `crates/daemon/tests/it/presence_absence_lock_tests.rs`, which adds `test_abl2_typo_guard_is_case_insensitive_and_table_aware` and `test_abl6_owner_without_presence_opt_in_is_not_watched`;
+  - `crates/presence-core/tests/it/absence_lock_tests.rs`;
+  - `tests/invariants/src/absence_lock_contract.rs`.
 
-Both follow from spec §3.1/§3.11 and are owner-authorized. The developer commits before the fixes
-added `developer_tests.rs` (8 tests) and `test_lights_setup_never_enables_the_unit`. Every one of
-those changes is additive.
+**The ABL8 mirror assertion edit** is in the branch's own new contract file, so it does not appear as a removal against `main`. The old check was `admin.contains("key.starts_with(\"abs\")")`. The new checks are stricter:
+- the `ABSENCE_LOCK_KEY_STEM` constant exists;
+- `to_ascii_lowercase()` appears in both the daemon and the admin copies;
+- the admin copy contains the full `starts_with("abs") || contains("absen")` rule.
+
+No pre-existing assertion was weakened.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-**Wire layout, re-verified against the OpenRGB 1.0rc3 sources** (`RGBController.cpp:131`,
-`:1386`, `:1571`; `NetworkServer.cpp:585-860`, `:1019`, `:1074-1123`):
-- header, packet ids and the v3/v4 blob;
-- the mode record;
-- the size fields;
-- the matrix framing.
+**Opt-in placement. PASS.** I followed the call path in `crates/daemon/src/presence/worker/absence_lock.rs`:
+1. `absence_watch` touches no camera, store or D-Bus before calling `absence_sample`. It only does `watch_target` (on the snapshot already read), a clock read, `follow` and `sample_due`.
+2. The first statement of `absence_sample` is the `presence_enabled(uid)` check.
+3. Only after that check come the template `get`, the lid read, the inference-demand check, the camera trust check and the camera wake.
 
-The re-read added before the first change reuses the existing, bounded `controller()` request.
+The not-opted-in result carries `keep = false`, so the period is forgotten and the owner is never sampled. The new test runs 8 ticks over 24 s on the mock clock and asserts:
+- every tick returns `Skipped(PresenceNotEnabled)`;
+- zero camera wakes, captures and inferences;
+- zero lid reads and zero lock calls;
+- no unlock.
 
-**Scenario: a garbled re-read.** The codec error makes the session fail with
-`SessionError::Server`. The driver gets one reconnect, then the device is dropped, and it is
-still restored. **PASS.**
+This test would fail against the pre-fix code, which went on to the template read and the camera. The opt-in is read on each tick, but it is a cheap store read and it is the same per-tick cost as `select()` on the scan path.
 
-**Deviation C15 (accepted).** After each frame, the driver does a `REQUEST_PROTOCOL_VERSION`
-round trip:
-- the server stores min(4,5)=4 again, so the negotiated version never changes;
-- the wait is bounded by the absolute 2 s reply deadline;
-- the server's `ClientInfoChanged()` side effect is now documented.
+**Table walk cannot reject legitimate configuration. PASS.**
+- `DaemonConfigFile` has no free-form map tables: every table has fixed fields, and `[camera]` is a `toml::Table` read for the fixed `ir_emitter` subtable.
+- In `KNOWN_DAEMON_KEYS`, only `absence_lock` and `absence_lock_delay_s` start with `abs` or contain `absen`.
+- No packaging, setup or script file writes such a key.
+- Allowed paths are matched on the full dotted path, so `presence.absence_lock` is accepted only in `[presence]`.
+- A TOML parse failure in the guard returns `Ok(())` and leaves the error to the typed parse, so the guard cannot mask a syntax error.
+- Arrays of tables are not walked. `daemon.toml` has no array-of-tables section, so a key hidden there would reach only the generic unknown-key warning. This is negligible.
+- A future key named `abs…` or `…absen…` anywhere would be refused. That is a deliberate constraint, and the ADR documents the rule.
 
-**Deviation C16 (accepted).** A mode with `colors_max == 0` is still driven:
-- the pinned test `test_ita38_plan_custom_mode_only_without_qualifying_mode` requires it;
-- upstream `SetModeDescription` copies any colour count;
-- only the colours change.
+**Moving the guard before the typed parse. PASS.**
+- `[proximity]` uses `deny_unknown_fields`, and its error includes the source line, value included.
+- Running the guard first removes that value echo. The test asserts that `"on"` is absent from the message for `[proximity] absence_lock = "on"`.
+- The error names only the sanitized key path.
+
+**Lock-outcome log. PASS.**
+- `Ok((0, 0))`: logged at `info` as "already locked or gone, nothing to lock", and `fired` stays set.
+- `Ok((asked, 0))`: logged at `warn` as before.
+- `Ok((asked > 0, failed > 0))`: logged at `warn` with both counts and "not retried".
+- Otherwise: `LockFailed`.
+- No arm turns a failure into an unlock. Partial failure still counts as fired, consistent with "never retried for this absence".
+
+**Rest of the design.** Unchanged and re-checked: the off branch is byte-identical (ABL3), the re-arm and hysteresis are correct, the period resets on any tick that does not reach the watch, and two UIDs at once means no watch. The walk-away lock (#814) interplay has no deadlock and no storm.
 
 ### PAM Concurrency & Deadlines
 
-There is no PAM change. In the lights crate, every new read runs under the existing absolute
-reply deadline. Joins and the restore keep their bounds (`DRIVER_JOIN_MS`, `RESTORE_DEADLINE_MS`).
-**PASS.**
+**PASS.** `crates/pam` is untouched.
+- Samples run at background priority, with the interactive-demand check and preemption by PAM.
+- Each sample is bounded by the decision budget and runs at most once per `scan_interval`.
+- `post_scan_hold` is zero for `Watched`, because no attempt is recorded.
+- The camera stays held for the whole unlocked session. This is documented as a cost in `Docs/DAEMON.md` §6.6 and ADR item (10); it does not change ADR 2026-12-11 (#565).
 
 ### Panic Safety & Fail-Closed
 
-- `clippy -D warnings` is clean for `soos-lights`.
-- The panic grep of `crates/lights/src` finds nothing.
-- `drive_once` carries a scoped `#[allow(clippy::too_many_arguments, reason = …)]`. That is a
-  lint exemption, not a panic path.
-
 **PASS.**
+- No new `unwrap`, `expect` or indexing in production code.
+- The opt-in skip means no watch (privacy first). A user who wants the mode opts in through `soos-enroll presence on`, as the ADR and §6.6 now state.
+- Every sample failure still counts as absence.
+- The watch has no unlock call (ABL8). There is still exactly one `"LockSession"` literal.
 
 ### Test Integrity & Anti-Weakening
 
-| Check | Result |
-|---|---|
-| `nix develop --command cargo test --locked -p soos-lights -p soos-intruder --all-features` | Every binary is green: developer 11, driver 19, lifecycle 30, transport 14, and the rest unchanged. |
-| `cargo test -p soos-invariants -- lights ia1b forbid_unsafe intruder` | 47 passed. |
-| `cargo fmt --all -- --check` | OK. |
-
-**Can the new tests fail?** Yes. The stale-index test and the bad-header test both fail against
-the code as it was before the fixes.
+**PASS.** See §2. The new tests cover the three fixes and fail against the previous code:
+- the opt-in test fails because the old code woke the camera;
+- the typo-guard test fails because the old guard missed `Absence_Lock` and keys outside `[presence]`;
+- the admin cases fail for the same reasons.
 
 ### Memory, Bounds & Secrets
 
-No new allocation is unbounded. The logs still carry only fixed texts and device indexes. The
-identity hash is passed in memory to the driver thread and is never logged. **PASS.**
+**PASS.**
+- The guard's recursion depth is bounded by the TOML nesting of a file already bounded by the config reader.
+- The key path is sanitized before display, and values are never echoed.
+- Logs carry the UID, the cause enum and counts only.
+- The lock action is bounded at 3 s, each D-Bus call is bounded, and the session list is bounded.
 
 ### Supply Chain & Automation
 
-**RPM `%files` fixed; no dependency or lock change in the delta. PASS.**
+**PASS.** The only dependency added is `toml` for `soos-admin-cli`, from the workspace and already in the lockfile.
 
 ### English-Only Policy
 
@@ -141,24 +151,15 @@ identity hash is passed in memory to the driver thread and is never logged. **PA
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `crates/lights/src/driver.rs:388-399` and the walkthrough's "Candid review
-  follow-ups" bullet: the comment and the docs overstate one behaviour.
-  - **What they say:** a `DEVICE_LIST_UPDATED` seen during the negotiation triggers one more
-    re-read.
-  - **What the code does:** it clears the flag (`take_list_updated()`) before the first re-read,
-    so only an update seen during the re-read triggers the second read.
-  - **Why it is safe:** the first re-read already happens after the negotiation and checks the
-    identity, so the behaviour is still correct. Only the text is inaccurate.
-  - **Suggested correction:** fix the wording in a later change.
-- **[SUGGESTION]** A residual window remains between the re-read and the first `UPDATEMODE` of a
-  connection, below one millisecond on loopback.
-  - **The window:** if the device list changes inside it, the first frame can reach a shifted
-    index before the confirmation sees `DEVICE_LIST_UPDATED` and drops the driver.
-  - **Why it is acceptable:** it is far narrower than before. It is bounded by C13 (the index
-    comes from the device as last read) and covered by R-2 and L1.
-  - **Suggested correction:** document it next to R-2.
+- **[SUGGESTION]** `crates/daemon/src/config.rs` `refuse_absence_lock_keys_in`: the walk does not descend into arrays of tables.
+  - `daemon.toml` has none today, so nothing is affected now.
+  - If one is ever added, walk `Value::Array` entries that are tables too.
+- **[SUGGESTION]** `crates/daemon/tests/it/presence_absence_lock_tests.rs` `test_abl2_typo_guard_...`: the integer cases pass `"\"on\""` as the "value must not be echoed" probe, but those TOML texts contain `8`.
+  - The check is vacuous for those cases.
+  - A probe of `"= 8"` would make it meaningful.
+  - This does not block approval.
 
-- **[MINOR]** `.agents/skills/dev-workflow/references/project-facts.md:56`: the forbid-unsafe summary still says "30 crates" and does not name `lights`, while `test_business_crates_forbid_unsafe_code` now lists 31 (the `(29 -> 30)` comment in `tests/invariants/src/lib.rs` is stale after main's additions). Documentation drift only; refresh in a follow-up.
+No CRITICAL, MAJOR or MINOR findings remain.
 
 ## 5. Final Verdict
 
