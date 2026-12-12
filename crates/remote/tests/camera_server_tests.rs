@@ -217,6 +217,8 @@ async fn test_rlc_camera_disabled_by_default() {
     {
         // The shared harness (no camera wiring at all).
         let h = Harness::start_with(Options::passkeys()).await;
+        // Setup (GitHub #751): the camera stop route needs a tailnet web session.
+        h.sign_in_tailnet().await;
         assert_camera_disabled(&h).await;
     }
     // A factory wired, `camera_view` absent.
@@ -1473,6 +1475,9 @@ mod stop_before_first_part {
         let (capture, _guard) = capture_logs();
         let spy = SourceSpy::increasing();
         let h = start_camera(Options::passkeys(), camera_on(), &spy, None).await;
+        // Setup (GitHub #751): the tailnet sign-in of `start_camera` used one options request
+        // of the caller's limiter key; its window passes before the paced rounds.
+        h.advance_ms(OPTIONS_WINDOW_MS).await;
         // Never more camera options than the options limiter allows per window.
         let round_gap = OPTIONS_WINDOW_MS / u64::from(MAX_OPTIONS_PER_WINDOW) + 100;
         for round in 0..ROUNDS {

@@ -373,7 +373,11 @@ pub async fn start_ring_with(options: Options, spec: RingSpec<'_>) -> RingRig {
         server: Some(server),
         _frozen: frozen,
         secrets: Mutex::new(Vec::new()),
+        tailnet_cookie: Mutex::new(None),
     };
+    // Setup (GitHub #751): with `rp_id` configured the state-changing tailnet routes need a
+    // web session, so the tailnet caller of this suite signs in once, as the web app does.
+    h.sign_in_tailnet().await;
     RingRig {
         h,
         clock: manual,

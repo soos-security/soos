@@ -478,8 +478,20 @@ fn raw_request(method: &str, target: &str, headers: &[(&str, &str)]) -> Vec<u8> 
     out.into_bytes()
 }
 
+std::thread_local! {
+    /// Setup (GitHub #751): the `Cookie` header of the web session the harness of this test
+    /// opened on the tailnet. With `rp_id` configured the state-changing tailnet routes need a
+    /// web session, so every identity request of this suite carries it (one value per test
+    /// thread; each `#[tokio::test]` runs on its own thread).
+    static TAILNET_COOKIE: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+}
+
 fn with_identity<'a>(extra: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
     let mut headers = vec![("Host", HOST), ("Tailscale-User-Login", LOGIN)];
+    if let Some(cookie) = TAILNET_COOKIE.with(std::cell::Cell::get) {
+        headers.push(("Cookie", cookie));
+    }
     headers.extend_from_slice(extra);
     headers
 }
@@ -794,7 +806,7 @@ impl Harness {
             let _ = rx.await;
         }));
         settle().await;
-        Self {
+        let h = Self {
             _dir: dir,
             path,
             source,
@@ -803,7 +815,65 @@ impl Harness {
             server: Some(server),
             _frozen: frozen,
             challenges: Mutex::new(Vec::new()),
+        };
+        h.sign_in_tailnet().await;
+        h
+    }
+
+    /// Setup (GitHub #751): signs the owner in on the tailnet with the stored passkey and
+    /// keeps the session cookie for every later identity request of this test thread.
+    async fn sign_in_tailnet(&self) {
+        TAILNET_COOKIE.with(|cell| cell.set(None));
+        let options = self
+            .request(
+                "POST",
+                "/api/auth/login/options",
+                &[("X-Soos-Action", "login-options"), ("Origin", ORIGIN)],
+            )
+            .await;
+        if options.status != 200 {
+            // A test whose `allowed_hosts` refuses the relying-party host (`421`) cannot sign
+            // in; it never calls a state-changing route.
+            return;
         }
+        let challenge = options.json()["challenge"]
+            .as_str()
+            .expect("challenge")
+            .to_string();
+        self.challenges.lock().unwrap().push(challenge.clone());
+        let owner = Authenticator::owner();
+        let client = client_data("webauthn.get", &challenge, ORIGIN, "");
+        let authenticator_data = assertion_auth_data(HOST, owner.flags(), 0);
+        let signature = owner.sign(&authenticator_data, &client);
+        let body = assertion_body(
+            &owner.credential_id,
+            &client,
+            &authenticator_data,
+            &signature,
+            Some(&OWNER_HANDLE),
+        );
+        let length = body.len().to_string();
+        let mut bytes = raw_request(
+            "POST",
+            "/api/auth/login/verify",
+            &with_identity(&[
+                ("X-Soos-Action", "login"),
+                ("Origin", ORIGIN),
+                ("Content-Type", "application/json"),
+                ("Content-Length", &length),
+            ]),
+        );
+        bytes.extend_from_slice(body.as_bytes());
+        let verified = self.raw(&bytes).await;
+        assert_eq!(verified.status, 200, "tailnet login must succeed");
+        let cookie = verified
+            .header("set-cookie")
+            .and_then(|set| set.split(';').next())
+            .expect("session cookie")
+            .trim()
+            .to_string();
+        self.challenges.lock().unwrap().push(cookie.clone());
+        TAILNET_COOKIE.with(|cell| cell.set(Some(Box::leak(cookie.into_boxed_str()))));
     }
 
     /// Moves the virtual clock by `n` ms in one jump, then lets every task run.
@@ -2723,6 +2793,10 @@ fn serve_head<'a>(extra: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
         ("X-Forwarded-Host", HOST),
         ("X-Forwarded-Proto", "https"),
     ];
+    // Setup (GitHub #751): the browser behind Serve also sends its web-session cookie.
+    if let Some(cookie) = TAILNET_COOKIE.with(std::cell::Cell::get) {
+        headers.push(("Cookie", cookie));
+    }
     headers.extend_from_slice(extra);
     headers
 }

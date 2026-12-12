@@ -1095,7 +1095,7 @@ async fn test_ita21_arm_waits_for_the_transition_lock() {
     let route_task = spawn_exchange(
         &rig.h.path,
         request_bytes(
-            &Via::Tailnet,
+            &rig.h.signed_in(&Via::Tailnet),
             "POST",
             ARM_PATH,
             &[("X-Soos-Action", "intruder-arm")],

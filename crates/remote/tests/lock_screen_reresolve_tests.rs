@@ -355,6 +355,7 @@ async fn start(journal: &ScriptedJournal, configured: Vec<String>) -> Harness {
         server: Some(server),
         _frozen: frozen,
         secrets: Mutex::new(Vec::new()),
+        tailnet_cookie: Mutex::new(None),
     }
 }
 

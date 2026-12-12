@@ -76,6 +76,8 @@ fn hint_ip(i: usize) -> String {
 async fn test_rmc_tailnet_is_served_while_funnel_slots_are_saturated() {
     assert_eq!(MAX_FUNNEL_CONNECTIONS, 8);
     let h = Harness::start_with(Options::funnel()).await;
+    // Setup (GitHub #751): the tailnet lock below needs a tailnet web session.
+    h.sign_in_tailnet().await;
     let session = h.session(OWNER_IP).await;
     let mut streams = Vec::new();
     for _ in 0..MAX_FUNNEL_SSE_STREAMS {

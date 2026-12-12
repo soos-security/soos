@@ -3171,6 +3171,21 @@ Tailnet requests forwarded from the host itself are refused on every route (ADR 
 | RSO6 | Server: a tailnet request with the allowed login and a self address (IPv4, IPv6, loopback) in `X-Forwarded-For` is `403 forbidden` on every route without reading logind or locking; a peer address is served; a malformed header is `403`; an enumeration failure is `503 unavailable` for forwarded tailnet requests while a direct socket client is served; Funnel requests are not affected | `soos-remote::self_origin_tests::test_rso6_self_origin_tailnet_request_is_403_on_every_route`, `soos-remote::self_origin_tests::test_rso6_malformed_source_and_enumeration_failure_fail_closed`, `soos-remote::self_origin_tests::test_rso6_funnel_requests_are_not_classified_by_self_addresses` | ✅ Verified |
 | RSO7 | `X-Forwarded-For` still never grants: its constant is named only in `identity::client_hint` and `self_origin::forwarded_source`, the self-origin check returns `Result<(), OriginError>` and `self_origin.rs` never names a caller, the identity checks or a limiter key (RMC-S21 extended) | `soos-invariants::remote_passkey_contract::test_rmc_s21_forwarded_for_is_read_only_by_client_hint` | ✅ Verified |
 
+## Component: `remote-tailnet-session` (GitHub #751, follow-up of #601, security review 2026-11-10 finding RIDN-01, no backlog id, `fix/remote-tailnet-session-required`, walkthrough 369)
+
+With `rp_id` configured, the state-changing tailnet routes need a web session (ADR 2026-12-12 "A Web Session Is Required on the State-Changing Tailnet Routes").
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| RTSR1 | `routes::requires_tailnet_session` is true exactly for lock, alerts ack, push subscribe, unsubscribe and test, camera stop, ring stop and intruder arm, false for every read, passkey-per-action, enrollment, auth and fallback route | `soos-remote::tailnet_session_tests::test_rtsr1_requires_tailnet_session_names_exactly_the_state_changing_routes` | ✅ Verified |
+| RTSR2 | With `rp_id` configured, each guarded route on the tailnet without a session, or with an unknown cookie, is `403 login_required` with no cookie set and no lock attempted | `soos-remote::tailnet_session_tests::test_rtsr2_guarded_routes_without_a_session_are_login_required` | ✅ Verified |
+| RTSR3 | The read routes (status, auth state, alerts, push, camera, battery, offline, passkeys) stay `200` on the tailnet without a session | `soos-remote::tailnet_session_tests::test_rtsr3_read_routes_stay_open_without_a_session` | ✅ Verified |
+| RTSR4 | The passkey login ceremony is served on the tailnet; its cookie opens every guarded route (the lock is `202 lock_requested` and reaches logind) | `soos-remote::tailnet_session_tests::test_rtsr4_tailnet_login_opens_the_guarded_routes`, `soos-remote::direct_biometric_tests::test_rdb_login_options_never_name_a_credential` (migrated assertion: tailnet login options `200`, no credential id) | ✅ Verified |
+| RTSR5 | A rejected tailnet login assertion is `403 passkey_rejected` and issues no cookie | `soos-remote::tailnet_session_tests::test_rtsr5_rejected_tailnet_login_issues_no_session` | ✅ Verified |
+| RTSR6 | `GET /api/auth/state` on the tailnet reports `session_required` and `session`; a tailnet logout clears the cookie and the old cookie no longer opens the guarded routes | `soos-remote::tailnet_session_tests::test_rtsr6_auth_state_and_tailnet_logout` | ✅ Verified |
+| RTSR7 | Without `rp_id`, the guarded tailnet routes keep their one-tap behaviour and auth state reports `session_required: false` (decision taken for #751 Q2) | `soos-remote::tailnet_session_tests::test_rtsr7_without_rp_id_the_tailnet_stays_one_tap` | ✅ Verified |
+| RTSR8 | The self-origin refusal (#601) runs before the session: a valid tailnet session never lets a request forwarded from the host itself through | `soos-remote::tailnet_session_tests::test_rtsr8_self_origin_refusal_runs_before_the_session` | ✅ Verified |
+
 ## Component: `setup-remote-defaults` (security review 2026-11-10 batch 3 = GitHub #480, findings #548 #597 #625 #626 #627 #629, no backlog id, `fix/setup-remote-defaults`, walkthrough 259)
 
 Safe companion defaults and a fail-safe `remote.toml` reader (ADR 2026-11-20 "Setup Leaves Remote Unlock and the Camera View Over Funnel Off, Keeps the Owner's Hardening Keys and Reads `remote.toml` Fail-Safe").

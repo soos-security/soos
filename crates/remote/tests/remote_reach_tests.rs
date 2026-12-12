@@ -111,6 +111,8 @@ async fn test_rpr_lock_disabled_and_tailnet_only() {
         ..Options::funnel()
     })
     .await;
+    // Setup (GitHub #751): the tailnet locks below need a tailnet web session.
+    h.sign_in_tailnet().await;
     assert_result(&h.lock(&[]).await, 403, "lock_disabled");
     let s = h.session(IP_A).await;
     let reads = h.source.reads();
@@ -127,6 +129,8 @@ async fn test_rpr_lock_disabled_and_tailnet_only() {
         ..Options::funnel()
     })
     .await;
+    // Setup (GitHub #751): the tailnet locks below need a tailnet web session.
+    h.sign_in_tailnet().await;
     let s = h.session(IP_A).await;
     assert_result(&lock_via(&h, &s).await, 403, "lock_tailnet_only");
     assert!(h.source.lock_ids().is_empty());
@@ -144,6 +148,8 @@ async fn test_rpr_lock_disabled_and_tailnet_only() {
 async fn test_rpr_lock_gate_is_per_caller() {
     let (capture, _guard) = capture_logs();
     let h = Harness::start_with(Options::funnel()).await;
+    // Setup (GitHub #751): the tailnet locks below need a tailnet web session.
+    h.sign_in_tailnet().await;
     let a = h.session(IP_A).await;
     let b = h.session(IP_B).await;
     assert_result(&lock_via(&h, &a).await, 202, "lock_requested");

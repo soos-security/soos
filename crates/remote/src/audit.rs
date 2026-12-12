@@ -484,7 +484,8 @@ fn emit_path(meta: &'static Metadata<'static>, path: PathClass) {
     emit_with(meta, &[("path", &path as &dyn Value)]);
 }
 
-/// `INFO remote login accepted path=… credential=…` (one line per accepted Funnel login).
+/// `INFO remote login accepted path=… credential=…` (one line per accepted Funnel or tailnet
+/// login).
 pub fn login_accepted(path: PathClass, credential_hash: &[u8; 32]) {
     emit_attributed(&LOGIN_META, path, credential_hash);
 }
