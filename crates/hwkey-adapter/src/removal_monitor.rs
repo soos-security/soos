@@ -8,8 +8,14 @@
 //!   the key answer for an allowed credential) per user with an active FIDO2 key, bounded by
 //!   [`PRESENCE_PROBE_TIMEOUT`]. A verified [`soos_hwkey::PresenceProof`] whose counter
 //!   commits to the store arms the [`RemovalWatch`] and binds it to that device identity
-//!   (review MINOR-3 of #817). A device is probed again only after it is plugged in again or
-//!   the store changed (a key enrolled meanwhile).
+//!   (review MINOR-3 of #817). Only a probe that completed (an answer, or "no enrolled
+//!   credential") is remembered; a probe that failed (open error, timeout, busy key) is retried
+//!   with a bounded backoff ([`PROBE_BACKOFF_FIRST_MS`] doubling up to
+//!   [`PROBE_BACKOFF_MAX_MS`], at most [`MAX_PROBE_FAILURES`] times; review MINOR-1 of #817
+//!   PR 2). A device is probed again after it is plugged in again or the store changed (a key
+//!   enrolled meanwhile). [`RemovalMonitor::step_with_stop`] checks the caller's stop request
+//!   between two probes (review MINOR-2), so one step never outlives a stop by more than one
+//!   probe.
 //! - **Armed**: a revoked or deleted armed key disarms at once; otherwise
 //!   [`still_present`] gives a tri-state [`DeviceState`]; [`RemovalAction::Lock`] comes out
 //!   exactly once after the confirmation polls, and [`DeviceState::Unknown`] never locks
@@ -29,7 +35,7 @@ use soos_hwkey::{
 
 use crate::authenticator::{AssertionRequest, Authenticator, AuthenticatorError};
 use crate::hid_authenticator::HidAuthenticator;
-use crate::hidraw::{scan, still_present, DeviceIdentity, FidoDevice};
+use crate::hidraw::{open_verified, scan, still_present, DeviceIdentity, FidoDevice, SYSFS_HIDRAW};
 use crate::random;
 use crate::store_file::CredentialStoreFile;
 use crate::transport::HidrawDevice;
@@ -42,6 +48,40 @@ pub const PRESENCE_PROBE_TIMEOUT: Duration = Duration::from_millis(1_500);
 pub const PRESENCE_CHALLENGE_TTL_MS: u64 = 5_000;
 /// Most device identities remembered as probed.
 pub const MAX_PROBED_DEVICES: usize = 16;
+/// Delay before the first retry of a failed probe.
+pub const PROBE_BACKOFF_FIRST_MS: u64 = 1_000;
+/// Longest delay between two retries of a failed probe.
+pub const PROBE_BACKOFF_MAX_MS: u64 = 30_000;
+/// Failed probes of one device before it is left alone until it is plugged in again.
+pub const MAX_PROBE_FAILURES: u32 = 5;
+
+/// The probe bookkeeping of one device identity.
+#[derive(Debug, Clone)]
+struct Probed {
+    identity: DeviceIdentity,
+    /// The device was probed to completion (or gave up after [`MAX_PROBE_FAILURES`]).
+    done: bool,
+    failures: u32,
+    retry_at_ms: u64,
+}
+
+/// What one probe of one device concluded.
+enum ProbeOutcome {
+    /// A verified and committed presence.
+    Armed(PresenceProof),
+    /// The device answered: it holds no enrolled credential, or its answer did not verify.
+    Completed,
+    /// The probe could not finish (open error, timeout, busy key, store write): retry later.
+    Failed,
+}
+
+/// The backoff before retry number `failures` (1-based).
+fn probe_backoff_ms(failures: u32) -> u64 {
+    let shift = failures.saturating_sub(1).min(16);
+    PROBE_BACKOFF_FIRST_MS
+        .saturating_mul(1u64 << shift)
+        .min(PROBE_BACKOFF_MAX_MS)
+}
 
 /// Opens a FIDO device as an [`Authenticator`].
 pub trait DeviceOpener {
@@ -59,7 +99,8 @@ pub trait DeviceOpener {
     ) -> Result<Self::Device, AuthenticatorError>;
 }
 
-/// The production opener: `/dev/hidrawN` through CTAPHID.
+/// The production opener: `/dev/hidrawN` through CTAPHID, opened by identity (review MINOR-4
+/// of #817: the device number and the sysfs identity are checked on the opened descriptor).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HidrawOpener;
 
@@ -71,7 +112,8 @@ impl DeviceOpener for HidrawOpener {
         device: &FidoDevice,
         deadline: Instant,
     ) -> Result<Self::Device, AuthenticatorError> {
-        HidAuthenticator::open(&device.dev_path(), deadline)
+        let opened = open_verified(std::path::Path::new(SYSFS_HIDRAW), device)?;
+        HidAuthenticator::init(opened, deadline)
     }
 }
 
@@ -129,7 +171,7 @@ pub struct RemovalMonitor<O> {
     store: CredentialStoreFile,
     watch: RemovalWatch,
     armed_device: Option<DeviceIdentity>,
-    probed: Vec<DeviceIdentity>,
+    probed: Vec<Probed>,
     store_digest: Option<[u8; 32]>,
     book: ChallengeBook,
     opener: O,
@@ -169,6 +211,12 @@ impl<O: DeviceOpener> RemovalMonitor<O> {
         }
     }
 
+    /// The device opener (read-only; tests count its opens).
+    #[must_use]
+    pub fn opener(&self) -> &O {
+        &self.opener
+    }
+
     /// Whether a removal would lock now.
     #[must_use]
     pub fn is_armed(&self) -> bool {
@@ -183,9 +231,15 @@ impl<O: DeviceOpener> RemovalMonitor<O> {
 
     /// One poll at monotonic `now_ms`.
     pub fn step(&mut self, now_ms: u64) -> StepReport {
+        self.step_with_stop(now_ms, &|| false)
+    }
+
+    /// One poll at monotonic `now_ms`; `stop` is checked before each device probe, and a
+    /// requested stop ends the step at once (review MINOR-2 of #817 PR 2).
+    pub fn step_with_stop(&mut self, now_ms: u64, stop: &dyn Fn() -> bool) -> StepReport {
         let (action, change) = match (self.watch.armed_key(), self.armed_device.clone()) {
             (Some(key_id), Some(identity)) => self.poll_armed(key_id, &identity),
-            _ => (RemovalAction::None, self.probe_new_devices(now_ms)),
+            _ => (RemovalAction::None, self.probe_new_devices(now_ms, stop)),
         };
         StepReport {
             status: self.status,
@@ -232,7 +286,7 @@ impl<O: DeviceOpener> RemovalMonitor<O> {
         (action, ArmChange::None)
     }
 
-    fn probe_new_devices(&mut self, now_ms: u64) -> ArmChange {
+    fn probe_new_devices(&mut self, now_ms: u64, stop: &dyn Fn() -> bool) -> ArmChange {
         self.status = RemovalStatus::Disarmed;
         if !self.watch.enabled() {
             return ArmChange::None;
@@ -255,21 +309,54 @@ impl<O: DeviceOpener> RemovalMonitor<O> {
         };
         if !scan.incomplete {
             self.probed
-                .retain(|seen| scan.devices.iter().any(|d| d.identity() == seen));
+                .retain(|seen| scan.devices.iter().any(|d| d.identity() == &seen.identity));
         }
         for device in &scan.devices {
-            if self.probed.contains(device.identity()) {
+            let index = match self
+                .probed
+                .iter()
+                .position(|seen| &seen.identity == device.identity())
+            {
+                Some(index) => index,
+                None if self.probed.len() >= MAX_PROBED_DEVICES => break,
+                None => {
+                    self.probed.push(Probed {
+                        identity: device.identity().clone(),
+                        done: false,
+                        failures: 0,
+                        retry_at_ms: 0,
+                    });
+                    self.probed.len().saturating_sub(1)
+                }
+            };
+            let due = self
+                .probed
+                .get(index)
+                .is_some_and(|seen| !seen.done && now_ms >= seen.retry_at_ms);
+            if !due {
                 continue;
             }
-            if self.probed.len() >= MAX_PROBED_DEVICES {
+            if stop() {
                 break;
             }
-            self.probed.push(device.identity().clone());
-            if let Some(proof) = self.probe(device, &store, &users, now_ms) {
-                self.watch.arm_presence(&proof);
-                self.armed_device = Some(device.identity().clone());
-                self.status = RemovalStatus::Present;
-                return ArmChange::Armed;
+            let outcome = self.probe(device, &store, &users, now_ms);
+            let Some(seen) = self.probed.get_mut(index) else {
+                break;
+            };
+            match outcome {
+                ProbeOutcome::Armed(proof) => {
+                    seen.done = true;
+                    self.watch.arm_presence(&proof);
+                    self.armed_device = Some(device.identity().clone());
+                    self.status = RemovalStatus::Present;
+                    return ArmChange::Armed;
+                }
+                ProbeOutcome::Completed => seen.done = true,
+                ProbeOutcome::Failed => {
+                    seen.failures = seen.failures.saturating_add(1);
+                    seen.done = seen.failures >= MAX_PROBE_FAILURES;
+                    seen.retry_at_ms = now_ms.saturating_add(probe_backoff_ms(seen.failures));
+                }
             }
         }
         ArmChange::None
@@ -283,21 +370,26 @@ impl<O: DeviceOpener> RemovalMonitor<O> {
         store: &CredentialStore,
         users: &[UserName],
         now_ms: u64,
-    ) -> Option<PresenceProof> {
-        let deadline = Instant::now().checked_add(PRESENCE_PROBE_TIMEOUT)?;
-        let mut key = self.opener.open(device, deadline).ok()?;
+    ) -> ProbeOutcome {
+        let Some(deadline) = Instant::now().checked_add(PRESENCE_PROBE_TIMEOUT) else {
+            return ProbeOutcome::Failed;
+        };
+        let Ok(mut key) = self.opener.open(device, deadline) else {
+            return ProbeOutcome::Failed;
+        };
         for user in users {
-            let nonce = random::nonce().ok()?;
-            let issued = self
-                .book
-                .issue(
-                    nonce,
-                    user,
-                    Purpose::Presence,
-                    now_ms,
-                    PRESENCE_CHALLENGE_TTL_MS,
-                )
-                .ok()?;
+            let Ok(nonce) = random::nonce() else {
+                return ProbeOutcome::Failed;
+            };
+            let Ok(issued) = self.book.issue(
+                nonce,
+                user,
+                Purpose::Presence,
+                now_ms,
+                PRESENCE_CHALLENGE_TTL_MS,
+            ) else {
+                return ProbeOutcome::Failed;
+            };
             let allow = store.allow_list(user);
             let answer = key.get_assertion(
                 &AssertionRequest {
@@ -310,17 +402,23 @@ impl<O: DeviceOpener> RemovalMonitor<O> {
                 deadline,
             );
             // Always consumed: one challenge, one answer.
-            let challenge = self.book.consume(&issued.nonce, now_ms).ok()?;
+            let Ok(challenge) = self.book.consume(&issued.nonce, now_ms) else {
+                return ProbeOutcome::Failed;
+            };
             let raw = match answer {
                 Ok(raw) => raw,
                 Err(AuthenticatorError::NoCredentials) => continue,
-                Err(_) => return None,
+                Err(_) => return ProbeOutcome::Failed,
             };
-            let proof = verify_presence(store, &challenge, &raw.response()).ok()?;
-            self.store.update(|s| s.commit_presence(&proof)).ok()?;
-            return Some(proof);
+            let Ok(proof) = verify_presence(store, &challenge, &raw.response()) else {
+                return ProbeOutcome::Completed;
+            };
+            if self.store.update(|s| s.commit_presence(&proof)).is_err() {
+                return ProbeOutcome::Failed;
+            }
+            return ProbeOutcome::Armed(proof);
         }
-        None
+        ProbeOutcome::Completed
     }
 }
 

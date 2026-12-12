@@ -42,6 +42,19 @@ impl HidAuthenticator<HidrawDevice> {
     pub fn open(path: &Path, deadline: Instant) -> Result<Self, AuthenticatorError> {
         Self::init(HidrawDevice::open(path)?, deadline)
     }
+
+    /// Opens the scanned `device` by identity ([`crate::hidraw::open_verified`], review
+    /// MINOR-4 of #817) and allocates a channel.
+    ///
+    /// # Errors
+    /// The errors of [`crate::hidraw::open_verified`] and [`CtapHidChannel::init`].
+    pub fn open_verified(
+        class_dir: &Path,
+        device: &crate::hidraw::FidoDevice,
+        deadline: Instant,
+    ) -> Result<Self, AuthenticatorError> {
+        Self::init(crate::hidraw::open_verified(class_dir, device)?, deadline)
+    }
 }
 
 impl<D: HidDevice> HidAuthenticator<D> {
@@ -65,7 +78,11 @@ impl<D: HidDevice> HidAuthenticator<D> {
     }
 
     /// One CTAP2 command; returns the body of a zero-status answer.
-    fn call(&mut self, request: &[u8], deadline: Instant) -> Result<Vec<u8>, AuthenticatorError> {
+    pub(crate) fn call(
+        &mut self,
+        request: &[u8],
+        deadline: Instant,
+    ) -> Result<Vec<u8>, AuthenticatorError> {
         let response = self.channel.cbor(request, deadline)?;
         split_status(&response).map(<[u8]>::to_vec)
     }

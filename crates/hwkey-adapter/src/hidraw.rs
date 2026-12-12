@@ -257,3 +257,60 @@ pub fn still_present(class_dir: &Path, identity: &DeviceIdentity) -> DeviceState
         Ok(_) => DeviceState::Absent,
     }
 }
+
+/// Longest `hidrawN/dev` file read (`"MAJ:MIN\n"`).
+const MAX_DEV_FILE_LEN: u64 = 32;
+
+/// Parses a sysfs `dev` file `"MAJ:MIN"` (a trailing newline allowed).
+fn parse_dev_numbers(text: &str) -> Option<(u64, u64)> {
+    let (major, minor) = text.trim_end_matches('\n').split_once(':')?;
+    let digits = |s: &str| !s.is_empty() && s.len() <= 10 && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(major) || !digits(minor) {
+        return None;
+    }
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
+
+/// Checks that the node `device` was opened as is still the device the scan found (review
+/// MINOR-4 of #817): the opened descriptor's device number `rdev` must equal the one sysfs gives
+/// for `hidrawN`, and `hidrawN/device` must still resolve to the scanned identity. While the
+/// descriptor is held open, the kernel cannot hand that device number to another device, so a
+/// key plugged in between the scan and the open is refused instead of being used.
+///
+/// # Errors
+/// [`AuthenticatorError::DeviceRemoved`] for a mismatch or an unreadable entry.
+pub fn check_opened_identity(
+    class_dir: &Path,
+    device: &FidoDevice,
+    rdev_major: u64,
+    rdev_minor: u64,
+) -> Result<(), crate::authenticator::AuthenticatorError> {
+    use crate::authenticator::AuthenticatorError;
+    let entry = class_dir.join(&device.node);
+    let mut text = String::new();
+    File::open(entry.join("dev"))
+        .and_then(|f| f.take(MAX_DEV_FILE_LEN).read_to_string(&mut text))
+        .map_err(|_| AuthenticatorError::DeviceRemoved)?;
+    if parse_dev_numbers(&text) != Some((rdev_major, rdev_minor)) {
+        return Err(AuthenticatorError::DeviceRemoved);
+    }
+    match read_identity(&entry) {
+        Ok(identity) if identity == device.identity => Ok(()),
+        _ => Err(AuthenticatorError::DeviceRemoved),
+    }
+}
+
+/// Opens `/dev/hidrawN` of `device` and verifies its identity on the opened descriptor
+/// ([`check_opened_identity`]); the production way to open a scanned key.
+///
+/// # Errors
+/// The errors of [`crate::transport::HidrawDevice::open`] and [`check_opened_identity`].
+pub fn open_verified(
+    class_dir: &Path,
+    device: &FidoDevice,
+) -> Result<crate::transport::HidrawDevice, crate::authenticator::AuthenticatorError> {
+    let opened = crate::transport::HidrawDevice::open(&device.dev_path())?;
+    let (major, minor) = opened.device_numbers()?;
+    check_opened_identity(class_dir, device, major, minor)?;
+    Ok(opened)
+}

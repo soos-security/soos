@@ -3,13 +3,17 @@
 //! It behaves like a CTAP2 key holding one credential scoped to [`soos_hwkey::RP_ID`]: the PIN
 //! step counts retries and blocks at zero, the touch can be withheld, the counter increases at
 //! every assertion, and the device can be unplugged. Misbehaving keys (no UP or UV flag
-//! despite the request) can be scripted to prove the verifier refuses them.
+//! despite the request) can be scripted to prove the verifier refuses them. It also runs the
+//! real authenticator side of the PIN/UV auth protocol 2 for the blind relay ([`PinRelay`]):
+//! its own key-agreement key, the `pinHashEnc` check against the PIN, the encrypted token, and
+//! the `pinUvAuthParam` check (HMAC-SHA-256 under the token) at assertion time.
 
 use std::time::Instant;
 
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
 use sha2::{Digest, Sha256};
+use soos_ctap_pin::{PIN_HASH_ENC_LEN, RELAY_PROTOCOL, SEC1_POINT_LEN, TOKEN_ENC_LEN};
 
 use soos_hwkey::{CredentialId, PublicKey};
 
@@ -19,6 +23,7 @@ use crate::authenticator::{
 use crate::ctap2::{AuthenticatorInfo, MadeCredential, MakeCredentialRequest, CRED_PROTECT_LEVEL};
 use crate::enroll::CredentialMaker;
 use crate::pin_protocol::Pin;
+use crate::relay::PinRelay;
 
 /// PIN retries of a fresh key (CTAP 2.1 default).
 pub const MOCK_PIN_RETRIES: u8 = 8;
@@ -46,6 +51,12 @@ pub struct MockAuthenticator {
     info: AuthenticatorInfo,
     cred_protect_output: Option<u8>,
     made: usize,
+    relay_calls: usize,
+}
+
+/// The fixed PIN token of the mock (the real key draws one per power cycle).
+fn mock_token(credential_id: &[u8]) -> [u8; 32] {
+    Sha256::digest(credential_id).into()
 }
 
 impl MockAuthenticator {
@@ -79,7 +90,39 @@ impl MockAuthenticator {
             },
             cred_protect_output: Some(CRED_PROTECT_LEVEL),
             made: 0,
+            relay_calls: 0,
         }
+    }
+
+    /// Relay operations served so far (key agreement and token requests).
+    #[must_use]
+    pub fn relay_calls(&self) -> usize {
+        self.relay_calls
+    }
+
+    /// The key-agreement key of the mock, derived from its signing seed.
+    fn agreement_key(&self) -> Result<soos_ctap_pin::PlatformKey, AuthenticatorError> {
+        let seed: [u8; 32] = Sha256::digest(self.key.to_bytes()).into();
+        soos_ctap_pin::PlatformKey::from_bytes(&seed).map_err(AuthenticatorError::from)
+    }
+
+    /// Counts one PIN attempt: a wrong PIN costs a retry, and at zero the key is blocked.
+    fn check_pin(&mut self, correct: bool) -> Result<(), AuthenticatorError> {
+        if self.retries == 0 {
+            return Err(AuthenticatorError::PinBlocked);
+        }
+        if !correct {
+            self.retries = self.retries.saturating_sub(1);
+            self.token = None;
+            return Err(if self.retries == 0 {
+                AuthenticatorError::PinBlocked
+            } else {
+                AuthenticatorError::PinInvalid
+            });
+        }
+        self.retries = MOCK_PIN_RETRIES;
+        self.token = Some(mock_token(&self.credential_id));
+        Ok(())
     }
 
     /// Scripts the `authenticatorGetInfo` answer (no PIN, no `credProtect`, ...).
@@ -154,30 +197,22 @@ impl MockAuthenticator {
         if !self.plugged {
             return Err(AuthenticatorError::DeviceRemoved);
         }
-        if self.retries == 0 {
-            return Err(AuthenticatorError::PinBlocked);
-        }
-        if pin != self.pin {
-            self.retries = self.retries.saturating_sub(1);
-            self.token = None;
-            return Err(if self.retries == 0 {
-                AuthenticatorError::PinBlocked
-            } else {
-                AuthenticatorError::PinInvalid
-            });
-        }
-        self.retries = MOCK_PIN_RETRIES;
-        let token: [u8; 32] = Sha256::digest(self.credential_id.as_slice()).into();
-        self.token = Some(token);
+        let correct = pin == self.pin;
+        self.check_pin(correct)?;
+        let token = self.token.ok_or(AuthenticatorError::Protocol)?;
         PinUvAuthParam::new(2, &Self::param(&token, client_data_hash))
             .ok_or(AuthenticatorError::Protocol)
     }
 
+    /// `authenticate(token, clientDataHash)` of protocol 2 (HMAC-SHA-256).
     fn param(token: &[u8; 32], client_data_hash: &[u8; 32]) -> [u8; 32] {
-        let mut hasher = Sha256::new();
-        hasher.update(token);
-        hasher.update(client_data_hash);
-        hasher.finalize().into()
+        let mut out = [0u8; 32];
+        if let Ok(mac) = soos_ctap_pin::authenticate(2, token, client_data_hash) {
+            for (dst, src) in out.iter_mut().zip(mac.iter()) {
+                *dst = *src;
+            }
+        }
+        out
     }
 }
 
@@ -284,5 +319,52 @@ impl CredentialMaker for MockAuthenticator {
             flags,
             cred_protect: self.cred_protect_output,
         })
+    }
+}
+
+impl PinRelay for MockAuthenticator {
+    fn relay_info(&mut self, deadline: Instant) -> Result<AuthenticatorInfo, AuthenticatorError> {
+        CredentialMaker::info(self, deadline)
+    }
+
+    fn key_agreement(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<[u8; SEC1_POINT_LEN], AuthenticatorError> {
+        if !self.plugged {
+            return Err(AuthenticatorError::DeviceRemoved);
+        }
+        if Instant::now() >= deadline {
+            return Err(AuthenticatorError::Timeout);
+        }
+        self.relay_calls = self.relay_calls.saturating_add(1);
+        Ok(self.agreement_key()?.public_sec1())
+    }
+
+    fn relay_pin_token(
+        &mut self,
+        _info: &AuthenticatorInfo,
+        platform: &[u8; SEC1_POINT_LEN],
+        pin_hash_enc: &[u8; PIN_HASH_ENC_LEN],
+        deadline: Instant,
+    ) -> Result<[u8; TOKEN_ENC_LEN], AuthenticatorError> {
+        if !self.plugged {
+            return Err(AuthenticatorError::DeviceRemoved);
+        }
+        if Instant::now() >= deadline {
+            return Err(AuthenticatorError::Timeout);
+        }
+        self.relay_calls = self.relay_calls.saturating_add(1);
+        let shared = self.agreement_key()?.agree(RELAY_PROTOCOL, platform)?;
+        let hash = shared.decrypt(pin_hash_enc)?;
+        let expected = soos_ctap_pin::Pin::from_bytes(self.pin.as_bytes())?.hash16();
+        let correct = hash.as_slice() == expected.as_slice();
+        self.check_pin(correct)?;
+        let token = self.token.ok_or(AuthenticatorError::Protocol)?;
+        let sealed = shared.encrypt(&[0x5c; 16], &token)?;
+        sealed
+            .as_slice()
+            .try_into()
+            .map_err(|_| AuthenticatorError::Protocol)
     }
 }
