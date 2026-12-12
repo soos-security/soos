@@ -801,30 +801,48 @@ struct PresenceConfigFile {
     absence_lock_delay_s: Option<toml::Value>,
 }
 
-/// Prefix of the `[presence]` keys of the absence lock (GitHub #811). An unknown `[presence]`
-/// key with this prefix is a hard error, not the usual warning: a typo must never leave the
-/// owner believing the maximum security mode is on.
+/// Prefix of the `[presence]` keys of the absence lock (GitHub #811), compared ASCII
+/// case-insensitively, together with [`ABSENCE_LOCK_KEY_STEM`]. An unknown key that looks like
+/// an absence lock key is a hard error, not the usual warning: a typo must never leave the owner
+/// believing the maximum security mode is on.
 const ABSENCE_LOCK_KEY_PREFIX: &str = "abs";
+/// Stem of the absence lock keys (`absense_lock` misses it, `my_absence_lock` contains it).
+const ABSENCE_LOCK_KEY_STEM: &str = "absen";
 
-/// Refuses an unknown `[presence]` key that starts with [`ABSENCE_LOCK_KEY_PREFIX`], naming the
-/// key (sanitized), never its value.
+/// Whether `key` looks like an absence lock key (ASCII case-insensitive).
+fn looks_like_absence_lock_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.starts_with(ABSENCE_LOCK_KEY_PREFIX) || lower.contains(ABSENCE_LOCK_KEY_STEM)
+}
+
+/// Refuses, naming the key path (sanitized) and never its value, every key that looks like an
+/// absence lock key ([`looks_like_absence_lock_key`]) except exactly `presence.absence_lock` and
+/// `presence.absence_lock_delay_s`: a misspelt key in `[presence]`, and the keys placed at the
+/// root or in another table.
 fn refuse_unknown_absence_lock_keys(content: &str) -> Result<(), DaemonError> {
     let Ok(root) = toml::from_str::<toml::Table>(content) else {
         return Ok(());
     };
-    let Some(toml::Value::Table(presence)) = root.get("presence") else {
-        return Ok(());
-    };
-    for key in presence.keys() {
-        if key.starts_with(ABSENCE_LOCK_KEY_PREFIX)
-            && key != "absence_lock"
-            && key != "absence_lock_delay_s"
-        {
-            let shown = soos_camera_v4l::diagnostics::sanitize_display_text(key);
+    refuse_absence_lock_keys_in("", &root)
+}
+
+fn refuse_absence_lock_keys_in(prefix: &str, table: &toml::Table) -> Result<(), DaemonError> {
+    for (key, value) in table {
+        let path = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        let allowed = path == "presence.absence_lock" || path == "presence.absence_lock_delay_s";
+        if !allowed && looks_like_absence_lock_key(key) {
+            let shown = soos_camera_v4l::diagnostics::sanitize_display_text(&path);
             return Err(DaemonError::Config(format!(
-                "[presence] {shown} is not a known key; the absence lock keys are \
-                 absence_lock and absence_lock_delay_s"
+                "daemon.toml key '{shown}' is not a known key; the absence lock keys are \
+                 [presence] absence_lock and absence_lock_delay_s"
             )));
+        }
+        if let toml::Value::Table(child) = value {
+            refuse_absence_lock_keys_in(&path, child)?;
         }
     }
     Ok(())
@@ -1237,9 +1255,11 @@ impl DaemonConfig {
 
     /// Parses a complete daemon configuration from a TOML string.
     pub fn from_toml_str(content: &str) -> Result<Self, DaemonError> {
+        // Before the typed parse: a table that denies unknown fields would otherwise report a
+        // misplaced absence lock key with its source line, value included.
+        refuse_unknown_absence_lock_keys(content)?;
         let file: DaemonConfigFile = toml::from_str(content)
             .map_err(|e| DaemonError::Config(format!("Failed to parse TOML configuration: {e}")))?;
-        refuse_unknown_absence_lock_keys(content)?;
 
         let mut config = Self::runtime_default();
 

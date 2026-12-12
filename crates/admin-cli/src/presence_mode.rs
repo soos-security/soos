@@ -51,8 +51,33 @@ pub fn absence_lock_summary(path: &Path) -> String {
     }
 }
 
+/// Whether `key` looks like an absence lock key: ASCII case-insensitive, starting with `abs` or
+/// containing `absen` (the daemon's rule).
+fn looks_like_absence_lock_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.starts_with("abs") || lower.contains("absen")
+}
+
+/// Whether any table holds a key that looks like an absence lock key other than exactly
+/// `presence.absence_lock` and `presence.absence_lock_delay_s` (soos-daemon refuses it).
+fn has_misplaced_absence_lock_key(prefix: &str, table: &toml::Table) -> bool {
+    table.iter().any(|(key, value)| {
+        let path = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        let allowed = path == "presence.absence_lock" || path == "presence.absence_lock_delay_s";
+        (!allowed && looks_like_absence_lock_key(key))
+            || value
+                .as_table()
+                .is_some_and(|child| has_misplaced_absence_lock_key(&path, child))
+    })
+}
+
 /// The `[presence] absence_lock*` settings of a `daemon.toml` text, with the daemon's rules
-/// (exactly `"off"` or `"on"`, an integer delay within range, no unknown `abs*` key); `None`
+/// (exactly `"off"` or `"on"`, an integer delay within range, no key that looks like an
+/// absence lock key anywhere else); `None`
 /// when soos-daemon would refuse them or the text is not TOML.
 #[must_use]
 pub fn parse_absence_lock(text: &str) -> Option<AbsenceLockSettings> {
@@ -61,15 +86,13 @@ pub fn parse_absence_lock(text: &str) -> Option<AbsenceLockSettings> {
         on: false,
         delay_s: ABSENCE_LOCK_DEFAULT_DELAY_S,
     };
+    if has_misplaced_absence_lock_key("", &root) {
+        return None;
+    }
     let Some(presence) = root.get("presence") else {
         return Some(settings);
     };
     let presence = presence.as_table()?;
-    for key in presence.keys() {
-        if key.starts_with("abs") && key != "absence_lock" && key != "absence_lock_delay_s" {
-            return None;
-        }
-    }
     if let Some(raw) = presence.get("absence_lock") {
         settings.on = match raw.as_str()? {
             "on" => true,
