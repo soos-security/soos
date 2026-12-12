@@ -43,6 +43,12 @@ pub const SIGNAL_POLL_MS: u64 = 250;
 pub const DRIVER_JOIN_MS: u64 = 1000;
 /// Overall bound of a restore.
 pub const RESTORE_DEADLINE_MS: u64 = 5000;
+/// The shared driver origin is set this far ahead of the spawn, so every driver has finished
+/// its connection setup (connect, negotiate, re-read) before the first step boundary: a ready
+/// driver sends step 0 at once, and every later frame of every device lands on the same grid
+/// (Part 3b, C3b-22; without the lead the first frame of each device was late by its setup time
+/// and the shared grid looked shifted against it).
+pub const DRIVER_START_LEAD_MS: u64 = 25;
 /// The fixed log text of a skipped device (followed by its index only).
 pub const LOG_DEVICE_SKIPPED: &str = "light device skipped";
 /// The fixed WARN text of a listener owned by another uid.
@@ -1193,7 +1199,7 @@ fn activate_with(
     drop(conn);
 
     let stop = Arc::new(AtomicBool::new(false));
-    let origin_ms = clock.now_ms();
+    let origin_ms = clock.now_ms().saturating_add(DRIVER_START_LEAD_MS);
     let mut items: Vec<RestoreItem> = hints
         .into_iter()
         .map(|hint| RestoreItem { hint, driver: None })
