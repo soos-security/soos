@@ -40,8 +40,6 @@
 #   7. ci-success      — single aggregate status for merge gating
 #   7b. ci-success-main — push/dispatch-only aggregate: CI Success and
 #                        system-onnxruntime must both succeed on main
-# The main-only jobs (6f, 8, 9) run on a branch before merging through a manual
-# dispatch: `gh workflow run ci.yml --ref <branch>`.
 #   8. distro-pam-matrix — PAM matrix T1–T15 in the Fedora and Arch sandbox
 #                        images (push to main and manual dispatch only)
 #   9. distro-deploy   — Fedora (.rpm, authselect) and Arch (pacman) deployment
@@ -50,6 +48,8 @@
 #                        separate soos-macos repository on an arm64 macOS runner
 #                        (non-required: not part of CI Success, advisory in
 #                        scripts/pr_loop.sh through scripts/pr_checks_gate.sh)
+# The main-only jobs (6f, 8, 9) run on a branch before merging through a manual
+# dispatch: `gh workflow run ci.yml --ref <branch>`.
 # The PR title convention is checked by pr-title.yml (it must also re-run when
 # a PR is retitled, which would needlessly re-run this whole pipeline).
 #
@@ -774,8 +774,9 @@ jobs:
   # Job 7b: required status on main for the main-only system ONNX Runtime job
   # (GitHub #375, #789; ADR 2026-10-13 "Distribution Builds: System ONNX
   # Runtime"). Push and manual dispatch only (skipped on pull requests, where
-  # system-onnxruntime does not run either): fails unless CI Success and system-onnxruntime both succeeded,
-  # so a broken system ONNX Runtime build on main is a red, visible status.
+  # system-onnxruntime does not run either): fails unless CI Success and
+  # system-onnxruntime both succeeded, so a broken system ONNX Runtime build on
+  # main is a red, visible status.
   # ---------------------------------------------------------------------------
   ci-success-main:
     name: "CI Success (main, system ONNX Runtime)"

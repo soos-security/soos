@@ -96,6 +96,24 @@ fn step_of(lines: &[&str], idx: usize) -> String {
     lines[start..end].join("\n")
 }
 
+/// A step `if:` that restricts the step to `main`: a conjunction (`&&` only) that contains the
+/// main guard as one of its terms, with no `||` and no `always()` that could widen it, so a pull
+/// request can never satisfy it.
+fn is_main_only_condition(line: &str) -> bool {
+    let Some(cond) = line.trim().strip_prefix("if:") else {
+        return false;
+    };
+    let cond = cond.trim();
+    let cond = cond
+        .strip_prefix("${{")
+        .and_then(|c| c.strip_suffix("}}"))
+        .unwrap_or(cond)
+        .trim();
+    !cond.contains("||")
+        && !cond.contains("always()")
+        && cond.split("&&").any(|term| term.trim() == MAIN_GUARD)
+}
+
 fn is_comment(line: &str) -> bool {
     line.trim_start().starts_with('#')
 }
@@ -140,6 +158,22 @@ fn test_ciw1_system_onnxruntime_runs_on_main_and_dispatch_only() {
             "Docs/CI_CD_AND_SECURITY.md must mention `{needle}`"
         );
     }
+    let releasing = read("Docs/RELEASING.md");
+    for needle in [
+        "push to `main` and on manual dispatch only",
+        "GitHub #789",
+        "gh workflow run ci.yml --ref",
+    ] {
+        assert!(
+            releasing.contains(needle),
+            "Docs/RELEASING.md must state the dry run trigger: `{needle}`"
+        );
+    }
+    assert!(
+        !releasing.contains("advisory on\npull requests")
+            && !releasing.contains("advisory on pull requests"),
+        "Docs/RELEASING.md must not call the dry run advisory on pull requests"
+    );
 
     let decisions = read("AI/DECISIONS.md");
     let adr = decisions
@@ -178,10 +212,14 @@ fn test_ciw_s1_every_cache_write_is_main_only() {
             if t.contains("actions/cache/save@") {
                 writers += 1;
                 let step = step_of(&lines, i);
-                if !step.lines().any(|l| {
-                    l.trim_start().starts_with("if:") && l.contains(MAIN_GUARD) && !is_comment(l)
-                }) {
-                    offenders.push(format!("{at} (save step without a main-only `if:`)"));
+                if !step
+                    .lines()
+                    .any(|l| !is_comment(l) && is_main_only_condition(l))
+                {
+                    offenders.push(format!(
+                        "{at} (save step without a main-only `if:`: a conjunction with \
+                         `{MAIN_GUARD}`, no `||`, no `always()`)"
+                    ));
                 }
             }
             if t.starts_with("cache-to:") {
@@ -214,6 +252,29 @@ fn test_ciw_s1_every_cache_write_is_main_only() {
         "every cache write must be main-only (no cache poisoning from pull requests):\n{}",
         offenders.join("\n")
     );
+}
+
+/// The main-only condition of CIW-S1 is strict: a widening `||` or `always()` is refused.
+#[test]
+fn test_ciw_s1_main_only_condition_is_strict() {
+    for accepted in [
+        "if: github.ref == 'refs/heads/main'",
+        "if: github.ref == 'refs/heads/main' && steps.ort-cache.outputs.cache-hit != 'true'",
+        "        if: ${{ github.ref == 'refs/heads/main' && success() }}",
+    ] {
+        assert!(is_main_only_condition(accepted), "accepted: {accepted}");
+    }
+    for rejected in [
+        "if: always() || github.ref == 'refs/heads/main'",
+        "if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'",
+        "if: always() && github.ref == 'refs/heads/main'",
+        "if: github.ref != 'refs/heads/main'",
+        "if: github.ref == 'refs/heads/main-old' && true",
+        "if: success()",
+        "run: echo github.ref == 'refs/heads/main'",
+    ] {
+        assert!(!is_main_only_condition(rejected), "rejected: {rejected}");
+    }
 }
 
 /// The step scanner of CIW-S1 sees a guard only inside its own step.
