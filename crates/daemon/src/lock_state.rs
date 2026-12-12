@@ -120,6 +120,9 @@ struct Entry {
     scans: u64,
     scan_id: u64,
     started_ns: u64,
+    /// Added to [`REVEAL_FLOOR_NS`] for this scan (the attention dwell of a gated presence
+    /// scan, GitHub #686; 0 otherwise).
+    extra_floor_ns: u64,
     end: Option<End>,
 }
 
@@ -131,7 +134,10 @@ impl Entry {
 
     fn project(&self, now_ns: u64) -> LockStateView {
         let hidden_sequence = self.scans.saturating_mul(2).saturating_sub(1);
-        let floor_ns = self.started_ns.saturating_add(REVEAL_FLOOR_NS);
+        let floor_ns = self
+            .started_ns
+            .saturating_add(REVEAL_FLOOR_NS)
+            .saturating_add(self.extra_floor_ns);
         if let Some(end) = self.end {
             let reveal_ns = end.at_ns.max(floor_ns);
             if now_ns >= reveal_ns {
@@ -189,6 +195,20 @@ impl LockStateBoard {
 
     /// Publishes `Scanning` for `uid`: a new scan replaces the current one of the UID.
     pub fn begin_scan(&self, uid: u32, now_ns: u64) -> ScanGuard {
+        self.begin_scan_with_extra_floor(uid, now_ns, 0)
+    }
+
+    /// [`Self::begin_scan`] for a scan that may run `extra_floor_ms` longer than the regular
+    /// longest scan (a presence scan with the attention dwell, GitHub #686): its end is
+    /// revealed no earlier than [`NOT_RECOGNIZED_REVEAL_FLOOR_MS`] plus `extra_floor_ms` after
+    /// `now_ns`, so an early presentation-attack veto stays unobservable (GitHub #380).
+    pub fn begin_scan_with_extra_floor(
+        &self,
+        uid: u32,
+        now_ns: u64,
+        extra_floor_ms: u64,
+    ) -> ScanGuard {
+        let extra_floor_ns = extra_floor_ms.saturating_mul(NANOS_PER_MS);
         let mut scan_id = 0;
         self.tx.send_modify(|board| {
             board.next_scan_id = board.next_scan_id.saturating_add(1);
@@ -207,11 +227,13 @@ impl LockStateBoard {
                 scans: 0,
                 scan_id,
                 started_ns: now_ns,
+                extra_floor_ns,
                 end: None,
             });
             entry.scans = entry.scans.saturating_add(1);
             entry.scan_id = scan_id;
             entry.started_ns = now_ns;
+            entry.extra_floor_ns = extra_floor_ns;
             entry.end = None;
         });
         ScanGuard {

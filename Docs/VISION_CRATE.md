@@ -19,6 +19,7 @@ crates/vision/
     ├── color.rs        # Pure Rust color conversion (YUYV, Grey, RGB24, MJPEG)
     ├── align.rs        # 5-point landmark affine alignment to 112x112
     ├── crop.rs         # Upstream-parity PAD context window, crop-and-resize
+    ├── distance.rs     # FaceDistanceBand: presence minimum face ratio (#685) + PAD context floor (#632)
     ├── ir_active.rs    # Lit/unlit active-illumination cues (veto only, provisional, uncalibrated)
     ├── ir_liveness.rs  # PadInputModality, fail-closed IR gate, DEFAULT_IR_PAD_THRESHOLD
     ├── pad_fusion.rs   # Multi-scale PAD fusion (mean live probability)
@@ -374,6 +375,34 @@ strict is a lockout, not just a hardening). `crates/daemon/src/consensus.rs` map
 presentation-attack veto — so a user merely leaning toward the camera cannot arm the escalating
 face back-off of `Docs/POLICY_CRATE.md` §4.1 (fix-design caveat `G202-01`).
 
+### 2.6.2 Face Distance Band and the Presence Minimum Face Ratio (`distance.rs`, GitHub #685)
+
+Both distance bounds of a face live in one check, `FaceDistanceBand { min_face_ratio,
+min_pad_context_scale }::check(bbox, pad_bbox_scale, img_w, img_h)`:
+
+- **Lower bound (GitHub #685, presence only)**: `face_frame_ratio(bbox, frame_width)` is the
+  smaller side of the face box divided by the frame width (a ratio is more stable across camera
+  resolutions than pixels). Below `min_face_ratio` the face is refused with the unit variant
+  `VisionError::FaceTooFar`, which carries no value, so no log line built from it can say how far
+  the person sat. `MIN_FACE_RATIO_OFF` (`0.0`) disables it. Fail-closed: a zero frame width, a
+  non-finite corner, an empty box, or a non-finite or negative threshold refuses the face.
+- **Upper bound (GitHub #632, every path)**: the effective PAD context scale floor of §2.6.1,
+  unchanged (`FaceTooClose`).
+
+`VisionPipeline::process_frame_with_min_face_ratio(frame, min_face_ratio)` applies the band after
+detection, the confidence check and the face-size quality gate (so `FaceTooSmall` keeps priority)
+and before the keypoint check, PAD and the embedding: a far face costs no PAD and no embedding.
+`process_frame(frame)` is exactly `process_frame_with_min_face_ratio(frame, MIN_FACE_RATIO_OFF)`,
+so the PAM path, enrollment and `analyze_frame` are unchanged. The daemon's presence scan is the
+only caller with the lower bound on (`[presence] min_face_ratio`, `Docs/DAEMON.md` §1.7).
+
+**What it protects against**: an accidental presence unlock when the owner is seen from across
+the room, walking behind the desk or sitting far back. **What it does not**: it is an intent
+proxy, not an anti-spoofing control. An attacker holding a photo or a screen close to the lens
+makes a large face box and passes it; PAD, the consensus and the "absence seen" arm stay the
+defences against that. Head size varies between people and lenses, so the threshold is a
+per-host tuning value; a calibration helper is future work (GitHub #685).
+
 ---
 
 ### 2.7 Scene Usability for the Presence Absence Arm (`scene.rs`, GitHub #516, DPRS-02)
@@ -431,4 +460,5 @@ evaluation of a lighter one.
 | **MJB1–MJB6** | Bounded, header-checked MJPEG decoding (GitHub #190) | `mjpeg_bounds_tests::*` (see `AI/VERIFICATION_MATRIX.md`) | ✅ Verified |
 | **PIR1–PIR5** | Format-aware PAD: `Grey` frames pass the fail-closed IR gate and the stricter IR threshold, colour path unchanged (GitHub #169) | `ir_pad_policy_tests::*`, `pipeline_integration_tests::test_169_*` (see `AI/VERIFICATION_MATRIX.md`) | ✅ Verified |
 | **IRA29–IRA35** | Active-illumination lit/unlit cues: shaded head passes, each attack fixture rejected by its cue, fail-closed input and configuration, proptests, zero-I/O invariants (GitHub #431); IRA36–IRA37 calibration on a real IR module pending | `ir_active_cues_tests::*`, `soos-invariants::ir_active_contract::*` (see `AI/VERIFICATION_MATRIX.md`) | ✅ Verified |
+| **PFD1–PFD6** | Face distance band (§2.6.2, GitHub #685): the presence minimum face ratio refuses a face below it, passes at or above it, refuses invalid geometry or thresholds fail-closed, keeps the #632 upper bound, and runs before PAD and the embedding; `process_frame` is unchanged | `face_distance_band_tests::*` (see `AI/VERIFICATION_MATRIX.md`) | ✅ Verified |
 | **FBO8–FBO9** | Minimum effective PAD context scale gate (§2.6.1, review VPAD-02, GitHub #632): a face box too close to preserve the 2.7× PAD context is rejected before any crop/PAD/embedding inference, and `crates/daemon/src/consensus.rs` maps the rejection like `FaceTooSmall`/`FaceBlurred` — never a presentation-attack veto, so it cannot arm the escalating back-off (batch 8, part of #485/#477) | `pad_context_scale_tests::*`, `crates/daemon/tests/consensus_face_too_close_tests.rs::test_g202_01_close_up_face_never_allows_and_never_arms_the_backoff` (see `AI/VERIFICATION_MATRIX.md`) | ✅ Verified |

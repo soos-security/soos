@@ -102,6 +102,7 @@ soos/
 │   ├── camera-v4l/         # V4L2, mock-camera feature
 │   ├── frame/              # soos-frame pure frame types (portable, shared with the macOS crates)
 │   ├── vision/             # preprocessing, alignment
+│   ├── intent/             # soos-intent pure deliberate-gesture machine of the presence intent signal (std only)
 │   ├── inference-ort/      # isolated ONNX Runtime CPU
 │   ├── biometric-store/    # encrypted embeddings at rest
 │   ├── evidence-store/     # opt-in intrusion snapshots

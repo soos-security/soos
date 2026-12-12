@@ -1849,6 +1849,7 @@ impl ConnectionDispatcher {
                 boot_clock: self.boot_clock_fn,
                 priority: InferencePriority::Interactive,
                 uid: req.uid_hint,
+                min_face_ratio: soos_vision::MIN_FACE_RATIO_OFF,
             };
             let run = run_face_consensus(
                 &consensus_ctx,

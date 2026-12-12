@@ -23,6 +23,14 @@ pub enum PolicyError {
         /// Detailed description of the invariant failure.
         reason: &'static str,
     },
+    /// Presence attention gate parameters are invalid (GitHub #686). Carries the setting name,
+    /// never the value.
+    InvalidAttention {
+        /// Name of the `[presence]` setting.
+        name: &'static str,
+        /// Detailed description of the invariant failure.
+        reason: &'static str,
+    },
     /// Rate limit has been exceeded for the target user ID.
     RateLimitExceeded {
         /// User ID subject to the rate limit.
@@ -64,6 +72,9 @@ impl fmt::Display for PolicyError {
                     f,
                     "invalid PAD consensus parameters (window={window}, required={required}): {reason}"
                 )
+            }
+            Self::InvalidAttention { name, reason } => {
+                write!(f, "invalid attention setting {name}: {reason}")
             }
             Self::RateLimitExceeded {
                 uid,

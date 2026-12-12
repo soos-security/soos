@@ -10,7 +10,8 @@ use soos_inference_ort::{
 
 use crate::align::align_face_112;
 use crate::color::{convert_to_rgb, convert_to_rgb_cow};
-use crate::crop::{crop_pad_context, effective_pad_scale};
+use crate::crop::crop_pad_context;
+use crate::distance::{FaceDistanceBand, MIN_FACE_RATIO_OFF};
 use crate::error::VisionError;
 use crate::ir_liveness::{evaluate_ir_gate, PadInputModality, DEFAULT_IR_PAD_THRESHOLD};
 use crate::matcher::{match_embeddings, MatchResult};
@@ -523,27 +524,31 @@ impl VisionPipeline {
 
     /// Pre-PAD context gate (GitHub #632). Fail-closed: a non-computable geometry, a
     /// non-finite scale or a non-finite threshold rejects the face. `min_pad_context_scale
-    /// == 0.0` disables the gate entirely.
+    /// == 0.0` disables the gate entirely. The upper bound of the [`FaceDistanceBand`].
     fn check_pad_context_scale(
         &self,
         detection: &FaceDetection,
         img_w: u32,
         img_h: u32,
     ) -> Result<(), VisionError> {
-        let min = self.config.min_pad_context_scale;
-        if min == 0.0 {
-            return Ok(());
+        self.check_distance_band(detection, img_w, img_h, MIN_FACE_RATIO_OFF)
+    }
+
+    /// Both bounds of the [`FaceDistanceBand`] (GitHub #685, #632): `min_face_ratio` (lower,
+    /// presence only, [`MIN_FACE_RATIO_OFF`] disables it) and the configured
+    /// `min_pad_context_scale` (upper).
+    fn check_distance_band(
+        &self,
+        detection: &FaceDetection,
+        img_w: u32,
+        img_h: u32,
+        min_face_ratio: f32,
+    ) -> Result<(), VisionError> {
+        FaceDistanceBand {
+            min_face_ratio,
+            min_pad_context_scale: self.config.min_pad_context_scale,
         }
-        let scale = effective_pad_scale(&detection.box_, self.config.pad_bbox_scale, img_w, img_h)
-            .unwrap_or(f32::NAN);
-        if passes_min(scale, min) {
-            Ok(())
-        } else {
-            Err(VisionError::FaceTooClose {
-                scale,
-                min_scale: min,
-            })
-        }
+        .check(&detection.box_, self.config.pad_bbox_scale, img_w, img_h)
     }
 
     /// Pre-PAD sharpness gate (GitHub #218): the PAD crop's variance of the Laplacian must
@@ -582,6 +587,23 @@ impl VisionPipeline {
     /// 6. Warps face to normalized 112x112 RGB crop using landmarks
     /// 7. Extracts L2-normalized biometric embedding
     pub fn process_frame(&self, frame: &Frame) -> Result<PipelineOutput, VisionError> {
+        self.process_frame_with_min_face_ratio(frame, MIN_FACE_RATIO_OFF)
+    }
+
+    /// [`Self::process_frame`] with the lower bound of the [`FaceDistanceBand`] (GitHub
+    /// #685): after the face-size quality gate and before the landmarks check, PAD and the
+    /// embedding, a face whose smaller box side divided by the frame width is below
+    /// `min_face_ratio` is rejected with [`VisionError::FaceTooFar`]. Used by the presence
+    /// scan only; [`MIN_FACE_RATIO_OFF`] gives exactly [`Self::process_frame`].
+    ///
+    /// # Errors
+    ///
+    /// Every error of [`Self::process_frame`], plus [`VisionError::FaceTooFar`].
+    pub fn process_frame_with_min_face_ratio(
+        &self,
+        frame: &Frame,
+        min_face_ratio: f32,
+    ) -> Result<PipelineOutput, VisionError> {
         // RGB24 frames are borrowed without a copy (GitHub #252); converted frames are owned
         // and zeroized on drop.
         let rgb_frame = RgbFrame::from(convert_to_rgb_cow(
@@ -616,8 +638,9 @@ impl VisionPipeline {
 
         // Pre-PAD quality gate (GitHub #218): tiny faces give unreliable PAD scores.
         self.check_face_size(&detection)?;
-        // Pre-PAD context gate (GitHub #632): a close-up strips the 2.7x PAD context.
-        self.check_pad_context_scale(&detection, frame.width, frame.height)?;
+        // Distance band (GitHub #685, #632): a face too far from the screen (presence only)
+        // or so close that it strips the 2.7x PAD context.
+        self.check_distance_band(&detection, frame.width, frame.height, min_face_ratio)?;
 
         let landmarks = detection.landmarks.ok_or(VisionError::MissingLandmarks)?;
         // GitHub #508: PAD scores the box, the embedding the keypoints; both must be the

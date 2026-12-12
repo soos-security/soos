@@ -19,6 +19,7 @@ ADR entry in `AI/DECISIONS.md`. Re-check every value below with the listed `grep
 | `crates/policy` | `soos-policy` | lib, zero I/O, clockless | `#![forbid(unsafe_code)]` |
 | `crates/frame` | `soos-frame` | lib, pure `Frame`/`PixelFormat`/`SensorType` (re-exported by `soos-camera-v4l`; GitHub #367) | `#![forbid(unsafe_code)]` |
 | `crates/vision` | `soos-vision` | lib (depends on `soos-frame`, never on `soos-camera-v4l`) | `#![forbid(unsafe_code)]` |
+| `crates/intent` | `soos-intent` | lib, `std` only (no dependency, no I/O, no clock, no logging): deliberate eye-gesture state machine of the opt-in presence intent signal and the `presence_intent` value parser; only `soos-daemon` may depend on it (ADR 2026-12-12, GitHub #680) | `#![forbid(unsafe_code)]` |
 | `crates/inference-ort` | `soos-inference-ort` | lib (ORT CPU) | `#![forbid(unsafe_code)]` |
 | `crates/biometric-store` | `soos-biometric-store` | lib | `#![forbid(unsafe_code)]` |
 | `crates/evidence-store` | `soos-evidence-store` | lib, zero network | `#![forbid(unsafe_code)]` |

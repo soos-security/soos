@@ -81,6 +81,7 @@ async fn consensus(
         boot_clock: soos_daemon::pipeline::current_boot_nanos,
         priority,
         uid: 1000,
+        min_face_ratio: soos_vision::MIN_FACE_RATIO_OFF,
     };
     run_face_consensus(&ctx, template, scan_deadline()).await
 }

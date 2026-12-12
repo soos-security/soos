@@ -14,7 +14,7 @@ use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
 use super::account::{AccountGuard, AccountRefusal, AccountState, UserName};
-use super::config::PresenceConfig;
+use super::config::{PresenceConfig, DEFAULT_PRESENCE_MIN_FACE_RATIO};
 use super::display::{DisplayProbe, DisplayState};
 use super::logind::{LogindSessionState, PresenceLogind, PresenceLogindError, SessionId};
 use super::period::{Outcome as PeriodOutcome, PeriodLedger, Summary as PeriodSummary};
@@ -28,7 +28,8 @@ use super::{
 use crate::backoff_store::FaceBackoffStore;
 use crate::camera_trust::CameraTrust;
 use crate::consensus::{
-    run_face_consensus, wake_camera, ConsensusContext, ConsensusRun, MAX_CAMERA_WAKE_WAIT_MS,
+    run_face_consensus, run_face_consensus_gated, wake_camera, ConsensusContext, ConsensusRun,
+    GatedConsensusRun, MAX_CAMERA_WAKE_WAIT_MS,
 };
 use crate::dead_man::DeadManRule;
 use crate::error::DaemonError;
@@ -41,7 +42,9 @@ use crate::pipeline::{
     current_unix_nanos, PipelineComponents, TemplateModelBinding, DECISION_BUDGET_MS,
 };
 use soos_biometric_store::BiometricTemplate;
-use soos_policy::{BackoffDecision, ConsensusDecision, FaceBackoffConfig};
+use soos_policy::{
+    AttentionConfig, AttentionRefusal, BackoffDecision, ConsensusDecision, FaceBackoffConfig,
+};
 use soos_protocol::types::ReasonClass;
 
 /// Why a tick ended without a scan.
@@ -296,6 +299,16 @@ pub struct PresenceWorker<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> {
     /// the dispatcher: evaluated with both kill-switch checks, a presence unlock restarts its
     /// countdown. `None` (the default) disables it.
     dead_man: Option<Arc<DeadManRule>>,
+    /// Presence face distance gate (`[presence] min_face_ratio`, GitHub #685).
+    min_face_ratio: f32,
+    /// Lock period `(session, epoch)` whose "face too far" refusal was last logged, so the
+    /// value-free line is written at most once per lock period (GitHub #685).
+    last_too_far_notice: Option<(SessionId, u64)>,
+    /// Presence attention gate (GitHub #686): `None` = off (the default).
+    attention: Option<AttentionConfig>,
+    /// Last attention refusal logged, per lock period: a refusal is logged once per lock
+    /// period and refusal kind (only the enum, never a pose).
+    last_attention_refusal: Option<(SessionId, u64, AttentionRefusal)>,
 }
 
 impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> std::fmt::Debug
@@ -354,7 +367,43 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             absence_armed: None,
             periods: PeriodLedger::default(),
             dead_man: None,
+            min_face_ratio: DEFAULT_PRESENCE_MIN_FACE_RATIO,
+            last_too_far_notice: None,
+            attention: None,
+            last_attention_refusal: None,
         }
+    }
+
+    /// Sets the presence face distance gate (`[presence] min_face_ratio`, GitHub #685,
+    /// validated by `PresenceFaceDistanceConfig::validate`). A scan then refuses, before PAD
+    /// and the embedding, a face whose smaller box side divided by the frame width is below
+    /// `ratio`; `PRESENCE_MIN_FACE_RATIO_OFF` disables the gate. Without this call the worker
+    /// applies [`DEFAULT_PRESENCE_MIN_FACE_RATIO`].
+    #[must_use]
+    pub fn with_min_face_ratio(mut self, ratio: f32) -> Self {
+        self.min_face_ratio = ratio;
+        self
+    }
+
+    /// The presence face distance gate this worker applies (GitHub #685).
+    #[must_use]
+    pub const fn min_face_ratio(&self) -> f32 {
+        self.min_face_ratio
+    }
+
+    /// Requires, when `Some`, that the owner faces the screen for the dwell time before a
+    /// presence scan may unlock (GitHub #686, `[presence] attention = "head"`). The consensus
+    /// budget and the scan's lock-screen reveal floor grow by the dwell. `None` (the default)
+    /// keeps the behaviour of GitHub #323.
+    #[must_use]
+    pub fn with_attention(mut self, attention: Option<AttentionConfig>) -> Self {
+        self.attention = attention;
+        self
+    }
+
+    /// Extra time of a gated scan over a regular one: the attention dwell, or 0.
+    fn attention_extra_ms(&self) -> u64 {
+        self.attention.map_or(0, |gate| gate.dwell_ms())
     }
 
     /// Requires, per lock period, that the camera has seen the room empty in usable light
@@ -481,11 +530,16 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
                 let Some(started_ns) = self.last_scan_started_ns else {
                     return Duration::ZERO;
                 };
-                let reveal_ns = started_ns.saturating_add(REVEAL_FLOOR_NS);
+                // GitHub #686: a gated scan's floor grows by the attention dwell.
+                let extra_ms = self.attention_extra_ms();
+                let floor =
+                    Duration::from_millis(NOT_RECOGNIZED_REVEAL_FLOOR_MS.saturating_add(extra_ms));
+                let reveal_ns = started_ns
+                    .saturating_add(REVEAL_FLOOR_NS)
+                    .saturating_add(extra_ms.saturating_mul(1_000_000));
                 match (self.clock_fn)() {
-                    Ok(now_ns) => Duration::from_nanos(reveal_ns.saturating_sub(now_ns))
-                        .min(Duration::from_millis(NOT_RECOGNIZED_REVEAL_FLOOR_MS)),
-                    Err(_) => Duration::from_millis(NOT_RECOGNIZED_REVEAL_FLOOR_MS),
+                    Ok(now_ns) => Duration::from_nanos(reveal_ns.saturating_sub(now_ns)).min(floor),
+                    Err(_) => floor,
                 }
             }
         }
@@ -860,7 +914,11 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         }
         self.tracker.mark_scan_started(&candidate.id, attempt_ns);
         self.last_scan_started_ns = Some(attempt_ns);
-        let published = self.lock_state.begin_scan(candidate.entry.uid, attempt_ns);
+        let published = self.lock_state.begin_scan_with_extra_floor(
+            candidate.entry.uid,
+            attempt_ns,
+            self.attention_extra_ms(),
+        );
         let target_uid = candidate.entry.uid;
         let period_key = (candidate.id.clone(), candidate.entry.epoch);
         let outcome = self.scan(candidate, camera_epoch).await;
@@ -916,10 +974,48 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         self.scanned(outcome)
     }
 
+    /// Logs once per lock period and refusal kind that the attention gate held back a face
+    /// the PAD consensus allowed (GitHub #686). Only the refusal enum is logged, never a pose.
+    fn note_attention_refusal(
+        &mut self,
+        id: &SessionId,
+        epoch: u64,
+        uid: u32,
+        refusal: AttentionRefusal,
+    ) {
+        let key = (id.clone(), epoch, refusal);
+        if self.last_attention_refusal.as_ref() != Some(&key) {
+            info!(
+                uid,
+                session_id = id.as_str(),
+                refusal = ?refusal,
+                "Presence match held back: the attention gate did not confirm the owner faces \
+                 the screen"
+            );
+            self.last_attention_refusal = Some(key);
+        }
+    }
+
     /// Arms the lock period `(id, epoch)` once `absence_streak` consecutive captures showed an
     /// empty scene in usable light ([`ABSENCE_ARM_CAPTURES`]); a no-op when the arm is
     /// disabled. A dark, bright or flat frame never reaches here as absence (it ends the
     /// streak in the consensus loop).
+    /// Logs, at most once per lock period and without any face size or ratio, that a scan
+    /// saw a face too far from the screen for presence unlock (GitHub #685).
+    fn note_too_far(&mut self, id: &SessionId, epoch: u64, uid: u32) {
+        let key = (id.clone(), epoch);
+        if self.last_too_far_notice.as_ref() == Some(&key) {
+            return;
+        }
+        info!(
+            uid,
+            session_id = id.as_str(),
+            refusal = "face_too_far",
+            "Presence scan saw a face too far from the screen; the session stays locked"
+        );
+        self.last_too_far_notice = Some(key);
+    }
+
     fn note_absence(&mut self, id: &SessionId, epoch: u64, absence_streak: u32) {
         if absence_streak < ABSENCE_ARM_CAPTURES {
             return;
@@ -989,7 +1085,9 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             Duration::from_millis(
                 DECISION_BUDGET_MS
                     .saturating_add(RESPONSE_WRITE_MARGIN_MS)
-                    .saturating_add(settle.wait_ms),
+                    .saturating_add(settle.wait_ms)
+                    // GitHub #686: room for the attention dwell (0 without the gate).
+                    .saturating_add(self.attention_extra_ms()),
             ),
         )
         .with_not_before(settle.not_before_ns);
@@ -1003,9 +1101,29 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
                 boot_clock: self.boot_clock_fn,
                 priority: InferencePriority::Background,
                 uid,
+                min_face_ratio: self.min_face_ratio,
             };
-            run_face_consensus(&ctx, template.embedding.as_slice(), deadline).await
+            match self.attention {
+                // Without the gate (the default) the consensus is exactly GitHub #323's.
+                None => GatedConsensusRun {
+                    run: run_face_consensus(&ctx, template.embedding.as_slice(), deadline).await,
+                    attention_refusal: None,
+                },
+                Some(gate) => {
+                    run_face_consensus_gated(
+                        &ctx,
+                        template.embedding.as_slice(),
+                        deadline,
+                        Some(gate),
+                    )
+                    .await
+                }
+            }
         };
+        if let Some(refusal) = run.attention_refusal {
+            self.note_attention_refusal(&id, entry.epoch, uid, refusal);
+        }
+        let run = run.run;
         // The template (zeroized on drop) is not needed past the consensus.
         drop(template);
         let frames_evaluated = match run {
@@ -1029,10 +1147,14 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             ConsensusRun::Decided {
                 decision: ConsensusDecision::Pending(_),
                 absence_streak,
+                too_far_captures,
                 ..
             } => {
                 // An empty room seen in usable light arms this lock period (GitHub #516).
                 self.note_absence(&id, entry.epoch, absence_streak);
+                if too_far_captures > 0 {
+                    self.note_too_far(&id, entry.epoch, uid);
+                }
                 return ScanOutcome::NoMatch;
             }
             ConsensusRun::Decided {

@@ -251,10 +251,18 @@ larger frames decimated), because `soos-remote` has no image decoder.
 | `enabled` | bool | `true` | Enabled by default (owner decision). `false` keeps the worker from starting. |
 | `scan_interval_ms` | integer (ms) | `2000` | Minimum time between the starts of two scans of one session; `1000..=60000`. `0` is refused (never "immediately" nor "disabled"). |
 | `lock_grace_ms` | integer (ms) | `3000` | Time a session must have been observed locked before any scan or unlock; `1000..=60000`. `0` is refused. |
+| `min_face_ratio` | float | `0.10` | Presence face distance gate (GitHub #685): the smallest face a presence scan accepts, as the smaller face-box side divided by the frame width. `0.0` disables the gate; any other value must be within `0.05..=0.6`. A non-finite or out-of-range value is a startup error naming the key (even with `enabled = false`). See §6 step 10. |
+| `attention` | string | `"off"` | Attention gate of presence unlock (GitHub #686): `"off"` or `"head"`, ASCII case-insensitive. `"head_and_eyes"` (eye gaze, needs a landmark model) is not supported yet and is refused like any other value; the error names the key, never the value. |
+| `attention_dwell_ms` | integer (ms) | `1000` | Continuous time the head must face the screen; `300..=3000`. |
+| `attention_max_yaw_deg` | integer (degrees) | `20` | Largest accepted absolute yaw (head turned left or right); `5..=45`. |
+| `attention_min_pitch_deg` | integer (degrees) | `-15` | Lower end of the pitch window (negative: head tilted up); `-60..=60`, lower than `attention_max_pitch_deg`. |
+| `attention_max_pitch_deg` | integer (degrees) | `30` | Upper end of the pitch window (positive: head tilted down; a camera above the screen sees a slightly lowered head); `-60..=60`. |
 
 Presence is also a **per-user opt-in** (security review 2026-11-10, DPRS-02 / GitHub #516), stored
 next to the template and not in `daemon.toml`: see §6 "Per-user opt-in". `enabled = true` only
 starts the worker; a user enrolled since that change is skipped until `soos-enroll presence on`.
+
+The attention keys are validated even when `attention = "off"`. See §6.4 for the gate.
 
 Both intervals are validated even when `enabled = false`. When `ceil(window / scan_interval)`
 exceeds `max_attempts - 5`, a startup warning says that presence scans will be throttled by the
@@ -281,6 +289,7 @@ pad_threshold = 0.85
 enabled = true
 scan_interval_ms = 2000
 lock_grace_ms = 3000
+min_face_ratio = 0.10
 
 [auth]
 # Opt in to face for sudo, su, runuser and polkit-1. The shipped default is "deny".
@@ -596,6 +605,21 @@ worker panic is logged once (`error`) and disables presence until the next daemo
    streaming for longer than the settle applies no settle. Presence only: the PAM path computes its window with `RequestDeadline::compute`
    (bound 0, nothing skipped) and keeps the instant wake (`warmup_frames` = 0); PAD rules and
    thresholds are unchanged, so any settled spoof capture still vetoes the scan.
+   **Face distance gate (GitHub #685)**: every capture of a presence scan goes through
+   `VisionPipeline::process_frame_with_min_face_ratio` with `[presence] min_face_ratio` (default
+   `0.10`, about a 64 px face on a 640 px wide capture, roughly 1.2 m from a common 60-degree laptop
+   webcam). A face whose smaller box side divided by the frame width is below it is refused after
+   detection and before PAD and the embedding (`VisionError::FaceTooFar`): an unusable capture like
+   a quality-gate rejection, never a pass, never a spoof veto, never an absence observation. A scan
+   that sees only such faces ends as `NoMatch`, which the lock screen shows as `NotRecognized` like
+   any other refusal (no new lock-screen state, so no new oracle). One value-free `info` line
+   (`refusal="face_too_far"`, session ID and UID, never a size or a ratio) is logged at most once per
+   lock period. **What it protects against**: an accidental unlock while the owner walks behind the
+   desk or sits across the room. **What it does not**: an attacker holding a photo or a screen close
+   to the lens makes a large face box and passes this gate; PAD, the consensus and the "absence
+   seen" arm remain the defences. The PAM path (typing at the lock screen or a terminal)
+   never applies the gate. Tuning: if presence stops unlocking at your normal seat, lower the value (for
+   example `0.07`) or set `0.0`, then restart `soos-daemon`; a calibration helper is future work.
 11. After an `Allow`, a fresh logind re-check of the same session ID (still bound, locked, same
    UID and same `Name`), a fresh account check, a lid re-check (a lid closed during the scan
    refuses; a read error does not) and a kill-switch re-check must pass within 1000 ms
@@ -814,6 +838,40 @@ Exclusively Only While It Streams"). Source of truth: `supervise` and `device_bu
   session running in the background. No opt-in udev rule that would remove `uaccess` is shipped
   (owner decision Q1 a): it would also break the GUI direct mode and the owner's other camera
   applications.
+
+### 6.4 Attention Gate (GitHub #686)
+
+Source of truth: `crates/policy/src/attention.rs` (`AttentionTracker`) and
+`crates/daemon/src/consensus.rs` (`run_face_consensus_gated`). ADR 2026-12-12 "Presence
+Attention Gate, Level 1 (Head Pose)".
+
+- **What it prevents.** With `[presence] attention = "head"`, presence unlock no longer opens the
+  session for an owner who only walks past the desk, looks at a phone or at another screen: the
+  head must face the screen (yaw within `±attention_max_yaw_deg`, pitch within
+  `attention_min_pitch_deg..=attention_max_pitch_deg`) for `attention_dwell_ms` without a break.
+- **How.** Every capture the presence consensus evaluates is also an attention sample: its
+  capture timestamp, whether it passed (live and matching the owner's template) and the head
+  pose estimated from the five detector keypoints (`soos_vision::estimate_head_pose`, no extra
+  model). A sample that did not pass, has no or a non-finite pose, is outside the window, is
+  not later than the previous one, or comes more than 1000 ms after the previous sample of the
+  dwell resets the dwell. The run allows only when the PAD consensus (`k = 3` consecutive
+  passing captures) and the tracker agree on the same capture. An `Allow` the gate never
+  confirmed ends as a plain non-match (`NotRecognized` on the lock screen, never a veto, no
+  back-off).
+- **Timing.** A gated scan's decision budget grows by the dwell, and so does its lock-screen
+  reveal floor (`LockStateBoard::begin_scan_with_extra_floor`) and the hold before the next
+  scan, so an early presentation-attack veto stays unobservable (GitHub #380).
+- **What it does not prevent.** Attention is an intent signal, not anti-spoofing: a photo or a
+  video of the owner facing the camera passes it. Presentation attack detection stays mandatory
+  and unchanged. The 5-point pose is coarse (a few degrees, worse at large angles and with
+  glasses), hence the margins of the default window.
+- **Scope.** Presence only: the PAM path, including a password typed at the lock screen, is
+  unchanged. Off by default. Not delivered yet: eye gaze (`head_and_eyes`, shared with the
+  blink model of #680), a per-user calibration in enrollment or `soos-gui`, and the real-use
+  measurement of false unlocks and added unlock time (`AI/VERIFICATION_MATRIX.md` PATN11).
+- **Logging.** When the gate holds back a face the PAD consensus allowed, one `info` line per
+  lock period and refusal kind names the refusal (for example `OutsideWindow`); no pose, angle,
+  score or frame is ever logged (`AttentionPose` has a redacting `Debug`).
 
 ## 7. Lock-Screen State Snapshot (GitHub #380)
 

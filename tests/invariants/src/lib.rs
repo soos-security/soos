@@ -657,6 +657,8 @@ mod tests {
             "brand-reveal",
             // GitHub #743: the intruder alarm machine (17 -> 18).
             "intruder",
+            // GitHub #680: the presence intent gesture machine (18 -> 19).
+            "intent",
         ];
 
         for crate_name in business_crates {
@@ -4389,6 +4391,11 @@ mod brand_reveal_crate_contract;
 #[cfg(all(test, unix))]
 mod remote_brand_reveal_contract;
 
+/// `soos-intent` crate rules (GitHub #680, ADR 2026-12-12, matrix DBI14-DBI15): forbid unsafe,
+/// `std` only, no I/O or logging, only the daemon may depend on it, docs page, trees, ADR.
+#[cfg(test)]
+mod intent_crate_contract;
+
 /// Intruder alarm (GitHub #743, spec AI/architect_spec_intruder_alarm.md): part 1a `ia1a`, the
 /// NixOS stable lock-screen path option (matrix ITA3).
 #[cfg(all(test, unix))]
@@ -4432,6 +4439,10 @@ mod polkit_actions_contract;
 /// `test-daemon-uid` feature is never shipped (GitHub #731; rows DPK8-DPK11).
 #[cfg(all(test, unix))]
 mod pam_daemon_peer_contract;
+/// Presence face distance gate: presence-only wiring, value-free refusal, docs and ADR
+/// (GitHub #685; rows PFD13-PFD16).
+#[cfg(test)]
+mod presence_face_distance_contract;
 /// The remote companion's configuration path is pinned in its user unit: the
 /// `soos-config-path.conf` drop-in of `install_remote.sh` and setup, unsafe paths refused,
 /// removal on uninstall, docs (GitHub #533, G204-01; rows CPP1-CPP3, CPP8; CPP4-CPP5 in
