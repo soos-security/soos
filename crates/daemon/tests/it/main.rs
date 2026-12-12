@@ -77,7 +77,6 @@ mod presence_attention_tests;
 mod presence_candid_review_tests;
 mod presence_config_tests;
 mod presence_consensus_tests;
-mod presence_display_tests;
 mod presence_face_distance_tests;
 mod presence_followups_connect_tests;
 mod presence_followups_tests;

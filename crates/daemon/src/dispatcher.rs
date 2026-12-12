@@ -2081,7 +2081,7 @@ impl ConnectionDispatcher {
                 )?;
                 return Ok(ResponseOutput {
                     encoded_response: encoded,
-                    completion_error: Some(err),
+                    completion_error: Some(err.into()),
                 });
             }
         }

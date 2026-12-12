@@ -212,13 +212,18 @@ const EXTRACTED: [Extracted; 7] = [
 ];
 
 /// The presence modules moved from `crates/daemon/src/presence` to `crates/presence-core/src` by
-/// PR 10; the daemon re-exports each one at its former path (spec rule 2).
-const PRESENCE_CORE_MODULES: [&str; 5] = ["account", "config", "display", "period", "tracker"];
+/// PR 10 and its follow-up (`switch`); the daemon re-exports each one at its former path (spec
+/// rule 2).
+const PRESENCE_CORE_MODULES: [&str; 6] = [
+    "account", "config", "display", "period", "switch", "tracker",
+];
 
 /// The presence suites moved from `crates/daemon/tests` to `crates/presence-core/tests/it` by
-/// PR 10 (spec rule 4; owner answer Q4 migrates their clock seams to `PresenceError`).
-const PRESENCE_CORE_MOVED_SUITES: [&str; 2] = [
+/// PR 10 and its follow-up (`presence_display_tests`, with `PresenceSwitch`) (spec rule 4; owner
+/// answer Q4 migrates their clock seams to `PresenceError`).
+const PRESENCE_CORE_MOVED_SUITES: [&str; 3] = [
     "presence_account_tests",
+    "presence_display_tests",
     "presence_followups_pam_conf_tests",
 ];
 
@@ -1968,8 +1973,8 @@ fn test_spl16_layout_check_catches_planted_departures() {
 #[test]
 fn test_spl17_presence_core_has_no_bus_or_runtime() {
     // PR 10 (owner answer Q4): the presence state moved; the daemon re-exports every module at
-    // its former path, and keeps the logind adapter, the worker, the kill switch and the
-    // lost-mode latch.
+    // its former path and keeps the logind adapter and the worker. The follow-up of PR 10 moved
+    // the kill switch and the lost-mode latch too (spec sections 4 and 6).
     let core_lib = strip_comments(&read("crates/presence-core/src/lib.rs"));
     let presence_mod = strip_comments(&read("crates/daemon/src/presence/mod.rs"));
     for module in PRESENCE_CORE_MODULES {
@@ -1984,11 +1989,12 @@ fn test_spl17_presence_core_has_no_bus_or_runtime() {
         );
     }
     assert!(
-        presence_mod
-            .contains("pub use soos_presence_core::{account, config, display, period, tracker};"),
+        presence_mod.contains(
+            "pub use soos_presence_core::{account, config, display, period, switch, tracker};"
+        ),
         "crates/daemon/src/presence/mod.rs re-exports the moved modules (spec rule 2)"
     );
-    for stays in ["logind", "worker", "switch"] {
+    for stays in ["logind", "worker"] {
         assert!(
             exists(&format!("crates/daemon/src/presence/{stays}.rs"))
                 && presence_mod.contains(&format!("\npub mod {stays};\n")),
@@ -1999,10 +2005,17 @@ fn test_spl17_presence_core_has_no_bus_or_runtime() {
             "{stays}.rs is not part of soos-presence-core"
         );
     }
+    let daemon_lib = strip_comments(&read("crates/daemon/src/lib.rs"));
     assert!(
-        exists("crates/daemon/src/lost_mode.rs")
-            && read("crates/daemon/src/lib.rs").contains("\npub mod lost_mode;\n"),
-        "lost_mode stays in the daemon until a follow-up of GitHub #671"
+        exists("crates/presence-core/src/lost_mode.rs")
+            && !exists("crates/daemon/src/lost_mode.rs")
+            && core_lib.contains("\npub mod lost_mode;\n"),
+        "lost_mode.rs moved from crates/daemon/src to crates/presence-core/src"
+    );
+    assert!(
+        daemon_lib.contains("\npub use soos_presence_core::lost_mode;\n")
+            && !daemon_lib.contains("pub mod lost_mode;"),
+        "crates/daemon/src/lib.rs re-exports soos_presence_core::lost_mode at its former path"
     );
 
     // The session types of the logind adapter and the worker's `SkipReason` moved; the adapter
@@ -2086,6 +2099,7 @@ fn test_spl17_presence_core_has_no_bus_or_runtime() {
     for (message, variant) in [
         ("Clock error: {0}", "Clock(String)"),
         ("Configuration error: {0}", "Config(String)"),
+        ("I/O error: {0}", "Io(#[from] std::io::Error)"),
     ] {
         assert!(
             squashed_lib.contains(&format!("#[error(\"{message}\")] {variant},")),
@@ -2100,6 +2114,7 @@ fn test_spl17_presence_core_has_no_bus_or_runtime() {
              fn from(error: soos_presence_core::PresenceError) -> Self { match error { \
              soos_presence_core::PresenceError::Clock(message) => DaemonError::Clock(message), \
              soos_presence_core::PresenceError::Config(message) => DaemonError::Config(message), \
+             soos_presence_core::PresenceError::Io(error) => DaemonError::Io(error), \
              } } }"
         ),
         "crates/daemon/src/error.rs maps each PresenceError variant to the same DaemonError variant"

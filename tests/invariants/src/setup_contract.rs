@@ -2509,7 +2509,7 @@ fn test_pfp1_presence_read_path_matches_the_daemon() {
     let known = [
         "crates/admin-cli/src/feature_switch.rs",
         "crates/daemon/src/presence/mod.rs",
-        "crates/daemon/src/presence/switch.rs",
+        "crates/presence-core/src/switch.rs",
         "crates/presence-core/src/lib.rs",
         "crates/presence-core/src/skip_reason.rs",
         "crates/daemon/src/presence/worker.rs",

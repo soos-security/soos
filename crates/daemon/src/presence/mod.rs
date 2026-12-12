@@ -7,22 +7,20 @@
 //! expiry). Every error, unknown state or timeout leaves the session locked; the locker and
 //! its PAM password path are never touched.
 //!
-//! The presence state (`config`, `display`, `period`, `tracker`, `account`, the presence
-//! constants and `PresenceError`) lives in the Tokio-free crate `soos-presence-core` (GitHub
-//! #671, PR 10 of the split) and is re-exported here at its former paths. What stays here:
+//! The presence state (`config`, `display`, `period`, `tracker`, `account`, the kill-switch
+//! flag files `switch`, the presence constants and `PresenceError`) lives in the Tokio-free
+//! crate `soos-presence-core` (GitHub #671, PR 10 of the split and its follow-up) and is
+//! re-exported here at its former paths, as is the lost-mode latch at `crate::lost_mode`. What
+//! stays here:
 //!
 //! - [`logind`]: the logind access trait and its zbus implementation (pinned system bus);
-//! - [`switch`]: the kill-switch flag files; with `crate::lost_mode` (whose `LostMode::arm`
-//!   returns `DaemonError`, stored as is by the dispatcher) it stays here until a follow-up
-//!   of GitHub #671;
 //! - [`worker`]: the presence worker (one tick = one decision).
 
 #![forbid(unsafe_code)]
 
-pub use soos_presence_core::{account, config, display, period, tracker};
+pub use soos_presence_core::{account, config, display, period, switch, tracker};
 
 pub mod logind;
-pub mod switch;
 pub mod worker;
 
 // `soos-presence-core` cannot name `soos-vision` (no ONNX Runtime in the presence core, GitHub

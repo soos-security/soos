@@ -61,11 +61,11 @@ fn item_body(src: &str, signature: &str) -> String {
 const FAIL_CLOSED_FLAG_PROBES: &[(&str, &str)] = &[
     ("crates/pam/src/config.rs", "pub fn flag_present("),
     (
-        "crates/daemon/src/presence/switch.rs",
+        "crates/presence-core/src/switch.rs",
         "pub fn is_engaged(&self) -> bool {",
     ),
     (
-        "crates/daemon/src/lost_mode.rs",
+        "crates/presence-core/src/lost_mode.rs",
         "pub fn is_engaged(&self) -> bool {",
     ),
     ("crates/admin-cli/src/gdm.rs", "fn flag_present("),
@@ -177,7 +177,7 @@ fn test_dipc04_elevation_default_is_deny() {
 /// gain write access to `/etc/soos`).
 #[test]
 fn test_pphy02_lost_mode_does_not_reference_etc_soos() {
-    let src = production("crates/daemon/src/lost_mode.rs");
+    let src = production("crates/presence-core/src/lost_mode.rs");
     // A doc comment may still explain *why* the latch avoids `/etc/soos` (backtick code
     // span, not a Rust string literal); only an actual path construction is forbidden.
     assert!(

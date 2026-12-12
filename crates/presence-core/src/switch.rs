@@ -3,12 +3,15 @@
 //! `<dir>/disabled` (the existing global PAM flag) or `<dir>/presence.disable` stops presence
 //! at the next tick and again right before any `UnlockSession`; `gdm.disable` and the other
 //! per-service PAM flags do not.
+//!
+//! Moved verbatim from `crates/daemon/src/presence/switch.rs` (GitHub #671, follow-up of PR 10
+//! of the split); `soos-daemon` re-exports it as `soos_daemon::presence::switch`.
 
 use std::io::ErrorKind;
 use std::path::PathBuf;
 
-use super::{GLOBAL_DISABLE_FLAG, PRESENCE_DISABLE_FLAG};
 use crate::lost_mode::LostMode;
+use crate::{GLOBAL_DISABLE_FLAG, PRESENCE_DISABLE_FLAG};
 
 /// Kill-switch flag files of one directory.
 #[derive(Debug, Clone)]

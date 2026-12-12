@@ -16,11 +16,11 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use soos_daemon::presence::display::{
+use soos_presence_core::display::{
     classify_connectors, DisplayProbe, DisplayState, SysfsDisplayProbe,
 };
-use soos_daemon::presence::switch::PresenceSwitch;
-use soos_daemon::presence::{
+use soos_presence_core::switch::PresenceSwitch;
+use soos_presence_core::{
     GLOBAL_DISABLE_FLAG, MAX_DRM_CONNECTORS, MAX_SYSFS_ATTR_BYTES, PRESENCE_DISABLE_FLAG,
 };
 

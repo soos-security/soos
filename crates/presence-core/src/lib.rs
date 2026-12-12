@@ -10,6 +10,8 @@
 //! - [`period`]: the per-lock-period cap and summary of non-unlocking scans (GitHub #515);
 //! - [`tracker`]: the pure lock-period tracker and candidate selection;
 //! - [`account`]: the account guard (`pam_faillock` tally and `/etc/shadow` expiry);
+//! - [`switch`]: the presence kill-switch flag files;
+//! - [`lost_mode`]: the runtime lost-mode latch and its authorization rule (GitHub #570);
 //! - [`session_state`]: the logind session ID and snapshot types;
 //! - [`skip_reason`]: why a worker tick ended without a scan;
 //! - [`clock`]: the POSIX clock reading of the account guard;
@@ -29,13 +31,15 @@ pub mod account;
 pub mod clock;
 pub mod config;
 pub mod display;
+pub mod lost_mode;
 pub mod period;
 pub mod session_state;
 pub mod skip_reason;
+pub mod switch;
 pub mod tracker;
 
-/// Error of the presence state: a configuration bound or a clock reading (GitHub #671, owner
-/// answer Q4).
+/// Error of the presence state: a configuration bound, a clock reading or the I/O of the
+/// lost-mode latch (GitHub #671, owner answer Q4).
 ///
 /// The variants and messages are those of the `DaemonError` variants they replace;
 /// `soos-daemon` maps each one to that variant (`From<PresenceError> for DaemonError`), so the
@@ -49,6 +53,10 @@ pub enum PresenceError {
     /// Configuration file parsing or loading error.
     #[error("Configuration error: {0}")]
     Config(String),
+
+    /// Underlying I/O error (the lost-mode latch, [`lost_mode::LostMode::arm`]).
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
 }
 
 /// Tick period of the worker (one logind snapshot per tick).
