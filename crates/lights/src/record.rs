@@ -1,14 +1,21 @@
 //! Snapshot and restore record (spec §3.5): identity hashes, the 0600 atomic record in
 //! `$XDG_RUNTIME_DIR`, the matcher (full identity, then the location-free `id_stable` when
 //! unique), and the replay rule (age, port, protocol).
-//!
-//! Phase 2 (TDD Red) skeleton.
 
-use std::path::Path;
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
-use crate::sdk::codec::{CodecError, Controller};
+use crate::sdk::codec::{
+    encode_mode_record, CodecError, Controller, MAX_COLORS, MAX_CONTROLLERS, MAX_LEDS,
+    MAX_STRING_BYTES,
+};
 
 /// The record file name in the runtime directory.
 pub const RECORD_FILE_NAME: &str = "soos-lights-restore.json";
@@ -82,44 +89,126 @@ pub enum RecordError {
     Io,
 }
 
+/// The longest mode record: the longest name, twelve 32-bit fields, the colour count and the
+/// most colours (bounds the hex `mode` field before decoding).
+const MAX_MODE_RECORD_BYTES: usize = 2 + MAX_STRING_BYTES + 12 * 4 + 2 + 4 * MAX_COLORS;
+
 /// Lowercase hex.
 #[must_use]
-pub fn to_hex(_bytes: &[u8]) -> String {
-    String::new()
+pub fn to_hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+    for b in bytes {
+        for nibble in [b >> 4, b & 0x0F] {
+            if let Some(d) = DIGITS.get(usize::from(nibble)) {
+                out.push(char::from(*d));
+            }
+        }
+    }
+    out
+}
+
+fn nibble(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => c.checked_sub(b'0'),
+        b'a'..=b'f' => c.checked_sub(b'a').and_then(|v| v.checked_add(10)),
+        _ => None,
+    }
 }
 
 /// Parses lowercase hex; `None` on an odd length or a non-hex character.
 #[must_use]
-pub fn from_hex(_text: &str) -> Option<Vec<u8>> {
-    None
+pub fn from_hex(text: &str) -> Option<Vec<u8>> {
+    let bytes = text.as_bytes();
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks_exact(2) {
+        let (hi, lo) = (pair.first()?, pair.get(1)?);
+        out.push(nibble(*hi)?.checked_mul(16)?.checked_add(nibble(*lo)?)?);
+    }
+    Some(out)
+}
+
+fn sha256_hex(parts: &[&[u8]]) -> String {
+    let mut h = Sha256::new();
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            h.update([0u8]);
+        }
+        h.update(part);
+    }
+    to_hex(&h.finalize())
 }
 
 /// The full identity hash of a device.
 #[must_use]
-pub fn identity_hash(_controller: &Controller) -> String {
-    String::new()
+pub fn identity_hash(controller: &Controller) -> String {
+    sha256_hex(&[
+        &controller.name,
+        &controller.vendor,
+        &controller.location,
+        &controller.serial,
+    ])
 }
 
 /// The location-free identity hash of a device (`id_stable`, also the `lights.toml` key).
 #[must_use]
-pub fn stable_hash(_controller: &Controller) -> String {
-    String::new()
+pub fn stable_hash(controller: &Controller) -> String {
+    sha256_hex(&[&controller.name, &controller.vendor, &controller.serial])
 }
 
 /// The snapshot of a device: identities, the active mode index and record, the colours.
 ///
 /// # Errors
 /// A [`CodecError`] when the active mode cannot be encoded.
-pub fn snapshot(_controller: &Controller, _protocol: u32) -> Result<RecordDevice, CodecError> {
-    Err(CodecError::Truncated)
+pub fn snapshot(controller: &Controller, protocol: u32) -> Result<RecordDevice, CodecError> {
+    let mode = controller
+        .modes
+        .get(controller.active_mode)
+        .ok_or(CodecError::BadActiveMode)?;
+    if controller.colors.len() > MAX_LEDS {
+        return Err(CodecError::Bound);
+    }
+    Ok(RecordDevice {
+        id: identity_hash(controller),
+        id_stable: stable_hash(controller),
+        mode_index: u32::try_from(controller.active_mode).map_err(|_| CodecError::BadActiveMode)?,
+        mode: to_hex(&encode_mode_record(mode, protocol)?),
+        colors: controller.colors.clone(),
+    })
+}
+
+fn is_hash(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The bounds of a record (shared by the encoder and the parser).
+fn check_bounds(record: &RestoreRecord) -> Result<(), RecordError> {
+    let max = usize::try_from(MAX_CONTROLLERS).unwrap_or(usize::MAX);
+    if record.devices.len() > max {
+        return Err(RecordError::Bound);
+    }
+    for d in &record.devices {
+        if d.colors.len() > MAX_LEDS || d.mode.len() > MAX_MODE_RECORD_BYTES.saturating_mul(2) {
+            return Err(RecordError::Bound);
+        }
+    }
+    Ok(())
 }
 
 /// Serializes a record (bounded).
 ///
 /// # Errors
 /// [`RecordError::Bound`], [`RecordError::Malformed`].
-pub fn encode_record(_record: &RestoreRecord) -> Result<Vec<u8>, RecordError> {
-    Err(RecordError::Io)
+pub fn encode_record(record: &RestoreRecord) -> Result<Vec<u8>, RecordError> {
+    check_bounds(record)?;
+    let bytes = serde_json::to_vec(record).map_err(|_| RecordError::Malformed)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_RECORD_BYTES {
+        return Err(RecordError::Bound);
+    }
+    Ok(bytes)
 }
 
 /// Parses and bounds a record: at most [`MAX_RECORD_BYTES`], `v == 1`, at most
@@ -127,8 +216,62 @@ pub fn encode_record(_record: &RestoreRecord) -> Result<Vec<u8>, RecordError> {
 ///
 /// # Errors
 /// [`RecordError::TooLarge`], [`RecordError::Malformed`], [`RecordError::Bound`].
-pub fn parse_record(_bytes: &[u8]) -> Result<RestoreRecord, RecordError> {
+pub fn parse_record(bytes: &[u8]) -> Result<RestoreRecord, RecordError> {
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_RECORD_BYTES {
+        return Err(RecordError::TooLarge);
+    }
+    let record: RestoreRecord =
+        serde_json::from_slice(bytes).map_err(|_| RecordError::Malformed)?;
+    if record.v != RECORD_VERSION {
+        return Err(RecordError::Malformed);
+    }
+    check_bounds(&record)?;
+    for d in &record.devices {
+        if !is_hash(&d.id) || !is_hash(&d.id_stable) || from_hex(&d.mode).is_none() {
+            return Err(RecordError::Malformed);
+        }
+    }
+    Ok(record)
+}
+
+/// A per-process counter that makes every temp name unique (auditor constraint C23).
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Creates a fresh temp file `.{name}.{pid}.{nanos}.{n}.tmp`, mode 0600, never following a
+/// link.
+fn create_temp(dir: &Path) -> Result<(File, PathBuf), RecordError> {
+    let pid = std::process::id();
+    for _ in 0..3 {
+        let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let tmp = dir.join(format!(".{RECORD_FILE_NAME}.{pid}.{nanos}.{n}.tmp"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&tmp)
+        {
+            Ok(file) => return Ok((file, tmp)),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(_) => return Err(RecordError::Io),
+        }
+    }
     Err(RecordError::Io)
+}
+
+/// Checks that `dir` is a directory (not a link) owned by `uid` with `mode & 0o077 == 0`.
+///
+/// # Errors
+/// [`RecordError::UnsafeDir`].
+pub fn check_private_dir(dir: &Path, uid: u32) -> Result<(), RecordError> {
+    let meta = fs::symlink_metadata(dir).map_err(|_| RecordError::UnsafeDir)?;
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        return Err(RecordError::UnsafeDir);
+    }
+    Ok(())
 }
 
 /// Writes `dir/RECORD_FILE_NAME` atomically (directory checked, temp `O_EXCL | O_NOFOLLOW`
@@ -136,7 +279,19 @@ pub fn parse_record(_bytes: &[u8]) -> Result<RestoreRecord, RecordError> {
 ///
 /// # Errors
 /// [`RecordError::UnsafeDir`], [`RecordError::Io`], [`RecordError::Bound`].
-pub fn write_record(_dir: &Path, _uid: u32, _record: &RestoreRecord) -> Result<(), RecordError> {
+pub fn write_record(dir: &Path, uid: u32, record: &RestoreRecord) -> Result<(), RecordError> {
+    let bytes = encode_record(record)?;
+    check_private_dir(dir, uid)?;
+    let (mut file, tmp) = create_temp(dir)?;
+    let written = file
+        .write_all(&bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&tmp, dir.join(RECORD_FILE_NAME)));
+    drop(file);
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+        return Err(RecordError::Io);
+    }
     Ok(())
 }
 
@@ -145,24 +300,73 @@ pub fn write_record(_dir: &Path, _uid: u32, _record: &RestoreRecord) -> Result<(
 ///
 /// # Errors
 /// Every [`RecordError`] but `UnsafeDir`.
-pub fn read_record(_dir: &Path, _uid: u32) -> Result<Option<RestoreRecord>, RecordError> {
-    Ok(None)
+pub fn read_record(dir: &Path, uid: u32) -> Result<Option<RestoreRecord>, RecordError> {
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(dir.join(RECORD_FILE_NAME))
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENXIO)) => {
+            return Err(RecordError::NotRegular)
+        }
+        Err(_) => return Err(RecordError::Io),
+    };
+    let meta = file.metadata().map_err(|_| RecordError::Io)?;
+    if !meta.file_type().is_file() {
+        return Err(RecordError::NotRegular);
+    }
+    if meta.uid() != uid {
+        return Err(RecordError::WrongOwner);
+    }
+    if meta.mode() & 0o077 != 0 {
+        return Err(RecordError::InsecureMode);
+    }
+    if meta.len() > MAX_RECORD_BYTES {
+        return Err(RecordError::TooLarge);
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_RECORD_BYTES.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|_| RecordError::Io)?;
+    parse_record(&buf).map(Some)
 }
 
 /// Removes the record; a missing record is not an error.
 ///
 /// # Errors
 /// [`RecordError::Io`].
-pub fn delete_record(_dir: &Path) -> Result<(), RecordError> {
-    Ok(())
+pub fn delete_record(dir: &Path) -> Result<(), RecordError> {
+    match fs::remove_file(dir.join(RECORD_FILE_NAME)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(RecordError::Io),
+    }
 }
 
 /// Matches record devices to current devices: `(record position, device index)` pairs. Full
 /// identity first; else `id_stable` only when unique among both the current devices and the
 /// record; an index is never an identity.
 #[must_use]
-pub fn match_record(_record: &[RecordDevice], _current: &[(u32, Controller)]) -> Vec<(usize, u32)> {
-    Vec::new()
+pub fn match_record(record: &[RecordDevice], current: &[(u32, Controller)]) -> Vec<(usize, u32)> {
+    let hashes: Vec<(u32, String, String)> = current
+        .iter()
+        .map(|(i, c)| (*i, identity_hash(c), stable_hash(c)))
+        .collect();
+    let mut out = Vec::new();
+    for (pos, d) in record.iter().enumerate() {
+        if let Some((index, _, _)) = hashes.iter().find(|(_, id, _)| *id == d.id) {
+            out.push((pos, *index));
+            continue;
+        }
+        let in_record = record.iter().filter(|r| r.id_stable == d.id_stable).count();
+        let mut in_current = hashes.iter().filter(|(_, _, s)| *s == d.id_stable);
+        if let (1, Some((index, _, _)), None) = (in_record, in_current.next(), in_current.next()) {
+            out.push((pos, *index));
+        }
+    }
+    out
 }
 
 /// Whether a record may be replayed now.
@@ -176,13 +380,24 @@ pub enum ReplayDecision {
     Drop,
 }
 
-/// The replay rule.
+/// The replay rule: older than [`RESTORE_MAX_AGE_S`], or dated more than that in the future
+/// (forged or a clock jump; auditor constraint C25), is `Drop`; another port or protocol is
+/// `Keep`; else `Replay`.
 #[must_use]
 pub fn replay_decision(
-    _record: &RestoreRecord,
-    _now_unix_ms: u64,
-    _port: u16,
-    _protocol: u32,
+    record: &RestoreRecord,
+    now_unix_ms: u64,
+    port: u16,
+    protocol: u32,
 ) -> ReplayDecision {
-    ReplayDecision::Keep
+    let max_age_ms = RESTORE_MAX_AGE_S.saturating_mul(1000);
+    let too_old = now_unix_ms > record.written_unix_ms.saturating_add(max_age_ms);
+    let future = record.written_unix_ms > now_unix_ms.saturating_add(max_age_ms);
+    if too_old || future {
+        return ReplayDecision::Drop;
+    }
+    if record.port != port || record.protocol != protocol {
+        return ReplayDecision::Keep;
+    }
+    ReplayDecision::Replay
 }

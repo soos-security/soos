@@ -13,6 +13,7 @@ pub mod cli;
 pub mod driver;
 pub mod lifecycle;
 pub mod overrides;
+mod probe;
 pub mod record;
 pub mod sdk;
 

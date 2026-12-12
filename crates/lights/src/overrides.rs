@@ -1,13 +1,17 @@
 //! The optional per-device override file `$XDG_CONFIG_HOME/soos/lights.toml` (spec §3.4,
 //! Revision 9 and 10): `[devices]` keyed by the location-free `id_stable` hash, values
 //! `strobe`, `pulse` or `steady`; read once at startup; any refusal is exit 78.
-//!
-//! Phase 2 (TDD Red) skeleton.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Read};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
 
 use crate::driver::Pattern;
+use crate::sdk::codec::MAX_CONTROLLERS;
 
 /// The file name under `$XDG_CONFIG_HOME/soos/`.
 pub const OVERRIDES_FILE_NAME: &str = "lights.toml";
@@ -61,8 +65,20 @@ impl OverrideError {
     /// Always [`EXIT_CONFIG`].
     #[must_use]
     pub fn exit_code(&self) -> i32 {
-        0
+        EXIT_CONFIG
     }
+}
+
+/// The file layout: only `[devices]` (unknown top-level keys are refused).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OverridesFile {
+    #[serde(default)]
+    devices: BTreeMap<String, String>,
+}
+
+fn is_key(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Parses the file content.
@@ -70,8 +86,26 @@ impl OverrideError {
 /// # Errors
 /// [`OverrideError::Malformed`], [`OverrideError::BadKey`], [`OverrideError::BadValue`],
 /// [`OverrideError::TooMany`].
-pub fn parse_overrides(_bytes: &[u8]) -> Result<Overrides, OverrideError> {
-    Ok(Overrides::default())
+pub fn parse_overrides(bytes: &[u8]) -> Result<Overrides, OverrideError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| OverrideError::Malformed)?;
+    let file: OverridesFile = toml::from_str(text).map_err(|_| OverrideError::Malformed)?;
+    if file.devices.len() > usize::try_from(MAX_CONTROLLERS).unwrap_or(usize::MAX) {
+        return Err(OverrideError::TooMany);
+    }
+    let mut devices = BTreeMap::new();
+    for (key, value) in file.devices {
+        if !is_key(&key) {
+            return Err(OverrideError::BadKey);
+        }
+        let pattern = match value.as_str() {
+            "strobe" => Pattern::Strobe,
+            "pulse" => Pattern::Pulse,
+            "steady" => Pattern::Steady,
+            _ => return Err(OverrideError::BadValue),
+        };
+        devices.insert(key, pattern);
+    }
+    Ok(Overrides { devices })
 }
 
 /// Reads the file: `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`, fstat (regular, owned by `uid`,
@@ -79,8 +113,50 @@ pub fn parse_overrides(_bytes: &[u8]) -> Result<Overrides, OverrideError> {
 ///
 /// # Errors
 /// Every [`OverrideError`].
-pub fn read_overrides(_path: &Path, _uid: u32) -> Result<Overrides, OverrideError> {
-    Ok(Overrides::default())
+pub fn read_overrides(path: &Path, uid: u32) -> Result<Overrides, OverrideError> {
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Overrides::default()),
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENXIO)) => {
+            return Err(OverrideError::NotRegular)
+        }
+        Err(_) => return Err(OverrideError::Io),
+    };
+    let meta = file.metadata().map_err(|_| OverrideError::Io)?;
+    if !meta.file_type().is_file() {
+        return Err(OverrideError::NotRegular);
+    }
+    if meta.uid() != uid {
+        return Err(OverrideError::WrongOwner);
+    }
+    if meta.mode() & 0o022 != 0 {
+        return Err(OverrideError::InsecureMode);
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_OVERRIDES_BYTES.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|_| OverrideError::Io)?;
+    if u64::try_from(buf.len()).unwrap_or(u64::MAX) > MAX_OVERRIDES_BYTES {
+        return Err(OverrideError::TooLarge);
+    }
+    parse_overrides(&buf)
+}
+
+/// The path of the override file (auditor constraint C29): `$XDG_CONFIG_HOME/soos/lights.toml`
+/// when `XDG_CONFIG_HOME` is absolute (a relative value is ignored, as the XDG specification
+/// requires), else `$HOME/.config/soos/lights.toml`; `None` when neither applies.
+#[must_use]
+pub fn overrides_path(xdg_config_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+    if let Some(base) = xdg_config_home.map(Path::new).filter(|p| p.is_absolute()) {
+        return Some(base.join("soos").join(OVERRIDES_FILE_NAME));
+    }
+    home.map(Path::new)
+        .filter(|p| p.is_absolute())
+        .map(|h| h.join(".config").join("soos").join(OVERRIDES_FILE_NAME))
 }
 
 /// The overrides that apply to the connected devices.
@@ -95,6 +171,22 @@ pub struct Resolution {
 /// Applies the overrides by `id_stable`: an entry applies only when its hash is unique among
 /// `stable_ids`; a hash that matches no device is ignored silently.
 #[must_use]
-pub fn resolve_overrides(_overrides: &Overrides, _stable_ids: &[String]) -> Resolution {
-    Resolution::default()
+pub fn resolve_overrides(overrides: &Overrides, stable_ids: &[String]) -> Resolution {
+    let mut ambiguous = false;
+    let patterns = stable_ids
+        .iter()
+        .map(|id| {
+            let pattern = overrides.devices.get(id).copied()?;
+            if stable_ids.iter().filter(|other| *other == id).count() == 1 {
+                Some(pattern)
+            } else {
+                ambiguous = true;
+                None
+            }
+        })
+        .collect();
+    Resolution {
+        patterns,
+        ambiguous,
+    }
 }
