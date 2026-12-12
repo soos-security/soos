@@ -1,11 +1,13 @@
 //! One-command setup, PR A of the owner decisions of 2026-10-23 (GitHub #362; spec
 //! `AI/architect_spec_one_command_setup.md` §5, §6, §19; ADR 2026-10-23 "One Command Without
-//! Manual Steps", part 1; rows SDP1-SDP26): the preflight dependency matrix (`companion` and
-//! `android` package groups, the scoped `REQUIRED_TOOLS` table and its static coverage check, so
-//! that no command is discovered missing in the middle of a run), the backup of a `remote.toml`
-//! that setup did not write (`remote.toml.bak-<UTC>`, then setup continues), the managed grammar
-//! that keeps a trailing `[android]` table, and the follow-ups of the review of PR #473 (the
-//! push sender `--prefix` drop-in).
+//! Manual Steps", part 1; rows SDP1-SDP26): the preflight dependency matrix (the `companion`
+//! package group, the scoped `REQUIRED_TOOLS` table and its static coverage check, so that no
+//! command is discovered missing in the middle of a run), the backup of a `remote.toml` that
+//! setup did not write (`remote.toml.bak-<UTC>`, then setup continues), and the follow-ups of
+//! the review of PR #473 (the push sender `--prefix` drop-in). The `android` package group and
+//! the `[android]` table handling were removed by PR 4 of GitHub #735 (ADR 2026-12-11 "Android
+//! App as a Trusted Web Activity Shell With a One-QR Install", item 10): SDP1, SDP2, SDP4, SDP5
+//! and SDP15-SDP18, SDP22-SDP24 were migrated with it.
 //!
 //! The behavioral contracts run the real `scripts/setup.sh` without root against a fake root and
 //! a fake HOME (harness cloned from `setup_user_phase_contract.rs`, which stays untouched apart
@@ -43,7 +45,6 @@ const USER_LOGIN: &str = "me@example.com";
 const REMOTE_MARKER: &str =
     "# Managed by scripts/setup.sh (soos-setup): re-running setup rewrites this file.";
 const FP_A: &str = "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99";
-const FP_B: &str = "01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF";
 /// A value of a key setup does not manage: it must never be printed.
 const SENTINEL: &str = "mailto:sentinel-7f3a@example.org";
 /// The fixed UTC stamp of the `date` stub (`STUB_DATE_FIXED=1`).
@@ -61,8 +62,8 @@ const BOOL_KEYS: [&str; 8] = [
     "ring",
 ];
 
-/// The scopes of `REQUIRED_TOOLS` (spec R1-4, R2-5).
-const SCOPES: [&str; 10] = [
+/// The scopes of `REQUIRED_TOOLS` (spec R1-4, R2-5; `android` removed by GitHub #735 PR 4).
+const SCOPES: [&str; 9] = [
     "base",
     "family:debian",
     "family:fedora",
@@ -72,7 +73,6 @@ const SCOPES: [&str; 10] = [
     "toolchain",
     "optional",
     "companion",
-    "android",
 ];
 
 fn workspace_root() -> PathBuf {
@@ -154,11 +154,11 @@ fn required_tools() -> BTreeMap<String, String> {
 // SDP-S: static contracts
 // ---------------------------------------------------------------------------
 
-/// SDP1 (SDP-S1): `check_build_deps.sh --print-packages companion|android` prints the §5.1 lists
-/// for every family (Fedora's JDK is decided in PR C, see the ADR), the existing groups are
-/// unchanged, and an unknown group still exits 2.
+/// SDP1 (SDP-S1): `check_build_deps.sh --print-packages companion` prints the §5.1 lists for
+/// every family, the existing groups are unchanged, and an unknown group (the removed `android`
+/// group included, GitHub #735 PR 4) still exits 2.
 #[test]
-fn test_sdp1_companion_and_android_groups() {
+fn test_sdp1_companion_group_and_no_android_group() {
     for (distro, group, expected) in [
         (
             "debian",
@@ -167,13 +167,6 @@ fn test_sdp1_companion_and_android_groups() {
         ),
         ("fedora", "companion", "jq bind-utils curl ca-certificates"),
         ("arch", "companion", "jq bind curl ca-certificates"),
-        (
-            "debian",
-            "android",
-            "openjdk-17-jdk-headless unzip android-sdk-platform-tools-common",
-        ),
-        ("fedora", "android", "unzip android-tools"),
-        ("arch", "android", "jdk17-openjdk unzip android-udev"),
         (
             "debian",
             "build",
@@ -198,16 +191,15 @@ fn test_sdp1_companion_and_android_groups() {
             "{distro}/{group}"
         );
     }
-    let out = print_packages("arch", "tailscale-nope");
-    assert_eq!(out.status.code(), Some(2), "unknown group exits 2");
+    for group in ["tailscale-nope", "android"] {
+        let out = print_packages("arch", group);
+        assert_eq!(out.status.code(), Some(2), "unknown group {group} exits 2");
+    }
     let deps = read_repo(DEPS);
     for name in [
         "DEBIAN_COMPANION=(",
         "FEDORA_COMPANION=(",
         "ARCH_COMPANION=(",
-        "DEBIAN_ANDROID=(",
-        "FEDORA_ANDROID=(",
-        "ARCH_ANDROID=(",
     ] {
         assert!(
             deps.contains(name),
@@ -215,12 +207,16 @@ fn test_sdp1_companion_and_android_groups() {
         );
     }
     assert!(
-        deps.contains("<build|gui|models|companion|android>"),
-        "the usage names the new groups"
+        !deps.contains("_ANDROID=("),
+        "check_build_deps.sh declares no android group"
+    );
+    assert!(
+        deps.contains("<build|gui|models|companion>"),
+        "the usage names the groups"
     );
 }
 
-/// Every package token of the `_COMPANION` and `_ANDROID` arrays.
+/// Every package token of the `_COMPANION` arrays.
 fn new_group_tokens() -> Vec<String> {
     let deps = read_repo(DEPS);
     let mut tokens = Vec::new();
@@ -229,7 +225,7 @@ fn new_group_tokens() -> Vec<String> {
         let Some((name, rest)) = line.split_once("=(") else {
             continue;
         };
-        if !(name.ends_with("_COMPANION") || name.ends_with("_ANDROID")) {
+        if !name.ends_with("_COMPANION") {
             continue;
         }
         for token in rest.trim_end_matches(')').split_whitespace() {
@@ -239,19 +235,15 @@ fn new_group_tokens() -> Vec<String> {
     tokens
 }
 
-/// SDP2 (SDP-S2, R1-5): no package token of the `_COMPANION`/`_ANDROID` arrays appears in the
+/// SDP2 (SDP-S2, R1-5): no package token of the `_COMPANION` arrays appears in the
 /// setup scripts, except as a `REQUIRED_TOOLS` key (`[curl]=`) or as a command word that is
 /// itself a `REQUIRED_TOOLS` key.
 #[test]
 fn test_sdp2_new_package_names_only_in_check_build_deps() {
     let tokens = new_group_tokens();
-    assert!(tokens.len() >= 18, "parsed too few tokens: {tokens:?}");
+    assert!(tokens.len() >= 12, "parsed too few tokens: {tokens:?}");
     let tools = required_tools();
-    for rel in [
-        SETUP,
-        "scripts/setup_exposure.sh",
-        "scripts/setup_android.sh",
-    ] {
+    for rel in [SETUP, "scripts/setup_exposure.sh"] {
         if !workspace_root().join(rel).exists() {
             continue;
         }
@@ -515,11 +507,7 @@ fn test_sdp3_every_external_command_has_a_required_tools_entry() {
     }
     let tools = required_tools();
     let keys: BTreeSet<String> = tools.keys().cloned().collect();
-    for rel in [
-        SETUP,
-        "scripts/setup_exposure.sh",
-        "scripts/setup_android.sh",
-    ] {
+    for rel in [SETUP, "scripts/setup_exposure.sh"] {
         if !workspace_root().join(rel).exists() {
             continue;
         }
@@ -553,8 +541,6 @@ fn test_sdp4_required_tools_table_is_scoped() {
         ("jq", "companion"),
         ("dig", "companion"),
         ("curl", "companion"),
-        ("java", "android"),
-        ("unzip", "android"),
         ("pacman", "family:arch"),
         ("apt-get", "family:debian"),
         ("dpkg-query", "family:debian"),
@@ -573,6 +559,12 @@ fn test_sdp4_required_tools_table_is_scoped() {
             tools.get(tool).map(String::as_str),
             Some(scope),
             "REQUIRED_TOOLS[{tool}]"
+        );
+    }
+    for removed in ["java", "unzip"] {
+        assert!(
+            !tools.contains_key(removed),
+            "{removed}: the android scope is gone (GitHub #735 PR 4)"
         );
     }
     // SCN3 forbids the word `tailscale` in any variable of setup.sh, the table included: the
@@ -597,24 +589,18 @@ fn test_sdp5_constants() {
     for constant in [
         "readonly REMOTE_BACKUP_PREFIX=\"remote.toml.bak-\"",
         "readonly MAX_BACKUP_SUFFIX=9",
-        "readonly ANDROID_PACKAGE=\"org.soos.remote\"",
-        "readonly MAX_ANDROID_CERT_FINGERPRINTS=2",
     ] {
         assert!(
             text.lines().any(|l| l.trim() == constant),
             "setup.sh must declare `{constant}`"
         );
     }
-    let gradle = read_repo("android/app/build.gradle.kts");
-    assert!(
-        gradle.contains("applicationId = \"org.soos.remote\""),
-        "ANDROID_PACKAGE equals the applicationId"
-    );
-    let remote = read_repo("crates/remote/src/lib.rs");
-    assert!(
-        remote.contains("pub const MAX_ANDROID_CERT_FINGERPRINTS: usize = 2;"),
-        "MAX_ANDROID_CERT_FINGERPRINTS equals soos-remote's bound"
-    );
+    for removed in ["ANDROID_PACKAGE", "MAX_ANDROID_CERT_FINGERPRINTS"] {
+        assert!(
+            !text.contains(removed),
+            "setup.sh no longer declares {removed} (GitHub #735 PR 4)"
+        );
+    }
     // The backup is created exclusively (noclobber, O_EXCL) under umask 077, never through a
     // link, and compared byte for byte before the managed file replaces it.
     let code = code_of(SETUP);
@@ -838,8 +824,8 @@ mkdir -p "${dir}"
 touch "${dir}/${STUB_UID}.cbor.enc"
 "#;
 
-/// Fake `soos-remote`: validates the prerequisites the real service enforces (exit 78),
-/// including `[android]` needing `allow_funnel = true`; `STUB_REMOTE_RC` forces a status.
+/// Fake `soos-remote`: validates the prerequisites the real service enforces (exit 78; an
+/// `[android]` table needs no Funnel since ADR 2026-12-11); `STUB_REMOTE_RC` forces a status.
 const FAKE_SOOS_REMOTE: &str = r#"
 cfg=""
 [[ "${1:-}" == "--config" ]] && cfg="${2:-}"
@@ -856,7 +842,6 @@ if has 'camera_view_funnel = true'; then
     has 'camera_view = true' || exit 78
     has 'allow_funnel = true' || exit 78
 fi
-if has '[android]'; then has 'allow_funnel = true' || exit 78; fi
 echo "No passkey registered."
 "#;
 
@@ -1273,9 +1258,8 @@ fn has_line(lines: &[String], needles: &[&str]) -> bool {
     lines.iter().any(|l| needles.iter().all(|n| l.contains(n)))
 }
 
-/// The managed `remote.toml` for this login and these booleans, with an optional `[android]`
-/// block (the fingerprints in order).
-fn managed(login: &str, values: [bool; 8], android: &[&str]) -> String {
+/// The managed `remote.toml` for this login and these booleans (setup never renders a table).
+fn managed(login: &str, values: [bool; 8]) -> String {
     let mut s = String::new();
     s.push_str(REMOTE_MARKER);
     s.push('\n');
@@ -1288,22 +1272,7 @@ fn managed(login: &str, values: [bool; 8], android: &[&str]) -> String {
     for (key, value) in BOOL_KEYS.iter().zip(values) {
         s.push_str(&format!("{key} = {value}\n"));
     }
-    if !android.is_empty() {
-        let list: Vec<String> = android.iter().map(|f| format!("\"{f}\"")).collect();
-        s.push_str(&format!(
-            "\n[android]\npackage = \"org.soos.remote\"\nsha256_cert_fingerprints = [{}]\n",
-            list.join(", ")
-        ));
-    }
     s
-}
-
-fn android_block(fps: &[&str]) -> String {
-    let list: Vec<String> = fps.iter().map(|f| format!("\"{f}\"")).collect();
-    format!(
-        "\n[android]\npackage = \"org.soos.remote\"\nsha256_cert_fingerprints = [{}]\n",
-        list.join(", ")
-    )
 }
 
 /// True when `name` is `remote.toml.bak-<YYYYmmddTHHMMSSZ>` (optionally `-<1..9>`).
@@ -1456,11 +1425,7 @@ fn test_sdp9_user_file_backed_up_and_replaced() {
     assert_eq!(mode_of(&backups[0]), 0o600);
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(
-            LOGIN,
-            [false, false, true, true, true, true, false, true],
-            &[]
-        )
+        managed(LOGIN, [false, false, true, true, true, true, false, true])
     );
     assert_eq!(mode_of(&h.remote_toml()), 0o600);
     assert!(
@@ -1508,8 +1473,7 @@ fn test_sdp10_identity_from_the_user_file_else_kept() {
         fs::read_to_string(h.remote_toml()).unwrap(),
         managed(
             USER_LOGIN,
-            [true, false, true, true, true, true, false, true],
-            &[]
+            [true, false, true, true, true, true, false, true]
         )
     );
     assert_eq!(h.backups().len(), 1);
@@ -1702,7 +1666,7 @@ fn test_sdp14_tolerant_fail_safe_booleans_of_a_user_file() {
         assert_eq!(code(&out), 0, "{tag}: {}", text(&out));
         assert_eq!(
             fs::read_to_string(h.remote_toml()).unwrap(),
-            managed(LOGIN, expected, &[]),
+            managed(LOGIN, expected),
             "{tag}"
         );
         let t = text(&out);
@@ -1718,179 +1682,149 @@ fn test_sdp14_tolerant_fail_safe_booleans_of_a_user_file() {
 }
 
 // ---------------------------------------------------------------------------
-// SDP-B: the [android] table (§6.3, R1-9, R2-11)
+// SDP-B: the [android] table is never rendered nor carried over (GitHub #735 PR 4)
 // ---------------------------------------------------------------------------
+// Migrated by PR 4 of GitHub #735 (ADR 2026-12-11 "Android App as a Trusted Web Activity Shell
+// With a One-QR Install", item 10, owner-approved in item 6 and spec §4): `[android]` is now an
+// optional override of the built-in app that needs no Funnel, and setup never renders it. The
+// former SDP15-SDP18 pinned the retired carry-over and Funnel refusal; they now pin the removal.
 
-/// SDP15 (SDP-B10): a managed file with a trailing `[android]` block stays managed: a run
-/// without `--android` changes nothing ("already done"); a malformed block (lower-case hex,
-/// three entries, a duplicate, a key after it, another package) makes the file a user file,
-/// which the identity flags back up.
+/// A trailing `[android]` table as an owner wrote it from the old native-app guide.
+fn android_block(fps: &[&str]) -> String {
+    let list: Vec<String> = fps.iter().map(|f| format!("\"{f}\"")).collect();
+    format!(
+        "\n[android]\npackage = \"org.soos.remote\"\nsha256_cert_fingerprints = [{}]\n",
+        list.join(", ")
+    )
+}
+
+/// SDP15 (migrated, GitHub #735 PR 4): a setup-managed file with a trailing `[android]` table
+/// no longer matches the managed grammar: it is backed up byte for byte and replaced by the
+/// managed file without the table, the run names `[android]` among the tables not carried over,
+/// and the next run changes nothing.
 #[test]
-fn test_sdp15_managed_grammar_keeps_a_trailing_android_block() {
+fn test_sdp15_managed_file_with_android_table_is_backed_up_without_it() {
     let h = Harness::new("b10");
     let first = h.run_companion(&[]);
     assert_eq!(code(&first), 0, "{}", text(&first));
-    for fps in [&[FP_A][..], &[FP_A, FP_B]] {
-        let content = managed(LOGIN, [true; 8], fps);
-        fs::write(h.remote_toml(), &content).unwrap();
-        let before = h.snapshot();
-        let out = h.run(&["--yes"]);
-        assert_eq!(code(&out), 0, "{}", text(&out));
-        assert_eq!(fs::read_to_string(h.remote_toml()).unwrap(), content);
-        assert!(
-            text(&out).contains("[PLAN] companion config: already done"),
-            "{}",
-            text(&out)
-        );
-        assert!(h.backups().is_empty());
-        assert_eq!(before, h.snapshot(), "nothing changed");
-    }
-
-    let lower = FP_A.to_ascii_lowercase();
-    for (tag, tail) in [
-        ("lower", android_block(&[lower.as_str()])),
-        ("three", android_block(&[FP_A, FP_B, FP_A])),
-        ("dup", android_block(&[FP_A, FP_A])),
-        (
-            "after",
-            format!("{}allow_unlock = false\n", android_block(&[FP_A])),
-        ),
-        (
-            "package",
-            android_block(&[FP_A]).replace("org.soos.remote", "org.example.other"),
-        ),
-    ] {
-        let h = Harness::new(&format!("b10{tag}"));
-        let first = h.run_companion(&[]);
-        assert_eq!(code(&first), 0, "{}", text(&first));
-        let content = format!("{}{tail}", managed(LOGIN, [true; 8], &[]));
-        fs::write(h.remote_toml(), &content).unwrap();
-        let out = h.run_companion(&[]);
-        assert_eq!(code(&out), 0, "{tag}: {}", text(&out));
-        let backups = h.backups();
-        assert_eq!(backups.len(), 1, "{tag}: the malformed file is a user file");
-        assert_eq!(fs::read_to_string(&backups[0]).unwrap(), content);
-        assert_eq!(
-            fs::read_to_string(h.remote_toml()).unwrap(),
-            managed(LOGIN, [true; 8], &[]),
-            "{tag}: a block that fails the strict grammar is not carried over"
-        );
-    }
-}
-
-/// SDP16 (SDP-B12, R1-9): a user file whose trailing `[android]` table passes the strict grammar
-/// is carried over byte-identically into the managed file.
-#[test]
-fn test_sdp16_user_android_block_carried_over() {
-    let h = Harness::new("b12");
-    h.user_file(&format!(
-        "allowed_logins = [\"{USER_LOGIN}\"]\nrp_id = \"{RP_ID}\"\nallow_funnel = true\n{}",
-        android_block(&[FP_A, FP_B])
-    ));
+    let content = format!("{}{}", managed(LOGIN, [true; 8]), android_block(&[FP_A]));
+    fs::write(h.remote_toml(), &content).unwrap();
     let out = h.run_companion(&[]);
     assert_eq!(code(&out), 0, "{}", text(&out));
+    let backups = h.backups();
+    assert_eq!(backups.len(), 1, "the file is saved");
+    assert_eq!(fs::read_to_string(&backups[0]).unwrap(), content);
     let written = fs::read_to_string(h.remote_toml()).unwrap();
-    assert_eq!(
-        written,
-        managed(
-            LOGIN,
-            [true, false, true, true, true, true, false, true],
-            &[FP_A, FP_B]
-        )
+    assert_eq!(written, managed(LOGIN, [true; 8]));
+    assert!(
+        !written.contains("[android]"),
+        "setup never renders the table"
     );
     assert!(
-        written.ends_with(&android_block(&[FP_A, FP_B])),
-        "the block is last"
+        text(&out).contains("not carried over (names only, see the backup): [android]"),
+        "{}",
+        text(&out)
     );
-    // A second run is idempotent.
+    assert!(!text(&out).contains(FP_A), "no fingerprint is printed");
+    let before = h.snapshot();
     let out = h.run(&["--yes"]);
     assert_eq!(code(&out), 0, "{}", text(&out));
-    assert_eq!(fs::read_to_string(h.remote_toml()).unwrap(), written);
     assert!(text(&out).contains("[PLAN] companion config: already done"));
-
-    // The documented hand-written block (Docs/REMOTE_COMPANION.md, trailing comments) is
-    // carried over too; the comments are not.
-    let h = Harness::new("b12doc");
-    h.user_file(&format!(
-        "allowed_logins = [\"{USER_LOGIN}\"]\nrp_id = \"{RP_ID}\"\n\n[android]   # the app\npackage = \"org.soos.remote\"\nsha256_cert_fingerprints = [\"{FP_A}\"]   # 1 or 2 entries, upper-case, 32 pairs\n"
-    ));
-    let out = h.run_companion(&[]);
-    assert_eq!(code(&out), 0, "{}", text(&out));
-    assert_eq!(
-        fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(
-            LOGIN,
-            [true, false, true, true, true, true, false, true],
-            &[FP_A]
-        )
-    );
-    assert!(!text(&out).contains("not carried over (see the backup)"));
+    assert_eq!(before, h.snapshot(), "nothing changed");
 }
 
-/// SDP17 (SDP-B13): a binding (carried over or managed) while Funnel resolves off (`--funnel
-/// off`, or the user file's explicit `allow_funnel = false`) is refused in preflight: exit 2,
-/// nothing changed, the message says the app needs Funnel.
+/// SDP16 (migrated, GitHub #735 PR 4): a user file with an `[android]` table (strict or not,
+/// with the documented trailing comments) is backed up and replaced without it; its top-level
+/// keys are read as before and the old "cannot sign in" note is gone.
 #[test]
-fn test_sdp17_android_binding_needs_funnel() {
+fn test_sdp16_user_android_table_is_not_carried_over() {
+    for (tag, table) in [
+        ("strict", android_block(&[FP_A, FP_A.replace("AA", "BB").as_str()])),
+        (
+            "doc",
+            format!("\n[android]   # the app\npackage = \"org.soos.remote\"\nsha256_cert_fingerprints = [\"{FP_A}\"]   # 1 or 2 entries\n"),
+        ),
+        (
+            "loose",
+            format!("\n[ android ]\npackage = \"org.soos.remote\"\nsha256_cert_fingerprints = [\"{}\"]\n", FP_A.to_ascii_lowercase()),
+        ),
+    ] {
+        let h = Harness::new(&format!("b12{tag}"));
+        let mine = format!(
+            "allowed_logins = [\"{USER_LOGIN}\"]\nrp_id = \"{RP_ID}\"\nallow_funnel = true\n{table}"
+        );
+        h.user_file(&mine);
+        let out = h.run_companion(&[]);
+        assert_eq!(code(&out), 0, "{tag}: {}", text(&out));
+        assert_eq!(
+            fs::read_to_string(h.remote_toml()).unwrap(),
+            managed(LOGIN, [true, false, true, true, true, true, false, true]),
+            "{tag}"
+        );
+        assert_eq!(fs::read_to_string(&h.backups()[0]).unwrap(), mine, "{tag}");
+        assert!(
+            text(&out).contains("not carried over (names only, see the backup): [android]"),
+            "{tag}: the table is named among those not carried over: {}",
+            text(&out)
+        );
+        assert!(
+            !text(&out).contains("cannot sign in"),
+            "{tag}: {}",
+            text(&out)
+        );
+    }
+}
+
+/// SDP17 (migrated, GitHub #735 PR 4): an `[android]` table never refuses a run, whatever
+/// Funnel resolves to (`--funnel off`, or the file's own `allow_funnel = false`).
+#[test]
+fn test_sdp17_android_table_never_needs_funnel() {
     let h = Harness::new("b13");
     h.user_file(&format!(
         "allowed_logins = [\"{USER_LOGIN}\"]\nrp_id = \"{RP_ID}\"\n{}",
         android_block(&[FP_A])
     ));
-    let before = h.snapshot();
     let out = h.run_companion(&["--funnel", "off"]);
-    assert_eq!(code(&out), 2, "{}", text(&out));
-    assert!(
-        text(&out)
-            .contains("the Android app needs Funnel: remove the [android] table or keep Funnel on"),
-        "{}",
-        text(&out)
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(!text(&out).contains("needs Funnel"), "{}", text(&out));
+    assert_eq!(
+        fs::read_to_string(h.remote_toml()).unwrap(),
+        managed(LOGIN, [false, false, true, true, true, true, false, true])
     );
-    assert_eq!(before, h.snapshot());
 
     let h = Harness::new("b13file");
     h.user_file(&format!(
         "allowed_logins = [\"{USER_LOGIN}\"]\nrp_id = \"{RP_ID}\"\nallow_funnel = false\n{}",
         android_block(&[FP_A])
     ));
-    let before = h.snapshot();
-    let out = h.run_companion(&[]);
-    assert_eq!(code(&out), 2, "{}", text(&out));
-    assert_eq!(before, h.snapshot());
-
-    let h = Harness::new("b13managed");
-    let first = h.run_companion(&[]);
-    assert_eq!(code(&first), 0, "{}", text(&first));
-    fs::write(h.remote_toml(), managed(LOGIN, [true; 8], &[FP_A])).unwrap();
-    let before = h.snapshot();
-    let out = h.run_companion(&["--funnel", "off"]);
-    assert_eq!(code(&out), 2, "{}", text(&out));
-    assert_eq!(before, h.snapshot());
-}
-
-/// SDP18 (R2-11): a user `[android]` table that fails the strict grammar is not carried over and
-/// does not trigger the Funnel refusal; the run says so.
-#[test]
-fn test_sdp18_non_strict_user_android_table_not_carried() {
-    let h = Harness::new("r211");
-    h.user_file(&format!(
-        "allowed_logins = [\"{USER_LOGIN}\"]\nrp_id = \"{RP_ID}\"\nallow_funnel = false\n\n[ android ]\npackage = \"org.soos.remote\"\nsha256_cert_fingerprints = [\"{}\"]\n",
-        FP_A.to_ascii_lowercase()
-    ));
     let out = h.run_companion(&[]);
     assert_eq!(code(&out), 0, "{}", text(&out));
-    assert_eq!(
-        fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(
-            LOGIN,
-            [false, false, true, true, true, true, false, true],
-            &[]
-        )
-    );
+    assert!(!fs::read_to_string(h.remote_toml())
+        .unwrap()
+        .contains("[android]"));
+}
+
+/// SDP18 (migrated, GitHub #735 PR 4): every remote.toml setup writes is the top-level keys
+/// only, so a file it rendered never holds a table header.
+#[test]
+fn test_sdp18_setup_renders_no_table() {
+    let h = Harness::new("r211");
+    let out = h.run_companion(&[]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let written = fs::read_to_string(h.remote_toml()).unwrap();
     assert!(
-        text(&out).contains("your [android] table was not carried over (see the backup)"),
-        "{}",
-        text(&out)
+        !written.lines().any(|l| l.trim_start().starts_with('[')),
+        "{written}"
+    );
+    let render = code_of(SETUP);
+    let start = render
+        .find("render_remote_config() {")
+        .expect("render_remote_config");
+    let body = &render[start..];
+    let body = &body[..body.find("\n}\n").expect("end of render_remote_config")];
+    assert!(
+        !body.contains("\\n["),
+        "the render prints no table header: {body}"
     );
 }
 
@@ -2069,7 +2003,7 @@ fn test_sdp22_docker_package_matrix_wired_into_ci() {
         "pacman -Si",
         "REQUIRED_TOOLS",
         "command -v",
-        "build gui models companion android",
+        "build gui models companion\"",
         ":/workspace:ro",
     ] {
         assert!(
@@ -2098,19 +2032,24 @@ fn test_sdp22_docker_package_matrix_wired_into_ci() {
     assert!(needs.contains("setup-packages"), "required: {needs}");
 }
 
-/// SDP23: the rendered `[android]` block is byte-equal to the fixture `soos-remote` parses
-/// (`crates/remote/tests/setup_render_tests.rs`).
+/// SDP23 (migrated, GitHub #735 PR 4): setup no longer renders `[android]`, so the
+/// hand-written override fixture `soos-remote` parses (`crates/remote/tests/it/setup_render_tests.rs`
+/// SDP25) is not a setup render: setup backs it up and writes the same file without the table.
 #[test]
-fn test_sdp23_android_render_matches_the_parser_fixture() {
+fn test_sdp23_android_fixture_is_not_a_setup_render() {
     let fixture = read_repo("tests/fixtures/setup/remote_android.toml");
     let h = Harness::new("fixture");
-    h.user_file(&format!(
-        "allowed_logins = [\"{USER_LOGIN}\"]\nrp_id = \"{RP_ID}\"\n{}",
-        android_block(&[FP_A, FP_B])
-    ));
+    let first = h.run_companion(&[]);
+    assert_eq!(code(&first), 0, "{}", text(&first));
+    fs::write(h.remote_toml(), &fixture).unwrap();
     let out = h.run_companion(&[]);
     assert_eq!(code(&out), 0, "{}", text(&out));
-    assert_eq!(fs::read_to_string(h.remote_toml()).unwrap(), fixture);
+    let written = fs::read_to_string(h.remote_toml()).unwrap();
+    assert_ne!(written, fixture);
+    let table = fixture
+        .find("\n[android]")
+        .expect("the fixture ends with [android]");
+    assert_eq!(written, &fixture[..table]);
 }
 
 /// SDP24: documentation, ADR, matrix rows and walkthrough 256.
@@ -2120,7 +2059,7 @@ fn test_sdp24_docs_adr_matrix_walkthrough() {
     for needle in [
         "remote.toml.bak-",
         "REQUIRED_TOOLS",
-        "--print-packages <build|gui|models|companion|android>",
+        "--print-packages <build|gui|models|companion>",
         "setup_packages_test.sh",
         "bind9-dnsutils",
     ] {
@@ -2227,7 +2166,7 @@ fn test_sdp27_quoted_keys_and_unparsed_lines_fail_safe() {
         assert_eq!(code(&out), 0, "{tag}: {}", text(&out));
         assert_eq!(
             fs::read_to_string(h.remote_toml()).unwrap(),
-            managed(LOGIN, expected, &[]),
+            managed(LOGIN, expected),
             "{tag}"
         );
         let t = text(&out);
@@ -2489,7 +2428,7 @@ const SRD_DEFAULT: [bool; 8] = [true, false, true, true, true, true, false, true
 
 /// `managed` followed by the carried hardening lines (rendered after the feature keys).
 fn managed_carried(values: [bool; 8], carried: &str) -> String {
-    format!("{}{carried}", managed(LOGIN, values, &[]))
+    format!("{}{carried}", managed(LOGIN, values))
 }
 
 /// The plan line of the companion configuration.
@@ -2551,7 +2490,7 @@ fn test_srd1_yes_run_leaves_unlock_and_camera_view_funnel_off() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(LOGIN, SRD_DEFAULT, &[])
+        managed(LOGIN, SRD_DEFAULT)
     );
     let line = config_plan_line(&text(&out));
     for needle in [
@@ -2568,7 +2507,7 @@ fn test_srd1_yes_run_leaves_unlock_and_camera_view_funnel_off() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(LOGIN, [true; 8], &[])
+        managed(LOGIN, [true; 8])
     );
 }
 
@@ -2585,13 +2524,13 @@ fn test_srd2_an_absent_key_is_never_turned_on_by_a_rerun() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(LOGIN, [true; 8], &[]),
+        managed(LOGIN, [true; 8]),
         "an explicit true is kept"
     );
     assert!(text(&out).contains("[PLAN] companion config: already done"));
 
     // Managed file whose two lines were deleted by hand: the rewrite writes them off.
-    let content = managed(LOGIN, [true; 8], &[])
+    let content = managed(LOGIN, [true; 8])
         .replace("allow_unlock = true\n", "")
         .replace("camera_view_funnel = true\n", "");
     fs::write(h.remote_toml(), &content).unwrap();
@@ -2599,7 +2538,7 @@ fn test_srd2_an_absent_key_is_never_turned_on_by_a_rerun() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(LOGIN, SRD_DEFAULT, &[])
+        managed(LOGIN, SRD_DEFAULT)
     );
 
     // User file: an explicit true is kept, an absent key is off and never named as turned on.
@@ -2619,7 +2558,7 @@ fn test_srd2_an_absent_key_is_never_turned_on_by_a_rerun() {
         assert_eq!(code(&out), 0, "{tag}: {}", text(&out));
         assert_eq!(
             fs::read_to_string(h.remote_toml()).unwrap(),
-            managed(LOGIN, expected, &[]),
+            managed(LOGIN, expected),
             "{tag}"
         );
         let line = config_plan_line(&text(&out));
@@ -2672,7 +2611,7 @@ fn test_srd3_interactive_run_asks_each_question_default_no() {
         assert!(unlock < camera && camera < proceed, "{tag}: order: {t}");
         assert_eq!(
             fs::read_to_string(h.remote_toml()).unwrap(),
-            managed(LOGIN, expected, &[]),
+            managed(LOGIN, expected),
             "{tag}"
         );
     }
@@ -2781,7 +2720,7 @@ fn test_srd5_unreadable_construct_turns_every_feature_off() {
         assert_eq!(code(&out), 0, "{tag}: {t}");
         assert_eq!(
             fs::read_to_string(h.remote_toml()).unwrap(),
-            managed(LOGIN, [false; 8], &[]),
+            managed(LOGIN, [false; 8]),
             "{tag}"
         );
         assert!(
@@ -3037,7 +2976,7 @@ fn test_srd_ia4_alarm_values_outside_the_grammar_are_dropped() {
     assert_eq!(code(&out), 0, "{t}");
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(LOGIN, SRD_DEFAULT, &[])
+        managed(LOGIN, SRD_DEFAULT)
     );
     let line = config_plan_line(&t);
     let dropped = line
@@ -3072,7 +3011,7 @@ fn test_srd_ia4_alarm_values_outside_the_grammar_are_dropped() {
                 &format!("intruder_alarm_threshold = {threshold}\n"),
             )
         } else {
-            managed(LOGIN, SRD_DEFAULT, &[])
+            managed(LOGIN, SRD_DEFAULT)
         };
         assert_eq!(
             fs::read_to_string(h.remote_toml()).unwrap(),
@@ -3209,7 +3148,7 @@ fn test_srd10_vapid_subject_and_poll_interval_carried_over() {
         assert_eq!(code(&out), 0, "{tag}: {t}");
         let expected = match carried {
             Some(v) => managed_carried(SRD_DEFAULT, &format!("{key} = {v}\n")),
-            None => managed(LOGIN, SRD_DEFAULT, &[]),
+            None => managed(LOGIN, SRD_DEFAULT),
         };
         assert_eq!(
             fs::read_to_string(h.remote_toml()).unwrap(),
@@ -3345,7 +3284,7 @@ fn test_srd9_adr_matrix_and_walkthrough() {
 
 /// A setup-managed `remote.toml` written before the `ring` key existed.
 fn managed_without_ring() -> String {
-    managed(LOGIN, SRD_DEFAULT, &[]).replace("ring = true\n", "")
+    managed(LOGIN, SRD_DEFAULT).replace("ring = true\n", "")
 }
 
 /// RNG14: setup writes `ring = true` wherever it writes `remote.toml` (passkeys are then
@@ -3356,7 +3295,7 @@ fn test_rng_installer_setup_writes_ring_true_with_rp_id() {
     let out = h.run_companion(&[]);
     assert_eq!(code(&out), 0, "{}", text(&out));
     let written = fs::read_to_string(h.remote_toml()).unwrap();
-    assert_eq!(written, managed(LOGIN, SRD_DEFAULT, &[]));
+    assert_eq!(written, managed(LOGIN, SRD_DEFAULT));
     assert!(written.contains("ring = true\n"), "{written}");
     assert!(
         written.contains(&format!("rp_id = \"{RP_ID}\"")),
@@ -3380,7 +3319,7 @@ fn test_rng_installer_ring_off_option_and_kept_false() {
     off[7] = false;
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(LOGIN, off, &[])
+        managed(LOGIN, off)
     );
     assert!(
         text(&out).contains("--ring on"),
@@ -3392,14 +3331,14 @@ fn test_rng_installer_ring_off_option_and_kept_false() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(LOGIN, off, &[])
+        managed(LOGIN, off)
     );
     // Its own flag turns it on again.
     let out = h.run_companion(&["--ring", "on"]);
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(LOGIN, SRD_DEFAULT, &[])
+        managed(LOGIN, SRD_DEFAULT)
     );
 }
 
@@ -3496,7 +3435,7 @@ fn test_rng_installer_upgrade_adds_ring_and_says_so() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert_eq!(
         fs::read_to_string(h.remote_toml()).unwrap(),
-        managed(LOGIN, SRD_DEFAULT, &[]),
+        managed(LOGIN, SRD_DEFAULT),
         "ring = true is written on the upgrade"
     );
     let t = text(&out);

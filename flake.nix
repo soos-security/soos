@@ -84,7 +84,7 @@
             env.ORT_SKIP_DOWNLOAD = "1";
           };
 
-          # Android app of soos-remote (Docs/REMOTE_COMPANION.md §2j). The
+          # Android app of soos-remote (Docs/REMOTE_COMPANION.md §2o). The
           # toolchain scripts/android_build.sh requires, which NixOS has nowhere
           # else; the script still downloads and SHA-256-checks Gradle itself:
           #   nix develop .#android -c scripts/android_build.sh

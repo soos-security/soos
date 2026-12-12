@@ -115,11 +115,11 @@ fn test_set_render_never_written_variants_are_refused() {
     }
 }
 
-/// SDP25 (GitHub #362 PR A, spec §6.3): the managed `remote.toml` with the trailing `[android]`
-/// table that setup renders (`tests/fixtures/setup/remote_android.toml`, byte-equal to the
-/// render, asserted by `soos-invariants::setup_deps_contract::test_sdp23`) is accepted by the
-/// real parser, binds `org.soos.remote` to both fingerprints in file order, and publishes them
-/// in the Digital Asset Links body.
+/// SDP25 (GitHub #362 PR A, spec §6.3): a `remote.toml` that ends with an `[android]` override
+/// table (`tests/fixtures/setup/remote_android.toml`; setup no longer renders it since PR 4 of
+/// GitHub #735, `soos-invariants::setup_deps_contract::test_sdp23`) is accepted by the real
+/// parser, binds `org.soos.remote` to both fingerprints in file order, and publishes them in the
+/// Digital Asset Links body.
 #[test]
 fn test_sdp25_android_render_is_accepted() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))

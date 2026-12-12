@@ -1,129 +1,227 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `feat/gnome-remote-view-line`
-- **Base (merge-base)**: `9fafc088` (origin/main after #795)
-- **Reviewed-Diff-Fingerprint**: `536e0a06dc6f6f4c91448c36abb2e366245fde63f9b3e7942352f32e5a68b28b`
-- **Audited Files**:
-  - `AI/DECISIONS.md`
-  - `AI/VERIFICATION_MATRIX.md`
-  - `AI/architect_spec_gnome_remote_view_line.md`
-  - `AI/walkthroughs/391_gnome_remote_view_line.md`
-  - `Docs/LOCKSCREEN_WIDGET.md`
-  - `packaging/gnome-shell/soos-lockscreen@soos/extension.js`
-  - `packaging/gnome-shell/soos-lockscreen@soos/stylesheet.css`
-  - `tests/invariants/src/lockscreen_gnome_contract.rs`
+- **Target Branch**: `feat/android-release-apk`
+- **Base (merge-base)**: `4520ccc6` (origin/main after #794 and #795; head `b3356a90`)
+- **Rebase check**: the branch was rebased from `c42948a7` onto `4520ccc6`.
+  - `git range-diff`: the fixup is identical (`d63eacd4` = `b3356a90`). The main commit
+    (`749c8600` → `ddf45d1e`) differs only in one context line of `Docs/CI_CD_AND_SECURITY.md`,
+    which comes from #793 on main.
+  - Damage check: one ADR amendment item (10) in `AI/DECISIONS.md`, no duplicate matrix IDs in
+    `AI/VERIFICATION_MATRIX.md`, a single walkthrough 390, and no conflict markers in `README.md`,
+    `Docs/` or `AI/`.
+  - The findings and test results below were made on the pre-rebase content, which this patch
+    does not change. The coordinator re-runs the invariants after the rebase.
+- **Reviewed-Diff-Fingerprint**: `aa47e8f61cb521a5c7c294c28ba44df5246d724428209256939dd9b589cacae5`
+- **Audited Files**: `.github/workflows/android.yml`, `AI/BACKLOG.md`, `AI/DECISIONS.md`,
+  `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/390_android_release_apk.md`,
+  `Docs/CI_CD_AND_SECURITY.md`, `Docs/NIXOS.md`, `Docs/PACKAGING_AND_PROVISIONING.md`,
+  `Docs/RELEASING.md`, `Docs/REMOTE_COMPANION.md`, `README.md`, `android/app/build.gradle.kts`,
+  `crates/remote/src/lib.rs`, `crates/remote/tests/it/setup_render_tests.rs`, `flake.nix`,
+  `scripts/android_build.sh`, `scripts/check_build_deps.sh`, `scripts/setup.sh`,
+  `tests/docker/setup_packages_test.sh`, `tests/invariants/src/android_twa_contract.rs`,
+  `tests/invariants/src/setup_deps_contract.rs`
 
 ## 1. Executive Summary
 
-Re-review after the rebases onto `95b6cbcc` (#793) and `9fafc088` (#795): `git range-diff` shows the feature commit unchanged (`d602e2ed = 01c6db52 = f7a41231`). Rebase damage check: one ADR "On-Screen Remote View Indicator", no duplicate matrix row IDs, walkthrough 391 unique (main stops at 389). The findings below are carried over unchanged.
+This is PR 4 of GitHub #735 (spec `AI/architect_spec_android_twa.md` §3.4 and §3.6). It closes
+#498.
 
-Last slice of GitHub #763: the GNOME Shell extension `soos-lockscreen@soos` now runs
-`soos-lockstatus --watch --remote-view`, requires the four keys `available`, `remote_view`,
-`sequence`, `state` with a boolean `remote_view`, and shows a motionless, non-reactive amber
-"Remote camera view" line below the card while the flag is true. The line is a sibling of the
-shaken card, is hidden by the Idle view of every bridge failure, and is released with the card.
-No Rust production code, PAM, daemon or IPC code is touched. Two existing assertions (LKG4, LKG5)
-change in exactly the way the issue requires; two new contracts (LKG12 static, LKG13 behavioural
-under `node`) are added. No CRITICAL or MAJOR finding.
+- **Build script.** It now builds only the unsigned, non-debuggable release APK. It checks the
+  APK with `aapt2`: the permission allowlist, no `application-debuggable`, the application id and
+  the version. The version comes from `[workspace.package] version`. A new `release [<sha256>]`
+  mode checks reproducibility.
+- **Workflow.** The Android workflow builds the APK twice and compares the SHA-256.
+- **Setup cleanup.** The dead Android scaffolding of `setup.sh` and `check_build_deps.sh` is
+  removed.
+- **Docs.** `Docs/REMOTE_COMPANION.md` and `Docs/RELEASING.md` are rewritten.
+- **Fingerprint.** The owner's certificate fingerprint stays a marked all-zero placeholder.
 
-## 2. Test Changes (mechanical listing from step 3, with justification per change)
+No CRITICAL or MAJOR finding.
 
-Test files touched: `tests/invariants/src/lockscreen_gnome_contract.rs` only.
+- One deliberate deviation from the literal spec text: setup drops an existing `[android]` table
+  instead of leaving it untouched. It is fail-safe and documented in the ADR amendment and the
+  user docs. It is flagged for owner confirmation.
+- The first review of this branch (fingerprint `d705b086…`) had MINOR-1 and SUGGESTION-1 to
+  SUGGESTION-3. The fixup commit `d63eacd4` resolves all four (see section 4). MINOR-2 stays open
+  for the owner.
 
-Removed or changed assertions:
-- line 484 of the patch: `assert!(code.contains("Gio.Subprocess.new([path, '--watch'],"))` →
-  `"Gio.Subprocess.new([path, '--watch', '--remote-view'],"`. Required by #763 (the extension must
-  opt into the `--remote-view` line; ADR 2026-12-12 "On-Screen Remote View Indicator" item (10)).
-  The rest of LKG4 (one spawn site, `STDOUT_PIPE`, `STDERR_SILENCE`, candidate checks, no shell,
-  network or D-Bus) is unchanged, and the new string is still a fixed literal argv. Not weakened.
-- line 496: `WATCH_KEYS = ['available', 'sequence', 'state']` →
-  `['available', 'remote_view', 'sequence', 'state']`, and the test is renamed
-  `test_lkg5_three_states_four_fields_bounded_lines`. Required by #763 (the fourth key). The exact
-  key-set check stays strict (still a full literal, not a subset); the state list and both 256-byte
-  bounds are unchanged. The matrix row LKG5 is updated to match. Not weakened.
+Tests run (shared lock, `CARGO_TARGET_DIR=/home/willi363/projet/soos-wf/target`):
 
-New escape hatches: none (`#[ignore]`, `should_panic`, tolerances: no match). LKG13 returns early
-when `node` is absent; see Test Integrity below.
+| Command | Result |
+|---|---|
+| `-p soos-invariants`, filter `android_twa` | 28 passed (with the new ATW7 release-hash test) |
+| `-p soos-invariants`, filter `setup_deps` | 50 passed |
+| `-p soos-invariants`, filter `sdp` | 28 passed |
+| `-p soos-remote --test it android` | 33 passed |
+| full `-p soos-invariants` | 1327 passed (first review; the delta adds one test and changes no other) |
+
+Gradle, `aapt2` and the byte equality of two builds cannot run on this host, which has no JDK and
+no Android SDK. Only the `Android (release build)` CI run proves them.
+
+## 2. Test Changes
+
+Mechanical listing from `target/candid_diff.patch`:
+
+- Test files touched:
+  - `crates/remote/tests/it/setup_render_tests.rs` (doc comment only);
+  - `tests/docker/setup_packages_test.sh`;
+  - `tests/invariants/src/android_twa_contract.rs` (ATW7 and ATW8 added by this branch; the
+    fixup adds `test_atw7_release_refuses_an_empty_expected_hash_before_gradle`, and changes the
+    needle of this branch's own `test_atw7_workflow_builds_twice_and_compares` to the two-line
+    `run:` block, which also requires the `test -n` guard before the rebuild);
+  - `tests/invariants/src/setup_deps_contract.rs`.
+- No `#[ignore]`, `#[cfg(any())]`, `should_panic`, tolerance or epsilon was added.
+- No inline `mod tests` was touched.
+
+Each removed or changed assertion is checked against these spec lines:
+
+- §3.4: "drop `AndroidRequiresFunnel`", and setup "never renders one", its table handling "goes
+  away".
+- §3.6: remove `[java]=android [unzip]=android` and the table rendering, the `check_build_deps.sh`
+  android group, and the references to the never-written `scripts/setup_android.sh`.
+- §4: SDP1 and SDP15–SDP23 are listed for migration.
+
+| Contract | Change | Justified | Strict counterpart |
+|---|---|---|---|
+| SDP1 | The three `android` package lists and the `*_ANDROID=(` arrays are no longer required. | §3.6 removes the group. | `android` must exit 2, like an unknown group. No `_ANDROID=(` may remain. The usage is pinned to the new form. |
+| SDP2 | The token floor goes from 18 to 12, and `scripts/setup_android.sh` is no longer scanned. | §3.6 | 12 is exactly the three 4-token companion arrays, so there is no slack. The scanned file never existed. |
+| SDP3 | `scripts/setup_android.sh` is no longer scanned. | §3.6 (the file was never written) | Unchanged otherwise. |
+| SDP4 | The `java` and `unzip` → `android` pairs are removed, and so is the `android` scope. | §3.6 | Both keys must be absent. |
+| SDP5 | `ANDROID_PACKAGE`, `MAX_ANDROID_CERT_FINGERPRINTS` and their cross-checks against Gradle and `soos-remote` are removed. | The constants are deleted with the table handling (§3.4). | Both names must be absent. The application id stays pinned by ATW2 `test_atw2_min_sdk_29_and_application_id` and by the new `aapt2` check. |
+| SDP15–SDP16 (fixup: SDP16 now pins the exact phrase "not carried over (names only, see the backup): [android]" for every case, so it is stricter) | "Managed or user table carried over" becomes: backed up byte for byte, rewritten without the table, named among the tables not carried over, no fingerprint printed, idempotent. | §3.4 "never renders one", plus the deviation discussed in section 3. | Exact file equality and exact backup equality. Not looser. |
+| SDP17 | Exit 2 with "needs Funnel" becomes exit 0 with no refusal. | §3.4 drops `AndroidRequiresFunnel`. The fake `soos-remote` follows the real one. | Exact exit code and file content. |
+| SDP18 | "Non-strict table not carried over, with a note" becomes "setup renders no table header", checked by behavior and statically. | §3.4 | New and strict. |
+| SDP22 | The Docker needle `...companion android` becomes `...companion"`. | §3.6 | The closing quote makes the needle stricter: no group can be appended after it. |
+| SDP23 | "Render byte-equal to the fixture" becomes "the fixture is not a setup render; setup writes exactly the part of the fixture before `[android]`". | §3.4 | Exact equality with that part. |
+| SDP24 | The usage needle loses `\|android`. | §3.6 | Exact. |
+| `setup_packages_test.sh` | The android group, `KNOWN_GAPS` and the `fedora:android:java` gap are removed. The tool floor goes from 5 to 3. | §3.6 | 3 is exactly the three companion tools (`jq`, `dig`, `curl`). The gap assertion goes with the group. |
+| Harness | `managed()` loses its table parameter. The fake `soos-remote` no longer exits 78 on `[android]` without Funnel. | This mirrors the real service: PR 2 dropped the refusal (`crates/remote/tests/it/android_app_tests.rs:186`). | n/a |
+
+Every migration is the strict counterpart of a removal that the spec or the issue requires. None
+loosens unrelated behaviour. ATW1–ATW6 are untouched.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Contract alignment: `crates/lockstatus/src/format.rs::json_with_remote_view` always appends
-  `remote_view` after the three base keys, and `MAX_REMOTE_VIEW_JSON_LINE_BYTES = 128`
-  (`crates/lockstatus/src/lib.rs`) is well under the extension's `MAX_LINE_BYTES = 256`. The
-  corrected comment "A bridge line is at most 128 bytes" matches. PASS.
-- Missing key rejection: a three-key line fails `keys.length !== WATCH_KEYS.length` and returns
-  `null`; it is ignored, so the extension never guesses the flag. With `--remote-view` the bridge
-  always writes the key, so a missing key can only come from a version skew or a corrupted stream;
-  rejecting it is the fail-safe choice (no indicator is invented, no state is shown from an
-  unverified line). An older `soos-lockstatus` that does not know `--remote-view` exits with a
-  usage error, which goes through `_onBridgeExited` → `_bridgeFailed` → Idle and back-off respawn.
-  Documented in `Docs/LOCKSCREEN_WIDGET.md` §11 troubleshooting and matrix LKG14. PASS.
-- Visibility: `_applyView` sets `this._remoteLabel.visible = view.remoteView === true` after the
-  `this._card === null` guard, so it is never dereferenced before `_buildCard`. `IDLE_VIEW` carries
-  `remoteView: false`, and every bridge failure path (`_bridgeFailed`) applies it. PASS.
-- Motion: the label sits in a vertical `BoxLayout` column next to the card; `_shakeLeg` eases
-  `this._card` only; no `ease(` on the label or column; the CSS rule has no transition. PASS.
-- Lifecycle: `_remoteLabel` is initialised to `null` in the constructor, released in
-  `_destroyCard`; the column is a child of `frame` and is destroyed with it. PASS.
-- Scenario tried: a valid `remote_view: true` line followed by a malformed line. The malformed line
-  is ignored and the previous view stays (pre-existing semantic of the parser, applies equally to
-  the scan state); the bridge always rewrites a full line on change, and any stream failure clears
-  the line. Acceptable, see MINOR 2.
+
+- **`workspace_version`.** I tried these inputs:
+  - a trailing comment on the `version` line or on the section header;
+  - a pre-release (`1.0.0-rc.1`);
+  - leading zeros (`01.2.3`);
+  - `100.0.0`;
+  - `0.0.0`.
+
+  All of them fail closed (exit 1):
+  - The regex refuses leading zeros, so `$(( ))` never reads a number as octal.
+  - Every part is at most 99, so the largest code is 999999, far below Android's limit of
+    2 100 000 000.
+  - Code 0 is refused.
+
+  The current workspace version `0.1.0` gives `versionName=0.1.0 versionCode=100` (checked with
+  `android_build.sh version`).
+- **Argument parsing.** `release ABC` exits 2, and so do extra arguments. Since the fixup,
+  `release ""` also exits 2 before Gradle runs (checked locally). The new ATW7 test proves this
+  with a stub Gradle: `""`, `abc` and 64 upper-case digits never reach it, and a valid hash does.
+- **`check_release_apk`.** The grep for `application-debuggable` and the anchored first-line glob
+  cannot be fooled by a version that only starts with the expected one: the glob includes the
+  closing quote of `versionName='X'`. PASS.
+- **Gradle.**
+  - The build fails at configuration when the version properties are missing. That is fail
+    closed, but it also means an Android Studio sync needs `-P` flags (see SUGGESTION-1).
+  - `vcsInfo.include = false`.
+  - The existing `dependenciesInfo` stays off.
+  - The ArtProfile tasks are disabled (the F-Droid reproducibility pattern).
+  - There is no `signingConfig`.
+
+  This matches §3.6.
+- **Setup drops `[android]` (requested focus 2).**
+  - *What the spec says.* §3.4 says that setup "leaves an existing table untouched and never
+    renders one", and that its table handling "goes away".
+  - *What the branch does.* Any table marks the file as a user file. The file is backed up
+    (exclusive, 0600, compared byte for byte) and rewritten with top-level keys only. `[android]`
+    is named in the "not carried over" list. ADR amendment (10)(e) and `Docs/REMOTE_COMPANION.md`
+    §2o record the choice.
+  - *Security.* Fail-safe:
+    - Dropping an override can only fall back to the built-in fingerprint, so it never adds a
+      trusted app.
+    - The table no longer grants a login origin, because PR 2 removed `android:apk-key-hash`. It
+      only decides which app Chrome shows full screen.
+    - Values are never printed: SDP15 asserts that `FP_A` is absent from the output.
+  - *User impact.* A self-builder loses full screen after each setup re-run, until they copy the
+    table back from the backup. This is documented, and the run names the table.
+  - *Why it helps.* A table left by the retired native-app guide replaces the built-in fingerprint
+    (`crates/remote/src/config.rs:433`). It would keep the released app out of full screen
+    forever.
+  - *Verdict.* Acceptable and fail-safe, but it departs from the literal spec text. See MINOR-2
+    (owner confirmation).
 
 ### PAM Concurrency & Deadlines
-Not applicable: no change in `crates/pam`, the daemon or IPC. PASS.
+
+No PAM, daemon or IPC code is touched. N/A.
 
 ### Panic Safety & Fail-Closed
-- The extension cannot unlock; the new label is `reactive: false`, `can_focus: false`,
-  `track_hover: false`; no input signal is connected. The flag only toggles visibility of a
-  read-only label. On error the line is hidden (fail-safe hiding as specified), never shown or
-  cleared on a guess from an unverified line.
-- All new code runs inside the existing `try`/`catch` wrapped callbacks. PASS.
+
+- **Shell.** The script runs under `set -euo pipefail`. Every external call is checked with
+  `|| fail`. Expansions are quoted, and Gradle arguments go through arrays.
+- **Comparison.** The reproducibility check is exact string equality against a value validated
+  as 64 hex digits.
+- **Placeholder.** The all-zero fingerprint matches no certificate, so it enables nothing: the
+  asset links statement names no real app. PASS.
 
 ### Test Integrity & Anti-Weakening
-- LKG4/LKG5 changes are minimal and issue-required (section 2). PASS.
-- LKG12: static checks of the parser, label, column layout, shake target, CSS and docs.
-  The "no fallback" grep (`=== undefined`, `??`, `'in'`) is narrow (`'remote_view' in value` would
-  not contain the literal `'in'`), but the behaviour is covered by LKG13. See SUGGESTION 3.
-- LKG13 is not vacuous when `node` is present: I ran the filter with `--nocapture` on this host
-  (node v20.18.3); 13 tests passed and the skip message was not printed, so the node branch ran.
-  Mutation check: removing the `typeof value.remote_view !== 'boolean'` guard from the extracted
-  `parseLine` makes `{"...","remote_view":1}` return a non-null view (expected `null`), so LKG13
-  would fail; a three-key fallback would make case 3 non-null and also fail. The extraction takes
-  the real `WATCH_KEYS`, `STATES` and `parseLine` text from `extension.js`, so it tests shipped
-  code, not a copy. PASS.
-- Test run: `cargo test --locked -p soos-invariants --all-features -q lockscreen_gnome`:
-  13 passed, 0 failed.
+
+- Section 2 lists every change. Each one is justified and strict.
+- The filters `android_twa`, `setup_deps` and `sdp`, and `soos-remote --test it android`, pass.
+- The full `soos-invariants` run also passed (1327 tests). `remote_offline_contract` (§2j) is not affected by
+  renumbering the duplicate §2j to §2o.
 
 ### Memory, Bounds & Secrets
-- Reads stay bounded (256-byte chunks, 256-byte lines, pending buffer bounded). The new key adds no
-  allocation path. Only a boolean is read; no frame, embedding or credential is involved; no new
-  log line. PASS.
+
+- No key, keystore, password or token is read or written.
+- `GITHUB_OUTPUT` and `GITHUB_STEP_SUMMARY` receive only the hash and the version.
+- The docs keep the signing key offline, out of CI and out of agent environments.
+- `remote.toml` handling keeps the existing bounded read (`head -c MAX_REMOTE_CONFIG_BYTES`) and
+  the existing backup procedure.
 
 ### Supply Chain & Automation
-No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or hook change. LKG13 spawns `node` only in the
-test, with a fixed argv and a file it writes itself under the temporary directory. PASS.
+
+- **Privileges.** Only `permissions: contents: read`. No `secrets.`. `persist-credentials: false`.
+- **Pins.** Every action is pinned by a 40-hex SHA. No new action is added.
+- **Hash handling.** The hash travels `steps.build.outputs.apk_sha256` → `env: APK_SHA256` →
+  `"$APK_SHA256"`. Nothing is interpolated into a `run:` line. The step first runs
+  `test -n "$APK_SHA256"`, and the script also checks that the value is 64 lower-case hex digits.
+  An empty value is therefore refused twice.
+- **Uploads.** The only upload is the existing bootstrap metadata, and only on failure in a
+  bootstrap run. No APK is uploaded.
+- **`release.yml`.** Untouched. ATW7 asserts that it never mentions android, `.apk` or
+  `apksigner`.
+- **Tag trigger.** The trigger combines `tags: ["v*"]` with `paths`. GitHub does not evaluate path
+  filters for tag pushes, so the job runs on every release tag, as documented.
+- **Risk, not a finding.** `assembleRelease` may need release-only artifacts that are missing from
+  the 402 components of `verification-metadata.xml`. Strict verification then fails the job (fail
+  closed), and the owner bootstraps again. The walkthrough records this.
 
 ### English-Only Policy
-Code, comments, CSS, docs, walkthrough and spec are in English; no non-ASCII text in
-`extension.js`. PASS.
+
+All code, comments, docs and test strings are in English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-1. **[MINOR]** `crates/lockstatus/src/format.rs:84-87` (outside this diff) — the doc comment of
-   `json` still says "the GNOME Shell extension accepts exactly these three keys". After this
-   change the extension uses `--watch --remote-view` and four keys. Update the comment in a
-   follow-up (documentation only, no behaviour impact).
-2. **[MINOR]** `packaging/gnome-shell/soos-lockscreen@soos/extension.js` `_consume` — an invalid
-   line is ignored and keeps the previous view, including `remoteView`. This is pre-existing parser
-   semantics and documented in `Docs/LOCKSCREEN_WIDGET.md` §11; the bridge never emits such a line
-   in normal operation and any stream failure clears the line. No change required.
-3. **[SUGGESTION]** `tests/invariants/src/lockscreen_gnome_contract.rs` LKG12 — the
-   `!parse.contains("'in'")` check does not match the JavaScript `in` operator form
-   (`'remote_view' in value`). LKG13 covers the behaviour; a stricter static check could match
-   `" in value"`.
+- **[MINOR-1, RESOLVED in `d63eacd4`]** `scripts/android_build.sh` and
+  `.github/workflows/android.yml`. An empty expected hash used to skip the comparison. Now any
+  second argument passed explicitly must be 64 lower-case hex digits, or the script exits 2
+  before Gradle. The workflow step also runs `test -n "$APK_SHA256"`. Both are pinned by ATW7.
+- **[MINOR-2]** `scripts/setup.sh` (`classify_remote_config`, `parse_user_remote_config`).
+  - *Deviation.* On a re-run, an existing `[android]` table is backed up and dropped, while spec
+    §3.4 says setup "leaves an existing table untouched".
+  - *Assessment.* Fail-safe, documented (ADR item 10(e), §2o) and well reasoned, but a
+    user-visible change from the approved spec text.
+  - *Action.* The owner confirms it in the PR, or the spec line is amended.
+- **[SUGGESTION-1, RESOLVED]** §2o now documents the `-Psoos.versionName` and
+  `-Psoos.versionCode` Gradle properties, for Android Studio and for `~/.gradle/gradle.properties`.
+- **[SUGGESTION-2, RESOLVED]** The job summary names `app-release-unsigned.apk`.
+- **[SUGGESTION-3, RESOLVED]** SDP16 pins the exact "not carried over" phrase.
 
 ## 5. Final Verdict
 
