@@ -137,7 +137,10 @@ A forged or stale signal flashes for at most 35 s after its `refreshed_unix_ms`.
   connection on a refused one; a dead connection is otherwise seen only on a later write, after
   frames were lost. Each frame is therefore followed by a `REQUEST_PROTOCOL_VERSION` round trip
   (the same client maximum, so the negotiated version stays). The reply proves the server took
-  the frame; it measures nothing and never changes a pattern.
+  the frame; it measures nothing and never changes a pattern. OpenRGB 1.0rc3 calls
+  `ClientInfoChanged()` for each such request, so every confirmation also notifies the server's
+  client-list listeners. Before its first change, each driver connection re-reads its device and
+  stops when the index no longer names it (identity, mode index and name, LED count).
 - **Server guard.** A timeout, an error or a closed connection gives one reconnect and a retry of
   the current step; a second failure drops the device for this activation (it is still
   restored). One device never delays another (one thread and one connection each, at most 32).

@@ -68,7 +68,9 @@ previous lighting back afterwards, from a separate user service so that `soos-re
   server keeps the negotiated version); a step counts as sent only once confirmed, so a failed
   step is retried on the new connection. The reply also surfaces `DEVICE_LIST_UPDATED`
   deterministically (C15). It measures nothing and never changes a pattern; a stalled server only
-  delays its own device, which then joins at the current step.
+  delays its own device, which then joins at the current step. Side effect: OpenRGB 1.0rc3 calls
+  `ClientInfoChanged()` for every `REQUEST_PROTOCOL_VERSION`, so each confirmation also notifies
+  the server's client-list listeners (about 8 times per second per strobing device).
 - **C16 versus the contract.** C16 asks for `Plan::Skip` when a mode-colour mode has
   `colors_max == 0`; the pinned test `test_ita38_plan_custom_mode_only_without_qualifying_mode`
   expects a `ModeColor` plan for such a mode (`fixtures::mode` leaves `colors_max` at 0). The mode
@@ -79,10 +81,17 @@ previous lighting back afterwards, from a separate user service so that `soos-re
   informed; the ADR records it.
 - **C13 is applied strictly**: when any check of the stored mode fails (index, parse, name, LED
   count), nothing at all is written to that device and it stays in the record.
-- **C26b without a separate replay at activation**: matched kept entries replace the fresh
+- **C26b without a separate replay at activation (deviation)**: C26b asks for one bounded replay
+  first; matched kept entries replace the fresh
   snapshots (the device is about to flash anyway, so a replay first would be undone at once);
   unmatched kept entries stay in the new record; `written_unix_ms` keeps the oldest time. A kept
   record with another port or protocol, or outside its age window, is not carried.
+- **Candid review follow-ups**: a header refusal, short read or deadline now always marks the
+  connection broken, so the listing reconnects once (C5, C6); a full-identity match must be
+  unique on both sides; each driver connection re-reads its device before its first change
+  (identity, mode index below the mode count, mode name, LED count), and a `DEVICE_LIST_UPDATED`
+  skipped during that negotiation or re-read triggers one more re-read, then a drop; the RPM lists
+  the binary and the unit in `%files`.
 - **Restores** run in scoped threads, all I/O clipped to the 5 s deadline, after one owner check
   in the calling thread; a device whose driver has not ended by the deadline is not touched.
 - **Activation retry**: a refused server or an old protocol waits for the next activation edge
@@ -93,7 +102,7 @@ previous lighting back afterwards, from a separate user service so that `soos-re
 
 - `cargo test --locked -p soos-intruder --all-features`: all pass (lights seam 11 of 11).
 - `cargo test --locked -p soos-lights --all-features`: all pass — cli 9, codec 47, driver 19,
-  lifecycle 30, overrides 16, owner 12, record 20, transport 14, signal wiring 1, developer 8, unit
+  lifecycle 30, overrides 16, owner 12, record 20, transport 14, signal wiring 1, developer 11, unit
   1. The contract tests are unchanged (`git diff 695fd0e -- crates/lights/tests crates/intruder/tests`
   shows only the new `developer_tests.rs`).
 - Developer-added tests (additive, as the audit asks): C4 `test_ita37_reply_with_another_id_or_device_is_refused`,
@@ -111,7 +120,7 @@ previous lighting back afterwards, from a separate user service so that `soos-re
   `packaging_ownership_contract::test_install_build_as_root_drops_to_invoking_user_or_refuses`,
   fails identically with the `main` version of `scripts/install.sh` (pre-existing on this NixOS
   host).
-- **Flakiness run (C36)**: `cargo test --locked -p soos-lights --all-features` ran 20 times in a row: 20 of 20 green; then 5 times under CPU load (`nproc` × `yes > /dev/null`, no other build): 5 of 5 green. `/proc/net/tcp` grew from 185 to about 650 lines (`TIME_WAIT` of the earlier runs) and stayed there, well below `MAX_PROC_LINES` (R-1). No timing assertion failed, so nothing goes back to the tester.
+- **Flakiness run (C36)**: `cargo test --locked -p soos-lights --all-features` ran 20 times in a row: 20 of 20 green; then 5 times under CPU load (`nproc` × `yes > /dev/null`, no other build): 5 of 5 green. `/proc/net/tcp` grew from 185 to about 650 lines (`TIME_WAIT` of the earlier runs) and stayed there, well below `MAX_PROC_LINES` (R-1). No timing assertion failed, so nothing goes back to the tester. After the candid review follow-ups, 10 more consecutive runs: 10 of 10 green.
 - **NixOS module** (C33), evaluated from a copy of the tree without `target/` and `.git/`
   (walkthrough 315), with `services.soos.enable`, `services.soos.lights.enable`,
   `reduceMotion = true`: with `services.hardware.openrgb.enable` and the stock unit, `warnings` is
