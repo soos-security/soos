@@ -71,7 +71,7 @@ The head ref, author and head repository reach the shell only through `env:`.
 |---|---|---|
 | `lint` | `cargo fmt --check`, `bash -n` + ShellCheck (errors) on every script and hook, candid layer 1, candid layer 2 on the PR head, secret scan of every commit in the PR/push range | No compilation (~1 min) |
 | `clippy` | `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | Cached `target/` |
-| `test` | `cargo test --locked --workspace --all-targets --all-features` (build step separated from run step) | Cached `target/` |
+| `test` | Build step `cargo test --locked --workspace --all-targets --all-features --no-run`, then the run phase `cargo nextest run --locked --workspace --all-targets --all-features` (every test in its own process across the 4 vCPUs, GitHub #789; `cargo-nextest@0.9.151` installed by the SHA-pinned `taiki-e/install-action`, whose manifest pins and checks the SHA-256 of the release archive; `fallback: none` on both install-action steps, so a version missing from the manifest fails instead of falling back to cargo-binstall), the doctests with `cargo test --locked --workspace --all-features --doc` (nextest does not run doctests), then the single-threaded latency suites with `cargo test … --test-threads=1` | Cached `target/`; `.config/nextest.toml` keeps the wall-clock suites alone on the runner and configures no retry and no default filter (matrix CIW4) |
 | `security` | `cargo deny --locked check` with cargo-deny 0.20.2 | Also runs daily for new RustSec advisories |
 | `pam-integration` | Dockerized PAM matrix T1–T15 (`tests/docker/test_suite.sh`): every case exits non-zero on a failed expectation; T2/T2b assert the elapsed time against the `timeout_ms` of the stack under test; T13–T15 cover `Deny`, a truncated body and malformed responses (GitHub #189) | Starts after `lint`; Buildx layer cache; the container builds into the Docker volume `soos-sandbox-target` mounted over `/workspace/target`, never into the checkout (GitHub #308) |
 | `authselect-profile` | Fedora `authselect` profile activation, `authselect check`, generated stack ordering, `nsswitch.conf` preservation, password fallback and rollback in `fedora:40` (`tests/docker/authselect_profile_test.sh`) | Starts after `lint`; stock image, no build |
@@ -253,8 +253,13 @@ the runner ([RELEASING.md](RELEASING.md)). Enforced by
   container) and `test`, and the run ended after 14–16 minutes, bounded by the advisory system
   ONNX Runtime job; a push to `main` took 25–31 minutes, bounded by the Fedora deployment. The
   system ONNX Runtime job now runs on push to `main` and manual dispatch only, so a PR run ends
-  with `CI Success`. `package-deploy` caches its image layers and its release target (below);
-  nextest in `test` is deferred. The analysis is in `AI/architect_spec_ci_wall_time.md`.
+  with `CI Success`. `package-deploy` caches its image layers and its release target (below).
+  The `test` job runs its test phase with `cargo nextest run` (owner decision of 2026-12-12,
+  ADR item (4)): the 453 test binaries run concurrently instead of one after another, so the
+  run phase is expected to drop from ~4.5 to ~2–2.5 minutes and the job from ~6.8 to ~4.5–5.
+  The local gate (`save.sh`) keeps `cargo test`, which shares one process per binary and is
+  therefore the stricter runner for in-process state. The analysis is in
+  `AI/architect_spec_ci_wall_time.md`.
 - **Ubuntu release target cache (GitHub #789 C3, matrix CIW3)**: `package-deploy` builds the
   release workspace in the container into the named volume `soos-distro-target-ubuntu`.
   `tests/docker/docker_target_cache.sh seed` restores the registry-dependency outputs of that

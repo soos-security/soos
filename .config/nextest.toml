@@ -1,6 +1,8 @@
-# cargo-nextest configuration (GitHub #669). Developer loop only: CI keeps `cargo test` as the
-# reference command. nextest runs every test in its own process across all cores; doctests are
-# not run (use `cargo test --doc`), and `cargo test --all-targets` does not run them either.
+# cargo-nextest configuration (GitHub #669, #789). The developer loop and the CI test phase
+# (`cargo nextest run` in the `test` job of .github/workflows/ci.yml) both read it; the local
+# full gate (`save.sh`) keeps `cargo test`. nextest runs every test in its own process across
+# all cores; doctests are not run (CI runs `cargo test --doc`). Never configure a retry or a default
+# filter here: a flaky timing-sensitive suite gets a serial-group override (CIW4).
 
 [test-groups.serial]
 # The suites CI runs with `--test-threads=1` (.github/workflows/ci.yml): wall-clock latency
@@ -17,6 +19,8 @@ threads-required = "num-test-threads"
 # The wall-clock denial-timing contract (VPAD-01) compares two latency medians within a 40 ms
 # tolerance: under the load of a full parallel run the non-match path slows down and the
 # comparison fails spuriously. It runs alone on the machine; `cargo test` runs one binary at a
-# time and needs no override.
-filter = "package(soos-daemon) and binary(denial_timing_oracle_tests)"
+# time and needs no override. Since GitHub #780 the suite is the `denial_timing_oracle_tests`
+# module of the consolidated `tests/it` binary of soos-daemon (a `binary()` that matches no test
+# binary makes nextest refuse the whole configuration).
+filter = "package(soos-daemon) and binary(it) and test(/^denial_timing_oracle_tests::/)"
 threads-required = "num-test-threads"

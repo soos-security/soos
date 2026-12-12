@@ -250,7 +250,8 @@ fn test_bp4_nextest_runs_the_ci_single_threaded_suites_in_a_serial_group() {
 
     // The wall-clock denial-timing contract compares latencies within a tolerance: under the
     // parallel load of a full nextest run it must run alone on the machine.
-    let alone = "package(soos-daemon) and binary(denial_timing_oracle_tests)";
+    // Since GitHub #780 the suite is a module of the consolidated `tests/it` binary.
+    let alone = "package(soos-daemon) and binary(it) and test(/^denial_timing_oracle_tests::/)";
     assert!(
         overrides.iter().any(|block| {
             block
