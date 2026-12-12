@@ -94,7 +94,7 @@ On the shared agent box, dev profile, with every dependency already built: after
 `cargo test --locked -p soos-presence-core --all-features` rebuilds and runs its 73 tests in about 2.1 s; its
 dependency graph (`cargo tree -e normal,dev`) contains no ONNX Runtime, Tokio or `zbus`. The same suites in
 `soos-daemon` linked the whole daemon stack. The owner-laptop figures of spec rule 9 are still to be recorded, as for
-PRs 1–7.
+PRs 1–8.
 
 ## 6. TDD
 
@@ -108,6 +108,6 @@ full workspace gate runs in CI (owner decision: speed mode).
 ## 7. Remaining
 
 The move of `presence/switch.rs`, `lost_mode.rs` and `presence_display_tests` (with the one-line `.into()` in
-`dispatcher.rs`) once the open change of `dispatcher.rs` has merged; PRs 8 and 9 of spec section 6
-(`soos-companion-state`, `soos-password-alerts`), not on `main` yet; the owner-laptop timings (SPL10). GitHub #671
+`dispatcher.rs`) once the open change of `dispatcher.rs` has merged; PR 9 of spec section 6
+(`soos-password-alerts`), not on `main` yet (PR 8, `soos-companion-state`, merged as #783); the owner-laptop timings (SPL10). GitHub #671
 stays open.
