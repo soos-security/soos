@@ -261,6 +261,8 @@ larger frames decimated), because `soos-remote` has no image decoder.
 | `attention_min_pitch_deg` | integer (degrees) | `-15` | Lower end of the pitch window (negative: head tilted up); `-60..=60`, lower than `attention_max_pitch_deg`. |
 | `attention_max_pitch_deg` | integer (degrees) | `30` | Upper end of the pitch window (positive: head tilted down; a camera above the screen sees a slightly lowered head); `-60..=60`. |
 | `presence_intent` | string | `"none"` | Intent gesture of presence unlock (GitHub #680): `"none"` (presence unchanged) or `"double_blink"`, exact lower-case strings. `"long_close"` is not offered (owner decision 2026-12-12) and is refused like any other value; the error names the key, never the value. **No eye-state model ships yet**: with `"double_blink"` presence never unlocks and the daemon warns at start-up. See §6.5. |
+| `absence_lock` | string | `"off"` | Maximum security mode (GitHub #811): `"off"` or `"on"`, exact lower-case strings. With `"on"` the camera samples the owner while the owner's seat session is **unlocked**, and the owner's unlocked seat sessions are locked once the owner has not been seen for `absence_lock_delay_s`. It only ever locks. `"on"` needs `enabled = true` (a startup error otherwise). Any other value, and any unknown `[presence]` key starting with `abs` (a typo such as `absense_lock`), is a startup error naming the key, never the value. See §6.6 for the costs. |
+| `absence_lock_delay_s` | integer (s) | `8` | Time without the owner in front of the camera before the lock; `3..=120`, validated even when `absence_lock = "off"`. |
 
 Presence is also a **per-user opt-in** (security review 2026-11-10, DPRS-02 / GitHub #516), stored
 next to the template and not in `daemon.toml`: see §6 "Per-user opt-in". `enabled = true` only
@@ -296,6 +298,10 @@ enabled = true
 scan_interval_ms = 2000
 lock_grace_ms = 3000
 min_face_ratio = 0.10
+# Maximum security mode: lock when the owner leaves the camera frame (camera on while
+# unlocked). The shipped default is "off".
+absence_lock = "on"
+absence_lock_delay_s = 8
 
 [auth]
 # Opt in to face for sudo, su, runuser and polkit-1. The shipped default is "deny".
@@ -961,6 +967,69 @@ gesture is a double blink, the default is `"none"`, a 1 to 4 MB eye-state model 
 - **Logging.** When the burst does not confirm, one `info` line per lock period and outcome names
   the `IntentOutcome` enum (for example `Rejected(FaceNotMatched)`); no frame, crop, embedding,
   similarity or eye value is ever logged (`EyeOpenness` and `IntentFrame` redact theirs in `Debug`).
+
+### 6.6 Absence Lock: the Maximum Security Mode (GitHub #811)
+
+Source of truth: `crates/presence-core/src/absence_lock.rs` (`AbsenceWatch`, pure) and
+`crates/daemon/src/presence/worker/absence_lock.rs` (the watch step of the presence worker).
+ADR 2026-12-12 "Presence Absence Lock (Maximum Security Mode)".
+
+- **What it does.** With `[presence] absence_lock = "on"`, presence auto-unlock still unlocks the
+  session when the owner's face is recognised; in addition, while the owner's local seat session
+  is **unlocked**, the presence worker keeps sampling the camera, and once the owner has not been
+  matched for `absence_lock_delay_s` (default 8 s) it asks logind to lock every unlocked seat
+  session of that owner, once. It never unlocks: unlocking again uses the normal presence unlock
+  (with the double blink if `presence_intent` is set, §6.5), face authentication or the password.
+- **When it samples.** Only in the tick that would otherwise end with "no locked session": the
+  unlocked, bound (`active`, local, seat, class `user`) sessions of exactly one UID who has an
+  enrolled template. Two owners at once (several seats) are not watched; an owner without a
+  template (or with a template of another model or account) is not watched. At most one sample
+  every `scan_interval_ms` (default 2 s). A sample is the unchanged PAD consensus at background
+  priority, with the distance gate off (the owner anywhere in the frame counts as present) and
+  without the attention gate (looking down at a phone is not absence).
+- **What counts as absence (fail closed).** Every sample that does not match the owner: an empty
+  room, a different face alone in the frame, several faces, a frame too dark to match
+  (`absent`); a presentation-attack verdict (`presentation_attack`); a camera that does not
+  become ready — missing, unplugged, covered, held by another process (§6.3) or in error
+  (`camera_unavailable`); a camera change (`camera_untrusted`, §6.1); a closed lid, read from
+  logind, without waking the camera (`lid_closed`); a failed sample (`error`).
+- **Grace and hysteresis.** Misses shorter than the delay never lock: turning the head, looking
+  down, a brief occlusion. The delay counts from the last sample that matched the owner, or from
+  the start of the unlocked period (the owner counts as seen when the session is unlocked). The
+  lock happens between the delay and the delay plus about one sample (about 3 s).
+- **Once per absence.** After the lock decision the watch stays quiet until the owner is matched
+  again in the same unlocked period (re-armed, logged once) or a new unlocked period starts. A
+  failed or timed-out lock is logged and not retried for that absence. The lock action re-reads
+  each session from logind and locks only the sessions still unlocked and still the owner's,
+  through `ZbusLogind::lock_session` (the daemon's only `LockSession` call), the whole action
+  bounded by 3 s.
+- **What stops it.** The kill switches (`/etc/soos/disabled`, `/etc/soos/presence.disable`), lost
+  mode and the dead-man rule stop it like every presence tick, before any camera wake: they are
+  also the way out if a broken camera locks the session again after every unlock. A locked session
+  ends the followed period. A PAM request has priority: the sample is skipped (the delay keeps
+  running). Suspend: the delay uses `CLOCK_MONOTONIC`, so the suspended time does not count, and
+  the session the screen locker locked on suspend starts a new period when unlocked.
+- **Interplay.** With the walk-away lock (§8) both can only lock; whichever fires first locks, and
+  the other finds the session already locked (the absence lock re-checks before its call; a
+  near-simultaneous second `LockSession` on a locked session is harmless). The proximity gate
+  does not apply to the watch (it restricts unlocking only). Attention (§6.4) and the double
+  blink (§6.5) apply only to unlocking. The "absence seen" arm (#516) is unrelated: it is a
+  condition of presence unlock.
+- **Costs.** The camera stays on for the whole unlocked session: the webcam LED stays lit, the
+  daemon holds the device exclusively while it streams (so video calls and other camera
+  applications cannot open it in this mode, §6.3), and one PAD consensus runs every
+  `scan_interval_ms` (CPU and battery drain on a laptop). False locks happen in poor light, with
+  strong backlight, with the owner out of frame (standing, leaning far aside) or with a second
+  person in the frame; the IR sensor reduces the first ones. A closed lid locks (a docked laptop
+  used lid closed cannot use this mode). Raise `absence_lock_delay_s` to trade speed for fewer
+  false locks.
+- **Visibility.** `soos-admin status` prints an `Absence Lock:` line from `daemon.toml`: `off`, or
+  `ON (locks after N s without the owner in front of the camera; ...)`. The journal carries only
+  the UID, the cause enum above and session counts (`Absence lock: ...` lines at `warn` for a lock
+  or a failed lock, `info` for a re-arm): never a frame, a score, a similarity or a user name. The
+  lock screen shows nothing new.
+- **Not in this slice.** The setup wizard's Advanced mode does not offer the key yet; set it in
+  `daemon.toml`. The false-lock rate and the power cost on a real laptop are measured on hardware.
 
 ## 7. Lock-Screen State Snapshot (GitHub #380)
 
