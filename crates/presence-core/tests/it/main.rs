@@ -7,7 +7,10 @@
 //! it was, so a test is named `<old_file_stem>::<test name>` and a filter such as
 //! `cargo test -p soos-presence-core --test it presence_account_tests::` selects one suite.
 //! The crate has no shared test helpers, so no `common` module.
+//!
+//! `absence_lock_tests` (GitHub #811, matrix ABL1) is the first suite written here directly.
 
+mod absence_lock_tests;
 mod presence_account_tests;
 mod presence_display_tests;
 mod presence_followups_pam_conf_tests;
