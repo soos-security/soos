@@ -5,8 +5,8 @@
 //! - the input is exactly the 112x112 RGB24 aligned face crop (bounded, checked before any
 //!   backend work);
 //! - `EyeOpenness` never prints its values in `Debug`;
-//! - the mock backend: constant, timeline (phases since the first call, the last one holds),
-//!   injected failure, call counter, restart.
+//! - the mock backend: constant, timeline (phases since the first call, the last one holds) on
+//!   the wall clock or on a manual clock, injected failure, call counter, restart.
 
 #![allow(
     clippy::unwrap_used,
@@ -108,17 +108,19 @@ fn test_dbi18_mock_failure_injection() {
 }
 
 /// DBI18: the timeline mock follows its phases from the first call; the last phase holds;
-/// `restart` starts the timeline again at the next call.
+/// `restart` starts the timeline again at the next call. The mock runs on its manual clock, so the
+/// phase boundaries do not depend on the scheduler of the runner.
 #[test]
 fn test_dbi18_timeline_mock() {
-    let mock = MockEyeStateEstimator::new_timeline(vec![(150, OPEN), (150, CLOSED), (1, OPEN)]);
+    let mock =
+        MockEyeStateEstimator::new_manual_timeline(vec![(150, OPEN), (150, CLOSED), (1, OPEN)]);
     let edge = EYE_STATE_INPUT_EDGE;
     assert_eq!(mock.eye_openness(&crop(), edge, edge).unwrap(), OPEN);
-    std::thread::sleep(Duration::from_millis(200));
+    mock.advance(Duration::from_millis(200));
     assert_eq!(mock.eye_openness(&crop(), edge, edge).unwrap(), CLOSED);
-    std::thread::sleep(Duration::from_millis(150));
+    mock.advance(Duration::from_millis(150));
     assert_eq!(mock.eye_openness(&crop(), edge, edge).unwrap(), OPEN);
-    std::thread::sleep(Duration::from_millis(50));
+    mock.advance(Duration::from_millis(50));
     assert_eq!(
         mock.eye_openness(&crop(), edge, edge).unwrap(),
         OPEN,
@@ -126,11 +128,44 @@ fn test_dbi18_timeline_mock() {
     );
     mock.restart();
     assert_eq!(mock.eye_openness(&crop(), edge, edge).unwrap(), OPEN);
-    std::thread::sleep(Duration::from_millis(200));
+    mock.advance(Duration::from_millis(200));
     assert_eq!(
         mock.eye_openness(&crop(), edge, edge).unwrap(),
         CLOSED,
         "restart starts the timeline again"
+    );
+}
+
+/// DBI18: the manual clock of a timeline starts at the first call: time advanced before it does
+/// not count.
+#[test]
+fn test_dbi18_manual_timeline_starts_at_the_first_call() {
+    let mock =
+        MockEyeStateEstimator::new_manual_timeline(vec![(150, OPEN), (150, CLOSED), (1, OPEN)]);
+    let edge = EYE_STATE_INPUT_EDGE;
+    mock.advance(Duration::from_millis(200));
+    assert_eq!(mock.eye_openness(&crop(), edge, edge).unwrap(), OPEN);
+    mock.advance(Duration::from_millis(149));
+    assert_eq!(mock.eye_openness(&crop(), edge, edge).unwrap(), OPEN);
+    mock.advance(Duration::from_millis(1));
+    assert_eq!(mock.eye_openness(&crop(), edge, edge).unwrap(), CLOSED);
+    mock.advance(Duration::from_millis(150));
+    assert_eq!(mock.eye_openness(&crop(), edge, edge).unwrap(), OPEN);
+}
+
+/// DBI18: the default timeline follows wall time (lower bound only, so it cannot flake).
+#[test]
+fn test_dbi18_wall_timeline_follows_wall_time() {
+    let mock = MockEyeStateEstimator::new_timeline(vec![(1, OPEN), (3_600_000, CLOSED)]);
+    let edge = EYE_STATE_INPUT_EDGE;
+    let _ = mock.eye_openness(&crop(), edge, edge).unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    assert_eq!(mock.eye_openness(&crop(), edge, edge).unwrap(), CLOSED);
+    mock.advance(Duration::from_secs(7_200));
+    assert_eq!(
+        mock.eye_openness(&crop(), edge, edge).unwrap(),
+        CLOSED,
+        "advance never moves a wall-clock timeline"
     );
 }
 
