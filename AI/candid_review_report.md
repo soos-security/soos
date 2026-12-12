@@ -1,136 +1,97 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `feat/proximity-bluez-adapter`
-- **Base (merge-base)**: `83418cc0` (re-review after the rebase onto #774 and #775: the branch delta of every code, test, doc and AI file is byte-identical to the reviewed one; no rebase damage)
-- **Reviewed-Diff-Fingerprint**: `5ce043c8ee812a4cdd51d1d3301f8a76a0a11dc921d958185df2c4df49db0190`
-- **Audited Files**: AI/DECISIONS.md, AI/MOCK_STRATEGY.md, AI/VERIFICATION_MATRIX.md,
-  AI/walkthroughs/372_proximity_bluez_adapter.md, Cargo.lock, Cargo.toml, Docs/DAEMON.md,
-  Docs/PROXIMITY_CRATE.md, crates/admin-cli/Cargo.toml, crates/admin-cli/src/args.rs,
-  crates/admin-cli/src/lib.rs, crates/admin-cli/src/main.rs, crates/admin-cli/src/proximity.rs,
-  crates/admin-cli/tests/proximity_status_tests.rs, crates/daemon/Cargo.toml,
-  crates/daemon/src/lib.rs, crates/daemon/src/proximity/{adapter,bluez,mod,monitor,store}.rs,
-  crates/daemon/tests/proximity_tests.rs, crates/proximity/src/lib.rs,
-  crates/proximity/src/record.rs, crates/proximity/tests/it/main.rs,
-  crates/proximity/tests/it/record_tests.rs, tests/invariants/src/lib.rs,
-  tests/invariants/src/proximity_adapter_contract.rs,
-  tests/invariants/src/proximity_crate_contract.rs
+- **Target Branch**: `chore/extract-admission`
+- **Base (merge-base)**: `db22d690`
+- **Reviewed-Diff-Fingerprint**: `ecee50074a5384ea4f747f756136f1ac95cfde1e2f51694b017a291dfb48509c`
+- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`, `AI/ARCHITECTURE.md`,
+  `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/373_extract_admission.md`, `Cargo.lock`,
+  `Cargo.toml`, `Docs/ADMISSION_CRATE.md`, `Docs/DAEMON.md`, `Docs/IPC_PROTOCOL.md`, `Docs/README.md`,
+  `crates/admission/{Cargo.toml, src/*.rs, tests/*.rs}`, `crates/daemon/{Cargo.toml, src/error.rs, src/lib.rs,
+  src/peercred.rs}` plus the eight moved `crates/daemon/src/*.rs` and three moved `crates/daemon/tests/*.rs`,
+  `tests/invariants/src/{crate_split_contract, daemon_docs_contract, daemon_unsafe_contract,
+  embedding_model_docs_contract, install_gdm_followups_contract, lib, presence_defaults_contract,
+  presence_unlock_contract, proximity_adapter_contract, remote_camera_contract, remote_companion_contract,
+  remote_security_hardening_contract, vision_threshold_contract}.rs`
 
 ## 1. Executive Summary
 
-Second slice of GitHub #682: a BlueZ RSSI adapter seam (`BluezAdapter`, production `ZbusBluez`),
-a `ProximityMonitor` that bounds every adapter call with its own clamped deadline, a root-owned
-`0600` pairing store, a pure record codec in `soos-proximity`, and a read-only
-`soos-admin proximity status`. Nothing in the daemon outside `src/proximity/` names the module,
-so no path exists from the monitor or the store into PAM, face, presence or any unlock decision.
-No CRITICAL or MAJOR finding. Three MINOR findings and one SUGGESTION; the first MINOR should be
-fixed before the pairing slice can create a real store.
+PR 5 of the GitHub #671 split: eight admission modules and the `PeerCredentials` value type move from
+`crates/daemon` into the new Tokio-free business crate `soos-admission`; `soos-daemon` re-exports every
+moved path. A second commit makes PXY21 scan the daemon family. Verified mechanically against
+`origin/main`: `event_gate.rs`, `log_throttle.rs`, `peer_origin.rs`, `preview_peer.rs`, `session.rs` and
+`subordinate_ids.rs` are byte-identical (`cmp`); `session_policy.rs` differs only by `pub(crate)` -> `pub` on
+`non_empty` and `is_valid_session_id` (used by the daemon's `presence/logind.rs`); `limits.rs` differs only by
+the error type (`DaemonError::Config` -> `AdmissionConfigError`, six messages unchanged, same order of checks).
+`PeerCredentials` is field-for-field identical. No admission check was dropped, reordered or weakened.
+No CRITICAL or MAJOR finding.
 
 ## 2. Test Changes
 
-Mechanical listing from `target/candid_diff.patch`:
-- Removed/changed assertion lines (`^-` with assert/test markers): one hit, patch line 20, a
-  prose line of `AI/MOCK_STRATEGY.md` reworded (not code).
-- New escape hatches (`#[ignore]`, `should_panic`, tolerance, epsilon): none.
-- Inline test modules: one new `mod tests` in `crates/daemon/src/proximity/bluez.rs` (added
-  tests only).
-- Modified existing test: `tests/invariants/src/proximity_crate_contract.rs`
-  `test_pxy14_no_consumer_and_never_pam`. The manifest scan now skips exactly
-  `crates/daemon/Cargo.toml` and `crates/admin-cli/Cargo.toml` (`ALLOWED_CONSUMERS`, exact path
-  match); every other manifest under `crates/` and `tests/` still must not name
-  `soos-proximity`, and the `crates/pam/Cargo.toml` exclusions (`soos-proximity`, `zbus`,
-  `dbus`, `bluer`, `btleplug`, `bluez`) are unchanged. Justified: the ADR "BLE Proximity Token
-  Foundation" schedules the adapter slice as the first consumer, and the original assertion
-  message itself said "before the adapter slice". Minimal; not a weakening.
-- All other test files are new (rows PXY16-PXY21).
+Mechanical listing (`target/candid_diff.patch`): every `-` assertion hit belongs to a whole-file removal
+of a moved file (the patch is not rename-aware); `git diff -M` shows the moves as renames.
+
+| Change | Justification |
+|---|---|
+| `crates/daemon/tests/{event_gate,subordinate_ids,session_followups}_tests.rs` -> `crates/admission/tests/` | Only `use soos_daemon::…` -> `use soos_admission::…` lines changed; `#[test]` counts 8/6/6 before and after |
+| `peer_origin.rs` inline `mod tests` (20 tests) | Moves with the file, byte-identical (20 -> 20) |
+| New `crates/admission/tests/admission_config_error_tests.rs` | Pins all six `validate` messages byte for byte and `Display` = message; strengthens the contract |
+| `crates/daemon/tests/peer_limits_tests.rs` | Untouched; uses `.is_err()`/`.expect`, compatible with the new error type |
+| Invariant path migrations (`remote_security_hardening_contract`, `daemon_docs_contract`, RLC-S7) | Same assertions on the new file path; RLC-S7 adds `pub mod preview_peer;` on the admission lib plus the daemon re-export (stronger) |
+| Directory scans (PAU x5, PDC, DUS2, PXY21, vision threshold, retired models, IGF) | Each now scans `crates/daemon/src` **and** `crates/admission/src` with the unchanged predicate; `family_rust_files_under` is the same recursive walk as the former `rust_files`, and its exclusion list holds remote-only files |
+| `crate_split_contract` SPL2/SPL4/SPL7/SPL15 additions | New checks; nothing removed or relaxed |
+
+No `#[ignore]`, `should_panic`, tolerance or epsilon was added. No assertion was weakened.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Tried: find any consumer of the proximity module in the daemon (dispatcher, presence worker,
-  `main.rs`, session policy). None: outside the module only `lib.rs` declares
-  `pub mod proximity;`. PXY21 asserts this statically. PAM cannot reach it (PAM does not depend
-  on the daemon; PXY14 keeps `soos-proximity`, zbus and Bluetooth crates out of
-  `crates/pam/Cargo.toml`). PASS.
-- Tried: monitor state on each outcome. `Ok(Some)` -> `adapter_ready` + `observe`; `Ok(None)`
-  (no reading) -> `tick` (silence leads to `Away` via the absence timeout, never `Near`);
-  `Err(_)` -> `adapter_unavailable` (`Uncertain`) and `discovering = false`, so the next poll
-  reconnects and restarts discovery. PASS.
-- Tried: a monitor deadline shorter than the inner 500 ms bound cancels a `ZbusBluez` call
-  before its `reset`; the connection is kept, `discovering` is cleared, the next `connect` is a
-  no-op and `StartDiscovery` maps `InProgress` to Ok. No stale-state hazard. PASS.
-- Record codec: one canonical form, strict order, `\r` refused, uppercase address enforced, key
-  length checked before decode, trailing content refused, errors name fields only. PASS.
+- Tried: a moved module calling a daemon-only item -> none; every `crate::` path in `crates/admission/src`
+  resolves inside the crate (`peercred`, `session`, `session_policy`, `limits`, `peer_origin`,
+  `subordinate_ids`). PASS.
+- Tried: `validate` callers losing the `Config` variant -> `crates/daemon/src/config.rs:954` and `:1274` use
+  `?` in a `DaemonError` context; `From<AdmissionConfigError> for DaemonError` yields
+  `DaemonError::Config(error.0)`, so messages are byte-identical. PASS.
+- Tried: dependency cycle / extra consumer -> SPL2 asserts only `soos-daemon` depends on `soos-admission`;
+  the admission manifest depends on `soos-policy`, `soos-protocol`, `libc`, `tracing`, `thiserror`. PASS.
+- Log target change `soos_daemon::…` -> `soos_admission::…`: the daemon's `init_logging` uses a level-only
+  `EnvFilter` default and `with_target(false)`, so output is unchanged; the `RUST_LOG` caveat is documented
+  in `Docs/ADMISSION_CRATE.md` and the ADR item (3). PASS.
+- Registration (AGENTS.md Crate Granularity): `Docs/ADMISSION_CRATE.md`, `Docs/README.md`, trees in
+  `AGENTS.md` and `AI/ARCHITECTURE.md`, `#![forbid(unsafe_code)]`, `admission` in
+  `test_business_crates_forbid_unsafe_code`, timings section in walkthrough 373. PASS.
 
 ### PAM Concurrency & Deadlines
-- `crates/pam` untouched. PASS.
-- Every monitor call goes through `bounded()` (`tokio::time::timeout`) with the deadline clamped
-  to 10..=500 ms in `ProximityMonitor::new`, independent of the backend; a hanging mock
-  (`std::future::pending`) is cut in PXY17. `ZbusBluez` adds its own 500 ms timeout,
-  `method_timeout`, `DBUS_CONNECT_TIMEOUT_MS` on connect and `max_queued(16)`. No unbounded
-  D-Bus call. PASS.
-- `PairingStore` is synchronous `std::fs` I/O, not called from async code yet (SUGGESTION).
+- `crates/pam` is not touched. SPL15 asserts no `tokio`, `nix`, `zbus` dependency and no `tokio` token in
+  the crate's code. The moved blocking `std::fs` readers are called from the daemon exactly as before. PASS.
 
 ### Panic Safety & Fail-Closed
-- No `unwrap`/`expect`/indexing in new production code (`unwrap_or` on the timeout result,
-  `HEX.get(..)`, `as_chunks`, const `NonZeroUsize` match). PASS.
-- Store: missing directory or record is `Ok(None)`; a symlinked directory or record, a
-  non-directory, a non-regular file, a foreign owner, any mode other than exactly `0700`/`0600`,
-  an oversized or invalid record and any other I/O error are errors, never "not paired".
-  `ELOOP` from `O_NOFOLLOW` maps to `Symlink`. PASS.
-- Admin CLI: the same checks give `Invalid`/`Unreadable`, never `NotPaired`. PASS (MINOR 1 is a
-  mislabel in the non-root case, still fail-closed).
+- `EventGate::admit` order (non-PasswordFailed -> remote service -> foreign UID -> quota -> seat session),
+  `LocalSessionPolicy`, `classify_root_peer_origin`, `classify_preview_peer_cgroup`, `SubordinateIdRanges`
+  and `PeerConnectionLimiter` are byte-identical; no new `unwrap`/`expect`/indexing in production code. PASS.
 
 ### Test Integrity & Anti-Weakening
-- PXY14 change reviewed above: exact allow-list, PAM assertions intact. PASS.
-- PXY17 timing tests use real time on a multi-thread runtime with wide upper bounds
-  (`DEADLINE * 10`, 5 s outer timeout); a monitor without `bounded()` would hang and fail.
-  PXY19 covers a stale temp symlink, symlinked record and directory, modes, types, oversize.
-  PASS.
+- See section 2; counts equal, bodies unchanged, no scan narrowed. SPL4 adds a fixture proving a pattern
+  planted in `crates/admission/src` is caught by the daemon-family scan. PASS.
 
 ### Memory, Bounds & Secrets
-- Read bounded twice: `metadata.len() > 512` refused, then `take(513)` and a length check. PASS.
-- Save: stale `.device.tmp` unlinked (never followed); new temp `create_new` + `O_NOFOLLOW` +
-  mode `0600` (re-set on the descriptor against the umask), `sync_all`, `rename`, directory
-  `sync_all`; temp removed on failure. Directory created `0700` with an explicit
-  `set_permissions`, then re-checked. PASS.
-- Logging: the only new log call (`monitor.rs`) carries `from`/`to` labels and the
-  `TransitionCause` enum; no RSSI, address or key. `BluezError`, `StoreError` and `RecordError`
-  carry no values or paths. The CLI prints the random device id only; a test asserts the address
-  is absent. PASS.
-- D-Bus surface: pinned `SYSTEM_BUS_ADDRESS`, no `serve_at`, no `request_name`, no signal
-  match, no environment lookup (asserted by PXY21). PASS.
+- Bounded readers (`read_bounded`, `O_NOFOLLOW` `/proc/<pid>/status`, bounded `/etc/subuid`) unchanged.
+  `libc` is used for the `O_NOFOLLOW | O_CLOEXEC` constants only, so `#![forbid(unsafe_code)]` holds
+  without exception; DUS2 now scans the admission sources too. No new logging of credentials. PASS.
 
 ### Supply Chain & Automation
-- Only workspace path dependencies added (`soos-proximity` to daemon and admin-cli); zbus, nix
-  and libc were already in the graph. No CI, script or hook change. PASS.
+- No new third-party dependency; `Cargo.lock` adds only the workspace package entry. No CI or script change. PASS.
 
 ### English-Only Policy
-- Code, comments, docs and walkthrough are English. PASS.
+- Code, comments, docs, walkthrough and commit messages are English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `crates/admin-cli/src/proximity.rs:120-133` — `trusted()` requires the directory
-  owner to equal the caller's effective uid. `/var/lib/soos` is `0755`
-  (`packaging/soos-daemon.service` `StateDirectoryMode=0755`, `packaging/arch/soos.install`), so
-  a non-root user can `lstat` the root-owned `0700` proximity directory and gets
-  `INVALID (the daemon refuses this store)` for a valid store, instead of the documented
-  `unknown (permission denied; run as root)` (`Docs/PROXIMITY_CRATE.md`, "soos-admin proximity
-  status"). Fail-closed and not reachable in production yet (nothing calls
-  `PairingStore::save`), but it will mislead operators once the pair slice lands. Fix: when the
-  caller is not root and the directory is root-owned with mode `0700`, report `Unreadable`; add
-  a test for that case.
-- **[MINOR]** `crates/admin-cli/src/main.rs:411` — `proximity status` always exits 0, even for
-  `Invalid`/`Unreadable`; scripts cannot detect a refused store without parsing output. Consider
-  a documented non-zero exit for `Invalid`, keeping the command read-only.
-- **[MINOR]** `crates/daemon/src/proximity/store.rs:105-108` (and
-  `crates/admin-cli/src/proximity.rs:135-138`) — the record is opened without `O_NONBLOCK`; a
-  FIFO planted as `device` would block `open` before the regular-file check. Only root can write
-  into the `0700` directory, so the impact is negligible; `O_NONBLOCK` (harmless for regular
-  files) closes it.
-- **[SUGGESTION]** `crates/daemon/src/proximity/store.rs` — `PairingStore` does blocking
-  `std::fs` I/O and `sync_all`; when the daemon wires it in, call it through
-  `tokio::task::spawn_blocking` (or before the async work starts) so the executor never blocks.
+- **[MINOR]** `tests/invariants/src/crate_split_contract.rs:590` — the SPL4 coverage heuristic detects a
+  daemon directory scan only through the exact literal `"crates/daemon/src"`; a future scan written as
+  `join("crates").join("daemon").join("src")` or `"crates/daemon/src/"` would escape it. No such scan exists
+  today (checked: the only other daemon directory scans target `crates/daemon/src/presence`, which stays in
+  the daemon). Optional hardening in a later PR.
 
 ## 5. Final Verdict
 
