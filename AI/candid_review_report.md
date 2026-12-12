@@ -2,8 +2,8 @@
 
 - **Date**: 2026-12-12
 - **Target Branch**: `feat/ring-tone-p1`
-- **Base (merge-base)**: `bc7ba45d`
-- **Reviewed-Diff-Fingerprint**: `5a4849c8425356aacb5f6bb1df3ffcdcd42bccb58e95c5e4d4263dbd6f6c9fdb`
+- **Base (merge-base)**: `e773f5d8`
+- **Reviewed-Diff-Fingerprint**: `69e65bb8ea3defa2d7efd919e4a1d23197fae0955e2aa524c9d9155e93b363fe`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_remote_ring.md`,
   `AI/architect_spec_ring_pass_tone.md`, `AI/architect_spec_ring_tone_p1.md`,
   `AI/auditor_constraints_ring_tone_p1.md`, `AI/walkthroughs/412_ring_tone_p1.md`,
@@ -118,3 +118,5 @@ Mechanical listing from `target/candid_diff.patch`:
 ## 5. Final Verdict
 
 **VERDICT: APPROVED**
+
+> Rebound after merging origin/main (e773f5d8, #824): the reviewed diff, report excluded, is byte-identical to the one reviewed at bc7ba45d.
