@@ -9,8 +9,9 @@
 //! the effective uid. The second slice (`AI/architect_spec_setup_tui_screen.md`) adds the
 //! full-screen front end: [`progress`] reads the phase markers of a `setup.sh` run, [`wizard`]
 //! is the key-driven state machine on top of [`flow::Flow`] and [`ui`] draws it with ratatui.
-//! Only [`answers::load_answers`], [`progress::relay`] (on the streams it is given) and the
-//! `soos-setup` binary do I/O.
+//! [`input`] reads the wizard's keys on a helper thread, one read per request, and ends on a
+//! closed terminal instead of spinning. Only [`answers::load_answers`], [`progress::relay`] and
+//! [`input::KeyReader`] (on the streams they are given) and the `soos-setup` binary do I/O.
 
 #![forbid(unsafe_code)]
 
@@ -19,6 +20,7 @@ pub mod command;
 pub mod decisions;
 pub mod error;
 pub mod flow;
+pub mod input;
 pub mod platform;
 pub mod progress;
 pub mod steps;

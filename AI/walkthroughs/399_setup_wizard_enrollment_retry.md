@@ -6,7 +6,7 @@
   issue's recommendation, otherwise the safest option); ADR 2026-12-12 "Setup Wizard Retries Face Enrollment Alone
   (`setup.sh --only-phase enrollment`)", which extends the second-slice ADR
 - **Spec**: `AI/architect_spec_setup_phase_retry.md` (auditor constraints B1–B4)
-- **Matrix criteria**: SET44, STW18–STW19
+- **Matrix criteria**: SET44, STW18–STW20
 
 ## 1. Context
 
@@ -60,6 +60,26 @@ backlog item #707.3 asked for per-step execution of the phases.
   its attempts, the caps, the full retry of every other failure, and the result screen on ratatui's `TestBackend`.
 - No existing assertion was changed. The existing contracts (SET5 help, SET6 invalid arguments, SET11 idempotence,
   STW12 drift guard, which now also covers `--only-phase`) stay green.
+
+## 4.1 Hang-up regression (third commit)
+
+A `soos-setup` from the slice-2 pseudo-terminal check ran for about three hours at 99.5 % CPU after its terminal
+went away (parent `systemd --user`, its pts deleted). Cause: crossterm 0.29's Unix event source
+(`event/source/unix/mio.rs`) loops on `read` of the terminal and only leaves on "would block"; end of file (0 bytes)
+or EIO from a hung-up terminal loops forever inside `event::poll`, so the wizard's signal checks never run again.
+
+Fix: `crates/setup-tui/src/input.rs` (`KeyReader`, `parse_keys`, `EXIT_HANGUP` = 129) replaces crossterm's event
+reader in `terminal.rs`. One read per request on a helper thread; a closed or failing input is reported once and the
+wizard leaves with 129; a failed draw and end of file while waiting for Enter after a run do the same; SIGHUP gets its
+own flag so it also leaves with 129. On these paths the ratatui terminal is leaked instead of dropped, because its
+`Drop` writes "Failed to show the cursor" with `eprintln!` to the dead standard error, which panicked (exit 101) in
+the first manual check.
+
+Tests: `crates/setup-tui/tests/it/input_tests.rs` (STW20) with scripted readers: end of file and EIO close after
+exactly one read, interrupted reads are bounded, only one read is ever pending and none is made ahead. Manual
+pseudo-terminal check (Python `pty`, stub script, not committed): master closed while idle → exit 129 in about 50 ms;
+SIGHUP on the welcome screen and on a question → 129; `q` → 1; a full successful run through the keys (Enter on
+the review screen, the script runs, Enter after it, Enter on the summary) → 0.
 
 ## 5. Remaining on #707
 

@@ -102,6 +102,18 @@ kept)". The caps do not change: 3 attempts per step (`Flow`), 6 failed runs in t
 The binary is unchanged: the same signal checks before the spawn, no shell, never root, and the
 terminal restored on every path. Other phases cannot run alone yet (section 6).
 
+**Terminal gone (hang-up).** The wizard reads its keys itself (`input::KeyReader`), never with
+crossterm's event reader: crossterm 0.29 loops forever inside its `poll` when the terminal reads end
+of file or fails, which left a hung-up wizard spinning at full CPU. `KeyReader` reads standard input
+on a helper thread, one read per request (no read is pending while the setup script owns the
+terminal, so the script gets every key), and reports end of file, a read error or 64 interrupted
+reads in a row (`MAX_INTERRUPTED_READS`) once as `Poll::Closed`; `input::parse_keys` maps the
+raw-mode bytes (arrows, Shift-Tab, Tab, Enter, Esc, Backspace, Ctrl-C/Ctrl-D, printable ASCII). A
+closed input, a failed draw, end of file while waiting for Enter after a run, or SIGHUP (checked at
+least every 200 ms, also while idle on a question) ends the wizard with `EXIT_HANGUP` (129, as
+`setup.sh` on HUP), restoring the terminal as far as it can; the ratatui terminal is then not
+dropped, because its `Drop` would panic writing to the dead standard error.
+
 **Exit code.** 1 when the wizard ends before any run (nothing changed); 0 when every step finished
 or was skipped; otherwise setup's last exit code (1 when there was none).
 
@@ -149,12 +161,13 @@ The answers file holds no secret: there is no key for a password, a key or a cod
 | `progress::parse_marker`, `RunReport`, `StepStatus`, `Verdict`, `LineSplitter`, `relay`, `failure_step`, `MAX_LINE_BYTES` | the progress of one run (section 2.1) |
 | `wizard::Wizard`, `Key`, `Action`, `Screen`, `RetryScope`, `applies`, `is_text`, `EXIT_NOTHING_CHANGED`, `MAX_FAILED_RUNS` | the key-driven state machine of the full screen; `Action::Run` asks the binary for one run, `run_finished` records it |
 | `ui::render`, `step_mark`, `CAMERA_TIPS` | draws the wizard into a ratatui frame; the fixed camera tips of a failed enrollment |
+| `input::KeyReader`, `Poll`, `parse_keys`, `EXIT_HANGUP`, `MAX_INTERRUPTED_READS`, `READ_CHUNK` | the wizard's key input: one read per request on a helper thread, a closed or failing terminal reported once (section 2.1) |
 | `platform::platform_from_os_release`, `effective_uid_from_status`, `NIXOS_HINT` | NixOS detection and the effective uid |
 | `WizardError` | fixed English errors that never echo user content |
 
 ## 5. Tests
 
-`crates/setup-tui/tests/it/` (one test binary, STW1–STW11 and STW13–STW19; the full screen is
+`crates/setup-tui/tests/it/` (one test binary, STW1–STW11 and STW13–STW20; the full screen is
 checked on ratatui's `TestBackend`, never on a real terminal) and
 `tests/invariants/src/setup_tui_crate_contract.rs` (STW12, including the drift guard: every option the
 crate emits is a `case` label of `scripts/setup.sh`, never an internal `--system-phase` option). The
