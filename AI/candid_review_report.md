@@ -1,175 +1,153 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `feat/intruder-lockers`
-- **Base (merge-base)**: `a33874a6`
-- **Reviewed-Diff-Fingerprint**: `745c6012e8a7346fe39bbf1e32cef75b305fc2808a291da6c6a3ddf447e147f3`
-- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AI/DECISIONS.md`,
-  `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_intruder_alarm.md`,
-  `AI/auditor_constraints_intruder_alarm_4a.md`, `AI/walkthroughs/409_intruder_lockstatus_alarm.md`,
-  `Cargo.lock`, `Docs/INTRUDER_CRATE.md`, `Docs/LIGHTS_CRATE.md`, `Docs/LOCKSCREEN_WIDGET.md`,
-  `Docs/REMOTE_COMPANION.md`, `crates/intruder/src/lib.rs`, `crates/lights/src/sdk/owner.rs`,
-  `crates/lights/tests/owner_tests.rs`, `crates/lockstatus/Cargo.toml`,
-  `crates/lockstatus/src/{alarm,args,format,lib,main,poll}.rs`,
-  `crates/lockstatus/tests/lockstatus_alarm_cli_tests.rs`,
-  `crates/lockstatus/tests/lockstatus_alarm_tests.rs`,
-  `tests/invariants/src/intruder_alarm_contract.rs`, `tests/invariants/src/lib.rs`,
-  `tests/invariants/src/lockscreen_adapters_contract.rs`
+- **Target Branch**: `feat/fido2-key-unlock`
+- **Base (merge-base)**: `3e826dbd` (rebased; range-diff against the reviewed `a33874a6` series shows the two code commits identical and the docs commit changed only in merged context lines of `project-facts.md` and `tests/invariants/src/lib.rs`)
+- **Reviewed-Diff-Fingerprint**: `a564ac73f06c182d2cadf97fa412f8565a1363d281977423f1ffc1f593eab640`
+- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/MOCK_STRATEGY.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_hwkey.md`, `AI/walkthroughs/410_fido2_key_foundation.md`, `Cargo.lock`, `Cargo.toml`, `Docs/HWKEY_CRATE.md`, `Docs/HWKEY_ADAPTER_CRATE.md`, `Docs/README.md`, `crates/admin-cli/{Cargo.toml,src/args.rs,src/error.rs,src/hwkey.rs,src/lib.rs,src/main.rs,tests/key_command_tests.rs}`, `crates/hwkey/**` (new), `crates/hwkey-adapter/**` (new), `tests/invariants/src/{hwkey_crate_contract.rs,lexing_contract.rs,lib.rs}`
 
 ## 1. Executive Summary
 
-GitHub #743 part 4, PR 4a: `soos-lockstatus` gains `--watch --alarm`, `--alarm-frame` (hyprlock
-`reload_cmd`, 0.5 Hz blink) and `--alarm-svg`; `watch_with_keys` becomes a wrapper of
-`watch_with_options` (ViewSource/WatchClock seams); `soos-lights` R-1 streams `/proc/net/tcp*`
-with a 65,536-line cap; docs §6 and §13; matrix ITA43–ITA48; walkthrough 409.
-
-The production code meets the spec (Part 4, Revision 11 + N1/N2) and C1–C38 on every point
-checked. The working tree was clean at review time (no uncommitted change to
-`AI/architect_spec_intruder_alarm.md`).
-
-**Second review (delta 7e7fcbf2).** The first review (fingerprint `9f1e3f4c…`) raised one MAJOR,
-one MINOR and two SUGGESTIONs. The MAJOR, the MINOR and the `check_tables` SUGGESTION are fixed;
-the P-1 SUGGESTION remains a separate follow-up.
-- MAJOR fixed: `project-facts.md:56` now says `(32 crates` and ends with `` `locate` since GitHub #679 ``.
-  It holds exactly one `(N crates` phrase, and `test_ia4_project_facts_forbid_unsafe_count_matches_the_list`
-  passes.
-- MINOR fixed: the merged `(30 -> 31)` arrow comment in `tests/invariants/src/lib.rs` is dropped.
-  The change is comment only, and no assertion changed.
-- SUGGESTION applied: walkthrough 409 notes that `check_tables` is `#[cfg(test)]`.
-
-The delta touches no production or test code. Re-run: `soos-invariants -- ia4 forbid_unsafe`
-gives 9 passed and 1 failed. The failure is the pre-existing host-only
-`test_srd_ia4_alarm_values_outside_the_grammar_are_dropped` ("bash available"), which this diff
-does not touch.
+First slice of GitHub #817: the pure crate `soos-hwkey` (store rules and codec, challenge book,
+ES256 assertion verification, plain-stick pad, mode decision, removal watch), the adapter crate
+`soos-hwkey-adapter` (authenticator seam, test-only mock, CTAPHID framing, sysfs hidraw
+discovery, store file, CSPRNG) and the root-only `soos-admin key list | revoke`. Nothing is wired
+into the daemon or PAM. The verification logic is correct (ES256 over
+`authenticatorData || clientDataHash`, exact 37-byte authData, constant-time `rpIdHash`, UP and
+UV required for unlock, AT/ED refused, bounded DER, counter checked after the signature), the
+proof types cannot be forged outside the crate, a `PresenceProof` has no path to `decide`, and
+the plain stick can never stand alone. Parsers are bounded and panic-free. No test was weakened.
+No CRITICAL or MAJOR finding; seven MINOR findings and suggestions, mostly for the next slices.
 
 ## 2. Test Changes
 
 Mechanical listing from `target/candid_diff.patch`:
+- Removed or changed assertions (`^-` with assert/#[test]/proptest/should_panic): **none**.
+- New escape hatches (`#[ignore]`, `cfg(any())`, `should_panic`, tolerance): **none**.
+- Inline `mod tests` added or removed: **none**.
+- Test files touched: new `crates/hwkey/tests/it/*`, `crates/hwkey-adapter/tests/it/*`,
+  `crates/admin-cli/tests/key_command_tests.rs`, `tests/invariants/src/hwkey_crate_contract.rs`
+  (all new). Existing files: `tests/invariants/src/lib.rs` adds `hwkey` and `hwkey-adapter` to
+  `test_business_crates_forbid_unsafe_code` (strengthening, required by the AGENTS.md crate
+  rule) and registers the new module; `tests/invariants/src/lexing_contract.rs` adds one new
+  assertion to `test_fil_pam_dependency_graph_has_no_async_runtime` refusing both crates in the
+  resolved PAM graph (strengthening). No existing assertion is altered.
 
-- Test files touched: `crates/lights/tests/owner_tests.rs`, `crates/lockstatus/tests/lockstatus_alarm_cli_tests.rs` (new),
-  `crates/lockstatus/tests/lockstatus_alarm_tests.rs` (new), `tests/invariants/src/{intruder_alarm_contract,lib,lockscreen_adapters_contract}.rs`,
-  plus the in-file `#[cfg(test)] mod tests` of `crates/lights/src/sdk/owner.rs`.
-- Removed or changed assertions:
-  - `owner_tests.rs`: `assert_eq!(MAX_PROC_LINES, 4096)` → `65_536`, and the doc comment of
-    `test_ita37_owner_check_refuses_over_long_input` (4096 → 65,536). Migration M3,
-    owner-authorized, C36. The body of the over-long test is unchanged, and it passes.
-  - `lockscreen_adapters_contract.rs`: the lockstatus allow-list gains `soos-intruder` (M1).
-  - `intruder_alarm_contract.rs`: the `ia1b` consumer list gains `crates/lockstatus/Cargo.toml` (M2).
-  - `tests/invariants/src/lib.rs`: the `(N -> M)` arrow comments are removed (comment only).
-  All are justified by spec §4.7 and C36.
-- Developer commits (88e68126, 34c53b40, e9352395, 1e92ccad): `git diff d639c965 1e92ccad -- '*tests*'`
-  is empty. In `owner.rs` the in-file test module only grows: C30 reference proptest
-  `test_ita48_streamed_check_equals_the_whole_text_reference` (a faithful copy of the PR #815
-  algorithm, 512 cases, ≤ 64 matches) and the `#[ignore]` bench `bench_ita48_parse_time_at_the_line_cap`.
-  The new `#[ignore]` is a non-gating timing bench, as §4.5.1 and C30 require, and is not an escape hatch.
-- `check_tables` became `#[cfg(test)]`. The spec and C29 say "keeps its signature and its in-file
-  test". Both still hold. Production now calls `check_streams` directly, so without the cfg the
-  private function would be dead code and fail clippy `-D warnings`. It also still delegates to
-  `check_listeners_from` (one implementation). **Acceptable.**
-- The merge brought test changes from `origin/main` (locate, absence lock), outside this PR's scope.
+Tests run (through the build lock, shared target):
+- `cargo test -p soos-hwkey -p soos-hwkey-adapter --all-features`: 45 + 20 passed.
+- `soos-invariants` filtered `hwk`: 4 passed; `fil`: 92 passed; `business_crates_forbid`: 1 passed.
+- `soos-admin-cli --test key_command_tests`: 3 passed.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- `--alarm-frame` (C13–C15): one `unix_now_ms()` read is used for both `alarm_live` and
-  `hyprlock_frame_on`, and `None` gives the off path. The code runs inside `catch_unwind` (the
-  silent panic hook is installed first), and a panic falls back to the off path. It uses one
-  `write_all` with no newline, exits 0 and writes nothing to stderr. It returns before `--once`,
-  `Poller`, `shared_fetch` and motion-pref resolution, so there is no daemon contact, no sleep and
-  no lock file. The only environment variable read is `XDG_RUNTIME_DIR`. The read is
-  `runtime_dir_is_private` (lstat) followed by `read_alarm_signal` (`O_NOFOLLOW|O_NONBLOCK`,
-  ≤ 257 B), so it never blocks: a FIFO is refused. PASS.
-- Mode validation (C3/C4): `Args::validate` refuses `--alarm` without `--watch` and the paths
-  without `--alarm-frame`. It is chained after `try_parse_from` into the one `usage_error(err, quiet)`,
-  where `quiet` means the argv contains `--once` or `--alarm-frame` (exact match). Tried:
-  `--alarm-frame … --alarm`, which is quiet with empty output, and `--alarm --alarm-svg on
-  --frame-size 1x1`, which exits 2 with stderr. Both are covered by test 17. PASS.
-- Paths (C5): the `value_parser` rejects empty values, values over 1024 bytes, and any
-  `char::is_control` character (C0, DEL, C1/NEL). Non-UTF-8 input fails in clap's String parser. PASS.
-- SVG (C17/C19): sides must be in `1..=8192`. The band is computed by the integer form with
-  checked arithmetic and clamped to `min/2`, so `h-b` and `w-b` use `checked_sub` and cannot fail.
-  Only integers and fixed text are printed. The worst-case size is pinned by test 7 (≤ 2048). PASS.
-- `vignette_alpha` (C20) does the integer guard first and computes in f64, with a scoped
-  `#[allow]` and a clamp. `StrobeCursor::at` (C21) uses `checked_add` for the period and
-  `checked_rem`, and has a bounded loop. PASS.
-- Watch loop (C8/C10): with the alarm off, every iteration makes one `keep_running` call, one
-  `source.poll()` and a `sleep(delay)`, which is the old loop exactly. The alarm closure is never
-  called (`watch_with_keys` passes `&|| false`, and the key tuple holds a constant `false`). With
-  the alarm on, each iteration makes one `keep_running` call, then the poll and/or the read, then
-  one comparison, so at most 1 line per tick. The deadlines use `saturating_add`, and the sleep is
-  `min(next_poll, next_alarm).saturating_sub(clock.now_ms())`. Spin scenario tried: if a deadline
-  passes during the poll, the sleep is 0, and the next iteration finds it due and acts on it. An
-  idle iteration always sees `now < min deadline`, so it sleeps for a positive time. There are no
-  extra daemon polls (the poll is gated by `next_poll`). PASS.
-- GNOME exact keys (C7): `json_with_options` returns `json` / `json_with_remote_view` byte for byte
-  unless `options.alarm` is set. PASS. `main.rs` keeps `WatchKeys::WithRemoteView` (C9), and the
-  `rvi` invariant passes.
-- R-1 (C27–C31): one reused `Vec` of up to 513 B is filled by `take(513).read_until`; a 512-byte
-  line plus `\n` is accepted and 513 bytes is `TooLong`, also at EOF. Every line counts, the
-  header included, and the header is never parsed. The first parse error is remembered while the
-  read continues to EOF within the same bounds, so `TooLong` wins over `Malformed`. `tcp` is
-  scanned before the `open_tcp6` closure runs, so `tcp6` is never opened after a bad `tcp`. Both
-  tables share one `Vec` with capacity 64, and a 65th match is `TooLong`. `NotOwned`/`NoListener`
-  are decided after both tables. `read_table` and `max_table_bytes` are removed. Peak is about
-  8 KiB + 513 B + 512 B. PASS.
-- Cross-crate consistency after the merge: the forbid-unsafe count is fixed in 7e7fcbf2
-  (32 crates, `locate` named). PASS.
+- Signature forgery / flag spoofing: UV and UP are read from the signed authData, so a PIN-less
+  assertion cannot claim UV; a 38+ byte authData (extensions) or AT set is refused; the message
+  verified is exactly `authData || clientDataHash` of the consumed challenge. PASS.
+- Cross-user use: `find` matches the credential against `challenge.user()`, the `UnlockProof`
+  carries that user, and `decide` treats a proof of another user as absent. PASS.
+- Replay: nonce removed on consume (even when expired), duplicate nonces refused, purpose and
+  user bound in the domain-separated `clientDataHash` and re-checked by `verify_*`. PASS.
+- Counter: refused when either value is non-zero and received <= stored; checked after the
+  signature (no oracle); `commit_counter` re-checks under the store lock. Both-zero is accepted
+  (keys that always report 0), which relies on the nonce alone. Correct per WebAuthn, but see
+  MINOR-1.
+- `decide` per mode: Off = face verdict; KeyOnly = FIDO2 only; KeyAndFace = face AND (FIDO2 or
+  stick when the policy allows); Fallback = key only when `CameraUnavailable`, never after a
+  mismatch. `KeyPolicy` fields are private and `new` refuses the stick outside KeyAndFace;
+  `KeyFactor` constructors are `pub(crate)` and only built from verified proofs. No bypass found.
+- Plain-stick pad: tried copy-before-owner, copy-after-owner, interrupted write, abandoned
+  pending pad, garbage pad; the retired-digest history detects the second presenter after a
+  rotation, garbage never compromises. PASS.
+- Store codec: strict canonical re-encode comparison, bounded size (32 KiB), records (32), keys
+  per user (8), credential id (255), key validated on curve; revocation has no reverse path and
+  a revoked credential cannot be re-enrolled (duplicate check covers revoked records). PASS;
+  see MINOR-5.
 
 ### PAM Concurrency & Deadlines
-- No PAM code is touched. `--alarm-frame` is the synchronous hyprlock-path equivalent: it is
-  bounded as above. The walkthrough records E-H4 at about 1 ms, against the 50 ms budget. PASS.
+- PAM untouched; `lexing_contract` and HWK15 prove neither crate is reachable from `soos-pam`.
+  `Authenticator::get_assertion` takes a deadline. PASS.
 
 ### Panic Safety & Fail-Closed
-- There is no `unwrap`/`expect`/indexing in production (`lka12` passes). Every alarm error reads as
-  not live (fail-off). `run_alarm_svg`'s unreachable `None` branch exits 2 with a message and does
-  not panic. The alarm never touches authentication. PASS.
+- CTAPHID `Reassembler::push`: fixed 64-byte input, `split_at` on constant sizes, `get(..)` with
+  `unwrap_or_default`, length capped at 57 + 128x59 before `reserve`, sequence strictly checked,
+  sequence overflow reset. HID descriptor scan: bounded by input, long items and truncated items
+  end the scan. Hex decoder, pad and store decoders: no indexing, no unwrap. PASS.
+- Only `expect` is in the test-only mock, annotated. Every error is a refusal. PASS.
 
 ### Test Integrity & Anti-Weakening
-- See §2. No contract test was changed by the developer. Results:
-  `cargo test -p soos-lockstatus -p soos-lights --all-features` is all green (the C30 proptest and
-  `test_ita37_owner_check_refuses_over_long_input` pass), and clippy `-D warnings` is clean on
-  rustc 1.95. Filtered invariants: `lka12`, `ia1b`, `rvi`, all four `ia4` tests and
-  `test_business_crates_forbid_unsafe_code` pass, including
-  `test_ia4_project_facts_forbid_unsafe_count_matches_the_list` after 7e7fcbf2. `test_srd_ia4_alarm_values_outside_the_grammar_are_dropped`
-  (`setup_deps_contract`, "bash available") fails because of this host's environment; it is a
-  pre-existing NixOS setup/installer failure and is not touched by this diff.
+- See section 2. New tests would fail against plausible wrong implementations (missing UV
+  check, missing purpose check, counter regression, cross-user proof, stick alone). The
+  both-zero counter branch is untested (MINOR-1).
 
 ### Memory, Bounds & Secrets
-- Every input is bounded: 9-byte size text, 1024-byte paths, a 2048-byte SVG, 144-byte JSON lines,
-  and the R-1 bounds above. The new output carries one boolean and caller-supplied paths only:
-  nothing biometric, no credential, no timestamp. `alarm.rs` is read-only (`ia4` test 27 passes). PASS.
+- Store file: `symlink_metadata` on the directory, `O_NOFOLLOW` on store, lock and temp files,
+  exact owner and mode checks (fail closed), stale temp unlinked then `create_new`, `sync_all`,
+  `rename`, directory sync, `flock` non-blocking retries bounded by 2 s. PASS.
+- Discovery: at most 256 entries, descriptors at most 4 KiB read through `take`. PASS.
+- Secrets: credential ids, public keys, nonces, pads, `PinUvAuthParam`, raw assertions redacted
+  in `Debug`; errors are fixed classes; `soos-admin key list` prints only key id (a non-secret
+  handle), user, label, kind, status. PASS.
+- Admin: `require_root(geteuid)` before any action; store also refuses non-owner entries. PASS.
 
 ### Supply Chain & Automation
-- `Cargo.lock` gains only the internal `soos-intruder` edge, and there is no new third-party
-  package. No workflow, script or hook changed. PASS.
-- rustc 1.95 (local) vs 1.98.1 (CI): the constructs are `Option::is_none_or`, scoped
-  `#[allow(…, reason)]`, `checked_div(2)` / `checked_rem` on non-zero constants, and
-  `let _infallible = write!(…)`. None of them is known to trip a newer default clippy lint, but
-  confirm on the CI toolchain.
+- No new external crate: `p256`, `sha2`, `subtle`, `getrandom`, `libc`, `nix`, `thiserror` are
+  workspace dependencies; the `mock` feature is enabled only from `[dev-dependencies]`. PASS.
 
 ### English-Only Policy
-- Code, comments, docs, the matrix and the walkthrough are in English. Non-ASCII characters are
-  typographic only (×, §, …). PASS.
+- All code, comments and docs in English; the only non-ASCII strings (`émile`, `naïve`) are
+  deliberate invalid inputs in tests. PASS.
 
-### Documentation accuracy
-- §13.1 states "at most one change per second per output" (C22), with the photosensitivity warning
-  first. The §13.4 Start row says "about 2 s, at worst about 3 s" (C23), and the End row says
-  about 1 s. §6 documents `--alarm`, the 144-byte bound, the 500 ms re-read and the byte-identical
-  plain lines (C25). `Docs/LIGHTS_CRATE.md` gives 65,536 lines and about 9 KB (C26). Matrix:
-  ITA43–45 and ITA48 are Verified, ITA46 is Partial (test 8 only, the widget is PR 4b), and ITA47
-  is Pending. These statuses match the delivered scope. Walkthrough `409_` is unique and follows
-  408. PASS.
+### Owner decision (4): unreadable sysfs counts as "present"
+Judged acceptable. `/sys/class/hidraw` is kernel-backed and read by root; an unprivileged
+attacker cannot make it unreadable (only resource exhaustion such as EMFILE/ENOMEM, or a
+physical attacker creating more than 256 hidraw nodes, can), while a lock on every transient
+error is a user-visible denial of service. The feature only removes rights, so a missed lock
+equals the behaviour without the feature and can never unlock. Locking would be the stricter
+choice only if the failure were attacker-inducible, which it is not in practice. However the
+collapse of "unknown" into `true` hides the failure from the runner (MINOR-2).
+
+### PIN blind relay (ADR item 4)
+Sound in principle and honestly labelled as future work awaiting owner confirmation: only
+`pinHashEnc` (encrypted to the key's ECDH share), the encrypted token and `pinUvAuthParam`
+cross the socket, never the PIN or its plain hash. Caveat: the platform's key-agreement key is
+unauthenticated in CTAP2, so whoever answers on the socket could supply its own share and
+decrypt `pinHashEnc` (MINOR-6).
 
 ## 4. Detailed Findings & Action Items
 
-- **[RESOLVED, was MAJOR]** `.agents/skills/dev-workflow/references/project-facts.md:56` now says
-  `(32 crates` and names `locate`, so the invariant passes.
-- **[RESOLVED, was MINOR]** `tests/invariants/src/lib.rs`: the `(30 -> 31)` arrow comment is dropped.
-- **[RESOLVED, was SUGGESTION]** Walkthrough 409 notes that `check_tables` is `#[cfg(test)]`.
-- **[SUGGESTION]** Follow up on auditor P-1 (the `requires` gap on `--remote-view`,
-  `--interval-ms` and `--format`) in a separate change.
-
-No CRITICAL, MAJOR or MINOR findings remain.
+- **[MINOR-1]** `crates/hwkey/src/assertion.rs` (counter rule) and `AI/DECISIONS.md` item (9) —
+  the both-zero branch (accepted) and the stored-non-zero / received-zero branch (refused) have
+  no dedicated test, and item (9) says a cloned authenticator "is caught by the counter rule",
+  which is false for keys that always report 0. Add both branch tests and qualify item (9).
+- **[MINOR-2]** `crates/hwkey-adapter/src/hidraw.rs` `still_present` — an I/O error or
+  `TooManyEntries` silently reads as present, so the future runner cannot log that the lock on
+  removal is currently blind. Return a tri-state (Present / Absent / Unknown) and have the
+  runner log a rate-limited warning (and surface it in status) on sustained Unknown.
+- **[MINOR-3]** `crates/hwkey-adapter/src/hidraw.rs` — presence is keyed by the node name
+  `hidrawN`; the kernel reuses the lowest free minor, so another FIDO device plugged within the
+  two-poll window takes the same name and suppresses the lock. For the runner slice, bind the
+  armed key to a stable device identity (sysfs device path / bus id, or re-verify with a silent
+  assertion after a change).
+- **[MINOR-4]** `crates/hwkey/src/assertion.rs` / `mode.rs` — `UnlockProof::factor()` is usable
+  before `commit_unlock`, and `Challenge` is `Clone` (a cloned challenge can be verified twice;
+  with a zero-counter key the same answer verifies again). For the dispatcher slice, make
+  `decide` take a committed proof (or have commit return the factor) and drop `Clone` from
+  `Challenge`.
+- **[MINOR-5]** `crates/hwkey/src/record.rs` — revoked records count toward `MAX_RECORDS` and
+  toward the per-user label uniqueness for ever with no purge path, so after 32 enrol/revoke
+  cycles enrolment is impossible and a label cannot be reused. Plan a root-only purge of
+  revoked records (keeping their credential ids in a bounded deny list) or exclude revoked
+  labels.
+- **[MINOR-6]** `AI/DECISIONS.md` item (4) — state that the PAM module must authenticate the
+  socket peer as root (`SO_PEERCRED`) before sending `pinHashEnc`, since the key-agreement share
+  it encrypts to is unauthenticated; "the daemon never learns it" holds for an honest daemon.
+- **[MINOR-7]** `crates/admin-cli/src/hwkey.rs` `KeyRow::from` — a revoked and compromised stick
+  is shown as `compromised`, hiding that it is already revoked (a second revoke then fails with
+  "already revoked"). Show `revoked` first or both.
+- **[SUGGESTION]** `crates/hwkey-adapter/src/ctaphid.rs` — a `CTAPHID_ERROR` init packet during
+  a message in progress is reported as `Interrupted`, losing the device error code; harmless
+  (both fail closed).
 
 ## 5. Final Verdict
 
