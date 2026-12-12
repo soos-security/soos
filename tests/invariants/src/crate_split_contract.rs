@@ -134,7 +134,7 @@ fn test_spl19_granularity_rule_counts_src_lines() {
 // ---------------------------------------------------------------------------------------
 // Extraction PRs (spec section 6). PR 1: `soos-web-crypto` (SPL1-SPL4, SPL7, SPL11); PR 2:
 // `soos-preview-jpeg` (SPL1-SPL4, SPL7, SPL12); PR 3: `soos-companion-http` (SPL1-SPL4, SPL7,
-// SPL14).
+// SPL14); PR 4: `soos-power-supply` (SPL1-SPL4, SPL7, SPL14).
 // ---------------------------------------------------------------------------------------
 
 /// One crate extracted from `crates/remote` or `crates/daemon`.
@@ -150,7 +150,7 @@ struct Extracted {
 }
 
 /// Every crate extracted so far, in the order of spec section 6.
-const EXTRACTED: [Extracted; 3] = [
+const EXTRACTED: [Extracted; 4] = [
     Extracted {
         dir: "crates/web-crypto",
         package: "soos-web-crypto",
@@ -169,11 +169,17 @@ const EXTRACTED: [Extracted; 3] = [
         doc: "Docs/COMPANION_HTTP_CRATE.md",
         soos_deps: &[],
     },
+    Extracted {
+        dir: "crates/power-supply",
+        package: "soos-power-supply",
+        doc: "Docs/POWER_SUPPLY_CRATE.md",
+        soos_deps: &[],
+    },
 ];
 
 /// The `soos-*` crates `soos-remote` may depend on in `[dependencies]`: the pre-split set plus
 /// every crate extracted from it (spec section 4 graph).
-const REMOTE_SOOS_DEPS: [&str; 7] = [
+const REMOTE_SOOS_DEPS: [&str; 8] = [
     "soos-protocol",
     "soos-push-protocol",
     "soos-ring",
@@ -181,6 +187,7 @@ const REMOTE_SOOS_DEPS: [&str; 7] = [
     "soos-web-crypto",
     "soos-preview-jpeg",
     "soos-companion-http",
+    "soos-power-supply",
 ];
 
 /// The moved constants of PR 1, each defined once in `crates/web-crypto/src/lib.rs`.
@@ -226,6 +233,18 @@ const COMPANION_HTTP_CONSTANTS: [&str; 10] = [
     "MAX_CHUNK_SIZE_DIGITS",
     "CAMERA_STREAM_BOUNDARY",
     "CAMERA_STREAM_CONTENT_TYPE",
+];
+
+/// The moved constants of PR 4, each defined once in `crates/power-supply/src/lib.rs`.
+const POWER_SUPPLY_CONSTANTS: [&str; 8] = [
+    "POWER_SUPPLY_ROOT",
+    "MAX_POWER_SUPPLIES",
+    "MAX_BATTERIES",
+    "MAX_POWER_SUPPLY_NAME_LEN",
+    "MAX_SYSFS_VALUE_BYTES",
+    "MAX_SYSFS_MICRO_DIGITS",
+    "BATTERY_READ_TIMEOUT_MS",
+    "BATTERY_SAMPLE_INTERVAL_MS",
 ];
 
 /// Dependency keys of a manifest table (`name = …`, `name.workspace = true`).
@@ -470,6 +489,7 @@ fn test_spl4_family_scans_cover_extracted_crates() {
         "crates/web-crypto/src/webauthn.rs",
         "crates/preview-jpeg/src/camera_jpeg.rs",
         "crates/companion-http/src/http.rs",
+        "crates/power-supply/src/battery.rs",
     ] {
         assert!(
             family.iter().any(|(rel, _)| rel == moved),
@@ -526,6 +546,14 @@ fn test_spl4_family_scans_cover_extracted_crates() {
         "crates/preview-jpeg/src/planted.rs",
         "pub fn planted() { let _ = rand::thread_rng(); }\n",
     );
+    write(
+        "crates/power-supply/src/planted.rs",
+        "pub fn planted() { let _ = rand::thread_rng(); }\n",
+    );
+    write(
+        "crates/power-supply/src/fake_sysfs.rs",
+        "pub fn fixture() { let _ = rand::thread_rng(); }\n",
+    );
     let files = family_rust_files_under(&fixture, &REMOTE_FAMILY_SRC_DIRS);
     let _ = std::fs::remove_dir_all(&fixture);
     let caught: Vec<&str> = files
@@ -536,6 +564,7 @@ fn test_spl4_family_scans_cover_extracted_crates() {
     assert_eq!(
         caught,
         vec![
+            "crates/power-supply/src/planted.rs",
             "crates/preview-jpeg/src/planted.rs",
             "crates/web-crypto/src/planted.rs"
         ],
@@ -586,6 +615,11 @@ fn test_spl7_moved_constants_are_single_sourced() {
             "crates/companion-http",
             "soos_companion_http",
             &COMPANION_HTTP_CONSTANTS[..],
+        ),
+        (
+            "crates/power-supply",
+            "soos_power_supply",
+            &POWER_SUPPLY_CONSTANTS[..],
         ),
     ] {
         let lib_rel = format!("{dir}/src/lib.rs");
@@ -859,5 +893,80 @@ fn test_spl14_remote_leaf_crates_own_their_domain() {
             !http.contains(forbidden),
             "crates/companion-http/src/http.rs must not use {forbidden}"
         );
+    }
+}
+
+#[test]
+fn test_spl14_power_supply_owns_the_power_supply_reader() {
+    // PR 4: `soos-power-supply` holds the reader; the companion only re-exports it.
+    assert!(
+        exists("crates/power-supply/src/battery.rs"),
+        "crates/power-supply/src/battery.rs must exist"
+    );
+    assert!(
+        !exists("crates/remote/src/battery.rs"),
+        "crates/remote/src/battery.rs moved to soos-power-supply"
+    );
+    let remote_lib = strip_comments(&read("crates/remote/src/lib.rs"));
+    assert!(
+        remote_lib.contains("pub use soos_power_supply::battery;")
+            && !remote_lib.contains("pub mod battery;"),
+        "crates/remote/src/lib.rs re-exports the battery module (spec rule 2)"
+    );
+    assert!(
+        !exists("crates/remote/tests/battery_tests.rs")
+            && exists("crates/power-supply/tests/battery_tests.rs"),
+        "battery_tests.rs moved with the reader (spec rule 4)"
+    );
+
+    // The reader uses Tokio for its timers and blocking pool only: no `process`, no network,
+    // no `zbus`, no logging (it never logged; RBS-S1 pins that on the module).
+    let manifest = read("crates/power-supply/Cargo.toml");
+    let deps = dependency_keys(&manifest, "dependencies");
+    for forbidden in ["zbus", "tracing", "httparse", "soos-protocol", "soos-ring"] {
+        assert!(
+            !deps.iter().any(|k| k == forbidden),
+            "crates/power-supply [dependencies] must not name {forbidden}"
+        );
+    }
+
+    // The test-only feature: declared, never default, gated module, and enabled only from
+    // `[dev-dependencies]` tables (owner answer Q5).
+    let features = toml_table(&manifest, "features");
+    assert!(
+        features.contains(&"default = []"),
+        "soos-power-supply has no default feature: {features:?}"
+    );
+    assert!(
+        features.contains(&"fake-sysfs = [\"dep:tempfile\"]"),
+        "soos-power-supply declares `fake-sysfs = [\"dep:tempfile\"]`: {features:?}"
+    );
+    assert!(
+        toml_table(&manifest, "dependencies")
+            .contains(&"tempfile = { workspace = true, optional = true }"),
+        "tempfile is an optional dependency, pulled in only by `fake-sysfs`"
+    );
+    let lib = read("crates/power-supply/src/lib.rs");
+    assert!(
+        lib.contains("#[cfg(feature = \"fake-sysfs\")]\npub mod fake_sysfs;"),
+        "the fake sysfs doubles are compiled only under `fake-sysfs`"
+    );
+    for (rel, content) in member_manifests() {
+        let mut table = String::new();
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') {
+                table = trimmed.to_string();
+                continue;
+            }
+            if trimmed.starts_with('#') || !trimmed.contains("fake-sysfs") {
+                continue;
+            }
+            assert!(
+                table == "[dev-dependencies]"
+                    || (rel == "crates/power-supply/Cargo.toml" && table == "[features]"),
+                "{rel}: `fake-sysfs` may only be enabled from [dev-dependencies], found in {table}: {trimmed}"
+            );
+        }
     }
 }

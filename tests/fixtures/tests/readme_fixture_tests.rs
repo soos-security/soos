@@ -408,7 +408,7 @@ fn test_rac_web_fixture_keys_match_the_remote_types() {
             .expect("battery event");
         assert_eq!(
             top_level_keys(battery),
-            struct_fields("crates/remote/src/battery.rs", "BatteryView"),
+            struct_fields("crates/power-supply/src/battery.rs", "BatteryView"),
             "{battery}"
         );
     }

@@ -27,7 +27,10 @@ use crate::remote_companion_contract::{
     toml_table, TRACING_MACROS,
 };
 
-const BATTERY_RS: &str = "crates/remote/src/battery.rs";
+// Moved to `soos-power-supply` by GitHub #671 PR 4 (spec rule 3: path migration only).
+const BATTERY_RS: &str = "crates/power-supply/src/battery.rs";
+/// The single source of the moved power-supply constants (GitHub #671 PR 4, spec rule 3).
+const POWER_SUPPLY_LIB_RS: &str = "crates/power-supply/src/lib.rs";
 const LIB_RS: &str = "crates/remote/src/lib.rs";
 const MAIN_RS: &str = "crates/remote/src/main.rs";
 const APP_JS: &str = "crates/remote/assets/app.js";
@@ -219,9 +222,20 @@ fn test_rbs_s1_battery_module_never_logs_and_never_writes() {
         lib.contains("#![forbid(unsafe_code)]"),
         "the crate forbids unsafe"
     );
+    // GitHub #671 PR 4 (Planned Contract Migration, spec rule 6): the module is declared by its
+    // new owner, which forbids unsafe too, and the companion re-exports it at the same path.
+    let owner = code_of(POWER_SUPPLY_LIB_RS);
     assert!(
-        lib.contains("pub mod battery;"),
-        "lib.rs declares the battery module"
+        owner.contains("#![forbid(unsafe_code)]"),
+        "the owner crate of battery.rs forbids unsafe"
+    );
+    assert!(
+        owner.contains("pub mod battery;"),
+        "crates/power-supply/src/lib.rs declares the battery module"
+    );
+    assert!(
+        lib.contains("pub use soos_power_supply::battery;"),
+        "lib.rs re-exports the battery module at soos_remote::battery"
     );
 }
 
@@ -286,15 +300,17 @@ fn test_rbs_s3_sysfs_root_single_source() {
         .map(|(rel, code)| (rel.clone(), code.matches("\"/sys").count()))
         .filter(|(_, n)| *n > 0)
         .collect();
+    // GitHub #671 PR 4 (Planned Contract Migration, spec rule 3): the single source moved with
+    // the constant to `crates/power-supply/src/lib.rs`; the scan covers the whole family.
     assert_eq!(
         hits,
-        vec![(LIB_RS.to_string(), 1)],
-        "\"/sys appears once in the crate, in lib.rs"
+        vec![(POWER_SUPPLY_LIB_RS.to_string(), 1)],
+        "\"/sys appears once in the companion family, in crates/power-supply/src/lib.rs"
     );
-    let lib = code_of(LIB_RS);
+    let lib = code_of(POWER_SUPPLY_LIB_RS);
     assert!(
         lib.contains("pub const POWER_SUPPLY_ROOT: &str = \"/sys/class/power_supply\";"),
-        "lib.rs pins POWER_SUPPLY_ROOT"
+        "crates/power-supply/src/lib.rs pins POWER_SUPPLY_ROOT"
     );
     let main = code_of(MAIN_RS);
     assert!(
@@ -508,6 +524,9 @@ fn test_rbs_s6_no_new_dependency() {
         "base64ct",
         "subtle",
         "soos-web-crypto",
+        // GitHub #671 PR 4 (Planned Contract Migration, spec rule 6): the reader moved to
+        // `soos-power-supply`; no external dependency left or joined.
+        "soos-power-supply",
         "soos-push-protocol",
         "soos-protocol",
         // GitHub #671 PR 2 (Planned Contract Migration, spec rule 6): `jpeg-encoder` left with
@@ -524,7 +543,7 @@ fn test_rbs_s6_no_new_dependency() {
     expected.sort_unstable();
     assert_eq!(
         keys, expected,
-        "crates/remote [dependencies] must equal the post-#345 set plus soos-ring (GitHub #678), soos-intruder (GitHub #743) and qrcodegen (GitHub #735), with the web cryptography moved to soos-web-crypto the JPEG path to soos-preview-jpeg and the HTTP framing to soos-companion-http (GitHub #671)"
+        "crates/remote [dependencies] must equal the post-#345 set plus soos-ring (GitHub #678), soos-intruder (GitHub #743) and qrcodegen (GitHub #735), with the web cryptography moved to soos-web-crypto, the JPEG path to soos-preview-jpeg, the HTTP framing to soos-companion-http and the power-supply reader to soos-power-supply (GitHub #671)"
     );
     let dev: Vec<&str> = toml_table(&manifest, "dev-dependencies");
     for line in &dev {
@@ -538,7 +557,10 @@ fn test_rbs_s6_no_new_dependency() {
                 "proptest",
                 "png",
                 "soos-ring",
-                "soos-web-crypto"
+                "soos-web-crypto",
+                // GitHub #671 PR 4: `soos-power-supply` with its test-only `fake-sysfs`
+                // feature (owner answer Q5), the shared battery test doubles.
+                "soos-power-supply"
             ]
             .contains(&key),
             "no new dev-dependency: {line}"
@@ -582,6 +604,10 @@ fn test_rbs_s7_runtime_shutdown_is_bounded() {
         1,
         "lib.rs defines RUNTIME_SHUTDOWN_TIMEOUT_MS = 1000 once"
     );
+    // GitHub #671 PR 4 (Planned Contract Migration, spec rule 3): the eight power-supply
+    // constants and their pure compile-time relation are defined once in their new owner; the
+    // relations that involve companion constants stay in the companion's lib.rs.
+    let owner = code_of(POWER_SUPPLY_LIB_RS);
     for (constant, value) in [
         ("POWER_SUPPLY_ROOT: &str", "\"/sys/class/power_supply\""),
         ("MAX_POWER_SUPPLIES: usize", "64"),
@@ -594,13 +620,16 @@ fn test_rbs_s7_runtime_shutdown_is_bounded() {
     ] {
         let line = format!("pub const {constant} = {value};");
         assert_eq!(
-            lib.matches(&line).count(),
+            owner.matches(&line).count(),
             1,
-            "lib.rs defines `{line}` once"
+            "crates/power-supply/src/lib.rs defines `{line}` once"
         );
     }
+    assert!(
+        owner.contains("assert!(BATTERY_READ_TIMEOUT_MS < BATTERY_SAMPLE_INTERVAL_MS)"),
+        "crates/power-supply/src/lib.rs keeps the compile-time read-below-sample relation"
+    );
     for assertion in [
-        "assert!(BATTERY_READ_TIMEOUT_MS < BATTERY_SAMPLE_INTERVAL_MS)",
         "assert!(BATTERY_SAMPLE_INTERVAL_MS < SSE_KEEPALIVE_MS)",
         "assert!(BATTERY_READ_TIMEOUT_MS < RUNTIME_SHUTDOWN_TIMEOUT_MS)",
     ] {

@@ -45,7 +45,8 @@ pub mod alerts;
 pub mod assets;
 pub mod audit;
 pub mod auth;
-pub mod battery;
+// The power-supply reader moved to `soos-power-supply` (GitHub #671); the path stays.
+pub use soos_power_supply::battery;
 pub mod camera;
 pub mod camera_ipc;
 pub use soos_preview_jpeg::camera_jpeg;
@@ -730,31 +731,17 @@ const _: () = assert!(CAMERA_DAEMON_IDLE_RETRIES == 1);
 // `AI/architect_spec_remote_battery.md` §3).
 // ---------------------------------------------------------------------------------------
 
-/// Production power-supply class directory (the only `/sys` literal of the crate).
-pub const POWER_SUPPLY_ROOT: &str = "/sys/class/power_supply";
-/// Most directory entries examined under the root; one more → `BatteryState::Unavailable`.
-pub const MAX_POWER_SUPPLIES: usize = 64;
-/// Most included system batteries; one more → `BatteryState::Unavailable`.
-pub const MAX_BATTERIES: usize = 8;
-/// Longest accepted entry name (bytes); longer → entry skipped.
-pub const MAX_POWER_SUPPLY_NAME_LEN: usize = 64;
-/// Largest attribute value read (bytes, trailing newline included); larger → malformed.
-pub const MAX_SYSFS_VALUE_BYTES: usize = 32;
-/// Most ASCII digits of an energy/charge value (µWh/µAh); more → malformed.
-pub const MAX_SYSFS_MICRO_DIGITS: usize = 19;
-/// Bound of one whole sysfs read on the blocking pool (ms); exceeded → `Unavailable`.
-pub const BATTERY_READ_TIMEOUT_MS: u64 = 500;
-/// Sampler period while at least one stream is open, and the cache lifetime (ms).
-pub const BATTERY_SAMPLE_INTERVAL_MS: u64 = 5000;
+// Power-supply reader bounds: defined once in `soos-power-supply` (GitHub #671), re-exported here.
+pub use soos_power_supply::{
+    BATTERY_READ_TIMEOUT_MS, BATTERY_SAMPLE_INTERVAL_MS, MAX_BATTERIES, MAX_POWER_SUPPLIES,
+    MAX_POWER_SUPPLY_NAME_LEN, MAX_SYSFS_MICRO_DIGITS, MAX_SYSFS_VALUE_BYTES, POWER_SUPPLY_ROOT,
+};
 /// Longest wait for blocking-pool tasks when the service runtime shuts down (ms); a read stuck
 /// in a hung driver is abandoned after it (`main.rs::run_service`, B-13).
 pub const RUNTIME_SHUTDOWN_TIMEOUT_MS: u64 = 1000;
 
-const _: () = assert!(BATTERY_READ_TIMEOUT_MS < BATTERY_SAMPLE_INTERVAL_MS);
+// The relations among the power-supply constants alone live in `crates/power-supply/src/lib.rs`.
 const _: () = assert!(BATTERY_SAMPLE_INTERVAL_MS < SSE_KEEPALIVE_MS);
-const _: () = assert!(MAX_BATTERIES <= MAX_POWER_SUPPLIES);
-// Any value of at most `MAX_SYSFS_MICRO_DIGITS` digits fits a `u64`.
-const _: () = assert!(MAX_SYSFS_MICRO_DIGITS < 20);
 const _: () = assert!(BATTERY_READ_TIMEOUT_MS < RUNTIME_SHUTDOWN_TIMEOUT_MS);
 
 // ---------------------------------------------------------------------------------------

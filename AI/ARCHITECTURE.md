@@ -309,6 +309,7 @@ soos/
 │   ├── web-crypto/               # soos-web-crypto pure WebAuthn verification, Web Push crypto and CSPRNG seam of soos-remote (ADR 2026-12-12, GitHub #671)
 │   ├── preview-jpeg/             # soos-preview-jpeg pure JPEG path of the soos-remote live camera view (ADR 2026-12-12, GitHub #671)
 │   ├── companion-http/           # soos-companion-http bounded HTTP/1.1 head parser, body reader and response encoders of soos-remote (ADR 2026-12-12, GitHub #671)
+│   ├── power-supply/             # soos-power-supply bounded read-only power-supply class reader of the soos-remote battery level (ADR 2026-12-12, GitHub #671)
 │   ├── ring/                     # soos-ring find-my-PC ring: alarm tone, audio-sink supervisor, restore guarantee (§13, ADR 2026-12-03)
 │   ├── intruder/                 # soos-intruder intruder alarm: pure machine, armed-state file codec, strobe timing (§13, ADR 2026-12-10)
 │   ├── proximity/                # soos-proximity BLE proximity token logic, std only, no consumer yet (ADR 2026-12-12 "BLE Proximity Token Foundation")
@@ -331,7 +332,7 @@ soos/
 └── AI/                           # AI development guidelines and walkthroughs
 ```
 
-`#![forbid(unsafe_code)]` is strictly enforced in all business crates; the authoritative list is the invariant test `test_business_crates_forbid_unsafe_code` in `tests/invariants/src/lib.rs` (`protocol`, `policy`, `vision`, `inference-ort`, `biometric-store`, `evidence-store`, `enrollment-cli`, `admin-cli`, `gui`, `remote`, `web-crypto`, `preview-jpeg`, `companion-http`, `push-protocol`, `push-sender`, `frame`). The portable subset shared with the macOS crates `crates/macos-*` of this repository (ADR 2026-12-01 "macOS Port in This Repository", isolation rules MSR1–MSR4) is guarded by `tests/invariants/src/portable_crates_contract.rs` (ADR 2026-10-13, `Docs/MACOS_PORT.md`). The adapter crates `pam` and `camera-v4l` confine documented `unsafe`. The root daemon library denies `unsafe_code` at its root with one named exception, `crates/daemon/src/mlock.rs` (the `mlock`/`munlock` of a caller's slice, whose `libc` and `nix` wrappers are both `unsafe`; `mlockall` uses the safe `nix` wrapper), pinned by `tests/invariants/src/daemon_unsafe_contract.rs` (GitHub #647).
+`#![forbid(unsafe_code)]` is strictly enforced in all business crates; the authoritative list is the invariant test `test_business_crates_forbid_unsafe_code` in `tests/invariants/src/lib.rs` (`protocol`, `policy`, `vision`, `inference-ort`, `biometric-store`, `evidence-store`, `enrollment-cli`, `admin-cli`, `gui`, `remote`, `web-crypto`, `preview-jpeg`, `companion-http`, `power-supply`, `push-protocol`, `push-sender`, `frame`). The portable subset shared with the macOS crates `crates/macos-*` of this repository (ADR 2026-12-01 "macOS Port in This Repository", isolation rules MSR1–MSR4) is guarded by `tests/invariants/src/portable_crates_contract.rs` (ADR 2026-10-13, `Docs/MACOS_PORT.md`). The adapter crates `pam` and `camera-v4l` confine documented `unsafe`. The root daemon library denies `unsafe_code` at its root with one named exception, `crates/daemon/src/mlock.rs` (the `mlock`/`munlock` of a caller's slice, whose `libc` and `nix` wrappers are both `unsafe`; `mlockall` uses the safe `nix` wrapper), pinned by `tests/invariants/src/daemon_unsafe_contract.rs` (GitHub #647).
 
 ---
 

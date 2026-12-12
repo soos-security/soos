@@ -3836,6 +3836,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "soos-power-supply"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "proptest",
+ "serde",
+ "serde_json",
+ "soos-power-supply",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "soos-preview-jpeg"
 version = "0.1.0"
 dependencies = [
@@ -3905,6 +3918,7 @@ dependencies = [
  "sha2 0.10.9",
  "soos-companion-http",
  "soos-intruder",
+ "soos-power-supply",
  "soos-preview-jpeg",
  "soos-protocol",
  "soos-push-protocol",

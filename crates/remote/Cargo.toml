@@ -39,6 +39,8 @@ sha2 = { workspace = true }
 base64ct = { workspace = true }
 subtle = { workspace = true }
 soos-web-crypto = { workspace = true }
+# The battery level's power-supply reader lives in soos-power-supply (GitHub #671).
+soos-power-supply = { workspace = true }
 # Web Push (ADR 2026-10-06, spec §4): push store, scheduler and sender framing.
 soos-push-protocol = { workspace = true }
 # Live camera view (ADR 2026-10-07, LC-1/LC-2): the daemon preview wire protocol, and the
@@ -57,6 +59,9 @@ qrcodegen = { workspace = true }
 # The software passkey fixtures of `tests/common/passkey.rs` (owner answer Q5 of GitHub #671;
 # never a normal dependency line).
 soos-web-crypto = { workspace = true, features = ["soft-authenticator"] }
+# The battery doubles of `tests/common/battery.rs` (owner answer Q5 of GitHub #671; never a
+# normal dependency line).
+soos-power-supply = { workspace = true, features = ["fake-sysfs"] }
 # Scripted sink and manual clock of the ring server tests (never a production dependency line).
 soos-ring = { workspace = true, features = ["mock-audio"] }
 tokio = { workspace = true, features = ["test-util"] }

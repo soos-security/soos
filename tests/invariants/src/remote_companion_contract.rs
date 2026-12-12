@@ -88,18 +88,21 @@ pub(crate) fn rust_files(rel: &str) -> Vec<(String, String)> {
 /// crate extracted from it (GitHub #671, spec `AI/architect_spec_split_remote_daemon.md` rule 5,
 /// SPL4). Every directory-scan invariant over the companion's sources reads them through
 /// [`remote_family_rust_files`], so a module moved into an extracted crate stays covered.
-pub(crate) const REMOTE_FAMILY_SRC_DIRS: [&str; 4] = [
+pub(crate) const REMOTE_FAMILY_SRC_DIRS: [&str; 5] = [
     "crates/remote/src",
     "crates/web-crypto/src",
     "crates/preview-jpeg/src",
     "crates/companion-http/src",
+    "crates/power-supply/src",
 ];
 
 /// Test-only modules of the family, compiled only under a test-only feature enabled from
 /// `[dev-dependencies]` tables (owner answer Q5 of GitHub #671): fixtures, never production
 /// code, so the production scans skip them (they lived in `tests/common/` before the move).
-pub(crate) const REMOTE_FAMILY_TEST_ONLY_FILES: [&str; 1] =
-    ["crates/web-crypto/src/soft_authenticator.rs"];
+pub(crate) const REMOTE_FAMILY_TEST_ONLY_FILES: [&str; 2] = [
+    "crates/web-crypto/src/soft_authenticator.rs",
+    "crates/power-supply/src/fake_sysfs.rs",
+];
 
 /// Every production `.rs` file of the `soos-remote` family under the workspace root.
 pub(crate) fn remote_family_rust_files() -> Vec<(String, String)> {
@@ -751,7 +754,7 @@ fn test_rmc_s4_remote_is_a_leaf_crate() {
             if key.starts_with("soos-") {
                 // GitHub #743 (ADR "Intruder Alarm"): soos-intruder joins soos-ring.
                 // GitHub #671 PR 1: soos-web-crypto, extracted from this crate; PR 2:
-                // soos-preview-jpeg; PR 3: soos-companion-http.
+                // soos-preview-jpeg; PR 3: soos-companion-http; PR 4: soos-power-supply.
                 assert!(
                     key == "soos-protocol"
                         || key == "soos-push-protocol"
@@ -759,7 +762,8 @@ fn test_rmc_s4_remote_is_a_leaf_crate() {
                         || key == "soos-intruder"
                         || key == "soos-web-crypto"
                         || key == "soos-preview-jpeg"
-                        || key == "soos-companion-http",
+                        || key == "soos-companion-http"
+                        || key == "soos-power-supply",
                     "crates/remote/Cargo.toml must not depend on {key} (RMC-S4)"
                 );
             }
@@ -772,6 +776,7 @@ fn test_rmc_s4_remote_is_a_leaf_crate() {
         "crates/web-crypto/Cargo.toml",
         "crates/preview-jpeg/Cargo.toml",
         "crates/companion-http/Cargo.toml",
+        "crates/power-supply/Cargo.toml",
     ] {
         let manifest = read(extracted);
         for forbidden in [

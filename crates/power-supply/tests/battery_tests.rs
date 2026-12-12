@@ -17,8 +17,7 @@
     reason = "Contractual test suite utilizes direct assertions, unwrap, and indexing"
 )]
 
-#[path = "common/battery.rs"]
-mod battery;
+use soos_power_supply::fake_sysfs as battery;
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -29,12 +28,12 @@ use std::time::Duration;
 use proptest::prelude::*;
 
 use battery::*;
-use soos_remote::battery::{
+use soos_power_supply::battery::{
     aggregate, parse_capacity, parse_micro, parse_online, parse_present, parse_scope_included,
     parse_status, read_power_supplies, valid_supply_name, BatteryReading, BatterySource,
     BatteryState, BatteryView, ChargeStatus, EnergyPair, SysfsBattery,
 };
-use soos_remote::{
+use soos_power_supply::{
     MAX_BATTERIES, MAX_POWER_SUPPLIES, MAX_POWER_SUPPLY_NAME_LEN, MAX_SYSFS_MICRO_DIGITS,
     MAX_SYSFS_VALUE_BYTES, POWER_SUPPLY_ROOT,
 };

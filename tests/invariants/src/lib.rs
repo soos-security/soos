@@ -669,6 +669,8 @@ mod tests {
             "preview-jpeg",
             // GitHub #671 PR 3: the HTTP framing extracted from soos-remote (22 -> 23).
             "companion-http",
+            // GitHub #671 PR 4: the power-supply reader extracted from soos-remote (23 -> 24).
+            "power-supply",
         ];
 
         for crate_name in business_crates {
