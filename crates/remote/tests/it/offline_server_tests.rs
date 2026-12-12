@@ -668,6 +668,10 @@ async fn test_roa_network_outage_sends_one_back_online_push() {
             payload["notification"]["timestamp"],
             payload["soos"]["last_end_unix_ms"]
         );
+        assert_eq!(
+            payload["notification"]["data"]["t"],
+            payload["soos"]["last_end_unix_ms"]
+        );
         assert_eq!(payload["notification"]["tag"], "soos-online");
         assert_eq!(payload["mutable"], true);
         match previews {

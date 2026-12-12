@@ -22,7 +22,9 @@ service".
     dependency.
   - Alert summaries and back-online notices end their body with ` · <UTC minute>` of the event
     (`last_unix_ms`, `last_end_unix_ms`), in both preview modes, and carry it as
-    `notification.timestamp`.
+    `notification.timestamp` (display) and `notification.data` `{"t": <ms>}` (checked).
+    WebKit's declarative parser drops `timestamp`, so on Safari `event.notification.timestamp`
+    is the creation time; only `data` survives (found by the candid review).
   - Every payload gets `"mutable": true` and `notification.tag` (`soos-alerts`, `soos-online`,
     `soos-activity`, `soos-test`). The `soos` object is unchanged.
 - `crates/remote/src/lib.rs`: new `PUSH_FRESHNESS_SLACK_MS` (1 h).
@@ -30,8 +32,8 @@ service".
   - It reads the notification from `event.data` (raw payload) or `event.notification` (the
     mutable declarative path, where `event.data` is null).
   - The kind comes from `soos.kind`, else from the tag.
-  - An alert or back-online notice is late when its time is missing or invalid, or older than
-    `PUSH_TTL_S` plus the slack. A late one is shown as "soos — Late or repeated notification —
+  - An alert or back-online notice is late when its `data.t` time is missing or invalid, or older than
+    `PUSH_TTL_S` plus the slack; `notification.timestamp` is never trusted. A late one is shown as "soos — Late or repeated notification —
     open soos for current alerts" under the tag `soos-late`.
   - Fresh notifications are shown as before, now with their `timestamp`.
 - `crates/remote/assets/app.js`: when the last delivery is `delivered`, the push card says that
@@ -48,9 +50,10 @@ and every body is still 1127 bytes (PFR3).
 - `push_tests`: label known answers (PFR1) and the alert stamp in both modes at the extremes.
 - `push_padding_tests::test_pfr3_stamped_payloads_keep_one_body_length` (PFR3).
 - `soos-invariants` `remote_push_freshness_contract`:
-  - PFR4 loads `sw.js` in Node's `vm` module and dispatches 18 scripted pushes. The 24-hour-old
-    alert is the issue's regression case. The test is skipped when `node` is missing; GitHub-hosted
-    runners have it.
+  - PFR4 loads `sw.js` in Node's `vm` module and dispatches 21 scripted pushes. The 24-hour-old
+    alert is the issue's regression case, also in a WebKit model (`timestamp` = now, the old time
+    only in `data`). The test is skipped when `node` is missing, except in CI (`CI` set), where it
+    fails.
   - PFR5 checks the static wiring and traceability.
 - Assertions changed because the issue requires a new visible text and payload shape (listed old →
   new in the ADR, item 8):

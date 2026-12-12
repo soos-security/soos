@@ -681,11 +681,13 @@ the time of the event in UTC ("3 wrong passwords — lock screen, your account �
 UTC"; "Offline for 12 min (network lost) · 2026-12-12 14:03 UTC", the time the PC came back);
 the companion has no time-zone database, so the time is UTC, not your local hour. A notification
 whose time is far older than the moment it arrives is a late or replayed one. The message also
-carries that time as `notification.timestamp`, its tag (`soos-alerts`, `soos-online`,
+carries that time as `notification.timestamp` (shown by browsers that display it) and as
+`notification.data` `{"t": <ms>}` (the only time the service worker checks, because Safari's
+declarative parser drops `timestamp` and keeps `data`), its tag (`soos-alerts`, `soos-online`,
 `soos-activity`, `soos-test`) as `notification.tag`, and `"mutable": true`: a browser that
 displays Declarative Web Push itself (Safari) then still hands it to the service worker, and
 keeps the server-rendered text as the fallback when the worker does not run. The worker shows an
-alert summary or a back-online notice whose time is missing, invalid or older than the 12-hour
+alert summary or a back-online notice whose `data.t` time is missing, invalid or older than the 12-hour
 TTL plus one hour of slack (`PUSH_FRESHNESS_SLACK_MS`, for the send delay and the clock
 difference between PC and phone) by the phone's clock as "soos — Late or repeated notification —
 open soos for current alerts", under its own tag `soos-late`, so it never replaces a current

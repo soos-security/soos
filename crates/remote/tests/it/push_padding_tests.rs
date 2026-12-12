@@ -146,7 +146,7 @@ fn test_pmp3_every_push_payload_encrypts_to_one_body_length() {
 
 /// PFR3 (GitHub #568): the freshness stamp stays inside the #602 fixed length. Every payload is
 /// mutable and tagged by kind; alert summaries and back-online notices carry the event time
-/// (`notification.timestamp`), activity and test notifications do not; the extremes (`u32::MAX`
+/// (`notification.timestamp` and `notification.data.t`), activity and test notifications do not; the extremes (`u32::MAX`
 /// counts, `u64::MAX` times, every alarm sentence) stay below `MAX_PUSH_PLAINTEXT_BYTES` and
 /// encrypt to `PUSH_ENCRYPTED_BODY_BYTES` like every other payload.
 #[test]
@@ -217,6 +217,18 @@ fn test_pfr3_stamped_payloads_keep_one_body_length() {
             timed,
             "{label}: {json}"
         );
+        // The time the worker checks (WebKit drops `timestamp`, GitHub #568).
+        assert_eq!(
+            json["notification"]["data"]["t"].is_u64(),
+            timed,
+            "{label}: {json}"
+        );
+        if timed {
+            assert_eq!(
+                json["notification"]["data"]["t"], json["notification"]["timestamp"],
+                "{label}"
+            );
+        }
         let body = encrypt(payload, &ua, &random).unwrap();
         assert_eq!(body.len(), PUSH_ENCRYPTED_BODY_BYTES, "{label}");
         assert_eq!(&decrypt_aes128gcm(&body, &ua_fixture), payload, "{label}");

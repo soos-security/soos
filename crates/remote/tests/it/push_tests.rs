@@ -351,7 +351,7 @@ fn payload_text(summary: &PushSummary, previews: PushPreviews) -> String {
 /// message is mutable (GitHub #568, PFR1).
 fn alerts_json(title: &str, body: &str, w: u32, m: u32, source: &str, account: &str) -> String {
     format!(
-        "{{\"web_push\":8030,\"mutable\":true,\"notification\":{{\"title\":\"{title}\",\"body\":\"{body} · 2025-10-05 21:33 UTC\",\"navigate\":\"https://pc.tail1234.ts.net/\",\"lang\":\"en\",\"tag\":\"soos-alerts\",\"timestamp\":1759700004321}},\"soos\":{{\"v\":1,\"kind\":\"alerts\",\"wrong_password\":{w},\"locked_out\":{m},\"source\":{source},\"account\":{account},\"last_unix_ms\":1759700004321}}}}"
+        "{{\"web_push\":8030,\"mutable\":true,\"notification\":{{\"title\":\"{title}\",\"body\":\"{body} · 2025-10-05 21:33 UTC\",\"navigate\":\"https://pc.tail1234.ts.net/\",\"lang\":\"en\",\"tag\":\"soos-alerts\",\"timestamp\":1759700004321,\"data\":{{\"t\":1759700004321}}}},\"soos\":{{\"v\":1,\"kind\":\"alerts\",\"wrong_password\":{w},\"locked_out\":{m},\"source\":{source},\"account\":{account},\"last_unix_ms\":1759700004321}}}}"
     )
 }
 
@@ -1040,8 +1040,9 @@ fn test_pfr1_utc_minute_label_known_answers() {
 }
 
 /// PFR1 (GitHub #568): every alert payload is mutable, tagged `soos-alerts`, carries the event
-/// time as `notification.timestamp` and ends its visible body, in both preview modes, with the
-/// UTC minute of that time; `u32::MAX` counts with a `u64::MAX` time stay within 1 KiB.
+/// time as `notification.timestamp` and `notification.data.t` and ends its visible body, in
+/// both preview modes, with the UTC minute of that time; `u32::MAX` counts with a `u64::MAX`
+/// time stay within 1 KiB.
 #[test]
 fn test_pfr1_alert_payload_carries_the_event_time() {
     for previews in [PushPreviews::Detailed, PushPreviews::Generic] {
@@ -1060,6 +1061,7 @@ fn test_pfr1_alert_payload_carries_the_event_time() {
             assert_eq!(json["mutable"], true);
             assert_eq!(json["notification"]["tag"], "soos-alerts");
             assert_eq!(json["notification"]["timestamp"], last);
+            assert_eq!(json["notification"]["data"]["t"], last);
             assert_eq!(json["soos"]["last_unix_ms"], last);
             let body = json["notification"]["body"].as_str().unwrap();
             let suffix = format!(" \u{b7} {}", utc_minute_label(last));

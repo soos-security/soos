@@ -1022,6 +1022,7 @@ fn test_roa_back_online_payload_detailed_and_generic() {
                 "lang": "en",
                 "tag": "soos-online",
                 "timestamp": BASE_UNIX_MS + 720_000,
+                "data": { "t": BASE_UNIX_MS + 720_000 },
             },
             "soos": {
                 "v": 1,
@@ -1085,6 +1086,7 @@ fn test_roa_back_online_payload_detailed_and_generic() {
                 "lang": "en",
                 "tag": "soos-online",
                 "timestamp": BASE_UNIX_MS + 720_000,
+                "data": { "t": BASE_UNIX_MS + 720_000 },
             },
             "soos": {
                 "v": 1,

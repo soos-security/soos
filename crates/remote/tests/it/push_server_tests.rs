@@ -602,6 +602,7 @@ fn detailed_json(body: &str, w: u64, m: u64, source: &str, account: &str, last_m
             "lang": "en",
             "tag": "soos-alerts",
             "timestamp": last_ms,
+            "data": { "t": last_ms },
         },
         "soos": {
             "v": 1,
@@ -1200,6 +1201,7 @@ async fn test_rwp_live_attempt_sends_one_coalesced_notification() {
                 "lang": "en",
                 "tag": "soos-alerts",
                 "timestamp": base / 1000,
+                "data": { "t": base / 1000 },
             },
             "soos": {
                 "v": 1,

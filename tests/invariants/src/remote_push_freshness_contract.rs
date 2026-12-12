@@ -7,7 +7,7 @@
 //!   or back-online notice is shown as sent, a late, undated or wrongly dated one shows the
 //!   fixed late text under its own tag, both on the raw-payload path (`event.data`) and on the
 //!   mutable Declarative Web Push path (`event.notification`); the push path makes no request.
-//!   Skipped, with a message, when `node` is not installed (GitHub-hosted runners have it);
+//!   Skipped, with a message, when `node` is not installed outside CI; fails when `CI` is set;
 //! - PFR5 static wiring: the worker's constants mirror the Rust ones, every payload struct is
 //!   mutable, the late tag and text exist, the page states that the phone does not confirm
 //!   receipt, and the documentation, ADR and matrix rows exist.
@@ -130,6 +130,11 @@ struct Shown {
 /// Runs the harness over `cases` (JSON objects); `None` when `node` is absent.
 fn run_worker(cases: &[String]) -> Option<Vec<Shown>> {
     if !node_available() {
+        // Never a silent pass in CI: there the behaviour check is mandatory.
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "node is required in CI for the sw.js behaviour check (PFR4)"
+        );
         eprintln!("node not installed: sw.js behaviour check skipped");
         return None;
     }
@@ -172,18 +177,23 @@ fn run_worker(cases: &[String]) -> Option<Vec<Shown>> {
     Some(results)
 }
 
-/// A raw-path payload of `kind` as the companion renders it; `timestamp` is a JSON value text.
-fn payload(kind: &str, tag: &str, timestamp: Option<&str>) -> String {
-    let ts = timestamp.map_or(String::new(), |t| format!(",\"timestamp\":{t}"));
+/// A raw-path payload of `kind` as the companion renders it; `time` (a JSON value text) is
+/// both `notification.timestamp` and `notification.data.t`.
+fn payload(kind: &str, tag: &str, time: Option<&str>) -> String {
+    let ts = time.map_or(String::new(), |t| {
+        format!(",\"timestamp\":{t},\"data\":{{\"t\":{t}}}")
+    });
     format!(
         "{{\"now\":{NOW_MS},\"payload\":{{\"web_push\":8030,\"mutable\":true,\"notification\":{{\"title\":\"Failed password on your PC\",\"body\":\"3 wrong passwords \u{2014} lock screen, your account \u{b7} 2027-01-15 07:59 UTC\",\"navigate\":\"https://pc.tail1234.ts.net/\",\"lang\":\"en\",\"tag\":\"{tag}\"{ts}}},\"soos\":{{\"v\":1,\"kind\":\"{kind}\"}}}}}}"
     )
 }
 
-/// The mutable declarative path: no `event.data`, the proposed notification only.
-fn declarative(tag: &str, timestamp: u64) -> String {
+/// The mutable declarative path as WebKit builds it: no `event.data`, the proposed
+/// notification only, whose `timestamp` is its creation time (WebKit's declarative parser
+/// drops the payload's `timestamp`) and whose `data` keeps the payload's `{"t": time}`.
+fn declarative(tag: &str, time: u64) -> String {
     format!(
-        "{{\"now\":{NOW_MS},\"notification\":{{\"title\":\"Your PC is back online\",\"body\":\"Offline for 12 min (network lost) \u{b7} 2027-01-15 07:59 UTC\",\"tag\":\"{tag}\",\"timestamp\":{timestamp}}}}}"
+        "{{\"now\":{NOW_MS},\"notification\":{{\"title\":\"Your PC is back online\",\"body\":\"Offline for 12 min (network lost) \u{b7} 2027-01-15 07:59 UTC\",\"tag\":\"{tag}\",\"timestamp\":{NOW_MS},\"data\":{{\"t\":{time}}}}}}}"
     )
 }
 
@@ -227,7 +237,7 @@ fn test_pfr4_service_worker_freshness_behaviour() {
         payload("test", "soos-test", None),
         // 9: an activity notice has no event time and is shown.
         payload("activity", "soos-activity", None),
-        // 10: mutable declarative path, late back-online notice.
+        // 10: mutable declarative path (WebKit model: `timestamp` = now), late back-online notice.
         declarative("soos-online", day_old_ms),
         // 11: mutable declarative path, fresh back-online notice.
         declarative("soos-online", NOW_MS - 60_000),
@@ -241,10 +251,22 @@ fn test_pfr4_service_worker_freshness_behaviour() {
         payload("alerts", "soos-alerts", Some(&ahead)),
         // 16: an alert without a `soos` kind falls back to the notification tag: late.
         format!(
-            "{{\"now\":{NOW_MS},\"payload\":{{\"web_push\":8030,\"notification\":{{\"title\":\"Failed password on your PC\",\"body\":\"old\",\"navigate\":\"https://pc.tail1234.ts.net/\",\"tag\":\"soos-alerts\",\"timestamp\":{day_old}}}}}}}"
+            "{{\"now\":{NOW_MS},\"payload\":{{\"web_push\":8030,\"notification\":{{\"title\":\"Failed password on your PC\",\"body\":\"old\",\"navigate\":\"https://pc.tail1234.ts.net/\",\"tag\":\"soos-alerts\",\"timestamp\":{day_old},\"data\":{{\"t\":{day_old}}}}}}}}}"
         ),
         // 17: a Number.MAX_VALUE-like time is not finite-safe: late.
         payload("alerts", "soos-alerts", Some("1e400")),
+        // 18: WebKit, no `data`: `timestamp` is the creation time ("now") and is never trusted,
+        // so the undated message is late (fail closed).
+        format!(
+            "{{\"now\":{NOW_MS},\"notification\":{{\"title\":\"Failed password on your PC\",\"body\":\"old\",\"tag\":\"soos-alerts\",\"timestamp\":{NOW_MS}}}}}"
+        ),
+        // 19: raw path, a fresh `timestamp` without `data.t`: late (only `data.t` counts).
+        format!(
+            "{{\"now\":{NOW_MS},\"payload\":{{\"web_push\":8030,\"mutable\":true,\"notification\":{{\"title\":\"Failed password on your PC\",\"body\":\"old\",\"navigate\":\"https://pc.tail1234.ts.net/\",\"tag\":\"soos-alerts\",\"timestamp\":{fresh}}},\"soos\":{{\"v\":1,\"kind\":\"alerts\"}}}}}}"
+        ),
+        // 20: WebKit model, the issue's regression case on Safari: `timestamp` = now, the
+        // 24-hour-old event time only in `data`: late.
+        declarative("soos-alerts", day_old_ms),
     ];
     let Some(results) = run_worker(&cases) else {
         return;
@@ -294,6 +316,9 @@ fn test_pfr4_service_worker_freshness_behaviour() {
     shown_as_sent(15, "soos-alerts");
     late(16);
     late(17);
+    late(18);
+    late(19);
+    late(20);
 }
 
 fn js_number(code: &str, name: &str) -> u64 {
@@ -344,15 +369,24 @@ fn test_pfr5_freshness_wiring_and_traceability() {
         "\"soos-late\"",
         LATE_BODY,
         "event.notification",
-        "timestamp",
+        "notification.data",
     ] {
         assert!(code.contains(needle), "sw.js must contain {needle}");
     }
+    assert!(
+        !code.contains("notification.timestamp"),
+        "sw.js never trusts notification.timestamp (WebKit drops it; GitHub #568)"
+    );
     for forbidden in ["indexedDB", "localStorage", "caches", "setInterval"] {
         assert!(!code.contains(forbidden), "sw.js must not use {forbidden}");
     }
     let push = read(PUSH_RS);
     assert!(push.contains("pub fn utc_minute_label(unix_ms: u64) -> String"));
+    assert!(
+        push.contains("    data: Option<EventTime>,\n")
+            && push.contains("struct EventTime {\n    t: u64,\n}"),
+        "the event time travels in notification.data.t"
+    );
     assert_eq!(
         push.matches("    mutable: bool,\n").count(),
         3,

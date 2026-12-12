@@ -7,9 +7,11 @@
 // push shows one notification (Safari revokes the permission after a push without a visible
 // notification); an absent or unreadable payload shows a generic text, and a late or undated
 // alert or back-online notice a fixed late text (GitHub #568). Payloads are mutable
-// Declarative Web Push, so Safari runs this check too. A notification carries counts,
-// classes and the event time only, never a typed password; a back-online notice carries a
-// reason, a duration and its time only (ADR 2026-10-13); an activity notice carries
+// Declarative Web Push, so Safari runs this check too; the event time is read from
+// notification.data.t, which WebKit keeps, never from notification.timestamp, which it
+// drops. A notification carries counts, classes and the event time only, never a typed
+// password; a back-online notice carries a reason, a duration and its time only (ADR
+// 2026-10-13); an activity notice carries
 // counts of passkey changes, Internet unlocks and Internet rings only (GitHub #478). A tap
 // focuses the open app or opens the start page of this origin.
 "use strict";
@@ -31,7 +33,9 @@ const RESUBSCRIBE_TIMEOUT_MS = 10000;
 const KNOWN_TAGS = ["soos-alerts", "soos-test", "soos-online", "soos-activity"];
 // Freshness (GitHub #568): the push service may hold a message for PUSH_TTL_S (the server's
 // PUSH_TTL_S) and, as operator, deliver a stored one again later. An alert summary or a
-// back-online notice whose event time (notification.timestamp) is older than the TTL plus
+// back-online notice whose event time (notification.data.t, never notification.timestamp:
+// WebKit's declarative parser drops timestamp, so event.notification.timestamp is the
+// display time there and every replay would look fresh) is older than the TTL plus
 // PUSH_FRESHNESS_SLACK_MS (the server's constant) by the phone clock, or that has no valid
 // time, shows this fixed text under its own tag instead, so it never replaces a current alert.
 const PUSH_TTL_S = 43200;
@@ -46,6 +50,12 @@ function validTime(value) {
 
 function isLate(timestamp, now) {
   return !validTime(timestamp) || now - timestamp > PUSH_TTL_S * 1000 + PUSH_FRESHNESS_SLACK_MS;
+}
+
+// The event time the server put in notification.data.t; undefined when absent.
+function eventTime(notification) {
+  const data = notification.data;
+  return data && typeof data === "object" ? data.t : undefined;
 }
 
 function knownTag(notification) {
@@ -73,6 +83,7 @@ function readNotification(event) {
       if (data && data.soos && data.soos.kind === "activity") {
         tag = "soos-activity";
       }
+      // The tag decides the kind only when the payload has no soos object.
       if (!(data && data.soos) && knownTag(notification)) {
         tag = knownTag(notification);
       }
@@ -87,7 +98,7 @@ function readNotification(event) {
       if (typeof notification.body === "string" && notification.body) {
         body = notification.body;
       }
-      timestamp = notification.timestamp;
+      timestamp = eventTime(notification);
       if (TIMED_TAGS.indexOf(tag) !== -1 && isLate(timestamp, Date.now())) {
         return { title: FALLBACK_TITLE, body: LATE_BODY, tag: LATE_TAG, timestamp: undefined };
       }

@@ -841,10 +841,22 @@ struct NotificationText<'a> {
     navigate: String,
     lang: &'a str,
     tag: &'a str,
-    /// The event time (Unix ms) of an alert summary or a back-online notice, the time the
-    /// worker checks; absent for the kinds without an event time (activity, test).
+    /// The event time (Unix ms) of an alert summary or a back-online notice, for browsers that
+    /// display it; absent for the kinds without an event time (activity, test). Never the time
+    /// the worker checks: WebKit's declarative parser drops it, so `event.notification.timestamp`
+    /// is the display time there.
     #[serde(skip_serializing_if = "Option::is_none")]
     timestamp: Option<u64>,
+    /// The same event time as `{"t": ms}`, the only time the worker checks (GitHub #568):
+    /// `notification.data` survives every declarative parser, WebKit's included.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<EventTime>,
+}
+
+/// `notification.data` of a timed kind.
+#[derive(Serialize)]
+struct EventTime {
+    t: u64,
 }
 
 #[derive(Serialize)]
@@ -997,6 +1009,9 @@ pub fn alert_payload(
             lang: "en",
             tag: TAG_ALERTS,
             timestamp: Some(summary.last_unix_ms),
+            data: Some(EventTime {
+                t: summary.last_unix_ms,
+            }),
         },
         soos: PayloadSoos {
             v: PAYLOAD_VERSION,
@@ -1025,6 +1040,7 @@ pub fn test_payload(rp_id: &str) -> Result<Vec<u8>, WebPushError> {
             lang: "en",
             tag: TAG_TEST,
             timestamp: None,
+            data: None,
         },
         soos: PayloadSoos {
             v: PAYLOAD_VERSION,
@@ -1106,6 +1122,9 @@ pub fn back_online_payload(
             lang: "en",
             tag: TAG_ONLINE,
             timestamp: Some(notice.last_end_unix_ms),
+            data: Some(EventTime {
+                t: notice.last_end_unix_ms,
+            }),
         },
         soos: PayloadOffline {
             v: PAYLOAD_VERSION,
@@ -1305,6 +1324,7 @@ pub fn activity_payload_with(
             lang: "en",
             tag: TAG_ACTIVITY,
             timestamp: None,
+            data: None,
         },
         soos: PayloadActivity {
             v: PAYLOAD_VERSION,

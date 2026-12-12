@@ -30,7 +30,11 @@ Every payload kind (alert summary, back-online notice, activity notice, test not
 Timed kinds (alert summary: `last_unix_ms`; back-online notice: `last_end_unix_ms`):
 
 - `notification.timestamp`: the event time in Unix milliseconds (a standard declarative and
-  `NotificationOptions` member).
+  `NotificationOptions` member), for display only.
+- `notification.data`: `{"t": <the same ms>}`, the only time the worker checks. WebKit's
+  declarative parser keeps only `dir`, `lang`, `body`, `tag`, `icon`, the data JSON and
+  `silent`, so on Safari `event.notification.timestamp` is the creation time (revision after
+  the candid review).
 - `notification.body`: the existing text followed by ` · YYYY-MM-DD HH:MM UTC` of the event
   time, in both preview modes. `push::utc_minute_label(ms)` renders it (proleptic Gregorian,
   UTC, total for every `u64`, no dependency). UTC because the companion has no time-zone
@@ -49,12 +53,13 @@ unchanged apart from `mutable` and `tag` (follow-up in the ADR). The `soos` obje
   `data.soos.kind`, else from the notification's tag.
 - New constants mirrored from Rust: `PUSH_TTL_S = 43200` and
   `PUSH_FRESHNESS_SLACK_MS = 3600000` (`soos_remote::PUSH_FRESHNESS_SLACK_MS`).
-- For a timed kind, the payload is late when its `timestamp` is missing, not a finite number,
+- For a timed kind, the payload is late when its `notification.data.t` is missing, not a finite number,
   or older than `PUSH_TTL_S * 1000 + PUSH_FRESHNESS_SLACK_MS` relative to the phone clock. A
   late payload still shows one notification (Safari revokes the permission otherwise), with the
   title `soos`, the fixed body `Late or repeated notification — open soos for current alerts`
   and its own tag `soos-late`, so it never replaces a current alert in the tray.
-- Fresh payloads are shown as before; `timestamp` is passed to `showNotification` when present.
+- Fresh payloads are shown as before, with `data.t` passed to `showNotification` as `timestamp`.
+- PFR4 fails instead of skipping when `node` is missing and `CI` is set.
 - The worker still makes no request on `push` and stores nothing.
 
 ## 4. Page (`crates/remote/assets/app.js`)
