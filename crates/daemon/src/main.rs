@@ -13,6 +13,7 @@ use tracing::{error, info, warn};
 use soos_daemon::camera_trust::CameraTrust;
 use soos_daemon::check_config::{check_default_config, CheckStream};
 use soos_daemon::config::DaemonConfig;
+use soos_daemon::dead_man::DeadManRule;
 use soos_daemon::dispatcher::ConnectionDispatcher;
 use soos_daemon::health::HealthState;
 use soos_daemon::lock_state::LockStateBoard;
@@ -186,7 +187,17 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
     // runtime directory, so it latches consistently with a harness daemon that was given a
     // non-default `socket_dir` instead of reaching into the real `/run/soos`.
     let lost_mode = LostMode::new(config.socket.socket_dir.clone());
-    let dispatcher = Arc::new(
+    // Opt-in dead-man rule (GitHub #570, batch 9 / #486; `[lost_mode] auto_arm_after_hours`,
+    // off by default): one rule shared by the PAM path and the presence worker, so both
+    // count the same successes and arm the same latch.
+    let dead_man = config.lost_mode.auto_arm_after.map(|window| {
+        info!(
+            window_hours = window.as_secs() / 3600,
+            "Lost-mode dead-man rule enabled"
+        );
+        Arc::new(DeadManRule::open(lost_mode.clone(), window))
+    });
+    let mut dispatcher_builder =
         ConnectionDispatcher::with_pipeline(config.dispatcher, health.clone(), components)
             .with_inference_gate(inference_gate)
             .with_preview_config(config.preview)
@@ -196,8 +207,11 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
             .with_camera_trust(Arc::clone(&camera_trust))
             .with_face_backoff_store(Arc::clone(&face_backoff))
             .with_lost_mode(lost_mode.clone())
-            .with_auth_config(config.auth),
-    );
+            .with_auth_config(config.auth);
+    if let Some(ref rule) = dead_man {
+        dispatcher_builder = dispatcher_builder.with_dead_man_rule(Arc::clone(rule));
+    }
+    let dispatcher = Arc::new(dispatcher_builder);
 
     let (listener, socket_guard) = bind_socket(&config.socket).await?;
     health.set_socket_ready(true);
@@ -285,6 +299,10 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
         // GitHub #516: a verified face unlocks only after the room was seen empty in usable
         // light during this lock period.
         .with_absence_arm();
+        let worker = match dead_man {
+            Some(ref rule) => worker.with_dead_man_rule(Arc::clone(rule)),
+            None => worker,
+        };
         let worker_task = tokio::spawn(worker.run(presence_rx));
         let worker_abort = worker_task.abort_handle();
         // A dead worker never unlocks: a panic is logged once and never respawned.

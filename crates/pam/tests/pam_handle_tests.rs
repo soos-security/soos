@@ -161,6 +161,7 @@ fn base_config(socket_path: &Path, flag_dir: &Path) -> PamConfig {
         socket_path: socket_path.to_path_buf(),
         uid: Some(0),
         flag_dir: flag_dir.to_path_buf(),
+        daemon_uid: fixture_daemon_uid(),
         ..Default::default()
     }
 }
@@ -282,6 +283,7 @@ fn test_explicit_service_argument_overrides_pam_service_item() {
             config.socket_path = sock.to_path_buf();
             config.uid = Some(0);
             config.flag_dir = flags.to_path_buf();
+            config.daemon_uid = fixture_daemon_uid();
             config
         },
         Verdict::Allow,
@@ -389,4 +391,11 @@ fn test_unavailable_feedback_is_a_single_generic_text() {
         "GitHub #634: Deny must now share the exact same text as every other non-Allow \
          outcome, got {all:?}"
     );
+}
+
+/// Expected daemon UID for the mock daemons of this file: they run as the test user, not
+/// root (setup for GitHub #731, `SO_PEERCRED` check of the daemon end).
+fn fixture_daemon_uid() -> u32 {
+    // SAFETY: `geteuid()` takes no arguments and never fails.
+    unsafe { libc::geteuid() }
 }

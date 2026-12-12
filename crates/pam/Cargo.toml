@@ -20,6 +20,12 @@ crate-type = ["cdylib", "rlib"]
 # to PAM_IGNORE instead of aborting the host. Never a default feature, never
 # enabled by packaging/install scripts (enforced by tests/invariants).
 fault-injection = []
+# Test-only hook (GitHub #731): adds the PAM argument `daemon_uid=<uid>` so the
+# unprivileged contract tests can drive the C entry point against a mock daemon owned by
+# the test user. Production builds always require the daemon end of the socket to run as
+# root (`SO_PEERCRED`). Never a default feature, never enabled by packaging, install or
+# Docker scripts (enforced by tests/invariants).
+test-daemon-uid = []
 
 [dependencies]
 soos-protocol = { workspace = true }

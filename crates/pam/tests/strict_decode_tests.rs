@@ -72,6 +72,10 @@ fn spawn_allow_daemon_with_trailing_bytes(
     })
 }
 
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_allow_with_trailing_bytes_inside_frame_returns_ignore() {
     let tmp = tempdir().expect("tempdir created");
@@ -80,6 +84,8 @@ fn test_allow_with_trailing_bytes_inside_frame_returns_ignore() {
 
     let args: Vec<CString> = vec![
         CString::new(format!("socket_path={}", sock_path.display())).expect("cstring"),
+        // GitHub #731: the mock daemon runs as the test user (test-only argument).
+        CString::new(format!("daemon_uid={}", fixture_daemon_uid())).expect("cstring"),
         CString::new("timeout_ms=500").expect("cstring"),
     ];
     let ptrs: Vec<*const u8> = args.iter().map(|c| c.as_ptr().cast::<u8>()).collect();
@@ -103,6 +109,7 @@ fn test_direct_authenticate_reports_trailing_bytes_codec_error() {
     let config = pam_soos::config::PamConfig {
         timeout_ms: 500,
         socket_path: sock_path,
+        daemon_uid: fixture_daemon_uid(),
         ..Default::default()
     };
     let result = pam_soos::ipc::authenticate(&config, 1000);
@@ -117,4 +124,11 @@ fn test_direct_authenticate_reports_trailing_bytes_codec_error() {
     );
 
     let _ = server.join();
+}
+
+/// Expected daemon UID for the mock daemons of this file: they run as the test user, not
+/// root (setup for GitHub #731, `SO_PEERCRED` check of the daemon end).
+fn fixture_daemon_uid() -> u32 {
+    // SAFETY: `geteuid()` takes no arguments and never fails.
+    unsafe { libc::geteuid() }
 }

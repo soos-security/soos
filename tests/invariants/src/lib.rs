@@ -4428,6 +4428,10 @@ mod legacy_push_sender_retirement_contract;
 #[cfg(all(test, unix))]
 mod polkit_actions_contract;
 
+/// The PAM client authenticates the daemon end with `SO_PEERCRED` and the test-only
+/// `test-daemon-uid` feature is never shipped (GitHub #731; rows DPK8-DPK11).
+#[cfg(all(test, unix))]
+mod pam_daemon_peer_contract;
 /// The remote companion's configuration path is pinned in its user unit: the
 /// `soos-config-path.conf` drop-in of `install_remote.sh` and setup, unsafe paths refused,
 /// removal on uninstall, docs (GitHub #533, G204-01; rows CPP1-CPP3, CPP8; CPP4-CPP5 in

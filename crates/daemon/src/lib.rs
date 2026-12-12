@@ -12,6 +12,7 @@ pub mod camera_trust;
 pub mod check_config;
 pub mod config;
 pub mod consensus;
+pub mod dead_man;
 pub mod dispatcher;
 pub mod error;
 pub mod event_gate;

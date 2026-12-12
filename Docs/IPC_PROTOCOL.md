@@ -246,6 +246,7 @@ To prevent `pam_soos.so` from blocking indefinitely if `soos-daemon` is unrespon
 2. `libc::connect` is called; if it returns `EINPROGRESS`, `libc::poll` monitors the socket for writability within the remaining time budget.
 3. Socket status is verified using `getsockopt` (`SO_ERROR`).
 4. Upon successful connection, `stream.set_nonblocking(false)` restores blocking mode for read and write timeouts (`SO_RCVTIMEO` / `SO_SNDTIMEO`).
+5. **Daemon end authentication (GitHub #731)**: before anything is sent, `ipc::verify_daemon_peer` reads `SO_PEERCRED` of the server end and requires its UID to be `PamConfig::daemon_uid` (root by default, `config::DAEMON_UID`). Any other UID, or unreadable credentials, is `IpcError::UntrustedDaemon`: no request or event is written, the module returns `PAM_IGNORE` and logs one warning line with both UIDs. This is the client half of the socket trust: the daemon checks the client's `SO_PEERCRED` UID, the client checks the daemon's, so the client no longer depends on the provisioning of the socket directory (mode, owner, POSIX ACLs). The expected UID is not a PAM argument in production builds; the test-only `test-daemon-uid` feature of `soos-pam` adds `daemon_uid=<uid>` for the unprivileged C entry point tests and is never shipped.
 
 ### Memory Zeroization
 All sensitive payloads and buffers in the IPC pipeline are scrubbed on drop:

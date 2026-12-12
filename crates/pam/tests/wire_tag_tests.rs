@@ -62,6 +62,7 @@ fn test_204_pam_auth_request_frame_is_tagged() {
     let config = pam_soos::config::PamConfig {
         socket_path: sock_path.clone(),
         timeout_ms: 1000,
+        daemon_uid: fixture_daemon_uid(),
         ..Default::default()
     };
     let result = pam_soos::ipc::authenticate(&config, 1000);
@@ -91,10 +92,18 @@ fn test_204_pam_event_frame_is_tagged() {
 
     let config = pam_soos::config::PamConfig {
         socket_path: sock_path.clone(),
+        daemon_uid: fixture_daemon_uid(),
         ..Default::default()
     };
     pam_soos::ipc::notify_event(&config, 1001, EventKind::PasswordFailed).expect("sent");
     let (format, last) = server.join().expect("server");
     assert_eq!(format, FrameFormat::Tagged);
     assert_eq!(last, Some(MESSAGE_TAG_EVENT));
+}
+
+/// Expected daemon UID for the mock daemons of this file: they run as the test user, not
+/// root (setup for GitHub #731, `SO_PEERCRED` check of the daemon end).
+fn fixture_daemon_uid() -> u32 {
+    // SAFETY: `geteuid()` takes no arguments and never fails.
+    unsafe { libc::geteuid() }
 }

@@ -142,6 +142,9 @@ async fn test_dal21_stalled_conversation_frees_the_permit_before_it_returns() {
         socket_path: sock_path.clone(),
         timeout_ms: DEADLINE_MS,
         service: "swaylock".to_string(),
+        // GitHub #731: the test daemon runs as the test user, not root, and the PAM
+        // client checks the daemon end with SO_PEERCRED.
+        daemon_uid: uid,
         ..PamConfig::default()
     };
 

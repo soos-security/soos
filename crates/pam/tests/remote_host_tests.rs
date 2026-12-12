@@ -46,6 +46,7 @@ fn config(socket: &std::path::Path, flag_dir: &std::path::Path) -> PamConfig {
         socket_path: socket.to_path_buf(),
         uid: Some(0),
         flag_dir: flag_dir.to_path_buf(),
+        daemon_uid: common::fixture_daemon_uid(),
         ..Default::default()
     }
 }

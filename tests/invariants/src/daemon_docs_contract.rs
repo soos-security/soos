@@ -34,7 +34,7 @@ fn read(rel: &str) -> String {
 
 /// TOML table served by each private `*ConfigFile` struct of `crates/daemon/src/config.rs`.
 /// An empty table name is the document root.
-const CONFIG_FILE_TABLES: [(&str, &str); 12] = [
+const CONFIG_FILE_TABLES: [(&str, &str); 13] = [
     ("DaemonConfigFile", ""),
     ("SocketConfigFile", "socket"),
     ("DispatcherConfigFile", "dispatcher"),
@@ -47,6 +47,7 @@ const CONFIG_FILE_TABLES: [(&str, &str); 12] = [
     ("PresenceConfigFile", "presence"),
     ("FaceBackoffConfigFile", "pipeline.face_backoff"),
     ("AuthConfigFile", "auth"),
+    ("LostModeConfigFile", "lost_mode"),
 ];
 
 /// Returns `(struct name, [(field, type)])` for every `struct *ConfigFile` in `source`.

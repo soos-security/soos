@@ -117,6 +117,9 @@ fn pam_code_with(kind: Stamps) -> i32 {
         // Setup migration (GitHub #302, owner decision 2026-10-02): on the null-handle
         // path `uid=` must equal the process UID (the detached PAM_USER stand-in).
         format!("uid={}", process_uid()),
+        // GitHub #731: the mock daemon runs as the test user, not root (test-only
+        // argument of the `test-daemon-uid` feature).
+        format!("daemon_uid={}", fixture_daemon_uid()),
     ]
     .into_iter()
     .map(|s| CString::new(s).expect("cstring"))
@@ -143,6 +146,7 @@ fn config_for(sock: &Path) -> PamConfig {
         socket_path: sock.to_path_buf(),
         timeout_ms: 1000,
         uid: Some(1000),
+        daemon_uid: fixture_daemon_uid(),
         ..Default::default()
     }
 }
@@ -159,6 +163,10 @@ fn assert_stale(
 
 /// PRE3 (mandatory PAM_IGNORE pathway): an `Allow` whose `expires` is already past
 /// returns `PAM_IGNORE`, never `PAM_SUCCESS`.
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_pre_expired_allow_response_returns_ignore() {
     assert_eq!(pam_code_with(Stamps::Expired), PAM_IGNORE);
@@ -174,6 +182,10 @@ fn test_pre_expired_allow_response_is_rejected_by_the_ipc_client() {
 }
 
 /// PRE3: an unstamped `Allow` (`issued = expires = 0`) returns `PAM_IGNORE`.
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_pre_unstamped_allow_response_returns_ignore() {
     assert_eq!(pam_code_with(Stamps::Zero), PAM_IGNORE);
@@ -184,6 +196,10 @@ fn test_pre_unstamped_allow_response_returns_ignore() {
 }
 
 /// PRE3: an `Allow` with `expires < issued` returns `PAM_IGNORE`.
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_pre_inverted_allow_response_returns_ignore() {
     assert_eq!(pam_code_with(Stamps::Inverted), PAM_IGNORE);
@@ -195,6 +211,10 @@ fn test_pre_inverted_allow_response_returns_ignore() {
 
 /// PRE4: an `Allow` issued further in the future than the skew bound returns
 /// `PAM_IGNORE`.
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_pre_future_dated_allow_response_returns_ignore() {
     let offset = MAX_RESPONSE_FUTURE_SKEW_NS + 1_000_000_000;
@@ -214,6 +234,10 @@ fn test_pre_future_skew_bound_is_ten_milliseconds() {
 
 /// PRE5 (control): a response stamped like `soos-daemon` stamps it still authenticates,
 /// so the rejections above are caused by the stamps alone.
+#[cfg_attr(
+    not(feature = "test-daemon-uid"),
+    ignore = "drives the C entry point against a mock daemon owned by the test user: needs `--features test-daemon-uid` (GitHub #731)"
+)]
 #[test]
 fn test_pre_fresh_allow_response_returns_success() {
     assert_eq!(pam_code_with(Stamps::Fresh), PAM_SUCCESS);
@@ -221,4 +245,11 @@ fn test_pre_fresh_allow_response_returns_success() {
         ipc_result_with(Stamps::Fresh),
         Ok((Verdict::Allow, ReasonClass::FaceMatch))
     ));
+}
+
+/// Expected daemon UID for the mock daemons of this file: they run as the test user, not
+/// root (setup for GitHub #731, `SO_PEERCRED` check of the daemon end).
+fn fixture_daemon_uid() -> u32 {
+    // SAFETY: `geteuid()` takes no arguments and never fails.
+    unsafe { libc::geteuid() }
 }
