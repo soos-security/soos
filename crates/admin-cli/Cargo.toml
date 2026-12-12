@@ -27,6 +27,8 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 soos-protocol = { workspace = true }
 soos-camera-v4l = { workspace = true }
+# Pairing record codec for the read-only `proximity status` (GitHub #682)
+soos-proximity = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

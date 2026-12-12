@@ -162,6 +162,8 @@ fn run() -> Result<(), AdminCliError> {
 
         Commands::Presence(args) => run_feature_switch(FeatureSwitch::Presence, args.action)?,
 
+        Commands::Proximity(args) => run_proximity(&args.action, cli.format),
+
         Commands::Pam(args) => match &args.action {
             soos_admin_cli::PamAction::Check { pam_dir, services } => {
                 let report = soos_admin_cli::pam_check::check_pam_services(pam_dir, services)?;
@@ -403,6 +405,19 @@ fn run_network_lock(action: &NetworkLockAction, format: OutputFormat) -> Result<
         }
     }
     Ok(())
+}
+
+/// Runs the `proximity` subcommand (GitHub #682): read-only, always exits 0.
+fn run_proximity(action: &soos_admin_cli::ProximityAction, format: OutputFormat) {
+    match action {
+        soos_admin_cli::ProximityAction::Status { dir } => {
+            let report = soos_admin_cli::proximity::ProximityStatusReport::probe(dir);
+            match format {
+                OutputFormat::Table => print!("{}", report.format_table()),
+                OutputFormat::Json => println!("{}", report.to_json()),
+            }
+        }
+    }
 }
 
 /// Runs the `lost-mode` subcommand (security review 2026-11-10, PPHY-02 / GitHub #570).

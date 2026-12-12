@@ -8,6 +8,8 @@
 //! - [`machine`]: [`ProximityMachine`], the `Near` / `Uncertain` / `Away` state machine driven
 //!   by time-stamped samples, the absence of samples and adapter failures.
 //! - [`challenge`]: the signed challenge wire format of sub-issue C (#684), fixed early.
+//! - [`record`]: the canonical text form of the pairing record the daemon stores (I/O stays in
+//!   the daemon's `PairingStore`).
 //!
 //! `std` only: no I/O, no clock (callers pass monotonic milliseconds), no thread, no logging.
 //! Proximity alone never unlocks anything: the state only ever removes rights (ADR).
@@ -19,6 +21,7 @@ pub mod config;
 pub mod device;
 pub mod filter;
 pub mod machine;
+pub mod record;
 
 pub use challenge::{
     ChallengeError, ChallengeSignature, PcId, ProximityChallenge, CHALLENGE_LEN, CHALLENGE_MAGIC,
@@ -35,3 +38,4 @@ pub use device::{
 };
 pub use filter::RssiFilter;
 pub use machine::{ProximityMachine, ProximityState, Transition, TransitionCause};
+pub use record::{decode_record, encode_record, RecordError, MAX_RECORD_LEN, RECORD_HEADER};

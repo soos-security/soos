@@ -140,7 +140,12 @@ The BLE proximity token is tested without a phone, an adapter or BlueZ:
   around the thresholds and arbitrary challenge bytes (`crates/proximity/tests/it`).
 - **The time source is the caller's.** Every method takes the monotonic time in milliseconds, so a
   dwell, the absence timeout or a clock step back is a number in the test, never a sleep.
-- **BlueZ adapter (next slice of #682).** The daemon adapter will sit behind a trait whose mock
-  scripts RSSI readings, a missing adapter, Bluetooth off and a call that never answers; the test
-  of a call past its deadline asserts `adapter_unavailable` and `Uncertain`, never a hang. Nothing
-  in a test talks to the real system bus.
+- **BlueZ adapter (`MockBluez`).** The daemon adapter sits behind the `BluezAdapter` trait
+  (`soos_daemon::proximity`). The test double `MockBluez` (`crates/daemon/tests/proximity_tests.rs`)
+  scripts, per call kind (`connect`, `start_discovery`, `device_rssi`), an RSSI reading, silence
+  (`Ok(None)`), a `BluezError` (bus unavailable, adapter missing, powered off, malformed, call
+  failure) or a call that never answers. The tests of a call past its deadline assert `Uncertain`
+  with cause `AdapterUnavailable` within a few deadlines, never a hang. Nothing in a test talks to
+  the real system bus; `ZbusBluez` is checked statically (pinned address, timeouts, PXY21).
+- **Pairing store.** `PairingStore::new(dir)` takes a temporary directory; the tests plant
+  symlinks, loose modes, directories in place of the record, oversized and malformed records.

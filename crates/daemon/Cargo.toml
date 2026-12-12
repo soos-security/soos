@@ -34,6 +34,8 @@ soos-inference-ort = { workspace = true }
 soos-vision = { workspace = true }
 soos-biometric-store = { workspace = true }
 soos-evidence-store = { workspace = true }
+# BlueZ proximity adapter seam and pairing store (GitHub #682, not wired yet)
+soos-proximity = { workspace = true }
 postcard = { workspace = true }
 libc = { workspace = true }
 zeroize = { workspace = true }

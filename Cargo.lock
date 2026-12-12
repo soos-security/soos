@@ -3591,6 +3591,7 @@ dependencies = [
  "soos-camera-v4l",
  "soos-pam",
  "soos-protocol",
+ "soos-proximity",
  "tempfile",
  "thiserror 2.0.20",
 ]
@@ -3663,6 +3664,7 @@ dependencies = [
  "soos-pam",
  "soos-policy",
  "soos-protocol",
+ "soos-proximity",
  "soos-test-fixtures",
  "soos-vision",
  "tempfile",
