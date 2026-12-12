@@ -12,7 +12,10 @@ publish.workspace = true
 # P-256 ECDH of the PIN key agreement, SHA-256, HMAC-SHA-256 (HKDF built on it) and the AES-256
 # block cipher: the RustCrypto crates already locked for soos-hwkey-adapter (ADR 2026-12-12
 # "Physical Security Key PIN Blind Relay and Unlock Modes"); no `cbc` or `hkdf` crate.
-p256 = { workspace = true }
+# `p256` with only its curve arithmetic (the ECDH is one scalar multiplication): not the
+# workspace entry, which enables `ecdsa`, so `pam_soos.so` links no ECDSA, RFC 6979 or
+# `signature` code (review suggestion of #817 PR 3; same version as the workspace).
+p256 = { version = "0.14.0", default-features = false, features = ["arithmetic"] }
 sha2 = { workspace = true }
 hmac = { workspace = true }
 aes = { workspace = true }
