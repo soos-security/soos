@@ -4,7 +4,8 @@
 
 use crate::answers::{Answers, Mode};
 use crate::command::{
-    run_args, valid_rp_id, valid_tailscale_login, SetupOutcome, MAX_HOST_LEN, MAX_LOGIN_LEN,
+    enrollment_retry_args, run_args, valid_rp_id, valid_tailscale_login, SetupOutcome,
+    MAX_HOST_LEN, MAX_LOGIN_LEN,
 };
 use crate::decisions::{questions, Decision};
 use crate::flow::{Choice, Flow, FlowState};
@@ -20,6 +21,16 @@ pub const EXIT_NOTHING_CHANGED: u8 = 1;
 /// offered and a skip that would need a run ends the wizard). `Flow`'s `MAX_ATTEMPTS` bounds
 /// one step; this bounds steps that fail in turn.
 pub const MAX_FAILED_RUNS: u8 = 6;
+
+/// What a retry of the failed step runs (third slice of GitHub #707).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryScope {
+    /// The face enrollment alone (`setup.sh --only-phase enrollment`): offered after exit 3,
+    /// when every other phase finished.
+    Enrollment,
+    /// The full command again; `setup.sh` is idempotent, so finished phases are only checked.
+    FullRun,
+}
 
 /// A key press, independent of the terminal library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,6 +264,19 @@ impl Wizard {
             .collect()
     }
 
+    /// What a retry runs on the result screen (`None` outside it): the enrollment alone when
+    /// the flow waits on the enrollment after exit 3, otherwise the full command.
+    pub fn retry_scope(&self) -> Option<RetryScope> {
+        let FlowState::AwaitingChoice { step, .. } = self.flow.state() else {
+            return None;
+        };
+        if step == Step::Enrollment && self.outcome == Some(SetupOutcome::EnrollmentFailed) {
+            Some(RetryScope::Enrollment)
+        } else {
+            Some(RetryScope::FullRun)
+        }
+    }
+
     /// Failed runs so far.
     pub fn failed_runs(&self) -> u8 {
         self.failed_runs
@@ -460,14 +484,24 @@ impl Wizard {
         let FlowState::AwaitingChoice { step, .. } = self.flow.state() else {
             return Action::None;
         };
+        let scope = self.retry_scope();
+        let retry_args = if scope == Some(RetryScope::Enrollment) {
+            match enrollment_retry_args(&self.answers) {
+                Ok(args) => args,
+                Err(_) => return Action::None,
+            }
+        } else {
+            self.last_args.clone()
+        };
         if !self.choices().contains(&choice) || self.flow.choose(choice).is_err() {
             return Action::None;
         }
         self.cursor = 0;
         match choice {
+            // The full command stays in `last_args`, so a later full retry or skip starts from it.
             Choice::Retry => {
                 self.screen = Screen::Running;
-                Action::Run(self.last_args.clone())
+                Action::Run(retry_args)
             }
             Choice::Abort => {
                 self.screen = Screen::Done;

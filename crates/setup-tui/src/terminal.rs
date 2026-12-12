@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ratatui::backend::CrosstermBackend;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen,
 };
@@ -18,10 +17,11 @@ use ratatui::crossterm::{cursor, execute};
 use ratatui::Terminal;
 use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 
+use soos_setup_tui::input::{KeyReader, Poll, EXIT_HANGUP};
 use soos_setup_tui::progress::{relay, RunReport, StepStatus};
 use soos_setup_tui::steps::Step;
 use soos_setup_tui::ui::render;
-use soos_setup_tui::wizard::{Action, Key, Wizard};
+use soos_setup_tui::wizard::{Action, Wizard};
 
 /// Longest wait for a key before the signal flags are checked again.
 const POLL: Duration = Duration::from_millis(200);
@@ -34,31 +34,46 @@ type Tui = Terminal<CrosstermBackend<io::Stdout>>;
 
 /// SIGINT and SIGQUIT (`interrupt`) and SIGTERM and SIGHUP (`terminate`) only set a flag: the
 /// wizard is never killed while the setup script runs, so it keeps reading the script's output
-/// and the script's rollback never writes to a closed pipe.
+/// and the script's rollback never writes to a closed pipe. SIGHUP also sets `hangup`, so the
+/// wizard leaves with [`EXIT_HANGUP`].
 pub struct Signals {
     interrupt: Arc<AtomicBool>,
     terminate: Arc<AtomicBool>,
+    hangup: Arc<AtomicBool>,
 }
 
 impl Signals {
-    /// Registers the four flags.
+    /// Registers the flags.
     pub fn register() -> io::Result<Self> {
         let interrupt = Arc::new(AtomicBool::new(false));
         let terminate = Arc::new(AtomicBool::new(false));
+        let hangup = Arc::new(AtomicBool::new(false));
         for sig in [SIGINT, SIGQUIT] {
             signal_hook::flag::register(sig, Arc::clone(&interrupt))?;
         }
         for sig in [SIGTERM, SIGHUP] {
             signal_hook::flag::register(sig, Arc::clone(&terminate))?;
         }
+        signal_hook::flag::register(SIGHUP, Arc::clone(&hangup))?;
         Ok(Self {
             interrupt,
             terminate,
+            hangup,
         })
     }
 
     fn any(&self) -> bool {
         self.interrupt.load(Ordering::SeqCst) || self.terminate.load(Ordering::SeqCst)
+    }
+
+    /// The exit code when a flag ends the wizard: [`EXIT_HANGUP`] after SIGHUP, otherwise the
+    /// wizard's own code.
+    fn exit_code(&self, wizard: &Wizard) -> u8 {
+        if self.hangup.load(Ordering::SeqCst) {
+            EXIT_HANGUP
+        } else {
+            wizard.exit_code()
+        }
     }
 }
 
@@ -104,21 +119,6 @@ fn enter_full_screen() -> io::Result<(Restore, Tui)> {
 
 fn say(text: &str) {
     let _ = writeln!(io::stdout().lock(), "{text}");
-}
-
-fn key_of(code: KeyCode, modifiers: KeyModifiers) -> Option<Key> {
-    if modifiers.contains(KeyModifiers::CONTROL) {
-        return matches!(code, KeyCode::Char('c' | 'd')).then_some(Key::Quit);
-    }
-    Some(match code {
-        KeyCode::Up | KeyCode::BackTab => Key::Up,
-        KeyCode::Down | KeyCode::Tab => Key::Down,
-        KeyCode::Enter => Key::Enter,
-        KeyCode::Esc => Key::Back,
-        KeyCode::Backspace => Key::Backspace,
-        KeyCode::Char(c) => Key::Char(c),
-        _ => return None,
-    })
 }
 
 fn status_word(status: StepStatus) -> &'static str {
@@ -170,60 +170,88 @@ fn run_script(script: &Path, args: &[String]) -> (Option<i32>, RunReport) {
     (code, report)
 }
 
-fn wait_for_enter(code: Option<i32>) {
+/// Waits for Enter after a run; false when the terminal is closed (end of file or an error).
+fn wait_for_enter(code: Option<i32>) -> bool {
     let ended = code.map_or_else(|| "a signal".to_string(), |c| format!("exit {c}"));
     say(&format!(
         "soos-setup: setup ended ({ended}). Read its output above, then press Enter to return to the wizard."
     ));
     let mut line = String::new();
-    let _ = io::stdin()
-        .lock()
-        .take(MAX_ENTER_BYTES)
-        .read_line(&mut line);
+    matches!(
+        io::stdin()
+            .lock()
+            .take(MAX_ENTER_BYTES)
+            .read_line(&mut line),
+        Ok(n) if n > 0
+    )
 }
 
-fn drive(wizard: &mut Wizard, script: &Path, signals: &Signals) -> io::Result<u8> {
+/// Leaves the full screen with `code`. On a hang-up the ratatui terminal is not dropped: its
+/// `Drop` shows the cursor and, when that write fails on the dead terminal, prints to the dead
+/// standard error with `eprintln!`, which panics. The process is about to exit, and the
+/// [`Restore`] guard still restores what it can, ignoring errors.
+fn leave(terminal: Tui, code: u8) -> u8 {
+    if code == EXIT_HANGUP {
+        let _leaked = std::mem::ManuallyDrop::new(terminal);
+    }
+    code
+}
+
+/// The key loop. It ends on a signal flag (checked at least every [`POLL`]), on a closed or
+/// failing terminal ([`Poll::Closed`]: exit [`EXIT_HANGUP`], never a retry), or on the
+/// wizard's own quit. Keys are read by [`KeyReader`], never by crossterm's event reader, which
+/// spins forever on a hung-up terminal.
+fn drive(
+    wizard: &mut Wizard,
+    script: &Path,
+    signals: &Signals,
+    keys: &mut KeyReader,
+) -> io::Result<u8> {
     let (mut guard, mut terminal) = enter_full_screen()?;
     loop {
         if signals.any() {
-            return Ok(wizard.exit_code());
+            return Ok(leave(terminal, signals.exit_code(wizard)));
         }
-        terminal.draw(|frame| render(frame, wizard))?;
-        let ready = match event::poll(POLL) {
-            Ok(ready) => ready,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => false,
-            Err(e) => return Err(e),
+        if terminal.draw(|frame| render(frame, wizard)).is_err() {
+            return Ok(leave(terminal, EXIT_HANGUP));
+        }
+        let pressed = match keys.next(POLL) {
+            Poll::Keys(pressed) => pressed,
+            Poll::Idle => continue,
+            Poll::Closed => return Ok(leave(terminal, EXIT_HANGUP)),
         };
-        if !ready {
-            continue;
-        }
-        let action = match event::read() {
-            Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => {
-                key_of(k.code, k.modifiers).map_or(Action::None, |key| wizard.handle(key))
+        let mut action = Action::None;
+        for key in pressed {
+            action = wizard.handle(key);
+            if action != Action::None {
+                break;
             }
-            Ok(_) => Action::None,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => Action::None,
-            Err(e) => return Err(e),
-        };
+        }
         match action {
             Action::None => {}
-            Action::Quit(code) => return Ok(code),
+            Action::Quit(code) => return Ok(leave(terminal, code)),
             Action::Run(args) => {
+                if signals.hangup.load(Ordering::SeqCst) {
+                    return Ok(leave(terminal, EXIT_HANGUP));
+                }
                 drop(terminal);
                 drop(guard);
                 // A SIGTERM, SIGHUP (or a stray SIGINT) that arrived before the run: never start
-                // the script.
+                // the script. No key read is pending here (`KeyReader` reads only on request), so
+                // the script gets every key typed while it runs.
                 if signals.any() {
-                    return Ok(wizard.exit_code());
+                    return Ok(signals.exit_code(wizard));
                 }
                 let (code, report) = run_script(script, &args);
                 // A Ctrl-C during the run was for setup (same process group); it rolled back.
                 signals.interrupt.store(false, Ordering::SeqCst);
                 wizard.run_finished(code, &report);
                 if signals.terminate.load(Ordering::SeqCst) {
-                    return Ok(wizard.exit_code());
+                    return Ok(signals.exit_code(wizard));
                 }
-                wait_for_enter(code);
+                if !wait_for_enter(code) {
+                    return Ok(EXIT_HANGUP);
+                }
                 (guard, terminal) = enter_full_screen()?;
             }
         }
@@ -235,11 +263,22 @@ fn drive(wizard: &mut Wizard, script: &Path, signals: &Signals) -> io::Result<u8
 pub fn run_wizard(script: &Path, signals: &Signals) -> u8 {
     install_panic_hook();
     let mut wizard = Wizard::new(&script.display().to_string());
-    let code = match drive(&mut wizard, script, signals) {
+    let mut keys = match KeyReader::spawn(io::stdin()) {
+        Ok(keys) => keys,
+        Err(_) => {
+            say("soos-setup: the terminal input cannot be read; the wizard stopped.");
+            return EXIT_HANGUP;
+        }
+    };
+    let code = match drive(&mut wizard, script, signals, &mut keys) {
+        Ok(EXIT_HANGUP) => {
+            say("soos-setup: the terminal went away; the wizard stopped (password login is unchanged).");
+            EXIT_HANGUP
+        }
         Ok(code) => code,
         Err(_) => {
             say("soos-setup: the terminal failed; the wizard stopped.");
-            wizard.exit_code()
+            EXIT_HANGUP
         }
     };
     for line in wizard.final_summary() {

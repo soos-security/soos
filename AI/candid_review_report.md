@@ -1,132 +1,196 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `chore/crate-size-assessment`
-- **Base (merge-base)**: `dfab112f`
-- **Reviewed-Diff-Fingerprint**: `076f31c0ef411f2b1ec54189208780bb799dc3e8ff91b9abdc4de92779df170b`
-- **Audited Files**: `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-  `AI/architect_spec_crate_size_assessment.md`, `AI/walkthroughs/400_crate_size_assessment.md`,
-  `Docs/PASSWORD_ALERTS_CRATE.md`, `Docs/PUSH_CORE_CRATE.md`, `Docs/README.md`,
-  `Docs/REMOTE_COMPANION.md`, `crates/password-alerts/src/alerts.rs`,
-  `crates/password-alerts/src/lib.rs`, `crates/push-core/Cargo.toml`, `crates/push-core/src/lib.rs`,
-  `crates/push-core/src/offline.rs`, `crates/remote/src/alerts.rs`, `crates/remote/src/lib.rs`,
-  `crates/remote/src/offline.rs`, `tests/fixtures/mod.rs`,
-  `tests/fixtures/tests/readme_fixture_tests.rs`, `tests/invariants/src/crate_split_contract.rs`,
-  `tests/invariants/src/remote_offline_contract.rs`
+- **Target Branch**: `feat/setup-wizard-phases`
+- **Base (merge-base)**: `572511ec` (rebased onto #805)
+- **Reviewed-Diff-Fingerprint**: `26e8cd5a828f58ed0f58d4c3649ccf3dd6a24b75c219fbb6859289fd402da95e`
+- **Audited Files**: `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_setup_phase_retry.md`, `AI/walkthroughs/399_setup_wizard_enrollment_retry.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/SETUP_TUI_CRATE.md`, `crates/setup-tui/src/command.rs`, `crates/setup-tui/src/input.rs`, `crates/setup-tui/src/lib.rs`, `crates/setup-tui/src/terminal.rs`, `crates/setup-tui/src/ui.rs`, `crates/setup-tui/src/wizard.rs`, `crates/setup-tui/tests/it/input_tests.rs`, `crates/setup-tui/tests/it/main.rs`, `crates/setup-tui/tests/it/phase_retry_tests.rs`, `scripts/setup.sh`, `tests/invariants/src/setup_contract.rs`
 
 ## 1. Executive Summary
 
-Two parts. (1) A pure code move (GitHub #671): the NetworkManager-free part of
-`crates/remote/src/offline.rs` (classifier, run marker, tracker, `remote-network.json` store, view
-types) and 4 constants move to `soos-push-core`; the Web Push trigger rule and the lock-screen
-resolution, with 3 constants, move to `soos-password-alerts`. Everything is re-exported at the old
-paths. (2) A documentation-only assessment ADR deciding that `soos-daemon`, `soos-gui` and
-`soos-admin-cli` are not split now, with a new contract SPL21.
+This is the second review of the branch, renewed after the rebase onto #805. It covers three
+commits:
+- `7ed76b4e`: `setup.sh --only-phase enrollment` and the wizard's `RetryScope`;
+- `6a38529c`: the fix for the previous review's findings;
+- `0a2f706b`: a new `input::KeyReader` that replaces crossterm's event reader, so a hung-up
+  wizard exits 129 instead of spinning.
 
-The move was checked mechanically: the removed lines of each old file were diffed against the
-added lines of each new file. The only differences are module docs, section banners, import paths,
-`crate::journal::EXE_DELETED_SUFFIX` → imported `EXE_DELETED_SUFFIX`, two `fn` → `pub fn`
-(with `#[must_use]` and a doc line), and the `from_store_error` signature. Constants are
-byte-identical, including the compile-time bound
-`MAX_OFFLINE_INTERVALS * 192 + 256 <= MAX_NETWORK_STORE_BYTES`. No blocking finding.
+The previous MAJOR finding is fixed. In enrollment-only mode the root half no longer receives
+`--artifact-dir`, and the option is refused there. A new SET44 case covers a `CARGO_TARGET_DIR`
+holding `..`. The two previous MINOR findings and the SUGGESTION are also addressed.
+
+The new input reader:
+- reads only on request;
+- is bounded;
+- cannot panic on any byte;
+- leaks the ratatui terminal only on the exit-129 paths;
+- keeps `#![forbid(unsafe_code)]`.
+
+No CRITICAL or MAJOR finding remains. One MINOR finding and two SUGGESTIONs are recorded below.
+
+**Rebase check (onto #805, `572511ec`).** `git range-diff` shows that all three commits are
+patch-identical to the reviewed `2c5a85ff`, `6bdda824` and `27e0a6b5`. Nothing was damaged:
+- `AI/DECISIONS.md` holds exactly one "Setup Wizard Retries Face Enrollment Alone" ADR;
+- walkthroughs `399_setup_wizard_enrollment_retry.md` and `400_crate_size_assessment.md` are both present;
+- `AI/VERIFICATION_MATRIX.md` has no duplicate row ID;
+- the diff contains no conflict marker.
+
+Checks run before the rebase, on the identical patches: `bash -n scripts/setup.sh` is clean. Through the build lock, SET44 passed, the
+`soos-setup-tui` tests passed (53, including STW18, STW19 and STW20), and
+`cargo clippy -p soos-setup-tui --all-targets --all-features -D warnings` is clean.
 
 ## 2. Test Changes
 
 Mechanical listing from `target/candid_diff.patch`:
+- Test files touched:
+  - `crates/setup-tui/tests/it/main.rs`: module registration only.
+  - `crates/setup-tui/tests/it/phase_retry_tests.rs`: new (STW18, STW19).
+  - `crates/setup-tui/tests/it/input_tests.rs`: new (STW20).
+  - `tests/invariants/src/setup_contract.rs`: new SET44.
+- Removed or changed assertions of existing tests: **none**.
+- New escape hatches (`#[ignore]`, `should_panic`, a tolerance): **none**.
 
-- Files touched: `tests/fixtures/mod.rs` (one doc-comment path),
-  `tests/fixtures/tests/readme_fixture_tests.rs`, `tests/invariants/src/crate_split_contract.rs`,
-  `tests/invariants/src/remote_offline_contract.rs`.
-- Removed assertion lines:
-  - `crates/remote/src/lib.rs`: `const _: () = assert!(MAX_OFFLINE_INTERVALS * 192 + 256 <= MAX_NETWORK_STORE_BYTES);`.
-    This is not a test. The compile-time bound moved verbatim to `crates/push-core/src/lib.rs`,
-    which now owns both constants.
-  - ROA-S3 `lib.contains("pub const MAX_NETWORK_STORE_BYTES: usize = 8192;")` and
-    `...MAX_OFFLINE_INTERVALS: usize = 32;`. They are replaced by the same two string assertions
-    on `crates/push-core/src/lib.rs`, with the same values. This is a path migration only; the
-    re-export is enforced by compilation of `soos-remote`.
-- `readme_fixture_tests.rs`: `OfflineState`, `NetworkMonitor` and `OfflineView` are now read from
-  `crates/push-core/src/offline.rs`. The expected values are unchanged, so this is a path
-  migration only.
-- `crate_split_contract.rs`: closed allow-lists grow (`PASSWORD_ALERTS_CONSTANTS` 17→20,
-  `PUSH_CORE_CONSTANTS` 5→9, `PASSWORD_ALERTS_HISTORY_API` 16→23, `PUSH_CORE_OFFLINE_API`
-  4→20). The "not defined again in remote" deny-lists grow too, which strengthens them. One
-  re-export exemption was added: `reresolve_with_coverage`, which was private before and so has
-  no former path, the same case as `probe_line_is_root`. New SPL21 test.
-- No `#[ignore]`, `should_panic`, tolerance, or inline test module change.
-
-Verdict: no assertion is weakened, and every change is an allow-list or path migration that the
-move requires.
+Inside the branch, SET44's state check was tightened by `6a38529c`: the two-key `contains` became
+a whole-file equality plus a key check. That is a strengthening of a test the branch itself adds.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- **Byte identity.** Ran a line diff of the removed and added blocks for both modules: all logic
-  is identical. Log/audit text is untouched, because the audit events stay in `soos-remote`. The
-  store format is unchanged: `STORE_VERSION`, field names and the size and interval bounds.
-- **`StateFileError` mapping.** Before: `StateFileError` → `StoreError` via `From`
-  (Io→Io, Insecure→Insecure, TooLarge→TooLarge) → `NetworkStoreError`
-  (Insecure|TooLarge→Refused, Malformed→Malformed, Busy→Locked, _→Io). The old call sites passed
-  only `StateFileError`, from `read_owned_file`, `try_lock_file`, `check_parent_dir` and
-  `write_atomic`. `StateFileError` has exactly three variants and is not `non_exhaustive`, so the
-  `Malformed` and `Busy` arms were unreachable. The new direct match gives an identical result for
-  every input: PASS. The lock-held case still maps through `Ok(None)` → `Locked`.
-- **Public API.** Every `pub` item of the old `offline.rs` is either still defined there or
-  re-exported from `soos_push_core::offline` (checked with `comm`). The alerts items are
-  re-exported in `crates/remote/src/alerts.rs`.
-- **Dependency direction.** The `push-core` and `password-alerts` manifests are unchanged apart
-  from the description, and `Cargo.lock` is unchanged. Every import they need (`companion-state`,
-  `web-crypto`, `serde`, and the password-alerts `journal`) already existed. No new edge and no
-  cycle: PASS.
-- **ADR figures.** Recounted with `wc -l`: `remote` 19,498/70,265, `daemon` 12,732/50,763,
-  `gui` 15,775/30,888, `admin-cli` 10,983/22,467, `tests/invariants` 92,223, push-core 2,248,
-  password-alerts 2,103. Also `dispatcher.rs` 2,603, `config.rs` 1,406, `app.rs` 2,713, `gdm.rs`
-  2,277 and `pam_stack.rs` 1,110; 43 `gui` and 39 `admin-cli` integration test files; `remote`
-  `src/` at the base 20,095. All match the ADR, AGENTS.md and walkthrough 400. The reasoning
-  ("no split, group test binaries first") is consistent with ADR 2026-12-10 Q1 (only `src/`
-  counts).
+- **Full run unchanged.** `git diff -w` shows that the plan block is only wrapped in
+  `if/else/fi` on `ONLY_PHASE`. These are gated only when `ONLY_PHASE` is set:
+  `resolve_companion`, `detect_packages`, `resolve_target_dir`, `resolve_build_user`,
+  `check_target_dir_owner` and `check_cargo_config_ancestors`. With `ONLY_PHASE` empty, the full
+  run is byte-for-byte the previous logic. PASS.
+- **Empty paths are never used.** In enrollment-only mode `TARGET_DIR` and `ARTIFACT_DIR` are
+  empty. Every use of them is in code skipped or never reached in this mode: the plan `else`
+  branch, the companion build, the build step, the full-run escalation and `phase_system`. PASS.
+- **Root half.**
+  - `--system-phase` requires `--artifact-dir` unless `ONLY_PHASE` is set.
+  - `--only-phase` plus `--artifact-dir` is refused with exit 2.
+  - `run_enrollment_only` exits on every path before `phase_system`.
+
+  PASS.
+- **`..` target directory.** The new SET44 case (`CARGO_TARGET_DIR=../repo/target`) completes the
+  retry with exit 0, and no logged call carries `--artifact-dir`. PASS.
+- **Wizard retry.** After exit 3, Retry runs `--yes --only-phase enrollment [--user X]`. The full
+  command stays in `last_args` for later full retries and skips, and the caps are unchanged.
+  PASS.
 
 ### PAM Concurrency & Deadlines
-Not touched (no `crates/pam` change): PASS.
+No change under `crates/pam`. N/A, PASS.
 
 ### Panic Safety & Fail-Closed
-The moved code has no `unwrap`, `expect` or indexing (checked). Error paths still map to
-`Refused`/`Malformed`/`Locked`/`Io`, with no new success path: PASS.
+- **`parse_keys`.** Every access uses `get` and the index advances with `saturating_add`. Each
+  inner loop consumes at least one byte, so the work is linear in the chunk (at most
+  `READ_CHUNK` = 256 bytes). No byte value can panic. Inputs tried mentally:
+  - a lone ESC;
+  - `ESC [` with no final byte;
+  - `\r` at the end of the chunk;
+  - bytes 0x80-0xff;
+  - empty input.
+
+  All are handled. PASS.
+- **`read_chunk`.**
+  - `buf.get(..n).unwrap_or(&[])` cannot panic.
+  - EOF and any error give `Closed`.
+  - `Interrupted` is retried at most 64 times in a row.
+
+  PASS.
+- **`KeyReader`.**
+  - **Helper thread.** It loops on the request channel. It ends after `Closed`, or when the
+    chunk receiver is gone. When the `Sender` is dropped, it ends at its next `recv`.
+  - **Pending reads.** At most one read is pending: a request is sent only when `pending` is
+    false.
+  - **No read during a run.** `Action::Run` can only follow `Poll::Keys`, which clears
+    `pending`. So no read is pending while `setup.sh` owns the terminal, and `wait_for_enter`
+    never competes with the helper for the stdin lock. That rules out a deadlock.
+  - **Exit.** At process exit a helper still blocked in `read` is not joined, and std's exit
+    cleanup flushes stdout only, so the process cannot hang at exit.
+
+  PASS.
+- **`ManuallyDrop`.** `leave` leaks the terminal only when `code == EXIT_HANGUP`. On every other
+  exit (`Quit`, a signal without SIGHUP) the terminal is dropped normally, and the `Restore` guard
+  always drops when `drive` returns.
+  - Drop order is unchanged: the terminal drops before the guard.
+  - The leak happens only on paths that end the process.
+  - Before a run, the terminal and the guard are dropped explicitly, as before.
+
+  PASS.
+- **Signals and spawn.**
+  - Signals are still checked before the script is spawned (`signals.any()` after the drops).
+  - The new `hangup` check runs even before the drops.
+  - SIGHUP keeps setting `terminate`, so the "never start the script" behaviour is unchanged.
+
+  PASS.
+- **Behaviour change (accepted).** `drive` returning `Err`, which only happens when the full
+  screen cannot be entered, now gives 129 instead of `wizard.exit_code()`. This is consistent
+  with "the terminal failed", and it is never a success code.
 
 ### Test Integrity & Anti-Weakening
-See section 2. Runs through the build lock:
-- `soos-invariants` with filters `spl roa rac`: 1259 passed.
-- `soos-push-core` and `soos-password-alerts`: all green.
-- `soos-test-fixtures rac`: green.
-- `soos-remote` with filters `offline` (33) and `lock_screen` (18): green.
-- `cargo clippy -p soos-remote -p soos-push-core -p soos-password-alerts --all-targets --all-features -D warnings`: clean.
+- **SET44** runs the real script in the stub harness. It now compares the whole state file
+  (`state == state_before` with only `enrolled` flipped) and covers the `..` case. It is not
+  vacuous. PASS.
+- **STW20** would fail against these plausible wrong implementations:
+  - a reader that retries on EOF or EIO (read-count assertions of exactly 1);
+  - an unbounded EINTR loop (exactly `MAX_INTERRUPTED_READS`);
+  - a read-ahead reader (`reads == 1` after keys are returned, plus `!pending()`);
+  - a wrong key map.
+
+  PASS.
+- **STW18 and STW19**: as in the first review, they assert the exact argument vectors, the
+  bounded retries and the screen texts for both scopes. PASS.
+- **SUGGESTION:** `drive`, `leave` and the exit-129 mapping in `terminal.rs` have no automated
+  test. They need a pty; a pty-based test that closes the master would pin the 3-hour-spin
+  regression end to end.
 
 ### Memory, Bounds & Secrets
-- The new `pub` items are `OfflineView::store_failed()` (a constant "store failed" view, no data)
-  and `reresolve_with_coverage` (the same lock-screen path resolution already public through
-  `reresolve_lock_screen_programs`).
-- `LockScreenHistory` keeps no `Debug`, so paths are not printable.
-- Nothing sensitive is exposed, and the moved crates add no logging: PASS.
+- **Bounds.** Reads are bounded to 256 bytes per request, with one request in flight, and the
+  channels carry at most one chunk at a time.
+- **State file.** Atomic `mktemp` under `umask 077`, `chmod 0600`, `mv -f`; root-owned; symbolic
+  links refused. The setup-owned keys are kept, and the docs now state that the observed values
+  are recomputed.
+- **Secrets.** No secret, frame or embedding is logged. The camera tips are fixed strings.
+
+PASS.
 
 ### Supply Chain & Automation
-No dependency, `deny.toml`, workflow or script change: PASS.
+- No dependency was added. crossterm is still used only for raw mode, the alternate screen and
+  the cursor; its event reader is no longer called.
+- In `scripts/setup.sh`:
+  - the root-half arguments are an array;
+  - the root half validates every value again (`valid_user_name`, `absolute_dir`, the
+    `--distro` allow-list);
+  - `require_value` rejects values that start with `-`;
+  - `--only-phase` accepts only the literal `enrollment`.
+
+PASS.
 
 ### English-Only Policy
-All added text is English. The only non-ASCII characters are the usual tree, arrow and section
-glyphs and ✅: PASS.
+All added code, comments, docs, test strings and commit messages are in English. PASS.
+
+### `forbid(unsafe_code)`
+`#![forbid(unsafe_code)]` is present in `crates/setup-tui/src/lib.rs` and
+`crates/setup-tui/src/main.rs` (whose module is `terminal.rs`). `ManuallyDrop::new` is safe.
+PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `crates/password-alerts/src/lib.rs:12`: one module-doc line runs to about 150
-  columns after the edit, because the sentence was appended without rewrapping. rustfmt does not
-  wrap comments, so CI is unaffected. Rewrap at 100 columns when convenient.
-- **[SUGGESTION]** `AI/walkthroughs/400_crate_size_assessment.md`: number 399 is absent on this
-  branch. It is reserved by a parallel branch (`399_setup_wizard_enrollment_retry.md` in another
-  worktree), so this is fine. Make sure the merge order does not leave a gap or collision.
-- **[SUGGESTION]** ROA-S3 now pins the store bounds in `crates/push-core/src/lib.rs` only. The
-  re-export at `soos_remote::MAX_NETWORK_STORE_BYTES` is enforced only by compilation of its
-  users. That is sufficient today; a one-line `pub use soos_push_core::{` check could pin it
-  explicitly.
+- **[MINOR]** `crates/setup-tui/src/terminal.rs` (`KeyReader::spawn(io::stdin())`): the reader
+  wraps the process-wide buffered `Stdin`.
+  - **Mechanism.** A 256-byte read through `Stdin` calls `fill_buf`, which can take up to 8 KiB
+    from fd 0.
+  - **Effect.** Bytes beyond the first chunk, for example from a large paste or from type-ahead
+    in one burst, stay in the parent's buffer. `setup.sh`, which reads fd 0 directly, never sees
+    them. Later they reach the wizard as keys, or satisfy `wait_for_enter`'s `read_line` early.
+    Keys after an action key in the same chunk are also dropped by the `break` in `drive`.
+  - **Impact.** It affects typed-ahead input only, never security or exit codes.
+  - **Fix.** Read from an unbuffered duplicate of fd 0, for example
+    `io::stdin().as_fd().try_clone_to_owned()` into a `File`, which needs no `unsafe`.
+- **[SUGGESTION]** Add a pty-based test of `drive` that closes the pty and expects exit 129 in
+  bounded time with no panic, to cover `leave` and the hang-up mapping end to end.
+- **[SUGGESTION]** `parse_keys` treats an escape sequence split across two reads as Esc plus
+  characters, which is rare on a raw-mode terminal. A short carry-over of an incomplete trailing
+  sequence would remove it.
 
 ## 5. Final Verdict
 

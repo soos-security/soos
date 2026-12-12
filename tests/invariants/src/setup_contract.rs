@@ -1593,6 +1593,165 @@ fn test_set_late_failures_keep_the_install() {
     assert!(!has_line(&h.log_lines(), &["soos-enroll"]));
 }
 
+/// SET44 (GitHub #707 third slice): `--only-phase enrollment` retries a failed enrollment alone.
+/// It runs the daemon check and the enrollment only (no package, toolchain, build, install,
+/// access, lock-screen or companion step), escalates once, keeps every value of the state file
+/// but `enrolled`, is idempotent, refuses an unknown phase or an option of another phase, needs
+/// an installed soos, and exits 70 without enrolling when the daemon is not ready.
+#[test]
+fn test_set44_only_phase_enrollment_retries_enrollment_alone() {
+    let mut h = Harness::new("onlyphase");
+    h.set_env("STUB_ENROLL_RC", "1");
+    let first = h.run(&["--yes"]);
+    assert_eq!(code(&first), 3, "{}", text(&first));
+    let state_before = fs::read_to_string(h.state_file()).expect("state after exit 3");
+    assert!(
+        state_before.contains("\"enrolled\": false"),
+        "{state_before}"
+    );
+    h.set_env("STUB_ENROLL_RC", "0");
+    let out = h.run(&["--yes", "--only-phase", "enrollment"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let lines = h.log_lines();
+    assert_no_forbidden_calls(&lines);
+    for absent in [
+        &["pacman -S"][..],
+        &["cargo"],
+        &["install_rustup.sh"],
+        &["install.sh"],
+        &["add-user"],
+        &["gpasswd"],
+        &["gnome-extensions"],
+        &["install_remote.sh"],
+    ] {
+        assert!(
+            !has_line(&lines, absent),
+            "the enrollment-only run must not run {absent:?}: {lines:?}"
+        );
+    }
+    let escalate = find_line(
+        &lines,
+        &["uid=1000 sudo", "--system-phase", "--only-phase enrollment"],
+    );
+    assert_eq!(
+        lines.iter().filter(|l| l.contains("uid=1000 sudo")).count(),
+        1,
+        "exactly one escalation: {lines:?}"
+    );
+    let ready = find_line(&lines, &["uid=0 wait_daemon_ready.sh"]);
+    let stop = find_line(&lines, &["uid=0 systemctl stop soos-daemon.service"]);
+    let enroll = find_line(&lines, &["uid=0 soos-enroll", "enroll --username alice"]);
+    let start = find_line(&lines, &["uid=0 systemctl start soos-daemon.service"]);
+    assert!(escalate < ready && ready < stop && stop < enroll && enroll < start);
+    assert!(
+        h.state.join("unit_active").exists(),
+        "the daemon runs again"
+    );
+    let t = text(&out);
+    assert!(t.contains("[DONE] enrollment: alice enrolled"), "{t}");
+    assert!(
+        t.contains("[PLAN] other phases: not run (--only-phase enrollment)"),
+        "{t}"
+    );
+    for phase in ["packages", "build", "system", "access", "companion"] {
+        assert!(
+            !t.contains(&format!("[DONE] {phase}")) && !t.contains(&format!("[FAIL] {phase}")),
+            "{phase} must not run:\n{t}"
+        );
+    }
+    // The whole state file is compared: `enrolled` changes; the keys recomputed from the live
+    // system (presence, lock widget, PAM stack) are stable in the harness.
+    let state = fs::read_to_string(h.state_file()).expect("state");
+    assert_eq!(
+        state,
+        state_before.replace("\"enrolled\": false", "\"enrolled\": true"),
+        "only `enrolled` changes"
+    );
+    assert!(state.contains("\"group_added_by_setup\": true"), "{state}");
+    assert!(
+        !lines.iter().any(|l| l.contains("--artifact-dir")),
+        "the enrollment-only root half takes no --artifact-dir: {lines:?}"
+    );
+
+    // Idempotent: a template exists, so nothing is captured again and nothing changes.
+    let before = h.snapshot();
+    let again = h.run(&["--yes", "--only-phase", "enrollment"]);
+    assert_eq!(code(&again), 0, "{}", text(&again));
+    assert!(text(&again).contains("[DONE] enrollment: already done"));
+    assert!(!has_line(&h.log_lines(), &["soos-enroll"]));
+    assert_eq!(
+        before,
+        h.snapshot(),
+        "a second enrollment-only run changes nothing"
+    );
+
+    // Allow-list and incompatible options: exit 2, read-only calls only, nothing written.
+    for args in [
+        vec!["--only-phase", "build"],
+        vec!["--only-phase", "Enrollment"],
+        vec!["--only-phase", "enrollment;id"],
+        vec!["--only-phase"],
+        vec!["--only-phase", "enrollment", "--no-enroll"],
+        vec!["--only-phase", "enrollment", "--reinstall"],
+        vec!["--only-phase", "enrollment", "--skip-packages"],
+        vec!["--only-phase", "enrollment", "--presence", "off"],
+        vec!["--only-phase", "enrollment", "--lock-widget", "on"],
+        vec!["--only-phase", "enrollment", "--no-remote"],
+        vec!["--only-phase", "enrollment", "--funnel", "on"],
+        vec![
+            "--only-phase",
+            "enrollment",
+            "--rp-id",
+            "pc.tail1234.ts.net",
+        ],
+    ] {
+        let mut full = args.clone();
+        full.push("--yes");
+        let out = h.run(&full);
+        assert_eq!(code(&out), 2, "{args:?} must exit 2: {}", text(&out));
+        let lines = h.log_lines();
+        assert!(
+            lines.iter().all(|l| is_read_only_call(l)),
+            "{args:?} must change nothing: {lines:?}"
+        );
+    }
+    assert_eq!(before, h.snapshot(), "refused runs write nothing");
+    let help = text(&h.run(&["--help"]));
+    assert!(help.contains("--only-phase <PHASE>"), "{help}");
+
+    // Not installed yet: refused before any change.
+    let h = Harness::new("onlyphase_fresh");
+    let before = h.snapshot();
+    let out = h.run(&["--yes", "--only-phase", "enrollment"]);
+    assert_eq!(code(&out), 2, "{}", text(&out));
+    assert!(text(&out).contains("run setup without --only-phase first"));
+    assert!(h.log_lines().iter().all(|l| is_read_only_call(l)));
+    assert_eq!(before, h.snapshot());
+
+    // A cargo target directory with a `..` component (resolved by the full run after its build)
+    // never reaches the enrollment-only run, which builds nothing and passes no --artifact-dir.
+    let mut h = Harness::new("onlyphase_dotdot");
+    h.set_env("CARGO_TARGET_DIR", "../repo/target");
+    h.set_env("STUB_ENROLL_RC", "1");
+    let first = h.run(&["--yes"]);
+    assert_eq!(code(&first), 3, "{}", text(&first));
+    h.set_env("STUB_ENROLL_RC", "0");
+    let out = h.run(&["--yes", "--only-phase", "enrollment"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(text(&out).contains("[DONE] enrollment: alice enrolled"));
+    assert!(!h.log_lines().iter().any(|l| l.contains("--artifact-dir")));
+
+    // Daemon not ready: exit 70, no enrollment attempted.
+    let mut h = Harness::new("onlyphase_notready");
+    h.set_env("STUB_ENROLL_RC", "1");
+    assert_eq!(code(&h.run(&["--yes"])), 3);
+    h.set_env("STUB_ENROLL_RC", "0");
+    h.set_env("STUB_READY_RC", "1");
+    let out = h.run(&["--yes", "--only-phase", "enrollment"]);
+    assert_eq!(code(&out), 70, "{}", text(&out));
+    assert!(!has_line(&h.log_lines(), &["soos-enroll"]));
+}
+
 /// SET18: presence auto-unlock stays on by default; `--presence off|on` toggles the flag and is
 /// idempotent; an existing flag is never removed without `--presence on`.
 #[test]
