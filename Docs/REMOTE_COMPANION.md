@@ -21,8 +21,9 @@
 > Source of truth: `crates/remote/src/lib.rs` (constants; the WebAuthn and Web Push crypto
 > constants are defined in `crates/web-crypto/src/lib.rs`, the HTTP head, body and camera-stream
 > framing constants in `crates/companion-http/src/lib.rs`, the battery reader constants in
-> `crates/power-supply/src/lib.rs` and the journal parsing and alert history bounds in
-> `crates/password-alerts/src/lib.rs`, all re-exported, GitHub #671),
+> `crates/power-supply/src/lib.rs`, the journal parsing and alert history bounds in
+> `crates/password-alerts/src/lib.rs` and the push store and scheduler bounds in
+> `crates/push-core/src/lib.rs`, all re-exported, GitHub #671),
 > `crates/web-crypto/src` (WebAuthn verification, Web Push encryption, CSPRNG seam), `crates/preview-jpeg/src`
 > (the JPEG path of the live camera view, its constants and `CameraWidth`, re-exported),
 > `crates/companion-http/src/http.rs` (HTTP/1.1 parsing and response encoding),
@@ -31,7 +32,11 @@
 > aliases, re-exported at their former paths), `crates/password-alerts/src` (the journal
 > parser and classifier, the correlator, the alert history and the acknowledgement file of
 > section 2c, re-exported at their former paths; the `journalctl` adapter and the alerts
-> runtime stay in `crates/remote/src/journal.rs` and `alerts.rs`), `crates/remote/src/config.rs`
+> runtime stay in `crates/remote/src/journal.rs` and `alerts.rs`), `crates/push-core/src` (the
+> push subscription store, the coalescing scheduler, the notification payloads and notices, the
+> transport seam and the view types of section 2d, and the back-online notice vocabulary of
+> section 2j, re-exported at their former paths; the sender socket client, the push runtime and
+> the dispatcher stay in `crates/remote/src/push.rs`), `crates/remote/src/config.rs`
 > (configuration keys), `crates/remote/src/server.rs` (request handling). If this document and
 > the code disagree, report the drift: the invariant `remote_companion_contract` pins the parts
 > of this page the acceptance criteria rely on (matrix rows RMC1–RMC44, walkthroughs 185, 186
@@ -1285,6 +1290,15 @@ app on the tailnet:
 6. after a full logout at the PC, a start is refused (`camera_refused`);
 7. optionally, over Funnel with `camera_view_funnel = true`, steps 1 and 4 again (the frame
    rate over Funnel is bounded by Tailscale's relay throughput).
+
+**Integration tests of the view.** The camera suites of `crates/remote/tests/it` run on a
+frozen virtual clock, but the JPEG encoder runs on the blocking pool in real time. A test that
+needs a part write blocked on a full socket buffer waits for it with
+`common::camera::wait_write_blocked`: every quiet step lasts a full real `ENCODE_WAIT`, so a
+slow debug encode on a loaded machine is never read as a blocked write. Only then does the test
+move the virtual clock past `RESPONSE_WRITE_TIMEOUT_MS`. A shorter real wait made the write-stall
+case of `camera_server_tests::test_rlc_view_end_conditions` flaky: the clock moved before the
+write began, so the view was still `streaming` at the check.
 
 ## 2g. Battery level
 

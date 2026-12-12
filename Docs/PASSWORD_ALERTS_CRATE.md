@@ -12,7 +12,8 @@ SPL1–SPL10 and SPL14).
 
 It is a leaf business crate: `#![forbid(unsafe_code)]`, no logging (RMC-S25), no process spawn, no socket, no `zbus`.
 Tokio is used only for the `AsyncRead` of the line reader; tokio's `process` feature stays in `soos-remote` alone
-(RMC-S27). Only `soos-remote` depends on it (SPL2, SPL14).
+(RMC-S27). Only `soos-remote` and `soos-push-core` (the attempt enums of the push alert summary, since the push
+extraction) depend on it (SPL2, SPL14).
 
 ## 2. Modules and public API (closed top-level allow-list, SPL14)
 

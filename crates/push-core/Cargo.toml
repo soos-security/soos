@@ -1,0 +1,28 @@
+[package]
+name = "soos-push-core"
+description = "Tokio-free Web Push domain of the soos remote companion: subscription store, coalescing scheduler, notification payloads and notices, transport seam and view types (GitHub #671)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64ct = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+# The owner-checked atomic store file, its lock and the `BoxFuture` alias of the transport seam.
+soos-companion-state = { workspace = true }
+# The attempt, source and account enums of the alert summary.
+soos-password-alerts = { workspace = true }
+# The validated endpoint and the delivery request and reply of the transport seam.
+soos-push-protocol = { workspace = true }
+# The VAPID key, the subscription keys, the CSPRNG seam of the atomic write and the plaintext
+# bound of the payloads.
+soos-web-crypto = { workspace = true }
+
+[lints]
+workspace = true

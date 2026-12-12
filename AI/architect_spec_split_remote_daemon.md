@@ -293,6 +293,9 @@ Pure-logic crates first; each PR is mergeable alone and leaves `main` green.
 PRs 1–4 are independent of each other and can merge in any order (pick one at a time: one heavy build per machine).
 After PR 9, `push.rs` (2,507) and `offline.rs` (1,114) are re-assessed in a new ADR; they depend on the server core
 and on `zbus` and are not proposed now.
+Done after PR 9: ADR 2026-12-12 "Extraction of `soos-push-core` From `soos-remote`" (spec
+`AI/architect_spec_extract_push_core.md`, walkthrough 395) moves the Tokio-free part of `push.rs` and the notice
+vocabulary of `offline.rs` to `soos-push-core`; the runtime, the dispatcher and the `zbus` poller stay.
 
 Acceptance per PR (numbered; matrix rows in parentheses):
 

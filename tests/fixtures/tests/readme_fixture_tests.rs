@@ -394,7 +394,7 @@ fn test_rac_web_fixture_keys_match_the_remote_types() {
         let push = json_body(scene, "/api/push");
         assert_eq!(
             top_level_keys(&push),
-            struct_fields("crates/remote/src/push.rs", "PushView"),
+            struct_fields("crates/push-core/src/push.rs", "PushView"),
             "{push}"
         );
         assert!(push.starts_with("{\"state\":\"disabled\""), "{push}");
@@ -544,10 +544,12 @@ fn interval_objects(body: &str) -> Vec<String> {
 #[test]
 fn test_rac_web_fixture_serves_the_offline_history() {
     const OFFLINE: &str = "crates/remote/src/offline.rs";
+    // The reason and interval types moved to `soos-push-core` (GitHub #671; path migration only).
+    const OFFLINE_CORE: &str = "crates/push-core/src/offline.rs";
     let now = 1_790_812_800_000u64;
     let states = enum_variants_snake_case(OFFLINE, "OfflineState");
     let monitors = enum_variants_snake_case(OFFLINE, "NetworkMonitor");
-    let reasons = enum_variants_snake_case(OFFLINE, "OfflineReason");
+    let reasons = enum_variants_snake_case(OFFLINE_CORE, "OfflineReason");
     assert_eq!(states, ["disabled", "active", "unavailable"]);
     assert_eq!(
         reasons,
@@ -580,7 +582,7 @@ fn test_rac_web_fixture_serves_the_offline_history() {
         for interval in &intervals {
             assert_eq!(
                 top_level_keys(interval),
-                struct_fields(OFFLINE, "OfflineInterval"),
+                struct_fields(OFFLINE_CORE, "OfflineInterval"),
                 "{interval}"
             );
             let reason = string_field(interval, "reason").unwrap();

@@ -43,6 +43,9 @@ const SENDER_MANIFEST: &str = "crates/push-sender/Cargo.toml";
 const PUSH_RS: &str = "crates/remote/src/push.rs";
 // Moved to `soos-web-crypto` by GitHub #671 PR 1 (spec rule 3: path migration only).
 const WEBPUSH_RS: &str = "crates/web-crypto/src/webpush.rs";
+// The store, scheduler, payloads and view types moved to `soos-push-core` (GitHub #671; spec
+// rule 3: path migration only).
+const PUSH_CORE_RS: &str = "crates/push-core/src/push.rs";
 const ADR_TITLE: &str =
     "Web Push Notifications for Failed-Password Alerts Through a Separate Sender Unit";
 
@@ -486,6 +489,7 @@ fn test_rmc_s36_push_production_code_hygiene() {
     let mut files = code_under("crates/push-protocol/src");
     files.extend(code_under("crates/push-sender/src"));
     files.push((PUSH_RS.to_string(), code_of(PUSH_RS)));
+    files.push((PUSH_CORE_RS.to_string(), code_of(PUSH_CORE_RS)));
     files.push((WEBPUSH_RS.to_string(), code_of(WEBPUSH_RS)));
     for (rel, code) in &files {
         for forbidden in [
@@ -523,7 +527,7 @@ fn test_rmc_s36_push_production_code_hygiene() {
             assert!(!args.contains('{'), "{rel}: no format argument: {args}");
         }
     }
-    for rel in [PUSH_RS, WEBPUSH_RS] {
+    for rel in [PUSH_RS, PUSH_CORE_RS, WEBPUSH_RS] {
         let code = code_of(rel);
         assert!(
             !code.contains("SystemTime::now"),
@@ -541,7 +545,7 @@ fn test_rmc_s36_push_production_code_hygiene() {
 /// manual redacted `Debug` only; the secret-bearing types have no `Debug` at all.
 #[test]
 fn test_rmc_s37_push_modules_never_log_and_types_are_redacted() {
-    for rel in [PUSH_RS, WEBPUSH_RS] {
+    for rel in [PUSH_RS, PUSH_CORE_RS, WEBPUSH_RS] {
         let code = code_of(rel);
         assert!(
             macro_invocations(&code, &TRACING_MACROS).is_empty(),
@@ -562,7 +566,7 @@ fn test_rmc_s37_push_modules_never_log_and_types_are_redacted() {
 
     let webpush = code_of(WEBPUSH_RS);
     let protocol = code_of(PROTOCOL_LIB);
-    let push = code_of(PUSH_RS);
+    let push = code_of(PUSH_CORE_RS);
     for (code, ty, item) in [
         (&webpush, "VapidKey", "pub struct VapidKey"),
         (&protocol, "PushEndpoint", "pub struct PushEndpoint"),

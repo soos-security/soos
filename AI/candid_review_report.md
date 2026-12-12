@@ -1,131 +1,212 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `feat/attention-calibration`
-- **Base (merge-base)**: `e660b7a5`
-- **Reviewed-Diff-Fingerprint**: `9e72c249e5c86d36b93a6c45e51198c72493565982042736a51592944018bca9`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_attention_calibration.md`, `AI/walkthroughs/394_presence_attention_calibration.md`, `Cargo.lock`, `Docs/DAEMON.md`, `Docs/ENROLLMENT_CLI.md`, `Docs/POLICY_CRATE.md`, `crates/enrollment-cli/Cargo.toml`, `crates/enrollment-cli/src/args.rs`, `crates/enrollment-cli/src/attention_calibration.rs`, `crates/enrollment-cli/src/error.rs`, `crates/enrollment-cli/src/lib.rs`, `crates/enrollment-cli/src/main.rs`, `crates/enrollment-cli/src/service.rs`, `crates/enrollment-cli/tests/presence_attention_calibration_tests.rs`, `crates/policy/src/attention_calibration.rs`, `crates/policy/src/lib.rs`, `crates/policy/tests/attention_calibration_tests.rs`, `tests/invariants/src/lib.rs`, `tests/invariants/src/presence_attention_calibration_contract.rs`
+- **Target Branch**: `chore/split-remote-push`
+- **Base (merge-base)**: `469d67d7`. The branch was rebased onto #800, #801 and #799. Its `+`/`-`
+  lines are identical to the extraction commit reviewed before these rebases (`5c8c46f3` on
+  `e660b7a5`, then `a975fa3f` on `77ac996e`).
+- **Reviewed-Diff-Fingerprint**: `78219b02dbb70b725ee29ed202f5205346497a51d109fb32aa1b00692baa9b56`
+- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`,
+  `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/architect_spec_extract_push_core.md`, `AI/architect_spec_split_remote_daemon.md`,
+  `AI/walkthroughs/395_extract_push_core.md`, `Cargo.lock`, `Cargo.toml`,
+  `Docs/COMPANION_STATE_CRATE.md`, `Docs/PASSWORD_ALERTS_CRATE.md`, `Docs/PUSH_CORE_CRATE.md`,
+  `Docs/README.md`, `Docs/REMOTE_COMPANION.md`, `crates/push-core/Cargo.toml`,
+  `crates/push-core/src/lib.rs`, `crates/push-core/src/offline.rs`,
+  `crates/push-core/src/push.rs`, `crates/remote/Cargo.toml`, `crates/remote/src/config.rs`,
+  `crates/remote/src/lib.rs`, `crates/remote/src/offline.rs`, `crates/remote/src/push.rs`,
+  `tests/fixtures/tests/readme_fixture_tests.rs`, `tests/invariants/src/crate_split_contract.rs`,
+  `tests/invariants/src/legacy_push_sender_retirement_contract.rs`, `tests/invariants/src/lib.rs`,
+  `tests/invariants/src/remote_android_contract.rs`,
+  `tests/invariants/src/remote_battery_contract.rs`,
+  `tests/invariants/src/remote_camera_contract.rs`,
+  `tests/invariants/src/remote_companion_contract.rs`,
+  `tests/invariants/src/remote_offline_contract.rs`,
+  `tests/invariants/src/remote_push_contract.rs`,
+  `tests/invariants/src/remote_push_freshness_contract.rs`
 
 ## 1. Executive Summary
 
-The diff adds `soos-enroll presence calibrate-attention` (GitHub #686): a root-only CLI step that
-records 5..=60 camera frames, turns each into at most one 5-point head pose, and prints a suggested
-`[presence] attention*` snippet computed by the pure `soos_policy::suggest_attention_window`. It
-never writes `daemon.toml`, never touches the PAM module, the daemon or the gate itself, and adds
-only a dev-dependency edge (`toml`, already a workspace dependency). The pure function is total,
-bounded (5..=120 samples), rejects non-finite input, uses a robust median/MAD centre and spread,
-clamps by integer search, and builds the result through `AttentionConfig::new`. The tests are new
-files only and are not vacuous. No CRITICAL or MAJOR finding; two MINOR notes and one suggestion.
+The change extracts the Tokio-free Web Push domain of `soos-remote` into a new crate,
+`soos-push-core` (GitHub #671). `crates/remote/src` now counts 19,982 lines (measured), under
+the 20,000-line split rule.
 
-## 2. Test Changes (mechanical listing from step 3, with justification per change)
+I verified the move mechanically for `push.rs` and `offline.rs`. For each file, I compared the
+old `crates/remote/src` version with the new `crates/push-core/src` and `crates/remote/src`
+versions taken together. The comparison is line by line, with whitespace normalised and line
+order ignored. Every differing line is one of these:
 
-- Test files touched: `crates/enrollment-cli/tests/presence_attention_calibration_tests.rs` (new),
-  `crates/policy/tests/attention_calibration_tests.rs` (new),
-  `tests/invariants/src/presence_attention_calibration_contract.rs` (new),
-  `tests/invariants/src/lib.rs` (one added `mod` declaration).
-- Removed or changed assertions (`^-` with assert/test/proptest): **none**.
-- New escape hatches (`#[ignore]`, `should_panic`, tolerance, epsilon): **none** (the only matches
-  are matrix rows in `AI/VERIFICATION_MATRIX.md`, not code).
-- Inline `mod tests` changes: **none**.
-- Conclusion: purely additive; no existing contract weakened.
+- an import path;
+- a doc comment;
+- an item made `pub`;
+- a re-export;
+- the signature of `from_store_error`.
+
+No logic, constant value, serde attribute, wire or file format, or log text changed. There is
+no CRITICAL or MAJOR finding.
+
+**Rebase checks.**
+
+After #800 and #801:
+
+- The branch diff has the same 35 files and the same `+2414/-1702` lines as before.
+- `Docs/REMOTE_COMPANION.md` merged cleanly. The branch changes only the source-of-truth header.
+  The paragraph that #801 added to section 2f is intact, and there are no conflict markers.
+- `AI/DECISIONS.md` has exactly one entry "Extraction of `soos-push-core` From `soos-remote`".
+- Walkthroughs 395 and 396 are both present.
+- `AI/VERIFICATION_MATRIX.md` has no duplicate row IDs.
+
+After #799 (`469d67d7`, a NixOS fix that drops the `touch` and `rm` substitutions of
+`soos-gui`):
+
+- The extraction commit `deceac6e` has the same `+`/`-` lines as `a975fa3f`.
+- The reviewed diff, and therefore the fingerprint, are unchanged.
+- #799 also rewrote `AI/candid_review_report.md` on `main`. This report replaces that file, as
+  every branch does.
+- **Nix packaging needs no update for the new crate.** `nix/package.nix` takes its sources from
+  the whole `../crates` directory through `lib.fileset.unions`, builds with
+  `cargoBuildFlags = [ "--workspace" ]`, and reads `cargoLock.lockFile = ../Cargo.lock`. It
+  has no per-crate list, so `crates/push-core` is already included, and its `Cargo.lock` entry
+  ships with this branch. `nix/` has no `-p` crate flag or other crate list that would need
+  `push-core`.
+
+## 2. Test Changes (mechanical listing, with justification)
+
+Test files touched:
+
+- `tests/fixtures/tests/readme_fixture_tests.rs`;
+- `tests/invariants/src/{crate_split_contract, legacy_push_sender_retirement_contract, lib, remote_android_contract, remote_battery_contract, remote_camera_contract, remote_companion_contract, remote_offline_contract, remote_push_contract, remote_push_freshness_contract}.rs`.
+
+No `assert` is removed. Every changed line is a path repoint or an allow-list extension:
+
+- `PUSH_RS` and `OFFLINE` now point to `crates/push-core/src/*`.
+- Some scans now read both halves of a module: `code_of(PUSH_RS) + &code_of(PUSH_CORE_RS)`.
+- RMC-S4 allows `soos-push-core` as a dependency of `soos-remote`. It also adds
+  `crates/push-core/Cargo.toml` to the extracted-manifest denylist loop, which is stricter.
+- SPL13 and SPL14 allow `soos-push-core` among the crates that may depend on
+  `soos-companion-state` and `soos-password-alerts`.
+- RBS-S6 adds `soos-push-core` to the expected dependency set.
+- The business-crate list goes from 28 to 29 entries.
+- `REMOTE_FAMILY_SRC_DIRS` goes from 7 to 8 entries, which widens every scan of the family.
+
+Every repointed `PUSH_RS` reads an item that now lives in push-core:
+
+- LPR5 reads `push_socket_candidates`.
+- The #568 freshness contract reads `utc_minute_label`, `EventTime` and `mutable`.
+- RMC-S37 reads `PushSubscription` and `PushStoreFile`. Its no-tracing loop now covers both
+  files.
+- The camera contract reads `PushService`.
+
+No new `#[ignore]`, `should_panic`, tolerance or `cfg(any())`.
+
+The new SPL20 contract only adds checks. It pins:
+
+- the closed API;
+- the re-exports at the former paths;
+- a single definition of each moved item;
+- no tracing, tokio, spawn, socket or clock in the crate;
+- the exact `[dependencies]`;
+- no feature, dev or build table;
+- `soos-remote` as the only dependent.
+
+No assertion is weakened.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- Even sample counts: `lower_median` takes index `(len - 1) / 2` after `sort_by(f32::total_cmp)`;
-  for 10 samples it picks index 4, a real sample, documented as the lower median. MAD reuses the
-  same routine. PASS.
-- Outliers: 8 still samples plus 3 outliers at up to 50 degrees keep median and MAD at the still
-  value (PACAL3 asserts the exact window). Just under half the samples can be outliers. PASS.
-- Clamping: the yaw target is always at least 10, so `ceil_yaw` lands in `10..=45` (45 when above);
-  `floor_pitch` / `ceil_pitch` stay in `-60..=60`. Strict `min < max` required by
-  `AttentionConfig::new`: the margin is at least 10, so the unclamped window is at least 20 wide;
-  when a clamp collapses it (median pitch above 60 or below -60) the explicit `inside` check refuses
-  first, and any residual `AttentionConfig::new` error maps to `NotFacingTheScreen`, never to a
-  default window. PASS.
-- Overflow / huge values: `f32::MAX` samples give an infinite deviation, so the MAD is infinite and
-  the result is `TooMuchSpread`; `ceil_yaw(inf)` returns 45 and the `inside` check refuses. No
-  float-to-integer cast exists. PASS (also covered by `prop_pacal7_suggestion_is_total` over
-  `any::<f32>()`).
-- Pose convention: the helper maps `soos_vision::estimate_head_pose` as `yaw_deg: pose.yaw,
-  pitch_deg: pose.pitch`, the exact mapping of the daemon's gate in `crates/daemon/src/consensus.rs`
-  (lines 564-568). A sign mismatch would have produced a mirrored pitch window; there is none. PASS.
-- Printed keys match the daemon parser (`attention = "head"`, `attention_max_yaw_deg`,
-  `attention_min_pitch_deg`, `attention_max_pitch_deg`; `crates/daemon/src/config.rs`,
-  `crates/presence-core/src/config.rs`). PACAL12 parses the lines with `toml` and validates them
-  with `AttentionConfig::new`. PASS.
-- Sample selection: exactly one face, finite score at or above `min_face_confidence`, keypoints
-  present; two faces are ambiguous and dropped. PASS.
+- **`from_store_error` claim: verified.**
+  - Its only callers pass the errors of four `soos-companion-state` functions:
+    `read_owned_file_with_capacity`, `try_lock_file`, `check_parent_dir` and `write_atomic`.
+    Each returns `Result<_, StateFileError>`.
+  - `StateFileError` has three variants, `Io`, `Insecure` and `TooLarge`. The old
+    `From<StateFileError> for StoreError` mapped each one to the variant of the same name.
+  - So the dropped `Malformed` and `Busy` arms were unreachable, and every reachable result is
+    the same as before: `Insecure` or `TooLarge` gives `Refused`, and `Io` gives `Io`.
+  - A busy lock is still `Ok(None) => Locked`. PASS.
+- **0600 store.** These moved byte-identically:
+  - `PushStore::{load, lock, write, load_or_create, reset}`;
+  - the owner and mode checks and `O_NOFOLLOW`;
+  - the 16 KiB bound;
+  - `write_atomic`;
+  - the redacted `Debug` of `PushStore`.
+
+  PASS.
+- **#602 and #568 code.** The fixed-length payload builders, `EventTime` / `data.t`,
+  `utc_minute_label` and `mutable` moved with no differing line. The freshness contract still
+  pins them. PASS.
+- **Constants.** The five bounds and the two `const` asserts moved with unchanged values, and
+  `soos-remote` re-exports them. A contract pins that each is defined only once. PASS.
+- **Dependency direction.** `soos-push-core` depends on `soos-companion-state`,
+  `soos-password-alerts`, `soos-push-protocol` and `soos-web-crypto`. None of these depends back
+  on it or on `soos-remote`, so there is no cycle. Only `soos-remote` depends on `soos-push-core`.
+  PASS.
+- **New-crate checklist.** All present:
+  - the docs page;
+  - the AGENTS.md and ARCHITECTURE.md trees;
+  - `#![forbid(unsafe_code)]`;
+  - the business-crate list entry;
+  - the ADR.
+
+  The `--timings` statement is missing: see MINOR-1.
 
 ### PAM Concurrency & Deadlines
 
-- `crates/pam` is not touched. Daemon and gate behaviour are unchanged. PASS (not applicable).
+No PAM code is touched. N/A, PASS.
 
 ### Panic Safety & Fail-Closed
 
-- No `unwrap`, `expect`, `panic!` or indexing in the new production code; only `values.get(..)` and
-  `find(..).unwrap_or(..)`. `usize::try_from(u32)` is mapped to a typed error.
-- Every refusal is a typed error with exit code 1; detector errors propagate with `?` (PACAL10
-  asserts that a detector failure is an error, not a missing face). No path yields a suggestion
-  from an error. PASS.
+No new `unwrap`, `expect`, `panic!` or indexing, and no error path changes its outcome. PASS.
 
 ### Test Integrity & Anti-Weakening
 
-- PACAL2/3/9/11 assert exact integer windows (yaw 9 gives 19, pitch 8 gives -2..=18, MAD 2 gives
-  14), so an implementation using the mean, the wrong rounding direction, a missing MAD term or a
-  truncating cast would fail.
-- PACAL7 property: valid config, within bounds, and the `AttentionTracker` really attends to the
-  median pose; the only tolerated error is `NotFacingTheScreen`. The totality property covers NaN,
-  infinities and 0..=130 samples.
-- PACAL10's root assertion is skipped when the tests run as root (the existing suites' pattern);
-  the production path is additionally guarded by `check_privileges(true)` at the top of `run()`.
-- No test was modified or removed. PASS.
+- See section 2.
+- Before the rebases, I ran through the lock:
+  - `cargo test -p soos-push-core --all-features`: OK;
+  - `cargo test -p soos-invariants --all-features spl`: 23 passed.
+- I did not re-run anything after the rebases. The coordinator is running the gate.
+- The CI failure reported on the previous head is `soos-ring`
+  `test_rng_restore_on_every_end_reason` ("timed out waiting for: phase Idle"). This branch does
+  not touch `crates/ring` and no dependency of it, so the failure is unrelated to the change.
+
+PASS.
 
 ### Memory, Bounds & Secrets
 
-- The loop is bounded by `--frames` (clap parser and a second range check in the service, 5..=60);
-  each `acquire_frame_after` call is bounded by `FIRST_FRAME_TIMEOUT_MS` /
-  `ENROLL_FRESH_FRAME_TIMEOUT_MS`. `poses` is pre-sized to `frames`; the pure function refuses more
-  than 120 samples before allocating its two copies. PASS.
-- The RGB conversion is wrapped in `Zeroizing`; no frame is stored or written.
-- Output: only the suggested window and the frame counts (table and JSON; the JSON key set is
-  asserted exactly in PACAL11). `AttentionCalibrationError` carries a count at most, and PACAL6
-  asserts that the angle refusals contain no digit. No per-frame pose is printed, logged or stored;
-  the PACAL13/14 invariants scan the modules for print, log and write calls. PASS.
-- Privilege / abuse: `run()` calls `check_privileges(true)` before dispatch and the service checks
-  again; the command reads no template, writes nothing, and its only effect is opening the camera,
-  which root can do anyway. No new privileged write path. PASS.
-- Camera ownership: see MINOR-1.
+- These items became `pub` for the glue that stays in `soos-remote`:
+  - `SecretText` and its field;
+  - the route-body schemas;
+  - `PushStore::upsert_ref`, `PushView::unavailable` and `OfflineInterval::new`.
+- `SecretText`, `SubscribeKeys` and `SubscribeBody` still have no `Debug` or `Display`, and the
+  secret stays in `Zeroizing<String>`.
+- The crate is `publish = false`, and only `soos-remote` depends on it.
+- No logging. Bounds are unchanged.
+
+PASS.
 
 ### Supply Chain & Automation
 
-- `toml = { workspace = true }` is added under `[dev-dependencies]` of `soos-enrollment-cli`; the
-  crate is already a workspace dependency in the lockfile, so `Cargo.lock` gains a single
-  dependency edge and no new package, version or source. No script, CI or `deny.toml` change. PASS.
+- `Cargo.lock` adds only the local package `soos-push-core`.
+- No new external crate.
+- No change to `deny.toml`, CI, scripts or `nix/`.
+- The Nix build covers the new crate as it is (see section 1).
+
+PASS.
 
 ### English-Only Policy
 
-- Code, comments, docs, ADR, matrix rows and walkthrough are in English; the non-ASCII characters
-  are typographic dashes and the matrix status marks the file already uses. PASS.
+All additions are in English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `crates/enrollment-cli/src/service.rs` (`calibrate_attention`) — the command does not
-  itself detect a running `soos-daemon`; like `enroll`, `verify` and `calibrate-distance`, it relies
-  on the device being busy (`EBUSY`, reported as `CameraBusy`). Under ADR 2026-12-11 the daemon
-  holds the camera exclusively only while it streams, so during auto-standby the command can open
-  the camera next to a running daemon; a presence or PAM scan started in that window fails closed
-  (no fail-open, no security impact). This is the established pattern of every camera subcommand,
-  and the docs tell the owner to stop the daemon first. Optional follow-up shared by all camera
-  subcommands: refuse when the daemon socket or unit is active.
-- **[MINOR]** `Docs/ENROLLMENT_CLI.md` (camera ownership paragraph, a pre-existing sentence that
-  this diff extends) — "`soos-daemon` is the exclusive owner of the camera while it runs ... cannot
-  open the device (`EBUSY`)" is stricter than ADR 2026-12-11 ("exclusively only while it streams").
-  Pre-existing wording; align it in a later docs pass.
-- **[SUGGESTION]** `Docs/ENROLLMENT_CLI.md` — "no median ... is printed" is literally true, but for
-  a still owner the printed window reveals the median pose to within a degree; the ADR already
-  accepts printing the window on purpose. Optional rewording.
+- **[MINOR-1]** `AI/walkthroughs/395_extract_push_core.md:84`: the `cargo build --timings`
+  critical path before and after was not measured. AGENTS.md "Crate Granularity" asks for it.
+  Either measure it, or state the omission in the PR body.
+- **[SUGGESTION-1]** `soos-push-core` has no tests of its own. All its coverage comes from the
+  `soos-remote` integration tests through the re-exports.
+- **[SUGGESTION-2]** `crates/push-core/src/push.rs:143`: the field of `SecretText` is `pub`. A
+  private field with an accessor would keep the secret better encapsulated. This is not a
+  defect: the type stays inside the workspace and has no `Debug`.
 
 ## 5. Final Verdict
 

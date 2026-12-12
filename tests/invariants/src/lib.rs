@@ -689,6 +689,8 @@ mod tests {
             "password-alerts",
             // GitHub #671 PR 10: the presence state extracted from soos-daemon (27 -> 28).
             "presence-core",
+            // GitHub #671: the tokio-free Web Push domain of soos-remote (28 -> 29).
+            "push-core",
         ];
 
         for crate_name in business_crates {
