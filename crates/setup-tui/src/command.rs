@@ -3,6 +3,7 @@
 
 use crate::answers::Answers;
 use crate::decisions::check_consistency;
+use crate::steps::Step;
 use crate::WizardError;
 
 /// Longest account name (`MAX_USER_LEN` of `setup.sh`).
@@ -187,6 +188,76 @@ pub fn companion_retry_args(a: &Answers) -> Result<Vec<String>, WizardError> {
         args.push(user.clone());
     }
     push_companion_options(&mut args, a)?;
+    Ok(args)
+}
+
+/// A root flag phase of `setup.sh` that runs alone with a journal of its own (GitHub #707.8
+/// second PR, spec `AI/architect_spec_setup_root_phase_retry.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootPhase {
+    /// Socket access: the account joins the `soos` group.
+    Access,
+    /// Presence auto-unlock flag.
+    Presence,
+    /// Lock-screen widget flag.
+    LockWidget,
+}
+
+impl RootPhase {
+    /// Every root flag phase, in the phase order of `setup.sh`.
+    pub const ALL: [RootPhase; 3] = [
+        RootPhase::Access,
+        RootPhase::Presence,
+        RootPhase::LockWidget,
+    ];
+
+    /// The value of `--only-phase` (the allow-list of `setup.sh`).
+    pub fn only_phase(self) -> &'static str {
+        match self {
+            RootPhase::Access => "access",
+            RootPhase::Presence => "presence",
+            RootPhase::LockWidget => "lock-widget",
+        }
+    }
+
+    /// The wizard step that shows the phase (its `[DONE]`/`[FAIL]` marker).
+    pub fn step(self) -> Step {
+        match self {
+            RootPhase::Access => Step::Access,
+            RootPhase::Presence => Step::Presence,
+            RootPhase::LockWidget => Step::LockScreen,
+        }
+    }
+
+    /// The root flag phase of a step, if it has one.
+    pub fn of_step(step: Step) -> Option<RootPhase> {
+        RootPhase::ALL.into_iter().find(|p| p.step() == step)
+    }
+}
+
+/// The arguments of a root-flag-phase retry: `--yes --only-phase <phase>`, a validated `--user`,
+/// then `--presence on|off` for the presence phase or `--lock-widget on|off` for the lock widget
+/// phase when answered, exactly as [`setup_args`] emits them. `setup.sh` refuses every option of
+/// another phase with `--only-phase`, so none is emitted.
+pub fn root_phase_retry_args(a: &Answers, phase: RootPhase) -> Result<Vec<String>, WizardError> {
+    check_consistency(a)?;
+    let mut args = vec![
+        "--yes".to_string(),
+        "--only-phase".to_string(),
+        phase.only_phase().to_string(),
+    ];
+    if let Some(user) = &a.user {
+        if !valid_user_name(user) {
+            return Err(WizardError::InvalidValue { field: "user" });
+        }
+        args.push("--user".to_string());
+        args.push(user.clone());
+    }
+    match phase {
+        RootPhase::Access => {}
+        RootPhase::Presence => push_switch(&mut args, "--presence", a.presence),
+        RootPhase::LockWidget => push_switch(&mut args, "--lock-widget", a.lock_widget),
+    }
     Ok(args)
 }
 

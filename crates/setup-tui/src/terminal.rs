@@ -242,12 +242,28 @@ fn drive(
                 if signals.any() {
                     return Ok(signals.exit_code(wizard));
                 }
-                let (code, report) = run_script(script, &args);
+                let (mut code, report) = run_script(script, &args);
                 // A Ctrl-C during the run was for setup (same process group); it rolled back.
                 signals.interrupt.store(false, Ordering::SeqCst);
                 wizard.run_finished(code, &report);
                 if signals.terminate.load(Ordering::SeqCst) {
                     return Ok(signals.exit_code(wizard));
+                }
+                // A root step retried alone succeeded: the full command runs at once, without a
+                // new confirmation (owner decision of 2026-12-12, GitHub #707.8). At most one
+                // continuation follows a retry; the wizard queues none after a full run.
+                if let Some(rest) = wizard.take_continuation() {
+                    if signals.any() {
+                        return Ok(signals.exit_code(wizard));
+                    }
+                    say("soos-setup: the step was retried alone and succeeded; the rest of setup runs now (finished steps are kept).");
+                    let (rest_code, rest_report) = run_script(script, &rest);
+                    signals.interrupt.store(false, Ordering::SeqCst);
+                    wizard.run_finished(rest_code, &rest_report);
+                    code = rest_code;
+                    if signals.terminate.load(Ordering::SeqCst) {
+                        return Ok(signals.exit_code(wizard));
+                    }
                 }
                 if !wait_for_enter(code) {
                     return Ok(EXIT_HANGUP);
