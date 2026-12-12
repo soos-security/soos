@@ -87,7 +87,7 @@ pub enum Commands {
     /// (root only; GitHub #758).
     Presence(FeatureSwitchArgs),
 
-    /// BLE proximity token: read-only pairing status (GitHub #682; the gate is off).
+    /// BLE proximity token: read-only pairing and gate status (GitHub #682, #683).
     Proximity(ProximityArgs),
 
     /// Remote companion checks (read-only; GitHub #586).
@@ -178,6 +178,9 @@ pub enum ProximityAction {
         /// Pairing store directory (a tempdir in tests).
         #[arg(long, default_value = crate::proximity::DEFAULT_PROXIMITY_DIR)]
         dir: PathBuf,
+        /// Daemon runtime directory holding `proximity-status` (GitHub #683).
+        #[arg(long, default_value = crate::proximity::DEFAULT_RUNTIME_DIR)]
+        runtime_dir: PathBuf,
     },
 }
 
