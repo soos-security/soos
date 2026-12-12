@@ -4371,6 +4371,7 @@ dependencies = [
  "soos-companion-http",
  "soos-companion-state",
  "soos-intruder",
+ "soos-locate",
  "soos-password-alerts",
  "soos-power-supply",
  "soos-preview-jpeg",

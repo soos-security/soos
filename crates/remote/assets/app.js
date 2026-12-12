@@ -538,6 +538,7 @@ function showLogin(message) {
   latest = null;
   loginSection.hidden = false;
   statusCard.hidden = true;
+  showLocateCard(false);
   setLogoutHidden(true);
   enrollSection.hidden = true;
   alertsSection.hidden = true;
@@ -563,6 +564,7 @@ function showApp(state) {
   signedOut = false;
   loginSection.hidden = true;
   statusCard.hidden = false;
+  showLocateCard(true);
   setLogoutHidden(state.mode !== "funnel");
   // On the tailnet, Sign out is offered once a web session is held (GitHub #751).
   if (state.session === true) {
@@ -1318,6 +1320,130 @@ function requestLostMode() {
       );
     });
 }
+
+// --- locate this PC (GitHub #679; a fresh passkey assertion every time) -----------------
+// The position is shown on this page only: never stored, cached or sent anywhere else, and no
+// map or tile is ever loaded. The "Open in maps" link is built only when the owner taps it, as
+// a geo: URI handed to the phone's own map app.
+
+const LOCATE_PATH = "/api/locate";
+const LOCATE_OPTIONS_PATH = "/api/auth/locate/options";
+const LOCATE_LABEL = "Locate this PC";
+const LOCATE_MAPS_LABEL = "Open in maps";
+const locateSection = document.querySelector("section.locate");
+const locateButton = locateSection.querySelector(".locate-start");
+const locatePositionNode = locateSection.querySelector(".locate-position");
+const locateMapsButton = locateSection.querySelector(".locate-maps");
+const locateFeedback = locateSection.querySelector(".locate-feedback");
+// The last answer, in memory only until the next request or sign-out: { lat, lon } or null.
+let locatePosition = null;
+
+function clearLocatePosition() {
+  locatePosition = null;
+  setText(locatePositionNode, " ");
+  locatePositionNode.hidden = true;
+  locateMapsButton.hidden = true;
+}
+
+function showLocateCard(visible) {
+  locateSection.hidden = !visible;
+  locateButton.disabled = !(visible && browserCapabilities().webauthn);
+  if (!visible) {
+    clearLocatePosition();
+    setText(locateFeedback, " ");
+  }
+}
+
+function locateFailed(status, result) {
+  if (result === "login_required") {
+    showLogin("Your session ended, please sign in again");
+    return;
+  }
+  const reasons = {
+    not_found: "Locating is turned off on this PC (set locate = \"on_request\" in remote.toml)",
+    locate_unavailable: "The PC has no location service (is GeoClue installed and running?)",
+    locate_denied: "The PC's location service refused soos-remote (see the GeoClue settings)",
+    locate_timeout: "No position within 15 seconds (Wi-Fi off, or no network near the PC?)",
+    locate_no_fix: "The location service gave no usable position",
+    locate_busy: "A position is already being looked up",
+    rate_limited: "Please wait a few seconds before asking again",
+    forbidden: "Request refused",
+  };
+  setText(locateFeedback, reasonFor(result, reasons, "Locate refused (" + status + ")"));
+  locateButton.disabled = false;
+}
+
+function showLocatePosition(body) {
+  const lat = body.latitude;
+  const lon = body.longitude;
+  if (
+    typeof lat !== "number" ||
+    typeof lon !== "number" ||
+    !(lat >= -90 && lat <= 90) ||
+    !(lon >= -180 && lon <= 180) ||
+    typeof body.accuracy_m !== "number" ||
+    typeof body.fixed_at !== "number"
+  ) {
+    setText(locateFeedback, "The PC sent an unreadable position");
+    return;
+  }
+  locatePosition = { lat: lat, lon: lon };
+  const at = new Date(body.fixed_at * 1000).toLocaleString();
+  setText(
+    locatePositionNode,
+    lat.toFixed(6) + ", " + lon.toFixed(6) + " (within " + Math.round(body.accuracy_m) + " m, " + at + ")"
+  );
+  locatePositionNode.hidden = false;
+  locateMapsButton.hidden = false;
+  setText(locateFeedback, "Position found. Report a theft to the police rather than going there yourself.");
+}
+
+function requestLocate() {
+  if (!browserCapabilities().webauthn) {
+    setText(locateFeedback, PASSKEY_UNSUPPORTED_TEXT);
+    return;
+  }
+  clearLocatePosition();
+  locateButton.disabled = true;
+  setText(locateFeedback, "Locate this PC. " + PASSKEY_PROMPT_TEXT);
+  postJson(LOCATE_OPTIONS_PATH, "locate-options")
+    .then(function (options) {
+      if (options.status !== 200) {
+        locateFailed(options.status, options.result);
+        return null;
+      }
+      return getAssertion(options.body, true).then(function (credential) {
+        setText(locateFeedback, "Looking up the position (up to 15 seconds)…");
+        return postJson(LOCATE_PATH, "locate", assertionBody(credential)).then(function (outcome) {
+          if (outcome.status === 200 && outcome.result === "located") {
+            showLocatePosition(outcome.body);
+            locateButton.disabled = false;
+          } else {
+            locateFailed(outcome.status, outcome.result);
+          }
+        });
+      });
+    })
+    .catch(function (error) {
+      locateButton.disabled = false;
+      setText(locateFeedback, failureText(error, PASSKEY_ERROR_TEXTS, "Locate cancelled or failed"));
+    });
+}
+
+// Built only on this tap, from the position in memory; nothing is fetched by the page.
+function openLocateInMaps() {
+  if (locatePosition === null) {
+    return;
+  }
+  const point = locatePosition.lat.toFixed(6) + "," + locatePosition.lon.toFixed(6);
+  window.location.assign("geo:" + point + "?q=" + point);
+}
+
+setText(locateButton, LOCATE_LABEL);
+setText(locateMapsButton, LOCATE_MAPS_LABEL);
+locateButton.addEventListener("click", requestLocate);
+locateMapsButton.addEventListener("click", openLocateInMaps);
+// --- end locate this PC -----------------------------------------------------------------
 
 // --- sign in / sign out (internet access through Tailscale Funnel) ---------------------
 

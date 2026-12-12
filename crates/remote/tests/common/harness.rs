@@ -731,6 +731,12 @@ pub struct Options {
     pub kill_switch: Option<PathBuf>,
     /// Lost-mode sink applied with `ServerState::with_lost_mode` (`None`: not wired).
     pub lost_mode: Option<Arc<dyn soos_remote::lost_mode::LostModeSink>>,
+    /// The `locate` mode and position source applied with `ServerState::with_locate` (`None`:
+    /// not wired, the `off` default; GitHub #679).
+    pub locate: Option<(
+        soos_locate::LocateMode,
+        Arc<dyn soos_locate::PositionSource>,
+    )>,
     /// Source of the host's own addresses applied with `ServerState::with_self_addresses`
     /// (`None`: the production `getifaddrs` source; GitHub #601).
     pub self_addresses: Option<soos_remote::self_origin::SelfAddressSource>,
@@ -840,6 +846,9 @@ impl Harness {
         }
         if let Some(sink) = options.lost_mode.clone() {
             state = state.with_lost_mode(sink);
+        }
+        if let Some((mode, source)) = options.locate.clone() {
+            state = state.with_locate(mode, source);
         }
         if let Some(source) = options.self_addresses.clone() {
             state = state.with_self_addresses(source);
@@ -1346,6 +1355,18 @@ impl Harness {
     pub async fn post_lost_mode(&self, via: &Via, body: Option<&str>) -> HttpResponse {
         self.ceremony(via, "/api/lost-mode", "lost-mode", body)
             .await
+    }
+
+    /// `POST /api/auth/locate/options` (GitHub #679).
+    pub async fn locate_options(&self, via: &Via) -> HttpResponse {
+        self.ceremony(via, "/api/auth/locate/options", "locate-options", None)
+            .await
+    }
+
+    /// `POST /api/locate` with `X-Soos-Action: locate`, the app origin and an optional JSON
+    /// body (GitHub #679).
+    pub async fn post_locate(&self, via: &Via, body: Option<&str>) -> HttpResponse {
+        self.ceremony(via, "/api/locate", "locate", body).await
     }
 
     pub async fn login_options(&self, via: &Via) -> HttpResponse {

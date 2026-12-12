@@ -327,6 +327,30 @@ fn struct_body(code: &str, name: &str) -> String {
     code[open + 1..close].to_string()
 }
 
+/// Start and end markers of the locate block of `app.js` (GitHub #679).
+pub(crate) const LOCATE_BLOCK_START: &str = "// --- locate this PC (GitHub #679";
+pub(crate) const LOCATE_BLOCK_END: &str = "// --- end locate this PC";
+
+/// `app.js` without its locate block, and the block itself (markers included). The block must
+/// exist exactly once.
+pub(crate) fn split_locate_block(app: &str) -> (String, String) {
+    assert_eq!(
+        app.matches(LOCATE_BLOCK_START).count(),
+        1,
+        "one locate block start"
+    );
+    assert_eq!(
+        app.matches(LOCATE_BLOCK_END).count(),
+        1,
+        "one locate block end"
+    );
+    let start = app.find(LOCATE_BLOCK_START).unwrap();
+    let end = app.find(LOCATE_BLOCK_END).unwrap() + LOCATE_BLOCK_END.len();
+    assert!(start < end, "the locate block start precedes its end");
+    let outside = format!("{}{}", &app[..start], &app[end..]);
+    (outside, app[start..end].to_string())
+}
+
 /// Test 33 (ROA6, ROA10, ROA-S3): no network identifier anywhere; the offline code and the
 /// back-online push path never log through a `tracing` macro; the notice holds only enums
 /// and integers and is `Copy`; the payload builder takes the notice, the previews setting and
@@ -354,8 +378,28 @@ fn test_roa_s3_no_network_identifiers_and_notice_fields() {
             assert!(!lower.contains(needle), "{rel} names `{needle}` (ROA-S3)");
         }
     }
-    for rel in [APP_JS, SW_JS, INDEX, STYLE] {
-        let lower = read(rel).to_ascii_lowercase();
+    // ADR 2026-12-12 "Locate the PC on Request From the Phone: a Narrow Exception to the
+    // No-Location Rule" (GitHub #679): the locate block of `app.js` alone may name `latitude`
+    // and `longitude` (the fields of the on-request answer); every other identifier stays
+    // banned inside it, and everything outside it keeps the whole list.
+    let (app_outside, app_locate) = split_locate_block(&read(APP_JS));
+    let locate_lower = app_locate.to_ascii_lowercase();
+    for needle in identifiers {
+        if needle == "latitude" || needle == "longitude" {
+            continue;
+        }
+        assert!(
+            !locate_lower.contains(needle),
+            "the locate block of {APP_JS} names `{needle}` (ROA-S3)"
+        );
+    }
+    for (rel, text) in [
+        (APP_JS, app_outside),
+        (SW_JS, read(SW_JS)),
+        (INDEX, read(INDEX)),
+        (STYLE, read(STYLE)),
+    ] {
+        let lower = text.to_ascii_lowercase();
         for needle in identifiers {
             assert!(!lower.contains(needle), "{rel} names `{needle}` (ROA-S3)");
         }

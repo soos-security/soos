@@ -51,6 +51,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use clap::{Parser, Subcommand};
 use tracing::{error, info, warn};
 
+use soos_locate::geoclue::GeoClueSource;
+use soos_locate::LocateMode;
 use soos_push_protocol::{PUSH_SOCKET_DIR_NAME, PUSH_SOCKET_FILE_NAME};
 use soos_remote::alerts::AlertSettings;
 use soos_remote::auth::system_random;
@@ -224,17 +226,18 @@ fn main() -> ExitCode {
     // The optional `[android]` override (ADR 2026-12-11), never logged: `load_config` has already
     // validated it; this second bounded read returns it, and a file that changed in between
     // refuses the start.
-    let (android, gates) = match load_config_with_android(&config_path, runtime_dir.as_deref()) {
-        Ok(loaded) if loaded.remote == config => (loaded.android, loaded.gates),
-        Ok(_) => {
-            error!("configuration changed during start-up");
-            return ExitCode::from(EXIT_CONFIG);
-        }
-        Err(err) => {
-            error!(%err, "configuration refused");
-            return ExitCode::from(EXIT_CONFIG);
-        }
-    };
+    let (android, gates, locate) =
+        match load_config_with_android(&config_path, runtime_dir.as_deref()) {
+            Ok(loaded) if loaded.remote == config => (loaded.android, loaded.gates, loaded.locate),
+            Ok(_) => {
+                error!("configuration changed during start-up");
+                return ExitCode::from(EXIT_CONFIG);
+            }
+            Err(err) => {
+                error!(%err, "configuration refused");
+                return ExitCode::from(EXIT_CONFIG);
+            }
+        };
     let credentials_path = match resolve_credentials_path(&config.auth, &config_path) {
         Ok(path) => path,
         Err(err) => {
@@ -268,8 +271,11 @@ fn main() -> ExitCode {
             let intruder_state_path = soos_intruder::state_path_next_to(&config_path);
             run_service(
                 config,
-                android,
-                gates,
+                ServiceOptions {
+                    android,
+                    gates,
+                    locate,
+                },
                 credentials_path,
                 uid,
                 derived_push_socket,
@@ -646,11 +652,18 @@ fn push_wiring(
     ))
 }
 
+/// The settings of `remote.toml` kept outside [`RemoteConfig`]: the `[android]` override, the
+/// gates and `locate` (GitHub #679).
+struct ServiceOptions {
+    android: Option<AndroidAppConfig>,
+    gates: RemoteGates,
+    locate: LocateMode,
+}
+
 /// The service: current-thread runtime, then [`run`].
 fn run_service(
     config: RemoteConfig,
-    android: Option<AndroidAppConfig>,
-    gates: RemoteGates,
+    options: ServiceOptions,
     credentials_path: PathBuf,
     uid: u32,
     derived_push_socket: Option<PathBuf>,
@@ -671,8 +684,7 @@ fn run_service(
     };
     let code = runtime.block_on(run(
         config,
-        android,
-        gates,
+        options,
         credentials_path,
         uid,
         derived_push_socket,
@@ -687,13 +699,17 @@ fn run_service(
 /// Socket preparation, signal handling and the server loop (inside the runtime).
 async fn run(
     config: RemoteConfig,
-    android: Option<AndroidAppConfig>,
-    gates: RemoteGates,
+    options: ServiceOptions,
     credentials_path: PathBuf,
     uid: u32,
     derived_push_socket: Option<PathBuf>,
     intruder_state_path: Option<PathBuf>,
 ) -> ExitCode {
+    let ServiceOptions {
+        android,
+        gates,
+        locate,
+    } = options;
     let Some(parent) = config.socket_path.parent() else {
         error!("socket path has no parent directory");
         return ExitCode::from(EXIT_CONFIG);
@@ -767,6 +783,11 @@ async fn run(
         )));
     if let Some(app) = android {
         state = state.with_android_app(app);
+    }
+    // GitHub #679: the GeoClue source is built only for `locate = "on_request"`; with `off` the
+    // routes answer 404 and no system bus connection is ever opened for a position.
+    if locate == LocateMode::OnRequest {
+        state = state.with_locate(locate, Arc::new(GeoClueSource::new()));
     }
     if let Some(settings) = alerts {
         state = state.with_password_alerts(settings, Arc::new(JournalctlSource));

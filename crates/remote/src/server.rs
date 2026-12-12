@@ -172,6 +172,7 @@ use crate::{MAX_PASSKEYS as PASSKEY_LIST_BOUND, UNLOCK_REFUSED_AUDIT_MIN_INTERVA
 use soos_ring::RingControl;
 
 mod intruder_handlers;
+mod locate_handlers;
 mod ring_handlers;
 
 // Streams hold their connection permit for their whole lifetime; request permits must
@@ -243,6 +244,9 @@ pub struct ServerState<S: SessionSource> {
     kill_switch: Option<PathBuf>,
     /// Arms the daemon's lost-mode latch (GitHub #570); `None` answers the route `503`.
     lost_mode: Option<Arc<dyn LostModeSink>>,
+    /// The position source of `locate = "on_request"` (GitHub #679); `None` (the `off`
+    /// default) hides both locate routes behind `404`.
+    locate: Option<Arc<dyn soos_locate::PositionSource>>,
     /// The intruder alarm state file (GitHub #743); `None` keeps the alarm disarmed.
     intruder_state_path: Option<PathBuf>,
     /// Test hook of the intruder engine tick (GitHub #743); never set in production.
@@ -284,6 +288,7 @@ impl<S: SessionSource> ServerState<S> {
             gates: RemoteGates::permissive(),
             kill_switch: None,
             lost_mode: None,
+            locate: None,
             intruder_state_path: None,
             intruder_probe: None,
             intruder_light_dir: None,
@@ -313,6 +318,19 @@ impl<S: SessionSource> ServerState<S> {
     #[must_use]
     pub fn with_lost_mode(mut self, sink: Arc<dyn LostModeSink>) -> Self {
         self.lost_mode = Some(sink);
+        self
+    }
+
+    /// Wires locate-on-request (GitHub #679): `source` is kept only when `mode` is
+    /// `on_request`; otherwise both locate routes answer `404` and `source` is never asked for a
+    /// fix. The service binary builds the GeoClue source only for `on_request`.
+    #[must_use]
+    pub fn with_locate(
+        mut self,
+        mode: soos_locate::LocateMode,
+        source: Arc<dyn soos_locate::PositionSource>,
+    ) -> Self {
+        self.locate = mode.enabled().then_some(source);
         self
     }
 
@@ -640,6 +658,8 @@ struct Shared<S: SessionSource> {
     /// Rate gate of the `intruder alarm disarm refused` audit line (GitHub #743 part 1c); used
     /// only by the disarm route.
     intruder_refused_audit: AuditGate,
+    /// Locate-on-request (GitHub #679); `None` while `locate` is `off`.
+    locate: Option<locate_handlers::LocateRuntime>,
 }
 
 impl<S: SessionSource> Shared<S> {
@@ -661,6 +681,10 @@ impl<S: SessionSource> Shared<S> {
             ring,
             intruder,
             ring_refused_audit: AuditGate::new(RING_REFUSED_AUDIT_MIN_INTERVAL_MS),
+            locate: state
+                .locate
+                .clone()
+                .map(locate_handlers::LocateRuntime::new),
             intruder_refused_audit: AuditGate::new(INTRUDER_REFUSED_AUDIT_MIN_INTERVAL_MS),
             seq: AtomicU64::new(state.seq_start),
             fatal: AtomicBool::new(false),
@@ -1925,7 +1949,8 @@ async fn handle_connection<S: SessionSource>(
         }
     }
 
-    let resolved = route(method, &parsed.head.path);
+    let resolved =
+        locate_handlers::visible(&shared, route(method, &parsed.head.path), &parsed.head.path);
     debug!(?resolved, "request");
     if let Err(err) = check_read_fetch_metadata(&parsed.head, resolved) {
         debug!(%err, "cross-site read refused");
@@ -2058,6 +2083,8 @@ async fn handle_connection<S: SessionSource>(
         Route::UnlockOptions => Some(unlock_options(&shared, &ctx).await),
         Route::LostModeOptions => Some(lost_mode_options(&shared, &ctx).await),
         Route::LostMode => lost_mode_route(&shared, &ctx, &mut stream, &mut permits).await,
+        Route::LocateOptions => Some(locate_handlers::locate_options(&shared, &ctx).await),
+        Route::Locate => locate_handlers::locate(&shared, &ctx, &mut stream, &mut permits).await,
         Route::RegisterOptions => register_options(&shared, &ctx, &mut stream).await,
         Route::RegisterVerify => register_verify(&shared, &ctx, &mut stream).await,
         Route::Alerts => Some(alerts_response(200, &alerts_view(&shared))),
