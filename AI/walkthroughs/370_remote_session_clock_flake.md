@@ -53,7 +53,16 @@ Evidence on the owner's laptop (same build, test binary run directly):
 | without the hook | 8 failures in 60 | 5 failures in 40 | – |
 | with the hook | 0 in 100 | – | 0 in 100 |
 
-## 5. Not done
+## 5. Combination with #749 (grouped branch `fix/remote-sessions-batch`)
+
+`sessions revoke-all` (#749) counted the live sessions with its own `suspend_aware_now()` reading, which
+bypassed the hook and broke WSCK3 once both changes met. `take_owner_revocation` now takes the instant of
+the validation it precedes: `validate_session` and `session_still_valid` read the session clock once and
+use it for both the revocation count and the validation. At start-up the store is still empty (no
+connection accepted yet), so the instant there cannot change the zero count and the session clock is not
+read. WSCK3 holds unchanged: three wrapped readings, none bypassing the hook.
+
+## 6. Not done
 
 - Hysteresis on the suspend offset in `suspend_aware_now`: it would under-count short suspends in production
   (fail-open) and still tie tests to the host's kernel clocks.

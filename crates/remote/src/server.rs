@@ -804,8 +804,9 @@ impl<S: SessionSource> Shared<S> {
     /// The owner's `soos-remote sessions revoke-all` request (GitHub #749): when the request
     /// file was removed, every web session ends and one audit line counts them; an entry that
     /// cannot be removed ends every session (fail closed) and is audited only when a session
-    /// actually ended. Called under the auth lock before every session validation.
-    fn take_owner_revocation(&self, auth: &mut AuthState) {
+    /// actually ended. Called under the auth lock before every session validation, with the
+    /// web-session time of that validation (`now`, GitHub #769), which counts the live sessions.
+    fn take_owner_revocation(&self, auth: &mut AuthState, now: Instant) {
         let Some(dir) = self.socket_dir() else {
             return;
         };
@@ -813,9 +814,7 @@ impl<S: SessionSource> Shared<S> {
         if request == RevokeRequest::None {
             return;
         }
-        let ended = auth
-            .sessions
-            .revoke_all(crate::websession::suspend_aware_now());
+        let ended = auth.sessions.revoke_all(now);
         if request == RevokeRequest::Stuck {
             debug!("session revocation request not removable: every session ends");
         }
@@ -832,30 +831,24 @@ impl<S: SessionSource> Shared<S> {
         touch: Touch,
     ) -> Option<[u8; 32]> {
         let mut auth = self.auth.lock().await;
-        self.take_owner_revocation(&mut auth);
+        let now = self
+            .state
+            .session_time(crate::websession::suspend_aware_now());
+        self.take_owner_revocation(&mut auth, now);
         auth.revoke();
         let hash = presented?;
-        auth.sessions.validate(
-            self.state
-                .session_time(crate::websession::suspend_aware_now()),
-            &hash,
-            touch,
-        )
+        auth.sessions.validate(now, &hash, touch)
     }
 
     /// SSE keep-alive re-validation: revocations first, then [`Touch::Keep`].
     async fn session_still_valid(&self, hash: &[u8; 32]) -> bool {
         let mut auth = self.auth.lock().await;
-        self.take_owner_revocation(&mut auth);
+        let now = self
+            .state
+            .session_time(crate::websession::suspend_aware_now());
+        self.take_owner_revocation(&mut auth, now);
         auth.revoke();
-        auth.sessions
-            .validate(
-                self.state
-                    .session_time(crate::websession::suspend_aware_now()),
-                hash,
-                Touch::Keep,
-            )
-            .is_some()
+        auth.sessions.validate(now, hash, Touch::Keep).is_some()
     }
 
     /// Records one counted authentication failure of `key`.
@@ -1326,11 +1319,13 @@ pub async fn serve<S: SessionSource>(
     // The first observation of the passkey set: a change made while the service was stopped
     // is reported now, before any request (GitHub #478).
     // A `sessions revoke-all` request written while the service was stopped is consumed now
-    // (GitHub #749).
+    // (GitHub #749). No web session exists before the first connection is accepted, so the
+    // instant that counts the live sessions cannot change the (zero) count: the session clock
+    // is not read here (GitHub #769).
     {
         let mut auth = shared.auth.lock().await;
         auth.revoke();
-        shared.take_owner_revocation(&mut auth);
+        shared.take_owner_revocation(&mut auth, Instant::now());
     }
     let connections: Arc<Mutex<JoinSet<()>>> = Arc::new(Mutex::new(JoinSet::new()));
     let mut supervised: JoinSet<ServeError> = JoinSet::new();
