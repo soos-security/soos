@@ -12,8 +12,8 @@
 //!
 //! ```text
 //! SOOS_PAD_LIVE_CAMERA=/dev/video0 SOOS_PAD_V1SE_DIR=$HOME/.cache/soos-eval/pad/v1se \
-//!   cargo test --release --locked --all-features -p soos-daemon --test pad_live_camera_check_tests \
-//!   -- --ignored --nocapture
+//!   cargo test --release --locked --all-features -p soos-daemon --test it \
+//!   pad_live_camera_check_tests:: -- --ignored --nocapture
 //! ```
 //!
 //! `SOOS_MODELS_DIR` (default `/var/lib/soos/models`) holds `scrfd_500m_kps.onnx` and

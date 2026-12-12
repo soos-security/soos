@@ -116,7 +116,6 @@ mod store_temp_sweep_tests;
 mod systemd_hardening_tests;
 mod systemd_readiness_tests;
 mod systemd_test;
-mod template_account_binding_tests;
 mod template_check_order_tests;
 mod template_model_binding_tests;
 mod test_mode_warning_tests;

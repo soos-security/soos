@@ -940,6 +940,7 @@ it only by amending that ADR.
 | `pad_evidence_tests`, `pipeline_integration_tests` | install a global `tracing` subscriber (`try_init`) |
 | `presence_logging_tests`, `presence_period_logging_tests` | thread-local log captures that need every test of the process to install a subscriber (`tracing` callsite interest is process-wide) |
 | `account_lookup_cap_tests` | fills the process-wide account lookup cap of `soos_daemon::account_binding` |
+| `template_account_binding_tests` | holds one slot of that cap for about 650 ms (`lookup_slow`), which could make concurrent lookups of other suites fail closed |
 | `pad_wiring_tests`, `pad_startup_validation_tests`, `pad_ensemble_wiring_tests`, `pad_v1se_real_model_tests` | ONNX Runtime sessions, which made timing-sensitive dispatcher tests flaky in the same process |
 | `pad_nonface_pipeline_real_model_tests`, `system_onnxruntime_startup_tests` | named as `--test` targets by `tests/docker/system_onnxruntime_test.sh` |
 | `pcx_wire_routing_tests` | named as a `--test` target by `Docs/DEVELOPMENT_WORKFLOW.md` (armv7 check) |

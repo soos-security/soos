@@ -1290,7 +1290,8 @@ const REMOTE_SEPARATE_TEST_BINARIES: [&str; 3] = [
 ///   documented as needing their own process: `presence_logging_tests`,
 ///   `presence_period_logging_tests`;
 /// - the process-wide account lookup cap of `soos_daemon::account_binding`:
-///   `account_lookup_cap_tests`;
+///   `account_lookup_cap_tests` (fills it), `template_account_binding_tests` (holds one slot
+///   for about 650 ms);
 /// - ONNX Runtime sessions documented as making timing-sensitive tests flaky in the same
 ///   process: `pad_wiring_tests`, `pad_startup_validation_tests`, `pad_ensemble_wiring_tests`,
 ///   `pad_v1se_real_model_tests`;
@@ -1298,7 +1299,7 @@ const REMOTE_SEPARATE_TEST_BINARIES: [&str; 3] = [
 ///   `system_onnxruntime_startup_tests` (`tests/docker/system_onnxruntime_test.sh`),
 ///   `pcx_wire_routing_tests` (`Docs/DEVELOPMENT_WORKFLOW.md`);
 /// - `presence_account_tests`, named by the spec allow-list (it moves with PR 10).
-const DAEMON_SEPARATE_TEST_BINARIES: [&str; 19] = [
+const DAEMON_SEPARATE_TEST_BINARIES: [&str; 20] = [
     "account_lookup_cap_tests",
     "core_dump_protection_tests",
     "hardening_tests",
@@ -1318,6 +1319,7 @@ const DAEMON_SEPARATE_TEST_BINARIES: [&str; 19] = [
     "status_memory_locked_tests",
     "swap_protection_tests",
     "system_onnxruntime_startup_tests",
+    "template_account_binding_tests",
 ];
 
 /// Module names declared as `mod <name>;` (optionally `pub`) in `text`, in order.

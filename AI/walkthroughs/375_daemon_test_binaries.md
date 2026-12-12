@@ -2,7 +2,7 @@
 
 - **Date**: 2026-12-12
 - **Issue**: GitHub #671 (split part), PR 6 of the sequence in spec section 6 — **Branch**:
-  `chore/daemon-test-binaries-slice`
+  `chore/daemon-test-binaries`
 - **Spec**: `AI/architect_spec_split_remote_daemon.md` sections 4 (test-binary consolidation) and 6
 - **ADRs**: 2026-12-10 "Split of `soos-daemon`: Admission Crate and Test-Binary Consolidation" item (3) and owner
   answer Q1; 2026-12-12 "Daemon Test-Binary Allow-List" (the decisions of this PR)
@@ -18,19 +18,19 @@ targets. PR 5 (`soos-admission`) has merged, so no suite that moved there is con
 
 ## 2. What changed
 
-- 105 suites moved with `git mv` from `crates/daemon/tests/<stem>.rs` to `crates/daemon/tests/it/<stem>.rs`.
+- 104 suites moved with `git mv` from `crates/daemon/tests/<stem>.rs` to `crates/daemon/tests/it/<stem>.rs`.
   `tests/it/main.rs` declares them as `mod <stem>;` and includes the shared helpers once with
   `#[macro_use] #[path = "../common/mod.rs"] mod common;` (`#[macro_use]` keeps `test_clock!` in textual scope
   for the 15 suites that call it).
 - Inside the moved files, two mechanical line kinds changed and nothing else:
   - `mod common;` became `use crate::common;` in the 22 suites that use the helpers;
-  - `include_str!("../src/<file>.rs")` became `include_str!("../../src/<file>.rs")` in 8 calls of 5 suites
+  - `include_str!("../src/<file>.rs")` became `include_str!("../../src/<file>.rs")` in 7 calls of 4 suites
     (`daemon_followups_tests`, `graceful_shutdown_tests`, `shutdown_exit_bound_tests`,
-    `template_account_binding_tests`, `template_model_binding_tests`): the same source files, one directory deeper.
+    `template_model_binding_tests`): the same source files, one directory deeper.
   Five suites also had a doc comment naming another suite's path, re-pointed to `tests/it/`.
-- 19 suites stay their own binaries (section 3). `tests/common/mod.rs` stays where it is: the two log-capture
+- 20 suites stay their own binaries (section 3). `tests/common/mod.rs` stays where it is: the two log-capture
   suites kept apart still declare `mod common;`.
-- Path references re-pointed: 68 evidence paths in `AI/VERIFICATION_MATRIX.md`, `Docs/` pages (`DAEMON.md`,
+- Path references re-pointed: 66 evidence paths in `AI/VERIFICATION_MATRIX.md`, `Docs/` pages (`DAEMON.md`,
   `ENROLLMENT_CLI.md`, `IPC_PROTOCOL.md`, `PACKAGING_AND_PROVISIONING.md`, `PROXIMITY_CRATE.md`, `VISION_CRATE.md`),
   `AI/MOCK_STRATEGY.md`, code comments in `crates/daemon/src/logging.rs`, `crates/vision/src/pipeline.rs` and
   `crates/daemon/tests/common/mod.rs`, and two invariants (`pam_response_expiry_contract` reads
@@ -42,7 +42,7 @@ targets. PR 5 (`soos-admission`) has merged, so no suite that moved there is con
 
 The spec listed eight separate binaries. A scan of every suite for process-global state (environment, working
 directory, global `tracing` subscriber, panic hook, signals, `setrlimit`/`prctl`, `mlockall`, process-wide
-statics of the library, and the suites' own "kept in its own test binary" notes) added eleven:
+statics of the library, and the suites' own "kept in its own test binary" notes) added twelve:
 
 | Suite | Tests | Reason |
 |---|---|---|
@@ -61,6 +61,7 @@ statics of the library, and the suites' own "kept in its own test binary" notes)
 | `presence_logging_tests` | 9 | thread-local log capture; documented as needing a process where every test installs a subscriber |
 | `presence_period_logging_tests` | 1 | same (its module doc says so) |
 | `account_lookup_cap_tests` | 1 | fills the process-wide `ACCOUNT_LOOKUPS_IN_FLIGHT` cap; its module doc says it is its own binary for that reason |
+| `template_account_binding_tests` | 7 | its `lookup_slow` helper holds one of the 4 `ACCOUNT_LOOKUPS_IN_FLIGHT` slots for about 650 ms; in a shared process concurrent lookups of other suites could hit the cap and fail closed (`NoAccount`) |
 | `pad_wiring_tests` | 2 | ONNX Runtime sessions, documented as making timing-sensitive dispatcher tests flaky in one process |
 | `pad_startup_validation_tests` | 7 | same |
 | `pad_ensemble_wiring_tests` | 6 | same |
@@ -76,16 +77,17 @@ module, so they do not need a separate process. The 2026-12-12 notes about load-
 
 `--list --format terse` of every test binary before (at `856f38ad`) and after, each name prefixed with its file
 stem before (the binary name) and with its module path after: the two sorted lists of **1,011** integration tests
-are identical (same names, same per-suite counts). `tests/it` holds 874 of them (873 run, 1 ignored as before),
-the 19 separate binaries 137. Library and binary unit tests are untouched.
+are identical (same names, same per-suite counts). `tests/it` holds 867 of them (866 run, 1 ignored as before),
+the 20 separate binaries 144. Library and binary unit tests are untouched.
 
 Runs on the agent machine (16 threads, 15 GiB):
 
 | Run | Command | Result |
 |---|---|---|
 | 1 | `cargo test --locked -p soos-daemon --all-features` (every target) | 1,023 passed, 0 failed, 2 ignored |
-| 2 | `cargo test --locked -p soos-daemon --all-features --test it` | 873 passed, 0 failed, 1 ignored, 16.8 s |
+| 2 | `cargo test --locked -p soos-daemon --all-features --test it` (before that suite left `tests/it`) | 873 passed, 0 failed, 1 ignored, 16.8 s |
 | 3 | same | 873 passed, 0 failed, 1 ignored, 16.8 s |
+| 4 | run 1 again after `template_account_binding_tests` returned to its own binary (review finding) | 1,023 passed, 0 failed, 2 ignored; `tests/it` 866 passed, 1 ignored; integration total 1,011 |
 
 ## 5. Build timings (SPL10)
 
@@ -96,9 +98,9 @@ rebuild), measured inside the build lock, two rounds alternating the two trees:
 | Tree | Test binaries | Round 1 | Round 2 |
 |---|---|---|---|
 | `origin/main` (`856f38ad`) | 124 + 2 unit | 244 s (cold for that path) | 274 s |
-| this branch | 20 + 2 unit | 89 s | 67 s |
+| this branch | 21 + 2 unit | 89 s | 67 s |
 
-Round 2 is the comparable one: about 4× faster, from 104 fewer links against the full daemon graph. The
+Round 2 is the comparable one: about 4× faster, from 103 fewer links against the full daemon graph. The
 `cargo build --timings` critical path of the workspace is not affected by this PR (no crate moves); the
 owner-laptop figures of SPL10 remain to be recorded with the other split PRs.
 

@@ -335,7 +335,7 @@ async fn test_bsto01_check_template_account_classifies_and_bounds_the_lookup() {
 
 #[test]
 fn test_bsto01_production_wiring_uses_the_system_account_lookup() {
-    let dispatcher_rs = include_str!("../../src/dispatcher.rs");
+    let dispatcher_rs = include_str!("../src/dispatcher.rs");
     assert!(
         dispatcher_rs.contains("account_name_fn: system_account_name"),
         "the dispatcher defaults to the system account database"
