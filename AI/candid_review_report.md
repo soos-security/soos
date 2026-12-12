@@ -1,196 +1,187 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `feat/setup-wizard-phases`
-- **Base (merge-base)**: `572511ec` (rebased onto #805)
-- **Reviewed-Diff-Fingerprint**: `26e8cd5a828f58ed0f58d4c3649ccf3dd6a24b75c219fbb6859289fd402da95e`
-- **Audited Files**: `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_setup_phase_retry.md`, `AI/walkthroughs/399_setup_wizard_enrollment_retry.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/SETUP_TUI_CRATE.md`, `crates/setup-tui/src/command.rs`, `crates/setup-tui/src/input.rs`, `crates/setup-tui/src/lib.rs`, `crates/setup-tui/src/terminal.rs`, `crates/setup-tui/src/ui.rs`, `crates/setup-tui/src/wizard.rs`, `crates/setup-tui/tests/it/input_tests.rs`, `crates/setup-tui/tests/it/main.rs`, `crates/setup-tui/tests/it/phase_retry_tests.rs`, `scripts/setup.sh`, `tests/invariants/src/setup_contract.rs`
+- **Target Branch**: `feat/setup-phase-model`
+- **Base (merge-base)**: `5cdfe3d1`
+- **Reviewed-Diff-Fingerprint**: `22c75ab7a2d69ef650b1e4368eb9f8a4e57bc434d32829743b3b3bcd4b7ecb08`
+- **Audited Files**: `scripts/setup.sh`, `crates/setup-tui/src/command.rs`, `crates/setup-tui/src/ui.rs`,
+  `crates/setup-tui/src/wizard.rs`, `crates/setup-tui/tests/it/phase_retry_tests.rs`,
+  `tests/invariants/src/setup_contract.rs`, `tests/invariants/src/setup_user_phase_contract.rs`,
+  `tests/invariants/src/lockscreen_installer_contract.rs`, `AI/BACKLOG.md`, `AI/DECISIONS.md`,
+  `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_setup_phase_model.md`,
+  `AI/walkthroughs/401_setup_phase_model.md`, `Docs/PACKAGING_AND_PROVISIONING.md`,
+  `Docs/SETUP_TUI_CRATE.md`
 
 ## 1. Executive Summary
 
-This is the second review of the branch, renewed after the rebase onto #805. It covers three
-commits:
-- `7ed76b4e`: `setup.sh --only-phase enrollment` and the wizard's `RetryScope`;
-- `6a38529c`: the fix for the previous review's findings;
-- `0a2f706b`: a new `input::KeyReader` that replaces crossterm's event reader, so a hung-up
-  wizard exits 129 instead of spinning.
+The branch extends `scripts/setup.sh --only-phase` from `enrollment` to
+`enrollment|companion|lockscreen`. The two new values are user phases. Each of them:
+- is refused as root and with `--system-phase` (exit 2);
+- never sets `ESCALATE`;
+- refuses every option of another phase.
 
-The previous MAJOR finding is fixed. In enrollment-only mode the root half no longer receives
-`--artifact-dir`, and the option is refused there. A new SET44 case covers a `CARGO_TARGET_DIR`
-holding `..`. The two previous MINOR findings and the SUGGESTION are also addressed.
+The companion run also checks its earlier-phase outputs read-only before any change. The wizard
+gains `RetryScope::Companion` after exit 5 and `companion_retry_args`. Both build their companion
+options with the same `push_companion_options` helper as `setup_args`.
 
-The new input reader:
-- reads only on request;
-- is bounded;
-- cannot panic on any byte;
-- leaks the ratatui terminal only on the exit-129 paths;
-- keeps `#![forbid(unsafe_code)]`.
-
-No CRITICAL or MAJOR finding remains. One MINOR finding and two SUGGESTIONs are recorded below.
-
-**Rebase check (onto #805, `572511ec`).** `git range-diff` shows that all three commits are
-patch-identical to the reviewed `2c5a85ff`, `6bdda824` and `27e0a6b5`. Nothing was damaged:
-- `AI/DECISIONS.md` holds exactly one "Setup Wizard Retries Face Enrollment Alone" ADR;
-- walkthroughs `399_setup_wizard_enrollment_retry.md` and `400_crate_size_assessment.md` are both present;
-- `AI/VERIFICATION_MATRIX.md` has no duplicate row ID;
-- the diff contains no conflict marker.
-
-Checks run before the rebase, on the identical patches: `bash -n scripts/setup.sh` is clean. Through the build lock, SET44 passed, the
-`soos-setup-tui` tests passed (53, including STW18, STW19 and STW20), and
-`cargo clippy -p soos-setup-tui --all-targets --all-features -D warnings` is clean.
+I found no CRITICAL or MAJOR defect. The full-run path is unchanged in effect: every guard edit
+reduces to the previous expression when `ONLY_PHASE` is empty, and the rest is re-indentation.
+Three MINOR notes and one SUGGESTION follow.
 
 ## 2. Test Changes
 
-Mechanical listing from `target/candid_diff.patch`:
-- Test files touched:
-  - `crates/setup-tui/tests/it/main.rs`: module registration only.
-  - `crates/setup-tui/tests/it/phase_retry_tests.rs`: new (STW18, STW19).
-  - `crates/setup-tui/tests/it/input_tests.rs`: new (STW20).
-  - `tests/invariants/src/setup_contract.rs`: new SET44.
-- Removed or changed assertions of existing tests: **none**.
-- New escape hatches (`#[ignore]`, `should_panic`, a tolerance): **none**.
+Mechanical listing over the frozen patch:
 
-Inside the branch, SET44's state check was tightened by `6a38529c`: the two-key `contains` became
-a whole-file equality plus a key check. That is a strengthening of a test the branch itself adds.
+- **Removed lines in test files.** There are two, both in
+  `crates/setup-tui/tests/it/phase_retry_tests.rs`:
+  - the module doc comment, which was extended;
+  - the `use` line, which was widened to import `companion_retry_args` and `setup_args`.
+
+  No assertion or `#[test]` was removed or changed.
+- **New escape hatches.** None: no `#[ignore]`, `should_panic`, tolerance or epsilon.
+- **Inline test modules.** None touched.
+- **New tests.** All additive:
+  - SET45: three tests in `setup_user_phase_contract.rs`.
+  - SET46: two tests in `lockscreen_installer_contract.rs`, plus a `Harness::run_bare` helper
+    (no `--no-remote` or `--no-enroll`).
+  - SET47: one test in `setup_contract.rs`.
+  - STW21 and STW22: three tests in `phase_retry_tests.rs`.
+
+SET45–SET47 run the real `scripts/setup.sh` in the existing stub harness: a fake root, a call
+log, and `STUB_AS_ROOT`. They assert:
+- the exit codes;
+- the absence of `uid=0`, `sudo`, `--system-phase`, package, cargo-env, `install.sh`, `add-user`,
+  enrollment and readiness calls;
+- that the fake-root tree is byte-equal (`root_tree` / `tree`);
+- idempotence;
+- the rollback on failure (exit 5).
+
+A plausible wrong implementation would fail them: one that escalates, builds `install.sh`,
+accepts `--lock-widget`, or skips the group or socket precondition.
+
+Run under the build lock:
+- `cargo test -p soos-invariants --all-features set4`: 7 passed, including the 6 new
+  SET45–SET47 tests.
+- `cargo test -p soos-setup-tui --all-features`: 56 passed.
+- `bash -n scripts/setup.sh`: OK.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- **Full run unchanged.** `git diff -w` shows that the plan block is only wrapped in
-  `if/else/fi` on `ONLY_PHASE`. These are gated only when `ONLY_PHASE` is set:
-  `resolve_companion`, `detect_packages`, `resolve_target_dir`, `resolve_build_user`,
-  `check_target_dir_owner` and `check_cargo_config_ancestors`. With `ONLY_PHASE` empty, the full
-  run is byte-for-byte the previous logic. PASS.
-- **Empty paths are never used.** In enrollment-only mode `TARGET_DIR` and `ARTIFACT_DIR` are
-  empty. Every use of them is in code skipped or never reached in this mode: the plan `else`
-  branch, the companion build, the build step, the full-run escalation and `phase_system`. PASS.
-- **Root half.**
-  - `--system-phase` requires `--artifact-dir` unless `ONLY_PHASE` is set.
-  - `--only-phase` plus `--artifact-dir` is refused with exit 2.
-  - `run_enrollment_only` exits on every path before `phase_system`.
+
+- **Full run unchanged.** Checked with `git diff -w`. With `ONLY_PHASE` empty, each changed
+  guard reduces to its old form:
+  - the `--system-phase` artifact-dir guard: `ONLY_PHASE != enrollment` behaves like
+    `-z ONLY_PHASE` for both a full run and enrollment;
+  - `phase_builds` and `phase_escalates` are both true;
+  - `resolve_companion` and `detect_packages companion` still run;
+  - the plan block moved into an `else` branch with the same content.
+
+  `SYSTEM_ARGS` is untouched, and SET47 pins its full-run form. PASS.
+- **Enrollment path.** Unchanged. `--enroll-other-user` is still accepted for enrollment only,
+  and the dispatch now tests `== enrollment` instead of `-n`. PASS.
+- **Wizard.**
+  - `setup_args` output is unchanged: the same validated pushes, in the same order, moved into
+    `push_companion_options` after the same early `--no-remote` return.
+  - STW21 checks that the retry tail equals the end of the full command.
+  - `RetryScope::Companion` applies only when the flow waits on `Step::Companion`, the outcome
+    is `CompanionFailed` (exit 5), and the companion was not answered off.
+  - An exit-2 precondition refusal falls back to the full retry.
 
   PASS.
-- **`..` target directory.** The new SET44 case (`CARGO_TARGET_DIR=../repo/target`) completes the
-  retry with exit 0, and no logged call carries `--artifact-dir`. PASS.
-- **Wizard retry.** After exit 3, Retry runs `--yes --only-phase enrollment [--user X]`. The full
-  command stays in `last_args` for later full retries and skips, and the caps are unchanged.
+
+### Privilege (no path to root)
+
+- **Root start.** `--only-phase companion|lockscreen` started as root, under sudo
+  (`SUDO_USER`), or with `--system-phase` hits `usage_error` (exit 2). The check runs right after
+  parsing, before any detection. Tested in SET45, SET46 and SET47. PASS.
+- **Mixing in options to reach root steps.**
+  - `--push-sender`, `--artifact-dir`, `--reinstall`, `--skip-packages`, `--presence`,
+    `--lock-widget` and `--no-remote` are refused for every phase.
+  - `--local-seat` without `--system-phase` was already refused.
+  - `ESCALATE` stays empty, because `phase_escalates` is false.
+  - The only `as_root` callers are the enrollment branch and the full-run tail, and the
+    user-phase branches `exit` before both.
+
   PASS.
+- **`--user` naming another account.**
+  - Companion: `resolve_companion` skips when `TARGET_USER != BUILD_USER`, so the run is refused
+    with "nothing to retry".
+  - Lock screen: `gnome_enable_blocker` blocks a session user that is not the target.
+
+  PASS.
+- **Allow-list.** One `case` label on the exact value, and `*` exits 2. SET47 parses the label
+  and checks ten other phase names. PASS.
+
+### Precondition checks (fail closed)
+
+- **Refused, exit 2, read-only, before the plan:** soos not installed (`ENROLL_BIN`), a skipped
+  companion, the user not in the `soos` group, no cargo.
+- **Push sender.** Refused when its units are installed but the socket is not both enabled and
+  active. A failed query also counts as "not active", so it fails closed. Missing units continue,
+  as in the full run (SKIP, push unavailable).
+- **Camera view.**
+  - `daemon.toml` `absent` or `unreadable`: refused.
+  - `link`, `elsewhere` or `manual`: the run continues, as in the full-run root step, which
+    SKIPs these states and never writes.
+- **Races.** `daemon_preview_state` and the lock-widget flag read (`-e || -L`) are unchanged
+  read-only helpers. No privileged decision rests on them in these modes: a TOCTOU can only
+  change what an unprivileged run prints or skips.
+
+PASS.
 
 ### PAM Concurrency & Deadlines
-No change under `crates/pam`. N/A, PASS.
+
+Not applicable: the PAM crate is not touched.
 
 ### Panic Safety & Fail-Closed
-- **`parse_keys`.** Every access uses `get` and the index advances with `saturating_add`. Each
-  inner loop consumes at least one byte, so the work is linear in the chunk (at most
-  `READ_CHUNK` = 256 bytes). No byte value can panic. Inputs tried mentally:
-  - a lone ESC;
-  - `ESC [` with no final byte;
-  - `\r` at the end of the chunk;
-  - bytes 0x80-0xff;
-  - empty input.
 
-  All are handled. PASS.
-- **`read_chunk`.**
-  - `buf.get(..n).unwrap_or(&[])` cannot panic.
-  - EOF and any error give `Closed`.
-  - `Interrupted` is retried at most 64 times in a row.
+- No `unwrap` or `expect` in the new production Rust.
+- `companion_retry_args` returns `CompanionOff`, `InvalidValue` or `Conflict`, and the wizard
+  maps any error to `Action::None`.
+- Every shell refusal exits non-zero before any change.
 
-  PASS.
-- **`KeyReader`.**
-  - **Helper thread.** It loops on the request channel. It ends after `Closed`, or when the
-    chunk receiver is gone. When the `Sender` is dropped, it ends at its next `recv`.
-  - **Pending reads.** At most one read is pending: a request is sent only when `pending` is
-    false.
-  - **No read during a run.** `Action::Run` can only follow `Poll::Keys`, which clears
-    `pending`. So no read is pending while `setup.sh` owns the terminal, and `wait_for_enter`
-    never competes with the helper for the stdin lock. That rules out a deadlock.
-  - **Exit.** At process exit a helper still blocked in `read` is not joined, and std's exit
-    cleanup flushes stdout only, so the process cannot hang at exit.
-
-  PASS.
-- **`ManuallyDrop`.** `leave` leaks the terminal only when `code == EXIT_HANGUP`. On every other
-  exit (`Quit`, a signal without SIGHUP) the terminal is dropped normally, and the `Restore` guard
-  always drops when `drive` returns.
-  - Drop order is unchanged: the terminal drops before the guard.
-  - The leak happens only on paths that end the process.
-  - Before a run, the terminal and the guard are dropped explicitly, as before.
-
-  PASS.
-- **Signals and spawn.**
-  - Signals are still checked before the script is spawned (`signals.any()` after the drops).
-  - The new `hangup` check runs even before the drops.
-  - SIGHUP keeps setting `terminate`, so the "never start the script" behaviour is unchanged.
-
-  PASS.
-- **Behaviour change (accepted).** `drive` returning `Err`, which only happens when the full
-  screen cannot be entered, now gives 129 instead of `wizard.exit_code()`. This is consistent
-  with "the terminal failed", and it is never a success code.
-
-### Test Integrity & Anti-Weakening
-- **SET44** runs the real script in the stub harness. It now compares the whole state file
-  (`state == state_before` with only `enrolled` flipped) and covers the `..` case. It is not
-  vacuous. PASS.
-- **STW20** would fail against these plausible wrong implementations:
-  - a reader that retries on EOF or EIO (read-count assertions of exactly 1);
-  - an unbounded EINTR loop (exactly `MAX_INTERRUPTED_READS`);
-  - a read-ahead reader (`reads == 1` after keys are returned, plus `!pending()`);
-  - a wrong key map.
-
-  PASS.
-- **STW18 and STW19**: as in the first review, they assert the exact argument vectors, the
-  bounded retries and the screen texts for both scopes. PASS.
-- **SUGGESTION:** `drive`, `leave` and the exit-129 mapping in `terminal.rs` have no automated
-  test. They need a pty; a pty-based test that closes the master would pin the 3-hour-spin
-  regression end to end.
+PASS.
 
 ### Memory, Bounds & Secrets
-- **Bounds.** Reads are bounded to 256 bytes per request, with one request in flight, and the
-  channels carry at most one chunk at a time.
-- **State file.** Atomic `mktemp` under `umask 077`, `chmod 0600`, `mv -f`; root-owned; symbolic
-  links refused. The setup-owned keys are kept, and the docs now state that the observed values
-  are recomputed.
-- **Secrets.** No secret, frame or embedding is logged. The camera tips are fixed strings.
 
-PASS.
+No new logging of a login, a secret or `remote.toml` content. The existing bounded queries
+(`run_bounded`) are reused. PASS.
 
 ### Supply Chain & Automation
-- No dependency was added. crossterm is still used only for raw mode, the alternate screen and
-  the cursor; its event reader is no longer called.
-- In `scripts/setup.sh`:
-  - the root-half arguments are an array;
-  - the root half validates every value again (`valid_user_name`, `absolute_dir`, the
-    `--distro` allow-list);
-  - `require_value` rejects values that start with `-`;
-  - `--only-phase` accepts only the literal `enrollment`.
 
-PASS.
+No dependency, CI or hook change. PASS.
 
 ### English-Only Policy
-All added code, comments, docs, test strings and commit messages are in English. PASS.
 
-### `forbid(unsafe_code)`
-`#![forbid(unsafe_code)]` is present in `crates/setup-tui/src/lib.rs` and
-`crates/setup-tui/src/main.rs` (whose module is `terminal.rs`). `ManuallyDrop::new` is safe.
-PASS.
+Code, comments, docs, the ADR, the walkthrough and the commit messages are in English. The only
+non-ASCII characters are typographic dashes and matrix check marks. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `crates/setup-tui/src/terminal.rs` (`KeyReader::spawn(io::stdin())`): the reader
-  wraps the process-wide buffered `Stdin`.
-  - **Mechanism.** A 256-byte read through `Stdin` calls `fill_buf`, which can take up to 8 KiB
-    from fd 0.
-  - **Effect.** Bytes beyond the first chunk, for example from a large paste or from type-ahead
-    in one burst, stay in the parent's buffer. `setup.sh`, which reads fd 0 directly, never sees
-    them. Later they reach the wizard as keys, or satisfy `wait_for_enter`'s `read_line` early.
-    Keys after an action key in the same chunk are also dropped by the `break` in `drive`.
-  - **Impact.** It affects typed-ahead input only, never security or exit codes.
-  - **Fix.** Read from an unbuffered duplicate of fd 0, for example
-    `io::stdin().as_fd().try_clone_to_owned()` into a `File`, which needs no `unsafe`.
-- **[SUGGESTION]** Add a pty-based test of `drive` that closes the pty and expects exit 129 in
-  bounded time with no panic, to cover `leave` and the hang-up mapping end to end.
-- **[SUGGESTION]** `parse_keys` treats an escape sequence split across two reads as Esc plus
-  characters, which is rare on a raw-mode terminal. A short carry-over of an incomplete trailing
-  sequence would remove it.
+- **[MINOR]** `scripts/setup.sh` `companion_only_preconditions`: an `unreadable` `daemon.toml`
+  is refused, although the full run tolerates it.
+  - Full run: the root half reads an administrator-made 0600 file, SKIPs it as manual, and the
+    run continues, so it can still end with exit 5.
+  - Companion-only retry offered after that exit 5: it always refuses with exit 2 on such a host,
+    and the wizard then falls back to the full retry.
+
+  This fails closed and is documented ("only root creates or reads it"), so it is not a defect.
+  Consider distinguishing the refusal message for an existing unreadable file ("exists but is
+  not readable by you"), so that "run setup without --only-phase first" does not loop.
+- **[MINOR]** `tests/invariants/src/setup_user_phase_contract.rs`: two precondition branches
+  have no test, the "no cargo" branch and the `unreadable` camera-view branch (only `absent` is
+  tested). Add stub cases in a follow-up.
+- **[MINOR]** The lock-screen run reads `<sysconfdir>/soos/lockwidget.disable` as the
+  unprivileged user (`-e || -L`). If an administrator made `/etc/soos` non-searchable, the flag
+  reads as absent (on).
+  - This is the same pre-existing read as the user half of a full run, so it is not a
+    regression.
+  - The ADR wording "a flag that exists or is a link means off" holds only when the directory is
+    traversable.
+- **[SUGGESTION]** The companion-only run does not query the `companion` package group. Today
+  that group holds only the printed Tailscale tools, so this changes nothing. If the group ever
+  gains a build dependency, mention the skipped query in the plan line.
 
 ## 5. Final Verdict
 

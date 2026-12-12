@@ -83,24 +83,29 @@ at once outside a run; a flag already set when a run is about to start means the
 started. A guard restores the terminal (raw mode off, main screen, cursor) on every exit path, and a
 panic hook restores it before the panic message is printed.
 
-### 2.2 Retrying the enrollment alone (third slice)
+### 2.2 Retrying a phase alone (third slice; GitHub #707.8)
 
 A failed step is retried without re-running the earlier phases only where `setup.sh` can run that
-phase alone, today the face enrollment (`setup.sh --only-phase enrollment`, see
-`Docs/PACKAGING_AND_PROVISIONING.md` §3.0). `Wizard::retry_scope` says what a retry runs:
+phase alone and that phase is a tail of the run (every other phase finished): the face enrollment
+(`setup.sh --only-phase enrollment`) and the phone companion (`setup.sh --only-phase companion`,
+GitHub #707.8), see `Docs/PACKAGING_AND_PROVISIONING.md` §3.0. `setup.sh` also runs the lock-screen
+step alone (`--only-phase lockscreen`), but that step never fails a run, so the wizard never offers
+it. `Wizard::retry_scope` says what a retry runs:
 
 | Failure | `RetryScope` | Retry runs |
 |---|---|---|
 | exit 3 (enrollment failed, every other phase finished), the flow waits on Face enrollment | `Enrollment` | `command::enrollment_retry_args`: `--yes --only-phase enrollment` (plus `--user` when answered, never another option): the daemon check and the enrollment only |
-| any other failure (a core step, the daemon not ready after the enrollment, exit 70, a refused enrollment-only run) | `FullRun` | the full command again; `setup.sh` is idempotent, finished phases report "already done" |
+| exit 5 (phone companion failed and rolled back, every other phase finished), the flow waits on Phone companion, the companion not answered off | `Companion` | `command::companion_retry_args`: `--yes --only-phase companion`, `--user` when answered, then exactly the companion options of `setup_args` (same order and validators, never an option of another phase): the companion alone, as the user, without escalation |
+| any other failure (a core step, the daemon not ready after the enrollment, exit 70, a refused enrollment-only or companion-only run, exit 1 with the companion marked failed) | `FullRun` | the full command again; `setup.sh` is idempotent, finished phases report "already done" |
 
 The full command stays the base of every later full retry or skip. The result screen of the
 `Enrollment` scope shows fixed camera tips (`ui::CAMERA_TIPS`: arm's length, light in front, face
 uncovered, stay still, local seat) and the choice "Retry enrollment only (the other steps are
-kept)". The caps do not change: 3 attempts per step (`Flow`), 6 failed runs in the session
-(`MAX_FAILED_RUNS`), enrollment-only runs included; a skip after exit 3 still ends without a run.
+kept)"; the `Companion` scope shows "Retry the phone companion only (the other steps are kept)".
+The caps do not change: 3 attempts per step (`Flow`), 6 failed runs in the session
+(`MAX_FAILED_RUNS`), phase-only runs included; a skip after exit 3 or 5 still ends without a run.
 The binary is unchanged: the same signal checks before the spawn, no shell, never root, and the
-terminal restored on every path. Other phases cannot run alone yet (section 6).
+terminal restored on every path. The other phases cannot run alone yet (section 6).
 
 **Terminal gone (hang-up).** The wizard reads its keys itself (`input::KeyReader`), never with
 crossterm's event reader: crossterm 0.29 loops forever inside its `poll` when the terminal reads end
@@ -158,6 +163,7 @@ The answers file holds no secret: there is no key for a password, a key or a cod
 | `flow::Flow`, `FlowState`, `Choice`, `MAX_ATTEMPTS` (3) | a failed step waits for retry (bounded), skip (optional steps only) or abort; unavailable choices are refused; skipped steps are recorded |
 | `command::run_args` | `setup_args` plus `--skip-packages` right after `--yes` when the packages step was skipped |
 | `command::enrollment_retry_args`, `ONLY_PHASE_ENROLLMENT` | the enrollment-only retry: `--yes --only-phase enrollment` plus a validated `--user` (section 2.2) |
+| `command::companion_retry_args`, `ONLY_PHASE_COMPANION` | the companion-only retry: `--yes --only-phase companion`, a validated `--user`, then the companion options of `setup_args` (shared code); `companion = false` is `WizardError::CompanionOff` (section 2.2) |
 | `progress::parse_marker`, `RunReport`, `StepStatus`, `Verdict`, `LineSplitter`, `relay`, `failure_step`, `MAX_LINE_BYTES` | the progress of one run (section 2.1) |
 | `wizard::Wizard`, `Key`, `Action`, `Screen`, `RetryScope`, `applies`, `is_text`, `EXIT_NOTHING_CHANGED`, `MAX_FAILED_RUNS` | the key-driven state machine of the full screen; `Action::Run` asks the binary for one run, `run_finished` records it |
 | `ui::render`, `step_mark`, `CAMERA_TIPS` | draws the wizard into a ratatui frame; the fixed camera tips of a failed enrollment |
@@ -167,7 +173,7 @@ The answers file holds no secret: there is no key for a password, a key or a cod
 
 ## 5. Tests
 
-`crates/setup-tui/tests/it/` (one test binary, STW1–STW11 and STW13–STW20; the full screen is
+`crates/setup-tui/tests/it/` (one test binary, STW1–STW11 and STW13–STW22; the full screen is
 checked on ratatui's `TestBackend`, never on a real terminal) and
 `tests/invariants/src/setup_tui_crate_contract.rs` (STW12, including the drift guard: every option the
 crate emits is a `case` label of `scripts/setup.sh`, never an internal `--system-phase` option). The
@@ -175,10 +181,12 @@ binary tests drive a stub script written by the test: no real `setup.sh`, `sudo`
 
 ## 6. Not in this slice (GitHub #707)
 
-- Per-step execution of the other `setup.sh` phases. Only the enrollment runs alone today
-  (`--only-phase enrollment`); running any other phase alone needs a rework of the script's phase
-  model (shared state between phases) and owner decisions (ADR 2026-12-12 "Setup Wizard Retries
-  Face Enrollment Alone"). The camera preview inside the full screen is also not done.
+- Per-step execution of the other `setup.sh` phases. The enrollment, the phone companion and the
+  lock-screen step run alone (`--only-phase enrollment|companion|lockscreen`); packages, toolchain,
+  build, system and the root flag phases (access, presence, lock widget) do not. The plan for them
+  and the owner decisions it needs are in ADR 2026-12-12 "Setup Phase Model: Explicit Phase Inputs
+  and an Enumerated `--only-phase` Allow-List" and `AI/architect_spec_setup_phase_model.md`
+  section 5. The camera preview inside the full screen is also not done.
 - PAM service selection with a rollback (setup never activates PAM today).
 - The companion passkey wait, the Tailscale Funnel version gate and `tailscale funnel status`.
 - The final live verification (daemon, test PAM authentication on a non-critical service,

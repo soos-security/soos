@@ -85,6 +85,9 @@ fn choice_label(c: Choice, scope: Option<RetryScope>) -> &'static str {
         Choice::Retry if scope == Some(RetryScope::Enrollment) => {
             "Retry enrollment only (the other steps are kept)"
         }
+        Choice::Retry if scope == Some(RetryScope::Companion) => {
+            "Retry the phone companion only (the other steps are kept)"
+        }
         Choice::Retry => "Retry: run setup again (finished steps are kept)",
         Choice::Skip => "Skip this step",
         Choice::Abort => "Abort: stop here (password login keeps working)",
