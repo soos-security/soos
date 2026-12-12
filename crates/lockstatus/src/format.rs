@@ -21,6 +21,8 @@ pub enum OutputFormat {
 pub const SCANNING_TEXT: &str = "Scanning";
 /// Words after a failed scan.
 pub const NOT_RECOGNIZED_TEXT: &str = "Not recognized";
+/// Words while a presence scan waits for the double-blink intent gesture (GitHub #680).
+pub const AWAITING_INTENT_TEXT: &str = "Blink twice to unlock";
 /// Words while idle (also every transport error): none.
 pub const IDLE_TEXT: &str = "";
 /// Four-pointed star (brand mark).
@@ -45,17 +47,19 @@ pub fn text(presented: Presented) -> &'static str {
         Presented::Idle => IDLE_TEXT,
         Presented::Scanning => SCANNING_TEXT,
         Presented::NotRecognized => NOT_RECOGNIZED_TEXT,
+        Presented::AwaitingIntent => AWAITING_INTENT_TEXT,
     }
 }
 
-/// Glyph of a presented state; `now_ms` is `CLOCK_MONOTONIC` in milliseconds.
+/// Glyph of a presented state; `now_ms` is `CLOCK_MONOTONIC` in milliseconds. The intent prompt
+/// (GitHub #680) is a running scan and turns like `Scanning`.
 #[must_use]
 pub fn glyph(presented: Presented, now_ms: u64, prefs: MotionPrefs) -> &'static str {
     match presented {
         Presented::Idle => IDLE_GLYPH,
         Presented::NotRecognized => NOT_RECOGNIZED_GLYPH,
-        Presented::Scanning if prefs.reduced => SCANNING_STATIC_GLYPH,
-        Presented::Scanning => {
+        Presented::Scanning | Presented::AwaitingIntent if prefs.reduced => SCANNING_STATIC_GLYPH,
+        Presented::Scanning | Presented::AwaitingIntent => {
             let quarters = now_ms / T_PENDING_MS;
             let index = usize::try_from(quarters % 4).unwrap_or(0);
             SCANNING_GLYPHS
@@ -91,6 +95,7 @@ pub fn json(view: &LockView) -> String {
         Presented::Idle => "idle",
         Presented::Scanning => "scanning",
         Presented::NotRecognized => "not_recognized",
+        Presented::AwaitingIntent => "awaiting_intent",
     };
     format!(
         "{{\"state\":\"{state}\",\"available\":{},\"sequence\":{}}}",

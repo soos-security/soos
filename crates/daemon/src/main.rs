@@ -300,9 +300,19 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
         .with_min_face_ratio(config.presence_face_distance.min_face_ratio)
         // GitHub #686: opt-in attention gate (`[presence] attention = "head"`).
         .with_attention(config.presence_attention.gate())
+        // GitHub #680: opt-in double-blink intent gesture. No eye-state model is shipped yet, so
+        // no backend is passed: with the gesture configured every presence scan fails closed.
+        .with_intent(config.presence_intent.gesture(), None)
         // GitHub #516: a verified face unlocks only after the room was seen empty in usable
         // light during this lock period.
         .with_absence_arm();
+        if config.presence_intent.gesture().is_some() {
+            warn!(
+                "[presence] presence_intent is set but no eye-state model is installed yet \
+                 (GitHub #680): presence auto-unlock never unlocks until the model ships; the \
+                 password and face unlock without presence are unchanged"
+            );
+        }
         let worker = match dead_man {
             Some(ref rule) => worker.with_dead_man_rule(Arc::clone(rule)),
             None => worker,

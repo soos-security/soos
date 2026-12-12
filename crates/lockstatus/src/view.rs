@@ -13,6 +13,8 @@ pub enum ViewState {
     Scanning,
     /// The last scan ended without verifying the face, whatever the reason.
     NotRecognized,
+    /// A presence scan waits for the double-blink intent gesture (GitHub #680).
+    AwaitingIntent,
 }
 
 /// One poll result: the state, the daemon's per-UID transition counter (`0` when unavailable) and
@@ -37,6 +39,9 @@ pub enum Presented {
     Scanning,
     /// The last scan failed (every reason collapsed).
     NotRecognized,
+    /// A presence scan waits for the double-blink intent gesture: "Blink twice to unlock"
+    /// (GitHub #680, shown from the scan start, never a success).
+    AwaitingIntent,
 }
 
 impl LockView {
@@ -57,6 +62,7 @@ impl LockView {
             LockWidgetState::Idle => ViewState::Idle,
             LockWidgetState::Scanning => ViewState::Scanning,
             LockWidgetState::NotRecognized => ViewState::NotRecognized,
+            LockWidgetState::AwaitingIntent => ViewState::AwaitingIntent,
         };
         Self {
             state,
@@ -72,6 +78,7 @@ impl LockView {
             ViewState::Unavailable | ViewState::Idle => Presented::Idle,
             ViewState::Scanning => Presented::Scanning,
             ViewState::NotRecognized => Presented::NotRecognized,
+            ViewState::AwaitingIntent => Presented::AwaitingIntent,
         }
     }
 

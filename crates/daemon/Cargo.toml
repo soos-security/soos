@@ -33,6 +33,8 @@ soos-policy = { workspace = true }
 soos-admission = { workspace = true }
 # Presence state moved out of the daemon (GitHub #671, PR 10); every moved path is re-exported.
 soos-presence-core = { workspace = true }
+# Presence intent gesture machine (GitHub #680): the double-blink burst of the presence worker.
+soos-intent = { workspace = true }
 soos-camera-v4l = { workspace = true }
 soos-inference-ort = { workspace = true }
 soos-vision = { workspace = true }

@@ -64,7 +64,8 @@ pub(crate) fn to_u8(value: f32) -> u8 {
 pub fn ring_color(presented: Presented) -> Rgb {
     match presented {
         Presented::Idle => RING_IDLE,
-        Presented::Scanning => RING_SCANNING,
+        // GitHub #680: the intent prompt is a running scan.
+        Presented::Scanning | Presented::AwaitingIntent => RING_SCANNING,
         Presented::NotRecognized => RING_NOT_RECOGNIZED,
     }
 }

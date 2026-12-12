@@ -502,3 +502,30 @@ fn test_rvi_remote_view_line_geometry_font_and_painting() {
         }
     }
 }
+
+/// DBI22 (GitHub #680): every character of the intent prompt has a glyph, and the widget box
+/// holds the prompt at every shake offset on common surfaces.
+#[test]
+fn test_dbi22_intent_prompt_font_and_geometry() {
+    use soos_lockstatus::format::AWAITING_INTENT_TEXT;
+    for c in AWAITING_INTENT_TEXT.chars().filter(|c| *c != ' ') {
+        let g = glyph(c).unwrap_or_else(|| panic!("missing glyph {c}"));
+        assert!(g.iter().any(|row| *row != 0), "{c} is blank");
+        assert!(g.iter().all(|row| *row < 32), "{c} wider than 5 columns");
+    }
+    for (w, h) in [
+        (1920, 1080),
+        (1366, 768),
+        (3840, 2160),
+        (800, 600),
+        (320, 200),
+    ] {
+        let l = Layout::for_surface(w, h).unwrap();
+        let b = l.widget;
+        let prompt_w = text_width(AWAITING_INTENT_TEXT, l.label_scale) as f32;
+        if (b.x + b.w) < w && b.x > 0 {
+            assert!(b.x as f32 <= l.cx - prompt_w / 2.0 - SLIDE_PX);
+            assert!((b.x + b.w) as f32 >= l.cx + prompt_w / 2.0 + SLIDE_PX);
+        }
+    }
+}

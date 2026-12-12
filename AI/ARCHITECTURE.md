@@ -279,6 +279,16 @@ ArcFace ResNet34 took p50 127.5 ms, p95 170.9 ms). The bounds actually enforced 
 (`MAX_INFERENCE_ESTIMATE_MS = 1000`). The model replacement is recorded in ADR 2026-10-01
 "SFace Embedding Model Replaces ArcFace ResNet34".
 
+**Presence intent gesture (GitHub #680, opt-in, not on the PAM path).** With `[presence]
+presence_intent = "double_blink"` a presence scan that the PAD consensus allowed runs one more
+bounded burst (`INTENT_BURST_BUDGET_MS = 3090 ms`: the 3 s gesture window, one inference and one frame
+poll) in which every frame takes the whole pipeline above plus an eye-state read on the 112×112
+aligned crop, so a confirmed presence unlock takes up to about 3.1 s longer, and the presence reveal
+floor and post-scan hold grow by the same amount. The eye-state model is a fourth model of 1 to
+4 MB (owner decision 2026-12-12) that is **not pinned yet**: until it lands, `models/manifest.toml`
+has no entry for it and the gesture fails closed (ADR 2026-12-12 "Double Blink Wired Behind an
+Eye-State Trait"). The PAM decision budget above is unchanged.
+
 ---
 
 ## 8. Cargo Monorepo Structure

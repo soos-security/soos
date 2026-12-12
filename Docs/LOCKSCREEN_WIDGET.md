@@ -33,13 +33,15 @@ killing one leaves password and presence unlock exactly as they were.
 
 ## 2. What the lock screen shows
 
-Only three states are ever shown (owner decision Q2 of 2026-10-13):
+Only three states are ever shown (owner decision Q2 of 2026-10-13), plus the opt-in presence intent
+prompt of GitHub #680 (owner decisions of 2026-12-12 on #680):
 
 | State | When | swaylock-plugin widget | hyprlock label |
 |---|---|---|---|
 | Idle | no scan running, nothing to report — and also whenever the daemon cannot be asked (stopped, older than #380, refusing, socket missing, no private runtime directory) | pale ring, pink star at rest, no words | `✦` |
 | Scanning | a face scan of **your** user is running: a PAM face request (Enter in the locker) or a presence auto-unlock scan (owner decision Q3) | bright ring, the star turns a quarter turn per 1.2 s, "Scanning" | turning `◜◝◞◟` (static `◌` with reduced motion) and "Scanning" |
 | Not recognized | the last scan ended without verifying your face, **whatever the reason** (no face, low score, presentation attack, camera or model failure, timeout) | amber ring, one short shake, "Not recognized" | `✕` and "Not recognized" |
+| Blink twice to unlock | only with `[presence] presence_intent = "double_blink"`: a presence scan of **your** user is running and waits for a double blink; shown from the scan start instead of Scanning, whatever the face check decides (it never says your face matched) | bright ring, the star turns like Scanning, "Blink twice to unlock" | turning `◜◝◞◟` (static `◌` with reduced motion) and "Blink twice to unlock" |
 
 There is no "recognized" state: the screen unlocking is the success signal. The daemon reveals a
 failure no earlier than 3.24 s after the scan started and holds it 3 s (`Docs/IPC_PROTOCOL.md`
@@ -199,7 +201,7 @@ soos-lockstatus --watch
 ```
 
 One JSON line (at most 96 bytes) for the first state and for every change; keys exactly `state`
-(`idle`, `scanning`, `not_recognized`), `available` and `sequence` (the daemon's per-user transition
+(`idle`, `scanning`, `not_recognized`, and `awaiting_intent` for the intent prompt of GitHub #680), `available` and `sequence` (the daemon's per-user transition
 counter, restarting with the daemon). Polls every 500 ms by default (`--interval-ms`, clamped to
 250..=2000: at most 4 Hz), backs off 1 s, 2 s, then 4 s while the daemon fails, and exits 0 when
 stdout closes. The JSON is for programs; a lock screen must render `state` only.
@@ -297,7 +299,10 @@ decision of 2026-10-12: a **system** extension; extensions.gnome.org is out of s
 runs `soos-lockstatus --watch --remote-view` with `Gio.Subprocess` (fixed argument list, no shell), reads its
 JSON lines (at most 256 bytes per line; a longer one stops the bridge) and shows one card at the
 top centre of the primary monitor, below the top bar: brand blue, a ring, the pink star and the words
-"Scanning" or "Not recognized", exactly the three states of §2. `"available":false` looks like
+"Scanning" or "Not recognized", exactly the three states of §2. It does not know the intent prompt
+of GitHub #680 yet: it drops an `awaiting_intent` line as malformed and keeps its last view (never a
+success), so with `presence_intent = "double_blink"` it shows no blink prompt until it is updated
+(pending, a separate change). `"available":false` looks like
 Idle. While a `soos-remote` live camera view runs (§2.1), a second line "Remote camera view" in
 amber on brand blue shows below the card; it never moves (the card shakes alone) and it cannot be
 hidden. A line is accepted only with exactly the four keys `state`, `available`, `sequence` and a

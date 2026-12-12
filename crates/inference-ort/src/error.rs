@@ -85,6 +85,11 @@ pub enum InferenceError {
     #[error("Presentation attack detection failed: {0}")]
     PadFailed(String),
 
+    /// The eye-state backend of the presence intent gesture failed (GitHub #680). The message
+    /// never carries a crop or a score.
+    #[error("Eye-state estimation failed: {0}")]
+    EyeStateFailed(String),
+
     #[error("Vector dimension mismatch: expected {expected}, got {actual}")]
     DimensionMismatch { expected: usize, actual: usize },
 

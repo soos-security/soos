@@ -36,12 +36,17 @@ use crate::error::DaemonError;
 use crate::inference::{
     InferenceGate, InferencePriority, RequestDeadline, RESPONSE_WRITE_MARGIN_MS,
 };
+use crate::intent_burst::{
+    run_intent_burst, IntentBurstContext, IntentBurstEnd, INTENT_BURST_BUDGET_MS,
+};
 use crate::lock_state::{LockStateBoard, ScanEnd, NOT_RECOGNIZED_REVEAL_FLOOR_MS, REVEAL_FLOOR_NS};
 use crate::pipeline::{
     classify_template, current_monotonic_nanos, current_monotonic_nanos_from_clock,
     current_unix_nanos, PipelineComponents, TemplateModelBinding, DECISION_BUDGET_MS,
 };
 use soos_biometric_store::BiometricTemplate;
+use soos_inference_ort::EyeStateEstimator;
+use soos_intent::{IntentGesture, IntentOutcome, RejectReason};
 use soos_policy::{
     AttentionConfig, AttentionRefusal, BackoffDecision, ConsensusDecision, FaceBackoffConfig,
 };
@@ -88,6 +93,10 @@ pub enum ScanOutcome {
     AwaitingAbsence,
     /// The camera changed during the scan (GitHub #491); nothing is unlocked.
     CameraChanged,
+    /// The consensus allowed but the double-blink intent burst did not confirm (expired, or
+    /// rejected for a frame that did not match the owner, a bad eye score or a frame gap;
+    /// GitHub #680): nothing is unlocked. A PAD failure during the burst is `SpoofVetoed`.
+    IntentNotConfirmed,
 }
 
 /// Result of one tick.
@@ -219,6 +228,15 @@ pub struct PresenceWorker<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> {
     /// Last attention refusal logged, per lock period: a refusal is logged once per lock
     /// period and refusal kind (only the enum, never a pose).
     last_attention_refusal: Option<(SessionId, u64, AttentionRefusal)>,
+    /// Presence intent gesture (GitHub #680, `[presence] presence_intent`): `None` = off (the
+    /// default, presence unchanged).
+    intent: Option<IntentGesture>,
+    /// Eye-state backend of the intent burst; with a gesture and no backend every scan fails
+    /// closed (`Aborted(ModelUnavailable)`).
+    eye_state: Option<Arc<dyn EyeStateEstimator>>,
+    /// Last intent outcome logged, per lock period: logged once per lock period and outcome
+    /// (only the enum, never an eye value).
+    last_intent_notice: Option<(SessionId, u64, IntentOutcome)>,
 }
 
 impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> std::fmt::Debug
@@ -281,6 +299,9 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             last_too_far_notice: None,
             attention: None,
             last_attention_refusal: None,
+            intent: None,
+            eye_state: None,
+            last_intent_notice: None,
         }
     }
 
@@ -314,6 +335,38 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
     /// Extra time of a gated scan over a regular one: the attention dwell, or 0.
     fn attention_extra_ms(&self) -> u64 {
         self.attention.map_or(0, |gate| gate.dwell_ms())
+    }
+
+    /// Requires, when `gesture` is `Some`, a deliberate eye gesture after the consensus allows
+    /// the owner (GitHub #680, `[presence] presence_intent = "double_blink"`): a bounded burst
+    /// read by `eye_state` must confirm it before the unlock re-checks. Without a backend every
+    /// scan fails closed. The scan reads `AwaitingIntent` at the locked screen, and its reveal
+    /// floor and post-scan hold grow by `INTENT_BURST_BUDGET_MS`. `None` (the default) keeps
+    /// the behaviour of GitHub #323.
+    #[must_use]
+    pub fn with_intent(
+        mut self,
+        gesture: Option<IntentGesture>,
+        eye_state: Option<Arc<dyn EyeStateEstimator>>,
+    ) -> Self {
+        self.intent = gesture;
+        self.eye_state = eye_state;
+        self
+    }
+
+    /// Extra time of a scan that runs the intent burst: `INTENT_BURST_BUDGET_MS`, or 0.
+    fn intent_extra_ms(&self) -> u64 {
+        if self.intent.is_some() {
+            INTENT_BURST_BUDGET_MS
+        } else {
+            0
+        }
+    }
+
+    /// Extra time of this worker's scans over a regular one (attention dwell, intent burst).
+    fn scan_extra_ms(&self) -> u64 {
+        self.attention_extra_ms()
+            .saturating_add(self.intent_extra_ms())
     }
 
     /// Requires, per lock period, that the camera has seen the room empty in usable light
@@ -440,8 +493,9 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
                 let Some(started_ns) = self.last_scan_started_ns else {
                     return Duration::ZERO;
                 };
-                // GitHub #686: a gated scan's floor grows by the attention dwell.
-                let extra_ms = self.attention_extra_ms();
+                // GitHub #686, #680: a gated scan's floor grows by the attention dwell and the
+                // intent burst.
+                let extra_ms = self.scan_extra_ms();
                 let floor =
                     Duration::from_millis(NOT_RECOGNIZED_REVEAL_FLOOR_MS.saturating_add(extra_ms));
                 let reveal_ns = started_ns
@@ -824,11 +878,18 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         }
         self.tracker.mark_scan_started(&candidate.id, attempt_ns);
         self.last_scan_started_ns = Some(attempt_ns);
-        let published = self.lock_state.begin_scan_with_extra_floor(
-            candidate.entry.uid,
-            attempt_ns,
-            self.attention_extra_ms(),
-        );
+        // GitHub #680: an intent scan reads "Blink twice to unlock" from its start, whatever
+        // the face check decides (the prompt never reveals a match).
+        let published = if self.intent.is_some() {
+            self.lock_state
+                .begin_intent_scan(candidate.entry.uid, attempt_ns, self.scan_extra_ms())
+        } else {
+            self.lock_state.begin_scan_with_extra_floor(
+                candidate.entry.uid,
+                attempt_ns,
+                self.scan_extra_ms(),
+            )
+        };
         let target_uid = candidate.entry.uid;
         let period_key = (candidate.id.clone(), candidate.entry.epoch);
         let outcome = self.scan(candidate, camera_epoch).await;
@@ -836,7 +897,8 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         // presentation-attack veto counts toward the cap, never a non-match (caveat G202-01).
         let counted = match &outcome {
             ScanOutcome::SpoofVetoed => Some(PeriodOutcome::SpoofVetoed),
-            ScanOutcome::NoMatch => Some(PeriodOutcome::NoMatch),
+            // GitHub #680: an unconfirmed gesture counts like a non-match, never toward the cap.
+            ScanOutcome::NoMatch | ScanOutcome::IntentNotConfirmed => Some(PeriodOutcome::NoMatch),
             _ => None,
         };
         if let Some(counted) = counted {
@@ -875,7 +937,8 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             | ScanOutcome::KillSwitchEngaged
             | ScanOutcome::LidClosed
             | ScanOutcome::AwaitingAbsence
-            | ScanOutcome::CameraChanged => Some(ScanEnd::NotRecognized),
+            | ScanOutcome::CameraChanged
+            | ScanOutcome::IntentNotConfirmed => Some(ScanEnd::NotRecognized),
         };
         match end {
             Some(end) => published.finish(end, (self.clock_fn)().ok()),
@@ -903,6 +966,22 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
                  the screen"
             );
             self.last_attention_refusal = Some(key);
+        }
+    }
+
+    /// Logs once per lock period and outcome that the double-blink intent burst did not confirm
+    /// a face the consensus allowed (GitHub #680). Only the outcome enum is logged, never an eye
+    /// value, a frame or a score.
+    fn note_intent(&mut self, id: &SessionId, epoch: u64, uid: u32, outcome: IntentOutcome) {
+        let key = (id.clone(), epoch, outcome);
+        if self.last_intent_notice.as_ref() != Some(&key) {
+            info!(
+                uid,
+                session_id = id.as_str(),
+                outcome = ?outcome,
+                "Presence match held back: the double-blink intent gesture was not confirmed"
+            );
+            self.last_intent_notice = Some(key);
         }
     }
 
@@ -950,6 +1029,16 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             template,
         } = candidate;
         let uid = entry.uid;
+
+        // GitHub #680: an intent gesture without an eye-state backend can never be confirmed;
+        // fail closed before the camera wakes (the daemon warned about it at start-up).
+        if self.intent.is_some() && self.eye_state.is_none() {
+            debug!(
+                uid,
+                "Presence intent gesture configured without an eye-state model; not unlocking"
+            );
+            return ScanOutcome::Aborted(ReasonClass::ModelUnavailable);
+        }
 
         // 11. Camera wake. Whether this scan wakes the camera is sampled before
         // `notify_activity` (GitHub #329): a woken sensor needs its auto-exposure to settle.
@@ -1034,8 +1123,6 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             self.note_attention_refusal(&id, entry.epoch, uid, refusal);
         }
         let run = run.run;
-        // The template (zeroized on drop) is not needed past the consensus.
-        drop(template);
         let frames_evaluated = match run {
             ConsensusRun::Preempted => return ScanOutcome::Preempted,
             ConsensusRun::Aborted { reason, .. } => return ScanOutcome::Aborted(reason),
@@ -1092,6 +1179,48 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
                 frames_evaluated
             }
         };
+
+        // 12b. The double-blink intent burst (GitHub #680), only with a gesture configured:
+        // every frame must be the same owner, pass PAD and show the gesture.
+        if let (Some(gesture), Some(eye_state)) = (self.intent, self.eye_state.clone()) {
+            let ctx = IntentBurstContext {
+                camera: &self.pipeline.camera,
+                vision: &self.pipeline.vision,
+                inference: &self.inference,
+                eye_state: &eye_state,
+                thresholds,
+                clock: self.clock_fn,
+                uid,
+                min_face_ratio: self.min_face_ratio,
+            };
+            let end = run_intent_burst(&ctx, template.embedding.as_slice(), gesture).await;
+            match end {
+                IntentBurstEnd::Confirmed => {}
+                IntentBurstEnd::Preempted => return ScanOutcome::Preempted,
+                IntentBurstEnd::Aborted(reason) => return ScanOutcome::Aborted(reason),
+                IntentBurstEnd::NotConfirmed(IntentOutcome::Rejected(RejectReason::PadFailed)) => {
+                    // A presentation attack during the burst is a veto, like one during the
+                    // consensus (same back-off and cap, GitHub #507, #515).
+                    let key = (id.clone(), entry.epoch);
+                    if self.last_spoof_warning.as_ref() != Some(&key) {
+                        warn!(
+                            uid,
+                            session_id = id.as_str(),
+                            "Presence intent burst vetoed by presentation attack detection; the \
+                             session stays locked"
+                        );
+                        self.last_spoof_warning = Some(key);
+                    }
+                    return ScanOutcome::SpoofVetoed;
+                }
+                IntentBurstEnd::NotConfirmed(outcome) => {
+                    self.note_intent(&id, entry.epoch, uid, outcome);
+                    return ScanOutcome::IntentNotConfirmed;
+                }
+            }
+        }
+        // The template (zeroized on drop) is not needed past the consensus and the burst.
+        drop(template);
 
         // 13. Fresh, single-use re-check of the candidate after the Allow.
         let Ok(allow_ns) = (self.clock_fn)() else {

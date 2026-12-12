@@ -86,3 +86,10 @@ upstream_weights_sha256 = "a5eb02e1843f19b5386b953cc4c9f011c3f985d0ee2bb9819eea9
 conversion_script = "scripts/convert_pad_models.py"
 converted_sha256 = "49f0072a537dae287b8e1306cbd4dd7ad8ec9cf8dc8e68746755ad891ca7156a"
 structural_digest = "c1eff45dec76268f2c4e461a46e0d8a0bd41688a7c0b448e930da77b03866a7e"
+
+# Pending: eye-state model of the presence intent gesture (GitHub #680; ADR 2026-12-12 "Double
+# Blink Wired Behind an Eye-State Trait"). No entry exists on purpose: no candidate has a
+# verified licence (model file and training data), a pinned source revision, a SHA-256 and a size
+# yet, and a placeholder digest is never written here. The entry lands with the model, after the
+# provenance check of GitHub #554 and an RGB and IR check. Until then soos-daemon has no eye-state
+# backend and `[presence] presence_intent = "double_blink"` fails closed.

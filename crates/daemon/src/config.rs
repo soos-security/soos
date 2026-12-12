@@ -387,6 +387,10 @@ pub struct DaemonConfig {
     pub presence_face_distance: PresenceFaceDistanceConfig,
     /// Presence attention gate (`[presence] attention*`, GitHub #686); off by default.
     pub presence_attention: PresenceAttentionConfig,
+    /// Presence intent gesture (`[presence] presence_intent`, GitHub #680): `None` (the default,
+    /// presence unchanged) or `DoubleBlink`. `LongClose` is never produced by the parser (owner
+    /// decision of 2026-12-12: double blink only).
+    pub presence_intent: soos_intent::PresenceIntent,
     /// Face policy for privilege-granting PAM services (`[auth]`, GitHub #486/#512).
     pub auth: AuthConfig,
     /// Opt-in dead-man rule of lost mode (`[lost_mode]`, GitHub #570; off by default).
@@ -411,6 +415,7 @@ impl Default for DaemonConfig {
             presence: PresenceConfig::default(),
             presence_face_distance: PresenceFaceDistanceConfig::default(),
             presence_attention: PresenceAttentionConfig::default(),
+            presence_intent: soos_intent::PresenceIntent::None,
             auth: AuthConfig::default(),
             lost_mode: LostModeConfig::default(),
             log_level: "info".to_string(),
@@ -460,6 +465,7 @@ const KNOWN_DAEMON_KEYS: &[(&str, &[&str])] = &[
             "attention_max_yaw_deg",
             "attention_min_pitch_deg",
             "attention_max_pitch_deg",
+            "presence_intent",
         ],
     ),
     (
@@ -679,6 +685,25 @@ struct PresenceConfigFile {
     attention_max_yaw_deg: Option<i64>,
     attention_min_pitch_deg: Option<i64>,
     attention_max_pitch_deg: Option<i64>,
+    /// `"none"` (default) or `"double_blink"` (GitHub #680), parsed by
+    /// [`presence_intent_from_file`].
+    presence_intent: Option<String>,
+}
+
+/// Parses `[presence] presence_intent` (GitHub #680): exactly `"none"` or `"double_blink"`.
+/// `"long_close"` is refused (owner decision of 2026-12-12: the gesture is a double blink), and
+/// so is any other value; the message names the key, never the value.
+fn presence_intent_from_file(
+    file: &PresenceConfigFile,
+) -> Result<soos_intent::PresenceIntent, DaemonError> {
+    use soos_intent::PresenceIntent;
+    match file.presence_intent.as_deref().map(PresenceIntent::parse) {
+        None => Ok(PresenceIntent::None),
+        Some(Ok(intent @ (PresenceIntent::None | PresenceIntent::DoubleBlink))) => Ok(intent),
+        Some(Ok(PresenceIntent::LongClose) | Err(_)) => Err(DaemonError::Config(
+            "[presence] presence_intent must be \"none\" or \"double_blink\"".into(),
+        )),
+    }
 }
 
 /// Converts one `[presence] attention_*` integer, naming the key (never the value) when it
@@ -1275,6 +1300,7 @@ impl DaemonConfig {
 
         if let Some(presence) = file.presence {
             config.presence_attention = presence_attention_from_file(&presence)?;
+            config.presence_intent = presence_intent_from_file(&presence)?;
             if let Some(enabled) = presence.enabled {
                 config.presence.enabled = enabled;
             }

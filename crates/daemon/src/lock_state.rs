@@ -2,9 +2,10 @@
 //! Lock-Screen State Channel").
 //!
 //! The PAM `Auth` path and the presence worker publish the coarse progress of each face scan
-//! into a [`LockStateBoard`]; `RequestKind::LockState` reads it. Only three states exist
-//! (`Idle`, `Scanning`, `NotRecognized`): every failure reason collapses into `NotRecognized`
-//! and a success reads `Idle` (the session unlocking is the success signal).
+//! into a [`LockStateBoard`]; `RequestKind::LockState` reads it. Only four states exist
+//! (`Idle`, `Scanning`, `NotRecognized`, and `AwaitingIntent` for a presence scan that waits for
+//! the double-blink intent gesture, GitHub #680): every failure reason collapses into
+//! `NotRecognized` and a success reads `Idle` (the session unlocking is the success signal).
 //!
 //! Uniform reveal rule: the end of a scan, whatever it is, becomes visible only at
 //! `max(end, start + NOT_RECOGNIZED_REVEAL_FLOOR_MS)`. Before that the scan reads `Scanning`
@@ -133,8 +134,11 @@ struct Entry {
     scan_id: u64,
     started_ns: u64,
     /// Added to [`REVEAL_FLOOR_NS`] for this scan (the attention dwell of a gated presence
-    /// scan, GitHub #686; 0 otherwise).
+    /// scan, GitHub #686, and the intent burst budget, GitHub #680; 0 otherwise).
     extra_floor_ns: u64,
+    /// What the scan reads while running: `Scanning`, or `AwaitingIntent` for a presence scan
+    /// that waits for the double-blink gesture (GitHub #680).
+    running: LockWidgetState,
     end: Option<End>,
 }
 
@@ -169,7 +173,7 @@ impl Entry {
         let state = if now_ns.saturating_sub(self.started_ns) > MAX_SCANNING_NS {
             LockWidgetState::Idle
         } else {
-            LockWidgetState::Scanning
+            self.running
         };
         LockStateView {
             state,
@@ -222,6 +226,24 @@ impl LockStateBoard {
         now_ns: u64,
         extra_floor_ms: u64,
     ) -> ScanGuard {
+        self.begin(uid, now_ns, extra_floor_ms, LockWidgetState::Scanning)
+    }
+
+    /// [`Self::begin_scan_with_extra_floor`] for a presence scan that waits for the double-blink
+    /// intent gesture (GitHub #680): the scan reads `AwaitingIntent` ("Blink twice to unlock")
+    /// instead of `Scanning` for its whole running phase, from `now_ns`, whatever the face check
+    /// decides, so the prompt never reveals a match. Its end follows the same reveal rules.
+    pub fn begin_intent_scan(&self, uid: u32, now_ns: u64, extra_floor_ms: u64) -> ScanGuard {
+        self.begin(uid, now_ns, extra_floor_ms, LockWidgetState::AwaitingIntent)
+    }
+
+    fn begin(
+        &self,
+        uid: u32,
+        now_ns: u64,
+        extra_floor_ms: u64,
+        running: LockWidgetState,
+    ) -> ScanGuard {
         let extra_floor_ns = extra_floor_ms.saturating_mul(NANOS_PER_MS);
         let mut scan_id = 0;
         self.tx.send_modify(|board| {
@@ -242,12 +264,14 @@ impl LockStateBoard {
                 scan_id,
                 started_ns: now_ns,
                 extra_floor_ns,
+                running,
                 end: None,
             });
             entry.scans = entry.scans.saturating_add(1);
             entry.scan_id = scan_id;
             entry.started_ns = now_ns;
             entry.extra_floor_ns = extra_floor_ns;
+            entry.running = running;
             entry.end = None;
         });
         ScanGuard {
