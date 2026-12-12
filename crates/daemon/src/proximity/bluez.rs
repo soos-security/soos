@@ -36,6 +36,33 @@ const PROPERTIES_IFACE: &str = "org.freedesktop.DBus.Properties";
 const OBJECT_MANAGER_IFACE: &str = "org.freedesktop.DBus.ObjectManager";
 /// Most device objects inspected in one lookup.
 const MAX_DEVICE_OBJECTS: usize = 256;
+/// After a lookup that found no device object (or an ambiguous one), no `GetManagedObjects` is
+/// sent again before this delay (review of #823): the phone is out of range, and one poll per
+/// second must not list every BlueZ object each time.
+pub const DEVICE_LOOKUP_RETRY_MS: u64 = 3_000;
+
+/// The not-found cache of the device lookup: one deadline, nothing else.
+#[derive(Debug, Default, Clone, Copy)]
+struct LookupThrottle {
+    retry_at: Option<std::time::Instant>,
+}
+
+impl LookupThrottle {
+    /// `true` when a lookup may run at `now`.
+    fn allows(&self, now: std::time::Instant) -> bool {
+        self.retry_at.is_none_or(|at| now >= at)
+    }
+
+    /// Records a lookup that found nothing at `now`.
+    fn note_miss(&mut self, now: std::time::Instant) {
+        self.retry_at = now.checked_add(Duration::from_millis(DEVICE_LOOKUP_RETRY_MS));
+    }
+
+    /// Forgets the miss (connection reset).
+    fn clear(&mut self) {
+        self.retry_at = None;
+    }
+}
 /// Error names meaning "no adapter".
 const MISSING_ERRORS: [&str; 2] = [
     "org.freedesktop.DBus.Error.UnknownObject",
@@ -73,6 +100,8 @@ pub struct ZbusBluez {
     slot: tokio::sync::Mutex<Option<zbus::Connection>>,
     /// The object path resolved for the paired device (never logged).
     device: tokio::sync::Mutex<Option<String>>,
+    /// When the last lookup found nothing, the earliest time of the next one.
+    lookup: tokio::sync::Mutex<LookupThrottle>,
 }
 
 impl ZbusBluez {
@@ -91,13 +120,18 @@ impl ZbusBluez {
     async fn reset(&self) {
         *self.slot.lock().await = None;
         *self.device.lock().await = None;
+        self.lookup.lock().await.clear();
     }
 
     /// The object path of the device whose `Address` / `AddressType` is `address`, from one
-    /// bounded `GetManagedObjects` (cached); `None` when BlueZ knows no such device.
+    /// bounded `GetManagedObjects` (cached); `None` when BlueZ knows no such device or several
+    /// (ambiguous). A miss is cached for [`DEVICE_LOOKUP_RETRY_MS`].
     async fn device_object(&self, address: &IdentityAddress) -> Result<Option<String>, BluezError> {
         if let Some(path) = self.device.lock().await.clone() {
             return Ok(Some(path));
+        }
+        if !self.lookup.lock().await.allows(std::time::Instant::now()) {
+            return Ok(None);
         }
         let reply = self
             .call("/", OBJECT_MANAGER_IFACE, "GetManagedObjects", &())
@@ -108,8 +142,13 @@ impl ZbusBluez {
             return Err(BluezError::Malformed);
         };
         let found = find_device_object(&objects, address);
-        if let Some(path) = &found {
-            *self.device.lock().await = Some(path.clone());
+        match &found {
+            Some(path) => *self.device.lock().await = Some(path.clone()),
+            None => self
+                .lookup
+                .lock()
+                .await
+                .note_miss(std::time::Instant::now()),
         }
         Ok(found)
     }
@@ -169,12 +208,17 @@ impl ZbusBluez {
 }
 
 /// The device object of the first adapter whose `Address` is `address` with a stable
-/// `AddressType` (public, or static random: two most significant bits set); a bonded object
-/// is preferred. At most [`MAX_DEVICE_OBJECTS`] objects are inspected.
+/// `AddressType` (public, or static random: two most significant bits set). The pairing side's
+/// rule (`soos_bluez_pairing`, review of #823): a lone match, or the single bonded one among
+/// several; anything else is ambiguous and gives `None` (no reading). At most
+/// [`MAX_DEVICE_OBJECTS`] objects are inspected.
 fn find_device_object(objects: &Objects, address: &IdentityAddress) -> Option<String> {
     let wanted = address.to_bluez_string();
     let prefix = format!("{ADAPTER_PATH}/dev_");
-    let mut fallback = None;
+    let mut matches = 0_usize;
+    let mut only = None;
+    let mut bonded = 0_usize;
+    let mut only_bonded = None;
     for (path, interfaces) in objects.iter().take(MAX_DEVICE_OBJECTS) {
         if !path.as_str().starts_with(&prefix) {
             continue;
@@ -198,16 +242,21 @@ fn find_device_object(objects: &Objects, address: &IdentityAddress) -> Option<St
         if !stable || !text.is_some_and(|t| t.eq_ignore_ascii_case(&wanted)) {
             continue;
         }
-        let paired = matches!(
+        matches = matches.saturating_add(1);
+        only = Some(path.as_str().to_string());
+        if matches!(
             device.get("Paired").map(|v| &**v),
             Some(Variant::Bool(true))
-        );
-        if paired {
-            return Some(path.as_str().to_string());
+        ) {
+            bonded = bonded.saturating_add(1);
+            only_bonded = Some(path.as_str().to_string());
         }
-        fallback.get_or_insert_with(|| path.as_str().to_string());
     }
-    fallback
+    match (matches, bonded) {
+        (1, _) => only,
+        (_, 1) => only_bonded,
+        _ => None,
+    }
 }
 
 impl BluezAdapter for ZbusBluez {
@@ -376,6 +425,66 @@ mod tests {
             device("C4:11:22:33:44:55", "random", true),
         )]);
         assert_eq!(find_device_object(&other, &address), None);
+    }
+
+    /// PXY44 (review of #823): the pairing side's rule. One match, or the single bonded one among
+    /// several; two bonded matches, or several unbonded ones, are ambiguous and give no reading.
+    #[test]
+    fn several_bonded_matches_are_ambiguous() {
+        let address = IdentityAddress::parse("C4:11:22:33:44:55").unwrap();
+        let mut objects: Objects = HashMap::from([(
+            path("/org/bluez/hci0/dev_6B_11_22_33_44_55"),
+            device("C4:11:22:33:44:55", "random", false),
+        )]);
+        // A lone unbonded match is the device.
+        assert_eq!(
+            find_device_object(&objects, &address).as_deref(),
+            Some("/org/bluez/hci0/dev_6B_11_22_33_44_55")
+        );
+        // Two unbonded matches: ambiguous.
+        objects.insert(
+            path("/org/bluez/hci0/dev_7C_11_22_33_44_55"),
+            device("C4:11:22:33:44:55", "random", false),
+        );
+        assert_eq!(find_device_object(&objects, &address), None);
+        // One bonded among them: that one.
+        objects.insert(
+            path("/org/bluez/hci0/dev_5A_11_22_33_44_55"),
+            device("C4:11:22:33:44:55", "random", true),
+        );
+        assert_eq!(
+            find_device_object(&objects, &address).as_deref(),
+            Some("/org/bluez/hci0/dev_5A_11_22_33_44_55")
+        );
+        // Two bonded: ambiguous, whatever the iteration order.
+        objects.insert(
+            path("/org/bluez/hci0/dev_4D_11_22_33_44_55"),
+            device("C4:11:22:33:44:55", "random", true),
+        );
+        assert_eq!(find_device_object(&objects, &address), None);
+    }
+
+    /// PXY44 (review of #823): a lookup that found nothing is not repeated for
+    /// `DEVICE_LOOKUP_RETRY_MS`; a reset allows it at once; the state is one deadline.
+    #[test]
+    fn missed_lookup_is_throttled_and_bounded() {
+        let start = std::time::Instant::now();
+        let mut throttle = LookupThrottle::default();
+        assert!(throttle.allows(start), "a first lookup is allowed");
+        throttle.note_miss(start);
+        assert!(!throttle.allows(start));
+        let almost = start + Duration::from_millis(DEVICE_LOOKUP_RETRY_MS - 1);
+        assert!(!throttle.allows(almost));
+        let after = start + Duration::from_millis(DEVICE_LOOKUP_RETRY_MS);
+        assert!(throttle.allows(after));
+        throttle.note_miss(after);
+        throttle.clear();
+        assert!(throttle.allows(after), "a reset allows a lookup at once");
+        assert!((1_000..=10_000).contains(&DEVICE_LOOKUP_RETRY_MS));
+        assert_eq!(
+            std::mem::size_of::<LookupThrottle>(),
+            std::mem::size_of::<Option<std::time::Instant>>()
+        );
     }
 
     #[test]
