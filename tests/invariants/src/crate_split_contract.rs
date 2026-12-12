@@ -1,7 +1,7 @@
 //! Split of `soos-remote` and `soos-daemon` (GitHub #671, split part; spec
 //! AI/architect_spec_split_remote_daemon.md; ADRs 2026-12-10 "Split of `soos-remote` Into Domain
 //! Crates" and "Split of `soos-daemon`: Admission Crate and Test-Binary Consolidation"; rows
-//! SPL1-SPL4, SPL7, SPL11-SPL16, SPL18-SPL19).
+//! SPL1-SPL4, SPL7, SPL11-SPL19).
 //!
 //! The extraction PRs add their own checks here (SPL1-SPL17). This first part keeps the owner's
 //! decisions and the amended crate-granularity rule from drifting out of the documents every
@@ -17,9 +17,9 @@
 )]
 
 use crate::remote_companion_contract::{
-    daemon_family_rust_files, exists, family_rust_files_under, production_part, read,
-    remote_family_rust_files, strip_comments, toml_table, workspace_root, DAEMON_FAMILY_SRC_DIRS,
-    REMOTE_FAMILY_SRC_DIRS,
+    daemon_family_rust_files, exists, family_rust_files_under, presence_family_rust_files,
+    production_part, read, remote_family_rust_files, strip_comments, toml_table, workspace_root,
+    DAEMON_FAMILY_SRC_DIRS, PRESENCE_FAMILY_SRC_DIRS, REMOTE_FAMILY_SRC_DIRS,
 };
 
 const SPEC: &str = "AI/architect_spec_split_remote_daemon.md";
@@ -137,7 +137,8 @@ fn test_spl19_granularity_rule_counts_src_lines() {
 // `soos-preview-jpeg` (SPL1-SPL4, SPL7, SPL12); PR 3: `soos-companion-http` (SPL1-SPL4, SPL7,
 // SPL14); PR 4: `soos-power-supply` (SPL1-SPL4, SPL7, SPL14); PR 5: `soos-admission`, the first
 // crate extracted from `soos-daemon` (SPL1-SPL4, SPL7, SPL15); PR 8: `soos-companion-state`
-// (SPL1-SPL4, SPL13; it moves no constant, so SPL7 has nothing to add).
+// (SPL1-SPL4, SPL13; it moves no constant, so SPL7 has nothing to add); PR 10:
+// `soos-presence-core` (SPL1-SPL4, SPL7, SPL16, SPL17).
 // ---------------------------------------------------------------------------------------
 
 /// One crate extracted from `crates/remote` or `crates/daemon`.
@@ -198,6 +199,27 @@ const EXTRACTED: [Extracted; 6] = [
         soos_deps: &[],
         family: &REMOTE_FAMILY_SRC_DIRS,
     },
+    Extracted {
+        dir: "crates/presence-core",
+        package: "soos-presence-core",
+        doc: "Docs/PRESENCE_CORE_CRATE.md",
+        // `soos-admission` for the session records (spec section 4 graph) and `soos-policy`
+        // for the `AttentionConfig` of `[presence] attention*` (added after the spec, GitHub
+        // #686; ADR 2026-12-12 "Extraction of `soos-presence-core` From `soos-daemon`").
+        soos_deps: &["soos-admission", "soos-policy"],
+        family: &DAEMON_FAMILY_SRC_DIRS,
+    },
+];
+
+/// The presence modules moved from `crates/daemon/src/presence` to `crates/presence-core/src` by
+/// PR 10; the daemon re-exports each one at its former path (spec rule 2).
+const PRESENCE_CORE_MODULES: [&str; 5] = ["account", "config", "display", "period", "tracker"];
+
+/// The presence suites moved from `crates/daemon/tests` to `crates/presence-core/tests/it` by
+/// PR 10 (spec rule 4; owner answer Q4 migrates their clock seams to `PresenceError`).
+const PRESENCE_CORE_MOVED_SUITES: [&str; 2] = [
+    "presence_account_tests",
+    "presence_followups_pam_conf_tests",
 ];
 
 /// The admission modules moved from `crates/daemon/src` to `crates/admission/src` by PR 5; the
@@ -455,22 +477,41 @@ fn test_spl2_edges_match_the_documented_graph() {
         soos, expected,
         "crates/remote [dependencies] soos crates must be exactly the documented edges"
     );
-    // PR 5: the daemon depends on `soos-admission`, and nothing else does (spec section 4 graph;
-    // `soos-presence-core` joins with PR 10).
+    // PR 5: the daemon depends on `soos-admission`, and nothing else does except
+    // `soos-presence-core` (PR 10), which the daemon also depends on and nothing else does (spec
+    // section 4 graph: `soos-daemon -> soos-presence-core -> soos-admission`).
     let daemon = read("crates/daemon/Cargo.toml");
-    assert!(
-        dependency_keys(&daemon, "dependencies").contains(&"soos-admission".to_string()),
-        "crates/daemon [dependencies] must name soos-admission"
-    );
-    for (rel, manifest) in member_manifests() {
-        if rel == "crates/daemon/Cargo.toml" || rel == "crates/admission/Cargo.toml" {
-            continue;
-        }
-        for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
-            assert!(
-                !dependency_keys(&manifest, table).contains(&"soos-admission".to_string()),
-                "{rel} [{table}] must not depend on soos-admission (only soos-daemon does)"
-            );
+    for (dependency, dependents) in [
+        (
+            "soos-admission",
+            &[
+                "crates/daemon/Cargo.toml",
+                "crates/admission/Cargo.toml",
+                "crates/presence-core/Cargo.toml",
+            ][..],
+        ),
+        (
+            "soos-presence-core",
+            &[
+                "crates/daemon/Cargo.toml",
+                "crates/presence-core/Cargo.toml",
+            ][..],
+        ),
+    ] {
+        assert!(
+            dependency_keys(&daemon, "dependencies").contains(&dependency.to_string()),
+            "crates/daemon [dependencies] must name {dependency}"
+        );
+        for (rel, manifest) in member_manifests() {
+            if dependents.contains(&rel.as_str()) {
+                continue;
+            }
+            for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+                assert!(
+                    !dependency_keys(&manifest, table).contains(&dependency.to_string()),
+                    "{rel} [{table}] must not depend on {dependency} (only soos-daemon does)"
+                );
+            }
         }
     }
     // No member depends on either binary crate, so the graph stays one-way and acyclic.
@@ -544,6 +585,7 @@ fn test_spl4_family_scans_cover_extracted_crates() {
     for moved in [
         "crates/admission/src/limits.rs",
         "crates/admission/src/session_policy.rs",
+        "crates/presence-core/src/account.rs",
         "crates/daemon/src/dispatcher.rs",
     ] {
         assert!(
@@ -600,15 +642,34 @@ fn test_spl4_family_scans_cover_extracted_crates() {
         let scans_daemon_src = code.contains("\"crates/daemon/src\"");
         let covers_family = code.contains("DAEMON_FAMILY_SRC_DIRS")
             || code.contains("daemon_family_rust_files()")
-            || code.contains("\"crates/admission/src\"");
+            || (code.contains("\"crates/admission/src\"")
+                && code.contains("\"crates/presence-core/src\""));
         if scans_daemon_src && !covers_family {
-            uncovered.push(rel);
+            uncovered.push(rel.clone());
+        }
+        // PR 10: a scan of the presence directory also reads the presence state moved to
+        // `soos-presence-core`.
+        let scans_presence_dir = code.contains("rust_files(\"crates/daemon/src/presence\")")
+            || code.contains("read_dir(\"crates/daemon/src/presence\")");
+        if scans_presence_dir {
+            uncovered.push(format!("{rel} (presence directory)"));
         }
     }
     assert!(
         uncovered.is_empty(),
-        "directory scans of crates/daemon/src must cover the daemon family: {uncovered:?}"
+        "directory scans of crates/daemon/src (resp. crates/daemon/src/presence) must cover the \
+         daemon family (resp. presence_family_rust_files()): {uncovered:?}"
     );
+    let presence_family = presence_family_rust_files();
+    for moved in [
+        "crates/daemon/src/presence/worker.rs",
+        "crates/presence-core/src/account.rs",
+    ] {
+        assert!(
+            presence_family.iter().any(|(rel, _)| rel == moved),
+            "the presence family scan reads {moved}"
+        );
+    }
 
     // Fixture: a pattern planted in an extracted crate is caught by a family scan; a planted
     // test-only fixture module is not production code and stays out of it.
@@ -693,7 +754,12 @@ fn test_spl4_family_scans_cover_extracted_crates() {
         "crates/admission/src/planted.rs",
         "pub fn planted() { let _ = rand::thread_rng(); }\n",
     );
+    write(
+        "crates/presence-core/src/planted.rs",
+        "pub fn planted() { let _ = rand::thread_rng(); }\n",
+    );
     let files = family_rust_files_under(&fixture, &DAEMON_FAMILY_SRC_DIRS);
+    let presence_files = family_rust_files_under(&fixture, &PRESENCE_FAMILY_SRC_DIRS);
     let _ = std::fs::remove_dir_all(&fixture);
     let caught: Vec<&str> = files
         .iter()
@@ -702,8 +768,18 @@ fn test_spl4_family_scans_cover_extracted_crates() {
         .collect();
     assert_eq!(
         caught,
-        vec!["crates/admission/src/planted.rs"],
+        vec![
+            "crates/admission/src/planted.rs",
+            "crates/presence-core/src/planted.rs"
+        ],
         "a forbidden pattern planted in a crate extracted from the daemon must be caught"
+    );
+    assert!(
+        presence_files
+            .iter()
+            .any(|(rel, code)| rel == "crates/presence-core/src/planted.rs"
+                && code.contains("thread_rng")),
+        "a forbidden pattern planted in soos-presence-core must be caught by the presence scan"
     );
     assert!(
         files
@@ -812,6 +888,36 @@ fn test_spl7_moved_constants_are_single_sourced() {
             "{must} is defined in crates/admission/src"
         );
     }
+    // PR 10: the presence constants of `presence/mod.rs` moved to `crates/presence-core/src/lib.rs`
+    // (spec section 4); the other presence constants moved with their modules. Each is defined
+    // exactly once in the daemon family, and `presence/mod.rs` only re-exports.
+    for line in strip_comments(production_part(&read("crates/presence-core/src/lib.rs"))).lines() {
+        if let Some(rest) = line.trim_start().strip_prefix("pub const ") {
+            if rest.starts_with("fn ") {
+                continue;
+            }
+            let name = rest.split(':').next().unwrap_or("").trim().to_string();
+            admission_constants.push((name, "crates/presence-core/src/lib.rs".to_string()));
+        }
+    }
+    for must in [
+        "SYSTEM_BUS_ADDRESS",
+        "PRESENCE_WAKE_SETTLE_MS",
+        "MAX_TALLY_BYTES",
+        "DEFAULT_KILL_SWITCH_DIR",
+    ] {
+        assert!(
+            admission_constants
+                .iter()
+                .any(|(name, owner)| name == must && owner == "crates/presence-core/src/lib.rs"),
+            "{must} is defined in crates/presence-core/src/lib.rs"
+        );
+    }
+    let presence_mod = strip_comments(&read("crates/daemon/src/presence/mod.rs"));
+    assert!(
+        !presence_mod.contains("pub const "),
+        "crates/daemon/src/presence/mod.rs defines no constant: it re-exports soos-presence-core"
+    );
     for (name, owner) in &admission_constants {
         let definition = format!("const {name}:");
         let sites: Vec<&str> = family
@@ -1536,9 +1642,11 @@ const REMOTE_SEPARATE_TEST_BINARIES: [&str; 3] = [
 ///   `pad_v1se_real_model_tests`;
 /// - named as `--test` targets by scripts or docs: `pad_nonface_pipeline_real_model_tests`,
 ///   `system_onnxruntime_startup_tests` (`tests/docker/system_onnxruntime_test.sh`),
-///   `pcx_wire_routing_tests` (`Docs/DEVELOPMENT_WORKFLOW.md`);
-/// - `presence_account_tests`, named by the spec allow-list (it moves with PR 10).
-const DAEMON_SEPARATE_TEST_BINARIES: [&str; 20] = [
+///   `pcx_wire_routing_tests` (`Docs/DEVELOPMENT_WORKFLOW.md`).
+///
+/// `presence_account_tests`, named by the spec allow-list, moved to `soos-presence-core` with
+/// PR 10 (it holds no process-global state and joined that crate's `tests/it`).
+const DAEMON_SEPARATE_TEST_BINARIES: [&str; 19] = [
     "account_lookup_cap_tests",
     "core_dump_protection_tests",
     "hardening_tests",
@@ -1552,7 +1660,6 @@ const DAEMON_SEPARATE_TEST_BINARIES: [&str; 20] = [
     "panic_hook_tests",
     "pcx_wire_routing_tests",
     "pipeline_integration_tests",
-    "presence_account_tests",
     "presence_logging_tests",
     "presence_period_logging_tests",
     "status_memory_locked_tests",
@@ -1580,7 +1687,9 @@ fn file_module_declarations(text: &str) -> Vec<String> {
 /// only directory target and declares exactly the `tests/it/*.rs` files (an undeclared file
 /// would silently never compile, and its tests would vanish), the shared helpers of
 /// `tests/common/` are declared once by `tests/common/mod.rs` and reach `tests/it` only through
-/// it, and the manifest keeps Cargo's automatic test discovery. `files` are the crate's `.rs`
+/// it, and the manifest keeps Cargo's automatic test discovery. A crate without any
+/// `tests/common/` file (`soos-presence-core`, PR 10) has no helper to include: its
+/// `tests/it/main.rs` must then declare no `common` module at all. `files` are the crate's `.rs`
 /// files as `(path relative to the crate's tests directory, content)`.
 fn test_layout_violations(
     files: &[(String, String)],
@@ -1650,9 +1759,16 @@ fn test_layout_violations(
                     "tests/it/main.rs must declare exactly the tests/it/*.rs suites: declared {declared:?}, on disk {on_disk:?}"
                 ));
             }
-            if !main.contains("#[path = \"../common/mod.rs\"]\nmod common;") {
+            let has_common = files.iter().any(|(rel, _)| rel.starts_with("common/"));
+            if has_common && !main.contains("#[path = \"../common/mod.rs\"]\nmod common;") {
                 violations.push(
                     "tests/it/main.rs must include the shared helpers once with `#[path = \"../common/mod.rs\"] mod common;`"
+                        .to_string(),
+                );
+            }
+            if !has_common && file_module_declarations(main).iter().any(|m| m == "common") {
+                violations.push(
+                    "tests/it/main.rs declares a `common` module but the crate has no tests/common/ helpers"
                         .to_string(),
                 );
             }
@@ -1814,11 +1930,219 @@ fn test_spl16_layout_check_catches_planted_departures() {
             "{what} must be reported ({expected}), got {violations:?}"
         );
     }
+    // A crate without shared helpers (PR 10): no `common` include is required, and a
+    // dangling `mod common;` is reported.
+    let no_common = vec![
+        file("it/main.rs", "//! doc\nmod b_tests;\n"),
+        file("it/b_tests.rs", "#[test]\nfn test_b() {}\n"),
+    ];
+    assert_eq!(
+        test_layout_violations(&no_common, "[package]\n", &[]),
+        Vec::<String>::new(),
+        "a consolidated crate without helpers passes"
+    );
+    let dangling = vec![
+        file(
+            "it/main.rs",
+            "//! doc\n#[path = \"../common/mod.rs\"]\nmod common;\nmod b_tests;\n",
+        ),
+        file("it/b_tests.rs", "#[test]\nfn test_b() {}\n"),
+    ];
+    let violations = test_layout_violations(&dangling, "[package]\n", &[]);
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.contains("has no tests/common/ helpers")),
+        "a dangling `mod common;` must be reported, got {violations:?}"
+    );
+
     let violations = test_layout_violations(&good, "[[test]]\nname = \"x\"\n", &["a_tests"]);
     assert!(
         violations
             .iter()
             .any(|v| v.contains("automatic test discovery")),
         "a [[test]] table must be reported, got {violations:?}"
+    );
+}
+
+#[test]
+fn test_spl17_presence_core_has_no_bus_or_runtime() {
+    // PR 10 (owner answer Q4): the presence state moved; the daemon re-exports every module at
+    // its former path, and keeps the logind adapter, the worker, the kill switch and the
+    // lost-mode latch.
+    let core_lib = strip_comments(&read("crates/presence-core/src/lib.rs"));
+    let presence_mod = strip_comments(&read("crates/daemon/src/presence/mod.rs"));
+    for module in PRESENCE_CORE_MODULES {
+        assert!(
+            exists(&format!("crates/presence-core/src/{module}.rs"))
+                && !exists(&format!("crates/daemon/src/presence/{module}.rs")),
+            "{module}.rs moved from crates/daemon/src/presence to crates/presence-core/src"
+        );
+        assert!(
+            core_lib.contains(&format!("\npub mod {module};\n")),
+            "soos-presence-core declares `pub mod {module};`"
+        );
+    }
+    assert!(
+        presence_mod
+            .contains("pub use soos_presence_core::{account, config, display, period, tracker};"),
+        "crates/daemon/src/presence/mod.rs re-exports the moved modules (spec rule 2)"
+    );
+    for stays in ["logind", "worker", "switch"] {
+        assert!(
+            exists(&format!("crates/daemon/src/presence/{stays}.rs"))
+                && presence_mod.contains(&format!("\npub mod {stays};\n")),
+            "presence/{stays}.rs stays in the daemon"
+        );
+        assert!(
+            !exists(&format!("crates/presence-core/src/{stays}.rs")),
+            "{stays}.rs is not part of soos-presence-core"
+        );
+    }
+    assert!(
+        exists("crates/daemon/src/lost_mode.rs")
+            && read("crates/daemon/src/lib.rs").contains("\npub mod lost_mode;\n"),
+        "lost_mode stays in the daemon until a follow-up of GitHub #671"
+    );
+
+    // The session types of the logind adapter and the worker's `SkipReason` moved; the adapter
+    // and the worker re-export them.
+    let session_state = strip_comments(&read("crates/presence-core/src/session_state.rs"));
+    assert!(
+        session_state.contains("pub struct SessionId(String);")
+            && session_state.contains("pub struct LogindSessionState {"),
+        "SessionId and LogindSessionState live in soos-presence-core"
+    );
+    let logind = strip_comments(&read("crates/daemon/src/presence/logind.rs"));
+    assert!(
+        logind.contains(
+            "pub use soos_presence_core::session_state::{LogindSessionState, SessionId};"
+        ) && !logind.contains("pub struct SessionId")
+            && !logind.contains("pub struct LogindSessionState"),
+        "presence/logind.rs re-exports the session types"
+    );
+    assert!(
+        read("crates/presence-core/src/skip_reason.rs").contains("pub enum SkipReason {"),
+        "SkipReason lives in soos-presence-core"
+    );
+    let worker = strip_comments(&read("crates/daemon/src/presence/worker.rs"));
+    assert!(
+        worker.contains("pub use soos_presence_core::skip_reason::SkipReason;")
+            && !worker.contains("pub enum SkipReason"),
+        "presence/worker.rs re-exports SkipReason"
+    );
+
+    // No bus, no runtime, no model, no camera and no store: neither in any dependency table
+    // nor in the code.
+    let manifest = read("crates/presence-core/Cargo.toml");
+    for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        for key in dependency_keys(&manifest, table) {
+            for forbidden in [
+                "tokio",
+                "zbus",
+                "ort",
+                "soos-biometric-store",
+                "soos-evidence-store",
+                "soos-camera-v4l",
+                "soos-inference-ort",
+                "soos-vision",
+                "soos-pam",
+                "soos-protocol",
+            ] {
+                assert!(
+                    key != forbidden,
+                    "crates/presence-core [{table}] must not depend on {forbidden} (SPL17)"
+                );
+            }
+        }
+    }
+    for (rel, content) in crate::remote_companion_contract::rust_files("crates/presence-core") {
+        let code = strip_comments(&content);
+        for forbidden in [
+            "tokio",
+            "zbus",
+            "soos_vision",
+            "soos_inference_ort",
+            "ort::",
+        ] {
+            assert!(
+                !code.contains(forbidden),
+                "{rel} must not use {forbidden} (soos-presence-core has no bus and no runtime)"
+            );
+        }
+        assert!(
+            !code.contains("DaemonError") && !code.contains("soos_daemon"),
+            "{rel} must not name the daemon (one-way graph)"
+        );
+    }
+    assert!(
+        core_lib.contains("#![forbid(unsafe_code)]"),
+        "soos-presence-core forbids unsafe code"
+    );
+
+    // Errors (owner answer Q4): `PresenceError` keeps the variants and messages of the
+    // `DaemonError` variants it replaces, and the daemon maps each back to that variant.
+    let squashed_lib: String = core_lib.split_whitespace().collect::<Vec<_>>().join(" ");
+    for (message, variant) in [
+        ("Clock error: {0}", "Clock(String)"),
+        ("Configuration error: {0}", "Config(String)"),
+    ] {
+        assert!(
+            squashed_lib.contains(&format!("#[error(\"{message}\")] {variant},")),
+            "PresenceError::{variant} displays `{message}` like DaemonError"
+        );
+    }
+    let error = strip_comments(&read("crates/daemon/src/error.rs"));
+    let compact: String = error.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        compact.contains(
+            "impl From<soos_presence_core::PresenceError> for DaemonError { \
+             fn from(error: soos_presence_core::PresenceError) -> Self { match error { \
+             soos_presence_core::PresenceError::Clock(message) => DaemonError::Clock(message), \
+             soos_presence_core::PresenceError::Config(message) => DaemonError::Config(message), \
+             } } }"
+        ),
+        "crates/daemon/src/error.rs maps each PresenceError variant to the same DaemonError variant"
+    );
+    let pipeline = strip_comments(&read("crates/daemon/src/pipeline.rs"));
+    assert!(
+        pipeline.contains(
+            "soos_presence_core::clock::nanos_from_clock(clock_id).map_err(DaemonError::from)"
+        ),
+        "the daemon's clock reading delegates to the single copy in soos-presence-core"
+    );
+
+    // The off value of the face distance gate cannot name `soos-vision` from the core: the
+    // daemon pins the two values equal at compile time.
+    assert!(
+        presence_mod.contains(
+            "config::PRESENCE_MIN_FACE_RATIO_OFF.to_bits() == soos_vision::MIN_FACE_RATIO_OFF.to_bits()"
+        ),
+        "crates/daemon/src/presence/mod.rs pins PRESENCE_MIN_FACE_RATIO_OFF to the vision value"
+    );
+
+    // Moved suites: in the core's `tests/it`, gone from the daemon's tests and its allow-list.
+    let daemon_main = read("crates/daemon/tests/it/main.rs");
+    let core_main = read("crates/presence-core/tests/it/main.rs");
+    for suite in PRESENCE_CORE_MOVED_SUITES {
+        assert!(
+            exists(&format!("crates/presence-core/tests/it/{suite}.rs"))
+                && !exists(&format!("crates/daemon/tests/{suite}.rs"))
+                && !exists(&format!("crates/daemon/tests/it/{suite}.rs")),
+            "{suite} moved to crates/presence-core/tests/it (spec rule 4)"
+        );
+        assert!(
+            core_main.contains(&format!("\nmod {suite};\n"))
+                && !daemon_main.contains(&format!("mod {suite};"))
+                && !DAEMON_SEPARATE_TEST_BINARIES.contains(&suite),
+            "{suite} is declared by the core's tests/it/main.rs only"
+        );
+    }
+    let violations =
+        test_layout_violations(&crate_test_files("crates/presence-core"), &manifest, &[]);
+    assert!(
+        violations.is_empty(),
+        "crates/presence-core/tests departs from the consolidated layout (SPL16, SPL17):\n{}",
+        violations.join("\n")
     );
 }

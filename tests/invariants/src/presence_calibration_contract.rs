@@ -42,7 +42,7 @@ fn f32_const(source: &str, name: &str) -> String {
 }
 
 const CALIBRATION: &str = "crates/enrollment-cli/src/distance_calibration.rs";
-const DAEMON_PRESENCE_CONFIG: &str = "crates/daemon/src/presence/config.rs";
+const DAEMON_PRESENCE_CONFIG: &str = "crates/presence-core/src/config.rs";
 
 #[test]
 fn test_pcal13_calibration_bounds_mirror_the_daemon() {

@@ -295,6 +295,7 @@ soos/
 │   ├── pam/                      # cdylib pam_soos.so, synchronous std-only IPC
 │   ├── daemon/                   # root binary, Tokio, supervisor
 │   ├── admission/                # soos-admission Tokio-free admission logic of soos-daemon: session policy, peer origin, subuid, limits, event gate (ADR 2026-12-12, GitHub #671)
+│   ├── presence-core/            # soos-presence-core Tokio-free presence state of soos-daemon: config, lock tracker, account guard, display gate (ADR 2026-12-12, GitHub #671)
 │   ├── camera-v4l/               # V4L2 MMAP capture, mock-camera feature
 │   ├── frame/                    # soos-frame pure Frame/PixelFormat/SensorType (portable)
 │   ├── intent/                   # soos-intent pure deliberate-gesture machine of the presence intent signal (std only, ADR 2026-12-12)
@@ -335,6 +336,7 @@ soos/
 ```
 
 `#![forbid(unsafe_code)]` is strictly enforced in all business crates; the authoritative list is the invariant test `test_business_crates_forbid_unsafe_code` in `tests/invariants/src/lib.rs` (`protocol`, `policy`, `vision`, `inference-ort`, `biometric-store`, `evidence-store`, `enrollment-cli`, `admin-cli`, `gui`, `remote`, `web-crypto`, `preview-jpeg`, `companion-http`, `power-supply`, `admission`, `companion-state`, `push-protocol`, `push-sender`, `frame`). The portable subset shared with the macOS crates `crates/macos-*` of this repository (ADR 2026-12-01 "macOS Port in This Repository", isolation rules MSR1–MSR4) is guarded by `tests/invariants/src/portable_crates_contract.rs` (ADR 2026-10-13, `Docs/MACOS_PORT.md`). The adapter crates `pam` and `camera-v4l` confine documented `unsafe`. The root daemon library denies `unsafe_code` at its root with one named exception, `crates/daemon/src/mlock.rs` (the `mlock`/`munlock` of a caller's slice, whose `libc` and `nix` wrappers are both `unsafe`; `mlockall` uses the safe `nix` wrapper), pinned by `tests/invariants/src/daemon_unsafe_contract.rs` (GitHub #647).
+`#![forbid(unsafe_code)]` is strictly enforced in all business crates; the authoritative list is the invariant test `test_business_crates_forbid_unsafe_code` in `tests/invariants/src/lib.rs` (`protocol`, `policy`, `vision`, `inference-ort`, `biometric-store`, `evidence-store`, `enrollment-cli`, `admin-cli`, `gui`, `remote`, `web-crypto`, `preview-jpeg`, `companion-http`, `power-supply`, `admission`, `presence-core`, `push-protocol`, `push-sender`, `frame`). The portable subset shared with the macOS crates `crates/macos-*` of this repository (ADR 2026-12-01 "macOS Port in This Repository", isolation rules MSR1–MSR4) is guarded by `tests/invariants/src/portable_crates_contract.rs` (ADR 2026-10-13, `Docs/MACOS_PORT.md`). The adapter crates `pam` and `camera-v4l` confine documented `unsafe`. The root daemon library denies `unsafe_code` at its root with one named exception, `crates/daemon/src/mlock.rs` (the `mlock`/`munlock` of a caller's slice, whose `libc` and `nix` wrappers are both `unsafe`; `mlockall` uses the safe `nix` wrapper), pinned by `tests/invariants/src/daemon_unsafe_contract.rs` (GitHub #647).
 
 ---
 

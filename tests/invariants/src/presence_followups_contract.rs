@@ -166,7 +166,7 @@ fn test_pfu_worker_probes_the_store_before_any_dbus_call() {
 /// PFU2: what each bound covers is documented on the constants.
 #[test]
 fn test_pfu_logind_bounds_are_documented() {
-    let module = read("crates/daemon/src/presence/mod.rs");
+    let module = read("crates/presence-core/src/lib.rs");
     let call = doc_of(&module, "pub const DBUS_CALL_TIMEOUT_MS");
     for needle in ["snapshot", "round trip"] {
         assert!(
@@ -194,7 +194,7 @@ fn test_pfu_logind_bounds_are_documented() {
 /// rule are documented in `account.rs`.
 #[test]
 fn test_pfu_account_guard_documents_over_detection_and_pam_conf() {
-    let account = read("crates/daemon/src/presence/account.rs");
+    let account = read("crates/presence-core/src/account.rs");
     let docs: String = account
         .lines()
         .filter_map(|l| {
@@ -209,7 +209,7 @@ fn test_pfu_account_guard_documents_over_detection_and_pam_conf() {
             "account.rs doc comments must mention `{needle}`"
         );
     }
-    let module = read("crates/daemon/src/presence/mod.rs");
+    let module = read("crates/presence-core/src/lib.rs");
     assert!(module.contains("pub const DEFAULT_PAM_CONF: &str = \"/etc/pam.conf\";"));
 }
 

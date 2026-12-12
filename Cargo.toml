@@ -6,6 +6,7 @@ members = [
     "crates/policy",
     "crates/daemon",
     "crates/admission",
+    "crates/presence-core",
     "crates/camera-v4l",
     "crates/frame",
     "crates/inference-ort",
@@ -165,6 +166,9 @@ soos-companion-state = { path = "crates/companion-state", version = "0.1.0" }
 # Tokio-free admission logic of soos-daemon (session policy, peer origin, subordinate IDs,
 # connection and event limits; GitHub #671); only soos-daemon depends on it
 soos-admission = { path = "crates/admission", version = "0.1.0" }
+# Tokio-free presence state of soos-daemon (configuration, lock tracker, account guard, kill
+# switch, display gate, lost-mode latch; GitHub #671); only soos-daemon depends on it
+soos-presence-core = { path = "crates/presence-core", version = "0.1.0" }
 # Find-my-PC ring of soos-remote (GitHub #678); a leaf crate, no soos dependency
 soos-ring = { path = "crates/ring", version = "0.1.0" }
 soos-push-protocol = { path = "crates/push-protocol", version = "0.1.0" }

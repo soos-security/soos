@@ -2,7 +2,7 @@
 //!
 //! `SystemAccountGuard` refuses a faillock tally directory under a path the daemon unit
 //! privatises, because the daemon would read an empty private copy. The prefix list in
-//! `crates/daemon/src/presence/account.rs` must cover every path `PrivateTmp=yes` and
+//! `crates/presence-core/src/account.rs` must cover every path `PrivateTmp=yes` and
 //! `ProtectHome=yes` hide in `packaging/soos-daemon.service`.
 
 #![allow(
@@ -27,7 +27,7 @@ fn read(rel: &str) -> String {
 #[test]
 fn test_ptv3_private_mount_prefixes_match_the_unit() {
     let unit = read("packaging/soos-daemon.service");
-    let source = read("crates/daemon/src/presence/account.rs");
+    let source = read("crates/presence-core/src/account.rs");
     let start = source
         .find("pub const PRIVATE_MOUNT_PREFIXES")
         .expect("PRIVATE_MOUNT_PREFIXES");

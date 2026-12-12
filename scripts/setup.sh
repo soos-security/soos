@@ -105,7 +105,7 @@ readonly DAEMON_READ_CONFIG="/etc/soos/daemon.toml"
 readonly LOCK_WIDGET_READ_FLAG="/etc/soos/lockwidget.disable"
 # The only global kill switch pam_soos.so reads (crates/pam/src/config.rs DEFAULT_FLAG_DIR
 # joined with "disabled"; flag_dir takes no module argument) and soos-daemon reads
-# (crates/daemon/src/presence/mod.rs DEFAULT_KILL_SWITCH_DIR and GLOBAL_DISABLE_FLAG; main.rs
+# (crates/presence-core/src/lib.rs DEFAULT_KILL_SWITCH_DIR and GLOBAL_DISABLE_FLAG; main.rs
 # takes no path option for it). Setup never writes it; the summary's rescue command always
 # names this file, whatever --sysconfdir says (GitHub #455).
 readonly KILL_SWITCH_READ_FLAG="/etc/soos/disabled"
@@ -738,7 +738,7 @@ fi
 
 # Paths derived from the options (the same layout as scripts/install.sh).
 PRESENCE_FLAG="${SYSCONFDIR}/soos/presence.disable"
-# The only presence kill switch soos-daemon reads (crates/daemon/src/presence/mod.rs
+# The only presence kill switch soos-daemon reads (crates/presence-core/src/lib.rs
 # DEFAULT_KILL_SWITCH_DIR and PRESENCE_DISABLE_FLAG; main.rs takes no path option for it),
 # also the file soos-gui reads and toggles (crates/gui/src/feature_control.rs SOOS_ETC_DIR).
 # The presence step is reported done only when PRESENCE_FLAG is this file; otherwise setup

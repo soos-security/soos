@@ -654,6 +654,7 @@ fn test_igf_stream_start_settle_is_presence_only() {
     for dir in [
         "crates/daemon/src",
         "crates/admission/src",
+        "crates/presence-core/src",
         "crates/pam/src",
     ] {
         let out = Command::new("grep")
@@ -663,7 +664,8 @@ fn test_igf_stream_start_settle_is_presence_only() {
             .expect("grep");
         for file in String::from_utf8_lossy(&out.stdout).lines() {
             assert!(
-                file.contains("/crates/daemon/src/presence/"),
+                file.contains("/crates/daemon/src/presence/")
+                    || file.contains("/crates/presence-core/src/"),
                 "only the presence worker may read the stream start: {file}"
             );
         }

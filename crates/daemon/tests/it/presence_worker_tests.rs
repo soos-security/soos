@@ -35,6 +35,7 @@ use soos_daemon::presence::account::{
 use soos_daemon::presence::display::DisplayState;
 use soos_daemon::presence::logind::{LogindSessionState, PresenceLogindError};
 use soos_daemon::presence::worker::{PresenceTick, ScanOutcome, SkipReason};
+use soos_daemon::presence::PresenceError;
 use soos_daemon::presence::{
     ACCOUNT_CHECK_TIMEOUT_MS, DBUS_CALL_TIMEOUT_MS, GLOBAL_DISABLE_FLAG, MAX_ALLOW_TO_UNLOCK_MS,
     MAX_PRESENCE_SEAT_SESSIONS, PRESENCE_DISABLE_FLAG, UNLOCK_CONFIRM_TIMEOUT_MS,
@@ -1319,7 +1320,7 @@ async fn test_pau_root_session_is_never_scanned_or_unlocked() {
         "root:$6$hash:19000:0:99999:7:::\nalice:$6$hash:19000:0:99999:7:::\n",
     )
     .unwrap();
-    fn realtime() -> Result<u64, DaemonError> {
+    fn realtime() -> Result<u64, PresenceError> {
         Ok(19_500 * 86_400)
     }
     let guard = SystemAccountGuard::new()

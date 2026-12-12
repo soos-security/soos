@@ -29,7 +29,7 @@ use super::{
     MAX_PAM_DIR_ENTRIES, MAX_PAM_FILE_BYTES, MAX_SHADOW_BYTES, MAX_SHADOW_LINES, MAX_TALLY_BYTES,
     MAX_USER_NAME_LEN, TALLY_RECORD_BYTES, TALLY_STATUS_VALID, VENDOR_FAILLOCK_CONF,
 };
-use crate::error::DaemonError;
+use crate::PresenceError;
 
 /// Maximum length in bytes of a `faillock.conf` `dir` value.
 const MAX_FAILLOCK_DIR_LEN: usize = 4096;
@@ -640,9 +640,8 @@ pub fn shadow_refusal(entry: &ShadowEntry, now_s: u64) -> Option<AccountRefusal>
 }
 
 /// Wall-clock seconds from `CLOCK_REALTIME` (tally and shadow are wall-clock based).
-fn realtime_seconds() -> Result<u64, DaemonError> {
-    crate::pipeline::current_monotonic_nanos_from_clock(nix::time::ClockId::CLOCK_REALTIME)
-        .map(|ns| ns / 1_000_000_000)
+fn realtime_seconds() -> Result<u64, PresenceError> {
+    crate::clock::nanos_from_clock(nix::time::ClockId::CLOCK_REALTIME).map(|ns| ns / 1_000_000_000)
 }
 
 /// Path prefixes that `packaging/soos-daemon.service` privatises (`PrivateTmp=yes`:
@@ -671,7 +670,7 @@ pub struct SystemAccountGuard {
     pam_dirs: Vec<PathBuf>,
     pam_conf: PathBuf,
     shadow: PathBuf,
-    realtime: fn() -> Result<u64, DaemonError>,
+    realtime: fn() -> Result<u64, PresenceError>,
 }
 
 impl Default for SystemAccountGuard {
@@ -757,7 +756,7 @@ impl SystemAccountGuard {
 
     /// Replaces the wall clock (seconds).
     #[must_use]
-    pub fn with_realtime_fn(mut self, realtime: fn() -> Result<u64, DaemonError>) -> Self {
+    pub fn with_realtime_fn(mut self, realtime: fn() -> Result<u64, PresenceError>) -> Self {
         self.realtime = realtime;
         self
     }

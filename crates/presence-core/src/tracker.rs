@@ -6,9 +6,9 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use super::logind::{LogindSessionState, SessionId};
-use super::worker::SkipReason;
 use super::{MAX_TRACKED_LOCKED_SESSIONS, UNLOCK_CONFIRM_TIMEOUT_MS};
+use crate::session_state::{LogindSessionState, SessionId};
+use crate::skip_reason::SkipReason;
 
 /// One observed lock period of a bound session.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -39,7 +39,7 @@ use soos_daemon::presence::account::{
     AccountState, SystemAccountGuard, UserName,
 };
 use soos_daemon::presence::worker::{PresenceTick, ScanOutcome, SkipReason};
-use soos_daemon::presence::MAX_ALLOW_TO_UNLOCK_MS;
+use soos_daemon::presence::{PresenceError, MAX_ALLOW_TO_UNLOCK_MS};
 use soos_daemon::DaemonError;
 
 const UID: u32 = 1000;
@@ -88,7 +88,7 @@ fn test_pau_bracketed_control_field_is_not_an_argument() {
 }
 
 fn guard_tree() -> (tempfile::TempDir, SystemAccountGuard, PathBuf) {
-    fn now() -> Result<u64, DaemonError> {
+    fn now() -> Result<u64, PresenceError> {
         Ok(20_000 * 86_400)
     }
     let temp = tempfile::tempdir().unwrap();

@@ -20,7 +20,7 @@ use super::{
     DBUS_CALL_TIMEOUT_MS, DBUS_CONNECT_TIMEOUT_MS, MAX_LOGIND_ERROR_LEN,
     MAX_PRESENCE_SEAT_SESSIONS, SYSTEM_BUS_ADDRESS,
 };
-use crate::session_policy::{is_valid_session_id, non_empty, SessionRecord};
+use crate::session_policy::{non_empty, SessionRecord};
 
 /// logind bus name (a well-known name only root may own).
 const LOGIND_DESTINATION: &str = "org.freedesktop.login1";
@@ -43,41 +43,7 @@ const MAX_QUEUED_MESSAGES: NonZeroUsize = match NonZeroUsize::new(16) {
     None => NonZeroUsize::MIN,
 };
 
-/// Validated logind session ID (ASCII alphanumeric, 1..=`MAX_SESSION_ID_LEN` bytes).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SessionId(String);
-
-impl SessionId {
-    /// `None` for an invalid ID (never sent to logind).
-    #[must_use]
-    pub fn parse(raw: &str) -> Option<Self> {
-        if is_valid_session_id(raw) {
-            Some(Self(raw.to_string()))
-        } else {
-            None
-        }
-    }
-
-    /// The ID.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-/// One logind snapshot of a session.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LogindSessionState {
-    /// Session ID.
-    pub id: SessionId,
-    /// Same struct and predicate as the `Auth` path (`check_local_seat_session_of`).
-    pub record: SessionRecord,
-    /// `LockedHint`; `false` when the property is absent or ill-typed (never scans).
-    pub locked: bool,
-    /// Session property `Name` (owner's user name), validated; `None` when absent,
-    /// ill-typed or invalid (the account guard then refuses).
-    pub user_name: Option<UserName>,
-}
+pub use soos_presence_core::session_state::{LogindSessionState, SessionId};
 
 /// Failure of a logind access; never leads to an unlock.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

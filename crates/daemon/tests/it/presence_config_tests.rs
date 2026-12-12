@@ -23,6 +23,7 @@ use soos_daemon::presence::config::{
     PresenceConfig, DEFAULT_LOCK_GRACE_MS, DEFAULT_PRESENCE_ENABLED, DEFAULT_SCAN_INTERVAL_MS,
     MAX_LOCK_GRACE_MS, MAX_SCAN_INTERVAL_MS, MIN_LOCK_GRACE_MS, MIN_SCAN_INTERVAL_MS,
 };
+use soos_daemon::presence::PresenceError;
 
 fn assert_toml_rejected(toml: &str, expected_setting: &str) {
     match DaemonConfig::from_toml_str(toml) {
@@ -190,7 +191,7 @@ fn test_pau_presence_validate_names_the_key_and_is_called_by_daemon_validate() {
         ..PresenceConfig::default()
     };
     match bad_interval.validate() {
-        Err(DaemonError::Config(msg)) => assert!(msg.contains("scan_interval_ms"), "{msg}"),
+        Err(PresenceError::Config(msg)) => assert!(msg.contains("scan_interval_ms"), "{msg}"),
         other => panic!("expected a Config error naming scan_interval_ms, got {other:?}"),
     }
     let bad_grace = PresenceConfig {
@@ -198,7 +199,7 @@ fn test_pau_presence_validate_names_the_key_and_is_called_by_daemon_validate() {
         ..PresenceConfig::default()
     };
     match bad_grace.validate() {
-        Err(DaemonError::Config(msg)) => assert!(msg.contains("lock_grace_ms"), "{msg}"),
+        Err(PresenceError::Config(msg)) => assert!(msg.contains("lock_grace_ms"), "{msg}"),
         other => panic!("expected a Config error naming lock_grace_ms, got {other:?}"),
     }
     let config = DaemonConfig {

@@ -541,10 +541,11 @@ fn test_iwp_build_proceeds_with_an_owned_target_dir() {
 /// the plain consensus and the daemon keeps the instant-wake `warmup_frames` default.
 #[test]
 fn test_iwp_settle_is_presence_only() {
-    let presence = read_repo("crates/daemon/src/presence/mod.rs");
+    let presence = read_repo("crates/presence-core/src/lib.rs");
     assert!(
         presence.contains("pub const PRESENCE_WAKE_SETTLE_MS: u64 = 1000;"),
-        "presence/mod.rs must define PRESENCE_WAKE_SETTLE_MS = 1000 (single source)"
+        "the presence constants (crates/presence-core/src/lib.rs) must define \
+         PRESENCE_WAKE_SETTLE_MS = 1000 (single source)"
     );
     let worker = read_repo("crates/daemon/src/presence/worker.rs");
     assert!(

@@ -1,0 +1,29 @@
+[package]
+name = "soos-presence-core"
+description = "Tokio-free presence state of the soos root daemon: configuration, lock tracker, account guard, kill switch, display gate and lost-mode latch (GitHub #671)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Session records and session-ID validation of the logind snapshot types.
+soos-admission = { workspace = true }
+# `AttentionConfig` of the `[presence] attention*` keys (pure policy crate, no I/O).
+soos-policy = { workspace = true }
+# `flock` of the faillock tally and the realtime clock of the account guard.
+nix = { workspace = true, features = ["fs", "time"] }
+# `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` of the bounded account-file reads.
+libc = { workspace = true }
+# The shadow and tally buffers are zeroized on drop.
+zeroize = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+proptest = "1"
+
+[lints]
+workspace = true

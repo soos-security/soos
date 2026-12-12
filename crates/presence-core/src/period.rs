@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 
-use super::logind::SessionId;
+use crate::session_state::SessionId;
 
 /// Presentation-attack vetoes after which presence stops scanning the current lock period.
 pub const PRESENCE_MAX_SPOOF_VETOES_PER_LOCK: u32 = 5;
