@@ -1,6 +1,6 @@
 //! Contract tests of the proximity gate and the walk-away lock in `soos-daemon` (GitHub #683,
 //! with the daemon wiring left on #682; ADR 2026-12-12 "Proximity Gate and Walk-Away Lock";
-//! matrix PXY25–PXY29).
+//! matrix PXY25–PXY29; the calibrated pairing of #682: PXY38).
 //!
 //! Nothing here talks to the system bus: BlueZ is the steady-state [`PhoneDouble`], logind's
 //! lock action the counting [`LockerDouble`] (`AI/MOCK_STRATEGY.md` "Proximity Token Doubles"),
@@ -1018,4 +1018,95 @@ async fn test_pxy26_stalled_runner_closes_the_gate() {
     assert_eq!(gate.check(GatePath::Face), GateDecision::Allow);
     abort.abort();
     let _ = tokio::time::timeout(Duration::from_secs(5), supervisor).await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// PXY38: a phone paired by `soos-admin proximity pair` (v2 record, calibrated thresholds)
+// (GitHub #682, ADR 2026-12-12 "Proximity Pairing, Calibration and the Phone Contract")
+// ---------------------------------------------------------------------------------------------
+
+/// PXY38: `load_pairing_record` reads a calibrated v2 record (and a v1 record without
+/// thresholds); the store keeps it `0600` in a `0700` directory.
+#[test]
+fn test_pxy38_load_pairing_record_reads_the_calibration() {
+    use soos_daemon::proximity::gate::load_pairing_record;
+    use soos_proximity::{PairingRecord, RssiThresholds};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("proximity");
+    let store = PairingStore::new(&dir);
+    assert_eq!(load_pairing_record(&store), (PairingState::NotPaired, None));
+    let record = PairingRecord::new(phone(), Some(RssiThresholds::new(-78, -90).unwrap()));
+    store.save_record(&record).unwrap();
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode(&dir), 0o700);
+    assert_eq!(mode(&store.record_path()), 0o600);
+    let (state, loaded) = load_pairing_record(&store);
+    assert_eq!(state, PairingState::Paired);
+    assert_eq!(loaded, Some(record));
+    assert_eq!(store.load_record().unwrap(), Some(record));
+    assert_eq!(
+        store.load().unwrap(),
+        Some(phone()),
+        "the v1 reader sees the device"
+    );
+    let (_, legacy) = load_pairing(&store);
+    assert_eq!(legacy, Some(phone()));
+    store.save(&phone()).unwrap();
+    let (_, v1) = load_pairing_record(&store);
+    assert_eq!(v1.unwrap().thresholds(), None);
+}
+
+/// PXY38: a paired phone lying where it was calibrated (−70 dBm: below the default −65 dBm
+/// `Near` threshold, above the calibrated −78 dBm) reads `Near` through the monitor built from the
+/// record, and that gate lets face `Auth` (lock screen and `sudo`) through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_pxy38_paired_near_phone_allows_face() {
+    use soos_daemon::proximity::gate::load_pairing_record;
+    use soos_proximity::{calibrate, PairingRecord};
+    let temp = tempfile::tempdir().unwrap();
+    let store = PairingStore::new(temp.path().join("proximity"));
+    let thresholds = calibrate(&[-70; 10]).unwrap();
+    assert_eq!(thresholds.near_dbm(), -78);
+    store
+        .save_record(&PairingRecord::new(phone(), Some(thresholds)))
+        .unwrap();
+    let (pairing, record) = load_pairing_record(&store);
+    let record = record.unwrap();
+    let double = PhoneDouble::new(Phone::Seen(-70));
+    let monitor = ProximityMonitor::new(
+        double.clone(),
+        *record.device(),
+        record.proximity_config(),
+        DEADLINE,
+        0,
+    )
+    .unwrap();
+    let gate = ProximityGate::new(GateMode::FaceAndPresence, false, pairing);
+    let mut r = ProximityRunner::new(monitor, gate.clone(), None, LockerDouble::default());
+    drive(&mut r, 0, 3_000).await;
+    assert_eq!(gate.state(), ProximityState::Near);
+    assert_eq!(gate.check(GatePath::Face), GateDecision::Allow);
+    let h = dispatcher_with(Some(gate)).await;
+    for (i, service) in ["swaylock", "sudo"].iter().enumerate() {
+        let resp = auth(&h.sock, service, i as u8 + 1).await;
+        assert_eq!(resp.verdict, Verdict::Allow, "{service}");
+    }
+    // The same reading with the default thresholds would not be Near: calibration matters.
+    let default_monitor = ProximityMonitor::new(
+        double,
+        *record.device(),
+        ProximityConfig::default(),
+        DEADLINE,
+        0,
+    )
+    .unwrap();
+    let default_gate = ProximityGate::new(GateMode::FaceAndPresence, false, pairing);
+    let mut d = ProximityRunner::new(
+        default_monitor,
+        default_gate.clone(),
+        None,
+        LockerDouble::default(),
+    );
+    drive(&mut d, 0, 3_000).await;
+    assert_ne!(default_gate.state(), ProximityState::Near);
 }

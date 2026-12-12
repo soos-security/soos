@@ -27,7 +27,7 @@ use soos_daemon::presence::logind::ZbusLogind;
 use soos_daemon::presence::switch::PresenceSwitch;
 use soos_daemon::presence::worker::PresenceWorker;
 use soos_daemon::presence::{DEFAULT_DRM_SYSFS_DIR, DEFAULT_KILL_SWITCH_DIR};
-use soos_daemon::proximity::gate::load_pairing;
+use soos_daemon::proximity::gate::load_pairing_record;
 use soos_daemon::proximity::{
     remove_status, supervise_runner, write_status, PairingStore, ProximityGate, ProximityMonitor,
     ProximityRunner, ZbusBluez, BLUEZ_CALL_TIMEOUT_MS,
@@ -210,7 +210,7 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
     // shared by the PAM path, the presence worker and the runner started after READY=1.
     let proximity_settings = config.proximity;
     let (proximity_gate, proximity_phone) = if proximity_settings.enabled() {
-        let (pairing, phone) = load_pairing(&PairingStore::system());
+        let (pairing, phone) = load_pairing_record(&PairingStore::system());
         let gate = ProximityGate::new(
             proximity_settings.gate,
             proximity_settings.walk_away_lock,
@@ -315,10 +315,11 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
     // phone; BlueZ and logind are reached lazily, every call under its deadline.
     let runtime_dir = config.socket.socket_dir.clone();
     let proximity_runner = match (proximity_gate.clone(), proximity_phone) {
+        // The thresholds calibrated at pairing (GitHub #682); the defaults for a v1 record.
         (Some(gate), Some(phone)) => match ProximityMonitor::new(
             ZbusBluez::new(),
-            phone,
-            soos_proximity::ProximityConfig::default(),
+            *phone.device(),
+            phone.proximity_config(),
             Duration::from_millis(BLUEZ_CALL_TIMEOUT_MS),
             0,
         ) {
@@ -345,7 +346,7 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
                 Some((stop, task, runner_abort))
             }
             Err(err) => {
-                error!(error = %err, "Proximity runner not started: invalid built-in thresholds");
+                error!(error = %err, "Proximity runner not started: invalid thresholds");
                 None
             }
         },

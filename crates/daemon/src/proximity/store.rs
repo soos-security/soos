@@ -9,14 +9,18 @@
 //! - A save writes a temporary file with `create_new` and mode `0600`, `sync_all`s it, renames it
 //!   over the record and syncs the directory: a crash leaves the old record or the new one,
 //!   never a mix, and a failed save leaves no temporary file behind.
-//! - The record holds the device identity and its public key only, never a secret.
+//! - The record holds the device identity, its public key and, since v2, the thresholds
+//!   calibrated by `soos-admin proximity pair` (GitHub #682); never a secret.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use soos_proximity::{decode_record, encode_record, PairedDevice, RecordError, MAX_RECORD_LEN};
+use soos_proximity::{
+    decode_pairing_record, encode_pairing_record, PairedDevice, PairingRecord, RecordError,
+    MAX_RECORD_LEN,
+};
 
 /// Production directory of the store.
 pub const PROXIMITY_DIR: &str = "/var/lib/soos/proximity";
@@ -99,6 +103,16 @@ impl PairingStore {
     /// Any entry that is a symlink, has another owner, a too open mode, the wrong type, an
     /// oversized or invalid content, or an I/O failure.
     pub fn load(&self) -> Result<Option<PairedDevice>, StoreError> {
+        self.load_record()
+            .map(|record| record.map(|record| *record.device()))
+    }
+
+    /// The pairing record (device and calibrated thresholds); `Ok(None)` when the directory or
+    /// the record does not exist.
+    ///
+    /// # Errors
+    /// The same refusals as [`Self::load`].
+    pub fn load_record(&self) -> Result<Option<PairingRecord>, StoreError> {
         if !self.check_dir()? {
             return Ok(None);
         }
@@ -125,7 +139,9 @@ impl PairingStore {
         if bytes.len() > MAX_RECORD_LEN {
             return Err(StoreError::TooLarge);
         }
-        decode_record(&bytes).map(Some).map_err(StoreError::Record)
+        decode_pairing_record(&bytes)
+            .map(Some)
+            .map_err(StoreError::Record)
     }
 
     /// Writes the record atomically, creating the directory `0700` when it is missing.
@@ -133,6 +149,14 @@ impl PairingStore {
     /// # Errors
     /// A symlinked, foreign or too open directory, or an I/O failure; nothing is left behind.
     pub fn save(&self, device: &PairedDevice) -> Result<(), StoreError> {
+        self.save_record(&PairingRecord::new(*device, None))
+    }
+
+    /// Writes a pairing record (v2 with thresholds, v1 without) atomically, as [`Self::save`].
+    ///
+    /// # Errors
+    /// The same refusals as [`Self::save`]; nothing is left behind.
+    pub fn save_record(&self, record: &PairingRecord) -> Result<(), StoreError> {
         if !self.check_dir()? {
             DirBuilder::new()
                 .mode(PROXIMITY_DIR_MODE)
@@ -150,7 +174,7 @@ impl PairingStore {
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        let result = write_synced(&temp, encode_record(device).as_bytes())
+        let result = write_synced(&temp, encode_pairing_record(record).as_bytes())
             .and_then(|()| fs::rename(&temp, self.record_path()).map_err(StoreError::from))
             .and_then(|()| File::open(&self.dir)?.sync_all().map_err(StoreError::from));
         if result.is_err() {
