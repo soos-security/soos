@@ -1,117 +1,80 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `chore/extract-companion-state`
-- **Base (merge-base)**: `c7271b58` (re-review after the rebase onto #781)
-- **Reviewed-Diff-Fingerprint**: `b951426cac7b6a2ac76d0b97098c1eb894bca5817ff22dfb462890c626f87f5c`
-- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`, `AI/ARCHITECTURE.md`,
-  `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/379_extract_companion_state.md`, `Cargo.lock`,
-  `Cargo.toml`, `Docs/COMPANION_STATE_CRATE.md`, `Docs/README.md`, `Docs/REMOTE_COMPANION.md`,
-  `crates/companion-state/Cargo.toml`, `crates/companion-state/src/lib.rs`, `crates/companion-state/src/state_file.rs`,
-  `crates/remote/Cargo.toml`, `crates/remote/src/alerts.rs`, `crates/remote/src/credentials.rs`,
-  `crates/remote/src/enroll.rs`, `crates/remote/src/journal.rs`, `crates/remote/src/offline.rs`,
-  `crates/remote/src/passkey_watch.rs`, `crates/remote/src/push.rs`, `crates/remote/src/server.rs`,
-  `crates/remote/src/sessions_revoke.rs`, `tests/invariants/src/crate_split_contract.rs`, `tests/invariants/src/lib.rs`,
-  `tests/invariants/src/remote_battery_contract.rs`, `tests/invariants/src/remote_companion_contract.rs`
+- **Target Branch**: `chore/extract-presence-core`
+- **Base (merge-base)**: `0e8073d6` (re-review after the rebase onto #781 and #783 `soos-companion-state`, and the
+  fix `33f1edd2` of the previous MAJOR finding)
+- **Reviewed-Diff-Fingerprint**: `00000fb4251ce2a248040cf3e81502b5ac404c2f08a3e2ddfb53099bd28fa317`
+- **Audited Files**: the same 54 files as the previous reviews of this branch (presence-core crate, daemon presence
+  re-exports, error mapping, moved suites, invariants, records). This review focuses on the rebase hand resolutions in
+  `tests/invariants/src/crate_split_contract.rs`, `tests/invariants/src/lib.rs`, `AI/DECISIONS.md`,
+  `AI/VERIFICATION_MATRIX.md` and `AI/walkthroughs/380_extract_presence_core.md`, and on commit `33f1edd2`.
 
 ## 1. Executive Summary
 
-PR 8 of the GitHub #671 split moves the owner-checked state-file primitives of `soos-remote` (`read_owned_file`,
-`read_owned_file_with_capacity`, `check_parent_dir`, `write_atomic`, `try_lock_file`, `StoreLock`, `FileStamp`) and
-the `UnixClock` / `BoxFuture` aliases into the new leaf crate `soos-companion-state` (`nix` + `thiserror` only). A
-line-by-line comparison of the removed `credentials.rs` block and the new `state_file.rs` shows identical bodies: same
-open flags (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` on reads, `O_NOFOLLOW | O_CLOEXEC` + `create_new` + `0600` on the
-temp file, `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK` + `0600` on the lock file), same owner/mode masks (`0o077` file,
-`0o022` directory), same `bound` / `bound + 1` take, same `ELOOP -> Insecure` mapping, same `EWOULDBLOCK -> Ok(None)`,
-same temp-file cleanup and best-effort directory fsync. The only changes are the error type (`StoreError` ->
-`StateFileError {Io, Insecure, TooLarge}` with an exhaustive one-to-one `From` back) and the generic CSPRNG closure of
-`write_atomic`. No security-relevant behaviour changed. Re-review after the rebase onto `origin/main` with #781 (fixed-length Web Push bodies): the `push.rs` hunks (imports and `from_store_error` taking `impl Into<StoreError>`) are identical to the pre-rebase diff and do not touch the #781 padding code; no remaining caller imports a moved primitive from `crate::credentials`; the forbid-unsafe list has 27 entries, matching the project facts; matrix IDs and walkthrough 379 are unique; exactly one ADR entry remains (`d0a45dc1` dropped the stale copy left by the rebase) and both records name the branch `chore/extract-companion-state` (the two MINOR findings of the first review, fixed in `e834cae1`).
+The production move is unchanged from the first review: the modules are verbatim, the constants are identical, there
+is no `unsafe` (`#![forbid(unsafe_code)]`, safe `nix::time::clock_gettime`), and `PresenceError` maps to the same
+`DaemonError` variants and messages, so every fail-closed path (clock failure -> `Undeterminable`, config error ->
+`DaemonError::Config`) is preserved. The three MINOR findings of the first review are fixed. The MAJOR finding of the
+second review (`EXTRACTED` typed `[Extracted; 6]` with seven entries) is fixed by `33f1edd2`, a one-line length change.
+No other fixed-size array in the touched files has a length mismatch. The reviewer did not build (a build runs under a
+lock); the developer's queued clippy and test build of presence-core, daemon and invariants is the compile evidence.
+Verdict: APPROVED.
 
-## 2. Test Changes (mechanical listing from step 3, with justification per change)
+## 2. Test Changes (mechanical listing, with justification per change)
 
-- Test files touched: `tests/invariants/src/crate_split_contract.rs`, `tests/invariants/src/lib.rs`,
-  `tests/invariants/src/remote_battery_contract.rs`, `tests/invariants/src/remote_companion_contract.rs`.
-- Removed/changed assertion lines (`^-...assert`): one hit only, the SPL8 row of `AI/VERIFICATION_MATRIX.md` (a
-  documentation line that contains the word "assert"; its replacement extends the PR list). No test assertion removed.
-- New escape hatches (`#[ignore]`, `should_panic`, tolerance): none.
-- Inline test modules touched: `tests/invariants/src/lib.rs` `mod tests` gains one list entry.
-- Per change:
-  - `lib.rs` `test_business_crates_forbid_unsafe_code`: `companion-state` added to the list (strengthening).
-  - `remote_battery_contract.rs` RBS-S6: `soos-companion-state` added to the exact `[dependencies]` key set of
-    `crates/remote`. Planned Contract Migration (spec rule 6, ADR item (5)); the set stays exact, `nix` and
-    `thiserror` remain required, nothing else is admitted. Justified.
-  - `remote_companion_contract.rs` RMC-S4: `soos-companion-state` admitted as a soos dependency of `crates/remote`
-    and `crates/companion-state/Cargo.toml` added to the extracted manifests held to the forbidden list
-    (strengthening); `REMOTE_FAMILY_SRC_DIRS` gains `crates/companion-state/src`, so every family scan also covers
-    the new crate (strengthening). Justified by the spec section 4 graph.
-  - `crate_split_contract.rs`: `EXTRACTED` and `REMOTE_SOOS_DEPS` extended; the SPL4 fixture plants a forbidden
-    pattern in `crates/companion-state/src` and the expected `caught` list gains it; new SPL13 tests. All additive.
+- The two moved suites are renames with only `use` lines and the Q4 clock-seam type (`DaemonError` -> `PresenceError`)
+  changed; no test body, assertion or count changed.
+- `presence_config_tests`: two `PresenceConfig::validate` matches move to `PresenceError::Config` with the same
+  message check; the `DaemonConfig::validate` assertion is unchanged. Other daemon suites change only clock-seam
+  signatures; the admin-cli and gui suites re-point a file path and assert the same string.
+- The re-pointed invariants (PAU, PDC, PFU, PTV3, IWP, PFP1, SRP1, PCAL13) assert the same text on the new file; the
+  presence scans read a superset of files; SPL4 is tightened; SPL16 gains planted positive and negative cases; the
+  daemon allow-list goes 20 -> 19 because `presence_account_tests` moved; SPL17 is added.
+- Rebase resolutions: `business_crates` keeps `companion-state` (25 -> 26) and adds `presence-core` (26 -> 27);
+  `EXTRACTED` keeps main's `companion-state` entry and adds `presence-core`, now typed `[Extracted; 7]`;
+  `PRESENCE_CORE_MODULES` and `PRESENCE_CORE_MOVED_SUITES` are intact; the SPL13 companion-state checks are not
+  touched (only the section comment gains the PR 10 clause). No `#[ignore]`, tolerance or escape hatch is added, and
+  no assertion is removed or relaxed.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Error mapping: every former `?`/`map_err` path in `credentials.rs` now goes through `From<StateFileError>`; the
-  `From` match is exhaustive without a wildcard, so a new variant cannot silently map to `Io`. `offline.rs` and
-  `push.rs` `from_store_error` now take `impl Into<StoreError>` and still match on `StoreError`; both `StoreError`
-  and `StateFileError` inputs give the same `Refused`/`Malformed`/`Locked`/`Io` result as before. `enroll.rs` drops
-  the `StoreError::Malformed` arm, which `read_owned_file` never produced; `TooLarge` still maps to
-  `EnrollError::Malformed`, `Insecure` to `Insecure`, the rest to `Io`. `passkey_watch.rs`, `alerts.rs` and
-  `sessions_revoke.rs` discard the error type (`Err(_)`, `map_err(|_| ...)`, `let _ =`). PASS.
-- `write_atomic<R: Deref>` with `R::Target: Fn(&mut [u8]) -> Result<(), E>`: every caller passes `&RandomSource`
-  (`Arc<dyn Fn...>`) or `&system_random()`; the random fill is the first statement, so a failing source returns `Io`
-  before any path is created (scenario "random fails -> temp file left" not reachable). PASS.
-- Public paths kept by re-export (`credentials::{FileStamp, StoreLock}`, `server::UnixClock`, `journal::BoxFuture`);
-  `StoreError` keeps all variants and messages (enum body not in the diff). PASS.
-- Spec contradiction (section 4 graph `nix, thiserror` vs PR list "depends on 1") resolved in favour of the graph and
-  recorded in ADR item (4); SPL2 stays exact with `soos_deps: &[]`. PASS.
+- Tried: rebase damage in `EXTRACTED` -> seven well-formed entries (web-crypto, preview-jpeg, companion-http,
+  power-supply, admission, companion-state, presence-core) under `[Extracted; 7]`. PASS.
+- Tried: other array-length mismatches left by the rebase -> scanned every `const X: [T; N] = [...]` in the touched
+  invariant and crate files; `DAEMON_SEPARATE_TEST_BINARIES` (19), `DAEMON_FAMILY_SRC_DIRS` (3),
+  `PRESENCE_FAMILY_SRC_DIRS` (2), `BINARY_CRATES` (5) and the presence-core arrays match. PASS.
+- Tried: a lost PR 8 fact in the merged SPL rows -> every backticked fragment of each old SPL1-SPL10, SPL16 and SPL17
+  row is present in the new row; no row is dropped; no matrix ID is duplicated. PASS.
+- Tried: duplicate ADR -> exactly one "Extraction of `soos-presence-core`" entry, with the correct branch name. PASS.
+- Tried: constant drift -> the `lib.rs` constants equal the old `presence/mod.rs` set; `PRESENCE_MIN_FACE_RATIO_OFF`
+  (0.0) is pinned to `soos_vision::MIN_FACE_RATIO_OFF` at compile time; the `min_face_ratio` default (0.10) is
+  untouched. PASS.
 
 ### PAM Concurrency & Deadlines
-- No `crates/pam` change; the new crate has no Tokio and no threads. N/A, PASS.
+- `crates/pam` untouched. PASS.
 
 ### Panic Safety & Fail-Closed
-- New production code has no `unwrap`/`expect`/indexing; `u64::try_from(bound).unwrap_or(u64::MAX)` is the moved
-  code. Symlinked file or lock file -> `Insecure`; wrong owner or group/world bits -> `Insecure`; oversize ->
-  `TooLarge`; every store still refuses on these. No path turns an error into success. PASS.
+- A clock failure in the account guard stays `AccountRefusal::Undeterminable`; the `From<PresenceError>` mapping keeps
+  each variant and message; `clock.rs` is the former body verbatim. PASS.
 
 ### Test Integrity & Anti-Weakening
-- See section 2: no assertion removed or relaxed; the two allow-list additions are planned migrations that keep the
-  sets exact. SPL13 strength: it pins the exported name set from both the crate root and all sources, forbids
-  `pub mod` and glob re-exports, forbids `tracing`/`tokio`/`zbus`/`soos_remote`/`soos_web_crypto`/`std::process`/
-  `create_dir`, pins `[dependencies]` to exactly `nix` + `thiserror` with no features/dev/build tables, forbids
-  re-definition of every moved item anywhere in the remote family, pins the three re-exports and the three mapping
-  arms, and that only `soos-remote` depends on the crate. Tried: adding a `pub fn extra` (caught by the name-set
-  equality), a `pub mod` (caught), re-defining `write_atomic` in `crates/remote` (caught), a mapping arm
-  `TooLarge => Self::Io` (caught: the expected arm string is missing). The parser has its own unit check. Behaviour of
-  the primitives stays covered by the unchanged store suites (`offline_tests` asserts no `.tmp-` residue,
-  `credentials_tests`, `push_tests`, `enroll_tests`). PASS.
+- See section 2. PASS.
 
 ### Memory, Bounds & Secrets
-- `read_owned_file_with_capacity` keeps the caller-supplied capacity (`push.rs` still passes `MAX_PUSH_STORE_BYTES + 1`
-  so the secret buffer never reallocates) and the `take(limit + 1)` bound. No logging in the crate. No `unsafe`;
-  `#![forbid(unsafe_code)]` present and registered. PASS.
+- No `unsafe`; zeroizing buffers and read bounds moved unchanged; the crate logs nothing. PASS.
 
 ### Supply Chain & Automation
-- The new member uses workspace `nix`/`thiserror`, `publish.workspace = true` (private-crate exemption of
-  `deny.toml`), `[lints] workspace = true`; `Cargo.lock` adds only the internal package entry. No scripts or workflows
-  changed. PASS.
+- No new external dependency; `scripts/setup.sh` changes comments only. PASS.
 
 ### English-Only Policy
-- All code, comments and documents are in English. PASS.
-
-### Registration Completeness (AGENTS.md crate rules)
-- Workspace member and `[workspace.dependencies]` entry, `Docs/COMPANION_STATE_CRATE.md` and its `Docs/README.md`
-  index entry, `AGENTS.md` and `AI/ARCHITECTURE.md` trees, forbid-unsafe list (invariant, ARCHITECTURE list, project
-  facts), exactly one new ADR, SPL13 row moved to Verified with unique IDs, walkthrough 379 unique. SPL10 timings are
-  agent-box figures only (stated in the walkthrough). PASS (branch name now `chore/extract-companion-state` in both records, one ADR entry).
+- PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[RESOLVED]** `AI/DECISIONS.md`, `AI/walkthroughs/379_extract_companion_state.md:5` — the wrong branch name
-  `chore/extract-companion-state-slice` of the first review is corrected (`e834cae1`), and the stale ADR copy left by
-  the rebase is removed (`d0a45dc1`).
-- **[SUGGESTION]** `tests/invariants/src/crate_split_contract.rs` `public_names` — matches only `pub ` followed by a
-  space; a `pub` split across lines or a `#[macro_export] macro_rules!` would escape the allow-list. Rustfmt never
-  emits the former; consider also rejecting `macro_export` in the crate.
+- **[SUGGESTION]** Track the move of `switch` and `lost_mode` (with `presence_display_tests`) as an explicit #671
+  sub-item so the SPL17 deferral is not lost.
 
 ## 5. Final Verdict
 
