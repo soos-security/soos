@@ -1136,6 +1136,26 @@ fn test_ciw4_ci_test_phase_runs_pinned_nextest_without_losing_a_test() {
         install_step.lines().any(is_exact_nextest_tool),
         "cargo-nextest is pinned to an exact X.Y.Z version:\n{install_step}"
     );
+    // Every install-action step of ci.yml (cargo-nextest and cargo-deny) refuses the
+    // cargo-binstall fallback, so a version missing from the pinned manifest fails instead of
+    // being fetched unverified with the workflow token.
+    let ci_lines: Vec<&str> = ci.lines().collect();
+    let installers: Vec<String> = ci_lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| !is_comment(l) && l.contains("taiki-e/install-action@"))
+        .map(|(i, _)| step_of(&ci_lines, i))
+        .collect();
+    assert!(
+        installers.len() >= 2,
+        "the nextest and cargo-deny install steps"
+    );
+    for step in &installers {
+        assert!(
+            step.lines().any(|l| l.trim() == "fallback: none"),
+            "install-action step without `fallback: none`:\n{step}"
+        );
+    }
     for forbidden in [
         "curl ",
         "wget ",

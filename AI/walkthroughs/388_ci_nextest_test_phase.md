@@ -29,8 +29,12 @@ reference command").
     comment is `text` or `toml`), so the step only keeps a future doctest running.
   - The single-threaded latency step is unchanged, so BP4 still derives the serial group from it.
   - The header line of the job list states the new runner.
-- `.config/nextest.toml`: only the header comment changes. CI now reads the file, and it must
-  never gain a retry or a default filter.
+- `.config/nextest.toml`: the header comment changes (CI now reads the file, and it must never
+  gain a retry or a default filter), and so does the filter of the denial-timing override, which
+  now selects the suite inside the consolidated `tests/it` binary (see Contracts).
+- Both `taiki-e/install-action` steps (cargo-nextest and the existing cargo-deny one) set
+  `fallback: none`: a version missing from the pinned manifest fails the step instead of falling
+  back to cargo-binstall with the workflow token.
 - `AGENTS.md`, `Docs/DEVELOPMENT_WORKFLOW.md`, `Docs/CI_CD_AND_SECURITY.md`: CI runs the test
   phase with nextest and the doctests with `cargo test --doc`; the local gate (`save.sh`) keeps
   `cargo test`.
@@ -42,7 +46,8 @@ reference command").
 New, in `tests/invariants/src/ci_wall_time_contract.rs` (matrix CIW4):
 
 - `test_ciw4_ci_test_phase_runs_pinned_nextest_without_losing_a_test`: the pinned installer
-  with an exact `X.Y.Z` tool version and no unverified download in the job; the order ORT
+  with an exact `X.Y.Z` tool version, `fallback: none` on every install-action step of `ci.yml`
+  (cargo-deny included), and no unverified download in the job; the order ORT
   restore, build step, install, nextest run, doctests, latency lines; the exact run line, once;
   the serial `cargo test` run step gone; both latency lines unchanged; `test` still a
   `CI Success` dependency; no `retries` or `default-filter` in `.config/nextest.toml`; the
@@ -72,10 +77,12 @@ writer, no token); BL2 and BP6 keep their `AGENTS.md` and `Docs/DEVELOPMENT_WORK
 
 ## Risks
 
-- **Process per test**: nextest runs every test in its own process, so a test that relies on
-  state shared with another test of the same binary would pass in CI but fail under `cargo test`.
-  The local gate keeps `cargo test`, so such a test fails locally, not silently. nextest has been
-  the developer loop since GitHub #669.
+- **Process per test**: nextest runs every test in its own process. A test that relies on state
+  another test of the same binary left behind passes under `cargo test` and fails under nextest,
+  so CI catches it. The reverse case is a test disturbed by another test's process-global state
+  (an environment variable, the current directory, a panic hook, a global logger): it passes in
+  CI, where it runs alone, and fails under the local `cargo test` gate, so it still fails
+  locally, not silently. nextest has been the developer loop since GitHub #669.
 - **More load**: binaries now run beside each other. A timing-sensitive suite that turns flaky
   gets a serial-group override in `.config/nextest.toml`, never a weakened assertion and never a
   retry.

@@ -269,11 +269,13 @@ jobs:
       # cargo-nextest runs every test of the same selection in its own process across all
       # cores (GitHub #789, ADR 2026-12-12 "CI Wall Time" item (4)); it reuses the binaries built
       # above. The action's manifest pins the SHA-256 of the release archive and the action
-      # verifies it. `.config/nextest.toml` keeps the wall-clock suites alone on the machine.
+      # verifies it; `fallback: none` makes a version missing from that manifest fail instead of
+      # falling back to cargo-binstall. `.config/nextest.toml` keeps the wall-clock suites alone.
       - name: Install cargo-nextest (pinned, checksum-verified)
         uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-nextest@0.9.151
+          fallback: none
 
       - name: Run the tests (cargo-nextest)
         run: cargo nextest run --locked --workspace --all-targets --all-features
@@ -307,6 +309,7 @@ jobs:
         uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-deny@0.20.2
+          fallback: none
 
       - name: cargo deny check
         run: cargo deny --locked check
