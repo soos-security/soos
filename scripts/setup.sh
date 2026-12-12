@@ -163,17 +163,13 @@ readonly MAX_CARRIED_POLL_MS=10000
 # 2026-10-23; spec AI/architect_spec_one_command_setup.md section 6).
 readonly REMOTE_BACKUP_PREFIX="remote.toml.bak-"
 readonly MAX_BACKUP_SUFFIX=9
-# The [android] table setup keeps last in remote.toml: the application id of android/app
-# (applicationId) and soos-remote's MAX_ANDROID_CERT_FINGERPRINTS.
-readonly ANDROID_PACKAGE="org.soos.remote"
-readonly MAX_ANDROID_CERT_FINGERPRINTS=2
 # Key names (never values) reported from a user file are capped.
 readonly MAX_REPORTED_KEYS=32
 # Every external command setup.sh runs, with the scope in which preflight checks it (spec
 # section 5.2): base (every run, before any change), family:<f> (the detected package family),
 # escalate (sudo or doas, checked with the escalation), root-start (started as root), toolchain
-# (after scripts/install_rustup.sh), companion and android (package groups, after the package
-# step; a missing companion tool only keeps the Tailscale steps printed), optional (never
+# (after scripts/install_rustup.sh), companion (package group, after the package step; a
+# missing companion tool only keeps the Tailscale steps printed), optional (never
 # checked: every call site is guarded by command -v). Invariant SDP3 fails on any external
 # command without an entry; package names stay in scripts/check_build_deps.sh.
 declare -rA REQUIRED_TOOLS=(
@@ -185,7 +181,7 @@ declare -rA REQUIRED_TOOLS=(
     [pacman]=family:arch [apt-get]=family:debian [dpkg-query]=family:debian
     [dnf]=family:fedora [rpm]=family:fedora
     [sudo]=escalate [doas]=escalate [runuser]=root-start [cargo]=toolchain
-    [jq]=companion [dig]=companion [curl]=companion [java]=android [unzip]=android
+    [jq]=companion [dig]=companion [curl]=companion
     [timeout]=optional [loginctl]=optional [gnome-extensions]=optional
     [gpasswd]=optional [deluser]=optional
 )
@@ -307,8 +303,8 @@ offline_alerts to false in remote.toml. A feature already turned off in a
 setup-managed remote.toml stays off unless its option says on. A remote.toml that
 setup did not write is saved as remote.toml.bak-<UTC> (mode 0600, never through a
 link) and replaced by setup's own when the login and node name are known (options,
-else the file itself; its explicit false values and a valid trailing [android] table
-are kept); without them it is left as it is:
+else the file itself; its explicit false values are kept, its tables, the Android
+app override included, are not); without them it is left as it is:
   --no-remote              Do not set up the phone companion
   --tailscale-login <LOGIN>
                            Your Tailscale login (allowed_logins); asked
@@ -1705,17 +1701,14 @@ CONFIG_ACTION=""
 CONFIG_FINGERPRINT=""
 FILE_LOGIN=""
 FILE_RP_ID=""
-# The [android] fingerprints of a managed file, or of a user file whose trailing table passes
-# the strict grammar (spec section 6.3); rendered last by render_remote_config.
-FILE_ANDROID_FPS=()
 # A remote.toml setup did not write (spec section 6): its size bound, the names of the boolean
-# keys it sets, of those whose value is not recognized (kept off), of the keys and tables setup
-# does not carry over, and whether an [android] table was dropped. Names only, never values.
+# keys it sets, of those whose value is not recognized (kept off), and of the keys and tables
+# setup does not carry over (an [android] override included: setup never renders a table,
+# ADR 2026-12-11, GitHub #735). Names only, never values.
 CONFIG_OVERSIZE=false
 declare -A USER_BOOL_PRESENT=()
 USER_UNRECOGNIZED=()
 USER_DROPPED_KEYS=()
-USER_ANDROID_DROPPED=false
 # Whether the reader met a construct it cannot model (every feature is then kept off).
 USER_UNMODELED=false
 USER_BACKUP=""
@@ -1762,38 +1755,6 @@ render_remote_config() {
             printf '%s = %s\n' "${key}" "${FILE_CARRIED[${key}]}"
         fi
     done
-    # TOML: a key after a table header belongs to the table, so [android] is always last.
-    if [[ ${#FILE_ANDROID_FPS[@]} -gt 0 ]]; then
-        local fp list=""
-        for fp in "${FILE_ANDROID_FPS[@]}"; do
-            list+="${list:+, }\"${fp}\""
-        done
-        printf '\n[android]\npackage = "%s"\nsha256_cert_fingerprints = [%s]\n' "${ANDROID_PACKAGE}" "${list}"
-    fi
-}
-
-# Parses the value of `sha256_cert_fingerprints = [...]` (exact rendered spelling): 1 to
-# MAX_ANDROID_CERT_FINGERPRINTS distinct upper-case colon digests, ", " separated, into
-# PARSED_FPS. Fails on anything else.
-PARSED_FPS=()
-parse_android_fps() {
-    local line="$1" rest fp seen
-    local re_line='^sha256_cert_fingerprints = \[(.*)\]$'
-    local re_item='^"([0-9A-F]{2}(:[0-9A-F]{2}){31})"(, (.+))?$'
-    PARSED_FPS=()
-    [[ "${line}" =~ ${re_line} ]] || return 1
-    rest="${BASH_REMATCH[1]}"
-    while [[ -n "${rest}" ]]; do
-        [[ "${rest}" =~ ${re_item} ]] || return 1
-        fp="${BASH_REMATCH[1]}"
-        rest="${BASH_REMATCH[4]}"
-        for seen in "${PARSED_FPS[@]}"; do
-            [[ "${seen}" != "${fp}" ]] || return 1
-        done
-        PARSED_FPS+=("${fp}")
-        (( ${#PARSED_FPS[@]} <= MAX_ANDROID_CERT_FINGERPRINTS )) || return 1
-    done
-    [[ ${#PARSED_FPS[@]} -ge 1 ]]
 }
 
 # A key or table name of a user file reduced to [A-Za-z0-9_.-] (reported, never a value).
@@ -1998,29 +1959,25 @@ carried_value() {
 # key named by any other top-level line that is not parsed, such as a line inside a multi-line
 # string or array; a top-level construct TOML refuses, or a string or array still open at the
 # end, turns every feature key off and sets USER_UNMODELED), FILE_CARRIED and CARRY_REFUSED
-# (ALL_CARRIED_KEYS), USER_BOOL_PRESENT, USER_UNRECOGNIZED (each key once), USER_DROPPED_KEYS, and
-# FILE_ANDROID_FPS when the file ends with an [android] table of the strict grammar
-# (USER_ANDROID_DROPPED otherwise). Keys below a real table header are ignored.
+# (ALL_CARRIED_KEYS), USER_BOOL_PRESENT, USER_UNRECOGNIZED (each key once) and USER_DROPPED_KEYS
+# (every table, [android] included, is named there). Keys below a real table header are ignored.
 parse_user_remote_config() {
-    local line norm key value inner carried top=true android=0 strict=true name
+    local line norm key value inner carried top=true name
     local re_key="^[[:space:]]*(\"([A-Za-z0-9_-]+)\"|'([A-Za-z0-9_-]+)'|([A-Za-z0-9_-]+))[[:space:]]*=(.*)$"
     local re_login='^[[:space:]]*\[[[:space:]]*"([^"]*)"[[:space:]]*\][[:space:]]*(#.*)?$'
     local re_rp='^[[:space:]]*"([^"]*)"[[:space:]]*(#.*)?$'
     local re_bool='^[[:space:]]*(true|false)[[:space:]]*(#.*)?$'
-    local re_android='^[[:space:]]*\[[[:space:]]*android[[:space:]]*\]'
     local -A dropped=()
     local -A unrecognized=()
     local -A carried_seen=()
     FILE_LOGIN=""
     FILE_RP_ID=""
     FILE_BOOL=()
-    FILE_ANDROID_FPS=()
     FILE_CARRIED=()
     CARRY_REFUSED=false
     USER_BOOL_PRESENT=()
     USER_UNRECOGNIZED=()
     USER_DROPPED_KEYS=()
-    USER_ANDROID_DROPPED=false
     USER_UNMODELED=false
     LEX_ML=""
     LEX_DEPTH=0
@@ -2044,35 +2001,17 @@ parse_user_remote_config() {
             toml_scan_line "${line}"
             continue
         fi
-        # Table lines are compared without a trailing comment and surrounding blanks (the
-        # documented [android] example carries one); no value contains `#`.
-        norm="${line%%[[:space:]]#*}"
-        norm="${norm#"${norm%%[![:space:]]*}"}"
-        norm="${norm%"${norm##*[![:space:]]}"}"
+        # A table header is reported by its name without a trailing comment and blanks; every
+        # line below it belongs to a table and is not carried over.
         if [[ "${line}" =~ ^[[:space:]]*\[ ]]; then
-            if [[ "${top}" == true && "${norm}" == "[android]" ]]; then
-                android=1
-            else
-                strict=false
-            fi
+            norm="${line%%[[:space:]]#*}"
             top=false
-            [[ "${line}" =~ ${re_android} ]] && USER_ANDROID_DROPPED=true
-            name="$(report_name "${norm}")"
-            if [[ "${name}" != android ]]; then
-                name="[${name}]"
-                dropped[${name}]=1
-            fi
+            name="[$(report_name "${norm}")]"
+            dropped[${name}]=1
             continue
         fi
         [[ "${line}" =~ ^[[:space:]]*(#.*)?$ ]] && continue
-        if [[ "${top}" != true ]]; then
-            case "${android}" in
-                1) [[ "${norm}" == "package = \"${ANDROID_PACKAGE}\"" ]] && android=2 || strict=false ;;
-                2) parse_android_fps "${norm}" && android=3 || strict=false ;;
-                *) strict=false ;;
-            esac
-            continue
-        fi
+        [[ "${top}" == true ]] || continue
         # Every top-level line is scanned whole (key, value and comment), so a string, array or
         # inline table it opens is tracked whatever the key looks like (dotted keys included).
         toml_scan_line "${line}"
@@ -2155,13 +2094,6 @@ parse_user_remote_config() {
     for key in "${ALL_CARRIED_KEYS[@]}"; do
         [[ -n "${FILE_CARRIED[${key}]:-}" ]] && unset 'dropped[${key}]'
     done
-    if [[ "${android}" == 3 && "${strict}" == true ]]; then
-        FILE_ANDROID_FPS=("${PARSED_FPS[@]}")
-        USER_ANDROID_DROPPED=false
-    elif [[ "${USER_ANDROID_DROPPED}" == true ]]; then
-        name="[android]"
-        dropped[${name}]=1
-    fi
     local -a names=()
     mapfile -t names < <(printf '%s\n' "${!dropped[@]}" | sort)
     for name in "${names[@]}"; do
@@ -2234,14 +2166,13 @@ daemon_preview_hint() {
 # Classifies remote.toml: absent, template (the untouched install_remote.sh template),
 # managed (setup's marker and strict grammar; FILE_LOGIN, FILE_RP_ID, FILE_BOOL) or user.
 classify_remote_config() {
-    local line key value inner carried size n=0 managed=true template=true empty_logins=0 android=0
+    local line key value inner carried size n=0 managed=true template=true empty_logins=0
     local -A seen=()
     CONFIG_STATE="absent"
     CONFIG_OVERSIZE=false
     FILE_LOGIN=""
     FILE_RP_ID=""
     FILE_BOOL=()
-    FILE_ANDROID_FPS=()
     FILE_CARRIED=()
     CARRY_REFUSED=false
     [[ -e "${REMOTE_CONFIG}" ]] || return 0
@@ -2263,27 +2194,8 @@ classify_remote_config() {
             template=false
         fi
         [[ "${managed}" == true ]] || continue
-        # An optional final [android] table, exactly as render_remote_config writes it (spec
-        # section 6.3); anything after it, or any other table, makes the file a user file.
-        if [[ "${android}" -eq 0 && "${line}" == "[android]" ]]; then
-            android=1
-            continue
-        fi
-        if [[ "${android}" -gt 0 ]]; then
-            case "${android}" in
-                1) [[ "${line}" == "package = \"${ANDROID_PACKAGE}\"" ]] && android=2 || managed=false ;;
-                2)
-                    if parse_android_fps "${line}"; then
-                        FILE_ANDROID_FPS=("${PARSED_FPS[@]}")
-                        android=3
-                    else
-                        managed=false
-                    fi
-                    ;;
-                *) managed=false ;;
-            esac
-            continue
-        fi
+        # Any table (an [android] override included) makes the file a user file: setup renders
+        # top-level keys only (ADR 2026-12-11, GitHub #735).
         if [[ ! "${line}" =~ ^([a-z_]+)\ =\ (.+)$ ]]; then
             managed=false
             continue
@@ -2343,7 +2255,6 @@ classify_remote_config() {
             *) managed=false ;;
         esac
     done < <(head -c "${MAX_REMOTE_CONFIG_BYTES}" -- "${REMOTE_CONFIG}")
-    [[ "${android}" -eq 0 || "${android}" -eq 3 ]] || managed=false
     if [[ "${managed}" == true && -n "${FILE_LOGIN}" && -n "${FILE_RP_ID}" ]]; then
         CONFIG_STATE="managed"
         return 0
@@ -2351,7 +2262,6 @@ classify_remote_config() {
     FILE_LOGIN=""
     FILE_RP_ID=""
     FILE_BOOL=()
-    FILE_ANDROID_FPS=()
     FILE_CARRIED=()
     if [[ "${template}" == true && ${empty_logins} -eq 1 ]]; then
         CONFIG_STATE="template"
@@ -2500,7 +2410,7 @@ features_summary() {
 
 # The notes of a backed-up user file, names only (spec R2-10, section 6.1 item 7, R2-11):
 # the keys it did not set that setup's default profile turns on, the keys kept off because
-# their value is not recognized, the keys and tables not carried over, a dropped [android].
+# their value is not recognized, the keys and tables not carried over.
 user_config_notes() {
     [[ "${CONFIG_ACTION}" == backup ]] || return 0
     local key on="" carried=""
@@ -2532,9 +2442,6 @@ user_config_notes() {
         local dropped
         dropped="$(printf '%s, ' "${USER_DROPPED_KEYS[@]}")"
         printf '; not carried over (names only, see the backup): %s' "${dropped%, }"
-    fi
-    if [[ "${USER_ANDROID_DROPPED}" == true ]]; then
-        printf '; your [android] table was not carried over (see the backup): the Android app cannot sign in until it is added again (Docs/REMOTE_COMPANION.md section 2j)'
     fi
     return 0
 }
@@ -2653,7 +2560,6 @@ resolve_companion() {
             CONFIG_ACTION="kept"
             CAMERA_DAEMON="off"
             FILE_BOOL=()
-            FILE_ANDROID_FPS=()
             FILE_CARRIED=()
             CARRY_REFUSED=false
             resolve_features false || true
@@ -2703,11 +2609,6 @@ resolve_companion() {
     [[ "${INTERACTIVE}" == true ]] && ask_features "${use_file}"
     if ! resolve_features "${use_file}"; then
         preflight_fail "${RESOLVE_CONFLICT} (${REMOTE_CONFIG} keeps it off)"
-        return 0
-    fi
-    # soos-remote refuses [android] without allow_funnel = true (exit 78): refused up front.
-    if [[ ${#FILE_ANDROID_FPS[@]} -gt 0 && "${FEATURE_VALUE[allow_funnel]}" != true ]]; then
-        preflight_fail "the Android app needs Funnel: remove the [android] table or keep Funnel on (${REMOTE_CONFIG})"
         return 0
     fi
     case "${CONFIG_STATE}" in

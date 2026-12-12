@@ -1126,3 +1126,488 @@ fn test_atw6_phone_command_wiring() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// ATW7: release APK, reproducibility, owner signing (GitHub #735 PR 4, spec §3.6; closes #498)
+// ---------------------------------------------------------------------------------------
+
+const ANDROID_WORKFLOW: &str = ".github/workflows/android.yml";
+const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
+const RELEASING: &str = "Docs/RELEASING.md";
+const COMPANION_DOC: &str = "Docs/REMOTE_COMPANION.md";
+const UNSIGNED_APK: &str = "app/build/outputs/apk/release/app-release-unsigned.apk";
+
+/// The script without its comment-only lines.
+fn code_lines(text: &str) -> String {
+    text.lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// ATW7 (spec §3.6, #498): the build script builds, checks and hashes only the unsigned
+/// release APK; it never builds the debug APK, never reads a key and never signs.
+#[test]
+fn test_atw7_build_script_builds_only_the_unsigned_release_apk() {
+    let script = read(BUILD_SCRIPT);
+    let code = code_lines(&script);
+    assert!(
+        code.contains("readonly TASKS=(testDebugUnitTest lintDebug assembleRelease)"),
+        "{BUILD_SCRIPT}: unit tests, lint and the release APK"
+    );
+    assert!(
+        code.contains(&format!("readonly APK=\"${{ANDROID_DIR}}/{UNSIGNED_APK}\"")),
+        "{BUILD_SCRIPT}: the checked APK is the unsigned release build"
+    );
+    for forbidden in [
+        "assembleDebug",
+        "app-debug.apk",
+        "apksigner",
+        "keytool",
+        "signingConfig",
+        "keystore",
+        ".jks",
+        "secrets.",
+    ] {
+        assert!(
+            !code.contains(forbidden),
+            "{BUILD_SCRIPT} must not use {forbidden}"
+        );
+    }
+    let release_check = block_of(&code, "check_release_apk() {");
+    for needle in [
+        "dump badging",
+        "application-debuggable",
+        "fail \"the release APK is debuggable\"",
+        "versionCode='${VERSION_CODE}' versionName='${VERSION_NAME}'",
+        "${APP_ID}",
+    ] {
+        assert!(
+            release_check.contains(needle),
+            "check_release_apk needs {needle}"
+        );
+    }
+    assert!(code.contains("readonly APP_ID=\"org.soos.remote\""));
+    let rebuild = block_of(&code, "run_release() {");
+    for needle in [
+        "--dependency-verification strict",
+        "--rerun-tasks",
+        "clean assembleRelease",
+        "\"${GRADLE_VERSION_ARGS[@]}\"",
+    ] {
+        assert!(rebuild.contains(needle), "run_release needs {needle}");
+    }
+    for function in ["run_strict() {", "run_bootstrap() {"] {
+        assert!(
+            block_of(&code, function).contains("\"${GRADLE_VERSION_ARGS[@]}\""),
+            "{function} passes the version"
+        );
+    }
+    // Both the ci and the release modes run every APK check and hash the APK; only the release
+    // mode compares with an expected SHA-256.
+    let ci = &code[code.rfind("    ci)").expect("ci mode")..];
+    let ci = &ci[..ci.find(";;").expect("end of ci mode")];
+    let release = &code[code.rfind("    release)").expect("release mode")..];
+    let release = &release[..release.find(";;").expect("end of release mode")];
+    for body in [ci, release] {
+        for needle in ["check_permissions", "check_release_apk", "apk_sha256"] {
+            assert!(body.contains(needle), "mode needs {needle}: {body}");
+        }
+    }
+    assert!(ci.contains("apk_sha256=${SUM}") && ci.contains("GITHUB_OUTPUT"));
+    assert!(release.contains("run_release") && release.contains("GITHUB_STEP_SUMMARY"));
+    assert!(
+        release.contains("[[ \"$SUM\" == \"$EXPECTED_SHA\" ]]")
+            && release.contains("is not reproducible"),
+        "the release mode fails on a different SHA-256"
+    );
+    assert!(
+        code.contains("^[0-9a-f]{64}$"),
+        "the expected SHA-256 is validated"
+    );
+}
+
+/// Copies the build script into a scratch tree with this `[workspace.package] version` and runs
+/// its `version` mode (no JDK, SDK or network needed).
+fn version_mode(tag: &str, version: &str) -> (Option<i32>, String) {
+    let dir = std::env::temp_dir().join(format!("soos_atw7_version_{tag}_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("scripts")).unwrap();
+    fs::copy(
+        workspace_root().join(BUILD_SCRIPT),
+        dir.join("scripts/android_build.sh"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("Cargo.toml"),
+        format!(
+            "[workspace]\nmembers = []\n\n[workspace.dependencies]\nversion = \"9.9.9\"\n\n[workspace.package]\nedition = \"2021\"\nversion = \"{version}\"\n\n[profile.release]\n"
+        ),
+    )
+    .unwrap();
+    let out = Command::new("bash")
+        .arg(dir.join("scripts/android_build.sh"))
+        .arg("version")
+        .env_remove("ANDROID_HOME")
+        .output()
+        .expect("run android_build.sh version");
+    let _ = fs::remove_dir_all(&dir);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.code(), text)
+}
+
+/// ATW7 (spec §3.6): `versionCode = major * 10000 + minor * 100 + patch` of
+/// `[workspace.package] version`, `versionName` that version; a part above 99, a pre-release,
+/// a missing part or `0.0.0` is refused.
+#[test]
+fn test_atw7_version_comes_from_the_workspace_version() {
+    for (version, code) in [
+        ("0.1.0", "100"),
+        ("1.2.3", "10203"),
+        ("0.99.99", "9999"),
+        ("99.99.99", "999999"),
+        ("0.0.1", "1"),
+    ] {
+        let (status, text) = version_mode(&version.replace('.', "_"), version);
+        assert_eq!(status, Some(0), "{version}: {text}");
+        assert_eq!(
+            text.trim(),
+            format!("versionName={version} versionCode={code}"),
+            "{version}"
+        );
+    }
+    for (tag, version) in [
+        ("minor", "0.100.0"),
+        ("patch", "0.1.100"),
+        ("major", "100.0.0"),
+        ("zero", "0.0.0"),
+        ("pre", "0.1.0-rc.1"),
+        ("short", "0.1"),
+        ("lead", "0.01.0"),
+    ] {
+        let (status, text) = version_mode(tag, version);
+        assert_eq!(status, Some(1), "{version} is refused: {text}");
+        assert!(text.contains("[FAIL]"), "{version}: {text}");
+    }
+    // The real workspace version is accepted.
+    let out = Command::new("bash")
+        .arg(workspace_root().join(BUILD_SCRIPT))
+        .arg("version")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    for (mode, args) in [("usage", &["bogus"][..]), ("sha", &["release", "ABC"][..])] {
+        let out = Command::new("bash")
+            .arg(workspace_root().join(BUILD_SCRIPT))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{mode}: {out:?}");
+    }
+}
+
+/// ATW7 (spec §3.6): the release build type is unsigned, not debuggable, not minified and
+/// byte-reproducible (no VCS information, no dependency report, no baseline profile); the
+/// version comes only from the build script.
+#[test]
+fn test_atw7_gradle_release_is_unsigned_and_reproducible() {
+    let gradle = read(APP_GRADLE);
+    let code = gradle
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for forbidden in [
+        "signingConfig",
+        "storeFile",
+        "storePassword",
+        "keyPassword",
+        "versionCode = 1",
+        "versionName = \"",
+    ] {
+        assert!(
+            !code.contains(forbidden),
+            "{APP_GRADLE} must not contain {forbidden}"
+        );
+    }
+    for needle in [
+        "providers.gradleProperty(\"soos.versionName\")",
+        "providers.gradleProperty(\"soos.versionCode\")",
+        "versionCode = soosVersionCode",
+        "versionName = soosVersionName",
+        "includeInApk = false",
+        "includeInBundle = false",
+    ] {
+        assert!(code.contains(needle), "{APP_GRADLE} needs {needle}");
+    }
+    let release = block_of(&block_of(&code, "buildTypes {"), "release {");
+    assert!(
+        release
+            .lines()
+            .map(str::trim)
+            .any(|l| l == "vcsInfo.include = false"),
+        "release {{ vcsInfo.include = false }}: {release}"
+    );
+    let art = block_of(&code, "tasks.configureEach {");
+    assert!(
+        art.contains("name.contains(\"ArtProfile\")") && art.contains("enabled = false"),
+        "the baseline (ART) profile tasks are disabled: {art}"
+    );
+}
+
+/// The YAML block of one job of a workflow (up to the next key at job indentation).
+fn workflow_job(workflow: &str, id: &str) -> String {
+    let start = workflow
+        .find(&format!("\n  {id}:\n"))
+        .unwrap_or_else(|| panic!("job {id}"))
+        + 1;
+    let mut job = String::new();
+    for (i, line) in workflow[start..].lines().enumerate() {
+        let next_key =
+            line.starts_with("  ") && !line.starts_with("   ") && !line.starts_with("  #");
+        if i > 0 && next_key {
+            break;
+        }
+        job.push_str(line);
+        job.push('\n');
+    }
+    job
+}
+
+/// ATW7 (spec §3.6): the Android workflow builds the unsigned release APK twice (the `ci`
+/// build, then a clean `release` rebuild that must hash the same), also on `v*` tags; it keeps
+/// least privilege and SHA-pinned actions and never uploads the APK.
+#[test]
+fn test_atw7_workflow_builds_twice_and_compares() {
+    let workflow = read(ANDROID_WORKFLOW);
+    let job = workflow_job(&workflow, "android-release");
+    assert!(job.contains("name: \"Android (release build)\""), "{job}");
+    assert!(
+        !workflow.contains("android-debug") && !workflow.contains("(debug build)"),
+        "the debug job is gone"
+    );
+    let push = &workflow[workflow.find("\n  push:\n").expect("push trigger")..];
+    let push = &push[..push.find("\n  workflow_dispatch:").expect("dispatch")];
+    assert!(push.contains("tags: [\"v*\"]"), "{push}");
+    assert!(!workflow.contains("pull_request_target"));
+    assert!(!workflow.contains("secrets."), "no secret");
+    assert!(
+        workflow.contains("\npermissions:\n  contents: read\n"),
+        "read-only token"
+    );
+    assert_eq!(
+        workflow.matches("permissions:").count(),
+        1,
+        "no job widens the token"
+    );
+    for line in workflow
+        .lines()
+        .filter(|l| l.trim_start().starts_with("- uses:") || l.trim_start().starts_with("uses:"))
+    {
+        let reference = line.split('@').nth(1).unwrap_or("");
+        let sha: String = reference
+            .chars()
+            .take_while(char::is_ascii_hexdigit)
+            .collect();
+        assert_eq!(sha.len(), 40, "action pinned by full SHA: {line}");
+    }
+    assert!(job.contains("persist-credentials: false"));
+    let first = job
+        .find("run: ./scripts/android_build.sh ci")
+        .expect("ci build");
+    let second = job
+        .find("run: ./scripts/android_build.sh release \"$APK_SHA256\"")
+        .expect("release rebuild compared with the first hash");
+    assert!(first < second, "the rebuild follows the first build");
+    assert!(job.contains("id: build"));
+    assert!(
+        job.contains("APK_SHA256: ${{ steps.build.outputs.apk_sha256 }}"),
+        "the first hash reaches the rebuild through the environment, not the script text"
+    );
+    for upload in job.match_indices("actions/upload-artifact@") {
+        let rest = &job[upload.0..];
+        let rest = &rest[..rest.find("\n      - ").unwrap_or(rest.len())];
+        assert!(
+            rest.contains("path: android/gradle/verification-metadata.xml")
+                && !rest.contains(".apk"),
+            "only the bootstrap metadata is ever uploaded: {rest}"
+        );
+    }
+    assert!(
+        !job.contains(".apk\n"),
+        "no APK path is uploaded or attached"
+    );
+    // release.yml never builds, signs or attaches the APK (ADR 2026-12-09 unchanged).
+    let release = read(RELEASE_WORKFLOW).to_ascii_lowercase();
+    for forbidden in ["android", ".apk", "apksigner"] {
+        assert!(
+            !release.contains(forbidden),
+            "{RELEASE_WORKFLOW} must not mention {forbidden}"
+        );
+    }
+}
+
+/// ATW7 (spec §3.6, R4): the owner rebuilds, compares, signs and attaches the APK under the
+/// fixed name; the built-in fingerprint is the owner's key and stays a marked placeholder until
+/// the owner sets it.
+#[test]
+fn test_atw7_owner_signing_step_is_documented() {
+    let doc = read(RELEASING);
+    let section = &doc[doc
+        .find("### 2.7 Android app APK (owner-signed)")
+        .expect("RELEASING.md section 2.7")..];
+    let section = &section[..section.find("\n## ").unwrap_or(section.len())];
+    for needle in [
+        "scripts/android_build.sh release <sha256>",
+        "nix develop .#android",
+        "apksigner sign",
+        "apksigner verify --print-certs",
+        "soos-android.apk",
+        "https://github.com/soos-security/soos/releases/latest/download/soos-android.apk",
+        "BUILT_IN_ANDROID_CERT_FINGERPRINT",
+        "dedicated",
+        "never in the repository",
+        "losing it",
+        "Temurin 17.0.16+8",
+    ] {
+        assert!(section.contains(needle), "RELEASING.md §2.7 needs {needle}");
+    }
+    let steps = &doc[doc.find("### 2.6 Steps for one release").unwrap()..];
+    let steps = &steps[..steps.find("\n## ").unwrap()];
+    assert!(
+        steps.contains("soos-android.apk") && steps.contains("section 2.7"),
+        "the release steps attach the APK before publishing"
+    );
+    let checklist = &doc[doc.find("## 3. Owner-only Checklist").unwrap()..];
+    assert!(
+        checklist.contains("Android signing key")
+            && checklist.contains("BUILT_IN_ANDROID_CERT_FINGERPRINT"),
+        "the owner checklist names the Android key and fingerprint"
+    );
+    let lib = read(REMOTE_LIB);
+    let at = lib
+        .find("pub const BUILT_IN_ANDROID_CERT_FINGERPRINT: [u8; 32]")
+        .expect("the built-in fingerprint");
+    let comment = &lib[lib[..at].rfind("\n\n").unwrap_or(0)..at];
+    assert!(
+        comment.contains("OWNER DECISION") && comment.contains("Docs/RELEASING.md"),
+        "the placeholder is marked and points to the owner step: {comment}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// ATW8: install guide and removed Android scaffolding (GitHub #735 PR 4, spec §3.6)
+// ---------------------------------------------------------------------------------------
+
+/// ATW8 (spec §3.4, §3.6): no Android package group, no `java`/`unzip` setup tools, and
+/// `setup.sh` neither renders nor reads an `[android]` table.
+#[test]
+fn test_atw8_android_scaffolding_removed_from_setup() {
+    let deps = code_lines(&read("scripts/check_build_deps.sh"));
+    for forbidden in ["_ANDROID=(", "android)", "|android", "android -"] {
+        assert!(
+            !deps.contains(forbidden),
+            "check_build_deps.sh must not contain {forbidden}"
+        );
+    }
+    let out = Command::new("bash")
+        .arg(workspace_root().join("scripts/check_build_deps.sh"))
+        .args(["--distro", "arch", "--print-packages", "android"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "the android group is gone");
+    let setup = read("scripts/setup.sh");
+    let code = code_lines(&setup);
+    for forbidden in [
+        "=android",
+        "ANDROID_PACKAGE",
+        "MAX_ANDROID_CERT_FINGERPRINTS",
+        "FILE_ANDROID_FPS",
+        "parse_android_fps",
+        "USER_ANDROID_DROPPED",
+        "[android]",
+        "needs Funnel",
+    ] {
+        assert!(
+            !code.contains(forbidden),
+            "scripts/setup.sh must not contain {forbidden}"
+        );
+    }
+    assert!(
+        !setup.contains("a valid trailing [android] table"),
+        "the help no longer promises to keep [android]"
+    );
+    assert!(
+        !exists("scripts/setup_android.sh"),
+        "scripts/setup_android.sh was never written"
+    );
+}
+
+/// ATW8 (spec §3.6): the Android section of the companion guide is the three-step install of
+/// the released APK; the duplicate `2j` heading is gone; nothing documents the debug APK.
+#[test]
+fn test_atw8_install_guide_has_three_steps() {
+    let doc = read(COMPANION_DOC);
+    assert_eq!(doc.matches("\n## 2j. ").count(), 1, "one section 2j");
+    assert!(doc.contains("\n## 2j. Offline history and back-online notifications"));
+    let heading = "\n## 2o. Android app (Trusted Web Activity)\n";
+    assert_eq!(doc.matches(heading).count(), 1, "one Android app section");
+    let section = &doc[doc.find(heading).unwrap() + 1..];
+    let section = &section[..section[3..].find("\n## ").map_or(section.len(), |i| i + 3)];
+    let install = &section[section.find("**Install.**").expect("install steps")..];
+    let install = &install[..install.find("\n\n**").unwrap_or(install.len())];
+    let numbered: Vec<&str> = install
+        .lines()
+        .filter(|l| {
+            l.split_once(". ")
+                .is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+        })
+        .collect();
+    assert_eq!(numbered.len(), 3, "three install steps: {numbered:?}");
+    for (i, line) in numbered.iter().enumerate() {
+        assert!(line.starts_with(&format!("{}. ", i + 1)), "{line}");
+    }
+    for needle in [
+        "scripts/setup.sh",
+        "Tailscale",
+        "soos-remote phone",
+        "Open in the soos app",
+    ] {
+        assert!(install.contains(needle), "the install steps name {needle}");
+    }
+    for needle in [
+        "soos-android.apk",
+        "not debuggable",
+        "scripts/android_build.sh release",
+        "[android]",
+        "sha256_cert_fingerprints",
+        "Custom Tab",
+        "PC unreachable",
+    ] {
+        assert!(section.contains(needle), "§2o needs {needle}");
+    }
+    for (rel, text) in [
+        (COMPANION_DOC, doc.as_str()),
+        ("README.md", read("README.md").as_str()),
+        ("Docs/NIXOS.md", read("Docs/NIXOS.md").as_str()),
+        (
+            "Docs/PACKAGING_AND_PROVISIONING.md",
+            read("Docs/PACKAGING_AND_PROVISIONING.md").as_str(),
+        ),
+    ] {
+        for stale in [
+            "app-debug.apk",
+            "debug APK is debuggable",
+            "Android (debug build)",
+            "section 2j \"Native Android app\"",
+            "§2j \"Native Android app\"",
+            "setup.sh --android",
+        ] {
+            assert!(!text.contains(stale), "{rel} must not say {stale}");
+        }
+    }
+}

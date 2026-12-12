@@ -440,6 +440,13 @@ the SHA-256 matches `android/gradle/wrapper/gradle-wrapper.properties`, and
 nix develop .#android -c scripts/android_build.sh
 ```
 
+The owner's release step (`Docs/RELEASING.md` section 2.7) runs the same shell in `release`
+mode with the SHA-256 printed by the `Android (release build)` CI run:
+`nix develop .#android -c scripts/android_build.sh release <sha256>`. CI uses the Temurin JDK and
+the `aapt2` Gradle resolves from Maven, while this shell uses nixpkgs' `jdk17` and the SDK's own
+`aapt2`, so the bytes may differ; the script then fails and nothing is signed. Build on a host
+with the CI toolchain in that case.
+
 The shell is declared for every system of the flake but is only meaningful on
 `x86_64-linux`: the SDK build-tools that `androidenv` fetches are x86_64 binaries. It
 evaluates on `aarch64-linux` (so `nix flake show` stays green there) and would produce a

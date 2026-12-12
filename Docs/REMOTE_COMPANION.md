@@ -1576,273 +1576,6 @@ lists the 10 newest intervals with start, end, duration and reason.
 - ROA14: hard power-off, then boot. At the next start, a `shutdown_or_crash` row appears and one
   notification arrives.
 
-## 2j. Native Android app (Kotlin, first version)
-
-A native Android app (ADR 2026-10-13 "Native Android App for `soos-remote` (Kotlin and Jetpack
-Compose)", GitHub #382, first PR of #357) is an alternative to the web app: each user chooses.
-This first version shows the PC status, locks the PC, signs in over Funnel with a passkey and,
-when turned on, alerts you when the PC stops answering (PC offline alerts, below); the second
-(GitHub #404, PR 2 of #357) adds the failed-password alerts with acknowledgement, and a
-first-run feature tour (GitHub #427, below) explains each feature and where to turn it off, and
-read-only *Battery* and *Offline history* cards (GitHub #439, below) show the battery level and
-the offline periods of the PC. Unlock, the live camera view and push notifications stay in the
-web app for now. The app is sideloaded only (no store) and its application id is
-`org.soos.remote` (owner to confirm).
-
-**What the app does.**
-
-- **PC address.** The settings screen accepts only `https://<pc>.<tailnet>.ts.net`, the same
-  rule as `rp_id`: HTTPS, no port, no path, no user name.
-- **Status and lock.** Over the tailnet (Tailscale app on, a login in `allowed_logins`), the app
-  reads `GET /api/status` and calls `POST /api/lock` like the web page. Each request carries
-  `Origin: https://<rp_id>` and the route's `X-Soos-Action`.
-- **Failed-password alerts** (section 2c; same server, no server change). While signed in (a
-  tailnet identity or the Funnel web session), the home screen shows a *Password alerts* card.
-  The app reads `GET /api/alerts` when the screen opens, on *Refresh* and on pull to refresh
-  (swipe down). It shows one fixed sentence per state (`disabled`, `starting`, `active`,
-  `unavailable` with a fixed reason), the unacknowledged counts, the last attempt and the history
-  (time, source, account class, count). Times are rendered in the phone's time zone and locale.
-  *Acknowledge* sends `POST /api/alerts/ack` with no body, `X-Soos-Action: alerts-ack`, exactly one
-  `X-Soos-Alerts-Epoch` and one `X-Soos-Alerts-Through` header naming the displayed view, and
-  `Origin`, like the web page. The `200` answer is the fresh view. On `409 stale_view` (the service
-  restarted) the app shows the fresh view and asks you to acknowledge again; it never acknowledges
-  a view you have not seen. The parser is strict and bounded: an unknown state or class, a wrong
-  type, more than 32 entries or a body over 16 KiB is treated as unreadable ("Alerts could not be
-  loaded"). Every text on the card is a fixed string of the app: no server text, status number or
-  exception text is ever displayed.
-  Every refresh clears the acknowledgement message (GitHub #420): opening the screen, *Refresh*,
-  pull to refresh, sign-in, sign-out and *Lock PC* all reload the view without the previous
-  message, so "Acknowledged." never stays under a newer view. A refused acknowledgement keeps its
-  fixed text under the fresh view it loads (for example the `stale_view` text). If the
-  acknowledgement is refused with `login_required` and the refresh finds the session signed out,
-  the alerts card is hidden and the screen message says "Your session ended. Sign in again."
-  The *Acknowledge* button follows the web app's rule: it is shown while counts are pending and
-  the view has an epoch, whatever the state (a `starting` or `unavailable` state still
-  acknowledges; without any data the view has no epoch and no count). The decision is the pure
-  helper `alerts/AlertsFeedback.kt`, covered by JVM unit tests (matrix AAF1–AAF4).
-- **Battery and offline history** (sections 2g and 2j; GitHub #439, same server, no server
-  change). While signed in, the home screen shows two read-only cards under the alerts card,
-  loaded with them when the screen opens, on *Refresh*, on pull to refresh and after every other
-  refresh. *Battery* reads `GET /api/battery`: the level ("Battery 81%"), the charge state
-  (charging, on battery, full, plugged in and not charging, or plugged in) or one fixed sentence
-  for `disabled` (`battery_status = false`), `unavailable` and `no_battery`. *Offline history*
-  reads `GET /api/offline`: the number of recorded periods and one line per period, newest
-  first, with its start, end, duration and reason (network lost, Wi-Fi turned off, sleep,
-  shutdown or crash), a note when NetworkManager is not monitored, or one fixed sentence for
-  `disabled` (`offline_alerts = false`) and `unavailable` (`store_failed`). Times are rendered
-  with `java.time` in the phone's time zone and locale (`ZoneId.systemDefault()`). Both parsers
-  are strict and bounded like the alerts parser: an unknown state, reason or class, a wrong type,
-  a negative or out-of-range number, more than 32 periods or a body over 16 KiB is treated as
-  unreadable ("could not be loaded"). The cards have no action; every text is a fixed string of
-  the app, and no server or exception text is ever displayed. The app makes no event-stream
-  request, so the battery card changes on a refresh, not live like the web page.
-- **Sign-in over Funnel.** The app uses Android Credential Manager (Android 14 or later, no
-  Google Play services library in the app). It runs the existing login ceremony: login options,
-  then the passkey prompt with user verification, then login verify. The server still uses the
-  discoverable flow and never names a passkey to an anonymous client. The app remembers the id
-  of the passkey from its last successful sign-in and names it on the next one, so Android goes
-  straight to the fingerprint, face or screen-lock prompt. Google Password Manager is the
-  provider to validate first; Proton Pass and other providers are best effort.
-- **Session.** The session cookie is kept in memory only and lost when the app process ends.
-  The app never logs anything. Its storage is excluded from backups and device transfer.
-
-**Server binding (every install; ADR 2026-12-11, GitHub #735).** The app is now a Trusted Web
-Activity around this web app, so a passkey used in it carries the web origin `https://<rp_id>`:
-`soos-remote` accepts no `android:apk-key-hash:` app origin for any ceremony. Chrome opens the
-app full screen only when the site vouches for it, so `soos-remote` serves
-`GET|HEAD /.well-known/assetlinks.json` on every install, anonymously like the page's assets:
-one statement with the single relation `delegate_permission/common.handle_all_urls`, the package
-`org.soos.remote` and the built-in fingerprint of the released APK. Chrome verifies it through
-Google's public fetcher, which reaches a Funnel host only; on a tailnet-only PC the app falls
-back to a Custom Tab with an address bar, and everything still works.
-
-An optional `[android]` table at the **end of `remote.toml`** overrides the package and
-fingerprint for a self-built APK (TOML puts every key written after a table header inside that
-table, and an unknown key there is refused):
-
-```toml
-[android]
-package = "org.soos.remote"
-sha256_cert_fingerprints = ["AA:BB:...:FF"]   # 1 or 2 entries, upper-case, 32 pairs
-```
-
-The table needs neither `rp_id` nor `allow_funnel`. An invalid table stops the service at
-start-up with exit status 78. Nothing about the table is logged.
-
-**Signing key.** The listed key is no longer a login trust anchor: passkeys run in Chrome under
-the web origin. It only decides which installed app Chrome shows full screen for this site; any
-`*.ts.net` site can copy that public statement, so pairing always asks the user to confirm the
-host (spec R5).
-
-- Use a **dedicated** key. Never use the default `~/.android/debug.keystore` (its password is
-  `android`) or any CI key. Create one with
-  `keytool -genkeypair -keystore ~/soos-android.jks -alias soos -keyalg EC -groupname secp256r1 -validity 3650`.
-- Keep the key outside the repository. `*.jks`, `*.keystore`, `keystore.properties` and
-  `local.properties` are git-ignored and rejected by `scripts/secret_scan.sh`.
-- Read the fingerprint with `keytool -list -v -keystore ~/soos-android.jks -alias soos`
-  (the `SHA256:` line is already in the `AA:BB:..` form), or with
-  `apksigner verify --print-certs app.apk`, then upper-case it and add a `:` between each pair.
-- **Key rotation:** list the new fingerprint next to the old one (two entries), install the
-  newly signed app, then remove the old entry.
-- **Switch the binding off:** remove the table and restart the unit. Passkeys are bound to
-  `rp_id`, not to the app, so they keep working in the browser.
-
-**Build (owner).** Use `scripts/android_build.sh` on a machine with a JDK 17 and the Android
-SDK (`ANDROID_HOME`). It downloads Gradle 8.14.5, checks its SHA-256 and runs the debug build,
-the unit tests and lint with strict dependency verification. Gradle signs
-`android/app/build/outputs/apk/debug/app-debug.apk` with the default debug key. Re-sign it with
-your dedicated key before you install it:
-`apksigner sign --ks ~/soos-android.jks --ks-key-alias soos app-debug.apk` (`apksigner` is in the
-SDK build tools). Release signing is a later PR. The debug APK is `debuggable`: with USB debugging
-enabled, `adb` can inspect it. Install it with `adb install` or a file transfer,
-grant "Install unknown apps" to the file manager only, and revoke it afterwards.
-
-**CI and dependency verification.** The `Android (debug build)` job
-(`.github/workflows/android.yml`) runs only when `android/`, its build script or the workflow
-change. It is not part of `CI Success`, but `scripts/pr_loop.sh` blocks a pull request that
-touches those paths while the job fails. The first run happens while
-`android/gradle/verification-metadata.xml` lists no component:
-
-1. The run generates the SHA-256 metadata, uploads it as the artifact
-   `android-verification-metadata`, and **fails**.
-2. Review the file (every dependency comes from Google Maven, Maven Central or the Gradle Plugin
-   Portal) and commit it on the branch (trust on first use).
-3. Re-run the candid review for the new head. Never push with `--no-verify`.
-4. Note the run id in the pull request.
-
-After that, every run is strict. The first bootstrap run was 38446125267 and the first strict
-green run of the foundation pull request (#391) was 38772439975. In `ci` mode the script then
-checks the APK permissions with `aapt2 dump permissions`: every request line, in the
-`uses-permission: name='…'` form and in the `uses-permission-sdk-23: name='…'` form (a permission
-requested only on Android 6 and later), must name an allowlisted permission, and any other
-`uses-permission*` line fails the job (GitHub #398). To regenerate after a dependency change, empty the component
-list again, or run `scripts/android_build.sh bootstrap` locally. The file is generated on Linux
-x86_64, so platform-specific entries for other systems may be missing.
-
-**PC offline alerts (opt-in, GitHub #415, part of #359).** The app can check your PC in the
-background and notify you when it stops answering. It is off by default. Turn on
-**PC offline alerts** in the settings screen (shown once a PC address is saved). Android then
-asks for the notification permission (`POST_NOTIFICATIONS`); this is the only time the app asks
-for it, and the alerts stay off if you refuse.
-
-- **Checks.** Every 15 minutes (the Android minimum; two checks are 10 to 20 minutes apart),
-  one `GET /api/status` on the saved address, with the same HTTPS rules as the screens (no
-  redirect, 5 s timeouts, 16 KiB, system certificates). No other request is made. Any answer
-  from `soos-remote`, including a refusal, counts as reachable; only no answer counts as a
-  failure. In airplane mode the check is skipped.
-- **Notifications.** "PC went offline" once after two checks in a row fail, then
-  "PC back online" once when the PC answers again. The texts are fixed English and never name
-  the PC, its address or any status value. Tapping one opens the app.
-- **Sign-in.** Over Funnel the check uses the in-memory web session of the app while the app
-  process is alive; the session cookie is never written to storage. When no session exists,
-  `soos-remote` answers `403 login_required`: the PC is reachable and the offline detection
-  keeps working. The app shows "Sign-in needed" once after you turn the alerts on (again after
-  you turn them off and on, or change the PC address), never after every app run. It does not
-  retry faster.
-- **Reboot.** The job is persisted (`RECEIVE_BOOT_COMPLETED`), so it survives a phone reboot.
-  The app declares no broadcast receiver; the system scheduler alone may start the job, which
-  is not exported (`BIND_JOB_SERVICE`).
-- **Limits (best effort).** Doze and App Standby defer the checks while the phone is idle, so
-  an alert can come late. A force stop in the Android settings cancels the job until you open
-  the app again, which schedules it again. If you block notifications during an outage and
-  allow them again later, that outage is not reported. Battery Saver, Data Saver or the
-  restricted battery setting can block the app's background network, so checks fail and a
-  false "PC went offline" can follow: set the app's battery use to unrestricted. With the
-  Tailscale VPN off, or with no network outside airplane mode, the PC is unreachable from the
-  phone and an alert follows. The ADR amendment of 2026-10-17 explains
-  why no network constraint is used.
-- **Turn it off** with the same switch: the job is cancelled and the stored count is cleared.
-  Nothing is logged, and the stored state is only the switch, a count and two flags.
-
-**Owner hardware check (matrix ANA14–ANA16, AHB8).**
-
-1. Install the debug APK signed with the dedicated key. The launcher shows the adaptive soos icon
-   (themed icons OK), with blue system bars.
-2. Over the tailnet, status and lock work.
-3. With `[android]` configured and Funnel on, sign in from the app with fingerprint or screen
-   lock (record the passkey provider used). The second sign-in goes straight to the biometric
-   prompt.
-4. Over Funnel, status and lock work after sign-in.
-5. The web app and the iPhone home-screen app still work.
-6. PC offline alerts (AHB8): turn them on and allow notifications. Disconnect the PC from the
-   network for more than 30 minutes: exactly one "PC went offline" arrives. Reconnect it:
-   exactly one "PC back online" arrives. Reboot the phone with the alerts on and repeat the
-   disconnection: the alert still arrives. Leave the phone idle for more than 30 minutes with
-   the PC up, once normally and once with Battery Saver on: no alert arrives (record any false
-   alert; it would argue for a network constraint, see the ADR amendment). Turn the alerts off: no further notification.
-
-**Owner hardware check of the alerts (matrix ANA21).** With `password_alerts = true`, type a wrong
-password at the lock screen or in `sudo`, then:
-
-1. Over the tailnet, open the app: the *Password alerts* card shows the count, the last attempt
-   and the history, with the times of your phone's time zone. Pull down to refresh after a new
-   attempt.
-2. Tap *Acknowledge*: the card says "Acknowledged." and the entries disappear, in the app and in
-   the web page.
-3. Repeat over Funnel after a passkey sign-in.
-4. Restart `soos-remote` between reading and acknowledging: the app reports the stale view, shows
-   the fresh one, and the next *Acknowledge* works.
-5. Acknowledgement messages (matrix AAF4): after "Acknowledged.", tap *Refresh* (and, separately,
-   pull to refresh): the message disappears. Over Funnel, with the PC offline alerts off, let the
-   app show pending counts, then leave it untouched for more than 15 minutes so the web session
-   expires (or restart `soos-remote`), and tap *Acknowledge*: the alerts card disappears and the
-   screen says "Your session ended. Sign in again."
-
-**Owner hardware check of the battery and offline-history cards (matrix ANA26).** On a phone, in
-light and in dark mode:
-
-1. Over the tailnet, open the app: the *Battery* card shows the level and charge state the web
-   page shows; plug and unplug the charger, then pull down to refresh: the card follows.
-2. With `battery_status = false` (then `systemctl --user restart soos-remote.service`), the card
-   says the battery level is off on the PC.
-3. With `offline_alerts = true`, disconnect the PC from the network for more than a minute,
-   reconnect it and refresh: the *Offline history* card lists the period with the times of your
-   phone's time zone, its duration and "network lost". With `offline_alerts = false` the card
-   says the offline history is off.
-4. Repeat steps 1 and 3 over Funnel after a passkey sign-in; sign out: both cards disappear.
-5. The status, *Lock PC*, the alerts card, the feature tour and the PC offline alerts switch still
-   work.
-
-### Feature tour in the app
-
-ADR 2026-10-18 "Phone Onboarding Tour in the Native Android App" (GitHub #427, PR 3 of #363; the
-web app tour is section 2k, the `soos-gui` tour `Docs/GUI_APPLICATION.md`).
-
-- **When.** The tour opens once on its own, at the top of the home screen, after the PC address
-  is saved and the first status is shown (over the tailnet, or after the passkey sign-in over
-  Funnel); never on the settings screen and never while the app waits for a sign-in.
-  **Feature tour** at the bottom of the home screen reopens it at any time. **Skip tour**,
-  **Done** and the system back gesture close it; **Back** goes to the previous step.
-- **Steps.** An introduction, then Phone companion, Battery level, Remote lock and unlock,
-  Internet access, Failed-password history, Push alerts, Live camera view, Offline alerts (the
-  eight steps of the web tour, with its exact titles, explanations and "Off:" lines from
-  `crates/remote/assets/app.js`), and **PC offline alerts**, the app's own opt-in check, turned
-  off with its switch in Settings. The app does not show unlock, push alerts or the camera view
-  itself: those steps say that the web app on the phone does. The battery step names the
-  app's Battery card and the offline alerts step its Offline history card (GitHub #439). Every manual
-  off path names the same `remote.toml` keys as the web tour, dependants included (for example
-  `allow_funnel = false` with `camera_view_funnel = false` and no `[android]` table), so
-  `soos-remote` never refuses the edited file (exit 78).
-- **What it never does.** The tour switches nothing, makes no request, shows fixed English
-  texts of `strings.xml` only (no server or user data) and logs nothing. No animation.
-- **What the app stores.** One Boolean `tour_seen` in the app's private settings file
-  `soos_settings`, set when the tour is closed; it is excluded from backups and device
-  transfer like the rest of that file. Clearing the app's storage shows the tour again.
-
-Matrix rows ATR1–ATR9 (ATR9: owner check on a phone, light and dark); invariant
-`android_tour_contract`.
-
-**Owner hardware check of the tour (matrix ATR9).** On a phone, in light and in dark mode:
-
-1. Install the app on a phone where it was never opened (or clear its storage), save the PC
-   address: no tour on the settings screen. Over the tailnet the tour opens with the first
-   status; over Funnel it opens only after the passkey sign-in.
-2. Walk every step with Next and Back; check the texts are readable in both modes and the
-   counter reads "Step 1 of 10" to "Step 10 of 10".
-3. Close it with Skip tour, then reopen the app: it stays closed. Reopen it with Feature tour
-   and close it once with Done and once with the system back gesture.
-4. The status, Lock PC, the alerts card and the PC offline alerts switch still work.
-
 ## 2k. Feature tour (phone web app)
 
 ADR 2026-10-17 "Phone Onboarding Tour in the `soos-remote` Web App and Its Single Storage
@@ -1874,8 +1607,7 @@ A short tour explains every feature of the phone page, what it exposes and where
   read and written only by one guarded helper in `app.js`; clearing the site data of the page
   shows the tour again. When the browser blocks site data (some private windows, "block all
   cookies"), the tour simply opens on every visit and closes as usual, without an error.
-- **Native Android app.** The native Android app has the same tour with its own off paths
-  (section 2j "Native Android app", subsection "Feature tour in the app", GitHub #427).
+- **Android app.** The Android app shows this web app (section 2o), so it shows this same tour.
 
 Matrix rows PTR1–PTR11; invariant `remote_tour_contract`.
 
@@ -1981,7 +1713,7 @@ the daemon answers no face `Auth` request (sudo, GDM, lock screens) and presence
   mode, so a stolen session, phone or passkey can only ever add a restriction. It is cleared on
   the PC, as root: `sudo soos-admin lost-mode clear` (check with `soos-admin lost-mode status`),
   or by a reboot, which also closes every locked session. The latch survives a daemon restart.
-- The native Android app has no lost-mode action yet; use the web page or the API.
+- The Android app is this web page (section 2o), so it has the same lost-mode action.
 
 What it does not do: it does not lock the screen (use Lock), does not stop a thief who knows the
 password, and does not report anything when the PC is offline (section 1, "after the fact").
@@ -2164,6 +1896,90 @@ be caused by failed passwords that journald attributes to a configured lock-scre
   produce counted failures (a nuisance alarm, never an unlock) or delete or corrupt the state file (a
   disarm, audited as `intruder alarm disarmed source=file`), like it can edit `remote.toml`.
 
+## 2o. Android app (Trusted Web Activity)
+
+ADR 2026-12-11 "Android App as a Trusted Web Activity Shell With a One-QR Install" (GitHub #735).
+The Android app shows this web app in Chrome's app mode (a Trusted Web Activity), so everything
+the web app does works in it: status, lock, unlock, camera view, Web Push, ring, lost mode and
+passkeys. Its only own feature is an opt-in background check that tells you when the PC is
+unreachable. Its application id is `org.soos.remote`; it is sideloaded (no store).
+
+**Install.** Three steps, no JDK, Android SDK or `keytool`:
+
+1. On the PC, run `scripts/setup.sh` (Tailscale login and Funnel, as for the web app).
+2. On the phone, install Tailscale and sign in to the same tailnet.
+3. On the PC, run `soos-remote phone` and scan the QR code with the phone camera. Chrome opens
+   the companion page with the one-time enrollment code filled in: create the passkey, then tap
+   **Open in the soos app**. The first time, this downloads `soos-android.apk` from the latest
+   GitHub release; open it, allow the install, then tap the link again. The app shows the PC's
+   host name and stores it only after you tap **Pair**.
+
+The APK is the owner-signed release build: not debuggable (GitHub #498), not minified, built
+reproducibly by CI (`Docs/RELEASING.md` section 2.7). Android asks you to allow installs from
+Chrome (or your file manager) once; revoke that permission afterwards.
+
+**Pairing screen.** The `Open in the soos app` link names the package and carries only the
+PC's origin, never the enrollment code. The app accepts only `https://<host>.ts.net` with no
+port, path, query or user name, shows **Pair with <host>?** and stores the origin only after
+you confirm (also when another PC is already paired). An invalid link stores nothing.
+
+**Full screen or address bar.** Chrome opens the app full screen only when the site vouches
+for it: `soos-remote` serves `GET|HEAD /.well-known/assetlinks.json` on every install, with the
+single relation `delegate_permission/common.handle_all_urls`, the package `org.soos.remote` and
+the built-in fingerprint of the released APK. Chrome checks it through Google's public fetcher,
+which reaches a Funnel host only; on a tailnet-only PC the app opens in a Custom Tab with an
+address bar, and everything still works.
+
+**Self-built APK.** An optional `[android]` table at the **end of `remote.toml`** replaces the
+built-in package and fingerprint (TOML puts every key written after a table header inside that
+table, and an unknown key there is refused):
+
+```toml
+[android]
+package = "org.soos.remote"
+sha256_cert_fingerprints = ["AA:BB:...:FF"]   # 1 or 2 entries, upper-case, 32 pairs
+```
+
+The table needs neither `rp_id` nor `allow_funnel`. An invalid table stops the service at
+start-up with exit status 78; nothing about it is logged. `scripts/setup.sh` never writes this
+table and does not carry it over: a `remote.toml` that holds one is saved as
+`remote.toml.bak-<UTC>` and rewritten without it (the table of the retired native app named its
+own key, which would hide the released app's fingerprint). Add it again by hand after setup if
+you sign your own build. The signing key is not a login trust anchor: passkeys run in Chrome
+under the web origin; the key only decides which app Chrome shows full screen for this site.
+Build your own APK with `scripts/android_build.sh release` (JDK 17 and the Android SDK, or
+`nix develop .#android` on NixOS, `Docs/NIXOS.md` section 7) and sign it with your own
+dedicated key, never `~/.android/debug.keystore`.
+
+**PC unreachable alerts (opt-in).** The pairing screen has a checkbox **Alert me when the PC is
+unreachable**; Android then asks for the notification permission once. Every 15 minutes (the
+Android minimum) the app sends one `GET /api/status` to the paired origin (5 s timeout, no
+redirect, system certificates, no cookie). Any HTTP answer counts as reachable, including a
+refusal and a `502` from `tailscale serve`; only no answer counts as a failure. Two failures in a
+row give one "PC unreachable" notification, the next answer one "PC reachable again". The check
+is skipped when notifications are off or the phone has no validated network. Doze and App
+Standby defer it, so an alert can come late. To turn it off, block the app's notifications in
+the Android settings (the check is then skipped), or pair again from a new `soos-remote phone`
+QR code with the box cleared.
+
+**CI and dependency verification.** The `Android (release build)` job
+(`.github/workflows/android.yml`) runs when `android/`, `scripts/android_build.sh` or the
+workflow change, and on every `v*` tag. It is not part of `CI Success`, but
+`scripts/pr_loop.sh` blocks a pull request that touches those paths while it fails. With strict
+Gradle dependency verification (`android/gradle/verification-metadata.xml`, trust on first use;
+an empty component list makes the job generate the file, upload it as
+`android-verification-metadata` and fail) it runs the unit tests, lint and the unsigned release
+build, checks with `aapt2` that the APK requests only the allowlisted permissions and is not
+debuggable, then rebuilds the APK from clean and fails unless both builds have the same SHA-256.
+The job summary prints that SHA-256 for the owner's release step. CI never signs or uploads the
+APK. To regenerate the metadata after a dependency change, run `scripts/android_build.sh
+bootstrap` and review the diff.
+
+**Owner hardware check (matrix ATW9).** On a phone without the app: follow the three
+install steps against a Funnel PC; the app opens full screen; lock, unlock and the camera view
+work; `adb shell run-as org.soos.remote` is refused (the app is not debuggable). Repeat on a
+tailnet-only PC: the app opens with an address bar.
+
 ## 3. Requirements on the desktop
 
 - **`LockedHint` must be set by the desktop.** GNOME, Plasma and niri set it natively;
@@ -2222,9 +2038,9 @@ example `ring`, new in this version); an explicit `false` in your file is kept u
 key's `--<feature> on` (security review 2026-11-10, GitHub #480; GitHub #678). It writes a setup-managed `remote.toml`
 (mode 0600; a key you turned off later, for example in the soos-gui feature tour, stays off;
 a `remote.toml` you wrote yourself is first saved as `remote.toml.bak-<UTC>`, mode 0600, and its
-explicit `false` values, a valid trailing `[android]` table and the hardening keys `allowed_hosts`
+explicit `false` values and the hardening keys `allowed_hosts`
 (written as `["<rp_id>"]`), `push_previews`, `battery_status`, `lock_screen_programs` and
-`credentials_path`, and the settings `vapid_subject` and `poll_interval_ms` (GitHub #597) are kept; a file setup cannot read entirely keeps every feature off),
+`credentials_path`, and the settings `vapid_subject` and `poll_interval_ms` (GitHub #597) are kept, but no table, not even an `[android]` override (section 2o); a file setup cannot read entirely keeps every feature off),
 runs `scripts/install_remote.sh`, validates the file with `soos-remote passkeys list`, enables
 and starts the user units, creates the daemon `[preview]` section when `/etc/soos/daemon.toml`
 does not exist yet, and prints the steps below that need your Tailscale account (it runs no
@@ -2424,7 +2240,7 @@ the PC is unreachable (off, asleep, or Tailscale disconnected).
 | `intruder_alarm_threshold` | no | `3` | integer 1..=10 (failures that ring); out of range → refused (exit 78) even with the feature off; a float or a string → refused as a syntax error; `scripts/setup.sh` carries `1` to `10` as is (any other spelling is not carried over) |
 | `offline_alerts` | no | `false` | TOML boolean; `true` records offline intervals and sends a back-online notification (section 2j "Offline history"); requires `push_notifications = true` (exit 78 otherwise) |
 | `battery_status` | no | `true` | TOML boolean; false disables every sysfs read (no battery line, `GET /api/battery` answers `disabled`, section 2g); any other type → refused |
-| `[android]` | no | absent (the built-in app) | optional table at the end of the file: `package` (Android application id, at most 128 bytes) and `sha256_cert_fingerprints` (1 or 2 upper-case `AA:BB:..` SHA-256 digests); overrides the built-in app of `/.well-known/assetlinks.json` for a self-built APK; needs neither `rp_id` nor `allow_funnel` (section 2j "Native Android app") |
+| `[android]` | no | absent (the built-in app) | optional table at the end of the file: `package` (Android application id, at most 128 bytes) and `sha256_cert_fingerprints` (1 or 2 upper-case `AA:BB:..` SHA-256 digests); overrides the built-in app of `/.well-known/assetlinks.json` for a self-built APK; needs neither `rp_id` nor `allow_funnel` (section 2o) |
 | `socket_path` | no | `$XDG_RUNTIME_DIR/soos-remote/remote.sock` | absolute, at most 107 bytes; `XDG_RUNTIME_DIR` unset or relative without `socket_path` → refused (no `/tmp` fallback) |
 
 A missing file, an unknown key or an invalid value exits with status 78 (`EX_CONFIG`), which the
@@ -2475,7 +2291,7 @@ nothing is written.
 | `GET /api/passkeys` | tailnet, or Funnel with a session (`403 login_required` otherwise): `200 application/json` `{"passkeys":[{number, created_unix_s, backup, fingerprint}]}` in store order (`number` is the `N` of `soos-remote passkeys remove N`, `backup` is `synced`, `sync_capable` or `device_bound`, `fingerprint` the 8-hex digest prefix of `passkeys list`); `{"passkeys":[]}` without a store, `503 store_unavailable` for an unreadable one; never a credential id, key, handle, counter or transport (GitHub #478) |
 | `GET /api/battery` | tailnet, or Funnel with a session (`403 login_required` otherwise): `200 application/json` `{state, percent, charge, external_power}` (section 2g); `{"state":"disabled",…}` while `battery_status` is `false`; a reading at most 5 s old, or one bounded read |
 | `GET /api/offline` | tailnet, or Funnel with a session (`403 login_required` otherwise): `200 application/json` `{state, reason, network_monitor, intervals}` (section 2j "Offline history"); `state` is `disabled`, `active` or `unavailable` (`reason` `store_failed`), `network_monitor` is `unknown`, `active` or `unavailable`, `intervals` newest first as `{reason, start_unix_ms, end_unix_ms, duration_ms}` |
-| `GET /.well-known/assetlinks.json` | public (also anonymous over Funnel), on every install: `200 application/json` with one Digital Asset Links statement (`delegate_permission/common.handle_all_urls`, the package and its certificate digests: the built-in app, or the `[android]` override), `HEAD` the same head, `405` for other methods (section 2j "Native Android app") |
+| `GET /.well-known/assetlinks.json` | public (also anonymous over Funnel), on every install: `200 application/json` with one Digital Asset Links statement (`delegate_permission/common.handle_all_urls`, the package and its certificate digests: the built-in app, or the `[android]` override), `HEAD` the same head, `405` for other methods (section 2o) |
 | `GET /sw.js` | the service worker (public asset, `text/javascript`); it shows notifications and, on `pushsubscriptionchange` only, re-sends the renewed subscription once to `POST /api/push/subscribe`; the worker makes no request on push |
 | `GET /api/push` | tailnet, or Funnel with a session: `{state, reason, public_key, subscriptions, devices, last_delivery, sender}`; `{"state":"disabled",…}` while `push_notifications` is off |
 | `POST /api/push/subscribe` | `X-Soos-Action: push-subscribe`, the browser's subscription JSON (at most 2 KiB): `200 subscribed`, `400 bad_request` / `unsupported_push_service`, `403 forbidden` / `push_disabled`, `409 too_many_subscriptions`, `413 body_too_large`, `429 rate_limited` (one per second, shared with unsubscribe), `503 unavailable` / `store_unavailable` |
@@ -2575,7 +2391,6 @@ reason classes.
 | `keytool -list -v … \| grep SHA256` prints nothing (exit status 1) | `keytool` output is localised: the French one prints `SHA 256:` with a space | Run it without the filter and copy the `SHA256`/`SHA 256` line, or use `apksigner verify --print-certs app.apk` |
 | `scripts/android_build.sh`: `SDK location not found` | No Android SDK or `ANDROID_HOME` unset | Install the command-line tools to `~/Android/Sdk/cmdline-tools/latest`, export `ANDROID_HOME=$HOME/Android/Sdk`, accept `sdkmanager --licenses`, then `sdkmanager "platforms;android-36" "build-tools;35.0.0" "platform-tools"` (`platforms;android-36` and `build-tools;35.0.0` are the versions of the CI job; `platform-tools` adds `adb`) |
 | `scripts/setup.sh` stops at preflight: `remote.toml was not written by setup and names no usable Tailscale login and node name` | A `remote.toml` from a manual install or an older version without exactly one valid `allowed_logins` entry and a valid `rp_id`, and options without `--tailscale-login`/`--rp-id` | Pass `--tailscale-login you@example.com --rp-id <pc>.<tailnet>.ts.net`: setup then saves your file as `~/.config/soos/remote.toml.bak-<UTC>` (mode 0600) and writes its own, keeping your explicit `false` values (GitHub #362, owner decision of 2026-10-23); `diff` the two files to re-apply a key it lists as not carried over |
-| `scripts/setup.sh`: `the Android app needs Funnel: remove the [android] table or keep Funnel on` | Your `remote.toml` has an `[android]` table and Funnel resolves off (`--funnel off` or `allow_funnel = false`); `soos-remote` refuses that combination | Keep Funnel on, or remove the `[android]` table first |
 
 ## 8. Residual limitations
 
@@ -2780,18 +2595,19 @@ reason classes.
 - The `bind` → `chmod 0600` window of the socket is closed by the `0700` parent directory and
   the unit's `UMask=0077`; the service must therefore be started through the unit (or with the
   same umask).
-- Android app (section 2j "Native Android app"; ADR 2026-12-11): a Trusted Web Activity with no
-  credential code; the first Gradle verification metadata is trusted on first use; the Digital
-  Asset Links check needs the public Funnel host, so a tailnet-only PC opens in a Custom Tab with
-  an address bar; after a confirmed pairing, another `*.ts.net` site could copy the public
-  statement.
-- PC offline alerts of the Android app (section 2j "Native Android app"): the heartbeat is best effort. Doze and App
-  Standby defer its checks, so an alert can come well after 30 minutes; a force stop cancels it
-  until the app is opened again; with the phone's Tailscale VPN off, without any network
-  outside airplane mode, or with Battery Saver, Data Saver or the restricted battery setting
-  blocking background network, checks fail and can raise "PC went offline"; while the app process
-  lives, a check over Funnel refreshes the web session idle timer (accepted risk, the 8 h
-  absolute lifetime is unchanged).
+- Android app (section 2o; ADR 2026-12-11): a Trusted Web Activity with no credential code; the
+  first Gradle verification metadata is trusted on first use; the Digital Asset Links check needs
+  the public Funnel host, so a tailnet-only PC opens in a Custom Tab with an address bar; after a
+  confirmed pairing, another `*.ts.net` site could copy the public statement. The release APK is
+  not debuggable (GitHub #498); one owner key signs every install, and losing it means users
+  reinstall (`Docs/RELEASING.md` section 2.7). Until the owner sets the built-in fingerprint
+  (an owner decision, GitHub #735), the released app opens with an address bar. The owner's
+  local rebuild matches CI's SHA-256 only with the same JDK and build tools.
+- PC unreachable alerts of the Android app (section 2o): the heartbeat is best effort. Doze and
+  App Standby defer its checks, so an alert can come well after 30 minutes; a force stop
+  cancels it until the app is opened again; Battery Saver, Data Saver or the restricted battery
+  setting can block its background network, and a phone network that does not reach the
+  tailnet can raise a false "PC unreachable".
 
 - Passkeys and their visibility (security review 2026-11-10, #478):
   - **Sharing the soos passkey** gives unlock and camera access. A synced passkey (iCloud
@@ -2841,7 +2657,7 @@ reason classes.
 - **Lock-state notifications** and tailnet unlock notifications (an unlock over Funnel is
   notified since #478, section 2d "Activity notices"), Funnel login notifications, camera view notifications (removed 2026-10-07),
   real-time "monitoring lost" notifications (section 2j "Offline history" covers only the after-the-fact back-online
-  notification, and section 2j "Native Android app" the opt-in PC offline alerts of the Android app; the watchdog needs its own
+  notification, and section 2o the opt-in PC unreachable alerts of the Android app; the watchdog needs its own
   ADR), a "network changed"
   notification, notification actions, and push hosts other than Apple,
   Google and Mozilla (section 2d covers failed-password alerts and the test notification, section
@@ -2854,7 +2670,7 @@ reason classes.
   embedded alarm only; audio capture of any kind stays out of scope.
 - Battery time-to-empty or time-to-full, battery health or cycle count, peripheral batteries
   (`scope=Device`), low-battery notifications, any write to sysfs, UPower.
-- Features of the native Android app beyond its first version (section 2j "Native Android app": unlock, camera, push, Keystore device key and release signing are later PRs under the ADR of 2026-10-13; the first version is no longer out of scope), FCM direct API keys, Edge desktop push (`*.notify.windows.com`; the page says so,
+- Any native Android app feature beyond its heartbeat (section 2o: the app is the web app; ADR 2026-12-11), FCM direct API keys, Edge desktop push (`*.notify.windows.com`; the page says so,
   section 2i), Android Shortcuts/Tasker integration (pointer in section 2h only).
 - System-wide packaging (`install.sh`, deb/rpm/Arch): deferred until the owner approves the
   merge; `scripts/install_remote.sh` is the only installer.

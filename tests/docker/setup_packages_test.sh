@@ -5,7 +5,8 @@
 # (GitHub #362, owner decisions of 2026-10-23, matrix SDP22)
 # =============================================================================
 # scripts/check_build_deps.sh is the only source of package names (groups
-# build gui models companion android). The owner's from-scratch run failed on
+# build gui models companion; the android group was removed with the Android
+# scaffolding of setup.sh, GitHub #735 PR 4). The owner's from-scratch run failed on
 # packages discovered missing in the middle of the run; setup.sh now installs
 # every requested group in its package step and checks the REQUIRED_TOOLS of
 # that group before the build. This test proves the names and the tool table
@@ -18,14 +19,9 @@
 #   1. every package of every group resolves in the distribution's own
 #      repositories: apt-cache show (debian), dnf repoquery --available
 #      (fedora), pacman -Si (arch);
-#   2. the companion and android groups are installed with the package manager
-#      setup.sh uses, then every REQUIRED_TOOLS command of that group (parsed
-#      from scripts/setup.sh) must resolve with command -v.
-#
-# Known gap (ADR 2026-10-23 "One Command Without Manual Steps", part 1): no JDK
-# package resolves on both fedora:40 and fedora:44, so the Fedora android group
-# has no JDK and `java` is expected to be missing there until PR C decides how
-# Fedora gets its JDK. The gap is asserted, so it cannot be closed silently.
+#   2. the companion group is installed with the package manager setup.sh
+#      uses, then every REQUIRED_TOOLS command of that group (parsed from
+#      scripts/setup.sh) must resolve with command -v.
 #
 # Usage:
 #   bash tests/docker/setup_packages_test.sh                      # host: runs Docker
@@ -43,10 +39,8 @@ readonly IMAGES=(
     "fedora fedora:44@sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80"
     "arch archlinux:latest@sha256:b21322c663be387c0ed9cbc7bbbfe18e41633ad4e7b7c77cfad45f128be20040"
 )
-readonly ALL_GROUPS="build gui models companion android"
-readonly INSTALLED_GROUPS="companion android"
-# <family>:<group>:<tool> expected to stay missing (asserted).
-readonly KNOWN_GAPS=("fedora:android:java")
+readonly ALL_GROUPS="build gui models companion"
+readonly INSTALLED_GROUPS="companion"
 readonly RUN_TIMEOUT_S=2400
 
 info() { echo "[INFO]  $*"; }
@@ -54,7 +48,7 @@ ok()   { echo "[OK]    $*"; }
 fail() { echo "[FAIL]  $*" >&2; exit 1; }
 
 usage() {
-    sed -n '2,36p' "$0"
+    sed -n '2,30p' "$0"
 }
 
 # -----------------------------------------------------------------------------
@@ -120,14 +114,6 @@ required_tools() {
         | sed -n 's/^\[\([A-Za-z0-9_.-]*\)\]=\([a-z:-]*\)$/\1 \2/p'
 }
 
-is_known_gap() {
-    local key="$1" gap
-    for gap in "${KNOWN_GAPS[@]}"; do
-        [[ "${gap}" == "${key}" ]] && return 0
-    done
-    return 1
-}
-
 container_main() {
     local family="$1" group list pkg tool scope missing=0 found_tools=0
     local -a pkgs=()
@@ -164,19 +150,14 @@ container_main() {
             scope="${entry#* }"
             [[ "${scope}" == "${group}" ]] || continue
             found_tools=$((found_tools + 1))
-            if is_known_gap "${family}:${group}:${tool}"; then
-                if command -v "${tool}" >/dev/null 2>&1; then
-                    fail "${family}/${group}: ${tool} now resolves; remove the known gap and record the JDK decision"
-                fi
-                echo "[GAP]   ${family}/${group}: ${tool} (known gap, ADR 2026-10-23 part 1)"
-            elif command -v "${tool}" >/dev/null 2>&1; then
+            if command -v "${tool}" >/dev/null 2>&1; then
                 echo "[OK]    ${family}/${group}: ${tool} -> $(command -v "${tool}")"
             else
                 fail "${family}/${group}: ${tool} not found after installing ${list}"
             fi
         done
     done
-    [[ "${found_tools}" -ge 5 ]] || fail "too few group tools checked (${found_tools})"
+    [[ "${found_tools}" -ge 3 ]] || fail "too few group tools checked (${found_tools})"
 }
 
 case "${1:-}" in

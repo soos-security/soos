@@ -3,24 +3,38 @@
 # scripts/android_build.sh — Build and test the soos Android app
 # =============================================================================
 # GitHub #735, ADR 2026-12-11 "Android App as a Trusted Web Activity Shell With
-# a One-QR Install". Needs a JDK 17 and the Android SDK (ANDROID_HOME); never
-# installs either. The Gradle distribution is the one pinned in
-# android/gradle/wrapper/gradle-wrapper.properties: it is downloaded over HTTPS
-# and refused unless its SHA-256 equals distributionSha256Sum. No gradlew and no
-# wrapper jar are committed.
+# a One-QR Install" (PR 4: release APK). Needs a JDK 17 and the Android SDK
+# (ANDROID_HOME); never installs either. The Gradle distribution is the one
+# pinned in android/gradle/wrapper/gradle-wrapper.properties: it is downloaded
+# over HTTPS and refused unless its SHA-256 equals distributionSha256Sum. No
+# gradlew and no wrapper jar are committed. No signing key is ever read: the
+# release APK is unsigned, and the owner signs it outside the repository
+# (Docs/RELEASING.md section 2.7).
 #
-# Usage: scripts/android_build.sh [verify|bootstrap|ci]
-#   verify     (default) debug build, unit tests and lint with Gradle dependency
-#              verification strict (every artifact must match
+# Usage: scripts/android_build.sh [verify|bootstrap|ci|release [<sha256>]|version]
+#   verify     (default) unit tests, lint and the unsigned release APK with
+#              Gradle dependency verification strict (every artifact must match
 #              android/gradle/verification-metadata.xml)
 #   bootstrap  same tasks, but (re)writes the SHA-256 verification metadata
 #              (trust on first use: review the diff before committing it)
-#   ci         verify, then the mandatory APK permission check; when the
-#              metadata lists no component, writes it, records bootstrap=true in
-#              $GITHUB_OUTPUT and FAILS so that an unverified build never passes
+#   ci         verify, then the mandatory release APK checks (permissions, not
+#              debuggable, application id and version); writes apk_sha256 to
+#              $GITHUB_OUTPUT; when the metadata lists no component, writes it,
+#              records bootstrap=true in $GITHUB_OUTPUT and FAILS so that an
+#              unverified build never passes
+#   release    rebuilds the unsigned release APK from clean (strict), runs the
+#              same APK checks and prints its SHA-256 (also to
+#              $GITHUB_STEP_SUMMARY); with <sha256>, fails unless the APK has
+#              exactly that SHA-256 (the reproducibility check of CI and of the
+#              owner before signing)
+#   version    prints the versionName and versionCode derived from
+#              [workspace.package] version of Cargo.toml and exits
 #
-# Exit codes: 0 success, 1 failure (including a bootstrap run in ci mode),
-#             2 usage error.
+# versionCode = major * 10000 + minor * 100 + patch, so each part of the
+# workspace version must be at most 99 (refused otherwise, exit 1).
+#
+# Exit codes: 0 success, 1 failure (including a bootstrap run in ci mode and a
+#             SHA-256 mismatch in release mode), 2 usage error.
 # =============================================================================
 
 set -euo pipefail
@@ -31,9 +45,13 @@ readonly ANDROID_DIR="${ROOT}/android"
 readonly PROPS="${ANDROID_DIR}/gradle/wrapper/gradle-wrapper.properties"
 readonly METADATA="${ANDROID_DIR}/gradle/verification-metadata.xml"
 readonly CACHE="${SOOS_ANDROID_CACHE:-${HOME}/.cache/soos-android}"
-readonly TASKS=(assembleDebug testDebugUnitTest lintDebug)
+readonly TASKS=(testDebugUnitTest lintDebug assembleRelease)
 readonly BUILD_TOOLS_VERSION="35.0.0"
-readonly APK="${ANDROID_DIR}/app/build/outputs/apk/debug/app-debug.apk"
+# The only APK this script builds: the unsigned, non-debuggable release build.
+readonly APK="${ANDROID_DIR}/app/build/outputs/apk/release/app-release-unsigned.apk"
+readonly APP_ID="org.soos.remote"
+# Bound of every part of the version (versionCode = major*10000 + minor*100 + patch).
+readonly MAX_VERSION_PART=99
 # The only permissions the merged manifest may request: the four of the
 # heartbeat (ACCESS_NETWORK_STATE for the validated-network check, INTERNET for
 # the probe, POST_NOTIFICATIONS for its runtime-prompted alerts,
@@ -54,11 +72,55 @@ fail() {
     exit 1
 }
 
+usage() {
+    echo "usage: scripts/android_build.sh [verify|bootstrap|ci|release [<sha256>]|version]" >&2
+    exit 2
+}
+
 MODE="${1:-verify}"
+EXPECTED_SHA=""
 case "$MODE" in
-    verify|bootstrap|ci) ;;
-    *) echo "usage: scripts/android_build.sh [verify|bootstrap|ci]" >&2; exit 2 ;;
+    verify|bootstrap|ci|version) [[ $# -le 1 ]] || usage ;;
+    release)
+        [[ $# -le 2 ]] || usage
+        EXPECTED_SHA="${2:-}"
+        if [[ -n "$EXPECTED_SHA" && ! "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "android_build: the expected SHA-256 must be 64 lower-case hex digits" >&2
+            exit 2
+        fi
+        ;;
+    *) usage ;;
 esac
+
+# The version of the app is [workspace.package] version of Cargo.toml (spec section 3.6).
+workspace_version() {
+    local line section=""
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ "$line" =~ ^[[:space:]]*\[ ]]; then
+            section="${line//[[:space:]]/}"
+            continue
+        fi
+        if [[ "$section" == "[workspace.package]" \
+                && "$line" =~ ^version[[:space:]]*=[[:space:]]*\"([^\"]*)\"[[:space:]]*$ ]]; then
+            printf '%s' "${BASH_REMATCH[1]}"
+            return 0
+        fi
+    done < "${ROOT}/Cargo.toml"
+    return 1
+}
+
+VERSION_NAME="$(workspace_version)" || fail "no [workspace.package] version in Cargo.toml"
+[[ "$VERSION_NAME" =~ ^(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)$ ]] \
+    || fail "version ${VERSION_NAME} is not MAJOR.MINOR.PATCH with every part at most ${MAX_VERSION_PART}"
+VERSION_CODE=$(( BASH_REMATCH[1] * 10000 + BASH_REMATCH[2] * 100 + BASH_REMATCH[3] ))
+[[ "$VERSION_CODE" -ge 1 ]] || fail "version ${VERSION_NAME} gives no positive versionCode"
+readonly VERSION_NAME VERSION_CODE
+readonly GRADLE_VERSION_ARGS=("-Psoos.versionName=${VERSION_NAME}" "-Psoos.versionCode=${VERSION_CODE}")
+
+if [[ "$MODE" == version ]]; then
+    printf 'versionName=%s versionCode=%s\n' "$VERSION_NAME" "$VERSION_CODE"
+    exit 0
+fi
 
 property() {
     local key="$1" line
@@ -101,17 +163,26 @@ fi
 cd "$ANDROID_DIR"
 
 run_strict() {
-    "$GRADLE" --no-daemon --stacktrace --dependency-verification strict "${TASKS[@]}"
+    "$GRADLE" --no-daemon --stacktrace --dependency-verification strict \
+        "${GRADLE_VERSION_ARGS[@]}" "${TASKS[@]}"
 }
 
 run_bootstrap() {
-    "$GRADLE" --no-daemon --stacktrace --write-verification-metadata sha256 "${TASKS[@]}"
+    "$GRADLE" --no-daemon --stacktrace --write-verification-metadata sha256 \
+        "${GRADLE_VERSION_ARGS[@]}" "${TASKS[@]}"
+}
+
+# A second, independent build of the release APK: every output is deleted and every task runs
+# again (no build cache, see android/gradle.properties).
+run_release() {
+    "$GRADLE" --no-daemon --stacktrace --dependency-verification strict --rerun-tasks \
+        "${GRADLE_VERSION_ARGS[@]}" clean assembleRelease
 }
 
 check_permissions() {
     local aapt2="${ANDROID_HOME:-}/build-tools/${BUILD_TOOLS_VERSION}/aapt2"
     [[ -n "${ANDROID_HOME:-}" && -x "$aapt2" ]] || fail "aapt2 ${BUILD_TOOLS_VERSION} not found under ANDROID_HOME"
-    [[ -f "$APK" ]] || fail "debug APK missing: ${APK}"
+    [[ -f "$APK" ]] || fail "release APK missing: ${APK}"
     local dump line name allowed permission found=0
     # aapt2 prints a <uses-permission> request as `uses-permission: name='X'` and a
     # <uses-permission-sdk-23> request as `uses-permission-sdk-23: name='X'` (either may be
@@ -138,6 +209,30 @@ check_permissions() {
     echo "[OK]    android_build: APK permissions are INTERNET plus the allowlisted app and library permissions"
 }
 
+# The shipped APK is never debuggable (GitHub #498) and carries the application id and the
+# version derived from Cargo.toml. `aapt2 dump badging` prints `application-debuggable` for an
+# APK whose manifest sets android:debuggable="true".
+check_release_apk() {
+    local aapt2="${ANDROID_HOME:-}/build-tools/${BUILD_TOOLS_VERSION}/aapt2"
+    [[ -n "${ANDROID_HOME:-}" && -x "$aapt2" ]] || fail "aapt2 ${BUILD_TOOLS_VERSION} not found under ANDROID_HOME"
+    [[ -f "$APK" ]] || fail "release APK missing: ${APK}"
+    local badging first
+    badging="$("$aapt2" dump badging "$APK")" || fail "aapt2 dump badging failed"
+    if grep -q "application-debuggable" <<< "$badging"; then
+        fail "the release APK is debuggable"
+    fi
+    first="$(head -n 1 <<< "$badging")"
+    [[ "$first" == "package: name='${APP_ID}' versionCode='${VERSION_CODE}' versionName='${VERSION_NAME}'"* ]] \
+        || fail "unexpected application id or version: ${first}"
+    echo "[OK]    android_build: the release APK is not debuggable, ${APP_ID} ${VERSION_NAME} (${VERSION_CODE})"
+}
+
+apk_sha256() {
+    local sum
+    sum="$(sha256sum "$APK")" || fail "sha256sum failed"
+    printf '%s' "${sum%% *}"
+}
+
 case "$MODE" in
     verify)
         run_strict
@@ -157,5 +252,28 @@ case "$MODE" in
         fi
         run_strict
         check_permissions
+        check_release_apk
+        SUM="$(apk_sha256)"
+        echo "[OK]    android_build: unsigned release APK SHA-256 ${SUM}"
+        if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+            echo "apk_sha256=${SUM}" >> "$GITHUB_OUTPUT"
+        fi
+        ;;
+    release)
+        run_release
+        check_permissions
+        check_release_apk
+        SUM="$(apk_sha256)"
+        echo "[OK]    android_build: unsigned release APK ${APK}"
+        echo "[OK]    android_build: SHA-256 ${SUM}"
+        if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            printf 'Unsigned release APK `soos-android.apk` (%s, versionCode %s): SHA-256 `%s`\n' \
+                "$VERSION_NAME" "$VERSION_CODE" "$SUM" >> "$GITHUB_STEP_SUMMARY"
+        fi
+        if [[ -n "$EXPECTED_SHA" ]]; then
+            [[ "$SUM" == "$EXPECTED_SHA" ]] \
+                || fail "the release APK is not reproducible: SHA-256 ${SUM}, expected ${EXPECTED_SHA}"
+            echo "[OK]    android_build: reproducible (the SHA-256 equals the expected one)"
+        fi
         ;;
 esac

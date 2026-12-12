@@ -1,15 +1,20 @@
 # =============================================================================
-# Android — debug build, unit tests and lint of the soos native Android app
+# Android — unit tests, lint and the reproducible release APK of the soos app
 # =============================================================================
-# GitHub #382, ADR 2026-10-13 "Native Android App for `soos-remote` (Kotlin and
-# Jetpack Compose)". Runs only when android/, this workflow or the build script
-# change. Not a CI Success dependency (separate workflow) and not an advisory
+# GitHub #382 and #735 (PR 4), ADR 2026-12-11 "Android App as a Trusted Web
+# Activity Shell With a One-QR Install". Runs when android/, this workflow or
+# the build script change, and on every v* tag (path filters do not apply to
+# tags). Not a CI Success dependency (separate workflow) and not an advisory
 # check: scripts/pr_checks_gate.sh blocks a pull request that touches these
-# paths while this job fails. Debug build only, no secrets, no signing key,
-# read-only token, actions pinned to full commit SHAs, pinned JDK, Gradle and
-# SDK packages. Gradle dependency verification is strict; while
-# android/gradle/verification-metadata.xml lists no component the job runs a
-# bootstrap, uploads the generated file and FAILS (owner review and commit).
+# paths while this job fails. The unsigned release APK is built twice (the ci
+# build, then a clean rebuild) and the job fails unless both have the same
+# SHA-256, which the job summary prints for the owner's signing step
+# (Docs/RELEASING.md section 2.7). The APK is never signed or uploaded: no
+# secrets, no signing key, read-only token, actions pinned to full commit
+# SHAs, pinned JDK, Gradle and SDK packages. Gradle dependency verification is
+# strict; while android/gradle/verification-metadata.xml lists no component
+# the job runs a bootstrap, uploads the generated file and FAILS (owner review
+# and commit).
 # =============================================================================
 
 name: Android
@@ -23,6 +28,7 @@ on:
       - ".github/workflows/android.yml"
   push:
     branches: [main]
+    tags: ["v*"]
     paths:
       - "android/**"
       - "scripts/android_build.sh"
@@ -37,10 +43,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  android-debug:
-    name: "Android (debug build)"
+  android-release:
+    name: "Android (release build)"
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,9 +65,14 @@ jobs:
       - name: Android SDK packages (pinned)
         run: '"${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-36" "build-tools;35.0.0"'
 
-      - name: Build, unit tests, lint and APK permission check
+      - name: Unit tests, lint, release APK and its checks (permissions, not debuggable, version)
         id: build
         run: ./scripts/android_build.sh ci
+
+      - name: Rebuild the release APK from clean and compare the SHA-256 (reproducibility)
+        env:
+          APK_SHA256: ${{ steps.build.outputs.apk_sha256 }}
+        run: ./scripts/android_build.sh release "$APK_SHA256"
 
       - name: Upload the generated verification metadata (bootstrap run only)
         if: failure() && steps.build.outputs.bootstrap == 'true'

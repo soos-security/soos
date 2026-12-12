@@ -54,7 +54,7 @@ Every feature below is merged on `main` and documented.
 | Desktop app `soos-gui` | Live diagnostic, guided enrollment with liveness checks, enrolled profiles, first-run tour with feature switches | [`Docs/GUI_APPLICATION.md`](Docs/GUI_APPLICATION.md) |
 | Lock-screen widget | Shows on the lock screen whether soos is scanning your face: a swaylock-plugin background widget, a hyprlock label and a GNOME Shell 45+ extension (a KDE Plasma adapter comes later) | [`Docs/LOCKSCREEN_WIDGET.md`](Docs/LOCKSCREEN_WIDGET.md) |
 | Phone companion `soos-remote` | User-level service reached over Tailscale Serve, or Funnel from the internet: lock status, remote lock, passkey unlock, failed-password alerts, push notifications, live camera view after a passkey check, a find-my-PC ring that plays an alarm on the PC after a passkey check, battery level, offline history, a first-run feature tour in the web app. The one-command setup turns Funnel, unlock, the camera view and the alerts on; a manual install leaves them off; all but the failed-password alerts and the ring can be turned off in `soos-gui`, and every key in `remote.toml` together with the keys that depend on it | [`Docs/REMOTE_COMPANION.md`](Docs/REMOTE_COMPANION.md) |
-| Android app | Trusted Web Activity shell around the companion web app (every web feature, passkeys in Chrome), paired from the `#enroll=` link of the PC, plus opt-in PC offline alerts, a background check of the PC turned on when pairing | [`Docs/REMOTE_COMPANION.md`](Docs/REMOTE_COMPANION.md) §2j "Native Android app" |
+| Android app | Trusted Web Activity shell around the companion web app (every web feature, passkeys in Chrome), paired from the `#enroll=` link of the PC, plus opt-in PC offline alerts, a background check of the PC turned on when pairing | [`Docs/REMOTE_COMPANION.md`](Docs/REMOTE_COMPANION.md) §2o "Android app" |
 | Network lock | Opt-in polkit rule: changing the Wi-Fi network or turning the radio off asks for an administrator password | [`Docs/NETWORK_LOCK.md`](Docs/NETWORK_LOCK.md) |
 | Intrusion snapshots | Opt-in, encrypted camera snapshots of failed attempts, with daily caps and 7-day retention | [`Docs/EVIDENCE_STORE_CRATE.md`](Docs/EVIDENCE_STORE_CRATE.md) |
 | Attested models | Every model file is checked against its SHA-256 at daemon start (a missing or modified file stops the start) and against its declared tensor shapes before use | [`models/README.md`](models/README.md) |
@@ -346,7 +346,7 @@ strong as the weakest path you leave enabled; turn off the ones you do not need.
   remove it with the Tailscale command the tour shows. The failed-password alerts have no switch there. These offline alerts are the back-online
   notifications sent by `soos-remote` (`offline_alerts`, [`Docs/REMOTE_COMPANION.md`](Docs/REMOTE_COMPANION.md)
   §2j "Offline history"); the Android app has its own PC offline alerts, a background check of the PC
-  that stays off until it is turned on, and is turned off, on its pairing screen (§2j "Native Android app"). In
+  that stays off until it is turned on, and is turned off, on its pairing screen (§2o "Android app"). In
   `remote.toml`, set a key to `false` together with the keys that depend on it, or `soos-remote` refuses the
   file (exit 78):
   `camera_view_funnel` goes off with `allow_funnel` or `camera_view`, `push_notifications` and `offline_alerts`

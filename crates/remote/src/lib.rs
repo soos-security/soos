@@ -323,8 +323,12 @@ pub const MAX_ASSET_LINKS_BYTES: usize = 1024;
 /// "Android App as a Trusted Web Activity Shell With a One-QR Install", GitHub #735).
 pub const ANDROID_APP_PACKAGE: &str = "org.soos.remote";
 /// SHA-256 of the owner's release signing certificate, the built-in
-/// `[android] sha256_cert_fingerprints` entry (ADR 2026-12-11). Placeholder until PR 4 of
-/// GitHub #735 sets the dedicated release key.
+/// `[android] sha256_cert_fingerprints` entry (ADR 2026-12-11).
+///
+/// OWNER DECISION PENDING (GitHub #735): the all-zero value is a placeholder until the owner
+/// creates the dedicated Android signing key and sets its certificate digest here by its own
+/// pull request (`Docs/RELEASING.md` section 2.7). No key is ever generated or committed by the
+/// repository; the placeholder matches no APK, so Chrome shows an address bar until it is set.
 pub const BUILT_IN_ANDROID_CERT_FINGERPRINT: [u8; 32] = [0; 32];
 
 /// Longest lingering close (ms) of a refused Funnel request or of a refusal before the

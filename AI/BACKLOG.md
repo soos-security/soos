@@ -2166,7 +2166,7 @@ The IR path only had a loose exposure/contrast/texture gate on one frame and an 
 - [ ] **#735.1 (PR 1)** — ADR, architect spec, matrix component `android-twa`
 - [ ] **#735.2 (PR 2)** — TWA shell and heartbeat app, server assetlinks and origin changes, `app.js` pairing links, invariant and test migration (ATW2–ATW5)
 - [ ] **#735.3 (PR 3)** — `soos-remote phone` one-QR pairing (ATW6)
-- [ ] **#735.4 (PR 4)** — reproducible release APK, owner signing, built-in fingerprint, setup cleanup, three-step install guide (ATW7–ATW8)
+- [x] **#735.4 (PR 4)** — reproducible release APK, owner signing, built-in fingerprint, setup cleanup, three-step install guide (ATW7–ATW8)
 
 ## One-Command Setup Wizard (GitHub #707)
 
