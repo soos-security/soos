@@ -2,8 +2,8 @@
 
 - **Date**: 2026-12-12
 - **Target Branch**: `feat/intruder-lights` (GitHub #743 part 3, `soos-lights`)
-- **Base (merge-base)**: `bf44088`
-- **Reviewed-Diff-Fingerprint**: `51bafac19beb5e9977d413c974b56423325195652c9f7a8ecfbb3607f59eb837`
+- **Base (merge-base)**: `c78499f` (re-bound after the origin/main merge 0e8807a: every changed line identical to the approved diff at base `bf44088`; the matrix ITA36–ITA42 rows intact, nothing from main leaks in)
+- **Reviewed-Diff-Fingerprint**: `b19c9450fcd0d57fabc82f068d8fcd47d4eaef7b0231fe9e6272888c7b2fa8f8`
 - **Audited Files**:
   - Agent and project docs: `.agents/skills/dev-workflow/references/project-facts.md`,
     `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
