@@ -4285,12 +4285,15 @@ name = "soos-push-core"
 version = "0.1.0"
 dependencies = [
  "base64ct",
+ "hmac 0.12.1",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "soos-companion-state",
  "soos-password-alerts",
  "soos-push-protocol",
  "soos-web-crypto",
+ "subtle",
  "thiserror 2.0.20",
  "zeroize",
 ]

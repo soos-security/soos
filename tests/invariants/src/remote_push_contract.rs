@@ -32,7 +32,7 @@ use std::process::Command;
 
 use crate::remote_companion_contract::{
     app_without_tour_storage, exists, macro_invocations, production_part, read, rust_files,
-    strip_comments, toml_table, workspace_root, TRACING_MACROS,
+    strip_comments, sw_checked_for, toml_table, workspace_root, TRACING_MACROS,
 };
 
 const PROTOCOL_LIB: &str = "crates/push-protocol/src/lib.rs";
@@ -634,8 +634,10 @@ fn test_rmc_s38_page_and_service_worker() {
         "innerHTML",
         "Function(",
     ] {
+        // Owner-approved contract migration (2026-12-12, GitHub #568): only `indexedDB` is
+        // checked outside the delivery block (`sw_checked_for`).
         assert!(
-            !sw.contains(forbidden),
+            !sw_checked_for(&sw, forbidden).contains(forbidden),
             "sw.js must not contain {forbidden}"
         );
     }

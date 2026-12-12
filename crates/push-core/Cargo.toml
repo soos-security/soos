@@ -10,6 +10,10 @@ publish.workspace = true
 
 [dependencies]
 base64ct = { workspace = true }
+# The delivery receipt tag (HMAC-SHA-256) and its constant-time check (GitHub #568).
+hmac = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

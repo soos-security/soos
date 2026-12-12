@@ -46,6 +46,57 @@ pub(crate) const TOUR_STORAGE_BEGIN: &str = "// soos-tour-storage:begin";
 /// End marker of the phone tour storage block (see [`TOUR_STORAGE_BEGIN`]).
 pub(crate) const TOUR_STORAGE_END: &str = "// soos-tour-storage:end";
 
+/// Start marker of the only `sw.js` block allowed to use storage or to make a request on
+/// push: the delivery block of the GitHub #568 follow-ups (owner decision of 2026-12-12 on
+/// GitHub #568: one integer per origin in IndexedDB, and one delivery receipt per current
+/// message; the block itself is pinned by `remote_push_freshness_contract` PSQ8).
+pub(crate) const SW_DELIVERY_BEGIN: &str = "// soos-delivery-block:begin";
+/// End marker of the `sw.js` delivery block (see [`SW_DELIVERY_BEGIN`]).
+pub(crate) const SW_DELIVERY_END: &str = "// soos-delivery-block:end";
+
+/// The `sw.js` delivery block (between the markers, exclusive); panics unless both markers
+/// appear exactly once, in order.
+pub(crate) fn sw_delivery_block(sw: &str) -> &str {
+    assert_eq!(
+        sw.matches(SW_DELIVERY_BEGIN).count(),
+        1,
+        "one delivery block begin marker"
+    );
+    assert_eq!(
+        sw.matches(SW_DELIVERY_END).count(),
+        1,
+        "one delivery block end marker"
+    );
+    let start = sw.find(SW_DELIVERY_BEGIN).expect("begin marker");
+    let end = sw.find(SW_DELIVERY_END).expect("end marker");
+    assert!(start < end, "the delivery block ends after it begins");
+    &sw[start + SW_DELIVERY_BEGIN.len()..end]
+}
+
+/// The only bans the `sw.js` delivery block is exempt from: the owner decision of 2026-12-12 on
+/// GitHub #568 allows one integer in IndexedDB and one receipt `fetch(`, nothing else. Every
+/// other ban keeps covering the whole worker, the block included.
+pub(crate) const SW_DELIVERY_EXEMPT: [&str; 2] = ["indexedDB", "fetch("];
+
+/// The `sw.js` text a ban on `forbidden` is checked against: the worker without its delivery
+/// block for the two exempt tokens ([`SW_DELIVERY_EXEMPT`]), the whole worker otherwise.
+pub(crate) fn sw_checked_for(sw: &str, forbidden: &str) -> String {
+    if SW_DELIVERY_EXEMPT.contains(&forbidden) {
+        sw_without_delivery_block(sw)
+    } else {
+        sw.to_string()
+    }
+}
+
+/// `sw.js` with the single delivery block removed (owner-approved contract migration of
+/// 2026-12-12, GitHub #568). Used only through [`sw_checked_for`] and for the `fetch(` counts.
+pub(crate) fn sw_without_delivery_block(sw: &str) -> String {
+    let block = sw_delivery_block(sw);
+    let start = sw.find(SW_DELIVERY_BEGIN).expect("begin marker");
+    let end = start + SW_DELIVERY_BEGIN.len() + block.len() + SW_DELIVERY_END.len();
+    format!("{}{}", &sw[..start], &sw[end..])
+}
+
 /// `app.js` with the single phone tour storage block removed, so the no-storage checks
 /// still cover every other line. Panics unless both markers appear at most once, in order,
 /// and together (a missing block leaves the text unchanged).

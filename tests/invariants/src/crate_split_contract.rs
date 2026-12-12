@@ -1929,7 +1929,7 @@ fn test_spl14_password_alerts_owns_the_journal_parser_and_alert_history() {
 /// The closed top-level API of `soos-push-core` (GitHub #671, SPL20): the items of
 /// `crates/remote/src/push.rs` that moved, plus `config::PushPreviews` and the three route-body
 /// schemas of the subscribe and unsubscribe routes.
-const PUSH_CORE_PUSH_API: [&str; 35] = [
+const PUSH_CORE_PUSH_API: [&str; 45] = [
     "ActivityNotice",
     "AlarmNotice",
     "DueMessage",
@@ -1965,6 +1965,19 @@ const PUSH_CORE_PUSH_API: [&str; 35] = [
     "subscription_line",
     "test_payload",
     "utc_minute_label",
+    // GitHub #568 follow-ups (ADR 2026-12-12 "Web Push Sequence Numbers and Authenticated
+    // Delivery Receipts"): the sequence numbers, the receipt tags, the stamped payloads and
+    // the receipt view.
+    "PushStamp",
+    "ReceiptKey",
+    "next_sequence",
+    "receipt_matches",
+    "receipt_tag",
+    "PushReceiptView",
+    "activity_payload_stamped",
+    "alert_payload_stamped",
+    "back_online_payload_stamped",
+    "test_payload_stamped",
 ];
 
 /// See [`PUSH_CORE_PUSH_API`]: the back-online notice part of `crates/remote/src/offline.rs`,
@@ -2141,12 +2154,16 @@ fn test_spl20_push_core_owns_the_tokio_free_push_domain() {
         deps,
         vec![
             "base64ct",
+            // GitHub #568 follow-ups: the receipt tag (HMAC-SHA-256, constant-time check).
+            "hmac",
             "serde",
             "serde_json",
+            "sha2",
             "soos-companion-state",
             "soos-password-alerts",
             "soos-push-protocol",
             "soos-web-crypto",
+            "subtle",
             "thiserror",
             "zeroize",
         ],

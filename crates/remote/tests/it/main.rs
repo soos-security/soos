@@ -66,6 +66,7 @@ mod passkey_visibility_server_tests;
 mod passkey_watch_tests;
 mod phone_command_tests;
 mod push_padding_tests;
+mod push_receipt_tests;
 mod push_server_tests;
 mod push_system_socket_tests;
 mod push_tests;

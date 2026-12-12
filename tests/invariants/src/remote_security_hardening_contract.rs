@@ -26,7 +26,8 @@
 use std::process::Command;
 
 use crate::remote_companion_contract::{
-    exists, production_part, read, rust_files, strip_comments, workspace_root,
+    exists, production_part, read, rust_files, strip_comments, sw_without_delivery_block,
+    workspace_root,
 };
 
 /// The push sender unit: the system template unit since the legacy user unit
@@ -734,7 +735,13 @@ fn test_rsh_s8c_worker_names_the_replaced_endpoint() {
         sw[open..end].contains("SUBSCRIBE_BODY_LIMIT"),
         "renewalPayload checks the body limit"
     );
-    assert_eq!(sw.matches("fetch(").count(), 1, "still exactly one fetch(");
+    // Contract migration (GitHub #568 follow-ups): the receipt's fetch( is in the delivery
+    // block (pinned by PSQ8); outside it there is still exactly one.
+    assert_eq!(
+        sw_without_delivery_block(&sw).matches("fetch(").count(),
+        1,
+        "still exactly one fetch( outside the delivery block"
+    );
 }
 
 // ---------------------------------------------------------------------------------------
