@@ -879,6 +879,11 @@ fn run_key_relay<C: AuthConversation>(
     if !challenge.continues(request_id) || challenge.pin_protocol != KEY_RELAY_PIN_PROTOCOL {
         return Err(IpcError::KeyRelay);
     }
+    // Review MAJOR-2: only a stack that opted in (`key_pin`) is ever asked a PIN; elsewhere
+    // the relay ends here, before any prompt or key retry (`PAM_IGNORE`).
+    if !config.key_pin {
+        return Err(IpcError::KeyRelay);
+    }
     let key_agreement = sec1_point(&challenge.key_agreement_x, &challenge.key_agreement_y);
     drop(challenge);
 

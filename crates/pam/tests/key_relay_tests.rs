@@ -92,6 +92,8 @@ fn config(socket: &Path, flag_dir: &Path) -> PamConfig {
         uid: Some(0),
         flag_dir: flag_dir.to_path_buf(),
         daemon_uid: common::fixture_daemon_uid(),
+        // The relay tests run on a stack that opted in to the key PIN prompt (HWK32).
+        key_pin: true,
         ..Default::default()
     }
 }
@@ -217,11 +219,23 @@ fn spawn_relay_daemon(listener: UnixListener, script: Script) -> thread::JoinHan
 }
 
 fn run(script: Script, recorder: &mut Recorder) -> (PamResultCode, Seen, Duration) {
+    run_with(script, recorder, true)
+}
+
+fn run_with(
+    script: Script,
+    recorder: &mut Recorder,
+    key_pin: bool,
+) -> (PamResultCode, Seen, Duration) {
     let dir = tempdir().unwrap();
     let socket = dir.path().join("soos.sock");
     let daemon = spawn_relay_daemon(UnixListener::bind(&socket).unwrap(), script);
     let started = Instant::now();
-    let code = SoosPam::authenticate_with_feedback(recorder, &config(&socket, dir.path()), 0);
+    let config = PamConfig {
+        key_pin,
+        ..config(&socket, dir.path())
+    };
+    let code = SoosPam::authenticate_with_feedback(recorder, &config, 0);
     let elapsed = started.elapsed();
     (code, daemon.join().unwrap(), elapsed)
 }
@@ -362,4 +376,37 @@ fn test_hwk28_production_relay_refuses_a_non_root_daemon() {
         }),
         0
     );
+}
+
+/// HWK32 (review MAJOR-2): the key PIN prompt is opt-in per PAM stack (`key_pin`), off by
+/// default: a lock screen that answers every hidden prompt with the login password never
+/// prompts, never relays and never spends a key retry; the module returns `PAM_IGNORE`.
+#[test]
+fn test_hwk32_without_key_pin_the_module_never_prompts_nor_relays() {
+    assert!(!PamConfig::default().key_pin, "off by default");
+    let mut recorder = Recorder::new(Some(PIN));
+    let (code, seen, _) = run_with(Script::Honest, &mut recorder, false);
+    assert_eq!(code, PamResultCode::PAM_IGNORE);
+    assert!(recorder.prompts.is_empty(), "no PIN prompt");
+    assert!(!seen.pin_hash, "nothing relayed");
+}
+
+/// HWK32: `key_pin` is a bare flag argument; anything else is not it.
+#[test]
+fn test_hwk32_key_pin_argument_is_a_bare_flag() {
+    use std::ffi::CString;
+    let parse = |args: &[&str]| {
+        let owned: Vec<CString> = args.iter().map(|a| CString::new(*a).unwrap()).collect();
+        pam_soos::config::parse_cstrs_with_warnings(owned.iter().map(CString::as_c_str))
+    };
+    let (config, warnings) = parse(&["key_pin"]);
+    assert!(config.key_pin);
+    assert!(warnings.is_empty());
+    for other in ["key_pin=1", "key_pin=yes", "keypin", "KEY_PIN"] {
+        let (config, warnings) = parse(&[other]);
+        assert!(!config.key_pin, "{other}");
+        assert!(!warnings.is_empty(), "{other} is reported");
+    }
+    let (config, _) = parse(&["timeout_ms=5000"]);
+    assert!(!config.key_pin);
 }
