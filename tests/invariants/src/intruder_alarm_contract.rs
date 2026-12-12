@@ -166,12 +166,14 @@ mod ia1b {
         }
         consumers.sort();
         // GitHub #743 part 3 (spec §3.11 "Migrations"): soos-lights reads the alarm signal
-        // and the strobe step table, the same precedent as the GUI.
+        // and the strobe step table, the same precedent as the GUI. GitHub #743 part 4 (spec
+        // §4.7, migration M2): soos-lockstatus reads the signal for the other lockers.
         assert_eq!(
             consumers,
             [
                 "crates/gui/Cargo.toml",
                 "crates/lights/Cargo.toml",
+                "crates/lockstatus/Cargo.toml",
                 "crates/remote/Cargo.toml"
             ],
             "the consumers of soos-intruder"
@@ -1152,5 +1154,248 @@ mod ia2b {
                 );
             }
         }
+    }
+}
+
+/// Part 4 (GitHub #743, spec §4.6 tests 25–27 and 29, matrix ITA43–ITA45 and ITA48), text
+/// only like `ia2`: the vignette constants of `soos-lockstatus` tied to the §12 snippet, the
+/// forbid-unsafe count of project-facts tied to the list, the read-only adapters, and the
+/// hyprlock section 13 of `Docs/LOCKSCREEN_WIDGET.md` (0.5 Hz blink).
+mod ia4 {
+    use crate::remote_companion_contract::{production_part, read, strip_comments, workspace_root};
+
+    const ALARM: &str = "crates/lockstatus/src/alarm.rs";
+    const DOC: &str = "Docs/LOCKSCREEN_WIDGET.md";
+    const FACTS: &str = ".agents/skills/dev-workflow/references/project-facts.md";
+    const INVARIANTS_LIB: &str = "tests/invariants/src/lib.rs";
+    const HYPRLOCK_CONF: &str = "packaging/lockscreen/hyprlock-soos.conf";
+    const SECTION_12: &str = "## 12. Intruder alarm vignette (quickshell)";
+    const SECTION_13: &str = "## 13. Intruder alarm vignette on other lockers";
+
+    /// The `## ` section of `doc` starting at `heading`, to the next `## ` heading.
+    fn section(doc: &str, heading: &str) -> String {
+        let start = doc
+            .find(heading)
+            .unwrap_or_else(|| panic!("{DOC} must have the section `{heading}`"));
+        let body = start + heading.len();
+        let end = doc[body..].find("\n## ").map_or(doc.len(), |i| body + i);
+        doc[start..end].to_string()
+    }
+
+    /// The `### ` subsection of `section` whose heading starts with `prefix`, to the next
+    /// `### ` heading.
+    fn subsection(section: &str, prefix: &str) -> String {
+        let start = section
+            .find(&format!("\n{prefix}"))
+            .unwrap_or_else(|| panic!("section 13 must have a subsection `{prefix}…`"))
+            + 1;
+        let body = start + prefix.len();
+        let end = section[body..]
+            .find("\n### ")
+            .map_or(section.len(), |i| body + i);
+        section[start..end].to_string()
+    }
+
+    /// Every fenced ```qml block of section 12, joined.
+    fn qml_snippet() -> String {
+        let section = section(&read(DOC), SECTION_12);
+        let mut out = String::new();
+        let mut rest = section.as_str();
+        while let Some(open) = rest.find("```qml\n") {
+            let body = &rest[open + "```qml\n".len()..];
+            let close = body.find("```").expect("closed qml block");
+            out.push_str(&body[..close]);
+            out.push('\n');
+            rest = &body[close + 3..];
+        }
+        assert!(!out.is_empty(), "section 12 holds the qml snippet");
+        out
+    }
+
+    /// Production `.rs` files directly under `crates/<name>/src`, comments stripped.
+    fn production_sources(name: &str) -> Vec<(String, String)> {
+        let dir = workspace_root().join("crates").join(name).join("src");
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|e| e == "rs") {
+                let file = path.file_name().unwrap().to_string_lossy().into_owned();
+                let src = std::fs::read_to_string(&path).unwrap();
+                out.push((file, strip_comments(production_part(&src))));
+            }
+        }
+        assert!(!out.is_empty(), "crates/{name}/src has Rust files");
+        out
+    }
+
+    /// Test 25 (ITA45): the three vignette constants of `alarm.rs` keep their exact line shapes,
+    /// and the §12 qml snippet uses the same fraction and edge colour.
+    #[test]
+    fn test_ia4_vignette_constants_match_the_quickshell_snippet() {
+        let alarm = read(ALARM);
+        let lines: Vec<&str> = alarm.lines().map(str::trim).collect();
+        for exact in [
+            "pub const VIGNETTE_BAND_FRACTION: f32 = 0.18;",
+            "pub const VIGNETTE_EDGE_ALPHA: f32 = 0.85;",
+            "pub const VIGNETTE_RGB: (u8, u8, u8) = (255, 0, 0);",
+        ] {
+            assert_eq!(
+                lines.iter().filter(|l| **l == exact).count(),
+                1,
+                "{ALARM} must hold exactly once the line `{exact}`"
+            );
+        }
+        let snippet = qml_snippet();
+        assert!(
+            snippet.contains("Math.min(width, height) * 0.18"),
+            "the §12 snippet's band fraction is 0.18"
+        );
+        assert!(
+            snippet.contains("Qt.rgba(1, 0, 0, 0.85)"),
+            "the §12 snippet's edge colour is Qt.rgba(1, 0, 0, 0.85)"
+        );
+    }
+
+    /// Test 26 (ITA48, spec §4.5.2): the integer of "(N crates" in project-facts equals the
+    /// number of entries of `business_crates` in `test_business_crates_forbid_unsafe_code`.
+    #[test]
+    fn test_ia4_project_facts_forbid_unsafe_count_matches_the_list() {
+        let lib = read(INVARIANTS_LIB);
+        let start = lib
+            .find("let business_crates = [")
+            .expect("the business_crates list");
+        let end = start + lib[start..].find("];").expect("the end of the list");
+        let entries = strip_comments(&lib[start..end])
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with('"'))
+            .count();
+        assert!(entries >= 31, "the list has {entries} entries");
+
+        let facts = read(FACTS);
+        let mut counts = Vec::new();
+        let mut rest = facts.as_str();
+        while let Some(i) = rest.find(" crates") {
+            let head = &rest[..i];
+            let digits: String = head
+                .chars()
+                .rev()
+                .take_while(char::is_ascii_digit)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            if !digits.is_empty() && head[..head.len() - digits.len()].ends_with('(') {
+                counts.push(digits.parse::<usize>().unwrap());
+            }
+            rest = &rest[i + " crates".len()..];
+        }
+        assert_eq!(
+            counts.len(),
+            1,
+            "{FACTS} states the forbid-unsafe count once as `(N crates`: {counts:?}"
+        );
+        assert_eq!(
+            counts[0], entries,
+            "{FACTS} says ({} crates but business_crates has {entries} entries",
+            counts[0]
+        );
+        assert!(
+            facts.contains("`lights` since GitHub #743"),
+            "{FACTS} names `lights` in the forbid-unsafe list"
+        );
+    }
+
+    /// Test 27 (ITA44): the adapters only read the signal: `read_alarm_signal(` appears in
+    /// `crates/lockstatus/src` only in `alarm.rs`, never in `crates/lock-widget/src`;
+    /// `write_alarm_signal(` in neither; `alarm.rs` opens nothing for writing.
+    #[test]
+    fn test_ia4_lock_adapters_never_write_the_signal() {
+        let lockstatus = production_sources("lockstatus");
+        let readers: Vec<&str> = lockstatus
+            .iter()
+            .filter(|(_, code)| code.contains("read_alarm_signal("))
+            .map(|(file, _)| file.as_str())
+            .collect();
+        assert_eq!(
+            readers,
+            ["alarm.rs"],
+            "read_alarm_signal( is called only in crates/lockstatus/src/alarm.rs"
+        );
+        for (file, code) in &lockstatus {
+            assert!(
+                !code.contains("write_alarm_signal("),
+                "crates/lockstatus/src/{file} writes the signal"
+            );
+        }
+        for (file, code) in production_sources("lock-widget") {
+            for banned in ["read_alarm_signal(", "write_alarm_signal("] {
+                assert!(
+                    !code.contains(banned),
+                    "crates/lock-widget/src/{file} calls {banned}"
+                );
+            }
+        }
+        let alarm = strip_comments(production_part(&read(ALARM)));
+        for banned in [".write(true)", ".create(", "File::create", "fs::write"] {
+            assert!(!alarm.contains(banned), "{ALARM} contains {banned}");
+        }
+    }
+
+    /// Test 29 (ITA44, ITA45): section 13 of the lock-screen doc, after section 12, documents
+    /// the hyprlock 0.5 Hz blink block and the honest limits table; the shipped hyprlock snippet
+    /// is unchanged.
+    #[test]
+    fn test_ia4_lockscreen_doc_section_13_documents_hyprlock() {
+        let doc = read(DOC);
+        let twelve = doc.find(SECTION_12).expect("section 12 is kept");
+        let thirteen = doc
+            .find(SECTION_13)
+            .unwrap_or_else(|| panic!("{DOC} must have the section `{SECTION_13}`"));
+        assert!(thirteen > twelve, "section 13 comes after section 12");
+        for anchor in ["### 12.1 ", "### 12.2 ", "### 12.3 ", "### 12.4 "] {
+            let at = doc
+                .find(anchor)
+                .unwrap_or_else(|| panic!("section 12 keeps `{anchor}`"));
+            assert!(at > twelve && at < thirteen, "{anchor} stays in section 12");
+        }
+        let section = section(&doc, SECTION_13);
+        for word in ["WCAG 2.3.1", "SOOS_REDUCE_MOTION=1", "0.5 Hz"] {
+            assert!(section.contains(word), "section 13 names {word}");
+        }
+        for prefix in ["### 13.1 ", "### 13.2 ", "### 13.3 ", "### 13.4 "] {
+            let _ = subsection(&section, prefix);
+        }
+        let hyprlock = subsection(&section, "### 13.3 ");
+        for needle in [
+            "reload_time = 1",
+            "soos-lockstatus --alarm-frame",
+            "--on-path",
+            "--off-path",
+            "soos-lockstatus --alarm-svg",
+            "--frame-size",
+            "size =",
+            "border_size = 0",
+            "0.9.5",
+            "not achievable",
+            "0.5 Hz",
+        ] {
+            assert!(
+                hyprlock.contains(needle),
+                "section 13.3 contains `{needle}`"
+            );
+        }
+        let limits = subsection(&section, "### 13.4 ");
+        for row in [
+            "| Flash pattern",
+            "| Reduced motion",
+            "| If the soos command fails",
+        ] {
+            assert!(limits.contains(row), "the limits table has the row `{row}`");
+        }
+        assert!(
+            !read(HYPRLOCK_CONF).contains("alarm"),
+            "{HYPRLOCK_CONF} stays unchanged (no alarm block)"
+        );
     }
 }

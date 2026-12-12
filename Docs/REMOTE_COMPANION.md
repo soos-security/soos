@@ -1997,7 +1997,11 @@ be caused by failed passwords that journald attributes to a configured lock-scre
   learnt on the next tick), plus up to 1 s when the locker lost its file watch. After a suspend the
   vignette pauses until the next heartbeat (at most one tick). A v1 snippet (it tested `v` 1) shows
   nothing with a v2 file: update the snippet of section 12. A write failure never changes the alarm (sound, push and status go on) and gives
-  one rate-gated `intruder alarm light failed` line. Other lockers show no vignette yet.
+  one rate-gated `intruder alarm light failed` line. Other lockers (`Docs/LOCKSCREEN_WIDGET.md`
+  section 13, GitHub #743 part 4): hyprlock shows the same vignette as a 0.5 Hz blink (1 s on,
+  1 s off, below the WCAG 2.3.1 threshold; hyprlock cannot show the strobe) through
+  `soos-lockstatus --alarm-frame`; `soos-lock-widget` (swaylock-plugin) is planned to draw the
+  strobe itself; `soos-lockstatus --watch --alarm` reports the signal to other adapters.
 - **Room lights** (part 3, optional separate service `soos-lights`, `Docs/LIGHTS_CRATE.md`).
   **Photosensitivity:** it strobes the room lighting red about 4 times per second (3 flashes of
   60 ms within 760 ms, an 8.3 Hz burst), above the WCAG 2.3.1 three-flash threshold, for everyone

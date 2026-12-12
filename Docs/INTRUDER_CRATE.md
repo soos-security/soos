@@ -14,8 +14,9 @@ screen while the session is locked. The crate decides *when*; `soos-remote` feed
 It is a leaf business crate: `#![forbid(unsafe_code)]`, no Tokio, no soos dependency, no clock and no I/O outside
 the state file module. Its four normal dependencies are `serde`, `serde_json`, `thiserror` and `libc` (flag
 constants only: `O_NOFOLLOW`, `O_CLOEXEC`, `O_NONBLOCK`, `O_DIRECTORY`, `ELOOP`, `ENXIO`; no `libc` function is
-called). Only `soos-remote`, `soos-gui` and `soos-lights` depend on it (`ia1b` invariants; `soos-lights` since
-GitHub #743 part 3, `Docs/LIGHTS_CRATE.md`).
+called). Only `soos-remote`, `soos-gui`, `soos-lights` and `soos-lockstatus` depend on it (`ia1b` invariants;
+`soos-lights` since GitHub #743 part 3, `Docs/LIGHTS_CRATE.md`; `soos-lockstatus` since GitHub #743 part 4,
+`Docs/LOCKSCREEN_WIDGET.md` section 13).
 
 ## 2. Modules
 
@@ -109,6 +110,11 @@ clock. The idle line is 79 bytes, the worst case (every time at `u64::MAX`) 135 
   (`show`, a 10 s `refresh`, `clear`) while the machine says `flashing()`.
 - `soos-gui` (`src/intruder_switch.rs`): the "Intruder alarm" switch, which writes only the state file and never as
   root; `probe_intruder_in` reads the signal file (bounded, owner-checked, never written) for the flashing subtitle.
+- `soos-lights` (`Docs/LIGHTS_CRATE.md`): reads the signal through `read_alarm_signal` and strobes the room
+  lights from `strobe::steps`.
+- `soos-lockstatus` (`src/alarm.rs`, GitHub #743 part 4): `alarm_live` applies `runtime_dir_is_private`,
+  `read_alarm_signal` and `AlarmSignal::is_live` (never a copy of the rule) for `--watch --alarm` and the hyprlock
+  `--alarm-frame` blink, and re-exports `strobe::steps` for `soos-lock-widget`. It never writes the signal.
 
 ## 6. Tests
 

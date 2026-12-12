@@ -263,8 +263,13 @@ behaviour of each device are recorded in the walkthrough of the P1 run (host evi
 | L8 | Photosensitivity | See the warning at the top |
 
 - **R-1.** `/proc/net/tcp` lists every connection of the network namespace, `TIME_WAIT`
-  included. Above 4096 lines (a busy host, repeated test runs) the check refuses the server
-  (fail-off, WARN `openrgb listener table too long`).
+  included. Above 65,536 lines per table, header included (a host with more TCP sockets of one
+  family than that), the check refuses the server (fail-off, WARN `openrgb listener table too
+  long`). The tables are streamed (GitHub #743 part 4): one reused line buffer of at most 513
+  bytes, an 8 KiB reader and at most 64 kept LISTEN matches on the port across both tables, so one
+  check peaks at about 9 KB whatever the table size (it was about 4.2 MB with whole-table reads).
+  Within a table `TooLong` wins over `Malformed` (a parse error is remembered and the table is read
+  to its end within the same bounds); `tcp` is checked before `tcp6` is opened.
 - **R-2.** The listener check and the connect race; driver connections run no check. An
   impostor that wins against a stopped root server gets colour frames and mode records and can
   make devices be skipped, nothing more than any local SDK client.

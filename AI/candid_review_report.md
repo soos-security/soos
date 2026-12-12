@@ -1,163 +1,173 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `feat/presence-absence-lock`
-- **Base (merge-base)**: `be2b0c4a`
-- **Reviewed-Diff-Fingerprint**: `fbba3c45be8209dc899015a4646ed2d9b38b765ed1d7a1c173d25102f081ca18`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_presence_absence_lock.md`,
-  `AI/walkthroughs/408_presence_absence_lock.md`, `Cargo.lock`, `Docs/DAEMON.md`,
-  `crates/admin-cli/Cargo.toml`, `crates/admin-cli/src/lib.rs`, `crates/admin-cli/src/main.rs`,
-  `crates/admin-cli/src/presence_mode.rs`, `crates/admin-cli/tests/status_tests.rs`,
-  `crates/daemon/src/config.rs`, `crates/daemon/src/main.rs`, `crates/daemon/src/presence/logind.rs`,
-  `crates/daemon/src/presence/mod.rs`, `crates/daemon/src/presence/worker.rs`,
-  `crates/daemon/src/presence/worker/absence_lock.rs`, `crates/daemon/tests/common/mod.rs`,
-  `crates/daemon/tests/it/main.rs`, `crates/daemon/tests/it/presence_absence_lock_tests.rs`,
-  `crates/presence-core/src/absence_lock.rs`, `crates/presence-core/src/lib.rs`,
-  `crates/presence-core/tests/it/absence_lock_tests.rs`, `crates/presence-core/tests/it/main.rs`,
-  `tests/invariants/src/absence_lock_contract.rs`, `tests/invariants/src/lib.rs`
+- **Target Branch**: `feat/intruder-lockers`
+- **Base (merge-base)**: `a33874a6`
+- **Reviewed-Diff-Fingerprint**: `745c6012e8a7346fe39bbf1e32cef75b305fc2808a291da6c6a3ddf447e147f3`
+- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AI/DECISIONS.md`,
+  `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_intruder_alarm.md`,
+  `AI/auditor_constraints_intruder_alarm_4a.md`, `AI/walkthroughs/409_intruder_lockstatus_alarm.md`,
+  `Cargo.lock`, `Docs/INTRUDER_CRATE.md`, `Docs/LIGHTS_CRATE.md`, `Docs/LOCKSCREEN_WIDGET.md`,
+  `Docs/REMOTE_COMPANION.md`, `crates/intruder/src/lib.rs`, `crates/lights/src/sdk/owner.rs`,
+  `crates/lights/tests/owner_tests.rs`, `crates/lockstatus/Cargo.toml`,
+  `crates/lockstatus/src/{alarm,args,format,lib,main,poll}.rs`,
+  `crates/lockstatus/tests/lockstatus_alarm_cli_tests.rs`,
+  `crates/lockstatus/tests/lockstatus_alarm_tests.rs`,
+  `tests/invariants/src/intruder_alarm_contract.rs`, `tests/invariants/src/lib.rs`,
+  `tests/invariants/src/lockscreen_adapters_contract.rs`
 
 ## 1. Executive Summary
 
-This is the second review of GitHub #811, the opt-in maximum security mode (`[presence] absence_lock`).
-The branch was rebased onto `be2b0c4a` (#816).
+GitHub #743 part 4, PR 4a: `soos-lockstatus` gains `--watch --alarm`, `--alarm-frame` (hyprlock
+`reload_cmd`, 0.5 Hz blink) and `--alarm-svg`; `watch_with_keys` becomes a wrapper of
+`watch_with_options` (ViewSource/WatchClock seams); `soos-lights` R-1 streams `/proc/net/tcp*`
+with a 65,536-line cap; docs §6 and §13; matrix ITA43–ITA48; walkthrough 409.
 
-The first review (fingerprint `df3e362c…`) raised one MAJOR and two MINOR findings. All three are fixed:
-- **MAJOR, per-user presence opt-in ignored.** `absence_sample` now returns `Err((PresenceNotEnabled, false))` before the template read and before any lid, camera or inference access.
-- **MINOR, typo guard.** The key-typo guard is now ASCII case-insensitive and also catches keys containing `absen`. It walks every table, allows only `presence.absence_lock` and `presence.absence_lock_delay_s`, and runs before the typed parse. The daemon and `soos-admin` apply the same rule.
-- **MINOR, lock log.** The outcome log distinguishes three cases: nothing to lock, all sessions asked, and partial failure (the failed count is now logged).
+The production code meets the spec (Part 4, Revision 11 + N1/N2) and C1–C38 on every point
+checked. The working tree was clean at review time (no uncommitted change to
+`AI/architect_spec_intruder_alarm.md`).
 
-The rest of the design is unchanged from the first review and still holds:
-- **No unlock path:** the watch never unlocks.
-- **No authentication side effects:** no rate-limit attempt, no back-off record, no lock-screen publication.
-- **Bounded locking:** the lock action is bounded and goes through the single `LockSession` literal.
-- **Off is unchanged:** with the mode off, the tick is the pre-#811 skip.
+**Second review (delta 7e7fcbf2).** The first review (fingerprint `9f1e3f4c…`) raised one MAJOR,
+one MINOR and two SUGGESTIONs. The MAJOR, the MINOR and the `check_tables` SUGGESTION are fixed;
+the P-1 SUGGESTION remains a separate follow-up.
+- MAJOR fixed: `project-facts.md:56` now says `(32 crates` and ends with `` `locate` since GitHub #679 ``.
+  It holds exactly one `(N crates` phrase, and `test_ia4_project_facts_forbid_unsafe_count_matches_the_list`
+  passes.
+- MINOR fixed: the merged `(30 -> 31)` arrow comment in `tests/invariants/src/lib.rs` is dropped.
+  The change is comment only, and no assertion changed.
+- SUGGESTION applied: walkthrough 409 notes that `check_tables` is `#[cfg(test)]`.
 
-Tests run (through the build lock, shared target):
-
-| Suite | Filter | Result |
-| --- | --- | --- |
-| `soos-daemon --test it` | `absence` | 31 passed |
-| `soos-daemon --test it` | `config` | 108 passed |
-| `soos-invariants` | `abl` | 85 passed |
-| `soos-admin-cli --test status_tests` | — | 6 passed |
-| `soos-presence-core` | — | 10 + 96 passed |
+The delta touches no production or test code. Re-run: `soos-invariants -- ia4 forbid_unsafe`
+gives 9 passed and 1 failed. The failure is the pre-existing host-only
+`test_srd_ia4_alarm_values_outside_the_grammar_are_dropped` ("bash available"), which this diff
+does not touch.
 
 ## 2. Test Changes
 
-The mechanical listing from `target/candid_diff.patch` finds:
-- no removed or changed `assert`, `#[test]` or `#[tokio::test]` line;
-- no `#[ignore]`, `should_panic`, tolerance or epsilon;
-- no inline `mod tests` change.
+Mechanical listing from `target/candid_diff.patch`:
 
-**Test files touched, compared with `main`:**
-- `crates/admin-cli/tests/status_tests.rs`: ABL7 tests appended. The invalid-settings list now also holds four refusal cases:
-  - a mixed-case key;
-  - a key containing `absen`;
-  - the key at the root;
-  - the key in `[pipeline]`.
-- `crates/daemon/tests/common/mod.rs`: fixture only. `MockPresenceLogind` gains `request_lock` and lock counters. No assertion changed.
-- `crates/daemon/tests/it/main.rs`, `crates/presence-core/tests/it/main.rs`: module registration only.
-- `tests/invariants/src/lib.rs`: the `absence_lock_contract` module was registered. The rebase reordered it next to `remote_locate_contract` (#816), and that module's text is unchanged.
-- New suites:
-  - `crates/daemon/tests/it/presence_absence_lock_tests.rs`, which adds `test_abl2_typo_guard_is_case_insensitive_and_table_aware` and `test_abl6_owner_without_presence_opt_in_is_not_watched`;
-  - `crates/presence-core/tests/it/absence_lock_tests.rs`;
-  - `tests/invariants/src/absence_lock_contract.rs`.
-
-**The ABL8 mirror assertion edit** is in the branch's own new contract file, so it does not appear as a removal against `main`. The old check was `admin.contains("key.starts_with(\"abs\")")`. The new checks are stricter:
-- the `ABSENCE_LOCK_KEY_STEM` constant exists;
-- `to_ascii_lowercase()` appears in both the daemon and the admin copies;
-- the admin copy contains the full `starts_with("abs") || contains("absen")` rule.
-
-No pre-existing assertion was weakened.
+- Test files touched: `crates/lights/tests/owner_tests.rs`, `crates/lockstatus/tests/lockstatus_alarm_cli_tests.rs` (new),
+  `crates/lockstatus/tests/lockstatus_alarm_tests.rs` (new), `tests/invariants/src/{intruder_alarm_contract,lib,lockscreen_adapters_contract}.rs`,
+  plus the in-file `#[cfg(test)] mod tests` of `crates/lights/src/sdk/owner.rs`.
+- Removed or changed assertions:
+  - `owner_tests.rs`: `assert_eq!(MAX_PROC_LINES, 4096)` → `65_536`, and the doc comment of
+    `test_ita37_owner_check_refuses_over_long_input` (4096 → 65,536). Migration M3,
+    owner-authorized, C36. The body of the over-long test is unchanged, and it passes.
+  - `lockscreen_adapters_contract.rs`: the lockstatus allow-list gains `soos-intruder` (M1).
+  - `intruder_alarm_contract.rs`: the `ia1b` consumer list gains `crates/lockstatus/Cargo.toml` (M2).
+  - `tests/invariants/src/lib.rs`: the `(N -> M)` arrow comments are removed (comment only).
+  All are justified by spec §4.7 and C36.
+- Developer commits (88e68126, 34c53b40, e9352395, 1e92ccad): `git diff d639c965 1e92ccad -- '*tests*'`
+  is empty. In `owner.rs` the in-file test module only grows: C30 reference proptest
+  `test_ita48_streamed_check_equals_the_whole_text_reference` (a faithful copy of the PR #815
+  algorithm, 512 cases, ≤ 64 matches) and the `#[ignore]` bench `bench_ita48_parse_time_at_the_line_cap`.
+  The new `#[ignore]` is a non-gating timing bench, as §4.5.1 and C30 require, and is not an escape hatch.
+- `check_tables` became `#[cfg(test)]`. The spec and C29 say "keeps its signature and its in-file
+  test". Both still hold. Production now calls `check_streams` directly, so without the cfg the
+  private function would be dead code and fail clippy `-D warnings`. It also still delegates to
+  `check_listeners_from` (one implementation). **Acceptable.**
+- The merge brought test changes from `origin/main` (locate, absence lock), outside this PR's scope.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-
-**Opt-in placement. PASS.** I followed the call path in `crates/daemon/src/presence/worker/absence_lock.rs`:
-1. `absence_watch` touches no camera, store or D-Bus before calling `absence_sample`. It only does `watch_target` (on the snapshot already read), a clock read, `follow` and `sample_due`.
-2. The first statement of `absence_sample` is the `presence_enabled(uid)` check.
-3. Only after that check come the template `get`, the lid read, the inference-demand check, the camera trust check and the camera wake.
-
-The not-opted-in result carries `keep = false`, so the period is forgotten and the owner is never sampled. The new test runs 8 ticks over 24 s on the mock clock and asserts:
-- every tick returns `Skipped(PresenceNotEnabled)`;
-- zero camera wakes, captures and inferences;
-- zero lid reads and zero lock calls;
-- no unlock.
-
-This test would fail against the pre-fix code, which went on to the template read and the camera. The opt-in is read on each tick, but it is a cheap store read and it is the same per-tick cost as `select()` on the scan path.
-
-**Table walk cannot reject legitimate configuration. PASS.**
-- `DaemonConfigFile` has no free-form map tables: every table has fixed fields, and `[camera]` is a `toml::Table` read for the fixed `ir_emitter` subtable.
-- In `KNOWN_DAEMON_KEYS`, only `absence_lock` and `absence_lock_delay_s` start with `abs` or contain `absen`.
-- No packaging, setup or script file writes such a key.
-- Allowed paths are matched on the full dotted path, so `presence.absence_lock` is accepted only in `[presence]`.
-- A TOML parse failure in the guard returns `Ok(())` and leaves the error to the typed parse, so the guard cannot mask a syntax error.
-- Arrays of tables are not walked. `daemon.toml` has no array-of-tables section, so a key hidden there would reach only the generic unknown-key warning. This is negligible.
-- A future key named `abs…` or `…absen…` anywhere would be refused. That is a deliberate constraint, and the ADR documents the rule.
-
-**Moving the guard before the typed parse. PASS.**
-- `[proximity]` uses `deny_unknown_fields`, and its error includes the source line, value included.
-- Running the guard first removes that value echo. The test asserts that `"on"` is absent from the message for `[proximity] absence_lock = "on"`.
-- The error names only the sanitized key path.
-
-**Lock-outcome log. PASS.**
-- `Ok((0, 0))`: logged at `info` as "already locked or gone, nothing to lock", and `fired` stays set.
-- `Ok((asked, 0))`: logged at `warn` as before.
-- `Ok((asked > 0, failed > 0))`: logged at `warn` with both counts and "not retried".
-- Otherwise: `LockFailed`.
-- No arm turns a failure into an unlock. Partial failure still counts as fired, consistent with "never retried for this absence".
-
-**Rest of the design.** Unchanged and re-checked: the off branch is byte-identical (ABL3), the re-arm and hysteresis are correct, the period resets on any tick that does not reach the watch, and two UIDs at once means no watch. The walk-away lock (#814) interplay has no deadlock and no storm.
+- `--alarm-frame` (C13–C15): one `unix_now_ms()` read is used for both `alarm_live` and
+  `hyprlock_frame_on`, and `None` gives the off path. The code runs inside `catch_unwind` (the
+  silent panic hook is installed first), and a panic falls back to the off path. It uses one
+  `write_all` with no newline, exits 0 and writes nothing to stderr. It returns before `--once`,
+  `Poller`, `shared_fetch` and motion-pref resolution, so there is no daemon contact, no sleep and
+  no lock file. The only environment variable read is `XDG_RUNTIME_DIR`. The read is
+  `runtime_dir_is_private` (lstat) followed by `read_alarm_signal` (`O_NOFOLLOW|O_NONBLOCK`,
+  ≤ 257 B), so it never blocks: a FIFO is refused. PASS.
+- Mode validation (C3/C4): `Args::validate` refuses `--alarm` without `--watch` and the paths
+  without `--alarm-frame`. It is chained after `try_parse_from` into the one `usage_error(err, quiet)`,
+  where `quiet` means the argv contains `--once` or `--alarm-frame` (exact match). Tried:
+  `--alarm-frame … --alarm`, which is quiet with empty output, and `--alarm --alarm-svg on
+  --frame-size 1x1`, which exits 2 with stderr. Both are covered by test 17. PASS.
+- Paths (C5): the `value_parser` rejects empty values, values over 1024 bytes, and any
+  `char::is_control` character (C0, DEL, C1/NEL). Non-UTF-8 input fails in clap's String parser. PASS.
+- SVG (C17/C19): sides must be in `1..=8192`. The band is computed by the integer form with
+  checked arithmetic and clamped to `min/2`, so `h-b` and `w-b` use `checked_sub` and cannot fail.
+  Only integers and fixed text are printed. The worst-case size is pinned by test 7 (≤ 2048). PASS.
+- `vignette_alpha` (C20) does the integer guard first and computes in f64, with a scoped
+  `#[allow]` and a clamp. `StrobeCursor::at` (C21) uses `checked_add` for the period and
+  `checked_rem`, and has a bounded loop. PASS.
+- Watch loop (C8/C10): with the alarm off, every iteration makes one `keep_running` call, one
+  `source.poll()` and a `sleep(delay)`, which is the old loop exactly. The alarm closure is never
+  called (`watch_with_keys` passes `&|| false`, and the key tuple holds a constant `false`). With
+  the alarm on, each iteration makes one `keep_running` call, then the poll and/or the read, then
+  one comparison, so at most 1 line per tick. The deadlines use `saturating_add`, and the sleep is
+  `min(next_poll, next_alarm).saturating_sub(clock.now_ms())`. Spin scenario tried: if a deadline
+  passes during the poll, the sleep is 0, and the next iteration finds it due and acts on it. An
+  idle iteration always sees `now < min deadline`, so it sleeps for a positive time. There are no
+  extra daemon polls (the poll is gated by `next_poll`). PASS.
+- GNOME exact keys (C7): `json_with_options` returns `json` / `json_with_remote_view` byte for byte
+  unless `options.alarm` is set. PASS. `main.rs` keeps `WatchKeys::WithRemoteView` (C9), and the
+  `rvi` invariant passes.
+- R-1 (C27–C31): one reused `Vec` of up to 513 B is filled by `take(513).read_until`; a 512-byte
+  line plus `\n` is accepted and 513 bytes is `TooLong`, also at EOF. Every line counts, the
+  header included, and the header is never parsed. The first parse error is remembered while the
+  read continues to EOF within the same bounds, so `TooLong` wins over `Malformed`. `tcp` is
+  scanned before the `open_tcp6` closure runs, so `tcp6` is never opened after a bad `tcp`. Both
+  tables share one `Vec` with capacity 64, and a 65th match is `TooLong`. `NotOwned`/`NoListener`
+  are decided after both tables. `read_table` and `max_table_bytes` are removed. Peak is about
+  8 KiB + 513 B + 512 B. PASS.
+- Cross-crate consistency after the merge: the forbid-unsafe count is fixed in 7e7fcbf2
+  (32 crates, `locate` named). PASS.
 
 ### PAM Concurrency & Deadlines
-
-**PASS.** `crates/pam` is untouched.
-- Samples run at background priority, with the interactive-demand check and preemption by PAM.
-- Each sample is bounded by the decision budget and runs at most once per `scan_interval`.
-- `post_scan_hold` is zero for `Watched`, because no attempt is recorded.
-- The camera stays held for the whole unlocked session. This is documented as a cost in `Docs/DAEMON.md` §6.6 and ADR item (10); it does not change ADR 2026-12-11 (#565).
+- No PAM code is touched. `--alarm-frame` is the synchronous hyprlock-path equivalent: it is
+  bounded as above. The walkthrough records E-H4 at about 1 ms, against the 50 ms budget. PASS.
 
 ### Panic Safety & Fail-Closed
-
-**PASS.**
-- No new `unwrap`, `expect` or indexing in production code.
-- The opt-in skip means no watch (privacy first). A user who wants the mode opts in through `soos-enroll presence on`, as the ADR and §6.6 now state.
-- Every sample failure still counts as absence.
-- The watch has no unlock call (ABL8). There is still exactly one `"LockSession"` literal.
+- There is no `unwrap`/`expect`/indexing in production (`lka12` passes). Every alarm error reads as
+  not live (fail-off). `run_alarm_svg`'s unreachable `None` branch exits 2 with a message and does
+  not panic. The alarm never touches authentication. PASS.
 
 ### Test Integrity & Anti-Weakening
-
-**PASS.** See §2. The new tests cover the three fixes and fail against the previous code:
-- the opt-in test fails because the old code woke the camera;
-- the typo-guard test fails because the old guard missed `Absence_Lock` and keys outside `[presence]`;
-- the admin cases fail for the same reasons.
+- See §2. No contract test was changed by the developer. Results:
+  `cargo test -p soos-lockstatus -p soos-lights --all-features` is all green (the C30 proptest and
+  `test_ita37_owner_check_refuses_over_long_input` pass), and clippy `-D warnings` is clean on
+  rustc 1.95. Filtered invariants: `lka12`, `ia1b`, `rvi`, all four `ia4` tests and
+  `test_business_crates_forbid_unsafe_code` pass, including
+  `test_ia4_project_facts_forbid_unsafe_count_matches_the_list` after 7e7fcbf2. `test_srd_ia4_alarm_values_outside_the_grammar_are_dropped`
+  (`setup_deps_contract`, "bash available") fails because of this host's environment; it is a
+  pre-existing NixOS setup/installer failure and is not touched by this diff.
 
 ### Memory, Bounds & Secrets
-
-**PASS.**
-- The guard's recursion depth is bounded by the TOML nesting of a file already bounded by the config reader.
-- The key path is sanitized before display, and values are never echoed.
-- Logs carry the UID, the cause enum and counts only.
-- The lock action is bounded at 3 s, each D-Bus call is bounded, and the session list is bounded.
+- Every input is bounded: 9-byte size text, 1024-byte paths, a 2048-byte SVG, 144-byte JSON lines,
+  and the R-1 bounds above. The new output carries one boolean and caller-supplied paths only:
+  nothing biometric, no credential, no timestamp. `alarm.rs` is read-only (`ia4` test 27 passes). PASS.
 
 ### Supply Chain & Automation
-
-**PASS.** The only dependency added is `toml` for `soos-admin-cli`, from the workspace and already in the lockfile.
+- `Cargo.lock` gains only the internal `soos-intruder` edge, and there is no new third-party
+  package. No workflow, script or hook changed. PASS.
+- rustc 1.95 (local) vs 1.98.1 (CI): the constructs are `Option::is_none_or`, scoped
+  `#[allow(…, reason)]`, `checked_div(2)` / `checked_rem` on non-zero constants, and
+  `let _infallible = write!(…)`. None of them is known to trip a newer default clippy lint, but
+  confirm on the CI toolchain.
 
 ### English-Only Policy
+- Code, comments, docs, the matrix and the walkthrough are in English. Non-ASCII characters are
+  typographic only (×, §, …). PASS.
 
-**PASS.**
+### Documentation accuracy
+- §13.1 states "at most one change per second per output" (C22), with the photosensitivity warning
+  first. The §13.4 Start row says "about 2 s, at worst about 3 s" (C23), and the End row says
+  about 1 s. §6 documents `--alarm`, the 144-byte bound, the 500 ms re-read and the byte-identical
+  plain lines (C25). `Docs/LIGHTS_CRATE.md` gives 65,536 lines and about 9 KB (C26). Matrix:
+  ITA43–45 and ITA48 are Verified, ITA46 is Partial (test 8 only, the widget is PR 4b), and ITA47
+  is Pending. These statuses match the delivered scope. Walkthrough `409_` is unique and follows
+  408. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[SUGGESTION]** `crates/daemon/src/config.rs` `refuse_absence_lock_keys_in`: the walk does not descend into arrays of tables.
-  - `daemon.toml` has none today, so nothing is affected now.
-  - If one is ever added, walk `Value::Array` entries that are tables too.
-- **[SUGGESTION]** `crates/daemon/tests/it/presence_absence_lock_tests.rs` `test_abl2_typo_guard_...`: the integer cases pass `"\"on\""` as the "value must not be echoed" probe, but those TOML texts contain `8`.
-  - The check is vacuous for those cases.
-  - A probe of `"= 8"` would make it meaningful.
-  - This does not block approval.
+- **[RESOLVED, was MAJOR]** `.agents/skills/dev-workflow/references/project-facts.md:56` now says
+  `(32 crates` and names `locate`, so the invariant passes.
+- **[RESOLVED, was MINOR]** `tests/invariants/src/lib.rs`: the `(30 -> 31)` arrow comment is dropped.
+- **[RESOLVED, was SUGGESTION]** Walkthrough 409 notes that `check_tables` is `#[cfg(test)]`.
+- **[SUGGESTION]** Follow up on auditor P-1 (the `requires` gap on `--remote-view`,
+  `--interval-ms` and `--format`) in a separate change.
 
 No CRITICAL, MAJOR or MINOR findings remain.
 

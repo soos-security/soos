@@ -4,7 +4,8 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::format::{json, json_with_remote_view};
+use crate::alarm::ALARM_WATCH_POLL_MS;
+use crate::format::json_with_options;
 use crate::shared::{boottime_now_ms, shared_fetch, Source};
 use crate::view::{LockView, Presented};
 use crate::{ERROR_BACKOFF_MS, EXCHANGE_BUDGET_MS, MAX_POLL_INTERVAL_MS, MIN_POLL_INTERVAL_MS};
@@ -150,28 +151,151 @@ pub fn watch_with_keys<W: Write>(
     keep_running: &dyn Fn() -> bool,
     keys: WatchKeys,
 ) -> std::io::Result<()> {
-    let with_flag = keys == WatchKeys::WithRemoteView;
-    let mut last: Option<(Presented, bool, u64, bool)> = None;
+    watch_with_options(
+        poller,
+        out,
+        keep_running,
+        WatchOptions::from(keys),
+        &|| false,
+        &mut RealClock::new(),
+    )
+}
+
+/// Key set and alarm option of `--watch` (GitHub #743 part 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WatchOptions {
+    /// Add the `remote_view` key (`--remote-view`).
+    pub remote_view: bool,
+    /// Add the `alarm` key (`--alarm`) and re-read the alarm signal every
+    /// [`crate::alarm::ALARM_WATCH_POLL_MS`].
+    pub alarm: bool,
+}
+
+impl From<WatchKeys> for WatchOptions {
+    /// The key set of `keys`, without the alarm.
+    fn from(keys: WatchKeys) -> Self {
+        Self {
+            remote_view: keys == WatchKeys::WithRemoteView,
+            alarm: false,
+        }
+    }
+}
+
+/// Poll seam of the watch loop: one daemon poll, its view and the delay before the next one.
+pub trait ViewSource {
+    /// One daemon poll.
+    fn poll(&mut self) -> (LockView, Duration);
+}
+
+impl ViewSource for Poller {
+    fn poll(&mut self) -> (LockView, Duration) {
+        Poller::poll(self)
+    }
+}
+
+/// Clock seam of the watch loop (real: [`std::time::Instant`] and [`std::thread::sleep`]).
+pub trait WatchClock {
+    /// Milliseconds since the clock's origin.
+    fn now_ms(&self) -> u64;
+    /// Sleeps `duration`.
+    fn sleep(&mut self, duration: Duration);
+}
+
+/// The real clock of the watch loop.
+#[derive(Debug, Clone, Copy)]
+pub struct RealClock {
+    origin: std::time::Instant,
+}
+
+impl RealClock {
+    /// A clock whose origin is now.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            origin: std::time::Instant::now(),
+        }
+    }
+}
+
+impl Default for RealClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WatchClock for RealClock {
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.origin.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    fn sleep(&mut self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+}
+
+/// `--watch` with options: daemon polls at the source's delay, alarm reads (through `alarm`)
+/// every [`crate::alarm::ALARM_WATCH_POLL_MS`] when `options.alarm`, one line per change of the
+/// key tuple.
+///
+/// Every iteration calls `keep_running` once, then polls the daemon when its delay has elapsed
+/// and reads the alarm when its re-read period has elapsed (both before the one line
+/// comparison, so an iteration writes at most one line), then sleeps until the earlier of the
+/// two deadlines. With the alarm off the closure is never called and the loop is exactly one
+/// poll per iteration followed by the source's delay. The alarm never adds a daemon poll.
+///
+/// # Errors
+///
+/// The first write error; `Ok(())` once `keep_running` returns false.
+pub fn watch_with_options<W: Write>(
+    source: &mut dyn ViewSource,
+    out: &mut W,
+    keep_running: &dyn Fn() -> bool,
+    options: WatchOptions,
+    alarm: &dyn Fn() -> bool,
+    clock: &mut dyn WatchClock,
+) -> std::io::Result<()> {
+    let mut last: Option<(Presented, bool, u64, bool, bool)> = None;
+    let mut view = LockView::UNAVAILABLE;
+    let mut alarm_on = false;
+    // Both are due at once: the first iteration polls and reads.
+    let mut next_poll = None::<u64>;
+    let mut next_alarm = None::<u64>;
     while keep_running() {
-        let (view, delay) = poller.poll();
+        let now = clock.now_ms();
+        let mut delay = Duration::ZERO;
+        // With the alarm off every iteration polls (one `keep_running` call per daemon poll).
+        if !options.alarm || next_poll.is_none_or(|due| now >= due) {
+            let (polled, polled_delay) = source.poll();
+            view = polled;
+            delay = polled_delay;
+            let delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
+            next_poll = Some(clock.now_ms().saturating_add(delay_ms));
+        }
+        if options.alarm && next_alarm.is_none_or(|due| now >= due) {
+            alarm_on = alarm();
+            next_alarm = Some(clock.now_ms().saturating_add(ALARM_WATCH_POLL_MS));
+        }
         let key = (
             view.presented(),
             view.available(),
             view.sequence,
-            with_flag && view.remote_view,
+            options.remote_view && view.remote_view,
+            options.alarm && alarm_on,
         );
         if last != Some(key) {
-            let mut line = if with_flag {
-                json_with_remote_view(&view)
-            } else {
-                json(&view)
-            };
+            let mut line = json_with_options(&view, options, alarm_on);
             line.push('\n');
             out.write_all(line.as_bytes())?;
             out.flush()?;
             last = Some(key);
         }
-        std::thread::sleep(delay);
+        if options.alarm {
+            let wake = next_poll.unwrap_or(0).min(next_alarm.unwrap_or(0));
+            clock.sleep(Duration::from_millis(wake.saturating_sub(clock.now_ms())));
+        } else {
+            // Exactly today's loop: one poll per iteration, then the source's delay.
+            clock.sleep(delay);
+        }
     }
     Ok(())
 }

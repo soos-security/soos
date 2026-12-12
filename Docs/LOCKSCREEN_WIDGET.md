@@ -218,6 +218,22 @@ With `--remote-view` (GitHub #763) every line carries a fourth key, `remote_view
 unaffected; the GNOME Shell extension (§11) runs `--watch --remote-view` and requires the four
 keys. `--remote-view` requires `--watch`.
 
+```sh
+soos-lockstatus --watch --alarm
+{"state":"idle","available":false,"sequence":0,"alarm":true}
+```
+
+With `--alarm` (GitHub #743 part 4) every line ends with an `alarm` key, after `remote_view` when
+both flags are given (key order `state`, `available`, `sequence`, [`remote_view`], `alarm`):
+`true` while the intruder alarm signal of §12.1 is live, `false` otherwise. It is opt-in and
+independent of `available`: the signal is a file of the user's runtime directory, read without the
+daemon, so a missing daemon never hides a live alarm and a live alarm never changes the scan state.
+The file is re-read every 500 ms whatever the daemon back-off, and the daemon is never polled more
+often than without `--alarm`; a change of `alarm` alone writes a line (start and end within about
+500 ms), and a line is at most 144 bytes. Plain `--watch` and `--watch --remote-view` are unchanged
+byte for byte, even while the alarm is live, so the GNOME Shell extension (§11), which accepts an
+exact key set, is unaffected. `--alarm` requires `--watch` (any other use is a usage error).
+
 ## 7. Per-user coordination
 
 The daemon allows each user two regular connections, one extra connection reserved for an `Auth`
@@ -608,7 +624,9 @@ The vignette flashes for 35 s (no writer refreshes a hand-written file), then st
 password field keeps working meanwhile.
 With `SOOS_REDUCE_MOTION=1` it pulses once per second instead.
 
-**Other lockers** (hyprlock, swaylock-plugin, GNOME): no vignette yet (follow-ups of GitHub #743).
+**Other lockers**: hyprlock shows a 0.5 Hz approximation of this vignette and `soos-lock-widget`
+(swaylock-plugin) is planned to draw the strobe itself; see §13. GNOME has no vignette yet (a
+follow-up of GitHub #743 through `--watch --alarm`).
 
 ### 12.4 Limits
 
@@ -630,3 +648,124 @@ With `SOOS_REDUCE_MOTION=1` it pulses once per second instead.
   `refreshed_unix_ms`, never an input block) or delete it (no vignette; the sound is unaffected).
 - **A write failure** never changes the alarm: the sound, the push and the status go on, and
   `soos-remote` writes one rate-gated audit line `intruder alarm light failed`.
+
+## 13. Intruder alarm vignette on other lockers
+
+GitHub #743 part 4, ADR 2026-12-10 "Intruder Alarm …" (amendment "Part 4, other lockers"), matrix
+ITA43 to ITA48. The same red edge vignette as §12 (band `0.18 × min(width, height)` per edge,
+`rgba(255, 0, 0, 0.85)` at the edge fading to transparent, a clear 64 % × 64 % centre) on lockers
+that cannot run the QML snippet.
+
+### 13.1 The reader and the photosensitivity warning
+
+> **Photosensitivity warning.** On `soos-lock-widget` (swaylock-plugin) the vignette is the §12
+> strobe: about **8.3 Hz** inside each burst, above the **WCAG 2.3.1** threshold of three flashes
+> per second, with the red-flash rule. `SOOS_REDUCE_MOTION=1` in the locker's environment (or the
+> widget's `--reduce-motion`) gives the **1 Hz** pulse instead. On **hyprlock** the vignette is a
+> **0.5 Hz blink** (about 1 s on, 1 s off): each output changes **at most once per second**, below
+> the WCAG 2.3.1 threshold. With several outputs each one blinks on its own timer, so the outputs
+> together can show more changes per second, still at most one change per second per output. Do
+> not take the hyprlock rate as a reason to consider the strobe safe.
+
+Every reader goes through `soos-lockstatus` (`soos_lockstatus::alarm`), which applies the reader
+rule of §12.1 through `soos_intruder::alarm_signal::read_alarm_signal`: the runtime directory must
+be absolute, owned by the user and private (no group or other bit); the file is opened with
+`O_NOFOLLOW | O_NONBLOCK`, must be a regular file of the user, not group- or other-writable, and at
+most 256 bytes; then `AlarmSignal::is_live` decides. Any error reads as "not live" (fail-off). No
+reader ever writes the signal: only `soos-remote` does.
+
+### 13.2 `soos-lock-widget` (swaylock-plugin)
+
+Planned in the second half of GitHub #743 part 4 (PR 4b): the widget re-reads the signal every
+500 ms and draws the vignette itself, strobe ×3 from `soos_intruder::strobe::steps` (1 Hz pulse
+with `--reduce-motion` or `SOOS_REDUCE_MOTION=1`), under its own scan widget and swaylock's
+indicator, with nothing to configure. Until it ships, swaylock-plugin shows no vignette.
+
+### 13.3 hyprlock
+
+hyprlock (checked against **0.9.5**) cannot show the strobe: the strobe is **not achievable** on
+hyprlock, because the only image reload clock counts whole seconds (`reload_time`,
+`src/renderer/widgets/Image.cpp:70-76`, and the same in `Background.cpp:299-304`), there is no
+animated image path in `Image.cpp`, and a `label` renders text only. The closest approximation is
+an `image` whose `reload_cmd` switches between an "on" SVG frame and a transparent "off" frame:
+a **0.5 Hz** blink (1 s on, 1 s off) with the geometry and colour of §12.
+
+**Set-up, once per output size** (the frames are plain files of your choice; `soos-lockstatus`
+only prints them):
+
+```sh
+soos-lockstatus --alarm-svg on  --frame-size 1920x1080 > ~/.config/hypr/soos-alarm-on-1920x1080.svg
+soos-lockstatus --alarm-svg off --frame-size 1920x1080 > ~/.config/hypr/soos-alarm-off-1920x1080.svg
+```
+
+`--frame-size` is the output's size in pixels, `WxH`, each side 1 to 8192. The "on" frame holds
+the four gradient bands; the "off" frame is an empty transparent document of the same size. Both
+are fixed text (no script, no external reference, no text element).
+
+**Block**, appended to `~/.config/hypr/hyprlock.conf`, one per output:
+
+```ini
+# soos intruder alarm vignette for hyprlock (Docs/LOCKSCREEN_WIDGET.md section 13.3).
+image {
+    monitor = DP-1
+    path =
+    size = 1080
+    rounding = 0
+    border_size = 0
+    reload_time = 1
+    reload_cmd = soos-lockstatus --alarm-frame --on-path ~/.config/hypr/soos-alarm-on-1920x1080.svg --off-path ~/.config/hypr/soos-alarm-off-1920x1080.svg
+    position = 0, 0
+    halign = center
+    valign = center
+    zindex = 0
+}
+```
+
+- `monitor =` names the output; `size =` is the output **height** in pixels. hyprlock draws an image
+  at `size` pixels on its shorter side and scales the texture by `max(size / w, size / h)`
+  (`Image.cpp:150-160`), so a frame with the output's aspect ratio and `size` = its height covers
+  the output. One block per output, each with its own `monitor =`, `size =` and frame files. On a
+  scaled output `size` is in hyprlock's viewport units (to confirm on the host, E-H2).
+- `path =` is empty: hyprlock draws nothing until the first reload (at most 1 s) and may log one
+  image error. If your hyprlock refuses an empty path, use
+  `path = ~/.config/hypr/soos-alarm-off-1920x1080.svg`.
+- `rounding = 0` and `border_size = 0` keep the frame edge to edge (the defaults draw a 4 px border).
+- `zindex = 0`: the centre is transparent, so the input field and the labels stay visible whatever
+  the (unspecified) order of widgets of equal `zindex` (`Renderer.cpp:396` sorts unstably). A widget
+  you place inside the edge bands should get `zindex = 1`.
+- `reload_cmd` runs through `/bin/sh -c` (`spawnSync`, `src/helpers/MiscFunctions.cpp:145-156`),
+  so the shell expands the word-initial `~` of each path. `soos-lockstatus` prints the path
+  **verbatim** and never expands it; hyprlock resolves `~` and symbolic links itself
+  (`MiscFunctions.cpp:16-31`). A path that contains spaces must be quoted inside `reload_cmd`
+  (for example `--on-path '/home/me/my frames/on.svg'`). A path is at most 1024 bytes and has no
+  control character.
+
+`soos-lockstatus --alarm-frame` prints the on path while the signal is live and the wall clock is
+in the first half of a 2 s period, else the off path, without a newline, and exits 0. It never
+contacts the daemon, never writes a file, never writes to stderr, reads only `XDG_RUNTIME_DIR` and
+the one signal file, and is meant to finish within 50 ms (it runs on hyprlock's main loop:
+`src/core/hyprlock.cpp:458-482` processes timers there, so a slow command would block the
+rendering). Every error, and a panic, prints the off path. A usage error (missing or invalid path,
+unknown flag) prints **nothing** and exits 0, like `--once`: hyprlock then never loads a frame, so
+no vignette is shown. `--reduce-motion` and `SOOS_REDUCE_MOTION` do not change it (0.5 Hz is
+already slower than the 1 Hz reduced pulse). `packaging/lockscreen/hyprlock-soos.conf` does not
+include this block: it depends on each output's size.
+
+### 13.4 Limits
+
+One table for all lockers. The `soos-lock-widget` column describes the planned PR 4b behaviour.
+
+| | quickshell snippet (§12) | `soos-lock-widget` (swaylock-plugin, PR 4b) | hyprlock 0.9.5 |
+|---|---|---|---|
+| Flash pattern | strobe ×3, exact | strobe ×3, exact (absolute timer deadlines; one compositor frame of jitter) | **about 0.5 Hz blink** (1 s on, 1 s off). The reload period is 1 s plus the command's run time plus loop latency, because the timer is re-planted after each callback (`Image.cpp:20-25`, `Timer.cpp:3-10`), so a periodic 2 s on or 2 s off phase appears; it can only get slower, never faster. The strobe is impossible: `reload_time` counts whole seconds (`Image.cpp:70-76`) |
+| Reduced motion (`SOOS_REDUCE_MOTION=1`) | 1 Hz pulse | 1 Hz pulse (or `--reduce-motion`) | unchanged 0.5 Hz (already slower than 1 Hz) |
+| WCAG 2.3.1 | above the threshold by default (about 8.3 Hz in a burst); warning | same as quickshell | below the threshold: at most one change per second per output |
+| Start after the signal is written | ≤ 1 s (watch, else 1 s re-read) | ≤ 0.5 s (500 ms re-read) | about 2 s, at worst about 3 s (a reload that lands at the end of an off half pushes the next ones into the following off half) |
+| End after the signal stops being live | ≤ 1 s | ≤ 0.5 s | about 1 s (the next reload prints the off frame) |
+| Multi-monitor | in step (one strobe per locker process) | in step (one strobe timer) | one block per output; each block reloads on its own timer, so outputs can be up to about 1 s out of phase |
+| Centre | transparent 64 % × 64 % | untouched 64 % × 64 % | transparent 64 % × 64 % |
+| Input | never (`enabled: false`) | never (no seat) | never (an `image` without `onclick`) |
+| If the soos command fails | n/a | n/a | **the last frame stays** (`Image.cpp:35-45`: an empty output keeps the image; an invalid texture keeps the old asset) until the next successful reload or the unlock; a frozen "on" frame is possible if `soos-lockstatus` disappears mid-lock. Cosmetic, lock-screen only |
+| Cost | Qt timers | < 2 % of one core while live (offline estimate; host measurement E-W2 pending), nothing when not live except a 500 ms file read | one `/bin/sh` and one `soos-lockstatus` per second per block, on hyprlock's main loop (50 ms budget, typically a few ms) |
+| HiDPI | Qt | logical size, as today | `size` in hyprlock's viewport units (to confirm on a scaled output, E-H2) |
+| Not covered | — | — | per-output set-up by hand; no packaged file |

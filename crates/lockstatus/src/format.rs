@@ -143,3 +143,25 @@ pub fn once_output(
         format!("{scan}{REMOTE_VIEW_SEPARATOR}{remote}")
     }
 }
+
+/// One `--watch` line (no newline) for `options` (GitHub #743 part 4): the [`json`] keys, then
+/// `remote_view` when `options.remote_view`, then `alarm` when `options.alarm`; `alarm` is
+/// ignored unless `options.alarm`, so without it the line is [`json`] /
+/// [`json_with_remote_view`] byte for byte (the GNOME Shell extension's exact key contract).
+#[must_use]
+pub fn json_with_options(
+    view: &LockView,
+    options: crate::poll::WatchOptions,
+    alarm: bool,
+) -> String {
+    let base = if options.remote_view {
+        json_with_remote_view(view)
+    } else {
+        json(view)
+    };
+    if !options.alarm {
+        return base;
+    }
+    let head = base.strip_suffix('}').unwrap_or(&base);
+    format!("{head},\"alarm\":{alarm}}}")
+}

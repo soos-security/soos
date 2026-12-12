@@ -22,6 +22,7 @@ nix = { workspace = true, features = ["time", "poll"] }
 getrandom = { workspace = true }
 thiserror = { workspace = true }
 clap = { workspace = true }
+soos-intruder = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

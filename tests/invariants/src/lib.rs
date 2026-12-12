@@ -665,35 +665,35 @@ mod tests {
             "lock-widget",
             "ring",
             "brand-reveal",
-            // GitHub #743: the intruder alarm machine (17 -> 18).
+            // GitHub #743: the intruder alarm machine.
             "intruder",
-            // GitHub #680: the presence intent gesture machine (18 -> 19).
+            // GitHub #680: the presence intent gesture machine.
             "intent",
-            // GitHub #671 PR 1: the web cryptography extracted from soos-remote (18 -> 19).
+            // GitHub #671 PR 1: the web cryptography extracted from soos-remote.
             "web-crypto",
-            // GitHub #682: the BLE proximity token logic (20 -> 21).
+            // GitHub #682: the BLE proximity token logic.
             "proximity",
-            // GitHub #707: the setup wizard engine and its soos-setup driver (18 -> 19).
+            // GitHub #707: the setup wizard engine and its soos-setup driver.
             "setup-tui",
-            // GitHub #671 PR 2: the JPEG path of the live camera view (21 -> 22).
+            // GitHub #671 PR 2: the JPEG path of the live camera view.
             "preview-jpeg",
-            // GitHub #671 PR 3: the HTTP framing extracted from soos-remote (22 -> 23).
+            // GitHub #671 PR 3: the HTTP framing extracted from soos-remote.
             "companion-http",
-            // GitHub #671 PR 4: the power-supply reader extracted from soos-remote (23 -> 24).
+            // GitHub #671 PR 4: the power-supply reader extracted from soos-remote.
             "power-supply",
-            // GitHub #671 PR 5: the admission logic extracted from soos-daemon (24 -> 25).
+            // GitHub #671 PR 5: the admission logic extracted from soos-daemon.
             "admission",
-            // GitHub #671 PR 8: the owner-checked state files of soos-remote (25 -> 26).
+            // GitHub #671 PR 8: the owner-checked state files of soos-remote.
             "companion-state",
-            // GitHub #671 PR 9: the failed-password alerts of soos-remote (26 -> 27).
+            // GitHub #671 PR 9: the failed-password alerts of soos-remote.
             "password-alerts",
-            // GitHub #671 PR 10: the presence state extracted from soos-daemon (27 -> 28).
+            // GitHub #671 PR 10: the presence state extracted from soos-daemon.
             "presence-core",
-            // GitHub #671: the tokio-free Web Push domain of soos-remote (28 -> 29).
+            // GitHub #671: the tokio-free Web Push domain of soos-remote.
             "push-core",
-            // GitHub #743 part 3: the intruder alarm lights through OpenRGB (29 -> 30).
+            // GitHub #743 part 3: the intruder alarm lights through OpenRGB.
             "lights",
-            // GitHub #679: locate the PC on request (redacted fix, gate, GeoClue2 adapter) (30 -> 31).
+            // GitHub #679: locate the PC on request (redacted fix, gate, GeoClue2 adapter).
             "locate",
         ];
 
