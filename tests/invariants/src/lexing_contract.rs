@@ -324,6 +324,17 @@ fn pam_panic_violations() -> Vec<String> {
 /// Async runtimes that must never be linked into `pam_soos.so`.
 const ASYNC_RUNTIMES: [&str; 5] = ["tokio", "async-std", "smol", "async-io", "async-executor"];
 
+/// Packages that must never be in the graph of `soos-pam` (GitHub #682): the proximity token
+/// logic and every D-Bus or Bluetooth client crate.
+const PAM_FORBIDDEN_PROXIMITY_PACKAGES: [&str; 6] = [
+    "soos-proximity",
+    "zbus",
+    "dbus",
+    "bluer",
+    "btleplug",
+    "bluez-async",
+];
+
 /// Package names in the resolved normal (non-dev, non-build) dependency graph of `package`,
 /// for every target platform and every feature.
 fn normal_dependency_packages(package: &str) -> Vec<String> {
@@ -464,5 +475,15 @@ fn test_fil_pam_dependency_graph_has_no_async_runtime() {
         runtimes.is_empty(),
         "ARCHITECTURE VIOLATION: async runtime reachable from soos-pam (directly or \
          transitively): {runtimes:?}"
+    ); // GitHub #682 (ADR 2026-12-12 "BLE Proximity Token Foundation"): the proximity token never
+       // reaches `pam_soos.so`, neither its pure crate nor a D-Bus or Bluetooth client.
+    let proximity: Vec<&String> = pam
+        .iter()
+        .filter(|name| PAM_FORBIDDEN_PROXIMITY_PACKAGES.contains(&name.as_str()))
+        .collect();
+    assert!(
+        proximity.is_empty(),
+        "ARCHITECTURE VIOLATION: proximity, D-Bus or Bluetooth crate reachable from soos-pam: \
+         {proximity:?}"
     );
 }

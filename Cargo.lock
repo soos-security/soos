@@ -3835,6 +3835,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "soos-proximity"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "soos-push-protocol"
 version = "0.1.0"
 dependencies = [

@@ -1,146 +1,86 @@
 # Candid Review Report
 
-- **Date**: 2026-12-12 (re-review after the rebase onto `c190719f`, PR #767, which added the `soos-intent` crate)
-- **Target Branch**: `chore/extract-remote-pure-crates`
-- **Base (merge-base)**: `c190719f`
-- **Reviewed-Diff-Fingerprint**: `178a88ffc64eb635e13c70311a237212429a435bb962330b17799ad746620a9c`
-- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`,
-  `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-  `AI/walkthroughs/356_extract_web_crypto.md`, `Cargo.lock`, `Cargo.toml`, `Docs/README.md`,
-  `Docs/REMOTE_COMPANION.md`, `Docs/WEB_CRYPTO_CRATE.md`, `crates/remote/Cargo.toml`,
-  `crates/remote/src/auth.rs`, `crates/remote/src/lib.rs`, `crates/remote/tests/common/passkey.rs`,
-  `crates/remote/tests/common/push.rs`, `crates/web-crypto/Cargo.toml`,
-  `crates/web-crypto/src/{lib,random,soft_authenticator,webauthn,webpush}.rs`,
-  `crates/web-crypto/tests/{android_webauthn_tests,webauthn_tests,webpush_tests}.rs`, `deny.toml`,
-  `tests/invariants/src/{android_twa,crate_split,intruder_alarm,remote_alerts,remote_battery,remote_camera,remote_companion,remote_cross_browser,remote_offline,remote_passkey,remote_push,remote_ring}_contract.rs`,
-  `tests/invariants/src/lib.rs`
+- **Date**: 2026-12-12 (re-review after the rebase onto `ec63762f`, PRs #767 soos-intent and #768 soos-web-crypto)
+- **Target Branch**: `feat/proximity-foundation`
+- **Base (merge-base)**: `ec63762f`
+- **Reviewed-Diff-Fingerprint**: `adb1c107d014903abc6afda661a223e14d59d881f980e498e294311fb38bb4a2`
+- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/MOCK_STRATEGY.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/360_proximity_crate.md`, `Cargo.lock`, `Cargo.toml`, `Docs/PROXIMITY_CRATE.md`, `Docs/README.md`, `crates/proximity/Cargo.toml`, `crates/proximity/src/{challenge,config,device,filter,lib,machine}.rs`, `crates/proximity/tests/it/{challenge,config,device,filter,machine}_tests.rs`, `crates/proximity/tests/it/main.rs`, `tests/invariants/src/lexing_contract.rs`, `tests/invariants/src/lib.rs`, `tests/invariants/src/proximity_crate_contract.rs`
 
 ## 1. Executive Summary
 
-PR 1 of section 6 of `AI/architect_spec_split_remote_daemon.md` (GitHub #671): the WebAuthn
-verifier, the Web Push crypto and the CSPRNG seam move from `crates/remote` to the new business
-crate `soos-web-crypto`. Reviewed with `git diff -M` against the originals: the move is a pure
-move. `webauthn.rs` is a 100 % rename; `webpush.rs` changes one import line
-(`crate::auth::RandomSource` -> `crate::random::RandomSource`); `random.rs` is the removed
-`auth.rs` block verbatim; the 13 constants keep their values and docs and are re-exported from
-`soos_remote`, as are `soos_remote::{webauthn, webpush}` and `soos_remote::auth::{RandomSource,
-RandomError, system_random}`. The three moved test files change only their `use` lines; 18 test
-functions (9 + 3 + 6), none removed. `soft_authenticator.rs` is a line-for-line union of the
-fixtures removed from `tests/common/passkey.rs` and `tests/common/push.rs` (only `use` lines,
-the `ua_keys` crate path and the lint allowances differ). No CRITICAL or MAJOR finding.
+First slice of GitHub #682: the ADR "BLE Proximity Token Foundation" and a new `std`-only,
+dependency-free, I/O-free crate `soos-proximity` (paired-device types, validated config, RSSI
+moving median over a fixed array, `Near`/`Uncertain`/`Away` machine, 71-byte challenge format).
+No crate consumes it yet, and the PAM dependency invariant gained refusals only. The code is
+panic-free on arbitrary input, bounded, and redacts addresses and keys in `Debug`. No CRITICAL or
+MAJOR finding. Four MINOR items (branch name drift in docs, stale counters after the rebase, replay/single-use rules of the
+challenge not written down, a comment placement in the invariant) and one SUGGESTION.
 
-Rebase check (onto `c190719f`): `git range-diff` of the extraction commit before and after the
-rebase shows only context changes (neighbouring `soos-intent` lines in `AI/ARCHITECTURE.md`,
-`AI/DECISIONS.md`, `Cargo.toml`, `Docs/README.md` and the business-crate list); the commit's own
-hunks are unchanged. `crates/web-crypto` and `crates/intent` are each registered exactly once in
-the workspace members, `AGENTS.md`, `AI/ARCHITECTURE.md` tree, `Docs/README.md` and
-`test_business_crates_forbid_unsafe_code` (both present); `Cargo.lock` holds one package entry
-for each and `cargo metadata --locked` succeeds; `cargo fmt --check` is clean.
+### Rebase Check (onto `ec63762f`)
+- Diff size unchanged (27 files, 2227 insertions, 1 deletion). Conflict files re-read: `Cargo.toml` members keep `crates/web-crypto`, `crates/intent` and `crates/proximity` once each; `test_business_crates_forbid_unsafe_code` holds `intent`, `web-crypto` and `proximity` once each (21 entries); `Docs/README.md`, `AGENTS.md`, `AI/ARCHITECTURE.md` add only the proximity rows; `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/MOCK_STRATEGY.md` delete no line; `Cargo.lock` adds only the `soos-proximity` package. No code under `crates/proximity` changed. No rebase damage found beyond the stale counters listed in section 4.
 
-## 2. Test Changes (mechanical listing from step 3, with justification per change)
+## 2. Test Changes
 
-- Removed `#[test]` / `#[tokio::test]` / `proptest!` / `#[should_panic]` lines: **none**.
-- New escape hatches (`#[ignore]`, `cfg(any())`, `should_panic`, tolerance, epsilon): **none**.
-- Test files touched (21): the three renamed suites (use-line changes only), the two
-  `tests/common` fixture files (fixtures moved to `soos_web_crypto::soft_authenticator` and
-  re-exported via `pub use`, companion-specific fixtures kept unchanged), and the invariant
-  contracts below.
-- Removed or reshaped assertions, each a Planned Contract Migration (spec rule 6, SPL8):
-  - RMC-S13 / RMC-S32: the per-manifest "takes X from the workspace" and "must not depend on
-    forbidden crate" loops now run on both `crates/remote/Cargo.toml` and
-    `crates/web-crypto/Cargo.toml`; every name previously asserted on remote is asserted on its
-    new owner; the forbidden-crate checks run on both manifests (coverage grew).
-  - RBS-S6: the exact remote dependency set swaps `ciborium`, `getrandom`, `hmac`, `aes-gcm` for
-    `soos-web-crypto`; the dev-dependency allowlist adds `soos-web-crypto` only. SPL11
-    additionally forbids remote from regaining the four moved crates.
-  - RMC-S4: allowlist adds `soos-web-crypto`; a new leaf rule is asserted on the extracted crate.
-  - RMC-S16: the single `getrandom::fill` site moves to `crates/web-crypto/src/random.rs`; the
-    scan covers the whole family, so a second site in either crate still fails.
-  - RMC-S21: `ends_with("/lib.rs")` narrowed to the exact remote path, required because the family
-    now has two `lib.rs`; the property (literal defined once, in remote's lib.rs) is unchanged.
-  - RMC-S23 / RMC-S36 / RMC-S37: path constants re-pointed to `crates/web-crypto/src/*`, same
-    assertions.
-  - Every `rust_files("crates/remote/src")` scan (android_twa, intruder_alarm, remote_alerts,
-    remote_battery, remote_camera, remote_companion, remote_cross_browser, remote_offline,
-    remote_passkey, remote_ring) now uses `remote_family_rust_files()`, which adds
-    `crates/web-crypto/src`. No scan of `crates/remote/src` was left on the old helper (grep).
-    The only exclusion is `soft_authenticator.rs`, the test-only fixture module, which lived in
-    `tests/common/` (never scanned) before the move; SPL4 plants a forbidden pattern in an
-    extracted crate and asserts the family scan catches it.
+Mechanical listing from `target/candid_diff.patch`:
+- Test files touched: all new (`crates/proximity/tests/it/*`, `tests/invariants/src/proximity_crate_contract.rs`) plus two existing invariant files.
+- Removed lines (`^-`): exactly one, in `.agents/skills/dev-workflow/references/project-facts.md` (crate count 18 -> 19 in prose). No assertion, `#[test]` or `proptest!` removed.
+- New escape hatches (`#[ignore]`, `should_panic`, tolerance, epsilon): none.
+- `tests/invariants/src/lexing_contract.rs`: `test_fil_pam_dependency_graph_has_no_async_runtime` keeps its async-runtime assertion unchanged and gains a second assertion refusing `soos-proximity`, `zbus`, `dbus`, `bluer`, `btleplug`, `bluez-async` in the resolved normal graph of `soos-pam`. Strengthening only.
+- `tests/invariants/src/lib.rs`: `"proximity"` appended to `test_business_crates_forbid_unsafe_code`; new module registration. Strengthening only.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Tried: a bound, message or behaviour change hidden in the move -> `git diff -M` shows only the
-  one import line in `webpush.rs`; constants compared value by value. PASS.
-- Tried: a moved `pub(crate)` item that remote still needs -> none in the moved modules; the
-  re-exports keep every public path. PASS.
-- Registration (AGENTS.md Crate Granularity): workspace member, `[workspace.dependencies]` entry,
-  `Docs/WEB_CRYPTO_CRATE.md`, `Docs/README.md` index, AGENTS.md and AI/ARCHITECTURE.md trees,
-  `#![forbid(unsafe_code)]`, entry in `test_business_crates_forbid_unsafe_code` (18 -> 19),
-  `[lints] workspace = true`, ADR in `AI/DECISIONS.md`; SPL1 pins all of it. PASS.
-- `--timings` evidence: walkthrough 356 section 5 records agent-box figures; owner-laptop figures
-  are explicitly pending (SPL10 Partial). See MINOR below.
+- "Proximity alone never unlocks": the crate exposes only a state and `is_near()` (true only in `Near`); no API grants anything. ADR items (1)/(2) state the gate treats `Uncertain` exactly like `Away`, and `machine.rs:12-13` documents the same. PASS.
+- Start-up: `new` gives `Uncertain` (`machine.rs:82`); a never-reporting adapter reaches `Away` after `sample_timeout_ms`, never `Near`. PASS.
+- Adapter failure: `adapter_unavailable` clears the filter and both dwell anchors and enters `Uncertain` (`machine.rs:142-151`); a later `Near` needs a fresh full dwell. PASS.
+- Could `observe` lose a transition with `timed_out.or(next)` (`machine.rs:130`)? After a timeout the evidence is reset, so the next sample only anchors a dwell (`MIN_DWELL_MS >= 500`, so `now - start = 0 < dwell`) and `Away -> Away` is a no-op; at most one transition per call. PASS.
+- Clock step back: `advance` takes the max (`machine.rs:162-165`); dwell and timeout cannot be shortened. PASS.
+- Invalid RSSI does not refresh `last_evidence_ms` (the filter returns `None` first), so garbage samples cannot keep `Near` alive. PASS.
+- Config: hysteresis computed with `saturating_sub` on `i16` (`config.rs:99`), timeout >= away dwell enforced; the machine refuses an unvalidated config. PASS.
+- Filter: an even-count median picks the lower middle (`filter.rs:57`), the conservative side for `Near`. PASS.
 
 ### PAM Concurrency & Deadlines
-- No change to `crates/pam`, the daemon or any blocking path. N/A, PASS.
+- `crates/pam` untouched. The invariant now refuses the proximity crate and D-Bus/Bluetooth client crates in the PAM graph, and `proximity_crate_contract::test_pxy14` checks `crates/pam/Cargo.toml` text too. PASS.
 
 ### Panic Safety & Fail-Closed
-- Production modules unchanged; `random.rs` maps `getrandom` failure to `RandomError::Failed`
-  exactly as before (fail-closed `503`). The panicking constructs and lint allowances of
-  `soft_authenticator.rs` are compiled only under `#[cfg(feature = "soft-authenticator")]`. PASS.
+- `ProximityChallenge::decode` on arbitrary length: `try_into` to `[u8; 71]` maps to `WrongLength`; field reads via `get` + `try_from`; `unwrap_or(0)` on an index that is always in range. No indexing, no arithmetic overflow (`checked_sub`, `checked_add`). PASS.
+- `IdentityAddress::parse` on arbitrary UTF-8 (multi-byte characters, extra or missing parts, empty string): consumes at most 7 `split` items, 2-byte non-hex parts refused. PASS.
+- `DeviceId::parse_hex` uses `as_chunks` (stable since 1.88, MSRV 1.92, already used elsewhere in the workspace). PASS.
+- `RssiFilter::push`: `get_mut(self.next)?`, `checked_rem(window)`; window validated `1..=15`. PASS.
 
 ### Test Integrity & Anti-Weakening
-- Step 3 listing above; 18 tests moved, none dropped; fixture bodies identical (sorted line
-  comparison of removed vs new). Contract migrations assert the same property on the new owner
-  and widen directory scans to the family. PASS.
-- Tried: test-only feature reaching production -> `default = []`; enabled only by
-  `crates/web-crypto` `[dev-dependencies]` (self) and `crates/remote` `[dev-dependencies]`; the
-  root `[workspace.dependencies]` entry has no features; resolver 2 keeps dev-dependency features
-  out of normal builds; no packaging or release script passes `--all-features` (only
-  `scripts/release_dry_run.sh` with an explicit `system-onnxruntime` feature). PASS (guard gap
-  noted as MINOR).
+- No existing assertion modified or removed (section 2). New tests include proptests for decode totality (PXY11), filter bound (PXY5), anti-flap (PXY7) and silence-ends-away (PXY8); a plausible wrong implementation (for example `Uncertain` counted as near, no dwell, evidence kept after an adapter failure) would fail them. PASS.
 
 ### Memory, Bounds & Secrets
-- `Zeroize` and redacted `Debug` of `VapidKey` and the secret-bearing types unchanged
-  (byte-identical); RMC-S23/S37 still pin them at the new paths. No new logging (the crate has no
-  `tracing`). PASS.
+- All types are fixed-size arrays; the only allocations are `signing_input` (`SIGNING_DOMAIN.len() + 71`) and fixed-length hex/BlueZ strings. PASS.
+- `Debug`: `IdentityAddress`, `DevicePublicKey`, `ChallengeSignature` redacted; `ProximityChallenge` shows only timestamps (no nonce); `RssiFilter` shows window and len only; `ProximityMachine` shows the state only. `DeviceId` and `PcId` use derived `Debug`, acceptable because both are random handles, not hardware identifiers or keys. `IdentityAddress` has no `Display`; `to_bluez_string` is documented "never for a log line". PASS.
+- The crate holds no secret material (public key only); `Zeroize` not required. PASS.
 
 ### Supply Chain & Automation
-- No new external crate; `Cargo.lock` only adds the `soos-web-crypto` package and moves edges;
-  `deny.toml` changes one skip reason text. `publish.workspace = true` keeps the private-crate
-  licence exemption. PASS.
+- No new dependency; only `proptest` as a dev-dependency (already in the workspace). `Cargo.lock` adds the package entry only. No CI or script change. PASS.
 
 ### English-Only Policy
-- All added code, comments and documents are English. PASS.
+- All code, comments, docs and ADR text in English. PASS.
+
+### Crate Registration (AGENTS.md Crate Granularity)
+- `Docs/PROXIMITY_CRATE.md` + `Docs/README.md` index, both workspace trees (`AGENTS.md`, `AI/ARCHITECTURE.md`), project facts, `#![forbid(unsafe_code)]` (`lib.rs:15`), business-crate list entry, `[lints] workspace = true`, `publish.workspace = true`. No consumer (enforced by PXY14). The `cargo build --timings` critical path is listed as still open in ADR item (10); for a dependency-free leaf crate this is acceptable, but the PR description must still state it per AGENTS.md. PASS.
+
+### Challenge Format Sanity
+- Domain separation: `soos-proximity-challenge-v1\0` prefix plus magic and version inside the encoding. PASS.
+- Expiry bound: lifetime `1..=5000` ms enforced on construction and on decode; `is_live_at` is half-open. PASS.
+- Replay: not addressed in writing (MINOR below).
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `tests/invariants/src/crate_split_contract.rs:198-201` — `member_manifests()` reads
-  only `crates/*` and `tests/*`, so the SPL11 "soft-authenticator only from [dev-dependencies]"
-  guard does not inspect the root `Cargo.toml`. A `features = ["soft-authenticator"]` added to the
-  `soos-web-crypto` entry of `[workspace.dependencies]` (`Cargo.toml:144`) would flow into
-  `soos-remote`'s normal dependency and the production binary without failing the guard. Not
-  present today; add the root manifest's `[workspace.dependencies]` line to the check.
-- **[MINOR]** `AI/DECISIONS.md:241`, `AI/walkthroughs/356_extract_web_crypto.md:4` — the branch is
-  recorded as `chore/extract-web-crypto` (the spec's planned name) while the work is on
-  `chore/extract-remote-pure-crates`. Align the records with the real branch (or rename it).
-- **[MINOR]** AGENTS.md "Crate Granularity" requires the PR to state the `cargo build --timings`
-  critical path before and after; only agent-box figures are recorded and the owner-laptop
-  figures are pending (SPL10 Partial). Put the recorded figures in the PR description and track
-  the owner measurement.
-- **[MINOR]** Business-crate counts went stale in the rebase: the list now has 20 entries
-  (`intent` from PR #767 and `web-crypto`), but `tests/invariants/src/lib.rs:662` says
-  "(18 -> 19)" (should be 19 -> 20), and `AI/DECISIONS.md:241` ("grows to 19"),
-  `AI/walkthroughs/356_extract_web_crypto.md:52` ("19 crates") and
-  `.agents/skills/dev-workflow/references/project-facts.md:45` ("19 crates", `intent` missing from
-  its history) need 20. `AI/ARCHITECTURE.md:330` lists `web-crypto` but not `intent` (drift
-  inherited from PR #767). Documentation only; the invariant list itself is correct.
-- **[SUGGESTION]** `.agents/skills/dev-workflow/references/project-facts.md:30` — "(GitHub #678)
-  `soos-intruder`" lost its separator (comma) when "and" moved to the new last item.
-- **[SUGGESTION]** `deny.toml` skip reasons still say "p256 0.14 via soos-remote"; p256 now also
-  enters through `soos-web-crypto` (cosmetic).
+- **[MINOR]** `AI/DECISIONS.md:242`, `AI/VERIFICATION_MATRIX.md:4168`, `AI/walkthroughs/360_proximity_crate.md:4` — all three name the branch `feat/proximity-crate`, but the reviewed branch is `feat/proximity-foundation`. Align the branch name in the ADR, the matrix heading and the walkthrough with the branch that is actually merged.
+- **[MINOR]** `crates/proximity/src/challenge.rs:1-16`, `Docs/PROXIMITY_CRATE.md`, ADR item (6) — the replay rules of the challenge are not written down: the verifier of #684 must accept a signature only for a challenge it issued and still holds pending, consume the nonce on first use (single use, even within the 5 s lifetime), check liveness against its own clock (the device cannot trust the PC clock fields), and verify against the paired device's key only. Document these as requirements for #684 now, since the format is declared fixed for the Android and Wear OS apps.
+- **[MINOR]** `tests/invariants/src/lexing_contract.rs:478-479` — the new comment sits after `);` on the same line with a hanging continuation (a rustfmt artefact). Move it to its own line above `let proximity` for readability.
+- **[MINOR]** `tests/invariants/src/lib.rs:664` and `.agents/skills/dev-workflow/references/project-facts.md:46` — counters went stale in the rebase: the proximity comment says `(18 -> 19)` but the list now has 21 entries (it should read `(20 -> 21)`), and the project facts say "20 crates" while the authoritative list holds 21 (the `intent` entry from #767 is not counted; main already said 19 for 20 entries). Prose only, no check reads these numbers.
+- **[SUGGESTION]** `crates/proximity/src/challenge.rs` — consider reserving a purpose/action byte in the signed encoding before it is frozen for the mobile apps, so a signature for one action can never be reused for another; today the version-wide domain string is the only separation.
 
 ## 5. Final Verdict
+
+No CRITICAL or MAJOR finding: the crate fails closed (`Uncertain` is never near, an adapter failure drops evidence, clock steps are clamped), is bounded and panic-free on arbitrary input, redacts addresses and keys, is registered per the crate granularity rules, and the PAM invariant only gained refusals.
 
 **VERDICT: APPROVED**
