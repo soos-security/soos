@@ -26,11 +26,14 @@ use std::path::{Path, PathBuf};
 
 use nix::fcntl::OFlag;
 
-use crate::journal::{AccountClass, HelperSide, OwnerLogin, Signal, SourceClass};
+use crate::journal::{
+    AccountClass, HelperSide, OwnerLogin, Signal, SourceClass, EXE_DELETED_SUFFIX,
+};
 use crate::{
     ACKNOWLEDGED_ALERTS_RETENTION_S, ALERTS_EPOCH_HEX_LEN, ALERT_COALESCE_WINDOW_US,
     ANCHOR_WINDOW_US, MAX_ACKNOWLEDGED_ALERTS, MAX_ALERTS_ACK_FILE_BYTES, MAX_ALERT_HISTORY,
-    MAX_PENDING_CHECKS, MAX_RECENT_FAILURES, PAIR_WINDOW_US, PUSH_MAX_ATTEMPT_AGE_MS,
+    MAX_CANONICAL_HISTORY, MAX_LOCK_SCREEN_PROGRAMS, MAX_PENDING_CHECKS, MAX_RECENT_FAILURES,
+    MAX_TRUSTED_LOCK_SCREEN_EXES, PAIR_WINDOW_US, PUSH_MAX_ATTEMPT_AGE_MS,
 };
 use soos_companion_state::write_atomic;
 use soos_web_crypto::{system_random, RandomError, RandomSource};
@@ -850,4 +853,152 @@ pub fn write_ack_file(path: &Path, acknowledged_until_us: u64) -> Result<(), Ack
     })
     .map_err(|_| AckFileError::Write)?;
     write_atomic(path, dir, &bytes, &system_random()).map_err(|_| AckFileError::Write)
+}
+
+// ---------------------------------------------------------------------------------------
+// Web Push trigger rule
+// ---------------------------------------------------------------------------------------
+
+/// Pure (Web Push trigger rule, ADR 2026-10-06 "Web Push Notifications for Failed-Password
+/// Alerts Through a Separate Sender Unit"): an attempt is *live* when its journal time is at
+/// or after the service start and it is at most `PUSH_MAX_ATTEMPT_AGE_MS` old when recorded.
+#[must_use]
+pub fn is_live(at_us: u64, started_us: u64, now_us: u64) -> bool {
+    at_us >= started_us
+        && now_us.saturating_sub(at_us) <= PUSH_MAX_ATTEMPT_AGE_MS.saturating_mul(1000)
+}
+
+/// Pure (push trigger after the first catch-up; security review 2026-11-10 batch 13, GitHub
+/// #588, amending the Web Push ADR of 2026-10-06): [`is_live`] with the live floor as start
+/// or, once the follower has caught up with the journal (`caught_up`), any attempt at or
+/// after the floor whatever its age, so a lagging reader delays a push but cannot suppress
+/// it. Before the first catch-up the rule is exactly [`is_live`] (the replay is never pushed).
+#[must_use]
+pub fn is_pushable(at_us: u64, floor_us: u64, now_us: u64, caught_up: bool) -> bool {
+    is_live(at_us, floor_us, now_us) || (caught_up && at_us >= floor_us)
+}
+
+// ---------------------------------------------------------------------------------------
+// Lock-screen resolution (security review 2026-11-10 batch 13, GitHub #590; GitHub #743)
+// ---------------------------------------------------------------------------------------
+
+/// The canonical form of a lock-screen path when it is a regular file usable as an `_EXE`
+/// value (valid UTF-8, no control byte, no ` (deleted)` suffix); `None` otherwise.
+fn canonical_program(path: &str) -> Option<String> {
+    let canonical = std::fs::canonicalize(path).ok()?;
+    if !std::fs::metadata(&canonical).is_ok_and(|m| m.is_file()) {
+        return None;
+    }
+    let canonical = canonical.into_os_string().into_string().ok()?;
+    let usable = !canonical.ends_with(EXE_DELETED_SUFFIX)
+        && !canonical.bytes().any(|b| b < 0x20 || b == 0x7f);
+    usable.then_some(canonical)
+}
+
+/// The trusted lock-screen `_EXE` values (security review 2026-11-10 batch 13, GitHub #590):
+/// every configured entry (at most `MAX_LOCK_SCREEN_PROGRAMS`) followed, when it resolves to
+/// a regular file, by its canonical path (not repeated when equal). journald's `_EXE` is the
+/// kernel-resolved path, so a symlink, a usr-merge alias, `//` or `/./` can only match
+/// through its canonical form; the raw entry stays (harmless, and usable once it appears).
+/// Used for the initial trust context; the follower then re-resolves the list every
+/// `LOCK_SCREEN_RERESOLVE_MS` with [`reresolve_lock_screen_programs`] (GitHub #743).
+#[must_use]
+pub fn resolve_lock_screen_programs(configured: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(MAX_LOCK_SCREEN_PROGRAMS.saturating_mul(2));
+    for raw in configured.iter().take(MAX_LOCK_SCREEN_PROGRAMS) {
+        out.push(raw.clone());
+        if let Some(canonical) = canonical_program(raw) {
+            if canonical != *raw {
+                out.push(canonical);
+            }
+        }
+    }
+    out
+}
+
+/// Canonical lock-screen targets remembered per configured entry across re-resolutions
+/// (GitHub #743, spec `AI/architect_spec_intruder_alarm.md` §1a.3): one queue per configured
+/// index (at most `MAX_LOCK_SCREEN_PROGRAMS`), newest first, deduplicated, at most
+/// `MAX_CANONICAL_HISTORY` targets each, the current one included. No `Debug`: the targets
+/// are paths that may name the account.
+#[derive(Clone, Default)]
+pub struct LockScreenHistory {
+    per_entry: Vec<VecDeque<String>>,
+}
+
+/// One re-resolution: the trusted list, the next history and the coverage computed from the
+/// configured entries' current targets only (R3; remembered targets never count).
+#[must_use]
+pub fn reresolve_with_coverage(
+    configured: &[String],
+    previous: &LockScreenHistory,
+) -> (Vec<String>, LockScreenHistory, LockScreenCoverage) {
+    let mut out = Vec::with_capacity(MAX_TRUSTED_LOCK_SCREEN_EXES);
+    let mut per_entry = Vec::with_capacity(MAX_LOCK_SCREEN_PROGRAMS);
+    let mut monitored = false;
+    for (index, raw) in configured.iter().take(MAX_LOCK_SCREEN_PROGRAMS).enumerate() {
+        let mut targets: VecDeque<String> = VecDeque::with_capacity(MAX_CANONICAL_HISTORY);
+        if let Some(current) = canonical_program(raw) {
+            monitored = true;
+            targets.push_back(current);
+        }
+        if let Some(remembered) = previous.per_entry.get(index) {
+            for target in remembered.iter().take(MAX_CANONICAL_HISTORY) {
+                if targets.len() >= MAX_CANONICAL_HISTORY {
+                    break;
+                }
+                if targets.contains(target) {
+                    continue;
+                }
+                // Kept only while it is still a usable regular file and its own canonical
+                // path: anything else can never equal a kernel-resolved `_EXE`.
+                if canonical_program(target).as_deref() == Some(target.as_str()) {
+                    targets.push_back(target.clone());
+                }
+            }
+        }
+        targets.truncate(MAX_CANONICAL_HISTORY);
+        out.push(raw.clone());
+        out.extend(targets.iter().filter(|target| *target != raw).cloned());
+        per_entry.push(targets);
+    }
+    out.truncate(MAX_TRUSTED_LOCK_SCREEN_EXES);
+    let coverage = if monitored {
+        LockScreenCoverage::Monitored
+    } else {
+        LockScreenCoverage::NotConfigured
+    };
+    (out, LockScreenHistory { per_entry }, coverage)
+}
+
+/// Re-resolves the configured lock-screen entries against the remembered targets (GitHub
+/// #743, spec §1a.3). Each configured entry (at most `MAX_LOCK_SCREEN_PROGRAMS`) is pushed
+/// raw, then its current canonical target (when it is a usable regular file) and the targets
+/// remembered for it in `previous`, newest first, deduplicated, at most
+/// `MAX_CANONICAL_HISTORY` per entry. A remembered target that is no longer a usable regular
+/// file equal to its canonical path is dropped. The list is at most
+/// `MAX_TRUSTED_LOCK_SCREEN_EXES` long.
+#[must_use]
+pub fn reresolve_lock_screen_programs(
+    configured: &[String],
+    previous: &LockScreenHistory,
+) -> (Vec<String>, LockScreenHistory) {
+    let (list, history, _) = reresolve_with_coverage(configured, previous);
+    (list, history)
+}
+
+/// Lock-screen coverage (GitHub #590): `Monitored` iff at least one entry is a regular file
+/// equal to its own canonical path (only such a path can equal journald's `_EXE`); no path
+/// is ever echoed; a failure counts as absent.
+#[must_use]
+pub fn lock_screen_coverage(programs: &[String]) -> LockScreenCoverage {
+    let monitored = programs
+        .iter()
+        .take(MAX_TRUSTED_LOCK_SCREEN_EXES)
+        .any(|path| canonical_program(path).is_some_and(|canonical| canonical == *path));
+    if monitored {
+        LockScreenCoverage::Monitored
+    } else {
+        LockScreenCoverage::NotConfigured
+    }
 }

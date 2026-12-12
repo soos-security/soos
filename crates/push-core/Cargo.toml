@@ -1,6 +1,6 @@
 [package]
 name = "soos-push-core"
-description = "Tokio-free Web Push domain of the soos remote companion: subscription store, coalescing scheduler, notification payloads and notices, transport seam and view types (GitHub #671)"
+description = "Tokio-free Web Push domain of the soos remote companion: subscription store, coalescing scheduler, notification payloads and notices, transport seam, view types and the offline history (GitHub #671)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -399,16 +399,14 @@ pub const ALERT_EVENT_MIN_INTERVAL_MS: u64 = 1000;
 pub const MIN_ALERT_ACK_INTERVAL_MS: u64 = 1000;
 /// Acknowledgement file name (sibling of the credential store).
 pub const ALERTS_ACK_FILE_NAME: &str = "remote-alerts.json";
-/// Most `lock_screen_programs` entries.
-pub const MAX_LOCK_SCREEN_PROGRAMS: usize = 4;
+// Lock-screen resolution bounds: defined once in `soos-password-alerts` (GitHub #671),
+// re-exported here.
+pub use soos_password_alerts::{
+    MAX_CANONICAL_HISTORY, MAX_LOCK_SCREEN_PROGRAMS, MAX_TRUSTED_LOCK_SCREEN_EXES,
+};
 /// Interval between re-resolutions of `lock_screen_programs` inside a follower run (ms;
 /// GitHub #743, spec `AI/architect_spec_intruder_alarm.md` §1a.3).
 pub const LOCK_SCREEN_RERESOLVE_MS: u64 = 10_000;
-/// Canonical targets remembered per configured lock-screen entry (the current one included).
-pub const MAX_CANONICAL_HISTORY: usize = 3;
-/// Upper bound of the trusted lock-screen list: raw entries plus their remembered targets.
-pub const MAX_TRUSTED_LOCK_SCREEN_EXES: usize =
-    MAX_LOCK_SCREEN_PROGRAMS * (1 + MAX_CANONICAL_HISTORY);
 /// `X-Soos-Action` of `POST /api/alerts/ack`.
 pub const ACTION_ALERTS_ACK: &str = "alerts-ack";
 /// Header naming the per-start epoch of the acknowledged view (lowercased name).
@@ -736,14 +734,14 @@ const _: () = assert!(BATTERY_READ_TIMEOUT_MS < RUNTIME_SHUTDOWN_TIMEOUT_MS);
 
 /// Offline history file name (sibling of the credential store).
 pub const NETWORK_STORE_FILE_NAME: &str = "remote-network.json";
-/// Largest offline history file; larger → `store_failed`.
-pub const MAX_NETWORK_STORE_BYTES: usize = 8192;
-/// Recorded intervals kept; the oldest is evicted.
-pub const MAX_OFFLINE_INTERVALS: usize = 32;
+// Offline history store and tracker bounds: defined once in `soos-push-core` (GitHub #671),
+// re-exported here.
+pub use soos_push_core::{
+    MAX_NETWORK_STORE_BYTES, MAX_OFFLINE_INTERVALS, OFFLINE_MIN_INTERVAL_MS,
+    OFFLINE_UNMONITORED_RELEASE_TICKS,
+};
 /// Period of the offline watcher (clock samples and NetworkManager reads).
 pub const OFFLINE_TICK_MS: u64 = 5000;
-/// Shortest recorded interval, also the smallest suspend recorded as `sleep`.
-pub const OFFLINE_MIN_INTERVAL_MS: u64 = 30_000;
 /// At most one unchanged-history write (`last_alive_unix_ms`) per this interval.
 pub const OFFLINE_HEARTBEAT_MS: u64 = 60_000;
 /// Bound of one whole NetworkManager observation (connect included).
@@ -752,9 +750,6 @@ pub const NETWORK_READ_DEADLINE_MS: u64 = 3000;
 pub const OFFLINE_SHUTDOWN_READ_MS: u64 = 1500;
 /// Bound of the whole stop step (shutdown read plus the marker write).
 pub const OFFLINE_STOP_DEADLINE_MS: u64 = 3000;
-/// Consecutive `unknown` steps after which a held back-online notice is released (hosts
-/// without a readable NetworkManager).
-pub const OFFLINE_UNMONITORED_RELEASE_TICKS: u32 = 12;
 /// Delays of the retries of one back-online notice for one subscription.
 pub const OFFLINE_RETRY_DELAYS_MS: [u64; 4] = [5_000, 30_000, 120_000, 600_000];
 /// Kind label of a back-online notice (its own topic, so it never replaces an undelivered
@@ -768,8 +763,6 @@ const _: () =
     assert!(DBUS_CONNECT_TIMEOUT_MS + 4 * DBUS_CALL_TIMEOUT_MS <= NETWORK_READ_DEADLINE_MS);
 const _: () = assert!(DBUS_CONNECT_TIMEOUT_MS + DBUS_CALL_TIMEOUT_MS <= OFFLINE_SHUTDOWN_READ_MS);
 const _: () = assert!(OFFLINE_SHUTDOWN_READ_MS + STORE_LOCK_TIMEOUT_MS < OFFLINE_STOP_DEADLINE_MS);
-// 192 bytes bound one serialized interval with four 20-digit numbers.
-const _: () = assert!(MAX_OFFLINE_INTERVALS * 192 + 256 <= MAX_NETWORK_STORE_BYTES);
 const _: () = assert!(PUSH_OFFLINE_TOPIC.len() <= soos_push_protocol::MAX_TOPIC_LEN);
 const _: () = assert!(is_ascii_alphanumeric_topic(PUSH_OFFLINE_TOPIC.as_bytes()));
 const _: () = assert!(!const_bytes_eq(

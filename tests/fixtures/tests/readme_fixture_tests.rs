@@ -543,12 +543,12 @@ fn interval_objects(body: &str) -> Vec<String> {
 /// captures show the "Offline history" card.
 #[test]
 fn test_rac_web_fixture_serves_the_offline_history() {
-    const OFFLINE: &str = "crates/remote/src/offline.rs";
-    // The reason and interval types moved to `soos-push-core` (GitHub #671; path migration only).
+    // The reason and interval types, then the view types, moved to `soos-push-core` (GitHub
+    // #671; path migration only).
     const OFFLINE_CORE: &str = "crates/push-core/src/offline.rs";
     let now = 1_790_812_800_000u64;
-    let states = enum_variants_snake_case(OFFLINE, "OfflineState");
-    let monitors = enum_variants_snake_case(OFFLINE, "NetworkMonitor");
+    let states = enum_variants_snake_case(OFFLINE_CORE, "OfflineState");
+    let monitors = enum_variants_snake_case(OFFLINE_CORE, "NetworkMonitor");
     let reasons = enum_variants_snake_case(OFFLINE_CORE, "OfflineReason");
     assert_eq!(states, ["disabled", "active", "unavailable"]);
     assert_eq!(
@@ -568,7 +568,7 @@ fn test_rac_web_fixture_serves_the_offline_history() {
         };
         assert_eq!(
             top_level_keys(&body),
-            struct_fields(OFFLINE, "OfflineView"),
+            struct_fields(OFFLINE_CORE, "OfflineView"),
             "{body}"
         );
         // The card is shown only for `active`; `reason` is set only when unavailable.

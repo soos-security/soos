@@ -1,134 +1,133 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `fix/ring-camera-status-flakes`
-- **Base (merge-base)**: `f8dc22fd` (rebased onto #804, intruder 2b)
-- **Reviewed-Diff-Fingerprint**: `7bf7c61f6db54c7bd9fc369e5dc1e900ed9fedaec5c436261d66031a4ceae055`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_ring_camera_status_flakes.md`, `AI/walkthroughs/398_ring_camera_status_flakes.md`, `Docs/CAMERA_V4L_CRATE.md`, `Docs/RING_CRATE.md`, `crates/camera-v4l/src/mock.rs`, `crates/camera-v4l/tests/camera_status_tests.rs`, `crates/ring/src/supervisor.rs`, `crates/ring/tests/supervisor_tests.rs`
+- **Target Branch**: `chore/crate-size-assessment`
+- **Base (merge-base)**: `dfab112f`
+- **Reviewed-Diff-Fingerprint**: `076f31c0ef411f2b1ec54189208780bb799dc3e8ff91b9abdc4de92779df170b`
+- **Audited Files**: `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/architect_spec_crate_size_assessment.md`, `AI/walkthroughs/400_crate_size_assessment.md`,
+  `Docs/PASSWORD_ALERTS_CRATE.md`, `Docs/PUSH_CORE_CRATE.md`, `Docs/README.md`,
+  `Docs/REMOTE_COMPANION.md`, `crates/password-alerts/src/alerts.rs`,
+  `crates/password-alerts/src/lib.rs`, `crates/push-core/Cargo.toml`, `crates/push-core/src/lib.rs`,
+  `crates/push-core/src/offline.rs`, `crates/remote/src/alerts.rs`, `crates/remote/src/lib.rs`,
+  `crates/remote/src/offline.rs`, `tests/fixtures/mod.rs`,
+  `tests/fixtures/tests/readme_fixture_tests.rs`, `tests/invariants/src/crate_split_contract.rs`,
+  `tests/invariants/src/remote_offline_contract.rs`
 
 ## 1. Executive Summary
 
-This is the third review of the branch. The previous review approved the branch at fingerprint
-`a028ba08…` on merge-base `d6e197e2`, after the fixup that answered the first review's findings.
-Since then:
+Two parts. (1) A pure code move (GitHub #671): the NetworkManager-free part of
+`crates/remote/src/offline.rs` (classifier, run marker, tracker, `remote-network.json` store, view
+types) and 4 constants move to `soos-push-core`; the Web Push trigger rule and the lock-screen
+resolution, with 3 constants, move to `soos-password-alerts`. Everything is re-exported at the old
+paths. (2) A documentation-only assessment ADR deciding that `soos-daemon`, `soos-gui` and
+`soos-admin-cli` are not split now, with a new contract SPL21.
 
-- The branch was rebased onto `f8dc22fd` (#804, intruder 2b), which also used walkthrough 397.
-- The commit `672c568b` renumbers this branch's walkthrough to 398.
-
-This review checks the rebase and the renumbering. The substance of the change is unchanged:
-
-- `soos-ring`: every supervisor wait is bounded by an absolute `ClockTime`
-  (`Clock::wait_signal_until`), which closes a lost wake-up that could delay the deadline and the
-  restore.
-- `soos-camera-v4l` mock: `push_frame` ends the warm-up, and one `transition` lock serializes
-  every readiness decision of the capture thread with the test hooks.
+The move was checked mechanically: the removed lines of each old file were diffed against the
+added lines of each new file. The only differences are module docs, section banners, import paths,
+`crate::journal::EXE_DELETED_SUFFIX` → imported `EXE_DELETED_SUFFIX`, two `fn` → `pub fn`
+(with `#[must_use]` and a doc line), and the `from_store_error` signature. Constants are
+byte-identical, including the compile-time bound
+`MAX_OFFLINE_INTERVALS * 192 + 256 <= MAX_NETWORK_STORE_BYTES`. No blocking finding.
 
 ## 2. Test Changes
 
-Mechanical listing over `target/candid_diff.patch`:
+Mechanical listing from `target/candid_diff.patch`:
 
-- Test files touched: `crates/camera-v4l/tests/camera_status_tests.rs`, `crates/ring/tests/supervisor_tests.rs`.
-- Removed or changed assertions: **none**.
-- New escape hatches: **none**.
-- Inline `mod tests` changes: **none**.
-- Additions only: `test_mock_pushed_frame_readiness_survives_the_capture_warmup` (RCSF3) and
-  `test_rng_deadline_seen_when_the_clock_moves_before_the_wait` (RCSF1). The two previously flaky
-  tests are unchanged. Compared with the previous review, the only test change is the comment
-  reference to walkthrough 398.
+- Files touched: `tests/fixtures/mod.rs` (one doc-comment path),
+  `tests/fixtures/tests/readme_fixture_tests.rs`, `tests/invariants/src/crate_split_contract.rs`,
+  `tests/invariants/src/remote_offline_contract.rs`.
+- Removed assertion lines:
+  - `crates/remote/src/lib.rs`: `const _: () = assert!(MAX_OFFLINE_INTERVALS * 192 + 256 <= MAX_NETWORK_STORE_BYTES);`.
+    This is not a test. The compile-time bound moved verbatim to `crates/push-core/src/lib.rs`,
+    which now owns both constants.
+  - ROA-S3 `lib.contains("pub const MAX_NETWORK_STORE_BYTES: usize = 8192;")` and
+    `...MAX_OFFLINE_INTERVALS: usize = 32;`. They are replaced by the same two string assertions
+    on `crates/push-core/src/lib.rs`, with the same values. This is a path migration only; the
+    re-export is enforced by compilation of `soos-remote`.
+- `readme_fixture_tests.rs`: `OfflineState`, `NetworkMonitor` and `OfflineView` are now read from
+  `crates/push-core/src/offline.rs`. The expected values are unchanged, so this is a path
+  migration only.
+- `crate_split_contract.rs`: closed allow-lists grow (`PASSWORD_ALERTS_CONSTANTS` 17→20,
+  `PUSH_CORE_CONSTANTS` 5→9, `PASSWORD_ALERTS_HISTORY_API` 16→23, `PUSH_CORE_OFFLINE_API`
+  4→20). The "not defined again in remote" deny-lists grow too, which strengthens them. One
+  re-export exemption was added: `reresolve_with_coverage`, which was private before and so has
+  no former path, the same case as `probe_line_is_root`. New SPL21 test.
+- No `#[ignore]`, `should_panic`, tolerance, or inline test module change.
+
+Verdict: no assertion is weakened, and every change is an allow-list or path migration that the
+move requires.
 
 ## 3. Deep Reasoning Audit
 
-### Rebase and renumbering
-
-- **Equivalence**: the added and removed lines of the branch diff over `crates/`, `Docs/`, the
-  spec and the walkthrough, with merge-base `f8dc22fd`, are identical to the previously approved
-  diff (merge-base `d6e197e2`, HEAD `937d5f66`) once `397` is replaced by `398`. The same holds
-  for the lines this branch adds to `AI/DECISIONS.md` and `AI/VERIFICATION_MATRIX.md`. No code
-  changed in the rebase. PASS.
-- **No stale flake reference**: no "walkthrough 397" referring to the flakes remains. The 398
-  references are in:
-  - the ADR "Ring Supervisor Waits on an Absolute Clock Bound";
-  - the matrix section `ring-camera-status-flakes`;
-  - the spec and the walkthrough file `AI/walkthroughs/398_ring_camera_status_flakes.md`;
-  - `Docs/RING_CRATE.md` and `Docs/CAMERA_V4L_CRATE.md`;
-  - the comments in `mock.rs`, `supervisor.rs` and both test files.
-
-  PASS.
-- **Intruder references intact**: the remaining 397 references belong to #804:
-  - the intruder Part 2b amendment at `AI/DECISIONS.md:211`;
-  - matrix rows ITA31 and ITA33;
-  - the file `AI/walkthroughs/397_intruder_flash_until_disarm.md`.
-
-  This branch's diff contains no `397` in `AI/DECISIONS.md` or `AI/VERIFICATION_MATRIX.md`, and
-  it does not touch `crates/intruder` or `crates/remote`. PASS.
-- **Walkthrough numbering**: `397_intruder_flash_until_disarm.md` and
-  `398_ring_camera_status_flakes.md` are distinct, sequential files. PASS.
-
 ### Logic & Architecture
-
-- The code is unchanged from the previous review:
-  - an absolute bound on the ringing wait, the idle wait and `sleep_on_clock`;
-  - an `until` already in the past returns `false` at once, and the loop then ends or ticks, so
-    there is no busy loop;
-  - the idle bound uses saturating addition;
-  - an early wake-up never counts as a timeout;
-  - every end reason still goes through `end()`, which restores the sinks.
-
-  PASS.
+- **Byte identity.** Ran a line diff of the removed and added blocks for both modules: all logic
+  is identical. Log/audit text is untouched, because the audit events stay in `soos-remote`. The
+  store format is unchanged: `STORE_VERSION`, field names and the size and interval bounds.
+- **`StateFileError` mapping.** Before: `StateFileError` → `StoreError` via `From`
+  (Io→Io, Insecure→Insecure, TooLarge→TooLarge) → `NetworkStoreError`
+  (Insecure|TooLarge→Refused, Malformed→Malformed, Busy→Locked, _→Io). The old call sites passed
+  only `StateFileError`, from `read_owned_file`, `try_lock_file`, `check_parent_dir` and
+  `write_atomic`. `StateFileError` has exactly three variants and is not `non_exhaustive`, so the
+  `Malformed` and `Busy` arms were unreachable. The new direct match gives an identical result for
+  every input: PASS. The lock-held case still maps through `Ok(None)` → `Locked`.
+- **Public API.** Every `pub` item of the old `offline.rs` is either still defined there or
+  re-exported from `soos_push_core::offline` (checked with `comm`). The alerts items are
+  re-exported in `crates/remote/src/alerts.rs`.
+- **Dependency direction.** The `push-core` and `password-alerts` manifests are unchanged apart
+  from the description, and `Cargo.lock` is unchanged. Every import they need (`companion-state`,
+  `web-crypto`, `serde`, and the password-alerts `journal`) already existed. No new edge and no
+  cycle: PASS.
+- **ADR figures.** Recounted with `wc -l`: `remote` 19,498/70,265, `daemon` 12,732/50,763,
+  `gui` 15,775/30,888, `admin-cli` 10,983/22,467, `tests/invariants` 92,223, push-core 2,248,
+  password-alerts 2,103. Also `dispatcher.rs` 2,603, `config.rs` 1,406, `app.rs` 2,713, `gdm.rs`
+  2,277 and `pam_stack.rs` 1,110; 43 `gui` and 39 `admin-cli` integration test files; `remote`
+  `src/` at the base 20,095. All match the ADR, AGENTS.md and walkthrough 400. The reasoning
+  ("no split, group test binaries first") is consistent with ADR 2026-12-10 Q1 (only `src/`
+  counts).
 
 ### PAM Concurrency & Deadlines
-
-- `crates/pam` is untouched. N/A, PASS.
+Not touched (no `crates/pam` change): PASS.
 
 ### Panic Safety & Fail-Closed
-
-- New locks recover a poisoned lock with `PoisonError::into_inner`. No `unwrap`, `expect` or
-  indexing was added in production code. PASS.
-
-### Concurrency (mock camera locking)
-
-- Unchanged from the previous review:
-  - wherever both are held, `transition` is taken before `active_error` or `last_activity`;
-  - `notify_activity` releases `last_activity` before it takes `transition`;
-  - no sleep and no frame generation happens under `transition`.
-
-  PASS.
+The moved code has no `unwrap`, `expect` or indexing (checked). Error paths still map to
+`Refused`/`Malformed`/`Locked`/`Io`, with no new success path: PASS.
 
 ### Test Integrity & Anti-Weakening
-
-- The new tests are unchanged and discriminating. The ring test catches a relative-wait
-  regression, and the camera test catches the warm-up withdrawal. I did not build in this round,
-  on the coordinator's instruction. The coordinator runs the tests; the previous round ran both
-  crates green on identical code. PASS.
+See section 2. Runs through the build lock:
+- `soos-invariants` with filters `spl roa rac`: 1259 passed.
+- `soos-push-core` and `soos-password-alerts`: all green.
+- `soos-test-fixtures rac`: green.
+- `soos-remote` with filters `offline` (33) and `lock_screen` (18): green.
+- `cargo clippy -p soos-remote -p soos-push-core -p soos-password-alerts --all-targets --all-features -D warnings`: clean.
 
 ### Memory, Bounds & Secrets
-
-- No new allocation, no logging, no secrets. PASS.
-
-### Test-only hooks
-
-- `ManualClock` and its hooks are behind `mock-audio`, which is enabled from dev-dependencies
-  only. PASS.
+- The new `pub` items are `OfflineView::store_failed()` (a constant "store failed" view, no data)
+  and `reresolve_with_coverage` (the same lock-screen path resolution already public through
+  `reresolve_lock_screen_programs`).
+- `LockScreenHistory` keeps no `Debug`, so paths are not printable.
+- Nothing sensitive is exposed, and the moved crates add no logging: PASS.
 
 ### Supply Chain & Automation
-
-- No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or `.githooks/` change. N/A.
+No dependency, `deny.toml`, workflow or script change: PASS.
 
 ### English-Only Policy
-
-- All additions, including the renumbering commit, are in English. PASS.
+All added text is English. The only non-ASCII characters are the usual tree, arrow and section
+glyphs and ✅: PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[SUGGESTION]** `crates/camera-v4l/src/mock.rs` (`set_starved`): this one is carried over from
-  the previous review. `set_starved(true)` still runs without the `transition` lock. A publish
-  that the capture thread decided just before the flag was set can make the mock ready again for at
-  most one frame interval, until the next iteration withdraws it. This affects the test double
-  only, and no current test hits it.
+- **[MINOR]** `crates/password-alerts/src/lib.rs:12`: one module-doc line runs to about 150
+  columns after the edit, because the sentence was appended without rewrapping. rustfmt does not
+  wrap comments, so CI is unaffected. Rewrap at 100 columns when convenient.
+- **[SUGGESTION]** `AI/walkthroughs/400_crate_size_assessment.md`: number 399 is absent on this
+  branch. It is reserved by a parallel branch (`399_setup_wizard_enrollment_retry.md` in another
+  worktree), so this is fine. Make sure the merge order does not leave a gap or collision.
+- **[SUGGESTION]** ROA-S3 now pins the store bounds in `crates/push-core/src/lib.rs` only. The
+  re-export at `soos_remote::MAX_NETWORK_STORE_BYTES` is enforced only by compilation of its
+  users. That is sufficient today; a one-line `pub use soos_push_core::{` check could pin it
+  explicitly.
 
 ## 5. Final Verdict
-
-No CRITICAL, MAJOR or MINOR finding. The rebase is faithful, and the renumbering is complete
-without touching #804's references.
 
 **VERDICT: APPROVED**

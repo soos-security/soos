@@ -513,7 +513,7 @@ pub mod readme_web {
         }
     }
 
-    /// One `OfflineInterval` (`crates/remote/src/offline.rs`) that ended `ended_ago_ms` before
+    /// One `OfflineInterval` (`crates/push-core/src/offline.rs`) that ended `ended_ago_ms` before
     /// `now_unix_ms` and lasted `lasted_ms` (saturating: `now = 0` gives zeros).
     fn offline_interval(
         reason: &str,

@@ -7,8 +7,9 @@
 //! Every item lived in `soos-remote` (`journal.rs`, `alerts.rs` and the crate constants)
 //! before the move and is re-exported there at its former path. The companion keeps the
 //! effectful glue: the `journalctl` child adapter (the only use of tokio's `process` feature,
-//! RMC-S27), the alerts runtime shared with the server, the follower task, the lock-screen
-//! resolution and the audit events. Nothing here logs (RMC-S25), spawns a process or opens a
+//! RMC-S27), the alerts runtime shared with the server, the follower task and the audit
+//! events. The Web Push trigger rule and the lock-screen resolution joined later (ADR
+//! 2026-12-12 "Offline History and Lock-Screen Resolution Join the Tokio-Free Crates"). Nothing here logs (RMC-S25), spawns a process or opens a
 //! socket; tokio is used only for the `AsyncRead` of the bounded line reader.
 //!
 //! This file is the single source of the moved constants (spec rule 3).
@@ -67,3 +68,16 @@ pub const MAX_ALERTS_ACK_FILE_BYTES: usize = 256;
 pub const ALERTS_EPOCH_HEX_LEN: usize = 16;
 /// A live attempt older than this when recorded is not pushed.
 pub const PUSH_MAX_ATTEMPT_AGE_MS: u64 = 300_000;
+
+// ---------------------------------------------------------------------------------------
+// Lock-screen resolution bounds (security review 2026-11-10 batch 13, GitHub #590; GitHub
+// #743, spec `AI/architect_spec_intruder_alarm.md` §1a.3).
+// ---------------------------------------------------------------------------------------
+
+/// Most `lock_screen_programs` entries.
+pub const MAX_LOCK_SCREEN_PROGRAMS: usize = 4;
+/// Canonical targets remembered per configured lock-screen entry (the current one included).
+pub const MAX_CANONICAL_HISTORY: usize = 3;
+/// Upper bound of the trusted lock-screen list: raw entries plus their remembered targets.
+pub const MAX_TRUSTED_LOCK_SCREEN_EXES: usize =
+    MAX_LOCK_SCREEN_PROGRAMS * (1 + MAX_CANONICAL_HISTORY);

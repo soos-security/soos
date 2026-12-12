@@ -35,6 +35,7 @@ const PUSH_RS: &str = "crates/remote/src/push.rs";
 // (GitHub #671; spec rule 3: path migration only). Both halves of each module are read.
 const OFFLINE_CORE_RS: &str = "crates/push-core/src/offline.rs";
 const PUSH_CORE_RS: &str = "crates/push-core/src/push.rs";
+const PUSH_CORE_LIB_RS: &str = "crates/push-core/src/lib.rs";
 const LOGIND_RS: &str = "crates/remote/src/logind.rs";
 const LIB_RS: &str = "crates/remote/src/lib.rs";
 const UNIT: &str = "packaging/soos-remote.service";
@@ -422,8 +423,11 @@ fn test_roa_s3_no_network_identifiers_and_notice_fields() {
     let lib = code_of(LIB_RS);
     assert!(lib.contains("pub const PUSH_OFFLINE_TOPIC: &str = \"soosonline\";"));
     assert!(lib.contains("pub const NETWORK_STORE_FILE_NAME: &str = \"remote-network.json\";"));
-    assert!(lib.contains("pub const MAX_NETWORK_STORE_BYTES: usize = 8192;"));
-    assert!(lib.contains("pub const MAX_OFFLINE_INTERVALS: usize = 32;"));
+    // The store bounds moved to `soos-push-core` with the store (GitHub #671; path migration
+    // only, re-exported by `crates/remote/src/lib.rs`).
+    let core_lib = code_of(PUSH_CORE_LIB_RS);
+    assert!(core_lib.contains("pub const MAX_NETWORK_STORE_BYTES: usize = 8192;"));
+    assert!(core_lib.contains("pub const MAX_OFFLINE_INTERVALS: usize = 32;"));
     // The fixed audit lines.
     let audit = code_of("crates/remote/src/audit.rs");
     for message in [
