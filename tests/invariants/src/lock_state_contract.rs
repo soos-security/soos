@@ -1,8 +1,9 @@
 //! Lock-screen state channel contract (GitHub #380, PR 1 of #352; ADR 2026-10-13
 //! "Read-Only Lock-Screen State Channel"; matrix LKS14-LKS16).
 //!
-//! - `LockStateResponse` carries exactly `version`, `state` and `sequence`: no score, reason
-//!   class, frame, embedding, template, session id or timestamp field;
+//! - `LockStateResponse` carries exactly `version`, `state`, `sequence` and the device-wide
+//!   `remote_view` flag (GitHub #763): no score, reason class, frame, embedding, template,
+//!   session id or timestamp field;
 //! - `LockWidgetState` has exactly the three owner-approved values (no success value) and
 //!   `Docs/IPC_PROTOCOL.md` lists their wire indices;
 //! - the daemon snapshot module stores nothing biometric, forbids `unsafe`, has no
@@ -110,8 +111,9 @@ fn test_lks_lock_state_response_has_only_coarse_fields() {
     let fields = struct_fields(&types, "LockStateResponse");
     assert_eq!(
         fields,
-        vec!["version", "state", "sequence"],
-        "LockStateResponse must carry exactly version, state and sequence (ADR 2026-10-13)"
+        vec!["version", "state", "sequence", "remote_view"],
+        "LockStateResponse must carry exactly version, state, sequence and remote_view \
+         (ADR 2026-10-13, amended by ADR 2026-12-12 \"On-Screen Remote View Indicator\")"
     );
     for field in &fields {
         for word in FORBIDDEN_FIELD_WORDS {
@@ -328,4 +330,55 @@ fn test_lks_session_check_runs_off_the_runtime_with_a_bound() {
         lock_state.contains("pub const LOCK_STATE_SESSION_CHECK_TIMEOUT_MS: u64 = 250;"),
         "the sessions scan bound is 250 ms"
     );
+}
+
+/// RVI7 (GitHub #763, ADR 2026-12-12 "On-Screen Remote View Indicator"): the dispatcher raises the
+/// remote view flag at exactly one place, guarded by the `RemoteCompanion` origin; the read path
+/// answers it only beside the snapshot view of a UID with a local seat session (the neutral answer
+/// carries `false`); the hold never exceeds the default camera idle timeout; the wire field, the
+/// constant and the lock-screen rendering are documented.
+#[test]
+fn test_rvi_remote_view_flag_is_raised_only_for_soos_remote_and_documented() {
+    let src = read("crates/daemon/src/dispatcher.rs");
+    let prod = production_part(&src);
+    assert_eq!(
+        prod.matches(".mark_remote_view(").count(),
+        1,
+        "exactly one call site raises the remote view flag"
+    );
+    let at = prod.find(".mark_remote_view(").expect("call site");
+    let guard = prod[..at]
+        .rfind("if origin == PreviewPeerOrigin::RemoteCompanion {")
+        .expect("the call is guarded by the RemoteCompanion origin");
+    assert!(
+        !prod[guard..at].contains('}'),
+        "the RemoteCompanion guard directly encloses the call"
+    );
+    let body = method_body(prod, "handle_lock_state_request");
+    assert!(body.contains("self.lock_state.remote_view_active(now_ns)"));
+    assert!(body.contains("(LockStateView::neutral(), false)"));
+    assert!(body.contains("encode_lock_state(LockStateView::neutral(), false)"));
+
+    let lock_state = read("crates/daemon/src/lock_state.rs");
+    assert!(lock_state.contains("pub const REMOTE_VIEW_HOLD_MS: u64 = 5_000;"));
+    let camera = read("crates/camera-v4l/src/config.rs");
+    assert!(
+        camera.contains("idle_timeout: Duration::from_secs(10),"),
+        "the default camera idle timeout (10 s) bounds REMOTE_VIEW_HOLD_MS"
+    );
+
+    let ipc = read("Docs/IPC_PROTOCOL.md");
+    for needle in [
+        "`remote_view: bool`",
+        "`LOCK_STATE_RESPONSE_MAX_PAYLOAD` = 13 bytes",
+    ] {
+        assert!(
+            ipc.contains(needle),
+            "Docs/IPC_PROTOCOL.md must document {needle}"
+        );
+    }
+    assert!(read("Docs/DAEMON.md").contains("`REMOTE_VIEW_HOLD_MS` | 5000 |"));
+    let widget = read("Docs/LOCKSCREEN_WIDGET.md");
+    assert!(widget.contains("### 2.1 Remote camera view line (GitHub #763, on by default)"));
+    assert!(read("AI/DECISIONS.md").contains("On-Screen Remote View Indicator"));
 }

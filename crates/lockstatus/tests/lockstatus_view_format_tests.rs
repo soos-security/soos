@@ -17,8 +17,8 @@ use std::ffi::OsStr;
 
 use soos_lockstatus::format::{
     glyph, json, label, once_output, text, OutputFormat, IDLE_GLYPH, IDLE_TEXT,
-    NOT_RECOGNIZED_GLYPH, NOT_RECOGNIZED_TEXT, SCANNING_GLYPHS, SCANNING_STATIC_GLYPH,
-    SCANNING_TEXT,
+    NOT_RECOGNIZED_GLYPH, NOT_RECOGNIZED_TEXT, REMOTE_VIEW_GLYPH, REMOTE_VIEW_SEPARATOR,
+    REMOTE_VIEW_TEXT, SCANNING_GLYPHS, SCANNING_STATIC_GLYPH, SCANNING_TEXT,
 };
 use soos_lockstatus::motion::{
     cubic_bezier, resolve_motion_prefs, MotionPrefs, EASE_STANDARD, T_PENDING_MS,
@@ -31,7 +31,11 @@ const FULL: MotionPrefs = MotionPrefs { reduced: false };
 const REDUCED: MotionPrefs = MotionPrefs { reduced: true };
 
 fn view(state: ViewState, sequence: u64) -> LockView {
-    LockView { state, sequence }
+    LockView {
+        state,
+        sequence,
+        remote_view: false,
+    }
 }
 
 #[test]
@@ -45,6 +49,7 @@ fn test_lka3_from_response_maps_each_wire_state_one_to_one() {
             version: CURRENT_VERSION,
             state: wire,
             sequence: 7,
+            remote_view: false,
         });
         assert_eq!(v, view(expected, 7));
         assert!(v.available());
@@ -58,6 +63,7 @@ fn test_lka3_other_version_is_unavailable() {
             version,
             state: LockWidgetState::Scanning,
             sequence: 9,
+            remote_view: true,
         });
         assert_eq!(v, LockView::UNAVAILABLE);
         assert!(!v.available());
@@ -304,4 +310,105 @@ fn test_lka8_cubic_bezier_endpoints_monotonic_and_finite() {
         assert!(y + 1e-4 >= previous, "not monotonic at {i}");
         previous = y;
     }
+}
+
+fn remote(state: ViewState, sequence: u64) -> LockView {
+    LockView {
+        state,
+        sequence,
+        remote_view: true,
+    }
+}
+
+/// RVI4 (GitHub #763): the remote view flag of a current answer reaches the view next to the scan
+/// state; it never changes the presented scan state; an answer of another version is unavailable
+/// and drops the flag.
+#[test]
+fn test_rvi_from_response_carries_the_remote_view_flag() {
+    for (wire, expected) in [
+        (LockWidgetState::Idle, ViewState::Idle),
+        (LockWidgetState::Scanning, ViewState::Scanning),
+        (LockWidgetState::NotRecognized, ViewState::NotRecognized),
+    ] {
+        let v = LockView::from_response(&LockStateResponse {
+            version: CURRENT_VERSION,
+            state: wire,
+            sequence: 3,
+            remote_view: true,
+        });
+        assert_eq!(v, remote(expected, 3));
+        assert_eq!(v.presented(), view(expected, 3).presented());
+    }
+    let other = LockView::from_response(&LockStateResponse {
+        version: CURRENT_VERSION + 1,
+        state: LockWidgetState::Idle,
+        sequence: 3,
+        remote_view: true,
+    });
+    assert_eq!(other, LockView::UNAVAILABLE);
+    const { assert!(!LockView::UNAVAILABLE.remote_view) };
+}
+
+/// RVI4: every `--once` format shows the remote view, also while idle (whose scan rendering is
+/// empty in `text`), after the scan rendering; every string stays Pango-markup safe.
+#[test]
+fn test_rvi_once_output_shows_the_remote_view() {
+    assert_eq!(REMOTE_VIEW_TEXT, "Remote camera view");
+    assert_eq!(REMOTE_VIEW_GLYPH, "\u{25C9}");
+    assert_eq!(REMOTE_VIEW_SEPARATOR, "  ");
+    let idle = remote(ViewState::Idle, 2);
+    assert_eq!(
+        once_output(OutputFormat::Text, &idle, 0, FULL),
+        REMOTE_VIEW_TEXT
+    );
+    assert_eq!(
+        once_output(OutputFormat::Glyph, &idle, 0, FULL),
+        format!("{IDLE_GLYPH}  {REMOTE_VIEW_GLYPH}")
+    );
+    assert_eq!(
+        once_output(OutputFormat::Label, &idle, 0, FULL),
+        format!("{IDLE_GLYPH}  {REMOTE_VIEW_GLYPH}  {REMOTE_VIEW_TEXT}")
+    );
+    let failed = remote(ViewState::NotRecognized, 4);
+    assert_eq!(
+        once_output(OutputFormat::Text, &failed, 0, REDUCED),
+        format!("{NOT_RECOGNIZED_TEXT}  {REMOTE_VIEW_TEXT}")
+    );
+    assert_eq!(
+        once_output(OutputFormat::Label, &failed, 0, REDUCED),
+        format!("{NOT_RECOGNIZED_GLYPH}  {NOT_RECOGNIZED_TEXT}  {REMOTE_VIEW_GLYPH}  {REMOTE_VIEW_TEXT}")
+    );
+    let scanning = remote(ViewState::Scanning, 5);
+    assert_eq!(
+        once_output(OutputFormat::Glyph, &scanning, 0, REDUCED),
+        format!("{SCANNING_STATIC_GLYPH}  {REMOTE_VIEW_GLYPH}")
+    );
+    for format in [OutputFormat::Text, OutputFormat::Glyph, OutputFormat::Label] {
+        for state in [
+            ViewState::Idle,
+            ViewState::Scanning,
+            ViewState::NotRecognized,
+        ] {
+            let out = once_output(format, &remote(state, 1), 0, FULL);
+            assert!(!out.contains(['<', '>', '&']), "{out}");
+            // Without the flag the output is exactly the scan rendering of before.
+            assert!(out.ends_with(REMOTE_VIEW_TEXT) || out.ends_with(REMOTE_VIEW_GLYPH));
+            assert!(!once_output(format, &view(state, 1), 0, FULL).contains(REMOTE_VIEW_GLYPH));
+        }
+    }
+}
+
+/// RVI4: the `--watch` line keeps exactly its three keys while a remote view is served: the
+/// GNOME Shell extension refuses any other key set, so the flag reaches `--watch` only after the
+/// extension accepts it (deferred, GitHub #763 follow-up).
+#[test]
+fn test_rvi_json_line_is_unchanged_until_the_gnome_extension_accepts_the_key() {
+    for state in [
+        ViewState::Idle,
+        ViewState::Scanning,
+        ViewState::NotRecognized,
+    ] {
+        assert_eq!(json(&remote(state, 2)), json(&view(state, 2)));
+    }
+    assert!(!json(&remote(ViewState::Idle, 2)).contains("remote"));
 }

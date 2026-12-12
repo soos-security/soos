@@ -10,9 +10,11 @@
 //!   every 180°, so a turn only ever stops on a half-turn boundary and a new scan arriving
 //!   mid-turn keeps the phase;
 //! - a new Not recognized (new sequence) shakes the widget once over `T_MEDIUM_MS`;
-//! - reduced motion: instant colours, no rotation, no shake.
+//! - reduced motion: instant colours, no rotation, no shake;
+//! - the remote camera view line (GitHub #763) follows the polled flag in the first frame after
+//!   [`Scene::update`], without any motion, whatever the scan state.
 
-use soos_lockstatus::format::text;
+use soos_lockstatus::format::{text, REMOTE_VIEW_TEXT};
 use soos_lockstatus::motion::{
     cubic_bezier, MotionPrefs, EASE_STANDARD, PENDING_LOOP_MAX_MS, SLIDE_PX, T_MEDIUM_MS,
     T_PENDING_MS, T_SHORT_MS,
@@ -35,6 +37,8 @@ pub struct FrameSpec {
     pub offset_x: f32,
     /// Label words.
     pub label: &'static str,
+    /// Words of the remote camera view line (empty when no remote view is served).
+    pub remote_label: &'static str,
     /// Whether another frame is needed.
     pub animating: bool,
 }
@@ -56,6 +60,8 @@ pub struct Scene {
     /// Sequence and first-seen instant of the last Scanning view: a scan seen again after a
     /// transient error keeps its original start for the loop limit.
     scan_start: Option<(u64, u64)>,
+    /// Whether the last view carried the remote view flag (GitHub #763).
+    remote_view: bool,
 }
 
 /// Elapsed milliseconds as a fraction of `span` (saturating; out-of-order clocks read 0).
@@ -98,12 +104,16 @@ impl Scene {
             last_shaken_sequence: None,
             epoch_sequence: 0,
             scan_start: None,
+            remote_view: false,
         }
     }
 
     /// Applies a polled view. Every idle view (unavailable included) is the same scene state, so
     /// a transport error never draws differently from Idle; an unchanged view is a no-op.
     pub fn update(&mut self, view: LockView, now_ms: u64) {
+        // The remote view line has no motion: it follows every view, unchanged scan state
+        // included (an unavailable view carries no flag).
+        self.remote_view = view.remote_view;
         if view.available() && view.sequence != 0 {
             // The daemon restarts its per-UID counter when it restarts: a failure numbered like
             // the last shaken one in the old epoch is a new failure. Sequence 0 is also the
@@ -243,6 +253,11 @@ impl Scene {
             star_angle_deg: self.star_angle(now_ms),
             offset_x,
             label: text(self.presented),
+            remote_label: if self.remote_view {
+                REMOTE_VIEW_TEXT
+            } else {
+                ""
+            },
             animating: self.fading(now_ms) || self.turning(now_ms).is_some() || shake.is_some(),
         }
     }

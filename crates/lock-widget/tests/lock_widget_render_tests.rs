@@ -21,13 +21,13 @@ use soos_lock_widget::layout::{
     MAX_SURFACE_PIXELS, MAX_TOTAL_PIXELS, WIDGET_CENTER_Y_FRACTION,
 };
 use soos_lock_widget::palette::{
-    mix, Rgb, BACKGROUND, BLUE, LABEL, PALE, PALE_4, PINK, RING_IDLE, RING_SCANNING, STAR,
-    WARN_BORDER,
+    mix, Rgb, BACKGROUND, BLUE, LABEL, PALE, PALE_4, PINK, REMOTE_VIEW, RING_IDLE, RING_SCANNING,
+    STAR, WARN_BORDER,
 };
 use soos_lock_widget::raster::{star_contains, Canvas};
 use soos_lock_widget::render::{paint_full, paint_widget};
 use soos_lock_widget::scene::FrameSpec;
-use soos_lockstatus::format::{NOT_RECOGNIZED_TEXT, SCANNING_TEXT};
+use soos_lockstatus::format::{NOT_RECOGNIZED_TEXT, REMOTE_VIEW_TEXT, SCANNING_TEXT};
 use soos_lockstatus::motion::SLIDE_PX;
 
 const MAGENTA: Rgb = Rgb(0xFF, 0x00, 0xFF);
@@ -140,6 +140,7 @@ fn test_lka9_tiny_surfaces_are_safe() {
             star_angle_deg: 33.0,
             offset_x: -SLIDE_PX,
             label: NOT_RECOGNIZED_TEXT,
+            remote_label: "",
             animating: true,
         };
         paint_full(&mut c, &l, &frame);
@@ -340,6 +341,7 @@ fn test_lka10_paint_full_and_widget_only_writes_inside_the_box() {
         star_angle_deg: 0.0,
         offset_x: 0.0,
         label: "",
+        remote_label: "",
         animating: false,
     };
     let mut data = buffer(w, h);
@@ -366,6 +368,7 @@ fn test_lka10_paint_full_and_widget_only_writes_inside_the_box() {
         star_angle_deg: 120.0,
         offset_x: SLIDE_PX,
         label: NOT_RECOGNIZED_TEXT,
+        remote_label: "",
         animating: true,
     };
     paint_widget(&mut c, &l, &shaken);
@@ -414,4 +417,88 @@ fn test_lka10_rect_contains() {
         h: 5,
     };
     assert!(edge.contains(u32::MAX, u32::MAX));
+}
+
+/// RVI6 (GitHub #763): the remote view line sits below the scan label, inside the widget box at
+/// every shake offset, every character of it has a glyph, and it is painted in the warning
+/// colour only when the frame carries it, never outside the box.
+#[test]
+fn test_rvi_remote_view_line_geometry_font_and_painting() {
+    assert_eq!(REMOTE_VIEW, WARN_BORDER);
+    for c in REMOTE_VIEW_TEXT.chars().filter(|c| *c != ' ') {
+        let g = glyph(c).unwrap_or_else(|| panic!("missing glyph {c}"));
+        assert!(g.iter().any(|row| *row != 0), "{c} is blank");
+        assert!(g.iter().all(|row| *row < 32), "{c} wider than 5 columns");
+    }
+    for (w, h) in [
+        (1920, 1080),
+        (1366, 768),
+        (3840, 2160),
+        (800, 600),
+        (320, 200),
+    ] {
+        let l = Layout::for_surface(w, h).unwrap();
+        let b = l.widget;
+        let line_h = (GLYPH_H * l.label_scale) as f32;
+        assert!(l.remote_top >= l.label_top + line_h, "below the scan label");
+        let remote_w = text_width(REMOTE_VIEW_TEXT, l.label_scale) as f32;
+        if (b.x + b.w) < w && b.x > 0 {
+            assert!(b.x as f32 <= l.cx - remote_w / 2.0 - SLIDE_PX);
+            assert!((b.x + b.w) as f32 >= l.cx + remote_w / 2.0 + SLIDE_PX);
+        }
+        if b.y + b.h < h {
+            assert!((b.y + b.h) as f32 >= l.remote_top + line_h);
+        }
+    }
+
+    let (w, h) = (640, 480);
+    let l = Layout::for_surface(w, h).unwrap();
+    let mut data = buffer(w, h);
+    let mut c = Canvas::new(&mut data, w, h).unwrap();
+    let count = |c: &Canvas<'_>, color: Rgb| {
+        (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .filter(|(x, y)| c.pixel(*x, *y) == Some(color))
+            .count()
+    };
+    let without = FrameSpec {
+        ring: RING_IDLE,
+        star_angle_deg: 0.0,
+        offset_x: 0.0,
+        label: "",
+        remote_label: "",
+        animating: false,
+    };
+    paint_full(&mut c, &l, &without);
+    assert_eq!(
+        count(&c, REMOTE_VIEW),
+        0,
+        "no remote view: no warning pixel"
+    );
+
+    let with = FrameSpec {
+        remote_label: REMOTE_VIEW_TEXT,
+        offset_x: SLIDE_PX,
+        ..without
+    };
+    c.fill_rect(full(w, h), MAGENTA);
+    paint_widget(&mut c, &l, &with);
+    assert!(count(&c, REMOTE_VIEW) > 50, "the remote view line is drawn");
+    for y in 0..h {
+        for x in 0..w {
+            let p = c.pixel(x, y).unwrap();
+            if !l.widget.contains(x, y) {
+                assert_eq!(
+                    p, MAGENTA,
+                    "pixel ({x}, {y}) outside the widget box was written"
+                );
+            }
+            if p == REMOTE_VIEW {
+                assert!(
+                    y as f32 >= l.remote_top.floor(),
+                    "warning pixel above the line"
+                );
+            }
+        }
+    }
 }

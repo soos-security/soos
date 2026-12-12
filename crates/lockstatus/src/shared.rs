@@ -30,7 +30,7 @@ use crate::ERROR_BACKOFF_MS;
 pub const LOCK_FILE_NAME: &str = "soos-lockstatus.lock";
 /// Age up to which a successful answer is reused (= `MIN_POLL_INTERVAL_MS`).
 pub const CACHE_FRESH_MS: u64 = 250;
-/// Bytes read from the cache file at most (the longest record, `not_recognized` with the largest sequence and stamp, is 79 bytes).
+/// Bytes read from the cache file at most (the longest record, `not_recognized` with the largest sequence and stamp and the `remote_view` marker, is 91 bytes).
 pub const MAX_CACHE_BYTES: usize = 128;
 /// Retry period of the non-blocking lock attempt.
 pub const LOCK_RETRY_MS: u64 = 5;
@@ -249,12 +249,21 @@ fn state_word(state: ViewState) -> &'static str {
     }
 }
 
+/// Marker field appended to a record while a remote camera view is served (GitHub #763).
+pub const REMOTE_VIEW_MARKER: &str = "remote_view";
+
 /// Encodes one record:
-/// `v1 <idle|scanning|not_recognized|unavailable> <sequence> <failures> <stamp_ms> <hash:016x>\n`.
+/// `v1 <idle|scanning|not_recognized|unavailable> <sequence> <failures> <stamp_ms> <hash:016x>[ remote_view]\n`
+/// (the marker only while a remote camera view is served; never on an unavailable record).
 #[must_use]
 pub fn encode_record(record: &Record) -> String {
+    let marker = if record.view.remote_view && record.view.state != ViewState::Unavailable {
+        " remote_view"
+    } else {
+        ""
+    };
     format!(
-        "v1 {} {} {} {} {:016x}\n",
+        "v1 {} {} {} {} {:016x}{marker}\n",
         state_word(record.view.state),
         record.view.sequence,
         record.failures,
@@ -279,8 +288,16 @@ pub fn decode_record(bytes: &[u8]) -> Option<Record> {
     let text = std::str::from_utf8(bytes).ok()?;
     let line = text.strip_suffix('\n')?;
     let fields: Vec<&str> = line.split(' ').collect();
-    let [version, state, sequence, failures, stamp, hash] = fields.as_slice() else {
-        return None;
+    let (version, state, sequence, failures, stamp, hash, remote_view) = match fields.as_slice() {
+        [version, state, sequence, failures, stamp, hash] => {
+            (version, state, sequence, failures, stamp, hash, false)
+        }
+        [version, state, sequence, failures, stamp, hash, marker]
+            if *marker == REMOTE_VIEW_MARKER =>
+        {
+            (version, state, sequence, failures, stamp, hash, true)
+        }
+        _ => return None,
     };
     if *version != "v1" {
         return None;
@@ -300,12 +317,16 @@ pub fn decode_record(bytes: &[u8]) -> Option<Record> {
     }
     let socket_hash = u64::from_str_radix(hash, 16).ok()?;
     let consistent = if state == ViewState::Unavailable {
-        sequence == 0 && (1..=MAX_RECORDED_FAILURES).contains(&failures)
+        sequence == 0 && !remote_view && (1..=MAX_RECORDED_FAILURES).contains(&failures)
     } else {
         failures == 0
     };
     consistent.then_some(Record {
-        view: LockView { state, sequence },
+        view: LockView {
+            state,
+            sequence,
+            remote_view,
+        },
         failures,
         stamp_ms,
         socket_hash,

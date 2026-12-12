@@ -36,6 +36,8 @@ pub enum Behavior {
     Close,
     /// Answers after this delay.
     DelayedAnswer(Duration, LockWidgetState, u64),
+    /// Answers this lock state with the remote view flag set (GitHub #763).
+    AnswerRemoteView(LockWidgetState, u64),
 }
 
 /// One request the mock decoded.
@@ -209,12 +211,21 @@ fn respond(stream: &mut UnixStream, req: &Request, behavior: &Behavior, stop: &A
             version: CURRENT_VERSION,
             state: *state,
             sequence: *sequence,
+            remote_view: false,
+        })
+        .unwrap(),
+        Behavior::AnswerRemoteView(state, sequence) => encode(&LockStateResponse {
+            version: CURRENT_VERSION,
+            state: *state,
+            sequence: *sequence,
+            remote_view: true,
         })
         .unwrap(),
         Behavior::WrongVersion => encode(&LockStateResponse {
             version: CURRENT_VERSION + 1,
             state: LockWidgetState::Scanning,
             sequence: 1,
+            remote_view: true,
         })
         .unwrap(),
         Behavior::Refuse(verdict, reason) => encode(&Response {
@@ -241,6 +252,7 @@ fn respond(stream: &mut UnixStream, req: &Request, behavior: &Behavior, stop: &A
                 version: CURRENT_VERSION,
                 state: *state,
                 sequence: *sequence,
+                remote_view: false,
             })
             .unwrap()
         }

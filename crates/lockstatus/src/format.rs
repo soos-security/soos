@@ -31,6 +31,12 @@ pub const SCANNING_GLYPHS: [&str; 4] = ["\u{25DC}", "\u{25DD}", "\u{25DE}", "\u{
 pub const SCANNING_STATIC_GLYPH: &str = "\u{25CC}";
 /// Glyph after a failed scan.
 pub const NOT_RECOGNIZED_GLYPH: &str = "\u{2715}";
+/// Words while a `soos-remote` live camera view is served (GitHub #763).
+pub const REMOTE_VIEW_TEXT: &str = "Remote camera view";
+/// Glyph while a `soos-remote` live camera view is served (fisheye).
+pub const REMOTE_VIEW_GLYPH: &str = "\u{25C9}";
+/// Separator between the scan rendering and the remote view rendering.
+pub const REMOTE_VIEW_SEPARATOR: &str = "  ";
 
 /// Words of a presented state.
 #[must_use]
@@ -74,6 +80,10 @@ pub fn label(presented: Presented, now_ms: u64, prefs: MotionPrefs) -> String {
 
 /// One `--watch` JSON object (no newline): the presented state, whether the daemon answered and
 /// the transition counter.
+///
+/// The remote view flag (GitHub #763) is not part of the line yet: the GNOME Shell extension
+/// accepts exactly these three keys, so the key is added only after the extension accepts it
+/// (ADR 2026-12-12 "On-Screen Remote View Indicator", follow-up).
 #[must_use]
 pub fn json(view: &LockView) -> String {
     let state = match view.presented() {
@@ -88,7 +98,9 @@ pub fn json(view: &LockView) -> String {
     )
 }
 
-/// The exact `--once` stdout bytes (no trailing newline).
+/// The exact `--once` stdout bytes (no trailing newline). While a remote camera view is served
+/// (GitHub #763) the remote view rendering of the same format follows the scan rendering after
+/// [`REMOTE_VIEW_SEPARATOR`] (alone when the scan rendering is empty).
 #[must_use]
 pub fn once_output(
     format: OutputFormat,
@@ -97,9 +109,22 @@ pub fn once_output(
     prefs: MotionPrefs,
 ) -> String {
     let presented = view.presented();
-    match format {
+    let scan = match format {
         OutputFormat::Text => text(presented).to_string(),
         OutputFormat::Glyph => glyph(presented, now_ms, prefs).to_string(),
         OutputFormat::Label => label(presented, now_ms, prefs),
+    };
+    if !view.remote_view {
+        return scan;
+    }
+    let remote = match format {
+        OutputFormat::Text => REMOTE_VIEW_TEXT.to_string(),
+        OutputFormat::Glyph => REMOTE_VIEW_GLYPH.to_string(),
+        OutputFormat::Label => format!("{REMOTE_VIEW_GLYPH}  {REMOTE_VIEW_TEXT}"),
+    };
+    if scan.is_empty() {
+        remote
+    } else {
+        format!("{scan}{REMOTE_VIEW_SEPARATOR}{remote}")
     }
 }

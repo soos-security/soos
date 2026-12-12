@@ -43,10 +43,13 @@ fn arb_state() -> impl Strategy<Value = LockWidgetState> {
 }
 
 fn arb_lock_state() -> impl Strategy<Value = LockStateResponse> {
-    (arb_state(), any::<u64>()).prop_map(|(state, sequence)| LockStateResponse {
-        version: CURRENT_VERSION,
-        state,
-        sequence,
+    (arb_state(), any::<u64>(), any::<bool>()).prop_map(|(state, sequence, remote_view)| {
+        LockStateResponse {
+            version: CURRENT_VERSION,
+            state,
+            sequence,
+            remote_view,
+        }
     })
 }
 
@@ -87,6 +90,7 @@ fn test_lks_widget_state_wire_values() {
             version: CURRENT_VERSION,
             state: *state,
             sequence: 7,
+            remote_view: false,
         })
         .expect("encode");
         assert_eq!(frame[5] as usize, index, "state {state:?} wire byte");
@@ -121,6 +125,7 @@ fn test_lks_response_payload_is_bounded() {
                 version: CURRENT_VERSION,
                 state,
                 sequence,
+                remote_view: true,
             })
             .expect("encode");
             let payload_len = frame.len() - 4;
@@ -128,11 +133,13 @@ fn test_lks_response_payload_is_bounded() {
             assert!(payload_len <= MAX_MESSAGE_SIZE);
         }
     }
-    assert_eq!(LOCK_STATE_RESPONSE_MAX_PAYLOAD, 12);
+    // GitHub #763: one raw `remote_view` byte after the sequence (12 -> 13).
+    assert_eq!(LOCK_STATE_RESPONSE_MAX_PAYLOAD, 13);
     let max = encode(&LockStateResponse {
         version: CURRENT_VERSION,
         state: LockWidgetState::NotRecognized,
         sequence: u64::MAX,
+        remote_view: true,
     })
     .expect("encode");
     assert_eq!(
@@ -148,6 +155,7 @@ fn test_lks_is_current_checks_the_version() {
         version: CURRENT_VERSION,
         state: LockWidgetState::Scanning,
         sequence: 1,
+        remote_view: false,
     };
     assert!(resp.is_current());
     resp.version = CURRENT_VERSION.wrapping_add(1);
@@ -160,6 +168,7 @@ fn test_lks_truncated_and_trailing_payloads_are_rejected() {
         version: CURRENT_VERSION,
         state: LockWidgetState::Idle,
         sequence: 300,
+        remote_view: false,
     })
     .expect("encode");
     let payload = &frame[4..];
@@ -175,6 +184,37 @@ fn test_lks_truncated_and_trailing_payloads_are_rejected() {
         decode::<LockStateResponse>(&frame_of(&longer)),
         Err(CodecError::TrailingBytes { unconsumed: 1 })
     ));
+}
+
+/// RVI1 (GitHub #763): `remote_view` is the last payload byte, `0` or `1`; every other byte
+/// value is a decode error, and the flag survives a round trip.
+#[test]
+fn test_rvi_remote_view_is_one_strict_trailing_bool_byte() {
+    for remote_view in [false, true] {
+        let resp = LockStateResponse {
+            version: CURRENT_VERSION,
+            state: LockWidgetState::Idle,
+            sequence: 5,
+            remote_view,
+        };
+        let frame = encode(&resp).expect("encode");
+        assert_eq!(
+            frame.len() - 4,
+            4,
+            "version, state, sequence 5, remote_view"
+        );
+        assert_eq!(*frame.last().unwrap(), u8::from(remote_view));
+        assert_eq!(decode::<LockStateResponse>(&frame).expect("decode"), resp);
+    }
+    for byte in 2u8..=255 {
+        let payload = [CURRENT_VERSION, 0, 5, byte];
+        assert!(
+            decode::<LockStateResponse>(&frame_of(&payload)).is_err(),
+            "remote_view byte {byte} must never decode"
+        );
+    }
+    // A payload of the former three-field layout is truncated: refused, never read as false.
+    assert!(decode::<LockStateResponse>(&frame_of(&[CURRENT_VERSION, 0, 5])).is_err());
 }
 
 #[test]

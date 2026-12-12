@@ -18,7 +18,8 @@ use soos_daemon::consensus::MAX_CAMERA_WAKE_WAIT_MS;
 use soos_daemon::inference::{DEFAULT_INFERENCE_ESTIMATE_MS, RESPONSE_WRITE_MARGIN_MS};
 use soos_daemon::lock_state::{
     LockStateBoard, LockStateView, ScanEnd, MAX_LOCK_STATE_UIDS, MAX_SCANNING_MS,
-    NOT_RECOGNIZED_HOLD_MS, NOT_RECOGNIZED_REVEAL_FLOOR_MS, REVEAL_FLOOR_MARGIN_MS,
+    NOT_RECOGNIZED_HOLD_MS, NOT_RECOGNIZED_REVEAL_FLOOR_MS, REMOTE_VIEW_HOLD_MS,
+    REVEAL_FLOOR_MARGIN_MS,
 };
 use soos_daemon::pipeline::{DECISION_BUDGET_MS, FRAME_POLL_INTERVAL_MS};
 use soos_daemon::presence::PRESENCE_WAKE_SETTLE_MS;
@@ -344,4 +345,49 @@ fn test_lks_clones_share_one_board() {
     assert_eq!(board.view(UID, T0), view(LockWidgetState::Scanning, 1));
     drop(guard);
     assert_eq!(board.view(UID, T0 + FLOOR), view(LockWidgetState::Idle, 2));
+}
+
+/// RVI2 (GitHub #763): the remote view flag is device-wide, set by an admitted `soos-remote`
+/// view request, held exactly `REMOTE_VIEW_HOLD_MS`, never shortened by an earlier stamp, and
+/// independent of every scan state.
+#[test]
+fn test_rvi_remote_view_flag_window_on_the_board() {
+    assert_eq!(REMOTE_VIEW_HOLD_MS, 5_000);
+    let hold = REMOTE_VIEW_HOLD_MS * MS;
+    let board = LockStateBoard::new();
+    assert!(!board.remote_view_active(T0), "never set: false");
+    assert!(!board.remote_view_active(0));
+    assert!(!board.remote_view_active(u64::MAX));
+
+    board.mark_remote_view(T0);
+    assert!(board.remote_view_active(T0));
+    assert!(board.remote_view_active(T0 + hold));
+    assert!(
+        !board.remote_view_active(T0 + hold + 1),
+        "clears after the hold"
+    );
+    assert!(
+        board.remote_view_active(T0 - 1),
+        "a reading before the stamp never clears the flag early"
+    );
+
+    // A later request extends the window; an out-of-order earlier stamp never shortens it.
+    board.mark_remote_view(T0 + hold);
+    board.mark_remote_view(T0);
+    assert!(board.remote_view_active(T0 + 2 * hold));
+    assert!(!board.remote_view_active(T0 + 2 * hold + 1));
+
+    // Device-wide and independent of the per-UID scan state: no UID is tracked, every view
+    // stays neutral.
+    assert_eq!(board.tracked_uids(), 0);
+    assert_eq!(board.view(UID, T0 + hold), LockStateView::neutral());
+    let scan = board.begin_scan(UID, T0 + hold);
+    assert!(board.remote_view_active(T0 + 2 * hold));
+    scan.finish(ScanEnd::Recognized, Some(T0 + hold + MS));
+    assert!(board.remote_view_active(T0 + 2 * hold));
+
+    // Clones share the flag.
+    let clone = board.clone();
+    clone.mark_remote_view(T0 + 10 * hold);
+    assert!(board.remote_view_active(T0 + 11 * hold));
 }

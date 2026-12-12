@@ -20,6 +20,12 @@
 //! The board holds per UID only counters and monotonic stamps: nothing biometric, no reason,
 //! no identifier other than the numeric UID. It is clockless (callers pass `now_ns`), never
 //! performs I/O and never logs.
+//!
+//! Remote view indicator (GitHub #763, ADR 2026-12-12 "On-Screen Remote View Indicator"): the
+//! board also holds one device-wide stamp, the last instant the dispatcher admitted a
+//! `soos-remote` live camera view request. [`LockStateBoard::remote_view_active`] reads `true`
+//! up to [`REMOTE_VIEW_HOLD_MS`] after it, whatever the UID, so the person at the screen sees
+//! the view however the session is shared out.
 
 #![forbid(unsafe_code)]
 
@@ -74,11 +80,17 @@ pub const LOCK_STATE_MAX_TRACKED_UIDS: usize = 64;
 /// pool; expiry (or a failed job) answers the neutral view.
 pub const LOCK_STATE_SESSION_CHECK_TIMEOUT_MS: u64 = 250;
 
+/// How long the remote view flag stays set after the last admitted `soos-remote` view request
+/// (GitHub #763): five frame intervals at the slowest companion rate (1 frame per second), and
+/// half the default camera idle timeout (10 s), so the flag clears before the camera LED does.
+pub const REMOTE_VIEW_HOLD_MS: u64 = 5_000;
+
 const NANOS_PER_MS: u64 = 1_000_000;
 /// [`NOT_RECOGNIZED_REVEAL_FLOOR_MS`] in nanoseconds.
 pub const REVEAL_FLOOR_NS: u64 = NOT_RECOGNIZED_REVEAL_FLOOR_MS.saturating_mul(NANOS_PER_MS);
 const HOLD_NS: u64 = NOT_RECOGNIZED_HOLD_MS.saturating_mul(NANOS_PER_MS);
 const MAX_SCANNING_NS: u64 = MAX_SCANNING_MS.saturating_mul(NANOS_PER_MS);
+const REMOTE_VIEW_HOLD_NS: u64 = REMOTE_VIEW_HOLD_MS.saturating_mul(NANOS_PER_MS);
 
 /// How a published scan ended (daemon-internal; never on the wire).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,6 +182,8 @@ impl Entry {
 struct Board {
     entries: BTreeMap<u32, Entry>,
     next_scan_id: u64,
+    /// Latest admitted `soos-remote` view request (device-wide, GitHub #763).
+    remote_view_ns: Option<u64>,
 }
 
 /// Shared, bounded lock-state snapshot (clones share one board).
@@ -249,6 +263,29 @@ impl LockStateBoard {
     pub fn view(&self, uid: u32, now_ns: u64) -> LockStateView {
         let entry = self.tx.borrow().entries.get(&uid).copied();
         entry.map_or_else(LockStateView::neutral, |entry| entry.project(now_ns))
+    }
+
+    /// Records that a `soos-remote` live camera view request was admitted at `now_ns`
+    /// (GitHub #763). Keeps the latest stamp: an out-of-order earlier stamp never shortens
+    /// the flag.
+    pub fn mark_remote_view(&self, now_ns: u64) {
+        self.tx.send_if_modified(|board| {
+            let latest = board.remote_view_ns.map_or(now_ns, |seen| seen.max(now_ns));
+            let changed = board.remote_view_ns != Some(latest);
+            board.remote_view_ns = Some(latest);
+            changed
+        });
+    }
+
+    /// Whether a `soos-remote` live camera view was admitted within [`REMOTE_VIEW_HOLD_MS`]
+    /// before `now_ns` (device-wide). A stamp later than `now_ns` reads `true`: the flag never
+    /// clears early. Pure: never changes the board.
+    #[must_use]
+    pub fn remote_view_active(&self, now_ns: u64) -> bool {
+        self.tx
+            .borrow()
+            .remote_view_ns
+            .is_some_and(|seen| now_ns.saturating_sub(seen) <= REMOTE_VIEW_HOLD_NS)
     }
 
     /// Number of UIDs currently held (at most [`MAX_LOCK_STATE_UIDS`]).

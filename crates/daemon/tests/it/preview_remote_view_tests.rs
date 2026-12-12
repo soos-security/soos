@@ -17,6 +17,10 @@
 //!   (RLC5).
 //! - A persistent view connection leaves the second per-UID daemon connection for `Auth`
 //!   (RLC4, ADR item 1).
+//! - An admitted `RemoteCompanion` view request sets the device-wide remote view flag of the
+//!   lock-state snapshot, which `RequestKind::LockState` answers and which clears
+//!   `REMOTE_VIEW_HOLD_MS` after the last request, within the camera idle timeout; a local
+//!   peer or a refused request never sets it (RVI3, GitHub #763).
 
 #![allow(
     clippy::unwrap_used,
@@ -41,11 +45,15 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::RwLock;
 
 use soos_biometric_store::{BiometricStore, MasterKey as BioMasterKey};
-use soos_camera_v4l::{CameraConfigBuilder, CameraManager, MockCameraManager, PixelFormat};
+use soos_camera_v4l::{
+    CameraConfig, CameraConfigBuilder, CameraManager, MockCameraManager, PixelFormat,
+};
 use soos_daemon::config::{DaemonConfig, DispatcherConfig};
 use soos_daemon::dispatcher::ConnectionDispatcher;
 use soos_daemon::health::HealthState;
 use soos_daemon::limits::PeerLimitsConfig;
+use soos_daemon::lock_state::{LockStateBoard, REMOTE_VIEW_HOLD_MS};
+use soos_daemon::pipeline::current_monotonic_nanos;
 use soos_daemon::pipeline::PipelineComponents;
 use soos_daemon::preview::PreviewConfig;
 use soos_daemon::preview_peer::{
@@ -58,8 +66,8 @@ use soos_inference_ort::{MockEmbeddingExtractor, MockFaceDetector, MockPadDetect
 use soos_policy::{AuthorizationEngine, RateLimitConfig, RateLimiter, ThresholdConfig};
 use soos_protocol::codec::{decode, decode_preview, encode};
 use soos_protocol::types::{
-    PreviewResponse, ReasonClass, Request, RequestKind, Response, StatusResponse, Verdict,
-    CURRENT_VERSION, MAX_MESSAGE_SIZE,
+    LockStateResponse, PreviewResponse, ReasonClass, Request, RequestKind, Response,
+    StatusResponse, Verdict, CURRENT_VERSION, MAX_MESSAGE_SIZE,
 };
 use soos_vision::{VisionPipeline, VisionPipelineConfig};
 
@@ -1565,4 +1573,152 @@ mod remote_conversion {
         assert_eq!((preview.width, preview.height), (640, 480));
         assert_eq!(preview.data, source.data);
     }
+}
+
+// ---------------------------------------------------------------------------
+// RVI3. Remote view indicator flag (GitHub #763)
+// ---------------------------------------------------------------------------
+
+fn lock_state_request(uid: u32, nonce: u8) -> Request {
+    Request {
+        version: CURRENT_VERSION,
+        kind: RequestKind::LockState,
+        request_id: [nonce; 32],
+        uid_hint: uid,
+        service: "soos-lockstatus".to_string(),
+        deadline_monotonic_ns: u64::MAX,
+    }
+}
+
+/// One `LockState` exchange on a fresh connection.
+async fn lock_state_of(sock_path: &Path, uid: u32, nonce: u8) -> LockStateResponse {
+    let mut client = UnixStream::connect(sock_path).await.expect("Connect");
+    let buf = exchange(&mut client, &lock_state_request(uid, nonce)).await;
+    decode::<LockStateResponse>(&buf).expect("a LockStateResponse")
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn test_rvi_served_remote_frame_sets_the_lock_state_flag() {
+    let uid = current_uid();
+    if uid == 0 {
+        // Root peers are never classified as soos-remote.
+        return;
+    }
+    let hold_ns = REMOTE_VIEW_HOLD_MS * 1_000_000;
+    assert!(
+        Duration::from_millis(REMOTE_VIEW_HOLD_MS) <= CameraConfig::default().idle_timeout,
+        "the flag clears within the default camera idle timeout"
+    );
+
+    let dir = tempdir().expect("tempdir");
+    let (components, camera) = mock_pipeline(dir.path()).await;
+    let board = LockStateBoard::new();
+    let sock_path = dir.path().join("remote_flag.sock");
+    let dispatcher = Arc::new(
+        ConnectionDispatcher::with_pipeline(
+            dispatcher_config(),
+            Arc::new(HealthState::new()),
+            components,
+        )
+        .with_session_validator(SessionValidator::disabled())
+        .with_lock_state_board(board.clone())
+        .with_preview_config(preview_config(uid, true))
+        .with_preview_peer_source(CgroupSource::with(remote_cgroup(uid))),
+    );
+    spawn_server(dispatcher, &sock_path).await;
+
+    let before = lock_state_of(&sock_path, uid, 0x90).await;
+    assert!(!before.remote_view, "no view yet: the flag is clear");
+    assert!(!board.remote_view_active(current_monotonic_nanos().unwrap()));
+
+    let mut view = UnixStream::connect(&sock_path).await.expect("Connect");
+    let buf = exchange(&mut view, &preview_request(uid, 0x91)).await;
+    let preview = assert_served(&buf, "remote frame");
+    assert!(!preview.data.is_empty());
+    let after_frame = current_monotonic_nanos().unwrap();
+
+    assert!(
+        board.remote_view_active(after_frame),
+        "a served frame sets the flag"
+    );
+    let answer = lock_state_of(&sock_path, uid, 0x92).await;
+    assert!(answer.remote_view, "LockState carries the flag");
+    assert!(
+        !board.remote_view_active(after_frame + hold_ns + 1),
+        "the flag clears REMOTE_VIEW_HOLD_MS after the last frame"
+    );
+    drop(view);
+    camera.stop();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn test_rvi_local_or_refused_preview_never_sets_the_flag() {
+    let uid = current_uid();
+    if uid == 0 {
+        return;
+    }
+    // A local peer with real frames.
+    let dir = tempdir().expect("tempdir");
+    let (components, camera) = mock_pipeline(dir.path()).await;
+    let board = LockStateBoard::new();
+    let sock_path = dir.path().join("local_flag.sock");
+    let dispatcher = Arc::new(
+        ConnectionDispatcher::with_pipeline(
+            dispatcher_config(),
+            Arc::new(HealthState::new()),
+            components,
+        )
+        .with_session_validator(SessionValidator::disabled())
+        .with_lock_state_board(board.clone())
+        .with_preview_config(preview_config(uid, true))
+        .with_preview_peer_source(CgroupSource::with(local_cgroup(uid))),
+    );
+    spawn_server(dispatcher, &sock_path).await;
+    let mut local = UnixStream::connect(&sock_path).await.expect("Connect");
+    let buf = exchange(&mut local, &preview_request(uid, 0x93)).await;
+    assert!(!assert_served(&buf, "local frame").data.is_empty());
+    assert!(!board.remote_view_active(current_monotonic_nanos().unwrap()));
+    assert!(!lock_state_of(&sock_path, uid, 0x94).await.remote_view);
+    drop(local);
+    camera.stop();
+
+    // A soos-remote peer refused by `[preview] remote_view = false`.
+    let dir = tempdir().expect("tempdir");
+    let (components, camera) = mock_pipeline(dir.path()).await;
+    let board = LockStateBoard::new();
+    let sock_path = dir.path().join("refused_flag.sock");
+    let dispatcher = Arc::new(
+        ConnectionDispatcher::with_pipeline(
+            dispatcher_config(),
+            Arc::new(HealthState::new()),
+            components,
+        )
+        .with_session_validator(SessionValidator::disabled())
+        .with_lock_state_board(board.clone())
+        .with_preview_config(preview_config(uid, false))
+        .with_preview_peer_source(CgroupSource::with(remote_cgroup(uid))),
+    );
+    spawn_server(dispatcher, &sock_path).await;
+    let mut refused = UnixStream::connect(&sock_path).await.expect("Connect");
+    let buf = exchange(&mut refused, &preview_request(uid, 0x95)).await;
+    assert_refused(&buf, [0x95; 32], "remote view disabled");
+    assert!(!board.remote_view_active(current_monotonic_nanos().unwrap()));
+    camera.stop();
+
+    // A soos-remote peer without a pipeline (no camera): nothing is viewed.
+    let dir = tempdir().expect("tempdir");
+    let board = LockStateBoard::new();
+    let sock_path = dir.path().join("empty_flag.sock");
+    let dispatcher = Arc::new(
+        ConnectionDispatcher::new(dispatcher_config(), Arc::new(HealthState::new()))
+            .with_session_validator(SessionValidator::disabled())
+            .with_lock_state_board(board.clone())
+            .with_preview_config(preview_config(uid, true))
+            .with_preview_peer_source(CgroupSource::with(remote_cgroup(uid))),
+    );
+    spawn_server(dispatcher, &sock_path).await;
+    let mut empty = UnixStream::connect(&sock_path).await.expect("Connect");
+    let buf = exchange(&mut empty, &preview_request(uid, 0x96)).await;
+    assert!(assert_served(&buf, "empty remote frame").data.is_empty());
+    assert!(!board.remote_view_active(current_monotonic_nanos().unwrap()));
 }

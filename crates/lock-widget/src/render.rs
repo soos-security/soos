@@ -1,7 +1,7 @@
 //! Paints a [`FrameSpec`] with a [`Layout`] onto a [`Canvas`].
 
 use crate::layout::{Layout, Rect};
-use crate::palette::{BACKGROUND, LABEL, STAR};
+use crate::palette::{BACKGROUND, LABEL, REMOTE_VIEW, STAR};
 use crate::raster::Canvas;
 use crate::scene::FrameSpec;
 
@@ -17,8 +17,8 @@ pub fn paint_full(canvas: &mut Canvas<'_>, layout: &Layout, frame: &FrameSpec) {
     paint_widget(canvas, layout, frame);
 }
 
-/// Repaints only `layout.widget`: background, ring, star and label shifted by the shake offset.
-/// No pixel outside `layout.widget` is written.
+/// Repaints only `layout.widget`: background, ring, star, label and the remote camera view line
+/// (GitHub #763) shifted by the shake offset. No pixel outside `layout.widget` is written.
 pub fn paint_widget(canvas: &mut Canvas<'_>, layout: &Layout, frame: &FrameSpec) {
     let clip = layout.widget;
     canvas.fill_rect(clip, BACKGROUND);
@@ -45,6 +45,14 @@ pub fn paint_widget(canvas: &mut Canvas<'_>, layout: &Layout, frame: &FrameSpec)
         layout.label_scale,
         frame.label,
         LABEL,
+        clip,
+    );
+    canvas.text(
+        cx,
+        layout.remote_top,
+        layout.label_scale,
+        frame.remote_label,
+        REMOTE_VIEW,
         clip,
     );
 }
