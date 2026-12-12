@@ -362,8 +362,9 @@ over 260 ms; the card fades in over 180 ms when the screen locks.
 
 ## 12. Intruder alarm vignette (quickshell)
 
-> **Photosensitivity warning.** While the intruder alarm rings, this vignette flashes the screen
-> edges in saturated red at about **8.3 Hz** inside each burst (3 flashes of 60 ms on and 60 ms off,
+> **Photosensitivity warning.** When the intruder alarm goes off, this vignette flashes the screen
+> until the alarm is disarmed or the PC is unlocked, well after the 30 s siren ends. It flashes the
+> screen edges in saturated red at about **8.3 Hz** inside each burst (3 flashes of 60 ms on and 60 ms off,
 > then 400 ms dark, a 760 ms period). That is above the **WCAG 2.3.1** general flash threshold of
 > 3 flashes per second, and the red-flash rule applies. The transparent centre (64 % × 64 % of the
 > screen) reduces the flashing area but does not remove the risk. If anyone who may see the screen
@@ -373,36 +374,53 @@ over 260 ms; the card fades in over 180 ms when the screen locks.
 > only the variable does. The strobe stays the default (owner decision Q9 of GitHub #743).
 
 GitHub #743 part 2, ADR 2026-12-10 "Intruder Alarm: Local Lock-Screen Trigger of the Ring Through
-the New `soos-intruder` Crate" (amendment "PR 2, screen vignette"), matrix ITA26 to ITA30. The
-alarm itself is described in `Docs/REMOTE_COMPANION.md` section 2n.
+the New `soos-intruder` Crate" (amendments "PR 2, screen vignette" and "Part 2b, flash until disarm
+or unlock"), matrix ITA26 to ITA35. The alarm itself is described in `Docs/REMOTE_COMPANION.md`
+section 2n. Disarming never unlocks the PC.
 
 ### 12.1 The signal file
 
-While the intruder alarm rings, `soos-remote` writes
-`$XDG_RUNTIME_DIR/soos-intruder-alarm.json` (`soos_intruder::alarm_signal`, `Docs/INTRUDER_CRATE.md`):
+`$XDG_RUNTIME_DIR/soos-intruder-alarm.json` (`soos_intruder::alarm_signal`, `Docs/INTRUDER_CRATE.md`)
+is signal **v2** (GitHub #743 part 2b). Its meaning does not depend on the reader:
+**`flash: true` means "the lights should flash now"**. `soos-remote` writes it when the intruder
+alarm fires (even when the siren cannot play), and refreshes it every **10 s** while the flash
+lasts:
 
 ```json
-{"v":1,"ringing":true,"started_unix_ms":1765450000000,"until_unix_ms":1765450035000}
+{"v":2,"flash":true,"since_unix_ms":1765450000000,"refreshed_unix_ms":1765450020000,"until_unix_ms":1765450055000}
 ```
 
-When it is not ringing the file says `{"v":1,"ringing":false,"started_unix_ms":0,"until_unix_ms":0}`.
-The times are wall-clock unix milliseconds (QML has no monotonic clock), and
-`until_unix_ms = started_unix_ms + 35000` (the 30 s alarm plus 5 s). The file is mode 0600, written
-atomically (temp file and rename; a symbolic link planted at the path is replaced, never followed),
-cleared on every end of the alarm and at every start of `soos-remote` while the intruder alarm is
-configured. Only the intruder alarm writes `ringing: true`; a find-my-PC ring never does.
+When nothing flashes the file says
+`{"v":2,"flash":false,"since_unix_ms":0,"refreshed_unix_ms":0,"until_unix_ms":0}`. The times are
+wall-clock unix milliseconds (QML has no monotonic clock):
+- `since_unix_ms` is when the flash began (informational; readers may ignore it);
+- `refreshed_unix_ms` is the writer's last heartbeat;
+- `until_unix_ms = refreshed_unix_ms + 35000`.
 
-**Reader rule** (one rule for every reader). The signal is live only when `v` is `1`, `ringing` is
-`true`, both times are numbers, the file is at most 256 bytes, and
+The flash outlives the 30 s siren: it lasts until the alarm is disarmed (the `soos-gui` switch,
+the phone with a passkey, or deleting the state file) or a successful unlock of the session is
+observed. The kill switch, session loss and a stop or crash of `soos-remote` end it too.
+**Disarming never unlocks the PC.** The file is mode 0600, written atomically (temp file and rename;
+a symbolic link planted at the path is replaced, never followed), cleared when the flash ends and at
+every start of `soos-remote` while the intruder alarm is configured. Only the intruder alarm writes
+`flash: true`; a find-my-PC ring never starts the flash.
+
+**Reader rule** (one rule for every reader). The signal is live only when `v` is `2`, `flash` is
+`true`, both `refreshed_unix_ms` and `until_unix_ms` are numbers, the file is at most 256 bytes, and
 
 ```text
-started_unix_ms - 1000 <= now < until_unix_ms   and   now < started_unix_ms + 35000
+refreshed_unix_ms - 1000 <= now < until_unix_ms   and   now < refreshed_unix_ms + 35000
 ```
 
-The second bound caps a hand-written or forged expiry: a file shows the vignette for at most 35 s
-after its `started_unix_ms`, whatever `until_unix_ms` says. Anything else (no file, bad JSON, another
-version, a larger file) is not live. A wall clock that steps forward, or back by more than 1 s, ends
-the vignette early (fail-off).
+Liveness is bounded by the **last refresh**: a crashed, killed or frozen writer stops every reader
+within 35 s, and the second bound caps a hand-written or forged expiry the same way. Three missed
+heartbeats still fit in the 35 s. Anything else (no file, bad JSON, another version, a larger file)
+is not live. A wall clock that steps forward, or back by more than 1 s, ends the vignette early
+(fail-off); a live writer refreshes at once after a step, so the vignette resumes within about 1 s.
+
+**Rollout.** A snippet written for signal v1 (it tested `s.v === 1`) treats a v2 file as not live,
+so the vignette stays off until the snippet below is pasted; a v2 snippet against an older
+`soos-remote` that still writes v1 is off too. Update both in the same rebuild.
 
 ### 12.2 The snippet
 
@@ -422,36 +440,36 @@ while the session lock is shown, and `root.preview`, true in a preview window; r
 locker's own properties):
 
 ```qml
-// soos intruder alarm vignette (Docs/LOCKSCREEN_WIDGET.md section 12).
+// soos intruder alarm vignette, signal v2 (Docs/LOCKSCREEN_WIDGET.md section 12).
 readonly property string soosAlarmPath: (Quickshell.env("XDG_RUNTIME_DIR") || "") + "/soos-intruder-alarm.json"
 readonly property bool soosAlarmReduced: Quickshell.env("SOOS_REDUCE_MOTION") === "1"
 readonly property var soosAlarmStrobeSteps: [60, 60, 60, 60, 60, 460]
 readonly property var soosAlarmReducedSteps: [500, 500]
 readonly property var soosAlarmSteps: soosAlarmReduced ? soosAlarmReducedSteps : soosAlarmStrobeSteps
-property real soosAlarmStarted: 0
+property real soosAlarmRefreshed: 0
 property real soosAlarmUntil: 0
 property int soosAlarmStep: 0
 property bool soosAlarmFlash: false
 
 function soosAlarmRead(text) {
-    let started = 0;
+    let refreshed = 0;
     let until = 0;
     if (text.length > 0 && text.length <= 256) {
         try {
             const s = JSON.parse(text);
-            if (s.v === 1 && s.ringing === true && typeof s.started_unix_ms === "number" && typeof s.until_unix_ms === "number") {
-                started = s.started_unix_ms;
+            if (s.v === 2 && s.flash === true && typeof s.refreshed_unix_ms === "number" && typeof s.until_unix_ms === "number") {
+                refreshed = s.refreshed_unix_ms;
                 until = s.until_unix_ms;
             }
         } catch (e) {
         }
     }
-    soosAlarmStarted = started;
+    soosAlarmRefreshed = refreshed;
     soosAlarmUntil = until;
 }
 function soosAlarmLive() {
     const now = Date.now();
-    return soosAlarmUntil > 0 && now >= soosAlarmStarted - 1000 && now < soosAlarmUntil && now < soosAlarmStarted + 35000;
+    return soosAlarmUntil > 0 && now >= soosAlarmRefreshed - 1000 && now < soosAlarmUntil && now < soosAlarmRefreshed + 35000;
 }
 
 FileView {
@@ -493,6 +511,9 @@ Timer {
 
 - `running` of the strobe is a binding over `soosAlarmLive()`, re-evaluated on each read; the expiry
   is caught by the `onTriggered` check, which zeroes `soosAlarmUntil` and so stops the timer.
+- A heartbeat rewrites the file and the reader updates `soosAlarmRefreshed`, then `soosAlarmUntil`;
+  the signal stays live throughout, so `running` stays `true` and the burst is never restarted
+  mid-rhythm.
 - Changing `interval` on a running Qt `Timer` restarts it, so each step lasts exactly its table value.
 - The `FileView` keeps its default asynchronous loading (never `blockLoading` or `blockAllReads`), so
   a FIFO planted at the path can never freeze the locker's interface or the password entry.
@@ -575,28 +596,32 @@ the element that has the keyboard focus keeps it.
 
 ```sh
 now=$(date +%s%3N)
-printf '{"v":1,"ringing":true,"started_unix_ms":%s,"until_unix_ms":%s}' "$now" "$((now+35000))" > "$XDG_RUNTIME_DIR/soos-intruder-alarm.json"
+printf '{"v":2,"flash":true,"since_unix_ms":%s,"refreshed_unix_ms":%s,"until_unix_ms":%s}' "$now" "$now" "$((now+35000))" > "$XDG_RUNTIME_DIR/soos-intruder-alarm.json"
 ```
 
-The vignette flashes for 35 s, then stops by itself; the password field keeps working meanwhile.
+The vignette flashes for 35 s (no writer refreshes a hand-written file), then stops by itself; the
+password field keeps working meanwhile.
 With `SOOS_REDUCE_MOTION=1` it pulses once per second instead.
 
 **Other lockers** (hyprlock, swaylock-plugin, GNOME): no vignette yet (follow-ups of GitHub #743).
 
 ### 12.4 Limits
 
-- **Start and end delay.** The signal is written within about 1 s of the alarm start. After an end
-  the engine learns on its next tick (the 30 s timeout, `POST /api/ring/stop`), the vignette may
-  outlast the sound by up to about 1 s, plus up to 1 s more when the file watch was lost (the
-  1 s re-read). A find-my-PC ring started in that second can coincide with the last flashes; a find
-  ring never starts the vignette.
-- **Stale file.** A crashed or killed `soos-remote`, or a power loss, never leaves a vignette for
-  more than 35 s; the next start of `soos-remote` with the intruder alarm configured clears the file
-  at once. Without the intruder alarm configured, only the 35 s expiry applies.
-- **Suspend.** The sound's deadline excludes suspend, the signal's expiry is wall time: after a
-  resume the vignette may already have expired while the sound plays its remaining seconds.
+- **Start and end delay.** The signal is written within about 1 s of the fire. After a disarm, an
+  unlock or the kill switch the engine clears it on its next tick (about 1 s), plus up to 1 s more
+  when the file watch was lost (the 1 s re-read). A find-my-PC ring never starts the vignette; one
+  started while an earlier alarm still flashes leaves the flash on.
+- **Stale file.** A crashed, killed or frozen `soos-remote`, or a power loss, never leaves a vignette
+  for more than 35 s after the last heartbeat; the next start of `soos-remote` with the intruder
+  alarm configured clears the file at once.
+- **Suspend.** Nothing is written while suspended. After a resume the reader may be past
+  `refreshed + 35 s` until the next heartbeat (at most one engine tick), so the vignette pauses
+  briefly, then resumes while the alarm still flashes.
+- **A stuck lock hint (GitHub #706).** When logind does not report an unlock, the flash lasts until a
+  disarm. The lock-screen vignette is not visible once the locker is gone; disarm from `soos-gui` or
+  the phone.
 - **Same-uid writers.** `$XDG_RUNTIME_DIR` is private (0700), so only your uid (or root) can write the
-  file. A program running as you can fake it (a nuisance flash, at most 35 s per write, never an
-  input block) or delete it (no vignette; the sound is unaffected).
+  file. A program running as you can fake it (a nuisance flash, at most 35 s after each forged
+  `refreshed_unix_ms`, never an input block) or delete it (no vignette; the sound is unaffected).
 - **A write failure** never changes the alarm: the sound, the push and the status go on, and
   `soos-remote` writes one rate-gated audit line `intruder alarm light failed`.
