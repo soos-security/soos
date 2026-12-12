@@ -22,8 +22,9 @@
 > constants are defined in `crates/web-crypto/src/lib.rs`, the HTTP head, body and camera-stream
 > framing constants in `crates/companion-http/src/lib.rs`, the battery reader constants in
 > `crates/power-supply/src/lib.rs`, the journal parsing and alert history bounds in
-> `crates/password-alerts/src/lib.rs` and the push store and scheduler bounds in
-> `crates/push-core/src/lib.rs`, all re-exported, GitHub #671),
+> `crates/password-alerts/src/lib.rs` (with the lock-screen bounds), and the push store and
+> scheduler bounds and the offline history bounds in `crates/push-core/src/lib.rs`, all
+> re-exported, GitHub #671),
 > `crates/web-crypto/src` (WebAuthn verification, Web Push encryption, CSPRNG seam), `crates/preview-jpeg/src`
 > (the JPEG path of the live camera view, its constants and `CameraWidth`, re-exported),
 > `crates/companion-http/src/http.rs` (HTTP/1.1 parsing and response encoding),
@@ -31,12 +32,15 @@
 > owner-checked state-file primitives of every store file and the `UnixClock`/`BoxFuture`
 > aliases, re-exported at their former paths), `crates/password-alerts/src` (the journal
 > parser and classifier, the correlator, the alert history and the acknowledgement file of
-> section 2c, re-exported at their former paths; the `journalctl` adapter and the alerts
-> runtime stay in `crates/remote/src/journal.rs` and `alerts.rs`), `crates/push-core/src` (the
+> section 2c, the push trigger rule and the lock-screen resolution, re-exported at their former
+> paths; the `journalctl` adapter and the alerts runtime stay in `crates/remote/src/journal.rs`
+> and `alerts.rs`), `crates/push-core/src` (the
 > push subscription store, the coalescing scheduler, the notification payloads and notices, the
-> transport seam and the view types of section 2d, and the back-online notice vocabulary of
-> section 2j, re-exported at their former paths; the sender socket client, the push runtime and
-> the dispatcher stay in `crates/remote/src/push.rs`), `crates/remote/src/config.rs`
+> transport seam and the view types of section 2d, and the back-online notice vocabulary, the
+> reading classifier, the tracker, the network store and the view types of section 2j,
+> re-exported at their former paths; the sender socket client, the push runtime and the
+> dispatcher stay in `crates/remote/src/push.rs`, the bus reads and the offline runtime in
+> `crates/remote/src/offline.rs`), `crates/remote/src/config.rs`
 > (configuration keys), `crates/remote/src/server.rs` (request handling). If this document and
 > the code disagree, report the drift: the invariant `remote_companion_contract` pins the parts
 > of this page the acceptance criteria rely on (matrix rows RMC1–RMC44, walkthroughs 185, 186

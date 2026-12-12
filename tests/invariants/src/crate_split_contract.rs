@@ -338,7 +338,7 @@ const POWER_SUPPLY_CONSTANTS: [&str; 8] = [
 /// The moved constants of PR 9, each defined once in `crates/password-alerts/src/lib.rs`: the
 /// journal parsing bounds and the correlation and alert history bounds the moved code reads
 /// (ADR 2026-12-12 "Extraction of `soos-password-alerts` From `soos-remote`").
-const PASSWORD_ALERTS_CONSTANTS: [&str; 17] = [
+const PASSWORD_ALERTS_CONSTANTS: [&str; 20] = [
     "MAX_JOURNAL_LINE_BYTES",
     "MAX_MESSAGE_BYTES",
     "MAX_FIELD_BYTES",
@@ -356,17 +356,28 @@ const PASSWORD_ALERTS_CONSTANTS: [&str; 17] = [
     "MAX_ALERTS_ACK_FILE_BYTES",
     "ALERTS_EPOCH_HEX_LEN",
     "PUSH_MAX_ATTEMPT_AGE_MS",
+    // The lock-screen resolution bounds (ADR 2026-12-12 "Offline History and Lock-Screen
+    // Resolution Join the Tokio-Free Crates").
+    "MAX_LOCK_SCREEN_PROGRAMS",
+    "MAX_CANONICAL_HISTORY",
+    "MAX_TRUSTED_LOCK_SCREEN_EXES",
 ];
 
 /// The moved constants of the push extraction, each defined once in
 /// `crates/push-core/src/lib.rs`: the store and scheduler bounds the moved code reads (ADR
 /// 2026-12-12 "Extraction of `soos-push-core` From `soos-remote`").
-const PUSH_CORE_CONSTANTS: [&str; 5] = [
+const PUSH_CORE_CONSTANTS: [&str; 9] = [
     "MAX_PUSH_SUBSCRIPTIONS",
     "MAX_PUSH_STORE_BYTES",
     "PUSH_COALESCE_MS",
     "PUSH_MIN_INTERVAL_MS",
     "PUSH_MAX_PER_HOUR",
+    // The offline history bounds (ADR 2026-12-12 "Offline History and Lock-Screen Resolution
+    // Join the Tokio-Free Crates").
+    "MAX_NETWORK_STORE_BYTES",
+    "MAX_OFFLINE_INTERVALS",
+    "OFFLINE_MIN_INTERVAL_MS",
+    "OFFLINE_UNMONITORED_RELEASE_TICKS",
 ];
 
 /// Dependency keys of a manifest table (`name = …`, `name.workspace = true`).
@@ -1607,8 +1618,11 @@ const PASSWORD_ALERTS_JOURNAL_API: [&str; 30] = [
     "scoped_follow_args",
 ];
 
-/// See [`PASSWORD_ALERTS_JOURNAL_API`]: the moved items of `alerts.rs`.
-const PASSWORD_ALERTS_HISTORY_API: [&str; 16] = [
+/// See [`PASSWORD_ALERTS_JOURNAL_API`]: the moved items of `alerts.rs`, plus the Web Push
+/// trigger rule and the lock-screen resolution that joined them (ADR 2026-12-12 "Offline History
+/// and Lock-Screen Resolution Join the Tokio-Free Crates"; `reresolve_with_coverage` was private
+/// to the companion's `alerts.rs` and is now the follower's entry point).
+const PASSWORD_ALERTS_HISTORY_API: [&str; 23] = [
     "AckFileError",
     "AlertBook",
     "AlertRecord",
@@ -1625,6 +1639,13 @@ const PASSWORD_ALERTS_HISTORY_API: [&str; 16] = [
     "UnavailableReason",
     "read_ack_file",
     "write_ack_file",
+    "is_live",
+    "is_pushable",
+    "LockScreenHistory",
+    "resolve_lock_screen_programs",
+    "reresolve_lock_screen_programs",
+    "reresolve_with_coverage",
+    "lock_screen_coverage",
 ];
 
 /// The names made `pub` by the top-level items of a source file (lines starting with `pub `
@@ -1693,9 +1714,13 @@ fn test_spl14_password_alerts_owns_the_journal_parser_and_alert_history() {
             .filter(|token| !token.is_empty())
             .collect();
         for name in api {
-            // `probe_line_is_root` is new API used privately by the adapter; `BoxFuture` keeps
+            // `probe_line_is_root` is new API used privately by the adapter, and
+            // `reresolve_with_coverage` by the follower (both were private); `BoxFuture` keeps
             // its own re-export from `soos-companion-state` (SPL13).
-            if *name == "probe_line_is_root" || *name == "BoxFuture" {
+            if *name == "probe_line_is_root"
+                || *name == "reresolve_with_coverage"
+                || *name == "BoxFuture"
+            {
                 continue;
             }
             assert!(
@@ -1748,6 +1773,14 @@ fn test_spl14_password_alerts_owns_the_journal_parser_and_alert_history() {
             "struct AlertSettings",
             "fn read_ack_file(",
             "fn write_ack_file(",
+            "fn is_live(at_us",
+            "fn is_pushable(",
+            "fn canonical_program(",
+            "fn resolve_lock_screen_programs(",
+            "fn reresolve_lock_screen_programs(",
+            "fn reresolve_with_coverage(",
+            "fn lock_screen_coverage(",
+            "struct LockScreenHistory",
         ] {
             assert!(
                 !code.contains(definition),
@@ -1884,12 +1917,31 @@ const PUSH_CORE_PUSH_API: [&str; 35] = [
     "utc_minute_label",
 ];
 
-/// See [`PUSH_CORE_PUSH_API`]: the back-online notice part of `crates/remote/src/offline.rs`.
-const PUSH_CORE_OFFLINE_API: [&str; 4] = [
+/// See [`PUSH_CORE_PUSH_API`]: the back-online notice part of `crates/remote/src/offline.rs`,
+/// plus the reading classifier, the run marker, the tracker, the store and the view types that
+/// joined it (ADR 2026-12-12 "Offline History and Lock-Screen Resolution Join the Tokio-Free
+/// Crates").
+const PUSH_CORE_OFFLINE_API: [&str; 20] = [
     "OfflineInterval",
     "OfflineNotice",
     "OfflineReason",
     "duration_label",
+    "ClockSample",
+    "NmReading",
+    "NetworkObservation",
+    "classify",
+    "nm_reads_allowed",
+    "RunMarker",
+    "previous_run_interval",
+    "TickOutcome",
+    "OfflineTracker",
+    "NetworkStoreFile",
+    "NetworkStoreError",
+    "NetworkStore",
+    "OfflineState",
+    "OfflineUnavailableReason",
+    "NetworkMonitor",
+    "OfflineView",
 ];
 
 #[test]
@@ -1983,6 +2035,23 @@ fn test_spl20_push_core_owns_the_tokio_free_push_domain() {
             "struct OfflineInterval",
             "struct OfflineNotice",
             "fn duration_label(",
+            "struct ClockSample",
+            "struct NmReading",
+            "enum NetworkObservation",
+            "fn classify(",
+            "fn nm_reads_allowed(",
+            "enum RunMarker",
+            "fn previous_run_interval(",
+            "struct TickOutcome",
+            "struct OfflineTracker",
+            "struct NetworkStoreFile",
+            "enum NetworkStoreError",
+            "struct NetworkStore ",
+            "struct NetworkStore{",
+            "enum OfflineState",
+            "enum OfflineUnavailableReason",
+            "enum NetworkMonitor",
+            "struct OfflineView",
         ] {
             assert!(
                 !code.contains(definition),

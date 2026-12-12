@@ -314,7 +314,7 @@ soos/
 │   ├── power-supply/             # soos-power-supply bounded read-only power-supply class reader of the soos-remote battery level (ADR 2026-12-12, GitHub #671)
 │   ├── companion-state/          # soos-companion-state owner-checked state files of soos-remote: bounded reads, atomic writes under a lock (ADR 2026-12-12, GitHub #671)
 │   ├── password-alerts/          # soos-password-alerts failed-password alerts of soos-remote: journal parser and classifier, correlation, bounded history, acknowledgement file (ADR 2026-12-12, GitHub #671)
-│   ├── push-core/                # soos-push-core Tokio-free Web Push domain of soos-remote: subscription store, coalescing scheduler, payloads and notices, transport seam, view types (ADR 2026-12-12, GitHub #671)
+│   ├── push-core/                # soos-push-core Tokio-free Web Push domain of soos-remote: subscription store, coalescing scheduler, payloads and notices, transport seam, view types, offline history (ADR 2026-12-12, GitHub #671)
 │   ├── ring/                     # soos-ring find-my-PC ring: alarm tone, audio-sink supervisor, restore guarantee (§13, ADR 2026-12-03)
 │   ├── intruder/                 # soos-intruder intruder alarm: pure machine, armed-state file codec, strobe timing (§13, ADR 2026-12-10)
 │   ├── proximity/                # soos-proximity BLE proximity token logic, std only, no consumer yet (ADR 2026-12-12 "BLE Proximity Token Foundation")
