@@ -1,4 +1,4 @@
-# Walkthrough 411 — Ring tone P1: a "pi, biiiiu" call replaces the PASS-style tone
+# Walkthrough 412 — Ring tone P1: a "pi, biiiiu" call replaces the PASS-style tone
 
 - **Date**: 2026-12-12
 - **Issue**: GitHub #743 (follows #737) — **Branch**: `feat/ring-tone-p1`
@@ -6,7 +6,7 @@
   "Find-My-PC Ring in `soos-remote` Through the New `soos-ring` Crate"
 - **Spec**: `AI/architect_spec_ring_tone_p1.md` (supersedes `AI/architect_spec_ring_pass_tone.md`)
 - **Matrix criteria**: RNG6, RNG-F1
-- **Number**: 409 and 410 were claimed by parallel branches, so this walkthrough is 411.
+- **Number**: 409, 410 and 411 were claimed by parallel branches (411: lights part 3b), so this walkthrough is 412.
 
 ## 1. Context
 
