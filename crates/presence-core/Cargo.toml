@@ -1,6 +1,6 @@
 [package]
 name = "soos-presence-core"
-description = "Tokio-free presence state of the soos root daemon: configuration, lock tracker, account guard, kill switch, display gate and lost-mode latch (GitHub #671)"
+description = "Tokio-free presence state of the soos root daemon: configuration, lock tracker, account guard and display gate (GitHub #671)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

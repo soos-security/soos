@@ -2,7 +2,7 @@
 
 - **Date**: 2026-12-12
 - **Issue**: GitHub #671 (split part), PR 10 of the sequence in spec section 6 — **Branch**:
-  `chore/extract-presence-core-slice`
+  `chore/extract-presence-core`
 - **Spec**: `AI/architect_spec_split_remote_daemon.md` sections 4–6 (rules 1–10, acceptance A1–A10)
 - **ADRs**: 2026-12-10 "Split of `soos-daemon`: Admission Crate and Test-Binary Consolidation" (owner answers Q4, Q7)
   and 2026-12-12 "Extraction of `soos-presence-core` From `soos-daemon`" (the decisions of this PR)
