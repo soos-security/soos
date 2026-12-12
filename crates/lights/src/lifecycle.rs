@@ -14,8 +14,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use soos_intruder::alarm_signal::read_alarm_signal;
 
 use crate::driver::{
-    choose_plan, effective_pattern, plan_after_custom_mode, plan_auto_saves, run_driver, Clock,
-    DriverSpec, Pattern, Plan,
+    choose_plan, effective_pattern, plan_after_custom_mode, plan_auto_saves, run_driver_checked,
+    Clock, DriverSpec, Pattern, Plan,
 };
 use crate::overrides::{resolve_overrides, Overrides, WARN_OVERRIDE_AMBIGUOUS};
 use crate::record::{
@@ -545,6 +545,8 @@ impl Activation {
 /// A device found at activation.
 struct Found {
     index: u32,
+    /// The full identity hash of the device as read (each driver re-checks it).
+    identity: String,
     plan: Plan,
     override_pattern: Option<Pattern>,
 }
@@ -624,6 +626,7 @@ pub(crate) fn activate_scoped(
                 };
                 found.push(Found {
                     index,
+                    identity: identity_hash(&c),
                     plan,
                     override_pattern,
                 });
@@ -716,12 +719,12 @@ pub(crate) fn activate_scoped(
             reduced: options.reduce_motion,
             origin_ms,
         };
-        let (clock, stop) = (Arc::clone(clock), Arc::clone(&stop));
+        let (clock, stop, identity) = (Arc::clone(clock), Arc::clone(&stop), f.identity);
         let spawned = thread::Builder::new()
             .name(format!("lights-driver-{}", f.index))
             .spawn(move || {
                 let _ = catch_unwind(AssertUnwindSafe(|| {
-                    run_driver(&spec, clock.as_ref(), &stop)
+                    run_driver_checked(&spec, Some(&identity), clock.as_ref(), &stop)
                 }));
             });
         if let (Ok(handle), Some(item)) = (spawned, items.get_mut(k)) {

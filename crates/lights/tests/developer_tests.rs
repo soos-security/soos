@@ -329,3 +329,170 @@ fn test_ita42_second_instance_exits_78() {
     let _ = first.wait();
     assert!(fs::symlink_metadata(runtime.path().join("soos-lights.lock")).is_ok());
 }
+
+// ---------------------------------------------------------------------------------------
+// Candid review follow-ups (additive)
+// ---------------------------------------------------------------------------------------
+
+/// A minimal raw SDK server: answers the protocol version (5), the count and the controller
+/// data of `devices`; the first controller-data reply for device 0 is `first_bad` (a header
+/// without the magic, or one declaring more than 1 MiB). Returns the port and the accepted
+/// connection count.
+fn raw_server(
+    devices: Vec<Controller>,
+    first_bad: Vec<u8>,
+) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let conns = Arc::new(AtomicUsize::new(0));
+    let bad_pending = Arc::new(AtomicBool::new(true));
+    let devices = Arc::new(devices);
+    let first_bad = Arc::new(first_bad);
+    let counter = Arc::clone(&conns);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { return };
+            counter.fetch_add(1, Ordering::SeqCst);
+            let (devices, bad_pending, first_bad) = (
+                Arc::clone(&devices),
+                Arc::clone(&bad_pending),
+                Arc::clone(&first_bad),
+            );
+            thread::spawn(move || loop {
+                let mut head = [0u8; 16];
+                if s.read_exact(&mut head).is_err() {
+                    return;
+                }
+                let word = |i: usize| u32::from_le_bytes(head[i..i + 4].try_into().unwrap());
+                let (device, id, size) = (word(4), word(8), word(12));
+                let mut data = vec![0u8; size as usize];
+                if s.read_exact(&mut data).is_err() {
+                    return;
+                }
+                let reply = match id {
+                    40 => blob::packet(0, 40, &5u32.to_le_bytes()),
+                    0 => blob::packet(0, 0, &(devices.len() as u32).to_le_bytes()),
+                    1 if device == 0 && bad_pending.swap(false, Ordering::SeqCst) => {
+                        first_bad.to_vec()
+                    }
+                    1 => match devices.get(device as usize) {
+                        Some(c) => blob::packet(device, 1, &blob::controller(c, 4)),
+                        None => continue,
+                    },
+                    _ => continue,
+                };
+                if s.write_all(&reply).is_err() {
+                    return;
+                }
+            });
+        }
+    });
+    (port, conns)
+}
+
+fn raw_options(port: u16, dir: &tempfile::TempDir) -> soos_lights::Options {
+    soos_lights::Options {
+        endpoint: Endpoint { port, ipv6: false },
+        expected_server_uid: common::uid(),
+        reduce_motion: false,
+        runtime_dir: dir.path().to_path_buf(),
+        uid: common::uid(),
+        overrides: soos_lights::overrides::Overrides::default(),
+    }
+}
+
+/// Candid review finding 2 (C5, C6): a reply header without the magic, or declaring more than
+/// 1 MiB, desynchronizes the stream: the connection is marked broken and the activation's one
+/// reconnect reads every device.
+#[test]
+fn test_ita37_bad_header_breaks_the_connection_and_the_listing_reconnects() {
+    let mut bad_magic = blob::packet(0, 1, &[0u8; 8]);
+    bad_magic[0] = b'X';
+    let oversize = blob::header(0, 1, 1024 * 1024 + 1);
+    for first_bad in [bad_magic, oversize] {
+        let (port, _) = raw_server(vec![fixtures::wooting()], first_bad.clone());
+        let mut c = Connection::connect(&Endpoint { port, ipv6: false }).unwrap();
+        assert_eq!(c.negotiate(), Ok(4));
+        assert!(matches!(c.controller(0, 4), Err(SdkError::Codec(_))));
+        assert!(
+            c.is_broken(),
+            "a header refusal leaves the stream desynchronized"
+        );
+
+        let (port, conns) = raw_server(vec![fixtures::wooting(), fixtures::g502()], first_bad);
+        let dir = runtime_dir();
+        let a = activate(
+            &raw_options(port, &dir),
+            clock(),
+            Arc::new(RecLog::default()) as Arc<dyn Log>,
+        )
+        .unwrap();
+        assert_eq!(a.device_count(), 2, "both devices read after the reconnect");
+        assert!(conns.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+        let report = a.deactivate();
+        assert_eq!(report.failed, 0);
+    }
+}
+
+/// Candid review finding 3: two identical current devices (same full identity) never match a
+/// record entry; one entry is never restored onto two devices.
+#[test]
+fn test_ita40_identical_devices_never_match_one_entry_twice() {
+    use soos_lights::record::match_record;
+    let rec = vec![snapshot(&fixtures::wooting(), 4).unwrap()];
+    let current = vec![(0u32, fixtures::wooting()), (1u32, fixtures::wooting())];
+    assert!(match_record(&rec, &current).is_empty());
+    assert_eq!(match_record(&rec, &current[..1]), [(0, 0)]);
+}
+
+/// Candid review finding 4: a driver re-reads its device before the first change; a stale
+/// index (another device, or a mode index at or above the mode count) or another identity
+/// drops it without any change packet.
+#[test]
+fn test_ita38_driver_never_writes_to_a_stale_index() {
+    use soos_lights::driver::{
+        choose_plan, run_driver, run_driver_checked, DriverOutcome, DriverSpec,
+    };
+    use soos_lights::record::identity_hash;
+    use std::sync::atomic::AtomicBool;
+    // The plan of the Legion (Direct is mode 5) against a Wooting (one mode) at index 0.
+    let server = FakeServer::start(vec![fixtures::wooting()]);
+    let spec = DriverSpec {
+        endpoint: server.endpoint(),
+        device_index: 0,
+        protocol: 4,
+        plan: choose_plan(&fixtures::legion(4)),
+        pattern: soos_lights::Pattern::Strobe,
+        reduced: false,
+        origin_ms: 0,
+    };
+    let stop = AtomicBool::new(false);
+    let started = Instant::now();
+    assert_eq!(
+        run_driver(&spec, &SystemClock::new(), &stop),
+        DriverOutcome::Dropped
+    );
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(server.packets().iter().all(|p| !is_change(p.id)));
+
+    // The right plan but another identity (a re-plugged twin at the same index).
+    let server = FakeServer::start(vec![fixtures::wooting()]);
+    let spec = DriverSpec {
+        endpoint: server.endpoint(),
+        plan: choose_plan(&fixtures::wooting()),
+        ..spec
+    };
+    let mut twin = fixtures::wooting();
+    twin.location = b"HID: /dev/hidraw40".to_vec();
+    assert_eq!(
+        run_driver_checked(
+            &spec,
+            Some(&identity_hash(&twin)),
+            &SystemClock::new(),
+            &stop
+        ),
+        DriverOutcome::Dropped
+    );
+    assert!(server.packets().iter().all(|p| !is_change(p.id)));
+}

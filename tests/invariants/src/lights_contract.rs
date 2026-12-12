@@ -411,3 +411,27 @@ fn test_lights_setup_never_enables_the_unit() {
         );
     }
 }
+
+/// ITA42 (§3.1; candid review finding 1, additive): the RPM lists the binary and the user unit
+/// in its `%files` section, not inside `%install`.
+#[test]
+fn test_lights_rpm_files_section_lists_binary_and_unit() {
+    let spec = read("packaging/rpm/soos.spec");
+    let section = |name: &str, next: &str| -> String {
+        let start = spec.find(name).unwrap_or_else(|| panic!("{name} section"));
+        let rest = &spec[start..];
+        rest.find(next).map_or(rest, |end| &rest[..end]).to_owned()
+    };
+    let install = section("\n%install\n", "\n%pre\n");
+    let files = section("\n%files\n", "\n%changelog");
+    for entry in [
+        "%{_bindir}/soos-lights\n",
+        "%{_userunitdir}/soos-lights.service\n",
+    ] {
+        assert!(files.contains(entry), "%files lists {entry}");
+        assert!(
+            !install.lines().any(|l| format!("{l}\n") == entry),
+            "{entry} must not sit in %install"
+        );
+    }
+}

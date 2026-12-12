@@ -109,6 +109,8 @@ pub struct Connection {
     limit: Option<Instant>,
     /// Set after any transport or framing error: the stream is desynchronized.
     broken: bool,
+    /// A `DEVICE_LIST_UPDATED` was skipped since the last [`Connection::take_list_updated`].
+    list_updated: bool,
 }
 
 fn ms(v: u64) -> Duration {
@@ -172,6 +174,7 @@ impl Connection {
             stream,
             limit,
             broken: false,
+            list_updated: false,
         })
     }
 
@@ -179,6 +182,12 @@ impl Connection {
     #[must_use]
     pub fn is_broken(&self) -> bool {
         self.broken
+    }
+
+    /// Whether a `DEVICE_LIST_UPDATED` was skipped while waiting for a reply since the last
+    /// call (device indices may have shifted); clears the flag.
+    pub fn take_list_updated(&mut self) -> bool {
+        std::mem::take(&mut self.list_updated)
     }
 
     /// Records a desynchronizing error.
@@ -273,9 +282,15 @@ impl Connection {
         loop {
             let (header, body) = match self.read_packet(deadline) {
                 Ok(p) => p,
-                Err(e) => return self.fail(e),
+                Err(e) => {
+                    // Nothing after a header refusal, a short read or the deadline can be
+                    // trusted: the stream is desynchronized whatever the error (C5).
+                    self.broken = true;
+                    return Err(e);
+                }
             };
             if header.packet_id == PKT_DEVICE_LIST_UPDATED {
+                self.list_updated = true;
                 skipped = skipped.saturating_add(1);
                 if skipped > MAX_SKIPPED_PACKETS {
                     return self.fail(SdkError::TooManyUnsolicited);

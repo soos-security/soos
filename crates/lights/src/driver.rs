@@ -337,13 +337,43 @@ struct Session {
     mode_sent: bool,
 }
 
+/// Whether the device read at the spec's index is still the planned one: the full identity
+/// when known, the plan's mode index below the mode count with the same mode name, and the
+/// same LED count for a per-LED plan.
+fn still_the_planned_device(spec: &DriverSpec, identity: Option<&str>, c: &Controller) -> bool {
+    if identity.is_some_and(|id| crate::record::identity_hash(c) != id) {
+        return false;
+    }
+    match &spec.plan {
+        Plan::PerLed {
+            mode_index,
+            mode,
+            led_count,
+        } => {
+            c.modes
+                .get(*mode_index)
+                .is_some_and(|m| m.name == mode.name)
+                && c.leds.len() == *led_count
+        }
+        Plan::ModeColor { mode_index, mode } => c
+            .modes
+            .get(*mode_index)
+            .is_some_and(|m| m.name == mode.name),
+        Plan::CustomMode | Plan::Skip => false,
+    }
+}
+
 fn stopped(stop: &AtomicBool) -> bool {
     stop.load(Ordering::SeqCst)
 }
 
 impl Session {
     /// Connects and negotiates; a version other than the activation's is a failure (C12).
-    fn open(spec: &DriverSpec, stop: &AtomicBool) -> Result<Self, SessionError> {
+    fn open(
+        spec: &DriverSpec,
+        identity: Option<&str>,
+        stop: &AtomicBool,
+    ) -> Result<Self, SessionError> {
         let mut conn = Connection::connect(&spec.endpoint)?;
         if stopped(stop) {
             return Err(SessionError::Stopped);
@@ -354,6 +384,21 @@ impl Session {
         }
         if version != spec.protocol {
             return Err(SessionError::Server);
+        }
+        // Re-read the device before the first change on this connection: the index must
+        // still name the planned device (identity, mode index in range, same mode name, same
+        // LED count), so a stale index never reaches the server's mode table. A list update
+        // seen during the negotiation or the re-read triggers one more re-read.
+        conn.take_list_updated();
+        let mut current = conn.controller(spec.device_index, spec.protocol)?;
+        if conn.take_list_updated() {
+            current = conn.controller(spec.device_index, spec.protocol)?;
+            if conn.take_list_updated() {
+                return Err(SessionError::ListUpdated);
+            }
+        }
+        if !still_the_planned_device(spec, identity, &current) {
+            return Err(SessionError::ListUpdated);
         }
         Ok(Self {
             conn,
@@ -443,6 +488,18 @@ fn mode_color_frame(mode: &Mode, color: u32) -> Mode {
 /// may now name another device (the restore re-identifies it).
 #[must_use]
 pub fn run_driver(spec: &DriverSpec, clock: &dyn Clock, stop: &AtomicBool) -> DriverOutcome {
+    run_driver_checked(spec, None, clock, stop)
+}
+
+/// [`run_driver`] that also requires the device at the index to carry the full identity hash
+/// `identity` before each connection's first change (the activation passes it).
+#[must_use]
+pub fn run_driver_checked(
+    spec: &DriverSpec,
+    identity: Option<&str>,
+    clock: &dyn Clock,
+    stop: &AtomicBool,
+) -> DriverOutcome {
     let table = pattern_steps(spec.pattern, spec.reduced);
     let mut retry_left = true;
     let mut session: Option<Session> = None;
@@ -454,6 +511,7 @@ pub fn run_driver(spec: &DriverSpec, clock: &dyn Clock, stop: &AtomicBool) -> Dr
         }
         let result = drive_once(
             spec,
+            identity,
             clock,
             stop,
             table,
@@ -478,8 +536,13 @@ pub fn run_driver(spec: &DriverSpec, clock: &dyn Clock, stop: &AtomicBool) -> Dr
 
 /// One turn of the driver loop: (re)connect if needed, send and confirm the current step's
 /// frame once, then sleep to the end of the step.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The loop state of one driver, kept as plain locals of run_driver_checked"
+)]
 fn drive_once(
     spec: &DriverSpec,
+    identity: Option<&str>,
     clock: &dyn Clock,
     stop: &AtomicBool,
     table: &[(bool, u64)],
@@ -489,7 +552,7 @@ fn drive_once(
 ) -> Result<(), SessionError> {
     let s = match session {
         Some(s) => s,
-        None => session.insert(Session::open(spec, stop)?),
+        None => session.insert(Session::open(spec, identity, stop)?),
     };
     if table.is_empty() {
         // Steady: one red frame, then nothing until the end.

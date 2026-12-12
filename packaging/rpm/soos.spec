@@ -59,8 +59,6 @@ install -m 0755 target/release/soos-gui %{buildroot}%{_bindir}/soos-gui
 # widget variant (ADR 2026-10-18).
 install -m 0755 target/release/soos-lockstatus %{buildroot}%{_bindir}/soos-lockstatus
 install -m 0755 target/release/soos-lock-widget %{buildroot}%{_bindir}/soos-lock-widget
-%{_bindir}/soos-lights
-%{_userunitdir}/soos-lights.service
 install -d -m 0755 %{buildroot}%{_datadir}/gnome-shell/extensions/soos-lockscreen@soos
 for f in metadata.json extension.js stylesheet.css; do
     install -m 0644 packaging/gnome-shell/soos-lockscreen@soos/${f} \
@@ -328,6 +326,8 @@ fi
 %{_bindir}/soos-gui
 %{_bindir}/soos-lockstatus
 %{_bindir}/soos-lock-widget
+%{_bindir}/soos-lights
+%{_userunitdir}/soos-lights.service
 %{_datadir}/gnome-shell/extensions/soos-lockscreen@soos
 %dir %{_datadir}/soos
 %dir %{_datadir}/soos/lockscreen

@@ -346,8 +346,9 @@ pub fn delete_record(dir: &Path) -> Result<(), RecordError> {
 }
 
 /// Matches record devices to current devices: `(record position, device index)` pairs. Full
-/// identity first; else `id_stable` only when unique among both the current devices and the
-/// record; an index is never an identity.
+/// identity first, only when unique among both the current devices and the record; else
+/// `id_stable` only when unique among both; an index is never an identity, and no current
+/// device is ever matched twice.
 #[must_use]
 pub fn match_record(record: &[RecordDevice], current: &[(u32, Controller)]) -> Vec<(usize, u32)> {
     let hashes: Vec<(u32, String, String)> = current
@@ -356,7 +357,11 @@ pub fn match_record(record: &[RecordDevice], current: &[(u32, Controller)]) -> V
         .collect();
     let mut out = Vec::new();
     for (pos, d) in record.iter().enumerate() {
-        if let Some((index, _, _)) = hashes.iter().find(|(_, id, _)| *id == d.id) {
+        // A full identity matches only when unique on both sides: two identical devices
+        // (same name, vendor, location and serial) are never restored from one entry.
+        let full_in_record = record.iter().filter(|r| r.id == d.id).count();
+        let mut full = hashes.iter().filter(|(_, id, _)| *id == d.id);
+        if let (1, Some((index, _, _)), None) = (full_in_record, full.next(), full.next()) {
             out.push((pos, *index));
             continue;
         }
