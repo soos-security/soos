@@ -1,0 +1,76 @@
+# Walkthrough 388: CI Wall Time, Part 3: `cargo nextest run` for the CI Test Phase
+
+## Context
+
+GitHub #789 measured the `test` job at 6.6–7.9 min on 2026-12-12. Most of it is the run phase:
+`cargo test` ran 453 test binaries one after another for ~4.5 min (`soos_invariants` alone 105 s,
+the `soos-remote` and `soos-daemon` `tests/it` binaries 31 s and 24 s). The runner has 4 vCPUs.
+
+Item (4) of ADR 2026-12-12 "CI Wall Time" (spec `AI/architect_spec_ci_wall_time.md`, section C4)
+was first deferred (owner Q2). The owner approved it on 2026-12-12. It amends item (4) of
+ADR 2026-12-02 "Release Profile: Thin LTO and Parallel Codegen" ("CI keeps `cargo test` as the
+reference command").
+
+## Change
+
+- `.github/workflows/ci.yml`, job `test`:
+  - The build step `cargo test --locked --workspace --all-targets --all-features --no-run` stays.
+    It is still the first build after the ONNX Runtime cache restore (AFC4), and nextest reuses
+    its binaries.
+  - A new step installs `cargo-nextest@0.9.151` through
+    `taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12`, the pin that
+    the `security` job already uses for cargo-deny. The action's manifest at that commit pins the
+    SHA-256 of the release archive, and the action checks it before installing.
+  - The run step `cargo test --locked --workspace --all-targets --all-features` becomes
+    `cargo nextest run --locked --workspace --all-targets --all-features`: the same selection, no
+    `--profile`, no filter, no retry.
+  - A new step runs the doctests with `cargo test --locked --workspace --all-features --doc`,
+    because nextest does not run them. The workspace has none today (every fenced block in a doc
+    comment is `text` or `toml`), so the step only keeps a future doctest running.
+  - The single-threaded latency step is unchanged, so BP4 still derives the serial group from it.
+  - The header line of the job list states the new runner.
+- `.config/nextest.toml`: only the header comment changes. CI now reads the file, and it must
+  never gain a retry or a default filter.
+- `AGENTS.md`, `Docs/DEVELOPMENT_WORKFLOW.md`, `Docs/CI_CD_AND_SECURITY.md`: CI runs the test
+  phase with nextest and the doctests with `cargo test --doc`; the local gate (`save.sh`) keeps
+  `cargo test`.
+- `AI/DECISIONS.md`: item (4) of "CI Wall Time" is Accepted, and item (4) of ADR 2026-12-02 points
+  at the amendment.
+
+## Contracts
+
+New, in `tests/invariants/src/ci_wall_time_contract.rs` (matrix CIW4):
+
+- `test_ciw4_ci_test_phase_runs_pinned_nextest_without_losing_a_test`: the pinned installer
+  with an exact `X.Y.Z` tool version and no unverified download in the job; the order ORT
+  restore, build step, install, nextest run, doctests, latency lines; the exact run line, once;
+  the serial `cargo test` run step gone; both latency lines unchanged; `test` still a
+  `CI Success` dependency; no `retries` or `default-filter` in `.config/nextest.toml`; the
+  header, the docs and both ADRs.
+- `test_ciw4_nextest_version_pin_is_exact`: the version check refuses `latest`, ranges and partial
+  versions.
+
+Red before the change: the first test failed on the missing installer step.
+
+No existing assertion changes. AFC4 still finds `run: cargo test` (the `--no-run` build step)
+after the ORT restore; BP4 still reads the two `--test-threads=1` lines; BP8 sees no `--profile`;
+CDF4 still sees `test:` right after the `clippy` job; CIW1, CIW-S1 and CIW-S2 hold (no new cache
+writer, no token); BL2 and BP6 keep their `AGENTS.md` and `Docs/DEVELOPMENT_WORKFLOW.md` needles.
+
+## Risks
+
+- **Process per test**: nextest runs every test in its own process, so a test that relies on
+  state shared with another test of the same binary would pass in CI but fail under `cargo test`.
+  The local gate keeps `cargo test`, so such a test fails locally, not silently. nextest has been
+  the developer loop since GitHub #669.
+- **More load**: binaries now run beside each other. A timing-sensitive suite that turns flaky
+  gets a serial-group override in `.config/nextest.toml`, never a weakened assertion and never a
+  retry.
+
+## Expected Effect and Acceptance
+
+- Run phase ~4.5 → ~2–2.5 min; `test` job ~6.8 → ~4.5–5 min. A pull request's `CI Success` is
+  then bounded by `package-deploy`.
+- Acceptance, on the first CI runs: the nextest summary count is at least the sum of `cargo test`
+  "passed + ignored" on the same commit, minus doctests (zero today); and the job time is read
+  from `gh run view <id> --json jobs`.

@@ -9,7 +9,9 @@
 #   1. lint            — fmt, shell syntax/shellcheck, candid review layers 1+2,
 #                        per-commit secret scan (no compilation)
 #   2. clippy          — cargo clippy -D warnings (all targets, all features)
-#   3. test            — cargo test (unit, integration, invariant suites)
+#   3. test            — cargo nextest run (unit, integration, invariant suites;
+#                        GitHub #789), cargo test --doc for the doctests, and
+#                        the single-threaded latency suites with cargo test
 #   4. security        — cargo-deny (advisories, licenses, sources, bans)
 #   5. pam-integration — Dockerized PAM matrix T1–T15 (after lint)
 #   6. authselect-profile — Fedora authselect profile activation and rollback
@@ -264,8 +266,21 @@ jobs:
       - name: Build test binaries
         run: cargo test --locked --workspace --all-targets --all-features --no-run
 
-      - name: cargo test
-        run: cargo test --locked --workspace --all-targets --all-features
+      # cargo-nextest runs every test of the same selection in its own process across all
+      # cores (GitHub #789, ADR 2026-12-12 "CI Wall Time" item (4)); it reuses the binaries built
+      # above. The action's manifest pins the SHA-256 of the release archive and the action
+      # verifies it. `.config/nextest.toml` keeps the wall-clock suites alone on the machine.
+      - name: Install cargo-nextest (pinned, checksum-verified)
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest@0.9.151
+
+      - name: Run the tests (cargo-nextest)
+        run: cargo nextest run --locked --workspace --all-targets --all-features
+
+      # nextest does not run doctests: they run here with the reference runner.
+      - name: Doctests
+        run: cargo test --locked --workspace --all-features --doc
 
       # Wall-clock latency benchmarks are gated behind SOOS_LATENCY_BENCH=1 so a loaded
       # developer machine never fails them; they run here single-threaded (GitHub #280).

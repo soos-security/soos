@@ -1,6 +1,8 @@
-# cargo-nextest configuration (GitHub #669). Developer loop only: CI keeps `cargo test` as the
-# reference command. nextest runs every test in its own process across all cores; doctests are
-# not run (use `cargo test --doc`), and `cargo test --all-targets` does not run them either.
+# cargo-nextest configuration (GitHub #669, #789). The developer loop and the CI test phase
+# (`cargo nextest run` in the `test` job of .github/workflows/ci.yml) both read it; the local
+# full gate (`save.sh`) keeps `cargo test`. nextest runs every test in its own process across
+# all cores; doctests are not run (CI runs `cargo test --doc`). Never configure a retry or a default
+# filter here: a flaky timing-sensitive suite gets a serial-group override (CIW4).
 
 [test-groups.serial]
 # The suites CI runs with `--test-threads=1` (.github/workflows/ci.yml): wall-clock latency

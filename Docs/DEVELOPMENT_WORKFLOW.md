@@ -188,7 +188,7 @@ For automated AI workflows or contributors desiring end-to-end automation:
 ```
 
 ### Execution Steps in the Autonomous Loop:
-1. **Local Quality Gates**: Executes `cargo fmt`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, `cargo test --locked --workspace --all-targets --all-features` (including architectural invariants), and `cargo deny --locked check` — the exact CI commands.
+1. **Local Quality Gates**: Executes `cargo fmt`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, `cargo test --locked --workspace --all-targets --all-features` (including architectural invariants), and `cargo deny --locked check` — the CI commands (CI runs the same test selection with `cargo nextest run`, plus `cargo test --doc`, GitHub #789).
 2. **Dual-Layer Candid Review**: `./scripts/candid_subagent.sh` runs the deterministic invariant audit (`scripts/candid_review.sh`: panic safety, `#![forbid(unsafe_code)]`, forbidden dependencies, shell syntax, output isolation, English policy) and verifies that `AI/candid_review_report.md` is `VERDICT: APPROVED` **and** bound to the current diff fingerprint (`--prepare` prints it for the reviewer). A stale or template report is rejected.
 3. **Git Guardrails**: pre-commit refuses `main` and scans staged changes for secrets; commit-msg validates Conventional Commits; pre-push refuses pushes to (and deletion of) `main`, scans every unpushed commit and re-verifies the review fingerprint.
 4. **Push & Pull Request**: Pushes the branch to GitHub and opens a Pull Request if not already created.
@@ -314,8 +314,10 @@ Rules that keep the machine responsive:
   stated once, in **Fast Build and Test Loop (MANDATORY)** of [`AGENTS.md`](../AGENTS.md): read
   it before any release build that will be installed.
 - `cargo nextest run` runs every test in its own process across all cores; `.config/nextest.toml`
-  keeps the suites CI runs single-threaded in a serial group. It does not run doctests, and CI
-  keeps `cargo test` as the reference command.
+  keeps the suites CI runs single-threaded in a serial group. It does not run doctests.
+  CI runs the test phase with `cargo nextest run` (`cargo nextest run --locked --workspace
+  --all-targets --all-features`, GitHub #789) and the doctests with `cargo test --doc`; the
+  local full gate (`save.sh`) keeps `cargo test`.
 - Measured on the owner's laptop (16 threads, 2026-12-02): a clean `cargo build --release --locked
   --workspace` took 2 min 55 s with `lto = true`, `codegen-units = 1` and 2 min 05 s with
   `lto = "thin"`, `codegen-units = 16` (ADR 2026-12-02 "Release Profile: Thin LTO and Parallel
