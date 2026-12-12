@@ -156,7 +156,16 @@ fn test_lka12_dependency_allow_lists() {
     let lockstatus = read("crates/lockstatus/Cargo.toml");
     assert_eq!(
         table_keys(&lockstatus, "dependencies"),
-        set(&["soos-protocol", "nix", "getrandom", "thiserror", "clap"])
+        // GitHub #743 part 4 (spec §4.2.1, migration M1): soos-lockstatus reads the intruder
+        // alarm signal through soos-intruder (one source of truth for `is_live` and `steps`).
+        set(&[
+            "soos-protocol",
+            "nix",
+            "getrandom",
+            "thiserror",
+            "clap",
+            "soos-intruder"
+        ])
     );
     assert_eq!(
         table_keys(&lockstatus, "dev-dependencies"),

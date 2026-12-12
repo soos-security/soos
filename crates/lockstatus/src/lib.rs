@@ -17,6 +17,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod alarm;
 pub mod args;
 pub mod client;
 pub mod format;
@@ -56,6 +57,10 @@ pub const MAX_JSON_LINE_BYTES: usize = 96;
 /// Upper bound of one `--watch --remote-view` JSON line, newline included (the three-key line
 /// plus `,"remote_view":false`; GitHub #763).
 pub const MAX_REMOTE_VIEW_JSON_LINE_BYTES: usize = 128;
+
+/// Upper bound of one `--watch --alarm` JSON line, newline included (the longest line, with
+/// `remote_view` and `alarm`, is 112 bytes; GitHub #743 part 4).
+pub const MAX_ALARM_JSON_LINE_BYTES: usize = 144;
 
 /// Real UID of this process: the only UID an unprivileged client may ask about.
 #[must_use]

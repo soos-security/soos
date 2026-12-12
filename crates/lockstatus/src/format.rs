@@ -143,3 +143,18 @@ pub fn once_output(
         format!("{scan}{REMOTE_VIEW_SEPARATOR}{remote}")
     }
 }
+
+/// One `--watch` line (no newline) for `options` (GitHub #743 part 4): the [`json`] keys, then
+/// `remote_view` when `options.remote_view`, then `alarm` when `options.alarm`; `alarm` is
+/// ignored unless `options.alarm`.
+///
+/// TDD Red phase: deliberately incomplete body.
+#[must_use]
+pub fn json_with_options(
+    view: &LockView,
+    options: crate::poll::WatchOptions,
+    alarm: bool,
+) -> String {
+    let _unused = (view, options, alarm);
+    String::new()
+}

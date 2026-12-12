@@ -4202,6 +4202,7 @@ dependencies = [
  "clap",
  "getrandom 0.4.3",
  "nix",
+ "soos-intruder",
  "soos-protocol",
  "tempfile",
  "thiserror 2.0.20",

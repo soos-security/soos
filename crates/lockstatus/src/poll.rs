@@ -175,3 +175,86 @@ pub fn watch_with_keys<W: Write>(
     }
     Ok(())
 }
+
+/// Key set and alarm option of `--watch` (GitHub #743 part 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WatchOptions {
+    /// Add the `remote_view` key (`--remote-view`).
+    pub remote_view: bool,
+    /// Add the `alarm` key (`--alarm`) and re-read the alarm signal every
+    /// [`crate::alarm::ALARM_WATCH_POLL_MS`].
+    pub alarm: bool,
+}
+
+/// Poll seam of the watch loop: one daemon poll, its view and the delay before the next one.
+pub trait ViewSource {
+    /// One daemon poll.
+    fn poll(&mut self) -> (LockView, Duration);
+}
+
+impl ViewSource for Poller {
+    fn poll(&mut self) -> (LockView, Duration) {
+        Poller::poll(self)
+    }
+}
+
+/// Clock seam of the watch loop (real: [`std::time::Instant`] and [`std::thread::sleep`]).
+pub trait WatchClock {
+    /// Milliseconds since the clock's origin.
+    fn now_ms(&self) -> u64;
+    /// Sleeps `duration`.
+    fn sleep(&mut self, duration: Duration);
+}
+
+/// The real clock of the watch loop.
+#[derive(Debug, Clone, Copy)]
+pub struct RealClock {
+    origin: std::time::Instant,
+}
+
+impl RealClock {
+    /// A clock whose origin is now.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            origin: std::time::Instant::now(),
+        }
+    }
+}
+
+impl Default for RealClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WatchClock for RealClock {
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.origin.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    fn sleep(&mut self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+}
+
+/// `--watch` with options: daemon polls at the source's delay, alarm reads (through `alarm`)
+/// every [`crate::alarm::ALARM_WATCH_POLL_MS`] when `options.alarm`, one line per change of the
+/// key tuple.
+///
+/// TDD Red phase: deliberately incomplete body.
+///
+/// # Errors
+///
+/// The first write error; `Ok(())` once `keep_running` returns false.
+pub fn watch_with_options<W: Write>(
+    source: &mut dyn ViewSource,
+    out: &mut W,
+    keep_running: &dyn Fn() -> bool,
+    options: WatchOptions,
+    alarm: &dyn Fn() -> bool,
+    clock: &mut dyn WatchClock,
+) -> std::io::Result<()> {
+    let _unused = (source, options, alarm, clock, keep_running);
+    out.flush()
+}

@@ -11,6 +11,8 @@ use std::path::Path;
 pub const MAX_PROC_LINES: usize = 4096;
 /// Longest accepted line.
 pub const MAX_PROC_LINE_BYTES: usize = 512;
+/// Most LISTEN entries on the port kept across both tables (GitHub #743 part 4, R-1).
+pub const MAX_PORT_LISTENERS: usize = 64;
 /// The default expected owner of the server (root).
 pub const DEFAULT_SERVER_UID: u32 = 0;
 
@@ -149,6 +151,23 @@ pub fn check_listeners(
         return Err(OwnerError::NoListener);
     }
     Ok(())
+}
+
+/// Streamed check over the two tables (GitHub #743 part 4, R-1): `tcp6` `None` is an empty
+/// table.
+///
+/// TDD Red phase: deliberately incomplete body.
+///
+/// # Errors
+/// Every [`OwnerError`].
+pub fn check_listeners_from<A: std::io::BufRead, B: std::io::BufRead>(
+    tcp: A,
+    tcp6: Option<B>,
+    port: u16,
+    expected_uid: u32,
+) -> Result<(), OwnerError> {
+    let _unused = (tcp, tcp6, port, expected_uid);
+    Err(OwnerError::Io)
 }
 
 /// The most bytes read from one table.
