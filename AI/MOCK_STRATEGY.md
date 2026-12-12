@@ -59,8 +59,9 @@ without a real lock screen and without reading `/etc` or `/run`
 - `MockEyeStateEstimator` (`soos-inference-ort`, GitHub #680) stands in for the pending eye-state
   model of the double-blink intent burst: a constant value (open, closed, or a non-finite score
   to prove the burst fails closed), a wall-time timeline of open and closed phases from its first
-  call (a double blink or a single blink keeps its shape whatever the frame rate), and an injected
-  failure. `CountingExtractor::other_identity` switches the embedding to another identity in the
+  call (a double blink or a single blink keeps its shape whatever the frame rate), the same
+  timeline on a manual clock moved only by `advance` (phase boundaries checked without real
+  sleeps, so a slow runner cannot flake them), and an injected failure. `CountingExtractor::other_identity` switches the embedding to another identity in the
   middle of a burst (`presence_intent_tests.rs`).
 The production `ZbusLogind` is exercised only on hardware (`tests/physical/`); its pure reply
 mapping `session_state_from_properties` is tested with hand-built `zbus::OwnedVariant` maps.
