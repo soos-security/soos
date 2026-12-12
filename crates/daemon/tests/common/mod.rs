@@ -120,8 +120,59 @@ pub fn capture_logs() -> (LogBuffer, tracing::subscriber::DefaultGuard) {
         .with_ansi(false)
         .with_max_level(tracing::Level::DEBUG)
         .finish();
-    let guard = tracing::subscriber::set_default(subscriber);
+    let guard = scoped_subscriber(subscriber);
     (buffer, guard)
+}
+
+/// Global sink of the consolidated `it` binary: interested in every callsite, records nothing.
+///
+/// `tracing` caches one interest per callsite for the whole process. Without a global
+/// subscriber, a callsite first reached on a thread that has no scoped subscriber can be cached
+/// as `Interest::never` while another test installs its scoped capture, and that capture then
+/// misses the event (flaky `test_rlc_remote_first_frame_logged_once_per_connection` on `main`).
+/// A global subscriber that is interested in everything keeps every cached interest at least
+/// `sometimes`, so each event is offered to the scoped subscriber of its own thread.
+struct InterestedSink;
+
+impl tracing::Subscriber for InterestedSink {
+    fn register_callsite(
+        &self,
+        _metadata: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        false
+    }
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+    fn event(&self, _event: &tracing::Event<'_>) {}
+    fn enter(&self, _span: &tracing::span::Id) {}
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+/// Installs `subscriber` as this thread's default, safely next to concurrent tests.
+///
+/// Every log-capturing test of the `it` binary goes through this helper instead of
+/// `tracing::subscriber::set_default`: it installs [`InterestedSink`] as the global default
+/// once, sets the scoped subscriber, then rebuilds the callsite interest cache so no interest
+/// computed before the scoped subscriber existed survives.
+pub fn scoped_subscriber<S>(subscriber: S) -> tracing::subscriber::DefaultGuard
+where
+    S: tracing::Subscriber + Send + Sync + 'static,
+{
+    static GLOBAL_SINK: std::sync::Once = std::sync::Once::new();
+    GLOBAL_SINK.call_once(|| {
+        // The `it` binary sets no other global subscriber; if one exists, it already keeps
+        // interests alive, so the error is ignored.
+        let _ = tracing::subscriber::set_global_default(InterestedSink);
+    });
+    let guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+    guard
 }
 
 // ---------------------------------------------------------------------------------------

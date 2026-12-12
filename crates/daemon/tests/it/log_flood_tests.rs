@@ -223,7 +223,7 @@ async fn test_dal16_well_framed_invalid_request_flood_gives_bounded_lines() {
         .with_ansi(false)
         .with_max_level(tracing::Level::INFO)
         .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let _guard = crate::common::scoped_subscriber(subscriber);
 
     let listener = UnixListener::bind(&sock_path).expect("bind");
     let server = {
