@@ -38,6 +38,13 @@ pub enum Cmd {
 
 use Cmd::{C, H, L, M, V, Z};
 
+/// Application id of `soos-gui` (reverse DNS of the `soos-security` GitHub organization, the
+/// hyphen written as an underscore as AppStream recommends). It is the Wayland app id and the
+/// X11 window class of the window, and the name of the desktop entry, AppStream metainfo and
+/// icon in `packaging/desktop/` (GitHub #361; ADR 2026-12-12 "Desktop Entry and AppStream
+/// Metadata for soos-gui").
+pub const APP_ID: &str = "io.github.soos_security.soos";
+
 /// View box of `text_logo.svg`.
 pub const WORDMARK_VIEWBOX: Vec2 = Vec2::new(514.0, 64.0);
 /// View box of `Icon_logo.svg`.

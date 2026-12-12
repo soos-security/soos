@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata of soos-gui (GitHub #361 slice 4; ADR 2026-12-12 "Desktop Entry and
+     AppStream Metadata for soos-gui"). Validated in CI by scripts/validate_desktop_metadata.sh. -->
+<component type="desktop-application">
+  <id>io.github.soos_security.soos</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-or-later</project_license>
+  <name>soos</name>
+  <summary>Local face authentication for Linux</summary>
+  <developer id="io.github.soos_security">
+    <name>soos-security</name>
+  </developer>
+  <description>
+    <p>
+      soos signs you in with your face. The face is checked on this computer only: no image,
+      face template or password ever leaves it, and the password always stays available as
+      a fallback.
+    </p>
+    <p>This application is the desktop front end of soos. With it you can:</p>
+    <ul>
+      <li>Enroll your face with a guided capture</li>
+      <li>Watch the live camera view with the detection and liveness results</li>
+      <li>Manage the enrolled profiles</li>
+    </ul>
+    <p>
+      It needs the soos daemon and PAM module, which are installed by the same package. Turning
+      face sign-in on in the login stack remains an explicit step of the administrator.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.soos_security.soos.desktop</launchable>
+  <provides>
+    <binary>soos-gui</binary>
+  </provides>
+  <categories>
+    <category>System</category>
+    <category>Security</category>
+  </categories>
+  <keywords>
+    <keyword>face</keyword>
+    <keyword>biometric</keyword>
+    <keyword>login</keyword>
+    <keyword>unlock</keyword>
+  </keywords>
+  <url type="homepage">https://github.com/soos-security/soos</url>
+  <url type="bugtracker">https://github.com/soos-security/soos/issues</url>
+  <url type="vcs-browser">https://github.com/soos-security/soos</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Guided face enrollment</caption>
+      <image>https://raw.githubusercontent.com/soos-security/soos/main/Docs/assets/screenshots/gui-guided-enrollment.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Live camera inspection</caption>
+      <image>https://raw.githubusercontent.com/soos-security/soos/main/Docs/assets/screenshots/gui-live-inspection.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Enrolled profiles</caption>
+      <image>https://raw.githubusercontent.com/soos-security/soos/main/Docs/assets/screenshots/gui-profiles.png</image>
+    </screenshot>
+  </screenshots>
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+</component>

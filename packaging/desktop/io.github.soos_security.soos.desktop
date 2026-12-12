@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=soos
+GenericName=Face Authentication
+Comment=Enroll your face and inspect the local soos face verification
+Exec=soos-gui
+Icon=io.github.soos_security.soos
+Terminal=false
+Categories=System;Security;
+Keywords=face;biometric;PAM;login;unlock;enroll;camera;
+StartupNotify=true
+StartupWMClass=io.github.soos_security.soos

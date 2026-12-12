@@ -58,6 +58,10 @@ package() {
     install -Dm644 "packaging/lockscreen/hyprlock-soos.conf" "${pkgdir}/usr/share/soos/lockscreen/hyprlock-soos.conf"
     # Dedicated polkit actions for the pkexec dialogs of the soos binaries (GitHub #758).
     install -Dm644 "packaging/polkit/org.soos.policy" "${pkgdir}/usr/share/polkit-1/actions/org.soos.policy"
+    # Desktop entry, AppStream metainfo and icon of soos-gui, named after its app id (GitHub #361).
+    install -Dm644 "packaging/desktop/io.github.soos_security.soos.desktop" "${pkgdir}/usr/share/applications/io.github.soos_security.soos.desktop"
+    install -Dm644 "packaging/desktop/io.github.soos_security.soos.metainfo.xml" "${pkgdir}/usr/share/metainfo/io.github.soos_security.soos.metainfo.xml"
+    install -Dm644 "packaging/desktop/io.github.soos_security.soos.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/io.github.soos_security.soos.svg"
 
     # 2. Install PAM module
     install -Dm644 "target/release/libpam_soos.so" "${pkgdir}/usr/lib/security/pam_soos.so"

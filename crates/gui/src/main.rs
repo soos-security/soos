@@ -118,6 +118,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_inner_size([1120.0, 780.0])
             .with_min_inner_size([900.0, 600.0])
             .with_icon(Arc::new(soos_gui::brand::window_icon(128)))
+            // Matches the window to packaging/desktop/<APP_ID>.desktop and its icon.
+            .with_app_id(soos_gui::brand::APP_ID)
             .with_active(true)
             .with_title("SOOS — Linux Biometric PAM"),
         ..Default::default()

@@ -120,6 +120,11 @@ rustPlatform.buildRustPackage {
     install -Dm644 packaging/lockscreen/hyprlock-soos.conf \
       "$out/share/soos/lockscreen/hyprlock-soos.conf"
 
+    # Desktop entry, AppStream metainfo and icon of soos-gui (GitHub #361).
+    install -Dm644 packaging/desktop/io.github.soos_security.soos.desktop "$out/share/applications/io.github.soos_security.soos.desktop"
+    install -Dm644 packaging/desktop/io.github.soos_security.soos.metainfo.xml "$out/share/metainfo/io.github.soos_security.soos.metainfo.xml"
+    install -Dm644 packaging/desktop/io.github.soos_security.soos.svg "$out/share/icons/hicolor/scalable/apps/io.github.soos_security.soos.svg"
+
     wrapProgram "$out/bin/soos-gui" \
       --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [
         libxkbcommon

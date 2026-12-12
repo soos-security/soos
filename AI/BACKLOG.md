@@ -2069,6 +2069,26 @@ Epic #361 item 2 asks for signed tags, source and vendor tarballs and a release 
 - [ ] **#444.4** — Owner-only release steps (deferred; not automated)
   - OpenPGP release key, signed `v*` tag, GitHub Release upload, packaging `source=()`/`Source0` URLs, AUR/COPR/PPA/OBS (matrix RDR-O1–RDR-O4)
 
+### GitHub #361 (slice 4, first part) — feat(packaging): soos-gui desktop entry, AppStream metainfo and icon
+
+> **Branch**: `feat/packaging-release-artifacts`  
+> **Architecture ref**: ADR 2026-12-12 "Desktop Entry and AppStream Metadata for soos-gui"  
+> **VERIFICATION_MATRIX**: DSK1–DSK9
+
+#### Problem Statement
+
+No package installed a `.desktop` entry, AppStream metadata or an icon for `soos-gui`: it had no launcher, software
+centres could not list it, and its window had no app id the shell could match.
+
+#### Sub-issues
+
+- [x] **#361.4a** — Desktop entry, metainfo and icon named `io.github.soos_security.soos`, the GUI window app id,
+  installed by the Arch, RPM, Nix and Debian (`scripts/install.sh`) packages, removed by `scripts/uninstall.sh`,
+  validated in CI (`scripts/validate_desktop_metadata.sh`)
+  - TDD: `desktop_metadata_contract::test_dsk1_*` to `test_dsk9_*`, `brand_layout_tests::test_dsk6_app_id_is_a_valid_reverse_dns_id`
+- [ ] **#361.4b** — `soos-remote` and its user unit in the packages (deferred: packaged unit path, the #533
+  configuration drop-in and the opt-in rules need a design; walkthrough 363 §4)
+
 ## Active-IR Anti-Spoofing (epic #353)
 
 > GitHub-only sub-issues of epic #353 (owner feature intake of 2026-10-12). Their branches are not registered in `scripts/sync_issue.py`. Split item 1 (#378, emitter control and strobe classification) is recorded in `AI/DECISIONS.md` and matrix IRA1–IRA28.

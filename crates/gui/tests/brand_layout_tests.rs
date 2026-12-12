@@ -7,6 +7,7 @@
 //! - GUX12: the real brand geometry (header chrome, `Metrics::split_columns`, centered video
 //!   fit) keeps the CLP4 / GARP3 minimum canvas sizes, developer banner included.
 //! - GUX13: the brand path mapping never panics on an inverted or non-finite rectangle.
+//! - DSK6: the application id is a valid reverse-DNS id (GitHub #361).
 
 #![allow(
     clippy::unwrap_used,
@@ -187,4 +188,24 @@ fn test_gux11_card_first_stack_drops_the_tiles_before_the_card_scrolls() {
         widgets::column_stack_card_first(column, 14.0, 400.0),
         widgets::column_stack(column, 14.0, 400.0)
     );
+}
+
+/// DSK6 (GitHub #361): the app id is a reverse-DNS id that Wayland, X11, the desktop entry
+/// specification and AppStream all accept: at least three segments of ASCII letters, digits
+/// and underscores, none empty or starting with a digit, and no hyphen.
+#[test]
+fn test_dsk6_app_id_is_a_valid_reverse_dns_id() {
+    let segments: Vec<&str> = brand::APP_ID.split('.').collect();
+    assert!(segments.len() >= 3, "{segments:?}");
+    for segment in segments {
+        let first = segment.chars().next().expect("non-empty segment");
+        assert!(!first.is_ascii_digit(), "{segment}");
+        assert!(
+            segment
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_'),
+            "{segment}"
+        );
+    }
+    assert_eq!(brand::APP_ID, "io.github.soos_security.soos");
 }

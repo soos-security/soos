@@ -717,12 +717,38 @@ jobs:
         run: cargo test --locked -p soos-frame -p soos-protocol -p soos-policy -p soos-push-protocol -p soos-inference-ort -p soos-vision --all-targets --all-features
 
   # ---------------------------------------------------------------------------
+  # Job 6m: soos-gui desktop entry and AppStream metainfo (GitHub #361, matrix
+  # DSK9; ADR 2026-12-12 "Desktop Entry and AppStream Metadata for soos-gui"):
+  # desktop-file-validate and appstreamcli validate --strict --no-net
+  # (scripts/validate_desktop_metadata.sh). Pinned to ubuntu-24.04 like the
+  # other apt-based jobs (GitHub #725).
+  # ---------------------------------------------------------------------------
+  desktop-metadata:
+    name: "Desktop metadata (desktop entry + AppStream)"
+    if: github.event_name != 'schedule'
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the validators
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends appstream desktop-file-utils
+
+      - name: Validate the desktop entry and the metainfo
+        run: ./scripts/validate_desktop_metadata.sh
+
+  # ---------------------------------------------------------------------------
   # Job 7: Aggregate status (single required check for merge gating)
   # ---------------------------------------------------------------------------
   ci-success:
     name: "CI Success"
     if: always() && github.event_name != 'schedule'
-    needs: [lint, clippy, test, security, pam-integration, authselect-profile, pam-rollback, package-deploy, systemd-unit, network-lock-polkit, setup-root-preview, push-sender-unit, setup-packages]
+    needs: [lint, clippy, test, security, pam-integration, authselect-profile, pam-rollback, package-deploy, systemd-unit, network-lock-polkit, setup-root-preview, push-sender-unit, setup-packages, desktop-metadata]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

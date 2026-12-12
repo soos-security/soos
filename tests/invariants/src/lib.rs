@@ -4447,6 +4447,11 @@ mod legacy_push_sender_retirement_contract;
 #[cfg(all(test, unix))]
 mod polkit_actions_contract;
 
+/// Desktop entry, AppStream metainfo and icon of `soos-gui` and their packaging (GitHub #361
+/// slice 4, first part; rows DSK1-DSK9).
+#[cfg(all(test, unix))]
+mod desktop_metadata_contract;
+
 /// The PAM client authenticates the daemon end with `SO_PEERCRED` and the test-only
 /// `test-daemon-uid` feature is never shipped (GitHub #731; rows DPK8-DPK11).
 #[cfg(all(test, unix))]
