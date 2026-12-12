@@ -20,14 +20,18 @@
 > `battery_status = false` turns it off). Nothing else (see "Out of scope").
 > Source of truth: `crates/remote/src/lib.rs` (constants; the WebAuthn and Web Push crypto
 > constants are defined in `crates/web-crypto/src/lib.rs`, the HTTP head, body and camera-stream
-> framing constants in `crates/companion-http/src/lib.rs` and the battery reader constants in
-> `crates/power-supply/src/lib.rs`, all re-exported, GitHub #671),
+> framing constants in `crates/companion-http/src/lib.rs`, the battery reader constants in
+> `crates/power-supply/src/lib.rs` and the journal parsing and alert history bounds in
+> `crates/password-alerts/src/lib.rs`, all re-exported, GitHub #671),
 > `crates/web-crypto/src` (WebAuthn verification, Web Push encryption, CSPRNG seam), `crates/preview-jpeg/src`
 > (the JPEG path of the live camera view, its constants and `CameraWidth`, re-exported),
 > `crates/companion-http/src/http.rs` (HTTP/1.1 parsing and response encoding),
 > `crates/power-supply/src` (battery level reader), `crates/companion-state/src` (the
 > owner-checked state-file primitives of every store file and the `UnixClock`/`BoxFuture`
-> aliases, re-exported at their former paths), `crates/remote/src/config.rs`
+> aliases, re-exported at their former paths), `crates/password-alerts/src` (the journal
+> parser and classifier, the correlator, the alert history and the acknowledgement file of
+> section 2c, re-exported at their former paths; the `journalctl` adapter and the alerts
+> runtime stay in `crates/remote/src/journal.rs` and `alerts.rs`), `crates/remote/src/config.rs`
 > (configuration keys), `crates/remote/src/server.rs` (request handling). If this document and
 > the code disagree, report the drift: the invariant `remote_companion_contract` pins the parts
 > of this page the acceptance criteria rely on (matrix rows RMC1–RMC44, walkthroughs 185, 186

@@ -1,0 +1,27 @@
+[package]
+name = "soos-password-alerts"
+description = "Failed-password alerts of the soos remote companion: bounded system-journal parser and classifier, attempt correlation, bounded alert history and acknowledgement file (GitHub #671)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# `AsyncRead` of the bounded journal line reader only (no `process`: the `journalctl` child
+# adapter stays in the companion, RMC-S27).
+tokio = { workspace = true }
+# `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` open of the acknowledgement file.
+nix = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+zeroize = { workspace = true }
+# The atomic write of the acknowledgement file and the `BoxFuture` alias of the source seam.
+soos-companion-state = { workspace = true }
+# The CSPRNG seam only (`RandomSource` of the epoch, `system_random` of the atomic write).
+soos-web-crypto = { workspace = true }
+
+[lints]
+workspace = true

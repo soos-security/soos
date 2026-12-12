@@ -3851,6 +3851,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "soos-password-alerts"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "serde",
+ "serde_json",
+ "soos-companion-state",
+ "soos-web-crypto",
+ "thiserror 2.0.20",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "soos-policy"
 version = "0.1.0"
 dependencies = [
@@ -3958,6 +3972,7 @@ dependencies = [
  "soos-companion-http",
  "soos-companion-state",
  "soos-intruder",
+ "soos-password-alerts",
  "soos-power-supply",
  "soos-preview-jpeg",
  "soos-protocol",

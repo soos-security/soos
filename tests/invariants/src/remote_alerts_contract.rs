@@ -18,6 +18,13 @@
 //!   records are removed, never kept behind a flag; journal entries are never deleted.
 //! - RMC-S56 (brand spec D10, test 75, Contract Migration CM-1) the string-literal scanner of
 //!   RMC-S43 treats raw byte strings and raw C strings as raw strings.
+//!
+//! GitHub #671 PR 9 (Planned Contract Migration, spec `AI/architect_spec_split_remote_daemon.md`
+//! rule 6; ADR 2026-12-12 "Extraction of `soos-password-alerts` From `soos-remote`"): the
+//! parser and the alert history moved to `crates/password-alerts/src/{journal,alerts}.rs`;
+//! the `journalctl` adapter and the alerts runtime stay in `crates/remote/src/{journal,alerts}.rs`.
+//! RMC-S24 still reads the adapter in the companion; RMC-S25 covers all four files; RMC-S28,
+//! RMC-S31 and RMC-S43 read the type definitions in their new owner.
 
 #![allow(
     clippy::unwrap_used,
@@ -35,6 +42,10 @@ use crate::remote_companion_contract::{
 
 const JOURNAL_RS: &str = "crates/remote/src/journal.rs";
 const ALERTS_RS: &str = "crates/remote/src/alerts.rs";
+/// The parser, classifier, follower seam and line reader (GitHub #671 PR 9).
+const PARSER_RS: &str = "crates/password-alerts/src/journal.rs";
+/// The correlator, the alert history and the acknowledgement file (GitHub #671 PR 9).
+const HISTORY_RS: &str = "crates/password-alerts/src/alerts.rs";
 
 /// Production code (comments stripped, trailing test module removed) of `rel`.
 fn code_of(rel: &str) -> String {
@@ -179,7 +190,7 @@ fn test_rmc_s24_journal_reader_is_spawned_safely() {
 /// three fixed audit messages are declared in `audit.rs`.
 #[test]
 fn test_rmc_s25_alert_modules_never_log() {
-    for rel in [JOURNAL_RS, ALERTS_RS] {
+    for rel in [JOURNAL_RS, ALERTS_RS, PARSER_RS, HISTORY_RS] {
         let code = code_of(rel);
         let calls = macro_invocations(&code, &TRACING_MACROS);
         assert!(calls.is_empty(), "{rel} must not log: {calls:?}");
@@ -288,7 +299,7 @@ fn test_rmc_s27_process_feature_only_in_remote() {
 /// `JournalCursor` and `AlertsEpoch` have a redacted manual `Debug` only.
 #[test]
 fn test_rmc_s28_alert_types_without_redaction_have_no_debug() {
-    let journal = code_of(JOURNAL_RS);
+    let journal = code_of(PARSER_RS);
     let entry_attrs = attributes_above(&journal, "pub struct JournalEntry");
     assert!(
         !entry_attrs.contains("Debug"),
@@ -299,9 +310,9 @@ fn test_rmc_s28_alert_types_without_redaction_have_no_debug() {
         "JournalEntry must not implement Debug"
     );
     for (rel, code, ty) in [
-        (JOURNAL_RS, &journal, "OwnerLogin"),
-        (JOURNAL_RS, &journal, "JournalCursor"),
-        (ALERTS_RS, &code_of(ALERTS_RS), "AlertsEpoch"),
+        (PARSER_RS, &journal, "OwnerLogin"),
+        (PARSER_RS, &journal, "JournalCursor"),
+        (HISTORY_RS, &code_of(HISTORY_RS), "AlertsEpoch"),
     ] {
         let attrs = attributes_above(code, &format!("pub struct {ty}("));
         assert!(
@@ -401,7 +412,7 @@ fn test_rmc_s30_page_alert_ui() {
 /// `serde_json::Value` / `serde_json::Map` (last-wins on duplicate keys).
 #[test]
 fn test_rmc_s31_line_buffers_are_zeroizing() {
-    let journal = code_of(JOURNAL_RS);
+    let journal = code_of(PARSER_RS);
     let compact: String = journal.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         compact.contains("Line(Zeroizing<Vec<u8>>)"),
@@ -415,6 +426,18 @@ fn test_rmc_s31_line_buffers_are_zeroizing() {
         !journal.contains("BufReader"),
         "no unwiped intermediate buffer"
     );
+    // The adapter that stayed in the companion reads the child's pipe through the same reader.
+    let adapter = code_of(JOURNAL_RS);
+    assert!(
+        !adapter.contains("BufReader"),
+        "no unwiped intermediate buffer in the adapter"
+    );
+    for forbidden in ["serde_json::Value", "serde_json::Map"] {
+        assert!(
+            !adapter.contains(forbidden),
+            "{JOURNAL_RS} must not use {forbidden}"
+        );
+    }
     for forbidden in [
         "serde_json::Value",
         "serde_json::Map",
@@ -543,7 +566,7 @@ fn identifier_uses(code: &str, word: &str) -> Vec<String> {
 /// that journal entries are never deleted; both ADR amendments exist.
 #[test]
 fn test_rmc_s43_acknowledged_records_are_moved_not_flagged() {
-    let alerts = code_of(ALERTS_RS);
+    let alerts = code_of(HISTORY_RS);
     let record_at = alerts
         .find("pub struct AlertRecord {")
         .expect("alerts.rs defines AlertRecord");
