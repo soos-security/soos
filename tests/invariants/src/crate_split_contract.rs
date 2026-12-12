@@ -87,6 +87,56 @@ fn test_spl18_split_adrs_are_accepted_with_the_owner_answers() {
     );
 }
 
+/// The assessment of the three crates that `AGENTS.md` left "assessed after" the `remote` and
+/// `daemon` splits (GitHub #671, spec `AI/architect_spec_crate_size_assessment.md`).
+const ASSESSMENT_ADR: &str =
+    "Crate Size Assessment of `soos-daemon`, `soos-gui` and `soos-admin-cli`";
+
+#[test]
+fn test_spl21_crate_size_assessment_is_recorded() {
+    let decisions = read("AI/DECISIONS.md");
+    let entry = adr_entry(&decisions, ASSESSMENT_ADR);
+    assert!(
+        entry.contains("Status: Accepted"),
+        "ADR '{ASSESSMENT_ADR}' must be Accepted"
+    );
+    // One decision per crate, each with the figures it rests on and the trigger that reopens it.
+    for (krate, marker) in [
+        ("soos-daemon", "**`soos-daemon`**"),
+        ("soos-gui", "**`soos-gui`**"),
+        ("soos-admin-cli", "**`soos-admin-cli`**"),
+    ] {
+        let at = entry
+            .find(marker)
+            .unwrap_or_else(|| panic!("ADR '{ASSESSMENT_ADR}' must assess {krate} ({marker})"));
+        let rest = &entry[at + marker.len()..];
+        let end = rest.find("**`soos-").unwrap_or(rest.len());
+        let part = &rest[..end];
+        assert!(
+            part.contains("*Decision*:"),
+            "ADR '{ASSESSMENT_ADR}' must record a decision for {krate}"
+        );
+        assert!(
+            part.contains("*Reopen when*:"),
+            "ADR '{ASSESSMENT_ADR}' must record the trigger that reopens {krate}"
+        );
+        assert!(
+            part.contains("lines of `src/`"),
+            "ADR '{ASSESSMENT_ADR}' must give the `src/` line count of {krate}"
+        );
+    }
+    let agents = read("AGENTS.md");
+    let rule = squash(section(&agents, "Crate Granularity (MANDATORY)"));
+    assert!(
+        rule.contains(&format!("ADR 2026-12-12 \"{ASSESSMENT_ADR}\"")),
+        "AGENTS.md 'Crate Granularity (MANDATORY)' must cite the assessment ADR"
+    );
+    assert!(
+        !rule.contains("are assessed after them"),
+        "AGENTS.md no longer leaves `gui` and `admin-cli` to be assessed later"
+    );
+}
+
 #[test]
 fn test_spl19_granularity_rule_counts_src_lines() {
     let agents = read("AGENTS.md");
