@@ -24,30 +24,30 @@ use std::path::{Path, PathBuf};
 
 use proptest::prelude::*;
 
-use soos_daemon::presence::account::{
+use soos_presence_core::account::{
     decode_tally_records, faillock_denies, find_shadow_entry, parse_faillock_conf,
     read_tally_records, read_tally_records_owned_by, scan_pam_faillock_options, shadow_refusal,
     AccountGuard, AccountRefusal, AccountState, FaillockPolicy, PasswordLock, ShadowEntry,
     SystemAccountGuard, TallyRecord, UserName, PRIVATE_MOUNT_PREFIXES,
 };
-use soos_daemon::presence::{
+use soos_presence_core::PresenceError;
+use soos_presence_core::{
     MAX_FAILLOCK_CONF_BYTES, MAX_FAILLOCK_TIME_INTERVAL, MAX_PAM_DIR_ENTRIES, MAX_PAM_FILE_BYTES,
     MAX_SHADOW_BYTES, MAX_SHADOW_LINES, MAX_TALLY_BYTES, MAX_USER_NAME_LEN, TALLY_RECORD_BYTES,
     TALLY_STATUS_VALID,
 };
-use soos_daemon::DaemonError;
 
 const DAY_S: u64 = 86_400;
 /// Wall clock of the guard tests: day 20 000 (2024-10-04), 12:00 UTC.
 const NOW_S: u64 = 20_000 * DAY_S + 12 * 3600;
 const TODAY: i64 = 20_000;
 
-fn now_realtime() -> Result<u64, DaemonError> {
+fn now_realtime() -> Result<u64, PresenceError> {
     Ok(NOW_S)
 }
 
-fn broken_realtime() -> Result<u64, DaemonError> {
-    Err(DaemonError::Clock("injected realtime failure".into()))
+fn broken_realtime() -> Result<u64, PresenceError> {
+    Err(PresenceError::Clock("injected realtime failure".into()))
 }
 
 fn name(raw: &str) -> UserName {

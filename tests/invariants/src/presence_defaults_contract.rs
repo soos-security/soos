@@ -154,7 +154,7 @@ fn test_pdc_scene_thresholds_are_pinned() {
     ] {
         assert!(scene.contains(pinned), "{pinned}");
     }
-    let presence = production("crates/daemon/src/presence/mod.rs");
+    let presence = production("crates/presence-core/src/lib.rs");
     assert!(presence.contains("pub const ABSENCE_ARM_CAPTURES: u32 = 3;"));
 }
 

@@ -37,41 +37,13 @@ fn read(rel: &str) -> String {
     fs::read_to_string(&path).unwrap_or_else(|e| panic!("Cannot read {}: {e}", path.display()))
 }
 
-/// Every `.rs` file under `rel` (recursive), as `(repo-relative path, content)`.
-fn rust_files(rel: &str) -> Vec<(String, String)> {
-    let root = workspace_root();
-    let mut out = Vec::new();
-    let mut stack = vec![root.join(rel)];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-                let content = fs::read_to_string(&path).unwrap();
-                let rel_path = path
-                    .strip_prefix(&root)
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned();
-                out.push((rel_path, content));
-            }
-        }
-    }
-    out.sort();
-    out
-}
-
 /// The new code governed by C2/C8/PAU16: `presence/**` and `consensus.rs`.
 fn presence_and_consensus_sources() -> Vec<(String, String)> {
-    let mut files = rust_files("crates/daemon/src/presence");
+    let mut files = crate::remote_companion_contract::presence_family_rust_files();
     assert!(
         files.len() >= 8,
-        "crates/daemon/src/presence must hold mod, config, logind, display, switch, tracker, \
-         account and worker (found {})",
+        "crates/daemon/src/presence and crates/presence-core/src must hold mod, config, logind, \
+         display, switch, tracker, account and worker (found {})",
         files.len()
     );
     files.push((
@@ -287,6 +259,7 @@ fn test_pau_lockfile_pins_zbus_5_without_libdbus() {
 fn test_pau_new_modules_forbid_unsafe_code() {
     for rel in [
         "crates/daemon/src/presence/mod.rs",
+        "crates/presence-core/src/lib.rs",
         "crates/daemon/src/consensus.rs",
     ] {
         let content = read(rel);
@@ -356,7 +329,7 @@ fn test_pau_presence_connects_only_to_the_pinned_system_bus() {
             }
         }
     }
-    for (rel, content) in rust_files("crates/daemon/src/presence") {
+    for (rel, content) in crate::remote_companion_contract::presence_family_rust_files() {
         for line in code_lines(&content) {
             for forbidden in [
                 "::system(",
@@ -389,12 +362,12 @@ fn test_pau_presence_connects_only_to_the_pinned_system_bus() {
             }
         }
     }
-    let module = read("crates/daemon/src/presence/mod.rs");
+    let module = read("crates/presence-core/src/lib.rs");
     assert!(
         module.contains(
             "pub const SYSTEM_BUS_ADDRESS: &str = \"unix:path=/run/dbus/system_bus_socket\";"
         ),
-        "SYSTEM_BUS_ADDRESS is pinned in presence/mod.rs"
+        "SYSTEM_BUS_ADDRESS is pinned in the presence constants (crates/presence-core/src/lib.rs)"
     );
     let logind = read("crates/daemon/src/presence/logind.rs");
     let code = code_lines(&logind).join("\n");
@@ -548,7 +521,7 @@ fn test_pau_pad_consensus_is_built_only_in_consensus_rs() {
             "{rel} must call consensus::run_face_consensus"
         );
     }
-    let presence_code: String = rust_files("crates/daemon/src/presence")
+    let presence_code: String = crate::remote_companion_contract::presence_family_rust_files()
         .into_iter()
         .map(|(_, c)| code_lines(&c).join("\n"))
         .collect();
@@ -613,10 +586,10 @@ fn string_const(source: &str, name: &str) -> Option<String> {
 
 #[test]
 fn test_pau_kill_switch_dir_equals_the_pam_flag_dir() {
-    let presence = read("crates/daemon/src/presence/mod.rs");
+    let presence = read("crates/presence-core/src/lib.rs");
     let pam = read("crates/pam/src/config.rs");
     let daemon_dir = string_const(&presence, "DEFAULT_KILL_SWITCH_DIR")
-        .expect("DEFAULT_KILL_SWITCH_DIR in presence/mod.rs");
+        .expect("DEFAULT_KILL_SWITCH_DIR in the presence constants");
     let pam_dir = string_const(&pam, "DEFAULT_FLAG_DIR").expect("DEFAULT_FLAG_DIR in pam config");
     assert_eq!(daemon_dir, pam_dir);
     assert_eq!(
@@ -959,7 +932,7 @@ fn test_pau_main_spawns_presence_after_ready_and_stops_it_at_shutdown() {
 
 #[test]
 fn test_pau_presence_code_never_writes() {
-    for (rel, content) in rust_files("crates/daemon/src/presence") {
+    for (rel, content) in crate::remote_companion_contract::presence_family_rust_files() {
         for line in code_lines(&content) {
             for forbidden in [
                 ".write(true)",
@@ -993,7 +966,7 @@ fn test_pau_presence_code_never_writes() {
             }
         }
     }
-    let account = code_lines(&read("crates/daemon/src/presence/account.rs")).join("\n");
+    let account = code_lines(&read("crates/presence-core/src/account.rs")).join("\n");
     for needle in [
         "O_NOFOLLOW",
         "O_NONBLOCK",

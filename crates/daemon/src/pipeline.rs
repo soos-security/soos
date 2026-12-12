@@ -202,32 +202,16 @@ pub fn build_face_backoff_store(
 
 /// Retrieves monotonic nanoseconds from the specified POSIX clock identifier.
 ///
+/// The reading lives in `soos_presence_core::clock::nanos_from_clock` (GitHub #671, PR 10);
+/// its `PresenceError::Clock` maps to [`DaemonError::Clock`] with the same message.
+///
 /// # Errors
 ///
 /// Returns [`DaemonError::Clock`] if `clock_gettime` fails or returns negative components.
 pub fn current_monotonic_nanos_from_clock(
     clock_id: nix::time::ClockId,
 ) -> Result<u64, DaemonError> {
-    match nix::time::clock_gettime(clock_id) {
-        Ok(ts) => {
-            let sec = ts.tv_sec();
-            let nsec = ts.tv_nsec();
-            if sec >= 0 && nsec >= 0 {
-                let sec_ns = u64::try_from(sec)
-                    .map_err(|e| DaemonError::Clock(format!("Invalid clock seconds {sec}: {e}")))?
-                    .saturating_mul(1_000_000_000);
-                let nsec_u64 = u64::try_from(nsec).map_err(|e| {
-                    DaemonError::Clock(format!("Invalid clock nanoseconds {nsec}: {e}"))
-                })?;
-                Ok(sec_ns.saturating_add(nsec_u64))
-            } else {
-                Err(DaemonError::Clock(format!(
-                    "Negative clock timestamp returned: sec={sec}, nsec={nsec}"
-                )))
-            }
-        }
-        Err(err) => Err(DaemonError::Clock(format!("clock_gettime failed: {err}"))),
-    }
+    soos_presence_core::clock::nanos_from_clock(clock_id).map_err(DaemonError::from)
 }
 
 /// Builds the daemon's production Presentation Attack Detector.

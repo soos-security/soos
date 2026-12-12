@@ -675,6 +675,8 @@ mod tests {
             "admission",
             // GitHub #671 PR 8: the owner-checked state files of soos-remote (25 -> 26).
             "companion-state",
+            // GitHub #671 PR 10: the presence state extracted from soos-daemon (26 -> 27).
+            "presence-core",
         ];
 
         for crate_name in business_crates {

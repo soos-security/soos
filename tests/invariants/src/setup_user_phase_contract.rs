@@ -2083,7 +2083,7 @@ fn test_srp1_rescue_kill_switch_matches_pam_and_daemon() {
         "pam_soos.so sets flag_dir only from DEFAULT_FLAG_DIR"
     );
 
-    let presence = read_repo("crates/daemon/src/presence/mod.rs");
+    let presence = read_repo("crates/presence-core/src/lib.rs");
     assert_eq!(
         format!(
             "{}/{}",

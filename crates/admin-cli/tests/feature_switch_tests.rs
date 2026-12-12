@@ -86,7 +86,7 @@ fn test_gpa2_flag_paths_are_the_fixed_daemon_set() {
         FeatureSwitch::Presence.flag_path(),
         Path::new("/etc/soos/presence.disable")
     );
-    let daemon = workspace_file("crates/daemon/src/presence/mod.rs");
+    let daemon = workspace_file("crates/presence-core/src/lib.rs");
     assert!(daemon.contains(&format!(
         "pub const GLOBAL_DISABLE_FLAG: &str = \"{GLOBAL_DISABLE_FLAG}\";"
     )));

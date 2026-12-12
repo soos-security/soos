@@ -100,6 +100,7 @@ soos/
 │   ├── pam/                # cdylib pam_soos.so
 │   ├── daemon/             # root binary, Tokio
 │   ├── admission/          # soos-admission Tokio-free admission logic of soos-daemon: session policy, peer origin, subuid, limits, event gate (GitHub #671)
+│   ├── presence-core/      # soos-presence-core Tokio-free presence state of soos-daemon: config, lock tracker, account guard, display gate (GitHub #671)
 │   ├── camera-v4l/         # V4L2, mock-camera feature
 │   ├── frame/              # soos-frame pure frame types (portable, shared with the macOS crates)
 │   ├── vision/             # preprocessing, alignment

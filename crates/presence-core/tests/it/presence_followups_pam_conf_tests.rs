@@ -22,15 +22,15 @@ use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use soos_daemon::presence::account::{
+use soos_presence_core::account::{
     AccountGuard, AccountRefusal, AccountState, SystemAccountGuard, UserName,
 };
-use soos_daemon::presence::{DEFAULT_PAM_CONF, MAX_PAM_FILE_BYTES};
-use soos_daemon::DaemonError;
+use soos_presence_core::PresenceError;
+use soos_presence_core::{DEFAULT_PAM_CONF, MAX_PAM_FILE_BYTES};
 
 const UNDETERMINABLE: AccountState = AccountState::Refused(AccountRefusal::Undeterminable);
 
-fn now() -> Result<u64, DaemonError> {
+fn now() -> Result<u64, PresenceError> {
     Ok(20_000 * 86_400)
 }
 

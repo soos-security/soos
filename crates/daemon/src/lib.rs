@@ -8,7 +8,9 @@
 
 // The admission modules (`event_gate`, `limits`, `log_throttle`, `peer_origin`, `preview_peer`,
 // `session`, `session_policy`, `subordinate_ids`) live in the Tokio-free crate `soos-admission`
-// (GitHub #671, PR 5 of the split); they are re-exported below at their former paths.
+// (GitHub #671, PR 5 of the split); they are re-exported below at their former paths. The pure
+// presence state lives in the Tokio-free crate `soos-presence-core` (PR 10) and is re-exported
+// by `presence` the same way.
 
 pub mod account_binding;
 pub mod backoff_store;

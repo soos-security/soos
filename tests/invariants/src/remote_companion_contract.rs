@@ -115,11 +115,26 @@ pub(crate) fn remote_family_rust_files() -> Vec<(String, String)> {
 /// SPL4). Every directory-scan invariant over the daemon's sources reads them through
 /// [`daemon_family_rust_files`] (or iterates these directories), so a module moved into an
 /// extracted crate stays covered.
-pub(crate) const DAEMON_FAMILY_SRC_DIRS: [&str; 2] = ["crates/daemon/src", "crates/admission/src"];
+pub(crate) const DAEMON_FAMILY_SRC_DIRS: [&str; 3] = [
+    "crates/daemon/src",
+    "crates/admission/src",
+    "crates/presence-core/src",
+];
 
 /// Every `.rs` file of the `soos-daemon` family under the workspace root, sorted by path.
 pub(crate) fn daemon_family_rust_files() -> Vec<(String, String)> {
     family_rust_files_under(&workspace_root(), &DAEMON_FAMILY_SRC_DIRS)
+}
+
+/// Production source directories of the presence code (GitHub #671, PR 10): the adapters that
+/// stay in `crates/daemon/src/presence` and the presence state moved to `soos-presence-core`.
+/// Every scan of the presence directory reads both (SPL4, SPL17).
+pub(crate) const PRESENCE_FAMILY_SRC_DIRS: [&str; 2] =
+    ["crates/daemon/src/presence", "crates/presence-core/src"];
+
+/// Every `.rs` file of the presence code (both [`PRESENCE_FAMILY_SRC_DIRS`]), sorted by path.
+pub(crate) fn presence_family_rust_files() -> Vec<(String, String)> {
+    family_rust_files_under(&workspace_root(), &PRESENCE_FAMILY_SRC_DIRS)
 }
 
 /// Every `.rs` file under each of `dirs` below `root`, minus the family's test-only modules,

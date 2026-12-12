@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::error::DaemonError;
+use crate::PresenceError;
 
 /// Presence auto-unlock is enabled by default (owner decision 2026-10-02).
 pub const DEFAULT_PRESENCE_ENABLED: bool = true;
@@ -41,11 +41,11 @@ impl Default for PresenceConfig {
 }
 
 /// Checks that `value` lies within `[min_ms, max_ms]`.
-fn check_range(key: &str, value: Duration, min_ms: u64, max_ms: u64) -> Result<(), DaemonError> {
+fn check_range(key: &str, value: Duration, min_ms: u64, max_ms: u64) -> Result<(), PresenceError> {
     let min = Duration::from_millis(min_ms);
     let max = Duration::from_millis(max_ms);
     if value < min || value > max {
-        return Err(DaemonError::Config(format!(
+        return Err(PresenceError::Config(format!(
             "[presence] {key} must be within {min_ms}..={max_ms} ms (0 is never a sentinel; \
              disable presence with enabled = false)"
         )));
@@ -58,9 +58,9 @@ impl PresenceConfig {
     ///
     /// # Errors
     ///
-    /// Returns [`DaemonError::Config`] naming `[presence] scan_interval_ms` or
+    /// Returns [`PresenceError::Config`] naming `[presence] scan_interval_ms` or
     /// `lock_grace_ms` when it is outside its range (`0` included).
-    pub fn validate(&self) -> Result<(), DaemonError> {
+    pub fn validate(&self) -> Result<(), PresenceError> {
         check_range(
             "scan_interval_ms",
             self.scan_interval,
@@ -82,7 +82,11 @@ impl PresenceConfig {
 /// passes; an owner walking behind the desk or across the room does not.
 pub const DEFAULT_PRESENCE_MIN_FACE_RATIO: f32 = 0.10;
 /// `[presence] min_face_ratio` value that disables the gate (presence unchanged).
-pub const PRESENCE_MIN_FACE_RATIO_OFF: f32 = soos_vision::MIN_FACE_RATIO_OFF;
+///
+/// Equal to `soos_vision::MIN_FACE_RATIO_OFF`: this crate does not depend on `soos-vision`
+/// (no ONNX Runtime in the presence core, GitHub #671), so `soos-daemon` pins the two values
+/// equal with a compile-time assertion in `crates/daemon/src/presence/mod.rs`.
+pub const PRESENCE_MIN_FACE_RATIO_OFF: f32 = 0.0;
 /// Lower bound of an enabled `[presence] min_face_ratio`.
 pub const MIN_PRESENCE_MIN_FACE_RATIO: f32 = 0.05;
 /// Upper bound of `[presence] min_face_ratio`.
@@ -146,16 +150,16 @@ impl PresenceFaceDistanceConfig {
     ///
     /// # Errors
     ///
-    /// Returns [`DaemonError::Config`] naming `[presence] min_face_ratio` otherwise (the
+    /// Returns [`PresenceError::Config`] naming `[presence] min_face_ratio` otherwise (the
     /// value itself is never echoed).
-    pub fn validate(&self) -> Result<(), DaemonError> {
+    pub fn validate(&self) -> Result<(), PresenceError> {
         let ratio = self.min_face_ratio;
         if ratio == PRESENCE_MIN_FACE_RATIO_OFF
             || (MIN_PRESENCE_MIN_FACE_RATIO..=MAX_PRESENCE_MIN_FACE_RATIO).contains(&ratio)
         {
             return Ok(());
         }
-        Err(DaemonError::Config(format!(
+        Err(PresenceError::Config(format!(
             "[presence] min_face_ratio must be {PRESENCE_MIN_FACE_RATIO_OFF} (off) or within \
              {MIN_PRESENCE_MIN_FACE_RATIO}..={MAX_PRESENCE_MIN_FACE_RATIO}"
         )))

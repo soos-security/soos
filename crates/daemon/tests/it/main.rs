@@ -80,7 +80,6 @@ mod presence_consensus_tests;
 mod presence_display_tests;
 mod presence_face_distance_tests;
 mod presence_followups_connect_tests;
-mod presence_followups_pam_conf_tests;
 mod presence_followups_tests;
 mod presence_logind_error_name_tests;
 mod presence_logind_mapping_tests;

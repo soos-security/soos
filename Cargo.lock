@@ -3684,6 +3684,7 @@ dependencies = [
  "soos-inference-ort",
  "soos-pam",
  "soos-policy",
+ "soos-presence-core",
  "soos-protocol",
  "soos-proximity",
  "soos-test-fixtures",
@@ -3869,6 +3870,20 @@ dependencies = [
  "soos-power-supply",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "soos-presence-core"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "proptest",
+ "soos-admission",
+ "soos-policy",
+ "tempfile",
+ "thiserror 2.0.20",
+ "zeroize",
 ]
 
 [[package]]

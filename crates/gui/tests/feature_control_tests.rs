@@ -84,7 +84,7 @@ fn test_obt_flag_paths_are_the_closed_daemon_set() {
         PathBuf::from("/etc/soos/presence.disable")
     );
     // Same names as the daemon (single meaning of the flags, ADR 2026-10-02 presence).
-    let daemon = workspace_file("crates/daemon/src/presence/mod.rs");
+    let daemon = workspace_file("crates/presence-core/src/lib.rs");
     assert!(daemon.contains(&format!(
         "pub const GLOBAL_DISABLE_FLAG: &str = \"{GLOBAL_DISABLE_FLAG}\";"
     )));
@@ -212,7 +212,7 @@ fn test_obt_parse_daemon_keys_defaults_and_values() {
     );
     assert_eq!(parse_daemon_keys("[[[", 1000), (None, None));
     // The daemon reads presence with `DEFAULT_PRESENCE_ENABLED = true`.
-    let daemon = workspace_file("crates/daemon/src/presence/config.rs");
+    let daemon = workspace_file("crates/presence-core/src/config.rs");
     assert!(daemon.contains("pub const DEFAULT_PRESENCE_ENABLED: bool = true;"));
 }
 

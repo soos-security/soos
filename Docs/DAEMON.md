@@ -5,7 +5,8 @@
 > Source of truth: `crates/daemon/src/config.rs` (keys and defaults), `crates/daemon/src/dispatcher.rs`
 > (request handling), `crates/admission/src/limits.rs` (the admission logic lives in the Tokio-free
 > crate `soos-admission`, re-exported by the daemon at its former paths, GitHub #671,
-> `Docs/ADMISSION_CRATE.md`), `crates/daemon/src/preview.rs`. When this
+> `Docs/ADMISSION_CRATE.md`), `crates/presence-core/src/` (the presence state, likewise in the
+> Tokio-free crate `soos-presence-core`, `Docs/PRESENCE_CORE_CRATE.md`), `crates/daemon/src/preview.rs`. When this
 > document and the code disagree, the code is right; the repository invariant
 > `daemon_docs_contract::test_daemon_doc_documents_every_daemon_toml_key` fails the build when a
 > parsed key is missing here (GitHub #206, review finding DMN-17).
@@ -180,7 +181,7 @@ means. Setting `password_required_vetoes` very high keeps the time-bounded ladde
 
 **Per-lock-period cap and summary on the presence path (GitHub #515, owner ruling of
 2026-12-03).** Independently of the persisted state, presence stops scanning a lock period after
-`PRESENCE_MAX_SPOOF_VETOES_PER_LOCK` (5, `crates/daemon/src/presence/period.rs`, not
+`PRESENCE_MAX_SPOOF_VETOES_PER_LOCK` (5, `crates/presence-core/src/period.rs`, not
 configurable) presentation-attack vetoes in that period (tick skipped as `period_veto_cap`, no
 camera wake, no attempt, no PAD trial): the password is required until the session is locked
 again. Only vetoes count, never a non-match or an empty room. Each lock period also logs a
@@ -535,7 +536,9 @@ has just created, before it restarts the daemon (`Docs/PACKAGING_AND_PROVISIONIN
 `soos-daemon` unlocks a locked local session when the face of its owner is verified, without a
 keypress and without PAM, through systemd-logind `Manager.UnlockSession` (ADR 2026-10-02
 "Presence Auto-Unlock Through logind", ARCHITECTURE invariant 6). Source of truth:
-`crates/daemon/src/presence/` and `crates/daemon/src/consensus.rs`.
+`crates/daemon/src/presence/` (the logind adapter, the kill switch and the worker),
+`crates/presence-core/src/` (the presence state: configuration, constants, lock tracker, account
+guard, display gate, per-lock-period cap; GitHub #671) and `crates/daemon/src/consensus.rs`.
 
 **Start and stop.** The worker starts after `READY=1` (startup never waits for the system bus)
 when `[presence] enabled = true` and `[dispatcher] enforce_active_session = true` (the harness
@@ -594,7 +597,7 @@ worker panic is logged once (`error`) and disables presence until the next daemo
    `[pipeline.thresholds]`) runs; a spoof veto is logged at `warn` and never sealed as evidence.
    **Wake settle (GitHub #329)**: when the camera was not streaming before the scan (`is_ready()`
    sampled before `notify_activity`), captures stamped earlier than
-   `PRESENCE_WAKE_SETTLE_MS` (1000 ms, `crates/daemon/src/presence/mod.rs`, not configurable) after
+   `PRESENCE_WAKE_SETTLE_MS` (1000 ms, `crates/presence-core/src/lib.rs`, not configurable) after
    the wake are never evaluated, because the sensor's auto-exposure is still converging and
    MiniFASNet classifies such frames as spoof. The bound travels in the request window
    (`RequestDeadline::with_not_before`, read by `run_face_consensus` through `not_before_ns()`);
@@ -942,7 +945,9 @@ per file. A test is named `<old_file_stem>::<test name>`; run one suite with
 The suites below stay their own test binaries, a closed allow-list pinned by
 `soos-invariants::crate_split_contract::test_spl16_daemon_test_binaries_match_the_allow_list`
 (ADR 2026-12-12 "Daemon Test-Binary Allow-List"). A new suite goes into `tests/it`; one leaves
-it only by amending that ADR.
+it only by amending that ADR. `presence_account_tests`, the twentieth suite of that ADR, moved
+to the `tests/it` target of `soos-presence-core` with PR 10 of the split (ADR 2026-12-12
+"Extraction of `soos-presence-core` From `soos-daemon`"): it holds no process-global state.
 
 | Suite | Why it keeps its own process |
 |---|---|
@@ -956,4 +961,3 @@ it only by amending that ADR.
 | `pad_wiring_tests`, `pad_startup_validation_tests`, `pad_ensemble_wiring_tests`, `pad_v1se_real_model_tests` | ONNX Runtime sessions, which made timing-sensitive dispatcher tests flaky in the same process |
 | `pad_nonface_pipeline_real_model_tests`, `system_onnxruntime_startup_tests` | named as `--test` targets by `tests/docker/system_onnxruntime_test.sh` |
 | `pcx_wire_routing_tests` | named as a `--test` target by `Docs/DEVELOPMENT_WORKFLOW.md` (armv7 check) |
-| `presence_account_tests` | named by the spec allow-list; it moves to `soos-presence-core` with PR 10 |

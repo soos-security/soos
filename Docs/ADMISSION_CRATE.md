@@ -13,7 +13,7 @@ behaviour itself is described in `Docs/DAEMON.md` and `Docs/IPC_PROTOCOL.md` (St
 
 It is a business crate: `#![forbid(unsafe_code)]`, no Tokio, no `nix`, no `zbus`, no camera, no model and no store. It
 depends on `soos-policy`, `soos-protocol`, `libc`, `tracing` and `thiserror` only. Only `soos-daemon` depends on it
-(SPL2); `soos-presence-core` (PR 10 of the split) will be its second consumer.
+(SPL2) and `soos-presence-core` (PR 10 of the split, the logind session types), which `soos-daemon` depends on in turn.
 
 ## 2. Modules
 

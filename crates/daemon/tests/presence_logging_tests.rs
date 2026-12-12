@@ -350,7 +350,7 @@ fn tally(records: &[(u16, u64)]) -> Vec<u8> {
     out
 }
 
-fn fixed_now() -> Result<u64, soos_daemon::DaemonError> {
+fn fixed_now() -> Result<u64, soos_daemon::presence::PresenceError> {
     Ok(NOW_S)
 }
 

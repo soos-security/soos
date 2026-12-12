@@ -91,3 +91,14 @@ impl From<soos_admission::AdmissionConfigError> for DaemonError {
         DaemonError::Config(error.0)
     }
 }
+
+/// A presence-state error of `soos-presence-core` (GitHub #671, owner answer Q4) is the daemon
+/// error of the same variant, with the same message as before the move.
+impl From<soos_presence_core::PresenceError> for DaemonError {
+    fn from(error: soos_presence_core::PresenceError) -> Self {
+        match error {
+            soos_presence_core::PresenceError::Clock(message) => DaemonError::Clock(message),
+            soos_presence_core::PresenceError::Config(message) => DaemonError::Config(message),
+        }
+    }
+}

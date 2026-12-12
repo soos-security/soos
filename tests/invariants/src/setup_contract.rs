@@ -2465,7 +2465,7 @@ fn test_pfp1_presence_read_path_matches_the_daemon() {
         "the decision is a comparison with the read path"
     );
 
-    let presence = read_repo("crates/daemon/src/presence/mod.rs");
+    let presence = read_repo("crates/presence-core/src/lib.rs");
     let daemon_path = format!(
         "{}/{}",
         str_const(&presence, "DEFAULT_KILL_SWITCH_DIR"),
@@ -2510,6 +2510,8 @@ fn test_pfp1_presence_read_path_matches_the_daemon() {
         "crates/admin-cli/src/feature_switch.rs",
         "crates/daemon/src/presence/mod.rs",
         "crates/daemon/src/presence/switch.rs",
+        "crates/presence-core/src/lib.rs",
+        "crates/presence-core/src/skip_reason.rs",
         "crates/daemon/src/presence/worker.rs",
         "crates/gui/src/feature_control.rs",
         "crates/gui/src/onboarding.rs",
@@ -2546,8 +2548,8 @@ fn test_pfp1_presence_read_path_matches_the_daemon() {
     assert!(
         readers
             .iter()
-            .any(|r| r == "crates/daemon/src/presence/mod.rs"),
-        "the scan sees the daemon: {readers:?}"
+            .any(|r| r == "crates/presence-core/src/lib.rs"),
+        "the scan sees the daemon's presence constants (soos-presence-core): {readers:?}"
     );
 }
 
