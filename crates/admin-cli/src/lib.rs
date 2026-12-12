@@ -32,6 +32,7 @@ pub mod daemon_config;
 pub mod error;
 pub mod feature_switch;
 pub mod gdm;
+pub mod hwkey;
 pub mod ir_emitter;
 pub mod logs;
 pub mod lost_mode;
@@ -49,9 +50,9 @@ pub mod user;
 
 pub use args::{
     AddUserArgs, CameraAction, CameraArgs, CameraListArgs, CameraProbeArgs, Cli, Commands,
-    FeatureSwitchArgs, GdmAction, GdmArgs, LogsArgs, LostModeAction, LostModeArgs,
-    NetworkLockAction, NetworkLockArgs, OutputFormat, PamAction, PamArgs, ProximityAction,
-    ProximityArgs, StatusArgs, SwitchAction, TestPamArgs,
+    FeatureSwitchArgs, GdmAction, GdmArgs, KeyAction, KeyArgs, LogsArgs, LostModeAction,
+    LostModeArgs, NetworkLockAction, NetworkLockArgs, OutputFormat, PamAction, PamArgs,
+    ProximityAction, ProximityArgs, StatusArgs, SwitchAction, TestPamArgs,
 };
 pub use camera::{CameraEnvironment, CameraListReport, CameraProbeReport};
 pub use error::AdminCliError;

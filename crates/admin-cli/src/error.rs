@@ -73,6 +73,10 @@ pub enum AdminCliError {
     /// `face|presence enable|disable` refusal or failure (GitHub #758).
     #[error("feature switch: {0}")]
     FeatureSwitch(String),
+
+    /// `soos-admin key` failure (GitHub #817); carries no credential material.
+    #[error("key: {0}")]
+    Key(#[from] crate::hwkey::KeyCommandError),
 }
 
 impl From<getrandom::Error> for AdminCliError {

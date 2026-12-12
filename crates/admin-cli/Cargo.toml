@@ -29,11 +29,16 @@ soos-protocol = { workspace = true }
 soos-camera-v4l = { workspace = true }
 # Pairing record codec for the read-only `proximity status` (GitHub #682)
 soos-proximity = { workspace = true }
+# Physical security key store and listing for `soos-admin key list | revoke` (GitHub #817)
+soos-hwkey = { workspace = true }
+soos-hwkey-adapter = { workspace = true }
 # `[presence] absence_lock*` of `daemon.toml` for the `Absence Lock:` line of `status` (GitHub #811)
 toml = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# Software authenticator for the `key` command tests (GitHub #817); never a normal dependency.
+soos-hwkey-adapter = { workspace = true, features = ["mock"] }
 # PSTKC-01 (GitHub #581): pins the `gdm` flag rule to `PamConfig::is_disabled`.
 soos-pam = { workspace = true }
 soos-camera-v4l = { workspace = true, features = ["mock-camera"] }

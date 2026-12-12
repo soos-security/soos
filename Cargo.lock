@@ -3938,6 +3938,8 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "soos-camera-v4l",
+ "soos-hwkey",
+ "soos-hwkey-adapter",
  "soos-pam",
  "soos-protocol",
  "soos-proximity",

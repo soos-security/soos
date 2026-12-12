@@ -180,6 +180,8 @@ fn run() -> Result<(), AdminCliError> {
 
         Commands::Proximity(args) => run_proximity(&args.action, cli.format),
 
+        Commands::Key(args) => run_key(&args.action, cli.format)?,
+
         Commands::Remote(args) => match args.action {
             soos_admin_cli::args::RemoteAction::ServeCheck => {
                 let report = soos_admin_cli::serve_check::serve_check();
@@ -431,6 +433,29 @@ fn run_network_lock(action: &NetworkLockAction, format: OutputFormat) -> Result<
                     .join(NETWORK_LOCK_RFKILL_DIR)
                     .join(NETWORK_LOCK_RFKILL_FILE),
                 "",
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Runs the `key` subcommand (GitHub #817): root only.
+fn run_key(action: &soos_admin_cli::KeyAction, format: OutputFormat) -> Result<(), AdminCliError> {
+    use soos_admin_cli::hwkey;
+    hwkey::require_root(nix::unistd::geteuid().as_raw())?;
+    match action {
+        soos_admin_cli::KeyAction::List { dir } => {
+            let rows = hwkey::list(dir)?;
+            match format {
+                OutputFormat::Table => print!("{}", hwkey::format_table(&rows)),
+                OutputFormat::Json => println!("{}", hwkey::format_json(&rows)),
+            }
+        }
+        soos_admin_cli::KeyAction::Revoke { key_id, dir } => {
+            let row = hwkey::revoke(dir, key_id)?;
+            println!(
+                "[OK] Key {} ({} of {}) revoked; it can no longer unlock.",
+                row.key_id, row.label, row.user
             );
         }
     }
