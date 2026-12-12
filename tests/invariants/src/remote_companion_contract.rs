@@ -73,8 +73,23 @@ pub(crate) fn sw_delivery_block(sw: &str) -> &str {
     &sw[start + SW_DELIVERY_BEGIN.len()..end]
 }
 
+/// The only bans the `sw.js` delivery block is exempt from: the owner decision of 2026-12-12 on
+/// GitHub #568 allows one integer in IndexedDB and one receipt `fetch(`, nothing else. Every
+/// other ban keeps covering the whole worker, the block included.
+pub(crate) const SW_DELIVERY_EXEMPT: [&str; 2] = ["indexedDB", "fetch("];
+
+/// The `sw.js` text a ban on `forbidden` is checked against: the worker without its delivery
+/// block for the two exempt tokens ([`SW_DELIVERY_EXEMPT`]), the whole worker otherwise.
+pub(crate) fn sw_checked_for(sw: &str, forbidden: &str) -> String {
+    if SW_DELIVERY_EXEMPT.contains(&forbidden) {
+        sw_without_delivery_block(sw)
+    } else {
+        sw.to_string()
+    }
+}
+
 /// `sw.js` with the single delivery block removed (owner-approved contract migration of
-/// 2026-12-12, GitHub #568), so the no-storage and request checks still cover every other line.
+/// 2026-12-12, GitHub #568). Used only through [`sw_checked_for`] and for the `fetch(` counts.
 pub(crate) fn sw_without_delivery_block(sw: &str) -> String {
     let block = sw_delivery_block(sw);
     let start = sw.find(SW_DELIVERY_BEGIN).expect("begin marker");

@@ -34,7 +34,7 @@
 use std::collections::BTreeSet;
 
 use crate::remote_companion_contract::{
-    app_without_tour_storage, read, sw_without_delivery_block, TOUR_STORAGE_BEGIN, TOUR_STORAGE_END,
+    app_without_tour_storage, read, sw_checked_for, TOUR_STORAGE_BEGIN, TOUR_STORAGE_END,
 };
 
 const APP_JS: &str = "crates/remote/assets/app.js";
@@ -1037,13 +1037,7 @@ fn test_ptr_s3_every_access_is_guarded_and_blocked_storage_stays_dismissable() {
 fn test_ptr_s4_no_other_storage_api() {
     let app = app();
     for rel in [APP_JS, SW_JS, INDEX] {
-        // Owner-approved contract migration (2026-12-12, GitHub #568): the `sw.js` delivery
-        // block is the worker's single storage exception (pinned by PSQ8).
-        let text = if rel == SW_JS {
-            sw_without_delivery_block(&read(rel))
-        } else {
-            read(rel)
-        };
+        let text = read(rel);
         for forbidden in [
             "sessionStorage",
             "indexedDB",
@@ -1057,6 +1051,13 @@ fn test_ptr_s4_no_other_storage_api() {
             "globalThis",
             "Reflect.",
         ] {
+            // Owner-approved contract migration (2026-12-12, GitHub #568): in `sw.js` only
+            // `indexedDB` is checked outside the delivery block (`sw_checked_for`).
+            let text = if rel == SW_JS {
+                sw_checked_for(&text, forbidden)
+            } else {
+                text.clone()
+            };
             assert!(
                 !text.contains(forbidden),
                 "{rel} must not contain {forbidden}"

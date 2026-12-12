@@ -33,7 +33,8 @@
 use std::fs;
 
 use crate::remote_companion_contract::{
-    exists, production_part, read, strip_comments, sw_without_delivery_block, workspace_root,
+    exists, production_part, read, strip_comments, sw_checked_for, sw_without_delivery_block,
+    workspace_root,
 };
 
 const SW_JS: &str = "crates/remote/assets/sw.js";
@@ -549,18 +550,23 @@ fn test_ran_s1_service_worker_notification_options() {
         "Function(",
         "setInterval",
     ] {
-        // Owner-approved contract migration (2026-12-12, GitHub #568): see
-        // `sw_without_delivery_block`.
+        // Owner-approved contract migration (2026-12-12, GitHub #568): only `indexedDB` is
+        // checked outside the delivery block (`sw_checked_for`); every other ban covers it.
         assert!(
-            !outside_delivery_block().contains(forbidden),
+            !checked_for(forbidden).contains(forbidden),
             "sw.js must not contain {forbidden}"
         );
     }
 }
 
-/// `sw.js` without its delivery block (GitHub #568), comments stripped.
+/// `sw.js` without its delivery block (GitHub #568), comments stripped: the `fetch(` count.
 fn outside_delivery_block() -> String {
     strip_js_comments(&sw_without_delivery_block(&read(SW_JS)))
+}
+
+/// The comment-stripped `sw.js` a ban on `forbidden` is checked against (`sw_checked_for`).
+fn checked_for(forbidden: &str) -> String {
+    strip_js_comments(&sw_checked_for(&read(SW_JS), forbidden))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -704,9 +710,10 @@ fn test_ran_s2_service_worker_resubscribes_once_with_the_page_request_shape() {
         "indexedDB",
         "caches",
     ] {
-        // Owner-approved contract migration (2026-12-12, GitHub #568).
+        // Owner-approved contract migration (2026-12-12, GitHub #568): only `indexedDB` is
+        // checked outside the delivery block.
         assert!(
-            !outside_delivery_block().contains(forbidden),
+            !checked_for(forbidden).contains(forbidden),
             "sw.js must not contain {forbidden}"
         );
     }

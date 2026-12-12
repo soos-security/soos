@@ -28,7 +28,7 @@ use std::fs;
 use std::process::Command;
 
 use crate::remote_companion_contract::{
-    read, strip_comments, sw_delivery_block, sw_without_delivery_block, workspace_root,
+    read, strip_comments, sw_checked_for, sw_delivery_block, workspace_root, SW_DELIVERY_EXEMPT,
 };
 
 const SW_JS: &str = "crates/remote/assets/sw.js";
@@ -380,12 +380,11 @@ fn test_pfr5_freshness_wiring_and_traceability() {
         !code.contains("notification.timestamp"),
         "sw.js never trusts notification.timestamp (WebKit drops it; GitHub #568)"
     );
-    // Owner-approved contract migration (2026-12-12, GitHub #568): the delivery block is the
-    // worker's single storage exception (pinned by PSQ8).
-    let outside = strip_comments(&sw_without_delivery_block(&sw));
+    // Owner-approved contract migration (2026-12-12, GitHub #568): only `indexedDB` is
+    // checked outside the delivery block (`sw_checked_for`); the other bans cover it.
     for forbidden in ["indexedDB", "localStorage", "caches", "setInterval"] {
         assert!(
-            !outside.contains(forbidden),
+            !strip_comments(&sw_checked_for(&sw, forbidden)).contains(forbidden),
             "sw.js must not use {forbidden}"
         );
     }
@@ -832,6 +831,9 @@ fn test_psq9_service_worker_sequence_and_receipt_behaviour() {
 /// route; the page shows the receipt; docs, ADR and matrix rows exist.
 #[test]
 fn test_psq8_receipt_wiring_and_traceability() {
+    // The block is exempt from exactly the two bans of the owner decision (one integer in
+    // IndexedDB, one receipt request); every other worker ban covers it too.
+    assert_eq!(SW_DELIVERY_EXEMPT, ["indexedDB", "fetch("]);
     let sw = read(SW_JS);
     let block = strip_comments(sw_delivery_block(&sw));
     assert_eq!(block.matches("indexedDB").count(), 1, "one IndexedDB use");
