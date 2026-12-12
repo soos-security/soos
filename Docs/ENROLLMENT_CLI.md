@@ -91,7 +91,7 @@ sudo systemctl start soos-daemon
 - **No silent minting**: `enroll`, `import`, `list`, `delete`, `soos-gui` and `soos-daemon` never create a new key while templates (or snapshots) exist; a lost key is reported (`Key file ... is missing while the store holds encrypted data`) so it can be restored from a backup.
 - **Memory**: like every subcommand, `rekey` locks its pages with `mlockall` (best effort; a refusal prints one warning) so the keys do not reach swap.
 
-Verification: `crates/biometric-store/tests/key_rotation_tests.rs`, `crates/evidence-store/tests/key_rotation_tests.rs`, `crates/enrollment-cli/tests/rekey_tests.rs`, `crates/daemon/tests/key_rotation_guard_tests.rs`, `soos-invariants::key_protection_contract` (matrix rows KPR1–KPR19).
+Verification: `crates/biometric-store/tests/key_rotation_tests.rs`, `crates/evidence-store/tests/key_rotation_tests.rs`, `crates/enrollment-cli/tests/rekey_tests.rs`, `crates/daemon/tests/it/key_rotation_guard_tests.rs`, `soos-invariants::key_protection_contract` (matrix rows KPR1–KPR19).
 
 ### `soos-enroll keys seal --tpm2` / `soos-enroll keys unseal`
 

@@ -141,7 +141,7 @@ The BLE proximity token is tested without a phone, an adapter or BlueZ:
 - **The time source is the caller's.** Every method takes the monotonic time in milliseconds, so a
   dwell, the absence timeout or a clock step back is a number in the test, never a sleep.
 - **BlueZ adapter (`MockBluez`).** The daemon adapter sits behind the `BluezAdapter` trait
-  (`soos_daemon::proximity`). The test double `MockBluez` (`crates/daemon/tests/proximity_tests.rs`)
+  (`soos_daemon::proximity`). The test double `MockBluez` (`crates/daemon/tests/it/proximity_tests.rs`)
   scripts, per call kind (`connect`, `start_discovery`, `device_rssi`), an RSSI reading, silence
   (`Ok(None)`), a `BluezError` (bus unavailable, adapter missing, powered off, malformed, call
   failure) or a call that never answers. The tests of a call past its deadline assert `Uncertain`

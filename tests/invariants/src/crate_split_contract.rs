@@ -1,7 +1,7 @@
 //! Split of `soos-remote` and `soos-daemon` (GitHub #671, split part; spec
 //! AI/architect_spec_split_remote_daemon.md; ADRs 2026-12-10 "Split of `soos-remote` Into Domain
 //! Crates" and "Split of `soos-daemon`: Admission Crate and Test-Binary Consolidation"; rows
-//! SPL1-SPL4, SPL7, SPL11, SPL12, SPL14, SPL15, SPL18-SPL19).
+//! SPL1-SPL4, SPL7, SPL11, SPL12, SPL14-SPL16, SPL18-SPL19).
 //!
 //! The extraction PRs add their own checks here (SPL1-SPL17). This first part keeps the owner's
 //! decisions and the amended crate-granularity rule from drifting out of the documents every
@@ -1167,7 +1167,8 @@ fn test_spl15_admission_is_tokio_free() {
     ] {
         assert!(
             exists(&format!("crates/admission/tests/{moved}"))
-                && !exists(&format!("crates/daemon/tests/{moved}")),
+                && !exists(&format!("crates/daemon/tests/{moved}"))
+                && !exists(&format!("crates/daemon/tests/it/{moved}")),
             "{moved} moved with the admission group (spec rule 4)"
         );
     }
@@ -1273,6 +1274,50 @@ const REMOTE_SEPARATE_TEST_BINARIES: [&str; 3] = [
     "log_filter_tests",
     "process_guard_tests",
     "ring_server_tests",
+];
+
+/// The integration test binaries of `soos-daemon` kept apart from the consolidated `tests/it`
+/// target (spec section 4, PR 6). Closed list: a new suite goes into `tests/it`, and a suite
+/// leaves it only by an amendment of the spec or of the ADR 2026-12-12 "Daemon Test-Binary
+/// Allow-List" (reasons in `Docs/DAEMON.md`, section "Integration test binaries"):
+/// - process-global memory and dump state: `core_dump_protection_tests` (`RLIMIT_CORE`, the
+///   dumpable flag), `hardening_tests`, `swap_protection_tests` and
+///   `status_memory_locked_tests` (`mlockall`/`munlockall` of the whole process);
+/// - the process panic hook: `panic_hook_tests`, `panic_hook_build_policy_tests`;
+/// - a global `tracing` subscriber (`try_init`): `pad_evidence_tests`,
+///   `pipeline_integration_tests`;
+/// - `tracing` callsite interest, which is process-wide, for thread-local log captures
+///   documented as needing their own process: `presence_logging_tests`,
+///   `presence_period_logging_tests`;
+/// - the process-wide account lookup cap of `soos_daemon::account_binding`:
+///   `account_lookup_cap_tests`;
+/// - ONNX Runtime sessions documented as making timing-sensitive tests flaky in the same
+///   process: `pad_wiring_tests`, `pad_startup_validation_tests`, `pad_ensemble_wiring_tests`,
+///   `pad_v1se_real_model_tests`;
+/// - named as `--test` targets by scripts or docs: `pad_nonface_pipeline_real_model_tests`,
+///   `system_onnxruntime_startup_tests` (`tests/docker/system_onnxruntime_test.sh`),
+///   `pcx_wire_routing_tests` (`Docs/DEVELOPMENT_WORKFLOW.md`);
+/// - `presence_account_tests`, named by the spec allow-list (it moves with PR 10).
+const DAEMON_SEPARATE_TEST_BINARIES: [&str; 19] = [
+    "account_lookup_cap_tests",
+    "core_dump_protection_tests",
+    "hardening_tests",
+    "pad_ensemble_wiring_tests",
+    "pad_evidence_tests",
+    "pad_nonface_pipeline_real_model_tests",
+    "pad_startup_validation_tests",
+    "pad_v1se_real_model_tests",
+    "pad_wiring_tests",
+    "panic_hook_build_policy_tests",
+    "panic_hook_tests",
+    "pcx_wire_routing_tests",
+    "pipeline_integration_tests",
+    "presence_account_tests",
+    "presence_logging_tests",
+    "presence_period_logging_tests",
+    "status_memory_locked_tests",
+    "swap_protection_tests",
+    "system_onnxruntime_startup_tests",
 ];
 
 /// Module names declared as `mod <name>;` (optionally `pub`) in `text`, in order.
@@ -1429,7 +1474,7 @@ fn crate_test_files(crate_dir: &str) -> Vec<(String, String)> {
 
 #[test]
 fn test_spl16_test_binaries_match_the_allow_list() {
-    // PR 7: `soos-remote`. PR 6 adds `soos-daemon` with its own allow-list.
+    // PR 7: `soos-remote`. PR 6 (`soos-daemon`) has its own test below.
     let violations = test_layout_violations(
         &crate_test_files("crates/remote"),
         &read("crates/remote/Cargo.toml"),
@@ -1438,6 +1483,21 @@ fn test_spl16_test_binaries_match_the_allow_list() {
     assert!(
         violations.is_empty(),
         "crates/remote/tests departs from the consolidated layout (SPL16):\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn test_spl16_daemon_test_binaries_match_the_allow_list() {
+    // PR 6: `soos-daemon`. PR 7 (`soos-remote`) has its own test above.
+    let violations = test_layout_violations(
+        &crate_test_files("crates/daemon"),
+        &read("crates/daemon/Cargo.toml"),
+        &DAEMON_SEPARATE_TEST_BINARIES,
+    );
+    assert!(
+        violations.is_empty(),
+        "crates/daemon/tests departs from the consolidated layout (SPL16):\n{}",
         violations.join("\n")
     );
 }

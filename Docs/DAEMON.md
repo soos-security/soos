@@ -504,7 +504,7 @@ has just created, before it restarts the daemon (`Docs/PACKAGING_AND_PROVISIONIN
 - **Request nonce in logs**: the 256-bit `request_id` is never logged. A log line that needs to
   correlate a request uses `request_id = %short_request_id(&req.request_id)`: the first 4 bytes of
   `SHA-256("soos.request-id.log.v1" || request_id)` as 8 hex digits, which reveals no nonce bit
-  (enforced by `crates/daemon/tests/request_id_logging_tests.rs`).
+  (enforced by `crates/daemon/tests/it/request_id_logging_tests.rs`).
 - **Bounded client-triggered logging** (GitHub #521, ADR 2026-11-20 "Account-Keyed Admission
   Limits, a First-Frame Deadline for Root Peers and Bounded Rejection Logging"): journald drops a
   service's lines once it logged more than `RateLimitBurst` (10 000) lines in
@@ -917,3 +917,30 @@ deadline of at most 500 ms and turns any failure into `Uncertain`, and the `Pair
 Nothing in the daemon starts the monitor or reads its state yet: there is no configuration key,
 the proximity gate is off and no unlock decision depends on it. See `Docs/PROXIMITY_CRATE.md` and
 ADR 2026-12-12 "BLE Proximity Adapter Seam and Pairing Store".
+
+## 9. Integration Test Binaries (GitHub #671, PR 6 of the split)
+
+Every integration test suite of `crates/daemon/tests` is a module of one test target,
+`tests/it/main.rs` (`mod <old_file_stem>;`), which includes the shared helpers of
+`tests/common/mod.rs` once. The test build links the daemon and its dependency graph (tokio,
+`zbus`, ONNX Runtime, the camera stack and both stores) once for these suites instead of once
+per file. A test is named `<old_file_stem>::<test name>`; run one suite with
+`cargo test --locked -p soos-daemon --all-features --test it dispatcher_tests::`.
+
+The suites below stay their own test binaries, a closed allow-list pinned by
+`soos-invariants::crate_split_contract::test_spl16_daemon_test_binaries_match_the_allow_list`
+(ADR 2026-12-12 "Daemon Test-Binary Allow-List"). A new suite goes into `tests/it`; one leaves
+it only by amending that ADR.
+
+| Suite | Why it keeps its own process |
+|---|---|
+| `core_dump_protection_tests` | lowers `RLIMIT_CORE` and clears the dumpable flag of the process |
+| `hardening_tests`, `swap_protection_tests`, `status_memory_locked_tests` | lock and unlock the address space of the whole process (`mlockall`/`munlockall`) |
+| `panic_hook_tests`, `panic_hook_build_policy_tests` | install and remove the process panic hook |
+| `pad_evidence_tests`, `pipeline_integration_tests` | install a global `tracing` subscriber (`try_init`) |
+| `presence_logging_tests`, `presence_period_logging_tests` | thread-local log captures that need every test of the process to install a subscriber (`tracing` callsite interest is process-wide) |
+| `account_lookup_cap_tests` | fills the process-wide account lookup cap of `soos_daemon::account_binding` |
+| `pad_wiring_tests`, `pad_startup_validation_tests`, `pad_ensemble_wiring_tests`, `pad_v1se_real_model_tests` | ONNX Runtime sessions, which made timing-sensitive dispatcher tests flaky in the same process |
+| `pad_nonface_pipeline_real_model_tests`, `system_onnxruntime_startup_tests` | named as `--test` targets by `tests/docker/system_onnxruntime_test.sh` |
+| `pcx_wire_routing_tests` | named as a `--test` target by `Docs/DEVELOPMENT_WORKFLOW.md` (armv7 check) |
+| `presence_account_tests` | named by the spec allow-list; it moves to `soos-presence-core` with PR 10 |

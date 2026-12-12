@@ -751,7 +751,7 @@ pub async fn build_pipeline(options: PipelineOptions) -> PipelineParts {
             // camera this fixture builds captures 320x240 frames; the PAD-context-scale
             // gate correctly rejects that mismatched geometry as too close. This generic
             // fixture is shared by tests unrelated to GitHub #632/#507, so the gate is
-            // disabled here; `crates/daemon/tests/consensus_face_too_close_tests.rs` and
+            // disabled here; `crates/daemon/tests/it/consensus_face_too_close_tests.rs` and
             // `crates/vision/tests/pad_context_scale_tests.rs` exercise it directly with
             // self-consistent geometry.
             min_pad_context_scale: 0.0,

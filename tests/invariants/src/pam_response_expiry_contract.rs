@@ -338,7 +338,7 @@ fn test_pre_legacy_untagged_frames_decision_is_recorded() {
         ipc.contains("Untagged Legacy Client Frames Stay Accepted"),
         "Docs/IPC_PROTOCOL.md §12 must cite the legacy-frame ADR"
     );
-    let daemon_test = read("crates/daemon/tests/wire_discriminator_tests.rs");
+    let daemon_test = read("crates/daemon/tests/it/wire_discriminator_tests.rs");
     assert!(
         daemon_test.contains("fn test_204_legacy_untagged_status_request_still_served"),
         "the legacy-frame contract test must stay in place"

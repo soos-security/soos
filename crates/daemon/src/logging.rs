@@ -14,7 +14,7 @@
 //!
 //! The request nonce is anonymized with [`short_request_id`] and logged only as
 //! `request_id = %short_request_id(&req.request_id)` (GitHub #257; enforced by
-//! `crates/daemon/tests/request_id_logging_tests.rs`).
+//! `crates/daemon/tests/it/request_id_logging_tests.rs`).
 
 use sha2::{Digest, Sha256};
 use soos_protocol::types::RequestId;

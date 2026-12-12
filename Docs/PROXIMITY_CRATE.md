@@ -88,7 +88,7 @@ Second slice of #682, ADR 2026-12-12 "BLE Proximity Adapter Seam and Pairing Sto
 
 The module is **not wired**: the daemon never starts the monitor or reads the state yet, so the
 gate is off and no unlock decision depends on it (invariant PXY21). Tests use the scripted
-`MockBluez` double (`crates/daemon/tests/proximity_tests.rs`); nothing touches the system bus.
+`MockBluez` double (`crates/daemon/tests/it/proximity_tests.rs`); nothing touches the system bus.
 
 ## `soos-admin proximity status`
 
