@@ -29,6 +29,9 @@ soos-enrollment-cli = { workspace = true }
 soos-brand-reveal = { workspace = true }
 # Intruder alarm switch (GitHub #743): the armed-state file codec.
 soos-intruder = { workspace = true }
+# Remote camera view indicator while the session is unlocked (GitHub #763): the coordinated
+# lock-state poller shared with the lock-screen adapters.
+soos-lockstatus = { workspace = true }
 
 clap = { workspace = true }
 tracing = { workspace = true }

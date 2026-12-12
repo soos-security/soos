@@ -81,9 +81,10 @@ pub fn label(presented: Presented, now_ms: u64, prefs: MotionPrefs) -> String {
 /// One `--watch` JSON object (no newline): the presented state, whether the daemon answered and
 /// the transition counter.
 ///
-/// The remote view flag (GitHub #763) is not part of the line yet: the GNOME Shell extension
-/// accepts exactly these three keys, so the key is added only after the extension accepts it
-/// (ADR 2026-12-12 "On-Screen Remote View Indicator", follow-up).
+/// The remote view flag (GitHub #763) is not part of this line: the GNOME Shell extension
+/// accepts exactly these three keys. A consumer that reads the flag asks for
+/// [`json_with_remote_view`] with `--watch --remote-view` (ADR 2026-12-12 "On-Screen Remote View
+/// Indicator").
 #[must_use]
 pub fn json(view: &LockView) -> String {
     let state = match view.presented() {
@@ -96,6 +97,15 @@ pub fn json(view: &LockView) -> String {
         view.available(),
         view.sequence
     )
+}
+
+/// One `--watch --remote-view` JSON object (no newline): the [`json`] keys followed by
+/// `remote_view` (GitHub #763), always present; `false` whenever the daemon did not answer.
+#[must_use]
+pub fn json_with_remote_view(view: &LockView) -> String {
+    let base = json(view);
+    let head = base.strip_suffix('}').unwrap_or(&base);
+    format!("{head},\"remote_view\":{}}}", view.remote_view)
 }
 
 /// The exact `--once` stdout bytes (no trailing newline). While a remote camera view is served

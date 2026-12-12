@@ -57,16 +57,21 @@ because it is a lock-screen-side mechanism, independent of the PAM wire response
 While `soos-remote` serves a live camera view of this PC (`Docs/REMOTE_COMPANION.md` section 2f),
 the daemon raises a **remote view** flag that both adapters show next to the scan state, whatever
 that state is. It is device-wide: every local user's lock screen shows it, whoever's companion
-runs the view. It appears with the first admitted view request and clears at most
-`REMOTE_VIEW_HOLD_MS` (5 s) after the last one, before the camera LED goes off (10 s by default).
-There is no option to hide it.
+runs the view. The daemon raises it with the first admitted view request, before the first frame
+is captured; an adapter shows it within one lock-screen poll interval (500 ms by default, the
+hyprlock `update` period for the labels), plus at most the 250 ms shared cache (§7). It clears at
+most `REMOTE_VIEW_HOLD_MS` (5 s) after the last request, before the camera LED goes off (10 s by
+default), and the adapters drop it within one more poll interval. There is no option to hide it.
 
 | Adapter | Shown while a remote view runs |
 |---|---|
 | swaylock-plugin widget | a second line "Remote camera view" in amber below the scan label (no motion) |
 | hyprlock `--once --format label` | the scan label, two spaces, `◉  Remote camera view` |
 | hyprlock `--once --format glyph` / `text` | the scan glyph or words, two spaces, `◉` or "Remote camera view" (alone while idle in `text`) |
-| `--watch` JSON, GNOME Shell extension | not yet: the extension accepts exactly three keys, so the key comes with its extension update (follow-up of #763) |
+| `soos-lockstatus --watch --remote-view` | every JSON line gains `"remote_view":true` (or `false`); a change of the flag alone writes a line (§6) |
+| GNOME Shell extension | not yet: it runs plain `--watch`, whose line keeps exactly three keys; it opts in with its own update (follow-up of #763) |
+| `soos-gui`, session unlocked | an amber notice "Remote camera view: soos-remote is showing this PC's camera on another device right now." at the top of the window, within about 1 s |
+| any status bar, session unlocked | `soos-lockstatus --once --format text` polled every second or slower (the daemon answers the flag to any UID with a local seat session, locked or not), for example a waybar `custom` module with `"exec": "soos-lockstatus --once --format text"` and `"interval": 1`: it prints "Remote camera view" while a view runs and nothing while idle |
 
 A transport error drops the flag like every other datum (the line disappears). The flag only says
 that a view is being served: never who views, from where, or what the camera sees.
@@ -199,6 +204,17 @@ counter, restarting with the daemon). Polls every 500 ms by default (`--interval
 250..=2000: at most 4 Hz), backs off 1 s, 2 s, then 4 s while the daemon fails, and exits 0 when
 stdout closes. The JSON is for programs; a lock screen must render `state` only.
 
+```sh
+soos-lockstatus --watch --remote-view
+{"state":"idle","available":true,"sequence":3,"remote_view":true}
+```
+
+With `--remote-view` (GitHub #763) every line carries a fourth key, `remote_view`: `true` while a
+`soos-remote` live camera view is served (§2.1), `false` otherwise and whenever `available` is
+`false`; a change of the flag alone also writes a line, and a line is at most 128 bytes. Plain
+`--watch` never writes the key, so a consumer that checks the exact key set (the GNOME Shell
+extension) is unaffected. `--remote-view` requires `--watch`.
+
 ## 7. Per-user coordination
 
 The daemon allows each user two regular connections, one extra connection reserved for an `Auth`
@@ -221,7 +237,8 @@ monitor, one widget per output) could hold the connection `pam_soos.so` needs. E
 
 The file holds one line such as `v1 scanning 3 0 123456 6db2722693fa5425` (state, sequence,
 failure count, `CLOCK_BOOTTIME` milliseconds, a hash of the socket path), followed by the field
-` remote_view` while a remote camera view is served (§2.1; never on an unavailable record). It is the user's own
+` remote_view` while a remote camera view is served (§2.1; never on an unavailable record). The
+remote view monitor of `soos-gui` (§2.1) is one more client of this coordination. It is the user's own
 coarse state; another process of the same user can make the adapters show a wrong state or none,
 never a success state and never another user's state.
 

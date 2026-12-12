@@ -301,3 +301,43 @@ fn test_lka6_watch_exits_when_stdout_closes_while_the_state_is_stable() {
     std::thread::sleep(Duration::from_millis(700));
     assert_eq!(daemon.requests(), polls, "no poll after the exit");
 }
+
+/// RVI9 (GitHub #763, second slice): `--watch --remote-view` adds the `remote_view` key to every
+/// line; `--remote-view` without `--watch` is a usage error (silent with `--once`).
+#[test]
+fn test_rvi_watch_remote_view_flag_prints_the_key() {
+    let dir = runtime_dir();
+    let daemon = MockDaemon::start(Behavior::AnswerRemoteView(LockWidgetState::Idle, 4));
+    let mut child = Command::new(BIN)
+        .args(["--watch", "--remote-view", "--socket"])
+        .arg(&daemon.path)
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let mut line = Vec::new();
+    let mut byte = [0u8; 1];
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        use std::io::Read;
+        if stdout.read(&mut byte).unwrap() == 0 || byte[0] == b'\n' {
+            break;
+        }
+        line.push(byte[0]);
+    }
+    child.kill().unwrap();
+    let _ = child.wait();
+    assert_eq!(
+        String::from_utf8(line).unwrap(),
+        r#"{"state":"idle","available":true,"sequence":4,"remote_view":true}"#
+    );
+
+    let socket = dir.path().join("absent.sock");
+    let (out, _) = once(Some(dir.path()), &socket, &["--remote-view"]);
+    assert!(out.status.success(), "--once never fails");
+    assert!(out.stdout.is_empty() && out.stderr.is_empty());
+    let (out, _) = run(None, &["--remote-view"]);
+    assert!(!out.status.success(), "--remote-view requires --watch");
+}

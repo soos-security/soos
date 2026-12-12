@@ -16,15 +16,15 @@
 use std::ffi::OsStr;
 
 use soos_lockstatus::format::{
-    glyph, json, label, once_output, text, OutputFormat, IDLE_GLYPH, IDLE_TEXT,
-    NOT_RECOGNIZED_GLYPH, NOT_RECOGNIZED_TEXT, REMOTE_VIEW_GLYPH, REMOTE_VIEW_SEPARATOR,
+    glyph, json, json_with_remote_view, label, once_output, text, OutputFormat, IDLE_GLYPH,
+    IDLE_TEXT, NOT_RECOGNIZED_GLYPH, NOT_RECOGNIZED_TEXT, REMOTE_VIEW_GLYPH, REMOTE_VIEW_SEPARATOR,
     REMOTE_VIEW_TEXT, SCANNING_GLYPHS, SCANNING_STATIC_GLYPH, SCANNING_TEXT,
 };
 use soos_lockstatus::motion::{
     cubic_bezier, resolve_motion_prefs, MotionPrefs, EASE_STANDARD, T_PENDING_MS,
 };
 use soos_lockstatus::view::{LockView, Presented, ViewState};
-use soos_lockstatus::MAX_JSON_LINE_BYTES;
+use soos_lockstatus::{MAX_JSON_LINE_BYTES, MAX_REMOTE_VIEW_JSON_LINE_BYTES};
 use soos_protocol::{LockStateResponse, LockWidgetState, CURRENT_VERSION};
 
 const FULL: MotionPrefs = MotionPrefs { reduced: false };
@@ -411,4 +411,52 @@ fn test_rvi_json_line_is_unchanged_until_the_gnome_extension_accepts_the_key() {
         assert_eq!(json(&remote(state, 2)), json(&view(state, 2)));
     }
     assert!(!json(&remote(ViewState::Idle, 2)).contains("remote"));
+}
+
+/// RVI8 (GitHub #763, second slice): the `--watch --remote-view` line is the three-key line plus a
+/// trailing `remote_view` boolean, always present, bounded by `MAX_REMOTE_VIEW_JSON_LINE_BYTES`
+/// (newline included); an unavailable view never carries `true`.
+#[test]
+fn test_rvi_watch_line_with_the_remote_view_key() {
+    assert_eq!(MAX_REMOTE_VIEW_JSON_LINE_BYTES, 128);
+    for state in [
+        ViewState::Unavailable,
+        ViewState::Idle,
+        ViewState::Scanning,
+        ViewState::NotRecognized,
+    ] {
+        for sequence in [0, 1, u64::MAX] {
+            for flag in [false, true] {
+                let v = LockView {
+                    state,
+                    sequence,
+                    remote_view: flag,
+                };
+                let line = json_with_remote_view(&v);
+                assert!(
+                    line.len() < MAX_REMOTE_VIEW_JSON_LINE_BYTES,
+                    "{line} (newline included)"
+                );
+                let base = json(&v);
+                assert_eq!(
+                    line,
+                    format!("{},\"remote_view\":{flag}}}", &base[..base.len() - 1])
+                );
+                let keys: Vec<&str> = line
+                    .trim_matches(['{', '}'])
+                    .split(',')
+                    .map(|kv| kv.split(':').next().unwrap().trim_matches('"'))
+                    .collect();
+                assert_eq!(keys, ["state", "available", "sequence", "remote_view"]);
+            }
+        }
+    }
+    assert_eq!(
+        json_with_remote_view(&remote(ViewState::Scanning, 3)),
+        r#"{"state":"scanning","available":true,"sequence":3,"remote_view":true}"#
+    );
+    assert_eq!(
+        json_with_remote_view(&LockView::UNAVAILABLE),
+        r#"{"state":"idle","available":false,"sequence":0,"remote_view":false}"#
+    );
 }

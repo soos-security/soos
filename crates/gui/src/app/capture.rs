@@ -372,5 +372,7 @@ pub fn capture_app(
             gate.note_listed();
             gate
         },
+        // The capture never polls the daemon: no remote view notice (GitHub #763).
+        remote_view: None,
     })
 }

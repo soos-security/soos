@@ -3763,6 +3763,7 @@ dependencies = [
  "soos-frame",
  "soos-inference-ort",
  "soos-intruder",
+ "soos-lockstatus",
  "soos-policy",
  "soos-protocol",
  "soos-test-fixtures",

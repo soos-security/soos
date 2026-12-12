@@ -2383,8 +2383,9 @@ impl ConnectionDispatcher {
 
         pipe.camera.notify_activity();
         // GitHub #763: an admitted soos-remote view request raises the device-wide remote view
-        // flag of the lock-state snapshot before any pixel is read, so the indicator never
-        // lags the view (ADR 2026-12-12 "On-Screen Remote View Indicator").
+        // flag of the lock-state snapshot before any pixel is read, so an adapter shows it
+        // within one of its poll intervals of the view start (ADR 2026-12-12 "On-Screen Remote
+        // View Indicator").
         if origin == PreviewPeerOrigin::RemoteCompanion {
             self.lock_state.mark_remote_view(now_ns);
         }
