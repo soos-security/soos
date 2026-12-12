@@ -2,7 +2,7 @@
 
 - **Date**: 2026-12-12
 - **Issue**: GitHub #671 (split part), PR 8 of the sequence in spec section 6 — **Branch**:
-  `chore/extract-companion-state-slice`
+  `chore/extract-companion-state`
 - **Spec**: `AI/architect_spec_split_remote_daemon.md` sections 4–6 (rules 1–10, acceptance A1–A10)
 - **ADRs**: 2026-12-10 "Split of `soos-remote` Into Domain Crates" (owner answers Q3, Q7) and 2026-12-12 "Extraction
   of `soos-companion-state` From `soos-remote`" (the decisions of this PR)
