@@ -16,6 +16,7 @@
     reason = "Idiomatic policy type naming"
 )]
 
+pub mod attention;
 pub mod decision;
 pub mod error;
 pub mod face_backoff;
@@ -25,6 +26,13 @@ pub mod release_floor;
 pub mod threshold;
 pub mod threshold_file;
 
+pub use attention::{
+    AttentionConfig, AttentionPose, AttentionRefusal, AttentionSample, AttentionState,
+    AttentionTracker, ATTENTION_PITCH_LIMIT_DEG, DEFAULT_ATTENTION_DWELL_MS,
+    DEFAULT_ATTENTION_MAX_PITCH_DEG, DEFAULT_ATTENTION_MAX_YAW_DEG,
+    DEFAULT_ATTENTION_MIN_PITCH_DEG, MAX_ATTENTION_DWELL_MS, MAX_ATTENTION_SAMPLE_GAP_MS,
+    MAX_ATTENTION_YAW_DEG, MIN_ATTENTION_DWELL_MS, MIN_ATTENTION_YAW_DEG,
+};
 pub use decision::{evaluate_decision, AuthContext, AuthorizationEngine};
 pub use error::PolicyError;
 pub use face_backoff::{BackoffDecision, FaceBackoff, FaceBackoffConfig, FaceBackoffEntry};

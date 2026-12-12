@@ -19,7 +19,11 @@ use crate::error::DaemonError;
 use crate::inference::{InferenceGate, InferencePriority, RequestDeadline};
 use crate::pipeline::{FRAME_POLL_INTERVAL_MS, MAX_FRAME_AGE_NS};
 use soos_camera_v4l::{CameraManager, Frame};
-use soos_policy::{ConsensusDecision, FrameClass, FrameEvaluation, PadAggregator, ThresholdConfig};
+use soos_policy::{
+    AttentionConfig, AttentionPose, AttentionRefusal, AttentionSample, AttentionState,
+    AttentionTracker, ConsensusDecision, FrameClass, FrameEvaluation, PadAggregator,
+    ThresholdConfig,
+};
 use soos_protocol::types::{ReasonClass, Verdict};
 use soos_vision::VisionPipeline;
 
@@ -140,6 +144,37 @@ pub enum ConsensusRun {
     },
     /// Background priority only: an interactive request appeared; nothing was decided.
     Preempted,
+}
+
+/// Outcome of one consensus run with the presence attention gate (GitHub #686).
+#[derive(Debug)]
+pub struct GatedConsensusRun {
+    /// The run; with a gate, an `Allow` the head pose never confirmed is returned as
+    /// `Decided { decision: Pending(Some(FrameClass::Passing)), .. }`.
+    pub run: ConsensusRun,
+    /// `Some` only when the PAD consensus allowed and the gate held the run back: the last
+    /// refusal of the tracker (the only attention detail a caller may log).
+    pub attention_refusal: Option<AttentionRefusal>,
+}
+
+/// Attention tracker of one gated run and its last refusal.
+struct AttentionGate {
+    tracker: AttentionTracker,
+    last_refusal: Option<AttentionRefusal>,
+}
+
+impl AttentionGate {
+    /// Feeds one evaluated capture; `true` when the tracker is `Attending` after it.
+    fn observe(&mut self, sample: AttentionSample) -> bool {
+        match self.tracker.observe(sample) {
+            AttentionState::Attending => true,
+            AttentionState::Dwelling => false,
+            AttentionState::Refused(refusal) => {
+                self.last_refusal = Some(refusal);
+                false
+            }
+        }
+    }
 }
 
 /// Whether a capture taken at `timestamp_ns` is still fresh at `now_ns` (`MAX_FRAME_AGE_NS`).
@@ -267,14 +302,77 @@ const fn aborted(verdict: Verdict, reason: ReasonClass) -> ConsensusRun {
 /// face is too far from the screen (`VisionError::FaceTooFar`) is unusable, like a quality-gate
 /// rejection: never a pass, never a veto, never an absence observation. Nothing is logged per
 /// capture; the run reports the count in `ConsensusRun::Decided::too_far_captures`.
-#[allow(
-    clippy::too_many_lines,
-    reason = "verbatim extraction of the dispatcher consensus loop (GitHub #323)"
-)]
 pub async fn run_face_consensus(
     ctx: &ConsensusContext<'_>,
     template: &[f32],
     deadline: RequestDeadline,
+) -> ConsensusRun {
+    consensus_loop(ctx, template, deadline, None).await
+}
+
+/// [`run_face_consensus`] with the presence attention gate (GitHub #686); `None` is exactly
+/// [`run_face_consensus`].
+///
+/// With a gate, every evaluated capture is also an [`AttentionSample`] (capture timestamp,
+/// `Some(ctx.uid)` only for a passing capture, head pose of the single face). The run breaks
+/// on `Allow` only when the tracker is `Attending` on the same capture; otherwise it keeps
+/// evaluating captures until the deadline. An `Allow` that the gate never confirmed is
+/// returned as `Pending(Some(FrameClass::Passing))`, a plain non-match (never a veto).
+pub async fn run_face_consensus_gated(
+    ctx: &ConsensusContext<'_>,
+    template: &[f32],
+    deadline: RequestDeadline,
+    attention: Option<AttentionConfig>,
+) -> GatedConsensusRun {
+    let mut gate = attention.map(|config| AttentionGate {
+        tracker: AttentionTracker::new(config),
+        last_refusal: None,
+    });
+    let run = consensus_loop(ctx, template, deadline, gate.as_mut()).await;
+    let Some(gate) = gate else {
+        return GatedConsensusRun {
+            run,
+            attention_refusal: None,
+        };
+    };
+    match run {
+        ConsensusRun::Decided {
+            decision: ConsensusDecision::Allow,
+            frames_evaluated,
+            consecutive_passing,
+            last_capture_stale,
+            spoof_capture,
+            absence_streak,
+            too_far_captures,
+        } if !gate.tracker.is_attending() => GatedConsensusRun {
+            run: ConsensusRun::Decided {
+                decision: ConsensusDecision::Pending(Some(FrameClass::Passing)),
+                frames_evaluated,
+                consecutive_passing,
+                last_capture_stale,
+                spoof_capture,
+                absence_streak,
+                too_far_captures,
+            },
+            attention_refusal: gate.last_refusal,
+        },
+        run => GatedConsensusRun {
+            run,
+            attention_refusal: None,
+        },
+    }
+}
+
+/// The consensus loop shared by [`run_face_consensus`] and [`run_face_consensus_gated`].
+#[allow(
+    clippy::too_many_lines,
+    reason = "verbatim extraction of the dispatcher consensus loop (GitHub #323)"
+)]
+async fn consensus_loop(
+    ctx: &ConsensusContext<'_>,
+    template: &[f32],
+    deadline: RequestDeadline,
+    mut gate: Option<&mut AttentionGate>,
 ) -> ConsensusRun {
     // Multi-frame PAD consensus loop (GitHub #147 / PAD-02).
     // Allow requires k consecutive passing captures (live at or above the PAD
@@ -457,8 +555,18 @@ pub async fn run_face_consensus(
                             absence_run = 0;
                         }
 
+                        // GitHub #686: head pose of the single face, for the attention gate
+                        // only (never logged).
+                        let mut pose: Option<AttentionPose> = None;
                         let evaluation = match result {
                             Ok(output) => {
+                                if gate.is_some() {
+                                    let head = soos_vision::estimate_head_pose(&output.landmarks);
+                                    pose = Some(AttentionPose {
+                                        yaw_deg: head.yaw,
+                                        pitch_deg: head.pitch,
+                                    });
+                                }
                                 let sim = match soos_vision::cosine_similarity(
                                     template,
                                     output.embedding.as_slice(),
@@ -543,8 +651,22 @@ pub async fn run_face_consensus(
                         if class == FrameClass::Spoof && spoof_capture.is_none() {
                             spoof_capture = Some(Arc::clone(&frame));
                         }
+                        // GitHub #686: every recorded capture is also an attention sample.
+                        let attending = gate.as_deref_mut().is_none_or(|gate| {
+                            gate.observe(AttentionSample {
+                                timestamp_ns: frame.timestamp_mono_ns,
+                                subject: (class == FrameClass::Passing).then_some(ctx.uid),
+                                pose,
+                            })
+                        });
                         match aggregator.decision() {
-                            ConsensusDecision::Allow => break,
+                            ConsensusDecision::Allow if attending => break,
+                            ConsensusDecision::Allow => {
+                                debug!(
+                                    uid = ctx.uid,
+                                    "PAD consensus reached; waiting for the attention dwell"
+                                );
+                            }
                             ConsensusDecision::SpoofVetoed => {
                                 warn!(
                                     uid = ctx.uid,

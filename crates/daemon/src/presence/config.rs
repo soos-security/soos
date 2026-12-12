@@ -106,6 +106,39 @@ impl Default for PresenceFaceDistanceConfig {
     }
 }
 
+/// `[presence] attention` (GitHub #686): whether presence auto-unlock requires the owner to
+/// face the screen. `head_and_eyes` (eye gaze, needs a landmark model) is not delivered yet
+/// and is refused at load time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AttentionMode {
+    /// No attention gate: presence behaves as before GitHub #686 (default).
+    #[default]
+    Off,
+    /// The head must face the screen (yaw and pitch window) for the dwell time.
+    Head,
+}
+
+/// Validated `[presence] attention*` keys (GitHub #686). The window and dwell are validated
+/// whether or not the gate is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PresenceAttentionConfig {
+    /// Gate mode.
+    pub mode: AttentionMode,
+    /// Window and dwell used when `mode` is not `Off`.
+    pub window: soos_policy::AttentionConfig,
+}
+
+impl PresenceAttentionConfig {
+    /// The gate the presence worker applies: `None` when `mode` is `Off`.
+    #[must_use]
+    pub const fn gate(&self) -> Option<soos_policy::AttentionConfig> {
+        match self.mode {
+            AttentionMode::Off => None,
+            AttentionMode::Head => Some(self.window),
+        }
+    }
+}
+
 impl PresenceFaceDistanceConfig {
     /// Accepts the off value or a finite value within
     /// `MIN_PRESENCE_MIN_FACE_RATIO..=MAX_PRESENCE_MIN_FACE_RATIO`, whether or not presence
@@ -126,5 +159,18 @@ impl PresenceFaceDistanceConfig {
             "[presence] min_face_ratio must be {PRESENCE_MIN_FACE_RATIO_OFF} (off) or within \
              {MIN_PRESENCE_MIN_FACE_RATIO}..={MAX_PRESENCE_MIN_FACE_RATIO}"
         )))
+    }
+}
+
+/// Parses `[presence] attention` (ASCII case-insensitive). `None` for an unknown value and for
+/// the not yet delivered `head_and_eyes`: the caller reports the key, never the value.
+#[must_use]
+pub fn parse_attention_mode(raw: &str) -> Option<AttentionMode> {
+    if raw.eq_ignore_ascii_case("off") {
+        Some(AttentionMode::Off)
+    } else if raw.eq_ignore_ascii_case("head") {
+        Some(AttentionMode::Head)
+    } else {
+        None
     }
 }

@@ -526,3 +526,68 @@ async fn test_pfd12_far_face_refusal_is_logged_once_per_lock_period_without_valu
         }
     }
 }
+
+/// PATN10 (GitHub #686): a presence scan the attention gate held back logs the refusal enum
+/// once per lock period and refusal kind, and never a yaw, pitch or pose value.
+#[tokio::test]
+async fn test_patn_refusal_logs_the_enum_never_a_pose() {
+    test_clock!(OFFSET, clock);
+    let (logs, _guard) = capture_logs();
+    let mut fx = build_worker(
+        PipelineOptions::new(clock),
+        fast_presence_config(),
+        ScriptedAccountGuard::always(AccountState::Usable),
+    )
+    .await;
+    let gate = soos_policy::AttentionConfig::new(
+        soos_policy::MIN_ATTENTION_DWELL_MS,
+        soos_policy::DEFAULT_ATTENTION_MAX_YAW_DEG,
+        soos_policy::DEFAULT_ATTENTION_MIN_PITCH_DEG,
+        soos_policy::DEFAULT_ATTENTION_MAX_PITCH_DEG,
+    )
+    .unwrap();
+    fx.worker = fx.worker.with_attention(Some(gate));
+    fx.logind
+        .set_sessions(vec![locked_session("2", 1000, "alice")]);
+    // A matched face turned away by about 40 degrees (nose shifted 40/45 of half the
+    // inter-eye distance on the fixture's centered box).
+    let face_box = soos_inference_ort::BoundingBox::new(160.0, 96.0, 480.0, 384.0);
+    let mut landmarks =
+        soos_inference_ort::MockFaceDetector::canonical_landmarks_for_box(&face_box);
+    let half_eye = (landmarks.right_eye.x - landmarks.left_eye.x) * 0.5;
+    landmarks.nose.x += 40.0 / 45.0 * half_eye;
+    fx.parts
+        .detector
+        .set_detections(vec![soos_inference_ort::FaceDetection::with_landmarks(
+            face_box, 0.95, landmarks,
+        )]);
+
+    assert_eq!(
+        fx.worker.tick().await,
+        PresenceTick::Skipped(SkipReason::InGrace)
+    );
+    advance(&OFFSET, 1000);
+    assert_eq!(
+        fx.worker.tick().await,
+        PresenceTick::Scanned(ScanOutcome::NoMatch)
+    );
+    let text = logs.contents();
+    assert!(
+        text.contains("OutsideWindow"),
+        "the refusal enum is logged: {text}"
+    );
+    for forbidden in ["yaw", "pitch", "pose="] {
+        assert!(
+            !text.to_lowercase().contains(forbidden),
+            "no pose value is ever logged ({forbidden}): {text}"
+        );
+    }
+    let before = text.matches("OutsideWindow").count();
+    advance(&OFFSET, 10_000);
+    let _ = fx.worker.tick().await;
+    let after = logs.contents().matches("OutsideWindow").count();
+    assert_eq!(
+        before, after,
+        "rate-limited: once per lock period and refusal kind"
+    );
+}

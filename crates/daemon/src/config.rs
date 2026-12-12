@@ -8,7 +8,9 @@ use serde::Deserialize;
 
 use crate::error::DaemonError;
 use crate::limits::PeerLimitsConfig;
-use crate::presence::config::{PresenceConfig, PresenceFaceDistanceConfig};
+use crate::presence::config::{
+    parse_attention_mode, PresenceAttentionConfig, PresenceConfig, PresenceFaceDistanceConfig,
+};
 use crate::presence::PRESENCE_RESERVED_ATTEMPTS;
 use crate::preview::PreviewConfig;
 
@@ -383,6 +385,8 @@ pub struct DaemonConfig {
     pub presence: PresenceConfig,
     /// Presence face distance gate (`[presence] min_face_ratio`, GitHub #685).
     pub presence_face_distance: PresenceFaceDistanceConfig,
+    /// Presence attention gate (`[presence] attention*`, GitHub #686); off by default.
+    pub presence_attention: PresenceAttentionConfig,
     /// Face policy for privilege-granting PAM services (`[auth]`, GitHub #486/#512).
     pub auth: AuthConfig,
     /// Opt-in dead-man rule of lost mode (`[lost_mode]`, GitHub #570; off by default).
@@ -406,6 +410,7 @@ impl Default for DaemonConfig {
             peer_limits: PeerLimitsConfig::default(),
             presence: PresenceConfig::default(),
             presence_face_distance: PresenceFaceDistanceConfig::default(),
+            presence_attention: PresenceAttentionConfig::default(),
             auth: AuthConfig::default(),
             lost_mode: LostModeConfig::default(),
             log_level: "info".to_string(),
@@ -450,6 +455,11 @@ const KNOWN_DAEMON_KEYS: &[(&str, &[&str])] = &[
             "scan_interval_ms",
             "lock_grace_ms",
             "min_face_ratio",
+            "attention",
+            "attention_dwell_ms",
+            "attention_max_yaw_deg",
+            "attention_min_pitch_deg",
+            "attention_max_pitch_deg",
         ],
     ),
     (
@@ -662,6 +672,73 @@ struct PresenceConfigFile {
     scan_interval_ms: Option<u64>,
     lock_grace_ms: Option<u64>,
     min_face_ratio: Option<f32>,
+    /// `"off"` (default) or `"head"` (GitHub #686), parsed by [`parse_attention_mode`].
+    attention: Option<String>,
+    /// Signed so that a negative value is a range error naming the key.
+    attention_dwell_ms: Option<i64>,
+    attention_max_yaw_deg: Option<i64>,
+    attention_min_pitch_deg: Option<i64>,
+    attention_max_pitch_deg: Option<i64>,
+}
+
+/// Converts one `[presence] attention_*` integer, naming the key (never the value) when it
+/// does not fit the setting's type.
+fn attention_int<T: TryFrom<i64>>(
+    key: &str,
+    raw: Option<i64>,
+    default: T,
+) -> Result<T, DaemonError> {
+    match raw {
+        None => Ok(default),
+        Some(value) => T::try_from(value)
+            .map_err(|_| DaemonError::Config(format!("[presence] {key} is outside its range"))),
+    }
+}
+
+/// Builds the validated `[presence] attention*` configuration (GitHub #686). The window and
+/// dwell are validated whether or not the gate is on.
+fn presence_attention_from_file(
+    file: &PresenceConfigFile,
+) -> Result<PresenceAttentionConfig, DaemonError> {
+    let mode = match file.attention.as_deref() {
+        None => crate::presence::config::AttentionMode::Off,
+        Some(raw) => parse_attention_mode(raw).ok_or_else(|| {
+            DaemonError::Config(
+                "[presence] attention must be \"off\" or \"head\" (\"head_and_eyes\" is not \
+                 supported yet)"
+                    .into(),
+            )
+        })?,
+    };
+    let defaults = soos_policy::AttentionConfig::default();
+    let dwell_ms = attention_int(
+        "attention_dwell_ms",
+        file.attention_dwell_ms,
+        defaults.dwell_ms(),
+    )?;
+    let max_yaw = attention_int(
+        "attention_max_yaw_deg",
+        file.attention_max_yaw_deg,
+        defaults.max_abs_yaw_deg(),
+    )?;
+    let min_pitch = attention_int(
+        "attention_min_pitch_deg",
+        file.attention_min_pitch_deg,
+        defaults.min_pitch_deg(),
+    )?;
+    let max_pitch = attention_int(
+        "attention_max_pitch_deg",
+        file.attention_max_pitch_deg,
+        defaults.max_pitch_deg(),
+    )?;
+    let window = soos_policy::AttentionConfig::new(dwell_ms, max_yaw, min_pitch, max_pitch)
+        .map_err(|err| match err {
+            soos_policy::PolicyError::InvalidAttention { name, reason } => {
+                DaemonError::Config(format!("[presence] {name} {reason}"))
+            }
+            _ => DaemonError::Config("[presence] attention settings are invalid".into()),
+        })?;
+    Ok(PresenceAttentionConfig { mode, window })
 }
 
 #[derive(Debug, Deserialize)]
@@ -1197,6 +1274,7 @@ impl DaemonConfig {
             .validate(config.dispatcher.max_concurrent_connections)?;
 
         if let Some(presence) = file.presence {
+            config.presence_attention = presence_attention_from_file(&presence)?;
             if let Some(enabled) = presence.enabled {
                 config.presence.enabled = enabled;
             }

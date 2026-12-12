@@ -274,6 +274,22 @@ single-capture latency, well within `DECISION_BUDGET_MS` (900 ms) and the 2500 m
 
 ---
 
+### 5.1 Presence Attention Tracker (`AttentionTracker`, GitHub #686)
+
+`crates/policy/src/attention.rs`. A clockless, constant-memory dwell tracker fed one
+`AttentionSample { timestamp_ns, subject, pose }` per evaluated capture of one presence scan.
+
+- `AttentionConfig::new(dwell_ms, max_abs_yaw_deg, min_pitch_deg, max_pitch_deg)` validates
+  `300..=3000` ms, `5..=45` degrees, pitch ends within `-60..=60` and `min < max`; an invalid
+  value is `PolicyError::InvalidAttention { name, reason }` (no value). Default: 1000 ms, 20
+  degrees, `-15..=30`.
+- `observe` returns `Refused(AttentionRefusal)` and resets for an unknown timestamp, a timestamp
+  not later than the previous one, a gap above `MAX_ATTENTION_SAMPLE_GAP_MS` (1000 ms) inside a
+  dwell, no match, another identity than the dwell's, no pose, a non-finite pose, or a pose
+  outside the window (bounds inclusive). Otherwise `Dwelling`, then `Attending` once the first
+  inside sample is at least `dwell_ms` old.
+- `AttentionPose`'s `Debug` prints no angle. Attention is an intent signal, not anti-spoofing.
+
 ## 6. Security & Quality Invariants
 
 - `#![forbid(unsafe_code)]` at crate root.

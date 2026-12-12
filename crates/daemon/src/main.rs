@@ -298,6 +298,8 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
         .with_face_backoff_store(Arc::clone(&face_backoff))
         // GitHub #685: a face too far from the screen never unlocks.
         .with_min_face_ratio(config.presence_face_distance.min_face_ratio)
+        // GitHub #686: opt-in attention gate (`[presence] attention = "head"`).
+        .with_attention(config.presence_attention.gate())
         // GitHub #516: a verified face unlocks only after the room was seen empty in usable
         // light during this lock period.
         .with_absence_arm();
