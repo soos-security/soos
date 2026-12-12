@@ -1949,7 +1949,12 @@ you sign your own build. The signing key is not a login trust anchor: passkeys r
 under the web origin; the key only decides which app Chrome shows full screen for this site.
 Build your own APK with `scripts/android_build.sh release` (JDK 17 and the Android SDK, or
 `nix develop .#android` on NixOS, `Docs/NIXOS.md` section 7) and sign it with your own
-dedicated key, never `~/.android/debug.keystore`.
+dedicated key, never `~/.android/debug.keystore`. The Gradle build needs two properties that the
+script passes from `[workspace.package] version` of `Cargo.toml`: `-Psoos.versionName=<version>`
+and `-Psoos.versionCode=<major*10000 + minor*100 + patch>` (`scripts/android_build.sh version`
+prints both). Without them the configuration stops; in Android Studio add them to the Gradle
+command-line options (or to `~/.gradle/gradle.properties` as `soos.versionName=...` and
+`soos.versionCode=...`) before syncing.
 
 **PC unreachable alerts (opt-in).** The pairing screen has a checkbox **Alert me when the PC is
 unreachable**; Android then asks for the notification permission once. Every 15 minutes (the

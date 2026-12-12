@@ -84,7 +84,9 @@ case "$MODE" in
     release)
         [[ $# -le 2 ]] || usage
         EXPECTED_SHA="${2:-}"
-        if [[ -n "$EXPECTED_SHA" && ! "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+        # A second argument given explicitly (even empty) must be a SHA-256: an empty value
+        # would otherwise skip the comparison silently.
+        if [[ $# -eq 2 && ! "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]; then
             echo "android_build: the expected SHA-256 must be 64 lower-case hex digits" >&2
             exit 2
         fi
@@ -267,7 +269,7 @@ case "$MODE" in
         echo "[OK]    android_build: unsigned release APK ${APK}"
         echo "[OK]    android_build: SHA-256 ${SUM}"
         if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-            printf 'Unsigned release APK `soos-android.apk` (%s, versionCode %s): SHA-256 `%s`\n' \
+            printf 'Unsigned release APK `app-release-unsigned.apk` (%s, versionCode %s): SHA-256 `%s`\n' \
                 "$VERSION_NAME" "$VERSION_CODE" "$SUM" >> "$GITHUB_STEP_SUMMARY"
         fi
         if [[ -n "$EXPECTED_SHA" ]]; then

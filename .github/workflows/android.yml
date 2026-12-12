@@ -72,7 +72,9 @@ jobs:
       - name: Rebuild the release APK from clean and compare the SHA-256 (reproducibility)
         env:
           APK_SHA256: ${{ steps.build.outputs.apk_sha256 }}
-        run: ./scripts/android_build.sh release "$APK_SHA256"
+        run: |
+          test -n "$APK_SHA256"
+          ./scripts/android_build.sh release "$APK_SHA256"
 
       - name: Upload the generated verification metadata (bootstrap run only)
         if: failure() && steps.build.outputs.bootstrap == 'true'

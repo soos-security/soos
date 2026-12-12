@@ -1260,6 +1260,68 @@ fn version_mode(tag: &str, version: &str) -> (Option<i32>, String) {
     (out.status.code(), text)
 }
 
+/// ATW7 (review MINOR-1): an expected SHA-256 passed explicitly to the `release` mode must be
+/// 64 lower-case hex digits; an empty or invalid one exits 2 before Gradle runs. A stub Gradle
+/// in the distribution cache records every run; a valid hash reaches it (positive control).
+#[test]
+fn test_atw7_release_refuses_an_empty_expected_hash_before_gradle() {
+    let sha = "0".repeat(64);
+    let dir = std::env::temp_dir().join(format!("soos_atw7_release_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("scripts")).unwrap();
+    fs::create_dir_all(dir.join("android/gradle/wrapper")).unwrap();
+    fs::copy(
+        workspace_root().join(BUILD_SCRIPT),
+        dir.join("scripts/android_build.sh"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("Cargo.toml"),
+        "[workspace.package]\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("android/gradle/wrapper/gradle-wrapper.properties"),
+        format!(
+            "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.5-bin.zip\ndistributionSha256Sum={sha}\n"
+        ),
+    )
+    .unwrap();
+    let cache = dir.join("cache");
+    let bin = cache.join(&sha).join("gradle-8.14.5/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let marker = dir.join("gradle-ran");
+    let stub = bin.join("gradle");
+    fs::write(
+        &stub,
+        format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n", marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let run = |args: &[&str]| {
+        Command::new("bash")
+            .arg(dir.join("scripts/android_build.sh"))
+            .args(args)
+            .env("SOOS_ANDROID_CACHE", &cache)
+            .env_remove("ANDROID_HOME")
+            .env_remove("GITHUB_OUTPUT")
+            .env_remove("GITHUB_STEP_SUMMARY")
+            .output()
+            .unwrap()
+    };
+    let upper = "A".repeat(64);
+    for bad in ["", "abc", upper.as_str()] {
+        let out = run(&["release", bad]);
+        assert_eq!(out.status.code(), Some(2), "release {bad:?}: {out:?}");
+        assert!(!marker.exists(), "release {bad:?} must not reach Gradle");
+    }
+    let out = run(&["release", &sha]);
+    assert_eq!(out.status.code(), Some(1), "the stub Gradle fails: {out:?}");
+    let ran = fs::read_to_string(&marker).expect("a valid hash reaches Gradle");
+    assert!(ran.contains("clean assembleRelease"), "{ran}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// ATW7 (spec §3.6): `versionCode = major * 10000 + minor * 100 + patch` of
 /// `[workspace.package] version`, `versionName` that version; a part above 99, a pre-release,
 /// a missing part or `0.0.0` is refused.
@@ -1419,10 +1481,16 @@ fn test_atw7_workflow_builds_twice_and_compares() {
     let first = job
         .find("run: ./scripts/android_build.sh ci")
         .expect("ci build");
+    let guard = job
+        .find("run: |\n          test -n \"$APK_SHA256\"\n")
+        .expect("the rebuild step refuses an empty first hash");
     let second = job
-        .find("run: ./scripts/android_build.sh release \"$APK_SHA256\"")
+        .find("          ./scripts/android_build.sh release \"$APK_SHA256\"\n")
         .expect("release rebuild compared with the first hash");
-    assert!(first < second, "the rebuild follows the first build");
+    assert!(
+        first < guard && guard < second,
+        "the rebuild follows the first build"
+    );
     assert!(job.contains("id: build"));
     assert!(
         job.contains("APK_SHA256: ${{ steps.build.outputs.apk_sha256 }}"),

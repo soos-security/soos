@@ -1763,7 +1763,7 @@ fn test_sdp16_user_android_table_is_not_carried_over() {
         );
         assert_eq!(fs::read_to_string(&h.backups()[0]).unwrap(), mine, "{tag}");
         assert!(
-            text(&out).contains("[android]"),
+            text(&out).contains("not carried over (names only, see the backup): [android]"),
             "{tag}: the table is named among those not carried over: {}",
             text(&out)
         );
