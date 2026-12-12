@@ -369,6 +369,52 @@ Details: `Docs/REMOTE_COMPANION.md` §2c.
 
 ---
 
+## 5b. The intruder alarm lights (`services.soos.lights`), section soos-lights
+
+> **Photosensitivity warning.** `soos-lights` strobes the room lighting red about 4 times per
+> second while the intruder alarm flashes (3 flashes of 60 ms within 760 ms, an 8.3 Hz burst),
+> above the WCAG 2.3.1 three-flash threshold, for everyone in the room. Set
+> `services.soos.lights.reduceMotion = true;` for a 1 Hz pulse (`SOOS_REDUCE_MOTION=1`), or
+> choose `pulse` or `steady` per device in `~/.config/soos/lights.toml`. A device whose flash
+> mode auto-saves to its firmware is always held steady (`Docs/LIGHTS_CRATE.md`).
+
+```nix
+services.hardware.openrgb.enable = true;   # the OpenRGB SDK server, as root, port 6742
+services.soos.lights.enable = true;        # the soos-lights user unit (default false)
+# services.soos.lights.port = 6742;        # types.port
+# services.soos.lights.reduceMotion = true;
+```
+
+- The options are gated on `services.soos.enable`, like every other. The user unit is a port of
+  `packaging/soos-lights.service` with `ExecStart=<package>/bin/soos-lights --port <port>`;
+  `reduceMotion` adds `SOOS_REDUCE_MOTION=1` to its environment only when true. It is installed
+  for every user (`wantedBy = [ "default.target" ]`) and idles until the alarm signal is live.
+- **It needs an OpenRGB SDK server on the port**, normally `services.hardware.openrgb.enable`.
+  The module adds a NixOS **warning** (not an assertion: OpenRGB may run another way) when that
+  option is false.
+- **OpenRGB listens on every interface by default** (`0.0.0.0`, OpenRGB's `NetworkProtocol.h`),
+  and the upstream NixOS module has no host option. Bind it to loopback with this override in
+  the host configuration (the soos module never overrides the upstream unit):
+
+  ```nix
+  systemd.services.openrgb.serviceConfig.ExecStart = lib.mkForce
+    "${config.services.hardware.openrgb.package}/bin/openrgb --server --server-port ${toString config.services.hardware.openrgb.server.port} --server-host 127.0.0.1";
+  ```
+
+  Without `--server-host` in the effective `ExecStart` of the openrgb unit, the module adds a
+  second warning: the server then listens on every interface. The NixOS firewall is on by
+  default and neither module opens the port; keep it closed. `soos-lights` itself connects to
+  loopback only and accepts the server only when every listener on the port belongs to root.
+- `IPAddressAllow=localhost` and `IPAddressDeny=any` need cgroup BPF, which a user manager may
+  not be allowed to attach; the loopback address in code is the control that always applies. The
+  P1 run on the owner's host records what `systemd-analyze --user security soos-lights` reports
+  (pending at the time of writing).
+- Evaluated from a copy of the tree (without `target/` and `.git/`, walkthrough 315): with
+  OpenRGB enabled and its stock `ExecStart`, `config.warnings` holds the listener warning; with
+  the override above it is empty; with OpenRGB disabled it holds the server warning.
+
+---
+
 ## 6. Tailscale and the NixOS firewall
 
 `soos-remote` listens on a Unix socket only, so `tailscale serve` (or `funnel`) is what
