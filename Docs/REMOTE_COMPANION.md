@@ -25,7 +25,9 @@
 > `crates/web-crypto/src` (WebAuthn verification, Web Push encryption, CSPRNG seam), `crates/preview-jpeg/src`
 > (the JPEG path of the live camera view, its constants and `CameraWidth`, re-exported),
 > `crates/companion-http/src/http.rs` (HTTP/1.1 parsing and response encoding),
-> `crates/power-supply/src` (battery level reader), `crates/remote/src/config.rs`
+> `crates/power-supply/src` (battery level reader), `crates/companion-state/src` (the
+> owner-checked state-file primitives of every store file and the `UnixClock`/`BoxFuture`
+> aliases, re-exported at their former paths), `crates/remote/src/config.rs`
 > (configuration keys), `crates/remote/src/server.rs` (request handling). If this document and
 > the code disagree, report the drift: the invariant `remote_companion_contract` pins the parts
 > of this page the acceptance criteria rely on (matrix rows RMC1–RMC44, walkthroughs 185, 186

@@ -198,8 +198,9 @@ type OfflineWiring = (
     Arc<dyn OfflineClock>,
 );
 
-/// Source of `checked_unix_ms` (Unix time in ms); production uses `SystemTime::now`.
-pub type UnixClock = Arc<dyn Fn() -> u64 + Send + Sync>;
+/// Source of `checked_unix_ms` (Unix time in ms); production uses `SystemTime::now`. Defined in
+/// `soos-companion-state` (GitHub #671 PR 8) and re-exported at its former path.
+pub use soos_companion_state::UnixClock;
 
 /// Test hook of the web-session clock (GitHub #769): replaces the suspend-aware reading of
 /// `crate::websession::suspend_aware_now` so the 15 min idle and 8 h absolute limits follow a

@@ -20,6 +20,7 @@ members = [
     "crates/preview-jpeg",
     "crates/companion-http",
     "crates/power-supply",
+    "crates/companion-state",
     "crates/ring",
     "crates/push-protocol",
     "crates/push-sender",
@@ -158,6 +159,9 @@ soos-companion-http = { path = "crates/companion-http", version = "0.1.0" }
 # Bounded read-only power-supply class reader of the soos-remote battery level (GitHub #671);
 # only soos-remote depends on it
 soos-power-supply = { path = "crates/power-supply", version = "0.1.0" }
+# Owner-checked state files of soos-remote (bounded reads, atomic writes under a lock) and
+# the clock and future aliases of its seams (GitHub #671); only soos-remote depends on it
+soos-companion-state = { path = "crates/companion-state", version = "0.1.0" }
 # Tokio-free admission logic of soos-daemon (session policy, peer origin, subordinate IDs,
 # connection and event limits; GitHub #671); only soos-daemon depends on it
 soos-admission = { path = "crates/admission", version = "0.1.0" }

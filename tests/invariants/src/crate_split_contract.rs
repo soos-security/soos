@@ -1,7 +1,7 @@
 //! Split of `soos-remote` and `soos-daemon` (GitHub #671, split part; spec
 //! AI/architect_spec_split_remote_daemon.md; ADRs 2026-12-10 "Split of `soos-remote` Into Domain
 //! Crates" and "Split of `soos-daemon`: Admission Crate and Test-Binary Consolidation"; rows
-//! SPL1-SPL4, SPL7, SPL11, SPL12, SPL14-SPL16, SPL18-SPL19).
+//! SPL1-SPL4, SPL7, SPL11-SPL16, SPL18-SPL19).
 //!
 //! The extraction PRs add their own checks here (SPL1-SPL17). This first part keeps the owner's
 //! decisions and the amended crate-granularity rule from drifting out of the documents every
@@ -136,7 +136,8 @@ fn test_spl19_granularity_rule_counts_src_lines() {
 // Extraction PRs (spec section 6). PR 1: `soos-web-crypto` (SPL1-SPL4, SPL7, SPL11); PR 2:
 // `soos-preview-jpeg` (SPL1-SPL4, SPL7, SPL12); PR 3: `soos-companion-http` (SPL1-SPL4, SPL7,
 // SPL14); PR 4: `soos-power-supply` (SPL1-SPL4, SPL7, SPL14); PR 5: `soos-admission`, the first
-// crate extracted from `soos-daemon` (SPL1-SPL4, SPL7, SPL15).
+// crate extracted from `soos-daemon` (SPL1-SPL4, SPL7, SPL15); PR 8: `soos-companion-state`
+// (SPL1-SPL4, SPL13; it moves no constant, so SPL7 has nothing to add).
 // ---------------------------------------------------------------------------------------
 
 /// One crate extracted from `crates/remote` or `crates/daemon`.
@@ -154,7 +155,7 @@ struct Extracted {
 }
 
 /// Every crate extracted so far, in the order of spec section 6.
-const EXTRACTED: [Extracted; 5] = [
+const EXTRACTED: [Extracted; 6] = [
     Extracted {
         dir: "crates/web-crypto",
         package: "soos-web-crypto",
@@ -190,6 +191,13 @@ const EXTRACTED: [Extracted; 5] = [
         soos_deps: &["soos-policy", "soos-protocol"],
         family: &DAEMON_FAMILY_SRC_DIRS,
     },
+    Extracted {
+        dir: "crates/companion-state",
+        package: "soos-companion-state",
+        doc: "Docs/COMPANION_STATE_CRATE.md",
+        soos_deps: &[],
+        family: &REMOTE_FAMILY_SRC_DIRS,
+    },
 ];
 
 /// The admission modules moved from `crates/daemon/src` to `crates/admission/src` by PR 5; the
@@ -207,7 +215,7 @@ const ADMISSION_MODULES: [&str; 8] = [
 
 /// The `soos-*` crates `soos-remote` may depend on in `[dependencies]`: the pre-split set plus
 /// every crate extracted from it (spec section 4 graph).
-const REMOTE_SOOS_DEPS: [&str; 8] = [
+const REMOTE_SOOS_DEPS: [&str; 9] = [
     "soos-protocol",
     "soos-push-protocol",
     "soos-ring",
@@ -216,6 +224,7 @@ const REMOTE_SOOS_DEPS: [&str; 8] = [
     "soos-preview-jpeg",
     "soos-companion-http",
     "soos-power-supply",
+    "soos-companion-state",
 ];
 
 /// The moved constants of PR 1, each defined once in `crates/web-crypto/src/lib.rs`.
@@ -548,6 +557,7 @@ fn test_spl4_family_scans_cover_extracted_crates() {
         "crates/preview-jpeg/src/camera_jpeg.rs",
         "crates/companion-http/src/http.rs",
         "crates/power-supply/src/battery.rs",
+        "crates/companion-state/src/state_file.rs",
     ] {
         assert!(
             family.iter().any(|(rel, _)| rel == moved),
@@ -636,6 +646,10 @@ fn test_spl4_family_scans_cover_extracted_crates() {
         "crates/power-supply/src/fake_sysfs.rs",
         "pub fn fixture() { let _ = rand::thread_rng(); }\n",
     );
+    write(
+        "crates/companion-state/src/planted.rs",
+        "pub fn planted() { let _ = rand::thread_rng(); }\n",
+    );
     let files = family_rust_files_under(&fixture, &REMOTE_FAMILY_SRC_DIRS);
     let _ = std::fs::remove_dir_all(&fixture);
     let caught: Vec<&str> = files
@@ -646,6 +660,7 @@ fn test_spl4_family_scans_cover_extracted_crates() {
     assert_eq!(
         caught,
         vec![
+            "crates/companion-state/src/planted.rs",
             "crates/power-supply/src/planted.rs",
             "crates/preview-jpeg/src/planted.rs",
             "crates/web-crypto/src/planted.rs"
@@ -997,6 +1012,230 @@ fn test_spl12_jpeg_encoder_moves_with_its_licence_exception() {
         1,
         "\"IJG\" appears exactly once in deny.toml"
     );
+}
+
+/// The closed public API of `soos-companion-state` (owner answer Q3 of GitHub #671, SPL13): the
+/// owner-checked state-file primitives of `credentials.rs`, the I/O part of its store error and
+/// the change stamp they return, plus the two seam aliases. Nothing else may be `pub`.
+const COMPANION_STATE_API: [&str; 10] = [
+    "BoxFuture",
+    "FileStamp",
+    "StateFileError",
+    "StoreLock",
+    "UnixClock",
+    "check_parent_dir",
+    "read_owned_file",
+    "read_owned_file_with_capacity",
+    "try_lock_file",
+    "write_atomic",
+];
+
+/// Every name a source file makes `pub` (items, re-exports, fields and methods alike); a
+/// restricted visibility (`pub(crate)`, `pub(super)`, `pub(in …)`) is not public API.
+fn public_names(code: &str) -> Vec<String> {
+    let ident = |text: &str| -> String {
+        text.trim()
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect()
+    };
+    let mut names = Vec::new();
+    let mut rest = code;
+    while let Some(at) = rest.find("pub ") {
+        let boundary = at == 0
+            || !rest[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        let after = &rest[at + 4..];
+        rest = after;
+        if !boundary {
+            continue;
+        }
+        if let Some(body) = after.strip_prefix("use ") {
+            let end = body.find(';').expect("a `pub use` ends with `;`");
+            let path = &body[..end];
+            assert!(!path.contains('*'), "no glob re-export: pub use {path}");
+            let leaves: Vec<&str> = match (path.find('{'), path.rfind('}')) {
+                (Some(open), Some(close)) => path[open + 1..close].split(',').collect(),
+                _ => vec![path],
+            };
+            for leaf in leaves {
+                let leaf = leaf.trim();
+                if leaf.is_empty() {
+                    continue;
+                }
+                let name = leaf
+                    .rsplit(" as ")
+                    .next()
+                    .unwrap_or(leaf)
+                    .rsplit("::")
+                    .next()
+                    .unwrap_or(leaf);
+                names.push(ident(name));
+            }
+            continue;
+        }
+        let mut item = after.trim_start();
+        for keyword in [
+            "const ", "async ", "unsafe ", "extern ", "fn ", "struct ", "enum ", "type ",
+            "static ", "trait ", "mod ", "union ", "mut ",
+        ] {
+            while let Some(stripped) = item.strip_prefix(keyword) {
+                item = stripped.trim_start();
+            }
+        }
+        names.push(ident(item));
+    }
+    names
+}
+
+#[test]
+fn test_spl13_public_names_parser() {
+    let names = public_names(
+        "pub use a::{b, c::D, e as F};\npub(crate) fn hidden() {}\npub const fn g() {}\n\
+         pub struct H(u8);\npub type I<'a> = &'a u8;\nfn republic() {}\npub mod j;\n",
+    );
+    assert_eq!(names, vec!["b", "D", "F", "g", "H", "I", "j"]);
+}
+
+#[test]
+fn test_spl13_companion_state_api_is_closed() {
+    // The crate exports exactly the allow-list, every name once, and no module of its own.
+    let sources = crate::remote_companion_contract::rust_files("crates/companion-state/src");
+    assert!(
+        sources
+            .iter()
+            .any(|(rel, _)| rel == "crates/companion-state/src/state_file.rs"),
+        "crates/companion-state/src/state_file.rs must exist"
+    );
+    let mut exported = Vec::new();
+    for (rel, content) in &sources {
+        let code = strip_comments(production_part(content));
+        assert!(
+            !code.contains("pub mod "),
+            "{rel}: soos-companion-state exposes no module (closed API, SPL13)"
+        );
+        for forbidden in [
+            "tracing",
+            "tokio",
+            "zbus",
+            "soos_remote",
+            "soos_web_crypto",
+            "std::process",
+            "create_dir",
+        ] {
+            assert!(
+                !code.contains(forbidden),
+                "{rel} must not use {forbidden} (no logging, runtime, bus, spawn or mkdir)"
+            );
+        }
+        exported.extend(public_names(&code));
+    }
+    exported.sort();
+    exported.dedup();
+    let mut expected: Vec<String> = COMPANION_STATE_API.iter().map(|s| s.to_string()).collect();
+    expected.sort();
+    assert_eq!(
+        exported, expected,
+        "soos-companion-state exports exactly the allow-listed items (SPL13)"
+    );
+    let lib = strip_comments(&read("crates/companion-state/src/lib.rs"));
+    let mut from_root = public_names(&lib);
+    from_root.sort();
+    assert_eq!(
+        from_root, expected,
+        "every allow-listed item is reachable from the crate root (SPL13)"
+    );
+
+    // Its only dependencies are the ones of the spec section 4 table.
+    let manifest = read("crates/companion-state/Cargo.toml");
+    let mut deps = dependency_keys(&manifest, "dependencies");
+    deps.sort();
+    assert_eq!(
+        deps,
+        vec!["nix".to_string(), "thiserror".to_string()],
+        "soos-companion-state [dependencies] are exactly nix and thiserror"
+    );
+    for table in ["features", "dev-dependencies", "build-dependencies"] {
+        assert!(
+            toml_table(&manifest, table).is_empty(),
+            "soos-companion-state has no [{table}]"
+        );
+    }
+
+    // Single source: the companion no longer defines a moved item; it re-exports the public
+    // ones at their former paths (spec rule 2) and maps the I/O error variant for variant.
+    for (rel, content) in remote_family_rust_files() {
+        if rel.starts_with("crates/companion-state/") {
+            continue;
+        }
+        let code = strip_comments(&content);
+        for definition in [
+            "fn read_owned_file(",
+            "fn read_owned_file_with_capacity(",
+            "fn check_parent_dir(",
+            "fn write_atomic(",
+            "fn try_lock_file(",
+            "struct StoreLock",
+            "struct FileStamp",
+            "type UnixClock",
+            "type BoxFuture",
+        ] {
+            assert!(
+                !code.contains(definition),
+                "{rel} must not define `{definition}` again (single source: soos-companion-state)"
+            );
+        }
+    }
+    for (rel, reexport) in [
+        (
+            "crates/remote/src/credentials.rs",
+            "pub use soos_companion_state::{FileStamp, StoreLock};",
+        ),
+        (
+            "crates/remote/src/server.rs",
+            "pub use soos_companion_state::UnixClock;",
+        ),
+        (
+            "crates/remote/src/journal.rs",
+            "pub use soos_companion_state::BoxFuture;",
+        ),
+    ] {
+        assert!(
+            strip_comments(&read(rel)).contains(reexport),
+            "{rel} keeps the former public path: {reexport}"
+        );
+    }
+    let credentials = strip_comments(&read("crates/remote/src/credentials.rs"));
+    let mapping = credentials
+        .find("impl From<StateFileError> for StoreError")
+        .map(|at| &credentials[at..])
+        .expect("credentials.rs maps StateFileError onto StoreError");
+    for arm in [
+        "StateFileError::Io => Self::Io,",
+        "StateFileError::Insecure => Self::Insecure,",
+        "StateFileError::TooLarge => Self::TooLarge,",
+    ] {
+        assert!(
+            mapping.contains(arm),
+            "StoreError keeps its variants and messages: {arm}"
+        );
+    }
+
+    // Only the companion depends on it (spec section 4 graph; `soos-password-alerts` joins
+    // with PR 9).
+    for (rel, manifest) in member_manifests() {
+        if rel == "crates/remote/Cargo.toml" || rel == "crates/companion-state/Cargo.toml" {
+            continue;
+        }
+        for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            assert!(
+                !dependency_keys(&manifest, table).contains(&"soos-companion-state".to_string()),
+                "{rel} [{table}] must not depend on soos-companion-state (only soos-remote does)"
+            );
+        }
+    }
 }
 
 #[test]

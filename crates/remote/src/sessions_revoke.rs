@@ -14,8 +14,8 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use crate::auth::RandomSource;
-use crate::credentials::write_atomic;
 use crate::SESSIONS_REVOKE_FILE_NAME;
+use soos_companion_state::write_atomic;
 
 /// The only line of a request file.
 const REQUEST_LINE: &str = "soos-remote-sessions-revoke-v1\n";

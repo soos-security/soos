@@ -3657,6 +3657,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "soos-companion-state"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "soos-daemon"
 version = "0.1.0"
 dependencies = [
@@ -3932,6 +3940,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "soos-companion-http",
+ "soos-companion-state",
  "soos-intruder",
  "soos-power-supply",
  "soos-preview-jpeg",

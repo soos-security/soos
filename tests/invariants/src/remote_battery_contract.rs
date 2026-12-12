@@ -527,6 +527,10 @@ fn test_rbs_s6_no_new_dependency() {
         // GitHub #671 PR 4 (Planned Contract Migration, spec rule 6): the reader moved to
         // `soos-power-supply`; no external dependency left or joined.
         "soos-power-supply",
+        // GitHub #671 PR 8 (Planned Contract Migration, spec rule 6): the owner-checked
+        // state-file primitives moved to `soos-companion-state`; `nix` and `thiserror` stay
+        // (still used by the companion), no external dependency left or joined.
+        "soos-companion-state",
         "soos-push-protocol",
         "soos-protocol",
         // GitHub #671 PR 2 (Planned Contract Migration, spec rule 6): `jpeg-encoder` left with

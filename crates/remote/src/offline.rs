@@ -29,14 +29,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use soos_companion_state::{check_parent_dir, read_owned_file, try_lock_file, write_atomic};
 use tokio::time::{sleep, timeout, Instant, MissedTickBehavior};
 use zbus::OwnedVariant;
 
 use crate::audit;
 use crate::auth::RandomSource;
-use crate::credentials::{
-    check_parent_dir, read_owned_file, try_lock_file, write_atomic, StoreError, STORE_LOCK_RETRY_MS,
-};
+use crate::credentials::{StoreError, STORE_LOCK_RETRY_MS};
 use crate::journal::BoxFuture;
 use crate::logind::{connect_system_bus, method_error_name, SourceError};
 use crate::server::UnixClock;
@@ -494,8 +493,8 @@ struct StoreOut<'a> {
     intervals: &'a [OfflineInterval],
 }
 
-fn from_store_error(err: StoreError) -> NetworkStoreError {
-    match err {
+fn from_store_error(err: impl Into<StoreError>) -> NetworkStoreError {
+    match err.into() {
         StoreError::Insecure | StoreError::TooLarge => NetworkStoreError::Refused,
         StoreError::Malformed => NetworkStoreError::Malformed,
         StoreError::Busy => NetworkStoreError::Locked,
