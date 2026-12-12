@@ -39,7 +39,10 @@ use crate::feature_control::{
     SystemFeatureExecutor, SystemProgramRunner,
 };
 use crate::header;
-use crate::intruder_switch::{probe_intruder, row_subtitle, IntruderSnapshot, ROW_TITLE};
+use crate::intruder_switch::{
+    probe_intruder_in, row_subtitle, validated_runtime_dir, wall_clock_unix_ms, IntruderSnapshot,
+    ROW_TITLE,
+};
 use crate::motion::{self, portal::PortalReader, MotionControl, MotionPrefs};
 use crate::onboarding::{
     should_show_tour, tour_state_path, Feature, FeatureSnapshot, Tour, TourLoad, TourStore,
@@ -567,12 +570,21 @@ impl SoosApp {
                 FeatureOutcome::Refreshed(snapshot) => {
                     self.features = snapshot;
                     self.features_loaded = true;
-                    // Bounded, non-blocking reads, once per refresh (never per frame).
-                    self.intruder = self
-                        .intruder_paths
-                        .remote_config
-                        .as_deref()
-                        .and_then(|toml| probe_intruder(toml, self.intruder_paths.uid));
+                    // Bounded, non-blocking reads, once per refresh (never per frame). The
+                    // flashing state needs a validated runtime directory and the wall clock;
+                    // without either, the probe reads no signal file.
+                    let paths = &self.intruder_paths;
+                    let clock = wall_clock_unix_ms();
+                    let runtime_dir =
+                        clock.and_then(|_| validated_runtime_dir(paths.running_as_root, paths.uid));
+                    self.intruder = paths.remote_config.as_deref().and_then(|toml| {
+                        probe_intruder_in(
+                            toml,
+                            paths.uid,
+                            runtime_dir.as_deref(),
+                            clock.unwrap_or(0),
+                        )
+                    });
                 }
                 FeatureOutcome::Applied { action, result } => {
                     if matches!(action, FeatureAction::SetIntruderAlarm(_)) {
