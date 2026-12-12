@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">soos</string>
+    <string name="proximity_shortcut">Proximity token</string>
 </resources>

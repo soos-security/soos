@@ -55,15 +55,23 @@ readonly MAX_VERSION_PART=99
 # The only permissions the merged manifest may request: the four of the
 # heartbeat (ACCESS_NETWORK_STATE for the validated-network check, INTERNET for
 # the probe, POST_NOTIFICATIONS for its runtime-prompted alerts,
-# RECEIVE_BOOT_COMPLETED for the persisted job; no receiver is declared) and the
-# signature-level receiver permission androidx.core declares for the app itself.
-# Any other permission, from a library included, fails the build. Pinned by
-# soos-invariants::android_twa_contract.
+# RECEIVE_BOOT_COMPLETED for the persisted job; no receiver is declared), the
+# four of the proximity token approved by the owner on GitHub #682
+# (BLUETOOTH_ADVERTISE for the advertising, BLUETOOTH_CONNECT for the GATT
+# server, FOREGROUND_SERVICE and FOREGROUND_SERVICE_CONNECTED_DEVICE for its
+# connectedDevice foreground service) and the signature-level receiver
+# permission androidx.core declares for the app itself. Any other permission,
+# from a library included, fails the build. Pinned by
+# soos-invariants::android_twa_contract and android_proximity_contract.
 readonly ALLOWED_PERMISSIONS=(
     "android.permission.ACCESS_NETWORK_STATE"
     "android.permission.INTERNET"
     "android.permission.POST_NOTIFICATIONS"
     "android.permission.RECEIVE_BOOT_COMPLETED"
+    "android.permission.BLUETOOTH_ADVERTISE"
+    "android.permission.BLUETOOTH_CONNECT"
+    "android.permission.FOREGROUND_SERVICE"
+    "android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"
     "org.soos.remote.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
 )
 

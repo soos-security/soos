@@ -2039,8 +2039,9 @@ be caused by failed passwords that journald attributes to a configured lock-scre
 ADR 2026-12-11 "Android App as a Trusted Web Activity Shell With a One-QR Install" (GitHub #735).
 The Android app shows this web app in Chrome's app mode (a Trusted Web Activity), so everything
 the web app does works in it: status, lock, unlock, camera view, Web Push, ring, lost mode and
-passkeys. Its only own feature is an opt-in background check that tells you when the PC is
-unreachable. Its application id is `org.soos.remote`; it is sideloaded (no store).
+passkeys. It has two features of its own, both opt-in: a background check that tells you when the
+PC is unreachable, and the Bluetooth proximity token (below). Its application id is
+`org.soos.remote`; it is sideloaded (no store).
 
 **Install.** Three steps, no JDK, Android SDK or `keytool`:
 
@@ -2104,6 +2105,20 @@ is skipped when notifications are off or the phone has no validated network. Doz
 Standby defer it, so an alert can come late. To turn it off, block the app's notifications in
 the Android settings (the check is then skipped), or pair again from a new `soos-remote phone`
 QR code with the box cleared.
+
+**Proximity token (opt-in, Android 12 or later).** ADR 2026-12-12 "Android Proximity Token
+Service" (GitHub #682). Long-press the soos icon and open the **Proximity token** shortcut, then
+tap **Use this phone as a proximity token**. Android asks for "Nearby devices"
+(`BLUETOOTH_ADVERTISE`, `BLUETOOTH_CONNECT`) and, on Android 13 or later, for notifications. A
+foreground service (`connectedDevice`) then advertises the soos proximity service without the
+phone's name and serves the phone's Keystore public key (P-256, in StrongBox when the phone has
+one; the private key never leaves the Keystore) to a bonded PC only. The ongoing **soos active**
+notification has a **Stop** action; the same screen has **Stop using this phone**. Nothing starts
+it but you: it never starts at boot, is never restarted by Android, and stops when Bluetooth turns
+off. Pair the PC with it once with `sudo soos-admin proximity pair` (`Docs/PROXIMITY_PAIRING.md`).
+The owner approved the four permissions it adds (`BLUETOOTH_ADVERTISE`, `BLUETOOTH_CONNECT`,
+`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_CONNECTED_DEVICE`) on #682; it needs no location
+permission. Without notifications allowed the service still runs and the screen still stops it.
 
 **CI and dependency verification.** The `Android (release build)` job
 (`.github/workflows/android.yml`) runs when `android/`, `scripts/android_build.sh` or the
