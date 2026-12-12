@@ -2,9 +2,11 @@
 //! Security Key Unlock (FIDO2) and Lock on Removal"; matrix HWK13–HWK16; `AGENTS.md` "Crate
 //! Granularity").
 //!
-//! The first slice ships the pure key logic and the adapter seam with a mock. Nothing in the
-//! daemon or the PAM module uses them yet, so every existing authentication path is unchanged
-//! (off by default, byte-identical); only `soos-admin key list | revoke` reads the store.
+//! The first slice shipped the pure key logic and the adapter seam with a mock; the second
+//! (ADR 2026-12-12 "Physical Security Key Transport and Enrolment") adds the CTAP2 transport,
+//! `soos-admin key enroll | purge` and the daemon's lock on removal behind `[hwkey]
+//! lock_on_removal` (off by default). The PAM module and every authentication path of the
+//! daemon still never use them (byte-identical when `[hwkey]` is absent).
 
 #![allow(
     clippy::unwrap_used,
@@ -24,13 +26,24 @@ const ADAPTER_DIR: &str = "crates/hwkey-adapter";
 const ADAPTER: &str = "soos-hwkey-adapter";
 const ADR_TITLE: &str = "Physical Security Key Unlock (FIDO2) and Lock on Removal";
 const PROJECT_FACTS: &str = ".agents/skills/dev-workflow/references/project-facts.md";
-/// The only manifests allowed to name `soos-hwkey` (first slice of #817).
-const PURE_CONSUMERS: [&str; 2] = [
+/// The only manifests allowed to name `soos-hwkey` (#817: the daemon since the transport
+/// slice, for the lock on removal only).
+const PURE_CONSUMERS: [&str; 3] = [
     "crates/hwkey-adapter/Cargo.toml",
     "crates/admin-cli/Cargo.toml",
+    "crates/daemon/Cargo.toml",
 ];
-/// The only manifest allowed to name `soos-hwkey-adapter` (first slice of #817).
-const ADAPTER_CONSUMERS: [&str; 1] = ["crates/admin-cli/Cargo.toml"];
+/// The only manifests allowed to name `soos-hwkey-adapter`.
+const ADAPTER_CONSUMERS: [&str; 2] = ["crates/admin-cli/Cargo.toml", "crates/daemon/Cargo.toml"];
+/// The only daemon sources allowed to name the key crates: the lock-on-removal runner and its
+/// wiring. The dispatcher, the pipeline and the presence code never do, so no authentication
+/// verdict depends on a key in this slice.
+const DAEMON_HWKEY_FILES: [&str; 4] = [
+    "crates/daemon/src/hwkey.rs",
+    "crates/daemon/src/main.rs",
+    "crates/daemon/src/config.rs",
+    "crates/daemon/src/lib.rs",
+];
 
 fn workspace_root() -> PathBuf {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set");
@@ -213,9 +226,10 @@ fn test_hwk14_pure_has_no_io_and_adapter_has_no_ffi() {
     }
 }
 
-/// HWK15: consumers are limited — `soos-hwkey` by the adapter and the admin CLI,
-/// `soos-hwkey-adapter` by the admin CLI — so the daemon, the PAM module and every
-/// authentication path are unchanged by this slice (off by default, byte-identical).
+/// HWK15: consumers are limited — `soos-hwkey` by the adapter, the admin CLI and the daemon,
+/// `soos-hwkey-adapter` by the admin CLI and the daemon — and inside the daemon only the
+/// lock-on-removal runner and its wiring name them, started only behind `[hwkey]
+/// lock_on_removal`; the PAM module never does (off by default, byte-identical).
 #[test]
 fn test_hwk15_consumers_limited_and_never_pam() {
     let root = workspace_root();
@@ -260,12 +274,30 @@ fn test_hwk15_consumers_limited_and_never_pam() {
     }
     let pam = read("crates/pam/Cargo.toml");
     assert!(!pam.contains("hwkey") && !pam.contains("hidraw"));
+    let mut wired = Vec::new();
     for (rel, text) in crate::remote_companion_contract::daemon_family_rust_files() {
-        assert!(
-            !text.contains("hwkey"),
-            "{rel}: the daemon is not wired yet"
-        );
+        if text.contains("hwkey") {
+            assert!(
+                DAEMON_HWKEY_FILES.contains(&rel.as_str()),
+                "{rel}: only {DAEMON_HWKEY_FILES:?} may name the key crates"
+            );
+            wired.push(rel);
+        }
     }
+    assert!(wired.iter().any(|r| r == "crates/daemon/src/hwkey.rs"));
+    let main = read("crates/daemon/src/main.rs");
+    let start = main
+        .find("let hwkey_runner = if config.hwkey.lock_on_removal {")
+        .expect("the runner starts only behind [hwkey] lock_on_removal");
+    assert!(
+        main[start..].contains("} else {\n        None\n    };"),
+        "no runner without the opt-in"
+    );
+    assert_eq!(
+        main.matches("spawn_removal_runner(").count(),
+        1,
+        "one runner, behind the opt-in"
+    );
 }
 
 /// HWK16: docs pages indexed, ADR recorded, workspace trees, project facts, mock strategy.

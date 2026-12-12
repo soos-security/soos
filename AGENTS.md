@@ -131,7 +131,7 @@ soos/
 │   ├── lockstatus/         # soos-lockstatus user-level lock-screen scan-state bridge (hyprlock, --watch)
 │   ├── lock-widget/        # soos-lock-widget swaylock-plugin layer-shell scan widget
 │   ├── hwkey/              # soos-hwkey pure physical security key logic: credential store rules, challenges, FIDO2 ES256 assertion verification, plain-stick pad, mode decision, lock on removal (no I/O; GitHub #817)
-│   ├── hwkey-adapter/      # soos-hwkey-adapter authenticator seam and mock, CTAPHID framing, FIDO hidraw discovery, 0600 credential store file (pure Rust, no libfido2; GitHub #817)
+│   ├── hwkey-adapter/      # soos-hwkey-adapter authenticator seam and mock, CTAPHID hidraw transport, CTAP2, PIN protocol, enrolment, FIDO hidraw discovery, removal monitor, 0600 credential store file (pure Rust, no libfido2; GitHub #817)
 │   ├── setup-tui/          # soos-setup-tui setup wizard engine and the soos-setup driver of scripts/setup.sh (GitHub #707)
 │   └── macos-*/            # macOS-only crates, cfg(target_os = "macos") (none yet; ADR 2026-12-01)
 ├── models/                 # manifest.toml + SHA-256 checksums
