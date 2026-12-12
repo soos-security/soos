@@ -695,6 +695,9 @@ mod tests {
             "lights",
             // GitHub #679: locate the PC on request (redacted fix, gate, GeoClue2 adapter).
             "locate",
+            // GitHub #817: the physical security key logic and its adapter (32 -> 34).
+            "hwkey",
+            "hwkey-adapter",
         ];
 
         for crate_name in business_crates {
@@ -4556,3 +4559,10 @@ mod absence_lock_contract;
 /// system bus only, a fix reaches the HTTP answer only, the web app loads nothing third-party.
 #[cfg(test)]
 mod remote_locate_contract;
+
+/// Physical security key crates (GitHub #817, ADR 2026-12-12 "Physical Security Key Unlock
+/// (FIDO2) and Lock on Removal", rows HWK13-HWK16): registered, forbid unsafe, the pure crate
+/// has no I/O, clock, randomness or logging, the adapter has no FFI and its mock is test-only,
+/// consumers limited (never PAM, not wired into the daemon yet), docs, ADR, trees, facts.
+#[cfg(test)]
+mod hwkey_crate_contract;
