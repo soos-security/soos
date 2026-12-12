@@ -26,7 +26,7 @@ called). Only `soos-remote`, `soos-gui`, `soos-lights` and `soos-lockstatus` dep
 | `machine` | `IntruderMachine`: the pure, total state machine of spec §1b.5 (inputs, phases, stop causes, ignore reasons) |
 | `state_file` | the armed-state file `remote-intruder-alarm.json` next to `remote.toml`: `read_state`, `stamp`, `write_state`, `state_path_next_to`; the private atomic writer `write_atomic_owned` shared with `alarm_signal` |
 | `alarm_signal` | the runtime alarm signal file `soos-intruder-alarm.json` of the lock-screen vignette (Part 2): `AlarmSignal`, `is_live`, `parse_alarm_signal`, `write_alarm_signal` (§4a), and `read_alarm_signal(dir, uid)` for `soos-lights` (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`, a regular file owned by `uid` and not group- or other-writable, at most `MAX_ALARM_SIGNAL_BYTES`; `None` on any error) |
-| `strobe` | `strobe_on(elapsed)` and `steps(reduced)`, the step table of every reader (`[(on,60),(off,60),(on,60),(off,60),(on,60),(off,460)]` built from the strobe constants and const-asserted to sum to 760 ms, or the 1 Hz `[(on,500),(off,500)]`); no light code here |
+| `strobe` | `strobe_on(elapsed)` and `steps(reduced)`, the step table of the lock-screen vignette and the shared reduced pulse (`soos-lights` strobes with its own `LIGHTS_STROBE_STEPS`) (`[(on,60),(off,60),(on,60),(off,60),(on,60),(off,460)]` built from the strobe constants and const-asserted to sum to 760 ms, or the 1 Hz `[(on,500),(off,500)]`); no light code here |
 
 ## 3. The machine
 
@@ -111,7 +111,7 @@ clock. The idle line is 79 bytes, the worst case (every time at `u64::MAX`) 135 
 - `soos-gui` (`src/intruder_switch.rs`): the "Intruder alarm" switch, which writes only the state file and never as
   root; `probe_intruder_in` reads the signal file (bounded, owner-checked, never written) for the flashing subtitle.
 - `soos-lights` (`Docs/LIGHTS_CRATE.md`): reads the signal through `read_alarm_signal` and strobes the room
-  lights from `strobe::steps`.
+  lights with its own `LIGHTS_STROBE_STEPS` (reduced: `strobe::steps(true)`).
 - `soos-lockstatus` (`src/alarm.rs`, GitHub #743 part 4): `alarm_live` applies `runtime_dir_is_private`,
   `read_alarm_signal` and `AlarmSignal::is_live` (never a copy of the rule) for `--watch --alarm` and the hyprlock
   `--alarm-frame` blink, and re-exports `strobe::steps` for `soos-lock-widget`. It never writes the signal.

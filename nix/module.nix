@@ -175,9 +175,11 @@ in
           device of the local OpenRGB SDK server strobes red, and each device gets
           its previous lighting back afterwards.
 
-          Photosensitivity warning: the strobe flashes the room lighting about 4
-          times per second (3 flashes of 60 ms within 760 ms, an 8.3 Hz burst),
-          above the WCAG 2.3.1 three-flash threshold, for everyone in the room.
+          Photosensitivity warning: the strobe flashes the room lighting with a
+          300 ms cycle inside a burst (3 flashes of 150 ms in 900 ms, then 750 ms
+          dark, a 1.5 s period), at most three flashes in any one second (the
+          WCAG 2.3.1 general limit), a large saturated-red flash for everyone in
+          the room.
           `reduceMotion` gives a 1 Hz pulse; lights.toml can set `pulse` or
           `steady` per device.
 
@@ -201,8 +203,8 @@ in
         default = false;
         description = ''
           Photosensitivity: pulse at 1 Hz instead of the strobe (SOOS_REDUCE_MOTION=1).
-          The strobe flashes the room lighting about 4 times per second (an 8.3 Hz
-          burst), above the WCAG 2.3.1 three-flash threshold.
+          The strobe flashes the room lighting three times in 900 ms every 1.5 s
+          (at most three flashes per second, the WCAG 2.3.1 general limit).
         '';
       };
     };
