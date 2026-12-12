@@ -124,8 +124,8 @@ pub fn from_hex(text: &str) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
-        let (hi, lo) = (pair.first()?, pair.get(1)?);
+    // Even and odd bytes zipped: no chunking helper, no index arithmetic.
+    for (hi, lo) in bytes.iter().step_by(2).zip(bytes.iter().skip(1).step_by(2)) {
         out.push(nibble(*hi)?.checked_mul(16)?.checked_add(nibble(*lo)?)?);
     }
     Some(out)
