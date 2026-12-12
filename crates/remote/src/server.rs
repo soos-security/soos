@@ -106,7 +106,8 @@ use crate::enroll::{normalized_code_hash, read_code_file, remove_code_file, Enro
 use crate::http::{
     encode_camera_stream_head, encode_response, encode_response_head, encode_sse_alerts_event,
     encode_sse_battery_event, encode_sse_event, encode_sse_head, parse_request, read_body,
-    write_bounded, BodyError, HttpError, Method, ParsedRequest, RequestHead, Response, WriteError,
+    write_bounded, BodyError, BodyFraming, HttpError, Method, ParsedRequest, RequestHead, Response,
+    WriteError,
 };
 use crate::identity::{
     check_host, classify_request, client_hint, Caller, ClientHint, PathClass, TailnetCaller,
@@ -160,6 +161,7 @@ use crate::{
 use crate::{ACTION_LOST_MODE, ACTION_LOST_MODE_OPTIONS};
 use crate::{
     ACTION_PUSH_RECEIPT, ACTION_PUSH_SUBSCRIBE, ACTION_PUSH_TEST, ACTION_PUSH_UNSUBSCRIBE,
+    MAX_PUSH_RECEIPT_BODY_BYTES,
 };
 use crate::{ALERT_EVENT_MIN_INTERVAL_MS, MIN_ALERT_ACK_INTERVAL_MS};
 use crate::{
@@ -3222,8 +3224,9 @@ async fn push_body_route<S: SessionSource>(
     Some(Response::json(status, result))
 }
 
-/// `POST /api/push/receipt` (GitHub #568): CSRF → enabled → available → receipt rate limit,
-/// all before the body; then the bounded body read and the receipt check. The receipt tag is
+/// `POST /api/push/receipt` (GitHub #568): CSRF → enabled → available → receipt attempt
+/// limit → declared length, all before the body; then the bounded body read and the receipt
+/// check (with the device's own budget of valid receipts). The receipt tag is
 /// the only credential: the route needs no web session on the tailnet, is never
 /// Funnel-public (a Funnel caller needs a web session, checked before routing), and a valid
 /// tag only marks its message delivered.
@@ -3238,6 +3241,12 @@ async fn push_receipt<S: SessionSource>(
     };
     if !runtime.pass_receipt_gate().await {
         return Some(Response::json(429, "rate_limited"));
+    }
+    // A declared length above the receipt bound is refused before the body is read.
+    if let BodyFraming::Length(declared) = ctx.parsed.framing {
+        if declared > MAX_PUSH_RECEIPT_BODY_BYTES {
+            return Some(Response::json(413, "body_too_large"));
+        }
     }
     let body = match read_request_body(stream, ctx).await {
         BodyOutcome::Body(body) => body,

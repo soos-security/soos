@@ -78,7 +78,8 @@ use soos_remote::{
     PUSH_TEST_MIN_INTERVAL_MS, PUSH_TEST_TOPIC, PUSH_TOPIC, PUSH_TTL_S,
 };
 use soos_remote::{
-    MAX_PUSH_RECEIPT_BODY_BYTES, PUSH_MAX_RECEIPTS_PER_WINDOW, PUSH_RECEIPT_WINDOW_MS,
+    MAX_PUSH_RECEIPT_BODY_BYTES, PUSH_MAX_RECEIPTS_PER_WINDOW,
+    PUSH_MAX_RECEIPT_ATTEMPTS_PER_WINDOW, PUSH_RECEIPT_WINDOW_MS,
 };
 
 const IP_A: &str = "203.0.113.10";
@@ -3097,35 +3098,94 @@ async fn test_psq6_receipt_route_authenticates_by_tag_only() {
     h.shutdown().await.unwrap();
 }
 
-/// PSQ6: at most `PUSH_MAX_RECEIPTS_PER_WINDOW` receipts, valid or not, are checked per
-/// `PUSH_RECEIPT_WINDOW_MS`; beyond, `429 rate_limited` before the body is read; the next
-/// window accepts again. With push off, the route is `403 push_disabled`.
+/// PSQ6: the receipt limits (GitHub #568, review m3). Before any body is read, at most
+/// `PUSH_MAX_RECEIPT_ATTEMPTS_PER_WINDOW` requests, valid or not, are read per
+/// `PUSH_RECEIPT_WINDOW_MS`. Invalid bodies spend only that bound, never a device's budget, so
+/// they cannot hide a genuine receipt. Each device records at most
+/// `PUSH_MAX_RECEIPTS_PER_WINDOW` valid receipts per window, apart from the other devices.
+/// Beyond either limit: `429 rate_limited`; the next window accepts again. A declared length
+/// above the bound is refused before the body. With push off, the route is
+/// `403 push_disabled`.
 #[tokio::test(start_paused = true)]
 async fn test_psq6_receipt_route_is_rate_limited() {
     assert_eq!(MAX_PUSH_RECEIPT_BODY_BYTES, 128);
     assert_eq!(PUSH_RECEIPT_WINDOW_MS, 60_000);
     assert_eq!(PUSH_MAX_RECEIPTS_PER_WINDOW, 12);
-    let endpoints = vec![apple_endpoint(1)];
+    assert_eq!(PUSH_MAX_RECEIPT_ATTEMPTS_PER_WINDOW, 120);
+    let endpoints = vec![apple_endpoint(1), mozilla_endpoint(2)];
     let (_env, _j, t, h, uas) = setup(&endpoints).await;
-    let (seq, tag) = test_stamps(&h, &t, &endpoints, &uas).await.remove(0);
+    let stamps = test_stamps(&h, &t, &endpoints, &uas).await;
+    let (seq, tag) = stamps[0].clone();
+    let valid = receipt_body(seq, &tag);
+    let other = receipt_body(stamps[1].0, &stamps[1].1);
+
+    // Invalid bodies do not hide a genuine receipt.
     let wrong = receipt_body(seq, &"A".repeat(22));
     for _ in 0..PUSH_MAX_RECEIPTS_PER_WINDOW {
         assert_result(&receipt_via(&h, &worker(), &wrong).await, 403, "forbidden");
     }
-    // Even a valid receipt waits for the next window.
-    let valid = receipt_body(seq, &tag);
+    assert_result(
+        &receipt_via(&h, &worker(), &valid).await,
+        200,
+        "receipt_recorded",
+    );
+    // A device's own budget of valid receipts, apart from the other device.
+    for _ in 1..PUSH_MAX_RECEIPTS_PER_WINDOW {
+        assert_result(
+            &receipt_via(&h, &worker(), &valid).await,
+            200,
+            "receipt_recorded",
+        );
+    }
     assert_result(
         &receipt_via(&h, &worker(), &valid).await,
         429,
         "rate_limited",
     );
-    assert!(receipt_view(&h).await.get("receipt").is_none());
+    assert_result(
+        &receipt_via(&h, &worker(), &other).await,
+        200,
+        "receipt_recorded",
+    );
     h.advance_ms(PUSH_RECEIPT_WINDOW_MS).await;
     assert_result(
         &receipt_via(&h, &worker(), &valid).await,
         200,
         "receipt_recorded",
     );
+
+    // The attempt bound, before any body is read: valid receipts wait for the next window.
+    h.advance_ms(PUSH_RECEIPT_WINDOW_MS).await;
+    for _ in 0..PUSH_MAX_RECEIPT_ATTEMPTS_PER_WINDOW {
+        assert_result(
+            &receipt_via(&h, &worker(), "receipt").await,
+            400,
+            "bad_request",
+        );
+    }
+    for body in [&valid, &other] {
+        assert_result(&receipt_via(&h, &worker(), body).await, 429, "rate_limited");
+    }
+    h.advance_ms(PUSH_RECEIPT_WINDOW_MS).await;
+    assert_result(
+        &receipt_via(&h, &worker(), &valid).await,
+        200,
+        "receipt_recorded",
+    );
+
+    // A declared length above the bound is refused before the body is read: the request
+    // announces more bytes than it sends, and is answered at once.
+    let mut held = h
+        .hold(
+            &worker(),
+            "POST",
+            "/api/push/receipt",
+            &[("X-Soos-Action", "push-receipt"), ("Origin", ORIGIN)],
+            Some(MAX_PUSH_RECEIPT_BODY_BYTES + 1),
+        )
+        .await;
+    let r = held.response_now().await.expect("refused before the body");
+    assert_result(&r, 413, "body_too_large");
     h.shutdown().await.unwrap();
 
     let env = Env::new();
@@ -3208,5 +3268,61 @@ async fn test_psq7_receipt_tag_grants_nothing_else() {
     let r = h.get_via(&worker(), "/api/auth/state").await;
     assert_eq!(r.status, 200, "{}", r.result_or_body());
     assert_eq!(r.json()["session"], false, "never signs in: {}", r.json());
+    h.shutdown().await.unwrap();
+}
+
+/// PSQ6 (GitHub #568, review m1): at the bound of `MAX_PUSH_SUBSCRIPTIONS` tracked devices, a
+/// new device's track replaces the track of a device no longer stored, never the oldest track
+/// of a stored, still unconfirmed device: the view keeps `current: false` until that device
+/// confirms.
+#[tokio::test(start_paused = true)]
+async fn test_psq6_tracks_of_removed_devices_give_way_first() {
+    let endpoints: Vec<String> = (1..=4).map(apple_endpoint).collect();
+    let (_env, _j, t, h, uas) = setup(&endpoints).await;
+    let first = test_stamps(&h, &t, &endpoints, &uas).await;
+    for (seq, tag) in &first[1..] {
+        assert_result(
+            &receipt_via(&h, &worker(), &receipt_body(*seq, tag)).await,
+            200,
+            "receipt_recorded",
+        );
+    }
+    assert_eq!(receipt_view(&h).await["receipt"]["current"], false);
+
+    // The third device leaves, a fifth one joins: four stored devices, five seen.
+    assert_result(&unsubscribe(&h, &endpoints[2]).await, 200, "unsubscribed");
+    gap(&h).await;
+    let fifth = apple_endpoint(5);
+    let fifth_ua = UaFixture::new(5);
+    assert_result(&subscribe(&h, &fifth, &fifth_ua).await, 200, "subscribed");
+    gap(&h).await;
+    let now: Vec<String> = vec![
+        endpoints[0].clone(),
+        endpoints[1].clone(),
+        endpoints[3].clone(),
+        fifth,
+    ];
+    let now_uas = vec![uas[0].clone(), uas[1].clone(), uas[3].clone(), fifth_ua];
+    h.advance_ms(PUSH_TEST_MIN_INTERVAL_MS + 1).await;
+    let second = test_stamps(&h, &t, &now, &now_uas).await;
+    for (seq, tag) in &second[1..] {
+        assert_result(
+            &receipt_via(&h, &worker(), &receipt_body(*seq, tag)).await,
+            200,
+            "receipt_recorded",
+        );
+    }
+    assert_eq!(
+        receipt_view(&h).await["receipt"]["current"],
+        false,
+        "the first device is still tracked and unconfirmed"
+    );
+    let (seq, tag) = &second[0];
+    assert_result(
+        &receipt_via(&h, &worker(), &receipt_body(*seq, tag)).await,
+        200,
+        "receipt_recorded",
+    );
+    assert_eq!(receipt_view(&h).await["receipt"]["current"], true);
     h.shutdown().await.unwrap();
 }

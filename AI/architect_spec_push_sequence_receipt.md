@@ -41,7 +41,9 @@ that the push service accepted a message; nothing says that the phone got it.
 ## 3. Companion (`soos-remote`)
 
 - `lib.rs`: `ACTION_PUSH_RECEIPT = "push-receipt"`, `MAX_PUSH_RECEIPT_BODY_BYTES = 128`,
-  `PUSH_RECEIPT_WINDOW_MS = 60_000`, `PUSH_MAX_RECEIPTS_PER_WINDOW = 12` (≥ 3 kinds × 4 devices).
+  `PUSH_RECEIPT_WINDOW_MS = 60_000`, `PUSH_MAX_RECEIPT_ATTEMPTS_PER_WINDOW = 120` (every request,
+  before the body), `PUSH_MAX_RECEIPTS_PER_WINDOW = 12` (valid receipts per device; candid review
+  m3).
 - `routes.rs`: `Route::PushReceipt`, `PUSH_RECEIPT_PATH = "/api/push/receipt"`, a `POST` body
   route (`accepts_body`: eleven routes), `check_push_csrf` accepts `push-receipt`. Not in
   `is_funnel_public`, not in `requires_tailnet_session`.

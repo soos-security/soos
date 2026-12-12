@@ -47,7 +47,10 @@ use crate::offline::{OfflineNotice, OfflineNoticeSink};
 use crate::server::UnixClock;
 use crate::webpush::{encrypt, parse_subscription_keys, JwtCache, VapidKey, WebPushError};
 use crate::{ACTIVITY_PUSH_MIN_INTERVAL_MS, PUSH_ACTIVITY_TOPIC};
-use crate::{MAX_PUSH_RECEIPT_BODY_BYTES, PUSH_MAX_RECEIPTS_PER_WINDOW, PUSH_RECEIPT_WINDOW_MS};
+use crate::{
+    MAX_PUSH_RECEIPT_BODY_BYTES, PUSH_MAX_RECEIPTS_PER_WINDOW,
+    PUSH_MAX_RECEIPT_ATTEMPTS_PER_WINDOW, PUSH_RECEIPT_WINDOW_MS,
+};
 use crate::{
     MAX_PUSH_SUBSCRIBE_BODY_BYTES, MAX_PUSH_SUBSCRIPTIONS, PUSH_CARRY_FLUSH_MS,
     PUSH_CONNECT_UNIX_TIMEOUT_MS, PUSH_EXCHANGE_TIMEOUT_MS, PUSH_RETRY_DELAYS_MS,
@@ -232,20 +235,36 @@ struct DeliveryTrack {
     receipted_seq: u64,
     /// When that receipt reached the PC (Unix ms).
     receipted_unix_ms: Option<u64>,
+    /// Start of this device's receipt window and the valid receipts counted in it (GitHub
+    /// #568): invalid bodies never spend a device's budget.
+    receipt_window: Option<(Instant, u32)>,
 }
 
 impl PushStatus {
-    /// The track of `endpoint`, created when absent (the oldest track gives way at the bound).
-    fn track(&mut self, endpoint: &PushEndpoint) -> Option<&mut DeliveryTrack> {
+    /// The track of `endpoint`, created when absent. At the bound a track of a device no
+    /// longer in `stored` gives way first, the oldest track only when every track is stored.
+    fn track(
+        &mut self,
+        endpoint: &PushEndpoint,
+        stored: &[PushEndpoint],
+    ) -> Option<&mut DeliveryTrack> {
         if !self.tracks.iter().any(|t| t.endpoint == *endpoint) {
-            if self.tracks.len() >= MAX_PUSH_SUBSCRIPTIONS && !self.tracks.is_empty() {
-                self.tracks.remove(0);
+            if self.tracks.len() >= MAX_PUSH_SUBSCRIPTIONS {
+                let gone = self
+                    .tracks
+                    .iter()
+                    .position(|t| !stored.contains(&t.endpoint))
+                    .unwrap_or(0);
+                if gone < self.tracks.len() {
+                    self.tracks.remove(gone);
+                }
             }
             self.tracks.push(DeliveryTrack {
                 endpoint: endpoint.clone(),
                 accepted_seq: 0,
                 receipted_seq: 0,
                 receipted_unix_ms: None,
+                receipt_window: None,
             });
         }
         self.tracks.iter_mut().find(|t| t.endpoint == *endpoint)
@@ -709,8 +728,11 @@ impl PushRuntime {
         }
     }
 
-    /// The delivery receipt rate limit (GitHub #568): at most `PUSH_MAX_RECEIPTS_PER_WINDOW`
-    /// receipts, valid or not, per `PUSH_RECEIPT_WINDOW_MS` window (`429` beyond).
+    /// The delivery receipt attempt limit (GitHub #568), checked before the body is read: at
+    /// most `PUSH_MAX_RECEIPT_ATTEMPTS_PER_WINDOW` requests, valid or not, per
+    /// `PUSH_RECEIPT_WINDOW_MS` window (`429` beyond). It bounds the work an unauthenticated
+    /// caller can cause; the receipt budget of each device is counted apart, on valid receipts
+    /// only ([`PushRuntime::receipt`]).
     pub(crate) async fn pass_receipt_gate(&self) -> bool {
         let mut gate = self.receipt_gate.lock().await;
         let now = Instant::now();
@@ -721,7 +743,7 @@ impl PushRuntime {
             *gate = (Some(now), 1);
             return true;
         }
-        if count >= PUSH_MAX_RECEIPTS_PER_WINDOW {
+        if count >= PUSH_MAX_RECEIPT_ATTEMPTS_PER_WINDOW {
             return false;
         }
         *gate = (start, count.saturating_add(1));
@@ -746,16 +768,38 @@ impl PushRuntime {
         let Some(endpoint) = file.verify_receipt(parsed.s, &parsed.r.0) else {
             return (403, "forbidden");
         };
-        let now = (self.clock)();
+        let stored: Vec<PushEndpoint> = file
+            .subscriptions
+            .iter()
+            .map(|s| s.endpoint.clone())
+            .collect();
+        let (now, instant) = ((self.clock)(), Instant::now());
+        let mut answer = (503, "unavailable");
         self.with_status(|status| {
-            if let Some(track) = status.track(&endpoint) {
-                if parsed.s > track.receipted_seq {
-                    track.receipted_seq = parsed.s;
-                    track.receipted_unix_ms = Some(now);
+            let Some(track) = status.track(&endpoint, &stored) else {
+                return;
+            };
+            // The device's own budget: valid receipts only (GitHub #568 review m3).
+            let counted = match track.receipt_window {
+                Some((start, count))
+                    if instant.saturating_duration_since(start) < ms(PUSH_RECEIPT_WINDOW_MS) =>
+                {
+                    if count >= PUSH_MAX_RECEIPTS_PER_WINDOW {
+                        answer = (429, "rate_limited");
+                        return;
+                    }
+                    (start, count.saturating_add(1))
                 }
+                _ => (instant, 1),
+            };
+            track.receipt_window = Some(counted);
+            if parsed.s > track.receipted_seq {
+                track.receipted_seq = parsed.s;
+                track.receipted_unix_ms = Some(now);
             }
+            answer = (200, "receipt_recorded");
         });
-        (200, "receipt_recorded")
+        answer
     }
 
     /// `POST /api/push/test` after the gates (§6.4 steps 4–5).
@@ -780,11 +824,11 @@ impl PushRuntime {
     }
 
     /// The push service accepted message `seq` for `endpoint`.
-    fn record_delivered(&self, endpoint: &PushEndpoint, seq: u64) {
+    fn record_delivered(&self, endpoint: &PushEndpoint, seq: u64, stored: &[PushEndpoint]) {
         self.with_status(|s| {
             s.last_delivery = Some(LastDelivery::Delivered);
             s.delivery_failing = false;
-            if let Some(track) = s.track(endpoint) {
+            if let Some(track) = s.track(endpoint, stored) {
                 track.accepted_seq = track.accepted_seq.max(seq);
             }
         });
@@ -964,7 +1008,9 @@ impl PushRuntime {
             Ok(reply) => {
                 self.sender_reachable();
                 match reply.outcome {
-                    Outcome::Delivered => self.record_delivered(&sub.endpoint, seq),
+                    Outcome::Delivered => {
+                        self.record_delivered(&sub.endpoint, seq, &state.known);
+                    }
                     Outcome::Gone => self.remove_gone(&sub.endpoint).await,
                     Outcome::Rejected | Outcome::Refused => {
                         state.fold_carry(&sub.endpoint, effective);
@@ -1075,7 +1121,9 @@ impl PushRuntime {
                 Ok(reply) => {
                     self.sender_reachable();
                     match reply.outcome {
-                        Outcome::Delivered => self.record_delivered(&sub.endpoint, seq),
+                        Outcome::Delivered => {
+                            self.record_delivered(&sub.endpoint, seq, &state.known);
+                        }
                         Outcome::Gone => self.remove_gone(&sub.endpoint).await,
                         Outcome::Rejected | Outcome::Refused => {
                             self.record_failure(LastDelivery::Rejected);
@@ -1135,7 +1183,9 @@ impl PushRuntime {
                 Ok(reply) => {
                     self.sender_reachable();
                     match reply.outcome {
-                        Outcome::Delivered => self.record_delivered(&sub.endpoint, seq),
+                        Outcome::Delivered => {
+                            self.record_delivered(&sub.endpoint, seq, &state.known);
+                        }
                         Outcome::Gone => self.remove_gone(&sub.endpoint).await,
                         Outcome::Rejected | Outcome::Refused => {
                             self.record_failure(LastDelivery::Rejected);
@@ -1197,7 +1247,9 @@ impl PushRuntime {
             Ok(reply) => {
                 self.sender_reachable();
                 match reply.outcome {
-                    Outcome::Delivered => self.record_delivered(&sub.endpoint, seq),
+                    Outcome::Delivered => {
+                        self.record_delivered(&sub.endpoint, seq, &state.known);
+                    }
                     Outcome::Gone => self.remove_gone(&sub.endpoint).await,
                     Outcome::Rejected | Outcome::Refused => {
                         self.record_failure(LastDelivery::Rejected);

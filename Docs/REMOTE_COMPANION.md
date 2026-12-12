@@ -708,7 +708,11 @@ in `notification.data` next to `t`, a sequence number `s` and a receipt tag `r`:
 
 - `s` grows strictly for each subscription and is never below the send time in Unix
   milliseconds, so a new subscription, a renewed one and a store re-created by
-  `soos-remote push reset` all start above any number the phone has seen. It is written to the
+  `soos-remote push reset` all start above any number the phone has seen, as long as the PC
+  clock has not stepped back: after a backward step, such a subscription's messages show as
+  "Late or repeated notification" until the PC clock passes the remembered number again (or the
+  companion's site data is cleared on the phone). This fails closed, and an existing
+  subscription's numbers keep growing across any clock step. It is written to the
   `0600` push store (`remote-push.json`, member `seq` of each subscription, one atomic write)
   before the message is built, so no number is sent twice, even across a restart. It never
   exceeds `MAX_PUSH_SEQUENCE` (2^53 − 1, the largest integer the worker compares exactly); a
@@ -729,9 +733,11 @@ in `notification.data` next to `t`, a sequence number `s` and a receipt tag `r`:
   only for a number it issued to that subscription, and the tag only marks that message
   delivered: it is no session and opens no other route (no unlock, lock, camera or status). The
   route is never public on the Funnel: over the Funnel it needs a web session like every other
-  route; on the tailnet it needs no web session, the tag being its proof. At most 12 receipts,
-  valid or not, are checked per minute (`429 rate_limited` beyond). Tags and bodies are never
-  logged.
+  route; on the tailnet it needs no web session, the tag being its proof. At most 120 requests,
+  valid or not, are read per minute, and a declared length above 128 bytes is refused before
+  the body is read; each device then records at most 12 valid receipts per minute. Invalid
+  bodies never spend a device's budget (`429 rate_limited` beyond either limit). Tags and
+  bodies are never logged.
 
 "Delivered" (`last_delivery`) on the PC still means that the push service accepted the message.
 The phone's receipt is shown apart: `GET /api/push` gains `receipt` (`{"unix_ms", "current"}`,
@@ -2409,7 +2415,7 @@ nothing is written.
 | `POST /api/push/subscribe` | `X-Soos-Action: push-subscribe`, the browser's subscription JSON (at most 2 KiB): `200 subscribed`, `400 bad_request` / `unsupported_push_service`, `403 forbidden` / `push_disabled`, `409 too_many_subscriptions`, `413 body_too_large`, `429 rate_limited` (one per second, shared with unsubscribe), `503 unavailable` / `store_unavailable` |
 | `POST /api/push/unsubscribe` | `X-Soos-Action: push-unsubscribe`, `{"endpoint":…}`: `200 unsubscribed` (also for an unknown endpoint), `400`, `403`, `429`, `503` as above |
 | `POST /api/push/test` | no body; `X-Soos-Action: push-test`: `202 test_queued`, `409 no_subscriptions`, `429 rate_limited` (one per 10 s), `403`, `503` as above |
-| `POST /api/push/receipt` | the service worker's delivery receipt (GitHub #568): `X-Soos-Action: push-receipt`, `{"s":<sequence number>,"r":"<receipt tag>"}` (at most 128 bytes): `200 receipt_recorded` (also for a repeated receipt), `400 bad_request`, `403 forbidden` (CSRF, or a tag that is not the one of a message issued to a stored subscription) / `push_disabled`, `403 login_required` (Funnel without a web session; never Funnel-public), `413 body_too_large`, `429 rate_limited` (12 per minute, valid or not, before the body is read), `503 unavailable` / `store_unavailable`; no tailnet web session needed; marks one message delivered and nothing else |
+| `POST /api/push/receipt` | the service worker's delivery receipt (GitHub #568): `X-Soos-Action: push-receipt`, `{"s":<sequence number>,"r":"<receipt tag>"}` (at most 128 bytes): `200 receipt_recorded` (also for a repeated receipt), `400 bad_request`, `403 forbidden` (CSRF, or a tag that is not the one of a message issued to a stored subscription) / `push_disabled`, `403 login_required` (Funnel without a web session; never Funnel-public), `413 body_too_large` (also for a declared `Content-Length` above 128, before the body is read), `429 rate_limited` (120 requests per minute, valid or not, before the body is read; 12 valid receipts per minute and device), `503 unavailable` / `store_unavailable`; no tailnet web session needed; marks one message delivered and nothing else |
 | `GET /api/camera` | tailnet, or Funnel with a session: `200 {enabled, reachable, state, max_view_s, fps, width}`; `state` is `disabled`, `idle`, `pending`, `starting` or `streaming` (no cooldown state since 2026-10-07); never a token or a frame property |
 | `POST /api/auth/camera/options` | `X-Soos-Action: camera-options`, `Origin` = `https://<rp_id>`: a `CameraView` challenge (`200 {allow_credentials, challenge, rp_id, timeout_ms}`, `allow_credentials` as for the unlock options), `403 forbidden` / `camera_disabled` / `camera_tailnet_only` / `passkeys_not_configured`, `409 no_passkey`, `429 rate_limited` / `too_many_challenges`, `503 unavailable` / `store_unavailable` |
 | `POST /api/camera/start` | `X-Soos-Action: camera-view`, JSON assertion body (section 2f): `200 {"result":"view_ready","stream_path":"/api/camera/stream/<token>","token_ttl_ms":10000,…}`, `403 forbidden` / `camera_disabled` (also the kill switch) / `camera_tailnet_only` / `passkeys_not_configured` / `passkey_required` / `passkey_rejected`, `400 bad_request`, `413 body_too_large`, `409 view_in_progress` / `session_unlocked` / `no_session`, `429 rate_limited`, `503 unavailable` / `store_unavailable` |

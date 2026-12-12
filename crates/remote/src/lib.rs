@@ -509,11 +509,19 @@ pub const ACTION_PUSH_RECEIPT: &str = "push-receipt";
 pub const MAX_PUSH_RECEIPT_BODY_BYTES: usize = 128;
 /// Window of the delivery receipt rate limit.
 pub const PUSH_RECEIPT_WINDOW_MS: u64 = 60_000;
-/// Delivery receipts accepted for checking per window, valid or not: four devices times the
-/// three message kinds that can go out within a minute (alert, back-online, activity or test).
+/// Valid delivery receipts recorded per device and window: the three message kinds that can
+/// go out within a minute (alert, back-online, activity or test), with margin. Invalid bodies
+/// never count here, so they cannot hide a device's genuine receipts.
 pub const PUSH_MAX_RECEIPTS_PER_WINDOW: u32 = 12;
+/// Receipt requests read per window, valid or not, before any body is read: the bound on the
+/// work an unauthenticated caller can cause (ten times every device's budget).
+pub const PUSH_MAX_RECEIPT_ATTEMPTS_PER_WINDOW: u32 = 120;
 const _: () = assert!(MAX_PUSH_RECEIPT_BODY_BYTES <= MAX_PUSH_SUBSCRIBE_BODY_BYTES);
-const _: () = assert!(PUSH_MAX_RECEIPTS_PER_WINDOW as usize >= 3 * MAX_PUSH_SUBSCRIPTIONS);
+const _: () = assert!(PUSH_MAX_RECEIPTS_PER_WINDOW >= 3);
+const _: () = assert!(
+    PUSH_MAX_RECEIPT_ATTEMPTS_PER_WINDOW as usize
+        >= PUSH_MAX_RECEIPTS_PER_WINDOW as usize * MAX_PUSH_SUBSCRIPTIONS
+);
 
 /// Byte equality usable in constant assertions.
 const fn const_bytes_eq(a: &[u8], b: &[u8]) -> bool {

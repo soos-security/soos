@@ -63,26 +63,31 @@ receipt.
 
 ## Contract Changes (old → new)
 
-The owner decision lets the worker store one integer and make one request on push. The ban on
-storage stays for every other line of `sw.js`, through one delimited block. This is the pattern
-of the phone tour's storage block.
+The owner decision lets the worker store one integer and make one request on push. The
+storage and request bans stay on every line of `sw.js`; the one delimited delivery block is
+exempt from exactly two of them, `indexedDB` and `fetch(` (`SW_DELIVERY_EXEMPT`, applied by
+`sw_checked_for`, pinned by PSQ8). Every other ban (`importScripts`, `eval(`, `Function(`,
+`innerHTML`, `caches`, `localStorage`, `globalThis`, `Reflect.`, `document.cookie`, …) still
+covers the whole worker, the block included. This narrowing follows the candid review (M1).
 
-- RMC-S38 (`remote_push_contract`): the `sw.js` forbidden list (`caches`, `indexedDB`, …) is
-  checked on `sw.js` → on `sw_without_delivery_block(sw.js)`.
-- RAN-S1 (`remote_android_contract`): the forbidden list is checked on the whole worker → on the
-  worker without the block. The doc line "issues no request and stores nothing" now applies
-  outside the block.
-- RAN-S2: "exactly one `fetch(` in sw.js" → exactly one outside the block. The `indexedDB` and
-  `caches` bans apply outside the block.
-- PTR-S4 (`remote_tour_contract`): the storage-API bans for `sw.js` → for `sw.js` without the
-  block.
-- PFR5 (`remote_push_freshness_contract`): the `indexedDB`/`caches` bans apply outside the block.
-  `data: Option<EventTime>` with `struct EventTime { t: u64 }` → `data: Option<NotificationData>`
-  with `t: Option<u64>`.
-- `intruder_alarm_contract::test_ia1c_accepts_body_lists_disarm_not_arm`: "ten body routes" →
-  "eleven body routes".
+- RMC-S38 (`remote_push_contract`): `!sw.contains(forbidden)` →
+  `!sw_checked_for(&sw, forbidden).contains(forbidden)` (only `indexedDB` is checked outside
+  the block).
+- RAN-S1 (`remote_android_contract`): `!code.contains(forbidden)` →
+  `!checked_for(forbidden).contains(forbidden)` (the same rule, comments stripped). The doc line
+  "issues no request and stores nothing" now applies outside the block.
+- RAN-S2: `call_count(&code, "fetch") == 1` "exactly one fetch( in sw.js" →
+  `call_count(&outside_delivery_block(), "fetch") == 1` "… outside the delivery block". Its
+  final ban loop: `code` → `checked_for(forbidden)`.
+- PTR-S4 (`remote_tour_contract`): for `sw.js`, the text checked → `sw_checked_for(&text,
+  forbidden)` (only `indexedDB` outside the block).
+- PFR5 (`remote_push_freshness_contract`): the four bans → `sw_checked_for` (only `indexedDB`
+  outside the block). `data: Option<EventTime>` with `struct EventTime { t: u64 }` →
+  `data: Option<NotificationData>` with `t: Option<u64>`.
 - RSH-S8c (`remote_security_hardening_contract::test_rsh_s8c_worker_names_the_replaced_endpoint`):
   "still exactly one `fetch(`" in `sw.js` → exactly one outside the block.
+- `intruder_alarm_contract::test_ia1c_accepts_body_lists_disarm_not_arm`: "ten body routes" →
+  "eleven body routes".
 - SPL20 (`crate_split_contract`): the closed API list of `soos-push-core`'s `push.rs` grows from
   35 to 45 names. The new names are `PushStamp`, `ReceiptKey`, `next_sequence`,
   `receipt_matches`, `receipt_tag`, `PushReceiptView` and the four `*_payload_stamped`
@@ -94,6 +99,19 @@ of the phone tour's storage block.
   payload after its stamp is checked (a positive `s`, a 22-character `r`) and removed.
 
 No other assertion changed. PFR4 runs unchanged: its payloads carry no stamp.
+
+## Candid Review Follow-Ups
+
+- M1: the migrations above, narrowed to `indexedDB` and `fetch(`.
+- m1: at the bound of tracked devices, a track of a device no longer stored gives way first
+  (`test_psq6_tracks_of_removed_devices_give_way_first`).
+- m2: the ADR and section 2d document that a backward PC clock step makes a renewed or reset
+  subscription's messages show as late until the clock catches up. This fails closed.
+- m3: invalid bodies spend only a pre-read bound of 120 requests a minute; each device has its
+  own budget of 12 valid receipts. The PSQ6 rate test was rewritten for this (it was new on this
+  branch): twelve wrong tags are now followed by a `200` instead of a `429`. A flood above 120
+  a minute can still delay the display; the ADR accepts it.
+- Suggestion: a declared `Content-Length` above 128 bytes is `413` before the body is read.
 
 ## Tests
 
