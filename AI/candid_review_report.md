@@ -1,128 +1,112 @@
 # Candid Review Report
 
-- **Date**: 2026-12-12
-- **Target Branch**: `feat/packaging-release-slice`
-- **Base (merge-base)**: `cb73832e` (after the rebase onto #768, #770, #771)
-- **Reviewed-Diff-Fingerprint**: `571d685bdadda962e3b8b5350ac547955216f00c64c6c7d6169220f057404209`
-- **Audited Files**: `.github/workflows/ci.yml`, `AI/BACKLOG.md`, `AI/DECISIONS.md`,
-  `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/363_gui_desktop_appstream_metadata.md`,
-  `Docs/CI_CD_AND_SECURITY.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/RELEASING.md`,
-  `crates/gui/src/brand.rs`, `crates/gui/src/main.rs`, `crates/gui/tests/brand_layout_tests.rs`,
-  `nix/package.nix`, `packaging/arch/PKGBUILD`,
-  `packaging/desktop/io.github.soos_security.soos.desktop`,
-  `packaging/desktop/io.github.soos_security.soos.metainfo.xml`,
-  `packaging/desktop/io.github.soos_security.soos.svg`, `packaging/rpm/soos.spec`,
-  `scripts/install.sh`, `scripts/uninstall.sh`, `scripts/validate_desktop_metadata.sh`,
-  `tests/invariants/src/desktop_metadata_contract.rs`, `tests/invariants/src/lib.rs`
+- **Date**: 2026-12-12 (re-review after the rebase onto `02c4a747`, #772 desktop entry and AppStream metainfo)
+- **Target Branch**: `chore/extract-remote-crates-2`
+- **Base (merge-base)**: `02c4a747`
+- **Reviewed-Diff-Fingerprint**: `7b163bdf03b3573c4383159075c8eff7b15de7cd1eb8c952ff4206e2be6addf6`
+- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`, `AI/ARCHITECTURE.md`,
+  `AI/DECISIONS.md`, `AI/MOCK_STRATEGY.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/364_extract_preview_jpeg.md`,
+  `AI/walkthroughs/365_extract_companion_http.md`, `AI/walkthroughs/366_extract_power_supply.md`, `Cargo.lock`,
+  `Cargo.toml`, `Docs/COMPANION_HTTP_CRATE.md`, `Docs/POWER_SUPPLY_CRATE.md`, `Docs/PREVIEW_JPEG_CRATE.md`,
+  `Docs/README.md`, `Docs/REMOTE_COMPANION.md`, `Docs/SECURITY_AND_QUALITY_GUIDELINES.md`,
+  `crates/companion-http/{Cargo.toml,src/http.rs,src/lib.rs,tests/http_tests.rs}`,
+  `crates/power-supply/{Cargo.toml,src/battery.rs,src/fake_sysfs.rs,src/lib.rs,tests/battery_tests.rs}`,
+  `crates/preview-jpeg/{Cargo.toml,src/camera_jpeg.rs,src/lib.rs,tests/camera_jpeg_tests.rs}`,
+  `crates/remote/{Cargo.toml,src/battery.rs,src/camera_jpeg.rs,src/config.rs,src/http.rs,src/lib.rs,tests/battery_tests.rs,tests/camera_jpeg_tests.rs,tests/common/battery.rs,tests/http_tests.rs}`,
+  `tests/fixtures/tests/readme_fixture_tests.rs`, `tests/invariants/src/{crate_split_contract,lib,remote_android_contract,remote_battery_contract,remote_camera_contract,remote_companion_contract,remote_cross_browser_contract,remote_motion_contract,remote_security_hardening_contract}.rs`
+
+## 0. Rebase Re-Review
+
+The previous review (fingerprint `9b183e9e…`, base `cb73832e`) was APPROVED. The branch was then
+rebased onto `02c4a747` (#772). The set of added and removed lines of `git diff cb73832e 0d204b34` is
+identical to that of `git diff origin/main HEAD` (compared line by line, context excluded), so the
+rebase changed no line of this change set. #772's own edit to `tests/invariants/src/lib.rs` (the
+`desktop_metadata_contract` module) is present on main and untouched here. Its contract does not
+read the moved paths. There are no new duplicate ADR headings: the one duplicated heading
+(2026-12-03 Face Back-off) is pre-existing. There are no duplicate matrix IDs. The analysis below
+therefore still applies unchanged.
 
 ## 1. Executive Summary
 
-The diff ships a desktop entry, AppStream metainfo and scalable icon for `soos-gui` under the app
-id `io.github.soos_security.soos`, sets that id on the GUI window, installs the three files from
-the Arch, RPM and Nix recipes and `scripts/install.sh`, removes them in `scripts/uninstall.sh`, and
-adds a strict validation script plus a `desktop-metadata` CI job aggregated by `CI Success`. No PAM,
-daemon, IPC or biometric code is touched. The shell changes reuse the journaled, rollback-aware
-`ensure_dir` / `tracked_install` helpers and refuse symbolic links on every path component below
-`<prefix>/share`. No CRITICAL or MAJOR defect was found; three MINOR notes and one suggestion are
-listed.
+PRs 2–4 of the GitHub #671 split of `soos-remote` (spec `AI/architect_spec_split_remote_daemon.md`
+section 6): `soos-preview-jpeg`, `soos-companion-http` and `soos-power-supply` are extracted, plus a
+documentation refresh of the business crate count. The review checked that this is a pure move with
+no behaviour change, that every migrated contract asserts the same property on its new owner, and
+that registration is complete. No CRITICAL or MAJOR finding; two MINOR and one SUGGESTION.
 
-Rebase check: the code, script, packaging, CI and test hunks of the rebased commit are
-byte-identical to the pre-rebase commit `1c5a66f1`; the only difference is one blank line in
-`AI/VERIFICATION_MATRIX.md` (see the MINOR finding). No conflict marker in the AI records.
+## 2. Test Changes (mechanical listing, with justification)
 
-## 2. Test Changes
+The frozen patch shows the moved files as delete + add, so the `^-.*assert` grep lists every
+assertion of the moved test files. Each was compared against its original with
+`diff <(git show <base>:old) <(git show HEAD:new)`:
 
-Mechanical listing from `target/candid_diff.patch`:
-- Test files touched: `crates/gui/tests/brand_layout_tests.rs` (additions only, DSK6),
-  `tests/invariants/src/desktop_metadata_contract.rs` (new), `tests/invariants/src/lib.rs`
-  (one `mod desktop_metadata_contract;` line).
-- Removed/changed assertions (`^-` with assert/#[test]/proptest/should_panic): **0**.
-- New escape hatches (`#[ignore]`, `cfg(any())`, `should_panic`, tolerance/epsilon): **0**.
-- Inline `mod tests` changes: **0**.
-
-No existing test is weakened. The new tests that spawn processes (`run_install` /
-`run_uninstall`) run `bash scripts/install.sh --destdir <scratch> --skip-systemd --skip-models`
-and `bash scripts/uninstall.sh --destdir <scratch> --keep-data --skip-systemd` into a per-PID
-directory under `std::env::temp_dir()`; with a non-empty `DESTDIR` the installer is not a live
-install (no group creation, no systemd, no PAM stack edits). No `sudo`, `pkexec` or host-level
-command is run by any test.
+- `crates/{remote → companion-http}/tests/http_tests.rs`: only `use soos_remote::…` → `use soos_companion_http::…`
+  (one `use` reflowed by rustfmt). No test body changed.
+- `crates/{remote → preview-jpeg}/tests/camera_jpeg_tests.rs`: only `use` lines.
+- `crates/{remote → power-supply}/tests/battery_tests.rs`: `#[path = "common/battery.rs"] mod battery;`
+  → `use soos_power_supply::fake_sysfs as battery;`, plus two `use` paths. No test body changed.
+- `crates/remote/tests/common/battery.rs` → `crates/power-supply/src/fake_sysfs.rs`: identical except
+  the module doc, the clippy `allow` list and `use crate::battery`. It has no `#[test]`. The old file
+  re-exports it.
+- Moved production files `http.rs` and `battery.rs` are byte-identical. `camera_jpeg.rs` changes one
+  import, `crate::config::CameraWidth` → `crate::CameraWidth`.
+- The three `const _: () = assert!(…)` relations among the power-supply constants alone moved to
+  `crates/power-supply/src/lib.rs`. The two that involve companion constants stay in `crates/remote/src/lib.rs`.
+- `tests/fixtures/tests/readme_fixture_tests.rs`: the `BatteryView` path is re-pointed (path migration only).
+- Invariant migrations (Planned Contract Migration), each checked to assert the same property on the new owner:
+  - **RBS-S1, S3, S6, S7**: the owner declares the module and forbids unsafe. The `"/sys` single-source scan runs over the
+    whole family. The dependency set is still an exact equality. The constants are checked for "defined once" in the owner.
+  - **RMC manifest, RMC-S4**: `httparse` is pinned on companion-http, and `crates/remote` must not regain it. The extracted
+    manifests are held to the same forbidden list as the parent.
+  - **LC-2/RLC-S1**: `jpeg-encoder` is pinned exactly on preview-jpeg and must not return to remote. The `cargo tree` and
+    feature-set checks are extended to `-p soos-preview-jpeg`.
+  - **RLC-S3..S10**: paths are re-pointed. The family scans cover the four extracted `src/` dirs.
+  - **SPL4/7/12/14, `remote_battery_contract`**: extended, not relaxed. SPL12's test-only exception is the daemon
+    `[dev-dependencies]` jpeg-encoder line, which predates this branch.
+- No `#[ignore]`, `should_panic`, tolerance or `cfg(any())` was added.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Tried: app id mismatch between window, `.desktop`, `Icon=`, `StartupWMClass=`, metainfo `<id>`,
-  `<launchable>` and file names. All derive from `io.github.soos_security.soos`; `APP_ID` is the
-  single Rust constant and DSK6 pins it. PASS.
-- Tried: `Exec=` launching something privileged. `Exec=soos-gui` (no `pkexec`, `sudo`, `run0`,
-  `su`), `Terminal=false`, no `[Desktop Action]` group; the invariant suite asserts the absence of
-  elevation words. PASS.
-- Tried: metainfo screenshots pointing at missing files. The three PNGs exist under
-  `Docs/assets/screenshots/`. PASS.
-- Tried: RPM `%files` vs `%install` drift. All three paths are installed with `install -Dpm 0644`
-  and listed in `%files`; Arch and Nix use `install -Dm644` with the same destinations. Icon cache
-  refresh is left to distribution triggers (pacman hook, RPM file trigger). PASS.
+- Scenario: a moved constant changes value or is defined twice. Values move verbatim. SPL7 enforces a single definition
+  and the re-export. → PASS
+- Scenario: a public `soos_remote` path disappears. The modules, `config::CameraWidth` and every constant are
+  re-exported. → PASS
+- Scenario: a cycle or wrong edge. No new crate depends on soos-remote or soos-daemon. The only soos edge is
+  `preview-jpeg → protocol`. → PASS
+- Scenario: Tokio or zbus enters a pure crate. preview-jpeg has no Tokio. The workspace Tokio pin has no `process`
+  feature. There is no zbus. → PASS
+- Registration: workspace, Docs pages and index, the AGENTS and ARCHITECTURE trees, and forbid(unsafe_code) are in place.
+  The business list has 25 unique entries; project-facts says 25. → PASS
 
 ### PAM Concurrency & Deadlines
-- Not affected: no change under `crates/pam` or the daemon. PASS.
+`crates/pam` is untouched. → PASS
 
 ### Panic Safety & Fail-Closed
-- `crates/gui/src/main.rs` only adds `.with_app_id(...)` to the viewport builder; no new
-  `unwrap`/`expect` in production code. No path toward `PAM_SUCCESS`. PASS.
+No production logic changed. `fake_sysfs` is compiled only under `fake-sysfs`, which is enabled only from
+`[dev-dependencies]` (SPL14, resolver 2). → PASS
 
 ### Test Integrity & Anti-Weakening
-- DSK8 would fail on a plausible wrong implementation: wrong mode (asserts `0o644`), wrong bytes
-  (byte comparison with the source), removal of foreign files (asserts a foreign `.desktop`
-  survives), or writing/removing through a symlinked `share/applications` (asserts nothing is
-  created in or removed from the link target). DSK9 checks the job, its runner, its apt line and
-  its membership in `CI Success`. PASS.
+See section 2. → PASS
 
 ### Memory, Bounds & Secrets
-- Install: each relative path component under `${DESTDIR}${PREFIX}/share` is checked with `-L`
-  before `ensure_dir` creates missing ones (journaled in `JOURNAL_DIRS`, re-moded only when
-  created); `tracked_install` writes a temp file in the same directory and `mv -f` renames it over
-  the destination, so a symlink at the final name is replaced, not followed; any previous file is
-  backed up for rollback. All expansions are quoted; the source list is a constant array. PASS.
-- Uninstall: removes exactly the three fixed names; skips (warns) when any component below
-  `share` is a symlink; `rm -f` on a final-name symlink removes the link only; `rmdir` of emptied
-  directories (deepest first, stopping at the first non-empty one) only when `DESTDIR` is set, so
-  shared live directories are never removed. `"${desktop_dirs[@]}"` on an empty array is safe
-  under `set -u` on bash >= 4.4. PASS.
-- SVG icon: plain paths and fills, no script, `<image>` or external reference. PASS.
+The bounds are unchanged. No logging was added. → PASS
 
 ### Supply Chain & Automation
-- `desktop-metadata` job: `actions/checkout` pinned to the same SHA as every other job
-  (`3d3c42e5...`, v7.0.1) with `persist-credentials: false`; inherits workflow-level
-  `permissions: contents: read` and adds none; `runs-on: ubuntu-24.04`, matching the repository
-  policy of pinning apt-based jobs (GitHub #725, as `clippy`); `timeout-minutes: 10`; no
-  `${{ github.event.* }}` interpolation in `run:`. PASS.
-- Vacuous pass: `ci-success` fails on any result other than `success`, so a skipped
-  `desktop-metadata` (e.g. `lint` failing) makes it fail; both jobs share the same
-  `github.event_name != 'schedule'` condition, so on every event where `CI Success` runs the new
-  job runs too. PASS.
-- `validate_desktop_metadata.sh`: `set -euo pipefail`, exits 2 when a validator is missing (never
-  a silent pass), `--strict --no-net` (warnings fail, no network fetch). PASS.
+`deny.toml` is unchanged. The IJG exception stays scoped to `jpeg-encoder` (SPL12). There are no new external crates. → PASS
 
 ### English-Only Policy
-- Code, comments, docs, desktop entry and metainfo strings are English. PASS.
+All added text is English. → PASS
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `AI/BACKLOG.md:2074`, `AI/DECISIONS.md:244`,
-  `AI/walkthroughs/363_gui_desktop_appstream_metadata.md:5`, `AI/VERIFICATION_MATRIX.md:4208` —
-  the records name the branch `feat/packaging-release-artifacts`, but the work is on
-  `feat/packaging-release-slice`. Align the branch name in the four records (no tooling reads it,
-  so nothing fails today).
-- **[MINOR]** `scripts/install.sh:1105-1112` / `scripts/uninstall.sh:847-866` — the symlink
-  refusal covers the components below `${DESTDIR}${PREFIX}/share` but not `share` itself or the
-  prefix (e.g. a `/usr/local/share` symlink). This matches the existing GNOME extension and
-  lockscreen handling and the prefix is operator-supplied, so it is not a regression; consider
-  extending the `-L` walk to `${PREFIX}/share` in a follow-up for consistency.
-- **[MINOR]** `AI/VERIFICATION_MATRIX.md:4207-4208` — rebase artifact: the blank line before
-  `## Component: \`desktop-metadata\`` was lost, so the heading directly follows the "Still open
-  on #707" paragraph of the previous section. CommonMark still renders it as a heading; restore
-  the blank line for consistency.
-- **[SUGGESTION]** `AI/DECISIONS.md:244` — the new ADR entry lacks the "— Status: Accepted"
-  marker the neighbouring entries carry.
+- **[MINOR]** `tests/invariants/src/crate_split_contract.rs:545-556`: the SPL4 planted-pattern fixture does not plant a
+  file in `companion-http`. That crate is still covered, because it is in `REMOTE_FAMILY_SRC_DIRS`, which the same test
+  asserts.
+- **[MINOR]** `AI/DECISIONS.md`, the three new ADRs: they name the per-PR branches (`chore/extract-preview-jpeg`, …),
+  but the work lands from `chore/extract-remote-crates-2`.
+- **[SUGGESTION]** `tests/invariants/src/lib.rs` business list: the running-count comments are inconsistent
+  ("20 -> 21" against "18 -> 19").
 
 ## 5. Final Verdict
 
