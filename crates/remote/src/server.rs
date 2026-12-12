@@ -76,7 +76,7 @@ use tokio::time::{sleep, sleep_until, timeout, timeout_at, Instant};
 use tracing::debug;
 
 use subtle::ConstantTimeEq;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::alerts::{run_follower, AckRefusal, AlertSettings, AlertsRuntime, AlertsView};
 use crate::assets::asset;
@@ -247,6 +247,9 @@ pub struct ServerState<S: SessionSource> {
     /// The position source of `locate = "on_request"` (GitHub #679); `None` (the `off`
     /// default) hides both locate routes behind `404`.
     locate: Option<Arc<dyn soos_locate::PositionSource>>,
+    /// `locate_funnel` (GitHub #679); `false` (the default) answers Funnel callers of both
+    /// locate routes `403 locate_tailnet_only`.
+    locate_funnel: bool,
     /// The intruder alarm state file (GitHub #743); `None` keeps the alarm disarmed.
     intruder_state_path: Option<PathBuf>,
     /// Test hook of the intruder engine tick (GitHub #743); never set in production.
@@ -289,6 +292,7 @@ impl<S: SessionSource> ServerState<S> {
             kill_switch: None,
             lost_mode: None,
             locate: None,
+            locate_funnel: false,
             intruder_state_path: None,
             intruder_probe: None,
             intruder_light_dir: None,
@@ -331,6 +335,14 @@ impl<S: SessionSource> ServerState<S> {
         source: Arc<dyn soos_locate::PositionSource>,
     ) -> Self {
         self.locate = mode.enabled().then_some(source);
+        self
+    }
+
+    /// Lets Funnel callers locate too (`locate_funnel = true`, GitHub #679); without this call
+    /// the locate routes are tailnet only, like the camera view without `camera_view_funnel`.
+    #[must_use]
+    pub fn with_locate_funnel(mut self, funnel: bool) -> Self {
+        self.locate_funnel = funnel;
         self
     }
 
@@ -684,7 +696,7 @@ impl<S: SessionSource> Shared<S> {
             locate: state
                 .locate
                 .clone()
-                .map(locate_handlers::LocateRuntime::new),
+                .map(|source| locate_handlers::LocateRuntime::new(source, state.locate_funnel)),
             intruder_refused_audit: AuditGate::new(INTRUDER_REFUSED_AUDIT_MIN_INTERVAL_MS),
             seq: AtomicU64::new(state.seq_start),
             fatal: AtomicBool::new(false),
@@ -1641,13 +1653,17 @@ async fn respond_with(
     response: &Response,
     linger: Duration,
 ) {
-    let bytes = if method == Method::Head {
+    let mut bytes = if method == Method::Head {
         encode_response_head(response)
     } else {
         encode_response(response)
     };
     debug!(status = response.status, "response");
-    if write_bounded(stream, &bytes).await.is_ok() {
+    let written = write_bounded(stream, &bytes).await.is_ok();
+    // GitHub #679: the encoded copy of the body (a located answer carries the position) is
+    // wiped as soon as it is written; the caller wipes the response itself.
+    bytes.zeroize();
+    if written {
         finish(stream, linger).await;
     }
 }
@@ -1779,13 +1795,14 @@ async fn answer(
         permits.release();
         respond_with(stream, method, response, refusal_linger()).await;
     } else if class == PathClass::Funnel && permits.anonymous.is_some() {
-        let bytes = if method == Method::Head {
+        let mut bytes = if method == Method::Head {
             encode_response_head(response)
         } else {
             encode_response(response)
         };
         debug!(status = response.status, "response");
         let written = write_bounded(stream, &bytes).await.is_ok();
+        bytes.zeroize();
         permits.release();
         if written {
             finish(stream, refusal_linger()).await;
@@ -2129,7 +2146,12 @@ async fn handle_connection<S: SessionSource>(
         }
     };
     match response {
-        Some(response) => answer(&mut stream, method, &response, class, &mut permits).await,
+        Some(mut response) => {
+            answer(&mut stream, method, &response, class, &mut permits).await;
+            // GitHub #679: every answered body is wiped once written (bounded: at most the
+            // body just sent), so a located answer leaves no copy of the position behind.
+            response.body.zeroize();
+        }
         None => debug!("connection closed without a response"),
     }
 }

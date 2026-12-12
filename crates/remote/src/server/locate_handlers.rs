@@ -4,8 +4,9 @@
 //! A child of `server`, so it shares the private request context and shared state without
 //! growing `server.rs`. With `locate = "off"` [`visible`] turns both paths into `404` before any
 //! other check, so the feature is indistinguishable from an unknown path and no fix is ever
-//! asked. With `on_request`, both routes need a web session (tailnet and Funnel: the dispatcher
-//! refuses before routing) and the CSRF rules of the passkey routes (action header and `Origin`
+//! asked. With `on_request`, both routes are tailnet only unless `locate_funnel = true`
+//! (`403 locate_tailnet_only`, the camera-view rule), need a web session (tailnet and Funnel:
+//! the dispatcher refuses before routing) and the CSRF rules of the passkey routes (action header and `Origin`
 //! required). The locate gate order: CSRF, `rp_id`, body present, host, lockout, request gate
 //! pre-check, bounded body, `Locate` assertion with user verification (single use, bound to
 //! the caller), counter, request gate, one fix under `LOCATE_DEADLINE_MS`.
@@ -31,22 +32,25 @@ use crate::audit;
 use crate::auth::{decode_assertion, AssertionFailure};
 use crate::challenge::ChallengePurpose;
 use crate::http::Response;
+use crate::identity::PathClass;
 use crate::logind::SessionSource;
 use crate::routes::{check_auth_csrf, Route, LOCATE_OPTIONS_PATH, LOCATE_PATH};
 use crate::{ACTION_LOCATE, ACTION_LOCATE_OPTIONS, UNLOCK_REFUSED_AUDIT_MIN_INTERVAL_MS};
 
-/// The locate state of one server: the source, the request gate and the rate gate of the
-/// refusal audit lines (`refused`, `rate_limited`, `busy`).
+/// The locate state of one server: the source, the Funnel switch, the request gate and the
+/// rate gate of the refusal audit lines (`refused`, `rate_limited`, `busy`).
 pub(super) struct LocateRuntime {
     source: Arc<dyn PositionSource>,
+    funnel: bool,
     gate: Arc<LocateGate>,
     refused_audit: AuditGate,
 }
 
 impl LocateRuntime {
-    pub(super) fn new(source: Arc<dyn PositionSource>) -> Self {
+    pub(super) fn new(source: Arc<dyn PositionSource>, funnel: bool) -> Self {
         Self {
             source,
+            funnel,
             gate: Arc::new(LocateGate::new()),
             refused_audit: AuditGate::new(UNLOCK_REFUSED_AUDIT_MIN_INTERVAL_MS),
         }
@@ -91,6 +95,10 @@ fn gate_csrf<'a, S: SessionSource>(
     let Some(runtime) = shared.locate.as_ref() else {
         return Err(Response::json(404, "not_found"));
     };
+    // `locate_funnel = false` (the default): tailnet only, the rule of the camera view.
+    if ctx.class == PathClass::Funnel && !runtime.funnel {
+        return Err(Response::json(403, "locate_tailnet_only"));
+    }
     let rp_id = shared.state.config.auth.rp_id.as_deref();
     let csrf_host = rp_id.unwrap_or(ctx.normalized_host.as_str());
     if let Err(err) = check_auth_csrf(ctx.head(), csrf_host, action) {

@@ -1,6 +1,6 @@
 //! End-to-end contract tests of locating the PC from the phone through `soos-remote` (GitHub
 //! #679, ADR 2026-12-12 "Locate the PC on Request From the Phone: a Narrow Exception to the
-//! No-Location Rule"; matrix RLOC1–RLOC9).
+//! No-Location Rule"; matrix RLOC1–RLOC12).
 //!
 //! Same deterministic harness as `lost_mode_server_tests.rs` (frozen paused clock, scripted
 //! logind, raw HTTP/1.1 over the Unix socket in a `TempDir`); GeoClue is replaced by a scripted
@@ -47,12 +47,14 @@ fn assert_result(r: &HttpResponse, status: u16, result: &str) {
     r.assert_mandatory_headers();
 }
 
-/// A Funnel-enabled harness with the scripted locator wired in `mode`, the owner signed in on
-/// the tailnet (the route needs a web session there too).
+/// A Funnel-enabled harness with the scripted locator wired in `mode` and `locate_funnel =
+/// true` (RLOC11 covers the tailnet-only default), the owner signed in on the tailnet (the
+/// route needs a web session there too).
 async fn harness_with(mode: LocateMode) -> (Harness, Arc<ScriptedLocator>) {
     let locator = ScriptedLocator::new();
     let h = Harness::start_with(Options {
         locate: locator.wired(mode),
+        locate_funnel: true,
         ..Options::funnel()
     })
     .await;
@@ -124,6 +126,7 @@ async fn test_rloc2_session_and_fresh_assertion_are_required() {
     );
     let bare = Harness::start_with(Options {
         locate: locator.wired(LocateMode::OnRequest),
+        locate_funnel: true,
         ..Options::funnel()
     })
     .await;
@@ -518,4 +521,96 @@ fn test_rloc10_config_key() {
         ConfigError::LocateRequiresRpId.to_string(),
         "locate requires rp_id"
     );
+}
+
+/// RLOC11: `locate_funnel = false` (the default) keeps both locate routes tailnet only, like
+/// the camera view without `camera_view_funnel`: a signed-in Funnel caller gets
+/// `403 locate_tailnet_only` and no fix; the tailnet path still answers.
+#[tokio::test(start_paused = true)]
+async fn test_rloc11_funnel_needs_locate_funnel() {
+    let locator = ScriptedLocator::new();
+    let h = Harness::start_with(Options {
+        locate: locator.wired(LocateMode::OnRequest),
+        ..Options::funnel()
+    })
+    .await;
+    h.sign_in_tailnet().await;
+    let session = h.session(IP_A).await;
+    assert_result(
+        &h.locate_options(&session).await,
+        403,
+        "locate_tailnet_only",
+    );
+    assert_result(
+        &h.post_locate(&session, Some("{}")).await,
+        403,
+        "locate_tailnet_only",
+    );
+    assert_eq!(locator.calls(), 0, "no fix for a Funnel caller");
+    let r = locate_with(&h, &Via::Tailnet).await;
+    assert_eq!((r.status, r.result()), (200, "located".to_string()));
+    assert_eq!(locator.calls(), 1);
+
+    // With `locate_funnel = true` the same signed-in Funnel caller is located.
+    let (h, locator) = harness_with(LocateMode::OnRequest).await;
+    let session = h.session(IP_A).await;
+    let r = locate_with(&h, &session).await;
+    assert_eq!((r.status, r.result()), (200, "located".to_string()));
+    assert_eq!(locator.calls(), 1);
+}
+
+/// RLOC12: `remote.toml` `locate_funnel`: default `false`; `true` needs `locate =
+/// "on_request"` and `allow_funnel = true`; a non-boolean is a syntax error.
+#[test]
+fn test_rloc12_locate_funnel_config_key() {
+    use soos_remote::config::{parse_config_with_android, ConfigError, LoadedConfig};
+    let parse = |extra: &str| -> Result<LoadedConfig, ConfigError> {
+        parse_config_with_android(
+            &format!("allowed_logins = [\"owner@example.com\"]\n{extra}"),
+            Some(Path::new("/run/user/1000")),
+        )
+    };
+    let rp = "rp_id = \"pc.tail1234.ts.net\"\n";
+    let on = "locate = \"on_request\"\n";
+    let funnel = "allow_funnel = true\n";
+    assert!(!parse("").unwrap().locate_funnel);
+    assert!(!parse(&format!("{rp}{on}{funnel}")).unwrap().locate_funnel);
+    assert!(
+        !parse(&format!("{rp}{on}{funnel}locate_funnel = false\n"))
+            .unwrap()
+            .locate_funnel
+    );
+    assert!(
+        parse(&format!("{rp}{on}{funnel}locate_funnel = true\n"))
+            .unwrap()
+            .locate_funnel
+    );
+    for without_locate in ["", "locate = \"off\"\n"] {
+        assert_eq!(
+            parse(&format!(
+                "{rp}{funnel}{without_locate}locate_funnel = true\n"
+            ))
+            .unwrap_err(),
+            ConfigError::LocateFunnelRequiresLocate
+        );
+    }
+    assert_eq!(
+        parse(&format!("{rp}{on}locate_funnel = true\n")).unwrap_err(),
+        ConfigError::LocateFunnelRequiresAllowFunnel
+    );
+    assert_eq!(
+        ConfigError::LocateFunnelRequiresLocate.to_string(),
+        "locate_funnel requires locate = on_request"
+    );
+    assert_eq!(
+        ConfigError::LocateFunnelRequiresAllowFunnel.to_string(),
+        "locate_funnel requires allow_funnel"
+    );
+    for typed in ["locate_funnel = \"true\"\n", "locate_funnel = 1\n"] {
+        assert_eq!(
+            parse(&format!("{rp}{on}{funnel}{typed}")).unwrap_err(),
+            ConfigError::Syntax,
+            "{typed}"
+        );
+    }
 }

@@ -226,9 +226,14 @@ fn main() -> ExitCode {
     // The optional `[android]` override (ADR 2026-12-11), never logged: `load_config` has already
     // validated it; this second bounded read returns it, and a file that changed in between
     // refuses the start.
-    let (android, gates, locate) =
+    let (android, gates, locate, locate_funnel) =
         match load_config_with_android(&config_path, runtime_dir.as_deref()) {
-            Ok(loaded) if loaded.remote == config => (loaded.android, loaded.gates, loaded.locate),
+            Ok(loaded) if loaded.remote == config => (
+                loaded.android,
+                loaded.gates,
+                loaded.locate,
+                loaded.locate_funnel,
+            ),
             Ok(_) => {
                 error!("configuration changed during start-up");
                 return ExitCode::from(EXIT_CONFIG);
@@ -275,6 +280,7 @@ fn main() -> ExitCode {
                     android,
                     gates,
                     locate,
+                    locate_funnel,
                 },
                 credentials_path,
                 uid,
@@ -653,11 +659,12 @@ fn push_wiring(
 }
 
 /// The settings of `remote.toml` kept outside [`RemoteConfig`]: the `[android]` override, the
-/// gates and `locate` (GitHub #679).
+/// gates, `locate` and `locate_funnel` (GitHub #679).
 struct ServiceOptions {
     android: Option<AndroidAppConfig>,
     gates: RemoteGates,
     locate: LocateMode,
+    locate_funnel: bool,
 }
 
 /// The service: current-thread runtime, then [`run`].
@@ -709,6 +716,7 @@ async fn run(
         android,
         gates,
         locate,
+        locate_funnel,
     } = options;
     let Some(parent) = config.socket_path.parent() else {
         error!("socket path has no parent directory");
@@ -787,7 +795,9 @@ async fn run(
     // GitHub #679: the GeoClue source is built only for `locate = "on_request"`; with `off` the
     // routes answer 404 and no system bus connection is ever opened for a position.
     if locate == LocateMode::OnRequest {
-        state = state.with_locate(locate, Arc::new(GeoClueSource::new()));
+        state = state
+            .with_locate(locate, Arc::new(GeoClueSource::new()))
+            .with_locate_funnel(locate_funnel);
     }
     if let Some(settings) = alerts {
         state = state.with_password_alerts(settings, Arc::new(JournalctlSource));

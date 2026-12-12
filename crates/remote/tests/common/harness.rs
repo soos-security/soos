@@ -737,6 +737,9 @@ pub struct Options {
         soos_locate::LocateMode,
         Arc<dyn soos_locate::PositionSource>,
     )>,
+    /// `locate_funnel` applied with `ServerState::with_locate_funnel` (default `false`: the
+    /// locate routes are tailnet only; GitHub #679).
+    pub locate_funnel: bool,
     /// Source of the host's own addresses applied with `ServerState::with_self_addresses`
     /// (`None`: the production `getifaddrs` source; GitHub #601).
     pub self_addresses: Option<soos_remote::self_origin::SelfAddressSource>,
@@ -850,6 +853,7 @@ impl Harness {
         if let Some((mode, source)) = options.locate.clone() {
             state = state.with_locate(mode, source);
         }
+        state = state.with_locate_funnel(options.locate_funnel);
         if let Some(source) = options.self_addresses.clone() {
             state = state.with_self_addresses(source);
         }

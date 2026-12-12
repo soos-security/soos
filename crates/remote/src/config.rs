@@ -361,6 +361,12 @@ pub enum ConfigError {
     /// `locate = "on_request"` without `rp_id` (GitHub #679).
     #[error("locate requires rp_id")]
     LocateRequiresRpId,
+    /// `locate_funnel = true` while `locate` is not `on_request` (GitHub #679).
+    #[error("locate_funnel requires locate = on_request")]
+    LocateFunnelRequiresLocate,
+    /// `locate_funnel = true` without `allow_funnel = true` (GitHub #679).
+    #[error("locate_funnel requires allow_funnel")]
+    LocateFunnelRequiresAllowFunnel,
     /// `intruder_alarm = true` while `password_alerts` is not `true` (GitHub #743).
     #[error("intruder_alarm requires password_alerts")]
     IntruderAlarmRequiresPasswordAlerts,
@@ -530,6 +536,9 @@ pub struct LoadedConfig {
     pub gates: RemoteGates,
     /// `locate` (GitHub #679): `off` (default) or `on_request`; needs `rp_id`.
     pub locate: soos_locate::LocateMode,
+    /// `locate_funnel` (GitHub #679): default `false`, the locate routes answer Funnel callers
+    /// `403 locate_tailnet_only`.
+    pub locate_funnel: bool,
 }
 
 /// An Android application id: 1..=`MAX_ANDROID_PACKAGE_LEN` bytes, at least two `.`-separated
@@ -656,6 +665,9 @@ struct FileConfig {
     intruder_alarm_threshold: Option<i64>,
     /// Locate the PC on request (GitHub #679); `off` (default) or `on_request`, needs `rp_id`.
     locate: Option<String>,
+    /// Locate over Funnel too (GitHub #679); default `false` (tailnet only), needs `locate =
+    /// "on_request"` and `allow_funnel = true`, like `camera_view_funnel`.
+    locate_funnel: Option<bool>,
     android: Option<FileAndroid>,
 }
 
@@ -1106,6 +1118,13 @@ pub fn parse_config_with_android(
     if locate.enabled() && rp_id.is_none() {
         return Err(ConfigError::LocateRequiresRpId);
     }
+    let locate_funnel = file.locate_funnel.unwrap_or(false);
+    if locate_funnel && !locate.enabled() {
+        return Err(ConfigError::LocateFunnelRequiresLocate);
+    }
+    if locate_funnel && !allow_funnel {
+        return Err(ConfigError::LocateFunnelRequiresAllowFunnel);
+    }
     let android = match file.android {
         Some(table) => Some(android_config(table)?),
         None => None,
@@ -1144,6 +1163,7 @@ pub fn parse_config_with_android(
         android,
         gates,
         locate,
+        locate_funnel,
     })
 }
 
