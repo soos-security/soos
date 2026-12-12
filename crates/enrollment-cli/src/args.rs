@@ -4,6 +4,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use nix::unistd::User;
 use std::path::{Component, Path, PathBuf};
 
+use crate::attention_calibration::DEFAULT_ATTENTION_CALIBRATION_FRAMES as DEFAULT_ATTENTION_FRAMES;
 use crate::distance_calibration::{
     DEFAULT_CALIBRATION_FRAMES, MAX_CALIBRATION_FRAMES, MIN_CALIBRATION_FRAMES,
 };
@@ -101,6 +102,23 @@ pub enum PresenceSubcommand {
     /// min_face_ratio` for /etc/soos/daemon.toml (nothing is written; soos-daemon must be
     /// stopped while the camera is used). No face size is logged or stored.
     CalibrateDistance(CalibrateDistanceArgs),
+    /// Record your head pose while you look at the middle of the screen from your usual seat
+    /// and suggest the `[presence] attention*` window for /etc/soos/daemon.toml (nothing is
+    /// written; soos-daemon must be stopped while the camera is used). No frame is logged or
+    /// stored.
+    CalibrateAttention(CalibrateAttentionArgs),
+}
+
+/// Arguments of `presence calibrate-attention` (GitHub #686).
+#[derive(Args, Debug, Clone)]
+pub struct CalibrateAttentionArgs {
+    /// Number of camera frames to measure (5 to 60).
+    #[arg(long, default_value_t = DEFAULT_ATTENTION_FRAMES, value_parser = calibration_frames)]
+    pub frames: u32,
+
+    /// Output format of the suggestion (table or json).
+    #[arg(short = 'f', long, default_value = "table")]
+    pub format: OutputFormat,
 }
 
 /// Arguments of `presence calibrate-distance` (GitHub #766).

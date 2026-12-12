@@ -36,10 +36,11 @@ use soos_evidence_store::{
 };
 
 use crate::args::{
-    resolve_target_uid, validate_camera_device_path, validate_fhs_path, CalibrateDistanceArgs, Cli,
-    DebugVisionArgs, DeleteArgs, EnrollArgs, ImportArgs, ListArgs, MigrateArgs, PresenceTargetArgs,
-    VerifyArgs,
+    resolve_target_uid, validate_camera_device_path, validate_fhs_path, CalibrateAttentionArgs,
+    CalibrateDistanceArgs, Cli, DebugVisionArgs, DeleteArgs, EnrollArgs, ImportArgs, ListArgs,
+    MigrateArgs, PresenceTargetArgs, VerifyArgs,
 };
+use crate::attention_calibration::{frame_head_pose, AttentionWindowCalibration};
 use crate::audit::{emit, invoker_uid, AuditSink, TemplateAuditOp, TemplateAuditRecord};
 use crate::distance_calibration::{
     frame_face_ratio, suggest_min_face_ratio, DistanceCalibration, MAX_CALIBRATION_FRAMES,
@@ -1837,6 +1838,75 @@ impl EnrollmentService {
             }
         }
         suggest_min_face_ratio(&ratios, frames)
+    }
+
+    /// Records the owner's head pose over `args.frames` distinct camera frames while they look
+    /// at the screen and suggests a `[presence] attention*` window (GitHub #686,
+    /// [`crate::attention_calibration`]).
+    ///
+    /// Each frame is converted, run through the loaded face detector only (no PAD, no
+    /// embedding) and reduced to one 5-point head pose or nothing; the RGB copy is zeroized on
+    /// drop and no pose leaves this function except through the suggested window. Nothing is
+    /// written to disk.
+    ///
+    /// # Errors
+    ///
+    /// [`EnrollmentCliError::RootRequired`], [`EnrollmentCliError::InvalidCalibrationFrames`]
+    /// (outside `MIN_CALIBRATION_FRAMES..=MAX_CALIBRATION_FRAMES`),
+    /// [`EnrollmentCliError::PipelineNotInitialized`], any camera, conversion or detector
+    /// error, [`EnrollmentCliError::CalibrationInsufficientFrames`] with too few pose samples
+    /// and [`EnrollmentCliError::AttentionCalibration`] for the other refusals of
+    /// [`soos_policy::suggest_attention_window`].
+    pub fn calibrate_attention(
+        &self,
+        args: &CalibrateAttentionArgs,
+    ) -> Result<AttentionWindowCalibration, EnrollmentCliError> {
+        check_privileges(self.require_root)?;
+        if !(MIN_CALIBRATION_FRAMES..=MAX_CALIBRATION_FRAMES).contains(&args.frames) {
+            return Err(EnrollmentCliError::InvalidCalibrationFrames);
+        }
+        let pipeline = self
+            .pipeline
+            .as_ref()
+            .ok_or(EnrollmentCliError::PipelineNotInitialized)?;
+        let min_confidence = pipeline.config().min_face_confidence;
+
+        let frames = usize::try_from(args.frames)
+            .map_err(|_| EnrollmentCliError::InvalidCalibrationFrames)?;
+        let mut poses: Vec<soos_policy::AttentionPose> = Vec::with_capacity(frames);
+        let mut previous_sequence: Option<u64> = None;
+        for _ in 0..frames {
+            let frame = self.acquire_frame_after(previous_sequence)?;
+            previous_sequence = Some(frame.sequence);
+            let rgb = Zeroizing::new(
+                soos_vision::color::convert_to_rgb(
+                    &frame.data,
+                    frame.width,
+                    frame.height,
+                    frame.format,
+                )
+                .map_err(|e| EnrollmentCliError::Internal(e.to_string()))?,
+            );
+            let detections = pipeline
+                .detector()
+                .detect(&rgb, frame.width, frame.height)?;
+            if let Some(pose) = frame_head_pose(&detections, min_confidence) {
+                poses.push(pose);
+            }
+        }
+        match soos_policy::suggest_attention_window(&poses) {
+            Ok(suggestion) => Ok(AttentionWindowCalibration {
+                suggestion,
+                evaluated_frames: frames,
+            }),
+            Err(soos_policy::AttentionCalibrationError::TooFewSamples { samples }) => {
+                Err(EnrollmentCliError::CalibrationInsufficientFrames {
+                    evaluated: frames,
+                    usable: samples,
+                })
+            }
+            Err(refusal) => Err(EnrollmentCliError::AttentionCalibration(refusal)),
+        }
     }
 }
 

@@ -17,6 +17,7 @@
 )]
 
 pub mod attention;
+pub mod attention_calibration;
 pub mod decision;
 pub mod error;
 pub mod face_backoff;
@@ -32,6 +33,12 @@ pub use attention::{
     DEFAULT_ATTENTION_MAX_PITCH_DEG, DEFAULT_ATTENTION_MAX_YAW_DEG,
     DEFAULT_ATTENTION_MIN_PITCH_DEG, MAX_ATTENTION_DWELL_MS, MAX_ATTENTION_SAMPLE_GAP_MS,
     MAX_ATTENTION_YAW_DEG, MIN_ATTENTION_DWELL_MS, MIN_ATTENTION_YAW_DEG,
+};
+pub use attention_calibration::{
+    suggest_attention_window, AttentionCalibration, AttentionCalibrationError,
+    ATTENTION_CALIBRATION_BASE_MARGIN_DEG, ATTENTION_CALIBRATION_SPREAD_FACTOR,
+    MAX_ATTENTION_CALIBRATION_SAMPLES, MAX_ATTENTION_CALIBRATION_SPREAD_DEG,
+    MIN_ATTENTION_CALIBRATION_SAMPLES,
 };
 pub use decision::{evaluate_decision, AuthContext, AuthorizationEngine};
 pub use error::PolicyError;

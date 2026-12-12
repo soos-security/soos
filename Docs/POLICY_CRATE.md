@@ -290,6 +290,25 @@ single-capture latency, well within `DECISION_BUDGET_MS` (900 ms) and the 2500 m
   inside sample is at least `dwell_ms` old.
 - `AttentionPose`'s `Debug` prints no angle. Attention is an intent signal, not anti-spoofing.
 
+### 5.2 Attention Window Calibration (`suggest_attention_window`, GitHub #686)
+
+`crates/policy/src/attention_calibration.rs`. Turns head poses recorded while the owner looks at
+the screen (`soos-enroll presence calibrate-attention`) into a suggested `AttentionConfig`.
+
+- Input: `MIN_ATTENTION_CALIBRATION_SAMPLES..=MAX_ATTENTION_CALIBRATION_SAMPLES` (5..=120)
+  `AttentionPose` samples; fewer is `TooFewSamples { samples }`, more is `TooManySamples`, a
+  non-finite yaw or pitch is `NonFinitePose`.
+- Centre: the lower median of each axis. Spread: the median absolute deviation (MAD) of each
+  axis; above `MAX_ATTENTION_CALIBRATION_SPREAD_DEG` (8) is `TooMuchSpread` (never a looser
+  window).
+- Margin: `ATTENTION_CALIBRATION_BASE_MARGIN_DEG` (10) plus `ATTENTION_CALIBRATION_SPREAD_FACTOR`
+  (2) times the MAD. Window: `max_abs_yaw_deg = ceil(|median yaw| + margin)`, pitch
+  `floor(median - margin)..=ceil(median + margin)`, clamped to `5..=45` and `-60..=60` with
+  integer steps (no float-to-integer cast), default dwell, built through `AttentionConfig::new`.
+  A median outside the clamped window is `NotFacingTheScreen`.
+- `AttentionCalibrationError` carries counts at most, never an angle; nothing panics, logs or
+  stores a sample.
+
 ## 6. Security & Quality Invariants
 
 - `#![forbid(unsafe_code)]` at crate root.

@@ -34,7 +34,8 @@ soos-evidence-store = { workspace = true }
 soos-camera-v4l = { workspace = true }
 soos-inference-ort = { workspace = true }
 soos-vision = { workspace = true }
-# GitHub #525: the shared `[pipeline.thresholds]` parser of soos-daemon.
+# GitHub #525: the shared `[pipeline.thresholds]` parser of soos-daemon; GitHub #686: the
+# pure attention window suggestion of `presence calibrate-attention`.
 soos-policy = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -43,6 +44,8 @@ serde_json = { workspace = true }
 soos-test-fixtures = { workspace = true }
 tempfile = { workspace = true }
 ort = { workspace = true }
+# GitHub #686: parses the suggested `[presence] attention*` lines.
+toml = { workspace = true }
 
 [lints]
 workspace = true

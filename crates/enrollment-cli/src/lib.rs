@@ -11,10 +11,13 @@
 //!   AAD-bound v2 envelope (`migrate`, GitHub #287)
 //! - Calibration helper of the presence face distance gate (`presence calibrate-distance`,
 //!   GitHub #766)
+//! - Calibration helper of the presence attention gate (`presence calibrate-attention`,
+//!   GitHub #686)
 
 #![forbid(unsafe_code)]
 
 pub mod args;
+pub mod attention_calibration;
 pub mod audit;
 pub mod distance_calibration;
 pub mod error;
@@ -29,10 +32,14 @@ pub mod thresholds;
 
 pub use args::{
     resolve_default_target_uid, sanitize_path, validate_camera_device_path, validate_fhs_path,
-    CalibrateDistanceArgs, Cli, Commands, DebugVisionArgs, DeleteArgs, EnrollArgs, ImportArgs,
-    ImportCommand, KeysCommand, KeysSealArgs, KeysSubcommand, KeysUnsealArgs, ListArgs,
-    MigrateArgs, OutputFormat, PresenceCommand, PresenceSubcommand, PresenceTargetArgs, RekeyArgs,
-    VerifyArgs, ALLOWED_FHS_PREFIXES,
+    CalibrateAttentionArgs, CalibrateDistanceArgs, Cli, Commands, DebugVisionArgs, DeleteArgs,
+    EnrollArgs, ImportArgs, ImportCommand, KeysCommand, KeysSealArgs, KeysSubcommand,
+    KeysUnsealArgs, ListArgs, MigrateArgs, OutputFormat, PresenceCommand, PresenceSubcommand,
+    PresenceTargetArgs, RekeyArgs, VerifyArgs, ALLOWED_FHS_PREFIXES,
+};
+pub use attention_calibration::{
+    format_attention_calibration_json, format_attention_window_toml, frame_head_pose,
+    AttentionWindowCalibration,
 };
 pub use distance_calibration::{
     format_distance_calibration_json, format_suggested_ratio, frame_face_ratio,

@@ -265,7 +265,9 @@ Presence is also a **per-user opt-in** (security review 2026-11-10, DPRS-02 / Gi
 next to the template and not in `daemon.toml`: see §6 "Per-user opt-in". `enabled = true` only
 starts the worker; a user enrolled since that change is skipped until `soos-enroll presence on`.
 
-The attention keys are validated even when `attention = "off"`. See §6.4 for the gate.
+The attention keys are validated even when `attention = "off"`. See §6.4 for the gate. To fit the
+window to your seat and camera, run `soos-enroll presence calibrate-attention` (GitHub #686,
+`Docs/ENROLLMENT_CLI.md`): it prints suggested `attention*` lines and writes nothing.
 
 Both intervals are validated even when `enabled = false`. When `ceil(window / scan_interval)`
 exceeds `max_attempts - 5`, a startup warning says that presence scans will be throttled by the
@@ -872,9 +874,15 @@ Attention Gate, Level 1 (Head Pose)".
   and unchanged. The 5-point pose is coarse (a few degrees, worse at large angles and with
   glasses), hence the margins of the default window.
 - **Scope.** Presence only: the PAM path, including a password typed at the lock screen, is
-  unchanged. Off by default. Not delivered yet: eye gaze (`head_and_eyes`, shared with the
-  blink model of #680), a per-user calibration in enrollment or `soos-gui`, and the real-use
-  measurement of false unlocks and added unlock time (`AI/VERIFICATION_MATRIX.md` PATN11).
+  unchanged. **Off by default**: the owner can make `"head"` the default once the real-use
+  measurement exists. Not delivered yet: eye gaze (`head_and_eyes`, shared with the blink model
+  of #680), a calibration step in `soos-gui`, and the real-use measurement of false unlocks and
+  added unlock time (`AI/VERIFICATION_MATRIX.md` PATN11).
+- **Calibration.** `soos-enroll presence calibrate-attention` (daemon stopped, like `enroll`)
+  records the owner's head pose while they look at the screen and prints a suggested window
+  centred on the median pose with a margin, clamped to the bounds above (ADR 2026-12-12
+  "Presence Attention Window Calibration Helper"). It never writes `daemon.toml`; the owner
+  pastes the lines. It prints the suggested window to the owner, never a per-frame pose.
 - **Logging.** When the gate holds back a face the PAD consensus allowed, one `info` line per
   lock period and refusal kind names the refusal (for example `OutsideWindow`); no pose, angle,
   score or frame is ever logged (`AttentionPose` has a redacting `Debug`).

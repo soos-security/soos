@@ -160,4 +160,9 @@ pub enum EnrollmentCliError {
     /// GitHub #766: `--frames` outside the accepted range.
     #[error("--frames is out of range for presence calibrate-distance")]
     InvalidCalibrationFrames,
+
+    /// GitHub #686: no attention window can be suggested from the recorded head poses
+    /// (non-finite pose, too much movement, head not facing the screen). Value-free.
+    #[error("{0}")]
+    AttentionCalibration(soos_policy::AttentionCalibrationError),
 }
