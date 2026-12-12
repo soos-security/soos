@@ -4133,6 +4133,7 @@ dependencies = [
  "soos-lockstatus",
  "soos-policy",
  "soos-protocol",
+ "soos-proximity",
  "soos-test-fixtures",
  "soos-vision",
  "tempfile",

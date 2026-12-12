@@ -15,7 +15,8 @@
 //! - [`gate`]: the proximity gate decision of #683 ([`decide`]); Bluetooth off, missing or broken
 //!   ignores the gate (owner decision of 2026-12-12).
 //! - [`walk_away`]: [`WalkAwayTimer`], the one-shot walk-away lock timer of #683.
-//! - [`status`]: the canonical text form of the daemon's runtime status record.
+//! - [`status`]: the canonical text form of the daemon's runtime status record, and the display
+//!   labels `soos-admin` and `soos-gui` show for it.
 //!
 //! `std` only: no I/O, no clock (callers pass monotonic milliseconds), no thread, no logging.
 //! Proximity alone never unlocks anything: the state only ever removes rights (ADR).
@@ -64,7 +65,8 @@ pub use record::{
     RecordError, MAX_RECORD_LEN, RECORD_HEADER, RECORD_HEADER_V2,
 };
 pub use status::{
-    decode_status, encode_status, RuntimeStatus, StatusError, MAX_STATUS_LEN, STATUS_HEADER,
+    bluetooth_label, decode_status, encode_status, gate_effect, gate_view, pairing_label,
+    phone_label, GateView, RuntimeStatus, StatusError, MAX_STATUS_LEN, STATUS_HEADER,
 };
 pub use walk_away::{
     WalkAwayTimer, DEFAULT_WALK_AWAY_DELAY_S, MAX_WALK_AWAY_DELAY_S, MIN_WALK_AWAY_DELAY_S,

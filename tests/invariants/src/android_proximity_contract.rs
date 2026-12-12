@@ -448,3 +448,57 @@ fn test_pxa6_docs_adr_matrix_and_walkthrough() {
     assert!(exists(WALKTHROUGH), "{WALKTHROUGH}");
     assert!(exists(SPEC), "{SPEC}");
 }
+
+/// PXA7 (review of #824, GitHub #682 last code slice): a failed typed `startForeground` falls back
+/// to the plain call below Android 14 and otherwise stops cleanly (never a "did not call
+/// startForeground" crash path without an answer); the first Keystore key generation runs on a
+/// background executor, and the GATT server opens on the main thread once it is done.
+#[test]
+fn test_pxa7_foreground_fallback_and_key_off_the_main_thread() {
+    let service = kotlin_main(SERVICE_KT);
+    for needle in [
+        "private fun enterForeground(): Boolean",
+        "startForeground(NOTIFICATION_ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)",
+        "Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE",
+        "startForeground(NOTIFICATION_ID, note)",
+        "if (!enterForeground())",
+        "Executors.newSingleThreadExecutor()",
+        "keys.shutdownNow()",
+        "main.post { serve(key) }",
+        "private fun serve(key: ByteArray?)",
+    ] {
+        assert!(service.contains(needle), "{SERVICE_KT} needs {needle}");
+    }
+    // The key is read once, inside the executor block; the GATT server opens only in `serve`.
+    assert_eq!(service.matches("ProximityKey.publicPoint()").count(), 1);
+    let block = service.find("keys.execute {").expect("executor block");
+    let read = service.find("ProximityKey.publicPoint()").unwrap();
+    let posted = service.find("main.post { serve(key) }").unwrap();
+    assert!(
+        block < read && read < posted,
+        "the key is read on the executor"
+    );
+    assert_eq!(service.matches("openGattServer(").count(), 1);
+    let serve = service.find("private fun serve(").unwrap();
+    let open = service.find("openGattServer(").unwrap();
+    assert!(open > serve, "the GATT server opens in serve()");
+    // A result after a stop or after onDestroy is dropped.
+    assert!(service.contains("if (destroyed || machine.state != ProximityState.STARTING) return"));
+}
+
+/// PXA8 (candid review of the last code slice of #682): a result of an earlier start that is
+/// still queued after a stop and a new start never opens a second GATT server, and any
+/// `Throwable` of the key task (an `Error` included) posts a clean stop.
+#[test]
+fn test_pxa8_stale_key_result_and_throwable() {
+    let service = kotlin_main(SERVICE_KT);
+    assert!(service.contains("catch (_: Throwable) { null }"));
+    assert!(!service.contains("catch (_: Exception) { null }"));
+    let serve = service.find("private fun serve(").unwrap();
+    let guard = service[serve..]
+        .find("if (server != null) return")
+        .expect("serve() returns when a server is already open")
+        + serve;
+    let open = service.find("openGattServer(").unwrap();
+    assert!(guard < open, "the guard precedes openGattServer");
+}

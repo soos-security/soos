@@ -356,3 +356,67 @@ fn test_pxy30_cli_shows_the_runtime_view() {
         "nothing written"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// PXY42: `soos-admin status` names the pairing; `proximity status` shows the calibrated
+// thresholds of the record, never the address or the key (GitHub #682 last code slice).
+// ---------------------------------------------------------------------------------------------
+
+use soos_proximity::{encode_pairing_record, PairingRecord, RssiThresholds};
+
+/// PXY42: the summary line names the pairing of the runtime view.
+#[test]
+fn test_pxy42_summary_names_the_pairing() {
+    let mut s = status(
+        GateMode::FaceAndPresence,
+        ProximityState::Near,
+        AdapterHealth::Working,
+    );
+    let summary = runtime_summary(RuntimeView::Running(s));
+    assert!(summary.starts_with("open (phone near)"), "{summary}");
+    assert!(summary.contains("pairing paired"), "{summary}");
+    s.pairing = PairingState::NotPaired;
+    let summary = runtime_summary(RuntimeView::Running(s));
+    assert!(summary.contains("pairing not paired"), "{summary}");
+    s.pairing = PairingState::Invalid;
+    let summary = runtime_summary(RuntimeView::Running(s));
+    assert!(summary.contains("pairing INVALID"), "{summary}");
+    // The admin label is the shared one.
+    assert_eq!(gate_effect(&s), soos_proximity::gate_effect(&s));
+}
+
+/// PXY42: a calibrated record shows its thresholds; a v1 record shows the defaults; neither
+/// shows the address or the key.
+#[test]
+fn test_pxy42_report_shows_the_thresholds() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("proximity");
+    write_store(&dir);
+    let report = ProximityStatusReport::probe(&dir);
+    assert_eq!(report.thresholds, None);
+    assert!(
+        report
+            .format_table()
+            .contains("Thresholds:  default (not calibrated)"),
+        "{}",
+        report.format_table()
+    );
+
+    let thresholds = RssiThresholds::new(-60, -72).unwrap();
+    let record = PairingRecord::new(device(), Some(thresholds));
+    fs::write(dir.join("device"), encode_pairing_record(&record)).unwrap();
+    let report = ProximityStatusReport::probe(&dir);
+    assert_eq!(report.thresholds, Some(thresholds));
+    let table = report.format_table();
+    assert!(
+        table.contains("Thresholds:  near >= -60 dBm, away <= -72 dBm (calibrated)"),
+        "{table}"
+    );
+    let json: serde_json::Value = serde_json::from_str(&report.to_json()).unwrap();
+    assert_eq!(json["thresholds"]["near_dbm"], -60);
+    assert_eq!(json["thresholds"]["away_dbm"], -72);
+    for text in [table, report.to_json(), format!("{report:?}")] {
+        assert!(!text.contains(ADDRESS) && !text.contains("A4:C1"), "{text}");
+        assert!(!text.contains(&"42".repeat(8)), "{text}");
+    }
+}

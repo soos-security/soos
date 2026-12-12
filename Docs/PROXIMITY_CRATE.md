@@ -173,15 +173,26 @@ never unlocks.
 
 ### Runtime status
 
-The `ProximityRunner` polls every second and writes `/run/soos/proximity-status` (root `0640`,
-atomic, enums only: gate, walk-away, pairing, state, adapter) on every change; the file is
+The `ProximityRunner` polls every second and writes `/run/soos/proximity-status` (`root:soos`
+`0640`: the file takes the group of `/run/soos`, so members of the socket group read it; atomic,
+enums only: gate, walk-away, pairing, state, adapter) on every change; the file is
 removed when the daemon stops. An adapter that becomes unavailable is logged once per change
 (`warn`, "the proximity gate is ignored"), its recovery once (`info`). A supervisor task watches
 the runner: a runner that panics or returns closes the gate until the daemon restarts, and a
 stalled one closes it until it answers again; both are logged once and written to the file. `soos-admin status`
 prints a `Proximity Gate:` line, for example
-`IGNORED (Bluetooth off: face and presence work without the phone) [...]`; non-root users see
-"unknown (permission denied; run as root)".
+`IGNORED (Bluetooth off: face and presence work without the phone) [pairing paired, gate
+face_and_presence, ...]`; users outside the socket group see "unknown (permission denied; run as
+root)". `soos-gui` shows two rows in the Live Inspection telemetry card while the file exists:
+`Proximity Phone:` (`paired, near (Bluetooth working)`, `not paired`, `INVALID pairing`) and
+`Proximity Gate:` (`open`, `IGNORED: Bluetooth off`, `closed: phone away`, ...), reread at most
+every 2 s. The labels are `soos_proximity::{gate_view, gate_effect, pairing_label, phone_label,
+bluetooth_label}`: fixed texts, never an address, a key or a signal value.
+
+The monitor finds the phone's BlueZ object by its `Address` / `AddressType` with the pairing
+side's rule (one match, or the single bonded one among several; anything else is ambiguous and
+gives no reading). A lookup that finds nothing is not repeated for 3 s
+(`bluez::DEVICE_LOOKUP_RETRY_MS`).
 
 ### What the gate protects against, and what it does not
 
@@ -205,7 +216,8 @@ Read-only report of the store: `not paired`, `paired` (with the random device id
 With the runner running (#683) it also reads `<--runtime-dir>/proximity-status` (default
 `/run/soos`): `gate` (mode), `gate_effect` (what the gate does now; `IGNORED (...)` when Bluetooth is
 off, missing or broken), `walk_away_lock`, `state`, `adapter`, `monitor: running`. Without the
-file the gate is `off` and the monitor `not running`.
+file the gate is `off` and the monitor `not running`. `Thresholds:` (JSON `thresholds`) shows the
+calibrated `near` / `away` levels of the record, or `default (not calibrated)` for a v1 record.
 
 ## `soos-admin proximity pair | unpair`
 

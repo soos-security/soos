@@ -462,6 +462,31 @@ person at an unlocked PC sees it too (a view of an unlocked session needs
   plus the shared cache) and disappears at most `REMOTE_VIEW_HOLD_MS` (5 s) plus one poll after the
   last frame.
 
+## 1g. Proximity State Rows (GitHub #682)
+
+While the daemon publishes `/run/soos/proximity-status` (the proximity gate or the walk-away lock
+is enabled; `Docs/PROXIMITY_CRATE.md` "Runtime status"), the Live Inspection telemetry card shows
+two rows under "Inference Time":
+
+- **Proximity Phone:** `paired, near (Bluetooth working)` (the phone state is `near`,
+  `not detected` or `away`; Bluetooth `starting`, `working`, `off`, `no adapter` or `errors`),
+  `not paired`, or `INVALID pairing` (red).
+- **Proximity Gate:** `open` (green), `IGNORED: Bluetooth off`, `IGNORED: no Bluetooth adapter`,
+  `IGNORED: Bluetooth errors`, `IGNORED: no phone paired` (amber: face and presence work without
+  the phone), `closed: phone away`, `closed: phone not detected`, `closed: pairing invalid` (red),
+  or `off`.
+
+Without the file (the feature is off, or the daemon is stopped) no proximity row is shown. A user
+outside the socket group cannot open `/run/soos` (`0750 root:soos`) or the file (`root:soos
+0640`): the read fails with `EACCES`, which the GUI treats like a missing file, so that user sees
+no proximity row at all (the feature cannot be told apart from absent there; `soos-admin status`
+says "permission denied"). A file that is not a valid record, a symlink or a FIFO shows
+`unknown (invalid status)`. The module
+(`proximity_status`) rereads the file at most every 2 s on the UI thread: one read of at most
+257 bytes from tmpfs, `O_NOFOLLOW | O_NONBLOCK`, regular files only. The labels come from
+`soos-proximity`; no row ever shows the Bluetooth address, the key or a signal value. The README
+capture never reads the file (`ProximityPoll::disabled`).
+
 ## 2. Camera Error States (GitHub #155, review finding CAM-07)
 
 Every `CameraManager` exposes `status() -> CameraStatus` (see `Docs/CAMERA_V4L_CRATE.md`). When no

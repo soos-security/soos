@@ -35,11 +35,12 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import androidx.core.content.ContextCompat
-import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.spec.ECGenParameterSpec
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 /**
  * The proximity token (GitHub #682, `Docs/PROXIMITY_PAIRING.md` "The phone contract"): a
@@ -51,6 +52,7 @@ import java.security.spec.ECGenParameterSpec
  *
  * Every Bluetooth call needs `BLUETOOTH_CONNECT` or `BLUETOOTH_ADVERTISE`: [start] checks both are
  * granted before any of them, and a revoked permission surfaces as a caught `SecurityException`.
+ * The Keystore key is made on [keys] (StrongBox can take seconds); [serve] then opens GATT.
  */
 @SuppressLint("MissingPermission")
 class ProximityService : Service() {
@@ -62,6 +64,10 @@ class ProximityService : Service() {
 
     @Volatile private var point = ByteArray(0)
 
+    /** One background thread for the Keystore work; shut down in [onDestroy]. */
+    private val keys: ExecutorService = Executors.newSingleThreadExecutor()
+    private var destroyed = false
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -70,15 +76,30 @@ class ProximityService : Service() {
     }
 
     override fun onDestroy() {
+        destroyed = true
+        keys.shutdownNow()
         handle(ProximityEvent.USER_STOP)
         super.onDestroy()
     }
 
+    /**
+     * The typed call, else (below Android 14) the plain one. On 14+ the plain call re-applies the
+     * manifest type's prerequisites, so there is no fallback: `false` and the caller stops.
+     */
+    private fun enterForeground(): Boolean {
+        val note = notification()
+        try {
+            startForeground(NOTIFICATION_ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            return true
+        } catch (_: RuntimeException) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
+        }
+        return try { startForeground(NOTIFICATION_ID, note); true } catch (_: RuntimeException) { false }
+    }
+
     private fun start() {
         // Always answer startForegroundService with startForeground, even for a second start.
-        try {
-            startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-        } catch (_: RuntimeException) {
+        if (!enterForeground()) {
             machine.on(ProximityEvent.USER_START)
             handle(ProximityEvent.START_FAILED)
             return
@@ -91,12 +112,32 @@ class ProximityService : Service() {
             ?: return handle(ProximityEvent.START_FAILED)
         if (manager.adapter?.isEnabled != true) return handle(ProximityEvent.START_FAILED)
         try {
-            point = ProximityKey.publicPoint()
             ContextCompat.registerReceiver(
                 this, bluetoothOff, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
                 ContextCompat.RECEIVER_NOT_EXPORTED,
             )
             receiver = true
+            keys.execute {
+                val key = try { ProximityKey.publicPoint() } catch (_: Throwable) { null } // any failure stops
+                main.post { serve(key) }
+            }
+        } catch (_: RuntimeException) {
+            handle(ProximityEvent.START_FAILED)
+        }
+        changed()
+    }
+
+    /** Main thread: opens the GATT server with [key] once the Keystore work is done. */
+    private fun serve(key: ByteArray?) {
+        // A stop or the end of this instance: nothing to start. A queued result of an earlier start
+        // (stop, then start again) finds the server of the first serve and leaves (no second server).
+        if (destroyed || machine.state != ProximityState.STARTING) return
+        if (server != null) return
+        if (key == null) return handle(ProximityEvent.START_FAILED)
+        val manager: BluetoothManager = getSystemService(BluetoothManager::class.java)
+            ?: return handle(ProximityEvent.START_FAILED)
+        try {
+            point = key
             val gatt = manager.openGattServer(this, gattCallback) ?: return handle(ProximityEvent.START_FAILED)
             server = gatt
             val service = BluetoothGattService(ProximityContract.SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY)
@@ -109,10 +150,6 @@ class ProximityService : Service() {
             )
             // Advertising starts in onServiceAdded, once the service can be read.
             if (!gatt.addService(service)) handle(ProximityEvent.START_FAILED)
-        } catch (_: GeneralSecurityException) {
-            handle(ProximityEvent.START_FAILED)
-        } catch (_: IOException) {
-            handle(ProximityEvent.START_FAILED)
         } catch (_: RuntimeException) {
             handle(ProximityEvent.START_FAILED)
         }

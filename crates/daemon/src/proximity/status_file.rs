@@ -6,10 +6,15 @@
 //! or time, and no history (one current view, overwritten). Written atomically: a temporary file
 //! created with `create_new` and `O_NOFOLLOW`, then renamed over the record; a stale temporary
 //! file is unlinked first, never opened.
+//!
+//! The file takes the group of the runtime directory before the rename (GitHub #682 last code
+//! slice): `root:soos` in production, like `/run/soos` (`0750 root:soos`), so the members of the
+//! socket group (`soos-gui`, `soos-admin status` without sudo) read it and nobody else does. A
+//! failed re-grouping (an unprivileged harness) keeps the creator's group: never wider.
 
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use soos_proximity::{encode_status, RuntimeStatus};
@@ -32,6 +37,7 @@ pub fn write_status(dir: &Path, status: &RuntimeStatus) -> Result<(), ErrorKind>
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(error.kind()),
     }
+    let group = fs::metadata(dir).map(|meta| meta.gid()).ok();
     let written = (|| {
         let mut file = OpenOptions::new()
             .write(true)
@@ -39,6 +45,10 @@ pub fn write_status(dir: &Path, status: &RuntimeStatus) -> Result<(), ErrorKind>
             .mode(STATUS_FILE_MODE)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(&temp)?;
+        if let Some(gid) = group {
+            // Best effort: on failure the file keeps the creator's group (narrower, not wider).
+            let _ = std::os::unix::fs::fchown(&file, None, Some(gid));
+        }
         file.write_all(encode_status(status).as_bytes())?;
         file.sync_all()?;
         fs::rename(&temp, dir.join(STATUS_FILE))

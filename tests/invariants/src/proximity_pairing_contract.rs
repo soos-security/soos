@@ -346,3 +346,81 @@ fn test_pxy40_docs_adr_phone_contract_and_walkthrough() {
         .join("AI/walkthroughs/409_proximity_pairing_and_calibration.md")
         .is_file());
 }
+
+/// PXY46 (GitHub #682 last code slice): the ADR amendments, the passive-scanner note, the status
+/// docs, the matrix rows, the spec and walkthrough 413; the "still open" note says only hardware
+/// validation remains.
+#[test]
+fn test_pxy46_status_slice_docs() {
+    let decisions = read("AI/DECISIONS.md");
+    let adr = decisions
+        .split("\n* **[")
+        .find(|entry| entry.starts_with(&format!("2026-12-12] {ADR_TITLE} (")))
+        .expect("the pairing ADR");
+    for needle in [
+        "Amendment 2026-12-12: status and review follow-ups",
+        "root:soos 0640",
+        "DEVICE_LOOKUP_RETRY_MS",
+        "ambiguous",
+        "passive",
+        "hardware validation only",
+        "walkthrough 413",
+    ] {
+        assert!(
+            adr.contains(needle),
+            "the pairing ADR must cover `{needle}`"
+        );
+    }
+    let android = decisions
+        .split("\n* **[")
+        .find(|entry| entry.starts_with("2026-12-12] Android Proximity Token Service ("))
+        .expect("the Android ADR");
+    for needle in ["review of #824", "Android 14", "executor"] {
+        assert!(
+            android.contains(needle),
+            "the Android ADR must cover `{needle}`"
+        );
+    }
+    let pairing = read("Docs/PROXIMITY_PAIRING.md");
+    for needle in [
+        "What a passive scanner learns",
+        "#684",
+        "below Android 14",
+        "background thread",
+    ] {
+        assert!(
+            pairing.contains(needle),
+            "Docs/PROXIMITY_PAIRING.md: `{needle}`"
+        );
+    }
+    let crate_doc = read("Docs/PROXIMITY_CRATE.md");
+    for needle in [
+        "root:soos",
+        "Proximity Phone:",
+        "Thresholds:",
+        "DEVICE_LOOKUP_RETRY_MS",
+    ] {
+        assert!(
+            crate_doc.contains(needle),
+            "Docs/PROXIMITY_CRATE.md: `{needle}`"
+        );
+    }
+    let gui = read("Docs/GUI_APPLICATION.md");
+    assert!(gui.contains("## 1g. Proximity State Rows (GitHub #682)"));
+    let matrix = read("AI/VERIFICATION_MATRIX.md");
+    for row in ["PXY41", "PXY42", "PXY43", "PXY44", "PXY45", "PXY46", "PXA7"] {
+        assert_eq!(
+            matrix.matches(&format!("| {row} |")).count(),
+            1,
+            "AI/VERIFICATION_MATRIX.md has row {row} once"
+        );
+    }
+    assert!(matrix.contains("**Still open on #682: hardware validation only.**"));
+    assert!(!matrix.contains("**Still open on #682:** the proximity state in the GUI"));
+    for path in [
+        "AI/walkthroughs/413_proximity_status_and_review_follow_ups.md",
+        "AI/architect_spec_proximity_gui_status.md",
+    ] {
+        assert!(workspace_root().join(path).is_file(), "{path}");
+    }
+}
