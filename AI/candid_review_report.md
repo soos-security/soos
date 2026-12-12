@@ -1,9 +1,9 @@
 # Candid Review Report
 
-- **Date**: 2026-12-12 (re-review after the rebase onto `2d5e3e44`, PR #764)
+- **Date**: 2026-12-12 (re-review after the rebase onto `2d5e3e44`, PR #764, and the rustfmt commit `cc3cbdcb`)
 - **Target Branch**: `fix/pam-peer-auth-and-service-scope`
 - **Base (merge-base)**: `2d5e3e44`
-- **Reviewed-Diff-Fingerprint**: `76136eb7152e08757ff10a8e97f30c3f9873466143edadaf8590cdde530f52c9`
+- **Reviewed-Diff-Fingerprint**: `7f0a364d7f6b2d7c5ae2df3bb81d95d9e16008f536679abc853d0020f74920ff`
 - **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/walkthroughs/351_pam_daemon_peercred.md, AI/walkthroughs/352_lost_mode_dead_man_rule.md, Docs/DAEMON.md, Docs/IPC_PROTOCOL.md, Docs/PAM_MODULE.md, crates/daemon/src/config.rs, crates/daemon/src/dead_man.rs, crates/daemon/src/dispatcher.rs, crates/daemon/src/lib.rs, crates/daemon/src/main.rs, crates/daemon/src/presence/worker.rs, crates/daemon/tests/dead_man_presence_tests.rs, crates/daemon/tests/dead_man_rule_tests.rs, crates/daemon/tests/face_service_scope_tests.rs, crates/daemon/tests/stalled_conversation_tests.rs, crates/pam/Cargo.toml, crates/pam/src/config.rs, crates/pam/src/ipc.rs, crates/pam/src/lib.rs, crates/pam/tests/common/mod.rs, crates/pam/tests/daemon_peer_cred_tests.rs, crates/pam/tests/deadline_uid_tests.rs, crates/pam/tests/ipc_tests.rs, crates/pam/tests/pam_feedback_tests.rs, crates/pam/tests/pam_handle_tests.rs, crates/pam/tests/pam_silent_tests.rs, crates/pam/tests/pcx_client_tag_tolerance_tests.rs, crates/pam/tests/remote_host_tests.rs, crates/pam/tests/request_before_conversation_tests.rs, crates/pam/tests/response_expiry_tests.rs, crates/pam/tests/setcred_password_succeeded_tests.rs, crates/pam/tests/strict_decode_tests.rs, crates/pam/tests/uid_resolution_fail_closed_tests.rs, crates/pam/tests/wire_tag_tests.rs, tests/invariants/src/daemon_docs_contract.rs, tests/invariants/src/lib.rs, tests/invariants/src/pam_daemon_peer_contract.rs
 
 ## 1. Executive Summary
@@ -33,6 +33,8 @@ after N hours on `CLOCK_BOOTTIME` without a face `Allow`, a presence unlock, or 
   `.github/` or the root `Cargo.toml` names `test-daemon-uid` or `daemon_uid=`, so DPK9 still
   holds. The `expected_daemon_uid` of #764 in `crates/remote/src/camera_ipc.rs` is a separate
   client and outside the DPK9 scan.
+
+**Delta `cc3cbdcb`** (`cargo fmt --all` output only): rustfmt moves the unchanged four-line `pam_daemon_peer_contract` block (doc comment, `#[cfg(all(test, unix))]`, `mod`) to its sorted position in `tests/invariants/src/lib.rs`. The module is still declared exactly once, and no other change was made.
 
 No CRITICAL or MAJOR finding. Four MINOR/SUGGESTION items, none of which fails open.
 
