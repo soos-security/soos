@@ -69,6 +69,17 @@ fn test_hwk30_ctap_pin_is_pure() {
         dependency_names(&manifest),
         ["p256", "sha2", "hmac", "aes", "zeroize"]
     );
+    // Review suggestion: only the curve arithmetic, so `pam_soos.so` links no ECDSA code.
+    let p256 = manifest
+        .lines()
+        .find(|line| line.trim_start().starts_with("p256 ="))
+        .expect("p256 dependency");
+    assert!(p256.contains("default-features = false"), "{p256}");
+    assert!(p256.contains("features = [\"arithmetic\"]"), "{p256}");
+    assert!(
+        !p256.contains("ecdsa") && !p256.contains("workspace"),
+        "{p256}"
+    );
     let lib = read("crates/ctap-pin/src/lib.rs");
     assert!(lib.contains("#![forbid(unsafe_code)]"));
     for forbidden in [
@@ -126,6 +137,19 @@ fn test_hwk30_pin_hash_only_after_a_root_peer_check() {
         relay.matches("write_all_before_deadline(").count(),
         1,
         "only the param"
+    );
+    // Review MAJOR-2: no PIN prompt without the stack's `key_pin` opt-in, checked before it.
+    let opt_in = relay
+        .find("if !config.key_pin {")
+        .expect("the relay checks the key_pin opt-in");
+    let prompt = relay
+        .find("conversation.key_pin()")
+        .expect("the PIN prompt");
+    assert!(opt_in < prompt, "opt-in checked before the PIN prompt");
+    let config = read("crates/pam/src/config.rs");
+    assert!(
+        config.contains("            key_pin: false,"),
+        "off by default"
     );
     let exchange = fn_body(&ipc, "pub fn authenticate_before_with_conversation<");
     assert!(
@@ -187,8 +211,45 @@ fn test_hwk30_adr_docs_and_matrix() {
     assert!(daemon.contains("key_and_face") && daemon.contains("fallback"));
     let matrix = read("AI/VERIFICATION_MATRIX.md");
     for row in [
-        "HWK23", "HWK24", "HWK25", "HWK26", "HWK27", "HWK28", "HWK29", "HWK30",
+        "HWK23", "HWK24", "HWK25", "HWK26", "HWK27", "HWK28", "HWK29", "HWK30", "HWK31", "HWK32",
+        "HWK33", "HWK34", "HWK35", "HWK36",
     ] {
         assert!(matrix.contains(&format!("| {row} ")), "matrix row {row}");
     }
+}
+
+/// HWK30f (review MAJOR-1 and MAJOR-2 b): every key mode passes the key path's gates (step 7a,
+/// before `key_only` leaves at 7b and before the face pipeline), the gates include the shadow
+/// password lock, the attempt reservation and the presentation-attack back-off, and the daemon
+/// reads the key's PIN retries before it sends the challenge.
+#[test]
+fn test_hwk30_key_path_gates_and_retry_floor() {
+    let dispatcher = read("crates/daemon/src/dispatcher.rs");
+    let gates = fn_body(&dispatcher, "    async fn key_path_gates(");
+    let lock = gates.find("check_password_lock(").expect("password lock");
+    let reserve = gates.find("record_attempt(").expect("attempt reservation");
+    let backoff = gates.find("self.face_backoff.check(").expect("back-off");
+    assert!(lock < reserve && reserve < backoff);
+    let step_7a = dispatcher
+        .find("match self.key_path_gates(&req, now_ns).await {")
+        .expect("step 7a");
+    let step_7b = dispatcher
+        .find("// Step 7b (GitHub #817, `[hwkey] mode = key_only`)")
+        .expect("step 7b");
+    let step_8 = dispatcher
+        .find("// Step 8: Full pipeline processing")
+        .expect("step 8");
+    assert!(step_7a < step_7b && step_7b < step_8);
+    assert!(
+        dispatcher.contains("if !attempt_reserved {"),
+        "one attempt per request"
+    );
+    let unlock = read("crates/daemon/src/hwkey_unlock.rs");
+    let retries = unlock
+        .find("key.read_pin_retries(deadline)? < KEY_MIN_PIN_RETRIES")
+        .expect("retry floor");
+    let challenge = unlock
+        .find("let challenge = KeyPinChallenge {")
+        .expect("challenge");
+    assert!(retries < challenge, "retries read before the PIN is asked");
 }
