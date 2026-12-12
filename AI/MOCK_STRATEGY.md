@@ -127,3 +127,18 @@ without a platform authenticator. The shared harness moved to `crates/remote/tes
   Funnel, anonymous and body-read capacity classes under the frozen clock.
 Real-hardware evidence (Funnel reachability on 4G, registration, Face ID login and unlock on the
 owner's iPhone) is matrix rows RMC40 and RMC42–RMC44, verified by the owner on 2026-10-06.
+
+## Proximity Token Doubles (GitHub #682, ADR 2026-12-12 "BLE Proximity Token Foundation")
+
+The BLE proximity token is tested without a phone, an adapter or BlueZ:
+
+- **`soos-proximity` needs no double.** The crate is pure (`std` only, no I/O, no clock): the
+  tests drive `ProximityMachine` with scripted `(monotonic ms, RSSI dBm)` samples, `tick`,
+  `adapter_unavailable` and `adapter_ready` calls, and `proptest` generates noisy sample streams
+  around the thresholds and arbitrary challenge bytes (`crates/proximity/tests/it`).
+- **The time source is the caller's.** Every method takes the monotonic time in milliseconds, so a
+  dwell, the absence timeout or a clock step back is a number in the test, never a sleep.
+- **BlueZ adapter (next slice of #682).** The daemon adapter will sit behind a trait whose mock
+  scripts RSSI readings, a missing adapter, Bluetooth off and a call that never answers; the test
+  of a call past its deadline asserts `adapter_unavailable` and `Uncertain`, never a hang. Nothing
+  in a test talks to the real system bus.

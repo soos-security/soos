@@ -661,6 +661,8 @@ mod tests {
             "intent",
             // GitHub #671 PR 1: the web cryptography extracted from soos-remote (18 -> 19).
             "web-crypto",
+            // GitHub #682: the BLE proximity token logic (18 -> 19).
+            "proximity",
         ];
 
         for crate_name in business_crates {
@@ -4451,3 +4453,9 @@ mod presence_face_distance_contract;
 /// `setup_user_phase_contract`, CPP6-CPP7 in the soos-remote CLI tests).
 #[cfg(all(test, unix))]
 mod remote_config_path_pinning_contract;
+
+/// `soos-proximity` crate rules (GitHub #682, epic #681, ADR 2026-12-12 "BLE Proximity Token
+/// Foundation", rows PXY12-PXY15): registered, forbid unsafe, `std` only, no I/O or logging, no
+/// consumer yet and never PAM, docs page, ADR, workspace trees, project facts, mock strategy.
+#[cfg(test)]
+mod proximity_crate_contract;

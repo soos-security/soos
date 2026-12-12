@@ -309,6 +309,7 @@ soos/
 │   ├── web-crypto/               # soos-web-crypto pure WebAuthn verification, Web Push crypto and CSPRNG seam of soos-remote (ADR 2026-12-12, GitHub #671)
 │   ├── ring/                     # soos-ring find-my-PC ring: alarm tone, audio-sink supervisor, restore guarantee (§13, ADR 2026-12-03)
 │   ├── intruder/                 # soos-intruder intruder alarm: pure machine, armed-state file codec, strobe timing (§13, ADR 2026-12-10)
+│   ├── proximity/                # soos-proximity BLE proximity token logic, std only, no consumer yet (ADR 2026-12-12 "BLE Proximity Token Foundation")
 │   ├── push-protocol/            # soos-push-protocol pure push wire contract (§13)
 │   ├── push-sender/              # soos-push-sender sandboxed outbound Web Push user service (§13)
 │   ├── lockstatus/               # soos-lockstatus user-level lock-screen scan-state bridge (ADR 2026-10-15)

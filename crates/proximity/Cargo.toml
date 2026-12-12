@@ -1,0 +1,17 @@
+[package]
+name = "soos-proximity"
+description = "Pure BLE proximity token logic of soos (GitHub #681/#682): paired device types, RSSI median filter, Near/Uncertain/Away state machine and the signed challenge wire format; std only, no I/O"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+proptest = "1"
+
+[lints]
+workspace = true
