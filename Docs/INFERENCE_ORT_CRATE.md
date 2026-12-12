@@ -27,6 +27,7 @@ crates/inference-ort/src/
 ├── landmarks.rs    # FaceLandmarks, Point2f, LandmarkDetector
 ├── embedding.rs    # EmbeddingModelSpec (SFACE_2021DEC), model-aware extractor (NCHW RGB raw), L2 normalization
 ├── pad.rs          # MiniFASNetV2 OrtPadDetector, DEFAULT_MINIFASNET_LIVE_CLASS_INDEX = 1
+├── eye_state.rs    # EyeStateEstimator seam of the presence intent gesture (GitHub #680; model pending)
 ├── outputs.rs      # ZeroizingOutputs: in-place wipe of ORT-owned output tensors, GitHub #255
 ├── runtime.rs      # fail-closed CPU execution provider start-up check, GitHub #375
 └── mock.rs         # Deterministic hardware-free mocks
@@ -214,6 +215,31 @@ Implemented by `OrtPadDetector` (MiniFASNetV2 80×80 BGR) and `MockPadDetector`.
 - Input tensors zeroized on drop (`Zeroizing<Vec<f32>>`); ORT-owned logits wiped in place by `ZeroizingOutputs` (GitHub #255).
 - Output contract (GitHub #214, PAD-09): every inference must produce exactly `MINIFASNET_CLASS_COUNT = 3` logits and `live_class_index` must address one of them (`validate_pad_output_contract`). Any other length, or an out-of-range index in `interpret_probabilities`, is `InferenceError::PadFailed`, never a spoof or live verdict (previously an out-of-range index silently read `p_live = 0.0`, and a single-logit head scored every frame live because softmax over one logit is 1.0).
 - Startup self-test: `OrtPadDetector::self_test(expected_classes)` runs one inference on a fixed synthetic 80×80 grey fixture and returns a `PadSelfTestReport` (`class_count`, `live_class_index`, `liveness_threshold`). `pad_class_count_from_manifest` derives `expected_classes` from the manifest `output_shapes` (`[[1, 3]]`; an omitted entry falls back to 3; any other class count or more than one declared output fails closed). `soos-daemon` runs it through `pipeline::validate_pad_detector` inside `initialize_pipeline`, logs the class index and threshold at info level, and refuses to start on failure.
+
+### `EyeStateEstimator` Trait (GitHub #680)
+```rust
+pub trait EyeStateEstimator: Send + Sync {
+    fn eye_openness(
+        &self,
+        aligned_face_rgb: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Result<EyeOpenness, InferenceError>;
+}
+```
+The seam of the presence double-blink intent gesture (ADR 2026-12-12 "Double Blink Wired Behind an
+Eye-State Trait", `Docs/DAEMON.md` §6.5). The input is exactly the 112×112 RGB24 face crop the vision
+pipeline aligns on the SCRFD keypoints (`EYE_STATE_INPUT_EDGE`, checked by `check_eye_state_input`
+before any work): the eyes sit at fixed canonical points of that crop, so a backend crops its eye
+patches without new geometry. `EyeOpenness { left, right }` holds two openness scores, `0.0` closed to
+`1.0` open; its `Debug` prints `<redacted>`. A backend failure is `InferenceError::EyeStateFailed`,
+whose text never carries a crop or a score.
+
+Only `MockEyeStateEstimator` implements it today (constant value, or a wall-time timeline of phases
+from its first call, failure injection, call counter; `tests/eye_state_tests.rs`, matrix DBI17,
+DBI18). **No ONNX backend exists**: the eye-state model (1 to 4 MB, owner decision 2026-12-12) is
+pending its licence and provenance check, pinned URL, SHA-256 and size, and has no
+`models/manifest.toml` entry until then.
 
 ### ORT output wiping, SCRFD hot path and thread configuration (GitHub #252, #254, #255)
 

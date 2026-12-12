@@ -56,6 +56,12 @@ without a real lock screen and without reading `/etc` or `/run`
   backends (counts inferences, runs a hook that registers PAM demand or panics);
 - `PresenceWorker::tick()` with `with_clock_fn` (a `fn` pointer over `CLOCK_MONOTONIC` plus a
   static offset) drives grace, interval and backoff deterministically.
+- `MockEyeStateEstimator` (`soos-inference-ort`, GitHub #680) stands in for the pending eye-state
+  model of the double-blink intent burst: a constant value (open, closed, or a non-finite score
+  to prove the burst fails closed), a wall-time timeline of open and closed phases from its first
+  call (a double blink or a single blink keeps its shape whatever the frame rate), and an injected
+  failure. `CountingExtractor::other_identity` switches the embedding to another identity in the
+  middle of a burst (`presence_intent_tests.rs`).
 The production `ZbusLogind` is exercised only on hardware (`tests/physical/`); its pure reply
 mapping `session_state_from_properties` is tested with hand-built `zbus::OwnedVariant` maps.
 

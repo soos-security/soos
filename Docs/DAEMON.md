@@ -260,6 +260,7 @@ larger frames decimated), because `soos-remote` has no image decoder.
 | `attention_max_yaw_deg` | integer (degrees) | `20` | Largest accepted absolute yaw (head turned left or right); `5..=45`. |
 | `attention_min_pitch_deg` | integer (degrees) | `-15` | Lower end of the pitch window (negative: head tilted up); `-60..=60`, lower than `attention_max_pitch_deg`. |
 | `attention_max_pitch_deg` | integer (degrees) | `30` | Upper end of the pitch window (positive: head tilted down; a camera above the screen sees a slightly lowered head); `-60..=60`. |
+| `presence_intent` | string | `"none"` | Intent gesture of presence unlock (GitHub #680): `"none"` (presence unchanged) or `"double_blink"`, exact lower-case strings. `"long_close"` is not offered (owner decision 2026-12-12) and is refused like any other value; the error names the key, never the value. **No eye-state model ships yet**: with `"double_blink"` presence never unlocks and the daemon warns at start-up. See §6.5. |
 
 Presence is also a **per-user opt-in** (security review 2026-11-10, DPRS-02 / GitHub #516), stored
 next to the template and not in `daemon.toml`: see §6 "Per-user opt-in". `enabled = true` only
@@ -886,6 +887,55 @@ Attention Gate, Level 1 (Head Pose)".
 - **Logging.** When the gate holds back a face the PAD consensus allowed, one `info` line per
   lock period and refusal kind names the refusal (for example `OutsideWindow`); no pose, angle,
   score or frame is ever logged (`AttentionPose` has a redacting `Debug`).
+
+### 6.5 Double-Blink Intent Gesture (GitHub #680)
+
+Source of truth: `crates/intent` (`IntentMachine`, `Docs/INTENT_CRATE.md`),
+`crates/daemon/src/intent_burst.rs` (`run_intent_burst`) and `crates/inference-ort/src/eye_state.rs`
+(`EyeStateEstimator`). ADR 2026-12-12 "Deliberate Eye Gesture as the Presence Intent Signal" and
+its amendment "Double Blink Wired Behind an Eye-State Trait" (owner decisions of 2026-12-12: the
+gesture is a double blink, the default is `"none"`, a 1 to 4 MB eye-state model is acceptable).
+
+- **What it prevents.** With `[presence] presence_intent = "double_blink"`, presence unlock no
+  longer opens the session because the owner is merely visible (#516 `[DPRS-02]`): after the PAD
+  consensus allows the owner, the owner must blink twice (two closures of both eyes whose onsets
+  are 150 ms to less than 600 ms apart, then open). One natural blink never confirms.
+- **How.** After the consensus `Allow` and the "absence seen" arm, the worker runs one bounded
+  burst (`INTENT_BURST_BUDGET_MS` = 3 090 ms: the 3 s gesture window, one inference and one frame
+  poll) at background priority. Every fresh frame goes through the unchanged vision pipeline and
+  is matched against the same owner template with the presence thresholds; the eye state is read
+  on the 112x112 aligned face crop by the `EyeStateEstimator` backend; the frame is fed to the pure
+  `IntentMachine` (at most 192 frames, at most 100 ms between frames). Every frame must be the
+  same matched owner and pass PAD: an identity change, a missing face, a frame gap, a frame without
+  a capture time or an eye value that is not finite in `0.0..=1.0` rejects the burst. Only
+  `Confirmed` goes on to the unchanged re-checks and the unlock (`MAX_ALLOW_TO_UNLOCK_MS` is
+  measured from the end of the burst).
+- **Outcomes.** `Confirmed`: the scan goes on. Expired or rejected: `ScanOutcome::IntentNotConfirmed`
+  (counted like a non-match, `NotRecognized` on the lock screen, no back-off). A PAD failure
+  during the burst: `SpoofVetoed`, with the same back-off and lock-period cap as a consensus veto.
+  An eye-state or vision model failure: `Aborted(ModelUnavailable)`. A PAM request preempts the
+  burst. No outcome ever falls back to "no intent required".
+- **No model yet.** The eye-state ONNX model is not chosen: no candidate with a verified licence,
+  source URL and SHA-256 exists in the repository, so `models/manifest.toml` has no entry and
+  `soos-daemon` passes no backend. With `"double_blink"` every presence scan ends
+  `Aborted(ModelUnavailable)` before the camera wakes and the daemon logs one start-up warning:
+  opting in turns presence unlock off until the model ships. The password and face unlock without
+  presence are unchanged.
+- **Lock screen.** An intent scan reads `AwaitingIntent` ("Blink twice to unlock") from its start
+  instead of `Scanning`, whatever the face check decides, so the prompt never reveals a match.
+  Its reveal floor and the worker's post-scan hold grow by `INTENT_BURST_BUDGET_MS`, so an early
+  end stays unobservable (GitHub #380; `Docs/IPC_PROTOCOL.md` §14).
+- **What it does not prevent.** The gesture is an intent signal, **not an anti-spoofing
+  measure**: a video replay of the owner blinking defeats it. PAD runs on every burst frame and
+  stays the defence. A static photo cannot blink.
+- **Scope.** Presence only: the PAM path (`pam_soos.so`, the dispatcher, `sudo`, `su`, polkit,
+  the lock-screen password) never runs a burst.
+- **Accessibility.** Some people cannot make a closure the model can read (ptosis, facial
+  paralysis, blepharospasm, some eyewear, especially under IR light): `"none"` stays the default,
+  and the password and face unlock without presence stay available (`Docs/INTENT_CRATE.md` §6).
+- **Logging.** When the burst does not confirm, one `info` line per lock period and outcome names
+  the `IntentOutcome` enum (for example `Rejected(FaceNotMatched)`); no frame, crop, embedding,
+  similarity or eye value is ever logged (`EyeOpenness` and `IntentFrame` redact theirs in `Debug`).
 
 ## 7. Lock-Screen State Snapshot (GitHub #380)
 
