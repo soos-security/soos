@@ -325,6 +325,28 @@ impl ZbusLogind {
         mapped
     }
 
+    /// `Manager.LockSession(id)`, one bounded call: the walk-away lock of the proximity gate
+    /// (GitHub #683). The daemon's only `LockSession` literal (`presence_unlock_contract`); it
+    /// can only lock, never unlock.
+    ///
+    /// # Errors
+    /// The logind error name, a timeout or a transport failure.
+    pub async fn lock_session(&self, id: &SessionId) -> Result<(), PresenceLogindError> {
+        match self
+            .call(
+                LOGIND_MANAGER_PATH,
+                LOGIND_MANAGER_IFACE,
+                "LockSession",
+                &(id.as_str(),),
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(CallFailure::Method(name)) => Err(PresenceLogindError::call(&name)),
+            Err(CallFailure::Transport(err)) => Err(err),
+        }
+    }
+
     /// `Properties.GetAll` of one session object; `Ok(None)` when it vanished.
     async fn session_properties(
         &self,

@@ -4524,10 +4524,11 @@ mod remote_config_path_pinning_contract;
 #[cfg(test)]
 mod proximity_crate_contract;
 
-/// BlueZ adapter seam and pairing store of `soos-daemon` (GitHub #682 second slice, ADR
-/// 2026-12-12 "BLE Proximity Adapter Seam and Pairing Store", row PXY21): not wired into any
-/// decision, pinned system bus, every BlueZ call under a deadline, nothing sensitive logged,
-/// symlink-refusing `0600` store, docs.
+/// BlueZ adapter seam, pairing store, gate and walk-away lock of `soos-daemon` (GitHub #682
+/// second slice and #683, ADR 2026-12-12 "BLE Proximity Adapter Seam and Pairing Store" and ADR
+/// 2026-12-12 "Proximity Gate and Walk-Away Lock", rows PXY21 and PXY31): wired only through the
+/// gate handle, pinned system bus, every BlueZ call under a deadline, nothing sensitive logged,
+/// symlink-refusing `0600` store, gate before any camera wake, docs.
 #[cfg(test)]
 mod proximity_adapter_contract;
 

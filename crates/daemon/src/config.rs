@@ -368,6 +368,48 @@ pub struct LostModeConfig {
     pub auto_arm_after: Option<Duration>,
 }
 
+/// `[proximity]` table (GitHub #683, ADR 2026-12-12 "Proximity Gate and Walk-Away Lock"): the
+/// proximity gate and the walk-away lock, both off by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProximitySettings {
+    /// `gate`: which unlock paths need the paired phone near (`off` by default).
+    pub gate: soos_proximity::GateMode,
+    /// `walk_away_lock`: lock the seat sessions when the phone has been away for
+    /// `walk_away_delay_s` (`false` by default).
+    pub walk_away_lock: bool,
+    /// `walk_away_delay_s`: `MIN_WALK_AWAY_DELAY_S..=MAX_WALK_AWAY_DELAY_S`, default
+    /// `DEFAULT_WALK_AWAY_DELAY_S` (30 s).
+    pub walk_away_delay_s: u64,
+}
+
+impl Default for ProximitySettings {
+    fn default() -> Self {
+        Self {
+            gate: soos_proximity::GateMode::Off,
+            walk_away_lock: false,
+            walk_away_delay_s: soos_proximity::DEFAULT_WALK_AWAY_DELAY_S,
+        }
+    }
+}
+
+impl ProximitySettings {
+    /// `true` when the gate or the walk-away lock is enabled (the runner is needed).
+    #[must_use]
+    pub fn enabled(&self) -> bool {
+        self.gate != soos_proximity::GateMode::Off || self.walk_away_lock
+    }
+
+    /// The walk-away timer when the lock is enabled (the delay is validated at load time).
+    #[must_use]
+    pub fn walk_away_timer(&self) -> Option<soos_proximity::WalkAwayTimer> {
+        if self.walk_away_lock {
+            soos_proximity::WalkAwayTimer::new(self.walk_away_delay_s)
+        } else {
+            None
+        }
+    }
+}
+
 /// Global daemon configuration.
 #[derive(Debug, Clone)]
 pub struct DaemonConfig {
@@ -395,6 +437,8 @@ pub struct DaemonConfig {
     pub auth: AuthConfig,
     /// Opt-in dead-man rule of lost mode (`[lost_mode]`, GitHub #570; off by default).
     pub lost_mode: LostModeConfig,
+    /// Proximity gate and walk-away lock (`[proximity]`, GitHub #683; off by default).
+    pub proximity: ProximitySettings,
     /// Logging filter directive (e.g. "info", "debug").
     pub log_level: String,
     /// Non-fatal problems found while loading the file (GitHub #315), for example an unknown
@@ -418,6 +462,7 @@ impl Default for DaemonConfig {
             presence_intent: soos_intent::PresenceIntent::None,
             auth: AuthConfig::default(),
             lost_mode: LostModeConfig::default(),
+            proximity: ProximitySettings::default(),
             log_level: "info".to_string(),
             warnings: Vec::new(),
         }
@@ -447,12 +492,17 @@ const KNOWN_DAEMON_KEYS: &[(&str, &[&str])] = &[
             "presence",
             "auth",
             "lost_mode",
+            "proximity",
             "camera",
             "log_level",
         ],
     ),
     ("auth", &["elevation"]),
     ("lost_mode", &["auto_arm_after_hours"]),
+    (
+        "proximity",
+        &["gate", "walk_away_lock", "walk_away_delay_s"],
+    ),
     (
         "presence",
         &[
@@ -608,6 +658,8 @@ struct DaemonConfigFile {
     auth: Option<AuthConfigFile>,
     #[serde(default)]
     lost_mode: Option<LostModeConfigFile>,
+    #[serde(default)]
+    proximity: Option<ProximityConfigFile>,
     /// `[camera]` (only `[camera.ir_emitter]` is read, other keys are ignored with a warning),
     /// parsed by
     /// `soos_camera_v4l::ir_emitter_config::parse_camera_table`.
@@ -633,6 +685,54 @@ struct LostModeConfigFile {
     /// raw TOML value so that every invalid shape is reported by [`parse_auto_arm_after`]
     /// with the key name.
     auto_arm_after_hours: Option<toml::Value>,
+}
+
+/// `[proximity]` table (GitHub #683). Unknown keys are a hard error here (a typo must never leave
+/// the owner believing the gate is on).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProximityConfigFile {
+    /// `"off"`, `"face_and_presence"` or `"presence_only"`.
+    gate: Option<String>,
+    /// `true` or `false`.
+    walk_away_lock: Option<bool>,
+    /// Seconds; read raw so every invalid shape is reported with the key name.
+    walk_away_delay_s: Option<toml::Value>,
+}
+
+/// Applies `[proximity]`; every invalid value is an error naming the key, never the value.
+fn apply_proximity(
+    file: ProximityConfigFile,
+    settings: &mut ProximitySettings,
+) -> Result<(), DaemonError> {
+    use soos_proximity::{GateMode, MAX_WALK_AWAY_DELAY_S, MIN_WALK_AWAY_DELAY_S};
+
+    if let Some(raw) = file.gate {
+        settings.gate = GateMode::parse(&raw).ok_or_else(|| {
+            DaemonError::Config(
+                "[proximity] gate must be \"off\", \"face_and_presence\" or \"presence_only\""
+                    .into(),
+            )
+        })?;
+    }
+    if let Some(on) = file.walk_away_lock {
+        settings.walk_away_lock = on;
+    }
+    if let Some(raw) = file.walk_away_delay_s {
+        let invalid = || {
+            DaemonError::Config(format!(
+                "[proximity] walk_away_delay_s must be an integer from {MIN_WALK_AWAY_DELAY_S} \
+                 to {MAX_WALK_AWAY_DELAY_S}"
+            ))
+        };
+        let seconds = raw
+            .as_integer()
+            .and_then(|v| u64::try_from(v).ok())
+            .filter(|v| (MIN_WALK_AWAY_DELAY_S..=MAX_WALK_AWAY_DELAY_S).contains(v))
+            .ok_or_else(invalid)?;
+        settings.walk_away_delay_s = seconds;
+    }
+    Ok(())
 }
 
 /// Parses `[lost_mode] auto_arm_after_hours`: `Ok(None)` for `0`, `Ok(Some(_))` for a value
@@ -1332,6 +1432,10 @@ impl DaemonConfig {
             if let Some(raw) = lost_mode.auto_arm_after_hours {
                 config.lost_mode.auto_arm_after = parse_auto_arm_after(&raw)?;
             }
+        }
+
+        if let Some(proximity) = file.proximity {
+            apply_proximity(proximity, &mut config.proximity)?;
         }
 
         config.validate()?;

@@ -58,6 +58,9 @@ pub enum SkipReason {
     /// Presence stopped scanning this lock period after too many presentation-attack vetoes:
     /// the password is required until the session is next locked (GitHub #515).
     PeriodVetoCap,
+    /// The proximity gate refused: the owner's paired phone is not near (GitHub #683,
+    /// `[proximity] gate`), checked before the lid, the attempt and any camera wake.
+    ProximityGate,
 }
 
 impl SkipReason {
@@ -89,6 +92,7 @@ impl SkipReason {
             Self::FaceBackoff => "face_backoff",
             Self::PresenceNotEnabled => "presence_not_enabled",
             Self::PeriodVetoCap => "period_veto_cap",
+            Self::ProximityGate => "proximity_gate",
         }
     }
 }
