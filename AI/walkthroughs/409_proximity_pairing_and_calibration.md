@@ -81,8 +81,31 @@ rebuild them). The workspace critical path is unchanged: `soos-daemon`, `soos-gu
 `soos-proximity` crate (item 5 of the #814 plan, the crate PR's note) stays a 0.5 s `std`-only
 leaf that starts within the first 3 s and is never on any critical path.
 
-## 6. Not verifiable here
+## 6. Candid review fixes
 
+The candid review asked for changes (CHANGES_REQUESTED); all are fixed on this branch:
+
+- **MAJOR, device object path.** BlueZ names a device object after the address it was first seen
+  with (`dev_<RPA>` for a phone) and keeps that path after bonding. `DeviceHandle::from_address`
+  is gone; handles come only from BlueZ. `unpair` finds the bond with
+  `PairingBluez::device_for_address` (one bounded `GetManagedObjects`, matched on `Address` and a
+  stable `AddressType`, a single bonded object preferred), and a record whose device BlueZ does
+  not know is reported (`DeviceNotFound`, exit 1). The daemon's `ZbusBluez` resolves the RSSI
+  object the same way and caches the path until BlueZ forgets it or the connection resets. Tests
+  use object paths that differ from the identity address.
+- **MINOR 1, failed bond.** A refused code, a bond error or a bond timeout now removes that
+  device's bond (best effort); BlueZ's `AlreadyExists` does not (that bond is not ours).
+- **MINOR 2, key on the curve.** The GATT key is checked with `p256::PublicKey::from_sec1_bytes`
+  before it is stored (`soos-admin-cli` gains `p256`; `soos-bluez-pairing` keeps its dependency
+  set); an off-curve key is refused.
+- **MINOR 3, bounded answer.** `pair` refuses a stdin that is not a terminal; the answer is read
+  with `poll` on the time left and a `read` of what is there (64 bytes at most), never a blocking
+  `read_line`.
+
+## 7. Not verifiable here
+
+- That BlueZ keeps the `dev_<RPA>` object path after bonding, and the lookup by `Address`, on a
+  real adapter and phone.
 - Bonding a real phone (agent round trip, numeric comparison on both screens, IRK distribution,
   GATT read over the encrypted link) and the calibration at a real desk: hardware validation,
   once the Android side exists.

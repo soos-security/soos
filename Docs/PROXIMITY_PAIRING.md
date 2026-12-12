@@ -15,16 +15,20 @@ sudo systemctl restart soos-daemon
 2. `pair` scans up to 30 s for **exactly one** device advertising the soos proximity service. No
    device, or two, stops the pairing.
 3. It bonds with the phone. The terminal and the phone show the **same six-digit code**: accept it
-   on the phone and type `yes` on the PC within 45 s. Anything else refuses the bond.
+   on the phone and type `yes` on the PC within 45 s. Anything else refuses the bond. Run the
+   command from a terminal: a stdin that is not a terminal (a pipe, a script) is refused before
+   the scan, because the comparison needs a person.
 4. It reads the phone's soos public key over an encrypted GATT link (15 s at most). A device that
-   does not serve the soos service, or serves a malformed key, is refused.
+   does not serve the soos service, or serves a malformed key or one that is not a point of the
+   P-256 curve, is refused.
 5. It samples the signal for 10 s: **leave the phone where it usually lies at your desk.** The
    `Near` / `Away` thresholds are derived from that level (`Docs/PROXIMITY_CRATE.md`
    "Calibration").
 6. It writes one record to `/var/lib/soos/proximity/device` (root, `0600`, directory `0700`,
    atomic write) and prints the random device id and the thresholds.
 
-**Nothing is stored on any failure**, and a bond the command created is removed again. The command
+**Nothing is stored on any failure**, and the bond the command asked for is removed again, a
+refused code or a timed-out bond included (either can leave a half-made bond in BlueZ). The command
 never prints or logs the Bluetooth address, the public key or (outside the prompt itself) the code.
 
 Refusals worth knowing:
@@ -48,8 +52,11 @@ sudo systemctl restart soos-daemon
 ```
 
 The record is removed **first**, so the PC stops trusting the phone even when Bluetooth is off;
-then the bond is removed. If the bond cannot be removed (Bluetooth off), the command says so and
-exits 1: remove it later with `bluetoothctl`. Without a record the command prints "Not paired" and
+then the bond is removed. BlueZ is asked which device object holds the paired address (its
+`Address` property): the object keeps the name of the private address the phone was first seen
+with, so it is never derived from the stored address. If the bond cannot be removed (Bluetooth
+off), or BlueZ no longer knows the device, the command says so and exits 1: check with
+`bluetoothctl devices Paired` and remove any leftover bond there. Without a record the command prints "Not paired" and
 exits 0 (idempotent). A record with invalid content is removed too.
 
 ## Why a restart

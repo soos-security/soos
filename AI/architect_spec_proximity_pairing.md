@@ -117,7 +117,10 @@ with `create_new` + `O_NOFOLLOW` + `0600`, `sync_all`, `rename`, directory sync,
 file removed on failure) — same rule as the read side: the admin CLI never links the daemon.
 
 `unpair`: reads the record; removes it first (the PC stops trusting the phone even when
-Bluetooth is off), then the bond (`DoesNotExist` is success). No record: "not paired", exit 0
+Bluetooth is off), then the bond, found by its `Address` / `AddressType` through one bounded
+`GetManagedObjects` (BlueZ keeps the object named after the private address the phone was first
+seen with; candid review MAJOR); a device BlueZ does not know is reported, exit 1
+(`DoesNotExist` on the removal itself is success). No record: "not paired", exit 0
 (idempotent). A record the store refuses for its content is removed when the directory is
 trusted. A bond removal failure exits 1 with "remove the bond with bluetoothctl".
 

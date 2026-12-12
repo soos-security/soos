@@ -243,6 +243,27 @@ fn test_pxy39_admin_writer_root_check_and_no_logging() {
             < unpair_fn.find("proximity_bluez()").unwrap()
     );
     assert!(main.contains("geteuid().is_root()"));
+    // Candid review of #682: the bond is found through BlueZ by address, never by a path built
+    // from the identity address; the key is checked on the curve; the code answer is bounded.
+    assert!(pair.contains("device_for_address(") && pair.contains("DeviceNotFound"));
+    assert!(pair.contains("p256::PublicKey::from_sec1_bytes"));
+    assert!(!read(&format!("{CRATE_DIR}/src/lib.rs")).contains("fn from_address"));
+    let daemon_bluez = code(&read("crates/daemon/src/proximity/bluez.rs"));
+    assert!(daemon_bluez.contains("\"GetManagedObjects\""));
+    assert!(
+        !daemon_bluez.contains("/dev_{"),
+        "no device path built from an address"
+    );
+    let answer = main
+        .split("fn read_answer_within(")
+        .nth(1)
+        .and_then(|rest| rest.split("\nfn ").next())
+        .expect("read_answer_within");
+    assert!(answer.contains("isatty") && answer.contains("poll("));
+    assert!(
+        !answer.contains("read_line"),
+        "no blocking line read after poll"
+    );
 }
 
 /// PXY40: the ADR, the docs, the matrix, the phone contract and the walkthrough.
