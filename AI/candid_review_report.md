@@ -1,176 +1,189 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `feat/intruder-lockers`
-- **Base (merge-base)**: `a33874a6`
-- **Reviewed-Diff-Fingerprint**: `745c6012e8a7346fe39bbf1e32cef75b305fc2808a291da6c6a3ddf447e147f3`
-- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AI/DECISIONS.md`,
-  `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_intruder_alarm.md`,
-  `AI/auditor_constraints_intruder_alarm_4a.md`, `AI/walkthroughs/409_intruder_lockstatus_alarm.md`,
-  `Cargo.lock`, `Docs/INTRUDER_CRATE.md`, `Docs/LIGHTS_CRATE.md`, `Docs/LOCKSCREEN_WIDGET.md`,
-  `Docs/REMOTE_COMPANION.md`, `crates/intruder/src/lib.rs`, `crates/lights/src/sdk/owner.rs`,
-  `crates/lights/tests/owner_tests.rs`, `crates/lockstatus/Cargo.toml`,
-  `crates/lockstatus/src/{alarm,args,format,lib,main,poll}.rs`,
-  `crates/lockstatus/tests/lockstatus_alarm_cli_tests.rs`,
-  `crates/lockstatus/tests/lockstatus_alarm_tests.rs`,
-  `tests/invariants/src/intruder_alarm_contract.rs`, `tests/invariants/src/lib.rs`,
-  `tests/invariants/src/lockscreen_adapters_contract.rs`
+- **Target Branch**: `fix/lights-onboard-restore`
+- **Base (merge-base)**: `3e826dbd`
+- **Reviewed-Diff-Fingerprint**: `8954a61fee54f17e32c5d3924a632caacf3ce9f3aa0701928e3148ae0b5282b5`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/architect_spec_intruder_alarm.md`, `AI/auditor_constraints_intruder_alarm_3b.md`,
+  `AI/walkthroughs/411_lights_clean_strobe_and_unreadable_devices.md`, `Docs/INTRUDER_CRATE.md`,
+  `Docs/LIGHTS_CRATE.md`, `Docs/NIXOS.md`, `Docs/REMOTE_COMPANION.md`,
+  `crates/lights/src/{after,base,cli,driver,lib,lifecycle,overrides,probe,record}.rs`,
+  `crates/lights/tests/{after_tests,base_copy_tests,base_tests,cli_tests,developer_tests,driver_tests,host_capture_tests,lifecycle_tests,overrides_tests,probe_tests}.rs`,
+  `crates/lights/tests/common/{fake_server,fixtures,mod}.rs`,
+  `crates/lights/tests/fixtures/openrgb-1.0rc3/controller-{0,1,2,3}-v4.bin`, `nix/module.nix`
 
 ## 1. Executive Summary
 
-GitHub #743 part 4, PR 4a: `soos-lockstatus` gains `--watch --alarm`, `--alarm-frame` (hyprlock
-`reload_cmd`, 0.5 Hz blink) and `--alarm-svg`; `watch_with_keys` becomes a wrapper of
-`watch_with_options` (ViewSource/WatchClock seams); `soos-lights` R-1 streams `/proc/net/tcp*`
-with a 65,536-line cap; docs §6 and §13; matrix ITA43–ITA48; walkthrough 409.
+This is Part 3b of the intruder-alarm lights. It adds:
 
-The production code meets the spec (Part 4, Revision 11 + N1/N2) and C1–C38 on every point
-checked. The working tree was clean at review time (no uncommitted change to
-`AI/architect_spec_intruder_alarm.md`).
+- the lights-only strobe table (`LIGHTS_STROBE_STEPS`, 150/150 x3 then 750 ms);
+- a one-time base-off of auto-saving bases, guarded by a durable base copy
+  (`$XDG_STATE_HOME/soos/lights-base.json`);
+- transitions-only drivers;
+- the white after-state of devices OpenRGB cannot read;
+- `probe flash` honouring `lights.toml`;
+- `DRIVER_START_LEAD_MS`.
 
-**Second review (delta 7e7fcbf2).** The first review (fingerprint `9f1e3f4c…`) raised one MAJOR,
-one MINOR and two SUGGESTIONs. The MAJOR, the MINOR and the `check_tables` SUGGESTION are fixed;
-the P-1 SUGGESTION remains a separate follow-up.
-- MAJOR fixed: `project-facts.md:56` now says `(32 crates` and ends with `` `locate` since GitHub #679 ``.
-  It holds exactly one `(N crates` phrase, and `test_ia4_project_facts_forbid_unsafe_count_matches_the_list`
-  passes.
-- MINOR fixed: the merged `(30 -> 31)` arrow comment in `tests/invariants/src/lib.rs` is dropped.
-  The change is comment only, and no assertion changed.
-- SUGGESTION applied: walkthrough 409 notes that `check_tables` is `#[cfg(test)]`.
-
-The delta touches no production or test code. Re-run: `soos-invariants -- ia4 forbid_unsafe`
-gives 9 passed and 1 failed. The failure is the pre-existing host-only
-`test_srd_ia4_alarm_values_outside_the_grammar_are_dropped` ("bash available"), which this diff
-does not touch.
+The safety-critical order holds: the runtime record is written, then a synced base copy, then the
+base-off. Nothing returns early between the first base-off packet and `Ok(Activation)`. File I/O
+follows C3b-8/9/10. No test has changed since the red contract `f3af4540`. `cargo test --locked -p
+soos-lights --all-features` passed (every binary green) and `cargo clippy --locked -p soos-lights
+--all-targets --all-features -- -D warnings` is clean. The review found three MINOR findings and
+one SUGGESTION, and no CRITICAL or MAJOR finding.
 
 ## 2. Test Changes
 
-Mechanical listing from `target/candid_diff.patch`:
+Mechanical listing (`target/candid_diff.patch`):
 
-- Test files touched: `crates/lights/tests/owner_tests.rs`, `crates/lockstatus/tests/lockstatus_alarm_cli_tests.rs` (new),
-  `crates/lockstatus/tests/lockstatus_alarm_tests.rs` (new), `tests/invariants/src/{intruder_alarm_contract,lib,lockscreen_adapters_contract}.rs`,
-  plus the in-file `#[cfg(test)] mod tests` of `crates/lights/src/sdk/owner.rs`.
-- Removed or changed assertions:
-  - `owner_tests.rs`: `assert_eq!(MAX_PROC_LINES, 4096)` → `65_536`, and the doc comment of
-    `test_ita37_owner_check_refuses_over_long_input` (4096 → 65,536). Migration M3,
-    owner-authorized, C36. The body of the over-long test is unchanged, and it passes.
-  - `lockscreen_adapters_contract.rs`: the lockstatus allow-list gains `soos-intruder` (M1).
-  - `intruder_alarm_contract.rs`: the `ia1b` consumer list gains `crates/lockstatus/Cargo.toml` (M2).
-  - `tests/invariants/src/lib.rs`: the `(N -> M)` arrow comments are removed (comment only).
-  All are justified by spec §4.7 and C36.
-- Developer commits (88e68126, 34c53b40, e9352395, 1e92ccad): `git diff d639c965 1e92ccad -- '*tests*'`
-  is empty. In `owner.rs` the in-file test module only grows: C30 reference proptest
-  `test_ita48_streamed_check_equals_the_whole_text_reference` (a faithful copy of the PR #815
-  algorithm, 512 cases, ≤ 64 matches) and the `#[ignore]` bench `bench_ita48_parse_time_at_the_line_cap`.
-  The new `#[ignore]` is a non-gating timing bench, as §4.5.1 and C30 require, and is not an escape hatch.
-- `check_tables` became `#[cfg(test)]`. The spec and C29 say "keeps its signature and its in-file
-  test". Both still hold. Production now calls `check_streams` directly, so without the cfg the
-  private function would be dead code and fail clippy `-D warnings`. It also still delegates to
-  `check_listeners_from` (one implementation). **Acceptable.**
-- The merge brought test changes from `origin/main` (locate, absence lock), outside this PR's scope.
+- **Test files touched**: every `crates/lights/tests/*` file listed above, plus four new binary
+  captures. `git diff f3af4540 -- crates/lights/tests` is **empty**: every test change belongs to
+  the red contract commit and none came after it (C3b-23).
+- **Removed or changed assertions** (patch lines 3846, 3963, 3966, 3984, 4069, 4809, 4844): all are
+  the owner-authorized §3b.8 migrations. They cover the pattern table, the injected-clock deadlines
+  (1520 → 3000), the intervals (`[60..460]` → `[150..750]`), `&60` → `&150`, the stalled device
+  (`>= 1400` → `>= 1500`), the Legion (`strobe_frames < 100` → `driver_frames < 400`) and the
+  heartbeat (`max_gap < 600` → `< 900`). Each change matches a row of the §3b.8 table and is
+  recomputed from the new rhythm.
+- **Fake server** (`common/fake_server.rs`): `delay_protocol_reply_ms` now delays only the
+  negotiation reply. This is tester deviation 1, which the auditor accepted. The old fake also
+  stalled every confirm, so the no-catch-up loop checked nothing. I agree this is not a
+  weakening.
+- **Grid** `boundaries(.., 3301)`: tester deviation 2, which the auditor accepted. It admits only
+  the real 3300 ms boundary.
+- **New escape hatches**: none. A grep of the added lines for `#[ignore]`, `should_panic`,
+  `tolerance` and `epsilon` finds nothing, and no inline `mod tests` changed.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- `--alarm-frame` (C13–C15): one `unix_now_ms()` read is used for both `alarm_live` and
-  `hyprlock_frame_on`, and `None` gives the off path. The code runs inside `catch_unwind` (the
-  silent panic hook is installed first), and a panic falls back to the off path. It uses one
-  `write_all` with no newline, exits 0 and writes nothing to stderr. It returns before `--once`,
-  `Poller`, `shared_fetch` and motion-pref resolution, so there is no daemon contact, no sleep and
-  no lock file. The only environment variable read is `XDG_RUNTIME_DIR`. The read is
-  `runtime_dir_is_private` (lstat) followed by `read_alarm_signal` (`O_NOFOLLOW|O_NONBLOCK`,
-  ≤ 257 B), so it never blocks: a FIFO is refused. PASS.
-- Mode validation (C3/C4): `Args::validate` refuses `--alarm` without `--watch` and the paths
-  without `--alarm-frame`. It is chained after `try_parse_from` into the one `usage_error(err, quiet)`,
-  where `quiet` means the argv contains `--once` or `--alarm-frame` (exact match). Tried:
-  `--alarm-frame … --alarm`, which is quiet with empty output, and `--alarm --alarm-svg on
-  --frame-size 1x1`, which exits 2 with stderr. Both are covered by test 17. PASS.
-- Paths (C5): the `value_parser` rejects empty values, values over 1024 bytes, and any
-  `char::is_control` character (C0, DEL, C1/NEL). Non-UTF-8 input fails in clap's String parser. PASS.
-- SVG (C17/C19): sides must be in `1..=8192`. The band is computed by the integer form with
-  checked arithmetic and clamped to `min/2`, so `h-b` and `w-b` use `checked_sub` and cannot fail.
-  Only integers and fixed text are printed. The worst-case size is pinned by test 7 (≤ 2048). PASS.
-- `vignette_alpha` (C20) does the integer guard first and computes in f64, with a scoped
-  `#[allow]` and a clamp. `StrobeCursor::at` (C21) uses `checked_add` for the period and
-  `checked_rem`, and has a bounded loop. PASS.
-- Watch loop (C8/C10): with the alarm off, every iteration makes one `keep_running` call, one
-  `source.poll()` and a `sleep(delay)`, which is the old loop exactly. The alarm closure is never
-  called (`watch_with_keys` passes `&|| false`, and the key tuple holds a constant `false`). With
-  the alarm on, each iteration makes one `keep_running` call, then the poll and/or the read, then
-  one comparison, so at most 1 line per tick. The deadlines use `saturating_add`, and the sleep is
-  `min(next_poll, next_alarm).saturating_sub(clock.now_ms())`. Spin scenario tried: if a deadline
-  passes during the poll, the sleep is 0, and the next iteration finds it due and acts on it. An
-  idle iteration always sees `now < min deadline`, so it sleeps for a positive time. There are no
-  extra daemon polls (the poll is gated by `next_poll`). PASS.
-- GNOME exact keys (C7): `json_with_options` returns `json` / `json_with_remote_view` byte for byte
-  unless `options.alarm` is set. PASS. `main.rs` keeps `WatchKeys::WithRemoteView` (C9), and the
-  `rvi` invariant passes.
-- R-1 (C27–C31): one reused `Vec` of up to 513 B is filled by `take(513).read_until`; a 512-byte
-  line plus `\n` is accepted and 513 bytes is `TooLong`, also at EOF. Every line counts, the
-  header included, and the header is never parsed. The first parse error is remembered while the
-  read continues to EOF within the same bounds, so `TooLong` wins over `Malformed`. `tcp` is
-  scanned before the `open_tcp6` closure runs, so `tcp6` is never opened after a bad `tcp`. Both
-  tables share one `Vec` with capacity 64, and a 65th match is `TooLong`. `NotOwned`/`NoListener`
-  are decided after both tables. `read_table` and `max_table_bytes` are removed. Peak is about
-  8 KiB + 513 B + 512 B. PASS.
-- Cross-crate consistency after the merge: the forbid-unsafe count is fixed in 7e7fcbf2
-  (32 crates, `locate` named). PASS.
+
+- **Order (C3b-1).** I traced `activate_with`: list → `snapshot_for_restore` → carry → kept runtime
+  record → `write_record` (an error returns `RecordWrite` before any change packet) → `write_copy`
+  → base-off. Base-offs are queued only on `CopyWrite::Written`. **PASS.**
+- **No copy, no black base (C3b-2).** Cases tried:
+  - `state_dir: None`: `NoStateDir`, no WARN, no base-off.
+  - A refused copy, another port or protocol, a non-absolute path or `..`, a failed
+    `write_record_file`, a failed directory fsync: each gives `Failed`, a WARN, and no base-off
+    for any device.
+  - A rename that succeeds followed by a failed directory fsync reports `Failed`. This is
+    fail-safe: the file stays on disk.
+
+  **PASS.**
+- **No early exit (C3b-3).** There is no `?` or `return` from the first base-off send to
+  `Ok(Activation{..})`. A send failure is logged at INFO. A confirm failure skips the settle. The
+  custom-mode path maps its errors to `Skip`. **PASS.**
+- **Stale index (C3b-5).** `take_list_updated()` is checked before any base-off. **PASS.**
+- **Settle (C3b-6).** There is one confirm and one `sleep_until_ms` on the injected clock, only
+  when a packet was written. `origin_ms` is taken after the settle, plus `DRIVER_START_LEAD_MS`.
+  **PASS.**
+- **`base_off` / `after_state`.** Rejected cases: NONE and RANDOM colour modes, an already-black
+  base, a plan on the active mode, a missing active mode, more than `MAX_LEDS` LEDs. The white
+  mode comes from `pick_among(.., &[false])`, so it is never a saving mode. Unreadable and
+  base-off are disjoint: one needs all-black colours, the other needs a colour that is not black.
+  **PASS.**
+- **Carry and replay (C3b-13/14).** `in_base_off_state` checks the index, auto-save, the mode name
+  and black colours. Replay runs only while idle, at most once per failed entry per process. An
+  entry whose device state differs is dropped without a write. **PASS.**
+- **Scoped matching in `probe flash`.** Tried: twin devices (same name and vendor, empty serial)
+  where the copy holds only twin B's entry and the owner runs `probe flash --device <A>`.
+  **FINDING 1.**
+- **Replay retry bound.** Tried: OpenRGB stopped while an entry remains. **FINDING 2.**
+- **Strobe documentation arithmetic.** **FINDING 3.**
 
 ### PAM Concurrency & Deadlines
-- No PAM code is touched. `--alarm-frame` is the synchronous hyprlock-path equivalent: it is
-  bounded as above. The walkthrough records E-H4 at about 1 ms, against the 50 ms budget. PASS.
+
+`crates/pam` is not in the diff. The replay and the activation use the existing deadline-bounded
+transport (`later(.., RESTORE_DEADLINE_MS)`). **PASS.**
 
 ### Panic Safety & Fail-Closed
-- There is no `unwrap`/`expect`/indexing in production (`lka12` passes). Every alarm error reads as
-  not live (fail-off). `run_alarm_svg`'s unreachable `None` branch exits 2 with a message and does
-  not panic. The alarm never touches authentication. PASS.
+
+The new `src` code has no `unwrap`, `expect`, `panic!` or direct indexing. Lookups use `.get()`,
+conversions use `try_from`, and time arithmetic uses `saturating_add`. Clippy with the workspace
+lints is clean. Drivers stay under `catch_unwind`. No path turns a copy or base-off error into a
+black base without a copy. **PASS.**
 
 ### Test Integrity & Anti-Weakening
-- See §2. No contract test was changed by the developer. Results:
-  `cargo test -p soos-lockstatus -p soos-lights --all-features` is all green (the C30 proptest and
-  `test_ita37_owner_check_refuses_over_long_input` pass), and clippy `-D warnings` is clean on
-  rustc 1.95. Filtered invariants: `lka12`, `ia1b`, `rvi`, all four `ia4` tests and
-  `test_business_crates_forbid_unsafe_code` pass, including
-  `test_ia4_project_facts_forbid_unsafe_count_matches_the_list` after 7e7fcbf2. `test_srd_ia4_alarm_values_outside_the_grammar_are_dropped`
-  (`setup_deps_contract`, "bash available") fails because of this host's environment; it is a
-  pre-existing NixOS setup/installer failure and is not touched by this diff.
+
+See section 2. The new tests fail against plausible wrong implementations: the auditor recorded
+the red state, 37 failures on the stubs. **PASS.**
 
 ### Memory, Bounds & Secrets
-- Every input is bounded: 9-byte size text, 1024-byte paths, a 2048-byte SVG, 144-byte JSON lines,
-  and the R-1 bounds above. The new output carries one boolean and caller-supplied paths only:
-  nothing biometric, no credential, no timestamp. `alarm.rs` is read-only (`ia4` test 27 passes). PASS.
+
+- **`write_record_file`**:
+  - `plain_name` check;
+  - the record is encoded (bounded) first;
+  - `check_owned_dir`: `symlink_metadata`, uid, `& 0o022`;
+  - temp file `create_new`, 0600, `O_NOFOLLOW`, `O_CLOEXEC`;
+  - `write_all`, `sync_all`, `rename`;
+  - directory fsync with `O_DIRECTORY | O_NOFOLLOW`;
+  - temp file removed on error.
+- **Reads**: `O_NOFOLLOW | O_NONBLOCK`, regular file, owner, `& 0o077`, `MAX_RECORD_BYTES`,
+  `deny_unknown_fields`.
+- **`ensure_state_dir`**: creates one component at a time with mode 0700 (never
+  `create_dir_all`) and refuses links and `..`.
+- **Refused copy**: never deleted or rewritten. `Refused` stops `write_copy`, `forget_restored`
+  and the replay.
+- **Logs**: fixed `pub const` texts plus a device index; no path, name, serial or colour.
+- **Fixtures**: `strings` on the four captures shows only product, zone, LED and mode names and
+  `MPM 39.0.00022`; no serial, location or user path. Test paths are synthetic (`/home/u`).
+
+**PASS.**
 
 ### Supply Chain & Automation
-- `Cargo.lock` gains only the internal `soos-intruder` edge, and there is no new third-party
-  package. No workflow, script or hook changed. PASS.
-- rustc 1.95 (local) vs 1.98.1 (CI): the constructs are `Option::is_none_or`, scoped
-  `#[allow(…, reason)]`, `checked_div(2)` / `checked_rem` on non-zero constants, and
-  `let _infallible = write!(…)`. None of them is known to trip a newer default clippy lint, but
-  confirm on the CI toolchain.
+
+The diff does not change `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or `.githooks/`, and adds
+no dependency. In `nix/module.nix` only description text changes. **PASS.**
 
 ### English-Only Policy
-- Code, comments, docs, the matrix and the walkthrough are in English. Non-ASCII characters are
-  typographic only (×, §, …). PASS.
 
-### Documentation accuracy
-- §13.1 states "at most one change per second per output" (C22), with the photosensitivity warning
-  first. The §13.4 Start row says "about 2 s, at worst about 3 s" (C23), and the End row says
-  about 1 s. §6 documents `--alarm`, the 144-byte bound, the 500 ms re-read and the byte-identical
-  plain lines (C25). `Docs/LIGHTS_CRATE.md` gives 65,536 lines and about 9 KB (C26). Matrix:
-  ITA43–45 and ITA48 are Verified, ITA46 is Partial (test 8 only, the widget is PR 4b), and ITA47
-  is Pending. These statuses match the delivered scope. Walkthrough `409_` is unique and follows
-  408. PASS.
+The added lines contain no French text. Code, comments and docs are in English. **PASS.**
 
 ## 4. Detailed Findings & Action Items
 
-- **[RESOLVED, was MAJOR]** `.agents/skills/dev-workflow/references/project-facts.md:56` now says
-  `(32 crates` and names `locate`, so the invariant passes.
-- **[RESOLVED, was MINOR]** `tests/invariants/src/lib.rs`: the `(30 -> 31)` arrow comment is dropped.
-- **[RESOLVED, was SUGGESTION]** Walkthrough 409 notes that `check_tables` is `#[cfg(test)]`.
-- **[SUGGESTION]** Follow up on auditor P-1 (the `requires` gap on `--remote-view`,
-  `--interval-ms` and `--format`) in a separate change.
-
-No CRITICAL, MAJOR or MINOR findings remain.
+1. **[MINOR]** `crates/lights/src/lifecycle.rs:1022` (the scope filter), together with
+   `crates/lights/src/lifecycle.rs:618` and `:1055` (`match_record` against the scoped `usable`).
+   - **Defect**: for `probe flash`, `usable` holds only the selected device. Suppose the copy no
+     longer holds device A's entry but still holds an entry for its twin B (same name, vendor and
+     serial; the captures show the serial is often empty). The unique-`id_stable` fallback of
+     `match_record` can then bind B's entry to A.
+   - **Effect**: `write_copy` drops B's entry, which holds B's only real saving base, and the carry
+     can restore B's base onto A. This contradicts C3b-12 ("entries outside `Scope::One` kept
+     verbatim").
+   - **Reach**: it needs twins, one failed restore and a manual `probe flash`. The result is lost
+     lighting, not a security breach.
+   - **Fix**: run `match_record` against the full listing (as `stable_ids` and
+     `resolve_overrides` already do, §3b.6), and only then filter to the scoped device.
+2. **[MINOR]** `crates/lights/src/lifecycle.rs:735` (`recover_base_copy`).
+   - **Defect**: while any entry remains (an absent device, another port or protocol, or OpenRGB
+     stopped), the idle tick runs again every `RESTORE_RETRY_MS` (5 s), with no age limit.
+   - **Effect**: `owner_ok` logs `WARN_SERVER_NOT_LISTENING` every 5 s indefinitely, and an
+     absent device costs a connect and a full enumeration every 5 s. The runtime record is bounded
+     by `RESTORE_MAX_AGE_S`; the copy is not.
+   - **Note**: this complies with C3b-14 as written, but the journal noise has no bound.
+   - **Fix (suggested)**: a back-off, or one WARN per unchanged failure, as `read_copy` already
+     does for refusals.
+3. **[MINOR]** `nix/module.nix:179`, `Docs/LIGHTS_CRATE.md:5`, `Docs/NIXOS.md:375`.
+   - **Defect**: "3 flashes of 150 ms in 900 ms, then 750 ms dark, a 1.5 s period" adds up to
+     1650 ms. The table is `150 on, 150 off, 150 on, 150 off, 150 on, 750 off` = 1500 ms: the
+     third flash ends at 750 ms, then the lights stay dark for 750 ms.
+   - **Fix**: reword, for example "three 150 ms flashes 300 ms apart, then 750 ms dark; a 1.5 s
+     period". The photosensitivity text must be exact.
+4. **[SUGGESTION]** `crates/lights/src/lifecycle.rs:51`.
+   - **Defect**: the comment says the 25 ms lead ensures "every driver has finished its connection
+     setup". It cannot guarantee that: with a slow server the first frame is late, and the
+     no-catch-up rule handles it.
+   - **Fix**: soften the wording.
 
 ## 5. Final Verdict
+
+A full pass over the diff found no CRITICAL or MAJOR finding:
+
+- the base-off is never sent without a synced persistent copy;
+- nothing returns early after it;
+- the file rules hold;
+- no test has changed since the red contract.
+
+The MINOR findings should be fixed or tracked in a follow-up.
 
 **VERDICT: APPROVED**
