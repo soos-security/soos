@@ -1,134 +1,173 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `fix/ring-camera-status-flakes`
-- **Base (merge-base)**: `f8dc22fd` (rebased onto #804, intruder 2b)
-- **Reviewed-Diff-Fingerprint**: `7bf7c61f6db54c7bd9fc369e5dc1e900ed9fedaec5c436261d66031a4ceae055`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_ring_camera_status_flakes.md`, `AI/walkthroughs/398_ring_camera_status_flakes.md`, `Docs/CAMERA_V4L_CRATE.md`, `Docs/RING_CRATE.md`, `crates/camera-v4l/src/mock.rs`, `crates/camera-v4l/tests/camera_status_tests.rs`, `crates/ring/src/supervisor.rs`, `crates/ring/tests/supervisor_tests.rs`
+- **Target Branch**: `feat/push-sequence-receipt`
+- **Base (merge-base)**: `6eadd038` (rebased onto #809; `git range-diff` shows all six branch commits patch-identical to the reviewed ones)
+- **Reviewed-Diff-Fingerprint**: `34b958440738791fc535c00318ddef26701ffd7a9e53ec7507aac3d4846bce09`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/architect_spec_push_sequence_receipt.md`, `AI/walkthroughs/403_push_sequence_receipt.md`,
+  `Cargo.lock`, `Docs/REMOTE_COMPANION.md`, `crates/push-core/Cargo.toml`,
+  `crates/push-core/src/lib.rs`, `crates/push-core/src/push.rs`, `crates/remote/assets/app.js`,
+  `crates/remote/assets/sw.js`, `crates/remote/src/lib.rs`, `crates/remote/src/push.rs`,
+  `crates/remote/src/routes.rs`, `crates/remote/src/server.rs`, `crates/remote/tests/it/main.rs`,
+  `crates/remote/tests/it/push_receipt_tests.rs`, `crates/remote/tests/it/push_server_tests.rs`,
+  `tests/invariants/src/crate_split_contract.rs`, `tests/invariants/src/intruder_alarm_contract.rs`,
+  `tests/invariants/src/remote_android_contract.rs`,
+  `tests/invariants/src/remote_companion_contract.rs`,
+  `tests/invariants/src/remote_push_contract.rs`,
+  `tests/invariants/src/remote_push_freshness_contract.rs`,
+  `tests/invariants/src/remote_security_hardening_contract.rs`,
+  `tests/invariants/src/remote_tour_contract.rs`
 
 ## 1. Executive Summary
 
-This is the third review of the branch. The previous review approved the branch at fingerprint
-`a028ba08…` on merge-base `d6e197e2`, after the fixup that answered the first review's findings.
-Since then:
+This is a re-review after the fixes for the previous CHANGES_REQUESTED report and a rebase onto
+`origin/main` `e1e28447`.
 
-- The branch was rebased onto `f8dc22fd` (#804, intruder 2b), which also used walkthrough 397.
-- The commit `672c568b` renumbers this branch's walkthrough to 398.
+- **Rebase.** `git range-diff` shows the four original commits unchanged (`=`).
+- **New commits.**
+  - "test(remote): exempt the sw.js delivery block from two bans only"
+  - "fix(remote): per-device receipt budget and track eviction of removed devices"
+- **Findings.** Every earlier finding (M1, m1, m2, m3 and the suggestion) is resolved. No new
+  finding of MAJOR or higher.
 
-This review checks the rebase and the renumbering. The substance of the change is unchanged:
+What I verified in the earlier review still holds:
 
-- `soos-ring`: every supervisor wait is bounded by an absolute `ClockTime`
-  (`Clock::wait_signal_until`), which closes a lost wake-up that could delay the deadline and the
-  restore.
-- `soos-camera-v4l` mock: `push_frame` ends the warm-up, and one `transition` lock serializes
-  every readiness decision of the capture thread with the test hooks.
+- The receipt route only marks one message delivered.
+- The receipt tag is an HMAC, compared in constant time.
+- A tag is accepted only for a sequence the store issued.
+- The route is never Funnel-public.
+- The receipt handler does not log.
+- `next_stamp` runs in one locked atomic write and fails closed.
+- The worst stamped payload is 964 bytes, with a 253-byte `rp_id`, within 1024 bytes. Every body
+  still encrypts to the single fixed length.
 
 ## 2. Test Changes
 
-Mechanical listing over `target/candid_diff.patch`:
+Mechanical listing of the frozen patch against `origin/main`.
 
-- Test files touched: `crates/camera-v4l/tests/camera_status_tests.rs`, `crates/ring/tests/supervisor_tests.rs`.
-- Removed or changed assertions: **none**.
-- New escape hatches: **none**.
-- Inline `mod tests` changes: **none**.
-- Additions only: `test_mock_pushed_frame_readiness_survives_the_capture_warmup` (RCSF3) and
-  `test_rng_deadline_seen_when_the_clock_moves_before_the_wait` (RCSF1). The two previously flaky
-  tests are unchanged. Compared with the previous review, the only test change is the comment
-  reference to walkthrough 398.
+**Unchanged from the previous review, and justified:**
+
+- The three `push_server_tests` payload equalities now go through `unstamped_payload_of`.
+  - The helper adds assertions on `s` and `r`.
+  - The expected JSON is unchanged.
+- IA1c: ten → eleven body routes.
+- SPL20: the closed lists are extended with the new items only.
+- RSH-S8c and RAN-S2: the `fetch(` counts are taken outside the block, which keeps exactly one
+  `fetch(`. PSQ8 pins exactly one `fetch(RECEIPT_PATH` inside the block.
+
+**Narrowed since the last review (M1):**
+
+- RAN-S1, RAN-S2, RMC-S38, PTR-S4 and PFR5 now check each ban through
+  `sw_checked_for(sw, forbidden)`.
+- `sw_checked_for` removes the delivery block only when the ban token is in
+  `SW_DELIVERY_EXEMPT = ["indexedDB", "fetch("]`. For every other ban it returns the whole worker.
+- `sw_without_delivery_block` has no other use in a ban list. A grep finds it only in the two
+  `fetch(` counts.
+- PSQ8 asserts the exempt list exactly.
+- The exemption now matches the owner decision: one IndexedDB integer and one receipt request.
+  **Justified and minimal.**
+
+**Rewritten new test:**
+
+- `test_psq6_receipt_route_is_rate_limited` was introduced by this branch and is not on `main`.
+- Its rewrite follows the m3 design change: bad tags no longer spend a device's budget.
+- It now asserts more:
+  - a valid receipt passes after twelve bad tags;
+  - each device has its own budget, separate from the other device;
+  - the attempt bound of 120 holds;
+  - the next window accepts again;
+  - an oversize `Content-Length` gets `413` before the body is read.
+- **Not a weakening.**
+
+**Added test:** `test_psq6_tracks_of_removed_devices_give_way_first`, which covers m1.
+
+**Escape hatches** (`#[ignore]`, `should_panic`, tolerance) and **inline test modules**: none.
 
 ## 3. Deep Reasoning Audit
 
-### Rebase and renumbering
-
-- **Equivalence**: the added and removed lines of the branch diff over `crates/`, `Docs/`, the
-  spec and the walkthrough, with merge-base `f8dc22fd`, are identical to the previously approved
-  diff (merge-base `d6e197e2`, HEAD `937d5f66`) once `397` is replaced by `398`. The same holds
-  for the lines this branch adds to `AI/DECISIONS.md` and `AI/VERIFICATION_MATRIX.md`. No code
-  changed in the rebase. PASS.
-- **No stale flake reference**: no "walkthrough 397" referring to the flakes remains. The 398
-  references are in:
-  - the ADR "Ring Supervisor Waits on an Absolute Clock Bound";
-  - the matrix section `ring-camera-status-flakes`;
-  - the spec and the walkthrough file `AI/walkthroughs/398_ring_camera_status_flakes.md`;
-  - `Docs/RING_CRATE.md` and `Docs/CAMERA_V4L_CRATE.md`;
-  - the comments in `mock.rs`, `supervisor.rs` and both test files.
-
-  PASS.
-- **Intruder references intact**: the remaining 397 references belong to #804:
-  - the intruder Part 2b amendment at `AI/DECISIONS.md:211`;
-  - matrix rows ITA31 and ITA33;
-  - the file `AI/walkthroughs/397_intruder_flash_until_disarm.md`.
-
-  This branch's diff contains no `397` in `AI/DECISIONS.md` or `AI/VERIFICATION_MATRIX.md`, and
-  it does not touch `crates/intruder` or `crates/remote`. PASS.
-- **Walkthrough numbering**: `397_intruder_flash_until_disarm.md` and
-  `398_ring_camera_status_flakes.md` are distinct, sequential files. PASS.
-
 ### Logic & Architecture
 
-- The code is unchanged from the previous review:
-  - an absolute bound on the ringing wait, the idle wait and `sleep_on_clock`;
-  - an `until` already in the past returns `false` at once, and the loop then ends or ticks, so
-    there is no busy loop;
-  - the idle bound uses saturating addition;
-  - an early wake-up never counts as a timeout;
-  - every end reason still goes through `end()`, which restores the sinks.
-
-  PASS.
+- **M1 — completeness of the narrowing.**
+  - I checked every ban list that touches `sw.js`: RAN-S1, RAN-S2, RMC-S38, PTR-S4 and PFR5.
+  - Each now evaluates every token except `indexedDB` against the whole worker, block included.
+  - So `eval(`, `importScripts`, `Function(`, `innerHTML`, `globalThis`, `Reflect.`,
+    `document.cookie`, `cookieStore`, `CacheStorage` and `navigator.storage` are all checked inside
+    the block again.
+  - **PASS.**
+- **m1 — track eviction.** At the bound, `track(endpoint, stored)` removes the first track whose
+  endpoint is not in `stored`, and the oldest track only if every track is stored.
+  - In the receipt path, `stored` is the freshly loaded store.
+  - In the delivery path, it is `state.known`, which `after_load` refreshes.
+  - The new test shows the view keeps `current: false` for an unconfirmed device that is still
+    stored.
+  - **PASS.**
+- **m2 — clock step.** The ADR and `Docs/REMOTE_COMPANION.md` now state the backward-clock
+  limitation and its recovery: the PC clock catching up, or clearing the site data on the phone.
+  It fails closed. **PASS.**
+- **m3 — budgets and their order.**
+  - The route checks, in order: CSRF → enabled → available → global attempt gate → declared
+    length → bounded body read → 128-byte bound → parse → tag verification.
+  - The global attempt gate allows 120 per minute, before any body is read.
+  - The device's budget of 12 valid receipts per minute is charged only after verification, inside
+    the status lock.
+  - With a poisoned lock, the default answer is `503`, never a silent `200`.
+  - Invalid bodies therefore cannot hide a device's genuine receipts.
+  - Only the holder of a valid tag can spend a device's budget, and that tag can only mark that
+    device's message delivered.
+  - Work per minute is bounded: at most 120 HMAC passes over at most four subscriptions, plus 120
+    store reads of at most `MAX_PUSH_STORE_BYTES`.
+  - Const assertions: attempts ≥ budget × `MAX_PUSH_SUBSCRIPTIONS`, and budget ≥ 3.
+  - **PASS.**
+- **Suggestion — oversize `Content-Length`.** `BodyFraming::Length(n)` with `n > 128` gets `413`
+  before the body is read. A chunked body still goes through the generic bounded read and then the
+  128-byte check. **PASS.**
 
 ### PAM Concurrency & Deadlines
 
-- `crates/pam` is untouched. N/A, PASS.
+Not touched. **PASS.**
 
 ### Panic Safety & Fail-Closed
 
-- New locks recover a poisoned lock with `PoisonError::into_inner`. No `unwrap`, `expect` or
-  indexing was added in production code. PASS.
+- The new code has no `unwrap`, `expect` or indexing.
+- In the eviction, `position(..).unwrap_or(0)` is an `Option` default, not a panic, and the
+  removal is guarded by `gone < len`.
+- An error from `next_stamp` means nothing is sent.
 
-### Concurrency (mock camera locking)
-
-- Unchanged from the previous review:
-  - wherever both are held, `transition` is taken before `active_error` or `last_activity`;
-  - `notify_activity` releases `last_activity` before it takes `transition`;
-  - no sleep and no frame generation happens under `transition`.
-
-  PASS.
+**PASS.**
 
 ### Test Integrity & Anti-Weakening
 
-- The new tests are unchanged and discriminating. The ring test catches a relative-wait
-  regression, and the camera test catches the warm-up withdrawal. I did not build in this round,
-  on the coordinator's instruction. The coordinator runs the tests; the previous round ran both
-  crates green on identical code. PASS.
+See §2. No assertion that exists on `main` is weakened. The migrations are minimal. **PASS.**
 
 ### Memory, Bounds & Secrets
 
-- No new allocation, no logging, no secrets. PASS.
+- `receipt_window` adds one field per track, and tracks are bounded at four.
+- The key and the tags have no `Debug`.
+- The receipt handler does not log (pinned by PSQ8).
 
-### Test-only hooks
-
-- `ManualClock` and its hooks are behind `mock-audio`, which is enabled from dev-dependencies
-  only. PASS.
+**PASS.**
 
 ### Supply Chain & Automation
 
-- No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or `.githooks/` change. N/A.
+No new dependency since the last review. **PASS.**
 
 ### English-Only Policy
 
-- All additions, including the renumbering commit, are in English. PASS.
+All added text is in English. **PASS.**
+
+### Tests Run (through the build lock, shared target)
+
+- `soos-invariants -- psq pfr ran_s rmc_s38 ptr_s4 rsh_s8c ia1c spl20`: 25 passed.
+- `soos-remote --test it -- psq rwp_test_notification rwp_live_attempt pfr`: 17 passed.
 
 ## 4. Detailed Findings & Action Items
 
-- **[SUGGESTION]** `crates/camera-v4l/src/mock.rs` (`set_starved`): this one is carried over from
-  the previous review. `set_starved(true)` still runs without the `transition` lock. A publish
-  that the capture thread decided just before the flag was set can make the mock ready again for at
-  most one frame interval, until the next iteration withdraws it. This affects the test double
-  only, and no current test hits it.
+- **[SUGGESTION]** `crates/remote/src/push.rs` (`PushRuntime::receipt`): a device that is over its
+  budget gets `429`. The service worker never retries, so a burst of more than 12 genuine messages
+  within one minute leaves the newest unconfirmed until the next receipt. The scheduler's own
+  intervals make this unreachable in practice. No action required.
 
 ## 5. Final Verdict
-
-No CRITICAL, MAJOR or MINOR finding. The rebase is faithful, and the renumbering is complete
-without touching #804's references.
 
 **VERDICT: APPROVED**

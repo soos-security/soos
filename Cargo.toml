@@ -190,6 +190,9 @@ soos-admission = { path = "crates/admission", version = "0.1.0" }
 # Tokio-free presence state of soos-daemon (configuration, lock tracker, account guard,
 # display gate; GitHub #671); only soos-daemon depends on it
 soos-presence-core = { path = "crates/presence-core", version = "0.1.0" }
+# Pure deliberate-gesture machine of the presence intent signal (GitHub #680); std only, only
+# soos-daemon depends on it
+soos-intent = { path = "crates/intent", version = "0.1.0" }
 # Find-my-PC ring of soos-remote (GitHub #678); a leaf crate, no soos dependency
 soos-ring = { path = "crates/ring", version = "0.1.0" }
 soos-push-protocol = { path = "crates/push-protocol", version = "0.1.0" }

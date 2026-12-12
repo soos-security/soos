@@ -4,7 +4,8 @@
 
 use crate::answers::{Answers, Mode};
 use crate::command::{
-    run_args, valid_rp_id, valid_tailscale_login, SetupOutcome, MAX_HOST_LEN, MAX_LOGIN_LEN,
+    companion_retry_args, enrollment_retry_args, root_phase_retry_args, run_args, valid_rp_id,
+    valid_tailscale_login, RootPhase, SetupOutcome, MAX_HOST_LEN, MAX_LOGIN_LEN,
 };
 use crate::decisions::{questions, Decision};
 use crate::flow::{Choice, Flow, FlowState};
@@ -20,6 +21,24 @@ pub const EXIT_NOTHING_CHANGED: u8 = 1;
 /// offered and a skip that would need a run ends the wizard). `Flow`'s `MAX_ATTEMPTS` bounds
 /// one step; this bounds steps that fail in turn.
 pub const MAX_FAILED_RUNS: u8 = 6;
+
+/// What a retry of the failed step runs (third slice of GitHub #707).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryScope {
+    /// The face enrollment alone (`setup.sh --only-phase enrollment`): offered after exit 3,
+    /// when every other phase finished.
+    Enrollment,
+    /// The phone companion alone (`setup.sh --only-phase companion`, GitHub #707.8): offered
+    /// after exit 5, when every other phase finished.
+    Companion,
+    /// One root flag phase alone (`setup.sh --only-phase access|presence|lock-widget`, GitHub
+    /// #707.8 second PR): offered after exit 1 when that phase failed in the run. Its success is
+    /// followed by the full command, run at once without a new confirmation (owner decision of
+    /// 2026-12-12), because the later phases of that run never ran.
+    RootPhase(RootPhase),
+    /// The full command again; `setup.sh` is idempotent, so finished phases are only checked.
+    FullRun,
+}
 
 /// A key press, independent of the terminal library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,6 +186,9 @@ pub struct Wizard {
     skipped: Vec<Step>,
     last_args: Vec<String>,
     failed_runs: u8,
+    last_failed_marker: Option<Step>,
+    running_scope: Option<RetryScope>,
+    continuation: Option<Vec<String>>,
 }
 
 impl Wizard {
@@ -189,6 +211,9 @@ impl Wizard {
             skipped: Vec::new(),
             last_args: Vec::new(),
             failed_runs: 0,
+            last_failed_marker: None,
+            running_scope: None,
+            continuation: None,
         }
     }
 
@@ -251,6 +276,37 @@ impl Wizard {
             .into_iter()
             .filter(|c| !(capped && *c == Choice::Retry))
             .collect()
+    }
+
+    /// What a retry runs on the result screen (`None` outside it): the enrollment alone when
+    /// the flow waits on the enrollment after exit 3, the phone companion alone when it waits
+    /// on the companion after exit 5 (and the companion is not answered off), a root flag phase
+    /// alone when the flow waits on its step after exit 1 and the run's own first `[FAIL]`
+    /// marker is that step, otherwise the full command.
+    pub fn retry_scope(&self) -> Option<RetryScope> {
+        let FlowState::AwaitingChoice { step, .. } = self.flow.state() else {
+            return None;
+        };
+        if step == Step::Enrollment && self.outcome == Some(SetupOutcome::EnrollmentFailed) {
+            Some(RetryScope::Enrollment)
+        } else if step == Step::Companion
+            && self.outcome == Some(SetupOutcome::CompanionFailed)
+            && self.answers.companion != Some(false)
+        {
+            Some(RetryScope::Companion)
+        } else if let Some(phase) = RootPhase::of_step(step).filter(|_| {
+            self.outcome == Some(SetupOutcome::Failed) && self.last_failed_marker == Some(step)
+        }) {
+            Some(RetryScope::RootPhase(phase))
+        } else {
+            Some(RetryScope::FullRun)
+        }
+    }
+
+    /// The full command queued after a successful root-flag-phase retry, taken once: the binary
+    /// runs it at once, without a new confirmation, then calls [`Wizard::run_finished`].
+    pub fn take_continuation(&mut self) -> Option<Vec<String>> {
+        self.continuation.take()
     }
 
     /// Failed runs so far.
@@ -415,6 +471,7 @@ impl Wizard {
                 Ok(args) => {
                     self.error = None;
                     self.last_args = args.clone();
+                    self.running_scope = Some(RetryScope::FullRun);
                     self.screen = Screen::Running;
                     return Action::Run(args);
                 }
@@ -460,14 +517,34 @@ impl Wizard {
         let FlowState::AwaitingChoice { step, .. } = self.flow.state() else {
             return Action::None;
         };
+        let scope = self.retry_scope();
+        let retry_args = match scope {
+            Some(RetryScope::Enrollment) => match enrollment_retry_args(&self.answers) {
+                Ok(args) => args,
+                Err(_) => return Action::None,
+            },
+            Some(RetryScope::Companion) => match companion_retry_args(&self.answers) {
+                Ok(args) => args,
+                Err(_) => return Action::None,
+            },
+            Some(RetryScope::RootPhase(phase)) => {
+                match root_phase_retry_args(&self.answers, phase) {
+                    Ok(args) => args,
+                    Err(_) => return Action::None,
+                }
+            }
+            Some(RetryScope::FullRun) | None => self.last_args.clone(),
+        };
         if !self.choices().contains(&choice) || self.flow.choose(choice).is_err() {
             return Action::None;
         }
         self.cursor = 0;
         match choice {
+            // The full command stays in `last_args`, so a later full retry or skip starts from it.
             Choice::Retry => {
+                self.running_scope = scope;
                 self.screen = Screen::Running;
-                Action::Run(self.last_args.clone())
+                Action::Run(retry_args)
             }
             Choice::Abort => {
                 self.screen = Screen::Done;
@@ -507,6 +584,7 @@ impl Wizard {
         match run_args(&self.answers, self.skip_packages) {
             Ok(args) if args != self.last_args && self.may_run() => {
                 self.last_args = args.clone();
+                self.running_scope = Some(RetryScope::FullRun);
                 self.screen = Screen::Running;
                 Action::Run(args)
             }
@@ -524,11 +602,28 @@ impl Wizard {
         self.last_code = code;
         let outcome = SetupOutcome::from_exit(code);
         self.outcome = Some(outcome);
+        self.last_failed_marker = run.first_failed();
         self.report.merge(run);
         self.cursor = 0;
         self.error = None;
+        self.continuation = None;
+        let scope = self.running_scope.take();
         if outcome != SetupOutcome::Done {
             self.failed_runs = self.failed_runs.saturating_add(1);
+        }
+        // A root flag phase retried alone succeeded: its step is done, and the full command runs
+        // next, at once (owner decision of 2026-12-12), for the phases that run never reached.
+        if outcome == SetupOutcome::Done
+            && matches!(scope, Some(RetryScope::RootPhase(_)))
+            && self.may_run()
+            && !self.last_args.is_empty()
+            && matches!(self.flow.state(), FlowState::Running(_))
+        {
+            let _ = self.flow.step_succeeded();
+            self.continuation = Some(self.last_args.clone());
+            self.running_scope = Some(RetryScope::FullRun);
+            self.screen = Screen::Running;
+            return;
         }
         if outcome == SetupOutcome::Done {
             self.finish_flow();

@@ -52,7 +52,7 @@ stdout (otherwise exit 2, "the interactive wizard needs a terminal"); `--print-c
 | Question | the decision key, its explanation and, for a yes/no decision, **Keep the current setting** (default: no option emitted, so a re-run never turns a feature back on; first install: the recommended value), On, Off, the recommended value marked. Text decisions (`tailscale_login`, `rp_id`): printable ASCII up to the `setup.sh` bound, empty keeps the current value, an invalid value shows the fixed error and stays. Questions that no longer apply are skipped and their answers cleared (companion options when the companion is off, push when password alerts are off, offline alerts when push is off or not asked, camera view over Funnel when the camera view or Funnel is off). Esc goes back |
 | Review | the exact command (`run_args`); Enter runs it, Esc goes back, `q` quits without changes |
 | Running | the wizard leaves the full screen: setup's output, `sudo` prompt, enrollment guidance and passkey enrollment code appear in the terminal as today, with one `soos-setup: step N of 11, <title>: <status>` line per reported step; at the end the wizard waits for Enter |
-| Result | the failed step (`[!]`), the fixed outcome summary, the attempt (at most 3 per step) and only the choices offered: `r` retry (same command; never after `MAX_FAILED_RUNS` = 6 failed runs in the whole session, so two steps failing in turn cannot loop), `s` skip (optional steps only), `a` abort |
+| Result | the failed step (`[!]`), the fixed outcome summary, the attempt (at most 3 per step) and only the choices offered: `r` retry (after a failed face enrollment, exit 3: the enrollment alone, see section 2.2; otherwise the same command; never after `MAX_FAILED_RUNS` = 6 failed runs in the whole session, so two steps failing in turn cannot loop), `s` skip (optional steps only), `a` abort |
 | Done | the final summary; Enter leaves |
 
 A progress gauge shows the steps done or skipped out of 11, and the step list marks each step: `[ ]`
@@ -82,6 +82,51 @@ so the rollback never writes to a closed pipe. SIGTERM or SIGHUP leave the wizar
 at once outside a run; a flag already set when a run is about to start means the script is never
 started. A guard restores the terminal (raw mode off, main screen, cursor) on every exit path, and a
 panic hook restores it before the panic message is printed.
+
+### 2.2 Retrying a phase alone (third slice; GitHub #707.8)
+
+A failed step is retried without re-running the earlier phases where `setup.sh` can run that phase
+alone: the face enrollment (`setup.sh --only-phase enrollment`) and the phone companion
+(`setup.sh --only-phase companion`, GitHub #707.8), two tails of the run (every other phase
+finished), and the root flag phases (`setup.sh --only-phase access|presence|lock-widget`, GitHub
+#707.8 second PR), which are not tails: the phases after them never ran, so their successful
+retry is followed by the full command, see `Docs/PACKAGING_AND_PROVISIONING.md` §3.0. `setup.sh`
+also runs the lock-screen step alone (`--only-phase lockscreen`), but that step never fails a run,
+so the wizard never offers it. `Wizard::retry_scope` says what a retry runs:
+
+| Failure | `RetryScope` | Retry runs |
+|---|---|---|
+| exit 3 (enrollment failed, every other phase finished), the flow waits on Face enrollment | `Enrollment` | `command::enrollment_retry_args`: `--yes --only-phase enrollment` (plus `--user` when answered, never another option): the daemon check and the enrollment only |
+| exit 5 (phone companion failed and rolled back, every other phase finished), the flow waits on Phone companion, the companion not answered off | `Companion` | `command::companion_retry_args`: `--yes --only-phase companion`, `--user` when answered, then exactly the companion options of `setup_args` (same order and validators, never an option of another phase): the companion alone, as the user, without escalation |
+| exit 1 (a runtime failure rolled back) whose own first `[FAIL]` marker is Socket access, Presence auto-unlock or Lock screen (the root `lock widget` phase), the flow waiting on that step | `RootPhase(Access \| Presence \| LockWidget)` | `command::root_phase_retry_args`: `--yes --only-phase access\|presence\|lock-widget`, `--user` when answered, then `--presence` (presence) or `--lock-widget` (lock widget) when answered, never another option: that root phase alone, one escalation, its own rollback journal. On exit 0 the step is done and the wizard runs the full command (`last_args`) at once, with no second confirmation (owner decision of 2026-12-12): `Wizard::take_continuation` hands it to the binary once |
+| any other failure (a core step, the daemon not ready after the enrollment, exit 70, a refused phase-only run, exit 2 or 4, exit 1 with the companion or another step marked failed, exit 1 without a marker) | `FullRun` | the full command again; `setup.sh` is idempotent, finished phases report "already done" |
+
+The full command stays the base of every later full retry or skip. The result screen of the
+`Enrollment` scope shows fixed camera tips (`ui::CAMERA_TIPS`: arm's length, light in front, face
+uncovered, stay still, local seat) and the choice "Retry enrollment only (the other steps are
+kept)"; the `Companion` scope shows "Retry the phone companion only (the other steps are kept)";
+the `RootPhase` scopes show "Retry socket access only, then the rest of setup", "Retry presence
+auto-unlock only, then the rest of setup" and "Retry the lock-screen widget only, then the rest of
+setup". The full run chained after a root-phase retry is the safer continuation than a chain of
+phase-only runs: the later phases include the push sender and the camera view daemon side, which
+never run alone, and the system phase keeps its same-run build check. The caps do not change: 3
+attempts per step (`Flow`), 6 failed runs in the session (`MAX_FAILED_RUNS`), phase-only runs and
+the chained full run included; a skip after exit 3 or 5 still ends without a run. The binary runs
+the queued full command right after the successful retry (one line says so), with the same signal
+checks before the spawn, no shell, never root, and the terminal restored on every path. The other
+phases cannot run alone (section 6).
+
+**Terminal gone (hang-up).** The wizard reads its keys itself (`input::KeyReader`), never with
+crossterm's event reader: crossterm 0.29 loops forever inside its `poll` when the terminal reads end
+of file or fails, which left a hung-up wizard spinning at full CPU. `KeyReader` reads standard input
+on a helper thread, one read per request (no read is pending while the setup script owns the
+terminal, so the script gets every key), and reports end of file, a read error or 64 interrupted
+reads in a row (`MAX_INTERRUPTED_READS`) once as `Poll::Closed`; `input::parse_keys` maps the
+raw-mode bytes (arrows, Shift-Tab, Tab, Enter, Esc, Backspace, Ctrl-C/Ctrl-D, printable ASCII). A
+closed input, a failed draw, end of file while waiting for Enter after a run, or SIGHUP (checked at
+least every 200 ms, also while idle on a question) ends the wizard with `EXIT_HANGUP` (129, as
+`setup.sh` on HUP), restoring the terminal as far as it can; the ratatui terminal is then not
+dropped, because its `Drop` would panic writing to the dead standard error.
 
 **Exit code.** 1 when the wizard ends before any run (nothing changed); 0 when every step finished
 or was skipped; otherwise setup's last exit code (1 when there was none).
@@ -126,15 +171,19 @@ The answers file holds no secret: there is no key for a password, a key or a cod
 | `steps::Step` (11) | `setup.sh` phase order with `title`, `explanation`, `skippable` (packages, presence, lock screen, enrollment, companion, PAM status) |
 | `flow::Flow`, `FlowState`, `Choice`, `MAX_ATTEMPTS` (3) | a failed step waits for retry (bounded), skip (optional steps only) or abort; unavailable choices are refused; skipped steps are recorded |
 | `command::run_args` | `setup_args` plus `--skip-packages` right after `--yes` when the packages step was skipped |
+| `command::enrollment_retry_args`, `ONLY_PHASE_ENROLLMENT` | the enrollment-only retry: `--yes --only-phase enrollment` plus a validated `--user` (section 2.2) |
+| `command::companion_retry_args`, `ONLY_PHASE_COMPANION` | the companion-only retry: `--yes --only-phase companion`, a validated `--user`, then the companion options of `setup_args` (shared code); `companion = false` is `WizardError::CompanionOff` (section 2.2) |
+| `command::RootPhase`, `root_phase_retry_args` | the root flag phases (`only_phase`, `step`, `of_step`) and their retry: `--yes --only-phase <phase>`, a validated `--user`, then that phase's own option when answered (section 2.2) |
 | `progress::parse_marker`, `RunReport`, `StepStatus`, `Verdict`, `LineSplitter`, `relay`, `failure_step`, `MAX_LINE_BYTES` | the progress of one run (section 2.1) |
-| `wizard::Wizard`, `Key`, `Action`, `Screen`, `applies`, `is_text`, `EXIT_NOTHING_CHANGED`, `MAX_FAILED_RUNS` | the key-driven state machine of the full screen; `Action::Run` asks the binary for one run, `run_finished` records it |
-| `ui::render`, `step_mark` | draws the wizard into a ratatui frame |
+| `wizard::Wizard`, `Key`, `Action`, `Screen`, `RetryScope`, `applies`, `is_text`, `EXIT_NOTHING_CHANGED`, `MAX_FAILED_RUNS` | the key-driven state machine of the full screen; `Action::Run` asks the binary for one run, `run_finished` records it, `take_continuation` hands over the full command queued after a successful root-phase retry |
+| `ui::render`, `step_mark`, `CAMERA_TIPS` | draws the wizard into a ratatui frame; the fixed camera tips of a failed enrollment |
+| `input::KeyReader`, `Poll`, `parse_keys`, `EXIT_HANGUP`, `MAX_INTERRUPTED_READS`, `READ_CHUNK` | the wizard's key input: one read per request on a helper thread, a closed or failing terminal reported once (section 2.1) |
 | `platform::platform_from_os_release`, `effective_uid_from_status`, `NIXOS_HINT` | NixOS detection and the effective uid |
 | `WizardError` | fixed English errors that never echo user content |
 
 ## 5. Tests
 
-`crates/setup-tui/tests/it/` (one test binary, STW1–STW11 and STW13–STW17; the full screen is
+`crates/setup-tui/tests/it/` (one test binary, STW1–STW11 and STW13–STW25; the full screen is
 checked on ratatui's `TestBackend`, never on a real terminal) and
 `tests/invariants/src/setup_tui_crate_contract.rs` (STW12, including the drift guard: every option the
 crate emits is a `case` label of `scripts/setup.sh`, never an internal `--system-phase` option). The
@@ -142,8 +191,13 @@ binary tests drive a stub script written by the test: no real `setup.sh`, `sudo`
 
 ## 6. Not in this slice (GitHub #707)
 
-- Per-step execution of the `setup.sh` phases (one `setup.sh` run executes them all today), with
-  the enrollment retried inside its step and the camera guidance inside the full screen.
+- Per-step execution of the other `setup.sh` phases. The enrollment, the phone companion, the
+  lock-screen step and the root flag phases run alone (`--only-phase
+  enrollment|companion|lockscreen|access|presence|lock-widget`); packages, toolchain, build,
+  system, the push sender and the camera view daemon side do not, for the reasons of ADR
+  2026-12-12 "Setup Phase Model: Explicit Phase Inputs and an Enumerated `--only-phase`
+  Allow-List" and ADR 2026-12-12 "Setup Root Flag Phases Retried Alone With a Phase-Scoped
+  Journal". The camera preview inside the full screen is also not done.
 - PAM service selection with a rollback (setup never activates PAM today).
 - The companion passkey wait, the Tailscale Funnel version gate and `tailscale funnel status`.
 - The final live verification (daemon, test PAM authentication on a non-critical service,

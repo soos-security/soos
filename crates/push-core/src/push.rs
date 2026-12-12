@@ -21,7 +21,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use base64ct::{Base64UrlUnpadded, Encoding};
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Deserializer, Serialize};
+use sha2::Sha256;
 use soos_companion_state::{
     check_parent_dir, read_owned_file_with_capacity, try_lock_file, write_atomic, BoxFuture,
     StateFileError, StoreLock,
@@ -35,12 +37,13 @@ use soos_web_crypto::webpush::{
     encode_subscription_keys, parse_subscription_keys, UaKeys, VapidKey, WebPushError,
 };
 use soos_web_crypto::{RandomSource, MAX_PUSH_PLAINTEXT_BYTES};
+use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 use crate::offline::{duration_label, OfflineNotice, OfflineReason};
 use crate::{
-    MAX_PUSH_STORE_BYTES, MAX_PUSH_SUBSCRIPTIONS, PUSH_COALESCE_MS, PUSH_MAX_PER_HOUR,
-    PUSH_MIN_INTERVAL_MS,
+    MAX_PUSH_SEQUENCE, MAX_PUSH_STORE_BYTES, MAX_PUSH_SUBSCRIPTIONS, PUSH_COALESCE_MS,
+    PUSH_MAX_PER_HOUR, PUSH_MIN_INTERVAL_MS, PUSH_RECEIPT_TAG_BYTES, PUSH_RECEIPT_TAG_CHARS,
 };
 
 /// The rolling window of `PUSH_MAX_PER_HOUR`.
@@ -58,6 +61,127 @@ const TAG_ALERTS: &str = "soos-alerts";
 const TAG_ONLINE: &str = "soos-online";
 const TAG_ACTIVITY: &str = "soos-activity";
 const TAG_TEST: &str = "soos-test";
+
+// ---------------------------------------------------------------------------------------
+// Sequence numbers and delivery receipts (GitHub #568 follow-ups)
+// ---------------------------------------------------------------------------------------
+
+// Message sequence numbers and delivery receipts of the Web Push notifications (GitHub #568,
+// ADR 2026-12-12 "Web Push Sequence Numbers and Authenticated Delivery Receipts", architect
+// spec `AI/architect_spec_push_sequence_receipt.md`).
+//
+// Every message sent to a subscription carries, inside the encrypted payload, a sequence
+// number `s` and a receipt tag `r`:
+//
+// - `s` is strictly increasing per subscription and never below the send time in Unix
+//   milliseconds ([`next_sequence`]), so a new subscription, a renewed one and a store
+//   re-created by `push reset` all start above any number the phone's worker remembers. It
+//   never exceeds [`MAX_PUSH_SEQUENCE`] (JavaScript's `Number.MAX_SAFE_INTEGER`), so the worker
+//   compares it exactly.
+// - `r` is HMAC-SHA-256 of a per-store receipt key over the endpoint and `s`, truncated to
+//   [`PUSH_RECEIPT_TAG_BYTES`] and rendered as base64url ([`receipt_tag`]). It proves that the
+//   phone decrypted that one message, and nothing else: it marks that message delivered and
+//   opens no other route (no session, no unlock, no lock, no camera, no status).
+//
+// Nothing here logs; the key and the tags have no `Debug`.
+
+/// Domain separation of the receipt MAC input.
+const RECEIPT_DOMAIN: &[u8] = b"soos web push receipt v1";
+
+/// The per-store receipt key (32 random bytes, kept in the `0600` push store). No `Debug`.
+#[derive(Clone)]
+pub struct ReceiptKey(Zeroizing<[u8; 32]>);
+
+impl ReceiptKey {
+    /// A fresh key from `random`; `None` when the random source fails.
+    #[must_use]
+    pub fn generate(random: &RandomSource) -> Option<Self> {
+        let mut bytes = Zeroizing::new([0u8; 32]);
+        random(bytes.as_mut_slice()).ok()?;
+        Some(Self(bytes))
+    }
+
+    /// The key of its stored base64url text; `None` unless exactly 32 bytes in canonical
+    /// unpadded base64url.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let raw = Zeroizing::new(Base64UrlUnpadded::decode_vec(text).ok()?);
+        let bytes: [u8; 32] = raw.as_slice().try_into().ok()?;
+        let key = Self(Zeroizing::new(bytes));
+        // Canonical form only: the text must be what the store writes back.
+        (key.encode().as_str() == text).then_some(key)
+    }
+
+    /// The stored base64url text of the key.
+    #[must_use]
+    pub fn encode(&self) -> Zeroizing<String> {
+        Zeroizing::new(Base64UrlUnpadded::encode_string(self.0.as_slice()))
+    }
+
+    fn mac(&self, endpoint: &PushEndpoint, seq: u64) -> [u8; PUSH_RECEIPT_TAG_BYTES] {
+        let mut out = [0u8; PUSH_RECEIPT_TAG_BYTES];
+        // HMAC accepts a key of any length: this never fails.
+        if let Ok(mut mac) = <Hmac<Sha256> as Mac>::new_from_slice(self.0.as_slice()) {
+            mac.update(RECEIPT_DOMAIN);
+            mac.update(&[0]);
+            mac.update(endpoint.as_str().as_bytes());
+            mac.update(&[0]);
+            mac.update(&seq.to_be_bytes());
+            let full = mac.finalize().into_bytes();
+            for (slot, byte) in out.iter_mut().zip(full.iter()) {
+                *slot = *byte;
+            }
+        }
+        out
+    }
+}
+
+/// The sequence number and receipt tag of one message to one subscription. No `Debug`: the
+/// tag is the receipt capability of that message.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PushStamp {
+    /// The message's sequence number (`notification.data.s`).
+    pub seq: u64,
+    /// The receipt tag (`notification.data.r`), [`PUSH_RECEIPT_TAG_CHARS`] base64url
+    /// characters.
+    pub receipt: String,
+}
+
+/// The receipt tag of message `seq` to `endpoint` under `key`.
+#[must_use]
+pub fn receipt_tag(key: &ReceiptKey, endpoint: &PushEndpoint, seq: u64) -> String {
+    Base64UrlUnpadded::encode_string(&key.mac(endpoint, seq))
+}
+
+/// Whether `tag` is the receipt tag of message `seq` to `endpoint` (constant-time comparison;
+/// a tag of any other length or alphabet is refused before the comparison).
+#[must_use]
+pub fn receipt_matches(key: &ReceiptKey, endpoint: &PushEndpoint, seq: u64, tag: &str) -> bool {
+    if tag.len() != PUSH_RECEIPT_TAG_CHARS {
+        return false;
+    }
+    let Ok(presented) = Base64UrlUnpadded::decode_vec(tag) else {
+        return false;
+    };
+    if presented.len() != PUSH_RECEIPT_TAG_BYTES {
+        return false;
+    }
+    bool::from(
+        key.mac(endpoint, seq)
+            .as_slice()
+            .ct_eq(presented.as_slice()),
+    )
+}
+
+/// The sequence number after `previous` for a message sent at `now_unix_ms`: the greater of
+/// `previous + 1` and `now_unix_ms` (capped at [`MAX_PUSH_SEQUENCE`]); `None` when it would
+/// exceed [`MAX_PUSH_SEQUENCE`] (the subscription can no longer be stamped: fail closed).
+#[must_use]
+pub fn next_sequence(previous: u64, now_unix_ms: u64) -> Option<u64> {
+    let after = previous.checked_add(1)?;
+    let next = after.max(now_unix_ms.min(MAX_PUSH_SEQUENCE));
+    (next <= MAX_PUSH_SEQUENCE).then_some(next)
+}
 
 // ---------------------------------------------------------------------------------------
 // Store (spec §5.1)
@@ -89,6 +213,39 @@ pub struct PushStoreFile {
     pub key: VapidKey,
     /// At most `MAX_PUSH_SUBSCRIPTIONS` subscriptions, in insertion order.
     pub subscriptions: Vec<PushSubscription>,
+    /// The delivery receipt key (GitHub #568); created by the first stamped message.
+    receipt_key: Option<ReceiptKey>,
+    /// The last sequence number of each subscription that has one (GitHub #568); an entry
+    /// whose endpoint is no longer stored is never written back.
+    sequences: Vec<(PushEndpoint, u64)>,
+}
+
+impl PushStoreFile {
+    /// The last sequence number sent to `endpoint` (0 before the first stamped message).
+    #[must_use]
+    pub fn sequence(&self, endpoint: &PushEndpoint) -> u64 {
+        self.sequences
+            .iter()
+            .find(|(e, _)| e == endpoint)
+            .map_or(0, |(_, seq)| *seq)
+    }
+
+    /// The subscription whose message `seq` carries the receipt tag `tag` (GitHub #568):
+    /// `seq` must be a number this store issued to it (`1..=sequence`) and `tag` its receipt
+    /// tag under the store's receipt key. Every subscription is checked (no early exit);
+    /// `None` without a receipt key or a match. The only use of a receipt tag.
+    #[must_use]
+    pub fn verify_receipt(&self, seq: u64, tag: &str) -> Option<PushEndpoint> {
+        let key = self.receipt_key.as_ref()?;
+        let mut found = None;
+        for sub in &self.subscriptions {
+            let issued = seq != 0 && seq <= self.sequence(&sub.endpoint);
+            if receipt_matches(key, &sub.endpoint, seq, tag) && issued && found.is_none() {
+                found = Some(sub.endpoint.clone());
+            }
+        }
+        found
+    }
 }
 
 /// Store failure. Fixed texts.
@@ -115,6 +272,9 @@ pub enum PushStoreError {
     /// The store file does not exist (only service start and `push reset` create it).
     #[error("push store missing")]
     Missing,
+    /// The subscription's sequence number reached `MAX_PUSH_SEQUENCE` (GitHub #568).
+    #[error("push sequence exhausted")]
+    Exhausted,
 }
 
 /// Result of [`PushStore::upsert`].
@@ -154,6 +314,9 @@ struct StoreIn {
     version: u32,
     vapid_private_key: SecretText,
     subscriptions: Vec<SubscriptionIn>,
+    /// Absent in a store written before GitHub #568.
+    #[serde(default)]
+    receipt_key: Option<SecretText>,
 }
 
 #[derive(Deserialize)]
@@ -163,6 +326,9 @@ struct SubscriptionIn {
     p256dh: String,
     auth: SecretText,
     created_unix_s: u64,
+    /// The last sequence number (GitHub #568); absent (0) before the first stamped message.
+    #[serde(default)]
+    seq: u64,
 }
 
 #[derive(Serialize)]
@@ -170,6 +336,8 @@ struct StoreOut<'a> {
     version: u32,
     vapid_private_key: &'a str,
     subscriptions: Vec<SubscriptionOut<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receipt_key: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -178,6 +346,16 @@ struct SubscriptionOut<'a> {
     p256dh: &'a str,
     auth: &'a str,
     created_unix_s: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    seq: u64,
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes the field by reference"
+)]
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 /// The `keys` member of a subscribe body. No `Debug`.
@@ -231,8 +409,16 @@ fn parse_store(bytes: &[u8]) -> Result<PushStoreFile, PushStoreError> {
             .map_err(|_| PushStoreError::Malformed)?,
     );
     let key = VapidKey::from_bytes(&scalar).map_err(|_| PushStoreError::Malformed)?;
+    let receipt_key = match &parsed.receipt_key {
+        None => None,
+        Some(text) => Some(ReceiptKey::parse(&text.0).ok_or(PushStoreError::Malformed)?),
+    };
     let mut subscriptions: Vec<PushSubscription> = Vec::with_capacity(parsed.subscriptions.len());
+    let mut sequences = Vec::new();
     for entry in &parsed.subscriptions {
+        if entry.seq > MAX_PUSH_SEQUENCE {
+            return Err(PushStoreError::Malformed);
+        }
         let endpoint =
             PushEndpoint::parse(&entry.endpoint).map_err(|_| PushStoreError::Malformed)?;
         if subscriptions.iter().any(|s| s.endpoint == endpoint) {
@@ -240,13 +426,21 @@ fn parse_store(bytes: &[u8]) -> Result<PushStoreFile, PushStoreError> {
         }
         let keys = parse_subscription_keys(&entry.p256dh, &entry.auth.0)
             .map_err(|_| PushStoreError::Malformed)?;
+        if entry.seq != 0 {
+            sequences.push((endpoint.clone(), entry.seq));
+        }
         subscriptions.push(PushSubscription {
             endpoint,
             keys,
             created_unix_s: entry.created_unix_s,
         });
     }
-    Ok(PushStoreFile { key, subscriptions })
+    Ok(PushStoreFile {
+        key,
+        subscriptions,
+        receipt_key,
+        sequences,
+    })
 }
 
 fn serialize_store(file: &PushStoreFile) -> Result<Zeroizing<Vec<u8>>, PushStoreError> {
@@ -256,9 +450,11 @@ fn serialize_store(file: &PushStoreFile) -> Result<Zeroizing<Vec<u8>>, PushStore
         .iter()
         .map(|s| encode_subscription_keys(&s.keys))
         .collect();
+    let receipt = file.receipt_key.as_ref().map(ReceiptKey::encode);
     let out = StoreOut {
         version: STORE_VERSION,
         vapid_private_key: &private,
+        receipt_key: receipt.as_ref().map(|text| text.as_str()),
         subscriptions: file
             .subscriptions
             .iter()
@@ -268,6 +464,7 @@ fn serialize_store(file: &PushStoreFile) -> Result<Zeroizing<Vec<u8>>, PushStore
                 p256dh,
                 auth,
                 created_unix_s: s.created_unix_s,
+                seq: file.sequence(&s.endpoint),
             })
             .collect(),
     };
@@ -369,6 +566,8 @@ impl PushStore {
         let file = PushStoreFile {
             key,
             subscriptions: Vec::new(),
+            receipt_key: None,
+            sequences: Vec::new(),
         };
         self.write(&file, random)?;
         Ok(file)
@@ -530,6 +729,44 @@ impl PushStore {
         )
     }
 
+    /// Draws the next sequence number of `endpoint` and its receipt tag in one locked update
+    /// (GitHub #568): the number is written to the store before the message is built, so no
+    /// number is ever sent twice, even across a restart. A store without a receipt key gets
+    /// one in the same write. `Ok(None)` when `endpoint` is no longer stored (nothing
+    /// written).
+    ///
+    /// # Errors
+    /// [`PushStoreError::Exhausted`] at [`MAX_PUSH_SEQUENCE`], [`PushStoreError::Random`] when
+    /// the receipt key cannot be drawn (nothing written), [`PushStoreError::Missing`], and the
+    /// load/lock/write errors.
+    pub fn next_stamp(
+        &self,
+        endpoint: &PushEndpoint,
+        now_unix_ms: u64,
+        random: &RandomSource,
+    ) -> Result<Option<PushStamp>, PushStoreError> {
+        self.update(
+            random,
+            |file| {
+                if !file.subscriptions.iter().any(|s| s.endpoint == *endpoint) {
+                    return Ok(None);
+                }
+                let seq = next_sequence(file.sequence(endpoint), now_unix_ms)
+                    .ok_or(PushStoreError::Exhausted)?;
+                let key = match file.receipt_key.clone() {
+                    Some(key) => key,
+                    None => ReceiptKey::generate(random).ok_or(PushStoreError::Random)?,
+                };
+                let receipt = receipt_tag(&key, endpoint, seq);
+                file.receipt_key = Some(key);
+                file.sequences.retain(|(e, _)| e != endpoint);
+                file.sequences.push((endpoint.clone(), seq));
+                Ok(Some(Some(PushStamp { seq, receipt })))
+            },
+            None,
+        )
+    }
+
     /// The path must be absent or a regular file owned by the uid (never followed).
     fn check_resettable(&self) -> Result<(), PushStoreError> {
         match fs::symlink_metadata(&self.path) {
@@ -554,6 +791,8 @@ impl PushStore {
         let file = PushStoreFile {
             key,
             subscriptions: Vec::new(),
+            receipt_key: None,
+            sequences: Vec::new(),
         };
         self.write(&file, random)?;
         Ok(file)
@@ -847,15 +1086,35 @@ struct NotificationText<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     timestamp: Option<u64>,
     /// The same event time as `{"t": ms}`, the only time the worker checks (GitHub #568):
-    /// `notification.data` survives every declarative parser, WebKit's included.
+    /// `notification.data` survives every declarative parser, WebKit's included. A stamped
+    /// message adds its sequence number `s` and receipt tag `r` (GitHub #568 follow-ups).
     #[serde(skip_serializing_if = "Option::is_none")]
-    data: Option<EventTime>,
+    data: Option<NotificationData>,
 }
 
-/// `notification.data` of a timed kind.
+/// `notification.data`: the event time of a timed kind, then the sequence number and the
+/// receipt tag of a stamped message; `None` when it would be empty.
 #[derive(Serialize)]
-struct EventTime {
-    t: u64,
+struct NotificationData {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    t: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    s: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    r: Option<String>,
+}
+
+impl NotificationData {
+    fn of(event_unix_ms: Option<u64>, stamp: Option<&PushStamp>) -> Option<Self> {
+        if event_unix_ms.is_none() && stamp.is_none() {
+            return None;
+        }
+        Some(Self {
+            t: event_unix_ms,
+            s: stamp.map(|stamp| stamp.seq),
+            r: stamp.map(|stamp| stamp.receipt.clone()),
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -961,6 +1220,29 @@ pub fn alert_payload(
     previews: PushPreviews,
     rp_id: &str,
 ) -> Result<Vec<u8>, WebPushError> {
+    render_alert(summary, previews, rp_id, None)
+}
+
+/// [`alert_payload`] stamped with the message's sequence number and receipt tag
+/// (`notification.data.s` and `.r`, GitHub #568): the form the companion sends.
+///
+/// # Errors
+/// [`WebPushError::Encode`], [`WebPushError::PlaintextTooLarge`].
+pub fn alert_payload_stamped(
+    summary: &PushSummary,
+    previews: PushPreviews,
+    rp_id: &str,
+    stamp: &PushStamp,
+) -> Result<Vec<u8>, WebPushError> {
+    render_alert(summary, previews, rp_id, Some(stamp))
+}
+
+fn render_alert(
+    summary: &PushSummary,
+    previews: PushPreviews,
+    rp_id: &str,
+    stamp: Option<&PushStamp>,
+) -> Result<Vec<u8>, WebPushError> {
     let (title, body, source, account) = match previews {
         PushPreviews::Generic => (
             "Security alert on your PC",
@@ -1008,9 +1290,7 @@ pub fn alert_payload(
             lang: "en",
             tag: TAG_ALERTS,
             timestamp: Some(summary.last_unix_ms),
-            data: Some(EventTime {
-                t: summary.last_unix_ms,
-            }),
+            data: NotificationData::of(Some(summary.last_unix_ms), stamp),
         },
         soos: PayloadSoos {
             v: PAYLOAD_VERSION,
@@ -1029,6 +1309,18 @@ pub fn alert_payload(
 /// # Errors
 /// [`WebPushError::Encode`], [`WebPushError::PlaintextTooLarge`].
 pub fn test_payload(rp_id: &str) -> Result<Vec<u8>, WebPushError> {
+    render_test(rp_id, None)
+}
+
+/// [`test_payload`] stamped with the message's sequence number and receipt tag (GitHub #568).
+///
+/// # Errors
+/// [`WebPushError::Encode`], [`WebPushError::PlaintextTooLarge`].
+pub fn test_payload_stamped(rp_id: &str, stamp: &PushStamp) -> Result<Vec<u8>, WebPushError> {
+    render_test(rp_id, Some(stamp))
+}
+
+fn render_test(rp_id: &str, stamp: Option<&PushStamp>) -> Result<Vec<u8>, WebPushError> {
     render(&Payload {
         web_push: DECLARATIVE_WEB_PUSH,
         mutable: true,
@@ -1039,7 +1331,7 @@ pub fn test_payload(rp_id: &str) -> Result<Vec<u8>, WebPushError> {
             lang: "en",
             tag: TAG_TEST,
             timestamp: None,
-            data: None,
+            data: NotificationData::of(None, stamp),
         },
         soos: PayloadSoos {
             v: PAYLOAD_VERSION,
@@ -1090,6 +1382,29 @@ pub fn back_online_payload(
     previews: PushPreviews,
     rp_id: &str,
 ) -> Result<Vec<u8>, WebPushError> {
+    render_back_online(notice, previews, rp_id, None)
+}
+
+/// [`back_online_payload`] stamped with the message's sequence number and receipt tag
+/// (GitHub #568).
+///
+/// # Errors
+/// [`WebPushError::Encode`], [`WebPushError::PlaintextTooLarge`].
+pub fn back_online_payload_stamped(
+    notice: &OfflineNotice,
+    previews: PushPreviews,
+    rp_id: &str,
+    stamp: &PushStamp,
+) -> Result<Vec<u8>, WebPushError> {
+    render_back_online(notice, previews, rp_id, Some(stamp))
+}
+
+fn render_back_online(
+    notice: &OfflineNotice,
+    previews: PushPreviews,
+    rp_id: &str,
+    stamp: Option<&PushStamp>,
+) -> Result<Vec<u8>, WebPushError> {
     let (title, body, reason) = match previews {
         PushPreviews::Generic => (
             "Update from your PC",
@@ -1121,9 +1436,7 @@ pub fn back_online_payload(
             lang: "en",
             tag: TAG_ONLINE,
             timestamp: Some(notice.last_end_unix_ms),
-            data: Some(EventTime {
-                t: notice.last_end_unix_ms,
-            }),
+            data: NotificationData::of(Some(notice.last_end_unix_ms), stamp),
         },
         soos: PayloadOffline {
             v: PAYLOAD_VERSION,
@@ -1304,6 +1617,31 @@ pub fn activity_payload_with(
     previews: PushPreviews,
     rp_id: &str,
 ) -> Result<Vec<u8>, WebPushError> {
+    render_activity(notice, alarm, previews, rp_id, None)
+}
+
+/// [`activity_payload_with`] stamped with the message's sequence number and receipt tag
+/// (GitHub #568).
+///
+/// # Errors
+/// [`WebPushError::Encode`], [`WebPushError::PlaintextTooLarge`].
+pub fn activity_payload_stamped(
+    notice: &ActivityNotice,
+    alarm: &AlarmNotice,
+    previews: PushPreviews,
+    rp_id: &str,
+    stamp: &PushStamp,
+) -> Result<Vec<u8>, WebPushError> {
+    render_activity(notice, alarm, previews, rp_id, Some(stamp))
+}
+
+fn render_activity(
+    notice: &ActivityNotice,
+    alarm: &AlarmNotice,
+    previews: PushPreviews,
+    rp_id: &str,
+    stamp: Option<&PushStamp>,
+) -> Result<Vec<u8>, WebPushError> {
     let (title, body) = match previews {
         PushPreviews::Generic => ("Update from your PC", "Open soos for details".to_string()),
         PushPreviews::Detailed => {
@@ -1323,7 +1661,7 @@ pub fn activity_payload_with(
             lang: "en",
             tag: TAG_ACTIVITY,
             timestamp: None,
-            data: None,
+            data: NotificationData::of(None, stamp),
         },
         soos: PayloadActivity {
             v: PAYLOAD_VERSION,
@@ -1510,6 +1848,20 @@ pub struct PushView {
     pub last_delivery: Option<LastDelivery>,
     /// Sender reachability.
     pub sender: SenderState,
+    /// The phones' delivery receipts since the companion started (GitHub #568); absent until
+    /// the first valid receipt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<PushReceiptView>,
+}
+
+/// `receipt` of `GET /api/push` (GitHub #568): what the phones confirmed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PushReceiptView {
+    /// When the newest valid receipt reached the PC (Unix ms, the PC clock).
+    pub unix_ms: u64,
+    /// Whether every device the push service accepted a message for has confirmed its newest
+    /// such message.
+    pub current: bool,
 }
 
 impl PushView {
@@ -1528,6 +1880,7 @@ impl PushView {
             devices: Vec::new(),
             last_delivery,
             sender,
+            receipt: None,
         }
     }
 
@@ -1542,6 +1895,7 @@ impl PushView {
             devices: Vec::new(),
             last_delivery: None,
             sender: SenderState::Unknown,
+            receipt: None,
         }
     }
 }

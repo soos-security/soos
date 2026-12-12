@@ -571,6 +571,9 @@ pub struct CountingExtractor {
     pub inner: MockEmbeddingExtractor,
     pub calls: Arc<AtomicUsize>,
     pub hook: Arc<Mutex<Option<Hook>>>,
+    /// When set, every embedding is the one of another identity (GitHub #680: an identity
+    /// change in the middle of the intent burst).
+    pub other_identity: Arc<AtomicBool>,
 }
 
 impl EmbeddingExtractor for CountingExtractor {
@@ -583,6 +586,14 @@ impl EmbeddingExtractor for CountingExtractor {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if let Some(hook) = self.hook.lock().unwrap().as_ref() {
             hook();
+        }
+        if self.other_identity.load(Ordering::SeqCst) {
+            // A phase shift of pi: cosine similarity about -1 with the enrolled identity.
+            return MockEmbeddingExtractor::with_seed(
+                EMBEDDING_DIMENSION,
+                1.0 + std::f32::consts::PI,
+            )
+            .extract_embedding(aligned_crop_rgb, width, height);
         }
         self.inner
             .extract_embedding(aligned_crop_rgb, width, height)
@@ -633,6 +644,8 @@ pub struct PipelineParts {
     pub pad: Arc<MockPadDetector>,
     pub inferences: Arc<AtomicUsize>,
     pub extractor_hook: Arc<Mutex<Option<Hook>>>,
+    /// Switches the extractor to another identity (see [`CountingExtractor::other_identity`]).
+    pub other_identity: Arc<AtomicBool>,
     pub store: Arc<BiometricStore>,
     pub frame_embedding: Vec<f32>,
     pub clock: fn() -> Result<u64, DaemonError>,
@@ -781,6 +794,7 @@ pub async fn build_pipeline(options: PipelineOptions) -> PipelineParts {
 
     let inferences = Arc::new(AtomicUsize::new(0));
     let extractor_hook: Arc<Mutex<Option<Hook>>> = Arc::new(Mutex::new(None));
+    let other_identity = Arc::new(AtomicBool::new(false));
     let detector = Arc::new(MockFaceDetector::new_centered_face(640, 480, 0.95));
     let pad = Arc::new(MockPadDetector::new_live());
     let vision = Arc::new(VisionPipeline::new(
@@ -790,6 +804,7 @@ pub async fn build_pipeline(options: PipelineOptions) -> PipelineParts {
             inner: MockEmbeddingExtractor::new(EMBEDDING_DIMENSION),
             calls: Arc::clone(&inferences),
             hook: Arc::clone(&extractor_hook),
+            other_identity: Arc::clone(&other_identity),
         }),
         VisionPipelineConfig {
             min_face_confidence: 0.70,
@@ -849,6 +864,7 @@ pub async fn build_pipeline(options: PipelineOptions) -> PipelineParts {
         pad,
         inferences,
         extractor_hook,
+        other_identity,
         store,
         frame_embedding,
         clock: options.clock,

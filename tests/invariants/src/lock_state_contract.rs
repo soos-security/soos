@@ -4,8 +4,9 @@
 //! - `LockStateResponse` carries exactly `version`, `state`, `sequence` and the device-wide
 //!   `remote_view` flag (GitHub #763): no score, reason class, frame, embedding, template,
 //!   session id or timestamp field;
-//! - `LockWidgetState` has exactly the three owner-approved values (no success value) and
-//!   `Docs/IPC_PROTOCOL.md` lists their wire indices;
+//! - `LockWidgetState` has exactly the owner-approved values (no success value): the three of
+//!   2026-10-13 plus the presence intent prompt `AwaitingIntent` of GitHub #680 (owner decisions
+//!   of 2026-12-12 on #680), and `Docs/IPC_PROTOCOL.md` lists their wire indices;
 //! - the daemon snapshot module stores nothing biometric, forbids `unsafe`, has no
 //!   `unwrap`/`expect` and logs nothing;
 //! - `soos-daemon` shares one board between the dispatcher and the presence worker;
@@ -134,8 +135,10 @@ fn test_lks_widget_state_has_exactly_the_owner_approved_values() {
             ("Idle".to_string(), 0),
             ("Scanning".to_string(), 1),
             ("NotRecognized".to_string(), 2),
+            ("AwaitingIntent".to_string(), 3),
         ],
-        "owner decision 2026-10-13 (#352 Q2): Scanning / Idle / Not recognized only"
+        "owner decision 2026-10-13 (#352 Q2): Scanning / Idle / Not recognized, plus the \
+         presence intent prompt of GitHub #680 (owner decisions 2026-12-12); never a success value"
     );
     let variants = enum_variants(&types, "RequestKind");
     assert!(

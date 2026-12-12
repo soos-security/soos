@@ -4,7 +4,7 @@
 //!
 //! The crate holds the pure deliberate-gesture state machine of the presence intent signal: `std`
 //! only, no I/O, no clock, no logging, no model, `#![forbid(unsafe_code)]`. Its only allowed
-//! consumer is the daemon (the later presence-worker slice); it is registered in the workspace,
+//! consumer is the daemon (its presence worker runs the burst); it is registered in the workspace,
 //! the docs index, both workspace trees and the project facts.
 
 #![allow(
@@ -248,4 +248,147 @@ fn test_dbi15_adr_records_the_decisions() {
     ] {
         assert!(adr.contains(needle), "the ADR must record `{needle}`");
     }
+}
+
+/// DBI23: the eye-state model is pending and never faked: `models/manifest.toml` has no model
+/// section for it (so no placeholder digest), only the pending comment; the daemon passes no
+/// backend and warns when the gesture is configured without one.
+#[test]
+fn test_dbi23_eye_state_model_is_pending_never_faked() {
+    let manifest = read("models/manifest.toml");
+    for line in manifest.lines().map(str::trim) {
+        if line.starts_with("[models.") {
+            let lower = line.to_ascii_lowercase();
+            assert!(
+                !lower.contains("eye") && !lower.contains("blink"),
+                "an eye-state model entry lands only with a verified model: {line}"
+            );
+        }
+    }
+    assert!(
+        manifest.contains("Pending: eye-state model of the presence intent gesture (GitHub #680"),
+        "models/manifest.toml records the pending eye-state model"
+    );
+    assert!(manifest.contains("a placeholder digest is never written here"));
+    let main = read("crates/daemon/src/main.rs");
+    assert!(
+        main.contains(".with_intent(config.presence_intent.gesture(), None)"),
+        "soos-daemon passes no eye-state backend until the model ships"
+    );
+    assert!(
+        main.contains("presence_intent is set but no eye-state model is installed yet"),
+        "soos-daemon warns at start-up"
+    );
+}
+
+/// DBI23: the burst module and the worker log no eye value, crop, embedding, similarity or
+/// template: every `tracing` call of the burst names none of them, and the worker's intent
+/// notice logs the outcome enum only.
+#[test]
+fn test_dbi23_intent_burst_logs_no_values() {
+    let burst = read("crates/daemon/src/intent_burst.rs");
+    let code: Vec<&str> = burst
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect();
+    let code = code.join("\n");
+    for banned in ["println!", "eprintln!", "print!", "dbg!", "info!"] {
+        assert!(
+            !code.contains(banned),
+            "intent_burst.rs must not use {banned}"
+        );
+    }
+    let mut calls = 0;
+    for (start, _) in code.match_indices(['w', 'd']) {
+        let rest = &code[start..];
+        if !(rest.starts_with("warn!(") || rest.starts_with("debug!(")) {
+            continue;
+        }
+        calls += 1;
+        let call = &rest[..rest.find(");").expect("end of the tracing call")];
+        for field in [
+            "eyes",
+            "left",
+            "right",
+            "similarity",
+            "embedding",
+            "template",
+            "aligned",
+            "frame",
+            "score",
+        ] {
+            assert!(
+                !call.contains(field),
+                "intent_burst.rs logs `{field}`: {call}"
+            );
+        }
+    }
+    assert!(calls >= 3, "the burst's tracing calls were found");
+    let worker = read("crates/daemon/src/presence/worker.rs");
+    let notice = worker
+        .split("fn note_intent(")
+        .nth(1)
+        .and_then(|s| s.split("\n    }\n").next())
+        .expect("note_intent");
+    assert!(notice.contains("outcome = ?outcome"));
+    for field in ["eye", "score", "left", "right"] {
+        assert!(
+            !notice.to_ascii_lowercase().contains(field),
+            "note_intent logs `{field}`"
+        );
+    }
+}
+
+/// DBI23: the docs and the ADR amendment record the owner decisions of 2026-12-12, the pending
+/// model, the fail-closed default, the lock-screen prompt and the PAM scope.
+#[test]
+fn test_dbi23_docs_and_adr_amendment() {
+    let decisions = read("AI/DECISIONS.md");
+    let adr = decisions
+        .lines()
+        .find(|l| l.contains("Double Blink Wired Behind an Eye-State Trait (amends"))
+        .expect("ADR amendment 2026-12-12 on the double blink");
+    for needle in [
+        "#680",
+        "owner decisions of 2026-12-12",
+        "double blink",
+        "`presence_intent = \"none\"`",
+        "1 to 4 MB",
+        "never a placeholder digest",
+        "#554",
+        "Aborted(ModelUnavailable)",
+        "AwaitingIntent",
+        "not an anti-spoofing measure",
+        "PAM path out of scope",
+        "Latency budget impact",
+    ] {
+        assert!(
+            adr.contains(needle),
+            "the ADR amendment must record `{needle}`"
+        );
+    }
+    let doc = read(DOC);
+    for needle in ["walkthrough 402", "**Pending**", "decisions of 2026-12-12"] {
+        assert!(doc.contains(needle), "{DOC} must record `{needle}`");
+    }
+    let daemon = read("Docs/DAEMON.md");
+    for needle in [
+        "### 6.5 Double-Blink Intent Gesture (GitHub #680)",
+        "`presence_intent`",
+        "INTENT_BURST_BUDGET_MS",
+        "not an anti-spoofing",
+        "Accessibility",
+    ] {
+        assert!(
+            daemon.contains(needle),
+            "Docs/DAEMON.md must describe `{needle}`"
+        );
+    }
+    let ipc = read("Docs/IPC_PROTOCOL.md");
+    assert!(ipc.contains("**Intent prompt**") && ipc.contains("**Old readers.**"));
+    assert!(read("Docs/INFERENCE_ORT_CRATE.md").contains("### `EyeStateEstimator` Trait"));
+    assert!(read("AI/MOCK_STRATEGY.md").contains("MockEyeStateEstimator"));
+    assert!(workspace_root()
+        .join("AI/walkthroughs/402_presence_double_blink_intent.md")
+        .is_file());
 }

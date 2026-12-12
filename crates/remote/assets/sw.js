@@ -3,7 +3,9 @@
 //
 // It shows notifications and, on pushsubscriptionchange only, re-sends the renewed
 // subscription once to /api/push/subscribe (ADR 2026-10-09 "Android Support for the
-// `soos-remote` Phone Companion and Web Push"). The worker makes no request on push. Every
+// `soos-remote` Phone Companion and Web Push"). On push, its only request is one delivery
+// receipt for a message shown as current, and its only storage is the highest message
+// sequence number it has seen (the delivery block below, GitHub #568 follow-ups). Every
 // push shows one notification (Safari revokes the permission after a push without a visible
 // notification); an absent or unreadable payload shows a generic text, and a late or undated
 // alert or back-online notice a fixed late text (GitHub #568). Payloads are mutable
@@ -44,6 +46,106 @@ const TIMED_TAGS = ["soos-alerts", "soos-online"];
 const LATE_TAG = "soos-late";
 const LATE_BODY = "Late or repeated notification — open soos for current alerts";
 
+// soos-delivery-block:begin
+// GitHub #568 follow-ups (ADR 2026-12-12 "Web Push Sequence Numbers and Authenticated Delivery
+// Receipts"): the only storage and the only push-time request of this worker.
+//
+// Storage: one IndexedDB database with one object store holding one integer under one key,
+// the highest message sequence number seen (notification.data.s); never a message text, a
+// time or a tag. A message whose number is not above it is late or repeated. The read, the
+// comparison and the write happen in one readwrite transaction, so two pushes never both
+// pass with the same number.
+//
+// Receipt: after a message is shown as current, one bounded POST of {"s", "r"} (the
+// message's number and receipt tag, both from the encrypted payload) to the same origin; the
+// answer is ignored, a failure is silent, never retried.
+const SEQUENCE_DB = "soos-push";
+const SEQUENCE_STORE = "sequence";
+const SEQUENCE_KEY = "highest";
+// The server's MAX_PUSH_SEQUENCE (Number.MAX_SAFE_INTEGER).
+const MAX_SEQUENCE = 9007199254740991;
+// The server's PUSH_RECEIPT_PATH, ACTION_PUSH_RECEIPT and MAX_PUSH_RECEIPT_BODY_BYTES.
+const RECEIPT_PATH = "/api/push/receipt";
+const RECEIPT_ACTION = "push-receipt";
+const RECEIPT_BODY_LIMIT = 128;
+const RECEIPT_TAG_PATTERN = /^[A-Za-z0-9_-]{22}$/;
+const RECEIPT_TIMEOUT_MS = 10000;
+
+function validSequence(value) {
+  return Number.isSafeInteger(value) && value > 0 && value <= MAX_SEQUENCE;
+}
+
+function validReceipt(value) {
+  return typeof value === "string" && RECEIPT_TAG_PATTERN.test(value);
+}
+
+// Resolves true when seq is above the stored highest number (and stores it), false when it is
+// not (late or repeated); rejects when the storage cannot be used.
+function acceptSequence(seq) {
+  return new Promise((resolve, reject) => {
+    const opening = indexedDB.open(SEQUENCE_DB, 1);
+    opening.onupgradeneeded = () => {
+      opening.result.createObjectStore(SEQUENCE_STORE);
+    };
+    opening.onerror = () => reject(opening.error);
+    opening.onblocked = () => reject(new Error("blocked"));
+    opening.onsuccess = () => {
+      const db = opening.result;
+      let current = false;
+      try {
+        const tx = db.transaction(SEQUENCE_STORE, "readwrite");
+        const store = tx.objectStore(SEQUENCE_STORE);
+        const read = store.get(SEQUENCE_KEY);
+        read.onsuccess = () => {
+          const highest = read.result;
+          current = !(validSequence(highest) && seq <= highest);
+          if (current) {
+            store.put(seq, SEQUENCE_KEY);
+          }
+        };
+        tx.oncomplete = () => {
+          db.close();
+          resolve(current);
+        };
+        tx.onerror = () => {
+          db.close();
+          reject(tx.error);
+        };
+        tx.onabort = () => {
+          db.close();
+          reject(tx.error);
+        };
+      } catch (error) {
+        db.close();
+        reject(error);
+      }
+    };
+  });
+}
+
+// The exact request shape of the receipt; the response is ignored and the timer is cleared on
+// both outcomes.
+function postReceipt(seq, receipt) {
+  const body = JSON.stringify({ s: seq, r: receipt });
+  if (new TextEncoder().encode(body).length > RECEIPT_BODY_LIMIT) {
+    return Promise.resolve(null);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), RECEIPT_TIMEOUT_MS);
+  return fetch(RECEIPT_PATH, {
+    method: "POST",
+    headers: { "X-Soos-Action": RECEIPT_ACTION, "Content-Type": "application/json" },
+    body: body,
+    credentials: "same-origin",
+    cache: "no-store",
+    signal: controller.signal,
+  }).finally(() => clearTimeout(timer));
+}
+// soos-delivery-block:end
+
+// What a push shows when its sequence number is not above the highest one seen.
+const LATE_NOTIFICATION = { title: FALLBACK_TITLE, body: LATE_BODY, tag: LATE_TAG, timestamp: undefined };
+
 function validTime(value) {
   return typeof value === "number" && Number.isFinite(value);
 }
@@ -64,11 +166,18 @@ function knownTag(notification) {
 
 // The notification of a push: the raw payload (event.data) or, for a mutable Declarative Web
 // Push message, the proposed notification (event.notification; event.data is then null).
+// A message from this companion carries its sequence number and receipt tag in
+// notification.data (s, r): the result then names them (seq, receipt) for the sequence check
+// and the receipt. A present but invalid number or tag shows the late text (fail closed); a
+// message without a number (sent before the follow-ups of GitHub #568) is checked by time only
+// and sends no receipt.
 function readNotification(event) {
   let title = FALLBACK_TITLE;
   let body = FALLBACK_BODY;
   let tag = "soos-alerts";
   let timestamp;
+  let seq;
+  let receipt;
   try {
     let notification = null;
     if (event.data) {
@@ -100,27 +209,61 @@ function readNotification(event) {
       }
       timestamp = eventTime(notification);
       if (TIMED_TAGS.indexOf(tag) !== -1 && isLate(timestamp, Date.now())) {
-        return { title: FALLBACK_TITLE, body: LATE_BODY, tag: LATE_TAG, timestamp: undefined };
+        return LATE_NOTIFICATION;
+      }
+      const data = notification.data;
+      if (data && typeof data === "object" && (data.s !== undefined || data.r !== undefined)) {
+        if (!validSequence(data.s) || !validReceipt(data.r)) {
+          return LATE_NOTIFICATION;
+        }
+        seq = data.s;
+        receipt = data.r;
       }
     }
   } catch (_) {
     return { title: FALLBACK_TITLE, body: FALLBACK_BODY, tag: "soos-alerts", timestamp: undefined };
   }
-  return { title, body, tag, timestamp: validTime(timestamp) ? timestamp : undefined };
+  return { title, body, tag, timestamp: validTime(timestamp) ? timestamp : undefined, seq, receipt };
+}
+
+// The notification after the sequence check: a sequenced message not above the highest number
+// seen is late or repeated; when the storage cannot be used, the time check alone decides.
+function checkSequence(read) {
+  if (read.seq === undefined) {
+    return Promise.resolve(read);
+  }
+  return acceptSequence(read.seq).then(
+    (current) => (current ? read : LATE_NOTIFICATION),
+    () => read
+  );
+}
+
+// One receipt for a sequenced message shown as current; silent on any failure.
+function sendReceipt(shown) {
+  if (shown.seq === undefined || shown.receipt === undefined) {
+    return Promise.resolve(null);
+  }
+  return Promise.resolve()
+    .then(() => postReceipt(shown.seq, shown.receipt))
+    .catch(() => null);
 }
 
 self.addEventListener("push", (event) => {
-  const shown = readNotification(event);
+  const read = readNotification(event);
   event.waitUntil(
-    self.registration.showNotification(shown.title, {
-      body: shown.body,
-      tag: shown.tag,
-      renotify: true,
-      icon: ICON_PATH,
-      badge: BADGE_PATH,
-      lang: "en",
-      timestamp: shown.timestamp,
-    })
+    checkSequence(read).then((shown) =>
+      self.registration
+        .showNotification(shown.title, {
+          body: shown.body,
+          tag: shown.tag,
+          renotify: true,
+          icon: ICON_PATH,
+          badge: BADGE_PATH,
+          lang: "en",
+          timestamp: shown.timestamp,
+        })
+        .then(() => sendReceipt(shown))
+    )
   );
 });
 

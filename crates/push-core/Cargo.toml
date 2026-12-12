@@ -1,6 +1,6 @@
 [package]
 name = "soos-push-core"
-description = "Tokio-free Web Push domain of the soos remote companion: subscription store, coalescing scheduler, notification payloads and notices, transport seam and view types (GitHub #671)"
+description = "Tokio-free Web Push domain of the soos remote companion: subscription store, coalescing scheduler, notification payloads and notices, transport seam, view types and the offline history (GitHub #671)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,6 +10,10 @@ publish.workspace = true
 
 [dependencies]
 base64ct = { workspace = true }
+# The delivery receipt tag (HMAC-SHA-256) and its constant-time check (GitHub #568).
+hmac = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

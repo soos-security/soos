@@ -1,4 +1,5 @@
-//! Hardware-free deterministic mocks for FaceDetector, PadDetector, and EmbeddingExtractor.
+//! Hardware-free deterministic mocks for FaceDetector, PadDetector, EmbeddingExtractor and
+//! EyeStateEstimator.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -9,11 +10,13 @@
 )]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
+use std::time::Instant;
 
 use crate::detector::{BoundingBox, FaceDetection, FaceDetector};
 use crate::embedding::{BiometricEmbedding, EmbeddingExtractor};
 use crate::error::InferenceError;
+use crate::eye_state::{check_eye_state_input, EyeOpenness, EyeStateEstimator};
 use crate::landmarks::{FaceLandmarks, Point2f};
 use crate::pad::{AttackType, PadDetector, PadResult};
 
@@ -328,5 +331,105 @@ impl PadDetector for MockPadDetector {
             .map_err(|_| InferenceError::PadFailed("Lock poisoned".to_string()))?;
 
         Ok(guard.clone())
+    }
+}
+
+/// Mock eye-state backend of the presence intent gesture (GitHub #680) for automated tests.
+///
+/// Two modes: a constant value, or a timeline of `(duration_ms, value)` phases measured from the
+/// first call after construction or [`Self::restart`] (the last phase holds). A timeline follows
+/// wall time, so a scripted gesture keeps its shape whatever the frame rate of the caller. It
+/// checks the input contract like a real backend and passes any value through unchanged (a
+/// non-finite score included: the caller must refuse it).
+pub struct MockEyeStateEstimator {
+    constant: EyeOpenness,
+    timeline: Vec<(u64, EyeOpenness)>,
+    started: Mutex<Option<Instant>>,
+    calls: AtomicUsize,
+    fail_next: RwLock<bool>,
+}
+
+impl MockEyeStateEstimator {
+    /// A mock that always answers `value`.
+    pub fn new_constant(value: EyeOpenness) -> Self {
+        Self {
+            constant: value,
+            timeline: Vec::new(),
+            started: Mutex::new(None),
+            calls: AtomicUsize::new(0),
+            fail_next: RwLock::new(false),
+        }
+    }
+
+    /// A mock that follows `phases` (`(duration_ms, value)`) from its first call; after the last
+    /// phase it keeps answering the last value. An empty timeline answers fully open eyes.
+    pub fn new_timeline(phases: Vec<(u64, EyeOpenness)>) -> Self {
+        let mut mock = Self::new_constant(EyeOpenness {
+            left: 1.0,
+            right: 1.0,
+        });
+        mock.timeline = phases;
+        mock
+    }
+
+    /// Starts the timeline again at the next call.
+    pub fn restart(&self) {
+        if let Ok(mut started) = self.started.lock() {
+            *started = None;
+        }
+    }
+
+    /// Makes the next call fail with [`InferenceError::EyeStateFailed`].
+    pub fn set_fail_next(&self, fail: bool) {
+        if let Ok(mut guard) = self.fail_next.write() {
+            *guard = fail;
+        }
+    }
+
+    /// Number of calls so far (failed ones included).
+    pub fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    fn value_now(&self) -> Result<EyeOpenness, InferenceError> {
+        let Some(last) = self.timeline.last() else {
+            return Ok(self.constant);
+        };
+        let mut started = self
+            .started
+            .lock()
+            .map_err(|_| InferenceError::EyeStateFailed("Lock poisoned".to_string()))?;
+        let start = *started.get_or_insert_with(Instant::now);
+        drop(started);
+        let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let mut phase_end: u64 = 0;
+        for (duration_ms, value) in &self.timeline {
+            phase_end = phase_end.saturating_add(*duration_ms);
+            if elapsed_ms < phase_end {
+                return Ok(*value);
+            }
+        }
+        Ok(last.1)
+    }
+}
+
+impl EyeStateEstimator for MockEyeStateEstimator {
+    fn eye_openness(
+        &self,
+        aligned_face_rgb: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Result<EyeOpenness, InferenceError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut guard) = self.fail_next.write() {
+            if *guard {
+                *guard = false;
+                return Err(InferenceError::EyeStateFailed(
+                    "Simulated eye-state failure".to_string(),
+                ));
+            }
+        }
+        check_eye_state_input(aligned_face_rgb.len(), width, height)?;
+        self.value_now()
     }
 }

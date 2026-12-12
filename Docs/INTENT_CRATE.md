@@ -16,20 +16,25 @@ attack detection (PAD) stays mandatory on every frame of the burst, and the docs
 liveness. It does make a static photo fail, because a photo cannot blink.
 
 It is a leaf business crate: `#![forbid(unsafe_code)]`, `std` only (no dependency), no I/O, no clock (the caller
-passes monotonic milliseconds), no logging and no model. Only `soos-daemon` may depend on it, and only once the
-presence-worker slice lands (`intent_crate_contract` invariants, DBI14).
+passes monotonic milliseconds), no logging and no model. Only `soos-daemon` may depend on it: its presence worker
+runs the burst (`crates/daemon/src/intent_burst.rs`; `intent_crate_contract` invariants, DBI14).
 
 ## 2. Delivery status
 
 | Slice | Content | Status |
 |---|---|---|
 | 1 | This crate: the gesture machine, the `presence_intent` value parser, the bounds, the tests | Delivered (walkthrough 355) |
-| 2 | Eye-state model: licence and provenance check, `models/manifest.toml` pin, ONNX conversion, `soos-inference-ort` backend behind a trait plus a mock backend, RGB and IR check | Open |
-| 3 | Daemon presence worker: `presence_intent` key in `daemon.toml` (unknown values refused), bounded burst after a match, PAD and match on every frame, unlock only on `Confirmed`, regression test for `none` | Open |
-| 4 | Lock-screen feedback: new `ScanState` value ("Face recognised — blink twice to unlock"), `Docs/IPC_PROTOCOL.md`, `soos-lockstatus`, `soos-lock-widget` | Open |
-| 5 | Measured false-confirm rate on natural viewing and success rate on deliberate gestures, RGB and IR | Open |
+| 2a | `soos-inference-ort` eye-state seam: `EyeStateEstimator` trait on the 112x112 aligned face crop, redacted `EyeOpenness`, `MockEyeStateEstimator` | Delivered (walkthrough 402) |
+| 2b | Eye-state model: licence and provenance check, ONNX conversion, `models/manifest.toml` pin with SHA-256 and size, `Ort` backend, RGB and IR check | **Pending** (no candidate with a verified licence, URL and SHA-256 yet) |
+| 3 | Daemon presence worker: `[presence] presence_intent = "none" \| "double_blink"` (unknown values and `long_close` refused), bounded burst after the consensus `Allow`, PAD and the same owner on every frame, unlock only on `Confirmed`, regression test for `none` | Delivered (walkthrough 402) |
+| 4 | Lock-screen feedback: `LockWidgetState::AwaitingIntent` ("Blink twice to unlock"), `Docs/IPC_PROTOCOL.md`, `soos-lockstatus`, `soos-lock-widget` | Delivered (walkthrough 402); the GNOME Shell extension does not show the prompt yet (it drops the line, pending a separate change) |
+| 5 | Measured false-confirm rate on natural viewing and success rate on deliberate gestures, RGB and IR | **Pending** (needs the model and hardware) |
 
-Until slices 2 and 3 land, no configuration key exists and presence unlock is unchanged.
+Owner decisions of 2026-12-12 on #680: the gesture is a **double blink** (`long_close` stays in this
+crate's parser and machine but the daemon refuses it), the default is `presence_intent = "none"`
+(opt-in), and a 1 to 4 MB eye-state model is acceptable. Until slice 2b lands, the daemon has no
+eye-state backend: with `"double_blink"` presence never unlocks (fail closed) and the daemon warns at
+start-up (`Docs/DAEMON.md` §6.5).
 
 ## 3. Gestures
 

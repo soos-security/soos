@@ -77,6 +77,10 @@ use soos_remote::{
     PUSH_MIN_INTERVAL_MS, PUSH_RETRY_DELAYS_MS, PUSH_ROUTE_MIN_INTERVAL_MS, PUSH_STORE_FILE_NAME,
     PUSH_TEST_MIN_INTERVAL_MS, PUSH_TEST_TOPIC, PUSH_TOPIC, PUSH_TTL_S,
 };
+use soos_remote::{
+    MAX_PUSH_RECEIPT_BODY_BYTES, PUSH_MAX_RECEIPTS_PER_WINDOW,
+    PUSH_MAX_RECEIPT_ATTEMPTS_PER_WINDOW, PUSH_RECEIPT_WINDOW_MS,
+};
 
 const IP_A: &str = "203.0.113.10";
 const HOUR_US: u64 = 3_600 * SECOND_US;
@@ -572,6 +576,33 @@ fn capture_logs() -> (LogCapture, tracing::subscriber::DefaultGuard) {
 /// The decrypted payload of `call` for the subscription keys `ua`.
 fn payload_of(call: &Call, ua: &UaFixture) -> Value {
     decrypt_json(&call.request.body, ua)
+}
+
+/// The decrypted payload of `call` without its stamp (GitHub #568 follow-ups): asserts that
+/// `notification.data` carries a sequence number `s` and a 22-character receipt tag `r`, then
+/// removes both (and an emptied `data`), so the exact expectations of the payload content stay
+/// as they were.
+fn unstamped_payload_of(call: &Call, ua: &UaFixture) -> Value {
+    let mut payload = payload_of(call, ua);
+    let data = payload["notification"]["data"]
+        .as_object_mut()
+        .unwrap_or_else(|| panic!("a stamped payload has notification.data"));
+    let seq = data.remove("s").and_then(|s| s.as_u64());
+    assert!(seq.is_some_and(|s| s > 0), "data.s is a positive number");
+    let tag = data.remove("r");
+    assert!(
+        tag.as_ref()
+            .and_then(Value::as_str)
+            .is_some_and(|r| r.len() == 22),
+        "data.r is a 22-character receipt tag: {tag:?}"
+    );
+    if data.is_empty() {
+        payload["notification"]
+            .as_object_mut()
+            .unwrap()
+            .remove("data");
+    }
+    payload
 }
 
 fn wrong_of(call: &Call, ua: &UaFixture) -> u64 {
@@ -1146,8 +1177,9 @@ async fn test_rwp_live_attempt_sends_one_coalesced_notification() {
             (send_s - 1..=send_s).contains(&(exp - 43_200)),
             "exp = send time + 12 h: {exp} vs {send_s}"
         );
+        // Contract migration (GitHub #568 follow-ups): the delivered payload is stamped.
         assert_eq!(
-            payload_of(&call[0], ua),
+            unstamped_payload_of(&call[0], ua),
             detailed_json(
                 "3 wrong passwords \u{2014} lock screen, your account",
                 3,
@@ -1188,7 +1220,8 @@ async fn test_rwp_live_attempt_sends_one_coalesced_notification() {
         100,
     )
     .await;
-    let payload = payload_of(&t.calls()[0], &uas[0]);
+    // Contract migration (GitHub #568 follow-ups): the delivered payload is stamped.
+    let payload = unstamped_payload_of(&t.calls()[0], &uas[0]);
     assert_eq!(
         payload,
         json!({
@@ -1484,7 +1517,8 @@ async fn test_rwp_test_notification() {
             Some(t.wire_topic(PUSH_TEST_TOPIC).as_str())
         );
         assert_eq!(calls[0].request.ttl_s, PUSH_TTL_S);
-        assert_eq!(payload_of(&calls[0], ua), test_json());
+        // Contract migration (GitHub #568 follow-ups): the delivered payload is stamped.
+        assert_eq!(unstamped_payload_of(&calls[0], ua), test_json());
     }
     assert_eq!(push_view(&h).await["last_delivery"], "delivered");
     // The gate.
@@ -2796,4 +2830,499 @@ async fn test_pot3_wire_topics_are_opaque_per_install() {
             "the sender frame accepts it"
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// PSQ5–PSQ7 — sequence numbers and delivery receipts (GitHub #568 follow-ups, ADR 2026-12-12
+// "Web Push Sequence Numbers and Authenticated Delivery Receipts")
+// ---------------------------------------------------------------------------------------
+
+/// `GET /api/push` in the receipt tests: the shape of [`assert_push_view_shape`] plus the
+/// optional `receipt` member (present only after a valid receipt, GitHub #568).
+async fn receipt_view(h: &Harness) -> Value {
+    pump().await;
+    let r = h.get_via(&Via::Tailnet, "/api/push").await;
+    assert_eq!(r.status, 200, "GET /api/push: {}", r.result_or_body());
+    let mut json = r.json();
+    let receipt = json.as_object_mut().unwrap().remove("receipt");
+    assert_push_view_shape(&json);
+    if let Some(receipt) = receipt {
+        let keys: BTreeSet<&str> = receipt
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            ["current", "unix_ms"].into_iter().collect(),
+            "{receipt}"
+        );
+        json.as_object_mut()
+            .unwrap()
+            .insert("receipt".to_string(), receipt);
+    }
+    json
+}
+
+/// The sequence number and receipt tag of a delivered message.
+fn stamp_of(call: &Call, ua: &UaFixture) -> (u64, String) {
+    let payload = payload_of(call, ua);
+    let data = &payload["notification"]["data"];
+    (
+        data["s"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("data.s: {payload}")),
+        data["r"]
+            .as_str()
+            .unwrap_or_else(|| panic!("data.r: {payload}"))
+            .to_string(),
+    )
+}
+
+fn receipt_body(seq: u64, tag: &str) -> String {
+    format!("{{\"s\":{seq},\"r\":\"{tag}\"}}")
+}
+
+/// The phone's service worker at push time: the allowed tailnet identity, no web session.
+fn worker() -> Via {
+    Via::TailnetAs(LOGIN.to_string())
+}
+
+async fn receipt_via(h: &Harness, via: &Via, body: &str) -> HttpResponse {
+    h.send(
+        via,
+        "POST",
+        "/api/push/receipt",
+        &[("X-Soos-Action", "push-receipt"), ("Origin", ORIGIN)],
+        Some(body),
+    )
+    .await
+}
+
+/// Sends one test notification to every subscription and returns the stamps, per endpoint.
+async fn test_stamps(
+    h: &Harness,
+    t: &FakeTransport,
+    endpoints: &[String],
+    uas: &[UaFixture],
+) -> Vec<(u64, String)> {
+    let before = t.count();
+    assert_result(&push_test(h).await, 202, "test_queued");
+    wait_calls(h, t, before + endpoints.len(), 1000, 100).await;
+    endpoints
+        .iter()
+        .zip(uas)
+        .map(|(endpoint, ua)| {
+            let calls = t.calls_to(endpoint);
+            stamp_of(calls.last().unwrap(), ua)
+        })
+        .collect()
+}
+
+fn stored_sequence(env: &Env, index: usize) -> u64 {
+    let json: Value = serde_json::from_slice(&fs::read(env.push_store()).unwrap()).unwrap();
+    json["subscriptions"][index]["seq"].as_u64().unwrap()
+}
+
+/// PSQ5: every delivered message is stamped; the numbers of each subscription strictly
+/// increase from message to message and across a restart of the service (the counter lives in
+/// the `0600` push store, written before the message), and each message has its own tag.
+#[tokio::test(start_paused = true)]
+async fn test_psq5_delivered_messages_are_stamped_and_numbers_survive_a_restart() {
+    let endpoints = vec![apple_endpoint(1), mozilla_endpoint(2)];
+    let (env, j, t, h, uas) = setup(&endpoints).await;
+    let first = test_stamps(&h, &t, &endpoints, &uas).await;
+    for (i, (seq, _)) in first.iter().enumerate() {
+        assert_eq!(*seq, stored_sequence(&env, i), "written to the store");
+    }
+    assert_ne!(first[0].1, first[1].1, "one tag per subscription");
+    h.advance_ms(PUSH_TEST_MIN_INTERVAL_MS + 1).await;
+    let second = test_stamps(&h, &t, &endpoints, &uas).await;
+    for i in 0..2 {
+        assert!(
+            second[i].0 > first[i].0,
+            "strictly increasing per subscription"
+        );
+        assert_ne!(second[i].1, first[i].1, "a new tag per message");
+    }
+    h.shutdown().await.unwrap();
+
+    // A restart over the same store goes on from the stored numbers.
+    let h = start_push(&env, &j, &t, PushOptions::enabled()).await;
+    let third = test_stamps(&h, &t, &endpoints, &uas).await;
+    for i in 0..2 {
+        assert!(third[i].0 > second[i].0, "never reused after a restart");
+        assert_eq!(third[i].0, stored_sequence(&env, i));
+    }
+    h.shutdown().await.unwrap();
+}
+
+/// PSQ6: `POST /api/push/receipt` with the tag of a delivered message marks it delivered: the
+/// view gains `receipt` (the PC time and whether it is current); the worker needs no web
+/// session on the tailnet; a wrong tag, a number not issued, a bad body, an oversized body or a
+/// wrong action is refused; on the Funnel the route needs a web session (it is never
+/// Funnel-public).
+#[tokio::test(start_paused = true)]
+async fn test_psq6_receipt_route_authenticates_by_tag_only() {
+    let endpoints = vec![apple_endpoint(1)];
+    let (env, _j, t, h, uas) = setup(&endpoints).await;
+    let (seq, tag) = test_stamps(&h, &t, &endpoints, &uas).await.remove(0);
+    let view = receipt_view(&h).await;
+    assert!(view.get("receipt").is_none(), "no receipt yet: {view}");
+
+    // Refusals: nothing recorded.
+    let rest: String = tag.chars().skip(1).collect();
+    let other_tag = if tag.starts_with('A') {
+        format!("B{rest}")
+    } else {
+        format!("A{rest}")
+    };
+    for (label, body, status, result) in [
+        ("wrong tag", receipt_body(seq, &other_tag), 403, "forbidden"),
+        ("not issued", receipt_body(seq + 1, &tag), 403, "forbidden"),
+        ("zero", receipt_body(0, &tag), 403, "forbidden"),
+        ("empty object", "{}".to_string(), 400, "bad_request"),
+        ("not json", "receipt".to_string(), 400, "bad_request"),
+        (
+            "unknown member",
+            format!("{{\"s\":{seq},\"r\":\"{tag}\",\"x\":1}}"),
+            400,
+            "bad_request",
+        ),
+        (
+            "negative",
+            format!("{{\"s\":-1,\"r\":\"{tag}\"}}"),
+            400,
+            "bad_request",
+        ),
+        (
+            "oversized",
+            format!(
+                "{{\"s\":{seq},\"r\":\"{tag}\"{}}}",
+                " ".repeat(MAX_PUSH_RECEIPT_BODY_BYTES)
+            ),
+            413,
+            "body_too_large",
+        ),
+    ] {
+        assert_result(&receipt_via(&h, &worker(), &body).await, status, result);
+        assert!(
+            receipt_view(&h).await.get("receipt").is_none(),
+            "{label}: nothing recorded"
+        );
+    }
+    for headers in [
+        vec![("Origin", ORIGIN)],
+        vec![("X-Soos-Action", "push-test"), ("Origin", ORIGIN)],
+        vec![
+            ("X-Soos-Action", "push-receipt"),
+            ("Origin", "https://evil.example"),
+        ],
+        vec![
+            ("X-Soos-Action", "push-receipt"),
+            ("Sec-Fetch-Site", "cross-site"),
+        ],
+    ] {
+        let r = h
+            .send(
+                &worker(),
+                "POST",
+                "/api/push/receipt",
+                &headers,
+                Some(&receipt_body(seq, &tag)),
+            )
+            .await;
+        assert_result(&r, 403, "forbidden");
+    }
+    assert!(receipt_view(&h).await.get("receipt").is_none());
+
+    // Funnel without a web session: refused before routing.
+    let r = receipt_via(&h, &Via::funnel(IP_A), &receipt_body(seq, &tag)).await;
+    assert_result(&r, 403, "login_required");
+    assert!(receipt_view(&h).await.get("receipt").is_none());
+
+    // The worker's receipt: recorded with the PC time, no cookie set.
+    let r = receipt_via(&h, &worker(), &receipt_body(seq, &tag)).await;
+    assert_result(&r, 200, "receipt_recorded");
+    assert!(
+        r.header("set-cookie").is_none(),
+        "a receipt opens no session"
+    );
+    let view = receipt_view(&h).await;
+    assert_eq!(
+        view["receipt"]["unix_ms"],
+        json!(env.clock.now_ms()),
+        "{view}"
+    );
+    assert_eq!(view["receipt"]["current"], true, "{view}");
+    assert_eq!(view["last_delivery"], "delivered");
+    // A repeated receipt is accepted and changes nothing.
+    assert_result(
+        &receipt_via(&h, &worker(), &receipt_body(seq, &tag)).await,
+        200,
+        "receipt_recorded",
+    );
+
+    // A newer accepted message is not confirmed until its own receipt arrives.
+    h.advance_ms(PUSH_TEST_MIN_INTERVAL_MS + 1).await;
+    let (seq2, tag2) = test_stamps(&h, &t, &endpoints, &uas).await.remove(0);
+    let view = receipt_view(&h).await;
+    assert_eq!(view["receipt"]["current"], false, "{view}");
+    // An older receipt never makes the newer message current.
+    assert_result(
+        &receipt_via(&h, &worker(), &receipt_body(seq, &tag)).await,
+        200,
+        "receipt_recorded",
+    );
+    assert_eq!(receipt_view(&h).await["receipt"]["current"], false);
+    // Over the Funnel with a web session, the receipt is accepted too.
+    let funnel = h.session(IP_A).await;
+    assert_result(
+        &receipt_via(&h, &funnel, &receipt_body(seq2, &tag2)).await,
+        200,
+        "receipt_recorded",
+    );
+    assert_eq!(receipt_view(&h).await["receipt"]["current"], true);
+
+    // After the device is removed, its tags name nobody.
+    gap(&h).await;
+    assert_result(&unsubscribe(&h, &endpoints[0]).await, 200, "unsubscribed");
+    h.advance_ms(PUSH_RECEIPT_WINDOW_MS).await;
+    assert_result(
+        &receipt_via(&h, &worker(), &receipt_body(seq2, &tag2)).await,
+        403,
+        "forbidden",
+    );
+    assert!(receipt_view(&h).await.get("receipt").is_none());
+    h.shutdown().await.unwrap();
+}
+
+/// PSQ6: the receipt limits (GitHub #568, review m3). Before any body is read, at most
+/// `PUSH_MAX_RECEIPT_ATTEMPTS_PER_WINDOW` requests, valid or not, are read per
+/// `PUSH_RECEIPT_WINDOW_MS`. Invalid bodies spend only that bound, never a device's budget, so
+/// they cannot hide a genuine receipt. Each device records at most
+/// `PUSH_MAX_RECEIPTS_PER_WINDOW` valid receipts per window, apart from the other devices.
+/// Beyond either limit: `429 rate_limited`; the next window accepts again. A declared length
+/// above the bound is refused before the body. With push off, the route is
+/// `403 push_disabled`.
+#[tokio::test(start_paused = true)]
+async fn test_psq6_receipt_route_is_rate_limited() {
+    assert_eq!(MAX_PUSH_RECEIPT_BODY_BYTES, 128);
+    assert_eq!(PUSH_RECEIPT_WINDOW_MS, 60_000);
+    assert_eq!(PUSH_MAX_RECEIPTS_PER_WINDOW, 12);
+    assert_eq!(PUSH_MAX_RECEIPT_ATTEMPTS_PER_WINDOW, 120);
+    let endpoints = vec![apple_endpoint(1), mozilla_endpoint(2)];
+    let (_env, _j, t, h, uas) = setup(&endpoints).await;
+    let stamps = test_stamps(&h, &t, &endpoints, &uas).await;
+    let (seq, tag) = stamps[0].clone();
+    let valid = receipt_body(seq, &tag);
+    let other = receipt_body(stamps[1].0, &stamps[1].1);
+
+    // Invalid bodies do not hide a genuine receipt.
+    let wrong = receipt_body(seq, &"A".repeat(22));
+    for _ in 0..PUSH_MAX_RECEIPTS_PER_WINDOW {
+        assert_result(&receipt_via(&h, &worker(), &wrong).await, 403, "forbidden");
+    }
+    assert_result(
+        &receipt_via(&h, &worker(), &valid).await,
+        200,
+        "receipt_recorded",
+    );
+    // A device's own budget of valid receipts, apart from the other device.
+    for _ in 1..PUSH_MAX_RECEIPTS_PER_WINDOW {
+        assert_result(
+            &receipt_via(&h, &worker(), &valid).await,
+            200,
+            "receipt_recorded",
+        );
+    }
+    assert_result(
+        &receipt_via(&h, &worker(), &valid).await,
+        429,
+        "rate_limited",
+    );
+    assert_result(
+        &receipt_via(&h, &worker(), &other).await,
+        200,
+        "receipt_recorded",
+    );
+    h.advance_ms(PUSH_RECEIPT_WINDOW_MS).await;
+    assert_result(
+        &receipt_via(&h, &worker(), &valid).await,
+        200,
+        "receipt_recorded",
+    );
+
+    // The attempt bound, before any body is read: valid receipts wait for the next window.
+    h.advance_ms(PUSH_RECEIPT_WINDOW_MS).await;
+    for _ in 0..PUSH_MAX_RECEIPT_ATTEMPTS_PER_WINDOW {
+        assert_result(
+            &receipt_via(&h, &worker(), "receipt").await,
+            400,
+            "bad_request",
+        );
+    }
+    for body in [&valid, &other] {
+        assert_result(&receipt_via(&h, &worker(), body).await, 429, "rate_limited");
+    }
+    h.advance_ms(PUSH_RECEIPT_WINDOW_MS).await;
+    assert_result(
+        &receipt_via(&h, &worker(), &valid).await,
+        200,
+        "receipt_recorded",
+    );
+
+    // A declared length above the bound is refused before the body is read: the request
+    // announces more bytes than it sends, and is answered at once.
+    let mut held = h
+        .hold(
+            &worker(),
+            "POST",
+            "/api/push/receipt",
+            &[("X-Soos-Action", "push-receipt"), ("Origin", ORIGIN)],
+            Some(MAX_PUSH_RECEIPT_BODY_BYTES + 1),
+        )
+        .await;
+    let r = held.response_now().await.expect("refused before the body");
+    assert_result(&r, 413, "body_too_large");
+    h.shutdown().await.unwrap();
+
+    let env = Env::new();
+    let j = ScriptedJournal::new();
+    let t = FakeTransport::new();
+    let h = start_push(
+        &env,
+        &j,
+        &t,
+        PushOptions {
+            push_enabled: false,
+            ..PushOptions::enabled()
+        },
+    )
+    .await;
+    assert_result(
+        &receipt_via(&h, &worker(), &valid).await,
+        403,
+        "push_disabled",
+    );
+    h.shutdown().await.unwrap();
+}
+
+/// PSQ7: a receipt tag grants nothing else. As a session cookie it opens no Funnel route; with
+/// the receipt body and action, the lock, unlock, camera and status routes refuse or ignore it;
+/// a valid receipt never locks, unlocks or signs in.
+#[tokio::test(start_paused = true)]
+async fn test_psq7_receipt_tag_grants_nothing_else() {
+    let endpoints = vec![apple_endpoint(1)];
+    let (_env, _j, t, h, uas) = setup(&endpoints).await;
+    let (seq, tag) = test_stamps(&h, &t, &endpoints, &uas).await.remove(0);
+    let body = receipt_body(seq, &tag);
+
+    // The tag as a Funnel session cookie: every authenticated route still needs a login.
+    let as_cookie = Via::funnel(IP_A).with_cookie(&format!("soos_session={tag}"));
+    for (method, path) in [
+        ("GET", "/api/status"),
+        ("GET", "/api/push"),
+        ("GET", "/api/alerts"),
+        ("GET", "/api/camera"),
+        ("POST", "/api/lock"),
+        ("POST", "/api/camera/stop"),
+        ("POST", "/api/push/test"),
+    ] {
+        let r = h
+            .send(&as_cookie, method, path, &[("Origin", ORIGIN)], None)
+            .await;
+        assert_result(&r, 403, "login_required");
+    }
+
+    // The receipt body and action on other routes.
+    for path in [
+        "/api/lock",
+        "/api/unlock",
+        "/api/camera/start",
+        "/api/push/subscribe",
+        "/api/push/test",
+    ] {
+        let r = h
+            .send(
+                &worker(),
+                "POST",
+                path,
+                &[("X-Soos-Action", "push-receipt"), ("Origin", ORIGIN)],
+                Some(&body),
+            )
+            .await;
+        assert_ne!(r.status, 200, "{path}: {}", r.result_or_body());
+        assert_ne!(r.status, 202, "{path}: {}", r.result_or_body());
+    }
+
+    // A valid receipt does exactly one thing.
+    assert_result(
+        &receipt_via(&h, &worker(), &body).await,
+        200,
+        "receipt_recorded",
+    );
+    assert!(h.source.lock_ids().is_empty(), "never locks");
+    assert!(h.source.unlock_ids().is_empty(), "never unlocks");
+    let r = h.get_via(&worker(), "/api/auth/state").await;
+    assert_eq!(r.status, 200, "{}", r.result_or_body());
+    assert_eq!(r.json()["session"], false, "never signs in: {}", r.json());
+    h.shutdown().await.unwrap();
+}
+
+/// PSQ6 (GitHub #568, review m1): at the bound of `MAX_PUSH_SUBSCRIPTIONS` tracked devices, a
+/// new device's track replaces the track of a device no longer stored, never the oldest track
+/// of a stored, still unconfirmed device: the view keeps `current: false` until that device
+/// confirms.
+#[tokio::test(start_paused = true)]
+async fn test_psq6_tracks_of_removed_devices_give_way_first() {
+    let endpoints: Vec<String> = (1..=4).map(apple_endpoint).collect();
+    let (_env, _j, t, h, uas) = setup(&endpoints).await;
+    let first = test_stamps(&h, &t, &endpoints, &uas).await;
+    for (seq, tag) in &first[1..] {
+        assert_result(
+            &receipt_via(&h, &worker(), &receipt_body(*seq, tag)).await,
+            200,
+            "receipt_recorded",
+        );
+    }
+    assert_eq!(receipt_view(&h).await["receipt"]["current"], false);
+
+    // The third device leaves, a fifth one joins: four stored devices, five seen.
+    assert_result(&unsubscribe(&h, &endpoints[2]).await, 200, "unsubscribed");
+    gap(&h).await;
+    let fifth = apple_endpoint(5);
+    let fifth_ua = UaFixture::new(5);
+    assert_result(&subscribe(&h, &fifth, &fifth_ua).await, 200, "subscribed");
+    gap(&h).await;
+    let now: Vec<String> = vec![
+        endpoints[0].clone(),
+        endpoints[1].clone(),
+        endpoints[3].clone(),
+        fifth,
+    ];
+    let now_uas = vec![uas[0].clone(), uas[1].clone(), uas[3].clone(), fifth_ua];
+    h.advance_ms(PUSH_TEST_MIN_INTERVAL_MS + 1).await;
+    let second = test_stamps(&h, &t, &now, &now_uas).await;
+    for (seq, tag) in &second[1..] {
+        assert_result(
+            &receipt_via(&h, &worker(), &receipt_body(*seq, tag)).await,
+            200,
+            "receipt_recorded",
+        );
+    }
+    assert_eq!(
+        receipt_view(&h).await["receipt"]["current"],
+        false,
+        "the first device is still tracked and unconfirmed"
+    );
+    let (seq, tag) = &second[0];
+    assert_result(
+        &receipt_via(&h, &worker(), &receipt_body(*seq, tag)).await,
+        200,
+        "receipt_recorded",
+    );
+    assert_eq!(receipt_view(&h).await["receipt"]["current"], true);
+    h.shutdown().await.unwrap();
 }

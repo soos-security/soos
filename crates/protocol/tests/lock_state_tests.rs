@@ -2,7 +2,8 @@
 //! #352; ADR 2026-10-13 "Read-Only Lock-Screen State Channel"; matrix LKS1-LKS3).
 //!
 //! - wire indices: `RequestKind::LockState` is 3, `LockWidgetState` is `Idle` 0, `Scanning` 1,
-//!   `NotRecognized` 2, and nothing else decodes (there is no success value on the wire);
+//!   `NotRecognized` 2, `AwaitingIntent` 3 (GitHub #680, matrix DBI22), and nothing else decodes
+//!   (there is no success value on the wire);
 //! - bounds: a response payload never exceeds `LOCK_STATE_RESPONSE_MAX_PAYLOAD` (12 bytes);
 //! - strict codec: round-trip, truncation and trailing bytes;
 //! - exclusivity: a `LockStateResponse` frame never decodes as a `Response`, `StatusResponse`
@@ -28,10 +29,11 @@ use soos_protocol::types::{
     MAX_MESSAGE_SIZE, REQUEST_ID_LEN,
 };
 
-const ALL_STATES: [LockWidgetState; 3] = [
+const ALL_STATES: [LockWidgetState; 4] = [
     LockWidgetState::Idle,
     LockWidgetState::Scanning,
     LockWidgetState::NotRecognized,
+    LockWidgetState::AwaitingIntent,
 ];
 
 fn arb_state() -> impl Strategy<Value = LockWidgetState> {
@@ -39,6 +41,7 @@ fn arb_state() -> impl Strategy<Value = LockWidgetState> {
         Just(LockWidgetState::Idle),
         Just(LockWidgetState::Scanning),
         Just(LockWidgetState::NotRecognized),
+        Just(LockWidgetState::AwaitingIntent),
     ]
 }
 
@@ -85,6 +88,8 @@ fn test_lks_widget_state_wire_values() {
     assert_eq!(LockWidgetState::Idle as u8, 0);
     assert_eq!(LockWidgetState::Scanning as u8, 1);
     assert_eq!(LockWidgetState::NotRecognized as u8, 2);
+    // GitHub #680: the presence intent prompt ("Blink twice to unlock").
+    assert_eq!(LockWidgetState::AwaitingIntent as u8, 3);
     for (index, state) in ALL_STATES.iter().enumerate() {
         let frame = encode(&LockStateResponse {
             version: CURRENT_VERSION,
@@ -99,9 +104,10 @@ fn test_lks_widget_state_wire_values() {
 
 #[test]
 fn test_lks_unknown_state_byte_is_a_decode_error() {
-    for byte in 3u8..=255 {
+    for byte in 4u8..=255 {
         let payload = [CURRENT_VERSION, byte, 1, 0x00];
-        // The state is one raw byte: every value above 2 is refused.
+        // The state is one raw byte: every value above 3 is refused (3 is `AwaitingIntent`
+        // since GitHub #680).
         let result = decode::<LockStateResponse>(&frame_of(&payload[..3]));
         assert!(
             result.is_err(),

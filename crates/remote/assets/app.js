@@ -1644,6 +1644,22 @@ function serverKeyMatch(subscription, publicKey) {
   return "same";
 }
 
+// The delivery sentence of the push card (GitHub #568): the time is the PC clock when the
+// phone's receipt arrived, shown in this browser's local time.
+function pushReceiptText(receipt, count) {
+  const at =
+    receipt && typeof receipt.unix_ms === "number" ? new Date(receipt.unix_ms).toLocaleString() : null;
+  if (at === null) {
+    return ". The push service accepted the last notification; the phone does not confirm receipt";
+  }
+  if (receipt.current === true) {
+    return count > 1
+      ? ". Every device confirmed the last notification, latest at " + at
+      : ". Delivered to the phone at " + at;
+  }
+  return ". The push service accepted the last notification; not yet confirmed by the phone (last delivered to the phone at " + at + ")";
+}
+
 function renderPush(view) {
   pushView = view;
   if (!view || view.state === "disabled") {
@@ -1693,8 +1709,9 @@ function renderPush(view) {
   } else if (view.last_delivery === "failed") {
     text += ". The last notification could not be sent";
   } else if (view.last_delivery === "delivered") {
-    // GitHub #568: "delivered" is the push service's acceptance, never the phone's receipt.
-    text += ". The push service accepted the last notification; the phone does not confirm receipt";
+    // GitHub #568: "delivered" is the push service's acceptance; only the phone's own receipt
+    // (view.receipt, sent by the service worker) says that the phone got the message.
+    text += pushReceiptText(view.receipt, count);
   }
   setText(pushStateNode, text);
   const devices = Array.isArray(view.devices) ? view.devices : [];

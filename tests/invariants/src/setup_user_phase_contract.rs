@@ -2921,3 +2921,341 @@ fn test_cpp5_unit_started_only_with_a_matching_dropin() {
     assert!(!h.user_unit("soos-remote.service", "active"));
     assert!(!h.remote_toml().exists(), "the created file is rolled back");
 }
+
+// ---------------------------------------------------------------------------
+// GitHub #707.8: `--only-phase companion` (spec AI/architect_spec_setup_phase_model.md; ADR
+// 2026-12-12 "Setup Phase Model: Explicit Phase Inputs and an Enumerated `--only-phase`
+// Allow-List"; rows SET45, SET47)
+// ---------------------------------------------------------------------------
+
+/// The fake root alone (type, mode, content): what only a root process may change.
+fn root_tree(h: &Harness) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    snapshot_into(&h.root, &h.root, &mut map);
+    map
+}
+
+/// `--yes --only-phase companion` plus the Tailscale login and node name.
+fn run_companion_only(h: &Harness, extra: &[&str]) -> Output {
+    let mut args = vec![
+        "--yes",
+        "--only-phase",
+        "companion",
+        "--tailscale-login",
+        LOGIN,
+        "--rp-id",
+        RP_ID,
+    ];
+    args.extend_from_slice(extra);
+    h.run(&args)
+}
+
+/// SET45: after exit 5 (every other phase finished, the companion rolled back),
+/// `--only-phase companion` sets the companion up alone, as the user: no escalation, no root
+/// call, no package, toolchain, build, install, access, enrollment or lock-screen step, the fake
+/// root untouched; the same configuration and units as a full run. A second run is `already
+/// done` and changes nothing; a dry run changes nothing.
+#[test]
+fn test_set45_only_phase_companion_retries_the_companion_alone() {
+    let mut h = Harness::new("onlycomp");
+    h.set_env("STUB_REMOTE_RC", "78");
+    let first = h.run_companion(&[]);
+    assert_eq!(code(&first), 5, "{}", text(&first));
+    assert!(
+        !h.remote_toml().exists(),
+        "the failed companion is rolled back"
+    );
+    h.unset_env("STUB_REMOTE_RC");
+
+    let root_before = root_tree(&h);
+    let dry = run_companion_only(&h, &["--dry-run"]);
+    assert_eq!(code(&dry), 0, "{}", text(&dry));
+    assert!(h.log_lines().iter().all(|l| is_read_only_call(l)));
+    assert!(!h.remote_toml().exists(), "a dry run writes nothing");
+
+    let out = run_companion_only(&h, &[]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let lines = h.log_lines();
+    assert_no_forbidden_calls(&lines);
+    assert!(
+        !lines.iter().any(|l| l.starts_with("uid=0 ")),
+        "nothing runs as root: {lines:?}"
+    );
+    for absent in [
+        &["sudo"][..],
+        &["pacman -S"],
+        &["cargo-env"],
+        &["install_rustup.sh"],
+        &["uid=1000 install.sh"],
+        &["add-user"],
+        &["soos-enroll"],
+        &["wait_daemon_ready.sh"],
+        &["gnome-extensions"],
+        &["--system-phase"],
+    ] {
+        assert!(
+            !has_line(&lines, absent),
+            "the companion-only run must not run {absent:?}: {lines:?}"
+        );
+    }
+    let install = find_line(&lines, &["uid=1000 install_remote.sh"]);
+    let validate = find_line(&lines, &["uid=1000 soos-remote --config", "passkeys list"]);
+    let enable = find_line(
+        &lines,
+        &["uid=1000 systemctl --user enable --now soos-remote.service"],
+    );
+    assert!(install < validate && validate < enable, "{lines:?}");
+    assert_eq!(
+        fs::read_to_string(h.remote_toml()).expect("remote.toml"),
+        managed_remote([true, false, true, true, true, true, false, true])
+    );
+    assert_eq!(mode_of(&h.remote_toml()), 0o600);
+    assert!(h.user_unit("soos-remote.service", "enabled"));
+    assert!(h.user_unit("soos-remote.service", "active"));
+    let t = text(&out);
+    assert!(
+        t.contains("[PLAN] other phases: not run (--only-phase companion)"),
+        "{t}"
+    );
+    assert!(
+        t.contains("[DONE] companion: soos-remote.service running"),
+        "{t}"
+    );
+    for phase in [
+        "packages",
+        "build",
+        "system",
+        "access",
+        "verify",
+        "enrollment",
+        "state",
+    ] {
+        assert!(
+            !t.contains(&format!("[PLAN] {phase}:"))
+                && !t.contains(&format!("[DONE] {phase}"))
+                && !t.contains(&format!("[FAIL] {phase}")),
+            "{phase} must not run:\n{t}"
+        );
+    }
+    assert_eq!(root_before, root_tree(&h), "the fake root is never written");
+
+    // Idempotent: everything is already done, nothing changes.
+    let before = h.snapshot();
+    let again = run_companion_only(&h, &[]);
+    assert_eq!(code(&again), 0, "{}", text(&again));
+    let t = text(&again);
+    assert!(t.contains("[PLAN] companion config: already done"), "{t}");
+    assert!(t.contains("[DONE] companion: already up to date"), "{t}");
+    for absent in [
+        &["systemctl --user enable"][..],
+        &["systemctl --user start"],
+        &["systemctl --user restart"],
+    ] {
+        assert!(!has_line(&h.log_lines(), absent), "{absent:?}");
+    }
+    assert_eq!(
+        before,
+        h.snapshot(),
+        "a second companion-only run changes nothing"
+    );
+
+    // A new failure rolls back as in a full run and exits 5.
+    let good = fs::read_to_string(h.remote_toml()).unwrap();
+    h.set_env("STUB_REMOTE_RC", "78");
+    let out = run_companion_only(&h, &["--remote-unlock", "on"]);
+    assert_eq!(code(&out), 5, "{}", text(&out));
+    assert!(text(&out).contains("[FAIL] companion"), "{}", text(&out));
+    assert_eq!(
+        fs::read_to_string(h.remote_toml()).unwrap(),
+        good,
+        "the failed companion-only run restores the configuration"
+    );
+    assert_eq!(mode_of(&h.remote_toml()), 0o600);
+    assert!(!h.log_lines().iter().any(|l| l.starts_with("uid=0 ")));
+}
+
+/// SET45: refused combinations and preconditions: exit 2 before any change, read-only calls
+/// only. An option of another phase, a root start, no installed soos, a companion that would be
+/// skipped, the access phase not done, and the push sender socket not listening.
+#[test]
+fn test_set45_only_phase_companion_refusals_and_preconditions() {
+    let mut h = Harness::new("onlycomp_refused");
+    h.set_env("STUB_REMOTE_RC", "78");
+    assert_eq!(code(&h.run_companion(&["--push", "off"])), 5);
+    h.unset_env("STUB_REMOTE_RC");
+    let before = h.snapshot();
+    let refused = |h: &Harness, args: &[&str], needle: &str| {
+        let out = h.run(args);
+        assert_eq!(code(&out), 2, "{args:?} must exit 2: {}", text(&out));
+        assert!(
+            text(&out).contains(needle),
+            "{args:?}: {needle}\n{}",
+            text(&out)
+        );
+        let lines = h.log_lines();
+        assert!(
+            lines.iter().all(|l| is_read_only_call(l)),
+            "{args:?} must change nothing: {lines:?}"
+        );
+    };
+    for extra in [
+        &["--no-enroll"][..],
+        &["--enroll-other-user"],
+        &["--reinstall"],
+        &["--skip-packages"],
+        &["--presence", "off"],
+        &["--lock-widget", "on"],
+        &["--no-remote"],
+    ] {
+        let mut args = vec!["--yes", "--only-phase", "companion"];
+        args.extend_from_slice(extra);
+        refused(&h, &args, "--only-phase companion only takes");
+    }
+    // Nothing to retry: no login and node name, and no remote.toml that names them.
+    refused(
+        &h,
+        &["--yes", "--only-phase", "companion"],
+        "nothing to retry",
+    );
+    // The access phase has not run.
+    fs::rename(h.state.join("in_group"), h.state.join("in_group.off")).unwrap();
+    refused(
+        &h,
+        &[
+            "--yes",
+            "--only-phase",
+            "companion",
+            "--tailscale-login",
+            LOGIN,
+            "--rp-id",
+            RP_ID,
+        ],
+        "the access phase has not run",
+    );
+    fs::rename(h.state.join("in_group.off"), h.state.join("in_group")).unwrap();
+    // Push on, but the system socket is not listening (only the system phase enables it).
+    let socket = format!("soos-push-sender@{}.socket", real_uid());
+    h.set_env("STUB_SYSTEM_OFF_UNIT", &socket);
+    refused(
+        &h,
+        &[
+            "--yes",
+            "--only-phase",
+            "companion",
+            "--tailscale-login",
+            LOGIN,
+            "--rp-id",
+            RP_ID,
+            "--push",
+            "on",
+        ],
+        &format!("{socket} is not enabled and listening"),
+    );
+    h.unset_env("STUB_SYSTEM_OFF_UNIT");
+    assert_eq!(before, h.snapshot(), "refused runs write nothing");
+
+    // Started as root: refused (the companion runs as the session owner, never as root).
+    let mut root = Harness::new("onlycomp_root");
+    root.set_env("STUB_AS_ROOT", "1");
+    root.set_env("SUDO_USER", "alice");
+    let before = root.snapshot();
+    let out = root.run(&["--yes", "--only-phase", "companion"]);
+    assert_eq!(code(&out), 2, "{}", text(&out));
+    assert!(text(&out).contains("never as root"), "{}", text(&out));
+    assert!(root.log_lines().iter().all(|l| is_read_only_call(l)));
+    assert_eq!(before, root.snapshot());
+
+    // Not installed yet.
+    let fresh = Harness::new("onlycomp_fresh");
+    let before = fresh.snapshot();
+    let out = run_companion_only(&fresh, &[]);
+    assert_eq!(code(&out), 2, "{}", text(&out));
+    assert!(
+        text(&out).contains("run setup without --only-phase first"),
+        "{}",
+        text(&out)
+    );
+    assert!(fresh.log_lines().iter().all(|l| is_read_only_call(l)));
+    assert_eq!(before, fresh.snapshot());
+}
+
+/// SET45: the camera view needs the daemon `[preview]` section only the system phase creates:
+/// with the read path pointed at the fake root and no `daemon.toml`, the companion-only run is
+/// refused before any change.
+#[test]
+fn test_set45_only_phase_companion_needs_the_daemon_preview_section() {
+    let h = Harness::new("onlycomp_preview");
+    let first = h.run_companion(&["--camera-view", "off"]);
+    assert_eq!(code(&first), 0, "{}", text(&first));
+    srp_point_read_paths_at_fake_root(&h);
+    assert!(!h.daemon_toml().exists());
+    let before = h.snapshot();
+    let out = run_companion_only(&h, &["--camera-view", "on"]);
+    assert_eq!(code(&out), 2, "{}", text(&out));
+    assert!(
+        text(&out).contains("which only the system phase creates or reads"),
+        "{}",
+        text(&out)
+    );
+    assert!(h.log_lines().iter().all(|l| is_read_only_call(l)));
+    assert_eq!(before, h.snapshot());
+}
+
+/// SET52 (GitHub #707.8 second PR, review findings of the first PR): the companion-only run
+/// without cargo is refused before any change and names the toolchain phase; with the camera
+/// view on and a `daemon.toml` that exists but the user cannot read, it is refused with its own
+/// message, which sends the user to the whole setup (the system phase reads the file as root)
+/// instead of back to `--only-phase companion`; both never escalate (owner decision of
+/// 2026-12-12: the companion retry never escalates).
+#[test]
+fn test_set52_companion_only_refusals_without_cargo_or_with_unreadable_daemon_toml() {
+    let mut h = Harness::new("onlycomp_nocargo");
+    h.set_env("STUB_REMOTE_RC", "78");
+    assert_eq!(code(&h.run_companion(&["--push", "off"])), 5);
+    h.unset_env("STUB_REMOTE_RC");
+    for cargo in [h.dir.join("stubs/cargo"), h.home.join(".cargo/bin/cargo")] {
+        if cargo.exists() {
+            fs::remove_file(&cargo).unwrap();
+        }
+    }
+    let before = h.snapshot();
+    let out = run_companion_only(&h, &["--push", "off"]);
+    assert_eq!(code(&out), 2, "{}", text(&out));
+    let t = text(&out);
+    assert!(t.contains("No cargo for"), "{t}");
+    assert!(t.contains("the toolchain phase has not run"), "{t}");
+    assert!(t.contains("run the whole setup instead"), "{t}");
+    let lines = h.log_lines();
+    assert!(lines.iter().all(|l| is_read_only_call(l)), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("sudo")), "{lines:?}");
+    assert_eq!(before, h.snapshot());
+
+    let h = Harness::new("onlycomp_unreadable");
+    let first = h.run_companion(&["--camera-view", "off"]);
+    assert_eq!(code(&first), 0, "{}", text(&first));
+    srp_point_read_paths_at_fake_root(&h);
+    fs::create_dir_all(h.daemon_toml().parent().unwrap()).unwrap();
+    fs::write(h.daemon_toml(), "[preview]\nenabled = true\n").unwrap();
+    // The snapshot reads every file: it is taken while the file is readable, then the file is
+    // made unreadable for the run and readable again for the second snapshot.
+    let before = h.snapshot();
+    fs::set_permissions(h.daemon_toml(), fs::Permissions::from_mode(0o000)).unwrap();
+    let out = run_companion_only(&h, &["--camera-view", "on"]);
+    assert_eq!(code(&out), 2, "{}", text(&out));
+    let t = text(&out);
+    assert!(t.contains("alice cannot read it"), "{t}");
+    assert!(
+        t.contains("Retry the whole setup instead (./scripts/setup.sh without --only-phase)"),
+        "{t}"
+    );
+    assert!(
+        !t.contains("which only the system phase creates or reads"),
+        "the absent-file message would send the user round in a loop: {t}"
+    );
+    let lines = h.log_lines();
+    assert!(lines.iter().all(|l| is_read_only_call(l)), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("sudo")), "{lines:?}");
+    assert_eq!(mode_of(&h.daemon_toml()), 0, "the file is left as it was");
+    fs::set_permissions(h.daemon_toml(), fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(before, h.snapshot());
+}

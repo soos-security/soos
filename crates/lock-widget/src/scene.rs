@@ -135,7 +135,11 @@ impl Scene {
             return;
         }
         let shown_ring = self.ring_at(now_ms);
-        let leaving_scan = self.presented == Presented::Scanning;
+        // GitHub #680: the intent prompt is a running scan and turns like one.
+        let leaving_scan = matches!(
+            self.presented,
+            Presented::Scanning | Presented::AwaitingIntent
+        );
         self.from_ring = shown_ring;
         self.presented = presented;
         self.sequence = sequence;
@@ -144,7 +148,7 @@ impl Scene {
             return;
         }
         match presented {
-            Presented::Scanning => {
+            Presented::Scanning | Presented::AwaitingIntent => {
                 let scan_start = match self.scan_start {
                     Some((scan, start)) if scan == sequence => start,
                     _ => now_ms,

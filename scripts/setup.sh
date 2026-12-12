@@ -222,6 +222,9 @@ PRESENCE=""
 LOCK_WIDGET=""
 SKIP_PACKAGES=false
 REINSTALL=false
+# --only-phase (GitHub #707 third slice, #707.8): one phase retried alone; allow-list in the
+# parser (spec AI/architect_spec_setup_phase_model.md).
+ONLY_PHASE=""
 DISTRO_OVERRIDE=""
 PREFIX="/usr"
 SYSCONFDIR="/etc"
@@ -278,6 +281,27 @@ Options:
                            exact command is printed and reported not applied
   --skip-packages          Do not install missing packages (the command is printed)
   --reinstall              Run scripts/install.sh even when the install looks complete
+  --only-phase <PHASE>     Run one phase alone on an installed soos, to retry it;
+                           PHASE is enrollment, companion, lockscreen, access,
+                           presence or lock-widget. No package, toolchain,
+                           build or system install step runs, and no phase
+                           other than PHASE. enrollment: the daemon check and
+                           the face enrollment only (one escalation); it also
+                           takes --enroll-other-user. companion: the phone
+                           companion only, as you, never as root (no
+                           escalation); it also takes the phone companion
+                           options, and needs the soos group, cargo, and the
+                           push sender socket and camera view daemon side that
+                           a full run sets up. lockscreen: the lock-screen step
+                           only, as you, never as root (no escalation); it reads
+                           the lock widget state the system phase recorded.
+                           access, presence, lock-widget: that root step only
+                           (one escalation), on an installed and verified
+                           system; a failure rolls back that step only.
+                           presence also takes --presence, lock-widget also
+                           takes --lock-widget. Each also takes --yes,
+                           --dry-run, --user, --distro and the directory
+                           options, nothing else
   --distro <FAMILY>        Package family: debian, fedora or arch (default:
                            detected from os-release)
   --prefix <DIR>           Installation prefix (default: /usr)
@@ -500,6 +524,17 @@ while [[ $# -gt 0 ]]; do
             REINSTALL=true
             shift
             ;;
+        --only-phase)
+            require_value "$@"
+            # The allow-list: the phases that can run alone (spec
+            # AI/architect_spec_setup_phase_model.md section 1,
+            # AI/architect_spec_setup_root_phase_retry.md section 1).
+            case "$2" in
+                enrollment|companion|lockscreen|access|presence|lock-widget) ONLY_PHASE="$2" ;;
+                *) usage_error "--only-phase takes enrollment, companion, lockscreen, access, presence or lock-widget: '$2'" ;;
+            esac
+            shift 2
+            ;;
         --distro)
             require_value "$@"
             case "$2" in
@@ -584,9 +619,29 @@ done
 IS_ROOT=false
 [[ "$(id -u)" == "0" ]] && IS_ROOT=true
 
+# True for the root flag phases run alone (GitHub #707.8 second PR, spec
+# AI/architect_spec_setup_root_phase_retry.md): access, presence and lock widget, each with a
+# rollback journal of its own.
+phase_root_flag() {
+    case "${ONLY_PHASE}" in
+        access|presence|lock-widget) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# True for the phases run alone that have a root half and build nothing: the enrollment and the
+# root flag phases. Their root half takes no --artifact-dir.
+phase_root_only() {
+    [[ "${ONLY_PHASE}" == enrollment ]] || phase_root_flag
+}
+
 if [[ "${SYSTEM_PHASE}" == true ]]; then
-    if [[ "${IS_ROOT}" != true || -z "${TARGET_USER}" || -z "${ARTIFACT_DIR_ARG}" \
-            || -z "${LOCAL_SEAT_ARG}" || "${DRY_RUN}" == true ]]; then
+    # --only-phase enrollment, access, presence and lock-widget build and install nothing: their
+    # root half takes no --artifact-dir. The user phases have no root half (refused below).
+    if [[ "${IS_ROOT}" != true || -z "${TARGET_USER}" || -z "${LOCAL_SEAT_ARG}" \
+            || "${DRY_RUN}" == true \
+            || ( -n "${ONLY_PHASE}" && -n "${ARTIFACT_DIR_ARG}" ) \
+            || ( -z "${ONLY_PHASE}" && -z "${ARTIFACT_DIR_ARG}" ) ]]; then
         usage_error "--system-phase is internal: it runs as root with --user, --artifact-dir and --local-seat, without --dry-run"
     fi
 elif [[ -n "${ARTIFACT_DIR_ARG}" || -n "${LOCAL_SEAT_ARG}" || -n "${PUSH_SENDER_ARG}" ]]; then
@@ -716,6 +771,43 @@ ask_features() {
         esac
         resolve_features "${use_file}" || return 0
     done
+}
+
+# --only-phase changes no other phase: an option that would is refused (spec
+# AI/architect_spec_setup_phase_model.md section 3.2, AI/architect_spec_setup_root_phase_retry.md
+# section 2). The companion options belong to the companion, --enroll-other-user to the
+# enrollment, --presence to the presence phase, --lock-widget to the lock widget phase.
+if [[ -n "${ONLY_PHASE}" ]]; then
+    if [[ "${ENROLL}" != true || "${REINSTALL}" == true || "${SKIP_PACKAGES}" == true \
+            || ( "${ONLY_PHASE}" != presence && -n "${PRESENCE}" ) \
+            || ( "${ONLY_PHASE}" != lock-widget && -n "${LOCK_WIDGET}" ) \
+            || "${NO_REMOTE}" == true \
+            || ( "${ONLY_PHASE}" != companion && "${COMPANION_OPTS}" == true ) \
+            || ( "${ONLY_PHASE}" != enrollment && "${ENROLL_OTHER_USER}" == true ) \
+            || -n "${PUSH_SENDER_ARG}" || -n "${ARTIFACT_DIR_ARG}" ]]; then
+        case "${ONLY_PHASE}" in
+            enrollment) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --enroll-other-user, --distro and the directory options" ;;
+            companion) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --distro, the directory options and the phone companion options" ;;
+            presence) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --presence, --distro and the directory options" ;;
+            lock-widget) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --lock-widget, --distro and the directory options" ;;
+            *) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --distro and the directory options" ;;
+        esac
+    fi
+    # The user phases run as the session owner and have no root half.
+    if ! phase_root_only && [[ "${IS_ROOT}" == true || "${SYSTEM_PHASE}" == true ]]; then
+        usage_error "--only-phase ${ONLY_PHASE} runs as the session owner, never as root: run it as that user, without sudo"
+    fi
+fi
+
+# True when this run builds with cargo as the build user: a full run, or --only-phase companion
+# (scripts/install_remote.sh builds soos-remote). The build-side preflight runs exactly then.
+phase_builds() {
+    [[ -z "${ONLY_PHASE}" || "${ONLY_PHASE}" == companion ]]
+}
+
+# True when this run has a root half: a full run, --only-phase enrollment, or a root flag phase.
+phase_escalates() {
+    [[ -z "${ONLY_PHASE}" ]] || phase_root_only
 }
 
 if [[ "${SYSTEM_PHASE}" == true ]]; then
@@ -1143,6 +1235,9 @@ BUILD_UID=""
 BUILD_HOME=""
 resolve_build_user() {
     local info=""
+    # --only-phase enrollment, lockscreen and the root flag phases build nothing: no build user
+    # is needed or checked.
+    phase_builds || return 0
     if [[ "${IS_ROOT}" != true ]]; then
         BUILD_USER="$(id -un)"
     else
@@ -1184,6 +1279,7 @@ resolve_target_dir() {
 # target directory must belong to the build user, or cargo fails late.
 check_target_dir_owner() {
     local hit=""
+    phase_builds || return 0
     [[ -n "${BUILD_UID}" && -d "${TARGET_DIR}" ]] || return 0
     local q_target
     q_target="$(printf '%q' "${TARGET_DIR}")"
@@ -1206,6 +1302,8 @@ check_target_dir_owner() {
 # file belong to the build user or root and are not group- or other-writable.
 check_cargo_config_ancestors() {
     local dir name file cargo_dir own_home="" owned
+    # --only-phase enrollment, lockscreen and the root flag phases run no cargo.
+    phase_builds || return 0
     # Cargo walks up from its physical working directory (getcwd), so the physical paths of
     # the checkout and of ~/.cargo are the ones compared.
     dir="$(cd -P -- "${WORKSPACE_ROOT}" && pwd -P)" || dir="${WORKSPACE_ROOT}"
@@ -2725,6 +2823,71 @@ print_daemon_preview_plan() {
     esac
 }
 
+# --only-phase companion (spec AI/architect_spec_setup_phase_model.md section 3.3): the outputs of
+# the earlier phases the companion needs, checked read-only before any change. It never escalates,
+# so the root steps of its plan (the push sender socket and the daemon [preview] section) must
+# already be done; each refusal names the phase that has not run.
+companion_only_preconditions() {
+    # Owner decision of 2026-12-12 (#707): the companion retry never escalates; a missing root
+    # output sends the user to the whole setup, which does it and then sets up the companion.
+    local fix="run the whole setup instead (./scripts/setup.sh without --only-phase), which also sets up the phone companion"
+    if [[ "${COMPANION_RUN}" != true ]]; then
+        preflight_fail "The phone companion would be skipped (${COMPANION_SKIP:-not set up}): --only-phase companion has nothing to retry."
+        return 0
+    fi
+    if ! user_in_group; then
+        preflight_fail "${TARGET_USER} is not in the soos group (the access phase has not run): ${fix}."
+    fi
+    if ! cargo_path >/dev/null; then
+        preflight_fail "No cargo for ${BUILD_USER:-the build user} (the toolchain phase has not run; scripts/install_remote.sh builds soos-remote with it): ${fix}."
+    fi
+    # Units not installed: push stays unavailable, as in a full run (its root step skips too).
+    if [[ "${PUSH_SENDER_PLAN}" == on ]] && ! sender_units_missing "${SENDER_SOCKET_UNIT}" \
+            && ! { system_unit_query is-enabled "${SENDER_SOCKET_UNIT}" \
+                && system_unit_query is-active "${SENDER_SOCKET_UNIT}"; }; then
+        preflight_fail "${SENDER_SOCKET_UNIT} is not enabled and listening (the system phase enables it for push notifications): ${fix}."
+    fi
+    if [[ "${CAMERA_DAEMON}" == on ]]; then
+        case "${DAEMON_PREVIEW_STATE}" in
+            absent)
+                preflight_fail "The camera view needs the [preview] section of ${DAEMON_TOML}, which only the system phase creates or reads: ${fix}."
+                ;;
+            unreadable)
+                # A full run reads it as root but leaves its mode as it is, so pointing back to
+                # --only-phase companion would refuse again: the whole setup is the retry.
+                preflight_fail "${DAEMON_TOML} exists but ${TARGET_USER} cannot read it, so --only-phase companion cannot check its [preview] section for the camera view (it never escalates; only root reads the file). Retry the whole setup instead (./scripts/setup.sh without --only-phase): its system phase reads the file as root."
+                ;;
+        esac
+    fi
+}
+
+# --only-phase access|presence|lock-widget (spec AI/architect_spec_setup_root_phase_retry.md
+# section 3): what an installed and verified system shows before a root flag phase runs alone.
+# These are the checks of system_up_to_date that need no build of the same run; the build
+# comparison stays the system phase's own same-run rule (the system phase never runs alone).
+# Prints the first missing item, nothing when every check passes. Read-only.
+root_phase_missing() {
+    local bin
+    for bin in "${ENROLL_BIN}" "${ADMIN_BIN}" "${DAEMON_BIN}"; do
+        if [[ ! -x "${bin}" ]]; then
+            printf 'soos is not installed yet (%s not found)' "${bin}"
+            return 0
+        fi
+    done
+    if ! run_bounded "${QUERY_TIMEOUT_S}" getent group soos >/dev/null 2>&1; then
+        printf 'the soos group does not exist'
+        return 0
+    fi
+    if ! bash "${SCRIPT_DIR}/download_models.sh" --check-only \
+            --manifest "${MODELS_DIR}/manifest.toml" --target-dir "${MODELS_DIR}" >/dev/null 2>&1; then
+        printf 'the installed models do not verify against %s' "${MODELS_DIR}/manifest.toml"
+        return 0
+    fi
+    if ! unit_query is-enabled; then
+        printf '%s is not enabled' "${UNIT}"
+    fi
+}
+
 # =============================================================================
 # State file (bounded, strict grammar, no secret)
 # =============================================================================
@@ -2903,6 +3066,9 @@ fail_and_rollback() {
     rollback_journal
     ROLLBACK_ARMED=false
     error "Setup FAILED in phase ${phase}; setup's own changes of this run were rolled back."
+    if [[ -n "${ONLY_PHASE}" ]]; then
+        error "Only the ${phase} phase ran (--only-phase ${ONLY_PHASE}): what earlier runs did is kept."
+    fi
     error "The soos install itself (scripts/install.sh) is kept; remove it with: sudo ./scripts/uninstall.sh --keep-data"
     exit "${EXIT_FAILURE}"
 }
@@ -3370,6 +3536,52 @@ finish_with_state() {
 SYSTEM_SKIPPED=false
 NOT_READY_AFTER_ENROLL=false
 PREVIEW_DAEMON_DOWN=false
+
+# --only-phase enrollment, root half (GitHub #707 third slice): the daemon check and the face
+# enrollment of an installed soos, nothing else. No install, access, presence, lock-widget,
+# push-sender or camera-view phase runs, so there is nothing to roll back. The state file is
+# written as by a full run: sticky keys kept (read by root_preflight), `enrolled` from the
+# template, presence, lock widget and PAM stack recomputed from the live system.
+run_enrollment_only() {
+    if [[ ! -x "${ENROLL_BIN}" ]]; then
+        error "soos is not installed yet (${ENROLL_BIN} not found): run setup without --only-phase first; nothing was changed."
+        exit "${STATE_REFUSE_CODE}"
+    fi
+    if ! phase_verify; then
+        finish_with_state "${EXIT_NOT_READY}"
+    fi
+    phase_enrollment
+    if [[ "${NOT_READY_AFTER_ENROLL}" == true ]]; then
+        finish_with_state "${EXIT_NOT_READY}"
+    elif [[ "${ENROLL_FAILED}" == true ]]; then
+        finish_with_state "${EXIT_INCOMPLETE}"
+    fi
+    finish_with_state 0
+}
+
+# --only-phase access|presence|lock-widget, root half (GitHub #707.8 second PR, spec
+# AI/architect_spec_setup_root_phase_retry.md section 4): one root flag phase of an installed and
+# verified soos, with a journal of its own. The journal starts empty, so a failure or a signal
+# undoes only what this phase did in this run; what earlier runs did is never journaled here and
+# never undone. The state file is written as by a full run (sticky keys kept by root_preflight,
+# the rest recomputed from the live system).
+run_root_phase_only() {
+    local missing
+    missing="$(root_phase_missing)"
+    if [[ -n "${missing}" ]]; then
+        error "${missing} (the system phase has not finished): run setup without --only-phase first; nothing was changed."
+        exit "${STATE_REFUSE_CODE}"
+    fi
+    JOURNAL=()
+    ROLLBACK_ARMED=true
+    case "${ONLY_PHASE}" in
+        access) phase_access || fail_and_rollback "access" ;;
+        presence) phase_presence || fail_and_rollback "presence" ;;
+        lock-widget) phase_lock_widget || fail_and_rollback "lock widget" ;;
+    esac
+    finish_with_state 0
+}
+
 run_system_phase() {
     STATE_REFUSE_CODE="${EXIT_REFUSED}"
     [[ "${SYSTEM_PHASE}" != true ]] && STATE_REFUSE_CODE="${EXIT_USAGE}"
@@ -3380,6 +3592,12 @@ run_system_phase() {
     trap 'on_signal 143' TERM
     trap on_exit_system EXIT
 
+    if [[ "${ONLY_PHASE}" == enrollment ]]; then
+        run_enrollment_only
+    fi
+    if phase_root_flag; then
+        run_root_phase_only
+    fi
     local rc=0
     phase_system || rc=$?
     if [[ "${rc}" -eq "${EXIT_NOT_READY}" ]]; then
@@ -3461,16 +3679,24 @@ fi
 CAMERA_NODES="$(camera_node_count)"
 DISPLAY_MANAGER="$(display_manager)"
 TAILSCALE_VERSION="$(tailscale_version)"
-if [[ -n "${FAMILY}" ]]; then
+# --only-phase installs no package: no package group is queried. Enrollment and lockscreen build
+# nothing: no target directory is resolved (the enrollment root half takes no --artifact-dir);
+# the companion resolves it for scripts/install_remote.sh.
+TARGET_DIR=""
+ARTIFACT_DIR=""
+if [[ -n "${FAMILY}" && -z "${ONLY_PHASE}" ]]; then
     detect_packages build models gui
 fi
-TARGET_DIR="$(resolve_target_dir)"
-ARTIFACT_DIR="${TARGET_DIR}/release"
+if phase_builds; then
+    TARGET_DIR="$(resolve_target_dir)"
+    ARTIFACT_DIR="${TARGET_DIR}/release"
+fi
 check_target_dir_owner
 check_cargo_config_ancestors
 
 ESCALATE=()
-if [[ "${IS_ROOT}" != true ]]; then
+# The user phases run alone (--only-phase companion or lockscreen) never escalate.
+if [[ "${IS_ROOT}" != true ]] && phase_escalates; then
     if command -v sudo >/dev/null 2>&1; then
         ESCALATE=(sudo --)
     elif command -v doas >/dev/null 2>&1; then
@@ -3511,12 +3737,29 @@ if [[ "${IS_ROOT}" == true && "${PREFLIGHT_ERRORS}" -eq 0 ]]; then
     root_preflight
 fi
 
+# --only-phase needs an installed soos; only the companion phase resolves the companion.
+if [[ -n "${ONLY_PHASE}" && ! -x "${ENROLL_BIN}" ]]; then
+    preflight_fail "soos is not installed yet (${ENROLL_BIN} not found): run setup without --only-phase first."
+fi
+
 # Phone companion: decided now (read-only; may ask the login and node name). Its package group
-# is queried only when it runs.
-if [[ "${PREFLIGHT_ERRORS}" -eq 0 ]]; then
+# is queried only when it runs in a full run (--only-phase installs no package).
+if [[ "${PREFLIGHT_ERRORS}" -eq 0 && ( -z "${ONLY_PHASE}" || "${ONLY_PHASE}" == companion ) ]]; then
     resolve_companion
-    if [[ "${COMPANION_RUN}" == true && -n "${FAMILY}" ]]; then
+    if [[ "${COMPANION_RUN}" == true && -n "${FAMILY}" && -z "${ONLY_PHASE}" ]]; then
         detect_packages companion
+    fi
+fi
+# --only-phase companion: the outputs of the earlier phases it needs (read-only).
+if [[ "${PREFLIGHT_ERRORS}" -eq 0 && "${ONLY_PHASE}" == companion ]]; then
+    companion_only_preconditions
+fi
+# --only-phase access|presence|lock-widget: an installed and verified system (read-only; the
+# root half checks it again as root).
+if [[ "${PREFLIGHT_ERRORS}" -eq 0 ]] && phase_root_flag; then
+    ROOT_PHASE_MISSING="$(root_phase_missing)"
+    if [[ -n "${ROOT_PHASE_MISSING}" ]]; then
+        preflight_fail "${ROOT_PHASE_MISSING} (the system phase has not finished): run setup without --only-phase first."
     fi
 fi
 
@@ -3527,119 +3770,158 @@ fi
 
 plan() { printf '[PLAN] %s: %s - %s\n' "$1" "$2" "$3"; }
 
-PKG_COMMAND="${PKG_INSTALL_CMD[*]} ${MISSING_PACKAGES[*]}"
-if [[ "${IS_ROOT}" != true ]]; then
-    PKG_COMMAND="${ESCALATE[0]:-sudo} ${PKG_COMMAND}"
-fi
-GROUPS_TEXT="$(printf '%s, ' "${REQUESTED_GROUPS[@]}")"
-GROUPS_TEXT="${GROUPS_TEXT%, }"
-if [[ ${#MISSING_PACKAGES[@]} -eq 0 ]]; then
-    plan packages "already done" "every package of check_build_deps.sh (${GROUPS_TEXT}) is installed"
-elif [[ "${SKIP_PACKAGES}" == true ]]; then
-    plan packages "skipped (--skip-packages)" "missing: ${MISSING_PACKAGES[*]}; install them with: ${PKG_COMMAND}"
-else
-    plan packages "will run" "${PKG_COMMAND} (package groups: ${GROUPS_TEXT})"
-fi
-CARGO_FOUND="$(cargo_path)" || CARGO_FOUND=""
-if [[ -n "${CARGO_FOUND}" ]]; then
-    plan toolchain "already done" "cargo found: ${CARGO_FOUND}"
-    if [[ ! -x "${BUILD_HOME}/.cargo/bin/rustup" ]] && ! command -v rustup >/dev/null 2>&1; then
-        warn "cargo without rustup ignores the toolchain pinned by rust-toolchain.toml; scripts/install_rustup.sh is recommended."
+# The plan lines of the root flag phases: printed by the full run and by --only-phase <phase>
+# (spec AI/architect_spec_setup_root_phase_retry.md section 5).
+plan_access() {
+    if user_in_group; then
+        plan access "already done" "${TARGET_USER} is in the soos group"
+    else
+        plan access "will run" "soos-admin add-user ${TARGET_USER}"
     fi
+}
+
+plan_presence() {
+    # With a non-default --sysconfdir every presence plan line also says "not applied".
+    PRESENCE_PLAN_NOTE=""
+    presence_flag_elsewhere && PRESENCE_PLAN_NOTE=", $(presence_not_applied "$(presence_requested)")"
+    case "${PRESENCE}" in
+        off)
+            if [[ -e "${PRESENCE_FLAG}" ]] && presence_flag_elsewhere; then
+                plan presence "already done" "off recorded in ${PRESENCE_FLAG}${PRESENCE_PLAN_NOTE}"
+            elif [[ -e "${PRESENCE_FLAG}" ]]; then
+                plan presence "already done" "auto-unlock off"
+            else
+                plan presence "will run" "create ${PRESENCE_FLAG}${PRESENCE_PLAN_NOTE}"
+            fi
+            ;;
+        on)
+            if [[ -e "${PRESENCE_FLAG}" ]]; then
+                plan presence "will run" "remove ${PRESENCE_FLAG}${PRESENCE_PLAN_NOTE}"
+            elif presence_flag_elsewhere; then
+                plan presence "already done" "on recorded (no ${PRESENCE_FLAG})${PRESENCE_PLAN_NOTE}"
+            else
+                plan presence "already done" "auto-unlock on"
+            fi
+            ;;
+        *)
+            plan presence "already done" "$(presence_report)"
+            ;;
+    esac
+}
+
+plan_lock_widget() {
+    # With a non-default --sysconfdir every lock-widget plan line also says "not applied".
+    LW_PLAN_NOTE=""
+    lock_widget_flag_elsewhere && LW_PLAN_NOTE=", $(lock_widget_not_applied "$(lock_widget_requested)")"
+    case "${LOCK_WIDGET}" in
+        off)
+            if [[ -e "${LOCK_WIDGET_FLAG}" ]]; then
+                plan "lock widget" "already done" "off${LW_PLAN_NOTE}"
+            else
+                plan "lock widget" "will run" "create ${LOCK_WIDGET_FLAG}${LW_PLAN_NOTE}"
+            fi
+            ;;
+        on)
+            if [[ -e "${LOCK_WIDGET_FLAG}" ]]; then
+                plan "lock widget" "will run" "remove ${LOCK_WIDGET_FLAG}${LW_PLAN_NOTE}"
+            else
+                plan "lock widget" "already done" "on${LW_PLAN_NOTE}"
+            fi
+            ;;
+        *)
+            plan "lock widget" "already done" "$(lock_widget_report)"
+            ;;
+    esac
+}
+
+if [[ -n "${ONLY_PHASE}" ]]; then
+    case "${ONLY_PHASE}" in
+        enrollment) plan "other phases" "not run (--only-phase ${ONLY_PHASE})" "packages, toolchain, build, system install, access, presence, lock widget, lock screen and companion stay as they are" ;;
+        companion) plan "other phases" "not run (--only-phase ${ONLY_PHASE})" "packages, toolchain, build, system install, access, presence, lock widget, push sender, camera view (daemon), verify, enrollment and lock screen stay as they are; no escalation" ;;
+        access|presence|lock-widget) plan "other phases" "not run (--only-phase ${ONLY_PHASE})" "packages, toolchain, build, system install, the other root steps, push sender, camera view (daemon), verify, enrollment, lock screen and companion stay as they are; one escalation; a failure rolls back this phase only" ;;
+        *) plan "other phases" "not run (--only-phase ${ONLY_PHASE})" "packages, toolchain, build, system install, access, presence, lock widget, verify, enrollment and companion stay as they are; no escalation" ;;
+    esac
 else
-    plan toolchain "will run" "scripts/install_rustup.sh as ${BUILD_USER} (verified rustup-init, pinned toolchain)"
-fi
-plan build "will run" "cargo build --release --locked --workspace as ${BUILD_USER} (incremental)"
-if [[ "${REINSTALL}" == true ]]; then
-    plan system "will run" "scripts/install.sh --start (--reinstall)"
-elif system_up_to_date "${ARTIFACT_DIR}"; then
-    plan system "already done" "installed files equal the current build, models verified, unit enabled and active (checked again after the build)"
-else
-    plan system "will run" "scripts/install.sh --start"
-fi
-if user_in_group; then
-    plan access "already done" "${TARGET_USER} is in the soos group"
-else
-    plan access "will run" "soos-admin add-user ${TARGET_USER}"
-fi
-# With a non-default --sysconfdir every presence plan line also says "not applied".
-PRESENCE_PLAN_NOTE=""
-presence_flag_elsewhere && PRESENCE_PLAN_NOTE=", $(presence_not_applied "$(presence_requested)")"
-case "${PRESENCE}" in
-    off)
-        if [[ -e "${PRESENCE_FLAG}" ]] && presence_flag_elsewhere; then
-            plan presence "already done" "off recorded in ${PRESENCE_FLAG}${PRESENCE_PLAN_NOTE}"
-        elif [[ -e "${PRESENCE_FLAG}" ]]; then
-            plan presence "already done" "auto-unlock off"
-        else
-            plan presence "will run" "create ${PRESENCE_FLAG}${PRESENCE_PLAN_NOTE}"
+    PKG_COMMAND="${PKG_INSTALL_CMD[*]} ${MISSING_PACKAGES[*]}"
+    if [[ "${IS_ROOT}" != true ]]; then
+        PKG_COMMAND="${ESCALATE[0]:-sudo} ${PKG_COMMAND}"
+    fi
+    GROUPS_TEXT="$(printf '%s, ' "${REQUESTED_GROUPS[@]}")"
+    GROUPS_TEXT="${GROUPS_TEXT%, }"
+    if [[ ${#MISSING_PACKAGES[@]} -eq 0 ]]; then
+        plan packages "already done" "every package of check_build_deps.sh (${GROUPS_TEXT}) is installed"
+    elif [[ "${SKIP_PACKAGES}" == true ]]; then
+        plan packages "skipped (--skip-packages)" "missing: ${MISSING_PACKAGES[*]}; install them with: ${PKG_COMMAND}"
+    else
+        plan packages "will run" "${PKG_COMMAND} (package groups: ${GROUPS_TEXT})"
+    fi
+    CARGO_FOUND="$(cargo_path)" || CARGO_FOUND=""
+    if [[ -n "${CARGO_FOUND}" ]]; then
+        plan toolchain "already done" "cargo found: ${CARGO_FOUND}"
+        if [[ ! -x "${BUILD_HOME}/.cargo/bin/rustup" ]] && ! command -v rustup >/dev/null 2>&1; then
+            warn "cargo without rustup ignores the toolchain pinned by rust-toolchain.toml; scripts/install_rustup.sh is recommended."
         fi
-        ;;
-    on)
-        if [[ -e "${PRESENCE_FLAG}" ]]; then
-            plan presence "will run" "remove ${PRESENCE_FLAG}${PRESENCE_PLAN_NOTE}"
-        elif presence_flag_elsewhere; then
-            plan presence "already done" "on recorded (no ${PRESENCE_FLAG})${PRESENCE_PLAN_NOTE}"
-        else
-            plan presence "already done" "auto-unlock on"
-        fi
-        ;;
-    *)
-        plan presence "already done" "$(presence_report)"
-        ;;
-esac
-# With a non-default --sysconfdir every lock-widget plan line also says "not applied".
-LW_PLAN_NOTE=""
-lock_widget_flag_elsewhere && LW_PLAN_NOTE=", $(lock_widget_not_applied "$(lock_widget_requested)")"
-case "${LOCK_WIDGET}" in
-    off)
-        if [[ -e "${LOCK_WIDGET_FLAG}" ]]; then
-            plan "lock widget" "already done" "off${LW_PLAN_NOTE}"
-        else
-            plan "lock widget" "will run" "create ${LOCK_WIDGET_FLAG}${LW_PLAN_NOTE}"
-        fi
-        ;;
-    on)
-        if [[ -e "${LOCK_WIDGET_FLAG}" ]]; then
-            plan "lock widget" "will run" "remove ${LOCK_WIDGET_FLAG}${LW_PLAN_NOTE}"
-        else
-            plan "lock widget" "already done" "on${LW_PLAN_NOTE}"
-        fi
-        ;;
-    *)
-        plan "lock widget" "already done" "$(lock_widget_report)"
-        ;;
-esac
-plan verify "will run" "daemon health (wait_daemon_ready.sh) and camera report"
-# With pam_soos.so already in the stack, a new template is a credential at once (GitHub #623).
-PAM_EFFECT_NOTE=""
-if [[ "${PAM_STACK_STATUS}" == "active" ]]; then
-    PAM_EFFECT_NOTE="; PAM is active in ${PAM_STACK_FILE}: the template takes effect immediately for every service that includes this stack"
-elif [[ "${PAM_STACK_STATUS}" == "gdm-active" ]]; then
-    PAM_EFFECT_NOTE="; PAM is active for the GDM login in ${PAM_STACK_FILE}: the template takes effect immediately at the GDM password prompt"
+    else
+        plan toolchain "will run" "scripts/install_rustup.sh as ${BUILD_USER} (verified rustup-init, pinned toolchain)"
+    fi
+    plan build "will run" "cargo build --release --locked --workspace as ${BUILD_USER} (incremental)"
+    if [[ "${REINSTALL}" == true ]]; then
+        plan system "will run" "scripts/install.sh --start (--reinstall)"
+    elif system_up_to_date "${ARTIFACT_DIR}"; then
+        plan system "already done" "installed files equal the current build, models verified, unit enabled and active (checked again after the build)"
+    else
+        plan system "will run" "scripts/install.sh --start"
+    fi
+    plan_access
+    plan_presence
+    plan_lock_widget
 fi
-if [[ "${ENROLL}" != true ]]; then
-    plan enrollment "skipped (--no-enroll)" "$(enroll_command)"
-elif [[ -n "${TARGET_UID}" && -e "$(template_path)" ]]; then
-    plan enrollment "already done" "${TARGET_USER} has a template"
-elif enroll_other_user_refused; then
-    plan enrollment "skipped (${TARGET_USER} is not the user of this session; pass --enroll-other-user)" "run at the PC with ${TARGET_USER} in front of the camera: $(enroll_command)"
-elif [[ "${LOCAL_SEAT}" != true ]]; then
-    plan enrollment "skipped (remote session or no local seat)" "run at the PC: $(enroll_command)"
-elif [[ -d "${BIOMETRICS_DIR}" && ! ( -r "${BIOMETRICS_DIR}" && -x "${BIOMETRICS_DIR}" ) ]]; then
-    plan enrollment "checked at run time (needs root)" "soos-enroll enroll --username ${TARGET_USER}, daemon stopped meanwhile${PAM_EFFECT_NOTE}"
+# The user phases run alone print their own plan only (spec AI/architect_spec_setup_phase_model.md).
+if [[ "${ONLY_PHASE}" == companion ]]; then
+    print_companion_plan
+elif [[ "${ONLY_PHASE}" == lockscreen ]]; then
+    print_lockscreen_plan
+elif phase_root_flag; then
+    case "${ONLY_PHASE}" in
+        access) plan_access ;;
+        presence) plan_presence ;;
+        lock-widget) plan_lock_widget ;;
+    esac
+    plan state "will run" "${STATE_FILE} (opt-ins and results only, never a secret)"
 else
-    plan enrollment "will run" "soos-enroll enroll --username ${TARGET_USER}, daemon stopped meanwhile (needs a camera)${PAM_EFFECT_NOTE}"
-fi
-plan state "will run" "${STATE_FILE} (opt-ins and results only, never a secret)"
-print_companion_plan
-print_lockscreen_plan
-if [[ "${PAM_STACK_STATUS}" == "active" ]]; then
-    plan PAM "already active" "pam_soos.so in ${PAM_STACK_FILE} (activated outside setup; setup never edits the PAM stack)"
-elif [[ "${PAM_STACK_STATUS}" == "gdm-active" ]]; then
-    plan PAM "active for the GDM login only" "pam_soos.so in ${PAM_STACK_FILE} (set up by soos-admin gdm; setup never edits the PAM stack)"
-else
-    plan later "not in this version" "PAM activation (Docs/DISTRIBUTION_DEPLOYMENT.md)"
+    plan verify "will run" "daemon health (wait_daemon_ready.sh) and camera report"
+    # With pam_soos.so already in the stack, a new template is a credential at once (GitHub #623).
+    PAM_EFFECT_NOTE=""
+    if [[ "${PAM_STACK_STATUS}" == "active" ]]; then
+        PAM_EFFECT_NOTE="; PAM is active in ${PAM_STACK_FILE}: the template takes effect immediately for every service that includes this stack"
+    elif [[ "${PAM_STACK_STATUS}" == "gdm-active" ]]; then
+        PAM_EFFECT_NOTE="; PAM is active for the GDM login in ${PAM_STACK_FILE}: the template takes effect immediately at the GDM password prompt"
+    fi
+    if [[ "${ENROLL}" != true ]]; then
+        plan enrollment "skipped (--no-enroll)" "$(enroll_command)"
+    elif [[ -n "${TARGET_UID}" && -e "$(template_path)" ]]; then
+        plan enrollment "already done" "${TARGET_USER} has a template"
+    elif enroll_other_user_refused; then
+        plan enrollment "skipped (${TARGET_USER} is not the user of this session; pass --enroll-other-user)" "run at the PC with ${TARGET_USER} in front of the camera: $(enroll_command)"
+    elif [[ "${LOCAL_SEAT}" != true ]]; then
+        plan enrollment "skipped (remote session or no local seat)" "run at the PC: $(enroll_command)"
+    elif [[ -d "${BIOMETRICS_DIR}" && ! ( -r "${BIOMETRICS_DIR}" && -x "${BIOMETRICS_DIR}" ) ]]; then
+        plan enrollment "checked at run time (needs root)" "soos-enroll enroll --username ${TARGET_USER}, daemon stopped meanwhile${PAM_EFFECT_NOTE}"
+    else
+        plan enrollment "will run" "soos-enroll enroll --username ${TARGET_USER}, daemon stopped meanwhile (needs a camera)${PAM_EFFECT_NOTE}"
+    fi
+    plan state "will run" "${STATE_FILE} (opt-ins and results only, never a secret)"
+    if [[ -z "${ONLY_PHASE}" ]]; then
+        print_companion_plan
+        print_lockscreen_plan
+    fi
+    if [[ "${PAM_STACK_STATUS}" == "active" ]]; then
+        plan PAM "already active" "pam_soos.so in ${PAM_STACK_FILE} (activated outside setup; setup never edits the PAM stack)"
+    elif [[ "${PAM_STACK_STATUS}" == "gdm-active" ]]; then
+        plan PAM "active for the GDM login only" "pam_soos.so in ${PAM_STACK_FILE} (set up by soos-admin gdm; setup never edits the PAM stack)"
+    else
+        plan later "not in this version" "PAM activation (Docs/DISTRIBUTION_DEPLOYMENT.md)"
+    fi
 fi
 
 if [[ "${DRY_RUN}" == true ]]; then
@@ -4113,6 +4395,52 @@ print_companion_guide() {
         info "  Turning Funnel off in soos-gui makes Funnel requests answer 403 but keeps the public listener published: remove it with the Tailscale command of Docs/REMOTE_COMPANION.md section 2b (soos-gui shows it), then restore the tailnet handler with tailscale serve --bg unix:${REMOTE_SOCKET} if tailscale serve status no longer lists it."
     fi
 }
+
+# --- --only-phase companion | lockscreen (GitHub #707.8) ---
+# The user phases alone: as the session owner, no escalation, no package, toolchain, build or
+# root step; the same functions as the full run below, then setup ends with their exit code.
+if [[ "${ONLY_PHASE}" == lockscreen ]]; then
+    run_lockscreen_step
+    exit 0
+fi
+if [[ "${ONLY_PHASE}" == companion ]]; then
+    crc=0
+    run_companion_phase || crc=$?
+    if [[ "${crc}" -eq 0 ]]; then
+        print_companion_guide
+    fi
+    exit "${crc}"
+fi
+
+# --- --only-phase enrollment (GitHub #707 third slice) | access | presence | lock-widget ---
+# No package, toolchain, build, lock-screen or companion step: one escalation runs the daemon
+# check and the enrollment of the installed soos (run_enrollment_only), or one root flag phase
+# with its own journal (run_root_phase_only, GitHub #707.8), then setup ends with its exit code.
+# The internal arguments are those of the full run below, without --artifact-dir (nothing is
+# built or installed) and without any option of another phase (push sender, camera view,
+# reinstall); --presence and --lock-widget reach only their own phase (refused otherwise).
+if phase_root_only; then
+    if [[ "${IS_ROOT}" == true ]]; then
+        run_system_phase
+    fi
+    SEAT_ARG="no"
+    [[ "${LOCAL_SEAT}" == true ]] && SEAT_ARG="yes"
+    SYSTEM_ARGS=(--system-phase --yes --only-phase "${ONLY_PHASE}" --user "${TARGET_USER}"
+        --local-seat "${SEAT_ARG}" --distro "${FAMILY}" --pam-dir "${PAM_DIR}"
+        --prefix "${PREFIX}" --sysconfdir "${SYSCONFDIR}" --localstatedir "${LOCALSTATEDIR}"
+        --runstatedir "${RUNSTATEDIR}")
+    [[ "${ENROLL_OTHER_USER}" == true ]] && SYSTEM_ARGS+=(--enroll-other-user)
+    [[ -n "${PRESENCE}" ]] && SYSTEM_ARGS+=(--presence "${PRESENCE}")
+    [[ -n "${LOCK_WIDGET}" ]] && SYSTEM_ARGS+=(--lock-widget "${LOCK_WIDGET}")
+    if [[ "${ONLY_PHASE}" == enrollment ]]; then
+        info "Escalating once for the enrollment: ${ESCALATE[0]} bash scripts/setup.sh --system-phase --only-phase ${ONLY_PHASE} ..."
+    else
+        info "Escalating once for the ${ONLY_PHASE} phase: ${ESCALATE[0]} bash scripts/setup.sh --system-phase --only-phase ${ONLY_PHASE} ..."
+    fi
+    rc=0
+    as_root bash "${SCRIPT_PATH}" "${SYSTEM_ARGS[@]}" || rc=$?
+    exit "${rc}"
+fi
 
 # --- packages (root; never removed by a rollback) ---
 if [[ ${#MISSING_PACKAGES[@]} -gt 0 && "${SKIP_PACKAGES}" != true ]]; then

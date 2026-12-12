@@ -24,6 +24,7 @@ pub mod error;
 pub use soos_admission::event_gate;
 pub mod health;
 pub mod inference;
+pub mod intent_burst;
 pub use soos_admission::limits;
 pub mod lock_state;
 pub use soos_admission::log_throttle;

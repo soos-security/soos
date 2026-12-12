@@ -1593,6 +1593,756 @@ fn test_set_late_failures_keep_the_install() {
     assert!(!has_line(&h.log_lines(), &["soos-enroll"]));
 }
 
+/// SET44 (GitHub #707 third slice): `--only-phase enrollment` retries a failed enrollment alone.
+/// It runs the daemon check and the enrollment only (no package, toolchain, build, install,
+/// access, lock-screen or companion step), escalates once, keeps every value of the state file
+/// but `enrolled`, is idempotent, refuses an unknown phase or an option of another phase, needs
+/// an installed soos, and exits 70 without enrolling when the daemon is not ready.
+#[test]
+fn test_set44_only_phase_enrollment_retries_enrollment_alone() {
+    let mut h = Harness::new("onlyphase");
+    h.set_env("STUB_ENROLL_RC", "1");
+    let first = h.run(&["--yes"]);
+    assert_eq!(code(&first), 3, "{}", text(&first));
+    let state_before = fs::read_to_string(h.state_file()).expect("state after exit 3");
+    assert!(
+        state_before.contains("\"enrolled\": false"),
+        "{state_before}"
+    );
+    h.set_env("STUB_ENROLL_RC", "0");
+    let out = h.run(&["--yes", "--only-phase", "enrollment"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let lines = h.log_lines();
+    assert_no_forbidden_calls(&lines);
+    for absent in [
+        &["pacman -S"][..],
+        &["cargo"],
+        &["install_rustup.sh"],
+        &["install.sh"],
+        &["add-user"],
+        &["gpasswd"],
+        &["gnome-extensions"],
+        &["install_remote.sh"],
+    ] {
+        assert!(
+            !has_line(&lines, absent),
+            "the enrollment-only run must not run {absent:?}: {lines:?}"
+        );
+    }
+    let escalate = find_line(
+        &lines,
+        &["uid=1000 sudo", "--system-phase", "--only-phase enrollment"],
+    );
+    assert_eq!(
+        lines.iter().filter(|l| l.contains("uid=1000 sudo")).count(),
+        1,
+        "exactly one escalation: {lines:?}"
+    );
+    let ready = find_line(&lines, &["uid=0 wait_daemon_ready.sh"]);
+    let stop = find_line(&lines, &["uid=0 systemctl stop soos-daemon.service"]);
+    let enroll = find_line(&lines, &["uid=0 soos-enroll", "enroll --username alice"]);
+    let start = find_line(&lines, &["uid=0 systemctl start soos-daemon.service"]);
+    assert!(escalate < ready && ready < stop && stop < enroll && enroll < start);
+    assert!(
+        h.state.join("unit_active").exists(),
+        "the daemon runs again"
+    );
+    let t = text(&out);
+    assert!(t.contains("[DONE] enrollment: alice enrolled"), "{t}");
+    assert!(
+        t.contains("[PLAN] other phases: not run (--only-phase enrollment)"),
+        "{t}"
+    );
+    for phase in ["packages", "build", "system", "access", "companion"] {
+        assert!(
+            !t.contains(&format!("[DONE] {phase}")) && !t.contains(&format!("[FAIL] {phase}")),
+            "{phase} must not run:\n{t}"
+        );
+    }
+    // The whole state file is compared: `enrolled` changes; the keys recomputed from the live
+    // system (presence, lock widget, PAM stack) are stable in the harness.
+    let state = fs::read_to_string(h.state_file()).expect("state");
+    assert_eq!(
+        state,
+        state_before.replace("\"enrolled\": false", "\"enrolled\": true"),
+        "only `enrolled` changes"
+    );
+    assert!(state.contains("\"group_added_by_setup\": true"), "{state}");
+    assert!(
+        !lines.iter().any(|l| l.contains("--artifact-dir")),
+        "the enrollment-only root half takes no --artifact-dir: {lines:?}"
+    );
+
+    // Idempotent: a template exists, so nothing is captured again and nothing changes.
+    let before = h.snapshot();
+    let again = h.run(&["--yes", "--only-phase", "enrollment"]);
+    assert_eq!(code(&again), 0, "{}", text(&again));
+    assert!(text(&again).contains("[DONE] enrollment: already done"));
+    assert!(!has_line(&h.log_lines(), &["soos-enroll"]));
+    assert_eq!(
+        before,
+        h.snapshot(),
+        "a second enrollment-only run changes nothing"
+    );
+
+    // Allow-list and incompatible options: exit 2, read-only calls only, nothing written.
+    for args in [
+        vec!["--only-phase", "build"],
+        vec!["--only-phase", "Enrollment"],
+        vec!["--only-phase", "enrollment;id"],
+        vec!["--only-phase"],
+        vec!["--only-phase", "enrollment", "--no-enroll"],
+        vec!["--only-phase", "enrollment", "--reinstall"],
+        vec!["--only-phase", "enrollment", "--skip-packages"],
+        vec!["--only-phase", "enrollment", "--presence", "off"],
+        vec!["--only-phase", "enrollment", "--lock-widget", "on"],
+        vec!["--only-phase", "enrollment", "--no-remote"],
+        vec!["--only-phase", "enrollment", "--funnel", "on"],
+        vec![
+            "--only-phase",
+            "enrollment",
+            "--rp-id",
+            "pc.tail1234.ts.net",
+        ],
+    ] {
+        let mut full = args.clone();
+        full.push("--yes");
+        let out = h.run(&full);
+        assert_eq!(code(&out), 2, "{args:?} must exit 2: {}", text(&out));
+        let lines = h.log_lines();
+        assert!(
+            lines.iter().all(|l| is_read_only_call(l)),
+            "{args:?} must change nothing: {lines:?}"
+        );
+    }
+    assert_eq!(before, h.snapshot(), "refused runs write nothing");
+    let help = text(&h.run(&["--help"]));
+    assert!(help.contains("--only-phase <PHASE>"), "{help}");
+
+    // Not installed yet: refused before any change.
+    let h = Harness::new("onlyphase_fresh");
+    let before = h.snapshot();
+    let out = h.run(&["--yes", "--only-phase", "enrollment"]);
+    assert_eq!(code(&out), 2, "{}", text(&out));
+    assert!(text(&out).contains("run setup without --only-phase first"));
+    assert!(h.log_lines().iter().all(|l| is_read_only_call(l)));
+    assert_eq!(before, h.snapshot());
+
+    // A cargo target directory with a `..` component (resolved by the full run after its build)
+    // never reaches the enrollment-only run, which builds nothing and passes no --artifact-dir.
+    let mut h = Harness::new("onlyphase_dotdot");
+    h.set_env("CARGO_TARGET_DIR", "../repo/target");
+    h.set_env("STUB_ENROLL_RC", "1");
+    let first = h.run(&["--yes"]);
+    assert_eq!(code(&first), 3, "{}", text(&first));
+    h.set_env("STUB_ENROLL_RC", "0");
+    let out = h.run(&["--yes", "--only-phase", "enrollment"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(text(&out).contains("[DONE] enrollment: alice enrolled"));
+    assert!(!h.log_lines().iter().any(|l| l.contains("--artifact-dir")));
+
+    // Daemon not ready: exit 70, no enrollment attempted.
+    let mut h = Harness::new("onlyphase_notready");
+    h.set_env("STUB_ENROLL_RC", "1");
+    assert_eq!(code(&h.run(&["--yes"])), 3);
+    h.set_env("STUB_ENROLL_RC", "0");
+    h.set_env("STUB_READY_RC", "1");
+    let out = h.run(&["--yes", "--only-phase", "enrollment"]);
+    assert_eq!(code(&out), 70, "{}", text(&out));
+    assert!(!has_line(&h.log_lines(), &["soos-enroll"]));
+}
+
+/// SET47 (GitHub #707.8, spec `AI/architect_spec_setup_phase_model.md`; second PR
+/// `AI/architect_spec_setup_root_phase_retry.md` section 1): the `--only-phase` allow-list is
+/// exactly `enrollment|companion|lockscreen|access|presence|lock-widget`, documented by
+/// `--help`; packages, toolchain, build, system, verify, state, push sender and camera view stay
+/// refused; the user phases have no root half (`--system-phase --only-phase
+/// companion|lockscreen` exits 2); the full-run escalation is unchanged.
+#[test]
+fn test_set47_only_phase_allow_list_is_enumerated() {
+    let script = read_repo(SETUP);
+    let block = script
+        .split("        --only-phase)\n")
+        .nth(1)
+        .and_then(|s| s.split("            shift 2\n").next())
+        .expect("the --only-phase case block");
+    let labels: Vec<&str> = block
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#') && l.contains(") "))
+        .map(|l| l.split(')').next().unwrap_or(""))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "enrollment|companion|lockscreen|access|presence|lock-widget",
+            "*"
+        ],
+        "the allow-list is one enumerated case label: {block}"
+    );
+    assert!(
+        script.contains(
+            "SYSTEM_ARGS=(--system-phase --yes --user \"${TARGET_USER}\" --artifact-dir \"${ARTIFACT_DIR}\""
+        ),
+        "the full-run escalation keeps its arguments"
+    );
+
+    let mut h = Harness::new("onlyphase_list");
+    let help = text(&h.run(&["--help"]));
+    let option = help
+        .split("--only-phase <PHASE>")
+        .nth(1)
+        .and_then(|s| s.split("  --distro").next())
+        .expect("--only-phase help paragraph");
+    for phase in [
+        "enrollment",
+        "companion",
+        "lockscreen",
+        "access",
+        "presence",
+        "lock-widget",
+    ] {
+        assert!(option.contains(phase), "--help documents {phase}: {option}");
+    }
+    let before = h.snapshot();
+    for phase in [
+        "packages",
+        "toolchain",
+        "build",
+        "system",
+        "verify",
+        "state",
+        "push-sender",
+        "camera-view",
+        "lockwidget",
+        "Access",
+    ] {
+        let out = h.run(&["--yes", "--only-phase", phase]);
+        assert_eq!(code(&out), 2, "{phase} must stay refused: {}", text(&out));
+        assert!(
+            text(&out).contains(
+                "--only-phase takes enrollment, companion, lockscreen, access, presence or lock-widget"
+            ),
+            "{}",
+            text(&out)
+        );
+        assert!(h.log_lines().is_empty(), "{phase}: nothing runs");
+    }
+    h.set_env("STUB_AS_ROOT", "1");
+    for phase in ["companion", "lockscreen"] {
+        let out = h.run(&[
+            "--system-phase",
+            "--yes",
+            "--user",
+            "alice",
+            "--local-seat",
+            "yes",
+            "--only-phase",
+            phase,
+        ]);
+        assert_eq!(code(&out), 2, "{phase}: {}", text(&out));
+        assert!(h.log_lines().is_empty(), "{phase}: nothing runs");
+    }
+    assert_eq!(before, h.snapshot(), "refused runs write nothing");
+}
+
+// ---------------------------------------------------------------------------
+// SET48–SET51: the root flag phases run alone (GitHub #707.8 second PR, spec
+// `AI/architect_spec_setup_root_phase_retry.md`, ADR 2026-12-12 "Setup Root Flag Phases Retried
+// Alone With a Phase-Scoped Journal").
+// ---------------------------------------------------------------------------
+
+/// The log lines a root-flag-only run must never produce: no other phase runs.
+fn assert_only_the_root_flag_phase(lines: &[String], phase: &str) {
+    assert_no_forbidden_calls(lines);
+    for absent in [
+        &["pacman -S"][..],
+        &["cargo"],
+        &["install_rustup.sh"],
+        &["install.sh"],
+        &["soos-enroll"],
+        &["wait_daemon_ready.sh"],
+        &["systemctl stop"],
+        &["systemctl start"],
+        &["systemctl restart"],
+        &["systemctl enable"],
+        &["gnome-extensions"],
+        &["install_remote.sh"],
+        &["--artifact-dir"],
+    ] {
+        assert!(
+            !has_line(lines, absent),
+            "--only-phase {phase} must not run {absent:?}: {lines:?}"
+        );
+    }
+    let escalations: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains("uid=1000 sudo"))
+        .collect();
+    assert_eq!(escalations.len(), 1, "exactly one escalation: {lines:?}");
+    assert!(
+        escalations[0].contains("--system-phase")
+            && escalations[0].contains(&format!("--only-phase {phase}")),
+        "{escalations:?}"
+    );
+}
+
+/// Replaces `chmod` (first on `PATH`) by a wrapper that fails for one file name and runs the
+/// real tool otherwise: a phase then fails after it created its file, so its own journal
+/// entries are rolled back.
+fn fail_chmod_of(h: &Harness, file_name: &str) {
+    let real = h.dir.join("tools/chmod");
+    assert!(is_executable(&real), "chmod in the harness tools");
+    write_exec(
+        &h.stubs.join("chmod"),
+        &format!(
+            "#!{}\nfor a in \"$@\"; do case \"$a\" in */{file_name}) exit 1 ;; esac; done\nexec {} \"$@\"\n",
+            bash_path().display(),
+            real.display()
+        ),
+    );
+}
+
+/// SET48: after a full run that failed in the access phase (`soos-admin add-user` refused, exit
+/// 1, nothing kept of setup's own changes), `--only-phase access` adds the user to the soos group
+/// alone: one escalation, no other phase, the state file records the group; a second run is
+/// `already done` and changes nothing; a root start runs it without escalation; the full run
+/// afterwards (what the wizard chains) finishes the setup.
+#[test]
+fn test_set48_only_phase_access_retries_access_alone() {
+    let mut h = Harness::new("onlyaccess");
+    h.set_env("STUB_ADDUSER_RC", "1");
+    let first = h.run(&["--yes"]);
+    assert_eq!(code(&first), 1, "{}", text(&first));
+    assert!(text(&first).contains("[FAIL] access"), "{}", text(&first));
+    assert!(!h.state.join("in_group").exists());
+    assert!(!h.state_file().exists(), "no state after a rollback");
+
+    h.set_env("STUB_ADDUSER_RC", "0");
+    let out = h.run(&["--yes", "--only-phase", "access"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let lines = h.log_lines();
+    assert_only_the_root_flag_phase(&lines, "access");
+    let escalate = find_line(&lines, &["uid=1000 sudo", "--only-phase access"]);
+    let add = find_line(&lines, &["uid=0 soos-admin add-user alice"]);
+    assert!(escalate < add);
+    assert!(h.state.join("in_group").exists());
+    let t = text(&out);
+    assert!(
+        t.contains("[PLAN] other phases: not run (--only-phase access)"),
+        "{t}"
+    );
+    assert!(t.contains("[PLAN] access: will run"), "{t}");
+    assert!(
+        t.contains("[DONE] access: alice added to the soos group"),
+        "{t}"
+    );
+    for phase in [
+        "system",
+        "presence",
+        "lock widget",
+        "verify",
+        "enrollment",
+        "companion",
+    ] {
+        assert!(
+            !t.contains(&format!("[DONE] {phase}")) && !t.contains(&format!("[FAIL] {phase}")),
+            "{phase} must not run:\n{t}"
+        );
+    }
+    let state = fs::read_to_string(h.state_file()).expect("state");
+    assert!(state.contains("\"group_added_by_setup\": true"), "{state}");
+    assert!(state.contains("\"enrolled\": false"), "{state}");
+
+    // Idempotent.
+    let before = h.snapshot();
+    let again = h.run(&["--yes", "--only-phase", "access"]);
+    assert_eq!(code(&again), 0, "{}", text(&again));
+    assert!(text(&again).contains("[DONE] access: already done"));
+    assert!(!has_line(&h.log_lines(), &["add-user"]));
+    assert_eq!(
+        before,
+        h.snapshot(),
+        "a second access-only run changes nothing"
+    );
+
+    // Root start: the root half runs directly, without escalation.
+    let mut root = Harness::new("onlyaccess_root");
+    root.set_env("STUB_ADDUSER_RC", "1");
+    assert_eq!(code(&root.run(&["--yes"])), 1);
+    root.set_env("STUB_ADDUSER_RC", "0");
+    root.set_env("STUB_AS_ROOT", "1");
+    root.set_env("SUDO_USER", "alice");
+    let out = root.run(&["--yes", "--only-phase", "access", "--user", "alice"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let lines = root.log_lines();
+    assert!(
+        !has_line(&lines, &["sudo"]),
+        "no escalation as root: {lines:?}"
+    );
+    assert!(has_line(&lines, &["uid=0 soos-admin add-user alice"]));
+    assert!(!has_line(&lines, &["install.sh"]) && !has_line(&lines, &["soos-enroll"]));
+
+    // The full run the wizard chains after the retry finishes the setup.
+    let rest = h.run(&["--yes"]);
+    assert_eq!(code(&rest), 0, "{}", text(&rest));
+    let t = text(&rest);
+    assert!(t.contains("[DONE] access: already done"), "{t}");
+    assert!(t.contains("[DONE] enrollment: alice enrolled"), "{t}");
+}
+
+/// SET49: after a full run that failed in the presence phase (exit 1; its access change rolled
+/// back), `--only-phase presence --presence off` creates the flag alone (one escalation, no
+/// other phase; the state file records the flag); idempotent; the full run afterwards
+/// finishes. A failure of the presence-only run undoes only what that run did (the flag and the
+/// `/etc/soos` directory it created) and never the group an earlier run added: the whole tree
+/// equals the one before the run.
+#[test]
+fn test_set49_only_phase_presence_retries_presence_alone() {
+    let h = Harness::new("onlypresence");
+    let etc_soos = h.root.join("etc/soos");
+    fs::write(&etc_soos, "not a directory").expect("blocker");
+    let first = h.run(&["--yes", "--presence", "off"]);
+    assert_eq!(code(&first), 1, "{}", text(&first));
+    assert!(text(&first).contains("[FAIL] presence"), "{}", text(&first));
+    fs::remove_file(&etc_soos).expect("remove blocker");
+
+    let out = h.run(&["--yes", "--only-phase", "presence", "--presence", "off"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let lines = h.log_lines();
+    assert_only_the_root_flag_phase(&lines, "presence");
+    assert!(
+        has_line(
+            &lines,
+            &["uid=1000 sudo", "--only-phase presence", "--presence off"]
+        ),
+        "{lines:?}"
+    );
+    for absent in ["add-user", "gpasswd"] {
+        assert!(!has_line(&lines, &[absent]), "{absent}: {lines:?}");
+    }
+    assert!(h.root.join("etc/soos/presence.disable").is_file());
+    let t = text(&out);
+    assert!(t.contains("[PLAN] presence: will run"), "{t}");
+    // The fake root is not /etc: the flag is recorded and reported "not applied" (GitHub #453).
+    assert!(
+        t.contains("[SKIP] presence: ") && t.contains("presence.disable created"),
+        "{t}"
+    );
+    for other in ["access", "lock widget", "verify", "enrollment"] {
+        assert!(
+            !t.contains(&format!("[DONE] {other}")) && !t.contains(&format!("[SKIP] {other}")),
+            "{other} must not run:\n{t}"
+        );
+    }
+    let state = fs::read_to_string(h.state_file()).expect("state");
+    assert!(state.contains("\"presence\": \"off\""), "{state}");
+    assert!(
+        state.contains("\"presence_flag_created_by_setup\": true"),
+        "{state}"
+    );
+
+    let before = h.snapshot();
+    let again = h.run(&["--yes", "--only-phase", "presence", "--presence", "off"]);
+    assert_eq!(code(&again), 0, "{}", text(&again));
+    assert!(
+        text(&again).contains("[SKIP] presence: off in "),
+        "{}",
+        text(&again)
+    );
+    assert_eq!(
+        before,
+        h.snapshot(),
+        "a second presence-only run changes nothing"
+    );
+
+    let rest = h.run(&["--yes", "--presence", "off"]);
+    assert_eq!(code(&rest), 0, "{}", text(&rest));
+    assert!(has_line(
+        &h.log_lines(),
+        &["uid=0 soos-admin add-user alice"]
+    ));
+
+    // Per-phase rollback: an earlier full run added the group; the presence-only run fails after
+    // it created /etc/soos and the flag.
+    let h = Harness::new("onlypresence_rollback");
+    let ok = h.run(&["--yes"]);
+    assert_eq!(code(&ok), 0, "{}", text(&ok));
+    assert!(h.state.join("in_group").exists());
+    assert!(
+        !h.root.join("etc/soos").exists(),
+        "the default run creates no /etc/soos"
+    );
+    fail_chmod_of(&h, "presence.disable");
+    let before = h.snapshot();
+    let out = h.run(&["--yes", "--only-phase", "presence", "--presence", "off"]);
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    let t = text(&out);
+    assert!(t.contains("[FAIL] presence"), "{t}");
+    assert!(
+        t.contains("Only the presence phase ran (--only-phase presence)"),
+        "{t}"
+    );
+    let lines = h.log_lines();
+    assert!(
+        !has_line(&lines, &["gpasswd"]),
+        "the earlier group is never undone: {lines:?}"
+    );
+    assert!(h.state.join("in_group").exists());
+    assert!(!h.root.join("etc/soos/presence.disable").exists());
+    assert!(
+        !h.root.join("etc/soos").exists(),
+        "the directory this run created is removed"
+    );
+    assert_eq!(
+        before,
+        h.snapshot(),
+        "only the presence changes of this run are undone"
+    );
+}
+
+/// SET50: `--only-phase lock-widget --lock-widget off` retries the lock widget alone after a
+/// full run that failed there: one escalation, no other phase (no lock-screen step either),
+/// the flag created and recorded; idempotent. A failure of the lock-widget-only run undoes only
+/// its own changes and never the presence flag of an earlier run.
+#[test]
+fn test_set50_only_phase_lock_widget_retries_the_lock_widget_alone() {
+    let h = Harness::new("onlylw");
+    let etc_soos = h.root.join("etc/soos");
+    fs::write(&etc_soos, "not a directory").expect("blocker");
+    let first = h.run(&["--yes", "--lock-widget", "off"]);
+    assert_eq!(code(&first), 1, "{}", text(&first));
+    assert!(
+        text(&first).contains("[FAIL] lock widget"),
+        "{}",
+        text(&first)
+    );
+    fs::remove_file(&etc_soos).expect("remove blocker");
+
+    let out = h.run(&[
+        "--yes",
+        "--only-phase",
+        "lock-widget",
+        "--lock-widget",
+        "off",
+    ]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let lines = h.log_lines();
+    assert_only_the_root_flag_phase(&lines, "lock-widget");
+    assert!(
+        has_line(&lines, &["uid=1000 sudo", "--lock-widget off"]),
+        "{lines:?}"
+    );
+    assert!(!has_line(&lines, &["add-user"]));
+    assert!(h.root.join("etc/soos/lockwidget.disable").is_file());
+    let t = text(&out);
+    assert!(t.contains("[PLAN] lock widget: will run"), "{t}");
+    assert!(
+        t.contains("[SKIP] lock widget: ") && t.contains("lockwidget.disable created"),
+        "{t}"
+    );
+    assert!(
+        !t.contains("[DONE] presence") && !t.contains("[SKIP] presence"),
+        "{t}"
+    );
+    let state = fs::read_to_string(h.state_file()).expect("state");
+    assert!(state.contains("\"lock_widget\": \"off\""), "{state}");
+    assert!(
+        state.contains("\"lock_widget_flag_created_by_setup\": true"),
+        "{state}"
+    );
+
+    let before = h.snapshot();
+    let again = h.run(&[
+        "--yes",
+        "--only-phase",
+        "lock-widget",
+        "--lock-widget",
+        "off",
+    ]);
+    assert_eq!(code(&again), 0, "{}", text(&again));
+    assert!(
+        text(&again).contains("[SKIP] lock widget: off in "),
+        "{}",
+        text(&again)
+    );
+    assert_eq!(
+        before,
+        h.snapshot(),
+        "a second lock-widget-only run changes nothing"
+    );
+
+    // Per-phase rollback: the presence flag of an earlier full run is kept.
+    let h = Harness::new("onlylw_rollback");
+    let ok = h.run(&["--yes", "--presence", "off"]);
+    assert_eq!(code(&ok), 0, "{}", text(&ok));
+    assert!(h.root.join("etc/soos/presence.disable").is_file());
+    fail_chmod_of(&h, "lockwidget.disable");
+    let before = h.snapshot();
+    let out = h.run(&[
+        "--yes",
+        "--only-phase",
+        "lock-widget",
+        "--lock-widget",
+        "off",
+    ]);
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    assert!(text(&out).contains("[FAIL] lock widget"), "{}", text(&out));
+    assert!(!has_line(&h.log_lines(), &["gpasswd"]));
+    assert!(
+        h.root.join("etc/soos/presence.disable").is_file(),
+        "earlier flag kept"
+    );
+    assert!(!h.root.join("etc/soos/lockwidget.disable").exists());
+    assert_eq!(
+        before,
+        h.snapshot(),
+        "only the lock widget changes of this run are undone"
+    );
+}
+
+/// SET51: refusals of the root flag phases, before any change: an option of another phase, an
+/// internal option, and the preconditions of an installed and verified system (binaries, soos
+/// group, models, enabled unit), checked in the user half (exit 2) and again as root in the
+/// root half (exit 4). The full run keeps its phases, journal and escalation.
+#[test]
+fn test_set51_root_flag_phases_refusals_and_preconditions() {
+    let mut h = Harness::new("onlyroot_refused");
+    let ok = h.run(&["--yes"]);
+    assert_eq!(code(&ok), 0, "{}", text(&ok));
+    let before = h.snapshot();
+    let refused = |h: &Harness, args: &[&str], needle: &str| {
+        let out = h.run(args);
+        assert_eq!(code(&out), 2, "{args:?} must exit 2: {}", text(&out));
+        assert!(
+            text(&out).contains(needle),
+            "{args:?}: {needle}\n{}",
+            text(&out)
+        );
+        let lines = h.log_lines();
+        assert!(
+            lines.iter().all(|l| is_read_only_call(l)),
+            "{args:?} must change nothing: {lines:?}"
+        );
+    };
+    for (phase, extra) in [
+        ("access", &["--presence", "off"][..]),
+        ("access", &["--lock-widget", "off"]),
+        ("access", &["--enroll-other-user"]),
+        ("access", &["--no-enroll"]),
+        ("access", &["--reinstall"]),
+        ("access", &["--skip-packages"]),
+        ("access", &["--no-remote"]),
+        ("access", &["--funnel", "on"]),
+        ("presence", &["--lock-widget", "on"]),
+        ("presence", &["--push", "on"]),
+        ("presence", &["--rp-id", "pc.tail1234.ts.net"]),
+        ("lock-widget", &["--presence", "off"]),
+        ("lock-widget", &["--enroll-other-user"]),
+        ("lock-widget", &["--camera-view", "on"]),
+    ] {
+        let mut args = vec!["--yes", "--only-phase", phase];
+        args.extend_from_slice(extra);
+        refused(&h, &args, &format!("--only-phase {phase} only takes"));
+    }
+    assert_eq!(before, h.snapshot(), "refused runs write nothing");
+
+    // Preconditions in the user half.
+    let fix = "(the system phase has not finished): run setup without --only-phase first";
+    h.set_env("STUB_MODELS_RC", "1");
+    refused(
+        &h,
+        &["--yes", "--only-phase", "presence"],
+        "the installed models do not verify",
+    );
+    h.set_env("STUB_MODELS_RC", "0");
+    fs::remove_file(h.state.join("unit_enabled")).unwrap();
+    refused(
+        &h,
+        &["--yes", "--only-phase", "access"],
+        "soos-daemon.service is not enabled",
+    );
+    refused(&h, &["--yes", "--only-phase", "access"], fix);
+    fs::write(h.state.join("unit_enabled"), "").unwrap();
+    fs::remove_file(h.state.join("group_soos")).unwrap();
+    refused(
+        &h,
+        &["--yes", "--only-phase", "lock-widget"],
+        "the soos group does not exist",
+    );
+    fs::write(h.state.join("group_soos"), "").unwrap();
+    let daemon = h.root.join("usr/libexec/soos/soos-daemon");
+    fs::rename(&daemon, daemon.with_extension("off")).unwrap();
+    refused(
+        &h,
+        &["--yes", "--only-phase", "access"],
+        "soos is not installed yet",
+    );
+    fs::rename(daemon.with_extension("off"), &daemon).unwrap();
+    assert_eq!(before, h.snapshot(), "refused runs write nothing");
+
+    // Preconditions again in the root half, as root (the internal option, exit 4).
+    fs::remove_file(h.state.join("unit_enabled")).unwrap();
+    h.set_env("STUB_AS_ROOT", "1");
+    let root_args = [
+        "--system-phase",
+        "--yes",
+        "--user",
+        "alice",
+        "--local-seat",
+        "yes",
+    ];
+    let mut args = root_args.to_vec();
+    args.extend_from_slice(&["--only-phase", "access"]);
+    let out = h.run(&args);
+    assert_eq!(code(&out), 4, "{}", text(&out));
+    assert!(
+        text(&out).contains("soos-daemon.service is not enabled"),
+        "{}",
+        text(&out)
+    );
+    assert!(h.log_lines().iter().all(|l| is_read_only_call(l)));
+    // The root half of a phase run alone takes no --artifact-dir.
+    let mut args = root_args.to_vec();
+    args.extend_from_slice(&["--only-phase", "presence", "--artifact-dir", "/tmp"]);
+    let out = h.run(&args);
+    assert_eq!(code(&out), 2, "{}", text(&out));
+    assert!(h.log_lines().is_empty());
+    assert_eq!(before, h.snapshot(), "refused runs write nothing");
+
+    // Not installed at all.
+    let fresh = Harness::new("onlyroot_fresh");
+    let before = fresh.snapshot();
+    for phase in ["access", "presence", "lock-widget"] {
+        refused(
+            &fresh,
+            &["--yes", "--only-phase", phase],
+            "run setup without --only-phase first",
+        );
+    }
+    assert_eq!(before, fresh.snapshot());
+
+    // The full run keeps one journal over its root phases, in order, and its escalation.
+    let script = read_repo(SETUP);
+    let body = script
+        .split("\nrun_system_phase() {\n")
+        .nth(1)
+        .and_then(|s| s.split("\n}\n").next())
+        .expect("run_system_phase");
+    let order = [
+        "    ROLLBACK_ARMED=true\n    phase_access || fail_and_rollback \"access\"\n",
+        "    phase_presence || fail_and_rollback \"presence\"\n",
+        "    phase_lock_widget || fail_and_rollback \"lock widget\"\n",
+        "    phase_push_sender || fail_and_rollback \"push sender\"\n",
+    ];
+    let mut at = 0;
+    for line in order {
+        let pos = body[at..].find(line).map(|p| p + at);
+        assert!(pos.is_some(), "full-run order kept: {line}\n{body}");
+        at = pos.unwrap_or(at);
+    }
+}
+
 /// SET18: presence auto-unlock stays on by default; `--presence off|on` toggles the flag and is
 /// idempotent; an existing flag is never removed without `--presence on`.
 #[test]

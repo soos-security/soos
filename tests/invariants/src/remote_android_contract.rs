@@ -3,7 +3,7 @@
 //! Push", architect spec `AI/architect_spec_remote_android.md` §11.1; matrix RAN1–RAN11):
 //!
 //! - RAN-S1 every notification carries `renotify`, the raster `icon` and the monochrome
-//!   `badge`; the worker makes no request on push;
+//!   `badge`; outside the delivery block of GitHub #568 the worker makes no request on push;
 //! - RAN-S2 `pushsubscriptionchange` re-sends the renewed subscription once, silently, bounded,
 //!   with the page's exact request shape;
 //! - RAN-S3 the manifest is installable on Android (`id`, five icons in order);
@@ -33,7 +33,8 @@
 use std::fs;
 
 use crate::remote_companion_contract::{
-    exists, production_part, read, strip_comments, workspace_root,
+    exists, production_part, read, strip_comments, sw_checked_for, sw_without_delivery_block,
+    workspace_root,
 };
 
 const SW_JS: &str = "crates/remote/assets/sw.js";
@@ -490,7 +491,9 @@ fn test_ran_helper_js_lexer_self_test() {
 // ---------------------------------------------------------------------------------------------
 
 /// RAN-S1 (RAN1, spec §3.1): `renotify`, the raster icon and the monochrome badge on every
-/// notification; the `push` path of the worker issues no request and stores nothing.
+/// notification; outside the delivery block of GitHub #568 (one receipt request and one
+/// stored integer, pinned by PSQ8), the `push` path of the worker issues no request and stores
+/// nothing.
 #[test]
 fn test_ran_s1_service_worker_notification_options() {
     let code = js(SW_JS);
@@ -547,11 +550,23 @@ fn test_ran_s1_service_worker_notification_options() {
         "Function(",
         "setInterval",
     ] {
+        // Owner-approved contract migration (2026-12-12, GitHub #568): only `indexedDB` is
+        // checked outside the delivery block (`sw_checked_for`); every other ban covers it.
         assert!(
-            !code.contains(forbidden),
+            !checked_for(forbidden).contains(forbidden),
             "sw.js must not contain {forbidden}"
         );
     }
+}
+
+/// `sw.js` without its delivery block (GitHub #568), comments stripped: the `fetch(` count.
+fn outside_delivery_block() -> String {
+    strip_js_comments(&sw_without_delivery_block(&read(SW_JS)))
+}
+
+/// The comment-stripped `sw.js` a ban on `forbidden` is checked against (`sw_checked_for`).
+fn checked_for(forbidden: &str) -> String {
+    strip_js_comments(&sw_checked_for(&read(SW_JS), forbidden))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -588,7 +603,13 @@ fn test_ran_s2_service_worker_resubscribes_once_with_the_page_request_shape() {
         "the listener chains renewedSubscription(event) and postSubscription(: {listener}"
     );
 
-    assert_eq!(call_count(&code, "fetch"), 1, "exactly one fetch( in sw.js");
+    // Owner-approved contract migration (2026-12-12, GitHub #568): the receipt's fetch( is in
+    // the delivery block (pinned by PSQ8).
+    assert_eq!(
+        call_count(&outside_delivery_block(), "fetch"),
+        1,
+        "exactly one fetch( in sw.js outside the delivery block"
+    );
     let post = js_body_of(&code, "function postSubscription(");
     assert_eq!(
         call_count(&post, "fetch"),
@@ -689,8 +710,10 @@ fn test_ran_s2_service_worker_resubscribes_once_with_the_page_request_shape() {
         "indexedDB",
         "caches",
     ] {
+        // Owner-approved contract migration (2026-12-12, GitHub #568): only `indexedDB` is
+        // checked outside the delivery block.
         assert!(
-            !code.contains(forbidden),
+            !checked_for(forbidden).contains(forbidden),
             "sw.js must not contain {forbidden}"
         );
     }

@@ -30,7 +30,7 @@ use crate::ERROR_BACKOFF_MS;
 pub const LOCK_FILE_NAME: &str = "soos-lockstatus.lock";
 /// Age up to which a successful answer is reused (= `MIN_POLL_INTERVAL_MS`).
 pub const CACHE_FRESH_MS: u64 = 250;
-/// Bytes read from the cache file at most (the longest record, `not_recognized` with the largest sequence and stamp and the `remote_view` marker, is 91 bytes).
+/// Bytes read from the cache file at most (the longest record, `awaiting_intent` with the largest sequence and stamp and the `remote_view` marker, is 92 bytes).
 pub const MAX_CACHE_BYTES: usize = 128;
 /// Retry period of the non-blocking lock attempt.
 pub const LOCK_RETRY_MS: u64 = 5;
@@ -246,6 +246,7 @@ fn state_word(state: ViewState) -> &'static str {
         ViewState::Idle => "idle",
         ViewState::Scanning => "scanning",
         ViewState::NotRecognized => "not_recognized",
+        ViewState::AwaitingIntent => "awaiting_intent",
     }
 }
 
@@ -253,7 +254,7 @@ fn state_word(state: ViewState) -> &'static str {
 pub const REMOTE_VIEW_MARKER: &str = "remote_view";
 
 /// Encodes one record:
-/// `v1 <idle|scanning|not_recognized|unavailable> <sequence> <failures> <stamp_ms> <hash:016x>[ remote_view]\n`
+/// `v1 <idle|scanning|not_recognized|awaiting_intent|unavailable> <sequence> <failures> <stamp_ms> <hash:016x>[ remote_view]\n`
 /// (the marker only while a remote camera view is served; never on an unavailable record).
 #[must_use]
 pub fn encode_record(record: &Record) -> String {
@@ -307,6 +308,7 @@ pub fn decode_record(bytes: &[u8]) -> Option<Record> {
         "idle" => ViewState::Idle,
         "scanning" => ViewState::Scanning,
         "not_recognized" => ViewState::NotRecognized,
+        "awaiting_intent" => ViewState::AwaitingIntent,
         _ => return None,
     };
     let sequence: u64 = parse_decimal(sequence)?;

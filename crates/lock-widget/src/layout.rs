@@ -197,10 +197,18 @@ impl Layout {
         let label_top = cy + radius * 1.5;
         let line_h = px_f32(crate::font::GLYPH_H.saturating_mul(label_scale));
         let remote_top = label_top + line_h * 1.5;
+        // The widest label: `Not recognized`, `Remote camera view` (GitHub #763) or the intent
+        // prompt `Blink twice to unlock` (GitHub #680).
         let label_half = px_f32(
-            crate::font::text_width(soos_lockstatus::format::NOT_RECOGNIZED_TEXT, label_scale).max(
-                crate::font::text_width(soos_lockstatus::format::REMOTE_VIEW_TEXT, label_scale),
-            ),
+            [
+                soos_lockstatus::format::NOT_RECOGNIZED_TEXT,
+                soos_lockstatus::format::REMOTE_VIEW_TEXT,
+                soos_lockstatus::format::AWAITING_INTENT_TEXT,
+            ]
+            .iter()
+            .map(|text| crate::font::text_width(text, label_scale))
+            .max()
+            .unwrap_or(0),
         ) / 2.0;
         let reach_x = (radius + stroke / 2.0).max(label_half) + SLIDE_PX + BOX_MARGIN_PX;
         let top = cy - radius - stroke / 2.0 - BOX_MARGIN_PX;

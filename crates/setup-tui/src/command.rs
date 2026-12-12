@@ -3,6 +3,7 @@
 
 use crate::answers::Answers;
 use crate::decisions::check_consistency;
+use crate::steps::Step;
 use crate::WizardError;
 
 /// Longest account name (`MAX_USER_LEN` of `setup.sh`).
@@ -92,6 +93,12 @@ pub fn setup_args(a: &Answers) -> Result<Vec<String>, WizardError> {
         args.push("--no-remote".to_string());
         return Ok(args);
     }
+    push_companion_options(&mut args, a)?;
+    Ok(args)
+}
+
+/// The phone companion options of [`setup_args`], in its order, each validated.
+fn push_companion_options(args: &mut Vec<String>, a: &Answers) -> Result<(), WizardError> {
     if let Some(login) = &a.tailscale_login {
         if !valid_tailscale_login(login) {
             return Err(WizardError::InvalidValue {
@@ -108,15 +115,15 @@ pub fn setup_args(a: &Answers) -> Result<Vec<String>, WizardError> {
         args.push("--rp-id".to_string());
         args.push(host.clone());
     }
-    push_switch(&mut args, "--funnel", a.funnel);
-    push_switch(&mut args, "--remote-unlock", a.remote_unlock);
-    push_switch(&mut args, "--password-alerts", a.password_alerts);
-    push_switch(&mut args, "--push", a.push);
-    push_switch(&mut args, "--offline-alerts", a.offline_alerts);
-    push_switch(&mut args, "--camera-view", a.camera_view);
-    push_switch(&mut args, "--camera-view-funnel", a.camera_view_funnel);
-    push_switch(&mut args, "--ring", a.ring);
-    Ok(args)
+    push_switch(args, "--funnel", a.funnel);
+    push_switch(args, "--remote-unlock", a.remote_unlock);
+    push_switch(args, "--password-alerts", a.password_alerts);
+    push_switch(args, "--push", a.push);
+    push_switch(args, "--offline-alerts", a.offline_alerts);
+    push_switch(args, "--camera-view", a.camera_view);
+    push_switch(args, "--camera-view-funnel", a.camera_view_funnel);
+    push_switch(args, "--ring", a.ring);
+    Ok(())
 }
 
 /// The arguments of an interactive run: [`setup_args`], plus `--skip-packages` right after
@@ -126,6 +133,130 @@ pub fn run_args(a: &Answers, skip_packages: bool) -> Result<Vec<String>, WizardE
     if skip_packages {
         let at = args.len().min(1);
         args.insert(at, "--skip-packages".to_string());
+    }
+    Ok(args)
+}
+
+/// The phase value of `--only-phase` for the enrollment retry (the allow-list of `setup.sh`).
+pub const ONLY_PHASE_ENROLLMENT: &str = "enrollment";
+
+/// The arguments of the enrollment-only retry (third slice of GitHub #707): `--yes
+/// --only-phase enrollment`, plus `--user` when answered. `setup.sh` then runs the daemon check
+/// and the enrollment of the installed soos only; no other answer reaches it, because every
+/// other phase option is refused with `--only-phase`.
+pub fn enrollment_retry_args(a: &Answers) -> Result<Vec<String>, WizardError> {
+    let mut args = vec![
+        "--yes".to_string(),
+        "--only-phase".to_string(),
+        ONLY_PHASE_ENROLLMENT.to_string(),
+    ];
+    if let Some(user) = &a.user {
+        if !valid_user_name(user) {
+            return Err(WizardError::InvalidValue { field: "user" });
+        }
+        args.push("--user".to_string());
+        args.push(user.clone());
+    }
+    Ok(args)
+}
+
+/// The phase value of `--only-phase` for the phone companion retry (the allow-list of
+/// `setup.sh`, GitHub #707.8).
+pub const ONLY_PHASE_COMPANION: &str = "companion";
+
+/// The arguments of the companion-only retry (GitHub #707.8, spec
+/// `AI/architect_spec_setup_phase_model.md`): `--yes --only-phase companion`, `--user` when
+/// answered, then exactly the companion options of [`setup_args`], in its order and validated
+/// the same way. `setup.sh` then runs the phone companion alone, as the user, without
+/// escalation; it refuses every option of another phase, so none is emitted. With
+/// `companion = false` there is no companion to retry: [`WizardError::CompanionOff`].
+pub fn companion_retry_args(a: &Answers) -> Result<Vec<String>, WizardError> {
+    check_consistency(a)?;
+    if a.companion == Some(false) {
+        return Err(WizardError::CompanionOff);
+    }
+    let mut args = vec![
+        "--yes".to_string(),
+        "--only-phase".to_string(),
+        ONLY_PHASE_COMPANION.to_string(),
+    ];
+    if let Some(user) = &a.user {
+        if !valid_user_name(user) {
+            return Err(WizardError::InvalidValue { field: "user" });
+        }
+        args.push("--user".to_string());
+        args.push(user.clone());
+    }
+    push_companion_options(&mut args, a)?;
+    Ok(args)
+}
+
+/// A root flag phase of `setup.sh` that runs alone with a journal of its own (GitHub #707.8
+/// second PR, spec `AI/architect_spec_setup_root_phase_retry.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootPhase {
+    /// Socket access: the account joins the `soos` group.
+    Access,
+    /// Presence auto-unlock flag.
+    Presence,
+    /// Lock-screen widget flag.
+    LockWidget,
+}
+
+impl RootPhase {
+    /// Every root flag phase, in the phase order of `setup.sh`.
+    pub const ALL: [RootPhase; 3] = [
+        RootPhase::Access,
+        RootPhase::Presence,
+        RootPhase::LockWidget,
+    ];
+
+    /// The value of `--only-phase` (the allow-list of `setup.sh`).
+    pub fn only_phase(self) -> &'static str {
+        match self {
+            RootPhase::Access => "access",
+            RootPhase::Presence => "presence",
+            RootPhase::LockWidget => "lock-widget",
+        }
+    }
+
+    /// The wizard step that shows the phase (its `[DONE]`/`[FAIL]` marker).
+    pub fn step(self) -> Step {
+        match self {
+            RootPhase::Access => Step::Access,
+            RootPhase::Presence => Step::Presence,
+            RootPhase::LockWidget => Step::LockScreen,
+        }
+    }
+
+    /// The root flag phase of a step, if it has one.
+    pub fn of_step(step: Step) -> Option<RootPhase> {
+        RootPhase::ALL.into_iter().find(|p| p.step() == step)
+    }
+}
+
+/// The arguments of a root-flag-phase retry: `--yes --only-phase <phase>`, a validated `--user`,
+/// then `--presence on|off` for the presence phase or `--lock-widget on|off` for the lock widget
+/// phase when answered, exactly as [`setup_args`] emits them. `setup.sh` refuses every option of
+/// another phase with `--only-phase`, so none is emitted.
+pub fn root_phase_retry_args(a: &Answers, phase: RootPhase) -> Result<Vec<String>, WizardError> {
+    check_consistency(a)?;
+    let mut args = vec![
+        "--yes".to_string(),
+        "--only-phase".to_string(),
+        phase.only_phase().to_string(),
+    ];
+    if let Some(user) = &a.user {
+        if !valid_user_name(user) {
+            return Err(WizardError::InvalidValue { field: "user" });
+        }
+        args.push("--user".to_string());
+        args.push(user.clone());
+    }
+    match phase {
+        RootPhase::Access => {}
+        RootPhase::Presence => push_switch(&mut args, "--presence", a.presence),
+        RootPhase::LockWidget => push_switch(&mut args, "--lock-widget", a.lock_widget),
     }
     Ok(args)
 }

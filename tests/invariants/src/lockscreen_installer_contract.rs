@@ -1399,3 +1399,172 @@ fn test_lwf6_documentation_and_traceability() {
         .join("AI/walkthroughs/242_lockwidget_flag_path.md")
         .is_file());
 }
+
+// ---------------------------------------------------------------------------
+// GitHub #707.8: `--only-phase lockscreen` (spec AI/architect_spec_setup_phase_model.md; ADR
+// 2026-12-12 "Setup Phase Model: Explicit Phase Inputs and an Enumerated `--only-phase`
+// Allow-List"; row SET46)
+// ---------------------------------------------------------------------------
+
+impl Harness {
+    /// `setup.sh` with the fake-root options and `args` only (no `--no-remote`, no
+    /// `--no-enroll`: `--only-phase lockscreen` refuses every option of another phase).
+    fn run_bare(&self, args: &[&str]) -> Output {
+        fs::write(&self.log, "").expect("reset log");
+        let mut cmd = Command::new(bash_path());
+        cmd.arg(self.repo.join("scripts/setup.sh"))
+            .args([
+                "--prefix",
+                &self.root.join("usr").display().to_string(),
+                "--sysconfdir",
+                &self.root.join("etc").display().to_string(),
+                "--localstatedir",
+                &self.root.join("var").display().to_string(),
+                "--runstatedir",
+                &self.root.join("run").display().to_string(),
+                "--pam-dir",
+                &self.root.join("usr/lib/security").display().to_string(),
+            ])
+            .args(args)
+            .current_dir(&self.dir)
+            .env_clear()
+            .stdin(Stdio::null());
+        for (k, v) in &self.env {
+            cmd.env(k, v);
+        }
+        cmd.output().expect("run setup.sh")
+    }
+}
+
+const ONLY_LOCKSCREEN: [&str; 3] = ["--yes", "--only-phase", "lockscreen"];
+
+/// SET46: `--only-phase lockscreen` runs the lock-screen step alone, as the user: after a full
+/// run whose `gnome-extensions enable` was refused (GNOME Shell not reloaded yet), it enables the
+/// extension with no escalation, no root call and no other phase, and leaves the fake root
+/// untouched; a second run is `already done` and changes nothing; it reads the lock-widget state
+/// the root half recorded (flag present: nothing is enabled).
+#[test]
+fn test_set46_only_phase_lockscreen_runs_the_lock_screen_step_alone() {
+    let mut h = Harness::new("onlylock", &["gnome-shell"]);
+    h.set_env("STUB_GEXT_ENABLE_RC", "2");
+    let first = h.run(&["--yes"]);
+    assert_eq!(code(&first), 0, "{}", text(&first));
+    assert!(!h.state.join("gext_enabled").exists());
+    h.set_env("STUB_GEXT_ENABLE_RC", "0");
+
+    let root_before = tree(&h.root);
+    let out = h.run_bare(&ONLY_LOCKSCREEN);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let lines = h.log_lines();
+    position(
+        &lines,
+        &["uid=1000 gnome-extensions enable soos-lockscreen@soos"],
+    );
+    assert!(
+        !lines.iter().any(|l| l.starts_with("uid=0 ")),
+        "nothing runs as root: {lines:?}"
+    );
+    for absent in [
+        &["sudo"][..],
+        &["pacman -S"],
+        &["cargo"],
+        &["install.sh"],
+        &["add-user"],
+        &["--system-phase"],
+        &["systemctl stop"],
+        &["systemctl start"],
+    ] {
+        assert!(
+            !has_line(&lines, absent),
+            "the lock-screen-only run must not run {absent:?}: {lines:?}"
+        );
+    }
+    assert_no_locker_ran(&lines);
+    let t = text(&out);
+    assert!(
+        t.contains("[PLAN] other phases: not run (--only-phase lockscreen)"),
+        "{t}"
+    );
+    assert!(
+        t.contains("[DONE] lock screen (GNOME): soos-lockscreen@soos enabled for alice"),
+        "{t}"
+    );
+    assert!(
+        !t.contains("[PLAN] verify") && !t.contains("[PLAN] state"),
+        "{t}"
+    );
+    assert_eq!(root_before, tree(&h.root), "the fake root is never written");
+
+    let before = h.snapshot();
+    let again = h.run_bare(&ONLY_LOCKSCREEN);
+    assert_eq!(code(&again), 0, "{}", text(&again));
+    assert!(text(&again).contains("[DONE] lock screen (GNOME): already done"));
+    assert!(!has_line(&h.log_lines(), &["gnome-extensions enable"]));
+    assert_eq!(before, h.snapshot(), "a second run changes nothing");
+
+    // The lock widget turned off by the root half (its root-owned flag) is read, never an
+    // option: the extension is not enabled again.
+    let out = h.run(&["--yes", "--lock-widget", "off"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(h.flag().exists());
+    fs::remove_file(h.state.join("gext_enabled")).unwrap();
+    let out = h.run_bare(&ONLY_LOCKSCREEN);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(
+        text(&out).contains("[PLAN] lock screen: skipped (lock widget off)"),
+        "{}",
+        text(&out)
+    );
+    assert!(!has_line(&h.log_lines(), &["gnome-extensions enable"]));
+}
+
+/// SET46: refused combinations and preconditions exit 2 before any change: an option of another
+/// phase, a root start, and no installed soos.
+#[test]
+fn test_set46_only_phase_lockscreen_refusals_and_preconditions() {
+    let mut h = Harness::new("onlylock_refused", &["gnome-shell"]);
+    assert_eq!(code(&h.run(&["--yes"])), 0);
+    fs::remove_file(h.state.join("gext_enabled")).unwrap();
+    let before = h.snapshot();
+    for extra in [
+        &["--lock-widget", "on"][..],
+        &["--presence", "off"],
+        &["--no-enroll"],
+        &["--no-remote"],
+        &["--enroll-other-user"],
+        &["--reinstall"],
+        &["--skip-packages"],
+        &["--funnel", "on"],
+        &["--rp-id", "pc.tail1234.ts.net"],
+    ] {
+        let mut args = ONLY_LOCKSCREEN.to_vec();
+        args.extend_from_slice(extra);
+        let out = h.run_bare(&args);
+        assert_eq!(code(&out), 2, "{args:?} must exit 2: {}", text(&out));
+        assert!(
+            text(&out).contains("--only-phase lockscreen only takes"),
+            "{args:?}: {}",
+            text(&out)
+        );
+        assert!(!has_line(&h.log_lines(), &["gnome-extensions"]), "{args:?}");
+    }
+    h.set_env("STUB_AS_ROOT", "1");
+    h.set_env("SUDO_USER", "alice");
+    let out = h.run_bare(&ONLY_LOCKSCREEN);
+    assert_eq!(code(&out), 2, "{}", text(&out));
+    assert!(text(&out).contains("never as root"), "{}", text(&out));
+    assert!(!has_line(&h.log_lines(), &["gnome-extensions"]));
+    assert_eq!(before, h.snapshot(), "refused runs write nothing");
+
+    let fresh = Harness::new("onlylock_fresh", &["gnome-shell"]);
+    let before = fresh.snapshot();
+    let out = fresh.run_bare(&ONLY_LOCKSCREEN);
+    assert_eq!(code(&out), 2, "{}", text(&out));
+    assert!(
+        text(&out).contains("run setup without --only-phase first"),
+        "{}",
+        text(&out)
+    );
+    assert!(!has_line(&fresh.log_lines(), &["gnome-extensions"]));
+    assert_eq!(before, fresh.snapshot());
+}
