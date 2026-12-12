@@ -3,19 +3,24 @@
 //!
 //! With `mode = off` (the default) nothing here is built and every `Auth` request is answered
 //! exactly as before. Otherwise the dispatcher runs the existing request path first (every gate:
-//! wire validation, `SO_PEERCRED`, local session, lost mode, proximity, elevation, deadline) and
-//! then, depending on the mode:
+//! wire validation, `SO_PEERCRED`, local session, lost mode, proximity, elevation, deadline),
+//! then the key path's own gates in step 7a for every key mode (shadow password lock, one
+//! attempt in the per-UID limit, presentation-attack back-off; review MAJOR-1), and then,
+//! depending on the mode:
 //! - `key_only`: the face pipeline is not run; once the gates pass, the key decides alone.
 //! - `key_and_face`: the face runs as today; only a matched face goes on to the key, and both
 //!   are required.
 //! - `fallback`: the face runs as today; only "camera unavailable" goes on to the key, never a
 //!   face that did not match.
 //!
-//! The key step is the PIN blind relay ([`KeyUnlock::run`]): the daemon finds the plugged key
-//! holding one of the user's credentials, sends its key-agreement point to `pam_soos.so`,
+//! The key step is the PIN blind relay ([`KeyUnlock::run`], one ceremony per account at a time,
+//! the key I/O serialized but never held while the PAM module is asked anything): the daemon
+//! finds the plugged key holding one of the user's credentials, refuses a key with fewer than
+//! [`KEY_MIN_PIN_RETRIES`] PIN retries left (review MAJOR-2), sends its key-agreement point to `pam_soos.so`,
 //! forwards the encrypted PIN hash to the key and the encrypted PIN token back, and runs the
 //! assertion with the `pinUvAuthParam` the PAM module computed over the daemon's single-use
-//! `clientDataHash`. The daemon never sees the PIN, its hash or the token. The answer is
+//! `clientDataHash`. An honest daemon never sees the PIN, its hash or the token (a compromised
+//! root daemon could substitute the key-agreement point; see the ADR's threat model). The answer is
 //! verified (`verify_unlock`), its counter committed to the store (`commit_unlock`), and only
 //! the committed proof reaches [`soos_hwkey::decide`]. Every refusal and every error is a
 //! non-`Allow` verdict, so the PAM module answers `PAM_IGNORE` and the password prompt follows.
@@ -23,6 +28,7 @@
 //! Logs carry enums only: no PIN, credential id, public key, `pinUvAuthParam`, nonce or user
 //! name.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -55,6 +61,10 @@ pub const KEY_PIN_ENTRY_TIMEOUT_MS: u64 = 60_000;
 pub const KEY_OPEN_TIMEOUT_MS: u64 = 3_000;
 /// Lifetime of the unlock challenge (issued once the PIN hash arrives).
 pub const KEY_UNLOCK_CHALLENGE_TTL_MS: u64 = 30_000;
+/// Most key ceremonies in flight at once (one per account; each also holds a connection).
+pub const MAX_KEY_CEREMONIES: usize = 16;
+
+pub use soos_hwkey::KEY_MIN_PIN_RETRIES;
 
 /// One opened key of the relay.
 pub type RelayKey = Box<dyn PinRelay + Send>;
@@ -134,8 +144,42 @@ pub struct KeyUnlock {
     opener: Arc<dyn KeyOpener>,
     book: Mutex<ChallengeBook>,
     epoch: Instant,
-    busy: tokio::sync::Mutex<()>,
+    /// Accounts with a ceremony in flight: one at a time per account, never held across
+    /// accounts, so a PIN prompt left open blocks nobody else (review MINOR-3).
+    in_flight: Mutex<HashSet<u32>>,
+    /// Serializes the key I/O phases (open, token, assertion), each bounded; never held while
+    /// the PAM module is asked for anything.
+    device: tokio::sync::Mutex<()>,
     pin_entry_timeout: Duration,
+}
+
+/// Removes its account from the in-flight set when the ceremony ends, whatever the path.
+struct InFlight<'a> {
+    set: &'a Mutex<HashSet<u32>>,
+    uid: u32,
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        let mut set = self
+            .set
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        set.remove(&self.uid);
+    }
+}
+
+/// Why the key search ended without a key to relay to.
+enum OpenError {
+    Key(AuthenticatorError),
+    /// Fewer than [`KEY_MIN_PIN_RETRIES`] left: never relayed (review MAJOR-2).
+    LowRetries,
+}
+
+impl From<AuthenticatorError> for OpenError {
+    fn from(error: AuthenticatorError) -> Self {
+        Self::Key(error)
+    }
 }
 
 impl std::fmt::Debug for KeyUnlock {
@@ -196,7 +240,8 @@ impl KeyUnlock {
             opener,
             book: Mutex::new(ChallengeBook::new()),
             epoch: Instant::now(),
-            busy: tokio::sync::Mutex::new(()),
+            in_flight: Mutex::new(HashSet::new()),
+            device: tokio::sync::Mutex::new(()),
             pin_entry_timeout: Duration::from_millis(KEY_PIN_ENTRY_TIMEOUT_MS),
         }
     }
@@ -235,6 +280,26 @@ impl KeyUnlock {
         }
     }
 
+    /// Marks `uid` in flight; `None` when it already is, or too many ceremonies run.
+    fn enter(&self, uid: u32) -> Option<InFlight<'_>> {
+        let mut set = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if set.len() >= MAX_KEY_CEREMONIES || !set.insert(uid) {
+            return None;
+        }
+        Some(InFlight {
+            set: &self.in_flight,
+            uid,
+        })
+    }
+
+    /// The key I/O lock, waited for at most `bound`.
+    async fn device_lock(&self, bound: Duration) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        timeout(bound, self.device.lock()).await.ok()
+    }
+
     fn now_ms(&self) -> u64 {
         u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
@@ -269,8 +334,8 @@ impl KeyUnlock {
         account_name: AccountNameFn,
         step_timeout: Duration,
     ) -> Result<(Verdict, ReasonClass), RelayAborted> {
-        let Ok(_busy) = self.busy.try_lock() else {
-            warn!("Security key unlock already in progress; refusing (fallback to the next PAM module)");
+        let Some(_in_flight) = self.enter(start.uid) else {
+            warn!("Security key unlock already in progress for this account; refusing (fallback to the next PAM module)");
             return Ok((Verdict::Unavailable, ReasonClass::RateLimited));
         };
         let user = lookup_account_name(start.uid, account_name)
@@ -280,35 +345,51 @@ impl KeyUnlock {
             return Ok(self.without_key(None, start.face));
         };
 
-        // 1. The plugged key holding one of the user's credentials, and its point.
+        // 1. The plugged key holding one of the user's credentials, its PIN retries (never
+        // relayed below the floor) and its point.
+        let Some(device) = self.device_lock(step_timeout).await else {
+            return Ok((Verdict::Unavailable, ReasonClass::RateLimited));
+        };
         let store = self.store.clone();
         let opener = Arc::clone(&self.opener);
         let open_user = user.clone();
-        let opened = tokio::task::spawn_blocking(move || {
+        let opened = tokio::task::spawn_blocking(move || -> Result<_, OpenError> {
             let deadline = Instant::now()
                 .checked_add(Duration::from_millis(KEY_OPEN_TIMEOUT_MS))
                 .ok_or(AuthenticatorError::Protocol)?;
             let loaded = store.load().map_err(|_| AuthenticatorError::Protocol)?;
             let allow = loaded.allow_list(&open_user);
             if allow.is_empty() {
-                return Err(AuthenticatorError::NoCredentials);
+                return Err(OpenError::Key(AuthenticatorError::NoCredentials));
             }
             let mut key = opener.open_holding(&allow, deadline)?;
             let info = key.relay_info(deadline)?;
             if !supports_relay(&info) {
-                return Err(AuthenticatorError::Protocol);
+                return Err(OpenError::Key(AuthenticatorError::Protocol));
+            }
+            if key.read_pin_retries(deadline)? < KEY_MIN_PIN_RETRIES {
+                return Err(OpenError::LowRetries);
             }
             let point = key.key_agreement(deadline)?;
             Ok((key, info, point))
         })
         .await;
+        drop(device);
         let (key, info, point) = match opened {
             Ok(Ok(opened)) => opened,
-            Ok(Err(AuthenticatorError::NoCredentials)) => {
+            Ok(Err(OpenError::Key(AuthenticatorError::NoCredentials))) => {
                 info!("No plugged security key is enrolled for this account");
                 return Ok(self.without_key(Some(&user), start.face));
             }
-            Ok(Err(error)) => {
+            Ok(Err(OpenError::LowRetries)) => {
+                warn!(
+                    min_retries = KEY_MIN_PIN_RETRIES,
+                    "Security key has too few PIN retries left; not relaying a PIN (fallback to \
+                     the next PAM module; reset the PIN with the key's own tool)"
+                );
+                return Ok((Verdict::Deny, ReasonClass::PolicyRefused));
+            }
+            Ok(Err(OpenError::Key(error))) => {
                 log_key_error(error);
                 return Ok(key_error(error));
             }
@@ -357,6 +438,10 @@ impl KeyUnlock {
         let platform = sec1_point(&hash.platform_x, &hash.platform_y);
         let pin_hash_enc = hash.pin_hash_enc;
         drop(hash);
+        let Some(device) = self.device_lock(step_timeout).await else {
+            self.forget(&issued.nonce);
+            return Ok((Verdict::Unavailable, ReasonClass::RateLimited));
+        };
         let relayed = tokio::task::spawn_blocking(move || {
             let mut key = key;
             let deadline = Instant::now()
@@ -366,6 +451,7 @@ impl KeyUnlock {
             Ok::<_, AuthenticatorError>((key, token))
         })
         .await;
+        drop(device);
         let (key, token) = match relayed {
             Ok(Ok(relayed)) => relayed,
             Ok(Err(error)) => {
@@ -422,6 +508,10 @@ impl KeyUnlock {
 
         // 5. The assertion (the key checks the token and waits for the touch), verified and
         // committed before the decision.
+        let Some(device) = self.device_lock(step_timeout).await else {
+            self.forget(&issued.nonce);
+            return Ok((Verdict::Unavailable, ReasonClass::RateLimited));
+        };
         let store = self.store.clone();
         let assertion_user = user.clone();
         let client_data_hash = issued.client_data_hash;
@@ -444,6 +534,7 @@ impl KeyUnlock {
             )
         })
         .await;
+        drop(device);
         // One challenge, one answer: consumed whatever the key said.
         let challenge = match self.book.lock() {
             Ok(mut book) => book.consume(&issued.nonce, self.now_ms()),

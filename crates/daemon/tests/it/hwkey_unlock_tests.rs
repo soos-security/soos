@@ -20,7 +20,7 @@
 use crate::common;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -29,11 +29,19 @@ use tokio::net::{UnixListener, UnixStream};
 
 use common::{build_pipeline, PipelineOptions, PipelineParts};
 use soos_ctap_pin::{relay_pin_hash, relay_pin_uv_auth_param, Pin};
+use soos_daemon::backoff_store::FaceBackoffStore;
 use soos_daemon::config::{AuthConfig, DaemonConfig, DispatcherConfig, ElevationPolicy};
+use soos_daemon::dead_man::DeadManRule;
 use soos_daemon::dispatcher::ConnectionDispatcher;
 use soos_daemon::health::HealthState;
-use soos_daemon::hwkey_unlock::{KeyOpener, KeyUnlock, RelayKey};
+use soos_daemon::hwkey_unlock::{
+    KeyOpener, KeyRelayStart, KeyUnlock, RelayKey, KEY_MIN_PIN_RETRIES,
+};
+use soos_daemon::lock_state::LockStateBoard;
+use soos_daemon::lost_mode::LostMode;
 use soos_daemon::pipeline::current_monotonic_nanos;
+use soos_daemon::presence::account::PasswordLock;
+use soos_hwkey::FaceOutcome;
 use soos_hwkey::{
     CredentialId, CredentialRecord, KeyId, KeyMode, KeyPolicy, Label, PublicKey, UserName,
 };
@@ -41,11 +49,14 @@ use soos_hwkey_adapter::{
     AssertionRequest, Authenticator, AuthenticatorError, AuthenticatorInfo, CredentialStoreFile,
     MockAuthenticator, PinRelay, RawAssertion,
 };
+use soos_policy::FaceBackoffConfig;
 use soos_protocol::codec::{decode, encode};
 use soos_protocol::key_relay::{
     decode_daemon_reply, sec1_point, split_sec1_point, DaemonReply, KeyPinHash, KeyPinParam,
 };
-use soos_protocol::types::{ReasonClass, Request, RequestKind, Response, Verdict, CURRENT_VERSION};
+use soos_protocol::types::{
+    LockWidgetState, ReasonClass, Request, RequestKind, Response, Verdict, CURRENT_VERSION,
+};
 
 const PIN: &str = "4682";
 const CREDENTIAL: &[u8] = b"mock-credential-daemon";
@@ -75,6 +86,10 @@ impl Authenticator for SharedKey {
 impl PinRelay for SharedKey {
     fn relay_info(&mut self, deadline: Instant) -> Result<AuthenticatorInfo, AuthenticatorError> {
         self.0.lock().unwrap().relay_info(deadline)
+    }
+
+    fn read_pin_retries(&mut self, deadline: Instant) -> Result<u8, AuthenticatorError> {
+        self.0.lock().unwrap().read_pin_retries(deadline)
     }
 
     fn key_agreement(&mut self, deadline: Instant) -> Result<[u8; 65], AuthenticatorError> {
@@ -119,6 +134,10 @@ struct Harness {
     sock: PathBuf,
     key: SharedKey,
     opens: Arc<std::sync::atomic::AtomicUsize>,
+    board: LockStateBoard,
+    dead_man: Arc<DeadManRule>,
+    dead_man_now: Arc<AtomicU64>,
+    backoff: Arc<FaceBackoffStore>,
     _dir: tempfile::TempDir,
 }
 
@@ -139,17 +158,74 @@ fn enrolled_store(dir: &Path, key: &MockAuthenticator, user: &str) -> Credential
     store
 }
 
+fn never_locked(_account: &str) -> PasswordLock {
+    PasswordLock::NotLocked
+}
+
+fn always_locked(_account: &str) -> PasswordLock {
+    PasswordLock::Locked
+}
+
+/// The harness knobs; [`harness`] keeps the defaults of the first HWK29 tests.
+#[derive(Clone, Copy)]
+struct Options {
+    mode: Option<KeyMode>,
+    enrolled_user: &'static str,
+    plugged: bool,
+    password_locked: bool,
+    max_attempts: u32,
+}
+
+impl Options {
+    fn new(mode: Option<KeyMode>) -> Self {
+        Self {
+            mode,
+            enrolled_user: "alice",
+            plugged: true,
+            password_locked: false,
+            max_attempts: 40,
+        }
+    }
+}
+
 /// A dispatcher with the mock face pipeline (the peer's face enrolled) and, unless `mode` is
 /// `None`, the key unlock in that mode; the key is enrolled for `enrolled_user`.
-async fn harness(mode: Option<KeyMode>, enrolled_user: &str, plugged: bool) -> Harness {
+async fn harness(mode: Option<KeyMode>, enrolled_user: &'static str, plugged: bool) -> Harness {
+    harness_with(Options {
+        enrolled_user,
+        plugged,
+        ..Options::new(mode)
+    })
+    .await
+}
+
+async fn harness_with(opts: Options) -> Harness {
     let mut options = PipelineOptions::new(current_monotonic_nanos);
     options.enrolled = vec![(peer_uid(), common::Enrollment::LiveIdentity)];
+    options.max_attempts = opts.max_attempts;
     let parts = build_pipeline(options).await;
     let dir = tempfile::tempdir().unwrap();
     let mock = MockAuthenticator::new(0x2d, CREDENTIAL, PIN);
-    let store = enrolled_store(dir.path(), &mock, enrolled_user);
+    let store = enrolled_store(dir.path(), &mock, opts.enrolled_user);
     let key = SharedKey(Arc::new(Mutex::new(mock)));
     let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let board = LockStateBoard::new();
+    let latch_dir = dir.path().join("latch");
+    std::fs::create_dir_all(&latch_dir).unwrap();
+    let dead_man_now = Arc::new(AtomicU64::new(1_000));
+    let clock_now = Arc::clone(&dead_man_now);
+    let dead_man = Arc::new(DeadManRule::open_with_clock(
+        LostMode::new(latch_dir),
+        Duration::from_secs(3600),
+        Arc::new(move || Ok(clock_now.load(Ordering::SeqCst))),
+    ));
+    let backoff = Arc::new(FaceBackoffStore::new_in_memory(FaceBackoffConfig {
+        free_vetoes: 0,
+        base_cooldown_ns: 100_000_000_000,
+        max_cooldown_ns: 100_000_000_000,
+        decay_ns: 1_000_000_000_000,
+        max_tracked_uids: 16,
+    }));
     let mut dispatcher = ConnectionDispatcher::with_pipeline(
         DispatcherConfig {
             max_concurrent_connections: 8,
@@ -163,13 +239,21 @@ async fn harness(mode: Option<KeyMode>, enrolled_user: &str, plugged: bool) -> H
     .with_auth_config(AuthConfig {
         elevation: ElevationPolicy::Allow,
     })
-    .with_account_name_fn(alice_name);
-    if let Some(mode) = mode {
+    .with_account_name_fn(alice_name)
+    .with_password_lock_fn(if opts.password_locked {
+        always_locked
+    } else {
+        never_locked
+    })
+    .with_lock_state_board(board.clone())
+    .with_dead_man_rule(Arc::clone(&dead_man))
+    .with_face_backoff_store(Arc::clone(&backoff));
+    if let Some(mode) = opts.mode {
         let unlock = KeyUnlock::new(
             KeyPolicy::new(mode, false, false).unwrap(),
             store,
             Arc::new(TestOpener {
-                key: plugged.then(|| key.clone()),
+                key: opts.plugged.then(|| key.clone()),
                 opens: Arc::clone(&opens),
             }),
         )
@@ -192,6 +276,10 @@ async fn harness(mode: Option<KeyMode>, enrolled_user: &str, plugged: bool) -> H
         sock,
         key,
         opens,
+        board,
+        dead_man,
+        dead_man_now,
+        backoff,
         _dir: dir,
     }
 }
@@ -248,8 +336,13 @@ async fn exchange_with_deadline(sock: &Path, client: Client, nonce: u8, deadline
         .write_all(&encode(&request(request_id, deadline)).unwrap())
         .await
         .unwrap();
+    relay_client(&mut stream, request_id, client).await
+}
+
+/// The client side (playing `pam_soos.so`) once the `Auth` request is sent.
+async fn relay_client(stream: &mut UnixStream, request_id: [u8; 32], client: Client) -> Exchange {
     let mut challenged = false;
-    let Some(first) = read_frame(&mut stream).await else {
+    let Some(first) = read_frame(stream).await else {
         return Exchange {
             challenged,
             final_response: None,
@@ -294,7 +387,7 @@ async fn exchange_with_deadline(sock: &Path, client: Client, nonce: u8, deadline
         }
         _ => stream.write_all(&hash.encode().unwrap()).await.unwrap(),
     }
-    let second = read_frame(&mut stream).await;
+    let second = read_frame(stream).await;
     let Some(second) = second else {
         return Exchange {
             challenged,
@@ -326,7 +419,7 @@ async fn exchange_with_deadline(sock: &Path, client: Client, nonce: u8, deadline
         pin_uv_auth_param: *param,
     };
     stream.write_all(&message.encode().unwrap()).await.unwrap();
-    let last = read_frame(&mut stream).await.unwrap();
+    let last = read_frame(stream).await.unwrap();
     let mut framed = (last.len() as u32).to_be_bytes().to_vec();
     framed.extend_from_slice(&last);
     let response: Response = decode(&framed).unwrap();
@@ -402,9 +495,19 @@ async fn test_hwk29_wrong_pin_and_blocked_key_never_unlock() {
         let ex = exchange(&h.sock, Client::Pin("0000"), nonce).await;
         assert_ne!(verdict(&ex).0, Verdict::Allow);
     }
-    assert_eq!(h.key.0.lock().unwrap().pin_retries(), 0);
-    // Blocked: even the right PIN never unlocks.
+    // Review MAJOR-2: the daemon stops relaying once the key would be left with fewer than
+    // `KEY_MIN_PIN_RETRIES`, so wrong PINs can never block it.
+    assert_eq!(
+        h.key.0.lock().unwrap().pin_retries(),
+        KEY_MIN_PIN_RETRIES - 1
+    );
+    // Below the floor: even the right PIN is never relayed and never unlocks.
     let ex = exchange(&h.sock, Client::Pin(PIN), 0x40).await;
+    assert!(!ex.challenged);
+    assert_eq!(verdict(&ex), (Verdict::Deny, ReasonClass::PolicyRefused));
+    // Blocked: even the right PIN never unlocks.
+    h.key.0.lock().unwrap().set_pin_retries(0);
+    let ex = exchange(&h.sock, Client::Pin(PIN), 0x41).await;
     assert_eq!(verdict(&ex), (Verdict::Deny, ReasonClass::PolicyRefused));
 }
 
@@ -516,4 +619,312 @@ async fn test_hwk29_fallback_only_when_the_camera_is_unavailable() {
     // The camera is unavailable and the PIN is wrong: refused.
     let ex = exchange(&h.sock, Client::Pin("0000"), 0x74).await;
     assert_ne!(verdict(&ex).0, Verdict::Allow);
+}
+
+// ---------------------------------------------------------------------------------------
+// Review follow-ups of #817 PR 3 (MAJOR-1, MAJOR-2, MINOR-3, MINOR-4, MINOR-5)
+// ---------------------------------------------------------------------------------------
+
+/// HWK31: the daemon reads the key's PIN retries first and never relays a PIN to a key left
+/// with fewer than `KEY_MIN_PIN_RETRIES`: no PIN is asked and no retry is spent.
+#[tokio::test]
+async fn test_hwk31_low_pin_retries_are_never_relayed() {
+    let h = harness(Some(KeyMode::KeyOnly), "alice", true).await;
+    h.key
+        .0
+        .lock()
+        .unwrap()
+        .set_pin_retries(KEY_MIN_PIN_RETRIES - 1);
+    let ex = exchange(&h.sock, Client::Pin(PIN), 0x81).await;
+    assert!(!ex.challenged, "no PIN is asked");
+    assert_eq!(verdict(&ex), (Verdict::Deny, ReasonClass::PolicyRefused));
+    assert_eq!(
+        h.key.0.lock().unwrap().pin_retries(),
+        KEY_MIN_PIN_RETRIES - 1,
+        "no retry spent"
+    );
+    // Exactly at the floor the PIN is relayed; a wrong one takes the key below it, and the
+    // next attempt (a lock screen sending the login password, say) is refused untouched.
+    h.key.0.lock().unwrap().set_pin_retries(KEY_MIN_PIN_RETRIES);
+    let ex = exchange(&h.sock, Client::Pin("not-the-pin"), 0x82).await;
+    assert!(ex.challenged);
+    assert_eq!(verdict(&ex), (Verdict::Deny, ReasonClass::PolicyRefused));
+    let ex = exchange(&h.sock, Client::Pin("not-the-pin"), 0x83).await;
+    assert!(!ex.challenged);
+    assert_ne!(verdict(&ex).0, Verdict::Allow);
+    assert_eq!(
+        h.key.0.lock().unwrap().pin_retries(),
+        KEY_MIN_PIN_RETRIES - 1
+    );
+}
+
+/// HWK33: a locked account (shadow password lock, PSTKB-01 / #579) never unlocks with its
+/// key, in every key mode, and no key is ever opened for it.
+#[tokio::test]
+async fn test_hwk33_locked_account_never_unlocks_with_the_key() {
+    for mode in [KeyMode::KeyOnly, KeyMode::KeyAndFace, KeyMode::Fallback] {
+        let h = harness_with(Options {
+            password_locked: true,
+            ..Options::new(Some(mode))
+        })
+        .await;
+        let ex = exchange(&h.sock, Client::Pin(PIN), 0x91).await;
+        assert!(!ex.challenged, "{mode:?}: no PIN for a locked account");
+        assert_ne!(verdict(&ex).0, Verdict::Allow, "{mode:?}");
+        // Camera unavailable (fallback's key path) and a swapped camera (the 8b'' refusal
+        // that used to precede the lock check): still never the key.
+        h.parts.camera.never_ready.store(true, Ordering::SeqCst);
+        let ex = exchange(&h.sock, Client::Pin(PIN), 0x92).await;
+        assert!(!ex.challenged, "{mode:?}");
+        assert_ne!(verdict(&ex).0, Verdict::Allow, "{mode:?}");
+        h.parts.camera.never_ready.store(false, Ordering::SeqCst);
+        h.parts.camera.identity_changes.store(1, Ordering::SeqCst);
+        let ex = exchange(&h.sock, Client::Pin(PIN), 0x93).await;
+        assert!(!ex.challenged, "{mode:?}");
+        assert_ne!(verdict(&ex).0, Verdict::Allow, "{mode:?}");
+        assert_eq!(h.opens.load(Ordering::SeqCst), 0, "{mode:?}: no key opened");
+    }
+}
+
+/// HWK33: the swapped-camera path of `fallback` does reach the key for an account that is
+/// not locked (so the refusal above is the lock check, not the camera).
+#[tokio::test]
+async fn test_hwk33_fallback_after_a_camera_change_reaches_the_key() {
+    let h = harness(Some(KeyMode::Fallback), "alice", true).await;
+    h.parts.camera.identity_changes.store(1, Ordering::SeqCst);
+    let ex = exchange(&h.sock, Client::Pin(PIN), 0x94).await;
+    assert!(ex.challenged);
+    assert_eq!(verdict(&ex), (Verdict::Allow, ReasonClass::FaceMatch));
+}
+
+/// HWK33: every key attempt counts against the per-UID attempt limit (exactly one per
+/// request, whatever the mode), and a rejected reservation never opens a key.
+#[tokio::test]
+async fn test_hwk33_key_attempts_count_against_the_rate_limit() {
+    for mode in [KeyMode::KeyOnly, KeyMode::KeyAndFace, KeyMode::Fallback] {
+        let h = harness_with(Options {
+            max_attempts: 3,
+            ..Options::new(Some(mode))
+        })
+        .await;
+        if mode == KeyMode::Fallback {
+            h.parts.camera.never_ready.store(true, Ordering::SeqCst);
+        }
+        let before = h.parts.remaining_attempts(peer_uid());
+        let ex = exchange(&h.sock, Client::Pin(PIN), 0xa1).await;
+        assert_eq!(verdict(&ex).0, Verdict::Allow, "{mode:?}");
+        assert_eq!(
+            h.parts.remaining_attempts(peer_uid()),
+            before - 1,
+            "{mode:?}: one attempt per request"
+        );
+        let _ = exchange(&h.sock, Client::Pin("0000"), 0xa2).await;
+        let _ = exchange(&h.sock, Client::Pin("0000"), 0xa3).await;
+        let opens = h.opens.load(Ordering::SeqCst);
+        let ex = exchange(&h.sock, Client::Pin(PIN), 0xa4).await;
+        assert!(!ex.challenged, "{mode:?}");
+        assert_eq!(
+            verdict(&ex),
+            (Verdict::ProtocolError, ReasonClass::RateLimited),
+            "{mode:?}"
+        );
+        assert_eq!(h.opens.load(Ordering::SeqCst), opens, "{mode:?}");
+    }
+}
+
+/// HWK33: the face presentation-attack back-off (GitHub #507) also refuses the key.
+#[tokio::test]
+async fn test_hwk33_face_backoff_also_refuses_the_key() {
+    for mode in [KeyMode::KeyOnly, KeyMode::Fallback] {
+        let h = harness(Some(mode), "alice", true).await;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64;
+        h.backoff.record_veto(peer_uid(), now);
+        h.parts.camera.never_ready.store(true, Ordering::SeqCst);
+        let ex = exchange(&h.sock, Client::Pin(PIN), 0xb1).await;
+        assert!(!ex.challenged, "{mode:?}");
+        assert_eq!(
+            verdict(&ex),
+            (Verdict::ProtocolError, ReasonClass::RateLimited),
+            "{mode:?}"
+        );
+        assert_eq!(h.opens.load(Ordering::SeqCst), 0, "{mode:?}");
+    }
+}
+
+/// Opens whichever plugged key holds a credential of the allow list.
+struct MultiOpener(Vec<SharedKey>);
+
+impl KeyOpener for MultiOpener {
+    fn open_holding(
+        &self,
+        allow_list: &[&[u8]],
+        deadline: Instant,
+    ) -> Result<RelayKey, AuthenticatorError> {
+        for key in &self.0 {
+            let mut key = key.clone();
+            if soos_hwkey_adapter::holds_credential(&mut key, allow_list, deadline).is_ok() {
+                return Ok(Box::new(key));
+            }
+        }
+        Err(AuthenticatorError::NoCredentials)
+    }
+}
+
+fn two_users(uid: u32) -> Result<Option<String>, String> {
+    Ok(Some(if uid == 1 { "alice" } else { "bob" }.to_owned()))
+}
+
+/// Runs one relay on a socket pair and writes its verdict as the dispatcher's Phase 2 would.
+fn spawn_run(
+    unlock: &Arc<KeyUnlock>,
+    uid: u32,
+    request_id: [u8; 32],
+) -> (
+    UnixStream,
+    tokio::task::JoinHandle<Option<(Verdict, ReasonClass)>>,
+) {
+    let (mut daemon_end, client_end) = UnixStream::pair().unwrap();
+    let unlock = Arc::clone(unlock);
+    let task = tokio::spawn(async move {
+        let start = KeyRelayStart {
+            request_id,
+            uid,
+            face: FaceOutcome::NotMatched,
+        };
+        let result = unlock
+            .run(&mut daemon_end, start, two_users, Duration::from_secs(5))
+            .await
+            .ok()?;
+        let response = Response {
+            version: CURRENT_VERSION,
+            request_id,
+            verdict: result.0,
+            reason_class: result.1,
+            issued_monotonic_ns: 1,
+            expires_monotonic_ns: u64::MAX,
+        };
+        let _ = daemon_end.write_all(&encode(&response).unwrap()).await;
+        Some(result)
+    });
+    (client_end, task)
+}
+
+/// HWK34 (review MINOR-3): a ceremony waiting at a PIN prompt never blocks another account's
+/// key unlock; a second ceremony of the same account is refused while the first waits.
+#[tokio::test]
+async fn test_hwk34_a_waiting_pin_prompt_does_not_block_other_users() {
+    let dir = tempfile::tempdir().unwrap();
+    let alice_key = MockAuthenticator::new(0x2d, CREDENTIAL, PIN);
+    let bob_credential = b"mock-credential-bob";
+    let bob_key = MockAuthenticator::new(0x3e, bob_credential, PIN);
+    let store = CredentialStoreFile::new(dir.path().join("hwkey"));
+    store
+        .update(|s| {
+            s.enroll(CredentialRecord::fido2(
+                KeyId::from_bytes([0x51; 16]).unwrap(),
+                UserName::parse("alice").unwrap(),
+                Label::parse("alice-key").unwrap(),
+                CredentialId::new(CREDENTIAL).unwrap(),
+                PublicKey::from_sec1(&alice_key.public_key()).unwrap(),
+                0,
+            ))?;
+            s.enroll(CredentialRecord::fido2(
+                KeyId::from_bytes([0x52; 16]).unwrap(),
+                UserName::parse("bob").unwrap(),
+                Label::parse("bob-key").unwrap(),
+                CredentialId::new(bob_credential).unwrap(),
+                PublicKey::from_sec1(&bob_key.public_key()).unwrap(),
+                0,
+            ))
+        })
+        .unwrap();
+    let unlock = Arc::new(
+        KeyUnlock::new(
+            KeyPolicy::new(KeyMode::KeyOnly, false, false).unwrap(),
+            store,
+            Arc::new(MultiOpener(vec![
+                SharedKey(Arc::new(Mutex::new(alice_key))),
+                SharedKey(Arc::new(Mutex::new(bob_key))),
+            ])),
+        )
+        .with_pin_entry_timeout(Duration::from_secs(4)),
+    );
+
+    // Alice's ceremony reaches the PIN prompt and waits there.
+    let (mut alice, alice_task) = spawn_run(&unlock, 1, [1; 32]);
+    let challenge = read_frame(&mut alice).await.expect("alice is challenged");
+    assert!(matches!(
+        decode_daemon_reply(&challenge).unwrap(),
+        DaemonReply::KeyPinChallenge(_)
+    ));
+
+    // A second ceremony of Alice is refused at once.
+    let (mut alice_again, again_task) = spawn_run(&unlock, 1, [3; 32]);
+    let again = relay_client(&mut alice_again, [3; 32], Client::Pin(PIN)).await;
+    assert!(!again.challenged);
+    assert_eq!(
+        verdict(&again),
+        (Verdict::Unavailable, ReasonClass::RateLimited)
+    );
+    let _ = again_task.await;
+
+    // Bob unlocks meanwhile, well before Alice's PIN wait ends.
+    let started = Instant::now();
+    let (mut bob, bob_task) = spawn_run(&unlock, 2, [2; 32]);
+    let ex = relay_client(&mut bob, [2; 32], Client::Pin(PIN)).await;
+    assert!(ex.challenged);
+    assert_eq!(verdict(&ex), (Verdict::Allow, ReasonClass::FaceMatch));
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(
+        bob_task.await.unwrap(),
+        Some((Verdict::Allow, ReasonClass::FaceMatch))
+    );
+
+    // Alice never typed her PIN: her relay ends without a verdict.
+    drop(alice);
+    assert_eq!(alice_task.await.unwrap(), None);
+}
+
+/// HWK35 (review MINOR-4): in `key_and_face` a matched face alone records no success: the
+/// dead-man countdown and the lock-screen "recognized" end wait for the key's `Allow`.
+#[tokio::test]
+async fn test_hwk35_key_and_face_records_success_only_after_the_key() {
+    let h = harness(Some(KeyMode::KeyAndFace), "alice", true).await;
+    // Face matched, wrong PIN.
+    h.dead_man_now.store(2_000, Ordering::SeqCst);
+    let t0 = current_monotonic_nanos().unwrap();
+    let ex = exchange(&h.sock, Client::Pin("0000"), 0xc1).await;
+    assert!(ex.challenged, "the face matched");
+    assert_ne!(verdict(&ex).0, Verdict::Allow);
+    assert_eq!(h.dead_man.last_success_ns(), 1_000, "no success recorded");
+    let view = h.board.view(peer_uid(), t0 + 4_500_000_000);
+    assert_eq!(view.state, LockWidgetState::NotRecognized);
+    // Face matched and the key allows: both recorded.
+    h.dead_man_now.store(3_000, Ordering::SeqCst);
+    let ex = exchange(&h.sock, Client::Pin(PIN), 0xc2).await;
+    assert_eq!(verdict(&ex), (Verdict::Allow, ReasonClass::FaceMatch));
+    assert_eq!(h.dead_man.last_success_ns(), 3_000);
+    let t1 = current_monotonic_nanos().unwrap();
+    let view = h.board.view(peer_uid(), t1 + 4_500_000_000);
+    assert_eq!(view.state, LockWidgetState::Idle);
+}
+
+/// HWK36 (review MINOR-5): a key mode with a `connection_timeout_ms` too short for the key
+/// search and the touch is flagged at startup; `off` never is.
+#[test]
+fn test_hwk36_key_mode_with_a_short_connection_timeout_is_flagged() {
+    let config = DaemonConfig::from_toml_str("[hwkey]\nmode = \"key_only\"\n").unwrap();
+    assert!(config.key_mode_timeout_too_short(), "the default 2500 ms");
+    let config = DaemonConfig::from_toml_str(&format!(
+        "[dispatcher]\nconnection_timeout_ms = {}\n[hwkey]\nmode = \"fallback\"\n",
+        soos_hwkey::KEY_MODE_MIN_TIMEOUT_MS
+    ))
+    .unwrap();
+    assert!(!config.key_mode_timeout_too_short());
+    let config = DaemonConfig::from_toml_str("[hwkey]\nmode = \"off\"\n").unwrap();
+    assert!(!config.key_mode_timeout_too_short());
+    assert!(!DaemonConfig::default().key_mode_timeout_too_short());
 }

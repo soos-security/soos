@@ -1162,6 +1162,17 @@ fn config_read_error(
 }
 
 impl DaemonConfig {
+    /// Whether a key mode (`[hwkey] mode` other than `off`) runs with a
+    /// `[dispatcher] connection_timeout_ms` below [`soos_hwkey::KEY_MODE_MIN_TIMEOUT_MS`]: the
+    /// key search and the touch may not fit, so the key fails closed (review MINOR-5 of #817
+    /// PR 3). The daemon logs a startup warning; it is not an error.
+    #[must_use]
+    pub fn key_mode_timeout_too_short(&self) -> bool {
+        self.hwkey.mode != soos_hwkey::KeyMode::Off
+            && self.dispatcher.connection_timeout
+                < Duration::from_millis(soos_hwkey::KEY_MODE_MIN_TIMEOUT_MS)
+    }
+
     /// Validates the complete configuration fail-closed (GitHub #199, DMN-08).
     ///
     /// Called by [`DaemonConfig::from_toml_str`] (hence by `load_from_path` and

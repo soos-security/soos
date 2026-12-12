@@ -546,6 +546,9 @@ pub struct SpyCamera {
     /// Stream start stamp in the test-clock domain returned by `stream_started_mono_ns`
     /// (0 = `None`, the trait default; GitHub #331).
     pub stream_started_ns: AtomicU64,
+    /// Value of `identity_changes` (a camera swapped at runtime, GitHub #491; `0` by default,
+    /// the trait default).
+    pub identity_changes: AtomicU64,
 }
 
 impl SpyCamera {
@@ -590,6 +593,10 @@ impl CameraManager for SpyCamera {
             0 => None,
             ns => Some(ns),
         }
+    }
+
+    fn identity_changes(&self) -> u64 {
+        self.identity_changes.load(Ordering::SeqCst)
     }
 }
 
@@ -875,6 +882,7 @@ pub async fn build_pipeline(options: PipelineOptions) -> PipelineParts {
         captures: AtomicUsize::new(0),
         on_wake: Mutex::new(None),
         stream_started_ns: AtomicU64::new(0),
+        identity_changes: AtomicU64::new(0),
     });
     let components = PipelineComponents::new(
         camera.clone(),

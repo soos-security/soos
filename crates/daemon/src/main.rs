@@ -165,6 +165,7 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
 
     // Shutdown drain budget: one connection_timeout (GitHub #259).
     let drain_budget = config.dispatcher.connection_timeout;
+    let key_mode_timeout_too_short = config.key_mode_timeout_too_short();
     // Presence auto-unlock (GitHub #323) shares the pipeline and the inference gate with
     // the dispatcher (same camera, store, rate limiter and single inference slot).
     let presence_components = components.clone();
@@ -263,6 +264,16 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
                     mode = config.hwkey.mode.as_str(),
                     "Security key unlock enabled"
                 );
+                if key_mode_timeout_too_short {
+                    warn!(
+                        connection_timeout_ms =
+                            u64::try_from(drain_budget.as_millis()).unwrap_or(u64::MAX),
+                        recommended_ms = soos_hwkey::KEY_MODE_MIN_TIMEOUT_MS,
+                        "[dispatcher] connection_timeout_ms is too short for a security key \
+                         touch; raise it and the PAM timeout_ms to at least the recommended \
+                         value, or key unlocks will fail closed"
+                    );
+                }
                 dispatcher_builder = dispatcher_builder.with_hwkey_unlock(Arc::new(unlock));
             }
             Err(error) => error!(error = %error, "Security key unlock not enabled"),
