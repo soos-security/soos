@@ -1072,3 +1072,218 @@ fn test_ciw5_package_deploy_builds_the_image_with_the_layer_cache() {
         assert!(adr.contains(needle), "the ADR must mention `{needle}`");
     }
 }
+
+/// The pinned installer of cargo-nextest: the SHA pin of `taiki-e/install-action` that the
+/// `security` job already uses for cargo-deny. Its manifest carries the SHA-256 of every release
+/// archive and the action verifies it before installing (no `curl | sh`).
+const NEXTEST_INSTALLER: &str =
+    "uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12";
+/// The CI test phase (CIW4): the same selection as the reference `cargo test` command.
+const NEXTEST_RUN: &str =
+    "run: cargo nextest run --locked --workspace --all-targets --all-features";
+/// The build step nextest reuses (same arguments, so the run step builds nothing).
+const TEST_BUILD: &str =
+    "run: cargo test --locked --workspace --all-targets --all-features --no-run";
+/// The reference run command that the nextest step replaces in CI.
+const CARGO_TEST_RUN: &str = "run: cargo test --locked --workspace --all-targets --all-features";
+/// Doctests: nextest does not run them, so CI runs them with `cargo test --doc`.
+const DOCTEST_RUN: &str = "run: cargo test --locked --workspace --all-features --doc";
+/// The single-threaded wall-clock suites, unchanged (BP4 derives the serial group from them).
+const LATENCY_LINES: [&str; 2] = [
+    "cargo test --locked --all-features -p soos-vision --test bench_tests -- --test-threads=1",
+    "cargo test --locked --all-features -p soos-camera-v4l --test shutdown_tests -- --test-threads=1",
+];
+
+/// `tool: cargo-nextest@X.Y.Z` with an exact three-part numeric version.
+fn is_exact_nextest_tool(line: &str) -> bool {
+    let Some(version) = line.trim().strip_prefix("tool: cargo-nextest@") else {
+        return false;
+    };
+    let parts: Vec<&str> = version.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Byte offset of `needle` in `job`, or a panic naming it.
+fn test_job_at(job: &str, needle: &str) -> usize {
+    job.find(needle)
+        .unwrap_or_else(|| panic!("the test job must contain `{needle}`:\n{job}"))
+}
+
+/// CIW4: the `test` job runs its test phase with a pinned, checksum-verified cargo-nextest,
+/// keeps the build step, the doctests and the single-threaded latency suites, and stays a
+/// `CI Success` dependency; nextest masks no failure (no retries, no default filter).
+#[test]
+fn test_ciw4_ci_test_phase_runs_pinned_nextest_without_losing_a_test() {
+    let ci = read(CI);
+    let job = ci_job(&ci, "test");
+
+    // Pinned installer, exact tool version, no unverified download.
+    let install = test_job_at(job, NEXTEST_INSTALLER);
+    assert!(
+        ci.matches(NEXTEST_INSTALLER).count() >= 2,
+        "the nextest installer reuses the pin of the cargo-deny step"
+    );
+    let job_lines: Vec<&str> = job.lines().collect();
+    let install_idx = job_lines
+        .iter()
+        .position(|l| l.contains(NEXTEST_INSTALLER) && !is_comment(l))
+        .expect("installer step");
+    let install_step = step_of(&job_lines, install_idx);
+    assert!(
+        install_step.lines().any(is_exact_nextest_tool),
+        "cargo-nextest is pinned to an exact X.Y.Z version:\n{install_step}"
+    );
+    for forbidden in [
+        "curl ",
+        "wget ",
+        "| sh",
+        "|sh",
+        "cargo install",
+        "cargo binstall",
+    ] {
+        assert!(
+            !job.contains(forbidden),
+            "the test job installs nothing unverified (`{forbidden}`)"
+        );
+    }
+
+    // Order: ORT restore (AFC4), build step, install, nextest run, doctests, latency suites.
+    let build = test_job_at(job, TEST_BUILD);
+    let run = test_job_at(job, NEXTEST_RUN);
+    let doc = test_job_at(job, DOCTEST_RUN);
+    let latency = test_job_at(job, LATENCY_LINES[0]);
+    assert!(
+        test_job_at(job, "actions/cache/restore@") < build,
+        "AFC4 order"
+    );
+    assert!(
+        build < run && install < run,
+        "build and install before the run"
+    );
+    assert!(
+        run < doc && doc < latency,
+        "run, doctests, then latency suites"
+    );
+    assert_eq!(
+        job.matches("cargo nextest run").count(),
+        1,
+        "one nextest run step"
+    );
+    let run_line = job
+        .lines()
+        .find(|l| l.contains("cargo nextest run"))
+        .expect("nextest run line");
+    assert_eq!(
+        run_line.trim(),
+        NEXTEST_RUN,
+        "the run step selects exactly what the reference `cargo test` selects, with no \
+         --profile, filter, --retries or --no-tests override"
+    );
+    assert!(
+        !job.lines().any(|l| l.trim() == CARGO_TEST_RUN),
+        "the serial `cargo test` run phase is replaced, not duplicated"
+    );
+    for line in LATENCY_LINES {
+        assert_eq!(
+            job.matches(line).count(),
+            1,
+            "latency suite unchanged: {line}"
+        );
+    }
+    assert!(job.contains("SOOS_LATENCY_BENCH: \"1\""));
+
+    // Still a CI Success dependency.
+    let needs = ci_job(&ci, "ci-success")
+        .lines()
+        .find(|l| l.trim_start().starts_with("needs:"))
+        .expect("ci-success needs");
+    assert!(needs.contains(" test,"), "{needs}");
+
+    // nextest masks no failure and skips no test.
+    let nextest = read(".config/nextest.toml");
+    for forbidden in ["retries", "default-filter", "Developer loop only"] {
+        assert!(
+            !nextest.contains(forbidden),
+            ".config/nextest.toml must not contain `{forbidden}` (CIW4)"
+        );
+    }
+
+    let header = &ci[..ci.find("\njobs:").expect("jobs")];
+    assert!(
+        header.contains("cargo nextest run") && header.contains("doctests"),
+        "the ci.yml header states the test phase runner"
+    );
+    let doc_ci = read("Docs/CI_CD_AND_SECURITY.md");
+    for needle in [
+        "cargo nextest run --locked --workspace --all-targets --all-features",
+        "cargo test --locked --workspace --all-features --doc",
+        "cargo-nextest@",
+    ] {
+        assert!(
+            doc_ci.contains(needle),
+            "Docs/CI_CD_AND_SECURITY.md must mention `{needle}`"
+        );
+    }
+    let guide = read("Docs/DEVELOPMENT_WORKFLOW.md");
+    assert!(
+        !guide.contains("keeps `cargo test` as the reference command")
+            && guide.contains("CI runs the test phase with `cargo nextest run`"),
+        "Docs/DEVELOPMENT_WORKFLOW.md states the CI runner"
+    );
+    let agents = read("AGENTS.md");
+    assert!(
+        agents.contains("CI runs the test phase with `cargo nextest run`"),
+        "AGENTS.md states the CI runner"
+    );
+
+    let decisions = read("AI/DECISIONS.md");
+    let adr = decisions
+        .lines()
+        .find(|l| {
+            l.contains(ADR_TITLE)
+                && l.contains("#789")
+                && l.starts_with("* **[2026-12-12] CI Wall Time")
+        })
+        .expect("ADR \"CI Wall Time\"");
+    for needle in [
+        "(4) **`cargo nextest run` for the CI test phase**",
+        "Accepted (owner decision of 2026-12-12",
+        "Release Profile: Thin LTO and Parallel Codegen",
+        "CIW4",
+    ] {
+        assert!(
+            adr.contains(needle),
+            "the ADR item (4) must mention `{needle}`"
+        );
+    }
+    let amended = decisions
+        .lines()
+        .find(|l| l.contains("Release Profile: Thin LTO and Parallel Codegen (GitHub #669"))
+        .expect("ADR 2026-12-02");
+    assert!(
+        amended.contains("amended by item (4) of ADR 2026-12-12 \"CI Wall Time\""),
+        "ADR 2026-12-02 item (4) points at its amendment"
+    );
+}
+
+/// The exact-version check of CIW4 refuses ranges, `latest` and partial versions.
+#[test]
+fn test_ciw4_nextest_version_pin_is_exact() {
+    assert!(is_exact_nextest_tool(
+        "          tool: cargo-nextest@0.9.151"
+    ));
+    for rejected in [
+        "tool: cargo-nextest",
+        "tool: cargo-nextest@latest",
+        "tool: cargo-nextest@0.9",
+        "tool: cargo-nextest@0.9.x",
+        "tool: cargo-nextest@^0.9.151",
+        "tool: cargo-nextest@0.9.151,cargo-deny",
+        "tool: nextest@0.9.151",
+    ] {
+        assert!(!is_exact_nextest_tool(rejected), "rejected: {rejected}");
+    }
+}
