@@ -7,7 +7,9 @@
 //! origin, and another port of the same name (8443, 10000, any TCP forward) receives the
 //! companion's host cookie (RFC 6265 section 8.5). This module reads
 //! `tailscale serve status --json` and reports every handler other than `/` on port 443, every
-//! other port, and a `/` handler that is not a Unix socket.
+//! other port, a `/` handler that is not a Unix socket, and a `TCP` entry on port 443 that is
+//! not plain HTTPS (tailscaled routes the port to a `TCPForward` or `TerminateTLS` handler, not
+//! to the companion's `Web` handler).
 //!
 //! The check is read-only and advisory: it never changes the Serve configuration, and a status
 //! it cannot read or parse is `unknown` (exit [`EXIT_SERVE_UNKNOWN`]), never "dedicated".
@@ -62,6 +64,11 @@ pub enum ServeFinding {
     },
     /// The `/` handler of port 443 is not a Unix socket (not the companion).
     RootNotUnixSocket,
+    /// The `TCP` entry of port 443 is not plain HTTPS (a `TCPForward`, `TerminateTLS` or HTTP
+    /// handler, e.g. `tailscale serve --tcp 443`): tailscaled routes 443 to it, not to the
+    /// companion's `Web` handler.
+    #[serde(rename = "non_https_on_443")]
+    NonHttpsOn443,
 }
 
 /// Verdict over a readable Serve configuration.
@@ -105,7 +112,7 @@ pub enum ServeStatusError {
 #[derive(Debug, Default, Deserialize)]
 struct ServeConfig {
     #[serde(rename = "TCP", default)]
-    tcp: BTreeMap<String, serde_json::Value>,
+    tcp: BTreeMap<String, TcpPortHandler>,
     #[serde(rename = "Web", default)]
     web: BTreeMap<String, WebServerConfig>,
     #[serde(rename = "Foreground", default)]
@@ -116,9 +123,29 @@ struct ServeConfig {
 #[derive(Debug, Default, Deserialize)]
 struct ForegroundConfig {
     #[serde(rename = "TCP", default)]
-    tcp: BTreeMap<String, serde_json::Value>,
+    tcp: BTreeMap<String, TcpPortHandler>,
     #[serde(rename = "Web", default)]
     web: BTreeMap<String, WebServerConfig>,
+}
+
+/// The part of Tailscale's `ipn.TCPPortHandler` the check reads (unknown fields ignored).
+#[derive(Debug, Default, Deserialize)]
+struct TcpPortHandler {
+    #[serde(rename = "HTTPS", default)]
+    https: bool,
+    #[serde(rename = "HTTP", default)]
+    http: bool,
+    #[serde(rename = "TCPForward", default)]
+    tcp_forward: String,
+    #[serde(rename = "TerminateTLS", default)]
+    terminate_tls: String,
+}
+
+impl TcpPortHandler {
+    /// Plain HTTPS served by the `Web` handlers: the only shape the companion uses on 443.
+    fn is_plain_https(&self) -> bool {
+        self.https && !self.http && self.tcp_forward.is_empty() && self.terminate_tls.is_empty()
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -178,13 +205,18 @@ impl Collector {
 
     fn add(
         &mut self,
-        tcp: &BTreeMap<String, serde_json::Value>,
+        tcp: &BTreeMap<String, TcpPortHandler>,
         web: &BTreeMap<String, WebServerConfig>,
     ) -> Result<(), ServeStatusError> {
-        for raw in tcp.keys() {
+        for (raw, handler) in tcp {
             self.count()?;
             let port = parse_port(raw)?;
             self.port(port);
+            // tailscaled routes the port to a TCP forward before any `Web` handler: anything but
+            // plain HTTPS on 443 means the companion is not what answers there.
+            if port == COMPANION_HTTPS_PORT && !handler.is_plain_https() {
+                self.findings.insert(ServeFinding::NonHttpsOn443);
+            }
         }
         for (host_port, server) in web {
             self.count()?;
@@ -372,6 +404,9 @@ fn finding_line(finding: &ServeFinding) -> String {
         ),
         ServeFinding::RootNotUnixSocket => {
             "  - / on port 443 is not a Unix socket: it is not the companion".to_string()
+        }
+        ServeFinding::NonHttpsOn443 => {
+            "  - port 443 has a TCP forward or non-HTTPS handler: it does not reach the companion".to_string()
         }
     }
 }

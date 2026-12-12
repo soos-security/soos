@@ -2,11 +2,11 @@
 
 - **Date**: 2026-12-12
 - **Issue**: GitHub #586 (security review 2026-11-10, PWEB-01, LOW) — **Branch**:
-  `chore/remote-shared-origin-warning`
+  `chore/remote-shared-origin-docs`
 - **Owner decisions**: no section for #586 in the decisions of 2026-12-10; decided under the owner's standing
   instruction (the fix the issue recommends, safest and smallest option, recorded in an ADR).
 - **ADR**: 2026-12-12 "Read-Only Dedicated Node Name Check for the Remote Companion"
-- **Matrix criteria**: TSV1–TSV10
+- **Matrix criteria**: TSV1–TSV11
 
 ## 1. Context
 
@@ -23,7 +23,9 @@ walkthrough delivers item 2 and records the decision on item 3.
   - `audit_serve_status` parses `tailscale serve status --json` (the `TCP`, `Web` and `Foreground` parts of
     `ipn.ServeConfig`; `Services` ignored) and returns `Dedicated`, `NotPublished` or `Shared(findings)`:
     `OtherPort` for any port other than 443, `OtherPath` for any handler other than `/` on port 443,
-    `RootNotUnixSocket` when `/` does not proxy to `unix:/…`. Findings are sorted and deduplicated; paths are
+    `RootNotUnixSocket` when `/` does not proxy to `unix:/…`, `NonHttpsOn443` when the `TCP` entry of port 443
+    is not plain HTTPS (`TCPForward`, `TerminateTLS` or `HTTP`, e.g. `tailscale serve --tcp 443`: tailscaled
+    routes 443 to that handler, so a companion `Web` handler next to it is not reached). Findings are sorted and deduplicated; paths are
     printable ASCII cut to 64 characters.
   - `read_serve_status_with` runs `<program> serve status --json` with a cleared environment, null stdin and
     stderr, stdout drained on a helper thread up to 256 KiB + 1, and a 5 s deadline after which the child is
@@ -53,8 +55,10 @@ dependency was added.
 
 ## 5. Tests
 
-- `crates/admin-cli/tests/remote_serve_check_tests.rs` (TSV1–TSV9): fixed JSON documents and `/bin/sh` stub
-  programs in a temporary directory; no test runs the real `tailscale`.
+- `crates/admin-cli/tests/remote_serve_check_tests.rs` (TSV1–TSV9, TSV11): fixed JSON documents and `/bin/sh`
+  stub programs in a temporary directory; no test runs the real `tailscale`. Writing and spawning a stub is
+  serialized by a `SPAWN_LOCK` (same pattern as `crates/ring/tests/tools_tests.rs`), so a stub is never
+  inherited open for writing by another test's child (`ETXTBSY`).
 - `tests/invariants/src/remote_serve_check_contract.rs` (TSV10): setup prints the check in both branches, the
   documentation describes it, the NixOS rewrite exists, the module clears the environment and never prints.
 - No existing test assertion changed.

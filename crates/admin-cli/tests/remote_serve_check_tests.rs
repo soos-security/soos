@@ -1,5 +1,5 @@
 //! `soos-admin remote serve-check` (security review 2026-11-10, PWEB-01, GitHub #586, item 2;
-//! matrix TSV1-TSV9). Every test feeds a fixed `tailscale serve status --json` document or a stub
+//! matrix TSV1-TSV9, TSV11). Every test feeds a fixed `tailscale serve status --json` document or a stub
 //! program written into a temporary directory: no test ever runs the real `tailscale`.
 
 #![allow(
@@ -13,6 +13,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use clap::Parser;
@@ -25,6 +26,11 @@ use soos_admin_cli::serve_check::{
 };
 
 const NODE: &str = "pc.example.ts.net";
+
+/// Serializes writing a stub and spawning it: a stub written while another test of this
+/// binary forks can be inherited open for writing by that child, and exec then fails with
+/// `ETXTBSY`.
+static SPAWN_LOCK: Mutex<()> = Mutex::new(());
 
 fn dedicated() -> String {
     format!(
@@ -183,6 +189,9 @@ fn test_tsv7_reported_paths_are_sanitized_and_bounded() {
 /// missing program is an error within the deadline, never a dedicated verdict.
 #[test]
 fn test_tsv8_bounded_runner_with_stub_programs() {
+    let _guard = SPAWN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = tempfile::tempdir().unwrap();
     let args_file = dir.path().join("args");
     let program = stub(
@@ -234,6 +243,9 @@ fn test_tsv8_bounded_runner_with_stub_programs() {
 /// TSV9: report rendering and exit codes, and the `remote serve-check` command line.
 #[test]
 fn test_tsv9_report_and_command_line() {
+    let _guard = SPAWN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = tempfile::tempdir().unwrap();
     let json = format!(
         r#"{{"Web":{{"{NODE}:443":{{"Handlers":{{"/":{{"Proxy":"unix:/s.sock"}},"/dash":{{"Text":"x"}}}}}},"{NODE}:8443":{{"Handlers":{{"/":{{"Text":"x"}}}}}}}}}}"#
@@ -267,4 +279,61 @@ fn test_tsv9_report_and_command_line() {
         panic!("expected the remote command");
     };
     assert_eq!(args.action, RemoteAction::ServeCheck);
+}
+
+/// TSV11: a `TCP` entry on port 443 that is not plain HTTPS (`tailscale serve --tcp 443`, a
+/// TLS-terminated TCP forward) takes port 443 away from the companion's `Web` handler: it is
+/// always a finding, alone or next to the companion handler, never `dedicated` or
+/// `not_published`.
+#[test]
+fn test_tsv11_non_https_handler_on_443_is_shared() {
+    let companion =
+        format!(r#""Web":{{"{NODE}:443":{{"Handlers":{{"/":{{"Proxy":"unix:/s.sock"}}}}}}}}"#);
+    let handlers = [
+        r#"{"TCPForward":"127.0.0.1:8000"}"#.to_string(),
+        format!(r#"{{"TCPForward":"127.0.0.1:8000","TerminateTLS":"{NODE}"}}"#),
+        format!(r#"{{"TerminateTLS":"{NODE}"}}"#),
+        r#"{"HTTPS":true,"TCPForward":"127.0.0.1:8000"}"#.to_string(),
+        r#"{"HTTP":true}"#.to_string(),
+    ];
+    for handler in &handlers {
+        let alone = format!(r#"{{"TCP":{{"443":{handler}}}}}"#);
+        assert_eq!(
+            audit_serve_status(alone.as_bytes()),
+            Ok(shared(&[ServeFinding::NonHttpsOn443])),
+            "{alone}"
+        );
+        let with_companion = format!(r#"{{"TCP":{{"443":{handler}}},{companion}}}"#);
+        assert_eq!(
+            audit_serve_status(with_companion.as_bytes()),
+            Ok(shared(&[ServeFinding::NonHttpsOn443])),
+            "{with_companion}"
+        );
+        let foreground = format!(r#"{{"Foreground":{{"abc":{{"TCP":{{"443":{handler}}}}}}}}}"#);
+        assert_eq!(
+            audit_serve_status(foreground.as_bytes()),
+            Ok(shared(&[ServeFinding::NonHttpsOn443])),
+            "{foreground}"
+        );
+    }
+    let report = soos_admin_cli::serve_check::ServeCheckReport {
+        outcome: audit_serve_status(
+            format!(r#"{{"TCP":{{"443":{{"TCPForward":"127.0.0.1:8000"}}}},{companion}}}"#)
+                .as_bytes(),
+        ),
+    };
+    assert_eq!(report.exit_code(), EXIT_SERVE_SHARED);
+    assert!(
+        report.format_table().contains("port 443"),
+        "{}",
+        report.format_table()
+    );
+    let value: serde_json::Value = serde_json::from_str(&report.to_json()).unwrap();
+    assert_eq!(value["verdict"], "shared");
+    assert_eq!(value["findings"][0]["kind"], "non_https_on_443");
+    // The plain HTTPS entry of the setup-generated deployment stays dedicated.
+    assert_eq!(
+        audit_serve_status(dedicated().as_bytes()),
+        Ok(ServeAudit::Dedicated)
+    );
 }
