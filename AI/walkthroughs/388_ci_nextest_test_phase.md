@@ -52,7 +52,20 @@ New, in `tests/invariants/src/ci_wall_time_contract.rs` (matrix CIW4):
 
 Red before the change: the first test failed on the missing installer step.
 
-No existing assertion changes. AFC4 still finds `run: cargo test` (the `--no-run` build step)
+One existing assertion changes (BP4, `test_bp4_nextest_runs_the_ci_single_threaded_suites_in_a_serial_group`),
+because the configuration it pinned no longer parsed:
+
+- old: `package(soos-daemon) and binary(denial_timing_oracle_tests)`
+- new: `package(soos-daemon) and binary(it) and test(/^denial_timing_oracle_tests::/)`
+
+GitHub #780 moved `denial_timing_oracle_tests` into the consolidated `tests/it` binary of
+soos-daemon. A `binary()` that matches no test binary makes nextest reject the whole
+`.config/nextest.toml` (`cargo nextest list` exited 96), so every workspace nextest run, and this
+CI step, would have failed. The new filter selects the same tests, still with
+`threads-required = "num-test-threads"`, so the assertion is no weaker. The `.config/nextest.toml`
+override and the BP4 matrix row follow it.
+
+No other assertion changes. AFC4 still finds `run: cargo test` (the `--no-run` build step)
 after the ORT restore; BP4 still reads the two `--test-threads=1` lines; BP8 sees no `--profile`;
 CDF4 still sees `test:` right after the `clippy` job; CIW1, CIW-S1 and CIW-S2 hold (no new cache
 writer, no token); BL2 and BP6 keep their `AGENTS.md` and `Docs/DEVELOPMENT_WORKFLOW.md` needles.
@@ -66,6 +79,14 @@ writer, no token); BL2 and BP6 keep their `AGENTS.md` and `Docs/DEVELOPMENT_WORK
 - **More load**: binaries now run beside each other. A timing-sensitive suite that turns flaky
   gets a serial-group override in `.config/nextest.toml`, never a weakened assertion and never a
   retry.
+
+## Local Verification
+
+On the branch head, with the shared target: `cargo nextest list --workspace --all-targets
+--all-features --run-ignored all` lists 6,351 tests and `cargo test --workspace --all-targets
+--all-features -- --list` lists 6,351 (6,345 run by default, 6 ignored), so nextest selects every
+test `cargo test` selects. `cargo test --workspace --all-features --doc` passes over 34 library
+doc targets with 0 doctests.
 
 ## Expected Effect and Acceptance
 

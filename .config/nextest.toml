@@ -19,6 +19,8 @@ threads-required = "num-test-threads"
 # The wall-clock denial-timing contract (VPAD-01) compares two latency medians within a 40 ms
 # tolerance: under the load of a full parallel run the non-match path slows down and the
 # comparison fails spuriously. It runs alone on the machine; `cargo test` runs one binary at a
-# time and needs no override.
-filter = "package(soos-daemon) and binary(denial_timing_oracle_tests)"
+# time and needs no override. Since GitHub #780 the suite is the `denial_timing_oracle_tests`
+# module of the consolidated `tests/it` binary of soos-daemon (a `binary()` that matches no test
+# binary makes nextest refuse the whole configuration).
+filter = "package(soos-daemon) and binary(it) and test(/^denial_timing_oracle_tests::/)"
 threads-required = "num-test-threads"
