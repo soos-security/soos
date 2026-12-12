@@ -25,8 +25,8 @@ use zbus::message::Type as MessageType;
 use zbus::{ObjectPath, OwnedObjectPath, OwnedVariant, Variant};
 
 use crate::{
-    AddressKind, BondMethod, ConfirmationCode, DeviceAddress, DeviceHandle, PairingBluez,
-    PairingError, ADAPTER_PATH, CALL_TIMEOUT_MS, MAX_BOND_TIMEOUT_MS, MAX_CANDIDATES,
+    is_identity_match, AddressKind, BondMethod, ConfirmationCode, DeviceAddress, DeviceHandle,
+    PairingBluez, PairingError, ADAPTER_PATH, CALL_TIMEOUT_MS, MAX_BOND_TIMEOUT_MS, MAX_CANDIDATES,
     MAX_CHARACTERISTIC_LEN, MAX_STEP_TIMEOUT_MS, SYSTEM_BUS_ADDRESS,
 };
 
@@ -362,7 +362,7 @@ async fn find_phone_async(
     match found.as_slice() {
         [] => Err(PairingError::NoPhoneFound),
         [(_, true)] => Err(PairingError::AlreadyBonded),
-        [(path, false)] => Ok(DeviceHandle::from_object_path(path.clone())),
+        [(path, false)] => DeviceHandle::from_object_path(path).ok_or(PairingError::Malformed),
         _ => Err(PairingError::SeveralPhones),
     }
 }
@@ -676,6 +676,63 @@ async fn sample_rssi_async(
     Ok(samples)
 }
 
+/// The device objects of the first adapter whose `Address` / `AddressType` is the identity
+/// address `identity`, with their `Paired` flag; at most [`MAX_CANDIDATES`] + 1.
+fn devices_with_address(objects: &Objects, identity: &str) -> Vec<(String, bool)> {
+    let prefix = format!("{ADAPTER_PATH}/dev_");
+    let mut found = Vec::new();
+    for (path, interfaces) in objects {
+        if found.len() > MAX_CANDIDATES {
+            break;
+        }
+        let Some(device) = interfaces.get(DEVICE_IFACE) else {
+            continue;
+        };
+        if !path.as_str().starts_with(&prefix) {
+            continue;
+        }
+        let text = device.get("Address").and_then(string_of);
+        let kind = match device.get("AddressType").and_then(string_of).as_deref() {
+            Some("public") => Some(AddressKind::Public),
+            Some("random") => Some(AddressKind::Random),
+            _ => None,
+        };
+        let (Some(text), Some(kind)) = (text, kind) else {
+            continue;
+        };
+        if is_identity_match(&text, kind, identity) {
+            let paired = device.get("Paired").and_then(bool_of) == Some(true);
+            found.push((path.as_str().to_string(), paired));
+        }
+    }
+    found
+}
+
+/// Picks the one device of [`devices_with_address`]: a lone match, or the single bonded one
+/// among several; anything else is ambiguous (`Malformed`).
+fn pick_device(objects: &Objects, identity: &str) -> Result<Option<DeviceHandle>, PairingError> {
+    let found = devices_with_address(objects, identity);
+    let bonded: Vec<&String> = found
+        .iter()
+        .filter(|(_, paired)| *paired)
+        .map(|(p, _)| p)
+        .collect();
+    let chosen: &str = match (found.as_slice(), bonded.as_slice()) {
+        ([], _) => return Ok(None),
+        ([(path, _)], _) => path,
+        (_, [path]) => path,
+        _ => return Err(PairingError::Malformed),
+    };
+    DeviceHandle::from_object_path(chosen)
+        .map(Some)
+        .ok_or(PairingError::Malformed)
+}
+
+async fn device_for_address_async(identity: &str) -> Result<Option<DeviceHandle>, PairingError> {
+    let connection = open(call_limit()).await?;
+    pick_device(&managed_objects(&connection).await?, identity)
+}
+
 async fn remove_bond_async(device: &DeviceHandle) -> Result<(), PairingError> {
     let connection = open(call_limit()).await?;
     let target = ObjectPath::try_from(device.object_path()).map_err(|_| PairingError::Malformed)?;
@@ -770,6 +827,13 @@ impl PairingBluez for ZbusPairingBluez {
         )
     }
 
+    fn device_for_address(&self, address: &str) -> Result<Option<DeviceHandle>, PairingError> {
+        self.run(
+            call_limit().saturating_mul(2),
+            device_for_address_async(address),
+        )
+    }
+
     fn remove_bond(&self, device: &DeviceHandle) -> Result<(), PairingError> {
         self.run(call_limit().saturating_mul(2), remove_bond_async(device))
     }
@@ -785,6 +849,84 @@ mod tests {
         assert_eq!(
             ZbusPairingBluez::new().unwrap().address(),
             SYSTEM_BUS_ADDRESS
+        );
+    }
+
+    fn device(
+        address: &str,
+        kind: &str,
+        paired: bool,
+    ) -> HashMap<String, HashMap<String, OwnedVariant>> {
+        let mut props = HashMap::new();
+        props.insert(
+            "Address".to_string(),
+            OwnedVariant::try_from(Variant::from(address)).unwrap(),
+        );
+        props.insert(
+            "AddressType".to_string(),
+            OwnedVariant::try_from(Variant::from(kind)).unwrap(),
+        );
+        props.insert(
+            "Paired".to_string(),
+            OwnedVariant::try_from(Variant::from(paired)).unwrap(),
+        );
+        let mut ifaces = HashMap::new();
+        ifaces.insert(DEVICE_IFACE.to_string(), props);
+        ifaces
+    }
+
+    fn path(p: &str) -> OwnedObjectPath {
+        OwnedObjectPath::try_from(p).unwrap()
+    }
+
+    /// Review MAJOR of #682: after bonding, BlueZ keeps the object `dev_<RPA>` while `Address`
+    /// becomes the identity address; the lookup goes by the properties, never by the path.
+    #[test]
+    fn lookup_finds_the_bonded_object_whose_path_names_the_private_address() {
+        let mut objects: Objects = HashMap::new();
+        objects.insert(
+            path("/org/bluez/hci0/dev_5A_11_22_33_44_55"),
+            device("C4:11:22:33:44:55", "random", true),
+        );
+        objects.insert(
+            path("/org/bluez/hci0/dev_00_1A_7D_DA_71_13"),
+            device("00:1A:7D:DA:71:13", "public", false),
+        );
+        let handle = pick_device(&objects, "C4:11:22:33:44:55").unwrap().unwrap();
+        assert_eq!(
+            handle.object_path(),
+            "/org/bluez/hci0/dev_5A_11_22_33_44_55"
+        );
+        assert!(pick_device(&objects, "C4:11:22:33:44:66")
+            .unwrap()
+            .is_none());
+        // A private address with the same text never matches.
+        let mut private: Objects = HashMap::new();
+        private.insert(
+            path("/org/bluez/hci0/dev_4A_11_22_33_44_55"),
+            device("4A:11:22:33:44:55", "random", true),
+        );
+        assert!(pick_device(&private, "4A:11:22:33:44:55")
+            .unwrap()
+            .is_none());
+        // Two unbonded objects with the identity address are ambiguous.
+        objects.insert(
+            path("/org/bluez/hci0/dev_6B_11_22_33_44_55"),
+            device("C4:11:22:33:44:55", "random", false),
+        );
+        assert!(
+            pick_device(&objects, "C4:11:22:33:44:55")
+                .unwrap()
+                .is_some(),
+            "one bonded wins"
+        );
+        objects.insert(
+            path("/org/bluez/hci0/dev_7C_11_22_33_44_55"),
+            device("C4:11:22:33:44:55", "random", true),
+        );
+        assert_eq!(
+            pick_device(&objects, "C4:11:22:33:44:55"),
+            Err(PairingError::Malformed)
         );
     }
 

@@ -45,7 +45,31 @@ const ADDRESS: &str = "C4:11:22:33:44:55";
 const CODE: u32 = 4_242;
 const DESK: [i16; 12] = [-61, -60, -62, -59, -61, -60, -63, -60, -61, -62, -60, -61];
 
+/// The stored record's identity address, and the object BlueZ holds for it: named after the
+/// private address the phone was first seen with, not after the identity address (review
+/// MAJOR of #682).
+const STORED_ADDRESS: &str = "D0:00:00:00:00:02";
+const STORED_OBJECT: &str = "/org/bluez/hci0/dev_6E_AA_BB_CC_DD_EE";
+
+/// The phone's public key: the P-256 generator point, uncompressed (a point on the curve).
 fn key() -> Vec<u8> {
+    let mut key = Vec::with_capacity(PUBLIC_KEY_LEN);
+    key.push(0x04);
+    for half in [
+        "6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296",
+        "4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5",
+    ] {
+        for pair in half.as_bytes().chunks(2) {
+            let digits = std::str::from_utf8(pair).unwrap();
+            key.push(u8::from_str_radix(digits, 16).unwrap());
+        }
+    }
+    assert_eq!(key.len(), PUBLIC_KEY_LEN);
+    key
+}
+
+/// Well formed (`0x04`, 65 bytes) but not a point of P-256.
+fn off_curve_key() -> Vec<u8> {
     let mut key = vec![0x5A_u8; PUBLIC_KEY_LEN];
     key[0] = 0x04;
     key
@@ -70,6 +94,8 @@ struct Script {
     address: Result<DeviceAddress, PairingError>,
     key: Result<Vec<u8>, PairingError>,
     rssi: Result<Vec<i16>, PairingError>,
+    /// What `device_for_address` answers: the (identity address, object path) BlueZ knows.
+    lookup: Result<Vec<(&'static str, &'static str)>, PairingError>,
     remove: Result<(), PairingError>,
 }
 
@@ -85,6 +111,7 @@ impl Default for Script {
             }),
             key: Ok(key()),
             rssi: Ok(DESK.to_vec()),
+            lookup: Ok(vec![(STORED_ADDRESS, STORED_OBJECT)]),
             remove: Ok(()),
         }
     }
@@ -117,7 +144,7 @@ impl MockBluez {
     }
 
     fn handle() -> DeviceHandle {
-        DeviceHandle::from_address("7A:00:00:00:00:01").unwrap()
+        DeviceHandle::from_object_path("/org/bluez/hci0/dev_7A_00_00_00_00_01").unwrap()
     }
 }
 
@@ -191,6 +218,15 @@ impl PairingBluez for MockBluez {
         self.script.rssi.clone()
     }
 
+    fn device_for_address(&self, address: &str) -> Result<Option<DeviceHandle>, PairingError> {
+        self.calls.borrow_mut().push("device_for_address");
+        let known = self.script.lookup.clone()?;
+        Ok(known
+            .iter()
+            .find(|(text, _)| text.eq_ignore_ascii_case(address))
+            .map(|(_, path)| DeviceHandle::from_object_path(path).unwrap()))
+    }
+
     fn remove_bond(&self, device: &DeviceHandle) -> Result<(), PairingError> {
         self.calls.borrow_mut().push("remove_bond");
         self.removed
@@ -249,7 +285,7 @@ fn existing_record() -> PairingRecord {
     PairingRecord::new(
         PairedDevice::new(
             DeviceId::from_bytes([0x77; DEVICE_ID_LEN]),
-            IdentityAddress::parse("D0:00:00:00:00:02").unwrap(),
+            IdentityAddress::parse(STORED_ADDRESS).unwrap(),
             DevicePublicKey::from_sec1_uncompressed(&key()).unwrap(),
         ),
         None,
@@ -332,7 +368,7 @@ fn test_pxy34_pair_success_stores_a_calibrated_record() {
     let shown = format!("{outcome:?} {}", outcome.summary());
     assert!(shown.contains(&outcome.device_id));
     assert!(shown.contains("restart soos-daemon"), "{shown}");
-    for secret in ["C4:11", "c4:11", "5a5a", "4242"] {
+    for secret in ["C4:11", "c4:11", "6b17d1", "6B17D1", "4242"] {
         assert!(!shown.contains(secret), "outcome shows `{secret}`: {shown}");
     }
 }
@@ -364,7 +400,7 @@ fn test_pxy34_public_address_and_random_ids() {
 // PXY35: every failure stores nothing; a bond created by `pair` is removed
 // ---------------------------------------------------------------------------------------------
 
-/// PXY35: failures before the bond exists: nothing stored, nothing removed.
+/// PXY35: failures before any bond is requested: nothing stored, nothing removed.
 #[test]
 fn test_pxy35_failures_before_the_bond_store_nothing() {
     let cases: Vec<(&str, Script, bool, PairError)> = vec![
@@ -413,6 +449,27 @@ fn test_pxy35_failures_before_the_bond_store_nothing() {
             true,
             PairError::Bluez(PairingError::AlreadyBonded),
         ),
+    ];
+    for (case, script, accept, expected) in cases {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = store_dir(&temp);
+        let bluez = MockBluez::new(script);
+        let error = pair(&bluez, &dir, &mut ScriptedUi::new(accept)).unwrap_err();
+        assert_eq!(error, expected, "{case}");
+        assert_nothing_stored(&dir, case);
+        assert!(
+            bluez.removed.borrow().is_empty(),
+            "{case}: no bond to remove"
+        );
+        assert!(!bluez.calls().contains(&"read_characteristic"), "{case}");
+    }
+}
+
+/// PXY35 (review MINOR 1 of #682): a bond that fails or times out can leave a half-made bond in
+/// BlueZ: it is removed (best effort) and nothing is stored.
+#[test]
+fn test_pxy35_failed_bond_is_removed_and_stores_nothing() {
+    let cases: Vec<(&str, Script, bool, PairError)> = vec![
         (
             "code refused on the PC",
             Script::default(),
@@ -437,6 +494,15 @@ fn test_pxy35_failures_before_the_bond_store_nothing() {
             true,
             PairError::Bluez(PairingError::Timeout),
         ),
+        (
+            "bond call fails",
+            Script {
+                bond: Bond::Fail(PairingError::BondFailed),
+                ..Script::default()
+            },
+            true,
+            PairError::Bluez(PairingError::BondFailed),
+        ),
     ];
     for (case, script, accept, expected) in cases {
         let temp = tempfile::tempdir().unwrap();
@@ -445,12 +511,30 @@ fn test_pxy35_failures_before_the_bond_store_nothing() {
         let error = pair(&bluez, &dir, &mut ScriptedUi::new(accept)).unwrap_err();
         assert_eq!(error, expected, "{case}");
         assert_nothing_stored(&dir, case);
-        assert!(
-            bluez.removed.borrow().is_empty(),
-            "{case}: no bond to remove"
+        assert_eq!(
+            *bluez.removed.borrow(),
+            [MockBluez::handle().object_path().to_string()],
+            "{case}: the half-made bond is removed"
         );
         assert!(!bluez.calls().contains(&"read_characteristic"), "{case}");
     }
+}
+
+/// PXY35: a bond BlueZ reports as already existing was not made by `pair`: it is kept.
+#[test]
+fn test_pxy35_existing_bond_reported_by_bond_is_kept() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = store_dir(&temp);
+    let bluez = MockBluez::new(Script {
+        bond: Bond::Fail(PairingError::AlreadyBonded),
+        ..Script::default()
+    });
+    assert_eq!(
+        pair(&bluez, &dir, &mut ScriptedUi::new(true)).unwrap_err(),
+        PairError::Bluez(PairingError::AlreadyBonded)
+    );
+    assert_nothing_stored(&dir, "already bonded at bond time");
+    assert!(bluez.removed.borrow().is_empty());
 }
 
 /// PXY35: failures after the bond exists: nothing stored and the bond removed (Just Works, a
@@ -544,6 +628,14 @@ fn test_pxy35_failures_after_the_bond_remove_it_and_store_nothing() {
             PairError::InvalidKey,
         ),
         (
+            "off-curve key",
+            Script {
+                key: Ok(off_curve_key()),
+                ..Script::default()
+            },
+            PairError::InvalidKey,
+        ),
+        (
             "sampling fails",
             Script {
                 rssi: Err(PairingError::AdapterOff),
@@ -581,7 +673,9 @@ fn test_pxy35_failures_after_the_bond_remove_it_and_store_nothing() {
             "{case}: the bond pair created is removed"
         );
         let shown = format!("{error} {error:?}");
-        for secret in ["C4:11", "4A:11", "0A:11", "5a5a", "4242"] {
+        for secret in [
+            "C4:11", "4A:11", "0A:11", "6b17d1", "6B17D1", "5a5a", "4242",
+        ] {
             assert!(!shown.contains(secret), "{case}: {shown}");
         }
     }
@@ -605,7 +699,8 @@ fn test_pxy35_write_failure_removes_the_bond() {
 // PXY36: unpair
 // ---------------------------------------------------------------------------------------------
 
-/// PXY36: unpair removes the record and the bond of the stored address; a second unpair is
+/// PXY36: unpair removes the record and the bond of the stored address, found through BlueZ by
+/// its address although the object path names another (private) address; a second unpair is
 /// "not paired" and touches nothing (idempotent).
 #[test]
 fn test_pxy36_unpair_removes_record_and_bond_and_is_idempotent() {
@@ -618,13 +713,8 @@ fn test_pxy36_unpair_removes_record_and_bond_and_is_idempotent() {
         UnpairOutcome::Removed { bond: Ok(()) }
     );
     assert_nothing_stored(&dir, "unpair");
-    assert_eq!(
-        *bluez.removed.borrow(),
-        [DeviceHandle::from_address("D0:00:00:00:00:02")
-            .unwrap()
-            .object_path()
-            .to_string()]
-    );
+    assert_eq!(*bluez.removed.borrow(), [STORED_OBJECT.to_string()]);
+    assert_eq!(bluez.calls(), ["device_for_address", "remove_bond"]);
     let again = MockBluez::new(Script::default());
     assert_eq!(unpair(&again, &dir).unwrap(), UnpairOutcome::NotPaired);
     assert!(again.calls().is_empty(), "nothing to remove");
@@ -648,6 +738,52 @@ fn test_pxy36_unpair_with_bluetooth_off_still_removes_the_record() {
         }
     );
     assert_nothing_stored(&dir, "unpair, Bluetooth off");
+}
+
+/// PXY36 (review MAJOR of #682): when the record names a bond BlueZ does not know, or the
+/// lookup fails, the record is still removed and the missing bond is reported, never taken as
+/// success (exit code 1); no bond is removed.
+#[test]
+fn test_pxy36_unpair_reports_a_bond_bluez_does_not_know() {
+    let cases: Vec<(&str, Script, PairingError)> = vec![
+        (
+            "unknown device",
+            Script {
+                lookup: Ok(vec![(
+                    "C4:11:22:33:44:55",
+                    "/org/bluez/hci0/dev_5A_11_22_33_44_55",
+                )]),
+                ..Script::default()
+            },
+            PairingError::DeviceNotFound,
+        ),
+        (
+            "lookup fails",
+            Script {
+                lookup: Err(PairingError::Timeout),
+                ..Script::default()
+            },
+            PairingError::Timeout,
+        ),
+    ];
+    for (case, script, expected) in cases {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = store_dir(&temp);
+        write_record(&dir, &existing_record()).unwrap();
+        let bluez = MockBluez::new(script);
+        let outcome = unpair(&bluez, &dir).unwrap();
+        assert_eq!(
+            outcome,
+            UnpairOutcome::Removed {
+                bond: Err(expected)
+            },
+            "{case}"
+        );
+        assert_eq!(outcome.exit_code(), 1, "{case}");
+        assert_nothing_stored(&dir, case);
+        assert!(bluez.removed.borrow().is_empty(), "{case}");
+        assert!(!outcome.summary().contains("D0:00"), "{case}");
+    }
 }
 
 /// PXY36: a record with invalid content in a trusted directory is removed (no bond is known).

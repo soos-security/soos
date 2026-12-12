@@ -80,6 +80,9 @@ pub enum PairingError {
     /// BlueZ answered with another error.
     #[error("a BlueZ call failed")]
     Call,
+    /// BlueZ knows no device with the paired identity address (no bond to remove).
+    #[error("BlueZ knows no device with the paired address")]
+    DeviceNotFound,
 }
 
 /// A BlueZ device object (its path names the address, so it is redacted in `Debug`).
@@ -87,21 +90,18 @@ pub enum PairingError {
 pub struct DeviceHandle(String);
 
 impl DeviceHandle {
-    /// The device object of `address` (`XX:XX:XX:XX:XX:XX`, hex of either case) on the first
-    /// adapter; `None` for any other shape.
+    /// A device object path of the first adapter (`/org/bluez/hci0/dev_…`); `None` for any
+    /// other path. BlueZ names the object after the address the device was first seen with (a
+    /// resolvable private address for a phone) and keeps that path after bonding, so a handle is
+    /// only ever taken from BlueZ itself (a scan or [`PairingBluez::device_for_address`]), never
+    /// built from an identity address.
     #[must_use]
-    pub fn from_address(address: &str) -> Option<Self> {
-        let parts: Vec<&str> = address.split(':').collect();
-        let ok = parts.len() == 6
-            && parts
-                .iter()
-                .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()));
-        ok.then(|| {
-            Self(format!(
-                "{ADAPTER_PATH}/dev_{}",
-                address.to_ascii_uppercase().replace(':', "_")
-            ))
-        })
+    pub fn from_object_path(path: &str) -> Option<Self> {
+        let prefix = format!("{ADAPTER_PATH}/dev_");
+        let ok = path.strip_prefix(&prefix).is_some_and(|rest| {
+            !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        });
+        ok.then(|| Self(path.to_string()))
     }
 
     /// The BlueZ object path; for the adapter only, never for output.
@@ -109,9 +109,22 @@ impl DeviceHandle {
     pub fn object_path(&self) -> &str {
         &self.0
     }
+}
 
-    pub(crate) fn from_object_path(path: String) -> Self {
-        Self(path)
+/// Whether an address BlueZ reports (`Address`, `AddressType`) is the paired identity address
+/// `identity` (`XX:XX:XX:XX:XX:XX`, either case): equal text, and either a public address or a
+/// static random one (two most significant bits set). A private address never matches.
+#[must_use]
+pub fn is_identity_match(reported: &str, kind: AddressKind, identity: &str) -> bool {
+    if !reported.eq_ignore_ascii_case(identity) {
+        return false;
+    }
+    match kind {
+        AddressKind::Public => true,
+        AddressKind::Random => reported
+            .get(..2)
+            .and_then(|hi| u8::from_str_radix(hi, 16).ok())
+            .is_some_and(|first| first & 0xC0 == 0xC0),
     }
 }
 
@@ -247,6 +260,15 @@ pub trait PairingBluez {
         max_samples: usize,
     ) -> Result<Vec<i16>, PairingError>;
 
+    /// The device object BlueZ holds for the paired identity address `address`, found through
+    /// one bounded `GetManagedObjects` by its `Address` and `AddressType` properties (the object
+    /// path does not name the identity address; see [`DeviceHandle::from_object_path`]).
+    /// `Ok(None)` when BlueZ knows no such device.
+    ///
+    /// # Errors
+    /// `Malformed` when several objects match, or a bus failure.
+    fn device_for_address(&self, address: &str) -> Result<Option<DeviceHandle>, PairingError>;
+
     /// Removes the bond of `device`; a device BlueZ does not know is success.
     ///
     /// # Errors
@@ -261,21 +283,46 @@ mod tests {
 
     #[test]
     fn handle_paths_and_redaction() {
-        let handle = DeviceHandle::from_address("a4:c1:38:00:11:22").unwrap();
+        let handle =
+            DeviceHandle::from_object_path("/org/bluez/hci0/dev_5A_C1_38_00_11_22").unwrap();
         assert_eq!(
             handle.object_path(),
-            "/org/bluez/hci0/dev_A4_C1_38_00_11_22"
+            "/org/bluez/hci0/dev_5A_C1_38_00_11_22"
         );
         assert_eq!(format!("{handle:?}"), "DeviceHandle(<redacted>)");
         for bad in [
             "",
-            "a4:c1:38:00:11",
-            "a4:c1:38:00:11:2g",
-            "a4-c1-38-00-11-22",
-            "a4:c1:38:00:11:22:33",
+            "/org/bluez/hci0/dev_",
+            "/org/bluez/hci1/dev_5A_C1_38_00_11_22",
+            "/org/bluez/hci0/dev_5A/../x",
+            "/org/bluez/hci0",
         ] {
-            assert!(DeviceHandle::from_address(bad).is_none(), "{bad}");
+            assert!(DeviceHandle::from_object_path(bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn identity_match_needs_equal_text_and_a_stable_kind() {
+        assert!(is_identity_match(
+            "C4:11:22:33:44:55",
+            AddressKind::Random,
+            "c4:11:22:33:44:55"
+        ));
+        assert!(is_identity_match(
+            "00:1A:7D:DA:71:13",
+            AddressKind::Public,
+            "00:1A:7D:DA:71:13"
+        ));
+        assert!(!is_identity_match(
+            "4A:11:22:33:44:55",
+            AddressKind::Random,
+            "4A:11:22:33:44:55"
+        ));
+        assert!(!is_identity_match(
+            "C4:11:22:33:44:56",
+            AddressKind::Random,
+            "C4:11:22:33:44:55"
+        ));
     }
 
     #[test]

@@ -34,6 +34,8 @@ soos-hwkey = { workspace = true }
 soos-hwkey-adapter = { workspace = true }
 # BlueZ bonding client of `proximity pair | unpair` (GitHub #682)
 soos-bluez-pairing = { workspace = true }
+# On-curve check of the phone's P-256 public key before it is stored (GitHub #682)
+p256 = { workspace = true }
 # `[presence] absence_lock*` of `daemon.toml` for the `Absence Lock:` line of `status` (GitHub #811)
 toml = { workspace = true }
 

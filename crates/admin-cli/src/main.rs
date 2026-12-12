@@ -504,6 +504,13 @@ fn proximity_bluez() -> soos_bluez_pairing::ZbusPairingBluez {
 /// `soos-admin proximity pair` (GitHub #682).
 fn run_proximity_pair(dir: &std::path::Path) {
     require_root_for_proximity("pair");
+    if !nix::unistd::isatty(std::os::fd::AsRawFd::as_raw_fd(&std::io::stdin())).unwrap_or(false) {
+        eprintln!(
+            "[ERROR] Pairing needs a terminal on stdin: the owner confirms the code shown on \
+             both screens."
+        );
+        std::process::exit(1);
+    }
     let bluez = proximity_bluez();
     let mut ui = TerminalPairingUi;
     match soos_admin_cli::proximity_pair::pair(&bluez, dir, &mut ui) {
@@ -556,21 +563,50 @@ impl soos_admin_cli::proximity_pair::PairingUi for TerminalPairingUi {
     }
 }
 
-/// One line from stdin (at most 64 bytes) if it arrives within `limit`.
+/// Most bytes of the owner's answer to the code (`yes` and a newline fit many times over).
+const MAX_ANSWER_LEN: usize = 64;
+
+/// One line from the terminal on stdin (at most [`MAX_ANSWER_LEN`] bytes) if it is complete
+/// within `limit`. Fully bounded (review MINOR 3 of #682): every wait is a `poll` on the time
+/// left, and each `read` follows a readiness report and takes only what is there, so no read
+/// can outlive the deadline and the bond's own deadline always fires. A stdin that is not a
+/// terminal is refused: the code comparison needs a person.
 fn read_answer_within(limit: std::time::Duration) -> Option<String> {
     use nix::poll::{poll, PollFd, PollFlags, PollTimeout};
-    use std::io::{BufRead as _, Read as _};
-    use std::os::fd::AsFd as _;
+    use std::os::fd::{AsFd as _, AsRawFd as _};
     let stdin = std::io::stdin();
-    let millis = u16::try_from(limit.as_millis()).unwrap_or(u16::MAX);
-    let mut fds = [PollFd::new(stdin.as_fd(), PollFlags::POLLIN)];
-    match poll(&mut fds, PollTimeout::from(millis)) {
-        Ok(n) if n > 0 => {}
-        _ => return None,
+    let fd = stdin.as_fd();
+    if !nix::unistd::isatty(fd.as_raw_fd()).unwrap_or(false) {
+        return None;
     }
-    let mut line = String::new();
-    stdin.lock().take(64).read_line(&mut line).ok()?;
-    Some(line)
+    let deadline = std::time::Instant::now().checked_add(limit)?;
+    let mut line = Vec::with_capacity(MAX_ANSWER_LEN);
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        let millis = u16::try_from(left.as_millis()).unwrap_or(u16::MAX);
+        let mut fds = [PollFd::new(fd, PollFlags::POLLIN)];
+        match poll(&mut fds, PollTimeout::from(millis)) {
+            Ok(0) | Err(nix::errno::Errno::EINTR) => continue,
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+        let mut chunk = [0_u8; MAX_ANSWER_LEN];
+        let room = MAX_ANSWER_LEN.saturating_sub(line.len());
+        let n = match nix::unistd::read(fd.as_raw_fd(), chunk.get_mut(..room)?) {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => n,
+        };
+        line.extend_from_slice(chunk.get(..n)?);
+        if line.contains(&b'\n') {
+            return String::from_utf8(line).ok();
+        }
+        if line.len() >= MAX_ANSWER_LEN {
+            return None;
+        }
+    }
 }
 
 /// Runs the `lost-mode` subcommand (security review 2026-11-10, PPHY-02 / GitHub #570).

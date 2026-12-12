@@ -4,11 +4,17 @@
 //! [`pair`] bonds the owner's phone through BlueZ with numeric comparison, checks that it serves
 //! the soos proximity service, reads the app's public key, calibrates the `Near` / `Away`
 //! thresholds at the desk and writes one calibrated record. It never overwrites a pairing, and
-//! **nothing is stored on any failure**: a bond `pair` created is removed again (best effort)
-//! before the error is returned.
+//! **nothing is stored on any failure**: once `pair` has asked BlueZ to bond, any failure (a
+//! refused code or a bond timeout included) removes the bond of that device again (best
+//! effort) before the error is returned. The phone's public key is checked to be a point of
+//! P-256 before it is stored.
 //!
 //! [`unpair`] removes the record first (the PC stops trusting the phone even with Bluetooth
-//! off), then the bond; without a record it does nothing (idempotent).
+//! off), then the bond; without a record it does nothing (idempotent). The bond is found
+//! through BlueZ by the device's `Address` / `AddressType` properties, never by an object path
+//! built from the identity address: BlueZ keeps the object named after the private address the
+//! phone was first seen with. A record whose bond BlueZ does not know is reported
+//! ([`PairingError::DeviceNotFound`]), not taken as success.
 //!
 //! The daemon reads the pairing only at start: both commands end with "restart soos-daemon"
 //! and never signal the daemon (no new signal, IPC verb or privilege path).
@@ -107,7 +113,7 @@ pub enum PairError {
     /// The phone did not give a stable identity address (no IRK distributed).
     #[error("the phone did not give a stable identity address; it cannot be followed")]
     NotIdentityAddress,
-    /// The public-key characteristic does not hold an uncompressed P-256 key.
+    /// The public-key characteristic does not hold an uncompressed P-256 key on the curve.
     #[error("the phone's soos key is invalid")]
     InvalidKey,
     /// The calibration was refused.
@@ -230,16 +236,26 @@ pub fn pair<B: PairingBluez + ?Sized>(
         .map_err(PairError::Bluez)?;
     ui.step(PairStep::Bonding);
     let mut confirm = |code: ConfirmationCode| ui.confirm_code(code);
-    let method = bluez
-        .bond(&device, &mut confirm, BOND_TIMEOUT)
-        .map_err(PairError::Bluez)?;
-    let result = after_bond(bluez, &device, method, dir, ui);
+    let result = match bluez.bond(&device, &mut confirm, BOND_TIMEOUT) {
+        // A bond that existed before this run is not ours to remove.
+        Err(PairingError::AlreadyBonded) => {
+            return Err(PairError::Bluez(PairingError::AlreadyBonded));
+        }
+        Err(error) => Err(PairError::Bluez(error)),
+        Ok(method) => after_bond(bluez, &device, method, dir, ui),
+    };
     if result.is_err() {
-        // Nothing is stored on failure, the bond included (best effort; the error is the one
-        // that stopped the pairing).
+        // Nothing is stored on failure, the bond included: a refused code or a timed-out bond
+        // can still leave a half-made bond in BlueZ (best effort; the error is the one that
+        // stopped the pairing).
         let _ = bluez.remove_bond(&device);
     }
     result
+}
+
+/// Whether `sec1` (65 bytes, `0x04 || X || Y`) is a point of P-256, not only well formed.
+fn is_p256_point(sec1: &[u8]) -> bool {
+    p256::PublicKey::from_sec1_bytes(sec1).is_ok()
 }
 
 /// Everything after the bond exists.
@@ -264,6 +280,9 @@ fn after_bond<B: PairingBluez + ?Sized>(
             KEY_READ_TIMEOUT,
         )
         .map_err(PairError::Bluez)?;
+    if !is_p256_point(&key) {
+        return Err(PairError::InvalidKey);
+    }
     let key = DevicePublicKey::from_sec1_uncompressed(&key).map_err(|_| PairError::InvalidKey)?;
     ui.step(PairStep::Calibrating);
     let samples = bluez
@@ -280,7 +299,8 @@ fn after_bond<B: PairingBluez + ?Sized>(
     })
 }
 
-/// Unpairs: removes the record, then the bond. See the module documentation.
+/// Unpairs: removes the record, then the bond it names (looked up by address through BlueZ).
+/// See the module documentation.
 ///
 /// # Errors
 /// [`PairError::StoreRefused`] for an untrusted or unreadable store, [`PairError::Store`] when
@@ -291,8 +311,10 @@ pub fn unpair<B: PairingBluez + ?Sized>(bluez: &B, dir: &Path) -> Result<UnpairO
         Ok(Some(record)) => {
             remove_record(dir).map_err(PairError::Store)?;
             let address = record.device().identity_address().to_bluez_string();
-            let bond = DeviceHandle::from_address(&address)
-                .ok_or(PairingError::Malformed)
+            // The record says a bond exists: a device BlueZ does not know is reported.
+            let bond = bluez
+                .device_for_address(&address)
+                .and_then(|found| found.ok_or(PairingError::DeviceNotFound))
                 .and_then(|handle| bluez.remove_bond(&handle));
             Ok(UnpairOutcome::Removed { bond })
         }
