@@ -18,7 +18,8 @@
 #                        in ubuntu:24.04 and fedora:40 (after lint)
 #   6c. package-deploy — Ubuntu .deb build, dpkg install, enrollment, password
 #                        fallback, rollback and package content checks in
-#                        ubuntu:24.04 (after lint)
+#                        ubuntu:24.04 (after lint; image layer cache and
+#                        registry-dependency target cache, main writes only)
 #   6d. systemd-unit   — soos-daemon.service driven by a real systemd (PID 1)
 #                        in ubuntu:24.04 (after lint)
 #   6e. network-lock-polkit — opt-in polkit Wi-Fi lock under a real polkitd
@@ -551,6 +552,16 @@ jobs:
   # and rollback (tests/distro/debian_ubuntu_test.sh), then re-uses the same
   # per-distro target volume for the package content, key isolation and
   # removal harness (tests/docker/test_packages.sh).
+  # Caches (GitHub #789, ADR "CI Wall Time" items 3 and 5), written by main
+  # only: the soos-distro-val-ubuntu image is built on the host with the
+  # BuildKit layer cache (scope distro-ubuntu) and handed to the harness through
+  # SOOS_DISTRO_IMAGE_PREBUILT=1; the registry-dependency outputs of the release
+  # build (target/release/{deps,.fingerprint,build} minus every *soos* output)
+  # are restored into the named volume by tests/docker/docker_target_cache.sh
+  # from one entry per registry dependency set (key: registry entries of
+  # Cargo.lock and the [profile.*] sections of Cargo.toml). A miss or a bad
+  # archive builds cold. Workspace crates always rebuild (fresh checkout
+  # mtimes), so packaged binaries never come from the cache (GitHub #244).
   # ---------------------------------------------------------------------------
   package-deploy:
     name: "Package deployment (ubuntu, Docker)"
@@ -562,6 +573,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Distribution image with the BuildKit layer cache (GitHub #789 C5). The
+      # runtime token stays inside build-push-action; the harness only receives
+      # SOOS_DISTRO_IMAGE_PREBUILT=1 and fails if the image is missing.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build the ubuntu distribution image (layer cache)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: tests/docker/Dockerfile.ubuntu
+          load: true
+          push: false
+          tags: soos-distro-val-ubuntu
+          cache-from: type=gha,scope=distro-ubuntu
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=distro-ubuntu' || '' }}
 
       # ONNX Runtime prebuilt download of ort-sys (GitHub #318): the host cache
       # directory is handed to the Docker harness (SOOS_ORT_CACHE_DIR), restored
@@ -579,7 +606,29 @@ jobs:
           path: ~/.cache/ort.pyke.io
           key: ort-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
 
+      # Release target cache (GitHub #789 C3): one entry per registry dependency
+      # set. Pull requests may fall back to the newest entry; main never does,
+      # so the entry it saves holds no outputs of older dependency versions.
+      - name: Docker target cache key (registry dependencies and profiles)
+        id: docker-target-key
+        run: |
+          registry="$(./tests/docker/docker_target_cache.sh key .)"
+          echo "registry=${registry}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the Docker release target cache
+        id: docker-target-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/soos-docker-target
+          key: docker-target-ubuntu-${{ hashFiles('rust-toolchain.toml', 'tests/docker/Dockerfile.ubuntu') }}-${{ steps.docker-target-key.outputs.registry }}
+          restore-keys: ${{ github.ref != 'refs/heads/main' && 'docker-target-ubuntu-' || '' }}
+
+      - name: Seed the target volume (cold build on a miss or a bad archive)
+        run: ./tests/docker/docker_target_cache.sh seed soos-distro-target-ubuntu "${HOME}/.cache/soos-docker-target/target.tar.zst"
+
       - name: Deploy the .deb, enroll, fall back to password and roll back (ubuntu:24.04)
+        env:
+          SOOS_DISTRO_IMAGE_PREBUILT: "1"
         run: ./tests/distro/run_distro_validation.sh ubuntu
 
       - name: Save the ONNX Runtime download cache
@@ -596,6 +645,17 @@ jobs:
             -v soos-distro-target-ubuntu:/workspace/target \
             soos-distro-val-ubuntu \
             bash /workspace/tests/docker/test_packages.sh
+
+      - name: Pack the registry dependency outputs of the target volume (main only)
+        if: github.ref == 'refs/heads/main' && steps.docker-target-cache.outputs.cache-hit != 'true'
+        run: ./tests/docker/docker_target_cache.sh pack soos-distro-target-ubuntu "${HOME}/.cache/soos-docker-target/target.tar.zst"
+
+      - name: Save the Docker release target cache
+        if: github.ref == 'refs/heads/main' && steps.docker-target-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/soos-docker-target
+          key: docker-target-ubuntu-${{ hashFiles('rust-toolchain.toml', 'tests/docker/Dockerfile.ubuntu') }}-${{ steps.docker-target-key.outputs.registry }}
 
   # ---------------------------------------------------------------------------
   # Job 8: PAM matrix T1–T15 in the Fedora and Arch sandbox images (GitHub #162).
