@@ -9,6 +9,14 @@
 //!   used at all, so a pull request can never poison a cache that `main` later restores.
 //! - CIW-S2: no GitHub runtime token, cache service URL, `GITHUB_TOKEN` or secret is named in
 //!   `ci.yml` or in the Docker and distribution harnesses, so none can be handed to a container.
+//! - CIW3: `package-deploy` restores the registry-dependency outputs of its Docker release target
+//!   from one cache entry per registry dependency set (key from the registry entries of
+//!   `Cargo.lock` and the `[profile.*]` sections of `Cargo.toml`, not the workspace members),
+//!   seeds the named volume through `tests/docker/docker_target_cache.sh` (a miss or a bad
+//!   archive builds cold), and only `main` packs and saves it after the package harness.
+//! - CIW5: `package-deploy` builds `soos-distro-val-ubuntu` with the BuildKit layer cache
+//!   (`type=gha`, written by `main` only) on the host, and `run_distro_validation.sh` skips its
+//!   own image build under `SOOS_DISTRO_IMAGE_PREBUILT=1` (the image must then exist).
 
 #![allow(
     clippy::unwrap_used,
@@ -21,12 +29,33 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const CI: &str = ".github/workflows/ci.yml";
 const MAIN_GUARD: &str = "github.ref == 'refs/heads/main'";
 const SORT_JOB: &str = "system-onnxruntime";
 const SORT_IF: &str = "if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'";
 const ADR_TITLE: &str = "CI Wall Time";
+const PACKAGE_DEPLOY: &str = "package-deploy";
+const TARGET_CACHE_SCRIPT: &str = "tests/docker/docker_target_cache.sh";
+const DISTRO_RUNNER: &str = "tests/distro/run_distro_validation.sh";
+const CACHE_RESTORE_PIN: &str =
+    "uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0";
+const CACHE_SAVE_PIN: &str =
+    "uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0";
+const TARGET_CACHE_PATH: &str = "path: ~/.cache/soos-docker-target";
+const TARGET_CACHE_KEY: &str = "key: docker-target-ubuntu-${{ hashFiles('rust-toolchain.toml', \
+     'tests/docker/Dockerfile.ubuntu') }}-${{ steps.docker-target-key.outputs.registry }}";
+const TARGET_RESTORE_KEYS: &str = "restore-keys: ${{ github.ref != 'refs/heads/main' && \
+     format('docker-target-ubuntu-{0}-', hashFiles('rust-toolchain.toml', \
+     'tests/docker/Dockerfile.ubuntu')) || '' }}";
+const TARGET_WRITE_IF: &str =
+    "if: github.ref == 'refs/heads/main' && steps.docker-target-cache.outputs.cache-hit != 'true'";
+const TARGET_ARCHIVE: &str =
+    "soos-distro-target-ubuntu \"${HOME}/.cache/soos-docker-target/target.tar.zst\"";
+const DEPLOY_RUN: &str = "run: ./tests/distro/run_distro_validation.sh ubuntu";
+const PACKAGES_RUN: &str = "bash /workspace/tests/docker/test_packages.sh";
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -344,4 +373,702 @@ fn test_ciw_s2_no_runtime_token_or_secret_reaches_a_container() {
          container:\n{}",
         hits.join("\n")
     );
+}
+
+// ---------------------------------------------------------------------------
+// CIW3 / CIW5 — Docker target cache and distribution image layer cache of package-deploy
+// ---------------------------------------------------------------------------
+
+fn scratch_dir(tag: &str) -> PathBuf {
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let dir = workspace_root()
+        .join("target")
+        .join("ci_wall_time_contract")
+        .join(format!(
+            "{tag}_{}_{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::SeqCst)
+        ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create scratch dir");
+    dir
+}
+
+fn write_executable(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(path, body).expect("write shim");
+    let mut perms = fs::metadata(path).expect("shim metadata").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(path, perms).expect("chmod shim");
+}
+
+/// Byte offset of `needle` in `job`, with a readable failure.
+fn at(job: &str, needle: &str) -> usize {
+    job.find(needle)
+        .unwrap_or_else(|| panic!("{PACKAGE_DEPLOY} must contain `{needle}`:\n{job}"))
+}
+
+/// The step of `job` that contains `needle` (from its `- name:` / `- uses:` line to the next).
+fn step_with(job: &str, needle: &str) -> String {
+    let lines: Vec<&str> = job.lines().collect();
+    let idx = lines
+        .iter()
+        .position(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("{PACKAGE_DEPLOY} must contain `{needle}`"));
+    step_of(&lines, idx)
+}
+
+/// Shim directory for `tests/docker/docker_target_cache.sh`: `sudo` runs its command as the
+/// caller, `docker volume create|inspect|rm` maps each volume onto `<dir>/volumes/<name>`, and
+/// every call is logged.
+fn target_cache_shims(dir: &Path) -> PathBuf {
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).expect("shim bin");
+    let log = dir.join("calls.log");
+    let volumes = dir.join("volumes");
+    fs::create_dir_all(&volumes).expect("volumes dir");
+    write_executable(
+        &bin.join("sudo"),
+        &format!(
+            "#!/bin/bash\necho \"sudo $*\" >> \"{log}\"\nexec \"$@\"\n",
+            log = log.display()
+        ),
+    );
+    write_executable(
+        &bin.join("docker"),
+        &format!(
+            r#"#!/bin/bash
+echo "docker $*" >> "{log}"
+[[ "$1" == volume ]] || exit 97
+name="${{@: -1}}"
+case "$2" in
+    create) mkdir -p "{volumes}/$name"; echo "$name" ;;
+    inspect) [[ -d "{volumes}/$name" ]] || exit 1; echo "{volumes}/$name" ;;
+    rm) rm -rf "{volumes:?}/$name" ;;
+    *) exit 98 ;;
+esac
+"#,
+            log = log.display(),
+            volumes = volumes.display()
+        ),
+    );
+    bin
+}
+
+fn run_target_cache(dir: &Path, args: &[&str]) -> (Output, String) {
+    let bin = target_cache_shims(dir);
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out = Command::new("bash")
+        .arg(workspace_root().join(TARGET_CACHE_SCRIPT))
+        .args(args)
+        .env("PATH", path)
+        .env("SOOS_DOCKER", bin.join("docker"))
+        .output()
+        .expect("run docker_target_cache.sh");
+    let calls = fs::read_to_string(dir.join("calls.log")).unwrap_or_default();
+    (out, calls)
+}
+
+fn text(out: &Output) -> String {
+    format!(
+        "status {:?}\nstdout:\n{}\nstderr:\n{}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// A release target with registry and workspace outputs, as the ubuntu container leaves it.
+fn fake_release_target(root: &Path) {
+    for (rel, body) in [
+        ("release/deps/libserde-0123.rlib", "registry"),
+        ("release/deps/serde-0123.d", "registry"),
+        ("release/deps/libsoos_protocol-4567.rlib", "workspace"),
+        ("release/deps/libpam_soos-89ab.so", "workspace"),
+        ("release/.fingerprint/serde-0123/lib-serde", "fp"),
+        (
+            "release/.fingerprint/soos-daemon-cdef/bin-soos-daemon",
+            "fp",
+        ),
+        ("release/build/ort-sys-1111/out/marker", "build"),
+        ("release/build/soos-gui-2222/out/marker", "build"),
+        ("release/soos-daemon", "final binary"),
+        ("release/libpam_soos.so", "final library"),
+        ("packages/soos_1.0.0_amd64.deb", "package"),
+    ] {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        fs::write(path, body).expect("write fake output");
+    }
+}
+
+fn archive_members(archive: &Path) -> Vec<String> {
+    let out = Command::new("tar")
+        .arg("--zstd")
+        .arg("-tf")
+        .arg(archive)
+        .output()
+        .expect("list archive");
+    assert!(
+        out.status.success(),
+        "list {}: {}",
+        archive.display(),
+        text(&out)
+    );
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// CIW3: the job computes the registry key, restores the cache, seeds the volume before the
+/// deployment, and only `main` packs and saves it after the package harness.
+#[test]
+fn test_ciw3_package_deploy_restores_and_main_saves_the_docker_target() {
+    let ci = read(CI);
+    let job = ci_job(&ci, PACKAGE_DEPLOY);
+
+    let key_step = at(
+        job,
+        "run: |\n          registry=\"$(./tests/docker/docker_target_cache.sh key .)\"\n          echo \"registry=${registry}\" >> \"$GITHUB_OUTPUT\"",
+    );
+    assert!(job.contains("id: docker-target-key"));
+    let restore_step = step_with(job, "id: docker-target-cache");
+    for needle in [
+        CACHE_RESTORE_PIN,
+        TARGET_CACHE_PATH,
+        TARGET_CACHE_KEY,
+        TARGET_RESTORE_KEYS,
+    ] {
+        assert!(
+            restore_step.contains(needle),
+            "restore step must contain `{needle}`:\n{restore_step}"
+        );
+    }
+    let restore = at(job, "id: docker-target-cache");
+    let seed = at(
+        job,
+        &format!("run: ./tests/docker/docker_target_cache.sh seed {TARGET_ARCHIVE}"),
+    );
+    let deploy = at(job, DEPLOY_RUN);
+    let packages = at(job, PACKAGES_RUN);
+    let pack_line = format!("run: ./tests/docker/docker_target_cache.sh pack {TARGET_ARCHIVE}");
+    let pack = at(job, &pack_line);
+    let save_step = step_with(job, "- name: Save the Docker release target cache");
+    let save = at(job, "- name: Save the Docker release target cache");
+    assert!(
+        key_step < restore && restore < seed && seed < deploy && deploy < packages,
+        "key → restore → seed → deploy → package harness"
+    );
+    assert!(
+        packages < pack && pack < save,
+        "the pack and save steps come after the package harness"
+    );
+
+    // Main only, strictly: the exact `&&` condition on both write steps.
+    let pack_step = step_with(job, &pack_line);
+    for step in [&pack_step, &save_step] {
+        assert!(
+            step.lines().any(|l| l.trim() == TARGET_WRITE_IF),
+            "only main writes the Docker target cache:\n{step}"
+        );
+    }
+    for needle in [CACHE_SAVE_PIN, TARGET_CACHE_PATH, TARGET_CACHE_KEY] {
+        assert!(
+            save_step.contains(needle),
+            "save step must contain `{needle}`:\n{save_step}"
+        );
+    }
+    assert!(
+        !save_step.contains("restore-keys"),
+        "only the restore has a prefix fallback"
+    );
+    assert_eq!(
+        job.matches(TARGET_CACHE_PATH).count(),
+        2,
+        "restore + save path"
+    );
+    assert_eq!(
+        job.matches(TARGET_CACHE_KEY).count(),
+        2,
+        "restore + save key"
+    );
+
+    // Fail closed and no new workspace mount: the cache steps never bind-mount the checkout.
+    for step in [
+        step_with(job, "docker_target_cache.sh seed"),
+        pack_step.clone(),
+    ] {
+        assert!(!step.contains(":/workspace"), "{step}");
+        assert!(!step.contains("|| true") && !step.contains("continue-on-error"));
+    }
+    assert!(!job.contains("continue-on-error"));
+    assert!(!job.contains("${{ github.event"));
+}
+
+/// CIW3: the key digests the registry entries of `Cargo.lock` and the `[profile.*]` sections of
+/// `Cargo.toml`; a new or bumped workspace member, or another `Cargo.toml` section, keeps it.
+#[test]
+fn test_ciw3_registry_key_tracks_registry_dependencies_and_profiles_only() {
+    const LOCK: &str = "# This file is automatically @generated by Cargo.\nversion = 4\n\n\
+[[package]]\nname = \"serde\"\nversion = \"1.0.200\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"aaaa\"\ndependencies = [\n \"serde_derive\",\n]\n\n\
+[[package]]\nname = \"soos-protocol\"\nversion = \"0.1.0\"\ndependencies = [\n \"serde\",\n]\n";
+    const TOML: &str = "[workspace]\nmembers = [\"crates/protocol\"]\n\n\
+[profile.release]\nopt-level = 3\nlto = \"thin\"\n\n[profile.dev]\noverflow-checks = true\n\n\
+[workspace.dependencies]\nserde = \"1\"\n";
+    let key = |tag: &str, lock: &str, toml: &str| -> String {
+        let dir = scratch_dir(tag);
+        fs::write(dir.join("Cargo.lock"), lock).unwrap();
+        fs::write(dir.join("Cargo.toml"), toml).unwrap();
+        let (out, _) = run_target_cache(&dir, &["key", dir.to_str().unwrap()]);
+        assert!(out.status.success(), "{tag}: {}", text(&out));
+        let digest = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert!(
+            digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit()),
+            "{tag}: a SHA-256 hex digest, got {digest:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+        digest
+    };
+    let base = key("base", LOCK, TOML);
+    assert_eq!(base, key("again", LOCK, TOML), "deterministic");
+
+    let new_member = format!(
+        "{LOCK}\n[[package]]\nname = \"soos-new-crate\"\nversion = \"0.1.0\"\ndependencies = [\n \"serde\",\n]\n"
+    );
+    assert_eq!(
+        base,
+        key("member", &new_member, TOML),
+        "a new workspace member"
+    );
+    let bumped_member = LOCK.replace(
+        "name = \"soos-protocol\"\nversion = \"0.1.0\"",
+        "name = \"soos-protocol\"\nversion = \"0.2.0\"",
+    );
+    assert_eq!(
+        base,
+        key("bump", &bumped_member, TOML),
+        "a workspace version bump"
+    );
+    let members = TOML.replace(
+        "members = [\"crates/protocol\"]",
+        "members = [\"crates/*\"]",
+    );
+    assert_eq!(base, key("members", LOCK, &members), "the members list");
+    let commented = TOML.replace("opt-level = 3\n", "# a note\nopt-level = 3\n");
+    assert_eq!(base, key("comment", LOCK, &commented), "a profile comment");
+
+    let registry_bump = LOCK.replace("1.0.200", "1.0.201");
+    assert_ne!(
+        base,
+        key("registry", &registry_bump, TOML),
+        "a registry bump"
+    );
+    let checksum = LOCK.replace("checksum = \"aaaa\"", "checksum = \"bbbb\"");
+    assert_ne!(
+        base,
+        key("checksum", &checksum, TOML),
+        "a registry checksum"
+    );
+    let profile = TOML.replace("lto = \"thin\"", "lto = \"fat\"");
+    assert_ne!(
+        base,
+        key("profile", LOCK, &profile),
+        "a release profile change"
+    );
+    let added = format!(
+        "{LOCK}\n[[package]]\nname = \"zstd\"\nversion = \"0.13.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"cccc\"\n"
+    );
+    assert_ne!(
+        base,
+        key("added", &added, TOML),
+        "a new registry dependency"
+    );
+
+    let empty = scratch_dir("nolock");
+    let (out, _) = run_target_cache(&empty, &["key", empty.to_str().unwrap()]);
+    assert!(!out.status.success(), "a missing Cargo.lock is an error");
+    let _ = fs::remove_dir_all(&empty);
+}
+
+/// CIW3: `pack` archives only the registry-dependency outputs (`release/deps`, `.fingerprint`,
+/// `build`, without any workspace `*soos*` output, final binary or package), compressed, and
+/// hands the archive to the runner user; a volume without a release build is an error.
+#[test]
+fn test_ciw3_pack_keeps_only_registry_dependency_outputs() {
+    let dir = scratch_dir("pack");
+    let (out, _) = run_target_cache(&dir, &["volume-placeholder"]);
+    assert!(!out.status.success(), "an unknown subcommand is an error");
+    let volume = dir.join("volumes/soos-distro-target-ubuntu");
+    fake_release_target(&volume);
+    let archive = dir.join("cache/target.tar.zst");
+    let (out, calls) = run_target_cache(
+        &dir,
+        &[
+            "pack",
+            "soos-distro-target-ubuntu",
+            archive.to_str().unwrap(),
+        ],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        calls.contains("sudo tar"),
+        "the root-owned volume is read with sudo:\n{calls}"
+    );
+    assert!(
+        calls.contains("sudo chown"),
+        "the archive goes back to the runner:\n{calls}"
+    );
+    let members = archive_members(&archive);
+    for kept in [
+        "release/deps/libserde-0123.rlib",
+        "release/.fingerprint/serde-0123/lib-serde",
+        "release/build/ort-sys-1111/out/marker",
+    ] {
+        assert!(
+            members.iter().any(|m| m == kept),
+            "keeps {kept}: {members:?}"
+        );
+    }
+    for member in &members {
+        assert!(
+            !member.contains("soos") && !member.starts_with("packages"),
+            "no workspace output or package: {member}"
+        );
+        assert!(
+            member.starts_with("release/deps")
+                || member.starts_with("release/.fingerprint")
+                || member.starts_with("release/build"),
+            "only deps, .fingerprint and build: {member}"
+        );
+    }
+
+    let bare = scratch_dir("pack_empty");
+    fs::create_dir_all(bare.join("volumes/soos-distro-target-ubuntu")).unwrap();
+    let archive = bare.join("cache/target.tar.zst");
+    let (out, _) = run_target_cache(
+        &bare,
+        &[
+            "pack",
+            "soos-distro-target-ubuntu",
+            archive.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        !out.status.success(),
+        "no release build to pack is an error"
+    );
+    for bad in [
+        ["pack", "bad/volume", "/tmp/x.tar.zst"],
+        ["pack", "soos-distro-target-ubuntu", "relative.tar.zst"],
+    ] {
+        let (out, calls) = run_target_cache(&bare, &bad);
+        assert!(!out.status.success(), "{bad:?} must be refused");
+        assert!(!calls.contains("sudo tar"), "{bad:?} ran tar:\n{calls}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&bare);
+}
+
+/// CIW3: `seed` creates the volume, restores a valid archive into it, and falls back to a cold
+/// build (an empty volume, exit 0, a warning) on a miss, a corrupt archive, an archive with a
+/// member outside `release/deps|.fingerprint|build`, or a symlink or hardlink member.
+#[test]
+fn test_ciw3_seed_restores_a_valid_archive_and_builds_cold_otherwise() {
+    // A valid archive, made by `pack`.
+    let src = scratch_dir("seed_src");
+    fake_release_target(&src.join("volumes/soos-distro-target-ubuntu"));
+    let good = src.join("good.tar.zst");
+    let (out, _) = run_target_cache(
+        &src,
+        &["pack", "soos-distro-target-ubuntu", good.to_str().unwrap()],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+
+    // Restored.
+    let dir = scratch_dir("seed_hit");
+    let archive = dir.join("target.tar.zst");
+    fs::copy(&good, &archive).unwrap();
+    let (out, calls) = run_target_cache(
+        &dir,
+        &[
+            "seed",
+            "soos-distro-target-ubuntu",
+            archive.to_str().unwrap(),
+        ],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    let volume = dir.join("volumes/soos-distro-target-ubuntu");
+    assert!(
+        volume.join("release/deps/libserde-0123.rlib").is_file(),
+        "{calls}"
+    );
+    assert!(calls.contains("docker volume create soos-distro-target-ubuntu"));
+    assert!(calls.contains("sudo tar"), "{calls}");
+    assert!(
+        !archive.exists(),
+        "the archive is removed once extracted (runner disk)"
+    );
+
+    // Miss: the volume exists and is empty, nothing is extracted.
+    let dir = scratch_dir("seed_miss");
+    let archive = dir.join("target.tar.zst");
+    let (out, calls) = run_target_cache(
+        &dir,
+        &[
+            "seed",
+            "soos-distro-target-ubuntu",
+            archive.to_str().unwrap(),
+        ],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(dir.join("volumes/soos-distro-target-ubuntu").is_dir());
+    assert!(!calls.contains("sudo tar"), "{calls}");
+    let _ = fs::remove_dir_all(&dir);
+
+    // Corrupt archive, or a member outside the cached directories: cold build.
+    let outside = src.join("outside.tar.zst");
+    fs::create_dir_all(src.join("tree/release/deps")).unwrap();
+    fs::write(src.join("tree/release/deps/libserde-0123.rlib"), "x").unwrap();
+    fs::create_dir_all(src.join("tree/etc")).unwrap();
+    fs::write(src.join("tree/etc/evil"), "x").unwrap();
+    let made = Command::new("tar")
+        .arg("--zstd")
+        .arg("-cf")
+        .arg(&outside)
+        .arg("-C")
+        .arg(src.join("tree"))
+        .args(["release", "etc"])
+        .output()
+        .expect("tar");
+    assert!(made.status.success(), "{}", text(&made));
+    // Names inside the allow-list, but a symlink or a hardlink member: refused by type.
+    let linked = |tag: &str, hard: bool| -> Vec<u8> {
+        let tree = src.join(format!("links_{tag}"));
+        fs::create_dir_all(tree.join("release/deps")).unwrap();
+        fs::write(tree.join("release/deps/libserde-0123.rlib"), "x").unwrap();
+        let link = tree.join("release/deps/libalias.rlib");
+        if hard {
+            fs::hard_link(tree.join("release/deps/libserde-0123.rlib"), &link).unwrap();
+        } else {
+            std::os::unix::fs::symlink("/etc/passwd", &link).unwrap();
+        }
+        let archive = src.join(format!("{tag}.tar.zst"));
+        let made = Command::new("tar")
+            .arg("--zstd")
+            .arg("-cf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&tree)
+            .arg("release/deps")
+            .output()
+            .expect("tar");
+        assert!(made.status.success(), "{}", text(&made));
+        let verbose = Command::new("tar")
+            .arg("--zstd")
+            .arg("-tvf")
+            .arg(&archive)
+            .output()
+            .expect("tar -tv");
+        let listing = String::from_utf8_lossy(&verbose.stdout).to_string();
+        let kind = if hard { 'h' } else { 'l' };
+        assert!(
+            listing.lines().any(|l| l.starts_with(kind)),
+            "{tag}: the fixture holds a `{kind}` member:\n{listing}"
+        );
+        fs::read(&archive).unwrap()
+    };
+    let symlink = linked("symlink", false);
+    let hardlink = linked("hardlink", true);
+    for (tag, bytes) in [
+        ("corrupt", b"not a zstd tar archive".to_vec()),
+        ("truncated", fs::read(&good).unwrap()[..64].to_vec()),
+        ("outside", fs::read(&outside).unwrap()),
+        ("symlink", symlink),
+        ("hardlink", hardlink),
+    ] {
+        let dir = scratch_dir(&format!("seed_{tag}"));
+        let archive = dir.join("target.tar.zst");
+        fs::write(&archive, bytes).unwrap();
+        // A stale file in the volume must not survive the fallback either.
+        let volume = dir.join("volumes/soos-distro-target-ubuntu");
+        fs::create_dir_all(volume.join("release/deps")).unwrap();
+        fs::write(volume.join("release/deps/partial"), "x").unwrap();
+        let (out, calls) = run_target_cache(
+            &dir,
+            &[
+                "seed",
+                "soos-distro-target-ubuntu",
+                archive.to_str().unwrap(),
+            ],
+        );
+        assert!(
+            out.status.success(),
+            "{tag}: a bad archive builds cold: {}",
+            text(&out)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("::warning::"),
+            "{tag}: the fallback is visible in the job summary: {}",
+            text(&out)
+        );
+        assert!(
+            calls.contains("docker volume rm"),
+            "{tag}: the volume is recreated empty:\n{calls}"
+        );
+        assert!(
+            volume.is_dir(),
+            "{tag}: the volume exists for the cold build"
+        );
+        assert!(
+            fs::read_dir(&volume).unwrap().next().is_none(),
+            "{tag}: the volume is empty"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+    let _ = fs::remove_dir_all(&src);
+}
+
+/// Runs `run_distro_validation.sh ubuntu` with a `docker` shim whose `image inspect` exits
+/// `inspect_rc`, and `SOOS_DISTRO_IMAGE_PREBUILT` set to `prebuilt` (unset when `None`).
+fn run_distro_runner(tag: &str, prebuilt: Option<&str>, inspect_rc: i32) -> (Output, String) {
+    let dir = scratch_dir(tag);
+    let log = dir.join("calls.log");
+    let docker = dir.join("docker");
+    write_executable(
+        &docker,
+        &format!(
+            "#!/bin/bash\necho \"docker $*\" >> \"{log}\"\nif [[ \"$1 $2\" == \"image inspect\" ]]; then exit {inspect_rc}; fi\nexit 0\n",
+            log = log.display()
+        ),
+    );
+    let mut cmd = Command::new("bash");
+    cmd.arg(workspace_root().join(DISTRO_RUNNER))
+        .arg("ubuntu")
+        .env("SOOS_DOCKER", &docker)
+        .env_remove("SOOS_ORT_CACHE_DIR")
+        .env_remove("CARGO_BUILD_JOBS");
+    match prebuilt {
+        Some(v) => cmd.env("SOOS_DISTRO_IMAGE_PREBUILT", v),
+        None => cmd.env_remove("SOOS_DISTRO_IMAGE_PREBUILT"),
+    };
+    let out = cmd.output().expect("run run_distro_validation.sh");
+    let calls = fs::read_to_string(&log).unwrap_or_default();
+    let _ = fs::remove_dir_all(&dir);
+    (out, calls)
+}
+
+/// CIW5: `SOOS_DISTRO_IMAGE_PREBUILT=1` skips the image build and requires the image; unset
+/// keeps the build; any other value is an error before Docker is touched.
+#[test]
+fn test_ciw5_prebuilt_image_skips_the_build_and_requires_the_image() {
+    let (out, calls) = run_distro_runner("prebuilt_ok", Some("1"), 0);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        calls.contains("docker image inspect soos-distro-val-ubuntu"),
+        "{calls}"
+    );
+    assert!(!calls.contains("docker build"), "no image build:\n{calls}");
+    assert!(calls.contains("docker run --rm"), "{calls}");
+
+    let (out, calls) = run_distro_runner("prebuilt_missing", Some("1"), 1);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(
+        !calls.contains("docker build") && !calls.contains("docker run"),
+        "a missing prebuilt image is an error, never a build or a run:\n{calls}"
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("SOOS_DISTRO_IMAGE_PREBUILT"));
+
+    let (out, calls) = run_distro_runner("prebuilt_unset", None, 1);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        calls.contains("docker build -f") && calls.contains("-t soos-distro-val-ubuntu"),
+        "unset keeps today's image build:\n{calls}"
+    );
+    assert!(!calls.contains("image inspect"), "{calls}");
+
+    for bad in ["0", "true", "yes", "1 ", "2"] {
+        let (out, calls) = run_distro_runner("prebuilt_bad", Some(bad), 0);
+        assert!(
+            !out.status.success(),
+            "{bad:?} must be refused: {}",
+            text(&out)
+        );
+        assert!(calls.is_empty(), "{bad:?}: nothing runs:\n{calls}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("SOOS_DISTRO_IMAGE_PREBUILT"));
+    }
+    let runner = read(DISTRO_RUNNER);
+    assert!(
+        runner.contains("SOOS_DISTRO_IMAGE_PREBUILT=1"),
+        "the usage documents the variable"
+    );
+}
+
+/// CIW5: `package-deploy` builds the ubuntu image on the host with the pinned Buildx actions and
+/// the `type=gha` layer cache (written by `main` only), before the deploy step, which sets
+/// `SOOS_DISTRO_IMAGE_PREBUILT: "1"`; the documentation and the ADR record CIW3 and CIW5.
+#[test]
+fn test_ciw5_package_deploy_builds_the_image_with_the_layer_cache() {
+    let ci = read(CI);
+    let job = ci_job(&ci, PACKAGE_DEPLOY);
+    let buildx = at(
+        job,
+        "- uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1",
+    );
+    let build_step = step_with(job, "uses: docker/build-push-action@");
+    for needle in [
+        "uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0",
+        "context: .",
+        "file: tests/docker/Dockerfile.ubuntu",
+        "tags: soos-distro-val-ubuntu",
+        "load: true",
+        "push: false",
+        "cache-from: type=gha,scope=distro-ubuntu",
+        "cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=distro-ubuntu' || '' }}",
+    ] {
+        assert!(
+            build_step.contains(needle),
+            "image build step must contain `{needle}`:\n{build_step}"
+        );
+    }
+    let build = at(job, "uses: docker/build-push-action@");
+    let deploy_step = step_with(job, DEPLOY_RUN);
+    assert!(
+        deploy_step.contains("env:\n          SOOS_DISTRO_IMAGE_PREBUILT: \"1\""),
+        "{deploy_step}"
+    );
+    assert!(buildx < build && build < at(job, DEPLOY_RUN));
+    // The runtime token stays inside build-push-action: no step hands anything to the harness.
+    assert!(!deploy_step.contains("${{"), "{deploy_step}");
+
+    let doc = read("Docs/CI_CD_AND_SECURITY.md");
+    for needle in [
+        "docker-target-ubuntu-",
+        "tests/docker/docker_target_cache.sh",
+        "SOOS_DISTRO_IMAGE_PREBUILT=1",
+        "scope=distro-ubuntu",
+    ] {
+        assert!(
+            doc.contains(needle),
+            "Docs/CI_CD_AND_SECURITY.md must mention `{needle}`"
+        );
+    }
+    let decisions = read("AI/DECISIONS.md");
+    let adr = decisions
+        .lines()
+        .find(|l| l.contains(ADR_TITLE) && l.contains("#789") && l.contains("CIW1"))
+        .expect("ADR \"CI Wall Time\"");
+    for needle in [
+        "CIW3",
+        "CIW5",
+        "docker-target-ubuntu-",
+        "scope=distro-ubuntu",
+        "cache budget",
+    ] {
+        assert!(adr.contains(needle), "the ADR must mention `{needle}`");
+    }
 }

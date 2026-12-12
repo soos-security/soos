@@ -76,7 +76,7 @@ The head ref, author and head repository reach the shell only through `env:`.
 | `pam-integration` | Dockerized PAM matrix T1–T15 (`tests/docker/test_suite.sh`): every case exits non-zero on a failed expectation; T2/T2b assert the elapsed time against the `timeout_ms` of the stack under test; T13–T15 cover `Deny`, a truncated body and malformed responses (GitHub #189) | Starts after `lint`; Buildx layer cache; the container builds into the Docker volume `soos-sandbox-target` mounted over `/workspace/target`, never into the checkout (GitHub #308) |
 | `authselect-profile` | Fedora `authselect` profile activation, `authselect check`, generated stack ordering, `nsswitch.conf` preservation, password fallback and rollback in `fedora:40` (`tests/docker/authselect_profile_test.sh`) | Starts after `lint`; stock image, no build |
 | `pam-rollback` | Failing live `scripts/install.sh` runs roll back completely (D0a/D0b), Debian `pam-auth-update` stack order (password-failed hook before `pam_deny`) and byte-for-byte PAM rollback by `scripts/uninstall.sh` (sha256 of every `/etc/pam.d` entry, `authselect current`) in `ubuntu:24.04` and `fedora:40` (`tests/docker/pam_rollback_test.sh`); D6: after a live `install.sh --distro debian` a plain `pam-auth-update --package` leaves `common-auth` unchanged (`Default: no` profiles, GitHub #316) | Starts after `lint`; stock images, no build |
-| `package-deploy` | Ubuntu packaging and deployment path (GitHub #168): `tests/distro/run_distro_validation.sh ubuntu` (release workspace build, `.deb` built and installed with `dpkg -i`, filesystem invariants, `soos-enroll --mock enroll`, facial auth against the mock daemon, password fallback, rollback) in the `tests/docker/Dockerfile.ubuntu` image, then `tests/docker/test_packages.sh` on the same target volume (no key material in the `.deb`, `0600` 32-byte key generated on the host, key survives `dpkg -r`, distinct keys across fresh installs; the `.deb` is built by the unprivileged user `soosbuild` and every archive entry must be `root/root`, every installed path uid 0, the unit under `/usr/lib/systemd/system`, no `/run` entry, GitHub #301 / #316) | Starts after `lint`; runs on every pull request; full release build (~15–25 min, 75 min ceiling) |
+| `package-deploy` | Ubuntu packaging and deployment path (GitHub #168): `tests/distro/run_distro_validation.sh ubuntu` (release workspace build, `.deb` built and installed with `dpkg -i`, filesystem invariants, `soos-enroll --mock enroll`, facial auth against the mock daemon, password fallback, rollback) in the `tests/docker/Dockerfile.ubuntu` image, then `tests/docker/test_packages.sh` on the same target volume (no key material in the `.deb`, `0600` 32-byte key generated on the host, key survives `dpkg -r`, distinct keys across fresh installs; the `.deb` is built by the unprivileged user `soosbuild` and every archive entry must be `root/root`, every installed path uid 0, the unit under `/usr/lib/systemd/system`, no `/run` entry, GitHub #301 / #316). The image is built on the host with the BuildKit layer cache and the registry-dependency outputs of the release target are restored from the Actions cache (GitHub #789, see Performance Design) | Starts after `lint`; runs on every pull request; release build (~7–9 min cold, 75 min ceiling) |
 | `systemd-unit` | `packaging/soos-daemon.service` under a real systemd PID 1 (GitHub #211, `tests/docker/systemd_unit_acceptance_test.sh --models download`): release daemon and `soos-admin` built in the `tests/docker/Dockerfile.ubuntu` image, installed by `scripts/install.sh` into a privileged `ubuntu:24.04` systemd container (`tests/docker/Dockerfile.systemd`); `systemd-analyze verify`, condition failed without models (also at boot), start-limit-hit after 5 failed starts, `Type=notify` readiness with the attested models (downloaded and SHA-256 verified by `scripts/download_models.sh`), clean stop | Starts after `lint`; runs on every pull request; release build of two packages plus about 140 MB of model downloads (30 min ceiling) |
 | `push-sender-unit` | The push sender system service under a real systemd PID 1 (ADR 2026-10-23, `tests/docker/push_sender_system_unit_test.sh`): release `soos-push-sender` built in the `tests/docker/Dockerfile.ubuntu` image, `packaging/soos-push-sender@.socket` and `@.service` installed in a privileged `ubuntu:24.04` systemd container (`tests/docker/Dockerfile.systemd`); `systemd-analyze verify`, socket `0600` owned by the instance uid in root-owned `0755` directories, socket activation as a dynamic uid with no capability and the sender's own sandbox check, listener `SO_PEERCRED` uid 0, another user and a root peer refused, uid 0 instance refused (exit 78), removal | Starts after `lint`; runs on every pull request; release build of one package (20 min ceiling) |
 | `setup-packages` | "setup.sh package matrix (Docker)" (GitHub #362, owner decisions of 2026-10-23, matrix SDP22, `tests/docker/setup_packages_test.sh`): every package name of every group of `scripts/check_build_deps.sh` (`build`, `gui`, `models`, `companion`, `android`) resolves in the repositories of the digest-pinned `ubuntu:24.04`, `fedora:40`, `fedora:44` and `archlinux` images (`apt-cache show`, `dnf repoquery --available`, `pacman -Si`; the Arch image is upgraded by `pacman -Syu` first, never refreshed with `pacman -Sy` alone, which would be a partial upgrade, matrix SDP30); after installing the `companion` and `android` groups every `REQUIRED_TOOLS` command of that group (parsed from `scripts/setup.sh`) resolves with `command -v`; the Fedora JDK is an asserted known gap (ADR 2026-10-23 "One Command Without Manual Steps", part 1) | Starts after `lint`; runs on every pull request; required (part of `ci-success`); unprivileged containers, read-only workspace, depends on the live distribution repositories like `network-lock-polkit` (60 min ceiling) |
@@ -253,13 +253,49 @@ the runner ([RELEASING.md](RELEASING.md)). Enforced by
   container) and `test`, and the run ended after 14–16 minutes, bounded by the advisory system
   ONNX Runtime job; a push to `main` took 25–31 minutes, bounded by the Fedora deployment. The
   system ONNX Runtime job now runs on push to `main` and manual dispatch only, so a PR run ends
-  with `CI Success`. A cache for the Docker release builds, nextest in `test` and a BuildKit
-  cache for the distribution images are deferred (the Actions cache is already at its 10 GB
-  budget); the analysis is in `AI/architect_spec_ci_wall_time.md`.
+  with `CI Success`. `package-deploy` caches its image layers and its release target (below);
+  nextest in `test` is deferred. The analysis is in `AI/architect_spec_ci_wall_time.md`.
+- **Ubuntu release target cache (GitHub #789 C3, matrix CIW3)**: `package-deploy` builds the
+  release workspace in the container into the named volume `soos-distro-target-ubuntu`.
+  `tests/docker/docker_target_cache.sh seed` restores the registry-dependency outputs of that
+  build into the volume before `run_distro_validation.sh ubuntu`, and on `main` only
+  `docker_target_cache.sh pack` and `actions/cache/save` refresh the entry after
+  `test_packages.sh` (`if: github.ref == 'refs/heads/main' &&
+  steps.docker-target-cache.outputs.cache-hit != 'true'`). The entry holds `release/deps`,
+  `release/.fingerprint` and `release/build` minus every `*soos*` member, zstd-compressed, so
+  no workspace crate, final binary or package is ever cached: workspace crates rebuild on every
+  run because the archive excludes every `*soos*` output (GitHub #244). The key is
+  `docker-target-ubuntu-<hash of rust-toolchain.toml and tests/docker/Dockerfile.ubuntu>-<registry
+  digest>`, where the digest (`docker_target_cache.sh key .`) covers only the packages of
+  `Cargo.lock` that have a `source` and the `[profile.*]` sections of `Cargo.toml`: a new or
+  bumped workspace crate keeps the key, so every `main` run reuses one entry and saves nothing,
+  and a new entry appears only with a registry, profile, toolchain or image change. Pull
+  requests fall back to the newest entry of the same toolchain and image
+  (`docker-target-ubuntu-<hash>-`); `main` does not (empty
+  `restore-keys`), so it never saves outputs of old dependency versions. The volume is seeded
+  with `sudo tar` on its host mountpoint, without mounting `/workspace`; an archive that lists
+  a member outside the three directories, a `..` component, or any entry other than a regular
+  file or a directory (a symlink or hardlink) is refused. A miss builds cold,
+  and a corrupt or foreign archive emits a `::warning::`, recreates the volume empty and builds
+  cold: a cache problem never fails or skips the check.
+- **Cache budget**: the repository's Actions cache was at 10.68 GB of its 10 GB budget before
+  these caches (2026-12-12). The release target entry is expected at ~0.5–1.2 GB and the
+  `distro-ubuntu` layer blobs at ~0.4–0.6 GB; the owner accepted the extra use. GitHub evicts
+  the least recently used entries first, which are the superseded per-`Cargo.lock`
+  rust-cache entries. Measure with
+  `gh api repos/soos-security/soos/actions/cache/usage` and
+  `gh cache list --key docker-target-ubuntu-`; if the PR hit rate of `v0-rust-test` or
+  `v0-rust-clippy` drops, the "Build test binaries" step of `test` slows down first.
 - **No debuginfo in CI** (`CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`): faster
   links and a smaller cache (a full test build fits in ~3 GB, so no disk cleanup is required).
-- **Docker layer cache**: the PAM sandbox image is built with Buildx and the GitHub Actions cache
-  backend, so an unchanged `Dockerfile` costs seconds instead of a full `apt-get` + `rustup` install.
+- **Docker layer cache**: the PAM sandbox image (`scope=pam-sandbox`) and the ubuntu
+  distribution image of `package-deploy` (`tests/docker/Dockerfile.ubuntu`,
+  `scope=distro-ubuntu`, GitHub #789 C5, matrix CIW5) are built with Buildx and the GitHub
+  Actions cache backend (`cache-to` on `main` only), so an unchanged Dockerfile costs seconds
+  instead of a full `apt-get` + `rustup` install. The runtime token stays inside
+  `docker/build-push-action`; the deploy step only sets `SOOS_DISTRO_IMAGE_PREBUILT=1`, which
+  makes `tests/distro/run_distro_validation.sh` skip its own `docker build` and fail if the
+  image is missing (unset keeps the build, any other value is an error).
 - **Empty Docker build context** (`.dockerignore`): the sandbox Dockerfiles never `COPY` sources,
   so `target/` is never uploaded to the Docker daemon. The only file sent is
   `scripts/install_rustup.sh` (verified rustup bootstrap, below).

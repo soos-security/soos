@@ -28,6 +28,9 @@
 # (soos-distro-target-<distro>), so artifacts never leak between distributions
 # and no root-owned files are written into the host's target/ directory.
 # Environment: SOOS_DOCKER overrides the docker binary (default: docker).
+# SOOS_DISTRO_IMAGE_PREBUILT=1 skips the `docker build` of soos-distro-val-<distro>
+# and requires that image to exist already (CI builds it with the BuildKit layer
+# cache, GitHub #789 C5); unset keeps the build, any other value is an error.
 # =============================================================================
 
 set -euo pipefail
@@ -89,6 +92,11 @@ Options:
 Without --dry-run and --skip-docker, every distribution runs in a disposable
 Docker container. If Docker is unavailable the runner fails instead of falling
 back to a live run on the host.
+
+Environment:
+  SOOS_DOCKER=<path>             Docker binary (default: docker)
+  SOOS_DISTRO_IMAGE_PREBUILT=1   Skip the image build; soos-distro-val-<distro>
+                                 must already exist (any other value is an error)
 EOF
 }
 
@@ -142,6 +150,15 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+# Opt-in pre-built image (GitHub #789 C5): exactly unset/empty or 1.
+case "${SOOS_DISTRO_IMAGE_PREBUILT:-}" in
+    ""|1) ;;
+    *)
+        error "SOOS_DISTRO_IMAGE_PREBUILT must be unset or 1, got '${SOOS_DISTRO_IMAGE_PREBUILT}'."
+        exit 1
+        ;;
+esac
 
 # Resolve auto-detected distro
 if [[ "${TARGET_DISTRO}" = "auto" ]]; then
@@ -241,8 +258,16 @@ run_docker_distro() {
         return 1
     fi
 
-    info "Building container test image '${tag}'..."
-    "${DOCKER_BIN}" build -f "${WORKSPACE_ROOT}/${dockerfile}" -t "${tag}" "${WORKSPACE_ROOT}"
+    if [[ "${SOOS_DISTRO_IMAGE_PREBUILT:-}" = 1 ]]; then
+        if ! "${DOCKER_BIN}" image inspect "${tag}" >/dev/null 2>&1; then
+            error "SOOS_DISTRO_IMAGE_PREBUILT=1 but the image '${tag}' does not exist."
+            exit 1
+        fi
+        info "Using the pre-built container test image '${tag}' (SOOS_DISTRO_IMAGE_PREBUILT=1)."
+    else
+        info "Building container test image '${tag}'..."
+        "${DOCKER_BIN}" build -f "${WORKSPACE_ROOT}/${dockerfile}" -t "${tag}" "${WORKSPACE_ROOT}"
+    fi
 
     local flags=()
     if [[ "${SKIP_BUILD}" = true ]]; then
