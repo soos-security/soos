@@ -368,14 +368,15 @@ const _: () = assert!(FUNNEL_REFUSAL_LINGER_MS < RESPONSE_WRITE_TIMEOUT_MS);
 // System Journal", architect spec `AI/architect_spec_remote_auth_alerts.md` §3.1).
 // ---------------------------------------------------------------------------------------
 
-/// Longest journal line read (bytes); longer → `LineRead::Overlong`, skipped unparsed.
-pub const MAX_JOURNAL_LINE_BYTES: usize = 24_576;
-/// Longest `MESSAGE` field accepted (bytes); longer → `EntryError::Shape`.
-pub const MAX_MESSAGE_BYTES: usize = 4096;
-/// Longest value of any other read journal field (bytes); longer → `EntryError::Shape`.
-pub const MAX_FIELD_BYTES: usize = 4096;
-/// Longest journal cursor kept (bytes); longer → not kept.
-pub const MAX_CURSOR_LEN: usize = 256;
+// The journal parser and alert history bounds, and the push age bound of the history's live
+// floor: defined once in `soos-password-alerts` (GitHub #671 PR 9), re-exported here.
+pub use soos_password_alerts::{
+    ACKNOWLEDGED_ALERTS_RETENTION_S, ALERTS_EPOCH_HEX_LEN, ALERT_COALESCE_WINDOW_US,
+    ANCHOR_WINDOW_US, HISTORY_REBUILD_WINDOW_S, JOURNAL_READ_CHUNK_BYTES, MAX_ACKNOWLEDGED_ALERTS,
+    MAX_ALERTS_ACK_FILE_BYTES, MAX_ALERT_HISTORY, MAX_CURSOR_LEN, MAX_FIELD_BYTES,
+    MAX_JOURNAL_LINE_BYTES, MAX_MESSAGE_BYTES, MAX_PENDING_CHECKS, MAX_RECENT_FAILURES,
+    PAIR_WINDOW_US, PUSH_MAX_ATTEMPT_AGE_MS,
+};
 /// Bound of the journal access probe (ms); exceeded → `JournalError::ProbeTimeout`.
 pub const JOURNAL_PROBE_TIMEOUT_MS: u64 = 2000;
 /// First restart backoff of the journal follower (ms).
@@ -388,34 +389,10 @@ pub const JOURNAL_STABLE_RUN_MS: u64 = 60_000;
 pub const JOURNAL_LINES_PER_BATCH: usize = 256;
 /// Back-pressure pause after `JOURNAL_LINES_PER_BATCH` lines (ms).
 pub const JOURNAL_BATCH_PAUSE_MS: u64 = 50;
-/// History rebuilt from the journal at every start (s before now).
-pub const HISTORY_REBUILD_WINDOW_S: u64 = 86_400;
-/// A password check and a `pam_unix` failure of the same side and account within this
-/// window are one attempt (µs).
-pub const PAIR_WINDOW_US: u64 = 2_000_000;
-/// A helper-only check inherits the class of an anchor at most this old (µs).
-pub const ANCHOR_WINDOW_US: u64 = 3_600_000_000;
-/// Pending (unpaired) password checks kept; one more resolves the oldest at once.
-pub const MAX_PENDING_CHECKS: usize = 16;
-/// Recent `pam_unix` failures kept for pairing; the oldest is evicted.
-pub const MAX_RECENT_FAILURES: usize = 16;
-/// Alert records kept in memory; the oldest is evicted.
-pub const MAX_ALERT_HISTORY: usize = 32;
-/// Acknowledged alert records kept visible in the `acknowledged` list; the oldest is evicted
-/// (GitHub #563, owner decision 2026-12-10).
-pub const MAX_ACKNOWLEDGED_ALERTS: usize = 32;
-/// An acknowledged record stays listed this long after its newest attempt (s); equal to
-/// `HISTORY_REBUILD_WINDOW_S`, so a restart rebuilds the same window (GitHub #563).
-pub const ACKNOWLEDGED_ALERTS_RETENTION_S: u64 = HISTORY_REBUILD_WINDOW_S;
-/// Attempts of the same class, account, kind and acknowledgement state within this window
-/// join one record (µs).
-pub const ALERT_COALESCE_WINDOW_US: u64 = 60_000_000;
 /// At most one `alerts` SSE event per stream per this interval (ms).
 pub const ALERT_EVENT_MIN_INTERVAL_MS: u64 = 1000;
 /// Minimum interval between two acknowledgement requests that reach the rate gate (ms).
 pub const MIN_ALERT_ACK_INTERVAL_MS: u64 = 1000;
-/// Largest acknowledgement file accepted (bytes); larger → treated as invalid (marker 0).
-pub const MAX_ALERTS_ACK_FILE_BYTES: usize = 256;
 /// Acknowledgement file name (sibling of the credential store).
 pub const ALERTS_ACK_FILE_NAME: &str = "remote-alerts.json";
 /// Most `lock_screen_programs` entries.
@@ -434,12 +411,8 @@ pub const ACTION_ALERTS_ACK: &str = "alerts-ack";
 pub const ALERTS_EPOCH_HEADER: &str = "x-soos-alerts-epoch";
 /// Header naming the highest attempt seq of the acknowledged view (lowercased name).
 pub const ALERTS_THROUGH_HEADER: &str = "x-soos-alerts-through";
-/// Rendering of the epoch: exactly this many lowercase hex characters.
-pub const ALERTS_EPOCH_HEX_LEN: usize = 16;
 /// Most ASCII digits of the `through` header value.
 pub const MAX_ALERTS_THROUGH_DIGITS: usize = 20;
-/// Bytes of one read of the bounded journal line reader.
-pub const JOURNAL_READ_CHUNK_BYTES: usize = 4096;
 /// Idle tick of the follower: pending-check expiry with the wall clock and catch-up (ms).
 pub const JOURNAL_IDLE_TICK_MS: u64 = 2000;
 /// A follower whose newest read entry is more than this far behind the wall clock is
@@ -486,8 +459,9 @@ pub const PUSH_COALESCE_MS: u64 = 3000;
 pub const PUSH_MIN_INTERVAL_MS: u64 = 30_000;
 /// Alert notifications per rolling hour.
 pub const PUSH_MAX_PER_HOUR: u32 = 20;
-/// A live attempt older than this when recorded is not pushed.
-pub const PUSH_MAX_ATTEMPT_AGE_MS: u64 = 300_000;
+// `PUSH_MAX_ATTEMPT_AGE_MS` (a live attempt older than this when recorded is not pushed) sets
+// the live floor of the alert history: defined once in `soos-password-alerts` (GitHub #671
+// PR 9) and re-exported with the failed-password alert bounds above.
 /// Delays of the retries of one subscription for one message.
 pub const PUSH_RETRY_DELAYS_MS: [u64; 2] = [5_000, 30_000];
 /// Interval at which a summary that exhausted its retries (the per-endpoint carry) is

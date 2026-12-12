@@ -156,7 +156,7 @@ struct Extracted {
 }
 
 /// Every crate extracted so far, in the order of spec section 6.
-const EXTRACTED: [Extracted; 7] = [
+const EXTRACTED: [Extracted; 8] = [
     Extracted {
         dir: "crates/web-crypto",
         package: "soos-web-crypto",
@@ -197,6 +197,14 @@ const EXTRACTED: [Extracted; 7] = [
         package: "soos-companion-state",
         doc: "Docs/COMPANION_STATE_CRATE.md",
         soos_deps: &[],
+        family: &REMOTE_FAMILY_SRC_DIRS,
+    },
+    // PR 9.
+    Extracted {
+        dir: "crates/password-alerts",
+        package: "soos-password-alerts",
+        doc: "Docs/PASSWORD_ALERTS_CRATE.md",
+        soos_deps: &["soos-companion-state", "soos-web-crypto"],
         family: &REMOTE_FAMILY_SRC_DIRS,
     },
     Extracted {
@@ -242,7 +250,7 @@ const ADMISSION_MODULES: [&str; 8] = [
 
 /// The `soos-*` crates `soos-remote` may depend on in `[dependencies]`: the pre-split set plus
 /// every crate extracted from it (spec section 4 graph).
-const REMOTE_SOOS_DEPS: [&str; 9] = [
+const REMOTE_SOOS_DEPS: [&str; 10] = [
     "soos-protocol",
     "soos-push-protocol",
     "soos-ring",
@@ -252,6 +260,7 @@ const REMOTE_SOOS_DEPS: [&str; 9] = [
     "soos-companion-http",
     "soos-power-supply",
     "soos-companion-state",
+    "soos-password-alerts",
 ];
 
 /// The moved constants of PR 1, each defined once in `crates/web-crypto/src/lib.rs`.
@@ -309,6 +318,29 @@ const POWER_SUPPLY_CONSTANTS: [&str; 8] = [
     "MAX_SYSFS_MICRO_DIGITS",
     "BATTERY_READ_TIMEOUT_MS",
     "BATTERY_SAMPLE_INTERVAL_MS",
+];
+
+/// The moved constants of PR 9, each defined once in `crates/password-alerts/src/lib.rs`: the
+/// journal parsing bounds and the correlation and alert history bounds the moved code reads
+/// (ADR 2026-12-12 "Extraction of `soos-password-alerts` From `soos-remote`").
+const PASSWORD_ALERTS_CONSTANTS: [&str; 17] = [
+    "MAX_JOURNAL_LINE_BYTES",
+    "MAX_MESSAGE_BYTES",
+    "MAX_FIELD_BYTES",
+    "MAX_CURSOR_LEN",
+    "JOURNAL_READ_CHUNK_BYTES",
+    "HISTORY_REBUILD_WINDOW_S",
+    "PAIR_WINDOW_US",
+    "ANCHOR_WINDOW_US",
+    "MAX_PENDING_CHECKS",
+    "MAX_RECENT_FAILURES",
+    "MAX_ALERT_HISTORY",
+    "MAX_ACKNOWLEDGED_ALERTS",
+    "ACKNOWLEDGED_ALERTS_RETENTION_S",
+    "ALERT_COALESCE_WINDOW_US",
+    "MAX_ALERTS_ACK_FILE_BYTES",
+    "ALERTS_EPOCH_HEX_LEN",
+    "PUSH_MAX_ATTEMPT_AGE_MS",
 ];
 
 /// Dependency keys of a manifest table (`name = …`, `name.workspace = true`).
@@ -605,6 +637,8 @@ fn test_spl4_family_scans_cover_extracted_crates() {
         "crates/companion-http/src/http.rs",
         "crates/power-supply/src/battery.rs",
         "crates/companion-state/src/state_file.rs",
+        "crates/password-alerts/src/journal.rs",
+        "crates/password-alerts/src/alerts.rs",
     ] {
         assert!(
             family.iter().any(|(rel, _)| rel == moved),
@@ -716,6 +750,10 @@ fn test_spl4_family_scans_cover_extracted_crates() {
         "crates/companion-state/src/planted.rs",
         "pub fn planted() { let _ = rand::thread_rng(); }\n",
     );
+    write(
+        "crates/password-alerts/src/planted.rs",
+        "pub fn planted() { let _ = rand::thread_rng(); }\n",
+    );
     let files = family_rust_files_under(&fixture, &REMOTE_FAMILY_SRC_DIRS);
     let _ = std::fs::remove_dir_all(&fixture);
     let caught: Vec<&str> = files
@@ -727,6 +765,7 @@ fn test_spl4_family_scans_cover_extracted_crates() {
         caught,
         vec![
             "crates/companion-state/src/planted.rs",
+            "crates/password-alerts/src/planted.rs",
             "crates/power-supply/src/planted.rs",
             "crates/preview-jpeg/src/planted.rs",
             "crates/web-crypto/src/planted.rs"
@@ -836,6 +875,11 @@ fn test_spl7_moved_constants_are_single_sourced() {
             "crates/power-supply",
             "soos_power_supply",
             &POWER_SUPPLY_CONSTANTS[..],
+        ),
+        (
+            "crates/password-alerts",
+            "soos_password_alerts",
+            &PASSWORD_ALERTS_CONSTANTS[..],
         ),
     ] {
         let lib_rel = format!("{dir}/src/lib.rs");
@@ -1334,16 +1378,19 @@ fn test_spl13_companion_state_api_is_closed() {
         );
     }
 
-    // Only the companion depends on it (spec section 4 graph; `soos-password-alerts` joins
-    // with PR 9).
+    // Only the companion and `soos-password-alerts` (PR 9) depend on it (spec section 4 graph).
     for (rel, manifest) in member_manifests() {
-        if rel == "crates/remote/Cargo.toml" || rel == "crates/companion-state/Cargo.toml" {
+        if rel == "crates/remote/Cargo.toml"
+            || rel == "crates/companion-state/Cargo.toml"
+            || rel == "crates/password-alerts/Cargo.toml"
+        {
             continue;
         }
         for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
             assert!(
                 !dependency_keys(&manifest, table).contains(&"soos-companion-state".to_string()),
-                "{rel} [{table}] must not depend on soos-companion-state (only soos-remote does)"
+                "{rel} [{table}] must not depend on soos-companion-state (only soos-remote and \
+                 soos-password-alerts do)"
             );
         }
     }
@@ -1479,6 +1526,273 @@ fn test_spl14_power_supply_owns_the_power_supply_reader() {
                 table == "[dev-dependencies]"
                     || (rel == "crates/power-supply/Cargo.toml" && table == "[features]"),
                 "{rel}: `fake-sysfs` may only be enabled from [dev-dependencies], found in {table}: {trimmed}"
+            );
+        }
+    }
+}
+
+/// The closed top-level API of `soos-password-alerts` (GitHub #671 PR 9, SPL14): per module, the
+/// items that lived in `crates/remote/src/journal.rs` and `alerts.rs` and moved, plus
+/// `probe_line_is_root`, the probe-line check the companion's `journalctl` adapter calls.
+const PASSWORD_ALERTS_JOURNAL_API: [&str; 30] = [
+    "AccountClass",
+    "BoundedLineReader",
+    "BoxFuture",
+    "EXE_DELETED_SUFFIX",
+    "EntryError",
+    "FOREIGN_UID_AUTH_PROGRAMS",
+    "FollowStart",
+    "HelperSide",
+    "JournalCursor",
+    "JournalEntry",
+    "JournalError",
+    "JournalLines",
+    "JournalSource",
+    "LOCK_SCREEN_SERVICES",
+    "LOGIN_SERVICES",
+    "LineRead",
+    "OwnerLogin",
+    "SETUID_AUTH_PROGRAMS",
+    "SUDO_SERVICES",
+    "Signal",
+    "SourceClass",
+    "TrustContext",
+    "UNIX_CHKPWD_PATHS",
+    "classify_entry",
+    "exe_for_comparison",
+    "follow_args",
+    "parse_entry",
+    "probe_args",
+    "probe_line_is_root",
+    "scoped_follow_args",
+];
+
+/// See [`PASSWORD_ALERTS_JOURNAL_API`]: the moved items of `alerts.rs`.
+const PASSWORD_ALERTS_HISTORY_API: [&str; 16] = [
+    "AckFileError",
+    "AlertBook",
+    "AlertRecord",
+    "AlertSettings",
+    "AlertsEpoch",
+    "AlertsState",
+    "AlertsView",
+    "Attempt",
+    "AttemptKind",
+    "BookError",
+    "Correlator",
+    "LockScreenCoverage",
+    "Recorded",
+    "UnavailableReason",
+    "read_ack_file",
+    "write_ack_file",
+];
+
+/// The names made `pub` by the top-level items of a source file (lines starting with `pub `
+/// at column 0: items and re-exports, not fields or methods).
+fn top_level_public_names(code: &str) -> Vec<String> {
+    // A multi-line `pub use … {` re-export continues on indented lines up to `};`.
+    let mut text = String::new();
+    let mut in_use = false;
+    for line in code.lines() {
+        if in_use || line.starts_with("pub use ") {
+            in_use = !line.contains(';');
+            text.push_str(line);
+            text.push('\n');
+        } else if line.starts_with("pub ") {
+            // Only the item header matters: cut at the first `(`, `<`, `{`, `:` or `=`.
+            let head: String = line
+                .chars()
+                .take_while(|c| !matches!(c, '(' | '<' | '{' | ':' | '=' | ';'))
+                .collect();
+            text.push_str(head.trim_end());
+            text.push_str(" {}\n");
+        }
+    }
+    public_names(&text)
+}
+
+#[test]
+fn test_spl14_top_level_public_names_parser() {
+    let names = top_level_public_names(
+        "pub use a::B;\npub use c::{\n    d, E,\n};\npub struct F(u8);\npub struct G<R: Read> {\n    \
+         pub field: u8,\n}\nimpl G {\n    pub fn method(&self) {}\n}\npub const H: usize = 1;\n\
+         pub(crate) fn hidden() {}\npub trait I: Send {}\npub fn j() -> u8 {\n    0\n}\n",
+    );
+    assert_eq!(names, vec!["B", "d", "E", "F", "G", "H", "I", "j"]);
+}
+
+#[test]
+fn test_spl14_password_alerts_owns_the_journal_parser_and_alert_history() {
+    // PR 9: the parser and the alert history moved; the companion keeps the `journalctl`
+    // adapter and the alerts runtime in modules of the same names, which re-export every moved
+    // public item at its former path (spec rule 2).
+    for (module, api) in [
+        ("journal", &PASSWORD_ALERTS_JOURNAL_API[..]),
+        ("alerts", &PASSWORD_ALERTS_HISTORY_API[..]),
+    ] {
+        let moved = format!("crates/password-alerts/src/{module}.rs");
+        assert!(exists(&moved), "{moved} must exist");
+        let code = strip_comments(production_part(&read(&moved)));
+        let mut exported = top_level_public_names(&code);
+        exported.sort();
+        let mut expected: Vec<String> = api.iter().map(|s| s.to_string()).collect();
+        expected.sort();
+        assert_eq!(
+            exported, expected,
+            "{moved} exports exactly its allow-listed top-level items (SPL14)"
+        );
+        let facade_rel = format!("crates/remote/src/{module}.rs");
+        let facade = strip_comments(&read(&facade_rel));
+        let opener = format!("pub use soos_password_alerts::{module}::{{");
+        let at = facade
+            .find(&opener)
+            .unwrap_or_else(|| panic!("{facade_rel} re-exports soos_password_alerts::{module}"));
+        let end = at + facade[at..].find("};").expect("closed re-export");
+        let reexported: Vec<&str> = facade[at + opener.len()..end]
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|token| !token.is_empty())
+            .collect();
+        for name in api {
+            // `probe_line_is_root` is new API used privately by the adapter; `BoxFuture` keeps
+            // its own re-export from `soos-companion-state` (SPL13).
+            if *name == "probe_line_is_root" || *name == "BoxFuture" {
+                continue;
+            }
+            assert!(
+                reexported.contains(name),
+                "{facade_rel} keeps the former public path of {name} (spec rule 2)"
+            );
+        }
+    }
+    let lib = strip_comments(&read("crates/password-alerts/src/lib.rs"));
+    let mut modules: Vec<&str> = lib
+        .lines()
+        .filter_map(|line| line.strip_prefix("pub mod "))
+        .collect();
+    modules.sort_unstable();
+    assert_eq!(
+        modules,
+        vec!["alerts;", "journal;"],
+        "soos-password-alerts exposes exactly its two modules"
+    );
+
+    // Single source: no other file of the family defines a moved item again.
+    for (rel, content) in remote_family_rust_files() {
+        if rel.starts_with("crates/password-alerts/") {
+            continue;
+        }
+        let code = strip_comments(&content);
+        for definition in [
+            "fn parse_entry(",
+            "fn classify_entry(",
+            "fn exe_for_comparison(",
+            "fn probe_args(",
+            "fn follow_args(",
+            "fn scoped_follow_args(",
+            "fn probe_line_is_root(",
+            "fn read_fields(",
+            "struct JournalEntry",
+            "struct JournalCursor",
+            "struct OwnerLogin",
+            "struct TrustContext",
+            "struct BoundedLineReader",
+            "trait JournalSource",
+            "trait JournalLines",
+            "enum LineRead",
+            "enum JournalError",
+            "struct Correlator",
+            "struct AlertBook",
+            "struct AlertsEpoch",
+            "struct AlertRecord",
+            "struct AlertsView",
+            "struct AlertSettings",
+            "fn read_ack_file(",
+            "fn write_ack_file(",
+        ] {
+            assert!(
+                !code.contains(definition),
+                "{rel} must not define `{definition}` again (single source: soos-password-alerts)"
+            );
+        }
+    }
+
+    // The crate never logs, spawns, opens a socket or talks to the bus; tokio is used for the
+    // line reader's `AsyncRead` only; the web cryptography crate for its CSPRNG seam only.
+    for (rel, content) in crate::remote_companion_contract::rust_files("crates/password-alerts/src")
+    {
+        let code = strip_comments(production_part(&content));
+        for forbidden in [
+            "tracing",
+            "tokio::process",
+            "std::process",
+            "Command::new(",
+            "zbus",
+            "soos_remote",
+            "UnixStream",
+            "UnixListener",
+            "tokio::spawn",
+            "tokio::net",
+            "webauthn",
+            "webpush",
+        ] {
+            assert!(
+                !code.contains(forbidden),
+                "{rel} must not use {forbidden} (no logging, spawn, socket, bus or Web crypto)"
+            );
+        }
+        for line in code.lines().filter(|l| l.contains("soos_web_crypto")) {
+            assert!(
+                line.trim() == "use soos_web_crypto::{system_random, RandomError, RandomSource};",
+                "{rel}: soos-web-crypto is used for its CSPRNG seam only: {line}"
+            );
+        }
+        for line in code.lines().filter(|l| l.contains("tokio::")) {
+            assert!(
+                line.contains("tokio::io::"),
+                "{rel}: tokio is used for the line reader's AsyncRead only: {line}"
+            );
+        }
+    }
+
+    // Its dependencies are the ones of the spec section 4 table (plus the serde, zeroize and
+    // thiserror the moved code already used), without a feature, dev or build table.
+    let manifest = read("crates/password-alerts/Cargo.toml");
+    let mut deps = dependency_keys(&manifest, "dependencies");
+    deps.sort();
+    assert_eq!(
+        deps,
+        vec![
+            "nix",
+            "serde",
+            "serde_json",
+            "soos-companion-state",
+            "soos-web-crypto",
+            "thiserror",
+            "tokio",
+            "zeroize",
+        ],
+        "soos-password-alerts [dependencies]"
+    );
+    assert!(
+        toml_table(&manifest, "dependencies").contains(&"tokio = { workspace = true }"),
+        "soos-password-alerts takes tokio from the workspace without extra features"
+    );
+    for table in ["features", "dev-dependencies", "build-dependencies"] {
+        assert!(
+            toml_table(&manifest, table).is_empty(),
+            "soos-password-alerts has no [{table}]"
+        );
+    }
+
+    // Only the companion depends on it (spec section 4 graph).
+    for (rel, manifest) in member_manifests() {
+        if rel == "crates/remote/Cargo.toml" || rel == "crates/password-alerts/Cargo.toml" {
+            continue;
+        }
+        for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            assert!(
+                !dependency_keys(&manifest, table).contains(&"soos-password-alerts".to_string()),
+                "{rel} [{table}] must not depend on soos-password-alerts (only soos-remote does)"
             );
         }
     }

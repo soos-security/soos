@@ -531,6 +531,11 @@ fn test_rbs_s6_no_new_dependency() {
         // state-file primitives moved to `soos-companion-state`; `nix` and `thiserror` stay
         // (still used by the companion), no external dependency left or joined.
         "soos-companion-state",
+        // GitHub #671 PR 9 (Planned Contract Migration, spec rule 6): the journal parser, the
+        // correlator, the alert history and the acknowledgement file moved to
+        // `soos-password-alerts`; every external dependency stays (still used by the
+        // companion), none left or joined.
+        "soos-password-alerts",
         "soos-push-protocol",
         "soos-protocol",
         // GitHub #671 PR 2 (Planned Contract Migration, spec rule 6): `jpeg-encoder` left with

@@ -15,7 +15,7 @@ Its domain is "files of the companion owned by the user, written atomically unde
 its public API is the closed allow-list below, pinned by SPL13
 (`soos-invariants::crate_split_contract::test_spl13_companion_state_api_is_closed`). It is a leaf business crate:
 `#![forbid(unsafe_code)]`, no logging, no Tokio, no `zbus`, no process spawn, and it never creates a directory. It has
-no soos dependency. Only `soos-remote` depends on it (SPL2, SPL13).
+no soos dependency. Only `soos-remote` and, since PR 9, `soos-password-alerts` depend on it (SPL2, SPL13).
 
 ## 2. Public API (closed allow-list, SPL13)
 
