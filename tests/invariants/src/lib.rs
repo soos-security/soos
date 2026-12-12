@@ -673,6 +673,8 @@ mod tests {
             "power-supply",
             // GitHub #671 PR 5: the admission logic extracted from soos-daemon (24 -> 25).
             "admission",
+            // GitHub #671 PR 8: the owner-checked state files of soos-remote (25 -> 26).
+            "companion-state",
         ];
 
         for crate_name in business_crates {

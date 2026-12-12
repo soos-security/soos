@@ -28,8 +28,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::RandomSource;
-use crate::credentials::{check_parent_dir, read_owned_file, write_atomic};
 use crate::{MAX_PASSKEYS, MAX_PASSKEY_BASELINE_BYTES};
+use soos_companion_state::{check_parent_dir, read_owned_file, write_atomic};
 
 /// The only baseline format version.
 const BASELINE_VERSION: u32 = 1;

@@ -19,8 +19,6 @@
 
 use std::borrow::Cow;
 use std::fmt;
-use std::future::Future;
-use std::pin::Pin;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -877,8 +875,9 @@ fn classify_foreign(entry: &JournalEntry, ctx: &TrustContext) -> Option<Signal> 
     matches!(account, AccountClass::Owner | AccountClass::Root).then_some(signal)
 }
 
-/// A boxed, sendable future (object-safe source seam).
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+/// A boxed, sendable future (object-safe source seam). Defined in `soos-companion-state`
+/// (GitHub #671 PR 8) and re-exported at its former path.
+pub use soos_companion_state::BoxFuture;
 
 /// Journal reader failure (fixed text).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

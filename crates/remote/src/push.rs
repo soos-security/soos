@@ -29,6 +29,9 @@ use std::time::Duration;
 
 use base64ct::{Base64UrlUnpadded, Encoding};
 use serde::{Deserialize, Deserializer, Serialize};
+use soos_companion_state::{
+    check_parent_dir, read_owned_file_with_capacity, try_lock_file, write_atomic, StoreLock,
+};
 use soos_push_protocol::{
     decode_reply, encode_request, frame_len, system_push_socket_path, DeliveryReply,
     DeliveryRequest, EndpointError, Outcome, PushEndpoint, PushHost, MAX_PUSH_REPLY_BYTES,
@@ -44,10 +47,7 @@ use crate::alerts::{Attempt, AttemptKind, LiveAttemptSink};
 use crate::audit;
 use crate::auth::RandomSource;
 use crate::config::PushPreviews;
-use crate::credentials::{
-    check_parent_dir, read_owned_file_with_capacity, try_lock_file, write_atomic, StoreError,
-    StoreLock, STORE_LOCK_RETRY_MS,
-};
+use crate::credentials::{StoreError, STORE_LOCK_RETRY_MS};
 use crate::journal::{AccountClass, BoxFuture, SourceClass};
 use crate::offline::{duration_label, OfflineNotice, OfflineNoticeSink, OfflineReason};
 use crate::server::UnixClock;
@@ -257,8 +257,8 @@ fn serialize_store(file: &PushStoreFile) -> Result<Zeroizing<Vec<u8>>, PushStore
     Ok(bytes)
 }
 
-fn from_store_error(err: StoreError) -> PushStoreError {
-    match err {
+fn from_store_error(err: impl Into<StoreError>) -> PushStoreError {
+    match err.into() {
         StoreError::Insecure | StoreError::TooLarge => PushStoreError::Refused,
         StoreError::Malformed => PushStoreError::Malformed,
         StoreError::Busy => PushStoreError::Locked,

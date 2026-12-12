@@ -12,10 +12,10 @@ use std::fmt;
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
+use soos_companion_state::{read_owned_file, write_atomic, StateFileError};
 use zeroize::Zeroizing;
 
 use crate::auth::{RandomError, RandomSource};
-use crate::credentials::{read_owned_file, write_atomic, StoreError};
 use crate::{
     ENROLL_CODE_ALPHABET, ENROLL_CODE_FILE_NAME, ENROLL_CODE_LEN, ENROLL_CODE_TTL_S,
     MAX_ENROLL_CODE_FILE_BYTES,
@@ -239,8 +239,8 @@ pub fn read_code_file(socket_dir: &Path, uid: u32) -> Result<Option<CodeFile>, E
     match read_owned_file(&path, uid, MAX_ENROLL_CODE_FILE_BYTES) {
         Ok(None) => Ok(None),
         Ok(Some((bytes, _))) => parse_code_file(&bytes).map(Some),
-        Err(StoreError::Insecure) => Err(EnrollError::Insecure),
-        Err(StoreError::TooLarge | StoreError::Malformed) => Err(EnrollError::Malformed),
+        Err(StateFileError::Insecure) => Err(EnrollError::Insecure),
+        Err(StateFileError::TooLarge) => Err(EnrollError::Malformed),
         Err(_) => Err(EnrollError::Io),
     }
 }

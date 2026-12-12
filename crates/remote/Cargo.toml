@@ -41,6 +41,8 @@ subtle = { workspace = true }
 soos-web-crypto = { workspace = true }
 # The battery level's power-supply reader lives in soos-power-supply (GitHub #671).
 soos-power-supply = { workspace = true }
+# Owner-checked state files and the clock and future aliases (GitHub #671 PR 8).
+soos-companion-state = { workspace = true }
 # Web Push (ADR 2026-10-06, spec §4): push store, scheduler and sender framing.
 soos-push-protocol = { workspace = true }
 # Live camera view (ADR 2026-10-07, LC-1/LC-2): the daemon preview wire protocol, and the

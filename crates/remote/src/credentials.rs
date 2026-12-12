@@ -10,19 +10,20 @@
 //! owner, mode and size on the same descriptor before a bounded read. Writes are
 //! read-modify-write under an exclusive `flock` on `<path>.lock`, through a `0600` temp file
 //! created exclusively in the same directory, `fsync`, `rename` and a directory `fsync`; the
-//! parent directory is never created. Nothing here logs.
+//! parent directory is never created. Nothing here logs. The owner-checked file primitives
+//! live in `soos-companion-state` (GitHub #671 PR 8); [`FileStamp`] and [`StoreLock`] are
+//! re-exported here at their former paths.
+
+use soos_companion_state::StateFileError;
+pub use soos_companion_state::{FileStamp, StoreLock};
 
 use std::fmt;
-use std::fs::{File, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
-use nix::errno::Errno;
-use nix::fcntl::{Flock, FlockArg, OFlag};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use soos_companion_state::{check_parent_dir, read_owned_file, try_lock_file, write_atomic};
 
 use crate::auth::RandomSource;
 use crate::passkey_watch::PasskeyWatch;
@@ -345,186 +346,6 @@ pub fn encode_store(file: &PasskeyFile) -> Vec<u8> {
     serde_json::to_vec(&json).unwrap_or_default()
 }
 
-/// `(dev, ino, len, mtime_sec, mtime_nsec)` of the last read; a different stamp ⇒ reload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FileStamp {
-    dev: u64,
-    ino: u64,
-    len: u64,
-    mtime: i64,
-    mtime_nsec: i64,
-}
-
-impl FileStamp {
-    fn of(metadata: &std::fs::Metadata) -> Self {
-        Self {
-            dev: metadata.dev(),
-            ino: metadata.ino(),
-            len: metadata.len(),
-            mtime: metadata.mtime(),
-            mtime_nsec: metadata.mtime_nsec(),
-        }
-    }
-}
-
-/// Opens `path` for a bounded read under the store's file rules and returns the bytes and
-/// the stamp; `Ok(None)` when the file does not exist. Shared with the enrollment code file.
-pub(crate) fn read_owned_file(
-    path: &Path,
-    uid: u32,
-    bound: usize,
-) -> Result<Option<(Vec<u8>, FileStamp)>, StoreError> {
-    read_owned_file_with_capacity(path, uid, bound, bound.min(4096))
-}
-
-/// [`read_owned_file`] into a buffer of `capacity` bytes up front: a store holding a secret
-/// passes `bound + 1`, so the bounded read never reallocates (no unwiped copy is left).
-pub(crate) fn read_owned_file_with_capacity(
-    path: &Path,
-    uid: u32,
-    bound: usize,
-    capacity: usize,
-) -> Result<Option<(Vec<u8>, FileStamp)>, StoreError> {
-    let file = match OpenOptions::new()
-        .read(true)
-        .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC).bits())
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => {
-            return Err(match e.raw_os_error().map(Errno::from_raw) {
-                Some(Errno::ELOOP) => StoreError::Insecure,
-                _ => StoreError::Io,
-            })
-        }
-    };
-    let metadata = file.metadata().map_err(|_| StoreError::Io)?;
-    if !metadata.is_file() {
-        return Err(StoreError::Insecure);
-    }
-    if metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
-        return Err(StoreError::Insecure);
-    }
-    let limit = u64::try_from(bound).unwrap_or(u64::MAX);
-    if metadata.len() > limit {
-        return Err(StoreError::TooLarge);
-    }
-    let mut bytes = Vec::with_capacity(capacity);
-    file.take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|_| StoreError::Io)?;
-    if bytes.len() > bound {
-        return Err(StoreError::TooLarge);
-    }
-    Ok(Some((bytes, FileStamp::of(&metadata))))
-}
-
-/// The parent directory must exist, be owned by `uid` and not be group- or world-writable.
-pub(crate) fn check_parent_dir(path: &Path, uid: u32) -> Result<PathBuf, StoreError> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or(StoreError::Io)?;
-    let metadata = std::fs::metadata(parent).map_err(|_| StoreError::Io)?;
-    if !metadata.is_dir() {
-        return Err(StoreError::Io);
-    }
-    if metadata.uid() != uid || metadata.mode() & 0o022 != 0 {
-        return Err(StoreError::Insecure);
-    }
-    Ok(parent.to_path_buf())
-}
-
-/// Writes `bytes` to `path` atomically: a temp file `<name>.tmp-<8 hex>` created exclusively
-/// with mode `0600` (never `chmod` afterwards) and `O_NOFOLLOW` in the same directory,
-/// `write_all`, `sync_all`, `rename` over `path`, then a best-effort directory `fsync`. On
-/// any failure the temp file is removed and `path` is untouched.
-pub(crate) fn write_atomic(
-    path: &Path,
-    dir: &Path,
-    bytes: &[u8],
-    random: &RandomSource,
-) -> Result<(), StoreError> {
-    let mut suffix = [0u8; 4];
-    random(&mut suffix).map_err(|_| StoreError::Io)?;
-    let hex: String = suffix.iter().map(|b| format!("{b:02x}")).collect();
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or(StoreError::Io)?;
-    let temp = dir.join(format!("{name}.tmp-{hex}"));
-    let written = (|| -> Result<(), StoreError> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC).bits())
-            .open(&temp)
-            .map_err(|_| StoreError::Io)?;
-        file.write_all(bytes).map_err(|_| StoreError::Io)?;
-        file.sync_all().map_err(|_| StoreError::Io)?;
-        std::fs::rename(&temp, path).map_err(|_| StoreError::Io)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temp);
-        return written;
-    }
-    // The new bytes are in place; a failing directory fsync cannot undo the rename.
-    if let Ok(directory) = OpenOptions::new()
-        .read(true)
-        .custom_flags((OFlag::O_DIRECTORY | OFlag::O_CLOEXEC).bits())
-        .open(dir)
-    {
-        let _ = directory.sync_all();
-    }
-    Ok(())
-}
-
-/// Checks the parent directory of `path`, then one non-blocking attempt at the exclusive
-/// lock on `<path>.lock`: `Ok(None)` when another holder has it. The lock file is opened
-/// `O_CREAT | O_NOFOLLOW | O_CLOEXEC` with mode `0600`; a symlink is refused. Shared by the
-/// passkey store and the Web Push store.
-///
-/// # Errors
-///
-/// [`StoreError::Io`], [`StoreError::Insecure`].
-pub(crate) fn try_lock_file(path: &Path, uid: u32) -> Result<Option<StoreLock>, StoreError> {
-    check_parent_dir(path, uid)?;
-    let mut name = path.as_os_str().to_os_string();
-    name.push(".lock");
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK).bits())
-        .open(PathBuf::from(name))
-        .map_err(|e| match e.raw_os_error().map(Errno::from_raw) {
-            Some(Errno::ELOOP) => StoreError::Insecure,
-            _ => StoreError::Io,
-        })?;
-    let metadata = file.metadata().map_err(|_| StoreError::Io)?;
-    if !metadata.is_file() || metadata.uid() != uid {
-        return Err(StoreError::Insecure);
-    }
-    match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
-        Ok(lock) => Ok(Some(StoreLock(lock))),
-        Err((_, Errno::EWOULDBLOCK)) => Ok(None),
-        Err(_) => Err(StoreError::Io),
-    }
-}
-
-/// An exclusive lock on `<path>.lock`, released on drop.
-pub struct StoreLock(#[allow(dead_code, reason = "Held only for its Drop (unlock)")] Flock<File>);
-
-impl fmt::Debug for StoreLock {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("StoreLock")
-    }
-}
-
 /// File-backed store with a stamp-checked cache.
 pub struct CredentialStore {
     path: PathBuf,
@@ -564,7 +385,7 @@ impl CredentialStore {
             Ok(read) => read,
             Err(err) => {
                 self.cache = None;
-                return Err(err);
+                return Err(err.into());
             }
         };
         let Some((bytes, stamp)) = read else {
@@ -614,7 +435,7 @@ impl CredentialStore {
     ///
     /// [`StoreError::Io`], [`StoreError::Insecure`].
     pub fn try_lock(&self) -> Result<Option<StoreLock>, StoreError> {
-        try_lock_file(&self.path, self.uid)
+        try_lock_file(&self.path, self.uid).map_err(StoreError::from)
     }
 
     /// Read-modify-write while `lock` is held: loads fresh from disk (the cache is
@@ -723,6 +544,18 @@ pub enum StoreError {
     /// The stored user handle differs from the registration's.
     #[error("registration conflicts with the stored user")]
     UserHandleConflict,
+}
+
+/// The I/O part of the store error, moved to `soos-companion-state` (GitHub #671 PR 8),
+/// maps variant for variant, so every message is unchanged.
+impl From<StateFileError> for StoreError {
+    fn from(err: StateFileError) -> Self {
+        match err {
+            StateFileError::Io => Self::Io,
+            StateFileError::Insecure => Self::Insecure,
+            StateFileError::TooLarge => Self::TooLarge,
+        }
+    }
 }
 
 /// The short fingerprint of a credential: the first 8 lowercase hex digits of

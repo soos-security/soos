@@ -30,7 +30,6 @@ use tokio::time::Instant;
 
 use crate::audit;
 use crate::auth::{system_random, RandomError, RandomSource};
-use crate::credentials::write_atomic;
 use crate::journal::{
     classify_entry, parse_entry, AccountClass, FollowStart, HelperSide, JournalCursor,
     JournalError, JournalLines, JournalSource, LineRead, OwnerLogin, Signal, SourceClass,
@@ -46,6 +45,7 @@ use crate::{
     MAX_LOCK_SCREEN_PROGRAMS, MAX_PENDING_CHECKS, MAX_RECENT_FAILURES,
     MAX_TRUSTED_LOCK_SCREEN_EXES, PAIR_WINDOW_US, PUSH_MAX_ATTEMPT_AGE_MS,
 };
+use soos_companion_state::write_atomic;
 
 /// What happened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
