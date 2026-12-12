@@ -462,9 +462,12 @@ fn run_key(action: &soos_admin_cli::KeyAction, format: OutputFormat) -> Result<(
     Ok(())
 }
 
-/// Runs the `proximity` subcommand (GitHub #682): read-only, always exits 0.
+/// Runs the `proximity` subcommand (GitHub #682): `status` is read-only and always exits 0;
+/// `pair` and `unpair` need root and exit 1 on failure.
 fn run_proximity(action: &soos_admin_cli::ProximityAction, format: OutputFormat) {
     match action {
+        soos_admin_cli::ProximityAction::Pair { dir } => run_proximity_pair(dir),
+        soos_admin_cli::ProximityAction::Unpair { dir } => run_proximity_unpair(dir),
         soos_admin_cli::ProximityAction::Status { dir, runtime_dir } => {
             let report = soos_admin_cli::proximity::ProximityStatusReport::probe_with_runtime(
                 dir,
@@ -474,6 +477,134 @@ fn run_proximity(action: &soos_admin_cli::ProximityAction, format: OutputFormat)
                 OutputFormat::Table => print!("{}", report.format_table()),
                 OutputFormat::Json => println!("{}", report.to_json()),
             }
+        }
+    }
+}
+
+/// Exits 1 unless the effective user is root (`pair` and `unpair` write the root-owned store
+/// and change the system's Bluetooth bonds).
+fn require_root_for_proximity(action: &str) {
+    if !nix::unistd::geteuid().is_root() {
+        eprintln!("[ERROR] `soos-admin proximity {action}` needs root (use sudo)");
+        std::process::exit(1);
+    }
+}
+
+/// The BlueZ client of `pair` and `unpair`, or exit 1.
+fn proximity_bluez() -> soos_bluez_pairing::ZbusPairingBluez {
+    match soos_bluez_pairing::ZbusPairingBluez::new() {
+        Ok(client) => client,
+        Err(err) => {
+            eprintln!("[ERROR] Bluetooth: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `soos-admin proximity pair` (GitHub #682).
+fn run_proximity_pair(dir: &std::path::Path) {
+    require_root_for_proximity("pair");
+    if !nix::unistd::isatty(std::os::fd::AsRawFd::as_raw_fd(&std::io::stdin())).unwrap_or(false) {
+        eprintln!(
+            "[ERROR] Pairing needs a terminal on stdin: the owner confirms the code shown on \
+             both screens."
+        );
+        std::process::exit(1);
+    }
+    let bluez = proximity_bluez();
+    let mut ui = TerminalPairingUi;
+    match soos_admin_cli::proximity_pair::pair(&bluez, dir, &mut ui) {
+        Ok(outcome) => print!("{}", outcome.summary()),
+        Err(err) => {
+            eprintln!("[ERROR] Pairing failed, nothing was stored: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `soos-admin proximity unpair` (GitHub #682).
+fn run_proximity_unpair(dir: &std::path::Path) {
+    require_root_for_proximity("unpair");
+    let bluez = proximity_bluez();
+    match soos_admin_cli::proximity_pair::unpair(&bluez, dir) {
+        Ok(outcome) => {
+            print!("{}", outcome.summary());
+            let code = outcome.exit_code();
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Err(err) => {
+            eprintln!("[ERROR] Unpairing failed: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// The terminal side of `proximity pair`: steps and the code on stderr, the answer from stdin
+/// within `CONFIRM_TIMEOUT`. The code is shown to the person pairing only, never logged.
+struct TerminalPairingUi;
+
+impl soos_admin_cli::proximity_pair::PairingUi for TerminalPairingUi {
+    fn step(&mut self, step: soos_admin_cli::proximity_pair::PairStep) {
+        eprintln!("{}", step.label());
+    }
+
+    fn confirm_code(&mut self, code: soos_bluez_pairing::ConfirmationCode) -> bool {
+        use std::io::Write as _;
+        eprintln!("Confirmation code: {}", code.digits());
+        eprint!(
+            "Check that the phone shows the same code and accept it there, then type 'yes' \
+             here: "
+        );
+        let _ = std::io::stderr().flush();
+        read_answer_within(soos_admin_cli::proximity_pair::CONFIRM_TIMEOUT)
+            .is_some_and(|answer| answer.trim().eq_ignore_ascii_case("yes"))
+    }
+}
+
+/// Most bytes of the owner's answer to the code (`yes` and a newline fit many times over).
+const MAX_ANSWER_LEN: usize = 64;
+
+/// One line from the terminal on stdin (at most [`MAX_ANSWER_LEN`] bytes) if it is complete
+/// within `limit`. Fully bounded (review MINOR 3 of #682): every wait is a `poll` on the time
+/// left, and each `read` follows a readiness report and takes only what is there, so no read
+/// can outlive the deadline and the bond's own deadline always fires. A stdin that is not a
+/// terminal is refused: the code comparison needs a person.
+fn read_answer_within(limit: std::time::Duration) -> Option<String> {
+    use nix::poll::{poll, PollFd, PollFlags, PollTimeout};
+    use std::os::fd::{AsFd as _, AsRawFd as _};
+    let stdin = std::io::stdin();
+    let fd = stdin.as_fd();
+    if !nix::unistd::isatty(fd.as_raw_fd()).unwrap_or(false) {
+        return None;
+    }
+    let deadline = std::time::Instant::now().checked_add(limit)?;
+    let mut line = Vec::with_capacity(MAX_ANSWER_LEN);
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        let millis = u16::try_from(left.as_millis()).unwrap_or(u16::MAX);
+        let mut fds = [PollFd::new(fd, PollFlags::POLLIN)];
+        match poll(&mut fds, PollTimeout::from(millis)) {
+            Ok(0) | Err(nix::errno::Errno::EINTR) => continue,
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+        let mut chunk = [0_u8; MAX_ANSWER_LEN];
+        let room = MAX_ANSWER_LEN.saturating_sub(line.len());
+        let n = match nix::unistd::read(fd.as_raw_fd(), chunk.get_mut(..room)?) {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => n,
+        };
+        line.extend_from_slice(chunk.get(..n)?);
+        if line.contains(&b'\n') {
+            return String::from_utf8(line).ok();
+        }
+        if line.len() >= MAX_ANSWER_LEN {
+            return None;
         }
     }
 }

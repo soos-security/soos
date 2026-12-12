@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use soos_proximity::{
     decide, AdapterHealth, GateDecision, GateInputs, GateMode, GatePath, PairedDevice,
-    PairingState, ProximityState, RuntimeStatus,
+    PairingRecord, PairingState, ProximityState, RuntimeStatus,
 };
 use tracing::{error, warn};
 
@@ -20,7 +20,15 @@ use super::store::PairingStore;
 /// it is not a Bluetooth condition, and only root can write the store).
 #[must_use]
 pub fn load_pairing(store: &PairingStore) -> (PairingState, Option<PairedDevice>) {
-    match store.load() {
+    let (state, record) = load_pairing_record(store);
+    (state, record.map(|record| *record.device()))
+}
+
+/// [`load_pairing`] with the whole record, so the monitor runs with the thresholds calibrated
+/// at pairing (GitHub #682; the defaults for a v1 record). Logs exactly as [`load_pairing`].
+#[must_use]
+pub fn load_pairing_record(store: &PairingStore) -> (PairingState, Option<PairingRecord>) {
+    match store.load_record() {
         Ok(Some(paired)) => (PairingState::Paired, Some(paired)),
         Ok(None) => {
             warn!(

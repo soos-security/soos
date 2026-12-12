@@ -29,7 +29,9 @@ distance bounding.
 | `filter` | `RssiFilter` | Moving median over a fixed array of at most 15 samples; samples outside −127..=20 dBm are refused; an even count takes the lower (weaker) middle. |
 | `machine` | `ProximityMachine`, `ProximityState`, `Transition`, `TransitionCause` | The state machine below. |
 | `challenge` | `ProximityChallenge`, `PcId`, `ChallengeSignature`, `ChallengeError` | Wire format of the signed challenge of #684. |
-| `record` | `encode_record`, `decode_record`, `RecordError` | Canonical text form of the pairing record. |
+| `record` | `encode_record`, `decode_record`, `PairingRecord`, `encode_pairing_record`, `decode_pairing_record`, `RecordError` | Canonical text form of the pairing record; v2 carries the calibrated thresholds. |
+| `calibration` | `calibrate`, `RssiThresholds`, `CalibrationError` | Per-phone `Near` / `Away` thresholds from desk samples at pairing (GitHub #682). |
+| `gatt` | `PROXIMITY_SERVICE_UUID`, `PROXIMITY_KEY_CHARACTERISTIC_UUID` | The phone contract: advertised service and public-key characteristic (`Docs/PROXIMITY_PAIRING.md`). |
 | `gate` | `GateMode`, `GatePath`, `AdapterHealth`, `PairingState`, `GateDecision`, `decide` | The proximity gate decision of #683 (table below). |
 | `walk_away` | `WalkAwayTimer`, `DEFAULT_WALK_AWAY_DELAY_S` (30), `MIN_`/`MAX_WALK_AWAY_DELAY_S` (10/600) | One-shot walk-away lock timer of #683. |
 | `status` | `RuntimeStatus`, `encode_status`, `decode_status`, `StatusError` | Canonical text form of the daemon's runtime status file. |
@@ -77,6 +79,33 @@ public_key=<130 lowercase hex digits>
 Any other order, a missing or extra line, `\r`, another case, a reserved address or a compressed key
 is refused. `RecordError` names the faulty field only, never its value. The module is pure; the
 file I/O lives in the daemon.
+
+**Version 2** (GitHub #682, ADR 2026-12-12 "Proximity Pairing, Calibration and the Phone
+Contract") is written by `soos-admin proximity pair`: header `soos-proximity-pairing v2`, the same
+three fields, then `near_dbm=<decimal>` and `away_dbm=<decimal>` in their canonical spelling
+(`-73`; never `-073`, `+5` or a space), which must pass `RssiThresholds::new`. `PairingRecord`
+holds the device and `Option<RssiThresholds>`; `encode_pairing_record` writes v1 when there are no
+thresholds (byte for byte `encode_record`), so a v1 reader never meets a v2 file it does not need.
+`decode_record` accepts both versions and returns the device; `decode_pairing_record` returns the
+whole record; `PairingRecord::proximity_config()` is the default configuration with the
+thresholds applied (the defaults for a v1 record).
+
+## Calibration (`calibration`)
+
+`calibrate(samples)` turns the RSSI sampled at the desk during pairing into `RssiThresholds`:
+
+| Rule | Value |
+|---|---|
+| Samples | outside −127..=20 dBm dropped (127 is BlueZ's "no reading"); at least `MIN_CALIBRATION_SAMPLES` (5) valid, at most `MAX_CALIBRATION_SAMPLES` (64) in all |
+| Desk level | the median (lower middle for an even count, like `RssiFilter`) |
+| Too weak | a desk median below `MIN_DESK_DBM` (−82) is `SignalTooWeak`: the phone would read `Away` on the desk |
+| `near_dbm` | desk median − `NEAR_MARGIN_DB` (8), clamped to `NEAR_DBM_MIN..=NEAR_DBM_MAX` (−90..=−45) |
+| `away_dbm` | `near_dbm` − `CALIBRATED_HYSTERESIS_DB` (12), so within −102..=−57 |
+
+The desk itself always reads `Near` after calibration, and every calibration applies to a valid
+`ProximityConfig` (property test PXY32). `RssiThresholds::new` refuses any pair outside the clamps
+or closer than `MIN_HYSTERESIS_DB` (5); the default thresholds (−65/−80) pass. `CalibrationError`
+names no value.
 
 ## BlueZ adapter seam and pairing store (`soos-daemon`)
 
@@ -178,11 +207,22 @@ With the runner running (#683) it also reads `<--runtime-dir>/proximity-status` 
 off, missing or broken), `walk_away_lock`, `state`, `adapter`, `monitor: running`. Without the
 file the gate is `off` and the monitor `not running`.
 
+## `soos-admin proximity pair | unpair`
+
+Root-only pairing of the owner's phone (GitHub #682): BlueZ bond with numeric comparison, the soos
+GATT service check, the public-key read, the calibration above, one calibrated v2 record, nothing
+stored on any failure; `unpair` removes the record and the bond. The daemon's monitor runs with the
+record's thresholds (`PairingStore::load_record`, `gate::load_pairing_record`). The daemon reads
+the pairing only at start: restart `soos-daemon` after either command. See
+`Docs/PROXIMITY_PAIRING.md` (usage, phone contract) and `Docs/BLUEZ_PAIRING_CRATE.md` (the BlueZ
+client).
+
 ## Still to come on #682
 
-`soos-admin proximity pair|unpair` (bonding, the soos GATT service check, the confirmation code,
-nothing stored on failure), the Android foreground service and GATT characteristic, and the state
-in the GUI. Until pairing ships, the gate and the walk-away lock stay inactive on real hardware
-(no record: `IGNORED (no phone paired)`). `scripts/uninstall.sh --purge-data` already removes
+The Android foreground service and GATT characteristic (specified in
+`Docs/PROXIMITY_PAIRING.md`, waiting for the owner's approval of four new Android permissions), and
+the state in the GUI. Until the phone side ships, `pair` finds no phone advertising the soos
+service, so the gate and the walk-away lock stay inactive on real hardware (no record:
+`IGNORED (no phone paired)`). `scripts/uninstall.sh --purge-data` already removes
 `/var/lib/soos`, the store included; the status file lives under `/run/soos` and is removed at
 daemon stop.

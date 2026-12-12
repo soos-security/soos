@@ -2,7 +2,7 @@
 //! (ADR 2026-12-12 "BLE Proximity Adapter Seam and Pairing Store"). Pure: the file I/O, the
 //! `0600` mode and the symlink refusal belong to the daemon's `PairingStore`.
 //!
-//! One canonical form, four `\n`-terminated lines in this order:
+//! One canonical form per version, `\n`-terminated lines in this order:
 //!
 //! ```text
 //! soos-proximity-pairing v1
@@ -11,17 +11,27 @@
 //! public_key=<130 lowercase hex digits, uncompressed SEC1 P-256>
 //! ```
 //!
+//! Version 2 (GitHub #682, ADR 2026-12-12 "Proximity Pairing, Calibration and the Phone
+//! Contract") has the header `soos-proximity-pairing v2`, the same three fields, then the
+//! calibrated thresholds `near_dbm=<decimal>` and `away_dbm=<decimal>` (canonical: `-73`, never
+//! `-073`, `+5` or a space), which must pass [`RssiThresholds::new`]. A record without
+//! thresholds is always written as v1, so v1 readers keep working with it.
+//!
 //! Anything else (another order, a missing or extra line, `\r`, another case, a reserved address,
 //! a compressed key) is refused. Errors name the faulty field only, never its value.
 
 use std::fmt;
 
+use crate::calibration::RssiThresholds;
+use crate::config::ProximityConfig;
 use crate::device::{
     DeviceError, DeviceId, DevicePublicKey, IdentityAddress, PairedDevice, PUBLIC_KEY_LEN,
 };
 
-/// First line of a record.
+/// First line of a version 1 record (no calibrated thresholds).
 pub const RECORD_HEADER: &str = "soos-proximity-pairing v1";
+/// First line of a version 2 record (calibrated thresholds).
+pub const RECORD_HEADER_V2: &str = "soos-proximity-pairing v2";
 /// Largest record accepted by [`decode_record`] (the canonical form is 230 bytes).
 pub const MAX_RECORD_LEN: usize = 512;
 
@@ -62,11 +72,66 @@ impl fmt::Display for RecordError {
 
 impl std::error::Error for RecordError {}
 
-/// Encodes a device in the canonical record form.
+/// A stored pairing: the device and, since v2, its calibrated thresholds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PairingRecord {
+    device: PairedDevice,
+    thresholds: Option<RssiThresholds>,
+}
+
+impl PairingRecord {
+    /// A record; `thresholds` is `None` for an uncalibrated (v1) pairing.
+    #[must_use]
+    pub const fn new(device: PairedDevice, thresholds: Option<RssiThresholds>) -> Self {
+        Self { device, thresholds }
+    }
+
+    /// The paired device.
+    #[must_use]
+    pub const fn device(&self) -> &PairedDevice {
+        &self.device
+    }
+
+    /// The calibrated thresholds, `None` for a v1 record.
+    #[must_use]
+    pub const fn thresholds(&self) -> Option<RssiThresholds> {
+        self.thresholds
+    }
+
+    /// The monitor configuration: the defaults with the calibrated thresholds applied.
+    #[must_use]
+    pub fn proximity_config(&self) -> ProximityConfig {
+        let defaults = ProximityConfig::default();
+        self.thresholds.map_or(defaults, |t| t.apply(defaults))
+    }
+}
+
+/// Encodes a device in the canonical v1 record form.
 #[must_use]
 pub fn encode_record(device: &PairedDevice) -> String {
+    encode_with_header(device, RECORD_HEADER)
+}
+
+/// Encodes a pairing record: v2 with thresholds, v1 (identical to [`encode_record`]) without.
+#[must_use]
+pub fn encode_pairing_record(record: &PairingRecord) -> String {
+    match record.thresholds {
+        None => encode_record(&record.device),
+        Some(thresholds) => {
+            let mut out = encode_with_header(&record.device, RECORD_HEADER_V2);
+            out.push_str("near_dbm=");
+            out.push_str(&thresholds.near_dbm().to_string());
+            out.push_str("\naway_dbm=");
+            out.push_str(&thresholds.away_dbm().to_string());
+            out.push('\n');
+            out
+        }
+    }
+}
+
+fn encode_with_header(device: &PairedDevice, header: &str) -> String {
     let mut out = String::with_capacity(256);
-    out.push_str(RECORD_HEADER);
+    out.push_str(header);
     out.push_str("\nid=");
     out.push_str(&device.id().to_hex());
     out.push_str("\naddress=");
@@ -84,24 +149,55 @@ pub fn encode_record(device: &PairedDevice) -> String {
     out
 }
 
-/// Decodes a record; only the canonical form of [`encode_record`] is accepted.
+/// Decodes a v1 or v2 record and returns its device; only the canonical forms of
+/// [`encode_record`] and [`encode_pairing_record`] are accepted.
 pub fn decode_record(bytes: &[u8]) -> Result<PairedDevice, RecordError> {
+    decode_pairing_record(bytes).map(|record| record.device)
+}
+
+/// Decodes a v1 record (thresholds `None`) or a v2 record (thresholds checked).
+pub fn decode_pairing_record(bytes: &[u8]) -> Result<PairingRecord, RecordError> {
     if bytes.len() > MAX_RECORD_LEN {
         return Err(RecordError::TooLong {
             actual: bytes.len(),
         });
     }
     let text = std::str::from_utf8(bytes).map_err(|_| RecordError::Header)?;
-    let rest = text
-        .strip_prefix(RECORD_HEADER)
-        .and_then(|r| r.strip_prefix('\n'))
-        .ok_or(RecordError::Header)?;
+    let (v2, rest) = if let Some(rest) = text.strip_prefix(RECORD_HEADER) {
+        (false, rest)
+    } else if let Some(rest) = text.strip_prefix(RECORD_HEADER_V2) {
+        (true, rest)
+    } else {
+        return Err(RecordError::Header);
+    };
+    let rest = rest.strip_prefix('\n').ok_or(RecordError::Header)?;
     let (id, rest) = field(rest, "id")?;
     let (address, rest) = field(rest, "address")?;
     let (key, rest) = field(rest, "public_key")?;
+    let (thresholds, rest) = if v2 {
+        let (near, rest) = field(rest, "near_dbm")?;
+        let (away, rest) = field(rest, "away_dbm")?;
+        let near = canonical_dbm(near).ok_or(RecordError::Field("near_dbm"))?;
+        let away = canonical_dbm(away).ok_or(RecordError::Field("away_dbm"))?;
+        let thresholds = RssiThresholds::new(near, away).ok_or(RecordError::Field("thresholds"))?;
+        (Some(thresholds), rest)
+    } else {
+        (None, rest)
+    };
     if !rest.is_empty() {
         return Err(RecordError::Trailing);
     }
+    let device = decode_device(id, address, key)?;
+    Ok(PairingRecord { device, thresholds })
+}
+
+/// A decimal value in its one canonical spelling (`i16::to_string`).
+fn canonical_dbm(text: &str) -> Option<i16> {
+    let value: i16 = text.parse().ok()?;
+    (value.to_string() == text).then_some(value)
+}
+
+fn decode_device(id: &str, address: &str, key: &str) -> Result<PairedDevice, RecordError> {
     let id = DeviceId::parse_hex(id).map_err(RecordError::Device)?;
     if address != address.to_ascii_uppercase() {
         return Err(RecordError::Field("address"));

@@ -3934,9 +3934,11 @@ dependencies = [
  "getrandom 0.4.3",
  "libc",
  "nix",
+ "p256",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "soos-bluez-pairing",
  "soos-camera-v4l",
  "soos-hwkey",
  "soos-hwkey-adapter",
@@ -3974,6 +3976,17 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "zeroize",
+]
+
+[[package]]
+name = "soos-bluez-pairing"
+version = "0.1.0"
+dependencies = [
+ "futures-core",
+ "serde",
+ "thiserror 2.0.20",
+ "tokio",
+ "zbus",
 ]
 
 [[package]]

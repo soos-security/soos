@@ -355,6 +355,11 @@ enums only), which `soos-admin status` and `soos-admin proximity status` read. B
 off, missing or broken (gate ignored) only after three failed polls in a row; a reading older than
 5 s, or a runner that died (watched by a supervisor task), refuses.
 
+The phone is paired with `sudo soos-admin proximity pair` (GitHub #682, `Docs/PROXIMITY_PAIRING.md`),
+which also calibrates the `Near` / `Away` thresholds at the desk; the monitor runs with the
+record's thresholds (the built-in defaults for an uncalibrated v1 record). The daemon reads the
+pairing only at start: restart it after `pair` or `unpair`.
+
 ### `[camera]` and `[camera.ir_emitter]` (GitHub #378, PR 1 of #353)
 
 The top-level `camera` table (`[camera]`) accepts a single sub-table, `[camera.ir_emitter]`, which describes the UVC
@@ -1089,8 +1094,9 @@ the shared `ProximityGate`, the walk-away `SessionLocker` and the `ProximityRunn
 `[proximity]` set and a phone paired, the runner polls the phone every second and feeds the gate;
 the dispatcher asks the gate at step 6e'' (after the lost-mode latch, before the elevation policy,
 the deadline, the reservation and any camera wake) and the presence worker before the lid check
-and again right before `UnlockSession`. Off by default: without `[proximity]` nothing changes. See
-`Docs/PROXIMITY_CRATE.md`, ADR 2026-12-12 "BLE Proximity Adapter Seam and Pairing Store" and ADR
+and again right before `UnlockSession`. Off by default: without `[proximity]` nothing changes. The
+monitor uses the thresholds calibrated by `soos-admin proximity pair` (`gate::load_pairing_record`,
+read once at start; GitHub #682). See `Docs/PROXIMITY_CRATE.md`, `Docs/PROXIMITY_PAIRING.md`, ADR 2026-12-12 "BLE Proximity Adapter Seam and Pairing Store" and ADR
 2026-12-12 "Proximity Gate and Walk-Away Lock".
 
 ## 9. Integration Test Binaries (GitHub #671, PR 6 of the split)

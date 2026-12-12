@@ -87,3 +87,90 @@ proptest! {
         let _ = decode_record(&bytes);
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// PXY33: record v2 with the calibrated thresholds (GitHub #682, ADR 2026-12-12 "Proximity
+// Pairing, Calibration and the Phone Contract")
+// ---------------------------------------------------------------------------------------------
+
+use soos_proximity::{
+    decode_pairing_record, encode_pairing_record, PairingRecord, ProximityConfig, RssiThresholds,
+    RECORD_HEADER_V2,
+};
+
+fn calibrated() -> PairingRecord {
+    PairingRecord::new(device(), Some(RssiThresholds::new(-73, -85).unwrap()))
+}
+
+/// PXY33: a calibrated record is v2 with two more canonical lines and round-trips.
+#[test]
+fn test_pxy33_v2_roundtrip_and_shape() {
+    let text = encode_pairing_record(&calibrated());
+    assert!(text.len() <= MAX_RECORD_LEN);
+    let lines: Vec<&str> = text.split_terminator('\n').collect();
+    assert_eq!(lines.len(), 6, "{text}");
+    assert_eq!(lines[0], RECORD_HEADER_V2);
+    assert_eq!(RECORD_HEADER_V2, "soos-proximity-pairing v2");
+    assert_eq!(lines[4], "near_dbm=-73");
+    assert_eq!(lines[5], "away_dbm=-85");
+    let decoded = decode_pairing_record(text.as_bytes()).unwrap();
+    assert_eq!(decoded, calibrated());
+    assert_eq!(decoded.device(), &device());
+    let config = decoded.proximity_config();
+    assert_eq!((config.near_dbm, config.away_dbm), (-73, -85));
+    assert_eq!(config.validate(), Ok(()));
+}
+
+/// PXY33: a v1 record still decodes (thresholds absent: the default configuration), an
+/// uncalibrated record encodes as v1 byte for byte, and `decode_record` accepts v2.
+#[test]
+fn test_pxy33_v1_compatibility() {
+    let v1 = encode_record(&device());
+    let record = decode_pairing_record(v1.as_bytes()).unwrap();
+    assert_eq!(record.thresholds(), None);
+    assert_eq!(record.proximity_config(), ProximityConfig::default());
+    assert_eq!(encode_pairing_record(&record), v1);
+    let v2 = encode_pairing_record(&calibrated());
+    assert_eq!(decode_record(v2.as_bytes()).unwrap(), device());
+}
+
+/// PXY33: non-canonical thresholds, thresholds outside the clamps, a missing or extra line and
+/// a v1 header over v2 lines are refused.
+#[test]
+fn test_pxy33_v2_refuses_non_canonical_input() {
+    let good = encode_pairing_record(&calibrated());
+    let cases = [
+        good.replacen("near_dbm=-73", "near_dbm=-073", 1),
+        good.replacen("near_dbm=-73", "near_dbm= -73", 1),
+        good.replacen("near_dbm=-73", "near_dbm=-73.0", 1),
+        good.replacen("away_dbm=-85", "away_dbm=+5", 1),
+        good.replacen("away_dbm=-85", "away_dbm=-0", 1),
+        good.replacen("away_dbm=-85", "away_dbm=", 1),
+        good.replacen("near_dbm=-73", "near_dbm=-30", 1),
+        good.replacen("away_dbm=-85", "away_dbm=-120", 1),
+        good.replacen("away_dbm=-85", "away_dbm=-70", 1),
+        good.replacen("near_dbm=-73\n", "", 1),
+        good.replacen("away_dbm=-85\n", "", 1),
+        good.replacen("away_dbm=", "far_dbm=", 1),
+        format!("{good}extra=1\n"),
+        good.replacen("v2", "v1", 1),
+        good.replacen("v2", "v3", 1),
+    ];
+    for case in cases {
+        assert!(
+            decode_pairing_record(case.as_bytes()).is_err()
+                && decode_record(case.as_bytes()).is_err(),
+            "non-canonical v2 record accepted: {case:?}"
+        );
+    }
+}
+
+proptest! {
+    /// PXY33: decoding arbitrary bytes after a v2 header never panics.
+    #[test]
+    fn test_pxy33_v2_decode_arbitrary_tail(tail in proptest::collection::vec(any::<u8>(), 0..400)) {
+        let mut bytes = format!("{RECORD_HEADER_V2}\n").into_bytes();
+        bytes.extend_from_slice(&tail);
+        let _ = decode_pairing_record(&bytes);
+    }
+}
