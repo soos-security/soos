@@ -24,7 +24,7 @@ adapter that reads it:
 |---|---|---|
 | swaylock-plugin (`--command`, wlr-layer-shell background) | `soos-lock-widget` | full: star, ring, words |
 | hyprlock (`label` with `cmd[update:N]`) | `soos-lockstatus --once` and `packaging/lockscreen/hyprlock-soos.conf` | coarse: a glyph and words per poll |
-| GNOME Shell 45 or later (lock screen and unlock dialog) | system extension `soos-lockscreen@soos` (`packaging/gnome-shell/`), through `soos-lockstatus --watch` (§11) | full: star, ring, words |
+| GNOME Shell 45 or later (lock screen and unlock dialog) | system extension `soos-lockscreen@soos` (`packaging/gnome-shell/`), through `soos-lockstatus --watch --remote-view` (§11) | full: star, ring, words |
 | KDE Plasma | later PR, through `soos-lockstatus --watch` | — |
 | plain swaylock, i3lock, xscreensaver | none (no extension point); use swaylock-plugin | — |
 
@@ -55,7 +55,7 @@ because it is a lock-screen-side mechanism, independent of the PAM wire response
 ### 2.1 Remote camera view line (GitHub #763, on by default)
 
 While `soos-remote` serves a live camera view of this PC (`Docs/REMOTE_COMPANION.md` section 2f),
-the daemon raises a **remote view** flag that both adapters show next to the scan state, whatever
+the daemon raises a **remote view** flag that every lock-screen adapter shows next to the scan state, whatever
 that state is. It is device-wide: every local user's lock screen shows it, whoever's companion
 runs the view. The daemon raises it with the first admitted view request, before the first frame
 is captured; an adapter shows it within one lock-screen poll interval (500 ms by default, the
@@ -69,7 +69,7 @@ default), and the adapters drop it within one more poll interval. There is no op
 | hyprlock `--once --format label` | the scan label, two spaces, `◉  Remote camera view` |
 | hyprlock `--once --format glyph` / `text` | the scan glyph or words, two spaces, `◉` or "Remote camera view" (alone while idle in `text`) |
 | `soos-lockstatus --watch --remote-view` | every JSON line gains `"remote_view":true` (or `false`); a change of the flag alone writes a line (§6) |
-| GNOME Shell extension | not yet: it runs plain `--watch`, whose line keeps exactly three keys; it opts in with its own update (follow-up of #763) |
+| GNOME Shell extension | a second, motionless line "Remote camera view" in amber below the card (it runs `--watch --remote-view` and requires the fourth key, §11) |
 | `soos-gui`, session unlocked | an amber notice "Remote camera view: soos-remote is showing this PC's camera on another device right now." at the top of the window, within about 1 s |
 | any status bar, session unlocked | `soos-lockstatus --once --format text` polled every second or slower (the daemon answers the flag to any UID with a local seat session, locked or not), for example a waybar `custom` module with `"exec": "soos-lockstatus --once --format text"` and `"interval": 1`: it prints "Remote camera view" while a view runs and nothing while idle |
 
@@ -212,8 +212,9 @@ soos-lockstatus --watch --remote-view
 With `--remote-view` (GitHub #763) every line carries a fourth key, `remote_view`: `true` while a
 `soos-remote` live camera view is served (§2.1), `false` otherwise and whenever `available` is
 `false`; a change of the flag alone also writes a line, and a line is at most 128 bytes. Plain
-`--watch` never writes the key, so a consumer that checks the exact key set (the GNOME Shell
-extension) is unaffected. `--remote-view` requires `--watch`.
+`--watch` never writes the key, so a consumer that checks the exact key set of plain `--watch` is
+unaffected; the GNOME Shell extension (§11) runs `--watch --remote-view` and requires the four
+keys. `--remote-view` requires `--watch`.
 
 ## 7. Per-user coordination
 
@@ -293,11 +294,18 @@ decision of 2026-10-12: a **system** extension; extensions.gnome.org is out of s
 `packaging/gnome-shell/soos-lockscreen@soos/` (`metadata.json`, `extension.js`, `stylesheet.css`).
 
 **What it does.** While the session is locked (lock screen and unlock dialog), the extension
-runs `soos-lockstatus --watch` with `Gio.Subprocess` (fixed argument list, no shell), reads its
+runs `soos-lockstatus --watch --remote-view` with `Gio.Subprocess` (fixed argument list, no shell), reads its
 JSON lines (at most 256 bytes per line; a longer one stops the bridge) and shows one card at the
 top centre of the primary monitor, below the top bar: brand blue, a ring, the pink star and the words
 "Scanning" or "Not recognized", exactly the three states of §2. `"available":false` looks like
-Idle. The card is not reactive and the extension connects no input signal: it cannot take
+Idle. While a `soos-remote` live camera view runs (§2.1), a second line "Remote camera view" in
+amber on brand blue shows below the card; it never moves (the card shakes alone) and it cannot be
+hidden. A line is accepted only with exactly the four keys `state`, `available`, `sequence` and a
+boolean `remote_view`: any other line (a missing or extra key, a non-boolean flag, invalid JSON) is
+ignored, and when the bridge ends the card shows Idle without the line until a valid line arrives.
+`soos-lockstatus` and the extension ship together: an older `soos-lockstatus` without
+`--remote-view` exits at once, so the card stays Idle (and the bridge is restarted with the back-off
+below) instead of guessing the flag. The card is not reactive and the extension connects no input signal: it cannot take
 input, unlock, start a scan or wake the camera. When the session unlocks it stops the bridge
 and removes the card; when the bridge ends it shows Idle and restarts it after 1 s, 2 s, 4 s,
 then every 8 s while the session stays locked.
@@ -349,7 +357,7 @@ over 260 ms; the card fades in over 180 ms when the screen locks.
 | `gnome-extensions enable` prints that the extension does not exist | the shell reads system extensions at start: log out and back in after copying |
 | State `OUT OF DATE` | the running GNOME version is not in `shell-version`; nothing is shown and the stock lock screen is unchanged |
 | State `ERROR` | `journalctl --user -b -g soos-lockscreen` (or `journalctl -b /usr/bin/gnome-shell`); the stock lock screen is unchanged |
-| Card always idle | `soos-lockstatus` missing from `/usr/bin` and `/usr/local/bin`, not root-owned, or writable by group or others (one warning per lock in the journal); otherwise as in §9 |
+| Card always idle | `soos-lockstatus` missing from `/usr/bin` and `/usr/local/bin`, not root-owned, or writable by group or others (one warning per lock in the journal); `soos-lockstatus --watch --remote-view` fails with a usage error (a `soos-lockstatus` older than the extension: update both); otherwise as in §9 |
 | No card at all | kill switch `/etc/soos/lockwidget.disable` present; extension disabled for this user |
 
 ## 12. Intruder alarm vignette (quickshell)

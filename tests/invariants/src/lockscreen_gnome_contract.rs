@@ -1,6 +1,6 @@
 //! GNOME Shell lock-screen extension contract (GitHub #405, PR 4 of #352; ADR 2026-10-17
 //! "GNOME Shell Lock-Screen Extension"; spec `AI/architect_spec_lockscreen_gnome.md`; matrix
-//! LKG1–LKG8).
+//! LKG1–LKG8; the remote camera view line of GitHub #763: LKG12–LKG13).
 //!
 //! CI has no gnome-shell, so the extension under `packaging/gnome-shell/soos-lockscreen@soos/` is
 //! checked statically:
@@ -11,7 +11,8 @@
 //! - no unlock path, no keyboard or other input signal, a non-reactive actor;
 //! - `Gio.Subprocess` with a fixed argv and absolute root-owned candidates, never a shell, no
 //!   network or D-Bus;
-//! - exactly three states and three fields, read with a bounded line length;
+//! - exactly three states and the four `--watch --remote-view` fields, read with a bounded line
+//!   length; the "Remote camera view" line (GitHub #763) is strict, motionless and documented;
 //! - `disable()` carries the review comment and removes every process, source, signal and actor;
 //!   every callback is wrapped in `try`/`catch`;
 //! - the `/etc/soos/lockwidget.disable` kill switch and `enable-animations` reduced motion;
@@ -297,7 +298,7 @@ fn test_lkg4_subprocess_without_shell_and_no_network() {
         1,
         "one spawn site"
     );
-    assert!(code.contains("Gio.Subprocess.new([path, '--watch'],"));
+    assert!(code.contains("Gio.Subprocess.new([path, '--watch', '--remote-view'],"));
     assert!(code.contains("Gio.SubprocessFlags.STDOUT_PIPE"));
     assert!(code.contains("Gio.SubprocessFlags.STDERR_SILENCE"));
     assert!(code.contains(
@@ -315,9 +316,9 @@ fn test_lkg4_subprocess_without_shell_and_no_network() {
 }
 
 #[test]
-fn test_lkg5_three_states_three_fields_bounded_lines() {
+fn test_lkg5_three_states_four_fields_bounded_lines() {
     let code = js_code();
-    assert!(code.contains("const WATCH_KEYS = ['available', 'sequence', 'state'];"));
+    assert!(code.contains("const WATCH_KEYS = ['available', 'remote_view', 'sequence', 'state'];"));
     assert!(code.contains("const STATES = ['idle', 'scanning', 'not_recognized'];"));
     assert!(code.contains("const MAX_LINE_BYTES = 256;"));
     assert!(code.contains("const READ_CHUNK_BYTES = 256;"));
@@ -591,4 +592,136 @@ fn test_lkg8_documentation_and_adr_are_present() {
     assert!(workspace_root()
         .join("AI/walkthroughs/215_lockscreen_gnome.md")
         .is_file());
+}
+
+/// LKG12 (GitHub #763, third slice, ADR 2026-12-12 "On-Screen Remote View Indicator" item (10)):
+/// the extension reads the fourth `remote_view` key strictly (a boolean, the exact four-key set,
+/// no fallback for a missing key), draws a motionless "Remote camera view" line outside the card
+/// that shakes, clears it on every bridge failure, and the documents and records describe it.
+#[test]
+fn test_lkg12_remote_view_line_is_strict_motionless_and_documented() {
+    let src = ext("extension.js");
+    let code = js_code();
+    let parse = &code[code.find("function parseLine(").expect("parseLine")..];
+    let parse = &parse[..parse.find("\n}\n").expect("parseLine end")];
+    assert!(parse.contains("keys.length !== WATCH_KEYS.length"));
+    assert!(parse.contains("typeof value.remote_view !== 'boolean'"));
+    assert!(parse.contains("remoteView: value.remote_view"));
+    assert!(
+        !parse.contains("=== undefined") && !parse.contains("??") && !parse.contains("'in'"),
+        "no fallback for a missing key"
+    );
+    assert!(code.contains("const REMOTE_VIEW_LABEL = 'Remote camera view';"));
+    assert!(
+        code.contains("remoteView: false"),
+        "IDLE_VIEW clears the line"
+    );
+    let apply = method_body(&src, "_applyView");
+    assert!(apply.contains("this._remoteLabel.visible = view.remoteView === true;"));
+    let failed = method_body(&src, "_bridgeFailed");
+    assert!(failed.contains("this._applyView(IDLE_VIEW)"));
+    // The line is a sibling of the card in a column: the shake moves the card only.
+    let build = method_body(&src, "_buildCard");
+    assert!(build.contains("style_class: 'soos-lock-remote'"));
+    assert!(build.contains("column.add_child(card);"));
+    assert!(build.contains("column.add_child(remoteLabel);"));
+    assert!(!build.contains("card.add_child(remoteLabel)"));
+    assert!(method_body(&src, "_shakeLeg").contains("this._card.ease("));
+    assert!(!code.contains("this._remoteLabel.ease(") && !code.contains("column.ease("));
+    assert!(method_body(&src, "_destroyCard").contains("this._remoteLabel = null;"));
+    let css = compact(&ext("stylesheet.css").to_ascii_lowercase());
+    let rule = &css[css.find(".soos-lock-remote{").expect("remote rule")..];
+    let rule = &rule[..rule.find('}').unwrap()];
+    assert!(rule.contains("color:#f5b547"), "{rule}");
+    assert!(
+        !rule.contains("transition"),
+        "the line has no motion: {rule}"
+    );
+
+    let doc = read("Docs/LOCKSCREEN_WIDGET.md");
+    assert!(doc.contains("runs `soos-lockstatus --watch --remote-view` with `Gio.Subprocess`"));
+    assert!(
+        doc.contains("| GNOME Shell extension | a second, motionless line \"Remote camera view\"")
+    );
+    assert!(!doc.contains("| GNOME Shell extension | not yet"));
+    let decisions = read("AI/DECISIONS.md");
+    assert!(decisions.contains("(10) **Third slice"));
+    let matrix = read("AI/VERIFICATION_MATRIX.md");
+    for row in 12..=14 {
+        assert!(
+            matrix.contains(&format!("| LKG{row} |")),
+            "matrix row LKG{row}"
+        );
+    }
+    assert!(workspace_root()
+        .join("AI/walkthroughs/391_gnome_remote_view_line.md")
+        .is_file());
+}
+
+/// LKG13: `parseLine` run under `node` (skipped when `node` is missing): the four-key line
+/// parses with its flag; every other key set, a non-boolean flag, a bad state or sequence,
+/// invalid JSON and a non-object return `null`.
+#[test]
+fn test_lkg13_parse_line_behaviour_with_node_when_available() {
+    let available = Command::new("node")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !available {
+        eprintln!("node not installed: parser behaviour check skipped");
+        return;
+    }
+    let code = js_code();
+    let constant = |name: &str| -> String {
+        let start = code
+            .find(&format!("const {name} = "))
+            .unwrap_or_else(|| panic!("{name}"));
+        let line = &code[start..];
+        line[..line.find('\n').unwrap()].to_string()
+    };
+    let parse = &code[code.find("function parseLine(").expect("parseLine")..];
+    let parse = &parse[..parse.find("\n}\n").expect("parseLine end") + 2];
+    let cases = r#"
+const cases = [
+  '{"state":"scanning","available":true,"sequence":3,"remote_view":true}',
+  '{"remote_view":false,"state":"idle","available":false,"sequence":0}',
+  '{"state":"idle","available":true,"sequence":3}',
+  '{"state":"idle","available":true,"sequence":3,"remote_view":true,"extra":1}',
+  '{"state":"idle","available":true,"sequence":3,"remote_view":1}',
+  '{"state":"idle","available":true,"sequence":3,"remote_view":"true"}',
+  '{"state":"idle","available":true,"sequence":3,"remote_view":null}',
+  '{"state":"recognized","available":true,"sequence":3,"remote_view":true}',
+  '{"state":"idle","available":true,"sequence":-1,"remote_view":true}',
+  '{"state":"idle","available":"yes","sequence":3,"remote_view":true}',
+  '{"state":"idle","available":true,"sequence":3,"remote_view":true',
+  '[1,2,3,4]',
+  'null',
+];
+console.log(JSON.stringify(cases.map(parseLine)));
+"#;
+    let script = format!(
+        "{}\n{}\n{}\n{cases}",
+        constant("WATCH_KEYS"),
+        constant("STATES"),
+        parse
+    );
+    let dir = std::env::temp_dir().join(format!("soos_lkg13_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("parse.mjs");
+    fs::write(&file, script).unwrap();
+    let out = Command::new("node").arg(&file).output().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "node: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        stdout.trim(),
+        "[{\"state\":\"scanning\",\"available\":true,\"sequence\":3,\"remoteView\":true},\
+         {\"state\":\"idle\",\"available\":false,\"sequence\":0,\"remoteView\":false},\
+         null,null,null,null,null,null,null,null,null,null,null]"
+    );
 }

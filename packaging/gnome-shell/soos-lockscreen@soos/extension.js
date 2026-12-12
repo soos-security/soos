@@ -2,12 +2,14 @@
  * soos lock-screen extension (GitHub 405, PR 4 of the lock-screen epic; ADR 2026-10-17
  * "GNOME Shell Lock-Screen Extension"; user documentation Docs/LOCKSCREEN_WIDGET.md).
  *
- * While the session is locked, runs `soos-lockstatus --watch` (fixed argv, no shell), reads its
- * JSON lines with a bounded length and shows one non-reactive card on the lock screen: a ring,
- * the pink star and the words "Scanning" or "Not recognized". Only three states exist (Idle,
- * Scanning, Not recognized); `available: false` looks exactly like Idle. The extension reads a
- * coarse state and nothing else: it cannot unlock, start a scan, wake the camera or send input,
- * and it connects no input signal at all.
+ * While the session is locked, runs `soos-lockstatus --watch --remote-view` (fixed argv, no
+ * shell), reads its JSON lines with a bounded length and shows one non-reactive card on the lock
+ * screen: a ring, the pink star and the words "Scanning" or "Not recognized". Only three states
+ * exist (Idle, Scanning, Not recognized); `available: false` looks exactly like Idle. While a
+ * soos-remote live camera view runs, a motionless amber line "Remote camera view" shows below the
+ * card (GitHub 763; ADR 2026-12-12 "On-Screen Remote View Indicator" item (10)). The extension
+ * reads a coarse state and one flag, nothing else: it cannot unlock, start a scan, wake the
+ * camera or send input, and it connects no input signal at all.
  *
  * Kill switch: when /etc/soos/lockwidget.disable exists at lock time, nothing is shown and no
  * process is started. Reduced motion follows org.gnome.desktop.interface enable-animations
@@ -27,10 +29,13 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 const SOOS_LOCKSTATUS_CANDIDATES = ['/usr/bin/soos-lockstatus', '/usr/local/bin/soos-lockstatus'];
 const KILL_SWITCH_PATH = '/etc/soos/lockwidget.disable';
 
-/* The `--watch` line contract (Docs/LOCKSCREEN_WIDGET.md section 6), keys sorted. */
-const WATCH_KEYS = ['available', 'sequence', 'state'];
+/*
+ * The `--watch --remote-view` line contract (Docs/LOCKSCREEN_WIDGET.md section 6), keys sorted.
+ * The fourth key is always present in that mode: a line without it is a protocol error.
+ */
+const WATCH_KEYS = ['available', 'remote_view', 'sequence', 'state'];
 const STATES = ['idle', 'scanning', 'not_recognized'];
-/* A bridge line is at most 96 bytes; anything longer is a protocol error. */
+/* A bridge line is at most 128 bytes; anything longer than this bound is a protocol error. */
 const MAX_LINE_BYTES = 256;
 const READ_CHUNK_BYTES = 256;
 const RESPAWN_DELAYS_MS = [1000, 2000, 4000, 8000];
@@ -53,11 +58,13 @@ const RING_CLASSES = {
     scanning: 'soos-scanning',
     not_recognized: 'soos-not-recognized',
 };
-const IDLE_VIEW = {state: 'idle', available: false, sequence: 0};
+const REMOTE_VIEW_LABEL = 'Remote camera view';
+const IDLE_VIEW = {state: 'idle', available: false, sequence: 0, remoteView: false};
 
 /**
- * Parses one `--watch` line; returns null for anything but an object with exactly the three
- * keys and valid values. Only `state`, `available` and `sequence` are ever read.
+ * Parses one `--watch --remote-view` line; returns null for anything but an object with exactly
+ * the four keys and valid values. Only `state`, `available`, `sequence` and `remote_view` are
+ * ever read.
  *
  * @param {string} text - one line without its newline
  * @returns {object|null} the view
@@ -82,7 +89,14 @@ function parseLine(text) {
         return null;
     if (!Number.isSafeInteger(value.sequence) || value.sequence < 0)
         return null;
-    return {state: value.state, available: value.available, sequence: value.sequence};
+    if (typeof value.remote_view !== 'boolean')
+        return null;
+    return {
+        state: value.state,
+        available: value.available,
+        sequence: value.sequence,
+        remoteView: value.remote_view,
+    };
 }
 
 /**
@@ -164,6 +178,7 @@ export default class SoosLockscreenExtension extends Extension {
             this._ring = null;
             this._star = null;
             this._label = null;
+            this._remoteLabel = null;
             this._bridge = null;
             this._respawnId = 0;
             this._respawnIndex = 0;
@@ -201,7 +216,7 @@ export default class SoosLockscreenExtension extends Extension {
         // show read-only face-scan status on the lock screen and the unlock dialog, so it must
         // stay enabled while the session is locked. It cannot unlock and connects no input
         // signal. Everything it created is removed here: the bridge process and its cancellable,
-        // every GLib source, both signal handlers and the card actor.
+        // every GLib source, both signal handlers and the card actors.
         try {
             if (this._sessionId)
                 Main.sessionMode.disconnect(this._sessionId);
@@ -273,6 +288,18 @@ export default class SoosLockscreenExtension extends Extension {
             layout_manager: new Clutter.BinLayout(),
             constraints: new Layout.MonitorConstraint({primary: true}),
         });
+        /* The card and, below it, the remote view line; the shake moves the card only. */
+        const column = new St.Widget({
+            reactive: false,
+            can_focus: false,
+            track_hover: false,
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.START,
+            layout_manager: new Clutter.BoxLayout({
+                orientation: Clutter.Orientation.VERTICAL,
+                spacing: 8,
+            }),
+        });
         const card = new St.Widget({
             name: 'soos-lockscreen',
             style_class: 'soos-lock-card',
@@ -319,15 +346,27 @@ export default class SoosLockscreenExtension extends Extension {
             track_hover: false,
             y_align: Clutter.ActorAlign.CENTER,
         });
+        const remoteLabel = new St.Label({
+            style_class: 'soos-lock-remote',
+            text: REMOTE_VIEW_LABEL,
+            visible: false,
+            reactive: false,
+            can_focus: false,
+            track_hover: false,
+            x_align: Clutter.ActorAlign.CENTER,
+        });
         ring.add_child(star);
         card.add_child(ring);
         card.add_child(label);
-        frame.add_child(card);
+        column.add_child(card);
+        column.add_child(remoteLabel);
+        frame.add_child(column);
         this._frame = frame;
         this._card = card;
         this._ring = ring;
         this._star = star;
         this._label = label;
+        this._remoteLabel = remoteLabel;
         this._starAngle = 0;
         this._applyMotionClass();
         /* Last child of the shield group: drawn above the shell's own lock screen content. */
@@ -360,6 +399,7 @@ export default class SoosLockscreenExtension extends Extension {
         this._ring.add_style_class_name(RING_CLASSES[shown]);
         this._label.text = LABELS[shown];
         this._label.visible = shown !== 'idle';
+        this._remoteLabel.visible = view.remoteView === true;
         if (shown === 'scanning') {
             const now = nowMs();
             if (view.sequence !== this._scanSequence || now - this._scanStartMs > SCAN_MAX_AGE_MS) {
@@ -454,7 +494,7 @@ export default class SoosLockscreenExtension extends Extension {
         }
         let proc;
         try {
-            proc = Gio.Subprocess.new([path, '--watch'],
+            proc = Gio.Subprocess.new([path, '--watch', '--remote-view'],
                 Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
         } catch {
             console.warn('soos-lockscreen: starting soos-lockstatus failed');
@@ -628,6 +668,7 @@ export default class SoosLockscreenExtension extends Extension {
         this._ring = null;
         this._star = null;
         this._label = null;
+        this._remoteLabel = null;
         this._starAngle = 0;
         this._scanSequence = -1;
         this._shakenSequence = -1;
