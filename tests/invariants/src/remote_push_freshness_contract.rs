@@ -27,7 +27,9 @@
 use std::fs;
 use std::process::Command;
 
-use crate::remote_companion_contract::{read, strip_comments, workspace_root};
+use crate::remote_companion_contract::{
+    read, strip_comments, sw_delivery_block, sw_without_delivery_block, workspace_root,
+};
 
 const SW_JS: &str = "crates/remote/assets/sw.js";
 const APP_JS: &str = "crates/remote/assets/app.js";
@@ -378,14 +380,22 @@ fn test_pfr5_freshness_wiring_and_traceability() {
         !code.contains("notification.timestamp"),
         "sw.js never trusts notification.timestamp (WebKit drops it; GitHub #568)"
     );
+    // Owner-approved contract migration (2026-12-12, GitHub #568): the delivery block is the
+    // worker's single storage exception (pinned by PSQ8).
+    let outside = strip_comments(&sw_without_delivery_block(&sw));
     for forbidden in ["indexedDB", "localStorage", "caches", "setInterval"] {
-        assert!(!code.contains(forbidden), "sw.js must not use {forbidden}");
+        assert!(
+            !outside.contains(forbidden),
+            "sw.js must not use {forbidden}"
+        );
     }
     let push = read(PUSH_RS);
     assert!(push.contains("pub fn utc_minute_label(unix_ms: u64) -> String"));
+    // Contract migration (GitHub #568 follow-ups): `notification.data` now also carries the
+    // sequence number and the receipt tag; the event time is still its `t`.
     assert!(
-        push.contains("    data: Option<EventTime>,\n")
-            && push.contains("struct EventTime {\n    t: u64,\n}"),
+        push.contains("    data: Option<NotificationData>,\n")
+            && push.contains("struct NotificationData {\n    #[serde(skip_serializing_if = \"Option::is_none\")]\n    t: Option<u64>,\n"),
         "the event time travels in notification.data.t"
     );
     assert_eq!(
@@ -414,6 +424,584 @@ fn test_pfr5_freshness_wiring_and_traceability() {
                 .lines()
                 .any(|l| l.starts_with(&format!("| PFR{n} |"))),
             "matrix row PFR{n}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// PSQ8, PSQ9 — sequence numbers and delivery receipts (GitHub #568 follow-ups, ADR
+// 2026-12-12 "Web Push Sequence Numbers and Authenticated Delivery Receipts")
+// ---------------------------------------------------------------------------------------
+
+const ROUTES_RS: &str = "crates/remote/src/routes.rs";
+const REMOTE_PUSH_RS: &str = "crates/remote/src/push.rs";
+const PUSH_CORE_LIB: &str = "crates/push-core/src/lib.rs";
+const RECEIPT_ADR_TITLE: &str = "Web Push Sequence Numbers and Authenticated Delivery Receipts";
+
+/// The PFR4 harness extended to scenarios (PSQ9): one `vm` context per scenario, so the worker
+/// keeps one fake IndexedDB across its pushes; each push is dispatched after the previous one
+/// settled. The fake IndexedDB is `ok` (in memory, one value per key, the upgrade on first
+/// open), `broken` (every open fails) or `absent` (no `indexedDB` global); `fetch` resolves
+/// (`ok`), rejects (`reject`) or throws synchronously (`throw`). Prints one line per push:
+/// `count|fetches|title|body|tag|url|action|body|credentials|stored` (the last request of that
+/// push, empty when none; `stored` is the stored highest number after the push).
+const SCENARIO_HARNESS: &str = r#"
+"use strict";
+const vm = require("vm");
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[2], "utf8");
+const scenarios = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+function fakeIndexedDb(databases) {
+  return {
+    open: (name, version) => {
+      const request = {};
+      setTimeout(() => {
+        let db = databases[name];
+        const created = db === undefined;
+        if (created) {
+          db = { stores: {} };
+          databases[name] = db;
+        }
+        const handle = {
+          createObjectStore: (store) => { db.stores[store] = {}; },
+          transaction: (store, mode) => {
+            if (db.stores[store] === undefined || mode !== "readwrite") {
+              throw new Error("no such store or mode");
+            }
+            const tx = {};
+            const values = db.stores[store];
+            tx.objectStore = () => ({
+              get: (key) => {
+                const read = {};
+                setTimeout(() => {
+                  read.result = values[key];
+                  if (read.onsuccess) { read.onsuccess(); }
+                  setTimeout(() => { if (tx.oncomplete) { tx.oncomplete(); } }, 0);
+                }, 0);
+                return read;
+              },
+              put: (value, key) => { values[key] = value; },
+            });
+            return tx;
+          },
+          close: () => {},
+        };
+        request.result = handle;
+        if (created && request.onupgradeneeded) { request.onupgradeneeded(); }
+        if (request.onsuccess) { request.onsuccess(); }
+      }, 0);
+      return request;
+    },
+  };
+}
+function brokenIndexedDb() {
+  return {
+    open: () => {
+      const request = { error: new Error("broken") };
+      setTimeout(() => { if (request.onerror) { request.onerror(); } }, 0);
+      return request;
+    },
+  };
+}
+async function scenario(sc) {
+  const handlers = {};
+  const databases = {};
+  let shown = [];
+  let requests = [];
+  const self = {
+    addEventListener: (type, fn) => { handlers[type] = fn; },
+    registration: {
+      showNotification: (title, options) => {
+        shown.push({ title: title, options: options });
+        return Promise.resolve();
+      },
+      pushManager: {},
+    },
+    clients: {},
+  };
+  const globals = {
+    self: self,
+    fetch: (url, init) => {
+      requests.push({ url: url, init: init });
+      if (sc.fetch === "throw") { throw new Error("no network"); }
+      if (sc.fetch === "reject") { return Promise.reject(new Error("no network")); }
+      return Promise.resolve({ status: 200 });
+    },
+    setTimeout: setTimeout,
+    clearTimeout: clearTimeout,
+    AbortController: AbortController,
+    TextEncoder: TextEncoder,
+  };
+  if (sc.idb === "ok") { globals.indexedDB = fakeIndexedDb(databases); }
+  if (sc.idb === "broken") { globals.indexedDB = brokenIndexedDb(); }
+  const ctx = vm.createContext(globals);
+  vm.runInContext("Date.now = function () { return " + sc.now + "; };", ctx);
+  vm.runInContext(src, ctx, { filename: "sw.js" });
+  const out = [];
+  for (const push of sc.pushes) {
+    shown = [];
+    requests = [];
+    const waits = [];
+    let data = null;
+    if (push.payload !== undefined) {
+      data = { json: () => JSON.parse(JSON.stringify(push.payload)) };
+    }
+    const event = { data: data, waitUntil: (p) => { waits.push(p); } };
+    if (push.notification !== undefined) {
+      event.notification = push.notification;
+    }
+    handlers.push(event);
+    await Promise.all(waits);
+    const first = shown.length > 0 ? shown[0] : { title: "", options: {} };
+    const last = requests.length > 0 ? requests[requests.length - 1] : null;
+    const db = databases["soos-push"];
+    const stored = db && db.stores.sequence ? db.stores.sequence.highest : undefined;
+    out.push([
+      shown.length,
+      requests.length,
+      first.title,
+      first.options.body,
+      first.options.tag,
+      last ? last.url : "",
+      last ? last.init.headers["X-Soos-Action"] : "",
+      last ? last.init.body : "",
+      last ? last.init.credentials + "/" + last.init.method : "",
+      stored === undefined ? "" : String(stored),
+    ].join("|"));
+  }
+  return out.join("\n");
+}
+(async () => {
+  const out = [];
+  for (const sc of scenarios) {
+    out.push(await scenario(sc));
+  }
+  process.stdout.write(out.join("\n=====\n"));
+})().catch((e) => { process.stderr.write(String(e && e.stack)); process.exit(2); });
+"#;
+
+/// What one push of a scenario did.
+struct PushRun {
+    count: usize,
+    fetches: usize,
+    title: String,
+    body: String,
+    tag: String,
+    url: String,
+    action: String,
+    request_body: String,
+    mode: String,
+    stored: String,
+}
+
+/// Runs the scenarios (JSON objects); `None` when `node` is absent outside CI.
+fn run_scenarios(scenarios: &[String]) -> Option<Vec<Vec<PushRun>>> {
+    if !node_available() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "node is required in CI for the sw.js behaviour check (PSQ9)"
+        );
+        eprintln!("node not installed: sw.js sequence and receipt check skipped");
+        return None;
+    }
+    let dir = std::env::temp_dir().join(format!("soos_psq9_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let harness = dir.join("harness.cjs");
+    let input = dir.join("scenarios.json");
+    fs::write(&harness, SCENARIO_HARNESS).unwrap();
+    fs::write(&input, format!("[{}]", scenarios.join(","))).unwrap();
+    let out = Command::new("node")
+        .arg(&harness)
+        .arg(workspace_root().join(SW_JS))
+        .arg(&input)
+        .output()
+        .unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "node harness: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    let runs: Vec<Vec<PushRun>> = text
+        .split("\n=====\n")
+        .map(|block| {
+            block
+                .split('\n')
+                .map(|line| {
+                    let f: Vec<&str> = line.split('|').collect();
+                    assert_eq!(f.len(), 10, "{line}");
+                    PushRun {
+                        count: f[0].parse().unwrap(),
+                        fetches: f[1].parse().unwrap(),
+                        title: f[2].to_string(),
+                        body: f[3].to_string(),
+                        tag: f[4].to_string(),
+                        url: f[5].to_string(),
+                        action: f[6].to_string(),
+                        request_body: f[7].to_string(),
+                        mode: f[8].to_string(),
+                        stored: f[9].to_string(),
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    assert_eq!(runs.len(), scenarios.len());
+    Some(runs)
+}
+
+/// A 22-character receipt tag of the test (`n` makes it distinct).
+fn tag(n: u8) -> String {
+    format!("Ab-_0123456789xyzXYZq{}", char::from(b'a' + n))
+}
+
+/// A raw-path payload of `kind` with `data` (a JSON object text, without braces) as its
+/// `notification.data` members.
+fn stamped(kind: &str, tag_name: &str, data: &str) -> String {
+    format!(
+        "{{\"payload\":{{\"web_push\":8030,\"mutable\":true,\"notification\":{{\"title\":\"Shown {kind}\",\"body\":\"Body {kind}\",\"navigate\":\"https://pc.tail1234.ts.net/\",\"lang\":\"en\",\"tag\":\"{tag_name}\",\"data\":{{{data}}}}},\"soos\":{{\"v\":1,\"kind\":\"{kind}\"}}}}}}"
+    )
+}
+
+/// A stamped test notification with number `s` and tag `r` (untimed).
+fn test_msg(s: u64, r: &str) -> String {
+    stamped("test", "soos-test", &format!("\"s\":{s},\"r\":\"{r}\""))
+}
+
+/// A stamped alert with event time `t`.
+fn alert_msg(t: u64, s: u64, r: &str) -> String {
+    stamped(
+        "alerts",
+        "soos-alerts",
+        &format!("\"t\":{t},\"s\":{s},\"r\":\"{r}\""),
+    )
+}
+
+fn scenario(idb: &str, fetch: &str, pushes: &[String]) -> String {
+    format!(
+        "{{\"now\":{NOW_MS},\"idb\":\"{idb}\",\"fetch\":\"{fetch}\",\"pushes\":[{}]}}",
+        pushes.join(",")
+    )
+}
+
+/// PSQ9 (GitHub #568 follow-ups): the worker's sequence check and receipt under Node's `vm`
+/// module, with a fake IndexedDB kept across the pushes of one scenario.
+#[test]
+fn test_psq9_service_worker_sequence_and_receipt_behaviour() {
+    let fresh = NOW_MS - 60_000;
+    let day_old = NOW_MS - 24 * 3_600_000;
+    let (r1, r2, r3) = (tag(1), tag(2), tag(3));
+    assert_eq!(r1.len(), 22);
+    let scenarios = vec![
+        // 0: a current message is shown and confirmed once; the same number again, a lower
+        // one, then a higher one.
+        scenario(
+            "ok",
+            "ok",
+            &[
+                test_msg(100, &r1),
+                test_msg(100, &r1),
+                test_msg(99, &r2),
+                alert_msg(fresh, 101, &r3),
+            ],
+        ),
+        // 1: a failed receipt (rejected, then thrown) is silent: the notification is shown.
+        scenario("ok", "reject", &[test_msg(5, &r1)]),
+        scenario("ok", "throw", &[test_msg(6, &r1)]),
+        // 3: a broken storage: the time check alone decides, both are shown and confirmed.
+        scenario("broken", "ok", &[test_msg(7, &r1), test_msg(7, &r1)]),
+        // 4: no IndexedDB at all: the same.
+        scenario("absent", "ok", &[test_msg(8, &r1)]),
+        // 5: invalid stamps are late (fail closed) and confirm nothing; an unstamped message
+        // (sent before this version) is shown without a receipt and stores nothing.
+        scenario(
+            "ok",
+            "ok",
+            &[
+                stamped("test", "soos-test", "\"s\":10"),
+                stamped("test", "soos-test", &format!("\"r\":\"{r1}\"")),
+                stamped("test", "soos-test", &format!("\"s\":\"10\",\"r\":\"{r1}\"")),
+                stamped("test", "soos-test", &format!("\"s\":0,\"r\":\"{r1}\"")),
+                stamped("test", "soos-test", &format!("\"s\":1.5,\"r\":\"{r1}\"")),
+                stamped(
+                    "test",
+                    "soos-test",
+                    &format!("\"s\":9007199254740992,\"r\":\"{r1}\""),
+                ),
+                stamped("test", "soos-test", "\"s\":11,\"r\":\"short\""),
+                stamped("test", "soos-test", "\"s\":11,\"r\":\"++++++++++++++++++++++\""),
+                stamped("test", "soos-test", ""),
+                test_msg(12, &r2),
+            ],
+        ),
+        // 6: a late (day-old) stamped alert is late by time and does not advance the stored
+        // number, so a fresh message with a lower number than the late one is still current.
+        scenario(
+            "ok",
+            "ok",
+            &[alert_msg(day_old, 200, &r1), alert_msg(fresh, 150, &r2)],
+        ),
+        // 7: the mutable declarative path (WebKit model: no event.data, the data kept).
+        format!(
+            "{{\"now\":{NOW_MS},\"idb\":\"ok\",\"fetch\":\"ok\",\"pushes\":[{0},{0}]}}",
+            format!(
+                "{{\"notification\":{{\"title\":\"Your PC is back online\",\"body\":\"b\",\"tag\":\"soos-online\",\"timestamp\":{NOW_MS},\"data\":{{\"t\":{fresh},\"s\":300,\"r\":\"{r1}\"}}}}}}"
+            )
+        ),
+    ];
+    let Some(runs) = run_scenarios(&scenarios) else {
+        return;
+    };
+    let current = |run: &PushRun, label: &str, title: &str, seq: u64, r: &str| {
+        assert_eq!(run.count, 1, "{label}: one notification");
+        assert_eq!(run.title, title, "{label}");
+        assert_ne!(run.body, LATE_BODY, "{label}");
+        assert_eq!(run.fetches, 1, "{label}: one receipt");
+        assert_eq!(run.url, "/api/push/receipt", "{label}");
+        assert_eq!(run.action, "push-receipt", "{label}");
+        assert_eq!(run.mode, "same-origin/POST", "{label}");
+        assert_eq!(
+            run.request_body,
+            format!("{{\"s\":{seq},\"r\":\"{r}\"}}"),
+            "{label}: the number and the tag only"
+        );
+    };
+    let late = |run: &PushRun, label: &str| {
+        assert_eq!(run.count, 1, "{label}: one notification");
+        assert_eq!(run.title, "soos", "{label}");
+        assert_eq!(run.body, LATE_BODY, "{label}");
+        assert_eq!(run.tag, "soos-late", "{label}");
+        assert_eq!(run.fetches, 0, "{label}: no receipt");
+    };
+    let s0 = &runs[0];
+    current(&s0[0], "first", "Shown test", 100, &r1);
+    assert_eq!(s0[0].stored, "100");
+    late(&s0[1], "repeated");
+    late(&s0[2], "older");
+    assert_eq!(
+        s0[2].stored, "100",
+        "a lower number never lowers the stored one"
+    );
+    current(&s0[3], "next", "Shown alerts", 101, &r3);
+    assert_eq!(s0[3].tag, "soos-alerts");
+    assert_eq!(s0[3].stored, "101");
+    for (i, label) in [(1, "rejected receipt"), (2, "thrown receipt")] {
+        let run = &runs[i][0];
+        assert_eq!(run.count, 1, "{label}");
+        assert_eq!(run.title, "Shown test", "{label}");
+        assert_eq!(run.fetches, 1, "{label}: one attempt, no retry");
+    }
+    current(&runs[3][0], "broken storage", "Shown test", 7, &r1);
+    current(
+        &runs[3][1],
+        "broken storage, same number",
+        "Shown test",
+        7,
+        &r1,
+    );
+    assert_eq!(runs[3][1].stored, "");
+    current(&runs[4][0], "no storage", "Shown test", 8, &r1);
+    let s5 = &runs[5];
+    for (i, run) in s5.iter().enumerate().take(8) {
+        late(run, &format!("invalid stamp {i}"));
+        assert_eq!(run.stored, "", "invalid stamp {i} stores nothing");
+    }
+    assert_eq!(s5[8].count, 1);
+    assert_eq!(s5[8].title, "Shown test", "unstamped: shown");
+    assert_eq!(s5[8].fetches, 0, "unstamped: no receipt");
+    assert_eq!(s5[8].stored, "", "unstamped: nothing stored");
+    current(&s5[9], "after unstamped", "Shown test", 12, &r2);
+    late(&runs[6][0], "day-old stamped alert");
+    assert_eq!(runs[6][0].stored, "", "a late message stores nothing");
+    current(&runs[6][1], "fresh after late", "Shown alerts", 150, &r2);
+    current(
+        &runs[7][0],
+        "declarative",
+        "Your PC is back online",
+        300,
+        &r1,
+    );
+    late(&runs[7][1], "declarative repeated");
+}
+
+/// PSQ8 (GitHub #568 follow-ups): static wiring. The `sw.js` delivery block is the worker's
+/// only storage and only push-time request: one database, one store, one key, the number only;
+/// one `fetch(` to the receipt path; the constants mirror the Rust ones. The receipt route is
+/// never Funnel-public and needs no tailnet session; `verify_receipt` has one caller, the
+/// route; the page shows the receipt; docs, ADR and matrix rows exist.
+#[test]
+fn test_psq8_receipt_wiring_and_traceability() {
+    let sw = read(SW_JS);
+    let block = strip_comments(sw_delivery_block(&sw));
+    assert_eq!(block.matches("indexedDB").count(), 1, "one IndexedDB use");
+    assert!(block.contains("indexedDB.open(SEQUENCE_DB, 1)"));
+    for needle in [
+        "const SEQUENCE_DB = \"soos-push\";",
+        "const SEQUENCE_STORE = \"sequence\";",
+        "const SEQUENCE_KEY = \"highest\";",
+        "store.put(seq, SEQUENCE_KEY)",
+        "db.transaction(SEQUENCE_STORE, \"readwrite\")",
+        "const RECEIPT_TIMEOUT_MS = 10000;",
+        "credentials: \"same-origin\"",
+        "cache: \"no-store\"",
+        "clearTimeout(timer)",
+        "JSON.stringify({ s: seq, r: receipt })",
+    ] {
+        assert!(
+            block.contains(needle),
+            "the delivery block must contain {needle}"
+        );
+    }
+    assert_eq!(
+        block.matches(".put(").count(),
+        1,
+        "one write, of the number only"
+    );
+    assert_eq!(block.matches("fetch(").count(), 1, "one request");
+    assert!(block.contains("fetch(RECEIPT_PATH, {"));
+    for forbidden in [
+        "caches",
+        "localStorage",
+        "sessionStorage",
+        "setInterval",
+        "http://",
+        "https://",
+        "title",
+        "body: shown",
+        "notification",
+        "deleteDatabase",
+    ] {
+        assert!(
+            !block.contains(forbidden),
+            "the delivery block must not contain {forbidden}"
+        );
+    }
+    let code = strip_comments(&sw);
+    let lib = read(REMOTE_LIB);
+    let routes = read(ROUTES_RS);
+    let js_text = |name: &str| -> String {
+        let needle = format!("const {name} = \"");
+        let at = code
+            .find(&needle)
+            .unwrap_or_else(|| panic!("sw.js defines {name}"));
+        code[at + needle.len()..]
+            .split('"')
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(js_text("RECEIPT_PATH"), "/api/push/receipt");
+    assert!(routes.contains("pub const PUSH_RECEIPT_PATH: &str = \"/api/push/receipt\";"));
+    assert_eq!(js_text("RECEIPT_ACTION"), "push-receipt");
+    assert!(lib.contains("pub const ACTION_PUSH_RECEIPT: &str = \"push-receipt\";"));
+    assert_eq!(
+        js_number(&code, "RECEIPT_BODY_LIMIT"),
+        rust_number(&lib, "MAX_PUSH_RECEIPT_BODY_BYTES")
+    );
+    assert_eq!(
+        js_number(&code, "MAX_SEQUENCE"),
+        rust_number(&read(PUSH_CORE_LIB), "MAX_PUSH_SEQUENCE")
+    );
+    // The push listener: the check, then the notification, then the receipt.
+    let push = &code[code.find("addEventListener(\"push\"").unwrap()..];
+    let push = &push[..push.find("});").unwrap()];
+    let (check, show, receipt) = (
+        push.find("checkSequence(read)").expect("checkSequence"),
+        push.find("showNotification(").expect("showNotification"),
+        push.find("sendReceipt(shown)").expect("sendReceipt"),
+    );
+    assert!(
+        check < show && show < receipt,
+        "check → show → receipt: {push}"
+    );
+
+    // The route: never Funnel-public, no tailnet session, a body route.
+    let public = routes
+        .split("pub fn is_funnel_public")
+        .nth(1)
+        .unwrap()
+        .split("\n}\n")
+        .next()
+        .unwrap();
+    assert!(!public.contains("PushReceipt"), "never Funnel-public");
+    let session = routes
+        .split("pub fn requires_tailnet_session")
+        .nth(1)
+        .unwrap()
+        .split("\n}\n")
+        .next()
+        .unwrap();
+    assert!(!session.contains("PushReceipt"), "the tag is its own proof");
+    let body = routes
+        .split("pub fn accepts_body")
+        .nth(1)
+        .unwrap()
+        .split("\n}\n")
+        .next()
+        .unwrap();
+    assert!(body.contains("PUSH_RECEIPT_PATH"));
+
+    // The tag is checked in one place: the receipt handler.
+    let remote_push = read(REMOTE_PUSH_RS);
+    assert_eq!(remote_push.matches("verify_receipt(").count(), 1);
+    let handler = remote_push
+        .split("pub(crate) async fn receipt(&self, body: &[u8]) -> RouteAnswer {")
+        .nth(1)
+        .expect("the receipt handler")
+        .split("\n    }\n")
+        .next()
+        .unwrap();
+    assert!(handler.contains("verify_receipt("));
+    for forbidden in ["debug!", "info!", "warn!", "error!", "audit::"] {
+        assert!(
+            !handler.contains(forbidden),
+            "the receipt handler never logs: {forbidden}"
+        );
+    }
+    for entry in crate::remote_companion_contract::rust_files("crates") {
+        let (rel, text) = entry;
+        if rel.contains("/src/") && rel != REMOTE_PUSH_RS && rel != PUSH_RS {
+            assert!(
+                !text.contains("verify_receipt("),
+                "{rel} must not check receipts"
+            );
+        }
+    }
+
+    // The page and the docs.
+    let app = read(APP_JS);
+    for needle in [
+        "Delivered to the phone at ",
+        "Every device confirmed the last notification, latest at ",
+        "not yet confirmed by the phone",
+        "view.receipt",
+    ] {
+        assert!(app.contains(needle), "app.js must contain {needle}");
+    }
+    let doc = read(REMOTE_DOC);
+    for needle in [
+        "/api/push/receipt",
+        "push-receipt",
+        "Delivered to the phone at",
+        "IndexedDB",
+        "receipt_key",
+        "MAX_PUSH_SEQUENCE",
+    ] {
+        assert!(doc.contains(needle), "REMOTE_COMPANION.md names {needle}");
+    }
+    let decisions = read(DECISIONS);
+    assert!(
+        decisions.contains(RECEIPT_ADR_TITLE),
+        "the ADR of the follow-ups"
+    );
+    let matrix = read(MATRIX);
+    for n in 1..=9 {
+        assert!(
+            matrix
+                .lines()
+                .any(|l| l.starts_with(&format!("| PSQ{n} |"))),
+            "matrix row PSQ{n}"
         );
     }
 }

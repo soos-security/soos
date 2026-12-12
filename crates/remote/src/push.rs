@@ -47,6 +47,7 @@ use crate::offline::{OfflineNotice, OfflineNoticeSink};
 use crate::server::UnixClock;
 use crate::webpush::{encrypt, parse_subscription_keys, JwtCache, VapidKey, WebPushError};
 use crate::{ACTIVITY_PUSH_MIN_INTERVAL_MS, PUSH_ACTIVITY_TOPIC};
+use crate::{MAX_PUSH_RECEIPT_BODY_BYTES, PUSH_MAX_RECEIPTS_PER_WINDOW, PUSH_RECEIPT_WINDOW_MS};
 use crate::{
     MAX_PUSH_SUBSCRIBE_BODY_BYTES, MAX_PUSH_SUBSCRIPTIONS, PUSH_CARRY_FLUSH_MS,
     PUSH_CONNECT_UNIX_TIMEOUT_MS, PUSH_EXCHANGE_TIMEOUT_MS, PUSH_RETRY_DELAYS_MS,
@@ -58,12 +59,14 @@ use crate::{OFFLINE_RETRY_DELAYS_MS, PUSH_OFFLINE_TOPIC};
 // The subscription store, the scheduler, the payloads and notices, the transport seam and the
 // view types: defined once in `soos-push-core` (GitHub #671), re-exported at their former path.
 pub use soos_push_core::push::{
-    activity_payload, activity_payload_with, alert_payload, back_online_payload,
-    push_socket_candidates, subscription_line, test_payload, utc_minute_label, ActivityNotice,
-    AlarmNotice, DueMessage, LastDelivery, PushDeviceView, PushScheduler, PushService,
-    PushSettings, PushSocketCandidate, PushState, PushStore, PushStoreError, PushStoreFile,
-    PushSubscription, PushSummary, PushTransport, PushUnavailableReason, PushView, RenewResult,
-    SenderState, SubscribeBody, SubscribeKeys, TransportError, UnsubscribeBody, UpsertResult,
+    activity_payload, activity_payload_stamped, activity_payload_with, alert_payload,
+    alert_payload_stamped, back_online_payload, back_online_payload_stamped, next_sequence,
+    push_socket_candidates, receipt_matches, receipt_tag, subscription_line, test_payload,
+    test_payload_stamped, utc_minute_label, ActivityNotice, AlarmNotice, DueMessage, LastDelivery,
+    PushDeviceView, PushReceiptView, PushScheduler, PushService, PushSettings, PushSocketCandidate,
+    PushStamp, PushState, PushStore, PushStoreError, PushStoreFile, PushSubscription, PushSummary,
+    PushTransport, PushUnavailableReason, PushView, ReceiptKey, RenewResult, SenderState,
+    SubscribeBody, SubscribeKeys, TransportError, UnsubscribeBody, UpsertResult,
 };
 
 /// Runs `op` until it is not [`PushStoreError::Locked`], sleeping `STORE_LOCK_RETRY_MS`
@@ -215,6 +218,63 @@ struct PushStatus {
     last_delivery: Option<LastDelivery>,
     sender: SenderState,
     delivery_failing: bool,
+    /// Accepted and confirmed messages per device since start (GitHub #568), at most
+    /// `MAX_PUSH_SUBSCRIPTIONS` entries.
+    tracks: Vec<DeliveryTrack>,
+}
+
+/// What the push service accepted for one device and what the phone confirmed (GitHub #568).
+struct DeliveryTrack {
+    endpoint: PushEndpoint,
+    /// Sequence number of the newest message the push service accepted (0: none yet).
+    accepted_seq: u64,
+    /// Sequence number of the newest message the phone confirmed (0: none yet).
+    receipted_seq: u64,
+    /// When that receipt reached the PC (Unix ms).
+    receipted_unix_ms: Option<u64>,
+}
+
+impl PushStatus {
+    /// The track of `endpoint`, created when absent (the oldest track gives way at the bound).
+    fn track(&mut self, endpoint: &PushEndpoint) -> Option<&mut DeliveryTrack> {
+        if !self.tracks.iter().any(|t| t.endpoint == *endpoint) {
+            if self.tracks.len() >= MAX_PUSH_SUBSCRIPTIONS && !self.tracks.is_empty() {
+                self.tracks.remove(0);
+            }
+            self.tracks.push(DeliveryTrack {
+                endpoint: endpoint.clone(),
+                accepted_seq: 0,
+                receipted_seq: 0,
+                receipted_unix_ms: None,
+            });
+        }
+        self.tracks.iter_mut().find(|t| t.endpoint == *endpoint)
+    }
+
+    /// The receipt view over the devices still stored (GitHub #568).
+    fn receipt_view(&self, stored: &[PushEndpoint]) -> Option<PushReceiptView> {
+        let live = self.tracks.iter().filter(|t| stored.contains(&t.endpoint));
+        let mut newest: Option<u64> = None;
+        let mut current = true;
+        for track in live {
+            if let Some(at) = track.receipted_unix_ms {
+                newest = Some(newest.map_or(at, |n| n.max(at)));
+            }
+            if track.accepted_seq > track.receipted_seq {
+                current = false;
+            }
+        }
+        newest.map(|unix_ms| PushReceiptView { unix_ms, current })
+    }
+}
+
+/// The JSON body of `POST /api/push/receipt` (GitHub #568): the message's sequence number and
+/// receipt tag. No `Debug`: the tag is a capability.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReceiptBody {
+    s: u64,
+    r: soos_push_core::push::SecretText,
 }
 
 /// A route answer: status and fixed result code.
@@ -241,6 +301,8 @@ pub(crate) struct PushRuntime {
     pub(crate) route_gate: tokio::sync::Mutex<Option<Instant>>,
     /// Gate of the test notification.
     pub(crate) test_gate: tokio::sync::Mutex<Option<Instant>>,
+    /// Rate limit of the delivery receipts (GitHub #568): window start and count.
+    pub(crate) receipt_gate: tokio::sync::Mutex<(Option<Instant>, u32)>,
 }
 
 /// What one dispatch sends.
@@ -343,6 +405,7 @@ impl PushRuntime {
                 last_delivery: None,
                 sender: SenderState::Unknown,
                 delivery_failing: false,
+                tracks: Vec::new(),
             }),
             scheduler: Mutex::new(PushScheduler::new()),
             wake: Notify::new(),
@@ -350,6 +413,7 @@ impl PushRuntime {
             activity: Mutex::new(None),
             route_gate: tokio::sync::Mutex::new(None),
             test_gate: tokio::sync::Mutex::new(None),
+            receipt_gate: tokio::sync::Mutex::new((None, 0)),
         })
     }
 
@@ -512,6 +576,17 @@ impl PushRuntime {
         let (_, _, last_delivery, sender) = self.status_snapshot();
         match loaded {
             Ok(Some(file)) => PushView {
+                receipt: {
+                    let stored: Vec<PushEndpoint> = file
+                        .subscriptions
+                        .iter()
+                        .map(|s| s.endpoint.clone())
+                        .collect();
+                    self.status
+                        .lock()
+                        .ok()
+                        .and_then(|status| status.receipt_view(&stored))
+                },
                 state: PushState::Active,
                 reason: None,
                 public_key: Some(file.key.public_key_b64()),
@@ -634,6 +709,55 @@ impl PushRuntime {
         }
     }
 
+    /// The delivery receipt rate limit (GitHub #568): at most `PUSH_MAX_RECEIPTS_PER_WINDOW`
+    /// receipts, valid or not, per `PUSH_RECEIPT_WINDOW_MS` window (`429` beyond).
+    pub(crate) async fn pass_receipt_gate(&self) -> bool {
+        let mut gate = self.receipt_gate.lock().await;
+        let now = Instant::now();
+        let (start, count) = *gate;
+        let open =
+            start.is_some_and(|t| now.saturating_duration_since(t) < ms(PUSH_RECEIPT_WINDOW_MS));
+        if !open {
+            *gate = (Some(now), 1);
+            return true;
+        }
+        if count >= PUSH_MAX_RECEIPTS_PER_WINDOW {
+            return false;
+        }
+        *gate = (start, count.saturating_add(1));
+        true
+    }
+
+    /// `POST /api/push/receipt` after the gates and the bounded body read (GitHub #568): the
+    /// receipt tag must be the one of a message this store issued; it marks that message
+    /// delivered and does nothing else. A wrong tag is `403 forbidden`; a valid receipt
+    /// (repeated or older ones included) is `200 receipt_recorded`. Never logs the body.
+    pub(crate) async fn receipt(&self, body: &[u8]) -> RouteAnswer {
+        if body.len() > MAX_PUSH_RECEIPT_BODY_BYTES {
+            return (413, "body_too_large");
+        }
+        let Ok(parsed) = serde_json::from_slice::<ReceiptBody>(body) else {
+            return (400, "bad_request");
+        };
+        let file = match self.load_store().await {
+            Ok(Some(file)) => file,
+            Ok(None) | Err(_) => return (503, "store_unavailable"),
+        };
+        let Some(endpoint) = file.verify_receipt(parsed.s, &parsed.r.0) else {
+            return (403, "forbidden");
+        };
+        let now = (self.clock)();
+        self.with_status(|status| {
+            if let Some(track) = status.track(&endpoint) {
+                if parsed.s > track.receipted_seq {
+                    track.receipted_seq = parsed.s;
+                    track.receipted_unix_ms = Some(now);
+                }
+            }
+        });
+        (200, "receipt_recorded")
+    }
+
     /// `POST /api/push/test` after the gates (§6.4 steps 4–5).
     pub(crate) async fn queue_test(&self) -> RouteAnswer {
         match self.load_store().await {
@@ -655,10 +779,14 @@ impl PushRuntime {
         }
     }
 
-    fn record_delivered(&self) {
+    /// The push service accepted message `seq` for `endpoint`.
+    fn record_delivered(&self, endpoint: &PushEndpoint, seq: u64) {
         self.with_status(|s| {
             s.last_delivery = Some(LastDelivery::Delivered);
             s.delivery_failing = false;
+            if let Some(track) = s.track(endpoint) {
+                track.accepted_seq = track.accepted_seq.max(seq);
+            }
         });
     }
 
@@ -695,33 +823,58 @@ impl PushRuntime {
 
     // --- dispatch ----------------------------------------------------------------------
 
-    fn build_request(
+    /// The next sequence number and receipt tag of `endpoint`, written to the store before
+    /// the message is built (GitHub #568); `None` on any store failure or when the endpoint
+    /// is gone (the message is then not sent: never an unstamped or reused number).
+    ///
+    /// The first attempt runs inline on the dispatcher, like its store read (one locked
+    /// `fsync` + `rename` of a file of at most `MAX_PUSH_STORE_BYTES`, once per message and
+    /// subscription, so a delivery round stays one deterministic step); only a store held by
+    /// another writer falls back to the bounded retry loop of [`with_store_lock`].
+    async fn next_stamp(&self, endpoint: &PushEndpoint) -> Option<PushStamp> {
+        let now = (self.clock)();
+        match self.store.next_stamp(endpoint, now, &self.random) {
+            Err(PushStoreError::Locked) => {}
+            other => return other.ok().flatten(),
+        }
+        let (store, random) = (self.store.clone(), Arc::clone(&self.random));
+        let endpoint = endpoint.clone();
+        with_store_lock(move || store.next_stamp(&endpoint, now, &random))
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// The stamped, encrypted request of `message` for `sub` and its sequence number.
+    async fn build_request(
         &self,
         state: &mut DispatchState,
         key: &VapidKey,
         sub: &PushSubscription,
         message: Message,
-    ) -> Result<DeliveryRequest, WebPushError> {
+    ) -> Result<(DeliveryRequest, u64), WebPushError> {
+        let stamp = self
+            .next_stamp(&sub.endpoint)
+            .await
+            .ok_or(WebPushError::Encode)?;
+        let (previews, rp_id) = (self.settings.previews, self.settings.rp_id.as_str());
         let (payload, topic) = match message {
             Message::Alert(summary) => (
-                alert_payload(&summary, self.settings.previews, &self.settings.rp_id)?,
+                alert_payload_stamped(&summary, previews, rp_id, &stamp)?,
                 PUSH_TOPIC,
             ),
             Message::BackOnline(notice) => (
-                back_online_payload(&notice, self.settings.previews, &self.settings.rp_id)?,
+                back_online_payload_stamped(&notice, previews, rp_id, &stamp)?,
                 PUSH_OFFLINE_TOPIC,
             ),
             Message::Activity(notice, alarm) => (
-                activity_payload_with(
-                    &notice,
-                    &alarm,
-                    self.settings.previews,
-                    &self.settings.rp_id,
-                )?,
+                activity_payload_stamped(&notice, &alarm, previews, rp_id, &stamp)?,
                 PUSH_ACTIVITY_TOPIC,
             ),
-            Message::Test => (test_payload(&self.settings.rp_id)?, PUSH_TEST_TOPIC),
+            Message::Test => (test_payload_stamped(rp_id, &stamp)?, PUSH_TEST_TOPIC),
         };
+        let seq = stamp.seq;
+        drop(stamp);
         let payload = Zeroizing::new(payload);
         let body = encrypt(&payload, &sub.keys, &self.random)?;
         let authorization = state.jwt.authorization(
@@ -730,14 +883,17 @@ impl PushRuntime {
             &self.settings.subject,
             self.now_unix_s(),
         )?;
-        Ok(DeliveryRequest {
-            endpoint: sub.endpoint.clone(),
-            authorization,
-            ttl_s: PUSH_TTL_S,
-            urgency: PUSH_URGENCY,
-            topic: Some(key.message_topic(topic)?),
-            body,
-        })
+        Ok((
+            DeliveryRequest {
+                endpoint: sub.endpoint.clone(),
+                authorization,
+                ttl_s: PUSH_TTL_S,
+                urgency: PUSH_URGENCY,
+                topic: Some(key.message_topic(topic)?),
+                body,
+            },
+            seq,
+        ))
     }
 
     /// One bounded exchange (the outer bound also covers a transport without its own).
@@ -793,8 +949,11 @@ impl PushRuntime {
         effective: PushSummary,
         next: usize,
     ) {
-        let request = match self.build_request(state, key, sub, Message::Alert(effective)) {
-            Ok(request) => request,
+        let (request, seq) = match self
+            .build_request(state, key, sub, Message::Alert(effective))
+            .await
+        {
+            Ok(built) => built,
             Err(_) => {
                 state.fold_carry(&sub.endpoint, effective);
                 self.record_failure(LastDelivery::Failed);
@@ -805,7 +964,7 @@ impl PushRuntime {
             Ok(reply) => {
                 self.sender_reachable();
                 match reply.outcome {
-                    Outcome::Delivered => self.record_delivered(),
+                    Outcome::Delivered => self.record_delivered(&sub.endpoint, seq),
                     Outcome::Gone => self.remove_gone(&sub.endpoint).await,
                     Outcome::Rejected | Outcome::Refused => {
                         state.fold_carry(&sub.endpoint, effective);
@@ -905,7 +1064,10 @@ impl PushRuntime {
         };
         state.after_load(&file);
         for sub in &file.subscriptions {
-            let Ok(request) = self.build_request(state, &file.key, sub, Message::Test) else {
+            let Ok((request, seq)) = self
+                .build_request(state, &file.key, sub, Message::Test)
+                .await
+            else {
                 self.record_failure(LastDelivery::Failed);
                 continue;
             };
@@ -913,7 +1075,7 @@ impl PushRuntime {
                 Ok(reply) => {
                     self.sender_reachable();
                     match reply.outcome {
-                        Outcome::Delivered => self.record_delivered(),
+                        Outcome::Delivered => self.record_delivered(&sub.endpoint, seq),
                         Outcome::Gone => self.remove_gone(&sub.endpoint).await,
                         Outcome::Rejected | Outcome::Refused => {
                             self.record_failure(LastDelivery::Rejected);
@@ -962,8 +1124,9 @@ impl PushRuntime {
         };
         state.after_load(&file);
         for sub in &file.subscriptions {
-            let Ok(request) =
-                self.build_request(state, &file.key, sub, Message::Activity(notice, alarm))
+            let Ok((request, seq)) = self
+                .build_request(state, &file.key, sub, Message::Activity(notice, alarm))
+                .await
             else {
                 self.record_failure(LastDelivery::Failed);
                 continue;
@@ -972,7 +1135,7 @@ impl PushRuntime {
                 Ok(reply) => {
                     self.sender_reachable();
                     match reply.outcome {
-                        Outcome::Delivered => self.record_delivered(),
+                        Outcome::Delivered => self.record_delivered(&sub.endpoint, seq),
                         Outcome::Gone => self.remove_gone(&sub.endpoint).await,
                         Outcome::Rejected | Outcome::Refused => {
                             self.record_failure(LastDelivery::Rejected);
@@ -1023,7 +1186,10 @@ impl PushRuntime {
         notice: OfflineNotice,
         next: usize,
     ) {
-        let Ok(request) = self.build_request(state, key, sub, Message::BackOnline(notice)) else {
+        let Ok((request, seq)) = self
+            .build_request(state, key, sub, Message::BackOnline(notice))
+            .await
+        else {
             self.record_failure(LastDelivery::Failed);
             return;
         };
@@ -1031,7 +1197,7 @@ impl PushRuntime {
             Ok(reply) => {
                 self.sender_reachable();
                 match reply.outcome {
-                    Outcome::Delivered => self.record_delivered(),
+                    Outcome::Delivered => self.record_delivered(&sub.endpoint, seq),
                     Outcome::Gone => self.remove_gone(&sub.endpoint).await,
                     Outcome::Rejected | Outcome::Refused => {
                         self.record_failure(LastDelivery::Rejected);

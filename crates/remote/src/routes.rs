@@ -10,9 +10,9 @@ use crate::assets::AssetId;
 use crate::camera_slot::ViewToken;
 use crate::http::{Method, RequestHead};
 use crate::{
-    ACTION_ALERTS_ACK, ACTION_HEADER, ACTION_LOCK, ACTION_PUSH_SUBSCRIBE, ACTION_PUSH_TEST,
-    ACTION_PUSH_UNSUBSCRIBE, ACTION_UNLOCK, ALERTS_EPOCH_HEADER, ALERTS_THROUGH_HEADER,
-    MAX_ALERTS_THROUGH_DIGITS,
+    ACTION_ALERTS_ACK, ACTION_HEADER, ACTION_LOCK, ACTION_PUSH_RECEIPT, ACTION_PUSH_SUBSCRIBE,
+    ACTION_PUSH_TEST, ACTION_PUSH_UNSUBSCRIBE, ACTION_UNLOCK, ALERTS_EPOCH_HEADER,
+    ALERTS_THROUGH_HEADER, MAX_ALERTS_THROUGH_DIGITS,
 };
 use crate::{ACTION_CAMERA_STOP, ACTION_CAMERA_STREAM, ACTION_RING_STOP};
 
@@ -55,6 +55,10 @@ pub enum Route {
     PushUnsubscribe,
     /// `POST /api/push/test`.
     PushTest,
+    /// `POST /api/push/receipt` (GitHub #568): a delivery receipt from the phone's service
+    /// worker, authenticated by the message's receipt tag only. Never Funnel-public; no
+    /// tailnet web session needed (the tag is its proof).
+    PushReceipt,
     /// `GET|HEAD /api/camera` (ADR 2026-10-07).
     Camera,
     /// `POST /api/auth/camera/options`.
@@ -122,6 +126,8 @@ pub const PUSH_SUBSCRIBE_PATH: &str = "/api/push/subscribe";
 pub const PUSH_UNSUBSCRIBE_PATH: &str = "/api/push/unsubscribe";
 /// Path of `POST /api/push/test`.
 pub const PUSH_TEST_PATH: &str = "/api/push/test";
+/// Path of `POST /api/push/receipt` (GitHub #568). `sw.js` mirrors it as `RECEIPT_PATH`.
+pub const PUSH_RECEIPT_PATH: &str = "/api/push/receipt";
 /// Path of `GET|HEAD /api/camera` (ADR 2026-10-07).
 pub const CAMERA_PATH: &str = "/api/camera";
 /// Path of `POST /api/auth/camera/options`.
@@ -193,6 +199,7 @@ fn post_route(path: &str) -> Option<Route> {
         PUSH_SUBSCRIBE_PATH => Some(Route::PushSubscribe),
         PUSH_UNSUBSCRIBE_PATH => Some(Route::PushUnsubscribe),
         PUSH_TEST_PATH => Some(Route::PushTest),
+        PUSH_RECEIPT_PATH => Some(Route::PushReceipt),
         CAMERA_OPTIONS_PATH => Some(Route::CameraOptions),
         CAMERA_START_PATH => Some(Route::CameraStart),
         CAMERA_STOP_PATH => Some(Route::CameraStop),
@@ -398,8 +405,9 @@ pub fn check_alerts_ack_csrf(head: &RequestHead, normalized_host: &str) -> Resul
 }
 
 /// Pure; the lock CSRF rules with `action` ∈ {`push-subscribe`, `push-unsubscribe`,
-/// `push-test`} (ADR 2026-10-06 "Web Push Notifications for Failed-Password Alerts Through a
-/// Separate Sender Unit"); any other `action` argument is refused.
+/// `push-test`, `push-receipt`} (ADR 2026-10-06 "Web Push Notifications for Failed-Password
+/// Alerts Through a Separate Sender Unit"; GitHub #568); any other `action` argument is
+/// refused.
 ///
 /// # Errors
 ///
@@ -413,6 +421,7 @@ pub fn check_push_csrf(
         ACTION_PUSH_SUBSCRIBE,
         ACTION_PUSH_UNSUBSCRIBE,
         ACTION_PUSH_TEST,
+        ACTION_PUSH_RECEIPT,
     ]
     .contains(&action)
     {
@@ -457,11 +466,11 @@ fn check_action_csrf(
 // Passkey routes (architect spec §4.7).
 // ---------------------------------------------------------------------------------------
 
-/// Pure: true exactly for the ten body routes, `POST` only, query ignored:
+/// Pure: true exactly for the eleven body routes, `POST` only, query ignored:
 /// `/api/unlock`, `/api/auth/login/verify`, `/api/auth/register/options`,
 /// `/api/auth/register/verify`, `/api/push/subscribe`, `/api/push/unsubscribe`,
-/// `/api/camera/start`, `/api/ring/start`, `/api/lost-mode` (GitHub #570) and
-/// `/api/intruder-alarm/disarm` (GitHub #743).
+/// `/api/push/receipt` (GitHub #568), `/api/camera/start`, `/api/ring/start`,
+/// `/api/lost-mode` (GitHub #570) and `/api/intruder-alarm/disarm` (GitHub #743).
 #[must_use]
 pub fn accepts_body(method: Method, path: &str) -> bool {
     let path = path.split('?').next().unwrap_or(path);
@@ -474,6 +483,7 @@ pub fn accepts_body(method: Method, path: &str) -> bool {
                 | REGISTER_VERIFY_PATH
                 | PUSH_SUBSCRIBE_PATH
                 | PUSH_UNSUBSCRIBE_PATH
+                | PUSH_RECEIPT_PATH
                 | CAMERA_START_PATH
                 | RING_START_PATH
                 | LOST_MODE_PATH

@@ -158,7 +158,9 @@ use crate::{
     UNLOCK_FLOW_DEADLINE_MS, USER_HANDLE_BYTES, WEBAUTHN_TIMEOUT_MS,
 };
 use crate::{ACTION_LOST_MODE, ACTION_LOST_MODE_OPTIONS};
-use crate::{ACTION_PUSH_SUBSCRIBE, ACTION_PUSH_TEST, ACTION_PUSH_UNSUBSCRIBE};
+use crate::{
+    ACTION_PUSH_RECEIPT, ACTION_PUSH_SUBSCRIBE, ACTION_PUSH_TEST, ACTION_PUSH_UNSUBSCRIBE,
+};
 use crate::{ALERT_EVENT_MIN_INTERVAL_MS, MIN_ALERT_ACK_INTERVAL_MS};
 use crate::{
     INTRUDER_REFUSED_AUDIT_MIN_INTERVAL_MS, RING_REFUSED_AUDIT_MIN_INTERVAL_MS,
@@ -2069,6 +2071,7 @@ async fn handle_connection<S: SessionSource>(
             push_body_route(&shared, &ctx, &mut stream, PushBodyRoute::Unsubscribe).await
         }
         Route::PushTest => Some(push_test(&shared, &ctx).await),
+        Route::PushReceipt => push_receipt(&shared, &ctx, &mut stream).await,
         Route::Camera => Some(camera_view_response(&shared, &ctx)),
         Route::CameraOptions => Some(camera_options(&shared, &ctx).await),
         Route::CameraStart => camera_start(&shared, &ctx, &mut stream).await,
@@ -3216,6 +3219,32 @@ async fn push_body_route<S: SessionSource>(
         PushBodyRoute::Subscribe => runtime.subscribe(&body).await,
         PushBodyRoute::Unsubscribe => runtime.unsubscribe(&body).await,
     };
+    Some(Response::json(status, result))
+}
+
+/// `POST /api/push/receipt` (GitHub #568): CSRF → enabled → available → receipt rate limit,
+/// all before the body; then the bounded body read and the receipt check. The receipt tag is
+/// the only credential: the route needs no web session on the tailnet, is never
+/// Funnel-public (a Funnel caller needs a web session, checked before routing), and a valid
+/// tag only marks its message delivered.
+async fn push_receipt<S: SessionSource>(
+    shared: &Shared<S>,
+    ctx: &RequestContext,
+    stream: &mut UnixStream,
+) -> Option<Response> {
+    let runtime = match push_route_checks(shared, ctx, ACTION_PUSH_RECEIPT) {
+        Ok(runtime) => Arc::clone(runtime),
+        Err(response) => return Some(response),
+    };
+    if !runtime.pass_receipt_gate().await {
+        return Some(Response::json(429, "rate_limited"));
+    }
+    let body = match read_request_body(stream, ctx).await {
+        BodyOutcome::Body(body) => body,
+        BodyOutcome::Refuse(response, _) => return Some(response),
+        BodyOutcome::Close => return None,
+    };
+    let (status, result) = runtime.receipt(&body).await;
     Some(Response::json(status, result))
 }
 

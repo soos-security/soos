@@ -445,8 +445,8 @@ const _: () = assert!(JOURNAL_LAG_MAX_MS < PUSH_MAX_ATTEMPT_AGE_MS);
 // Push store and scheduler bounds: defined once in `soos-push-core` (GitHub #671), re-exported
 // here.
 pub use soos_push_core::{
-    MAX_PUSH_STORE_BYTES, MAX_PUSH_SUBSCRIPTIONS, PUSH_COALESCE_MS, PUSH_MAX_PER_HOUR,
-    PUSH_MIN_INTERVAL_MS,
+    MAX_PUSH_SEQUENCE, MAX_PUSH_STORE_BYTES, MAX_PUSH_SUBSCRIPTIONS, PUSH_COALESCE_MS,
+    PUSH_MAX_PER_HOUR, PUSH_MIN_INTERVAL_MS, PUSH_RECEIPT_TAG_BYTES, PUSH_RECEIPT_TAG_CHARS,
 };
 /// Push store file name (sibling of the credential store).
 pub const PUSH_STORE_FILE_NAME: &str = "remote-push.json";
@@ -501,6 +501,19 @@ pub const ACTION_PUSH_SUBSCRIBE: &str = "push-subscribe";
 pub const ACTION_PUSH_UNSUBSCRIBE: &str = "push-unsubscribe";
 /// `X-Soos-Action` of `POST /api/push/test`.
 pub const ACTION_PUSH_TEST: &str = "push-test";
+/// `X-Soos-Action` of `POST /api/push/receipt` (GitHub #568): the phone's service worker
+/// confirms one decrypted message.
+pub const ACTION_PUSH_RECEIPT: &str = "push-receipt";
+/// Largest delivery receipt body (`{"s":<16 digits>,"r":"<22 characters>"}` is 44 bytes).
+/// `sw.js` mirrors it as `RECEIPT_BODY_LIMIT`.
+pub const MAX_PUSH_RECEIPT_BODY_BYTES: usize = 128;
+/// Window of the delivery receipt rate limit.
+pub const PUSH_RECEIPT_WINDOW_MS: u64 = 60_000;
+/// Delivery receipts accepted for checking per window, valid or not: four devices times the
+/// three message kinds that can go out within a minute (alert, back-online, activity or test).
+pub const PUSH_MAX_RECEIPTS_PER_WINDOW: u32 = 12;
+const _: () = assert!(MAX_PUSH_RECEIPT_BODY_BYTES <= MAX_PUSH_SUBSCRIBE_BODY_BYTES);
+const _: () = assert!(PUSH_MAX_RECEIPTS_PER_WINDOW as usize >= 3 * MAX_PUSH_SUBSCRIPTIONS);
 
 /// Byte equality usable in constant assertions.
 const fn const_bytes_eq(a: &[u8], b: &[u8]) -> bool {

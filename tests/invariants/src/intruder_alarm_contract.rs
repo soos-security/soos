@@ -498,8 +498,9 @@ mod ia1c {
             );
         }
         assert!(
-            prose(ROUTES).contains("true exactly for the ten body routes"),
-            "the accepts_body doc comment counts ten routes"
+            // Contract migration (GitHub #568): `/api/push/receipt` is the eleventh body route.
+            prose(ROUTES).contains("true exactly for the eleven body routes"),
+            "the accepts_body doc comment counts eleven routes"
         );
     }
 
