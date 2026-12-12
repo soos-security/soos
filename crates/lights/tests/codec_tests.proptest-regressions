@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc cca1ca44e231f7d8d100d7810d3619ebe38441d45a1fc40551fa1fd1c32d1d55 # shrinks to m = Mode { name: [], value: 0, flags: 0, speed_min: 0, speed_max: 0, brightness_min: 0, brightness_max: 0, colors_min: 0, colors_max: 0, speed: 0, brightness: 0, direction: 0, color_mode: 0, colors: [] }, protocol = 3
+cc f3240fb79b7d0102009d7f7785b077391a58f9b212c278679526f360dc34290d # shrinks to c = Controller { device_type: 0, name: [], vendor: [], description: [], version: [], serial: [], location: [], modes: [Mode { name: [], value: 0, flags: 0, speed_min: 0, speed_max: 0, brightness_min: 0, brightness_max: 0, colors_min: 0, colors_max: 0, speed: 0, brightness: 0, direction: 0, color_mode: 0, colors: [] }], active_mode: 0, zones: [], leds: [], colors: [] }
+cc 5af74e3b24c4dd40b80c069b4d9c7cfb246cf425c9e01d48184a0420b8a6fe05 # shrinks to c = Controller { device_type: 0, name: [], vendor: [], description: [], version: [], serial: [], location: [], modes: [Mode { name: [], value: 0, flags: 0, speed_min: 0, speed_max: 0, brightness_min: 0, brightness_max: 0, colors_min: 0, colors_max: 0, speed: 0, brightness: 0, direction: 0, color_mode: 0, colors: [] }], active_mode: 0, zones: [], leds: [], colors: [] }

@@ -1992,6 +1992,20 @@ be caused by failed passwords that journald attributes to a configured lock-scre
   vignette pauses until the next heartbeat (at most one tick). A v1 snippet (it tested `v` 1) shows
   nothing with a v2 file: update the snippet of section 12. A write failure never changes the alarm (sound, push and status go on) and gives
   one rate-gated `intruder alarm light failed` line. Other lockers show no vignette yet.
+- **Room lights** (part 3, optional separate service `soos-lights`, `Docs/LIGHTS_CRATE.md`).
+  **Photosensitivity:** it strobes the room lighting red about 4 times per second (3 flashes of
+  60 ms within 760 ms, an 8.3 Hz burst), above the WCAG 2.3.1 three-flash threshold, for everyone
+  in the room; `SOOS_REDUCE_MOTION=1` (NixOS `services.soos.lights.reduceMotion`) gives a 1 Hz
+  pulse, `lights.toml` can set `pulse` or `steady` per device, and a device whose flash mode
+  auto-saves to its firmware is always held steady. The user unit `soos-lights.service` reads the
+  same signal file and, while it is live, drives every device of the local OpenRGB SDK server
+  (`services.hardware.openrgb`, loopback only, a listener owned by root): per-LED devices strobe
+  in step with the vignette, Static-only devices pulse at 1 Hz, devices without LEDs are skipped.
+  It has the same flash lifetime as the vignette (a forged or stale file at most 35 s after its
+  last refresh). Before the first change it writes a 0600 restore record, and at the end (an
+  unlock, a disarm, the expiry, a service stop) every device gets its previous mode and colours
+  back; after a crash the next start replays the record within one hour. It is installed
+  disabled and never enabled by `scripts/setup.sh`; `soos-remote` itself stays `AF_UNIX`-only.
 - **Audit lines.** `intruder alarm armed source=pc`, `… disarmed source=pc`, `… disarmed
   source=file`, the phone lines `intruder alarm armed source=phone path=tailnet|funnel` and
   `intruder alarm disarmed source=phone path=… credential=<8 hex>` (attributed, written after the

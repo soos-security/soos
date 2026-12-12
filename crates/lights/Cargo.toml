@@ -1,0 +1,35 @@
+[package]
+name = "soos-lights"
+description = "Intruder alarm lights of soos (GitHub #743 part 3): a minimal blocking OpenRGB SDK client on loopback, per-device strobe drivers, and a snapshot and restore record"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "soos_lights"
+path = "src/lib.rs"
+
+[[bin]]
+name = "soos-lights"
+path = "src/main.rs"
+
+[dependencies]
+soos-intruder = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+signal-hook = { workspace = true }
+sha2 = { workspace = true }
+nix = { workspace = true }
+libc = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+proptest = "1"
+
+[lints]
+workspace = true

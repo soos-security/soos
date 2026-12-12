@@ -1,0 +1,37 @@
+[Unit]
+Description=soos intruder alarm lights (OpenRGB)
+Documentation=https://github.com/soos-security/soos/blob/main/Docs/LIGHTS_CRATE.md
+After=graphical-session.target
+
+[Service]
+Type=exec
+# scripts/install.sh rewrites this line to the installed binary (<prefix>/bin/soos-lights).
+ExecStart=/usr/bin/soos-lights
+Restart=on-failure
+RestartSec=2
+# EXIT_CONFIG (78, EX_CONFIG): a bad argument, an unusable runtime directory, a refused
+# lights.toml or a second instance is not retried.
+RestartPreventExitStatus=78
+NoNewPrivileges=yes
+# A TCP client of the local OpenRGB SDK server (loopback only in code, Docs/LIGHTS_CRATE.md).
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# Defence in depth: needs cgroup BPF, which a user manager may not be able to attach.
+IPAddressDeny=any
+IPAddressAllow=localhost
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+UMask=0077
+# The log filter is fixed in code; an inherited RUST_LOG is dropped as well (GitHub #478).
+UnsetEnvironment=RUST_LOG
+# Namespace-free hardening (GitHub #593, #596): no namespace or device sandboxing in a user
+# unit, and no private network either (it would hide the server and the listener check).
+LimitCORE=0
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+RestrictNamespaces=yes
+
+[Install]
+WantedBy=default.target

@@ -2447,6 +2447,673 @@ ADR amendment line (to ADR 2026-12-10 "Intruder Alarm …"):
 
 ---
 
+## Part 3 — Lights (`soos-lights`, OpenRGB)
+
+Base: `main` with parts 1a–2b merged (signal file v2: `flash`, `since_unix_ms`,
+`refreshed_unix_ms`, `until_unix_ms`; 10 s heartbeat; live until `refreshed + 35 s`). Branch
+`feat/intruder-lights`. This part replaces the PR 3 half of Part S (the ITE hidraw adapter): the
+lights are driven through the OpenRGB SDK server, never through hidraw.
+
+### 3.0 Owner decisions (binding, 2026-12-12) and host facts
+
+- **Strobe every device the OpenRGB server sees.** While the alarm signal is live, every device
+  flashes red with the strobe ×3 (60/60 ms ×3, then a 400 ms pause). With `SOOS_REDUCE_MOTION=1` it
+  pulses at 1 Hz instead.
+- **Restore everything afterwards:** each device's previous active mode and LED colours, on every end
+  path, SIGTERM included. After a crash or SIGKILL, the next start restores from a 0600 snapshot in
+  `$XDG_RUNTIME_DIR`.
+- **Slow or failing devices** never stop the others. A failing device is dropped and still restored.
+  A slow one is strobed anyway (OpenRGB merges its updates) unless the owner sets an override
+  (Revision 9).
+- **A separate small user binary `soos-lights`**, with its own user unit and NixOS option, so that
+  `soos-remote` stays `AF_UNIX`-only.
+- **Owner's host:**
+  - devices: the Lenovo Legion 7 Gen 10 controller `048d:c197` (zones Keyboard, Neon, Logo and
+    Vents, modes including Direct), a Logitech G502 X PLUS, a Wooting 60HE v2 and a Logitech
+    Lightspeed receiver;
+  - the OpenRGB server runs as root on `localhost:6742` (`services.hardware.openrgb.enable = true`).
+
+### 3.1 Scope and crate decision
+
+| Area | Change |
+|---|---|
+| `crates/lights` (**new**, package `soos-lights`, lib + bin `soos-lights`) | OpenRGB SDK client (codec + blocking transport), device driver threads, strobe scheduler, snapshot and restore record, signal-file watcher, main loop. `#![forbid(unsafe_code)]`. Dependencies, all existing workspace dependencies already in `Cargo.lock` (Revision 9):
+`soos-intruder` (signal reader, strobe constants), `serde`, `serde_json`, `thiserror`,
+`signal-hook` (through `setup-tui`), `sha2` (identity hash), `nix` (`getuid`, the workspace
+pattern), `libc` (`O_NOFOLLOW` and `O_CLOEXEC` constants, as in `soos-intruder`) and `toml` (the
+optional `lights.toml`, the workspace dependency at `Cargo.toml:76`; Revision 10). No Tokio, no
+async, no HTTP or TLS crate, no `base64`. |
+| `crates/intruder` | additive: `alarm_signal::read_alarm_signal(dir, uid)` (bounded, owner-checked read) and `strobe::steps(reduced) -> &'static [(bool, u64)]` (the step table, one source for every reader) |
+| `packaging/soos-lights.service` | user unit (§3.8) |
+| `nix/module.nix` | `services.soos.lights.enable` next to `services.soos.remote` (§3.8) |
+| `nix/package.nix` | the new binary is installed with the others |
+| `scripts/install.sh` / `uninstall.sh` / packaging invariants | the new binary and unit (AGENTS.md rule for new binaries) |
+| `tests/invariants` | `test_business_crates_forbid_unsafe_code` gains the crate; `test_ia1b_only_remote_and_gui_depend_on_intruder` is migrated (§3.10) |
+
+**Crate granularity.** This is a new domain: a network client for another daemon, and a hardware
+restore guarantee. It goes in its own crate, which keeps a TCP client out of `soos-remote` (whose unit
+stays `RestrictAddressFamilies=AF_UNIX`). Dependencies point one way: `soos-lights → soos-intruder`.
+Nothing depends on `soos-lights`. The PR states the `cargo build --timings` critical path before and
+after: a new leaf binary built in parallel, expected unchanged.
+
+**Why not an existing crate.**
+- `openrgb` (crates.io) and its forks are async-only (Tokio), would add a runtime to a tiny daemon,
+  and parse server data with less strict bounds than this spec requires (§3.3).
+- The SDK subset needed is small: 7 packet ids and one parser, about 600 lines plus tests.
+- It adds no new crate to `Cargo.lock` (`cargo deny`: no new licence, no duplicate version).
+- An own codec can be property-tested against a hostile server.
+
+### 3.2 Behaviour (main loop)
+
+`soos-lights` runs as the owner (user unit). Its loop is single-threaded except for one driver
+thread per device during a flash.
+
+1. **Startup recovery.** If `$XDG_RUNTIME_DIR/soos-lights-restore.json` exists and is valid (§3.5),
+   connect, match the devices by identity, and restore them. Then delete the record. A failed
+   restore keeps the record and retries every `RESTORE_RETRY_MS` = 5000 for up to `RESTORE_MAX_AGE_S`
+   = 3600 s after the record time. After that, the record is dropped with a WARN.
+2. **Idle.** Every `SIGNAL_POLL_MS` = 250, `read_alarm_signal` and `is_live(now)`. No OpenRGB
+   connection is held while idle.
+3. **Activation** on not-live → live (the burst origin is a monotonic `Instant` at this point):
+   1. Connect a control connection, negotiate the protocol, set the client name, read the controller
+      count, and read every controller (bounded, §3.3).
+   2. For each usable device, record its snapshot: the active mode index and its full mode record,
+      plus the current LED colours.
+   3. **Write the restore record (0600, atomic) before the first change** (as `soos-ring`). A failed
+      write aborts the activation: no device is touched, and a WARN line is written (fail-off; never
+      change a device without a way back).
+   4. Spawn one driver thread per device (§3.4), each with its own connection.
+4. **Flash.** The drivers run the strobe until told to stop. The main loop keeps polling the signal.
+5. **Deactivation** on live → not-live (expiry included), `SIGTERM` or `SIGINT`:
+   1. Signal the stop to every driver and join each, bounded by `DRIVER_JOIN_MS` = 1000.
+   2. Restore every device from the snapshot (§3.5), in parallel threads, with an overall bound of
+      `RESTORE_DEADLINE_MS` = 5000.
+   3. Delete the record only when every device restored. Otherwise keep it for the startup and retry
+      path.
+   4. On a signal, exit 0 after the restore.
+6. **Panic.** `panic = "unwind"` (workspace default). `main` wraps the loop in `catch_unwind`, and
+   the panic path runs the same restore from the in-memory snapshot. The record also covers an
+   abort.
+
+A forged or stale signal flashes at most until `refreshed + 35 s` (the v2 rule). A frozen
+`soos-remote` therefore stops the lights within 35 s.
+
+### 3.3 The minimal OpenRGB SDK client (`src/sdk/`)
+
+Wire facts, verified against the OpenRGB 1.0rc3 sources in `/nix/store/n09krqvngbwpkar40marx95djx265dmz-source` (OpenRGB 1.0rc3, the owner's build) (Revision 9; the P1 fixtures confirm
+them on the live server):
+- **Header:** 16 bytes: the magic `b"ORGB"`, then `u32` LE `device_index`, `u32` LE `packet_id` and
+  `u32` LE `data_size` (`NetworkServer.cpp:596`, the magic check).
+- **Packet ids:** `NetworkProtocol.h:57-89`. The server's version is 5 (`NetworkProtocol.h:25`).
+  The default host is `0.0.0.0`, all interfaces (`NetworkProtocol.h:30`, `cli.cpp:401`, `:1291`),
+  and the default port is 6742 (`NetworkProtocol.h:36`).
+- **Packet ids used:**
+
+  | Id | Name | Data |
+  |---|---|---|
+  | 40 | `REQUEST_PROTOCOL_VERSION` | `u32` client maximum version; the reply is a `u32` |
+  | 50 | `SET_CLIENT_NAME` | NUL-terminated `"soos-lights"`; no reply |
+  | 0 | `REQUEST_CONTROLLER_COUNT` | no data; the reply is a `u32` |
+  | 1 | `REQUEST_CONTROLLER_DATA` | `u32` protocol version; the reply is the controller blob |
+  | 1101 | `RGBCONTROLLER_UPDATEMODE` | `u32` size, `i32` mode index, mode record; no reply |
+  | 1100 | `RGBCONTROLLER_SETCUSTOMMODE` | no data; no reply |
+  | 1050 | `RGBCONTROLLER_UPDATELEDS` | `u32` size, `u16` count, `count × u32` colours (`r, g, b, 0`); no reply |
+
+  - Packet 100 `DEVICE_LIST_UPDATED` (sent by the server) is read and ignored. A device added during
+    a flash joins only at the next activation.
+  - **`SAVEMODE` (1102) is never sent**: nothing is written to device flash memory.
+  - Server handlers: count, data (the client's version is taken from the 4 data bytes), protocol
+    version and client name at `NetworkServer.cpp:656-685`; `UPDATELEDS` at `:710-743`;
+    `SETCUSTOMMODE` at `:809`; `UPDATEMODE` at `:816-850`.
+  - **Size field.** In `UPDATELEDS` and `UPDATEMODE`, the leading `u32` size must equal the header's
+    `data_size` (`NetworkServer.cpp:727-743`, `:833-850`). Otherwise the server **closes the
+    connection** (`goto listen_done`). The client always encodes it byte-exactly (test 1), and the
+    driver treats a closed connection as a device error (§3.4).
+  - **Asynchronous writes.** `UPDATELEDS` and `UPDATEMODE` only set a flag (`RGBController.cpp:2051-2061`).
+    A per-controller `DeviceCallThread` performs the hardware writes later and **merges** pending
+    updates (`RGBController.cpp:2111-2142`). Nothing on the wire tells when, or whether, a given
+    frame reached the device.
+- **Version.** The client sends maximum `CLIENT_PROTOCOL_MAX` = 4 and uses
+  `min(server, 4)`. A negotiated version below 3 (no brightness fields) is refused: the daemon logs
+  one WARN and stays idle until the next activation.
+- **Controller blob (v3/v4)** (`RGBController.cpp:131` `GetDeviceDescription`, reader `:762`; mode
+  record `:1224`/`:1386`; colour description `:1525`/`:1571`), parsed by a cursor that never indexes
+  past its slice:
+  - `u32` size and `i32` type;
+  - the strings name, vendor, description, version, serial and location, each as a `u16` length
+    including the NUL, then the bytes;
+  - `u16` modes count, `i32` active mode, then the modes;
+  - `u16` zones count, then the zones. A zone carries the matrix, framed by a `u16` `matrix_len`
+    (`RGBController.cpp:221`, `:579-585`): **`matrix_len` is either 0 or exactly `8 + 4·h·w`** (`u32`
+    height, `u32` width, then `h·w` `u32` cells), and any other value is refused. In v4 the zone also
+    carries its segments;
+  - `u16` LEDs count, then the LEDs (name and value);
+  - `u16` colours count, then `u32` colours.
+
+  A mode is: the name, `i32` value, `u32` flags, speed min and max, brightness min and max (v3+),
+  colours min and max, speed, brightness (v3+), direction and colour mode, then a `u16` count and
+  that many `u32` colours.
+- **Bounds.** Each one is checked before any allocation. Exceeding a bound means the device is
+  refused, and the others continue.
+
+  | Bound | Value |
+  |---|---|
+  | `MAX_PACKET_BYTES` | 1 MiB |
+  | `MAX_CONTROLLERS` | 32 |
+  | `MAX_STRING_BYTES` | 1024 |
+  | `MAX_MODES` | 128 |
+  | `MAX_ZONES` | 64 |
+  | `MAX_SEGMENTS` | 64 per zone |
+  | `MAX_MATRIX_CELLS` | 16 381, the most a `u16` `matrix_len` can frame: (65 535 − 8) / 4 |
+  | `MAX_LEDS` | 4096 |
+  | `MAX_COLORS` | 4096 |
+
+  Refusals:
+  - a declared `data_size` larger than the bound;
+  - a blob whose internal `u32` size disagrees with the header;
+  - trailing bytes, a string without its NUL, invalid UTF-8 (replaced lossily for display only;
+    identity uses the raw bytes);
+  - a negative active mode, an active mode out of range, a colour count different from the LED
+    count.
+- **Transport.** `std::net::TcpStream` only.
+  - **The address is fixed to loopback.** The CLI accepts `--port <1..=65535>` (default 6742) and
+    `--ipv6` (`::1` instead of `127.0.0.1`). No host name and no other address exists in code. The
+    connect uses `SocketAddr::new(Ipv4Addr::LOCALHOST | Ipv6Addr::LOCALHOST, port)`.
+  - `connect_timeout` `CONNECT_TIMEOUT_MS` = 500, `set_read_timeout` / `set_write_timeout`
+    `IO_TIMEOUT_MS` = 1000, `TCP_NODELAY`.
+  - A request with a reply has an **absolute deadline** of `REPLY_TIMEOUT_MS` = 2000 from the send.
+    It covers every read of that reply (header, body and skipped packets); each read's timeout is
+    the remaining time. Unsolicited packets (id 100) are skipped; at most 16 are skipped per wait.
+- **Server owner check** (hostile local server; Revision 9). Before the first request the client
+  reads **both** `/proc/net/tcp` and `/proc/net/tcp6`. It collects every entry whose state is `0A`
+  (LISTEN) and whose local port equals the configured port. The port is upper-case 4-digit hex after
+  the `:`; 6742 is `1A56`.
+  - **Accepted local addresses**, exactly as the kernel prints them:
+    - in `tcp`: `0100007F` (127.0.0.1) and `00000000` (0.0.0.0);
+    - in `tcp6`, as four host-order 32-bit words:
+      - `00000000000000000000000001000000` (`::1`);
+      - `00000000000000000000000000000000` (`::`);
+      - `0000000000000000FFFF00000100007F` (`::ffff:127.0.0.1`);
+      - `0000000000000000FFFF000000000000` (`::ffff:0.0.0.0`).
+  - Any other LISTEN address on the port is ignored for the address match but still counts in the
+    ownership rule below.
+  - **Every** LISTEN entry on the port, in both files, must have its `uid` column (the 8th field)
+    equal to `expected_server_uid` (default 0, CLI `--server-uid`). At least one accepted entry must
+    exist.
+  - A listener owned by another uid gives a refusal and one WARN `openrgb server not owned by the
+    expected user`.
+  - The file is parsed with bounds (at most 4096 lines, each at most 512 bytes).
+  - This closes the case of another local user binding 6742 while the real server is down. It cannot
+    authenticate a root-owned impostor; root is out of the threat model.
+
+### 3.4 Device drivers and the strobe
+
+- **Per-device mode choice.** Only the per-LED path strobes; the fallbacks pulse or stay steady.
+
+  | Device offers | Action | Pattern |
+  |---|---|---|
+  | **Per-LED:** a mode with `MODE_FLAG_HAS_PER_LED_COLOR` and `color_mode == MODE_COLORS_PER_LED`, preferring the one named `Direct` (ASCII case-insensitive) | `UPDATEMODE` to it (brightness set to `brightness_max` when `MODE_FLAG_HAS_BRIGHTNESS`); `UPDATELEDS` all red on "on" steps, all black (`0, 0, 0`) on "off" steps | strobe |
+  | **Mode colour:** no per-LED mode, but a mode with `MODE_FLAG_HAS_MODE_SPECIFIC_COLOR` (prefer `Static`) | `UPDATEMODE` with its colours red, then black | 1 Hz pulse, because each step is a mode update |
+  | Neither, or 0 LEDs (likely the Lightspeed receiver) | skipped | — |
+
+  - `SETCUSTOMMODE` is used only when no mode qualifies by flags but the device lists LEDs. The
+    controller is then re-read once to learn the active mode; if that mode still does not qualify,
+    the device is skipped.
+  - A skipped device is logged once per activation with the fixed text `light device skipped` and
+    its index (never its name or serial).
+- **Timing.** The step table comes from `soos_intruder::strobe::steps(reduced)`:
+  `[(on, 60), (off, 60), (on, 60), (off, 60), (on, 60), (off, 460)]`, or `[(on, 500), (off, 500)]`
+  with `SOOS_REDUCE_MOTION=1`. Each driver sleeps until **absolute** deadlines from the shared origin,
+  so all devices stay in step. A driver that wakes after its step has ended skips to the current
+  step: there is no catch-up burst.
+- **No device-rate measurement** (Revision 9). OpenRGB writes the hardware asynchronously and merges
+  updates (§3.3), so no round-trip measures a device. Every per-LED device is strobed. A device whose
+  hardware is slower than 60 ms per frame shows OpenRGB's merged result, a degraded pattern. That is
+  accepted and documented.
+- **Server guard** (the only runtime rule): a write or read timeout, an error, or a closed connection
+  (for example after a size refusal) gives one reconnect and retry. After that the device is
+  **dropped** for this activation and is still restored at the end. One device's connection and
+  thread never block another.
+- **Per-device override** (optional, chosen by the owner after the visual P1 check, §3.9):
+  - a config file `$XDG_CONFIG_HOME/soos/lights.toml` (mode 0600, bounded 16 KiB, optional; missing
+    means the defaults):
+
+    ```toml
+    [devices]
+    # id_stable hash (64 lowercase hex, location-free, as printed by `soos-lights probe list`) = "strobe" | "pulse" | "steady"
+    "3f1c…" = "pulse"
+    ```
+
+  - **Keys** (Revision 10) are the location-free `id_stable` hash (§3.5), so an override survives a
+    re-plug or a reboot that changes `HID: /dev/hidrawN`.
+    - An entry applies only when its hash is **unique** among the connected devices.
+    - If two connected devices share it (same name, vendor and serial), the entry is ignored for
+      both, with one WARN `light override ambiguous`, and they use the defaults.
+  - **Read rule** (Revision 10): `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`, then fstat:
+    - a regular file, owned by the user;
+    - **not group- or other-writable** (`mode & 0o022 == 0`); exact 0600 is not required, so a
+      0644 file is accepted;
+    - at most 16 KiB (read through `take(16 KiB + 1)`).
+    A missing file means no overrides.
+  - **Exit 78** on:
+    - a symlink, a non-regular file, a wrong owner, a group- or other-writable mode, or a larger
+      file;
+    - malformed TOML, an unknown top-level key, or a `[devices]` key that is not exactly 64
+      lowercase hex characters;
+    - a value other than `strobe`, `pulse` or `steady`;
+    - more than `MAX_CONTROLLERS` entries.
+  - **Ignored, with no message:** a valid hash that matches no connected device (a device that is
+    unplugged now).
+  - The file is read once at startup; a change needs a service restart.
+  - `strobe` is the default for per-LED devices. `pulse` is the 1 Hz table. `steady` is red until the
+    end.
+  - A mode-colour-only device is limited to `pulse` or `steady`; a `strobe` entry on such a device
+    is treated as `pulse`.
+- **Bounds:** at most `MAX_CONTROLLERS` threads, each with one connection.
+
+### 3.5 Snapshot and restore record
+
+- **Snapshot per device:** identity, mode index, the full mode record (re-encoded exactly as parsed),
+  and the LED colours.
+  - Identity is a SHA-256 of `name ‖ 0 ‖ vendor ‖ 0 ‖ location ‖ 0 ‖ serial`, stored as hex. No raw
+    name or serial is kept in the file.
+  - **Fallback identity** (Revision 9): the record also stores `id_stable`, a SHA-256 of
+    `name ‖ 0 ‖ vendor ‖ 0 ‖ serial`, without the location. A HID location (`HID: /dev/hidrawN`)
+    changes on re-plug. When the full identity does not match, a device is matched by `id_stable`
+    **only if** that hash is unique among both the current devices and the record. Otherwise it is
+    skipped.
+  - An index is never used as identity: indices can change after a server restart.
+- **Restore per device:**
+  1. `UPDATEMODE(previous index, previous mode record)`.
+  2. If the previous mode was per-LED, `UPDATELEDS(previous colours)`.
+  3. Re-read the controller and compare the active mode. On a mismatch, retry once; then log a WARN
+     and keep the record.
+- **Record** `$XDG_RUNTIME_DIR/soos-lights-restore.json`:
+  `{"v":1,"written_unix_ms":…,"port":6742,"protocol":4,"devices":[{"id":"<64 hex>","id_stable":"<64 hex>","mode_index":n,"mode":"<lowercase hex of the mode record>","colors":[u32,…]}…]}`.
+  - Revision 9: there is no base64. The mode record is lowercase hex, written and parsed in-house
+    (about 15 lines). The colours are a JSON array of `u32` (at most `MAX_LEDS`).
+  - `protocol` is the negotiated version. Replay happens only when the new negotiation gives the
+    same version, because mode records differ between versions.
+  - Bounds: at most `MAX_RECORD_BYTES` = 2 MiB and `MAX_CONTROLLERS` devices.
+  - It is written atomically (temp file `O_EXCL | O_NOFOLLOW`, mode 0600, rename), and the runtime
+    directory is validated (owned by the uid, `mode & 0o077 == 0`). The safe-write code is reused
+    in the same way as `soos-intruder`'s helper; `soos-lights` keeps its own copy of about 40 lines
+    rather than widening the `soos-intruder` API.
+  - The read uses `O_NOFOLLOW`, checks the owner and mode, and is bounded.
+- **Replay at startup:**
+  - only if the record is at most `RESTORE_MAX_AGE_S` old, its port matches, and its `protocol` equals
+    the newly negotiated version;
+  - each record device is matched by identity, and an unmatched device is skipped (it vanished);
+  - a device whose current state already equals the snapshot is skipped.
+- **Known limit:** the record lives in `$XDG_RUNTIME_DIR`, so a reboot or logout during a flash loses
+  it. Devices whose firmware persists a mode (`MODE_FLAG_AUTOMATIC_SAVE`) may then come back in Direct
+  mode, red or black, until OpenRGB or the user sets them again. The Direct modes of the OpenRGB
+  drivers usually do not auto-save; recorded, and verified in P1 for the owner's devices.
+
+### 3.6 `soos-intruder` additions (additive)
+
+```rust
+// alarm_signal.rs
+/// Bounded read of dir/ALARM_SIGNAL_FILE_NAME: O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC, regular file
+/// owned by `uid`, at most MAX_ALARM_SIGNAL_BYTES, then parse_alarm_signal. None on any error.
+pub fn read_alarm_signal(dir: &Path, uid: u32) -> Option<AlarmSignal>;
+// strobe.rs
+/// The step table of every reader: (on, ms) pairs; the strobe or the 1 Hz reduced pulse.
+pub fn steps(reduced: bool) -> &'static [(bool, u64)];
+```
+
+`steps(false)` is built from the strobe constants (const-asserted: its sum is `STROBE_PERIOD_MS`).
+The QML snippet keeps its literal table, which is already pinned by invariant `ia2`.
+
+### 3.7 CLI and configuration
+
+`soos-lights [--port N] [--ipv6] [--server-uid U] [--reduce-motion]`, plus the
+`SOOS_REDUCE_MOTION=1|0` environment variable, with the precedence of `Docs/LOCKSCREEN_WIDGET.md`
+§8. The only configuration file is the optional per-device override file
+`$XDG_CONFIG_HOME/soos/lights.toml` (§3.4; Revision 9). Exit codes:
+- 0 on a signal;
+- 78 on a bad argument, or when the runtime directory is unusable;
+- 1 on an unrecoverable internal error, after the restore.
+
+`soos-lights probe …` is the P1 subcommand (§3.9). It is in the binary, but the unit never runs it.
+
+### 3.8 Units and NixOS
+
+`packaging/soos-lights.service` (user unit), and the same content in `nix/module.nix`:
+
+```ini
+[Unit]
+Description=soos intruder alarm lights (OpenRGB)
+After=graphical-session.target
+[Service]
+Type=exec
+ExecStart=<bindir>/soos-lights
+Restart=on-failure
+RestartSec=2
+RestartPreventExitStatus=78
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+UMask=0077
+[Install]
+WantedBy=default.target
+```
+
+- **No device access is needed:** the OpenRGB server owns hidraw. The unit adds no
+  `DeviceAllow`/`PrivateDevices`. User units cannot enforce them without user namespaces, and the
+  project deliberately avoids `Private*`/`Protect*` in user units (#593/#596). The process opens no
+  device node by design (invariant: no `/dev/` literal in the crate).
+- **`IPAddressAllow`/`IPAddressDeny` in a user unit** need cgroup BPF, which a user manager may not
+  be allowed to attach. P1 checks it on the owner's host with `systemd-analyze --user security
+  soos-lights` and a deliberate non-loopback connect attempt from a test build. Whatever the
+  outcome, **the loopback-only address in code is the primary control** (§3.3); the unit settings
+  are defence in depth, and the docs say which ones the host actually enforces.
+- `nix/module.nix` adds `services.soos.lights.enable` (bool, default false, gated on
+  `services.soos.enable` like the others), plus `services.soos.lights.port` (port, default 6742) and
+  `services.soos.lights.reduceMotion` (bool, default false → no environment variable).
+  - Its description says it needs `services.hardware.openrgb.enable = true` (or another OpenRGB SDK
+    server on the port).
+  - It adds entries to the NixOS `warnings` list (not assertions):
+    - when `services.hardware.openrgb.enable` is false, because a user may run OpenRGB some other way;
+    - when lights are enabled alongside `services.hardware.openrgb.enable` **and** the effective
+      `config.systemd.services.openrgb.serviceConfig.ExecStart` does not contain the substring
+      `--server-host` (Revision 10): a reminder that the server then listens on all interfaces.
+      `ExecStart` may be a string or a list; the module flattens it with `lib.toList` and
+      `lib.concatStringsSep " "`, and reads it with `lib.attrByPath`, defaulting to `""` so that
+      evaluation never fails.
+
+      The owner's override silences the warning. The P1 / E4-style `nix eval` check covers both
+      cases (a warning present without the flag, absent with it).
+- **OpenRGB host binding** (Revision 9). The soos module does **not** override the upstream
+  `openrgb` unit. The upstream module has no host option, and an override from soos would fight
+  every later change of that module. Instead, `Docs/NIXOS.md` and the option description give the
+  owner's one-line override, as used on the owner's host:
+
+  ```nix
+  systemd.services.openrgb.serviceConfig.ExecStart = lib.mkForce
+    "${config.services.hardware.openrgb.package}/bin/openrgb --server --server-port ${toString config.services.hardware.openrgb.server.port} --server-host 127.0.0.1";
+  ```
+
+  Either way the client works, because §3.3 accepts the `0.0.0.0` and `::` listeners. Loopback
+  binding is recommended, and the firewall is the fallback.
+- **Host note (docs, not code):** OpenRGB's default host is `0.0.0.0`, all interfaces
+  (`NetworkProtocol.h:30`). Recommend `--server-host 127.0.0.1`; otherwise make sure the firewall
+  does not open 6742. The NixOS firewall is on by default, and neither module opens the port. Anyone
+  who can reach the port can drive the lights; that is a property of OpenRGB, not of soos.
+
+### 3.9 Prototype first (P1, run by the coordinator on the owner's host after the rebuild)
+
+`soos-lights probe` (read-mostly; it flashes only the device it is asked to):
+- `soos-lights probe list`: protocol version and every device (index, type, mode names and flags,
+  LED count, zone names, identity and `id_stable` hashes; never serials or locations).
+  - `--capture DIR --redact` saves each raw `REQUEST_CONTROLLER_DATA` reply as a test fixture.
+    `--redact` blanks the **serial and location** strings and fixes every size field. Product, zone,
+    mode and LED names are kept.
+  - Committing the owner's fixtures needs the owner's recorded approval (walkthrough). They still
+    disclose his hardware models and layouts.
+- `soos-lights probe flash --device N --pattern strobe|pulse|steady --seconds 10`:
+  - snapshot the device, run the pattern, and restore it;
+  - print only server-side errors. Revision 9: no round-trip statistics, which would measure
+    nothing (§3.3).
+- **Visual decision** (Revision 9). The coordinator and the owner watch each device at `strobe`,
+  then at `pulse`. There is no camera automation. When a device's strobe looks merged or erratic,
+  the owner adds a `pulse` or `steady` override for its identity hash in `lights.toml` (§3.4). The
+  choice per device is recorded in the walkthrough.
+- P1 also records:
+  - the IP-filter check of §3.8;
+  - **`systemd-analyze --user security soos-lights`**: the lines for `MemoryDenyWriteExecute`,
+    `SystemCallFilter` and `RestrictAddressFamilies` (seccomp, expected to apply in a user manager)
+    and `IPAddressDeny`/`IPAddressAllow` (cgroup BPF, which may not), plus a deliberate
+    non-loopback connect from a test build;
+  - the OpenRGB listener actually seen in `/proc/net/tcp`, before and after the owner's
+    `--server-host 127.0.0.1` override;
+  - whether each device's Direct mode survives a power cycle (`AUTOMATIC_SAVE`);
+  - an end-to-end run: a dry signal file written by hand (as in E5), all devices flash and then
+    restore.
+
+### 3.10 Threat model
+
+| # | Threat | Handling |
+|---|---|---|
+| L1 | Any local process can already drive the lights through the OpenRGB server | Accepted: a property of OpenRGB; soos adds nothing a local process could not do |
+| L2 | Forged signal file (same uid) | At most 35 s of flashing per write (the v2 rule); a nuisance only; same trust class as T2 and V2 |
+| L3 | Hostile local server (another user bound 6742) | The listener-owner check over `tcp` and `tcp6` (every LISTEN on the port owned by `expected_server_uid` 0) refuses it; the bounded, defensive codec (§3.3, property tests) means garbled data can only cause a device to be skipped, never a panic, an unbounded allocation or a hang (every read has a deadline) |
+| L4 | Lights left red or in Direct after a crash | Restore record replay at startup, within 1 h; the reboot limit is recorded (§3.5) |
+| L5 | Device flash wear or persistence | `SAVEMODE` is never sent; the `AUTOMATIC_SAVE` limit is recorded (P1) |
+| L6 | Network exposure | OpenRGB itself listens on `0.0.0.0` by default (`NetworkProtocol.h:30`): the docs recommend `--server-host 127.0.0.1`, otherwise the firewall; soos connects loopback-only in code; `IPAddressAllow=localhost` where enforced; `soos-remote` stays `AF_UNIX`-only; no secret on the wire (the client name only) |
+| L7 | Privacy | Logs carry device indexes and fixed texts; never names, serials or locations; the record stores identity hashes |
+| L8 | Photosensitivity | Same as Q9: room lighting may strobe at about 8.3 Hz inside a burst; `SOOS_REDUCE_MOTION=1` or `services.soos.lights.reduceMotion` gives 1 Hz; warning in the docs |
+
+### 3.11 Test contract (Part 3)
+
+`crates/lights/tests/`, with a **fake OpenRGB server**: a test helper on `127.0.0.1:0` that serves
+scripted controller blobs, records every packet, and can delay, drop, garble or close.
+
+1. Codec:
+   - header round-trip;
+   - each request encodes byte-exact (fixtures); in particular the leading `u32` size field of
+     `UPDATELEDS` and `UPDATEMODE` equals the header's `data_size` (otherwise OpenRGB closes the
+     connection, `NetworkServer.cpp:727-743`, `:833-850`);
+   - `REQUEST_CONTROLLER_DATA` v3 and v4 parse the P1 fixtures, plus a synthetic Legion-like device
+     with 4 zones, a matrix, Direct and Static;
+   - a mode record re-encodes byte-identically.
+2. **Property tests (proptest):**
+   - any byte string as a reply → `Ok` or a typed `Err`, never a panic, and allocation never above
+     the bound (a counting allocator is not needed; the bounds are checked before every
+     `Vec::with_capacity`);
+   - a mutated valid blob (truncation, length inflation, wrong counts) → `Err`;
+   - encode then parse round-trips for generated devices within the bounds.
+3. Bounds:
+   - each limit of §3.3 at N accepted and N+1 refused, using values a real frame can carry: the
+     matrix pair is 16 381 accepted (`matrix_len` 65 532) and 16 382 not framable, so it is refused
+     through the `u16` length;
+   - `matrix_len` values other than 0 or `8 + 4·h·w` are refused (`7`, `8 + 4·h·w ± 4`, 9);
+   - `data_size` above 1 MiB is refused before reading.
+4. Transport:
+   - connect to a closed port → error within 500 ms;
+   - a silent server → a reply timeout within 2 s;
+   - a server that trickles one byte every 900 ms still fails at the **absolute** 2 s deadline;
+   - 16 unsolicited packets are skipped and the 17th fails;
+   - the address is always loopback (a static invariant plus a unit test of the address builder for
+     both families).
+5. Server owner check, with synthetic `/proc/net/tcp` and `tcp6` texts. Accepted with uid 0:
+   - `0100007F:1A56`;
+   - `00000000:1A56` (the upstream NixOS default);
+   - `tcp6` `::1` (`00000000000000000000000001000000:1A56`);
+   - `tcp6` `::`;
+   - the two v4-mapped forms.
+
+   Refused:
+   - any LISTEN on 1A56 owned by another uid, even when a root one also exists (in either file);
+   - no listener;
+   - a non-LISTEN state only;
+   - malformed lines;
+   - over-long input.
+6. Mode choice:
+   - Direct preferred over another per-LED mode;
+   - the Static fallback pulses at 1 Hz;
+   - 0 LEDs → skipped;
+   - `SETCUSTOMMODE` is used only when no mode qualifies and LEDs exist;
+   - brightness is set to the maximum.
+7. Strobe:
+   - with an injected clock, the frames sent to the fake server follow `steps(false)`: red on even
+     steps, black on odd, intervals 60/60/60/60/60/460;
+   - `steps(true)` gives 500/500;
+   - two devices stay in step (equal step boundaries);
+   - a late wake skips to the current step and sends no catch-up burst.
+8. Server guard and overrides (Revision 9):
+   - an I/O error or a server-closed connection (simulating the size refusal) → one reconnect and
+     retry, then dropped; the device is still restored;
+   - one stalled device connection does not delay another device's frames (timestamps);
+   - a `lights.toml` `pulse` override makes that device follow `steps(true)` while the others
+     strobe, and a `steady` override sends one red frame and nothing until the end;
+   - a valid hash that matches no connected device is ignored; exit 78 on malformed TOML, a non-hex
+     or wrong-length key, a bad value, an unknown top-level key, more than 32 entries, a symlink, a
+     group-writable file, or 16 KiB + 1; a 0644 file is accepted;
+   - **an override survives a location change** (Revision 10): the fake server serves the same
+     device first with location `HID: /dev/hidraw3`, then, after a simulated re-plug,
+     `HID: /dev/hidraw7`. The `pulse` override keyed by `id_stable` applies both times. With two
+     connected devices sharing the hash, it applies to neither and one WARN is written;
+   - `strobe` on a mode-colour device is treated as `pulse`;
+   - there is no round-trip-based downgrade anywhere (static check: no `REQUEST_CONTROLLER_COUNT`
+     inside the driver loop).
+9. Lifecycle:
+   - live → activation (snapshot, record written **before** the first `UPDATEMODE`, packet order
+     asserted);
+   - expiry → restore (`UPDATEMODE` previous, `UPDATELEDS` previous colours, re-read) and the record
+     deleted;
+   - an **injected stop flag** raised during the flash → restore, then a clean return;
+   - the real `signal-hook` wiring is tested in its **own test binary**
+     (`tests/signal_wiring.rs`, one test), which raises SIGTERM at itself, so no process-wide
+     handler affects the parallel tests;
+   - a panic in a driver → restore of all devices.
+10. Restore record:
+    - 0600, atomic, never following a symlink, bounded read;
+    - replay at startup matches by identity across an index shuffle and skips vanished devices;
+    - a re-plugged device (location changed) is matched by `id_stable` when unique, and skipped when
+      two devices share it;
+    - a record with another `protocol` is not replayed (it is kept until its age limit);
+    - the hex mode field and the colour arrays round-trip and are bounded;
+    - older than 1 h → dropped with a WARN;
+    - a failed restore keeps the record and retries;
+    - a record write failure → no device touched.
+11. Signal:
+    - not live, v1, expired or forged-long (`until` far in the future) files never activate, or
+      deactivate within 35 s of `refreshed`;
+    - the heartbeat keeps the activation without restarting the burst.
+12. `soos-intruder` additions: `read_alarm_signal` (owner, mode, symlink, FIFO, size) and `steps`
+    (sum 760; reduced 1000).
+
+Invariants (`tests/invariants/src/lights_contract.rs`, new module):
+- the crate `#![forbid(unsafe_code)]`, in the forbid list;
+- the dependency set is exact (`soos-intruder`, `serde`, `serde_json`, `thiserror`, `signal-hook`,
+  `sha2`, `nix`, `libc`, `toml`), each `{ workspace = true }`; `Cargo.lock` gains no new package (the
+  invariant compares the lock's package names before and after only through `cargo deny`, so this
+  item is a review check in the PR body); nothing depends on `soos-lights`;
+- the only `TcpStream::connect_timeout` / `connect` call sites take an address from the loopback
+  builder; no `ToSocketAddrs` on a string; no `0.0.0.0`; no `/dev/` literal; the literal
+  `SAVEMODE` id `1102` is never encoded;
+- `soos-remote`'s unit and code stay `AF_UNIX`-only (the existing remote contracts are unchanged);
+- `packaging/soos-lights.service` carries the §3.8 lines; `nix/module.nix` has `lights.enable`,
+  `port` and `reduceMotion` and the OpenRGB warning;
+- `Docs/LIGHTS_CRATE.md` exists; the AGENTS.md and ARCHITECTURE.md workspace trees list `lights/`;
+- install and uninstall scripts and packaging list the binary (existing packaging invariants,
+  extended additively).
+
+Migrations:
+- `tests/invariants/src/intruder_alarm_contract.rs::test_ia1b_only_remote_and_gui_depend_on_intruder`
+  gains `crates/lights` as an allowed dependent. Why: the ADR line of §3.13; the same precedent as
+  the GUI. Assertion otherwise unchanged.
+- `test_business_crates_forbid_unsafe_code`: +1 crate (additive).
+- Packaging and install invariants that enumerate the binaries: +1 entry each (additive).
+
+Host evidence:
+- E12: the P1 report: the device list, the visual decision per device and its overrides, the
+  `systemd-analyze --user security` lines, the IP-filter result, the observed listener, and
+  `AUTOMATIC_SAVE` per device;
+- E13: a real alarm. Every device flashes in step with the screen vignette and keeps flashing after
+  the siren (Part 2b), then restores its exact previous lighting at unlock or disarm;
+- E14: `kill -9 soos-lights` during a flash → restart restores within `RestartSec + RESTORE_DEADLINE`;
+- E15: `systemctl --user stop soos-lights` during a flash → restored before exit.
+
+### 3.12 Matrix rows
+
+| Row | Requirement | Tests |
+|---|---|---|
+| ITA36 | OpenRGB SDK codec: exact encoding, bounded defensive parsing, property tests | 1–3 |
+| ITA37 | Loopback-only transport with absolute deadlines; listener-owner check over `tcp` and `tcp6`, every listener on the port owned by the expected uid | 4, 5, invariant |
+| ITA38 | Every usable device strobes red in step (Direct, Static pulse, skip), with reduced motion | 6, 7, E13 |
+| ITA39 | Server guard (retry once, drop, still restore); optional per-device override by identity; a failing device never blocks another; no device-rate measurement | 8, E12 |
+| ITA40 | Snapshot before the first change; restore on expiry, SIGTERM and panic; replay after a crash | 9, 10, E14, E15 |
+| ITA41 | Activation only by a live v2 signal; fail-off within 35 s of the last refresh | 11 |
+| ITA42 | Crate isolation, unit sandbox, NixOS option, `soos-remote` stays `AF_UNIX` | invariants |
+
+### 3.13 Docs and ADR
+
+- `Docs/LIGHTS_CRATE.md` (new): purpose, the SDK subset, bounds, the threat model, restore, the CLI,
+  the unit, P1, and the photosensitivity warning.
+- `Docs/REMOTE_COMPANION.md` §2n "Intruder alarm": the lights (an optional separate service; the
+  same flash lifetime as the vignette; restore).
+- `Docs/NIXOS.md`: a new section "soos-lights": the options, the dependency on
+  `services.hardware.openrgb.enable`, the port and firewall note, and the IP-filter result from P1.
+- `AGENTS.md` and `AI/ARCHITECTURE.md` workspace trees (`lights/`); the project-facts crate map.
+- `AI/VERIFICATION_MATRIX.md` (ITA36–ITA42); walkthrough; the PR body states the `cargo build
+  --timings` critical path before and after.
+- **ADR**: a new entry, `[2026-12-12] Intruder Alarm Lights Through OpenRGB in the New soos-lights
+  Crate (GitHub #743 part 3; matrix ITA36–ITA42)`:
+  > *Decision*: a separate user service `soos-lights` (new crate, `#![forbid(unsafe_code)]`, no
+  > Tokio; workspace dependencies only: `soos-intruder`, `serde`, `serde_json`, `thiserror`,
+  > `signal-hook`, `sha2`, `nix`, `libc`, `toml`; no new `Cargo.lock` entry) reads the
+  > v2 alarm signal and, while it is live, strobes every device of the local OpenRGB SDK server red
+  > with `soos_intruder::strobe::steps`. It uses Direct (per-LED) modes, falls back to a 1 Hz pulse
+  > through a mode colour, and skips the rest.
+  >
+  > *Transport and client*: an in-house minimal SDK client (protocol 3–4; packet ids 0, 1, 40, 50,
+  > 1050, 1100, 1101; never `SAVEMODE`), bounded and defensive. TCP to loopback only, port
+  > configurable, deadlines on every operation. The listening socket must belong to
+  > `expected_server_uid` (default root): every LISTEN entry on the port in `/proc/net/tcp` and
+  > `tcp6`, whether on loopback or on the OpenRGB default `0.0.0.0` / `::`. Loopback binding of the
+  > server (`--server-host 127.0.0.1`) is recommended and documented; the soos NixOS module does not
+  > override the upstream unit. `soos-remote` stays `AF_UNIX`-only. The unit adds
+  > `AF_INET`/`AF_INET6` and `IPAddressAllow=localhost` where the user manager enforces it.
+  >
+  > *Restore*: a snapshot of each device's mode and colours in a 0600 runtime record written before
+  > the first change; restore on expiry, SIGTERM and panic; replay at startup within one hour,
+  > matched by identity hash (location-free fallback when unique) and protocol version. *Health*:
+  > OpenRGB writes the hardware asynchronously and merges updates, so no device rate is measured.
+  > Every per-LED device is strobed; a server error or a closed connection gives one retry, then the
+  > device is dropped (and still restored). An optional per-device override (`strobe`, `pulse` or
+  > `steady`, by identity hash, in `lights.toml`) is chosen by the owner after a visual check (P1).
+  >
+  > *Limits*: any local process can drive the lights through OpenRGB; a forged signal flashes for at
+  > most 35 s; a reboot during a flash loses the record (auto-saving firmware may keep the alarm
+  > colours); photosensitivity as Q9. Replaces the ITE hidraw adapter draft of Part S.
+- Part S: its PR 3 bullet now points to Part 3.
+
+### Revision 9 (Part 3): resolution of the plan evaluation of 2026-12-12
+
+| Finding | Resolution |
+|---|---|
+| 1 (MAJOR) health premise | OpenRGB 1.0rc3 writes asynchronously and merges (`RGBController.cpp:2051-2061`, `:2111-2142`). The round-trip downgrade and P1's p95 rule are dropped. Only the server guard remains (retry once, drop, still restore). Every per-LED device strobes. An optional per-device `strobe`/`pulse`/`steady` override by identity hash in `lights.toml`, chosen after a visual P1 check (no camera automation). Test 8, ITA39 and the ADR are rewritten |
+| 2 (MAJOR) listener check | Accepts `127.0.0.1`/`0.0.0.0` in `tcp` and `::1`/`::`/v4-mapped in `tcp6` (hex spelled out); every LISTEN entry on the port, in both files, must belong to the expected uid; test 5. Docs: OpenRGB's default host is `0.0.0.0` (`NetworkProtocol.h:30`). `--server-host 127.0.0.1` is recommended. The soos module documents the owner's override and warns, and never overrides the upstream unit |
+| 3 (MAJOR) dependencies | Exact set `soos-intruder, serde, serde_json, thiserror, signal-hook, sha2, nix, libc`, all existing workspace dependencies; no base64 (hex mode, `u32` arrays); no new `Cargo.lock` entry; invariant and ADR updated |
+| 4 size field | Byte-exact size fields (test 1); a closed connection is a device error (§3.3, §3.4) |
+| 5 matrix | `matrix_len` is 0 or `8 + 4·h·w`; `MAX_MATRIX_CELLS` = 16 381; realizable test values (test 3) |
+| 6 record robustness | The record stores `protocol`, and replay requires equality; `id_stable` fallback when unique (test 10) |
+| 7 deadlines and tests | An absolute 2 s reply deadline (test 4); test 9 uses an injected stop flag; the `signal-hook` wiring is tested in its own binary |
+| 8 fixtures | `--redact` blanks serial **and** location; product names kept; the owner's approval is recorded before committing |
+| 9 wording | The install script installs the unit disabled (QL2); NixOS `warnings` list; P1 records `systemd-analyze --user security` (seccomp and MDWE versus cgroup BPF) |
+| — | Every "from memory" caveat is replaced by citations to the OpenRGB 1.0rc3 sources (`NetworkProtocol.h`, `NetworkServer.cpp`, `RGBController.cpp`, `cli.cpp`) |
+
+### Revision 10 (Part 3): resolution of the second plan evaluation of 2026-12-12
+
+| Finding | Resolution |
+|---|---|
+| 1 (MAJOR) `toml` dependency | Added to the §3.1 set (existing workspace dependency, `Cargo.toml:76`), the exact-set invariant and the ADR; still no new `Cargo.lock` entry |
+| 2 override key | `lights.toml` keys are the location-free `id_stable`, applied only when unique among connected devices; test 8 adds a location change (re-plug) and an ambiguous pair |
+| 3 read rule | No symlink, owned by the user, `mode & 0o022 == 0` (exact 0600 not required), ≤ 16 KiB; exit 78 for malformed TOML, a non-hex or wrong-length key, a bad value, an unknown key, too many entries or a file-safety failure; a valid hash with no device is ignored (§3.4, test 8) |
+| 4 NixOS warning | Fires only when the effective openrgb `ExecStart` lacks `--server-host` (§3.8) |
+| Evaluator round 3 MINOR (APPROVED) | Reading note: in §3.4 the `lights.toml` rule is the Revision 10 rule (no symlink, user-owned, not group/other-writable, 0644 accepted, ≤ 16 KiB), not "mode 0600"; in §3.9 and the ADR, the per-device override key is the location-free `id_stable` hash (the full identity hash stays the key of the restore record only). The developer writes the docs with these terms. |
+
+### 3.14 Open questions for the owner
+
+- **QL1.** A device with only a mode colour (the Static fallback) pulses at 1 Hz instead of strobing.
+  Acceptable? (Default: yes.) **Owner, 2026-12-12: yes, Static-only devices pulse red at 1 Hz.**
+- **QL2** (wording fixed in Revision 9). `scripts/install.sh` installs the user unit **disabled**,
+  and no setup path enables it; the owner enables it by hand or with the NixOS option. Should a
+  future setup step offer it? (Default:
+  no; opt-in, documented.) **Owner, 2026-12-12: no, `scripts/setup.sh` never enables it by default.**
+
+---
+
 ## Part S — Seam for PR 2 (screen vignette) and PR 3 (Legion ITE RGB): specified, not implemented
 
 - Timing comes only from `soos_intruder::strobe`: 3 flashes of 60 ms on and 60 ms off, then a 400 ms
@@ -2455,8 +3122,9 @@ ADR amendment line (to ADR 2026-12-10 "Intruder Alarm …"):
   it.
 - PR 2/3 add `trait AlarmLight { fn start(&self) -> Result<(), LightError>; fn stop(&self); }`, driven
   by the engine at `RingStarted` and at every end. Each adapter owns its restore guarantee (snapshot
-  before the first change, restore on every end path and after a crash). PR 3 is a separate adapter
-  crate for the ITE `048d:c193` / `048d:c197` hidraw devices. PR 1 adds no light code.
+  before the first change, restore on every end path and after a crash). **PR 3 is specified in
+  Part 3:** a separate `soos-lights` service that drives every device through the OpenRGB SDK
+  server. It replaces the ITE `048d:c193` / `048d:c197` hidraw adapter drafted here.
 - **The screen part is specified and delivered in Part 2** (it supersedes the draft below where they differ: wall-clock `started_unix_ms`/`until_unix_ms` instead of `started_monotonic_ms`).
 - **The screen is a red edge vignette with a transparent centre.** The password field stays usable.
   - `ext-session-lock-v1` lets no other client draw over a locked session, so the **locker draws it**.

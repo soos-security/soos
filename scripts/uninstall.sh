@@ -800,6 +800,16 @@ rm -f "${TARGET_BIN_DIR}/soos-gui"
 #     setting; with the files gone the shell lists the extension no more.
 rm -f "${TARGET_BIN_DIR}/soos-lockstatus"
 rm -f "${TARGET_BIN_DIR}/soos-lock-widget"
+
+# 3a. Intruder alarm lights (GitHub #743 part 3): the binary and its user unit. Root never
+#     drives a user's manager: a user who turned the unit on keeps a dangling wants link
+#     until `systemctl --user disable soos-lights.service` (printed below).
+LIGHTS_USER_UNIT="${DESTDIR}${PREFIX}/lib/systemd/user/soos-lights.service"
+if [[ -e "${LIGHTS_USER_UNIT}" || -L "${LIGHTS_USER_UNIT}" || -e "${TARGET_BIN_DIR}/soos-lights" ]]; then
+    rm -f "${TARGET_BIN_DIR}/soos-lights"
+    rm -f "${LIGHTS_USER_UNIT}"
+    info "Removed soos-lights; users who turned it on run: systemctl --user disable soos-lights.service"
+fi
 GNOME_EXT_DIR="${DESTDIR}${PREFIX}/share/gnome-shell/extensions/soos-lockscreen@soos"
 if [[ -L "${GNOME_EXT_DIR}" ]]; then
     warn "${GNOME_EXT_DIR} is a symbolic link: not followed, left in place."

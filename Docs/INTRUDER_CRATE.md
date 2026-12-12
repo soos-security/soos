@@ -14,7 +14,8 @@ screen while the session is locked. The crate decides *when*; `soos-remote` feed
 It is a leaf business crate: `#![forbid(unsafe_code)]`, no Tokio, no soos dependency, no clock and no I/O outside
 the state file module. Its four normal dependencies are `serde`, `serde_json`, `thiserror` and `libc` (flag
 constants only: `O_NOFOLLOW`, `O_CLOEXEC`, `O_NONBLOCK`, `O_DIRECTORY`, `ELOOP`, `ENXIO`; no `libc` function is
-called). Only `soos-remote` and `soos-gui` depend on it (`ia1b` invariants).
+called). Only `soos-remote`, `soos-gui` and `soos-lights` depend on it (`ia1b` invariants; `soos-lights` since
+GitHub #743 part 3, `Docs/LIGHTS_CRATE.md`).
 
 ## 2. Modules
 
@@ -23,8 +24,8 @@ called). Only `soos-remote` and `soos-gui` depend on it (`ia1b` invariants).
 | `lib` | the constants of spec §1b.2 (`MIN_THRESHOLD` 1, `DEFAULT_THRESHOLD` 3, `MAX_THRESHOLD` 10, `ALARM_VOLUME_PERCENT` 100, `ALARM_DURATION_S` 30, `PARTIAL_COUNT_EXPIRY_MS` 600 000, `STATE_FILE_NAME`, `STATE_FILE_VERSION` 1, `MAX_STATE_FILE_BYTES` 256, the strobe timing) and `Threshold` (checked `1..=10`) |
 | `machine` | `IntruderMachine`: the pure, total state machine of spec §1b.5 (inputs, phases, stop causes, ignore reasons) |
 | `state_file` | the armed-state file `remote-intruder-alarm.json` next to `remote.toml`: `read_state`, `stamp`, `write_state`, `state_path_next_to`; the private atomic writer `write_atomic_owned` shared with `alarm_signal` |
-| `alarm_signal` | the runtime alarm signal file `soos-intruder-alarm.json` of the lock-screen vignette (Part 2): `AlarmSignal`, `is_live`, `parse_alarm_signal`, `write_alarm_signal` (§4a) |
-| `strobe` | `strobe_on(elapsed)`: the timing seam of the later light adapters (PR 2 and PR 3); no light code here |
+| `alarm_signal` | the runtime alarm signal file `soos-intruder-alarm.json` of the lock-screen vignette (Part 2): `AlarmSignal`, `is_live`, `parse_alarm_signal`, `write_alarm_signal` (§4a), and `read_alarm_signal(dir, uid)` for `soos-lights` (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`, a regular file owned by `uid` and not group- or other-writable, at most `MAX_ALARM_SIGNAL_BYTES`; `None` on any error) |
+| `strobe` | `strobe_on(elapsed)` and `steps(reduced)`, the step table of every reader (`[(on,60),(off,60),(on,60),(off,60),(on,60),(off,460)]` built from the strobe constants and const-asserted to sum to 760 ms, or the 1 Hz `[(on,500),(off,500)]`); no light code here |
 
 ## 3. The machine
 

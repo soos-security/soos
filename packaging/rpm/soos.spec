@@ -83,6 +83,11 @@ install -d -m 0755 %{buildroot}%{_unitdir}
 install -m 0644 packaging/soos-daemon.service %{buildroot}%{_unitdir}/soos-daemon.service
 install -m 0644 packaging/soos-push-sender@.socket %{buildroot}%{_unitdir}/soos-push-sender@.socket
 install -m 0644 packaging/soos-push-sender@.service %{buildroot}%{_unitdir}/soos-push-sender@.service
+# Intruder alarm lights (GitHub #743 part 3): a user unit that the package never turns on (QL2;
+# no user preset, no user scriptlet); each user opts in with systemctl --user.
+install -m 0755 target/release/soos-lights %{buildroot}%{_bindir}/soos-lights
+install -d -m 0755 %{buildroot}%{_userunitdir}
+install -m 0644 packaging/soos-lights.service %{buildroot}%{_userunitdir}/soos-lights.service
 
 # Install Fedora custom authselect profile
 install -d -m 0755 %{buildroot}%{_sysconfdir}/authselect/custom/soos
@@ -321,6 +326,8 @@ fi
 %{_bindir}/soos-gui
 %{_bindir}/soos-lockstatus
 %{_bindir}/soos-lock-widget
+%{_bindir}/soos-lights
+%{_userunitdir}/soos-lights.service
 %{_datadir}/gnome-shell/extensions/soos-lockscreen@soos
 %dir %{_datadir}/soos
 %dir %{_datadir}/soos/lockscreen

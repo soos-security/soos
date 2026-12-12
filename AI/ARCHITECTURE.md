@@ -327,6 +327,7 @@ soos/
 │   ├── push-core/                # soos-push-core Tokio-free Web Push domain of soos-remote: subscription store, coalescing scheduler, payloads and notices, transport seam, view types, offline history (ADR 2026-12-12, GitHub #671)
 │   ├── ring/                     # soos-ring find-my-PC ring: alarm tone, audio-sink supervisor, restore guarantee (§13, ADR 2026-12-03)
 │   ├── intruder/                 # soos-intruder intruder alarm: pure machine, armed-state file codec, strobe timing (§13, ADR 2026-12-10)
+│   ├── lights/                   # soos-lights intruder alarm lights: blocking OpenRGB SDK client on loopback, strobe drivers, restore record (ADR 2026-12-12)
 │   ├── proximity/                # soos-proximity BLE proximity token logic, std only: machine, gate decision, walk-away timer; used by soos-daemon and soos-admin-cli (ADR 2026-12-12 "BLE Proximity Token Foundation", "Proximity Gate and Walk-Away Lock")
 │   ├── push-protocol/            # soos-push-protocol pure push wire contract (§13)
 │   ├── push-sender/              # soos-push-sender sandboxed outbound Web Push user service (§13)

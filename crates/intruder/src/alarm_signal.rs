@@ -6,6 +6,9 @@
 //! The file carries wall-clock times (QML has no monotonic clock) and an explicit expiry, so
 //! every reader applies one rule ([`AlarmSignal::is_live`]). Std fs only.
 
+use std::fs::OpenOptions;
+use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -110,4 +113,27 @@ pub fn write_alarm_signal(
         &bytes,
         Durability::Volatile,
     )
+}
+
+/// Bounded read of `dir/ALARM_SIGNAL_FILE_NAME` (spec §3.6): `O_NOFOLLOW | O_NONBLOCK |
+/// O_CLOEXEC`, a regular file owned by `uid` and not group- or other-writable, at most
+/// [`MAX_ALARM_SIGNAL_BYTES`], then [`parse_alarm_signal`]. `None` on any error.
+#[must_use]
+pub fn read_alarm_signal(dir: &Path, uid: u32) -> Option<AlarmSignal> {
+    // A missing file, a symbolic link (ELOOP) or a FIFO without a writer all read as None.
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(dir.join(ALARM_SIGNAL_FILE_NAME))
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.file_type().is_file() || meta.uid() != uid || meta.mode() & 0o022 != 0 {
+        return None;
+    }
+    let limit = u64::try_from(MAX_ALARM_SIGNAL_BYTES)
+        .ok()?
+        .saturating_add(1);
+    let mut buf = Vec::with_capacity(MAX_ALARM_SIGNAL_BYTES.saturating_add(1));
+    file.take(limit).read_to_end(&mut buf).ok()?;
+    parse_alarm_signal(&buf)
 }

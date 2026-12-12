@@ -691,6 +691,8 @@ mod tests {
             "presence-core",
             // GitHub #671: the tokio-free Web Push domain of soos-remote (28 -> 29).
             "push-core",
+            // GitHub #743 part 3: the intruder alarm lights through OpenRGB (29 -> 30).
+            "lights",
         ];
 
         for crate_name in business_crates {
@@ -4444,6 +4446,13 @@ mod intent_crate_contract;
 /// NixOS stable lock-screen path option (matrix ITA3).
 #[cfg(all(test, unix))]
 mod intruder_alarm_contract;
+
+/// Intruder alarm lights `soos-lights` (GitHub #743 part 3, spec
+/// AI/architect_spec_intruder_alarm.md Part 3, matrix ITA37 and ITA42): crate rules, exact
+/// dependency set, loopback-only transport in code, no SAVEMODE, the user unit, the NixOS option
+/// and its OpenRGB warnings, docs, trees, install and packaging lists.
+#[cfg(all(test, unix))]
+mod lights_contract;
 
 /// Fast build and test loop, tooling part: thin-LTO release profile with the security flags
 /// pinned, the `release-fast` and line-tables-only profiles, the nextest serial group, the docs
