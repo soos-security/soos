@@ -2101,9 +2101,10 @@ be caused by failed passwords that journald attributes to a configured lock-scre
   with `false` after it exits, for example through `busctl --system call org.freedesktop.login1
   /org/freedesktop/login1/session/auto org.freedesktop.login1.Session SetLockedHint b true`; the
   complete `swaylock-presence` wrapper is given in `Docs/DISTRIBUTION_DEPLOYMENT.md` §5.5 (it
-  is the same hint the presence auto-unlock relies on). It runs once per session (`flock -n`)
-  and clears the hint on every exit path; an older copy of the wrapper without these two
-  rules must be replaced (GitHub #517). Without it the page can only ever show `Unlocked`.
+  is the same hint the presence auto-unlock relies on). It runs once per session (`flock -n`),
+  leaves the hint alone when a locker of your user already holds the screen (`pgrep -x -u`,
+  GitHub #539), and clears the hint on every exit path; an older copy of the wrapper without
+  these rules must be replaced (GitHub #517, #539). Without it the page can only ever show `Unlocked`.
   The status is exactly as truthful as `LockedHint`, which any process of the session can set
   (section 8). Check the hint with
   `busctl --system get-property org.freedesktop.login1 /org/freedesktop/login1/session/auto org.freedesktop.login1.Session LockedHint`.
@@ -2123,7 +2124,8 @@ be caused by failed passwords that journald attributes to a configured lock-scre
   ```
 
   A lock taken by `before-sleep 'swaylock -f'` (suspend) does not set `LockedHint`, so the page
-  shows `Unlocked` for it. Keep the `-x` (`pkill -x -USR1 swaylock-plugin` for
+  shows `Unlocked` for it; a remote lock then sends `LockSession`, and the wrapper it starts
+  leaves without touching the hint because a locker already runs (GitHub #539). Keep the `-x` (`pkill -x -USR1 swaylock-plugin` for
   `swaylock-plugin`): it makes the `unlock` hook signal the locker only; without it `pkill` also
   kills the `swaylock-presence` wrapper, whose name also contains `swaylock`, which then never
   clears `LockedHint`; the page keeps showing `Locked` for an open desktop and `POST /api/lock`

@@ -5,7 +5,8 @@
 //! - #517 `DPRSB-01`: every documented `swayidle` unlock hook signals the locker by its exact
 //!   name (`pkill -x`), never the `swaylock-presence` wrapper; every documented
 //!   `SetLockedHint` wrapper is single-instance (`flock -n`), clears the hint from an `EXIT`
-//!   trap and never `exec`s the locker (caveat `G302-04`);
+//!   trap and never `exec`s the locker (caveat `G302-04`), and leaves the hint alone when a
+//!   locker of the same user already runs (`pgrep -x -u`, #539, matrix RLH1);
 //! - #591 `RCAM-01`: the camera "Awareness" paragraph says that presence scans also light the
 //!   LED, and (owner decision Q4 of 2026-12-10, matrix RCAT3) `camera view started` and
 //!   `camera view ended` are attributed with `path` and `credential` in code and in the docs;
@@ -134,6 +135,66 @@ fn test_locked_hint_wrapper_recipes_are_single_instance_and_trap_exit() {
             assert!(
                 !block.contains("exec swaylock") && !block.contains("exec hyprlock"),
                 "{rel}: `exec` of the locker drops the cleanup:\n{block}"
+            );
+        }
+    }
+    assert!(wrappers >= 1, "the documented wrapper was found");
+}
+
+/// #539 `G302-04` (matrix RLH1): a documented `SetLockedHint` wrapper started while a locker
+/// of the same user already holds the screen (the suspend lock `swaylock -f`, a locker started
+/// by hand) leaves without touching the hint. After the single-instance lock and before it
+/// sets the hint or installs the `EXIT` trap that clears it, it looks for a running locker of
+/// this user by its exact process name (`pgrep -x -u`) and exits `0` when one is found.
+/// Otherwise its own locker fails at once on the held session lock and the trap writes `false`
+/// while the screen is still locked.
+#[test]
+fn test_locked_hint_wrapper_yields_to_a_running_locker() {
+    let mut wrappers = 0;
+    for (rel, text) in documented_markdown() {
+        for block in fenced_blocks(&text) {
+            let sets_hint = block.contains("SetLockedHint");
+            let is_wrapper = sets_hint
+                && (block.contains("swaylock\n")
+                    || block.contains("hyprlock\n")
+                    || block.contains("swaylock-plugin"));
+            if !is_wrapper || !block.starts_with("#!") {
+                continue;
+            }
+            wrappers += 1;
+            let lines: Vec<&str> = block
+                .lines()
+                .map(str::trim_start)
+                .filter(|l| !l.starts_with('#'))
+                .collect();
+            let position = |what: &str, pred: &dyn Fn(&str) -> bool| {
+                lines
+                    .iter()
+                    .position(|l| pred(l))
+                    .unwrap_or_else(|| panic!("{rel}: the wrapper has no {what}:\n{block}"))
+            };
+            let flock = position("`flock -n`", &|l| l.contains("flock -n"));
+            let guard = position("running-locker guard (`pgrep -x -u ... && exit 0`)", &|l| {
+                let words: Vec<&str> = l.split_whitespace().collect();
+                words.first() == Some(&"pgrep")
+                    && (words.contains(&"-x") || words.contains(&"--exact"))
+                    && (words.contains(&"-u") || words.contains(&"--euid"))
+                    && l.contains("&& exit 0")
+            });
+            let trap_exit = position("`EXIT` trap", &|l| {
+                l.starts_with("trap ") && l.contains("EXIT")
+            });
+            let hint_true = position("`true` hint write", &|l| {
+                l.starts_with("hint true") || l.contains("SetLockedHint b true")
+            });
+            assert!(
+                flock < guard,
+                "{rel}: the running-locker guard comes after the single-instance lock:\n{block}"
+            );
+            assert!(
+                guard < trap_exit && guard < hint_true,
+                "{rel}: the running-locker guard comes before the `EXIT` trap and the `true` \
+                 hint write, so a yielding wrapper never touches the hint:\n{block}"
             );
         }
     }
