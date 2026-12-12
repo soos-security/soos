@@ -29,6 +29,8 @@ soos-protocol = { workspace = true }
 soos-camera-v4l = { workspace = true }
 # Pairing record codec for the read-only `proximity status` (GitHub #682)
 soos-proximity = { workspace = true }
+# `[presence] absence_lock*` of `daemon.toml` for the `Absence Lock:` line of `status` (GitHub #811)
+toml = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
