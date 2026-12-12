@@ -86,6 +86,9 @@ pub enum Commands {
     /// Turn presence auto-unlock on or off: removes or creates its flag in /etc/soos
     /// (root only; GitHub #758).
     Presence(FeatureSwitchArgs),
+
+    /// BLE proximity token: read-only pairing status (GitHub #682; the gate is off).
+    Proximity(ProximityArgs),
 }
 
 /// Arguments for the `face` and `presence` commands (GitHub #758). There is deliberately no
@@ -135,6 +138,26 @@ pub enum LostModeAction {
         /// Daemon runtime directory holding the latch (a tempdir in tests).
         #[arg(long, default_value = crate::lost_mode::DEFAULT_RUNTIME_FLAG_DIR)]
         runtime_dir: PathBuf,
+    },
+}
+
+/// Arguments for the `proximity` command (GitHub #682).
+#[derive(Parser, Debug, Clone)]
+pub struct ProximityArgs {
+    /// Action to perform.
+    #[command(subcommand)]
+    pub action: ProximityAction,
+}
+
+/// `proximity` actions.
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum ProximityAction {
+    /// Report the pairing of the BLE proximity token (read-only; the root-owned store needs
+    /// root to be read). Never prints the Bluetooth address or the public key.
+    Status {
+        /// Pairing store directory (a tempdir in tests).
+        #[arg(long, default_value = crate::proximity::DEFAULT_PROXIMITY_DIR)]
+        dir: PathBuf,
     },
 }
 

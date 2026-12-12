@@ -4484,7 +4484,15 @@ mod presence_face_distance_contract;
 mod remote_config_path_pinning_contract;
 
 /// `soos-proximity` crate rules (GitHub #682, epic #681, ADR 2026-12-12 "BLE Proximity Token
-/// Foundation", rows PXY12-PXY15): registered, forbid unsafe, `std` only, no I/O or logging, no
-/// consumer yet and never PAM, docs page, ADR, workspace trees, project facts, mock strategy.
+/// Foundation", rows PXY12-PXY15): registered, forbid unsafe, `std` only, no I/O or logging, only
+/// the daemon and the admin CLI as consumers and never PAM, docs page, ADR, workspace trees,
+/// project facts, mock strategy.
 #[cfg(test)]
 mod proximity_crate_contract;
+
+/// BlueZ adapter seam and pairing store of `soos-daemon` (GitHub #682 second slice, ADR
+/// 2026-12-12 "BLE Proximity Adapter Seam and Pairing Store", row PXY21): not wired into any
+/// decision, pinned system bus, every BlueZ call under a deadline, nothing sensitive logged,
+/// symlink-refusing `0600` store, docs.
+#[cfg(test)]
+mod proximity_adapter_contract;

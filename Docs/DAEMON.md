@@ -905,3 +905,13 @@ start whatever the previous end, and an early presentation-attack veto cannot be
 cadence at the locked screen. Effect: with the defaults the retry cadence of a failing presence scan
 goes from "end + 1 s" (about 2 to 3.3 s) to about 4.24 s from start to start; an unlock is never
 delayed, PAM requests are unaffected, and `scan_interval` still applies on top.
+
+## 8. BLE Proximity Adapter (GitHub #682, not wired)
+
+`crates/daemon/src/proximity/` holds the BlueZ adapter seam (`BluezAdapter`, production
+`ZbusBluez` on the pinned system bus), the `ProximityMonitor` that runs every BlueZ call under a
+deadline of at most 500 ms and turns any failure into `Uncertain`, and the `PairingStore`
+(`/var/lib/soos/proximity/device`, `0600` in a `0700` directory, symlinks refused, atomic writes).
+Nothing in the daemon starts the monitor or reads its state yet: there is no configuration key,
+the proximity gate is off and no unlock decision depends on it. See `Docs/PROXIMITY_CRATE.md` and
+ADR 2026-12-12 "BLE Proximity Adapter Seam and Pairing Store".

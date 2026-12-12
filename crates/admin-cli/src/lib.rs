@@ -19,6 +19,8 @@
 //! - `face|presence enable|disable`: the two kill-switch flags of `/etc/soos` (see
 //!   [`feature_switch`]; GitHub #758); root only, run by `soos-gui` through `pkexec`
 //!   under the dedicated `org.soos.admin` polkit action
+//! - `proximity status`: read-only pairing report of the BLE proximity token (GitHub #682); never
+//!   prints the Bluetooth address or the public key
 
 #![forbid(unsafe_code)]
 
@@ -35,6 +37,7 @@ pub mod network_lock;
 pub mod pam_check;
 mod pam_stack;
 pub mod programs;
+pub mod proximity;
 pub mod redact;
 pub mod status;
 pub mod test_pam;
@@ -43,8 +46,8 @@ pub mod user;
 pub use args::{
     AddUserArgs, CameraAction, CameraArgs, CameraListArgs, CameraProbeArgs, Cli, Commands,
     FeatureSwitchArgs, GdmAction, GdmArgs, LogsArgs, LostModeAction, LostModeArgs,
-    NetworkLockAction, NetworkLockArgs, OutputFormat, PamAction, PamArgs, StatusArgs, SwitchAction,
-    TestPamArgs,
+    NetworkLockAction, NetworkLockArgs, OutputFormat, PamAction, PamArgs, ProximityAction,
+    ProximityArgs, StatusArgs, SwitchAction, TestPamArgs,
 };
 pub use camera::{CameraEnvironment, CameraListReport, CameraProbeReport};
 pub use error::AdminCliError;

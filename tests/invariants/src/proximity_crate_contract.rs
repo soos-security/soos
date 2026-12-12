@@ -4,6 +4,10 @@
 //! The crate holds the pure logic of the BLE proximity token: `std` only, no I/O, no clock, no
 //! logging, `#![forbid(unsafe_code)]`. No crate depends on it yet (the BlueZ adapter and the
 //! daemon gate come in later slices), and `soos-pam` never may.
+//!
+//! Update (second slice of #682, ADR 2026-12-12 "BLE Proximity Adapter Seam and Pairing Store"):
+//! only `soos-daemon` (the BlueZ adapter seam and the pairing store) and `soos-admin-cli` (the
+//! read-only `proximity status`) now depend on it; `soos-pam` still never may.
 
 #![allow(
     clippy::unwrap_used,
@@ -22,6 +26,8 @@ const PACKAGE: &str = "soos-proximity";
 const DOC: &str = "Docs/PROXIMITY_CRATE.md";
 const PROJECT_FACTS: &str = ".agents/skills/dev-workflow/references/project-facts.md";
 const ADR_TITLE: &str = "BLE Proximity Token Foundation";
+/// The only manifests allowed to name `soos-proximity` (second slice of #682).
+const ALLOWED_CONSUMERS: [&str; 2] = ["crates/daemon/Cargo.toml", "crates/admin-cli/Cargo.toml"];
 
 fn workspace_root() -> PathBuf {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set");
@@ -154,8 +160,9 @@ fn test_pxy13_std_only_no_io_no_logging() {
     }
 }
 
-/// PXY14: no crate depends on `soos-proximity` yet; `crates/pam` never names it, a D-Bus crate
-/// or a Bluetooth crate (the resolved graph is checked by
+/// PXY14: only `soos-daemon` and `soos-admin-cli` depend on `soos-proximity` (second slice of
+/// #682: the first slice had no consumer); `crates/pam` never names it, a D-Bus crate or a
+/// Bluetooth crate (the resolved graph is checked by
 /// `lexing_contract::test_fil_pam_dependency_graph_has_no_async_runtime`).
 #[test]
 fn test_pxy14_no_consumer_and_never_pam() {
@@ -179,10 +186,13 @@ fn test_pxy14_no_consumer_and_never_pam() {
         if rel == format!("{CRATE_DIR}/Cargo.toml") {
             continue;
         }
+        if ALLOWED_CONSUMERS.contains(&rel.as_str()) {
+            continue;
+        }
         let text = fs::read_to_string(&manifest).unwrap();
         assert!(
             !text.contains(PACKAGE),
-            "{rel}: no crate depends on {PACKAGE} before the adapter slice (PXY14)"
+            "{rel}: only {ALLOWED_CONSUMERS:?} may depend on {PACKAGE} (PXY14)"
         );
     }
     let pam = read("crates/pam/Cargo.toml");

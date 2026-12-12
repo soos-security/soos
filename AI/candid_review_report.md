@@ -1,136 +1,136 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `fix/remote-sessions-batch`
-- **Base (merge-base)**: `9f73030c` (re-bound after the rebase onto #774; added and removed lines byte-identical to the diff reviewed at `2d0a0ed8`, no rebase damage)
-- **Reviewed-Diff-Fingerprint**: `3d4cda143ae129d643948485f5340782368bcfaa7f32d2137a15500e18bc3953`
-- **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/architect_spec_remote_sessions_revoke.md,
-  AI/walkthroughs/367_locked_hint_wrapper_yields_to_running_locker.md, AI/walkthroughs/368_remote_sessions_revoke_all.md,
-  AI/walkthroughs/369_remote_tailnet_session_required.md, AI/walkthroughs/370_remote_session_clock_flake.md,
-  Docs/DISTRIBUTION_DEPLOYMENT.md, Docs/REMOTE_COMPANION.md, README.md, crates/remote/assets/app.js,
-  crates/remote/src/{audit,challenge,lib,main,routes,server,sessions_revoke,websession}.rs,
-  crates/remote/tests/{alerts_server,android_app,android_push,auth_capacity,auth_server,auth_store,battery_server,
-  camera_server,direct_biometric,intruder_phone,lock_screen_reresolve,offline_server,passkey_visibility_server,
-  phone_command,push_server,remote_reach,server,tailnet_session}_tests.rs,
-  crates/remote/tests/common/{camera,harness,intruder,ring}.rs, tests/invariants/src/{lib,remote_passkey_contract,
-  remote_reach_contract,remote_sessions_revoke_contract}.rs, tests/physical/screensaver_test.md
+- **Target Branch**: `feat/proximity-bluez-adapter`
+- **Base (merge-base)**: `83418cc0` (re-review after the rebase onto #774 and #775: the branch delta of every code, test, doc and AI file is byte-identical to the reviewed one; no rebase damage)
+- **Reviewed-Diff-Fingerprint**: `5ce043c8ee812a4cdd51d1d3301f8a76a0a11dc921d958185df2c4df49db0190`
+- **Audited Files**: AI/DECISIONS.md, AI/MOCK_STRATEGY.md, AI/VERIFICATION_MATRIX.md,
+  AI/walkthroughs/372_proximity_bluez_adapter.md, Cargo.lock, Cargo.toml, Docs/DAEMON.md,
+  Docs/PROXIMITY_CRATE.md, crates/admin-cli/Cargo.toml, crates/admin-cli/src/args.rs,
+  crates/admin-cli/src/lib.rs, crates/admin-cli/src/main.rs, crates/admin-cli/src/proximity.rs,
+  crates/admin-cli/tests/proximity_status_tests.rs, crates/daemon/Cargo.toml,
+  crates/daemon/src/lib.rs, crates/daemon/src/proximity/{adapter,bluez,mod,monitor,store}.rs,
+  crates/daemon/tests/proximity_tests.rs, crates/proximity/src/lib.rs,
+  crates/proximity/src/record.rs, crates/proximity/tests/it/main.rs,
+  crates/proximity/tests/it/record_tests.rs, tests/invariants/src/lib.rs,
+  tests/invariants/src/proximity_adapter_contract.rs,
+  tests/invariants/src/proximity_crate_contract.rs
 
 ## 1. Executive Summary
 
-Five changes in `soos-remote`: #539 (docs + invariant RLH1: the LockedHint wrapper leaves when a
-locker already runs), #749 (`soos-remote sessions revoke-all` via a content-free request file in
-the `0700` socket directory), #751 (with `rp_id` configured, eight state-changing tailnet routes
-need a web session; tailnet login/logout served), #769 (injectable web-session clock for tests)
-and the combination fix (revocation counts on the injected clock). No CRITICAL or MAJOR defect
-was found. Two MINOR and two SUGGESTION items are listed. No PAM, daemon or unsafe code is touched.
+Second slice of GitHub #682: a BlueZ RSSI adapter seam (`BluezAdapter`, production `ZbusBluez`),
+a `ProximityMonitor` that bounds every adapter call with its own clamped deadline, a root-owned
+`0600` pairing store, a pure record codec in `soos-proximity`, and a read-only
+`soos-admin proximity status`. Nothing in the daemon outside `src/proximity/` names the module,
+so no path exists from the monitor or the store into PAM, face, presence or any unlock decision.
+No CRITICAL or MAJOR finding. Three MINOR findings and one SUGGESTION; the first MINOR should be
+fixed before the pairing slice can create a real store.
 
 ## 2. Test Changes
 
 Mechanical listing from `target/candid_diff.patch`:
-- Removed/changed assertion lines: exactly one, `crates/remote/tests/direct_biometric_tests.rs`
-  `test_rdb_login_options_never_name_a_credential`: tailnet `assert_result(&tailnet, 403, "forbidden")`
-  becomes `200` with `json_keys == LOGIN_KEYS` and the kept `assert_no_id(&tailnet, …)`. Justified:
-  #751 (ADR 2026-12-12 "A Web Session Is Required on the State-Changing Tailnet Routes" item 3)
-  requires the login ceremony on the tailnet; the test's security property (login options are
-  discoverable and never name a credential id) is still asserted on both paths, and the key-set
-  check is stronger than before. Patch line 922 is a doc comment in `server.rs`, not a test.
+- Removed/changed assertion lines (`^-` with assert/test markers): one hit, patch line 20, a
+  prose line of `AI/MOCK_STRATEGY.md` reworded (not code).
 - New escape hatches (`#[ignore]`, `should_panic`, tolerance, epsilon): none.
-- Inline `mod tests` changes: none.
-- Other test-file edits are setup only: literal `Harness { … }` constructors gain
-  `tailnet_cookie: Mutex::new(None)` and a `sign_in_tailnet()` call; `Harness::send`/`request`/held
-  requests carry the tailnet cookie once signed in; `server_tests.rs` adds a thread-local cookie to
-  `with_identity`; `passkey_visibility_server_tests` opens the tailnet session before
-  `capture_logs()` so the counted audit lines stay the test's own (assertions unchanged);
-  `alerts_server_tests` replaces `failing_random` by `failing_epoch_random` (fails every 8-byte
-  draw, i.e. the alerts epoch, so the "RNG failure is unavailable" and "source never used" checks
-  still bite on the alerts path while the login can draw its challenge and token);
-  `intruder_phone_tests` uses `signed_in(&Via::Tailnet)`; the harness session clock is pinned to
-  the paused tokio clock (#769). No assertion was removed or relaxed by these edits.
-- New tests: `tailnet_session_tests.rs` RTSR1–RTSR8 (exhaustive route classification, `403
-  login_required` on all eight routes without a session, reads open, login opens, rejected login
-  issues no cookie, auth state and logout, no-`rp_id` one-tap, self-origin refusal first),
-  `auth_server_tests`/`auth_store_tests` revoke-all cases, invariants RSR, WSCK3, RLH1.
+- Inline test modules: one new `mod tests` in `crates/daemon/src/proximity/bluez.rs` (added
+  tests only).
+- Modified existing test: `tests/invariants/src/proximity_crate_contract.rs`
+  `test_pxy14_no_consumer_and_never_pam`. The manifest scan now skips exactly
+  `crates/daemon/Cargo.toml` and `crates/admin-cli/Cargo.toml` (`ALLOWED_CONSUMERS`, exact path
+  match); every other manifest under `crates/` and `tests/` still must not name
+  `soos-proximity`, and the `crates/pam/Cargo.toml` exclusions (`soos-proximity`, `zbus`,
+  `dbus`, `bluer`, `btleplug`, `bluez`) are unchanged. Justified: the ADR "BLE Proximity Token
+  Foundation" schedules the adapter slice as the first consumer, and the original assertion
+  message itself said "before the adapter slice". Minimal; not a weakening.
+- All other test files are new (rows PXY16-PXY21).
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Route coverage (#751): enumerated every `Route` variant. State-changing POSTs: Lock, Unlock,
-  LoginOptions/Verify, Logout, UnlockOptions, Register*, AlertsAck, Push{Subscribe,Unsubscribe,Test},
-  CameraOptions/Start/Stop, RingOptions/Start/Stop, IntruderArm, IntruderDisarm(+Options),
-  LostMode(+Options). The guarded set covers every one without a per-action proof; Unlock,
-  CameraStart, RingStart, IntruderDisarm and LostMode verify a fresh UV passkey assertion,
-  Register* needs the enrollment code, the *Options routes only issue bounded challenges. RTSR1
-  pins the classification exhaustively. PASS.
-- Bypass attempts: (a) no cookie → 403 before CSRF, limiter, logind or body read; (b) forged or
-  expired cookie → `validate_session` returns `None` → 403; (c) cookie on a request forwarded
-  from the host → self-origin refusal still runs first (RTSR8); (d) `rp_id` cannot be unset by a
-  caller; (e) `GET` on a guarded path resolves to `MethodNotAllowed`, no effect. A Funnel session
-  works on the tailnet and vice versa; both required a passkey assertion and the tailnet login
-  additionally the tailnet identity, so no escalation. PASS.
-- No-`rp_id` exemption: without `rp_id` no passkey can be registered, so no session can exist;
-  requiring one would make remote lock (protective) unreachable. Documented in the ADR item 4 Q2
-  and `Docs/REMOTE_COMPANION.md`, asserted by RTSR7. `scripts/setup.sh` always writes `rp_id`. PASS.
-- Tailnet login rate limiting: `LimitKey::Tailnet(caller)` (shared with the unlock lockout),
-  `locked_out` checked before verification, challenges in the bounded `Pool::Caller`
-  (`MAX_PENDING_TAILNET_CHALLENGES`) bound to `ChallengeBinding::Tailnet(caller)`; the Funnel
-  anonymous bucket and body-read reservation stay Funnel-only. PASS.
-- Revoke-all (#749): `take_revoke_request` is one `unlink` (a symlink is removed, never followed;
-  the content is never read); it runs under the auth lock before every session validation, SSE
-  keep-alive and at start; `Taken` → clear the store + one WARN audit line with a count; `Stuck`
-  (directory, EIO) → every session ends at every validation (fail closed), audited only when
-  `ended > 0`, so anonymous requests cannot flood the journal (a flood needs successful logins,
-  themselves rate-limited). Writer: `prepare_socket_dir` (O_NOFOLLOW, owner check, 0700) then
-  `write_atomic` (temp + rename, 0600); root refused by `main`. A concurrent write and unlink only
-  race on the final name; no race grants anything. PASS.
-- Session clock (#769): `session_time` returns the production `suspend_aware_now()` reading
-  unless the hook is set; `ServerState::new` sets `None`; `main.rs` never calls the hook (WSCK3).
-  Login creation, validation, keep-alive and the revocation count use the same `now`. PASS
-  (see SUGGESTION 1).
-- #539: docs and a static invariant only; the residual non-atomic `pgrep` is fail closed. PASS.
+- Tried: find any consumer of the proximity module in the daemon (dispatcher, presence worker,
+  `main.rs`, session policy). None: outside the module only `lib.rs` declares
+  `pub mod proximity;`. PXY21 asserts this statically. PAM cannot reach it (PAM does not depend
+  on the daemon; PXY14 keeps `soos-proximity`, zbus and Bluetooth crates out of
+  `crates/pam/Cargo.toml`). PASS.
+- Tried: monitor state on each outcome. `Ok(Some)` -> `adapter_ready` + `observe`; `Ok(None)`
+  (no reading) -> `tick` (silence leads to `Away` via the absence timeout, never `Near`);
+  `Err(_)` -> `adapter_unavailable` (`Uncertain`) and `discovering = false`, so the next poll
+  reconnects and restarts discovery. PASS.
+- Tried: a monitor deadline shorter than the inner 500 ms bound cancels a `ZbusBluez` call
+  before its `reset`; the connection is kept, `discovering` is cleared, the next `connect` is a
+  no-op and `StartDiscovery` maps `InProgress` to Ok. No stale-state hazard. PASS.
+- Record codec: one canonical form, strict order, `\r` refused, uppercase address enforced, key
+  length checked before decode, trailing content refused, errors name fields only. PASS.
 
 ### PAM Concurrency & Deadlines
-- `crates/pam` untouched. PASS (not applicable).
+- `crates/pam` untouched. PASS.
+- Every monitor call goes through `bounded()` (`tokio::time::timeout`) with the deadline clamped
+  to 10..=500 ms in `ProximityMonitor::new`, independent of the backend; a hanging mock
+  (`std::future::pending`) is cut in PXY17. `ZbusBluez` adds its own 500 ms timeout,
+  `method_timeout`, `DBUS_CONNECT_TIMEOUT_MS` on connect and `max_queued(16)`. No unbounded
+  D-Bus call. PASS.
+- `PairingStore` is synchronous `std::fs` I/O, not called from async code yet (SUGGESTION).
 
 ### Panic Safety & Fail-Closed
-- New production code has no `unwrap/expect/panic` or indexing; only
-  `u64::try_from(..).unwrap_or(u64::MAX)`. Every new failure path refuses (403, Stuck → revoke).
-  No path from an error to an allowed state change. PASS.
+- No `unwrap`/`expect`/indexing in new production code (`unwrap_or` on the timeout result,
+  `HEX.get(..)`, `as_chunks`, const `NonZeroUsize` match). PASS.
+- Store: missing directory or record is `Ok(None)`; a symlinked directory or record, a
+  non-directory, a non-regular file, a foreign owner, any mode other than exactly `0700`/`0600`,
+  an oversized or invalid record and any other I/O error are errors, never "not paired".
+  `ELOOP` from `O_NOFOLLOW` maps to `Symlink`. PASS.
+- Admin CLI: the same checks give `Invalid`/`Unreadable`, never `NotPaired`. PASS (MINOR 1 is a
+  mislabel in the non-root case, still fail-closed).
 
 ### Test Integrity & Anti-Weakening
-- See section 2. The single changed assertion is required by #751 and keeps its property. The
-  setup migration (signing in) could hide guarded routes being open without a session, but RTSR2
-  asserts exactly that refusal with `rp_id`. PASS.
+- PXY14 change reviewed above: exact allow-list, PAM assertions intact. PASS.
+- PXY17 timing tests use real time on a multi-thread runtime with wide upper bounds
+  (`DEADLINE * 10`, 5 s outer timeout); a monitor without `bounded()` would hang and fail.
+  PXY19 covers a stale temp symlink, symlinked record and directory, modes, types, oversize.
+  PASS.
 
 ### Memory, Bounds & Secrets
-- Request file: fixed 31-byte line, never read back. The audit line carries a count only; the
-  `Stuck` debug line names nothing; the tailnet refusal log carries no cookie. Session store cap
-  unchanged (4); `revoke_all` is O(n ≤ 4). PASS.
+- Read bounded twice: `metadata.len() > 512` refused, then `take(513)` and a length check. PASS.
+- Save: stale `.device.tmp` unlinked (never followed); new temp `create_new` + `O_NOFOLLOW` +
+  mode `0600` (re-set on the descriptor against the umask), `sync_all`, `rename`, directory
+  `sync_all`; temp removed on failure. Directory created `0700` with an explicit
+  `set_permissions`, then re-checked. PASS.
+- Logging: the only new log call (`monitor.rs`) carries `from`/`to` labels and the
+  `TransitionCause` enum; no RSSI, address or key. `BluezError`, `StoreError` and `RecordError`
+  carry no values or paths. The CLI prints the random device id only; a test asserts the address
+  is absent. PASS.
+- D-Bus surface: pinned `SYSTEM_BUS_ADDRESS`, no `serve_at`, no `request_name`, no signal
+  match, no environment lookup (asserted by PXY21). PASS.
 
 ### Supply Chain & Automation
-- No `Cargo.*`, `deny.toml`, `.github/` or `scripts/` change. PASS.
+- Only workspace path dependencies added (`soos-proximity` to daemon and admin-cli); zbus, nix
+  and libc were already in the graph. No CI, script or hook change. PASS.
 
 ### English-Only Policy
-- All code, comments and docs in English. PASS.
+- Code, comments, docs and walkthrough are English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `crates/remote/src/main.rs:124`, `:134`, `:375`, `crates/remote/src/sessions_revoke.rs:6`,
-  `AI/DECISIONS.md` (#749 ADR item 1, "never touches … the tailnet path") — after #751 the same
-  session store holds tailnet web sessions and `revoke-all` ends them too. The CLI help, the
-  printed message and the module doc still say "every Funnel web session". The behaviour is
-  correct (and safer); reword to "every web session (Funnel and tailnet)".
-- **[MINOR]** `crates/remote/src/server.rs:819` — a `Stuck` request entry is reported only at
-  `debug`, invisible under the fixed `info` service filter; the owner sees only repeated
-  `web sessions revoked ended=1` WARN lines after each login, without the cause. Consider one
-  value-free WARN per transition into the stuck state.
-- **[SUGGESTION]** `crates/remote/src/server.rs:502` — `with_session_clock` is a public,
-  non-feature-gated builder (same pattern as `with_unix_clock`); "test-only" is enforced by the
-  static contract WSCK3 on `main.rs`, not by the compiler. A `test-hooks` cargo feature would make
-  it impossible to enable in a production build.
-- **[SUGGESTION]** `crates/remote/src/routes.rs:224` — on the tailnet with `rp_id`, `CameraStop`
-  and `RingStop` need a session while their start needs only a passkey assertion, so a phone that
-  started a ring or camera view without signing in must sign in to stop it early. Both are
-  time-bounded and this follows owner decision #751 Q3; consider noting it in the user docs.
+- **[MINOR]** `crates/admin-cli/src/proximity.rs:120-133` — `trusted()` requires the directory
+  owner to equal the caller's effective uid. `/var/lib/soos` is `0755`
+  (`packaging/soos-daemon.service` `StateDirectoryMode=0755`, `packaging/arch/soos.install`), so
+  a non-root user can `lstat` the root-owned `0700` proximity directory and gets
+  `INVALID (the daemon refuses this store)` for a valid store, instead of the documented
+  `unknown (permission denied; run as root)` (`Docs/PROXIMITY_CRATE.md`, "soos-admin proximity
+  status"). Fail-closed and not reachable in production yet (nothing calls
+  `PairingStore::save`), but it will mislead operators once the pair slice lands. Fix: when the
+  caller is not root and the directory is root-owned with mode `0700`, report `Unreadable`; add
+  a test for that case.
+- **[MINOR]** `crates/admin-cli/src/main.rs:411` — `proximity status` always exits 0, even for
+  `Invalid`/`Unreadable`; scripts cannot detect a refused store without parsing output. Consider
+  a documented non-zero exit for `Invalid`, keeping the command read-only.
+- **[MINOR]** `crates/daemon/src/proximity/store.rs:105-108` (and
+  `crates/admin-cli/src/proximity.rs:135-138`) — the record is opened without `O_NONBLOCK`; a
+  FIFO planted as `device` would block `open` before the regular-file check. Only root can write
+  into the `0700` directory, so the impact is negligible; `O_NONBLOCK` (harmless for regular
+  files) closes it.
+- **[SUGGESTION]** `crates/daemon/src/proximity/store.rs` — `PairingStore` does blocking
+  `std::fs` I/O and `sync_all`; when the daemon wires it in, call it through
+  `tokio::task::spawn_blocking` (or before the async work starts) so the executor never blocks.
 
 ## 5. Final Verdict
 

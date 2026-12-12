@@ -138,6 +138,8 @@ soos-inference-ort = { path = "crates/inference-ort", version = "0.1.0", default
 soos-vision = { path = "crates/vision", version = "0.1.0", default-features = false }
 soos-biometric-store = { path = "crates/biometric-store", version = "0.1.0" }
 soos-evidence-store = { path = "crates/evidence-store", version = "0.1.0" }
+# Pure BLE proximity token logic (GitHub #682); consumed by soos-daemon and soos-admin-cli only
+soos-proximity = { path = "crates/proximity", version = "0.1.0" }
 soos-enrollment-cli = { path = "crates/enrollment-cli", version = "0.1.0", default-features = false }
 soos-admin-cli = { path = "crates/admin-cli", version = "0.1.0" }
 # Dev-dependency of soos-admin-cli only (GitHub #581): pins the `gdm` flag rule to the module.
