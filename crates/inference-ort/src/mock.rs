@@ -11,7 +11,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::detector::{BoundingBox, FaceDetection, FaceDetector};
 use crate::embedding::{BiometricEmbedding, EmbeddingExtractor};
@@ -334,17 +334,40 @@ impl PadDetector for MockPadDetector {
     }
 }
 
+/// Time source of a [`MockEyeStateEstimator`] timeline.
+enum TimelineClock {
+    /// Monotonic wall time since construction (the default of [`MockEyeStateEstimator::new_timeline`]).
+    Wall(Instant),
+    /// Virtual time moved only by [`MockEyeStateEstimator::advance`].
+    Manual(Mutex<Duration>),
+}
+
+impl TimelineClock {
+    fn now(&self) -> Result<Duration, InferenceError> {
+        match self {
+            Self::Wall(epoch) => Ok(epoch.elapsed()),
+            Self::Manual(now) => now
+                .lock()
+                .map(|now| *now)
+                .map_err(|_| InferenceError::EyeStateFailed("Lock poisoned".to_string())),
+        }
+    }
+}
+
 /// Mock eye-state backend of the presence intent gesture (GitHub #680) for automated tests.
 ///
 /// Two modes: a constant value, or a timeline of `(duration_ms, value)` phases measured from the
-/// first call after construction or [`Self::restart`] (the last phase holds). A timeline follows
-/// wall time, so a scripted gesture keeps its shape whatever the frame rate of the caller. It
-/// checks the input contract like a real backend and passes any value through unchanged (a
-/// non-finite score included: the caller must refuse it).
+/// first call after construction or [`Self::restart`] (the last phase holds). A timeline built with
+/// [`Self::new_timeline`] follows wall time, so a scripted gesture keeps its shape whatever the
+/// frame rate of the caller; one built with [`Self::new_manual_timeline`] follows a manual clock
+/// that only [`Self::advance`] moves, so a test checks phase boundaries without depending on the
+/// scheduler. It checks the input contract like a real backend and passes any value through
+/// unchanged (a non-finite score included: the caller must refuse it).
 pub struct MockEyeStateEstimator {
     constant: EyeOpenness,
     timeline: Vec<(u64, EyeOpenness)>,
-    started: Mutex<Option<Instant>>,
+    clock: TimelineClock,
+    started: Mutex<Option<Duration>>,
     calls: AtomicUsize,
     fail_next: RwLock<bool>,
 }
@@ -355,14 +378,16 @@ impl MockEyeStateEstimator {
         Self {
             constant: value,
             timeline: Vec::new(),
+            clock: TimelineClock::Wall(Instant::now()),
             started: Mutex::new(None),
             calls: AtomicUsize::new(0),
             fail_next: RwLock::new(false),
         }
     }
 
-    /// A mock that follows `phases` (`(duration_ms, value)`) from its first call; after the last
-    /// phase it keeps answering the last value. An empty timeline answers fully open eyes.
+    /// A mock that follows `phases` (`(duration_ms, value)`) on the wall clock from its first
+    /// call; after the last phase it keeps answering the last value. An empty timeline answers
+    /// fully open eyes.
     pub fn new_timeline(phases: Vec<(u64, EyeOpenness)>) -> Self {
         let mut mock = Self::new_constant(EyeOpenness {
             left: 1.0,
@@ -370,6 +395,24 @@ impl MockEyeStateEstimator {
         });
         mock.timeline = phases;
         mock
+    }
+
+    /// Like [`Self::new_timeline`], on a manual clock that starts at zero and moves only with
+    /// [`Self::advance`].
+    pub fn new_manual_timeline(phases: Vec<(u64, EyeOpenness)>) -> Self {
+        let mut mock = Self::new_timeline(phases);
+        mock.clock = TimelineClock::Manual(Mutex::new(Duration::ZERO));
+        mock
+    }
+
+    /// Moves a manual clock forward by `by` (saturating); no effect on a wall-clock timeline or a
+    /// constant mock.
+    pub fn advance(&self, by: Duration) {
+        if let TimelineClock::Manual(now) = &self.clock {
+            if let Ok(mut now) = now.lock() {
+                *now = now.saturating_add(by);
+            }
+        }
     }
 
     /// Starts the timeline again at the next call.
@@ -395,13 +438,14 @@ impl MockEyeStateEstimator {
         let Some(last) = self.timeline.last() else {
             return Ok(self.constant);
         };
+        let now = self.clock.now()?;
         let mut started = self
             .started
             .lock()
             .map_err(|_| InferenceError::EyeStateFailed("Lock poisoned".to_string()))?;
-        let start = *started.get_or_insert_with(Instant::now);
+        let start = *started.get_or_insert(now);
         drop(started);
-        let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let elapsed_ms = u64::try_from(now.saturating_sub(start).as_millis()).unwrap_or(u64::MAX);
         let mut phase_end: u64 = 0;
         for (duration_ms, value) in &self.timeline {
             phase_end = phase_end.saturating_add(*duration_ms);

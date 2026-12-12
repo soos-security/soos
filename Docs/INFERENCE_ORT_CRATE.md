@@ -235,9 +235,12 @@ patches without new geometry. `EyeOpenness { left, right }` holds two openness s
 `1.0` open; its `Debug` prints `<redacted>`. A backend failure is `InferenceError::EyeStateFailed`,
 whose text never carries a crop or a score.
 
-Only `MockEyeStateEstimator` implements it today (constant value, or a wall-time timeline of phases
-from its first call, failure injection, call counter; `tests/eye_state_tests.rs`, matrix DBI17,
-DBI18). **No ONNX backend exists**: the eye-state model (1 to 4 MB, owner decision 2026-12-12) is
+Only `MockEyeStateEstimator` implements it today (constant value, or a timeline of phases from its
+first call, failure injection, call counter; `tests/eye_state_tests.rs`, matrix DBI17, DBI18). A
+`new_timeline` follows wall time, for callers that time the gesture on camera capture timestamps (the
+daemon intent burst tests); a `new_manual_timeline` follows a manual clock that only `advance` moves,
+for tests that check a phase boundary without depending on the scheduler of the runner (walkthrough
+406). **No ONNX backend exists**: the eye-state model (1 to 4 MB, owner decision 2026-12-12) is
 pending its licence and provenance check, pinned URL, SHA-256 and size, and has no
 `models/manifest.toml` entry until then.
 
