@@ -66,13 +66,22 @@ Contract changes (no assertion weakened): the business-crate list gains `bluez-p
 
 ## 5. Build cost (`cargo build --timings`)
 
-See section 6 of this walkthrough for the measured critical path before and after.
+Clean dev builds of `-p soos-admin-cli` (the only consumer of the new crate) in a fresh target
+directory, with no compiler wrapper or linker override, on the development laptop:
 
-## 6. Critical path
+| | Units | Total | Critical path |
+|---|---|---|---|
+| Before (`main` at a33874a6) | 134 | 10.9 s | … (slowest unit: the `v4l2-sys-mit` build script, 2.9 s) → `soos-admin-cli` (1.3 s) → `soos-admin` bin (0.4 s) |
+| After (this branch) | 167 | 16.0 s | … → `tokio` (2.6 s) → `zbus` (4.8 s) → `soos-bluez-pairing` (0.6 s) → `soos-admin-cli` (1.4 s) → `soos-admin` bin (0.7 s) |
 
-TIMINGS_PLACEHOLDER
+`soos-admin-cli` now pulls `tokio` and `zbus` through `soos-bluez-pairing`, so its own critical
+path runs through `zbus` (about +5 s on a clean build; incremental builds of the admin CLI do not
+rebuild them). The workspace critical path is unchanged: `soos-daemon`, `soos-gui` and
+`soos-remote` already build `tokio` and `zbus`, and the `ort`/`egui` chains dominate. The pure
+`soos-proximity` crate (item 5 of the #814 plan, the crate PR's note) stays a 0.5 s `std`-only
+leaf that starts within the first 3 s and is never on any critical path.
 
-## 7. Not verifiable here
+## 6. Not verifiable here
 
 - Bonding a real phone (agent round trip, numeric comparison on both screens, IRK distribution,
   GATT read over the encrypted link) and the calibration at a real desk: hardware validation,
