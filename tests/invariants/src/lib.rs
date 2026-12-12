@@ -69,6 +69,11 @@ mod release_workflow_contract;
 #[cfg(test)]
 mod ci_runner_contract;
 
+/// CI wall time: system ONNX Runtime job off pull requests, main-only cache writes, no runtime
+/// token near a container (GitHub #789).
+#[cfg(test)]
+mod ci_wall_time_contract;
+
 /// Root daemon library denies `unsafe_code` except in `mod mlock` (GitHub #647).
 #[cfg(test)]
 mod daemon_unsafe_contract;
