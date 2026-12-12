@@ -458,7 +458,63 @@ fn run_key(action: &soos_admin_cli::KeyAction, format: OutputFormat) -> Result<(
                 row.key_id, row.label, row.user
             );
         }
+        soos_admin_cli::KeyAction::Purge { dir } => {
+            let removed = hwkey::purge(dir)?;
+            println!("[OK] {removed} revoked key(s) removed from the store.");
+        }
+        soos_admin_cli::KeyAction::Enroll {
+            user,
+            label,
+            device,
+            dir,
+        } => run_key_enroll(user, label, device.as_deref(), dir)?,
     }
+    Ok(())
+}
+
+/// Overall bound of `key enroll` once the PIN is typed (PIN token and touch).
+const KEY_ENROLL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// Bound of opening the key (`CTAPHID_INIT`).
+const KEY_OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// `soos-admin key enroll` (GitHub #817): root and a terminal; checks the store and the key
+/// before asking the PIN; prints only the key id, label and user.
+fn run_key_enroll(
+    user: &str,
+    label: &str,
+    device: Option<&str>,
+    dir: &std::path::Path,
+) -> Result<(), AdminCliError> {
+    use soos_admin_cli::hwkey;
+    use std::io::IsTerminal;
+    let stdin = std::io::stdin();
+    hwkey::require_terminal(stdin.is_terminal())?;
+    let (user, label) = hwkey::parse_enroll_names(user, label)?;
+    hwkey::check_enroll(dir, &user, &label)?;
+    let device = hwkey::choose_device(
+        std::path::Path::new(soos_hwkey_adapter::hidraw::SYSFS_HIDRAW),
+        device,
+    )?;
+    print!("PIN of the security key ({}): ", device.node());
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    let pin = hwkey::read_pin_without_echo(&stdin)?;
+    let after = |bound| {
+        let now = std::time::Instant::now();
+        now.checked_add(bound).unwrap_or(now)
+    };
+    let open_deadline = after(KEY_OPEN_TIMEOUT);
+    let mut key = soos_hwkey_adapter::HidAuthenticator::open(&device.dev_path(), open_deadline)
+        .map_err(|e| {
+            hwkey::KeyCommandError::Enroll(soos_hwkey_adapter::EnrollError::Authenticator(e))
+        })?;
+    let deadline = after(KEY_ENROLL_TIMEOUT);
+    let row = hwkey::enroll_with(dir, &user, &label, &mut key, &pin, deadline, || {
+        println!("Touch the security key now.");
+    })?;
+    println!(
+        "[OK] Key {} ({} of {}) enrolled.",
+        row.key_id, row.label, row.user
+    );
     Ok(())
 }
 
