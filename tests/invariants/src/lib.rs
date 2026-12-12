@@ -698,6 +698,8 @@ mod tests {
             // GitHub #817: the physical security key logic and its adapter (32 -> 34).
             "hwkey",
             "hwkey-adapter",
+            // GitHub #682: the BlueZ bonding client of `soos-admin proximity pair` (34 -> 35).
+            "bluez-pairing",
         ];
 
         for crate_name in business_crates {
@@ -4536,6 +4538,12 @@ mod proximity_crate_contract;
 /// symlink-refusing `0600` store, gate before any camera wake, docs.
 #[cfg(test)]
 mod proximity_adapter_contract;
+
+/// Proximity pairing (GitHub #682 last PC slice, ADR 2026-12-12 "Proximity Pairing, Calibration
+/// and the Phone Contract", rows PXY39 and PXY40): `soos-bluez-pairing` leaf crate on the pinned
+/// bus with bounded calls and a sender-checked agent, admin writer, root checks, docs.
+#[cfg(test)]
+mod proximity_pairing_contract;
 
 /// `soos-admin remote serve-check` wiring (security review 2026-11-10, PWEB-01, GitHub #586,
 /// row TSV10): printed by setup after the Serve/Funnel command, documented, NixOS path rewrite.

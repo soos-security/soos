@@ -125,6 +125,7 @@ soos/
 │   ├── lights/             # soos-lights intruder alarm lights: minimal blocking OpenRGB SDK client on loopback, strobe drivers, restore record (user service, no Tokio)
 │   ├── locate/             # soos-locate on-request position of the PC: redacted fix, typed errors, request gate, GeoClue2 adapter on the pinned system bus (GitHub #679)
 │   ├── proximity/          # soos-proximity BLE proximity token logic: paired device, RSSI filter, Near/Uncertain/Away machine, challenge format, gate decision, walk-away timer (std only)
+│   ├── bluez-pairing/      # soos-bluez-pairing BlueZ bonding client of `soos-admin proximity pair | unpair`: bounded calls on the pinned system bus, one-shot agent (GitHub #682)
 │   ├── push-protocol/      # soos-push-protocol pure wire contract shared with the push sender
 │   ├── push-sender/        # soos-push-sender sandboxed outbound Web Push system service (DynamicUser, per-user socket)
 │   ├── lockstatus/         # soos-lockstatus user-level lock-screen scan-state bridge (hyprlock, --watch)
