@@ -108,10 +108,18 @@ or background-location permission is needed: the phone only advertises and serve
    exported, started only by the owner from the app ("Use this phone as a proximity token") and
    stoppable from its notification or the switch ("Stop using this phone"). It is never restarted
    by the system (`START_NOT_STICKY`) or at boot, and it stops when Bluetooth turns off (the PC
-   then sees the phone as gone).
+   then sees the phone as gone). If the typed `startForeground` is refused, it falls back to the
+   plain call below Android 14; on Android 14 and later no such fallback exists (the plain call
+   checks the same prerequisites), so it stops at once. The first Keystore key is created on a
+   background thread; the GATT server opens once it is ready.
 3. **Advertising.** `BluetoothLeAdvertiser`, connectable, `ADVERTISE_MODE_BALANCED`,
    `ADVERTISE_TX_POWER_MEDIUM`, the service UUID in the advertising data, **no device name** and
    no manufacturer data. The system's resolvable private address rotation stays on.
+   **What a passive scanner learns**: the advertised service UUID is fixed, so anyone scanning
+   nearby can tell that a phone is a soos proximity token (not whose: the address rotates and no
+   name is sent). Until the signed challenge of #684 exists, the PC also recognises the phone only
+   by its bonded identity address and signal strength, so a relay of that signal can hold the
+   gate open (`Docs/PROXIMITY_CRATE.md` "What the gate protects against").
 4. **GATT server.** `BluetoothGattServer` with the primary service and the characteristic above,
    added before the advertising starts; a read at an offset answers the rest of the 65 bytes (long
    read), an offset past the end `GATT_INVALID_OFFSET`; any other read is answered

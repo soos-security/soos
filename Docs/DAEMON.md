@@ -1096,7 +1096,10 @@ the dispatcher asks the gate at step 6e'' (after the lost-mode latch, before the
 the deadline, the reservation and any camera wake) and the presence worker before the lid check
 and again right before `UnlockSession`. Off by default: without `[proximity]` nothing changes. The
 monitor uses the thresholds calibrated by `soos-admin proximity pair` (`gate::load_pairing_record`,
-read once at start; GitHub #682). See `Docs/PROXIMITY_CRATE.md`, `Docs/PROXIMITY_PAIRING.md`, ADR 2026-12-12 "BLE Proximity Adapter Seam and Pairing Store" and ADR
+read once at start; GitHub #682). The runtime status file `/run/soos/proximity-status` takes the
+group of `/run/soos` (`root:soos 0640`), so `soos-gui` and `soos-admin status` read it without
+root. The device lookup finds the phone's BlueZ object by its address with the pairing side's
+ambiguity rule and caches a miss for 3 s (`DEVICE_LOOKUP_RETRY_MS`). See `Docs/PROXIMITY_CRATE.md`, `Docs/PROXIMITY_PAIRING.md`, ADR 2026-12-12 "BLE Proximity Adapter Seam and Pairing Store" and ADR
 2026-12-12 "Proximity Gate and Walk-Away Lock".
 
 ## 9. Integration Test Binaries (GitHub #671, PR 6 of the split)
