@@ -4550,3 +4550,9 @@ mod remote_push_freshness_contract;
 /// system bus only, a fix reaches the HTTP answer only, the web app loads nothing third-party.
 #[cfg(test)]
 mod remote_locate_contract;
+/// Absence lock of the maximum security mode (GitHub #811, ADR 2026-12-12 "Presence Absence
+/// Lock (Maximum Security Mode)", row ABL8): the watch never names an unlock call and locks only
+/// through the dedicated logind lock path, the off branch is the pre-#811 tick, logs carry enums
+/// only, docs and ADR.
+#[cfg(test)]
+mod absence_lock_contract;
