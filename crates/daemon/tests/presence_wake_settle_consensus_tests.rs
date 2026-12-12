@@ -79,6 +79,7 @@ async fn run(
         boot_clock: soos_daemon::pipeline::current_boot_nanos,
         priority,
         uid: 1000,
+        min_face_ratio: soos_vision::MIN_FACE_RATIO_OFF,
     };
     let deadline = if not_before_ns == 0 {
         deadline

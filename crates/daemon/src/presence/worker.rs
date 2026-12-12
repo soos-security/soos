@@ -14,7 +14,7 @@ use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
 use super::account::{AccountGuard, AccountRefusal, AccountState, UserName};
-use super::config::PresenceConfig;
+use super::config::{PresenceConfig, DEFAULT_PRESENCE_MIN_FACE_RATIO};
 use super::display::{DisplayProbe, DisplayState};
 use super::logind::{LogindSessionState, PresenceLogind, PresenceLogindError, SessionId};
 use super::period::{Outcome as PeriodOutcome, PeriodLedger, Summary as PeriodSummary};
@@ -296,6 +296,11 @@ pub struct PresenceWorker<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> {
     /// the dispatcher: evaluated with both kill-switch checks, a presence unlock restarts its
     /// countdown. `None` (the default) disables it.
     dead_man: Option<Arc<DeadManRule>>,
+    /// Presence face distance gate (`[presence] min_face_ratio`, GitHub #685).
+    min_face_ratio: f32,
+    /// Lock period `(session, epoch)` whose "face too far" refusal was last logged, so the
+    /// value-free line is written at most once per lock period (GitHub #685).
+    last_too_far_notice: Option<(SessionId, u64)>,
 }
 
 impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> std::fmt::Debug
@@ -354,7 +359,26 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             absence_armed: None,
             periods: PeriodLedger::default(),
             dead_man: None,
+            min_face_ratio: DEFAULT_PRESENCE_MIN_FACE_RATIO,
+            last_too_far_notice: None,
         }
+    }
+
+    /// Sets the presence face distance gate (`[presence] min_face_ratio`, GitHub #685,
+    /// validated by `PresenceFaceDistanceConfig::validate`). A scan then refuses, before PAD
+    /// and the embedding, a face whose smaller box side divided by the frame width is below
+    /// `ratio`; `PRESENCE_MIN_FACE_RATIO_OFF` disables the gate. Without this call the worker
+    /// applies [`DEFAULT_PRESENCE_MIN_FACE_RATIO`].
+    #[must_use]
+    pub fn with_min_face_ratio(mut self, ratio: f32) -> Self {
+        self.min_face_ratio = ratio;
+        self
+    }
+
+    /// The presence face distance gate this worker applies (GitHub #685).
+    #[must_use]
+    pub const fn min_face_ratio(&self) -> f32 {
+        self.min_face_ratio
     }
 
     /// Requires, per lock period, that the camera has seen the room empty in usable light
@@ -920,6 +944,22 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
     /// empty scene in usable light ([`ABSENCE_ARM_CAPTURES`]); a no-op when the arm is
     /// disabled. A dark, bright or flat frame never reaches here as absence (it ends the
     /// streak in the consensus loop).
+    /// Logs, at most once per lock period and without any face size or ratio, that a scan
+    /// saw a face too far from the screen for presence unlock (GitHub #685).
+    fn note_too_far(&mut self, id: &SessionId, epoch: u64, uid: u32) {
+        let key = (id.clone(), epoch);
+        if self.last_too_far_notice.as_ref() == Some(&key) {
+            return;
+        }
+        info!(
+            uid,
+            session_id = id.as_str(),
+            refusal = "face_too_far",
+            "Presence scan saw a face too far from the screen; the session stays locked"
+        );
+        self.last_too_far_notice = Some(key);
+    }
+
     fn note_absence(&mut self, id: &SessionId, epoch: u64, absence_streak: u32) {
         if absence_streak < ABSENCE_ARM_CAPTURES {
             return;
@@ -1003,6 +1043,7 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
                 boot_clock: self.boot_clock_fn,
                 priority: InferencePriority::Background,
                 uid,
+                min_face_ratio: self.min_face_ratio,
             };
             run_face_consensus(&ctx, template.embedding.as_slice(), deadline).await
         };
@@ -1029,10 +1070,14 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             ConsensusRun::Decided {
                 decision: ConsensusDecision::Pending(_),
                 absence_streak,
+                too_far_captures,
                 ..
             } => {
                 // An empty room seen in usable light arms this lock period (GitHub #516).
                 self.note_absence(&id, entry.epoch, absence_streak);
+                if too_far_captures > 0 {
+                    self.note_too_far(&id, entry.epoch, uid);
+                }
                 return ScanOutcome::NoMatch;
             }
             ConsensusRun::Decided {

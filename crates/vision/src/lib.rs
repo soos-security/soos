@@ -15,6 +15,7 @@
 pub mod align;
 pub mod color;
 pub mod crop;
+pub mod distance;
 pub mod error;
 pub mod ir_active;
 pub mod ir_liveness;
@@ -32,6 +33,7 @@ pub use crop::{
     crop_and_resize, crop_pad_context, effective_pad_scale, expand_bbox_for_pad, pad_crop_window,
     PadCropWindow,
 };
+pub use distance::{face_frame_ratio, FaceDistanceBand, MIN_FACE_RATIO_OFF};
 pub use error::VisionError;
 pub use ir_active::{
     evaluate_ir_active_cues, ir_active_statistics, IrActiveConfig, IrActiveConfigError,

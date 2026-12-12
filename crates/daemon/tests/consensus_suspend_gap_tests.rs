@@ -119,6 +119,7 @@ async fn consensus(
         boot_clock,
         priority,
         uid: 1000,
+        min_face_ratio: soos_vision::MIN_FACE_RATIO_OFF,
     };
     run_face_consensus(&ctx, &parts.frame_embedding, scan_deadline()).await
 }
@@ -380,6 +381,7 @@ async fn test_csg_preemption_between_clock_reads_is_not_a_suspend() {
             boot_clock: preempted_boot_clock,
             priority,
             uid: 1000,
+            min_face_ratio: soos_vision::MIN_FACE_RATIO_OFF,
         };
         let run = run_face_consensus(&ctx, &parts.frame_embedding, scan_deadline()).await;
         assert!(

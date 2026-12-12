@@ -71,6 +71,14 @@ pub enum VisionError {
     #[error("Effective PAD context scale {scale:.2} is below the required minimum {min_scale:.2}")]
     FaceTooClose { scale: f32, min_scale: f32 },
 
+    /// The face is below the presence minimum face ratio (GitHub #685): the person is too
+    /// far from the screen for presence unlock, or the geometry or the threshold is invalid.
+    ///
+    /// Carries no value on purpose: no face size or ratio may reach a log line. An unusable
+    /// capture, never a pass or a veto.
+    #[error("Face is too far from the screen for presence unlock")]
+    FaceTooFar,
+
     /// The keypoints do not belong to the detection box (GitHub #508): PAD and the
     /// embedding would score different faces. An unusable capture, never a pass or a veto.
     #[error("Face keypoints are inconsistent with the face box: {reason}")]

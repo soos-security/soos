@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use crate::error::DaemonError;
 use crate::limits::PeerLimitsConfig;
-use crate::presence::config::PresenceConfig;
+use crate::presence::config::{PresenceConfig, PresenceFaceDistanceConfig};
 use crate::presence::PRESENCE_RESERVED_ATTEMPTS;
 use crate::preview::PreviewConfig;
 
@@ -381,6 +381,8 @@ pub struct DaemonConfig {
     pub peer_limits: PeerLimitsConfig,
     /// Presence auto-unlock of locked local sessions (`[presence]`, GitHub #323).
     pub presence: PresenceConfig,
+    /// Presence face distance gate (`[presence] min_face_ratio`, GitHub #685).
+    pub presence_face_distance: PresenceFaceDistanceConfig,
     /// Face policy for privilege-granting PAM services (`[auth]`, GitHub #486/#512).
     pub auth: AuthConfig,
     /// Opt-in dead-man rule of lost mode (`[lost_mode]`, GitHub #570; off by default).
@@ -403,6 +405,7 @@ impl Default for DaemonConfig {
             preview: PreviewConfig::default(),
             peer_limits: PeerLimitsConfig::default(),
             presence: PresenceConfig::default(),
+            presence_face_distance: PresenceFaceDistanceConfig::default(),
             auth: AuthConfig::default(),
             lost_mode: LostModeConfig::default(),
             log_level: "info".to_string(),
@@ -442,7 +445,12 @@ const KNOWN_DAEMON_KEYS: &[(&str, &[&str])] = &[
     ("lost_mode", &["auto_arm_after_hours"]),
     (
         "presence",
-        &["enabled", "scan_interval_ms", "lock_grace_ms"],
+        &[
+            "enabled",
+            "scan_interval_ms",
+            "lock_grace_ms",
+            "min_face_ratio",
+        ],
     ),
     (
         "preview",
@@ -653,6 +661,7 @@ struct PresenceConfigFile {
     enabled: Option<bool>,
     scan_interval_ms: Option<u64>,
     lock_grace_ms: Option<u64>,
+    min_face_ratio: Option<f32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -867,6 +876,7 @@ impl DaemonConfig {
         self.peer_limits
             .validate(self.dispatcher.max_concurrent_connections)?;
         self.presence.validate()?;
+        self.presence_face_distance.validate()?;
         Ok(())
     }
 
@@ -1195,6 +1205,9 @@ impl DaemonConfig {
             }
             if let Some(ms) = presence.lock_grace_ms {
                 config.presence.lock_grace = Duration::from_millis(ms);
+            }
+            if let Some(ratio) = presence.min_face_ratio {
+                config.presence_face_distance.min_face_ratio = ratio;
             }
         }
 

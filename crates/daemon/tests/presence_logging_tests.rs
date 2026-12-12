@@ -462,3 +462,67 @@ fn test_pau_account_guard_never_logs_its_sources() {
         }
     }
 }
+
+/// PFD12 (GitHub #685): a face too far from the screen is refused with one value-free `info`
+/// line per lock period; no face size or ratio is ever logged.
+#[tokio::test]
+async fn test_pfd12_far_face_refusal_is_logged_once_per_lock_period_without_values() {
+    test_clock!(OFFSET, clock);
+    let mut fx = build_worker(
+        PipelineOptions::new(clock),
+        fast_presence_config(),
+        ScriptedAccountGuard::always(AccountState::Usable),
+    )
+    .await;
+    // A 60 px face on the 320 px wide mock frame: ratio 0.1875, below the 0.30 gate.
+    fx.worker = fx.worker.with_min_face_ratio(0.30);
+    let box_ = soos_inference_ort::BoundingBox::new(130.0, 90.0, 190.0, 150.0);
+    let landmarks = soos_inference_ort::MockFaceDetector::canonical_landmarks_for_box(&box_);
+    fx.parts
+        .detector
+        .set_detections(vec![soos_inference_ort::FaceDetection::with_landmarks(
+            box_, 0.95, landmarks,
+        )]);
+    let (logs, _guard) = capture_logs();
+    fx.logind
+        .set_sessions(vec![locked_session("2", 1000, "alice")]);
+    assert_eq!(
+        fx.worker.tick().await,
+        PresenceTick::Skipped(SkipReason::InGrace)
+    );
+    // Several scans of the same lock period; under a loaded host a scan may evaluate no
+    // capture within its budget, so scanning continues (bounded) until the refusal has been
+    // seen, then twice more: the line must still appear only once.
+    let mut scans = 0;
+    let mut extra_after_refusal = 0;
+    while scans < 12 && extra_after_refusal < 2 {
+        // Past the grace and the 1 s scan interval, whatever the duration of the last scan.
+        advance(&OFFSET, 5000);
+        let tick = fx.worker.tick().await;
+        assert!(
+            !matches!(tick, PresenceTick::Scanned(ScanOutcome::Unlocked { .. })),
+            "a far face never unlocks: {tick:?}"
+        );
+        scans += 1;
+        if logs.contents().contains("face_too_far") {
+            extra_after_refusal += 1;
+        }
+    }
+    assert_eq!(fx.logind.unlock_calls(), 0);
+    let contents = logs.contents();
+    let refusals: Vec<&str> = contents
+        .lines()
+        .filter(|l| l.contains("face_too_far"))
+        .collect();
+    assert_eq!(
+        refusals.len(),
+        1,
+        "one refusal line per lock period: {refusals:?}"
+    );
+    assert!(refusals[0].contains(" INFO "), "{}", refusals[0]);
+    for line in contents.lines() {
+        for forbidden in ["ratio=", "width_px=", "size=", "min_ratio", "face_px"] {
+            assert!(!line.contains(forbidden), "no `{forbidden}` logged: {line}");
+        }
+    }
+}

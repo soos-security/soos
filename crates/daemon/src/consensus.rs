@@ -82,6 +82,13 @@ pub struct ConsensusContext<'a> {
     pub priority: InferencePriority,
     /// Target UID, for log lines only.
     pub uid: u32,
+    /// Presence face distance gate (GitHub #685): every capture goes through
+    /// [`soos_vision::VisionPipeline::process_frame_with_min_face_ratio`] with this value, so a
+    /// face whose smaller box side divided by the frame width is below it is refused after
+    /// detection and before PAD and the embedding. Only the presence worker sets a value
+    /// other than [`soos_vision::MIN_FACE_RATIO_OFF`]; the PAM dispatcher always passes the
+    /// off value.
+    pub min_face_ratio: f32,
 }
 
 impl std::fmt::Debug for ConsensusContext<'_> {
@@ -117,6 +124,9 @@ pub enum ConsensusRun {
         /// that is not such an observation (a face, a quality rejection, a dark, bright or
         /// flat frame) ends the run: darkness never counts as absence (GitHub #516).
         absence_streak: u32,
+        /// Captures refused by the presence face distance gate (GitHub #685): always `0`
+        /// unless [`ConsensusContext::min_face_ratio`] turns the gate on.
+        too_far_captures: u32,
     },
     /// A failure the dispatcher answers with this verdict (clock error, inference job
     /// panic/cancel, `VisionError::Inference`, other `VisionError`).
@@ -166,6 +176,7 @@ fn decided(
     spoof_capture: Option<Arc<Frame>>,
     absence_streak: u32,
     suspended: bool,
+    too_far_captures: u32,
 ) -> ConsensusRun {
     let decision = match aggregator.decision() {
         ConsensusDecision::Allow if suspended => ConsensusDecision::Pending(None),
@@ -178,6 +189,7 @@ fn decided(
         last_capture_stale,
         spoof_capture,
         absence_streak,
+        too_far_captures,
     }
 }
 
@@ -250,6 +262,11 @@ const fn aborted(verdict: Verdict, reason: ReasonClass) -> ConsensusRun {
 /// recorded, hence before any `Allow`), a boot clock ahead of the monotonic clock by more than
 /// [`MAX_SUSPEND_GAP_NS`] finalizes the run as `Pending` (fail closed). A clock read failure
 /// aborts it (`Unavailable` / `InternalError`).
+///
+/// Face distance (GitHub #685): with [`ConsensusContext::min_face_ratio`] on, a capture whose
+/// face is too far from the screen (`VisionError::FaceTooFar`) is unusable, like a quality-gate
+/// rejection: never a pass, never a veto, never an absence observation. Nothing is logged per
+/// capture; the run reports the count in `ConsensusRun::Decided::too_far_captures`.
 #[allow(
     clippy::too_many_lines,
     reason = "verbatim extraction of the dispatcher consensus loop (GitHub #323)"
@@ -282,6 +299,8 @@ pub async fn run_face_consensus(
         }
     };
     let mut suspended = false;
+    // GitHub #685: captures refused by the presence face distance gate (count only).
+    let mut too_far_captures: u32 = 0;
 
     loop {
         let cur_ns = match (ctx.clock)() {
@@ -386,10 +405,12 @@ pub async fn run_face_consensus(
                         let vision = Arc::clone(ctx.vision);
                         let job_frame = Arc::clone(&frame);
                         let measure_scene = ctx.priority == InferencePriority::Background;
+                        let min_face_ratio = ctx.min_face_ratio;
                         let (result, scene_usable) = match ctx
                             .inference
                             .run(permit, move || {
-                                let result = vision.process_frame(&job_frame);
+                                let result = vision
+                                    .process_frame_with_min_face_ratio(&job_frame, min_face_ratio);
                                 // Only a zero-face capture of the background (presence) path
                                 // needs the lighting check; it never runs for PAM.
                                 let scene_usable = measure_scene
@@ -498,6 +519,13 @@ pub async fn run_face_consensus(
                                 debug!("Face rejected by the pre-PAD quality gate");
                                 FrameEvaluation::no_face()
                             }
+                            // GitHub #685: a face too far from the screen for presence
+                            // unlock. Unusable, like the quality gate; counted, never logged
+                            // per capture (no face size or ratio ever reaches a log line).
+                            Err(soos_vision::VisionError::FaceTooFar) => {
+                                too_far_captures = too_far_captures.saturating_add(1);
+                                FrameEvaluation::no_face()
+                            }
                             Err(soos_vision::VisionError::Inference(err)) => {
                                 warn!(error = %err, "Vision neural inference failure");
                                 return aborted(
@@ -559,5 +587,6 @@ pub async fn run_face_consensus(
         spoof_capture,
         absence_streak,
         suspended,
+        too_far_captures,
     )
 }

@@ -4438,3 +4438,7 @@ mod pam_daemon_peer_contract;
 /// `setup_user_phase_contract`, CPP6-CPP7 in the soos-remote CLI tests).
 #[cfg(all(test, unix))]
 mod remote_config_path_pinning_contract;
+/// Presence face distance gate: presence-only wiring, value-free refusal, docs and ADR
+/// (GitHub #685; rows PFD13-PFD16).
+#[cfg(test)]
+mod presence_face_distance_contract;

@@ -251,6 +251,7 @@ larger frames decimated), because `soos-remote` has no image decoder.
 | `enabled` | bool | `true` | Enabled by default (owner decision). `false` keeps the worker from starting. |
 | `scan_interval_ms` | integer (ms) | `2000` | Minimum time between the starts of two scans of one session; `1000..=60000`. `0` is refused (never "immediately" nor "disabled"). |
 | `lock_grace_ms` | integer (ms) | `3000` | Time a session must have been observed locked before any scan or unlock; `1000..=60000`. `0` is refused. |
+| `min_face_ratio` | float | `0.10` | Presence face distance gate (GitHub #685): the smallest face a presence scan accepts, as the smaller face-box side divided by the frame width. `0.0` disables the gate; any other value must be within `0.05..=0.6`. A non-finite or out-of-range value is a startup error naming the key (even with `enabled = false`). See §6 step 10. |
 
 Presence is also a **per-user opt-in** (security review 2026-11-10, DPRS-02 / GitHub #516), stored
 next to the template and not in `daemon.toml`: see §6 "Per-user opt-in". `enabled = true` only
@@ -281,6 +282,7 @@ pad_threshold = 0.85
 enabled = true
 scan_interval_ms = 2000
 lock_grace_ms = 3000
+min_face_ratio = 0.10
 
 [auth]
 # Opt in to face for sudo, su, runuser and polkit-1. The shipped default is "deny".
@@ -596,6 +598,21 @@ worker panic is logged once (`error`) and disables presence until the next daemo
    streaming for longer than the settle applies no settle. Presence only: the PAM path computes its window with `RequestDeadline::compute`
    (bound 0, nothing skipped) and keeps the instant wake (`warmup_frames` = 0); PAD rules and
    thresholds are unchanged, so any settled spoof capture still vetoes the scan.
+   **Face distance gate (GitHub #685)**: every capture of a presence scan goes through
+   `VisionPipeline::process_frame_with_min_face_ratio` with `[presence] min_face_ratio` (default
+   `0.10`, about a 64 px face on a 640 px wide capture, roughly 1.2 m from a common 60-degree laptop
+   webcam). A face whose smaller box side divided by the frame width is below it is refused after
+   detection and before PAD and the embedding (`VisionError::FaceTooFar`): an unusable capture like
+   a quality-gate rejection, never a pass, never a spoof veto, never an absence observation. A scan
+   that sees only such faces ends as `NoMatch`, which the lock screen shows as `NotRecognized` like
+   any other refusal (no new lock-screen state, so no new oracle). One value-free `info` line
+   (`refusal="face_too_far"`, session ID and UID, never a size or a ratio) is logged at most once per
+   lock period. **What it protects against**: an accidental unlock while the owner walks behind the
+   desk or sits across the room. **What it does not**: an attacker holding a photo or a screen close
+   to the lens makes a large face box and passes this gate; PAD, the consensus and the "absence
+   seen" arm remain the defences. The PAM path (typing at the lock screen or a terminal)
+   never applies the gate. Tuning: if presence stops unlocking at your normal seat, lower the value (for
+   example `0.07`) or set `0.0`, then restart `soos-daemon`; a calibration helper is future work.
 11. After an `Allow`, a fresh logind re-check of the same session ID (still bound, locked, same
    UID and same `Name`), a fresh account check, a lid re-check (a lid closed during the scan
    refuses; a read error does not) and a kill-switch re-check must pass within 1000 ms

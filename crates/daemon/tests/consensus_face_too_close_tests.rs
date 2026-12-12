@@ -166,6 +166,7 @@ async fn test_g202_01_close_up_face_never_allows_and_never_arms_the_backoff() {
         boot_clock: soos_daemon::pipeline::current_boot_nanos,
         priority: InferencePriority::Interactive,
         uid: 1000,
+        min_face_ratio: soos_vision::MIN_FACE_RATIO_OFF,
     };
     let run = run_face_consensus(&ctx, &template, scan_deadline()).await;
     camera.stop();
