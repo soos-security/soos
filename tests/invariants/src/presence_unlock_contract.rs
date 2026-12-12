@@ -283,10 +283,27 @@ fn test_pau_new_modules_forbid_unsafe_code() {
     }
 }
 
+/// The lost-mode latch (GitHub #570), moved into `soos-presence-core` by the follow-up of PR 10
+/// of GitHub #671. It is not presence auto-unlock code: it creates its latch file, and its unit
+/// tests live in its own `#[cfg(test)]` module. The presence scans read its production part
+/// only, and its single write is pinned by [`test_pau_presence_code_never_writes`].
+const LOST_MODE_LATCH: &str = "crates/presence-core/src/lost_mode.rs";
+
+/// `content` up to its `#[cfg(test)]` module for [`LOST_MODE_LATCH`], `content` itself otherwise.
+fn presence_production_part<'a>(rel: &str, content: &'a str) -> &'a str {
+    if rel == LOST_MODE_LATCH {
+        content
+            .find("\n#[cfg(test)]")
+            .map_or(content, |end| &content[..end])
+    } else {
+        content
+    }
+}
+
 #[test]
 fn test_pau_new_modules_never_unwrap_or_expect() {
     for (rel, content) in presence_and_consensus_sources() {
-        for line in code_lines(&content) {
+        for line in code_lines(presence_production_part(&rel, &content)) {
             assert!(!line.contains(".unwrap()"), "{rel}: no .unwrap(): {line}");
             assert!(!line.contains(".expect("), "{rel}: no .expect(: {line}");
             for forbidden in ["panic!(", "unreachable!(", "todo!(", "unimplemented!("] {
@@ -932,8 +949,16 @@ fn test_pau_main_spawns_presence_after_ready_and_stops_it_at_shutdown() {
 
 #[test]
 fn test_pau_presence_code_never_writes() {
+    let mut latch_writes = Vec::new();
     for (rel, content) in crate::remote_companion_contract::presence_family_rust_files() {
-        for line in code_lines(&content) {
+        for line in code_lines(presence_production_part(&rel, &content)) {
+            if rel == LOST_MODE_LATCH
+                && (line.contains(".write(true)") || line.contains(".create_new(true)"))
+            {
+                // The latch's only write: `LostMode::arm` creates `<run dir>/lost-mode`.
+                latch_writes.push(line.trim().to_string());
+                continue;
+            }
             for forbidden in [
                 ".write(true)",
                 ".append(true)",
@@ -966,6 +991,11 @@ fn test_pau_presence_code_never_writes() {
             }
         }
     }
+    assert_eq!(
+        latch_writes,
+        [".write(true)", ".create_new(true)"],
+        "{LOST_MODE_LATCH}: the only write is the create-new of the latch file in LostMode::arm"
+    );
     let account = code_lines(&read("crates/presence-core/src/account.rs")).join("\n");
     for needle in [
         "O_NOFOLLOW",

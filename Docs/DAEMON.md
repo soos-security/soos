@@ -536,9 +536,10 @@ has just created, before it restarts the daemon (`Docs/PACKAGING_AND_PROVISIONIN
 `soos-daemon` unlocks a locked local session when the face of its owner is verified, without a
 keypress and without PAM, through systemd-logind `Manager.UnlockSession` (ADR 2026-10-02
 "Presence Auto-Unlock Through logind", ARCHITECTURE invariant 6). Source of truth:
-`crates/daemon/src/presence/` (the logind adapter, the kill switch and the worker),
-`crates/presence-core/src/` (the presence state: configuration, constants, lock tracker, account
-guard, display gate, per-lock-period cap; GitHub #671) and `crates/daemon/src/consensus.rs`.
+`crates/daemon/src/presence/` (the logind adapter and the worker), `crates/presence-core/src/`
+(the presence state: configuration, constants, lock tracker, account guard, display gate,
+per-lock-period cap, the kill switch and the lost-mode latch; GitHub #671) and
+`crates/daemon/src/consensus.rs`.
 
 **Start and stop.** The worker starts after `READY=1` (startup never waits for the system bus)
 when `[presence] enabled = true` and `[dispatcher] enforce_active_session = true` (the harness

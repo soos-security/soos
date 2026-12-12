@@ -4,11 +4,14 @@
 
 `soos-presence-core` (`crates/presence-core`) holds the pure logic and file readers of presence auto-unlock (GitHub
 #323): the `[presence]` configuration and its bounds, the presence constants, the lock-period tracker and candidate
-selection, the per-lock-period cap of presentation-attack vetoes, the display gate input from sysfs DRM connectors and
-the account guard (`pam_faillock` tally and `/etc/shadow` expiry). It is PR 10 of the split of `soos-daemon` (GitHub
-#671, spec `AI/architect_spec_split_remote_daemon.md` sections 4 to 6, owner answer Q4, ADR 2026-12-12 "Extraction of
-`soos-presence-core` From `soos-daemon`", matrix SPL1–SPL10, SPL16 and SPL17). The modules were moved verbatim from
-`crates/daemon/src/presence`; no bound, message, log line or behaviour changed. The behaviour itself is described in
+selection, the per-lock-period cap of presentation-attack vetoes, the display gate input from sysfs DRM connectors,
+the account guard (`pam_faillock` tally and `/etc/shadow` expiry), the presence kill-switch flag files and the
+lost-mode latch. It is PR 10 of the split of `soos-daemon` (GitHub #671, spec
+`AI/architect_spec_split_remote_daemon.md` sections 4 to 6, owner answer Q4, ADR 2026-12-12 "Extraction of
+`soos-presence-core` From `soos-daemon`", matrix SPL1–SPL10, SPL16 and SPL17); its follow-up moved the kill switch and
+the lost-mode latch (ADR 2026-12-12 "Kill Switch and Lost-Mode Latch Join `soos-presence-core`", walkthrough 384). The
+modules were moved verbatim from `crates/daemon/src`; no bound, message, log line or behaviour changed. The behaviour
+itself is described in
 `Docs/DAEMON.md` (presence auto-unlock).
 
 It is a business crate: `#![forbid(unsafe_code)]`, no Tokio, no `zbus`, no ONNX Runtime, no camera and no store. It
@@ -26,6 +29,8 @@ the bounded reads), `zeroize` (the shadow and tally buffers) and `thiserror`. On
 | `display` | `DisplayProbe`, `SysfsDisplayProbe`, `classify_connectors` | `crates/daemon/src/presence/display.rs` |
 | `period` | `PeriodLedger` and `PRESENCE_MAX_SPOOF_VETOES_PER_LOCK` | `crates/daemon/src/presence/period.rs` |
 | `tracker` | `LockTracker`, `LockEntry`, `select_candidate` | `crates/daemon/src/presence/tracker.rs` |
+| `switch` | `PresenceSwitch`, the kill-switch flag files (`disabled`, `presence.disable`) plus the lost-mode clause | `crates/daemon/src/presence/switch.rs` (follow-up) |
+| `lost_mode` | `LostMode`, `LostModeArm`, `authorize_lost_mode`, `LostModeDenied`, `LOST_MODE_FLAG`, `LOST_MODE_FLAG_MODE` | `crates/daemon/src/lost_mode.rs` (follow-up) |
 | `session_state` | `SessionId`, `LogindSessionState` | the two types of `crates/daemon/src/presence/logind.rs` |
 | `skip_reason` | `SkipReason` | the enum of `crates/daemon/src/presence/worker.rs` |
 | `clock` | `nanos_from_clock`, the `clock_gettime` reading of the account guard | the body of `soos_daemon::pipeline::current_monotonic_nanos_from_clock` |
@@ -39,18 +44,20 @@ compile-time assertion.
 ## 3. Compatibility with `soos-daemon`
 
 `soos-daemon` keeps every moved path working through re-exports (spec rule 2): `pub use soos_presence_core::{account,
-config, display, period, tracker};` and every constant, `PresenceSettle`, `presence_settle_window`, `reconnect_backoff`
+config, display, period, switch, tracker};` and every constant, `PresenceSettle`, `presence_settle_window`, `reconnect_backoff`
 and `PresenceError` in `crates/daemon/src/presence/mod.rs`; `SessionId` and `LogindSessionState` in
-`presence/logind.rs`; `SkipReason` in `presence/worker.rs`. `soos_daemon::pipeline::current_monotonic_nanos_from_clock`
+`presence/logind.rs`; `SkipReason` in `presence/worker.rs`; `pub use soos_presence_core::lost_mode;` in
+`crates/daemon/src/lib.rs`, so `soos_daemon::lost_mode::LostMode` and `soos_daemon::presence::switch::PresenceSwitch`
+still resolve. `soos_daemon::pipeline::current_monotonic_nanos_from_clock`
 delegates to `soos_presence_core::clock::nanos_from_clock`.
 
-What stays in the daemon: the logind adapter (`presence/logind.rs`, `zbus`), the worker (`presence/worker.rs`, Tokio
-and the face pipeline), the kill switch (`presence/switch.rs`) and the lost-mode latch (`lost_mode.rs`). The kill
-switch reads the lost-mode latch, and `LostMode::arm` returns `DaemonError`, which the dispatcher stores as is; moving
-them needs a one-line change of the dispatcher and is a follow-up of GitHub #671.
+What stays in the daemon: the logind adapter (`presence/logind.rs`, `zbus`) and the worker (`presence/worker.rs`, Tokio
+and the face pipeline), as well as the dead-man rule (`dead_man.rs`) and the dispatcher that arm the latch.
 
-`PresenceError` has the variants `Clock(String)` and `Config(String)` with the messages of the `DaemonError` variants
-they replace (`Clock error: …`, `Configuration error: …`). `crates/daemon/src/error.rs` maps each one to that
+`PresenceError` has the variants `Clock(String)`, `Config(String)` and `Io(std::io::Error)` with the messages of the
+`DaemonError` variants they replace (`Clock error: …`, `Configuration error: …`, `I/O error: …`). `LostMode::arm`
+returns `PresenceError::Io`; the dispatcher stores it as `DaemonError` with one `.into()`, and the dead-man rule and
+the dispatcher log the same `I/O error: …` text as before the move. `crates/daemon/src/error.rs` maps each one to that
 `DaemonError` variant, so a rejected `[presence]` key still fails `DaemonConfig` loading with the byte-identical
 message (SPL17). Per owner answer Q4, the account guard's injectable realtime clock (`with_realtime_fn`) is typed
 `fn() -> Result<u64, PresenceError>`, and `PresenceConfig::validate` and `PresenceFaceDistanceConfig::validate` return
@@ -61,11 +68,14 @@ message (SPL17). Per owner answer Q4, the account guard's injectable realtime cl
 | File | Tests |
 |---|---:|
 | `tests/it/presence_account_tests.rs` | 62 |
+| `tests/it/presence_display_tests.rs` | 13 |
 | `tests/it/presence_followups_pam_conf_tests.rs` | 11 |
+| unit tests of `src/lost_mode.rs` | 10 |
 
-Both suites moved from `soos-daemon` (`presence_account_tests` was a separate test binary of its allow-list; it holds
+The suites moved from `soos-daemon` (`presence_account_tests` was a separate test binary of its allow-list; it holds
 no process-global state) into one `tests/it` target, with their test bodies unchanged except the clock-seam error type
-of owner answer Q4 (`DaemonError` → `PresenceError`). The presence suites that drive the worker or the logind adapter,
+of owner answer Q4 (`DaemonError` → `PresenceError`); `presence_display_tests` (follow-up) changed only its `use`
+lines (`soos_daemon::presence` → `soos_presence_core`). The presence suites that drive the worker or the logind adapter,
 or use the daemon's shared test helpers, stay in `soos-daemon`. The crate builds and tests without ONNX Runtime, the
 camera, the stores, Tokio or `zbus`:
 

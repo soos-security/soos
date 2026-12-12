@@ -1,112 +1,125 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `fix/push-opaque-topics`
-- **Base (merge-base)**: `c22428e0` (re-review after the rebase onto #784 `soos-presence-core`; the
-  record fixes of `3ff1bb78` and the stale-ADR removal of `120972d9` included)
-- **Reviewed-Diff-Fingerprint**: `4a8d17132e88aa5dda47f954769b9e8a081b4970bce9462243d32d09739a77c2`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/381_push_opaque_topics.md`,
-  `Docs/REMOTE_COMPANION.md`, `Docs/WEB_CRYPTO_CRATE.md`, `crates/remote/src/lib.rs`, `crates/remote/src/push.rs`,
-  `crates/remote/tests/common/camera.rs`, `crates/remote/tests/common/intruder.rs`,
-  `crates/remote/tests/common/push.rs`, `crates/remote/tests/common/ring.rs`,
-  `crates/remote/tests/it/android_push_tests.rs`, `crates/remote/tests/it/offline_server_tests.rs`,
-  `crates/remote/tests/it/passkey_visibility_server_tests.rs`, `crates/remote/tests/it/push_server_tests.rs`,
-  `crates/web-crypto/src/lib.rs`, `crates/web-crypto/src/webpush.rs`, `crates/web-crypto/tests/webpush_tests.rs`,
-  `tests/invariants/src/remote_push_contract.rs`
+- **Target Branch**: `chore/presence-core-switch-lost-mode`
+- **Base (merge-base)**: `fc0a87de`
+- **Reviewed-Diff-Fingerprint**: `e2b1ded06085cf2c2912a67d1e44540fb3f5b33319f83f97c50eabbfb754c960`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/walkthroughs/384_presence_core_switch_lost_mode.md`, `Docs/DAEMON.md`,
+  `Docs/PRESENCE_CORE_CRATE.md`, `crates/daemon/src/dispatcher.rs`, `crates/daemon/src/error.rs`,
+  `crates/daemon/src/lib.rs`, `crates/daemon/src/presence/mod.rs`, `crates/daemon/tests/it/main.rs`,
+  `crates/presence-core/src/lib.rs`, `crates/daemon/src/lost_mode.rs` → `crates/presence-core/src/lost_mode.rs`,
+  `crates/daemon/src/presence/switch.rs` → `crates/presence-core/src/switch.rs`,
+  `crates/presence-core/tests/it/main.rs`,
+  `crates/daemon/tests/it/presence_display_tests.rs` → `crates/presence-core/tests/it/presence_display_tests.rs`,
+  `tests/invariants/src/crate_split_contract.rs`, `tests/invariants/src/face_service_scope_contract.rs`,
+  `tests/invariants/src/presence_unlock_contract.rs`, `tests/invariants/src/setup_contract.rs`
 
 ## 1. Executive Summary
 
-GitHub #602 (RPSH-01), second slice. The Web Push `Topic` header no longer carries the public kind
-label (`soosalerts`, `soosonline`, `soosactivity`, `soostest`); `build_request` now sends
-`VapidKey::message_topic(label)`: HKDF-SHA-256 (salt `soos web push topic v1`, IKM = VAPID private
-scalar, info = label), first 12 bytes as 24 lowercase hex. Production change is one line in
-`push.rs` plus the derivation in `web-crypto`. The known answers were recomputed independently
-(Python `hmac`/`hashlib`) and match all four values.
+Pure relocation (GitHub #671, follow-up of PR 10): the presence kill switch and the lost-mode latch
+move into `soos-presence-core`, the daemon re-exports both at their former paths, and
+`LostMode::arm` now returns `PresenceError::Io` (same `I/O error: {0}` message) mapped back to
+`DaemonError::Io`. The latch's open flags, mode, error classification and the dead-man rule are
+unchanged. The one sensitive test change, the C8/PAU29 "presence never writes" scan, is not a
+weakening: on `origin/main` the latch lived at `crates/daemon/src/lost_mode.rs`, outside
+`PRESENCE_FAMILY_SRC_DIRS` (`crates/daemon/src/presence`, `crates/presence-core/src`), so it was
+never scanned; it is now scanned with every forbidden pattern except its two exact arm lines, which
+are pinned by an `assert_eq!`. Net effect is stricter coverage. This is the second pass: the two
+record MINORs of the first pass are resolved by `docs: fix the lost-mode move records`; one MINOR
+stays open as a known limitation, plus one SUGGESTION.
 
-Rebase check (#784): every added and removed line of the frozen patch is byte-identical to the
-previously approved patch (fingerprint `fb9c06bd…`); only the hunk context and the base moved. The
-diffstat is unchanged (19 files, +392/-32). `AI/DECISIONS.md` holds exactly one "Opaque Per-Install
-Web Push Topics" entry, which names the branch `fix/push-opaque-topics`. POT1–POT4 appear once in the matrix,
-and walkthrough 381 follows #784's 380 without collision. #784 changed only
-`DAEMON_FAMILY_SRC_DIRS` and added `presence_family_rust_files` in
-`tests/invariants/src/remote_companion_contract.rs`; `remote_family_rust_files`, `production_part`
-and `strip_comments`, which POT4 uses, are untouched, and no file of `crates/remote` or
-`crates/web-crypto` changed on `origin/main` since the previous base. No rebase damage. The earlier
-MINOR findings and the SUGGESTION remain resolved.
+## 2. Test Changes (mechanical listing, with justification)
 
-## 2. Test Changes (mechanical listing from step 3, with justification per change)
-
-Removed/changed assertions in the frozen patch (9, all of the form "sent topic == fixed label"):
-
-| File | Test | Old | New |
-|---|---|---|---|
-| `offline_server_tests.rs` | ROA network outage | `== PUSH_OFFLINE_TOPIC` | `== wire_topic(PUSH_OFFLINE_TOPIC)` |
-| `offline_server_tests.rs` | ROA unclean stop | `== PUSH_OFFLINE_TOPIC` | `== wire_topic(PUSH_OFFLINE_TOPIC)` |
-| `offline_server_tests.rs` | shared budget | `calls[0] == PUSH_TOPIC` | `== wire_topic(PUSH_TOPIC)` |
-| `offline_server_tests.rs` | shared budget | `calls[1] == PUSH_OFFLINE_TOPIC` | `== wire_topic(PUSH_OFFLINE_TOPIC)` |
-| `push_server_tests.rs` | RWP live attempt | `== "soosalerts"` | `== wire_topic(PUSH_TOPIC)` |
-| `push_server_tests.rs` | rate bounded | all `== PUSH_TOPIC` | all `== wire_topic(PUSH_TOPIC)` |
-| `push_server_tests.rs` | test notification | `== "soostest"` | `== wire_topic(PUSH_TEST_TOPIC)` |
-| `push_server_tests.rs` | test notification | `== PUSH_TEST_TOPIC` | `== wire_topic(PUSH_TEST_TOPIC)` |
-| `push_server_tests.rs` | alert retry | `== PUSH_TOPIC` | `== wire_topic(PUSH_TOPIC)` |
-
-Justification: the acceptance of #602 RPSH-01 is that the wire topic is no longer the label, so
-every equality with the label must change. Each new assertion is still an exact equality against
-the value of the same kind, derived from the key the service actually stored, so a wrong-kind
-topic, a label leak, or a topic from another key all still fail. `wire_topic` `.expect`s a bound,
-existing store, so a missing binding fails loudly. Not a weakening.
-
-Harness changes (`common/push.rs`): `bind_store`, `wire_topic`, `calls_with_topic(label)`. With no
-store, `calls_with_topic` asserts that no call at all was made (true by construction: no VAPID key,
-no request), and every `with_push(` rig in `crates/remote/tests` calls `bind_store`. An
-`is_empty()` check on `calls_with_topic(X)` would also pass if production still sent raw labels, but
-POT3 and the nine positive equalities would then fail, so the regression stays covered.
-
-New tests: POT1 (KAT, shape, stability on reload), POT2 (8 distinct topics over 4 kinds x 2 keys,
-not a substring of the public key), POT3 (end-to-end alert vs test topics, alphanumeric,
-<= `MAX_TOPIC_LEN`, accepted by `encode_request`), POT4 (static contract on `build_request`, the
-single topic setter in the remote family, the derivation inputs, the docs). No `#[ignore]`,
-tolerance or `should_panic` added.
+- `crates/daemon/src/lost_mode.rs` inline `#[cfg(test)]` module (10 tests incl. one proptest):
+  listed as removed by the patch, reappears verbatim in `crates/presence-core/src/lost_mode.rs`
+  (rename; only `use`/doc lines changed in the production part; test module unchanged). Justified: move.
+- `presence_display_tests.rs` (13 `#[test]`): moved; diff is only the three `use` lines
+  (`soos_daemon::presence` → `soos_presence_core`). Assertions unchanged. Justified: move.
+- `crate_split_contract.rs` SPL17: `switch` moves from the "stays" list to `PRESENCE_CORE_MODULES`;
+  the "lost_mode stays in the daemon until a follow-up" assertion is replaced by the inverse
+  (must be in the core, daemon must re-export, no `pub mod lost_mode;` in the daemon); the `Io`
+  variant and mapping are added to the variant/mapping checks. The old assertion encoded a
+  temporary state that this issue ends; the replacement is at least as strict. Justified by #671.
+- `face_service_scope_contract.rs`, `setup_contract.rs`: path re-pointing only; same probes, same
+  needles. Justified: move.
+- `presence_unlock_contract.rs`: see Test Integrity below. No assertion removed; checks added.
+- No new `#[ignore]`, `should_panic`, tolerance or `cfg(any())` escape hatches.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- All four kinds go through `build_request` (`push.rs:2084`; callers at 2182, 2294, 2352, 2412);
-  POT4 pins that no other remote-family source sets `topic: Some(`. PASS.
-- Collapse semantics: deterministic per (key, label); four distinct topics per key (POT2), so a test
-  or back-online notice never replaces an undelivered alert; stable across restarts (POT1). PASS.
-- `push reset` draws a fresh `VapidKey`, so topics change, as the ADR and docs state. PASS.
-- RFC 8030 / services: 24 chars of `[0-9a-f]`, inside the base64url alphabet, <= 32, alphanumeric only
-  (Apple `BadWebPushTopic`); compile-time asserts bind `PUSH_TOPIC_LEN <= MAX_TOPIC_LEN`. PASS.
+- `LostMode::arm`: `OpenOptions::new().write(true).create_new(true).mode(LOST_MODE_FLAG_MODE)`,
+  `AlreadyExists` → `AlreadyArmed`, other → error: identical to `origin/main`. `create_new`
+  (O_CREAT|O_EXCL) still refuses to follow a symlink at the final component. PASS.
+- `is_engaged` fail-closed probe and `PresenceSwitch` unchanged apart from `use` lines
+  (`super::{GLOBAL_DISABLE_FLAG, PRESENCE_DISABLE_FLAG}` → `crate::{…}`, same constants). PASS.
+- Dead-man rule (`crates/daemon/src/dead_man.rs:174`) untouched; on error it still returns `true`
+  (fail closed); `warn!(error = %err)` displays `I/O error: …` exactly as `DaemonError::Io` did. PASS.
+- Dispatcher (`crates/daemon/src/dispatcher.rs:2084`): `Some(err.into())` yields
+  `DaemonError::Io(e)`, the same variant as before; response stays `Unavailable/InternalError`. PASS.
+- `From<PresenceError> for DaemonError` is exhaustive (no wildcard), so a future variant forces a
+  mapping decision. PASS.
+- Re-exports keep `soos_daemon::lost_mode` and `soos_daemon::presence::switch`; external consumers
+  (`face_service_scope_tests`, `dead_man_rule_tests`) compile unchanged. PASS.
+- `soos-presence-core` gains no dependency (thiserror/tempfile/proptest already present). PASS.
 
 ### PAM Concurrency & Deadlines
-Not touched. PASS.
+- `crates/pam` not touched. PASS (N/A).
 
 ### Panic Safety & Fail-Closed
-`message_topic` has no `unwrap`/indexing (`.get(...).ok_or(...)`); HMAC keying errors propagate as
-`WebPushError`; the `?` in `build_request` reuses each caller's existing skip path. No new path to a
-success. PASS.
+- No new `unwrap`/`expect`/indexing in production; no error path converted to Allow. The
+  dispatcher's `Verdict::Allow` for a successful arm is pre-existing and unchanged. PASS.
 
 ### Test Integrity & Anti-Weakening
-See section 2. KAT independently verified: `781130aa0053dd5387935aaa`, `c083f88e65e6029309b04430`,
-`ae8033e55f7a9160ea85371a`, `5e3ac138207c3cdd9c1e615e` = HMAC(HMAC("soos web push topic v1",
-scalar), label || 0x01)[..12] for the RFC 8291 Appendix A private key. PASS.
+- Question: was the latch scanned by C8/PAU29 on `origin/main`? There,
+  `test_pau_presence_code_never_writes` iterates `presence_family_rust_files()` =
+  `PRESENCE_FAMILY_SRC_DIRS` = `crates/daemon/src/presence` + `crates/presence-core/src`. The latch
+  was at `crates/daemon/src/lost_mode.rs`: not scanned. Same for the PAU "no unwrap" scan
+  (`presence_and_consensus_sources` = family + `consensus.rs`). The exemption removes no previous
+  coverage.
+- Narrowness: the skip applies only when `rel == "crates/presence-core/src/lost_mode.rs"` and the
+  line contains `.write(true)` or `.create_new(true)`; the collected trimmed lines must equal
+  exactly `[".write(true)", ".create_new(true)"]`. Tried: (a) another presence file adding
+  `.write(true)` → still fails (rel differs); (b) a second `.create_new(true)` in the latch → third
+  entry, `assert_eq!` fails; (c) `.write(true).truncate(true)` on one line in the latch → trimmed
+  line differs, fails; (d) `remove_file(`, `fs::write(`, `set_permissions(` etc. in the latch →
+  still forbidden. Every other file goes through `presence_production_part` unchanged (identity),
+  so its scan is identical to `origin/main`.
+- The alternative (exclude lost_mode.rs from the family and keep a dedicated latch check) would
+  give no more coverage than main had (none); the chosen design is stricter.
+- Residual gap: open MINOR finding 1 (first-`#[cfg(test)]` cut).
+- Test counts: not executed by this reviewer (a build holds the lock); a static count agrees with
+  the walkthrough table: 10 latch unit tests and 13 display tests move from `soos-daemon` to
+  `soos-presence-core`, total 1,028 before and after. The coordinator reports `soos-invariants`
+  green (1,302) on this HEAD.
 
 ### Memory, Bounds & Secrets
-The scalar, `prk` and `okm` are all `Zeroizing<[u8; 32]>`, and `hmac_sha256` wipes its digest. The
-ECDSA scalar is used as HKDF IKM under a dedicated salt with the label as info; the PRF output reveals
-nothing usable about the key, and the topic is not derived from the public `k`. The allocation is bounded and
-nothing is logged. PASS.
+- No allocation, logging or secret-handling change; latch file mode constant unchanged. PASS.
 
 ### Supply Chain & Automation
-No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or hook change. PASS.
+- No `Cargo.toml`, `Cargo.lock`, `deny.toml`, workflow or script change. PASS (N/A).
 
 ### English-Only Policy
-All code, comments and docs are in English. PASS.
+- All code, comments and records in English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-None open.
+- **[MINOR — open, known limitation]** `tests/invariants/src/presence_unlock_contract.rs:293` —
+  `presence_production_part` cuts the latch at the **first** `\n#[cfg(test)]`, whereas
+  `production_part` (line 68) only treats a **trailing** `#[cfg(test)] mod` as test code (auditor
+  T5). A non-trailing `#[cfg(test)]` item placed after `LostMode::arm` would hide later production
+  writes/unwraps in the latch from both scans. Plain reuse of `production_part` does not work here:
+  the latch's test module has an `#[allow(...)]` attribute between `#[cfg(test)]` and `mod tests`,
+  so it is not recognised (an attempt failed two invariants and was reverted). A follow-up fix must
+  skip attributes before the `mod` keyword. Not a weakening relative to `origin/main` (latch never
+  scanned there), hence MINOR.
+- **[RESOLVED]** `AI/DECISIONS.md:263`, walkthrough 384 — the records no longer claim SPL17 checks
+  the dispatcher's `.into()` (now stated as compiler-enforced), and both name the actual branch
+  `chore/presence-core-switch-lost-mode`.
+- **[SUGGESTION]** The exemption pins the two lines anywhere in the latch's production part, not
+  specifically inside `LostMode::arm`; scoping it with an `item_body`-style extraction would make
+  "in LostMode::arm" mechanically true.
 
 ## 5. Final Verdict
 

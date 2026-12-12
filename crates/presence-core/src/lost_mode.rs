@@ -2,7 +2,7 @@
 //! administrator clears it (security review 2026-11-10, PPHY-02 / GitHub #570).
 //!
 //! The latch is the presence or absence of `<dir>/lost-mode`, probed fail closed exactly like
-//! [`crate::presence::switch::PresenceSwitch::is_engaged`] and `pam_soos::config::flag_present`.
+//! [`crate::switch::PresenceSwitch::is_engaged`] and `pam_soos::config::flag_present`.
 //! `dir` is the daemon runtime directory (`/run/soos`, `0750 root:soos`): only root can create
 //! or remove an entry there, so a member of the `soos` group can read the state (`status`) but
 //! never clear it (`clear` needs root).
@@ -17,11 +17,15 @@
 //!
 //! See §6 of `AI/architect_spec_face_service_scope.md` for why arming the latch can never be
 //! abused as a local denial of service against its own owner.
+//!
+//! Moved verbatim from `crates/daemon/src/lost_mode.rs` (GitHub #671, follow-up of PR 10 of the
+//! split); `soos-daemon` re-exports it as `soos_daemon::lost_mode`. [`LostMode::arm`] returns
+//! [`PresenceError::Io`], which the daemon maps to its `Io` variant with the same message.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use crate::error::DaemonError;
+use crate::PresenceError;
 
 /// Name of the latch file inside the runtime directory.
 pub const LOST_MODE_FLAG: &str = "lost-mode";
@@ -73,9 +77,9 @@ impl LostMode {
     /// [`LostModeArm::AlreadyArmed`] and is not rewritten.
     ///
     /// # Errors
-    /// [`DaemonError::Io`] when the runtime directory is missing or the create fails for a
+    /// [`PresenceError::Io`] when the runtime directory is missing or the create fails for a
     /// reason other than the file already existing.
-    pub fn arm(&self) -> Result<LostModeArm, DaemonError> {
+    pub fn arm(&self) -> Result<LostModeArm, PresenceError> {
         use std::fs::OpenOptions;
         use std::os::unix::fs::OpenOptionsExt;
 
@@ -88,7 +92,7 @@ impl LostMode {
         {
             Ok(_) => Ok(LostModeArm::Armed),
             Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(LostModeArm::AlreadyArmed),
-            Err(err) => Err(DaemonError::Io(err)),
+            Err(err) => Err(PresenceError::Io(err)),
         }
     }
 }
@@ -98,7 +102,7 @@ impl LostMode {
 /// Root arms it for anyone. Any other peer must declare its own UID. No local-seat session is
 /// required: the owner must be able to arm lost mode from an SSH session on a machine they no
 /// longer hold, and arming only ever *adds* restrictions (see the module doc and §6 of the
-/// spec), so this is deliberately looser than [`crate::session_policy`]'s `Auth` rule.
+/// spec), so this is deliberately looser than `soos_daemon::session_policy`'s `Auth` rule.
 ///
 /// # Errors
 /// [`LostModeDenied::UidMismatch`] when `peer_uid` is neither root nor `requested_uid`.

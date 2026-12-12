@@ -9,4 +9,5 @@
 //! The crate has no shared test helpers, so no `common` module.
 
 mod presence_account_tests;
+mod presence_display_tests;
 mod presence_followups_pam_conf_tests;

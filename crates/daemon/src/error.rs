@@ -99,6 +99,7 @@ impl From<soos_presence_core::PresenceError> for DaemonError {
         match error {
             soos_presence_core::PresenceError::Clock(message) => DaemonError::Clock(message),
             soos_presence_core::PresenceError::Config(message) => DaemonError::Config(message),
+            soos_presence_core::PresenceError::Io(error) => DaemonError::Io(error),
         }
     }
 }
