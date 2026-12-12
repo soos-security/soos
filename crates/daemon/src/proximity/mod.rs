@@ -30,11 +30,11 @@ pub mod store;
 
 pub use adapter::{BluezAdapter, BluezError};
 pub use bluez::ZbusBluez;
-pub use gate::ProximityGate;
+pub use gate::{ProximityGate, GATE_STALE_AFTER_MS};
 pub use locker::{LockFailure, SessionLocker};
-pub use monitor::{health_of, ProximityMonitor};
+pub use monitor::{health_of, ProximityMonitor, UNAVAILABLE_AFTER_FAILURES};
 pub use runner::{
-    HealthNotice, ProximityRunner, StepReport, PROXIMITY_POLL_INTERVAL_MS,
+    supervise_runner, HealthNotice, ProximityRunner, StepReport, PROXIMITY_POLL_INTERVAL_MS,
     WALK_AWAY_LOCK_TIMEOUT_MS,
 };
 pub use status_file::{remove_status, write_status, STATUS_FILE, STATUS_FILE_MODE};

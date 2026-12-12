@@ -28,8 +28,8 @@ use soos_daemon::presence::worker::PresenceWorker;
 use soos_daemon::presence::{DEFAULT_DRM_SYSFS_DIR, DEFAULT_KILL_SWITCH_DIR};
 use soos_daemon::proximity::gate::load_pairing;
 use soos_daemon::proximity::{
-    remove_status, write_status, PairingStore, ProximityGate, ProximityMonitor, ProximityRunner,
-    ZbusBluez, BLUEZ_CALL_TIMEOUT_MS,
+    remove_status, supervise_runner, write_status, PairingStore, ProximityGate, ProximityMonitor,
+    ProximityRunner, ZbusBluez, BLUEZ_CALL_TIMEOUT_MS,
 };
 use soos_daemon::sd_notify::{self, NotifyOutcome};
 use soos_daemon::shutdown::{
@@ -323,6 +323,7 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
         ) {
             Ok(monitor) => {
                 let (stop, stop_rx) = tokio::sync::watch::channel(false);
+                let gate_for_supervisor = gate.clone();
                 let runner = ProximityRunner::new(
                     monitor,
                     gate,
@@ -330,9 +331,17 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
                     ZbusLogind::new(),
                 )
                 .with_status_dir(runtime_dir.clone());
-                let task = tokio::spawn(runner.run(stop_rx));
+                let runner_task = tokio::spawn(runner.run(stop_rx.clone()));
+                let runner_abort = runner_task.abort_handle();
+                // The supervisor refuses through the gate if the runner dies or stalls.
+                let task = tokio::spawn(supervise_runner(
+                    runner_task,
+                    gate_for_supervisor,
+                    stop_rx,
+                    Some(runtime_dir.clone()),
+                ));
                 info!("Proximity runner started");
-                Some((stop, task))
+                Some((stop, task, runner_abort))
             }
             Err(err) => {
                 error!(error = %err, "Proximity runner not started: invalid built-in thresholds");
@@ -447,7 +456,7 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
         worker_abort.abort();
     }
 
-    if let Some((stop, task)) = proximity_runner {
+    if let Some((stop, task, runner_abort)) = proximity_runner {
         let _ = stop.send(true);
         let abort = task.abort_handle();
         if tokio::time::timeout(PROXIMITY_STOP_BUDGET, task)
@@ -455,6 +464,7 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
             .is_err()
         {
             abort.abort();
+            runner_abort.abort();
         }
     }
     if proximity_gate.is_some() {

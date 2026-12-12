@@ -12,7 +12,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use tokio::sync::watch;
-use tracing::{info, warn};
+use tokio::task::JoinHandle;
+use tracing::{error, info, warn};
 
 use soos_proximity::{AdapterHealth, RuntimeStatus, Transition, WalkAwayTimer};
 
@@ -194,6 +195,64 @@ impl<A: BluezAdapter, L: SessionLocker> ProximityRunner<A, L> {
                 self.last_status = Some(status);
                 warn!(error = ?kind, "Proximity status file could not be written");
             }
+        }
+    }
+}
+
+/// Supervises the runner task (candid review of #683, MINOR 1). Every poll period it checks the
+/// gate's freshness: a stalled runner (no update for `GATE_STALE_AFTER_MS`) already refuses
+/// through the gate; the supervisor logs it once and publishes the `Uncertain` view to the status
+/// file. When the task ends before a stop was requested (a panic, or any return), the gate is
+/// marked dead: it refuses until the daemon restarts, logged once. Returns when the task ended.
+pub async fn supervise_runner(
+    mut task: JoinHandle<()>,
+    gate: ProximityGate,
+    stop: watch::Receiver<bool>,
+    status_dir: Option<PathBuf>,
+) {
+    let mut ticker = tokio::time::interval(Duration::from_millis(PROXIMITY_POLL_INTERVAL_MS));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut stalled = false;
+    // Only a runner that once published can stall (its first poll may still be running).
+    let mut published = false;
+    loop {
+        tokio::select! {
+            ended = &mut task => {
+                if !*stop.borrow() {
+                    gate.mark_runner_dead();
+                    error!(
+                        panicked = ended.as_ref().err().is_some_and(tokio::task::JoinError::is_panic),
+                        "Proximity runner stopped: the proximity gate refuses face and presence \
+                         unlock until the daemon restarts (the password still works)"
+                    );
+                    publish(status_dir.as_ref(), &gate);
+                }
+                return;
+            }
+            _ = ticker.tick() => {
+                let fresh = gate.is_fresh_at(gate.now_ms());
+                published |= fresh;
+                if published && !fresh && !stalled && !*stop.borrow() {
+                    warn!(
+                        "Proximity runner stalled: the proximity gate refuses face and presence \
+                         unlock until it answers again"
+                    );
+                    publish(status_dir.as_ref(), &gate);
+                } else if fresh && stalled {
+                    info!("Proximity runner answers again");
+                    // The runner only rewrites the file on a change of its own view.
+                    publish(status_dir.as_ref(), &gate);
+                }
+                stalled = !fresh;
+            }
+        }
+    }
+}
+
+fn publish(dir: Option<&PathBuf>, gate: &ProximityGate) {
+    if let Some(dir) = dir {
+        if let Err(kind) = write_status(dir, &gate.status()) {
+            warn!(error = ?kind, "Proximity status file could not be written");
         }
     }
 }

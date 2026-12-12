@@ -40,9 +40,10 @@ use soos_daemon::presence::worker::{PresenceTick, ScanOutcome, SkipReason};
 use soos_daemon::proximity::gate::load_pairing;
 use soos_daemon::proximity::{
     health_of, BluezAdapter, BluezError, HealthNotice, LockFailure, PairingStore, ProximityGate,
-    ProximityMonitor, ProximityRunner, SessionLocker, STATUS_FILE, STATUS_FILE_MODE,
-    WALK_AWAY_LOCK_TIMEOUT_MS,
+    ProximityMonitor, ProximityRunner, SessionLocker, GATE_STALE_AFTER_MS, STATUS_FILE,
+    STATUS_FILE_MODE, UNAVAILABLE_AFTER_FAILURES, WALK_AWAY_LOCK_TIMEOUT_MS,
 };
+use soos_daemon::proximity::{supervise_runner, PROXIMITY_POLL_INTERVAL_MS};
 use soos_protocol::codec::{decode, encode};
 use soos_protocol::types::{ReasonClass, Request, RequestKind, Response, Verdict, CURRENT_VERSION};
 use soos_proximity::{
@@ -221,6 +222,68 @@ fn test_pxy25_gate_handle_starts_closed_and_shares_updates() {
     assert_eq!(status.adapter, AdapterHealth::Off);
 }
 
+/// PXY25 (candid review of #683, MINOR 1): a reading older than `GATE_STALE_AFTER_MS` reads
+/// `Uncertain` with an `Unknown` adapter and refuses, whatever it said: a stale `Near` never
+/// allows and a stale `Off` never ignores. A runner marked dead refuses for good.
+#[test]
+fn test_pxy25_stale_reading_and_dead_runner_refuse() {
+    assert_eq!(GATE_STALE_AFTER_MS, 5_000);
+    let gate = ProximityGate::new(GateMode::FaceAndPresence, false, PairingState::Paired);
+    for (state, health, fresh) in [
+        (
+            ProximityState::Near,
+            AdapterHealth::Working,
+            GateDecision::Allow,
+        ),
+        (
+            ProximityState::Uncertain,
+            AdapterHealth::Off,
+            GateDecision::Ignored(IgnoreReason::AdapterOff),
+        ),
+        (
+            ProximityState::Uncertain,
+            AdapterHealth::Broken,
+            GateDecision::Ignored(IgnoreReason::AdapterBroken),
+        ),
+    ] {
+        gate.update_at(state, health, 1_000);
+        for path in [GatePath::Face, GatePath::Presence] {
+            assert_eq!(gate.check_at(path, 1_000), fresh);
+            assert_eq!(gate.check_at(path, 1_000 + GATE_STALE_AFTER_MS), fresh);
+            assert_eq!(
+                gate.check_at(path, 1_001 + GATE_STALE_AFTER_MS),
+                GateDecision::Refuse(RefuseReason::Uncertain),
+                "{state:?} {health:?}"
+            );
+        }
+        let stale = gate.inputs_at(1_001 + GATE_STALE_AFTER_MS);
+        assert_eq!(stale.state, ProximityState::Uncertain);
+        assert_eq!(stale.health, AdapterHealth::Unknown);
+    }
+    // Not paired still ignores and an invalid store still refuses, stale or not.
+    let unpaired = ProximityGate::new(GateMode::FaceAndPresence, false, PairingState::NotPaired);
+    assert_eq!(
+        unpaired.check_at(GatePath::Face, u64::MAX),
+        GateDecision::Ignored(IgnoreReason::NotPaired)
+    );
+    // A dead runner: refuses at once, and later updates are dropped.
+    gate.update(ProximityState::Near, AdapterHealth::Working);
+    assert_eq!(gate.check(GatePath::Face), GateDecision::Allow);
+    assert!(!gate.runner_dead());
+    gate.mark_runner_dead();
+    assert!(gate.runner_dead());
+    gate.update(ProximityState::Near, AdapterHealth::Working);
+    for path in [GatePath::Face, GatePath::Presence] {
+        assert_eq!(
+            gate.check(path),
+            GateDecision::Refuse(RefuseReason::Uncertain)
+        );
+    }
+    let status = gate.status();
+    assert_eq!(status.state, ProximityState::Uncertain);
+    assert_eq!(status.adapter, AdapterHealth::Unknown);
+}
+
 /// PXY25: `PoweredOff` is off, `AdapterMissing` is missing, every other error is broken.
 #[test]
 fn test_pxy25_adapter_errors_map_to_health() {
@@ -334,18 +397,35 @@ async fn test_pxy26_unavailable_adapter_ignores_the_gate_and_is_noticed_once() {
     }
 }
 
-/// PXY26: a BlueZ call that never answers is a broken adapter (ignored), and the step stays
+/// PXY26: a BlueZ call that never answers is a broken adapter (ignored) after
+/// `UNAVAILABLE_AFTER_FAILURES` polls in a row, refusing until then, and every step stays
 /// bounded by the monitor deadline.
 #[tokio::test]
 async fn test_pxy26_hanging_adapter_is_broken_and_bounded() {
     let double = PhoneDouble::new(Phone::Hang);
     let locker = LockerDouble::default();
     let mut r = runner(&double, GateMode::FaceAndPresence, None, &locker);
-    let started = std::time::Instant::now();
-    let report = tokio::time::timeout(Duration::from_secs(5), r.step(0))
-        .await
-        .expect("a step is bounded");
-    assert!(started.elapsed() < DEADLINE * 10);
+    assert_eq!(UNAVAILABLE_AFTER_FAILURES, 3);
+    let mut report = None;
+    for step in 0..u64::from(UNAVAILABLE_AFTER_FAILURES) {
+        if let Some(previous) = report.take() {
+            let previous: soos_daemon::proximity::StepReport = previous;
+            assert_eq!(previous.notice, None, "step {step}");
+            assert_eq!(
+                r.gate().check(GatePath::Face),
+                GateDecision::Refuse(RefuseReason::Uncertain),
+                "step {step}"
+            );
+        }
+        let started = std::time::Instant::now();
+        report = Some(
+            tokio::time::timeout(Duration::from_secs(5), r.step(step * 500))
+                .await
+                .expect("a step is bounded"),
+        );
+        assert!(started.elapsed() < DEADLINE * 10);
+    }
+    let report = report.unwrap();
     assert_eq!(
         report.notice,
         Some(HealthNotice::GateIgnored(AdapterHealth::Broken))
@@ -354,6 +434,48 @@ async fn test_pxy26_hanging_adapter_is_broken_and_bounded() {
         r.gate().check(GatePath::Face),
         GateDecision::Ignored(IgnoreReason::AdapterBroken)
     );
+}
+
+/// PXY26 (candid review of #683, MINOR 2): fewer than `UNAVAILABLE_AFTER_FAILURES` failed polls
+/// in a row never ignore the gate: it refuses (`Uncertain`, adapter `Unknown`) and nothing is
+/// noticed; a success resets the count.
+#[tokio::test]
+async fn test_pxy26_transient_adapter_errors_refuse_and_never_ignore() {
+    for error in [
+        BluezError::Timeout,
+        BluezError::Call,
+        BluezError::PoweredOff,
+        BluezError::AdapterMissing,
+    ] {
+        let double = PhoneDouble::new(Phone::Seen(STRONG));
+        let locker = LockerDouble::default();
+        let mut r = runner(&double, GateMode::FaceAndPresence, None, &locker);
+        let gate = r.gate().clone();
+        drive(&mut r, 0, 3_000).await;
+        assert_eq!(gate.check(GatePath::Face), GateDecision::Allow, "{error:?}");
+        let mut now = 3_500;
+        for _ in 0..3 {
+            double.set(Phone::Fail(error));
+            for _ in 1..UNAVAILABLE_AFTER_FAILURES {
+                let report = r.step(now).await;
+                now += 500;
+                assert_eq!(report.notice, None, "{error:?}");
+                assert_eq!(gate.health(), AdapterHealth::Unknown, "{error:?}");
+                for path in [GatePath::Face, GatePath::Presence] {
+                    assert_eq!(
+                        gate.check(path),
+                        GateDecision::Refuse(RefuseReason::Uncertain),
+                        "{error:?}"
+                    );
+                }
+            }
+            double.set(Phone::Seen(STRONG));
+            let report = r.step(now).await;
+            now += 500;
+            assert_eq!(report.notice, None, "{error:?}");
+            assert_eq!(gate.health(), AdapterHealth::Working, "{error:?}");
+        }
+    }
 }
 
 /// PXY26: the walk-away lock fires once, at least the delay after the phone left, never twice
@@ -450,7 +572,9 @@ async fn test_pxy26_status_file_written_and_removed() {
     assert_eq!(status.state, ProximityState::Near);
     assert_eq!(status.adapter, AdapterHealth::Working);
     double.set(Phone::Fail(BluezError::PoweredOff));
-    r.step(3_500).await;
+    for step in 0..u64::from(UNAVAILABLE_AFTER_FAILURES) {
+        r.step(3_500 + step * 500).await;
+    }
     let status = decode_status(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!(status.adapter, AdapterHealth::Off);
     assert_eq!(status.state, ProximityState::Uncertain);
@@ -795,4 +919,103 @@ fn test_pxy29_unknown_values_and_keys_are_refused() {
             "{toml}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// PXY26 (candid review of #683, MINOR 1): the runner supervisor
+// ---------------------------------------------------------------------------------------------
+
+/// PXY26: a runner that dies (panic or return) before a stop marks the gate dead: it refuses,
+/// and the status file says `Uncertain` with an `Unknown` adapter.
+#[tokio::test]
+async fn test_pxy26_dead_runner_closes_the_gate() {
+    for panics in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let gate = ProximityGate::new(GateMode::FaceAndPresence, true, PairingState::Paired);
+        gate.update(ProximityState::Near, AdapterHealth::Working);
+        assert_eq!(gate.check(GatePath::Face), GateDecision::Allow);
+        let (_stop, rx) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn(async move {
+            assert!(!panics, "runner panicked");
+        });
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            supervise_runner(task, gate.clone(), rx, Some(temp.path().to_path_buf())),
+        )
+        .await
+        .expect("the supervisor returns when the runner ends");
+        assert!(gate.runner_dead(), "panics={panics}");
+        for path in [GatePath::Face, GatePath::Presence] {
+            assert_eq!(
+                gate.check(path),
+                GateDecision::Refuse(RefuseReason::Uncertain)
+            );
+        }
+        let status = decode_status(&std::fs::read(temp.path().join(STATUS_FILE)).unwrap()).unwrap();
+        assert_eq!(status.state, ProximityState::Uncertain);
+        assert_eq!(status.adapter, AdapterHealth::Unknown);
+    }
+}
+
+/// PXY26: a runner stopped on request is not a death: the gate is not marked dead.
+#[tokio::test]
+async fn test_pxy26_requested_stop_is_not_a_dead_runner() {
+    let gate = ProximityGate::new(GateMode::FaceAndPresence, false, PairingState::Paired);
+    gate.update(ProximityState::Near, AdapterHealth::Working);
+    let (stop, rx) = tokio::sync::watch::channel(false);
+    let mut runner_rx = rx.clone();
+    let task = tokio::spawn(async move {
+        let _ = runner_rx.changed().await;
+    });
+    let supervisor = tokio::spawn(supervise_runner(task, gate.clone(), rx, None));
+    stop.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), supervisor)
+        .await
+        .expect("the supervisor returns")
+        .unwrap();
+    assert!(!gate.runner_dead());
+}
+
+/// PXY26: a runner that stops answering (its task hangs) closes the gate once its last reading
+/// is older than `GATE_STALE_AFTER_MS`, and the supervisor publishes the refusing view.
+#[tokio::test]
+async fn test_pxy26_stalled_runner_closes_the_gate() {
+    let temp = tempfile::tempdir().unwrap();
+    let gate = ProximityGate::new(GateMode::FaceAndPresence, true, PairingState::Paired);
+    gate.update(ProximityState::Near, AdapterHealth::Working);
+    let (_stop, rx) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(std::future::pending::<()>());
+    let abort = task.abort_handle();
+    let supervisor = tokio::spawn(supervise_runner(
+        task,
+        gate.clone(),
+        rx,
+        Some(temp.path().to_path_buf()),
+    ));
+    assert_eq!(gate.check(GatePath::Face), GateDecision::Allow);
+    let file = temp.path().join(STATUS_FILE);
+    let deadline = std::time::Instant::now()
+        + Duration::from_millis(GATE_STALE_AFTER_MS + 3 * PROXIMITY_POLL_INTERVAL_MS);
+    while !file.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "stall published in time"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    for path in [GatePath::Face, GatePath::Presence] {
+        assert_eq!(
+            gate.check(path),
+            GateDecision::Refuse(RefuseReason::Uncertain)
+        );
+    }
+    let status = decode_status(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(status.state, ProximityState::Uncertain);
+    assert_eq!(status.adapter, AdapterHealth::Unknown);
+    assert!(!gate.runner_dead(), "a stall is not a death");
+    // The runner answers again: the gate follows it.
+    gate.update(ProximityState::Near, AdapterHealth::Working);
+    assert_eq!(gate.check(GatePath::Face), GateDecision::Allow);
+    abort.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(5), supervisor).await;
 }

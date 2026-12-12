@@ -21,7 +21,13 @@ pub struct ProximityMonitor<A> {
     call_deadline: Duration,
     discovering: bool,
     health: AdapterHealth,
+    failures: u32,
 }
+
+/// Consecutive failed polls before the adapter counts as off, missing or broken (candid review
+/// of #683, MINOR 2): one transient BlueZ error never ignores the gate; until then the health
+/// reads `Unknown`, which the gate treats as working, so `Uncertain` refuses.
+pub const UNAVAILABLE_AFTER_FAILURES: u32 = 3;
 
 /// The adapter health a [`BluezError`] means: `PoweredOff` is `Off`, `AdapterMissing` is
 /// `Missing`, and every other failure (bus unavailable, timeout, malformed reply, BlueZ error) is
@@ -69,6 +75,7 @@ impl<A: BluezAdapter> ProximityMonitor<A> {
             call_deadline,
             discovering: false,
             health: AdapterHealth::Unknown,
+            failures: 0,
         })
     }
 
@@ -78,7 +85,8 @@ impl<A: BluezAdapter> ProximityMonitor<A> {
         self.machine.state()
     }
 
-    /// Adapter health after the last poll (`Unknown` before the first one).
+    /// Adapter health after the last poll: `Unknown` before the first answer and while fewer
+    /// than [`UNAVAILABLE_AFTER_FAILURES`] polls in a row failed.
     #[must_use]
     pub const fn health(&self) -> AdapterHealth {
         self.health
@@ -96,17 +104,24 @@ impl<A: BluezAdapter> ProximityMonitor<A> {
     pub async fn poll(&mut self, now_ms: u64) -> Option<Transition> {
         let transition = match self.read().await {
             Ok(Some(rssi)) => {
+                self.failures = 0;
                 self.health = AdapterHealth::Working;
                 self.machine.adapter_ready(now_ms);
                 self.machine.observe(now_ms, rssi)
             }
             Ok(None) => {
+                self.failures = 0;
                 self.health = AdapterHealth::Working;
                 self.machine.adapter_ready(now_ms);
                 self.machine.tick(now_ms)
             }
             Err(error) => {
-                self.health = health_of(error);
+                self.failures = self.failures.saturating_add(1);
+                self.health = if self.failures >= UNAVAILABLE_AFTER_FAILURES {
+                    health_of(error)
+                } else {
+                    AdapterHealth::Unknown
+                };
                 self.discovering = false;
                 self.machine.adapter_unavailable(now_ms)
             }
