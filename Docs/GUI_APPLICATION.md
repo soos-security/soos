@@ -20,6 +20,7 @@ waits on I/O it does not own.
 | Camera-source probing, switching and device release | `soos-gui-camera-source` | `camera_source` |
 | Feature probes and switches of the onboarding tour (`pkexec`, `systemctl --user`, `remote.toml` edit) | `soos-gui-features` | `feature_control` |
 | Tour state write (`gui-tour.json`) | `soos-gui-tour-state` | `onboarding` |
+| Remote camera view flag (`LockState` through the `soos-lockstatus` poller) | `soos-gui-remote-view` | `remote_view` |
 
 - **Daemon state polling**: `DaemonMonitor` probes through the `DaemonStatusProbe` trait
   (production: `SystemctlProbe`) at most once per `DAEMON_POLL_INTERVAL` (2 s), gated by the
@@ -421,6 +422,35 @@ unchanged.
   as off."; on with the kill switch "Armed, but soos is turned off on this PC (/etc/soos/disabled).";
   a failed write "Could not save the setting." The `engine_failed` state is not visible to the GUI,
   which reads only files and never calls the service; the phone card and the audit line show it.
+
+## 1f. Remote Camera View Notice (GitHub #763)
+
+While a `soos-remote` live camera view of this PC is served, the daemon raises a device-wide
+remote view flag (`Docs/DAEMON.md` §7, ADR 2026-12-12 "On-Screen Remote View Indicator"). The
+lock-screen adapters show it while the session is locked; `soos-gui` shows it while it runs, so the
+person at an unlocked PC sees it too (a view of an unlocked session needs
+`camera_view_unlocked = true` in `remote.toml`).
+
+- **Monitor**: `RemoteViewMonitor::system` starts the `soos-gui-remote-view` thread at start-up. It
+  polls through `soos_lockstatus::poll::Poller` every `REMOTE_VIEW_POLL_INTERVAL_MS` (1 s), so it
+  shares the per-user lock file and 250 ms answer cache of `$XDG_RUNTIME_DIR/soos-lockstatus.lock`
+  with the lock-screen clients (`Docs/LOCKSCREEN_WIDGET.md` §7) and backs off 1 s, 2 s, 4 s while the
+  daemon fails. It has no socket code of its own. It publishes the flag in an atomic and requests a
+  repaint only when the flag changes. Dropping the monitor stops the thread within one
+  50 ms tick, or after the poll in flight (at most 250 ms).
+- **Notice**: while the flag is set, an amber Warning banner "Remote camera view: soos-remote is
+  showing this PC's camera on another device right now." is the first notice of the window, on
+  every tab, drawn at full opacity on the frame it arrives. It says only that a view is served:
+  never who views, from where, or what the camera sees. There is no option to hide it (owner
+  decision #591 Q2 a).
+- **Coverage**: when the session is unlocked and neither `soos-gui` nor a status-bar module running
+  `soos-lockstatus --once --format text` is open, nothing on screen shows the view by default; the
+  lock screen indicator covers the locked session.
+- **Failures**: a stopped daemon, a missing or non-private `XDG_RUNTIME_DIR`, `soos-gui` run as root
+  (no local seat session for UID 0) or a monitor thread that cannot start all read `false`: no
+  notice, as on the lock screen. The notice appears within about 1 s of the view start (one poll
+  plus the shared cache) and disappears at most `REMOTE_VIEW_HOLD_MS` (5 s) plus one poll after the
+  last frame.
 
 ## 2. Camera Error States (GitHub #155, review finding CAM-07)
 

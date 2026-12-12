@@ -26,6 +26,10 @@ pub struct Args {
     /// Poll interval of `--watch` in milliseconds (clamped to 250..=2000).
     #[arg(long, default_value_t = crate::DEFAULT_POLL_INTERVAL_MS, requires = "watch")]
     pub interval_ms: u64,
+    /// Add the `remote_view` key to every `--watch` line (a `soos-remote` live camera view is
+    /// being served; GitHub #763). Without it the line keeps its three keys.
+    #[arg(long, requires = "watch")]
+    pub remote_view: bool,
     /// Reduce motion (static glyphs).
     #[arg(long)]
     pub reduce_motion: bool,

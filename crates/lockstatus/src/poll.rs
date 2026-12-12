@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::format::json;
+use crate::format::{json, json_with_remote_view};
 use crate::shared::{boottime_now_ms, shared_fetch, Source};
 use crate::view::{LockView, Presented};
 use crate::{ERROR_BACKOFF_MS, EXCHANGE_BUDGET_MS, MAX_POLL_INTERVAL_MS, MIN_POLL_INTERVAL_MS};
@@ -111,6 +111,17 @@ pub fn output_closed(fd: std::os::fd::BorrowedFd<'_>) -> bool {
     }
 }
 
+/// Key set of the `--watch` lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WatchKeys {
+    /// `state`, `available` and `sequence` (the GNOME Shell extension's contract).
+    #[default]
+    Base,
+    /// The base keys plus `remote_view` (`--remote-view`, GitHub #763): a change of the flag alone
+    /// also writes a line.
+    WithRemoteView,
+}
+
 /// `--watch`: writes one JSON line for the first view and for every change of the presented
 /// state, availability or sequence, sleeping the poller delay in between.
 ///
@@ -123,12 +134,38 @@ pub fn watch<W: Write>(
     out: &mut W,
     keep_running: &dyn Fn() -> bool,
 ) -> std::io::Result<()> {
-    let mut last: Option<(Presented, bool, u64)> = None;
+    watch_with_keys(poller, out, keep_running, WatchKeys::Base)
+}
+
+/// [`watch`] with the key set `keys`: with [`WatchKeys::WithRemoteView`] every line carries the
+/// remote view flag and a change of the flag writes a line.
+///
+/// # Errors
+///
+/// Returns the first write error (for example a closed pipe); `Ok(())` once `keep_running`
+/// returns `false`.
+pub fn watch_with_keys<W: Write>(
+    poller: &mut Poller,
+    out: &mut W,
+    keep_running: &dyn Fn() -> bool,
+    keys: WatchKeys,
+) -> std::io::Result<()> {
+    let with_flag = keys == WatchKeys::WithRemoteView;
+    let mut last: Option<(Presented, bool, u64, bool)> = None;
     while keep_running() {
         let (view, delay) = poller.poll();
-        let key = (view.presented(), view.available(), view.sequence);
+        let key = (
+            view.presented(),
+            view.available(),
+            view.sequence,
+            with_flag && view.remote_view,
+        );
         if last != Some(key) {
-            let mut line = json(&view);
+            let mut line = if with_flag {
+                json_with_remote_view(&view)
+            } else {
+                json(&view)
+            };
             line.push('\n');
             out.write_all(line.as_bytes())?;
             out.flush()?;

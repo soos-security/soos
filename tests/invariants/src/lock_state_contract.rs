@@ -382,3 +382,43 @@ fn test_rvi_remote_view_flag_is_raised_only_for_soos_remote_and_documented() {
     assert!(widget.contains("### 2.1 Remote camera view line (GitHub #763, on by default)"));
     assert!(read("AI/DECISIONS.md").contains("On-Screen Remote View Indicator"));
 }
+
+/// RVI11 (GitHub #763, second slice, ADR 2026-12-12 "On-Screen Remote View Indicator" item (9)):
+/// `soos-gui` shows the remote view flag while the session is unlocked through the coordinated
+/// `soos-lockstatus` poller (no socket of its own, so the per-user lock-state quota is shared);
+/// `soos-lockstatus --watch --remote-view` emits the key while plain `--watch` keeps the three
+/// keys of the GNOME Shell extension; the documents describe both.
+#[test]
+fn test_rvi_unlocked_indicator_and_watch_key_are_wired_and_documented() {
+    let manifest = read("crates/gui/Cargo.toml");
+    assert!(manifest.contains("soos-lockstatus = { workspace = true }"));
+    let monitor = read("crates/gui/src/remote_view.rs");
+    let monitor_prod = production_part(&monitor);
+    assert!(monitor_prod.contains("Poller::new("));
+    assert!(monitor_prod.contains("soos_lockstatus::DEFAULT_SOCKET_PATH"));
+    for forbidden in ["UnixStream", "LockStateRequest", "encode_request"] {
+        assert!(
+            !monitor_prod.contains(forbidden),
+            "the GUI monitor polls only through soos-lockstatus ({forbidden})"
+        );
+    }
+    let app = read("crates/gui/src/app.rs");
+    assert!(app.contains("RemoteViewMonitor::system("));
+    let notices = method_body(production_part(&app), "render_notices");
+    assert!(notices.contains("remote_view_notice("));
+
+    let main = read("crates/lockstatus/src/main.rs");
+    assert!(main.contains("WatchKeys::WithRemoteView"));
+    let args = read("crates/lockstatus/src/args.rs");
+    assert!(args.contains("pub remote_view: bool"));
+    let format = read("crates/lockstatus/src/format.rs");
+    assert!(format.contains("pub fn json_with_remote_view("));
+
+    let widget = read("Docs/LOCKSCREEN_WIDGET.md");
+    assert!(widget.contains("soos-lockstatus --watch --remote-view"));
+    assert!(widget.contains("one lock-screen poll interval"));
+    let companion = read("Docs/REMOTE_COMPANION.md");
+    assert!(companion.contains("`soos-gui` shows an amber \"Remote camera view\" notice"));
+    let decisions = read("AI/DECISIONS.md");
+    assert!(!decisions.contains("so the indicator never lags the view"));
+}

@@ -19,11 +19,13 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 use common::{my_uid, runtime_dir, Behavior, MockDaemon};
-use soos_lockstatus::poll::{clamp_interval_ms, watch, Backoff, Poller};
+use soos_lockstatus::poll::{
+    clamp_interval_ms, watch, watch_with_keys, Backoff, Poller, WatchKeys,
+};
 use soos_lockstatus::view::{LockView, ViewState};
 use soos_lockstatus::{
     DEFAULT_POLL_INTERVAL_MS, ERROR_BACKOFF_MS, MAX_JSON_LINE_BYTES, MAX_POLL_INTERVAL_MS,
-    MIN_POLL_INTERVAL_MS,
+    MAX_REMOTE_VIEW_JSON_LINE_BYTES, MIN_POLL_INTERVAL_MS,
 };
 use soos_protocol::LockWidgetState;
 
@@ -277,4 +279,82 @@ fn test_lka5_poller_keeps_the_last_view_while_the_lock_is_busy() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(fresh.poll().0, LockView::UNAVAILABLE);
     drop(held);
+}
+
+/// Runs a `--watch` loop over a scripted mock daemon (three polls per behaviour, so the 250 ms
+/// shared cache never hides a step) and returns the lines written before the pipe closed.
+fn scripted_watch(keys: WatchKeys, limit: usize, script: fn(u32) -> Behavior) -> Vec<String> {
+    let daemon = MockDaemon::start(script(0));
+    let dir = runtime_dir();
+    let mut poller = Poller::new(
+        daemon.path.clone(),
+        Some(dir.path().to_path_buf()),
+        my_uid(),
+        250,
+    );
+    let mut out = Lines {
+        lines: Vec::new(),
+        limit,
+        buf: Vec::new(),
+    };
+    let polls = Cell::new(0u32);
+    let start = Instant::now();
+    let result = watch_with_keys(
+        &mut poller,
+        &mut out,
+        &|| {
+            let n = polls.get();
+            daemon.set_behavior(script(n));
+            polls.set(n + 1);
+            start.elapsed() < Duration::from_secs(10)
+        },
+        keys,
+    );
+    assert!(result.is_err(), "the closed pipe ends the loop");
+    out.lines
+}
+
+/// RVI9 (GitHub #763, second slice): with the `remote_view` key, a change of the flag alone (same
+/// state, same sequence) writes a line, and every line carries the key.
+#[test]
+fn test_rvi_watch_with_remote_view_key_reports_flag_changes() {
+    let lines = scripted_watch(WatchKeys::WithRemoteView, 3, |n| match n {
+        0..=2 => Behavior::Answer(LockWidgetState::Idle, 5),
+        3..=5 => Behavior::AnswerRemoteView(LockWidgetState::Idle, 5),
+        6..=8 => Behavior::Answer(LockWidgetState::Idle, 5),
+        // A fourth change: its write hits the closed pipe.
+        _ => Behavior::Answer(LockWidgetState::Scanning, 6),
+    });
+    assert_eq!(
+        lines,
+        [
+            "{\"state\":\"idle\",\"available\":true,\"sequence\":5,\"remote_view\":false}\n",
+            "{\"state\":\"idle\",\"available\":true,\"sequence\":5,\"remote_view\":true}\n",
+            "{\"state\":\"idle\",\"available\":true,\"sequence\":5,\"remote_view\":false}\n",
+        ]
+    );
+    for line in &lines {
+        assert!(line.len() <= MAX_REMOTE_VIEW_JSON_LINE_BYTES);
+    }
+}
+
+/// RVI9: the default key set (the GNOME Shell extension's) is unchanged: a flag change alone
+/// writes nothing and no line names the key.
+#[test]
+fn test_rvi_plain_watch_ignores_remote_view_changes() {
+    assert_eq!(WatchKeys::default(), WatchKeys::Base);
+    let lines = scripted_watch(WatchKeys::Base, 2, |n| match n {
+        0..=2 => Behavior::Answer(LockWidgetState::Idle, 5),
+        3..=5 => Behavior::AnswerRemoteView(LockWidgetState::Idle, 5),
+        6..=8 => Behavior::AnswerRemoteView(LockWidgetState::Scanning, 6),
+        // A third change: its write hits the closed pipe.
+        _ => Behavior::Answer(LockWidgetState::Idle, 7),
+    });
+    assert_eq!(
+        lines,
+        [
+            "{\"state\":\"idle\",\"available\":true,\"sequence\":5}\n",
+            "{\"state\":\"scanning\",\"available\":true,\"sequence\":6}\n",
+        ]
+    );
 }

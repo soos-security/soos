@@ -8,7 +8,7 @@
 //! - **Bounded blocking IPC only**: one short `std::os::unix::net::UnixStream` exchange per poll
 //!   under one cumulative deadline; no async runtime, no D-Bus, no network.
 //! - **One exchange in flight per user**: every client of one user (hyprlock labels, `--watch`,
-//!   `soos-lock-widget`) coordinates through a lock file in `$XDG_RUNTIME_DIR` that also caches
+//!   `soos-lock-widget`, the remote view monitor of `soos-gui`) coordinates through a lock file in `$XDG_RUNTIME_DIR` that also caches
 //!   the last answer for [`shared::CACHE_FRESH_MS`], so these clients never hold more than one
 //!   daemon connection of the user and never reach the daemon quota.
 //! - **Three visible states**: a locked screen only ever shows Idle, Scanning or Not recognized
@@ -52,6 +52,10 @@ pub const ERROR_BACKOFF_MS: [u64; 3] = [1000, 2000, 4000];
 
 /// Upper bound of one `--watch` JSON line, newline included.
 pub const MAX_JSON_LINE_BYTES: usize = 96;
+
+/// Upper bound of one `--watch --remote-view` JSON line, newline included (the three-key line
+/// plus `,"remote_view":false`; GitHub #763).
+pub const MAX_REMOTE_VIEW_JSON_LINE_BYTES: usize = 128;
 
 /// Real UID of this process: the only UID an unprivileged client may ask about.
 #[must_use]

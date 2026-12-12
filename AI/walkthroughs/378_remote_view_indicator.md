@@ -34,7 +34,9 @@ use (swaylock-plugin widget, hyprlock labels).
 
 1. **Device-wide flag**: one camera, so every local user's lock screen shows any view; per-UID scoping would hide
    another user's view from the person at the screen. The flag carries no UID, path or passkey.
-2. **Stamp on admission, before the frame**: the indicator never lags the pixels; refused requests never stamp.
+2. **Stamp on admission, before the frame**: the flag is set before the first frame is captured, so an adapter shows
+   it within one of its poll intervals of the view start (wording corrected by walkthrough 382); refused requests never
+   stamp.
 3. **Hold 5 s**: five frame intervals at the slowest companion rate (1 fps), half the default 10 s camera idle timeout.
 4. **Same protocol version**: the three binaries ship together; a mismatch fails closed (unavailable renders Idle).
 5. **`--watch` JSON unchanged for now**: the GNOME Shell extension accepts exactly three keys, and its change set may not

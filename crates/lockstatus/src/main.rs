@@ -3,7 +3,8 @@
 //!
 //! `--once` is run by hyprlock `cmd[update:N]` labels, which render stdout verbatim: it always
 //! exits 0, never writes to stderr and finishes within `ONCE_EXIT_BUDGET_MS`; every daemon or transport
-//! failure prints the Idle rendering, and a usage error with `--once` prints nothing. `--watch` prints one JSON line per change until stdout closes.
+//! failure prints the Idle rendering, and a usage error with `--once` prints nothing. `--watch` prints one JSON line per change until stdout closes (`--remote-view` adds the remote
+//! camera view key).
 
 #![forbid(unsafe_code)]
 
@@ -18,7 +19,7 @@ use soos_lockstatus::args::Args;
 use soos_lockstatus::client::monotonic_now_ms;
 use soos_lockstatus::format::once_output;
 use soos_lockstatus::motion::{resolve_motion_prefs, MotionPrefs, REDUCE_MOTION_ENV};
-use soos_lockstatus::poll::{output_closed, watch, Poller};
+use soos_lockstatus::poll::{output_closed, watch_with_keys, Poller, WatchKeys};
 use soos_lockstatus::shared::{boottime_now_ms, shared_fetch};
 use soos_lockstatus::view::LockView;
 use soos_lockstatus::EXCHANGE_BUDGET_MS;
@@ -106,5 +107,15 @@ fn run_watch(args: &Args) {
     let mut out = stdout.lock();
     // Ends when the reader closes stdout: detected before every poll (a stable state writes
     // nothing) or by the first failed write. Both are a normal end.
-    let _closed = watch(&mut poller, &mut out, &|| !output_closed(stdout.as_fd()));
+    let keys = if args.remote_view {
+        WatchKeys::WithRemoteView
+    } else {
+        WatchKeys::Base
+    };
+    let _closed = watch_with_keys(
+        &mut poller,
+        &mut out,
+        &|| !output_closed(stdout.as_fd()),
+        keys,
+    );
 }

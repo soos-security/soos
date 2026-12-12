@@ -47,6 +47,7 @@ use crate::onboarding::{
 use crate::onboarding_view::{show_tour, TourEvent, TourView};
 use crate::privileged::{PkexecExecutor, PrivilegedAction, PrivilegedOutcome, TaskRunner};
 use crate::profiles_load::{save_needs_confirmation, ProfilesLoadGate};
+use crate::remote_view::{remote_view_notice, RemoteViewMonitor};
 use crate::reveal::{self, RevealDriver, RevealLayout, RevealPhase};
 use crate::state::{EnrollmentGuiState, LatestFrameData, ProfilesGuiState};
 use crate::store_mode::GuiStore;
@@ -158,6 +159,9 @@ pub struct SoosApp {
     /// When the enrolled profiles are listed: never at start-up, the first time the Profiles
     /// tab is opened (GitHub #553, GUI-08).
     profiles_load: ProfilesLoadGate,
+    /// Remote camera view indicator while the session is unlocked (GitHub #763): `None` when its
+    /// thread could not start (nothing is shown then, as on a transport error).
+    remote_view: Option<RemoteViewMonitor>,
 }
 
 /// One step 12 block: a range of shapes of one layer and the rectangle it occupies.
@@ -250,6 +254,15 @@ impl SoosApp {
             Arc::new(move || feature_ctx.request_repaint()),
         );
 
+        let remote_view_ctx = cc.egui_ctx.clone();
+        let remote_view =
+            RemoteViewMonitor::system(Arc::new(move || remote_view_ctx.request_repaint()))
+                .map_err(|e| {
+                    tracing::error!("Failed to spawn remote view monitor thread: {e}");
+                    e
+                })
+                .ok();
+
         let mut app = Self {
             current_tab: AppTab::LiveInspection,
             store,
@@ -299,6 +312,7 @@ impl SoosApp {
             reveal_blocks: Vec::new(),
             reveal_glint: None,
             profiles_load: ProfilesLoadGate::new(),
+            remote_view,
         };
         motion::install_prefs(&cc.egui_ctx, MotionPrefs::REDUCED);
         app.refresh_features();
@@ -1080,6 +1094,16 @@ impl SoosApp {
     /// the body.
     fn render_notices(&self, ui: &mut egui::Ui) {
         let mut shown = false;
+        // A soos-remote live camera view is served (GitHub #763): always shown first, never
+        // faded, while the daemon's flag is set.
+        let remote_view_active = self
+            .remote_view
+            .as_ref()
+            .is_some_and(RemoteViewMonitor::is_active);
+        if let Some(notice) = remote_view_notice(remote_view_active) {
+            widgets::banner(ui, BannerKind::Warning, notice);
+            shown = true;
+        }
         if let Some(banner) = &self.store_banner {
             // Developer mode is never silent (GitHub #156).
             widgets::banner(ui, BannerKind::Warning, banner);

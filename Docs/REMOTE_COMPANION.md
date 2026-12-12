@@ -1157,9 +1157,11 @@ capture (security review 2026-11-10, GitHub #591, accepted residual). With the d
 reliable sign is on the screen (GitHub #763, always on): while a view is served the daemon raises
 a device-wide remote view flag that the lock-screen adapters show, the swaylock-plugin widget as
 an amber "Remote camera view" line and the hyprlock label as `◉  Remote camera view`
-(`Docs/LOCKSCREEN_WIDGET.md` §2.1); it clears at most 5 s after the last frame. Not covered yet:
-the GNOME Shell lock-screen extension and an indicator while the session is unlocked (`soos-gui`
-or a desktop notification), both follow-ups of #763. A view sends
+(`Docs/LOCKSCREEN_WIDGET.md` §2.1); it appears within one lock-screen poll interval of the view
+start and clears at most 5 s after the last frame. While the session is unlocked, `soos-gui` shows an amber "Remote camera view" notice
+at the top of its window while it runs, and a status bar can poll `soos-lockstatus --once` (same
+section). Not covered yet: the GNOME Shell lock-screen extension (follow-up of #763); no desktop
+notification is sent. A view sends
 **no push notification**, even with push configured (section 2d): the notification sent at
 view start was removed at the owner's request (2026-10-07); push stays for the failed-password
 alerts only. The journal records `camera view started`, `camera view ended` and `camera view refused` (fixed

@@ -30,6 +30,7 @@ pub mod overlay;
 pub mod privileged;
 pub mod process_guard;
 pub mod profiles_load;
+pub mod remote_view;
 pub mod reveal;
 pub mod state;
 pub mod store_mode;
