@@ -67,7 +67,7 @@ use soos_remote::config::{
 };
 use soos_remote::journal::OwnerLogin;
 use soos_remote::push::{
-    PushSettings, PushStore, PushTransport, TransportError, UnixPushTransport,
+    utc_minute_label, PushSettings, PushStore, PushTransport, TransportError, UnixPushTransport,
 };
 use soos_remote::server::{serve, ServerState};
 use soos_remote::{
@@ -589,15 +589,20 @@ fn snapshot(path: &Path) -> (Vec<u8>, u64, std::time::SystemTime) {
     )
 }
 
-/// The detailed alert payload the phone must receive.
+/// The detailed alert payload the phone must receive: the visible body ends with the UTC
+/// minute of the newest attempt, which is also the notification timestamp (GitHub #568, PFR6).
 fn detailed_json(body: &str, w: u64, m: u64, source: &str, account: &str, last_ms: u64) -> Value {
     json!({
         "web_push": 8030,
+        "mutable": true,
         "notification": {
             "title": "Failed password on your PC",
-            "body": body,
+            "body": format!("{body} \u{b7} {}", utc_minute_label(last_ms)),
             "navigate": "https://pc.tail1234.ts.net/",
             "lang": "en",
+            "tag": "soos-alerts",
+            "timestamp": last_ms,
+            "data": { "t": last_ms },
         },
         "soos": {
             "v": 1,
@@ -614,11 +619,13 @@ fn detailed_json(body: &str, w: u64, m: u64, source: &str, account: &str, last_m
 fn test_json() -> Value {
     json!({
         "web_push": 8030,
+        "mutable": true,
         "notification": {
             "title": "soos test notification",
             "body": "Notifications from your PC work",
             "navigate": "https://pc.tail1234.ts.net/",
             "lang": "en",
+            "tag": "soos-test",
         },
         "soos": {
             "v": 1,
@@ -1186,11 +1193,15 @@ async fn test_rwp_live_attempt_sends_one_coalesced_notification() {
         payload,
         json!({
             "web_push": 8030,
+            "mutable": true,
             "notification": {
                 "title": "Security alert on your PC",
-                "body": "Open soos for details",
+                "body": format!("Open soos for details \u{b7} {}", utc_minute_label(base / 1000)),
                 "navigate": "https://pc.tail1234.ts.net/",
                 "lang": "en",
+                "tag": "soos-alerts",
+                "timestamp": base / 1000,
+                "data": { "t": base / 1000 },
             },
             "soos": {
                 "v": 1,

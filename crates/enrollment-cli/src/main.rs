@@ -19,13 +19,15 @@ use soos_enrollment_cli::service::{format_account_warnings, MOCK_EMBEDDING_MODEL
 use soos_enrollment_cli::{
     build_evidence_for_migration, build_full_service_with_notes, build_key_paths,
     build_rekey_paths, build_store_only, build_templates_for_migration, check_privileges,
+    format_attention_calibration_json, format_attention_window_toml,
     format_distance_calibration_json, format_enrolled_json, format_enrolled_table_row,
     format_key_seal_json, format_migration_json, format_rekey_json, format_suggested_ratio,
     lock_process_memory_best_effort, run_keys_seal, run_keys_unseal, run_migration_with_reasons,
-    run_rekey, DistanceCalibration, EnrollmentService, KeySealSummary, MigrationSummary,
-    RekeySummary, DELETE_SUCCESS_MESSAGE, EMBEDDING_MODEL_VERSION, KEYS_DAEMON_RUNNING_HINT,
-    KEYS_EXIT_KEY_IN_USE, MEMORY_LOCK_REFUSED_WARNING, MODEL_ID_EMBEDDING, REKEY_BACKUP_REMINDER,
-    REKEY_DAEMON_RUNNING_HINT, REKEY_EXIT_KEY_IN_USE, SEAL_TPM_CLEAR_WARNING,
+    run_rekey, AttentionWindowCalibration, DistanceCalibration, EnrollmentService, KeySealSummary,
+    MigrationSummary, RekeySummary, DELETE_SUCCESS_MESSAGE, EMBEDDING_MODEL_VERSION,
+    KEYS_DAEMON_RUNNING_HINT, KEYS_EXIT_KEY_IN_USE, MEMORY_LOCK_REFUSED_WARNING,
+    MODEL_ID_EMBEDDING, REKEY_BACKUP_REMINDER, REKEY_DAEMON_RUNNING_HINT, REKEY_EXIT_KEY_IN_USE,
+    SEAL_TPM_CLEAR_WARNING,
 };
 use soos_protocol::Verdict;
 
@@ -139,6 +141,25 @@ fn print_distance_calibration(calibration: &DistanceCalibration) {
     println!(
         "Nothing was written. Edit /etc/soos/daemon.toml as root, then restart soos-daemon \
          (a larger value requires you to sit closer)."
+    );
+}
+
+/// Prints the human-readable `presence calibrate-attention` report (GitHub #686): the frame
+/// counts and the suggested window only, never a per-frame pose. The owner reads the window on
+/// purpose (their own calibration); the daemon never logs a pose.
+fn print_attention_calibration(calibration: &AttentionWindowCalibration) {
+    println!(
+        "[OK] {} of {} frames gave a head pose while you looked at the screen.",
+        calibration.usable_frames(),
+        calibration.evaluated_frames
+    );
+    println!("Suggested setting for /etc/soos/daemon.toml (enables the attention gate):");
+    for line in format_attention_window_toml(calibration) {
+        println!("  {line}");
+    }
+    println!(
+        "Nothing was written. Edit /etc/soos/daemon.toml as root (merge these keys into an \
+         existing [presence] table), then restart soos-daemon."
     );
 }
 
@@ -344,6 +365,18 @@ fn run() -> Result<(), EnrollmentCliError> {
                 }
                 return Ok(());
             }
+            if let PresenceSubcommand::CalibrateAttention(args) = &cmd.command {
+                // GitHub #686: camera and detector only; no template is read or written.
+                let service = build_camera_service(&cli)?;
+                let calibration = service.calibrate_attention(args)?;
+                match args.format {
+                    OutputFormat::Table => print_attention_calibration(&calibration),
+                    OutputFormat::Json => {
+                        println!("{}", format_attention_calibration_json(&calibration));
+                    }
+                }
+                return Ok(());
+            }
             let service = build_store_only(&cli)?;
             match &cmd.command {
                 PresenceSubcommand::On(target) => {
@@ -367,7 +400,8 @@ fn run() -> Result<(), EnrollmentCliError> {
                     );
                 }
                 // Handled above, before the store is opened.
-                PresenceSubcommand::CalibrateDistance(_) => {}
+                PresenceSubcommand::CalibrateDistance(_)
+                | PresenceSubcommand::CalibrateAttention(_) => {}
             }
         }
 

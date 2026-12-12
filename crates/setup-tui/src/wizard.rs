@@ -1,0 +1,696 @@
+//! State machine of the interactive full-screen wizard (second slice of GitHub #707). It is
+//! driven only by [`Key`]s and by the result of each `scripts/setup.sh` run, so it is tested
+//! without a terminal; the binary turns [`Action::Run`] into one run of the script.
+
+use crate::answers::{Answers, Mode};
+use crate::command::{
+    run_args, valid_rp_id, valid_tailscale_login, SetupOutcome, MAX_HOST_LEN, MAX_LOGIN_LEN,
+};
+use crate::decisions::{questions, Decision};
+use crate::flow::{Choice, Flow, FlowState};
+use crate::progress::{failure_step, RunReport, StepStatus};
+use crate::steps::Step;
+use crate::WizardError;
+
+/// Exit code when the wizard ends before any run (nothing changed), as `setup.sh` when its plan
+/// is declined.
+pub const EXIT_NOTHING_CHANGED: u8 = 1;
+
+/// Failed runs of the whole session after which no new run is started (retry is no longer
+/// offered and a skip that would need a run ends the wizard). `Flow`'s `MAX_ATTEMPTS` bounds
+/// one step; this bounds steps that fail in turn.
+pub const MAX_FAILED_RUNS: u8 = 6;
+
+/// A key press, independent of the terminal library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    /// Previous option.
+    Up,
+    /// Next option.
+    Down,
+    /// Confirm.
+    Enter,
+    /// Previous screen (Esc).
+    Back,
+    /// Delete the last typed character.
+    Backspace,
+    /// A typed character.
+    Char(char),
+    /// Ctrl-C: leave before any run, abort on a failed step.
+    Quit,
+}
+
+/// What the binary has to do after a key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// Nothing; draw again.
+    None,
+    /// Run the setup script with these arguments, then call [`Wizard::run_finished`].
+    Run(Vec<String>),
+    /// Leave the wizard with this exit code.
+    Quit(u8),
+}
+
+/// The screen shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    /// Mode choice.
+    Welcome,
+    /// One decision.
+    Question(Decision),
+    /// The exact command, before it runs.
+    Review,
+    /// The script runs (the full screen is left meanwhile).
+    Running,
+    /// A step failed: retry, skip or abort.
+    Result,
+    /// The end: finished, aborted or ended early.
+    Done,
+}
+
+/// True for the decisions answered with a text.
+pub fn is_text(d: Decision) -> bool {
+    matches!(d, Decision::TailscaleLogin | Decision::RpId)
+}
+
+fn is_companion_option(d: Decision) -> bool {
+    !matches!(
+        d,
+        Decision::Companion | Decision::Enroll | Decision::Presence | Decision::LockWidget
+    )
+}
+
+/// True when the decision is asked given the answers so far: the companion options only when
+/// the companion is not turned off, push only when password alerts are not off, offline alerts
+/// only when push is asked and not off, the camera view over Funnel only when the camera view
+/// and Funnel are not off.
+pub fn applies(d: Decision, a: &Answers) -> bool {
+    if is_companion_option(d) && a.companion == Some(false) {
+        return false;
+    }
+    match d {
+        Decision::Push => a.password_alerts != Some(false),
+        Decision::OfflineAlerts => applies(Decision::Push, a) && a.push != Some(false),
+        Decision::CameraViewFunnel => a.camera_view != Some(false) && a.funnel != Some(false),
+        _ => true,
+    }
+}
+
+fn bool_slot(a: &mut Answers, d: Decision) -> Option<&mut Option<bool>> {
+    Some(match d {
+        Decision::Companion => &mut a.companion,
+        Decision::Funnel => &mut a.funnel,
+        Decision::RemoteUnlock => &mut a.remote_unlock,
+        Decision::Enroll => &mut a.enroll,
+        Decision::Presence => &mut a.presence,
+        Decision::LockWidget => &mut a.lock_widget,
+        Decision::PasswordAlerts => &mut a.password_alerts,
+        Decision::Push => &mut a.push,
+        Decision::OfflineAlerts => &mut a.offline_alerts,
+        Decision::CameraView => &mut a.camera_view,
+        Decision::CameraViewFunnel => &mut a.camera_view_funnel,
+        Decision::Ring => &mut a.ring,
+        Decision::TailscaleLogin | Decision::RpId => return None,
+    })
+}
+
+fn text_slot(a: &mut Answers, d: Decision) -> Option<&mut Option<String>> {
+    match d {
+        Decision::TailscaleLogin => Some(&mut a.tailscale_login),
+        Decision::RpId => Some(&mut a.rp_id),
+        _ => None,
+    }
+}
+
+fn clear(a: &mut Answers, d: Decision) {
+    if let Some(slot) = bool_slot(a, d) {
+        *slot = None;
+    }
+    if let Some(slot) = text_slot(a, d) {
+        *slot = None;
+    }
+}
+
+/// The current boolean answer of a decision (`None` = keep the current setting).
+pub fn bool_answer(a: &Answers, d: Decision) -> Option<bool> {
+    let mut copy = a.clone();
+    bool_slot(&mut copy, d).and_then(|slot| *slot)
+}
+
+fn catalogue_index(d: Decision) -> usize {
+    Decision::ALL.iter().position(|x| *x == d).unwrap_or(0)
+}
+
+fn step_index(s: Step) -> usize {
+    Step::ALL.iter().position(|x| *x == s).unwrap_or(0)
+}
+
+/// Options of a yes/no question: keep the current setting, on, off.
+const BOOL_OPTIONS: [Option<bool>; 3] = [None, Some(true), Some(false)];
+
+/// The interactive wizard.
+#[derive(Debug, Clone)]
+pub struct Wizard {
+    script: String,
+    screen: Screen,
+    mode: Mode,
+    answers: Answers,
+    cursor: usize,
+    input: String,
+    error: Option<String>,
+    flow: Flow,
+    report: RunReport,
+    outcome: Option<SetupOutcome>,
+    last_code: Option<i32>,
+    ran: bool,
+    skip_packages: bool,
+    skipped: Vec<Step>,
+    last_args: Vec<String>,
+    failed_runs: u8,
+}
+
+impl Wizard {
+    /// A wizard on the welcome screen; `script` is the path shown in the command line.
+    pub fn new(script: &str) -> Self {
+        Self {
+            script: script.to_string(),
+            screen: Screen::Welcome,
+            mode: Mode::Normal,
+            answers: Answers::default(),
+            cursor: 0,
+            input: String::new(),
+            error: None,
+            flow: Flow::new(&Step::ALL),
+            report: RunReport::new(),
+            outcome: None,
+            last_code: None,
+            ran: false,
+            skip_packages: false,
+            skipped: Vec::new(),
+            last_args: Vec::new(),
+            failed_runs: 0,
+        }
+    }
+
+    /// The screen shown.
+    pub fn screen(&self) -> Screen {
+        self.screen
+    }
+
+    /// The question set.
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// The answers so far.
+    pub fn answers(&self) -> &Answers {
+        &self.answers
+    }
+
+    /// The highlighted option (mode, yes/no option or choice).
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    /// The text typed for a text question.
+    pub fn input(&self) -> &str {
+        &self.input
+    }
+
+    /// The fixed English error of the last confirmation, if any.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// The step flow.
+    pub fn flow(&self) -> &Flow {
+        &self.flow
+    }
+
+    /// The merged report of every run.
+    pub fn report(&self) -> &RunReport {
+        &self.report
+    }
+
+    /// The steps the user skipped, in order.
+    pub fn skipped(&self) -> &[Step] {
+        &self.skipped
+    }
+
+    /// The outcome of the last run.
+    pub fn outcome(&self) -> Option<SetupOutcome> {
+        self.outcome
+    }
+
+    /// The choices offered for the failed step: those of the flow, without retry once
+    /// [`MAX_FAILED_RUNS`] runs failed.
+    pub fn choices(&self) -> Vec<Choice> {
+        let capped = !self.may_run();
+        self.flow
+            .choices()
+            .into_iter()
+            .filter(|c| !(capped && *c == Choice::Retry))
+            .collect()
+    }
+
+    /// Failed runs so far.
+    pub fn failed_runs(&self) -> u8 {
+        self.failed_runs
+    }
+
+    fn may_run(&self) -> bool {
+        self.failed_runs < MAX_FAILED_RUNS
+    }
+
+    /// Steps done or skipped (by `setup.sh` or by the user).
+    pub fn completed_steps(&self) -> usize {
+        Step::ALL
+            .into_iter()
+            .filter(|s| {
+                self.skipped.contains(s)
+                    || matches!(
+                        self.report.status(*s),
+                        StepStatus::Done | StepStatus::Skipped
+                    )
+            })
+            .count()
+    }
+
+    /// The questions asked with the answers so far.
+    pub fn asked(&self) -> Vec<Decision> {
+        questions(self.mode)
+            .into_iter()
+            .filter(|d| applies(*d, &self.answers))
+            .collect()
+    }
+
+    /// Position (from 1) and count of the current question.
+    pub fn question_position(&self) -> Option<(usize, usize)> {
+        let Screen::Question(d) = self.screen else {
+            return None;
+        };
+        let asked = self.asked();
+        let pos = asked.iter().position(|x| *x == d)?;
+        Some((pos.saturating_add(1), asked.len()))
+    }
+
+    /// The options of the current yes/no question (empty for a text question).
+    pub fn option_values(&self) -> Vec<Option<bool>> {
+        match self.screen {
+            Screen::Question(d) if !is_text(d) => BOOL_OPTIONS.to_vec(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The exact command shown on the review screen.
+    pub fn command_line(&self) -> String {
+        match run_args(&self.answers, self.skip_packages) {
+            Ok(args) => format!("{} {}", self.script, args.join(" ")),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    /// Handles one key.
+    pub fn handle(&mut self, key: Key) -> Action {
+        match self.screen {
+            Screen::Welcome => self.on_welcome(key),
+            Screen::Question(d) => self.on_question(d, key),
+            Screen::Review => self.on_review(key),
+            Screen::Running => Action::None,
+            Screen::Result => self.on_result(key),
+            Screen::Done => match key {
+                Key::Enter | Key::Back | Key::Quit | Key::Char('q') => {
+                    Action::Quit(self.exit_code())
+                }
+                _ => Action::None,
+            },
+        }
+    }
+
+    fn on_welcome(&mut self, key: Key) -> Action {
+        match key {
+            Key::Up => self.cursor = 0,
+            Key::Down => self.cursor = 1,
+            Key::Enter => {
+                self.mode = if self.cursor == 1 {
+                    Mode::Advanced
+                } else {
+                    Mode::Normal
+                };
+                self.next_question(None);
+            }
+            Key::Back | Key::Quit | Key::Char('q') => return Action::Quit(EXIT_NOTHING_CHANGED),
+            _ => {}
+        }
+        Action::None
+    }
+
+    fn on_question(&mut self, d: Decision, key: Key) -> Action {
+        match key {
+            Key::Quit => return Action::Quit(EXIT_NOTHING_CHANGED),
+            Key::Back => self.previous_question(d),
+            _ if is_text(d) => self.on_text(d, key),
+            Key::Char('q') => return Action::Quit(EXIT_NOTHING_CHANGED),
+            Key::Up => self.cursor = self.cursor.saturating_sub(1),
+            Key::Down => {
+                self.cursor = self
+                    .cursor
+                    .saturating_add(1)
+                    .min(BOOL_OPTIONS.len().saturating_sub(1));
+            }
+            Key::Enter => {
+                let value = BOOL_OPTIONS.get(self.cursor).copied().flatten();
+                if let Some(slot) = bool_slot(&mut self.answers, d) {
+                    *slot = value;
+                }
+                self.next_question(Some(d));
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
+    fn on_text(&mut self, d: Decision, key: Key) {
+        let max = if d == Decision::RpId {
+            MAX_HOST_LEN
+        } else {
+            MAX_LOGIN_LEN
+        };
+        match key {
+            Key::Char(c) if c.is_ascii_graphic() && self.input.len() < max => {
+                self.input.push(c);
+                self.error = None;
+            }
+            Key::Backspace => {
+                self.input.pop();
+                self.error = None;
+            }
+            Key::Enter => {
+                let value = if self.input.is_empty() {
+                    None
+                } else {
+                    let ok = if d == Decision::RpId {
+                        valid_rp_id(&self.input)
+                    } else {
+                        valid_tailscale_login(&self.input)
+                    };
+                    if !ok {
+                        self.error = Some(WizardError::InvalidValue { field: d.key() }.to_string());
+                        return;
+                    }
+                    Some(self.input.clone())
+                };
+                if let Some(slot) = text_slot(&mut self.answers, d) {
+                    *slot = value;
+                }
+                self.next_question(Some(d));
+            }
+            _ => {}
+        }
+    }
+
+    fn on_review(&mut self, key: Key) -> Action {
+        match key {
+            Key::Enter => match run_args(&self.answers, self.skip_packages) {
+                Ok(args) => {
+                    self.error = None;
+                    self.last_args = args.clone();
+                    self.screen = Screen::Running;
+                    return Action::Run(args);
+                }
+                Err(e) => self.error = Some(e.to_string()),
+            },
+            Key::Back => match self.asked().last().copied() {
+                Some(d) => self.enter_question(d),
+                None => self.go_welcome(),
+            },
+            Key::Quit | Key::Char('q') => return Action::Quit(EXIT_NOTHING_CHANGED),
+            _ => {}
+        }
+        Action::None
+    }
+
+    fn on_result(&mut self, key: Key) -> Action {
+        let choices = self.choices();
+        let choice = match key {
+            Key::Up => {
+                self.cursor = self.cursor.saturating_sub(1);
+                return Action::None;
+            }
+            Key::Down => {
+                self.cursor = self
+                    .cursor
+                    .saturating_add(1)
+                    .min(choices.len().saturating_sub(1));
+                return Action::None;
+            }
+            Key::Enter => match choices.get(self.cursor) {
+                Some(c) => *c,
+                None => return Action::None,
+            },
+            Key::Char('r') => Choice::Retry,
+            Key::Char('s') => Choice::Skip,
+            Key::Char('a') | Key::Char('q') | Key::Quit => Choice::Abort,
+            _ => return Action::None,
+        };
+        self.apply_choice(choice)
+    }
+
+    fn apply_choice(&mut self, choice: Choice) -> Action {
+        let FlowState::AwaitingChoice { step, .. } = self.flow.state() else {
+            return Action::None;
+        };
+        if !self.choices().contains(&choice) || self.flow.choose(choice).is_err() {
+            return Action::None;
+        }
+        self.cursor = 0;
+        match choice {
+            Choice::Retry => {
+                self.screen = Screen::Running;
+                Action::Run(self.last_args.clone())
+            }
+            Choice::Abort => {
+                self.screen = Screen::Done;
+                Action::None
+            }
+            Choice::Skip => self.skip(step),
+        }
+    }
+
+    fn skip(&mut self, step: Step) -> Action {
+        self.skipped.push(step);
+        let others_finished = matches!(
+            self.outcome,
+            Some(SetupOutcome::EnrollmentFailed | SetupOutcome::CompanionFailed)
+        );
+        if others_finished || step == Step::PamStatus {
+            self.finish_flow();
+            self.screen = Screen::Done;
+            return Action::None;
+        }
+        match step {
+            Step::Packages => self.skip_packages = true,
+            Step::Presence => self.answers.presence = None,
+            Step::LockScreen => self.answers.lock_widget = None,
+            Step::Enrollment => self.answers.enroll = Some(false),
+            Step::Companion => {
+                for d in Decision::ALL
+                    .into_iter()
+                    .filter(|d| is_companion_option(*d))
+                {
+                    clear(&mut self.answers, d);
+                }
+                self.answers.companion = Some(false);
+            }
+            _ => {}
+        }
+        match run_args(&self.answers, self.skip_packages) {
+            Ok(args) if args != self.last_args && self.may_run() => {
+                self.last_args = args.clone();
+                self.screen = Screen::Running;
+                Action::Run(args)
+            }
+            _ => {
+                self.screen = Screen::Done;
+                Action::None
+            }
+        }
+    }
+
+    /// Records the result of one run of the setup script: its exit code (`None` = killed by a
+    /// signal) and the markers it printed.
+    pub fn run_finished(&mut self, code: Option<i32>, run: &RunReport) {
+        self.ran = true;
+        self.last_code = code;
+        let outcome = SetupOutcome::from_exit(code);
+        self.outcome = Some(outcome);
+        self.report.merge(run);
+        self.cursor = 0;
+        self.error = None;
+        if outcome != SetupOutcome::Done {
+            self.failed_runs = self.failed_runs.saturating_add(1);
+        }
+        if outcome == SetupOutcome::Done {
+            self.finish_flow();
+            self.screen = Screen::Done;
+            return;
+        }
+        let start = match self.flow.state() {
+            FlowState::Running(s) | FlowState::Aborted(s) => step_index(s),
+            FlowState::AwaitingChoice { step, .. } => step_index(step),
+            FlowState::Finished => 0,
+        };
+        let not_done = |s: &Step| !matches!(run.status(*s), StepStatus::Done | StepStatus::Skipped);
+        let failed = failure_step(outcome, run)
+            .or_else(|| Step::ALL.into_iter().skip(start).find(not_done))
+            .or_else(|| Step::ALL.into_iter().find(not_done))
+            .unwrap_or(Step::PamStatus);
+        self.fail_at(failed);
+        self.screen = Screen::Result;
+    }
+
+    fn fail_at(&mut self, target: Step) {
+        let t = step_index(target);
+        let restart = match self.flow.state() {
+            FlowState::Running(s) => step_index(s) > t,
+            _ => true,
+        };
+        if restart {
+            self.flow = Flow::new(Step::ALL.get(t..).unwrap_or(&[]));
+        }
+        for _ in 0..Step::ALL.len() {
+            match self.flow.state() {
+                FlowState::Running(s) if step_index(s) < t => {
+                    let _ = self.flow.step_succeeded();
+                }
+                _ => break,
+            }
+        }
+        let _ = self.flow.step_failed();
+    }
+
+    fn finish_flow(&mut self) {
+        for _ in 0..=Step::ALL.len() {
+            if !matches!(self.flow.state(), FlowState::Running(_)) {
+                break;
+            }
+            let _ = self.flow.step_succeeded();
+        }
+    }
+
+    fn go_welcome(&mut self) {
+        self.screen = Screen::Welcome;
+        self.cursor = usize::from(self.mode == Mode::Advanced);
+        self.error = None;
+    }
+
+    fn enter_question(&mut self, d: Decision) {
+        self.screen = Screen::Question(d);
+        self.error = None;
+        self.cursor = 0;
+        self.input.clear();
+        if let Some(slot) = text_slot(&mut self.answers, d) {
+            self.input = slot.clone().unwrap_or_default();
+        } else {
+            let value = bool_answer(&self.answers, d);
+            self.cursor = BOOL_OPTIONS.iter().position(|o| *o == value).unwrap_or(0);
+        }
+    }
+
+    fn next_question(&mut self, after: Option<Decision>) {
+        let from = after.map_or(0, |d| catalogue_index(d).saturating_add(1));
+        match self
+            .asked()
+            .into_iter()
+            .find(|d| catalogue_index(*d) >= from)
+        {
+            Some(d) => self.enter_question(d),
+            None => {
+                for d in Decision::ALL {
+                    if !applies(d, &self.answers) || !questions(self.mode).contains(&d) {
+                        clear(&mut self.answers, d);
+                    }
+                }
+                self.screen = Screen::Review;
+                self.cursor = 0;
+                self.error = None;
+            }
+        }
+    }
+
+    fn previous_question(&mut self, d: Decision) {
+        let current = catalogue_index(d);
+        match self
+            .asked()
+            .into_iter()
+            .rev()
+            .find(|x| catalogue_index(*x) < current)
+        {
+            Some(prev) => self.enter_question(prev),
+            None => self.go_welcome(),
+        }
+    }
+
+    /// Exit code of the wizard: 0 when every step finished or was skipped, otherwise the last
+    /// exit code of `setup.sh` (1 when there was none, or it was 0).
+    pub fn exit_code(&self) -> u8 {
+        if self.ran && self.flow.state() == FlowState::Finished {
+            return 0;
+        }
+        match self.last_code {
+            Some(c) if c != 0 => u8::try_from(c).unwrap_or(EXIT_NOTHING_CHANGED),
+            _ => EXIT_NOTHING_CHANGED,
+        }
+    }
+
+    /// Fixed English lines printed after the full screen is left.
+    pub fn final_summary(&self) -> Vec<String> {
+        if !self.ran {
+            return vec!["soos-setup: setup was not run; nothing was changed.".to_string()];
+        }
+        let titles = |steps: &[Step]| {
+            steps
+                .iter()
+                .map(|s| s.title())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut out = Vec::new();
+        let rest_from = match self.flow.state() {
+            FlowState::Finished => {
+                out.push("soos-setup: Setup finished.".to_string());
+                None
+            }
+            FlowState::Aborted(s) => {
+                out.push(format!(
+                    "soos-setup: Setup aborted on the step {}.",
+                    s.title()
+                ));
+                Some(step_index(s))
+            }
+            FlowState::Running(s) | FlowState::AwaitingChoice { step: s, .. } => {
+                out.push("soos-setup: Setup ended before every step ran.".to_string());
+                Some(step_index(s))
+            }
+        };
+        if let Some(outcome) = self.outcome {
+            out.push(format!("Last run: {}", outcome.summary()));
+        }
+        if !self.skipped.is_empty() {
+            out.push(format!("Skipped: {}.", titles(&self.skipped)));
+        }
+        if let Some(i) = rest_from {
+            let rest: Vec<Step> = Step::ALL
+                .into_iter()
+                .skip(i)
+                .filter(|s| !self.skipped.contains(s))
+                .collect();
+            if !rest.is_empty() {
+                out.push(format!("Did not run or did not finish: {}.", titles(&rest)));
+            }
+            out.push("Run soos-setup again to resume: finished steps are kept.".to_string());
+        }
+        out.push("Password login keeps working: setup never edits the PAM stack.".to_string());
+        out
+    }
+}
