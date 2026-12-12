@@ -1,172 +1,97 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `feat/push-sequence-receipt`
-- **Base (merge-base)**: `6eadd038` (rebased onto #809; `git range-diff` shows all six branch commits patch-identical to the reviewed ones)
-- **Reviewed-Diff-Fingerprint**: `34b958440738791fc535c00318ddef26701ffd7a9e53ec7507aac3d4846bce09`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-  `AI/architect_spec_push_sequence_receipt.md`, `AI/walkthroughs/403_push_sequence_receipt.md`,
-  `Cargo.lock`, `Docs/REMOTE_COMPANION.md`, `crates/push-core/Cargo.toml`,
-  `crates/push-core/src/lib.rs`, `crates/push-core/src/push.rs`, `crates/remote/assets/app.js`,
-  `crates/remote/assets/sw.js`, `crates/remote/src/lib.rs`, `crates/remote/src/push.rs`,
-  `crates/remote/src/routes.rs`, `crates/remote/src/server.rs`, `crates/remote/tests/it/main.rs`,
-  `crates/remote/tests/it/push_receipt_tests.rs`, `crates/remote/tests/it/push_server_tests.rs`,
-  `tests/invariants/src/crate_split_contract.rs`, `tests/invariants/src/intruder_alarm_contract.rs`,
-  `tests/invariants/src/remote_android_contract.rs`,
-  `tests/invariants/src/remote_companion_contract.rs`,
-  `tests/invariants/src/remote_push_contract.rs`,
-  `tests/invariants/src/remote_push_freshness_contract.rs`,
-  `tests/invariants/src/remote_security_hardening_contract.rs`,
-  `tests/invariants/src/remote_tour_contract.rs`
+- **Target Branch**: `fix/eye-state-timeline-flake`
+- **Base (merge-base)**: `bf440886` (rebased; the changed lines are identical to the diff first reviewed on `6eadd038`)
+- **Reviewed-Diff-Fingerprint**: `aa73325657f83a9fbb3dbb1f72a963cdd276bce862eb3cc719307242bf47899c`
+- **Audited Files**: `AI/MOCK_STRATEGY.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/architect_spec_eye_state_timeline_clock.md`, `AI/walkthroughs/406_eye_state_timeline_clock.md`,
+  `Docs/INFERENCE_ORT_CRATE.md`, `crates/inference-ort/src/mock.rs`,
+  `crates/inference-ort/tests/eye_state_tests.rs`
 
 ## 1. Executive Summary
 
-This is a re-review after the fixes for the previous CHANGES_REQUESTED report and a rebase onto
-`origin/main` `e1e28447`.
+The change removes real sleeps from `test_dbi18_timeline_mock` by giving `MockEyeStateEstimator` a
+private time source (`TimelineClock::Wall` / `TimelineClock::Manual`), a `new_manual_timeline`
+constructor and a saturating `advance`. The default `new_timeline` behaviour is equivalent to the
+previous one, no existing assertion was removed or changed, the mock is test-only by use, and the
+new code adds no `unwrap`/`expect` and no unchecked arithmetic. One MINOR finding: one assertion of
+the new wall-clock test cannot fail. `cargo test -p soos-inference-ort --all-features` passes
+(through the shared build lock).
 
-- **Rebase.** `git range-diff` shows the four original commits unchanged (`=`).
-- **New commits.**
-  - "test(remote): exempt the sw.js delivery block from two bans only"
-  - "fix(remote): per-device receipt budget and track eviction of removed devices"
-- **Findings.** Every earlier finding (M1, m1, m2, m3 and the suggestion) is resolved. No new
-  finding of MAJOR or higher.
+## 2. Test Changes (mechanical listing)
 
-What I verified in the earlier review still holds:
-
-- The receipt route only marks one message delivered.
-- The receipt tag is an HMAC, compared in constant time.
-- A tag is accepted only for a sequence the store issued.
-- The route is never Funnel-public.
-- The receipt handler does not log.
-- `next_stamp` runs in one locked atomic write and fails closed.
-- The worst stamped payload is 964 bytes, with a 253-byte `rp_id`, within 1024 bytes. Every body
-  still encrypts to the single fixed length.
-
-## 2. Test Changes
-
-Mechanical listing of the frozen patch against `origin/main`.
-
-**Unchanged from the previous review, and justified:**
-
-- The three `push_server_tests` payload equalities now go through `unstamped_payload_of`.
-  - The helper adds assertions on `s` and `r`.
-  - The expected JSON is unchanged.
-- IA1c: ten → eleven body routes.
-- SPL20: the closed lists are extended with the new items only.
-- RSH-S8c and RAN-S2: the `fetch(` counts are taken outside the block, which keeps exactly one
-  `fetch(`. PSQ8 pins exactly one `fetch(RECEIPT_PATH` inside the block.
-
-**Narrowed since the last review (M1):**
-
-- RAN-S1, RAN-S2, RMC-S38, PTR-S4 and PFR5 now check each ban through
-  `sw_checked_for(sw, forbidden)`.
-- `sw_checked_for` removes the delivery block only when the ban token is in
-  `SW_DELIVERY_EXEMPT = ["indexedDB", "fetch("]`. For every other ban it returns the whole worker.
-- `sw_without_delivery_block` has no other use in a ban list. A grep finds it only in the two
-  `fetch(` counts.
-- PSQ8 asserts the exempt list exactly.
-- The exemption now matches the owner decision: one IndexedDB integer and one receipt request.
-  **Justified and minimal.**
-
-**Rewritten new test:**
-
-- `test_psq6_receipt_route_is_rate_limited` was introduced by this branch and is not on `main`.
-- Its rewrite follows the m3 design change: bad tags no longer spend a device's budget.
-- It now asserts more:
-  - a valid receipt passes after twelve bad tags;
-  - each device has its own budget, separate from the other device;
-  - the attempt bound of 120 holds;
-  - the next window accepts again;
-  - an oversize `Content-Length` gets `413` before the body is read.
-- **Not a weakening.**
-
-**Added test:** `test_psq6_tracks_of_removed_devices_give_way_first`, which covers m1.
-
-**Escape hatches** (`#[ignore]`, `should_panic`, tolerance) and **inline test modules**: none.
+- Test file touched: `crates/inference-ort/tests/eye_state_tests.rs` only. No inline test module touched.
+- Removed/changed check lines (`^-` with `assert`/`#[test]`): **none**. The only removed lines are the
+  `new_timeline(...)` constructor and the four `std::thread::sleep(...)` calls of
+  `test_dbi18_timeline_mock`, replaced one-for-one by `new_manual_timeline(...)` with the same phases
+  and `mock.advance(...)` with the same durations (200, 150, 50, 200 ms). Every `assert_eq!`, expected
+  value and message is unchanged.
+- New escape hatches (`#[ignore]`, `should_panic`, tolerance, epsilon): **none**.
+- Meaning preserved and strengthened: with virtual time the elapsed values are exactly 200 ms
+  (CLOSED, in 150..300), 350 ms (OPEN), 400 ms (OPEN, last phase holds), and 200 ms after `restart`
+  (CLOSED). The old test could only assert these approximately; no condition was relaxed.
+- Added: `test_dbi18_manual_timeline_starts_at_the_first_call`, `test_dbi18_wall_timeline_follows_wall_time`.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-
-- **M1 — completeness of the narrowing.**
-  - I checked every ban list that touches `sw.js`: RAN-S1, RAN-S2, RMC-S38, PTR-S4 and PFR5.
-  - Each now evaluates every token except `indexedDB` against the whole worker, block included.
-  - So `eval(`, `importScripts`, `Function(`, `innerHTML`, `globalThis`, `Reflect.`,
-    `document.cookie`, `cookieStore`, `CacheStorage` and `navigator.storage` are all checked inside
-    the block again.
-  - **PASS.**
-- **m1 — track eviction.** At the bound, `track(endpoint, stored)` removes the first track whose
-  endpoint is not in `stored`, and the oldest track only if every track is stored.
-  - In the receipt path, `stored` is the freshly loaded store.
-  - In the delivery path, it is `state.known`, which `after_load` refreshes.
-  - The new test shows the view keeps `current: false` for an unconfirmed device that is still
-    stored.
-  - **PASS.**
-- **m2 — clock step.** The ADR and `Docs/REMOTE_COMPANION.md` now state the backward-clock
-  limitation and its recovery: the PC clock catching up, or clearing the site data on the phone.
-  It fails closed. **PASS.**
-- **m3 — budgets and their order.**
-  - The route checks, in order: CSRF → enabled → available → global attempt gate → declared
-    length → bounded body read → 128-byte bound → parse → tag verification.
-  - The global attempt gate allows 120 per minute, before any body is read.
-  - The device's budget of 12 valid receipts per minute is charged only after verification, inside
-    the status lock.
-  - With a poisoned lock, the default answer is `503`, never a silent `200`.
-  - Invalid bodies therefore cannot hide a device's genuine receipts.
-  - Only the holder of a valid tag can spend a device's budget, and that tag can only mark that
-    device's message delivered.
-  - Work per minute is bounded: at most 120 HMAC passes over at most four subscriptions, plus 120
-    store reads of at most `MAX_PUSH_STORE_BYTES`.
-  - Const assertions: attempts ≥ budget × `MAX_PUSH_SUBSCRIPTIONS`, and budget ≥ 3.
-  - **PASS.**
-- **Suggestion — oversize `Content-Length`.** `BodyFraming::Length(n)` with `n > 128` gets `413`
-  before the body is read. A chunked body still goes through the generic bounded read and then the
-  128-byte check. **PASS.**
+- Default behaviour: old code stored `Instant::now()` at the first call and measured `start.elapsed()`.
+  New code stores `epoch.elapsed()` at the first call (epoch = construction) and measures
+  `now - start` with the same epoch, which is the same interval. `restart` still clears `started`, so
+  the next call re-anchors on either clock. `new_constant` gets a `Wall` clock that is never read
+  (constant path returns before `clock.now()`). PASS.
+- Phase boundary: `elapsed_ms < phase_end`, so 149 ms is OPEN and 150 ms is CLOSED; the new manual
+  test pins that exact boundary. PASS.
+- `advance` on a wall-clock or constant mock is a no-op, as documented. PASS.
+- Consumers: only `crates/daemon/tests/it/presence_intent_tests.rs` uses the mock outside the crate,
+  through `new_timeline`, which is unchanged; the walkthrough justifies keeping it on wall time.
+  `soos-invariants` only checks that `AI/MOCK_STRATEGY.md` names `MockEyeStateEstimator` (still true). PASS.
 
 ### PAM Concurrency & Deadlines
-
-Not touched. **PASS.**
+- No change in `crates/pam`. Not applicable. PASS.
 
 ### Panic Safety & Fail-Closed
-
-- The new code has no `unwrap`, `expect` or indexing.
-- In the eviction, `position(..).unwrap_or(0)` is an `Option` default, not a panic, and the
-  removal is guarded by `gone < len`.
-- An error from `next_stamp` means nothing is sent.
-
-**PASS.**
+- No `unwrap`/`expect`/`panic!`/indexing added in `src/`. A poisoned manual-clock mutex maps to
+  `InferenceError::EyeStateFailed` (fail-closed), never to a value; `advance` ignores a poisoned
+  lock. Arithmetic: `Duration::saturating_add` in `advance`, `saturating_sub` for the elapsed time,
+  `u64::try_from(..).unwrap_or(u64::MAX)` (pre-existing pattern), `saturating_add` on phase ends. PASS.
 
 ### Test Integrity & Anti-Weakening
-
-See §2. No assertion that exists on `main` is weakened. The migrations are minimal. **PASS.**
+- Scenario: a wrong implementation that counts time advanced before the first call (origin at the
+  clock's zero) would answer CLOSED on the first call of `test_dbi18_manual_timeline_starts_at_the_first_call`
+  (expected OPEN): caught.
+- Scenario: an off-by-one boundary (`<=`) would answer OPEN at 150 ms: caught.
+- Scenario: a `new_timeline` silently switched to a frozen manual clock would answer OPEN after the
+  5 ms sleep in `test_dbi18_wall_timeline_follows_wall_time`: caught (lower bound only, so it cannot flake).
+- Scenario: `advance` wrongly moving a wall-clock timeline: **not caught** — see MINOR finding 1.
 
 ### Memory, Bounds & Secrets
-
-- `receipt_window` adds one field per track, and tracks are bounded at four.
-- The key and the tags have no `Debug`.
-- The receipt handler does not log (pinned by PSQ8).
-
-**PASS.**
+- No new allocation beyond a `Mutex<Duration>`; nothing logged; no frames, embeddings or scores
+  printed. PASS.
+- Production reachability: `mock` is a pre-existing public module of `soos-inference-ort`; no
+  production `src/` in any crate references `MockEyeStateEstimator`, `new_manual_timeline` or
+  `advance` of the mock (grep of `crates/` and `tests/`: only `inference-ort` itself, its tests, the
+  daemon integration tests and an invariant doc check). The diff adds no new production path. PASS.
 
 ### Supply Chain & Automation
-
-No new dependency since the last review. **PASS.**
+- No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or `.githooks/` change. PASS.
 
 ### English-Only Policy
-
-All added text is in English. **PASS.**
-
-### Tests Run (through the build lock, shared target)
-
-- `soos-invariants -- psq pfr ran_s rmc_s38 ptr_s4 rsh_s8c ia1c spl20`: 25 passed.
-- `soos-remote --test it -- psq rwp_test_notification rwp_live_attempt pfr`: 17 passed.
+- Code, comments, docs, walkthrough and spec are in English; no non-ASCII French characters in the
+  patch. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[SUGGESTION]** `crates/remote/src/push.rs` (`PushRuntime::receipt`): a device that is over its
-  budget gets `429`. The service worker never retries, so a burst of more than 12 genuine messages
-  within one minute leaves the newest unconfirmed until the next receipt. The scheduler's own
-  intervals make this unreachable in practice. No action required.
+- **[MINOR]** `crates/inference-ort/tests/eye_state_tests.rs` (`test_dbi18_wall_timeline_follows_wall_time`,
+  the assertion "advance never moves a wall-clock timeline") — the timeline is
+  `[(1, OPEN), (3_600_000, CLOSED)]`, and the last phase holds, so after any time (advanced or not)
+  the answer is CLOSED. The assertion would pass even if `advance` moved a wall-clock timeline by
+  7 200 s. To make it bite, end the timeline with a distinguishable phase, e.g.
+  `[(1, OPEN), (3_600_000, CLOSED), (1, OPEN)]`, so a wrongly applied 7 200 s advance would answer
+  OPEN. Not blocking: the no-op is trivially visible in `advance`'s `if let TimelineClock::Manual`.
+- **[SUGGESTION]** Same test: the first call's value is discarded (`let _ = ...`); asserting `OPEN`
+  there is deterministic (elapsed is zero at the first call) and documents the origin.
 
 ## 5. Final Verdict
 
