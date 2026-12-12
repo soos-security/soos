@@ -3200,3 +3200,62 @@ fn test_set45_only_phase_companion_needs_the_daemon_preview_section() {
     assert!(h.log_lines().iter().all(|l| is_read_only_call(l)));
     assert_eq!(before, h.snapshot());
 }
+
+/// SET52 (GitHub #707.8 second PR, review findings of the first PR): the companion-only run
+/// without cargo is refused before any change and names the toolchain phase; with the camera
+/// view on and a `daemon.toml` that exists but the user cannot read, it is refused with its own
+/// message, which sends the user to the whole setup (the system phase reads the file as root)
+/// instead of back to `--only-phase companion`; both never escalate (owner decision of
+/// 2026-12-12: the companion retry never escalates).
+#[test]
+fn test_set52_companion_only_refusals_without_cargo_or_with_unreadable_daemon_toml() {
+    let mut h = Harness::new("onlycomp_nocargo");
+    h.set_env("STUB_REMOTE_RC", "78");
+    assert_eq!(code(&h.run_companion(&["--push", "off"])), 5);
+    h.unset_env("STUB_REMOTE_RC");
+    for cargo in [h.dir.join("stubs/cargo"), h.home.join(".cargo/bin/cargo")] {
+        if cargo.exists() {
+            fs::remove_file(&cargo).unwrap();
+        }
+    }
+    let before = h.snapshot();
+    let out = run_companion_only(&h, &["--push", "off"]);
+    assert_eq!(code(&out), 2, "{}", text(&out));
+    let t = text(&out);
+    assert!(t.contains("No cargo for"), "{t}");
+    assert!(t.contains("the toolchain phase has not run"), "{t}");
+    assert!(t.contains("run the whole setup instead"), "{t}");
+    let lines = h.log_lines();
+    assert!(lines.iter().all(|l| is_read_only_call(l)), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("sudo")), "{lines:?}");
+    assert_eq!(before, h.snapshot());
+
+    let h = Harness::new("onlycomp_unreadable");
+    let first = h.run_companion(&["--camera-view", "off"]);
+    assert_eq!(code(&first), 0, "{}", text(&first));
+    srp_point_read_paths_at_fake_root(&h);
+    fs::create_dir_all(h.daemon_toml().parent().unwrap()).unwrap();
+    fs::write(h.daemon_toml(), "[preview]\nenabled = true\n").unwrap();
+    // The snapshot reads every file: it is taken while the file is readable, then the file is
+    // made unreadable for the run and readable again for the second snapshot.
+    let before = h.snapshot();
+    fs::set_permissions(h.daemon_toml(), fs::Permissions::from_mode(0o000)).unwrap();
+    let out = run_companion_only(&h, &["--camera-view", "on"]);
+    assert_eq!(code(&out), 2, "{}", text(&out));
+    let t = text(&out);
+    assert!(t.contains("alice cannot read it"), "{t}");
+    assert!(
+        t.contains("Retry the whole setup instead (./scripts/setup.sh without --only-phase)"),
+        "{t}"
+    );
+    assert!(
+        !t.contains("which only the system phase creates or reads"),
+        "the absent-file message would send the user round in a loop: {t}"
+    );
+    let lines = h.log_lines();
+    assert!(lines.iter().all(|l| is_read_only_call(l)), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("sudo")), "{lines:?}");
+    assert_eq!(mode_of(&h.daemon_toml()), 0, "the file is left as it was");
+    fs::set_permissions(h.daemon_toml(), fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(before, h.snapshot());
+}
