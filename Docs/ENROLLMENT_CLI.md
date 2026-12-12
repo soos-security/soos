@@ -142,6 +142,42 @@ need root, refuse a user with no template (`NotEnrolled`), and leave one `authpr
 its next tick, no restart. `presence on` prints that presence does not run the lock screen's own
 auth modules, a second factor included.
 
+### `soos-enroll presence calibrate-distance` (GitHub #766)
+
+```bash
+sudo systemctl stop soos-daemon                              # the daemon owns the camera
+sudo soos-enroll presence calibrate-distance                 # 15 frames, table output
+sudo soos-enroll presence calibrate-distance --frames 30 -f json
+sudo systemctl start soos-daemon
+```
+
+Calibration helper of the presence face distance gate (`[presence] min_face_ratio`,
+`Docs/DAEMON.md` §6, GitHub #685). Sit alone at your usual seat, facing the screen, and run it.
+It captures `--frames` distinct camera frames (`5..=60`, default `15`), runs the loaded face
+detector only (no PAD, no embedding, no template is read or written), and keeps a frame as a
+sample only when it holds exactly one face at or above `min_face_confidence`. With at least five
+samples it takes the lower median of the face ratios (smaller face-box side divided by the frame
+width) and suggests that value times `0.75`, rounded down to two decimals and capped at `0.6`, the
+daemon's upper bound: you can lean back in the same chair and still pass, while someone across
+the room does not.
+
+The report prints the suggestion as a `[presence]` snippet for `/etc/soos/daemon.toml`, the
+number of usable frames, and a warning when the shipped default `0.10` would refuse you at that
+seat. **It never writes `daemon.toml`** (edit it as root, then restart `soos-daemon`) and **it
+never logs, prints or stores a measured face size**: the only value derived from the
+measurement is the rounded-down suggestion. `-f json` prints exactly `suggested_min_face_ratio`,
+`usable_frames`, `evaluated_frames` and `default_rejects_seat`.
+
+It fails closed, with exit code 1 and no suggestion, when fewer than five frames show exactly one
+face (`CalibrationInsufficientFrames`, counts only), when the seat is so far that the suggestion
+would fall below the daemon's smallest enabled value `0.05` (`CalibrationFaceTooFar`: move
+closer; it never suggests turning the gate off), when `--frames` is out of range, and on any
+camera or detector error (a broken detector is never read as "no face"). Like `enroll`, it
+needs root and reports `CameraBusy` next to a running daemon.
+
+Verification: `crates/enrollment-cli/tests/presence_distance_calibration_tests.rs` (matrix rows
+PCAL1-PCAL12) and `tests/invariants/src/presence_calibration_contract.rs` (PCAL13-PCAL15).
+
 ### `soos-enroll delete`
 Deletes an enrolled biometric template (best-effort in-place overwrite before unlink; see "Template Erasure" above for what this can and cannot guarantee). The success line states that residual copies stay decryptable while the current master key exists and points to `soos-enroll rekey` and full-disk encryption; it never runs a rotation itself, because `delete` also runs from `soos-gui` while the daemon is up (owner decision 2026-12-02):
 
@@ -322,7 +358,7 @@ No embedding value, score or key material is ever part of the record. Watch it w
 
 ### Camera busy (`Camera is busy: another process holds the camera device ...`)
 
-`soos-daemon` is the exclusive owner of the camera while it runs, so `soos-enroll enroll`, `verify` or `debug-vision` started next to a running daemon cannot open the device (`EBUSY`). When the capture budget expires without a frame (`FIRST_FRAME_TIMEOUT_MS` = 2 s for the first frame, `ENROLL_FRESH_FRAME_TIMEOUT_MS` = 500 ms for each later candidate) and the camera reports `CameraStatus::Error { kind: CameraErrorKind::DeviceBusy, .. }`, `EnrollmentService::acquire_frame_after` returns `EnrollmentCliError::CameraBusy` instead of the generic starved-camera error (GitHub #337). The message is static text (no device path, user or runtime value) and names both ways out:
+`soos-daemon` is the exclusive owner of the camera while it runs, so `soos-enroll enroll`, `verify`, `debug-vision` or `presence calibrate-distance` started next to a running daemon cannot open the device (`EBUSY`). When the capture budget expires without a frame (`FIRST_FRAME_TIMEOUT_MS` = 2 s for the first frame, `ENROLL_FRESH_FRAME_TIMEOUT_MS` = 500 ms for each later candidate) and the camera reports `CameraStatus::Error { kind: CameraErrorKind::DeviceBusy, .. }`, `EnrollmentService::acquire_frame_after` returns `EnrollmentCliError::CameraBusy` instead of the generic starved-camera error (GitHub #337). The message is static text (no device path, user or runtime value) and names both ways out:
 
 - enroll from `soos-gui`, which captures through the daemon preview IPC while the daemon keeps running; or
 - stop the daemon (`sudo systemctl stop soos-daemon`), run `soos-enroll enroll`, then start it again (`sudo systemctl start soos-daemon`).

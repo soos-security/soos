@@ -4,6 +4,9 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use nix::unistd::User;
 use std::path::{Component, Path, PathBuf};
 
+use crate::distance_calibration::{
+    DEFAULT_CALIBRATION_FRAMES, MAX_CALIBRATION_FRAMES, MIN_CALIBRATION_FRAMES,
+};
 use crate::error::EnrollmentCliError;
 use crate::service::{EMBEDDING_MODEL_VERSION, MODEL_ID_EMBEDDING};
 
@@ -94,6 +97,33 @@ pub enum PresenceSubcommand {
     Off(PresenceTargetArgs),
     /// Report whether the user is opted in.
     Status(PresenceTargetArgs),
+    /// Measure your face distance at your usual seat and suggest a `[presence]
+    /// min_face_ratio` for /etc/soos/daemon.toml (nothing is written; soos-daemon must be
+    /// stopped while the camera is used). No face size is logged or stored.
+    CalibrateDistance(CalibrateDistanceArgs),
+}
+
+/// Arguments of `presence calibrate-distance` (GitHub #766).
+#[derive(Args, Debug, Clone)]
+pub struct CalibrateDistanceArgs {
+    /// Number of camera frames to measure (5 to 60).
+    #[arg(long, default_value_t = DEFAULT_CALIBRATION_FRAMES, value_parser = calibration_frames)]
+    pub frames: u32,
+
+    /// Output format of the suggestion (table or json).
+    #[arg(short = 'f', long, default_value = "table")]
+    pub format: OutputFormat,
+}
+
+/// Parses `--frames` of `presence calibrate-distance`: an integer within
+/// `MIN_CALIBRATION_FRAMES..=MAX_CALIBRATION_FRAMES` (GitHub #766).
+fn calibration_frames(raw: &str) -> Result<u32, String> {
+    match raw.parse::<u32>() {
+        Ok(n) if (MIN_CALIBRATION_FRAMES..=MAX_CALIBRATION_FRAMES).contains(&n) => Ok(n),
+        _ => Err(format!(
+            "expected an integer within {MIN_CALIBRATION_FRAMES}..={MAX_CALIBRATION_FRAMES}"
+        )),
+    }
 }
 
 /// Target of a `presence` action.

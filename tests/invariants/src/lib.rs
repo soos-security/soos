@@ -4462,6 +4462,10 @@ mod desktop_metadata_contract;
 /// `test-daemon-uid` feature is never shipped (GitHub #731; rows DPK8-DPK11).
 #[cfg(all(test, unix))]
 mod pam_daemon_peer_contract;
+/// Calibration helper of the presence face distance gate: daemon bounds mirrored, no output
+/// or write from the measurement, docs, ADR and walkthrough (GitHub #766; rows PCAL13-PCAL15).
+#[cfg(test)]
+mod presence_calibration_contract;
 /// Presence face distance gate: presence-only wiring, value-free refusal, docs and ADR
 /// (GitHub #685; rows PFD13-PFD16).
 #[cfg(test)]

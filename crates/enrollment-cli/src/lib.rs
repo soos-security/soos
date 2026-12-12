@@ -9,11 +9,14 @@
 //! - Enumeration of enrolled biometric templates
 //! - Operator-run migration of legacy (v1) templates and evidence snapshots to the
 //!   AAD-bound v2 envelope (`migrate`, GitHub #287)
+//! - Calibration helper of the presence face distance gate (`presence calibrate-distance`,
+//!   GitHub #766)
 
 #![forbid(unsafe_code)]
 
 pub mod args;
 pub mod audit;
+pub mod distance_calibration;
 pub mod error;
 pub mod guided_enrollment;
 pub mod html_report;
@@ -25,11 +28,15 @@ pub mod service;
 pub mod thresholds;
 
 pub use args::{
-    resolve_default_target_uid, sanitize_path, validate_camera_device_path, validate_fhs_path, Cli,
-    Commands, DebugVisionArgs, DeleteArgs, EnrollArgs, ImportArgs, ImportCommand, KeysCommand,
-    KeysSealArgs, KeysSubcommand, KeysUnsealArgs, ListArgs, MigrateArgs, OutputFormat,
-    PresenceCommand, PresenceSubcommand, PresenceTargetArgs, RekeyArgs, VerifyArgs,
-    ALLOWED_FHS_PREFIXES,
+    resolve_default_target_uid, sanitize_path, validate_camera_device_path, validate_fhs_path,
+    CalibrateDistanceArgs, Cli, Commands, DebugVisionArgs, DeleteArgs, EnrollArgs, ImportArgs,
+    ImportCommand, KeysCommand, KeysSealArgs, KeysSubcommand, KeysUnsealArgs, ListArgs,
+    MigrateArgs, OutputFormat, PresenceCommand, PresenceSubcommand, PresenceTargetArgs, RekeyArgs,
+    VerifyArgs, ALLOWED_FHS_PREFIXES,
+};
+pub use distance_calibration::{
+    format_distance_calibration_json, format_suggested_ratio, frame_face_ratio,
+    suggest_min_face_ratio, DistanceCalibration,
 };
 pub use error::EnrollmentCliError;
 pub use guided_enrollment::{EnrollmentStep, EnrollmentStepFeedback, GuidedEnrollmentSession};

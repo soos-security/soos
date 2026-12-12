@@ -4129,6 +4129,28 @@ Owner decisions of 2026-12-10 Q1-Q4: owner and mode check of the model store und
 | PFD14 | `soos-daemon` hands `[presence] min_face_ratio` to the worker | `soos-invariants::presence_face_distance_contract::test_pfd14_daemon_wires_the_configured_ratio_into_the_worker` | ✅ Verified |
 | PFD15 | `VisionError::FaceTooFar` is a unit variant and the consensus `FaceTooFar` arm logs nothing per capture and yields an unusable capture | `soos-invariants::presence_face_distance_contract::test_pfd15_the_refusal_carries_no_value_and_is_not_logged_per_capture` | ✅ Verified |
 | PFD16 | `Docs/DAEMON.md` and `Docs/VISION_CRATE.md` document the key, what the gate protects against (accidental unlock from across the room) and what it does not (a photo held close); the ADR is recorded | `soos-invariants::presence_face_distance_contract::test_pfd16_docs_and_adr_record_the_gate` | ✅ Verified |
+## Component: `presence-distance-calibration` (GitHub #766; branch `feat/presence-calibration-helper`, walkthrough 371; ADR 2026-12-12 "Presence Face Distance Calibration Helper")
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| PCAL1 | The helper's bounds equal the daemon's enabled `min_face_ratio` range (`0.05..=0.6`) and default (`0.10`); the margin is within `(0, 1)`; `--frames` is `5..=60` (default 15) and at least the five usable frames required | `crates/enrollment-cli/tests/presence_distance_calibration_tests.rs` (`test_pcal1_constants_mirror_the_daemon_gate`) | ✅ Verified |
+| PCAL2 | The suggestion is the seat ratio times `0.75`, rounded down to two decimals, below the seat | `crates/enrollment-cli/tests/presence_distance_calibration_tests.rs` (`test_pcal2_suggestion_is_the_floored_median_times_the_margin`) | ✅ Verified |
+| PCAL3 | The seat is the (lower) median of the samples: outlier frames do not move it | `crates/enrollment-cli/tests/presence_distance_calibration_tests.rs` (`test_pcal3_median_resists_outliers`) | ✅ Verified |
+| PCAL4 | Fewer than five usable frames is `CalibrationInsufficientFrames` (counts only), never a guess | `crates/enrollment-cli/tests/presence_distance_calibration_tests.rs` (`test_pcal4_too_few_usable_frames_fail_closed`) | ✅ Verified |
+| PCAL5 | Non-finite, zero and negative ratios are never samples | `crates/enrollment-cli/tests/presence_distance_calibration_tests.rs` (`test_pcal5_invalid_ratios_are_not_samples`) | ✅ Verified |
+| PCAL6 | A seat whose suggestion would fall below `0.05` is `CalibrationFaceTooFar` (move closer, never "turn the gate off"); a very close seat is capped at `0.6` | `crates/enrollment-cli/tests/presence_distance_calibration_tests.rs` (`test_pcal6_out_of_range_seats`) | ✅ Verified |
+| PCAL7 | Every suggestion over a grid of seats is within the daemon range, at most the seat, two decimals | `crates/enrollment-cli/tests/presence_distance_calibration_tests.rs` (`test_pcal7_every_suggestion_is_valid_and_below_the_seat`) | ✅ Verified |
+| PCAL8 | `default_rejects_seat` is true exactly when the shipped default would refuse the seat | `crates/enrollment-cli/tests/presence_distance_calibration_tests.rs` (`test_pcal8_default_rejects_seat_flag`) | ✅ Verified |
+| PCAL9 | A frame is a sample only with exactly one face at or above the confidence floor (finite score, positive frame width) | `crates/enrollment-cli/tests/presence_distance_calibration_tests.rs` (`test_pcal9_frame_face_ratio_requires_one_confident_face`) | ✅ Verified |
+| PCAL10 | `EnrollmentService::calibrate_distance` measures distinct mock-camera frames through the loaded detector and returns the expected suggestion | `crates/enrollment-cli/tests/presence_distance_calibration_tests.rs` (`test_pcal10_service_measures_the_seat`) | ✅ Verified |
+| PCAL11 | No face, a detector failure, `--frames` out of range, a store-only service or a non-root caller give an error, never a suggestion | `crates/enrollment-cli/tests/presence_distance_calibration_tests.rs` (`test_pcal11_service_fails_closed`) | ✅ Verified |
+| PCAL12 | `presence calibrate-distance` parses with its defaults and refuses `--frames` out of range; the JSON report has exactly four keys (no measured size); the far-seat error names no value | `crates/enrollment-cli/tests/presence_distance_calibration_tests.rs` (`test_pcal12_cli_bounds_and_value_free_report`) | ✅ Verified |
+| PCAL13 | The helper's floor, ceiling and default constants equal `MIN_PRESENCE_MIN_FACE_RATIO`, `MAX_PRESENCE_MIN_FACE_RATIO` and `DEFAULT_PRESENCE_MIN_FACE_RATIO` of soos-daemon | `soos-invariants::presence_calibration_contract::test_pcal13_calibration_bounds_mirror_the_daemon` | ✅ Verified |
+| PCAL14 | `distance_calibration.rs` and `calibrate_distance` print, log and write nothing (no face size can leave them, `daemon.toml` is never written); the RGB copy is zeroized | `soos-invariants::presence_calibration_contract::test_pcal14_calibration_logs_prints_and_writes_nothing` | ✅ Verified |
+| PCAL15 | `Docs/ENROLLMENT_CLI.md` and `Docs/DAEMON.md` document the command, the ADR and walkthrough 371 exist | `soos-invariants::presence_calibration_contract::test_pcal15_docs_adr_and_walkthrough` | ✅ Verified |
+
+**Still open on #766:** a calibration step inside `soos-gui` (the daemon owns the camera while it runs, so the GUI would need a daemon-side measurement over IPC) and a per-user value.
+
 ### Presence Attention Gate, Level 1 (GitHub #686)
 
 | ID | Criterion | Evidence | Status |

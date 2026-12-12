@@ -135,4 +135,29 @@ pub enum EnrollmentCliError {
         path: std::path::PathBuf,
         reason: String,
     },
+
+    /// GitHub #766: too few frames held exactly one confident face to suggest a
+    /// `[presence] min_face_ratio`. Carries frame counts only, never a face size.
+    #[error(
+        "only {usable} of {evaluated} frames showed exactly one face; sit alone at your usual \
+         seat, face the camera and retry"
+    )]
+    CalibrationInsufficientFrames {
+        /// Frames captured and evaluated.
+        evaluated: usize,
+        /// Frames that held exactly one confident face.
+        usable: usize,
+    },
+
+    /// GitHub #766: the measured seat is so far from the camera that no enabled
+    /// `[presence] min_face_ratio` would accept it. Unit variant: no measured value.
+    #[error(
+        "your face is too far from the camera for the presence distance gate; move closer to \
+         the camera at your usual seat and retry"
+    )]
+    CalibrationFaceTooFar,
+
+    /// GitHub #766: `--frames` outside the accepted range.
+    #[error("--frames is out of range for presence calibrate-distance")]
+    InvalidCalibrationFrames,
 }
