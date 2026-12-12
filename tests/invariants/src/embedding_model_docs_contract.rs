@@ -84,6 +84,7 @@ fn test_retired_models_file_is_read_by_no_runtime_crate_or_script() {
     let mut files = Vec::new();
     for dir in [
         "crates/daemon/src",
+        "crates/admission/src",
         "crates/enrollment-cli/src",
         "crates/gui/src",
         "crates/admin-cli/src",

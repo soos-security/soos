@@ -671,6 +671,8 @@ mod tests {
             "companion-http",
             // GitHub #671 PR 4: the power-supply reader extracted from soos-remote (23 -> 24).
             "power-supply",
+            // GitHub #671 PR 5: the admission logic extracted from soos-daemon (24 -> 25).
+            "admission",
         ];
 
         for crate_name in business_crates {

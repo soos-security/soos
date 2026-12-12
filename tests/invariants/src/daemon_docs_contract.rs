@@ -291,7 +291,7 @@ fn test_architecture_doc_matches_daemon_code_claims() {
     let arch = read("AI/ARCHITECTURE.md");
     let dispatcher = read("crates/daemon/src/dispatcher.rs");
     let socket = read("crates/daemon/src/socket.rs");
-    let session = read("crates/daemon/src/session.rs");
+    let session = read("crates/admission/src/session.rs");
 
     // Evidence is sealed for PasswordFailed and for PAD-vetoed Auth requests.
     assert!(
@@ -326,7 +326,7 @@ fn test_architecture_doc_matches_daemon_code_claims() {
     );
     assert!(
         !session.contains("/etc/passwd"),
-        "crates/daemon/src/session.rs must not claim an /etc/passwd cross-check"
+        "crates/admission/src/session.rs must not claim an /etc/passwd cross-check"
     );
 
     // The /run/soos group claim is backed by a check in socket.rs.

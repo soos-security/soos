@@ -94,18 +94,18 @@ fn test_pdc_enrollment_paths_apply_the_presence_default() {
 /// before the template.
 #[test]
 fn test_pdc_daemon_only_reads_the_marker() {
-    for entry in fs::read_dir(workspace_root().join("crates/daemon/src")).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_some_and(|e| e == "rs") {
-            let rel = format!(
-                "crates/daemon/src/{}",
-                path.file_name().unwrap().to_string_lossy()
-            );
-            let src = production(&rel);
-            assert!(
-                !src.contains("set_presence_enabled") && !src.contains("with_presence_default"),
-                "{rel}: the daemon must never write the presence marker"
-            );
+    // The daemon family: the daemon and every crate extracted from it (GitHub #671, SPL4).
+    for dir in crate::remote_companion_contract::DAEMON_FAMILY_SRC_DIRS {
+        for entry in fs::read_dir(workspace_root().join(dir)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "rs") {
+                let rel = format!("{dir}/{}", path.file_name().unwrap().to_string_lossy());
+                let src = production(&rel);
+                assert!(
+                    !src.contains("set_presence_enabled") && !src.contains("with_presence_default"),
+                    "{rel}: the daemon must never write the presence marker"
+                );
+            }
         }
     }
     let worker = production("crates/daemon/src/presence/worker.rs");

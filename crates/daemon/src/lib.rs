@@ -6,6 +6,10 @@
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
+// The admission modules (`event_gate`, `limits`, `log_throttle`, `peer_origin`, `preview_peer`,
+// `session`, `session_policy`, `subordinate_ids`) live in the Tokio-free crate `soos-admission`
+// (GitHub #671, PR 5 of the split); they are re-exported below at their former paths.
+
 pub mod account_binding;
 pub mod backoff_store;
 pub mod camera_trust;
@@ -15,12 +19,12 @@ pub mod consensus;
 pub mod dead_man;
 pub mod dispatcher;
 pub mod error;
-pub mod event_gate;
+pub use soos_admission::event_gate;
 pub mod health;
 pub mod inference;
-pub mod limits;
+pub use soos_admission::limits;
 pub mod lock_state;
-pub mod log_throttle;
+pub use soos_admission::log_throttle;
 pub mod logging;
 pub mod lost_mode;
 #[allow(
@@ -28,20 +32,20 @@ pub mod lost_mode;
     reason = "mlock/munlock of a caller's slice take raw pointers in libc and nix alike (GitHub #647)"
 )]
 pub mod mlock;
-pub mod peer_origin;
+pub use soos_admission::peer_origin;
 pub mod peercred;
 pub mod pipeline;
 pub mod presence;
 pub mod preview;
 pub mod preview_image;
-pub mod preview_peer;
+pub use soos_admission::preview_peer;
 pub mod proximity;
 pub mod sd_notify;
-pub mod session;
-pub mod session_policy;
+pub use soos_admission::session;
+pub use soos_admission::session_policy;
 pub mod shutdown;
 pub mod socket;
-pub mod subordinate_ids;
+pub use soos_admission::subordinate_ids;
 
 pub use config::{DaemonConfig, DispatcherConfig, PipelineConfig, SocketConfig};
 pub use error::DaemonError;

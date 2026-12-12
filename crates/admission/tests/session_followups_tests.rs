@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 use tempfile::tempdir;
 
-use soos_daemon::peercred::PeerCredentials;
-use soos_daemon::session_policy::{
+use soos_admission::peercred::PeerCredentials;
+use soos_admission::session_policy::{
     collect_session_records, parse_session_id_from_cgroup, LocalSessionPolicy, SessionDenial,
     SystemLogind, MAX_SCANNED_SESSIONS,
 };

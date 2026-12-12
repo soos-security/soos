@@ -10,6 +10,7 @@ Welcome to the technical documentation for **soos** (local zero-trust facial ver
 |---|---|---|
 | [**IPC Protocol Specification**](IPC_PROTOCOL.md) | Specification of binary protocol v1 between `pam_soos.so` and `soos-daemon` (types, bounds, codec, invariants). | PAM Developers, Daemon Developers |
 | [**PAM Module Specification**](PAM_MODULE.md) | PAM module `pam_soos.so`, `pam-bindings` 0.3.0 architecture, latency budgets, and panic safety. | PAM Developers, Contributors |
+| [**Admission Crate**](ADMISSION_CRATE.md) | `soos-admission` Tokio-free admission logic of the root daemon: local-session policy, peer origin, `/etc/subuid`, connection limits, event gate, preview peer classification (GitHub #671). | Daemon Developers, Security Reviewers |
 | [**Daemon Reference**](DAEMON.md) | `soos-daemon` configuration (`daemon.toml` keys and defaults), runtime behaviour and status/preview requests. | Administrators, Daemon Developers |
 | [**CI/CD & Security Auditing**](CI_CD_AND_SECURITY.md) | Multi-level quality gates, `cargo-deny` dependency audits, and Docker PAM sandbox tests. | All Contributors, DevOps |
 | [**Development Workflow & Branching**](DEVELOPMENT_WORKFLOW.md) | Branch strategy, multi-agent TDD cycle, PR loop, and automated Copilot review. | Contributors, AI Agents |

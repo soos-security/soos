@@ -382,7 +382,7 @@ fn test_pau_presence_connects_only_to_the_pinned_system_bus() {
             }
         }
     }
-    for (rel, content) in rust_files("crates/daemon/src") {
+    for (rel, content) in crate::remote_companion_contract::daemon_family_rust_files() {
         for line in code_lines(&content) {
             for forbidden in ["Builder::system", "Builder::session"] {
                 assert!(!line.contains(forbidden), "{rel}: `{forbidden}`: {line}");
@@ -406,7 +406,7 @@ fn test_pau_presence_connects_only_to_the_pinned_system_bus() {
         code.contains(".address("),
         "logind.rs connects through Builder::address"
     );
-    for (rel, content) in rust_files("crates/daemon/src") {
+    for (rel, content) in crate::remote_companion_contract::daemon_family_rust_files() {
         for line in code_lines(&content) {
             for forbidden in ["Connection::system", "Connection::session"] {
                 assert!(!line.contains(forbidden), "{rel}: `{forbidden}`: {line}");
@@ -422,7 +422,7 @@ fn test_pau_presence_connects_only_to_the_pinned_system_bus() {
 #[test]
 fn test_pau_unlock_session_has_exactly_one_production_call_site() {
     let mut sites = Vec::new();
-    for (rel, content) in rust_files("crates/daemon/src") {
+    for (rel, content) in crate::remote_companion_contract::daemon_family_rust_files() {
         for line in code_lines(production_part(&content)) {
             let count = line.matches(".unlock_session(").count();
             for _ in 0..count {
@@ -445,7 +445,7 @@ fn test_pau_unlock_session_has_exactly_one_production_call_site() {
     // declaration and the impls (`fn unlock_session`) are not call sites.
     let mut any_form = Vec::new();
     let mut literals = Vec::new();
-    for (rel, content) in rust_files("crates/daemon/src") {
+    for (rel, content) in crate::remote_companion_contract::daemon_family_rust_files() {
         for line in code_lines(production_part(&content)) {
             if !line.contains("fn unlock_session") {
                 for _ in 0..line.matches("unlock_session(").count() {
@@ -521,7 +521,7 @@ fn test_pau_production_part_only_strips_a_trailing_test_module() {
 #[test]
 fn test_pau_pad_consensus_is_built_only_in_consensus_rs() {
     let mut sites = Vec::new();
-    for (rel, content) in rust_files("crates/daemon/src") {
+    for (rel, content) in crate::remote_companion_contract::daemon_family_rust_files() {
         for line in code_lines(&content) {
             if line.contains("PadAggregator::with_defaults") {
                 sites.push(rel.clone());

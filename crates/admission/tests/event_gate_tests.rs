@@ -22,12 +22,12 @@
 
 use std::cell::Cell;
 
-use soos_daemon::event_gate::{
+use soos_admission::event_gate::{
     is_remote_login_service, password_failed_evidence_reason, EventDrop, EventGate,
     MAX_EVENT_SERVICES, REMOTE_LOGIN_SERVICES,
 };
-use soos_daemon::limits::{PeerAccount, PeerLimitsConfig, DEFAULT_MAX_EVENTS_PER_WINDOW};
-use soos_daemon::subordinate_ids::SubordinateIdRanges;
+use soos_admission::limits::{PeerAccount, PeerLimitsConfig, DEFAULT_MAX_EVENTS_PER_WINDOW};
+use soos_admission::subordinate_ids::SubordinateIdRanges;
 use soos_protocol::types::{Event, EventKind, CURRENT_VERSION};
 
 const NOW: u64 = 1_000_000_000_000;
