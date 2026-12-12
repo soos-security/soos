@@ -1,138 +1,131 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `fix/push-freshness`
-- **Base (merge-base)**: `b7a26f4e`
-- **Reviewed-Diff-Fingerprint**: `d62c1a741d27b3ff0361438678604395376ace704368eb4e4ccae06340ea516b`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-  `AI/architect_spec_push_freshness.md`, `AI/walkthroughs/393_push_freshness.md`,
-  `Docs/REMOTE_COMPANION.md`, `crates/remote/assets/app.js`, `crates/remote/assets/sw.js`,
-  `crates/remote/src/lib.rs`, `crates/remote/src/push.rs`,
-  `crates/remote/tests/it/offline_server_tests.rs`, `crates/remote/tests/it/offline_tests.rs`,
-  `crates/remote/tests/it/push_padding_tests.rs`, `crates/remote/tests/it/push_server_tests.rs`,
-  `crates/remote/tests/it/push_tests.rs`, `tests/invariants/src/lib.rs`,
-  `tests/invariants/src/remote_push_freshness_contract.rs`
+- **Target Branch**: `feat/attention-calibration`
+- **Base (merge-base)**: `e660b7a5`
+- **Reviewed-Diff-Fingerprint**: `9e72c249e5c86d36b93a6c45e51198c72493565982042736a51592944018bca9`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_attention_calibration.md`, `AI/walkthroughs/394_presence_attention_calibration.md`, `Cargo.lock`, `Docs/DAEMON.md`, `Docs/ENROLLMENT_CLI.md`, `Docs/POLICY_CRATE.md`, `crates/enrollment-cli/Cargo.toml`, `crates/enrollment-cli/src/args.rs`, `crates/enrollment-cli/src/attention_calibration.rs`, `crates/enrollment-cli/src/error.rs`, `crates/enrollment-cli/src/lib.rs`, `crates/enrollment-cli/src/main.rs`, `crates/enrollment-cli/src/service.rs`, `crates/enrollment-cli/tests/presence_attention_calibration_tests.rs`, `crates/policy/src/attention_calibration.rs`, `crates/policy/src/lib.rs`, `crates/policy/tests/attention_calibration_tests.rs`, `tests/invariants/src/lib.rs`, `tests/invariants/src/presence_attention_calibration_contract.rs`
 
 ## 1. Executive Summary
 
-The branch has two commits:
-- `8a633cfb` adds the event time and the freshness check.
-- `104b4706` makes the worker read the time from `notification.data` because of Safari.
+The diff adds `soos-enroll presence calibrate-attention` (GitHub #686): a root-only CLI step that
+records 5..=60 camera frames, turns each into at most one 5-point head pose, and prints a suggested
+`[presence] attention*` snippet computed by the pure `soos_policy::suggest_attention_window`. It
+never writes `daemon.toml`, never touches the PAM module, the daemon or the gate itself, and adds
+only a dev-dependency edge (`toml`, already a workspace dependency). The pure function is total,
+bounded (5..=120 samples), rejects non-finite input, uses a robust median/MAD centre and spread,
+clamps by integer search, and builds the result through `AttentionConfig::new`. The tests are new
+files only and are not vacuous. No CRITICAL or MAJOR finding; two MINOR notes and one suggestion.
 
-Both were rebased onto `origin/main` `b7a26f4e`, after #796 and #797 were merged.
+## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-The branch addresses PPHN-03 (GitHub #568):
-- Alert summaries and back-online notices end their server-rendered body with the event time as
-  a UTC minute.
-- Every payload is `"mutable": true` and carries a per-kind `notification.tag`.
-- Timed kinds carry the event time both as `notification.timestamp`, for display, and as
-  `notification.data.t`, the only time the worker checks.
-- `sw.js` shows a late, undated or invalid alert or back-online notice as a fixed "late or
-  repeated" text under the `soos-late` tag.
-- The push card states that "delivered" means only that the push service accepted the message.
-
-**Rebase damage check (this pass):** none found. This pass checked the rebase only; the content
-was reviewed in the previous pass.
-- `git range-diff 4520ccc6..a930136a b7a26f4e..104b4706` reports both commits as identical
-  patches (`=`).
-- The diff still touches the same 16 files (+1003/-30) and removes no line from the shared files.
-- `AI/DECISIONS.md` holds the ADR once, and the earlier ADRs are kept.
-- `AI/VERIFICATION_MATRIX.md` has the six PFR rows.
-- `tests/invariants/src/lib.rs` still appends the one module after `remote_serve_check_contract`.
-- Walkthrough 393 follows 390 (#796) and 392 (#797), so there is no collision.
-- Between the two bases, #796 and #797 change only the Android certificate placeholder comment
-  in `crates/remote/src/lib.rs` and `setup_render_tests.rs`. Neither change touches the push
-  code, the worker or the payload structs.
-
-Per the coordinator's instruction, nothing was built in this pass, and the coordinator is running
-the invariants. The test results in section 4 come from the identical patches on base `4520ccc6`.
-
-## 2. Test Changes
-
-Mechanical listing (`git diff origin/main...HEAD -- '*test*' tests/`):
-
-| File | Change | Justification |
-|---|---|---|
-| `crates/remote/tests/it/push_tests.rs` | `alerts_json` gains `"mutable":true`, `"tag":"soos-alerts"`, `"timestamp"`, `"data":{"t":…}` and the body suffix ` · 2025-10-05 21:33 UTC`. The exact test-payload string gains `"mutable":true` and `"tag":"soos-test"`. New PFR1 tests. | Required: the payload shape and the visible text change by design (ADR item 8). Every pre-existing field is still asserted exactly. |
-| `crates/remote/tests/it/push_server_tests.rs` | `detailed_json`, `test_json` and the generic alert payload gain the same fields. | Required. `base / 1000` converts microseconds to milliseconds. |
-| `crates/remote/tests/it/offline_tests.rs` | Two exact back-online payloads gain `mutable`, `tag`, `timestamp`, `data.t` and the suffix. Two body strings gain the suffix. | Required. The expected label, 2025-10-09 09:05 UTC, was checked with `date -u`. |
-| `crates/remote/tests/it/offline_server_tests.rs` | Three back-online bodies gain the suffix. New assertions on `timestamp`, `data.t`, `tag` and `mutable`. | Required and additive. |
-| `crates/remote/tests/it/push_padding_tests.rs` | New PFR3 test. `clippy::panic` is allowed for its `panic!` arm. | Additive. |
-| `tests/invariants/src/remote_push_freshness_contract.rs`, `lib.rs` | New PFR4 and PFR5 tests. | Additive. |
-
-No assertion was removed or relaxed.
+- Test files touched: `crates/enrollment-cli/tests/presence_attention_calibration_tests.rs` (new),
+  `crates/policy/tests/attention_calibration_tests.rs` (new),
+  `tests/invariants/src/presence_attention_calibration_contract.rs` (new),
+  `tests/invariants/src/lib.rs` (one added `mod` declaration).
+- Removed or changed assertions (`^-` with assert/test/proptest): **none**.
+- New escape hatches (`#[ignore]`, `should_panic`, tolerance, epsilon): **none** (the only matches
+  are matrix rows in `AI/VERIFICATION_MATRIX.md`, not code).
+- Inline `mod tests` changes: **none**.
+- Conclusion: purely additive; no existing contract weakened.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- **UTC labelling**: every PFR1 known answer was checked independently. `date -u` was used for
-  the ordinary dates. For `u64::MAX`, a Python re-implementation and a 400-year-cycle
-  cross-check both give 584556019-04-03 14:25. → PASS.
-- **Declarative Web Push**: `mutable` is top level, and `tag`, `timestamp` and `data` are inside
-  `notification`. WebKit drops `timestamp` but keeps `data`. The worker reads freshness only from
-  `notification.data.t`, and PFR5 forbids the token `notification.timestamp` in `sw.js`. PFR4
-  models WebKit:
-  - case 20: `timestamp` is now and `data.t` is 24 h old → late;
-  - case 18: no `data` → late, so the check fails closed;
-  - case 19: a raw payload with only a fresh `timestamp` → late.
-  - → PASS.
-- **Raw path**: the kind comes from `soos.kind`. The tag decides the kind only when there is no
-  `soos` object, and the code comments this. A time ahead of the phone clock is accepted, for
-  clock skew. → PASS.
+- Even sample counts: `lower_median` takes index `(len - 1) / 2` after `sort_by(f32::total_cmp)`;
+  for 10 samples it picks index 4, a real sample, documented as the lower median. MAD reuses the
+  same routine. PASS.
+- Outliers: 8 still samples plus 3 outliers at up to 50 degrees keep median and MAD at the still
+  value (PACAL3 asserts the exact window). Just under half the samples can be outliers. PASS.
+- Clamping: the yaw target is always at least 10, so `ceil_yaw` lands in `10..=45` (45 when above);
+  `floor_pitch` / `ceil_pitch` stay in `-60..=60`. Strict `min < max` required by
+  `AttentionConfig::new`: the margin is at least 10, so the unclamped window is at least 20 wide;
+  when a clamp collapses it (median pitch above 60 or below -60) the explicit `inside` check refuses
+  first, and any residual `AttentionConfig::new` error maps to `NotFacingTheScreen`, never to a
+  default window. PASS.
+- Overflow / huge values: `f32::MAX` samples give an infinite deviation, so the MAD is infinite and
+  the result is `TooMuchSpread`; `ceil_yaw(inf)` returns 45 and the `inside` check refuses. No
+  float-to-integer cast exists. PASS (also covered by `prop_pacal7_suggestion_is_total` over
+  `any::<f32>()`).
+- Pose convention: the helper maps `soos_vision::estimate_head_pose` as `yaw_deg: pose.yaw,
+  pitch_deg: pose.pitch`, the exact mapping of the daemon's gate in `crates/daemon/src/consensus.rs`
+  (lines 564-568). A sign mismatch would have produced a mirrored pitch window; there is none. PASS.
+- Printed keys match the daemon parser (`attention = "head"`, `attention_max_yaw_deg`,
+  `attention_min_pitch_deg`, `attention_max_pitch_deg`; `crates/daemon/src/config.rs`,
+  `crates/presence-core/src/config.rs`). PACAL12 parses the lines with `toml` and validates them
+  with `AttentionConfig::new`. PASS.
+- Sample selection: exactly one face, finite score at or above `min_face_confidence`, keypoints
+  present; two faces are ambiguous and dropped. PASS.
 
 ### PAM Concurrency & Deadlines
 
-Not touched. → PASS.
+- `crates/pam` is not touched. Daemon and gate behaviour are unchanged. PASS (not applicable).
 
 ### Panic Safety & Fail-Closed
 
-- `utc_minute_label` is total.
-- In `sw.js`, an exception gives the generic fallback.
-- A missing, non-number, non-finite or non-object time is late.
-- → PASS.
+- No `unwrap`, `expect`, `panic!` or indexing in the new production code; only `values.get(..)` and
+  `find(..).unwrap_or(..)`. `usize::try_from(u32)` is mapped to a typed error.
+- Every refusal is a typed error with exit code 1; detector errors propagate with `?` (PACAL10
+  asserts that a detector failure is an error, not a missing face). No path yields a suggestion
+  from an error. PASS.
 
 ### Test Integrity & Anti-Weakening
 
-- Every changed assertion is required and minimal.
-- PFR4 asserts when `node` is missing under `CI`, and it passed with `CI=1` in the previous pass,
-  so it is not vacuous.
-- → PASS.
+- PACAL2/3/9/11 assert exact integer windows (yaw 9 gives 19, pitch 8 gives -2..=18, MAD 2 gives
+  14), so an implementation using the mean, the wrong rounding direction, a missing MAD term or a
+  truncating cast would fail.
+- PACAL7 property: valid config, within bounds, and the `AttentionTracker` really attends to the
+  median pose; the only tolerated error is `NotFacingTheScreen`. The totality property covers NaN,
+  infinities and 0..=130 samples.
+- PACAL10's root assertion is skipped when the tests run as root (the existing suites' pattern);
+  the production path is additionally guarded by `check_privileges(true)` at the top of `run()`.
+- No test was modified or removed. PASS.
 
 ### Memory, Bounds & Secrets
 
-- **#602:** PFR3 covers the extremes, including `u64::MAX` in `timestamp` and `data.t`. Every
-  payload is at or under 1024 bytes and encrypts to `PUSH_ENCRYPTED_BODY_BYTES`.
-- The new fields are only inside the encrypted payload. The `Topic` header is still the opaque
-  per-install value, and no other header changed.
-- No secrets are added.
-- → PASS.
+- The loop is bounded by `--frames` (clap parser and a second range check in the service, 5..=60);
+  each `acquire_frame_after` call is bounded by `FIRST_FRAME_TIMEOUT_MS` /
+  `ENROLL_FRESH_FRAME_TIMEOUT_MS`. `poses` is pre-sized to `frames`; the pure function refuses more
+  than 120 samples before allocating its two copies. PASS.
+- The RGB conversion is wrapped in `Zeroizing`; no frame is stored or written.
+- Output: only the suggested window and the frame counts (table and JSON; the JSON key set is
+  asserted exactly in PACAL11). `AttentionCalibrationError` carries a count at most, and PACAL6
+  asserts that the angle refusals contain no digit. No per-frame pose is printed, logged or stored;
+  the PACAL13/14 invariants scan the modules for print, log and write calls. PASS.
+- Privilege / abuse: `run()` calls `check_privileges(true)` before dispatch and the service checks
+  again; the command reads no template, writes nothing, and its only effect is opening the camera,
+  which root can do anyway. No new privileged write path. PASS.
+- Camera ownership: see MINOR-1.
 
 ### Supply Chain & Automation
 
-No dependency, `Cargo.lock` or workflow change. → PASS.
+- `toml = { workspace = true }` is added under `[dev-dependencies]` of `soos-enrollment-cli`; the
+  crate is already a workspace dependency in the lockfile, so `Cargo.lock` gains a single
+  dependency edge and no new package, version or source. No script, CI or `deny.toml` change. PASS.
 
 ### English-Only Policy
 
-All code, docs and strings are in English. → PASS.
-
-### sw.js Safety
-
-The push path makes no request and uses no storage or timer. PFR4 counts zero fetches, and PFR5
-forbids the storage APIs. → PASS.
+- Code, comments, docs, ADR, matrix rows and walkthrough are in English; the non-ASCII characters
+  are typographic dashes and the matrix status marks the file already uses. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[SUGGESTION]** `crates/remote/tests/it/push_padding_tests.rs:149`: one line of the PFR3 doc
-  comment is over 100 columns. This is cosmetic.
-
-All earlier findings are resolved: the MAJOR (Safari `timestamp`), the MINOR (silent PFR4 skip)
-and the SUGGESTION (tag comment).
-
-Test results from the previous pass, on identical patches:
-- `-p soos-invariants pfr`: 2 passed.
-- `-p soos-remote --test it push`: 83 passed.
-- `-p soos-remote --test it offline`: 33 passed.
+- **[MINOR]** `crates/enrollment-cli/src/service.rs` (`calibrate_attention`) — the command does not
+  itself detect a running `soos-daemon`; like `enroll`, `verify` and `calibrate-distance`, it relies
+  on the device being busy (`EBUSY`, reported as `CameraBusy`). Under ADR 2026-12-11 the daemon
+  holds the camera exclusively only while it streams, so during auto-standby the command can open
+  the camera next to a running daemon; a presence or PAM scan started in that window fails closed
+  (no fail-open, no security impact). This is the established pattern of every camera subcommand,
+  and the docs tell the owner to stop the daemon first. Optional follow-up shared by all camera
+  subcommands: refuse when the daemon socket or unit is active.
+- **[MINOR]** `Docs/ENROLLMENT_CLI.md` (camera ownership paragraph, a pre-existing sentence that
+  this diff extends) — "`soos-daemon` is the exclusive owner of the camera while it runs ... cannot
+  open the device (`EBUSY`)" is stricter than ADR 2026-12-11 ("exclusively only while it streams").
+  Pre-existing wording; align it in a later docs pass.
+- **[SUGGESTION]** `Docs/ENROLLMENT_CLI.md` — "no median ... is printed" is literally true, but for
+  a still owner the printed window reveals the median pose to within a degree; the ADR already
+  accepts printing the window on purpose. Optional rewording.
 
 ## 5. Final Verdict
 
