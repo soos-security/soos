@@ -261,7 +261,7 @@ larger frames decimated), because `soos-remote` has no image decoder.
 | `attention_min_pitch_deg` | integer (degrees) | `-15` | Lower end of the pitch window (negative: head tilted up); `-60..=60`, lower than `attention_max_pitch_deg`. |
 | `attention_max_pitch_deg` | integer (degrees) | `30` | Upper end of the pitch window (positive: head tilted down; a camera above the screen sees a slightly lowered head); `-60..=60`. |
 | `presence_intent` | string | `"none"` | Intent gesture of presence unlock (GitHub #680): `"none"` (presence unchanged) or `"double_blink"`, exact lower-case strings. `"long_close"` is not offered (owner decision 2026-12-12) and is refused like any other value; the error names the key, never the value. **No eye-state model ships yet**: with `"double_blink"` presence never unlocks and the daemon warns at start-up. See §6.5. |
-| `absence_lock` | string | `"off"` | Maximum security mode (GitHub #811): `"off"` or `"on"`, exact lower-case strings. With `"on"` the camera samples the owner while the owner's seat session is **unlocked**, and the owner's unlocked seat sessions are locked once the owner has not been seen for `absence_lock_delay_s`. It only ever locks. `"on"` needs `enabled = true` (a startup error otherwise). Any other value, and any unknown `[presence]` key starting with `abs` (a typo such as `absense_lock`), is a startup error naming the key, never the value. See §6.6 for the costs. |
+| `absence_lock` | string | `"off"` | Maximum security mode (GitHub #811): `"off"` or `"on"`, exact lower-case strings. With `"on"` the camera samples the owner while the owner's seat session is **unlocked**, and the owner's unlocked seat sessions are locked once the owner has not been seen for `absence_lock_delay_s`. It only ever locks. `"on"` needs `enabled = true` (a startup error otherwise). Any other value, and any other key that looks like these (ASCII case-insensitive: starting with `abs` or containing `absen`, such as `absense_lock` or `Absence_Lock`, in `[presence]`, at the root or in another table), is a startup error naming the key, never the value. It applies only to users who opted in to presence (§6 "Per-user opt-in"). See §6.6 for the costs. |
 | `absence_lock_delay_s` | integer (s) | `8` | Time without the owner in front of the camera before the lock; `3..=120`, validated even when `absence_lock = "off"`. |
 
 Presence is also a **per-user opt-in** (security review 2026-11-10, DPRS-02 / GitHub #516), stored
@@ -981,8 +981,9 @@ ADR 2026-12-12 "Presence Absence Lock (Maximum Security Mode)".
   session of that owner, once. It never unlocks: unlocking again uses the normal presence unlock
   (with the double blink if `presence_intent` is set, §6.5), face authentication or the password.
 - **When it samples.** Only in the tick that would otherwise end with "no locked session": the
-  unlocked, bound (`active`, local, seat, class `user`) sessions of exactly one UID who has an
-  enrolled template. Two owners at once (several seats) are not watched; an owner without a
+  unlocked, bound (`active`, local, seat, class `user`) sessions of exactly one UID who has opted
+  in to presence (`soos-enroll presence on`, the per-user marker of §6) and has an enrolled
+  template. A user who has not opted in is never sampled and never locked by this mode. Two owners at once (several seats) are not watched; an owner without a
   template (or with a template of another model or account) is not watched. At most one sample
   every `scan_interval_ms` (default 2 s). A sample is the unchanged PAD consensus at background
   priority, with the distance gate off (the owner anywhere in the frame counts as present) and
@@ -999,7 +1000,9 @@ ADR 2026-12-12 "Presence Absence Lock (Maximum Security Mode)".
   lock happens between the delay and the delay plus about one sample (about 3 s).
 - **Once per absence.** After the lock decision the watch stays quiet until the owner is matched
   again in the same unlocked period (re-armed, logged once) or a new unlocked period starts. A
-  failed or timed-out lock is logged and not retried for that absence. The lock action re-reads
+  failed or timed-out lock is logged and not retried for that absence; a partial lock logs the
+  counts of locked and failed sessions, and a lock decision that found every session already
+  locked logs that nothing needed locking. The lock action re-reads
   each session from logind and locks only the sessions still unlocked and still the owner's,
   through `ZbusLogind::lock_session` (the daemon's only `LockSession` call), the whole action
   bounded by 3 s.

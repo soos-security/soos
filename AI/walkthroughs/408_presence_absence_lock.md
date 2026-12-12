@@ -56,6 +56,18 @@ call.
 None. Existing tests are unchanged; the shared `MockPresenceLogind` fixture gained the
 `request_lock` method and its counters (setup, no assertion).
 
+Candid review follow-up (CHANGES_REQUESTED): the watch now honours the per-user presence opt-in
+(new test `test_abl6_owner_without_presence_opt_in_is_not_watched`: zero camera wakes, zero lock
+calls); the key-typo guard is ASCII case-insensitive, also catches keys containing `absen`, and
+refuses the keys at the root or in another table (new test
+`test_abl2_typo_guard_is_case_insensitive_and_table_aware`, new admin `unknown` cases); it runs
+before the typed parse so a table that denies unknown fields cannot echo the value; the lock log
+carries the failure count on a partial lock and says when nothing needed locking. One assertion of
+this PR's own invariant changed: `test_abl8_admin_mirror_matches_the_daemon_rules` checked
+`key.starts_with("abs")` in the admin copy and now checks
+`lower.starts_with("abs") || lower.contains("absen")` plus `to_ascii_lowercase()` in both copies
+and the `ABSENCE_LOCK_KEY_STEM` constant (stronger). No pre-existing test changed.
+
 ## 5. What only hardware or CI can verify
 
 - The false-lock rate in poor light, with backlight and during an hour of ordinary work, and the
