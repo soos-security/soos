@@ -39,6 +39,23 @@ pub const PUSH_MIN_INTERVAL_MS: u64 = 30_000;
 /// Alert notifications per rolling hour.
 pub const PUSH_MAX_PER_HOUR: u32 = 20;
 
+/// Largest message sequence number (GitHub #568): JavaScript's `Number.MAX_SAFE_INTEGER`, so
+/// the service worker compares every sequence number exactly. A stored larger value is
+/// malformed; a subscription at the bound is never stamped again.
+pub const MAX_PUSH_SEQUENCE: u64 = 9_007_199_254_740_991;
+/// Bytes of a delivery receipt tag (truncated HMAC-SHA-256, GitHub #568).
+pub const PUSH_RECEIPT_TAG_BYTES: usize = 16;
+/// Characters of a delivery receipt tag in unpadded base64url.
+pub const PUSH_RECEIPT_TAG_CHARS: usize = 22;
+
+const _: () = assert!(MAX_PUSH_SEQUENCE == (1u64 << 53) - 1);
+const _: () = assert!(PUSH_RECEIPT_TAG_CHARS == (PUSH_RECEIPT_TAG_BYTES * 4).div_ceil(3));
+// Four subscriptions of the longest endpoint with keys and sequence numbers, the VAPID key and
+// the receipt key fit the store bound.
+const _: () = assert!(
+    MAX_PUSH_SUBSCRIPTIONS * (soos_push_protocol::MAX_PUSH_ENDPOINT_BYTES + 256) + 512
+        <= MAX_PUSH_STORE_BYTES
+);
 const _: () = assert!(PUSH_COALESCE_MS < PUSH_MIN_INTERVAL_MS);
 const _: () = assert!(PUSH_MAX_PER_HOUR as u64 * PUSH_MIN_INTERVAL_MS <= 3_600_000);
 
