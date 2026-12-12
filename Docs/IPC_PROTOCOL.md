@@ -429,3 +429,47 @@ The read path never records an authentication attempt, wakes the camera, runs an
 **Client implementation** (GitHub #401, ADR 2026-10-15 "Lock-Screen Adapters for swaylock-plugin and hyprlock"). `soos-lockstatus` (`crates/lockstatus/src/client.rs`) sends one tagged `LockState` request per connection (`service` = `soos-lockstatus`, `uid_hint` = the caller's real UID, `deadline_monotonic_ns` = `CLOCK_MONOTONIC` + the budget left of the 250 ms poll budget after the coordination lock, at least 50 ms) under one cumulative deadline (non-blocking connect, re-armed `SO_SNDTIMEO`/`SO_RCVTIMEO`), refuses a zero or oversize length before allocating, decodes `LockStateResponse` first and a refusal `Response` second (any verdict, `Allow` included, is a refusal), and closes the connection. Every client process of a user (`--once`, `--watch`, `soos-lock-widget`) is serialized by an exclusive `flock` on `$XDG_RUNTIME_DIR/soos-lockstatus.lock`, which also caches the last answer for 250 ms and the 1 s / 2 s / 4 s back-off after failures: at most one connection per user at a time and about 4 requests per second in total. Details: `Docs/LOCKSCREEN_WIDGET.md` §7.
 
 **Verification.** `crates/protocol/tests/lock_state_tests.rs` (wire values, raw state byte, bound, strictness, exclusivity, proptest), the fuzz target `decode_lock_state`, `crates/daemon/tests/it/lock_state_board_tests.rs`, `lock_state_dispatcher_tests.rs`, `lock_state_presence_tests.rs` and `tests/invariants/src/lock_state_contract.rs`.
+
+## 15. Security Key PIN Blind Relay (GitHub #817 PR 3)
+
+ADR 2026-12-12 "Physical Security Key PIN Blind Relay and Unlock Modes"; types in
+`crates/protocol/src/key_relay.rs`. With `[hwkey] mode` other than `off` (`Docs/DAEMON.md`), the
+daemon may answer an `Auth` request with a relay instead of a `Response`, on the same one-shot
+connection. The PIN never crosses the socket in any form: `pam_soos.so` asks it through the PAM
+conversation (`PAM_PROMPT_ECHO_OFF`) and runs the CTAP2 PIN/UV auth protocol 2 key agreement
+itself; the daemon relays ciphertexts it cannot read.
+
+| Step | Direction | Message | Tag | Payload (fixed size) |
+|---|---|---|---|---|
+| 1 | PAM → daemon | `Request` (`Auth`) | `0xA0` | unchanged |
+| 2 | daemon → PAM | `KeyPinChallenge` | `0xB0` | version, `request_id`, `pin_protocol` (2), key-agreement point x, y (32 + 32 bytes); 99 bytes |
+| 3 | PAM → daemon | `KeyPinHash` | `0xA2` | version, `request_id`, platform point x, y, `pinHashEnc` (IV 16 + one AES block); 130 bytes |
+| 4 | daemon → PAM | `KeyPinToken` | `0xB1` | version, `request_id`, `clientDataHash` (32), token IV (16), encrypted PIN token (32); 114 bytes |
+| 5 | PAM → daemon | `KeyPinParam` | `0xA3` | version, `request_id`, `pinUvAuthParam` (HMAC-SHA-256, 32); 66 bytes |
+| 6 | daemon → PAM | `Response` | untagged | the final verdict, checked exactly as today (version, `matches_request`, deadline, suspend, freshness) |
+
+**Framing and strictness.** Every relay message is a length-prefixed codec v1 frame with a
+one-byte tag trailer (`>= 0x80`; the last byte of an untagged `Response` is a varint byte
+`< 0x80`). `decode_daemon_reply` reads a daemon payload as an untagged `Response` or a tagged
+`KeyPinChallenge` / `KeyPinToken`; `decode_key_pin_hash` and `decode_key_pin_param` accept only
+their own tag. Bodies are consumed exactly (no trailing byte, no doubled tag). The client
+classifier `decode_client_message` refuses `0xA2` and `0xA3` (`UnknownTag`), so a relay message
+on a fresh connection is closed without an answer. Each message carries `CURRENT_VERSION` and the
+`request_id` of the `Auth` request (`continues`): a message of another exchange is refused.
+`Debug` output is redacted and every message is zeroized on drop. Property tests and a
+never-panic fuzz of the decoders: `crates/protocol/tests/key_relay_tests.rs` (HWK24).
+
+**Bounds.** The PAM module reads the challenge under the clamped `timeout_ms` budget of the
+request; the PIN prompt is human time and is not charged to it; every later socket step (PIN
+hash, token, parameter and the final answer, the touch included) runs under a fresh clamped
+`timeout_ms` budget. Before the PIN hash is written, the module checks again with `SO_PEERCRED`
+that the daemon end runs as root (only the never-shipped `test-daemon-uid` feature relaxes it).
+The daemon waits for the PIN hash at most `KEY_PIN_ENTRY_TIMEOUT_MS` (60 s); every other step,
+the touch included, is bounded by `connection_timeout`. Any refusal (wrong PIN, blocked key, no
+enrolled key plugged, malformed or foreign relay message) is a final `Response` that is not
+`Allow`; a failed connection ends without an answer. Both fall back to `PAM_IGNORE`.
+
+**Compatibility.** With `mode = off` (the default) no relay message is ever sent and every `Auth`
+answer is byte-identical. A PAM module older than #817 PR 3 cannot decode a `KeyPinChallenge`
+and falls back to `PAM_IGNORE`, never to success. The relay is only started by a daemon frame
+ending with `0xB0`; any other tagged frame is decoded as before and refused.
