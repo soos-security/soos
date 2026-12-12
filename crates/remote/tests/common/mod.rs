@@ -25,6 +25,7 @@ pub mod camera;
 pub mod harness;
 pub mod intruder;
 pub mod journal;
+pub mod locate;
 pub mod passkey;
 pub mod push;
 pub mod ring;

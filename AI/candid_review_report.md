@@ -1,165 +1,214 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `feat/intruder-lights` (GitHub #743 part 3, `soos-lights`)
-- **Base (merge-base)**: `81d8205` (re-bound after the origin/main merge a4780b0 and fix 26e81d2: every changed line per file identical to the approved diff except `crates/lights/src/record.rs` `from_hex`, which now zips even and odd bytes after the unchanged odd-length check (equivalent, no indexing; record_tests 20/20); conflict resolutions in AGENTS.md, AI/ARCHITECTURE.md and project-facts.md keep main's `proximity` rows and add only this branch's lines; nothing from main leaks into or is dropped from the branch diff)
-- **Reviewed-Diff-Fingerprint**: `5e06256ea6668074087e7eda039fa100b1d77d7377c2312b079070acd92ec0dc`
-- **Audited Files**:
-  - Agent and project docs: `.agents/skills/dev-workflow/references/project-facts.md`,
-    `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-    `AI/architect_spec_intruder_alarm.md`, `AI/auditor_constraints_intruder_alarm_3.md`,
-    `AI/walkthroughs/405_intruder_lights_openrgb.md`.
-  - Workspace manifests: `Cargo.lock`, `Cargo.toml`.
-  - Docs: `Docs/INTRUDER_CRATE.md`, `Docs/LIGHTS_CRATE.md`, `Docs/NIXOS.md`, `Docs/README.md`,
-    `Docs/REMOTE_COMPANION.md`.
-  - `crates/intruder`: `src/{alarm_signal,strobe}.rs` and `tests/lights_seam_tests.rs`.
-  - `crates/lights/**`: `Cargo.toml`, `src/*`, `src/sdk/*` and `tests/*`.
-  - Nix: `nix/module.nix`, `nix/package.nix`.
-  - Packaging: `packaging/arch/PKGBUILD`, `packaging/debian/rules`, `packaging/rpm/soos.spec`,
-    `packaging/soos-lights.service`.
-  - Scripts: `scripts/install.sh`, `scripts/uninstall.sh`.
-  - Invariants: `tests/invariants/src/{intruder_alarm_contract,lib,lights_contract}.rs`.
+- **Target Branch**: `feat/remote-locate-pc`
+- **Base (merge-base)**: `df9d6737` (rebased onto #815; comparing every added and removed line of `81d82056..ff6eae37` with `df9d6737..HEAD` shows one difference: a comment in the business-crate list of `tests/invariants/src/lib.rs` now ends with "(30 -> 31)". The union conflicts in AGENTS.md, AI/ARCHITECTURE.md, AI/DECISIONS.md and Docs/README.md touch context lines only, and Cargo.lock adds only `soos-locate`. After the rebase, the `forbid_unsafe` and `loc_s` invariants pass, 14/14)
+- **Reviewed-Diff-Fingerprint**: `c22cdf38b21c8d7d07bef08961998677d4e6c6102a6c71fe9340f5ce7659210c`
+- **Audited Files**: AGENTS.md, AI/ARCHITECTURE.md, AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md,
+  AI/architect_spec_remote_locate.md, AI/walkthroughs/407_remote_locate_pc.md, Cargo.lock,
+  Cargo.toml, Docs/LOCATE_CRATE.md, Docs/README.md, Docs/REMOTE_COMPANION.md,
+  crates/companion-http/src/http.rs, crates/locate/{Cargo.toml, src/fix.rs, src/gate.rs,
+  src/geoclue.rs, src/lib.rs, src/mock.rs, src/source.rs, tests/locate_tests.rs},
+  crates/remote/{Cargo.toml, assets/app.js, assets/index.html, src/audit.rs, src/challenge.rs,
+  src/config.rs, src/lib.rs, src/main.rs, src/routes.rs, src/server.rs,
+  src/server/locate_handlers.rs, tests/common/harness.rs, tests/common/locate.rs,
+  tests/common/mod.rs, tests/it/locate_server_tests.rs, tests/it/main.rs},
+  tests/invariants/src/{crate_split_contract.rs, lib.rs, presence_unlock_contract.rs,
+  remote_battery_contract.rs, remote_companion_contract.rs, remote_direct_biometric_contract.rs,
+  remote_locate_contract.rs, remote_offline_contract.rs}
 
 ## 1. Executive Summary
 
-This is the second pass. The first pass, at fingerprint `805f6623…`, ended in
-CHANGES_REQUESTED with 2 MAJOR, 2 MINOR and 2 SUGGESTION findings. Fix commits `9df96cd` and
-`9402a36` address all six.
+This is the second review of GitHub #679, locating the PC on request from the phone. The first
+review approved the branch with four MINOR findings. The branch was then rebased onto
+`81d82056`, and two commits were added:
 
-I reviewed the delta `3b5b137..HEAD` and the code it affects:
-- the transport error path;
-- the driver session open;
-- the `match_record` callers in the activation carry-over, the replay and `locate`;
-- the RPM sections.
+- `a596badd`: `locate_funnel`, and wiping of the answered response body;
+- `ff6eae37`: documentation, ADR and the LOC-S9 contract.
 
-**First-pass findings:**
+I re-read the whole frozen patch, with extra attention on the new code.
 
-| # | First-pass finding | Status after the fixes |
-|---|---|---|
-| 1 | RPM `%files` lines placed inside `%install` | **Fixed.** Both lines are now in `%files`, next to `soos-lock-widget`. A new additive invariant parses the two sections. |
-| 2 | C5: a header refusal does not break the connection | **Fixed.** Any `read_packet` error (header refusal, short read, deadline) now sets `broken`. The listing therefore takes the C6 reconnect. A new test covers the oversized-header and bad-magic recovery. |
-| 3 | `match_record` takes a full identity without a uniqueness check | **Fixed.** A full identity must now be unique on both sides. The `id_stable` fallback already required that, so no current device is matched twice. In the deactivation path, two identical devices are still restored through their verified index hints. After a crash, the replay skips them as ambiguous, which is the spec's skip rule. |
-| 4 | Stale index before a driver's first change | **Fixed** (detailed below). |
-| 5 | `ClientInfoChanged()` side effect of each confirm | **Recorded** in `Docs/LIGHTS_CRATE.md` and the walkthrough. |
-| 6 | C26b carry-over instead of a replay at activation | **Recorded** as a deviation in the walkthrough and the ADR. |
+All four MINOR findings are resolved, and each fix fails closed:
 
-**Finding 4 in detail.** Every driver connection now re-reads its device before its first
-change: `Session::open` calls `controller(index)` after negotiating. The device must pass all of
-these checks:
-- its full identity matches the hash that the activation passes through `run_driver_checked`;
-- the plan's mode index is below the mode count;
-- the mode at that index has the same name;
-- for a per-LED plan, the LED count is unchanged.
+1. **Funnel opt-in.** `locate_funnel` defaults to `false`; it mirrors `camera_view_funnel`.
+2. **GeoClue documentation.** The docs now show `users=<UID>` and explain the spoofing risk.
+3. **Wiping.** The answered body and its encoded copy are wiped, and the `Debug` output of
+   `Response` no longer shows the body.
+4. **Crate size.** The figures in `AGENTS.md` are refreshed.
 
-A `DEVICE_LIST_UPDATED` seen during the re-read triggers one more re-read, then a drop. A device
-that fails the checks is dropped, and the restore still re-identifies it (C14). A stale index
-therefore never reaches the server's mode table.
+The design points verified in the first review still hold:
 
-The public `run_driver` passes no identity, so the pinned driver tests keep their behaviour.
+- the position flows only from the GeoClue reply into the HTTP body;
+- `no-store` is on every response;
+- the audit line carries the outcome only;
+- the passkey purpose is bound, single use and requires user verification;
+- `off` returns `404` for every method;
+- every GeoClue call is bounded.
+
+One new SUGGESTION is added.
+
+Tests run (through the shared lock, `CARGO_TARGET_DIR=/home/willi363/projet/soos-wf/target`):
+
+| Package and filter | Result |
+|---|---|
+| `soos-companion-http` | 22/22 |
+| `soos-locate` | 8/8 |
+| `soos-remote --test it rloc` (RLOC1–RLOC12) | 12/12 |
+| `soos-invariants`, filter `loc` (includes LOC-S9) | 158/158 |
+| `soos-invariants`, filter `roa` | 5/5 |
 
 ## 2. Test Changes
 
-| Range | Removed or changed test lines | Additions |
-|---|---|---|
-| `3b5b137..HEAD` | **None** (`git diff 3b5b137 HEAD -- 'crates/*/tests' tests/`, `^-` lines: empty) | `crates/lights/tests/developer_tests.rs` gains 3 tests: `test_ita37_bad_header_breaks_the_connection_and_the_listing_reconnects`, `test_ita40_identical_devices_never_match_one_entry_twice` and `test_ita38_driver_never_writes_to_a_stale_index`. `tests/invariants/src/lights_contract.rs` gains `test_lights_rpm_files_section_lists_binary_and_unit`. |
-| Whole patch | **None.** There is no new `#[ignore]`, `should_panic` or tolerance. | — |
+Mechanical listing from `target/candid_diff.patch`.
 
-**Earlier contract changes.** The tester's red contract `695fd0e` made two migrations:
-- the `ia1b` allow-list gains `crates/lights`;
-- the forbid-unsafe list gains `lights`.
+**Removed or changed assertions.** Unchanged since the first review, and still justified:
 
-Both follow from spec §3.1/§3.11 and are owner-authorized. The developer commits before the fixes
-added `developer_tests.rs` (8 tests) and `test_lights_setup_never_enables_the_unit`. Every one of
-those changes is additive.
+- `remote_direct_biometric_contract.rs` RDB-S2: the `getAssertion` counts go up by 1 for the
+  one new step-up, `requestLocate`, which also joins the credential list.
+- `remote_offline_contract.rs` ROA-S3: `latitude` and `longitude` are exempt only inside the
+  locate block of `app.js`. That block is delimited by markers that must each occur exactly once
+  and in order. Every other identifier stays banned inside the block, and everything outside it
+  keeps the full list.
+
+**Allow-list extensions.** `soos-locate` is added to the PAU zbus users, RBS-S6, RMC-S4 and
+`REMOTE_SOOS_DEPS`, and `locate` is added to the forbid-unsafe list.
+
+**New escape hatches.** None.
+
+**Harness setup change (`a596badd`).**
+
+- `Options` gains `locate_funnel: bool`, default `false`.
+- `harness_with` and the RLOC2 `bare` harness pass `locate_funnel: true`.
+- This is setup only: no assertion changed.
+- It does not hide a regression. The default `false` path is asserted on its own by RLOC11:
+  - a signed-in Funnel session gets `403 locate_tailnet_only` on both routes;
+  - zero fixes are asked;
+  - the tailnet still answers `200`;
+  - with the flag set, the same session is located.
+- Without the setup change, the existing Funnel cases of RLOC1–RLOC3 would test the
+  tailnet-only refusal instead of the session and passkey rules they are written for.
+- RLOC1 (`off` returns 404) runs with `locate_funnel: true`. The `off` check comes before the
+  Funnel check, so the flag cannot affect that result.
+
+**New tests.**
+
+- RLOC11 (Funnel default) and RLOC12 (config key):
+  - default `false`;
+  - `true` needs `locate = "on_request"` and `allow_funnel = true`, with a typed error for each;
+  - a non-boolean value is `Syntax`.
+- LOC-S9 (static contract):
+  - the `Debug` output of `Response` prints the body length, not the body;
+  - the dispatcher and both writers wipe;
+  - the Funnel check sits in `gate_csrf`;
+  - the config default is `false`.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-**Wire layout, re-verified against the OpenRGB 1.0rc3 sources** (`RGBController.cpp:131`,
-`:1386`, `:1571`; `NetworkServer.cpp:585-860`, `:1019`, `:1074-1123`):
-- header, packet ids and the v3/v4 blob;
-- the mode record;
-- the size fields;
-- the matrix framing.
+**Can `locate_funnel` be bypassed?** No. The scenarios I tried:
 
-The re-read added before the first change reuses the existing, bounded `controller()` request.
+- **How the Funnel path is detected.** `ctx.class` comes from `caller.class()` in the
+  dispatcher, which is how every Funnel rule already decides (camera, lock, unlock push). The
+  class is derived from the connection, not from anything the client sends in the request.
+- **Both routes, every method.**
+  - `locate_options` and `locate` both call `gate_csrf` as their first step.
+  - Inside `gate_csrf`, the Funnel check runs immediately after the `off` check, and before the
+    CSRF check, the body read, the lockout, the challenge and the fix.
+  - Only POST resolves to the two handlers. GET and HEAD resolve to `MethodNotAllowed`, which
+    cannot reach a fix. With `off`, they become `404` through `visible()`.
+  - An anonymous Funnel caller is refused earlier still, with `403 login_required`, before
+    routing.
+- **Wiring in the service.** `with_locate_funnel(locate_funnel)` is applied only inside the
+  `OnRequest` branch. Config parsing rejects `locate_funnel = true` without `on_request` or
+  without `allow_funnel`. The value is copied into `LocateRuntime` when `Shared` is built, so a
+  stale or default state cannot turn it on.
 
-**Scenario: a garbled re-read.** The codec error makes the session fail with
-`SessionError::Server`. The driver gets one reconnect, then the device is dropped, and it is
-still restored. **PASS.**
+PASS.
 
-**Deviation C15 (accepted).** After each frame, the driver does a `REQUEST_PROTOCOL_VERSION`
-round trip:
-- the server stores min(4,5)=4 again, so the negotiated version never changes;
-- the wait is bounded by the absolute 2 s reply deadline;
-- the server's `ClientInfoChanged()` side effect is now documented.
-
-**Deviation C16 (accepted).** A mode with `colors_max == 0` is still driven:
-- the pinned test `test_ita38_plan_custom_mode_only_without_qualifying_mode` requires it;
-- upstream `SetModeDescription` copies any colour count;
-- only the colours change.
+**ADR wording.** The ADR now says locate is tailnet-only by default, under the camera-view rule.
+PASS.
 
 ### PAM Concurrency & Deadlines
 
-There is no PAM change. In the lights crate, every new read runs under the existing absolute
-reply deadline. Joins and the restore keep their bounds (`DRIVER_JOIN_MS`, `RESTORE_DEADLINE_MS`).
-**PASS.**
+Not applicable: the PAM crate is untouched. The bounds of the GeoClue adapter are unchanged:
+
+- 3 s per call;
+- 3 s to connect;
+- at most 60 polls;
+- a 15 s deadline for the whole fix.
+
+PASS.
 
 ### Panic Safety & Fail-Closed
 
-- `clippy -D warnings` is clean for `soos-lights`.
-- The panic grep of `crates/lights/src` finds nothing.
-- `drive_once` carries a scoped `#[allow(clippy::too_many_arguments, reason = …)]`. That is a
-  lint exemption, not a panic path.
+- The new code paths contain no `unwrap` or `expect`.
+- `Vec::zeroize` cannot panic.
+- A Funnel caller without the flag gets a fixed `403` and no fix.
 
-**PASS.**
+PASS.
 
 ### Test Integrity & Anti-Weakening
 
-| Check | Result |
-|---|---|
-| `nix develop --command cargo test --locked -p soos-lights -p soos-intruder --all-features` | Every binary is green: developer 11, driver 19, lifecycle 30, transport 14, and the rest unchanged. |
-| `cargo test -p soos-invariants -- lights ia1b forbid_unsafe intruder` | 47 passed. |
-| `cargo fmt --all -- --check` | OK. |
-
-**Can the new tests fail?** Yes. The stale-index test and the bad-header test both fail against
-the code as it was before the fixes.
+See section 2. Only setup changed, and the default path has its own test. PASS.
 
 ### Memory, Bounds & Secrets
 
-No new allocation is unbounded. The logs still carry only fixed texts and device indexes. The
-identity hash is passed in memory to the driver thread and is never logged. **PASS.**
+**Wiping.**
+
+- `handle_connection` wipes `response.body` after `answer()` returns, on every answered path.
+- Both writers, `respond_with` and the anonymous-Funnel branch of `answer`, wipe the encoded
+  bytes after the bounded write, whether or not the write succeeded.
+
+**Stale heap copies.** `response_body` reserves 128 bytes. The longest possible body is 119
+bytes (latitude -90, longitude -180, accuracy 1,000,000 and a `u64::MAX` timestamp), so the
+string never reallocates. `encode_response` reallocates only when it grows the head buffer,
+which holds no body at that point. No unwiped copy of the position is left on the normal path.
+The docs state the best-effort limits: kernel, Tailscale and phone copies are out of reach.
+
+**Debug output.** The manual `Debug` of `Response` prints `body_len` only.
+
+**Documentation.** `Docs/REMOTE_COMPANION.md` section 2p now shows `users=<UID>`. It explains
+why `system=true` is needed, why `users=` must stay set, and the `DesktopId` spoofing risk.
+
+PASS.
 
 ### Supply Chain & Automation
 
-**RPM `%files` fixed; no dependency or lock change in the delta. PASS.**
+- No new external crate.
+- `deny.toml` is unchanged and needs no change.
+- `soos-companion-http` changes only the `Debug` of `Response`, and its 22 tests pass.
+
+PASS.
 
 ### English-Only Policy
 
-**PASS.**
+All code, comments, docs, UI strings and commit messages are in English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `crates/lights/src/driver.rs:388-399` and the walkthrough's "Candid review
-  follow-ups" bullet: the comment and the docs overstate one behaviour.
-  - **What they say:** a `DEVICE_LIST_UPDATED` seen during the negotiation triggers one more
-    re-read.
-  - **What the code does:** it clears the flag (`take_list_updated()`) before the first re-read,
-    so only an update seen during the re-read triggers the second read.
-  - **Why it is safe:** the first re-read already happens after the negotiation and checks the
-    identity, so the behaviour is still correct. Only the text is inaccurate.
-  - **Suggested correction:** fix the wording in a later change.
-- **[SUGGESTION]** A residual window remains between the re-read and the first `UPDATEMODE` of a
-  connection, below one millisecond on loopback.
-  - **The window:** if the device list changes inside it, the first frame can reach a shifted
-    index before the confirmation sees `DEVICE_LIST_UPDATED` and drops the driver.
-  - **Why it is acceptable:** it is far narrower than before. It is bounded by C13 (the index
-    comes from the device as last read) and covered by R-2 and L1.
-  - **Suggested correction:** document it next to R-2.
+The four MINOR findings of the first review are resolved:
 
-- **[MINOR]** `.agents/skills/dev-workflow/references/project-facts.md:56`: the forbid-unsafe summary still says "30 crates" and does not name `lights`, while `test_business_crates_forbid_unsafe_code` now lists 31 (the `(29 -> 30)` comment in `tests/invariants/src/lib.rs` is stale after main's additions). Documentation drift only; refresh in a follow-up.
+- **MINOR-1 (Funnel opt-in):** fixed by `locate_funnel`.
+- **MINOR-2 (GeoClue `users=`):** fixed in the docs.
+- **MINOR-3 (body wiping):** fixed.
+- **MINOR-4 (`AGENTS.md` figures):** refreshed. The follow-up #671 extraction is now stated as
+  due.
+
+Open suggestions:
+
+- **[SUGGESTION-1]** `crates/remote/assets/app.js` (`locateFailed`): the reasons table has no
+  text for `locate_tailnet_only`, so a Funnel user sees the generic "Locate refused (403)". Add a
+  line such as "Locating is available on the tailnet only (locate_funnel)", following
+  `camera_tailnet_only`.
+- **[SUGGESTION-2]** `app.js` (`showApp`): the "Locate this PC" card is shown even when
+  `locate = "off"`. Carried over from the first review.
+- **[SUGGESTION-3]** `locate_handlers.rs`: when `gate.begin()` refuses after the passkey has
+  been verified, the passkey prompt is wasted. This fails closed and is acceptable. Carried over
+  from the first review.
 
 ## 5. Final Verdict
+
+No CRITICAL or MAJOR findings. All earlier MINOR findings are fixed, and every fix fails closed.
 
 **VERDICT: APPROVED**

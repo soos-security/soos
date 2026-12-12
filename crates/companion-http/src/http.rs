@@ -214,7 +214,10 @@ pub fn body_refusal_status(buf: &[u8]) -> u16 {
 }
 
 /// A fully computed non-streaming response.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` prints the body length only, never the body (GitHub #679: a located answer carries
+/// the PC's position).
+#[derive(Clone, PartialEq, Eq)]
 pub struct Response {
     /// Status code.
     pub status: u16,
@@ -224,6 +227,17 @@ pub struct Response {
     pub body: Vec<u8>,
     /// Additional headers (for example `Allow`).
     pub extra_headers: Vec<(&'static str, String)>,
+}
+
+impl std::fmt::Debug for Response {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Response")
+            .field("status", &self.status)
+            .field("content_type", &self.content_type)
+            .field("body_len", &self.body.len())
+            .field("extra_headers", &self.extra_headers)
+            .finish()
+    }
 }
 
 impl Response {

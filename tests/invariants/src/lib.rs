@@ -693,6 +693,8 @@ mod tests {
             "push-core",
             // GitHub #743 part 3: the intruder alarm lights through OpenRGB (29 -> 30).
             "lights",
+            // GitHub #679: locate the PC on request (redacted fix, gate, GeoClue2 adapter) (30 -> 31).
+            "locate",
         ];
 
         for crate_name in business_crates {
@@ -4542,3 +4544,9 @@ mod remote_serve_check_contract;
 /// fixed late text, on the raw and the mutable declarative path; constants mirrored; docs.
 #[cfg(test)]
 mod remote_push_freshness_contract;
+
+/// Locate the PC on request (GitHub #679, rows LOC-S1 to LOC-S8): `soos-locate` is a leaf that
+/// never logs or writes, `Fix` is redacted and closed, the GeoClue adapter uses the pinned
+/// system bus only, a fix reaches the HTTP answer only, the web app loads nothing third-party.
+#[cfg(test)]
+mod remote_locate_contract;

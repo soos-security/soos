@@ -843,6 +843,8 @@ fn test_rmc_s4_remote_is_a_leaf_crate() {
                         || key == "soos-push-protocol"
                         || key == "soos-ring"
                         || key == "soos-intruder"
+                        // GitHub #679: soos-locate (on-request position, GeoClue2).
+                        || key == "soos-locate"
                         || key == "soos-web-crypto"
                         || key == "soos-preview-jpeg"
                         || key == "soos-companion-http"

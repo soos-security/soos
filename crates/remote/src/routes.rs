@@ -87,6 +87,11 @@ pub enum Route {
     LostModeOptions,
     /// `POST /api/lost-mode` (body: the passkey assertion): arms lost mode, never clears it.
     LostMode,
+    /// `POST /api/auth/locate/options` (GitHub #679); `404` while `locate` is `off`.
+    LocateOptions,
+    /// `POST /api/locate` (body: the passkey assertion): one position of the PC in the answer
+    /// only (GitHub #679); `404` while `locate` is `off`.
+    Locate,
     /// `GET /api/camera/stream/<token>`; the token is never kept in the route (it is
     /// `Debug`-logged), the handler re-reads it from the path.
     CameraStream,
@@ -108,6 +113,10 @@ pub enum Route {
     MethodNotAllowed,
 }
 
+/// Path of the locate `POST` route (GitHub #679).
+pub const LOCATE_PATH: &str = "/api/locate";
+/// Path of the locate options `POST` route (GitHub #679).
+pub const LOCATE_OPTIONS_PATH: &str = "/api/auth/locate/options";
 /// Path of the lock `POST` route.
 pub const LOCK_PATH: &str = "/api/lock";
 /// Path of the unlock `POST` route.
@@ -208,6 +217,8 @@ fn post_route(path: &str) -> Option<Route> {
         RING_STOP_PATH => Some(Route::RingStop),
         LOST_MODE_OPTIONS_PATH => Some(Route::LostModeOptions),
         LOST_MODE_PATH => Some(Route::LostMode),
+        LOCATE_OPTIONS_PATH => Some(Route::LocateOptions),
+        LOCATE_PATH => Some(Route::Locate),
         INTRUDER_ARM_PATH => Some(Route::IntruderArm),
         INTRUDER_DISARM_OPTIONS_PATH => Some(Route::IntruderDisarmOptions),
         INTRUDER_DISARM_PATH => Some(Route::IntruderDisarm),
@@ -470,7 +481,8 @@ fn check_action_csrf(
 /// `/api/unlock`, `/api/auth/login/verify`, `/api/auth/register/options`,
 /// `/api/auth/register/verify`, `/api/push/subscribe`, `/api/push/unsubscribe`,
 /// `/api/push/receipt` (GitHub #568), `/api/camera/start`, `/api/ring/start`,
-/// `/api/lost-mode` (GitHub #570) and `/api/intruder-alarm/disarm` (GitHub #743).
+/// `/api/lost-mode` (GitHub #570), `/api/intruder-alarm/disarm` (GitHub #743) and
+/// `/api/locate` (GitHub #679).
 #[must_use]
 pub fn accepts_body(method: Method, path: &str) -> bool {
     let path = path.split('?').next().unwrap_or(path);
@@ -488,6 +500,7 @@ pub fn accepts_body(method: Method, path: &str) -> bool {
                 | RING_START_PATH
                 | LOST_MODE_PATH
                 | INTRUDER_DISARM_PATH
+                | LOCATE_PATH
         )
 }
 
@@ -513,8 +526,9 @@ pub fn is_funnel_public(route: Route) -> bool {
 /// Pure: the state-changing routes that need a web session on the tailnet path whenever
 /// `rp_id` is configured (GitHub #751, second half of remedy (a) of review RIDN-01, GitHub #601;
 /// owner decisions #601 Q1 a / Q2 a, extended to ring stop and intruder arm): `Lock`,
-/// `AlertsAck`, `PushSubscribe`, `PushUnsubscribe`, `PushTest`, `CameraStop`, `RingStop` and
-/// `IntruderArm`. Reads stay open; the routes that verify a fresh passkey assertion per action
+/// `AlertsAck`, `PushSubscribe`, `PushUnsubscribe`, `PushTest`, `CameraStop`, `RingStop`,
+/// `IntruderArm`, and the two locate routes, which need a web session **and** a fresh passkey
+/// assertion (GitHub #679). Reads stay open; the routes that verify a fresh passkey assertion per action
 /// (unlock, lost mode, camera start, ring start, intruder disarm) and the enrollment routes
 /// (enrollment code) keep their own proof.
 #[must_use]
@@ -529,6 +543,8 @@ pub fn requires_tailnet_session(route: Route) -> bool {
             | Route::CameraStop
             | Route::RingStop
             | Route::IntruderArm
+            | Route::LocateOptions
+            | Route::Locate
     )
 }
 
