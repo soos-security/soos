@@ -31,3 +31,8 @@ override_dh_auto_install:
 override_dh_auto_test:
 	# Tests are executed via cargo test in CI
 	cargo test --locked --workspace --no-run || true
+
+# The intruder alarm lights user unit (GitHub #743 part 3) is installed disabled (QL2): each
+# user opts in with systemctl --user. debhelper would otherwise enable user units globally.
+override_dh_installsystemduser:
+	dh_installsystemduser --no-enable --no-start

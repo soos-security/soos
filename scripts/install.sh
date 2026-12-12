@@ -70,6 +70,9 @@
 #     soos-lock-widget 0755 in <prefix>/bin when built (optional artifacts), the
 #     GNOME Shell system extension soos-lockscreen@soos (0755 directory, 0644 files)
 #     and the hyprlock snippet (0644); journaled and rolled back like every file
+#   - Intruder alarm lights (GitHub #743 part 3): soos-lights 0755 in <prefix>/bin and its
+#     user unit 0644 in <prefix>/lib/systemd/user when built, ExecStart= rewritten to the
+#     installed binary; installed disabled, never turned on by any script (QL2)
 #   - soos-gui desktop entry, AppStream metainfo and scalable icon (GitHub #361) 0644
 #     under <prefix>/share/{applications,metainfo,icons/hicolor/scalable/apps}; journaled
 #   - Pre-existing system directories (bin, PAM module dir, ...) are never re-moded
@@ -153,6 +156,23 @@ push_sender_prefix_ok() {
         /home/*|/root/*|/run/*|/tmp/*|/var/tmp/*|/var/log/*|/var/lib/systemd/coredump/*|/proc/*|/sys/*|/dev/*)
             return 1 ;;
     esac
+    return 0
+}
+
+# Intruder alarm lights (GitHub #743 part 3, Docs/LIGHTS_CRATE.md): the user helper
+# soos-lights and its user unit. The unit is installed disabled (owner decision QL2): the user
+# opts in with `systemctl --user` or the NixOS option; no script turns it on. Its ExecStart= is
+# rewritten to <prefix>/bin/soos-lights, so the prefix must be printable in a unit file.
+LIGHTS_ARTIFACT="soos-lights"
+LIGHTS_UNIT="soos-lights.service"
+lights_prefix_ok() {
+    local prefix="$1" component
+    local -a parts=()
+    [[ "${prefix}" =~ ${PUSH_SENDER_PREFIX_RE} ]] || return 1
+    IFS=/ read -r -a parts <<< "${prefix#/}"
+    for component in "${parts[@]}"; do
+        [[ "${component}" == "." || "${component}" == ".." ]] && return 1
+    done
     return 0
 }
 
@@ -401,6 +421,9 @@ POLKIT_POLICY_SRC="${WORKSPACE_ROOT}/packaging/polkit/org.soos.policy"
 # Each entry is "<file name>:<directory under <prefix>/share>".
 DESKTOP_METADATA_SRC_DIR="${WORKSPACE_ROOT}/packaging/desktop"
 TARGET_SHARE_DIR="${DESTDIR}${PREFIX}/share"
+# User units of the per-user manager (<prefix>/lib/systemd/user; searched for /usr and
+# /usr/local).
+TARGET_USER_UNIT_DIR="${DESTDIR}${PREFIX}/lib/systemd/user"
 DESKTOP_METADATA=(
     "io.github.soos_security.soos.desktop:applications"
     "io.github.soos_security.soos.metainfo.xml:metainfo"
@@ -468,6 +491,7 @@ info "Binaries:           ${TARGET_BIN_DIR}"
 info "Daemon libexec:     ${TARGET_LIBEXEC_DIR}"
 info "PAM Module:         ${TARGET_PAM_DIR}/pam_soos.so"
 info "Systemd Unit:       ${TARGET_SYSTEMD_DIR}/soos-daemon.service"
+info "Lights user unit:   ${TARGET_USER_UNIT_DIR}/soos-lights.service (when built; installed disabled)"
 info "State Directory:    ${TARGET_STATE_DIR}"
 if [[ "${LIVE_INSTALL}" = true ]]; then
     info "Runtime Directory:  ${TARGET_RUN_DIR}"
@@ -744,6 +768,16 @@ if [[ -n "${RESOLVED_ARTIFACT_DIR:-}" ]]; then
         fi
     else
         info "Optional push sender not built, skipped: ${PUSH_SENDER_ARTIFACT} (cargo build --release --locked --workspace builds it)"
+    fi
+    candidate="${RESOLVED_ARTIFACT_DIR}/${LIGHTS_ARTIFACT}"
+    if [[ -f "${candidate}" && -s "${candidate}" ]]; then
+        ARTIFACT_PATHS[${LIGHTS_ARTIFACT}]="${candidate}"
+        [[ -f "${WORKSPACE_ROOT}/packaging/${LIGHTS_UNIT}" ]] \
+            || preflight_fail "Lights unit missing from the checkout: packaging/${LIGHTS_UNIT}"
+        lights_prefix_ok "${PREFIX}" \
+            || preflight_fail "--prefix ${PREFIX}: the lights user unit needs an absolute, normalised prefix of letters, digits and . _ + - for its ExecStart= line."
+    else
+        info "Optional intruder alarm lights not built, skipped: ${LIGHTS_ARTIFACT} (cargo build --release --locked --workspace builds it)"
     fi
 fi
 if [[ "${PREFIX}" != "/usr" && "${PREFIX}" != "/usr/local" ]]; then
@@ -1168,6 +1202,26 @@ if [[ -n "${ARTIFACT_PATHS[${PUSH_SENDER_ARTIFACT}]:-}" ]]; then
     elif [[ -e "${PUSH_SENDER_DROP_IN_DIR}/prefix.conf" ]]; then
         # Without install.sh's marker on its first line, the file is the administrator's own.
         warn "Keeping ${PUSH_SENDER_DROP_IN_DIR}/prefix.conf: it was not written by scripts/install.sh"
+    fi
+fi
+
+# 5c. Intruder alarm lights (GitHub #743 part 3): the binary and the user unit, installed
+#     disabled (QL2). ExecStart= names the installed binary.
+if [[ -n "${ARTIFACT_PATHS[${LIGHTS_ARTIFACT}]:-}" ]]; then
+    tracked_install 0755 "${ARTIFACT_PATHS[${LIGHTS_ARTIFACT}]}" "${TARGET_BIN_DIR}/${LIGHTS_ARTIFACT}"
+    success "Installed ${TARGET_BIN_DIR}/${LIGHTS_ARTIFACT}"
+    if [[ -L "${TARGET_USER_UNIT_DIR}" || -L "${TARGET_USER_UNIT_DIR}/${LIGHTS_UNIT}" ]]; then
+        error "Refusing to install the lights unit through the symbolic link ${TARGET_USER_UNIT_DIR}"
+        exit 1
+    fi
+    ensure_dir "${TARGET_USER_UNIT_DIR}" 0755
+    LIGHTS_UNIT_SRC="${BACKUP_DIR}/${LIGHTS_UNIT}"
+    sed -e "s|^ExecStart=.*\$|ExecStart=${PREFIX}/bin/${LIGHTS_ARTIFACT}|" \
+        "${WORKSPACE_ROOT}/packaging/${LIGHTS_UNIT}" > "${LIGHTS_UNIT_SRC}"
+    tracked_install 0644 "${LIGHTS_UNIT_SRC}" "${TARGET_USER_UNIT_DIR}/${LIGHTS_UNIT}"
+    success "Installed ${TARGET_USER_UNIT_DIR}/${LIGHTS_UNIT} (disabled; opt in with systemctl --user)"
+    if [[ "${PREFIX}" != "/usr" && "${PREFIX}" != "/usr/local" ]]; then
+        warn "--prefix ${PREFIX}: the user manager does not search ${PREFIX}/lib/systemd/user; link the lights unit into ~/.config/systemd/user to use it."
     fi
 fi
 

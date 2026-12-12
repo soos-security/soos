@@ -73,6 +73,10 @@ package() {
     install -Dm755 "target/release/soos-push-sender" "${pkgdir}/usr/libexec/soos/soos-push-sender"
     install -Dm644 "packaging/soos-push-sender@.socket" "${pkgdir}/usr/lib/systemd/system/soos-push-sender@.socket"
     install -Dm644 "packaging/soos-push-sender@.service" "${pkgdir}/usr/lib/systemd/system/soos-push-sender@.service"
+    # Intruder alarm lights (GitHub #743 part 3; Docs/LIGHTS_CRATE.md): a user unit that the
+    # package never turns on (QL2); each user opts in with systemctl --user.
+    install -Dm755 "target/release/soos-lights" "${pkgdir}/usr/bin/soos-lights"
+    install -Dm644 "packaging/soos-lights.service" "${pkgdir}/usr/lib/systemd/user/soos-lights.service"
 
     # 4. Install PAM configuration snippet
     # Reference snippet only: a file in /etc/pam.d would be a PAM service (GitHub #209).

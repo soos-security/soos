@@ -398,3 +398,16 @@ fn test_lights_install_uninstall_and_packaging_lists() {
     }
     assert!(spec.contains("%{_bindir}/soos-lights"), "soos.spec %files");
 }
+
+/// ITA42 (§3.8, QL2; auditor constraint C34, developer-added): `scripts/setup.sh` never turns
+/// the lights unit on (no non-comment line names both `enable` and `soos-lights`).
+#[test]
+fn test_lights_setup_never_enables_the_unit() {
+    let setup = read("scripts/setup.sh");
+    for line in setup.lines().filter(|l| !l.trim_start().starts_with('#')) {
+        assert!(
+            !(line.contains("enable") && line.contains("soos-lights")),
+            "setup.sh never enables soos-lights (QL2): {line}"
+        );
+    }
+}

@@ -111,6 +111,9 @@ rustPlatform.buildRustPackage {
     ln -s "$out/bin/soos-push-sender" "$out/libexec/soos/soos-push-sender"
     install -Dm755 scripts/provision_master_key.sh "$out/libexec/soos/provision-master-key"
 
+    # soos-lights (GitHub #743 part 3) is built and installed in $out/bin with the other
+    # workspace binaries; its user unit comes from nix/module.nix (services.soos.lights).
+
     # Lock-screen adapters (Docs/LOCKSCREEN_WIDGET.md).
     for f in metadata.json extension.js stylesheet.css; do
       install -Dm644 "packaging/gnome-shell/soos-lockscreen@soos/$f" \

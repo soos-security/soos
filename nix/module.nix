@@ -3,9 +3,10 @@
 # packaging/soos-daemon.service), model deployment into /var/lib/soos/models from
 # the nix store (so the ConditionPathExists of the shipped unit becomes an
 # ExecStartPre guarantee), first-start master-key provisioning, opt-in PAM
-# activation and the opt-in soos-remote user service
+# activation, the opt-in soos-remote user service
 # (services.soos.remote.enable, the replacement for
-# scripts/install_remote.sh). PAM activation is opt-in exactly like everywhere
+# scripts/install_remote.sh) and the opt-in soos-lights user service
+# (services.soos.lights.enable, the intruder alarm lights through OpenRGB). PAM activation is opt-in exactly like everywhere
 # else in soos (scripts/setup.sh never activates PAM either): list the PAM
 # services in services.soos.pam.services. pam_soos.so answers PAM_IGNORE on any
 # error, so the password prompt always continues to work.
@@ -13,6 +14,13 @@
 
 let
   cfg = config.services.soos;
+
+  # The OpenRGB facts the lights warnings read (spec AI/architect_spec_intruder_alarm.md
+  # section 3.8). Read through lib.attrByPath with safe defaults, so evaluation never fails
+  # when the openrgb module or its unit is absent; the soos module never defines that unit.
+  openrgbEnabled = lib.attrByPath [ "services" "hardware" "openrgb" "enable" ] false config;
+  openrgbExecStart = lib.concatStringsSep " " (lib.toList
+    (lib.attrByPath [ "systemd" "services" "openrgb" "serviceConfig" "ExecStart" ] "" config));
 
   tomlFormat = pkgs.formats.toml { };
   daemonToml = tomlFormat.generate "soos-daemon.toml" cfg.settings;
@@ -155,6 +163,49 @@ in
         '';
       };
     };
+
+    # Intruder alarm lights (GitHub #743 part 3, Docs/LIGHTS_CRATE.md, Docs/NIXOS.md).
+    lights = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Install the soos-lights user service (a port of
+          packaging/soos-lights.service): while the intruder alarm flashes, every
+          device of the local OpenRGB SDK server strobes red, and each device gets
+          its previous lighting back afterwards.
+
+          Photosensitivity warning: the strobe flashes the room lighting about 4
+          times per second (3 flashes of 60 ms within 760 ms, an 8.3 Hz burst),
+          above the WCAG 2.3.1 three-flash threshold, for everyone in the room.
+          `reduceMotion` gives a 1 Hz pulse; lights.toml can set `pulse` or
+          `steady` per device.
+
+          Needs `services.hardware.openrgb.enable = true` (or another OpenRGB SDK
+          server on `port`). OpenRGB listens on every interface by default: bind it
+          to loopback by adding `--server-host 127.0.0.1` to the ExecStart of the
+          openrgb system unit with lib.mkForce (Docs/NIXOS.md, section
+          soos-lights), and keep the firewall closed on the port. Like every option
+          here it is gated on `services.soos.enable`.
+        '';
+      };
+
+      port = lib.mkOption {
+        type = lib.types.port;
+        default = 6742;
+        description = "TCP port of the OpenRGB SDK server on loopback (soos-lights --port).";
+      };
+
+      reduceMotion = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Photosensitivity: pulse at 1 Hz instead of the strobe (SOOS_REDUCE_MOTION=1).
+          The strobe flashes the room lighting about 4 times per second (an 8.3 Hz
+          burst), above the WCAG 2.3.1 three-flash threshold.
+        '';
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -206,6 +257,48 @@ in
         UMask = "0077";
       };
     };
+
+    # Intruder alarm lights (GitHub #743 part 3): same sandbox as
+    # packaging/soos-lights.service; never enabled by services.soos.enable alone.
+    systemd.user.services.soos-lights = lib.mkIf cfg.lights.enable {
+      description = "soos intruder alarm lights (OpenRGB)";
+      documentation = [ "https://github.com/soos-security/soos/blob/main/Docs/LIGHTS_CRATE.md" ];
+      after = [ "graphical-session.target" ];
+      wantedBy = [ "default.target" ];
+      environment = lib.optionalAttrs cfg.lights.reduceMotion { SOOS_REDUCE_MOTION = "1"; };
+
+      serviceConfig = {
+        Type = "exec";
+        ExecStart = "${cfg.package}/bin/soos-lights --port ${toString cfg.lights.port}";
+        Restart = "on-failure";
+        RestartSec = 2;
+        # EXIT_CONFIG (78): bad argument, runtime directory, lights.toml or a second instance.
+        RestartPreventExitStatus = 78;
+        NoNewPrivileges = true;
+        RestrictAddressFamilies = "AF_UNIX AF_INET AF_INET6";
+        IPAddressDeny = "any";
+        IPAddressAllow = "localhost";
+        LockPersonality = true;
+        MemoryDenyWriteExecute = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        SystemCallArchitectures = "native";
+        UMask = "0077";
+        UnsetEnvironment = "RUST_LOG";
+        LimitCORE = 0;
+        SystemCallFilter = "@system-service";
+        SystemCallErrorNumber = "EPERM";
+        RestrictNamespaces = true;
+      };
+    };
+
+    # Reminders, not assertions: a user may run OpenRGB some other way (section 3.8).
+    warnings = lib.optionals cfg.lights.enable (
+      lib.optional (!openrgbEnabled)
+        "services.soos.lights.enable is set but services.hardware.openrgb.enable is false: soos-lights needs an OpenRGB SDK server on port ${toString cfg.lights.port}."
+      ++ lib.optional (openrgbEnabled && !(lib.hasInfix "--server-host" openrgbExecStart))
+        "services.soos.lights: the OpenRGB server runs without --server-host, so it listens on every interface (0.0.0.0). Bind it to loopback with --server-host 127.0.0.1 (Docs/NIXOS.md, section soos-lights) and keep the firewall closed on the port."
+    );
 
     systemd.services.soos-daemon = {
       description = "soos Local Facial Biometric Authentication Daemon";
