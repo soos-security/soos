@@ -1,191 +1,122 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `feat/android-proximity-service`
-- **Base (merge-base)**: `bc7ba45d`
-- **Reviewed-Diff-Fingerprint**: `72592d0510724b0112c4c468dbf364f10b95ff249ea8d422e14c4bd6b0128a39`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_android_proximity_service.md`, `AI/walkthroughs/412_android_proximity_service.md`, `Docs/PROXIMITY_PAIRING.md`, `Docs/REMOTE_COMPANION.md`, `android/app/src/main/AndroidManifest.xml`, `android/app/src/main/java/org/soos/remote/Proximity.kt`, `android/app/src/main/java/org/soos/remote/ProximityActivity.kt`, `android/app/src/main/java/org/soos/remote/ProximityService.kt`, `android/app/src/main/res/values/strings.xml`, `android/app/src/main/res/xml/shortcuts.xml`, `android/app/src/test/java/org/soos/remote/ProximityTest.kt`, `scripts/android_build.sh`, `tests/invariants/src/android_proximity_contract.rs`, `tests/invariants/src/android_twa_contract.rs`, `tests/invariants/src/lib.rs`
+- **Target Branch**: `feat/ring-tone-p1`
+- **Base (merge-base)**: `e773f5d8`
+- **Reviewed-Diff-Fingerprint**: `69e65bb8ea3defa2d7efd919e4a1d23197fae0955e2aa524c9d9155e93b363fe`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_remote_ring.md`,
+  `AI/architect_spec_ring_pass_tone.md`, `AI/architect_spec_ring_tone_p1.md`,
+  `AI/auditor_constraints_ring_tone_p1.md`, `AI/walkthroughs/412_ring_tone_p1.md`,
+  `Docs/REMOTE_COMPANION.md`, `Docs/RING_CRATE.md`, `crates/ring/src/tone.rs`,
+  `crates/ring/tests/tone_tests.rs`
 
 ## 1. Executive Summary
 
-The diff adds the phone side of GitHub #682: an opt-in foreground service that acts as a proximity token.
-- **Service**: a non-exported `connectedDevice` foreground service.
-  - It advertises the soos proximity service UUID.
-  - It serves the 65-byte SEC1 public point of an AndroidKeyStore P-256 signing key.
-  - The point comes from one read-only characteristic protected by `PERMISSION_READ_ENCRYPTED_MITM`.
-- **Switch**: a non-exported activity, reached through a static launcher shortcut and through the notification.
-- **Pure logic**: a pure `Proximity.kt` with JVM tests.
-- **Permissions**: four approved manifest permissions, mirrored in the APK allowlist.
-- **Invariants**: PXA1 to PXA6.
-
-No Rust production code changes.
-
-**Result**: no CRITICAL or MAJOR defect. Two MINOR robustness points and two suggestions are listed in section 4.
-
-**Compile status**: the Kotlin was not compiled on this host, because there is no SDK. Instead I read it line by line for API names, signatures, imports and API levels (minSdk 29, compileSdk 36). I found no compile or lint error.
-
-**Tests run**: `soos-invariants` filtered on `pxa atw` gives 34 passed, 0 failed.
+The diff replaces the PASS-style ring tone "P" (#737) with the owner-chosen two-part call "P1"
+(GitHub #743): `crates/ring/src/tone.rs` is rewritten as a four-segment cycle (70 ms 1600 Hz,
+25 ms gap, 320 ms glide 2300 -> 1750 Hz with `x^0.6`, 45 ms gap), `TONE_PERIOD_MS` goes from
+10 640 to 460, and five tone tests that pinned P are migrated under the owner's authorization of
+2026-12-12. The generator matches spec section 3 and auditor constraints 1-7. All P code (segment
+tables, SplitMix64 jitter, subharmonic, per-alarm scales) is gone. The public API is otherwise
+unchanged and no other crate references `TONE_PERIOD_MS`. The manufacturer of the original device
+is not named anywhere in the diff ("SCBA PASS" is a generic device class). `cargo test --locked -p
+soos-ring --all-features` is green, and `scripts/candid_review.sh` passes. No CRITICAL or MAJOR
+finding.
 
 ## 2. Test Changes
 
-Mechanical listing from the frozen patch:
-- **Test files touched**:
-  - `ProximityTest.kt` (new)
-  - `android_proximity_contract.rs` (new)
-  - `android_twa_contract.rs` (modified)
-  - `lib.rs` (module registration)
-- **Escape hatches**: none added (no `#[ignore]`, no `should_panic`, no tolerance, no `#[cfg(any())]`).
-- **Removed tests**: none.
-
-Changed assertions in `android_twa_contract.rs`, each checked against the owner decision on #682. That decision names four permissions and is recorded in the ADR "[2026-12-12] Android Proximity Token Service".
-
-1. **`PERMISSIONS`, from 4 to 8.**
-   - The four additions are exactly the approved four.
-   - The test is still an exact-set equality. It is renamed to `..._exactly_eight`.
-   - Justified and narrow.
-2. **The activity set gains `.ProximityActivity`.**
-   - New assertions pin it as `exported="false"` with no intent filter.
-   - The "exactly two exported components" check is unchanged.
-   - Justified, and the test is stricter than before.
-3. **Services, from at most 2 to at most 3.**
-   - `ProximityService` is skipped from the job checks only after three assertions: not exported, type `connectedDevice`, no filter.
-   - A new assertion requires exactly one proximity service.
-   - `jobs == 1` is unchanged.
-   - Justified and narrow.
-4. **Kotlin sources.**
-   - Old rule: at most 4 files, under 400 lines.
-   - New rule: 1 to 4 shell files, still under 400 lines, plus exactly the 3 named proximity files, under 600 lines.
-   - Each file must still be in a list and in the package directory.
-   - Shell lines are counted separately, so the 400-line bound is not loosened.
-   - Justified and narrow.
-
-Some helpers and constants become `pub(crate)`. This changes visibility only.
+Mechanical listing from `target/candid_diff.patch`:
+- Test files touched: `crates/ring/tests/tone_tests.rs` only. No inline `mod tests` changed.
+- No new `#[ignore]`, `should_panic`, `cfg(any())`, tolerance or epsilon escape hatch.
+- Removed or changed checks (10 lines), all in the five migrated tests that spec section 4
+  authorizes:
+  - `test_rng_tone_is_periodic_with_the_pattern_period`: `10_640` -> `460`. The window grows from
+    about one P period to 20 P1 periods, starting at the first steady boundary `n` (66 240). It is
+    stricter: exact equality over 441 600 samples.
+  - `test_rng_tone_has_energy_in_the_pass_band` -> `test_rng_tone_has_energy_in_the_call_band`:
+    the band becomes 1.4-2.6 kHz, at least 30 windows, spread > 400 Hz. It selects only windows
+    fully inside a tone (first and last 2 ms RMS > 1 000), as the spec requires. A wrong-band
+    implementation or a steady single tone fails it.
+  - `test_rng_tone_alternates_two_alarms` -> `test_rng_tone_is_a_pi_then_a_falling_biiiiu`: these
+    are the exact spec offsets (+20 ms "pi" in 1450..=1750, +80 ms and +425 ms gaps with RMS < 50,
+    +110 vs +380 ms falling by >= 300 Hz). A rising glide, missing gaps or a wrong "pi" frequency
+    fails it.
+  - `test_rng_tone_fade_in_scales_the_steady_pattern`: the comparison moves from `s[k + p]` to
+    `s[k + n]`. This fixes the plan-evaluation finding: `k + p` is still inside the fade-in for a
+    460 ms period. It adds `assert!(n >= RATE)`, keeps ±1, and keeps the first-8-samples check.
+  - `test_rng_tone_each_alarm_reaches_the_full_peak` ->
+    `test_rng_tone_reaches_the_full_peak_every_period`: each of 10 steady periods stays within
+    97..=100 % of the limit. That is the same bound as before, applied to 10 windows instead of 2.
+- The five unchanged tests (format constants, peak bounded, not silent, deterministic, chunking) are
+  untouched. Every migration is justified by the owner decision and is at least as strict for P1 as
+  spec section 4 requires. **No test weakening.**
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- **State machine (`ProximityMachine`)**:
-  - Only `USER_START` from STOPPED starts the service.
-  - Every stop event stops it, from STARTING or from RUNNING.
-  - A late `ADVERTISING_STARTED` after a stop has no effect.
-  - A second start does nothing.
-  - JVM tests cover all four cases.
-  - PASS.
-- **Teardown**:
-  - `handle()` tears down whenever the state is STOPPED, not only on a STOP action.
-  - So a Stop intent, or an intent with no action, that reaches a fresh service still calls `stopSelf`.
-  - Advertising starts only from `onServiceAdded` with GATT_SUCCESS, and only while the state is STARTING.
-  - PASS.
-- **Threading**:
-  - The receiver, the advertising callbacks and `onServiceAdded` all run on the main thread.
-  - The binder-thread reads use `@Volatile` fields.
-  - PASS.
-- **Long read**:
-  - `readSlice` accepts offsets from 0 to the value length. An offset equal to the length returns an empty value, which ATT allows.
-  - A larger offset returns `GATT_INVALID_OFFSET`, and a negative offset is refused.
-  - The slice starting at the offset is what Android's `sendResponse` expects.
-  - No out-of-bounds access is possible.
-  - PASS.
-- **Shortcut to a non-exported activity**:
-  - The default launcher starts static shortcuts through `LauncherApps`, under the publisher's identity.
-  - Android allows these shortcuts to target non-exported activities of the same package.
-  - Other apps cannot use it.
-  - `targetPackage` equals the `applicationId`, which has no suffix.
-  - PASS.
+- Periodicity: `position` wraps modulo `PERIOD_SAMPLES`, and `phase` is reset when `position == 0`.
+  So the raw stream depends only on the position in the cycle, and the stream is exactly periodic
+  after the fade-in. The phase also does not drift across cycles. PASS.
+- Segment table vs. period: `const _: () = assert!(cycle_samples(&CYCLE) == PERIOD_SAMPLES)`
+  (70+25+320+45 = 460). A wrong table fails the build. PASS.
+- Gaps: `Sound::Gap` returns 0.0 before the phase update, so the phase is frozen as specified.
+  PASS.
+- Glide: `x = i / n` is in [0, 1), so `f` goes from 2300 Hz to just above 1750 Hz with `x^0.6`. PASS.
+- Envelope: `min(i/192, (n-i)/192, 1)` gives a 4 ms linear attack from 0 and a 4 ms release. The
+  last voiced sample has gain 1/192, a step of at most about 0.5 % of the peak into the gap, which
+  is inaudible. See SUGGESTION 1.
+- Normalisation: the peak of one cycle is computed once per process (`OnceLock`) and floored at
+  `f64::EPSILON`. The output is `round(raw * scale * fade)`, clamped to `i16`, so it never exceeds
+  `TONE_PEAK * i16::MAX` (±0.5 rounding, covered by the `+1` limit). PASS.
+- Fade-in: `gain = index / 48 000` below `FADE_SAMPLES`, which is unchanged. PASS.
+- Scope: no caller, route, wire field or dependency changed. `grep TONE_PERIOD_MS` finds no
+  consumer outside `crates/ring`. The intruder alarm and the find-my ring share the tone, and both
+  are documented. PASS.
 
 ### PAM Concurrency & Deadlines
-- Not applicable: the diff does not touch PAM, the daemon or IPC.
+- Not applicable: the diff does not touch `crates/pam`. The generator runs on the ring supervisor's
+  playback thread and is bounded per chunk. PASS.
 
 ### Panic Safety & Fail-Closed
-- **Failure paths**: these all lead to START_FAILED and a teardown:
-  - a missing permission, no adapter, or Bluetooth off;
-  - a keystore error;
-  - a `Sec1` refusal (`IllegalArgumentException`);
-  - a null GATT server, or `addService` returning false;
-  - an exception from `startAdvertising`.
-- **StrongBox**: `StrongBoxUnavailableException` falls back once to the TEE. Any other `ProviderException` is caught as a `RuntimeException`.
-- **Result**: the token stops and the PC reads the phone as absent, which is fail-closed.
-- **Remaining gap**: see MINOR-1.
+- `tone.rs` has no `unwrap`, `expect`, `panic!` or slice indexing. `%` uses a non-zero `const`
+  divisor, `ms_samples` and `cycle_samples` saturate, and the index increment saturates. The
+  unreachable `locate` fallback returns a silent zero-length segment, and `n.max(1.0)` prevents a
+  division by zero. `#![forbid(unsafe_code)]` is unchanged. Nothing in the diff touches
+  authorization. PASS.
 
 ### Test Integrity & Anti-Weakening
-- Every changed assertion is justified in section 2.
-- PXA1 pins the UUIDs to `gatt.rs` byte for byte.
-- PXA2 makes the manifest equal to the build-script allowlist. Changing either side fails. It also forbids scan, location and legacy permissions on both sides.
-- PXA4 forbids:
-  - write, notify and plain-read permissions;
-  - manufacturer data and service data;
-  - bond APIs;
-  - private-key access.
-- The refusal test mutates the exact OID byte (index 22) and the point-format byte (index 26).
-- PASS.
+- I tried plausible wrong implementations. Each one fails at least one test:
+  - phase not reset per cycle: the periodic test fails;
+  - gaps not silent: the structure test fails;
+  - rising glide: the structure test fails;
+  - a single steady tone: the call-band spread test fails;
+  - band shifted to P's 3-4 kHz: the call-band test fails;
+  - fade-in skipped or wrong: the fade-in test fails;
+  - normalisation off: the full-peak test fails.
+- All 10 tone tests pass locally. PASS.
 
 ### Memory, Bounds & Secrets
-- **Key**:
-  - The Keystore private key is non-exportable by construction.
-  - The code reads only `getCertificate(...).publicKey.encoded`.
-  - PXA4 forbids any private-key access.
-- **Logging (PXA5)**: no log call, no Toast, no device address, no device name.
-- **Advertising**: the service UUID only, with no name, no TX power and no data.
-- **GATT surface**:
-  - One characteristic and no descriptor.
-  - Every other request is refused.
-  - The stack enforces `PERMISSION_READ_ENCRYPTED_MITM`, so no data leaks before an authenticated bond.
-- **Exposure**:
-  - The exported components are unchanged.
-  - The service is not exported.
-  - The PendingIntents are explicit and `FLAG_IMMUTABLE`.
-  - The receiver uses `RECEIVER_NOT_EXPORTED`, which still receives the system `ACTION_STATE_CHANGED` broadcast.
-- PASS.
+- There is no allocation per sample or per chunk: `PARTIALS.iter().map().sum()` does not allocate,
+  and there are exactly 4 `sin` calls per sample. There is no I/O and no logging, and no secret,
+  frame or embedding is involved. PASS.
 
 ### Supply Chain & Automation
-- `scripts/android_build.sh` only adds the four approved entries to `ALLOWED_PERMISSIONS`.
-- No dependency, Gradle, version-catalog or workflow change.
-- PASS.
-
-### Kotlin Compile / Lint Risk
-- **API levels**: every API used is at or below minSdk 29.
-  - `startForeground` with three arguments, and `FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE`: API 29.
-  - The StrongBox APIs: API 28.
-  - `STOP_FOREGROUND_REMOVE`: API 24.
-  - `Notification.Action.Builder` with an `Icon`: API 23.
-- **Lint**:
-  - The manifest declares the foreground service type and its permission, which satisfies the ForegroundServiceType and ForegroundServicePermission lints.
-  - `MissingPermission` is suppressed where it is needed.
-  - The Stop action's service never starts an activity, so the trampoline lint does not apply.
-- **Kotlin**:
-  - `catch (_: ...)` already compiles in `Heartbeat.kt` with Kotlin 2.2.21.
-  - The expression-bodied `Unit` overrides, `return unitCall()` and `::render` are valid.
-  - The imports resolve and the resources exist.
-- **JVM test**:
-  - The integer literals assigned to `ByteArray` elements are valid.
-  - The SAM lambda passed to `assertThrows` is valid.
-- **Result**: no concrete failure found. The residual risk is that the CI job is the first compile.
+- No change to `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or `.githooks/`. PASS.
 
 ### English-Only Policy
-- Code, comments, UI strings, documents, the ADR and the walkthrough are all in English.
-- A scan of the added lines for accented text found none.
-- PASS.
+- All code, comments, docs and the walkthrough are in English. "pi" and "biiiiu" are onomatopoeia
+  that the spec defines. `scripts/candid_review.sh` Audit 7 passes. The manufacturer is not named.
+  Walkthrough number 412 is free (409-411 are taken by parallel branches). PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `android/app/src/main/java/org/soos/remote/ProximityService.kt:79-85`: an app crash if `startForeground` throws.
-  - **Trigger**: `startForeground` throws. For example, on Android 14 or later, `BLUETOOTH_CONNECT` is revoked between the switch's check and the start.
-  - **What happens**: the service tears down and calls `stopSelf()` before it has ever been a foreground service.
-  - **Result**: Android raises "Context.startForegroundService() did not then call Service.startForeground()" and the app crashes.
-  - **Impact**: it is fail-closed, since the token is off.
-  - **Fix**: consider a plain `startForeground` fallback before stopping, or document the race.
-- **[MINOR]** `android/app/src/main/java/org/soos/remote/ProximityService.kt:94`: first key generation runs on the main thread.
-  - The first key generation, including StrongBox, runs inside `onStartCommand`.
-  - It can take about a second, which makes the screen stutter on the first start. It stays far below the service ANR limit.
-  - **Fix**: optionally, move it to a background thread.
-- **[SUGGESTION]** Privacy and spoofing of the advertised UUID.
-  - The advertised service UUID is the same for every soos user. A passive scanner can therefore spot "a soos token" despite the private address.
-  - Until the #684 challenge, the token is only as strong as the PC-side bond and IRK identification.
-  - Consider a sentence about this in `Docs/PROXIMITY_PAIRING.md`.
-- **[SUGGESTION]** The write and execute-write handlers are unreachable.
-  - The characteristic declares no write property, so the stack rejects writes first.
-  - Keeping them as defence in depth is harmless.
+- **[SUGGESTION]** `crates/ring/src/tone.rs` (`next_raw`, `edge` computation): the release ends at
+  gain 1/192 rather than exactly 0 on the last voiced sample, a step of at most about 0.5 % of the
+  peak into the gap. It is inaudible and within spec section 3 ("4 ms linear release"). Using
+  `(n - 1 - i)` would land exactly on 0. This is optional and needs no action.
 
 ## 5. Final Verdict
 
 **VERDICT: APPROVED**
+
+> Rebound after merging origin/main (e773f5d8, #824): the reviewed diff, report excluded, is byte-identical to the one reviewed at bc7ba45d.
