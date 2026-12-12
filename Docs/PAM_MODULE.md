@@ -149,7 +149,7 @@ it the module never prompts for a PIN and returns `PAM_IGNORE` when the daemon a
 - A key mode also needs `timeout_ms` raised (up to 5000) so the touch fits the budget after the
   PIN; the PIN prompt itself is human time and is not charged to `timeout_ms` (ADR 2026-12-12
   "Physical Security Key PIN Blind Relay and Unlock Modes" item (4); the amendment of the
-  2026-09-30 deadline ADR is pending owner approval).
+  2026-09-30 deadline ADR was approved by the owner on 2026-12-13).
 
 ```pam
 auth [success=done default=ignore] pam_soos.so key_pin timeout_ms=5000

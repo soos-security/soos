@@ -56,8 +56,9 @@ ever crossing the daemon socket in clear or hashed form.
 - **MINOR-1**: the threat model (a compromised root daemon can substitute the key-agreement
   point) is stated in the ADR, `Docs/IPC_PROTOCOL.md` §15, `Docs/CTAP_PIN_CRATE.md` and the
   module docs.
-- **MINOR-2**: the deadline exception is recorded in the ADR as an amendment pending owner
-  approval; `AGENTS.md` and the 2026-09-30 ADR are not edited.
+- **MINOR-2**: the deadline exception was approved by the owner on 2026-12-13 ("Oui,
+  exception"): the new ADR, the 2026-09-30 ADR (amendment note) and the `AGENTS.md` PAM line
+  record it.
 - **MINOR-3**: one ceremony per account; the key I/O lock is bounded and never held while the
   PAM module is asked anything (HWK34).
 - **MINOR-4**: in `key_and_face` the face's lock-screen end and dead-man record wait for the key;
