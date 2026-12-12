@@ -29,7 +29,7 @@ use crate::remote_companion_contract::{
 };
 
 const ANDROID: &str = "android";
-const MANIFEST: &str = "android/app/src/main/AndroidManifest.xml";
+pub(crate) const MANIFEST: &str = "android/app/src/main/AndroidManifest.xml";
 const APP_GRADLE: &str = "android/app/build.gradle.kts";
 const ROOT_GRADLE: &str = "android/build.gradle.kts";
 const SETTINGS_GRADLE: &str = "android/settings.gradle.kts";
@@ -38,9 +38,9 @@ const METADATA: &str = "android/gradle/verification-metadata.xml";
 const GRADLE_PROPERTIES: &str = "android/gradle.properties";
 const NETWORK_CONFIG: &str = "android/app/src/main/res/xml/network_security_config.xml";
 const MAIN_SOURCES: &str = "android/app/src/main";
-const KOTLIN_MAIN: &str = "android/app/src/main/java/org/soos/remote";
-const JVM_TESTS: &str = "android/app/src/test/java/org/soos/remote";
-const BUILD_SCRIPT: &str = "scripts/android_build.sh";
+pub(crate) const KOTLIN_MAIN: &str = "android/app/src/main/java/org/soos/remote";
+pub(crate) const JVM_TESTS: &str = "android/app/src/test/java/org/soos/remote";
+pub(crate) const BUILD_SCRIPT: &str = "scripts/android_build.sh";
 const SECRET_SCAN: &str = "scripts/secret_scan.sh";
 const REMOTE_LIB: &str = "crates/remote/src/lib.rs";
 const GUI_SRC: &str = "crates/gui/src";
@@ -50,19 +50,37 @@ const APP_JS: &str = "crates/remote/assets/app.js";
 /// `soos-remote`).
 const PACKAGE: &str = "org.soos.remote";
 
-/// The only permissions of the manifest (spec §3.2).
-const PERMISSIONS: [&str; 4] = [
+/// The only permissions of the manifest: the four of the shell and its heartbeat (spec §3.2)
+/// and the four of the proximity token approved by the owner on GitHub #682 (2026-12-12;
+/// `BLUETOOTH_ADVERTISE`, `BLUETOOTH_CONNECT`, `FOREGROUND_SERVICE`,
+/// `FOREGROUND_SERVICE_CONNECTED_DEVICE`; spec `AI/architect_spec_android_proximity_service.md`).
+pub(crate) const PERMISSIONS: [&str; 8] = [
     "android.permission.ACCESS_NETWORK_STATE",
     "android.permission.INTERNET",
     "android.permission.POST_NOTIFICATIONS",
     "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.BLUETOOTH_ADVERTISE",
+    "android.permission.BLUETOOTH_CONNECT",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE",
 ];
 
-/// The four Kotlin sources of the app (spec §3.2), at most.
+/// The four Kotlin sources of the shell (spec §3.2), at most.
 const KOTLIN_FILES: [&str; 4] = ["Launcher.kt", "LinkActivity.kt", "Heartbeat.kt", "Store.kt"];
 
-/// Upper bound (exclusive) of the Kotlin main lines (spec §3.2 "under 400 Kotlin lines").
+/// Upper bound (exclusive) of the shell's Kotlin main lines (spec §3.2 "under 400 Kotlin lines").
 const MAX_KOTLIN_LINES: usize = 400;
+
+/// The three Kotlin sources of the proximity token (GitHub #682), exactly; pinned by
+/// `android_proximity_contract`.
+pub(crate) const PROXIMITY_KOTLIN_FILES: [&str; 3] = [
+    "Proximity.kt",
+    "ProximityService.kt",
+    "ProximityActivity.kt",
+];
+
+/// Upper bound (exclusive) of the proximity token's Kotlin main lines.
+const MAX_PROXIMITY_KOTLIN_LINES: usize = 600;
 
 /// The optional notification delegation service of android-browser-helper (spec §3.2, R3).
 const DELEGATION_SERVICE: &str = "com.google.androidbrowserhelper.trusted.DelegationService";
@@ -140,7 +158,7 @@ fn files_under(rel: &str) -> Vec<String> {
 }
 
 /// `xml` without its `<!-- ... -->` comments.
-fn strip_xml_comments(xml: &str) -> String {
+pub(crate) fn strip_xml_comments(xml: &str) -> String {
     let mut out = String::with_capacity(xml.len());
     let mut rest = xml;
     while let Some(start) = rest.find("<!--") {
@@ -153,13 +171,13 @@ fn strip_xml_comments(xml: &str) -> String {
 }
 
 /// The manifest, comments removed.
-fn manifest() -> String {
+pub(crate) fn manifest() -> String {
     strip_xml_comments(&read(MANIFEST))
 }
 
 /// Every `<tag ...>` element of `xml`: the opening tag, and the whole element up to
 /// `</tag>` when it is not self-closing.
-fn elements(xml: &str, tag: &str) -> Vec<(String, String)> {
+pub(crate) fn elements(xml: &str, tag: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let open = format!("<{tag}");
     let close = format!("</{tag}>");
@@ -190,7 +208,7 @@ fn elements(xml: &str, tag: &str) -> Vec<(String, String)> {
 }
 
 /// The value of `name="..."` in an opening tag.
-fn attr(head: &str, name: &str) -> Option<String> {
+pub(crate) fn attr(head: &str, name: &str) -> Option<String> {
     let needle = format!("{name}=\"");
     let start = head.find(&needle)? + needle.len();
     let end = head[start..].find('"')? + start;
@@ -199,7 +217,7 @@ fn attr(head: &str, name: &str) -> Option<String> {
 
 /// A component name relative to the application package (`.Launcher` for both
 /// `.Launcher` and `org.soos.remote.Launcher`).
-fn relative_name(name: &str) -> String {
+pub(crate) fn relative_name(name: &str) -> String {
     name.strip_prefix(PACKAGE)
         .map_or_else(|| name.to_string(), str::to_string)
 }
@@ -255,7 +273,7 @@ fn block_of(code: &str, signature: &str) -> String {
 }
 
 /// The Kotlin and Java main sources, as `(file name, text)`.
-fn main_sources() -> Vec<(String, String)> {
+pub(crate) fn main_sources() -> Vec<(String, String)> {
     files_under(MAIN_SOURCES)
         .into_iter()
         .filter(|p| p.ends_with(".kt") || p.ends_with(".java"))
@@ -267,7 +285,7 @@ fn main_sources() -> Vec<(String, String)> {
 }
 
 /// The Kotlin main source named `file` (one of [`KOTLIN_FILES`]).
-fn kotlin_main(file: &str) -> String {
+pub(crate) fn kotlin_main(file: &str) -> String {
     read(&format!("{KOTLIN_MAIN}/{file}"))
 }
 
@@ -276,10 +294,11 @@ fn kotlin_main(file: &str) -> String {
 // ---------------------------------------------------------------------------------------
 
 /// ATW2 (spec §3.2): exactly `ACCESS_NETWORK_STATE` (the heartbeat's validated-network check),
-/// `INTERNET`, `POST_NOTIFICATIONS` and `RECEIVE_BOOT_COMPLETED`; no
-/// other permission form and no declared permission.
+/// `INTERNET`, `POST_NOTIFICATIONS` and `RECEIVE_BOOT_COMPLETED`, plus the four permissions of
+/// the proximity token the owner approved on GitHub #682 (PXA2); no other permission form and no
+/// declared permission.
 #[test]
-fn test_atw2_manifest_permissions_are_exactly_four() {
+fn test_atw2_manifest_permissions_are_exactly_eight() {
     let xml = manifest();
     let declared: BTreeSet<String> = elements(&xml, "uses-permission")
         .iter()
@@ -324,7 +343,10 @@ fn test_atw2_manifest_permissions_are_exactly_four() {
 
 /// ATW2 (spec §3.2): the components are exactly `Launcher` (the launcher activity extending
 /// android-browser-helper's `LauncherActivity`), `LinkActivity` (`soos://pair`, `BROWSABLE`),
-/// one guarded `JobService`, and optionally the library's notification `DelegationService`.
+/// one guarded `JobService`, and optionally the library's notification `DelegationService`;
+/// since GitHub #682 also the proximity token's non-exported `ProximityActivity` and
+/// non-exported `connectedDevice` foreground `ProximityService` (PXA3), which add no exported
+/// component and no launcher entry.
 #[test]
 fn test_atw2_manifest_components_are_the_shell_and_the_heartbeat() {
     let xml = manifest();
@@ -335,8 +357,27 @@ fn test_atw2_manifest_components_are_the_shell_and_the_heartbeat() {
         .collect();
     assert_eq!(
         names,
-        BTreeSet::from([".Launcher".to_string(), ".LinkActivity".to_string()]),
+        BTreeSet::from([
+            ".Launcher".to_string(),
+            ".LinkActivity".to_string(),
+            ".ProximityActivity".to_string()
+        ]),
         "{MANIFEST} activities"
+    );
+    let proximity = activities
+        .iter()
+        .find(|(head, _)| {
+            attr(head, "android:name").is_some_and(|n| n.ends_with(".ProximityActivity"))
+        })
+        .unwrap();
+    assert_eq!(
+        attr(&proximity.0, "android:exported").as_deref(),
+        Some("false"),
+        "ProximityActivity is not exported"
+    );
+    assert!(
+        !proximity.1.contains("<intent-filter"),
+        "ProximityActivity has no filter"
     );
     for tag in [
         "receiver",
@@ -389,6 +430,15 @@ fn test_atw2_manifest_components_are_the_shell_and_the_heartbeat() {
             );
             continue;
         }
+        if relative_name(&name) == ".ProximityService" {
+            assert_eq!(attr(head, "android:exported").as_deref(), Some("false"));
+            assert_eq!(
+                attr(head, "android:foregroundServiceType").as_deref(),
+                Some("connectedDevice")
+            );
+            assert!(!whole.contains("<intent-filter"), "{name} has no filter");
+            continue;
+        }
         jobs += 1;
         assert!(
             relative_name(&name).starts_with('.'),
@@ -404,8 +454,17 @@ fn test_atw2_manifest_components_are_the_shell_and_the_heartbeat() {
     }
     assert_eq!(jobs, 1, "exactly one heartbeat job service");
     assert!(
-        services.len() <= 2,
-        "at most the job and delegation services"
+        services.len() <= 3,
+        "at most the job, proximity and delegation services"
+    );
+    assert_eq!(
+        services
+            .iter()
+            .filter(|(head, _)| attr(head, "android:name")
+                .is_some_and(|n| relative_name(&n) == ".ProximityService"))
+            .count(),
+        1,
+        "exactly one proximity service"
     );
 
     // Exactly two exported components (the two activities, plus the optional delegation
@@ -721,18 +780,30 @@ fn test_atw2_no_secret_files_under_android() {
     );
 }
 
-/// ATW2 (spec §3.2): at most four Kotlin main sources, named as the spec lists them, under
-/// 400 lines in total; no Java source; the old native packages are gone.
+/// ATW2 (spec §3.2): at most four Kotlin main sources of the shell, named as the spec lists
+/// them, under 400 lines in total, plus exactly the three sources of the proximity token
+/// (GitHub #682) under 600 lines in total; no Java source; the old native packages are gone.
 #[test]
 fn test_atw2_kotlin_sources_are_four_small_files() {
     let sources = main_sources();
+    let shell_count = sources
+        .iter()
+        .filter(|(p, _)| KOTLIN_FILES.iter().any(|f| p.ends_with(&format!("/{f}"))))
+        .count();
     assert!(
-        !sources.is_empty() && sources.len() <= KOTLIN_FILES.len(),
-        "1 to {} Kotlin main sources, found {:?}",
+        (1..=KOTLIN_FILES.len()).contains(&shell_count),
+        "1 to {} Kotlin main sources of the shell, found {:?}",
         KOTLIN_FILES.len(),
         sources.iter().map(|(p, _)| p).collect::<Vec<_>>()
     );
+    assert_eq!(
+        sources.len(),
+        shell_count + PROXIMITY_KOTLIN_FILES.len(),
+        "the shell sources plus exactly {PROXIMITY_KOTLIN_FILES:?}, found {:?}",
+        sources.iter().map(|(p, _)| p).collect::<Vec<_>>()
+    );
     let mut lines = 0;
+    let mut proximity_lines = 0;
     for (path, text) in &sources {
         let file = Path::new(path)
             .file_name()
@@ -740,19 +811,29 @@ fn test_atw2_kotlin_sources_are_four_small_files() {
             .to_string_lossy()
             .into_owned();
         assert!(
-            KOTLIN_FILES.contains(&file.as_str()),
-            "{path} is not one of {KOTLIN_FILES:?}"
+            KOTLIN_FILES.contains(&file.as_str())
+                || PROXIMITY_KOTLIN_FILES.contains(&file.as_str()),
+            "{path} is not one of {KOTLIN_FILES:?} or {PROXIMITY_KOTLIN_FILES:?}"
         );
         assert_eq!(
             path,
             &format!("{KOTLIN_MAIN}/{file}"),
             "the sources sit in the app package directory"
         );
-        lines += text.lines().count();
+        if KOTLIN_FILES.contains(&file.as_str()) {
+            lines += text.lines().count();
+        } else {
+            proximity_lines += text.lines().count();
+        }
     }
     assert!(
         lines < MAX_KOTLIN_LINES,
-        "Kotlin main sources have {lines} lines (spec: under {MAX_KOTLIN_LINES})"
+        "Kotlin main sources of the shell have {lines} lines (spec: under {MAX_KOTLIN_LINES})"
+    );
+    assert!(
+        proximity_lines < MAX_PROXIMITY_KOTLIN_LINES,
+        "Kotlin main sources of the proximity token have {proximity_lines} lines (under \
+         {MAX_PROXIMITY_KOTLIN_LINES})"
     );
     for file in ["Launcher.kt", "LinkActivity.kt", "Heartbeat.kt"] {
         assert!(

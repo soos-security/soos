@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The launcher's static shortcut to the proximity token switch (GitHub #682). The shortcut runs as
+  the app, so ProximityActivity stays unexported and the app keeps a single launcher entry.
+-->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutId="proximity"
+        android:shortcutLongLabel="@string/proximity_shortcut"
+        android:shortcutShortLabel="@string/proximity_shortcut">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="org.soos.remote.ProximityActivity"
+            android:targetPackage="org.soos.remote" />
+    </shortcut>
+</shortcuts>
