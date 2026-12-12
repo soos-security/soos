@@ -30,11 +30,12 @@ use crate::remote_companion_contract::{
     strip_comments, toml_table, workspace_root, TRACING_MACROS,
 };
 
-/// The four camera modules of spec S-1.
+/// The four camera modules of spec S-1 (`camera_jpeg.rs` moved to `soos-preview-jpeg` by
+/// GitHub #671 PR 2: path migration only, spec rule 3).
 const CAMERA_MODULES: [&str; 4] = [
     "crates/remote/src/camera.rs",
     "crates/remote/src/camera_ipc.rs",
-    "crates/remote/src/camera_jpeg.rs",
+    "crates/preview-jpeg/src/camera_jpeg.rs",
     "crates/remote/src/camera_slot.rs",
 ];
 
@@ -368,9 +369,28 @@ fn test_rlc_s1_remote_camera_dependencies() {
         deps.contains(&"soos-protocol = { workspace = true }"),
         "crates/remote/Cargo.toml must declare exactly `soos-protocol = {{ workspace = true }}` (LC-1)"
     );
+    // GitHub #671 PR 2 (Planned Contract Migration, spec rule 6): the JPEG path moved to
+    // `soos-preview-jpeg`, which now declares `jpeg-encoder` exactly; the companion reaches it
+    // only through that crate and never regains the direct dependency.
+    let jpeg_manifest = read("crates/preview-jpeg/Cargo.toml");
+    let jpeg_deps = toml_table(&jpeg_manifest, "dependencies");
     assert!(
-        deps.contains(&"jpeg-encoder = { workspace = true }"),
-        "crates/remote/Cargo.toml must declare exactly `jpeg-encoder = {{ workspace = true }}` (LC-2)"
+        jpeg_deps.contains(&"jpeg-encoder = { workspace = true }"),
+        "crates/preview-jpeg/Cargo.toml must declare exactly `jpeg-encoder = {{ workspace = true }}` (LC-2)"
+    );
+    assert!(
+        jpeg_deps.contains(&"soos-protocol = { workspace = true }"),
+        "crates/preview-jpeg/Cargo.toml must declare exactly `soos-protocol = {{ workspace = true }}` (LC-1)"
+    );
+    assert!(
+        deps.contains(&"soos-preview-jpeg = { workspace = true }"),
+        "crates/remote/Cargo.toml must declare exactly `soos-preview-jpeg = {{ workspace = true }}` (LC-2 migrated)"
+    );
+    assert!(
+        !manifest
+            .lines()
+            .any(|l| l.trim_start().starts_with("jpeg-encoder")),
+        "crates/remote/Cargo.toml must not regain a direct `jpeg-encoder` dependency (moved to soos-preview-jpeg)"
     );
     let nix: Vec<&&str> = deps.iter().filter(|l| l.starts_with("nix ")).collect();
     assert_eq!(nix.len(), 1, "exactly one `nix` dependency line");
@@ -401,6 +421,23 @@ fn test_rlc_s1_remote_camera_dependencies() {
         "jpeg-encoder must never enable features (no `simd`)"
     );
 
+    if let Some(names) = tree_names("soos-preview-jpeg") {
+        for forbidden in [
+            "wide",
+            "bytemuck",
+            "jpeg-decoder",
+            "zune-jpeg",
+            "image",
+            "soos-camera-v4l",
+            "v4l",
+            "ort",
+        ] {
+            assert!(
+                !names.iter().any(|n| n == forbidden),
+                "soos-preview-jpeg must not depend (normal edges) on {forbidden} (RLC-S1)"
+            );
+        }
+    }
     if let Some(names) = tree_names("soos-remote") {
         for required in ["jpeg-encoder", "soos-protocol"] {
             assert!(
@@ -427,7 +464,11 @@ fn test_rlc_s1_remote_camera_dependencies() {
 
     // B1: the resolved feature set of jpeg-encoder is exactly {default, std}, for soos-remote
     // alone and with every workspace member unified (a `simd` enabled anywhere fails).
-    for scope in [&["-p", "soos-remote"][..], &["--workspace"][..]] {
+    for scope in [
+        &["-p", "soos-remote"][..],
+        &["-p", "soos-preview-jpeg"][..],
+        &["--workspace"][..],
+    ] {
         if let Some(sets) = jpeg_encoder_features(scope) {
             assert!(
                 !sets.is_empty(),
@@ -445,7 +486,11 @@ fn test_rlc_s1_remote_camera_dependencies() {
         }
     }
     // B1: no feature or target-specific table enables jpeg-encoder differently.
-    for rel in ["crates/remote/Cargo.toml", "Cargo.toml"] {
+    for rel in [
+        "crates/remote/Cargo.toml",
+        "crates/preview-jpeg/Cargo.toml",
+        "Cargo.toml",
+    ] {
         for (table, line) in lines_with_tables(&read(rel)) {
             if !line.contains("jpeg-encoder") {
                 continue;
@@ -460,10 +505,12 @@ fn test_rlc_s1_remote_camera_dependencies() {
             );
         }
     }
-    assert!(
-        !read("crates/remote/Cargo.toml").contains("simd"),
-        "crates/remote/Cargo.toml must not mention `simd` (LC-2)"
-    );
+    for rel in ["crates/remote/Cargo.toml", "crates/preview-jpeg/Cargo.toml"] {
+        assert!(
+            !read(rel).contains("simd"),
+            "{rel} must not mention `simd` (LC-2)"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -710,7 +757,7 @@ fn test_rlc_s5_camera_types_redacted() {
 
     let ipc = strip_comments(&read_required("crates/remote/src/camera_ipc.rs", "spec §5"));
     let jpeg = strip_comments(&read_required(
-        "crates/remote/src/camera_jpeg.rs",
+        "crates/preview-jpeg/src/camera_jpeg.rs",
         "spec §6",
     ));
     for (code, file, ty) in [
@@ -1058,8 +1105,8 @@ fn test_rlc_s10_no_decoder_and_no_device_access_in_remote() {
     assert!(
         files
             .iter()
-            .any(|(rel, _)| rel == "crates/remote/src/camera_jpeg.rs"),
-        "crates/remote/src/camera_jpeg.rs must exist (spec S-1)"
+            .any(|(rel, _)| rel == "crates/preview-jpeg/src/camera_jpeg.rs"),
+        "crates/preview-jpeg/src/camera_jpeg.rs must exist (spec S-1, moved by GitHub #671 PR 2)"
     );
     for (rel, content) in files {
         let code = strip_comments(&content);

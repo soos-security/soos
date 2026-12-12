@@ -16,6 +16,7 @@ members = [
     "crates/gui",
     "crates/remote",
     "crates/web-crypto",
+    "crates/preview-jpeg",
     "crates/ring",
     "crates/push-protocol",
     "crates/push-sender",
@@ -91,7 +92,7 @@ libc = "0.2"
 pam_bindings = { package = "pam-bindings", version = "0.3.0" }
 
 jpeg-decoder = { version = "0.3", default-features = false }
-# Live camera view of soos-remote (ADR 2026-10-07, LC-2): pure-Rust baseline JPEG encoder,
+# Live camera view of soos-remote (ADR 2026-10-07, LC-2), a normal dependency of soos-preview-jpeg only (GitHub #671): pure-Rust baseline JPEG encoder,
 # default features only (never `simd`), licence (MIT OR Apache-2.0) AND IJG (crate-scoped
 # exception in deny.toml)
 jpeg-encoder = { version = "=0.7.1" }
@@ -144,6 +145,8 @@ soos-remote = { path = "crates/remote", version = "0.1.0" }
 # Web cryptography of soos-remote (WebAuthn, Web Push, CSPRNG seam; GitHub #671); only
 # soos-remote depends on it
 soos-web-crypto = { path = "crates/web-crypto", version = "0.1.0" }
+# JPEG path of the soos-remote live camera view (GitHub #671); only soos-remote depends on it
+soos-preview-jpeg = { path = "crates/preview-jpeg", version = "0.1.0" }
 # Find-my-PC ring of soos-remote (GitHub #678); a leaf crate, no soos dependency
 soos-ring = { path = "crates/ring", version = "0.1.0" }
 soos-push-protocol = { path = "crates/push-protocol", version = "0.1.0" }

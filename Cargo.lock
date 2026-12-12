@@ -3825,6 +3825,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "soos-preview-jpeg"
+version = "0.1.0"
+dependencies = [
+ "jpeg-encoder",
+ "proptest",
+ "soos-protocol",
+ "thiserror 2.0.20",
+ "zeroize",
+]
+
+[[package]]
 name = "soos-protocol"
 version = "0.1.0"
 dependencies = [
@@ -3874,7 +3885,6 @@ dependencies = [
  "base64ct",
  "clap",
  "httparse",
- "jpeg-encoder",
  "nix",
  "p256",
  "png",
@@ -3884,6 +3894,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "soos-intruder",
+ "soos-preview-jpeg",
  "soos-protocol",
  "soos-push-protocol",
  "soos-ring",

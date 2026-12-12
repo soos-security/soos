@@ -28,6 +28,7 @@ Welcome to the technical documentation for **soos** (local zero-trust facial ver
 | [**Intent Crate**](INTENT_CRATE.md) | `soos-intent` pure deliberate-gesture state machine (double blink, long closure) of the opt-in presence intent signal. | Daemon Developers, Security Reviewers |
 | [**Web Crypto Crate**](WEB_CRYPTO_CRATE.md) | `soos-web-crypto` web cryptography of the phone companion: WebAuthn ES256 verification, Web Push encryption and VAPID, the CSPRNG seam (GitHub #671). | Remote Companion Developers, Security Reviewers |
 | [**Proximity Crate**](PROXIMITY_CRATE.md) | `soos-proximity` pure BLE proximity token logic: paired device types, RSSI median filter, `Near`/`Uncertain`/`Away` machine, signed challenge format. | Daemon Developers, Security Reviewers |
+| [**Preview JPEG Crate**](PREVIEW_JPEG_CRATE.md) | `soos-preview-jpeg` JPEG path of the phone companion's live camera view: frame validation, conversion and bounded baseline JPEG encoding (GitHub #671). | Remote Companion Developers, Security Reviewers |
 | [**Vision Crate**](VISION_CRATE.md) | `soos-vision` preprocessing, alignment, PAD wiring and cosine matching. | Vision Developers |
 | [**Inference ORT Crate**](INFERENCE_ORT_CRATE.md) | `soos-inference-ort` isolated ONNX Runtime CPU sessions and manifest shape validation. | Vision Developers |
 | [**Biometric Store Crate**](BIOMETRIC_STORE_CRATE.md) | `soos-biometric-store` encrypted embeddings at rest. | Daemon Developers, Security Reviewers |

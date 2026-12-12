@@ -20,7 +20,8 @@
 > `battery_status = false` turns it off). Nothing else (see "Out of scope").
 > Source of truth: `crates/remote/src/lib.rs` (constants; the WebAuthn and Web Push crypto
 > constants are defined in `crates/web-crypto/src/lib.rs` and re-exported, GitHub #671),
-> `crates/web-crypto/src` (WebAuthn verification, Web Push encryption, CSPRNG seam), `crates/remote/src/config.rs`
+> `crates/web-crypto/src` (WebAuthn verification, Web Push encryption, CSPRNG seam), `crates/preview-jpeg/src`
+> (the JPEG path of the live camera view, its constants and `CameraWidth`, re-exported), `crates/remote/src/config.rs`
 > (configuration keys), `crates/remote/src/server.rs` (request handling). If this document and
 > the code disagree, report the drift: the invariant `remote_companion_contract` pins the parts
 > of this page the acceptance criteria rely on (matrix rows RMC1–RMC44, walkthroughs 185, 186
@@ -1144,7 +1145,8 @@ running as you: such code can read the GUI preview with `allowed_uids` alone, st
 named `soos-remote.service`, or run `soos-remote` outside its unit (classified as a local
 client, which bypasses `remote_view`).
 
-**Third-party notice.** The JPEG encoder is the pure-Rust crate `jpeg-encoder` (licence
+**Third-party notice.** The JPEG encoder is the pure-Rust crate `jpeg-encoder`, used through
+`soos-preview-jpeg` (`crates/preview-jpeg`, GitHub #671) (licence
 `(MIT OR Apache-2.0) AND IJG`, allowed through a crate-scoped `deny.toml` exception); its IJG
 terms require the following attribution, reproduced here because it comes through
 `jpeg-encoder`:

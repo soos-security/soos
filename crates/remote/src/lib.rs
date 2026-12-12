@@ -48,7 +48,7 @@ pub mod auth;
 pub mod battery;
 pub mod camera;
 pub mod camera_ipc;
-pub mod camera_jpeg;
+pub use soos_preview_jpeg::camera_jpeg;
 pub mod camera_slot;
 pub mod challenge;
 pub mod config;
@@ -591,26 +591,18 @@ pub const DEFAULT_CAMERA_FPS: u32 = 5;
 pub const MIN_CAMERA_FPS: u32 = 1;
 /// Largest `camera_fps`.
 pub const MAX_CAMERA_FPS: u32 = 10;
-/// `camera_width` of the full source size.
-pub const CAMERA_FULL_WIDTH: u32 = 640;
-/// `camera_width` of the 2x downscale.
-pub const CAMERA_HALF_WIDTH: u32 = 320;
+// The `camera_width` values and the bounds of the JPEG path are defined in
+// `crates/preview-jpeg/src/lib.rs` (GitHub #671 PR 2) and re-exported here.
+pub use soos_preview_jpeg::{
+    CAMERA_FULL_WIDTH, CAMERA_HALF_WIDTH, CAMERA_MAX_SCRATCH_BYTES, CAMERA_MAX_SOURCE_HEIGHT,
+    CAMERA_MAX_SOURCE_WIDTH, CAMERA_MIN_SOURCE_DIM, MAX_CAMERA_JPEG_BYTES,
+};
 /// Default `camera_quality`.
 pub const DEFAULT_CAMERA_QUALITY: u8 = 70;
 /// Smallest `camera_quality`.
 pub const MIN_CAMERA_QUALITY: u8 = 50;
 /// Largest `camera_quality`.
 pub const MAX_CAMERA_QUALITY: u8 = 85;
-/// Smallest accepted source width and height.
-pub const CAMERA_MIN_SOURCE_DIM: u32 = 16;
-/// Largest accepted source width.
-pub const CAMERA_MAX_SOURCE_WIDTH: u32 = 640;
-/// Largest accepted source height.
-pub const CAMERA_MAX_SOURCE_HEIGHT: u32 = 480;
-/// Largest converted pixel buffer (640 x 480 x 3).
-pub const CAMERA_MAX_SCRATCH_BYTES: usize = 921_600;
-/// JPEG sink capacity; the sink never grows.
-pub const MAX_CAMERA_JPEG_BYTES: usize = 524_288;
 /// Stream token length (CSPRNG bytes).
 pub const CAMERA_VIEW_TOKEN_BYTES: usize = 32;
 /// Unpadded base64url length of the stream token.

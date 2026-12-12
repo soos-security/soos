@@ -1,7 +1,7 @@
 //! Split of `soos-remote` and `soos-daemon` (GitHub #671, split part; spec
 //! AI/architect_spec_split_remote_daemon.md; ADRs 2026-12-10 "Split of `soos-remote` Into Domain
 //! Crates" and "Split of `soos-daemon`: Admission Crate and Test-Binary Consolidation"; rows
-//! SPL1-SPL4, SPL7, SPL11, SPL18-SPL19).
+//! SPL1-SPL4, SPL7, SPL11, SPL12, SPL18-SPL19).
 //!
 //! The extraction PRs add their own checks here (SPL1-SPL17). This first part keeps the owner's
 //! decisions and the amended crate-granularity rule from drifting out of the documents every
@@ -132,7 +132,8 @@ fn test_spl19_granularity_rule_counts_src_lines() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Extraction PRs (spec section 6). PR 1: `soos-web-crypto` (SPL1-SPL4, SPL7, SPL11).
+// Extraction PRs (spec section 6). PR 1: `soos-web-crypto` (SPL1-SPL4, SPL7, SPL11); PR 2:
+// `soos-preview-jpeg` (SPL1-SPL4, SPL7, SPL12).
 // ---------------------------------------------------------------------------------------
 
 /// One crate extracted from `crates/remote` or `crates/daemon`.
@@ -148,21 +149,30 @@ struct Extracted {
 }
 
 /// Every crate extracted so far, in the order of spec section 6.
-const EXTRACTED: [Extracted; 1] = [Extracted {
-    dir: "crates/web-crypto",
-    package: "soos-web-crypto",
-    doc: "Docs/WEB_CRYPTO_CRATE.md",
-    soos_deps: &["soos-push-protocol"],
-}];
+const EXTRACTED: [Extracted; 2] = [
+    Extracted {
+        dir: "crates/web-crypto",
+        package: "soos-web-crypto",
+        doc: "Docs/WEB_CRYPTO_CRATE.md",
+        soos_deps: &["soos-push-protocol"],
+    },
+    Extracted {
+        dir: "crates/preview-jpeg",
+        package: "soos-preview-jpeg",
+        doc: "Docs/PREVIEW_JPEG_CRATE.md",
+        soos_deps: &["soos-protocol"],
+    },
+];
 
 /// The `soos-*` crates `soos-remote` may depend on in `[dependencies]`: the pre-split set plus
 /// every crate extracted from it (spec section 4 graph).
-const REMOTE_SOOS_DEPS: [&str; 5] = [
+const REMOTE_SOOS_DEPS: [&str; 6] = [
     "soos-protocol",
     "soos-push-protocol",
     "soos-ring",
     "soos-intruder",
     "soos-web-crypto",
+    "soos-preview-jpeg",
 ];
 
 /// The moved constants of PR 1, each defined once in `crates/web-crypto/src/lib.rs`.
@@ -180,6 +190,20 @@ const WEB_CRYPTO_CONSTANTS: [&str; 13] = [
     "VAPID_JWT_LIFETIME_S",
     "VAPID_JWT_REUSE_S",
     "MIN_PLAUSIBLE_UNIX_S",
+];
+
+/// The moved constants of PR 2, each defined once in `crates/preview-jpeg/src/lib.rs`: the six
+/// bounds of the JPEG path plus `CAMERA_FULL_WIDTH`, the value of `CameraWidth::Full` that the
+/// moved tests pin against `CAMERA_HALF_WIDTH` (ADR 2026-12-12 "Extraction of
+/// `soos-preview-jpeg`").
+const PREVIEW_JPEG_CONSTANTS: [&str; 7] = [
+    "CAMERA_FULL_WIDTH",
+    "CAMERA_HALF_WIDTH",
+    "CAMERA_MIN_SOURCE_DIM",
+    "CAMERA_MAX_SOURCE_WIDTH",
+    "CAMERA_MAX_SOURCE_HEIGHT",
+    "CAMERA_MAX_SCRATCH_BYTES",
+    "MAX_CAMERA_JPEG_BYTES",
 ];
 
 /// Dependency keys of a manifest table (`name = …`, `name.workspace = true`).
@@ -419,12 +443,16 @@ fn test_spl4_family_scans_cover_extracted_crates() {
             "REMOTE_FAMILY_SRC_DIRS must include {src}"
         );
     }
-    assert!(
-        remote_family_rust_files()
-            .iter()
-            .any(|(rel, _)| rel == "crates/web-crypto/src/webauthn.rs"),
-        "the family scan reads the extracted crate"
-    );
+    let family = remote_family_rust_files();
+    for moved in [
+        "crates/web-crypto/src/webauthn.rs",
+        "crates/preview-jpeg/src/camera_jpeg.rs",
+    ] {
+        assert!(
+            family.iter().any(|(rel, _)| rel == moved),
+            "the family scan reads the extracted crate ({moved})"
+        );
+    }
 
     // No invariant module scans the companion's own `src/` directly any more.
     let mut direct = Vec::new();
@@ -471,6 +499,10 @@ fn test_spl4_family_scans_cover_extracted_crates() {
         "crates/web-crypto/src/soft_authenticator.rs",
         "pub fn fixture() { let _ = rand::thread_rng(); }\n",
     );
+    write(
+        "crates/preview-jpeg/src/planted.rs",
+        "pub fn planted() { let _ = rand::thread_rng(); }\n",
+    );
     let files = family_rust_files_under(&fixture, &REMOTE_FAMILY_SRC_DIRS);
     let _ = std::fs::remove_dir_all(&fixture);
     let caught: Vec<&str> = files
@@ -480,7 +512,10 @@ fn test_spl4_family_scans_cover_extracted_crates() {
         .collect();
     assert_eq!(
         caught,
-        vec!["crates/web-crypto/src/planted.rs"],
+        vec![
+            "crates/preview-jpeg/src/planted.rs",
+            "crates/web-crypto/src/planted.rs"
+        ],
         "a forbidden pattern planted in an extracted crate must be caught by the family scan"
     );
     assert!(
@@ -491,44 +526,64 @@ fn test_spl4_family_scans_cover_extracted_crates() {
     );
 }
 
+/// The names re-exported by `crates/remote/src/lib.rs` from `lib` through `pub use <lib>::{…};`.
+fn remote_reexports_from(lib: &str) -> Vec<String> {
+    let remote_lib = read("crates/remote/src/lib.rs");
+    let opener = format!("pub use {lib}::{{");
+    let mut out = Vec::new();
+    let mut rest = remote_lib.as_str();
+    while let Some(start) = rest.find(&opener) {
+        let after = &rest[start..];
+        let end = after.find("};").expect("closed re-export");
+        out.extend(
+            after[opener.len()..end]
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .filter(|token| !token.is_empty())
+                .map(str::to_string),
+        );
+        rest = &after[end..];
+    }
+    out
+}
+
 #[test]
 fn test_spl7_moved_constants_are_single_sourced() {
-    let lib = read("crates/web-crypto/src/lib.rs");
-    let remote_lib = read("crates/remote/src/lib.rs");
-    let reexports: String = {
-        let mut out = String::new();
-        let mut rest = remote_lib.as_str();
-        while let Some(start) = rest.find("pub use soos_web_crypto::{") {
-            let after = &rest[start..];
-            let end = after.find("};").expect("closed re-export");
-            out.push_str(&after[..end]);
-            out.push('\n');
-            rest = &after[end..];
-        }
-        out
-    };
-    for name in WEB_CRYPTO_CONSTANTS {
-        let definition = format!("pub const {name}:");
-        assert_eq!(
-            lib.matches(&definition).count(),
-            1,
-            "{name} is defined exactly once in crates/web-crypto/src/lib.rs"
-        );
-        for (rel, content) in remote_family_rust_files() {
-            if rel == "crates/web-crypto/src/lib.rs" {
-                continue;
+    for (dir, lib_name, constants) in [
+        (
+            "crates/web-crypto",
+            "soos_web_crypto",
+            &WEB_CRYPTO_CONSTANTS[..],
+        ),
+        (
+            "crates/preview-jpeg",
+            "soos_preview_jpeg",
+            &PREVIEW_JPEG_CONSTANTS[..],
+        ),
+    ] {
+        let lib_rel = format!("{dir}/src/lib.rs");
+        let lib = read(&lib_rel);
+        let reexports = remote_reexports_from(lib_name);
+        for name in constants {
+            let definition = format!("pub const {name}:");
+            assert_eq!(
+                lib.matches(&definition).count(),
+                1,
+                "{name} is defined exactly once in {lib_rel}"
+            );
+            for (rel, content) in remote_family_rust_files() {
+                if rel == lib_rel {
+                    continue;
+                }
+                assert!(
+                    !content.contains(&format!("const {name}:")),
+                    "{rel} must not define {name} again (single source: {lib_rel})"
+                );
             }
             assert!(
-                !content.contains(&format!("const {name}:")),
-                "{rel} must not define {name} again (single source: crates/web-crypto/src/lib.rs)"
+                reexports.iter().any(|token| token == name),
+                "crates/remote/src/lib.rs re-exports {name} from {lib_name}"
             );
         }
-        assert!(
-            reexports
-                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                .any(|token| token == name),
-            "crates/remote/src/lib.rs re-exports {name} from soos_web_crypto"
-        );
     }
 }
 
@@ -618,4 +673,103 @@ fn test_spl11_web_crypto_owns_the_web_cryptography() {
             );
         }
     }
+}
+
+#[test]
+fn test_spl12_jpeg_encoder_moves_with_its_licence_exception() {
+    // The JPEG path and `CameraWidth` moved; the companion re-exports them (spec rule 2).
+    assert!(
+        exists("crates/preview-jpeg/src/camera_jpeg.rs"),
+        "crates/preview-jpeg/src/camera_jpeg.rs must exist"
+    );
+    assert!(
+        !exists("crates/remote/src/camera_jpeg.rs"),
+        "crates/remote/src/camera_jpeg.rs moved to soos-preview-jpeg"
+    );
+    let preview_lib = strip_comments(&read("crates/preview-jpeg/src/lib.rs"));
+    assert!(
+        preview_lib.contains("pub enum CameraWidth"),
+        "crates/preview-jpeg/src/lib.rs defines `CameraWidth`"
+    );
+    let config = strip_comments(&read("crates/remote/src/config.rs"));
+    assert!(
+        !config.contains("pub enum CameraWidth"),
+        "crates/remote/src/config.rs no longer defines `CameraWidth`"
+    );
+    assert!(
+        config.contains("pub use soos_preview_jpeg::CameraWidth;"),
+        "crates/remote/src/config.rs re-exports `CameraWidth` (spec rule 2)"
+    );
+    assert!(
+        strip_comments(&read("crates/remote/src/lib.rs"))
+            .contains("pub use soos_preview_jpeg::camera_jpeg;"),
+        "crates/remote/src/lib.rs re-exports the `camera_jpeg` module (spec rule 2)"
+    );
+
+    // `jpeg-encoder = { workspace = true }` exactly in `crates/preview-jpeg`, the only production
+    // manifest that names it (LC-2 migrated). The one test-only use that predates the split,
+    // the daemon's MJPEG fixtures of the remote preview conversion contract (RSH16, a
+    // `[dev-dependencies]` line), is a closed exception: any other manifest, or any other table
+    // of the daemon manifest, fails.
+    const TEST_ONLY_JPEG_ENCODER: [(&str, &str); 1] =
+        [("crates/daemon/Cargo.toml", "[dev-dependencies]")];
+    let manifest = read("crates/preview-jpeg/Cargo.toml");
+    assert!(
+        toml_table(&manifest, "dependencies").contains(&"jpeg-encoder = { workspace = true }"),
+        "crates/preview-jpeg/Cargo.toml declares exactly `jpeg-encoder = {{ workspace = true }}`"
+    );
+    for (rel, content) in member_manifests() {
+        if rel == "crates/preview-jpeg/Cargo.toml" {
+            continue;
+        }
+        let mut table = String::new();
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') {
+                table = trimmed.to_string();
+                continue;
+            }
+            if trimmed.starts_with('#') || !trimmed.starts_with("jpeg-encoder") {
+                continue;
+            }
+            assert!(
+                TEST_ONLY_JPEG_ENCODER.contains(&(rel.as_str(), table.as_str())),
+                "{rel} {table} must not name jpeg-encoder (only soos-preview-jpeg does): {trimmed}"
+            );
+        }
+    }
+    assert!(
+        !manifest.contains("simd"),
+        "crates/preview-jpeg/Cargo.toml must not mention `simd` (LC-2)"
+    );
+
+    // The workspace pin is unchanged: `=0.7.1`, default features, never `simd`.
+    let root = read("Cargo.toml");
+    let pins: Vec<&str> = toml_table(&root, "workspace.dependencies")
+        .into_iter()
+        .filter(|l| l.starts_with("jpeg-encoder ") || l.starts_with("jpeg-encoder="))
+        .collect();
+    assert_eq!(
+        pins,
+        vec!["jpeg-encoder = { version = \"=0.7.1\" }"],
+        "the workspace pin of jpeg-encoder stays `=0.7.1` without features"
+    );
+
+    // The IJG licence exception stays scoped to jpeg-encoder alone.
+    let deny = read("deny.toml");
+    let exceptions: Vec<&str> = deny
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("exceptions"))
+        .collect();
+    assert_eq!(
+        exceptions,
+        vec!["exceptions = [{ crate = \"jpeg-encoder\", allow = [\"IJG\"] }]"],
+        "deny.toml keeps exactly the crate-scoped IJG exception of jpeg-encoder"
+    );
+    assert_eq!(
+        deny.matches("\"IJG\"").count(),
+        1,
+        "\"IJG\" appears exactly once in deny.toml"
+    );
 }

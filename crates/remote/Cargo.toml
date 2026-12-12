@@ -40,10 +40,11 @@ subtle = { workspace = true }
 soos-web-crypto = { workspace = true }
 # Web Push (ADR 2026-10-06, spec §4): push store, scheduler and sender framing.
 soos-push-protocol = { workspace = true }
-# Live camera view (ADR 2026-10-07, LC-1/LC-2): the daemon preview wire protocol, the only
-# other soos crate allowed, and a pure-Rust JPEG encoder (default features, no decoder).
+# Live camera view (ADR 2026-10-07, LC-1/LC-2): the daemon preview wire protocol, and the
+# JPEG path with its pure-Rust encoder (default features, no decoder), extracted to
+# soos-preview-jpeg (GitHub #671), the only production manifest naming the encoder.
 soos-protocol = { workspace = true }
-jpeg-encoder = { workspace = true }
+soos-preview-jpeg = { workspace = true }
 # Find-my-PC ring (GitHub #678): the only other soos crate besides soos-protocol and soos-push-protocol.
 soos-ring = { workspace = true }
 # Intruder alarm (GitHub #743): the pure machine, state file and constants; a leaf crate.

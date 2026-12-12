@@ -508,7 +508,9 @@ fn test_rbs_s6_no_new_dependency() {
         "soos-web-crypto",
         "soos-push-protocol",
         "soos-protocol",
-        "jpeg-encoder",
+        // GitHub #671 PR 2 (Planned Contract Migration, spec rule 6): `jpeg-encoder` left with
+        // the JPEG path for `soos-preview-jpeg`.
+        "soos-preview-jpeg",
         // GitHub #678: the find-my-PC ring crate (spec section 20 item 12).
         "soos-ring",
         // GitHub #743: the intruder alarm crate (ADR "Intruder Alarm", spec §1b.1).
@@ -520,7 +522,7 @@ fn test_rbs_s6_no_new_dependency() {
     expected.sort_unstable();
     assert_eq!(
         keys, expected,
-        "crates/remote [dependencies] must equal the post-#345 set plus soos-ring (GitHub #678), soos-intruder (GitHub #743) and qrcodegen (GitHub #735), with the web cryptography moved to soos-web-crypto (GitHub #671)"
+        "crates/remote [dependencies] must equal the post-#345 set plus soos-ring (GitHub #678), soos-intruder (GitHub #743) and qrcodegen (GitHub #735), with the web cryptography moved to soos-web-crypto and the JPEG path to soos-preview-jpeg (GitHub #671)"
     );
     let dev: Vec<&str> = toml_table(&manifest, "dev-dependencies");
     for line in &dev {

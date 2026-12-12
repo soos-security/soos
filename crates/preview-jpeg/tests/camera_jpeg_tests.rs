@@ -24,12 +24,12 @@ use std::io::{ErrorKind, Write};
 
 use proptest::prelude::*;
 
-use soos_remote::camera_jpeg::{
+use soos_preview_jpeg::camera_jpeg::{
     convert_frame, encode_preview_jpeg, encode_preview_jpeg_into, FrameError, JpegSettings,
     JpegSink, PixelKind,
 };
-use soos_remote::config::CameraWidth;
-use soos_remote::{
+use soos_preview_jpeg::CameraWidth;
+use soos_preview_jpeg::{
     CAMERA_FULL_WIDTH, CAMERA_HALF_WIDTH, CAMERA_MAX_SCRATCH_BYTES, CAMERA_MAX_SOURCE_HEIGHT,
     CAMERA_MAX_SOURCE_WIDTH, CAMERA_MIN_SOURCE_DIM, MAX_CAMERA_JPEG_BYTES,
 };
