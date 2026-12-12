@@ -299,7 +299,10 @@ decision of 2026-10-12: a **system** extension; extensions.gnome.org is out of s
 runs `soos-lockstatus --watch --remote-view` with `Gio.Subprocess` (fixed argument list, no shell), reads its
 JSON lines (at most 256 bytes per line; a longer one stops the bridge) and shows one card at the
 top centre of the primary monitor, below the top bar: brand blue, a ring, the pink star and the words
-"Scanning", "Not recognized" or "Blink twice to unlock" (GitHub #680, drawn like Scanning), exactly the states of §2. `"available":false` looks like
+"Scanning" or "Not recognized", exactly the three states of §2. It does not know the intent prompt
+of GitHub #680 yet: it drops an `awaiting_intent` line as malformed and keeps its last view (never a
+success), so with `presence_intent = "double_blink"` it shows no blink prompt until it is updated
+(pending, a separate change). `"available":false` looks like
 Idle. While a `soos-remote` live camera view runs (§2.1), a second line "Remote camera view" in
 amber on brand blue shows below the card; it never moves (the card shakes alone) and it cannot be
 hidden. A line is accepted only with exactly the four keys `state`, `available`, `sequence` and a

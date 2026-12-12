@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, warn};
 
+use crate::consensus::CaptureClassifier;
 use crate::error::DaemonError;
 use crate::inference::{InferenceGate, DEFAULT_INFERENCE_ESTIMATE_MS};
 use crate::pipeline::{FRAME_POLL_INTERVAL_MS, MAX_FRAME_AGE_NS};
@@ -32,7 +33,7 @@ use soos_intent::{
     FaceCheck, IntentFrame, IntentGesture, IntentMachine, IntentOutcome, RejectReason, SubjectTag,
     INTENT_WINDOW_MS,
 };
-use soos_policy::{FrameClass, FrameEvaluation, PadAggregator, ThresholdConfig};
+use soos_policy::{FrameClass, FrameEvaluation, ThresholdConfig};
 use soos_protocol::types::ReasonClass;
 use soos_vision::{VisionError, VisionPipeline};
 
@@ -105,7 +106,7 @@ const UNREAD_EYES: EyeOpenness = EyeOpenness {
 
 fn judge(
     ctx: &IntentBurstContext<'_>,
-    aggregator: &PadAggregator,
+    aggregator: &CaptureClassifier,
     template: &[f32],
     result: Result<soos_vision::PipelineOutput, VisionError>,
     eyes: Option<Result<EyeOpenness, InferenceError>>,
@@ -167,7 +168,7 @@ pub async fn run_intent_burst(
     template: &[f32],
     gesture: IntentGesture,
 ) -> IntentBurstEnd {
-    let aggregator = PadAggregator::with_defaults(ctx.thresholds);
+    let aggregator = CaptureClassifier::new(ctx.thresholds);
     let mut machine = IntentMachine::new(gesture);
     let budget = Duration::from_millis(INTENT_BURST_BUDGET_MS);
     let started = Instant::now();

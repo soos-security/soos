@@ -201,6 +201,26 @@ pub async fn wake_camera(camera: &Arc<dyn CameraManager>, max_wake: Duration) ->
     camera.is_ready()
 }
 
+/// Classifies single captures with the consensus' own per-frame rules (face count, PAD, match
+/// threshold). The double-blink intent burst of GitHub #680 judges every burst frame like a
+/// consensus capture through it, so the one [`PadAggregator`] construction site stays in this
+/// module (PAU10).
+pub struct CaptureClassifier(PadAggregator);
+
+impl CaptureClassifier {
+    /// A classifier with the consensus defaults and `thresholds`.
+    #[must_use]
+    pub fn new(thresholds: ThresholdConfig) -> Self {
+        Self(PadAggregator::with_defaults(thresholds))
+    }
+
+    /// The class of one capture, exactly as the consensus classifies it.
+    #[must_use]
+    pub fn classify(&self, evaluation: &FrameEvaluation) -> FrameClass {
+        self.0.classify(evaluation)
+    }
+}
+
 /// Builds the `Decided` outcome from the aggregator state.
 ///
 /// `suspended` (GitHub #532): a run that a system suspend interrupted never reports `Allow`

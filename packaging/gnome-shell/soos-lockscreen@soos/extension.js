@@ -34,7 +34,7 @@ const KILL_SWITCH_PATH = '/etc/soos/lockwidget.disable';
  * The fourth key is always present in that mode: a line without it is a protocol error.
  */
 const WATCH_KEYS = ['available', 'remote_view', 'sequence', 'state'];
-const STATES = ['idle', 'scanning', 'not_recognized', 'awaiting_intent'];
+const STATES = ['idle', 'scanning', 'not_recognized'];
 /* A bridge line is at most 128 bytes; anything longer than this bound is a protocol error. */
 const MAX_LINE_BYTES = 256;
 const READ_CHUNK_BYTES = 256;
@@ -52,18 +52,11 @@ const PENDING_LOOP_MAX_MS = 4800;
 /* The two spikes of the brand star (STAR_SPIKES of crates/gui/src/brand.rs). */
 const STAR_VIEWBOX = 508;
 
-/* `awaiting_intent`: the presence double-blink prompt (GitHub #680), a running scan. */
-const LABELS = {
-    idle: '',
-    scanning: 'Scanning',
-    not_recognized: 'Not recognized',
-    awaiting_intent: 'Blink twice to unlock',
-};
+const LABELS = {idle: '', scanning: 'Scanning', not_recognized: 'Not recognized'};
 const RING_CLASSES = {
     idle: 'soos-idle',
     scanning: 'soos-scanning',
     not_recognized: 'soos-not-recognized',
-    awaiting_intent: 'soos-scanning',
 };
 const REMOTE_VIEW_LABEL = 'Remote camera view';
 const IDLE_VIEW = {state: 'idle', available: false, sequence: 0, remoteView: false};
@@ -104,17 +97,6 @@ function parseLine(text) {
         sequence: value.sequence,
         remoteView: value.remote_view,
     };
-}
-
-/**
- * Whether a shown state is a running scan (the star turns): `scanning`, or the presence
- * double-blink prompt `awaiting_intent` (GitHub #680).
- *
- * @param {string} shown - one of STATES
- * @returns {boolean} true while a scan runs
- */
-function isRunning(shown) {
-    return shown === 'scanning' || shown === 'awaiting_intent';
 }
 
 /**
@@ -418,7 +400,7 @@ export default class SoosLockscreenExtension extends Extension {
         this._label.text = LABELS[shown];
         this._label.visible = shown !== 'idle';
         this._remoteLabel.visible = view.remoteView === true;
-        if (isRunning(shown)) {
+        if (shown === 'scanning') {
             const now = nowMs();
             if (view.sequence !== this._scanSequence || now - this._scanStartMs > SCAN_MAX_AGE_MS) {
                 this._scanSequence = view.sequence;
@@ -454,7 +436,7 @@ export default class SoosLockscreenExtension extends Extension {
                 this._turnId = 0;
                 return GLib.SOURCE_REMOVE;
             }
-            const turning = isRunning(present(this._view)) && !this._reducedMotion() &&
+            const turning = present(this._view) === 'scanning' && !this._reducedMotion() &&
                 nowMs() - this._scanStartMs < PENDING_LOOP_MAX_MS;
             /* The mark repeats every half turn: always come to rest on one. */
             if (turning || this._starAngle % 180 !== 0) {
