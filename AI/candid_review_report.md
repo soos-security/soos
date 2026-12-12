@@ -3,7 +3,7 @@
 - **Date**: 2026-12-12
 - **Target Branch**: `feat/intruder-lockers`
 - **Base (merge-base)**: `a33874a6`
-- **Reviewed-Diff-Fingerprint**: `9f1e3f4ca916e44735a96bda429b69ed38a89d0f4b421d6d1fc618f244235913`
+- **Reviewed-Diff-Fingerprint**: `745c6012e8a7346fe39bbf1e32cef75b305fc2808a291da6c6a3ddf447e147f3`
 - **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AI/DECISIONS.md`,
   `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_intruder_alarm.md`,
   `AI/auditor_constraints_intruder_alarm_4a.md`, `AI/walkthroughs/409_intruder_lockstatus_alarm.md`,
@@ -27,10 +27,20 @@ The production code meets the spec (Part 4, Revision 11 + N1/N2) and C1–C38 on
 checked. The working tree was clean at review time (no uncommitted change to
 `AI/architect_spec_intruder_alarm.md`).
 
-**One MAJOR finding blocks the merge:** the merge of `origin/main` (a5018fbf) added `locate` to
-`business_crates` (now 32 entries), but `project-facts.md` still says `(31 crates`, so the PR's
-own invariant `test_ia4_project_facts_forbid_unsafe_count_matches_the_list` fails at HEAD
-(`left: 31, right: 32`). CI will fail.
+**Second review (delta 7e7fcbf2).** The first review (fingerprint `9f1e3f4c…`) raised one MAJOR,
+one MINOR and two SUGGESTIONs. The MAJOR, the MINOR and the `check_tables` SUGGESTION are fixed;
+the P-1 SUGGESTION remains a separate follow-up.
+- MAJOR fixed: `project-facts.md:56` now says `(32 crates` and ends with `` `locate` since GitHub #679 ``.
+  It holds exactly one `(N crates` phrase, and `test_ia4_project_facts_forbid_unsafe_count_matches_the_list`
+  passes.
+- MINOR fixed: the merged `(30 -> 31)` arrow comment in `tests/invariants/src/lib.rs` is dropped.
+  The change is comment only, and no assertion changed.
+- SUGGESTION applied: walkthrough 409 notes that `check_tables` is `#[cfg(test)]`.
+
+The delta touches no production or test code. Re-run: `soos-invariants -- ia4 forbid_unsafe`
+gives 9 passed and 1 failed. The failure is the pre-existing host-only
+`test_srd_ia4_alarm_values_outside_the_grammar_are_dropped` ("bash available"), which this diff
+does not touch.
 
 ## 2. Test Changes
 
@@ -102,8 +112,8 @@ Mechanical listing from `target/candid_diff.patch`:
   tables share one `Vec` with capacity 64, and a 65th match is `TooLong`. `NotOwned`/`NoListener`
   are decided after both tables. `read_table` and `max_table_bytes` are removed. Peak is about
   8 KiB + 513 B + 512 B. PASS.
-- Cross-crate consistency after the merge: **FINDING (MAJOR 1)**. The forbid-unsafe count is
-  stale, see §4.
+- Cross-crate consistency after the merge: the forbid-unsafe count is fixed in 7e7fcbf2
+  (32 crates, `locate` named). PASS.
 
 ### PAM Concurrency & Deadlines
 - No PAM code is touched. `--alarm-frame` is the synchronous hyprlock-path equivalent: it is
@@ -118,9 +128,9 @@ Mechanical listing from `target/candid_diff.patch`:
 - See §2. No contract test was changed by the developer. Results:
   `cargo test -p soos-lockstatus -p soos-lights --all-features` is all green (the C30 proptest and
   `test_ita37_owner_check_refuses_over_long_input` pass), and clippy `-D warnings` is clean on
-  rustc 1.95. Filtered invariants: `lka12`, `ia1b`, `rvi`, `ia4` (3 of 4) and
-  `test_business_crates_forbid_unsafe_code` pass. **`test_ia4_project_facts_forbid_unsafe_count_matches_the_list`
-  FAILS at HEAD** (MAJOR 1). `test_srd_ia4_alarm_values_outside_the_grammar_are_dropped`
+  rustc 1.95. Filtered invariants: `lka12`, `ia1b`, `rvi`, all four `ia4` tests and
+  `test_business_crates_forbid_unsafe_code` pass, including
+  `test_ia4_project_facts_forbid_unsafe_count_matches_the_list` after 7e7fcbf2. `test_srd_ia4_alarm_values_outside_the_grammar_are_dropped`
   (`setup_deps_contract`, "bash available") fails because of this host's environment; it is a
   pre-existing NixOS setup/installer failure and is not touched by this diff.
 
@@ -152,23 +162,15 @@ Mechanical listing from `target/candid_diff.patch`:
 
 ## 4. Detailed Findings & Action Items
 
-- **[MAJOR]** `.agents/skills/dev-workflow/references/project-facts.md:56`: after the merge of
-  `origin/main` (a5018fbf, GitHub #679 added `"locate"` to `business_crates`), the list has 32
-  entries, but the file still says `(31 crates`. The PR's own invariant
-  `intruder_alarm_contract::ia4::test_ia4_project_facts_forbid_unsafe_count_matches_the_list`
-  fails (`left: 31, right: 32`), so the CI test job will fail. Fix (documentation only, no test
-  change): `(32 crates`, and append `` `locate` since GitHub #679 `` to the list. Keep exactly one
-  `(N crates` phrase (C35).
-- **[MINOR]** `tests/invariants/src/lib.rs:696`: the merge reintroduced a `(30 -> 31)` arrow
-  comment on the `locate` entry. This PR removed those comments because they race between
-  branches. It is comment only and not asserted. Optionally drop the arrow so the list stays
-  consistent.
-- **[SUGGESTION]** `crates/lights/src/sdk/owner.rs`: `check_tables` is now `#[cfg(test)]`. This is
-  acceptable (see §2), but a one-line note in walkthrough 409 would record the deviation from the
-  spec's wording "keep check_tables".
+- **[RESOLVED, was MAJOR]** `.agents/skills/dev-workflow/references/project-facts.md:56` now says
+  `(32 crates` and names `locate`, so the invariant passes.
+- **[RESOLVED, was MINOR]** `tests/invariants/src/lib.rs`: the `(30 -> 31)` arrow comment is dropped.
+- **[RESOLVED, was SUGGESTION]** Walkthrough 409 notes that `check_tables` is `#[cfg(test)]`.
 - **[SUGGESTION]** Follow up on auditor P-1 (the `requires` gap on `--remote-view`,
-  `--interval-ms` and `--format`) in a separate change, as the audit recommends.
+  `--interval-ms` and `--format`) in a separate change.
+
+No CRITICAL, MAJOR or MINOR findings remain.
 
 ## 5. Final Verdict
 
-**VERDICT: CHANGES_REQUESTED**
+**VERDICT: APPROVED**
