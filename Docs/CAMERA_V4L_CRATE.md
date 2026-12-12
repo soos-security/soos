@@ -92,6 +92,13 @@ daemon switching to another camera.
   stabilized, activity still serves a frame immediately and ends any re-warmup (after a suspension,
   or after an injected error / starvation clears); the capture thread decrements the warmup counter
   saturating, so that concurrent reset can never wrap it (`mock_warmup_activity_tests`).
+- `MockCameraManager::push_frame` makes the mock ready and, like the wake frame, ends a warmup in
+  progress (the initial one, or the re-warmup after a cleared injected error). The capture
+  thread's error back-off and warmup tick read their condition and withdraw readiness inside one
+  transition lock that `set_error`, `push_frame` and the wake frame also take, so a tick decided
+  on a stale view can no longer turn a pushed frame's `Ready` back into `Starting`
+  (`camera_status_tests::test_mock_pushed_frame_readiness_survives_the_capture_warmup`,
+  walkthrough 398).
 - The status carries no frame data, device contents or biometric material.
 
 ### `CameraConfig` & `CameraConfigBuilder`

@@ -190,6 +190,24 @@ fn test_mock_camera_status_reports_injected_error_and_recovery() {
     cam.stop();
 }
 
+/// A pushed frame makes the mock ready, and the capture thread does not take that back while
+/// it is still in its warm-up (the initial one here; after a cleared injected error it is a
+/// re-warm-up). Before the fix the next warm-up tick stored `ready = false`, so `status()`
+/// went Ready then Starting again: the CI flake of the recovery test above, walkthrough 398.
+#[test]
+fn test_mock_pushed_frame_readiness_survives_the_capture_warmup() {
+    // Default configuration: 20 warm-up frames at 30 fps, about 0.7 s of warm-up.
+    let cam = MockCameraManager::new_default();
+    cam.push_frame(Frame::new(vec![0u8; 12], 2, 2, 1, PixelFormat::Rgb24, 1));
+    // Several warm-up ticks (one every 33 ms) go by: readiness must hold through all of them.
+    let until = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < until {
+        assert_eq!(cam.status(), CameraStatus::Ready);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    cam.stop();
+}
+
 #[test]
 fn test_mock_camera_status_reports_starvation() {
     let cam = MockCameraManager::new_default();

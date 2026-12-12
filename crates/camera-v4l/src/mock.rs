@@ -7,7 +7,7 @@ use crate::manager::{CameraHealth, CameraManager};
 use crate::status::{CameraErrorKind, CameraStatus};
 use arc_swap::ArcSwapOption;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -28,11 +28,21 @@ pub struct MockCameraManager {
     frozen: Arc<AtomicBool>,
     active_error: Arc<RwLock<Option<CameraError>>>,
     last_activity: Arc<RwLock<Instant>>,
+    /// Serializes the readiness transitions of the capture thread (error back-off, warm-up
+    /// tick) with those of the test hooks (`set_error`, `push_frame`, the wake frame of
+    /// `notify_activity`): a thread decision taken on a stale view can no longer withdraw the
+    /// readiness a hook has just granted (walkthrough 398).
+    transition: Arc<Mutex<()>>,
     /// Test hook of `stream_started_mono_ns` (0 = `None`), GitHub #331.
     stream_started_ns: AtomicU64,
     /// Frame generator of [`MockCameraManager::new_ir`] (`None`: the default synthetic frame).
     frame_source: Option<FrameSource>,
     worker_handle: Option<JoinHandle<()>>,
+}
+
+/// Takes the readiness transition lock; a poisoned lock is recovered (it guards no data).
+fn lock_transition(transition: &Mutex<()>) -> MutexGuard<'_, ()> {
+    transition.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Generates one frame through `source`, or the default synthetic frame.
@@ -117,6 +127,7 @@ impl MockCameraManager {
         let sequence = Arc::new(AtomicU64::new(0));
         let active_error = Arc::new(RwLock::new(None));
         let last_activity = Arc::new(RwLock::new(Instant::now()));
+        let transition = Arc::new(Mutex::new(()));
 
         let latest_clone = Arc::clone(&latest_frame);
         let ready_clone = Arc::clone(&is_ready);
@@ -128,6 +139,7 @@ impl MockCameraManager {
         let sequence_clone = Arc::clone(&sequence);
         let error_clone = Arc::clone(&active_error);
         let activity_clone = Arc::clone(&last_activity);
+        let transition_clone = Arc::clone(&transition);
         let cfg = config.clone();
         let source_clone = frame_source.clone();
 
@@ -146,32 +158,46 @@ impl MockCameraManager {
                         thread::sleep(Duration::from_millis(20));
                         continue;
                     }
-                    // Check if an error is injected
-                    let has_error = {
-                        let guard = error_clone.read().unwrap_or_else(|e| e.into_inner());
-                        guard.is_some()
+                    // Check if an error is injected. The check and the withdrawal it decides are
+                    // one transition: a `set_error(None)` + `push_frame` cannot land between them.
+                    let backing_off = {
+                        let _transition = lock_transition(&transition_clone);
+                        let has_error = {
+                            let guard = error_clone.read().unwrap_or_else(|e| e.into_inner());
+                            guard.is_some()
+                        };
+                        let is_starved = starved_clone.load(Ordering::Acquire);
+                        if has_error || is_starved {
+                            ready_clone.store(false, Ordering::Release);
+                            latest_clone.store(None);
+                            warmup_clone.store(cfg.warmup_frames, Ordering::Release);
+                        }
+                        has_error || is_starved
                     };
-
-                    let is_starved = starved_clone.load(Ordering::Acquire);
-
-                    if has_error || is_starved {
-                        ready_clone.store(false, Ordering::Release);
-                        latest_clone.store(None);
-                        warmup_clone.store(cfg.warmup_frames, Ordering::Release);
+                    if backing_off {
                         thread::sleep(Duration::from_millis(20));
                         continue;
                     }
 
-                    // Handle warmup frame discard at configured frame rate
-                    let remaining = warmup_clone.load(Ordering::Acquire);
-                    if remaining > 0 {
-                        ready_clone.store(false, Ordering::Release);
-                        // Saturating: `notify_activity` may zero the counter concurrently on a
-                        // wake; a plain `fetch_sub` would then wrap to `usize::MAX`.
-                        let _ =
-                            warmup_clone.fetch_update(Ordering::AcqRel, Ordering::Acquire, |r| {
-                                r.checked_sub(1)
-                            });
+                    // Handle warmup frame discard at configured frame rate. Reading the counter
+                    // and withdrawing readiness are one transition: a pushed frame or a wake
+                    // frame that ended the warm-up is never undone by a stale tick.
+                    let warming_up = {
+                        let _transition = lock_transition(&transition_clone);
+                        let remaining = warmup_clone.load(Ordering::Acquire);
+                        if remaining > 0 {
+                            ready_clone.store(false, Ordering::Release);
+                            // Saturating: kept as a guard although the hooks now zero the
+                            // counter under the same lock; a plain `fetch_sub` would wrap.
+                            let _ = warmup_clone.fetch_update(
+                                Ordering::AcqRel,
+                                Ordering::Acquire,
+                                |r| r.checked_sub(1),
+                            );
+                        }
+                        remaining > 0
+                    };
+                    if warming_up {
                         sequence_clone.fetch_add(1, Ordering::SeqCst);
                         thread::sleep(full_frame_interval);
                         if warmup_clone.load(Ordering::Acquire) == 0 {
@@ -191,10 +217,25 @@ impl MockCameraManager {
                     };
 
                     if !cfg.idle_timeout.is_zero() && elapsed_idle > cfg.idle_timeout {
-                        // Suspended state: camera device is closed, privacy LED extinguished
-                        ready_clone.store(false, Ordering::Release);
-                        latest_clone.store(None);
-                        warmup_clone.store(cfg.warmup_frames, Ordering::Release);
+                        // Suspended state: camera device is closed, privacy LED extinguished. The
+                        // idle check is taken again under the transition lock: a frame pushed
+                        // since the reading above is never withdrawn.
+                        let suspended = {
+                            let _transition = lock_transition(&transition_clone);
+                            let still_idle = {
+                                let last = activity_clone.read().unwrap_or_else(|e| e.into_inner());
+                                last.elapsed() > cfg.idle_timeout
+                            };
+                            if still_idle {
+                                ready_clone.store(false, Ordering::Release);
+                                latest_clone.store(None);
+                                warmup_clone.store(cfg.warmup_frames, Ordering::Release);
+                            }
+                            still_idle
+                        };
+                        if !suspended {
+                            continue;
+                        }
 
                         // Sleep in suspended state until activity is notified or stopped
                         while running_clone.load(Ordering::Acquire) {
@@ -225,16 +266,22 @@ impl MockCameraManager {
                     let mono_ns = monotonic_nanos();
                     let frame = make_frame(source_clone.as_ref(), &cfg, seq, mono_ns);
 
-                    if starved_clone.load(Ordering::Acquire) {
-                        ready_clone.store(false, Ordering::Release);
-                        latest_clone.store(None);
-                        continue;
-                    }
+                    {
+                        // The starvation check and the publish (or the withdrawal) are one
+                        // transition, like the error back-off and the warm-up tick.
+                        let _transition = lock_transition(&transition_clone);
+                        if starved_clone.load(Ordering::Acquire) {
+                            ready_clone.store(false, Ordering::Release);
+                            latest_clone.store(None);
+                            continue;
+                        }
 
-                    store_frame_monotonic(&latest_clone, Arc::new(frame));
-                    // Camera has completed warmup and is healthy: publish ready flag after frame store
-                    ready_clone.store(true, Ordering::Release);
-                    stabilized_clone.store(true, Ordering::Release);
+                        store_frame_monotonic(&latest_clone, Arc::new(frame));
+                        // Camera has completed warmup and is healthy: publish ready flag after
+                        // frame store
+                        ready_clone.store(true, Ordering::Release);
+                        stabilized_clone.store(true, Ordering::Release);
+                    }
 
                     // Responsive sleep checking running_clone and starved_clone in small increments
                     let sleep_start = Instant::now();
@@ -268,6 +315,7 @@ impl MockCameraManager {
             sequence,
             active_error,
             last_activity,
+            transition,
             stream_started_ns: AtomicU64::new(0),
             frame_source,
             worker_handle: handle,
@@ -281,6 +329,7 @@ impl MockCameraManager {
 
     /// Configures an active simulated error (e.g. ENODEV, EBUSY, EIO).
     pub fn set_error(&self, error: Option<CameraError>) {
+        let _transition = lock_transition(&self.transition);
         let mut guard = self.active_error.write().unwrap_or_else(|e| e.into_inner());
         *guard = error;
         if guard.is_some() {
@@ -323,8 +372,12 @@ impl MockCameraManager {
         }
     }
 
-    /// Injects a specific frame into the latest frame slot.
+    /// Injects a specific frame into the latest frame slot and makes the camera ready. The
+    /// frame also ends a warm-up in progress (the initial one, or the re-warm-up after a cleared
+    /// injected error), like the wake frame of `notify_activity`, so the capture thread does not
+    /// withdraw the readiness it just gained (walkthrough 398).
     pub fn push_frame(&self, frame: Frame) {
+        let _transition = lock_transition(&self.transition);
         let mut guard = self
             .last_activity
             .write()
@@ -335,6 +388,7 @@ impl MockCameraManager {
         self.sequence
             .fetch_max(frame.sequence.saturating_add(1), Ordering::SeqCst);
         store_frame_monotonic(&self.latest_frame, Arc::new(frame));
+        self.warmup_remaining.store(0, Ordering::Release);
         self.is_ready.store(true, Ordering::Release);
     }
 
@@ -376,6 +430,8 @@ impl CameraManager for MockCameraManager {
             .write()
             .unwrap_or_else(|e| e.into_inner());
         *guard = Instant::now();
+        // Released before the transition lock: `push_frame` takes them in the other order.
+        drop(guard);
 
         // Fulfill CameraManager contract ("immediately restoring full FPS") and
         // guarantee fresh frame availability for incoming auth requests under CI load.
@@ -386,6 +442,7 @@ impl CameraManager for MockCameraManager {
             && !self.frozen.load(Ordering::Acquire)
             && self.running.load(Ordering::Acquire)
         {
+            let _transition = lock_transition(&self.transition);
             let has_error = self
                 .active_error
                 .read()
