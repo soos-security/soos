@@ -1,6 +1,6 @@
 //! The walk-away lock action (GitHub #683, ADR 2026-12-12 "Proximity Gate and Walk-Away Lock"):
-//! logind `Manager.LockSession` on every seat session that is not locked yet, through the
-//! daemon's existing logind client on the pinned system bus (`ZbusLogind`, the same call
+//! logind `Manager.LockSession` (`ZbusLogind::lock_session`, which can only lock) on every seat
+//! session that is not locked yet, through the daemon's existing logind client on the pinned system bus (`ZbusLogind`, the same call
 //! `POST /api/lock` of `soos-remote` makes). It only ever locks; it never unlocks.
 
 use std::future::Future;
@@ -30,9 +30,6 @@ pub trait SessionLocker: Send + Sync + 'static {
     fn lock_seat_sessions(&self) -> impl Future<Output = Result<usize, LockFailure>> + Send;
 }
 
-/// The logind method of the walk-away lock: the only `LockSession` literal of the daemon.
-const LOCK_METHOD: &str = "LockSession";
-
 impl SessionLocker for ZbusLogind {
     async fn lock_seat_sessions(&self) -> Result<usize, LockFailure> {
         match tokio::time::timeout(
@@ -52,7 +49,7 @@ impl SessionLocker for ZbusLogind {
         let mut asked = 0_usize;
         let mut failed = false;
         for session in sessions.iter().filter(|s| !s.locked) {
-            match self.manager_session_call(LOCK_METHOD, &session.id).await {
+            match self.lock_session(&session.id).await {
                 Ok(()) => asked = asked.saturating_add(1),
                 Err(_) => failed = true,
             }

@@ -487,12 +487,13 @@ fn test_pau_unlock_session_has_exactly_one_production_call_site() {
         "exactly one production \"UnlockSession\" method literal, in the zbus implementation"
     );
     // GitHub #683 (ADR 2026-12-12 "Proximity Gate and Walk-Away Lock"): the walk-away lock may
-    // lock, never unlock; its one `LockSession` literal lives in the proximity locker.
+    // lock, never unlock; its one `LockSession` literal lives in the dedicated
+    // `ZbusLogind::lock_session` of the logind client (candid review of #683, suggestion 3).
     assert_eq!(
         lock_literals,
-        vec!["crates/daemon/src/proximity/locker.rs".to_string()],
-        "exactly one \"LockSession\" method literal in the daemon family, in the walk-away \
-         lock (proximity/locker.rs)"
+        vec!["crates/daemon/src/presence/logind.rs".to_string()],
+        "exactly one \"LockSession\" method literal in the daemon family, in \
+         ZbusLogind::lock_session (presence/logind.rs)"
     );
 }
 

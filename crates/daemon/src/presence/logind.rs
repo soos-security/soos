@@ -325,22 +325,18 @@ impl ZbusLogind {
         mapped
     }
 
-    /// One bounded `Manager.<method>(id)` call without a reply body. Used by the walk-away lock
-    /// of the proximity module (`LockSession`, GitHub #683): the method name literal stays at its
-    /// single call site there, which `presence_unlock_contract` pins.
+    /// `Manager.LockSession(id)`, one bounded call: the walk-away lock of the proximity gate
+    /// (GitHub #683). The daemon's only `LockSession` literal (`presence_unlock_contract`); it
+    /// can only lock, never unlock.
     ///
     /// # Errors
     /// The logind error name, a timeout or a transport failure.
-    pub(crate) async fn manager_session_call(
-        &self,
-        method: &'static str,
-        id: &SessionId,
-    ) -> Result<(), PresenceLogindError> {
+    pub async fn lock_session(&self, id: &SessionId) -> Result<(), PresenceLogindError> {
         match self
             .call(
                 LOGIND_MANAGER_PATH,
                 LOGIND_MANAGER_IFACE,
-                method,
+                "LockSession",
                 &(id.as_str(),),
             )
             .await

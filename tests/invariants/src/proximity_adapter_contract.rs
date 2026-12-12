@@ -365,7 +365,16 @@ fn test_pxy31_status_file_locker_and_runner() {
     assert!(runner.contains("WALK_AWAY_LOCK_TIMEOUT_MS"));
     assert!(runner.contains("fn note_health"));
     let locker = code(&read(&format!("{MODULE_DIR}/locker.rs")));
-    assert!(locker.contains("\"LockSession\""));
+    // Candid review of #683, suggestion 3: the lock goes through the dedicated
+    // `ZbusLogind::lock_session`, so "never unlocks" holds by construction.
+    assert!(locker.contains(".lock_session("));
+    assert!(!locker.contains("\"LockSession\""));
+    let logind = code(&read("crates/daemon/src/presence/logind.rs"));
+    assert!(logind.contains("pub async fn lock_session(&self, id: &SessionId)"));
+    assert!(
+        !logind.contains("manager_session_call"),
+        "no generic logind manager call"
+    );
     assert!(
         !locker.to_lowercase().contains("unlock"),
         "the walk-away lock never unlocks"
