@@ -660,7 +660,7 @@ section 2h). The message is end-to-end encrypted (RFC 8291) and zero-padded to o
 GitHub #602), so its size tells nothing about its content. The push service (Apple, Google or
 Mozilla) never sees the content, but it does see the delivery metadata of every message: its
 time, its size (always the same), the `Topic` header (an opaque per-install `Topic` per message
-kind: 24 hex digits derived from the VAPID private key with HMAC-SHA-256, so the operator cannot
+kind: 24 hex digits derived from the VAPID private key with HKDF-SHA-256, so the operator cannot
 tell an alert from a back-online, activity or test message by its topic, only that the same PC
 sent messages of up to four recurring kinds, and their timing; GitHub #602), the `Urgency` and `TTL` headers, the VAPID `sub` claim and the VAPID
 public key `k` of the `Authorization` header (signed, not encrypted), and the PC's public

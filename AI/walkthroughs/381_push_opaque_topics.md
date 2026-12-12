@@ -2,7 +2,7 @@
 
 - **Date**: 2026-12-12
 - **Issue**: GitHub #602 "[RPSH-01] Push metadata discloses alert details and the PC identity to the push
-  operator" (security review 2026-11-10, tracking #477), second slice — **Branch**: `fix/push-opaque-topics-slice`
+  operator" (security review 2026-11-10, tracking #477), second slice — **Branch**: `fix/push-opaque-topics`
 - **Owner decisions**: no section for #602 in the decisions of 2026-12-10; decided under the owner's standing
   instruction (the fix the issue recommends, then the safest remaining option).
 - **ADR**: 2026-12-12 "Opaque Per-Install Web Push Topics" (follow-up named by ADR 2026-12-12 "Fixed-Length Web
