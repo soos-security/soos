@@ -4519,3 +4519,9 @@ mod proximity_adapter_contract;
 /// row TSV10): printed by setup after the Serve/Funnel command, documented, NixOS path rewrite.
 #[cfg(test)]
 mod remote_serve_check_contract;
+
+/// Web Push freshness (security review 2026-11-10, PPHN-03, GitHub #568, rows PFR4-PFR5): the
+/// service worker shows a late, undated or replayed alert or back-online notice only as the
+/// fixed late text, on the raw and the mutable declarative path; constants mirrored; docs.
+#[cfg(test)]
+mod remote_push_freshness_contract;

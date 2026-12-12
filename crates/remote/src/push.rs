@@ -73,6 +73,13 @@ const STORE_VERSION: u32 = 1;
 const DECLARATIVE_WEB_PUSH: u32 = 8030;
 /// Version of the `soos` payload member.
 const PAYLOAD_VERSION: u32 = 1;
+/// `notification.tag` of each kind, the worker's tag (`sw.js`), so a browser that shows a
+/// Declarative Web Push message itself groups it like the worker and the worker learns the kind
+/// from `event.notification` alone (GitHub #568).
+const TAG_ALERTS: &str = "soos-alerts";
+const TAG_ONLINE: &str = "soos-online";
+const TAG_ACTIVITY: &str = "soos-activity";
+const TAG_TEST: &str = "soos-test";
 
 // ---------------------------------------------------------------------------------------
 // Store (spec §5.1)
@@ -819,6 +826,10 @@ impl PushScheduler {
 #[derive(Serialize)]
 struct Payload<'a> {
     web_push: u32,
+    /// Always `true` (GitHub #568): a browser that implements Declarative Web Push hands the
+    /// message to the worker (`event.notification`), which checks its freshness; the
+    /// declarative notification stays the fallback when the worker does not run.
+    mutable: bool,
     notification: NotificationText<'a>,
     soos: PayloadSoos,
 }
@@ -829,6 +840,23 @@ struct NotificationText<'a> {
     body: &'a str,
     navigate: String,
     lang: &'a str,
+    tag: &'a str,
+    /// The event time (Unix ms) of an alert summary or a back-online notice, for browsers that
+    /// display it; absent for the kinds without an event time (activity, test). Never the time
+    /// the worker checks: WebKit's declarative parser drops it, so `event.notification.timestamp`
+    /// is the display time there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timestamp: Option<u64>,
+    /// The same event time as `{"t": ms}`, the only time the worker checks (GitHub #568):
+    /// `notification.data` survives every declarative parser, WebKit's included.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<EventTime>,
+}
+
+/// `notification.data` of a timed kind.
+#[derive(Serialize)]
+struct EventTime {
+    t: u64,
 }
 
 #[derive(Serialize)]
@@ -865,6 +893,55 @@ fn counted(n: u32, singular: &str, plural: &str) -> String {
     } else {
         format!("{n} {plural}")
     }
+}
+
+/// The UTC minute of a Unix time in milliseconds, `YYYY-MM-DD HH:MM UTC` (proleptic
+/// Gregorian calendar; total for every `u64`, the year is then longer than four digits). The
+/// suffix of the visible text of every alert summary and back-online notice (GitHub #568), so
+/// that a notification delivered again later is recognisable on every display path. UTC because
+/// the companion carries no time-zone database.
+#[must_use]
+pub fn utc_minute_label(unix_ms: u64) -> String {
+    const DAY_MS: u64 = 86_400_000;
+    let days = unix_ms / DAY_MS;
+    let in_day = unix_ms % DAY_MS;
+    let hour = in_day / 3_600_000;
+    let minute = (in_day % 3_600_000) / 60_000;
+    // Civil date from days since 1970-01-01 (H. Hinnant's algorithm, unsigned form: the input
+    // is never before the epoch). Below the era every value is under 146 097 * 5, so the
+    // saturating forms never saturate; they only keep the arithmetic lint-clean.
+    let z = days.saturating_add(719_468);
+    let era = z / 146_097;
+    let doe = z % 146_097;
+    let yoe = doe
+        .saturating_sub(doe / 1460)
+        .saturating_add(doe / 36_524)
+        .saturating_sub(doe / 146_096)
+        / 365;
+    let doy = doe.saturating_sub(
+        yoe.saturating_mul(365)
+            .saturating_add(yoe / 4)
+            .saturating_sub(yoe / 100),
+    );
+    let mp = doy.saturating_mul(5).saturating_add(2) / 153;
+    let day = doy
+        .saturating_sub(mp.saturating_mul(153).saturating_add(2) / 5)
+        .saturating_add(1);
+    let month = if mp < 10 {
+        mp.saturating_add(3)
+    } else {
+        mp.saturating_sub(9)
+    };
+    let year = era
+        .saturating_mul(400)
+        .saturating_add(yoe)
+        .saturating_add(u64::from(month <= 2));
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
+}
+
+/// `body` followed by the UTC minute of `event_unix_ms` (GitHub #568).
+fn with_event_time(body: &str, event_unix_ms: u64) -> String {
+    format!("{body} \u{b7} {}", utc_minute_label(event_unix_ms))
 }
 
 fn render<T: Serialize>(payload: &T) -> Result<Vec<u8>, WebPushError> {
@@ -921,13 +998,20 @@ pub fn alert_payload(
             )
         }
     };
+    let body = with_event_time(&body, summary.last_unix_ms);
     render(&Payload {
         web_push: DECLARATIVE_WEB_PUSH,
+        mutable: true,
         notification: NotificationText {
             title,
             body: &body,
             navigate: format!("https://{rp_id}/"),
             lang: "en",
+            tag: TAG_ALERTS,
+            timestamp: Some(summary.last_unix_ms),
+            data: Some(EventTime {
+                t: summary.last_unix_ms,
+            }),
         },
         soos: PayloadSoos {
             v: PAYLOAD_VERSION,
@@ -948,11 +1032,15 @@ pub fn alert_payload(
 pub fn test_payload(rp_id: &str) -> Result<Vec<u8>, WebPushError> {
     render(&Payload {
         web_push: DECLARATIVE_WEB_PUSH,
+        mutable: true,
         notification: NotificationText {
             title: "soos test notification",
             body: "Notifications from your PC work",
             navigate: format!("https://{rp_id}/"),
             lang: "en",
+            tag: TAG_TEST,
+            timestamp: None,
+            data: None,
         },
         soos: PayloadSoos {
             v: PAYLOAD_VERSION,
@@ -969,6 +1057,7 @@ pub fn test_payload(rp_id: &str) -> Result<Vec<u8>, WebPushError> {
 #[derive(Serialize)]
 struct OfflinePayload<'a> {
     web_push: u32,
+    mutable: bool,
     notification: NotificationText<'a>,
     soos: PayloadOffline,
 }
@@ -1022,13 +1111,20 @@ pub fn back_online_payload(
             ("Your PC is back online", body, Some(notice.reason))
         }
     };
+    let body = with_event_time(&body, notice.last_end_unix_ms);
     render(&OfflinePayload {
         web_push: DECLARATIVE_WEB_PUSH,
+        mutable: true,
         notification: NotificationText {
             title,
             body: &body,
             navigate: format!("https://{rp_id}/"),
             lang: "en",
+            tag: TAG_ONLINE,
+            timestamp: Some(notice.last_end_unix_ms),
+            data: Some(EventTime {
+                t: notice.last_end_unix_ms,
+            }),
         },
         soos: PayloadOffline {
             v: PAYLOAD_VERSION,
@@ -1114,6 +1210,7 @@ impl AlarmNotice {
 #[derive(Serialize)]
 struct ActivityPayload<'a> {
     web_push: u32,
+    mutable: bool,
     notification: NotificationText<'a>,
     soos: PayloadActivity,
 }
@@ -1219,11 +1316,15 @@ pub fn activity_payload_with(
     let with_alarm = !alarm.is_empty();
     render(&ActivityPayload {
         web_push: DECLARATIVE_WEB_PUSH,
+        mutable: true,
         notification: NotificationText {
             title,
             body: &body,
             navigate: format!("https://{rp_id}/"),
             lang: "en",
+            tag: TAG_ACTIVITY,
+            timestamp: None,
+            data: None,
         },
         soos: PayloadActivity {
             v: PAYLOAD_VERSION,

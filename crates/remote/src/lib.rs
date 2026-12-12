@@ -475,6 +475,11 @@ pub const PUSH_RETRY_DELAYS_MS: [u64; 2] = [5_000, 30_000];
 pub const PUSH_CARRY_FLUSH_MS: u64 = 900_000;
 /// `TTL` header of every notification.
 pub const PUSH_TTL_S: u32 = 43_200;
+/// Slack the service worker adds to `PUSH_TTL_S` before it treats an alert summary or a
+/// back-online notice as late (GitHub #568): the hold between the event and the send
+/// (coalescing, spacing, retries) and the clock difference between the PC and the phone.
+/// `sw.js` mirrors it as `PUSH_FRESHNESS_SLACK_MS`.
+pub const PUSH_FRESHNESS_SLACK_MS: u64 = 3_600_000;
 /// Kind label of alert summaries (an offline phone receives only the newest). Never sent as
 /// is: the `Topic` header is `VapidKey::message_topic(label)`, an opaque per-install value
 /// (GitHub #602, ADR 2026-12-12 "Opaque Per-Install Web Push Topics"). ASCII letters and

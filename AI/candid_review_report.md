@@ -1,189 +1,138 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `feat/setup-tui-screen`
-- **Base (merge-base)**: `dea92346` (origin/main after #796)
-- **Reviewed-Diff-Fingerprint**: `4cb958c52f9907dc0f53f8359d415ba6ff0974582d0a6a18e718e10c0cf53daf`
-- **Reviewed Commits**: `de4dc7dc` (feature), `a7302f94` (review follow-ups); rebased onto #796, `git range-diff` shows both patches identical to `67c9014c` / `7e427b98`
-- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AI/BACKLOG.md`,
-  `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_setup_tui_screen.md`,
-  `AI/walkthroughs/392_setup_wizard_full_screen.md`, `Cargo.lock`, `Cargo.toml`, `Docs/README.md`,
-  `Docs/SETUP_TUI_CRATE.md`, `crates/setup-tui/Cargo.toml`, `crates/setup-tui/src/command.rs`,
-  `crates/setup-tui/src/lib.rs`, `crates/setup-tui/src/main.rs`, `crates/setup-tui/src/progress.rs`,
-  `crates/setup-tui/src/terminal.rs`, `crates/setup-tui/src/ui.rs`, `crates/setup-tui/src/wizard.rs`,
-  `crates/setup-tui/tests/it/cli_tests.rs`, `crates/setup-tui/tests/it/main.rs`,
-  `crates/setup-tui/tests/it/progress_tests.rs`, `crates/setup-tui/tests/it/ui_tests.rs`,
-  `crates/setup-tui/tests/it/wizard_tests.rs`, `tests/invariants/src/setup_tui_crate_contract.rs`
+- **Target Branch**: `fix/push-freshness`
+- **Base (merge-base)**: `b7a26f4e`
+- **Reviewed-Diff-Fingerprint**: `d62c1a741d27b3ff0361438678604395376ace704368eb4e4ccae06340ea516b`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/architect_spec_push_freshness.md`, `AI/walkthroughs/393_push_freshness.md`,
+  `Docs/REMOTE_COMPANION.md`, `crates/remote/assets/app.js`, `crates/remote/assets/sw.js`,
+  `crates/remote/src/lib.rs`, `crates/remote/src/push.rs`,
+  `crates/remote/tests/it/offline_server_tests.rs`, `crates/remote/tests/it/offline_tests.rs`,
+  `crates/remote/tests/it/push_padding_tests.rs`, `crates/remote/tests/it/push_server_tests.rs`,
+  `crates/remote/tests/it/push_tests.rs`, `tests/invariants/src/lib.rs`,
+  `tests/invariants/src/remote_push_freshness_contract.rs`
 
 ## 1. Executive Summary
 
-This review covers the second slice of GitHub #707 after the review follow-up commit and a
-rebase onto origin/main. Without `--answers`, `soos-setup` opens a ratatui full-screen wizard. It
-has a pure `wizard` state machine, a pure `ui` renderer and a pure `progress` marker reader; the
-`terminal` module lives in the binary only. The wizard runs only the setup script, as an argument
-vector with no shell, and refuses root before it parses any argument. It relays the script's
-stdout byte by byte and keeps only `(Step, Verdict)` pairs. It restores the terminal through a
-drop guard and a panic hook, and it turns SIGINT, SIGQUIT, SIGTERM and SIGHUP into flags.
+The branch has two commits:
+- `8a633cfb` adds the event time and the freshness check.
+- `104b4706` makes the worker read the time from `notification.data` because of Safari.
 
-The previous review of this branch, at fingerprint `f11524a5…`, raised four MINOR findings and
-one SUGGESTION. Commit `a7302f94` (formerly `7e427b98`) addresses all five (section 4). No CRITICAL, MAJOR or MINOR
-finding remains.
+Both were rebased onto `origin/main` `b7a26f4e`, after #796 and #797 were merged.
 
-Previous evidence, on the same production code before the follow-up:
+The branch addresses PPHN-03 (GitHub #568):
+- Alert summaries and back-online notices end their server-rendered body with the event time as
+  a UTC minute.
+- Every payload is `"mutable": true` and carries a per-kind `notification.tag`.
+- Timed kinds carry the event time both as `notification.timestamp`, for display, and as
+  `notification.data.t`, the only time the worker checks.
+- `sw.js` shows a late, undated or invalid alert or back-online notice as a fixed "late or
+  repeated" text under the `soos-late` tag.
+- The push card states that "delivered" means only that the push service accepted the message.
 
-- `cargo test --locked -p soos-setup-tui --all-features`: 41 passed;
-- `cargo test --locked -p soos-invariants --all-features stw`: 5 passed;
-- `cargo deny --locked check`: ok.
+**Rebase damage check (this pass):** none found. This pass checked the rebase only; the content
+was reviewed in the previous pass.
+- `git range-diff 4520ccc6..a930136a b7a26f4e..104b4706` reports both commits as identical
+  patches (`=`).
+- The diff still touches the same 16 files (+1003/-30) and removes no line from the shared files.
+- `AI/DECISIONS.md` holds the ADR once, and the earlier ADRs are kept.
+- `AI/VERIFICATION_MATRIX.md` has the six PFR rows.
+- `tests/invariants/src/lib.rs` still appends the one module after `remote_serve_check_contract`.
+- Walkthrough 393 follows 390 (#796) and 392 (#797), so there is no collision.
+- Between the two bases, #796 and #797 change only the Android certificate placeholder comment
+  in `crates/remote/src/lib.rs` and `setup_render_tests.rs`. Neither change touches the push
+  code, the worker or the payload structs.
 
-The coordinator is running the tests of this revision. This review did not re-run any build.
+Per the coordinator's instruction, nothing was built in this pass, and the coordinator is running
+the invariants. The test results in section 4 come from the identical patches on base `4520ccc6`.
 
 ## 2. Test Changes
 
-Mechanical listing from the frozen patch:
+Mechanical listing (`git diff origin/main...HEAD -- '*test*' tests/`):
 
-- **Test files touched:**
-  - `crates/setup-tui/tests/it/{cli_tests,main,progress_tests,ui_tests,wizard_tests}.rs`;
-  - `tests/invariants/src/setup_tui_crate_contract.rs`.
-- **Removed or changed assertion lines (`^-.*assert`):** one, the STW12 dependency list
-  `["serde", "toml", "thiserror"]`. The needle change in STW11 is in an `assert!` argument on a
-  separate line.
-- **New escape hatches** (`#[ignore]`, `should_panic`, tolerance): none.
-- **Inline test modules:** none.
-- **Follow-up commit:** it only adds tests. It adds `test_stw15_total_failed_runs_are_bounded`
-  and `test_stw11_bare_script_name_runs_the_checked_file`, and changes no existing assertion.
+| File | Change | Justification |
+|---|---|---|
+| `crates/remote/tests/it/push_tests.rs` | `alerts_json` gains `"mutable":true`, `"tag":"soos-alerts"`, `"timestamp"`, `"data":{"t":…}` and the body suffix ` · 2025-10-05 21:33 UTC`. The exact test-payload string gains `"mutable":true` and `"tag":"soos-test"`. New PFR1 tests. | Required: the payload shape and the visible text change by design (ADR item 8). Every pre-existing field is still asserted exactly. |
+| `crates/remote/tests/it/push_server_tests.rs` | `detailed_json`, `test_json` and the generic alert payload gain the same fields. | Required. `base / 1000` converts microseconds to milliseconds. |
+| `crates/remote/tests/it/offline_tests.rs` | Two exact back-online payloads gain `mutable`, `tag`, `timestamp`, `data.t` and the suffix. Two body strings gain the suffix. | Required. The expected label, 2025-10-09 09:05 UTC, was checked with `date -u`. |
+| `crates/remote/tests/it/offline_server_tests.rs` | Three back-online bodies gain the suffix. New assertions on `timestamp`, `data.t`, `tag` and `mutable`. | Required and additive. |
+| `crates/remote/tests/it/push_padding_tests.rs` | New PFR3 test. `clippy::panic` is allowed for its `panic!` arm. | Additive. |
+| `tests/invariants/src/remote_push_freshness_contract.rs`, `lib.rs` | New PFR4 and PFR5 tests. | Additive. |
 
-Justification of the two changed assertions:
-
-- **STW11** (`test_stw11_host_refusal_or_usage`)
-  - The needle changes from "interactive wizard is not available yet" to "interactive wizard
-    needs a terminal".
-  - The old text was the placeholder for the missing interactive mode. Issue #707 requires that
-    mode, so the placeholder has to go.
-  - The test still asserts a refusal, and the exit-code check is kept. The new STW17 also
-    asserts that the placeholder text is gone and that the script never ran.
-  - Required and minimal.
-- **STW12** (`test_stw12_light_dependencies_no_shell_no_privilege`)
-  - The exact-equality allow-list gains `ratatui` and `signal-hook`.
-  - The issue names ratatui, the first-slice ADR deferred the ratatui front end, and the new ADR
-    records both crates.
-  - The check stays an exact equality. The banned-string checks and the `[target.` check are
-    unchanged.
-  - Required and minimal.
+No assertion was removed or relaxed.
 
 ## 3. Deep Reasoning Audit
 
-### 3.1 Logic & Architecture
+### Logic & Architecture
 
-- **Defaults.** Every yes/no question defaults to "keep the current setting", which emits no
-  option. `setup.sh` treats a missing option as "keep the current flag state" (see
-  `presence_requested` and `lock_widget_will_be_off`). A skip either drops the answer or emits
-  `--no-enroll`, `--no-remote` or `--skip-packages`. No path re-enables a feature. PASS.
-- **Marker labels.** Checked against every `printf '[DONE|FAIL|SKIP] …'` in `setup.sh`: every
-  phase label maps to a step. `state` and `preflight` are ignored on purpose. PASS.
-- **`--skip-packages`.** `run_args` inserts it right after `--yes`. The STW12 drift guard checks
-  that `setup.sh` parses it. PASS.
-- **Total retry cap (follow-up).** `MAX_FAILED_RUNS = 6` bounds runs that fail across steps,
-  where `Flow`'s `MAX_ATTEMPTS = 3` bounds a single step.
-  - `failed_runs` grows on every run that does not end in Done.
-  - `choices()` removes Retry once the cap is reached.
-  - `apply_choice` now checks the wizard's own list, so `r` cannot get round the filter.
-  - A skip that would need a new run ends the wizard instead.
-  - The new test alternates Build and System failures until the cap is reached, and it also
-    covers a skip after the cap. PASS.
-- **Non-interactive mode.** It is unchanged, apart from the `./` prefix for a bare
-  `--setup-script` value (section 3.6). PASS.
+- **UTC labelling**: every PFR1 known answer was checked independently. `date -u` was used for
+  the ordinary dates. For `u64::MAX`, a Python re-implementation and a 400-year-cycle
+  cross-check both give 584556019-04-03 14:25. → PASS.
+- **Declarative Web Push**: `mutable` is top level, and `tag`, `timestamp` and `data` are inside
+  `notification`. WebKit drops `timestamp` but keeps `data`. The worker reads freshness only from
+  `notification.data.t`, and PFR5 forbids the token `notification.timestamp` in `sw.js`. PFR4
+  models WebKit:
+  - case 20: `timestamp` is now and `data.t` is 24 h old → late;
+  - case 18: no `data` → late, so the check fails closed;
+  - case 19: a raw payload with only a fresh `timestamp` → late.
+  - → PASS.
+- **Raw path**: the kind comes from `soos.kind`. The tag decides the kind only when there is no
+  `soos` object, and the code comments this. A time ahead of the phone clock is accepted, for
+  clock skew. → PASS.
 
-### 3.2 PAM Concurrency & Deadlines
+### PAM Concurrency & Deadlines
 
-- No PAM code changes, and the PAM stack is untouched. PASS.
+Not touched. → PASS.
 
-### 3.3 Panic Safety & Fail-Closed
+### Panic Safety & Fail-Closed
 
-- No `unwrap`, `expect` or `panic!` in `src/`. Indexing uses `get`, and arithmetic saturates.
-  PASS.
-- **Drop guard.** It is created right after raw mode is turned on and runs on every path: an
-  `?` error, a `return`, before each script run, and on unwind (`panic = "unwind"`).
-- **Panic hook (follow-up).** It restores the terminal and then chains to the previous hook.
-  The restore is harmless when the terminal is already restored. PASS.
-- **Root.** `main` refuses uid 0, or an unreadable uid, before it parses arguments. PASS.
+- `utc_minute_label` is total.
+- In `sw.js`, an exception gives the generic fallback.
+- A missing, non-number, non-finite or non-object time is late.
+- → PASS.
 
-### 3.4 Signal Handling
+### Test Integrity & Anti-Weakening
 
-- The flags use signal-hook's safe API, and the crate keeps `#![forbid(unsafe_code)]`. The
-  handlers are reset on `exec`, so the child starts with default signal dispositions.
-- **During a run.** The wizard keeps draining the script's output. A Ctrl-C reaches setup in the
-  same process group, and its rollback never hits a closed pipe.
-- **Follow-up.** The flags are checked again after leaving the full screen and before the spawn,
-  which closes the SIGTERM-before-spawn window. When the wizard returns early, it prints the
-  summary of the last state and starts no process. PASS.
-- **SIGHUP during a run.** Writes to the terminal fail, reading continues, and the Enter wait is
-  skipped. PASS.
+- Every changed assertion is required and minimal.
+- PFR4 asserts when `node` is missing under `CI`, and it passed with `CI=1` in the previous pass,
+  so it is not vacuous.
+- → PASS.
 
-### 3.5 Test Integrity & Anti-Weakening
+### Memory, Bounds & Secrets
 
-- See section 2.
-- The new tests can fail against a plausible wrong implementation:
-  - the cap test fails if the counter resets per step, or if the `r` key is not filtered;
-  - the bare-name test sets `PATH=/nonexistent`, so it fails unless `./name` is executed;
-  - the earlier tests assert the exact argument vectors, choice lists and exit codes.
-- PASS.
+- **#602:** PFR3 covers the extremes, including `u64::MAX` in `timestamp` and `data.t`. Every
+  payload is at or under 1024 bytes and encrypts to `PUSH_ENCRYPTED_BODY_BYTES`.
+- The new fields are only inside the encrypted payload. The `Topic` header is still the opaque
+  per-install value, and no other header changed.
+- No secrets are added.
+- → PASS.
 
-### 3.6 Memory, Bounds & Secrets
+### Supply Chain & Automation
 
-- **Bounds.** Lines are capped at 4096 bytes and the input fields have their own limits. The
-  Enter wait reads at most 1024 bytes. PASS.
-- **Stored data.** Only `(Step, Verdict)` is kept. The rest of each line never leaves the
-  transient splitter buffer. PASS.
-- **Script path (follow-up).** `script_path` turns a bare `--setup-script` value into
-  `./<value>`, so the file checked as a regular file is the file that runs. An absolute value, a
-  value that contains `/`, and the default `scripts/setup.sh` are unchanged. An empty value
-  becomes `./`, a directory, which the regular-file check refuses. PASS.
+No dependency, `Cargo.lock` or workflow change. → PASS.
 
-### 3.7 Supply Chain & Automation
+### English-Only Policy
 
-- The new dependencies are `ratatui 0.30.2` (no default features, `crossterm_0_29`) and
-  `signal-hook 0.3.18`, under MIT or Apache-2.0.
-- `time` and `palette` are locked as optional dependencies but are never compiled.
-- `cargo deny` was green on the same lock file. The rebase did not touch `Cargo.lock` beyond this
-  branch's additions.
-- The Cargo.toml comment is reworded: crossterm and signal-hook are both new to `Cargo.lock`. PASS.
+All code, docs and strings are in English. → PASS.
 
-### 3.8 Rebase Integrity
+### sw.js Safety
 
-- **Rebase onto #796.** `git range-diff` reports both commits as identical (`=`). The patch has
-  the same 24 files, and #796 touched no `Cargo.*` file, so the lock file and the dependency
-  review are unchanged.
-
-- **ADR.** `AI/DECISIONS.md` has exactly one ADR "Setup Wizard Full-Screen Front End With
-  ratatui".
-- **Matrix IDs.** STW1 to STW17 each appear once. The one duplicate row ID the scan finds,
-  DPRS02, comes from origin/main and is outside this diff.
-- **Walkthrough.** 392 is unique and follows 391 (#794).
-- **Records.** The `setup-tui` matrix header was edited in place, not duplicated. No conflict
-  markers remain.
-- PASS.
-
-### 3.9 English-Only Policy
-
-- All code, docs and UI strings are in English, and the UI is ASCII. PASS.
+The push path makes no request and uses no storage or timer. PFR4 counts zero fetches, and PFR5
+forbids the storage APIs. → PASS.
 
 ## 4. Detailed Findings & Action Items
 
-The five items of the previous review are resolved by `a7302f94`:
+- **[SUGGESTION]** `crates/remote/tests/it/push_padding_tests.rs:149`: one line of the PFR3 doc
+  comment is over 100 columns. This is cosmetic.
 
-- **M1** (per-step retry cap only): resolved by `MAX_FAILED_RUNS`, with a test.
-- **M2** (SIGTERM between the key press and the spawn): resolved by a flag check before the spawn.
-- **M3** (`PATH` lookup for a bare `--setup-script` value): resolved by the `./` prefix, with a
-  test.
-- **M4** (Cargo.toml and ADR wording): resolved.
-- **S1** (panic message lost in the alternate screen): resolved by the panic hook.
+All earlier findings are resolved: the MAJOR (Safari `timestamp`), the MINOR (silent PFR4 skip)
+and the SUGGESTION (tag comment).
 
-Remaining:
-
-- **[SUGGESTION]** `crates/setup-tui/src/wizard.rs` (`skip`): after the total cap, a skip that
-  would need a run ends the wizard. The skipped step is still listed under "Skipped" (and
-  `skip_packages` is set), although no run took place. The summary is slightly optimistic but
-  harmless, because nothing ran.
+Test results from the previous pass, on identical patches:
+- `-p soos-invariants pfr`: 2 passed.
+- `-p soos-remote --test it push`: 83 passed.
+- `-p soos-remote --test it offline`: 33 passed.
 
 ## 5. Final Verdict
 

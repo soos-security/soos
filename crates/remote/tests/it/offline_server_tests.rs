@@ -58,7 +58,7 @@ use soos_remote::config::{
 use soos_remote::journal::{BoxFuture, OwnerLogin};
 use soos_remote::logind::SourceError;
 use soos_remote::offline::{ClockSample, NetworkSource, NmReading, OfflineClock, OfflineSettings};
-use soos_remote::push::PushSettings;
+use soos_remote::push::{utc_minute_label, PushSettings};
 use soos_remote::server::{serve, ServerState};
 use soos_remote::{
     ALERTS_ACK_FILE_NAME, CREDENTIALS_FILE_NAME, DEFAULT_POLL_INTERVAL_MS, JOURNAL_IDLE_TICK_MS,
@@ -662,18 +662,33 @@ async fn test_roa_network_outage_sends_one_back_online_push() {
             Some(t.wire_topic(PUSH_OFFLINE_TOPIC).as_str())
         );
         let payload = decrypt_json(&calls[0].request.body, &ua);
+        // GitHub #568 (PFR6): the visible body ends with the UTC minute of the return online.
+        let back_label = utc_minute_label(payload["soos"]["last_end_unix_ms"].as_u64().unwrap());
+        assert_eq!(
+            payload["notification"]["timestamp"],
+            payload["soos"]["last_end_unix_ms"]
+        );
+        assert_eq!(
+            payload["notification"]["data"]["t"],
+            payload["soos"]["last_end_unix_ms"]
+        );
+        assert_eq!(payload["notification"]["tag"], "soos-online");
+        assert_eq!(payload["mutable"], true);
         match previews {
             PushPreviews::Detailed => {
                 assert_eq!(payload["notification"]["title"], "Your PC is back online");
                 assert_eq!(
                     payload["notification"]["body"],
-                    "Offline for 2 min (network lost)"
+                    format!("Offline for 2 min (network lost) \u{b7} {back_label}")
                 );
                 assert_eq!(payload["soos"]["reason"], "network_lost");
             }
             PushPreviews::Generic => {
                 assert_eq!(payload["notification"]["title"], "Update from your PC");
-                assert_eq!(payload["notification"]["body"], "Open soos for details");
+                assert_eq!(
+                    payload["notification"]["body"],
+                    format!("Open soos for details \u{b7} {back_label}")
+                );
                 assert_eq!(payload["soos"]["reason"], Value::Null);
             }
         }
@@ -756,9 +771,10 @@ async fn test_roa_unclean_previous_stop_is_shutdown_or_crash() {
         Some(t.wire_topic(PUSH_OFFLINE_TOPIC).as_str())
     );
     let payload = decrypt_json(&calls[0].request.body, &ua);
+    let back_label = utc_minute_label(payload["soos"]["last_end_unix_ms"].as_u64().unwrap());
     assert_eq!(
         payload["notification"]["body"],
-        "Offline for 10 min (shutdown or crash)"
+        format!("Offline for 10 min (shutdown or crash) \u{b7} {back_label}")
     );
     h.step_ms(1000, 2 * PUSH_MIN_INTERVAL_MS).await;
     assert_eq!(t.count(), 1);
