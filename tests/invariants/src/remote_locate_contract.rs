@@ -1,0 +1,481 @@
+//! Static contracts of locate-on-request (GitHub #679, ADR 2026-12-12 "Locate the PC on Request
+//! From the Phone: a Narrow Exception to the No-Location Rule"; matrix LOC-S1 to LOC-S8):
+//!
+//! - LOC-S1 `soos-locate` is a small leaf crate: fixed dependency set, `mock` off by default,
+//!   only `soos-remote` depends on it, and no push crate does;
+//! - LOC-S2 the crate never logs, prints or touches a file;
+//! - LOC-S3 no coordinate type can reach a logger: `Fix` has private fields, a redacted manual
+//!   `Debug`, no `Display`, no `Clone`, no serde, no accessor; its only rendering is
+//!   `response_body`;
+//! - LOC-S4 the GeoClue adapter connects only to the pinned system bus address and registers
+//!   nothing on it;
+//! - LOC-S5 in `soos-remote`, only the locate handlers render a fix, they never name the push
+//!   path, and none of their log lines takes a value of the answer; the push payload builders
+//!   cannot take a coordinate;
+//! - LOC-S6 the service builds the GeoClue source only for `locate = "on_request"`;
+//! - LOC-S7 the web app loads no third-party resource and builds the "Open in maps" link only
+//!   on the owner's tap;
+//! - LOC-S8 documentation, ADR, matrix rows and walkthrough 407.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "Architectural invariant test runner utilizes direct assertions, panics, and indexing"
+)]
+
+use crate::remote_companion_contract::{
+    exists, macro_invocations, production_part, read, remote_family_rust_files, rust_files,
+    strip_comments, toml_table, workspace_root, TRACING_MACROS,
+};
+use crate::remote_offline_contract::split_locate_block;
+
+const MANIFEST: &str = "crates/locate/Cargo.toml";
+const LIB_RS: &str = "crates/locate/src/lib.rs";
+const FIX_RS: &str = "crates/locate/src/fix.rs";
+const GEOCLUE_RS: &str = "crates/locate/src/geoclue.rs";
+const HANDLERS_RS: &str = "crates/remote/src/server/locate_handlers.rs";
+const MAIN_RS: &str = "crates/remote/src/main.rs";
+const APP_JS: &str = "crates/remote/assets/app.js";
+const INDEX: &str = "crates/remote/assets/index.html";
+const SW_JS: &str = "crates/remote/assets/sw.js";
+const ADR_TITLE: &str =
+    "Locate the PC on Request From the Phone: a Narrow Exception to the No-Location Rule";
+
+/// Production code (comments stripped, trailing test module removed) of `rel`.
+fn code_of(rel: &str) -> String {
+    assert!(exists(rel), "{rel} must exist");
+    strip_comments(production_part(&read(rel)))
+}
+
+/// The keys of the `[name]` table of a manifest.
+fn keys(manifest: &str, name: &str) -> Vec<String> {
+    let mut out: Vec<String> = toml_table(manifest, name)
+        .into_iter()
+        .filter_map(|l| l.split(['=', ' ', '.']).next())
+        .map(str::to_string)
+        .collect();
+    out.sort();
+    out
+}
+
+/// The text of the balanced `{ … }` block that follows the first `needle` in `code`.
+fn block_after(code: &str, needle: &str) -> String {
+    let at = code
+        .find(needle)
+        .unwrap_or_else(|| panic!("`{needle}` not found"));
+    let open = at + code[at..].find('{').unwrap();
+    let mut depth = 0usize;
+    for (i, c) in code[open..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return code[open..=open + i].to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unbalanced block after `{needle}`");
+}
+
+/// LOC-S1: the manifest of a small leaf crate; only `soos-remote` depends on it.
+#[test]
+fn test_loc_s1_leaf_crate_and_consumers() {
+    let manifest = read(MANIFEST);
+    assert!(manifest.contains("name = \"soos-locate\""));
+    assert_eq!(
+        keys(&manifest, "dependencies"),
+        ["serde", "thiserror", "tokio", "zbus", "zeroize"],
+        "soos-locate depends on serde, thiserror, tokio, zbus and zeroize only"
+    );
+    let features = toml_table(&manifest, "features");
+    assert!(features.contains(&"default = []"), "no default feature");
+    assert!(
+        features.contains(&"mock = []"),
+        "the mock is a plain feature"
+    );
+    assert!(
+        read("Cargo.toml").contains("\"crates/locate\","),
+        "workspace member"
+    );
+    let root = workspace_root();
+    let mut consumers = Vec::new();
+    for entry in std::fs::read_dir(root.join("crates")).unwrap().flatten() {
+        let path = entry.path().join("Cargo.toml");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == "locate" {
+            continue;
+        }
+        let normal = toml_table(&text, "dependencies");
+        if normal.iter().any(|l| l.starts_with("soos-locate")) {
+            consumers.push(name.clone());
+        }
+        let dev = toml_table(&text, "dev-dependencies");
+        assert!(
+            !dev.iter().any(|l| l.starts_with("soos-locate")),
+            "{name} must not take soos-locate (or its mock) as a dev-dependency"
+        );
+    }
+    consumers.sort();
+    assert_eq!(
+        consumers,
+        ["remote"],
+        "only soos-remote depends on soos-locate"
+    );
+    for push_crate in ["push-core", "push-protocol", "push-sender"] {
+        let text = read(&format!("crates/{push_crate}/Cargo.toml"));
+        assert!(
+            !text.contains("soos-locate"),
+            "{push_crate} cannot take a fix"
+        );
+    }
+}
+
+/// LOC-S2: the crate never logs, prints or touches a file.
+#[test]
+fn test_loc_s2_no_log_no_print_no_file() {
+    assert!(read(LIB_RS).contains("#![forbid(unsafe_code)]"));
+    let files = rust_files("crates/locate/src");
+    assert!(files.len() >= 6, "locate sources: {}", files.len());
+    for (rel, content) in files {
+        let code = strip_comments(production_part(&content));
+        assert!(!code.contains("tracing"), "{rel} never logs");
+        assert_eq!(
+            macro_invocations(&code, &TRACING_MACROS),
+            Vec::<String>::new(),
+            "{rel}: no tracing macro"
+        );
+        for forbidden in [
+            "println!",
+            "eprintln!",
+            "print!",
+            "eprint!",
+            "dbg!",
+            "log::",
+            "std::fs",
+            "fs::",
+            "File::",
+            "OpenOptions",
+            "std::env",
+            "env::var",
+        ] {
+            assert!(!code.contains(forbidden), "{rel}: {forbidden}");
+        }
+    }
+}
+
+/// LOC-S3: `Fix` cannot be formatted into a log line, copied or serialized.
+#[test]
+fn test_loc_s3_fix_is_redacted_and_closed() {
+    let code = code_of(FIX_RS);
+    let at = code.find("pub struct Fix {").expect("pub struct Fix");
+    let before = code[..at].trim_end();
+    assert!(
+        !before.ends_with(']'),
+        "Fix has no attribute (no derive): {}",
+        &before[before.len().saturating_sub(80)..]
+    );
+    let fields = block_after(&code, "pub struct Fix {");
+    assert!(!fields.contains("pub "), "Fix fields are private: {fields}");
+    for forbidden in [
+        "Display for Fix",
+        "Serialize",
+        "Deserialize",
+        "Clone for Fix",
+        "Copy for Fix",
+        "derive(",
+        "serde",
+    ] {
+        assert!(!code.contains(forbidden), "fix.rs: {forbidden}");
+    }
+    let debug = block_after(&code, "impl fmt::Debug for Fix");
+    assert!(
+        debug.contains("f.write_str(\"Fix(<redacted>)\")"),
+        "{debug}"
+    );
+    assert!(!debug.contains("self."), "Debug reads no field: {debug}");
+    let methods = block_after(&code, "impl Fix {");
+    let public: Vec<&str> = methods
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("pub fn"))
+        .collect();
+    assert_eq!(public.len(), 2, "{public:?}");
+    assert!(public[0].starts_with("pub fn new("));
+    assert!(public[1].starts_with("pub fn response_body(&self) -> Vec<u8>"));
+    assert!(
+        code.contains("impl Drop for Fix"),
+        "the fields are wiped on drop"
+    );
+    // No other source of the crate renders, copies or reads the fields.
+    for (rel, content) in rust_files("crates/locate/src") {
+        if rel.ends_with("fix.rs") {
+            continue;
+        }
+        let other = strip_comments(production_part(&content));
+        for forbidden in [".latitude", ".longitude", ".accuracy_m", "Display for"] {
+            assert!(!other.contains(forbidden), "{rel}: {forbidden}");
+        }
+    }
+    // The error and outcome enums carry no data.
+    let lib = code_of(LIB_RS);
+    for name in ["LocateError", "LocateOutcome"] {
+        let body = block_after(&lib, &format!("pub enum {name} {{"));
+        let data = body
+            .lines()
+            .map(str::trim)
+            .any(|l| !l.starts_with('#') && l.contains('('));
+        assert!(!data, "{name} variants carry no data: {body}");
+    }
+}
+
+/// LOC-S4: the adapter connects only to the pinned system bus address, registers nothing on
+/// the bus and installs no signal match.
+#[test]
+fn test_loc_s4_pinned_system_bus_only() {
+    let lib = code_of(LIB_RS);
+    assert!(lib.contains(
+        "pub const SYSTEM_BUS_ADDRESS: &str = \"unix:path=/run/dbus/system_bus_socket\";"
+    ));
+    let code = code_of(GEOCLUE_RS);
+    assert_eq!(
+        code.matches("zbus::connection::Builder::address(SYSTEM_BUS_ADDRESS)")
+            .count(),
+        1,
+        "exactly one connection builder, on the pinned address"
+    );
+    for forbidden in [
+        "Connection::system",
+        "Connection::session",
+        "Builder::system",
+        "Builder::session",
+        "DBUS_SYSTEM_BUS_ADDRESS",
+        "add_match",
+        "receive_signal",
+        "MatchRule",
+        "object_server",
+        "request_name",
+        "serve_at",
+        "Proxy",
+    ] {
+        assert!(!code.contains(forbidden), "geoclue.rs: {forbidden}");
+    }
+    assert!(
+        code.contains("tokio::time::timeout("),
+        "every call is bounded"
+    );
+    assert!(
+        code.contains("for _ in 0..MAX_POLLS"),
+        "the poll is bounded"
+    );
+}
+
+/// LOC-S5: in the companion, only the locate handlers render a fix; they never name the push
+/// path; none of their log lines takes a value; the audit line takes the outcome only.
+#[test]
+fn test_loc_s5_fix_reaches_only_the_answer() {
+    let mut naming = Vec::new();
+    for (rel, content) in remote_family_rust_files() {
+        let code = strip_comments(production_part(&content));
+        if code.contains("soos_locate") {
+            naming.push(rel.clone());
+        }
+        if rel != HANDLERS_RS {
+            assert!(!code.contains("response_body()"), "{rel} renders a fix");
+            assert!(!code.contains("locate_within"), "{rel} asks for a fix");
+        }
+        if rel.starts_with("crates/push-core/") {
+            assert!(!code.contains("soos_locate"), "{rel} cannot take a fix");
+        }
+    }
+    naming.sort();
+    assert_eq!(
+        naming,
+        [
+            "crates/remote/src/audit.rs",
+            "crates/remote/src/config.rs",
+            "crates/remote/src/main.rs",
+            "crates/remote/src/server.rs",
+            "crates/remote/src/server/locate_handlers.rs",
+        ],
+        "the companion files that name soos-locate"
+    );
+    let handlers = code_of(HANDLERS_RS);
+    for forbidden in [
+        "push",
+        "Push",
+        "note_activity",
+        "std::fs",
+        "write_",
+        "cache",
+    ] {
+        assert!(
+            !handlers.contains(forbidden),
+            "locate handlers: {forbidden}"
+        );
+    }
+    for args in macro_invocations(&handlers, &TRACING_MACROS) {
+        for forbidden in ["fix", "result", "body", "outcome", "?"] {
+            assert!(
+                !args.contains(forbidden),
+                "a locate log line takes `{forbidden}`: {args}"
+            );
+        }
+    }
+    let audit = code_of("crates/remote/src/audit.rs");
+    let function = block_after(&audit, "pub fn locate_request(");
+    assert!(audit.contains("pub fn locate_request(outcome: soos_locate::LocateOutcome)"));
+    assert!(function.contains("outcome.as_str()"), "{function}");
+    assert!(audit.contains("const OUTCOME: &[&str] = &[\"message\", \"outcome\"];"));
+    assert!(audit.contains("\"remote location request\""));
+    // The push payload builders take notices of the push domain only.
+    for (rel, content) in rust_files("crates/push-core/src") {
+        let code = strip_comments(production_part(&content));
+        for forbidden in ["Fix", "latitude", "longitude", "locate"] {
+            assert!(!code.contains(forbidden), "{rel}: {forbidden}");
+        }
+    }
+}
+
+/// LOC-S6: the service builds the GeoClue source only for `locate = "on_request"`.
+#[test]
+fn test_loc_s6_geoclue_only_when_on_request() {
+    let main = code_of(MAIN_RS);
+    assert_eq!(main.matches("GeoClueSource::new()").count(), 1);
+    let guarded = block_after(&main, "if locate == LocateMode::OnRequest {");
+    assert!(guarded.contains("GeoClueSource::new()"), "{guarded}");
+    assert!(guarded.contains("with_locate("), "{guarded}");
+    assert_eq!(main.matches("with_locate(").count(), 1);
+    let server = code_of("crates/remote/src/server.rs");
+    assert!(server.contains("self.locate = mode.enabled().then_some(source);"));
+}
+
+/// LOC-S7: the web app: the locate block loads nothing, stores nothing and builds the maps
+/// link only in the tap handler; the page has no href or source for it.
+#[test]
+fn test_loc_s7_web_app_no_third_party_and_link_on_tap() {
+    let (outside, block) = split_locate_block(&read(APP_JS));
+    for forbidden in [
+        "http://",
+        "https://",
+        "//",
+        "fetch(",
+        "XMLHttpRequest",
+        "localStorage",
+        "sessionStorage",
+        "indexedDB",
+        "caches",
+        "createElement",
+        "<img",
+        "iframe",
+        "src",
+        "href",
+        "window.open",
+        "sendBeacon",
+        "innerHTML",
+        "setInterval",
+        "setTimeout",
+    ] {
+        let code_only: String = block
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!code_only.contains(forbidden), "locate block: {forbidden}");
+    }
+    assert!(
+        !outside.contains("geo:"),
+        "geo: appears only in the locate block"
+    );
+    assert!(!outside.contains("/api/locate"));
+    assert_eq!(block.matches("\"geo:\"").count(), 1);
+    let tap = block_after(&block, "function openLocateInMaps() {");
+    assert!(
+        tap.contains("\"geo:\""),
+        "the link is built in the tap handler"
+    );
+    assert!(tap.contains("window.location.assign("));
+    assert_eq!(block.matches("window.location.assign(").count(), 1);
+    assert!(block.contains("locateMapsButton.addEventListener(\"click\", openLocateInMaps);"));
+    assert_eq!(
+        block.matches("openLocateInMaps").count(),
+        2,
+        "defined once, wired once"
+    );
+    // The maps button appears only after an answered request.
+    assert_eq!(block.matches("locateMapsButton.hidden = false").count(), 1);
+    let shown = block_after(&block, "function showLocatePosition(body) {");
+    assert!(shown.contains("locateMapsButton.hidden = false"));
+    assert_eq!(block.matches("showLocatePosition(").count(), 2);
+    assert!(block.contains("outcome.status === 200 && outcome.result === \"located\""));
+    // The two locate paths are only ever posted with their action words.
+    assert!(block.contains("postJson(LOCATE_OPTIONS_PATH, \"locate-options\")"));
+    assert!(block.contains("postJson(LOCATE_PATH, \"locate\", assertionBody(credential))"));
+    let index = read(INDEX);
+    let at = index
+        .find("<section class=\"card locate\" hidden")
+        .expect("locate card, hidden");
+    let section = &index[at..at + index[at..].find("</section>").unwrap()];
+    for forbidden in ["href", "src=", "http", "<a ", "<img", "<iframe"] {
+        assert!(!section.contains(forbidden), "locate card: {forbidden}");
+    }
+    assert!(section.contains("<button class=\"locate-maps secondary\" type=\"button\" hidden>"));
+    assert!(
+        !read(SW_JS).contains("locate"),
+        "the service worker never sees a position"
+    );
+}
+
+/// LOC-S8: crate page, ADR, matrix rows, walkthrough and the companion documentation.
+#[test]
+fn test_loc_s8_documentation() {
+    let page = read("Docs/LOCATE_CRATE.md");
+    for needle in [
+        "soos-locate",
+        "GeoClue",
+        "LocateError",
+        "Fix(<redacted>)",
+        "15 s",
+    ] {
+        assert!(page.contains(needle), "LOCATE_CRATE.md: {needle}");
+    }
+    assert!(read("Docs/README.md").contains("LOCATE_CRATE.md"));
+    let decisions = read("AI/DECISIONS.md");
+    assert!(decisions.contains(ADR_TITLE), "ADR");
+    for needle in ["BSSID", "#359", "on_request"] {
+        let line = decisions.lines().find(|l| l.contains(ADR_TITLE)).unwrap();
+        assert!(line.contains(needle), "the ADR names {needle}");
+    }
+    let matrix = read("AI/VERIFICATION_MATRIX.md");
+    for id in ["LOC1", "LOC8", "RLOC1", "RLOC10", "LOC-S1", "LOC-S8"] {
+        assert!(matrix.contains(&format!("| {id} |")), "matrix row {id}");
+    }
+    assert!(exists("AI/walkthroughs/407_remote_locate_pc.md"));
+    let doc = read("Docs/REMOTE_COMPANION.md");
+    for needle in [
+        "locate = \"on_request\"",
+        "GeoClue",
+        "BSSID",
+        "police",
+        "lid",
+        "POST /api/locate",
+    ] {
+        assert!(doc.contains(needle), "REMOTE_COMPANION.md: {needle}");
+    }
+    for tree in ["AGENTS.md", "AI/ARCHITECTURE.md"] {
+        assert!(
+            read(tree)
+                .lines()
+                .any(|l| l.contains("locate/") && l.contains("soos-locate")),
+            "{tree} workspace tree lists crates/locate"
+        );
+    }
+}

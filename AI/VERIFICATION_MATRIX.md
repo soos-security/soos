@@ -4446,3 +4446,35 @@ Owner decisions of 2026-12-10 Q1-Q4: owner and mode check of the model store und
 | RCSF2 | Every wait of the supervisor is bounded by an absolute `ClockTime` (`Clock::wait_signal_until`); the restore guarantee on every end reason is stable under load (60 sequential runs, 400 runs 16-way parallel on 2 cores with busy loops, 40 whole-binary runs under the same load: no failure) | `soos-ring::supervisor_tests::test_rng_restore_on_every_end_reason` (unchanged); `soos-ring::clock_tests::test_rng_manual_clock_wait_returns_false_once_virtual_time_passed`, `soos-ring::clock_tests::test_rng_system_clock_is_monotonic_and_really_waits` (unchanged) | ✅ Verified |
 | RCSF3 | A frame pushed into `MockCameraManager` keeps the mock ready through the capture thread's warm-up: `push_frame` ends the warm-up and the thread's readiness withdrawals (error back-off, warm-up tick) are serialized with `set_error`, `push_frame` and the wake frame by one transition lock (red before the fix: 50 failures in 50 runs, `Starting` vs `Ready`) | `soos-camera-v4l::camera_status_tests::test_mock_pushed_frame_readiness_survives_the_capture_warmup` | ✅ Verified |
 | RCSF4 | The injected-error recovery status test is stable under load (60 sequential runs, 400 runs 16-way parallel on 2 cores with busy loops, 40 whole-binary runs under the same load: no failure) | `soos-camera-v4l::camera_status_tests::test_mock_camera_status_reports_injected_error_and_recovery` (unchanged) | ✅ Verified |
+
+## Component: `remote-locate` (locate the PC on request from the phone, GitHub #679, ADR 2026-12-12 "Locate the PC on Request From the Phone: a Narrow Exception to the No-Location Rule", crate `soos-locate`)
+
+| ID | Criterion | Evidence | Status |
+|----|-----------|----------|--------|
+| LOC1 | `LocateMode` accepts exactly `off` (the default) and `on_request` | `soos-locate::locate_tests::test_loc1_mode_words` | ✅ Verified |
+| LOC2 | `Fix::new` refuses non-finite or out-of-range degrees and accuracy (`NoFix`); `response_body` has the five fields, six decimals, whole metres rounded up | `locate_tests::test_loc2_fix_bounds_and_body` | ✅ Verified |
+| LOC3 | `Debug` of a fix and of a `Result` holding it prints `Fix(<redacted>)`, never a coordinate | `locate_tests::test_loc3_debug_is_redacted` | ✅ Verified |
+| LOC4 | `locate_within` answers `Timeout` at the 15 s deadline (paused clock) and the fix before it | `locate_tests::test_loc4_deadline` | ✅ Verified |
+| LOC5 | Typed errors `Unavailable`, `Denied`, `Timeout`, `NoFix` with their status and word; outcomes map one to one | `locate_tests::test_loc5_typed_errors` | ✅ Verified |
+| LOC6 | The gate: one fix in flight (`Busy`), one start per 10 s (`TooSoon`), freed by a dropped or aborted guard | `locate_tests::test_loc6_gate` | ✅ Verified |
+| LOC7 | The GeoClue location decoder accepts a valid property set and refuses missing, mistyped or out-of-range values (`NoFix`) | `locate_tests::test_loc7_geoclue_location_decoder` | ✅ Verified |
+| LOC8 | `GeoClueSource::new` performs no I/O and targets the pinned system bus address | `locate_tests::test_loc8_geoclue_source_is_lazy_and_pinned` | ✅ Verified |
+| RLOC1 | `locate = "off"`: both routes answer `404` for every method and caller, and no fix is ever asked (no D-Bus connection) | `soos-remote::locate_server_tests::test_rloc1_off_is_not_found_and_opens_no_connection` | ✅ Verified |
+| RLOC2 | A web session and a fresh, single-use, user-verified `Locate` assertion are required; replayed, other-purpose, user-presence-only and cross-session assertions are refused | `locate_server_tests::test_rloc2_session_and_fresh_assertion_are_required` | ✅ Verified |
+| RLOC3 | The answer carries `latitude`, `longitude`, `accuracy_m`, `fixed_at` with `no-store` | `locate_server_tests::test_rloc3_answer_carries_the_fix_once` | ✅ Verified |
+| RLOC4 | CSRF (`X-Soos-Action`, `Origin`) and purpose isolation from unlock | `locate_server_tests::test_rloc4_csrf_and_purpose_isolation` | ✅ Verified |
+| RLOC5 | `429 rate_limited` within 10 s, `409 locate_busy` while a fix is in flight | `locate_server_tests::test_rloc5_rate_limited_and_one_in_flight` | ✅ Verified |
+| RLOC6 | `504 locate_timeout` at 15 s and the typed `503` errors through the scripted source | `locate_server_tests::test_rloc6_deadline_and_typed_errors` | ✅ Verified |
+| RLOC7 | Nothing is written to the state directory by a locate request | `locate_server_tests::test_rloc7_nothing_is_written_to_disk` | ✅ Verified |
+| RLOC8 | One audit line per request with the outcome only; no coordinate in any log line | `locate_server_tests::test_rloc8_audit_outcome_only_and_no_coordinate_in_logs` | ✅ Verified |
+| RLOC9 | No other route (status, events, alerts, push views) ever shows the position | `locate_server_tests::test_rloc9_no_other_route_shows_the_position` | ✅ Verified |
+| RLOC10 | `remote.toml` `locate`: default off, `on_request` needs `rp_id`, any other value refused | `locate_server_tests::test_rloc10_config_key` | ✅ Verified |
+| LOC-S1 | `soos-locate` is a leaf with a fixed dependency set; only `soos-remote` depends on it, no push crate does | `soos-invariants::remote_locate_contract::test_loc_s1_leaf_crate_and_consumers` | ✅ Verified |
+| LOC-S2 | The crate never logs, prints, reads the environment or touches a file | `remote_locate_contract::test_loc_s2_no_log_no_print_no_file` | ✅ Verified |
+| LOC-S3 | `Fix` is redacted and closed: private fields, manual redacted `Debug`, no `Display`, `Clone` or serde, wiped on drop | `remote_locate_contract::test_loc_s3_fix_is_redacted_and_closed` | ✅ Verified |
+| LOC-S4 | The GeoClue adapter uses only the pinned system bus address and registers nothing on the bus | `remote_locate_contract::test_loc_s4_pinned_system_bus_only` | ✅ Verified |
+| LOC-S5 | A fix reaches the HTTP answer only: the handlers never name push, their log lines take no value, the audit takes the outcome only, push payloads cannot take a coordinate | `remote_locate_contract::test_loc_s5_fix_reaches_only_the_answer` | ✅ Verified |
+| LOC-S6 | The service builds the GeoClue source only for `on_request` | `remote_locate_contract::test_loc_s6_geoclue_only_when_on_request` | ✅ Verified |
+| LOC-S7 | The web app loads no third-party resource and builds the `geo:` link only in the tap handler; ROA-S3 exempts only the locate block from `latitude`/`longitude` | `remote_locate_contract::test_loc_s7_web_app_no_third_party_and_link_on_tap`, `remote_offline_contract::test_roa_s3_no_network_identifiers_and_notice_fields` | ✅ Verified |
+| LOC-S8 | Crate page, ADR, matrix rows, walkthrough and companion documentation | `remote_locate_contract::test_loc_s8_documentation` | ✅ Verified |
+| LOC-H1 | On a real PC with GeoClue allowed for `soos-remote`, the phone shows a plausible position and "Open in maps" opens the phone's map app | Owner hardware check | ⏳ Pending (hardware) |
