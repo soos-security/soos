@@ -2,8 +2,11 @@
 //! controller as its active mode with every colour black; such a device is put back to white
 //! in a non-saving per-LED mode after the alarm instead of the black snapshot. Pure: no I/O.
 
-use crate::record::{snapshot, RecordDevice};
-use crate::sdk::codec::{CodecError, Controller};
+use crate::driver::{is_per_led, pick_among};
+use crate::record::{identity_hash, snapshot, stable_hash, to_hex, RecordDevice};
+use crate::sdk::codec::{
+    encode_mode_record, CodecError, Controller, MAX_LEDS, MODE_FLAG_HAS_BRIGHTNESS,
+};
 
 /// The colour written to an unreadable device after the alarm (`0x00BBGGRR`, white).
 pub const AFTER_WHITE: u32 = 0x00FF_FFFF;
@@ -20,12 +23,11 @@ pub const AFTER_LINE_SAVING_BASE: &str =
 
 /// The active mode exists and is per-LED (`driver::is_per_led`), the device has at least one
 /// LED, and every colour is black (`c & 0x00FF_FFFF == 0`; an empty list counts as black).
-///
-/// Phase 2 stub: always `false`.
 #[must_use]
 pub fn is_unreadable(c: &Controller) -> bool {
-    let _ = c;
-    false
+    c.modes.get(c.active_mode).is_some_and(is_per_led)
+        && !c.leds.is_empty()
+        && c.colors.iter().all(|x| x & 0x00FF_FFFF == 0)
 }
 
 /// What a device is restored to after the alarm.
@@ -42,13 +44,18 @@ pub enum AfterState {
     LeftDark,
 }
 
-/// The after-state of a device as read.
-///
-/// Phase 2 stub: always [`AfterState::Current`].
+/// The after-state of a device as read: `Current` when readable; else `White` at the
+/// non-saving per-LED mode chosen by flags (`Direct` preferred, never an auto-saving mode),
+/// else `LeftDark`.
 #[must_use]
 pub fn after_state(c: &Controller) -> AfterState {
-    let _ = c;
-    AfterState::Current
+    if !is_unreadable(c) {
+        return AfterState::Current;
+    }
+    match pick_among(&c.modes, is_per_led, b"Direct", &[false]) {
+        Some(mode_index) => AfterState::White { mode_index },
+        None => AfterState::LeftDark,
+    }
 }
 
 /// `snapshot(c, protocol)` for `Current` and `LeftDark`; for `White`: same `id`/`id_stable`,
@@ -56,13 +63,33 @@ pub fn after_state(c: &Controller) -> AfterState {
 /// brightness_max` when `MODE_FLAG_HAS_BRIGHTNESS`, `colors = vec![AFTER_WHITE; leds.len()]`
 /// (`<= MAX_LEDS`, else `CodecError::Bound`).
 ///
-/// Phase 2 stub: the plain snapshot with [`AfterState::Current`].
-///
 /// # Errors
 /// A [`CodecError`] when the entry cannot be encoded or is above its bounds.
 pub fn snapshot_for_restore(
     c: &Controller,
     protocol: u32,
 ) -> Result<(RecordDevice, AfterState), CodecError> {
-    Ok((snapshot(c, protocol)?, AfterState::Current))
+    let state = after_state(c);
+    let AfterState::White { mode_index } = state else {
+        return Ok((snapshot(c, protocol)?, state));
+    };
+    if c.leds.len() > MAX_LEDS {
+        return Err(CodecError::Bound);
+    }
+    let mut mode = c
+        .modes
+        .get(mode_index)
+        .ok_or(CodecError::BadActiveMode)?
+        .clone();
+    if mode.flags & MODE_FLAG_HAS_BRIGHTNESS != 0 {
+        mode.brightness = mode.brightness_max;
+    }
+    let entry = RecordDevice {
+        id: identity_hash(c),
+        id_stable: stable_hash(c),
+        mode_index: u32::try_from(mode_index).map_err(|_| CodecError::BadActiveMode)?,
+        mode: to_hex(&encode_mode_record(&mode, protocol)?),
+        colors: vec![AFTER_WHITE; c.leds.len()],
+    };
+    Ok((entry, state))
 }

@@ -1,6 +1,8 @@
 //! Device drivers and the strobe (spec §3.4): the per-device mode choice, the step schedule
-//! from `soos_intruder::strobe::steps`, absolute deadlines from a shared origin, and the
-//! server guard (one reconnect and retry, then the device is dropped).
+//! (the lights table [`LIGHTS_STROBE_STEPS`], Part 3b; the reduced and pulse tables from
+//! `soos_intruder::strobe::steps(true)`), absolute deadlines from a shared origin, one frame
+//! per step boundary and never a resend (transitions only), and the server guard (one
+//! reconnect and retry, then the device is dropped).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -42,7 +44,7 @@ const _: () = assert!(
 /// A per-device light pattern (the `lights.toml` values).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Pattern {
-    /// The strobe table `steps(reduced)`.
+    /// The lights strobe table [`LIGHTS_STROBE_STEPS`] (`steps(true)` when reduced).
     Strobe,
     /// The 1 Hz table `steps(true)`.
     Pulse,
@@ -96,6 +98,19 @@ pub fn auto_saves(m: &Mode) -> bool {
 /// case-insensitive) without auto-save, then the first without auto-save, then the same two
 /// among the auto-saving ones (auditor constraint C11).
 fn pick(modes: &[Mode], qualifies: fn(&Mode) -> bool, preferred: &[u8]) -> Option<usize> {
+    pick_among(modes, qualifies, preferred, &[false, true])
+}
+
+/// [`pick`] over the auto-save classes `saves`, in order: `&[false]` never returns an
+/// auto-saving mode (the white after-state, Part 3b §3b.4). The index is always below
+/// `modes.len()`.
+#[must_use]
+pub fn pick_among(
+    modes: &[Mode],
+    qualifies: fn(&Mode) -> bool,
+    preferred: &[u8],
+    saves: &[bool],
+) -> Option<usize> {
     let named = |m: &Mode| m.name.eq_ignore_ascii_case(preferred);
     let candidates = |save: bool| {
         modes
@@ -103,7 +118,7 @@ fn pick(modes: &[Mode], qualifies: fn(&Mode) -> bool, preferred: &[u8]) -> Optio
             .enumerate()
             .filter(move |(_, m)| qualifies(m) && auto_saves(m) == save)
     };
-    for save in [false, true] {
+    for &save in saves {
         if let Some((i, _)) = candidates(save).find(|(_, m)| named(m)) {
             return Some(i);
         }
@@ -199,12 +214,13 @@ pub fn effective_pattern(plan: &Plan, override_pattern: Option<Pattern>) -> Opti
     }
 }
 
-/// The step table of a pattern: `Strobe` → `steps(reduced)`, `Pulse` → `steps(true)`,
-/// `Steady` → empty (one red frame, nothing else).
+/// The step table of a pattern: `Strobe` → [`LIGHTS_STROBE_STEPS`] (`steps(true)` when
+/// reduced), `Pulse` → `steps(true)`, `Steady` → empty (one red frame, nothing else).
 #[must_use]
 pub fn pattern_steps(pattern: Pattern, reduced: bool) -> &'static [(bool, u64)] {
     match pattern {
-        Pattern::Strobe => steps(reduced),
+        Pattern::Strobe if reduced => steps(true),
+        Pattern::Strobe => &LIGHTS_STROBE_STEPS,
         Pattern::Pulse => steps(true),
         Pattern::Steady => &[],
     }

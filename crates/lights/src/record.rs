@@ -237,16 +237,24 @@ pub fn parse_record(bytes: &[u8]) -> Result<RestoreRecord, RecordError> {
 /// A per-process counter that makes every temp name unique (auditor constraint C23).
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// A plain file name: not empty, no `/`, not `.` or `..` (the record I/O never leaves `dir`).
+fn plain_name(name: &str) -> Result<(), RecordError> {
+    if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+        return Err(RecordError::Io);
+    }
+    Ok(())
+}
+
 /// Creates a fresh temp file `.{name}.{pid}.{nanos}.{n}.tmp`, mode 0600, never following a
 /// link.
-fn create_temp(dir: &Path) -> Result<(File, PathBuf), RecordError> {
+fn create_temp(dir: &Path, name: &str) -> Result<(File, PathBuf), RecordError> {
     let pid = std::process::id();
     for _ in 0..3 {
         let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let tmp = dir.join(format!(".{RECORD_FILE_NAME}.{pid}.{nanos}.{n}.tmp"));
+        let tmp = dir.join(format!(".{name}.{pid}.{nanos}.{n}.tmp"));
         match OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -274,25 +282,28 @@ pub fn check_private_dir(dir: &Path, uid: u32) -> Result<(), RecordError> {
     Ok(())
 }
 
+/// Checks that `dir` is a directory (not a link) owned by `uid` with no group or other write
+/// bit (`mode & 0o022 == 0`): the rule of the `soos` state directory (Part 3b §3b.3a).
+///
+/// # Errors
+/// [`RecordError::UnsafeDir`].
+pub fn check_owned_dir(dir: &Path, uid: u32) -> Result<(), RecordError> {
+    let meta = fs::symlink_metadata(dir).map_err(|_| RecordError::UnsafeDir)?;
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o022 != 0 {
+        return Err(RecordError::UnsafeDir);
+    }
+    Ok(())
+}
+
 /// Writes `dir/RECORD_FILE_NAME` atomically (directory checked, temp `O_EXCL | O_NOFOLLOW`
 /// 0600, rename).
 ///
 /// # Errors
 /// [`RecordError::UnsafeDir`], [`RecordError::Io`], [`RecordError::Bound`].
 pub fn write_record(dir: &Path, uid: u32, record: &RestoreRecord) -> Result<(), RecordError> {
-    let bytes = encode_record(record)?;
+    encode_record(record)?;
     check_private_dir(dir, uid)?;
-    let (mut file, tmp) = create_temp(dir)?;
-    let written = file
-        .write_all(&bytes)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| fs::rename(&tmp, dir.join(RECORD_FILE_NAME)));
-    drop(file);
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-        return Err(RecordError::Io);
-    }
-    Ok(())
+    write_record_file(dir, RECORD_FILE_NAME, uid, record)
 }
 
 /// Reads the record (`O_NOFOLLOW`, owner, mode `& 0o077 == 0`, bounded); `Ok(None)` when
@@ -301,10 +312,73 @@ pub fn write_record(dir: &Path, uid: u32, record: &RestoreRecord) -> Result<(), 
 /// # Errors
 /// Every [`RecordError`] but `UnsafeDir`.
 pub fn read_record(dir: &Path, uid: u32) -> Result<Option<RestoreRecord>, RecordError> {
+    read_record_file(dir, RECORD_FILE_NAME, uid)
+}
+
+/// Removes the record; a missing record is not an error.
+///
+/// # Errors
+/// [`RecordError::Io`].
+pub fn delete_record(dir: &Path) -> Result<(), RecordError> {
+    delete_record_file(dir, RECORD_FILE_NAME)
+}
+
+/// Writes `dir/name` atomically: the record encoded (bounded) first, the directory checked
+/// ([`check_owned_dir`]), a temp `.{name}.{pid}.{nanos}.{n}.tmp` created `O_EXCL |
+/// O_NOFOLLOW` 0600, written and synced, renamed over `dir/name`, then the directory synced so
+/// the file survives a power loss; the temp is removed on any error. [`write_record`] is this
+/// with [`RECORD_FILE_NAME`] after its stricter directory check (Part 3b §3b.3a, the durable
+/// base copy).
+///
+/// # Errors
+/// [`RecordError::UnsafeDir`], [`RecordError::Io`], [`RecordError::Bound`].
+pub fn write_record_file(
+    dir: &Path,
+    name: &str,
+    uid: u32,
+    record: &RestoreRecord,
+) -> Result<(), RecordError> {
+    plain_name(name)?;
+    let bytes = encode_record(record)?;
+    check_owned_dir(dir, uid)?;
+    let (mut file, tmp) = create_temp(dir, name)?;
+    let written = file
+        .write_all(&bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&tmp, dir.join(name)));
+    drop(file);
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+        return Err(RecordError::Io);
+    }
+    sync_dir(dir)
+}
+
+/// Syncs a directory (its entries survive a power loss), never following a link.
+fn sync_dir(dir: &Path) -> Result<(), RecordError> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(dir)
+        .and_then(|d| d.sync_all())
+        .map_err(|_| RecordError::Io)
+}
+
+/// Reads `dir/name` with the rules of [`read_record`] (`O_NOFOLLOW`, owner, mode
+/// `& 0o077 == 0`, bounded); `Ok(None)` when missing.
+///
+/// # Errors
+/// Every [`RecordError`] but `UnsafeDir`.
+pub fn read_record_file(
+    dir: &Path,
+    name: &str,
+    uid: u32,
+) -> Result<Option<RestoreRecord>, RecordError> {
+    plain_name(name)?;
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(dir.join(RECORD_FILE_NAME))
+        .open(dir.join(name))
     {
         Ok(f) => f,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
@@ -333,61 +407,17 @@ pub fn read_record(dir: &Path, uid: u32) -> Result<Option<RestoreRecord>, Record
     parse_record(&buf).map(Some)
 }
 
-/// Removes the record; a missing record is not an error.
-///
-/// # Errors
-/// [`RecordError::Io`].
-pub fn delete_record(dir: &Path) -> Result<(), RecordError> {
-    match fs::remove_file(dir.join(RECORD_FILE_NAME)) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(RecordError::Io),
-    }
-}
-
-/// Writes `dir/name` atomically with the rules of [`write_record`] (directory checked, temp
-/// `O_EXCL | O_NOFOLLOW` 0600, rename); [`write_record`] is this with [`RECORD_FILE_NAME`]
-/// (Part 3b §3b.3a, the durable base copy).
-///
-/// Phase 2 stub: always [`RecordError::Io`].
-///
-/// # Errors
-/// [`RecordError::UnsafeDir`], [`RecordError::Io`], [`RecordError::Bound`].
-pub fn write_record_file(
-    dir: &Path,
-    name: &str,
-    uid: u32,
-    record: &RestoreRecord,
-) -> Result<(), RecordError> {
-    let _ = (dir, name, uid, record);
-    Err(RecordError::Io)
-}
-
-/// Reads `dir/name` with the rules of [`read_record`] (`O_NOFOLLOW`, owner, mode
-/// `& 0o077 == 0`, bounded); `Ok(None)` when missing.
-///
-/// Phase 2 stub: always `Ok(None)`.
-///
-/// # Errors
-/// Every [`RecordError`] but `UnsafeDir`.
-pub fn read_record_file(
-    dir: &Path,
-    name: &str,
-    uid: u32,
-) -> Result<Option<RestoreRecord>, RecordError> {
-    let _ = (dir, name, uid);
-    Ok(None)
-}
-
 /// Removes `dir/name`; a missing file is not an error.
-///
-/// Phase 2 stub: removes nothing.
 ///
 /// # Errors
 /// [`RecordError::Io`].
 pub fn delete_record_file(dir: &Path, name: &str) -> Result<(), RecordError> {
-    let _ = (dir, name);
-    Ok(())
+    plain_name(name)?;
+    match fs::remove_file(dir.join(name)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(RecordError::Io),
+    }
 }
 
 /// Matches record devices to current devices: `(record position, device index)` pairs. Full

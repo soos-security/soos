@@ -1,11 +1,15 @@
 //! The main loop (spec §3.2): startup recovery, idle polling of the v2 alarm signal,
-//! activation (snapshot, record before the first change, one driver per device),
-//! deactivation (stop, join, restore in parallel, delete the record when all restored).
+//! activation (snapshot, record before the first change, the durable base copy and the
+//! base-off of saving bases (Part 3b), one driver per device), deactivation (stop, join,
+//! restore in parallel, delete the record when all restored, forget the restored bases).
 
+use std::collections::HashSet;
 use std::fmt;
-use std::io::Write;
+use std::fs::{self, DirBuilder};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -13,19 +17,22 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use soos_intruder::alarm_signal::read_alarm_signal;
 
+use crate::after::{snapshot_for_restore, AfterState};
+use crate::base::{base_off, BaseOff, BASE_COPY_FILE_NAME, BASE_OFF_SETTLE_MS};
 use crate::driver::{
-    choose_plan, effective_pattern, plan_after_custom_mode, plan_auto_saves, run_driver_checked,
-    Clock, DriverSpec, Pattern, Plan,
+    auto_saves, choose_plan, effective_pattern, plan_after_custom_mode, plan_auto_saves,
+    run_driver_checked, Clock, DriverSpec, Pattern, Plan,
 };
 use crate::overrides::{resolve_overrides, Overrides, WARN_OVERRIDE_AMBIGUOUS};
 use crate::record::{
-    delete_record, from_hex, identity_hash, match_record, read_record, replay_decision, snapshot,
-    stable_hash, write_record, RecordDevice, RecordError, ReplayDecision, RestoreRecord,
-    RECORD_VERSION, RESTORE_MAX_AGE_S, RESTORE_RETRY_MS,
+    check_owned_dir, delete_record, delete_record_file, from_hex, identity_hash, match_record,
+    read_record, read_record_file, replay_decision, stable_hash, write_record, write_record_file,
+    RecordDevice, RecordError, ReplayDecision, RestoreRecord, RECORD_VERSION, RESTORE_MAX_AGE_S,
+    RESTORE_RETRY_MS,
 };
 use crate::sdk::codec::{
     encode_mode_record, encode_set_custom_mode, encode_update_leds, encode_update_mode,
-    parse_mode_record, Controller, MODE_COLORS_PER_LED,
+    parse_mode_record, Controller, MODE_COLORS_MODE_SPECIFIC, MODE_COLORS_PER_LED,
 };
 use crate::sdk::owner::{check_server_owner, OwnerError};
 use crate::sdk::transport::{later, Connection, Endpoint, SdkError};
@@ -89,6 +96,29 @@ pub const WARN_RECORD_UNUSABLE: &str = "lights restore record unusable";
 pub const WARN_INTERNAL_ERROR: &str = "lights internal error";
 /// INFO: a device whose flash mode auto-saves is held steady (auditor constraint C11).
 pub const INFO_AUTO_SAVE_STEADY: &str = "light device held steady (auto-saving mode)";
+/// WARN: the durable base copy could not be written, so no base is set to black in this
+/// activation (Part 3b §3b.3a).
+pub const WARN_BASE_COPY_NOT_WRITTEN: &str = "light base copy not written: base-off skipped";
+/// WARN: the durable base copy or its directory is refused (link, owner, mode, size,
+/// content); it is left as it is (logged once per unchanged refusal).
+pub const WARN_BASE_COPY_REFUSED: &str = "light base copy refused";
+/// INFO: a base-off write failed (followed by the device index); the device still strobes
+/// and is restored.
+pub const INFO_BASE_OFF_FAILED: &str = "light base-off failed";
+/// INFO: the device list changed before the base-off: no base is set to black in this
+/// activation (the indexes may name other devices).
+pub const INFO_BASE_OFF_LIST_UPDATED: &str = "light base-off skipped: device list updated";
+/// INFO: the confirm round trip after the base-off failed: the settle is skipped.
+pub const INFO_BASE_OFF_CONFIRM_FAILED: &str = "light base-off confirm failed";
+/// INFO: a saving base was written back from the durable copy (followed by the index).
+pub const INFO_SAVING_BASE_REPLAYED: &str = "light saving base replayed";
+/// INFO: a device whose lighting OpenRGB cannot read goes to white after the alarm
+/// (followed by its index).
+pub const INFO_UNREADABLE_WHITE: &str = "light lighting unreadable: white after the alarm";
+/// WARN: a device whose lighting OpenRGB cannot read has no non-saving per-LED mode: it is
+/// left dark after the alarm (followed by its index).
+pub const WARN_UNREADABLE_LEFT_DARK: &str =
+    "light lighting unreadable, no non-saving per-LED mode: left dark";
 
 /// Everything the loop needs.
 #[derive(Debug, Clone)]
@@ -434,6 +464,336 @@ fn settle(
 }
 
 // ---------------------------------------------------------------------------------------
+// The durable base copy (Part 3b §3b.3a)
+// ---------------------------------------------------------------------------------------
+
+/// The per-process state of the base copy: the last refusal logged (one WARN per unchanged
+/// refusal) and the entries whose replay failed (each replayed at most once per process, so
+/// the idle tick never writes a saving mode repeatedly).
+#[derive(Debug, Default)]
+pub(crate) struct CopyState {
+    refusal: Option<RecordError>,
+    failed: HashSet<String>,
+}
+
+/// The base copy as read.
+enum CopyRead {
+    /// No state directory, no `soos` directory or no file: nothing to do.
+    Missing,
+    /// The directory or the file is refused: left as it is, never rewritten.
+    Refused,
+    /// The copy.
+    Found(RestoreRecord),
+}
+
+/// Reads the base copy: the `soos` directory must be a real directory owned by the user
+/// with no group or other write bit, the file passes [`read_record_file`]. A missing
+/// directory or file is silent; a refusal is one WARN per unchanged refusal.
+fn read_copy(options: &Options, log: &dyn Log, refusal: &mut Option<RecordError>) -> CopyRead {
+    let Some(dir) = options.state_dir.as_deref() else {
+        return CopyRead::Missing;
+    };
+    let result = match fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(RecordError::UnsafeDir),
+        Ok(_) => check_owned_dir(dir, options.uid)
+            .and_then(|()| read_record_file(dir, BASE_COPY_FILE_NAME, options.uid)),
+    };
+    match result {
+        Ok(None) => {
+            *refusal = None;
+            CopyRead::Missing
+        }
+        Ok(Some(copy)) => {
+            *refusal = None;
+            CopyRead::Found(copy)
+        }
+        Err(e) => {
+            if *refusal != Some(e) {
+                log.warn(WARN_BASE_COPY_REFUSED);
+                *refusal = Some(e);
+            }
+            CopyRead::Refused
+        }
+    }
+}
+
+/// Creates the state directory when missing (§3b.3a "Directory creation"): an absolute path
+/// without `..`; each missing component is created alone with mode 0700 (never
+/// `create_dir_all`); an existing component must be a real directory (not a link); the last
+/// one must then pass [`check_owned_dir`]. Bounded by the component count.
+fn ensure_state_dir(dir: &Path, uid: u32) -> bool {
+    if !dir.is_absolute() {
+        return false;
+    }
+    let mut path = PathBuf::new();
+    for component in dir.components() {
+        match component {
+            Component::RootDir | Component::Normal(_) => path.push(component.as_os_str()),
+            Component::CurDir => continue,
+            Component::ParentDir | Component::Prefix(_) => return false,
+        }
+        let is_real_dir = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return false,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                match DirBuilder::new().mode(0o700).create(&path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists && is_real_dir(&path) => {}
+                    Err(_) => return false,
+                }
+            }
+            Err(_) => return false,
+        }
+    }
+    check_owned_dir(dir, uid).is_ok()
+}
+
+/// Whether every colour is black (the low 24 bits; an empty list counts as black).
+fn all_black(colors: &[u32]) -> bool {
+    colors.iter().all(|c| c & 0x00FF_FFFF == 0)
+}
+
+/// Whether a device reads exactly the base-off state of a copy entry: the active mode index
+/// is the entry's, that mode auto-saves and carries the entry's mode name, and its colours
+/// (per-LED colours, or the mode's colours for a mode-specific mode) are all black.
+fn in_base_off_state(entry: &RecordDevice, c: &Controller, protocol: u32) -> bool {
+    let Some(active) = c.modes.get(c.active_mode) else {
+        return false;
+    };
+    let Some(saved) = from_hex(&entry.mode).and_then(|raw| parse_mode_record(&raw, protocol).ok())
+    else {
+        return false;
+    };
+    let black = match active.color_mode {
+        MODE_COLORS_PER_LED => all_black(&c.colors),
+        MODE_COLORS_MODE_SPECIFIC => all_black(&active.colors),
+        _ => false,
+    };
+    u32::try_from(c.active_mode).ok() == Some(entry.mode_index)
+        && auto_saves(active)
+        && active.name == saved.name
+        && black
+}
+
+/// The outcome of writing the base copy at an activation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopyWrite {
+    /// No state directory: no copy, no base-off, no WARN.
+    NoStateDir,
+    /// Not written (directory rule, refused or foreign copy, bounds, I/O): WARN, no base-off.
+    Failed,
+    /// On disk (synced).
+    Written,
+}
+
+/// Writes the base copy of an activation: the existing entries (unmatched ones verbatim,
+/// carried ones kept), minus the older entries of the devices that get a base-off now, plus
+/// their real bases `fresh` (each `(position in usable, entry)`). A refused copy, or one for
+/// another port or protocol (its entries cannot be merged), is never overwritten.
+fn write_copy(
+    options: &Options,
+    protocol: u32,
+    existing: &CopyRead,
+    usable: &[(u32, Controller)],
+    fresh: &[(usize, RecordDevice)],
+) -> CopyWrite {
+    let Some(dir) = options.state_dir.as_deref() else {
+        return CopyWrite::NoStateDir;
+    };
+    let mut devices = match existing {
+        CopyRead::Refused => return CopyWrite::Failed,
+        CopyRead::Missing => Vec::new(),
+        CopyRead::Found(copy) => {
+            if copy.port != options.endpoint.port || copy.protocol != protocol {
+                return CopyWrite::Failed;
+            }
+            let pairs = match_record(&copy.devices, usable);
+            let replaced = |pos: usize, d: &RecordDevice| {
+                fresh.iter().any(|(k, e)| {
+                    e.id == d.id
+                        || usable.get(*k).is_some_and(|(index, _)| {
+                            pairs.iter().any(|(p, i)| *p == pos && i == index)
+                        })
+                })
+            };
+            copy.devices
+                .iter()
+                .enumerate()
+                .filter(|(pos, d)| !replaced(*pos, d))
+                .map(|(_, d)| d.clone())
+                .collect()
+        }
+    };
+    devices.extend(fresh.iter().map(|(_, e)| e.clone()));
+    let copy = RestoreRecord {
+        v: RECORD_VERSION,
+        written_unix_ms: now_unix_ms().unwrap_or(0),
+        port: options.endpoint.port,
+        protocol,
+        devices,
+    };
+    if !ensure_state_dir(dir, options.uid)
+        || write_record_file(dir, BASE_COPY_FILE_NAME, options.uid, &copy).is_err()
+    {
+        return CopyWrite::Failed;
+    }
+    CopyWrite::Written
+}
+
+/// After a restore: removes from the copy the entries this activation manages (`managed`:
+/// record position and copy entry id) whose device was restored; deletes the file when
+/// empty. A refused or missing copy is left alone.
+fn forget_restored(
+    options: &Options,
+    managed: &[(usize, String)],
+    results: &[Restore],
+    log: &dyn Log,
+    refusal: &mut Option<RecordError>,
+) {
+    let restored: Vec<&String> = managed
+        .iter()
+        .filter(|(pos, _)| results.get(*pos) == Some(&Restore::Restored))
+        .map(|(_, id)| id)
+        .collect();
+    let Some(dir) = options.state_dir.as_deref() else {
+        return;
+    };
+    if restored.is_empty() {
+        return;
+    }
+    let CopyRead::Found(mut copy) = read_copy(options, log, refusal) else {
+        return;
+    };
+    let before = copy.devices.len();
+    copy.devices.retain(|d| !restored.contains(&&d.id));
+    if copy.devices.len() == before {
+        return;
+    }
+    if copy.devices.is_empty() {
+        let _ = delete_record_file(dir, BASE_COPY_FILE_NAME);
+    } else {
+        let _ = write_record_file(dir, BASE_COPY_FILE_NAME, options.uid, &copy);
+    }
+}
+
+/// Sends one base-off on the activation connection: `UPDATELEDS` black (per-LED base), then
+/// `UPDATEMODE` of the active saving mode; one attempt, no retry. Returns `(written, ok)`:
+/// whether any packet was written, and whether every packet was. An encoding error skips
+/// the device before any write.
+fn send_base_off(conn: &mut Connection, index: u32, b: &BaseOff, protocol: u32) -> (bool, bool) {
+    let leds = match b.black_leds {
+        Some(n) => match encode_update_leds(index, &vec![0; n]) {
+            Ok(p) => Some(p),
+            Err(_) => return (false, false),
+        },
+        None => None,
+    };
+    let Ok(mode) = i32::try_from(b.mode_index)
+        .map_err(|_| ())
+        .and_then(|i| encode_update_mode(index, i, &b.mode, protocol).map_err(|_| ()))
+    else {
+        return (false, false);
+    };
+    let mut written = false;
+    for packet in leds.iter().chain(std::iter::once(&mode)) {
+        if conn.send(packet).is_err() {
+            return (written, false);
+        }
+        written = true;
+    }
+    (written, true)
+}
+
+/// Replays the base copy (§3b.3a "Replay"): each entry matched (`match_record`) to a device
+/// that reads exactly its base-off state is restored through [`restore_device`]; a device in
+/// any other state drops its entry with no write; an absent device, an unreachable server,
+/// another port or protocol keep it. A failed replay is not attempted again in this process.
+/// Returns whether entries remain (the idle tick tries again later).
+pub(crate) fn recover_base_copy(options: &Options, log: &dyn Log, state: &mut CopyState) -> bool {
+    let copy = match read_copy(options, log, &mut state.refusal) {
+        CopyRead::Missing => return false,
+        CopyRead::Refused => return true,
+        CopyRead::Found(copy) => copy,
+    };
+    let Some(dir) = options.state_dir.as_deref() else {
+        return false;
+    };
+    if copy.devices.is_empty() {
+        let _ = delete_record_file(dir, BASE_COPY_FILE_NAME);
+        return false;
+    }
+    if copy.port != options.endpoint.port
+        || copy.devices.iter().all(|d| state.failed.contains(&d.id))
+        || !owner_ok(options, log)
+    {
+        return true;
+    }
+    let Ok((mut conn, protocol)) = open(&options.endpoint, Some(copy.protocol), None) else {
+        return true;
+    };
+    let Ok(current) = enumerate(&mut conn, protocol) else {
+        return true;
+    };
+    drop(conn);
+    let pairs = match_record(&copy.devices, &current);
+    let deadline = later(Instant::now(), RESTORE_DEADLINE_MS);
+    let mut keep = Vec::new();
+    let mut changed = false;
+    for (pos, entry) in copy.devices.iter().enumerate() {
+        let device = pairs
+            .iter()
+            .find(|(p, _)| *p == pos)
+            .and_then(|(_, index)| current.iter().find(|(i, _)| i == index));
+        let Some((index, c)) = device else {
+            keep.push(entry.clone());
+            continue;
+        };
+        if !in_base_off_state(entry, c, protocol) {
+            changed = true;
+            continue;
+        }
+        if state.failed.contains(&entry.id) {
+            keep.push(entry.clone());
+            continue;
+        }
+        let hint = Some(*index);
+        match restore_device(
+            &options.endpoint,
+            protocol,
+            hint,
+            &copy.devices,
+            pos,
+            deadline,
+            log,
+        ) {
+            Restore::Restored => {
+                log.info(&with_index(INFO_SAVING_BASE_REPLAYED, *index));
+                changed = true;
+            }
+            Restore::Vanished => keep.push(entry.clone()),
+            Restore::Failed => {
+                state.failed.insert(entry.id.clone());
+                keep.push(entry.clone());
+            }
+        }
+    }
+    if changed {
+        if keep.is_empty() {
+            let _ = delete_record_file(dir, BASE_COPY_FILE_NAME);
+        } else {
+            let kept = RestoreRecord {
+                devices: keep.clone(),
+                ..copy
+            };
+            let _ = write_record_file(dir, BASE_COPY_FILE_NAME, options.uid, &kept);
+        }
+    }
+    !keep.is_empty()
+}
+
+// ---------------------------------------------------------------------------------------
 // Activation
 // ---------------------------------------------------------------------------------------
 
@@ -479,6 +839,11 @@ pub struct Activation {
     record: RestoreRecord,
     /// Per record device: its index hint and its driver, if any.
     items: Vec<RestoreItem>,
+    /// The base copy entries this activation manages (base-off planned, and carried): record
+    /// position and copy entry id; removed from the copy once restored (Part 3b §3b.3a).
+    copy_managed: Vec<(usize, String)>,
+    /// The base copy refusal last logged by this activation.
+    copy_refusal: Option<RecordError>,
 }
 
 impl fmt::Debug for Activation {
@@ -541,7 +906,16 @@ impl Activation {
         } else {
             vec![Restore::Failed; self.record.devices.len()]
         };
-        settle(&self.options, &self.record, &results, self.log.as_ref())
+        let report = settle(&self.options, &self.record, &results, self.log.as_ref());
+        let mut refusal = self.copy_refusal;
+        forget_restored(
+            &self.options,
+            &self.copy_managed,
+            &results,
+            self.log.as_ref(),
+            &mut refusal,
+        );
+        report
     }
 }
 
@@ -554,14 +928,16 @@ struct Found {
     override_pattern: Option<Pattern>,
 }
 
-/// Which devices an activation drives: all of them (the service), or one with a forced
-/// pattern (`soos-lights probe flash`).
+/// Which devices an activation drives: all of them (the service), or one (`soos-lights
+/// probe flash`) with a forced pattern, or else its `lights.toml` pattern resolved on the
+/// full listing (Part 3b §3b.6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Scope {
     /// Every device of the server.
     All,
-    /// One device index, with this pattern (still subject to the auto-save rule, C11).
-    One(u32, Pattern),
+    /// One device index, with this pattern when given (still subject to the auto-save rule,
+    /// C11).
+    One(u32, Option<Pattern>),
 }
 
 /// Starts a flash: owner check, connect, negotiate, list, snapshot, write the record, spawn
@@ -584,6 +960,25 @@ pub(crate) fn activate_scoped(
     log: &Arc<dyn Log>,
     scope: Scope,
 ) -> Result<Activation, ActivationError> {
+    activate_with(options, clock, log, scope, &mut CopyState::default())
+}
+
+/// [`activate_scoped`] with the base copy state of the service loop. Order (auditor
+/// constraint C3b-1): list, after-state snapshots, carry of the base copy, the kept runtime
+/// record, the runtime record written, the base copy written, the base-off, one confirm and
+/// the settle, the custom-mode path, the drivers. Once a base-off packet is written nothing
+/// returns early: every device is restored by [`Activation::deactivate`].
+#[allow(
+    clippy::too_many_lines,
+    reason = "One ordered activation sequence; the order is the contract (C17, C3b-1)"
+)]
+fn activate_with(
+    options: &Options,
+    clock: &Arc<dyn Clock>,
+    log: &Arc<dyn Log>,
+    scope: Scope,
+    copy_state: &mut CopyState,
+) -> Result<Activation, ActivationError> {
     if !owner_ok(options, log.as_ref()) {
         return Err(ActivationError::ServerRefused);
     }
@@ -602,12 +997,10 @@ pub(crate) fn activate_scoped(
         log.warn(WARN_SERVER_UNAVAILABLE);
         return Err(ActivationError::ServerUnavailable);
     };
-    let mut listed = read_controllers(options, &mut conn, protocol, count, log.as_ref());
-    if let Scope::One(only, _) = scope {
-        listed.retain(|(i, _)| *i == only);
-    }
+    let listed = read_controllers(options, &mut conn, protocol, count, log.as_ref());
 
-    // Overrides by the location-free hash, unique among the connected devices.
+    // Overrides by the location-free hash, unique among every connected device (the full
+    // listing, also for `probe flash`, Part 3b §3b.6).
     let stable_ids: Vec<String> = listed.iter().map(|(_, c)| stable_hash(c)).collect();
     let resolution = resolve_overrides(&options.overrides, &stable_ids);
     if resolution.ambiguous {
@@ -616,17 +1009,21 @@ pub(crate) fn activate_scoped(
 
     let mut found: Vec<Found> = Vec::new();
     let mut snapshots: Vec<RecordDevice> = Vec::new();
+    let mut afters: Vec<AfterState> = Vec::new();
     let mut usable: Vec<(u32, Controller)> = Vec::new();
     for (k, (index, c)) in listed.into_iter().enumerate() {
+        let forced = match scope {
+            Scope::One(only, _) if only != index => continue,
+            Scope::One(_, forced) => forced,
+            Scope::All => None,
+        };
         let plan = choose_plan(&c);
-        let snap = snapshot(&c, protocol);
+        let snap = snapshot_for_restore(&c, protocol);
         match (&plan, snap) {
             (Plan::Skip, _) | (_, Err(_)) => log.info(&with_index(LOG_DEVICE_SKIPPED, index)),
-            (_, Ok(snap)) => {
-                let override_pattern = match scope {
-                    Scope::One(_, pattern) => Some(pattern),
-                    Scope::All => resolution.patterns.get(k).copied().flatten(),
-                };
+            (_, Ok((snap, after))) => {
+                let override_pattern =
+                    forced.or_else(|| resolution.patterns.get(k).copied().flatten());
                 found.push(Found {
                     index,
                     identity: identity_hash(&c),
@@ -634,7 +1031,36 @@ pub(crate) fn activate_scoped(
                     override_pattern,
                 });
                 snapshots.push(snap);
+                afters.push(after);
                 usable.push((index, c));
+            }
+        }
+    }
+    // The real bases as read, before any carry or kept record (the base copy entries).
+    let fresh = snapshots.clone();
+    let mut replaced = vec![false; found.len()];
+
+    // A stale base copy is carried (§3b.3a): an entry whose device still reads its base-off
+    // state replaces that device's fresh entry (it is the real base; the device reads black).
+    let copy = read_copy(options, log.as_ref(), &mut copy_state.refusal);
+    let mut copy_managed: Vec<(usize, String)> = Vec::new();
+    if let CopyRead::Found(c) = &copy {
+        if c.port == options.endpoint.port && c.protocol == protocol {
+            for (pos, index) in match_record(&c.devices, &usable) {
+                let Some(k) = found.iter().position(|f| f.index == index) else {
+                    continue;
+                };
+                let (Some(entry), Some((_, device))) = (c.devices.get(pos), usable.get(k)) else {
+                    continue;
+                };
+                if !in_base_off_state(entry, device, protocol) {
+                    continue;
+                }
+                if let (Some(slot), Some(flag)) = (snapshots.get_mut(k), replaced.get_mut(k)) {
+                    *slot = entry.clone();
+                    *flag = true;
+                    copy_managed.push((k, entry.id.clone()));
+                }
             }
         }
     }
@@ -654,8 +1080,11 @@ pub(crate) fn activate_scoped(
                 match pairs.iter().find(|(p, _)| *p == pos) {
                     Some((_, index)) => {
                         if let Some(k) = found.iter().position(|f| f.index == *index) {
-                            if let Some(slot) = snapshots.get_mut(k) {
+                            if let (Some(slot), Some(flag)) =
+                                (snapshots.get_mut(k), replaced.get_mut(k))
+                            {
                                 *slot = old.clone();
+                                *flag = true;
                             }
                         }
                     }
@@ -669,6 +1098,19 @@ pub(crate) fn activate_scoped(
         }
     }
 
+    // The after-state notes, only for the entries that stay as computed (C3b-13).
+    for ((f, after), carried) in found.iter().zip(&afters).zip(&replaced) {
+        match after {
+            AfterState::White { .. } if !carried => {
+                log.info(&with_index(INFO_UNREADABLE_WHITE, f.index));
+            }
+            AfterState::LeftDark if !carried => {
+                log.warn(&with_index(WARN_UNREADABLE_LEFT_DARK, f.index));
+            }
+            _ => {}
+        }
+    }
+
     let record = RestoreRecord {
         v: RECORD_VERSION,
         written_unix_ms,
@@ -679,6 +1121,57 @@ pub(crate) fn activate_scoped(
     if write_record(&options.runtime_dir, options.uid, &record).is_err() {
         log.warn(WARN_RECORD_NOT_WRITTEN);
         return Err(ActivationError::RecordWrite);
+    }
+
+    // The base copy, after the runtime record and before any base-off (no copy, no base-off).
+    let candidates: Vec<(usize, BaseOff)> = found
+        .iter()
+        .zip(&usable)
+        .enumerate()
+        .filter_map(|(k, (f, (_, c)))| base_off(c, &f.plan).map(|b| (k, b)))
+        .collect();
+    let mut base_offs: Vec<(u32, BaseOff)> = Vec::new();
+    if !candidates.is_empty() {
+        let entries: Vec<(usize, RecordDevice)> = candidates
+            .iter()
+            .filter_map(|(k, _)| fresh.get(*k).map(|e| (*k, e.clone())))
+            .collect();
+        match write_copy(options, protocol, &copy, &usable, &entries) {
+            CopyWrite::Written => {
+                for (k, e) in &entries {
+                    copy_managed.push((*k, e.id.clone()));
+                }
+                for (k, b) in candidates {
+                    if let Some(f) = found.get(k) {
+                        base_offs.push((f.index, b));
+                    }
+                }
+            }
+            CopyWrite::Failed => log.warn(WARN_BASE_COPY_NOT_WRITTEN),
+            CopyWrite::NoStateDir => {}
+        }
+    }
+
+    // The base-off, then one confirm and the settle (§3b.3). No early return from here on.
+    let mut written = false;
+    if !base_offs.is_empty() {
+        if conn.take_list_updated() {
+            log.info(INFO_BASE_OFF_LIST_UPDATED);
+        } else {
+            for (index, b) in &base_offs {
+                let (any, ok) = send_base_off(&mut conn, *index, b, protocol);
+                written |= any;
+                if !ok {
+                    log.info(&with_index(INFO_BASE_OFF_FAILED, *index));
+                }
+            }
+        }
+    }
+    if written {
+        match conn.confirm() {
+            Ok(_) => clock.sleep_until_ms(clock.now_ms().saturating_add(BASE_OFF_SETTLE_MS)),
+            Err(_) => log.info(INFO_BASE_OFF_CONFIRM_FAILED),
+        }
     }
 
     // The custom-mode path, after the record (C17): one SETCUSTOMMODE, one re-read.
@@ -743,6 +1236,8 @@ pub(crate) fn activate_scoped(
         stop,
         record,
         items,
+        copy_managed,
+        copy_refusal: copy_state.refusal,
     })
 }
 
@@ -881,9 +1376,15 @@ fn run_loop(
     let mut pending: Option<Pending> = None;
     let mut blocked = false;
     let mut next_activation: Option<Instant> = None;
+    let mut copy_state = CopyState::default();
+    // The next replay of the base copy (startup, then the idle tick while entries remain).
+    let mut copy_next: Option<Instant> = None;
     if !stop.load(Ordering::SeqCst) {
         let outcome = recover_once(options, now_unix_ms().unwrap_or(0), log.as_ref());
         after_recovery(outcome, &mut pending, Instant::now());
+        if recover_base_copy(options, log.as_ref(), &mut copy_state) {
+            copy_next = Some(later(Instant::now(), RESTORE_RETRY_MS));
+        }
     }
     loop {
         if stop.load(Ordering::SeqCst) {
@@ -896,7 +1397,7 @@ fn run_loop(
         if signal_live(options) {
             let due = next_activation.is_none_or(|t| now >= t);
             if active.is_none() && !blocked && due {
-                match activate_scoped(options, clock, log, Scope::All) {
+                match activate_with(options, clock, log, Scope::All, &mut copy_state) {
                     Ok(a) => {
                         *active = Some(a);
                         pending = None;
@@ -919,6 +1420,7 @@ fn run_loop(
                 if !a.deactivate().record_deleted {
                     pending = Some(Pending::new(Instant::now()));
                 }
+                copy_next = Some(later(Instant::now(), RESTORE_RETRY_MS));
             }
         }
         if active.is_none() {
@@ -931,6 +1433,11 @@ fn run_loop(
                     let outcome = recover_once(options, now_unix_ms().unwrap_or(0), log.as_ref());
                     after_recovery(outcome, &mut pending, Instant::now());
                 }
+            }
+            // The base copy replay, after the runtime record, never while an activation runs.
+            if copy_next.is_some_and(|t| now >= t) {
+                copy_next = recover_base_copy(options, log.as_ref(), &mut copy_state)
+                    .then(|| later(Instant::now(), RESTORE_RETRY_MS));
             }
         }
         thread::sleep(Duration::from_millis(SIGNAL_POLL_MS));
