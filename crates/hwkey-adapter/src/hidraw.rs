@@ -3,12 +3,21 @@
 //! A FIDO authenticator's HID report descriptor declares the usage page `0xF1D0` with usage
 //! `0x01` (CTAP 2.1 §11.2.8.1). The kernel exposes each descriptor at
 //! `/sys/class/hidraw/hidrawN/device/report_descriptor`, so discovery needs no ioctl, no udev
-//! library and no `unsafe`. The lock on removal polls this list: the armed key's node
+//! library and no `unsafe`. The lock on removal polls this list: the armed key's device
 //! disappearing is the removal.
+//!
+//! A device is bound by its stable identity (review MINOR-3 of #817), not by its reused
+//! `hidrawN` name: the canonical sysfs path of `hidrawN/device`, which ends with the HID
+//! device name `BBBB:VVVV:PPPP.NNNN` whose instance number the kernel never reuses while it
+//! runs. Another key (or the same key plugged in again) on the same `hidrawN` is a different
+//! identity, so it never stands in for the armed one.
 
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
+
+use soos_hwkey::DeviceState;
 
 /// The sysfs class directory.
 pub const SYSFS_HIDRAW: &str = "/sys/class/hidraw";
@@ -20,6 +29,8 @@ pub const MAX_REPORT_DESCRIPTOR_LEN: usize = 4096;
 pub const FIDO_USAGE_PAGE: u32 = 0xf1d0;
 /// The CTAPHID usage.
 pub const FIDO_USAGE_CTAPHID: u32 = 0x01;
+/// Longest canonical device path kept as an identity.
+pub const MAX_DEVICE_PATH_LEN: usize = 1024;
 
 /// A discovery failure; never carries a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -32,10 +43,30 @@ pub enum DiscoveryError {
     Io(ErrorKind),
 }
 
+/// The stable identity of one plugged-in HID device: the canonical sysfs path of its
+/// `device` link. Never logged (it names the USB port and the vendor).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DeviceIdentity(PathBuf);
+
+impl DeviceIdentity {
+    /// The identity of a canonical device path (tests build fake sysfs trees).
+    #[must_use]
+    pub fn new(path: PathBuf) -> Self {
+        Self(path)
+    }
+}
+
+impl fmt::Debug for DeviceIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DeviceIdentity(<redacted>)")
+    }
+}
+
 /// One FIDO hidraw device.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FidoDevice {
     node: String,
+    identity: DeviceIdentity,
 }
 
 impl FidoDevice {
@@ -43,6 +74,12 @@ impl FidoDevice {
     #[must_use]
     pub fn node(&self) -> &str {
         &self.node
+    }
+
+    /// The stable identity of the device behind the node.
+    #[must_use]
+    pub fn identity(&self) -> &DeviceIdentity {
+        &self.identity
     }
 
     /// `/dev/hidrawN`.
@@ -103,15 +140,98 @@ pub fn is_fido_report_descriptor(descriptor: &[u8]) -> bool {
     false
 }
 
-/// Reads at most [`MAX_REPORT_DESCRIPTOR_LEN`] bytes of one descriptor.
-fn read_descriptor(path: &Path) -> Option<Vec<u8>> {
-    let file = File::open(path).ok()?;
+/// Reads at most [`MAX_REPORT_DESCRIPTOR_LEN`] bytes of one descriptor. `Err(true)` when the
+/// entry vanished (`NotFound`), `Err(false)` for any other failure.
+fn read_descriptor(path: &Path) -> Result<Vec<u8>, bool> {
+    let file = File::open(path).map_err(|e| e.kind() == ErrorKind::NotFound)?;
     let limit = u64::try_from(MAX_REPORT_DESCRIPTOR_LEN).unwrap_or(u64::MAX);
     let mut bytes = Vec::new();
     file.take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
-        .ok()?;
-    (bytes.len() <= MAX_REPORT_DESCRIPTOR_LEN).then_some(bytes)
+        .map_err(|e| e.kind() == ErrorKind::NotFound)?;
+    if bytes.len() > MAX_REPORT_DESCRIPTOR_LEN {
+        // Not a usable key, and not a read failure either.
+        return Ok(Vec::new());
+    }
+    Ok(bytes)
+}
+
+/// The canonical path of `entry/device`, bounded. `Err(true)` when it vanished.
+fn read_identity(entry: &Path) -> Result<DeviceIdentity, bool> {
+    let path =
+        fs::canonicalize(entry.join("device")).map_err(|e| e.kind() == ErrorKind::NotFound)?;
+    if path.as_os_str().len() > MAX_DEVICE_PATH_LEN {
+        return Err(false);
+    }
+    Ok(DeviceIdentity(path))
+}
+
+/// The result of one bounded scan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scan {
+    /// The FIDO devices, sorted by node name.
+    pub devices: Vec<FidoDevice>,
+    /// Some `hidrawN` entry could not be read (other than vanishing): a device missing from
+    /// [`Self::devices`] may still be there.
+    pub incomplete: bool,
+}
+
+/// Scans `class_dir` (normally [`SYSFS_HIDRAW`]).
+///
+/// # Errors
+/// [`DiscoveryError`]. A missing class directory is an empty, complete scan (no HID support
+/// loaded).
+pub fn scan(class_dir: &Path) -> Result<Scan, DiscoveryError> {
+    let entries = match fs::read_dir(class_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Ok(Scan {
+                devices: Vec::new(),
+                incomplete: false,
+            })
+        }
+        Err(error) => return Err(DiscoveryError::Io(error.kind())),
+    };
+    let mut devices = Vec::new();
+    let mut incomplete = false;
+    for (index, entry) in entries.enumerate() {
+        if index >= MAX_HIDRAW_ENTRIES {
+            return Err(DiscoveryError::TooManyEntries);
+        }
+        let Ok(entry) = entry else {
+            incomplete = true;
+            continue;
+        };
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !is_hidraw_node(&name) {
+            continue;
+        }
+        let path = entry.path();
+        let descriptor = match read_descriptor(&path.join("device").join("report_descriptor")) {
+            Ok(descriptor) => descriptor,
+            Err(vanished) => {
+                incomplete |= !vanished;
+                continue;
+            }
+        };
+        if !is_fido_report_descriptor(&descriptor) {
+            continue;
+        }
+        match read_identity(&path) {
+            Ok(identity) => devices.push(FidoDevice {
+                node: name,
+                identity,
+            }),
+            Err(vanished) => incomplete |= !vanished,
+        }
+    }
+    devices.sort();
+    Ok(Scan {
+        devices,
+        incomplete,
+    })
 }
 
 /// The FIDO devices under `class_dir` (normally [`SYSFS_HIDRAW`]), sorted by node name. An
@@ -120,36 +240,20 @@ fn read_descriptor(path: &Path) -> Option<Vec<u8>> {
 /// # Errors
 /// [`DiscoveryError`]. A missing class directory is an empty list (no HID support loaded).
 pub fn discover(class_dir: &Path) -> Result<Vec<FidoDevice>, DiscoveryError> {
-    let entries = match fs::read_dir(class_dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(DiscoveryError::Io(error.kind())),
-    };
-    let mut devices = Vec::new();
-    for (index, entry) in entries.enumerate() {
-        if index >= MAX_HIDRAW_ENTRIES {
-            return Err(DiscoveryError::TooManyEntries);
-        }
-        let Ok(entry) = entry else { continue };
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if !is_hidraw_node(&name) {
-            continue;
-        }
-        let descriptor = entry.path().join("device").join("report_descriptor");
-        if read_descriptor(&descriptor).is_some_and(|d| is_fido_report_descriptor(&d)) {
-            devices.push(FidoDevice { node: name });
-        }
-    }
-    devices.sort();
-    Ok(devices)
+    scan(class_dir).map(|scan| scan.devices)
 }
 
-/// Whether `node` is still a FIDO device under `class_dir` (the removal poll). A discovery
-/// failure reads as present: an unreadable sysfs is not a removal, and the lock only ever
-/// removes rights, so a missed lock is the behaviour without the feature.
+/// Whether the device of `identity` is still a FIDO device under `class_dir` (the removal
+/// poll; review MINOR-2 of #817). [`DeviceState::Unknown`] when sysfs cannot be read or an
+/// entry could not be examined while the device was not found: an unreadable sysfs is not a
+/// removal (owner decision of 2026-12-12), the caller keeps the key as present and shows
+/// `unknown`. A node now held by another device is [`DeviceState::Absent`].
 #[must_use]
-pub fn still_present(class_dir: &Path, node: &str) -> bool {
-    discover(class_dir).map_or(true, |devices| devices.iter().any(|d| d.node() == node))
+pub fn still_present(class_dir: &Path, identity: &DeviceIdentity) -> DeviceState {
+    match scan(class_dir) {
+        Err(_) => DeviceState::Unknown,
+        Ok(scan) if scan.devices.iter().any(|d| d.identity() == identity) => DeviceState::Present,
+        Ok(scan) if scan.incomplete => DeviceState::Unknown,
+        Ok(_) => DeviceState::Absent,
+    }
 }

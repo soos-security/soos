@@ -4,8 +4,9 @@
 use std::fs;
 use std::path::Path;
 
+use soos_hwkey::DeviceState;
 use soos_hwkey_adapter::hidraw::{
-    discover, is_fido_report_descriptor, still_present, DiscoveryError, MAX_HIDRAW_ENTRIES,
+    discover, is_fido_report_descriptor, scan, still_present, DiscoveryError, MAX_HIDRAW_ENTRIES,
     MAX_REPORT_DESCRIPTOR_LEN,
 };
 
@@ -78,10 +79,92 @@ fn test_hwk10_discovery_is_bounded() {
 fn test_hwk10_removal_poll() {
     let tmp = tempfile::tempdir().unwrap();
     device(tmp.path(), "hidraw4", FIDO);
-    assert!(still_present(tmp.path(), "hidraw4"));
+    let armed = discover(tmp.path()).unwrap()[0].identity().clone();
+    assert_eq!(still_present(tmp.path(), &armed), DeviceState::Present);
     fs::remove_dir_all(tmp.path().join("hidraw4")).unwrap();
-    assert!(!still_present(tmp.path(), "hidraw4"));
+    assert_eq!(still_present(tmp.path(), &armed), DeviceState::Absent);
     // A node reused by a non-FIDO device is a removal.
     device(tmp.path(), "hidraw4", KEYBOARD);
-    assert!(!still_present(tmp.path(), "hidraw4"));
+    assert_eq!(still_present(tmp.path(), &armed), DeviceState::Absent);
+}
+
+/// A sysfs-shaped tree: `class/hidrawN/device` is a symbolic link to the HID device directory
+/// `devices/<name>`, as the kernel lays it out.
+fn linked_device(root: &Path, node: &str, hid_name: &str, descriptor: &[u8]) {
+    let target = root.join("devices").join(hid_name);
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join("report_descriptor"), descriptor).unwrap();
+    let class = root.join("class").join(node);
+    fs::create_dir_all(&class).unwrap();
+    std::os::unix::fs::symlink(&target, class.join("device")).unwrap();
+}
+
+/// Review MINOR-3 of #817: the armed key is bound to its device, not to the reused `hidrawN`
+/// name. Another FIDO key that gets the same node is a removal of the armed one.
+#[test]
+fn test_hwk10_identity_is_the_device_not_the_node_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let class = tmp.path().join("class");
+    linked_device(tmp.path(), "hidraw4", "0003:1050:0407.0012", FIDO);
+    let found = discover(&class).unwrap();
+    assert_eq!(found.len(), 1);
+    let armed = found[0].identity().clone();
+    assert_eq!(still_present(&class, &armed), DeviceState::Present);
+    // Unplugged, then another FIDO key appears as hidraw4.
+    fs::remove_dir_all(class.join("hidraw4")).unwrap();
+    linked_device(tmp.path(), "hidraw4", "0003:20a0:42b1.0013", FIDO);
+    let other = discover(&class).unwrap();
+    assert_eq!(other[0].node(), "hidraw4");
+    assert_ne!(other[0].identity(), &armed);
+    assert_eq!(still_present(&class, &armed), DeviceState::Absent);
+    // The same key moved to another node is still present.
+    fs::remove_dir_all(class.join("hidraw4")).unwrap();
+    let moved = class.join("hidraw9");
+    fs::create_dir_all(&moved).unwrap();
+    std::os::unix::fs::symlink(
+        tmp.path().join("devices").join("0003:1050:0407.0012"),
+        moved.join("device"),
+    )
+    .unwrap();
+    assert_eq!(still_present(&class, &armed), DeviceState::Present);
+    // Debug output never shows the device path.
+    assert!(!format!("{armed:?} {other:?}").contains("1050"));
+}
+
+/// Review MINOR-2 of #817: an unreadable sysfs is `Unknown`, never `Absent`.
+#[test]
+fn test_hwk10_unreadable_sysfs_is_unknown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let class = tmp.path().join("class");
+    linked_device(tmp.path(), "hidraw4", "0003:1050:0407.0012", FIDO);
+    let armed = discover(&class).unwrap()[0].identity().clone();
+    // The class directory replaced by a file: read_dir fails.
+    let moved = tmp.path().join("class.saved");
+    fs::rename(&class, &moved).unwrap();
+    fs::write(&class, b"").unwrap();
+    assert_eq!(still_present(&class, &armed), DeviceState::Unknown);
+    fs::remove_file(&class).unwrap();
+    fs::rename(&moved, &class).unwrap();
+    // Too many entries to examine.
+    let crowded = tempfile::tempdir().unwrap();
+    for i in 0..=MAX_HIDRAW_ENTRIES {
+        fs::create_dir(crowded.path().join(format!("x{i}"))).unwrap();
+    }
+    assert_eq!(still_present(crowded.path(), &armed), DeviceState::Unknown);
+    // An entry that cannot be read while the armed device is not found (not as root, which
+    // reads through any mode).
+    if !nix::unistd::geteuid().is_root() {
+        fs::remove_dir_all(class.join("hidraw4")).unwrap();
+        linked_device(tmp.path(), "hidraw5", "0003:20a0:42b1.0013", FIDO);
+        let locked = tmp.path().join("devices").join("0003:20a0:42b1.0013");
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let result = scan(&class).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(result.incomplete);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let state = still_present(&class, &armed);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(state, DeviceState::Unknown);
+    }
 }

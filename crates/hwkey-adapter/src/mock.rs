@@ -11,9 +11,14 @@ use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
 use sha2::{Digest, Sha256};
 
+use soos_hwkey::{CredentialId, PublicKey};
+
 use crate::authenticator::{
     AssertionRequest, Authenticator, AuthenticatorError, PinUvAuthParam, RawAssertion,
 };
+use crate::ctap2::{AuthenticatorInfo, MadeCredential, MakeCredentialRequest, CRED_PROTECT_LEVEL};
+use crate::enroll::CredentialMaker;
+use crate::pin_protocol::Pin;
 
 /// PIN retries of a fresh key (CTAP 2.1 default).
 pub const MOCK_PIN_RETRIES: u8 = 8;
@@ -38,6 +43,9 @@ pub struct MockAuthenticator {
     touch: Touch,
     plugged: bool,
     clear_flags: u8,
+    info: AuthenticatorInfo,
+    cred_protect_output: Option<u8>,
+    made: usize,
 }
 
 impl MockAuthenticator {
@@ -63,7 +71,31 @@ impl MockAuthenticator {
             touch: Touch::Given,
             plugged: true,
             clear_flags: 0,
+            info: AuthenticatorInfo {
+                client_pin: Some(true),
+                pin_uv_auth_token: true,
+                cred_protect: true,
+                pin_protocols: vec![2, 1],
+            },
+            cred_protect_output: Some(CRED_PROTECT_LEVEL),
+            made: 0,
         }
+    }
+
+    /// Scripts the `authenticatorGetInfo` answer (no PIN, no `credProtect`, ...).
+    pub fn set_info(&mut self, info: AuthenticatorInfo) {
+        self.info = info;
+    }
+
+    /// Scripts the `credProtect` level the key reports at creation.
+    pub fn set_cred_protect_output(&mut self, level: Option<u8>) {
+        self.cred_protect_output = level;
+    }
+
+    /// Credentials created so far.
+    #[must_use]
+    pub fn credentials_made(&self) -> usize {
+        self.made
     }
 
     /// The credential id (as `makeCredential` would return it).
@@ -192,6 +224,65 @@ impl Authenticator for MockAuthenticator {
             credential_id: self.credential_id.clone(),
             authenticator_data,
             signature: signature.to_der().as_bytes().to_vec(),
+        })
+    }
+}
+
+impl CredentialMaker for MockAuthenticator {
+    fn info(&mut self, deadline: Instant) -> Result<AuthenticatorInfo, AuthenticatorError> {
+        if !self.plugged {
+            return Err(AuthenticatorError::DeviceRemoved);
+        }
+        if Instant::now() >= deadline {
+            return Err(AuthenticatorError::Timeout);
+        }
+        Ok(self.info.clone())
+    }
+
+    fn pin_uv_auth_param(
+        &mut self,
+        _info: &AuthenticatorInfo,
+        pin: &Pin,
+        _permissions: u8,
+        client_data_hash: &[u8; 32],
+        deadline: Instant,
+    ) -> Result<PinUvAuthParam, AuthenticatorError> {
+        if Instant::now() >= deadline {
+            return Err(AuthenticatorError::Timeout);
+        }
+        MockAuthenticator::pin_uv_auth_param(self, pin.as_str(), client_data_hash)
+    }
+
+    fn make_credential(
+        &mut self,
+        request: &MakeCredentialRequest<'_>,
+        deadline: Instant,
+    ) -> Result<MadeCredential, AuthenticatorError> {
+        if !self.plugged {
+            return Err(AuthenticatorError::DeviceRemoved);
+        }
+        if Instant::now() >= deadline {
+            return Err(AuthenticatorError::Timeout);
+        }
+        let token = self.token.ok_or(AuthenticatorError::PinAuthInvalid)?;
+        if request.pin_uv_auth.as_bytes() != Self::param(&token, &request.client_data_hash) {
+            return Err(AuthenticatorError::PinAuthInvalid);
+        }
+        if self.touch == Touch::Never {
+            return Err(AuthenticatorError::UserActionTimeout);
+        }
+        let flags =
+            (soos_hwkey::FLAG_UP | soos_hwkey::FLAG_UV | soos_hwkey::FLAG_AT | soos_hwkey::FLAG_ED)
+                & !self.clear_flags;
+        self.made = self.made.saturating_add(1);
+        Ok(MadeCredential {
+            credential_id: CredentialId::new(&self.credential_id)
+                .map_err(|_| AuthenticatorError::Protocol)?,
+            public_key: PublicKey::from_sec1(&self.public_key())
+                .map_err(|_| AuthenticatorError::Protocol)?,
+            sign_count: self.counter,
+            flags,
+            cred_protect: self.cred_protect_output,
         })
     }
 }

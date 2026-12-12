@@ -115,6 +115,9 @@ qrcodegen = { version = "=1.8.0", default-features = false }
 
 # Cryptography & binary serialization
 aes-gcm = "0.10"
+# AES-256 block cipher of the CTAP2 PIN/UV auth protocols (soos-hwkey-adapter, GitHub #817):
+# the version aes-gcm already locks, so no new crate enters the graph
+aes = "0.8"
 ciborium = "0.2"
 # WebAuthn ES256 verification of soos-web-crypto (ADR 2026-10-06 "Tailscale Funnel Access and
 # In-House Passkey Authentication"): RustCrypto only, no OpenSSL
