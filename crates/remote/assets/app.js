@@ -1692,6 +1692,9 @@ function renderPush(view) {
     text += ". The push service refused the last notification — see setup";
   } else if (view.last_delivery === "failed") {
     text += ". The last notification could not be sent";
+  } else if (view.last_delivery === "delivered") {
+    // GitHub #568: "delivered" is the push service's acceptance, never the phone's receipt.
+    text += ". The push service accepted the last notification; the phone does not confirm receipt";
   }
   setText(pushStateNode, text);
   const devices = Array.isArray(view.devices) ? view.devices : [];

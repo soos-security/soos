@@ -673,6 +673,30 @@ and the tailnet (already public through Certificate Transparency, but then tied 
 account); set `vapid_subject = "mailto:<an address that does not identify you>"` to hide it.
 The page stays the source of truth: push delivery is best effort.
 
+**Late and repeated notifications (GitHub #568, ADR 2026-12-12 "Web Push Freshness: Event Time
+in the Visible Text and a Worker Check for Late Notifications").** RFC 8291 encryption stops the
+push service from reading or changing a message, not from delivering a stored one again later.
+So every alert summary and back-online notice ends its visible text, in both preview modes, with
+the time of the event in UTC ("3 wrong passwords — lock screen, your account · 2026-12-12 14:03
+UTC"; "Offline for 12 min (network lost) · 2026-12-12 14:03 UTC", the time the PC came back);
+the companion has no time-zone database, so the time is UTC, not your local hour. A notification
+whose time is far older than the moment it arrives is a late or replayed one. The message also
+carries that time as `notification.timestamp`, its tag (`soos-alerts`, `soos-online`,
+`soos-activity`, `soos-test`) as `notification.tag`, and `"mutable": true`: a browser that
+displays Declarative Web Push itself (Safari) then still hands it to the service worker, and
+keeps the server-rendered text as the fallback when the worker does not run. The worker shows an
+alert summary or a back-online notice whose time is missing, invalid or older than the 12-hour
+TTL plus one hour of slack (`PUSH_FRESHNESS_SLACK_MS`, for the send delay and the clock
+difference between PC and phone) by the phone's clock as "soos — Late or repeated notification —
+open soos for current alerts", under its own tag `soos-late`, so it never replaces a current
+alert. Activity notices and the test notification carry no time and are shown as sent. All of
+this stays inside the fixed 1127-byte body. In the other direction, "delivered" on the PC means
+only that the push service accepted the message: the phone does not confirm receipt, and the
+card says so ("The push service accepted the last notification; the phone does not confirm
+receipt"). A dropped notification leaves no trace on the PC; the alerts and offline history of
+the page stay the reference. Not done: a sequence number remembered by the worker (the worker
+stores nothing) and a receipt sent by the phone (the worker makes no request on a push).
+
 **When.** Only attempts made while the service runs (not the 24 h replay at start): until the
 reader has caught up with the journal once, an attempt is sent only when it is at most 300 s old
 when read; after that, an attempt read late (a reader slowed down by a flood of log lines) is

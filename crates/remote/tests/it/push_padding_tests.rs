@@ -8,6 +8,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
+    clippy::panic,
     clippy::indexing_slicing,
     clippy::arithmetic_side_effects,
     clippy::cast_possible_truncation,
@@ -137,6 +138,85 @@ fn test_pmp3_every_push_payload_encrypts_to_one_body_length() {
         "the fixture covers plaintexts of different lengths"
     );
     for (label, payload) in &payloads {
+        let body = encrypt(payload, &ua, &random).unwrap();
+        assert_eq!(body.len(), PUSH_ENCRYPTED_BODY_BYTES, "{label}");
+        assert_eq!(&decrypt_aes128gcm(&body, &ua_fixture), payload, "{label}");
+    }
+}
+
+/// PFR3 (GitHub #568): the freshness stamp stays inside the #602 fixed length. Every payload is
+/// mutable and tagged by kind; alert summaries and back-online notices carry the event time
+/// (`notification.timestamp`), activity and test notifications do not; the extremes (`u32::MAX`
+/// counts, `u64::MAX` times, every alarm sentence) stay below `MAX_PUSH_PLAINTEXT_BYTES` and
+/// encrypt to `PUSH_ENCRYPTED_BODY_BYTES` like every other payload.
+#[test]
+fn test_pfr3_stamped_payloads_keep_one_body_length() {
+    let ua_fixture = ua_keys();
+    let ua = ua_fixture.ua_keys();
+    let random = counter_random();
+    let mut payloads = every_payload();
+    for previews in [PushPreviews::Detailed, PushPreviews::Generic] {
+        let summary = PushSummary {
+            wrong_password: u32::MAX,
+            locked_out: u32::MAX,
+            newest_source: SourceClass::LockScreen,
+            newest_account: AccountClass::Other,
+            newest_kind: AttemptKind::LockedOut,
+            first_unix_ms: u64::MAX,
+            last_unix_ms: u64::MAX,
+        };
+        payloads.push((
+            format!("alert extreme {previews:?}"),
+            alert_payload(&summary, previews, RP_ID).unwrap(),
+        ));
+        let notice = OfflineNotice {
+            reason: OfflineReason::ShutdownOrCrash,
+            intervals: u32::MAX,
+            first_start_unix_ms: u64::MAX,
+            last_end_unix_ms: u64::MAX,
+            last_duration_ms: u64::MAX,
+        };
+        payloads.push((
+            format!("back online extreme {previews:?}"),
+            back_online_payload(&notice, previews, RP_ID).unwrap(),
+        ));
+        let activity = ActivityNotice {
+            passkeys_added: u32::MAX,
+            passkeys_removed: u32::MAX,
+            funnel_unlocks: u32::MAX,
+            funnel_rings: u32::MAX,
+        };
+        let alarm = AlarmNotice {
+            alarms: u32::MAX,
+            silent: u32::MAX,
+        };
+        payloads.push((
+            format!("activity extreme {previews:?}"),
+            activity_payload_with(&activity, &alarm, previews, RP_ID).unwrap(),
+        ));
+    }
+    for (label, payload) in &payloads {
+        assert!(
+            payload.len() <= soos_remote::MAX_PUSH_PLAINTEXT_BYTES,
+            "{label}: {}",
+            payload.len()
+        );
+        let json: serde_json::Value = serde_json::from_slice(payload).unwrap();
+        assert_eq!(json["web_push"], 8030, "{label}");
+        assert_eq!(json["mutable"], true, "{label}");
+        let (tag, timed) = match json["soos"]["kind"].as_str().unwrap() {
+            "alerts" => ("soos-alerts", true),
+            "back_online" => ("soos-online", true),
+            "activity" => ("soos-activity", false),
+            "test" => ("soos-test", false),
+            other => panic!("{label}: unknown kind {other}"),
+        };
+        assert_eq!(json["notification"]["tag"], tag, "{label}");
+        assert_eq!(
+            json["notification"]["timestamp"].is_u64(),
+            timed,
+            "{label}: {json}"
+        );
         let body = encrypt(payload, &ua, &random).unwrap();
         assert_eq!(body.len(), PUSH_ENCRYPTED_BODY_BYTES, "{label}");
         assert_eq!(&decrypt_aes128gcm(&body, &ua_fixture), payload, "{label}");

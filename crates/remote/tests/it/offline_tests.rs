@@ -1014,11 +1014,14 @@ fn test_roa_back_online_payload_detailed_and_generic() {
         payload(&single, PushPreviews::Detailed),
         json!({
             "web_push": 8030,
+            "mutable": true,
             "notification": {
                 "title": "Your PC is back online",
-                "body": "Offline for 12 min (network lost)",
+                "body": "Offline for 12 min (network lost) \u{b7} 2025-10-09 09:05 UTC",
                 "navigate": "https://pc.tail1234.ts.net/",
                 "lang": "en",
+                "tag": "soos-online",
+                "timestamp": BASE_UNIX_MS + 720_000,
             },
             "soos": {
                 "v": 1,
@@ -1052,7 +1055,7 @@ fn test_roa_back_online_payload_detailed_and_generic() {
         let v = payload(&notice, PushPreviews::Detailed);
         assert_eq!(
             v["notification"]["body"],
-            format!("Offline for 2 h 5 min ({label})")
+            format!("Offline for 2 h 5 min ({label}) \u{b7} 2025-10-09 09:05 UTC")
         );
         assert_eq!(v["soos"]["reason"], name);
     }
@@ -1065,7 +1068,7 @@ fn test_roa_back_online_payload_detailed_and_generic() {
     let v = payload(&several, PushPreviews::Detailed);
     assert_eq!(
         v["notification"]["body"],
-        "Offline 3 times, latest for less than a minute (Wi-Fi turned off)"
+        "Offline 3 times, latest for less than a minute (Wi-Fi turned off) \u{b7} 2025-10-09 09:05 UTC"
     );
     assert_eq!(v["soos"]["intervals"], 3);
 
@@ -1074,11 +1077,14 @@ fn test_roa_back_online_payload_detailed_and_generic() {
         generic,
         json!({
             "web_push": 8030,
+            "mutable": true,
             "notification": {
                 "title": "Update from your PC",
-                "body": "Open soos for details",
+                "body": "Open soos for details \u{b7} 2025-10-09 09:05 UTC",
                 "navigate": "https://pc.tail1234.ts.net/",
                 "lang": "en",
+                "tag": "soos-online",
+                "timestamp": BASE_UNIX_MS + 720_000,
             },
             "soos": {
                 "v": 1,

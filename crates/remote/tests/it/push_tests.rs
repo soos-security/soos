@@ -39,8 +39,8 @@ use soos_remote::auth::{RandomError, RandomSource};
 use soos_remote::config::PushPreviews;
 use soos_remote::journal::{AccountClass, SourceClass};
 use soos_remote::push::{
-    alert_payload, subscription_line, test_payload, PushScheduler, PushStore, PushStoreError,
-    PushSubscription, PushSummary, UpsertResult,
+    alert_payload, subscription_line, test_payload, utc_minute_label, PushScheduler, PushStore,
+    PushStoreError, PushSubscription, PushSummary, UpsertResult,
 };
 use soos_remote::webpush::VapidKey;
 use soos_remote::{
@@ -346,9 +346,12 @@ fn payload_text(summary: &PushSummary, previews: PushPreviews) -> String {
     String::from_utf8(alert_payload(summary, previews, RP_ID).unwrap()).unwrap()
 }
 
+/// The exact alert payload: the visible body ends with the UTC minute of `last_unix_ms`
+/// (2025-10-05 21:33:24.321 UTC), the notification carries its tag and the event time, and the
+/// message is mutable (GitHub #568, PFR1).
 fn alerts_json(title: &str, body: &str, w: u32, m: u32, source: &str, account: &str) -> String {
     format!(
-        "{{\"web_push\":8030,\"notification\":{{\"title\":\"{title}\",\"body\":\"{body}\",\"navigate\":\"https://pc.tail1234.ts.net/\",\"lang\":\"en\"}},\"soos\":{{\"v\":1,\"kind\":\"alerts\",\"wrong_password\":{w},\"locked_out\":{m},\"source\":{source},\"account\":{account},\"last_unix_ms\":1759700004321}}}}"
+        "{{\"web_push\":8030,\"mutable\":true,\"notification\":{{\"title\":\"{title}\",\"body\":\"{body} · 2025-10-05 21:33 UTC\",\"navigate\":\"https://pc.tail1234.ts.net/\",\"lang\":\"en\",\"tag\":\"soos-alerts\",\"timestamp\":1759700004321}},\"soos\":{{\"v\":1,\"kind\":\"alerts\",\"wrong_password\":{w},\"locked_out\":{m},\"source\":{source},\"account\":{account},\"last_unix_ms\":1759700004321}}}}"
     )
 }
 
@@ -476,7 +479,7 @@ fn test_rwp_alert_payload_exact() {
     // The test notification.
     assert_eq!(
         String::from_utf8(test_payload(RP_ID).unwrap()).unwrap(),
-        "{\"web_push\":8030,\"notification\":{\"title\":\"soos test notification\",\"body\":\"Notifications from your PC work\",\"navigate\":\"https://pc.tail1234.ts.net/\",\"lang\":\"en\"},\"soos\":{\"v\":1,\"kind\":\"test\",\"wrong_password\":0,\"locked_out\":0,\"source\":null,\"account\":null,\"last_unix_ms\":null}}"
+        "{\"web_push\":8030,\"mutable\":true,\"notification\":{\"title\":\"soos test notification\",\"body\":\"Notifications from your PC work\",\"navigate\":\"https://pc.tail1234.ts.net/\",\"lang\":\"en\",\"tag\":\"soos-test\"},\"soos\":{\"v\":1,\"kind\":\"test\",\"wrong_password\":0,\"locked_out\":0,\"source\":null,\"account\":null,\"last_unix_ms\":null}}"
     );
     // navigate follows rp_id.
     let other = String::from_utf8(
@@ -1008,5 +1011,59 @@ fn test_rwp_topics_are_ascii_alphanumeric_for_apple() {
             topic.bytes().all(|b| b.is_ascii_alphanumeric()),
             "{topic:?} must use ASCII letters and digits only (Apple BadWebPushTopic)"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// PFR1 — event time in the visible text (GitHub #568, PPHN-03)
+// ---------------------------------------------------------------------------------------
+
+/// PFR1 (GitHub #568): `utc_minute_label` renders the UTC minute of a Unix time in
+/// milliseconds as `YYYY-MM-DD HH:MM UTC` (proleptic Gregorian, leap days, year padding) and is
+/// total for every `u64`.
+#[test]
+fn test_pfr1_utc_minute_label_known_answers() {
+    for (ms, label) in [
+        (0, "1970-01-01 00:00 UTC"),
+        (59_999, "1970-01-01 00:00 UTC"),
+        (60_000, "1970-01-01 00:01 UTC"),
+        (951_782_400_000, "2000-02-29 00:00 UTC"),
+        (1_709_208_000_000, "2024-02-29 12:00 UTC"),
+        (1_759_700_004_321, "2025-10-05 21:33 UTC"),
+        (1_760_000_720_000, "2025-10-09 09:05 UTC"),
+        (253_402_300_799_999, "9999-12-31 23:59 UTC"),
+        (253_402_300_800_000, "10000-01-01 00:00 UTC"),
+        (u64::MAX, "584556019-04-03 14:25 UTC"),
+    ] {
+        assert_eq!(utc_minute_label(ms), label, "{ms}");
+    }
+}
+
+/// PFR1 (GitHub #568): every alert payload is mutable, tagged `soos-alerts`, carries the event
+/// time as `notification.timestamp` and ends its visible body, in both preview modes, with the
+/// UTC minute of that time; `u32::MAX` counts with a `u64::MAX` time stay within 1 KiB.
+#[test]
+fn test_pfr1_alert_payload_carries_the_event_time() {
+    for previews in [PushPreviews::Detailed, PushPreviews::Generic] {
+        for last in [0u64, 1_759_700_004_321, u64::MAX] {
+            let mut s = summary(
+                u32::MAX,
+                u32::MAX,
+                SourceClass::LockScreen,
+                AccountClass::Other,
+                AttemptKind::LockedOut,
+            );
+            s.last_unix_ms = last;
+            let bytes = alert_payload(&s, previews, RP_ID).unwrap();
+            assert!(bytes.len() <= MAX_PUSH_PLAINTEXT_BYTES, "{}", bytes.len());
+            let json: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(json["mutable"], true);
+            assert_eq!(json["notification"]["tag"], "soos-alerts");
+            assert_eq!(json["notification"]["timestamp"], last);
+            assert_eq!(json["soos"]["last_unix_ms"], last);
+            let body = json["notification"]["body"].as_str().unwrap();
+            let suffix = format!(" \u{b7} {}", utc_minute_label(last));
+            assert!(body.ends_with(&suffix), "{body}");
+        }
     }
 }
