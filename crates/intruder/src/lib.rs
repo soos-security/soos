@@ -3,7 +3,8 @@
 //! codec ([`state_file`]) and the strobe timing seam of the later light adapters ([`strobe`]).
 //!
 //! No Tokio, no soos crate, no I/O outside [`state_file`]. Consumers: `soos-remote` (the
-//! engine) and `soos-gui` (the arm switch).
+//! engine), `soos-gui` (the arm switch), `soos-lights` (the room lights) and `soos-lockstatus`
+//! (the lock-screen adapters' alarm reader).
 
 #![forbid(unsafe_code)]
 
