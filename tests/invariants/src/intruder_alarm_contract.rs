@@ -137,7 +137,8 @@ mod ia1b {
         );
     }
 
-    /// ITA18: only `crates/remote` and `crates/gui` depend on `soos-intruder`, and both do.
+    /// ITA18: only `crates/remote`, `crates/gui` and (GitHub #743 part 3) `crates/lights` depend
+    /// on `soos-intruder`, and all of them do.
     #[test]
     fn test_ia1b_only_remote_and_gui_depend_on_intruder() {
         let root = workspace_root();
@@ -164,9 +165,15 @@ mod ia1b {
             }
         }
         consumers.sort();
+        // GitHub #743 part 3 (spec §3.11 "Migrations"): soos-lights reads the alarm signal
+        // and the strobe step table, the same precedent as the GUI.
         assert_eq!(
             consumers,
-            ["crates/gui/Cargo.toml", "crates/remote/Cargo.toml"],
+            [
+                "crates/gui/Cargo.toml",
+                "crates/lights/Cargo.toml",
+                "crates/remote/Cargo.toml"
+            ],
             "the consumers of soos-intruder"
         );
     }

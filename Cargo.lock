@@ -4168,6 +4168,23 @@ name = "soos-invariants"
 version = "0.1.0"
 
 [[package]]
+name = "soos-lights"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "signal-hook",
+ "soos-intruder",
+ "tempfile",
+ "thiserror 2.0.20",
+ "toml",
+]
+
+[[package]]
 name = "soos-lock-widget"
 version = "0.1.0"
 dependencies = [

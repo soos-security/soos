@@ -111,3 +111,13 @@ pub fn write_alarm_signal(
         Durability::Volatile,
     )
 }
+
+/// Bounded read of `dir/ALARM_SIGNAL_FILE_NAME` (spec §3.6): `O_NOFOLLOW | O_NONBLOCK |
+/// O_CLOEXEC`, a regular file owned by `uid` and not group- or other-writable, at most
+/// [`MAX_ALARM_SIGNAL_BYTES`], then [`parse_alarm_signal`]. `None` on any error.
+///
+/// Phase 2 (TDD Red) stub of GitHub #743 part 3.
+#[must_use]
+pub fn read_alarm_signal(_dir: &Path, _uid: u32) -> Option<AlarmSignal> {
+    None
+}

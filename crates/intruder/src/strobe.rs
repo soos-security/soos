@@ -15,3 +15,13 @@ pub fn strobe_on(elapsed: Duration) -> bool {
     let p = elapsed_ms.checked_rem(STROBE_PERIOD_MS).unwrap_or(0);
     p < burst && p.checked_rem(flash_cycle).unwrap_or(0) < STROBE_FLASH_ON_MS
 }
+
+/// The step table of every reader (spec §3.6): `(on, ms)` pairs; the strobe
+/// `[(on,60),(off,60),(on,60),(off,60),(on,60),(off,460)]` built from the strobe constants, or
+/// the 1 Hz reduced pulse `[(on,500),(off,500)]`.
+///
+/// Phase 2 (TDD Red) stub of GitHub #743 part 3.
+#[must_use]
+pub fn steps(_reduced: bool) -> &'static [(bool, u64)] {
+    &[]
+}
