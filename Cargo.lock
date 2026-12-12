@@ -4186,6 +4186,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "soos-locate"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "soos-locate",
+ "thiserror 2.0.20",
+ "tokio",
+ "zbus",
+ "zeroize",
+]
+
+[[package]]
 name = "soos-lock-widget"
 version = "0.1.0"
 dependencies = [

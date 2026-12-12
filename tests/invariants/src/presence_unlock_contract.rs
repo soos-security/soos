@@ -171,10 +171,14 @@ fn test_pau_zbus_is_used_only_by_the_daemon() {
     // Planned Contract Migration B.2a (`AI/tester_contract_motion.md`; ADR 2026-10-13 "Motion
     // System for soos-gui and soos-remote" item (6); #358 owner decision 4 of 2026-10-13): the
     // read-only session-bus portal reader of `soos-gui` (GitHub #438).
-    const ALLOWED: [&str; 3] = [
+    // GitHub #679: the GeoClue2 adapter of `soos-locate`, on the pinned system bus (ADR
+    // 2026-12-12 "Locate the PC on Request From the Phone: a Narrow Exception to the
+    // No-Location Rule"; contract `remote_locate_contract` LOC-S4).
+    const ALLOWED: [&str; 4] = [
         "crates/daemon/Cargo.toml",
         "crates/remote/Cargo.toml",
         "crates/gui/Cargo.toml",
+        "crates/locate/Cargo.toml",
     ];
     for rel in ALLOWED {
         let manifest = read(rel);

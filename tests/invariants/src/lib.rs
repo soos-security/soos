@@ -693,6 +693,8 @@ mod tests {
             "push-core",
             // GitHub #743 part 3: the intruder alarm lights through OpenRGB (29 -> 30).
             "lights",
+            // GitHub #679: locate the PC on request (redacted fix, gate, GeoClue2 adapter) (30 -> 31).
+            "locate",
         ];
 
         for crate_name in business_crates {
