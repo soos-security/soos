@@ -14,7 +14,7 @@ use std::io::{self, Write};
 use soos_protocol::types::{PREVIEW_FORMAT_GREY, PREVIEW_FORMAT_RGB24, PREVIEW_FORMAT_YUYV};
 use zeroize::Zeroizing;
 
-use crate::config::CameraWidth;
+use crate::CameraWidth;
 use crate::{
     CAMERA_HALF_WIDTH, CAMERA_MAX_SCRATCH_BYTES, CAMERA_MAX_SOURCE_HEIGHT, CAMERA_MAX_SOURCE_WIDTH,
     CAMERA_MIN_SOURCE_DIM, MAX_CAMERA_JPEG_BYTES,

@@ -3633,6 +3633,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "soos-companion-http"
+version = "0.1.0"
+dependencies = [
+ "httparse",
+ "proptest",
+ "thiserror 2.0.20",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "soos-daemon"
 version = "0.1.0"
 dependencies = [
@@ -3825,6 +3836,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "soos-power-supply"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "proptest",
+ "serde",
+ "serde_json",
+ "soos-power-supply",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "soos-preview-jpeg"
+version = "0.1.0"
+dependencies = [
+ "jpeg-encoder",
+ "proptest",
+ "soos-protocol",
+ "thiserror 2.0.20",
+ "zeroize",
+]
+
+[[package]]
 name = "soos-protocol"
 version = "0.1.0"
 dependencies = [
@@ -3873,8 +3908,6 @@ version = "0.1.0"
 dependencies = [
  "base64ct",
  "clap",
- "httparse",
- "jpeg-encoder",
  "nix",
  "p256",
  "png",
@@ -3883,7 +3916,10 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "soos-companion-http",
  "soos-intruder",
+ "soos-power-supply",
+ "soos-preview-jpeg",
  "soos-protocol",
  "soos-push-protocol",
  "soos-ring",

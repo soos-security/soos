@@ -1,0 +1,26 @@
+[package]
+name = "soos-companion-http"
+description = "Bounded HTTP/1.1 request parsing, body framing and response encoding of the soos remote companion (GitHub #671)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Async read/write traits, the Unix stream of the body reader and the write deadlines; never
+# the `process` feature (RMC-S27).
+tokio = { workspace = true }
+# Bounded HTTP/1.1 head parser (ADR 2026-10-06, spec §2.5); no HTTP framework.
+httparse = { workspace = true }
+zeroize = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# Paused-time body deadline tests (never a production dependency line).
+tokio = { workspace = true, features = ["test-util"] }
+proptest = "1"
+
+[lints]
+workspace = true

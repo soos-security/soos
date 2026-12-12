@@ -43,8 +43,10 @@ const MANIFEST: &str = "crates/remote/assets/manifest.webmanifest";
 const ASSETS_RS: &str = "crates/remote/src/assets.rs";
 const ROUTES_RS: &str = "crates/remote/src/routes.rs";
 const REMOTE_LIB: &str = "crates/remote/src/lib.rs";
-const HTTP_RS: &str = "crates/remote/src/http.rs";
-const HTTP_TESTS: &str = "crates/remote/tests/http_tests.rs";
+// Moved to `soos-companion-http` by GitHub #671 PR 3 (spec rule 3: path migration only).
+const HTTP_RS: &str = "crates/companion-http/src/http.rs";
+// Moved to `soos-companion-http` by GitHub #671 PR 3 (spec rule 3: path migration only).
+const HTTP_TESTS: &str = "crates/companion-http/tests/http_tests.rs";
 const PUSH_RS: &str = "crates/remote/src/push.rs";
 const PROTOCOL_LIB: &str = "crates/push-protocol/src/lib.rs";
 const REMOTE_DOC: &str = "Docs/REMOTE_COMPANION.md";

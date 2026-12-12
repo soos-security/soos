@@ -45,16 +45,18 @@ pub mod alerts;
 pub mod assets;
 pub mod audit;
 pub mod auth;
-pub mod battery;
+// The power-supply reader moved to `soos-power-supply` (GitHub #671); the path stays.
+pub use soos_power_supply::battery;
 pub mod camera;
 pub mod camera_ipc;
-pub mod camera_jpeg;
+pub use soos_preview_jpeg::camera_jpeg;
 pub mod camera_slot;
 pub mod challenge;
 pub mod config;
 pub mod credentials;
 pub mod enroll;
-pub mod http;
+// The HTTP framing moved to `soos-companion-http` (GitHub #671); the path stays.
+pub use soos_companion_http::http;
 pub mod identity;
 pub(crate) mod intruder;
 pub mod journal;
@@ -104,16 +106,12 @@ pub const MAX_CONNECTIONS: usize = 16;
 /// Concurrent tailnet `/api/events` streams; further ones get `503`. Funnel streams have
 /// their own cap, `MAX_FUNNEL_SSE_STREAMS`, and never take one of these (review RWEB-01).
 pub const MAX_SSE_STREAMS: usize = 4;
-/// Largest request head (bytes); larger → `431`.
-pub const MAX_REQUEST_HEAD_BYTES: usize = 8192;
-/// Most request headers; more → `431`.
-pub const MAX_HEADERS: usize = 32;
-/// Longest request path without query (bytes); longer → `414`.
-pub const MAX_PATH_LEN: usize = 256;
+// HTTP head bounds: defined once in `soos-companion-http` (GitHub #671), re-exported here.
+pub use soos_companion_http::{
+    MAX_HEADERS, MAX_PATH_LEN, MAX_REQUEST_HEAD_BYTES, RESPONSE_WRITE_TIMEOUT_MS,
+};
 /// Deadline for a complete request head; exceeded → connection closed without response.
 pub const REQUEST_HEAD_TIMEOUT_MS: u64 = 5000;
-/// Deadline for writing a response or an SSE event; exceeded → connection dropped.
-pub const RESPONSE_WRITE_TIMEOUT_MS: u64 = 2000;
 /// Interval at which an open stream re-sends the newest reading.
 pub const SSE_KEEPALIVE_MS: u64 = 15_000;
 /// Longest stream lifetime (30 min); the browser reconnects.
@@ -194,18 +192,14 @@ pub const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
 pub const SELF_ADDRESS_CACHE_MS: u64 = 1000;
 /// Most interface addresses accepted from one enumeration; more fails closed (GitHub #601).
 pub const MAX_SELF_ADDRESSES: usize = 1024;
-/// Largest request body on a body route.
-pub const MAX_AUTH_BODY_BYTES: usize = 8192;
 /// Most entries accepted in the registration `transports` field (WebAuthn defines six).
 pub const MAX_TRANSPORT_FIELD_ENTRIES: usize = 8;
 /// Longest accepted entry of the registration `transports` field, in bytes.
 pub const MAX_TRANSPORT_NAME_BYTES: usize = 16;
-/// Deadline for reading a body, from head completion.
-pub const BODY_READ_TIMEOUT_MS: u64 = 5000;
-/// Data chunks of a chunked body.
-pub const MAX_BODY_CHUNKS: usize = 64;
-/// Hex digits of one chunk-size line.
-pub const MAX_CHUNK_SIZE_DIGITS: usize = 8;
+// HTTP body bounds: defined once in `soos-companion-http` (GitHub #671), re-exported here.
+pub use soos_companion_http::{
+    BODY_READ_TIMEOUT_MS, MAX_AUTH_BODY_BYTES, MAX_BODY_CHUNKS, MAX_CHUNK_SIZE_DIGITS,
+};
 /// Classified Funnel requests in flight.
 pub const MAX_FUNNEL_CONNECTIONS: usize = 8;
 /// Funnel requests in flight without a valid web session.
@@ -591,26 +585,18 @@ pub const DEFAULT_CAMERA_FPS: u32 = 5;
 pub const MIN_CAMERA_FPS: u32 = 1;
 /// Largest `camera_fps`.
 pub const MAX_CAMERA_FPS: u32 = 10;
-/// `camera_width` of the full source size.
-pub const CAMERA_FULL_WIDTH: u32 = 640;
-/// `camera_width` of the 2x downscale.
-pub const CAMERA_HALF_WIDTH: u32 = 320;
+// The `camera_width` values and the bounds of the JPEG path are defined in
+// `crates/preview-jpeg/src/lib.rs` (GitHub #671 PR 2) and re-exported here.
+pub use soos_preview_jpeg::{
+    CAMERA_FULL_WIDTH, CAMERA_HALF_WIDTH, CAMERA_MAX_SCRATCH_BYTES, CAMERA_MAX_SOURCE_HEIGHT,
+    CAMERA_MAX_SOURCE_WIDTH, CAMERA_MIN_SOURCE_DIM, MAX_CAMERA_JPEG_BYTES,
+};
 /// Default `camera_quality`.
 pub const DEFAULT_CAMERA_QUALITY: u8 = 70;
 /// Smallest `camera_quality`.
 pub const MIN_CAMERA_QUALITY: u8 = 50;
 /// Largest `camera_quality`.
 pub const MAX_CAMERA_QUALITY: u8 = 85;
-/// Smallest accepted source width and height.
-pub const CAMERA_MIN_SOURCE_DIM: u32 = 16;
-/// Largest accepted source width.
-pub const CAMERA_MAX_SOURCE_WIDTH: u32 = 640;
-/// Largest accepted source height.
-pub const CAMERA_MAX_SOURCE_HEIGHT: u32 = 480;
-/// Largest converted pixel buffer (640 x 480 x 3).
-pub const CAMERA_MAX_SCRATCH_BYTES: usize = 921_600;
-/// JPEG sink capacity; the sink never grows.
-pub const MAX_CAMERA_JPEG_BYTES: usize = 524_288;
 /// Stream token length (CSPRNG bytes).
 pub const CAMERA_VIEW_TOKEN_BYTES: usize = 32;
 /// Unpadded base64url length of the stream token.
@@ -655,11 +641,8 @@ pub const CAMERA_DAEMON_CLOSE_WAIT_MS: u64 = 200;
 /// Immediate retries on a fresh connection after an I/O failure of a reused connection
 /// before any reply byte.
 pub const CAMERA_DAEMON_IDLE_RETRIES: u32 = 1;
-/// Multipart boundary of the stream.
-pub const CAMERA_STREAM_BOUNDARY: &str = "soosframe";
-/// `Content-Type` of the stream head: an opaque byte stream that the page parses itself, so
-/// no browser network stack applies its own `multipart/x-mixed-replace` handling.
-pub const CAMERA_STREAM_CONTENT_TYPE: &str = "application/octet-stream";
+// Camera stream framing: defined once in `soos-companion-http` (GitHub #671), re-exported here.
+pub use soos_companion_http::{CAMERA_STREAM_BOUNDARY, CAMERA_STREAM_CONTENT_TYPE};
 /// Bound of the whole lost-mode arm flow (connect plus exchange with the daemon, plus margin).
 pub const LOST_MODE_FLOW_DEADLINE_MS: u64 =
     CAMERA_DAEMON_CONNECT_TIMEOUT_MS + CAMERA_DAEMON_IO_TIMEOUT_MS + 500;
@@ -748,31 +731,17 @@ const _: () = assert!(CAMERA_DAEMON_IDLE_RETRIES == 1);
 // `AI/architect_spec_remote_battery.md` §3).
 // ---------------------------------------------------------------------------------------
 
-/// Production power-supply class directory (the only `/sys` literal of the crate).
-pub const POWER_SUPPLY_ROOT: &str = "/sys/class/power_supply";
-/// Most directory entries examined under the root; one more → `BatteryState::Unavailable`.
-pub const MAX_POWER_SUPPLIES: usize = 64;
-/// Most included system batteries; one more → `BatteryState::Unavailable`.
-pub const MAX_BATTERIES: usize = 8;
-/// Longest accepted entry name (bytes); longer → entry skipped.
-pub const MAX_POWER_SUPPLY_NAME_LEN: usize = 64;
-/// Largest attribute value read (bytes, trailing newline included); larger → malformed.
-pub const MAX_SYSFS_VALUE_BYTES: usize = 32;
-/// Most ASCII digits of an energy/charge value (µWh/µAh); more → malformed.
-pub const MAX_SYSFS_MICRO_DIGITS: usize = 19;
-/// Bound of one whole sysfs read on the blocking pool (ms); exceeded → `Unavailable`.
-pub const BATTERY_READ_TIMEOUT_MS: u64 = 500;
-/// Sampler period while at least one stream is open, and the cache lifetime (ms).
-pub const BATTERY_SAMPLE_INTERVAL_MS: u64 = 5000;
+// Power-supply reader bounds: defined once in `soos-power-supply` (GitHub #671), re-exported here.
+pub use soos_power_supply::{
+    BATTERY_READ_TIMEOUT_MS, BATTERY_SAMPLE_INTERVAL_MS, MAX_BATTERIES, MAX_POWER_SUPPLIES,
+    MAX_POWER_SUPPLY_NAME_LEN, MAX_SYSFS_MICRO_DIGITS, MAX_SYSFS_VALUE_BYTES, POWER_SUPPLY_ROOT,
+};
 /// Longest wait for blocking-pool tasks when the service runtime shuts down (ms); a read stuck
 /// in a hung driver is abandoned after it (`main.rs::run_service`, B-13).
 pub const RUNTIME_SHUTDOWN_TIMEOUT_MS: u64 = 1000;
 
-const _: () = assert!(BATTERY_READ_TIMEOUT_MS < BATTERY_SAMPLE_INTERVAL_MS);
+// The relations among the power-supply constants alone live in `crates/power-supply/src/lib.rs`.
 const _: () = assert!(BATTERY_SAMPLE_INTERVAL_MS < SSE_KEEPALIVE_MS);
-const _: () = assert!(MAX_BATTERIES <= MAX_POWER_SUPPLIES);
-// Any value of at most `MAX_SYSFS_MICRO_DIGITS` digits fits a `u64`.
-const _: () = assert!(MAX_SYSFS_MICRO_DIGITS < 20);
 const _: () = assert!(BATTERY_READ_TIMEOUT_MS < RUNTIME_SHUTDOWN_TIMEOUT_MS);
 
 // ---------------------------------------------------------------------------------------

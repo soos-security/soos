@@ -15,11 +15,11 @@
 
 use proptest::prelude::*;
 
-use soos_remote::http::{
+use soos_companion_http::http::{
     encode_response, encode_sse_event, encode_sse_head, parse_request_head, HttpError, Method,
     RequestHead, Response,
 };
-use soos_remote::{MAX_HEADERS, MAX_PATH_LEN, MAX_REQUEST_HEAD_BYTES};
+use soos_companion_http::{MAX_HEADERS, MAX_PATH_LEN, MAX_REQUEST_HEAD_BYTES};
 
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; \
                    connect-src 'self'; manifest-src 'self'; base-uri 'none'; \
@@ -454,8 +454,10 @@ proptest! {
 
 mod body_framing {
     use super::*;
-    use soos_remote::http::{parse_request, read_body, BodyError, BodyFraming, ParsedRequest};
-    use soos_remote::{BODY_READ_TIMEOUT_MS, MAX_AUTH_BODY_BYTES, MAX_BODY_CHUNKS};
+    use soos_companion_http::http::{
+        parse_request, read_body, BodyError, BodyFraming, ParsedRequest,
+    };
+    use soos_companion_http::{BODY_READ_TIMEOUT_MS, MAX_AUTH_BODY_BYTES, MAX_BODY_CHUNKS};
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::UnixStream;
@@ -851,7 +853,7 @@ mod body_framing {
 // ---------------------------------------------------------------------------------------
 
 mod alerts_contract {
-    use soos_remote::http::{encode_sse_alerts_event, encode_sse_event};
+    use soos_companion_http::http::{encode_sse_alerts_event, encode_sse_event};
 
     /// Test 41 (RMC55): `event: alerts\ndata: <json>\n\n`; the status encoding is unchanged.
     #[test]
@@ -879,7 +881,7 @@ mod alerts_contract {
 
 mod hardening_headers {
     use super::{assert_mandatory_headers, header, split_response};
-    use soos_remote::http::{
+    use soos_companion_http::http::{
         encode_camera_stream_head, encode_response, encode_response_head, encode_sse_head, Response,
     };
 

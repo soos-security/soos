@@ -85,7 +85,9 @@ mapping `session_props_from_properties` is tested with hand-built `zbus::OwnedVa
 and the socket helpers over `TempDir` (symlink, regular file and foreign-uid cases).
 
 ### Battery level doubles (ADR 2026-10-07 "Live Battery Level in `soos-remote`", GitHub #346)
-`crates/remote/tests/common/battery.rs` tests the battery level without the real `/sys`:
+`soos_power_supply::fake_sysfs` (`crates/power-supply/src/fake_sysfs.rs`, test-only feature
+`fake-sysfs` enabled only from `[dev-dependencies]`, GitHub #671; re-exported by
+`crates/remote/tests/common/battery.rs`) tests the battery level without the real `/sys`:
 - **`FakeSysfs`**: a `tempfile::TempDir` standing for `/sys/class/power_supply` (one plain
   directory per supply, one file per attribute), with helpers for FIFOs, directory and symlink
   attributes, raw-byte entry names and an unreadable root; the production `SysfsBattery::new`

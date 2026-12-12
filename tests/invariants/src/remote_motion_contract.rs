@@ -37,7 +37,8 @@ use std::path::{Path, PathBuf};
 const STYLE: &str = "crates/remote/assets/style.css";
 const APP_JS: &str = "crates/remote/assets/app.js";
 const INDEX: &str = "crates/remote/assets/index.html";
-const HTTP_RS: &str = "crates/remote/src/http.rs";
+// Moved to `soos-companion-http` by GitHub #671 PR 3 (spec rule 3: path migration only).
+const HTTP_RS: &str = "crates/companion-http/src/http.rs";
 const ASSETS_RS: &str = "crates/remote/src/assets.rs";
 const ASSETS_DIR: &str = "crates/remote/assets";
 const GUI_THEME: &str = "crates/gui/src/theme.rs";
@@ -203,7 +204,7 @@ function applyCameraFull() {
 }
 "#;
 
-/// The CSP of every response (`crates/remote/src/http.rs`), unchanged.
+/// The CSP of every response (`crates/companion-http/src/http.rs`), unchanged.
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /// The twelve embedded web assets: the eleven of the base tree plus `reveal.js`, the start-up brand

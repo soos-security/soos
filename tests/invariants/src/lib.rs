@@ -661,10 +661,16 @@ mod tests {
             "intent",
             // GitHub #671 PR 1: the web cryptography extracted from soos-remote (18 -> 19).
             "web-crypto",
-            // GitHub #682: the BLE proximity token logic (18 -> 19).
+            // GitHub #682: the BLE proximity token logic (20 -> 21).
             "proximity",
             // GitHub #707: the setup wizard engine and its soos-setup driver (18 -> 19).
             "setup-tui",
+            // GitHub #671 PR 2: the JPEG path of the live camera view (21 -> 22).
+            "preview-jpeg",
+            // GitHub #671 PR 3: the HTTP framing extracted from soos-remote (22 -> 23).
+            "companion-http",
+            // GitHub #671 PR 4: the power-supply reader extracted from soos-remote (23 -> 24).
+            "power-supply",
         ];
 
         for crate_name in business_crates {

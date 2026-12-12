@@ -88,13 +88,21 @@ pub(crate) fn rust_files(rel: &str) -> Vec<(String, String)> {
 /// crate extracted from it (GitHub #671, spec `AI/architect_spec_split_remote_daemon.md` rule 5,
 /// SPL4). Every directory-scan invariant over the companion's sources reads them through
 /// [`remote_family_rust_files`], so a module moved into an extracted crate stays covered.
-pub(crate) const REMOTE_FAMILY_SRC_DIRS: [&str; 2] = ["crates/remote/src", "crates/web-crypto/src"];
+pub(crate) const REMOTE_FAMILY_SRC_DIRS: [&str; 5] = [
+    "crates/remote/src",
+    "crates/web-crypto/src",
+    "crates/preview-jpeg/src",
+    "crates/companion-http/src",
+    "crates/power-supply/src",
+];
 
 /// Test-only modules of the family, compiled only under a test-only feature enabled from
 /// `[dev-dependencies]` tables (owner answer Q5 of GitHub #671): fixtures, never production
 /// code, so the production scans skip them (they lived in `tests/common/` before the move).
-pub(crate) const REMOTE_FAMILY_TEST_ONLY_FILES: [&str; 1] =
-    ["crates/web-crypto/src/soft_authenticator.rs"];
+pub(crate) const REMOTE_FAMILY_TEST_ONLY_FILES: [&str; 2] = [
+    "crates/web-crypto/src/soft_authenticator.rs",
+    "crates/power-supply/src/fake_sysfs.rs",
+];
 
 /// Every production `.rs` file of the `soos-remote` family under the workspace root.
 pub(crate) fn remote_family_rust_files() -> Vec<(String, String)> {
@@ -144,25 +152,25 @@ pub(crate) fn rust_files_under(root: &Path, rel: &str) -> Vec<(String, String)> 
 /// Production sources of the companion (`crates/remote/src/**`), at least the §2.2 modules.
 fn remote_sources() -> Vec<(String, String)> {
     let files = remote_family_rust_files();
-    for module in [
-        "lib.rs",
-        "main.rs",
-        "config.rs",
-        "identity.rs",
-        "http.rs",
-        "routes.rs",
-        "session.rs",
-        "logind.rs",
-        "status.rs",
-        "server.rs",
-        "socket.rs",
-        "assets.rs",
+    for path in [
+        "crates/remote/src/lib.rs",
+        "crates/remote/src/main.rs",
+        "crates/remote/src/config.rs",
+        "crates/remote/src/identity.rs",
+        // GitHub #671 PR 3 (spec rule 3: path migration only): `http.rs` moved to
+        // `soos-companion-http`, still part of the scanned family.
+        "crates/companion-http/src/http.rs",
+        "crates/remote/src/routes.rs",
+        "crates/remote/src/session.rs",
+        "crates/remote/src/logind.rs",
+        "crates/remote/src/status.rs",
+        "crates/remote/src/server.rs",
+        "crates/remote/src/socket.rs",
+        "crates/remote/src/assets.rs",
     ] {
         assert!(
-            files
-                .iter()
-                .any(|(rel, _)| rel == &format!("crates/remote/src/{module}")),
-            "crates/remote/src/{module} must exist (spec §2.2)"
+            files.iter().any(|(rel, _)| rel == path),
+            "{path} must exist (spec §2.2)"
         );
     }
     files
@@ -481,12 +489,29 @@ fn test_rmc_manifest_inherits_workspace_keys_and_test_util() {
         bins.contains(&"name = \"soos-remote\""),
         "the binary is named soos-remote: {bins:?}"
     );
+    // GitHub #671 PR 3 (Planned Contract Migration, spec rule 6): the HTTP framing moved to
+    // `crates/companion-http` with `httparse`; the companion reaches it through that crate and
+    // never declares `httparse` itself again.
     let deps = toml_table(&manifest, "dependencies");
     assert!(
-        deps.contains(&"httparse = { workspace = true }")
-            || deps.contains(&"httparse.workspace = true"),
-        "httparse comes from the workspace: {deps:?}"
+        deps.contains(&"soos-companion-http = { workspace = true }"),
+        "soos-companion-http comes from the workspace: {deps:?}"
     );
+    let http_manifest = read("crates/companion-http/Cargo.toml");
+    let http_deps = toml_table(&http_manifest, "dependencies");
+    assert!(
+        http_deps.contains(&"httparse = { workspace = true }")
+            || http_deps.contains(&"httparse.workspace = true"),
+        "httparse comes from the workspace: {http_deps:?}"
+    );
+    for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        assert!(
+            !toml_table(&manifest, table)
+                .iter()
+                .any(|l| l.starts_with("httparse ") || l.starts_with("httparse.")),
+            "crates/remote [{table}] must not regain httparse (moved to soos-companion-http)"
+        );
+    }
     let dev = toml_table(&manifest, "dev-dependencies");
     assert!(
         dev.iter().any(|l| l.starts_with("tokio = {")
@@ -728,13 +753,17 @@ fn test_rmc_s4_remote_is_a_leaf_crate() {
         if let Some(key) = line.split([' ', '.', '=']).next() {
             if key.starts_with("soos-") {
                 // GitHub #743 (ADR "Intruder Alarm"): soos-intruder joins soos-ring.
-                // GitHub #671 PR 1: soos-web-crypto, extracted from this crate.
+                // GitHub #671 PR 1: soos-web-crypto, extracted from this crate; PR 2:
+                // soos-preview-jpeg; PR 3: soos-companion-http; PR 4: soos-power-supply.
                 assert!(
                     key == "soos-protocol"
                         || key == "soos-push-protocol"
                         || key == "soos-ring"
                         || key == "soos-intruder"
-                        || key == "soos-web-crypto",
+                        || key == "soos-web-crypto"
+                        || key == "soos-preview-jpeg"
+                        || key == "soos-companion-http"
+                        || key == "soos-power-supply",
                     "crates/remote/Cargo.toml must not depend on {key} (RMC-S4)"
                 );
             }
@@ -743,7 +772,12 @@ fn test_rmc_s4_remote_is_a_leaf_crate() {
     // GitHub #671 (Planned Contract Migration, spec rule 6): the crates extracted from
     // `crates/remote` are held to the same leaf rule: none depends on the daemon, PAM,
     // camera, inference or store crates.
-    for extracted in ["crates/web-crypto/Cargo.toml"] {
+    for extracted in [
+        "crates/web-crypto/Cargo.toml",
+        "crates/preview-jpeg/Cargo.toml",
+        "crates/companion-http/Cargo.toml",
+        "crates/power-supply/Cargo.toml",
+    ] {
         let manifest = read(extracted);
         for forbidden in [
             "soos-remote",

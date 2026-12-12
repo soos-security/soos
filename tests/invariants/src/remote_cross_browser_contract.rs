@@ -40,7 +40,8 @@ const STYLE: &str = "crates/remote/assets/style.css";
 const INDEX: &str = "crates/remote/assets/index.html";
 const MANIFEST: &str = "crates/remote/assets/manifest.webmanifest";
 const ASSETS_DIR: &str = "crates/remote/assets";
-const HTTP_RS: &str = "crates/remote/src/http.rs";
+// Moved to `soos-companion-http` by GitHub #671 PR 3 (spec rule 3: path migration only).
+const HTTP_RS: &str = "crates/companion-http/src/http.rs";
 const REMOTE_DOC: &str = "Docs/REMOTE_COMPANION.md";
 const DECISIONS: &str = "AI/DECISIONS.md";
 const MATRIX: &str = "AI/VERIFICATION_MATRIX.md";

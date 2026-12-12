@@ -122,15 +122,8 @@ pub struct OfflineConfig {
     pub enabled: bool,
 }
 
-/// Output width of the live view.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum CameraWidth {
-    /// Source size (at most 640x480).
-    #[default]
-    Full,
-    /// 2x2 box downscale when the source is wider than `CAMERA_HALF_WIDTH`.
-    Half,
-}
+/// Output width of the live view (defined in `soos-preview-jpeg`, GitHub #671 PR 2).
+pub use soos_preview_jpeg::CameraWidth;
 
 /// Find-my-PC ring settings; `Default` = off (GitHub #678).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

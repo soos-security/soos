@@ -36,7 +36,8 @@ const SENDER_UNIT: &str = "packaging/soos-push-sender@.service";
 const REMOTE_DOC: &str = "Docs/REMOTE_COMPANION.md";
 const INSTALLER: &str = "scripts/install_remote.sh";
 const REMOTE_LIB: &str = "crates/remote/src/lib.rs";
-const REMOTE_HTTP: &str = "crates/remote/src/http.rs";
+// Moved to `soos-companion-http` by GitHub #671 PR 3 (spec rule 3: path migration only).
+const REMOTE_HTTP: &str = "crates/companion-http/src/http.rs";
 const REMOTE_SERVER: &str = "crates/remote/src/server.rs";
 const REMOTE_CAMERA_IPC: &str = "crates/remote/src/camera_ipc.rs";
 const REMOTE_SW: &str = "crates/remote/assets/sw.js";
@@ -54,7 +55,7 @@ const TAILSCALE_MIN: &str = "1.102.4";
 const ADR_TITLE: &str = "[2026-10-12] soos-remote Security Hardening";
 const WALKTHROUGH: &str = "AI/walkthroughs/194_remote_security_hardening.md";
 
-/// `MANDATORY_HEADERS` of `crates/remote/src/http.rs`, byte for byte (RLC-S6, unchanged).
+/// `MANDATORY_HEADERS` of `crates/companion-http/src/http.rs`, byte for byte (RLC-S6, unchanged).
 const PINNED_MANDATORY_HEADERS: &str =
     "const MANDATORY_HEADERS: &str = \"Cache-Control: no-store\\r\\n\\
     Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; \\
