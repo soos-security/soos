@@ -36,10 +36,15 @@ use soos_evidence_store::{
 };
 
 use crate::args::{
-    resolve_target_uid, validate_camera_device_path, validate_fhs_path, Cli, DebugVisionArgs,
-    DeleteArgs, EnrollArgs, ImportArgs, ListArgs, MigrateArgs, PresenceTargetArgs, VerifyArgs,
+    resolve_target_uid, validate_camera_device_path, validate_fhs_path, CalibrateDistanceArgs, Cli,
+    DebugVisionArgs, DeleteArgs, EnrollArgs, ImportArgs, ListArgs, MigrateArgs, PresenceTargetArgs,
+    VerifyArgs,
 };
 use crate::audit::{emit, invoker_uid, AuditSink, TemplateAuditOp, TemplateAuditRecord};
+use crate::distance_calibration::{
+    frame_face_ratio, suggest_min_face_ratio, DistanceCalibration, MAX_CALIBRATION_FRAMES,
+    MIN_CALIBRATION_FRAMES,
+};
 use crate::error::EnrollmentCliError;
 use crate::html_report::{base64_encode, generate_html_report};
 use crate::quality::{select_best_frame, CandidateEvaluation};
@@ -1777,6 +1782,61 @@ impl EnrollmentService {
         write_debug_report(&out_path, &html)?;
 
         Ok(out_path)
+    }
+
+    /// Measures the owner's face ratio over `args.frames` distinct camera frames and suggests
+    /// a `[presence] min_face_ratio` (GitHub #766, [`crate::distance_calibration`]).
+    ///
+    /// Each frame is converted, run through the loaded face detector only (no PAD, no
+    /// embedding) and reduced to one ratio or nothing; the RGB copy is zeroized on drop and
+    /// no ratio leaves this function except through the rounded-down suggestion. Nothing is
+    /// written to disk.
+    ///
+    /// # Errors
+    ///
+    /// [`EnrollmentCliError::RootRequired`], [`EnrollmentCliError::InvalidCalibrationFrames`]
+    /// (outside `MIN_CALIBRATION_FRAMES..=MAX_CALIBRATION_FRAMES`),
+    /// [`EnrollmentCliError::PipelineNotInitialized`], any camera, conversion or detector
+    /// error (a broken detector is never read as "no face"), and the errors of
+    /// [`crate::distance_calibration::suggest_min_face_ratio`].
+    pub fn calibrate_distance(
+        &self,
+        args: &CalibrateDistanceArgs,
+    ) -> Result<DistanceCalibration, EnrollmentCliError> {
+        check_privileges(self.require_root)?;
+        if !(MIN_CALIBRATION_FRAMES..=MAX_CALIBRATION_FRAMES).contains(&args.frames) {
+            return Err(EnrollmentCliError::InvalidCalibrationFrames);
+        }
+        let pipeline = self
+            .pipeline
+            .as_ref()
+            .ok_or(EnrollmentCliError::PipelineNotInitialized)?;
+        let min_confidence = pipeline.config().min_face_confidence;
+
+        let frames = usize::try_from(args.frames)
+            .map_err(|_| EnrollmentCliError::InvalidCalibrationFrames)?;
+        let mut ratios: Vec<f32> = Vec::with_capacity(frames);
+        let mut previous_sequence: Option<u64> = None;
+        for _ in 0..frames {
+            let frame = self.acquire_frame_after(previous_sequence)?;
+            previous_sequence = Some(frame.sequence);
+            let rgb = Zeroizing::new(
+                soos_vision::color::convert_to_rgb(
+                    &frame.data,
+                    frame.width,
+                    frame.height,
+                    frame.format,
+                )
+                .map_err(|e| EnrollmentCliError::Internal(e.to_string()))?,
+            );
+            let detections = pipeline
+                .detector()
+                .detect(&rgb, frame.width, frame.height)?;
+            if let Some(ratio) = frame_face_ratio(&detections, frame.width, min_confidence) {
+                ratios.push(ratio);
+            }
+        }
+        suggest_min_face_ratio(&ratios, frames)
     }
 }
 
