@@ -626,15 +626,18 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # Job 9: Fedora and Arch deployment paths (GitHub #274, review ONB-10b).
-  # Fedora: release build, RPM built with rpmbuild and installed with rpm -i,
+  # Fedora: RPM built with rpmbuild (the only release build) and rpm -i,
   # authselect custom/soos activation with pam_faillock preserved, enrollment
   # through soos-enroll --mock, facial auth, password fallback and rollback
   # (tests/distro/fedora_rhel_test.sh). Arch: package built by build_arch.sh and
   # installed with pacman -U, system-auth / screen-locker stacks, enrollment and
   # pacman rollback (tests/distro/arch_linux_test.sh). Both then run the RPM or
-  # Arch branch of tests/docker/test_packages.sh in the same image and target
-  # volume. Full release builds per image, so push to main and manual dispatch
-  # only; not part of CI Success because it is skipped on pull requests.
+  # Arch branch of tests/docker/test_packages.sh with --skip-build in the same
+  # image and target volume: it reuses the RPM (fedora) or target/release (arch)
+  # the previous step built, so Fedora compiles once, in rpmbuild's %build (ADR
+  # "Fedora Package Built Once in CI", GitHub #789). Full release build per
+  # image, so push to main and manual dispatch only; not part of CI Success
+  # because it is skipped on pull requests.
   # ---------------------------------------------------------------------------
   distro-deploy:
     name: "Package deployment (${{ matrix.distro }}, Docker)"
@@ -664,7 +667,7 @@ jobs:
             -v "${GITHUB_WORKSPACE}:/workspace" \
             -v "soos-distro-target-${DISTRO}":/workspace/target \
             "soos-distro-val-${DISTRO}" \
-            bash /workspace/tests/docker/test_packages.sh
+            bash /workspace/tests/docker/test_packages.sh --skip-build
 
   # ---------------------------------------------------------------------------
   # Job 10: Portable crates on macOS (GitHub #367, ADR 2026-10-13 "macOS Port in
