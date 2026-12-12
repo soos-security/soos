@@ -10,6 +10,8 @@
 //! - Model-aware face embedding extraction with L2-normalized embeddings (`embedding`): the
 //!   shipped model is OpenCV Zoo SFace 2021dec (`sface_2021dec`, NCHW RGB raw input, 128-D)
 //! - MiniFASNetV2 presentation attack detection (`pad`)
+//! - Eye-state backend seam of the presence intent gesture, GitHub #680 (`eye_state`; the model
+//!   is pending, only the mock implements it)
 //! - Owner and mode check of the deployed model store for root processes (`store_owner`)
 //! - Hardware-free deterministic simulation mocks (`mock`)
 //! - In-place wiping of ORT-owned output tensors (`outputs`)
@@ -20,6 +22,7 @@
 pub mod detector;
 pub mod embedding;
 pub mod error;
+pub mod eye_state;
 pub mod landmarks;
 pub mod letterbox;
 pub mod manifest;
@@ -40,10 +43,11 @@ pub use embedding::{
     OrtEmbeddingExtractor, EMBEDDING_DIMENSION, SFACE_2021DEC, SHIPPED_EMBEDDING_MODEL,
 };
 pub use error::InferenceError;
+pub use eye_state::{check_eye_state_input, EyeOpenness, EyeStateEstimator, EYE_STATE_INPUT_EDGE};
 pub use landmarks::{FaceLandmarks, Point2f};
 pub use letterbox::{letterbox_bilinear, letterbox_geometry, LetterboxGeometry};
 pub use manifest::{ManifestHeader, ModelManifest, ModelMetadata, TensorLayout};
-pub use mock::{MockEmbeddingExtractor, MockFaceDetector, MockPadDetector};
+pub use mock::{MockEmbeddingExtractor, MockEyeStateEstimator, MockFaceDetector, MockPadDetector};
 pub use outputs::ZeroizingOutputs;
 pub use pad::{AttackType, OrtPadDetector, PadDetector, PadResult, PadSelfTestReport};
 pub use registry::{
