@@ -2147,3 +2147,21 @@ The IR path only had a loose exposure/contrast/texture gate on one frame and an 
 - [ ] **#735.2 (PR 2)** — TWA shell and heartbeat app, server assetlinks and origin changes, `app.js` pairing links, invariant and test migration (ATW2–ATW5)
 - [ ] **#735.3 (PR 3)** — `soos-remote phone` one-QR pairing (ATW6)
 - [ ] **#735.4 (PR 4)** — reproducible release APK, owner signing, built-in fingerprint, setup cleanup, three-step install guide (ATW7–ATW8)
+
+## One-Command Setup Wizard (GitHub #707)
+
+### GitHub #707 — feat: rework the CLI setup into one interactive TUI wizard that installs, configures and enrolls end to end (epic)
+
+> **Branch**: `feat/setup-tui-wizard-slice` (slice 1)
+> **Spec**: `AI/architect_spec_setup_wizard.md`; record `Docs/SETUP_TUI_CRATE.md`
+> **ADR**: 2026-12-12 "Setup Wizard Crate Drives `scripts/setup.sh` (First Slice)"
+> **VERIFICATION_MATRIX**: STW1–STW12
+> **Status**: slice 1 (engine and non-interactive mode, walkthrough 361) delivered on its branch (`Refs #707`, the issue stays open).
+
+- [x] **#707.1** — crate `soos-setup-tui` and binary `soos-setup`: strict answers file, decision and step catalogues, retry/skip/abort flow, non-interactive driver of `scripts/setup.sh` (never root, no shell), NixOS detection (STW1–STW12)
+- [ ] **#707.2** — full-screen `ratatui` front end on the `Flow` (step list, progress, questions with recommended defaults, Normal/Advanced)
+- [ ] **#707.3** — per-step execution of the `setup.sh` phases, enrollment retried inside its step
+- [ ] **#707.4** — PAM service selection with a rollback (non-critical test service first)
+- [ ] **#707.5** — companion inside the loop: passkey enrollment code wait, Tailscale Funnel version gate (>= 1.102.4), `tailscale funnel status`
+- [ ] **#707.6** — final live verification and the "how to turn it off" summary
+- [ ] **#707.7** — NixOS user-level steps, packaging of `soos-setup`, one-line README install

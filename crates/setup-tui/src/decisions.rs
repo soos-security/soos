@@ -1,0 +1,225 @@
+//! Decisions of the wizard: the questions with a security weight, their recommended default and
+//! explanation, the Normal/Advanced question sets (owner decision of 2026-12-02) and the
+//! consistency of explicit answers.
+
+use crate::answers::{Answers, Mode};
+use crate::WizardError;
+
+/// Recommended answer shown as the default of a question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recommended {
+    /// Recommended on.
+    On,
+    /// Recommended off.
+    Off,
+    /// A text the user has to give (no default).
+    Ask,
+}
+
+/// One question of the wizard, in catalogue order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    /// Phone companion on or off.
+    Companion,
+    /// Tailscale login of the owner.
+    TailscaleLogin,
+    /// Tailscale node name of this PC.
+    RpId,
+    /// Internet access through Tailscale Funnel.
+    Funnel,
+    /// Unlock from the phone with a passkey.
+    RemoteUnlock,
+    /// Face enrollment.
+    Enroll,
+    /// Presence auto-unlock.
+    Presence,
+    /// Lock-screen face-scan widget.
+    LockWidget,
+    /// Failed-password alerts.
+    PasswordAlerts,
+    /// Push notifications.
+    Push,
+    /// Back-online notification.
+    OfflineAlerts,
+    /// Live camera view.
+    CameraView,
+    /// Camera view over Funnel.
+    CameraViewFunnel,
+    /// Ring this PC from the phone.
+    Ring,
+}
+
+impl Decision {
+    /// Every decision, in catalogue (and Advanced question) order.
+    pub const ALL: [Decision; 14] = [
+        Decision::Companion,
+        Decision::TailscaleLogin,
+        Decision::RpId,
+        Decision::Funnel,
+        Decision::RemoteUnlock,
+        Decision::Enroll,
+        Decision::Presence,
+        Decision::LockWidget,
+        Decision::PasswordAlerts,
+        Decision::Push,
+        Decision::OfflineAlerts,
+        Decision::CameraView,
+        Decision::CameraViewFunnel,
+        Decision::Ring,
+    ];
+
+    /// The answers-file key of the decision.
+    pub fn key(self) -> &'static str {
+        match self {
+            Decision::Companion => "companion",
+            Decision::TailscaleLogin => "tailscale_login",
+            Decision::RpId => "rp_id",
+            Decision::Funnel => "funnel",
+            Decision::RemoteUnlock => "remote_unlock",
+            Decision::Enroll => "enroll",
+            Decision::Presence => "presence",
+            Decision::LockWidget => "lock_widget",
+            Decision::PasswordAlerts => "password_alerts",
+            Decision::Push => "push",
+            Decision::OfflineAlerts => "offline_alerts",
+            Decision::CameraView => "camera_view",
+            Decision::CameraViewFunnel => "camera_view_funnel",
+            Decision::Ring => "ring",
+        }
+    }
+
+    /// The recommended default: the default of `scripts/setup.sh` (owner decision: every
+    /// companion feature on, except remote unlock and the camera view over Funnel).
+    pub fn recommended(self) -> Recommended {
+        match self {
+            Decision::TailscaleLogin | Decision::RpId => Recommended::Ask,
+            Decision::RemoteUnlock | Decision::CameraViewFunnel => Recommended::Off,
+            Decision::Companion
+            | Decision::Funnel
+            | Decision::Enroll
+            | Decision::Presence
+            | Decision::LockWidget
+            | Decision::PasswordAlerts
+            | Decision::Push
+            | Decision::OfflineAlerts
+            | Decision::CameraView
+            | Decision::Ring => Recommended::On,
+        }
+    }
+
+    /// One English sentence shown under the question.
+    pub fn explanation(self) -> &'static str {
+        match self {
+            Decision::Companion => {
+                "The phone companion shows the lock state, locks this PC remotely and sends alerts."
+            }
+            Decision::TailscaleLogin => {
+                "Your Tailscale login; only this account may reach the companion."
+            }
+            Decision::RpId => {
+                "This PC's Tailscale node name <pc>.<tailnet>.ts.net, the domain of your passkey."
+            }
+            Decision::Funnel => {
+                "Tailscale Funnel makes the companion reachable from the Internet, not only from your tailnet."
+            }
+            Decision::RemoteUnlock => {
+                "Remote unlock lets your phone unlock this PC after a passkey check; it is off unless you turn it on."
+            }
+            Decision::Enroll => {
+                "Face enrollment records your face template so face login can recognise you."
+            }
+            Decision::Presence => {
+                "Presence auto-unlock unlocks the screen when the camera recognises you in front of it."
+            }
+            Decision::LockWidget => {
+                "The lock-screen widget shows the face scan state on the lock screen."
+            }
+            Decision::PasswordAlerts => {
+                "Failed-password alerts tell your phone when someone types a wrong password on this PC."
+            }
+            Decision::Push => {
+                "Push notifications deliver the alerts to your phone even when the companion page is closed."
+            }
+            Decision::OfflineAlerts => {
+                "The back-online notification tells your phone when this PC comes back online."
+            }
+            Decision::CameraView => {
+                "The camera view lets your phone see a live image from this PC's camera, with an audit line."
+            }
+            Decision::CameraViewFunnel => {
+                "The camera view over Funnel allows that view from the Internet; it is off unless you turn it on."
+            }
+            Decision::Ring => {
+                "Ring lets your phone make this PC play a loud sound, after a passkey check."
+            }
+        }
+    }
+
+    /// True when only the Advanced mode asks the question (Normal keeps the recommended
+    /// default, that is the current state kept by `setup.sh`).
+    pub fn advanced_only(self) -> bool {
+        !matches!(
+            self,
+            Decision::Companion
+                | Decision::TailscaleLogin
+                | Decision::RpId
+                | Decision::Funnel
+                | Decision::RemoteUnlock
+                | Decision::Enroll
+        )
+    }
+}
+
+/// The questions the interactive front end asks in `mode`, in catalogue order.
+pub fn questions(mode: Mode) -> Vec<Decision> {
+    Decision::ALL
+        .into_iter()
+        .filter(|d| mode == Mode::Advanced || !d.advanced_only())
+        .collect()
+}
+
+/// Refuses explicit contradictions only; an absent key never conflicts.
+pub fn check_consistency(a: &Answers) -> Result<(), WizardError> {
+    if a.companion == Some(false) {
+        let companion_keys = [
+            a.tailscale_login.is_some(),
+            a.rp_id.is_some(),
+            a.funnel.is_some(),
+            a.remote_unlock.is_some(),
+            a.password_alerts.is_some(),
+            a.push.is_some(),
+            a.offline_alerts.is_some(),
+            a.camera_view.is_some(),
+            a.camera_view_funnel.is_some(),
+            a.ring.is_some(),
+        ];
+        if companion_keys.into_iter().any(|set| set) {
+            return Err(WizardError::CompanionOff);
+        }
+    }
+    let rules: [(Option<bool>, Option<bool>, &'static str, &'static str); 4] = [
+        (a.push, a.password_alerts, "push", "password_alerts"),
+        (a.offline_alerts, a.push, "offline_alerts", "push"),
+        (
+            a.camera_view_funnel,
+            a.camera_view,
+            "camera_view_funnel",
+            "camera_view",
+        ),
+        (
+            a.camera_view_funnel,
+            a.funnel,
+            "camera_view_funnel",
+            "funnel",
+        ),
+    ];
+    for (dependent, requirement, dependent_key, requirement_key) in rules {
+        if dependent == Some(true) && requirement == Some(false) {
+            return Err(WizardError::Conflict {
+                dependent: dependent_key,
+                requirement: requirement_key,
+            });
+        }
+    }
+    Ok(())
+}

@@ -3913,6 +3913,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "soos-setup-tui"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "tempfile",
+ "thiserror 2.0.20",
+ "toml",
+]
+
+[[package]]
 name = "soos-test-fixtures"
 version = "0.1.0"
 dependencies = [

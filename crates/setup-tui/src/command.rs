@@ -1,0 +1,202 @@
+//! Maps the answers to the exact `scripts/setup.sh` options and its exit codes to fixed
+//! summaries. Only answered keys emit an option: `setup.sh` keeps its own rule for the rest.
+
+use crate::answers::Answers;
+use crate::decisions::check_consistency;
+use crate::WizardError;
+
+/// Longest account name (`MAX_USER_LEN` of `setup.sh`).
+pub const MAX_USER_LEN: usize = 32;
+/// Longest Tailscale login (`MAX_LOGIN_LEN` of `setup.sh`).
+pub const MAX_LOGIN_LEN: usize = 254;
+/// Longest node name (`MAX_HOST_LEN` of `setup.sh`).
+pub const MAX_HOST_LEN: usize = 253;
+
+/// A local account name: `^[a-z_][a-z0-9_-]*[$]?$`, 1 to 32 characters, not `root`.
+pub fn valid_user_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > MAX_USER_LEN || name == "root" {
+        return false;
+    }
+    let body = name.strip_suffix('$').unwrap_or(name);
+    let mut chars = body.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_lowercase() || first == '_')
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+/// A Tailscale login: `^[A-Za-z0-9._%+@-]+$`, 1 to 254 characters, never a leading `-`.
+pub fn valid_tailscale_login(login: &str) -> bool {
+    !login.is_empty()
+        && login.len() <= MAX_LOGIN_LEN
+        && !login.starts_with('-')
+        && login
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '@' | '-'))
+}
+
+fn valid_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// The full node name `<pc>.<tailnet>.ts.net`: lowercase, at most 253 characters, at least two
+/// labels before `.ts.net`, each `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`.
+pub fn valid_rp_id(host: &str) -> bool {
+    if host.len() > MAX_HOST_LEN {
+        return false;
+    }
+    let Some(prefix) = host.strip_suffix(".ts.net") else {
+        return false;
+    };
+    let labels: Vec<&str> = prefix.split('.').collect();
+    labels.len() >= 2 && labels.into_iter().all(valid_label)
+}
+
+fn switch(value: bool) -> String {
+    if value { "on" } else { "off" }.to_string()
+}
+
+fn push_switch(args: &mut Vec<String>, option: &str, value: Option<bool>) {
+    if let Some(v) = value {
+        args.push(option.to_string());
+        args.push(switch(v));
+    }
+}
+
+/// The `scripts/setup.sh` arguments of a non-interactive run: always `--yes` first, then one
+/// option per answered key in a fixed order. Inconsistent answers or an invalid value yield no
+/// command at all.
+pub fn setup_args(a: &Answers) -> Result<Vec<String>, WizardError> {
+    check_consistency(a)?;
+    let mut args = vec!["--yes".to_string()];
+    if let Some(user) = &a.user {
+        if !valid_user_name(user) {
+            return Err(WizardError::InvalidValue { field: "user" });
+        }
+        args.push("--user".to_string());
+        args.push(user.clone());
+    }
+    if a.enroll == Some(false) {
+        args.push("--no-enroll".to_string());
+    }
+    push_switch(&mut args, "--presence", a.presence);
+    push_switch(&mut args, "--lock-widget", a.lock_widget);
+    if a.companion == Some(false) {
+        args.push("--no-remote".to_string());
+        return Ok(args);
+    }
+    if let Some(login) = &a.tailscale_login {
+        if !valid_tailscale_login(login) {
+            return Err(WizardError::InvalidValue {
+                field: "tailscale_login",
+            });
+        }
+        args.push("--tailscale-login".to_string());
+        args.push(login.clone());
+    }
+    if let Some(host) = &a.rp_id {
+        if !valid_rp_id(host) {
+            return Err(WizardError::InvalidValue { field: "rp_id" });
+        }
+        args.push("--rp-id".to_string());
+        args.push(host.clone());
+    }
+    push_switch(&mut args, "--funnel", a.funnel);
+    push_switch(&mut args, "--remote-unlock", a.remote_unlock);
+    push_switch(&mut args, "--password-alerts", a.password_alerts);
+    push_switch(&mut args, "--push", a.push);
+    push_switch(&mut args, "--offline-alerts", a.offline_alerts);
+    push_switch(&mut args, "--camera-view", a.camera_view);
+    push_switch(&mut args, "--camera-view-funnel", a.camera_view_funnel);
+    push_switch(&mut args, "--ring", a.ring);
+    Ok(args)
+}
+
+/// Result of one `scripts/setup.sh` run, from its documented exit codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupOutcome {
+    /// 0: every phase done, already done or skipped.
+    Done,
+    /// 1: runtime failure, setup's own changes of this run rolled back.
+    Failed,
+    /// 2: usage or preflight error, nothing changed.
+    UsageError,
+    /// 3: installed, enrollment failed.
+    EnrollmentFailed,
+    /// 4: system phase refused before any system change.
+    SystemPhaseRefused,
+    /// 5: installed, companion setup failed and rolled back.
+    CompanionFailed,
+    /// 40: build failed, nothing installed.
+    BuildFailed,
+    /// 70: installed, daemon not ready.
+    DaemonNotReady,
+    /// 129, 130, 131, 143 or a signal: interrupted, changes of this run rolled back.
+    Interrupted,
+    /// Any other code.
+    Unknown,
+}
+
+impl SetupOutcome {
+    /// Maps an exit code (`None` = killed by a signal).
+    pub fn from_exit(code: Option<i32>) -> Self {
+        match code {
+            Some(0) => SetupOutcome::Done,
+            Some(1) => SetupOutcome::Failed,
+            Some(2) => SetupOutcome::UsageError,
+            Some(3) => SetupOutcome::EnrollmentFailed,
+            Some(4) => SetupOutcome::SystemPhaseRefused,
+            Some(5) => SetupOutcome::CompanionFailed,
+            Some(40) => SetupOutcome::BuildFailed,
+            Some(70) => SetupOutcome::DaemonNotReady,
+            Some(129 | 130 | 131 | 143) | None => SetupOutcome::Interrupted,
+            Some(_) => SetupOutcome::Unknown,
+        }
+    }
+
+    /// True when running the wizard again can finish the setup.
+    pub fn retry_makes_sense(self) -> bool {
+        matches!(
+            self,
+            SetupOutcome::Failed
+                | SetupOutcome::EnrollmentFailed
+                | SetupOutcome::CompanionFailed
+                | SetupOutcome::BuildFailed
+                | SetupOutcome::DaemonNotReady
+                | SetupOutcome::Interrupted
+        )
+    }
+
+    /// Fixed English summary printed after the run.
+    pub fn summary(self) -> &'static str {
+        match self {
+            SetupOutcome::Done => "Setup finished: every step is done, already done or skipped.",
+            SetupOutcome::Failed => {
+                "Setup failed: its changes of this run were rolled back; password login is unchanged."
+            }
+            SetupOutcome::UsageError => "Setup refused the options or the host; nothing was changed.",
+            SetupOutcome::EnrollmentFailed => {
+                "soos is installed, but face enrollment failed; run the wizard again to retry it."
+            }
+            SetupOutcome::SystemPhaseRefused => {
+                "The system phase was refused before any system change."
+            }
+            SetupOutcome::CompanionFailed => {
+                "soos is installed, but the phone companion setup failed and was rolled back."
+            }
+            SetupOutcome::BuildFailed => "The build failed; nothing was installed.",
+            SetupOutcome::DaemonNotReady => "soos is installed, but the daemon is not ready yet.",
+            SetupOutcome::Interrupted => {
+                "Setup was interrupted: its changes of this run were rolled back."
+            }
+            SetupOutcome::Unknown => "Setup ended with an undocumented exit code.",
+        }
+    }
+}

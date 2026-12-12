@@ -119,6 +119,7 @@ soos/
 │   ├── push-sender/        # soos-push-sender sandboxed outbound Web Push system service (DynamicUser, per-user socket)
 │   ├── lockstatus/         # soos-lockstatus user-level lock-screen scan-state bridge (hyprlock, --watch)
 │   ├── lock-widget/        # soos-lock-widget swaylock-plugin layer-shell scan widget
+│   ├── setup-tui/          # soos-setup-tui setup wizard engine and the soos-setup driver of scripts/setup.sh (GitHub #707)
 │   └── macos-*/            # macOS-only crates, cfg(target_os = "macos") (none yet; ADR 2026-12-01)
 ├── models/                 # manifest.toml + SHA-256 checksums
 ├── tests/
