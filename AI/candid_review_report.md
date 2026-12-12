@@ -1,120 +1,98 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `fix/daemon-tracing-capture-flake`
-- **Base (merge-base)**: `8059c564`
-- **Reviewed-Diff-Fingerprint**: `83b134a5f8c384d71fa9c9b92d057025ad65cc1163d18e117917877019cc3645`
-- **Audited Files**:
-  - `AI/walkthroughs/385_daemon_tracing_capture_flake.md`
-  - `Docs/DAEMON.md`
-  - `crates/daemon/tests/common/mod.rs`
-  - `crates/daemon/tests/it/graceful_shutdown_tests.rs`
-  - `crates/daemon/tests/it/log_flood_tests.rs`
-  - `crates/daemon/tests/it/log_throttle_tests.rs`
-  - `crates/daemon/tests/it/preview_remote_view_tests.rs`
-  - `crates/daemon/tests/it/root_invoker_cap_tests.rs`
+- **Target Branch**: `chore/ci-wall-time`
+- **Base (merge-base)**: `585a0430`
+- **Reviewed-Diff-Fingerprint**: `3caa8d7c8a805bbc7ffc91a32fb5646bd11f00b17aa77a5855510bdfe40b3437`
+- **Audited Files**: `.github/workflows/ci.yml`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/architect_spec_ci_wall_time.md`, `AI/walkthroughs/386_ci_wall_time_system_onnxruntime_off_prs.md`,
+  `Docs/CI_CD_AND_SECURITY.md`, `Docs/RELEASING.md`, `tests/invariants/src/ci_wall_time_contract.rs`,
+  `tests/invariants/src/lib.rs`, `tests/invariants/src/system_onnxruntime_contract.rs`
 
 ## 1. Executive Summary
 
-Test-setup-only change. `common::scoped_subscriber` installs, once per process, a global
-`InterestedSink` (interest `sometimes` for every callsite, `enabled` = false, records nothing),
-then sets the caller's scoped subscriber and rebuilds the callsite interest cache. The shared
-`common::capture_logs` and the five direct `tracing::subscriber::set_default` calls of the
-consolidated `crates/daemon/tests/it` binary now go through it. No production code, no
-assertion, no dependency changed.
+This is a re-review after fixup `7aec894e`. The previous review (fingerprint `50fc3095…`) approved
+the change with three MINOR findings and one SUGGESTION. This review covers the delta in full and
+re-checks the rest of the diff against it.
 
-The root cause was verified against the vendored `tracing-core` 0.1.36 (`src/callsite.rs`):
-when at most one dispatcher is registered, `Dispatchers::register_dispatch` sets
-`has_just_one = true`, and a later first-time callsite registration on another thread uses
-`Rebuilder::JustOne`, which asks only that thread's `get_default` (here `NoSubscriber`), so the
-callsite is cached `Interest::never` and no rebuild follows until the next `Dispatch::new`. A
-concurrent capture then misses the event. With the sink installed via `set_global_default`, its
-registrar is a leaked `Arc` that always upgrades: every later scoped dispatch makes the list
-length at least 2 (`has_just_one = false`), every rebuild iterates the sink, and
-`Interest::and` with the sink's `sometimes` can never yield `never`. The sink's missing
-`max_level_hint` also pins `LevelFilter::current()` to `TRACE`, removing the parallel
-max-level race. Installing the sink itself runs a full `Write` rebuild, which clears any
-`never` cached before the first helper call. The fix is correct.
+The core change is unchanged. The `system-onnxruntime` job (and the release dry run it carries)
+runs on push to `main` and on `workflow_dispatch` only. `CI Success` never depended on it.
+`ci-success-main` (`if: always() && (push || workflow_dispatch)`, `needs: [ci-success,
+system-onnxruntime]`, fails on any result other than `success`) runs on the same events as the
+job, so `main` stays gated and no required check disappears.
 
-## 2. Test Changes (mechanical listing from step 3)
+All four earlier findings are fixed, and none of the fixes introduces a new problem.
 
-- Test files touched: `crates/daemon/tests/common/mod.rs` and five `crates/daemon/tests/it/*`
-  suites. Each `it/*` hunk is a one-line replacement of
-  `tracing::subscriber::set_default(subscriber)` by `crate::common::scoped_subscriber(subscriber)`
-  (setup only). `common/mod.rs` changes `capture_logs` the same way and adds the helper and sink.
-- Removed or changed `assert`/`#[test]`/`#[tokio::test]`/`proptest!`/`#[should_panic]` lines: **none**.
-- New `#[ignore]`, `#[cfg(any())]`, `should_panic`, tolerance or epsilon: **none**.
-- Inline `mod tests` changes: **none**.
+## 2. Test Changes
 
-No contract migration is needed: assertions are byte-identical.
+- Test files touched: `tests/invariants/src/ci_wall_time_contract.rs` (new; the fixup tightens
+  it further), `tests/invariants/src/lib.rs` (module registration), and
+  `tests/invariants/src/system_onnxruntime_contract.rs`.
+- Removed or changed checks:
+  - SORT-S5's text check for `"if: github.event_name != 'schedule'"` is replaced by the exact
+    push/dispatch condition, plus a new check that the job never mentions `pull_request`. This is
+    the Planned Contract Migration recorded in the ADR "CI Wall Time" item 1 (GitHub #789). It is
+    stricter than before, and every other SORT-S5 check is byte-identical.
+  - Inside the new module, the fixup replaces the CIW-S1 save-step guard, which was a plain
+    `contains`, with `is_main_only_condition`. The new guard is strictly narrower.
+- New escape hatches (`#[ignore]`, `should_panic`, tolerance): none. Inline `mod tests` changes:
+  none.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Scenario: callsite first hit on a thread with no capture while exactly one scoped capture
-  is registered (the `JustOne` path). After the fix, the sink plus the capture make the list
-  length >= 2, so the `Read` rebuilder iterates both: `sometimes`. PASS.
-- Scenario: callsite cached `never` before the first `scoped_subscriber` call (e.g. while only
-  `sd_notify_stamp_tests`' `with_default` was alive). Registering the sink performs a `Write`
-  rebuild of every registered callsite, and the helper rebuilds again: stale `never` cleared.
-  PASS.
-- Scenario: a global subscriber already set (daemon `logging::init_logging` uses `try_init`).
-  No test in `tests/it` calls `init_logging` (only a source-text check in
-  `daemon_review_minor_tests.rs`), and `try_init` returns `Err` rather than panicking anyway;
-  the helper ignores its own `set_global_default` error. PASS.
-- Scenario: the sink alters what a capture records. Events use `get_default`, which prefers the
-  thread-local scoped dispatcher, so the sink only sees threads without a capture and drops
-  everything (`enabled` false, so no span is created on it either). With `sometimes` instead of
-  `always`/`never`, the capture's own `enabled` decides: the fmt subscribers' `LevelFilter` and
-  `EventRecorder::enabled` (always `true`) produce the same accepted set as their
-  `register_callsite` did. Captures record exactly what they did before. PASS.
-- `Arc<EventRecorder>` meets the helper's `Subscriber + Send + Sync + 'static` bound, the same
-  bound as `set_default`. PASS.
-- Remaining direct scoped installs in the `it` binary: `grep` finds no `set_default` outside
-  the helper. `it/sd_notify_stamp_tests.rs:126` still calls `tracing::subscriber::with_default`
-  directly (see MINOR 1). Its two callsites are local to `render()` and first registered on the
-  thread that owns the capture, so they are cached `always`/`sometimes`, never `never`; once
-  any helper call has run, the sink protects it too. Not a correctness defect.
+- **Earlier finding 1 (`Docs/RELEASING.md`)**: fixed. The page now says push to `main` and manual
+  dispatch only (GitHub #789), required on `main`, and gives the `gh workflow run ci.yml --ref
+  <branch>` command. CIW1 now requires those three phrases and refuses "advisory on pull
+  requests", both on one line and split across two. → PASS
+- **Earlier finding 2 (header note)**: fixed. The note now sits after item 10, so the numbered
+  job list is contiguous again. → PASS
+- **Earlier finding 3 (CIW-S1 guard)**: fixed. The `if:` value, with any `${{ }}` stripped, must
+  contain no `||` and no `always()`, and one of its `&&` terms must equal the main guard exactly.
+  The new self-test rejects the widening forms (`always() || …`, `… || pull_request`), negation,
+  a near-miss ref (`main-old`), a guardless condition, and a guard that appears in a `run:` line.
+  The full CIW-S1 scan still passes on today's workflows, with the floor of at least 5 writers
+  intact. Rejecting `always() && guard` and parenthesised terms makes the check stricter, never
+  looser. → PASS
+- **Earlier finding 4 (long banner line)**: fixed. The `ci-success-main` banner is rewrapped, and
+  the change is comment-only. → PASS
+- **Gate scripts**: unchanged. The job name is still in `ADVISORY_CHECKS`, so a skipped or absent
+  check never blocks `pr_checks_gate.sh` or `pr_loop.sh`. → PASS
 
 ### PAM Concurrency & Deadlines
-- No change under `crates/pam` or any production crate. N/A, PASS.
+No PAM or runtime code is touched. → N/A, PASS
 
 ### Panic Safety & Fail-Closed
-- Test code only. No new `unwrap`/`expect`; `set_global_default` error ignored by design.
-  No path to `Allow`/`PAM_SUCCESS` touched. PASS.
+There is no production code. The aggregates still fail closed. → PASS
 
 ### Test Integrity & Anti-Weakening
-- Step 3 output empty for removed or weakened checks. The change cannot make an assertion
-  pass vacuously: the sink records nothing and never competes with a thread's capture, and the
-  `it` tests that count events (`log_flood`, `log_throttle`, `root_invoker_cap`,
-  `preview_remote_view`, `graceful_shutdown`, `backoff_store` via `capture_logs`) still read
-  only their own buffers. PASS.
+All tests still pass under `cargo test --locked -p soos-invariants --all-features`:
+
+| Filter | Tests passed |
+|---|---|
+| `ci_wall_time` | 5 |
+| `system_onnxruntime_contract` | 15 |
+| `release_dry_run_contract` | 12 |
+
+→ PASS
 
 ### Memory, Bounds & Secrets
-- The sink is a zero-sized leaked global (intentional, once per process). No logging of
-  frames, embeddings or credentials added. PASS.
+No secrets or tokens are added, and CIW-S2 is unchanged. → PASS
 
 ### Supply Chain & Automation
-- No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or `.githooks/` change. N/A, PASS.
+- No new action, no pin change, and the `permissions` block is unchanged.
+- One trade-off remains: a break of the system build or the release dry run now shows up only on
+  `main`. The ADR and the Docs document it, along with the dispatch path. → PASS
 
 ### English-Only Policy
-- Code comments, `Docs/DAEMON.md` paragraph and walkthrough 385 are English. Walkthrough
-  number 385 follows 384. The cited section ("Integration Test Binaries", §9) exists. PASS.
+All added text is in English. → PASS
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `Docs/DAEMON.md:946` and `crates/daemon/tests/it/sd_notify_stamp_tests.rs:126` —
-  the new rule forbids direct `tracing::subscriber::set_default` but not the equivalent
-  `tracing::subscriber::with_default`, which `sd_notify_stamp_tests` still uses in the `it`
-  binary. It is safe today (callsites local to the capturing thread, see §3), but the rule as
-  written leaves a loophole. Optional follow-up: mention `with_default` in the rule, or add a
-  closure form of the helper.
-- **[SUGGESTION]** `AI/walkthroughs/385_daemon_tracing_capture_flake.md` "Root Cause" — the
-  description is correct in effect. It could name the exact `tracing-core` mechanism: with at
-  most one registered dispatcher, a first-time callsite registration asks only the registering
-  thread's default (`has_just_one` / `Rebuilder::JustOne`).
+- **[SUGGESTION]** `Docs/RELEASING.md:53`: the reflowed paragraph leaves one line longer than the
+  surrounding wrap width. The file already has other long lines, so this is cosmetic only.
 
-No CRITICAL or MAJOR finding.
+No CRITICAL, MAJOR or MINOR findings.
 
 ## 5. Final Verdict
 
