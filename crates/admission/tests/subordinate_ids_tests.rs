@@ -21,7 +21,7 @@
 use std::fmt::Write as _;
 use std::fs;
 
-use soos_daemon::subordinate_ids::{
+use soos_admission::subordinate_ids::{
     SubordinateIdRanges, SubordinateIdSource, MAX_SUBORDINATE_RANGES, MAX_SUBUID_FILE_BYTES,
 };
 use tempfile::tempdir;

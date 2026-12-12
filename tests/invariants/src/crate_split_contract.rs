@@ -1,7 +1,7 @@
 //! Split of `soos-remote` and `soos-daemon` (GitHub #671, split part; spec
 //! AI/architect_spec_split_remote_daemon.md; ADRs 2026-12-10 "Split of `soos-remote` Into Domain
 //! Crates" and "Split of `soos-daemon`: Admission Crate and Test-Binary Consolidation"; rows
-//! SPL1-SPL4, SPL7, SPL11, SPL12, SPL18-SPL19).
+//! SPL1-SPL4, SPL7, SPL11, SPL12, SPL14, SPL15, SPL18-SPL19).
 //!
 //! The extraction PRs add their own checks here (SPL1-SPL17). This first part keeps the owner's
 //! decisions and the amended crate-granularity rule from drifting out of the documents every
@@ -17,8 +17,9 @@
 )]
 
 use crate::remote_companion_contract::{
-    exists, family_rust_files_under, production_part, read, remote_family_rust_files,
-    strip_comments, toml_table, workspace_root, REMOTE_FAMILY_SRC_DIRS,
+    daemon_family_rust_files, exists, family_rust_files_under, production_part, read,
+    remote_family_rust_files, strip_comments, toml_table, workspace_root, DAEMON_FAMILY_SRC_DIRS,
+    REMOTE_FAMILY_SRC_DIRS,
 };
 
 const SPEC: &str = "AI/architect_spec_split_remote_daemon.md";
@@ -134,7 +135,8 @@ fn test_spl19_granularity_rule_counts_src_lines() {
 // ---------------------------------------------------------------------------------------
 // Extraction PRs (spec section 6). PR 1: `soos-web-crypto` (SPL1-SPL4, SPL7, SPL11); PR 2:
 // `soos-preview-jpeg` (SPL1-SPL4, SPL7, SPL12); PR 3: `soos-companion-http` (SPL1-SPL4, SPL7,
-// SPL14); PR 4: `soos-power-supply` (SPL1-SPL4, SPL7, SPL14).
+// SPL14); PR 4: `soos-power-supply` (SPL1-SPL4, SPL7, SPL14); PR 5: `soos-admission`, the first
+// crate extracted from `soos-daemon` (SPL1-SPL4, SPL7, SPL15).
 // ---------------------------------------------------------------------------------------
 
 /// One crate extracted from `crates/remote` or `crates/daemon`.
@@ -147,34 +149,60 @@ struct Extracted {
     doc: &'static str,
     /// The `soos-*` crates it may depend on in `[dependencies]` (spec section 4 graph).
     soos_deps: &'static [&'static str],
+    /// The source directories of the family it was extracted from (rule 5).
+    family: &'static [&'static str],
 }
 
 /// Every crate extracted so far, in the order of spec section 6.
-const EXTRACTED: [Extracted; 4] = [
+const EXTRACTED: [Extracted; 5] = [
     Extracted {
         dir: "crates/web-crypto",
         package: "soos-web-crypto",
         doc: "Docs/WEB_CRYPTO_CRATE.md",
         soos_deps: &["soos-push-protocol"],
+        family: &REMOTE_FAMILY_SRC_DIRS,
     },
     Extracted {
         dir: "crates/preview-jpeg",
         package: "soos-preview-jpeg",
         doc: "Docs/PREVIEW_JPEG_CRATE.md",
         soos_deps: &["soos-protocol"],
+        family: &REMOTE_FAMILY_SRC_DIRS,
     },
     Extracted {
         dir: "crates/companion-http",
         package: "soos-companion-http",
         doc: "Docs/COMPANION_HTTP_CRATE.md",
         soos_deps: &[],
+        family: &REMOTE_FAMILY_SRC_DIRS,
     },
     Extracted {
         dir: "crates/power-supply",
         package: "soos-power-supply",
         doc: "Docs/POWER_SUPPLY_CRATE.md",
         soos_deps: &[],
+        family: &REMOTE_FAMILY_SRC_DIRS,
     },
+    Extracted {
+        dir: "crates/admission",
+        package: "soos-admission",
+        doc: "Docs/ADMISSION_CRATE.md",
+        soos_deps: &["soos-policy", "soos-protocol"],
+        family: &DAEMON_FAMILY_SRC_DIRS,
+    },
+];
+
+/// The admission modules moved from `crates/daemon/src` to `crates/admission/src` by PR 5; the
+/// daemon re-exports each one at its former path (spec rule 2).
+const ADMISSION_MODULES: [&str; 8] = [
+    "event_gate",
+    "limits",
+    "log_throttle",
+    "peer_origin",
+    "preview_peer",
+    "session",
+    "session_policy",
+    "subordinate_ids",
 ];
 
 /// The `soos-*` crates `soos-remote` may depend on in `[dependencies]`: the pre-split set plus
@@ -418,6 +446,24 @@ fn test_spl2_edges_match_the_documented_graph() {
         soos, expected,
         "crates/remote [dependencies] soos crates must be exactly the documented edges"
     );
+    // PR 5: the daemon depends on `soos-admission`, and nothing else does (spec section 4 graph;
+    // `soos-presence-core` joins with PR 10).
+    let daemon = read("crates/daemon/Cargo.toml");
+    assert!(
+        dependency_keys(&daemon, "dependencies").contains(&"soos-admission".to_string()),
+        "crates/daemon [dependencies] must name soos-admission"
+    );
+    for (rel, manifest) in member_manifests() {
+        if rel == "crates/daemon/Cargo.toml" || rel == "crates/admission/Cargo.toml" {
+            continue;
+        }
+        for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            assert!(
+                !dependency_keys(&manifest, table).contains(&"soos-admission".to_string()),
+                "{rel} [{table}] must not depend on soos-admission (only soos-daemon does)"
+            );
+        }
+    }
     // No member depends on either binary crate, so the graph stays one-way and acyclic.
     for (rel, manifest) in member_manifests() {
         for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
@@ -480,8 +526,20 @@ fn test_spl4_family_scans_cover_extracted_crates() {
     for crate_ in &EXTRACTED {
         let src = format!("{}/src", crate_.dir);
         assert!(
-            REMOTE_FAMILY_SRC_DIRS.contains(&src.as_str()),
-            "REMOTE_FAMILY_SRC_DIRS must include {src}"
+            crate_.family.contains(&src.as_str()),
+            "the family source directories of {} must include {src}",
+            crate_.package
+        );
+    }
+    let daemon_family = daemon_family_rust_files();
+    for moved in [
+        "crates/admission/src/limits.rs",
+        "crates/admission/src/session_policy.rs",
+        "crates/daemon/src/dispatcher.rs",
+    ] {
+        assert!(
+            daemon_family.iter().any(|(rel, _)| rel == moved),
+            "the daemon family scan reads {moved}"
         );
     }
     let family = remote_family_rust_files();
@@ -516,6 +574,30 @@ fn test_spl4_family_scans_cover_extracted_crates() {
     assert!(
         direct.is_empty(),
         "directory scans of crates/remote/src must use remote_family_rust_files(): {direct:?}"
+    );
+
+    // Every invariant module that scans `crates/daemon/src` as a directory also scans every
+    // crate extracted from the daemon (through `DAEMON_FAMILY_SRC_DIRS`,
+    // `daemon_family_rust_files()` or an explicit `crates/admission/src` entry).
+    let mut uncovered = Vec::new();
+    for (rel, content) in crate::remote_companion_contract::rust_files("tests/invariants/src") {
+        if rel == "tests/invariants/src/crate_split_contract.rs"
+            || rel == "tests/invariants/src/remote_companion_contract.rs"
+        {
+            continue; // the family itself is defined (and named as literals) there
+        }
+        let code = strip_comments(&content);
+        let scans_daemon_src = code.contains("\"crates/daemon/src\"");
+        let covers_family = code.contains("DAEMON_FAMILY_SRC_DIRS")
+            || code.contains("daemon_family_rust_files()")
+            || code.contains("\"crates/admission/src\"");
+        if scans_daemon_src && !covers_family {
+            uncovered.push(rel);
+        }
+    }
+    assert!(
+        uncovered.is_empty(),
+        "directory scans of crates/daemon/src must cover the daemon family: {uncovered:?}"
     );
 
     // Fixture: a pattern planted in an extracted crate is caught by a family scan; a planted
@@ -575,6 +657,44 @@ fn test_spl4_family_scans_cover_extracted_crates() {
             .iter()
             .any(|(rel, _)| rel == "crates/remote/src/clean.rs"),
         "the family scan still reads the companion itself"
+    );
+
+    // The same fixture for the daemon family (PR 5).
+    let fixture = std::env::temp_dir().join(format!(
+        "soos-spl4-daemon-fixture-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let write = |rel: &str, text: &str| {
+        let path = fixture.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("crates/daemon/src/lib.rs", "pub mod clean;\n");
+    write("crates/daemon/src/clean.rs", "pub fn clean() {}\n");
+    write(
+        "crates/admission/src/planted.rs",
+        "pub fn planted() { let _ = rand::thread_rng(); }\n",
+    );
+    let files = family_rust_files_under(&fixture, &DAEMON_FAMILY_SRC_DIRS);
+    let _ = std::fs::remove_dir_all(&fixture);
+    let caught: Vec<&str> = files
+        .iter()
+        .filter(|(_, code)| code.contains("thread_rng"))
+        .map(|(rel, _)| rel.as_str())
+        .collect();
+    assert_eq!(
+        caught,
+        vec!["crates/admission/src/planted.rs"],
+        "a forbidden pattern planted in a crate extracted from the daemon must be caught"
+    );
+    assert!(
+        files
+            .iter()
+            .any(|(rel, _)| rel == "crates/daemon/src/clean.rs"),
+        "the daemon family scan still reads the daemon itself"
     );
 }
 
@@ -646,6 +766,49 @@ fn test_spl7_moved_constants_are_single_sourced() {
                 "crates/remote/src/lib.rs re-exports {name} from {lib_name}"
             );
         }
+    }
+
+    // PR 5: the daemon kept its constants in their modules (its `lib.rs` held none), so they
+    // moved verbatim with those modules; each is defined exactly once in the daemon family,
+    // in `crates/admission/src`, and the daemon only reaches it through the re-exported module.
+    let family = daemon_family_rust_files();
+    let mut admission_constants = Vec::new();
+    for (rel, content) in &family {
+        if !rel.starts_with("crates/admission/src/") {
+            continue;
+        }
+        for line in strip_comments(production_part(content)).lines() {
+            if let Some(rest) = line.trim_start().strip_prefix("pub const ") {
+                if rest.starts_with("fn ") {
+                    continue; // a `const fn`, not a constant
+                }
+                let name = rest.split(':').next().unwrap_or("").trim().to_string();
+                admission_constants.push((name, rel.clone()));
+            }
+        }
+    }
+    for must in [
+        "DEFAULT_PROC_ROOT",
+        "DEFAULT_SUBUID_PATH",
+        "ROOT_CONNECTIONS_PER_INVOKER",
+    ] {
+        assert!(
+            admission_constants.iter().any(|(name, _)| name == must),
+            "{must} is defined in crates/admission/src"
+        );
+    }
+    for (name, owner) in &admission_constants {
+        let definition = format!("const {name}:");
+        let sites: Vec<&str> = family
+            .iter()
+            .filter(|(_, content)| strip_comments(content).contains(&definition))
+            .map(|(rel, _)| rel.as_str())
+            .collect();
+        assert_eq!(
+            sites,
+            vec![owner.as_str()],
+            "{name} is defined exactly once in the daemon family ({owner})"
+        );
     }
 }
 
@@ -969,4 +1132,136 @@ fn test_spl14_power_supply_owns_the_power_supply_reader() {
             );
         }
     }
+}
+
+#[test]
+fn test_spl15_admission_is_tokio_free() {
+    // The admission group moved; the daemon re-exports every module at its former path.
+    let daemon_lib = strip_comments(&read("crates/daemon/src/lib.rs"));
+    let admission_lib = strip_comments(&read("crates/admission/src/lib.rs"));
+    for module in ADMISSION_MODULES.iter().chain(["peercred"].iter()) {
+        assert!(
+            exists(&format!("crates/admission/src/{module}.rs")),
+            "crates/admission/src/{module}.rs must exist"
+        );
+        assert!(
+            admission_lib.contains(&format!("\npub mod {module};\n")),
+            "soos-admission declares `pub mod {module};`"
+        );
+    }
+    for module in ADMISSION_MODULES {
+        assert!(
+            !exists(&format!("crates/daemon/src/{module}.rs")),
+            "crates/daemon/src/{module}.rs moved to soos-admission"
+        );
+        assert!(
+            daemon_lib.contains(&format!("pub use soos_admission::{module};"))
+                && !daemon_lib.contains(&format!("pub mod {module};")),
+            "crates/daemon/src/lib.rs re-exports `soos_admission::{module}` (spec rule 2)"
+        );
+    }
+    for moved in [
+        "event_gate_tests.rs",
+        "subordinate_ids_tests.rs",
+        "session_followups_tests.rs",
+    ] {
+        assert!(
+            exists(&format!("crates/admission/tests/{moved}"))
+                && !exists(&format!("crates/daemon/tests/{moved}")),
+            "{moved} moved with the admission group (spec rule 4)"
+        );
+    }
+
+    // No Tokio: neither in any dependency table nor in the code.
+    let manifest = read("crates/admission/Cargo.toml");
+    for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        for key in dependency_keys(&manifest, table) {
+            for forbidden in [
+                "tokio",
+                "nix",
+                "zbus",
+                "soos-biometric-store",
+                "soos-evidence-store",
+                "soos-camera-v4l",
+                "soos-inference-ort",
+                "soos-vision",
+                "soos-pam",
+            ] {
+                assert!(
+                    key != forbidden,
+                    "crates/admission [{table}] must not depend on {forbidden} (SPL15)"
+                );
+            }
+        }
+    }
+    for (rel, content) in crate::remote_companion_contract::rust_files("crates/admission") {
+        let code = strip_comments(&content);
+        assert!(
+            !code.contains("tokio"),
+            "{rel} must not use Tokio (soos-admission is Tokio-free)"
+        );
+        assert!(
+            !code.contains("DaemonError") && !code.contains("soos_daemon"),
+            "{rel} must not name the daemon (one-way graph)"
+        );
+    }
+
+    // `PeerCredentials` moved; the `SO_PEERCRED` query on a Tokio stream and the UID check that
+    // returns `DaemonError` stay in the daemon, as does `mod mlock` (DUS1-DUS3 unchanged).
+    let admission_peercred = strip_comments(&read("crates/admission/src/peercred.rs"));
+    assert!(admission_peercred.contains("pub struct PeerCredentials {"));
+    let daemon_peercred = strip_comments(&read("crates/daemon/src/peercred.rs"));
+    assert!(
+        daemon_peercred.contains("pub use soos_admission::peercred::PeerCredentials;")
+            && !daemon_peercred.contains("pub struct PeerCredentials"),
+        "crates/daemon/src/peercred.rs re-exports PeerCredentials"
+    );
+    for function in [
+        "pub fn get_peer_credentials(",
+        "pub fn verify_peer_credentials(",
+    ] {
+        assert!(
+            daemon_peercred.contains(function),
+            "`{function}` stays in crates/daemon/src/peercred.rs"
+        );
+        for (rel, content) in crate::remote_companion_contract::rust_files("crates/admission") {
+            assert!(
+                !content.contains(function),
+                "{rel} must not define `{function}`"
+            );
+        }
+    }
+    assert!(
+        exists("crates/daemon/src/mlock.rs") && !exists("crates/admission/src/mlock.rs"),
+        "mod mlock stays in the daemon"
+    );
+    assert!(daemon_lib.contains("pub mod mlock;"));
+    assert!(
+        admission_lib.contains("#![forbid(unsafe_code)]"),
+        "soos-admission forbids unsafe code"
+    );
+
+    // Configuration errors: the admission crate's own type, mapped by `From` to
+    // `DaemonError::Config` with the message unchanged.
+    assert!(
+        admission_lib.contains("#[error(\"{0}\")]\npub struct AdmissionConfigError(pub String);"),
+        "AdmissionConfigError displays its message alone"
+    );
+    let limits = strip_comments(production_part(&read("crates/admission/src/limits.rs")));
+    assert!(
+        limits.contains(
+            "pub fn validate(&self, max_concurrent_connections: usize) -> Result<(), AdmissionConfigError>"
+        ),
+        "PeerLimitsConfig::validate returns AdmissionConfigError"
+    );
+    let error = strip_comments(&read("crates/daemon/src/error.rs"));
+    let compact: String = error.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        compact.contains(
+            "impl From<soos_admission::AdmissionConfigError> for DaemonError { \
+             fn from(error: soos_admission::AdmissionConfigError) -> Self { \
+             DaemonError::Config(error.0) } }"
+        ),
+        "crates/daemon/src/error.rs maps AdmissionConfigError to DaemonError::Config(message)"
+    );
 }

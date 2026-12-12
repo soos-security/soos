@@ -21,9 +21,9 @@ use std::time::Duration;
 use soos_policy::RateLimitConfig;
 use thiserror::Error;
 
-use crate::error::DaemonError;
 use crate::peer_origin::RootPeerOrigin;
 use crate::subordinate_ids::SubordinateIdRanges;
+use crate::AdmissionConfigError;
 
 /// Default maximum concurrent connections per unprivileged peer UID.
 pub const DEFAULT_MAX_CONNECTIONS_PER_UID: usize = 2;
@@ -199,38 +199,39 @@ impl PeerLimitsConfig {
     ///
     /// # Errors
     ///
-    /// Returns [`DaemonError::Config`] when the capacity or any per-connection bound is zero,
-    /// or when `reserved_root_connections` leaves no permit for unprivileged peers.
-    pub fn validate(&self, max_concurrent_connections: usize) -> Result<(), DaemonError> {
+    /// Returns [`AdmissionConfigError`] (mapped by the daemon to `DaemonError::Config`) when
+    /// the capacity or any per-connection bound is zero, or when `reserved_root_connections`
+    /// leaves no permit for unprivileged peers.
+    pub fn validate(&self, max_concurrent_connections: usize) -> Result<(), AdmissionConfigError> {
         if max_concurrent_connections == 0 {
-            return Err(DaemonError::Config(
+            return Err(AdmissionConfigError(
                 "[dispatcher] max_concurrent_connections must be at least 1".into(),
             ));
         }
         if self.reserved_root_connections >= max_concurrent_connections {
-            return Err(DaemonError::Config(format!(
+            return Err(AdmissionConfigError(format!(
                 "[peer_limits] reserved_root_connections ({}) must be lower than \
                  [dispatcher] max_concurrent_connections ({})",
                 self.reserved_root_connections, max_concurrent_connections
             )));
         }
         if self.max_connections_per_uid == 0 {
-            return Err(DaemonError::Config(
+            return Err(AdmissionConfigError(
                 "[peer_limits] max_connections_per_uid must be at least 1".into(),
             ));
         }
         if self.max_requests_per_connection == 0 {
-            return Err(DaemonError::Config(
+            return Err(AdmissionConfigError(
                 "[peer_limits] max_requests_per_connection must be at least 1".into(),
             ));
         }
         if self.max_connection_lifetime.is_zero() {
-            return Err(DaemonError::Config(
+            return Err(AdmissionConfigError(
                 "[peer_limits] max_connection_lifetime_ms must be at least 1".into(),
             ));
         }
         if self.event_window.is_zero() {
-            return Err(DaemonError::Config(
+            return Err(AdmissionConfigError(
                 "[peer_limits] event_window_ms must be at least 1".into(),
             ));
         }

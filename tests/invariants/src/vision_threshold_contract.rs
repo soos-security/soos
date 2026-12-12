@@ -20,9 +20,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Production crates that build an ORT face detector or PAD detector.
-const BINARY_CRATES: [&str; 3] = [
+/// Production crates that build an ORT face detector or PAD detector (the daemon with every
+/// crate extracted from it, GitHub #671).
+const BINARY_CRATES: [&str; 4] = [
     "crates/daemon/src",
+    "crates/admission/src",
     "crates/gui/src",
     "crates/enrollment-cli/src",
 ];

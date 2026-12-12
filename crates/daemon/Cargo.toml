@@ -29,6 +29,8 @@ tracing-subscriber = { workspace = true }
 thiserror = { workspace = true }
 soos-protocol = { workspace = true }
 soos-policy = { workspace = true }
+# Admission logic moved out of the daemon (GitHub #671, PR 5); every moved path is re-exported.
+soos-admission = { workspace = true }
 soos-camera-v4l = { workspace = true }
 soos-inference-ort = { workspace = true }
 soos-vision = { workspace = true }

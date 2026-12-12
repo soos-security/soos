@@ -92,9 +92,11 @@ fn test_dus1_daemon_library_denies_unsafe_with_one_named_exception() {
 
 #[test]
 fn test_dus2_unsafe_appears_only_in_mlock_and_every_block_is_documented() {
-    let src = workspace_root().join("crates/daemon/src");
+    // The daemon family: the daemon and every crate extracted from it (GitHub #671, SPL4).
     let mut files = Vec::new();
-    rust_files(&src, &mut files);
+    for dir in crate::remote_companion_contract::DAEMON_FAMILY_SRC_DIRS {
+        rust_files(&workspace_root().join(dir), &mut files);
+    }
     if workspace_root().join("crates/daemon/build.rs").exists() {
         files.push(workspace_root().join("crates/daemon/build.rs"));
     }

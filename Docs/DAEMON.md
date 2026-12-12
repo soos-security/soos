@@ -3,7 +3,9 @@
 > Crate: `crates/daemon` (`soos-daemon`)
 > Scope: configuration file, connection model, authorization per request kind, startup and swap protection, presence auto-unlock.
 > Source of truth: `crates/daemon/src/config.rs` (keys and defaults), `crates/daemon/src/dispatcher.rs`
-> (request handling), `crates/daemon/src/limits.rs`, `crates/daemon/src/preview.rs`. When this
+> (request handling), `crates/admission/src/limits.rs` (the admission logic lives in the Tokio-free
+> crate `soos-admission`, re-exported by the daemon at its former paths, GitHub #671,
+> `Docs/ADMISSION_CRATE.md`), `crates/daemon/src/preview.rs`. When this
 > document and the code disagree, the code is right; the repository invariant
 > `daemon_docs_contract::test_daemon_doc_documents_every_daemon_toml_key` fails the build when a
 > parsed key is missing here (GitHub #206, review finding DMN-17).
@@ -206,7 +208,7 @@ check and the cgroup recognition below (ADR 2026-09-29 rule).
 
 **Remote companion recognition.** On the first `PreviewFrame` of an unprivileged connection the
 daemon reads the peer's `/proc/<pid>/cgroup` once (at most 16 KiB) and classifies it with
-`classify_preview_peer_cgroup` (`crates/daemon/src/preview_peer.rs`): only the systemd
+`classify_preview_peer_cgroup` (`crates/admission/src/preview_peer.rs`): only the systemd
 hierarchies are considered (`0::` and `name=systemd`); a path below
 `/user.slice/user-<u>.slice/user@<u>.service/` whose first non-`.slice` component is exactly
 `soos-remote.service` (`REMOTE_COMPANION_UNIT`), with `<u>` equal on both sides and equal to the
@@ -237,7 +239,7 @@ larger frames decimated), because `soos-remote` has no image decoder.
 
 | Key | Type | Default | Validation / notes |
 |---|---|---|---|
-| `max_connections_per_uid` | integer | `2` | Concurrent connections of one unprivileged UID; at least 1. Root is exempt from this per-UID cap, but a setuid-root PAM host (real UID the unprivileged invoker, euid 0) is bounded by its own, separate, non-configurable `ROOT_CONNECTIONS_PER_INVOKER` = 2 concurrent connections per invoking account (`crates/daemon/src/limits.rs`, GitHub #558 `PAM-01`); a genuine root peer (real UID 0) or an unresolvable origin stays uncapped up to the global capacity. Every UID inside an `/etc/subuid` range counts as one shared account holding at most one connection and no reserve (GitHub #514): membership of group `soos` extends to a member's subordinate UIDs. `/etc/subuid` is examined on the blocking pool, at most once per second (`SUBUID_RECHECK_INTERVAL_MS`), never on a Tokio worker; a late (250 ms) or failed examination keeps the last published ranges. One extra **auth-reserved** connection per unprivileged UID (not configurable) is admitted only for one `Auth` request whose whole first request arrives within 200 ms (ADR 2026-10-12); anything else on it is closed unanswered. |
+| `max_connections_per_uid` | integer | `2` | Concurrent connections of one unprivileged UID; at least 1. Root is exempt from this per-UID cap, but a setuid-root PAM host (real UID the unprivileged invoker, euid 0) is bounded by its own, separate, non-configurable `ROOT_CONNECTIONS_PER_INVOKER` = 2 concurrent connections per invoking account (`crates/admission/src/limits.rs`, GitHub #558 `PAM-01`); a genuine root peer (real UID 0) or an unresolvable origin stays uncapped up to the global capacity. Every UID inside an `/etc/subuid` range counts as one shared account holding at most one connection and no reserve (GitHub #514): membership of group `soos` extends to a member's subordinate UIDs. `/etc/subuid` is examined on the blocking pool, at most once per second (`SUBUID_RECHECK_INTERVAL_MS`), never on a Tokio worker; a late (250 ms) or failed examination keeps the last published ranges. One extra **auth-reserved** connection per unprivileged UID (not configurable) is admitted only for one `Auth` request whose whole first request arrives within 200 ms (ADR 2026-10-12); anything else on it is closed unanswered. |
 | `reserved_root_connections` | integer | `2` | Permits usable only by root peers (`RootPeerOrigin::Root`/`Unknown`) and by setuid-root PAM hosts (`RootPeerOrigin::Setuid`, up to their own `ROOT_CONNECTIONS_PER_INVOKER` per invoker, GitHub #558); strictly below `max_concurrent_connections`. |
 | `max_requests_per_connection` | integer | `1024` | At least 1. |
 | `max_connection_lifetime_ms` | integer (ms) | `30000` | At least 1. |

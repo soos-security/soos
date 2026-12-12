@@ -859,7 +859,7 @@ const FIRST_FRAME_MESSAGE: &str =
 #[test]
 fn test_rlc_s7_daemon_remote_view_gate() {
     let peer = strip_comments(&read_required(
-        "crates/daemon/src/preview_peer.rs",
+        "crates/admission/src/preview_peer.rs",
         "spec §9.2",
     ));
     assert!(
@@ -870,10 +870,17 @@ fn test_rlc_s7_daemon_remote_view_gate() {
         peer.contains("pub fn classify_preview_peer_cgroup("),
         "preview_peer.rs defines classify_preview_peer_cgroup (spec §9.2)"
     );
+    // Planned Contract Migration (GitHub #671 PR 5): the module moved to `soos-admission`, which
+    // declares it, and the daemon keeps it at `soos_daemon::preview_peer` through a re-export.
+    let admission_lib = strip_comments(&read("crates/admission/src/lib.rs"));
+    assert!(
+        admission_lib.contains("pub mod preview_peer;"),
+        "crates/admission/src/lib.rs declares `pub mod preview_peer;`"
+    );
     let daemon_lib = strip_comments(&read("crates/daemon/src/lib.rs"));
     assert!(
-        daemon_lib.contains("pub mod preview_peer;"),
-        "crates/daemon/src/lib.rs declares `pub mod preview_peer;`"
+        daemon_lib.contains("pub use soos_admission::preview_peer;"),
+        "crates/daemon/src/lib.rs re-exports `soos_admission::preview_peer`"
     );
 
     let dispatcher_full = read("crates/daemon/src/dispatcher.rs");

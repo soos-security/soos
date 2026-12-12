@@ -6,16 +6,9 @@ use tracing::debug;
 
 use crate::error::DaemonError;
 
-/// Extracted kernel credentials for a connecting Unix socket peer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PeerCredentials {
-    /// Effective user ID of the connecting process.
-    pub uid: u32,
-    /// Effective group ID of the connecting process.
-    pub gid: u32,
-    /// Process ID of the connecting process (if available from kernel).
-    pub pid: Option<i32>,
-}
+/// Extracted kernel credentials for a connecting Unix socket peer (moved to `soos-admission`,
+/// GitHub #671; re-exported at its former path).
+pub use soos_admission::peercred::PeerCredentials;
 
 /// Queries `getsockopt(SO_PEERCRED)` on the incoming Unix domain stream.
 pub fn get_peer_credentials(stream: &UnixStream) -> Result<PeerCredentials, DaemonError> {

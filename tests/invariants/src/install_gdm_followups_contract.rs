@@ -651,7 +651,11 @@ fn test_igf_stream_start_settle_is_presence_only() {
         config.contains("pub const DAEMON_DEFAULT_WARMUP_FRAMES: usize = 0;"),
         "the PAM instant-wake contract (warmup_frames = 0) is unchanged"
     );
-    for dir in ["crates/daemon/src", "crates/pam/src"] {
+    for dir in [
+        "crates/daemon/src",
+        "crates/admission/src",
+        "crates/pam/src",
+    ] {
         let out = Command::new("grep")
             .args(["-rl", "stream_started_mono_ns"])
             .arg(workspace_root().join(dir))

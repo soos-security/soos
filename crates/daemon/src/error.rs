@@ -83,3 +83,11 @@ pub enum DaemonError {
     #[error("Configuration error: {0}")]
     Config(String),
 }
+
+/// An admission setting rejected by `soos-admission` (GitHub #671) is a configuration error of
+/// the daemon, with the same message as before the move.
+impl From<soos_admission::AdmissionConfigError> for DaemonError {
+    fn from(error: soos_admission::AdmissionConfigError) -> Self {
+        DaemonError::Config(error.0)
+    }
+}

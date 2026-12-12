@@ -109,6 +109,18 @@ pub(crate) fn remote_family_rust_files() -> Vec<(String, String)> {
     family_rust_files_under(&workspace_root(), &REMOTE_FAMILY_SRC_DIRS)
 }
 
+/// Production source directories of the `soos-daemon` family: the daemon itself and every
+/// crate extracted from it (GitHub #671, spec `AI/architect_spec_split_remote_daemon.md` rule 5,
+/// SPL4). Every directory-scan invariant over the daemon's sources reads them through
+/// [`daemon_family_rust_files`] (or iterates these directories), so a module moved into an
+/// extracted crate stays covered.
+pub(crate) const DAEMON_FAMILY_SRC_DIRS: [&str; 2] = ["crates/daemon/src", "crates/admission/src"];
+
+/// Every `.rs` file of the `soos-daemon` family under the workspace root, sorted by path.
+pub(crate) fn daemon_family_rust_files() -> Vec<(String, String)> {
+    family_rust_files_under(&workspace_root(), &DAEMON_FAMILY_SRC_DIRS)
+}
+
 /// Every `.rs` file under each of `dirs` below `root`, minus the family's test-only modules,
 /// sorted by path.
 pub(crate) fn family_rust_files_under(root: &Path, dirs: &[&str]) -> Vec<(String, String)> {
