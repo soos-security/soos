@@ -135,6 +135,7 @@ async fn start_with_push_in(dir: tempfile::TempDir, transport: &FakeTransport) -
         previews: PushPreviews::Detailed,
         rp_id: HOST.to_string(),
     };
+    transport.bind_store(&settings.store_path);
     let source = MockSource::unlocked();
     let clock = TestClock::new();
     let clock_fn = Arc::clone(&clock);

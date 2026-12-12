@@ -340,6 +340,7 @@ async fn start(
         lock_screen_programs: alerts.lock_screen_programs.clone(),
         ack_path: Some(env.path(ALERTS_ACK_FILE_NAME)),
     };
+    transport.bind_store(&push_settings.store_path);
     let source = MockSource::unlocked();
     let clock_fn = Arc::clone(&env.clock);
     let offline_clock: Arc<dyn OfflineClock> = clock.clone();
@@ -656,7 +657,10 @@ async fn test_roa_network_outage_sends_one_back_online_push() {
         pump().await;
         let calls = t.calls();
         assert_eq!(calls.len(), 1, "exactly one push");
-        assert_eq!(calls[0].topic(), Some(PUSH_OFFLINE_TOPIC));
+        assert_eq!(
+            calls[0].topic(),
+            Some(t.wire_topic(PUSH_OFFLINE_TOPIC).as_str())
+        );
         let payload = decrypt_json(&calls[0].request.body, &ua);
         match previews {
             PushPreviews::Detailed => {
@@ -747,7 +751,10 @@ async fn test_roa_unclean_previous_stop_is_shutdown_or_crash() {
     tick(&h, &net).await;
     wait_calls(&h, &t, 1, PUSH_COALESCE_MS + OFFLINE_TICK_MS, 250).await;
     let calls = t.calls();
-    assert_eq!(calls[0].topic(), Some(PUSH_OFFLINE_TOPIC));
+    assert_eq!(
+        calls[0].topic(),
+        Some(t.wire_topic(PUSH_OFFLINE_TOPIC).as_str())
+    );
     let payload = decrypt_json(&calls[0].request.body, &ua);
     assert_eq!(
         payload["notification"]["body"],
@@ -1014,8 +1021,15 @@ async fn test_roa_alert_and_back_online_share_the_budget() {
 
     wait_calls(&h, &t, 2, 3 * PUSH_MIN_INTERVAL_MS, 250).await;
     let calls = t.calls();
-    assert_eq!(calls[0].topic(), Some(PUSH_TOPIC), "the alert goes first");
-    assert_eq!(calls[1].topic(), Some(PUSH_OFFLINE_TOPIC));
+    assert_eq!(
+        calls[0].topic(),
+        Some(t.wire_topic(PUSH_TOPIC).as_str()),
+        "the alert goes first"
+    );
+    assert_eq!(
+        calls[1].topic(),
+        Some(t.wire_topic(PUSH_OFFLINE_TOPIC).as_str())
+    );
     assert!(
         calls[1].at_ms - calls[0].at_ms >= PUSH_MIN_INTERVAL_MS,
         "{} then {}",

@@ -544,6 +544,7 @@ pub async fn start_camera(
         state = state.with_kill_switch_path(flag);
     }
     if let Some(transport) = push {
+        transport.bind_store(&dir.path().join(PUSH_STORE_FILE_NAME));
         state = state.with_push(
             PushSettings {
                 store_path: dir.path().join(PUSH_STORE_FILE_NAME),

@@ -538,6 +538,7 @@ pub async fn start_intruder(spec: IntruderSpec<'_>) -> IntruderRig {
         }
     };
     if let Some(transport) = spec.push {
+        transport.bind_store(&dir.path().join(PUSH_STORE_FILE_NAME));
         state = state.with_push(
             PushSettings {
                 store_path: dir.path().join(PUSH_STORE_FILE_NAME),

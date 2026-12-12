@@ -182,6 +182,7 @@ async fn start_push(env: &Env, journal: &ScriptedJournal, transport: &FakeTransp
         previews: PushPreviews::Detailed,
         rp_id: HOST.to_string(),
     };
+    transport.bind_store(&push_settings.store_path);
     let source = MockSource::unlocked();
     let clock_fn = Arc::clone(&env.clock);
     let state = ServerState::new(config, UID, source.clone())

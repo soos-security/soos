@@ -26,7 +26,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::random::RandomSource;
 use crate::{
     MAX_PUSH_PLAINTEXT_BYTES, MIN_PLAUSIBLE_UNIX_S, PADDED_RECORD_PLAINTEXT_BYTES,
-    PUSH_RECORD_SIZE, VAPID_JWT_LIFETIME_S, VAPID_JWT_REUSE_S,
+    PUSH_RECORD_SIZE, PUSH_TOPIC_LEN, VAPID_JWT_LIFETIME_S, VAPID_JWT_REUSE_S,
 };
 
 /// Draws of a scalar before giving up (zero or ≥ n is redrawn).
@@ -39,6 +39,11 @@ const AUTH_SECRET_LEN: usize = 16;
 const SALT_LEN: usize = 16;
 /// RFC 8188 last-record delimiter.
 const LAST_RECORD_DELIMITER: u8 = 0x02;
+/// HKDF salt of the per-install `Topic` derivation ([`VapidKey::message_topic`]): separates
+/// it from every other use of the VAPID scalar (GitHub #602).
+const TOPIC_SALT: &[u8] = b"soos web push topic v1";
+/// Lowercase hex digits of the rendered `Topic`.
+const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 /// The base64url JOSE header of every VAPID JWT (`{"typ":"JWT","alg":"ES256"}`).
 const JWT_HEADER: &str = "{\"typ\":\"JWT\",\"alg\":\"ES256\"}";
 
@@ -122,6 +127,35 @@ impl VapidKey {
             *dst = *src;
         }
         out
+    }
+
+    /// The opaque `Topic` header value of the message kind `label` for this install (GitHub
+    /// #602, RPSH-01; ADR 2026-12-12 "Opaque Per-Install Web Push Topics"): HKDF-SHA-256
+    /// (RFC 5869) with salt [`TOPIC_SALT`], the private scalar as input keying material and
+    /// `label` as info, the first `PUSH_TOPIC_LEN / 2` output bytes in lowercase hex.
+    ///
+    /// The same key and label always give the same value, so the push service still replaces
+    /// an undelivered message by a newer one of the same kind (RFC 8030 §5.4), across service
+    /// restarts; another kind or another key (another install, or after `push reset`) gives an
+    /// unrelated value. Without the private scalar the push operator cannot map a topic to a
+    /// kind, although the source code and the labels are public.
+    ///
+    /// # Errors
+    /// [`WebPushError::Encrypt`] if the HMAC cannot be keyed (never for HMAC-SHA-256).
+    pub fn message_topic(&self, label: &str) -> Result<String, WebPushError> {
+        let scalar = self.to_bytes();
+        let prk = hmac_sha256(TOPIC_SALT, &[&scalar[..]])?;
+        let okm = hmac_sha256(&prk[..], &[label.as_bytes(), &[0x01]])?;
+        let mut topic = String::with_capacity(PUSH_TOPIC_LEN);
+        for byte in okm.iter().take(PUSH_TOPIC_LEN / 2) {
+            for nibble in [byte >> 4, byte & 0x0f] {
+                let digit = HEX_DIGITS
+                    .get(usize::from(nibble))
+                    .ok_or(WebPushError::Encode)?;
+                topic.push(char::from(*digit));
+            }
+        }
+        Ok(topic)
     }
 
     /// The public key as `applicationServerKey` and VAPID `k`: 65-byte uncompressed point in

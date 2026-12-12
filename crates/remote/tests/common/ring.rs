@@ -339,6 +339,7 @@ pub async fn start_ring_with(options: Options, spec: RingSpec<'_>) -> RingRig {
         state = state.with_kill_switch_path(flag);
     }
     if let Some(transport) = spec.push {
+        transport.bind_store(&dir.path().join(PUSH_STORE_FILE_NAME));
         state = state.with_push(
             PushSettings {
                 store_path: dir.path().join(PUSH_STORE_FILE_NAME),

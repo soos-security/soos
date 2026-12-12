@@ -659,9 +659,10 @@ section 2h). The message is end-to-end encrypted (RFC 8291) and zero-padded to o
 (RFC 8188 section 2: every body is 1127 bytes, whatever the source, account, counts or kind,
 GitHub #602), so its size tells nothing about its content. The push service (Apple, Google or
 Mozilla) never sees the content, but it does see the delivery metadata of every message: its
-time, its size (always the same), the `Topic` header (one per message kind: `soosalerts`,
-`soosonline`, `soosactivity`, `soostest`, so the operator can tell an alert from a back-online,
-activity or test message), the `Urgency` and `TTL` headers, the VAPID `sub` claim and the VAPID
+time, its size (always the same), the `Topic` header (an opaque per-install `Topic` per message
+kind: 24 hex digits derived from the VAPID private key with HMAC-SHA-256, so the operator cannot
+tell an alert from a back-online, activity or test message by its topic, only that the same PC
+sent messages of up to four recurring kinds, and their timing; GitHub #602), the `Urgency` and `TTL` headers, the VAPID `sub` claim and the VAPID
 public key `k` of the `Authorization` header (signed, not encrypted), and the PC's public
 address. The VAPID `sub` defaults to `https://<rp_id>`, the Funnel host name that names the PC
 and the tailnet (already public through Certificate Transparency, but then tied to your push
@@ -684,7 +685,7 @@ you can forge lock-screen journal lines and therefore cause **false notification
 these limits), exactly like the false alerts of section 2c.
 
 **Activity notices** (security review 2026-11-10, #478). The same devices are also told, with
-the topic `soosactivity`, when **the stored passkeys change** (a passkey added or removed, by
+their own topic (derived from the kind name `soosactivity`, section 2d), when **the stored passkeys change** (a passkey added or removed, by
 the enrollment ceremony, by `soos-remote passkeys remove` or by a direct edit of
 `remote-passkeys.json`; section 8, "Passkey changes are reported") and when **the PC is unlocked
 over the Internet** (an accepted `POST /api/unlock` through Funnel; a tailnet unlock is not
@@ -747,6 +748,17 @@ and iPhone alike) give the worker no old subscription, or the two endpoints toge
 (404/410) or `soos-remote push remove N`. `soos-remote push reset` replaces the push key and
 removes every device (each phone must tap *Enable notifications* again); use it as well if the
 page says the notification store was removed.
+
+**Topics and `soos-remote push reset`.** The `Topic` header of each message kind (alert summary,
+back-online notice, activity notice, test) is an opaque per-install value derived from the VAPID
+private key (HKDF-SHA-256 of the key with the kind name, ADR 2026-12-12 "Opaque Per-Install Web
+Push Topics"); the kind names `soosalerts`, `soosonline`, `soosactivity` and `soostest` are only
+the derivation inputs and are never sent. The value is the same at every service start, so the
+push service still replaces an undelivered message by a newer one of the same kind. A
+`soos-remote push reset` draws a new key and therefore new topics: messages still pending at the
+push service for the removed devices are neither replaced nor withdrawn, they are delivered (or
+expire after the 12-hour TTL) to those old subscriptions, which the PC no longer uses; the
+re-enabled devices start with the new topics.
 
 **How it works.** All keys and all cryptography stay in `soos-remote`: the VAPID key and the
 subscriptions live in `remote-push.json` (`0600`, next to the passkey store, at most 4
@@ -1531,7 +1543,8 @@ last heartbeat (written at most once a minute). In both cases the next start rec
 `shutdown_or_crash` interval. Hosts without NetworkManager (iwd-only, systemd-networkd) record
 `sleep` and `shutdown_or_crash` only; the page says so.
 
-**The notification** goes through the existing sender on topic `soosonline`, so it never replaces
+**The notification** goes through the existing sender on its own topic (the opaque value derived
+from the kind name `soosonline`, section 2d), so it never replaces
 an undelivered failed-password alert. It shares the alert budget: at most one notification per
 30 s and 20 per hour across both kinds. It is sent only once NetworkManager reports the PC online
 again, or after 60 s without any NetworkManager reading. The text uses a fixed vocabulary, for
@@ -2690,8 +2703,8 @@ reason classes.
   (iPhone: use *Show Previews: When Unlocked*; or `push_previews = "generic"`); vendor battery
   savers on Android may delay pushes (section 2h); a renewed subscription is lost until the next
   app open when the PC refuses the worker's single request (section 2h); Apple (or Google,
-  Mozilla) sees delivery metadata (time, the fixed size, the `Topic` of the message kind,
-  urgency, TTL, the VAPID `sub` and key, the PC's address), never the content (GitHub #602); an owner-uid process can cause false
+  Mozilla) sees delivery metadata (time, the fixed size, an opaque per-install `Topic` per
+  message kind that does not name the kind, urgency, TTL, the VAPID `sub` and key, the PC's address), never the content (GitHub #602); an owner-uid process can cause false
   notifications (at most 20 per hour) and can use the sender socket to post to the three push
   hosts; a compromised sender can reach abstract-namespace sockets (for example Xwayland's
   `@/tmp/.X11-unix/X0`) and forge replies; a client of your uid that delays `soos-remote`

@@ -215,6 +215,7 @@ async fn start_push(
         previews: options.previews,
         rp_id: HOST.to_string(),
     };
+    transport.bind_store(&push_settings.store_path);
     let source = MockSource::unlocked();
     let clock_fn = Arc::clone(&env.clock);
     let state = ServerState::new(config, UID, source.clone())
@@ -1123,7 +1124,10 @@ async fn test_rwp_live_attempt_sends_one_coalesced_notification() {
         assert_eq!(req.ttl_s, PUSH_TTL_S);
         assert_eq!(req.ttl_s, 43_200);
         assert_eq!(req.urgency, Urgency::High);
-        assert_eq!(req.topic.as_deref(), Some("soosalerts"));
+        assert_eq!(
+            req.topic.as_deref(),
+            Some(t.wire_topic(PUSH_TOPIC).as_str())
+        );
         let vapid = verify_vapid(&req.authorization, Some(&public_key));
         assert_eq!(vapid.header, "{\"typ\":\"JWT\",\"alg\":\"ES256\"}");
         let origin = PushEndpoint::parse(endpoint).unwrap().origin();
@@ -1414,7 +1418,10 @@ async fn test_rwp_notification_rate_is_bounded() {
     }
     for (endpoint, ua) in endpoints.iter().zip(&uas) {
         let calls = t.calls_to(endpoint);
-        assert!(calls.iter().all(|c| c.topic() == Some(PUSH_TOPIC)));
+        let alert_topic = t.wire_topic(PUSH_TOPIC);
+        assert!(calls
+            .iter()
+            .all(|c| c.topic() == Some(alert_topic.as_str())));
         let times: Vec<u64> = calls.iter().map(|c| c.at_ms).collect();
         for pair in times.windows(2) {
             assert!(pair[1] - pair[0] >= PUSH_MIN_INTERVAL_MS, "{times:?}");
@@ -1461,7 +1468,10 @@ async fn test_rwp_test_notification() {
     for (endpoint, ua) in endpoints.iter().zip(&uas) {
         let calls = t.calls_to(endpoint);
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].topic(), Some("soostest"));
+        assert_eq!(
+            calls[0].topic(),
+            Some(t.wire_topic(PUSH_TEST_TOPIC).as_str())
+        );
         assert_eq!(calls[0].request.ttl_s, PUSH_TTL_S);
         assert_eq!(payload_of(&calls[0], ua), test_json());
     }
@@ -1502,7 +1512,10 @@ async fn test_rwp_test_notification() {
     h.advance_ms(1000).await;
     assert_eq!(push_test(&h).await.status, 202);
     let waited = wait_calls(&h, &t, 2, 1000, 100).await;
-    assert_eq!(t.calls()[1].topic(), Some(PUSH_TEST_TOPIC));
+    assert_eq!(
+        t.calls()[1].topic(),
+        Some(t.wire_topic(PUSH_TEST_TOPIC).as_str())
+    );
     h.advance_ms(PUSH_RETRY_DELAYS_MS[0] - 1000 - waited - 1)
         .await;
     pump().await;
@@ -1512,7 +1525,7 @@ async fn test_rwp_test_notification() {
     assert_eq!(t.count(), 3, "the alert retry is still due at +5 s");
     let retry = &t.calls()[2];
     assert_eq!(retry.at_ms, first + 5_000);
-    assert_eq!(retry.topic(), Some(PUSH_TOPIC));
+    assert_eq!(retry.topic(), Some(t.wire_topic(PUSH_TOPIC).as_str()));
     assert_eq!(wrong_of(retry, &uas[0]), 2, "counts unchanged by the test");
     idle(&h, 120_000, 1000).await;
     assert_eq!(t.count(), 3);
@@ -2729,4 +2742,47 @@ async fn test_rpsh02_carried_summary_is_resent_without_a_new_attempt() {
     // Delivered: nothing is carried any more, so nothing is re-sent.
     idle(&h, 2 * soos_remote::PUSH_CARRY_FLUSH_MS, 10_000).await;
     assert_eq!(t.count(), 4, "a delivered carry is not re-sent");
+}
+
+// ---------------------------------------------------------------------------------------
+// GitHub #602 (RPSH-01) — opaque per-install `Topic` values
+// ---------------------------------------------------------------------------------------
+
+/// POT3 (GitHub #602, ADR 2026-12-12 "Opaque Per-Install Web Push Topics"): the `Topic`
+/// header of an alert summary and of the test notification is the opaque value
+/// `VapidKey::message_topic(label)` of the stored VAPID key, never a kind label and never a
+/// value naming the product; the two kinds keep two topics, so a test never replaces an
+/// undelivered alert.
+#[tokio::test(start_paused = true)]
+async fn test_pot3_wire_topics_are_opaque_per_install() {
+    let (env, j, t, h, _uas) = setup(&[apple_endpoint(1)]).await;
+    sudo_burst(&h, &j, 2).await;
+    wait_calls(&h, &t, 1, 10_000, 100).await;
+    h.advance_ms(1000).await;
+    assert_eq!(push_test(&h).await.status, 202);
+    wait_calls(&h, &t, 2, 1000, 100).await;
+    let key = PushStore::new(env.push_store(), own_uid())
+        .load()
+        .unwrap()
+        .unwrap()
+        .key;
+    let alert = key.message_topic(PUSH_TOPIC).unwrap();
+    let test = key.message_topic(PUSH_TEST_TOPIC).unwrap();
+    assert_ne!(alert, test);
+    let calls = t.calls();
+    assert_eq!(calls[0].topic(), Some(alert.as_str()));
+    assert_eq!(calls[1].topic(), Some(test.as_str()));
+    for call in &calls {
+        let topic = call.topic().unwrap();
+        assert!(!topic.contains("soos"), "{topic:?}");
+        assert!(
+            topic.bytes().all(|b| b.is_ascii_alphanumeric()),
+            "{topic:?}"
+        );
+        assert!(topic.len() <= soos_push_protocol::MAX_TOPIC_LEN);
+        assert!(
+            encode_request(&call.request).is_ok(),
+            "the sender frame accepts it"
+        );
+    }
 }

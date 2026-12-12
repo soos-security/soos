@@ -2121,7 +2121,7 @@ impl PushRuntime {
             authorization,
             ttl_s: PUSH_TTL_S,
             urgency: PUSH_URGENCY,
-            topic: Some(topic.to_owned()),
+            topic: Some(key.message_topic(topic)?),
             body,
         })
     }
