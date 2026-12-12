@@ -1,0 +1,23 @@
+[package]
+name = "soos-bluez-pairing"
+description = "BlueZ bonding client of soos-admin (GitHub #682): numeric-comparison bond through a one-shot agent, GATT characteristic read, RSSI sampling and bond removal on the pinned system bus; every call bounded"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+# The `Serialize` bound of the D-Bus call bodies (already in the lock file).
+serde = { workspace = true }
+# A current-thread runtime owned by the client and the per-call deadlines.
+tokio = { workspace = true }
+# BlueZ client on the pinned system bus address (the version every other soos user locks).
+zbus = { workspace = true }
+# The `Stream` trait of the agent's message stream (already in the lock file through the D-Bus client).
+futures-core = "0.3"
+
+[lints]
+workspace = true

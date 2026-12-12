@@ -21,6 +21,9 @@
 //!   under the dedicated `org.soos.admin` polkit action
 //! - `proximity status`: read-only pairing report of the BLE proximity token (GitHub #682); never
 //!   prints the Bluetooth address or the public key
+//! - `proximity pair | unpair`: root-only pairing of the owner's phone through BlueZ (numeric
+//!   comparison, soos GATT service check, calibration; nothing stored on failure; see
+//!   [`proximity_pair`])
 //! - `remote serve-check`: read-only check that the Tailscale node name serves only the remote
 //!   companion (security review 2026-11-10, PWEB-01, GitHub #586; see [`serve_check`])
 
@@ -32,6 +35,7 @@ pub mod daemon_config;
 pub mod error;
 pub mod feature_switch;
 pub mod gdm;
+pub mod hwkey;
 pub mod ir_emitter;
 pub mod logs;
 pub mod lost_mode;
@@ -41,6 +45,7 @@ mod pam_stack;
 pub mod presence_mode;
 pub mod programs;
 pub mod proximity;
+pub mod proximity_pair;
 pub mod redact;
 pub mod serve_check;
 pub mod status;
@@ -49,9 +54,9 @@ pub mod user;
 
 pub use args::{
     AddUserArgs, CameraAction, CameraArgs, CameraListArgs, CameraProbeArgs, Cli, Commands,
-    FeatureSwitchArgs, GdmAction, GdmArgs, LogsArgs, LostModeAction, LostModeArgs,
-    NetworkLockAction, NetworkLockArgs, OutputFormat, PamAction, PamArgs, ProximityAction,
-    ProximityArgs, StatusArgs, SwitchAction, TestPamArgs,
+    FeatureSwitchArgs, GdmAction, GdmArgs, KeyAction, KeyArgs, LogsArgs, LostModeAction,
+    LostModeArgs, NetworkLockAction, NetworkLockArgs, OutputFormat, PamAction, PamArgs,
+    ProximityAction, ProximityArgs, StatusArgs, SwitchAction, TestPamArgs,
 };
 pub use camera::{CameraEnvironment, CameraListReport, CameraProbeReport};
 pub use error::AdminCliError;

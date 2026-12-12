@@ -562,6 +562,13 @@ mod companion_wording_contract;
 #[cfg(all(test, unix))]
 mod android_twa_contract;
 
+/// Android proximity token (GitHub #682 phone side, ADR 2026-12-12 "Android Proximity Token
+/// Service", rows PXA1-PXA6): Kotlin UUIDs equal `gatt.rs`, manifest permissions exactly the APK
+/// allowlist, a non-exported `connectedDevice` service started only by the owner, the GATT,
+/// advertising and Keystore rules, nothing logged, docs.
+#[cfg(all(test, unix))]
+mod android_proximity_contract;
+
 /// Phone onboarding tour of the `soos-remote` web app: the single marked `localStorage` block
 /// (one key `soos-remote-tour-v1`, one fixed value, every access in one `try`/`catch`), no
 /// other storage API, fixed English text with the `soos-gui` wording, no data read, no request
@@ -695,6 +702,11 @@ mod tests {
             "lights",
             // GitHub #679: locate the PC on request (redacted fix, gate, GeoClue2 adapter).
             "locate",
+            // GitHub #817: the physical security key logic and its adapter (32 -> 34).
+            "hwkey",
+            "hwkey-adapter",
+            // GitHub #682: the BlueZ bonding client of `soos-admin proximity pair` (34 -> 35).
+            "bluez-pairing",
         ];
 
         for crate_name in business_crates {
@@ -4534,6 +4546,12 @@ mod proximity_crate_contract;
 #[cfg(test)]
 mod proximity_adapter_contract;
 
+/// Proximity pairing (GitHub #682 last PC slice, ADR 2026-12-12 "Proximity Pairing, Calibration
+/// and the Phone Contract", rows PXY39 and PXY40): `soos-bluez-pairing` leaf crate on the pinned
+/// bus with bounded calls and a sender-checked agent, admin writer, root checks, docs.
+#[cfg(test)]
+mod proximity_pairing_contract;
+
 /// `soos-admin remote serve-check` wiring (security review 2026-11-10, PWEB-01, GitHub #586,
 /// row TSV10): printed by setup after the Serve/Funnel command, documented, NixOS path rewrite.
 #[cfg(test)]
@@ -4556,3 +4574,10 @@ mod absence_lock_contract;
 /// system bus only, a fix reaches the HTTP answer only, the web app loads nothing third-party.
 #[cfg(test)]
 mod remote_locate_contract;
+
+/// Physical security key crates (GitHub #817, ADR 2026-12-12 "Physical Security Key Unlock
+/// (FIDO2) and Lock on Removal", rows HWK13-HWK16): registered, forbid unsafe, the pure crate
+/// has no I/O, clock, randomness or logging, the adapter has no FFI and its mock is test-only,
+/// consumers limited (never PAM, not wired into the daemon yet), docs, ADR, trees, facts.
+#[cfg(test)]
+mod hwkey_crate_contract;

@@ -87,11 +87,42 @@ pub enum Commands {
     /// (root only; GitHub #758).
     Presence(FeatureSwitchArgs),
 
-    /// BLE proximity token: read-only pairing and gate status (GitHub #682, #683).
+    /// BLE proximity token: pairing and gate status, pair and unpair the phone (GitHub #682,
+    /// #683).
     Proximity(ProximityArgs),
 
     /// Remote companion checks (read-only; GitHub #586).
     Remote(RemoteArgs),
+
+    /// Physical security keys: list and revoke enrolled keys (root only; GitHub #817).
+    Key(KeyArgs),
+}
+
+/// Arguments for the `key` command (GitHub #817).
+#[derive(Parser, Debug, Clone)]
+pub struct KeyArgs {
+    /// Action to perform.
+    #[command(subcommand)]
+    pub action: KeyAction,
+}
+
+/// `key` actions. Never prints a credential id, public key, PIN or signature.
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum KeyAction {
+    /// List the enrolled keys: key id, user, label, kind and status.
+    List {
+        /// Key store directory (a tempdir in tests).
+        #[arg(long, default_value = crate::hwkey::DEFAULT_HWKEY_DIR)]
+        dir: PathBuf,
+    },
+    /// Revoke a key for ever (a lost or stolen key); it stays listed as revoked.
+    Revoke {
+        /// The key id shown by `soos-admin key list`.
+        key_id: String,
+        /// Key store directory (a tempdir in tests).
+        #[arg(long, default_value = crate::hwkey::DEFAULT_HWKEY_DIR)]
+        dir: PathBuf,
+    },
 }
 
 /// Arguments for the `remote` command (GitHub #586).
@@ -181,6 +212,21 @@ pub enum ProximityAction {
         /// Daemon runtime directory holding `proximity-status` (GitHub #683).
         #[arg(long, default_value = crate::proximity::DEFAULT_RUNTIME_DIR)]
         runtime_dir: PathBuf,
+    },
+    /// Pair the owner's phone (root only): BlueZ bond with a confirmation code shown on both
+    /// screens, check of the soos proximity service, public-key read and threshold calibration
+    /// at the desk. Stores nothing on any failure. Restart soos-daemon afterwards.
+    Pair {
+        /// Pairing store directory (a tempdir in tests).
+        #[arg(long, default_value = crate::proximity::DEFAULT_PROXIMITY_DIR)]
+        dir: PathBuf,
+    },
+    /// Remove the pairing and the phone's Bluetooth bond (root only; idempotent). Restart
+    /// soos-daemon afterwards.
+    Unpair {
+        /// Pairing store directory (a tempdir in tests).
+        #[arg(long, default_value = crate::proximity::DEFAULT_PROXIMITY_DIR)]
+        dir: PathBuf,
     },
 }
 

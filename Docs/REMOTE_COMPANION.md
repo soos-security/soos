@@ -1819,7 +1819,7 @@ GitHub #678, ADR 2026-12-03 "Find-My-PC Ring in `soos-remote` Through the New `s
 matrix rows RNG1 to RNG19, invariant `remote_ring_contract`. The phone web app has a **Find my PC**
 card: a volume slider (1 to 100 %, default 60 since GitHub #741; 100 % was too loud on laptop speakers), a duration (5, 15, 30, 60 or 120 s, default 30)
 and **Ring the PC** / **Stop the ring**. The PC plays one alarm that is generated in code (a
-firefighter PASS-style pattern of two alternating alarms, a high sweep then a pulsed tone with lower chords, about 3 to 4.3 kHz, repeating every 10.6 s, with a one-second fade-in; no sound file, no temporary file) on its audio output,
+two-part call, a short steady "pi" at 1.6 kHz then a longer "biiiiu" falling from 2.3 to 1.75 kHz, repeating every 0.46 s, with a one-second fade-in; GitHub #743 replaced the earlier PASS-style pattern; no sound file, no temporary file) on its audio output,
 at the chosen volume, for at most the chosen time. The Android app and the lock-screen notice
 follow in a later pull request; the routes below are the contract they consume.
 
@@ -1894,7 +1894,8 @@ GitHub #743, ADR 2026-12-10 "Intruder Alarm: Local Lock-Screen Trigger of the Ri
 (default 3, 1 to 10) typed on the **lock screen** while the session is locked, or until the session
 is unlocked, whichever comes first. The lock-screen **flash** starts at the same moment and outlives
 the siren: it lasts until the alarm is disarmed or a successful unlock is observed (part 2b, below).
-**Disarming never unlocks the PC.** It is the only ring that starts without a passkey: it can only
+The alarm plays the same generated tone as the find-my ring (the "pi, biiiiu" call repeating every
+0.46 s, `AI/architect_spec_ring_tone_p1.md`). **Disarming never unlocks the PC.** It is the only ring that starts without a passkey: it can only
 be caused by failed passwords that journald attributes to a configured lock-screen program.
 
 - **Turning the feature on.** `intruder_alarm = true` in `remote.toml` (it requires
@@ -2039,8 +2040,9 @@ be caused by failed passwords that journald attributes to a configured lock-scre
 ADR 2026-12-11 "Android App as a Trusted Web Activity Shell With a One-QR Install" (GitHub #735).
 The Android app shows this web app in Chrome's app mode (a Trusted Web Activity), so everything
 the web app does works in it: status, lock, unlock, camera view, Web Push, ring, lost mode and
-passkeys. Its only own feature is an opt-in background check that tells you when the PC is
-unreachable. Its application id is `org.soos.remote`; it is sideloaded (no store).
+passkeys. It has two features of its own, both opt-in: a background check that tells you when the
+PC is unreachable, and the Bluetooth proximity token (below). Its application id is
+`org.soos.remote`; it is sideloaded (no store).
 
 **Install.** Three steps, no JDK, Android SDK or `keytool`:
 
@@ -2104,6 +2106,20 @@ is skipped when notifications are off or the phone has no validated network. Doz
 Standby defer it, so an alert can come late. To turn it off, block the app's notifications in
 the Android settings (the check is then skipped), or pair again from a new `soos-remote phone`
 QR code with the box cleared.
+
+**Proximity token (opt-in, Android 12 or later).** ADR 2026-12-12 "Android Proximity Token
+Service" (GitHub #682). Long-press the soos icon and open the **Proximity token** shortcut, then
+tap **Use this phone as a proximity token**. Android asks for "Nearby devices"
+(`BLUETOOTH_ADVERTISE`, `BLUETOOTH_CONNECT`) and, on Android 13 or later, for notifications. A
+foreground service (`connectedDevice`) then advertises the soos proximity service without the
+phone's name and serves the phone's Keystore public key (P-256, in StrongBox when the phone has
+one; the private key never leaves the Keystore) to a bonded PC only. The ongoing **soos active**
+notification has a **Stop** action; the same screen has **Stop using this phone**. Nothing starts
+it but you: it never starts at boot, is never restarted by Android, and stops when Bluetooth turns
+off. Pair the PC with it once with `sudo soos-admin proximity pair` (`Docs/PROXIMITY_PAIRING.md`).
+The owner approved the four permissions it adds (`BLUETOOTH_ADVERTISE`, `BLUETOOTH_CONNECT`,
+`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_CONNECTED_DEVICE`) on #682; it needs no location
+permission. Without notifications allowed the service still runs and the screen still stops it.
 
 **CI and dependency verification.** The `Android (release build)` job
 (`.github/workflows/android.yml`) runs when `android/`, `scripts/android_build.sh` or the

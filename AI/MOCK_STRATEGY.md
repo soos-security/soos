@@ -166,3 +166,32 @@ The BLE proximity token is tested without a phone, an adapter or BlueZ:
   (exactly one per change, the log line follows it), the status file through a temporary runtime
   directory, and the dispatcher and presence paths through a `ProximityGate` set by hand over the
   shared `SpyCamera` pipeline (zero wakes and captures on a refusal).
+- **Pairing (GitHub #682, `MockBluez` of the admin CLI, `ScriptedUi`).** `soos-admin proximity
+  pair | unpair` drive the synchronous `soos_bluez_pairing::PairingBluez` seam.
+  `crates/admin-cli/tests/proximity_pair_tests.rs` scripts each step (adapter check, scan, bond
+  with a confirmation code, Just Works or a failure, identity address, public-key read, RSSI
+  samples, bond removal) and records the calls, the timeouts and the removed bonds; `ScriptedUi`
+  accepts or refuses the code and records what it was shown. The tests assert that every failure
+  stores nothing and removes a bond `pair` created. The production `ZbusPairingBluez` (agent
+  served by hand, pinned bus, timeouts) is checked statically (PXY39); bonding a real phone is
+  hardware validation.
+
+## Physical Security Key Doubles (GitHub #817, ADR 2026-12-12 "Physical Security Key Unlock (FIDO2) and Lock on Removal")
+
+The physical key is tested without a security key, a USB port or `/sys`:
+
+- **`soos-hwkey` needs no double.** The crate is pure (no I/O, clock or randomness): its tests
+  sign assertions with a deterministic software P-256 key (`crates/hwkey/tests/it/support.rs`)
+  exactly as a CTAP2 authenticator builds them, and pass time and random bytes explicitly.
+- **`MockAuthenticator`** (`soos-hwkey-adapter`, feature `mock`, enabled only from
+  `[dev-dependencies]`) implements the `Authenticator` seam: a PIN with a retry counter that
+  blocks at zero, a touch that can be withheld (`Touch::Never`), a signature counter that can be
+  rewound (a cloned key), flags that can be cleared (a key lying about UP or UV), unplugging,
+  and the deadline. It produces the opaque `pinUvAuthParam` the PIN holder would compute, so the
+  daemon side never sees a PIN.
+- **sysfs** is a temporary directory shaped like `/sys/class/hidraw/hidrawN/device/report_descriptor`
+  with real FIDO and keyboard descriptors (`crates/hwkey-adapter/tests/it/hidraw_tests.rs`).
+- **The store file** lives in a temporary directory owned by the test user (the owner check uses
+  the effective uid, root in production).
+- Only real hardware can confirm a YubiKey and a Pico 2 with pico-fido end to end (HWK17); that
+  needs the hidraw transport of the next slice.

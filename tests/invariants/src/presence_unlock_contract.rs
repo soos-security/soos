@@ -174,11 +174,15 @@ fn test_pau_zbus_is_used_only_by_the_daemon() {
     // GitHub #679: the GeoClue2 adapter of `soos-locate`, on the pinned system bus (ADR
     // 2026-12-12 "Locate the PC on Request From the Phone: a Narrow Exception to the
     // No-Location Rule"; contract `remote_locate_contract` LOC-S4).
-    const ALLOWED: [&str; 4] = [
+    // GitHub #682: the BlueZ bonding client of `soos-admin proximity pair | unpair`, on the
+    // pinned system bus (ADR 2026-12-12 "Proximity Pairing, Calibration and the Phone Contract";
+    // contract `proximity_pairing_contract` PXY39).
+    const ALLOWED: [&str; 5] = [
         "crates/daemon/Cargo.toml",
         "crates/remote/Cargo.toml",
         "crates/gui/Cargo.toml",
         "crates/locate/Cargo.toml",
+        "crates/bluez-pairing/Cargo.toml",
     ];
     for rel in ALLOWED {
         let manifest = read(rel);

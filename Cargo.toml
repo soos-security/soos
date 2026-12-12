@@ -34,6 +34,9 @@ members = [
     "crates/locate",
     "crates/intent",
     "crates/proximity",
+    "crates/hwkey",
+    "crates/hwkey-adapter",
+    "crates/bluez-pairing",
     "crates/setup-tui",
     "crates/lights",
     "tests/invariants",
@@ -158,6 +161,15 @@ soos-biometric-store = { path = "crates/biometric-store", version = "0.1.0" }
 soos-evidence-store = { path = "crates/evidence-store", version = "0.1.0" }
 # Pure BLE proximity token logic (GitHub #682); consumed by soos-daemon and soos-admin-cli only
 soos-proximity = { path = "crates/proximity", version = "0.1.0" }
+# Pure physical security key logic (GitHub #817); consumed by soos-hwkey-adapter and
+# soos-admin-cli only, never by soos-pam
+soos-hwkey = { path = "crates/hwkey", version = "0.1.0" }
+# Physical security key adapter (GitHub #817): authenticator seam and mock, CTAPHID framing,
+# hidraw discovery, credential store file; consumed by soos-admin-cli only, never by soos-pam
+soos-hwkey-adapter = { path = "crates/hwkey-adapter", version = "0.1.0" }
+# BlueZ bonding client of `soos-admin proximity pair | unpair` (GitHub #682); only soos-admin-cli
+# depends on it
+soos-bluez-pairing = { path = "crates/bluez-pairing", version = "0.1.0" }
 soos-enrollment-cli = { path = "crates/enrollment-cli", version = "0.1.0", default-features = false }
 soos-admin-cli = { path = "crates/admin-cli", version = "0.1.0" }
 # Dev-dependency of soos-admin-cli only (GitHub #581): pins the `gdm` flag rule to the module.
