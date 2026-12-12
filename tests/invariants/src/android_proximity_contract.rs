@@ -485,3 +485,20 @@ fn test_pxa7_foreground_fallback_and_key_off_the_main_thread() {
     // A result after a stop or after onDestroy is dropped.
     assert!(service.contains("if (destroyed || machine.state != ProximityState.STARTING) return"));
 }
+
+/// PXA8 (candid review of the last code slice of #682): a result of an earlier start that is
+/// still queued after a stop and a new start never opens a second GATT server, and any
+/// `Throwable` of the key task (an `Error` included) posts a clean stop.
+#[test]
+fn test_pxa8_stale_key_result_and_throwable() {
+    let service = kotlin_main(SERVICE_KT);
+    assert!(service.contains("catch (_: Throwable) { null }"));
+    assert!(!service.contains("catch (_: Exception) { null }"));
+    let serve = service.find("private fun serve(").unwrap();
+    let guard = service[serve..]
+        .find("if (server != null) return")
+        .expect("serve() returns when a server is already open")
+        + serve;
+    let open = service.find("openGattServer(").unwrap();
+    assert!(guard < open, "the guard precedes openGattServer");
+}

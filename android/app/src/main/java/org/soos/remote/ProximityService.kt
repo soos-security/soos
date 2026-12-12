@@ -118,8 +118,7 @@ class ProximityService : Service() {
             )
             receiver = true
             keys.execute {
-                // Keystore and StrongBox failures (security, I/O, provider) all stop the start.
-                val key = try { ProximityKey.publicPoint() } catch (_: Exception) { null }
+                val key = try { ProximityKey.publicPoint() } catch (_: Throwable) { null } // any failure stops
                 main.post { serve(key) }
             }
         } catch (_: RuntimeException) {
@@ -130,8 +129,10 @@ class ProximityService : Service() {
 
     /** Main thread: opens the GATT server with [key] once the Keystore work is done. */
     private fun serve(key: ByteArray?) {
-        // A stop (or the end of this instance) while the key was made: nothing to start.
+        // A stop or the end of this instance: nothing to start. A queued result of an earlier start
+        // (stop, then start again) finds the server of the first serve and leaves (no second server).
         if (destroyed || machine.state != ProximityState.STARTING) return
+        if (server != null) return
         if (key == null) return handle(ProximityEvent.START_FAILED)
         val manager: BluetoothManager = getSystemService(BluetoothManager::class.java)
             ?: return handle(ProximityEvent.START_FAILED)
