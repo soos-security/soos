@@ -994,47 +994,11 @@ pub fn sof0(jpeg: &[u8]) -> (u16, u16, u8) {
     (height, width, s[7])
 }
 
-/// Waits (virtual steps) until the view loop stops asking for frames: no new
-/// `next_frame` call across `quiet_steps` consecutive steps of `step_ms`. Returns the
-/// virtual time consumed. Used to detect a part write blocked on a full socket buffer.
-pub async fn wait_blocked(
-    h: &Harness,
-    spy: &SourceSpy,
-    step_ms: u64,
-    quiet_steps: u32,
-    max_ms: u64,
-) -> u64 {
-    let mut elapsed = 0;
-    let mut last = spy.started();
-    let mut quiet = 0;
-    // Let any frame already handed out reach the encoder and the socket.
-    loop {
-        let deadline = std::time::Instant::now() + Duration::from_millis(200);
-        while std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(1));
-            for _ in 0..SETTLE_ROUNDS {
-                yield_now().await;
-            }
-        }
-        h.advance_ms(step_ms).await;
-        elapsed += step_ms;
-        let now = spy.started();
-        if now == last {
-            quiet += 1;
-            if quiet >= quiet_steps {
-                return elapsed;
-            }
-        } else {
-            quiet = 0;
-            last = now;
-        }
-        assert!(elapsed < max_ms, "the view loop never blocked");
-    }
-}
-
-/// Like [`wait_blocked`], but every quiet step must stay quiet for a full real
-/// [`ENCODE_WAIT`] (auditor B7): a slow debug encode finishes within that window and asks
-/// for the next frame, so only a part write blocked on a full socket buffer is reported.
+/// Waits (virtual steps of `step_ms`) until the view loop stops asking for frames: no new
+/// `next_frame` call across `quiet_steps` consecutive steps, and every quiet step stays quiet
+/// for a full real [`ENCODE_WAIT`] (auditor B7): a slow debug encode finishes within that
+/// window and asks for the next frame, so only a part write blocked on a full socket buffer
+/// is reported. Returns the virtual time consumed.
 /// Panics if the loop never blocks within `max_ms` of virtual time.
 pub async fn wait_write_blocked(
     h: &Harness,
