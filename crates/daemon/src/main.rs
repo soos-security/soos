@@ -26,6 +26,11 @@ use soos_daemon::presence::logind::ZbusLogind;
 use soos_daemon::presence::switch::PresenceSwitch;
 use soos_daemon::presence::worker::PresenceWorker;
 use soos_daemon::presence::{DEFAULT_DRM_SYSFS_DIR, DEFAULT_KILL_SWITCH_DIR};
+use soos_daemon::proximity::gate::load_pairing;
+use soos_daemon::proximity::{
+    remove_status, supervise_runner, write_status, PairingStore, ProximityGate, ProximityMonitor,
+    ProximityRunner, ZbusBluez, BLUEZ_CALL_TIMEOUT_MS,
+};
 use soos_daemon::sd_notify::{self, NotifyOutcome};
 use soos_daemon::shutdown::{
     accept_until_shutdown, install_panic_hook, install_panic_hook_with, remaining_budget,
@@ -38,6 +43,9 @@ const CAMERA_HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Upper bound of the presence worker join at shutdown (GitHub #323).
 const PRESENCE_STOP_BUDGET: Duration = Duration::from_millis(500);
+
+/// Upper bound of the proximity runner join at shutdown (GitHub #683).
+const PROXIMITY_STOP_BUDGET: Duration = Duration::from_millis(500);
 
 /// Privileged background daemon for soos local biometric PAM verification.
 #[derive(Parser, Debug)]
@@ -197,6 +205,27 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
         );
         Arc::new(DeadManRule::open(lost_mode.clone(), window))
     });
+    // Proximity gate and walk-away lock (GitHub #683, `[proximity]`, off by default): one gate
+    // shared by the PAM path, the presence worker and the runner started after READY=1.
+    let proximity_settings = config.proximity;
+    let (proximity_gate, proximity_phone) = if proximity_settings.enabled() {
+        let (pairing, phone) = load_pairing(&PairingStore::system());
+        let gate = ProximityGate::new(
+            proximity_settings.gate,
+            proximity_settings.walk_away_lock,
+            pairing,
+        );
+        info!(
+            gate = proximity_settings.gate.as_str(),
+            walk_away_lock = proximity_settings.walk_away_lock,
+            walk_away_delay_s = proximity_settings.walk_away_delay_s,
+            pairing = pairing.as_str(),
+            "Proximity gate configured"
+        );
+        (Some(gate), phone)
+    } else {
+        (None, None)
+    };
     let mut dispatcher_builder =
         ConnectionDispatcher::with_pipeline(config.dispatcher, health.clone(), components)
             .with_inference_gate(inference_gate)
@@ -210,6 +239,9 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
             .with_auth_config(config.auth);
     if let Some(ref rule) = dead_man {
         dispatcher_builder = dispatcher_builder.with_dead_man_rule(Arc::clone(rule));
+    }
+    if let Some(ref gate) = proximity_gate {
+        dispatcher_builder = dispatcher_builder.with_proximity_gate(gate.clone());
     }
     let dispatcher = Arc::new(dispatcher_builder);
 
@@ -278,6 +310,54 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
         None
     };
 
+    // Proximity runner (GitHub #683): started after READY=1 like presence, only with a paired
+    // phone; BlueZ and logind are reached lazily, every call under its deadline.
+    let runtime_dir = config.socket.socket_dir.clone();
+    let proximity_runner = match (proximity_gate.clone(), proximity_phone) {
+        (Some(gate), Some(phone)) => match ProximityMonitor::new(
+            ZbusBluez::new(),
+            phone,
+            soos_proximity::ProximityConfig::default(),
+            Duration::from_millis(BLUEZ_CALL_TIMEOUT_MS),
+            0,
+        ) {
+            Ok(monitor) => {
+                let (stop, stop_rx) = tokio::sync::watch::channel(false);
+                let gate_for_supervisor = gate.clone();
+                let runner = ProximityRunner::new(
+                    monitor,
+                    gate,
+                    proximity_settings.walk_away_timer(),
+                    ZbusLogind::new(),
+                )
+                .with_status_dir(runtime_dir.clone());
+                let runner_task = tokio::spawn(runner.run(stop_rx.clone()));
+                let runner_abort = runner_task.abort_handle();
+                // The supervisor refuses through the gate if the runner dies or stalls.
+                let task = tokio::spawn(supervise_runner(
+                    runner_task,
+                    gate_for_supervisor,
+                    stop_rx,
+                    Some(runtime_dir.clone()),
+                ));
+                info!("Proximity runner started");
+                Some((stop, task, runner_abort))
+            }
+            Err(err) => {
+                error!(error = %err, "Proximity runner not started: invalid built-in thresholds");
+                None
+            }
+        },
+        (Some(gate), None) => {
+            // Not paired or refused store: no runner, one status record for `soos-admin`.
+            if let Err(kind) = write_status(&runtime_dir, &gate.status()) {
+                warn!(error = ?kind, "Proximity status file could not be written");
+            }
+            None
+        }
+        (None, _) => None,
+    };
+
     // Presence auto-unlock (GitHub #323): started only after READY=1, so startup never
     // waits for the system bus (the logind client connects lazily, with backoff).
     let presence = if config.presence.enabled && enforce_active_session {
@@ -315,6 +395,10 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
         }
         let worker = match dead_man {
             Some(ref rule) => worker.with_dead_man_rule(Arc::clone(rule)),
+            None => worker,
+        };
+        let worker = match proximity_gate {
+            Some(ref gate) => worker.with_proximity_gate(gate.clone()),
             None => worker,
         };
         let worker_task = tokio::spawn(worker.run(presence_rx));
@@ -370,6 +454,21 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
             warn!("Presence worker did not stop within its budget; aborting it");
         }
         worker_abort.abort();
+    }
+
+    if let Some((stop, task, runner_abort)) = proximity_runner {
+        let _ = stop.send(true);
+        let abort = task.abort_handle();
+        if tokio::time::timeout(PROXIMITY_STOP_BUDGET, task)
+            .await
+            .is_err()
+        {
+            abort.abort();
+            runner_abort.abort();
+        }
+    }
+    if proximity_gate.is_some() {
+        remove_status(&runtime_dir);
     }
 
     if let Some((trust_stop, task)) = trust_monitor {

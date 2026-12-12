@@ -30,6 +30,9 @@ distance bounding.
 | `machine` | `ProximityMachine`, `ProximityState`, `Transition`, `TransitionCause` | The state machine below. |
 | `challenge` | `ProximityChallenge`, `PcId`, `ChallengeSignature`, `ChallengeError` | Wire format of the signed challenge of #684. |
 | `record` | `encode_record`, `decode_record`, `RecordError` | Canonical text form of the pairing record. |
+| `gate` | `GateMode`, `GatePath`, `AdapterHealth`, `PairingState`, `GateDecision`, `decide` | The proximity gate decision of #683 (table below). |
+| `walk_away` | `WalkAwayTimer`, `DEFAULT_WALK_AWAY_DELAY_S` (30), `MIN_`/`MAX_WALK_AWAY_DELAY_S` (10/600) | One-shot walk-away lock timer of #683. |
+| `status` | `RuntimeStatus`, `encode_status`, `decode_status`, `StatusError` | Canonical text form of the daemon's runtime status file. |
 
 ## State machine
 
@@ -48,7 +51,8 @@ While the adapter is unavailable, silence never becomes `Away`; `adapter_ready` 
 absence clock. Times are monotonic milliseconds passed by the caller; a step back is clamped. Two
 transitions driven by samples or silence are at least the smaller dwell apart (property test), so
 noise around a threshold never flaps the state faster than the dwell. Only `Near` may satisfy a
-gate (`is_near`); `Uncertain` and `Away` both fail closed.
+gate (`is_near`); `Uncertain` and `Away` both refuse while the adapter works (see the gate below
+for Bluetooth off or broken).
 
 ## Challenge format (#684)
 
@@ -86,9 +90,80 @@ Second slice of #682, ADR 2026-12-12 "BLE Proximity Adapter Seam and Pairing Sto
 | `ProximityMonitor` | Runs every adapter call under its deadline (clamped to `10..=500` ms, `BLUEZ_CALL_TIMEOUT_MS`) and feeds `ProximityMachine`. A call past its deadline or any `BluezError` gives `Uncertain` at once. Logs only the transition (state names and cause). |
 | `PairingStore` | One record `device` in `/var/lib/soos/proximity/` (`0700` directory, `0600` record, owned by the daemon's user). Symlinks refused (`symlink_metadata`, `O_NOFOLLOW`), foreign owner or loose mode refused, size bounded; atomic save (`create_new` temporary file, `sync_all`, `rename`, directory sync), nothing left on failure. |
 
-The module is **not wired**: the daemon never starts the monitor or reads the state yet, so the
-gate is off and no unlock decision depends on it (invariant PXY21). Tests use the scripted
+Since #683 the module is wired only through the gate handle (invariant PXY21, widened): the
+dispatcher and the presence worker ask `ProximityGate`, `main.rs` starts the `ProximityRunner`,
+and nothing else names the module. Tests use the scripted
 `MockBluez` double (`crates/daemon/tests/it/proximity_tests.rs`); nothing touches the system bus.
+
+## Proximity gate and walk-away lock (#683)
+
+ADR 2026-12-12 "Proximity Gate and Walk-Away Lock". Owner decisions of 2026-12-12: the gate and
+the walk-away lock ship together; the phone first; **Bluetooth off or broken ignores the gate**
+(not fail closed); the gate also covers `sudo`, `su` and polkit; off by default.
+
+### Configuration (`/etc/soos/daemon.toml`)
+
+```toml
+[proximity]
+gate = "face_and_presence"   # "off" (default) | "face_and_presence" | "presence_only"
+walk_away_lock = true        # default false
+walk_away_delay_s = 30       # 10..=600, default 30
+```
+
+Unknown keys and values are hard config errors naming the key only.
+
+### Gate decision (`soos_proximity::decide`)
+
+In order: a mode that does not cover the path (`presence_only` for a face `Auth`) → `NotGated`;
+no paired phone → `Ignored(NotPaired)`; a refused pairing store → `Refuse(PairingInvalid)`;
+adapter `Off` / `Missing` / `Broken` → `Ignored`; otherwise `Near` → `Allow`, `Uncertain` →
+`Refuse(Uncertain)`, `Away` → `Refuse(Away)`. An adapter that has not answered yet (`Unknown`, the
+first second after start) counts as working, so the gate starts closed. `Broken` covers every
+other BlueZ failure: a call past its deadline, a bus error, a malformed reply, a BlueZ error.
+The adapter counts as `Off`, `Missing` or `Broken` only after three failed polls in a row
+(`UNAVAILABLE_AFTER_FAILURES`); before that it stays `Unknown` and the gate refuses, so one
+transient BlueZ error never opens the gate. Each reading is stamped: a reading older than
+`GATE_STALE_AFTER_MS` (5 s), or a runner that died, reads `Uncertain` with an `Unknown` adapter
+and refuses.
+
+A refusal of a face `Auth` (any service) is answered `Unavailable`/`PolicyRefused` before the
+attempt reservation and any camera wake: the PAM module returns `PAM_IGNORE` and the password
+prompt follows. The lock screen shows the generic text, never "phone not nearby" (open question 2
+of #683; the generic text is the safe default). A presence tick skips with
+`SkipReason::ProximityGate` before the lid check and the camera wake, and the gate is asked again
+right before `UnlockSession` (`ScanOutcome::ProximityRefused`).
+
+### Walk-away lock (`WalkAwayTimer`)
+
+Starts disarmed; `Near` with a working adapter arms it. `Away` with a working adapter for
+`walk_away_delay_s` fires once and disarms: never twice for one departure, re-armed only by the
+next `Near`; `Uncertain` and an unavailable adapter never lock and restart the clock. The daemon
+then calls logind `LockSession` on every seat session that is not locked yet (the call
+`POST /api/lock` makes) through the dedicated `ZbusLogind::lock_session`, under a 3 s bound; it
+never unlocks.
+
+### Runtime status
+
+The `ProximityRunner` polls every second and writes `/run/soos/proximity-status` (root `0640`,
+atomic, enums only: gate, walk-away, pairing, state, adapter) on every change; the file is
+removed when the daemon stops. An adapter that becomes unavailable is logged once per change
+(`warn`, "the proximity gate is ignored"), its recovery once (`info`). A supervisor task watches
+the runner: a runner that panics or returns closes the gate until the daemon restarts, and a
+stalled one closes it until it answers again; both are logged once and written to the file. `soos-admin status`
+prints a `Proximity Gate:` line, for example
+`IGNORED (Bluetooth off: face and presence work without the phone) [...]`; non-root users see
+"unknown (permission denied; run as root)".
+
+### What the gate protects against, and what it does not
+
+- **Protects**: a thief with the PC but not the phone cannot use face or presence unlock, even with
+  a working presentation attack (mitigates #516 and #570); a walk-away locks the session.
+- **Does not protect**: a **relay** attack that carries the phone's signal (it can at worst hold
+  the gate open, which is the behaviour without the feature); a thief who has the phone too; a face
+  match while the owner sits nearby; and, by the owner's choice, a thief who switches Bluetooth off
+  (for example the airplane-mode key or `rfkill` at the lock screen) or breaks the adapter: the
+  gate is then **ignored** and face works as without the feature (residual risk recorded in the
+  ADR, visible in the status).
 
 ## `soos-admin proximity status`
 
@@ -98,10 +173,16 @@ Read-only report of the store: `not paired`, `paired` (with the random device id
 `monitor`, `dir`. It never prints the Bluetooth address or the public key and never writes.
 `--dir` points it at another directory (tests).
 
+With the runner running (#683) it also reads `<--runtime-dir>/proximity-status` (default
+`/run/soos`): `gate` (mode), `gate_effect` (what the gate does now; `IGNORED (...)` when Bluetooth is
+off, missing or broken), `walk_away_lock`, `state`, `adapter`, `monitor: running`. Without the
+file the gate is `off` and the monitor `not running`.
+
 ## Still to come on #682
 
 `soos-admin proximity pair|unpair` (bonding, the soos GATT service check, the confirmation code,
-nothing stored on failure), starting the monitor in the daemon behind an opt-in configuration key
-with its state over IPC to `soos-admin` and the GUI, the Android foreground service and GATT
-characteristic. `scripts/uninstall.sh --purge-data` already removes `/var/lib/soos`, the store
-included.
+nothing stored on failure), the Android foreground service and GATT characteristic, and the state
+in the GUI. Until pairing ships, the gate and the walk-away lock stay inactive on real hardware
+(no record: `IGNORED (no phone paired)`). `scripts/uninstall.sh --purge-data` already removes
+`/var/lib/soos`, the store included; the status file lives under `/run/soos` and is removed at
+daemon stop.

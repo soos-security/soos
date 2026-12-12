@@ -50,6 +50,7 @@ use crate::preview::{
     PREVIEW_FORMAT_EMPTY,
 };
 use crate::preview_peer::{classify_preview_peer_cgroup, PreviewPeerError, PreviewPeerOrigin};
+use crate::proximity::ProximityGate;
 use crate::session::SessionValidator;
 use crate::session_policy::{
     classify_peer_placement, LocalSessionPolicy, LogindSource, PeerPlacement, SystemLogind,
@@ -74,6 +75,7 @@ use soos_protocol::types::{
     Event, EventKind, LockStateResponse, PreviewResponse, ReasonClass, Request, RequestId,
     RequestKind, Response, StatusResponse, Verdict, CURRENT_VERSION, MAX_MESSAGE_SIZE,
 };
+use soos_proximity::{GateDecision, GatePath};
 
 /// Validity window of a rendered `Response`: `expires = issued + RESPONSE_VALIDITY_NS`
 /// (GitHub #258). The PAM client rejects a response whose window is unset, inverted or
@@ -318,6 +320,8 @@ pub struct ConnectionDispatcher {
     /// Lost-mode latch (security review 2026-11-10, PPHY-02 / GitHub #570). `None` disables
     /// the clause entirely, which is what every pre-existing test harness wants.
     lost_mode: Option<LostMode>,
+    /// Proximity gate (GitHub #683, `[proximity] gate`): `None` (the default) never gates.
+    proximity: Option<ProximityGate>,
     /// Opt-in dead-man rule of lost mode (PPHY-02 / GitHub #570, batch 9 / #486). `None`
     /// (the default and `[lost_mode] auto_arm_after_hours = 0`) disables it.
     dead_man: Option<Arc<DeadManRule>>,
@@ -391,6 +395,7 @@ impl ConnectionDispatcher {
             face_backoff: default_face_backoff_store(),
             password_lock_fn: system_password_lock,
             lost_mode: None,
+            proximity: None,
             dead_man: None,
             auth: AuthConfig::default(),
         }
@@ -446,6 +451,7 @@ impl ConnectionDispatcher {
             face_backoff: default_face_backoff_store(),
             password_lock_fn: system_password_lock,
             lost_mode: None,
+            proximity: None,
             dead_man: None,
             auth: AuthConfig::default(),
         }
@@ -489,6 +495,16 @@ impl ConnectionDispatcher {
     #[must_use]
     pub fn with_lost_mode(mut self, lost_mode: LostMode) -> Self {
         self.lost_mode = Some(lost_mode);
+        self
+    }
+
+    /// Wires the proximity gate (GitHub #683, ADR 2026-12-12 "Proximity Gate and Walk-Away
+    /// Lock"): every face `Auth` (elevation services included) asks it at step 6e'', after the
+    /// lost-mode latch and before the deadline check, the reservation and any camera wake; a
+    /// refusal answers `Unavailable`/`PolicyRefused` (the PAM module's `PAM_IGNORE` fallback).
+    #[must_use]
+    pub fn with_proximity_gate(mut self, gate: ProximityGate) -> Self {
+        self.proximity = Some(gate);
         self
     }
 
@@ -1401,6 +1417,39 @@ impl ConnectionDispatcher {
                         uid = req.uid_hint,
                         suppressed,
                         "Lost mode is armed; refusing face authentication (password fallback)"
+                    );
+                });
+                let encoded = self.build_response(
+                    peer_uid,
+                    req.request_id,
+                    Verdict::Unavailable,
+                    ReasonClass::PolicyRefused,
+                )?;
+                return Ok(ResponseOutput {
+                    encoded_response: encoded,
+                    completion_error: None,
+                });
+            }
+        }
+
+        // Step 6e'': Proximity gate (GitHub #683): the owner's paired phone must be near for a
+        // face `Auth` of any service, `sudo`, `su` and polkit included (owner decision of
+        // 2026-12-12; it only restricts). Bluetooth off or broken ignores the gate (the runner
+        // logs that once). A refusal costs no attempt, no camera wake and no capture, and its
+        // wire answer is the generic policy refusal: nothing tells the lock screen why.
+        if req.kind == RequestKind::Auth {
+            if let Some(GateDecision::Refuse(reason)) = self
+                .proximity
+                .as_ref()
+                .map(|gate| gate.check(GatePath::Face))
+            {
+                self.log_rejection(|suppressed| {
+                    warn!(
+                        uid = req.uid_hint,
+                        reason = reason.as_str(),
+                        suppressed,
+                        "Proximity gate: the paired phone is not near; refusing face \
+                         authentication (password fallback)"
                     );
                 });
                 let encoded = self.build_response(

@@ -8,7 +8,7 @@
 )]
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::{CommandFactory, FromArgMatches};
 use soos_admin_cli::args::NetworkLockAction;
@@ -58,6 +58,15 @@ fn run() -> Result<(), AdminCliError> {
             match cli.format {
                 OutputFormat::Table => {
                     print!("{}", report.format_table());
+                    // GitHub #683: the proximity gate, from the daemon's runtime status file
+                    // next to its socket (an ignored gate is shown in upper case).
+                    let runtime_dir = socket_path.parent().unwrap_or(Path::new("/"));
+                    println!(
+                        "Proximity Gate:      {}",
+                        soos_admin_cli::proximity::runtime_summary(
+                            soos_admin_cli::proximity::read_runtime(runtime_dir)
+                        )
+                    );
                 }
                 OutputFormat::Json => {
                     println!("{}", report.to_json());
@@ -424,8 +433,11 @@ fn run_network_lock(action: &NetworkLockAction, format: OutputFormat) -> Result<
 /// Runs the `proximity` subcommand (GitHub #682): read-only, always exits 0.
 fn run_proximity(action: &soos_admin_cli::ProximityAction, format: OutputFormat) {
     match action {
-        soos_admin_cli::ProximityAction::Status { dir } => {
-            let report = soos_admin_cli::proximity::ProximityStatusReport::probe(dir);
+        soos_admin_cli::ProximityAction::Status { dir, runtime_dir } => {
+            let report = soos_admin_cli::proximity::ProximityStatusReport::probe_with_runtime(
+                dir,
+                soos_admin_cli::proximity::read_runtime(runtime_dir),
+            );
             match format {
                 OutputFormat::Table => print!("{}", report.format_table()),
                 OutputFormat::Json => println!("{}", report.to_json()),

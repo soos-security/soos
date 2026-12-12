@@ -44,6 +44,7 @@ use crate::pipeline::{
     classify_template, current_monotonic_nanos, current_monotonic_nanos_from_clock,
     current_unix_nanos, PipelineComponents, TemplateModelBinding, DECISION_BUDGET_MS,
 };
+use crate::proximity::ProximityGate;
 use soos_biometric_store::BiometricTemplate;
 use soos_inference_ort::EyeStateEstimator;
 use soos_intent::{IntentGesture, IntentOutcome, RejectReason};
@@ -51,6 +52,7 @@ use soos_policy::{
     AttentionConfig, AttentionRefusal, BackoffDecision, ConsensusDecision, FaceBackoffConfig,
 };
 use soos_protocol::types::ReasonClass;
+use soos_proximity::GatePath;
 
 pub use soos_presence_core::skip_reason::SkipReason;
 
@@ -97,6 +99,9 @@ pub enum ScanOutcome {
     /// rejected for a frame that did not match the owner, a bad eye score or a frame gap;
     /// GitHub #680): nothing is unlocked. A PAD failure during the burst is `SpoofVetoed`.
     IntentNotConfirmed,
+    /// The proximity gate refused at the re-check before `UnlockSession` (GitHub #683): the
+    /// owner's paired phone left during the scan; nothing is unlocked.
+    ProximityRefused,
 }
 
 /// Result of one tick.
@@ -237,6 +242,8 @@ pub struct PresenceWorker<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> {
     /// Last intent outcome logged, per lock period: logged once per lock period and outcome
     /// (only the enum, never an eye value).
     last_intent_notice: Option<(SessionId, u64, IntentOutcome)>,
+    /// Proximity gate (GitHub #683, `[proximity] gate`): `None` (the default) never gates.
+    proximity: Option<ProximityGate>,
 }
 
 impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> std::fmt::Debug
@@ -302,6 +309,7 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             intent: None,
             eye_state: None,
             last_intent_notice: None,
+            proximity: None,
         }
     }
 
@@ -442,6 +450,22 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
     pub fn with_dead_man_rule(mut self, rule: Arc<DeadManRule>) -> Self {
         self.dead_man = Some(rule);
         self
+    }
+
+    /// Wires the proximity gate (GitHub #683): a tick whose gate refuses is skipped before the
+    /// lid check, the attempt and any camera wake ([`SkipReason::ProximityGate`]), and the gate
+    /// is asked again right before `UnlockSession` ([`ScanOutcome::ProximityRefused`]).
+    #[must_use]
+    pub fn with_proximity_gate(mut self, gate: ProximityGate) -> Self {
+        self.proximity = Some(gate);
+        self
+    }
+
+    /// `true` when a wired proximity gate refuses presence unlock now.
+    fn proximity_refuses(&self) -> bool {
+        self.proximity
+            .as_ref()
+            .is_some_and(|gate| !gate.check(GatePath::Presence).allows())
     }
 
     /// The kill switches, the lost-mode latch, or an expired dead-man rule (which arms the
@@ -820,6 +844,11 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         {
             return self.skip(SkipReason::CameraTrustSuspended);
         }
+        // 7c. Proximity gate (GitHub #683): the owner's paired phone must be near. Before the
+        // lid check, the attempt and any camera wake.
+        if self.proximity_refuses() {
+            return self.skip(SkipReason::ProximityGate);
+        }
         // 8. Lid and screen gating ("when detectable").
         let lid = bounded(self.logind.lid_closed()).await;
         let screen = self.display.display_state();
@@ -938,7 +967,8 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             | ScanOutcome::LidClosed
             | ScanOutcome::AwaitingAbsence
             | ScanOutcome::CameraChanged
-            | ScanOutcome::IntentNotConfirmed => Some(ScanEnd::NotRecognized),
+            | ScanOutcome::IntentNotConfirmed
+            | ScanOutcome::ProximityRefused => Some(ScanEnd::NotRecognized),
         };
         match end {
             Some(end) => published.finish(end, (self.clock_fn)().ok()),
@@ -1264,6 +1294,10 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         }
         if self.stop_requested() {
             return ScanOutcome::ShuttingDown;
+        }
+        // The phone may have left during the scan (GitHub #683).
+        if self.proximity_refuses() {
+            return ScanOutcome::ProximityRefused;
         }
         // The captures may come from another device if the camera changed (GitHub #491).
         if self.pipeline.camera.identity_changes() != camera_epoch {

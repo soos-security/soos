@@ -152,3 +152,207 @@ fn test_pxy20_cli_status_is_read_only() {
     assert_eq!(json["gate"], "off");
     assert!(!String::from_utf8_lossy(&out.stdout).contains("A4:C1"));
 }
+
+// ---------------------------------------------------------------------------------------------
+// PXY30: the runtime view of the proximity gate (GitHub #683, ADR 2026-12-12 "Proximity Gate and
+// Walk-Away Lock"): read from `<runtime_dir>/proximity-status`, an ignored gate is visible.
+// ---------------------------------------------------------------------------------------------
+
+use soos_admin_cli::proximity::{
+    gate_effect, read_runtime, runtime_summary, RuntimeView, DEFAULT_RUNTIME_DIR, STATUS_FILE,
+};
+use soos_proximity::{
+    encode_status, AdapterHealth, GateMode, PairingState, ProximityState, RuntimeStatus,
+    MAX_STATUS_LEN,
+};
+
+fn status(gate: GateMode, state: ProximityState, adapter: AdapterHealth) -> RuntimeStatus {
+    RuntimeStatus {
+        gate,
+        walk_away: true,
+        pairing: PairingState::Paired,
+        state,
+        adapter,
+    }
+}
+
+fn write_runtime(dir: &Path, status: &RuntimeStatus) {
+    fs::write(dir.join(STATUS_FILE), encode_status(status)).unwrap();
+}
+
+/// PXY30: the defaults equal the daemon's runtime directory and status file name.
+#[test]
+fn test_pxy30_runtime_defaults() {
+    assert_eq!(DEFAULT_RUNTIME_DIR, "/run/soos");
+    assert_eq!(STATUS_FILE, "proximity-status");
+}
+
+/// PXY30: a missing file is "not running"; a valid one is read; anything else is invalid, a
+/// symlink and a FIFO included (never followed, never blocking).
+#[test]
+fn test_pxy30_read_runtime() {
+    let temp = tempfile::tempdir().unwrap();
+    assert_eq!(read_runtime(temp.path()), RuntimeView::NotRunning);
+    let s = status(
+        GateMode::FaceAndPresence,
+        ProximityState::Near,
+        AdapterHealth::Working,
+    );
+    write_runtime(temp.path(), &s);
+    assert_eq!(read_runtime(temp.path()), RuntimeView::Running(s));
+
+    let file = temp.path().join(STATUS_FILE);
+    fs::write(&file, "garbage\n").unwrap();
+    assert_eq!(read_runtime(temp.path()), RuntimeView::Invalid);
+    fs::write(&file, vec![b'a'; MAX_STATUS_LEN + 1]).unwrap();
+    assert_eq!(read_runtime(temp.path()), RuntimeView::Invalid);
+
+    fs::remove_file(&file).unwrap();
+    let target = temp.path().join("real");
+    write_runtime(temp.path(), &s);
+    fs::rename(&file, &target).unwrap();
+    symlink(&target, &file).unwrap();
+    assert_eq!(read_runtime(temp.path()), RuntimeView::Invalid);
+
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert_eq!(read_runtime(temp.path()), RuntimeView::Invalid);
+    fs::remove_dir(&file).unwrap();
+    assert!(Command::new("mkfifo")
+        .arg(&file)
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(read_runtime(temp.path()), RuntimeView::Invalid);
+}
+
+/// PXY30: what the gate does now, for every adapter condition; an ignored gate is upper case.
+#[test]
+fn test_pxy30_gate_effect_labels() {
+    let face = GateMode::FaceAndPresence;
+    assert_eq!(
+        gate_effect(&status(
+            GateMode::Off,
+            ProximityState::Away,
+            AdapterHealth::Working
+        )),
+        "off"
+    );
+    assert_eq!(
+        gate_effect(&status(face, ProximityState::Near, AdapterHealth::Working)),
+        "open (phone near)"
+    );
+    assert_eq!(
+        gate_effect(&status(face, ProximityState::Away, AdapterHealth::Working)),
+        "closed (phone away)"
+    );
+    assert_eq!(
+        gate_effect(&status(
+            face,
+            ProximityState::Uncertain,
+            AdapterHealth::Unknown
+        )),
+        "closed (phone not detected)"
+    );
+    for (adapter, needle) in [
+        (AdapterHealth::Off, "IGNORED (Bluetooth off"),
+        (AdapterHealth::Missing, "IGNORED (no Bluetooth adapter"),
+        (AdapterHealth::Broken, "IGNORED (Bluetooth adapter errors"),
+    ] {
+        let label = gate_effect(&status(face, ProximityState::Uncertain, adapter));
+        assert!(label.starts_with(needle), "{label}");
+        assert!(label.contains("work without the phone"), "{label}");
+        let summary = runtime_summary(RuntimeView::Running(status(
+            GateMode::PresenceOnly,
+            ProximityState::Uncertain,
+            adapter,
+        )));
+        assert!(summary.starts_with(needle), "{summary}");
+        assert!(summary.contains(adapter.as_str()), "{summary}");
+    }
+    let mut unpaired = status(face, ProximityState::Uncertain, AdapterHealth::Unknown);
+    unpaired.pairing = PairingState::NotPaired;
+    assert_eq!(gate_effect(&unpaired), "IGNORED (no phone paired)");
+    assert_eq!(runtime_summary(RuntimeView::NotRunning), "off");
+    assert!(runtime_summary(RuntimeView::Unreadable).contains("run as root"));
+}
+
+/// PXY30: the report carries the runtime view; the table and JSON show it and never the address
+/// or the key.
+#[test]
+fn test_pxy30_report_with_runtime() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("proximity");
+    write_store(&dir);
+    let view = RuntimeView::Running(status(
+        GateMode::FaceAndPresence,
+        ProximityState::Uncertain,
+        AdapterHealth::Off,
+    ));
+    let report = ProximityStatusReport::probe_with_runtime(&dir, view);
+    assert_eq!(report.pairing, PairingStatus::Paired);
+    assert_eq!(report.gate, "face_and_presence");
+    assert_eq!(report.monitor, "running");
+    assert_eq!(report.walk_away_lock, "on");
+    assert_eq!(report.state, Some("uncertain"));
+    assert_eq!(report.adapter, Some("off"));
+    assert!(report.gate_effect.starts_with("IGNORED"));
+    for text in [
+        report.format_table(),
+        report.to_json(),
+        format!("{report:?}"),
+    ] {
+        assert!(text.contains("IGNORED"), "{text}");
+        assert!(!text.contains(ADDRESS) && !text.contains("A4:C1"), "{text}");
+        assert!(!text.contains(&"42".repeat(8)), "{text}");
+    }
+}
+
+/// PXY30: the CLI reads the runtime file of `--runtime-dir` (proximity status) and of the
+/// socket directory (`soos-admin status`), and writes nothing.
+#[test]
+fn test_pxy30_cli_shows_the_runtime_view() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("proximity");
+    write_store(&dir);
+    let runtime = temp.path().join("run");
+    fs::create_dir(&runtime).unwrap();
+    write_runtime(
+        &runtime,
+        &status(
+            GateMode::FaceAndPresence,
+            ProximityState::Away,
+            AdapterHealth::Broken,
+        ),
+    );
+    let out = run(&[
+        "--format",
+        "json",
+        "proximity",
+        "status",
+        "--dir",
+        dir.to_str().unwrap(),
+        "--runtime-dir",
+        runtime.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["gate"], "face_and_presence");
+    assert_eq!(json["adapter"], "broken");
+    assert_eq!(json["state"], "away");
+    assert!(json["gate_effect"].as_str().unwrap().starts_with("IGNORED"));
+
+    let socket = runtime.join("daemon.sock");
+    let out = run(&["--socket-path", socket.to_str().unwrap(), "status"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let line = stdout
+        .lines()
+        .find(|l| l.starts_with("Proximity Gate:"))
+        .unwrap_or_else(|| panic!("status shows the proximity gate: {stdout}"));
+    assert!(line.contains("IGNORED (Bluetooth adapter errors"), "{line}");
+    assert_eq!(
+        fs::read_dir(&runtime).unwrap().count(),
+        1,
+        "nothing written"
+    );
+}
