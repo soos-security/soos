@@ -34,7 +34,7 @@ pub const MAX_PAD_ENSEMBLE_MODELS: usize = 4;
 pub const DEFAULT_MIN_FACE_CONFIDENCE: f32 = 0.70;
 
 /// Default cosine similarity threshold; equals `soos_policy::ThresholdConfig::DEFAULT_MATCH_THRESHOLD`
-/// (asserted by `crates/daemon/tests/vision_threshold_parity_tests.rs`).
+/// (asserted by `crates/daemon/tests/it/vision_threshold_parity_tests.rs`).
 ///
 /// 0.50 since the SFace switch (owner decision 2026-10-01, GitHub #278; LFW FAR 3.9e-6).
 pub const DEFAULT_MATCH_THRESHOLD: f32 = 0.50;

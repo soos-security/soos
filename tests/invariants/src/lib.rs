@@ -3622,7 +3622,7 @@ mod tests {
     /// `AI/architect_spec_pam_stack_and_peer_deadline.md` §4.7, DAL20): a structural guard
     /// that `crates/pam/src/ipc.rs` still writes the complete request before invoking the
     /// application's conversation callback (GitHub #663's fix). A textual/structural check
-    /// is sufficient here — `crates/daemon/tests/stalled_conversation_tests.rs` (DAL21) is
+    /// is sufficient here — `crates/daemon/tests/it/stalled_conversation_tests.rs` (DAL21) is
     /// the real behavioural proof of the same ordering, end to end against a real
     /// dispatcher.
     #[test]
