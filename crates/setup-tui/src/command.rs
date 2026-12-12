@@ -119,6 +119,17 @@ pub fn setup_args(a: &Answers) -> Result<Vec<String>, WizardError> {
     Ok(args)
 }
 
+/// The arguments of an interactive run: [`setup_args`], plus `--skip-packages` right after
+/// `--yes` when the user skipped the packages step.
+pub fn run_args(a: &Answers, skip_packages: bool) -> Result<Vec<String>, WizardError> {
+    let mut args = setup_args(a)?;
+    if skip_packages {
+        let at = args.len().min(1);
+        args.insert(at, "--skip-packages".to_string());
+    }
+    Ok(args)
+}
+
 /// Result of one `scripts/setup.sh` run, from its documented exit codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupOutcome {

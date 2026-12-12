@@ -1,4 +1,5 @@
-//! STW11: the `soos-setup` binary (non-interactive mode). The driven script is always a stub
+//! STW11, STW17: the `soos-setup` binary (non-interactive mode, and the refusals of the
+//! interactive mode without a terminal). The driven script is always a stub
 //! written by the test: no real setup.sh, no sudo, no systemctl.
 
 use std::fs;
@@ -70,7 +71,7 @@ fn test_stw11_host_refusal_or_usage() {
     match host_refusal() {
         Some(needle) => assert!(text(&out).contains(needle), "{}", text(&out)),
         None => assert!(
-            text(&out).contains("interactive wizard is not available yet"),
+            text(&out).contains("interactive wizard needs a terminal"),
             "{}",
             text(&out)
         ),
@@ -191,4 +192,74 @@ fn test_stw11_errors_run_nothing() {
     assert_eq!(out.status.code(), Some(2), "{}", text(&out));
     assert!(text(&out).contains("not a regular file"), "{}", text(&out));
     assert!(!out_file.exists());
+}
+
+/// STW17: without `--answers` the wizard is interactive: it needs a terminal on stdin and
+/// stdout (the test runs it with neither) and refuses `--print-command`; nothing is run.
+#[test]
+fn test_stw17_interactive_mode_needs_a_terminal() {
+    if host_refusal().is_some() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let out_file = dir.path().join("args.txt");
+    let script = stub(dir.path(), "exit 0");
+    let script_arg = script.to_str().unwrap();
+    let out = run(&["--setup-script", script_arg], &[("STW_OUT", &out_file)]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    assert!(
+        text(&out).contains("interactive wizard needs a terminal"),
+        "{}",
+        text(&out)
+    );
+    assert!(!text(&out).contains("not available yet"));
+    let out = run(
+        &["--print-command", "--setup-script", script_arg],
+        &[("STW_OUT", &out_file)],
+    );
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    assert!(
+        text(&out).contains("--print-command needs --answers"),
+        "{}",
+        text(&out)
+    );
+    assert!(!out_file.exists(), "the script never ran");
+    let out = run(&["--help"], &[]);
+    assert!(text(&out).contains("interactive"), "{}", text(&out));
+    assert!(!text(&out).contains("not available yet"));
+}
+
+/// STW11 (review M3): a `--setup-script` value without a `/` is the file in the current
+/// directory, the one that was checked, never a command looked up in `PATH`.
+#[test]
+fn test_stw11_bare_script_name_runs_the_checked_file() {
+    if host_refusal().is_some() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let out_file = dir.path().join("args.txt");
+    let a = answers(dir.path(), "enroll = false\n");
+    stub(dir.path(), "exit 5");
+    let out = Command::new(BIN)
+        .current_dir(dir.path())
+        .env("STW_OUT", &out_file)
+        .env("PATH", "/nonexistent")
+        .args([
+            "--answers",
+            a.to_str().unwrap(),
+            "--setup-script",
+            "setup-stub.sh",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(5), "{}", text(&out));
+    assert!(
+        text(&out).contains("./setup-stub.sh --yes"),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(
+        fs::read_to_string(&out_file).unwrap(),
+        "--yes\n--no-enroll\n"
+    );
 }
