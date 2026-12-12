@@ -85,7 +85,7 @@ The head ref, author and head repository reach the shell only through `env:`.
 | `portable-macos` | "Portable crates (macOS, non-required)" (GitHub #367, ADR 2026-10-13 "macOS Port in a Separate Repository", `Docs/MACOS_PORT.md`): on `macos-latest` (arm64; `ort-sys` has no x86_64 macOS prebuilt), `cargo clippy --locked -p <portable crates> --all-targets --all-features -- -D warnings` over `soos-frame`, `soos-protocol`, `soos-policy`, `soos-push-protocol`, `soos-inference-ort`, `soos-vision`, `soos-biometric-store`, then `cargo test` over the same set without `soos-biometric-store` (compiled only); same SHA-pinned actions and ORT cache pattern as the Linux jobs, no secrets | Runs on every pull request; **not** part of `ci-success`; the only advisory check of `scripts/pr_loop.sh` (see below) |
 | `ci-success` | Fails unless every job above succeeded (except `portable-macos`) | Single check to require in branch protection |
 | `distro-pam-matrix` | PAM matrix T1–T15 in the Fedora and Arch sandbox images (`tests/docker/run_matrix.sh fedora\|arch`, GitHub #162) | Push to `main` and manual dispatch only (rebuilds toolchain and module per image); not part of `ci-success` |
-| `distro-deploy` | Fedora and Arch packaging and deployment paths (GitHub #274): `tests/distro/run_distro_validation.sh fedora\|arch` (release build with `--locked`; Fedora: RPM built with `rpmbuild`, `rpm -i`, `authselect select custom/soos with-faillock`, `sudo`/`gdm` stacks; Arch: `build_arch.sh`, `pacman -U`, `system-auth`/screen-locker stacks; both: `soos-enroll --mock`, facial auth, password fallback, rollback), then the RPM or Arch branch of `tests/docker/test_packages.sh` in the same image and target volume (Arch: package built by the unprivileged user `soosbuild`, `root:root` archive entries and uid 0 installed files, `packaging/arch/PKGBUILD` built with `makepkg` and compared with the `build_arch.sh` layout; Arch `system-auth`: the documented edit applied to the stock pambase file, GitHub #301 / #309 / #316) | Push to `main` and manual dispatch only (full release build per image, 90 min ceiling); `fail-fast: false`; not part of `ci-success` because it is skipped on pull requests |
+| `distro-deploy` | Fedora and Arch packaging and deployment paths (GitHub #274): `tests/distro/run_distro_validation.sh fedora\|arch` (release build with `--locked`; Fedora: RPM built with `rpmbuild`, `rpm -i`, `authselect select custom/soos with-faillock`, `sudo`/`gdm` stacks; Arch: `build_arch.sh`, `pacman -U`, `system-auth`/screen-locker stacks; both: `soos-enroll --mock`, facial auth, password fallback, rollback), then the RPM or Arch branch of `tests/docker/test_packages.sh --skip-build` in the same image and target volume, which reuses the RPM (Fedora) or `target/release` (Arch) that the previous step built, so the Fedora job compiles the workspace once, inside `rpmbuild` `%build` (ADR 2026-12-12 "Fedora Package Built Once in CI", GitHub #789) (Arch: package built by the unprivileged user `soosbuild`, `root:root` archive entries and uid 0 installed files, `packaging/arch/PKGBUILD` built with `makepkg` and compared with the `build_arch.sh` layout; Arch `system-auth`: the documented edit applied to the stock pambase file, GitHub #301 / #309 / #316) | Push to `main` and manual dispatch only (full release build per image, 90 min ceiling); `fail-fast: false`; not part of `ci-success` because it is skipped on pull requests |
 
 ### Advisory macOS Job and the Merge Gate (GitHub #367)
 `main` has no branch protection, so `scripts/pr_loop.sh` is the merge gate, and `CI Success` alone is not
@@ -263,6 +263,11 @@ the runner ([RELEASING.md](RELEASING.md)). Enforced by
 - **Empty Docker build context** (`.dockerignore`): the sandbox Dockerfiles never `COPY` sources,
   so `target/` is never uploaded to the Docker daemon. The only file sent is
   `scripts/install_rustup.sh` (verified rustup bootstrap, below).
+- **One Fedora release build** (GitHub #789): `distro-deploy` (fedora) used to compile the
+  workspace three times (a host build the RPM path never read, `rpmbuild`, and a second
+  `rpmbuild` in `test_packages.sh`), about 30 minutes. It now compiles once, in `rpmbuild`
+  `%build`, and `test_packages.sh --skip-build` tests that same RPM (expected ~13–14 minutes;
+  push to `main` only, no pull-request effect).
 
 ### Pinned Rust Toolchain
 `rust-toolchain.toml` pins `channel = "1.98.1"` (components `clippy`, `rustfmt`; user decision
@@ -451,6 +456,12 @@ stale `target/release/libpam_soos.so` from the bind-mounted host checkout is nev
 `tests/distro/{debian_ubuntu,fedora_rhel,arch_linux}_test.sh`) likewise always run
 `cargo build --locked --release --workspace` before packaging, unless the caller passes
 `--skip-build` on purpose; an existing release binary is never a reason to skip the build.
+`fedora_rhel_test.sh` runs that host build only in its install-sh mode: in the RPM mode nothing
+reads `target/release/`, because `rpmbuild` `%build` compiles the payload from the source tarball
+(which excludes `target/`). `test_packages.sh --skip-build` reuses the one main RPM already in
+`target/packages/` and fails closed when it is missing, ambiguous, or does not match the
+`Cargo.toml` version and the container architecture; `distro-deploy` passes it only on the step
+that follows the build in the same job and named volume (GitHub #789).
 
 The matrix (see [`PAM_DOCKER_TEST_MATRIX.md`](PAM_DOCKER_TEST_MATRIX.md)) covers nominal facial
 authorization, daemon timeout and crash fallbacks with valid and invalid passwords, native
