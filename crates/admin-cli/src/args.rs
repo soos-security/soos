@@ -92,6 +92,36 @@ pub enum Commands {
 
     /// Remote companion checks (read-only; GitHub #586).
     Remote(RemoteArgs),
+
+    /// Physical security keys: list and revoke enrolled keys (root only; GitHub #817).
+    Key(KeyArgs),
+}
+
+/// Arguments for the `key` command (GitHub #817).
+#[derive(Parser, Debug, Clone)]
+pub struct KeyArgs {
+    /// Action to perform.
+    #[command(subcommand)]
+    pub action: KeyAction,
+}
+
+/// `key` actions. Never prints a credential id, public key, PIN or signature.
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum KeyAction {
+    /// List the enrolled keys: key id, user, label, kind and status.
+    List {
+        /// Key store directory (a tempdir in tests).
+        #[arg(long, default_value = crate::hwkey::DEFAULT_HWKEY_DIR)]
+        dir: PathBuf,
+    },
+    /// Revoke a key for ever (a lost or stolen key); it stays listed as revoked.
+    Revoke {
+        /// The key id shown by `soos-admin key list`.
+        key_id: String,
+        /// Key store directory (a tempdir in tests).
+        #[arg(long, default_value = crate::hwkey::DEFAULT_HWKEY_DIR)]
+        dir: PathBuf,
+    },
 }
 
 /// Arguments for the `remote` command (GitHub #586).

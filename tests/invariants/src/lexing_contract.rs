@@ -335,6 +335,10 @@ const PAM_FORBIDDEN_PROXIMITY_PACKAGES: [&str; 6] = [
     "bluez-async",
 ];
 
+/// Packages that must never be in the graph of `soos-pam` (GitHub #817): the physical security
+/// key logic and its hidraw adapter run in the daemon and the admin CLI only.
+const PAM_FORBIDDEN_HWKEY_PACKAGES: [&str; 2] = ["soos-hwkey", "soos-hwkey-adapter"];
+
 /// Package names in the resolved normal (non-dev, non-build) dependency graph of `package`,
 /// for every target platform and every feature.
 fn normal_dependency_packages(package: &str) -> Vec<String> {
@@ -485,5 +489,15 @@ fn test_fil_pam_dependency_graph_has_no_async_runtime() {
         proximity.is_empty(),
         "ARCHITECTURE VIOLATION: proximity, D-Bus or Bluetooth crate reachable from soos-pam: \
          {proximity:?}"
+    );
+    // GitHub #817 (ADR 2026-12-12 "Physical Security Key Unlock (FIDO2) and Lock on Removal"):
+    // the PAM module only ever sees the daemon's verdict, never the key logic or hidraw.
+    let hwkey: Vec<&String> = pam
+        .iter()
+        .filter(|name| PAM_FORBIDDEN_HWKEY_PACKAGES.contains(&name.as_str()))
+        .collect();
+    assert!(
+        hwkey.is_empty(),
+        "ARCHITECTURE VIOLATION: security key crate reachable from soos-pam: {hwkey:?}"
     );
 }

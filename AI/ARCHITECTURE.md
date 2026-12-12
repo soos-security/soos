@@ -330,6 +330,8 @@ soos/
 │   ├── lights/                   # soos-lights intruder alarm lights: blocking OpenRGB SDK client on loopback, strobe drivers, restore record (ADR 2026-12-12)
 │   ├── locate/                   # soos-locate on-request position of the PC: redacted fix, gate, GeoClue2 adapter (ADR 2026-12-12, GitHub #679)
 │   ├── proximity/                # soos-proximity BLE proximity token logic, std only: machine, gate decision, walk-away timer; used by soos-daemon and soos-admin-cli (ADR 2026-12-12 "BLE Proximity Token Foundation", "Proximity Gate and Walk-Away Lock")
+│   ├── hwkey/                    # soos-hwkey pure physical security key logic: store rules, challenges, ES256 assertion verification, plain-stick pad, mode decision, lock on removal; used by soos-hwkey-adapter and soos-admin-cli (ADR 2026-12-12 "Physical Security Key Unlock (FIDO2) and Lock on Removal")
+│   ├── hwkey-adapter/            # soos-hwkey-adapter authenticator seam and mock, CTAPHID framing, FIDO hidraw discovery, 0600 credential store file; pure Rust, no libfido2; used by soos-admin-cli (same ADR, GitHub #817)
 │   ├── push-protocol/            # soos-push-protocol pure push wire contract (§13)
 │   ├── push-sender/              # soos-push-sender sandboxed outbound Web Push user service (§13)
 │   ├── lockstatus/               # soos-lockstatus user-level lock-screen scan-state bridge (ADR 2026-10-15)

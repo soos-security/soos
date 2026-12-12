@@ -3938,6 +3938,8 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "soos-camera-v4l",
+ "soos-hwkey",
+ "soos-hwkey-adapter",
  "soos-pam",
  "soos-protocol",
  "soos-proximity",
@@ -4128,6 +4130,31 @@ dependencies = [
  "tracing-subscriber",
  "zbus",
  "zeroize",
+]
+
+[[package]]
+name = "soos-hwkey"
+version = "0.1.0"
+dependencies = [
+ "p256",
+ "proptest",
+ "sha2 0.10.9",
+ "subtle",
+]
+
+[[package]]
+name = "soos-hwkey-adapter"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "libc",
+ "nix",
+ "p256",
+ "sha2 0.10.9",
+ "soos-hwkey",
+ "soos-hwkey-adapter",
+ "tempfile",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
