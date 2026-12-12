@@ -156,7 +156,7 @@ struct Extracted {
 }
 
 /// Every crate extracted so far, in the order of spec section 6.
-const EXTRACTED: [Extracted; 6] = [
+const EXTRACTED: [Extracted; 7] = [
     Extracted {
         dir: "crates/web-crypto",
         package: "soos-web-crypto",
