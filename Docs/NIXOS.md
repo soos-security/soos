@@ -85,8 +85,6 @@ path instead of silently producing a broken binary:
 |---|---|
 | `/usr/bin/pkexec` | `/run/wrappers/bin/pkexec` (the setuid wrapper lives there) |
 | `/usr/bin/systemctl` | `/run/current-system/sw/bin/systemctl` |
-| `/usr/bin/touch` | `/run/current-system/sw/bin/touch` |
-| `/usr/bin/rm` | `/run/current-system/sw/bin/rm` |
 
 `/run/current-system/sw/bin` is used on purpose rather than a store path: the helpers must
 follow the activated system generation, not the generation that built the package.
