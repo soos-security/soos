@@ -56,6 +56,6 @@ the tools at most once, and a leftover record is restored through the backend th
 ## 5. Tests
 
 `crates/ring/tests` (every test runs on the manual clock and the mock sink; the spawn tests use scripts in a temporary
-directory), the integration tests of `crates/remote/tests/ring_*`, and the invariants of
+directory), the integration tests of `crates/remote/tests/ring_server_tests.rs` and `crates/remote/tests/it/ring_*`, and the invariants of
 `tests/invariants/src/remote_ring_contract.rs`. The PulseAudio adapter is covered by recorded outputs only and is
 unverified against a live server.

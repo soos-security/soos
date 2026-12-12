@@ -281,6 +281,7 @@ Build and Test Loop and Crate Granularity", GitHub #670).
 | Type-check one crate | `cargo check --locked -p <package>` | after each edit |
 | Test one crate | `cargo nextest run --locked -p <package> --all-features` (or `cargo test --locked -p <package> --all-features`) | while iterating |
 | Narrow to one test target | `cargo test --locked -p <package> --all-features --test <name>` | a failing suite |
+| Narrow to one suite of a consolidated target | `cargo test --locked -p soos-remote --all-features --test it -- server_tests::` (each former test file is a module of `tests/it`, GitHub #671) | a failing suite of `soos-remote` |
 | Full gate (the CI quality jobs) | `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, `cargo test --locked --workspace --all-targets --all-features`, `cargo deny --locked check` | once, before the commit (`./save.sh` runs it) |
 | Local optimized build | `cargo build --locked --profile release-fast` | performance checks while iterating (never installed or packaged) |
 | Release build | `cargo build --release --locked --workspace` | install, packaging, Docker PAM matrix, release-path changes only |
