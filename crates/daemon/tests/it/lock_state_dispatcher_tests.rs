@@ -204,6 +204,7 @@ fn lock(state: LockWidgetState, sequence: u64) -> Reply {
         version: CURRENT_VERSION,
         state,
         sequence,
+        remote_view: false,
     })
 }
 

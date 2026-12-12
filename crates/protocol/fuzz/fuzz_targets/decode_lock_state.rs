@@ -7,7 +7,8 @@ use soos_protocol::types::{
 use soos_protocol::{decode, encode};
 
 // GitHub #380 (PR 1 of #352): the lock-state decoder must never panic, a decoded answer is
-// one of the three collapsed states within the 12-byte bound, it round-trips, and no frame
+// one of the three collapsed states within the 13-byte bound (12 before the `remote_view` byte
+// of GitHub #763), it round-trips, and no frame
 // is ever both a `LockStateResponse` and a `Response` (answer vs refusal are unambiguous).
 fuzz_target!(|data: &[u8]| {
     if let Ok(resp) = decode::<LockStateResponse>(data) {

@@ -30,6 +30,9 @@ pub const RING_NOT_RECOGNIZED: Rgb = WARN_BORDER;
 pub const STAR: Rgb = PINK;
 /// Label text.
 pub const LABEL: Rgb = PALE;
+/// The remote camera view line (GitHub #763): the warning colour, never used by the idle or
+/// scanning widget.
+pub const REMOTE_VIEW: Rgb = WARN_BORDER;
 
 /// Linear mix `a·(1 − t) + b·t` per channel, rounded; `t` clamped to `[0, 1]`, non-finite = 0.
 #[must_use]

@@ -172,6 +172,9 @@ pub struct Layout {
     pub label_scale: u32,
     /// Top of the label.
     pub label_top: f32,
+    /// Top of the remote camera view line (GitHub #763), one and a half label lines below the
+    /// label top.
+    pub remote_top: f32,
     /// Everything the widget may draw, at every shake offset, clipped to the surface.
     pub widget: Rect,
 }
@@ -192,14 +195,16 @@ impl Layout {
         let cx = w / 2.0;
         let cy = h * WIDGET_CENTER_Y_FRACTION;
         let label_top = cy + radius * 1.5;
-        let label_half = px_f32(crate::font::text_width(
-            soos_lockstatus::format::NOT_RECOGNIZED_TEXT,
-            label_scale,
-        )) / 2.0;
+        let line_h = px_f32(crate::font::GLYPH_H.saturating_mul(label_scale));
+        let remote_top = label_top + line_h * 1.5;
+        let label_half = px_f32(
+            crate::font::text_width(soos_lockstatus::format::NOT_RECOGNIZED_TEXT, label_scale).max(
+                crate::font::text_width(soos_lockstatus::format::REMOTE_VIEW_TEXT, label_scale),
+            ),
+        ) / 2.0;
         let reach_x = (radius + stroke / 2.0).max(label_half) + SLIDE_PX + BOX_MARGIN_PX;
         let top = cy - radius - stroke / 2.0 - BOX_MARGIN_PX;
-        let bottom =
-            label_top + px_f32(crate::font::GLYPH_H.saturating_mul(label_scale)) + BOX_MARGIN_PX;
+        let bottom = remote_top + line_h + BOX_MARGIN_PX;
         let x0 = to_px((cx - reach_x).floor()).min(width);
         let x1 = to_px((cx + reach_x).ceil()).min(width);
         let y0 = to_px(top.floor()).min(height);
@@ -220,6 +225,7 @@ impl Layout {
             star_half: STAR_HALF_FRACTION * radius,
             label_scale,
             label_top,
+            remote_top,
             widget,
         })
     }

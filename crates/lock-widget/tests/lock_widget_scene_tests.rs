@@ -17,7 +17,7 @@
 
 use soos_lock_widget::palette::{self, ring_color, RING_IDLE, RING_NOT_RECOGNIZED, RING_SCANNING};
 use soos_lock_widget::scene::Scene;
-use soos_lockstatus::format::{NOT_RECOGNIZED_TEXT, SCANNING_TEXT};
+use soos_lockstatus::format::{NOT_RECOGNIZED_TEXT, REMOTE_VIEW_TEXT, SCANNING_TEXT};
 use soos_lockstatus::motion::{
     cubic_bezier, MotionPrefs, AMBIENT_REPAINT_MS, EASE_STANDARD, PENDING_LOOP_MAX_MS, SLIDE_PX,
     T_MEDIUM_MS, T_PENDING_MS, T_SHORT_MS,
@@ -28,7 +28,11 @@ const FULL: MotionPrefs = MotionPrefs { reduced: false };
 const REDUCED: MotionPrefs = MotionPrefs { reduced: true };
 
 fn v(state: ViewState, sequence: u64) -> LockView {
-    LockView { state, sequence }
+    LockView {
+        state,
+        sequence,
+        remote_view: false,
+    }
 }
 
 /// Circular distance on the star's [0, 180) angle domain.
@@ -346,5 +350,54 @@ fn test_lka8_neutral_idle_answer_is_not_a_new_epoch() {
     for t in (PENDING_LOOP_MAX_MS..PENDING_LOOP_MAX_MS + 6000).step_by(13) {
         assert_eq!(s.frame(t).star_angle_deg, 0.0, "{t}");
         assert!(!s.frame(t).animating, "{t}");
+    }
+}
+
+/// RVI6 (GitHub #763): the remote view line follows the polled flag at once, alone (no motion,
+/// no ring or label change), on every scan state, also under reduced motion; an unavailable poll
+/// clears it.
+#[test]
+fn test_rvi_scene_shows_the_remote_view_line() {
+    for prefs in [FULL, REDUCED] {
+        let mut scene = Scene::new(prefs, 0);
+        assert_eq!(scene.frame(0).remote_label, "");
+        let idle = scene.frame(0);
+        let remote_idle = LockView {
+            remote_view: true,
+            ..v(ViewState::Idle, 2)
+        };
+        scene.update(remote_idle, 100);
+        let f = scene.frame(100);
+        assert_eq!(f.remote_label, REMOTE_VIEW_TEXT);
+        assert_eq!(
+            (f.ring, f.label, f.offset_x),
+            (idle.ring, idle.label, idle.offset_x)
+        );
+        assert!(!f.animating, "the line alone never animates");
+
+        let remote_failed = LockView {
+            remote_view: true,
+            ..v(ViewState::NotRecognized, 3)
+        };
+        scene.update(remote_failed, 200);
+        assert_eq!(scene.frame(200).remote_label, REMOTE_VIEW_TEXT);
+        assert_eq!(scene.frame(200).label, NOT_RECOGNIZED_TEXT);
+
+        // The flag clears while the scan state stays the same.
+        scene.update(v(ViewState::NotRecognized, 3), 300);
+        assert_eq!(scene.frame(300).remote_label, "");
+        assert_eq!(scene.frame(300).label, NOT_RECOGNIZED_TEXT);
+
+        scene.update(
+            LockView {
+                remote_view: true,
+                ..v(ViewState::Scanning, 4)
+            },
+            400,
+        );
+        assert_eq!(scene.frame(400).remote_label, REMOTE_VIEW_TEXT);
+        assert_eq!(scene.frame(400).label, SCANNING_TEXT);
+        scene.update(LockView::UNAVAILABLE, 500);
+        assert_eq!(scene.frame(500).remote_label, "");
     }
 }

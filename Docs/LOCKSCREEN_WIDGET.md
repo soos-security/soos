@@ -52,6 +52,25 @@ client budget for a non-match, a timing oracle this widget's own 3.24 s reveal f
 because it is a lock-screen-side mechanism, independent of the PAM wire response
 (`crates/daemon/src/lock_state.rs` header, `Docs/PAM_MODULE.md` §8).
 
+### 2.1 Remote camera view line (GitHub #763, on by default)
+
+While `soos-remote` serves a live camera view of this PC (`Docs/REMOTE_COMPANION.md` section 2f),
+the daemon raises a **remote view** flag that both adapters show next to the scan state, whatever
+that state is. It is device-wide: every local user's lock screen shows it, whoever's companion
+runs the view. It appears with the first admitted view request and clears at most
+`REMOTE_VIEW_HOLD_MS` (5 s) after the last one, before the camera LED goes off (10 s by default).
+There is no option to hide it.
+
+| Adapter | Shown while a remote view runs |
+|---|---|
+| swaylock-plugin widget | a second line "Remote camera view" in amber below the scan label (no motion) |
+| hyprlock `--once --format label` | the scan label, two spaces, `◉  Remote camera view` |
+| hyprlock `--once --format glyph` / `text` | the scan glyph or words, two spaces, `◉` or "Remote camera view" (alone while idle in `text`) |
+| `--watch` JSON, GNOME Shell extension | not yet: the extension accepts exactly three keys, so the key comes with its extension update (follow-up of #763) |
+
+A transport error drops the flag like every other datum (the line disappears). The flag only says
+that a view is being served: never who views, from where, or what the camera sees.
+
 ## 3. Build and install
 
 Both programs run as the locked user; they need no privilege beyond the `soos` group membership
@@ -201,7 +220,8 @@ monitor, one widget per output) could hold the connection `pam_soos.so` needs. E
   silent for an unsafe lock file).
 
 The file holds one line such as `v1 scanning 3 0 123456 6db2722693fa5425` (state, sequence,
-failure count, `CLOCK_BOOTTIME` milliseconds, a hash of the socket path). It is the user's own
+failure count, `CLOCK_BOOTTIME` milliseconds, a hash of the socket path), followed by the field
+` remote_view` while a remote camera view is served (§2.1; never on an unavailable record). It is the user's own
 coarse state; another process of the same user can make the adapters show a wrong state or none,
 never a success state and never another user's state.
 

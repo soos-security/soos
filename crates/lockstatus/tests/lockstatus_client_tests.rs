@@ -85,7 +85,8 @@ fn test_lka1_each_state_is_fetched() {
             fetch_view(&daemon.path, my_uid(), BUDGET),
             LockView {
                 state: expected,
-                sequence: 11
+                sequence: 11,
+                remote_view: false,
             }
         );
     }
@@ -239,4 +240,18 @@ fn test_lka1_zero_budget_never_touches_the_socket() {
 fn test_lka1_overlong_socket_path_is_unavailable() {
     let long = std::path::PathBuf::from(format!("/tmp/{}", "x".repeat(200)));
     assert_eq!(fetch_view(&long, my_uid(), BUDGET), LockView::UNAVAILABLE);
+}
+
+/// RVI4 (GitHub #763): the client decodes the remote view flag of the daemon answer.
+#[test]
+fn test_rvi_remote_view_flag_is_fetched() {
+    let daemon = MockDaemon::start(Behavior::AnswerRemoteView(LockWidgetState::Scanning, 12));
+    assert_eq!(
+        fetch_view(&daemon.path, my_uid(), BUDGET),
+        LockView {
+            state: ViewState::Scanning,
+            sequence: 12,
+            remote_view: true,
+        }
+    );
 }

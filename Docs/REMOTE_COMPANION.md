@@ -1124,14 +1124,18 @@ a CSS class only (the Content Security Policy is unchanged), is kept in memory f
 of the page, so the next view starts in the same mode, and is never stored.
 
 **Awareness.** The camera **LED** lights while the daemon captures, and stays on for about 10 s
-after the last frame; there is no on-screen indicator. The LED does **not** tell a person at
+after the last frame. The LED does **not** tell a person at
 the PC that a remote view runs: while a session is locked and the screen is on, presence
 auto-unlock scans every few seconds and keeps the camera, and so the LED, on anyway
 (`Docs/DISTRIBUTION_DEPLOYMENT.md` §5.5), and some sensors have no LED that follows infrared
 capture (security review 2026-11-10, GitHub #591, accepted residual). With the default
-`camera_view_unlocked = false` a view runs only while the owner's session is locked; an
-on-screen sign during a view is not implemented yet (feature issue #763, enabled by default
-once built). A view sends
+`camera_view_unlocked = false` a view runs only while the owner's session is locked. The
+reliable sign is on the screen (GitHub #763, always on): while a view is served the daemon raises
+a device-wide remote view flag that the lock-screen adapters show, the swaylock-plugin widget as
+an amber "Remote camera view" line and the hyprlock label as `◉  Remote camera view`
+(`Docs/LOCKSCREEN_WIDGET.md` §2.1); it clears at most 5 s after the last frame. Not covered yet:
+the GNOME Shell lock-screen extension and an indicator while the session is unlocked (`soos-gui`
+or a desktop notification), both follow-ups of #763. A view sends
 **no push notification**, even with push configured (section 2d): the notification sent at
 view start was removed at the owner's request (2026-10-07); push stays for the failed-password
 alerts only. The journal records `camera view started`, `camera view ended` and `camera view refused` (fixed
@@ -2708,9 +2712,10 @@ reason classes.
   - Pixels transit `tailscaled` (and, over Funnel, Tailscale's relays, TLS terminated on the
     PC); kernel socket buffers and `tailscaled`'s memory are outside soos' control; the phone
     can screen-record.
-  - There is no on-screen indicator yet (feature issue #763), and the camera LED does not
-    reveal a view while presence scans keep the camera on (section 2f "Awareness", GitHub
-    #591); the `camera view started` / `ended` journal lines name the path and passkey.
+  - The on-screen indicator covers the swaylock-plugin widget and hyprlock only (GitHub #763,
+    section 2f "Awareness"); the GNOME Shell extension and an unlocked session show nothing
+    yet, and the camera LED does not reveal a view while presence scans keep the camera on
+    (GitHub #591); the `camera view started` / `ended` journal lines name the path and passkey.
   - The daemon reads the peer cgroup by PID after `SO_PEERCRED`; PID reuse within a connection
     is theoretically possible and only affects this administrative classification.
 - Battery level (section 2g): the value is only as fine as the kernel and the firmware report
@@ -2810,7 +2815,8 @@ reason classes.
   Google and Mozilla (section 2d covers failed-password alerts and the test notification, section
   2j "Offline history" the back-online notification).
 - Any recording, snapshot or still image of the **live camera** view (section 2f), audio capture and camera audio,
-  H.264/WebRTC or any other live camera transport, an on-screen indicator, any image decoder
+  H.264/WebRTC or any other live camera transport, an on-screen indicator outside the lock-screen
+  adapters of `Docs/LOCKSCREEN_WIDGET.md` §2.1 (GitHub #763 follow-ups), any image decoder
   inside `soos-remote` (the daemon converts frames for it), and any embedding or evidence access.
 - Any phone-chosen sound, text-to-speech or remote volume control: the ring (section 2m) plays one
   embedded alarm only; audio capture of any kind stays out of scope.

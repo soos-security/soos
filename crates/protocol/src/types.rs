@@ -366,8 +366,8 @@ impl Drop for PreviewResponse {
 }
 
 /// Largest encoded [`LockStateResponse`] payload: `version` (1) + `state` (1) + `sequence`
-/// (`u64` varint, at most 10).
-pub const LOCK_STATE_RESPONSE_MAX_PAYLOAD: usize = 12;
+/// (`u64` varint, at most 10) + `remote_view` (1, GitHub #763).
+pub const LOCK_STATE_RESPONSE_MAX_PAYLOAD: usize = 13;
 
 /// Collapsed scan state shown at a locked screen (ADR 2026-10-13 "Read-Only Lock-Screen State
 /// Channel", owner decision of 2026-10-13 on #352).
@@ -435,6 +435,10 @@ pub struct LockStateResponse {
     /// Per-UID visible transition counter; `0` when nothing was ever published. It restarts
     /// when the daemon restarts or forgets the UID: a lower value starts a new epoch.
     pub sequence: u64,
+    /// Whether a `soos-remote` live camera view is being served (GitHub #763, ADR 2026-12-12
+    /// "On-Screen Remote View Indicator"): one raw byte, `0` or `1`, any other value is a
+    /// decode error. Device-wide (not per UID); `false` in every neutral answer.
+    pub remote_view: bool,
 }
 
 impl LockStateResponse {

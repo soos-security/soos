@@ -2116,7 +2116,7 @@ impl ConnectionDispatcher {
         request_id: RequestId,
     ) -> Result<ResponseOutput, DaemonError> {
         let Ok(now_ns) = self.now_nanos() else {
-            return encode_lock_state(LockStateView::neutral());
+            return encode_lock_state(LockStateView::neutral(), false);
         };
         let within_quota = self
             .lock_state_limiter
@@ -2148,13 +2148,18 @@ impl ConnectionDispatcher {
             tokio::task::spawn_blocking(move || validator.has_local_seat_session(uid_hint)),
         )
         .await;
-        let view = if matches!(local_seat, Ok(Ok(true))) {
-            self.lock_state.view(uid_hint, now_ns)
+        // The remote view flag (GitHub #763) is device-wide but, like the scan state, only
+        // answered to a UID with a local seat session: the neutral answer carries `false`.
+        let (view, remote_view) = if matches!(local_seat, Ok(Ok(true))) {
+            (
+                self.lock_state.view(uid_hint, now_ns),
+                self.lock_state.remote_view_active(now_ns),
+            )
         } else {
-            LockStateView::neutral()
+            (LockStateView::neutral(), false)
         };
         debug!(peer_uid = peer_uid, "Served lock-screen snapshot");
-        encode_lock_state(view)
+        encode_lock_state(view, remote_view)
     }
 
     /// Seals the capture that vetoed a request as a presentation attack into the evidence
@@ -2377,6 +2382,12 @@ impl ConnectionDispatcher {
         };
 
         pipe.camera.notify_activity();
+        // GitHub #763: an admitted soos-remote view request raises the device-wide remote view
+        // flag of the lock-state snapshot before any pixel is read, so the indicator never
+        // lags the view (ADR 2026-12-12 "On-Screen Remote View Indicator").
+        if origin == PreviewPeerOrigin::RemoteCompanion {
+            self.lock_state.mark_remote_view(now_ns);
+        }
         if !pipe.camera.is_ready() {
             let max_wake = self
                 .config
@@ -2542,12 +2553,17 @@ impl ConnectionDispatcher {
     }
 }
 
-/// Encodes a `LockStateResponse` for `view` (bounded by `MAX_MESSAGE_SIZE`).
-fn encode_lock_state(view: LockStateView) -> Result<ResponseOutput, DaemonError> {
+/// Encodes a `LockStateResponse` for `view` and the device-wide `remote_view` flag (bounded
+/// by `MAX_MESSAGE_SIZE`).
+fn encode_lock_state(
+    view: LockStateView,
+    remote_view: bool,
+) -> Result<ResponseOutput, DaemonError> {
     let response = LockStateResponse {
         version: CURRENT_VERSION,
         state: view.state,
         sequence: view.sequence,
+        remote_view,
     };
     Ok(ResponseOutput {
         encoded_response: Zeroizing::new(encode(&response)?),

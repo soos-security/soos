@@ -15,13 +15,17 @@ pub enum ViewState {
     NotRecognized,
 }
 
-/// One poll result: the state and the daemon's per-UID transition counter (`0` when unavailable).
+/// One poll result: the state, the daemon's per-UID transition counter (`0` when unavailable) and
+/// the device-wide remote view flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LockView {
     /// Polled state.
     pub state: ViewState,
     /// Daemon transition counter; a lower value starts a new epoch.
     pub sequence: u64,
+    /// A `soos-remote` live camera view is being served (GitHub #763); always `false` when
+    /// unavailable. Shown next to the scan state, never instead of it.
+    pub remote_view: bool,
 }
 
 /// The only states a locked screen may show (owner decision Q2 of 2026-10-13 on #352).
@@ -40,6 +44,7 @@ impl LockView {
     pub const UNAVAILABLE: Self = Self {
         state: ViewState::Unavailable,
         sequence: 0,
+        remote_view: false,
     };
 
     /// Maps a decoded daemon answer; a response of another protocol version is unavailable.
@@ -56,6 +61,7 @@ impl LockView {
         Self {
             state,
             sequence: response.sequence,
+            remote_view: response.remote_view,
         }
     }
 

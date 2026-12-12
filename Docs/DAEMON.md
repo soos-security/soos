@@ -895,8 +895,20 @@ and it logs nothing.
 | `NOT_RECOGNIZED_HOLD_MS` | 3000 | a revealed `NotRecognized` then reads `Idle` |
 | `MAX_SCANNING_MS` | 10 000 | a scan still running reads `Idle` |
 | `LOCK_STATE_MAX_REQUESTS_PER_SEC` / `LOCK_STATE_RATE_WINDOW_NS` / `LOCK_STATE_MAX_TRACKED_UIDS` | 8 / 1 s / 64 | per-peer-UID `LockState` quota |
+| `REMOTE_VIEW_HOLD_MS` | 5000 | the remote view flag stays set this long after the last admitted `soos-remote` view request (GitHub #763) |
 
-None of them is configurable. Publishing never changes a verdict or an attempt; a dropped
+None of them is configurable.
+
+**Remote view flag** (GitHub #763, ADR 2026-12-12 "On-Screen Remote View Indicator"). The board
+also holds one device-wide `CLOCK_MONOTONIC` stamp: the preview path calls
+`LockStateBoard::mark_remote_view` for every `PreviewFrame` request of a peer classified
+`RemoteCompanion` once it passed every check (enabled `[preview] remote_view`, seat session,
+placement, quota) and a pipeline exists, before any pixel is read. A local preview peer, a refused
+request and a daemon without a camera pipeline never set it. `LockState` answers
+`remote_view = true` while `remote_view_active(now)` holds (at most `REMOTE_VIEW_HOLD_MS` after the
+last stamp, half the default 10 s camera idle timeout, so the flag clears before the LED), to every
+UID that passes the local seat check, whichever UID runs the view; the neutral answer carries
+`false`. The flag carries no UID, path class or passkey (those stay in the companion's journal). Publishing never changes a verdict or an attempt; a dropped
 (abandoned) scan reads `Idle`.
 
 **Presence cadence after a failed scan** (candid review of 2026-10-13). After every presence scan

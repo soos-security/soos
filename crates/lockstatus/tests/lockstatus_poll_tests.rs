@@ -78,7 +78,8 @@ fn test_lka5_poller_clamps_and_polls_through_the_shared_path() {
         view,
         LockView {
             state: ViewState::NotRecognized,
-            sequence: 8
+            sequence: 8,
+            remote_view: false,
         }
     );
     assert_eq!(delay, Duration::from_millis(250));
@@ -235,6 +236,7 @@ fn test_lka5_poller_keeps_the_last_view_while_the_lock_is_busy() {
     let scanning = LockView {
         state: ViewState::Scanning,
         sequence: 5,
+        remote_view: false,
     };
     assert_eq!(poller.poll().0, scanning);
     let file = std::fs::OpenOptions::new()

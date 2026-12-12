@@ -38,7 +38,7 @@ Every message transmitted over the Unix domain stream socket is framed by a 4-by
 
 ### Payload Encoding (Postcard)
 Postcard writes the struct fields in declaration order with no field tags and no message-type tag. The field widths are **not fixed**:
-- `u8` (`version`, `StatusResponse` booleans, `PreviewResponse::format`, `LockStateResponse::state`) is one raw byte; `[u8; 32]` (`request_id`) is 32 raw bytes.
+- `u8` (`version`, `StatusResponse` booleans, `PreviewResponse::format`, `LockStateResponse::state`, `LockStateResponse::remote_view`) is one raw byte; `[u8; 32]` (`request_id`) is 32 raw bytes.
 - Every other integer (`u32` such as `uid_hint`, `pid`, `width`; `u64` such as `*_monotonic_ns`, `uptime_secs`, `sequence`) is an unsigned LEB128 **varint** (1 to 5 bytes for `u32`, 1 to 10 bytes for `u64`): `uid_hint = 1` takes one byte, `uid_hint = 1000` two.
 - Every enum discriminant (`RequestKind`, `EventKind`, `Verdict`, `ReasonClass`) is a varint of the variant index listed in the table below (one byte for every current variant).
 - A `String` (`service`) and a `Vec<u8>` (`PreviewResponse::data`) are a varint length followed by the bytes; an `Option` is a one-byte tag (`0` = `None`, `1` = `Some`) followed by the value.
@@ -158,7 +158,7 @@ Best-effort telemetry notification sent by PAM following password failures:
 | `RequestKind::LockState` (3) | lock-screen widgets (bridge `soos-lockstatus`, later PRs of #352): a peer for its own UID, or root (§14) | `LockStateResponse`, or a `Response` with `ProtocolError` on refusal |
 
 ### `LockStateResponse`
-Collapsed lock-screen scan state returned for `RequestKind::LockState` (§14, bounded by `LOCK_STATE_RESPONSE_MAX_PAYLOAD` = 12 bytes, far below `MAX_MESSAGE_SIZE`): `version: u8`, `state: LockWidgetState` (one raw byte: `Idle` 0, `Scanning` 1, `NotRecognized` 2), `sequence: u64` (varint). It carries no score, reason class, frame, embedding, template, session id or timestamp.
+Collapsed lock-screen scan state returned for `RequestKind::LockState` (§14, bounded by `LOCK_STATE_RESPONSE_MAX_PAYLOAD` = 13 bytes, far below `MAX_MESSAGE_SIZE`): `version: u8`, `state: LockWidgetState` (one raw byte: `Idle` 0, `Scanning` 1, `NotRecognized` 2), `sequence: u64` (varint), `remote_view: bool` (one raw byte, `0` or `1`, any other value is a decode error; GitHub #763: a `soos-remote` live camera view was admitted within `REMOTE_VIEW_HOLD_MS` = 5 s, device-wide, `false` in every neutral answer). It carries no score, reason class, frame, embedding, template, session id or timestamp.
 
 ### `StatusResponse`
 Non-biometric health snapshot returned for `RequestKind::Status` (bounded by `MAX_MESSAGE_SIZE`): `version: u8`, `socket_ready`, `camera_ready`, `models_verified`, `is_healthy` (`bool`, one byte each), `pid: u32`, `uptime_secs: u64`, `memory_locked: bool` (whether `mlockall` swap protection is active, GitHub #201; appended last, so the daemon and `soos-admin` / `soos-gui` must be upgraded together). It carries no frame, template, embedding or UID data.
@@ -409,7 +409,7 @@ PR 1 of the lock-screen widget epic (#352; ADR 2026-10-13 "Read-Only Lock-Screen
 | 3 | Monotonic clock | `LockStateResponse { Idle, 0 }`, nothing recorded |
 | 4 | Per-peer-UID quota `LOCK_STATE_MAX_REQUESTS_PER_SEC` (8) per `LOCK_STATE_RATE_WINDOW_NS` (1 s), `LOCK_STATE_MAX_TRACKED_UIDS` (64, least recently used evicted); its own limiter, never the authentication limiter | `Response` `ProtocolError` / `RateLimited` (logged at `debug` only) |
 | 5 | `uid_hint` owns a local seat session (the preview predicate, ADR 2026-10-07 LC-3a), checked on the blocking pool under `LOCK_STATE_SESSION_CHECK_TIMEOUT_MS` (250 ms) | `LockStateResponse { Idle, 0 }` (also on expiry): no data and no hint about any other session |
-| 6 | Snapshot view of `uid_hint` | `LockStateResponse` |
+| 6 | Snapshot view of `uid_hint`, plus the device-wide remote view flag (GitHub #763) | `LockStateResponse` |
 
 The read path never records an authentication attempt, wakes the camera, runs an inference, registers PAM priority, touches presence timing or unlocks anything.
 
@@ -419,7 +419,7 @@ The read path never records an authentication attempt, wakes the camera, runs an
 
 **Sequence.** `sequence` is per UID: `2 × scans − 1` while the current scan's end is hidden, `2 × scans` once it is visible, `0` when nothing was ever published. A new scan always advances it the same way, whether the scan it replaces had already ended or not. It restarts when the daemon restarts or forgets the UID (the board holds `MAX_LOCK_STATE_UIDS` = 32 UIDs and evicts the least recently active one), so a client treats a **lower** value as a new epoch and never compares values across epochs.
 
-**Client contract** (for the PR 2 bridge). Decode the answer strictly as `LockStateResponse` first, then as `Response` (a refusal); the two never decode as each other (37+ versus at most 12 payload bytes, strict codec). Use at most one connection, reconnect before the 30 s lifetime and the 1024-request cap, poll at most 4 Hz, and back off on a refusal or a closed connection. A daemon older than #380 cannot decode `kind = 3`, closes the connection without an answer and logs a warning: the client must render that as unavailable and back off.
+**Client contract** (for the PR 2 bridge). Decode the answer strictly as `LockStateResponse` first, then as `Response` (a refusal); the two never decode as each other (37+ versus at most 13 payload bytes, strict codec). Use at most one connection, reconnect before the 30 s lifetime and the 1024-request cap, poll at most 4 Hz, and back off on a refusal or a closed connection. A daemon older than #380 cannot decode `kind = 3`, closes the connection without an answer and logs a warning: the client must render that as unavailable and back off.
 
 **Client implementation** (GitHub #401, ADR 2026-10-15 "Lock-Screen Adapters for swaylock-plugin and hyprlock"). `soos-lockstatus` (`crates/lockstatus/src/client.rs`) sends one tagged `LockState` request per connection (`service` = `soos-lockstatus`, `uid_hint` = the caller's real UID, `deadline_monotonic_ns` = `CLOCK_MONOTONIC` + the budget left of the 250 ms poll budget after the coordination lock, at least 50 ms) under one cumulative deadline (non-blocking connect, re-armed `SO_SNDTIMEO`/`SO_RCVTIMEO`), refuses a zero or oversize length before allocating, decodes `LockStateResponse` first and a refusal `Response` second (any verdict, `Allow` included, is a refusal), and closes the connection. Every client process of a user (`--once`, `--watch`, `soos-lock-widget`) is serialized by an exclusive `flock` on `$XDG_RUNTIME_DIR/soos-lockstatus.lock`, which also caches the last answer for 250 ms and the 1 s / 2 s / 4 s back-off after failures: at most one connection per user at a time and about 4 requests per second in total. Details: `Docs/LOCKSCREEN_WIDGET.md` §7.
 

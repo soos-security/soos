@@ -27,7 +27,7 @@ use common::{my_uid, runtime_dir, Behavior, MockDaemon};
 use soos_lockstatus::shared::{
     boottime_now_ms, decode_record, encode_record, freshness_ms, is_reusable, shared_fetch,
     socket_hash, Record, Source, CACHE_FRESH_MS, LOCK_FILE_NAME, MAX_CACHE_BYTES,
-    MAX_RECORDED_FAILURES, MIN_EXCHANGE_BUDGET_MS,
+    MAX_RECORDED_FAILURES, MIN_EXCHANGE_BUDGET_MS, REMOTE_VIEW_MARKER,
 };
 use soos_lockstatus::view::{LockView, ViewState};
 use soos_lockstatus::{ERROR_BACKOFF_MS, EXCHANGE_BUDGET_MS};
@@ -40,6 +40,7 @@ fn scanning(sequence: u64) -> LockView {
     LockView {
         state: ViewState::Scanning,
         sequence,
+        remote_view: false,
     }
 }
 
@@ -89,6 +90,7 @@ fn test_lka2_record_round_trip_and_maximum_length() {
         view: LockView {
             state: ViewState::NotRecognized,
             sequence: u64::MAX,
+            remote_view: false,
         },
         failures: 0,
         stamp_ms: u64::MAX,
@@ -103,7 +105,11 @@ fn test_lka2_record_round_trip_and_maximum_length() {
         (ViewState::NotRecognized, "not_recognized"),
     ] {
         let r = Record {
-            view: LockView { state, sequence: 9 },
+            view: LockView {
+                state,
+                sequence: 9,
+                remote_view: false,
+            },
             failures: 0,
             stamp_ms: 1234,
             socket_hash: 0xab,
@@ -482,5 +488,73 @@ fn test_lka2_concurrent_clients_make_one_connection_at_a_time_and_share_the_answ
             .filter(|o| o.source == Source::Daemon)
             .count(),
         1
+    );
+}
+
+/// RVI5 (GitHub #763): a record of an answer with the remote view flag carries the
+/// `remote_view` marker as a seventh field and round-trips; a record without the flag is
+/// unchanged; an unavailable record, a wrong marker or an eighth field is a miss.
+#[test]
+fn test_rvi_cache_record_carries_the_remote_view_marker() {
+    assert_eq!(REMOTE_VIEW_MARKER, "remote_view");
+    let record = Record {
+        view: LockView {
+            state: ViewState::Scanning,
+            sequence: 9,
+            remote_view: true,
+        },
+        failures: 0,
+        stamp_ms: 1234,
+        socket_hash: 0xab,
+    };
+    let encoded = encode_record(&record);
+    assert_eq!(
+        encoded,
+        "v1 scanning 9 0 1234 00000000000000ab remote_view\n"
+    );
+    assert_eq!(decode_record(encoded.as_bytes()), Some(record));
+    let longest = Record {
+        view: LockView {
+            state: ViewState::NotRecognized,
+            sequence: u64::MAX,
+            remote_view: true,
+        },
+        failures: 0,
+        stamp_ms: u64::MAX,
+        socket_hash: u64::MAX,
+    };
+    let encoded = encode_record(&longest);
+    assert_eq!(encoded.len(), 91);
+    assert!(encoded.len() <= MAX_CACHE_BYTES);
+    assert_eq!(decode_record(encoded.as_bytes()), Some(longest));
+    for bad in [
+        "v1 unavailable 0 1 5 00000000000000ab remote_view\n",
+        "v1 idle 1 0 5 00000000000000ab remote\n",
+        "v1 idle 1 0 5 00000000000000ab remote_view remote_view\n",
+        "v1 idle 1 0 5 00000000000000ab  remote_view\n",
+        "v1 idle 1 0 5 00000000000000ab remote_view \n",
+    ] {
+        assert_eq!(decode_record(bad.as_bytes()), None, "{bad:?}");
+    }
+}
+
+/// RVI5: the flag survives the coordinated fetch, from the daemon and from the cache.
+#[test]
+fn test_rvi_shared_fetch_keeps_the_remote_view_flag() {
+    let daemon = MockDaemon::start(Behavior::AnswerRemoteView(LockWidgetState::Idle, 6));
+    let dir = runtime_dir();
+    let clock = Cell::new(Some(80_000));
+    let expected = LockView {
+        state: ViewState::Idle,
+        sequence: 6,
+        remote_view: true,
+    };
+    assert_eq!(
+        fetch_at(dir.path(), &daemon, &clock),
+        (expected, Source::Daemon)
+    );
+    assert_eq!(
+        fetch_at(dir.path(), &daemon, &clock),
+        (expected, Source::Cache)
     );
 }
