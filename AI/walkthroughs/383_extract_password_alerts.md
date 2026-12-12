@@ -2,7 +2,7 @@
 
 - **Date**: 2026-12-12
 - **Issue**: GitHub #671 (split part), PR 9 of the sequence in spec section 6 — **Branch**:
-  `chore/extract-password-alerts-slice`
+  `chore/extract-password-alerts`
 - **Spec**: `AI/architect_spec_split_remote_daemon.md` sections 4–6 (rules 1–10, acceptance A1–A10)
 - **ADRs**: 2026-12-10 "Split of `soos-remote` Into Domain Crates" (owner answer Q7) and 2026-12-12 "Extraction of
   `soos-password-alerts` From `soos-remote`" (the decisions of this PR)
@@ -59,6 +59,8 @@ features, no `process`), `nix`, `serde`, `serde_json`, `zeroize`, `thiserror`, `
   dependents of `soos-companion-state` admit `soos-password-alerts`, as planned by the spec graph), RMC-S25 (over the
   two moved and the two kept files), RMC-S28, RMC-S31 and RMC-S43 (the type definitions are read in
   `crates/password-alerts/src/`; RMC-S31 also keeps its `BufReader` and `serde_json::Value` bans on the adapter).
+  RAC9 (`tests/fixtures/tests/readme_fixture_tests.rs`) reads `AlertsView` and `AlertRecord` from
+  `crates/password-alerts/src/alerts.rs`: path only, the assertions are unchanged.
   RMC-S24, RMC-S27 and RJA11 are unchanged because the adapter stayed.
 - `test_business_crates_forbid_unsafe_code` lists `password-alerts` (27 → 28 crates).
 

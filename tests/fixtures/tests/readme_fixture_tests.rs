@@ -388,7 +388,7 @@ fn test_rac_web_fixture_keys_match_the_remote_types() {
         let alerts = json_body(scene, "/api/alerts");
         assert_eq!(
             top_level_keys(&alerts),
-            struct_fields("crates/remote/src/alerts.rs", "AlertsView"),
+            struct_fields("crates/password-alerts/src/alerts.rs", "AlertsView"),
             "{alerts}"
         );
         let push = json_body(scene, "/api/push");
@@ -417,7 +417,7 @@ fn test_rac_web_fixture_keys_match_the_remote_types() {
     let record = &record[..=record.find('}').unwrap()];
     assert_eq!(
         top_level_keys(record),
-        struct_fields("crates/remote/src/alerts.rs", "AlertRecord"),
+        struct_fields("crates/password-alerts/src/alerts.rs", "AlertRecord"),
         "{record}"
     );
 }
