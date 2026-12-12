@@ -701,12 +701,48 @@ TTL plus one hour of slack (`PUSH_FRESHNESS_SLACK_MS`, for the send delay and th
 difference between PC and phone) by the phone's clock as "soos — Late or repeated notification —
 open soos for current alerts", under its own tag `soos-late`, so it never replaces a current
 alert. Activity notices and the test notification carry no time and are shown as sent. All of
-this stays inside the fixed 1127-byte body. In the other direction, "delivered" on the PC means
-only that the push service accepted the message: the phone does not confirm receipt, and the
-card says so ("The push service accepted the last notification; the phone does not confirm
-receipt"). A dropped notification leaves no trace on the PC; the alerts and offline history of
-the page stay the reference. Not done: a sequence number remembered by the worker (the worker
-stores nothing) and a receipt sent by the phone (the worker makes no request on a push).
+this stays inside the fixed 1127-byte body.
+
+**Sequence numbers and delivery receipts (GitHub #568 follow-ups).** Every message also carries,
+in `notification.data` next to `t`, a sequence number `s` and a receipt tag `r`:
+
+- `s` grows strictly for each subscription and is never below the send time in Unix
+  milliseconds, so a new subscription, a renewed one and a store re-created by
+  `soos-remote push reset` all start above any number the phone has seen. It is written to the
+  `0600` push store (`remote-push.json`, member `seq` of each subscription, one atomic write)
+  before the message is built, so no number is sent twice, even across a restart. It never
+  exceeds `MAX_PUSH_SEQUENCE` (2^53 − 1, the largest integer the worker compares exactly); a
+  subscription at that bound is not sent to any more.
+- The service worker keeps the highest number it has seen in IndexedDB: one database
+  `soos-push`, one store, one integer under one key, never a message text, a time or a tag. A
+  message whose number is not above it is shown as "Late or repeated notification", like a late
+  one; the read, the comparison and the write are one transaction. When IndexedDB cannot be used
+  (a private window, for example), the time check alone decides. A message sent before this
+  version has no number and is checked by its time only; a present but invalid number or tag is
+  late.
+- `r` is HMAC-SHA-256 of a per-store `receipt_key` (32 random bytes in the same `0600` store,
+  drawn with the first stamped message, renewed by `push reset`) over the endpoint and `s`,
+  truncated to 16 bytes (22 base64url characters). Only the phone that decrypts the message
+  learns it. After it shows a current message, the worker sends one bounded
+  `POST /api/push/receipt` (`X-Soos-Action: push-receipt`, body `{"s":…,"r":"…"}`, at most
+  128 bytes, same origin, 10 s timeout, no retry; a failure is silent). The PC accepts a tag
+  only for a number it issued to that subscription, and the tag only marks that message
+  delivered: it is no session and opens no other route (no unlock, lock, camera or status). The
+  route is never public on the Funnel: over the Funnel it needs a web session like every other
+  route; on the tailnet it needs no web session, the tag being its proof. At most 12 receipts,
+  valid or not, are checked per minute (`429 rate_limited` beyond). Tags and bodies are never
+  logged.
+
+"Delivered" (`last_delivery`) on the PC still means that the push service accepted the message.
+The phone's receipt is shown apart: `GET /api/push` gains `receipt` (`{"unix_ms", "current"}`,
+the PC time of the newest receipt and whether every device confirmed its newest accepted
+message) once a receipt arrived since the service started, and the card says
+"Delivered to the phone at …" (several devices: "Every device confirmed the last notification, latest at …"), or
+"…; not yet confirmed by the phone (last delivered to the phone at …)" while a newer message is
+unconfirmed. Without any receipt it keeps "The push service accepted the last notification; the
+phone does not confirm receipt": a phone whose worker never runs (Safari showing the declarative
+message itself), or one on the Funnel without a web session, sends none. A dropped notification
+leaves no trace on the PC; the alerts and offline history of the page stay the reference.
 
 **When.** Only attempts made while the service runs (not the 24 h replay at start): until the
 reader has caught up with the journal once, an attempt is sent only when it is at most 300 s old
@@ -2368,11 +2404,12 @@ nothing is written.
 | `GET /api/battery` | tailnet, or Funnel with a session (`403 login_required` otherwise): `200 application/json` `{state, percent, charge, external_power}` (section 2g); `{"state":"disabled",…}` while `battery_status` is `false`; a reading at most 5 s old, or one bounded read |
 | `GET /api/offline` | tailnet, or Funnel with a session (`403 login_required` otherwise): `200 application/json` `{state, reason, network_monitor, intervals}` (section 2j "Offline history"); `state` is `disabled`, `active` or `unavailable` (`reason` `store_failed`), `network_monitor` is `unknown`, `active` or `unavailable`, `intervals` newest first as `{reason, start_unix_ms, end_unix_ms, duration_ms}` |
 | `GET /.well-known/assetlinks.json` | public (also anonymous over Funnel), on every install: `200 application/json` with one Digital Asset Links statement (`delegate_permission/common.handle_all_urls`, the package and its certificate digests: the built-in app, or the `[android]` override), `HEAD` the same head, `405` for other methods (section 2o) |
-| `GET /sw.js` | the service worker (public asset, `text/javascript`); it shows notifications and, on `pushsubscriptionchange` only, re-sends the renewed subscription once to `POST /api/push/subscribe`; the worker makes no request on push |
-| `GET /api/push` | tailnet, or Funnel with a session: `{state, reason, public_key, subscriptions, devices, last_delivery, sender}`; `{"state":"disabled",…}` while `push_notifications` is off |
+| `GET /sw.js` | the service worker (public asset, `text/javascript`); it shows notifications and, on `pushsubscriptionchange` only, re-sends the renewed subscription once to `POST /api/push/subscribe`; on push, its only request is one `POST /api/push/receipt` for a message shown as current, and its only storage the highest sequence number seen (IndexedDB, GitHub #568) |
+| `GET /api/push` | tailnet, or Funnel with a session: `{state, reason, public_key, subscriptions, devices, last_delivery, sender}`, plus `receipt` `{unix_ms, current}` once a phone confirmed a message since the start (GitHub #568); `{"state":"disabled",…}` while `push_notifications` is off |
 | `POST /api/push/subscribe` | `X-Soos-Action: push-subscribe`, the browser's subscription JSON (at most 2 KiB): `200 subscribed`, `400 bad_request` / `unsupported_push_service`, `403 forbidden` / `push_disabled`, `409 too_many_subscriptions`, `413 body_too_large`, `429 rate_limited` (one per second, shared with unsubscribe), `503 unavailable` / `store_unavailable` |
 | `POST /api/push/unsubscribe` | `X-Soos-Action: push-unsubscribe`, `{"endpoint":…}`: `200 unsubscribed` (also for an unknown endpoint), `400`, `403`, `429`, `503` as above |
 | `POST /api/push/test` | no body; `X-Soos-Action: push-test`: `202 test_queued`, `409 no_subscriptions`, `429 rate_limited` (one per 10 s), `403`, `503` as above |
+| `POST /api/push/receipt` | the service worker's delivery receipt (GitHub #568): `X-Soos-Action: push-receipt`, `{"s":<sequence number>,"r":"<receipt tag>"}` (at most 128 bytes): `200 receipt_recorded` (also for a repeated receipt), `400 bad_request`, `403 forbidden` (CSRF, or a tag that is not the one of a message issued to a stored subscription) / `push_disabled`, `403 login_required` (Funnel without a web session; never Funnel-public), `413 body_too_large`, `429 rate_limited` (12 per minute, valid or not, before the body is read), `503 unavailable` / `store_unavailable`; no tailnet web session needed; marks one message delivered and nothing else |
 | `GET /api/camera` | tailnet, or Funnel with a session: `200 {enabled, reachable, state, max_view_s, fps, width}`; `state` is `disabled`, `idle`, `pending`, `starting` or `streaming` (no cooldown state since 2026-10-07); never a token or a frame property |
 | `POST /api/auth/camera/options` | `X-Soos-Action: camera-options`, `Origin` = `https://<rp_id>`: a `CameraView` challenge (`200 {allow_credentials, challenge, rp_id, timeout_ms}`, `allow_credentials` as for the unlock options), `403 forbidden` / `camera_disabled` / `camera_tailnet_only` / `passkeys_not_configured`, `409 no_passkey`, `429 rate_limited` / `too_many_challenges`, `503 unavailable` / `store_unavailable` |
 | `POST /api/camera/start` | `X-Soos-Action: camera-view`, JSON assertion body (section 2f): `200 {"result":"view_ready","stream_path":"/api/camera/stream/<token>","token_ttl_ms":10000,…}`, `403 forbidden` / `camera_disabled` (also the kill switch) / `camera_tailnet_only` / `passkeys_not_configured` / `passkey_required` / `passkey_rejected`, `400 bad_request`, `413 body_too_large`, `409 view_in_progress` / `session_unlocked` / `no_session`, `429 rate_limited`, `503 unavailable` / `store_unavailable` |
