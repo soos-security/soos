@@ -791,8 +791,22 @@ async fn test_rlc_view_end_conditions() {
     {
         let spy = SourceSpy::with_default(|i| Step::Frame(big_noise_frame(i + 1)));
         let h = start_camera(Options::passkeys(), camera_on(), &spy, None).await;
-        let _view = shown_view(&h, &spy, &Via::Tailnet).await;
-        wait_blocked(&h, &spy, 300, 2, 4_000).await;
+        let view = shown_view(&h, &spy, &Via::Tailnet).await;
+        // Auditor B7, as in F3 (a): only a write blocked on the full socket buffer starts the
+        // write timeout, never a slow debug encode on a loaded machine (each quiet step
+        // waits a full real `ENCODE_WAIT`).
+        wait_write_blocked(&h, &spy, 300, 2, 4_000).await;
+        assert_eq!(
+            camera_state(&h, &Via::Tailnet).await["state"],
+            "streaming",
+            "the view must still be open before the stall bound"
+        );
+        assert!(
+            spy.frames_returned() >= view.parts.len() + 2,
+            "a part write must be blocked ({} frames handed out, {} parts read)",
+            spy.frames_returned(),
+            view.parts.len()
+        );
         h.step_ms(100, RESPONSE_WRITE_TIMEOUT_MS + 100).await;
         assert_ended_shown(&h, &spy).await;
         check_ended_line(&capture, &mut ended, 1);

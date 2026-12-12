@@ -1283,6 +1283,15 @@ app on the tailnet:
 7. optionally, over Funnel with `camera_view_funnel = true`, steps 1 and 4 again (the frame
    rate over Funnel is bounded by Tailscale's relay throughput).
 
+**Integration tests of the view.** The camera suites of `crates/remote/tests/it` run on a
+frozen virtual clock, but the JPEG encoder runs on the blocking pool in real time. A test that
+needs a part write blocked on a full socket buffer waits for it with
+`common::camera::wait_write_blocked`: every quiet step lasts a full real `ENCODE_WAIT`, so a
+slow debug encode on a loaded machine is never read as a blocked write. Only then does the test
+move the virtual clock past `RESPONSE_WRITE_TIMEOUT_MS`. A shorter real wait made the write-stall
+case of `camera_server_tests::test_rlc_view_end_conditions` flaky: the clock moved before the
+write began, so the view was still `streaming` at the check.
+
 ## 2g. Battery level
 
 ADR 2026-10-07 "Live Battery Level in `soos-remote`" (GitHub #346). On by default;
