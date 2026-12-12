@@ -2,7 +2,7 @@
 
 - **Date**: 2026-12-12
 - **Issue**: GitHub #671 (split part), follow-up of PR 10 (merged as #784) — **Branch**:
-  `chore/presence-core-switch-lost-mode-slice`
+  `chore/presence-core-switch-lost-mode`
 - **Spec**: `AI/architect_spec_split_remote_daemon.md` sections 4 and 6 (PR 10 row: `switch` and `lost_mode` belong
   to the presence core)
 - **ADRs**: 2026-12-12 "Extraction of `soos-presence-core` From `soos-daemon`" (item (1) deferred this move) and
@@ -36,7 +36,7 @@ dependency table changes.
 - `crate_split_contract::test_spl17_presence_core_has_no_bus_or_runtime`: `switch` joins `PRESENCE_CORE_MODULES`
   (moved, declared by the core, re-exported by the daemon); `lost_mode.rs` must live in the core and be re-exported by
   `crates/daemon/src/lib.rs`; `presence_display_tests` joins `PRESENCE_CORE_MOVED_SUITES`; the `Io` variant, its
-  message and its mapping arm are required; the dispatcher must store the arm error with `.into()`.
+  message and its mapping arm are required (the dispatcher's `.into()` is enforced by the compiler).
 - Path migrations, same property on the new file: `face_service_scope_contract` (the PAM-02 fail-closed flag probes
   of `PresenceSwitch::is_engaged` and `LostMode::is_engaged`, the PPHY-02 "no `/etc/soos`" check) and the known
   readers of `presence.disable` in `setup_contract`.
