@@ -111,6 +111,17 @@ pub trait PresenceLogind: Send + Sync + 'static {
         &self,
         id: &SessionId,
     ) -> impl Future<Output = Result<(), PresenceLogindError>> + Send;
+
+    /// Asks logind to lock one session: the absence lock of the maximum security mode (GitHub
+    /// #811). The production client delegates to `ZbusLogind::lock_session`, the daemon's only
+    /// `LockSession` call; it can only lock. The default (doubles without a lock path) fails
+    /// without I/O.
+    fn request_lock(
+        &self,
+        _id: &SessionId,
+    ) -> impl Future<Output = Result<(), PresenceLogindError>> + Send {
+        std::future::ready(Err(PresenceLogindError::BusUnavailable))
+    }
 }
 
 /// String content of a property.
@@ -326,8 +337,9 @@ impl ZbusLogind {
     }
 
     /// `Manager.LockSession(id)`, one bounded call: the walk-away lock of the proximity gate
-    /// (GitHub #683). The daemon's only `LockSession` literal (`presence_unlock_contract`); it
-    /// can only lock, never unlock.
+    /// (GitHub #683) and, through [`PresenceLogind::request_lock`], the absence lock of the
+    /// maximum security mode (GitHub #811). The daemon's only `LockSession` literal
+    /// (`presence_unlock_contract`); it can only lock, never unlock.
     ///
     /// # Errors
     /// The logind error name, a timeout or a transport failure.
@@ -456,6 +468,10 @@ impl PresenceLogind for ZbusLogind {
         };
         let value: OwnedVariant = self.decode(&reply).await?;
         as_bool(&value).ok_or(PresenceLogindError::Malformed)
+    }
+
+    async fn request_lock(&self, id: &SessionId) -> Result<(), PresenceLogindError> {
+        self.lock_session(id).await
     }
 
     async fn unlock_session(&self, id: &SessionId) -> Result<(), PresenceLogindError> {
