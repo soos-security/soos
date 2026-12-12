@@ -3977,6 +3977,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "soos-bluez-pairing"
+version = "0.1.0"
+dependencies = [
+ "futures-core",
+ "serde",
+ "thiserror 2.0.20",
+ "tokio",
+ "zbus",
+]
+
+[[package]]
 name = "soos-brand-reveal"
 version = "0.1.0"
 
