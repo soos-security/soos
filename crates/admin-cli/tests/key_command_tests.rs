@@ -353,3 +353,31 @@ fn test_hwk27_pin_line_reader_is_bounded() {
     long.push(b'\n');
     assert_eq!(feed(&long).unwrap().len(), MAX_PIN_LINE - 1);
 }
+
+/// HWK36 (review MINOR-5): `soos-admin status` names the key mode and flags a
+/// `connection_timeout_ms` too short for the key search and the touch.
+#[test]
+fn test_hwk36_status_flags_a_key_mode_with_a_short_timeout() {
+    use soos_admin_cli::hwkey::key_unlock_summary_of;
+    assert_eq!(key_unlock_summary_of(""), "off");
+    assert_eq!(key_unlock_summary_of("[hwkey]\nmode = \"off\"\n"), "off");
+    let short = key_unlock_summary_of("[hwkey]\nmode = \"key_only\"\n");
+    assert!(short.starts_with("key_only"), "{short}");
+    assert!(short.contains("too short"), "{short}");
+    assert!(short.contains("5000"), "{short}");
+    let fine = key_unlock_summary_of(
+        "[dispatcher]\nconnection_timeout_ms = 5000\n[hwkey]\nmode = \"fallback\"\n",
+    );
+    assert_eq!(fine, "fallback");
+    for broken in [
+        "[hwkey]\nmode = \"on\"\n",
+        "[hwkey]\nmode = 1\n",
+        "not toml [",
+        "[dispatcher]\nconnection_timeout_ms = \"x\"\n[hwkey]\nmode = \"key_only\"\n",
+    ] {
+        assert!(
+            key_unlock_summary_of(broken).starts_with("unknown"),
+            "{broken}"
+        );
+    }
+}

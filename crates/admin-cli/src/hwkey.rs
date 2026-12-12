@@ -389,3 +389,65 @@ pub fn format_table(rows: &[KeyRow]) -> String {
 pub fn format_json(rows: &[KeyRow]) -> String {
     serde_json::to_string(rows).unwrap_or_else(|_| "[]".to_owned())
 }
+
+/// The security key unlock line of `soos-admin status` (GitHub #817 PR 3, review MINOR-5):
+/// `[hwkey] mode` of the daemon configuration at `path`, flagged when
+/// `[dispatcher] connection_timeout_ms` is below [`soos_hwkey::KEY_MODE_MIN_TIMEOUT_MS`] (the
+/// key search and the touch may not fit, so key unlocks fail closed). Only the mode and fixed
+/// text are shown, never a raw value of the file.
+#[must_use]
+pub fn key_unlock_summary(path: &Path) -> String {
+    use soos_camera_v4l::daemon_config::{read_daemon_config_text, DaemonConfigError};
+    match read_daemon_config_text(path) {
+        Ok(text) => key_unlock_summary_of(&text),
+        Err(DaemonConfigError::NotFound) => "off".to_string(),
+        Err(DaemonConfigError::Unreadable(std::io::ErrorKind::PermissionDenied)) => {
+            "unknown (permission denied; run as root)".to_string()
+        }
+        Err(_) => "unknown (daemon.toml unreadable)".to_string(),
+    }
+}
+
+/// [`key_unlock_summary`] of a `daemon.toml` text.
+#[must_use]
+pub fn key_unlock_summary_of(text: &str) -> String {
+    const UNKNOWN: &str = "unknown (invalid [hwkey] mode or [dispatcher] connection_timeout_ms: \
+                           soos-daemon refuses to start)";
+    let Ok(root) = text.parse::<toml::Table>() else {
+        return UNKNOWN.to_string();
+    };
+    let mode = match root.get("hwkey").and_then(|t| t.get("mode")) {
+        None => soos_hwkey::KeyMode::Off,
+        Some(toml::Value::String(name)) => match soos_hwkey::KeyMode::parse(name) {
+            Some(mode) => mode,
+            None => return UNKNOWN.to_string(),
+        },
+        Some(_) => return UNKNOWN.to_string(),
+    };
+    let timeout_ms = match root
+        .get("dispatcher")
+        .and_then(|t| t.get("connection_timeout_ms"))
+    {
+        // The daemon's default and bounds (`DEFAULT_CONNECTION_TIMEOUT_MS`,
+        // `MIN_CONNECTION_TIMEOUT_MS..=MAX_CONNECTION_TIMEOUT_MS` of `soos-daemon`).
+        None => 2_500,
+        Some(toml::Value::Integer(ms)) => match u64::try_from(*ms) {
+            Ok(ms) if (100..=10_000).contains(&ms) => ms,
+            _ => return UNKNOWN.to_string(),
+        },
+        Some(_) => return UNKNOWN.to_string(),
+    };
+    if mode == soos_hwkey::KeyMode::Off {
+        return "off".to_string();
+    }
+    if timeout_ms < soos_hwkey::KEY_MODE_MIN_TIMEOUT_MS {
+        format!(
+            "{} (connection_timeout_ms too short for the key touch: raise it and the PAM \
+             timeout_ms to {} ms, or key unlocks fail closed)",
+            mode.as_str(),
+            soos_hwkey::KEY_MODE_MIN_TIMEOUT_MS
+        )
+    } else {
+        mode.as_str().to_string()
+    }
+}

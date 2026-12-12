@@ -74,6 +74,14 @@ fn run() -> Result<(), AdminCliError> {
                             soos_admin_cli::daemon_config::DEFAULT_DAEMON_CONFIG_PATH
                         ))
                     );
+                    // GitHub #817: the security key unlock mode, flagged when the daemon's
+                    // connection timeout is too short for the key touch.
+                    println!(
+                        "Security Key Unlock: {}",
+                        soos_admin_cli::hwkey::key_unlock_summary(Path::new(
+                            soos_admin_cli::daemon_config::DEFAULT_DAEMON_CONFIG_PATH
+                        ))
+                    );
                 }
                 OutputFormat::Json => {
                     println!("{}", report.to_json());
