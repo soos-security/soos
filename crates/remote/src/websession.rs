@@ -246,6 +246,14 @@ impl WebSessionStore {
         }
     }
 
+    /// Removes every record (`soos-remote sessions revoke-all`, GitHub #749) and returns how
+    /// many of them were live at `now`.
+    pub fn revoke_all(&mut self, now: Instant) -> usize {
+        let live = self.records.iter().filter(|r| r.is_live(now)).count();
+        self.records.clear();
+        live
+    }
+
     /// Number of records (expired ones included until purged).
     #[must_use]
     pub fn len(&self) -> usize {

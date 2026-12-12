@@ -18,7 +18,8 @@
 //! "Passkey-Set Notices, Funnel Unlock Notices and Attributed Audit Lines in `soos-remote`")
 //! add fixed-vocabulary fields only: `path` (`tailnet` or `funnel`), `credential` (the 8-hex
 //! fingerprint of SHA-256(credential id) that `soos-remote passkeys list` prints, never the
-//! id) and the `added`/`removed` counts of a passkey-set change; `camera view started` and
+//! id), the `added`/`removed` counts of a passkey-set change and the `ended` count of `web
+//! sessions revoked` (`soos-remote sessions revoke-all`, GitHub #749); `camera view started` and
 //! `camera view ended` carry `path` and `credential` of the passkey that authorized the view
 //! (GitHub #591, owner decision Q4 of 2026-12-10); every other line has no field. It is
 //! dispatched to the current subscriber after its own `enabled` check instead of through a
@@ -55,6 +56,8 @@ const ATTRIBUTED: &[&str] = &["message", "path", "credential"];
 const PATH_ONLY: &[&str] = &["message", "path"];
 /// Fields of a passkey-set change (GitHub #478).
 const COUNTS: &[&str] = &["message", "added", "removed"];
+/// Fields of `web sessions revoked` (GitHub #749).
+const ENDED: &[&str] = &["message", "ended"];
 
 static CAMERA_STARTED_CALLSITE: AuditCallsite = AuditCallsite(&CAMERA_STARTED_META);
 static CAMERA_STARTED_META: Metadata<'static> = Metadata::new(
@@ -332,6 +335,18 @@ static LOCK_META: Metadata<'static> = Metadata::new(
     Kind::EVENT,
 );
 
+static SESSIONS_REVOKED_CALLSITE: AuditCallsite = AuditCallsite(&SESSIONS_REVOKED_META);
+static SESSIONS_REVOKED_META: Metadata<'static> = Metadata::new(
+    "web sessions revoked",
+    "soos_remote::audit",
+    Level::WARN,
+    Some(file!()),
+    Some(line!()),
+    Some(module_path!()),
+    FieldSet::new(ENDED, Identifier(&SESSIONS_REVOKED_CALLSITE)),
+    Kind::EVENT,
+);
+
 static PASSKEY_SET_CALLSITE: AuditCallsite = AuditCallsite(&PASSKEY_SET_META);
 static PASSKEY_SET_META: Metadata<'static> = Metadata::new(
     "passkey set changed",
@@ -533,6 +548,12 @@ pub fn passkey_set_changed(change: PasskeySetChange) {
             ("removed", &change.removed as &dyn Value),
         ],
     );
+}
+
+/// `WARN web sessions revoked ended=<n>`: `soos-remote sessions revoke-all` ended `ended`
+/// live web sessions (GitHub #749). A count only.
+pub fn web_sessions_revoked(ended: u64) {
+    emit_with(&SESSIONS_REVOKED_META, &[("ended", &ended as &dyn Value)]);
 }
 
 /// `INFO password alerts active` (once per transition to `active`).

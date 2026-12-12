@@ -1495,3 +1495,179 @@ async fn test_rmc_auth_never_logs_secrets() {
         assert!(!text.contains(&needle), "the log leaks {shown}…");
     }
 }
+
+/// RSR3 (GitHub #749): after `soos-remote sessions revoke-all` (the request file it writes in
+/// the socket directory), every previous cookie answers `403 login_required` at its next
+/// request, an open stream ends at its next keep-alive, the passkey store is untouched, one
+/// `WARN web sessions revoked ended=2` audit line is written (no token, cookie, credential or
+/// address), the request is consumed once, and a fresh passkey login works and stays valid.
+#[tokio::test(start_paused = true)]
+async fn test_rsr_revoke_all_ends_every_session_and_keeps_passkeys() {
+    use soos_remote::auth::system_random;
+    use soos_remote::sessions_revoke::request_revoke_all;
+    use soos_remote::SESSIONS_REVOKE_FILE_NAME;
+
+    let capture = LogCapture::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(capture.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let phone = Authenticator::new(0x7a, b"revoked-phone", true);
+    let h = Harness::start_with(Options {
+        store: StoreSetup::Passkeys(vec![
+            StoredPasskey::of(&Authenticator::owner()),
+            StoredPasskey::of(&phone),
+        ]),
+        ..Options::funnel()
+    })
+    .await;
+    let owner_session = h.session(IP_A).await;
+    let via = Via::funnel(IP_B);
+    let r = h.login(&via, &phone).await;
+    assert_result(&r, 200, "logged_in");
+    let phone_session = via.with_cookie(&cookie_of(&r));
+    assert_eq!(h.get_via(&owner_session, "/api/status").await.status, 200);
+    assert_eq!(h.get_via(&phone_session, "/api/status").await.status, 200);
+    let mut stream = h.open_stream_via(&owner_session).await.expect("stream");
+    stream.expect_event_now().await;
+    let store_before = fs::read(&h.store_path).unwrap();
+    assert!(lines_of(&capture.text(), "web sessions revoked").is_empty());
+
+    request_revoke_all(&h.dir, &system_random()).unwrap();
+    let request = h.dir.join(SESSIONS_REVOKE_FILE_NAME);
+    assert!(request.exists());
+    assert_result(
+        &h.get_via(&phone_session, "/api/status").await,
+        403,
+        "login_required",
+    );
+    assert!(!request.exists(), "the request is consumed by the service");
+    assert_result(
+        &h.get_via(&owner_session, "/api/status").await,
+        403,
+        "login_required",
+    );
+    let lock = h
+        .send(
+            &owner_session,
+            "POST",
+            "/api/lock",
+            &[("X-Soos-Action", "lock")],
+            None,
+        )
+        .await;
+    assert_result(&lock, 403, "login_required");
+    assert!(
+        h.source.lock_ids().is_empty(),
+        "a revoked cookie locks nothing"
+    );
+    assert!(
+        stream
+            .ends_within(&h, SSE_KEEPALIVE_MS + 1000 + SNAPSHOT_DEADLINE_MS)
+            .await
+            .is_some(),
+        "the revoked session's stream ends"
+    );
+    assert_eq!(
+        fs::read(&h.store_path).unwrap(),
+        store_before,
+        "passkeys kept"
+    );
+
+    // A fresh passkey login works and is not ended again (the request was consumed once).
+    let fresh = h.session(IP_C).await;
+    assert_eq!(h.get_via(&fresh, "/api/status").await.status, 200);
+    assert_eq!(h.get_via(&fresh, "/api/status").await.status, 200);
+    let r = h.login(&via, &phone).await;
+    assert_result(&r, 200, "logged_in");
+    assert_eq!(
+        h.get_via(&via.with_cookie(&cookie_of(&r)), "/api/status")
+            .await
+            .status,
+        200
+    );
+    assert_result(
+        &h.get_via(&phone_session, "/api/status").await,
+        403,
+        "login_required",
+    );
+
+    let text = capture.text();
+    let revoked = lines_of(&text, "web sessions revoked");
+    assert_eq!(revoked.len(), 1, "{text}");
+    assert!(revoked[0].contains("WARN"), "{}", revoked[0]);
+    assert!(revoked[0].contains("ended=2"), "{}", revoked[0]);
+    let mut forbidden: Vec<String> = h.secrets.lock().unwrap().clone();
+    forbidden.extend([
+        Authenticator::owner().credential_id_b64(),
+        phone.credential_id_b64(),
+        IP_A.to_string(),
+        IP_B.to_string(),
+        "__Host-soos_session".to_string(),
+        h.dir.display().to_string(),
+    ]);
+    for needle in forbidden {
+        assert!(!needle.is_empty());
+        assert!(
+            !revoked[0].contains(&needle),
+            "the audit line leaks a value"
+        );
+    }
+}
+
+/// RSR4 (GitHub #749): an entry at the request name that the service cannot remove (here a
+/// directory) fails closed: every session is ended at every request until the owner removes
+/// it, with an audit line only when a session actually ended.
+#[tokio::test(start_paused = true)]
+async fn test_rsr_stuck_revoke_request_fails_closed() {
+    use soos_remote::SESSIONS_REVOKE_FILE_NAME;
+
+    let capture = LogCapture::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(capture.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let h = Harness::start_with(Options::funnel()).await;
+    let session = h.session(IP_A).await;
+    assert_eq!(h.get_via(&session, "/api/status").await.status, 200);
+    let stuck = h.dir.join(SESSIONS_REVOKE_FILE_NAME);
+    fs::create_dir(&stuck).unwrap();
+    assert_result(
+        &h.get_via(&session, "/api/status").await,
+        403,
+        "login_required",
+    );
+    // Anonymous requests while the entry is stuck end nothing and log nothing more.
+    assert_eq!(h.login_options(&Via::funnel(IP_B)).await.status, 200);
+    assert_eq!(lines_of(&capture.text(), "web sessions revoked").len(), 1);
+    // A login while stuck: its session ends at its next request.
+    let r = h.login(&Via::funnel(IP_B), &h.owner.clone()).await;
+    assert_result(&r, 200, "logged_in");
+    let short = Via::funnel(IP_B).with_cookie(&cookie_of(&r));
+    assert_result(
+        &h.get_via(&short, "/api/status").await,
+        403,
+        "login_required",
+    );
+    assert_eq!(lines_of(&capture.text(), "web sessions revoked").len(), 2);
+    // Once the owner removes the entry, sessions work again.
+    fs::remove_dir(&stuck).unwrap();
+    let again = h.session(IP_C).await;
+    assert_eq!(h.get_via(&again, "/api/status").await.status, 200);
+    assert_eq!(h.get_via(&again, "/api/status").await.status, 200);
+    assert!(stuck.symlink_metadata().is_err());
+}
+
+/// The log lines of `text` containing `needle`.
+fn lines_of(text: &str, needle: &str) -> Vec<String> {
+    text.lines()
+        .filter(|l| l.contains(needle))
+        .map(str::to_string)
+        .collect()
+}

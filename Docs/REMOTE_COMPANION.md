@@ -182,6 +182,7 @@ Consequences:
   | `camera view started` | `info` | `path`, `credential` | the first frame of a view was written (the path and passkey of its camera start; GitHub #591) |
   | `camera view ended` | `info` | `path`, `credential` | a view that showed pixels ended (the same attribution as its `started` line) |
   | `passkey set changed` | `warn` | `added`, `removed` | the stored passkeys changed (section 8, "Passkey changes are reported") |
+  | `web sessions revoked` | `warn` | `ended` | `soos-remote sessions revoke-all` ended that many live web sessions (section 2b) |
 
   The service's log filter is fixed in code at `info` and never reads `RUST_LOG`, so a
   variable inherited from the desktop session cannot silence these lines (nor raise the
@@ -427,10 +428,19 @@ Rules on the Funnel path (requests carrying `Tailscale-Funnel-Request: ?1`):
   `MAX_PENDING_FUNNEL_CAMERA_CHALLENGES` = 16 in total, refused without eviction when full;
   GitHub #607, review RWAN-01, GitHub #614). A stolen session cookie can fill only its own
   share and so can no longer delay the owner's unlock or camera view; it still reads the status
-  and locks the PC until its session expires (8 h at most) or the passkey that opened it is
-  removed;
+  and locks the PC until its session expires (8 h at most), the passkey that opened it is
+  removed, or you run `soos-remote sessions revoke-all`;
 - removing a passkey (`soos-remote passkeys remove N`) ends the sessions it opened at their next
   request or keep-alive;
+- `soos-remote sessions revoke-all` (on the PC, as yourself) ends **every** Funnel web session at
+  its next request or keep-alive, and keeps every registered passkey: the phone simply signs in
+  again with its passkey (GitHub #749). It writes a request file, `sessions-revoke` (`0600`), in
+  the `0700` socket directory next to `enroll-code`; the running service removes it before it
+  validates any session, and a service that was stopped consumes it at its next start. There is
+  no HTTP route for it. The journal gets one `WARN web sessions revoked ended=<n>` line with the
+  number of sessions ended (never a token, cookie, passkey or address). If something other than
+  a file sits at that name and cannot be removed, every session ends at every request until you
+  remove it (fail closed);
 - **Sign out** also turns off this phone's notifications (review finding RWEB-02, #616): before
   ending the session the page asks the PC to forget this browser's endpoint (the request of
   *Disable notifications*) and drops the browser's push subscription in the background; both are
@@ -1823,6 +1833,7 @@ What each lever stops (the `soos-remote` commands run on the PC as yourself, nev
 
 | Lever | Stops | Does not stop |
 |---|---|---|
+| `soos-remote sessions revoke-all` | every Funnel web session (a stolen session cookie included) at its next request or keep-alive; the passkeys stay registered, so you sign in again with yours | a thief who also holds a passkey (remove it with `passkeys remove N`); tailnet callers |
 | `soos-remote passkeys remove N` | unlock and camera view with that passkey on every path, and the Funnel sessions it opened | tailnet status, events and lock of a phone still on the tailnet |
 | `allow_unlock = false`, then `systemctl --user restart soos-remote` | every remote unlock | Funnel sign-in, status, lock and the camera view |
 | `allow_funnel = false` (with `camera_view_funnel = false`), then a restart | every Funnel request (`403`) | tailnet callers |
@@ -1853,6 +1864,15 @@ as well when you want every remote path closed. After any change from away, chec
 3. Read what happened: `journalctl --user -u soos-remote` shows one line per accepted Funnel
    login, unlock request and passkey registration (section 2, last rule).
 4. Register the new phone with `soos-remote enroll-code` over the tailnet (section 2b).
+
+### Session cookie copied, passkeys safe
+
+When only a web session may have leaked (a shared or borrowed browser, a copied cookie, a
+`remote login accepted` line in `journalctl --user -u soos-remote` that you do not recognise) but
+every passkey is still under your control, run `soos-remote sessions revoke-all` on the PC. Every
+Funnel web session ends at its next request or keep-alive, the journal shows one
+`web sessions revoked ended=<n>` line, and you sign in again on your phone with your passkey; no
+passkey is removed and no new registration is needed (GitHub #749).
 
 ### Compromised passkey account
 
@@ -2548,6 +2568,16 @@ reason classes.
   session can re-lock the desktop every 2 s. Each accepted lock logs `remote lock requested`;
   `allow_lock = false` (or `allow_lock_funnel = false` for Funnel) turns it off, and
   `soos-remote passkeys remove N` drops the sessions of a passkey (GitHub #607).
+- **Stolen Funnel session cookie** (review RWAN-01, GitHub #614, #749). A copied
+  `__Host-soos_session` cookie reads the status and locks the PC over Funnel without a passkey
+  until its session expires (15 min idle, refreshed by each request; 8 h absolute). Remedy:
+  `soos-remote sessions revoke-all` on the PC ends every web session at its next request or
+  keep-alive without removing a passkey (section 2b); sign in again on your phone afterwards. A
+  cookie stolen together with a passkey needs `soos-remote passkeys remove N` as well. The
+  command cannot tell which session is the stolen one, so it ends yours too; a per-session list
+  (`soos-remote sessions list`: count, age, last use) is not implemented, and a process of your
+  uid can also write the request file (it can only end sessions, the trust class of
+  `remote.toml`).
 - A stolen Funnel session cookie can acknowledge (and so remove from the page) the
   failed-password alerts without a passkey (security review 2026-11-10, GitHub #563, kept as a
   residual: the acknowledgement deletes the entries by owner decision of 2026-10-06). Push

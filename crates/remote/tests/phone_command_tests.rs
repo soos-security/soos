@@ -564,3 +564,67 @@ fn test_cpp7_service_logs_the_loaded_paths_at_start_up() {
     let _ = reader.join();
     assert!(found, "no start-up line with both paths in {seen:?}");
 }
+
+// ---------------------------------------------------------------------------------------
+// `soos-remote sessions revoke-all` (GitHub #749; ADR 2026-12-12 "Local Revocation of Every
+// `soos-remote` Web Session"; matrix RSR5). Same process fixture: one test binary for the CLI.
+// ---------------------------------------------------------------------------------------
+
+/// The two lines `sessions revoke-all` prints.
+const REVOKE_ALL_LINES: [&str; 2] = [
+    "Every Funnel web session ends at its next request; the registered passkeys are kept.",
+    "Sign in again on the phone with your passkey.",
+];
+
+/// RSR5: `sessions revoke-all` works without `rp_id`, prepares the `0700` socket directory,
+/// writes the `0600` request file there, prints exactly two fixed lines, touches no passkey
+/// store, and can be run again; a missing action is a command-line error (`EXIT_CONFIG`) that
+/// writes nothing.
+#[test]
+fn test_rsr_sessions_revoke_all_writes_the_local_request() {
+    use soos_remote::SESSIONS_REVOKE_FILE_NAME;
+    use std::os::unix::fs::MetadataExt;
+
+    if is_root() {
+        return;
+    }
+    let fixture = fixture(None);
+    let request = fixture.socket_dir.join(SESSIONS_REVOKE_FILE_NAME);
+
+    let usage = run_cli(&fixture, &["sessions"]);
+    assert_eq!(
+        usage.status.code(),
+        Some(i32::from(soos_remote::EXIT_CONFIG)),
+        "a command-line error is a configuration-class failure"
+    );
+    assert!(!request.exists());
+
+    for _ in 0..2 {
+        let output = run_cli(&fixture, &["sessions", "revoke-all"]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let lines: Vec<&str> = stdout.lines().collect();
+        assert_eq!(lines, REVOKE_ALL_LINES.to_vec());
+        let meta = fs::symlink_metadata(&request).unwrap();
+        assert!(meta.file_type().is_file());
+        assert_eq!(meta.mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::read_to_string(&request).unwrap(),
+            "soos-remote-sessions-revoke-v1\n"
+        );
+        let dir_mode = fs::metadata(&fixture.socket_dir)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(dir_mode & 0o777, 0o700);
+        assert!(
+            !store_path(&fixture).exists(),
+            "no passkey store is created"
+        );
+    }
+}
