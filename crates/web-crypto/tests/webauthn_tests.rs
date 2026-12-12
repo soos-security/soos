@@ -18,18 +18,17 @@
     reason = "Contractual test suite utilizes direct assertions, unwrap, and indexing"
 )]
 
-#[path = "common/passkey.rs"]
-mod passkey;
+use soos_web_crypto::soft_authenticator as passkey;
 
 use ciborium::value::Value;
 use p256::ecdsa::signature::Verifier;
 
 use passkey::*;
-use soos_remote::webauthn::{
+use soos_web_crypto::webauthn::{
     b64url_decode, b64url_encode, flags, parse_client_data, verify_assertion, verify_registration,
     AssertionOutcome, CeremonyType, RelyingParty, StoredCredential, WebAuthnError,
 };
-use soos_remote::{
+use soos_web_crypto::{
     ASSERTION_AUTH_DATA_LEN, CHALLENGE_BYTES, MAX_ATTESTATION_OBJECT_BYTES,
     MAX_CLIENT_DATA_JSON_BYTES, MAX_CREDENTIAL_ID_BYTES, MAX_SIGNATURE_BYTES, USER_HANDLE_BYTES,
 };

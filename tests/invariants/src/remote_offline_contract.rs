@@ -25,7 +25,8 @@
 )]
 
 use crate::remote_companion_contract::{
-    exists, macro_invocations, production_part, read, rust_files, strip_comments, TRACING_MACROS,
+    exists, macro_invocations, production_part, read, remote_family_rust_files, strip_comments,
+    TRACING_MACROS,
 };
 
 const OFFLINE_RS: &str = "crates/remote/src/offline.rs";
@@ -51,7 +52,7 @@ fn code_of(rel: &str) -> String {
 
 /// Production code of every source of `crates/remote/src`.
 fn remote_code() -> Vec<(String, String)> {
-    let files: Vec<(String, String)> = rust_files("crates/remote/src")
+    let files: Vec<(String, String)> = remote_family_rust_files()
         .into_iter()
         .map(|(rel, content)| (rel, strip_comments(production_part(&content))))
         .collect();

@@ -67,7 +67,8 @@ mod ia1a {
 /// Part 1b: the alarm on the PC.
 mod ia1b {
     use crate::remote_companion_contract::{
-        exists, production_part, read, rust_files, strip_comments, toml_table, workspace_root,
+        exists, production_part, read, remote_family_rust_files, rust_files, strip_comments,
+        toml_table, workspace_root,
     };
 
     const LIB: &str = "crates/intruder/src/lib.rs";
@@ -188,7 +189,7 @@ mod ia1b {
     /// `server/ring_handlers.rs` and `intruder.rs` (the one passkey-free start).
     #[test]
     fn test_ia1b_ring_request_only_in_ring_handlers_and_engine() {
-        let mut users: Vec<String> = rust_files("crates/remote/src")
+        let mut users: Vec<String> = remote_family_rust_files()
             .into_iter()
             .filter(|(_, content)| {
                 strip_comments(production_part(content)).contains("RingRequest::new(")
@@ -674,7 +675,9 @@ mod ia1c {
 /// `soos-intruder` (it would break `test_ia1b_only_remote_and_gui_depend_on_intruder`), so
 /// the constants are read from the crate's sources with their exact line shapes.
 mod ia2 {
-    use crate::remote_companion_contract::{production_part, read, rust_files, strip_comments};
+    use crate::remote_companion_contract::{
+        production_part, read, remote_family_rust_files, strip_comments,
+    };
 
     const DOC: &str = "Docs/LOCKSCREEN_WIDGET.md";
     const LIB: &str = "crates/intruder/src/lib.rs";
@@ -918,7 +921,7 @@ mod ia2 {
     fn test_ia2_signal_written_only_by_file_light_and_shown_only_by_sync_light() {
         let mut writers = Vec::new();
         let mut showers = Vec::new();
-        for (rel, content) in rust_files("crates/remote/src") {
+        for (rel, content) in remote_family_rust_files() {
             let code = strip_comments(production_part(&content));
             if code.contains("write_alarm_signal(") {
                 writers.push(rel.clone());

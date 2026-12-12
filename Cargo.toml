@@ -15,6 +15,7 @@ members = [
     "crates/admin-cli",
     "crates/gui",
     "crates/remote",
+    "crates/web-crypto",
     "crates/ring",
     "crates/push-protocol",
     "crates/push-sender",
@@ -100,13 +101,13 @@ qrcodegen = { version = "=1.8.0", default-features = false }
 # Cryptography & binary serialization
 aes-gcm = "0.10"
 ciborium = "0.2"
-# WebAuthn ES256 verification of soos-remote (ADR 2026-10-06 "Tailscale Funnel Access and
+# WebAuthn ES256 verification of soos-web-crypto (ADR 2026-10-06 "Tailscale Funnel Access and
 # In-House Passkey Authentication"): RustCrypto only, no OpenSSL
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 base64ct = { version = "1.8", features = ["alloc"] }
 subtle = "2.6"
 # Web Push (ADR 2026-10-06 "Web Push Notifications for Failed-Password Alerts Through a
-# Separate Sender Unit"): RFC 8291 HKDF steps in soos-remote (RustCrypto, already locked)
+# Separate Sender Unit"): RFC 8291 HKDF steps in soos-web-crypto (RustCrypto, already locked)
 hmac = "0.12"
 # Outbound HTTPS of soos-push-sender only: rustls + ring + webpki-roots, no OpenSSL,
 # exact pin (the resolver API is unversioned in ureq 3)
@@ -138,6 +139,9 @@ soos-admin-cli = { path = "crates/admin-cli", version = "0.1.0" }
 soos-pam = { path = "crates/pam", version = "0.1.0" }
 soos-gui = { path = "crates/gui", version = "0.1.0" }
 soos-remote = { path = "crates/remote", version = "0.1.0" }
+# Web cryptography of soos-remote (WebAuthn, Web Push, CSPRNG seam; GitHub #671); only
+# soos-remote depends on it
+soos-web-crypto = { path = "crates/web-crypto", version = "0.1.0" }
 # Find-my-PC ring of soos-remote (GitHub #678); a leaf crate, no soos dependency
 soos-ring = { path = "crates/ring", version = "0.1.0" }
 soos-push-protocol = { path = "crates/push-protocol", version = "0.1.0" }

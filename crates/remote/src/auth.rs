@@ -38,22 +38,8 @@ use crate::{
     MAX_FUNNEL_SSE_STREAMS, MAX_OPTIONS_PER_WINDOW, MAX_SIGNATURE_BYTES, OPTIONS_WINDOW_MS,
 };
 
-/// CSPRNG seam. Production: `getrandom::fill`; tests inject a failing or scripted source.
-pub type RandomSource = Arc<dyn Fn(&mut [u8]) -> Result<(), RandomError> + Send + Sync>;
-
-/// The production CSPRNG: `getrandom::fill` (the only random source of the crate).
-#[must_use]
-pub fn system_random() -> RandomSource {
-    Arc::new(|buf: &mut [u8]| getrandom::fill(buf).map_err(|_| RandomError::Failed))
-}
-
-/// RNG failure (`503 unavailable`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum RandomError {
-    /// The random source failed.
-    #[error("random source failed")]
-    Failed,
-}
+// The CSPRNG seam moved to `soos-web-crypto` (GitHub #671); the paths stay.
+pub use soos_web_crypto::{system_random, RandomError, RandomSource};
 
 // ---------------------------------------------------------------------------------------
 // Limiters

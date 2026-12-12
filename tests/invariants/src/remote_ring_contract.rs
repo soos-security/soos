@@ -21,7 +21,7 @@
 )]
 
 use crate::remote_companion_contract::{
-    exists, production_part, read, rust_files, strip_comments, toml_table,
+    exists, production_part, read, remote_family_rust_files, rust_files, strip_comments, toml_table,
 };
 
 const RING_SRC: &str = "crates/ring/src";
@@ -662,7 +662,7 @@ fn test_rng_no_cooldown_or_hourly_cap() {
         "ring_too_soon",
         "ring_hourly_cap",
     ];
-    let files = rust_files("crates/remote/src");
+    let files = remote_family_rust_files();
     assert!(!files.is_empty(), "crates/remote/src holds the sources");
     for (path, src) in &files {
         let code = strip_comments(src);

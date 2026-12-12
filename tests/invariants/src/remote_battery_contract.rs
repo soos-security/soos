@@ -23,8 +23,8 @@
 )]
 
 use crate::remote_companion_contract::{
-    exists, macro_invocations, production_part, read, rust_files, strip_comments, toml_table,
-    TRACING_MACROS,
+    exists, macro_invocations, production_part, read, remote_family_rust_files, strip_comments,
+    toml_table, TRACING_MACROS,
 };
 
 const BATTERY_RS: &str = "crates/remote/src/battery.rs";
@@ -54,7 +54,7 @@ fn code_of(rel: &str) -> String {
 
 /// Production code of every source of `crates/remote/src`.
 fn remote_code() -> Vec<(String, String)> {
-    let files: Vec<(String, String)> = rust_files("crates/remote/src")
+    let files: Vec<(String, String)> = remote_family_rust_files()
         .into_iter()
         .map(|(rel, content)| {
             let code = strip_comments(production_part(&content));
@@ -501,12 +501,11 @@ fn test_rbs_s6_no_new_dependency() {
         "zeroize",
         "p256",
         "sha2",
-        "ciborium",
-        "getrandom",
+        // GitHub #671 PR 1 (Planned Contract Migration, spec rule 6): `ciborium`, `getrandom`,
+        // `hmac` and `aes-gcm` left with the web cryptography for `soos-web-crypto`.
         "base64ct",
         "subtle",
-        "hmac",
-        "aes-gcm",
+        "soos-web-crypto",
         "soos-push-protocol",
         "soos-protocol",
         "jpeg-encoder",
@@ -521,13 +520,23 @@ fn test_rbs_s6_no_new_dependency() {
     expected.sort_unstable();
     assert_eq!(
         keys, expected,
-        "crates/remote [dependencies] must equal the post-#345 set plus soos-ring (GitHub #678), soos-intruder (GitHub #743) and qrcodegen (GitHub #735)"
+        "crates/remote [dependencies] must equal the post-#345 set plus soos-ring (GitHub #678), soos-intruder (GitHub #743) and qrcodegen (GitHub #735), with the web cryptography moved to soos-web-crypto (GitHub #671)"
     );
     let dev: Vec<&str> = toml_table(&manifest, "dev-dependencies");
     for line in &dev {
         let key = line.split('=').next().unwrap_or("").trim();
         assert!(
-            ["tokio", "tempfile", "proptest", "png", "soos-ring"].contains(&key),
+            // GitHub #671 PR 1: `soos-web-crypto` with its test-only `soft-authenticator`
+            // feature (owner answer Q5), the shared passkey and push fixtures.
+            [
+                "tokio",
+                "tempfile",
+                "proptest",
+                "png",
+                "soos-ring",
+                "soos-web-crypto"
+            ]
+            .contains(&key),
             "no new dev-dependency: {line}"
         );
     }
@@ -596,7 +605,7 @@ fn test_rbs_s7_runtime_shutdown_is_bounded() {
             "lib.rs keeps the compile-time `{assertion}`"
         );
     }
-    for (rel, code) in rust_files("crates/remote/src") {
+    for (rel, code) in remote_family_rust_files() {
         if rel == LIB_RS {
             continue;
         }

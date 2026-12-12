@@ -1,0 +1,40 @@
+[package]
+name = "soos-web-crypto"
+description = "Pure web cryptography of the soos remote companion: WebAuthn ES256 verification, Web Push (VAPID, RFC 8291) and the CSPRNG seam (GitHub #671)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# Deterministic software passkey and WebAuthn fixtures for tests (owner answer Q5 of GitHub #671);
+# enabled only from `[dev-dependencies]` tables, never in a production build.
+soft-authenticator = []
+
+[dependencies]
+# In-house WebAuthn passkeys (ADR 2026-10-06, spec §3.4): pure-Rust RustCrypto only.
+p256 = { workspace = true }
+sha2 = { workspace = true }
+ciborium = { workspace = true }
+getrandom = { workspace = true }
+base64ct = { workspace = true }
+subtle = { workspace = true }
+# Web Push (ADR 2026-10-06, spec §4): RFC 8291 key schedule and aes128gcm, VAPID frames.
+hmac = { workspace = true }
+aes-gcm = { workspace = true }
+soos-push-protocol = { workspace = true }
+zeroize = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# The software passkey fixtures are in the crate behind `soft-authenticator`; the integration
+# tests need them on a plain `cargo test -p soos-web-crypto` (never a normal dependency).
+soos-web-crypto = { path = ".", features = ["soft-authenticator"] }
+
+[lints]
+workspace = true

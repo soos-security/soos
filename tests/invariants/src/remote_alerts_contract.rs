@@ -29,8 +29,8 @@
 )]
 
 use crate::remote_companion_contract::{
-    app_without_tour_storage, exists, macro_invocations, production_part, read, rust_files,
-    strip_comments, toml_table, TRACING_MACROS,
+    app_without_tour_storage, exists, macro_invocations, production_part, read,
+    remote_family_rust_files, strip_comments, toml_table, TRACING_MACROS,
 };
 
 const JOURNAL_RS: &str = "crates/remote/src/journal.rs";
@@ -44,7 +44,7 @@ fn code_of(rel: &str) -> String {
 
 /// Production code of every source of `crates/remote/src`.
 fn remote_code() -> Vec<(String, String)> {
-    rust_files("crates/remote/src")
+    remote_family_rust_files()
         .into_iter()
         .map(|(rel, content)| {
             let code = strip_comments(production_part(&content));

@@ -73,8 +73,8 @@ pub mod server;
 pub mod session;
 pub mod socket;
 pub mod status;
-pub mod webauthn;
-pub mod webpush;
+// The web cryptography moved to `soos-web-crypto` (GitHub #671); the paths stay.
+pub use soos_web_crypto::{webauthn, webpush};
 pub mod websession;
 
 /// Oldest Tailscale release whose header handling was verified (it deletes client copies of
@@ -226,20 +226,11 @@ pub const MAX_CLIENT_HINTS: usize = 64;
 pub const MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES: usize = 16;
 /// Pending login challenges per client hint.
 pub const MAX_LOGIN_CHALLENGES_PER_HINT: usize = 2;
-/// Decoded `clientDataJSON` bound.
-pub const MAX_CLIENT_DATA_JSON_BYTES: usize = 1024;
-/// Decoded `attestationObject` bound.
-pub const MAX_ATTESTATION_OBJECT_BYTES: usize = 2048;
-/// Exact assertion `authenticatorData` length.
-pub const ASSERTION_AUTH_DATA_LEN: usize = 37;
-/// DER ECDSA signature bound.
-pub const MAX_SIGNATURE_BYTES: usize = 72;
-/// Credential id bound (WebAuthn L3 §6.5.1).
-pub const MAX_CREDENTIAL_ID_BYTES: usize = 1023;
-/// Exact user handle length.
-pub const USER_HANDLE_BYTES: usize = 16;
-/// Challenge length.
-pub const CHALLENGE_BYTES: usize = 32;
+// WebAuthn bounds: defined once in `soos-web-crypto` (GitHub #671), re-exported here.
+pub use soos_web_crypto::{
+    ASSERTION_AUTH_DATA_LEN, CHALLENGE_BYTES, COSE_ALG_ES256, MAX_ATTESTATION_OBJECT_BYTES,
+    MAX_CLIENT_DATA_JSON_BYTES, MAX_CREDENTIAL_ID_BYTES, MAX_SIGNATURE_BYTES, USER_HANDLE_BYTES,
+};
 /// Challenge lifetime.
 pub const CHALLENGE_TTL_MS: u64 = 120_000;
 /// `timeout` sent to the client.
@@ -300,8 +291,6 @@ pub const ENROLL_CODE_FILE_NAME: &str = "enroll-code";
 pub const MAX_ENROLL_CODE_FILE_BYTES: usize = 256;
 /// Bounded store lock acquisition.
 pub const STORE_LOCK_TIMEOUT_MS: u64 = 500;
-/// The only accepted COSE algorithm (ES256).
-pub const COSE_ALG_ES256: i64 = -7;
 /// `rp.name`, `user.name` and `user.displayName`.
 pub const RP_NAME: &str = "soos";
 /// `X-Soos-Action` of `POST /api/auth/unlock/options`.
@@ -488,10 +477,11 @@ pub const MAX_PUSH_STORE_BYTES: usize = 16_384;
 pub const PUSH_STORE_FILE_NAME: &str = "remote-push.json";
 /// Largest subscribe or unsubscribe body.
 pub const MAX_PUSH_SUBSCRIBE_BODY_BYTES: usize = 2048;
-/// Largest notification payload (plaintext JSON).
-pub const MAX_PUSH_PLAINTEXT_BYTES: usize = 1024;
-/// RFC 8188 record size of the encrypted body.
-pub const PUSH_RECORD_SIZE: u32 = 4096;
+// Web Push crypto bounds: defined once in `soos-web-crypto` (GitHub #671), re-exported here.
+pub use soos_web_crypto::{
+    MAX_PUSH_PLAINTEXT_BYTES, MIN_PLAUSIBLE_UNIX_S, PUSH_RECORD_SIZE, VAPID_JWT_LIFETIME_S,
+    VAPID_JWT_REUSE_S,
+};
 /// The first send after a quiet period waits this long.
 pub const PUSH_COALESCE_MS: u64 = 3000;
 /// Spacing between two alert notifications.
@@ -525,14 +515,8 @@ pub const PUSH_ROUTE_MIN_INTERVAL_MS: u64 = 1000;
 pub const PUSH_EXCHANGE_TIMEOUT_MS: u64 = 18_000;
 /// Bound of the connection to the sender socket.
 pub const PUSH_CONNECT_UNIX_TIMEOUT_MS: u64 = 1000;
-/// VAPID JWT lifetime (`exp = now + 12 h`, below Apple's 24 h).
-pub const VAPID_JWT_LIFETIME_S: u64 = 43_200;
-/// A cached VAPID JWT is reused for at most this long.
-pub const VAPID_JWT_REUSE_S: u64 = 3600;
 /// Longest `vapid_subject`.
 pub const MAX_VAPID_SUBJECT_LEN: usize = 256;
-/// A Unix clock below this is implausible: no JWT, nothing sent.
-pub const MIN_PLAUSIBLE_UNIX_S: u64 = 1_700_000_000;
 /// `X-Soos-Action` of `POST /api/push/subscribe`.
 pub const ACTION_PUSH_SUBSCRIBE: &str = "push-subscribe";
 /// `X-Soos-Action` of `POST /api/push/unsubscribe`.

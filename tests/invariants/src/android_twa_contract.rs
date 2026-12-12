@@ -24,7 +24,9 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use crate::remote_companion_contract::{exists, read, rust_files, workspace_root};
+use crate::remote_companion_contract::{
+    exists, read, remote_family_rust_files, rust_files, workspace_root,
+};
 
 const ANDROID: &str = "android";
 const MANIFEST: &str = "android/app/src/main/AndroidManifest.xml";
@@ -41,7 +43,6 @@ const JVM_TESTS: &str = "android/app/src/test/java/org/soos/remote";
 const BUILD_SCRIPT: &str = "scripts/android_build.sh";
 const SECRET_SCAN: &str = "scripts/secret_scan.sh";
 const REMOTE_LIB: &str = "crates/remote/src/lib.rs";
-const REMOTE_SRC: &str = "crates/remote/src";
 const GUI_SRC: &str = "crates/gui/src";
 const APP_JS: &str = "crates/remote/assets/app.js";
 
@@ -833,7 +834,7 @@ fn test_atw5_asset_links_relation_is_handle_all_urls() {
         ),
         "{REMOTE_LIB}: ASSET_LINKS_RELATION is handle_all_urls"
     );
-    for (path, text) in rust_files(REMOTE_SRC) {
+    for (path, text) in remote_family_rust_files() {
         assert!(
             !text.contains("get_login_creds"),
             "{path} still names get_login_creds"
@@ -845,7 +846,7 @@ fn test_atw5_asset_links_relation_is_handle_all_urls() {
 /// `[android]` table carries no Funnel or `rp_id` requirement anywhere (server, GUI, web app).
 #[test]
 fn test_atw5_no_apk_key_hash_origin_left() {
-    for (path, text) in rust_files(REMOTE_SRC) {
+    for (path, text) in remote_family_rust_files() {
         for forbidden in [
             "apk-key-hash",
             "ANDROID_ORIGIN_PREFIX",

@@ -18,7 +18,9 @@
 > of the PC camera after a passkey check (section 2f), never recorded. The status card also shows the
 > PC's battery level, charge state and mains presence (section 2g, on by default,
 > `battery_status = false` turns it off). Nothing else (see "Out of scope").
-> Source of truth: `crates/remote/src/lib.rs` (constants), `crates/remote/src/config.rs`
+> Source of truth: `crates/remote/src/lib.rs` (constants; the WebAuthn and Web Push crypto
+> constants are defined in `crates/web-crypto/src/lib.rs` and re-exported, GitHub #671),
+> `crates/web-crypto/src` (WebAuthn verification, Web Push encryption, CSPRNG seam), `crates/remote/src/config.rs`
 > (configuration keys), `crates/remote/src/server.rs` (request handling). If this document and
 > the code disagree, report the drift: the invariant `remote_companion_contract` pins the parts
 > of this page the acceptance criteria rely on (matrix rows RMC1–RMC44, walkthroughs 185, 186

@@ -19,23 +19,18 @@
     reason = "Contractual test suite utilizes direct assertions, unwrap, and indexing"
 )]
 
-#[path = "common/passkey.rs"]
-mod passkey;
-
-#[path = "common/push.rs"]
-mod push;
+use soos_web_crypto::soft_authenticator as passkey;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use passkey::*;
-use push::*;
-use soos_remote::auth::{RandomError, RandomSource};
-use soos_remote::webpush::{
+use soos_web_crypto::webpush::{
     derive_keys, encrypt, encrypt_with, parse_subscription_keys, vapid_authorization, JwtCache,
     VapidKey, WebPushError,
 };
-use soos_remote::{
+use soos_web_crypto::{RandomError, RandomSource};
+use soos_web_crypto::{
     MAX_PUSH_PLAINTEXT_BYTES, MIN_PLAUSIBLE_UNIX_S, PUSH_RECORD_SIZE, VAPID_JWT_LIFETIME_S,
     VAPID_JWT_REUSE_S,
 };

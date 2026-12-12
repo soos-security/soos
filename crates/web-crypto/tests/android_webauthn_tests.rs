@@ -19,15 +19,14 @@
     reason = "Contractual test suite utilizes direct assertions, unwrap, and indexing"
 )]
 
-#[path = "common/passkey.rs"]
-mod passkey;
+use soos_web_crypto::soft_authenticator as passkey;
 
 use passkey::*;
-use soos_remote::webauthn::{
+use soos_web_crypto::webauthn::{
     parse_client_data, verify_assertion, verify_registration, AssertionOutcome, CeremonyType,
     RelyingParty, StoredCredential, WebAuthnError,
 };
-use soos_remote::{CHALLENGE_BYTES, USER_HANDLE_BYTES};
+use soos_web_crypto::{CHALLENGE_BYTES, USER_HANDLE_BYTES};
 
 const HOST: &str = "pc.tail1234.ts.net";
 const ORIGIN: &str = "https://pc.tail1234.ts.net";
