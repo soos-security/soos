@@ -3948,6 +3948,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "toml",
+ "zeroize",
 ]
 
 [[package]]
@@ -4030,6 +4031,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "soos-ctap-pin"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "hmac 0.12.1",
+ "p256",
+ "proptest",
+ "sha2 0.10.9",
+ "zeroize",
+]
+
+[[package]]
 name = "soos-daemon"
 version = "0.1.0"
 dependencies = [
@@ -4045,6 +4058,7 @@ dependencies = [
  "soos-admission",
  "soos-biometric-store",
  "soos-camera-v4l",
+ "soos-ctap-pin",
  "soos-evidence-store",
  "soos-hwkey",
  "soos-hwkey-adapter",
@@ -4162,14 +4176,13 @@ dependencies = [
 name = "soos-hwkey-adapter"
 version = "0.1.0"
 dependencies = [
- "aes",
  "ciborium",
  "getrandom 0.4.3",
- "hmac 0.12.1",
  "libc",
  "nix",
  "p256",
  "sha2 0.10.9",
+ "soos-ctap-pin",
  "soos-hwkey",
  "soos-hwkey-adapter",
  "tempfile",
@@ -4275,6 +4288,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "pam-bindings",
+ "soos-ctap-pin",
  "soos-protocol",
  "tempfile",
  "zeroize",

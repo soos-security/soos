@@ -36,6 +36,7 @@ members = [
     "crates/proximity",
     "crates/hwkey",
     "crates/hwkey-adapter",
+    "crates/ctap-pin",
     "crates/bluez-pairing",
     "crates/setup-tui",
     "crates/lights",
@@ -170,6 +171,9 @@ soos-hwkey = { path = "crates/hwkey", version = "0.1.0" }
 # Physical security key adapter (GitHub #817): authenticator seam and mock, CTAPHID framing,
 # hidraw discovery, credential store file; consumed by soos-admin-cli only, never by soos-pam
 soos-hwkey-adapter = { path = "crates/hwkey-adapter", version = "0.1.0" }
+# Pure platform side of the CTAP2 PIN/UV auth protocols (GitHub #817 PR 3): the PIN blind relay
+# of pam_soos.so and the enrolment of soos-hwkey-adapter; no I/O, no randomness
+soos-ctap-pin = { path = "crates/ctap-pin", version = "0.1.0" }
 # BlueZ bonding client of `soos-admin proximity pair | unpair` (GitHub #682); only soos-admin-cli
 # depends on it
 soos-bluez-pairing = { path = "crates/bluez-pairing", version = "0.1.0" }
