@@ -96,3 +96,5 @@ the third reload, ≤ 1 s + 2 × (1 s + ε), about **3 s at worst**. The doc and
   the wrong mode (clap `requires` on a boolean target); apply the `Args::validate` pattern in a
   separate change after checking the shipped configurations.
 - Q4-1: a steady hyprlock variant (`--steady`) if the owner asks for one.
+
+Note (candid review): `check_tables` in `crates/lights/src/sdk/owner.rs` is now `#[cfg(test)]`; it keeps its signature and its in-file test and still delegates to `check_listeners_from`, while production calls the streamed `check_streams` directly (without the cfg it would be dead code under clippy `-D warnings`). After merging main (#679 added `locate`), project-facts says "(32 crates" and names `locate`.
