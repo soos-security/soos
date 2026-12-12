@@ -3680,9 +3680,9 @@ image {
 |---|---|---|---|
 | Flash pattern | strobe ×3, exact | strobe ×3, exact (absolute timer deadlines; one compositor frame of jitter) | **about 0.5 Hz blink** (1 s on, 1 s off, with a periodic 2 s on or 2 s off phase because the reload period drifts past 1 s, `Image.cpp:20-25`); the strobe is impossible: `reload_time` counts whole seconds (`Image.cpp:70-76`). It can only get slower, never faster |
 | Reduced motion (`SOOS_REDUCE_MOTION=1`) | 1 Hz pulse | 1 Hz pulse (or `--reduce-motion`) | unchanged 0.5 Hz (already slower than 1 Hz) |
-| WCAG 2.3.1 | above the threshold by default (≈ 8.3 Hz in a burst); warning | same as quickshell | below the threshold |
-| Start after the signal is written | ≤ 1 s (watch, else 1 s re-read) | ≤ 0.5 s (500 ms re-read) | ≤ 2 s (1 s reload, then the on half of the 2 s period) |
-| End after the signal stops being live | ≤ 1 s | ≤ 0.5 s | ≤ 1 s (next reload prints the off frame) |
+| WCAG 2.3.1 | above the threshold by default (≈ 8.3 Hz in a burst); warning | same as quickshell | below the threshold: at most one change per second per output (several outputs blink on separate timers; auditor A-8) |
+| Start after the signal is written | ≤ 1 s (watch, else 1 s re-read) | ≤ 0.5 s (500 ms re-read) | about 2 s, at worst about 3 s (a reload in the last ε ms of an off half moves the next ones into the following off half: ≤ 1 s + 2 × (1 s + ε); auditor A-7) |
+| End after the signal stops being live | ≤ 1 s | ≤ 0.5 s | about 1 s + ε (next reload prints the off frame) |
 | Multi-monitor | in step (one strobe per locker process) | in step (one strobe timer) | one block per output; each block reloads on its own timer, so outputs can be up to about 1 s out of phase |
 | Centre | transparent 64 % × 64 % | untouched 64 % × 64 % | transparent 64 % × 64 % |
 | Input | never (`enabled: false`) | never (no seat) | never (an `image` without `onclick`) |
