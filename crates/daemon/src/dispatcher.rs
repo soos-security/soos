@@ -26,6 +26,7 @@ use crate::event_gate::{
     EventDrop, EventGate, EVENT_SEAT_CHECK_TIMEOUT_MS, EVIDENCE_HEADROOM_DIVISOR,
 };
 use crate::health::HealthState;
+use crate::hwkey_unlock::{face_outcome, KeyRelayStart, KeyUnlock, RelayAborted};
 use crate::inference::{InferenceGate, InferencePriority, RequestDeadline};
 use crate::limits::{
     first_request_timeout, AdmissionClass, ConnectionRejection, PeerAccount, PeerConnectionLimiter,
@@ -65,6 +66,7 @@ use soos_camera_v4l::{Frame, PixelFormat};
 use soos_evidence_store::{
     CapHeadroom, EvidenceFrame, EvidencePixelFormat, EvidenceStore, FrameMetadata,
 };
+use soos_hwkey::KeyMode;
 use soos_policy::{
     verdict_waits_for_floor, BackoffDecision, ConsensusDecision, FaceBackoffConfig, FrameClass,
     RateLimitConfig, RateLimiter,
@@ -145,6 +147,9 @@ struct ProcessedOutput {
     completion_error: Option<DaemonError>,
     /// Close the connection after this output (an `Auth` request is one-shot, GitHub #157).
     one_shot: bool,
+    /// The security key relay to run instead of sending `encoded_response` (GitHub #817,
+    /// `[hwkey] mode` not `off`); always `None` when the mode is `off`.
+    key_relay: Option<KeyRelayStart>,
 }
 
 /// Per-connection preview state (GitHub #345): the peer origin, classified once on the first
@@ -327,6 +332,9 @@ pub struct ConnectionDispatcher {
     dead_man: Option<Arc<DeadManRule>>,
     /// Face policy for privilege-granting PAM services (DIPC-04 / GitHub #512).
     auth: AuthConfig,
+    /// Security key unlock (GitHub #817, `[hwkey] mode`): `None` (the default and `mode =
+    /// off`) leaves every `Auth` answer byte-identical.
+    hwkey_unlock: Option<Arc<KeyUnlock>>,
 }
 
 /// The default escalating face back-off store: zero-configuration, never touches disk
@@ -398,6 +406,7 @@ impl ConnectionDispatcher {
             proximity: None,
             dead_man: None,
             auth: AuthConfig::default(),
+            hwkey_unlock: None,
         }
     }
 
@@ -454,6 +463,7 @@ impl ConnectionDispatcher {
             proximity: None,
             dead_man: None,
             auth: AuthConfig::default(),
+            hwkey_unlock: None,
         }
     }
 
@@ -523,6 +533,14 @@ impl ConnectionDispatcher {
     #[must_use]
     pub fn with_auth_config(mut self, auth: AuthConfig) -> Self {
         self.auth = auth;
+        self
+    }
+
+    /// Enables the security key unlock (GitHub #817, `[hwkey] mode` not `off`); a policy
+    /// whose mode is `off` leaves the dispatcher unchanged.
+    #[must_use]
+    pub fn with_hwkey_unlock(mut self, unlock: Arc<KeyUnlock>) -> Self {
+        self.hwkey_unlock = (unlock.mode() != KeyMode::Off).then_some(unlock);
         self
     }
 
@@ -953,6 +971,36 @@ impl ConnectionDispatcher {
                 }
             };
 
+            // Phase 1b (GitHub #817, `[hwkey] mode` only): the PIN blind relay and the key
+            // assertion, after the gates and the face path, each step under its own bound
+            // (the PIN entry under `KEY_PIN_ENTRY_TIMEOUT_MS`, every other step under
+            // `connection_timeout`). The final verdict is written in Phase 2; a failed
+            // connection ends without an answer (`PAM_IGNORE` in the PAM module).
+            let mut output = output;
+            if let (Some(start), Some(unlock)) =
+                (output.key_relay.take(), self.hwkey_unlock.as_ref())
+            {
+                match unlock
+                    .run(
+                        &mut stream,
+                        start,
+                        self.account_name_fn,
+                        self.config.connection_timeout,
+                    )
+                    .await
+                {
+                    Ok((verdict, reason)) => {
+                        output.encoded_response = Some(self.build_response(
+                            peer.uid,
+                            start.request_id,
+                            verdict,
+                            reason,
+                        )?);
+                    }
+                    Err(RelayAborted) => break,
+                }
+            }
+
             // Phase 2: Response Transmission Phase.
             // Runs outside the request processing timeout. Writes the pre-encoded response frame
             // atomically using a dedicated write timeout to prevent slow client stalls.
@@ -1068,13 +1116,41 @@ impl ConnectionDispatcher {
         match message {
             ClientMessage::Request(req) => {
                 let one_shot = req.kind == RequestKind::Auth;
+                let auth = one_shot.then_some((req.request_id, req.uid_hint));
                 let res = self
                     .handle_request(peer.uid, peer.pid, req, request_started, preview_state)
                     .await?;
+                // GitHub #817: with a key mode, the answer of the face path (or of the gates
+                // alone in `key_only`) decides whether the key relay runs.
+                let key_relay = match (auth, self.hwkey_unlock.as_ref()) {
+                    (Some((request_id, uid)), Some(unlock)) if res.completion_error.is_none() => {
+                        let face = if res.encoded_response.is_empty() {
+                            None
+                        } else {
+                            face_outcome(&res.encoded_response)
+                        };
+                        let skipped = res.encoded_response.is_empty();
+                        match unlock.wants_key(face) {
+                            Some(face) if skipped == unlock.skips_face() => Some(KeyRelayStart {
+                                request_id,
+                                uid,
+                                face,
+                            }),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                let encoded_response = if key_relay.is_some() || res.encoded_response.is_empty() {
+                    None
+                } else {
+                    Some(res.encoded_response)
+                };
                 Ok(ProcessedOutput {
-                    encoded_response: Some(res.encoded_response),
+                    encoded_response,
                     completion_error: res.completion_error,
                     one_shot,
+                    key_relay,
                 })
             }
             ClientMessage::Event(event) => {
@@ -1083,6 +1159,7 @@ impl ConnectionDispatcher {
                     encoded_response: None,
                     completion_error: None,
                     one_shot: false,
+                    key_relay: None,
                 })
             }
         }
@@ -1538,6 +1615,21 @@ impl ConnectionDispatcher {
             )?;
             return Ok(ResponseOutput {
                 encoded_response: encoded,
+                completion_error: None,
+            });
+        }
+
+        // Step 7b (GitHub #817, `[hwkey] mode = key_only`): every gate passed; the face is
+        // not used and the key decides alone. The empty answer tells `read_and_process` to run
+        // the key relay; it is never written.
+        if req.kind == RequestKind::Auth
+            && self
+                .hwkey_unlock
+                .as_ref()
+                .is_some_and(|unlock| unlock.skips_face())
+        {
+            return Ok(ResponseOutput {
+                encoded_response: Zeroizing::new(Vec::new()),
                 completion_error: None,
             });
         }
@@ -2623,7 +2715,7 @@ fn encode_lock_state(
 
 /// Steps 2-3 of a request: the 4-byte big-endian length prefix, the bounded size check
 /// (`0 < size <= MAX_MESSAGE_SIZE`, before any allocation) and the body.
-async fn read_client_frame(stream: &mut UnixStream) -> Result<Vec<u8>, DaemonError> {
+pub(crate) async fn read_client_frame(stream: &mut UnixStream) -> Result<Vec<u8>, DaemonError> {
     let mut len_bytes = [0u8; 4];
     stream.read_exact(&mut len_bytes).await?;
     let declared_size = usize::try_from(u32::from_be_bytes(len_bytes)).map_err(|_| {

@@ -411,10 +411,12 @@ impl ProximitySettings {
 }
 
 /// `[hwkey]` table (GitHub #817, ADR 2026-12-12 "Physical Security Key Transport and
-/// Enrolment"): the lock on removal of a verified FIDO2 key, off by default. The unlock modes
-/// come with a later slice.
+/// Enrolment" and "Physical Security Key PIN Blind Relay and Unlock Modes"): the unlock mode
+/// and the lock on removal of a verified FIDO2 key, both off by default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct HwkeySettings {
+    /// `mode`: `off` (default), `key_only`, `key_and_face` or `fallback`.
+    pub mode: soos_hwkey::KeyMode,
     /// `lock_on_removal`: once a plugged-in enrolled key is verified, unplugging it locks the
     /// seat sessions (`false` by default).
     pub lock_on_removal: bool,
@@ -515,7 +517,7 @@ const KNOWN_DAEMON_KEYS: &[(&str, &[&str])] = &[
             "log_level",
         ],
     ),
-    ("hwkey", &["lock_on_removal"]),
+    ("hwkey", &["mode", "lock_on_removal"]),
     ("auth", &["elevation"]),
     ("lost_mode", &["auto_arm_after_hours"]),
     (
@@ -728,6 +730,8 @@ struct ProximityConfigFile {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HwkeyConfigFile {
+    /// `off`, `key_only`, `key_and_face` or `fallback`; any other value is an error.
+    mode: Option<String>,
     /// `true` or `false`.
     lock_on_removal: Option<bool>,
 }
@@ -1570,6 +1574,14 @@ impl DaemonConfig {
         }
 
         if let Some(hwkey) = file.hwkey {
+            if let Some(mode) = hwkey.mode {
+                config.hwkey.mode = soos_hwkey::KeyMode::parse(&mode).ok_or_else(|| {
+                    DaemonError::Config(
+                        "[hwkey] mode must be one of off, key_only, key_and_face, fallback"
+                            .to_owned(),
+                    )
+                })?;
+            }
             if let Some(on) = hwkey.lock_on_removal {
                 config.hwkey.lock_on_removal = on;
             }

@@ -37,6 +37,7 @@ pub use soos_presence_core::lost_mode;
 pub mod mlock;
 pub use soos_admission::peer_origin;
 pub mod hwkey;
+pub mod hwkey_unlock;
 pub mod peercred;
 pub mod pipeline;
 pub mod presence;

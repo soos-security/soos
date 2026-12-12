@@ -190,3 +190,60 @@ fn test_hwk22_status_body_is_an_enum_only() {
         assert_eq!(encode_status(status), body);
     }
 }
+
+/// A stepper whose every step probes many slow devices, checking `stop` between two probes.
+struct SlowProbes {
+    probes: Arc<AtomicUsize>,
+    stopped_early: Arc<AtomicUsize>,
+}
+
+impl RemovalStepper for SlowProbes {
+    fn step(&mut self, now_ms: u64) -> StepReport {
+        self.step_with_stop(now_ms, &|| false)
+    }
+
+    fn step_with_stop(&mut self, _now_ms: u64, stop: &dyn Fn() -> bool) -> StepReport {
+        for _ in 0..50 {
+            if stop() {
+                self.stopped_early.fetch_add(1, Ordering::SeqCst);
+                break;
+            }
+            self.probes.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        report(
+            RemovalStatus::Disarmed,
+            RemovalAction::None,
+            ArmChange::None,
+        )
+    }
+}
+
+/// HWK26 (review MINOR-2 of #817 PR 2): a stop is seen between two probes, so the runner
+/// ends within one probe instead of one whole step.
+#[tokio::test]
+async fn test_hwk26_stop_is_checked_between_probes_of_one_step() {
+    let probes = Arc::new(AtomicUsize::new(0));
+    let stopped_early = Arc::new(AtomicUsize::new(0));
+    let runner = spawn_removal_runner(
+        SlowProbes {
+            probes: Arc::clone(&probes),
+            stopped_early: Arc::clone(&stopped_early),
+        },
+        CountingLocker::default(),
+        Duration::from_millis(5),
+        None,
+    )
+    .unwrap();
+    wait_for(&probes, 3).await;
+    let started = std::time::Instant::now();
+    runner.stop(Duration::from_secs(2)).await;
+    // One whole step would take 50 probes of 20 ms (1 s).
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(stopped_early.load(Ordering::SeqCst), 1);
+    assert!(probes.load(Ordering::SeqCst) < 50);
+}

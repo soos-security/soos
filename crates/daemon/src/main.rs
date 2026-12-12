@@ -247,6 +247,27 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
     if let Some(ref gate) = proximity_gate {
         dispatcher_builder = dispatcher_builder.with_proximity_gate(gate.clone());
     }
+    // Unlock with a physical security key (GitHub #817, `[hwkey] mode`, off by default): the
+    // dispatcher runs the PIN blind relay only behind a mode other than `off`.
+    if config.hwkey.mode != soos_hwkey::KeyMode::Off {
+        match soos_hwkey::KeyPolicy::new(config.hwkey.mode, false, config.hwkey.lock_on_removal) {
+            Ok(policy) => {
+                let unlock = soos_daemon::hwkey_unlock::KeyUnlock::new(
+                    policy,
+                    soos_hwkey_adapter::CredentialStoreFile::system(),
+                    Arc::new(soos_daemon::hwkey_unlock::SystemKeyOpener::new(
+                        std::path::PathBuf::from(soos_hwkey_adapter::hidraw::SYSFS_HIDRAW),
+                    )),
+                );
+                info!(
+                    mode = config.hwkey.mode.as_str(),
+                    "Security key unlock enabled"
+                );
+                dispatcher_builder = dispatcher_builder.with_hwkey_unlock(Arc::new(unlock));
+            }
+            Err(error) => error!(error = %error, "Security key unlock not enabled"),
+        }
+    }
     let dispatcher = Arc::new(dispatcher_builder);
 
     let (listener, socket_guard) = bind_socket(&config.socket).await?;
