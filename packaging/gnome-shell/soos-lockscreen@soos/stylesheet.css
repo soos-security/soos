@@ -2,6 +2,7 @@
  * soos lock-screen card (GitHub 405, PR 4 of the lock-screen epic).
  * Colours mirror crates/gui/src/theme.rs by value (ADR 2026-10-06 "soos Brand Direction"):
  * BLUE 0047BB, PALE EDF1FF, PALE_4 C9D6FA, PINK E59BDC, WARN_BORDER F5B547.
+ * The remote camera view line (GitHub 763) is amber WARN_BORDER on BLUE and never moves.
  * The ring cross-fade uses T_SHORT (180 ms) of Docs/UI_MOTION.md; reduced motion sets it to 0.
  */
 
@@ -44,6 +45,16 @@
   font-size: 15px;
   font-weight: bold;
   margin-right: 10px;
+}
+
+.soos-lock-remote {
+  padding: 6px 14px;
+  border-radius: 14px;
+  border: 2px solid #F5B547;
+  background-color: #0047BB;
+  color: #F5B547;
+  font-size: 15px;
+  font-weight: bold;
 }
 
 .soos-reduced-motion .soos-lock-ring {
