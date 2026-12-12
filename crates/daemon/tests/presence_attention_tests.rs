@@ -141,6 +141,8 @@ async fn gated(
         boot_clock: soos_daemon::pipeline::current_boot_nanos,
         priority: InferencePriority::Background,
         uid: UID,
+        // GitHub #685: the face distance gate is off; this suite tests the attention gate.
+        min_face_ratio: soos_vision::MIN_FACE_RATIO_OFF,
     };
     let start = Instant::now();
     let run =
