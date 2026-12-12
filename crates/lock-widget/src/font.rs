@@ -1,6 +1,6 @@
 //! Minimal 5 × 7 bitmap font covering exactly the characters of the widget's labels
-//! (`Scanning`, `Not recognized`, and `Remote camera view` of GitHub #763). No font file or font
-//! crate is used.
+//! (`Scanning`, `Not recognized`, `Remote camera view` of GitHub #763 and `Blink twice to unlock`
+//! of GitHub #680). No font file or font crate is used.
 
 /// Glyph cell width in font pixels.
 pub const GLYPH_W: u32 = 5;
@@ -15,6 +15,9 @@ pub const GLYPH_GAP: u32 = 1;
 pub fn glyph(c: char) -> Option<[u8; 7]> {
     let rows = match c {
         ' ' => [0, 0, 0, 0, 0, 0, 0],
+        'B' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110,
+        ],
         'S' => [
             0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110,
         ],
@@ -32,6 +35,12 @@ pub fn glyph(c: char) -> Option<[u8; 7]> {
         'e' => [0, 0, 0b01110, 0b10001, 0b11111, 0b10000, 0b01110],
         'g' => [0, 0b01111, 0b10001, 0b10001, 0b01111, 0b00001, 0b01110],
         'i' => [0b00100, 0, 0b01100, 0b00100, 0b00100, 0b00100, 0b01110],
+        'k' => [
+            0b10000, 0b10000, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010,
+        ],
+        'l' => [
+            0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
         'm' => [0, 0, 0b11010, 0b10101, 0b10101, 0b10001, 0b10001],
         'n' => [0, 0, 0b10110, 0b11001, 0b10001, 0b10001, 0b10001],
         'o' => [0, 0, 0b01110, 0b10001, 0b10001, 0b10001, 0b01110],
@@ -39,6 +48,7 @@ pub fn glyph(c: char) -> Option<[u8; 7]> {
         't' => [
             0b01000, 0b01000, 0b11100, 0b01000, 0b01000, 0b01001, 0b00110,
         ],
+        'u' => [0, 0, 0b10001, 0b10001, 0b10001, 0b10011, 0b01101],
         'v' => [0, 0, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
         'w' => [0, 0, 0b10001, 0b10001, 0b10101, 0b10101, 0b01010],
         'z' => [0, 0, 0b11111, 0b00010, 0b00100, 0b01000, 0b11111],

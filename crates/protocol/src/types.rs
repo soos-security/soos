@@ -372,9 +372,12 @@ pub const LOCK_STATE_RESPONSE_MAX_PAYLOAD: usize = 13;
 /// Collapsed scan state shown at a locked screen (ADR 2026-10-13 "Read-Only Lock-Screen State
 /// Channel", owner decision of 2026-10-13 on #352).
 ///
-/// Exactly three values: every failure reason collapses into `NotRecognized` and there is no
-/// success value (the session unlocking is the success signal). Travels as one raw byte; any
-/// other byte value is a decode error.
+/// Every failure reason collapses into `NotRecognized` and there is no success value (the
+/// session unlocking is the success signal). `AwaitingIntent` (GitHub #680) replaces `Scanning`
+/// for the whole running phase of a presence scan that waits for the double-blink intent
+/// gesture, from its start, so it never reveals whether the face matched. Travels as one raw
+/// byte; any other byte value is a decode error (a reader older than `AwaitingIntent` decodes
+/// byte 3 as an error and renders "unavailable", drawn like `Idle`, never as a success).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]
 #[repr(u8)]
@@ -385,6 +388,9 @@ pub enum LockWidgetState {
     Scanning = 1,
     /// The last scan ended without verifying the face, whatever the reason.
     NotRecognized = 2,
+    /// A presence scan waiting for the double-blink intent gesture is in progress (GitHub #680):
+    /// "Blink twice to unlock". Shown from the scan start, whatever the face check decides.
+    AwaitingIntent = 3,
 }
 
 /// A byte that names no [`LockWidgetState`].
@@ -405,6 +411,7 @@ impl From<LockWidgetState> for u8 {
             LockWidgetState::Idle => 0,
             LockWidgetState::Scanning => 1,
             LockWidgetState::NotRecognized => 2,
+            LockWidgetState::AwaitingIntent => 3,
         }
     }
 }
@@ -417,6 +424,7 @@ impl TryFrom<u8> for LockWidgetState {
             0 => Ok(Self::Idle),
             1 => Ok(Self::Scanning),
             2 => Ok(Self::NotRecognized),
+            3 => Ok(Self::AwaitingIntent),
             other => Err(UnknownLockWidgetState(other)),
         }
     }

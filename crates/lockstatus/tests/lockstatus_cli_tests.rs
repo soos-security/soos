@@ -70,6 +70,8 @@ fn test_lka6_once_prints_each_state() {
         (LockWidgetState::Idle, ""),
         (LockWidgetState::Scanning, "Scanning"),
         (LockWidgetState::NotRecognized, "Not recognized"),
+        // GitHub #680 (DBI22): the presence intent prompt.
+        (LockWidgetState::AwaitingIntent, "Blink twice to unlock"),
     ] {
         let daemon = MockDaemon::start(Behavior::Answer(state, 2));
         // A fresh runtime directory each time: the shared cache is keyed by socket anyway.
@@ -84,7 +86,7 @@ fn test_lka6_once_prints_each_state() {
         assert_quiet_success(&out);
         let expected = match state {
             LockWidgetState::Idle => IDLE_GLYPH,
-            LockWidgetState::Scanning => SCANNING_STATIC_GLYPH,
+            LockWidgetState::Scanning | LockWidgetState::AwaitingIntent => SCANNING_STATIC_GLYPH,
             LockWidgetState::NotRecognized => NOT_RECOGNIZED_GLYPH,
         };
         assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);

@@ -401,3 +401,29 @@ fn test_rvi_scene_shows_the_remote_view_line() {
         assert_eq!(scene.frame(500).remote_label, "");
     }
 }
+
+/// DBI22 (GitHub #680): the intent prompt draws like a running scan (scanning ring, turning
+/// star) with its own label, never shakes, and a failure after it shakes as usual.
+#[test]
+fn test_dbi22_intent_prompt_draws_like_a_running_scan() {
+    use soos_lockstatus::format::AWAITING_INTENT_TEXT;
+    assert_eq!(ring_color(Presented::AwaitingIntent), RING_SCANNING);
+    let mut s = Scene::new(FULL, 0);
+    s.update(v(ViewState::AwaitingIntent, 1), 0);
+    let f = s.frame(T_PENDING_MS);
+    assert_eq!(f.label, AWAITING_INTENT_TEXT);
+    assert!((f.star_angle_deg - 90.0).abs() < 0.01, "the star turns");
+    assert_eq!(f.offset_x, 0.0, "the prompt never shakes");
+    assert_eq!(s.frame(T_SHORT_MS + 1).ring, RING_SCANNING);
+    s.update(v(ViewState::NotRecognized, 2), 6000);
+    let shaken = (0..T_MEDIUM_MS)
+        .step_by(10)
+        .any(|t| s.frame(6000 + t).offset_x != 0.0);
+    assert!(shaken, "a failure after the prompt shakes");
+    let mut reduced = Scene::new(REDUCED, 0);
+    reduced.update(v(ViewState::AwaitingIntent, 1), 0);
+    let f = reduced.frame(500);
+    assert_eq!(f.label, AWAITING_INTENT_TEXT);
+    assert_eq!(f.star_angle_deg, 0.0);
+    assert!(!f.animating);
+}

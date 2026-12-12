@@ -255,3 +255,64 @@ fn test_rvi_remote_view_flag_is_fetched() {
         }
     );
 }
+
+/// DBI22 (GitHub #680): the intent prompt `AwaitingIntent` is fetched, presented as "Blink twice
+/// to unlock" with the scanning glyphs, written as `awaiting_intent` in the JSON line and the
+/// shared cache, and is never shown as idle or as a failure.
+#[test]
+fn test_dbi22_awaiting_intent_is_fetched_and_rendered() {
+    use soos_lockstatus::format::{
+        glyph, json, once_output, text, OutputFormat, AWAITING_INTENT_TEXT, SCANNING_GLYPHS,
+        SCANNING_STATIC_GLYPH,
+    };
+    use soos_lockstatus::motion::MotionPrefs;
+    use soos_lockstatus::shared::{decode_record, encode_record, Record, MAX_CACHE_BYTES};
+    use soos_lockstatus::view::Presented;
+
+    let daemon = MockDaemon::start(Behavior::Answer(LockWidgetState::AwaitingIntent, 7));
+    let view = fetch_view(&daemon.path, my_uid(), BUDGET);
+    assert_eq!(
+        view,
+        LockView {
+            state: ViewState::AwaitingIntent,
+            sequence: 7,
+            remote_view: false,
+        }
+    );
+    assert!(view.available());
+    assert_eq!(view.presented(), Presented::AwaitingIntent);
+    assert_eq!(AWAITING_INTENT_TEXT, "Blink twice to unlock");
+    assert_eq!(text(Presented::AwaitingIntent), AWAITING_INTENT_TEXT);
+    assert!(
+        !AWAITING_INTENT_TEXT.contains(['<', '>', '&']),
+        "Pango-markup safe"
+    );
+    let full = MotionPrefs { reduced: false };
+    assert!(SCANNING_GLYPHS.contains(&glyph(Presented::AwaitingIntent, 0, full)));
+    assert_eq!(
+        glyph(Presented::AwaitingIntent, 0, MotionPrefs { reduced: true }),
+        SCANNING_STATIC_GLYPH
+    );
+    assert_eq!(
+        once_output(OutputFormat::Text, &view, 0, full),
+        AWAITING_INTENT_TEXT
+    );
+    assert_eq!(
+        json(&view),
+        "{\"state\":\"awaiting_intent\",\"available\":true,\"sequence\":7}"
+    );
+    let record = Record {
+        view: LockView {
+            state: ViewState::AwaitingIntent,
+            sequence: u64::MAX,
+            remote_view: true,
+        },
+        failures: 0,
+        stamp_ms: u64::MAX,
+        socket_hash: u64::MAX,
+    };
+    let encoded = encode_record(&record);
+    assert!(encoded.starts_with("v1 awaiting_intent "), "{encoded}");
+    assert!(encoded.len() <= MAX_CACHE_BYTES, "{}", encoded.len());
+    assert_eq!(decode_record(encoded.as_bytes()), Some(record));
+}

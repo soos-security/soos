@@ -11,7 +11,8 @@
 //! - no unlock path, no keyboard or other input signal, a non-reactive actor;
 //! - `Gio.Subprocess` with a fixed argv and absolute root-owned candidates, never a shell, no
 //!   network or D-Bus;
-//! - exactly three states and the four `--watch --remote-view` fields, read with a bounded line
+//! - exactly four states (the intent prompt of GitHub #680 included) and the four
+//!   `--watch --remote-view` fields, read with a bounded line
 //!   length; the "Remote camera view" line (GitHub #763) is strict, motionless and documented;
 //! - `disable()` carries the review comment and removes every process, source, signal and actor;
 //!   every callback is wrapped in `try`/`catch`;
@@ -319,7 +320,10 @@ fn test_lkg4_subprocess_without_shell_and_no_network() {
 fn test_lkg5_three_states_four_fields_bounded_lines() {
     let code = js_code();
     assert!(code.contains("const WATCH_KEYS = ['available', 'remote_view', 'sequence', 'state'];"));
-    assert!(code.contains("const STATES = ['idle', 'scanning', 'not_recognized'];"));
+    // GitHub #680: the presence double-blink prompt is the fourth state word.
+    assert!(
+        code.contains("const STATES = ['idle', 'scanning', 'not_recognized', 'awaiting_intent'];")
+    );
     assert!(code.contains("const MAX_LINE_BYTES = 256;"));
     assert!(code.contains("const READ_CHUNK_BYTES = 256;"));
     assert!(code.contains("read_bytes_async(READ_CHUNK_BYTES,"));
@@ -332,7 +336,8 @@ fn test_lkg5_three_states_four_fields_bounded_lines() {
     ] {
         assert!(!code.contains(forbidden), "unbounded read {forbidden}");
     }
-    // Only the three state words and the three keys appear as quoted words describing the view.
+    // Only the four state words (the intent prompt of GitHub #680 included) and the keys appear
+    // as quoted words describing the view.
     for forbidden in [
         "'recognized'",
         "'unlocked'",
@@ -352,13 +357,18 @@ fn test_lkg5_three_states_four_fields_bounded_lines() {
         );
     }
     let mut quoted_states = BTreeSet::new();
-    for word in ["'idle'", "'scanning'", "'not_recognized'"] {
+    for word in [
+        "'idle'",
+        "'scanning'",
+        "'not_recognized'",
+        "'awaiting_intent'",
+    ] {
         if code.contains(word) {
             quoted_states.insert(word);
         }
     }
-    assert_eq!(quoted_states.len(), 3);
-    for words in ["'Scanning'", "'Not recognized'"] {
+    assert_eq!(quoted_states.len(), 4);
+    for words in ["'Scanning'", "'Not recognized'", "'Blink twice to unlock'"] {
         assert!(code.contains(words), "label {words}");
     }
     // `available: false` renders like Idle.
