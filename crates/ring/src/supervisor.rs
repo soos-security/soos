@@ -223,9 +223,18 @@ impl Clock for ManualClock {
         ClockTime(self.current())
     }
 
-    fn wait_signal_until(&self, signal: &Signal, until: ClockTime) -> bool {
-        self.waiting.fetch_add(1, Ordering::SeqCst);
+    /// Applies a pending [`ManualClock::advance_at_next_wait`] before it reads the clock, so the
+    /// hook lands in the same window for a relative wait as for an absolute one.
+    fn wait_signal(&self, signal: &Signal, timeout: Duration) -> bool {
         self.apply_pending_advance();
+        self.wait_signal_until(signal, plus(self.now(), timeout))
+    }
+
+    fn wait_signal_until(&self, signal: &Signal, until: ClockTime) -> bool {
+        // The pending advance is consumed before the wait is counted: once `is_waiting` reads
+        // `true`, the hook can only fire at a later wait.
+        self.apply_pending_advance();
+        self.waiting.fetch_add(1, Ordering::SeqCst);
         let raised = loop {
             if signal.take() {
                 break true;

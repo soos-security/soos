@@ -217,10 +217,25 @@ impl MockCameraManager {
                     };
 
                     if !cfg.idle_timeout.is_zero() && elapsed_idle > cfg.idle_timeout {
-                        // Suspended state: camera device is closed, privacy LED extinguished
-                        ready_clone.store(false, Ordering::Release);
-                        latest_clone.store(None);
-                        warmup_clone.store(cfg.warmup_frames, Ordering::Release);
+                        // Suspended state: camera device is closed, privacy LED extinguished. The
+                        // idle check is taken again under the transition lock: a frame pushed
+                        // since the reading above is never withdrawn.
+                        let suspended = {
+                            let _transition = lock_transition(&transition_clone);
+                            let still_idle = {
+                                let last = activity_clone.read().unwrap_or_else(|e| e.into_inner());
+                                last.elapsed() > cfg.idle_timeout
+                            };
+                            if still_idle {
+                                ready_clone.store(false, Ordering::Release);
+                                latest_clone.store(None);
+                                warmup_clone.store(cfg.warmup_frames, Ordering::Release);
+                            }
+                            still_idle
+                        };
+                        if !suspended {
+                            continue;
+                        }
 
                         // Sleep in suspended state until activity is notified or stopped
                         while running_clone.load(Ordering::Acquire) {
@@ -251,16 +266,22 @@ impl MockCameraManager {
                     let mono_ns = monotonic_nanos();
                     let frame = make_frame(source_clone.as_ref(), &cfg, seq, mono_ns);
 
-                    if starved_clone.load(Ordering::Acquire) {
-                        ready_clone.store(false, Ordering::Release);
-                        latest_clone.store(None);
-                        continue;
-                    }
+                    {
+                        // The starvation check and the publish (or the withdrawal) are one
+                        // transition, like the error back-off and the warm-up tick.
+                        let _transition = lock_transition(&transition_clone);
+                        if starved_clone.load(Ordering::Acquire) {
+                            ready_clone.store(false, Ordering::Release);
+                            latest_clone.store(None);
+                            continue;
+                        }
 
-                    store_frame_monotonic(&latest_clone, Arc::new(frame));
-                    // Camera has completed warmup and is healthy: publish ready flag after frame store
-                    ready_clone.store(true, Ordering::Release);
-                    stabilized_clone.store(true, Ordering::Release);
+                        store_frame_monotonic(&latest_clone, Arc::new(frame));
+                        // Camera has completed warmup and is healthy: publish ready flag after
+                        // frame store
+                        ready_clone.store(true, Ordering::Release);
+                        stabilized_clone.store(true, Ordering::Release);
+                    }
 
                     // Responsive sleep checking running_clone and starved_clone in small increments
                     let sleep_start = Instant::now();
