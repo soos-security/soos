@@ -244,6 +244,40 @@ fn test_abl2_unknown_absence_keys_are_hard_errors() {
         .any(|w| w.contains("presence.enable")));
 }
 
+/// Candid review of #811, MINOR 2: the typo guard compares case-insensitively, catches any
+/// key containing `absen`, and refuses the keys outside `[presence]`.
+#[test]
+fn test_abl2_typo_guard_is_case_insensitive_and_table_aware() {
+    for key in [
+        "Absence_Lock",
+        "ABSENCE_LOCK_DELAY_S",
+        "AbsenseLock",
+        "my_absence_lock",
+        "lock_on_absence",
+    ] {
+        refused(
+            &format!("[presence]\n{key} = \"on\"\n"),
+            key,
+            Some("\"on\""),
+        );
+    }
+    for (toml, key) in [
+        ("absence_lock = \"on\"\n", "absence_lock"),
+        (
+            "absence_lock_delay_s = 8\n[presence]\n",
+            "absence_lock_delay_s",
+        ),
+        ("[pipeline]\nabsence_lock = \"on\"\n", "absence_lock"),
+        ("[auth]\nabsence_lock_delay_s = 8\n", "absence_lock_delay_s"),
+        ("[proximity]\nabsence_lock = \"on\"\n", "absence_lock"),
+    ] {
+        refused(toml, key, Some("\"on\""));
+    }
+    // The two real keys in `[presence]` stay accepted.
+    let config = accepted("[presence]\nabsence_lock = \"on\"\nabsence_lock_delay_s = 10\n");
+    assert_eq!(config.presence_absence_lock.delay_s, 10);
+}
+
 #[test]
 fn test_abl2_on_needs_presence_enabled() {
     refused(
@@ -664,6 +698,29 @@ async fn test_abl6_kill_switch_and_ambiguity_stop_the_watch() {
     }
     assert_eq!(fx.parts.camera.wakes(), 0);
     assert_eq!(fx.logind.lock_calls(), 0);
+}
+
+/// ABL6 (candid review of #811, MAJOR 1): the per-user presence opt-in covers the watch: an
+/// owner who has not opted in is never sampled and never locked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_abl6_owner_without_presence_opt_in_is_not_watched() {
+    test_clock!(OFFSET, clock);
+    let mut fx = watcher(clock, Some(on())).await;
+    fx.parts.store.set_presence_enabled(UID, false).unwrap();
+    fx.parts.detector.set_detections(Vec::new());
+    for _ in 0..8 {
+        advance(&OFFSET, 3000);
+        assert_eq!(
+            fx.worker.tick().await,
+            PresenceTick::Skipped(SkipReason::PresenceNotEnabled)
+        );
+    }
+    assert_eq!(fx.parts.camera.wakes(), 0, "never sampled");
+    assert_eq!(fx.parts.camera.captures(), 0);
+    assert_eq!(fx.parts.inferences(), 0);
+    assert_eq!(fx.logind.lid_calls(), 0);
+    assert_eq!(fx.logind.lock_calls(), 0, "never locked");
+    assert_never_unlocks(&fx, "no opt-in");
 }
 
 /// ABL6: an owner without a template is not watched (nothing to match): no wake, no lock.

@@ -160,7 +160,7 @@ fn test_abl8_logs_carry_enums_only() {
     }
 }
 
-/// `soos-admin` mirrors the delay bounds and default (only soos-daemon may depend on
+/// `soos-admin` mirrors the delay bounds, the default and the key-typo rule (only soos-daemon may depend on
 /// `soos-presence-core`, `crate_split_contract`).
 #[test]
 fn test_abl8_admin_mirror_matches_the_daemon_rules() {
@@ -191,7 +191,10 @@ fn test_abl8_admin_mirror_matches_the_daemon_rules() {
     }
     let config = code(&read("crates/daemon/src/config.rs"));
     assert!(config.contains("const ABSENCE_LOCK_KEY_PREFIX: &str = \"abs\";"));
-    assert!(admin.contains("key.starts_with(\"abs\")"));
+    assert!(config.contains("const ABSENCE_LOCK_KEY_STEM: &str = \"absen\";"));
+    assert!(config.contains("to_ascii_lowercase()"));
+    assert!(admin.contains("lower.starts_with(\"abs\") || lower.contains(\"absen\")"));
+    assert!(admin.contains("to_ascii_lowercase()"));
 }
 
 #[test]

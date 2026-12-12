@@ -188,6 +188,11 @@ fn test_abl7_invalid_settings_read_unknown_without_the_value() {
         "[presence]\nabsence_lock_delay_s = 999\n",
         "[presence]\nabsense_lock = \"on\"\n",
         "[presence\n",
+        // Candid review of #811, MINOR 2: case-insensitive, `absen` anywhere, other tables.
+        "[presence]\nAbsence_Lock = \"on\"\n",
+        "[presence]\nmy_absence_lock = \"on\"\n",
+        "absence_lock = \"on\"\n",
+        "[pipeline]\nabsence_lock_delay_s = 8\n",
     ] {
         let line = summary_of(Some(text));
         assert!(line.starts_with("unknown ("), "{text}: {line}");
