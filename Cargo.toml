@@ -128,8 +128,9 @@ ureq = { version = "=3.4.2", default-features = false, features = ["rustls"] }
 # the `ratatui::crossterm` re-export so both always agree on one version
 ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29"] }
 # SIGINT/SIGTERM/SIGHUP/SIGQUIT flags of soos-setup while scripts/setup.sh runs: the wizard keeps
-# draining the script's output so its rollback never meets a closed pipe (already locked
-# through crossterm)
+# draining the script's output so its rollback never meets a closed pipe (the same version
+# crossterm's event feature uses; crossterm and signal-hook are both new to Cargo.lock with this
+# branch)
 signal-hook = "0.3"
 
 # CLI argument parsing

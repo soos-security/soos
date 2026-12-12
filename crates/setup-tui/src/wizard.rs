@@ -16,6 +16,11 @@ use crate::WizardError;
 /// is declined.
 pub const EXIT_NOTHING_CHANGED: u8 = 1;
 
+/// Failed runs of the whole session after which no new run is started (retry is no longer
+/// offered and a skip that would need a run ends the wizard). `Flow`'s `MAX_ATTEMPTS` bounds
+/// one step; this bounds steps that fail in turn.
+pub const MAX_FAILED_RUNS: u8 = 6;
+
 /// A key press, independent of the terminal library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -161,6 +166,7 @@ pub struct Wizard {
     skip_packages: bool,
     skipped: Vec<Step>,
     last_args: Vec<String>,
+    failed_runs: u8,
 }
 
 impl Wizard {
@@ -182,6 +188,7 @@ impl Wizard {
             skip_packages: false,
             skipped: Vec::new(),
             last_args: Vec::new(),
+            failed_runs: 0,
         }
     }
 
@@ -235,9 +242,24 @@ impl Wizard {
         self.outcome
     }
 
-    /// The choices offered for the failed step.
+    /// The choices offered for the failed step: those of the flow, without retry once
+    /// [`MAX_FAILED_RUNS`] runs failed.
     pub fn choices(&self) -> Vec<Choice> {
-        self.flow.choices()
+        let capped = !self.may_run();
+        self.flow
+            .choices()
+            .into_iter()
+            .filter(|c| !(capped && *c == Choice::Retry))
+            .collect()
+    }
+
+    /// Failed runs so far.
+    pub fn failed_runs(&self) -> u8 {
+        self.failed_runs
+    }
+
+    fn may_run(&self) -> bool {
+        self.failed_runs < MAX_FAILED_RUNS
     }
 
     /// Steps done or skipped (by `setup.sh` or by the user).
@@ -409,7 +431,7 @@ impl Wizard {
     }
 
     fn on_result(&mut self, key: Key) -> Action {
-        let choices = self.flow.choices();
+        let choices = self.choices();
         let choice = match key {
             Key::Up => {
                 self.cursor = self.cursor.saturating_sub(1);
@@ -438,7 +460,7 @@ impl Wizard {
         let FlowState::AwaitingChoice { step, .. } = self.flow.state() else {
             return Action::None;
         };
-        if self.flow.choose(choice).is_err() {
+        if !self.choices().contains(&choice) || self.flow.choose(choice).is_err() {
             return Action::None;
         }
         self.cursor = 0;
@@ -483,7 +505,7 @@ impl Wizard {
             _ => {}
         }
         match run_args(&self.answers, self.skip_packages) {
-            Ok(args) if args != self.last_args => {
+            Ok(args) if args != self.last_args && self.may_run() => {
                 self.last_args = args.clone();
                 self.screen = Screen::Running;
                 Action::Run(args)
@@ -505,6 +527,9 @@ impl Wizard {
         self.report.merge(run);
         self.cursor = 0;
         self.error = None;
+        if outcome != SetupOutcome::Done {
+            self.failed_runs = self.failed_runs.saturating_add(1);
+        }
         if outcome == SetupOutcome::Done {
             self.finish_flow();
             self.screen = Screen::Done;

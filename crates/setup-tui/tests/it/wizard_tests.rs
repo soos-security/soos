@@ -386,3 +386,59 @@ fn test_stw15_quit_on_result_aborts() {
     assert_eq!(w.flow().state(), FlowState::Aborted(Step::Packages));
     assert_eq!(w.handle(Key::Char('q')), Action::Quit(1));
 }
+
+/// STW15 (review M1): retries are bounded across the whole session, not only per step: two
+/// steps failing in turn stop offering a new run after `MAX_FAILED_RUNS` failed runs.
+#[test]
+fn test_stw15_total_failed_runs_are_bounded() {
+    use soos_setup_tui::wizard::MAX_FAILED_RUNS;
+    assert_eq!(MAX_FAILED_RUNS, 6);
+    let mut w = at_review();
+    w.handle(Key::Enter);
+    let build = report(&[(Step::Build, Verdict::Failed)]);
+    let system = report(&[
+        (Step::Build, Verdict::Done),
+        (Step::System, Verdict::Failed),
+    ]);
+    for run in 1..=MAX_FAILED_RUNS {
+        let failed = if run % 2 == 1 { &build } else { &system };
+        let code = if run % 2 == 1 { 40 } else { 1 };
+        w.run_finished(Some(code), failed);
+        assert_eq!(w.screen(), Screen::Result);
+        if run < MAX_FAILED_RUNS {
+            assert!(w.choices().contains(&Choice::Retry), "run {run}");
+            assert_eq!(w.handle(Key::Char('r')), Action::Run(args(&["--yes"])));
+        }
+    }
+    assert_eq!(
+        w.choices(),
+        [Choice::Abort],
+        "no new run after the total cap"
+    );
+    assert_eq!(w.handle(Key::Char('r')), Action::None);
+    assert_eq!(w.handle(Key::Enter), Action::None);
+    assert_eq!(w.screen(), Screen::Done);
+
+    // A skip that would start a new run ends instead once the cap is reached.
+    let mut w = at_review();
+    w.handle(Key::Enter);
+    let packages = report(&[(Step::Packages, Verdict::Failed)]);
+    for run in 1..MAX_FAILED_RUNS {
+        let (code, failed) = if run % 2 == 1 {
+            (40, &build)
+        } else {
+            (1, &system)
+        };
+        w.run_finished(Some(code), failed);
+        assert_eq!(w.handle(Key::Char('r')), Action::Run(args(&["--yes"])));
+    }
+    w.run_finished(Some(1), &packages);
+    assert!(w.choices().contains(&Choice::Skip));
+    assert!(!w.choices().contains(&Choice::Retry));
+    assert_eq!(
+        w.handle(Key::Char('s')),
+        Action::None,
+        "no new run after the cap"
+    );
+    assert_eq!(w.screen(), Screen::Done);
+}

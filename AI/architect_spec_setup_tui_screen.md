@@ -23,9 +23,9 @@ steps, packaging and the one-line README install.
 | Crate | Why | Rule |
 |---|---|---|
 | `ratatui` 0.30 | full-screen UI and `TestBackend` for tests (named by the issue and the first ADR) | `default-features = false`, feature `crossterm_0_29` only; crossterm through `ratatui::crossterm` |
-| `signal-hook` 0.3 | SIGINT/SIGQUIT/SIGTERM/SIGHUP become flags | already in the graph through crossterm; no `unsafe` in this crate |
+| `signal-hook` 0.3 | SIGINT/SIGQUIT/SIGTERM/SIGHUP become flags | the version crossterm's event feature uses (both new to `Cargo.lock` with this branch); no `unsafe` in this crate |
 
-`cargo deny --locked check` stays green (no duplicate version, licences MIT / Apache-2.0).
+Both are new to `Cargo.lock`, with crossterm and their dependencies. `cargo deny --locked check` stays green (no duplicate version, licences MIT / Apache-2.0).
 
 ## 3. Types
 
@@ -113,4 +113,7 @@ nothing runs.
 - A4 No privileged command: the only process the wizard starts is the setup script, exactly as in
   the non-interactive mode (STW12 banned strings unchanged).
 - A5 The parent never closes the script's stdout pipe before the script exits (rollback safety).
-- A6 The terminal is restored on every path (guard), and the wizard never runs as root.
+- A6 The terminal is restored on every path (guard, and a panic hook before the message), and the
+  wizard never runs as root.
+- A7 (review) Runs are bounded for the whole session (`MAX_FAILED_RUNS` = 6 failed runs), a signal
+  flag set before a run means no run, and a bare `--setup-script` name becomes `./<name>`.

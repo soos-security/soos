@@ -50,6 +50,16 @@ struct Cli {
     help: bool,
 }
 
+/// A script value without a `/` names the file in the current directory: it becomes
+/// `./<value>`, so the file checked as a regular file is the file run, never a `PATH` lookup.
+fn script_path(value: &str) -> PathBuf {
+    if value.contains('/') {
+        PathBuf::from(value)
+    } else {
+        PathBuf::from(format!("./{value}"))
+    }
+}
+
 fn parse_cli(args: &[String]) -> Result<Cli, &'static str> {
     let mut cli = Cli::default();
     let mut iter = args.iter();
@@ -65,7 +75,7 @@ fn parse_cli(args: &[String]) -> Result<Cli, &'static str> {
             }
             "--setup-script" => {
                 let value = iter.next().ok_or("--setup-script needs a path")?;
-                if cli.setup_script.replace(PathBuf::from(value)).is_some() {
+                if cli.setup_script.replace(script_path(value)).is_some() {
                     return Err("--setup-script is given twice");
                 }
             }

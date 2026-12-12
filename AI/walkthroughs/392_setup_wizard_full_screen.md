@@ -18,7 +18,7 @@ run, and it is not changed.
 
 ## 2. Decisions taken
 
-- **ratatui with crossterm, no default features**, and `signal-hook` (already in the graph). `cargo deny` stays
+- **ratatui with crossterm, no default features**, and `signal-hook` (the version crossterm uses; both crossterm and signal-hook are new to `Cargo.lock`). `cargo deny` stays
   green. The front end is split into a pure state machine (`wizard`), pure drawing (`ui`) and a stream-based
   progress reader (`progress`); only the binary module `terminal.rs` touches the terminal.
 - **Progress from the existing markers.** The step list is filled from the `[DONE]`/`[FAIL]`/`[SKIP] <phase>` lines
@@ -62,6 +62,18 @@ run, and it is not changed.
 - Manual pseudo-terminal check (stub script, not committed): with a script that fails the build, the wizard shows
   the result screen, an abort exits 40, and a prompt without a newline is relayed. With a script that traps
   SIGINT, a Ctrl-C during the run relays the whole rollback output, and the wizard shows exit 130 and aborts.
+
+## 4.1 Review follow-ups
+
+The candid review approved with findings, fixed in a second commit:
+- **M1**: `Flow` bounds the attempts of one step only, so two steps failing in turn could be retried forever. The
+  wizard now stops starting runs after `MAX_FAILED_RUNS` = 6 failed runs in all (no retry, and a skip that would need a
+  run ends the wizard): `test_stw15_total_failed_runs_are_bounded`.
+- **M2**: a SIGTERM, SIGHUP or SIGINT flag already set when a run is about to start means the script is not started.
+- **M3**: a `--setup-script` value without a `/` becomes `./<value>` in both modes, so the checked file is the file
+  run: `test_stw11_bare_script_name_runs_the_checked_file`.
+- **M4**: the records now say crossterm and signal-hook are new to `Cargo.lock`.
+- **S1**: a panic hook restores the terminal before the message is printed.
 
 ## 5. Remaining on #707
 

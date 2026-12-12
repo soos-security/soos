@@ -228,3 +228,38 @@ fn test_stw17_interactive_mode_needs_a_terminal() {
     assert!(text(&out).contains("interactive"), "{}", text(&out));
     assert!(!text(&out).contains("not available yet"));
 }
+
+/// STW11 (review M3): a `--setup-script` value without a `/` is the file in the current
+/// directory, the one that was checked, never a command looked up in `PATH`.
+#[test]
+fn test_stw11_bare_script_name_runs_the_checked_file() {
+    if host_refusal().is_some() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let out_file = dir.path().join("args.txt");
+    let a = answers(dir.path(), "enroll = false\n");
+    stub(dir.path(), "exit 5");
+    let out = Command::new(BIN)
+        .current_dir(dir.path())
+        .env("STW_OUT", &out_file)
+        .env("PATH", "/nonexistent")
+        .args([
+            "--answers",
+            a.to_str().unwrap(),
+            "--setup-script",
+            "setup-stub.sh",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(5), "{}", text(&out));
+    assert!(
+        text(&out).contains("./setup-stub.sh --yes"),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(
+        fs::read_to_string(&out_file).unwrap(),
+        "--yes\n--no-enroll\n"
+    );
+}

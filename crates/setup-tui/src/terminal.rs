@@ -67,9 +67,24 @@ struct Restore;
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen, cursor::Show);
+        restore_terminal();
     }
+}
+
+/// Raw mode off, main screen, cursor shown (harmless when already restored).
+fn restore_terminal() {
+    let _ = disable_raw_mode();
+    let _ = execute!(io::stdout(), LeaveAlternateScreen, cursor::Show);
+}
+
+/// Restores the terminal before the previous panic hook prints, so a panic message is never
+/// lost in the alternate screen.
+fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        restore_terminal();
+        previous(info);
+    }));
 }
 
 fn enter_full_screen() -> io::Result<(Restore, Tui)> {
@@ -196,6 +211,11 @@ fn drive(wizard: &mut Wizard, script: &Path, signals: &Signals) -> io::Result<u8
             Action::Run(args) => {
                 drop(terminal);
                 drop(guard);
+                // A SIGTERM, SIGHUP (or a stray SIGINT) that arrived before the run: never start
+                // the script.
+                if signals.any() {
+                    return Ok(wizard.exit_code());
+                }
                 let (code, report) = run_script(script, &args);
                 // A Ctrl-C during the run was for setup (same process group); it rolled back.
                 signals.interrupt.store(false, Ordering::SeqCst);
@@ -213,6 +233,7 @@ fn drive(wizard: &mut Wizard, script: &Path, signals: &Signals) -> io::Result<u8
 /// The interactive wizard: returns its exit code after the full screen is left and the final
 /// summary printed.
 pub fn run_wizard(script: &Path, signals: &Signals) -> u8 {
+    install_panic_hook();
     let mut wizard = Wizard::new(&script.display().to_string());
     let code = match drive(&mut wizard, script, signals) {
         Ok(code) => code,
