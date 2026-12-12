@@ -31,7 +31,8 @@ use crate::remote_companion_contract::{read, strip_comments, workspace_root};
 
 const SW_JS: &str = "crates/remote/assets/sw.js";
 const APP_JS: &str = "crates/remote/assets/app.js";
-const PUSH_RS: &str = "crates/remote/src/push.rs";
+// The payload builders moved to `soos-push-core` (GitHub #671; path migration only).
+const PUSH_RS: &str = "crates/push-core/src/push.rs";
 const REMOTE_LIB: &str = "crates/remote/src/lib.rs";
 const REMOTE_DOC: &str = "Docs/REMOTE_COMPANION.md";
 const DECISIONS: &str = "AI/DECISIONS.md";

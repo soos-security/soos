@@ -536,6 +536,10 @@ fn test_rbs_s6_no_new_dependency() {
         // `soos-password-alerts`; every external dependency stays (still used by the
         // companion), none left or joined.
         "soos-password-alerts",
+        // GitHub #671 (Planned Contract Migration, spec rule 6): the push store, scheduler,
+        // payloads, notices, transport seam and view types moved to `soos-push-core`; every
+        // external dependency stays (still used by the companion), none left or joined.
+        "soos-push-core",
         "soos-push-protocol",
         "soos-protocol",
         // GitHub #671 PR 2 (Planned Contract Migration, spec rule 6): `jpeg-encoder` left with

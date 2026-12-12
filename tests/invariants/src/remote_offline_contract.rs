@@ -31,6 +31,10 @@ use crate::remote_companion_contract::{
 
 const OFFLINE_RS: &str = "crates/remote/src/offline.rs";
 const PUSH_RS: &str = "crates/remote/src/push.rs";
+// The reason, interval and notice types and the payload builders moved to `soos-push-core`
+// (GitHub #671; spec rule 3: path migration only). Both halves of each module are read.
+const OFFLINE_CORE_RS: &str = "crates/push-core/src/offline.rs";
+const PUSH_CORE_RS: &str = "crates/push-core/src/push.rs";
 const LOGIND_RS: &str = "crates/remote/src/logind.rs";
 const LIB_RS: &str = "crates/remote/src/lib.rs";
 const UNIT: &str = "packaging/soos-remote.service";
@@ -355,7 +359,7 @@ fn test_roa_s3_no_network_identifiers_and_notice_fields() {
             assert!(!lower.contains(needle), "{rel} names `{needle}` (ROA-S3)");
         }
     }
-    let offline = code_of(OFFLINE_RS);
+    let offline = code_of(OFFLINE_RS) + &code_of(OFFLINE_CORE_RS);
     let lower = offline.to_ascii_lowercase();
     for needle in ["hostname", "geolocation", "address"] {
         assert!(!lower.contains(needle), "offline.rs names `{needle}`");
@@ -401,7 +405,7 @@ fn test_roa_s3_no_network_identifiers_and_notice_fields() {
     }
 
     // The payload builder signature and the push path stay silent.
-    let push = code_of(PUSH_RS);
+    let push = code_of(PUSH_RS) + &code_of(PUSH_CORE_RS);
     assert!(
         push.contains(
             "pub fn back_online_payload(\n    notice: &OfflineNotice,\n    previews: PushPreviews,\n    rp_id: &str,\n)"

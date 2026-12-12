@@ -47,7 +47,8 @@ const REMOTE_LIB: &str = "crates/remote/src/lib.rs";
 const HTTP_RS: &str = "crates/companion-http/src/http.rs";
 // Moved to `soos-companion-http` by GitHub #671 PR 3 (spec rule 3: path migration only).
 const HTTP_TESTS: &str = "crates/companion-http/tests/http_tests.rs";
-const PUSH_RS: &str = "crates/remote/src/push.rs";
+// `PushService` moved to `soos-push-core` (GitHub #671; path migration only).
+const PUSH_RS: &str = "crates/push-core/src/push.rs";
 const PROTOCOL_LIB: &str = "crates/push-protocol/src/lib.rs";
 const REMOTE_DOC: &str = "Docs/REMOTE_COMPANION.md";
 const DECISIONS: &str = "AI/DECISIONS.md";

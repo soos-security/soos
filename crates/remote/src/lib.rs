@@ -444,10 +444,12 @@ const _: () = assert!(JOURNAL_LAG_MAX_MS < PUSH_MAX_ATTEMPT_AGE_MS);
 // Web Push (architect spec `AI/architect_spec_remote_web_push.md` §3.1).
 // ---------------------------------------------------------------------------------------
 
-/// Stored push subscriptions; a further distinct endpoint is refused, never evicted.
-pub const MAX_PUSH_SUBSCRIPTIONS: usize = 4;
-/// Largest push store file.
-pub const MAX_PUSH_STORE_BYTES: usize = 16_384;
+// Push store and scheduler bounds: defined once in `soos-push-core` (GitHub #671), re-exported
+// here.
+pub use soos_push_core::{
+    MAX_PUSH_STORE_BYTES, MAX_PUSH_SUBSCRIPTIONS, PUSH_COALESCE_MS, PUSH_MAX_PER_HOUR,
+    PUSH_MIN_INTERVAL_MS,
+};
 /// Push store file name (sibling of the credential store).
 pub const PUSH_STORE_FILE_NAME: &str = "remote-push.json";
 /// Largest subscribe or unsubscribe body.
@@ -457,12 +459,6 @@ pub use soos_web_crypto::{
     MAX_PUSH_PLAINTEXT_BYTES, MIN_PLAUSIBLE_UNIX_S, PADDED_RECORD_PLAINTEXT_BYTES,
     PUSH_ENCRYPTED_BODY_BYTES, PUSH_RECORD_SIZE, VAPID_JWT_LIFETIME_S, VAPID_JWT_REUSE_S,
 };
-/// The first send after a quiet period waits this long.
-pub const PUSH_COALESCE_MS: u64 = 3000;
-/// Spacing between two alert notifications.
-pub const PUSH_MIN_INTERVAL_MS: u64 = 30_000;
-/// Alert notifications per rolling hour.
-pub const PUSH_MAX_PER_HOUR: u32 = 20;
 // `PUSH_MAX_ATTEMPT_AGE_MS` (a live attempt older than this when recorded is not pushed) sets
 // the live floor of the alert history: defined once in `soos-password-alerts` (GitHub #671
 // PR 9) and re-exported with the failed-password alert bounds above.
@@ -517,8 +513,6 @@ const fn const_bytes_eq(a: &[u8], b: &[u8]) -> bool {
     }
 }
 
-const _: () = assert!(PUSH_COALESCE_MS < PUSH_MIN_INTERVAL_MS);
-const _: () = assert!(PUSH_MAX_PER_HOUR as u64 * PUSH_MIN_INTERVAL_MS <= 3_600_000);
 const _: () = assert!(MAX_PUSH_SUBSCRIBE_BODY_BYTES <= MAX_AUTH_BODY_BYTES);
 const _: () =
     assert!(MAX_PUSH_PLAINTEXT_BYTES + 1 + 16 + 86 <= soos_push_protocol::MAX_PUSH_BODY_BYTES);

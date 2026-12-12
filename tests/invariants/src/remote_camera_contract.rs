@@ -1308,7 +1308,9 @@ fn test_remote_camera_sends_no_push() {
             );
         }
     }
-    let push = strip_comments(&read("crates/remote/src/push.rs"));
+    // The payload builders moved to `soos-push-core` (GitHub #671; path migration only).
+    let push = strip_comments(&read("crates/remote/src/push.rs"))
+        + &strip_comments(&read("crates/push-core/src/push.rs"));
     assert!(
         !push.contains("kind: \"camera\""),
         "push.rs renders no camera payload kind (M14)"

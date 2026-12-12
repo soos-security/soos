@@ -33,7 +33,8 @@ use crate::remote_companion_contract::{
 
 const INSTALL_REMOTE: &str = "scripts/install_remote.sh";
 const LEGACY_UNIT: &str = "packaging/soos-push-sender.service";
-const PUSH_RS: &str = "crates/remote/src/push.rs";
+// `push_socket_candidates` moved to `soos-push-core` (GitHub #671; path migration only).
+const PUSH_RS: &str = "crates/push-core/src/push.rs";
 const ADR_TITLE: &str = "[2026-12-11] Retirement of the Legacy Push Sender User Unit";
 const WALKTHROUGH: &str = "AI/walkthroughs/339_retire_legacy_push_sender_unit.md";
 const LEGACY_UNIT_REL: &str = ".config/systemd/user/soos-push-sender.service";
