@@ -1,125 +1,102 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `chore/presence-core-switch-lost-mode`
-- **Base (merge-base)**: `fc0a87de`
-- **Reviewed-Diff-Fingerprint**: `e2b1ded06085cf2c2912a67d1e44540fb3f5b33319f83f97c50eabbfb754c960`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-  `AI/walkthroughs/384_presence_core_switch_lost_mode.md`, `Docs/DAEMON.md`,
-  `Docs/PRESENCE_CORE_CRATE.md`, `crates/daemon/src/dispatcher.rs`, `crates/daemon/src/error.rs`,
-  `crates/daemon/src/lib.rs`, `crates/daemon/src/presence/mod.rs`, `crates/daemon/tests/it/main.rs`,
-  `crates/presence-core/src/lib.rs`, `crates/daemon/src/lost_mode.rs` → `crates/presence-core/src/lost_mode.rs`,
-  `crates/daemon/src/presence/switch.rs` → `crates/presence-core/src/switch.rs`,
-  `crates/presence-core/tests/it/main.rs`,
-  `crates/daemon/tests/it/presence_display_tests.rs` → `crates/presence-core/tests/it/presence_display_tests.rs`,
-  `tests/invariants/src/crate_split_contract.rs`, `tests/invariants/src/face_service_scope_contract.rs`,
-  `tests/invariants/src/presence_unlock_contract.rs`, `tests/invariants/src/setup_contract.rs`
+- **Target Branch**: `feat/remote-view-indicator-unlocked`
+- **Base (merge-base)**: `c037ec4c` (rebased onto origin/main after #784, #786 and #788; the daemon change remains the single `dispatcher.rs` comment; the `Docs/REMOTE_COMPANION.md` hunk applies cleanly next to the #786 text; code, test and Docs hunks verified identical to the pre-rebase diff; ADR item (9), RVI8-RVI11 and walkthrough 382 each present once)
+- **Reviewed-Diff-Fingerprint**: `d6e63d798c6139971e55f5d7f35850f82d2fee8a66bcbb6def656f02887516a5`
+- **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/walkthroughs/378_remote_view_indicator.md, AI/walkthroughs/382_remote_view_indicator_unlocked.md, Cargo.lock, Docs/GUI_APPLICATION.md, Docs/LOCKSCREEN_WIDGET.md, Docs/REMOTE_COMPANION.md, crates/daemon/src/dispatcher.rs, crates/gui/Cargo.toml, crates/gui/src/app.rs, crates/gui/src/app/capture.rs, crates/gui/src/lib.rs, crates/gui/src/remote_view.rs, crates/gui/tests/remote_view_indicator_tests.rs, crates/lockstatus/src/args.rs, crates/lockstatus/src/format.rs, crates/lockstatus/src/lib.rs, crates/lockstatus/src/main.rs, crates/lockstatus/src/poll.rs, crates/lockstatus/tests/lockstatus_cli_tests.rs, crates/lockstatus/tests/lockstatus_poll_tests.rs, crates/lockstatus/tests/lockstatus_view_format_tests.rs, tests/invariants/src/lock_state_contract.rs
 
 ## 1. Executive Summary
 
-Pure relocation (GitHub #671, follow-up of PR 10): the presence kill switch and the lost-mode latch
-move into `soos-presence-core`, the daemon re-exports both at their former paths, and
-`LostMode::arm` now returns `PresenceError::Io` (same `I/O error: {0}` message) mapped back to
-`DaemonError::Io`. The latch's open flags, mode, error classification and the dead-man rule are
-unchanged. The one sensitive test change, the C8/PAU29 "presence never writes" scan, is not a
-weakening: on `origin/main` the latch lived at `crates/daemon/src/lost_mode.rs`, outside
-`PRESENCE_FAMILY_SRC_DIRS` (`crates/daemon/src/presence`, `crates/presence-core/src`), so it was
-never scanned; it is now scanned with every forbidden pattern except its two exact arm lines, which
-are pinned by an `assert_eq!`. Net effect is stricter coverage. This is the second pass: the two
-record MINORs of the first pass are resolved by `docs: fix the lost-mode move records`; one MINOR
-stays open as a known limitation, plus one SUGGESTION.
+Second slice of GitHub #763. `soos-lockstatus --watch --remote-view` adds an opt-in fourth JSON key
+`remote_view`; plain `--watch` is byte-for-byte unchanged (the `Base` key tuple carries
+`with_flag && view.remote_view`, which is constantly `false`, so a flag change alone writes no line).
+`soos-gui` gains `RemoteViewMonitor`, a named background thread polling through the coordinated
+`soos_lockstatus::poll::Poller` every 1 s and publishing an `AtomicBool`; `render_notices` draws an
+amber Warning banner first while it is set. No CRITICAL or MAJOR defect found. Two MINOR record
+inconsistencies and one SUGGESTION were raised on the first pass (fingerprint `e8d66a4c…`) and are
+resolved by commit `a24f45f6` (rebased `4ebb5818`) (re-reviewed: word-level changes in the ADR and walkthrough 382, one
+added "Coverage" bullet in `Docs/GUI_APPLICATION.md` §1f; no invariant pins the changed text).
 
-## 2. Test Changes (mechanical listing, with justification)
+## 2. Test Changes
 
-- `crates/daemon/src/lost_mode.rs` inline `#[cfg(test)]` module (10 tests incl. one proptest):
-  listed as removed by the patch, reappears verbatim in `crates/presence-core/src/lost_mode.rs`
-  (rename; only `use`/doc lines changed in the production part; test module unchanged). Justified: move.
-- `presence_display_tests.rs` (13 `#[test]`): moved; diff is only the three `use` lines
-  (`soos_daemon::presence` → `soos_presence_core`). Assertions unchanged. Justified: move.
-- `crate_split_contract.rs` SPL17: `switch` moves from the "stays" list to `PRESENCE_CORE_MODULES`;
-  the "lost_mode stays in the daemon until a follow-up" assertion is replaced by the inverse
-  (must be in the core, daemon must re-export, no `pub mod lost_mode;` in the daemon); the `Io`
-  variant and mapping are added to the variant/mapping checks. The old assertion encoded a
-  temporary state that this issue ends; the replacement is at least as strict. Justified by #671.
-- `face_service_scope_contract.rs`, `setup_contract.rs`: path re-pointing only; same probes, same
-  needles. Justified: move.
-- `presence_unlock_contract.rs`: see Test Integrity below. No assertion removed; checks added.
-- No new `#[ignore]`, `should_panic`, tolerance or `cfg(any())` escape hatches.
+Mechanical listing over `target/candid_diff.patch`:
+- Removed/changed assertions (`^-` with assert/#[test]/proptest/should_panic): **none**.
+- New escape hatches (`#[ignore]`, `should_panic`, tolerance, epsilon): **none**.
+- Test files touched: `crates/gui/tests/remote_view_indicator_tests.rs` (new),
+  `crates/lockstatus/tests/{lockstatus_cli_tests,lockstatus_poll_tests,lockstatus_view_format_tests}.rs`
+  (additions only; import lists reflowed), `tests/invariants/src/lock_state_contract.rs` (one new test).
+- `test_lkg5_*` / `test_lkg7_*` and `test_rvi_json_line_is_unchanged_until_the_gnome_extension_accepts_the_key`
+  are untouched; the GNOME Shell extension is not in the change set, so LKG7 still holds.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- `LostMode::arm`: `OpenOptions::new().write(true).create_new(true).mode(LOST_MODE_FLAG_MODE)`,
-  `AlreadyExists` → `AlreadyArmed`, other → error: identical to `origin/main`. `create_new`
-  (O_CREAT|O_EXCL) still refuses to follow a symlink at the final component. PASS.
-- `is_engaged` fail-closed probe and `PresenceSwitch` unchanged apart from `use` lines
-  (`super::{GLOBAL_DISABLE_FLAG, PRESENCE_DISABLE_FLAG}` → `crate::{…}`, same constants). PASS.
-- Dead-man rule (`crates/daemon/src/dead_man.rs:174`) untouched; on error it still returns `true`
-  (fail closed); `warn!(error = %err)` displays `I/O error: …` exactly as `DaemonError::Io` did. PASS.
-- Dispatcher (`crates/daemon/src/dispatcher.rs:2084`): `Some(err.into())` yields
-  `DaemonError::Io(e)`, the same variant as before; response stays `Unavailable/InternalError`. PASS.
-- `From<PresenceError> for DaemonError` is exhaustive (no wildcard), so a future variant forces a
-  mapping decision. PASS.
-- Re-exports keep `soos_daemon::lost_mode` and `soos_daemon::presence::switch`; external consumers
-  (`face_service_scope_tests`, `dead_man_rule_tests`) compile unchanged. PASS.
-- `soos-presence-core` gains no dependency (thiserror/tempfile/proptest already present). PASS.
+- Backward compatibility of `--watch`: `watch` delegates to `watch_with_keys(.., WatchKeys::Base)`;
+  with `Base` the line is `json(&view)` and the change key ignores the flag. Test
+  `test_rvi_plain_watch_ignores_remote_view_changes` would fail against an implementation that
+  leaked the flag into the change key or the line. PASS.
+- `json_with_remote_view`: `strip_suffix('}')` with a non-panicking fallback; worst case
+  (`not_recognized`, `u64::MAX`) is about 95 bytes, under 128 with newline; test covers all states,
+  sequences 0/1/MAX and both flags. PASS.
+- `--remote-view` `requires = "watch"`; with `--once` it is a silent usage error, consistent with
+  existing `--once` behaviour. PASS.
+- Dependency direction gui -> lockstatus: lockstatus depends only on protocol, nix, getrandom,
+  thiserror, clap (no Tokio/egui/ort); lockstatus does not depend on gui; no cycle. Acceptable under
+  the crate granularity rules. PASS.
+- "Always on, cannot be turned off": no configuration key hides the GUI banner, and the lock-screen
+  adapters keep theirs. The unlocked-session indicator exists only while `soos-gui` is open (and not
+  when the GUI runs as root, since UID 0 has no local seat session). This is disclosed: ADR item
+  (9)(b) "while the GUI runs", `Docs/GUI_APPLICATION.md` §1f (root and failure cases),
+  `Docs/REMOTE_COMPANION.md` "while it runs", plus the status-bar recipe. Consistent with Q2 a
+  ("on by default") read as: no off switch where it is shown. See SUGGESTION below. PASS.
+- Wording fix ("never lags" -> within one poll interval) applied to the ADR, dispatcher comment and
+  walkthrough 378, guarded by RVI11 (`!decisions.contains("so the indicator never lags the view")`). PASS.
 
 ### PAM Concurrency & Deadlines
-- `crates/pam` not touched. PASS (N/A).
+- No change in `crates/pam`. The daemon change is a comment only. PASS.
 
 ### Panic Safety & Fail-Closed
-- No new `unwrap`/`expect`/indexing in production; no error path converted to Allow. The
-  dispatcher's `Verdict::Allow` for a successful arm is pre-existing and unchanged. PASS.
+- `remote_view.rs`: no `unwrap/expect/indexing`; `Instant::checked_add` handles overflow (a `None`
+  deadline skips the sleep instead of panicking; the poller delay is bounded by the back-off table
+  anyway). Thread spawn failure maps to `None` with an error log: no notice (fail quiet, documented).
+- Every poll failure reads `false`; `LockBusy` keeps the last view only until the next real answer. PASS.
+
+### Thread Lifecycle
+- Thread spawned once in `SoosApp::new`; owned by `SoosApp`; `Drop` clears `running` and joins.
+  The sleep loop checks `running` every 50 ms; one poll is bounded by `EXCHANGE_BUDGET_MS` in
+  `shared_fetch`, so exit is bounded. `test_rvi_monitor_drop_is_prompt_during_a_long_delay` checks a
+  30 s delay is interrupted. UI thread only reads an atomic; repaint is requested from the monitor
+  thread through `egui::Context::request_repaint` (thread-safe). The capture app uses `None` (no
+  thread). PASS.
 
 ### Test Integrity & Anti-Weakening
-- Question: was the latch scanned by C8/PAU29 on `origin/main`? There,
-  `test_pau_presence_code_never_writes` iterates `presence_family_rust_files()` =
-  `PRESENCE_FAMILY_SRC_DIRS` = `crates/daemon/src/presence` + `crates/presence-core/src`. The latch
-  was at `crates/daemon/src/lost_mode.rs`: not scanned. Same for the PAU "no unwrap" scan
-  (`presence_and_consensus_sources` = family + `consensus.rs`). The exemption removes no previous
-  coverage.
-- Narrowness: the skip applies only when `rel == "crates/presence-core/src/lost_mode.rs"` and the
-  line contains `.write(true)` or `.create_new(true)`; the collected trimmed lines must equal
-  exactly `[".write(true)", ".create_new(true)"]`. Tried: (a) another presence file adding
-  `.write(true)` → still fails (rel differs); (b) a second `.create_new(true)` in the latch → third
-  entry, `assert_eq!` fails; (c) `.write(true).truncate(true)` on one line in the latch → trimmed
-  line differs, fails; (d) `remove_file(`, `fs::write(`, `set_permissions(` etc. in the latch →
-  still forbidden. Every other file goes through `presence_production_part` unchanged (identity),
-  so its scan is identical to `origin/main`.
-- The alternative (exclude lost_mode.rs from the family and keep a dedicated latch check) would
-  give no more coverage than main had (none); the chosen design is stricter.
-- Residual gap: open MINOR finding 1 (first-`#[cfg(test)]` cut).
-- Test counts: not executed by this reviewer (a build holds the lock); a static count agrees with
-  the walkthrough table: 10 latch unit tests and 13 display tests move from `soos-daemon` to
-  `soos-presence-core`, total 1,028 before and after. The coordinator reports `soos-invariants`
-  green (1,302) on this HEAD.
+- No existing assertion changed. New tests can fail against plausible wrong implementations (flag
+  leaked into Base lines, no line on flag-only change, repaint on stable flag, drop blocking on
+  delay, notice naming sensitive data). PASS.
 
 ### Memory, Bounds & Secrets
-- No allocation, logging or secret-handling change; latch file mode constant unchanged. PASS.
+- Bounded line (128), no allocation driven by daemon input beyond the fixed-size view. The notice
+  names no UID, passkey, path class or frame (tested). The `tracing::info!` logs only the boolean. PASS.
 
 ### Supply Chain & Automation
-- No `Cargo.toml`, `Cargo.lock`, `deny.toml`, workflow or script change. PASS (N/A).
+- `Cargo.lock` gains one workspace-internal edge; no new external crate. No scripts/CI changes. PASS.
 
 ### English-Only Policy
-- All code, comments and records in English. PASS.
+- All code, docs and records are in English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR — open, known limitation]** `tests/invariants/src/presence_unlock_contract.rs:293` —
-  `presence_production_part` cuts the latch at the **first** `\n#[cfg(test)]`, whereas
-  `production_part` (line 68) only treats a **trailing** `#[cfg(test)] mod` as test code (auditor
-  T5). A non-trailing `#[cfg(test)]` item placed after `LostMode::arm` would hide later production
-  writes/unwraps in the latch from both scans. Plain reuse of `production_part` does not work here:
-  the latch's test module has an `#[allow(...)]` attribute between `#[cfg(test)]` and `mod tests`,
-  so it is not recognised (an attempt failed two invariants and was reverted). A follow-up fix must
-  skip attributes before the `mod` keyword. Not a weakening relative to `origin/main` (latch never
-  scanned there), hence MINOR.
-- **[RESOLVED]** `AI/DECISIONS.md:263`, walkthrough 384 — the records no longer claim SPL17 checks
-  the dispatcher's `.into()` (now stated as compiler-enforced), and both name the actual branch
-  `chore/presence-core-switch-lost-mode`.
-- **[SUGGESTION]** The exemption pins the two lines anywhere in the latch's production part, not
-  specifically inside `LostMode::arm`; scoping it with an `item_body`-style extraction would make
-  "in LostMode::arm" mechanically true.
+- **[MINOR — RESOLVED in a24f45f6]** `AI/DECISIONS.md:258` item (9) and
+  `AI/walkthroughs/382_remote_view_indicator_unlocked.md:4` now name the real branch
+  `feat/remote-view-indicator-unlocked`.
+- **[MINOR — RESOLVED in a24f45f6]** `AI/DECISIONS.md:258` item (9)(b) recipe is now
+  `soos-lockstatus --once --format text`, aligned with `Docs/LOCKSCREEN_WIDGET.md` §2.1.
+- **[SUGGESTION — RESOLVED in a24f45f6]** `Docs/GUI_APPLICATION.md` §1f gains a "Coverage" bullet
+  stating that an unlocked session with neither `soos-gui` nor a status-bar module open shows no
+  indicator by default.
+
+No open findings.
 
 ## 5. Final Verdict
 
