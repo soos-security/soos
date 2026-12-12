@@ -345,6 +345,51 @@ pub fn delete_record(dir: &Path) -> Result<(), RecordError> {
     }
 }
 
+/// Writes `dir/name` atomically with the rules of [`write_record`] (directory checked, temp
+/// `O_EXCL | O_NOFOLLOW` 0600, rename); [`write_record`] is this with [`RECORD_FILE_NAME`]
+/// (Part 3b §3b.3a, the durable base copy).
+///
+/// Phase 2 stub: always [`RecordError::Io`].
+///
+/// # Errors
+/// [`RecordError::UnsafeDir`], [`RecordError::Io`], [`RecordError::Bound`].
+pub fn write_record_file(
+    dir: &Path,
+    name: &str,
+    uid: u32,
+    record: &RestoreRecord,
+) -> Result<(), RecordError> {
+    let _ = (dir, name, uid, record);
+    Err(RecordError::Io)
+}
+
+/// Reads `dir/name` with the rules of [`read_record`] (`O_NOFOLLOW`, owner, mode
+/// `& 0o077 == 0`, bounded); `Ok(None)` when missing.
+///
+/// Phase 2 stub: always `Ok(None)`.
+///
+/// # Errors
+/// Every [`RecordError`] but `UnsafeDir`.
+pub fn read_record_file(
+    dir: &Path,
+    name: &str,
+    uid: u32,
+) -> Result<Option<RestoreRecord>, RecordError> {
+    let _ = (dir, name, uid);
+    Ok(None)
+}
+
+/// Removes `dir/name`; a missing file is not an error.
+///
+/// Phase 2 stub: removes nothing.
+///
+/// # Errors
+/// [`RecordError::Io`].
+pub fn delete_record_file(dir: &Path, name: &str) -> Result<(), RecordError> {
+    let _ = (dir, name);
+    Ok(())
+}
+
 /// Matches record devices to current devices: `(record position, device index)` pairs. Full
 /// identity first, only when unique among both the current devices and the record; else
 /// `id_stable` only when unique among both; an index is never an identity, and no current

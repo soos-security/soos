@@ -124,13 +124,21 @@ fn test_ita42_cli_unknown_argument_and_probe() {
 struct Env {
     runtime: tempfile::TempDir,
     config: tempfile::TempDir,
+    /// Part 3b test 10: a temporary `XDG_STATE_HOME` (the base copy never reaches the real
+    /// home).
+    state: tempfile::TempDir,
 }
 
 fn env() -> Env {
     let runtime = common::runtime_dir();
     let config = common::runtime_dir();
+    let state = common::runtime_dir();
     fs::create_dir(config.path().join("soos")).unwrap();
-    Env { runtime, config }
+    Env {
+        runtime,
+        config,
+        state,
+    }
 }
 
 fn command(e: &Env, extra: &[&str]) -> Command {
@@ -138,6 +146,7 @@ fn command(e: &Env, extra: &[&str]) -> Command {
     c.env_clear()
         .env("XDG_RUNTIME_DIR", e.runtime.path())
         .env("XDG_CONFIG_HOME", e.config.path())
+        .env("XDG_STATE_HOME", e.state.path())
         .env("HOME", e.config.path())
         .args(extra)
         .stdin(Stdio::null())

@@ -226,6 +226,8 @@ pub fn main_with(args: Vec<String>) -> i32 {
         runtime_dir: dir,
         uid,
         overrides,
+        // Phase 2 stub: the developer resolves it with `overrides::state_dir`.
+        state_dir: None,
     };
     run(
         &options,

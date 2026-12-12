@@ -105,6 +105,9 @@ pub struct Options {
     pub uid: u32,
     /// The per-device overrides.
     pub overrides: Overrides,
+    /// The `soos` state directory of the durable base copy (Part 3b §3b.3a), or `None`: no
+    /// copy is read or written, so no base-off is ever sent.
+    pub state_dir: Option<PathBuf>,
 }
 
 /// Why an activation touched nothing.

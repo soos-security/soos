@@ -9,6 +9,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod after;
+pub mod base;
 pub mod cli;
 pub mod driver;
 pub mod lifecycle;

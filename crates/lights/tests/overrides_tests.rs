@@ -317,3 +317,26 @@ fn test_ita39_resolve_overrides_unique_unmatched_ambiguous() {
         "two equal devices without an entry are not ambiguous"
     );
 }
+
+/// ITA54 (Part 3b test 10): the state directory of the durable base copy: an absolute
+/// `XDG_STATE_HOME` gives `<it>/soos`; a relative, empty or missing one falls back to
+/// `<HOME>/.local/state/soos` when `HOME` is absolute; neither absolute gives `None`.
+#[test]
+fn test_ita54_state_dir_resolution() {
+    use soos_lights::overrides::state_dir;
+    assert_eq!(
+        state_dir(Some("/x/state"), Some("/home/u")),
+        Some(PathBuf::from("/x/state/soos"))
+    );
+    assert_eq!(
+        state_dir(Some("/x/state"), None),
+        Some(PathBuf::from("/x/state/soos"))
+    );
+    let fallback = Some(PathBuf::from("/home/u/.local/state/soos"));
+    assert_eq!(state_dir(Some("relative/state"), Some("/home/u")), fallback);
+    assert_eq!(state_dir(Some(""), Some("/home/u")), fallback);
+    assert_eq!(state_dir(None, Some("/home/u")), fallback);
+    assert_eq!(state_dir(None, None), None);
+    assert_eq!(state_dir(Some("relative"), Some("home/u")), None);
+    assert_eq!(state_dir(None, Some("")), None);
+}

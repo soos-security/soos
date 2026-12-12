@@ -17,6 +17,28 @@ use crate::sdk::transport::{Connection, Endpoint, SdkError, Unsolicited};
 /// Granularity of the stop check while a driver holds a steady colour.
 pub const STOP_POLL_MS: u64 = 100;
 
+/// Lights strobe: one flash is on this long (owner host tuning, 2026-12-12).
+pub const LIGHTS_FLASH_ON_MS: u64 = 150;
+/// Lights strobe: then off this long.
+pub const LIGHTS_FLASH_OFF_MS: u64 = 150;
+/// Lights strobe: the last off step of a burst (the off time plus a 600 ms pause).
+pub const LIGHTS_LAST_OFF_MS: u64 = 750;
+/// Lights strobe period: `3 * (150 + 150) + 600` ms.
+pub const LIGHTS_STROBE_PERIOD_MS: u64 = 1500;
+/// The lights strobe table: three flashes, then the pause (even steps on).
+pub const LIGHTS_STROBE_STEPS: [(bool, u64); 6] = [
+    (true, LIGHTS_FLASH_ON_MS),
+    (false, LIGHTS_FLASH_OFF_MS),
+    (true, LIGHTS_FLASH_ON_MS),
+    (false, LIGHTS_FLASH_OFF_MS),
+    (true, LIGHTS_FLASH_ON_MS),
+    (false, LIGHTS_LAST_OFF_MS),
+];
+const _: () = assert!(
+    LIGHTS_FLASH_ON_MS * 3 + LIGHTS_FLASH_OFF_MS * 2 + LIGHTS_LAST_OFF_MS
+        == LIGHTS_STROBE_PERIOD_MS
+);
+
 /// A per-device light pattern (the `lights.toml` values).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Pattern {
@@ -54,7 +76,8 @@ pub enum Plan {
 }
 
 /// A per-LED mode: the per-LED flag **and** the per-LED colour mode.
-fn is_per_led(m: &Mode) -> bool {
+#[must_use]
+pub fn is_per_led(m: &Mode) -> bool {
     m.flags & MODE_FLAG_HAS_PER_LED_COLOR != 0 && m.color_mode == MODE_COLORS_PER_LED
 }
 

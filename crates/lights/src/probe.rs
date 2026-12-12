@@ -192,9 +192,12 @@ fn flash(args: &[String], reduce_motion_env: Option<&str>) -> Result<i32, CliErr
         }
         Ok(true)
     })?;
-    let (Some(device), Some(pattern)) = (device, pattern) else {
+    let Some(device) = device else {
         return Err(CliError::Invalid);
     };
+    // Phase 2 stub: `--pattern` is optional (Part 3b §3b.6); without it the developer applies
+    // the device's `lights.toml` pattern, else its plan default.
+    let pattern = pattern.unwrap_or(Pattern::Strobe);
     let seconds = seconds.unwrap_or(10);
     if seconds == 0 || seconds > MAX_FLASH_SECONDS {
         return Err(CliError::Invalid);
@@ -225,6 +228,8 @@ fn flash(args: &[String], reduce_motion_env: Option<&str>) -> Result<i32, CliErr
         runtime_dir: dir,
         uid,
         overrides: Overrides::default(),
+        // Phase 2 stub: the developer resolves it with `overrides::state_dir`.
+        state_dir: None,
     };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
     let Ok(activation) = activate_scoped(&options, &clock, &log, Scope::One(device, pattern))

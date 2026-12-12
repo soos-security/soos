@@ -3,12 +3,14 @@
 //! (`RGBController_Lenovo_Gen7_8.cpp`: Static and Direct are both per-LED, brightness 0..9,
 //! zones Keyboard (matrix), Neon, Logo, Vents), a Logitech G502 X PLUS (Direct per-LED, Static
 //! mode-specific), a Wooting 60HE v2 (Direct only, matrix) and a Lightspeed receiver (no LED).
-//! The captured fixtures of the owner's server (P1) are added later as extra regression tests.
+//! The captured fixtures of the owner's server (Part 3b §3b.0, redacted: serial and location
+//! empty) are loaded by [`capture_legion`], [`capture_receiver`], [`capture_g502`] and
+//! [`capture_wooting`] from `tests/fixtures/openrgb-1.0rc3/` (bytes never edited).
 
 use soos_lights::sdk::codec::{
-    Controller, Led, Matrix, Mode, Segment, Zone, MODE_COLORS_MODE_SPECIFIC, MODE_COLORS_PER_LED,
-    MODE_FLAG_AUTOMATIC_SAVE, MODE_FLAG_HAS_BRIGHTNESS, MODE_FLAG_HAS_MODE_SPECIFIC_COLOR,
-    MODE_FLAG_HAS_PER_LED_COLOR,
+    parse_controller, Controller, Led, Matrix, Mode, Segment, Zone, MODE_COLORS_MODE_SPECIFIC,
+    MODE_COLORS_PER_LED, MODE_FLAG_AUTOMATIC_SAVE, MODE_FLAG_HAS_BRIGHTNESS,
+    MODE_FLAG_HAS_MODE_SPECIFIC_COLOR, MODE_FLAG_HAS_PER_LED_COLOR,
 };
 
 pub const MODE_FLAG_HAS_SPEED: u32 = 1 << 0;
@@ -33,6 +35,52 @@ pub const G502_DIRECT: usize = 1;
 pub const G502_STATIC: usize = 2;
 /// Index of `Static` in [`static_only`].
 pub const STATIC_ONLY_STATIC: usize = 1;
+
+/// Index of `Static` (auto-saving, per-LED, active) in [`capture_legion`].
+pub const CAPTURE_LEGION_STATIC: usize = 10;
+/// Index of `Direct` (non-saving, per-LED) in [`capture_legion`].
+pub const CAPTURE_LEGION_DIRECT: usize = 12;
+/// Index of `Off` (active) in [`capture_receiver`].
+pub const CAPTURE_RECEIVER_OFF: usize = 0;
+/// Index of `Direct` in [`capture_receiver`].
+pub const CAPTURE_RECEIVER_DIRECT: usize = 1;
+/// Index of `Direct` (active) in [`capture_g502`] and [`capture_wooting`].
+pub const CAPTURE_DIRECT: usize = 0;
+
+const CAPTURE_0: &[u8] = include_bytes!("../fixtures/openrgb-1.0rc3/controller-0-v4.bin");
+const CAPTURE_1: &[u8] = include_bytes!("../fixtures/openrgb-1.0rc3/controller-1-v4.bin");
+const CAPTURE_2: &[u8] = include_bytes!("../fixtures/openrgb-1.0rc3/controller-2-v4.bin");
+const CAPTURE_3: &[u8] = include_bytes!("../fixtures/openrgb-1.0rc3/controller-3-v4.bin");
+
+/// Capture 0: the Lenovo Legion 7 Gen 10 (`Static` auto-saving active, all white).
+pub fn capture_legion() -> Controller {
+    parse_controller(CAPTURE_0, 4).unwrap()
+}
+
+/// Capture 1: the Logitech Lightspeed receiver (`Off` active, 1 LED).
+pub fn capture_receiver() -> Controller {
+    parse_controller(CAPTURE_1, 4).unwrap()
+}
+
+/// Capture 2: the G502 X PLUS (`Direct` active, 8 LEDs all black: unreadable).
+pub fn capture_g502() -> Controller {
+    parse_controller(CAPTURE_2, 4).unwrap()
+}
+
+/// Capture 3: the Wooting 60HE v2 (`Direct` only, 67 LEDs all black: unreadable).
+pub fn capture_wooting() -> Controller {
+    parse_controller(CAPTURE_3, 4).unwrap()
+}
+
+/// The four captures in server order (Legion, receiver, G502, Wooting).
+pub fn captures() -> Vec<Controller> {
+    vec![
+        capture_legion(),
+        capture_receiver(),
+        capture_g502(),
+        capture_wooting(),
+    ]
+}
 
 pub fn mode(name: &str, flags: u32, color_mode: u32) -> Mode {
     Mode {

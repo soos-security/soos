@@ -6,6 +6,12 @@
 //! guard (a failing device is dropped and still restored), the overrides by `id_stable`
 //! (re-plug and ambiguous pair), the crash replay, and logs without names, serials or
 //! locations.
+//!
+//! Part 3b (§3b.8, owner-authorized migrations of 2026-12-12): the lights strobe with
+//! `LIGHTS_STROBE_STEPS` (150/150 ×3 then 750 ms) and the synthetic Legion's auto-saving
+//! `Static` now gets one base-off (a black `UPDATELEDS` and an `UPDATEMODE(Static)`) before
+//! `Direct`, so the Legion's frames are read with `driver_frames` and `flashing` waits for a
+//! red frame.
 
 #![allow(
     clippy::unwrap_used,
@@ -34,8 +40,8 @@ use common::fake_server::{
 };
 use common::fixtures;
 use common::{
-    frames, min_gap_ms, now_unix_ms, of, options, runtime_dir, strobe_frames, visible_state,
-    write_idle_signal, write_live_signal, write_signal, write_signal_bytes, RecLog,
+    driver_frames, frames, min_gap_ms, now_unix_ms, of, options, runtime_dir, strobe_frames,
+    visible_state, write_idle_signal, write_live_signal, write_signal, write_signal_bytes, RecLog,
 };
 use soos_intruder::alarm_signal::AlarmSignal;
 use soos_lights::lifecycle::{
@@ -107,11 +113,17 @@ fn devices() -> Vec<Controller> {
     ]
 }
 
+/// Waits for a red frame of the device: an all-`RED` `UPDATELEDS`, or an `UPDATEMODE` whose
+/// mode colours are all `RED` (mode-colour devices); the base-off black frame never counts
+/// (Part 3b §3b.8).
 fn flashing(server: &FakeServer, device: u32) -> bool {
+    let all_red = |c: &[u32]| !c.is_empty() && c.iter().all(|x| *x == RED);
     server.wait_until(Duration::from_secs(4), |s| {
-        s.packets
-            .iter()
-            .any(|p| p.device == device && p.id == ID_UPDATELEDS)
+        s.packets.iter().any(|p| {
+            p.device == device
+                && (p.leds().is_some_and(|c| all_red(&c))
+                    || p.update_mode(4).is_some_and(|(_, m)| all_red(&m.colors)))
+        })
     })
 }
 
@@ -389,7 +401,7 @@ fn test_ita39_failing_device_dropped_others_continue_and_still_restored() {
     thread::sleep(Duration::from_millis(1500));
     let wooting = strobe_frames(&server.packets(), 2).len();
     assert!(
-        wooting >= 10,
+        wooting >= 5,
         "the healthy device strobes ({wooting} frames)"
     );
     let (code, log) = running.stop();
@@ -495,8 +507,8 @@ fn test_ita39_overrides_pulse_and_steady() {
     let packets = server.packets();
     let _ = running.stop();
 
-    let legion: Vec<Instant> = strobe_frames(&packets, 0).iter().map(|f| f.0).collect();
-    assert!(min_gap_ms(&legion) < 100, "the Legion strobes");
+    let legion: Vec<Instant> = driver_frames(&packets, 0).iter().map(|f| f.0).collect();
+    assert!(min_gap_ms(&legion) < 400, "the Legion strobes");
     let g502: Vec<Instant> = strobe_frames(&packets, 1).iter().map(|f| f.0).collect();
     assert!(
         (3..=6).contains(&g502.len()),
@@ -560,7 +572,7 @@ fn test_ita39_override_survives_location_change() {
         thread::sleep(Duration::from_millis(1800));
         let report = a.deactivate();
         assert_eq!(report.failed, 0);
-        let f: Vec<Instant> = strobe_frames(&server.packets(), 0)
+        let f: Vec<Instant> = driver_frames(&server.packets(), 0)
             .iter()
             .map(|f| f.0)
             .collect();
@@ -594,7 +606,7 @@ fn test_ita39_ambiguous_override_applies_to_neither() {
     for d in [0u32, 1] {
         let f: Vec<Instant> = strobe_frames(&packets, d).iter().map(|f| f.0).collect();
         assert!(
-            min_gap_ms(&f) < 100,
+            min_gap_ms(&f) < 400,
             "device {d} strobes (override ignored)"
         );
     }
@@ -791,13 +803,13 @@ fn test_ita41_heartbeat_keeps_activation_without_restart() {
         .filter(|p| p.update_mode(4).unwrap().0 == fixtures::LEGION_DIRECT as i32)
         .count();
     assert_eq!(direct, 1, "one switch to Direct");
-    let legion: Vec<Instant> = strobe_frames(&packets, 0).iter().map(|f| f.0).collect();
+    let legion: Vec<Instant> = driver_frames(&packets, 0).iter().map(|f| f.0).collect();
     let max_gap = legion
         .windows(2)
         .map(|w| w[1].duration_since(w[0]).as_millis())
         .max()
         .unwrap();
-    assert!(max_gap < 600, "no restart gap in the strobe ({max_gap} ms)");
+    assert!(max_gap < 900, "no restart gap in the strobe ({max_gap} ms)");
 }
 
 // ---------------------------------------------------------------------------------------
