@@ -1,7 +1,7 @@
 # Walkthrough 382 — Remote camera view indicator: unlocked session and `--watch` key (second slice)
 
 - **Date**: 2026-12-12
-- **Issue**: GitHub #763 (follow-up of #591 `RCAM-01` and #595 `RCAMC-01`) — **Branch**: `feat/remote-view-indicator-unlocked-slice`
+- **Issue**: GitHub #763 (follow-up of #591 `RCAM-01` and #595 `RCAMC-01`) — **Branch**: `feat/remote-view-indicator-unlocked`
 - **Owner decisions**: 2026-12-10, #591 Q2 a (indicator on by default), Q3 a (no Web Push at view start)
 - **ADR**: 2026-12-12 "On-Screen Remote View Indicator", item (9) (new)
 - **Matrix criteria**: RVI8–RVI11 (new); RVI4 annotated

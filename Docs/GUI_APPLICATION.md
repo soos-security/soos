@@ -443,6 +443,9 @@ person at an unlocked PC sees it too (a view of an unlocked session needs
   every tab, drawn at full opacity on the frame it arrives. It says only that a view is served:
   never who views, from where, or what the camera sees. There is no option to hide it (owner
   decision #591 Q2 a).
+- **Coverage**: when the session is unlocked and neither `soos-gui` nor a status-bar module running
+  `soos-lockstatus --once --format text` is open, nothing on screen shows the view by default; the
+  lock screen indicator covers the locked session.
 - **Failures**: a stopped daemon, a missing or non-private `XDG_RUNTIME_DIR`, `soos-gui` run as root
   (no local seat session for UID 0) or a monitor thread that cannot start all read `false`: no
   notice, as on the lock screen. The notice appears within about 1 s of the view start (one poll
