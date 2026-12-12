@@ -1110,3 +1110,32 @@ async fn test_pxy38_paired_near_phone_allows_face() {
     drive(&mut d, 0, 3_000).await;
     assert_ne!(default_gate.state(), ProximityState::Near);
 }
+
+/// PXY43 (GitHub #682 last code slice): the status file takes the group of the runtime directory
+/// (`root:soos` in production, like `/run/soos`), so the socket group reads it; the mode stays
+/// `0640`. The test moves the directory to a supplementary group of the test user when it has
+/// one, so the file must be re-grouped rather than inherit the creator's group.
+#[test]
+fn test_pxy43_status_file_takes_the_runtime_directory_group() {
+    use std::os::unix::fs::MetadataExt;
+    let temp = tempfile::tempdir().unwrap();
+    let egid = nix::unistd::getegid();
+    if let Some(other) = nix::unistd::getgroups()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|g| *g != egid)
+    {
+        nix::unistd::chown(temp.path(), None, Some(other)).unwrap();
+    }
+    let dir_gid = std::fs::metadata(temp.path()).unwrap().gid();
+    let gate = ProximityGate::new(GateMode::FaceAndPresence, false, PairingState::Paired);
+    soos_daemon::proximity::write_status(temp.path(), &gate.status()).unwrap();
+    let meta = std::fs::symlink_metadata(temp.path().join(STATUS_FILE)).unwrap();
+    assert_eq!(
+        meta.gid(),
+        dir_gid,
+        "the status file has the directory's group"
+    );
+    assert_eq!(meta.permissions().mode() & 0o7777, 0o640);
+    assert_eq!(meta.uid(), nix::unistd::geteuid().as_raw());
+}
