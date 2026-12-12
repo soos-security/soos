@@ -5,7 +5,7 @@ opt-in, on-request feature only; allowed at any time (lost mode compatible, not 
 distribution's default provider; coordinates plus an "Open in maps" link, no embedded map, no third-party
 tiles. Branch `feat/remote-locate-pc`. ADR 2026-12-12 "Locate the PC on Request From the Phone: a Narrow
 Exception to the No-Location Rule". Spec `AI/architect_spec_remote_locate.md`. Matrix rows LOC1–LOC8,
-RLOC1–RLOC10, LOC-S1–LOC-S8, LOC-H1.
+RLOC1–RLOC12, LOC-S1–LOC-S9, LOC-H1.
 
 ## Context
 
@@ -15,9 +15,9 @@ never kept anywhere.
 
 ## Change
 
-- **New crate `crates/locate` (`soos-locate`)**, so `soos-remote` only gains thin handlers (about 340 lines:
-  its `src/` goes from 19,785 to 20,127 lines, `wc -l`, just past the 20,000-line split threshold; the
-  next cut is a follow-up of GitHub #671, see the ADR):
+- **New crate `crates/locate` (`soos-locate`)**, so `soos-remote` only gains thin handlers (about 400 lines:
+  its `src/` goes from 19,785 to 20,192 lines, `wc -l`, just past the 20,000-line split threshold;
+  `AGENTS.md` "Crate Granularity" now says so, and the next #671 extraction is due, see the ADR):
   - `Fix`: bounded degrees and accuracy, private fields, redacted `Debug`, no `Display`, `Clone` or serde,
     wiped on drop, rendered only by `response_body`;
   - `LocateError` (`Unavailable`, `Denied`, `Timeout`, `NoFix`), `LocateOutcome` (audit word), `LocateMode`;
@@ -47,6 +47,24 @@ never kept anywhere.
   the out-of-scope list, the privacy note of section 2j; workspace trees of `AGENTS.md` and
   `AI/ARCHITECTURE.md`.
 
+## Candid review fixes
+
+The review approved the change with four minor findings, all fixed on the branch (rebased on
+`81d82056`, #813 and #814):
+
+1. **Funnel opt-in.** New `remote.toml` key `locate_funnel` (default `false`, needs `locate =
+   "on_request"` and `allow_funnel = true`). While it is `false`, a Funnel caller gets
+   `403 locate_tailnet_only`, the way `camera_view_funnel` gates the camera view. The ADR wording
+   is corrected. Tests RLOC11 and RLOC12. The shared `harness_with` helper and the `bare` harness
+   of RLOC2 now set `locate_funnel: true`. That is a setup change only; no assertion changed.
+2. **GeoClue entry.** Section 2p documents `users=<owner UID>` with `system=true`, and explains
+   that GeoClue cannot verify the announced `DesktopId`.
+3. **Wiping.** The dispatcher wipes every answered body. Both writers of a fully computed response
+   wipe the encoded bytes after the write. `soos-companion-http` `Response` prints `body_len` in
+   `Debug`, never the body. Invariant LOC-S9.
+4. **Crate size.** The `remote` figures in `AGENTS.md` "Crate Granularity" are refreshed, and the
+   note says the next #671 extraction is due.
+
 ## Contract changes (old → new)
 
 - ROA-S3 (`remote_offline_contract::test_roa_s3_no_network_identifiers_and_notice_fields`): `latitude` and
@@ -69,6 +87,6 @@ never kept anywhere.
 ## Verification
 
 - `cargo test -p soos-locate --all-features`: LOC1–LOC8.
-- `cargo test -p soos-remote --all-features --test it locate_server_tests`: RLOC1–RLOC10.
-- `cargo test -p soos-invariants`: `remote_locate_contract` (LOC-S1–LOC-S8) and the amended contracts.
+- `cargo test -p soos-remote --all-features --test it locate_server_tests`: RLOC1–RLOC12.
+- `cargo test -p soos-invariants`: `remote_locate_contract` (LOC-S1–LOC-S9) and the amended contracts.
 - Only the owner's hardware can verify a real GeoClue position and the `geo:` hand-off on the phone (LOC-H1).

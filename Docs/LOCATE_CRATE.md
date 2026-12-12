@@ -4,7 +4,7 @@
 
 `soos-locate` (`crates/locate`) gives the phone companion one position of the PC when the owner asks for
 it from the phone (GitHub #679, ADR 2026-12-12 "Locate the PC on Request From the Phone: a Narrow
-Exception to the No-Location Rule", matrix LOC1 to LOC8 and LOC-S1 to LOC-S8, user-facing description
+Exception to the No-Location Rule", matrix LOC1 to LOC8 and LOC-S1 to LOC-S9, user-facing description
 `Docs/REMOTE_COMPANION.md` section 2p "Locate this PC").
 
 It is a small leaf business crate: `#![forbid(unsafe_code)]`, no soos dependency, no logging (no `tracing`
@@ -90,8 +90,8 @@ section 2p and in the ADR.
 - `crates/locate/tests/locate_tests.rs` (LOC1 to LOC8): the mode words, the fix bounds and body, the redacted
   `Debug`, the 15 s deadline under the paused clock, the typed errors and outcomes, the gate (busy, interval,
   a guard dropped by an aborted task), the GeoClue location decoder, the lazy pinned source.
-- `crates/remote/tests/it/locate_server_tests.rs` (RLOC1 to RLOC10): the routes end to end with a scripted
+- `crates/remote/tests/it/locate_server_tests.rs` (RLOC1 to RLOC12): the routes end to end with a scripted
   source.
-- `tests/invariants/src/remote_locate_contract.rs` (LOC-S1 to LOC-S8): the static rules above.
+- `tests/invariants/src/remote_locate_contract.rs` (LOC-S1 to LOC-S9): the static rules above.
 
 Only real hardware with GeoClue can verify an actual position (matrix row LOC-H1, owner check).

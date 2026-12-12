@@ -16,6 +16,8 @@
 //! - LOC-S7 the web app loads no third-party resource and builds the "Open in maps" link only
 //!   on the owner's tap;
 //! - LOC-S8 documentation, ADR, matrix rows and walkthrough 407.
+//! - LOC-S9 the answer is wiped once written and never printed by `Debug`; Funnel is opt-in
+//!   (`locate_funnel`).
 
 #![allow(
     clippy::unwrap_used,
@@ -478,4 +480,44 @@ fn test_loc_s8_documentation() {
             "{tree} workspace tree lists crates/locate"
         );
     }
+}
+
+/// LOC-S9 (candid review of #679): the answer leaves no readable copy behind on the normal
+/// path: `Response` prints its body length only in `Debug`, the encoded bytes are wiped after
+/// the write, the dispatcher wipes every answered body, and `locate_funnel` keeps the routes
+/// tailnet only by default.
+#[test]
+fn test_loc_s9_answer_wiped_and_funnel_opt_in() {
+    let http = code_of("crates/companion-http/src/http.rs");
+    let at = http
+        .find("pub struct Response {")
+        .expect("pub struct Response");
+    let attrs = &http[http[..at].rfind("\n\n").unwrap()..at];
+    assert!(
+        !attrs.contains("Debug"),
+        "Response derives no Debug: {attrs}"
+    );
+    let debug = block_after(&http, "impl std::fmt::Debug for Response");
+    assert!(
+        debug.contains(".field(\"body_len\", &self.body.len())"),
+        "{debug}"
+    );
+    assert!(!debug.contains("&self.body)"), "{debug}");
+    let server = code_of("crates/remote/src/server.rs");
+    assert_eq!(
+        server.matches("bytes.zeroize();").count(),
+        2,
+        "both writers of a fully computed response wipe the encoded bytes"
+    );
+    assert!(server.contains("response.body.zeroize();"));
+    assert!(
+        server.contains("locate_funnel: false,"),
+        "tailnet only by default"
+    );
+    let handlers = code_of(HANDLERS_RS);
+    assert!(handlers.contains(
+        "if ctx.class == PathClass::Funnel && !runtime.funnel {\n        return Err(Response::json(403, \"locate_tailnet_only\"));"
+    ));
+    let config = code_of("crates/remote/src/config.rs");
+    assert!(config.contains("let locate_funnel = file.locate_funnel.unwrap_or(false);"));
 }

@@ -47,6 +47,8 @@ other failures → `Unavailable`; bad location → `NoFix`.
   `on_request` without `rp_id` → `ConfigError::LocateRequiresRpId` (exit 78).
 - `ServerState::with_locate(mode, source)` keeps the source only for `on_request`; `main.rs` builds
   `GeoClueSource` only for `on_request`.
+- `locate_funnel = true|false` (default `false`, needs `on_request` and `allow_funnel`): while `false`,
+  Funnel callers get `403 locate_tailnet_only` (the `camera_view_funnel` rule; added after the candid review).
 - Routes `POST /api/auth/locate/options` (`locate-options`) and `POST /api/locate` (`locate`, assertion
   body): in `requires_tailnet_session` (and not Funnel-public), CSRF of the passkey routes, purpose
   `ChallengePurpose::Locate` (tailnet caller pool, per-session Funnel pool). With `off`, `visible()` maps both

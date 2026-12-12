@@ -2122,7 +2122,7 @@ tailnet-only PC: the app opens with an address bar.
 
 GitHub #679, ADR 2026-12-12 "Locate the PC on Request From the Phone: a Narrow Exception to the
 No-Location Rule", crate `soos-locate` (`Docs/LOCATE_CRATE.md`), matrix rows LOC1 to LOC8, RLOC1
-to RLOC10 and LOC-S1 to LOC-S8, invariant `remote_locate_contract`. The phone web app (and the
+to RLOC12 and LOC-S1 to LOC-S9, invariant `remote_locate_contract`. The phone web app (and the
 Android app, which is the same page) has a **Locate this PC** card. One tap, one passkey check,
 one position: the PC asks its location service once and answers the coordinates, the accuracy
 radius and the time of the fix to that phone only.
@@ -2141,12 +2141,18 @@ radius and the time of the fix to that phone only.
   [soos-remote]
   allowed=true
   system=true
-  users=
+  users=1000
   ```
 
-  (`users=` empty means every user; put your own UID there to restrict it), then
+  with **your own UID** in `users=` (`id -u`; several UIDs are separated by `;`), then
   `sudo systemctl restart geoclue`. Without it the answer is `locate_denied`. A desktop GeoClue
-  agent (GNOME) may also ask you on the PC.
+  agent (GNOME) may also ask you on the PC. `system=true` is needed because `soos-remote` is a
+  user service, not an application with a desktop file. **Keep `users=` set**: GeoClue cannot
+  verify the `DesktopId` a client announces, so the entry lets *any* program run by a listed
+  user that calls itself `soos-remote` read the PC's position without asking. An empty `users=`
+  would extend that to every account of the PC, including system services; restricting it to
+  your UID limits the risk to programs that already run as you (which could read your files
+  anyway).
 - **What is sent to whom.** When you tap the button, and only then: GeoClue scans the Wi-Fi
   networks around the PC and sends their **BSSIDs** (the hardware addresses of the access points)
   and signal strengths, from the PC's **public IP address**, to the network location service your
@@ -2155,7 +2161,10 @@ radius and the time of the fix to that phone only.
   phone through Tailscale (the tailnet or Funnel), inside the HTTP answer. **Nothing is stored,
   cached, logged or pushed**: no file, no journal line with coordinates, no notification (not
   even "Location request answered"), and the page keeps the position in memory only until the next
-  request or sign-out. The journal gets one `remote location request outcome=<word>` line per
+  request or sign-out. In `soos-remote` the fix is wiped when dropped, and the answer body and its
+  encoded copy are wiped as soon as they are written (best effort: a connection cut in the middle
+  of the write, and copies held by the kernel, Tailscale or the phone, are outside its reach); the
+  response type's debug output shows the body length only. The journal gets one `remote location request outcome=<word>` line per
   request, with the outcome only (`answered`, `unavailable`, `denied`, `timeout`, `no_fix`,
   `refused`, `rate_limited`, `busy`; refusals rate gated). **"Open in maps"** is built only when
   you tap it, as a `geo:` link that your phone hands to its own map app; that app then learns the
@@ -2168,6 +2177,11 @@ radius and the time of the fix to that phone only.
   cannot unlock). Allowed at any time, not only in lost mode (owner decision of 2026-12-12); it
   works the same way while lost mode is armed. The failed-passkey lockout is shared with remote
   unlock.
+- **Tailnet only by default.** Like the camera view (`camera_view_funnel`), both locate routes
+  answer Funnel callers `403 locate_tailnet_only` unless `locate_funnel = true` (which needs
+  `locate = "on_request"` and `allow_funnel = true`, exit 78 otherwise). Turn it on only if you
+  want to locate the PC from a phone that is not on your tailnet; a signed-in Funnel session and
+  a fresh passkey assertion are still required.
 - **Limits.** One request in flight (`409 locate_busy`), one start per 10 s (`429
   rate_limited`, refused before any challenge is used), and a hard deadline of 15 s for the
   whole fix (`504 locate_timeout`).
@@ -2438,6 +2452,7 @@ the PC is unreachable (off, asleep, or Tailscale disconnected).
 | `intruder_alarm` | no | `false` | TOML boolean; `true` enables the intruder alarm (section 2n, GitHub #743): armed from `soos-gui` or the phone card, it rings at 100 % for 30 s at the threshold-th wrong lock-screen password while locked; requires `password_alerts = true` and `ring = true` (exit 78 otherwise, checked after `ring`); `scripts/setup.sh` never adds it, carries an existing `true` or `false`, and writes `false` unless `ring` and `password_alerts` resolve on (plan note `intruder_alarm: off (needs ring and password_alerts)` when a `true` is turned off); any other type → refused |
 | `intruder_alarm_threshold` | no | `3` | integer 1..=10 (failures that ring); out of range → refused (exit 78) even with the feature off; a float or a string → refused as a syntax error; `scripts/setup.sh` carries `1` to `10` as is (any other spelling is not carried over) |
 | `locate` | no | `"off"` | `"off"` or `"on_request"` (GitHub #679, section 2p): one position of the PC through GeoClue2 on each owner request, after a fresh passkey assertion; requires `rp_id` (exit 78 otherwise); any other string, or another type, is refused (exit 78, the value is never echoed); with `"off"` both locate routes answer `404` and no location-service connection is opened; `scripts/setup.sh` never writes it |
+| `locate_funnel` | no | `false` | TOML boolean (GitHub #679, section 2p); `false`: both locate routes answer Funnel callers `403 locate_tailnet_only` (the `camera_view_funnel` rule); `true` needs `locate = "on_request"` and `allow_funnel = true` (exit 78 otherwise); any other type → refused; `scripts/setup.sh` never writes it |
 | `offline_alerts` | no | `false` | TOML boolean; `true` records offline intervals and sends a back-online notification (section 2j "Offline history"); requires `push_notifications = true` (exit 78 otherwise) |
 | `battery_status` | no | `true` | TOML boolean; false disables every sysfs read (no battery line, `GET /api/battery` answers `disabled`, section 2g); any other type → refused |
 | `[android]` | no | absent (the built-in app) | optional table at the end of the file: `package` (Android application id, at most 128 bytes) and `sha256_cert_fingerprints` (1 or 2 upper-case `AA:BB:..` SHA-256 digests); overrides the built-in app of `/.well-known/assetlinks.json` for a self-built APK; needs neither `rp_id` nor `allow_funnel` (section 2o) |
@@ -2485,8 +2500,8 @@ nothing is written.
 | `POST /api/auth/unlock/options` | tailnet, or Funnel with a session: an `unlock` challenge (`200 {allow_credentials, challenge, rp_id, timeout_ms}`; `allow_credentials` = every registered passkey as `{"id": <base64url>, "transports": [..]}`, store order, the stored transports or `["internal", "hybrid"]`). The login options stay `{challenge, rp_id, timeout_ms}` (no credential id) |
 | `POST /api/auth/lost-mode/options` | tailnet, or Funnel with a session: a `lost-mode` challenge (`X-Soos-Action: lost-mode-options`, `Origin` required; same `200` shape as the unlock options): `403 forbidden` / `passkeys_not_configured` / `login_required`, `421 misdirected_request`. Not gated by `allow_unlock` or the kill switch |
 | `POST /api/lost-mode` | `X-Soos-Action: lost-mode`, `Origin` required, JSON assertion body (section 2m): `202 {"result":"lost_mode_armed"}`, `403 forbidden` / `passkeys_not_configured` / `passkey_required` / `passkey_rejected` / `login_required`, `400 bad_request`, `413 body_too_large`, `429 rate_limited`, `503 unavailable` (daemon unreachable or refused) / `store_unavailable`. **Arms only; no route clears lost mode** |
-| `POST /api/auth/locate/options` | only with `locate = "on_request"` (else `404 not_found` for every caller and method, like an unknown path); a web session is required on both paths (`403 login_required`); `X-Soos-Action: locate-options`, `Origin` required: a `Locate` challenge (same `200` shape as the unlock options), `403 forbidden` / `passkeys_not_configured`, `409 locate_busy`, `421 misdirected_request`, `429 rate_limited` (one start per 10 s, checked before any challenge is issued) (GitHub #679) |
-| `POST /api/locate` | only with `locate = "on_request"` (else `404`); a web session on both paths; `X-Soos-Action: locate`, `Origin` required, JSON assertion body (user verification required, purpose `Locate`): `200 {"result":"located","latitude","longitude","accuracy_m","fixed_at"}` (degrees with six decimals, whole metres rounded up, Unix seconds), `400 bad_request`, `403 forbidden` / `passkeys_not_configured` / `passkey_required` / `passkey_rejected` / `login_required`, `409 locate_busy`, `413`, `421`, `429 rate_limited` (one start per 10 s, or the shared lockout), `503 locate_unavailable` / `locate_denied` / `locate_no_fix` / `store_unavailable`, `504 locate_timeout` (15 s). The position is in this answer only (section 2p); audit `remote location request outcome=…` |
+| `POST /api/auth/locate/options` | only with `locate = "on_request"` (else `404 not_found` for every caller and method, like an unknown path); a web session is required on both paths (`403 login_required`); `X-Soos-Action: locate-options`, `Origin` required: a `Locate` challenge (same `200` shape as the unlock options), `403 forbidden` / `passkeys_not_configured`, `403 locate_tailnet_only` (Funnel without `locate_funnel = true`), `409 locate_busy`, `421 misdirected_request`, `429 rate_limited` (one start per 10 s, checked before any challenge is issued) (GitHub #679) |
+| `POST /api/locate` | only with `locate = "on_request"` (else `404`); a web session on both paths; `X-Soos-Action: locate`, `Origin` required, JSON assertion body (user verification required, purpose `Locate`): `200 {"result":"located","latitude","longitude","accuracy_m","fixed_at"}` (degrees with six decimals, whole metres rounded up, Unix seconds), `400 bad_request`, `403 forbidden` / `passkeys_not_configured` / `passkey_required` / `passkey_rejected` / `login_required` / `locate_tailnet_only`, `409 locate_busy`, `413`, `421`, `429 rate_limited` (one start per 10 s, or the shared lockout), `503 locate_unavailable` / `locate_denied` / `locate_no_fix` / `store_unavailable`, `504 locate_timeout` (15 s). The position is in this answer only (section 2p); audit `remote location request outcome=…` |
 | `POST /api/auth/register/options`, `POST /api/auth/register/verify` | tailnet only, with the code of `soos-remote enroll-code`; the verify body may carry the optional `transports` of `getTransports()` (at most 8 entries of 16 bytes, else `400 bad_request`; only the six WebAuthn names are stored): `200 registered`, `403 enroll_code_rejected`, `409 passkey_limit` / `already_registered` / `registration_conflict` |
 | `GET /api/alerts` | tailnet, or Funnel with a session (`403 login_required` otherwise): `200` the alerts view (section 2c); `{"state":"disabled",…}` while `password_alerts` is off |
 | `POST /api/alerts/ack` | no body; `X-Soos-Action: alerts-ack`, `X-Soos-Alerts-Epoch`, `X-Soos-Alerts-Through`: `200` the new view, `403 forbidden` (CSRF), `403 alerts_disabled`, `400 bad_request` (headers, or a `through` beyond the newest attempt), `429 rate_limited` (one per second), `409 stale_view`, `503 unavailable` |
