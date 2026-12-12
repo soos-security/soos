@@ -9,7 +9,9 @@
 //!   by time-stamped samples, the absence of samples and adapter failures.
 //! - [`challenge`]: the signed challenge wire format of sub-issue C (#684), fixed early.
 //! - [`record`]: the canonical text form of the pairing record the daemon stores (I/O stays in
-//!   the daemon's `PairingStore`).
+//!   the daemon's `PairingStore`); v2 adds the calibrated thresholds.
+//! - [`calibration`]: per-phone `Near` / `Away` thresholds from desk samples at pairing.
+//! - [`gatt`]: the phone contract (service and public-key characteristic UUIDs).
 //! - [`gate`]: the proximity gate decision of #683 ([`decide`]); Bluetooth off, missing or broken
 //!   ignores the gate (owner decision of 2026-12-12).
 //! - [`walk_away`]: [`WalkAwayTimer`], the one-shot walk-away lock timer of #683.
@@ -20,16 +22,23 @@
 
 #![forbid(unsafe_code)]
 
+pub mod calibration;
 pub mod challenge;
 pub mod config;
 pub mod device;
 pub mod filter;
 pub mod gate;
+pub mod gatt;
 pub mod machine;
 pub mod record;
 pub mod status;
 pub mod walk_away;
 
+pub use calibration::{
+    calibrate, CalibrationError, RssiThresholds, AWAY_DBM_MAX, AWAY_DBM_MIN,
+    CALIBRATED_HYSTERESIS_DB, MAX_CALIBRATION_SAMPLES, MIN_CALIBRATION_SAMPLES, MIN_DESK_DBM,
+    NEAR_DBM_MAX, NEAR_DBM_MIN, NEAR_MARGIN_DB,
+};
 pub use challenge::{
     ChallengeError, ChallengeSignature, PcId, ProximityChallenge, CHALLENGE_LEN, CHALLENGE_MAGIC,
     CHALLENGE_VERSION, MAX_CHALLENGE_LIFETIME_MS, NONCE_LEN, PC_ID_LEN, SIGNATURE_LEN,
@@ -48,8 +57,12 @@ pub use gate::{
     decide, AdapterHealth, GateDecision, GateInputs, GateMode, GatePath, IgnoreReason,
     PairingState, RefuseReason,
 };
+pub use gatt::{PROXIMITY_KEY_CHARACTERISTIC_UUID, PROXIMITY_SERVICE_UUID};
 pub use machine::{ProximityMachine, ProximityState, Transition, TransitionCause};
-pub use record::{decode_record, encode_record, RecordError, MAX_RECORD_LEN, RECORD_HEADER};
+pub use record::{
+    decode_pairing_record, decode_record, encode_pairing_record, encode_record, PairingRecord,
+    RecordError, MAX_RECORD_LEN, RECORD_HEADER, RECORD_HEADER_V2,
+};
 pub use status::{
     decode_status, encode_status, RuntimeStatus, StatusError, MAX_STATUS_LEN, STATUS_HEADER,
 };
