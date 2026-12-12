@@ -3145,6 +3145,943 @@ Host evidence:
 
 ---
 
+## Part 4 — Vignette for other lockers and small follow-ups
+
+Base: `main` at `df9d673` (parts 1a–3 merged, #815 included; signal v2 with a 10 s heartbeat, live
+until `refreshed + 35 s`). Branch `feat/intruder-lockers`. This part delivers the follow-ups of §2.9 and
+Part S that are not lights: the `alarm` field of `soos-lockstatus`, the vignette of
+`soos-lock-widget` and the hyprlock approximation, plus the review fixes recorded by PR #815.
+
+Placement note: Part 3 (`soos-lights`, PR #815) is inserted before Part S. This part sits after
+Part S so that the two edits of this file never touch the same lines.
+
+### 4.0 Base: Part 3 (#815) is merged
+
+- #815 merged as `df9d673`. `main` has both items Part 4 builds on, defined in Part 3 §3.6:
+  - `pub fn read_alarm_signal(dir: &Path, uid: u32) -> Option<AlarmSignal>`: `O_NOFOLLOW |
+    O_NONBLOCK | O_CLOEXEC`, a regular file owned by `uid`, not group- or other-writable, at most
+    `MAX_ALARM_SIGNAL_BYTES`, `None` on any error (`crates/intruder/src/alarm_signal.rs:122-139`);
+  - `pub fn steps(reduced: bool) -> &'static [(bool, u64)]`: `[(on,60),(off,60),(on,60),(off,60),
+    (on,60),(off,460)]`, or `[(on,500),(off,500)]` when reduced (`crates/intruder/src/strobe.rs`).
+- #815 merged **without** the review fixes: `crates/lights/src/sdk/owner.rs` still has
+  `MAX_PROC_LINES = 4096` and a whole-table `read_table`; `business_crates` has 31 entries with the
+  comment `(29 -> 30)`; project-facts still says "(30 crates" without `lights`. PR 4a carries all of
+  them **unconditionally** (§4.5): R-1, M3, test 32 and §4.5.2.
+
+### 4.1 Facts established by reading the code and the hyprlock sources
+
+- **F4-a. `soos-lockstatus` today** (`crates/lockstatus`, about 1,300 lines of `src`):
+  - `args.rs`: an `ArgGroup` `mode` that requires exactly one of `--once` and `--watch`;
+    `--remote-view` requires `--watch`.
+  - `main.rs`: a silent panic hook; `--once` always exits 0, never writes to stderr, and a usage
+    error with `--once` prints nothing.
+  - `poll.rs`: `watch_with_keys(poller, out, keep_running, WatchKeys)` writes one JSON line per
+    change and sleeps the poller delay, which backs off to 1, 2 and 4 s while the daemon fails.
+  - `format.rs`: `json` writes exactly `state`, `available`, `sequence`. The GNOME Shell extension
+    accepts **exactly** these three keys (ADR 2026-10-17 item 4), and with `--remote-view` exactly
+    four (`Docs/LOCKSCREEN_WIDGET.md` §6). A new key must therefore be opt-in.
+  - `shared.rs`: `runtime_dir_is_private(dir, uid)` (absolute, owned by `uid`, `mode & 0o077 == 0`).
+  - Dependencies are pinned by `test_lka12_dependency_allow_lists`: exactly `soos-protocol`, `nix`,
+    `getrandom`, `thiserror`, `clap`.
+- **F4-b. `soos-lock-widget` today** (`crates/lock-widget`, about 1,650 lines of `src`):
+  - one opaque ARGB8888 buffer per output (a second only while the compositor holds the first),
+    brand blue background, no seat, `Layer::Background`, `KeyboardInteractivity::None`;
+  - a buffer is painted fully once, then only the widget box (`Layout::widget`) is repainted and
+    damaged; a 33 ms calloop timer runs only while the scene animates;
+  - the widget box sits around 78 % of the height and reaches about 91 % at 1080p (ring centre at
+    0.78 H, label and remote-view line below it). **It overlaps the bottom vignette band**, which
+    starts at `H - 0.18 * min(W, H)` (82 % of H at 1080p). `paint_widget` fills the box with the
+    background first, so a naive vignette would be erased inside the box at every widget repaint;
+  - `FrameSpec` and `WatchKeys` are built as struct literals or matched in existing tests, so new
+    fields or variants there would break immutable tests. Part 4 adds new types instead.
+  - Dependencies are pinned by the same test: exactly `soos-lockstatus`, `smithay-client-toolkit`,
+    `clap`.
+- **F4-c. hyprlock 0.9.5** (the owner's installed version; sources read from
+  `nix build --no-link --print-out-paths nixpkgs#hyprlock.src` =
+  `/nix/store/vasmyd4jgqidz9czmzx81iin906d04ks-source`, `VERSION` = `0.9.5`):
+  - `image` and `background` reload in **whole seconds**:
+    `src/renderer/widgets/Image.cpp:70-76` (`plantTimer`: `reload_time == 0` means every **hour**,
+    `> 0` means `std::chrono::seconds(reloadTime)`), and the same in
+    `src/renderer/widgets/Background.cpp:299-304`. The defaults are in
+    `src/config/ConfigManager.cpp:290-300` (`image`: `size` 150, `border_size` 4, `reload_time`
+    -1, `zindex` 0).
+  - The image timer is planted **after** each callback (`Image.cpp:20-25`; `Timer.cpp:3-10`:
+    `expires = now + 1 s`), so the reload period is 1 s + the command's run time + loop latency,
+    not exactly 1 s. Sampled against a 2000 ms wall-clock parity, the blink periodically shows a
+    2 s on or 2 s off phase, and two outputs can be up to about 1 s apart.
+  - `reload_cmd` runs through `spawnSync` (`src/helpers/MiscFunctions.cpp:145-156`, `/bin/sh -c`)
+    from `CImage::onTimerUpdate` (`Image.cpp:27-57`). Timers are processed on the **main loop**
+    (`src/core/hyprlock.cpp:458-482`, `processTimers()`), so the command blocks hyprlock's
+    rendering for as long as it runs.
+  - `Image.cpp:35-45`: an **empty** command output returns early and **keeps the previous image**.
+    A new path triggers a reload; the same path reloads only when its mtime changes
+    (`Image.cpp:48-57`). An invalid new texture keeps the old asset (`onAssetUpdate`). Both are
+    "keep the last frame" behaviours: a failing command can freeze whatever was shown last.
+  - The image is drawn at `size` pixels on its **shorter side**, the texture scaled by
+    `max(size / tex_w, size / tex_h)` (`Image.cpp:150-160`): a texture with the output's aspect
+    ratio and `size` = the output height covers the output.
+  - Images are decoded by hyprgraphics 0.5.1, which links librsvg (`SVG::createSurfaceFromSVG` in
+    `libhyprgraphics.so.0.5.1`): **SVG is supported**. There is no animation path in `Image.cpp`
+    (no APNG or GIF frames).
+  - `label` `cmd[update:N]` has **millisecond** granularity (`src/renderer/widgets/IWidget.cpp:253-276`,
+    `Label.cpp:56-59`), but it renders **text** only, through an asynchronous text resource that
+    skips an update while the previous one is pending (`Label.cpp:30-35`), and it spawns
+    `/bin/sh` at every tick. The existing invariant `test_lka12_hyprlock_snippet_polls_once_at_two_hertz_or_slower`
+    keeps soos labels at 500 ms or slower.
+  - Widgets are sorted by `zindex` with an **unstable** sort (`src/renderer/Renderer.cpp:396`):
+    the order of widgets of equal `zindex` is not specified.
+  - `absolutePath` expands a leading `~` and resolves symbolic links
+    (`MiscFunctions.cpp:16-31`).
+- **F4-d. CPU prototype of the vignette** (offline, `rustc -C opt-level=3`, Intel Core Ultra 9
+  275HX, one core; program kept in the session scratchpad, numbers recorded here). One repaint
+  of the four bands, alternating on and off; 6 edges per 760 ms burst = 7.9 repaints per second:
+
+  | Output | Band (px) | Precomputed strips, per repaint | CPU at 7.9/s | Per-pixel blend, per repaint | CPU at 7.9/s | Cache bytes |
+  |---|---|---|---|---|---|---|
+  | 1920×1080 | 194 | 0.10 ms | 0.08 % | 7.6 ms | 6.0 % | 151 KB |
+  | 2560×1600 | 288 | 0.24 ms | 0.19 % | 15.1 ms | 11.9 % | 333 KB |
+  | 3840×2160 | 389 | 0.50 ms | 0.39 % | 29.7 ms | 23.5 % | 607 KB |
+
+  The precomputed design (§4.3.3) is therefore mandatory; a per-pixel float blend at every edge is
+  refused. The compositor's upload of the damaged bands is not in these numbers; host evidence
+  E-W2 measures it.
+
+### 4.2 `soos-lockstatus` (PR 4a)
+
+#### 4.2.1 Dependency
+
+`soos-lockstatus` gains `soos-intruder = { workspace = true }`. It is the **only** new consumer of
+`soos-intruder`: `soos-lock-widget` reads the alarm through `soos_lockstatus::alarm` and keeps its
+exact dependency set. Rationale: one source of truth for the reader rule (`AlarmSignal::is_live`)
+and the strobe table (`strobe::steps`), as §2.2 already promised ("later `soos-lockstatus` and
+`soos-lock-widget`"); a copy of the rule in `soos-lockstatus` is refused. `soos-intruder` brings
+`serde`, `serde_json`, `thiserror` and `libc`, all already in `Cargo.lock`. Migrations M1 and M2
+(§4.6).
+
+#### 4.2.2 New module `crates/lockstatus/src/alarm.rs` (pure except `alarm_live` and `unix_now_ms`)
+
+```rust
+//! Intruder alarm signal for the lock-screen adapters (GitHub #743 part 4): the reader rule of
+//! `soos_intruder::alarm_signal`, the vignette geometry shared by soos-lock-widget and the
+//! hyprlock SVG frames, and the hyprlock blink phase. Reads one file; never writes.
+
+pub use soos_intruder::alarm_signal::ALARM_SIGNAL_FILE_NAME;
+pub use soos_intruder::strobe::steps as strobe_steps;
+
+// The constant lines below keep exactly these shapes: `tests/invariants` reads them as text.
+pub const VIGNETTE_BAND_FRACTION: f32 = 0.18;
+pub const VIGNETTE_EDGE_ALPHA: f32 = 0.85;
+pub const VIGNETTE_RGB: (u8, u8, u8) = (255, 0, 0);
+/// Re-read period of the signal file in `--watch --alarm` and in soos-lock-widget.
+pub const ALARM_WATCH_POLL_MS: u64 = 500;
+/// hyprlock blink: on during the first half of every period (0.5 Hz).
+pub const HYPRLOCK_BLINK_PERIOD_MS: u64 = 2000;
+/// Documented upper bound of one `--alarm-frame` run (it blocks hyprlock's main loop).
+pub const ALARM_FRAME_EXIT_BUDGET_MS: u64 = 50;
+/// Largest side of a generated SVG frame (the widget's MAX_SURFACE_DIM).
+pub const MAX_FRAME_DIM: u32 = 8192;
+/// Longest `--on-path` / `--off-path`.
+pub const MAX_FRAME_PATH_BYTES: usize = 1024;
+/// Upper bound of one generated SVG document, newline included.
+pub const MAX_ALARM_SVG_BYTES: usize = 2048;
+
+const _: () = assert!(HYPRLOCK_BLINK_PERIOD_MS >= 1000); // never faster than 1 Hz (WCAG 2.3.1)
+
+/// Wall clock in unix ms; `None` before the epoch or on overflow.
+pub fn unix_now_ms() -> Option<u64>;
+
+/// Whether the intruder alarm wants the lights to flash now:
+/// `runtime_dir_is_private(runtime_dir, uid)`, then `read_alarm_signal(dir, uid)`, then
+/// `is_live(now)`. `false` when `now_unix_ms` is `None`, the directory is absent or not private,
+/// or on any read or parse error (fail-off).
+pub fn alarm_live(runtime_dir: Option<&Path>, uid: u32, now_unix_ms: Option<u64>) -> bool;
+
+/// Band depth in pixels: `round(min(width, height) * VIGNETTE_BAND_FRACTION)`; 0 when either side
+/// is 0. Clamped to `min(width, height) / 2` as a defensive bound (it never binds: 0.18 < 0.5).
+pub fn vignette_band_px(width: u32, height: u32) -> u32;
+
+/// Edge alpha at `depth_px` pixels from the edge, sampled at the pixel centre:
+/// `VIGNETTE_EDGE_ALPHA * (1 - (depth_px + 0.5) / band_px)` for `depth_px < band_px`, else 0.
+/// Always finite, in `[0, VIGNETTE_EDGE_ALPHA]`, non-increasing in `depth_px`.
+pub fn vignette_alpha(depth_px: u32, band_px: u32) -> f32;
+
+/// The hyprlock frame: `live && now_unix_ms % HYPRLOCK_BLINK_PERIOD_MS < HYPRLOCK_BLINK_PERIOD_MS / 2`.
+pub fn hyprlock_frame_on(live: bool, now_unix_ms: u64) -> bool;
+
+/// Parses `WxH`: ASCII digits only, no sign, no leading zero, a lowercase `x`, each side in
+/// `1..=MAX_FRAME_DIM`, at most 9 bytes. `None` otherwise.
+pub fn parse_frame_size(text: &str) -> Option<(u32, u32)>;
+
+/// The SVG frame of `width` × `height` (§4.4.2): the four gradient bands when `on`, an empty
+/// transparent document when off. `None` outside `1..=MAX_FRAME_DIM`. Deterministic bytes, at
+/// most `MAX_ALARM_SVG_BYTES` with the trailing newline the CLI adds.
+pub fn alarm_svg(on: bool, width: u32, height: u32) -> Option<String>;
+
+/// Position in the step table (`strobe_steps(reduced)`) of a strobe that started at `origin_ms`
+/// (monotonic ms of the caller's clock).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StrobeCursor { origin_ms: u64, reduced: bool }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StrobeStep {
+    /// The light is on.
+    pub on: bool,
+    /// Absolute monotonic ms of the next edge: `> now_ms`, except at saturation, where it is
+    /// `u64::MAX` (`>= now_ms`); the widget never reaches it (ms since its start).
+    pub next_edge_ms: u64,
+}
+
+impl StrobeCursor {
+    pub fn new(origin_ms: u64, reduced: bool) -> Self;
+    /// `elapsed = now_ms.saturating_sub(origin_ms) % period`, then the step that contains it.
+    /// A `now_ms` before `origin_ms` reads as the origin (on). For the full table, `on` equals
+    /// `soos_intruder::strobe_on(Duration::from_millis(elapsed))` for every elapsed value.
+    pub fn at(&self, now_ms: u64) -> StrobeStep;
+}
+```
+
+Notes:
+- `alarm_live` does not depend on the daemon: an unavailable daemon never hides a live alarm, and
+  a live alarm never changes the scan state. The read is a bounded `O_NONBLOCK` open of a file of
+  at most 256 bytes on tmpfs.
+- The three `VIGNETTE_*` values are the values of the QML snippet of §12 (`0.18`,
+  `Qt.rgba(1, 0, 0, 0.85)`). Invariant `ia4` ties them together as text (§4.6 test 25).
+- `vignette_band_px` uses `f32` arithmetic on values of at most 8192. The clamp to `min / 2` is
+  defensive only: `0.18 < 0.5`, so `round(0.18 · m) <= m / 2` for every `m` (1×1 gives 0 by
+  rounding, 3×3 gives 1); it never changes a result.
+
+#### 4.2.3 `--watch --alarm`
+
+- New flag `--alarm` (requires `--watch`). Without it, nothing changes: plain `--watch` and
+  `--watch --remote-view` write the same lines, byte for byte, even while the alarm is live.
+- With it, every line ends with `,"alarm":true` or `,"alarm":false`, after `remote_view` when
+  both flags are given. Key order: `state`, `available`, `sequence`, [`remote_view`], `alarm`.
+  Example: `{"state":"idle","available":false,"sequence":0,"alarm":true}`.
+- `alarm` is `alarm_live(...)` at the moment of the line. It is independent of `available`
+  (unlike `remote_view`, which is `false` whenever the daemon did not answer).
+- A change of `alarm` alone writes a line.
+- New constant in `lib.rs`: `MAX_ALARM_JSON_LINE_BYTES: usize = 144`. The longest line
+  (`awaiting_intent`, `available:false`, `sequence` `u64::MAX`, both optional keys) is 112 bytes with
+  its newline.
+- **Cadence.** The signal is re-read every `ALARM_WATCH_POLL_MS` (500 ms), whatever the daemon
+  back-off. The daemon is still polled only when its own delay has elapsed (no extra daemon
+  traffic). The loop sleeps `min(time to the next daemon poll, time to the next alarm read)`.
+  Start and end latency of `alarm` in `--watch`: at most 500 ms plus the write.
+
+New API (additive; `watch`, `watch_with_keys` and `WatchKeys` are unchanged and keep their tests):
+
+```rust
+/// Key set and alarm option of `--watch`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WatchOptions { pub remote_view: bool, pub alarm: bool }
+
+/// Poll seam of the watch loop: one daemon poll, its view and the delay before the next one.
+/// `Poller` implements it with its existing `poll`; tests script views and delays exactly.
+pub trait ViewSource {
+    fn poll(&mut self) -> (LockView, Duration);
+}
+impl ViewSource for Poller { /* delegates to Poller::poll */ }
+
+/// Clock seam of the watch loop (real: `Instant` and `std::thread::sleep`).
+pub trait WatchClock {
+    fn now_ms(&self) -> u64;
+    fn sleep(&mut self, duration: Duration);
+}
+pub struct RealClock { /* Instant origin */ }
+
+/// One `--watch` line (no newline) for `options`; `alarm` is ignored unless `options.alarm`.
+pub fn json_with_options(view: &LockView, options: WatchOptions, alarm: bool) -> String;
+
+/// `--watch` with options: daemon polls at the poller's delay, alarm reads (through `alarm`)
+/// every ALARM_WATCH_POLL_MS when `options.alarm`, one line per change of the key tuple.
+/// # Errors
+/// The first write error; `Ok(())` once `keep_running` returns false.
+pub fn watch_with_options<W: Write>(
+    source: &mut dyn ViewSource,
+    out: &mut W,
+    keep_running: &dyn Fn() -> bool,
+    options: WatchOptions,
+    alarm: &dyn Fn() -> bool,
+    clock: &mut dyn WatchClock,
+) -> std::io::Result<()>;
+```
+
+`main.rs` calls `watch_with_options` for every `--watch` (with `alarm` off it behaves exactly like
+`watch_with_keys`; test 9 proves it byte for byte).
+
+#### 4.2.4 `--alarm-frame` (for hyprlock `reload_cmd`)
+
+```
+soos-lockstatus --alarm-frame --on-path <PATH> --off-path <PATH>
+```
+
+- Prints `<on PATH>` iff `hyprlock_frame_on(alarm_live(XDG_RUNTIME_DIR, current_uid, unix_now_ms()), now)`,
+  else `<off PATH>`, written with `write_all` on a locked stdout (`print!`/`println!` stay
+  forbidden in production code by `test_lka12_no_panic_or_print_macro_in_production_code`). No
+  newline (hyprlock strips one anyway). Exit 0 always. Never writes to
+  stderr. Never contacts the daemon. Never writes a file. Finishes within
+  `ALARM_FRAME_EXIT_BUDGET_MS` (one `stat` of the runtime directory and one bounded read).
+- Both paths are required. Each is non-empty, at most `MAX_FRAME_PATH_BYTES`, valid UTF-8, and
+  contains no ASCII control character (so the output is one line). They are printed verbatim;
+  hyprlock resolves `~` and symbolic links itself.
+- **Fail-off, with one bounded exception.** Every error (no runtime directory, not private, no
+  file, bad file, clock before the epoch) prints the off path. A panic is caught and prints the
+  off path (cloned before the work starts).
+- **A usage error** (missing or invalid path, unknown flag) prints **nothing** and exits 0, like
+  `--once`: a configuration mistake never reaches hyprlock's log. Consequence, from F4-c: hyprlock
+  then never loads any frame, so no vignette is ever shown (fail-off).
+- `main.rs`: the "quiet usage error" rule of `--once` extends to `--alarm-frame`
+  (`once_requested` becomes "`--once` or `--alarm-frame` present").
+- `--reduce-motion` and `SOOS_REDUCE_MOTION` do not change `--alarm-frame`: the 0.5 Hz blink is
+  already slower than the 1 Hz reduced pulse. Recorded in the limits table (§4.4.4).
+
+#### 4.2.5 `--alarm-svg` (set-up helper, never run by a locker)
+
+```
+soos-lockstatus --alarm-svg on|off --frame-size <W>x<H>  > ~/.config/hypr/soos-alarm-on-1920x1080.svg
+```
+
+- Prints `alarm_svg(on, W, H)` followed by one newline (`write_all`, no print macro) and exits 0.
+- `--frame-size` is required with `--alarm-svg` and only accepted with it.
+- A usage error (bad size, missing value) prints clap's message on stderr and exits 2. This is a
+  set-up command run by a person, not by hyprlock.
+- It writes no file itself: the user redirects stdout to a file of their choice. The runtime path
+  of `soos-lockstatus` therefore never writes outside its existing coordination file.
+
+#### 4.2.6 Command-line summary
+
+`ArgGroup` `mode` (required, exactly one): `--once`, `--watch`, `--alarm-frame`, `--alarm-svg`.
+
+| Flag | Requires | Notes |
+|---|---|---|
+| `--alarm` | `--watch` | adds the `alarm` key |
+| `--on-path`, `--off-path` | `--alarm-frame` | both required |
+| `--frame-size` | `--alarm-svg` | required |
+| `--format` | `--once` | unchanged |
+| `--interval-ms`, `--remote-view` | `--watch` | unchanged |
+
+### 4.3 `soos-lock-widget` vignette (PR 4b)
+
+#### 4.3.1 Behaviour
+
+- While `alarm_live` is true, every widget surface shows the red edge vignette of §12: four
+  gradient bands `vignette_band_px(w, h)` deep, alpha `vignette_alpha(depth, band)` toward
+  `VIGNETTE_RGB`, corners composed as two overlapping bands
+  (`a = 1 - (1 - a_x)(1 - a_y)`), and the centre `[band, w - band) × [band, h - band)` untouched.
+- The vignette flashes with `StrobeCursor` over `strobe_steps(prefs.reduced)`: the strobe ×3
+  (60/60 ms ×3, then 460 ms off; 760 ms period) by default, the 1 Hz pulse (500/500 ms) with
+  `--reduce-motion` or `SOOS_REDUCE_MOTION=1` (the widget's existing `resolve_motion_prefs`).
+- **Burst origin** = the widget's monotonic ms when it first sees the signal live (as the QML
+  snippet: a late read never starts mid-burst). A heartbeat that keeps the signal live never
+  restarts the burst. A gap (not live, then live again) starts a new origin.
+- **One strobe for all outputs**: one timer, one `draw_all` per edge, so every screen flashes in
+  step.
+- **Input: unchanged.** No seat is bound, the layer stays `Background` with
+  `KeyboardInteractivity::None`; swaylock-plugin draws its indicator above the background, and the
+  clear centre leaves it untouched. The existing invariant
+  `test_lka12_widget_binds_no_seat_and_draws_a_background_layer` keeps guarding it.
+- **Draw order inside a frame**: background, vignette (when on), then ring, star, label and the
+  remote-view line. In the widget box (which overlaps the bottom band, F4-b), the vignette is
+  repainted under the widget at every widget repaint, so the box never shows a blue rectangle
+  inside a red band.
+- The scan-state behaviour, the motion of the star and ring, and the idle rule "no timer when
+  nothing moves" are unchanged **while the alarm is not live**. While it is live, the strobe timer
+  runs (about 7.9 wake-ups per second; 2 per second reduced).
+
+#### 4.3.2 Timers (`wayland.rs`)
+
+- **Alarm read timer**: a calloop `Timer` every `ALARM_WATCH_POLL_MS` (500 ms), always armed. It
+  calls `alarm_live(runtime_dir, uid, unix_now_ms())` on the main thread (bounded read, F4-a) and
+  feeds `VignetteState::set_live`. On a change it requests a draw. It never draws when nothing
+  changed. Latency: start ≤ 500 ms after the file is written; end ≤ 500 ms after the signal stops
+  being live (expiry, idle write, deletion). The daemon poller thread and its back-off are
+  untouched (the alarm never waits for the daemon).
+- **Strobe timer**: armed only while live. Each firing draws the current step, then returns
+  `TimeoutAction::ToInstant(started + next_edge_ms)`, an absolute deadline computed from the burst
+  origin, so the steps never drift. When the state goes not live, the next firing paints off and
+  returns `TimeoutAction::Drop`.
+- The existing 33 ms animation timer is unchanged. When both timers fire close together each draws
+  the full current state (idempotent).
+- A frame where every buffer is still held by the compositor keeps today's retry rule (33 ms). The
+  retried frame draws the state of its own time, so a flash can be **skipped**, never shifted.
+  Documented limit.
+
+#### 4.3.3 Precomputed vignette (`crates/lock-widget/src/vignette.rs`, new, pure)
+
+```rust
+/// Pure strobe state of the widget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VignetteState { live: bool, cursor: Option<StrobeCursor>, reduced: bool }
+
+impl VignetteState {
+    pub fn new(reduced: bool) -> Self;                       // not live
+    /// Returns whether the visible state may have changed. A live -> live update keeps the
+    /// origin; not live -> live sets the origin to `now_ms`; live -> not live clears it.
+    pub fn set_live(&mut self, live: bool, now_ms: u64) -> bool;
+    /// On iff live and the cursor's step at `now_ms` is on.
+    pub fn on(&self, now_ms: u64) -> bool;
+    /// The next edge while live, `None` otherwise.
+    pub fn next_edge_ms(&self, now_ms: u64) -> Option<u64>;
+}
+
+/// Colours of the vignette over BACKGROUND for one surface size, built once per size.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VignetteCache {
+    width: u32, height: u32, band: u32,
+    /// `band` ARGB pixels: column colour at depth d of the side bands (also the row colour of
+    /// the top and bottom bands outside the corners).
+    edge: Vec<[u8; 4]>,
+    /// `band × band` ARGB pixels: the corner tile, row = depth from the horizontal edge,
+    /// column = depth from the vertical edge; the other three corners are its mirror images.
+    corner: Vec<[u8; 4]>,
+}
+
+impl VignetteCache {
+    /// `None` when either side is 0, the band is 0, or the size is over the layout budgets.
+    pub fn for_size(width: u32, height: u32) -> Option<Self>;
+    /// Exactly `4 * (band + band * band)` bytes.
+    pub fn bytes(&self) -> usize;
+    /// The four band rectangles (top, bottom, left, right; the side bands exclude the corners),
+    /// the damage of a vignette edge.
+    pub fn band_rects(&self) -> [Rect; 4];
+}
+
+/// Writes the vignette (`on`) or the plain background (`!on`) into the band pixels inside
+/// `clip`. Row copies and fills only (`copy_from_slice`), no float maths per pixel; nothing
+/// outside `clip` or the bands is written. A cache of another size writes nothing.
+pub fn paint_vignette(canvas: &mut Canvas<'_>, cache: &VignetteCache, on: bool, clip: Rect);
+```
+
+`render.rs` gains (additive; `paint_full` and `paint_widget` keep their behaviour and tests, and
+become `…_over(…, None)`):
+
+```rust
+/// `paint_full` with the vignette under the widget when `vignette` is `Some((cache, true))`.
+pub fn paint_full_over(canvas: &mut Canvas<'_>, layout: &Layout, frame: &FrameSpec,
+                       vignette: Option<(&VignetteCache, bool)>);
+/// `paint_widget` with the vignette repainted under the widget inside `layout.widget`.
+pub fn paint_widget_over(canvas: &mut Canvas<'_>, layout: &Layout, frame: &FrameSpec,
+                         vignette: Option<(&VignetteCache, bool)>);
+```
+
+Colour rule (one rule, checked by the reference test): for a band pixel at depths `(dx, dy)` from
+the nearest vertical and horizontal edges, `a_x = vignette_alpha(dx, band)`,
+`a_y = vignette_alpha(dy, band)`, `a = 1 - (1 - a_x)(1 - a_y)`, colour
+`palette::mix(BACKGROUND, Rgb(255, 0, 0), a)`. The cache stores exactly these colours, so the
+cached path equals the per-pixel reference byte for byte.
+
+**Per-buffer state.** `ShmBuffer` gains `vignette_painted: Option<bool>`: the vignette state last
+written into **this** buffer (`None` = never painted). A frame repaints and damages the four band
+rects only when the wanted state differs from the buffer's (a buffer reused two frames later may
+hold either state), then repaints the widget box over it. The first full paint of a buffer
+always writes the current state.
+
+#### 4.3.4 Memory and CPU bounds
+
+- The cache is built lazily at the first live frame of a surface and dropped when that surface is
+  reconfigured to another size or destroyed. Per surface it is `4 (B + B²)` bytes with
+  `B ≤ 0.18 · min(w, h) + 0.5`, so `B² ≤ 0.0324 · w · h` (+ rounding): at most about
+  **0.13 bytes per surface pixel**. Over the existing `MAX_TOTAL_PIXELS` (67,108,864) that is at
+  most about **8.8 MB** for all outputs together, against up to 512 MiB of shared memory already
+  allowed. New constant `MAX_VIGNETTE_CACHE_BYTES: usize = 9_000_000` (all surfaces); a surface
+  whose cache would pass it gets no vignette (fail-off; with the current budgets it is
+  unreachable, and test 31 proves that).
+- CPU: one band repaint per edge, 7.9 edges per second (2 reduced). Prototype F4-d: 0.08 % of one
+  core at 1080p, 0.39 % at 4K. Target recorded for host evidence E-W2: **under 2 % of one core**
+  for `soos-lock-widget` at the host's resolution, compositor cost noted separately.
+- No allocation per frame: the cache is built once; painting only copies.
+
+### 4.4 hyprlock (PR 4a, documentation and `soos-lockstatus` only)
+
+#### 4.4.1 Choice
+
+| Option | Result | Decision |
+|---|---|---|
+| `image` with `reload_time = 1` and `reload_cmd = soos-lockstatus --alarm-frame …` switching between an "on" SVG and a transparent "off" SVG | a gradient vignette with a clear centre that **blinks at 0.5 Hz** (1 s on, 1 s off) | **adopted** |
+| `background` with `reload_cmd` | whole seconds too (`Background.cpp:299-304`), and it replaces the user's background (blurred screenshot) | refused |
+| `label` `cmd[update:120]` drawing red bars with Pango `background` spans | text only, no gradient, `/bin/sh` spawned 8 times a second per label, asynchronous updates that skip while one is pending; breaks the 500 ms rule of `test_lka12_…two_hertz_or_slower` | refused |
+| animated image (APNG/GIF) | not supported by `Image.cpp` | not possible |
+| static vignette (always on while live) | possible with the same block (`--alarm-frame` could print "on" whenever live) | not adopted: the owner wants a visible flash and 0.5 Hz is the closest achievable; a later `--steady` flag is open question Q4-1 |
+
+The strobe ×3 is **not achievable** on hyprlock 0.9.5: the only image reload clock counts whole
+seconds. The approximation keeps the same geometry and colour as §12 and stays below the WCAG
+2.3.1 threshold.
+
+#### 4.4.2 The SVG frames
+
+`alarm_svg(true, W, H)` is exactly (one line per element, `B = vignette_band_px(W, H)`):
+
+```xml
+<svg xmlns="http://www.w3.org/2000/svg" width="W" height="H" viewBox="0 0 W H">
+<defs>
+<linearGradient id="t" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff0000" stop-opacity="0.85"/><stop offset="1" stop-color="#ff0000" stop-opacity="0"/></linearGradient>
+<linearGradient id="b" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#ff0000" stop-opacity="0.85"/><stop offset="1" stop-color="#ff0000" stop-opacity="0"/></linearGradient>
+<linearGradient id="l" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ff0000" stop-opacity="0.85"/><stop offset="1" stop-color="#ff0000" stop-opacity="0"/></linearGradient>
+<linearGradient id="r" x1="1" y1="0" x2="0" y2="0"><stop offset="0" stop-color="#ff0000" stop-opacity="0.85"/><stop offset="1" stop-color="#ff0000" stop-opacity="0"/></linearGradient>
+</defs>
+<rect x="0" y="0" width="W" height="B" fill="url(#t)"/>
+<rect x="0" y="H-B" width="W" height="B" fill="url(#b)"/>
+<rect x="0" y="0" width="B" height="H" fill="url(#l)"/>
+<rect x="W-B" y="0" width="B" height="H" fill="url(#r)"/>
+</svg>
+```
+
+(`W`, `H`, `B`, `H-B` and `W-B` stand for the decimal integers.) `alarm_svg(false, W, H)` is
+`<svg xmlns="http://www.w3.org/2000/svg" width="W" height="H" viewBox="0 0 W H"/>`: fully
+transparent, the same size, so hyprlock's `size` scaling is identical for both frames. The SVG has
+no script, no external reference (`href` only as `url(#…)` fills) and no text. The colour and alpha
+come from `VIGNETTE_RGB` and `VIGNETTE_EDGE_ALPHA`; the worst case (`8192x8192`) stays under
+`MAX_ALARM_SVG_BYTES`.
+
+#### 4.4.3 The hyprlock block (`Docs/LOCKSCREEN_WIDGET.md` §13.3; documentation only)
+
+The block is per monitor (it needs the output's pixel size), so it is documented, not shipped in
+`packaging/lockscreen/hyprlock-soos.conf` (which stays unchanged and keeps its invariant). Set-up,
+once per output size:
+
+```sh
+soos-lockstatus --alarm-svg on  --frame-size 1920x1080 > ~/.config/hypr/soos-alarm-on-1920x1080.svg
+soos-lockstatus --alarm-svg off --frame-size 1920x1080 > ~/.config/hypr/soos-alarm-off-1920x1080.svg
+```
+
+Block, appended to `~/.config/hypr/hyprlock.conf`:
+
+```ini
+# soos intruder alarm vignette for hyprlock (Docs/LOCKSCREEN_WIDGET.md section 13.3).
+image {
+    monitor = DP-1
+    path =
+    size = 1080
+    rounding = 0
+    border_size = 0
+    reload_time = 1
+    reload_cmd = soos-lockstatus --alarm-frame --on-path ~/.config/hypr/soos-alarm-on-1920x1080.svg --off-path ~/.config/hypr/soos-alarm-off-1920x1080.svg
+    position = 0, 0
+    halign = center
+    valign = center
+    zindex = 0
+}
+```
+
+- `size` = the output height in pixels (the texture has the output's aspect, F4-c). One block per
+  output with its own `monitor =`, `size` and frame files.
+- `path =` is empty: hyprlock draws nothing until the first reload (at most 1 s) and logs one
+  "file not found" line. Prototype item P-H3 confirms this on 0.9.5; if 0.9.5 refuses an empty
+  path, the doc uses `path = ~/.config/hypr/soos-alarm-off-1920x1080.svg` instead.
+- `zindex = 0`: the vignette's centre is transparent, so the input field and labels in the centre
+  stay visible whatever the unstable order between widgets of equal `zindex` (F4-c). A user who
+  places a widget inside the edge bands raises that widget to `zindex = 1`.
+- **No static variant in Part 4.** A steady vignette (always on while live) would need one more
+  flag (`--steady`); it is not added (scope) and the doc does not offer it (open question Q4-1).
+
+#### 4.4.4 Honest limits table (doc §13.4, one table for all lockers)
+
+| | quickshell snippet (§12) | `soos-lock-widget` (swaylock-plugin) | hyprlock 0.9.5 |
+|---|---|---|---|
+| Flash pattern | strobe ×3, exact | strobe ×3, exact (absolute timer deadlines; one compositor frame of jitter) | **about 0.5 Hz blink** (1 s on, 1 s off, with a periodic 2 s on or 2 s off phase because the reload period drifts past 1 s, `Image.cpp:20-25`); the strobe is impossible: `reload_time` counts whole seconds (`Image.cpp:70-76`). It can only get slower, never faster |
+| Reduced motion (`SOOS_REDUCE_MOTION=1`) | 1 Hz pulse | 1 Hz pulse (or `--reduce-motion`) | unchanged 0.5 Hz (already slower than 1 Hz) |
+| WCAG 2.3.1 | above the threshold by default (≈ 8.3 Hz in a burst); warning | same as quickshell | below the threshold |
+| Start after the signal is written | ≤ 1 s (watch, else 1 s re-read) | ≤ 0.5 s (500 ms re-read) | ≤ 2 s (1 s reload, then the on half of the 2 s period) |
+| End after the signal stops being live | ≤ 1 s | ≤ 0.5 s | ≤ 1 s (next reload prints the off frame) |
+| Multi-monitor | in step (one strobe per locker process) | in step (one strobe timer) | one block per output; each block reloads on its own timer, so outputs can be up to about 1 s out of phase |
+| Centre | transparent 64 % × 64 % | untouched 64 % × 64 % | transparent 64 % × 64 % |
+| Input | never (`enabled: false`) | never (no seat) | never (an `image` without `onclick`) |
+| If the soos command fails | n/a | n/a | **the last frame stays** (`Image.cpp:44-45`: an empty output keeps the image) until the next successful reload or the unlock; a frozen "on" frame is possible if `soos-lockstatus` disappears mid-lock. Cosmetic, lock-screen only |
+| Cost | Qt timers | < 2 % of one core while live (E-W2), nothing when not live except a 500 ms file read | one `/bin/sh` + `soos-lockstatus` per second per block, on hyprlock's main loop (≤ 50 ms budget, typically a few ms) |
+| HiDPI | Qt | logical size, as today | `size` in hyprlock's viewport units (P-H2 confirms on a scaled output) |
+| Not covered | — | — | per-output set-up by hand; no packaged file |
+
+### 4.5 Small fixes recorded by the reviews
+
+#### 4.5.1 R-1: `soos-lights` `/proc/net/tcp` line cap (PR 4a)
+
+Facts (on `main` at `df9d673`):
+`crates/lights/src/sdk/owner.rs` has `MAX_PROC_LINES = 4096`, `MAX_PROC_LINE_BYTES = 512`, and
+`read_table` reads a **whole** table into memory, bounded at `4096 × 513` = 2.1 MB per table,
+4.2 MB with both. The review saw about 650 lines under load on the owner's host (today's idle host
+shows 34 `tcp` lines of 149 bytes and 6 `tcp6` lines of 176 bytes). A busy host (browsers,
+containers, a dev server) can pass 4096 sockets, and the result is `TooLong`: the lights never
+flash (fail-off, with the WARN `openrgb listener table too long`).
+
+Proposal:
+1. `MAX_PROC_LINES: usize = 65_536` (16× the old cap, 100× the load observed). Above it the helper
+   still refuses with `TooLong` (documented limit for hosts with more than 65,536 TCP sockets of one
+   family).
+2. **Stream the tables instead of reading them whole.** A whole-file read at the new cap would be
+   `65,536 × 513` = 33.6 MB per table, which is refused. Instead:
+   - `File::open` → `BufReader` (8 KiB) → for each line, `(&mut reader).take(MAX_PROC_LINE_BYTES + 1)
+     .read_until(b'\n', &mut line)` into one reused buffer;
+   - **lines counted as today**: the header line counts toward `MAX_PROC_LINES` (today's
+     `listeners` counts every line of `table.lines()`, header included); a table of exactly
+     `MAX_PROC_LINES` lines (header + 65,535 entries) is accepted, one more is `TooLong`;
+   - **error precedence (`TooLong` wins over `Malformed`, as today)**: today every line's count and
+     length are checked before any line is parsed. The streamed reader keeps that order of
+     precedence: a parse error (bad entry, non-UTF-8) is **remembered, not returned**; the reader
+     keeps reading and counting to EOF (still bounded by `MAX_PROC_LINES` lines of at most
+     `MAX_PROC_LINE_BYTES + 1` bytes, so the extra reading is bounded), returns `TooLong` as soon
+     as a bound is passed, and returns the remembered `Malformed` only when EOF is reached within
+     every bound. The existing `test_ita37_owner_check_refuses_over_long_input` (65,536 v4-format
+     lines in `tcp6` after the header = 65,537 lines) therefore still gets `TooLong`, unchanged;
+   - the matches (LISTEN on the port) are kept in a `Vec<(bool, u32)>` bounded by the new
+     `MAX_PORT_LISTENERS: usize = 64`, **across both tables** (one vector for the whole check;
+     the 65th match gives `TooLong`; `SO_REUSEPORT` groups are far smaller).
+   - **Peak memory**: 8 KiB + 513 B + 64 × 8 B ≈ 9 KB per check, independent of the line cap
+     (was 4.2 MB).
+   - **Time**: at most about 11 MB of procfs text per table at the cap (65,536 × ~176 B), parsed
+     once per connection (before the first request and at a reconnect), never per strobe step.
+     The developer records the parse time of a synthetic 65,536-line table (non-gating `#[ignore]`
+     bench) in the walkthrough.
+3. API: `check_listeners(tcp: &str, tcp6: &str, port, uid)` keeps its signature (the tests call
+   it) and delegates to a new `check_listeners_from<A: BufRead, B: BufRead>(tcp: A, tcp6: Option<B>,
+   port, uid)`; `check_server_owner` streams the files through it; `read_table` and
+   `max_table_bytes` are removed. `check_tables` **stays** (its in-file unit test
+   `test_ita37_missing_tcp6_is_an_empty_table` calls it): it keeps its signature over
+   `Option<&str>` and delegates to `check_listeners_from` (a missing `tcp6` is an empty table, a
+   missing `tcp` is `Io`, as today).
+4. Migration M3 (§4.7). The 4096 text to update is `Docs/LIGHTS_CRATE.md:266` (residual R-1),
+   which now says "above 65,536 lines"; the ITA37 matrix row has no line count and is unchanged.
+
+
+#### 4.5.2 The forbid-unsafe count and the arrow comments
+
+- On `main` (`df9d673`), `test_business_crates_forbid_unsafe_code` lists **31** crates (`lights`
+  added by #815 with the comment `(29 -> 30)`), while
+  `.agents/skills/dev-workflow/references/project-facts.md` still says "(30 crates, …)" and does not
+  name `lights`: **both stale**.
+- The running-count comments were already stale on `main` before #815, because concurrent PRs each
+  wrote their own arrow: `web-crypto (18 -> 19)` is the 20th entry, `setup-tui (18 -> 19)` the
+  22nd, and every arrow after it is off by one, ending with `push-core (28 -> 29)` as the 30th.
+- **Fix (PR 4a):**
+  1. Remove the `(N -> M)` arrows from every comment of that list in `tests/invariants/src/lib.rs`
+     (comment-only change: the list, the test and its assertions are untouched). The arrows race
+     with every concurrent crate PR, so a correct one would be wrong again at the next merge.
+  2. project-facts: "(31 crates, …" and append "`lights` since GitHub #743" to the list.
+  3. New invariant (additive, test 26): the integer in project-facts' "(N crates" equals the length
+     of the `business_crates` array, so the prose count can never go stale silently again.
+
+### 4.6 Test contract (Part 4)
+
+PR 4a, `crates/lockstatus/tests/lockstatus_alarm_tests.rs` (pure and file tests; the signal is
+written with `soos_intruder::alarm_signal::write_alarm_signal` into a 0700 temp directory):
+
+1. Constants: `VIGNETTE_BAND_FRACTION` 0.18, `VIGNETTE_EDGE_ALPHA` 0.85, `VIGNETTE_RGB`
+   (255, 0, 0), `ALARM_WATCH_POLL_MS` 500, `HYPRLOCK_BLINK_PERIOD_MS` 2000,
+   `ALARM_FRAME_EXIT_BUDGET_MS` 50, `MAX_FRAME_DIM` 8192, `MAX_FRAME_PATH_BYTES` 1024,
+   `MAX_ALARM_SVG_BYTES` 2048, `MAX_ALARM_JSON_LINE_BYTES` 144; `ALARM_SIGNAL_FILE_NAME` re-exported
+   unchanged.
+2. `alarm_live`:
+   - true for `AlarmSignal::flashing(s, r)` at `now = r`, `r - 1000` and `r + 34_999`;
+   - false at `r - 1001` and `r + 35_000`, for `idle()`, for a v1 file, for 257 bytes, for bad
+     JSON, for a symbolic link at the path (target live), for a file of another mode
+     (`0o622`), and when `now` is `None`;
+   - false for `runtime_dir` `None`, a relative path, and a directory of mode `0o750`;
+   - (a FIFO at the path is covered by `soos-intruder`'s own seam tests; not repeated).
+3. `vignette_band_px`: (1920, 1080) → 194, (1080, 1920) → 194, (3840, 2160) → 389, (0, 100) → 0,
+   (3, 3) → 1, (1, 1) → 0 (by rounding), (8192, 8192) → 1475; for every side pair up to 2000 the
+   result is `<= min / 2`.
+4. `vignette_alpha`: `(0, 194)` = `0.85 * (1 - 0.5 / 194)`; `(193, 194)` > 0; `(194, 194)` = 0;
+   `(u32::MAX, 194)` = 0; band 0 → 0; non-increasing over `0..=194`; every value finite and in
+   `[0, 0.85]`, checked by an **exhaustive loop** over `depth, band in 0..=2000` (about 4 million
+   cheap evaluations; no `proptest`, so the lockstatus dev-dependencies stay exactly `{tempfile}`
+   as `test_lka12_dependency_allow_lists` pins them).
+5. `hyprlock_frame_on`: `live = false` → false for every `now` tested; `live = true`: 0 and 999 on,
+   1000 and 1999 off, 2000 on, `u64::MAX` (= `…615`, `% 2000` = 1615) off.
+6. `parse_frame_size`: accepts `1920x1080`, `1x1`, `8192x8192`; refuses `0x1`, `1x0`, `8193x1`,
+   `1920X1080`, `1920x`, `x1080`, `+1x1`, `01x1`, ` 1x1`, `1x1 `, `1x1x1`, `１x1` (non-ASCII
+   digit), and a 10-byte input.
+7. `alarm_svg`: `(true, 1920, 1080)` equals the golden text of §4.4.2 with `B` = 194, byte for
+   byte; `(false, 1920, 1080)` equals the empty document; `None` for a 0 or 8193 side; at
+   `(8192, 8192)` both documents plus a newline are `<= MAX_ALARM_SVG_BYTES`; no document contains
+   `<script`, `href`, `http:` other than the `xmlns` value, or `<text`.
+8. `StrobeCursor`:
+   - full table, origin 1000: at 1000 on (next 1060), 1060 off (next 1120), 1120 on (next 1180),
+     1240 on (next 1300), 1300 off (next 1760), 1759 off (next 1760), 1760 on (next 1820); `now` 0
+     (before the origin) is on with next 1060;
+   - for every elapsed ms in `0..1520`, `at(origin + e).on == soos_intruder::strobe_on(e ms)`;
+   - reduced, origin 0: 0 on (next 500), 500 off (next 1000), 1000 on;
+   - `next_edge_ms > now` whenever `now < u64::MAX - 760`; for origin and `now` near `u64::MAX`
+     the result saturates to `u64::MAX` (`>= now`) without panic.
+9. `json_with_options`: exact strings for the four option combinations on one view; `alarm: true`
+   with `available: false`; with `alarm` off the output equals `json` / `json_with_remote_view`
+   byte for byte; the worst-case line (§4.2.3) is 112 bytes with its newline and
+   `<= MAX_ALARM_JSON_LINE_BYTES`.
+10. `watch_with_options` with a fake `WatchClock` that advances on `sleep`, a scripted
+    `ViewSource` (fixed views and delays 1000, 2000, 4000, 4000… ms, recording each poll's fake
+    time), and a scripted `alarm` closure. No real `Poller` is used: its shared cache runs on the
+    real `CLOCK_BOOTTIME`, which a fake clock cannot drive (the integration path is test 16):
+    - with `alarm` on, every recorded sleep is `<= ALARM_WATCH_POLL_MS`, the alarm closure is
+      called at least once per 500 ms of fake time, and the number of daemon polls over 10 s of
+      fake time is the same as with `alarm` off (no extra daemon traffic);
+    - a change of the alarm alone writes exactly one line; a stable alarm writes nothing;
+    - with `alarm` off the closure is never called and every sleep equals the scripted delay;
+    - the polls happen exactly at the scripted fake times (0, 1000, 3000, 7000, 11000 ms) with and
+      without `alarm`;
+    - with `alarm` off and `remote_view` off/on, the lines equal those of `watch_with_keys` with
+      `Base` / `WithRemoteView` on the same script.
+
+PR 4a, `crates/lockstatus/tests/lockstatus_alarm_cli_tests.rs` (the real binary,
+`env!("CARGO_BIN_EXE_soos-lockstatus")`, `XDG_RUNTIME_DIR` set to a 0700 temp directory):
+
+11. `--alarm-frame --on-path /on --off-path /off` without a signal: stdout exactly `/off`, exit 0,
+    stderr empty; under 1 s wall time (the 50 ms budget is documented, CI only bounds it loosely,
+    like the `--once` tests).
+12. With a live signal (`flashing(now, now)`, live for 35 s), repeated runs over at most 4.5 s
+    print both `/on` and `/off`, and nothing else; with the idle signal over 2.5 s, only `/off`.
+13. `XDG_RUNTIME_DIR` unset, or set to a `0o755` directory holding a live signal: `/off`.
+14. Quiet usage errors: missing `--off-path`, an empty path, a path with `\n` or `\x1b`, a
+    1025-byte path, an unknown flag next to `--alarm-frame`: stdout empty, stderr empty, exit 0.
+15. `--alarm-svg on --frame-size 1920x1080`: stdout = `alarm_svg(true, 1920, 1080)` + `\n`, exit 0;
+    `--frame-size 0x1`: exit 2 and a non-empty stderr; `--frame-size` without `--alarm-svg`: exit 2.
+16. `--watch --alarm` with a missing daemon socket and a live signal: the first line is
+    `{"state":"idle","available":false,"sequence":0,"alarm":true}`; deleting the file yields a line
+    with `"alarm":false` within 2 s; the process exits 0 when stdout closes.
+17. Regressions: with a live signal, `--once --format text|glyph|label` prints exactly what it
+    prints without one, and plain `--watch` / `--watch --remote-view` lines carry no `alarm` key.
+    Exact argv `soos-lockstatus --alarm` (no mode) and `soos-lockstatus --alarm --alarm-svg on
+    --frame-size 1x1` exit 2 with a non-empty stderr; `soos-lockstatus --once --alarm` and
+    `soos-lockstatus --alarm-frame --on-path /a --off-path /b --alarm` print nothing and exit 0
+    (the quiet usage-error rule of `--once` and `--alarm-frame` wins).
+
+PR 4b, `crates/lock-widget/tests/lock_widget_vignette_tests.rs` (pure, on in-memory canvases):
+
+18. `VignetteState`: new is off with no edge; `set_live(true, 100)` → on at 100, next edge 160;
+    reduced → next 600; `set_live(true, 5000)` while live keeps the origin (state at 5000 follows
+    origin 100); `set_live(false, t)` → off, no edge; live again at `t2` → new origin `t2`; the
+    return value is true exactly on the live/not-live transitions.
+19. `VignetteCache::for_size`: `None` for a 0 side and for a size over `buffer_len`'s budget;
+    `bytes() == 4 * (B + B * B)`; `band_rects()` for 1920×1080 are top `(0,0,1920,194)`, bottom
+    `(0,886,1920,194)`, left `(0,194,194,692)`, right `(1726,194,194,692)`.
+20. Reference equality: for sizes 640×360, 641×359, 360×640, 3×3, 2×5 and 1×1, painting `on` over a
+    background-filled canvas gives, for **every** pixel, the colour of the per-pixel reference rule
+    of §4.3.3 (the test computes the reference independently with `vignette_alpha` and
+    `palette::mix`); every pixel of the centre `[B, w-B) × [B, h-B)` stays `BACKGROUND`.
+21. `paint_vignette(.., false, ..)` after an `on` paint restores `BACKGROUND` on every band pixel.
+22. Clip: with `clip = layout.widget`, no pixel outside the clip changes (whole-buffer
+    comparison).
+23. `paint_widget_over` with `(cache, true)`: inside the widget box, every pixel that the widget
+    leaves untouched (checked against a render of the same frame on a background-only canvas) has
+    the vignette colour, never plain `BACKGROUND` where the box overlaps a band (F4-b guard); with
+    `None` **and** with `Some((cache, false))`, the buffer equals `paint_widget`'s byte for byte;
+    `paint_full_over(.., None)` equals `paint_full`. Draw order: every pixel the widget draws at
+    full coverage (the exact `LABEL`, `STAR` and ring-colour pixels of the background-only render)
+    is identical with and without the vignette, so a vignette painted over the widget fails.
+24. Corner symmetry: for 641×359 `on`, pixel `(x, y)` equals `(w-1-x, y)`, `(x, h-1-y)` and
+    `(w-1-x, h-1-y)` for every band pixel.
+
+`tests/invariants/src/intruder_alarm_contract.rs`, new module part `ia4` (text only, like `ia2`;
+`tests/invariants` gains no dependency):
+
+25. `crates/lockstatus/src/alarm.rs` holds exactly the lines
+    `pub const VIGNETTE_BAND_FRACTION: f32 = 0.18;` and `pub const VIGNETTE_EDGE_ALPHA: f32 = 0.85;`,
+    and the §12 qml snippet contains `0.18` and `Qt.rgba(1, 0, 0, 0.85)`.
+26. The integer of "(N crates" in `.agents/skills/dev-workflow/references/project-facts.md` equals
+    the number of string entries of `business_crates` in `tests/invariants/src/lib.rs` (§4.5.2).
+27. `read_alarm_signal(` appears in `crates/lockstatus/src` only in `alarm.rs`, and never in
+    `crates/lock-widget/src`; `write_alarm_signal(` appears in neither crate; `alarm.rs` contains no
+    `.write(true)`, `.create(`, `File::create` or `fs::write` (the adapters never write the signal
+    or any frame file).
+28. `crates/lock-widget/src/wayland.rs` contains `alarm_live(`, `ALARM_WATCH_POLL_MS`,
+    `TimeoutAction::ToInstant` and `strobe_steps` or `VignetteState` (the strobe is scheduled on
+    absolute deadlines from the shared table); `crates/lock-widget/src/vignette.rs` contains no
+    `f32` arithmetic inside `paint_vignette` other than through the cache (static check: the
+    function body contains no `vignette_alpha(` and no `mix(`).
+29. `Docs/LOCKSCREEN_WIDGET.md` section 13 exists after section 12 (section 12's own anchors and
+    the `ia2` extraction are unchanged); 13.3 contains `reload_time = 1`,
+    `soos-lockstatus --alarm-frame`, `--on-path`, `--off-path`, `soos-lockstatus --alarm-svg`,
+    `size =`, `border_size = 0`, the hyprlock version `0.9.5` and the sentence that the strobe is
+    not achievable on hyprlock; 13.4 holds the limits table with the rows "Flash pattern", "Reduced
+    motion", "If the soos command fails"; section 13 names `WCAG 2.3.1` and `SOOS_REDUCE_MOTION=1`.
+    `packaging/lockscreen/hyprlock-soos.conf` is unchanged (it contains no `alarm`).
+
+PR 4b also: 30 (no new test file) — the existing `lock_widget_render_tests`,
+`lock_widget_scene_tests`, `lock_widget_buffer_tests` and `lockscreen_adapters_contract` pass
+unchanged. 31. `MAX_VIGNETTE_CACHE_BYTES` (9,000,000) is at least the cache bytes of the worst
+layout the budgets allow, computed in the test from `layout` constants: two surfaces of
+`MAX_SURFACE_PIXELS` as 5792×5793 (8,711,136 B); `MAX_OUTPUTS` (8) equal surfaces of 2896×2896
+sharing `MAX_TOTAL_PIXELS` (8,702,784 B); two 8192×4096 surfaces.
+
+PR 4a (R-1), `crates/lights/tests/owner_tests.rs` gains (additive; `soos-lights` already has
+`proptest` as a dev-dependency):
+32. `MAX_PORT_LISTENERS == 64`. A valid listener in `tcp` plus a `tcp6` table of the header and
+    65,535 valid non-matching v6 entries (exactly `MAX_PROC_LINES` lines) is accepted; the header
+    and 65,536 entries give `TooLong`. A `tcp6` table whose **first** entry is malformed followed
+    by entries up to 65,537 lines gives `TooLong` (precedence); the same malformed entry in a short
+    table gives `Malformed`. 64 LISTEN entries on the port across both tables (32 + 32, all owned
+    by the expected uid) are accepted, 65 give `TooLong`. A 513-byte line gives `TooLong`. A table
+    without a final newline is parsed. `check_listeners_from` over a reader that yields one byte
+    per `read` gives the same result as `check_listeners` on the same text (proptest over
+    generated tables). The existing `test_ita37_*` tests pass unchanged except M3.
+
+**Host evidence** (walkthrough; run by the coordinator on the owner's host):
+- E-L1 (4a): `soos-lockstatus --watch --alarm` during a dry signal (the §12.3 `printf`, v2) shows
+  `"alarm":true` within 0.5 s and `false` within 0.5 s of deleting the file.
+- E-H1 (4a): hyprlock 0.9.5 with the §13.3 block on the owner's monitor, a dry signal: the vignette
+  blinks about 1 s on, 1 s off, with an occasional 2 s on or 2 s off phase (drift, F4-c; record
+  how often over 60 s); the password field works; it stops within about 1 s of deleting the
+  file. Photos or a short video of an on and an off frame.
+- E-H2 (4a): the same on a scaled output (if the owner has one): the `size` value that covers the
+  output is recorded (viewport units, F4-c).
+- E-H3 (4a): `path =` empty: hyprlock starts, logs at most one image error, shows the vignette
+  after the first reload. If 0.9.5 refuses the empty path, the doc variant of §4.4.3 is used.
+- E-H4 (4a): `time soos-lockstatus --alarm-frame …` over 100 runs: the maximum is recorded (budget
+  50 ms).
+- E-W1 (4b): `swaylock-plugin --command soos-lock-widget` (installed or `nix shell
+  nixpkgs#swaylock-plugin`), dry signal: strobe ×3 on every output, in step; the password still
+  typed and checked; the widget's ring and words stay readable over the bottom band.
+- E-W2 (4b): `pidstat -p <widget pid> 1 30` while strobing: mean CPU under 2 % of one core at the
+  host resolution; the compositor's CPU over the same window is recorded.
+- E-W3 (4b): `SOOS_REDUCE_MOTION=1` and `--reduce-motion`: 1 Hz pulse.
+- E-W4 (4b): deleting the file stops the vignette within 0.5 s; the next live signal starts a new
+  burst at its start (no mid-burst start).
+- If swaylock-plugin cannot be run on the host (the owner uses quickshell), E-W1–E-W4 are recorded
+  as pending owner device checks; F4-d stands as the CPU estimate.
+
+### 4.7 Migrations of existing tests (justified)
+
+| # | Test | Change | Justification |
+|---|---|---|---|
+| M1 | `tests/invariants/src/lockscreen_adapters_contract.rs::test_lka12_dependency_allow_lists` | the `soos-lockstatus` set gains `"soos-intruder"`; the widget set is unchanged | §2.2 and §2.9 designated `soos-lockstatus` as a reader of the signal; one source of truth for `is_live` and `steps` instead of a copy (§4.2.1) |
+| M2 | `tests/invariants/src/intruder_alarm_contract.rs::test_ia1b_only_remote_and_gui_depend_on_intruder` | the consumer list gains `"crates/lockstatus/Cargo.toml"` (sorted: gui, [lights,] lockstatus, remote); name of the test unchanged | same as M1; the same precedent as #815's own migration of this test |
+| M3 | `crates/lights/tests/owner_tests.rs::test_ita37_owner_check_constants` | `MAX_PROC_LINES` 4096 → 65,536; the doc comment of `test_ita37_owner_check_refuses_over_long_input` says 65,536; its assertions (built from the constant) are unchanged | review finding R-1: ~650 lines under load, a 4096 cap turns a busy host into silent fail-off of the lights; memory stays bounded by streaming (§4.5.1) |
+| — | `tests/invariants/src/lib.rs` `business_crates` comments | arrows removed (comment-only) | §4.5.2; the array and the assertions are untouched |
+
+No other existing test changes. In particular `watch`, `watch_with_keys`, `WatchKeys`,
+`FrameSpec`, `paint_full`, `paint_widget`, `hyprlock-soos.conf` and every `ia2`/`ia2b` contract
+keep their exact behaviour.
+
+### 4.8 Threat model additions
+
+| # | Threat | Handling / residual |
+|---|---|---|
+| V10 | A same-uid process forges the signal to make `soos-lock-widget` strobe (CPU nuisance) | Same trust class as V2; bounded by the 35 s rule per forged heartbeat; CPU < 2 % of one core (F4-d) |
+| V11 | Symlink or FIFO planted at the signal path, read by the adapters | `read_alarm_signal`: `O_NOFOLLOW | O_NONBLOCK`, regular file owned by the uid, not group/other-writable, ≤ 256 B; the directory must be private (`runtime_dir_is_private`) |
+| V12 | hyprlock keeps the last frame when the command fails (F4-c) | A frozen "on" frame until the unlock if `soos-lockstatus` disappears mid-lock; never an input block; documented in the limits table |
+| V13 | A slow `--alarm-frame` stalls hyprlock (main-loop `spawnSync`) | No daemon contact, one bounded read; 50 ms budget (E-H4); a missing runtime directory returns at once |
+| V14 | A path argument injects markup or a second line into hyprlock | Paths without control characters, ≤ 1024 bytes, printed verbatim as a path (hyprlock does not render it) |
+| V15 | Photosensitivity on the new surfaces | Widget: same as V6 (strobe default, 1 Hz with reduced motion, warning in §13); hyprlock: 0.5 Hz, below WCAG 2.3.1 |
+| V16 | The vignette hides swaylock's indicator or the password field | Centre untouched (64 % × 64 %), background layer under swaylock-plugin's own indicator, no seat |
+
+The daemon, PAM, the protocol, `soos-remote` and the signal writer are unchanged. The GNOME
+extension contract (no change set touching `packaging/gnome-shell/` together with
+`crates/lockstatus`) is respected: Part 4 does not touch the extension; a GNOME vignette through
+`--watch --alarm` is a later follow-up.
+
+### 4.9 Delivery split
+
+| PR | Branch | Content | Depends on |
+|---|---|---|---|
+| **4a** | `feat/intruder-lockstatus-alarm` | §4.2 (`alarm.rs`, `--watch --alarm`, `--alarm-frame`, `--alarm-svg`), §4.4 docs (§13 of `LOCKSCREEN_WIDGET.md` with the hyprlock block and the limits table), §4.5.1 (R-1) and §4.5.2 fixes; tests 1–17, 25–27, 29, 32; M1, M2, M3 | `main` at `df9d673` |
+| **4b** | `feat/intruder-lock-widget-vignette` | §4.3 (`vignette.rs`, `render.rs` additions, `wayland.rs` timers), doc §13.2 and §4 budgets line; tests 18–24, 28, 30, 31 | 4a |
+
+4a is about 700 lines of production code and tests in one small crate plus docs; 4b about 600 in
+another. One PR for both would be reviewable, but the split lets the hyprlock and `--watch` parts
+ship without waiting for the swaylock-plugin host check. No crate is created or split, so no
+`cargo build --timings` comparison is needed; `soos-lockstatus` grows from about 3,700 to about
+4,700 lines (tests included), far below 20,000.
+
+Per-crate loop: `cargo test --locked -p soos-lockstatus --all-features`,
+`cargo test --locked -p soos-lock-widget --all-features`,
+`cargo test --locked -p soos-invariants --all-features` with one name filter per run (`ia4`, then
+`lka12`, then `ia1b`), plus `cargo test --locked -p soos-lights --all-features`, all through
+`nix develop --command`.
+
+### 4.10 Matrix rows (ITA36–ITA42 are reserved by Part 3)
+
+| Row | Requirement | Tests |
+|---|---|---|
+| ITA43 | `soos-lockstatus --watch --alarm`: opt-in `alarm` key, independent of the daemon, re-read every 500 ms without extra daemon polls; plain `--watch` and `--remote-view` lines unchanged | 2, 9, 10, 16, 17, E-L1 |
+| ITA44 | `--alarm-frame` for hyprlock: on/off path from the v2 reader rule and a 0.5 Hz blink, fail-off, quiet usage errors, no stderr, no daemon, no file write, 50 ms budget | 5, 11–14, 27, E-H1, E-H4 |
+| ITA45 | SVG frames (`--alarm-svg`) with the §12 geometry, colour and alpha, deterministic and bounded; hyprlock block and honest limits documented with source citations | 3, 4, 6, 7, 15, 25, 29, E-H2, E-H3 |
+| ITA46 | `soos-lock-widget` vignette: strobe ×3 from `soos_intruder::strobe::steps` on absolute deadlines (1 Hz reduced), in step on every output, clear centre, under the widget, never input, start and end within 0.5 s. Recorded 🟡 (automated tests green; E-W1, E-W3, E-W4 pending owner device checks, Q4-2) | 8, 18, 20–24, 28, 30, E-W1, E-W3, E-W4 |
+| ITA47 | Vignette cost bounded: precomputed cache ≤ 0.13 B per pixel (≤ 9 MB in total), no per-pixel float work per edge, < 2 % of one core while live. Recorded 🟡: the CPU figure is the offline estimate F4-d (not reproducible from the repository), E-W2 pending | 19, 31, F4-d, E-W2 |
+| ITA48 | Review fixes: forbid-unsafe count pinned to the list (31, `lights` named); `soos-lights` line cap 65,536 with streamed, about 9 KB-bounded parsing, `TooLong` winning over `Malformed` | 26, 32 |
+
+### 4.11 Documentation
+
+- `Docs/LOCKSCREEN_WIDGET.md`:
+  - §6: the `--alarm` flag, its key, its independence from `available`, the 144-byte bound.
+  - New "## 13. Intruder alarm vignette on other lockers" **after** §12 (§12 is not renumbered and
+    keeps its anchors): 13.1 the reader (`soos-lockstatus` and the v2 rule; the photosensitivity
+    warning first, the same text as §12 adapted: strobe on the widget, 0.5 Hz on hyprlock),
+    13.2 `soos-lock-widget` (nothing to configure; reduced motion; costs), 13.3 hyprlock (set-up
+    commands, the block, `size` and multi-monitor rules, the source citations of F4-c), 13.4 the
+    limits table of §4.4.4.
+  - §12.3 (the "Other lockers" line at `LOCKSCREEN_WIDGET.md:611`, before `### 12.4 Limits`):
+    "no vignette" becomes a pointer to §13.
+  - §4 (swaylock-plugin): one sentence on the vignette and its cost while live.
+- `Docs/INTRUDER_CRATE.md` and the crate doc comment of `crates/intruder/src/lib.rs` (its
+  "Consumers: `soos-remote` …" line, already stale since #815): consumers are `soos-remote`,
+  `soos-gui`, `soos-lights` and `soos-lockstatus`.
+- `Docs/LIGHTS_CRATE.md:266` (residual R-1): "Above 4096 lines" becomes "Above 65,536 lines", with
+  the streamed, about 9 KB-bounded read (§4.5.1).
+- `Docs/REMOTE_COMPANION.md` "Intruder alarm": the list of lights gains `soos-lock-widget` and
+  hyprlock (0.5 Hz).
+- `AGENTS.md` and `AI/ARCHITECTURE.md` crate lines: unchanged trees; the `lockstatus` description in
+  `project-facts.md` gains "reads the intruder alarm signal (`--watch --alarm`, `--alarm-frame`)".
+- `AI/VERIFICATION_MATRIX.md`: ITA43–ITA48; walkthrough (next number) per PR.
+
+### 4.12 ADR notes (`AI/DECISIONS.md`)
+
+Amendment line to ADR 2026-12-10 "Intruder Alarm …":
+> *Amendment (Part 4, other lockers)*: the alarm signal v2 is also read by `soos-lockstatus`
+> (`--watch --alarm`, an opt-in `alarm` key; `--alarm-frame`, a 0.5 Hz on/off SVG path for
+> hyprlock's `image` `reload_cmd`, because hyprlock 0.9.5 reloads images in whole seconds) and by
+> `soos-lock-widget` (the §12 red edge vignette with a clear centre, strobe ×3 from
+> `soos_intruder::strobe::steps`, 1 Hz under reduced motion, precomputed so a flash costs well
+> under 1 % of a core). Readers apply `AlarmSignal::is_live` through `read_alarm_signal`; nothing
+> but `soos-remote` writes the signal. hyprlock cannot show the strobe and keeps its last frame if
+> the command fails (documented limits). `soos-lockstatus` becomes a consumer of `soos-intruder`.
+> Matrix ITA43–ITA48.
+
+Note line to ADR 2026-10-15 "Lock-Screen Adapters for swaylock-plugin and hyprlock" (applies, does
+not amend its items): `soos-lockstatus` gains a dependency on `soos-intruder` and three alarm modes
+that read one runtime file of the user and never contact the daemon for it; the widget's
+"idle = zero frames" rule holds while no alarm is live.
+
+No drift with existing ADRs was found. Part S's hyprlock line ("about a 1 s pulse or a static
+vignette") is made precise: a 0.5 Hz blink (1 s on, 1 s off), the static variant not offered.
+
+### 4.13 Open questions for the owner (defaults apply if unanswered)
+
+- **Q4-1** hyprlock: 0.5 Hz blink (default) or a steady vignette while live? A steady variant needs
+  one more flag (`--steady`), not in this part.
+- **Q4-2** Do you want E-W1–E-W4 run on this host (needs swaylock-plugin, not your locker), or
+  recorded as pending device checks? Default: pending. **Owner default taken 2026-12-12: hyprlock blinks at 0.5 Hz (no `--steady` in Part 4).** **Owner default taken 2026-12-12: the swaylock-plugin host checks are recorded as pending.**
+
+### Revision 11 (Part 4): resolution of the plan evaluation of 2026-12-12
+
+| Finding | Resolution |
+|---|---|
+| F1 (MAJOR) R-1 and the forbid-unsafe fix conditional; §4.0 stale | §4.0 rewritten to the merged base `df9d673`; the A2 fallback and every "#815 open / pending" text removed; R-1 (§4.5.1), M3, test 32 and §4.5.2 ("(31 crates", `lights` since GitHub #743) are unconditional parts of PR 4a (§4.9, §4.10) |
+| F2 (MAJOR) streaming breaks `test_ita37_owner_check_refuses_over_long_input` | §4.5.1: the header counts toward `MAX_PROC_LINES`; a parse error is remembered and reading continues (bounded) to EOF, so `TooLong` wins over `Malformed`; `MAX_PORT_LISTENERS` is across both tables; `check_tables` kept; test 32 vectors corrected; the existing test passes unchanged |
+| F3 (MAJOR) proptest in lockstatus | test 4 is an exhaustive loop over `0..=2000`; no new dev-dependency, no migration |
+| F4 (MAJOR) test 10 against a real `Poller` | new `ViewSource` trait (implemented by `Poller`) taken by `watch_with_options`; test 10 scripts views and delays; test 16 stays the real-binary integration |
+| F5 hyprlock drift | F4-c, limits table rows "Flash pattern" and "Multi-monitor", and E-H1 state the 1 s + command-time period and the periodic 2 s phases |
+| F6 test 23 draw order | adds the full-coverage widget pixels check and `Some((cache, false))` == `paint_widget` |
+| F7 saturation | `next_edge_ms` is `> now` except at saturation (`u64::MAX`, `>= now`); test 8 aligned |
+| F8 clamp | the `min / 2` clamp is stated as defensive and never binding; test 3 and the exit check reworded |
+| F9 doc targets | §12.3 line 611; `Docs/LIGHTS_CRATE.md:266`; the stale "Consumers" doc comment of `crates/intruder/src/lib.rs` (§4.11) |
+| F10 test 17 argv and output macros | exact argv for exit 2 and for quiet exit 0; both new outputs use `write_all` (§4.2.4, §4.2.5) |
+| F11 test 31 | adds 8 surfaces of 2896×2896 (8,702,784 B) |
+| F12 4b evidence | ITA46 and ITA47 recorded 🟡; the 4b walkthrough states that the < 2 % CPU figure is the offline estimate F4-d and that E-W1–E-W4 are pending owner device checks (Q4-2) |
+| Evaluator round 2 N1 (APPROVED) | `watch_with_keys` keeps its signature and becomes a thin wrapper over `watch_with_options` with the alarm off, so the existing lka5/rvi watch tests keep exercising the production loop; test 10 compares against the expected `json` strings, not against `watch_with_keys`. |
+| Evaluator round 2 N2 (APPROVED) | `TooLong` beats `Malformed` **per table**, `tcp` first, as today: a `Malformed` in `tcp` returns before `tcp6` is read; either outcome is fail-off. |
+
+### 4.14 Exit check (Part 4)
+
+- Every follow-up of the brief maps to a section: (a) §4.2, (b) §4.3, (c) §4.4, (d) §4.5.
+- Every new numeric value has a bound and an edge rule: poll 500 ms; blink period 2000 ms
+  (≥ 1000, const-asserted); budget 50 ms; frame side 1..=8192; path ≤ 1024 B, no control
+  character; SVG ≤ 2048 B; JSON line ≤ 144 B; cache ≤ 9 MB; band `<= min / 2` (defensive clamp); alpha in
+  `[0, 0.85]`; R-1: 65,536 lines, 512 B per line, 64 listeners.
+- Every error path is fail-off (no vignette, off frame, `alarm: false`), except the documented
+  hyprlock "last frame stays" behaviour, which is hyprlock's and cosmetic.
+- No change to PAM, the daemon, the protocol, `soos-remote`, the signal format or the
+  authentication latency path.
+
+---
+
+
 ## Threat model (all parts)
 
 | # | Threat | Handling / residual |
