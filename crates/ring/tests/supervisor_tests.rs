@@ -302,7 +302,7 @@ fn test_rng_duration_enforced_by_supervisor_alone() {
 /// between (a test thread's `advance`, or a long preemption on a real clock) must never push the
 /// wake-up past the tick or the deadline it computed. The `ManualClock` hook makes that window
 /// deterministic; before the fix the supervisor re-anchored the wait on the moved clock and never
-/// saw the deadline (CI flake of `test_rng_restore_on_every_end_reason`, walkthrough 397).
+/// saw the deadline (CI flake of `test_rng_restore_on_every_end_reason`, walkthrough 398).
 #[test]
 fn test_rng_deadline_seen_when_the_clock_moves_before_the_wait() {
     let rig = rig();

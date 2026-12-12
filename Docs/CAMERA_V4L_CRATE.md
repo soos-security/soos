@@ -98,7 +98,7 @@ daemon switching to another camera.
   transition lock that `set_error`, `push_frame` and the wake frame also take, so a tick decided
   on a stale view can no longer turn a pushed frame's `Ready` back into `Starting`
   (`camera_status_tests::test_mock_pushed_frame_readiness_survives_the_capture_warmup`,
-  walkthrough 397).
+  walkthrough 398).
 - The status carries no frame data, device contents or biometric material.
 
 ### `CameraConfig` & `CameraConfigBuilder`

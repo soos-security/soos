@@ -1,4 +1,4 @@
-# Walkthrough 397: Ring Supervisor and Mock Camera Status Flakes
+# Walkthrough 398: Ring Supervisor and Mock Camera Status Flakes
 
 ## 1. Ring Supervisor: Lost Wake-Up Before a Wait
 

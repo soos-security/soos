@@ -1,6 +1,6 @@
 # Architect Spec: Ring Supervisor and Mock Camera Status Flakes
 
-Branch `fix/ring-camera-status-flakes`, walkthrough 397, matrix section `ring-camera-status-flakes`.
+Branch `fix/ring-camera-status-flakes`, walkthrough 398, matrix section `ring-camera-status-flakes`.
 
 ## 1. Ring supervisor: absolute wait bound
 

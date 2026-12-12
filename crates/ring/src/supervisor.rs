@@ -119,7 +119,7 @@ pub trait Clock: Send + Sync + 'static {
     fn now(&self) -> ClockTime;
     /// `true` when `signal` was raised, `false` once THIS clock reached `until`. The bound is
     /// absolute: a clock move between the caller's `now()` and this call can only shorten the
-    /// wait, never push it past the instant the caller computed (walkthrough 397).
+    /// wait, never push it past the instant the caller computed (walkthrough 398).
     fn wait_signal_until(&self, signal: &Signal, until: ClockTime) -> bool;
     /// `true` when `signal` was raised, `false` once `timeout` of THIS clock's time elapsed,
     /// counted from this call.
@@ -187,7 +187,7 @@ impl ManualClock {
 
     /// Moves virtual time by `by` at the very start of the next wait, before the wait reads
     /// the clock: the deterministic form of a test thread whose `advance` lands between the
-    /// supervisor's last `now()` and the start of its wait (GitHub flake fix, walkthrough 397).
+    /// supervisor's last `now()` and the start of its wait (GitHub flake fix, walkthrough 398).
     pub fn advance_at_next_wait(&self, by: Duration) {
         *self
             .pending_advance

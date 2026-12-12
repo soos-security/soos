@@ -193,7 +193,7 @@ fn test_mock_camera_status_reports_injected_error_and_recovery() {
 /// A pushed frame makes the mock ready, and the capture thread does not take that back while
 /// it is still in its warm-up (the initial one here; after a cleared injected error it is a
 /// re-warm-up). Before the fix the next warm-up tick stored `ready = false`, so `status()`
-/// went Ready then Starting again: the CI flake of the recovery test above, walkthrough 397.
+/// went Ready then Starting again: the CI flake of the recovery test above, walkthrough 398.
 #[test]
 fn test_mock_pushed_frame_readiness_survives_the_capture_warmup() {
     // Default configuration: 20 warm-up frames at 30 fps, about 0.7 s of warm-up.

@@ -31,7 +31,7 @@ pub struct MockCameraManager {
     /// Serializes the readiness transitions of the capture thread (error back-off, warm-up
     /// tick) with those of the test hooks (`set_error`, `push_frame`, the wake frame of
     /// `notify_activity`): a thread decision taken on a stale view can no longer withdraw the
-    /// readiness a hook has just granted (walkthrough 397).
+    /// readiness a hook has just granted (walkthrough 398).
     transition: Arc<Mutex<()>>,
     /// Test hook of `stream_started_mono_ns` (0 = `None`), GitHub #331.
     stream_started_ns: AtomicU64,
@@ -375,7 +375,7 @@ impl MockCameraManager {
     /// Injects a specific frame into the latest frame slot and makes the camera ready. The
     /// frame also ends a warm-up in progress (the initial one, or the re-warm-up after a cleared
     /// injected error), like the wake frame of `notify_activity`, so the capture thread does not
-    /// withdraw the readiness it just gained (walkthrough 397).
+    /// withdraw the readiness it just gained (walkthrough 398).
     pub fn push_frame(&self, frame: Frame) {
         let _transition = lock_transition(&self.transition);
         let mut guard = self

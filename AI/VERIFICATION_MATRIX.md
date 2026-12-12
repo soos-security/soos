@@ -4387,7 +4387,7 @@ Owner decisions of 2026-12-10 Q1-Q4: owner and mode check of the model store und
 | CIF4 | `ci.yml` passes `--skip-build` to `test_packages.sh` once, in `distro-deploy`, after `run_distro_validation.sh "$DISTRO"` and on the same image and named volume `soos-distro-target-${DISTRO}`; no step skips the build of `run_distro_validation.sh`; `package-deploy` keeps the plain call | Invariant test (`tests/invariants/src/ci_fedora_single_build_contract.rs`: `test_cif4_distro_deploy_reuses_the_package_built_in_the_same_job`) | ✅ Verified |
 | CIF5 | The ADR, `Docs/CI_CD_AND_SECURITY.md` and the `distro-deploy` banner describe the single build; measured Fedora job time after the merge (expected ~30 → ~13–14 min, `main` run end ~31 → ~16 min) | Invariant test (`tests/invariants/src/ci_fedora_single_build_contract.rs`: `test_cif5_adr_and_docs_describe_the_single_build`); timing: pending three `main` runs (spec section 5.2) | ⏳ Pending |
 
-## Component: `ring-camera-status-flakes` (CI flakes of `soos-ring` and `soos-camera-v4l`; branch `fix/ring-camera-status-flakes`, walkthrough 397; ADR 2026-12-12 "Ring Supervisor Waits on an Absolute Clock Bound")
+## Component: `ring-camera-status-flakes` (CI flakes of `soos-ring` and `soos-camera-v4l`; branch `fix/ring-camera-status-flakes`, walkthrough 398; ADR 2026-12-12 "Ring Supervisor Waits on an Absolute Clock Bound")
 
 | ID | Criterion | Evidence | Status |
 |----|-----------|----------|--------|
