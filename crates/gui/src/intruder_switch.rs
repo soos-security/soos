@@ -9,17 +9,24 @@
 //!   opens `remote.toml` for writing; no GUI path turns `intruder_alarm` on or off. As root it
 //!   refuses with [`ROOT_REFUSAL`] and writes nothing.
 //!
+//! - [`probe_intruder_in`] adds the `flashing` state from the runtime alarm signal file (spec
+//!   §2b.5): a bounded, owner-checked read; never a call to the service, never a write.
+//!
 //! `RemoteKeys`, `FeatureSnapshot`, `REMOTE_KEY_NAMES` and `RemoteSwitch` are unchanged.
 
 #![forbid(unsafe_code)]
 
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use soos_intruder::alarm_signal::{
+    parse_alarm_signal, ALARM_SIGNAL_FILE_NAME, MAX_ALARM_SIGNAL_BYTES,
+};
 use soos_intruder::{read_state, state_path_next_to, write_state, ArmSource, Threshold};
 
 use crate::feature_control::{FeaturePaths, MAX_REMOTE_CONFIG_BYTES};
-use crate::onboarding::read_user_file_bounded;
+use crate::onboarding::{read_user_file_bounded, read_user_file_bounded_if};
 
 /// Row title.
 pub const ROW_TITLE: &str = "Intruder alarm";
@@ -32,6 +39,8 @@ pub const SUBTITLE_UNREADABLE: &str = "The saved setting could not be read; it i
 /// Subtitle while armed under the kill switch.
 pub const SUBTITLE_KILL_SWITCH: &str =
     "Armed, but soos is turned off on this PC (/etc/soos/disabled).";
+/// Subtitle while armed and the lock screen flashes (spec §2b.5).
+pub const SUBTITLE_FLASHING: &str = "The alarm went off: the lock screen flashes until you disarm it here or from your phone, or unlock the PC. Disarming never unlocks the PC.";
 /// The message of a failed write.
 pub const WRITE_FAILED: &str = "Could not save the setting.";
 
@@ -44,6 +53,9 @@ pub struct IntruderSnapshot {
     pub threshold: u8,
     /// The state file: `None` when unreadable (treated as off), `Some(false)` when missing.
     pub armed: Option<bool>,
+    /// A live v2 alarm signal file says the lights should flash (spec §2b.5); `false` without
+    /// a runtime directory.
+    pub flashing: bool,
 }
 
 /// The subtitle while disarmed: `Rings at full volume after {n} wrong passwords on the lock
@@ -53,9 +65,23 @@ pub fn subtitle_off(threshold: u8) -> String {
     format!("Rings at full volume after {threshold} wrong passwords on the lock screen.")
 }
 
-/// Reads the switch state; `None` when `remote.toml` is missing or invalid.
+/// Reads the switch state; `None` when `remote.toml` is missing or invalid. Never reads a
+/// runtime directory: equals `probe_intruder_in(remote_toml, uid, None, 0)`.
 #[must_use]
 pub fn probe_intruder(remote_toml: &Path, uid: u32) -> Option<IntruderSnapshot> {
+    probe_intruder_in(remote_toml, uid, None, 0)
+}
+
+/// [`probe_intruder`], plus `flashing` from `runtime_dir/soos-intruder-alarm.json` (bounded
+/// read, no symlink following, `parse_alarm_signal` and `is_live(now_unix_ms)`; spec §2b.5,
+/// Revision 8). `runtime_dir: None` gives `flashing: false`.
+#[must_use]
+pub fn probe_intruder_in(
+    remote_toml: &Path,
+    uid: u32,
+    runtime_dir: Option<&Path>,
+    now_unix_ms: u64,
+) -> Option<IntruderSnapshot> {
     let bytes = read_user_file_bounded(remote_toml, MAX_REMOTE_CONFIG_BYTES).ok()??;
     let text = String::from_utf8(bytes).ok()?;
     let table = text.parse::<toml::Table>().ok()?;
@@ -83,7 +109,45 @@ pub fn probe_intruder(remote_toml: &Path, uid: u32) -> Option<IntruderSnapshot> 
         feature_on,
         threshold,
         armed,
+        flashing: runtime_dir.is_some_and(|dir| signal_live(dir, uid, now_unix_ms)),
     })
+}
+
+/// Whether `dir/ALARM_SIGNAL_FILE_NAME` is a live signal: a bounded read that never follows a
+/// symbolic link, of a regular file owned by `uid` and not group- or other-writable (checked
+/// on the opened descriptor), then the v2 reader rule. Any error or refusal gives `false`.
+fn signal_live(dir: &Path, uid: u32, now_unix_ms: u64) -> bool {
+    let Ok(max) = u64::try_from(MAX_ALARM_SIGNAL_BYTES) else {
+        return false;
+    };
+    let accept = |meta: &std::fs::Metadata| meta.uid() == uid && meta.mode() & 0o022 == 0;
+    match read_user_file_bounded_if(&dir.join(ALARM_SIGNAL_FILE_NAME), max, accept) {
+        Ok(Some(bytes)) => parse_alarm_signal(&bytes).is_some_and(|s| s.is_live(now_unix_ms)),
+        Ok(None) | Err(_) => false,
+    }
+}
+
+/// The runtime directory the app reads the signal file from (auditor constraint C11 of part
+/// 2b): `XDG_RUNTIME_DIR` only when it is absolute, a real directory (not a symbolic link)
+/// owned by `uid` with no group or other access, and the GUI does not run as root.
+#[must_use]
+pub fn validated_runtime_dir(running_as_root: bool, uid: u32) -> Option<PathBuf> {
+    if running_as_root {
+        return None;
+    }
+    let dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    if !dir.is_absolute() {
+        return None;
+    }
+    let meta = std::fs::symlink_metadata(&dir).ok()?;
+    (meta.file_type().is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0).then_some(dir)
+}
+
+/// The wall clock in unix ms; `None` before the epoch.
+#[must_use]
+pub fn wall_clock_unix_ms() -> Option<u64> {
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    u64::try_from(elapsed.as_millis()).ok()
 }
 
 /// Arms or disarms by writing the state file next to `paths.remote_config`.
@@ -107,8 +171,8 @@ pub fn set_intruder_alarm(paths: &FeaturePaths, armed: bool) -> Result<(), Strin
         .map_err(|_| WRITE_FAILED.to_string())
 }
 
-/// The subtitle of the row (§1b.9): the root refusal, the unreadable state, armed under the
-/// kill switch, armed, or the disarmed description with the threshold.
+/// The subtitle of the row (§1b.9, §2b.5): the root refusal, the unreadable state, armed under
+/// the kill switch, armed and flashing, armed, or the disarmed description with the threshold.
 #[must_use]
 pub fn row_subtitle(
     snapshot: &IntruderSnapshot,
@@ -121,6 +185,7 @@ pub fn row_subtitle(
     match snapshot.armed {
         None => SUBTITLE_UNREADABLE.to_string(),
         Some(true) if kill_switch => SUBTITLE_KILL_SWITCH.to_string(),
+        Some(true) if snapshot.flashing => SUBTITLE_FLASHING.to_string(),
         Some(true) => SUBTITLE_ARMED.to_string(),
         Some(false) => subtitle_off(snapshot.threshold),
     }

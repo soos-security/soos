@@ -422,6 +422,16 @@ unchanged.
   as off."; on with the kill switch "Armed, but soos is turned off on this PC (/etc/soos/disabled).";
   a failed write "Could not save the setting." The `engine_failed` state is not visible to the GUI,
   which reads only files and never calls the service; the phone card and the audit line show it.
+- **Flashing** (GitHub #743 part 2b): while armed and the runtime alarm signal file
+  `$XDG_RUNTIME_DIR/soos-intruder-alarm.json` is live (signal v2, `Docs/LOCKSCREEN_WIDGET.md` §12.1),
+  the subtitle is "The alarm went off: the lock screen flashes until you disarm it here or from your
+  phone, or unlock the PC. Disarming never unlocks the PC." (after the root refusal, the unreadable
+  state and the kill switch). `probe_intruder_in` reads the file at each feature refresh (never per
+  frame) with a bounded read (at most 257 bytes, no symbolic link followed, a regular file owned by
+  the GUI user and not group- or other-writable), and only from an absolute `XDG_RUNTIME_DIR` that is a
+  real directory owned by the user with mode `0700` or stricter, never as root; any error means not
+  flashing. The subtitle may lag the end of a flash until the next refresh; turning the switch off
+  ends the flash within one engine tick.
 
 ## 1f. Remote Camera View Notice (GitHub #763)
 

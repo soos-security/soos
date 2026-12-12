@@ -1,32 +1,28 @@
 # Plan Evaluation Report
-- **Date**: 2026-12-11
-- **Issue**: Intruder alarm PR 2 — screen vignette (GitHub #743; no backlog id)
-- **Branch**: `feat/intruder-vignette`
-- **Base commit**: `42cb8d8` (main, parts 1a–1c merged)
-- **Scope evaluated**: the two changes of "Revision 7 (Part 2)" in `AI/architect_spec_intruder_alarm.md`, as the coordinator asked: test 8(h') with the engine probe, and `light_closed` under the `light_shown` mutex with the race test 8(h'''). The rest of Part 2 was settled in the previous passes (Revisions 5 and 6).
+- **Date**: 2026-12-12
+- **Issue**: Intruder alarm Part 2b — flash until disarm or unlock (GitHub #743; no backlog id)
+- **Branch**: `feat/intruder-flash-until-disarm` (HEAD `31883fb` plus the uncommitted Revision 8 of the spec)
+- **Base commit**: `31883fb`. `origin/main` is now `77ac996` (#801), which changes only camera tests (`git diff --stat HEAD origin/main`: 5 files, none in the intruder, light, GUI-switch, push or test-harness paths).
+- **Scope evaluated**: "Revision 8 (Part 2b)" and the rest of Part 2b, second pass.
 
-## 1. Facts Verified Against Code
-| Fact | Location | Actual value | Consequence |
+## 1. Resolution of the previous findings
+| Previous finding | Revision 8 | Verified against | Status |
 |---|---|---|---|
-| Probe position | `crates/remote/src/intruder.rs:238-242` | `on_tick` takes the transition lock, then calls the synchronous `probe()` | A 6 s sleep there blocks only the worker thread running the engine task. With `worker_threads = 2`, `serve` and its 4 s `timeout` run on the other worker, so the abort is reached |
-| Abort mechanics | `server.rs:1252-1258`, `intruder.rs:646-656` | `serve` calls `engine.abort()` on the `supervise` handle and does not await it. Cancelling `supervise` drops `AbortOnDrop`, which aborts `run_engine` | `run_engine` stops only at its next `Pending` await after the probe returns; until then it can run synchronously-ready code |
-| `finish_ring` | `server.rs:691-707` | `control.shutdown(deadline)`, recorded in the double's `shutdowns`, not `stops`; the double goes `Idle` | After `finish_ring` the engine's `stop_owned(Shutdown)` finds `Idle` and records no stop **whether or not the abort happened** |
-| Light state | Revision 7 §2.3 | `light_closed` is a `bool` inside the `light_shown` mutex; check plus write and set plus clear both happen under it | The race is excluded by construction |
+| 1 (MAJOR) refresh not observable | additive `IntruderLightRefreshHook` + `with_intruder_light_refresh_hook`; `HookLight { show_clear, refresh: Option<…> }`; `LightRecorder::refreshes()` separate from `calls()`; harness wiring next to `tests/common/intruder.rs:529` | `server.rs:213` (the existing hook type is unchanged), `server.rs:1438-1450` (`HookLight`), `tests/common/intruder.rs:529` (`with_intruder_light_hook(recorder.hook(..))`) | Resolved. Existing `calls()`, `shows()` and `clears()` assertions are untouched. Test 12 can now assert the cadence (5–6 refreshes over 60 s at 1 s ticks), the immediate refresh after a backward step, and no refresh while off or during a find ring alone |
+| 2 missing migrations | GUI `test_ita17_probe_feature_key_and_state`, `state_file.rs:355` unit test, `test_ia1c_card_strings_prompt_and_routes` added to §2b.9 | the three locations | Resolved, each justified (compile-only or additive) |
+| 3 GUI reads the real environment | `probe_intruder_in(remote_toml, uid, runtime_dir, now)`; `probe_intruder` = `…_in(.., None, 0)` | `crates/gui/src/intruder_switch.rs:58`, `crates/gui/src/app.rs:575` (the app's only call site, which must switch to `probe_intruder_in`, as §2b.5 states) | Resolved; test 18 is deterministic with a temp directory and a fixed clock |
+| 4 `engine_failed` vs `flashing` | `flashing` only with `!engine_failed`; state `"watching"`, reason `engine_failed`; test 16b | `intruder_handlers.rs` reason priority (`engine_failed` first); `intruder_engine_tests.rs:849` already asserts `reason: engine_failed` without a `state` value that conflicts | Resolved |
+| 5 sizes and proptest wording | idle 79 bytes, worst case 135; bullet rewritten | measured in the previous pass | Resolved |
 
-## 2. Analysis
-- **8(h') exercises the abort path.** The probe is synchronous and runs on the engine's worker, so the hold works on the 2-worker real-time runtime. Two precision points remain (finding 1):
-  - "no engine `Shutdown` stop recorded" is not a proof of the abort: `finish_ring` has already made the double `Idle`, so the engine's late `stop_owned` records nothing on either path. The proof is that the one `clear` is present **at the moment `serve` returns**, while the probe is still sleeping. Without `clear_light_final`, the only clear would come from the engine's late `sync_light`, after the probe returns.
-  - A worker blocked in plain user code keeps whatever sits in its LIFO slot (Tokio does not steal it). The engine wakes nothing just before the probe, so the risk is low; `tokio::task::block_in_place` inside the probe removes it.
-- **8(h''') adds little power.** `sync_light` and `clear_light_final` are `pub(crate)`, so an integration test can only race them through `serve` (a phone request against shutdown). That is probabilistic: a correct implementation never fails it, but a wrong one fails only sometimes, even over 200 runs. The guarantee comes from the type, not the test (finding 2).
+## 2. Re-check of the rest of Part 2b
+- Machine (`flashing` beside `Phase`, `needs_lock_polling`, re-arm while flashing, kill switch, session loss, startup), signal v2 (heartbeat, `refreshed + 35 s` cap, clock-step fail-off), v1-reader behaviour, and the exact `home.nix` diff: unchanged since the previous pass. All are consistent with `machine.rs`, `alarm_signal.rs`, `intruder.rs` and `/etc/nixos/home.nix:629-693`.
+- Push (#798 moved the push event time): `AlarmNotice` and `PushRuntime::note_alarm` are still at `crates/remote/src/push.rs:1186` and `:1910`; Part 2b changes no push behaviour. #797 (the setup wizard) and #800 touch no file that Part 2b references.
 
 ## 3. Findings
-1. **[MINOR] Test 8(h') precision.**
-   - Assert the single `clear` immediately when `serve` returns, before the probe's 6 s sleep ends; that is the proof that `clear_light_final` ran.
-   - Do not present "no engine `Shutdown` stop" as proof of the abort (it holds on both paths once `finish_ring` has idled the double). Instead assert, for example, that the probe call count stays 1, so no later tick ran.
-   - Have the probe sleep through `tokio::task::block_in_place`, so the blocked worker's queued tasks move to the other worker.
-2. **[MINOR] Make the closed flag unbypassable by type.** Put `shown` and `closed` in one struct inside the `light_shown` mutex, so no code can read `closed` without the guard. Better still, test the race deterministically in a `#[cfg(test)]` unit test inside `intruder.rs`, with two threads and a barrier around `sync_light` and `clear_light_final`. Keep the 200× test only as a smoke test.
+1. **[MINOR] §2b.4 wording.** The status paragraph splits "Otherwise the 1b mapping applies" across the inserted `engine_failed` bullets, which makes the precedence order hard to read. State it as one ordered list: `engine_failed` → 1b mapping (`triggered`/`ringing`) → `flashing` → `watching`/`disarmed`. This does not change the design.
+2. **[INFO] The GUI's flashing subtitle refreshes only when the GUI re-probes its features** (`app.rs:570`, "once per refresh"). It can lag the end of a flash by one GUI refresh. This is cosmetic, because the switch still disarms at once and the engine ends the flash within one tick. The GUI docs line could mention it.
 
 ## 4. Verdict
-Both Revision 7 changes are sound in design; the two findings are test-precision edits for the tester. No CRITICAL or MAJOR finding remains in Part 2.
+No CRITICAL or MAJOR finding remains. Part 2b is ready for Phase 2.
 
 VALIDATION_VERDICT: APPROVED

@@ -948,10 +948,13 @@ soos Brand Direction Applied to the `soos-remote` Web App" in `AI/DECISIONS.md`)
   `remaining_s` (0 to 30) are inserted, each after an integer and range check. The warn banner
   shows "The intruder alarm is starting…" or "The intruder alarm is ringing (N s left)." with the
   **Stop the alarm** button, which posts `/api/ring/stop` (`ring-stop`, no passkey; the alarm stays
-  armed). **Arm the alarm** needs no passkey; **Disarm the alarm** shows
+  armed). While the status says `flashing` (part 2b) it shows "The alarm went off. The lock screen
+  keeps flashing until you disarm the alarm or the PC is unlocked." with **Disarm the alarm** only
+  (Arm and Stop hidden: there is no siren to stop). The hint ends with "Disarming stops the alarm;
+  it never unlocks the PC." **Arm the alarm** needs no passkey; **Disarm the alarm** shows
   `PASSKEY_PROMPTS.intruderDisarm` and runs the user-verified passkey ceremony. The card polls the
-  status on load, when the page becomes visible, and every second only while the alarm fires or
-  rings; a refused disarm is never retried on its own.
+  status on load, when the page becomes visible, and every second only while the alarm fires,
+  rings or flashes; a refused disarm is never retried on its own.
 - **Notifications card.** It has no on/off switch: the page can only know that the PC has at
   least one registered device, not that this phone receives alerts, so `#push-state` (text) stays
   the only statement of the push state.
@@ -1834,10 +1837,12 @@ follow in a later pull request; the routes below are the contract they consume.
 ## 2n. Intruder alarm (`intruder_alarm`, off by default)
 
 GitHub #743, ADR 2026-12-10 "Intruder Alarm: Local Lock-Screen Trigger of the Ring Through the New
-`soos-intruder` Crate", matrix rows ITA1 to ITA30, crate `Docs/INTRUDER_CRATE.md`. When the alarm is
+`soos-intruder` Crate", matrix rows ITA1 to ITA35, crate `Docs/INTRUDER_CRATE.md`. When the alarm is
 **armed**, the PC rings at **100 %** for **30 s** at the `intruder_alarm_threshold`-th wrong password
 (default 3, 1 to 10) typed on the **lock screen** while the session is locked, or until the session
-is unlocked, whichever comes first. It is the only ring that starts without a passkey: it can only
+is unlocked, whichever comes first. The lock-screen **flash** starts at the same moment and outlives
+the siren: it lasts until the alarm is disarmed or a successful unlock is observed (part 2b, below).
+**Disarming never unlocks the PC.** It is the only ring that starts without a passkey: it can only
 be caused by failed passwords that journald attributes to a configured lock-screen program.
 
 - **Turning the feature on.** `intruder_alarm = true` in `remote.toml` (it requires
@@ -1892,38 +1897,60 @@ be caused by failed passwords that journald attributes to a configured lock-scre
   asynchronously, so a typo within about one second of locking can be missed (accepted race).
 - **Status.** `GET|HEAD /api/intruder-alarm` (section 6) answers
   `{"enabled","armed","watching","reason","state","count","threshold","remaining_s","state_file"}`;
-  `state` is `disarmed`, `watching`, `triggered` or `ringing`; `reason` is `null` while watching, else
+  `state` is `disarmed`, `watching`, `triggered`, `ringing` or `flashing`, first match wins:
+  `disarmed` when not armed, `triggered` or `ringing` while an alarm is in flight, `flashing` after
+  the siren while the lock screen still flashes (never together with `engine_failed`, which closes
+  the light for good), else `watching`. `remaining_s` is `null` while only flashing. With no
+  runtime directory (no `XDG_RUNTIME_DIR`, so no signal file), the status can say `flashing` while
+  nothing is drawn: it reports the alarm state (accepted residual; the systemd user service always
+  has the variable). `reason` is `null` while watching, else
   the first of `engine_failed`, `kill_switch`, `ring_unavailable` (no audio supervisor),
   `alerts_unavailable`, `alerts_starting`, `lock_screen_not_monitored`, `lock_state_not_reported`.
   It carries no account, no time and no source.
 - **Push.** With push on, the phone gets the activity notice of section 2d when the alarm rings or
-  fires without being able to ring.
-- **Lock-screen vignette** (part 2). While the alarm rings, the service writes the runtime signal
-  file `$XDG_RUNTIME_DIR/soos-intruder-alarm.json`
-  (`{"v":1,"ringing":true,"started_unix_ms":…,"until_unix_ms":…}`, wall-clock ms, mode 0600, atomic,
-  a planted symbolic link replaced and never followed, no fsync on the runtime tmpfs), and clears it
-  (`"ringing":false`) on every end path: the timeout, `/api/ring/stop`, an unlock, a GUI or phone
-  disarm, the kill switch, a vanished session, a service stop (even when the engine had to be
-  aborted) and an engine that gave up. It also clears it at every service start while the alarm is
-  configured (crash recovery). Only the intruder alarm writes `ringing: true`; a find-my-PC ring
-  never does. A quickshell locker draws a red edge vignette with a transparent centre from it,
+  fires without being able to ring. Nothing is sent when the flash ends.
+- **Flash until disarm or unlock** (part 2b, owner decision 2026-12-12). The siren still stops after
+  30 s (or at an unlock, a disarm, `/api/ring/stop`, the kill switch or session loss), but the flash
+  that starts when the alarm fires (even when the siren cannot play) **outlives the siren**. It ends
+  only when the alarm is **disarmed** (the `soos-gui` switch, the phone with a passkey, or deleting or
+  corrupting the state file), when a **successful unlock** is observed, or on the kill switch,
+  session loss, or a stop or crash of the service; all of these are fail-off. `/api/ring/stop` stops
+  the siren but not the flash. **Disarming never unlocks the PC**: the PC stays locked and you still
+  type your password. While flashing, the status says `flashing`, the phone card says "The alarm went
+  off. The lock screen keeps flashing until you disarm the alarm or the PC is unlocked." with only
+  **Disarm** shown, and the `soos-gui` row says so too. Re-arm while flashing works as before: the
+  next `threshold` failures ring again without interrupting the flash. While flashing the service
+  reads logind every second to see the unlock. **Limit (GitHub #706):** when logind does not report
+  an unlock (a stuck `LockedHint`), the flash lasts until a disarm; the vignette itself is gone with
+  the locker, but disarm from `soos-gui` or the phone. The audit line `intruder alarm flash ended`
+  marks the end. A find-my-PC ring never starts the flash; one started while an earlier alarm still
+  flashes leaves the flash on.
+- **Lock-screen vignette** (parts 2 and 2b). While the alarm flashes, the service writes the runtime
+  signal file `$XDG_RUNTIME_DIR/soos-intruder-alarm.json`, signal v2
+  (`{"v":2,"flash":true,"since_unix_ms":…,"refreshed_unix_ms":…,"until_unix_ms":…}`, wall-clock ms,
+  mode 0600, atomic, a planted symbolic link replaced and never followed, no fsync on the runtime
+  tmpfs), refreshes it every 10 s (`refreshed_unix_ms`, `until_unix_ms = refreshed + 35 s`), and
+  clears it (`"flash":false`) when the flash ends: an unlock, a GUI or phone disarm, the kill switch,
+  a vanished session, a service stop (even when the engine had to be aborted) and an engine that
+  gave up. It also clears it at every service start while the alarm is configured (crash recovery).
+  Only the intruder alarm writes `flash: true`; a find-my-PC ring never starts it. A quickshell locker draws a red edge vignette with a transparent centre from it,
   strobing like `soos_intruder::strobe`, with the documented snippet of `Docs/LOCKSCREEN_WIDGET.md`
   section 12. **Photosensitivity:** the strobe flashes at about 8.3 Hz inside a burst, above the
   WCAG 2.3.1 threshold of 3 flashes per second; `SOOS_REDUCE_MOTION=1` in the locker's environment
   gives a 1 Hz pulse instead (the strobe stays the default, owner decision Q9). Limits: the signal is
-  live only within `[started − 1 s, min(until, started + 35 s))`, so a stale file (a crash, a
-  SIGKILL, a power loss) and a same-uid forged file each show the vignette for at most 35 s per
-  write; without the alarm configured only that expiry clears a stale file. The vignette can outlast
-  the sound by about 1 s (an end learnt on the next tick, timeout or `/api/ring/stop`), plus up to
-  1 s when the locker lost its file watch, and a find-my ring started in that second can overlap its
-  last flashes. After a suspend the wall-clock expiry can end the vignette while the sound plays its
-  remaining time. A write failure never changes the alarm (sound, push and status go on) and gives
+  live only within `[refreshed − 1 s, min(until, refreshed + 35 s))`, so a stale file (a crash, a
+  SIGKILL, a frozen service, a power loss) stops within 35 s of the last heartbeat and a same-uid
+  forged file shows the vignette for at most 35 s per write; without the alarm configured only that
+  expiry clears a stale file. The vignette can outlast a disarm or an unlock by about 1 s (an end
+  learnt on the next tick), plus up to 1 s when the locker lost its file watch. After a suspend the
+  vignette pauses until the next heartbeat (at most one tick). A v1 snippet (it tested `v` 1) shows
+  nothing with a v2 file: update the snippet of section 12. A write failure never changes the alarm (sound, push and status go on) and gives
   one rate-gated `intruder alarm light failed` line. Other lockers show no vignette yet.
 - **Audit lines.** `intruder alarm armed source=pc`, `… disarmed source=pc`, `… disarmed
   source=file`, the phone lines `intruder alarm armed source=phone path=tailnet|funnel` and
   `intruder alarm disarmed source=phone path=… credential=<8 hex>` (attributed, written after the
   change), the rate-gated WARN `intruder alarm disarm refused path=…` (a lockout or a counted
-  disarm failure), `intruder alarm triggered`, `… ring started`, `… ring failed`, `… ring ended`, `… preempted find ring`,
+  disarm failure), `intruder alarm triggered`, `… ring started`, `… ring failed`, `… ring ended`, `… flash ended`, `… preempted find ring`,
   `… state unreadable`, `… lock state not reported`, `… attempt dropped`, `… engine restarted`,
   `… engine failed`, `… light failed` (rate gated; the vignette signal file could not be written);
   never an account, a typed text, a path, a volume or a device.

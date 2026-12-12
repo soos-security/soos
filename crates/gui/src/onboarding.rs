@@ -887,6 +887,21 @@ pub enum UserFileError {
 ///
 /// [`UserFileError`] for a link or non-regular file, an oversized file or a read error.
 pub fn read_user_file_bounded(path: &Path, max: u64) -> Result<Option<Vec<u8>>, UserFileError> {
+    read_user_file_bounded_if(path, max, |_| true)
+}
+
+/// [`read_user_file_bounded`], plus `accept` applied to the metadata of the **opened
+/// descriptor** (never re-read by path) before any byte is read; a refused file gives
+/// [`UserFileError::Unreadable`] with `PermissionDenied`.
+///
+/// # Errors
+///
+/// As [`read_user_file_bounded`], plus the refusal of `accept`.
+pub(crate) fn read_user_file_bounded_if(
+    path: &Path,
+    max: u64,
+    accept: impl FnOnce(&std::fs::Metadata) -> bool,
+) -> Result<Option<Vec<u8>>, UserFileError> {
     let flags = nix::fcntl::OFlag::O_NOFOLLOW
         | nix::fcntl::OFlag::O_NONBLOCK
         | nix::fcntl::OFlag::O_CLOEXEC
@@ -911,6 +926,11 @@ pub fn read_user_file_bounded(path: &Path, max: u64) -> Result<Option<Vec<u8>>, 
     }
     if meta.len() > max {
         return Err(UserFileError::TooLarge);
+    }
+    if !accept(&meta) {
+        return Err(UserFileError::Unreadable(
+            std::io::ErrorKind::PermissionDenied,
+        ));
     }
     let mut bytes = Vec::new();
     file.take(max.saturating_add(1))

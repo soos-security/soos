@@ -277,6 +277,9 @@ pub struct LightRecord {
 pub struct LightRecorder {
     pub records: Mutex<Vec<LightRecord>>,
     pub probe: Mutex<Option<Arc<EngineProbe>>>,
+    /// Part 2b (Revision 8): every heartbeat `(since_unix_ms, now_unix_ms)`, kept apart from
+    /// `records`, so `calls()`, `shows()` and `clears()` never see a refresh.
+    pub refreshes: Mutex<Vec<(u64, u64)>>,
 }
 
 impl LightRecorder {
@@ -309,6 +312,19 @@ impl LightRecorder {
                 ticks,
             });
         })
+    }
+
+    /// The heartbeat hook (`ServerState::with_intruder_light_refresh_hook`).
+    pub fn refresh_hook(self: &Arc<Self>) -> Arc<dyn Fn(u64, u64) + Send + Sync> {
+        let recorder = Arc::clone(self);
+        Arc::new(move |since: u64, now_ms: u64| {
+            recorder.refreshes.lock().unwrap().push((since, now_ms));
+        })
+    }
+
+    /// The recorded heartbeats `(since_unix_ms, now_unix_ms)`, in order.
+    pub fn refreshes(&self) -> Vec<(u64, u64)> {
+        self.refreshes.lock().unwrap().clone()
     }
 
     pub fn records(&self) -> Vec<LightRecord> {
@@ -526,7 +542,9 @@ pub async fn start_intruder(spec: IntruderSpec<'_>) -> IntruderRig {
     let light_dir = match &spec.light {
         LightMode::Off => None,
         LightMode::Recorder(recorder) => {
-            state = state.with_intruder_light_hook(recorder.hook(Arc::clone(&clock)));
+            state = state
+                .with_intruder_light_hook(recorder.hook(Arc::clone(&clock)))
+                .with_intruder_light_refresh_hook(recorder.refresh_hook());
             None
         }
         LightMode::Dir(name) => {

@@ -798,6 +798,13 @@ intruder_meta!(
     "intruder alarm light failed",
     Level::WARN
 );
+// Part 2b (spec §2b.4; auditor constraint C7 of part 2b): fixed text, no field at all.
+intruder_meta!(
+    IA_FLASH_ENDED_CS,
+    IA_FLASH_ENDED_META,
+    "intruder alarm flash ended",
+    Level::INFO
+);
 
 /// `INFO intruder alarm armed source=pc|phone` (the armed state turned on).
 pub fn intruder_alarm_armed(source: soos_intruder::ArmSource) {
@@ -893,4 +900,10 @@ pub fn intruder_alarm_engine_failed() {
 /// by the caller; never changes the alarm).
 pub fn intruder_alarm_light_failed() {
     emit(&IA_LIGHT_FAILED_META);
+}
+
+/// `INFO intruder alarm flash ended` (the light was cleared after a `show`: a disarm, an
+/// observed unlock, session loss or the kill switch; never on the start-up or final clears).
+pub fn intruder_alarm_flash_ended() {
+    emit(&IA_FLASH_ENDED_META);
 }

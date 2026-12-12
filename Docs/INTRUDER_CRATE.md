@@ -48,6 +48,14 @@ observation: a failure judged right after it is `NotLocked` and raises `lock_sta
 that never sets `LockedHint`), cleared by the next "locked" read. Disarm, the kill switch (tracked in every state,
 disarmed included) and a vanished session stop a ring with their own cause.
 
+**The flash** (part 2b, owner decision 2026-12-12, matrix ITA31 and ITA32). `flashing()` is an orthogonal flag, not
+a `Phase`: it is set by the failure that gives `Fired` (before any siren, so a start failure flashes too, QF1),
+kept by `RingStarted`, `RingEnded`, `RingStartFailed`, `Tick` (a Q1 expiry included), `Lock{true}`,
+`LockReadFailed`, `Arm` and a non-firing failure, and cleared only by `Disarm`, an armed `Lock{false}`,
+`SessionGone` and `KillSwitch{engaged: true}`; releasing the kill switch never restores it, and `new()` starts with
+`false`. `needs_lock_polling()` is `armed && !kill_switch && (count > 0 || phase != Watching || flashing)`, so the
+unlock that ends a flash is observed. A re-arm while flashing fires again without clearing the flag.
+
 ## 4. The state file
 
 `remote-intruder-alarm.json` sits next to `remote.toml` (`state_path_next_to`). Content:
@@ -67,19 +75,22 @@ disarmed included) and a vanished session stop a ring with their own cause.
 ## 4a. The alarm signal file
 
 `soos-intruder-alarm.json` sits in the user's runtime directory (`$XDG_RUNTIME_DIR`, validated by
-`soos-remote`); it tells a lock screen that the intruder alarm rings (GitHub #743 part 2, matrix
-ITA26 and ITA27, `Docs/LOCKSCREEN_WIDGET.md` section 12). Content:
-`{"v":1,"ringing":<bool>,"started_unix_ms":<u64>,"until_unix_ms":<u64>}`, unknown fields refused;
-wall-clock times because QML has no monotonic clock.
+`soos-remote`); signal v2 means "the lights should flash now", whatever the reader is (GitHub #743
+parts 2 and 2b, matrix ITA26, ITA27 and ITA33, `Docs/LOCKSCREEN_WIDGET.md` section 12). Content:
+`{"v":2,"flash":<bool>,"since_unix_ms":<u64>,"refreshed_unix_ms":<u64>,"until_unix_ms":<u64>}`,
+unknown fields refused (so a v1 document is refused); wall-clock times because QML has no monotonic
+clock. The idle line is 79 bytes, the worst case (every time at `u64::MAX`) 135 bytes.
 
-- Constants: `ALARM_SIGNAL_FILE_NAME`, `ALARM_SIGNAL_VERSION` 1, `ALARM_SIGNAL_TTL_MS` 35 000
-  (`ALARM_DURATION_S * 1000 + 5000`, const-asserted), `ALARM_SIGNAL_SKEW_MS` 1000,
-  `MAX_ALARM_SIGNAL_BYTES` 256. Their line shapes are read as text by the `ia2` invariants.
-- `AlarmSignal::ringing(started)` sets `until = started.saturating_add(ALARM_SIGNAL_TTL_MS)`;
-  `AlarmSignal::idle()` is `ringing: false` with zero times.
-- `is_live(now)`, the one reader rule: `v == 1`, `ringing`, `started - SKEW <= now < until` and
-  `now < started + ALARM_SIGNAL_TTL_MS` (saturating, no overflow). The last bound caps a forged
-  expiry: a file is live for at most 35 s after its start.
+- Constants: `ALARM_SIGNAL_FILE_NAME`, `ALARM_SIGNAL_VERSION` 2, `ALARM_SIGNAL_TTL_MS` 35 000
+  (`ALARM_DURATION_S * 1000 + 5000`, const-asserted), `ALARM_SIGNAL_REFRESH_MS` 10 000 (the writer's
+  heartbeat; `3 × refresh < TTL` is const-asserted), `ALARM_SIGNAL_SKEW_MS` 1000,
+  `MAX_ALARM_SIGNAL_BYTES` 256. Their line shapes are read as text by the `ia2` and `ia2b` invariants.
+- `AlarmSignal::flashing(since, refreshed)` sets `until = refreshed.saturating_add(ALARM_SIGNAL_TTL_MS)`;
+  `AlarmSignal::idle()` is `flash: false` with zero times. `since` is informational.
+- `is_live(now)`, the one reader rule: `v == 2`, `flash`, `refreshed - SKEW <= now < until` and
+  `now < refreshed + ALARM_SIGNAL_TTL_MS` (saturating, no overflow); `since` never matters. The last
+  bound caps a forged expiry and a frozen writer: a file is live for at most 35 s after its last
+  refresh.
 - `parse_alarm_signal(bytes)` refuses more than 256 bytes before parsing; any error is `None`.
 - `write_alarm_signal(dir, uid, signal)` writes through the shared private helper
   `write_atomic_owned(dir, name, uid, bytes, Durability)`: the directory is re-checked on every write
@@ -93,15 +104,15 @@ wall-clock times because QML has no monotonic clock.
 
 - `soos-remote` (`src/intruder.rs`): the engine that feeds the machine from the alerts live sink, the state file
   (read every second), the kill switch and logind, and that starts and stops the ring; the status route
-  `GET|HEAD /api/intruder-alarm`; the `FileLight` that writes the alarm signal file through one sync point while
-  the alarm rings.
+  `GET|HEAD /api/intruder-alarm`; the `FileLight` that writes the alarm signal file through one sync point
+  (`show`, a 10 s `refresh`, `clear`) while the machine says `flashing()`.
 - `soos-gui` (`src/intruder_switch.rs`): the "Intruder alarm" switch, which writes only the state file and never as
-  root.
+  root; `probe_intruder_in` reads the signal file (bounded, owner-checked, never written) for the flashing subtitle.
 
 ## 6. Tests
 
 `crates/intruder/tests/`: `machine_tests.rs` (the transition table, the expiry, the clock rule, the kill switch, the
-F7 flag and a proptest over any input sequence), `state_file_tests.rs` (round trip, refusals including a symbolic
+F7 flag, the flash flag and a proptest over any input sequence), `state_file_tests.rs` (round trip, refusals including a symbolic
 link, a FIFO without blocking, a wrong owner, open modes, the size bound, malformed documents, a 0600 write, an unsafe
 directory, no temp file left), `strobe_tests.rs` and `alarm_signal_tests.rs` (constants, wire form, saturation,
 the reader rule and its 35 s cap, parse bounds, 0600 atomic write, a planted symbolic link, refused directories, no

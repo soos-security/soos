@@ -816,3 +816,289 @@ proptest! {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// Part 2b — the flash until disarm or unlock (spec §2b.2, §2b.7 tests 1 to 5; ITA31, ITA32)
+// ---------------------------------------------------------------------------------------
+
+/// An armed, locked machine of threshold 3 that fired at `T0 + 1..3 s` (mono 0..2000).
+fn fired() -> IntruderMachine {
+    let mut m = armed_locked(3);
+    fire(&mut m, 3, T0, 0);
+    m
+}
+
+/// [`fired`], then the siren played and ended at `T0 + 40 s`.
+fn flashing_after_siren() -> IntruderMachine {
+    let mut m = fired();
+    m.step(Input::RingStarted);
+    m.step(Input::RingEnded {
+        now_us: T0 + 40 * SEC_US,
+    });
+    assert_eq!(m.phase(), Phase::Watching, "the siren ended");
+    m
+}
+
+/// ITA31 (test 1, QF1): the firing step sets `flashing`; `RingStarted`, `RingEnded` and
+/// `RingStartFailed` keep it; a failure that does not fire never sets it.
+#[test]
+fn test_ita31_fire_sets_flashing_and_ring_events_keep_it() {
+    let mut m = armed_locked(3);
+    assert!(!m.flashing(), "armed, nothing fired");
+    let s = fail(&mut m, T0 + SEC_US, 0);
+    assert_eq!(outcome(&s), FailureOutcome::Counted { count: 1 });
+    assert!(!m.flashing(), "a counted failure does not flash");
+    let s = fail(&mut m, T0 + 2 * SEC_US, 1_000);
+    assert_eq!(outcome(&s), FailureOutcome::Counted { count: 2 });
+    assert!(!m.flashing(), "a second counted failure does not flash");
+    let s = fail(&mut m, T0 + 3 * SEC_US, 2_000);
+    assert_eq!(outcome(&s), FailureOutcome::Fired);
+    assert!(m.flashing(), "the firing step sets flashing (QF1)");
+    assert_eq!(m.phase(), Phase::Triggered);
+
+    m.step(Input::RingStarted);
+    assert_eq!(m.phase(), Phase::Ringing);
+    assert!(m.flashing(), "RingStarted keeps it");
+    m.step(Input::RingEnded {
+        now_us: T0 + 40 * SEC_US,
+    });
+    assert_eq!(m.phase(), Phase::Watching);
+    assert!(m.flashing(), "the flash outlives the siren");
+
+    // A fire whose siren cannot start still flashes (QF1).
+    let mut m = fired();
+    m.step(Input::RingStartFailed {
+        now_us: T0 + 4 * SEC_US,
+    });
+    assert_eq!(m.phase(), Phase::Watching);
+    assert!(
+        m.flashing(),
+        "RingStartFailed keeps the flash set at the fire"
+    );
+
+    // Ignored failures never set it.
+    let mut disarmed = IntruderMachine::new(threshold(1), false, T0);
+    fail(&mut disarmed, T0 + SEC_US, 0);
+    assert!(!disarmed.flashing(), "disarmed: ignored");
+    let mut unlocked = armed(1);
+    unlocked.step(Input::Lock {
+        locked: false,
+        now_us: T0,
+    });
+    fail(&mut unlocked, T0 + SEC_US, 0);
+    assert!(!unlocked.flashing(), "not locked: ignored");
+    let mut killed = armed_locked(1);
+    killed.step(Input::KillSwitch {
+        engaged: true,
+        now_us: T0,
+    });
+    fail(&mut killed, T0 + SEC_US, 0);
+    assert!(!killed.flashing(), "kill switch: ignored");
+
+    // A new machine (service start) never flashes.
+    assert!(!IntruderMachine::new(threshold(3), true, T0).flashing());
+    assert!(!IntruderMachine::new(threshold(3), false, T0).flashing());
+}
+
+/// ITA31 (test 2): each of `Disarm`, `Lock{false}`, `SessionGone` and `KillSwitch{true}`
+/// clears the flash (with or without a siren); releasing the kill switch does not restore it.
+#[test]
+fn test_ita31_clearing_inputs_end_the_flash() {
+    let clearing = [
+        ("disarm", Input::Disarm),
+        (
+            "unlock",
+            Input::Lock {
+                locked: false,
+                now_us: T0 + 50 * SEC_US,
+            },
+        ),
+        (
+            "session gone",
+            Input::SessionGone {
+                now_us: T0 + 50 * SEC_US,
+            },
+        ),
+        (
+            "kill switch",
+            Input::KillSwitch {
+                engaged: true,
+                now_us: T0 + 50 * SEC_US,
+            },
+        ),
+    ];
+    for (name, input) in clearing {
+        // After the siren ended (Watching, flashing).
+        let mut m = flashing_after_siren();
+        assert!(m.flashing(), "{name}: flashing before");
+        let s = m.step(input);
+        assert_eq!(s.action, None, "{name}: no siren to stop");
+        assert!(!m.flashing(), "{name}: clears the flash after the siren");
+
+        // While the siren plays.
+        let mut m = fired();
+        m.step(Input::RingStarted);
+        assert!(m.flashing(), "{name}: flashing while ringing");
+        let s = m.step(input);
+        assert!(
+            matches!(s.action, Some(Action::StopRing(_))),
+            "{name}: the siren is stopped"
+        );
+        assert!(!m.flashing(), "{name}: clears the flash during the siren");
+    }
+
+    let mut m = flashing_after_siren();
+    m.step(Input::KillSwitch {
+        engaged: true,
+        now_us: T0 + 50 * SEC_US,
+    });
+    m.step(Input::KillSwitch {
+        engaged: false,
+        now_us: T0 + 60 * SEC_US,
+    });
+    assert!(
+        !m.flashing(),
+        "releasing the kill switch does not restore it"
+    );
+}
+
+/// ITA31 (test 2): `Lock{true}`, `LockReadFailed`, `Tick` (including a Q1 expiry of a new
+/// partial count), `Arm` and a non-firing `LockScreenFailure` keep the flash.
+#[test]
+fn test_ita31_other_inputs_keep_the_flash() {
+    let mut m = flashing_after_siren();
+    m.step(Input::Lock {
+        locked: true,
+        now_us: T0 + 41 * SEC_US,
+    });
+    assert!(m.flashing(), "Lock{{true}} keeps it");
+    m.step(Input::LockReadFailed);
+    assert!(m.flashing(), "LockReadFailed keeps it");
+    m.step(Input::Tick { mono_ms: 50_000 });
+    assert!(m.flashing(), "Tick keeps it");
+    m.step(Input::Arm {
+        now_us: T0 + 42 * SEC_US,
+        mono_ms: 51_000,
+    });
+    assert!(m.flashing(), "Arm while armed keeps it");
+    let s = fail(&mut m, T0 + 43 * SEC_US, 52_000);
+    assert_eq!(outcome(&s), FailureOutcome::Counted { count: 1 });
+    assert!(m.flashing(), "a counted failure keeps it");
+    let s = m.step(Input::Tick {
+        mono_ms: 52_000 + PARTIAL_COUNT_EXPIRY_MS,
+    });
+    assert!(s.expired, "the partial count expired (Q1)");
+    assert_eq!(m.count(), 0);
+    assert!(m.flashing(), "a Q1 expiry never resets the flash");
+    // Ring events while Watching change nothing.
+    m.step(Input::RingStarted);
+    m.step(Input::RingEnded {
+        now_us: T0 + 700 * SEC_US,
+    });
+    m.step(Input::RingStartFailed {
+        now_us: T0 + 700 * SEC_US,
+    });
+    assert!(m.flashing(), "stray ring events keep it");
+}
+
+/// ITA32 (test 3): re-arm while flashing: after `RingEnded`, `threshold` failures fire again
+/// (`StartRing`); the flash stays on through the second siren and its end.
+#[test]
+fn test_ita32_rearm_while_flashing_fires_again_and_keeps_the_flash() {
+    let mut m = flashing_after_siren();
+    let mut last = Step::default();
+    for i in 1..=3_u64 {
+        last = fail(&mut m, T0 + (40 + i) * SEC_US, 50_000 + i * 1_000);
+        assert!(
+            m.flashing(),
+            "flashing between the two alarms (failure {i})"
+        );
+    }
+    assert_eq!(outcome(&last), FailureOutcome::Fired);
+    assert_eq!(last.action, Some(Action::StartRing));
+    assert!(m.flashing(), "the second fire keeps it");
+    m.step(Input::RingStarted);
+    assert_eq!(m.phase(), Phase::Ringing);
+    assert!(m.flashing(), "the second siren keeps it");
+    m.step(Input::RingEnded {
+        now_us: T0 + 100 * SEC_US,
+    });
+    assert!(m.flashing(), "the end of the second siren keeps it");
+}
+
+/// ITA32 (test 4): `needs_lock_polling` is true while flashing with count 0 in `Watching`
+/// (so an unlock can be observed), false once disarmed, false under the kill switch.
+#[test]
+fn test_ita32_needs_lock_polling_while_flashing() {
+    let m = flashing_after_siren();
+    assert_eq!((m.phase(), m.count()), (Phase::Watching, 0));
+    assert!(m.needs_lock_polling(), "flashing, count 0, Watching");
+
+    let mut m = flashing_after_siren();
+    m.step(Input::Disarm);
+    assert!(!m.needs_lock_polling(), "disarmed");
+
+    let mut m = flashing_after_siren();
+    m.step(Input::KillSwitch {
+        engaged: true,
+        now_us: T0 + 50 * SEC_US,
+    });
+    assert!(!m.needs_lock_polling(), "kill switch");
+
+    let mut m = fired();
+    m.step(Input::RingStartFailed {
+        now_us: T0 + 4 * SEC_US,
+    });
+    assert!(
+        m.needs_lock_polling(),
+        "flashing without a siren still polls the lock"
+    );
+}
+
+/// Whether `input` is one of the four clearing inputs of §2b.2.
+fn clears_flash(input: Input) -> bool {
+    matches!(
+        input,
+        Input::Disarm
+            | Input::Lock { locked: false, .. }
+            | Input::SessionGone { .. }
+            | Input::KillSwitch { engaged: true, .. }
+    )
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// ITA31 (test 5): over any input sequence, `flashing` implies `armed && !kill_switch`;
+    /// it becomes true only on a step that gives `Fired`; it becomes false only on one of the
+    /// four clearing inputs. Sequences start from a firing prefix, so the flash is exercised.
+    #[test]
+    fn test_ita31_flashing_properties_over_any_sequence(
+        n in 1_u64..=10,
+        prefix_fires in any::<bool>(),
+        inputs in proptest::collection::vec(any_input(), 0..80),
+    ) {
+        let mut m = armed_locked(n);
+        if prefix_fires {
+            fire(&mut m, n as u8, T0, 0);
+            prop_assert!(m.flashing(), "the firing prefix flashes");
+        }
+        for input in inputs {
+            let before = m.flashing();
+            let s = m.step(input);
+            let after = m.flashing();
+            if after {
+                prop_assert!(m.armed() && !m.kill_switch(), "flashing while disarmed or killed");
+            }
+            if !before && after {
+                prop_assert_eq!(s.failure, Some(FailureOutcome::Fired), "set without a fire: {:?}", input);
+            }
+            if before && !after {
+                prop_assert!(clears_flash(input), "cleared by {:?}", input);
+            }
+            if s.failure == Some(FailureOutcome::Fired) {
+                prop_assert!(after, "a fire always flashes");
+            }
+        }
+    }
+}

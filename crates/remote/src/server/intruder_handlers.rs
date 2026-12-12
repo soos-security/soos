@@ -87,6 +87,8 @@ pub(super) fn intruder_status<S: SessionSource>(shared: &Shared<S>) -> Response 
                 threshold,
                 remaining_s: None,
                 unreadable: false,
+                flashing: false,
+                engine_failed: false,
             }),
         );
     };
@@ -104,6 +106,8 @@ pub(super) fn intruder_status<S: SessionSource>(shared: &Shared<S>) -> Response 
             threshold: snapshot.threshold.get(),
             remaining_s,
             unreadable: snapshot.state_unreadable,
+            flashing: snapshot.flashing,
+            engine_failed: snapshot.engine_failed,
         }),
     )
 }
@@ -156,18 +160,33 @@ struct Status {
     threshold: u8,
     remaining_s: Option<u64>,
     unreadable: bool,
+    /// The machine's flash flag (spec §2b.4).
+    flashing: bool,
+    engine_failed: bool,
+}
+
+/// The `state` value, first match wins (spec §2b.4, Revision 8 status precedence): not armed
+/// gives `disarmed`; a new alarm in flight gives `triggered` or `ringing`; then `flashing`,
+/// never with `engine_failed` (the light is closed for good on that path); else `watching`.
+fn state_word(armed: bool, phase: Phase, flashing: bool, engine_failed: bool) -> &'static str {
+    if !armed {
+        return "disarmed";
+    }
+    match phase {
+        Phase::Triggered => "triggered",
+        Phase::Ringing => "ringing",
+        Phase::Watching if flashing && !engine_failed => "flashing",
+        Phase::Watching => "watching",
+    }
 }
 
 fn document(status: Status) -> Value {
-    let state = if !status.armed {
-        "disarmed"
-    } else {
-        match status.phase {
-            Phase::Watching => "watching",
-            Phase::Triggered => "triggered",
-            Phase::Ringing => "ringing",
-        }
-    };
+    let state = state_word(
+        status.armed,
+        status.phase,
+        status.flashing,
+        status.engine_failed,
+    );
     json!({
         "enabled": true,
         "armed": status.armed,
@@ -400,5 +419,26 @@ fn disarmed_response(stopped: bool, restored: bool) -> Response {
             200,
             &json!({"result": "disarmed", "stopped": true, "restored": false}),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use soos_intruder::Phase;
+
+    use super::state_word;
+
+    /// Auditor constraint C6 of part 2b (tester gap 1): the status precedence of the pure
+    /// mapping. `triggered` and `ringing` win over a flash; `engine_failed` never says
+    /// `flashing`; a disarmed alarm is `disarmed` whatever the flag says.
+    #[test]
+    fn test_ita34_state_word_precedence() {
+        assert_eq!(state_word(true, Phase::Triggered, true, false), "triggered");
+        assert_eq!(state_word(true, Phase::Ringing, true, false), "ringing");
+        assert_eq!(state_word(true, Phase::Watching, true, true), "watching");
+        assert_eq!(state_word(false, Phase::Watching, true, false), "disarmed");
+        assert_eq!(state_word(false, Phase::Ringing, true, true), "disarmed");
+        assert_eq!(state_word(true, Phase::Watching, true, false), "flashing");
+        assert_eq!(state_word(true, Phase::Watching, false, false), "watching");
     }
 }

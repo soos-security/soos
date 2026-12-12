@@ -352,7 +352,11 @@ mod tests {
 
         let before = fsyncs();
         assert_eq!(
-            write_alarm_signal(dir.path(), uid, &AlarmSignal::ringing(1_700_000_000_000)),
+            write_alarm_signal(
+                dir.path(),
+                uid,
+                &AlarmSignal::flashing(1_700_000_000_000, 1_700_000_000_000)
+            ),
             Ok(()),
             "the alarm signal is written"
         );

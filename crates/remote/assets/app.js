@@ -2393,6 +2393,8 @@ const INTRUDER_STARTING_TEXT = "The intruder alarm is starting…";
 const INTRUDER_RINGING_PREFIX = "The intruder alarm is ringing (";
 const INTRUDER_RINGING_SUFFIX = " s left).";
 const INTRUDER_RINGING_TEXT = "The intruder alarm is ringing.";
+const INTRUDER_FLASHING_TEXT =
+  "The alarm went off. The lock screen keeps flashing until you disarm the alarm or the PC is unlocked.";
 const INTRUDER_UNREADABLE_TEXT =
   "The saved alarm setting on the PC could not be read; it is treated as off. Arm it again.";
 const INTRUDER_ARM_LABEL = "Arm the alarm";
@@ -2473,6 +2475,8 @@ function renderIntruder(view) {
   intruderSection.hidden = false;
   const armed = view.armed === true;
   const active = armed && (view.state === "triggered" || view.state === "ringing");
+  // The siren ended but the lock screen keeps flashing (spec §2b.5): no siren to stop.
+  const flashing = armed && view.state === "flashing";
   let stateText = INTRUDER_OFF_TEXT;
   if (armed) {
     stateText = view.watching === true ? intruderArmedText(view) : INTRUDER_NOT_WATCHING_TEXT;
@@ -2486,13 +2490,19 @@ function renderIntruder(view) {
   }
   intruderReasonNode.hidden = reasonText === null;
   setText(intruderReasonNode, reasonText === null ? " " : reasonText);
-  intruderBanner.hidden = !active;
-  setText(intruderBanner, active ? intruderBannerText(view) : " ");
+  intruderBanner.hidden = !(active || flashing);
+  let bannerText = " ";
+  if (active) {
+    bannerText = intruderBannerText(view);
+  } else if (flashing) {
+    bannerText = INTRUDER_FLASHING_TEXT;
+  }
+  setText(intruderBanner, bannerText);
   intruderArmButton.hidden = armed;
   intruderDisarmButton.hidden = !armed;
   intruderStopButton.hidden = !active;
-  // Poll only while the alarm fires or rings, and only while the page is visible.
-  if (active && document.visibilityState === "visible") {
+  // Poll only while the alarm fires, rings or flashes, and only while the page is visible.
+  if ((active || flashing) && document.visibilityState === "visible") {
     startIntruderPolling();
   } else {
     stopIntruderPolling();

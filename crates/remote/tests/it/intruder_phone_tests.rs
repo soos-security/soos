@@ -927,7 +927,8 @@ async fn test_ita22_stop_through_ring_stop_keeps_armed() {
     rig.ticks(2).await;
     let s = rig.status().await;
     assert_eq!(s["armed"], true, "{s}");
-    assert_eq!(s["state"], "watching", "{s}");
+    // Part 2b (§2b.9): the flash outlives the siren.
+    assert_eq!(s["state"], "flashing", "{s}");
 }
 
 // ---------------------------------------------------------------------------------------

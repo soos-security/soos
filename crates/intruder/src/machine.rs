@@ -166,6 +166,10 @@ pub struct IntruderMachine {
     phase: Phase,
     kill_switch: bool,
     not_locked_seen: bool,
+    /// The lights should flash: set when the alarm fires (siren or not), kept after the siren
+    /// ends, cleared only by a disarm, an observed unlock, session loss or the kill switch
+    /// (owner decision 2026-12-12, spec §2b.2).
+    flashing: bool,
 }
 
 impl IntruderMachine {
@@ -182,6 +186,7 @@ impl IntruderMachine {
             phase: Phase::Watching,
             kill_switch: false,
             not_locked_seen: false,
+            flashing: false,
         }
     }
 
@@ -220,6 +225,7 @@ impl IntruderMachine {
                     self.count = 0;
                     self.phase = Phase::Watching;
                     self.not_locked_seen = false;
+                    self.flashing = false;
                 }
             }
             Input::KillSwitch { engaged, now_us } => {
@@ -229,6 +235,7 @@ impl IntruderMachine {
                     self.count = 0;
                     step.action = self.stop(StopCause::KillSwitch);
                     self.phase = Phase::Watching;
+                    self.flashing = false;
                 } else if !engaged && was {
                     self.floor_us = now_us;
                 }
@@ -247,6 +254,10 @@ impl IntruderMachine {
                         let edge =
                             self.lock == LockObservation::Locked || self.phase != Phase::Watching;
                         self.lock = LockObservation::Unlocked;
+                        // An observed unlock ends the flash (owner decision 2026-12-12). While
+                        // flashing the observation is always Locked, so this equals the edge
+                        // rule; the unconditional form is the specified one.
+                        self.flashing = false;
                         if edge {
                             self.count = 0;
                             self.floor_us = now_us;
@@ -264,6 +275,7 @@ impl IntruderMachine {
                     self.floor_us = now_us;
                     step.action = self.stop(StopCause::SessionGone);
                     self.phase = Phase::Watching;
+                    self.flashing = false;
                 }
             }
             Input::LockScreenFailure { at_us, mono_ms, .. } => {
@@ -342,6 +354,8 @@ impl IntruderMachine {
         } else {
             self.count = 0;
             self.phase = Phase::Triggered;
+            // The flash starts at the fire, siren or not (QF1).
+            self.flashing = true;
             (FailureOutcome::Fired, Some(Action::StartRing))
         }
     }
@@ -383,10 +397,20 @@ impl IntruderMachine {
         self.armed && self.not_locked_seen
     }
 
-    /// `armed && !kill_switch && (count > 0 || phase != Watching)`.
+    /// The lights should flash (spec §2b.2): set at the fire, kept after the siren ends,
+    /// cleared by a disarm, an observed unlock, session loss or the kill switch.
+    #[must_use]
+    pub fn flashing(&self) -> bool {
+        self.flashing
+    }
+
+    /// `armed && !kill_switch && (count > 0 || phase != Watching || flashing)`: while
+    /// flashing, the unlock that ends the flash must be observed.
     #[must_use]
     pub fn needs_lock_polling(&self) -> bool {
-        self.armed && !self.kill_switch && (self.count > 0 || self.phase != Phase::Watching)
+        self.armed
+            && !self.kill_switch
+            && (self.count > 0 || self.phase != Phase::Watching || self.flashing)
     }
 }
 

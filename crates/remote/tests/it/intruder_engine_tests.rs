@@ -336,7 +336,8 @@ async fn test_ita10_rearm_after_ring_end() {
     rig.advance(30_000).await;
     rig.double().set_phase(RingPhase::Idle);
     rig.ticks(2).await;
-    assert_eq!(rig.status().await["state"], "watching");
+    // Part 2b (§2b.9): the flash outlives the siren.
+    assert_eq!(rig.status().await["state"], "flashing");
     rig.typos(3).await;
     assert!(rig.wait_starts(2).await, "a second alarm after the end");
     rig.advance(30_000).await;
@@ -500,7 +501,8 @@ async fn test_ita10_ring_stop_route_keeps_alarm_armed() {
     rig.ticks(2).await;
     let s = rig.status().await;
     assert_eq!(s["armed"], true);
-    assert_eq!(s["state"], "watching");
+    // Part 2b (§2b.9): the flash outlives the siren.
+    assert_eq!(s["state"], "flashing");
     rig.typos(3).await;
     assert!(rig.wait_starts(2).await);
 }
@@ -526,7 +528,8 @@ async fn test_ita11_owner_change_ends_alarm_without_stopping_find() {
         "the find ring is never stopped"
     );
     let s = rig.status().await;
-    assert_eq!(s["state"], "watching", "the alarm saw its end");
+    // Part 2b (§2b.9): the alarm saw its end; the flash outlives the siren.
+    assert_eq!(s["state"], "flashing", "the alarm saw its end");
     assert_eq!(s["armed"], true);
 }
 
@@ -582,7 +585,8 @@ async fn test_ita14_no_ring_runtime_is_visible_and_pushes_silent() {
         "Intruder alarm triggered, but the PC could not ring"
     );
     let s = rig.status().await;
-    assert_eq!(s["state"], "watching", "re-armed");
+    // Part 2b (§2b.9, QF1): re-armed, and the fire without a siren flashes.
+    assert_eq!(s["state"], "flashing", "re-armed");
     assert_eq!(s["count"], 0);
 }
 

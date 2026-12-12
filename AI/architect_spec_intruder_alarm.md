@@ -1953,6 +1953,500 @@ Host evidence (walkthrough):
 
 ---
 
+## Part 2b — Flash until disarm or unlock
+
+Base: `main` at `31883fb` (Part 2 merged in #750; `soos-remote` has since been split into
+`companion-state`, `password-alerts`, `web-crypto` and others, but the intruder engine, the light
+and the status handler are still in `crates/remote/src/intruder.rs` and
+`crates/remote/src/server/intruder_handlers.rs`). Branch `feat/intruder-flash-until-disarm`.
+
+### 2b.0 Owner decision (binding, 2026-12-12) and host evidence
+
+- The **siren** is unchanged. It stops after 30 s, or at unlock, disarm, `/api/ring/stop`, the kill
+  switch or session loss.
+- The lock-screen **flash** continues after the siren ends, until the alarm is **disarmed** or a
+  **successful unlock** of the session is observed. Disarm means the `soos-gui` switch, the phone
+  disarm with a passkey, or deleting or corrupting the state file. The only other things that end it
+  are the kill switch, session loss, and a stop or crash of the service. All of those are fail-off.
+- **Disarming never unlocks the PC.** This stays true and is said in every doc that describes
+  disarm.
+- Host evidence: the dry vignette test E5 passed on the owner's host (frame, ×3 rhythm, self-stop).
+
+### 2b.1 Design choices
+
+1. **The flash is an orthogonal machine flag, not a new `Phase`.**
+   - `Phase` (`Watching | Triggered | Ringing`) stays the ring lifecycle. A new `flashing: bool`
+     records "the lights should flash".
+   - Why: re-arm while flashing is then exactly today's `Watching` behaviour (counting, re-fire,
+     `Busy` during a ring). No exhaustive `match` on `Phase` changes (machine, engine, status,
+     proptests). Most existing machine tests stay valid unchanged.
+2. **The flash starts when the alarm fires** (owner answer QF1, 2026-12-12). It is set at `Fired`,
+   whether or not the siren can play:
+   - a start failure flashes;
+   - `ring_unavailable` flashes;
+   - the "could not ring" silent push and the `intruder alarm ring failed` audit line are unchanged.
+3. **The signal file becomes reader-agnostic and heartbeat-bounded.**
+   - Its meaning is "the lights should flash now". It is not "the siren rings".
+   - `soos-remote` refreshes it every 10 s while flashing.
+   - Readers bound its liveness by the **last refresh**, not by the alarm start. A crashed or frozen
+     writer therefore stops every reader within 35 s.
+   - The version goes to `v: 2` (§2b.3).
+
+### 2b.2 `soos-intruder` machine changes (`crates/intruder/src/machine.rs`)
+
+New state and accessor:
+
+```rust
+/// The lights should flash: set when the alarm fires (siren or not), kept after the siren ends, cleared only by
+/// a disarm, an observed unlock, session loss or the kill switch (owner decision 2026-12-12).
+flashing: bool,
+
+#[must_use]
+pub fn flashing(&self) -> bool;
+```
+
+Transitions. Everything else is unchanged from §1b.5. Only the effects on `flashing` are added.
+
+| Input | Effect on `flashing` |
+|---|---|
+| `LockScreenFailure` that gives `Fired` (the threshold is reached) | `true` (QF1) |
+| `RingStarted` | unchanged (already `true` since the fire) |
+| `RingEnded` | unchanged (the flash outlives the siren) |
+| `RingStartFailed` | unchanged: the flash set at the fire continues without a siren (QF1) |
+| `Disarm` | `false` |
+| `Lock { locked: false }` (observed unlock) | `false` |
+| `SessionGone` | `false` |
+| `KillSwitch { engaged: true }` | `false`; release does not restore it |
+| `Lock { locked: true }`, `LockReadFailed`, `Tick`, `Arm`, a `LockScreenFailure` that does not fire | unchanged |
+| `new(..)` (service start) | `false` |
+
+- `needs_lock_polling` becomes `armed && !kill_switch && (count > 0 || phase != Watching || flashing)`.
+  Without the `flashing` term, no logind read happens while flashing with count 0, and an unlock
+  would never be observed.
+- **Re-arm while flashing:** after `RingEnded` the phase is `Watching` with count 0 and the floor at
+  the end time. `threshold` more failures fire again, `StartRing`. The new fire keeps `flashing`
+  true, and the push and audit lines are the usual ones. The flash never stops between
+  the two alarms.
+- **Q1 expiry:** unchanged and unrelated. It resets a partial count, never the flash.
+- **#706 stuck `LockedHint`:** a real unlock that logind does not report leaves `flashing` true until
+  a disarm. The lock-screen vignette is not visible once the locker surface is gone, but a future
+  `soos-lights` keyboard light would keep flashing. Documented limit: the owner disarms with the GUI
+  switch or the phone. It is recorded in the threat table (§2b.8).
+
+### 2b.3 Signal file v2 (`crates/intruder/src/alarm_signal.rs`)
+
+```json
+{"v":2,"flash":true,"since_unix_ms":1765450000000,"refreshed_unix_ms":1765450020000,"until_unix_ms":1765450055000}
+```
+
+Idle: `{"v":2,"flash":false,"since_unix_ms":0,"refreshed_unix_ms":0,"until_unix_ms":0}`.
+
+The meaning is reader-agnostic: **`flash: true` means "the lights should flash now"**.
+- `since_unix_ms`: when the flash began (the first fire). It is informational, for
+  synchronizing several lights; readers may ignore it.
+- `refreshed_unix_ms`: the writer's last heartbeat.
+- `until_unix_ms = refreshed_unix_ms + ALARM_SIGNAL_TTL_MS`.
+
+Only the intruder alarm writes `flash: true`.
+
+Constants (the exact line shapes are kept; `tests/invariants` reads them as text):
+
+```rust
+pub const ALARM_SIGNAL_FILE_NAME: &str = "soos-intruder-alarm.json";
+pub const ALARM_SIGNAL_VERSION: u32 = 2;
+pub const ALARM_SIGNAL_TTL_MS: u64 = ALARM_DURATION_S as u64 * 1000 + 5000; // 35_000
+pub const ALARM_SIGNAL_REFRESH_MS: u64 = 10_000;
+pub const ALARM_SIGNAL_SKEW_MS: u64 = 1000;
+pub const MAX_ALARM_SIGNAL_BYTES: usize = 256;
+const _: () = assert!(ALARM_SIGNAL_REFRESH_MS * 3 < ALARM_SIGNAL_TTL_MS); // 3 missed heartbeats tolerated
+```
+
+`ALARM_SIGNAL_TTL_MS` keeps its value and its expression. It now bounds the time **since the last
+refresh**, not since the alarm start.
+
+```rust
+#[serde(deny_unknown_fields)]
+pub struct AlarmSignal { pub v: u32, pub flash: bool, pub since_unix_ms: u64, pub refreshed_unix_ms: u64, pub until_unix_ms: u64 }
+impl AlarmSignal {
+    /// until = refreshed.saturating_add(TTL)
+    pub fn flashing(since_unix_ms: u64, refreshed_unix_ms: u64) -> Self;
+    pub fn idle() -> Self;
+    /// v == 2 && flash && refreshed - SKEW <= now < min(until, refreshed + TTL)
+    pub fn is_live(&self, now_unix_ms: u64) -> bool;
+}
+```
+
+`parse_alarm_signal` and `write_alarm_signal` keep their signatures and their safety (0600, atomic,
+never following a symlink, `Durability::Volatile`, 256 bytes). The v2 idle line is **79 bytes**.
+The worst case, every time at `u64::MAX`, is **135 bytes**. Both stay under
+`MAX_ALARM_SIGNAL_BYTES` (256); test 7 asserts both lengths.
+
+**Old readers.**
+- The owner's installed v1 QML snippet requires `s.v === 1 && s.ringing === true`, so it treats a
+  v2 file as not live. The vignette stays off until the snippet is updated (§2b.6). That is
+  fail-off; nothing flashes forever.
+- No other reader exists: `soos-lights` (PR 3) is written against v2.
+- A v1 file left by an older `soos-remote` is refused by the v2 `parse_alarm_signal`
+  (`deny_unknown_fields` and `v`). The startup clear overwrites it anyway.
+
+### 2b.4 Engine changes (`crates/remote/src/intruder.rs`)
+
+- `trait AlarmLight` keeps `show` and `clear`. Its semantics become:
+  - `show(since)`: the flash began;
+  - `refresh(since, now)`: a heartbeat, added with a **default no-op body**, so the recording
+    doubles of the existing tests keep counting only `show` and `clear`;
+  - `clear()`: the flash ended.
+
+  `FileLight::show` and `FileLight::refresh` both write `AlarmSignal::flashing(since, now_ms)`.
+- **Test hook, additive (Revision 8).**
+  - `server.rs` gains
+    `pub type IntruderLightRefreshHook = Arc<dyn Fn(u64 /* since */, u64 /* now_ms */) + Send + Sync>;`
+    and `#[doc(hidden)] ServerState::with_intruder_light_refresh_hook(hook)`.
+  - `HookLight` becomes `HookLight { show_clear: IntruderLightHook, refresh: Option<IntruderLightRefreshHook> }`;
+    `HookLight::refresh` forwards to `refresh` when set.
+  - The existing `IntruderLightHook` (`Some` = show, `None` = clear) is unchanged.
+- `LightState` becomes `{ shown: Option<u64> /* since */, refreshed_ms: u64, closed: bool }`.
+- `sync_light(now_us)`:
+
+  ```
+  desired = machine.flashing()
+  ```
+
+  The previous `phase == Ringing && owner == Intruder` is gone. The flash belongs to the alarm
+  state, not to the current ring. Under the existing `light_shown` mutex, with the closed flag and
+  the lock order unchanged:
+  - `desired` and not shown → `show(now_ms)`, `shown = Some(now_ms)`, `refreshed_ms = now_ms`;
+  - `desired`, shown, and (`now_ms >= refreshed_ms + ALARM_SIGNAL_REFRESH_MS` **or**
+    `now_ms < refreshed_ms`, a backward clock step) → `refresh(since, now_ms)`,
+    `refreshed_ms = now_ms`;
+  - not `desired` and shown → `clear()`, `shown = None`.
+
+  `sync_light` already runs at the end of every `on_tick` (1 s), `on_attempt` and
+  `set_armed_from_phone`. The heartbeat therefore lands 10 to 11 s after the previous one. An engine
+  stalled for more than 35 s lets every reader expire.
+- **Find-my-PC ring.**
+  - A find ring never sets `flashing` (only an intruder fire does), so a find ring **never starts**
+    the flash.
+  - A find ring started while an earlier alarm still flashes (allowed: the find precheck only
+    refuses while a ring plays) does not end the flash, and the vignette keeps flashing during it.
+    This is intended: the flash shows the alarm state.
+  - The "find never shows" wording of Part 2 V5 and V7 is narrowed to "never starts".
+- **Unchanged fail-off paths:**
+  - startup `clear()` in `IntruderRuntime::new`;
+  - `close_light()` on shutdown and on `engine_failed`;
+  - `clear_light_final()` with the closed flag at server exit;
+  - heartbeat expiry for SIGKILL, a crash or a power loss.
+
+  A service restart therefore ends the flash, as the owner decided.
+- **Audit:** one new fixed INFO line, `intruder alarm flash ended`, emitted by `sync_light` when it
+  calls `clear()` after a `show`, never on the startup or final clears. The lines
+  `intruder alarm ring started` and `ring ended` are unchanged.
+- **Status route** (`intruder_handlers.rs`). The key set is unchanged. `state` gains the value
+  `"flashing"`, given when `armed && phase == Watching && flashing && !engine_failed`.
+  - **`engine_failed` takes precedence** (Revision 8). The light is closed for good on that path, so
+    the status must never claim a flash.
+  - With `engine_failed`, the state follows the 1b mapping without the flash (`"watching"`), and the
+    reason is `engine_failed` (priority 1).
+  - The phone card shows the `engine_failed` text, never the flashing text.
+  - The GUI's flashing subtitle comes from the file, which is cleared by `close_light`, so it is
+    consistent. Otherwise the 1b mapping
+  applies: `triggered` and `ringing` take precedence while a new alarm is in flight. `remaining_s`
+  stays `null` while only flashing. No new reason.
+- **Push:** unchanged. The alarm notice is sent when the siren starts, and the silent notice ("could
+  not ring") when it cannot start. Nothing is sent when the flash ends.
+- **Status while a fire has no siren:** after `RingStartFailed` the phase is `Watching` with
+  `flashing` true, so `state: "flashing"`. With no `RingRuntime`, the existing reason
+  `ring_unavailable` also shows.
+
+### 2b.5 Phone card and GUI
+
+Phone card (`assets/app.js`; fixed strings; class-only; added to the fixed tables):
+
+| State | Text / buttons |
+|---|---|
+| `flashing` | `The alarm went off. The lock screen keeps flashing until you disarm the alarm or the PC is unlocked.` Buttons: **Disarm the alarm** shown; Arm and Stop hidden (there is no siren to stop) |
+| hint (all states, added sentence) | `Disarming stops the alarm; it never unlocks the PC.` |
+
+- Polling continues every `RING_POLL_MS` while `flashing`, as it does while ringing, so the end is
+  seen.
+- The disarm feedback is unchanged (`Disarmed.`). `stopped: true` only when a siren was stopped.
+
+GUI (`crates/gui/src/intruder_switch.rs`):
+- `IntruderSnapshot` gains `flashing: bool`.
+- New `pub fn probe_intruder_in(remote_toml: &Path, uid: u32, runtime_dir: Option<&Path>, now_unix_ms: u64) -> Option<IntruderSnapshot>`
+  (Revision 8):
+  - It reads `runtime_dir/soos-intruder-alarm.json` with a bounded read (at most
+    `MAX_ALARM_SIGNAL_BYTES + 1`, no symlink following), then `parse_alarm_signal` plus
+    `is_live(now_unix_ms)`.
+  - `runtime_dir: None` gives `flashing: false`.
+- The existing `probe_intruder(remote_toml, uid)` stays. It equals
+  `probe_intruder_in(remote_toml, uid, None, 0)`, so it never reads a real `XDG_RUNTIME_DIR`.
+- The app passes the validated runtime directory and the wall clock. Tests pass a temp directory and
+  a fixed clock.
+- The GUI reads files only and never calls the service.
+- Subtitle while armed and flashing:
+  `The alarm went off: the lock screen flashes until you disarm it here or from your phone, or unlock the PC. Disarming never unlocks the PC.`
+- The switch stays the way to disarm. Turning it off ends the flash within one engine tick.
+
+### 2b.6 QML snippet (`Docs/LOCKSCREEN_WIDGET.md` §12) and the owner's `home.nix`
+
+Section 12.1 is rewritten for v2: the meaning "lights should flash now", the heartbeat, and the
+reader rule `v == 2`, `flash == true`, `refreshed_unix_ms - 1000 <= now < until_unix_ms`,
+`now < refreshed_unix_ms + 35000`. The warning gains "until the alarm is disarmed or the PC is
+unlocked". Parts B and C are **unchanged**.
+
+Part A, exact changes. These are the same edits the coordinator applies to `monoLockQml` in
+`/etc/nixos/home.nix` after the merge; nothing else in the scene changes:
+
+```diff
+-// soos intruder alarm vignette (Docs/LOCKSCREEN_WIDGET.md section 12).
++// soos intruder alarm vignette, signal v2 (Docs/LOCKSCREEN_WIDGET.md section 12).
+-property real soosAlarmStarted: 0
++property real soosAlarmRefreshed: 0
+ …
+ function soosAlarmRead(text) {
+-    let started = 0;
++    let refreshed = 0;
+     let until = 0;
+     …
+-            if (s.v === 1 && s.ringing === true && typeof s.started_unix_ms === "number" && typeof s.until_unix_ms === "number") {
+-                started = s.started_unix_ms;
++            if (s.v === 2 && s.flash === true && typeof s.refreshed_unix_ms === "number" && typeof s.until_unix_ms === "number") {
++                refreshed = s.refreshed_unix_ms;
+                 until = s.until_unix_ms;
+     …
+-    soosAlarmStarted = started;
++    soosAlarmRefreshed = refreshed;
+     soosAlarmUntil = until;
+ }
+ function soosAlarmLive() {
+     const now = Date.now();
+-    return soosAlarmUntil > 0 && now >= soosAlarmStarted - 1000 && now < soosAlarmUntil && now < soosAlarmStarted + 35000;
++    return soosAlarmUntil > 0 && now >= soosAlarmRefreshed - 1000 && now < soosAlarmUntil && now < soosAlarmRefreshed + 35000;
+ }
+```
+
+- **Burst continuity across heartbeats.** A refresh rewrites the file, and the reader updates
+  `soosAlarmRefreshed` and `soosAlarmUntil`. The strobe's `running` binding stays `true` (still
+  live), so `onRunningChanged` does not fire and the burst is never restarted mid-rhythm. Both
+  timers, the 1 s fallback re-read and the `FileView` are unchanged.
+- **Rollout order on the owner's host.** If `soos-remote` v2 runs before the snippet is updated, the
+  vignette stays off: v1 snippet against a v2 file is fail-off. The reverse order (new snippet, old
+  service writing v1) is also off. The coordinator updates both in the same rebuild.
+- The snippet still contains no `${` and no `''`.
+
+### 2b.7 Test contract (Part 2b)
+
+`crates/intruder/tests/machine_tests.rs` (new tests):
+1. A fire sets `flashing` (the step that gives `Fired`); `RingStarted`, `RingEnded` and
+   `RingStartFailed` keep it; a non-firing failure does not set it.
+2. Each of `Disarm`, `Lock{false}`, `SessionGone` and `KillSwitch{true}` clears it; releasing the
+   kill switch does not restore it. `Lock{true}`, `LockReadFailed`, `Tick` (including a Q1 expiry)
+   and `LockScreenFailure` keep it.
+3. Re-arm while flashing: after `RingEnded`, `threshold` failures give `Fired`/`StartRing`; a new
+   `RingStarted` keeps `flashing` true throughout.
+4. `needs_lock_polling` is true while flashing with count 0 in `Watching`, false once disarmed, and
+   false with the kill switch.
+5. Proptest additions:
+   - `flashing` implies `armed && !kill_switch`;
+   - `flashing` becomes true only on a step that gives `Fired`;
+   - it becomes false only on one of the four clearing inputs (`Disarm`, `Lock { locked: false }`,
+     `SessionGone`, `KillSwitch { engaged: true }`); no other input ever clears it.
+
+`crates/intruder/tests/alarm_signal_tests.rs` (migrated and new; see §2b.9):
+6. Constants: version 2, TTL 35 000, refresh 10 000, `3 × refresh < TTL`.
+7. Wire forms: `flashing(s, r)` serializes exactly with `until = r + 35000` (key order and names);
+   `idle()` gives the zero form (exactly 79 bytes); `flashing(s, u64::MAX - 1)` saturates; the
+   form with every time at `u64::MAX` is exactly 135 bytes (≤ 256).
+8. `is_live` windows relative to `refreshed`:
+   - live at `r - 1000`, `r`, `r + 34_999`; not live at `r - 1001` or `r + 35_000`;
+   - `since` does not matter (an old `since` with a fresh `r` is live);
+   - a forged `until` is capped at `r + 35_000`;
+   - `v: 1` is never live.
+9. `parse_alarm_signal` refuses a v1 document (unknown field `ringing`), unknown fields, bad JSON,
+   257 bytes and string times. Write, symlink, unsafe-directory and temp-file tests are kept (migrated
+   only for the new constructor).
+
+`crates/remote/tests/it/intruder_light_tests.rs` (recording double; its `refresh` is counted
+separately):
+10. Flash outlives the siren:
+    - trigger → one `show`;
+    - the ring times out (double `Idle` after the 30 s advance) → **no** `clear`, status
+      `state: "flashing"`;
+    - an observed unlock → one `clear` and one `flash ended` line.
+11. The same flash after `/api/ring/stop` ends the siren: no `clear` until a disarm through the file
+    (one `clear`) or through the phone (one `clear`); `stopped` is `false` in the phone answer when
+    no siren played.
+12. Heartbeat (through `LightRecorder::refreshes()`, separate from `calls()`):
+    - while flashing, the recorded refresh times are 10–11 s apart over 60 s of paused time (5 or 6
+      refreshes), each with the same `since`;
+    - a backward wall clock step triggers an immediate `refresh`;
+    - **no refresh** while not flashing: disarmed, armed and idle, or after a `clear`;
+    - **no refresh** during a find ring alone (owner `Find`, no fire) over 30 s;
+    - `shows()` and `clears()` are unaffected by refreshes.
+13. Re-arm while flashing: alarm, siren end, 3 failures, a second siren → exactly one `show` in
+    total, no `clear` in between, and one push notice per siren.
+14. Find ring:
+    - a find ring alone never shows;
+    - a find ring started while flashing leaves the flash on (no `clear`);
+    - pre-emption from find to intruder shows once (kept).
+15. Fail-off paths unchanged (kept tests): the kill switch, session gone, shutdown, an aborted
+    engine, `engine_failed` and the startup clear each end the flash.
+15b. **A fire without a siren still flashes (QF1).**
+    - With the double's `start_error`, and separately with no `RingRuntime`, a fire gives exactly one
+      `show`.
+    - The silent push count and the `ring failed` line are unchanged; status is `state: "flashing"`.
+    - The flash then lasts, with heartbeats, until a disarm (one `clear`); a variant uses an observed
+      unlock (one `clear`).
+16. `FileLight` writes the v2 content for `show`, `refresh` and `clear` (migrated content test).
+    After a refresh, the test **reads the file**: `refreshed_unix_ms` is the refresh time, `since` is
+    unchanged, and `until = refreshed + 35000`.
+16b. `engine_failed` while flashing (5 injected panics): status `state` is `"watching"` with reason
+     `engine_failed` (never `"flashing"`); the light records one `clear`; the card shows the
+     `engine_failed` text.
+
+`crates/remote/tests/it/intruder_status_tests.rs`:
+17. `state: "flashing"` after a siren timeout while armed and locked; `triggered` and `ringing` take
+    precedence during a new alarm; the key set is unchanged; `remaining_s` is `null` while flashing.
+
+GUI (`crates/gui/tests/intruder_switch_tests.rs`):
+18. `probe_intruder_in` with a temp runtime directory and a fixed clock:
+    - a live v2 file gives `flashing: true` and the flashing subtitle;
+    - a v1, expired or oversized file gives `false`;
+    - `runtime_dir: None` gives `false`;
+    - `probe_intruder` never reads a runtime directory.
+
+Invariants (`tests/invariants/src/intruder_alarm_contract.rs`):
+19. `ia2` (migrated, §2b.9):
+    - the snippet contains `s.v === 2`, `s.flash === true`,
+      `typeof s.refreshed_unix_ms === "number"`, `now >= soosAlarmRefreshed - {SKEW}`,
+      `now < soosAlarmUntil` and `now < soosAlarmRefreshed + 35000`;
+    - the `35000` and the skew are read as text from `alarm_signal.rs`;
+    - no `soosAlarmStarted`, no `ringing` key;
+    - the version line shape `pub const ALARM_SIGNAL_VERSION: u32 = 2;`.
+20. New `ia2b`:
+    - the docs (`LOCKSCREEN_WIDGET.md` §12, `REMOTE_COMPANION.md` section "Intruder alarm") contain
+      the sentence that disarming never unlocks the PC;
+    - `alarm_signal.rs` has the `ALARM_SIGNAL_REFRESH_MS` line and the `3 × refresh < TTL` assert;
+    - `sync_light` computes `desired` from `flashing()` and no longer from the ring owner.
+21. Card strings (`flashing` text, hint sentence) are in the fixed tables (the existing card
+    invariant, extended additively).
+
+Host evidence:
+- E9: a real alarm on the owner's host. The siren stops after 30 s, the vignette keeps flashing
+  (still ×3 bursts, uninterrupted across heartbeats for at least 60 s), and it stops within about
+  1 s of a successful unlock.
+- E10: the same, ended from the phone disarm (the PC stays locked) and from the GUI switch.
+- E11: `kill -9` of `soos-remote` while flashing: the vignette stops within 35 s.
+
+### 2b.8 Threat model changes
+
+| # | Threat | Handling |
+|---|---|---|
+| V1 (updated) | Stale flash after a crash, SIGKILL or a frozen engine | Heartbeat every 10 s; readers stop at `refreshed + 35 s`; startup clear; E11 |
+| V2 (updated) | Same-uid forged signal | Each forged write shows at most 35 s after its `refreshed`; repeated forging is a nuisance, never blocking input (unchanged class) |
+| V5 (narrowed) | Find ring and flash | A find ring never **starts** the flash; it can play while an earlier alarm still flashes |
+| V7 (obsolete) | Tail after the sound | Replaced by the decision: the flash intentionally continues after the sound |
+| V8 (updated) | Suspend while flashing | Nothing is written while suspended; after resume the reader is past `refreshed + 35 s` until the next heartbeat (at most 1 tick after resume), so the vignette pauses briefly, then resumes while still flashing |
+| V9 (new) | #706 stuck hint | The flash continues until a disarm when logind does not report the unlock; the lock-screen vignette is invisible once unlocked, a keyboard light (PR 3) would keep flashing; disarm from the GUI or phone. Documented |
+| V10 (new) | A disarm mistaken for an unlock | Disarm never unlocks the PC (stated in docs and card; no code path calls logind `Unlock` from a disarm; invariant `ia2b`) |
+
+### 2b.9 Migrations of existing tests (authorized by the owner's decision of 2026-12-12)
+
+Each migration follows from the decision (the flash outlives the siren) or from the v2 file it
+requires. None weakens a property: each asserts the new contract at least as strictly.
+
+| Test | Why it changes | New assertion |
+|---|---|---|
+| `crates/intruder/tests/alarm_signal_tests.rs`: `test_ita26_alarm_signal_constants` | version 1 → 2; new refresh constant | v2, TTL 35 000, refresh 10 000 |
+| … `test_ita26_ringing_signal_wire_form`, `test_ita26_idle_signal_wire_form`, `test_ita26_ringing_signal_saturates` | the v2 wire form (keys `flash`, `since_unix_ms`, `refreshed_unix_ms`) | exact v2 forms (tests 7) |
+| … `test_ita26_is_live_window`, `test_ita26_is_live_needs_version_and_ringing`, `test_ita26_is_live_caps_a_forged_expiry_at_the_ttl` | liveness is bounded by the last refresh, not the start | test 8 (same bounds, relative to `refreshed`) |
+| … `test_ita26_parse_round_trip`, `test_ita26_parse_refuses_bad_input`, `test_ita26_write_mode_0600_and_content` | v2 content; a v1 document is now refused | test 9 |
+| … `test_ita26_write_replaces_a_planted_symlink`, `_unsafe_dir_refused`, `_foreign_dir_refused`, `_failed_write_leaves_no_temp_file` | compile-only: the constructor `ringing(..)` → `flashing(..)` | unchanged assertions |
+| `crates/remote/tests/it/intruder_light_tests.rs`: `test_ita27_timeout_clears_once` | "clear at ring end" contradicts the decision | test 10: no clear at the timeout, one clear at unlock |
+| … `test_ita27_ring_stop_route_clears_once` | same | test 11 |
+| … `test_ita27_rearm_shows_and_clears_each_time` | the flash is continuous across re-arm | test 13: one show, no clear in between |
+| … `test_ita27_file_light_writes_the_signal` | v2 content | test 16 |
+| … `test_ita27_start_failure_never_shows`, `test_ita27_ring_unavailable_never_shows` | owner answer QF1: a fire flashes even when the siren cannot play | test 15b: exactly one `show`, the silent push and `ring failed` line kept, a flash until disarm or unlock |
+| `crates/gui/tests/intruder_switch_tests.rs`: `test_ita17_probe_feature_key_and_state` | `IntruderSnapshot` gains `flashing`; its exhaustive literal needs the field (compile-only) | adds `flashing: false`; all other fields unchanged |
+| `crates/intruder/src/state_file.rs:355`, the `#[cfg(test)]` fsync unit test | it builds the signal with `AlarmSignal::ringing(..)` (compile-only) | uses `AlarmSignal::flashing(..)`; the same fsync counts (2 and 0) |
+| `tests/invariants/src/intruder_alarm_contract.rs`: `test_ia1c_card_strings_prompt_and_routes` | the card gains the `flashing` text and the "never unlocks" hint (additive) | the new strings are added to its expected set; existing strings kept |
+| `crates/remote/tests/it/intruder_engine_tests.rs`: `test_ita10_rearm_after_ring_end`, `test_ita10_ring_stop_route_keeps_alarm_armed`, `test_ita11_owner_change_ends_alarm_without_stopping_find` | they assert status `state: "watching"` after a siren ended while armed and locked | `state: "flashing"` (the other assertions are kept) |
+| `crates/remote/tests/it/intruder_phone_tests.rs`: `test_ita22_stop_through_ring_stop_keeps_armed` | same | `state: "flashing"` |
+| `tests/invariants/src/intruder_alarm_contract.rs`: `test_ia2_snippet_reads_the_signal_contract`, `test_ia2_snippet_never_takes_input_and_pins_its_logic` | the snippet reads v2 | test 19 |
+
+- The tester confirms the list by running the suite against the new contract. Any **other** failing
+  existing test is reported back to the architect, not migrated silently.
+- `test_ita9_unlock_stops_ring_within_two_ticks`, `test_ita12_*`, `test_ita20_*` and the
+  `test_ita27_*` fail-off tests are expected to stay valid, because an unlock, the kill switch or a
+  stop ends the flash.
+- A test that fires without a siren and then asserts `state: "watching"` now sees `"flashing"`:
+  `test_ita14_no_ring_runtime_is_visible_and_pushes_silent` and
+  `test_ita25_trigger_reports_failure_when_our_ring_never_stops` are expected to need that one
+  assertion migrated, for the same QF1 reason. The tester confirms and records them in this table.
+
+**Harness edit (not a test, listed for review; Revision 8).** In `crates/remote/tests/common/intruder.rs`:
+- `LightRecorder` gains `refreshes: Mutex<Vec<(u64 /* since */, u64 /* now_ms */)>>`, a
+  `refresh_hook()` and `refreshes()`;
+- the rig wires `with_intruder_light_refresh_hook(recorder.refresh_hook())` next to the existing
+  `with_intruder_light_hook` (line 529).
+
+`records()`, `calls()`, `shows()` and `clears()` are unchanged, so no existing light test changes
+for the heartbeat.
+
+### 2b.10 Matrix rows, docs and ADR
+
+| Row | Requirement | Tests |
+|---|---|---|
+| ITA31 | The flash starts when the alarm fires (siren or not, QF1) and outlives the siren; it ends only on disarm (GUI, phone, file), observed unlock, kill switch, session loss, or a service stop or crash | 1, 2, 10, 11, 15, 15b, E9, E10 |
+| ITA32 | Re-arm while flashing rings again without interrupting the flash; unlock polling while flashing | 3, 4, 13 |
+| ITA33 | Signal v2: reader-agnostic "lights should flash", 10 s heartbeat (none while not flashing or during a find ring alone), liveness bounded by the last refresh (35 s), v1 refused | 6–9, 12, 16, E11 |
+| ITA34 | Status `flashing` (never with `engine_failed`), phone card and GUI texts; disarm never unlocks | 16b, 17, 18, 20, 21 |
+| ITA35 | A find ring never starts the flash | 14 |
+
+Docs:
+- `Docs/LOCKSCREEN_WIDGET.md` §12: v2 file and rule, snippet part A, the updated warning, and the
+  rollout note.
+- `Docs/REMOTE_COMPANION.md` "Intruder alarm": the flash outlives the siren, how it ends, "disarming
+  never unlocks the PC", #706 (V9), the status value `flashing`.
+- `Docs/INTRUDER_CRATE.md`: `flashing()` and signal v2.
+- The GUI docs page (the subtitle).
+- `AI/VERIFICATION_MATRIX.md` (ITA31–ITA35, plus the migrated ITA26/ITA27 evidence); walkthrough.
+
+ADR amendment line (to ADR 2026-12-10 "Intruder Alarm …"):
+> *Amendment (Part 2b, owner decision 2026-12-12)*: the siren still ends after 30 s (or unlock,
+> disarm, stop, kill switch, session loss), but the alarm light keeps flashing until the alarm is
+> disarmed (GUI switch, phone passkey, or state-file deletion) or a successful unlock is observed.
+> The flash starts when the alarm fires, even when the siren cannot play (QF1).
+> The kill switch, session loss and a service stop or crash end it too, fail-off. Disarming never
+> unlocks the PC. The machine gains an orthogonal `flashing` flag (set at the fire). The signal
+> file moves to `v: 2` (`flash`, `since_unix_ms`, `refreshed_unix_ms`, `until_unix_ms`) with the
+> reader-agnostic meaning "lights should flash now". `soos-remote` refreshes it every 10 s while
+> flashing, and readers bound liveness to 35 s after the last refresh, so a crashed writer stops
+> every light within 35 s. v1 readers see v2 as not live. A find-my-PC ring never starts the flash.
+> Under #706 a stuck hint keeps the flash until a disarm. Matrix ITA31–ITA35.
+
+### Revision 8 (Part 2b): resolution of the plan evaluation of 2026-12-12
+
+| Finding | Resolution |
+|---|---|
+| 1 (MAJOR) refresh seam | An additive `IntruderLightRefreshHook` (`with_intruder_light_refresh_hook`); `HookLight::refresh` forwards to it; `LightRecorder::refreshes()` is kept separate from `calls()`, so existing show and clear counts are untouched; harness edit listed; test 12 asserts the cadence, no refresh while not flashing and none during a find ring alone; test 16 reads the file after a refresh |
+| 2 missing migrations | GUI `test_ita17_probe_feature_key_and_state` (`flashing: false`), `state_file.rs:355` fsync unit test (constructor, compile-only), `test_ia1c_card_strings_prompt_and_routes` (additive strings) added to §2b.9 |
+| 3 GUI runtime dir | `probe_intruder_in(.., runtime_dir, now)`; `probe_intruder` never reads a runtime directory (test 18) |
+| 4 `engine_failed` vs flashing | `engine_failed` takes precedence: never `"flashing"` with it; test 16b |
+| 5 sizes and proptest wording | Idle line 79 bytes, worst case 135 (test 7); proptest bullet 3 rewritten |
+| Evaluator round 2 MINOR (APPROVED): status precedence | The status `state` follows one ordered rule, first match wins: `engine_failed` reason -> `triggered` / `ringing` -> `flashing` -> `watching` / `disarmed`; §2b.4 is read with this order. The GUI flashing subtitle may lag the end of a flash until its next feature refresh (cosmetic; disarm acts at once). |
+
+### 2b.11 Owner decision QF1 (recorded)
+
+- **QF1 (answered 2026-12-12): flash anyway.** The flash starts when the alarm fires, whether or not
+  the siren can play (start failure, `ring_unavailable`). The "could not ring" push and audit line
+  stay as they are.
+- Consequences: `flashing` is set at `Fired` (§2b.2); test 15b; two Part 2 light tests migrate
+  (§2b.9).
+
+---
+
 ## Part S — Seam for PR 2 (screen vignette) and PR 3 (Legion ITE RGB): specified, not implemented
 
 - Timing comes only from `soos_intruder::strobe`: 3 flashes of 60 ms on and 60 ms off, then a 400 ms

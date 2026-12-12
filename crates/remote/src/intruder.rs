@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use soos_intruder::alarm_signal::{write_alarm_signal, AlarmSignal};
+use soos_intruder::alarm_signal::{write_alarm_signal, AlarmSignal, ALARM_SIGNAL_REFRESH_MS};
 use soos_intruder::{
     read_state, write_state, Action, ArmSource, ArmedState, FailureOutcome, IgnoreReason, Input,
     IntruderMachine, LockObservation, Phase, StopCause, Threshold, ALARM_DURATION_S,
@@ -57,13 +57,20 @@ use crate::{
 /// The test hook of `ServerState::with_intruder_engine_probe`, called at every engine tick.
 pub(crate) type EngineProbe = Arc<dyn Fn() + Send + Sync>;
 
-/// Something that shows the alarm while it rings (spec §2.3; PR 2: the signal file; PR 3 may
-/// add more).
+/// Something that flashes while the alarm says so (spec §2.3 and §2b.4; PR 2: the signal
+/// file; PR 3 may add more). The flash starts when the alarm fires and lasts until a disarm,
+/// an observed unlock, session loss, the kill switch or a service stop.
 pub(crate) trait AlarmLight: Send + Sync + 'static {
-    /// The alarm started ringing at `started_unix_ms` (wall clock). Must not block beyond a
-    /// bounded local write; never panics.
-    fn show(&self, started_unix_ms: u64);
-    /// The alarm is not ringing (any end path, start-up, shutdown).
+    /// The flash began at `since_unix_ms` (wall clock). Must not block beyond a bounded local
+    /// write; never panics.
+    fn show(&self, since_unix_ms: u64);
+    /// A heartbeat while the flash lasts (spec §2b.4): `since_unix_ms` is the `show` time,
+    /// `now_unix_ms` the wall clock of this refresh. The default body does nothing, so the
+    /// recording doubles keep counting only `show` and `clear`.
+    fn refresh(&self, since_unix_ms: u64, now_unix_ms: u64) {
+        let _ = (since_unix_ms, now_unix_ms);
+    }
+    /// The flash ended (any end path, start-up, shutdown).
     fn clear(&self);
 }
 
@@ -86,8 +93,8 @@ impl FileLight {
         }
     }
 
-    /// One synchronous, bounded write (auditor constraint C11): under 128 bytes, no fsync,
-    /// no retry. A failure gives one rate-gated fixed line and never changes the alarm.
+    /// One synchronous, bounded write (auditor constraint C11, C8 of part 2b): at most 135
+    /// bytes, no fsync, no retry. A failure gives one rate-gated fixed line and never changes the alarm.
     fn write(&self, signal: &AlarmSignal) {
         if write_alarm_signal(&self.dir, self.uid, signal).is_err() && self.failed_gate.pass() {
             audit::intruder_alarm_light_failed();
@@ -96,8 +103,12 @@ impl FileLight {
 }
 
 impl AlarmLight for FileLight {
-    fn show(&self, started_unix_ms: u64) {
-        self.write(&AlarmSignal::ringing(started_unix_ms));
+    fn show(&self, since_unix_ms: u64) {
+        self.write(&AlarmSignal::flashing(since_unix_ms, since_unix_ms));
+    }
+
+    fn refresh(&self, since_unix_ms: u64, now_unix_ms: u64) {
+        self.write(&AlarmSignal::flashing(since_unix_ms, now_unix_ms));
     }
 
     fn clear(&self) {
@@ -105,11 +116,15 @@ impl AlarmLight for FileLight {
     }
 }
 
-/// What the light shows, kept under one mutex (spec §2.3, Revision 7b): the shown start (ms)
-/// and the closed flag of the server exit, so no code can read `closed` without the guard.
+/// What the light shows, kept under one mutex (spec §2.3, Revision 7b; §2b.4): the flash
+/// start (`since`, ms), the last heartbeat (ms) and the closed flag of the server exit, so no
+/// code can read `closed` without the guard.
 #[derive(Debug, Default)]
 struct LightState {
+    /// The `since` of the shown flash; `None` when not shown.
     shown: Option<u64>,
+    /// Wall clock of the last `show` or `refresh`, unix ms.
+    refreshed_ms: u64,
     closed: bool,
 }
 
@@ -161,6 +176,9 @@ pub(crate) struct IntruderSnapshot {
     pub(crate) threshold: Threshold,
     pub(crate) kill_switch: bool,
     pub(crate) lock_state_not_reported: bool,
+    /// The lights should flash (spec §2b.4); the status says `flashing` only without
+    /// `engine_failed`.
+    pub(crate) flashing: bool,
     pub(crate) engine_failed: bool,
     pub(crate) state_unreadable: bool,
     pub(crate) ring: Option<Arc<RingRuntime>>,
@@ -266,10 +284,12 @@ impl IntruderRuntime {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The one sync point of the light (spec §2.3): `desired = phase Ringing && owner
-    /// Intruder`; `show(now_us / 1000)` or `clear()` only on a change, nothing once closed;
-    /// the check and the write happen under the `light_shown` mutex. Never called while a
-    /// machine guard is alive (auditor constraint C7).
+    /// The one sync point of the light (spec §2.3, §2b.4): `desired` is the machine's
+    /// `flashing()` flag; `show(now_ms)` when the flash begins, `refresh(since, now_ms)` every
+    /// `ALARM_SIGNAL_REFRESH_MS` (or at once after a backward clock step) while it lasts, and
+    /// `clear()` plus the `flash ended` line when it ends; nothing once closed. At most one
+    /// light call per sync, under the `light_shown` mutex. Never called while a machine guard
+    /// is alive (auditor constraint C7).
     fn sync_light(&self, now_us: u64) {
         let Some(light) = self.light.as_ref() else {
             return;
@@ -279,18 +299,29 @@ impl IntruderRuntime {
             return;
         }
         // Computed under the guard, so a stale `desired` can never write a late `show`.
-        let desired = self.machine().phase() == Phase::Ringing
-            && self
-                .ring
-                .as_ref()
-                .is_some_and(|ring| ring.owner() == Some(RingOwner::Intruder));
-        if desired && state.shown.is_none() {
-            let started_unix_ms = now_us.saturating_div(1000);
-            state.shown = Some(started_unix_ms);
-            light.show(started_unix_ms);
-        } else if !desired && state.shown.is_some() {
-            state.shown = None;
-            light.clear();
+        let desired = self.machine().flashing();
+        let now_ms = now_us.saturating_div(1000);
+        match (desired, state.shown) {
+            (true, None) => {
+                state.shown = Some(now_ms);
+                state.refreshed_ms = now_ms;
+                light.show(now_ms);
+            }
+            (true, Some(since)) => {
+                let due = now_ms >= state.refreshed_ms.saturating_add(ALARM_SIGNAL_REFRESH_MS)
+                    || now_ms < state.refreshed_ms;
+                if due {
+                    // No retry: a failed write expires at the readers' TTL (fail-off).
+                    state.refreshed_ms = now_ms;
+                    light.refresh(since, now_ms);
+                }
+            }
+            (false, Some(_)) => {
+                state.shown = None;
+                light.clear();
+                audit::intruder_alarm_flash_ended();
+            }
+            (false, None) => {}
         }
     }
 
@@ -306,7 +337,7 @@ impl IntruderRuntime {
     }
 
     /// The engine's terminal paths (shutdown, `engine_failed`; auditor constraint C9): the
-    /// machine may still say `Ringing` there, so the light is closed for good and cleared,
+    /// machine may still say `Ringing` or flashing there, so the light is closed for good and cleared,
     /// once; a no-op when already closed.
     fn close_light(&self) {
         let mut state = self.light_state();
@@ -335,6 +366,7 @@ impl IntruderRuntime {
             threshold: self.threshold,
             kill_switch: machine.kill_switch(),
             lock_state_not_reported: machine.lock_state_not_reported(),
+            flashing: machine.flashing(),
             engine_failed: self.engine_failed.load(Ordering::SeqCst),
             state_unreadable: self.state_unreadable.load(Ordering::SeqCst),
             ring: self.ring.clone(),
