@@ -374,5 +374,7 @@ pub fn capture_app(
         },
         // The capture never polls the daemon: no remote view notice (GitHub #763).
         remote_view: None,
+        // The capture never reads the daemon's proximity status (GitHub #682).
+        proximity: crate::proximity_status::ProximityPoll::disabled(),
     })
 }

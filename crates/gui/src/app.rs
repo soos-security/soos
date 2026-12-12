@@ -50,6 +50,7 @@ use crate::onboarding::{
 use crate::onboarding_view::{show_tour, TourEvent, TourView};
 use crate::privileged::{PkexecExecutor, PrivilegedAction, PrivilegedOutcome, TaskRunner};
 use crate::profiles_load::{save_needs_confirmation, ProfilesLoadGate};
+use crate::proximity_status::{shown_rows, ProximityPoll, RowTone, PROXIMITY_RUNTIME_DIR};
 use crate::remote_view::{remote_view_notice, RemoteViewMonitor};
 use crate::reveal::{self, RevealDriver, RevealLayout, RevealPhase};
 use crate::state::{EnrollmentGuiState, LatestFrameData, ProfilesGuiState};
@@ -165,6 +166,9 @@ pub struct SoosApp {
     /// Remote camera view indicator while the session is unlocked (GitHub #763): `None` when its
     /// thread could not start (nothing is shown then, as on a transport error).
     remote_view: Option<RemoteViewMonitor>,
+    /// Proximity state rows of the telemetry card (GitHub #682): one bounded read of the
+    /// daemon's status file at most every two seconds.
+    proximity: ProximityPoll,
 }
 
 /// One step 12 block: a range of shapes of one layer and the rectangle it occupies.
@@ -316,6 +320,7 @@ impl SoosApp {
             reveal_glint: None,
             profiles_load: ProfilesLoadGate::new(),
             remote_view,
+            proximity: ProximityPoll::new(std::path::PathBuf::from(PROXIMITY_RUNTIME_DIR)),
         };
         motion::install_prefs(&cc.egui_ctx, MotionPrefs::REDUCED);
         app.refresh_features();
@@ -1434,6 +1439,18 @@ impl SoosApp {
                     "Inference Time:",
                     widgets::value_text(format!("{:.1} ms", frame.pipeline_latency_ms), theme::INK),
                 );
+                // GitHub #682: the paired phone and the proximity gate (enums only), shown
+                // only while the daemon publishes a proximity status.
+                let view = self.proximity.view_at(std::time::Instant::now());
+                for row in shown_rows(view).into_iter().flatten() {
+                    let (kind, color) = match row.tone {
+                        RowTone::Muted => (None, theme::INK_MUTED),
+                        RowTone::Good => (Some(BannerKind::Success), theme::SUCCESS),
+                        RowTone::Warning => (Some(BannerKind::Warning), theme::WARN_TEXT),
+                        RowTone::Bad => (Some(BannerKind::Error), theme::DANGER),
+                    };
+                    widgets::table_row_status(ui, row.label, kind, &row.value, color);
+                }
             });
 
             ui.add_space(18.0);

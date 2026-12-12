@@ -26,8 +26,13 @@ const PACKAGE: &str = "soos-proximity";
 const DOC: &str = "Docs/PROXIMITY_CRATE.md";
 const PROJECT_FACTS: &str = ".agents/skills/dev-workflow/references/project-facts.md";
 const ADR_TITLE: &str = "BLE Proximity Token Foundation";
-/// The only manifests allowed to name `soos-proximity` (second slice of #682).
-const ALLOWED_CONSUMERS: [&str; 2] = ["crates/daemon/Cargo.toml", "crates/admin-cli/Cargo.toml"];
+/// The only manifests allowed to name `soos-proximity` (second slice of #682; `soos-gui` since the
+/// last code slice of #682, for the runtime status codec and its labels).
+const ALLOWED_CONSUMERS: [&str; 3] = [
+    "crates/daemon/Cargo.toml",
+    "crates/admin-cli/Cargo.toml",
+    "crates/gui/Cargo.toml",
+];
 
 fn workspace_root() -> PathBuf {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set");
@@ -160,8 +165,8 @@ fn test_pxy13_std_only_no_io_no_logging() {
     }
 }
 
-/// PXY14: only `soos-daemon` and `soos-admin-cli` depend on `soos-proximity` (second slice of
-/// #682: the first slice had no consumer); `crates/pam` never names it, a D-Bus crate or a
+/// PXY14: only `soos-daemon`, `soos-admin-cli` and `soos-gui` depend on `soos-proximity` (second
+/// slice of #682: the first slice had no consumer; `soos-gui` joined with the last code slice); `crates/pam` never names it, a D-Bus crate or a
 /// Bluetooth crate (the resolved graph is checked by
 /// `lexing_contract::test_fil_pam_dependency_graph_has_no_async_runtime`).
 #[test]
