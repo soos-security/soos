@@ -1,95 +1,117 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `fix/push-metadata-minimization`
-- **Base (merge-base)**: `739ca4b5`
-- **Reviewed-Diff-Fingerprint**: `435a3a9374b9d4bf892b2282a5dd1030e66fdff6df3b42f9700f1024dcf5a5fe`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/377_push_body_padding.md`, `Docs/REMOTE_COMPANION.md`, `Docs/WEB_CRYPTO_CRATE.md`, `crates/remote/src/lib.rs`, `crates/remote/tests/it/main.rs`, `crates/remote/tests/it/push_padding_tests.rs`, `crates/web-crypto/src/lib.rs`, `crates/web-crypto/src/webpush.rs`, `crates/web-crypto/tests/webpush_tests.rs`, `tests/invariants/src/remote_push_contract.rs`
+- **Target Branch**: `chore/extract-companion-state`
+- **Base (merge-base)**: `c7271b58` (re-review after the rebase onto #781)
+- **Reviewed-Diff-Fingerprint**: `b951426cac7b6a2ac76d0b97098c1eb894bca5817ff22dfb462890c626f87f5c`
+- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`, `AI/ARCHITECTURE.md`,
+  `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/379_extract_companion_state.md`, `Cargo.lock`,
+  `Cargo.toml`, `Docs/COMPANION_STATE_CRATE.md`, `Docs/README.md`, `Docs/REMOTE_COMPANION.md`,
+  `crates/companion-state/Cargo.toml`, `crates/companion-state/src/lib.rs`, `crates/companion-state/src/state_file.rs`,
+  `crates/remote/Cargo.toml`, `crates/remote/src/alerts.rs`, `crates/remote/src/credentials.rs`,
+  `crates/remote/src/enroll.rs`, `crates/remote/src/journal.rs`, `crates/remote/src/offline.rs`,
+  `crates/remote/src/passkey_watch.rs`, `crates/remote/src/push.rs`, `crates/remote/src/server.rs`,
+  `crates/remote/src/sessions_revoke.rs`, `tests/invariants/src/crate_split_contract.rs`, `tests/invariants/src/lib.rs`,
+  `tests/invariants/src/remote_battery_contract.rs`, `tests/invariants/src/remote_companion_contract.rs`
 
 ## 1. Executive Summary
 
-GitHub #602 (RPSH-01), first slice. `webpush::encrypt` now seals `plaintext ‖ 0x02 ‖ 0x00…` up to
-`PADDED_RECORD_PLAINTEXT_BYTES` (1025), so every production body is `PUSH_ENCRYPTED_BODY_BYTES`
-(1127) bytes. `encrypt_with` delegates to the same `seal` with `padded_len = 0`, which is
-byte-for-byte the previous behaviour, so the RFC 8291 Appendix A known answer (RMC63) is untouched.
-Documentation now lists the real delivery metadata. No CRITICAL or MAJOR finding.
+PR 8 of the GitHub #671 split moves the owner-checked state-file primitives of `soos-remote` (`read_owned_file`,
+`read_owned_file_with_capacity`, `check_parent_dir`, `write_atomic`, `try_lock_file`, `StoreLock`, `FileStamp`) and
+the `UnixClock` / `BoxFuture` aliases into the new leaf crate `soos-companion-state` (`nix` + `thiserror` only). A
+line-by-line comparison of the removed `credentials.rs` block and the new `state_file.rs` shows identical bodies: same
+open flags (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` on reads, `O_NOFOLLOW | O_CLOEXEC` + `create_new` + `0600` on the
+temp file, `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK` + `0600` on the lock file), same owner/mode masks (`0o077` file,
+`0o022` directory), same `bound` / `bound + 1` take, same `ELOOP -> Insecure` mapping, same `EWOULDBLOCK -> Ok(None)`,
+same temp-file cleanup and best-effort directory fsync. The only changes are the error type (`StoreError` ->
+`StateFileError {Io, Insecure, TooLarge}` with an exhaustive one-to-one `From` back) and the generic CSPRNG closure of
+`write_atomic`. No security-relevant behaviour changed. Re-review after the rebase onto `origin/main` with #781 (fixed-length Web Push bodies): the `push.rs` hunks (imports and `from_store_error` taking `impl Into<StoreError>`) are identical to the pre-rebase diff and do not touch the #781 padding code; no remaining caller imports a moved primitive from `crate::credentials`; the forbid-unsafe list has 27 entries, matching the project facts; matrix IDs and walkthrough 379 are unique; exactly one ADR entry remains (`d0a45dc1` dropped the stale copy left by the rebase) and both records name the branch `chore/extract-companion-state` (the two MINOR findings of the first review, fixed in `e834cae1`).
 
-## 2. Test Changes
+## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-- Test files touched: `crates/remote/tests/it/main.rs` (one `mod push_padding_tests;` line),
-  `crates/remote/tests/it/push_padding_tests.rs` (new, PMP3), `crates/web-crypto/tests/webpush_tests.rs`
-  (2 new tests PMP1/PMP2; the only removed lines are the `use` list re-wrapped to import
-  `PUSH_ENCRYPTED_BODY_BYTES`), `tests/invariants/src/remote_push_contract.rs` (new PMP4 appended).
-- Removed/changed assertions: none (`grep '^-[^-].*assert'` is empty). No `#[ignore]`,
-  `should_panic`, tolerance or epsilon added. The known-answer test body is unchanged.
-- The receiver `decrypt_aes128gcm` (`crates/web-crypto/src/soft_authenticator.rs:421`) is not in
-  the diff; it already stripped trailing zeros before checking the `0x02` delimiter.
+- Test files touched: `tests/invariants/src/crate_split_contract.rs`, `tests/invariants/src/lib.rs`,
+  `tests/invariants/src/remote_battery_contract.rs`, `tests/invariants/src/remote_companion_contract.rs`.
+- Removed/changed assertion lines (`^-...assert`): one hit only, the SPL8 row of `AI/VERIFICATION_MATRIX.md` (a
+  documentation line that contains the word "assert"; its replacement extends the PR list). No test assertion removed.
+- New escape hatches (`#[ignore]`, `should_panic`, tolerance): none.
+- Inline test modules touched: `tests/invariants/src/lib.rs` `mod tests` gains one list entry.
+- Per change:
+  - `lib.rs` `test_business_crates_forbid_unsafe_code`: `companion-state` added to the list (strengthening).
+  - `remote_battery_contract.rs` RBS-S6: `soos-companion-state` added to the exact `[dependencies]` key set of
+    `crates/remote`. Planned Contract Migration (spec rule 6, ADR item (5)); the set stays exact, `nix` and
+    `thiserror` remain required, nothing else is admitted. Justified.
+  - `remote_companion_contract.rs` RMC-S4: `soos-companion-state` admitted as a soos dependency of `crates/remote`
+    and `crates/companion-state/Cargo.toml` added to the extracted manifests held to the forbidden list
+    (strengthening); `REMOTE_FAMILY_SRC_DIRS` gains `crates/companion-state/src`, so every family scan also covers
+    the new crate (strengthening). Justified by the spec section 4 graph.
+  - `crate_split_contract.rs`: `EXTRACTED` and `REMOTE_SOOS_DEPS` extended; the SPL4 fixture plants a forbidden
+    pattern in `crates/companion-state/src` and the expected `caught` list gains it; new SPL13 tests. All additive.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- RFC 8188 §2 form: payload, then delimiter `0x02` (last record), then `0x00` padding;
-  `record.resize(record_len, 0)` after the push gives exactly that. Single record: padded
-  plaintext 1025 + 16-byte tag = 1041 ≤ rs 4096, and RFC 8188 requires the final record to be
-  shorter than rs (1041 < 4096): PASS. Header unchanged (`salt ‖ rs=4096 ‖ idlen=65 ‖ key`).
-- Receivers: Chromium, Firefox and WebKit decrypt `aes128gcm` by stripping trailing zeros to the
-  last-record delimiter; RFC 8291 §4 explicitly recommends padding. Body 1127 bytes is under the
-  4096-byte limit of Apple, FCM and Mozilla autopush and under `MAX_PUSH_BODY_BYTES` (compile-time
-  check in `crates/web-crypto/src/lib.rs:67`): PASS.
-- `encrypt_with` equivalence: `padded_len = 0` gives `record_len = len + 1`, `resize` is a no-op,
-  capacity identical: KAT output unchanged: PASS.
-- Overflow of the bound: `seal` refuses `plaintext.len() > 1024` and any `padded_len > 1025`
-  (`webpush.rs:288`); `render` (`crates/remote/src/push.rs:872`) refuses a > 1024 payload before
-  encryption; the send path propagates the error with `?` (`push.rs:2112`). A payload over the
-  bound is not sent at all (no shorter or longer body ever leaves): fails safe, no length leak,
-  no panic. Since 1024 + 1 = 1025 is always ≥ `len + 1`, every accepted plaintext pads to the
-  same length: PASS.
-- Constant length across kinds: PMP3 enumerates alert (both preview modes × 4 sources × 3
-  accounts × 2 kinds × 5 count shapes), back-online (4 reasons × 2), activity (3), test. These are
-  every arm of the `Message` match feeding `encrypt` in `push.rs`. Counts are `u32`, so even
-  `u32::MAX` adds at most a few digits, far below 1024; rp_id is constant per install.
-- Topic values deferred to a follow-up: documented in the ADR and `Docs/REMOTE_COMPANION.md`.
+- Error mapping: every former `?`/`map_err` path in `credentials.rs` now goes through `From<StateFileError>`; the
+  `From` match is exhaustive without a wildcard, so a new variant cannot silently map to `Io`. `offline.rs` and
+  `push.rs` `from_store_error` now take `impl Into<StoreError>` and still match on `StoreError`; both `StoreError`
+  and `StateFileError` inputs give the same `Refused`/`Malformed`/`Locked`/`Io` result as before. `enroll.rs` drops
+  the `StoreError::Malformed` arm, which `read_owned_file` never produced; `TooLarge` still maps to
+  `EnrollError::Malformed`, `Insecure` to `Insecure`, the rest to `Io`. `passkey_watch.rs`, `alerts.rs` and
+  `sessions_revoke.rs` discard the error type (`Err(_)`, `map_err(|_| ...)`, `let _ =`). PASS.
+- `write_atomic<R: Deref>` with `R::Target: Fn(&mut [u8]) -> Result<(), E>`: every caller passes `&RandomSource`
+  (`Arc<dyn Fn...>`) or `&system_random()`; the random fill is the first statement, so a failing source returns `Io`
+  before any path is created (scenario "random fails -> temp file left" not reachable). PASS.
+- Public paths kept by re-export (`credentials::{FileStamp, StoreLock}`, `server::UnixClock`, `journal::BoxFuture`);
+  `StoreError` keeps all variants and messages (enum body not in the diff). PASS.
+- Spec contradiction (section 4 graph `nix, thiserror` vs PR list "depends on 1") resolved in favour of the graph and
+  recorded in ADR item (4); SPL2 stays exact with `soos_deps: &[]`. PASS.
 
 ### PAM Concurrency & Deadlines
-- No change to `crates/pam` or any blocking path: N/A, PASS.
+- No `crates/pam` change; the new crate has no Tokio and no threads. N/A, PASS.
 
 ### Panic Safety & Fail-Closed
-- No `unwrap`/`expect`/indexing added in production; `saturating_add` and `max` only. The two
-  `const _: () = assert!` checks fail at compile time, never at run time: PASS.
+- New production code has no `unwrap`/`expect`/indexing; `u64::try_from(bound).unwrap_or(u64::MAX)` is the moved
+  code. Symlinked file or lock file -> `Insecure`; wrong owner or group/world bits -> `Insecure`; oversize ->
+  `TooLarge`; every store still refuses on these. No path turns an error into success. PASS.
 
 ### Test Integrity & Anti-Weakening
-- PMP1 fails against the old unpadded `encrypt` (length varies); PMP2 fails if the padding is
-  placed before the delimiter (prefix comparison) or not zero; PMP3 fails if any kind bypasses
-  `encrypt`'s padding; PMP4 fails if `encrypt` stops naming `PADDED_RECORD_PLAINTEXT_BYTES`: PASS.
+- See section 2: no assertion removed or relaxed; the two allow-list additions are planned migrations that keep the
+  sets exact. SPL13 strength: it pins the exported name set from both the crate root and all sources, forbids
+  `pub mod` and glob re-exports, forbids `tracing`/`tokio`/`zbus`/`soos_remote`/`soos_web_crypto`/`std::process`/
+  `create_dir`, pins `[dependencies]` to exactly `nix` + `thiserror` with no features/dev/build tables, forbids
+  re-definition of every moved item anywhere in the remote family, pins the three re-exports and the three mapping
+  arms, and that only `soos-remote` depends on the crate. Tried: adding a `pub fn extra` (caught by the name-set
+  equality), a `pub mod` (caught), re-defining `write_atomic` in `crates/remote` (caught), a mapping arm
+  `TooLarge => Self::Io` (caught: the expected arm string is missing). The parser has its own unit check. Behaviour of
+  the primitives stays covered by the unchanged store suites (`offline_tests` asserts no `.tmp-` residue,
+  `credentials_tests`, `push_tests`, `enroll_tests`). PASS.
 
 ### Memory, Bounds & Secrets
-- Record buffer is `Zeroizing`, capacity bounded by 1025 + 16; no logging added: PASS.
+- `read_owned_file_with_capacity` keeps the caller-supplied capacity (`push.rs` still passes `MAX_PUSH_STORE_BYTES + 1`
+  so the secret buffer never reallocates) and the `take(limit + 1)` bound. No logging in the crate. No `unsafe`;
+  `#![forbid(unsafe_code)]` present and registered. PASS.
 
 ### Supply Chain & Automation
-- No `Cargo.toml`, `Cargo.lock`, CI or script change; `soos-push-protocol` was already a
-  dependency of `soos-web-crypto`: PASS.
+- The new member uses workspace `nix`/`thiserror`, `publish.workspace = true` (private-crate exemption of
+  `deny.toml`), `[lints] workspace = true`; `Cargo.lock` adds only the internal package entry. No scripts or workflows
+  changed. PASS.
 
 ### English-Only Policy
-- All code, docs, records and commit messages in English: PASS.
+- All code, comments and documents are in English. PASS.
+
+### Registration Completeness (AGENTS.md crate rules)
+- Workspace member and `[workspace.dependencies]` entry, `Docs/COMPANION_STATE_CRATE.md` and its `Docs/README.md`
+  index entry, `AGENTS.md` and `AI/ARCHITECTURE.md` trees, forbid-unsafe list (invariant, ARCHITECTURE list, project
+  facts), exactly one new ADR, SPL13 row moved to Verified with unique IDs, walkthrough 379 unique. SPL10 timings are
+  agent-box figures only (stated in the walkthrough). PASS (branch name now `chore/extract-companion-state` in both records, one ADR entry).
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `tests/invariants/src/remote_push_contract.rs:925` — PMP4 is a textual
-  `contains("encrypt_with(")` scan; a rename import (`use …::encrypt_with as e;`) or a function
-  pointer (`let f = encrypt_with;`) would bypass it, and it only scans the companion family
-  (today `soos-remote` is the only dependent of `soos-web-crypto`, so no current bypass exists).
-  Consider also refusing the bare token `encrypt_with` outside `webpush.rs`, or gating
-  `encrypt_with` behind the `soft-authenticator` test feature in a later slice.
-- **[SUGGESTION]** `crates/web-crypto/src/webpush.rs:269` — `encrypt_with` stays `pub`; a
-  `#[doc(hidden)]` or a doc line "test vector only" would further discourage new callers.
-- **[SUGGESTION]** The plaintext bound depends on the rp_id length; a very long host name could
-  push one kind (likely activity in detailed mode) over 1024 and make that kind silently undeliverable.
-  Pre-existing behaviour, unchanged by this diff; worth a test with a 253-byte rp_id later.
-
-Rebase check (onto `739ca4b5`, after #780 and #782): the added and removed lines are identical to the diff reviewed on base `b0f0e433`; one ADR entry, PMP1–PMP4 once, walkthrough 377 unique (378 is #782), `mod push_padding_tests;` still registered in `tests/it/main.rs`.
-
-Records: three commits (fix, docs record, stale ADR copy removal), exactly one ADR entry added
-("Fixed-Length Web Push Bodies"), walkthrough 377 sequential after 376, matrix PMP1–PMP4.
+- **[RESOLVED]** `AI/DECISIONS.md`, `AI/walkthroughs/379_extract_companion_state.md:5` — the wrong branch name
+  `chore/extract-companion-state-slice` of the first review is corrected (`e834cae1`), and the stale ADR copy left by
+  the rebase is removed (`d0a45dc1`).
+- **[SUGGESTION]** `tests/invariants/src/crate_split_contract.rs` `public_names` — matches only `pub ` followed by a
+  space; a `pub` split across lines or a `#[macro_export] macro_rules!` would escape the allow-list. Rustfmt never
+  emits the former; consider also rejecting `macro_export` in the crate.
 
 ## 5. Final Verdict
 
