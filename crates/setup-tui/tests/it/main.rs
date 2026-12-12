@@ -1,7 +1,9 @@
 //! Contract tests of `soos-setup-tui` (GitHub #707 first slice, spec
 //! `AI/architect_spec_setup_wizard.md`, matrix STW1–STW11; second slice
 //! `AI/architect_spec_setup_tui_screen.md`, STW13–STW17; third slice
-//! `AI/architect_spec_setup_phase_retry.md`, STW18–STW20). One test binary for the crate
+//! `AI/architect_spec_setup_phase_retry.md`, STW18–STW20; #707.8
+//! `AI/architect_spec_setup_phase_model.md`, STW21–STW22, and
+//! `AI/architect_spec_setup_root_phase_retry.md`, STW23–STW25). One test binary for the crate
 //! (AGENTS.md "Crate Granularity").
 
 #![allow(

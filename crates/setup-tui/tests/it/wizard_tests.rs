@@ -327,7 +327,11 @@ fn test_stw15_regression_unknown_step_and_unchangeable_skip() {
             attempts: 1
         }
     );
-    assert_eq!(w.handle(Key::Char('r')), Action::Run(args(&["--yes"])));
+    // GitHub #707.8 second PR (STW24): a root flag phase that failed (exit 1) is retried alone.
+    assert_eq!(
+        w.handle(Key::Char('r')),
+        Action::Run(args(&["--yes", "--only-phase", "presence"]))
+    );
     w.run_finished(Some(40), &report(&[(Step::Build, Verdict::Failed)]));
     assert_eq!(
         w.flow().state(),

@@ -9,6 +9,7 @@ use ratatui::widgets::{Block, Borders, Gauge, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::answers::Mode;
+use crate::command::RootPhase;
 use crate::decisions::{Decision, Recommended};
 use crate::flow::{Choice, FlowState, MAX_ATTEMPTS};
 use crate::progress::StepStatus;
@@ -87,6 +88,15 @@ fn choice_label(c: Choice, scope: Option<RetryScope>) -> &'static str {
         }
         Choice::Retry if scope == Some(RetryScope::Companion) => {
             "Retry the phone companion only (the other steps are kept)"
+        }
+        Choice::Retry if scope == Some(RetryScope::RootPhase(RootPhase::Access)) => {
+            "Retry socket access only, then the rest of setup"
+        }
+        Choice::Retry if scope == Some(RetryScope::RootPhase(RootPhase::Presence)) => {
+            "Retry presence auto-unlock only, then the rest of setup"
+        }
+        Choice::Retry if scope == Some(RetryScope::RootPhase(RootPhase::LockWidget)) => {
+            "Retry the lock-screen widget only, then the rest of setup"
         }
         Choice::Retry => "Retry: run setup again (finished steps are kept)",
         Choice::Skip => "Skip this step",

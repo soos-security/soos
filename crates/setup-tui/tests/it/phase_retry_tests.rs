@@ -2,13 +2,17 @@
 //! every other failure keeps the full idempotent re-run; the result screen shows camera tips
 //! (third slice of GitHub #707, spec `AI/architect_spec_setup_phase_retry.md`). STW21–STW22: a
 //! failed phone companion (exit 5) is retried alone (`setup.sh --only-phase companion`, GitHub
-//! #707.8, spec `AI/architect_spec_setup_phase_model.md`).
+//! #707.8, spec `AI/architect_spec_setup_phase_model.md`). STW23–STW25: a failed root flag phase
+//! (access, presence, lock widget; exit 1) is retried alone, then the full command runs at once
+//! (GitHub #707.8 second PR, spec `AI/architect_spec_setup_root_phase_retry.md`).
 
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
 
 use soos_setup_tui::answers::parse_answers;
-use soos_setup_tui::command::{companion_retry_args, enrollment_retry_args, setup_args};
+use soos_setup_tui::command::{
+    companion_retry_args, enrollment_retry_args, root_phase_retry_args, setup_args, RootPhase,
+};
 use soos_setup_tui::flow::{Choice, FlowState, MAX_ATTEMPTS};
 use soos_setup_tui::progress::{RunReport, StepStatus, Verdict};
 use soos_setup_tui::steps::Step;
@@ -524,4 +528,343 @@ fn test_stw22_companion_result_offers_the_companion_only_retry() {
     let mut w = ran();
     w.run_finished(Some(3), &enrollment_failed());
     assert!(!screen(&w).contains("Retry the phone companion only"));
+}
+
+/// The wizard after its first run in Advanced mode, with the given questions answered by
+/// moving the cursor `n` options down (1 = on, 2 = off); returns the full command it ran.
+fn ran_answering(choices: &[(&str, usize)]) -> (Wizard, Vec<String>) {
+    let mut w = Wizard::new("scripts/setup.sh");
+    w.handle(Key::Down);
+    w.handle(Key::Enter);
+    while let Screen::Question(d) = w.screen() {
+        if let Some((_, n)) = choices.iter().find(|(k, _)| *k == d.key()) {
+            for _ in 0..*n {
+                w.handle(Key::Down);
+            }
+        }
+        w.handle(Key::Enter);
+    }
+    let Action::Run(full) = w.handle(Key::Enter) else {
+        panic!("the review screen runs the full command");
+    };
+    (w, full)
+}
+
+fn root_phase_failed(step: Step) -> RunReport {
+    let mut markers = vec![
+        (Step::Packages, Verdict::Done),
+        (Step::Toolchain, Verdict::Done),
+        (Step::Build, Verdict::Done),
+        (Step::System, Verdict::Done),
+    ];
+    for s in [Step::Access, Step::Presence, Step::LockScreen] {
+        if s == step {
+            markers.push((s, Verdict::Failed));
+            break;
+        }
+        markers.push((s, Verdict::Done));
+    }
+    report(&markers)
+}
+
+/// STW23: the root-flag-phase retry command is `--yes --only-phase <phase>`, a validated
+/// `--user`, then only that phase's own option when answered, exactly as the full command
+/// emits it; no option of another phase; inconsistent answers or an invalid value give no
+/// command. The phases map to their steps and to the allow-list of `setup.sh`.
+#[test]
+fn test_stw23_root_phase_retry_args() {
+    assert_eq!(
+        RootPhase::ALL.map(RootPhase::only_phase),
+        ["access", "presence", "lock-widget"]
+    );
+    assert_eq!(
+        RootPhase::ALL.map(RootPhase::step),
+        [Step::Access, Step::Presence, Step::LockScreen]
+    );
+    for phase in RootPhase::ALL {
+        assert_eq!(RootPhase::of_step(phase.step()), Some(phase));
+    }
+    for step in [
+        Step::System,
+        Step::DaemonCheck,
+        Step::Enrollment,
+        Step::Companion,
+    ] {
+        assert_eq!(RootPhase::of_step(step), None);
+    }
+
+    let none = parse_answers("").unwrap();
+    for phase in RootPhase::ALL {
+        assert_eq!(
+            root_phase_retry_args(&none, phase).unwrap(),
+            ["--yes", "--only-phase", phase.only_phase()]
+        );
+    }
+    let full = parse_answers(
+        "user = \"alice\"\nenroll = false\npresence = false\nlock_widget = true\n\
+         tailscale_login = \"alice@example.com\"\nrp_id = \"pc.tail1234.ts.net\"\nfunnel = true\n",
+    )
+    .unwrap();
+    assert_eq!(
+        root_phase_retry_args(&full, RootPhase::Access).unwrap(),
+        ["--yes", "--only-phase", "access", "--user", "alice"]
+    );
+    assert_eq!(
+        root_phase_retry_args(&full, RootPhase::Presence).unwrap(),
+        [
+            "--yes",
+            "--only-phase",
+            "presence",
+            "--user",
+            "alice",
+            "--presence",
+            "off"
+        ]
+    );
+    assert_eq!(
+        root_phase_retry_args(&full, RootPhase::LockWidget).unwrap(),
+        [
+            "--yes",
+            "--only-phase",
+            "lock-widget",
+            "--user",
+            "alice",
+            "--lock-widget",
+            "on"
+        ]
+    );
+    let full_args = setup_args(&full).unwrap();
+    for phase in RootPhase::ALL {
+        let retry = root_phase_retry_args(&full, phase).unwrap();
+        // Every option after `--only-phase <phase>` is an option pair of the full command.
+        for pair in retry[3..].chunks(2) {
+            assert!(
+                full_args.windows(2).any(|w| w == pair),
+                "{pair:?} not in {full_args:?}"
+            );
+        }
+        for other in [
+            "--no-enroll",
+            "--tailscale-login",
+            "--rp-id",
+            "--funnel",
+            "--no-remote",
+        ] {
+            assert!(
+                !retry.iter().any(|a| a == other),
+                "{other} never reaches {phase:?}"
+            );
+        }
+    }
+    let bad_user = parse_answers("user = \"root\"\n").unwrap();
+    assert_eq!(
+        root_phase_retry_args(&bad_user, RootPhase::Access),
+        Err(WizardError::InvalidValue { field: "user" })
+    );
+    let conflict = parse_answers("password_alerts = false\npush = true\n").unwrap();
+    assert!(matches!(
+        root_phase_retry_args(&conflict, RootPhase::Presence),
+        Err(WizardError::Conflict { .. })
+    ));
+}
+
+/// STW24: after exit 1 with a root flag phase failed in the run, retry runs that phase alone;
+/// its success marks the step done and queues the full command, taken once and run without a
+/// new confirmation; the full run then finishes the flow. A new exit 1 of the same phase is a
+/// new attempt; any other exit gives the full retry; a run without the phase's own `[FAIL]`
+/// marker, or another exit code, never gets the scope; the caps stay.
+#[test]
+fn test_stw24_root_phase_failure_retries_the_phase_then_the_rest() {
+    let (mut w, full) = ran_answering(&[("presence", 2)]);
+    assert_eq!(full, ["--yes", "--presence", "off"]);
+    let presence_only = Action::Run(args(&[
+        "--yes",
+        "--only-phase",
+        "presence",
+        "--presence",
+        "off",
+    ]));
+    w.run_finished(Some(1), &root_phase_failed(Step::Presence));
+    assert_eq!(w.screen(), Screen::Result);
+    assert_eq!(
+        w.retry_scope(),
+        Some(RetryScope::RootPhase(RootPhase::Presence))
+    );
+    assert_eq!(w.choices(), [Choice::Retry, Choice::Skip, Choice::Abort]);
+    assert_eq!(w.handle(Key::Enter), presence_only);
+    assert_eq!(
+        w.take_continuation(),
+        None,
+        "nothing queued while the retry runs"
+    );
+
+    // A new exit 1 of the same phase: a new attempt in the same scope.
+    w.run_finished(Some(1), &report(&[(Step::Presence, Verdict::Failed)]));
+    assert_eq!(
+        w.flow().state(),
+        FlowState::AwaitingChoice {
+            step: Step::Presence,
+            attempts: 2
+        }
+    );
+    assert_eq!(
+        w.retry_scope(),
+        Some(RetryScope::RootPhase(RootPhase::Presence))
+    );
+    assert_eq!(w.take_continuation(), None);
+    assert_eq!(w.handle(Key::Char('r')), presence_only);
+
+    // Success: the step is done, the full command follows at once, exactly once.
+    w.run_finished(Some(0), &report(&[(Step::Presence, Verdict::Done)]));
+    assert_eq!(
+        w.screen(),
+        Screen::Running,
+        "no confirmation screen in between"
+    );
+    assert_eq!(w.flow().state(), FlowState::Running(Step::LockScreen));
+    assert_eq!(w.take_continuation(), Some(full.clone()));
+    assert_eq!(w.take_continuation(), None, "taken once");
+    w.run_finished(
+        Some(0),
+        &report(&[
+            (Step::Access, Verdict::Done),
+            (Step::Presence, Verdict::Done),
+            (Step::LockScreen, Verdict::Done),
+            (Step::DaemonCheck, Verdict::Done),
+            (Step::Enrollment, Verdict::Done),
+        ]),
+    );
+    assert_eq!(
+        w.take_continuation(),
+        None,
+        "no continuation after a full run"
+    );
+    assert_eq!(w.screen(), Screen::Done);
+    assert_eq!(w.flow().state(), FlowState::Finished);
+    assert_eq!(w.failed_runs(), 2);
+    assert_eq!(w.handle(Key::Enter), Action::Quit(0));
+
+    // The full run after the retry may fail later: the usual scopes apply to it.
+    let (mut w, _) = ran_answering(&[]);
+    w.run_finished(Some(1), &root_phase_failed(Step::Access));
+    assert_eq!(
+        w.retry_scope(),
+        Some(RetryScope::RootPhase(RootPhase::Access))
+    );
+    assert_eq!(
+        w.handle(Key::Char('r')),
+        Action::Run(args(&["--yes", "--only-phase", "access"]))
+    );
+    w.run_finished(Some(0), &report(&[(Step::Access, Verdict::Done)]));
+    assert_eq!(w.take_continuation(), Some(args(&["--yes"])));
+    w.run_finished(Some(3), &enrollment_failed());
+    assert_eq!(w.retry_scope(), Some(RetryScope::Enrollment));
+    assert_eq!(w.take_continuation(), None);
+
+    // A refused retry (a precondition, exit 2) or a refused root half (exit 4) gives the full
+    // retry, and its success queues nothing.
+    for refusal in [2, 4] {
+        let (mut w, full) = ran_answering(&[("lock_widget", 2)]);
+        w.run_finished(Some(1), &root_phase_failed(Step::LockScreen));
+        assert_eq!(
+            w.retry_scope(),
+            Some(RetryScope::RootPhase(RootPhase::LockWidget))
+        );
+        assert_eq!(
+            w.handle(Key::Char('r')),
+            Action::Run(args(&[
+                "--yes",
+                "--only-phase",
+                "lock-widget",
+                "--lock-widget",
+                "off"
+            ]))
+        );
+        w.run_finished(Some(refusal), &RunReport::new());
+        assert_eq!(w.retry_scope(), Some(RetryScope::FullRun), "exit {refusal}");
+        assert_eq!(w.handle(Key::Char('r')), Action::Run(full.clone()));
+        w.run_finished(Some(0), &RunReport::new());
+        assert_eq!(w.take_continuation(), None);
+        assert_eq!(w.screen(), Screen::Done);
+    }
+
+    // Never the scope: exit 1 without the phase's own [FAIL] marker, or another exit code.
+    let (mut w, _) = ran_answering(&[]);
+    w.run_finished(
+        Some(1),
+        &report(&[
+            (Step::Packages, Verdict::Done),
+            (Step::Toolchain, Verdict::Done),
+            (Step::Build, Verdict::Done),
+            (Step::System, Verdict::Done),
+            (Step::Access, Verdict::Done),
+        ]),
+    );
+    assert_eq!(
+        w.flow().state(),
+        FlowState::AwaitingChoice {
+            step: Step::Presence,
+            attempts: 1
+        }
+    );
+    assert_eq!(w.retry_scope(), Some(RetryScope::FullRun));
+    let (mut w, _) = ran_answering(&[]);
+    w.run_finished(Some(70), &root_phase_failed(Step::Presence));
+    assert_eq!(w.retry_scope(), Some(RetryScope::FullRun));
+    let (mut w, _) = ran_answering(&[]);
+    w.run_finished(Some(1), &report(&[(Step::System, Verdict::Failed)]));
+    assert_eq!(w.retry_scope(), Some(RetryScope::FullRun));
+
+    // Caps: 3 attempts of the step, then skip (presence) or abort only (access is core).
+    let (mut w, _) = ran_answering(&[]);
+    for attempt in 1..=MAX_ATTEMPTS {
+        w.run_finished(Some(1), &root_phase_failed(Step::Access));
+        assert_eq!(
+            w.flow().state(),
+            FlowState::AwaitingChoice {
+                step: Step::Access,
+                attempts: attempt
+            }
+        );
+        if attempt < MAX_ATTEMPTS {
+            assert_eq!(
+                w.handle(Key::Char('r')),
+                Action::Run(args(&["--yes", "--only-phase", "access"]))
+            );
+        }
+    }
+    assert_eq!(w.choices(), [Choice::Abort]);
+    assert_eq!(w.handle(Key::Char('r')), Action::None);
+}
+
+/// STW25: the result screen of a failed root flag phase offers that phase alone, then the rest
+/// of setup; another failed step does not.
+#[test]
+fn test_stw25_root_phase_result_offers_the_phase_only_retry() {
+    for (step, label) in [
+        (
+            Step::Access,
+            "Retry socket access only, then the rest of setup",
+        ),
+        (
+            Step::Presence,
+            "Retry presence auto-unlock only, then the rest of setup",
+        ),
+        (
+            Step::LockScreen,
+            "Retry the lock-screen widget only, then the rest of setup",
+        ),
+    ] {
+        let (mut w, _) = ran_answering(&[]);
+        w.run_finished(Some(1), &root_phase_failed(step));
+        let s = screen(&w);
+        assert!(s.contains(label), "{label} missing:\n{s}");
+        assert!(!s.contains("run setup again"), "{s}");
+        assert!(!s.contains("Camera tips"), "{s}");
+    }
+    let (mut w, _) = ran_answering(&[]);
+    w.run_finished(Some(40), &report(&[(Step::Build, Verdict::Failed)]));
+    let s = screen(&w);
+    assert!(s.contains("Retry: run setup again"), "{s}");
+    assert!(!s.contains("only, then the rest of setup"), "{s}");
 }
