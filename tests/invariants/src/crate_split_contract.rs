@@ -1265,3 +1265,259 @@ fn test_spl15_admission_is_tokio_free() {
         "crates/daemon/src/error.rs maps AdmissionConfigError to DaemonError::Config(message)"
     );
 }
+
+/// The integration test binaries of `soos-remote` kept apart from the consolidated `tests/it`
+/// target (spec section 4, PR 7): the suites that change process-global state. Closed list:
+/// a new suite goes into `tests/it`, and a suite leaves it only by an amendment of the spec.
+const REMOTE_SEPARATE_TEST_BINARIES: [&str; 3] = [
+    "log_filter_tests",
+    "process_guard_tests",
+    "ring_server_tests",
+];
+
+/// Module names declared as `mod <name>;` (optionally `pub`) in `text`, in order.
+fn file_module_declarations(text: &str) -> Vec<String> {
+    strip_comments(text)
+        .lines()
+        .filter_map(|line| {
+            let t = line.trim();
+            let t = t.strip_prefix("pub ").unwrap_or(t);
+            let name = t.strip_prefix("mod ")?.strip_suffix(';')?;
+            (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+                .then(|| name.to_string())
+        })
+        .collect()
+}
+
+/// Every way the test layout of one crate departs from the consolidated shape of spec section 4
+/// (PR 6 and PR 7): `tests/*.rs` holds exactly the `separate` suites, `tests/it/main.rs` is the
+/// only directory target and declares exactly the `tests/it/*.rs` files (an undeclared file
+/// would silently never compile, and its tests would vanish), the shared helpers of
+/// `tests/common/` are declared once by `tests/common/mod.rs` and reach `tests/it` only through
+/// it, and the manifest keeps Cargo's automatic test discovery. `files` are the crate's `.rs`
+/// files as `(path relative to the crate's tests directory, content)`.
+fn test_layout_violations(
+    files: &[(String, String)],
+    manifest: &str,
+    separate: &[&str],
+) -> Vec<String> {
+    let mut violations = Vec::new();
+    let stems = |dir: &str| -> Vec<String> {
+        let mut out: Vec<String> = files
+            .iter()
+            .filter_map(|(rel, _)| {
+                let rest = if dir.is_empty() {
+                    rel.as_str()
+                } else {
+                    rel.strip_prefix(dir)?.strip_prefix('/')?
+                };
+                (!rest.contains('/'))
+                    .then(|| rest.strip_suffix(".rs"))
+                    .flatten()
+                    .map(str::to_string)
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    let content = |rel: &str| {
+        files
+            .iter()
+            .find(|(r, _)| r == rel)
+            .map(|(_, c)| c.as_str())
+    };
+
+    let mut expected: Vec<String> = separate.iter().map(|s| s.to_string()).collect();
+    expected.sort();
+    let top = stems("");
+    if top != expected {
+        violations.push(format!(
+            "tests/*.rs must be exactly the separate suites {expected:?}, found {top:?}"
+        ));
+    }
+
+    let mut targets: Vec<&str> = files
+        .iter()
+        .filter_map(|(rel, _)| rel.strip_suffix("/main.rs"))
+        .filter(|dir| !dir.contains('/'))
+        .collect();
+    targets.sort_unstable();
+    if targets != ["it"] {
+        violations.push(format!(
+            "tests/it/main.rs must be the only directory test target, found {targets:?}"
+        ));
+    }
+
+    match content("it/main.rs") {
+        None => violations.push("tests/it/main.rs is missing".to_string()),
+        Some(main) => {
+            let mut declared: Vec<String> = file_module_declarations(main)
+                .into_iter()
+                .filter(|m| m != "common")
+                .collect();
+            declared.sort();
+            let mut on_disk: Vec<String> =
+                stems("it").into_iter().filter(|s| s != "main").collect();
+            on_disk.sort();
+            if declared != on_disk {
+                violations.push(format!(
+                    "tests/it/main.rs must declare exactly the tests/it/*.rs suites: declared {declared:?}, on disk {on_disk:?}"
+                ));
+            }
+            if !main.contains("#[path = \"../common/mod.rs\"]\nmod common;") {
+                violations.push(
+                    "tests/it/main.rs must include the shared helpers once with `#[path = \"../common/mod.rs\"] mod common;`"
+                        .to_string(),
+                );
+            }
+        }
+    }
+
+    for (rel, text) in files {
+        if rel.starts_with("it/") && rel != "it/main.rs" && strip_comments(text).contains("#[path")
+        {
+            violations.push(format!(
+                "tests/{rel} must import the shared helpers as `use crate::common::<name>;`, not include its own copy with #[path]"
+            ));
+        }
+    }
+
+    let helpers: Vec<String> = stems("common").into_iter().filter(|s| s != "mod").collect();
+    if !helpers.is_empty() {
+        match content("common/mod.rs") {
+            None => violations.push("tests/common/mod.rs is missing".to_string()),
+            Some(module) => {
+                let mut declared = file_module_declarations(module);
+                declared.sort();
+                if declared != helpers {
+                    violations.push(format!(
+                        "tests/common/mod.rs must declare exactly the helper files: declared {declared:?}, on disk {helpers:?}"
+                    ));
+                }
+            }
+        }
+    }
+
+    let discovery_disabled = manifest
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#'))
+        .any(|l| l == "[[test]]" || l.starts_with("autotests"));
+    if discovery_disabled {
+        violations.push(
+            "the manifest must keep Cargo's automatic test discovery (no [[test]], no autotests)"
+                .to_string(),
+        );
+    }
+    violations
+}
+
+/// The `.rs` files under `<crate_dir>/tests`, relative to that directory.
+fn crate_test_files(crate_dir: &str) -> Vec<(String, String)> {
+    let prefix = format!("{crate_dir}/tests/");
+    crate::remote_companion_contract::rust_files_under(
+        &workspace_root(),
+        &format!("{crate_dir}/tests"),
+    )
+    .into_iter()
+    .map(|(rel, content)| {
+        let rel = rel.strip_prefix(&prefix).unwrap_or(&rel).to_string();
+        (rel, content)
+    })
+    .collect()
+}
+
+#[test]
+fn test_spl16_test_binaries_match_the_allow_list() {
+    // PR 7: `soos-remote`. PR 6 adds `soos-daemon` with its own allow-list.
+    let violations = test_layout_violations(
+        &crate_test_files("crates/remote"),
+        &read("crates/remote/Cargo.toml"),
+        &REMOTE_SEPARATE_TEST_BINARIES,
+    );
+    assert!(
+        violations.is_empty(),
+        "crates/remote/tests departs from the consolidated layout (SPL16):\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn test_spl16_layout_check_catches_planted_departures() {
+    let file = |rel: &str, text: &str| (rel.to_string(), text.to_string());
+    let good = vec![
+        file("a_tests.rs", "#[test]\nfn test_a() {}\n"),
+        file("common/mod.rs", "//! doc\npub mod helper;\n"),
+        file("common/helper.rs", "pub fn help() {}\n"),
+        file(
+            "it/main.rs",
+            "//! doc\n#[path = \"../common/mod.rs\"]\nmod common;\n\nmod b_tests;\nmod c_tests;\n",
+        ),
+        file("it/b_tests.rs", "use crate::common::helper;\n"),
+        file("it/c_tests.rs", "#[test]\nfn test_c() {}\n"),
+    ];
+    assert_eq!(
+        test_layout_violations(&good, "[package]\n", &["a_tests"]),
+        Vec::<String>::new(),
+        "the consolidated layout passes"
+    );
+
+    // (what is planted, the files, the expected violation text)
+    type Case = (&'static str, Vec<(String, String)>, &'static str);
+    let planted: [Case; 6] = [
+        (
+            "an undeclared suite in tests/it",
+            [good.clone(), vec![file("it/d_tests.rs", "")]].concat(),
+            "must declare exactly the tests/it/*.rs suites",
+        ),
+        (
+            "a new top-level test binary",
+            [good.clone(), vec![file("e_tests.rs", "")]].concat(),
+            "must be exactly the separate suites",
+        ),
+        (
+            "a second directory target",
+            [good.clone(), vec![file("other/main.rs", "")]].concat(),
+            "only directory test target",
+        ),
+        (
+            "a private helper copy",
+            [
+                good.clone(),
+                vec![file(
+                    "it/f_tests.rs",
+                    "#[path = \"../common/helper.rs\"]\nmod helper;\n",
+                )],
+            ]
+            .concat(),
+            "not include its own copy",
+        ),
+        (
+            "an undeclared helper",
+            [good.clone(), vec![file("common/extra.rs", "")]].concat(),
+            "must declare exactly the helper files",
+        ),
+        (
+            "a declared suite without its file",
+            good.iter()
+                .filter(|(rel, _)| rel != "it/c_tests.rs")
+                .cloned()
+                .collect(),
+            "must declare exactly the tests/it/*.rs suites",
+        ),
+    ];
+    for (what, files, expected) in planted {
+        let violations = test_layout_violations(&files, "[package]\n", &["a_tests"]);
+        assert!(
+            violations.iter().any(|v| v.contains(expected)),
+            "{what} must be reported ({expected}), got {violations:?}"
+        );
+    }
+    let violations = test_layout_violations(&good, "[[test]]\nname = \"x\"\n", &["a_tests"]);
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.contains("automatic test discovery")),
+        "a [[test]] table must be reported, got {violations:?}"
+    );
+}
