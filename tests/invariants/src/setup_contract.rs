@@ -1752,6 +1752,87 @@ fn test_set44_only_phase_enrollment_retries_enrollment_alone() {
     assert!(!has_line(&h.log_lines(), &["soos-enroll"]));
 }
 
+/// SET47 (GitHub #707.8, spec `AI/architect_spec_setup_phase_model.md`): the `--only-phase`
+/// allow-list is exactly `enrollment|companion|lockscreen`, documented by `--help`; build,
+/// system and every root phase other than the enrollment stay refused; the user phases have no
+/// root half (`--system-phase --only-phase companion|lockscreen` exits 2); the full-run
+/// escalation is unchanged.
+#[test]
+fn test_set47_only_phase_allow_list_is_enumerated() {
+    let script = read_repo(SETUP);
+    let block = script
+        .split("        --only-phase)\n")
+        .nth(1)
+        .and_then(|s| s.split("            shift 2\n").next())
+        .expect("the --only-phase case block");
+    let labels: Vec<&str> = block
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#') && l.contains(") "))
+        .map(|l| l.split(')').next().unwrap_or(""))
+        .collect();
+    assert_eq!(
+        labels,
+        ["enrollment|companion|lockscreen", "*"],
+        "the allow-list is one enumerated case label: {block}"
+    );
+    assert!(
+        script.contains(
+            "SYSTEM_ARGS=(--system-phase --yes --user \"${TARGET_USER}\" --artifact-dir \"${ARTIFACT_DIR}\""
+        ),
+        "the full-run escalation keeps its arguments"
+    );
+
+    let mut h = Harness::new("onlyphase_list");
+    let help = text(&h.run(&["--help"]));
+    let option = help
+        .split("--only-phase <PHASE>")
+        .nth(1)
+        .and_then(|s| s.split("  --distro").next())
+        .expect("--only-phase help paragraph");
+    for phase in ["enrollment", "companion", "lockscreen"] {
+        assert!(option.contains(phase), "--help documents {phase}: {option}");
+    }
+    let before = h.snapshot();
+    for phase in [
+        "packages",
+        "toolchain",
+        "build",
+        "system",
+        "access",
+        "presence",
+        "lock-widget",
+        "verify",
+        "state",
+        "push-sender",
+    ] {
+        let out = h.run(&["--yes", "--only-phase", phase]);
+        assert_eq!(code(&out), 2, "{phase} must stay refused: {}", text(&out));
+        assert!(
+            text(&out).contains("--only-phase takes enrollment, companion or lockscreen"),
+            "{}",
+            text(&out)
+        );
+        assert!(h.log_lines().is_empty(), "{phase}: nothing runs");
+    }
+    h.set_env("STUB_AS_ROOT", "1");
+    for phase in ["companion", "lockscreen"] {
+        let out = h.run(&[
+            "--system-phase",
+            "--yes",
+            "--user",
+            "alice",
+            "--local-seat",
+            "yes",
+            "--only-phase",
+            phase,
+        ]);
+        assert_eq!(code(&out), 2, "{phase}: {}", text(&out));
+        assert!(h.log_lines().is_empty(), "{phase}: nothing runs");
+    }
+    assert_eq!(before, h.snapshot(), "refused runs write nothing");
+}
+
 /// SET18: presence auto-unlock stays on by default; `--presence off|on` toggles the flag and is
 /// idempotent; an existing flag is never removed without `--presence on`.
 #[test]
