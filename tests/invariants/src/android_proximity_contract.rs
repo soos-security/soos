@@ -448,3 +448,40 @@ fn test_pxa6_docs_adr_matrix_and_walkthrough() {
     assert!(exists(WALKTHROUGH), "{WALKTHROUGH}");
     assert!(exists(SPEC), "{SPEC}");
 }
+
+/// PXA7 (review of #824, GitHub #682 last code slice): a failed typed `startForeground` falls back
+/// to the plain call below Android 14 and otherwise stops cleanly (never a "did not call
+/// startForeground" crash path without an answer); the first Keystore key generation runs on a
+/// background executor, and the GATT server opens on the main thread once it is done.
+#[test]
+fn test_pxa7_foreground_fallback_and_key_off_the_main_thread() {
+    let service = kotlin_main(SERVICE_KT);
+    for needle in [
+        "private fun enterForeground(): Boolean",
+        "startForeground(NOTIFICATION_ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)",
+        "Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE",
+        "startForeground(NOTIFICATION_ID, note)",
+        "if (!enterForeground())",
+        "Executors.newSingleThreadExecutor()",
+        "keys.shutdownNow()",
+        "main.post { serve(key) }",
+        "private fun serve(key: ByteArray?)",
+    ] {
+        assert!(service.contains(needle), "{SERVICE_KT} needs {needle}");
+    }
+    // The key is read once, inside the executor block; the GATT server opens only in `serve`.
+    assert_eq!(service.matches("ProximityKey.publicPoint()").count(), 1);
+    let block = service.find("keys.execute {").expect("executor block");
+    let read = service.find("ProximityKey.publicPoint()").unwrap();
+    let posted = service.find("main.post { serve(key) }").unwrap();
+    assert!(
+        block < read && read < posted,
+        "the key is read on the executor"
+    );
+    assert_eq!(service.matches("openGattServer(").count(), 1);
+    let serve = service.find("private fun serve(").unwrap();
+    let open = service.find("openGattServer(").unwrap();
+    assert!(open > serve, "the GATT server opens in serve()");
+    // A result after a stop or after onDestroy is dropped.
+    assert!(service.contains("if (destroyed || machine.state != ProximityState.STARTING) return"));
+}
