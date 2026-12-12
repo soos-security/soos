@@ -9,6 +9,10 @@
   their signatures; every caller (`supervisor.rs`, `pipewire.rs`, `pulse.rs`, `tools.rs`, `mock.rs`,
   `system.rs`, `sink.rs`) is untouched.
 
+> **Superseded 2026-12-12 (GitHub #743, `AI/architect_spec_ring_tone_p1.md`)**: the tone "P" specified
+> here is replaced by the P1 "pi, biiiiu" call, because P stays recognisable as a specific PASS device
+> and soos is a public repository. This spec is kept for history.
+
 ## 1. Owner decisions (2026-12-10, chat with the owner)
 
 1. The ring sound becomes an SCBA PASS-style pattern of **two alarms that alternate**: owner preview "P"

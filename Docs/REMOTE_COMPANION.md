@@ -1819,7 +1819,7 @@ GitHub #678, ADR 2026-12-03 "Find-My-PC Ring in `soos-remote` Through the New `s
 matrix rows RNG1 to RNG19, invariant `remote_ring_contract`. The phone web app has a **Find my PC**
 card: a volume slider (1 to 100 %, default 60 since GitHub #741; 100 % was too loud on laptop speakers), a duration (5, 15, 30, 60 or 120 s, default 30)
 and **Ring the PC** / **Stop the ring**. The PC plays one alarm that is generated in code (a
-firefighter PASS-style pattern of two alternating alarms, a high sweep then a pulsed tone with lower chords, about 3 to 4.3 kHz, repeating every 10.6 s, with a one-second fade-in; no sound file, no temporary file) on its audio output,
+two-part call, a short steady "pi" at 1.6 kHz then a longer "biiiiu" falling from 2.3 to 1.75 kHz, repeating every 0.46 s, with a one-second fade-in; GitHub #743 replaced the earlier PASS-style pattern; no sound file, no temporary file) on its audio output,
 at the chosen volume, for at most the chosen time. The Android app and the lock-screen notice
 follow in a later pull request; the routes below are the contract they consume.
 
@@ -1894,7 +1894,8 @@ GitHub #743, ADR 2026-12-10 "Intruder Alarm: Local Lock-Screen Trigger of the Ri
 (default 3, 1 to 10) typed on the **lock screen** while the session is locked, or until the session
 is unlocked, whichever comes first. The lock-screen **flash** starts at the same moment and outlives
 the siren: it lasts until the alarm is disarmed or a successful unlock is observed (part 2b, below).
-**Disarming never unlocks the PC.** It is the only ring that starts without a passkey: it can only
+The alarm plays the same generated tone as the find-my ring (the "pi, biiiiu" call repeating every
+0.46 s, `AI/architect_spec_ring_tone_p1.md`). **Disarming never unlocks the PC.** It is the only ring that starts without a passkey: it can only
 be caused by failed passwords that journald attributes to a configured lock-screen program.
 
 - **Turning the feature on.** `intruder_alarm = true` in `remote.toml` (it requires
