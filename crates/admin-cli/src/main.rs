@@ -164,6 +164,20 @@ fn run() -> Result<(), AdminCliError> {
 
         Commands::Proximity(args) => run_proximity(&args.action, cli.format),
 
+        Commands::Remote(args) => match args.action {
+            soos_admin_cli::args::RemoteAction::ServeCheck => {
+                let report = soos_admin_cli::serve_check::serve_check();
+                match cli.format {
+                    OutputFormat::Table => print!("{}", report.format_table()),
+                    OutputFormat::Json => println!("{}", report.to_json()),
+                }
+                let code = report.exit_code();
+                if code != 0 {
+                    std::process::exit(code);
+                }
+            }
+        },
+
         Commands::Pam(args) => match &args.action {
             soos_admin_cli::PamAction::Check { pam_dir, services } => {
                 let report = soos_admin_cli::pam_check::check_pam_services(pam_dir, services)?;

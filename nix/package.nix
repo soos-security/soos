@@ -69,7 +69,8 @@ rustPlatform.buildRustPackage {
     substituteInPlace crates/admin-cli/src/programs.rs \
       --replace-fail '"/usr/sbin/usermod"' '"/run/current-system/sw/bin/usermod"' \
       --replace-fail '"/usr/bin/journalctl"' '"/run/current-system/sw/bin/journalctl"' \
-      --replace-fail '"/usr/bin/systemctl"' '"/run/current-system/sw/bin/systemctl"'
+      --replace-fail '"/usr/bin/systemctl"' '"/run/current-system/sw/bin/systemctl"' \
+      --replace-fail '"/usr/bin/tailscale"' '"/run/current-system/sw/bin/tailscale"'
   '';
 
   nativeBuildInputs = [

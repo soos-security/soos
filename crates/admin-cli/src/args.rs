@@ -89,6 +89,26 @@ pub enum Commands {
 
     /// BLE proximity token: read-only pairing status (GitHub #682; the gate is off).
     Proximity(ProximityArgs),
+
+    /// Remote companion checks (read-only; GitHub #586).
+    Remote(RemoteArgs),
+}
+
+/// Arguments for the `remote` command (GitHub #586).
+#[derive(Parser, Debug, Clone)]
+pub struct RemoteArgs {
+    /// Check to run.
+    #[command(subcommand)]
+    pub action: RemoteAction,
+}
+
+/// `remote` checks.
+#[derive(Subcommand, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteAction {
+    /// Read `tailscale serve status --json` and warn when the node name serves anything besides
+    /// the companion (another path of port 443 or another port); exit 0 dedicated or nothing
+    /// published, 1 shared, 2 unknown. Never changes the Serve configuration.
+    ServeCheck,
 }
 
 /// Arguments for the `face` and `presence` commands (GitHub #758). There is deliberately no

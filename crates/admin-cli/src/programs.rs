@@ -14,3 +14,7 @@ pub const JOURNALCTL_PROGRAM: &str = "/usr/bin/journalctl";
 
 /// `systemctl` (`/usr/bin` on every supported merged-`/usr` distribution).
 pub const SYSTEMCTL_PROGRAM: &str = "/usr/bin/systemctl";
+
+/// `tailscale`, read-only `serve status --json` of `remote serve-check` (GitHub #586). The
+/// official packages of every supported distribution install it in `/usr/bin`.
+pub const TAILSCALE_PROGRAM: &str = "/usr/bin/tailscale";

@@ -4165,12 +4165,14 @@ print_companion_guide() {
         info "     Funnel publishes every handler on port 443 of this node, not only the companion, and replaces the one at /: move any other port-443 handler to another port (or stop) before you run:"
         info "       tailscale funnel --bg unix:${REMOTE_SOCKET}"
         info "     Dedicate this Tailscale node name to the companion: any other web content served on the same name (another path or port) shares its origin and cookies, so do not publish anything else on it (Docs/REMOTE_COMPANION.md section 8)."
+        info "     Then check it (read-only; warns about any other path or port on this name): soos-admin remote serve-check"
         info "     Funnel must be allowed for this node by the funnel attribute of your tailnet policy (Tailscale admin console)."
         warn "     From the Internet, whoever holds a passkey of this PC (for example a stolen phone that passes its screen lock) can then ${reach}. Removing the public listener later is a Tailscale command (Docs/REMOTE_COMPANION.md section 2b; soos-gui shows it under Internet access)."
     else
         info "  1. Publish the companion on your tailnet:"
         info "       tailscale serve --bg unix:${REMOTE_SOCKET}"
         info "     Dedicate this Tailscale node name to the companion: any other web content served on the same name (another path or port) shares its origin and cookies, so do not publish anything else on it (Docs/REMOTE_COMPANION.md section 8)."
+        info "     Then check it (read-only; warns about any other path or port on this name): soos-admin remote serve-check"
     fi
     info "  2. On the phone open https://${COMPANION_RP_ID} and add it to the home screen."
     info "  3. Register the phone's passkey over the tailnet: at this PC run soos-remote enroll-code and type the code on the phone (it is shown only on this PC)."

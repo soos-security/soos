@@ -21,6 +21,8 @@
 //!   under the dedicated `org.soos.admin` polkit action
 //! - `proximity status`: read-only pairing report of the BLE proximity token (GitHub #682); never
 //!   prints the Bluetooth address or the public key
+//! - `remote serve-check`: read-only check that the Tailscale node name serves only the remote
+//!   companion (security review 2026-11-10, PWEB-01, GitHub #586; see [`serve_check`])
 
 #![forbid(unsafe_code)]
 
@@ -39,6 +41,7 @@ mod pam_stack;
 pub mod programs;
 pub mod proximity;
 pub mod redact;
+pub mod serve_check;
 pub mod status;
 pub mod test_pam;
 pub mod user;
