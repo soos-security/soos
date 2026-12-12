@@ -371,9 +371,10 @@ Details: `Docs/REMOTE_COMPANION.md` §2c.
 
 ## 5b. The intruder alarm lights (`services.soos.lights`), section soos-lights
 
-> **Photosensitivity warning.** `soos-lights` strobes the room lighting red about 4 times per
-> second while the intruder alarm flashes (3 flashes of 60 ms within 760 ms, an 8.3 Hz burst),
-> above the WCAG 2.3.1 three-flash threshold, for everyone in the room. Set
+> **Photosensitivity warning.** `soos-lights` strobes the room lighting red while the intruder
+> alarm flashes: a 300 ms cycle inside a burst (3 flashes of 150 ms, 150 ms apart, the third
+> ending at 750 ms, then 750 ms dark, a 1.5 s period), at most three flashes in any one second, at the WCAG 2.3.1 general limit for
+> the commanded signal; it remains a large saturated-red flash for everyone in the room. Set
 > `services.soos.lights.reduceMotion = true;` for a 1 Hz pulse (`SOOS_REDUCE_MOTION=1`), or
 > choose `pulse` or `steady` per device in `~/.config/soos/lights.toml`. A device whose flash
 > mode auto-saves to its firmware is always held steady (`Docs/LIGHTS_CRATE.md`).

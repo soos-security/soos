@@ -6,6 +6,11 @@
 //! `soos_intruder::strobe::steps` at absolute deadlines (an injected clock), no catch-up burst
 //! after a late wake, the server guard (one reconnect and retry, then dropped), and one
 //! stalled device never delaying another.
+//!
+//! Part 3b (revision 6, §3b.7 tests 1 and 5b, §3b.8 migrations; matrix ITA49, ITA50): the
+//! lights strobe with their own table `LIGHTS_STROBE_STEPS` (150/150 ×3 then 750 ms) while
+//! the vignette table `soos_intruder::strobe::steps(false)` stays unchanged, and the driver
+//! sends transitions only (one frame per step boundary, no resend) even with spurious wakes.
 
 #![allow(
     clippy::unwrap_used,
@@ -33,7 +38,9 @@ use common::{frames, of, strobe_frames};
 use soos_intruder::strobe::steps;
 use soos_lights::driver::{
     choose_plan, effective_pattern, pattern_steps, plan_after_custom_mode, run_driver,
-    step_position, DriverOutcome, DriverSpec, Plan, StepPosition, STOP_POLL_MS,
+    step_position, DriverOutcome, DriverSpec, Plan, StepPosition, LIGHTS_FLASH_OFF_MS,
+    LIGHTS_FLASH_ON_MS, LIGHTS_LAST_OFF_MS, LIGHTS_STROBE_PERIOD_MS, LIGHTS_STROBE_STEPS,
+    STOP_POLL_MS,
 };
 use soos_lights::sdk::codec::{
     BLACK, MODE_COLORS_MODE_SPECIFIC, MODE_COLORS_PER_LED, MODE_FLAG_HAS_MODE_SPECIFIC_COLOR,
@@ -51,6 +58,9 @@ struct FakeClock {
     now: Mutex<u64>,
     deadlines: Mutex<Vec<u64>>,
     late: Mutex<HashMap<u64, u64>>,
+    /// Part 3b test 5b: `Some(n)` makes every sleep return after at most `n` ms (a spurious
+    /// early wake), before its deadline.
+    early_wake_ms: Option<u64>,
     stop_at: u64,
     stop: Arc<AtomicBool>,
 }
@@ -61,6 +71,7 @@ impl FakeClock {
             now: Mutex::new(0),
             deadlines: Mutex::new(Vec::new()),
             late: Mutex::new(HashMap::new()),
+            early_wake_ms: None,
             stop_at,
             stop: Arc::clone(stop),
         }
@@ -85,6 +96,10 @@ impl Clock for FakeClock {
             .remove(&deadline_ms)
             .unwrap_or(deadline_ms);
         let mut now = self.now.lock().unwrap();
+        let actual = match self.early_wake_ms {
+            Some(step) => actual.min((*now).saturating_add(step)),
+            None => actual,
+        };
         *now = (*now).max(actual);
         if *now >= self.stop_at {
             self.stop.store(true, Ordering::SeqCst);
@@ -327,11 +342,16 @@ fn test_ita38_effective_pattern() {
 // Test 7 — the schedule
 // ---------------------------------------------------------------------------------------
 
-/// ITA38 (test 7): the tables of the patterns come from `soos_intruder::strobe::steps`.
+/// ITA38 (test 7): the reduced and pulse tables come from
+/// `soos_intruder::strobe::steps(true)`; `Strobe` uses the lights table `LIGHTS_STROBE_STEPS`
+/// (Part 3b).
 #[test]
 fn test_ita38_pattern_steps_from_intruder() {
     assert!(!steps(false).is_empty());
-    assert_eq!(pattern_steps(Pattern::Strobe, false), steps(false));
+    assert_eq!(
+        pattern_steps(Pattern::Strobe, false),
+        &LIGHTS_STROBE_STEPS[..]
+    );
     assert_eq!(pattern_steps(Pattern::Strobe, true), steps(true));
     assert_eq!(pattern_steps(Pattern::Pulse, false), steps(true));
     assert_eq!(pattern_steps(Pattern::Pulse, true), steps(true));
@@ -342,54 +362,54 @@ fn test_ita38_pattern_steps_from_intruder() {
 /// ITA38 (test 7): the step containing a time, from an origin; before the origin is step 0.
 #[test]
 fn test_ita38_step_position() {
-    let t = steps(false);
+    let t = pattern_steps(Pattern::Strobe, false);
     let at = |now| step_position(t, 1000, now);
     assert_eq!(
         at(1000),
         StepPosition {
             index: 0,
             on: true,
-            ends_at_ms: 1060
+            ends_at_ms: 1150
         }
     );
     assert_eq!(
-        at(1059),
+        at(1149),
         StepPosition {
             index: 0,
             on: true,
-            ends_at_ms: 1060
+            ends_at_ms: 1150
         }
     );
     assert_eq!(
-        at(1060),
+        at(1150),
         StepPosition {
             index: 1,
             on: false,
-            ends_at_ms: 1120
-        }
-    );
-    assert_eq!(
-        at(1250),
-        StepPosition {
-            index: 4,
-            on: true,
             ends_at_ms: 1300
         }
     );
     assert_eq!(
-        at(1300),
+        at(1650),
         StepPosition {
-            index: 5,
-            on: false,
-            ends_at_ms: 1760
+            index: 4,
+            on: true,
+            ends_at_ms: 1750
         }
     );
     assert_eq!(
-        at(1760),
+        at(1750),
+        StepPosition {
+            index: 5,
+            on: false,
+            ends_at_ms: 2500
+        }
+    );
+    assert_eq!(
+        at(2500),
         StepPosition {
             index: 6,
             on: true,
-            ends_at_ms: 1820
+            ends_at_ms: 2650
         }
     );
     assert_eq!(
@@ -397,7 +417,7 @@ fn test_ita38_step_position() {
         StepPosition {
             index: 0,
             on: true,
-            ends_at_ms: 1060
+            ends_at_ms: 1150
         }
     );
     let r = steps(true);
@@ -413,14 +433,15 @@ fn test_ita38_step_position() {
     assert!(far.ends_at_ms >= far.index.min(1));
 }
 
-/// ITA38 (test 7): with an injected clock, the frames follow `steps(false)`: red on even
-/// steps, black on odd, one frame per step, and the driver wakes at every boundary
-/// 60/120/180/240/300/760/…; `UPDATEMODE` to Direct (brightness 9) comes first.
+/// ITA38 (test 7): with an injected clock, the frames follow the lights table
+/// `LIGHTS_STROBE_STEPS` (Part 3b): red on even steps, black on odd, one frame per step, and
+/// the driver wakes at every boundary 150/300/450/600/750/1500/…; `UPDATEMODE` to Direct
+/// (brightness 9) comes first.
 #[test]
 fn test_ita38_strobe_frames_follow_steps_with_injected_clock() {
     let server = FakeServer::start(vec![fixtures::legion(4)]);
     let stop = Arc::new(AtomicBool::new(false));
-    let clock = FakeClock::new(1520, &stop);
+    let clock = FakeClock::new(3000, &stop);
     let plan = choose_plan(&fixtures::legion(4));
     let out = run_driver(
         &spec(&server, 0, plan, Pattern::Strobe, false),
@@ -428,7 +449,7 @@ fn test_ita38_strobe_frames_follow_steps_with_injected_clock() {
         &stop,
     );
     assert_eq!(out, DriverOutcome::Stopped);
-    let expected = boundaries(steps(false), 1520);
+    let expected = boundaries(pattern_steps(Pattern::Strobe, false), 3000);
     assert_eq!(expected.len(), 12);
     assert!(wait_packets(&server, 0, ID_UPDATELEDS, 12));
     let packets = server.packets();
@@ -449,9 +470,9 @@ fn test_ita38_strobe_frames_follow_steps_with_injected_clock() {
             "wakes at boundary {b}: {deadlines:?}"
         );
     }
-    assert!(deadlines.contains(&1520));
+    assert!(deadlines.contains(&3000));
     let intervals: Vec<u64> = expected.windows(2).map(|w| w[1].0 - w[0].0).collect();
-    assert_eq!(intervals[..6], [60, 60, 60, 60, 60, 460]);
+    assert_eq!(intervals[..6], [150, 150, 150, 150, 150, 750]);
 
     let first_mode = packets
         .iter()
@@ -496,7 +517,7 @@ fn test_ita38_reduced_strobe_follows_one_hertz() {
         assert!(deadlines.contains(&b), "{deadlines:?}");
     }
     assert!(
-        !deadlines.contains(&60),
+        !deadlines.contains(&150),
         "no strobe boundary: {deadlines:?}"
     );
 }
@@ -542,7 +563,7 @@ fn test_ita38_mode_color_device_pulses_through_update_mode() {
         "no UPDATELEDS on a mode-colour device"
     );
     assert!(clock.deadlines().contains(&500));
-    assert!(!clock.deadlines().contains(&60));
+    assert!(!clock.deadlines().contains(&150));
 }
 
 /// ITA39 (test 8): `steady` sends one red frame and nothing until the end.
@@ -567,14 +588,14 @@ fn test_ita39_steady_sends_one_red_frame() {
     assert!(f[0].1.iter().all(|c| *c == RED));
 }
 
-/// ITA38 (test 7): a late wake (the 120 ms deadline returns at 250 ms) skips to the current
-/// step: no frame for steps 2 and 3, no catch-up burst.
+/// ITA38 (test 7): a late wake (the 300 ms deadline returns at 650 ms, inside step 4
+/// `[600, 750)`) skips to the current step: no frame for steps 2 and 3, no catch-up burst.
 #[test]
 fn test_ita38_late_wake_skips_to_current_step() {
     let server = FakeServer::start(vec![fixtures::wooting()]);
     let stop = Arc::new(AtomicBool::new(false));
-    let clock = FakeClock::new(800, &stop);
-    clock.late.lock().unwrap().insert(120, 250);
+    let clock = FakeClock::new(1600, &stop);
+    clock.late.lock().unwrap().insert(300, 650);
     let plan = choose_plan(&fixtures::wooting());
     assert_eq!(
         run_driver(
@@ -590,15 +611,15 @@ fn test_ita38_late_wake_skips_to_current_step() {
         .iter()
         .map(|f| f.1)
         .collect();
-    // Steps 0 (on), 1 (off), then 4 (on, current at 250), 5 (off), 6 (on at 760).
+    // Steps 0 (on), 1 (off), then 4 (on, current at 650), 5 (off), 6 (on at 1500).
     assert_eq!(got, [true, false, true, false, true]);
     let deadlines = clock.deadlines();
     assert!(
-        deadlines.contains(&300),
+        deadlines.contains(&750),
         "next deadline is the end of step 4: {deadlines:?}"
     );
     assert!(
-        !deadlines.contains(&180) && !deadlines.contains(&240),
+        !deadlines.contains(&450) && !deadlines.contains(&600),
         "{deadlines:?}"
     );
 }
@@ -615,7 +636,7 @@ fn test_ita39_closed_connection_reconnects_once_then_continues() {
     b.close_on_red_frame.insert(0, 1);
     let server = FakeServer::with(vec![fixtures::wooting()], b);
     let stop = Arc::new(AtomicBool::new(false));
-    let clock = FakeClock::new(1520, &stop);
+    let clock = FakeClock::new(3020, &stop);
     let plan = choose_plan(&fixtures::wooting());
     assert_eq!(
         run_driver(
@@ -684,13 +705,13 @@ fn test_ita39_unreachable_server_drops_quickly() {
     assert!(started.elapsed() < Duration::from_secs(2));
 }
 
-/// ITA39 (test 8): one stalled device connection (its negotiation answered 1.5 s late) does
+/// ITA39 (test 8): one stalled device connection (its negotiation answered 1.6 s late) does
 /// not delay another device's frames; the stalled one then joins at the current step
 /// without a catch-up burst.
 #[test]
 fn test_ita39_stalled_device_does_not_delay_another() {
     let mut b = Behaviour::default();
-    b.delay_protocol_reply_ms.insert(0, 1500);
+    b.delay_protocol_reply_ms.insert(0, 1600);
     let server = Arc::new(FakeServer::with(
         vec![fixtures::wooting(), fixtures::legion(4)],
         b,
@@ -708,7 +729,7 @@ fn test_ita39_stalled_device_does_not_delay_another() {
         // Spawn order fixes the accept order: device 0 gets connection 0 (stalled).
         thread::sleep(Duration::from_millis(50));
     }
-    thread::sleep(Duration::from_millis(2600));
+    thread::sleep(Duration::from_millis(3300));
     stop.store(true, Ordering::SeqCst);
     for h in handles {
         assert_eq!(h.join().unwrap(), DriverOutcome::Stopped);
@@ -723,14 +744,16 @@ fn test_ita39_stalled_device_does_not_delay_another() {
     let fast = rel(1);
     let slow = rel(0);
     assert!(
-        fast.iter().filter(|t| **t < 1400).count() >= 8,
+        fast.iter().filter(|t| **t < 1500).count() >= 5,
         "the healthy device strobes during the stall: {fast:?}"
     );
-    assert!(slow.iter().all(|t| *t >= 1400), "stalled device: {slow:?}");
+    assert!(slow.iter().all(|t| *t >= 1500), "stalled device: {slow:?}");
     assert!(!slow.is_empty(), "the stalled device joins after the stall");
     // After its first (joining) frame, every frame of the stalled device sits on a distinct
     // step boundary of the shared grid: no catch-up burst.
-    let grid: Vec<u128> = boundaries(steps(false), 2600)
+    // The grid includes the boundary at 3300 ms: a frame sent there races the stop raised
+    // after the 3300 ms sleep.
+    let grid: Vec<u128> = boundaries(pattern_steps(Pattern::Strobe, false), 3301)
         .iter()
         .map(|b| u128::from(b.0))
         .collect();
@@ -764,15 +787,15 @@ fn test_ita38_two_devices_stay_in_step() {
         let (clock, stop) = (Arc::clone(&clock), Arc::clone(&stop));
         handles.push(thread::spawn(move || run_driver(&s, clock.as_ref(), &stop)));
     }
-    thread::sleep(Duration::from_millis(1700));
+    thread::sleep(Duration::from_millis(3200));
     stop.store(true, Ordering::SeqCst);
     for h in handles {
         assert_eq!(h.join().unwrap(), DriverOutcome::Stopped);
     }
     let packets = server.packets();
-    for (b, on) in boundaries(steps(false), 1520)
+    for (b, on) in boundaries(pattern_steps(Pattern::Strobe, false), 3000)
         .into_iter()
-        .filter(|b| b.0 >= 120)
+        .filter(|b| b.0 >= 150)
     {
         let target = u128::from(b);
         for d in [0u32, 1] {
@@ -782,5 +805,136 @@ fn test_ita38_two_devices_stay_in_step() {
             });
             assert!(hit, "device {d} has no {on} frame at boundary {b}");
         }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Part 3b — test 1 (lights rhythm) and test 5b (transitions only)
+// ---------------------------------------------------------------------------------------
+
+/// ITA49 (Part 3b test 1): the lights strobe table is `[150,150,150,150,150,750]` (on/off
+/// alternating, on first) summing to `LIGHTS_STROBE_PERIOD_MS` = 1500; `pattern_steps`
+/// returns it for the full-motion strobe, and the shared 1 Hz pulse for reduced motion and
+/// `Pulse`; the vignette table `soos_intruder::strobe::steps(false)` is untouched.
+#[test]
+fn test_ita49_lights_strobe_table() {
+    assert_eq!(LIGHTS_FLASH_ON_MS, 150);
+    assert_eq!(LIGHTS_FLASH_OFF_MS, 150);
+    assert_eq!(LIGHTS_LAST_OFF_MS, 750);
+    assert_eq!(LIGHTS_STROBE_PERIOD_MS, 1500);
+    assert_eq!(
+        LIGHTS_STROBE_STEPS,
+        [
+            (true, 150),
+            (false, 150),
+            (true, 150),
+            (false, 150),
+            (true, 150),
+            (false, 750)
+        ]
+    );
+    let sum: u64 = LIGHTS_STROBE_STEPS.iter().map(|s| s.1).sum();
+    assert_eq!(sum, LIGHTS_STROBE_PERIOD_MS);
+
+    assert_eq!(
+        pattern_steps(Pattern::Strobe, false),
+        &LIGHTS_STROBE_STEPS[..]
+    );
+    assert_eq!(pattern_steps(Pattern::Strobe, true), steps(true));
+    assert_eq!(pattern_steps(Pattern::Pulse, false), steps(true));
+    assert_eq!(pattern_steps(Pattern::Pulse, true), steps(true));
+    assert!(pattern_steps(Pattern::Steady, false).is_empty());
+
+    // The vignette keeps its own table (60 ms on/off ×3 + 400 ms pause, 760 ms period).
+    let vignette: Vec<u64> = steps(false).iter().map(|s| s.1).collect();
+    assert_eq!(vignette, [60, 60, 60, 60, 60, 460]);
+    let vignette_on: Vec<bool> = steps(false).iter().map(|s| s.0).collect();
+    assert_eq!(vignette_on, [true, false, true, false, true, false]);
+}
+
+/// ITA49 (Part 3b test 1): at most three rising edges (off → on) in every 1000 ms window of
+/// the lights strobe, checked exhaustively at 1 ms resolution over two periods through
+/// `step_position`.
+#[test]
+fn test_ita49_lights_strobe_at_most_three_flashes_per_second() {
+    let table = pattern_steps(Pattern::Strobe, false);
+    let period: u64 = table.iter().map(|s| s.1).sum();
+    let horizon = 2 * period + 1000;
+    let on: Vec<bool> = (0..horizon)
+        .map(|t| step_position(table, 0, t).on)
+        .collect();
+    let rising: Vec<bool> = (0..horizon)
+        .map(|t| on[t as usize] && (t == 0 || !on[t as usize - 1]))
+        .collect();
+    for start in 0..2 * period {
+        let count = rising[start as usize..(start + 1000) as usize]
+            .iter()
+            .filter(|r| **r)
+            .count();
+        assert!(
+            count <= 3,
+            "{count} flashes in the window starting at {start} ms"
+        );
+    }
+    // A full burst of three flashes does fit in one second (the limit is reached, not
+    // undershot by a slower table).
+    assert_eq!(rising[..1000].iter().filter(|r| **r).count(), 3);
+}
+
+/// ITA50 (Part 3b test 5b): transitions only, on the injected clock. With spurious early
+/// wakes every 10 ms, the driver on the Legion plan sends exactly one `UPDATELEDS` per
+/// boundary of the lights strobe table and no other change packet after its
+/// `UPDATEMODE(Direct)`; the same for the 1 Hz pulse table.
+#[test]
+fn test_ita50_transitions_only_with_spurious_wakes() {
+    for (pattern, expected_frames) in [(Pattern::Strobe, 12usize), (Pattern::Pulse, 6)] {
+        let server = FakeServer::start(vec![fixtures::legion(4)]);
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut clock = FakeClock::new(3000, &stop);
+        clock.early_wake_ms = Some(10);
+        let plan = choose_plan(&fixtures::legion(4));
+        assert_eq!(
+            run_driver(&spec(&server, 0, plan, pattern, false), &clock, &stop),
+            DriverOutcome::Stopped
+        );
+        let expected = boundaries(pattern_steps(pattern, false), 3000);
+        assert_eq!(expected.len(), expected_frames, "{pattern:?}");
+        assert!(wait_packets(&server, 0, ID_UPDATELEDS, expected.len()));
+        thread::sleep(Duration::from_millis(100));
+        let packets = server.packets();
+        let got: Vec<bool> = frames(&packets, 0)
+            .iter()
+            .map(|(_, c)| {
+                assert!(c.iter().all(|x| *x == RED) || c.iter().all(|x| *x == BLACK));
+                c[0] == RED
+            })
+            .collect();
+        assert_eq!(
+            got,
+            expected.iter().map(|b| b.1).collect::<Vec<_>>(),
+            "{pattern:?}: one frame per boundary, nothing else"
+        );
+        let modes = of(&packets, 0, ID_UPDATEMODE);
+        assert_eq!(modes.len(), 1, "{pattern:?}: one UPDATEMODE(Direct) only");
+        assert_eq!(
+            modes[0].update_mode(4).unwrap().0,
+            fixtures::LEGION_DIRECT as i32
+        );
+        let direct_at = packets
+            .iter()
+            .position(|p| p.device == 0 && p.id == ID_UPDATEMODE)
+            .unwrap();
+        let after: Vec<u32> = packets[direct_at + 1..]
+            .iter()
+            .filter(|p| p.device == 0 && p.id != common::fake_server::ID_PROTOCOL)
+            .filter(|p| p.id != common::fake_server::ID_DATA)
+            .map(|p| p.id)
+            .collect();
+        assert!(
+            after.iter().all(|id| *id == ID_UPDATELEDS),
+            "{pattern:?}: no other change packet: {after:?}"
+        );
+        // The spurious wakes really happened: many more sleeps than boundaries.
+        assert!(clock.deadlines().len() > 2 * expected.len());
     }
 }

@@ -7,9 +7,14 @@
 //!   `--capture DIR --redact`, each controller description is saved with its serial and
 //!   location blanked (re-encoded, so every size field is consistent); there is no
 //!   unredacted capture.
-//! - `probe flash --device N --pattern strobe|pulse|steady --seconds S [server flags]`: the
-//!   same path as the service (owner check, negotiation, the record before the change, the
-//!   signal flags, the identity-verified restore and the auto-save rule) for one device.
+//!   After each device, the after-alarm line (`after.rs`: restored as read, or set to white
+//!   when OpenRGB cannot read its lighting, or left dark) and, for a saving base, the
+//!   base-off line (Part 3b §3b.6). It writes nothing and never touches the base copy.
+//! - `probe flash --device N [--pattern strobe|pulse|steady] --seconds S [server flags]`: the
+//!   same path as the service (instance lock, `lights.toml`, owner check, negotiation, the
+//!   record and the base copy before the change, the base-off, the signal flags, the
+//!   identity-verified restore and the auto-save rule) for one device. Without `--pattern`
+//!   the device gets its `lights.toml` pattern under the service's uniqueness rule.
 
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -20,13 +25,18 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::after::{
+    after_state, AfterState, AFTER_LINE_CURRENT, AFTER_LINE_LEFT_DARK, AFTER_LINE_SAVING_BASE,
+    AFTER_LINE_WHITE,
+};
+use crate::base::base_off;
 use crate::cli::{
     current_uid, parse_run_flags, runtime_dir, take_lock, CliError, WARN_ALREADY_RUNNING,
-    WARN_BAD_ARGUMENT, WARN_RUNTIME_DIR,
+    WARN_BAD_ARGUMENT, WARN_OVERRIDES_REFUSED, WARN_RUNTIME_DIR,
 };
-use crate::driver::{Clock, Pattern, SystemClock};
+use crate::driver::{choose_plan, Clock, Pattern, SystemClock};
 use crate::lifecycle::{activate_scoped, install_signal_flag, Log, Options, Scope, StderrLog};
-use crate::overrides::{Overrides, EXIT_CONFIG};
+use crate::overrides::{overrides_path, read_overrides, state_dir, Overrides, EXIT_CONFIG};
 use crate::record::{identity_hash, read_record, stable_hash};
 use crate::sdk::codec::{encode_controller, Controller};
 use crate::sdk::owner::check_server_owner;
@@ -101,6 +111,14 @@ fn describe(index: u32, c: &Controller) {
     }
     out(&format!("  id {}", identity_hash(c)));
     out(&format!("  id_stable {}", stable_hash(c)));
+    out(match after_state(c) {
+        AfterState::Current => AFTER_LINE_CURRENT,
+        AfterState::White { .. } => AFTER_LINE_WHITE,
+        AfterState::LeftDark => AFTER_LINE_LEFT_DARK,
+    });
+    if base_off(c, &choose_plan(c)).is_some() {
+        out(AFTER_LINE_SAVING_BASE);
+    }
 }
 
 /// Saves a redacted controller description: serial and location blanked, `create_new`
@@ -192,7 +210,7 @@ fn flash(args: &[String], reduce_motion_env: Option<&str>) -> Result<i32, CliErr
         }
         Ok(true)
     })?;
-    let (Some(device), Some(pattern)) = (device, pattern) else {
+    let Some(device) = device else {
         return Err(CliError::Invalid);
     };
     let seconds = seconds.unwrap_or(10);
@@ -214,6 +232,24 @@ fn flash(args: &[String], reduce_motion_env: Option<&str>) -> Result<i32, CliErr
         log.warn("lights restore record present: probe flash refused");
         return Ok(EXIT_CONFIG);
     }
+    // `lights.toml` as the service reads it (Part 3b §3b.6): refused → 78 before any
+    // connection, with or without `--pattern`.
+    let config_home = std::env::var("XDG_CONFIG_HOME").ok();
+    let home = std::env::var("HOME").ok();
+    let overrides = match overrides_path(config_home.as_deref(), home.as_deref()) {
+        Some(path) => match read_overrides(&path, uid) {
+            Ok(o) => o,
+            Err(e) => {
+                log.warn(WARN_OVERRIDES_REFUSED);
+                return Ok(e.exit_code());
+            }
+        },
+        None => Overrides::default(),
+    };
+    let state_dir = state_dir(
+        std::env::var("XDG_STATE_HOME").ok().as_deref(),
+        home.as_deref(),
+    );
     let stop = Arc::new(AtomicBool::new(false));
     if install_signal_flag(&stop).is_err() {
         return Ok(1);
@@ -224,7 +260,8 @@ fn flash(args: &[String], reduce_motion_env: Option<&str>) -> Result<i32, CliErr
         reduce_motion: run.reduce_motion,
         runtime_dir: dir,
         uid,
-        overrides: Overrides::default(),
+        overrides,
+        state_dir,
     };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
     let Ok(activation) = activate_scoped(&options, &clock, &log, Scope::One(device, pattern))

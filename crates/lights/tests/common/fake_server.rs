@@ -75,7 +75,8 @@ pub struct Behaviour {
     pub ignore_update_mode: HashSet<u32>,
     /// Devices whose controller data reply is garbage.
     pub garble_controller: HashSet<u32>,
-    /// Connection ordinal → delay before the protocol version reply.
+    /// Connection ordinal → delay before its first protocol version reply (the negotiation;
+    /// the later confirm round trips of that connection are not delayed, Part 3b).
     pub delay_protocol_reply_ms: HashMap<usize, u64>,
     /// Replaces the controller count reply.
     pub count_override: Option<u32>,
@@ -285,6 +286,7 @@ fn connection(mut s: TcpStream, ordinal: usize, inner: &Inner) -> Option<()> {
     s.set_read_timeout(Some(Duration::from_millis(50))).ok()?;
     s.set_nodelay(true).ok()?;
     let mut protocol = 0u32;
+    let mut negotiated = false;
     loop {
         let mut head = [0u8; 16];
         if !read_full(&mut s, &mut head, inner) {
@@ -322,8 +324,11 @@ fn connection(mut s: TcpStream, ordinal: usize, inner: &Inner) -> Option<()> {
                 .unwrap_or(0);
                 protocol = client.min(behaviour.server_protocol);
                 if let Some(ms) = behaviour.delay_protocol_reply_ms.get(&ordinal) {
-                    thread::sleep(Duration::from_millis(*ms));
+                    if !negotiated {
+                        thread::sleep(Duration::from_millis(*ms));
+                    }
                 }
+                negotiated = true;
                 let mut out = Vec::new();
                 blob::u32le(&mut out, behaviour.server_protocol);
                 reply(&mut s, inner, &blob::packet(0, ID_PROTOCOL, &out))?;

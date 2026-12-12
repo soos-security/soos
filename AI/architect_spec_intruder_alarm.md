@@ -4215,3 +4215,634 @@ vignette") is made precise: a 0.5 Hz blink (1 s on, 1 s off), the static variant
 - Errors never ring and never disarm silently. Every inert state is visible. Every stop restores the
   volume.
 - No change to PAM, the daemon or the authentication latency path.
+
+## Part 3b — Clean strobe on every device, and devices OpenRGB cannot read (revision 6, owner decisions of 2026-12-12)
+
+Base: `origin/main` `3e826dbd` (includes PR #821, PR 4a: ITA43–ITA48, walkthrough 409). Branch
+`fix/lights-onboard-restore`. This part uses **ITA49–ITA54** and **walkthrough 410**. Crates
+touched: `soos-lights` only (behaviour, its tests and docs). `soos-intruder` (its strobe API and
+constants), the lock-screen vignette and all its consumers are **unchanged**. No change to
+`soos-remote` code, the signal, PAM or the daemon. Inserted after Part 3, before Part S. Revision 3 superseded revision 2 (white after-state
+kept; host tuning added: new rhythm, base-off, transitions only). Revision 4 folds in the plan
+evaluation of revision 3; revision 5 applies the owner's correction that only the lights slow
+down (§3b.12).
+
+### 3b.0 Owner decisions (binding, GitHub #743, 2026-12-12) and host evidence
+
+1. **Every device strobes**, external ones included. No skip value, no automatic skip. The
+   `lights.toml` grammar is unchanged: `[devices] "<id_stable>" = "strobe" | "pulse" | "steady"`.
+   Existing files stay valid (the owner's Legion `pulse` entry still parses and applies; it is no
+   longer needed and the docs no longer suggest it).
+2. **New rhythm for the RGB lights only** (owner correction, binding): `soos-lights` strobes
+   150 ms on / 150 ms off ×3, then 750 ms off; table `[150,150,150,150,150,750]`, period 1500 ms.
+   The lock-screen **vignette keeps** `soos_intruder::strobe` (60 ms on/off ×3 + 400 ms pause,
+   760 ms period), unchanged. `SOOS_REDUCE_MOTION=1` keeps the 1 Hz `[500,500]` pulse for both.
+3. **Base-off, then transitions only**, for every device whose active mode is a saving hardware
+   mode (§3b.3): at the alarm start set its saved base to black once, drive it in its non-saving
+   flash mode sending only the on/off transitions, and restore the real base at the end.
+4. **Devices OpenRGB cannot read** (G502, Wooting) go back to **white** after the alarm, as in
+   revision 2 (§3b.4). Readable devices are restored exactly as captured.
+5. `probe list` states the after-alarm behaviour per device; `probe flash` honours `lights.toml`
+   with the service's uniqueness rule (§3b.6).
+6. Follow-up, **not this PR**: blink white-only keyboard backlights through UPower
+   `KbdBacklight` when OpenRGB has no keyboard (own issue).
+
+Host evidence (OpenRGB 1.0rc3 on 127.0.0.1:6742; redacted captures `controller-0..3-v4.bin`,
+serial and location verified empty; prototypes `orgb_keepalive.py`, `orgb_base_off_edges.py`,
+`orgb_base_off_slow.py` in the session scratchpad):
+
+| Capture | Device | Active mode | Colours | Class |
+|---|---|---|---|---|
+| 0 | Legion 7 Gen 10 | `Static`, per-LED, flags `0x2b0` (`AUTOMATIC_SAVE`); a non-saving `Direct` exists | all `0xffffff` | readable, **saving base** → base-off |
+| 1 | Logitech Lightspeed receiver | `Off`, `color_mode` NONE, 1 LED | `0` | readable, non-saving → unchanged |
+| 2 | G502 X PLUS | `Direct` `0x20`, per-LED, 8 LEDs | all `0` | **unreadable** → white after |
+| 3 | Wooting 60HE v2 | `Direct` (only mode), per-LED, 67 LEDs | all `0` | **unreadable** → white after |
+
+Owner observations: (a) the Legion in `Direct` falls back to its saved base (`Static` white)
+between updates and on all-black frames, so every blink glitched (base/black/red); (b) solid red
+with a 50 ms continuous resend was clean, but a continuous resend during a strobe backlogs (first
+burst clean, then degraded); (c) clean result: base set to black once (`UPDATELEDS` all black +
+`UPDATEMODE` of the active saving mode), then `Direct` with only the on/off transitions, then the
+saved colours and the active mode written back; (d) 60 ms was too fast for the Legion; 150/750
+approved.
+
+### 3b.1 Why a snapshot can be wrong (OpenRGB 1.0rc3, `/nix/store/n09krqvngbwpkar40marx95djx265dmz-source`)
+
+- `RGBController/RGBController.h:330` `int active_mode = 0;`; `RGBController.cpp:1913`
+  (`SetupColors`) `colors.resize(total_led_count)` (zero-filled): until a client writes, a
+  controller reports **mode 0 with all-black colours**.
+- Logitech HID++ 2.0: `RGBController_LogitechHIDPP20.cpp:379-399` pushes `Direct` (per-LED) first
+  when the device has per-key lighting, then `Off`; `LogitechHIDPP20Controller.cpp:2549-2557`
+  (`Initialize`) changes no device state (the onboard effect keeps running); `:2560-2592`
+  (`Shutdown`) restores the onboard mode only when the server shuts the controller down (server
+  restart, replug). The SDK protocol 3–4 has no request for it.
+- Wooting: `RGBController_WootingKeyboard.cpp:626-631` `Direct` is the only mode. The V1/V2/V3
+  constructors call `SendInitialize()` (`WootingV2KeyboardController.cpp:49`,
+  `WootingV3KeyboardController.cpp:48`), which sends `WOOTING_COLOR_INIT_COMMAND`
+  (`WootingKeyboardController.cpp:64-66`, `.h:25`); the visible onboard profile is unchanged until
+  colours are sent. `WOOTING_RESET_ALL_COMMAND` (`.h:24`) is unused by the driver and not reachable
+  through the SDK.
+- Consequence: "active per-LED mode, every colour black" is OpenRGB's unwritten state, not the
+  device's lighting; writing it back turns the device dark.
+
+### 3b.2 Lights rhythm (`soos-lights` only; the vignette rhythm is unchanged)
+
+Placement: the table lives in `crates/lights/src/driver.rs`, not in `soos-intruder`. Reason
+(smaller blast radius): `soos_intruder::strobe` is the vignette's contract (the QML snippet test
+`test_ia2_snippet_strobe_matches_the_intruder_constants`, lockstatus `StrobeCursor` for
+`--alarm-frame`/`--watch`, ITA19, ITA46); keeping it byte-for-byte unchanged means no change to
+`soos-intruder`, `soos-lockstatus`, the invariants or the vignette docs, and the slower rhythm is
+a property of the lighting hardware (the Legion could not follow 60 ms), owned by its only
+consumer. The reduced-motion pulse stays shared (`soos_intruder::strobe::steps(true)`).
+
+```rust
+// crates/lights/src/driver.rs
+/// Lights strobe: one flash is on this long (owner host tuning, 2026-12-12).
+pub const LIGHTS_FLASH_ON_MS: u64 = 150;
+/// Lights strobe: then off this long.
+pub const LIGHTS_FLASH_OFF_MS: u64 = 150;
+/// Lights strobe: the last off step of a burst (the off time plus a 600 ms pause).
+pub const LIGHTS_LAST_OFF_MS: u64 = 750;
+/// Lights strobe period: `3 * (150 + 150) + 600` ms.
+pub const LIGHTS_STROBE_PERIOD_MS: u64 = 1500;
+/// The lights strobe table: three flashes, then the pause (even steps on).
+pub const LIGHTS_STROBE_STEPS: [(bool, u64); 6] = [
+    (true, LIGHTS_FLASH_ON_MS), (false, LIGHTS_FLASH_OFF_MS),
+    (true, LIGHTS_FLASH_ON_MS), (false, LIGHTS_FLASH_OFF_MS),
+    (true, LIGHTS_FLASH_ON_MS), (false, LIGHTS_LAST_OFF_MS),
+];
+const _: () = assert!(
+    LIGHTS_FLASH_ON_MS * 3 + LIGHTS_FLASH_OFF_MS * 2 + LIGHTS_LAST_OFF_MS == LIGHTS_STROBE_PERIOD_MS
+);
+```
+
+- `pattern_steps` (`driver.rs:182`): `Strobe` → `steps(true)` when reduced, else
+  `&LIGHTS_STROBE_STEPS`; `Pulse` → `steps(true)`; `Steady` → empty (the only behavioural
+  change). The module doc (`driver.rs:1-3`) and the `Pattern::Strobe` doc (`:23`) now name
+  `LIGHTS_STROBE_STEPS`. Nothing else in the driver changes (absolute deadlines from one origin,
+  no catch-up, one frame per boundary).
+- Unchanged and not migrated: `crates/intruder/src/{lib.rs,strobe.rs}`,
+  `crates/intruder/tests/strobe_tests.rs` (ITA19), `crates/intruder/tests/lights_seam_tests.rs`
+  (it pins `soos_intruder::strobe::steps`, which stays the vignette table), lockstatus
+  `StrobeCursor` and `lockstatus_alarm_tests.rs` (ITA46), the QML snippet
+  (`Docs/LOCKSCREEN_WIDGET.md:467`), the ia2/ia2b/ia4 invariants, and the vignette docs
+  (`Docs/LOCKSCREEN_WIDGET.md`, `Docs/INTRUDER_CRATE.md`, `Docs/REMOTE_COMPANION.md:1990`).
+- **Photosensitivity wording.** Vignette text stays as it is (about 8.3 Hz inside a burst, above
+  the WCAG 2.3.1 three-flashes-per-second threshold, warning plus `SOOS_REDUCE_MOTION=1`). Lights
+  text becomes: "a 300 ms cycle inside a burst (3 flashes in 900 ms, then 750 ms dark, a 1.5 s
+  period), at most three flashes in any one second", i.e. at the WCAG 2.3.1 general limit for the
+  commanded signal; a device whose saving base cannot be blackened (`color_mode` NONE or RANDOM,
+  §3b.3) can still show extra visible transitions; it remains a large saturated-red flash for
+  everyone in the room, so the warning and `SOOS_REDUCE_MOTION=1` (1 Hz) stay. Lights-only places
+  to change: `Docs/LIGHTS_CRATE.md:4-9` (banner), `Docs/LIGHTS_CRATE.md:148` ("slower than 60 ms
+  per frame" → 150 ms), `Docs/NIXOS.md:375`, `Docs/REMOTE_COMPANION.md:2005-2008` (the "Room
+  lights" paragraph only), `nix/module.nix:179, 204`.
+
+### 3b.3 Base-off for saving modes, transitions only (`soos-lights`)
+
+New pure module `crates/lights/src/base.rs`:
+
+```rust
+/// The one base-off write of a device at the alarm start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaseOff {
+    /// The active (saving) mode index, written back with `UPDATEMODE`.
+    pub mode_index: usize,
+    /// The active mode as read; for a mode-specific colour mode its `colors` are all 0.
+    pub mode: Mode,
+    /// `Some(n)`: send `UPDATELEDS` with `n` black colours first (per-LED active mode).
+    pub black_leds: Option<usize>,
+}
+
+/// `Some` iff: the plan is `PerLed` or `ModeColor` (not `CustomMode`, not `Skip`); the active
+/// mode exists and has `MODE_FLAG_AUTOMATIC_SAVE`; the plan's mode index differs from the active
+/// mode index (a plan on the saving mode itself is C11 steady and needs no base-off); the active
+/// mode's `color_mode` is PER_LED (`black_leds = Some(leds.len())`, `<= MAX_LEDS`) or
+/// MODE_SPECIFIC (`colors` set to 0, `black_leds = None`); and its colours are not already all
+/// black (nothing to change, no write). Any other `color_mode` (NONE, RANDOM): `None`, a
+/// documented limit (an effect base may still show between frames).
+#[must_use]
+pub fn base_off(c: &Controller, plan: &Plan) -> Option<BaseOff>;
+```
+
+Activation (`activate_scoped`, `lifecycle.rs`):
+- Order per activation: list → snapshot (`snapshot_for_restore`, §3b.4) → **runtime record
+  written** (C17, unchanged) → **durable base copy written** (§3b.3a; when it cannot be written:
+  one WARN `light base copy not written: base-off skipped`, and no base-off is sent in this
+  activation) → **base-off** for each `Found` with `Some(BaseOff)`, on the activation connection,
+  in this order: `UPDATELEDS` black (when `black_leds`), then `UPDATEMODE(mode_index, mode)`; one
+  attempt, no retry; on a send error one INFO `light base-off failed` with the index, and the
+  device still strobes and is restored → **settle** (only when at least one base-off was sent):
+  one `conn.confirm()` round trip (`REQUEST_PROTOCOL_VERSION`, `transport.rs:371`) on the
+  activation connection, then `clock.sleep_until_ms(now + BASE_OFF_SETTLE_MS)` on the injected
+  `Clock` → custom-mode path → drivers (their `origin_ms` is taken after the settle, as today after
+  the custom-mode path).
+- `pub const BASE_OFF_SETTLE_MS: u64 = 300;` (`base.rs`). Why: OpenRGB 1.0rc3 applies
+  `UPDATEMODE`/`UPDATELEDS` asynchronously and merges them in a per-controller thread
+  (`RGBController/RGBController.cpp:2052-2060` set flags only; `:2110-2150` device thread, 1 ms
+  poll, reads `active_mode` when it runs). Without a pause the driver's `UPDATEMODE(Direct)` can be
+  merged with the base-off `UPDATEMODE(Static)` and the black base is never saved (observation a
+  returns at random). The owner's clean prototype paused 300 ms (`orgb_base_off_edges.py:29-31`).
+  A confirm failure ends the settle early (INFO), the strobe still starts. Cost: the lights start
+  at most 300 ms later, only on activations that sent a base-off. Encoders are the existing
+  `encode_update_leds` / `encode_update_mode` (C13: `mode_index < modes.len()` already holds).
+- Applies to every device, not only the Legion. Today it hits: Legion capture (`Static` saving →
+  `Direct`), and the synthetic `fixtures::legion(4)` (same shape). Not hit: G502, Wooting,
+  receiver captures; `fixtures::g502()` (non-saving `Static`); the auto-saving `static_only`
+  (plan on the active mode).
+- **Transitions only**: the driver already sends exactly one frame per step boundary of the table
+  and no periodic resend (Part 3, ITA38 "no frame other than the strobe frames"); every step of
+  both tables changes state, so each frame is a transition. This part makes it a stated invariant:
+  no keep-alive, no resend timer, ever (owner observation b). Reconnects re-send the plan's mode
+  (Part 3) but **never** the base-off.
+- **Restore**: unchanged code. The record holds the **real base** (snapshot taken before the
+  base-off; for the Legion `Static` + white), so `restore_device` writes `UPDATEMODE(Static as
+  read)` + `UPDATELEDS(saved colours)` and re-reads, with one retry when the re-read does not show
+  the mode (C13). The Part 3 order is kept rather than the prototype's (LEDs, mode, 300 ms, LEDs):
+  in the #815 host run the Legion restored correctly with it, and at the restore no later write
+  follows on that device (the drivers are joined first, C19), so nothing can merge it away. The
+  developer re-checks it on the host (E17); a failure there is a production fix of
+  `restore_device`, not a test change. A kept record (C26b) keeps its entries, which were written
+  before an earlier base-off, so they are real bases too.
+- **Crash during the alarm**: the device reads `Direct` (non-saving) afterwards, so `base_off`
+  returns `None` for it and the next activation sends no new base-off. The startup replay of the
+  runtime record (or, if it is still pending when the alarm is seen again, the kept record, C26b)
+  restores the real base. Only when the startup replay already restored the base before a still
+  live alarm is seen again does that new activation send one new base-off (it is a new
+  activation).
+- **C11 re-check** (never write a saving mode **repeatedly**): per **activation** and per
+  base-off device, exactly **two saving steps**: one base-off at the start and one restore at the
+  end. Each step is at most 2 packets (`UPDATELEDS` + `UPDATEMODE`); a per-LED `UPDATELEDS` in a
+  saving mode may itself save, so the firmware may see up to 4 flash writes per activation, plus at
+  most one restore retry (C13). The count does not depend on the alarm length or the heartbeat.
+  An activation is one live period of the signal: a signal that flaps (stops, then is live again
+  within the 35 s liveness of Part 2b) adds two saving steps per cycle. Strobe frames go only to
+  the non-saving flash mode. Owner: two saving steps per activation is negligible wear (accepted
+  2026-12-12). The C11 amendment and the ADR say "two saving steps per activation (at most 2
+  packets each, plus one restore retry)".
+#### 3b.3a Durable base copy (closes the reboot residual)
+
+Without it, a reboot or power loss after the base-off (the runtime record lives in tmpfs), or a
+runtime record dropped after its one-hour limit, would leave the saving base black for good.
+
+- File: `<state_dir>/lights-base.json`, `pub const BASE_COPY_FILE_NAME: &str = "lights-base.json";`.
+- **State directory plumbing.** `Options` gains `pub state_dir: Option<PathBuf>`: the `soos`
+  directory of the base copy, or `None` (no copy is read or written, so no base-off is ever
+  sent). It is resolved once at start by a new pure helper in `overrides.rs` next to
+  `overrides_path`:
+  `pub fn state_dir(xdg_state_home: Option<&str>, home: Option<&str>) -> Option<PathBuf>` =
+  `<XDG_STATE_HOME>/soos` when `XDG_STATE_HOME` is absolute, else `<HOME>/.local/state/soos` when
+  `HOME` is absolute, else `None`. Both `cli.rs` (the service, next to `overrides_path` at
+  `cli.rs:203-206`) and `probe.rs` (`probe flash`, `probe.rs:221-228`) call it with
+  `std::env::var("XDG_STATE_HOME")`/`("HOME")` and fill the field. No other code reads these
+  variables.
+- **Directory creation (exact rule).** Only when a copy is about to be written (at an activation
+  with at least one base-off candidate), never at startup:
+  1. the base (`$XDG_STATE_HOME`, or `$HOME/.local/state`) and its missing parents up to the
+     existing `$HOME` (or up to the first existing ancestor of `$XDG_STATE_HOME`) are created one
+     component at a time with mode 0700 (`DirBuilder::mode(0o700)`, no `create_dir_all` race: an
+     `AlreadyExists` is accepted only if `symlink_metadata` then shows a real directory); an
+     existing component is accepted when it is a real directory (not a symbolic link); its
+     owner and mode are not checked (it may be the distribution's);
+  2. `soos/` is created 0700 when missing; when it exists it must be a real directory owned by
+     the user with no group or other write bit (`mode & 0o022 == 0`);
+  3. any failure → one WARN `light base copy not written: base-off skipped`, no copy, no base-off
+     in this activation (the strobe and the exact restore still run).
+  At startup and on the idle tick a missing directory or file simply means nothing to replay.
+- Content: a `RestoreRecord` (same v1 codec, `deny_unknown_fields`, same bounds: at most
+  `MAX_CONTROLLERS` entries, `MAX_LEDS` colours, the record's size cap) holding only the
+  base-off devices' entries, i.e. their **real base** as read before any write. An entry for the
+  same `id` replaces an older one (no growth across activations).
+- Storage rules (reuse of `record.rs`): the record I/O functions take the file name as a
+  parameter (`write_record_file(dir, name, uid, rec)`, `read_record_file`, `delete_record_file`;
+  the existing `write_record`/`read_record`/`delete_record` call them with `RECORD_FILE_NAME`, no
+  behaviour change). Atomic write (temp `O_EXCL | O_NOFOLLOW`, 0600, `rename`); read refuses a
+  symbolic link, a file not owned by the user, group- or other-accessible modes, and oversize. The
+  `soos` directory is created 0700 when missing; an existing one must be owned by the user and not
+  group- or other-writable, else no copy (WARN, base-off skipped). The unit has no `ProtectHome`
+  and `UMask=0077` (`packaging/soos-lights.service`); if hardening later adds `ProtectHome`, the
+  unit needs `ReadWritePaths=%S/soos`.
+- Deletion: after the restore, each base-off device whose restore is `Restored` loses its entry;
+  the file is deleted when empty. `Failed`/`Vanished` entries stay.
+- **Matching.** Every lookup of a copy entry uses `match_record` (`lifecycle.rs`, the runtime
+  replay's matcher): the full identity `id`, else the location-free `id_stable` when it is unique
+  on both sides. A device moved from `HID: /dev/hidraw3` to `/dev/hidraw7` across a reboot is
+  therefore still found. An unmatched entry is kept.
+- **Stale copy and a new alarm (chosen: carry, like a kept record).** At activation, after the
+  fresh snapshots and **before** the kept runtime record is applied (C26b), the copy is read; each
+  entry matched to a listed device that reads exactly the base-off state (rule below) replaces that
+  device's fresh entry in the new runtime record, and stays in the copy. Such a device reads its
+  saving mode all black, so `base_off` returns `None` (already black): no extra saving write, and
+  its §3b.4 "unreadable → white" result is overridden by the real base. The kept runtime record,
+  applied after, wins when both exist (it is newer). This was chosen over replaying the copy
+  before activating because a replay would add one saving write followed at once by a new
+  base-off (two more flash writes) and delay the lights; carrying writes nothing and reuses the
+  C26b path. The new copy written by this activation = the carried entries + the entries of the
+  devices that get a base-off now.
+- Replay (`recover_base_copy`, called at startup and on the existing idle retry tick while the
+  file exists, after the runtime-record recovery, never while an activation runs): list the
+  server; for each entry, find the device with `match_record` (above). Replay it through `restore_device` **only** while the device still reads exactly the
+  base-off state: active mode index equal to the entry's, that mode flagged
+  `MODE_FLAG_AUTOMATIC_SAVE` with the entry's mode name, and its colours all black (per-LED
+  `colors`, or the mode's `colors` for a mode-specific mode). A device present in any other state
+  has been restored or re-set since: drop its entry with no write. An absent device or an
+  unreachable server keeps the entry (bounded, idempotent, so no age limit). One INFO
+  `light saving base replayed` with the index per replay.
+- Result: after a reboot during the alarm the Legion reads `Static` black, so its white base is
+  written back at the next start (or as soon as OpenRGB is up, or carried into the next alarm's
+  record); it never needs a replug, power cycle or manual colour.
+- **Uninstall.** The file is user-owned state under the user's home; `scripts/uninstall.sh`, the
+  packages and `services.soos.lights.enable = false` leave it (harmless: it is only read by
+  `soos-lights`). `Docs/LIGHTS_CRATE.md` §10 and §8 (uninstall notes) say so and give the removal:
+  `rm -f "${XDG_STATE_HOME:-$HOME/.local/state}/soos/lights-base.json"` (and `rmdir` the `soos`
+  directory when empty), after the device shows its normal lighting. Remaining residual (documented, §10): the state file deleted or refused
+  by the user, or an unreachable state directory, before the replay; then the owner sets the
+  colour again in the OpenRGB GUI or the vendor tool (replugging does not help a saved base).
+
+### 3b.4 Devices OpenRGB cannot read: white after the alarm (revision 2, unchanged in substance)
+
+New pure module `crates/lights/src/after.rs`:
+
+```rust
+/// The colour written to an unreadable device after the alarm (`0x00BBGGRR`, white).
+pub const AFTER_WHITE: u32 = 0x00FF_FFFF;
+
+/// The active mode exists and is per-LED (`driver::is_per_led`, made `pub`: flag
+/// `MODE_FLAG_HAS_PER_LED_COLOR` and `color_mode == MODE_COLORS_PER_LED`), the device has at least
+/// one LED, and every colour is black (`c & 0x00FF_FFFF == 0`; an empty list counts as black).
+#[must_use]
+pub fn is_unreadable(c: &Controller) -> bool;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterState {
+    /// Readable: the snapshot as read (Part 3).
+    Current,
+    /// Unreadable: this non-saving per-LED mode, every LED white.
+    White { mode_index: usize },
+    /// Unreadable, no non-saving per-LED mode: ends on its strobe-off frame (WARN).
+    LeftDark,
+}
+
+#[must_use]
+pub fn after_state(c: &Controller) -> AfterState;
+
+/// `snapshot(c, protocol)` for `Current` and `LeftDark`; for `White`: same `id`/`id_stable`,
+/// `mode_index` = the white mode, `mode` = its record as reported with `brightness =
+/// brightness_max` when `MODE_FLAG_HAS_BRIGHTNESS`, `colors = vec![AFTER_WHITE; leds.len()]`
+/// (`<= MAX_LEDS`, else `CodecError::Bound`).
+pub fn snapshot_for_restore(c: &Controller, protocol: u32)
+    -> Result<(RecordDevice, AfterState), CodecError>;
+```
+
+- White mode: `driver::pick` is split into `pick_among(modes, qualifies, preferred, saves: &[bool])`;
+  `pick` = `[false, true]` (unchanged behaviour); white = `pick_among(modes, is_per_led, b"Direct",
+  &[false])`. A `MODE_FLAG_AUTOMATIC_SAVE` mode is never chosen for white.
+- `LeftDark` (every per-LED mode saves; the plan is C11 steady red): the entry is the snapshot as
+  read (active per-LED mode, all black = the strobe-off frame), written once at the restore as C11
+  allows; one WARN `light lighting unreadable, no non-saving per-LED mode: left dark` with the
+  index. Writing nothing would leave the steady red frame.
+- Call site: `lifecycle.rs:619` uses `snapshot_for_restore` instead of `snapshot`; one INFO
+  `light lighting unreadable: white after the alarm` with the index for `White`.
+- Record format unchanged (`RecordDevice`, `RECORD_VERSION`, `restore_device`, `shows_snapshot`,
+  `match_record`, `replay_decision`, startup replay): crash replay and the next alarm give white
+  (the device then reads `Direct` + white, readable). A record written by a pre-3b build within the
+  last hour can replay black once (documented).
+- Limits (documented): a device genuinely set to per-LED black comes back white (false positive);
+  a driver that lists a non-per-LED mode first (the receiver: `Off` active, restored as `Off`) or
+  reports non-zero defaults is not detected (false negatives, Part 3 behaviour).
+
+### 3b.5 Interplay
+
+Base-off (§3b.3) depends on the active mode's flags; white (§3b.4) on its colours. A device may
+match both (saving per-LED active mode, all black): the base-off is skipped (already black) and
+the after-state applies (`White` if a non-saving per-LED mode exists, else `LeftDark`). The record
+is always the after-state of §3b.4 computed from the device as read before any write.
+
+### 3b.6 `probe list` and `probe flash`
+
+`probe list`: after each `id_stable` line, one line from `pub const` strings in `after.rs`:
+- `Current`: `  after the alarm: restored to its current state`
+- `White`: `  after the alarm: lighting not readable by OpenRGB: set to white after the alarm (replug or power-cycle the device for its onboard profile)`
+- `LeftDark`: `  after the alarm: lighting not readable by OpenRGB and no non-saving per-LED mode: left dark after the alarm (replug or power-cycle the device for its onboard profile)`
+
+and, when `base_off(c, &choose_plan(c))` is `Some`, a second line
+`  saving base: set to black at the alarm start and restored at the end`. A device without LEDs
+prints the `Current` line. Never a serial or a location.
+
+`probe flash`:
+- `--pattern` becomes optional: given, it forces the pattern (still subject to C11); absent, the
+  device gets its `lights.toml` pattern under the service's uniqueness rule, else its plan default.
+- It reads `lights.toml` as the service does (`cli.rs:205-206`: `overrides_path`,
+  `read_overrides`); a refused file exits 78 before any connection (today `probe.rs:227` passes
+  `Overrides::default()`).
+- `Scope::One(u32, Pattern)` → `Scope::One(u32, Option<Pattern>)` (`pub(crate)`). `stable_ids` and
+  `resolve_overrides` run on the **full** listing; the `Scope::One` filter (today
+  `lifecycle.rs:603-605`, before the uniqueness check at `:607-612`) moves after it and keeps each
+  device's resolved pattern.
+- Base-off, transitions only and the white after-state apply unchanged (same `activate_scoped`).
+
+### 3b.7 New tests (TDD contract)
+
+Fixtures: the four captures go to `crates/lights/tests/fixtures/openrgb-1.0rc3/`, decoded with
+`parse_controller(.., 4)`; the developer re-checks them with `strings` (no serial, location or
+user data); bytes never edited; one test pins each capture's facts (table §3b.0).
+
+Unit (`crates/lights/tests/driver_tests.rs`, `crates/lights/tests/after_tests.rs`,
+`crates/lights/tests/base_tests.rs`):
+1. Lights rhythm: `LIGHTS_STROBE_STEPS` = `[150,150,150,150,150,750]` summing to
+   `LIGHTS_STROBE_PERIOD_MS` = 1500; `pattern_steps(Strobe, false)` is that table,
+   `pattern_steps(Strobe, true)` and `pattern_steps(Pulse, _)` are `soos_intruder::strobe::steps(true)`;
+   at most 3 rising edges in every 1000 ms window (exhaustive over two periods, via
+   `step_position`); and `soos_intruder::strobe::steps(false)` is still `[60,60,60,60,60,460]`
+   (the vignette is untouched).
+2. `is_unreadable`: true for G502 and Wooting; false for Legion, receiver and every Part 3
+   synthetic fixture; false with one colour `0x0000_0001`; true with only `0xFF00_0000`.
+3. `after_state` / `snapshot_for_restore`: G502, Wooting → `White` at `Direct`, all `AFTER_WHITE`,
+   no `AUTOMATIC_SAVE`; Legion, receiver → `Current` = `snapshot`; first per-LED mode saves, second
+   does not → `White` at the second; only a saving per-LED mode → `LeftDark` = `snapshot`.
+4. `base_off`: Legion capture and `fixtures::legion(4)` → `Some` (active `Static` index, mode as
+   read, `black_leds = Some(leds)`); G502, Wooting, receiver captures, `fixtures::g502()`,
+   `static_only` with `AUTOMATIC_SAVE` → `None`; a synthetic saving mode-specific active mode →
+   `Some` with colours 0 and `black_leds = None`; a saving per-LED active mode already all black →
+   `None`; a saving `color_mode` NONE active mode → `None`.
+
+Fake server (`lifecycle_tests.rs`, `developer_tests.rs`, `common/fake_server.rs`):
+5. Service activation on the four captures, ~4 s: (i) the record file exists before the first
+   change packet and holds the Legion's real base (`Static`, white), never black; (ii) the Legion
+   gets exactly **one** `UPDATELEDS` all black followed by **one** `UPDATEMODE(Static)` before its
+   `UPDATEMODE(Direct)`, and after the restore exactly one `UPDATEMODE(Static as captured)` +
+   saved colours: `UPDATEMODE` on a saving mode = 2 for the whole activation (no retry case); (iii)
+   real clock, grid membership only: the grid is `boundaries(pattern_steps(Pattern::Strobe, false), ..)`
+   anchored at `t_first`, the time of the first driver frame (red `UPDATELEDS` after its
+   `UPDATEMODE(Direct)`) of the first driven device (the drivers' `origin_ms` is not observable);
+   every driver frame of every device maps to a distinct boundary `b` with
+   `t + 5 >= t_first + b && t <= t_first + b + 45` (as `driver_tests.rs:736-745`), and consecutive
+   driver frames of one device are ≥ 100 ms apart; (iv) G502 and Wooting end on
+   `Direct` with the last `UPDATELEDS` all `0x00FF_FFFF`, no black `UPDATELEDS` after the restore
+   starts, and no `UPDATEMODE` ever names a saving mode for them; (v) Legion and receiver end with
+   `visible_state` equal to the captures.
+6. Crash replay: the record left during the alarm replays the Legion's real base (`Static` white)
+   and white for G502/Wooting.
+7. Second alarm after a full restore: one base-off again (2 saving writes per alarm), G502/Wooting
+   snapshot white and restored white.
+5b. Transitions only, injected clock (`driver_tests.rs`): the driver on the Legion plan with a
+   `FakeClock` that also returns spurious early wakes every 10 ms (new `FakeClock` option)
+   sends exactly one `UPDATELEDS` per boundary of `boundaries(pattern_steps(Pattern::Strobe, false), 3000)` and no other
+   change packet after its `UPDATEMODE(Direct)`; the same for the pulse table.
+5c. Settle: with the Legion fixture, the activation sends a `REQUEST_PROTOCOL_VERSION` on its own
+   connection after the base-off `UPDATEMODE(Static)`, and no driver change packet for any
+   device is earlier than `BASE_OFF_SETTLE_MS - 10` ms after that `UPDATEMODE`; with a recording
+   clock, the settle deadline is requested iff a base-off was sent (a Wooting-only server: none).
+5d. Durable base copy: (i) during the alarm `lights-base.json` holds the Legion's real base
+   (`Static` white), mode 0600, and only base-off devices; after a verified restore it is gone;
+   (ii) reboot simulation (no runtime record, the copy present, the server serving the Legion as
+   `Static` all black) → startup replays `Static` white and deletes the copy; (iii) the Legion
+   served as `Static` white → no write, entry dropped; (iv) device absent → entry kept, no write;
+   (v) a symbolic link, a 0644 file, or another owner's file → refused, never followed, WARN;
+   (vi) an unwritable state directory, or `state_dir = None` → WARN (for the unwritable case) and
+   no base-off packet in that activation, the strobe still runs and the restore is exact;
+   (vii) location change: the copy written for the Legion at `HID: /dev/hidraw3`, the device then
+   served at `HID: /dev/hidraw7` reading `Static` all black → matched by `id_stable`, replayed,
+   copy deleted; (viii) stale copy plus a new alarm: the copy holds the Legion's real base, the
+   server serves it as `Static` all black, the signal is live → the runtime record holds `Static`
+   white (not the white `Direct` after-state), no base-off packet is sent, and after the alarm the
+   Legion shows `Static` white and the copy is gone; (ix) directory creation: with
+   `state_dir = <tmp>/a/b/soos` and `<tmp>/a` missing, the activation creates `a`, `b`, `soos` with
+   mode 0700; an existing `soos` that is a symbolic link, mode 0777, or owned by another user (when
+   the test can arrange it) → WARN and no base-off.
+8. `probe flash` honours `lights.toml` (run with `env_clear()` plus temporary `XDG_RUNTIME_DIR`,
+   `XDG_CONFIG_HOME` and `XDG_STATE_HOME`, so the base-off happens): `[devices] "<Legion id_stable>"
+   = "pulse"` without `--pattern` → one base-off, then 1 Hz frames (`driver_frames` gaps ≥ 400 ms); `--pattern strobe` wins; two
+   identical devices sharing `id_stable`, one flashed → no override, one `light override ambiguous`
+   WARN; a refused `lights.toml` exits 78 with no packet sent.
+9. `probe list` against the fake server: `White` lines for G502/Wooting, `Current` for Legion and
+   receiver, the base-off line for the Legion only, no serial or location.
+10. Isolation: every binary-level test uses `env_clear()`, temporary `XDG_RUNTIME_DIR`,
+    `XDG_CONFIG_HOME` **and `XDG_STATE_HOME`** (pattern of `developer_tests.rs:297-307`, plus the
+    new variable) and `--server-uid` of the test user; no test ever reads or writes the real home.
+    Library-level tests get `state_dir` from the helpers (§3b.8), a per-test temporary directory,
+    so parallel tests never share a copy. A unit test pins `state_dir()`: absolute
+    `XDG_STATE_HOME` → `<it>/soos`; relative or missing → `<HOME>/.local/state/soos`; neither
+    absolute → `None`.
+
+Host evidence (owner): E16 `probe list` lines; E17 `probe flash` on each device: clean
+150/750 rhythm on the Legion without `pulse`, G502/Wooting end white, Legion ends on its own white
+base; E18 the lock-screen vignette still strobes at its original 760 ms rhythm.
+
+### 3b.8 Test migrations (owner-authorized 2026-12-12, following from decisions 2 and 3)
+
+Lights rhythm (decision 2: the `soos-lights` drivers now follow `LIGHTS_STROBE_STEPS`). Only
+`soos-lights` tests that pin the old light timing migrate; each expectation is recomputed from the
+lights table; no assertion is removed or loosened beyond the new rhythm. In every migrated test,
+`steps(false)` used as the drivers' expected table becomes `pattern_steps(Pattern::Strobe, false)`
+(`steps(true)` uses stay):
+
+| Test | Old pin | New expectation |
+|---|---|---|
+| `crates/lights/tests/driver_tests.rs:333-338` (pattern table test) | `pattern_steps(Strobe, false) == steps(false)` | `== &LIGHTS_STROBE_STEPS[..]`; the other four lines unchanged |
+| `crates/lights/tests/driver_tests.rs` step-position test (~345-410, `let t = steps(false)` → the lights table) | edges 1060/1120/1300/1760/1820, `at(1250)` index 4 | edges 1150/1300/1450/1600/1750/2500/2650: `at(1650)` index 4 on (ends 1750), `at(1750)` index 5 off (ends 2500), `at(2500)` index 6 (ends 2650), `at(999)` index 0 (ends 1150); reduced table unchanged |
+| `driver_tests.rs:415-455` `test_ita38_strobe_frames_follow_steps_with_injected_clock` | clock 1520 → 12 boundaries, intervals `[60,…,460]` | clock 3000 → 12 boundaries, `deadlines.contains(&3000)`, intervals `[150,…,750]` |
+| `driver_tests.rs:~499, ~545` | `deadlines.contains(&60)` negated | `&150` |
+| `driver_tests.rs:570-603` `test_ita38_late_wake_skips_to_current_step` | deadline 120 woken at 250, end-of-step 300, clock 800, "6 (on at 760)", `!contains(&180) && !contains(&240)` | deadline 300 woken at 650 (step 4, `[600,750)`), `contains(&750)`, clock 1600, frames `[on, off, on, off, on]` (steps 0, 1, 4, 5, 6 at 1500), `!contains(&450) && !contains(&600)` (skipped steps 2 and 3) |
+| `driver_tests.rs:613-640` `test_ita39_closed_connection_reconnects_once_then_continues` | `FakeClock(1520)` (6 reds) | `FakeClock(3020)`: 13 frames, 7 reds; `wait_packets(.., 6)` and `reds >= 6` kept |
+| `driver_tests.rs:691-746` `test_ita39_stalled_device_does_not_delay_another` | stall 1500, sleep 2600, `fast < 1400 >= 8`, `slow >= 1400`, grid 2600 | stall 1600, sleep 3300, `fast < 1500 >= 5` (6 frames 0…750), `slow >= 1500`, grid `boundaries(.., 3300)`; the grid-membership loop unchanged |
+| `driver_tests.rs:751-785` `test_ita38_two_devices_stay_in_step` (passes, but encodes the old table) | sleep 1700, `boundaries(.., 1520)`, `>= 120` | sleep 3200, `boundaries(.., 3000)`, `>= 150` (two bursts checked) |
+| `crates/lights/tests/lifecycle_tests.rs:~390` | Wooting ≥ 10 frames in 1500 ms | ≥ 5 (6 boundaries per 1.5 s) |
+| `lifecycle_tests.rs:499` (Legion, three-device override test) | `strobe_frames`, `min_gap_ms < 100` | `driver_frames`, `< 400` (strobe 150 ms vs pulse 500 ms; the base-off frame can no longer satisfy it) |
+| `lifecycle_tests.rs:595-597` (two Wootings, no base-off) | `min_gap_ms < 100` | `< 400`, `strobe_frames` kept |
+| `lifecycle_tests.rs:800` (heartbeat, Legion) | `strobe_frames`, `max_gap < 600` | `driver_frames`, `< 900` (longest step 750 ms) |
+| `lifecycle_tests.rs:110-116` helper `flashing(server, d)` | any `UPDATELEDS` | waits for a red frame: an all-`RED` `UPDATELEDS`, or an `UPDATEMODE` whose mode colours are all `RED` (mode-colour devices); the base-off black frame no longer counts |
+
+Test helpers (follow from the new `Options.state_dir` field and decision 3; no assertion
+changes): `tests/common/mod.rs:56` `options()` and `developer_tests.rs:394` `raw_options()` set
+`state_dir: Some(dir.path().join("soos"))` (the per-test temporary runtime directory, already
+0700 and unique per test), so Legion tests get a real base-off and never touch the real home.
+Any other `Options` literal the developer finds gets the same field.
+
+Annotation, not a migration: `driver_tests.rs:330-332` `test_ita38_pattern_steps_from_intruder`
+keeps its name; its doc comment becomes "the reduced and pulse tables come from
+`soos_intruder::strobe::steps(true)`; `Strobe` uses the lights table `LIGHTS_STROBE_STEPS`
+(Part 3b)". Its `Strobe, false` assertion is migrated as listed above.
+
+Base-off (decision 3: the synthetic Legion's active `Static` saves, so activation now writes one
+black `UPDATELEDS` and one `UPDATEMODE(Static)` to it before `Direct`): tests that read the
+synthetic Legion's frames with `strobe_frames` count the base-off black frame as an off frame. A new helper
+`driver_frames(packets, device)` (the `strobe_frames` after the device's first `UPDATEMODE` to a
+non-saving mode) replaces `strobe_frames` for the synthetic Legion at `lifecycle_tests.rs:499`,
+`:563-568` (`test_ita39_override_survives_location_change`, pulse gaps ≥ 400, values unchanged)
+and `:800`; the `flashing` helper waits for a red frame (table above). No guarantee is weakened:
+each assertion still distinguishes strobe from pulse on the driver's own frames.
+
+Matrix text: ITA19 and ITA46 are unchanged (vignette). ITA38 gains one sentence: "the lights
+follow their own table `LIGHTS_STROBE_STEPS` (150/150 ×3 + 750 ms, 1.5 s; Part 3b), the
+reduced pulse stays `soos_intruder::strobe::steps(true)`; `test_ita38_steps_strobe_table` keeps
+pinning the vignette table"; its "boundaries 60/120/…/760" wording becomes "150/300/…/1500". `test_ita38_auto_saving_mode_color_device_held_steady` is not
+affected (plan on the active mode, no base-off).
+
+No `soos-intruder`, `soos-lockstatus`, invariant or vignette test migrates. Line numbers marked
+`~` are approximate (verified by the evaluator); the developer runs the `soos-lights` suite and the
+`soos-intruder`, `soos-lockstatus` and `soos-invariants` suites unchanged (they must pass as they
+are), and lists every
+migrated test in the walkthrough with the decision it follows from. Any other failing test is a
+production bug, not a migration.
+
+### 3b.9 Docs, matrix, ADR, walkthrough
+
+- `Docs/LIGHTS_CRATE.md`: lights rhythm and WCAG note (§1 banner, `LIGHTS_STROBE_STEPS`); §4/§5 a "Saving base modes" subsection
+  (base-off, transitions only, two saving writes per alarm, `color_mode` NONE limit) and a "Devices
+  OpenRGB cannot read" subsection (rule, §3b.1 evidence, white, `LeftDark`, false
+  positive/negatives, "replug or power-cycle the device for its onboard profile"); §6 the
+  `lights.toml` example no longer uses `pulse` for a keyboard (an example `"…" = "steady"` with the
+  comment that the default strobe suits every tested device); §7 the record holds the real base and
+  the white after-state; §9 `probe flash` optional `--pattern` and `lights.toml`, the `probe list`
+  lines and the base copy (location `state_dir`, creation rule, uninstall leftover and its removal
+  command); §10 residuals (base copy unavailable: the owner sets the colour again,
+  a replug does not help a saved base; pre-3b record; `color_mode` NONE/RANDOM saving bases). The white mode is chosen by flags,
+  never by an owner-supplied mode name (no owner mode-name input exists; the 64-byte bound of the
+  first draft is dropped).
+- Lights rhythm docs: the lights-only list of §3b.2. The vignette docs and snippet are unchanged,
+  except two phrases of `Docs/INTRUDER_CRATE.md` that call the intruder table universal: `:29`
+  "the step table of every reader" → "the step table of the lock-screen vignette and the shared
+  reduced pulse (`soos-lights` strobes with its own `LIGHTS_STROBE_STEPS`)", and `:114` "strobes
+  the room lights from `strobe::steps`" → "strobes the room lights with its own
+  `LIGHTS_STROBE_STEPS` (reduced: `strobe::steps(true)`)". `Docs/LIGHTS_CRATE.md` was checked: it
+  never names `soos_intruder::strobe::steps` as the lights table; §4 item 4 gains "with
+  `LIGHTS_STROBE_STEPS`".
+- `AI/VERIFICATION_MATRIX.md`:
+
+| Row | Requirement | Tests |
+|---|---|---|
+| ITA49 | The RGB lights strobe with their own table `LIGHTS_STROBE_STEPS` (150/150 ×3 then 750 ms, 1.5 s; a 300 ms cycle inside a burst, at most 3 flashes per second); reduced motion stays the shared 1 Hz pulse; the vignette keeps `soos_intruder::strobe` (760 ms) unchanged | 1, migrated ITA38 lights tests, E17, E18 |
+| ITA50 | A device whose active mode saves gets one base-off (black) after the record, then a confirm and a `BASE_OFF_SETTLE_MS` (300 ms) settle before the drivers, is driven in its non-saving mode with transitions only (no resend), and its real base is restored and crash-replayed: two saving steps per activation | 4, 5 (i–iii, v), 5b, 5c, 6, 7, E17 |
+| ITA51 | Unreadable devices (per-LED active, LEDs, all black) still strobe and end white in a non-saving per-LED mode (never black, never a saving mode), `LeftDark` + WARN otherwise; readable devices restored exactly; no record format change | 2, 3, 5 (iv, v), 6, 7 |
+| ITA52 | `probe flash` honours `lights.toml` with the service's uniqueness rule on the full listing; exit 78 on a refused file | 8, 10 |
+| ITA53 | `probe list` states the after-alarm behaviour and the base-off per device, without serial or location | 9, 10, E16 |
+| ITA54 | The base-off devices' real bases are kept in a 0600, owner-checked, atomic, bounded `<state_dir>/lights-base.json` (`Options.state_dir`: `$XDG_STATE_HOME/soos`, else `$HOME/.local/state/soos`, created 0700), matched with `match_record` (location changes survive), carried into the next alarm's record while the device reads its saving mode all black, replayed at start or on the idle tick under the same condition, deleted after a verified restore; no copy → no base-off | 5d (i–ix), 10 |
+
+- `AI/DECISIONS.md`, amendment line appended to ADR 2026-12-12 "Intruder Alarm Lights Through
+  OpenRGB" (the Part 2 vignette ADR is not amended: its rhythm is unchanged):
+
+> *Amendment of 2026-12-12 (Part 3b, owner decisions after host tuning, GitHub #743; matrix
+> ITA49–ITA54, walkthrough 410)*: (1) The RGB lights strobe with their own table in
+> `soos-lights` (`LIGHTS_STROBE_STEPS`): 150 ms on / 150 ms off three times, then 750 ms off (1.5 s
+> period, a 300 ms cycle inside a burst, at most three flashes in any second); the lock-screen
+> vignette keeps `soos_intruder::strobe` (60 ms ×3 + 400 ms, 760 ms period); reduced motion stays
+> 1 Hz for both. (2) A device whose active mode
+> auto-saves (e.g. the Legion's `Static`) falls back to that saved base between updates, so
+> soos-lights sets the base to black once after writing the restore record and a durable 0600
+> copy of the real base (`$XDG_STATE_HOME/soos/lights-base.json`, replayed after a reboot only
+> while the device still reads that black base), waits for a confirm and 300 ms
+> (`BASE_OFF_SETTLE_MS`; OpenRGB merges updates asynchronously), drives the device in its
+> non-saving flash mode sending only on/off transitions (never a continuous resend, which
+> backlogs), and restores the real base at the end and on crash replay: two saving steps per
+> activation (at most 2 packets each, plus one restore retry), accepted as negligible wear (C11
+> now reads "never repeatedly"). (3) OpenRGB 1.0rc3
+> reports an unwritten device as mode 0 with black colours (HID++ 2.0 and Wooting list `Direct`
+> first while the onboard profile runs); such a device (active per-LED, all black) still strobes
+> and is put back to white in a non-saving per-LED mode instead of the black snapshot; the onboard
+> profile needs a replug or power cycle. (4) `probe flash` honours `lights.toml`. Record format
+> unchanged; every device still strobes.
+
+- Walkthrough `AI/walkthroughs/410_lights_clean_strobe_and_unreadable_devices.md` (after #821's
+  409), listing the §3b.8 migrations with their justification.
+
+### 3b.10 Invariants and bounds
+
+- No new dependency, config key or unsafe code; `#![forbid(unsafe_code)]` stays;
+  `base.rs` and `after.rs` are pure.
+- C11 amended as above; C13 (mode index), C17 (record before the first change, now: runtime
+  record, then base copy, then base-off) hold; logs are fixed text plus the device index.
+- New I/O is limited to the base copy file (§3b.3a), same codec, bounds and file rules as the
+  runtime record.
+- Bounds: black and white colour vectors are `leds.len() <= MAX_LEDS` (4096); one base-off per
+  device per activation; settle 300 ms once per activation; `DRIVER_JOIN_MS` (1000) still exceeds
+  the longest step (750 ms) plus `STOP_POLL_MS` (stop latency grows to at most 750 ms).
+
+### 3b.11 Exit check and evaluation history
+
+Owner items → sections: 1 → §3b.0/§3b.6; 2 (lights only, vignette unchanged) → §3b.2, §3b.8; 3 → §3b.3; 4 → §3b.4; 5 → §3b.6; 6 →
+§3b.0; docs/matrix/ADR/walkthrough → §3b.9. Findings F1–F12 of the evaluation of the first draft
+stay resolved as in revision 2 (`[after]` table removed; `probe flash` fixed; corrected receiver,
+Legion and Wooting facts; `is_per_led`; numbering after #821; hermetic tests).
+
+### 3b.12 Resolution of the plan evaluation of revision 3
+
+- F1: §3b.8 completes the migrations (closed-connection reconnect `3020`, stalled device
+  `1600/3300/1500/>= 5`, two devices in step `3000/150/3200`) and migrates the ITA19/ITA38 matrix
+  text.
+- F2: `driver_frames` at `lifecycle_tests.rs:499`, `:563-568` and `:800`; `flashing` waits for a
+  red frame; late-wake negations `450`/`600`.
+- F3: confirm plus `BASE_OFF_SETTLE_MS` = 300 after the base-off, with test 5c; the restore order
+  is kept and the reason is given.
+- F4: "transitions only" is proven with the injected clock (5b); real-time tests check grid
+  membership (+45 ms) and gaps ≥ 100 ms only.
+- F5: C11 and the ADR say "two saving steps per activation (at most 2 packets each, plus one
+  retry)" and name the flapping-signal case.
+- F6: the durable base copy (§3b.3a, ITA54, test 5d) replaces the residual; the Legion wording no
+  longer says "replug or power-cycle".
+- F7: the crash sentence is corrected (no new base-off after a crash; the dropped-record case is
+  covered by the base copy).
+- F8: `Docs/LIGHTS_CRATE.md:148` is added; the WCAG wording is "a 300 ms cycle inside a burst, at
+  most three flashes in any second" for the commanded signal, with the NONE/RANDOM caveat.
+- F9: the lock-widget claim is removed and the real readers are named.
+- F10: no change needed.
+
+Revision 5 (owner correction, binding, 2026-12-12):
+
+| Change | Where |
+|---|---|
+| The slower rhythm applies to the RGB lights only, through `LIGHTS_STROBE_STEPS` in `crates/lights/src/driver.rs` (smaller blast radius than a `soos-intruder` addition: no change to the vignette's contract crate). The vignette, `soos_intruder::strobe`, lockstatus `StrobeCursor`, the QML snippet, the ia2/ia2b/ia4 invariants, ITA19 and ITA46 stay unchanged, and their migrations are dropped. | §3b.0 item 2, §3b.2 |
+| Migrations are restricted to `soos-lights` tests (`driver_tests.rs`, `lifecycle_tests.rs`). `lights_seam_tests.rs` is no longer migrated because it pins the vignette table. | §3b.8 |
+| WCAG wording: the vignette text is unchanged (about 8.3 Hz, above 3/s). The lights text is "a 300 ms cycle inside a burst, at most three flashes in any second". | §3b.2, §3b.9 |
+| Matrix ITA49 and ADR item (1) are reworded; E18 now checks that the vignette is unchanged. Everything else from revision 4 is kept: base-off and settle, transitions only, the white after-state, the base copy in `$XDG_STATE_HOME`, and `probe flash` honouring `lights.toml`. | §3b.7, §3b.9 |
+
+Revision 6 (plan evaluation of revision 5):
+
+| Finding | Resolution | Where |
+|---|---|---|
+| 1 MAJOR: the copy matched by full identity only | `match_record` (full `id`, else a unique `id_stable`); test 5d (vii) hidraw3 → hidraw7 | §3b.3a, §3b.7 |
+| 2 MAJOR: the state directory was not plumbed or isolated | `Options.state_dir` from a pure `state_dir()` helper, resolved in `cli.rs` and `probe.rs`; exact 0700 creation rule; helpers `options()`/`raw_options()` use the per-test temporary directory; tests 8 and 10 set a temporary `XDG_STATE_HOME`; 5d (ix) and a `state_dir()` unit test | §3b.3a, §3b.7, §3b.8 |
+| 3: a stale copy plus a new alarm lost the real base | Carry matched entries into the runtime record like a kept record (chosen over replay-before-activation, which adds flash writes and delay); test 5d (viii) | §3b.3a |
+| 4: docs called the intruder table universal | `INTRUDER_CRATE.md:29,114` reworded; `LIGHTS_CRATE.md` checked; `test_ita38_pattern_steps_from_intruder` annotated, not renamed | §3b.8, §3b.9 |
+| 5: test 5(iii) had no observable grid origin | Grid anchored at the first driver frame | §3b.7 |
+| 6: uninstall leftover | Documented, with the removal command | §3b.3a, §3b.9 |

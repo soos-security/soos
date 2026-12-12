@@ -1,60 +1,41 @@
-# Plan Evaluation Report (re-evaluation of the revised spec)
+# Plan Evaluation Report
 - **Date**: 2026-12-12
-- **Issue**: Ring tone P1 (two-part "pi, biiiiu" call) replacing tone "P" (GitHub #743, #737; matrix RNG6, spec RNG-F1)
-- **Branch**: `feat/ring-tone-p1`
-- **Base commit**: `bc7ba45d` (origin/main)
-- **Spec**: `AI/architect_spec_ring_tone_p1.md` (uncommitted, revised after the first evaluation)
+- **Issue**: Intruder alarm Part 3b revision 6: lights-only strobe table, base-off for saving modes, durable base copy, devices OpenRGB cannot read (GitHub #743)
+- **Branch**: `fix/lights-onboard-restore`
+- **Base commit**: `3e826dbd` (origin/main, includes PR #821)
+- **Scope**: re-check of the six revision-5 findings in `AI/architect_spec_intruder_alarm.md` Part 3b revision 6 (§3b.3a, §3b.7, §3b.8, §3b.9, §3b.12). Everything validated in the revision-5 report still holds:
+  - the vignette is untouched;
+  - the `soos-lights` migrations are complete, with correct arithmetic and nothing weakened;
+  - the settle test is a lower bound and the transitions-only proof is deterministic;
+  - the unit sandbox allows the state path.
 
-Method: the spec's generator (section 3: phase reset at each cycle start and frozen during the gaps,
-4 ms linear edges, one-cycle peak normalisation, `round`, saturation, `fade = min(1, j / 48 000)`) was
-re-implemented in plain Python. Every unchanged and migrated test of the revised contract was run
-against it, reading the steady period at `n = RATE.div_ceil(period) * period` = 66 240 (section 4.1).
-The script is `eval/sim.py` in the session scratchpad and is not committed.
-
-## 1. Coverage Matrix
-| Acceptance line / TDD test | Spec element | Simulated result |
+## 1. Coverage Matrix (revision-5 findings)
+| Finding | Revision-6 element | Status |
 |---|---|---|
-| RNG6 deterministic, chunk-independent | unchanged tests | OK |
-| RNG6 bounded peak, never clips | `test_rng_tone_peak_bounded_and_never_clips` (unchanged) | peak 29 163 <= 29 164, > 3/4 of the limit |
-| Not silent after the fade-in | unchanged, chunks 10..19 | min chunk RMS 14 570 |
-| RNG6 fade-in | migrated: `s[k]` vs `s[k + 66 240] * k / 48 000` (+-1) | 0 of 48 000 fail (unchanged version: 21 582 fail); first 8 samples 0 |
-| RNG6 exact period | migrated: 460 ms, >= 20 periods | exact over 19 periods from `n` |
-| RNG6 band | `test_rng_tone_has_energy_in_the_call_band`, >= 30 windows | 38 windows, all in 1 400..=2 600 Hz, span 650 Hz (> 400) |
-| RNG6 structure | `test_rng_tone_is_a_pi_then_a_falling_biiiiu` | pi 1 600 Hz; gap RMS 0 at +80 ms and +425 ms; fall 400 Hz (>= 300) |
-| RNG6 full peak | `test_rng_tone_reaches_the_full_peak_every_period` | every period 29 163 (>= 97 % = 28 289) |
-| RNG-F1 / section 3.6 note | section 4.2 (`architect_spec_remote_ring.md` lines 276 and 664) | covered |
+| 1 MAJOR: base copy matched by full identity only | §3b.3a "Matching": every lookup through `match_record` (full `id`, else unique `id_stable`, the runtime-replay matcher); test 5d (vii) `hidraw3 → hidraw7` replayed and deleted | Resolved |
+| 2 MAJOR: state directory not plumbed or isolated | `Options.state_dir: Option<PathBuf>` from a pure `state_dir(xdg_state_home, home)` (`overrides.rs`, next to `overrides_path`), filled in `cli.rs:203-206` and `probe.rs:221-228`. `None` means no copy and no base-off. Directory creation happens only before a copy write: parents 0700 one by one, `AlreadyExists` re-checked with `symlink_metadata`, links refused; `soos/` 0700, or an existing owned directory without group/other write. Any failure gives one WARN and no base-off. The helpers `options()`/`raw_options()` use `<per-test runtime dir>/soos`; tests 8/10 add a temporary `XDG_STATE_HOME` under `env_clear()`; there is a unit test of `state_dir()`; 5d (ix) covers creation and refusals | Resolved |
+| 3: stale copy plus a new alarm | Matched entries whose device reads the exact base-off state replace the fresh snapshot in the runtime record (C26b path). `base_off` is `None` (already black), so there is no extra flash write. The kept runtime record still wins (newer). The entry is deleted after a verified restore. Test 5d (viii) | Resolved |
+| 4: docs called the intruder table universal | `Docs/INTRUDER_CRATE.md:29` and `:114` reworded (both phrases verified in the file); `Docs/LIGHTS_CRATE.md` checked; `test_ita38_pattern_steps_from_intruder` annotated only (name kept, no assertion change) | Resolved |
+| 5: 5(iii) grid origin not observable | Grid anchored at `t_first`, the first red driver frame after `UPDATEMODE(Direct)`; +5/+45 ms membership; ≥ 100 ms gaps per device | Resolved |
+| 6: uninstall leftover | Documented in `Docs/LIGHTS_CRATE.md` §8 and §10 with the removal command; uninstall, packages and the NixOS option leave the file | Resolved |
 
 ## 2. Facts Verified Against Code
-| Fact | Location | Actual | Match |
+| Fact cited by plan | Code location | Actual value | Match |
 |---|---|---|---|
-| `TONE_PERIOD_MS` today 10 640; only consumers `tone.rs`, `tone_tests.rs` | grep `crates/` `tests/` | yes | yes |
-| Callers use only `Tone::new` / `next_chunk` | `crates/ring/src/tools.rs:384`, `supervisor.rs:693,830` | yes | yes |
-| 22 080 samples per cycle | 460 ms x 48 | 22 080 | yes |
-| `n` = smallest multiple of the period >= 48 000 | 3 x 22 080 | 66 240 | yes |
-| Gap behaviour matches the reference generator | `pibiu_variants.py` `render` | phase frozen during gaps | yes |
-| Doc invariants on tone wording | `remote_ring_contract::test_rng_f6_docs_state_limits` | no tone words | no conflict |
+| `Options` literals to update | `crates/lights/src/cli.rs:219`, `probe.rs:221`, `tests/common/mod.rs:56`, `tests/developer_tests.rs:394` | exactly these four | Yes |
+| `match_record` semantics | `crates/lights/src/record.rs` `match_record` | full id unique on both sides, else `id_stable` unique on both sides | Yes |
+| Per-test runtime dir is 0700 and unique | `tests/common` `runtime_dir()` (tempdir), the record's `check_private_dir` | yes | Yes |
+| Uninstall section exists | `Docs/LIGHTS_CRATE.md` §8 (line 204, uninstall at :225) and §10 (:252) | yes | Yes |
+| Unit sandbox | `packaging/soos-lights.service`, `nix/module.nix:263-292` | no `ProtectHome`/`ReadOnlyPaths`; `UMask=0077` | Yes |
 
 ## 3. Pillar Analysis
-- **Architecture**: only `tone.rs`, its tests and docs change; there is no wire, route or restore impact. PASS.
-- **PAM deadline**: not touched. PASS.
-- **Panic safety**: peak floored at `f64::EPSILON`, saturating cast, no indexing. PASS.
-- **Dependencies**: none added; the PRNG is removed. PASS.
-- **Confidentiality**: no I/O, no logging. PASS.
-- **Test integrity**: each migration is listed with its reason, and assertion strength is kept. The
-  periodic, call-band and pi/biiiiu tests fail against P. The full-peak test would also pass against
-  P; that is acceptable because it guards normalisation, not the tone shape. PASS.
+- Pillar 1: replay after a re-enumeration is now matched. The stale-copy case writes nothing and reuses C26b. Directory creation is link-safe and fails closed to "no base-off". PASS.
+- Pillars 2–4: unchanged. PASS.
+- Pillar 5: the copy is 0600, owner-checked, bounded, and contains no secrets. PASS.
+- Pillar 6: no real-home access in any test; the new cases 5d (vii)–(ix) can fail against the plausible wrong implementations (full-id-only match, `create_dir_all` following links, replay instead of carry). PASS.
 
 ## 4. Findings
-1. **[MINOR]** The pi/biiiiu row of the migration table still says "in the second period", but
-   section 4.1 requires every new test to read the steady period at `n`. Section 4.1 governs. The
-   Tester should use `n`, and the architect may align the row's wording. The second period would
-   also pass, because frequencies and silent gaps do not depend on gain.
-2. **[MINOR]** Sections 4.1 and 4.2 come after section 6, which is cosmetic. The `freq at +110 ms`
-   minus `freq at +380 ms` margin is 400 Hz against a 300 Hz threshold, so it is adequate but not
-   wide.
-3. **[RESOLVED]** All findings from the first evaluation are resolved: the fade-in migration,
-   the phase wording, the steady-period helper, the minimum window count, and the RNG-F1 and
-   section 3.6 notes.
+- **[MINOR, informational]** The directory rule 1 says "up to the existing `$HOME`", while `Options` carries only `state_dir`. The implementation should walk up from `state_dir` to its first existing ancestor, as test 5d (ix) does. No plan change required.
 
 ## 5. Verdict
 VALIDATION_VERDICT: APPROVED

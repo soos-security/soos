@@ -2004,9 +2004,10 @@ be caused by failed passwords that journald attributes to a configured lock-scre
   `soos-lockstatus --alarm-frame`; `soos-lock-widget` (swaylock-plugin) is planned to draw the
   strobe itself; `soos-lockstatus --watch --alarm` reports the signal to other adapters.
 - **Room lights** (part 3, optional separate service `soos-lights`, `Docs/LIGHTS_CRATE.md`).
-  **Photosensitivity:** it strobes the room lighting red about 4 times per second (3 flashes of
-  60 ms within 760 ms, an 8.3 Hz burst), above the WCAG 2.3.1 three-flash threshold, for everyone
-  in the room; `SOOS_REDUCE_MOTION=1` (NixOS `services.soos.lights.reduceMotion`) gives a 1 Hz
+  **Photosensitivity:** it strobes the room lighting red with its own table
+  (`LIGHTS_STROBE_STEPS`): a 300 ms cycle inside a burst (3 flashes of 150 ms, 150 ms apart,
+  the third ending at 750 ms, then 750 ms dark, a 1.5 s period), at most three flashes in any one second, at the WCAG 2.3.1 general
+  limit, but a large saturated-red flash for everyone in the room; `SOOS_REDUCE_MOTION=1` (NixOS `services.soos.lights.reduceMotion`) gives a 1 Hz
   pulse, `lights.toml` can set `pulse` or `steady` per device, and a device whose flash mode
   auto-saves to its firmware is always held steady. The user unit `soos-lights.service` reads the
   same signal file and, while it is live, drives every device of the local OpenRGB SDK server

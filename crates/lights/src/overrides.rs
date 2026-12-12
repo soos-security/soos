@@ -159,6 +159,20 @@ pub fn overrides_path(xdg_config_home: Option<&str>, home: Option<&str>) -> Opti
         .map(|h| h.join(".config").join("soos").join(OVERRIDES_FILE_NAME))
 }
 
+/// The `soos` state directory of the durable base copy (Part 3b §3b.3a):
+/// `<XDG_STATE_HOME>/soos` when `XDG_STATE_HOME` is absolute, else
+/// `<HOME>/.local/state/soos` when `HOME` is absolute, else `None` (an empty or relative
+/// value is ignored, as the XDG specification requires).
+#[must_use]
+pub fn state_dir(xdg_state_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+    if let Some(base) = xdg_state_home.map(Path::new).filter(|p| p.is_absolute()) {
+        return Some(base.join("soos"));
+    }
+    home.map(Path::new)
+        .filter(|p| p.is_absolute())
+        .map(|h| h.join(".local").join("state").join("soos"))
+}
+
 /// The overrides that apply to the connected devices.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Resolution {

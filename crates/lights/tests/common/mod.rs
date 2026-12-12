@@ -61,6 +61,9 @@ pub fn options(server: &FakeServer, dir: &tempfile::TempDir) -> Options {
         runtime_dir: dir.path().to_path_buf(),
         uid: uid(),
         overrides: Overrides::default(),
+        // Part 3b §3b.8: the per-test temporary directory (0700, unique per test), so the
+        // durable base copy never touches the real home.
+        state_dir: Some(dir.path().join("soos")),
     }
 }
 
@@ -153,6 +156,21 @@ pub fn strobe_frames(packets: &[Packet], device: u32) -> Vec<(Instant, bool)> {
             }
         })
         .collect()
+}
+
+/// The driver frames of a device (Part 3b §3b.8): the [`strobe_frames`] after the device's
+/// first `UPDATEMODE` to a non-saving mode (the base-off black frame and the base-off
+/// `UPDATEMODE` of a saving mode come before it and never count).
+pub fn driver_frames(packets: &[Packet], device: u32) -> Vec<(Instant, bool)> {
+    let Some(start) = packets.iter().position(|p| {
+        p.device == device
+            && p.update_mode(4).is_some_and(|(_, m)| {
+                m.flags & soos_lights::sdk::codec::MODE_FLAG_AUTOMATIC_SAVE == 0
+            })
+    }) else {
+        return Vec::new();
+    };
+    strobe_frames(&packets[start..], device)
 }
 
 /// Packets of one id for one device.

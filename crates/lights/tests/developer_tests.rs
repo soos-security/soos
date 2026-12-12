@@ -297,11 +297,13 @@ fn test_ita40_kept_record_carried_into_the_next_activation() {
 fn test_ita42_second_instance_exits_78() {
     let runtime = runtime_dir();
     let config = runtime_dir();
+    let state = runtime_dir();
     let spawn = || {
         Command::new(env!("CARGO_BIN_EXE_soos-lights"))
             .env_clear()
             .env("XDG_RUNTIME_DIR", runtime.path())
             .env("XDG_CONFIG_HOME", config.path())
+            .env("XDG_STATE_HOME", state.path())
             .args(["--port", "1"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -399,6 +401,7 @@ fn raw_options(port: u16, dir: &tempfile::TempDir) -> soos_lights::Options {
         runtime_dir: dir.path().to_path_buf(),
         uid: common::uid(),
         overrides: soos_lights::overrides::Overrides::default(),
+        state_dir: Some(dir.path().join("soos")),
     }
 }
 

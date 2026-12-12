@@ -212,6 +212,11 @@ pub fn main_with(args: Vec<String>) -> i32 {
         },
         None => crate::overrides::Overrides::default(),
     };
+    // The durable base copy directory (Part 3b §3b.3a), resolved once at start.
+    let state_dir = crate::overrides::state_dir(
+        std::env::var("XDG_STATE_HOME").ok().as_deref(),
+        home.as_deref(),
+    );
     let stop = Arc::new(AtomicBool::new(false));
     if install_signal_flag(&stop).is_err() {
         return 1;
@@ -226,6 +231,7 @@ pub fn main_with(args: Vec<String>) -> i32 {
         runtime_dir: dir,
         uid,
         overrides,
+        state_dir,
     };
     run(
         &options,
