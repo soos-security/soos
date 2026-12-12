@@ -28,9 +28,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use soos_proximity::{
-    decide, decode_pairing_record, decode_status, encode_pairing_record, GateDecision, GateInputs,
-    GateMode, GatePath, IgnoreReason, PairingRecord, RefuseReason, RuntimeStatus, MAX_RECORD_LEN,
-    MAX_STATUS_LEN,
+    decode_pairing_record, decode_status, encode_pairing_record, pairing_label, PairingRecord,
+    RssiThresholds, RuntimeStatus, MAX_RECORD_LEN, MAX_STATUS_LEN,
 };
 
 /// Directory of the store; equals `soos_daemon::proximity::PROXIMITY_DIR`.
@@ -91,39 +90,9 @@ pub fn read_runtime(runtime_dir: &Path) -> RuntimeView {
     decode_status(&bytes).map_or(RuntimeView::Invalid, RuntimeView::Running)
 }
 
-/// What the gate does now, in words (`soos-admin status` and `proximity status`). An ignored gate
-/// is upper case: face and presence unlock work without the phone.
-#[must_use]
-pub fn gate_effect(status: &RuntimeStatus) -> &'static str {
-    let path = match status.gate {
-        GateMode::Off => return "off",
-        GateMode::FaceAndPresence => GatePath::Face,
-        GateMode::PresenceOnly => GatePath::Presence,
-    };
-    let inputs = GateInputs {
-        mode: status.gate,
-        pairing: status.pairing,
-        state: status.state,
-        health: status.adapter,
-    };
-    match decide(inputs, path) {
-        GateDecision::NotGated => "off",
-        GateDecision::Allow => "open (phone near)",
-        GateDecision::Ignored(IgnoreReason::AdapterOff) => {
-            "IGNORED (Bluetooth off: face and presence work without the phone)"
-        }
-        GateDecision::Ignored(IgnoreReason::AdapterMissing) => {
-            "IGNORED (no Bluetooth adapter: face and presence work without the phone)"
-        }
-        GateDecision::Ignored(IgnoreReason::AdapterBroken) => {
-            "IGNORED (Bluetooth adapter errors: face and presence work without the phone)"
-        }
-        GateDecision::Ignored(IgnoreReason::NotPaired) => "IGNORED (no phone paired)",
-        GateDecision::Refuse(RefuseReason::Away) => "closed (phone away)",
-        GateDecision::Refuse(RefuseReason::Uncertain) => "closed (phone not detected)",
-        GateDecision::Refuse(RefuseReason::PairingInvalid) => "closed (pairing store invalid)",
-    }
-}
+/// What the gate does now, in words (`soos-admin status` and `proximity status`): the shared
+/// label of `soos-proximity` (an ignored gate is upper case).
+pub use soos_proximity::gate_effect;
 
 /// One-line summary of the runtime view for `soos-admin status`.
 #[must_use]
@@ -133,8 +102,9 @@ pub fn runtime_summary(view: RuntimeView) -> String {
         RuntimeView::Unreadable => "unknown (permission denied; run as root)".to_string(),
         RuntimeView::Invalid => "unknown (invalid status file)".to_string(),
         RuntimeView::Running(status) => format!(
-            "{} [gate {}, walk-away lock {}, phone {}, Bluetooth {}]",
+            "{} [pairing {}, gate {}, walk-away lock {}, phone {}, Bluetooth {}]",
             gate_effect(&status),
+            pairing_label(status.pairing),
             status.gate.as_str(),
             if status.walk_away { "on" } else { "off" },
             status.state.as_str(),
@@ -190,6 +160,9 @@ pub struct ProximityStatusReport {
     pub state: Option<&'static str>,
     /// Bluetooth adapter condition (`unknown`, `working`, `off`, `missing`, `broken`).
     pub adapter: Option<&'static str>,
+    /// The thresholds calibrated at pairing (`None`: a v1 record or no record, the defaults).
+    #[serde(serialize_with = "serialize_thresholds")]
+    pub thresholds: Option<RssiThresholds>,
     /// The store directory that was probed.
     pub dir: PathBuf,
 }
@@ -205,10 +178,14 @@ impl ProximityStatusReport {
     /// Probes the store in `dir` and adds the daemon's runtime `view`.
     #[must_use]
     pub fn probe_with_runtime(dir: &Path, view: RuntimeView) -> Self {
-        let (pairing, device_id) = match read_store(dir) {
-            Ok(Some(id)) => (PairingStatus::Paired, Some(id)),
-            Ok(None) => (PairingStatus::NotPaired, None),
-            Err(status) => (status, None),
+        let (pairing, device_id, thresholds) = match read_record(dir) {
+            Ok(Some(record)) => (
+                PairingStatus::Paired,
+                Some(record.device().id().to_hex()),
+                record.thresholds(),
+            ),
+            Ok(None) => (PairingStatus::NotPaired, None, None),
+            Err(failure) => (failure.status(), None, None),
         };
         let (gate, monitor, gate_effect, walk_away_lock, state, adapter) = match view {
             RuntimeView::Running(status) => (
@@ -246,6 +223,7 @@ impl ProximityStatusReport {
             walk_away_lock,
             state,
             adapter,
+            thresholds,
             dir: dir.to_path_buf(),
         }
     }
@@ -254,11 +232,16 @@ impl ProximityStatusReport {
     #[must_use]
     pub fn format_table(&self) -> String {
         format!(
-            "Pairing:     {}\nDevice id:   {}\nGate:        {}\nGate now:    {}\n\
-             Walk-away:   {}\nPhone:       {}\nBluetooth:   {}\nMonitor:     {}\n\
-             Store:       {}\n",
+            "Pairing:     {}\nDevice id:   {}\nThresholds:  {}\nGate:        {}\n\
+             Gate now:    {}\nWalk-away:   {}\nPhone:       {}\nBluetooth:   {}\n\
+             Monitor:     {}\nStore:       {}\n",
             self.pairing.label(),
             self.device_id.as_deref().unwrap_or("-"),
+            if self.pairing == PairingStatus::Paired {
+                thresholds_label(self.thresholds)
+            } else {
+                "-".to_string()
+            },
             self.gate,
             self.gate_effect,
             self.walk_away_lock,
@@ -273,6 +256,37 @@ impl ProximityStatusReport {
     #[must_use]
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).unwrap_or_else(|_| "{}".to_string())
+    }
+}
+
+/// `near >= N dBm, away <= M dBm (calibrated)`, or the defaults for an uncalibrated record.
+fn thresholds_label(thresholds: Option<RssiThresholds>) -> String {
+    thresholds.map_or_else(
+        || "default (not calibrated)".to_string(),
+        |t| {
+            format!(
+                "near >= {} dBm, away <= {} dBm (calibrated)",
+                t.near_dbm(),
+                t.away_dbm()
+            )
+        },
+    )
+}
+
+/// JSON form of the thresholds: `{ "near_dbm": N, "away_dbm": M }` or `null`.
+fn serialize_thresholds<S: serde::Serializer>(
+    thresholds: &Option<RssiThresholds>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeStruct;
+    match thresholds {
+        None => serializer.serialize_none(),
+        Some(t) => {
+            let mut map = serializer.serialize_struct("Thresholds", 2)?;
+            map.serialize_field("near_dbm", &t.near_dbm())?;
+            map.serialize_field("away_dbm", &t.away_dbm())?;
+            map.end()
+        }
     }
 }
 
@@ -307,13 +321,6 @@ fn read_failure(error: &std::io::Error) -> ReadFailure {
     } else {
         ReadFailure::Untrusted
     }
-}
-
-/// The device id of a trusted record; `Ok(None)` when there is none.
-fn read_store(dir: &Path) -> Result<Option<String>, PairingStatus> {
-    read_record(dir)
-        .map(|record| record.map(|record| record.device().id().to_hex()))
-        .map_err(ReadFailure::status)
 }
 
 /// `Ok(true)` for a trusted store directory, `Ok(false)` when it does not exist.
