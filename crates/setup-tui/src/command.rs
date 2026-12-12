@@ -130,6 +130,29 @@ pub fn run_args(a: &Answers, skip_packages: bool) -> Result<Vec<String>, WizardE
     Ok(args)
 }
 
+/// The phase value of `--only-phase` for the enrollment retry (the allow-list of `setup.sh`).
+pub const ONLY_PHASE_ENROLLMENT: &str = "enrollment";
+
+/// The arguments of the enrollment-only retry (third slice of GitHub #707): `--yes
+/// --only-phase enrollment`, plus `--user` when answered. `setup.sh` then runs the daemon check
+/// and the enrollment of the installed soos only; no other answer reaches it, because every
+/// other phase option is refused with `--only-phase`.
+pub fn enrollment_retry_args(a: &Answers) -> Result<Vec<String>, WizardError> {
+    let mut args = vec![
+        "--yes".to_string(),
+        "--only-phase".to_string(),
+        ONLY_PHASE_ENROLLMENT.to_string(),
+    ];
+    if let Some(user) = &a.user {
+        if !valid_user_name(user) {
+            return Err(WizardError::InvalidValue { field: "user" });
+        }
+        args.push("--user".to_string());
+        args.push(user.clone());
+    }
+    Ok(args)
+}
+
 /// Result of one `scripts/setup.sh` run, from its documented exit codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupOutcome {

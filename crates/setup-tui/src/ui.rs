@@ -13,7 +13,7 @@ use crate::decisions::{Decision, Recommended};
 use crate::flow::{Choice, FlowState, MAX_ATTEMPTS};
 use crate::progress::StepStatus;
 use crate::steps::Step;
-use crate::wizard::{is_text, Screen, Wizard};
+use crate::wizard::{is_text, RetryScope, Screen, Wizard};
 
 /// Width of the step list column.
 const STEPS_WIDTH: u16 = 28;
@@ -71,8 +71,20 @@ fn option_label(d: Decision, value: Option<bool>) -> String {
     }
 }
 
-fn choice_label(c: Choice) -> &'static str {
+/// Fixed camera guidance shown when a face enrollment failed (nothing from the script output).
+pub const CAMERA_TIPS: [&str; 5] = [
+    "Face the camera at arm's length, eyes open, looking at the lens.",
+    "Have the light in front of you, not behind you; avoid a bright window at your back.",
+    "Keep your whole face visible: nothing covering it, glasses on as you usually wear them.",
+    "Stay still while the capture runs, with no one else in view.",
+    "Enrollment runs at this PC only (local seat), with the camera connected.",
+];
+
+fn choice_label(c: Choice, scope: Option<RetryScope>) -> &'static str {
     match c {
+        Choice::Retry if scope == Some(RetryScope::Enrollment) => {
+            "Retry enrollment only (the other steps are kept)"
+        }
         Choice::Retry => "Retry: run setup again (finished steps are kept)",
         Choice::Skip => "Skip this step",
         Choice::Abort => "Abort: stop here (password login keeps working)",
@@ -146,9 +158,20 @@ fn body(w: &Wizard) -> (String, Vec<Line<'static>>) {
             }
             lines.push(Line::from(step.explanation()));
             lines.push(Line::from(format!("Attempt {attempts} of {MAX_ATTEMPTS}")));
+            let scope = w.retry_scope();
+            if scope == Some(RetryScope::Enrollment) {
+                lines.push(Line::from(""));
+                lines.push(Line::from("Camera tips before the next capture:"));
+                for tip in CAMERA_TIPS {
+                    lines.push(Line::from(format!("- {tip}")));
+                }
+            }
             lines.push(Line::from(""));
             for (i, c) in w.choices().into_iter().enumerate() {
-                lines.push(selectable(w.cursor() == i, choice_label(c).to_string()));
+                lines.push(selectable(
+                    w.cursor() == i,
+                    choice_label(c, scope).to_string(),
+                ));
             }
             format!("{} failed", step.title())
         }

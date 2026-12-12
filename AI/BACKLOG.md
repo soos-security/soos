@@ -2176,12 +2176,13 @@ The IR path only had a loose exposure/contrast/texture gate on one frame and an 
 > **Spec**: `AI/architect_spec_setup_wizard.md`, `AI/architect_spec_setup_tui_screen.md`; record `Docs/SETUP_TUI_CRATE.md`
 > **ADR**: 2026-12-12 "Setup Wizard Crate Drives `scripts/setup.sh` (First Slice)", 2026-12-12 "Setup Wizard Full-Screen Front End With ratatui"
 > **VERIFICATION_MATRIX**: STW1–STW17
-> **Status**: slice 1 (engine and non-interactive mode, walkthrough 361) merged (#771); slice 2 (full-screen front end, walkthrough 392) delivered on its branch (`Refs #707`, the issue stays open).
+> **Status**: slice 1 (engine and non-interactive mode, walkthrough 361) merged (#771); slice 2 (full-screen front end, walkthrough 392) merged (#797); slice 3 (failed enrollment retried alone, walkthrough 399) delivered on its branch (`Refs #707`, the issue stays open).
 
 - [x] **#707.1** — crate `soos-setup-tui` and binary `soos-setup`: strict answers file, decision and step catalogues, retry/skip/abort flow, non-interactive driver of `scripts/setup.sh` (never root, no shell), NixOS detection (STW1–STW12)
 - [x] **#707.2** — full-screen `ratatui` front end on the `Flow` (step list, progress, questions with recommended defaults, Normal/Advanced, retry/skip/abort on a failed run) (STW13–STW17)
-- [ ] **#707.3** — per-step execution of the `setup.sh` phases, enrollment retried inside its step
+- [x] **#707.3** — enrollment retried inside its step without the other phases: `setup.sh --only-phase enrollment` (allow-list, enrollment only) and the wizard's "Retry enrollment only" with camera tips; every other failed step keeps the full idempotent re-run (SET44, STW18–STW19)
 - [ ] **#707.4** — PAM service selection with a rollback (non-critical test service first)
 - [ ] **#707.5** — companion inside the loop: passkey enrollment code wait, Tailscale Funnel version gate (>= 1.102.4), `tailscale funnel status`
 - [ ] **#707.6** — final live verification and the "how to turn it off" summary
 - [ ] **#707.7** — NixOS user-level steps, packaging of `soos-setup`, one-line README install
+- [ ] **#707.8** — per-step execution of the other `setup.sh` phases (needs a rework of the script's phase model and owner decisions; ADR 2026-12-12 "Setup Wizard Retries Face Enrollment Alone")
