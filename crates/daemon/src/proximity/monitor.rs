@@ -4,20 +4,38 @@ use std::future::Future;
 use std::time::Duration;
 
 use soos_proximity::{
-    ConfigError, PairedDevice, ProximityConfig, ProximityMachine, ProximityState, Transition,
+    AdapterHealth, ConfigError, PairedDevice, ProximityConfig, ProximityMachine, ProximityState,
+    Transition,
 };
 
 use super::adapter::{BluezAdapter, BluezError};
 use super::{BLUEZ_CALL_TIMEOUT_MS, MIN_BLUEZ_CALL_TIMEOUT_MS};
 
-/// One paired device followed through a [`BluezAdapter`]. Not started by the daemon yet (the
-/// gate is off; ADR 2026-12-12 "BLE Proximity Adapter Seam and Pairing Store").
+/// One paired device followed through a [`BluezAdapter`]. Driven by [`super::ProximityRunner`]
+/// when the gate or the walk-away lock is enabled (ADR 2026-12-12 "Proximity Gate and Walk-Away
+/// Lock").
 pub struct ProximityMonitor<A> {
     adapter: A,
     device: PairedDevice,
     machine: ProximityMachine,
     call_deadline: Duration,
     discovering: bool,
+    health: AdapterHealth,
+}
+
+/// The adapter health a [`BluezError`] means: `PoweredOff` is `Off`, `AdapterMissing` is
+/// `Missing`, and every other failure (bus unavailable, timeout, malformed reply, BlueZ error) is
+/// `Broken`. All three ignore the gate (owner decision of 2026-12-12).
+#[must_use]
+pub const fn health_of(error: BluezError) -> AdapterHealth {
+    match error {
+        BluezError::PoweredOff => AdapterHealth::Off,
+        BluezError::AdapterMissing => AdapterHealth::Missing,
+        BluezError::BusUnavailable
+        | BluezError::Timeout
+        | BluezError::Malformed
+        | BluezError::Call => AdapterHealth::Broken,
+    }
 }
 
 /// Runs `call` under `deadline`; expiry is [`BluezError::Timeout`].
@@ -50,13 +68,20 @@ impl<A: BluezAdapter> ProximityMonitor<A> {
             machine: ProximityMachine::new(config, now_ms)?,
             call_deadline,
             discovering: false,
+            health: AdapterHealth::Unknown,
         })
     }
 
-    /// Current state. Only `Near` may ever satisfy a gate; nothing reads it yet.
+    /// Current state. Only `Near` may ever satisfy a gate.
     #[must_use]
     pub const fn state(&self) -> ProximityState {
         self.machine.state()
+    }
+
+    /// Adapter health after the last poll (`Unknown` before the first one).
+    #[must_use]
+    pub const fn health(&self) -> AdapterHealth {
+        self.health
     }
 
     /// The effective per-call deadline.
@@ -71,14 +96,17 @@ impl<A: BluezAdapter> ProximityMonitor<A> {
     pub async fn poll(&mut self, now_ms: u64) -> Option<Transition> {
         let transition = match self.read().await {
             Ok(Some(rssi)) => {
+                self.health = AdapterHealth::Working;
                 self.machine.adapter_ready(now_ms);
                 self.machine.observe(now_ms, rssi)
             }
             Ok(None) => {
+                self.health = AdapterHealth::Working;
                 self.machine.adapter_ready(now_ms);
                 self.machine.tick(now_ms)
             }
-            Err(_) => {
+            Err(error) => {
+                self.health = health_of(error);
                 self.discovering = false;
                 self.machine.adapter_unavailable(now_ms)
             }
@@ -110,6 +138,7 @@ impl<A> std::fmt::Debug for ProximityMonitor<A> {
         f.debug_struct("ProximityMonitor")
             .field("machine", &self.machine)
             .field("discovering", &self.discovering)
+            .field("health", &self.health)
             .finish_non_exhaustive()
     }
 }

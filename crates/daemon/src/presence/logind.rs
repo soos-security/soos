@@ -325,6 +325,32 @@ impl ZbusLogind {
         mapped
     }
 
+    /// One bounded `Manager.<method>(id)` call without a reply body. Used by the walk-away lock
+    /// of the proximity module (`LockSession`, GitHub #683): the method name literal stays at its
+    /// single call site there, which `presence_unlock_contract` pins.
+    ///
+    /// # Errors
+    /// The logind error name, a timeout or a transport failure.
+    pub(crate) async fn manager_session_call(
+        &self,
+        method: &'static str,
+        id: &SessionId,
+    ) -> Result<(), PresenceLogindError> {
+        match self
+            .call(
+                LOGIND_MANAGER_PATH,
+                LOGIND_MANAGER_IFACE,
+                method,
+                &(id.as_str(),),
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(CallFailure::Method(name)) => Err(PresenceLogindError::call(&name)),
+            Err(CallFailure::Transport(err)) => Err(err),
+        }
+    }
+
     /// `Properties.GetAll` of one session object; `Ok(None)` when it vanished.
     async fn session_properties(
         &self,

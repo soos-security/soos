@@ -1,26 +1,43 @@
-//! BLE proximity token adapter of the root daemon (GitHub #682 second slice; ADR 2026-12-12
-//! "BLE Proximity Token Foundation" item (5) and ADR 2026-12-12 "BLE Proximity Adapter Seam and
-//! Pairing Store").
+//! BLE proximity token of the root daemon (GitHub #682 and #683; ADR 2026-12-12 "BLE Proximity
+//! Token Foundation" item (5), ADR 2026-12-12 "BLE Proximity Adapter Seam and Pairing Store" and
+//! ADR 2026-12-12 "Proximity Gate and Walk-Away Lock").
 //!
 //! - [`adapter`]: the [`BluezAdapter`] seam (mocked in tests, `AI/MOCK_STRATEGY.md`) and
 //!   [`BluezError`];
 //! - [`bluez`]: [`ZbusBluez`], the production backend on the pinned system bus;
 //! - [`monitor`]: [`ProximityMonitor`], which runs every adapter call under a deadline and feeds
 //!   the pure `soos_proximity::ProximityMachine` (a call past its deadline gives `Uncertain`);
-//! - [`store`]: [`PairingStore`], the root-owned `0600` record under [`PROXIMITY_DIR`].
+//! - [`store`]: [`PairingStore`], the root-owned `0600` record under [`PROXIMITY_DIR`];
+//! - [`gate`]: [`ProximityGate`], the shared handle the dispatcher and the presence worker ask;
+//! - [`locker`]: [`SessionLocker`], the walk-away lock action (logind `LockSession`);
+//! - [`runner`]: [`ProximityRunner`], the polling task that feeds the gate and the walk-away lock;
+//! - [`status_file`]: the runtime status file read by `soos-admin`.
 //!
-//! Not wired: nothing in the daemon starts the monitor or reads its state yet, so the proximity
-//! gate is off and never part of an unlock decision (invariant PXY21). Proximity alone never
-//! unlocks. No address, RSSI value or key is ever logged.
+//! Off by default (`[proximity] gate = "off"`, `walk_away_lock = false`): the runner is started
+//! only when one of them is enabled and a phone is paired. The gate only ever refuses; proximity
+//! alone never unlocks. Bluetooth off, missing or broken ignores the gate (owner decision of
+//! 2026-12-12), logged once per change and shown in the status. No address, RSSI value or key
+//! is ever logged.
 
 pub mod adapter;
 pub mod bluez;
+pub mod gate;
+pub mod locker;
 pub mod monitor;
+pub mod runner;
+pub mod status_file;
 pub mod store;
 
 pub use adapter::{BluezAdapter, BluezError};
 pub use bluez::ZbusBluez;
-pub use monitor::ProximityMonitor;
+pub use gate::ProximityGate;
+pub use locker::{LockFailure, SessionLocker};
+pub use monitor::{health_of, ProximityMonitor};
+pub use runner::{
+    HealthNotice, ProximityRunner, StepReport, PROXIMITY_POLL_INTERVAL_MS,
+    WALK_AWAY_LOCK_TIMEOUT_MS,
+};
+pub use status_file::{remove_status, write_status, STATUS_FILE, STATUS_FILE_MODE};
 pub use store::{
     PairingStore, StoreError, PAIRING_FILE, PAIRING_FILE_MODE, PROXIMITY_DIR, PROXIMITY_DIR_MODE,
 };
