@@ -1,12 +1,15 @@
-//! `soos-setup`: the setup wizard of soos (GitHub #707). This first slice is the
-//! non-interactive mode: it reads an answers file, prints the step list and the exact
-//! `scripts/setup.sh` command, and runs that script (no shell, never as root). The full-screen
-//! front end is a later slice. See `Docs/SETUP_TUI_CRATE.md`.
+//! `soos-setup`: the setup wizard of soos (GitHub #707). Without `--answers` it is the
+//! interactive full-screen wizard (`terminal.rs`); with `--answers` it is the non-interactive
+//! mode: it reads an answers file, prints the step list and the exact `scripts/setup.sh`
+//! command, and runs that script. Either way it runs no shell and never runs as root. See
+//! `Docs/SETUP_TUI_CRATE.md`.
 
 #![forbid(unsafe_code)]
 
+mod terminal;
+
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -25,9 +28,11 @@ const MAX_HOST_FILE_BYTES: u64 = 64 * 1024;
 /// Script run when `--setup-script` is absent (relative to the checkout).
 const DEFAULT_SETUP_SCRIPT: &str = "scripts/setup.sh";
 
-const USAGE: &str = "Usage: soos-setup --answers <FILE> [--print-command] [--setup-script <PATH>]
+const USAGE: &str = "Usage: soos-setup [--setup-script <PATH>]
+       soos-setup --answers <FILE> [--print-command] [--setup-script <PATH>]
 
-Runs the soos setup (scripts/setup.sh) non-interactively from an answers file.
+Runs the soos setup (scripts/setup.sh). Without --answers it is an interactive
+full-screen wizard (it needs a terminal); with --answers it runs non-interactively.
 
 Options:
   --answers <FILE>        Answers file (TOML; see Docs/SETUP_TUI_CRATE.md). A key
@@ -35,8 +40,6 @@ Options:
   --print-command         Print the step list and the exact command; run nothing
   --setup-script <PATH>   Setup script to run (default: scripts/setup.sh)
   -h, --help              Display this help message and exit
-
-The interactive full-screen wizard is not available yet (GitHub #707).
 ";
 
 #[derive(Debug, Default)]
@@ -91,6 +94,28 @@ fn fail(text: &str) -> ExitCode {
     ExitCode::from(EXIT_USAGE)
 }
 
+/// The interactive wizard: refused without a terminal on stdin and stdout, and with
+/// `--print-command` (which needs an answers file).
+fn interactive(print_command: bool, setup_script: Option<PathBuf>) -> ExitCode {
+    if print_command {
+        return fail("--print-command needs --answers <FILE> (see --help)");
+    }
+    if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+        return fail(
+            "the interactive wizard needs a terminal: run it in a terminal, or pass --answers <FILE> (see --help)",
+        );
+    }
+    let script = setup_script.unwrap_or_else(|| PathBuf::from(DEFAULT_SETUP_SCRIPT));
+    if !fs::metadata(&script).is_ok_and(|m| m.is_file()) {
+        return fail("the setup script is not a regular file");
+    }
+    let signals = match terminal::Signals::register() {
+        Ok(s) => s,
+        Err(_) => return fail("the signal handlers cannot be installed"),
+    };
+    ExitCode::from(terminal::run_wizard(&script, &signals))
+}
+
 fn main() -> ExitCode {
     // The UI never runs as root: setup.sh asks for elevation for its system phase only.
     let status = read_bounded(Path::new("/proc/self/status")).unwrap_or_default();
@@ -120,9 +145,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let Some(answers_path) = cli.answers else {
-        return fail(
-            "the interactive wizard is not available yet: pass --answers <FILE> (see --help)",
-        );
+        return interactive(cli.print_command, cli.setup_script);
     };
     let answers = match load_answers(&answers_path) {
         Ok(a) => a,

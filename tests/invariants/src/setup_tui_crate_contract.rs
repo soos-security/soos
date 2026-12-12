@@ -107,7 +107,9 @@ fn test_stw12_crate_registered_and_forbids_unsafe() {
     );
 }
 
-/// STW12: light dependencies only (`serde`, `toml`, `thiserror`); no shell, sudo or systemctl
+/// STW12: light dependencies only (`serde`, `toml`, `thiserror`, and `ratatui` and `signal-hook`
+/// for the full-screen front end, ADR 2026-12-12 "Setup Wizard Full-Screen Front End With
+/// ratatui"); no shell, sudo or systemctl
 /// in the code; no `unwrap`/`expect`/`panic!` outside tests.
 #[test]
 fn test_stw12_light_dependencies_no_shell_no_privilege() {
@@ -118,7 +120,11 @@ fn test_stw12_light_dependencies_no_shell_no_privilege() {
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .map(|l| l.split([' ', '=']).next().unwrap_or("").to_string())
         .collect();
-    assert_eq!(deps, ["serde", "toml", "thiserror"], "{deps:?}");
+    assert_eq!(
+        deps,
+        ["serde", "toml", "thiserror", "ratatui", "signal-hook"],
+        "{deps:?}"
+    );
     assert!(
         !manifest.contains("[target."),
         "no target-specific dependency"

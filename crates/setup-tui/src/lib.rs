@@ -6,7 +6,11 @@
 //! with their recommended defaults, [`command`] maps the answers to the exact `setup.sh` options
 //! and its exit codes to fixed summaries, [`steps`] and [`flow`] hold the step list and the
 //! retry/skip/abort state machine of the full-screen front end, [`platform`] detects NixOS and
-//! the effective uid. Only [`answers::load_answers`] and the `soos-setup` binary do I/O.
+//! the effective uid. The second slice (`AI/architect_spec_setup_tui_screen.md`) adds the
+//! full-screen front end: [`progress`] reads the phase markers of a `setup.sh` run, [`wizard`]
+//! is the key-driven state machine on top of [`flow::Flow`] and [`ui`] draws it with ratatui.
+//! Only [`answers::load_answers`], [`progress::relay`] (on the streams it is given) and the
+//! `soos-setup` binary do I/O.
 
 #![forbid(unsafe_code)]
 
@@ -16,6 +20,9 @@ pub mod decisions;
 pub mod error;
 pub mod flow;
 pub mod platform;
+pub mod progress;
 pub mod steps;
+pub mod ui;
+pub mod wizard;
 
 pub use error::WizardError;
