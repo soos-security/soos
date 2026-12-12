@@ -117,8 +117,15 @@ impl Signal {
 /// The only time source of the supervisor.
 pub trait Clock: Send + Sync + 'static {
     fn now(&self) -> ClockTime;
-    /// `true` when `signal` was raised, `false` once `timeout` of THIS clock's time elapsed.
-    fn wait_signal(&self, signal: &Signal, timeout: Duration) -> bool;
+    /// `true` when `signal` was raised, `false` once THIS clock reached `until`. The bound is
+    /// absolute: a clock move between the caller's `now()` and this call can only shorten the
+    /// wait, never push it past the instant the caller computed (walkthrough 397).
+    fn wait_signal_until(&self, signal: &Signal, until: ClockTime) -> bool;
+    /// `true` when `signal` was raised, `false` once `timeout` of THIS clock's time elapsed,
+    /// counted from this call.
+    fn wait_signal(&self, signal: &Signal, timeout: Duration) -> bool {
+        self.wait_signal_until(signal, plus(self.now(), timeout))
+    }
 }
 
 /// `Instant`-based production clock; the epoch is the first use in the process.
@@ -135,13 +142,12 @@ impl Clock for SystemClock {
         ClockTime(epoch().elapsed())
     }
 
-    fn wait_signal(&self, signal: &Signal, timeout: Duration) -> bool {
-        let started = Instant::now();
+    fn wait_signal_until(&self, signal: &Signal, until: ClockTime) -> bool {
         loop {
             if signal.take() {
                 return true;
             }
-            let Some(remaining) = timeout.checked_sub(started.elapsed()) else {
+            let Some(remaining) = until.0.checked_sub(self.now().0) else {
                 return false;
             };
             if remaining.is_zero() {
@@ -159,6 +165,10 @@ impl Clock for SystemClock {
 pub struct ManualClock {
     now: Mutex<Duration>,
     condvar: Condvar,
+    /// Advance applied when the next wait begins (see [`ManualClock::advance_at_next_wait`]).
+    pending_advance: Mutex<Option<Duration>>,
+    /// Waits in progress (see [`ManualClock::is_waiting`]).
+    waiting: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(feature = "mock-audio")]
@@ -175,8 +185,35 @@ impl ManualClock {
         self.condvar.notify_all();
     }
 
+    /// Moves virtual time by `by` at the very start of the next wait, before the wait reads
+    /// the clock: the deterministic form of a test thread whose `advance` lands between the
+    /// supervisor's last `now()` and the start of its wait (GitHub flake fix, walkthrough 397).
+    pub fn advance_at_next_wait(&self, by: Duration) {
+        *self
+            .pending_advance
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(by);
+    }
+
+    /// `true` while a thread is blocked in a wait of this clock.
+    #[must_use]
+    pub fn is_waiting(&self) -> bool {
+        self.waiting.load(Ordering::SeqCst) > 0
+    }
+
     fn current(&self) -> Duration {
         *self.now.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn apply_pending_advance(&self) {
+        let pending = self
+            .pending_advance
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(by) = pending {
+            self.advance(by);
+        }
     }
 }
 
@@ -186,19 +223,21 @@ impl Clock for ManualClock {
         ClockTime(self.current())
     }
 
-    fn wait_signal(&self, signal: &Signal, timeout: Duration) -> bool {
-        let start = self.current();
-        let target = start.saturating_add(timeout);
-        loop {
+    fn wait_signal_until(&self, signal: &Signal, until: ClockTime) -> bool {
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        self.apply_pending_advance();
+        let raised = loop {
             if signal.take() {
-                return true;
+                break true;
             }
-            if self.current() >= target {
-                return false;
+            if self.current() >= until.0 {
+                break false;
             }
             // Re-check in 5 ms real-time slices (spec 3.5).
             signal.wait_real(Duration::from_millis(5));
-        }
+        };
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+        raised
     }
 }
 
@@ -453,7 +492,7 @@ impl<S: AudioSink> Worker<S> {
             }
             self.shared
                 .clock
-                .wait_signal(&self.shared.signal, target.0.saturating_sub(now.0));
+                .wait_signal_until(&self.shared.signal, target);
         }
     }
 
@@ -483,7 +522,7 @@ impl<S: AudioSink> Worker<S> {
                 }
                 return;
             }
-            let timeout = match &self.ring {
+            let until = match &self.ring {
                 Some(ring) => {
                     let now = self.now();
                     if now >= ring.deadline {
@@ -494,11 +533,15 @@ impl<S: AudioSink> Worker<S> {
                         self.tick();
                         continue;
                     }
-                    ring.deadline.0.min(ring.next_tick.0).saturating_sub(now.0)
+                    // Absolute bound: a clock move after `now` above must not delay the tick or
+                    // the deadline (a relative timeout would be re-anchored on the moved clock).
+                    ring.deadline.min(ring.next_tick)
                 }
-                None => IDLE_WAIT,
+                None => plus(self.now(), IDLE_WAIT),
             };
-            self.shared.clock.wait_signal(&self.shared.signal, timeout);
+            self.shared
+                .clock
+                .wait_signal_until(&self.shared.signal, until);
         }
     }
 

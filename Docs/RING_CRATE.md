@@ -38,7 +38,10 @@ output again by its name (never the volatile numeric id), refuses a record that 
 malformed, and writes nothing when the output is gone.
 
 The supervisor alone enforces the duration, on its own `Clock`: a stalled Tokio runtime or a phone that disconnected
-cannot extend a ring. A start is abort-aware at every setup step; a stop that arrives while starting ends the ring as
+cannot extend a ring. Every wait of the supervisor is bounded by an absolute instant of that clock
+(`Clock::wait_signal_until`, the next re-assert tick or the deadline): a clock move between the supervisor's last
+reading and the start of its wait only shortens the wait, it can never carry the wake-up past the tick or the deadline
+(walkthrough 397). A start is abort-aware at every setup step; a stop that arrives while starting ends the ring as
 `Aborted`, and a stop on an idle PC never poisons the next start. A start still queued when its caller timed out
 never rings later (the caller's abandonment is checked before the first change), concurrent stale output probes run
 the tools at most once, and a leftover record is restored through the backend that wrote it.

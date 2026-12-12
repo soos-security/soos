@@ -298,6 +298,31 @@ fn test_rng_duration_enforced_by_supervisor_alone() {
         .contains(&RingPhase::Stopping(EndReason::TimedOut)));
 }
 
+/// The supervisor computes its wait from one `now()` and then starts the wait: a clock move in
+/// between (a test thread's `advance`, or a long preemption on a real clock) must never push the
+/// wake-up past the tick or the deadline it computed. The `ManualClock` hook makes that window
+/// deterministic; before the fix the supervisor re-anchored the wait on the moved clock and never
+/// saw the deadline (CI flake of `test_rng_restore_on_every_end_reason`, walkthrough 397).
+#[test]
+fn test_rng_deadline_seen_when_the_clock_moves_before_the_wait() {
+    let rig = rig();
+    rig.start_ok(100, 30);
+    // The supervisor is blocked in its first ringing wait (until the first re-assert tick).
+    wait_until("supervisor waiting", || rig.clock.is_waiting());
+    // The tick runs, then the next wait begins after the whole duration went by.
+    rig.clock.advance_at_next_wait(secs(30));
+    rig.clock
+        .advance(Duration::from_millis(REASSERT_INTERVAL_MS));
+    rig.wait_idle();
+    assert_restored(&rig, "deadline passed before the wait began");
+    assert!(rig
+        .phases
+        .0
+        .lock()
+        .unwrap()
+        .contains(&RingPhase::Stopping(EndReason::TimedOut)));
+}
+
 #[test]
 fn test_rng_deadline_includes_setup_time() {
     let rig = rig();
