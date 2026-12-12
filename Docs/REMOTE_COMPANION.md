@@ -399,7 +399,9 @@ allow_unlock = true               # optional, section 2a
 3. With the VPN off, open the same address in the browser or the installed web app: *Sign in
    with your passkey* creates a web session (cookie `__Host-soos_session`, `Secure`, `HttpOnly`,
    `SameSite=Strict`, 15 min idle, 8 h at most, both counted in wall time including suspend
-   (GitHub #610), at most 4 sessions, stored on the PC only as a hash). When the 4 sessions are taken, a new sign-in with a passkey takes over the least
+   (GitHub #610), at most 4 sessions, stored on the PC only as a hash; the integration tests pin
+   this session clock to their paused clock with the test-only hook
+   `ServerState::with_session_clock`, never used by the service, GitHub #769). When the 4 sessions are taken, a new sign-in with a passkey takes over the least
    recently used session of that same passkey that has been idle for at least a minute
    (`WEB_SESSION_EVICT_IDLE_MS` = 60 000 ms in `crates/remote/src/lib.rs`): a session whose
    cookie was lost (the Android app keeps it in memory only, and a killed app process cannot sign

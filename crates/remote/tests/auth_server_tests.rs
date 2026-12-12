@@ -654,6 +654,55 @@ async fn test_rmc_funnel_sessions_expire_and_logout() {
     }
 }
 
+/// GitHub #769 (WSCK1): web-session lifetimes follow the clock injected with
+/// `ServerState::with_session_clock`, never the host's kernel suspend offset. With the tokio
+/// clock frozen, moving only the injected session clock expires a session exactly at the idle
+/// limit, and an untouched injected clock keeps every boundary deterministic.
+#[tokio::test(start_paused = true)]
+async fn test_wsck_session_lifetimes_follow_the_injected_session_clock() {
+    let h = Harness::start_with(Options::funnel()).await;
+    let s = h.session(IP_A).await;
+    h.shift_session_clock_ms(WEB_SESSION_IDLE_MS - 1);
+    assert_eq!(
+        h.get_via(&s, "/api/status").await.status,
+        200,
+        "15 min - 1 ms on the session clock"
+    );
+    // The request above refreshed the idle time: a full idle period from now expires it.
+    h.shift_session_clock_ms(WEB_SESSION_IDLE_MS);
+    assert_result(&h.get_via(&s, "/api/status").await, 403, "login_required");
+
+    // Absolute lifetime on the session clock alone (the tokio clock never moves).
+    let a = h.session(IP_B).await;
+    let mut elapsed = 0;
+    while elapsed + 14 * 60_000 < WEB_SESSION_ABSOLUTE_MS {
+        h.shift_session_clock_ms(14 * 60_000);
+        elapsed += 14 * 60_000;
+        assert_eq!(h.get_via(&a, "/api/status").await.status, 200, "{elapsed}");
+    }
+    h.shift_session_clock_ms(WEB_SESSION_ABSOLUTE_MS - elapsed);
+    assert_result(&h.get_via(&a, "/api/status").await, 403, "login_required");
+}
+
+/// GitHub #769 (WSCK2): repeated exact-boundary checks never drift, whatever the host's
+/// `CLOCK_BOOTTIME - CLOCK_MONOTONIC` reading does meanwhile (it jitters by 1 ms on a host
+/// that has suspended, which made `test_rmc_funnel_sessions_expire_and_logout` flaky).
+#[tokio::test(start_paused = true)]
+async fn test_wsck_idle_boundary_is_stable_across_many_checks() {
+    let h = Harness::start_with(Options::funnel()).await;
+    for round in 0..50 {
+        let s = h.session(IP_A).await;
+        h.advance_ms(WEB_SESSION_IDLE_MS - 1).await;
+        assert_eq!(
+            h.get_via(&s, "/api/status").await.status,
+            200,
+            "round {round}: 15 min - 1 ms"
+        );
+        h.advance_ms(WEB_SESSION_IDLE_MS).await;
+        assert_result(&h.get_via(&s, "/api/status").await, 403, "login_required");
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // Tests 39–40 — unlock
 // ---------------------------------------------------------------------------------------

@@ -17,7 +17,7 @@
 use std::future::Future;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
@@ -83,6 +83,8 @@ pub async fn settle() {
 pub struct TestClock {
     pub start: Instant,
     pub offset_ms: AtomicI64,
+    /// Extra ms the web-session clock runs ahead of the paused tokio clock (GitHub #769).
+    pub session_shift_ms: AtomicU64,
 }
 
 impl TestClock {
@@ -90,12 +92,18 @@ impl TestClock {
         Arc::new(Self {
             start: Instant::now(),
             offset_ms: AtomicI64::new(0),
+            session_shift_ms: AtomicU64::new(0),
         })
     }
 
     pub fn now_ms(&self) -> u64 {
         let elapsed = self.start.elapsed().as_millis() as i64;
         (BASE_UNIX_MS as i64 + elapsed + self.offset_ms.load(Ordering::SeqCst)) as u64
+    }
+
+    /// The web-session time: the paused tokio clock plus `session_shift_ms`.
+    pub fn session_now(&self) -> Instant {
+        Instant::now() + ms(self.session_shift_ms.load(Ordering::SeqCst))
     }
 
     pub fn shift_ms(&self, delta: i64) {
@@ -809,8 +817,13 @@ impl Harness {
         let source = MockSource::unlocked();
         let clock = TestClock::new();
         let clock_fn = Arc::clone(&clock);
+        // The web-session clock follows the paused tokio clock only: the production
+        // suspend-aware clock adds the host's `CLOCK_BOOTTIME - CLOCK_MONOTONIC`, whose
+        // millisecond reading jitters and made the lifetime boundaries flaky (GitHub #769).
+        let session_fn = Arc::clone(&clock);
         let mut state = ServerState::new(config, UID, source.clone())
             .with_unix_clock(Arc::new(move || clock_fn.now_ms()))
+            .with_session_clock(Arc::new(move || session_fn.session_now()))
             .with_credentials_path(store_path.clone())
             .with_file_owner_uid(own_uid());
         if let Some(random) = options.random.clone() {
@@ -857,6 +870,11 @@ impl Harness {
     pub async fn advance_ms(&self, n: u64) {
         tokio::time::advance(ms(n)).await;
         settle().await;
+    }
+
+    /// Moves only the web-session clock forward by `n` ms (the tokio clock stays frozen).
+    pub fn shift_session_clock_ms(&self, n: u64) {
+        self.clock.session_shift_ms.fetch_add(n, Ordering::SeqCst);
     }
 
     /// Moves the virtual clock by `total` ms in `step` ms steps (periodic timers fire at

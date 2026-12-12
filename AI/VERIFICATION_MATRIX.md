@@ -4272,3 +4272,11 @@ Owner decisions of 2026-12-10 Q1-Q4: owner and mode check of the model store und
 | RSR7 | `Docs/REMOTE_COMPANION.md` section 2l lists the lever and section 8 names it as the stolen-cookie remedy; the ADR, rows RSR1-RSR7 and walkthrough 368 exist | Invariant test (`soos-invariants::remote_sessions_revoke_contract::test_rsr_docs_record_the_revocation`) | ✅ Verified |
 
 **Deferred on #749:** the optional `soos-remote sessions list` (count, age, last use); see the ADR, point 5.
+
+## Component: `remote-session-clock` (GitHub #769; branch `test/remote-funnel-session-flake`, walkthrough 370; ADR 2026-12-12 "Injectable Web-Session Clock for Deterministic Lifetime Tests")
+
+| ID | Criterion | Evidence | Status |
+|----|-----------|----------|--------|
+| WSCK1 | Web-session idle (15 min) and absolute (8 h) lifetimes follow the clock injected with `ServerState::with_session_clock`: with the tokio clock frozen, moving only the injected clock keeps a session at 15 min - 1 ms, expires it one idle period after its last request, and expires a touched session at exactly 8 h | `soos-remote::auth_server_tests::test_wsck_session_lifetimes_follow_the_injected_session_clock` | ✅ Verified |
+| WSCK2 | The exact idle boundary is stable in the shared passkey harness: 50 rounds of "15 min - 1 ms is valid, 15 min later is `login_required`" in one process never drift (without the harness hook: 5 failing runs in 40, and `test_rmc_funnel_sessions_expire_and_logout` 8 in 60; with it: 0 in 100 for both the test and the whole binary) | `soos-remote::auth_server_tests::test_wsck_idle_boundary_is_stable_across_many_checks`; `soos-remote::auth_server_tests::test_rmc_funnel_sessions_expire_and_logout` (unchanged) | ✅ Verified |
+| WSCK3 | The session clock hook is test-only: `main.rs` never calls `with_session_clock`; the three web-session readings of `server.rs` (two validations, one creation) go through `session_time(crate::websession::suspend_aware_now())` and no other `suspend_aware_now()` call exists there; the shared harness wires the hook | `soos-invariants::remote_passkey_contract::test_wsck3_session_clock_hook_is_test_only_and_wired_in_the_harness`; `soos-remote::websession_suspend_tests::test_runl04_server_uses_the_suspend_aware_clock` (unchanged) | ✅ Verified |

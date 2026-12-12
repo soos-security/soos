@@ -201,6 +201,12 @@ type OfflineWiring = (
 /// Source of `checked_unix_ms` (Unix time in ms); production uses `SystemTime::now`.
 pub type UnixClock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
+/// Test hook of the web-session clock (GitHub #769): replaces the suspend-aware reading of
+/// `crate::websession::suspend_aware_now` so the 15 min idle and 8 h absolute limits follow a
+/// test clock instead of the host's `CLOCK_BOOTTIME - CLOCK_MONOTONIC`. Never set in
+/// production.
+pub type SessionClock = Arc<dyn Fn() -> Instant + Send + Sync>;
+
 /// The test hook of the intruder alarm light (spec §2.6): `Some(started_unix_ms)` for a
 /// `show`, `None` for a `clear`.
 pub type IntruderLightHook = Arc<dyn Fn(Option<u64>) + Send + Sync>;
@@ -211,6 +217,8 @@ pub struct ServerState<S: SessionSource> {
     uid: u32,
     source: S,
     unix_clock: UnixClock,
+    /// Test hook of the web-session clock (GitHub #769); `None` in production.
+    session_clock: Option<SessionClock>,
     seq_start: u64,
     random: RandomSource,
     credentials_path: Option<PathBuf>,
@@ -251,6 +259,7 @@ impl<S: SessionSource> ServerState<S> {
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
             }),
+            session_clock: None,
             seq_start: 0,
             random: system_random(),
             credentials_path: None,
@@ -483,6 +492,24 @@ impl<S: SessionSource> ServerState<S> {
     pub fn with_unix_clock(mut self, clock: UnixClock) -> Self {
         self.unix_clock = clock;
         self
+    }
+
+    /// Test hook: clock of the web-session lifetimes (GitHub #769). Production reads
+    /// `crate::websession::suspend_aware_now`, whose suspend offset is sampled from two kernel
+    /// clocks and can grow by 1 ms between two readings; a test pins the clock here so the
+    /// exact idle and absolute boundaries are deterministic.
+    #[must_use]
+    pub fn with_session_clock(mut self, clock: SessionClock) -> Self {
+        self.session_clock = Some(clock);
+        self
+    }
+
+    /// The web-session time: `suspend_aware` (the production reading) unless a test clock
+    /// is injected with [`ServerState::with_session_clock`].
+    fn session_time(&self, suspend_aware: Instant) -> Instant {
+        self.session_clock
+            .as_ref()
+            .map_or(suspend_aware, |clock| clock())
     }
 
     /// Test hook: value the shared reading counter holds before the first reservation
@@ -808,8 +835,12 @@ impl<S: SessionSource> Shared<S> {
         self.take_owner_revocation(&mut auth);
         auth.revoke();
         let hash = presented?;
-        auth.sessions
-            .validate(crate::websession::suspend_aware_now(), &hash, touch)
+        auth.sessions.validate(
+            self.state
+                .session_time(crate::websession::suspend_aware_now()),
+            &hash,
+            touch,
+        )
     }
 
     /// SSE keep-alive re-validation: revocations first, then [`Touch::Keep`].
@@ -818,7 +849,12 @@ impl<S: SessionSource> Shared<S> {
         self.take_owner_revocation(&mut auth);
         auth.revoke();
         auth.sessions
-            .validate(crate::websession::suspend_aware_now(), hash, Touch::Keep)
+            .validate(
+                self.state
+                    .session_time(crate::websession::suspend_aware_now()),
+                hash,
+                Touch::Keep,
+            )
             .is_some()
     }
 
@@ -2298,7 +2334,9 @@ async fn login_verify<S: SessionSource>(
             auth.sessions.remove(&previous);
         }
         auth.sessions.create(
-            crate::websession::suspend_aware_now(),
+            shared
+                .state
+                .session_time(crate::websession::suspend_aware_now()),
             *token,
             verified.credential_hash,
         )
