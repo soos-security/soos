@@ -56,6 +56,10 @@ use soos_proximity::GatePath;
 
 pub use soos_presence_core::skip_reason::SkipReason;
 
+mod absence_lock;
+
+pub use absence_lock::AbsenceOutcome;
+
 /// Result of a scan that started (an attempt was recorded).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScanOutcome {
@@ -111,6 +115,9 @@ pub enum PresenceTick {
     Skipped(SkipReason),
     /// A scan started.
     Scanned(ScanOutcome),
+    /// An absence watch sample of the maximum security mode ran while the owner's session was
+    /// unlocked (GitHub #811); it can only lock.
+    Watched(AbsenceOutcome),
 }
 
 /// The one candidate of a tick (template held only until the consensus returns).
@@ -244,6 +251,12 @@ pub struct PresenceWorker<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> {
     last_intent_notice: Option<(SessionId, u64, IntentOutcome)>,
     /// Proximity gate (GitHub #683, `[proximity] gate`): `None` (the default) never gates.
     proximity: Option<ProximityGate>,
+    /// Absence watch of the maximum security mode (GitHub #811, `[presence] absence_lock`):
+    /// `None` (the default) never samples an unlocked session.
+    absence: Option<soos_presence_core::absence_lock::AbsenceWatch>,
+    /// Set by the absence watch step of the current tick; a tick that does not reach it
+    /// forgets the followed period.
+    absence_followed: bool,
 }
 
 impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> std::fmt::Debug
@@ -310,6 +323,8 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             eye_state: None,
             last_intent_notice: None,
             proximity: None,
+            absence: None,
+            absence_followed: false,
         }
     }
 
@@ -461,6 +476,20 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         self
     }
 
+    /// Turns the absence lock of the maximum security mode on when `config` says so (GitHub
+    /// #811): while the owner's seat session is unlocked, the tick that would end with
+    /// `NoLockedSession` samples the camera instead and locks the owner's unlocked seat sessions
+    /// once the owner has not been seen for the delay. Off (the default) leaves every tick
+    /// unchanged.
+    #[must_use]
+    pub fn with_absence_lock(
+        mut self,
+        config: soos_presence_core::absence_lock::AbsenceLockConfig,
+    ) -> Self {
+        self.absence = config.watch();
+        self
+    }
+
     /// `true` when a wired proximity gate refuses presence unlock now.
     fn proximity_refuses(&self) -> bool {
         self.proximity
@@ -510,9 +539,9 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
     #[must_use]
     pub fn post_scan_hold(&self, tick: &PresenceTick) -> Duration {
         match tick {
-            PresenceTick::Skipped(_) | PresenceTick::Scanned(ScanOutcome::Unlocked { .. }) => {
-                Duration::ZERO
-            }
+            PresenceTick::Skipped(_)
+            | PresenceTick::Watched(_)
+            | PresenceTick::Scanned(ScanOutcome::Unlocked { .. }) => Duration::ZERO,
             PresenceTick::Scanned(_) => {
                 let Some(started_ns) = self.last_scan_started_ns else {
                     return Duration::ZERO;
@@ -538,8 +567,20 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         self.shutdown.as_ref().is_some_and(|rx| *rx.borrow())
     }
 
+    /// GitHub #811: a tick that ends without reaching the absence watch step (kill switch, lost
+    /// mode, logind failure, a locked session, a scan, no enrolment, no unlocked owner) forgets
+    /// the followed unlocked period; the next one starts with the owner counted as seen.
+    fn forget_absence(&mut self) {
+        if !self.absence_followed {
+            if let Some(watch) = self.absence.as_mut() {
+                watch.reset();
+            }
+        }
+    }
+
     /// Ends a tick without a scan (debug log on change of reason only).
     fn skip(&mut self, reason: SkipReason) -> PresenceTick {
+        self.forget_absence();
         if self.last_skip != Some(reason) {
             debug!(reason = reason.as_str(), "Presence tick skipped");
             self.last_skip = Some(reason);
@@ -549,6 +590,7 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
 
     /// Ends a tick that started a scan.
     fn scanned(&mut self, outcome: ScanOutcome) -> PresenceTick {
+        self.forget_absence();
         self.last_skip = None;
         debug!(outcome = ?outcome, "Presence scan finished");
         PresenceTick::Scanned(outcome)
@@ -714,6 +756,8 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
 
     /// One deterministic iteration.
     pub async fn tick(&mut self) -> PresenceTick {
+        // GitHub #811: only the absence watch step sets it again (see `forget_absence`).
+        self.absence_followed = false;
         // 1. Kill switch first (before any clock, D-Bus, store or camera access).
         if self.stop_engaged() {
             self.tracker.clear();
@@ -803,6 +847,11 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             );
         }
         if self.tracker.is_empty() {
+            // GitHub #811: with the absence lock on, the owner's unlocked session is watched.
+            // Off, this tick ends exactly as before.
+            if self.absence.is_some() {
+                return self.absence_watch(&snapshot).await;
+            }
             return self.skip(SkipReason::NoLockedSession);
         }
         // 6. Grace and scan interval.

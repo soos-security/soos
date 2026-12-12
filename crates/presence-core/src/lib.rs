@@ -15,6 +15,7 @@
 //! - [`session_state`]: the logind session ID and snapshot types;
 //! - [`skip_reason`]: why a worker tick ended without a scan;
 //! - [`clock`]: the POSIX clock reading of the account guard;
+//! - [`absence_lock`]: the absence lock of the maximum security mode (GitHub #811);
 //! - the presence constants, [`presence_settle_window`] and [`reconnect_backoff`].
 //!
 //! No Tokio, no D-Bus, no camera, no model and no store: the logind adapter (`zbus`) and the
@@ -27,6 +28,7 @@
 
 use std::time::Duration;
 
+pub mod absence_lock;
 pub mod account;
 pub mod clock;
 pub mod config;

@@ -244,6 +244,11 @@ pub struct LogindScript {
     pub on_session_state: Mutex<Option<Hook>>,
     /// Runs at the start of every `unlock_session` call.
     pub on_unlock: Mutex<Option<Hook>>,
+    /// `request_lock` (the absence lock, GitHub #811): result, calls and IDs, in order.
+    pub lock_result: Mutex<Result<(), PresenceLogindError>>,
+    pub lock_calls: AtomicUsize,
+    pub locked_ids: Mutex<Vec<SessionId>>,
+    pub hang_lock: AtomicBool,
 }
 
 impl Default for LogindScript {
@@ -266,6 +271,10 @@ impl Default for LogindScript {
             state_requests: Mutex::new(Vec::new()),
             on_session_state: Mutex::new(None),
             on_unlock: Mutex::new(None),
+            lock_result: Mutex::new(Ok(())),
+            lock_calls: AtomicUsize::new(0),
+            locked_ids: Mutex::new(Vec::new()),
+            hang_lock: AtomicBool::new(false),
         }
     }
 }
@@ -316,6 +325,15 @@ impl MockPresenceLogind {
     }
     pub fn state_requests(&self) -> Vec<SessionId> {
         self.0.state_requests.lock().unwrap().clone()
+    }
+    pub fn set_lock_result(&self, result: Result<(), PresenceLogindError>) {
+        *self.0.lock_result.lock().unwrap() = result;
+    }
+    pub fn lock_calls(&self) -> usize {
+        self.0.lock_calls.load(Ordering::SeqCst)
+    }
+    pub fn locked_ids(&self) -> Vec<SessionId> {
+        self.0.locked_ids.lock().unwrap().clone()
     }
 
     fn next_seat_sessions(&self) -> Result<Vec<LogindSessionState>, PresenceLogindError> {
@@ -384,6 +402,16 @@ impl PresenceLogind for MockPresenceLogind {
         self.0.unlocked_ids.lock().unwrap().push(id.clone());
         let result = self.0.unlock_result.lock().unwrap().clone();
         if self.0.hang_unlock.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        result
+    }
+
+    async fn request_lock(&self, id: &SessionId) -> Result<(), PresenceLogindError> {
+        self.0.lock_calls.fetch_add(1, Ordering::SeqCst);
+        self.0.locked_ids.lock().unwrap().push(id.clone());
+        let result = self.0.lock_result.lock().unwrap().clone();
+        if self.0.hang_lock.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
         }
         result

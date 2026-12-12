@@ -67,6 +67,13 @@ fn run() -> Result<(), AdminCliError> {
                             soos_admin_cli::proximity::read_runtime(runtime_dir)
                         )
                     );
+                    // GitHub #811: the maximum security mode, from the daemon configuration.
+                    println!(
+                        "Absence Lock:        {}",
+                        soos_admin_cli::presence_mode::absence_lock_summary(Path::new(
+                            soos_admin_cli::daemon_config::DEFAULT_DAEMON_CONFIG_PATH
+                        ))
+                    );
                 }
                 OutputFormat::Json => {
                     println!("{}", report.to_json());

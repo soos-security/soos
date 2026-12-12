@@ -14,11 +14,14 @@
 //! stays here:
 //!
 //! - [`logind`]: the logind access trait and its zbus implementation (pinned system bus);
-//! - [`worker`]: the presence worker (one tick = one decision).
+//! - [`worker`]: the presence worker (one tick = one decision), with its absence watch
+//!   (GitHub #811, `worker/absence_lock.rs`).
 
 #![forbid(unsafe_code)]
 
 pub use soos_presence_core::{account, config, display, period, switch, tracker};
+// GitHub #811: the pure absence watch of the maximum security mode.
+pub use soos_presence_core::absence_lock;
 
 pub mod logind;
 pub mod worker;
