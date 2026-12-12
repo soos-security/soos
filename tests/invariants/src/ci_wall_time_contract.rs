@@ -47,8 +47,9 @@ const CACHE_SAVE_PIN: &str =
 const TARGET_CACHE_PATH: &str = "path: ~/.cache/soos-docker-target";
 const TARGET_CACHE_KEY: &str = "key: docker-target-ubuntu-${{ hashFiles('rust-toolchain.toml', \
      'tests/docker/Dockerfile.ubuntu') }}-${{ steps.docker-target-key.outputs.registry }}";
-const TARGET_RESTORE_KEYS: &str =
-    "restore-keys: ${{ github.ref != 'refs/heads/main' && 'docker-target-ubuntu-' || '' }}";
+const TARGET_RESTORE_KEYS: &str = "restore-keys: ${{ github.ref != 'refs/heads/main' && \
+     format('docker-target-ubuntu-{0}-', hashFiles('rust-toolchain.toml', \
+     'tests/docker/Dockerfile.ubuntu')) || '' }}";
 const TARGET_WRITE_IF: &str =
     "if: github.ref == 'refs/heads/main' && steps.docker-target-cache.outputs.cache-hit != 'true'";
 const TARGET_ARCHIVE: &str =
@@ -774,8 +775,8 @@ fn test_ciw3_pack_keeps_only_registry_dependency_outputs() {
 }
 
 /// CIW3: `seed` creates the volume, restores a valid archive into it, and falls back to a cold
-/// build (an empty volume, exit 0, a warning) on a miss, a corrupt archive or an archive with a
-/// member outside `release/deps|.fingerprint|build`.
+/// build (an empty volume, exit 0, a warning) on a miss, a corrupt archive, an archive with a
+/// member outside `release/deps|.fingerprint|build`, or a symlink or hardlink member.
 #[test]
 fn test_ciw3_seed_restores_a_valid_archive_and_builds_cold_otherwise() {
     // A valid archive, made by `pack`.
@@ -845,10 +846,50 @@ fn test_ciw3_seed_restores_a_valid_archive_and_builds_cold_otherwise() {
         .output()
         .expect("tar");
     assert!(made.status.success(), "{}", text(&made));
+    // Names inside the allow-list, but a symlink or a hardlink member: refused by type.
+    let linked = |tag: &str, hard: bool| -> Vec<u8> {
+        let tree = src.join(format!("links_{tag}"));
+        fs::create_dir_all(tree.join("release/deps")).unwrap();
+        fs::write(tree.join("release/deps/libserde-0123.rlib"), "x").unwrap();
+        let link = tree.join("release/deps/libalias.rlib");
+        if hard {
+            fs::hard_link(tree.join("release/deps/libserde-0123.rlib"), &link).unwrap();
+        } else {
+            std::os::unix::fs::symlink("/etc/passwd", &link).unwrap();
+        }
+        let archive = src.join(format!("{tag}.tar.zst"));
+        let made = Command::new("tar")
+            .arg("--zstd")
+            .arg("-cf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&tree)
+            .arg("release/deps")
+            .output()
+            .expect("tar");
+        assert!(made.status.success(), "{}", text(&made));
+        let verbose = Command::new("tar")
+            .arg("--zstd")
+            .arg("-tvf")
+            .arg(&archive)
+            .output()
+            .expect("tar -tv");
+        let listing = String::from_utf8_lossy(&verbose.stdout).to_string();
+        let kind = if hard { 'h' } else { 'l' };
+        assert!(
+            listing.lines().any(|l| l.starts_with(kind)),
+            "{tag}: the fixture holds a `{kind}` member:\n{listing}"
+        );
+        fs::read(&archive).unwrap()
+    };
+    let symlink = linked("symlink", false);
+    let hardlink = linked("hardlink", true);
     for (tag, bytes) in [
         ("corrupt", b"not a zstd tar archive".to_vec()),
         ("truncated", fs::read(&good).unwrap()[..64].to_vec()),
         ("outside", fs::read(&outside).unwrap()),
+        ("symlink", symlink),
+        ("hardlink", hardlink),
     ] {
         let dir = scratch_dir(&format!("seed_{tag}"));
         let archive = dir.join("target.tar.zst");

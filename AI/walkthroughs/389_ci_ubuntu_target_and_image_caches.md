@@ -27,8 +27,9 @@ use, although the cache was already over its budget (10.68 GB of 10 GB).
   - `key <dir>` prints the SHA-256 of the registry entries of `Cargo.lock` (name, version,
     source and checksum of each package with a `source`) and of the `[profile.*]` sections of
     `Cargo.toml`, with comments ignored.
-  - `seed <volume> <archive>` creates the volume. It lists the archive and accepts only members
-    under `release/deps`, `release/.fingerprint` or `release/build` with no `..` component, then
+  - `seed <volume> <archive>` creates the volume. It lists the archive and accepts only regular files
+    and directories (no symlink or hardlink) under `release/deps`, `release/.fingerprint` or
+    `release/build` with no `..` component, then
     extracts it with `sudo tar` on the volume's host mountpoint. On a miss it builds cold. On a
     corrupt or foreign archive it emits a `::warning::`, recreates the volume empty and builds
     cold. It deletes the archive afterwards to free the runner disk.
@@ -38,7 +39,8 @@ use, although the cache was already over its budget (10.68 GB of 10 GB).
   `actions/cache/restore` (path `~/.cache/soos-docker-target`), then `seed`, before the deploy
   step. After `test_packages.sh`, only `main` runs `pack` and `actions/cache/save`, under
   `if: github.ref == 'refs/heads/main' && steps.docker-target-cache.outputs.cache-hit != 'true'`.
-  `restore-keys` is `docker-target-ubuntu-` on pull requests and empty on `main`.
+  `restore-keys` is `docker-target-ubuntu-<toolchain and Dockerfile hash>-` on pull requests
+  (never an entry of another toolchain or image) and empty on `main`.
 
 ## Why the Key Is Not `hashFiles('Cargo.lock')`
 
@@ -60,7 +62,7 @@ never mounts `/workspace`, so POA3 holds.
 ## Freshness and Trust
 
 - The archive excludes every workspace output (`*soos*`; no third-party crate name contains it).
-  Workspace crates therefore always rebuild from the fresh checkout, and no packaged binary can
+  Workspace crates therefore always rebuild, and no packaged binary can
   come from the cache (GitHub #244).
 - Only `main` writes the entry (CIW-S1), so the build-script executables it carries have the
   trust of `main`.

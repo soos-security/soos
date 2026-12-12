@@ -20,8 +20,9 @@
 #       dependency or a profile changes.
 #   docker_target_cache.sh seed <volume> <archive>
 #       Create <volume>. When <archive> (a zstd tar made by `pack`) exists, list
-#       it, require every member under release/deps, release/.fingerprint or
-#       release/build with no `..` component, and extract it into the volume.
+#       it, require every member to be a regular file or a directory under
+#       release/deps, release/.fingerprint or release/build with no `..`
+#       component (no symlink or hardlink), and extract it into the volume.
 #       A missing archive is a cache miss; an unreadable, corrupt or foreign
 #       archive is reported with a ::warning:: and the volume is recreated empty.
 #       Both build cold (exit 0): a cache problem never fails or skips a check.
@@ -102,15 +103,21 @@ cmd_key() {
     } | sha256sum | cut -d' ' -f1
 }
 
-# Every member must sit under one of the three cached directories.
+# Every member must be a regular file or a directory (no symlink, hardlink,
+# device or FIFO) under one of the three cached directories.
 archive_is_ours() {
-    local listing member
+    local listing verbose member entry
     listing="$(tar --zstd -tf "$1" 2>/dev/null)" || return 1
+    verbose="$(tar --zstd -tvf "$1" 2>/dev/null)" || return 1
     [[ -n "${listing}" ]] || return 1
+    [[ "$(wc -l <<< "${listing}")" -eq "$(wc -l <<< "${verbose}")" ]] || return 1
     while IFS= read -r member; do
         [[ "${member}" =~ ^release/(deps|\.fingerprint|build)(/.*)?$ ]] || return 1
         [[ "/${member}/" != *"/../"* ]] || return 1
     done <<< "${listing}"
+    while IFS= read -r entry; do
+        [[ "${entry:0:1}" == "-" || "${entry:0:1}" == "d" ]] || return 1
+    done <<< "${verbose}"
 }
 
 cmd_seed() {
@@ -124,7 +131,7 @@ cmd_seed() {
     fi
     mp="$(volume_mountpoint "${volume}")"
     if archive_is_ours "${archive}" \
-        && sudo tar --zstd -xf "${archive}" -C "${mp}" --no-same-owner; then
+        && sudo tar --zstd -xf "${archive}" -C "${mp}" --no-same-owner --no-same-permissions; then
         rm -f "${archive}"
         info "Docker target restored into volume '${volume}'"
         return 0

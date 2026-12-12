@@ -560,8 +560,9 @@ jobs:
   # are restored into the named volume by tests/docker/docker_target_cache.sh
   # from one entry per registry dependency set (key: registry entries of
   # Cargo.lock and the [profile.*] sections of Cargo.toml). A miss or a bad
-  # archive builds cold. Workspace crates always rebuild (fresh checkout
-  # mtimes), so packaged binaries never come from the cache (GitHub #244).
+  # archive builds cold. Workspace crates always rebuild because the archive
+  # excludes every *soos* output, so packaged binaries never come from the
+  # cache (GitHub #244).
   # ---------------------------------------------------------------------------
   package-deploy:
     name: "Package deployment (ubuntu, Docker)"
@@ -607,8 +608,9 @@ jobs:
           key: ort-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
 
       # Release target cache (GitHub #789 C3): one entry per registry dependency
-      # set. Pull requests may fall back to the newest entry; main never does,
-      # so the entry it saves holds no outputs of older dependency versions.
+      # set. Pull requests may fall back to the newest entry of the same
+      # toolchain and image; main never does, so the entry it saves holds no
+      # outputs of older dependency versions.
       - name: Docker target cache key (registry dependencies and profiles)
         id: docker-target-key
         run: |
@@ -621,7 +623,7 @@ jobs:
         with:
           path: ~/.cache/soos-docker-target
           key: docker-target-ubuntu-${{ hashFiles('rust-toolchain.toml', 'tests/docker/Dockerfile.ubuntu') }}-${{ steps.docker-target-key.outputs.registry }}
-          restore-keys: ${{ github.ref != 'refs/heads/main' && 'docker-target-ubuntu-' || '' }}
+          restore-keys: ${{ github.ref != 'refs/heads/main' && format('docker-target-ubuntu-{0}-', hashFiles('rust-toolchain.toml', 'tests/docker/Dockerfile.ubuntu')) || '' }}
 
       - name: Seed the target volume (cold build on a miss or a bad archive)
         run: ./tests/docker/docker_target_cache.sh seed soos-distro-target-ubuntu "${HOME}/.cache/soos-docker-target/target.tar.zst"

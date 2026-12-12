@@ -264,16 +264,18 @@ the runner ([RELEASING.md](RELEASING.md)). Enforced by
   steps.docker-target-cache.outputs.cache-hit != 'true'`). The entry holds `release/deps`,
   `release/.fingerprint` and `release/build` minus every `*soos*` member, zstd-compressed, so
   no workspace crate, final binary or package is ever cached: workspace crates rebuild on every
-  run (fresh checkout mtimes, GitHub #244). The key is
+  run because the archive excludes every `*soos*` output (GitHub #244). The key is
   `docker-target-ubuntu-<hash of rust-toolchain.toml and tests/docker/Dockerfile.ubuntu>-<registry
   digest>`, where the digest (`docker_target_cache.sh key .`) covers only the packages of
   `Cargo.lock` that have a `source` and the `[profile.*]` sections of `Cargo.toml`: a new or
   bumped workspace crate keeps the key, so every `main` run reuses one entry and saves nothing,
   and a new entry appears only with a registry, profile, toolchain or image change. Pull
-  requests fall back to the newest `docker-target-ubuntu-` entry; `main` does not (empty
+  requests fall back to the newest entry of the same toolchain and image
+  (`docker-target-ubuntu-<hash>-`); `main` does not (empty
   `restore-keys`), so it never saves outputs of old dependency versions. The volume is seeded
   with `sudo tar` on its host mountpoint, without mounting `/workspace`; an archive that lists
-  a member outside the three directories or a `..` component is refused. A miss builds cold,
+  a member outside the three directories, a `..` component, or any entry other than a regular
+  file or a directory (a symlink or hardlink) is refused. A miss builds cold,
   and a corrupt or foreign archive emits a `::warning::`, recreates the volume empty and builds
   cold: a cache problem never fails or skips the check.
 - **Cache budget**: the repository's Actions cache was at 10.68 GB of its 10 GB budget before
