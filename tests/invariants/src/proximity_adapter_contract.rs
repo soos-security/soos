@@ -90,7 +90,9 @@ fn test_pxy21_module_is_not_wired_into_the_daemon() {
     let root = workspace_root();
     let lib = read("crates/daemon/src/lib.rs");
     assert!(lib.lines().any(|l| l.trim() == "pub mod proximity;"));
-    for path in rust_files(&root.join("crates/daemon/src")) {
+    // The whole daemon family (the daemon and every crate extracted from it, SPL4).
+    let family = crate::remote_companion_contract::DAEMON_FAMILY_SRC_DIRS;
+    for path in family.iter().flat_map(|dir| rust_files(&root.join(dir))) {
         let rel = path
             .strip_prefix(&root)
             .unwrap()
