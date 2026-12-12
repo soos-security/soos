@@ -32,6 +32,11 @@ soos-protocol = { workspace = true }
 libc = { workspace = true }
 pam_bindings = { workspace = true }
 zeroize = { workspace = true }
+# PIN blind relay of a physical security key unlock (GitHub #817; ADR 2026-12-12 "Physical
+# Security Key PIN Blind Relay and Unlock Modes"): the pure platform side of the CTAP2 PIN/UV
+# auth protocol 2 (RustCrypto P-256 ECDH, HKDF/HMAC-SHA-256, AES-256-CBC). No I/O, no
+# randomness (the module draws it from the kernel itself, non-blocking), no raw HID device access, no Tokio.
+soos-ctap-pin = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

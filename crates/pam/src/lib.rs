@@ -60,6 +60,12 @@ pub trait PamFeedback {
     fn remote_host(&mut self) -> Option<Vec<u8>> {
         None
     }
+    /// Asks a secret with `PAM_PROMPT_ECHO_OFF` (the security key PIN, GitHub #817) and
+    /// returns it as a validated, zeroizing PIN; `None` when no conversation answers or the
+    /// answer is not a valid PIN. The answer never leaves the module.
+    fn key_pin(&mut self, _prompt: &str) -> Option<soos_ctap_pin::Pin> {
+        None
+    }
 }
 
 /// `true` when `rhost` names a remote client (GitHub #562): any non-empty `PAM_RHOST` other
@@ -97,6 +103,51 @@ impl PamFeedback for PamHandle {
         match self.get_item::<pam_bindings::items::RHost<'_>>() {
             Ok(Some(rhost)) => Some(rhost.0.to_bytes().to_vec()),
             _ => None,
+        }
+    }
+
+    fn key_pin(&mut self, prompt: &str) -> Option<soos_ctap_pin::Pin> {
+        let Ok(Some(conv)) = self.get_item::<pam_bindings::conv::Conv<'_>>() else {
+            return None;
+        };
+        // `SecretBytes` zeroizes the answer when dropped; the PIN copy is zeroizing too.
+        let answer = conv
+            .send(pam_bindings::constants::PAM_PROMPT_ECHO_OFF, prompt)
+            .ok()??;
+        soos_ctap_pin::Pin::from_bytes(answer.as_bytes()).ok()
+    }
+}
+
+/// The PIN prompt of a security key unlock (GitHub #817).
+pub const KEY_PIN_PROMPT: &str = "Security key PIN: ";
+/// Shown once the PIN is relayed: the key waits for a touch.
+pub const KEY_TOUCH_MESSAGE: &str = "[soos] Touch the security key now.";
+
+/// The conversation of one `Auth` exchange: the progress line, the security key PIN and the
+/// touch prompt (GitHub #221, #817).
+struct FlowConversation<'a> {
+    feedback: &'a mut dyn PamFeedback,
+    silent: bool,
+    connected: bool,
+    key_used: bool,
+}
+
+impl ipc::AuthConversation for FlowConversation<'_> {
+    fn connected(&mut self) {
+        self.connected = true;
+        if !self.silent {
+            self.feedback.info("[soos] Looking for face...");
+        }
+    }
+
+    fn key_pin(&mut self) -> Option<soos_ctap_pin::Pin> {
+        self.key_used = true;
+        self.feedback.key_pin(KEY_PIN_PROMPT)
+    }
+
+    fn key_touch(&mut self) {
+        if !self.silent {
+            self.feedback.info(KEY_TOUCH_MESSAGE);
         }
     }
 }
@@ -151,6 +202,17 @@ fn feedback_message(outcome: &Result<(Verdict, ReasonClass), ipc::IpcError>) -> 
         // camera that their artefact had beaten both liveness and identity.
         Ok((Verdict::Deny | Verdict::Unavailable | Verdict::ProtocolError, _)) | Err(_) => {
             "[soos] Face not recognized."
+        }
+    }
+}
+
+/// User-facing feedback once the security key PIN was asked (GitHub #817): one text for
+/// every non-`Allow` outcome, as for the face.
+fn key_feedback_message(outcome: &Result<(Verdict, ReasonClass), ipc::IpcError>) -> &'static str {
+    match outcome {
+        Ok((Verdict::Allow, _)) => "[soos] Security key verified. Unlocking...",
+        Ok((Verdict::Deny | Verdict::Unavailable | Verdict::ProtocolError, _)) | Err(_) => {
+            "[soos] Security key not accepted."
         }
     }
 }
@@ -418,19 +480,29 @@ impl SoosPam {
                 return PamResultCode::PAM_IGNORE;
             }
 
-            let mut connected = false;
-            let outcome =
-                ipc::authenticate_before_with_progress(config, uid, auth_deadline, || {
-                    connected = true;
-                    if !silent {
-                        feedback.info("[soos] Looking for face...");
-                    }
-                });
+            let mut conversation = FlowConversation {
+                feedback: &mut *feedback,
+                silent,
+                connected: false,
+                key_used: false,
+            };
+            let outcome = ipc::authenticate_before_with_conversation(
+                config,
+                uid,
+                auth_deadline,
+                &mut conversation,
+            );
+            let (connected, key_used) = (conversation.connected, conversation.key_used);
             // Fail quiet (GitHub #221, user decision 2026-10-01): when the daemon socket
             // cannot be connected (not installed or stopped) nothing is shown; the next
             // module prompts as if soos were absent.
             if !silent && connected {
-                feedback.info(feedback_message(&outcome));
+                let message = if key_used {
+                    key_feedback_message(&outcome)
+                } else {
+                    feedback_message(&outcome)
+                };
+                feedback.info(message);
             }
             // Security-relevant rejections (replay, stale or foreign-version response) are
             // logged value-free (GitHub #311 PAM-NEW-7); plain unavailability is not.

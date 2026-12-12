@@ -18,6 +18,10 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use soos_protocol::codec::decode;
+use soos_protocol::key_relay::{
+    decode_daemon_reply, sec1_point, split_sec1_point, DaemonReply, KeyPinHash, KeyPinParam,
+    KEY_RELAY_PIN_PROTOCOL, MESSAGE_TAG_KEY_PIN_CHALLENGE,
+};
 use soos_protocol::message::{encode_event, encode_request};
 use soos_protocol::types::{
     Event, EventKind, ReasonClass, Request, RequestKind, Response, ResponseFreshnessError, Verdict,
@@ -62,6 +66,9 @@ pub enum IpcError {
     UnsupportedVersion { version: u8 },
     /// Response stamps are unset, inconsistent, future-dated or expired (GitHub #287).
     StaleResponse(ResponseFreshnessError),
+    /// A security key PIN relay message was malformed, out of sequence or for another
+    /// request, or no PIN could be asked (GitHub #817).
+    KeyRelay,
     /// The server end of the socket is not the daemon (GitHub #731): its `SO_PEERCRED`
     /// UID differs from `expected_uid`, or the credentials could not be read
     /// (`peer_uid: None`). Nothing was sent to it.
@@ -98,6 +105,7 @@ impl core::fmt::Display for IpcError {
                 write!(f, "unsupported response version {version}")
             }
             Self::StaleResponse(reason) => write!(f, "stale daemon response: {reason}"),
+            Self::KeyRelay => write!(f, "security key PIN relay refused"),
             Self::UntrustedDaemon {
                 peer_uid: Some(peer),
                 expected_uid,
@@ -203,6 +211,9 @@ impl IpcError {
             Self::UnsupportedVersion { .. } => {
                 Some("daemon response rejected: unsupported protocol version".to_owned())
             }
+            Self::KeyRelay => Some(
+                "security key PIN relay refused: malformed or out-of-sequence message".to_owned(),
+            ),
             // GitHub #731: UIDs are not secret and tell the administrator which account
             // listens on the daemon socket path.
             Self::UntrustedDaemon {
@@ -631,12 +642,50 @@ pub fn authenticate_before(
 }
 
 /// [`authenticate_before`], calling `on_connected` once the daemon socket is connected and the
-/// request written (see [`authenticate_with_progress`]; GitHub #221 / #222 / #558).
+/// request written (see [`authenticate_with_progress`]; GitHub #221 / #222 / #558). A daemon
+/// asking for the security key PIN (GitHub #817) is refused: no PIN prompt is available here.
 pub fn authenticate_before_with_progress<F: FnOnce()>(
     config: &PamConfig,
     uid: u32,
     deadline: ExchangeDeadline,
     on_connected: F,
+) -> Result<(Verdict, ReasonClass), IpcError> {
+    let mut conversation = ProgressOnly(Some(on_connected));
+    authenticate_before_with_conversation(config, uid, deadline, &mut conversation)
+}
+
+/// The application conversation of one authentication exchange.
+pub trait AuthConversation {
+    /// The daemon socket is connected and the complete request written (GitHub #221, #558).
+    fn connected(&mut self);
+    /// Asks the security key PIN (no echo); `None` when it cannot be asked or is invalid
+    /// (GitHub #817). The PIN stays in this process.
+    fn key_pin(&mut self) -> Option<soos_ctap_pin::Pin> {
+        None
+    }
+    /// The PIN step is relayed; the key now waits for a touch.
+    fn key_touch(&mut self) {}
+}
+
+/// An [`AuthConversation`] that only reports the connection.
+struct ProgressOnly<F: FnOnce()>(Option<F>);
+
+impl<F: FnOnce()> AuthConversation for ProgressOnly<F> {
+    fn connected(&mut self) {
+        if let Some(on_connected) = self.0.take() {
+            on_connected();
+        }
+    }
+}
+
+/// [`authenticate_before`] with an application conversation (GitHub #817): the request is
+/// written before [`AuthConversation::connected`] runs, and a security key PIN asked by the
+/// daemon goes through the blind relay ([`run_key_relay`]).
+pub fn authenticate_before_with_conversation<C: AuthConversation>(
+    config: &PamConfig,
+    uid: u32,
+    deadline: ExchangeDeadline,
+    conversation: &mut C,
 ) -> Result<(Verdict, ReasonClass), IpcError> {
     let connect_timeout = deadline.remaining()?;
     let mut stream = connect_with_timeout(&config.socket_path, connect_timeout)?;
@@ -665,12 +714,69 @@ pub fn authenticate_before_with_progress<F: FnOnce()>(
 
     // GitHub #558: the daemon already holds the whole request when the application
     // conversation runs, whatever that conversation does.
-    on_connected();
+    conversation.connected();
 
+    let mut full_buf = read_daemon_frame(&mut stream, deadline)?;
+
+    // GitHub #817: a reply carrying the challenge tag starts the security key PIN blind relay
+    // (`[hwkey] mode` on the daemon); it ends with the same untagged `Response`, checked
+    // exactly as below. Every other reply is decoded strictly as before.
+    let mut deadline = deadline;
+    if full_buf.last() == Some(&MESSAGE_TAG_KEY_PIN_CHALLENGE) {
+        let (relayed, relay_deadline) = run_key_relay(
+            &mut stream,
+            config,
+            &req.request_id,
+            &full_buf,
+            conversation,
+        )?;
+        full_buf = relayed;
+        deadline = relay_deadline;
+    }
+
+    let resp: Response = decode(&full_buf).map_err(IpcError::Codec)?;
+
+    if resp.version != CURRENT_VERSION {
+        return Err(IpcError::UnsupportedVersion {
+            version: resp.version,
+        });
+    }
+
+    // Replay protection: the fresh single-use 256-bit nonce must match bit-for-bit. The
+    // predicate is owned by the protocol crate (`Response::matches_request`, GitHub #264).
+    if !resp.matches_request(&req.request_id) {
+        return Err(IpcError::RequestIdMismatch);
+    }
+
+    // Explicit drop: socket is closed immediately after response receipt
+    drop(stream);
+
+    // A verdict that completed after the deadline is never honored (fail closed).
+    deadline.remaining()?;
+    // `Instant` and CLOCK_MONOTONIC stop during suspend: an `Allow` written before the lid
+    // closed must not be honoured on resume (GitHub #561).
+    deadline.verify_not_suspended_at(boottime_nanos())?;
+
+    // Staleness guard (GitHub #287, ADR 2026-10-01 "PAM Client Enforces Response
+    // Expiry"): the daemon stamps from CLOCK_MONOTONIC, the clock read here after the
+    // last byte arrived. Unset, inverted, future-dated or expired stamps fail closed;
+    // a clock read failure yields 0 and is rejected as well.
+    resp.check_freshness(monotonic_nanos(), MAX_RESPONSE_FUTURE_SKEW_NS)
+        .map_err(IpcError::StaleResponse)?;
+
+    Ok((resp.verdict, resp.reason_class))
+}
+
+/// Reads one length-prefixed daemon frame (prefix included) before `deadline`; zero-length and
+/// oversized frames are refused, and an early EOF is `TruncatedResponse` (GitHub #264).
+fn read_daemon_frame(
+    stream: &mut UnixStream,
+    deadline: ExchangeDeadline,
+) -> Result<Zeroizing<Vec<u8>>, IpcError> {
     // Read 4-byte big-endian length prefix with byte-counted completeness validation;
     // every read() re-arms SO_RCVTIMEO with the cumulative budget left.
     let mut len_buf = Zeroizing::new([0u8; 4]);
-    read_exact_before_deadline(&mut stream, &mut *len_buf, 4, 0, deadline)?;
+    read_exact_before_deadline(stream, &mut *len_buf, 4, 0, deadline)?;
 
     let declared_size =
         usize::try_from(u32::from_be_bytes(*len_buf)).map_err(|_| IpcError::OversizedMessage {
@@ -704,39 +810,144 @@ pub fn authenticate_before_with_progress<F: FnOnce()>(
     let body_slice = full_buf.get_mut(4..).ok_or(IpcError::EmptyResponse)?;
     // Completeness: the counted read returns `TruncatedResponse` on any early EOF, so a
     // successful read always holds the whole declared frame (GitHub #264).
-    read_exact_before_deadline(&mut stream, body_slice, total_capacity, 4, deadline)?;
+    read_exact_before_deadline(stream, body_slice, total_capacity, 4, deadline)?;
+    Ok(full_buf)
+}
 
-    let resp: Response = decode(&full_buf).map_err(IpcError::Codec)?;
-
-    if resp.version != CURRENT_VERSION {
-        return Err(IpcError::UnsupportedVersion {
-            version: resp.version,
-        });
+/// The UID the daemon end must have before a PIN hash is sent (review MINOR-6 of #817): root
+/// ([`crate::config::DAEMON_UID`]) whatever `daemon_uid` says, except with the never-shipped test feature
+/// `test-daemon-uid`.
+#[must_use]
+pub fn relay_peer_uid(config: &PamConfig) -> u32 {
+    #[cfg(feature = "test-daemon-uid")]
+    {
+        config.daemon_uid
     }
-
-    // Replay protection: the fresh single-use 256-bit nonce must match bit-for-bit. The
-    // predicate is owned by the protocol crate (`Response::matches_request`, GitHub #264).
-    if !resp.matches_request(&req.request_id) {
-        return Err(IpcError::RequestIdMismatch);
+    #[cfg(not(feature = "test-daemon-uid"))]
+    {
+        let _ = config;
+        crate::config::DAEMON_UID
     }
+}
 
-    // Explicit drop: socket is closed immediately after response receipt
-    drop(stream);
+/// Sends the encrypted PIN hash of the relay, only to a daemon end running as
+/// `expected_peer_uid` (`SO_PEERCRED`, re-checked on this very socket right before the write;
+/// review MINOR-6 of #817).
+///
+/// # Errors
+/// [`IpcError::UntrustedDaemon`] (nothing sent), or the write errors.
+pub fn send_key_pin_hash(
+    stream: &mut UnixStream,
+    expected_peer_uid: u32,
+    message: &KeyPinHash,
+    deadline: ExchangeDeadline,
+) -> Result<(), IpcError> {
+    verify_daemon_peer(stream, expected_peer_uid)?;
+    let encoded = Zeroizing::new(message.encode().map_err(IpcError::Codec)?);
+    write_all_before_deadline(stream, &encoded, deadline)
+}
 
-    // A verdict that completed after the deadline is never honored (fail closed).
-    deadline.remaining()?;
-    // `Instant` and CLOCK_MONOTONIC stop during suspend: an `Allow` written before the lid
-    // closed must not be honoured on resume (GitHub #561).
-    deadline.verify_not_suspended_at(boottime_nanos())?;
+/// The decoded payload of a relay frame; anything but `T` is a protocol error.
+fn relay_reply(frame: &[u8]) -> Result<DaemonReply, IpcError> {
+    let payload = frame.get(4..).ok_or(IpcError::EmptyResponse)?;
+    decode_daemon_reply(payload).map_err(|_| IpcError::KeyRelay)
+}
 
-    // Staleness guard (GitHub #287, ADR 2026-10-01 "PAM Client Enforces Response
-    // Expiry"): the daemon stamps from CLOCK_MONOTONIC, the clock read here after the
-    // last byte arrived. Unset, inverted, future-dated or expired stamps fail closed;
-    // a clock read failure yields 0 and is rejected as well.
-    resp.check_freshness(monotonic_nanos(), MAX_RESPONSE_FUTURE_SKEW_NS)
-        .map_err(IpcError::StaleResponse)?;
+/// The PAM side of the security key PIN blind relay (GitHub #817; ADR 2026-12-12 "Physical
+/// Security Key PIN Blind Relay and Unlock Modes"). `first` is the daemon's
+/// [`KeyPinChallenge`] frame. The PIN is asked through `conversation` (human time, outside the
+/// budget); every socket step after it runs under a fresh clamped budget of `timeout_ms`, the
+/// touch included. Returns the final `Response` frame and that budget.
+///
+/// The PIN, its hash, the shared secret, the PIN token and the platform key never leave this
+/// function except as `pinHashEnc` (encrypted under a key the daemon cannot derive) and
+/// `pinUvAuthParam`; all are zeroized.
+///
+/// # Errors
+/// [`IpcError::KeyRelay`] for any malformed, out-of-sequence or foreign relay message or a
+/// missing PIN, and every socket error; all fail closed into `PAM_IGNORE`.
+fn run_key_relay<C: AuthConversation>(
+    stream: &mut UnixStream,
+    config: &PamConfig,
+    request_id: &[u8; REQUEST_ID_LEN],
+    first: &[u8],
+    conversation: &mut C,
+) -> Result<(Zeroizing<Vec<u8>>, ExchangeDeadline), IpcError> {
+    let DaemonReply::KeyPinChallenge(challenge) = relay_reply(first)? else {
+        return Err(IpcError::KeyRelay);
+    };
+    if !challenge.continues(request_id) || challenge.pin_protocol != KEY_RELAY_PIN_PROTOCOL {
+        return Err(IpcError::KeyRelay);
+    }
+    let key_agreement = sec1_point(&challenge.key_agreement_x, &challenge.key_agreement_y);
+    drop(challenge);
 
-    Ok((resp.verdict, resp.reason_class))
+    // Human time: the PIN prompt is not charged to the socket budget.
+    let pin = conversation.key_pin().ok_or(IpcError::KeyRelay)?;
+    let deadline = ExchangeDeadline::start(config.timeout_ms);
+
+    let mut platform_secret = Zeroizing::new([0u8; 32]);
+    let mut iv = Zeroizing::new([0u8; 16]);
+    let mut drawn = None;
+    // An out-of-range scalar is drawn again (probability about 2^-32), at most 4 times.
+    for _ in 0..4 {
+        fill_random_nonblocking(&mut *platform_secret)?;
+        fill_random_nonblocking(&mut *iv)?;
+        if let Ok(done) = soos_ctap_pin::relay_pin_hash(&platform_secret, &iv, &key_agreement, &pin)
+        {
+            drawn = Some(done);
+            break;
+        }
+    }
+    drop(pin);
+    drop(platform_secret);
+    let (platform, shared, pin_hash_enc) = drawn.ok_or(IpcError::KeyRelay)?;
+    let (platform_x, platform_y) = split_sec1_point(&platform).ok_or(IpcError::KeyRelay)?;
+    let hash = KeyPinHash {
+        version: CURRENT_VERSION,
+        request_id: *request_id,
+        platform_x,
+        platform_y,
+        pin_hash_enc,
+    };
+    send_key_pin_hash(stream, relay_peer_uid(config), &hash, deadline)?;
+    drop(hash);
+
+    let frame = read_daemon_frame(stream, deadline)?;
+    let token = match relay_reply(&frame)? {
+        DaemonReply::KeyPinToken(token) if token.continues(request_id) => token,
+        // The daemon refused (wrong PIN, blocked key): the final answer, checked by the caller.
+        DaemonReply::Response(_) => return Ok((frame, deadline)),
+        _ => return Err(IpcError::KeyRelay),
+    };
+    let mut token_enc = Zeroizing::new([0u8; soos_ctap_pin::TOKEN_ENC_LEN]);
+    for (dst, src) in token_enc
+        .iter_mut()
+        .zip(token.token_iv.iter().chain(token.token_ciphertext.iter()))
+    {
+        *dst = *src;
+    }
+    let param =
+        soos_ctap_pin::relay_pin_uv_auth_param(&shared, &token_enc, &token.client_data_hash)
+            .map_err(|_| IpcError::KeyRelay)?;
+    drop(token);
+    drop(shared);
+    let message = KeyPinParam {
+        version: CURRENT_VERSION,
+        request_id: *request_id,
+        pin_uv_auth_param: *param,
+    };
+    drop(param);
+    let encoded = Zeroizing::new(message.encode().map_err(IpcError::Codec)?);
+    drop(message);
+    write_all_before_deadline(stream, &encoded, deadline)?;
+    conversation.key_touch();
+
+    let last = read_daemon_frame(stream, deadline)?;
+    match relay_reply(&last)? {
+        DaemonReply::Response(_) => Ok((last, deadline)),
+        _ => Err(IpcError::KeyRelay),
+    }
 }
 
 /// Transmits a best-effort telemetry event notification to the daemon within 20ms.
