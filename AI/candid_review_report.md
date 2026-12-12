@@ -1,77 +1,93 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `chore/remote-shared-origin-docs`
-- **Base (merge-base)**: `cd0b2887` (second review: after the fix commit `94da5a36`; the first review, on
-  fingerprint `5a1adb6e…`, was APPROVED with three MINOR findings, all addressed)
-- **Reviewed-Diff-Fingerprint**: `e446d262dc0d9448c6a53701cc97db64f687323d86e156c9b259184c6bc7a95a`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/376_remote_serve_check.md`,
-  `Docs/REMOTE_COMPANION.md`, `crates/admin-cli/src/args.rs`, `crates/admin-cli/src/lib.rs`,
-  `crates/admin-cli/src/main.rs`, `crates/admin-cli/src/programs.rs`, `crates/admin-cli/src/serve_check.rs`,
-  `crates/admin-cli/tests/remote_serve_check_tests.rs`, `nix/package.nix`, `scripts/setup.sh`,
-  `tests/invariants/src/lib.rs`, `tests/invariants/src/remote_serve_check_contract.rs`
+- **Target Branch**: `chore/daemon-test-binaries`
+- **Base (merge-base)**: `b0f0e433` (fourth review: after `9239799f`, which fixes the third
+  review's MAJOR finding; earlier reviews: APPROVED twice on base `cd0b2887`, CHANGES_REQUESTED
+  once on `b0f0e433`)
+- **Reviewed-Diff-Fingerprint**: `c1999411b34139ce266da33314d6d8ef0feaf1010ec218bc7bc06f926728cd2e`
+- **Audited Files**: 104 suites renamed into `crates/daemon/tests/it/`; `it/main.rs`;
+  `common/mod.rs`; two doc comments in production sources (`crates/daemon/src/logging.rs`,
+  `crates/vision/src/pipeline.rs`); `tests/invariants/src/crate_split_contract.rs`,
+  `tests/invariants/src/lib.rs`, `tests/invariants/src/pam_response_expiry_contract.rs`;
+  `AI/DECISIONS.md`, `AI/MOCK_STRATEGY.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/walkthroughs/375_daemon_test_binaries.md`; six `Docs/` pages.
 
 ## 1. Executive Summary
 
-GitHub #586 item 2: a read-only `soos-admin remote serve-check` that runs `/usr/bin/tailscale serve status
---json` and classifies the node name as dedicated, not published, shared or unknown. The subprocess runner
-is sound (fixed argv, no shell, cleared environment, null stdin/stderr, stdout drained on a helper thread
-under a `take(MAX+1)` bound, child polled to a deadline then killed and reaped). Every read or parse failure
-is `unknown` (exit 2), never `dedicated`. The fix commit closes the three MINOR findings of the first review:
-`TCP` entries are typed (`TcpPortHandler`) and anything but plain HTTPS on 443 is the `NonHttpsOn443`
-finding (TSV11); a `SPAWN_LOCK` serializes stub write and spawn; the branch name in the records is correct.
-No CRITICAL or MAJOR finding.
+The branch moves 104 `soos-daemon` integration test suites into one `it` target. Twenty suites
+stay separate, on the allow-list pinned by SPL16, which gives 21 binaries in all.
+
+`9239799f` removes the stale copy of the ADR left by the rebase. The ADR "Daemon Test-Binary
+Allow-List" now appears once, as its current version:
+- branch `chore/daemon-test-binaries`;
+- `template_account_binding_tests` on the allow-list;
+- no `-slice` branch name left.
+
+The `AI/DECISIONS.md` diff against `origin/main` is now that single added line.
+
+Everything else is unchanged from the second and third reviews:
+- the `#[test]`/`#[tokio::test]` count in `crates/daemon/tests` is 1,011 at both `origin/main`
+  and `HEAD`;
+- the only edits are path-only (`use crate::common;` and `include_str!` path depth);
+- no assertion, attribute or `#[ignore]` changed;
+- no conflict markers, and no duplicate matrix IDs;
+- no production code change.
 
 ## 2. Test Changes
 
-Mechanical listing from `target/candid_diff.patch`:
-- Test files touched: `crates/admin-cli/tests/remote_serve_check_tests.rs` (new),
-  `tests/invariants/src/remote_serve_check_contract.rs` (new), `tests/invariants/src/lib.rs` (one `mod` line).
-- Removed or changed assertions: none. New escape hatches: none. Inline test modules: none.
-- Within the branch, the fix commit adds only a `SPAWN_LOCK` guard at the start of TSV8 and TSV9 (setup, no
-  assertion touched) and the new TSV11. No existing test of the repository is modified.
+- **Renames**: 104 suites, either pure renames or renames with path-only edits.
+- **Invariant path**: `pam_response_expiry_contract.rs:341` now reads the renamed
+  `wire_discriminator_tests.rs` path.
+- **SPL15**: strengthened with a `tests/it/` clause.
+- **SPL16**: new daemon check, backed by a 20-entry closed allow-list.
+- **Removed or weakened checks**: none.
+- **New escape hatches**: none.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Scenarios: dedicated config; `{}`; `--set-path /dash`; ports 8443/10000/TCP 22; `/` to `http://`; foreground
-  `/fg`; `Services`; `Web` key without `:port`; port 70000; IPv6-style key; 443 `Web` with no handlers. PASS.
-- Fix: `TCP["443"]` as `TCPForward`, `TerminateTLS`, both, `HTTPS`+`TCPForward`, `HTTP` → `NonHttpsOn443`,
-  alone, next to the companion handler, and in a foreground session (TSV11). `{"443":{}}` (no flag) is not
-  plain HTTPS → finding (fail-closed). A `null` or wrong-typed field fails deserialization → `Malformed` →
-  `unknown`. The setup-generated `{"HTTPS":true}` stays dedicated. PASS.
+- **`it/main.rs`**: declares the 104 suite files plus a single `common` module.
+- **`AI/DECISIONS.md`**: the ADR register now holds one consistent entry.
+- PASS.
 
 ### PAM Concurrency & Deadlines
-- No change in `crates/pam`. CLI deadline: overflow treated as expired, poll sleeps `min(left, 20 ms)`,
-  `recv_timeout(remaining())` bounds the reader; a grandchild holding the pipe yields `Timeout`. PASS.
+- No change under `crates/pam`. PASS.
 
 ### Panic Safety & Fail-Closed
-- No `unwrap`/`expect`/indexing/`panic!` in `serve_check.rs`; every `ServeStatusError` maps to exit 2;
-  top-level array rejected; oversize checked before the exit status. PASS.
+- No production code change. PASS.
 
 ### Test Integrity & Anti-Weakening
-- Only stub scripts in a tempdir or a missing path; never the real `tailscale`. TSV8 covers argv, failure,
-  hang killed under 5 s, flood, missing program; TSV11 would fail against the previous key-only parsing.
-  `SPAWN_LOCK` (poison-tolerant) removes the ETXTBSY race. PASS.
+- **Process-global state**: no moved suite installs a global subscriber or panic hook, changes
+  the environment or the current directory, changes rlimits, prctl or umask, or locks memory.
+- **Account lookup cap**: both suites that hold its slots for long are separate binaries.
+- PASS.
 
 ### Memory, Bounds & Secrets
-- 256 KiB + 1 read bound; 256 entries counted before work; paths printable ASCII, at most 64 chars + `...`.
-  Printed: ports, sanitized handler paths, fixed strings; node name, socket path, proxy and forward targets
-  never printed; no logging. PASS.
+- No change. PASS.
 
 ### Supply Chain & Automation
-- No `Cargo.*` change. `nix/package.nix` adds one `--replace-fail` (TSV10). `scripts/setup.sh` only prints a
-  line in both publication branches. PASS.
+- No `Cargo.*`, CI or script change.
+- No stale moved-suite path remains in live docs, scripts or CI.
+- PASS.
 
 ### English-Only Policy
-- All code, docs and records in English; branch name now `chore/remote-shared-origin-docs` in the matrix
-  and walkthrough. PASS.
+- PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[SUGGESTION]** `crates/admin-cli/src/serve_check.rs` (`recv_timeout(remaining())` after the child exits) —
-  a short grace period would avoid a spurious `unknown` when the child finishes at the very end of the
-  deadline. Fail-closed as is.
+1. **[MINOR]** The thread-local log-capture suites in `it` share `tracing` callsite interest:
+   - `log_throttle_tests.rs:117`
+   - `log_flood_tests.rs:226`
+   - `graceful_shutdown_tests.rs:67`
+   - `root_invoker_cap_tests.rs:315`
+   - `preview_remote_view_tests.rs:921`
+   - `sd_notify_stamp_tests.rs:126`
+   - `common/mod.rs:123`
+
+   This is an accepted, documented risk. If a flake appears, move that suite to the allow-list.
+
+The third review's MAJOR finding (the duplicated ADR at `AI/DECISIONS.md:257`) is resolved.
 
 ## 5. Final Verdict
 
