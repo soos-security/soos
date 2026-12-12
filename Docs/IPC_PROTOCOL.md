@@ -437,7 +437,24 @@ ADR 2026-12-12 "Physical Security Key PIN Blind Relay and Unlock Modes"; types i
 daemon may answer an `Auth` request with a relay instead of a `Response`, on the same one-shot
 connection. The PIN never crosses the socket in any form: `pam_soos.so` asks it through the PAM
 conversation (`PAM_PROMPT_ECHO_OFF`) and runs the CTAP2 PIN/UV auth protocol 2 key agreement
-itself; the daemon relays ciphertexts it cannot read.
+itself; an honest daemon relays ciphertexts it cannot read.
+
+**Threat model.** `pinHashEnc` is encrypted for the key-agreement point the daemon forwards,
+and the PAM module cannot authenticate that point: a compromised root daemon could substitute
+its own point and learn `LEFT(SHA-256(PIN), 16)`, which is PIN-equivalent towards the key. This
+is accepted, since root can read the PAM process memory anyway. The relay protects the PIN
+against a daemon that logs or keeps what it relays, and, with the `SO_PEERCRED` root check
+below, against a non-root impostor on the socket; it does not protect against a compromised
+root.
+
+**Opt-in prompt and retry floor** (review MAJOR-2). The module asks a PIN only on a stack whose
+`pam_soos.so` line carries the `key_pin` argument (off by default, `Docs/PAM_MODULE.md`); on any
+other stack a `KeyPinChallenge` ends the exchange at once with `PAM_IGNORE`, before any prompt.
+Screen lockers that answer every hidden prompt with the typed password (`swaylock`,
+`swaylock-plugin`) must never carry `key_pin`. Independently, the daemon reads the key's PIN
+retries (`getPinRetries`) before sending the challenge and never relays a PIN to a key with
+fewer than `KEY_MIN_PIN_RETRIES` (3) left (`Deny` / `PolicyRefused`, no prompt): wrong PINs can
+never block the key.
 
 | Step | Direction | Message | Tag | Payload (fixed size) |
 |---|---|---|---|---|

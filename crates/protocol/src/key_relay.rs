@@ -14,9 +14,14 @@
 //! ```
 //!
 //! The PIN never crosses the socket in any form: `pam_soos.so` runs the CTAP2 PIN/UV auth
-//! protocol 2 key agreement itself, and the daemon relays ciphertexts it cannot read (the PIN
-//! hash encrypted under a key only the PAM module and the security key share, then the PIN
-//! token encrypted under the same key). Every message is fixed-size, carries the
+//! protocol 2 key agreement itself, and an honest daemon relays ciphertexts it cannot read (the
+//! PIN hash encrypted under a key the PAM module shares with the key-agreement point the daemon
+//! forwarded, then the PIN token encrypted under the same key). Threat model: the PAM module
+//! cannot authenticate that point, so a compromised root daemon could substitute its own and
+//! learn `LEFT(SHA-256(PIN), 16)`, which is PIN-equivalent towards the key. That is accepted:
+//! root can read the PAM process memory anyway. The relay protects the PIN against a daemon
+//! that logs or keeps what it relays, and against a non-root impostor on the socket (the PAM
+//! module checks with `SO_PEERCRED` that the daemon end is root before sending the hash). Every message is fixed-size, carries the
 //! [`CURRENT_VERSION`] and the 256-bit `request_id` of the `Auth` request it continues, and
 //! travels with a one-byte tag trailer (`>= 0x80`, never the last byte of an untagged
 //! [`Response`], whose last field is a varint). Decoding is strict: one tag, the exact body,

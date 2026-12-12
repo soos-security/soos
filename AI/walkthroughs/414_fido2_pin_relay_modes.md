@@ -7,8 +7,9 @@
   does not lock)
 - **ADR**: 2026-12-12 "Physical Security Key PIN Blind Relay and Unlock Modes"
 - **Spec**: `AI/architect_spec_hwkey_pin_relay.md`
-- **Matrix criteria**: HWK23–HWK30 (HWK15 widened; HWK17 and the HWK27 echo restore still need
+- **Matrix criteria**: HWK23–HWK36 (HWK15 widened; HWK17 and the HWK27 echo restore still need
   the hardware check of PR 5)
+- **Review**: candid review of 2026-12-13 (CHANGES_REQUESTED) addressed in §2a
 
 ## 1. Context
 
@@ -41,7 +42,45 @@ ever crossing the daemon socket in clear or hashed form.
   temporaries and the fixed PIN buffer (MINOR-3), open by identity (MINOR-4), root peer check
   (MINOR-6), echo restore on Ctrl-C in `key enroll`.
 
+## 2a. Review follow-ups (candid review of 2026-12-13)
+
+- **MAJOR-1, a locked account could unlock with its key**: `key_only` left at step 7b and
+  `fallback` at the camera-change refusal 8b'', both before the shadow password lock 8b'''.
+  Step 7a (`ConnectionDispatcher::key_path_gates`) now runs, for every key mode, the password
+  lock, one attempt reservation of the per-UID limit (8c skips its own) and the
+  presentation-attack back-off. The other gates (5a to 7) already ran first; the face-only gates
+  (8b, 8b', 8b'') do not concern the key (HWK33).
+- **MAJOR-2, lock screens answer the PIN prompt with the login password**: (a) `pam_soos.so`
+  asks the PIN only with the new bare `key_pin` argument, off by default (HWK32); (b) the daemon
+  reads `getPinRetries` and never relays below 3 retries (HWK31).
+- **MINOR-1**: the threat model (a compromised root daemon can substitute the key-agreement
+  point) is stated in the ADR, `Docs/IPC_PROTOCOL.md` §15, `Docs/CTAP_PIN_CRATE.md` and the
+  module docs.
+- **MINOR-2**: the deadline exception is recorded in the ADR as an amendment pending owner
+  approval; `AGENTS.md` and the 2026-09-30 ADR are not edited.
+- **MINOR-3**: one ceremony per account; the key I/O lock is bounded and never held while the
+  PAM module is asked anything (HWK34).
+- **MINOR-4**: in `key_and_face` the face's lock-screen end and dead-man record wait for the key;
+  a key `Allow` restarts the dead-man countdown in every mode (HWK35).
+- **MINOR-5**: startup warning and a `soos-admin status` line for a key mode with a short
+  `connection_timeout_ms` (HWK36).
+- **Suggestion**: `soos-ctap-pin` takes `p256` with `arithmetic` only; `cargo tree -p soos-pam -e
+  normal` has no `ecdsa`, `rfc6979` or `signature` any more.
+
 ## 3. Test contract changes (old → new, no assertion weakened)
+
+- HWK29 `test_hwk29_wrong_pin_and_blocked_key_never_unlock` (review MAJOR-2): old — after
+  `retries` wrong PINs the key's counter is `0`, then the right PIN is refused
+  (`Deny` / `PolicyRefused`); new — the counter stops at `KEY_MIN_PIN_RETRIES - 1` (the retry
+  floor), the right PIN is then refused without a challenge (`Deny` / `PolicyRefused`), and a key
+  scripted to `0` retries still refuses the right PIN (`Deny` / `PolicyRefused`).
+- HWK28 (`crates/pam/tests/key_relay_tests.rs`): `config()` sets `key_pin: true` (setup only:
+  the relay round trips run on an opted-in stack).
+- `crates/daemon/tests/common/mod.rs`: `SpyCamera` gains an `identity_changes` counter (default
+  `0`, the trait default; setup only). `crates/daemon/tests/it/hwkey_unlock_tests.rs`: the harness
+  gained knobs and the client half was split into `relay_client` (setup only).
+- HWK30 (`tests/invariants/src/hwkey_relay_contract.rs`): extended (p256 features, `key_pin`
+  before the prompt, step 7a, retry floor, rows HWK31–HWK36).
 
 - DPK8 (`tests/invariants/src/pam_daemon_peer_contract.rs`): the checked function
   `pub fn authenticate_before_with_progress` → `pub fn authenticate_before_with_conversation`

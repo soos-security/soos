@@ -132,6 +132,29 @@ block use `[success=done default=ignore]` as shown; Debian/Ubuntu declares
 generated success block (GitHub #574); Arch uses `[success=4 default=ignore]`. See
 `Docs/DISTRIBUTION_DEPLOYMENT.md` §2–§5 for the verbatim per-distribution stacks.
 
+### Security key PIN (`key_pin`, GitHub #817 PR 3)
+
+With a daemon key mode (`[hwkey] mode`, `Docs/DAEMON.md`), the module may have to ask the
+security key's PIN (the blind relay of `Docs/IPC_PROTOCOL.md` §15). It does so **only on a stack
+whose `pam_soos.so` line carries the bare `key_pin` argument**; it is off by default, and without
+it the module never prompts for a PIN and returns `PAM_IGNORE` when the daemon asks for one
+(review MAJOR-2 of #817 PR 3).
+
+- Enable it only where the application shows each PAM prompt to the user: `sudo`, `login`, `su`,
+  a greeter with a real conversation (for example `greetd` with a proper UI).
+- **Never** enable it on a screen locker that answers every hidden prompt with the password the
+  user typed (`swaylock`, `swaylock-plugin`): the login password would be sent to the key as its
+  PIN and spend its retries. The daemon also refuses to relay a PIN to a key with fewer than 3
+  retries left, so such a mistake can never block the key, but it still costs attempts.
+- A key mode also needs `timeout_ms` raised (up to 5000) so the touch fits the budget after the
+  PIN; the PIN prompt itself is human time and is not charged to `timeout_ms` (ADR 2026-12-12
+  "Physical Security Key PIN Blind Relay and Unlock Modes" item (4); the amendment of the
+  2026-09-30 deadline ADR is pending owner approval).
+
+```pam
+auth [success=done default=ignore] pam_soos.so key_pin timeout_ms=5000
+```
+
 ---
 
 ## 6. Non-Blocking Connect & Memory Zeroization
@@ -177,6 +200,8 @@ text oracle on top of the timing oracle VPAD-01 closes (`Docs/DAEMON.md` §3).
 |---|---|
 | Request started | `[soos] Looking for face...` |
 | `Verdict::Allow` | `[soos] Face recognized. Unlocking...` |
+| Security key PIN asked (`key_pin` stacks only) | prompt `Security key PIN: ` (echo off), then `[soos] Touch the security key now.` |
+| Security key `Allow` / refusal | `[soos] Security key verified. Unlocking...` / `[soos] Security key not accepted.` |
 | `Verdict::Deny`, `Verdict::Unavailable`, `Verdict::ProtocolError`, or any IPC error | `[soos] Face not recognized.` |
 
 Conversation rules (review PAM-08, GitHub #221):

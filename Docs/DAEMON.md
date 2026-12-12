@@ -375,7 +375,7 @@ hard config error.
 
 | Key | Type | Default | Validation / notes |
 |---|---|---|---|
-| `mode` | string | `"off"` | `off`, `key_only`, `key_and_face` or `fallback`; any other value is a startup error. `off`: every `Auth` answer is byte-identical to a daemon without the feature. `key_only`: after every gate of the `Auth` path (wire, `SO_PEERCRED`, local session, lost mode, proximity, elevation, deadline) the face is not run and an enrolled FIDO2 key with its PIN and a touch decides alone. `key_and_face`: the face runs as today and only a matched face goes on to the key; both are required. `fallback`: the face runs as today and the key is accepted only when the camera is unavailable, never after a face that did not match. The PIN goes through the blind relay of `pam_soos.so`; the daemon never sees it. A key mode needs a larger PAM `timeout_ms` (up to 5000) and `connection_timeout_ms` (at least as large) so the key search and the touch fit; the PIN entry itself is bounded separately by 60 s. |
+| `mode` | string | `"off"` | `off`, `key_only`, `key_and_face` or `fallback`; any other value is a startup error. `off`: every `Auth` answer is byte-identical to a daemon without the feature. `key_only`: after every gate of the `Auth` path (wire, `SO_PEERCRED`, local session, lost mode, proximity, elevation, deadline) the face is not run and an enrolled FIDO2 key with its PIN and a touch decides alone. `key_and_face`: the face runs as today and only a matched face goes on to the key; both are required. `fallback`: the face runs as today and the key is accepted only when the camera is unavailable, never after a face that did not match. In every key mode the key path first passes the shadow password lock (a locked account never unlocks with its key), the per-UID attempt limit (one attempt per request, key or face) and the presentation-attack back-off. The PIN goes through the blind relay of `pam_soos.so`, only on stacks with its `key_pin` argument; an honest daemon never sees it. The daemon never relays a PIN to a key with fewer than 3 retries left. A key mode needs `connection_timeout_ms` and the PAM `timeout_ms` raised to 5000 so the key search and the touch fit: below that the daemon logs a startup warning and `soos-admin status` flags it ("Security Key Unlock"); the PIN entry itself is bounded separately by 60 s. |
 | `lock_on_removal` | boolean | `false` | Once an enrolled FIDO2 key (`soos-admin key enroll`) is plugged in and verified by a silent presence assertion (no touch, no PIN, its counter committed to the store), unplugging it locks every seat session that is not locked yet (logind `LockSession`, the walk-away lock action), exactly once per removal, after two absent polls of 500 ms. The armed key is bound to its device, not to the reused `hidrawN` name. An unreadable sysfs never locks: the key counts as present and `<socket.socket_dir>/hwkey-status` reads `lock_on_removal=unknown`. Revoking the armed key disarms it. It never unlocks. The daemon unit keeps `DevicePolicy=closed`: the hidraw access the probe needs (`DeviceAllow=char-hidraw rw`) is a drop-in that the setup slice of #817 writes when the owner enables the key; without it no key is ever verified and nothing locks. |
 
 ### `[camera]` and `[camera.ir_emitter]` (GitHub #378, PR 1 of #353)
@@ -1125,11 +1125,16 @@ ambiguity rule and caches a miss for 3 s (`DEVICE_LOOKUP_RETRY_MS`). See `Docs/P
 With `[hwkey] mode` other than `off`, `main.rs` builds `hwkey_unlock::KeyUnlock` (the credential
 store `/var/lib/soos/hwkey/credentials`, the FIDO hidraw devices of `/sys/class/hidraw`) and hands
 it to the dispatcher; `mode = off` builds nothing. For an `Auth` request the dispatcher runs the
-existing path first, then: `key_only` stops after the gates (step 7b, no camera wake); `key_and_face`
-continues to the key only on a face `Allow`; `fallback` only on `Unavailable` /
-`CameraUnavailable`. Every other answer is sent unchanged. The key step (`KeyUnlock::run`, one at a
-time) finds the plugged key holding one of the account's credentials with a silent assertion (at
-most 4 devices, each opened by identity), relays the PIN protocol 2 messages of
+existing gates first, then in step 7a the key path's own gates for every key mode (shadow password
+lock, one attempt reserved in the per-UID limit, which step 8c then skips, presentation-attack
+back-off), then: `key_only` stops after the gates (step 7b, no camera wake); `key_and_face`
+continues to the key only on a face `Allow`, whose lock-screen "recognized" end and dead-man
+success record wait for the key's `Allow`; `fallback` only on `Unavailable` /
+`CameraUnavailable`. Every other answer is sent unchanged. A key `Allow` restarts the dead-man
+countdown in every mode. The key step (`KeyUnlock::run`, one ceremony at a time per account; the
+key I/O phases are serialized, each bounded, and never held while the PAM module is asked for
+the PIN) finds the plugged key holding one of the account's credentials with a silent assertion (at
+most 4 devices, each opened by identity), reads its PIN retries (never relayed below 3), relays the PIN protocol 2 messages of
 `Docs/IPC_PROTOCOL.md` §15, issues a single-use unlock challenge, runs the assertion (touch and PIN
 required), verifies it, commits its counter, and only then calls `soos_hwkey::decide`. A key `Allow`
 is rendered as `Allow` / `FaceMatch`; a wrong PIN, a blocked key or no enrolled key is `Deny` /

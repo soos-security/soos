@@ -4,7 +4,7 @@
 - **ADR**: 2026-12-12 "Physical Security Key PIN Blind Relay and Unlock Modes" (amends item (3)
   of ADR 2026-12-12 "Physical Security Key Unlock (FIDO2) and Lock on Removal": the PAM
   dependency graph gains the pure `soos-ctap-pin`)
-- **Matrix**: HWK23–HWK30 (HWK15 widened)
+- **Matrix**: HWK23–HWK36 (HWK15 widened; HWK31–HWK36 from the candid review of 2026-12-13)
 - **Owner decisions (2026-12-12)**: the PIN path is the blind relay (the PIN never crosses IPC in
   any form); `key_only` means the key only; `fallback` accepts the key only when the camera is
   unavailable, never after a face mismatch; an unreadable sysfs does not lock.
@@ -67,3 +67,18 @@ HWK23 (`crates/ctap-pin/tests/it.rs`), HWK24 (`crates/protocol/tests/key_relay_t
 `hwkey_removal_tests`), HWK27 (`key_command_tests`), HWK28 (`crates/pam/tests/key_relay_tests.rs`),
 HWK29 (`crates/daemon/tests/it/hwkey_unlock_tests.rs`), HWK30
 (`tests/invariants/src/hwkey_relay_contract.rs`).
+
+## 5. Revision after the candid review (2026-12-13)
+
+- Step 7a `key_path_gates` for every key mode: shadow password lock, one attempt reservation
+  (8c skips its own), presentation-attack back-off; without a pipeline nothing is authorized.
+- `PamConfig::key_pin` (bare `key_pin` argument, off by default) gates the PIN prompt.
+- `PinRelay::read_pin_retries` (`clientPIN.getPinRetries`); `KEY_MIN_PIN_RETRIES` = 3 and
+  `KEY_MODE_MIN_TIMEOUT_MS` = 5000 in `soos-hwkey`.
+- `KeyUnlock`: per-account in-flight set (`MAX_KEY_CEREMONIES` = 16) and a bounded key I/O lock
+  never held across a PAM exchange.
+- `ResponseOutput::face_success` / `ProcessedOutput::face_success`: the deferred lock-screen
+  scan of `key_and_face`, settled in phase 1b with the dead-man record.
+- `DaemonConfig::key_mode_timeout_too_short`, the startup warning, and
+  `soos_admin_cli::hwkey::key_unlock_summary` for `soos-admin status`.
+- `soos-ctap-pin` depends on `p256` with `arithmetic` only.

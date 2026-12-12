@@ -12,7 +12,9 @@ The decision record is ADR 2026-12-12 "Physical Security Key PIN Blind Relay and
 
 - `#![forbid(unsafe_code)]`, listed in `test_business_crates_forbid_unsafe_code`.
 - Dependencies: `p256`, `sha2`, `hmac`, `aes`, `zeroize` only (all already in `Cargo.lock` and
-  cleared by `deny.toml`). No I/O, no clock, no randomness, no logging, no allocation beyond the
+  cleared by `deny.toml`). `p256` is declared with only its `arithmetic` feature (not the
+  workspace entry, which enables `ecdsa`), so the `soos-pam` graph (`cargo tree -p soos-pam -e
+  normal`) has no ECDSA, RFC 6979 or `signature` crate. No I/O, no clock, no randomness, no logging, no allocation beyond the
   small ciphertext buffers. The callers draw randomness: `soos-hwkey-adapter` with `getrandom`,
   `pam_soos.so` with its own non-blocking `getrandom(2)` call.
 - Every secret is zeroized: the PIN (`Pin`, redacted in `Debug`), the SHA-256 of the PIN, the
@@ -36,9 +38,14 @@ The decision record is ADR 2026-12-12 "Physical Security Key PIN Blind Relay and
 - `soos-hwkey-adapter::pin_protocol` (thin wrappers adding `getrandom` and the
   `AuthenticatorError` mapping) for `soos-admin key enroll`, which runs the PIN protocol in the
   root admin process.
-- `soos-pam` (`crates/pam/src/ipc.rs`, `run_key_relay`): the PIN typed at the PAM prompt never
-  leaves the PAM process; only `pinHashEnc` (encrypted under a key the daemon cannot derive) and
-  `pinUvAuthParam` cross the socket. This is the only key-related crate in the `soos-pam` graph;
+- `soos-pam` (`crates/pam/src/ipc.rs`, `run_key_relay`, only on a stack with the `key_pin`
+  argument): the PIN typed at the PAM prompt never leaves the PAM process; only `pinHashEnc`
+  and `pinUvAuthParam` cross the socket. Threat model: `pinHashEnc` is encrypted for the
+  key-agreement point the daemon forwarded, which the PAM module cannot authenticate, so a
+  compromised root daemon could substitute its own point and learn `LEFT(SHA-256(PIN), 16)`
+  (PIN-equivalent towards the key). This is accepted (root can read the PAM process memory);
+  the relay protects against a daemon that logs what it relays and, with the `SO_PEERCRED`
+  root check, against a non-root impostor on the socket. This is the only key-related crate in the `soos-pam` graph;
   `soos-hwkey` and `soos-hwkey-adapter` stay refused there (`lexing_contract`).
 
 ## Tests
