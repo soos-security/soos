@@ -1,0 +1,19 @@
+//! Contract tests of `soos-setup-tui` (GitHub #707 first slice, spec
+//! `AI/architect_spec_setup_wizard.md`, matrix STW1–STW11). One test binary for the crate
+//! (AGENTS.md "Crate Granularity").
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "contract tests assert directly and panic on failure"
+)]
+
+mod answers_tests;
+mod cli_tests;
+mod command_tests;
+mod decisions_tests;
+mod flow_tests;
+mod platform_tests;

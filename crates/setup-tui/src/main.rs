@@ -1,0 +1,172 @@
+//! `soos-setup`: the setup wizard of soos (GitHub #707). This first slice is the
+//! non-interactive mode: it reads an answers file, prints the step list and the exact
+//! `scripts/setup.sh` command, and runs that script (no shell, never as root). The full-screen
+//! front end is a later slice. See `Docs/SETUP_TUI_CRATE.md`.
+
+#![forbid(unsafe_code)]
+
+use std::fs;
+use std::io::{Read, Write};
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+use soos_setup_tui::answers::load_answers;
+use soos_setup_tui::command::{setup_args, SetupOutcome};
+use soos_setup_tui::platform::{
+    effective_uid_from_status, platform_from_os_release, Platform, NIXOS_HINT,
+};
+use soos_setup_tui::steps::Step;
+
+/// Exit code of a usage or preflight error (nothing changed), as `setup.sh`.
+const EXIT_USAGE: u8 = 2;
+/// Bound of every host file read (os-release, `/proc/self/status`).
+const MAX_HOST_FILE_BYTES: u64 = 64 * 1024;
+/// Script run when `--setup-script` is absent (relative to the checkout).
+const DEFAULT_SETUP_SCRIPT: &str = "scripts/setup.sh";
+
+const USAGE: &str = "Usage: soos-setup --answers <FILE> [--print-command] [--setup-script <PATH>]
+
+Runs the soos setup (scripts/setup.sh) non-interactively from an answers file.
+
+Options:
+  --answers <FILE>        Answers file (TOML; see Docs/SETUP_TUI_CRATE.md). A key
+                          that is absent keeps the current state.
+  --print-command         Print the step list and the exact command; run nothing
+  --setup-script <PATH>   Setup script to run (default: scripts/setup.sh)
+  -h, --help              Display this help message and exit
+
+The interactive full-screen wizard is not available yet (GitHub #707).
+";
+
+#[derive(Debug, Default)]
+struct Cli {
+    answers: Option<PathBuf>,
+    setup_script: Option<PathBuf>,
+    print_command: bool,
+    help: bool,
+}
+
+fn parse_cli(args: &[String]) -> Result<Cli, &'static str> {
+    let mut cli = Cli::default();
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "-h" | "--help" => cli.help = true,
+            "--print-command" => cli.print_command = true,
+            "--answers" => {
+                let value = iter.next().ok_or("--answers needs a file")?;
+                if cli.answers.replace(PathBuf::from(value)).is_some() {
+                    return Err("--answers is given twice");
+                }
+            }
+            "--setup-script" => {
+                let value = iter.next().ok_or("--setup-script needs a path")?;
+                if cli.setup_script.replace(PathBuf::from(value)).is_some() {
+                    return Err("--setup-script is given twice");
+                }
+            }
+            _ => return Err("unknown option (see --help)"),
+        }
+    }
+    Ok(cli)
+}
+
+fn read_bounded(path: &Path) -> Option<String> {
+    let mut text = String::new();
+    fs::File::open(path)
+        .ok()?
+        .take(MAX_HOST_FILE_BYTES)
+        .read_to_string(&mut text)
+        .ok()?;
+    Some(text)
+}
+
+fn say(text: &str) {
+    let _ = writeln!(std::io::stdout().lock(), "{text}");
+}
+
+fn fail(text: &str) -> ExitCode {
+    let _ = writeln!(std::io::stderr().lock(), "soos-setup: {text}");
+    ExitCode::from(EXIT_USAGE)
+}
+
+fn main() -> ExitCode {
+    // The UI never runs as root: setup.sh asks for elevation for its system phase only.
+    let status = read_bounded(Path::new("/proc/self/status")).unwrap_or_default();
+    match effective_uid_from_status(&status) {
+        Some(0) => {
+            return fail(
+                "must not run as root: run it as your normal user; it asks for sudo itself",
+            )
+        }
+        None => return fail("must not run as root: the effective user cannot be read"),
+        Some(_) => {}
+    }
+    let os_release = read_bounded(Path::new("/etc/os-release"))
+        .or_else(|| read_bounded(Path::new("/usr/lib/os-release")))
+        .unwrap_or_default();
+    if platform_from_os_release(&os_release) == Platform::NixOs {
+        return fail(NIXOS_HINT);
+    }
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cli = match parse_cli(&args) {
+        Ok(cli) => cli,
+        Err(text) => return fail(text),
+    };
+    if cli.help {
+        say(USAGE);
+        return ExitCode::SUCCESS;
+    }
+    let Some(answers_path) = cli.answers else {
+        return fail(
+            "the interactive wizard is not available yet: pass --answers <FILE> (see --help)",
+        );
+    };
+    let answers = match load_answers(&answers_path) {
+        Ok(a) => a,
+        Err(e) => return fail(&e.to_string()),
+    };
+    let setup_args = match setup_args(&answers) {
+        Ok(a) => a,
+        Err(e) => return fail(&e.to_string()),
+    };
+    let script = cli
+        .setup_script
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_SETUP_SCRIPT));
+    if !fs::metadata(&script).is_ok_and(|m| m.is_file()) {
+        return fail("the setup script is not a regular file");
+    }
+
+    say("soos setup steps:");
+    for (n, step) in Step::ALL.iter().enumerate() {
+        say(&format!(
+            "  {:>2}. {}: {}",
+            n.saturating_add(1),
+            step.title(),
+            step.explanation()
+        ));
+    }
+    say(&format!(
+        "Command: {} {}",
+        script.display(),
+        setup_args.join(" ")
+    ));
+    if cli.print_command {
+        return ExitCode::SUCCESS;
+    }
+
+    let status = match Command::new(&script).args(&setup_args).status() {
+        Ok(s) => s,
+        Err(_) => return fail("the setup script cannot be started"),
+    };
+    let outcome = SetupOutcome::from_exit(status.code());
+    say(outcome.summary());
+    let code = match (status.code(), status.signal()) {
+        (Some(c), _) => c,
+        (None, Some(sig)) => sig.saturating_add(128),
+        (None, None) => 1,
+    };
+    ExitCode::from(u8::try_from(code).unwrap_or(1))
+}

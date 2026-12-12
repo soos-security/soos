@@ -663,6 +663,8 @@ mod tests {
             "web-crypto",
             // GitHub #682: the BLE proximity token logic (18 -> 19).
             "proximity",
+            // GitHub #707: the setup wizard engine and its soos-setup driver (18 -> 19).
+            "setup-tui",
         ];
 
         for crate_name in business_crates {
@@ -4386,6 +4388,12 @@ mod brand_reveal_spec_contract;
 /// `std` only, no I/O, only `soos-gui` depends on it, docs page, workspace trees, project facts.
 #[cfg(test)]
 mod brand_reveal_crate_contract;
+
+/// Setup wizard engine `soos-setup-tui` (GitHub #707 first slice, matrix STW12): own crate,
+/// forbid unsafe, light dependencies, no shell or privilege, no dependent, every emitted
+/// `scripts/setup.sh` option parsed by the script, docs page, workspace trees, project facts.
+#[cfg(test)]
+mod setup_tui_crate_contract;
 
 /// Web start-up brand reveal of the `soos-remote` app, `crates/remote/assets/reveal.js` (GitHub
 /// #709 PR 3, ADR 2026-12-07, matrix BRV8–BRV11): served and embedded, verbatim V17 contours and

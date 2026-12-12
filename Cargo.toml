@@ -25,6 +25,7 @@ members = [
     "crates/intruder",
     "crates/intent",
     "crates/proximity",
+    "crates/setup-tui",
     "tests/invariants",
     "tests/fixtures",
 ]

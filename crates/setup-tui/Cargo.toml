@@ -1,0 +1,24 @@
+[package]
+name = "soos-setup-tui"
+description = "Setup wizard engine of soos (GitHub #707): answers file, decision and step catalogues, retry/skip/abort flow, and the soos-setup driver of scripts/setup.sh"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "soos-setup"
+path = "src/main.rs"
+
+[dependencies]
+serde = { workspace = true }
+toml = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

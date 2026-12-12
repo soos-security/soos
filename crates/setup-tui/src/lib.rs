@@ -1,0 +1,21 @@
+//! Setup wizard engine of soos (GitHub #707, first slice; architect spec
+//! `AI/architect_spec_setup_wizard.md`; `Docs/SETUP_TUI_CRATE.md`).
+//!
+//! The wizard drives the existing `scripts/setup.sh` phases (migration option (a) of the issue):
+//! [`answers`] reads the strict non-interactive answers file, [`decisions`] holds the questions
+//! with their recommended defaults, [`command`] maps the answers to the exact `setup.sh` options
+//! and its exit codes to fixed summaries, [`steps`] and [`flow`] hold the step list and the
+//! retry/skip/abort state machine of the full-screen front end, [`platform`] detects NixOS and
+//! the effective uid. Only [`answers::load_answers`] and the `soos-setup` binary do I/O.
+
+#![forbid(unsafe_code)]
+
+pub mod answers;
+pub mod command;
+pub mod decisions;
+pub mod error;
+pub mod flow;
+pub mod platform;
+pub mod steps;
+
+pub use error::WizardError;

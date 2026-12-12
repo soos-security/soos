@@ -36,6 +36,7 @@ ADR entry in `AI/DECISIONS.md`. Re-check every value below with the listed `grep
 | `crates/push-sender` | `soos-push-sender` | lib + bin (optional sandboxed system service `soos-push-sender@<uid>`, DynamicUser, socket-activated, ADR 2026-10-23; the user unit remains a root-free alternative; the only network-capable part of the companion: one outbound HTTPS Web Push request per framed Unix-socket request, `ureq` + rustls/ring, holds no key; ADR 2026-10-06) | `#![forbid(unsafe_code)]` |
 | `crates/lockstatus` | `soos-lockstatus` | lib + bin (user-level lock-screen scan-state bridge: bounded blocking `LockState` client, one request per connection, per-user `flock` + 250 ms cache in `$XDG_RUNTIME_DIR/soos-lockstatus.lock`, `--once` for hyprlock, `--watch` JSON; ADR 2026-10-15, GitHub #401) | `#![forbid(unsafe_code)]` |
 | `crates/lock-widget` | `soos-lock-widget` | lib + bin (swaylock-plugin wlr-layer-shell background: `smithay-client-toolkit` 0.20 `calloop` only, no seat, CPU rasterizer; ADR 2026-10-15, GitHub #401) | `#![forbid(unsafe_code)]` |
+| `crates/setup-tui` | `soos-setup-tui` (`soos-setup`) | lib + bin (setup wizard engine of GitHub #707: strict answers file, decision and step catalogues, retry/skip/abort flow; the binary drives `scripts/setup.sh` without a shell and never as root; `serde`, `toml`, `thiserror` only; no crate depends on it; ADR 2026-12-12) | `#![forbid(unsafe_code)]` |
 | `crates/pam` | `soos-pam` → `libpam_soos.so` | cdylib + rlib | adapter: `unsafe` allowed, `// SAFETY:` mandatory |
 | `crates/camera-v4l` | `soos-camera-v4l` | lib, `mock-camera` feature | adapter: `unsafe` allowed, `// SAFETY:` mandatory |
 | `crates/daemon` | `soos-daemon` | lib + bin (Tokio) | `main.rs` forbids; `lib.rs` only denies undocumented unsafe (`mlock.rs`) |
@@ -43,7 +44,7 @@ ADR entry in `AI/DECISIONS.md`. Re-check every value below with the listed `grep
 | `tests/fixtures` | `soos-test-fixtures` | dev-only fixture lib (`[lib] path = "mod.rs"`), never a normal dependency [129] | — |
 
 - The authoritative forbid list is `test_business_crates_forbid_unsafe_code` in
-  `tests/invariants/src/lib.rs` (20 crates, `remote` included since GitHub #339, `push-protocol` and `push-sender` since the Web Push ADR of 2026-10-06, `frame` since GitHub #367, `lockstatus` and `lock-widget` since GitHub #401, `ring` since GitHub #678, `brand-reveal` since GitHub #709, `intruder` since GitHub #743, `web-crypto` since GitHub #671, `proximity` since GitHub #682). `AGENTS.md` lists only 3 — that is a minimum, not the full set.
+  `tests/invariants/src/lib.rs` (22 crates, `remote` included since GitHub #339, `push-protocol` and `push-sender` since the Web Push ADR of 2026-10-06, `frame` since GitHub #367, `lockstatus` and `lock-widget` since GitHub #401, `ring` since GitHub #678, `brand-reveal` since GitHub #709, `intruder` since GitHub #743, `web-crypto` since GitHub #671, `proximity` since GitHub #682, `setup-tui` since GitHub #707). `AGENTS.md` lists only 3 — that is a minimum, not the full set.
 - Workspace-wide lints live in root `Cargo.toml` (`[workspace.lints]`); every crate declares
   `[lints] workspace = true` and `publish.workspace = true` (required by `deny.toml` private-crate exemption).
 - Portable set shared with the macOS crates `crates/macos-*` of this repository (ADR 2026-10-13, superseded in
