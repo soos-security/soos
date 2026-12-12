@@ -21,6 +21,8 @@ clap = { workspace = true }
 thiserror = { workspace = true }
 # `term`: the PIN of `key enroll` is read with echo off (safe termios wrappers).
 nix = { workspace = true, features = ["time", "signal", "poll", "term"] }
+# The fixed PIN buffer of `key enroll` is wiped after use (review MINOR-3 of #817).
+zeroize = { workspace = true }
 libc = { workspace = true }
 getrandom = { workspace = true }
 serde = { workspace = true }

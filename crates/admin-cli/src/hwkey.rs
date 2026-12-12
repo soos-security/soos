@@ -261,35 +261,104 @@ pub fn enroll_with(
         )))
 }
 
+/// Longest PIN line read from the terminal (bytes, newline included).
+pub const MAX_PIN_LINE: usize = 256;
+
+/// Reads one line into the fixed buffer `buf` through `read` (one byte per call, so no reader
+/// buffers a copy of the PIN; review MINOR-3 of #817) and returns its length without the line
+/// end (`\n` or `\r\n`).
+///
+/// # Errors
+/// [`KeyCommandError::Pin`] for a read error, an end of input before the line end, or a line
+/// longer than [`MAX_PIN_LINE`].
+pub fn read_pin_line(
+    mut read: impl FnMut(&mut [u8]) -> std::io::Result<usize>,
+    buf: &mut [u8; MAX_PIN_LINE],
+) -> Result<usize, KeyCommandError> {
+    let mut len = 0usize;
+    loop {
+        let Some(slot) = buf.get_mut(len..len.saturating_add(1)) else {
+            return Err(KeyCommandError::Pin);
+        };
+        match read(slot) {
+            Ok(1) => {}
+            Ok(_) => return Err(KeyCommandError::Pin),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(KeyCommandError::Pin),
+        }
+        if buf.get(len) == Some(&b'\n') {
+            let before = len.checked_sub(1);
+            if let Some(before) = before.filter(|&at| buf.get(at) == Some(&b'\r')) {
+                return Ok(before);
+            }
+            return Ok(len);
+        }
+        len = len.saturating_add(1);
+    }
+}
+
 /// Reads one PIN line from the terminal on `input` with echo turned off (restored on every
-/// path), at most 256 bytes.
+/// path), at most [`MAX_PIN_LINE`] bytes, into a fixed zeroized buffer read straight from the
+/// descriptor.
 ///
 /// # Errors
 /// [`KeyCommandError::NotATerminal`] when echo cannot be turned off,
 /// [`KeyCommandError::Pin`] for an unreadable or invalid PIN.
 pub fn read_pin_without_echo(input: &std::io::Stdin) -> Result<Pin, KeyCommandError> {
     use nix::sys::termios::{tcgetattr, tcsetattr, LocalFlags, SetArg};
-    use std::io::{BufRead, Read};
+    use std::os::fd::AsRawFd;
     let original = tcgetattr(input).map_err(|_| KeyCommandError::NotATerminal)?;
     let mut silent = original.clone();
     silent.local_flags.remove(LocalFlags::ECHO);
     silent.local_flags.insert(LocalFlags::ECHONL);
     tcsetattr(input, SetArg::TCSANOW, &silent).map_err(|_| KeyCommandError::NotATerminal)?;
-    let mut line = String::new();
-    let read = input.lock().take(256).read_line(&mut line);
+    let fd = input.as_raw_fd();
+    let mut buf = zeroize::Zeroizing::new([0u8; MAX_PIN_LINE]);
+    let read = read_pin_line(
+        |slot| nix::unistd::read(fd, slot).map_err(std::io::Error::from),
+        &mut buf,
+    );
     let _ = tcsetattr(input, SetArg::TCSANOW, &original);
-    if read.is_err() {
-        // Wrapped only to be zeroized on drop.
-        drop(Pin::new(line));
-        return Err(KeyCommandError::Pin);
+    let len = read?;
+    let line = buf.get(..len).ok_or(KeyCommandError::Pin)?;
+    Pin::from_bytes(line).map_err(|_| KeyCommandError::Pin)
+}
+
+/// Restores the terminal echo of `input` when the process is interrupted (Ctrl-C, `SIGTERM`,
+/// `SIGHUP`, `SIGQUIT`) from now on (the review suggestion on #817 PR 2): the signals are
+/// blocked in this thread (and the threads it spawns) and one helper thread waits for them,
+/// restores the terminal settings read now and exits with status 130. Best effort: without a
+/// terminal or a thread, nothing changes. Call it before the PIN is read, from the main thread,
+/// before any other thread is spawned.
+pub fn restore_echo_on_interrupt(input: &std::io::Stdin) {
+    use nix::sys::signal::{SigSet, Signal};
+    use nix::sys::termios::{tcgetattr, tcsetattr, SetArg};
+    let Ok(original) = tcgetattr(input) else {
+        return;
+    };
+    let mut set = SigSet::empty();
+    for signal in [
+        Signal::SIGINT,
+        Signal::SIGTERM,
+        Signal::SIGHUP,
+        Signal::SIGQUIT,
+    ] {
+        set.add(signal);
     }
-    if line.ends_with('\n') {
-        line.pop();
+    if set.thread_block().is_err() {
+        return;
     }
-    if line.ends_with('\r') {
-        line.pop();
+    let spawned = std::thread::Builder::new()
+        .name("soos-admin-echo".into())
+        .spawn(move || {
+            if set.wait().is_ok() {
+                let _ = tcsetattr(std::io::stdin(), SetArg::TCSANOW, &original);
+                std::process::exit(130);
+            }
+        });
+    if spawned.is_err() {
+        let _ = set.thread_unblock();
     }
-    Pin::new(line).map_err(|_| KeyCommandError::Pin)
 }
 
 /// The table form of `key list`.
