@@ -9,6 +9,17 @@ use std::fmt;
 
 use crate::ids::UserName;
 
+/// Smallest `[dispatcher] connection_timeout_ms` (and recommended PAM `timeout_ms`) of a key
+/// mode: the daemon bounds the key search and the touch by the connection timeout, and the PAM
+/// module bounds everything after the PIN by `timeout_ms` (review MINOR-5 of #817 PR 3). Below
+/// it the daemon warns at startup and `soos-admin status` flags the setting.
+pub const KEY_MODE_MIN_TIMEOUT_MS: u64 = 5_000;
+
+/// Fewest PIN retries a key must have left before the daemon relays a PIN to it (review MAJOR-2
+/// of #817 PR 3): wrong PINs (a lock screen sending the login password, say) can never block
+/// the key; the owner keeps attempts for the key's own tool.
+pub const KEY_MIN_PIN_RETRIES: u8 = 3;
+
 /// The owner's choice (`[hwkey] mode` of `daemon.toml`, a later slice).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum KeyMode {

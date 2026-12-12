@@ -170,3 +170,49 @@ fn test_hwk25_opened_identity_must_match_the_scan() {
         );
     }
 }
+
+/// HWK31: `clientPIN.getPinRetries` is encoded canonically and its answer decoded strictly;
+/// the mock reports the retries left without spending one.
+#[test]
+fn test_hwk31_pin_retries_are_read_without_spending_one() {
+    use soos_hwkey_adapter::ctap2::{decode_pin_retries, encode_get_pin_retries};
+    // 0x06 {1: 2, 2: 1}
+    assert_eq!(
+        encode_get_pin_retries(2).unwrap(),
+        [0x06, 0xa2, 0x01, 0x02, 0x02, 0x01]
+    );
+    // {3: 5}
+    assert_eq!(decode_pin_retries(&[0xa1, 0x03, 0x05]).unwrap(), 5);
+    // {3: 8, 4: true} (powerCycleState) is accepted.
+    assert_eq!(
+        decode_pin_retries(&[0xa2, 0x03, 0x08, 0x04, 0xf5]).unwrap(),
+        8
+    );
+    for bad in [
+        &[0xa0][..],                     // no pinRetries
+        &[0xa1, 0x03, 0x19, 0x01, 0x00], // 256
+        &[0xa1, 0x03, 0x20],             // negative
+        &[0xa1, 0x03, 0x41, 0x00],       // bytes
+        &[0xa1, 0x03, 0x05, 0x00],       // trailing byte
+    ] {
+        assert_eq!(decode_pin_retries(bad), Err(AuthenticatorError::Protocol));
+    }
+
+    let mut key = MockAuthenticator::new(0x31, CREDENTIAL, PIN);
+    let full = key.pin_retries();
+    assert_eq!(key.read_pin_retries(soon()).unwrap(), full);
+    assert_eq!(
+        key.read_pin_retries(soon()).unwrap(),
+        full,
+        "reading spends nothing"
+    );
+    let _ = relay(&mut key, "0000", &[1; 32]);
+    assert_eq!(key.read_pin_retries(soon()).unwrap(), full - 1);
+    key.set_pin_retries(2);
+    assert_eq!(key.read_pin_retries(soon()).unwrap(), 2);
+    key.set_plugged(false);
+    assert_eq!(
+        key.read_pin_retries(soon()),
+        Err(AuthenticatorError::DeviceRemoved)
+    );
+}

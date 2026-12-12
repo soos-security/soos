@@ -27,8 +27,9 @@ use soos_hwkey::RP_ID;
 
 use crate::authenticator::{AssertionRequest, Authenticator, AuthenticatorError};
 use crate::ctap2::{
-    decode_get_info, decode_key_agreement, decode_pin_token, encode_get_info,
-    encode_get_key_agreement, encode_get_pin_token, AuthenticatorInfo, PERMISSION_GET_ASSERTION,
+    decode_get_info, decode_key_agreement, decode_pin_retries, decode_pin_token, encode_get_info,
+    encode_get_key_agreement, encode_get_pin_retries, encode_get_pin_token, AuthenticatorInfo,
+    PERMISSION_GET_ASSERTION,
 };
 use crate::hid_authenticator::HidAuthenticator;
 use crate::hidraw::scan;
@@ -44,6 +45,13 @@ pub trait PinRelay: Authenticator {
     /// # Errors
     /// Every [`AuthenticatorError`].
     fn relay_info(&mut self, deadline: Instant) -> Result<AuthenticatorInfo, AuthenticatorError>;
+
+    /// The PIN retries left (`getPinRetries`); reading them spends none. The daemon refuses to
+    /// relay a PIN to a key with too few left (review MAJOR-2 of #817 PR 3).
+    ///
+    /// # Errors
+    /// Every [`AuthenticatorError`].
+    fn read_pin_retries(&mut self, deadline: Instant) -> Result<u8, AuthenticatorError>;
 
     /// The key's protocol-2 key-agreement point (SEC1 uncompressed).
     ///
@@ -79,6 +87,11 @@ impl<D: HidDevice> PinRelay for HidAuthenticator<D> {
     fn relay_info(&mut self, deadline: Instant) -> Result<AuthenticatorInfo, AuthenticatorError> {
         let body = self.call(&encode_get_info(), deadline)?;
         decode_get_info(&body)
+    }
+
+    fn read_pin_retries(&mut self, deadline: Instant) -> Result<u8, AuthenticatorError> {
+        let body = self.call(&encode_get_pin_retries(RELAY_PROTOCOL)?, deadline)?;
+        decode_pin_retries(&body)
     }
 
     fn key_agreement(

@@ -163,6 +163,11 @@ impl MockAuthenticator {
         self.retries
     }
 
+    /// Scripts the PIN retries left (a key already close to blocking).
+    pub fn set_pin_retries(&mut self, retries: u8) {
+        self.retries = retries;
+    }
+
     /// Scripts the touch.
     pub fn set_touch(&mut self, touch: Touch) {
         self.touch = touch;
@@ -325,6 +330,16 @@ impl CredentialMaker for MockAuthenticator {
 impl PinRelay for MockAuthenticator {
     fn relay_info(&mut self, deadline: Instant) -> Result<AuthenticatorInfo, AuthenticatorError> {
         CredentialMaker::info(self, deadline)
+    }
+
+    fn read_pin_retries(&mut self, deadline: Instant) -> Result<u8, AuthenticatorError> {
+        if !self.plugged {
+            return Err(AuthenticatorError::DeviceRemoved);
+        }
+        if Instant::now() >= deadline {
+            return Err(AuthenticatorError::Timeout);
+        }
+        Ok(self.retries)
     }
 
     fn key_agreement(
