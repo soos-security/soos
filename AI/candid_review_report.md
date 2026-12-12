@@ -1,172 +1,162 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `feat/push-sequence-receipt`
-- **Base (merge-base)**: `6eadd038` (rebased onto #809; `git range-diff` shows all six branch commits patch-identical to the reviewed ones)
-- **Reviewed-Diff-Fingerprint**: `34b958440738791fc535c00318ddef26701ffd7a9e53ec7507aac3d4846bce09`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-  `AI/architect_spec_push_sequence_receipt.md`, `AI/walkthroughs/403_push_sequence_receipt.md`,
-  `Cargo.lock`, `Docs/REMOTE_COMPANION.md`, `crates/push-core/Cargo.toml`,
-  `crates/push-core/src/lib.rs`, `crates/push-core/src/push.rs`, `crates/remote/assets/app.js`,
-  `crates/remote/assets/sw.js`, `crates/remote/src/lib.rs`, `crates/remote/src/push.rs`,
-  `crates/remote/src/routes.rs`, `crates/remote/src/server.rs`, `crates/remote/tests/it/main.rs`,
-  `crates/remote/tests/it/push_receipt_tests.rs`, `crates/remote/tests/it/push_server_tests.rs`,
-  `tests/invariants/src/crate_split_contract.rs`, `tests/invariants/src/intruder_alarm_contract.rs`,
-  `tests/invariants/src/remote_android_contract.rs`,
-  `tests/invariants/src/remote_companion_contract.rs`,
-  `tests/invariants/src/remote_push_contract.rs`,
-  `tests/invariants/src/remote_push_freshness_contract.rs`,
-  `tests/invariants/src/remote_security_hardening_contract.rs`,
-  `tests/invariants/src/remote_tour_contract.rs`
+- **Target Branch**: `feat/intruder-lights` (GitHub #743 part 3, `soos-lights`)
+- **Base (merge-base)**: `bf44088`
+- **Reviewed-Diff-Fingerprint**: `51bafac19beb5e9977d413c974b56423325195652c9f7a8ecfbb3607f59eb837`
+- **Audited Files**:
+  - Agent and project docs: `.agents/skills/dev-workflow/references/project-facts.md`,
+    `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+    `AI/architect_spec_intruder_alarm.md`, `AI/auditor_constraints_intruder_alarm_3.md`,
+    `AI/walkthroughs/405_intruder_lights_openrgb.md`.
+  - Workspace manifests: `Cargo.lock`, `Cargo.toml`.
+  - Docs: `Docs/INTRUDER_CRATE.md`, `Docs/LIGHTS_CRATE.md`, `Docs/NIXOS.md`, `Docs/README.md`,
+    `Docs/REMOTE_COMPANION.md`.
+  - `crates/intruder`: `src/{alarm_signal,strobe}.rs` and `tests/lights_seam_tests.rs`.
+  - `crates/lights/**`: `Cargo.toml`, `src/*`, `src/sdk/*` and `tests/*`.
+  - Nix: `nix/module.nix`, `nix/package.nix`.
+  - Packaging: `packaging/arch/PKGBUILD`, `packaging/debian/rules`, `packaging/rpm/soos.spec`,
+    `packaging/soos-lights.service`.
+  - Scripts: `scripts/install.sh`, `scripts/uninstall.sh`.
+  - Invariants: `tests/invariants/src/{intruder_alarm_contract,lib,lights_contract}.rs`.
 
 ## 1. Executive Summary
 
-This is a re-review after the fixes for the previous CHANGES_REQUESTED report and a rebase onto
-`origin/main` `e1e28447`.
+This is the second pass. The first pass, at fingerprint `805f6623…`, ended in
+CHANGES_REQUESTED with 2 MAJOR, 2 MINOR and 2 SUGGESTION findings. Fix commits `9df96cd` and
+`9402a36` address all six.
 
-- **Rebase.** `git range-diff` shows the four original commits unchanged (`=`).
-- **New commits.**
-  - "test(remote): exempt the sw.js delivery block from two bans only"
-  - "fix(remote): per-device receipt budget and track eviction of removed devices"
-- **Findings.** Every earlier finding (M1, m1, m2, m3 and the suggestion) is resolved. No new
-  finding of MAJOR or higher.
+I reviewed the delta `3b5b137..HEAD` and the code it affects:
+- the transport error path;
+- the driver session open;
+- the `match_record` callers in the activation carry-over, the replay and `locate`;
+- the RPM sections.
 
-What I verified in the earlier review still holds:
+**First-pass findings:**
 
-- The receipt route only marks one message delivered.
-- The receipt tag is an HMAC, compared in constant time.
-- A tag is accepted only for a sequence the store issued.
-- The route is never Funnel-public.
-- The receipt handler does not log.
-- `next_stamp` runs in one locked atomic write and fails closed.
-- The worst stamped payload is 964 bytes, with a 253-byte `rp_id`, within 1024 bytes. Every body
-  still encrypts to the single fixed length.
+| # | First-pass finding | Status after the fixes |
+|---|---|---|
+| 1 | RPM `%files` lines placed inside `%install` | **Fixed.** Both lines are now in `%files`, next to `soos-lock-widget`. A new additive invariant parses the two sections. |
+| 2 | C5: a header refusal does not break the connection | **Fixed.** Any `read_packet` error (header refusal, short read, deadline) now sets `broken`. The listing therefore takes the C6 reconnect. A new test covers the oversized-header and bad-magic recovery. |
+| 3 | `match_record` takes a full identity without a uniqueness check | **Fixed.** A full identity must now be unique on both sides. The `id_stable` fallback already required that, so no current device is matched twice. In the deactivation path, two identical devices are still restored through their verified index hints. After a crash, the replay skips them as ambiguous, which is the spec's skip rule. |
+| 4 | Stale index before a driver's first change | **Fixed** (detailed below). |
+| 5 | `ClientInfoChanged()` side effect of each confirm | **Recorded** in `Docs/LIGHTS_CRATE.md` and the walkthrough. |
+| 6 | C26b carry-over instead of a replay at activation | **Recorded** as a deviation in the walkthrough and the ADR. |
+
+**Finding 4 in detail.** Every driver connection now re-reads its device before its first
+change: `Session::open` calls `controller(index)` after negotiating. The device must pass all of
+these checks:
+- its full identity matches the hash that the activation passes through `run_driver_checked`;
+- the plan's mode index is below the mode count;
+- the mode at that index has the same name;
+- for a per-LED plan, the LED count is unchanged.
+
+A `DEVICE_LIST_UPDATED` seen during the re-read triggers one more re-read, then a drop. A device
+that fails the checks is dropped, and the restore still re-identifies it (C14). A stale index
+therefore never reaches the server's mode table.
+
+The public `run_driver` passes no identity, so the pinned driver tests keep their behaviour.
 
 ## 2. Test Changes
 
-Mechanical listing of the frozen patch against `origin/main`.
+| Range | Removed or changed test lines | Additions |
+|---|---|---|
+| `3b5b137..HEAD` | **None** (`git diff 3b5b137 HEAD -- 'crates/*/tests' tests/`, `^-` lines: empty) | `crates/lights/tests/developer_tests.rs` gains 3 tests: `test_ita37_bad_header_breaks_the_connection_and_the_listing_reconnects`, `test_ita40_identical_devices_never_match_one_entry_twice` and `test_ita38_driver_never_writes_to_a_stale_index`. `tests/invariants/src/lights_contract.rs` gains `test_lights_rpm_files_section_lists_binary_and_unit`. |
+| Whole patch | **None.** There is no new `#[ignore]`, `should_panic` or tolerance. | — |
 
-**Unchanged from the previous review, and justified:**
+**Earlier contract changes.** The tester's red contract `695fd0e` made two migrations:
+- the `ia1b` allow-list gains `crates/lights`;
+- the forbid-unsafe list gains `lights`.
 
-- The three `push_server_tests` payload equalities now go through `unstamped_payload_of`.
-  - The helper adds assertions on `s` and `r`.
-  - The expected JSON is unchanged.
-- IA1c: ten → eleven body routes.
-- SPL20: the closed lists are extended with the new items only.
-- RSH-S8c and RAN-S2: the `fetch(` counts are taken outside the block, which keeps exactly one
-  `fetch(`. PSQ8 pins exactly one `fetch(RECEIPT_PATH` inside the block.
-
-**Narrowed since the last review (M1):**
-
-- RAN-S1, RAN-S2, RMC-S38, PTR-S4 and PFR5 now check each ban through
-  `sw_checked_for(sw, forbidden)`.
-- `sw_checked_for` removes the delivery block only when the ban token is in
-  `SW_DELIVERY_EXEMPT = ["indexedDB", "fetch("]`. For every other ban it returns the whole worker.
-- `sw_without_delivery_block` has no other use in a ban list. A grep finds it only in the two
-  `fetch(` counts.
-- PSQ8 asserts the exempt list exactly.
-- The exemption now matches the owner decision: one IndexedDB integer and one receipt request.
-  **Justified and minimal.**
-
-**Rewritten new test:**
-
-- `test_psq6_receipt_route_is_rate_limited` was introduced by this branch and is not on `main`.
-- Its rewrite follows the m3 design change: bad tags no longer spend a device's budget.
-- It now asserts more:
-  - a valid receipt passes after twelve bad tags;
-  - each device has its own budget, separate from the other device;
-  - the attempt bound of 120 holds;
-  - the next window accepts again;
-  - an oversize `Content-Length` gets `413` before the body is read.
-- **Not a weakening.**
-
-**Added test:** `test_psq6_tracks_of_removed_devices_give_way_first`, which covers m1.
-
-**Escape hatches** (`#[ignore]`, `should_panic`, tolerance) and **inline test modules**: none.
+Both follow from spec §3.1/§3.11 and are owner-authorized. The developer commits before the fixes
+added `developer_tests.rs` (8 tests) and `test_lights_setup_never_enables_the_unit`. Every one of
+those changes is additive.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- **M1 — completeness of the narrowing.**
-  - I checked every ban list that touches `sw.js`: RAN-S1, RAN-S2, RMC-S38, PTR-S4 and PFR5.
-  - Each now evaluates every token except `indexedDB` against the whole worker, block included.
-  - So `eval(`, `importScripts`, `Function(`, `innerHTML`, `globalThis`, `Reflect.`,
-    `document.cookie`, `cookieStore`, `CacheStorage` and `navigator.storage` are all checked inside
-    the block again.
-  - **PASS.**
-- **m1 — track eviction.** At the bound, `track(endpoint, stored)` removes the first track whose
-  endpoint is not in `stored`, and the oldest track only if every track is stored.
-  - In the receipt path, `stored` is the freshly loaded store.
-  - In the delivery path, it is `state.known`, which `after_load` refreshes.
-  - The new test shows the view keeps `current: false` for an unconfirmed device that is still
-    stored.
-  - **PASS.**
-- **m2 — clock step.** The ADR and `Docs/REMOTE_COMPANION.md` now state the backward-clock
-  limitation and its recovery: the PC clock catching up, or clearing the site data on the phone.
-  It fails closed. **PASS.**
-- **m3 — budgets and their order.**
-  - The route checks, in order: CSRF → enabled → available → global attempt gate → declared
-    length → bounded body read → 128-byte bound → parse → tag verification.
-  - The global attempt gate allows 120 per minute, before any body is read.
-  - The device's budget of 12 valid receipts per minute is charged only after verification, inside
-    the status lock.
-  - With a poisoned lock, the default answer is `503`, never a silent `200`.
-  - Invalid bodies therefore cannot hide a device's genuine receipts.
-  - Only the holder of a valid tag can spend a device's budget, and that tag can only mark that
-    device's message delivered.
-  - Work per minute is bounded: at most 120 HMAC passes over at most four subscriptions, plus 120
-    store reads of at most `MAX_PUSH_STORE_BYTES`.
-  - Const assertions: attempts ≥ budget × `MAX_PUSH_SUBSCRIPTIONS`, and budget ≥ 3.
-  - **PASS.**
-- **Suggestion — oversize `Content-Length`.** `BodyFraming::Length(n)` with `n > 128` gets `413`
-  before the body is read. A chunked body still goes through the generic bounded read and then the
-  128-byte check. **PASS.**
+**Wire layout, re-verified against the OpenRGB 1.0rc3 sources** (`RGBController.cpp:131`,
+`:1386`, `:1571`; `NetworkServer.cpp:585-860`, `:1019`, `:1074-1123`):
+- header, packet ids and the v3/v4 blob;
+- the mode record;
+- the size fields;
+- the matrix framing.
+
+The re-read added before the first change reuses the existing, bounded `controller()` request.
+
+**Scenario: a garbled re-read.** The codec error makes the session fail with
+`SessionError::Server`. The driver gets one reconnect, then the device is dropped, and it is
+still restored. **PASS.**
+
+**Deviation C15 (accepted).** After each frame, the driver does a `REQUEST_PROTOCOL_VERSION`
+round trip:
+- the server stores min(4,5)=4 again, so the negotiated version never changes;
+- the wait is bounded by the absolute 2 s reply deadline;
+- the server's `ClientInfoChanged()` side effect is now documented.
+
+**Deviation C16 (accepted).** A mode with `colors_max == 0` is still driven:
+- the pinned test `test_ita38_plan_custom_mode_only_without_qualifying_mode` requires it;
+- upstream `SetModeDescription` copies any colour count;
+- only the colours change.
 
 ### PAM Concurrency & Deadlines
 
-Not touched. **PASS.**
+There is no PAM change. In the lights crate, every new read runs under the existing absolute
+reply deadline. Joins and the restore keep their bounds (`DRIVER_JOIN_MS`, `RESTORE_DEADLINE_MS`).
+**PASS.**
 
 ### Panic Safety & Fail-Closed
 
-- The new code has no `unwrap`, `expect` or indexing.
-- In the eviction, `position(..).unwrap_or(0)` is an `Option` default, not a panic, and the
-  removal is guarded by `gone < len`.
-- An error from `next_stamp` means nothing is sent.
+- `clippy -D warnings` is clean for `soos-lights`.
+- The panic grep of `crates/lights/src` finds nothing.
+- `drive_once` carries a scoped `#[allow(clippy::too_many_arguments, reason = …)]`. That is a
+  lint exemption, not a panic path.
 
 **PASS.**
 
 ### Test Integrity & Anti-Weakening
 
-See §2. No assertion that exists on `main` is weakened. The migrations are minimal. **PASS.**
+| Check | Result |
+|---|---|
+| `nix develop --command cargo test --locked -p soos-lights -p soos-intruder --all-features` | Every binary is green: developer 11, driver 19, lifecycle 30, transport 14, and the rest unchanged. |
+| `cargo test -p soos-invariants -- lights ia1b forbid_unsafe intruder` | 47 passed. |
+| `cargo fmt --all -- --check` | OK. |
+
+**Can the new tests fail?** Yes. The stale-index test and the bad-header test both fail against
+the code as it was before the fixes.
 
 ### Memory, Bounds & Secrets
 
-- `receipt_window` adds one field per track, and tracks are bounded at four.
-- The key and the tags have no `Debug`.
-- The receipt handler does not log (pinned by PSQ8).
-
-**PASS.**
+No new allocation is unbounded. The logs still carry only fixed texts and device indexes. The
+identity hash is passed in memory to the driver thread and is never logged. **PASS.**
 
 ### Supply Chain & Automation
 
-No new dependency since the last review. **PASS.**
+**RPM `%files` fixed; no dependency or lock change in the delta. PASS.**
 
 ### English-Only Policy
 
-All added text is in English. **PASS.**
-
-### Tests Run (through the build lock, shared target)
-
-- `soos-invariants -- psq pfr ran_s rmc_s38 ptr_s4 rsh_s8c ia1c spl20`: 25 passed.
-- `soos-remote --test it -- psq rwp_test_notification rwp_live_attempt pfr`: 17 passed.
+**PASS.**
 
 ## 4. Detailed Findings & Action Items
 
-- **[SUGGESTION]** `crates/remote/src/push.rs` (`PushRuntime::receipt`): a device that is over its
-  budget gets `429`. The service worker never retries, so a burst of more than 12 genuine messages
-  within one minute leaves the newest unconfirmed until the next receipt. The scheduler's own
-  intervals make this unreachable in practice. No action required.
+- **[MINOR]** `crates/lights/src/driver.rs:388-399` and the walkthrough's "Candid review
+  follow-ups" bullet: the comment and the docs overstate one behaviour.
+  - **What they say:** a `DEVICE_LIST_UPDATED` seen during the negotiation triggers one more
+    re-read.
+  - **What the code does:** it clears the flag (`take_list_updated()`) before the first re-read,
+    so only an update seen during the re-read triggers the second read.
+  - **Why it is safe:** the first re-read already happens after the negotiation and checks the
+    identity, so the behaviour is still correct. Only the text is inaccurate.
+  - **Suggested correction:** fix the wording in a later change.
+- **[SUGGESTION]** A residual window remains between the re-read and the first `UPDATEMODE` of a
+  connection, below one millisecond on loopback.
+  - **The window:** if the device list changes inside it, the first frame can reach a shifted
+    index before the confirmation sees `DEVICE_LIST_UPDATED` and drops the driver.
+  - **Why it is acceptable:** it is far narrower than before. It is bounded by C13 (the index
+    comes from the device as last read) and covered by R-2 and L1.
+  - **Suggested correction:** document it next to R-2.
 
 ## 5. Final Verdict
 
