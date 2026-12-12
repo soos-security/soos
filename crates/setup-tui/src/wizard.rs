@@ -4,8 +4,8 @@
 
 use crate::answers::{Answers, Mode};
 use crate::command::{
-    enrollment_retry_args, run_args, valid_rp_id, valid_tailscale_login, SetupOutcome,
-    MAX_HOST_LEN, MAX_LOGIN_LEN,
+    companion_retry_args, enrollment_retry_args, run_args, valid_rp_id, valid_tailscale_login,
+    SetupOutcome, MAX_HOST_LEN, MAX_LOGIN_LEN,
 };
 use crate::decisions::{questions, Decision};
 use crate::flow::{Choice, Flow, FlowState};
@@ -28,6 +28,9 @@ pub enum RetryScope {
     /// The face enrollment alone (`setup.sh --only-phase enrollment`): offered after exit 3,
     /// when every other phase finished.
     Enrollment,
+    /// The phone companion alone (`setup.sh --only-phase companion`, GitHub #707.8): offered
+    /// after exit 5, when every other phase finished.
+    Companion,
     /// The full command again; `setup.sh` is idempotent, so finished phases are only checked.
     FullRun,
 }
@@ -265,13 +268,20 @@ impl Wizard {
     }
 
     /// What a retry runs on the result screen (`None` outside it): the enrollment alone when
-    /// the flow waits on the enrollment after exit 3, otherwise the full command.
+    /// the flow waits on the enrollment after exit 3, the phone companion alone when it waits
+    /// on the companion after exit 5 (and the companion is not answered off), otherwise the
+    /// full command.
     pub fn retry_scope(&self) -> Option<RetryScope> {
         let FlowState::AwaitingChoice { step, .. } = self.flow.state() else {
             return None;
         };
         if step == Step::Enrollment && self.outcome == Some(SetupOutcome::EnrollmentFailed) {
             Some(RetryScope::Enrollment)
+        } else if step == Step::Companion
+            && self.outcome == Some(SetupOutcome::CompanionFailed)
+            && self.answers.companion != Some(false)
+        {
+            Some(RetryScope::Companion)
         } else {
             Some(RetryScope::FullRun)
         }
@@ -485,13 +495,16 @@ impl Wizard {
             return Action::None;
         };
         let scope = self.retry_scope();
-        let retry_args = if scope == Some(RetryScope::Enrollment) {
-            match enrollment_retry_args(&self.answers) {
+        let retry_args = match scope {
+            Some(RetryScope::Enrollment) => match enrollment_retry_args(&self.answers) {
                 Ok(args) => args,
                 Err(_) => return Action::None,
-            }
-        } else {
-            self.last_args.clone()
+            },
+            Some(RetryScope::Companion) => match companion_retry_args(&self.answers) {
+                Ok(args) => args,
+                Err(_) => return Action::None,
+            },
+            Some(RetryScope::FullRun) | None => self.last_args.clone(),
         };
         if !self.choices().contains(&choice) || self.flow.choose(choice).is_err() {
             return Action::None;

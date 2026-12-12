@@ -92,6 +92,12 @@ pub fn setup_args(a: &Answers) -> Result<Vec<String>, WizardError> {
         args.push("--no-remote".to_string());
         return Ok(args);
     }
+    push_companion_options(&mut args, a)?;
+    Ok(args)
+}
+
+/// The phone companion options of [`setup_args`], in its order, each validated.
+fn push_companion_options(args: &mut Vec<String>, a: &Answers) -> Result<(), WizardError> {
     if let Some(login) = &a.tailscale_login {
         if !valid_tailscale_login(login) {
             return Err(WizardError::InvalidValue {
@@ -108,15 +114,15 @@ pub fn setup_args(a: &Answers) -> Result<Vec<String>, WizardError> {
         args.push("--rp-id".to_string());
         args.push(host.clone());
     }
-    push_switch(&mut args, "--funnel", a.funnel);
-    push_switch(&mut args, "--remote-unlock", a.remote_unlock);
-    push_switch(&mut args, "--password-alerts", a.password_alerts);
-    push_switch(&mut args, "--push", a.push);
-    push_switch(&mut args, "--offline-alerts", a.offline_alerts);
-    push_switch(&mut args, "--camera-view", a.camera_view);
-    push_switch(&mut args, "--camera-view-funnel", a.camera_view_funnel);
-    push_switch(&mut args, "--ring", a.ring);
-    Ok(args)
+    push_switch(args, "--funnel", a.funnel);
+    push_switch(args, "--remote-unlock", a.remote_unlock);
+    push_switch(args, "--password-alerts", a.password_alerts);
+    push_switch(args, "--push", a.push);
+    push_switch(args, "--offline-alerts", a.offline_alerts);
+    push_switch(args, "--camera-view", a.camera_view);
+    push_switch(args, "--camera-view-funnel", a.camera_view_funnel);
+    push_switch(args, "--ring", a.ring);
+    Ok(())
 }
 
 /// The arguments of an interactive run: [`setup_args`], plus `--skip-packages` right after
@@ -150,6 +156,37 @@ pub fn enrollment_retry_args(a: &Answers) -> Result<Vec<String>, WizardError> {
         args.push("--user".to_string());
         args.push(user.clone());
     }
+    Ok(args)
+}
+
+/// The phase value of `--only-phase` for the phone companion retry (the allow-list of
+/// `setup.sh`, GitHub #707.8).
+pub const ONLY_PHASE_COMPANION: &str = "companion";
+
+/// The arguments of the companion-only retry (GitHub #707.8, spec
+/// `AI/architect_spec_setup_phase_model.md`): `--yes --only-phase companion`, `--user` when
+/// answered, then exactly the companion options of [`setup_args`], in its order and validated
+/// the same way. `setup.sh` then runs the phone companion alone, as the user, without
+/// escalation; it refuses every option of another phase, so none is emitted. With
+/// `companion = false` there is no companion to retry: [`WizardError::CompanionOff`].
+pub fn companion_retry_args(a: &Answers) -> Result<Vec<String>, WizardError> {
+    check_consistency(a)?;
+    if a.companion == Some(false) {
+        return Err(WizardError::CompanionOff);
+    }
+    let mut args = vec![
+        "--yes".to_string(),
+        "--only-phase".to_string(),
+        ONLY_PHASE_COMPANION.to_string(),
+    ];
+    if let Some(user) = &a.user {
+        if !valid_user_name(user) {
+            return Err(WizardError::InvalidValue { field: "user" });
+        }
+        args.push("--user".to_string());
+        args.push(user.clone());
+    }
+    push_companion_options(&mut args, a)?;
     Ok(args)
 }
 
