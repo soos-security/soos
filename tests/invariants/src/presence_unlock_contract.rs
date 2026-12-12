@@ -435,6 +435,7 @@ fn test_pau_unlock_session_has_exactly_one_production_call_site() {
     // declaration and the impls (`fn unlock_session`) are not call sites.
     let mut any_form = Vec::new();
     let mut literals = Vec::new();
+    let mut lock_literals = Vec::new();
     for (rel, content) in crate::remote_companion_contract::daemon_family_rust_files() {
         for line in code_lines(production_part(&content)) {
             if !line.contains("fn unlock_session") {
@@ -450,10 +451,13 @@ fn test_pau_unlock_session_has_exactly_one_production_call_site() {
             }
         }
         for line in code_lines(&content) {
+            // GitHub #683: the walk-away lock's single `LockSession` literal, counted below.
+            for _ in 0..line.matches("\"LockSession\"").count() {
+                lock_literals.push(rel.clone());
+            }
             for forbidden in [
                 "\"UnlockSessions\"",
                 "\"Unlock\"",
-                "\"LockSession\"",
                 "\"LockSessions\"",
                 "\"SetLockedHint\"",
                 "\"TerminateSession\"",
@@ -481,6 +485,14 @@ fn test_pau_unlock_session_has_exactly_one_production_call_site() {
         literals,
         vec!["crates/daemon/src/presence/logind.rs".to_string()],
         "exactly one production \"UnlockSession\" method literal, in the zbus implementation"
+    );
+    // GitHub #683 (ADR 2026-12-12 "Proximity Gate and Walk-Away Lock"): the walk-away lock may
+    // lock, never unlock; its one `LockSession` literal lives in the proximity locker.
+    assert_eq!(
+        lock_literals,
+        vec!["crates/daemon/src/proximity/locker.rs".to_string()],
+        "exactly one \"LockSession\" method literal in the daemon family, in the walk-away \
+         lock (proximity/locker.rs)"
     );
 }
 

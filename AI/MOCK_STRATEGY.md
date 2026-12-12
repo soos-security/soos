@@ -156,3 +156,13 @@ The BLE proximity token is tested without a phone, an adapter or BlueZ:
   the real system bus; `ZbusBluez` is checked statically (pinned address, timeouts, PXY21).
 - **Pairing store.** `PairingStore::new(dir)` takes a temporary directory; the tests plant
   symlinks, loose modes, directories in place of the record, oversized and malformed records.
+- **Gate and walk-away lock (GitHub #683, `PhoneDouble`, `LockerDouble`).**
+  `crates/daemon/tests/it/proximity_gate_tests.rs` drives the `ProximityRunner` with `PhoneDouble`,
+  a steady-state `BluezAdapter` whose every call answers the current mode (phone seen at an RSSI,
+  silent, a `BluezError`, or never answering), and `LockerDouble`, a counting `SessionLocker` that
+  can fail or hang instead of calling logind `LockSession`. Time is the `now_ms` passed to
+  `step`, so the 10 s away dwell, the 15 s absence timeout and the walk-away delay are numbers. The
+  "ignore when Bluetooth is off or broken" path is asserted through the `HealthNotice` of each step
+  (exactly one per change, the log line follows it), the status file through a temporary runtime
+  directory, and the dispatcher and presence paths through a `ProximityGate` set by hand over the
+  shared `SpyCamera` pipeline (zero wakes and captures on a refusal).

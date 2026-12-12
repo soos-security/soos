@@ -305,6 +305,13 @@ elevation = "allow"
 # Opt-in dead-man rule: arm lost mode after 72 hours without a successful owner
 # authentication. The shipped default is 0 (off).
 auto_arm_after_hours = 72
+
+[proximity]
+# Face and presence unlock need the owner's paired phone near; lock when it walks away.
+# The shipped defaults are gate = "off" and walk_away_lock = false.
+gate = "face_and_presence"
+walk_away_lock = true
+walk_away_delay_s = 30
 ```
 
 ---
@@ -323,6 +330,22 @@ by hand is `soos-admin lost-mode`, see §3).
 | Key | Type | Default | Validation / notes |
 |---|---|---|---|
 | `auto_arm_after_hours` | integer | `0` (off) | `0` or `1`..=`8760`; anything else (a negative number, a string, a float, a boolean, a value above one year) is a hard config error at load time naming the key. **Opt-in dead-man rule** (ADR 2026-12-11 "Opt-In Dead-Man Rule Arms Lost Mode"): once this many hours have passed on `CLOCK_BOOTTIME` (suspend and lid-closed time included) without a successful owner authentication, the daemon arms the lost-mode latch `<socket.socket_dir>/lost-mode` by itself, logging one `warn` line. A successful owner authentication is a face `Allow`, a presence unlock, or a non-face credential success reported by a **root** PAM peer (`PasswordSucceeded` from `pam_sm_setcred`, the trust rule of the face back-off reset; a screen locker running as the user does not count). The rule is evaluated at every face `Auth` (step 6e, before the elevation check, so the request that finds the window expired is already refused) and at both kill-switch checks of every presence tick; `soos-admin lost-mode status` shows the latch only once one of them ran after the deadline. The countdown is mirrored to `<socket.socket_dir>/dead-man-stamp` (`0640`, decimal boot-clock nanoseconds), so a daemon restart resumes it; a stamp that is not a regular file, is oversized or malformed counts from boot (fail closed), a stamp from the future is clamped to now, and a reboot clears both the stamp and the boot clock. Once armed, the latch behaves exactly like one armed by `soos-admin lost-mode arm` or the companion: face `Auth` and presence stop for every account, and only root (`sudo soos-admin lost-mode clear`) or a reboot clears it; a later success never disarms it. **What the owner experiences**: after more than `N` hours without using face, presence or a root-stack password (for example a trip with the laptop suspended), the next face attempt is refused and the password is required; run `sudo soos-admin lost-mode clear` (or reboot) to get face back. |
+
+### `[proximity]` (proximity gate and walk-away lock, GitHub #683, epic #681)
+
+ADR 2026-12-12 "Proximity Gate and Walk-Away Lock"; full description in `Docs/PROXIMITY_CRATE.md`.
+Unknown keys in this table are a hard config error (a typo must never leave the owner believing the
+gate is on); every invalid value is a hard error naming the key, never the value.
+
+| Key | Type | Default | Validation / notes |
+|---|---|---|---|
+| `gate` | string | `"off"` | `"off"`, `"face_and_presence"` or `"presence_only"` (ASCII case-insensitive). With `face_and_presence`, every face `Auth` (lock screens, login, `sudo`, `su`, polkit) and every presence unlock needs the paired phone `Near`; `presence_only` gates presence unlock only. `Away` or `Uncertain` with a working Bluetooth adapter refuses before any attempt or camera wake (`Unavailable`/`PolicyRefused`, the PAM module's `PAM_IGNORE`, password prompt). **Bluetooth off, missing or broken ignores the gate** (owner decision), logged once per change and shown in `soos-admin status`. No paired phone ignores the gate; a refused pairing store refuses. |
+| `walk_away_lock` | boolean | `false` | Locks every seat session that is not locked yet (logind `LockSession`) once the phone has been `Away` for `walk_away_delay_s`, at most once per departure, and only after the phone was seen `Near`. `Uncertain` and an unavailable adapter never lock. |
+| `walk_away_delay_s` | integer | `30` | `10`..=`600` seconds, counted from the moment the phone reads `Away` (itself at least 10 s of weak signal or 15 s of silence). |
+
+The runner that polls the phone starts after `READY=1`, only when `gate` or `walk_away_lock` is set
+and a phone is paired, and publishes its view in `<socket.socket_dir>/proximity-status` (`0640`,
+enums only), which `soos-admin status` and `soos-admin proximity status` read.
 
 ### `[camera]` and `[camera.ir_emitter]` (GitHub #378, PR 1 of #353)
 
@@ -982,15 +1005,19 @@ cadence at the locked screen. Effect: with the defaults the retry cadence of a f
 goes from "end + 1 s" (about 2 to 3.3 s) to about 4.24 s from start to start; an unlock is never
 delayed, PAM requests are unaffected, and `scan_interval` still applies on top.
 
-## 8. BLE Proximity Adapter (GitHub #682, not wired)
+## 8. BLE Proximity Gate and Walk-Away Lock (GitHub #682, #683)
 
 `crates/daemon/src/proximity/` holds the BlueZ adapter seam (`BluezAdapter`, production
 `ZbusBluez` on the pinned system bus), the `ProximityMonitor` that runs every BlueZ call under a
-deadline of at most 500 ms and turns any failure into `Uncertain`, and the `PairingStore`
-(`/var/lib/soos/proximity/device`, `0600` in a `0700` directory, symlinks refused, atomic writes).
-Nothing in the daemon starts the monitor or reads its state yet: there is no configuration key,
-the proximity gate is off and no unlock decision depends on it. See `Docs/PROXIMITY_CRATE.md` and
-ADR 2026-12-12 "BLE Proximity Adapter Seam and Pairing Store".
+deadline of at most 500 ms and turns any failure into `Uncertain`, the `PairingStore`
+(`/var/lib/soos/proximity/device`, `0600` in a `0700` directory, symlinks refused, atomic writes),
+the shared `ProximityGate`, the walk-away `SessionLocker` and the `ProximityRunner`. With
+`[proximity]` set and a phone paired, the runner polls the phone every second and feeds the gate;
+the dispatcher asks the gate at step 6e'' (after the lost-mode latch, before the elevation policy,
+the deadline, the reservation and any camera wake) and the presence worker before the lid check
+and again right before `UnlockSession`. Off by default: without `[proximity]` nothing changes. See
+`Docs/PROXIMITY_CRATE.md`, ADR 2026-12-12 "BLE Proximity Adapter Seam and Pairing Store" and ADR
+2026-12-12 "Proximity Gate and Walk-Away Lock".
 
 ## 9. Integration Test Binaries (GitHub #671, PR 6 of the split)
 

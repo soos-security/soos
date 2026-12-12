@@ -2,8 +2,8 @@
 //! (GitHub #682 second slice; ADR 2026-12-12 "BLE Proximity Token Foundation" item (5), ADR
 //! 2026-12-12 "BLE Proximity Adapter Seam and Pairing Store"; matrix PXY21).
 //!
-//! - the module is not wired into the daemon: no other daemon source names it, so the gate
-//!   stays off and nothing in the unlock decision reads the proximity state;
+//! - the module is wired only through the gate handle (GitHub #683): the dispatcher and the
+//!   presence worker ask `ProximityGate`, `main.rs` starts the runner, nothing else names it;
 //! - the production backend uses the pinned system bus address, never the environment;
 //! - every adapter call of the monitor runs under the deadline helper;
 //! - no log call site of the module names an address, an RSSI value, a key or a nonce;
@@ -74,7 +74,17 @@ fn module_files() -> Vec<(String, String)> {
             (rel, text)
         })
         .collect();
-    for name in ["mod.rs", "adapter.rs", "monitor.rs", "bluez.rs", "store.rs"] {
+    for name in [
+        "mod.rs",
+        "adapter.rs",
+        "monitor.rs",
+        "bluez.rs",
+        "store.rs",
+        "gate.rs",
+        "locker.rs",
+        "runner.rs",
+        "status_file.rs",
+    ] {
         assert!(
             files.iter().any(|(rel, _)| rel.ends_with(name)),
             "{MODULE_DIR}/{name} exists"
@@ -83,10 +93,23 @@ fn module_files() -> Vec<(String, String)> {
     files
 }
 
-/// PXY21: the module is declared in `lib.rs` and named by no other daemon source (not wired
-/// into `main.rs`, the dispatcher, the presence worker or any decision).
+/// Daemon-family sources outside the module allowed to name it (GitHub #683, ADR 2026-12-12
+/// "Proximity Gate and Walk-Away Lock"): the declaration, the start-up wiring, the `[proximity]`
+/// table, the two decision points and the presence skip reason.
+const WIRING_FILES: [&str; 6] = [
+    "crates/daemon/src/lib.rs",
+    "crates/daemon/src/main.rs",
+    "crates/daemon/src/config.rs",
+    "crates/daemon/src/dispatcher.rs",
+    "crates/daemon/src/presence/worker.rs",
+    "crates/presence-core/src/skip_reason.rs",
+];
+
+/// PXY21 (widened by #683, matrix PXY31): the module is declared in `lib.rs` and named only by
+/// the wiring files; the two decision points (dispatcher, presence worker) use only the gate
+/// handle and the pure decision types, never the adapter, the monitor, the store or the runner.
 #[test]
-fn test_pxy21_module_is_not_wired_into_the_daemon() {
+fn test_pxy21_module_is_wired_only_through_the_gate() {
     let root = workspace_root();
     let lib = read("crates/daemon/src/lib.rs");
     assert!(lib.lines().any(|l| l.trim() == "pub mod proximity;"));
@@ -98,14 +121,36 @@ fn test_pxy21_module_is_not_wired_into_the_daemon() {
             .unwrap()
             .to_string_lossy()
             .into_owned();
-        if rel.starts_with(MODULE_DIR) || rel == "crates/daemon/src/lib.rs" {
+        if rel.starts_with(MODULE_DIR) || WIRING_FILES.contains(&rel.as_str()) {
             continue;
         }
-        let text = code(&fs::read_to_string(&path).unwrap());
+        let text = code(&fs::read_to_string(&path).unwrap()).to_lowercase();
         assert!(
             !text.contains("proximity"),
-            "{rel} must not use the proximity module: the gate is off and not wired (PXY21)"
+            "{rel} must not use the proximity module: only the wiring files may (PXY21)"
         );
+    }
+    for rel in [
+        "crates/daemon/src/dispatcher.rs",
+        "crates/daemon/src/presence/worker.rs",
+    ] {
+        let text = code(&read(rel));
+        assert!(text.contains("ProximityGate"), "{rel} asks the gate");
+        assert!(text.contains("GatePath::"), "{rel} names its path");
+        for banned in [
+            "ProximityMonitor",
+            "ProximityRunner",
+            "ZbusBluez",
+            "BluezAdapter",
+            "PairingStore",
+            "SessionLocker",
+            "write_status",
+        ] {
+            assert!(
+                !text.contains(banned),
+                "{rel}: a decision point uses only the gate handle, not `{banned}`"
+            );
+        }
     }
 }
 
@@ -248,4 +293,118 @@ fn test_pxy21_docs_and_adr() {
         mock.contains("MockBluez"),
         "AI/MOCK_STRATEGY.md names the BlueZ double"
     );
+}
+
+/// ADR of the gate and walk-away lock slice (GitHub #683).
+const GATE_ADR_TITLE: &str = "Proximity Gate and Walk-Away Lock";
+
+/// PXY31: the face gate step of the dispatcher sits after the lost-mode latch and before the
+/// elevation policy, the deadline check and the pipeline (no attempt, no camera wake); its
+/// refusal is the generic policy refusal.
+#[test]
+fn test_pxy31_dispatcher_gate_precedes_the_pipeline() {
+    let text = code(&read("crates/daemon/src/dispatcher.rs"));
+    let gate = text
+        .find("gate.check(GatePath::Face)")
+        .expect("the dispatcher asks the gate for the face path");
+    let lost = text.find("LostMode::is_engaged").expect("lost-mode step");
+    let elevation = text.find("ElevationPolicy::Deny").expect("elevation step");
+    let deadline = text
+        .find("Step 7: Monotonic deadline")
+        .or_else(|| text.find("req.deadline_monotonic_ns > 0"))
+        .expect("deadline step");
+    let pipeline = text.find("register_interactive()").expect("pipeline step");
+    assert!(lost < gate && gate < elevation && gate < deadline && gate < pipeline);
+    let step = &text[gate..elevation];
+    assert!(step.contains("Verdict::Unavailable") && step.contains("ReasonClass::PolicyRefused"));
+}
+
+/// PXY31: the presence gate is checked before the lid check and the attempt, and again right
+/// before `UnlockSession`.
+#[test]
+fn test_pxy31_presence_gate_precedes_the_camera_and_the_unlock() {
+    let text = code(&read("crates/daemon/src/presence/worker.rs"));
+    let skip = text
+        .find("SkipReason::ProximityGate")
+        .expect("presence skips on a refusing gate");
+    let lid = text.find("self.logind.lid_closed()").expect("lid check");
+    let attempt = text
+        .find("record_attempt_with_reserve")
+        .expect("attempt reservation");
+    assert!(skip < lid && skip < attempt);
+    let recheck = text
+        .find("ScanOutcome::ProximityRefused;")
+        .expect("re-check before the unlock");
+    let unlock = text
+        .find("self.logind.unlock_session(")
+        .expect("unlock call");
+    assert!(recheck < unlock);
+    assert!(text.contains("GatePath::Presence"));
+}
+
+/// PXY31: the status file is written atomically, owner-only for writing, never through a
+/// symlink; the lock action is bounded; the runner logs adapter changes, not every poll.
+#[test]
+fn test_pxy31_status_file_locker_and_runner() {
+    let status = code(&read(&format!("{MODULE_DIR}/status_file.rs")));
+    for needle in [
+        "O_NOFOLLOW",
+        "create_new",
+        "rename",
+        "sync_all",
+        "0o640",
+        "proximity-status",
+    ] {
+        assert!(
+            status.contains(needle),
+            "status_file.rs must use `{needle}`"
+        );
+    }
+    let runner = code(&read(&format!("{MODULE_DIR}/runner.rs")));
+    assert!(runner.contains("tokio::time::timeout"));
+    assert!(runner.contains("WALK_AWAY_LOCK_TIMEOUT_MS"));
+    assert!(runner.contains("fn note_health"));
+    let locker = code(&read(&format!("{MODULE_DIR}/locker.rs")));
+    assert!(locker.contains("\"LockSession\""));
+    assert!(
+        !locker.to_lowercase().contains("unlock"),
+        "the walk-away lock never unlocks"
+    );
+    assert!(locker.contains("DBUS_CONNECT_TIMEOUT_MS"));
+}
+
+/// PXY31: the ADR records the owner decisions and the residual risk; the docs describe the
+/// configuration, the status and the threat coverage.
+#[test]
+fn test_pxy31_gate_docs_and_adr() {
+    let decisions = read("AI/DECISIONS.md");
+    let adr = decisions
+        .split("\n* **[")
+        .find(|entry| entry.contains(GATE_ADR_TITLE))
+        .expect("AI/DECISIONS.md records the gate ADR");
+    for needle in [
+        "#683",
+        "ignored",
+        "residual risk",
+        "sudo",
+        "polkit",
+        "walk_away_delay_s",
+        "LockSession",
+        "PAM_IGNORE",
+        "soos-admin status",
+    ] {
+        assert!(adr.contains(needle), "the gate ADR must cover `{needle}`");
+    }
+    let doc = read(DOC);
+    for needle in [
+        GATE_ADR_TITLE,
+        "[proximity]",
+        "face_and_presence",
+        "walk_away_lock",
+        "proximity-status",
+        "IGNORED",
+        "relay",
+    ] {
+        assert!(doc.contains(needle), "{DOC} must describe `{needle}`");
+    }
 }
