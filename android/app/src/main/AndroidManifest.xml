@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   soos Android app: a Trusted Web Activity shell around the soos-remote web app plus the opt-in
-  "PC unreachable" heartbeat (GitHub #735, ADR 2026-12-11). Four permissions: the heartbeat's
-  validated-network check, its probe, its notifications and its persisted job. Two exported
+  "PC unreachable" heartbeat (GitHub #735, ADR 2026-12-11) and the opt-in proximity token
+  (GitHub #682). Eight permissions: the heartbeat's validated-network check, its probe, its
+  notifications and its persisted job; the proximity token's advertising, its GATT server and its
+  connectedDevice foreground service (owner decision on #682, 2026-12-12). Two exported
   activities: the launcher and the soos://pair handler. No backup, no cleartext, system CAs only.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -11,6 +13,10 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
 
     <queries>
         <intent>
@@ -35,6 +41,9 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
 
         <activity
@@ -49,6 +58,16 @@
                 <data android:scheme="soos" android:host="pair" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".ProximityActivity"
+            android:exported="false"
+            android:label="@string/proximity_shortcut" />
+
+        <service
+            android:name=".ProximityService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
 
         <service
             android:name=".Heartbeat"
