@@ -345,7 +345,9 @@ gate is on); every invalid value is a hard error naming the key, never the value
 
 The runner that polls the phone starts after `READY=1`, only when `gate` or `walk_away_lock` is set
 and a phone is paired, and publishes its view in `<socket.socket_dir>/proximity-status` (`0640`,
-enums only), which `soos-admin status` and `soos-admin proximity status` read.
+enums only), which `soos-admin status` and `soos-admin proximity status` read. Bluetooth counts as
+off, missing or broken (gate ignored) only after three failed polls in a row; a reading older than
+5 s, or a runner that died (watched by a supervisor task), refuses.
 
 ### `[camera]` and `[camera.ir_emitter]` (GitHub #378, PR 1 of #353)
 

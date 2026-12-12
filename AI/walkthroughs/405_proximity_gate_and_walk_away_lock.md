@@ -33,7 +33,7 @@ session when the phone leaves (the walk-away lock). Both only remove rights.
   - `proximity::gate::ProximityGate` (lock-free shared handle) and `load_pairing`.
   - `ProximityMonitor::health()` and `health_of(BluezError)`.
   - `proximity::locker`: `SessionLocker`, implemented for `ZbusLogind` with logind `LockSession` on
-    every unlocked seat session (`ZbusLogind::manager_session_call`, bounded).
+    every unlocked seat session (the dedicated `ZbusLogind::lock_session`, bounded).
   - `proximity::runner::ProximityRunner`: polls every second, updates the gate, emits one
     `HealthNotice` (and one log line) per adapter change, fires the walk-away lock under a 3 s bound,
     writes `/run/soos/proximity-status` (`0640`, atomic) on change and removes it on stop.
@@ -59,7 +59,7 @@ session when the phone leaves (the walk-away lock). Both only remove rights.
   shared `SpyCamera` pipeline (zero wakes, captures, inferences and attempts on a refusal).
 - `crates/admin-cli/tests/proximity_status_tests.rs` (PXY30, appended).
 - `soos-invariants::proximity_adapter_contract` (PXY21 widened, PXY31 new),
-  `presence_unlock_contract` (one `"LockSession"` literal allowed, in the locker),
+  `presence_unlock_contract` (one `"LockSession"` literal allowed, in `ZbusLogind::lock_session`),
   `daemon_docs_contract` (`ProximityConfigFile` mapped to `[proximity]`).
 
 ## 4. Assertions changed (old → new)
@@ -71,12 +71,27 @@ session when the phone leaves (the walk-away lock). Both only remove rights.
   adapter, store, locker or status writer)". Required by #683 (wiring is the issue).
 - `presence_unlock_contract::test_pau_unlock_session_has_exactly_one_production_call_site`:
   `"LockSession"` was in the forbidden literal list → it is counted instead and must appear exactly
-  once in the daemon family, in `crates/daemon/src/proximity/locker.rs`. Every other forbidden
+  once in the daemon family, in `crates/daemon/src/presence/logind.rs` (the dedicated
+  `ZbusLogind::lock_session`; the first review round had it in `proximity/locker.rs`). Every other forbidden
   literal (`UnlockSessions`, `Unlock`, `LockSessions`, `SetLockedHint`, `TerminateSession`,
   `KillSession`, `ActivateSession`) and every `UnlockSession` assertion is unchanged. Required by the
   walk-away lock (ADR item (5)).
 - `daemon_docs_contract::CONFIG_FILE_TABLES`: 13 → 14 entries (`ProximityConfigFile` →
   `proximity`); the assertion is unchanged.
+- Candid review round (findings MINOR 1, MINOR 2, suggestion 3):
+  - `test_pxy26_hanging_adapter_is_broken_and_bounded`: `GateIgnored(Broken)` and `Ignored`
+    after one hanging poll → after `UNAVAILABLE_AFTER_FAILURES` (3) hanging polls, with no notice
+    and `Refuse(Uncertain)` after each of the first two; every step stays bounded as before.
+  - `test_pxy26_status_file_written_and_removed`: setup only, one `PoweredOff` poll → three, so the
+    file reads adapter `Off`; the asserted values are unchanged.
+  - PXY31 `test_pxy31_status_file_locker_and_runner`: `locker.rs` contains `"LockSession"` → it
+    calls `.lock_session(` and holds no `"LockSession"` literal, `logind.rs` declares
+    `pub async fn lock_session(&self, id: &SessionId)` and has no `manager_session_call`; the
+    "never unlocks" and `DBUS_CONNECT_TIMEOUT_MS` assertions are unchanged.
+  - New: `test_pxy25_stale_reading_and_dead_runner_refuse`,
+    `test_pxy26_transient_adapter_errors_refuse_and_never_ignore`,
+    `test_pxy26_dead_runner_closes_the_gate`, `test_pxy26_requested_stop_is_not_a_dead_runner`,
+    `test_pxy26_stalled_runner_closes_the_gate`.
 - PXY20 (`soos-admin proximity status`): no assertion changed; `probe(dir)` keeps "gate off, monitor
   not running" when no runtime view is given, and the CLI test passes because no status file exists.
 

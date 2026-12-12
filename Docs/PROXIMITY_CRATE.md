@@ -120,6 +120,11 @@ adapter `Off` / `Missing` / `Broken` → `Ignored`; otherwise `Near` → `Allow`
 `Refuse(Uncertain)`, `Away` → `Refuse(Away)`. An adapter that has not answered yet (`Unknown`, the
 first second after start) counts as working, so the gate starts closed. `Broken` covers every
 other BlueZ failure: a call past its deadline, a bus error, a malformed reply, a BlueZ error.
+The adapter counts as `Off`, `Missing` or `Broken` only after three failed polls in a row
+(`UNAVAILABLE_AFTER_FAILURES`); before that it stays `Unknown` and the gate refuses, so one
+transient BlueZ error never opens the gate. Each reading is stamped: a reading older than
+`GATE_STALE_AFTER_MS` (5 s), or a runner that died, reads `Uncertain` with an `Unknown` adapter
+and refuses.
 
 A refusal of a face `Auth` (any service) is answered `Unavailable`/`PolicyRefused` before the
 attempt reservation and any camera wake: the PAM module returns `PAM_IGNORE` and the password
@@ -134,14 +139,17 @@ Starts disarmed; `Near` with a working adapter arms it. `Away` with a working ad
 `walk_away_delay_s` fires once and disarms: never twice for one departure, re-armed only by the
 next `Near`; `Uncertain` and an unavailable adapter never lock and restart the clock. The daemon
 then calls logind `LockSession` on every seat session that is not locked yet (the call
-`POST /api/lock` makes), under a 3 s bound; it never unlocks.
+`POST /api/lock` makes) through the dedicated `ZbusLogind::lock_session`, under a 3 s bound; it
+never unlocks.
 
 ### Runtime status
 
 The `ProximityRunner` polls every second and writes `/run/soos/proximity-status` (root `0640`,
 atomic, enums only: gate, walk-away, pairing, state, adapter) on every change; the file is
 removed when the daemon stops. An adapter that becomes unavailable is logged once per change
-(`warn`, "the proximity gate is ignored"), its recovery once (`info`). `soos-admin status`
+(`warn`, "the proximity gate is ignored"), its recovery once (`info`). A supervisor task watches
+the runner: a runner that panics or returns closes the gate until the daemon restarts, and a
+stalled one closes it until it answers again; both are logged once and written to the file. `soos-admin status`
 prints a `Proximity Gate:` line, for example
 `IGNORED (Bluetooth off: face and presence work without the phone) [...]`; non-root users see
 "unknown (permission denied; run as root)".
