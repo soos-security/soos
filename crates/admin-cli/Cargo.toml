@@ -19,7 +19,7 @@ path = "src/lib.rs"
 [dependencies]
 clap = { workspace = true }
 thiserror = { workspace = true }
-nix = { workspace = true, features = ["time", "signal"] }
+nix = { workspace = true, features = ["time", "signal", "poll"] }
 libc = { workspace = true }
 getrandom = { workspace = true }
 serde = { workspace = true }
@@ -32,6 +32,8 @@ soos-proximity = { workspace = true }
 # Physical security key store and listing for `soos-admin key list | revoke` (GitHub #817)
 soos-hwkey = { workspace = true }
 soos-hwkey-adapter = { workspace = true }
+# BlueZ bonding client of `proximity pair | unpair` (GitHub #682)
+soos-bluez-pairing = { workspace = true }
 # `[presence] absence_lock*` of `daemon.toml` for the `Absence Lock:` line of `status` (GitHub #811)
 toml = { workspace = true }
 

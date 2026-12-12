@@ -87,7 +87,8 @@ pub enum Commands {
     /// (root only; GitHub #758).
     Presence(FeatureSwitchArgs),
 
-    /// BLE proximity token: read-only pairing and gate status (GitHub #682, #683).
+    /// BLE proximity token: pairing and gate status, pair and unpair the phone (GitHub #682,
+    /// #683).
     Proximity(ProximityArgs),
 
     /// Remote companion checks (read-only; GitHub #586).
@@ -211,6 +212,21 @@ pub enum ProximityAction {
         /// Daemon runtime directory holding `proximity-status` (GitHub #683).
         #[arg(long, default_value = crate::proximity::DEFAULT_RUNTIME_DIR)]
         runtime_dir: PathBuf,
+    },
+    /// Pair the owner's phone (root only): BlueZ bond with a confirmation code shown on both
+    /// screens, check of the soos proximity service, public-key read and threshold calibration
+    /// at the desk. Stores nothing on any failure. Restart soos-daemon afterwards.
+    Pair {
+        /// Pairing store directory (a tempdir in tests).
+        #[arg(long, default_value = crate::proximity::DEFAULT_PROXIMITY_DIR)]
+        dir: PathBuf,
+    },
+    /// Remove the pairing and the phone's Bluetooth bond (root only; idempotent). Restart
+    /// soos-daemon afterwards.
+    Unpair {
+        /// Pairing store directory (a tempdir in tests).
+        #[arg(long, default_value = crate::proximity::DEFAULT_PROXIMITY_DIR)]
+        dir: PathBuf,
     },
 }
 

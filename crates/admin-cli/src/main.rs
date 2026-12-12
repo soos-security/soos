@@ -462,9 +462,12 @@ fn run_key(action: &soos_admin_cli::KeyAction, format: OutputFormat) -> Result<(
     Ok(())
 }
 
-/// Runs the `proximity` subcommand (GitHub #682): read-only, always exits 0.
+/// Runs the `proximity` subcommand (GitHub #682): `status` is read-only and always exits 0;
+/// `pair` and `unpair` need root and exit 1 on failure.
 fn run_proximity(action: &soos_admin_cli::ProximityAction, format: OutputFormat) {
     match action {
+        soos_admin_cli::ProximityAction::Pair { dir } => run_proximity_pair(dir),
+        soos_admin_cli::ProximityAction::Unpair { dir } => run_proximity_unpair(dir),
         soos_admin_cli::ProximityAction::Status { dir, runtime_dir } => {
             let report = soos_admin_cli::proximity::ProximityStatusReport::probe_with_runtime(
                 dir,
@@ -476,6 +479,98 @@ fn run_proximity(action: &soos_admin_cli::ProximityAction, format: OutputFormat)
             }
         }
     }
+}
+
+/// Exits 1 unless the effective user is root (`pair` and `unpair` write the root-owned store
+/// and change the system's Bluetooth bonds).
+fn require_root_for_proximity(action: &str) {
+    if !nix::unistd::geteuid().is_root() {
+        eprintln!("[ERROR] `soos-admin proximity {action}` needs root (use sudo)");
+        std::process::exit(1);
+    }
+}
+
+/// The BlueZ client of `pair` and `unpair`, or exit 1.
+fn proximity_bluez() -> soos_bluez_pairing::ZbusPairingBluez {
+    match soos_bluez_pairing::ZbusPairingBluez::new() {
+        Ok(client) => client,
+        Err(err) => {
+            eprintln!("[ERROR] Bluetooth: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `soos-admin proximity pair` (GitHub #682).
+fn run_proximity_pair(dir: &std::path::Path) {
+    require_root_for_proximity("pair");
+    let bluez = proximity_bluez();
+    let mut ui = TerminalPairingUi;
+    match soos_admin_cli::proximity_pair::pair(&bluez, dir, &mut ui) {
+        Ok(outcome) => print!("{}", outcome.summary()),
+        Err(err) => {
+            eprintln!("[ERROR] Pairing failed, nothing was stored: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `soos-admin proximity unpair` (GitHub #682).
+fn run_proximity_unpair(dir: &std::path::Path) {
+    require_root_for_proximity("unpair");
+    let bluez = proximity_bluez();
+    match soos_admin_cli::proximity_pair::unpair(&bluez, dir) {
+        Ok(outcome) => {
+            print!("{}", outcome.summary());
+            let code = outcome.exit_code();
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Err(err) => {
+            eprintln!("[ERROR] Unpairing failed: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// The terminal side of `proximity pair`: steps and the code on stderr, the answer from stdin
+/// within `CONFIRM_TIMEOUT`. The code is shown to the person pairing only, never logged.
+struct TerminalPairingUi;
+
+impl soos_admin_cli::proximity_pair::PairingUi for TerminalPairingUi {
+    fn step(&mut self, step: soos_admin_cli::proximity_pair::PairStep) {
+        eprintln!("{}", step.label());
+    }
+
+    fn confirm_code(&mut self, code: soos_bluez_pairing::ConfirmationCode) -> bool {
+        use std::io::Write as _;
+        eprintln!("Confirmation code: {}", code.digits());
+        eprint!(
+            "Check that the phone shows the same code and accept it there, then type 'yes' \
+             here: "
+        );
+        let _ = std::io::stderr().flush();
+        read_answer_within(soos_admin_cli::proximity_pair::CONFIRM_TIMEOUT)
+            .is_some_and(|answer| answer.trim().eq_ignore_ascii_case("yes"))
+    }
+}
+
+/// One line from stdin (at most 64 bytes) if it arrives within `limit`.
+fn read_answer_within(limit: std::time::Duration) -> Option<String> {
+    use nix::poll::{poll, PollFd, PollFlags, PollTimeout};
+    use std::io::{BufRead as _, Read as _};
+    use std::os::fd::AsFd as _;
+    let stdin = std::io::stdin();
+    let millis = u16::try_from(limit.as_millis()).unwrap_or(u16::MAX);
+    let mut fds = [PollFd::new(stdin.as_fd(), PollFlags::POLLIN)];
+    match poll(&mut fds, PollTimeout::from(millis)) {
+        Ok(n) if n > 0 => {}
+        _ => return None,
+    }
+    let mut line = String::new();
+    stdin.lock().take(64).read_line(&mut line).ok()?;
+    Some(line)
 }
 
 /// Runs the `lost-mode` subcommand (security review 2026-11-10, PPHY-02 / GitHub #570).

@@ -3937,6 +3937,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "soos-bluez-pairing",
  "soos-camera-v4l",
  "soos-hwkey",
  "soos-hwkey-adapter",

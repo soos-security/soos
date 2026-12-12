@@ -21,6 +21,9 @@
 //!   under the dedicated `org.soos.admin` polkit action
 //! - `proximity status`: read-only pairing report of the BLE proximity token (GitHub #682); never
 //!   prints the Bluetooth address or the public key
+//! - `proximity pair | unpair`: root-only pairing of the owner's phone through BlueZ (numeric
+//!   comparison, soos GATT service check, calibration; nothing stored on failure; see
+//!   [`proximity_pair`])
 //! - `remote serve-check`: read-only check that the Tailscale node name serves only the remote
 //!   companion (security review 2026-11-10, PWEB-01, GitHub #586; see [`serve_check`])
 
@@ -42,6 +45,7 @@ mod pam_stack;
 pub mod presence_mode;
 pub mod programs;
 pub mod proximity;
+pub mod proximity_pair;
 pub mod redact;
 pub mod serve_check;
 pub mod status;
