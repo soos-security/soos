@@ -1,0 +1,197 @@
+//! A deterministic software authenticator for tests (feature `mock`, never in production).
+//!
+//! It behaves like a CTAP2 key holding one credential scoped to [`soos_hwkey::RP_ID`]: the PIN
+//! step counts retries and blocks at zero, the touch can be withheld, the counter increases at
+//! every assertion, and the device can be unplugged. Misbehaving keys (no UP or UV flag
+//! despite the request) can be scripted to prove the verifier refuses them.
+
+use std::time::Instant;
+
+use p256::ecdsa::signature::Signer;
+use p256::ecdsa::{Signature, SigningKey};
+use sha2::{Digest, Sha256};
+
+use crate::authenticator::{
+    AssertionRequest, Authenticator, AuthenticatorError, PinUvAuthParam, RawAssertion,
+};
+
+/// PIN retries of a fresh key (CTAP 2.1 default).
+pub const MOCK_PIN_RETRIES: u8 = 8;
+
+/// Whether the user touches the key when asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Touch {
+    /// The key is touched.
+    Given,
+    /// Nobody touches it: the key times out.
+    Never,
+}
+
+/// The software key.
+pub struct MockAuthenticator {
+    key: SigningKey,
+    credential_id: Vec<u8>,
+    pin: String,
+    retries: u8,
+    token: Option<[u8; 32]>,
+    counter: u32,
+    touch: Touch,
+    plugged: bool,
+    clear_flags: u8,
+}
+
+impl MockAuthenticator {
+    /// A key from a seed byte (1..=0x7f), a credential id and a PIN.
+    ///
+    /// # Panics
+    /// Never for a seed in range (test-only type).
+    #[must_use]
+    pub fn new(seed: u8, credential_id: &[u8], pin: &str) -> Self {
+        let scalar = [seed.clamp(1, 0x7f); 32];
+        #[allow(
+            clippy::expect_used,
+            reason = "constant in-range scalar of a test-only type"
+        )]
+        let key = SigningKey::from_slice(&scalar).expect("valid scalar");
+        Self {
+            key,
+            credential_id: credential_id.to_vec(),
+            pin: pin.to_owned(),
+            retries: MOCK_PIN_RETRIES,
+            token: None,
+            counter: 0,
+            touch: Touch::Given,
+            plugged: true,
+            clear_flags: 0,
+        }
+    }
+
+    /// The credential id (as `makeCredential` would return it).
+    #[must_use]
+    pub fn credential_id(&self) -> &[u8] {
+        &self.credential_id
+    }
+
+    /// The SEC1 uncompressed public key.
+    #[must_use]
+    pub fn public_key(&self) -> Vec<u8> {
+        self.key
+            .verifying_key()
+            .to_sec1_point(false)
+            .as_bytes()
+            .to_vec()
+    }
+
+    /// PIN retries left.
+    #[must_use]
+    pub fn pin_retries(&self) -> u8 {
+        self.retries
+    }
+
+    /// Scripts the touch.
+    pub fn set_touch(&mut self, touch: Touch) {
+        self.touch = touch;
+    }
+
+    /// Unplugs or plugs the key back.
+    pub fn set_plugged(&mut self, plugged: bool) {
+        self.plugged = plugged;
+    }
+
+    /// Makes the key misbehave: clears `flags` in every answer.
+    pub fn clear_flags(&mut self, flags: u8) {
+        self.clear_flags = flags;
+    }
+
+    /// Rewinds the signature counter (a cloned key).
+    pub fn set_counter(&mut self, counter: u32) {
+        self.counter = counter;
+    }
+
+    /// The PIN holder's side: obtains a token with `pin` and returns the `pinUvAuthParam` of
+    /// `client_data_hash`. A wrong PIN costs a retry; at zero the key is blocked.
+    ///
+    /// # Errors
+    /// [`AuthenticatorError::PinInvalid`], [`AuthenticatorError::PinBlocked`] or
+    /// [`AuthenticatorError::DeviceRemoved`].
+    pub fn pin_uv_auth_param(
+        &mut self,
+        pin: &str,
+        client_data_hash: &[u8; 32],
+    ) -> Result<PinUvAuthParam, AuthenticatorError> {
+        if !self.plugged {
+            return Err(AuthenticatorError::DeviceRemoved);
+        }
+        if self.retries == 0 {
+            return Err(AuthenticatorError::PinBlocked);
+        }
+        if pin != self.pin {
+            self.retries = self.retries.saturating_sub(1);
+            self.token = None;
+            return Err(if self.retries == 0 {
+                AuthenticatorError::PinBlocked
+            } else {
+                AuthenticatorError::PinInvalid
+            });
+        }
+        self.retries = MOCK_PIN_RETRIES;
+        let token: [u8; 32] = Sha256::digest(self.credential_id.as_slice()).into();
+        self.token = Some(token);
+        PinUvAuthParam::new(2, &Self::param(&token, client_data_hash))
+            .ok_or(AuthenticatorError::Protocol)
+    }
+
+    fn param(token: &[u8; 32], client_data_hash: &[u8; 32]) -> [u8; 32] {
+        let mut hasher = Sha256::new();
+        hasher.update(token);
+        hasher.update(client_data_hash);
+        hasher.finalize().into()
+    }
+}
+
+impl Authenticator for MockAuthenticator {
+    fn get_assertion(
+        &mut self,
+        request: &AssertionRequest<'_>,
+        deadline: Instant,
+    ) -> Result<RawAssertion, AuthenticatorError> {
+        if !self.plugged {
+            return Err(AuthenticatorError::DeviceRemoved);
+        }
+        if Instant::now() >= deadline {
+            return Err(AuthenticatorError::Timeout);
+        }
+        if request.rp_id != soos_hwkey::RP_ID
+            || !request.allow_list.contains(&self.credential_id.as_slice())
+        {
+            return Err(AuthenticatorError::NoCredentials);
+        }
+        let mut flags = 0u8;
+        if let Some(param) = request.pin_uv_auth {
+            let token = self.token.ok_or(AuthenticatorError::PinAuthInvalid)?;
+            if param.as_bytes() != Self::param(&token, &request.client_data_hash) {
+                return Err(AuthenticatorError::PinAuthInvalid);
+            }
+            flags |= soos_hwkey::FLAG_UV;
+        }
+        if request.user_presence {
+            if self.touch == Touch::Never {
+                return Err(AuthenticatorError::UserActionTimeout);
+            }
+            flags |= soos_hwkey::FLAG_UP;
+        }
+        flags &= !self.clear_flags;
+        self.counter = self.counter.saturating_add(1);
+        let mut authenticator_data = soos_hwkey::rp_id_hash().to_vec();
+        authenticator_data.push(flags);
+        authenticator_data.extend_from_slice(&self.counter.to_be_bytes());
+        let mut message = authenticator_data.clone();
+        message.extend_from_slice(&request.client_data_hash);
+        let signature: Signature = self.key.sign(&message);
+        Ok(RawAssertion {
+            credential_id: self.credential_id.clone(),
+            authenticator_data,
+            signature: signature.to_der().as_bytes().to_vec(),
+        })
+    }
+}

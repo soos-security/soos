@@ -4131,6 +4131,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "soos-hwkey"
+version = "0.1.0"
+dependencies = [
+ "p256",
+ "proptest",
+ "sha2 0.10.9",
+ "subtle",
+]
+
+[[package]]
+name = "soos-hwkey-adapter"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "libc",
+ "nix",
+ "p256",
+ "sha2 0.10.9",
+ "soos-hwkey",
+ "soos-hwkey-adapter",
+ "tempfile",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "soos-inference-ort"
 version = "0.1.0"
 dependencies = [

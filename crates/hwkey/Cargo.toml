@@ -1,0 +1,22 @@
+[package]
+name = "soos-hwkey"
+description = "Pure physical security key logic of soos (GitHub #817): credential records and store rules, mode decision, single-use challenges, FIDO2 ES256 assertion verification, plain-stick rotating pad with clone detection and the removal watch; no I/O"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# ES256 verification of FIDO2 assertions and the SHA-256 digests (RustCrypto, already in the
+# workspace for soos-web-crypto; ADR 2026-12-12 "Physical Security Key Unlock (FIDO2)").
+p256 = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+
+[dev-dependencies]
+proptest = "1"
+
+[lints]
+workspace = true
