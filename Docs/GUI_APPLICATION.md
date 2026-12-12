@@ -477,8 +477,11 @@ two rows under "Inference Time":
   or `off`.
 
 Without the file (the feature is off, or the daemon is stopped) no proximity row is shown. A user
-outside the socket group (the file is `root:soos 0640`) sees `unknown (no access)`; a file that is
-not a valid record, a symlink or a FIFO shows `unknown (invalid status)`. The module
+outside the socket group cannot open `/run/soos` (`0750 root:soos`) or the file (`root:soos
+0640`): the read fails with `EACCES`, which the GUI treats like a missing file, so that user sees
+no proximity row at all (the feature cannot be told apart from absent there; `soos-admin status`
+says "permission denied"). A file that is not a valid record, a symlink or a FIFO shows
+`unknown (invalid status)`. The module
 (`proximity_status`) rereads the file at most every 2 s on the UI thread: one read of at most
 257 bytes from tmpfs, `O_NOFOLLOW | O_NONBLOCK`, regular files only. The labels come from
 `soos-proximity`; no row ever shows the Bluetooth address, the key or a signal value. The README

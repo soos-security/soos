@@ -32,7 +32,9 @@ pub const PROXIMITY_POLL_INTERVAL: Duration = Duration::from_secs(2);
 pub enum ProximityView {
     /// No file: the proximity gate and the walk-away lock are off, or the daemon is stopped.
     Off,
-    /// Permission denied (the user is not in the socket group).
+    /// Permission denied. [`read_proximity_view`] never returns it (a denied read is
+    /// [`ProximityView::Off`]: outside the socket group `/run/soos` itself is closed, so the
+    /// feature cannot be told apart from absent); kept for a caller that knows the file exists.
     Unreadable,
     /// Not a status record this version understands (or not a regular file).
     Invalid,
@@ -65,7 +67,8 @@ pub struct ProximityRow {
 }
 
 /// Reads `<dir>/proximity-status`: `O_NOFOLLOW`, `O_NONBLOCK`, regular file only, at most
-/// `MAX_STATUS_LEN + 1` bytes.
+/// `MAX_STATUS_LEN + 1` bytes. A missing file and a denied read (`EACCES` on the file or on
+/// `/run/soos` for a user outside the socket group) are both [`ProximityView::Off`]: no row.
 #[must_use]
 pub fn read_proximity_view(dir: &Path) -> ProximityView {
     let file = match OpenOptions::new()
@@ -74,9 +77,13 @@ pub fn read_proximity_view(dir: &Path) -> ProximityView {
         .open(dir.join(PROXIMITY_STATUS_FILE))
     {
         Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return ProximityView::Off,
-        Err(error) if error.kind() == ErrorKind::PermissionDenied => {
-            return ProximityView::Unreadable
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::NotFound | ErrorKind::PermissionDenied
+            ) =>
+        {
+            return ProximityView::Off
         }
         Err(_) => return ProximityView::Invalid,
     };
@@ -331,6 +338,36 @@ mod tests {
         assert!(shown_rows(ProximityView::Running(s)).is_some());
         let mut disabled = ProximityPoll::disabled();
         assert_eq!(disabled.view_at(Instant::now()), ProximityView::Off);
+    }
+
+    /// PXY45 (candid review MINOR 3): a denied read, of the file or of a closed directory like
+    /// `/run/soos` outside the socket group, reads as off, so no row is shown.
+    #[test]
+    fn test_pxy45_denied_read_hides_the_rows() {
+        use std::os::unix::fs::PermissionsExt;
+        if nix::unistd::geteuid().is_root() {
+            return; // root ignores the modes below
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let s = status(
+            PairingState::Paired,
+            ProximityState::Near,
+            AdapterHealth::Working,
+        );
+        let file = temp.path().join(PROXIMITY_STATUS_FILE);
+        std::fs::write(&file, encode_status(&s)).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(read_proximity_view(temp.path()), ProximityView::Off);
+        assert!(shown_rows(read_proximity_view(temp.path())).is_none());
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let closed = temp.path().join("run");
+        std::fs::create_dir(&closed).unwrap();
+        std::fs::write(closed.join(PROXIMITY_STATUS_FILE), encode_status(&s)).unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let view = read_proximity_view(&closed);
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(view, ProximityView::Off);
+        assert!(shown_rows(view).is_none());
     }
 
     /// PXY45: the poll reads at most once per interval.
