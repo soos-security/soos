@@ -4498,3 +4498,8 @@ mod proximity_crate_contract;
 /// symlink-refusing `0600` store, docs.
 #[cfg(test)]
 mod proximity_adapter_contract;
+
+/// `soos-admin remote serve-check` wiring (security review 2026-11-10, PWEB-01, GitHub #586,
+/// row TSV10): printed by setup after the Serve/Funnel command, documented, NixOS path rewrite.
+#[cfg(test)]
+mod remote_serve_check_contract;
