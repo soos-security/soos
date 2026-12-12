@@ -10,6 +10,10 @@
 //! - [`challenge`]: the signed challenge wire format of sub-issue C (#684), fixed early.
 //! - [`record`]: the canonical text form of the pairing record the daemon stores (I/O stays in
 //!   the daemon's `PairingStore`).
+//! - [`gate`]: the proximity gate decision of #683 ([`decide`]); Bluetooth off, missing or broken
+//!   ignores the gate (owner decision of 2026-12-12).
+//! - [`walk_away`]: [`WalkAwayTimer`], the one-shot walk-away lock timer of #683.
+//! - [`status`]: the canonical text form of the daemon's runtime status record.
 //!
 //! `std` only: no I/O, no clock (callers pass monotonic milliseconds), no thread, no logging.
 //! Proximity alone never unlocks anything: the state only ever removes rights (ADR).
@@ -20,8 +24,11 @@ pub mod challenge;
 pub mod config;
 pub mod device;
 pub mod filter;
+pub mod gate;
 pub mod machine;
 pub mod record;
+pub mod status;
+pub mod walk_away;
 
 pub use challenge::{
     ChallengeError, ChallengeSignature, PcId, ProximityChallenge, CHALLENGE_LEN, CHALLENGE_MAGIC,
@@ -37,5 +44,15 @@ pub use device::{
     IDENTITY_ADDRESS_LEN, PUBLIC_KEY_LEN,
 };
 pub use filter::RssiFilter;
+pub use gate::{
+    decide, AdapterHealth, GateDecision, GateInputs, GateMode, GatePath, IgnoreReason,
+    PairingState, RefuseReason,
+};
 pub use machine::{ProximityMachine, ProximityState, Transition, TransitionCause};
 pub use record::{decode_record, encode_record, RecordError, MAX_RECORD_LEN, RECORD_HEADER};
+pub use status::{
+    decode_status, encode_status, RuntimeStatus, StatusError, MAX_STATUS_LEN, STATUS_HEADER,
+};
+pub use walk_away::{
+    WalkAwayTimer, DEFAULT_WALK_AWAY_DELAY_S, MAX_WALK_AWAY_DELAY_S, MIN_WALK_AWAY_DELAY_S,
+};
