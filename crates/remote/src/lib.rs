@@ -477,8 +477,8 @@ pub const PUSH_STORE_FILE_NAME: &str = "remote-push.json";
 pub const MAX_PUSH_SUBSCRIBE_BODY_BYTES: usize = 2048;
 // Web Push crypto bounds: defined once in `soos-web-crypto` (GitHub #671), re-exported here.
 pub use soos_web_crypto::{
-    MAX_PUSH_PLAINTEXT_BYTES, MIN_PLAUSIBLE_UNIX_S, PUSH_RECORD_SIZE, VAPID_JWT_LIFETIME_S,
-    VAPID_JWT_REUSE_S,
+    MAX_PUSH_PLAINTEXT_BYTES, MIN_PLAUSIBLE_UNIX_S, PADDED_RECORD_PLAINTEXT_BYTES,
+    PUSH_ENCRYPTED_BODY_BYTES, PUSH_RECORD_SIZE, VAPID_JWT_LIFETIME_S, VAPID_JWT_REUSE_S,
 };
 /// The first send after a quiet period waits this long.
 pub const PUSH_COALESCE_MS: u64 = 3000;

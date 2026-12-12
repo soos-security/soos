@@ -1,7 +1,8 @@
 //! Pure Web Push cryptography (ADR 2026-10-06 "Web Push Notifications for Failed-Password
 //! Alerts Through a Separate Sender Unit", architect spec `AI/architect_spec_remote_web_push.md`
 //! §4): the VAPID key (RFC 8292), the ES256 VAPID JWT and its bounded cache, the subscription
-//! keys and the RFC 8291 `aes128gcm` message encryption (RFC 8188, one record).
+//! keys and the RFC 8291 `aes128gcm` message encryption (RFC 8188, one record, zero-padded to
+//! one fixed length, GitHub #602).
 //!
 //! RustCrypto only (`p256` with its existing `ecdsa` feature, `hmac`, `sha2`, `aes-gcm`);
 //! every random byte comes from the injected [`RandomSource`]; time is an argument (no clock
@@ -24,8 +25,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::random::RandomSource;
 use crate::{
-    MAX_PUSH_PLAINTEXT_BYTES, MIN_PLAUSIBLE_UNIX_S, PUSH_RECORD_SIZE, VAPID_JWT_LIFETIME_S,
-    VAPID_JWT_REUSE_S,
+    MAX_PUSH_PLAINTEXT_BYTES, MIN_PLAUSIBLE_UNIX_S, PADDED_RECORD_PLAINTEXT_BYTES,
+    PUSH_RECORD_SIZE, VAPID_JWT_LIFETIME_S, VAPID_JWT_REUSE_S,
 };
 
 /// Draws of a scalar before giving up (zero or ≥ n is redrawn).
@@ -258,6 +259,10 @@ pub fn derive_keys(
 /// RFC 8291 + RFC 8188 `aes128gcm`, one record, `rs = PUSH_RECORD_SIZE`, delimiter `0x02`,
 /// no padding: `salt(16) ‖ rs(u32 BE) ‖ idlen(1) = 65 ‖ as_public(65) ‖ ciphertext ‖ tag`.
 ///
+/// The unpadded RFC primitive, kept for the RFC 8291 Appendix A known answer: production
+/// notifications go through [`encrypt`], which pads every body to one length (GitHub #602;
+/// `soos-invariants` PMP4 forbids any other production caller).
+///
 /// # Errors
 /// [`WebPushError::PlaintextTooLarge`], [`WebPushError::InvalidKey`],
 /// [`WebPushError::Encrypt`].
@@ -267,15 +272,30 @@ pub fn encrypt_with(
     as_secret: &[u8; 32],
     salt: &[u8; 16],
 ) -> Result<Zeroizing<Vec<u8>>, WebPushError> {
-    if plaintext.len() > MAX_PUSH_PLAINTEXT_BYTES {
+    seal(plaintext, ua, as_secret, salt, 0)
+}
+
+/// [`encrypt_with`] with the record plaintext zero-padded after the `0x02` delimiter up to
+/// `padded_len` bytes (RFC 8188 §2); `0` (or any length the record already reaches) adds no
+/// padding.
+fn seal(
+    plaintext: &[u8],
+    ua: &UaKeys,
+    as_secret: &[u8; 32],
+    salt: &[u8; 16],
+    padded_len: usize,
+) -> Result<Zeroizing<Vec<u8>>, WebPushError> {
+    if plaintext.len() > MAX_PUSH_PLAINTEXT_BYTES || padded_len > PADDED_RECORD_PLAINTEXT_BYTES {
         return Err(WebPushError::PlaintextTooLarge);
     }
     let keys = message_keys(ua, as_secret, salt)?;
     let cipher = Aes128Gcm::new_from_slice(&keys.cek[..]).map_err(|_| WebPushError::Encrypt)?;
     let nonce = Nonce::from(*keys.nonce);
-    let mut record = Zeroizing::new(Vec::with_capacity(plaintext.len().saturating_add(17)));
+    let record_len = plaintext.len().saturating_add(1).max(padded_len);
+    let mut record = Zeroizing::new(Vec::with_capacity(record_len.saturating_add(16)));
     record.extend_from_slice(plaintext);
     record.push(LAST_RECORD_DELIMITER);
+    record.resize(record_len, 0);
     cipher
         .encrypt_in_place(&nonce, b"", &mut *record)
         .map_err(|_| WebPushError::Encrypt)?;
@@ -295,7 +315,9 @@ pub fn encrypt_with(
 }
 
 /// Draws the application-server secret (retried like [`VapidKey::generate`]) and the salt
-/// from `random`, then [`encrypt_with`].
+/// from `random`, then seals `plaintext ‖ 0x02` zero-padded to
+/// [`PADDED_RECORD_PLAINTEXT_BYTES`]: every body is exactly
+/// [`crate::PUSH_ENCRYPTED_BODY_BYTES`] long whatever the payload (GitHub #602, RFC 8291 §4).
 ///
 /// # Errors
 /// [`WebPushError::PlaintextTooLarge`] (before any draw), [`WebPushError::Random`] and the
@@ -316,7 +338,13 @@ pub fn encrypt(
     }
     let mut salt = [0u8; SALT_LEN];
     random(&mut salt).map_err(|_| WebPushError::Random)?;
-    encrypt_with(plaintext, ua, &as_secret, &salt)
+    seal(
+        plaintext,
+        ua,
+        &as_secret,
+        &salt,
+        PADDED_RECORD_PLAINTEXT_BYTES,
+    )
 }
 
 /// VAPID claims, serialized in this order.

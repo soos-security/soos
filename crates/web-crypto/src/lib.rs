@@ -55,6 +55,16 @@ pub const COSE_ALG_ES256: i64 = -7;
 pub const MAX_PUSH_PLAINTEXT_BYTES: usize = 1024;
 /// RFC 8188 record size of the encrypted body.
 pub const PUSH_RECORD_SIZE: u32 = 4096;
+/// Plaintext length of the single record of every notification [`webpush::encrypt`] sends:
+/// the payload, the `0x02` delimiter and zero padding up to this fixed length (RFC 8188 §2,
+/// RFC 8291 §4; GitHub #602, ADR 2026-12-12 "Fixed-Length Web Push Bodies"), so the body
+/// length never reveals which payload it carries.
+pub const PADDED_RECORD_PLAINTEXT_BYTES: usize = MAX_PUSH_PLAINTEXT_BYTES + 1;
+/// Length of every notification body [`webpush::encrypt`] produces: `salt(16) ‖ rs(4) ‖
+/// idlen(1) ‖ as_public(65)`, then the padded record and its 16-byte tag (1127 bytes).
+pub const PUSH_ENCRYPTED_BODY_BYTES: usize = 86 + PADDED_RECORD_PLAINTEXT_BYTES + 16;
+const _: () = assert!(PADDED_RECORD_PLAINTEXT_BYTES + 16 <= PUSH_RECORD_SIZE as usize);
+const _: () = assert!(PUSH_ENCRYPTED_BODY_BYTES <= soos_push_protocol::MAX_PUSH_BODY_BYTES);
 /// VAPID JWT lifetime (`exp = now + 12 h`, below Apple's 24 h).
 pub const VAPID_JWT_LIFETIME_S: u64 = 43_200;
 /// A cached VAPID JWT is reused for at most this long.

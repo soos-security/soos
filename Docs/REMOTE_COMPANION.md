@@ -653,9 +653,18 @@ part, length or hash of it (no journal line contains it, and soos never captures
 `push_previews = "generic"` the visible text is only "Security alert on your PC — Open soos for
 details". A notification is readable on the **locked** iPhone unless you set *Settings →
 Notifications → Show Previews → When Unlocked* (or choose `push_previews = "generic"`) (Android:
-section 2h). The message is end-to-end encrypted (RFC 8291): the push service (Apple, Google or Mozilla) sees
-only its size, time and the PC's public address, never its content. The page stays the source of truth: push delivery
-is best effort.
+section 2h). The message is end-to-end encrypted (RFC 8291) and zero-padded to one fixed length
+(RFC 8188 section 2: every body is 1127 bytes, whatever the source, account, counts or kind,
+GitHub #602), so its size tells nothing about its content. The push service (Apple, Google or
+Mozilla) never sees the content, but it does see the delivery metadata of every message: its
+time, its size (always the same), the `Topic` header (one per message kind: `soosalerts`,
+`soosonline`, `soosactivity`, `soostest`, so the operator can tell an alert from a back-online,
+activity or test message), the `Urgency` and `TTL` headers, the VAPID `sub` claim and the VAPID
+public key `k` of the `Authorization` header (signed, not encrypted), and the PC's public
+address. The VAPID `sub` defaults to `https://<rp_id>`, the Funnel host name that names the PC
+and the tailnet (already public through Certificate Transparency, but then tied to your push
+account); set `vapid_subject = "mailto:<an address that does not identify you>"` to hide it.
+The page stays the source of truth: push delivery is best effort.
 
 **When.** Only attempts made while the service runs (not the 24 h replay at start): until the
 reader has caught up with the journal once, an attempt is sent only when it is at most 300 s old
@@ -701,8 +710,9 @@ Open soos for details" and never names the alarm.
 
    ```toml
    push_notifications = true
-   # Optional: the VAPID contact (default https://<rp_id>). Apple refuses localhost and
-   # reserved names with 403 BadJwtToken; a mailto: address of yours also works.
+   # Optional: the VAPID contact (default https://<rp_id>, which names this PC to the push
+   # service). Apple refuses localhost and reserved names with 403 BadJwtToken; a mailto:
+   # address that does not identify you also works and keeps the host name out of the JWT.
    # vapid_subject = "mailto:you@example.com"
    # Optional: "generic" hides source and account on the lock screen.
    # push_previews = "detailed"
@@ -2678,7 +2688,8 @@ reason classes.
   (iPhone: use *Show Previews: When Unlocked*; or `push_previews = "generic"`); vendor battery
   savers on Android may delay pushes (section 2h); a renewed subscription is lost until the next
   app open when the PC refuses the worker's single request (section 2h); Apple (or Google,
-  Mozilla) sees delivery metadata, never the content; an owner-uid process can cause false
+  Mozilla) sees delivery metadata (time, the fixed size, the `Topic` of the message kind,
+  urgency, TTL, the VAPID `sub` and key, the PC's address), never the content (GitHub #602); an owner-uid process can cause false
   notifications (at most 20 per hour) and can use the sender socket to post to the three push
   hosts; a compromised sender can reach abstract-namespace sockets (for example Xwayland's
   `@/tmp/.X11-unix/X0`) and forge replies; a client of your uid that delays `soos-remote`
