@@ -26,7 +26,8 @@
 #   6f. system-onnxruntime — distribution build against the Arch onnxruntime-cpu
 #                        with the network disabled, Rust = declared MSRV, and
 #                        the real-model tests on that library (after lint;
-#                        advisory on pull requests: not part of CI Success,
+#                        push to main and manual dispatch only, GitHub #789:
+#                        skipped on pull requests, not part of CI Success,
 #                        listed in scripts/pr_checks_gate.sh; required on push
 #                        to main through ci-success-main); it then runs the
 #                        release dry run (two byte-identical source and vendor
@@ -47,6 +48,8 @@
 #                        separate soos-macos repository on an arm64 macOS runner
 #                        (non-required: not part of CI Success, advisory in
 #                        scripts/pr_loop.sh through scripts/pr_checks_gate.sh)
+# The main-only jobs (6f, 8, 9) run on a branch before merging through a manual
+# dispatch: `gh workflow run ci.yml --ref <branch>`.
 # The PR title convention is checked by pr-title.yml (it must also re-run when
 # a PR is retitled, which would needlessly re-run this whole pipeline).
 #
@@ -462,8 +465,11 @@ jobs:
   # --no-default-features --features system-onnxruntime and run the real-model
   # tests on that library (tests/docker/system_onnxruntime_test.sh).
   # It depends on live Arch [extra] state (keyring, mirrors, rebuilds), so it is
-  # advisory on pull requests (runs for signal, not part of CI Success, listed in
-  # scripts/pr_checks_gate.sh) and required on push to main (ci-success-main).
+  # required on push to main (ci-success-main) and never a CI Success dependency.
+  # It runs on push to main and manual dispatch only (GitHub #789, ADR 2026-12-12
+  # "CI Wall Time"): on pull requests it was advisory and only held the PR loop
+  # open for 3-5 minutes after CI Success; its name stays in ADVISORY_CHECKS of
+  # scripts/pr_checks_gate.sh, where a skipped run never blocks.
   # The same job then runs the release dry run (GitHub #444, part of #361; ADR
   # 2026-10-18 "Release Dry Run Publishes Nothing"): scripts/release_dry_run.sh
   # twice (byte-identical tarballs and SHA256SUMS), then an offline build of the
@@ -474,7 +480,7 @@ jobs:
   # ---------------------------------------------------------------------------
   system-onnxruntime:
     name: "System ONNX Runtime (Arch, offline, advisory on PRs)"
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     needs: lint
     runs-on: ubuntu-latest
     timeout-minutes: 75
@@ -765,11 +771,12 @@ jobs:
           done
 
   # ---------------------------------------------------------------------------
-  # Job 7b: required status on main for the advisory-on-PR jobs (GitHub #375,
-  # ADR 2026-10-13 "Distribution Builds: System ONNX Runtime"). Push and manual
-  # dispatch only (skipped on pull requests, where system-onnxruntime is
-  # advisory): fails unless CI Success and system-onnxruntime both succeeded,
-  # so a broken system ONNX Runtime build on main is a red, visible status.
+  # Job 7b: required status on main for the main-only system ONNX Runtime job
+  # (GitHub #375, #789; ADR 2026-10-13 "Distribution Builds: System ONNX
+  # Runtime"). Push and manual dispatch only (skipped on pull requests, where
+  # system-onnxruntime does not run either): fails unless CI Success and
+  # system-onnxruntime both succeeded, so a broken system ONNX Runtime build on
+  # main is a red, visible status.
   # ---------------------------------------------------------------------------
   ci-success-main:
     name: "CI Success (main, system ONNX Runtime)"

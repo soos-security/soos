@@ -178,7 +178,7 @@ without persisted credentials, actions pinned to full commit SHAs, nothing uploa
 ### System ONNX Runtime Job (GitHub #375)
 
 Job `system-onnxruntime` ("System ONNX Runtime (Arch, offline, advisory on PRs)",
-`timeout-minutes: 75`, pull requests and pushes) runs `tests/docker/system_onnxruntime_test.sh`
+`timeout-minutes: 75`, push to `main` and manual dispatch only since GitHub #789) runs `tests/docker/system_onnxruntime_test.sh`
 (ADR 2026-10-13 "Distribution Builds: System ONNX Runtime"):
 
 1. builds `tests/docker/Dockerfile.system-ort` (at most `SOOS_SORT_BUILD_ATTEMPTS` attempts,
@@ -204,11 +204,18 @@ Every other `--all-features` job keeps the verified download: the workflow `env:
 `LIBONNXRUNTIME_NO_PKG_CONFIG: "1"` (also exported by `save.sh`), so pkg-config is never consulted
 there.
 
-**Advisory on pull requests, required on `main`.** The base digest is pinned but `[extra]` is
-rolling (keyring drift, mirror outages, Arch rebuilds), so on pull requests the job runs for signal
-only: it is not a `CI Success` dependency and its name is in `ADVISORY_CHECKS` of
-`scripts/pr_checks_gate.sh` (with the macOS job), so `scripts/pr_loop.sh` reports but never blocks
-on it. On push to `main` (and manual dispatch) the aggregate `ci-success-main` ("CI Success (main,
+**Push to `main` and manual dispatch only, required on `main`.** The base digest is pinned but
+`[extra]` is rolling (keyring drift, mirror outages, Arch rebuilds), so the job is never a `CI
+Success` dependency. Until GitHub #789 it also ran on pull requests, as an advisory check: it never
+blocked a merge, but it took 13–15 minutes and kept every PR run pending 3–5 minutes after `CI
+Success`, because `scripts/pr_loop.sh` watches every check. It now runs on push to `main` and manual
+dispatch only (ADR 2026-12-12 "CI Wall Time" item 1; `if: github.event_name == 'push' ||
+github.event_name == 'workflow_dispatch'`), so a pull request shows it as skipped. Its name stays
+in `ADVISORY_CHECKS` of `scripts/pr_checks_gate.sh` (with the macOS job), where a skipped or failed
+run never blocks. To get its signal before merging, for example on a change to `Cargo.lock`, the
+ONNX Runtime features or the release scripts, dispatch the workflow on the branch:
+`gh workflow run ci.yml --ref <branch>` (it also runs the other main-only jobs, `distro-pam-matrix`
+and `distro-deploy`). On push to `main` (and manual dispatch) the aggregate `ci-success-main` ("CI Success (main,
 system ONNX Runtime)", `needs: [ci-success, system-onnxruntime]`) fails unless both succeeded, so a
 broken system build on `main` is a red status. Triage: the job prints the `onnxruntime-cpu` and
 `rustc` versions; re-run once for a mirror outage; otherwise file the distribution regression and
@@ -224,8 +231,8 @@ twice on `HEAD` (run 2 `--offline`) must give a byte-identical `soos-<version>.t
 cargo registry, empty `CARGO_HOME`, `ORT_SKIP_DOWNLOAD=1`), `SHA256SUMS` is verified, both
 tarballs are unpacked and the release workspace is built with `--no-default-features --features
 system-onnxruntime` from the vendored sources; `soos-daemon` must link `libonnxruntime.so.1` and
-`libpam_soos.so` must not. Running inside this job keeps it advisory on pull requests (the job name
-is already in `ADVISORY_CHECKS`) and required on `main`. The repository is public: the job uploads
+`libpam_soos.so` must not. Running inside this job keeps it off pull requests (GitHub #789) and
+required on `main`. The repository is public: the job uploads
 no artifact, saves no cache and creates no tag or release; every produced file is discarded with
 the runner ([RELEASING.md](RELEASING.md)). Enforced by
 `soos-invariants::release_dry_run_contract::*`.
@@ -236,6 +243,19 @@ the runner ([RELEASING.md](RELEASING.md)). Enforced by
   which 1.6 minutes were spent deleting preinstalled runner software.
 - **Compilation cache**: `Swatinem/rust-cache` caches the registry and `target/` per job, keyed
   on the toolchain and `Cargo.lock`. Only `main` writes caches; pull requests restore them.
+  Every cache write of every workflow (`actions/cache/save`, BuildKit `cache-to:`, rust-cache
+  `save-if`) is guarded by `github.ref == 'refs/heads/main'`, the save-by-default
+  `actions/cache@` is not used, and no runtime token, cache service URL or secret is named in
+  `ci.yml` or the Docker and distribution harnesses (matrix CIW-S1 and CIW-S2,
+  `soos-invariants::ci_wall_time_contract`).
+- **Wall time (GitHub #789, ADR 2026-12-12 "CI Wall Time")**: on 2026-12-12 a pull request
+  reached `CI Success` in 7–14 minutes, bounded by `package-deploy` (cold release build in the
+  container) and `test`, and the run ended after 14–16 minutes, bounded by the advisory system
+  ONNX Runtime job; a push to `main` took 25–31 minutes, bounded by the Fedora deployment. The
+  system ONNX Runtime job now runs on push to `main` and manual dispatch only, so a PR run ends
+  with `CI Success`. A cache for the Docker release builds, nextest in `test` and a BuildKit
+  cache for the distribution images are deferred (the Actions cache is already at its 10 GB
+  budget); the analysis is in `AI/architect_spec_ci_wall_time.md`.
 - **No debuginfo in CI** (`CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`): faster
   links and a smaller cache (a full test build fits in ~3 GB, so no disk cleanup is required).
 - **Docker layer cache**: the PAM sandbox image is built with Buildx and the GitHub Actions cache

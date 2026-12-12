@@ -655,13 +655,23 @@ fn test_sort_s4_enroll_and_gui_check_cpu_provider_before_sessions() {
     );
 }
 
-/// SORT-S5: the CI job runs the offline Arch harness on pull requests and gates CI Success.
+/// SORT-S5: the CI job runs the offline Arch harness on push to `main` and on manual dispatch,
+/// and gates `main` through `ci-success-main`.
+///
+/// Contract amendment (GitHub #789, ADR 2026-12-12 "CI Wall Time" item 1): the job no longer
+/// runs on pull requests, where it was advisory and only held the PR loop open; the trigger
+/// needle `if: github.event_name != 'schedule'` becomes the push/dispatch condition, and the
+/// job must never run for a `pull_request` event. Every other assertion is unchanged.
 #[test]
 fn test_sort_s5_ci_job_runs_offline_arch_harness() {
     let ci = read(CI);
     let job = ci_job(&ci, "system-onnxruntime");
+    assert!(
+        !job.contains("pull_request"),
+        "system-onnxruntime runs on push to main and manual dispatch only:\n{job}"
+    );
     for needle in [
-        "if: github.event_name != 'schedule'",
+        "if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'",
         "needs: lint",
         "timeout-minutes: 75",
         "persist-credentials: false",

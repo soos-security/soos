@@ -46,10 +46,11 @@ The build needs the distribution ONNX Runtime with its pkg-config file and Rust 
 `RUSTUP_TOOLCHAIN` (or use the distribution `rustc`) when the pinned `rust-toolchain.toml`
 toolchain is not installed.
 
-CI runs `tests/docker/release_dry_run_test.sh` inside the `system-onnxruntime` job (advisory on
-pull requests, required on `main`): two runs must be byte-identical, then the tarballs alone build
-the release workspace in the clean Arch image under `--network none`, with no `.git` and no cargo
-registry. Nothing is uploaded: the repository is public, so the dry run never creates a GitHub
+CI runs `tests/docker/release_dry_run_test.sh` inside the `system-onnxruntime` job, which runs on
+push to `main` and on manual dispatch only (GitHub #789) and is required on `main`; to check a
+branch before merging, dispatch it with `gh workflow run ci.yml --ref <branch>`. Two runs must be
+byte-identical, then the tarballs alone build the release workspace in the clean Arch image under
+`--network none`, with no `.git` and no cargo registry. Nothing is uploaded: the repository is public, so the dry run never creates a GitHub
 Actions artifact, a tag or a release ([CI_CD_AND_SECURITY.md](CI_CD_AND_SECURITY.md)).
 
 ## 2. Release Flow (ADR 2026-12-09, GitHub #716)
