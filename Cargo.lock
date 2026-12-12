@@ -4046,6 +4046,8 @@ dependencies = [
  "soos-biometric-store",
  "soos-camera-v4l",
  "soos-evidence-store",
+ "soos-hwkey",
+ "soos-hwkey-adapter",
  "soos-inference-ort",
  "soos-intent",
  "soos-pam",

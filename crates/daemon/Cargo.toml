@@ -42,6 +42,10 @@ soos-biometric-store = { workspace = true }
 soos-evidence-store = { workspace = true }
 # BlueZ proximity adapter seam and pairing store (GitHub #682, not wired yet)
 soos-proximity = { workspace = true }
+# Physical security key lock on removal (GitHub #817, `[hwkey] lock_on_removal`, off by
+# default): the pure removal decisions and the bounded sysfs/hidraw monitor.
+soos-hwkey = { workspace = true }
+soos-hwkey-adapter = { workspace = true }
 postcard = { workspace = true }
 libc = { workspace = true }
 zeroize = { workspace = true }
