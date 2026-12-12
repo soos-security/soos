@@ -153,6 +153,11 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         target: &WatchTarget,
     ) -> Result<WatchSample, (SkipReason, bool)> {
         let uid = target.uid;
+        // The per-user presence opt-in (GitHub #516) also covers the watch: a user who has not
+        // opted in is never sampled (checked before the template is read or decrypted).
+        if !self.pipeline.biometric_store.presence_enabled(uid) {
+            return Err((SkipReason::PresenceNotEnabled, false));
+        }
         // The owner's template; without a usable one there is nothing to match, so no watch
         // (a store error is a failed sample: fail closed).
         let template = match self.pipeline.biometric_store.get(uid) {
@@ -297,13 +302,37 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         )
         .await;
         match result {
-            Ok((asked, failed)) if failed == 0 || asked > 0 => {
+            Ok((0, 0)) => {
+                info!(
+                    uid,
+                    cause = cause.as_str(),
+                    "Absence lock: the owner was not seen for the configured delay; every seat \
+                     session of the owner was already locked or gone, nothing to lock"
+                );
+                AbsenceOutcome::Locked { cause, sessions: 0 }
+            }
+            Ok((asked, 0)) => {
                 warn!(
                     uid,
                     cause = cause.as_str(),
                     sessions = asked,
                     "Absence lock: the owner was not seen in front of the camera for the \
                      configured delay; the owner's unlocked seat sessions were asked to lock"
+                );
+                AbsenceOutcome::Locked {
+                    cause,
+                    sessions: asked,
+                }
+            }
+            Ok((asked, failed)) if asked > 0 => {
+                warn!(
+                    uid,
+                    cause = cause.as_str(),
+                    sessions = asked,
+                    failed,
+                    "Absence lock: the owner was not seen for the configured delay; some of the \
+                     owner's seat sessions were asked to lock, logind failed for the others; not \
+                     retried until the owner is seen again"
                 );
                 AbsenceOutcome::Locked {
                     cause,
