@@ -121,8 +121,23 @@ written by setup; when the list cannot be read (or holds more than `MAX_SELF_ADD
 entries) a forwarded tailnet request is `503 unavailable` (fail closed). A repeated or malformed
 `X-Forwarded-For` on the tailnet path is `403`. A request without the header is a direct client
 of the `0600` socket, that is the owner, and is served as before. `X-Forwarded-For` still never
-grants anything: it only refuses. The second remedy of the review, a web session on the
-state-changing tailnet routes, changes the one-tap tailnet contracts and is tracked by #751.
+grants anything: it only refuses.
+
+The second remedy of the review (GitHub #751) is the defence in depth should the address check
+ever be bypassed: whenever `rp_id` is configured (every install made by `scripts/setup.sh`), the
+state-changing tailnet routes need a web session, exactly as on Funnel: `POST /api/lock`,
+`/api/alerts/ack`, `/api/push/subscribe`, `/api/push/unsubscribe`, `/api/push/test`,
+`/api/camera/stop`, `/api/ring/stop` and `/api/intruder-alarm/arm` answer `403 login_required`
+without one, after the self-origin refusal and before any other work. The web app then shows its
+sign-in screen; the passkey login (`POST /api/auth/login/options` and `/verify`) and the logout
+are served on the tailnet too, with the caller's own limiter key and challenge pool, and the
+session cookie is the Funnel one (8 h absolute lifetime). The read routes (status, events,
+alerts, notification devices, camera state, battery, offline history, passkeys, auth state)
+stay open on the tailnet without signing in, and the routes that verify a fresh passkey per
+action (unlock, lost mode, camera start, ring start, intruder disarm) or an enrollment code
+(registration) are unchanged. Without `rp_id` no passkey and so no session can exist: those
+routes keep their one-tap tailnet behaviour (the self-origin refusal still applies).
+`GET /api/auth/state` on the tailnet adds `session_required` and `session`.
 Keep checking `soos-remote push list` whenever in doubt. A `tailscaled` started with
 `--tun=userspace-networking` has no such local listener.
 
@@ -182,6 +197,7 @@ Consequences:
   | `camera view started` | `info` | `path`, `credential` | the first frame of a view was written (the path and passkey of its camera start; GitHub #591) |
   | `camera view ended` | `info` | `path`, `credential` | a view that showed pixels ended (the same attribution as its `started` line) |
   | `passkey set changed` | `warn` | `added`, `removed` | the stored passkeys changed (section 8, "Passkey changes are reported") |
+  | `web sessions revoked` | `warn` | `ended` | `soos-remote sessions revoke-all` ended that many live web sessions (section 2b) |
 
   The service's log filter is fixed in code at `info` and never reads `RUST_LOG`, so a
   variable inherited from the desktop session cannot silence these lines (nor raise the
@@ -383,7 +399,9 @@ allow_unlock = true               # optional, section 2a
 3. With the VPN off, open the same address in the browser or the installed web app: *Sign in
    with your passkey* creates a web session (cookie `__Host-soos_session`, `Secure`, `HttpOnly`,
    `SameSite=Strict`, 15 min idle, 8 h at most, both counted in wall time including suspend
-   (GitHub #610), at most 4 sessions, stored on the PC only as a hash). When the 4 sessions are taken, a new sign-in with a passkey takes over the least
+   (GitHub #610), at most 4 sessions, stored on the PC only as a hash; the integration tests pin
+   this session clock to their paused clock with the test-only hook
+   `ServerState::with_session_clock`, never used by the service, GitHub #769). When the 4 sessions are taken, a new sign-in with a passkey takes over the least
    recently used session of that same passkey that has been idle for at least a minute
    (`WEB_SESSION_EVICT_IDLE_MS` = 60 000 ms in `crates/remote/src/lib.rs`): a session whose
    cookie was lost (the Android app keeps it in memory only, and a killed app process cannot sign
@@ -427,10 +445,19 @@ Rules on the Funnel path (requests carrying `Tailscale-Funnel-Request: ?1`):
   `MAX_PENDING_FUNNEL_CAMERA_CHALLENGES` = 16 in total, refused without eviction when full;
   GitHub #607, review RWAN-01, GitHub #614). A stolen session cookie can fill only its own
   share and so can no longer delay the owner's unlock or camera view; it still reads the status
-  and locks the PC until its session expires (8 h at most) or the passkey that opened it is
-  removed;
+  and locks the PC until its session expires (8 h at most), the passkey that opened it is
+  removed, or you run `soos-remote sessions revoke-all`;
 - removing a passkey (`soos-remote passkeys remove N`) ends the sessions it opened at their next
   request or keep-alive;
+- `soos-remote sessions revoke-all` (on the PC, as yourself) ends **every** Funnel web session at
+  its next request or keep-alive, and keeps every registered passkey: the phone simply signs in
+  again with its passkey (GitHub #749). It writes a request file, `sessions-revoke` (`0600`), in
+  the `0700` socket directory next to `enroll-code`; the running service removes it before it
+  validates any session, and a service that was stopped consumes it at its next start. There is
+  no HTTP route for it. The journal gets one `WARN web sessions revoked ended=<n>` line with the
+  number of sessions ended (never a token, cookie, passkey or address). If something other than
+  a file sits at that name and cannot be removed, every session ends at every request until you
+  remove it (fail closed);
 - **Sign out** also turns off this phone's notifications (review finding RWEB-02, #616): before
   ending the session the page asks the PC to forget this browser's endpoint (the request of
   *Disable notifications*) and drops the browser's push subscription in the background; both are
@@ -1823,6 +1850,7 @@ What each lever stops (the `soos-remote` commands run on the PC as yourself, nev
 
 | Lever | Stops | Does not stop |
 |---|---|---|
+| `soos-remote sessions revoke-all` | every Funnel web session (a stolen session cookie included) at its next request or keep-alive; the passkeys stay registered, so you sign in again with yours | a thief who also holds a passkey (remove it with `passkeys remove N`); tailnet callers |
 | `soos-remote passkeys remove N` | unlock and camera view with that passkey on every path, and the Funnel sessions it opened | tailnet status, events and lock of a phone still on the tailnet |
 | `allow_unlock = false`, then `systemctl --user restart soos-remote` | every remote unlock | Funnel sign-in, status, lock and the camera view |
 | `allow_funnel = false` (with `camera_view_funnel = false`), then a restart | every Funnel request (`403`) | tailnet callers |
@@ -1853,6 +1881,15 @@ as well when you want every remote path closed. After any change from away, chec
 3. Read what happened: `journalctl --user -u soos-remote` shows one line per accepted Funnel
    login, unlock request and passkey registration (section 2, last rule).
 4. Register the new phone with `soos-remote enroll-code` over the tailnet (section 2b).
+
+### Session cookie copied, passkeys safe
+
+When only a web session may have leaked (a shared or borrowed browser, a copied cookie, a
+`remote login accepted` line in `journalctl --user -u soos-remote` that you do not recognise) but
+every passkey is still under your control, run `soos-remote sessions revoke-all` on the PC. Every
+Funnel web session ends at its next request or keep-alive, the journal shows one
+`web sessions revoked ended=<n>` line, and you sign in again on your phone with your passkey; no
+passkey is removed and no new registration is needed (GitHub #749).
 
 ### Compromised passkey account
 
@@ -2101,9 +2138,10 @@ be caused by failed passwords that journald attributes to a configured lock-scre
   with `false` after it exits, for example through `busctl --system call org.freedesktop.login1
   /org/freedesktop/login1/session/auto org.freedesktop.login1.Session SetLockedHint b true`; the
   complete `swaylock-presence` wrapper is given in `Docs/DISTRIBUTION_DEPLOYMENT.md` §5.5 (it
-  is the same hint the presence auto-unlock relies on). It runs once per session (`flock -n`)
-  and clears the hint on every exit path; an older copy of the wrapper without these two
-  rules must be replaced (GitHub #517). Without it the page can only ever show `Unlocked`.
+  is the same hint the presence auto-unlock relies on). It runs once per session (`flock -n`),
+  leaves the hint alone when a locker of your user already holds the screen (`pgrep -x -u`,
+  GitHub #539), and clears the hint on every exit path; an older copy of the wrapper without
+  these rules must be replaced (GitHub #517, #539). Without it the page can only ever show `Unlocked`.
   The status is exactly as truthful as `LockedHint`, which any process of the session can set
   (section 8). Check the hint with
   `busctl --system get-property org.freedesktop.login1 /org/freedesktop/login1/session/auto org.freedesktop.login1.Session LockedHint`.
@@ -2123,7 +2161,8 @@ be caused by failed passwords that journald attributes to a configured lock-scre
   ```
 
   A lock taken by `before-sleep 'swaylock -f'` (suspend) does not set `LockedHint`, so the page
-  shows `Unlocked` for it. Keep the `-x` (`pkill -x -USR1 swaylock-plugin` for
+  shows `Unlocked` for it; a remote lock then sends `LockSession`, and the wrapper it starts
+  leaves without touching the hint because a locker already runs (GitHub #539). Keep the `-x` (`pkill -x -USR1 swaylock-plugin` for
   `swaylock-plugin`): it makes the `unlock` hook signal the locker only; without it `pkill` also
   kills the `swaylock-presence` wrapper, whose name also contains `swaylock`, which then never
   clears `LockedHint`; the page keeps showing `Locked` for an open desktop and `POST /api/lock`
@@ -2275,7 +2314,12 @@ Screen*. The icon opens the page full screen (live status and the *Lock now* but
 the home-screen icon: after an icon change (such as the soos brand star of section 2e), remove
 the web app from the home screen and add it again to see the new icon.
 
-**"Lock PC" shortcut (one tap, or Siri).** In the Shortcuts app, create a shortcut with:
+**"Lock PC" shortcut (one tap, or Siri).** Only without `rp_id`: with `rp_id` configured (every
+install made by `scripts/setup.sh`) remote lock needs a web session (GitHub #751, section 2) and
+the shortcut is answered `403 login_required`, because Shortcuts cannot run the passkey login;
+use *Lock now* in the web app instead (an *Open URLs* shortcut on
+`https://<pc>.<tailnet>.ts.net` opens it). Without `rp_id`, in the Shortcuts app, create a
+shortcut with:
 
 1. *Get Contents of URL*
    - URL: `https://<pc>.<tailnet>.ts.net/api/lock`
@@ -2382,11 +2426,11 @@ nothing is written.
 | `GET /`, `/index.html`, `/app.js`, `/reveal.js`, `/style.css`, `/manifest.webmanifest`, `/icon.svg`, `/apple-touch-icon.png`, `/icon-192.png`, `/icon-512.png`, `/icon-maskable-512.png`, `/badge-96.png` | the embedded page (strict CSP `default-src 'self'`, no inline script, no CDN) |
 | `GET /api/status` | `200 application/json` `{state, active, idle, idle_since_unix_s, checked_unix_ms}`; one fresh logind read |
 | `GET /api/events` | `200 text/event-stream`; first event = the stream's own fresh read; then an event on every change and a keep-alive at least every 15 s; `503` beyond 4 tailnet streams or 2 Funnel streams, `403 forbidden` for a cross-site request (section 2); closed after 30 min (the browser reconnects). With the battery level on, an `event: battery` follows the first status (and alerts) event, then one on every change of the battery view (section 2g) |
-| `POST /api/lock` | `202 {"result":"lock_requested"}`, `403 lock_disabled` (`allow_lock = false`) / `lock_tailnet_only` (`allow_lock_funnel = false`, Funnel), `409 no_session` / `already_locked`, `429 rate_limited` (one lock per 2 s and per caller: the tailnet, or one Funnel web session), `503 unavailable`; every accepted lock logs `remote lock requested` |
+| `POST /api/lock` | `202 {"result":"lock_requested"}`, `403 login_required` (no web session: Funnel, or the tailnet with `rp_id` configured; GitHub #751, as for `/api/alerts/ack`, `/api/push/subscribe`, `/api/push/unsubscribe`, `/api/push/test`, `/api/camera/stop`, `/api/ring/stop` and `/api/intruder-alarm/arm`), `403 lock_disabled` (`allow_lock = false`) / `lock_tailnet_only` (`allow_lock_funnel = false`, Funnel), `409 no_session` / `already_locked`, `429 rate_limited` (one lock per 2 s and per caller: the tailnet, or one Funnel web session), `503 unavailable`; every accepted lock logs `remote lock requested` |
 | `POST /api/unlock` | JSON assertion body (section 2a). `403 unlock_disabled` (default, or the kill switch), `403 passkeys_not_configured`, `403 passkey_required` (no body), `403 passkey_rejected`, `400 bad_request`, `413 body_too_large`, `202 {"result":"unlock_requested"}`, `202 {"result":"unlock_unconfirmed"}` (`UnlockSession` was sent but its reply timed out or the flow deadline passed after it: logind may have unlocked the session, so the page keeps waiting for the status stream instead of reporting a failure; GitHub #612), `409 no_session` / `already_unlocked`, `429 rate_limited` (one unlock per 2 s, independent of the lock; or the failure lockout), `503 unavailable` / `store_unavailable` |
-| `GET /api/auth/state` | `{"mode":"tailnet"\|"funnel","authenticated",…}`; an anonymous Funnel caller gets only `{"mode":"funnel","authenticated":false}` |
-| `POST /api/auth/login/options`, `POST /api/auth/login/verify` | Funnel only: passkey login (`200 logged_in` + `Set-Cookie`), `403 passkey_rejected`, `409 no_passkey`, `429 rate_limited` / `too_many_sessions`, `503 busy` |
-| `POST /api/auth/logout` | Funnel only: `200 logged_out`, clears the cookie |
+| `GET /api/auth/state` | `{"mode":"tailnet"\|"funnel","authenticated",…}`; an anonymous Funnel caller gets only `{"mode":"funnel","authenticated":false}`; on the tailnet also `session_required` (`rp_id` configured) and `session` (a valid web session was presented; GitHub #751) |
+| `POST /api/auth/login/options`, `POST /api/auth/login/verify` | Funnel, or the tailnet (GitHub #751; the caller's own limiter key and challenge pool): passkey login (`200 logged_in` + `Set-Cookie`), `403 passkey_rejected`, `409 no_passkey`, `429 rate_limited` / `too_many_sessions`, `503 busy` (Funnel) |
+| `POST /api/auth/logout` | Funnel or tailnet: `200 logged_out`, ends the presented session and clears the cookie |
 | `POST /api/auth/unlock/options` | tailnet, or Funnel with a session: an `unlock` challenge (`200 {allow_credentials, challenge, rp_id, timeout_ms}`; `allow_credentials` = every registered passkey as `{"id": <base64url>, "transports": [..]}`, store order, the stored transports or `["internal", "hybrid"]`). The login options stay `{challenge, rp_id, timeout_ms}` (no credential id) |
 | `POST /api/auth/lost-mode/options` | tailnet, or Funnel with a session: a `lost-mode` challenge (`X-Soos-Action: lost-mode-options`, `Origin` required; same `200` shape as the unlock options): `403 forbidden` / `passkeys_not_configured` / `login_required`, `421 misdirected_request`. Not gated by `allow_unlock` or the kill switch |
 | `POST /api/lost-mode` | `X-Soos-Action: lost-mode`, `Origin` required, JSON assertion body (section 2m): `202 {"result":"lost_mode_armed"}`, `403 forbidden` / `passkeys_not_configured` / `passkey_required` / `passkey_rejected` / `login_required`, `400 bad_request`, `413 body_too_large`, `429 rate_limited`, `503 unavailable` (daemon unreachable or refused) / `store_unavailable`. **Arms only; no route clears lost mode** |
@@ -2542,10 +2586,21 @@ reason classes.
   GitHub #613). Remote lock is no defence against someone already at the unlocked session (they
   could also stop the locker hook); the `409` guard is kept on purpose, because a second
   `Lock` signal on a locked wlroots session would start a second wrapper (GitHub #539).
-- Remote lock needs no passkey (ADR 2026-10-05): whoever holds a tailnet login or a Funnel web
-  session can re-lock the desktop every 2 s. Each accepted lock logs `remote lock requested`;
+- Remote lock needs no passkey assertion (ADR 2026-10-05): whoever holds a Funnel web session,
+  a tailnet web session (with `rp_id` configured; GitHub #751) or, without `rp_id`, a tailnet
+  login can re-lock the desktop every 2 s. Each accepted lock logs `remote lock requested`;
   `allow_lock = false` (or `allow_lock_funnel = false` for Funnel) turns it off, and
   `soos-remote passkeys remove N` drops the sessions of a passkey (GitHub #607).
+- **Stolen Funnel session cookie** (review RWAN-01, GitHub #614, #749). A copied
+  `__Host-soos_session` cookie reads the status and locks the PC over Funnel without a passkey
+  until its session expires (15 min idle, refreshed by each request; 8 h absolute). Remedy:
+  `soos-remote sessions revoke-all` on the PC ends every web session at its next request or
+  keep-alive without removing a passkey (section 2b); sign in again on your phone afterwards. A
+  cookie stolen together with a passkey needs `soos-remote passkeys remove N` as well. The
+  command cannot tell which session is the stolen one, so it ends yours too; a per-session list
+  (`soos-remote sessions list`: count, age, last use) is not implemented, and a process of your
+  uid can also write the request file (it can only end sessions, the trust class of
+  `remote.toml`).
 - A stolen Funnel session cookie can acknowledge (and so remove from the page) the
   failed-password alerts without a passkey (security review 2026-11-10, GitHub #563, kept as a
   residual: the acknowledgement deletes the entries by owner decision of 2026-10-06). Push

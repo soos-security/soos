@@ -3,7 +3,7 @@
 //! Start sequence: tracing to stderr (journald; the fixed `info` filter of
 //! `logging::service_filter`, never `RUST_LOG`, GitHub #478) → refuse root → command line → default
 //! configuration path → bounded configuration load → either one of the local subcommands
-//! (`enroll-code`, `phone`, `passkeys list`, `passkeys remove N`) or the service: current-thread Tokio
+//! (`enroll-code`, `phone`, `passkeys list`, `passkeys remove N`, `sessions revoke-all`) or the service: current-thread Tokio
 //! runtime → socket directory and listener → `serve` until SIGTERM / SIGINT.
 //! Configuration-class failures exit `EXIT_CONFIG` (78, never restarted by the user unit),
 //! runtime failures exit `EXIT_RUNTIME` (1, restarted).
@@ -76,6 +76,7 @@ use soos_remote::push::{
 };
 use soos_remote::ring::RingSettings;
 use soos_remote::server::{serve, ServerState};
+use soos_remote::sessions_revoke::request_revoke_all;
 use soos_remote::socket::{bind_listener, prepare_socket_dir, SocketError};
 use soos_remote::{
     CAMERA_DAEMON_SOCKET_PATH, EXIT_CONFIG, EXIT_RUNTIME, KILL_SWITCH_PATH, MAX_PASSKEYS,
@@ -120,6 +121,19 @@ enum Command {
         #[command(subcommand)]
         action: PushAction,
     },
+    /// End the Funnel web sessions without removing a passkey.
+    Sessions {
+        #[command(subcommand)]
+        action: SessionsAction,
+    },
+}
+
+/// `soos-remote sessions …`.
+#[derive(Debug, Subcommand)]
+enum SessionsAction {
+    /// End every Funnel web session at its next request (a stolen session cookie included);
+    /// the registered passkeys are kept, so the phone signs in again with its passkey.
+    RevokeAll,
 }
 
 /// `soos-remote push …`.
@@ -234,6 +248,9 @@ fn main() -> ExitCode {
         Some(Command::Phone) => phone(&config, uid),
         Some(Command::Passkeys { action }) => passkeys(action, &config_path, credentials_path, uid),
         Some(Command::Push { action }) => push_command(action, &credentials_path, uid),
+        Some(Command::Sessions {
+            action: SessionsAction::RevokeAll,
+        }) => sessions_revoke_all(&config, uid),
         None => {
             // Which files are in effect (GitHub #533): the journal names the configuration and
             // the passkey store this service loaded, before anything else it does.
@@ -333,6 +350,30 @@ fn enroll_code(config: &RemoteConfig, uid: u32) -> ExitCode {
             "Open https://{rp_id} on the phone over the tailnet (VPN on), then tap \"Add this device's passkey\" and type the code."
         ))
     });
+    match printed {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::from(EXIT_RUNTIME),
+    }
+}
+
+/// `soos-remote sessions revoke-all` (GitHub #749): writes the local request file in the
+/// socket directory; the running service ends every web session at its next request or
+/// keep-alive (or at its next start), without touching the passkeys. No `rp_id` is needed.
+fn sessions_revoke_all(config: &RemoteConfig, uid: u32) -> ExitCode {
+    let Some(socket_dir) = config.socket_path.parent() else {
+        error!("socket path has no parent directory");
+        return ExitCode::from(EXIT_CONFIG);
+    };
+    if let Err(err) = prepare_socket_dir(socket_dir, uid) {
+        return socket_failure(&err, "socket directory refused");
+    }
+    if let Err(err) = request_revoke_all(socket_dir, &system_random()) {
+        error!(%err, "session revocation refused");
+        return ExitCode::from(EXIT_RUNTIME);
+    }
+    let printed =
+        say("Every Funnel web session ends at its next request; the registered passkeys are kept.")
+            .and_then(|()| say("Sign in again on the phone with your passkey."));
     match printed {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::from(EXIT_RUNTIME),

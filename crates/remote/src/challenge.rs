@@ -163,7 +163,7 @@ impl fmt::Debug for ChallengeStore {
 enum Pool {
     /// Bounded by `MAX_PENDING_CHALLENGES`, never evicts.
     Authenticated,
-    /// The tailnet unlock or camera-view entries of one allowed login: at most
+    /// The tailnet login (GitHub #751), unlock or camera-view entries of one allowed login: at most
     /// `MAX_PENDING_CHALLENGES` of them and `MAX_PENDING_TAILNET_CHALLENGES` in the whole
     /// `(class, purpose)` pool, never evicts (review PTSN-03).
     Caller(TailnetCaller),
@@ -187,7 +187,8 @@ fn pool_of(
         }
         (
             PathClass::Tailnet,
-            ChallengePurpose::Unlock
+            ChallengePurpose::Login
+            | ChallengePurpose::Unlock
             | ChallengePurpose::CameraView
             | ChallengePurpose::Ring
             | ChallengePurpose::LostMode

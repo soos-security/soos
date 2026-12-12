@@ -140,8 +140,17 @@ fn fixed_random() -> RandomSource {
     })
 }
 
-fn failing_random() -> RandomSource {
-    Arc::new(|_: &mut [u8]| -> Result<(), RandomError> { Err(RandomError::Failed) })
+/// Setup (GitHub #751): a source that fails every draw of an alerts epoch (8 bytes) and
+/// counts up otherwise, so the suite's tailnet caller can still sign in (challenge and
+/// session token) while the alerts view meets its RNG failure.
+fn failing_epoch_random() -> RandomSource {
+    let counter = counter_random();
+    Arc::new(move |buf: &mut [u8]| -> Result<(), RandomError> {
+        if buf.len() == 8 {
+            return Err(RandomError::Failed);
+        }
+        counter(buf)
+    })
 }
 
 #[derive(Clone)]
@@ -248,7 +257,7 @@ async fn start_alerts(env: &Env, journal: &ScriptedJournal, options: AlertOption
         let _ = rx.await;
     }));
     settle().await;
-    Harness {
+    let h = Harness {
         _dir: tempfile::tempdir().unwrap(),
         dir,
         path,
@@ -260,7 +269,12 @@ async fn start_alerts(env: &Env, journal: &ScriptedJournal, options: AlertOption
         server: Some(server),
         _frozen: frozen,
         secrets: Mutex::new(Vec::new()),
-    }
+        tailnet_cookie: Mutex::new(None),
+    };
+    // Setup (GitHub #751): with `rp_id` configured the state-changing tailnet routes need a
+    // web session, so the tailnet caller of this suite signs in once, as the web app does.
+    h.sign_in_tailnet().await;
+    h
 }
 
 /// Lets the server run many scheduler rounds without moving the clock.
@@ -634,7 +648,7 @@ async fn test_rmc_alerts_disabled_by_default() {
     }
 
     // Disabled with a source wired: the source is never used.
-    let env = Env::with_random(failing_random());
+    let env = Env::with_random(failing_epoch_random());
     let j = ScriptedJournal::new();
     let h = start_alerts(
         &env,
@@ -1876,7 +1890,7 @@ async fn test_rmc_alerts_ack_clears_history_end_to_end() {
 /// status and lock are unaffected.
 #[tokio::test(start_paused = true)]
 async fn test_rmc_alerts_rng_failure_is_unavailable() {
-    let env = Env::with_random(failing_random());
+    let env = Env::with_random(failing_epoch_random());
     let j = ScriptedJournal::new();
     let h = start_alerts(&env, &j, AlertOptions::enabled()).await;
     h.step_ms(500, 5000).await;

@@ -11,10 +11,12 @@
 //! (`421`) → classification (tailnet identity or Funnel marker, `403`) → Funnel class permit
 //! (`503 busy`) and Funnel host = `rp_id` (`421`) → route → Funnel session (revocation, then
 //! validation; `403 login_required`, register routes `403 forbidden`) and anonymous permit →
-//! route CSRF (`403`) → route gates (`allow_unlock`, `rp_id`, body presence, lockout) →
-//! anonymous body-read reservation → bounded body read (no mutex held) → handler. No logind
-//! call, stream slot, subscriber registration or body read happens before every check has
-//! passed, and every unlock needs a fresh passkey assertion with user verification.
+//! tailnet session of the state-changing tailnet routes when `rp_id` is configured (GitHub
+//! #751; `403 login_required`) → route CSRF (`403`) → route gates (`allow_unlock`, `rp_id`,
+//! body presence, lockout) → anonymous body-read reservation → bounded body read (no mutex
+//! held) → handler. No logind call, stream slot, subscriber registration or body read happens
+//! before every check has passed, and every unlock needs a fresh passkey assertion with user
+//! verification.
 //!
 //! Readings: one poller task reads logind every `poll_interval_ms` while at least one
 //! stream is open and publishes every read on a `watch` channel with a strictly increasing
@@ -125,12 +127,14 @@ use crate::ring::{RingRuntime, RingSettings};
 use crate::routes::{
     accepts_body, allow_header, camera_stream_token, check_alerts_ack_csrf, check_auth_csrf,
     check_camera_csrf, check_lock_csrf, check_push_csrf, check_read_fetch_metadata,
-    check_unlock_csrf, is_funnel_public, parse_alerts_ack_headers, route, Route, ASSET_LINKS_PATH,
+    check_unlock_csrf, is_funnel_public, parse_alerts_ack_headers, requires_tailnet_session, route,
+    Route, ASSET_LINKS_PATH,
 };
 use crate::self_origin::{
     check_tailnet_origin, system_self_addresses, OriginError, SelfAddressCache, SelfAddressSource,
 };
 use crate::session::{select_session, SessionProps};
+use crate::sessions_revoke::{take_revoke_request, RevokeRequest};
 use crate::status::{status_from, view_changed, Reading, StatusView};
 use crate::webauthn::{
     b64url_encode, parse_client_data, verify_registration, CeremonyType, RelyingParty,
@@ -197,6 +201,12 @@ type OfflineWiring = (
 /// Source of `checked_unix_ms` (Unix time in ms); production uses `SystemTime::now`.
 pub type UnixClock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
+/// Test hook of the web-session clock (GitHub #769): replaces the suspend-aware reading of
+/// `crate::websession::suspend_aware_now` so the 15 min idle and 8 h absolute limits follow a
+/// test clock instead of the host's `CLOCK_BOOTTIME - CLOCK_MONOTONIC`. Never set in
+/// production.
+pub type SessionClock = Arc<dyn Fn() -> Instant + Send + Sync>;
+
 /// The test hook of the intruder alarm light (spec §2.6): `Some(started_unix_ms)` for a
 /// `show`, `None` for a `clear`.
 pub type IntruderLightHook = Arc<dyn Fn(Option<u64>) + Send + Sync>;
@@ -207,6 +217,8 @@ pub struct ServerState<S: SessionSource> {
     uid: u32,
     source: S,
     unix_clock: UnixClock,
+    /// Test hook of the web-session clock (GitHub #769); `None` in production.
+    session_clock: Option<SessionClock>,
     seq_start: u64,
     random: RandomSource,
     credentials_path: Option<PathBuf>,
@@ -247,6 +259,7 @@ impl<S: SessionSource> ServerState<S> {
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
             }),
+            session_clock: None,
             seq_start: 0,
             random: system_random(),
             credentials_path: None,
@@ -479,6 +492,24 @@ impl<S: SessionSource> ServerState<S> {
     pub fn with_unix_clock(mut self, clock: UnixClock) -> Self {
         self.unix_clock = clock;
         self
+    }
+
+    /// Test hook: clock of the web-session lifetimes (GitHub #769). Production reads
+    /// `crate::websession::suspend_aware_now`, whose suspend offset is sampled from two kernel
+    /// clocks and can grow by 1 ms between two readings; a test pins the clock here so the
+    /// exact idle and absolute boundaries are deterministic.
+    #[must_use]
+    pub fn with_session_clock(mut self, clock: SessionClock) -> Self {
+        self.session_clock = Some(clock);
+        self
+    }
+
+    /// The web-session time: `suspend_aware` (the production reading) unless a test clock
+    /// is injected with [`ServerState::with_session_clock`].
+    fn session_time(&self, suspend_aware: Instant) -> Instant {
+        self.session_clock
+            .as_ref()
+            .map_or(suspend_aware, |clock| clock())
     }
 
     /// Test hook: value the shared reading counter holds before the first reservation
@@ -770,26 +801,54 @@ impl<S: SessionSource> Shared<S> {
         self.state.config.socket_path.parent()
     }
 
-    /// Revocation, then validation of a presented session (dispatch step 7, spec §4.3).
+    /// The owner's `soos-remote sessions revoke-all` request (GitHub #749): when the request
+    /// file was removed, every web session ends and one audit line counts them; an entry that
+    /// cannot be removed ends every session (fail closed) and is audited only when a session
+    /// actually ended. Called under the auth lock before every session validation, with the
+    /// web-session time of that validation (`now`, GitHub #769), which counts the live sessions.
+    fn take_owner_revocation(&self, auth: &mut AuthState, now: Instant) {
+        let Some(dir) = self.socket_dir() else {
+            return;
+        };
+        let request = take_revoke_request(dir);
+        if request == RevokeRequest::None {
+            return;
+        }
+        let ended = auth.sessions.revoke_all(now);
+        if request == RevokeRequest::Stuck {
+            debug!("session revocation request not removable: every session ends");
+        }
+        if request == RevokeRequest::Taken || ended > 0 {
+            audit::web_sessions_revoked(u64::try_from(ended).unwrap_or(u64::MAX));
+        }
+    }
+
+    /// Owner revocation, passkey revocation, then validation of a presented session (dispatch
+    /// step 7, spec §4.3).
     async fn validate_session(
         &self,
         presented: Option<[u8; 32]>,
         touch: Touch,
     ) -> Option<[u8; 32]> {
         let mut auth = self.auth.lock().await;
+        let now = self
+            .state
+            .session_time(crate::websession::suspend_aware_now());
+        self.take_owner_revocation(&mut auth, now);
         auth.revoke();
         let hash = presented?;
-        auth.sessions
-            .validate(crate::websession::suspend_aware_now(), &hash, touch)
+        auth.sessions.validate(now, &hash, touch)
     }
 
-    /// SSE keep-alive re-validation: revocation first, then [`Touch::Keep`].
+    /// SSE keep-alive re-validation: revocations first, then [`Touch::Keep`].
     async fn session_still_valid(&self, hash: &[u8; 32]) -> bool {
         let mut auth = self.auth.lock().await;
+        let now = self
+            .state
+            .session_time(crate::websession::suspend_aware_now());
+        self.take_owner_revocation(&mut auth, now);
         auth.revoke();
-        auth.sessions
-            .validate(crate::websession::suspend_aware_now(), hash, Touch::Keep)
-            .is_some()
+        auth.sessions.validate(now, hash, Touch::Keep).is_some()
     }
 
     /// Records one counted authentication failure of `key`.
@@ -874,16 +933,28 @@ impl<S: SessionSource> Shared<S> {
             self.auth.lock().await.store_snapshot(),
             Ok(Some(file)) if !file.passkeys.is_empty()
         );
-        json_value(
-            200,
-            &serde_json::json!({
-                "mode": mode,
-                "authenticated": true,
-                "passkeys": passkeys,
-                "unlock_enabled": config.allow_unlock && config.auth.rp_id.is_some(),
-                "enrollment": ctx.class == PathClass::Tailnet && config.auth.rp_id.is_some(),
-            }),
-        )
+        let mut body = serde_json::json!({
+            "mode": mode,
+            "authenticated": true,
+            "passkeys": passkeys,
+            "unlock_enabled": config.allow_unlock && config.auth.rp_id.is_some(),
+            "enrollment": ctx.class == PathClass::Tailnet && config.auth.rp_id.is_some(),
+        });
+        // GitHub #751: the tailnet page learns whether its state-changing actions need a web
+        // session and whether it holds one (reads stay open, so `authenticated` stays true).
+        if ctx.class == PathClass::Tailnet {
+            if let Some(fields) = body.as_object_mut() {
+                fields.insert(
+                    "session_required".to_string(),
+                    serde_json::Value::Bool(config.auth.rp_id.is_some()),
+                );
+                fields.insert(
+                    "session".to_string(),
+                    serde_json::Value::Bool(ctx.tailnet_session.is_some()),
+                );
+            }
+        }
+        json_value(200, &body)
     }
 
     /// The common tail of the login, unlock and camera options routes: lockout and options
@@ -1247,7 +1318,15 @@ pub async fn serve<S: SessionSource>(
     ));
     // The first observation of the passkey set: a change made while the service was stopped
     // is reported now, before any request (GitHub #478).
-    shared.auth.lock().await.revoke();
+    // A `sessions revoke-all` request written while the service was stopped is consumed now
+    // (GitHub #749). No web session exists before the first connection is accepted, so the
+    // instant that counts the live sessions cannot change the (zero) count: the session clock
+    // is not read here (GitHub #769).
+    {
+        let mut auth = shared.auth.lock().await;
+        auth.revoke();
+        shared.take_owner_revocation(&mut auth, Instant::now());
+    }
     let connections: Arc<Mutex<JoinSet<()>>> = Arc::new(Mutex::new(JoinSet::new()));
     let mut supervised: JoinSet<ServeError> = JoinSet::new();
     supervised.spawn(poller(Arc::clone(&shared)));
@@ -1546,6 +1625,11 @@ struct RequestContext {
     class: PathClass,
     /// The tailnet caller (`Some` exactly for the tailnet class).
     tailnet: Option<TailnetCaller>,
+    /// SHA-256 of a valid web-session token presented on the tailnet path (GitHub #751): read
+    /// only with `rp_id` configured, on the state-changing tailnet routes, the auth state, the
+    /// login verification and the logout. Kept apart from [`Self::session`] so the limiter
+    /// keys, challenge bindings, camera view owner and stream of a tailnet caller never change.
+    tailnet_session: Option<[u8; 32]>,
     /// Anonymous rate-limit bucket (Funnel only; `UNKNOWN` on the tailnet, never used there).
     hint: ClientHint,
     /// SHA-256 of a valid web-session token (Funnel only).
@@ -1577,6 +1661,29 @@ impl RequestContext {
     fn register_body_key(&self) -> LimitKey {
         self.tailnet
             .map_or_else(|| self.unlock_key(), LimitKey::TailnetRegister)
+    }
+
+    /// The limiter key of the login routes: the anonymous bucket of the client hint on Funnel,
+    /// the caller's own key on the tailnet (GitHub #751; shared with its unlock lockout).
+    fn login_key(&self) -> LimitKey {
+        match self.tailnet {
+            Some(caller) => LimitKey::Tailnet(caller),
+            None => LimitKey::FunnelAnonymous(self.hint),
+        }
+    }
+
+    /// The binding of a login challenge: the anonymous Funnel bucket, or the tailnet caller
+    /// (GitHub #751), so one allowed login never redeems another's challenge.
+    fn login_binding(&self) -> ChallengeBinding {
+        match self.tailnet {
+            Some(caller) => ChallengeBinding::Tailnet(caller),
+            None => ChallengeBinding::Login(self.hint),
+        }
+    }
+
+    /// The valid web session of this request on either path (logout, login replacement).
+    fn web_session(&self) -> Option<[u8; 32]> {
+        self.session.or(self.tailnet_session)
     }
 
     /// The lock-gate caller of this request (GitHub #607).
@@ -1736,11 +1843,14 @@ async fn handle_connection<S: SessionSource>(
                 return;
             }
         }
-        let (hint, presented) = if caller.class() == PathClass::Funnel {
-            (client_hint(&headers), session_token_hash(&headers))
+        // A web-session cookie is read on both paths: on the tailnet it opens the
+        // state-changing routes whenever `rp_id` is configured (GitHub #751).
+        let hint = if caller.class() == PathClass::Funnel {
+            client_hint(&headers)
         } else {
-            (ClientHint::UNKNOWN, None)
+            ClientHint::UNKNOWN
         };
+        let presented = session_token_hash(&headers);
         (normalized_host, caller, hint, presented)
     };
     let class = caller.class();
@@ -1823,6 +1933,28 @@ async fn handle_connection<S: SessionSource>(
             }
         }
     }
+    // GitHub #751 (second half of remedy (a) of review RIDN-01, GitHub #601): with `rp_id`
+    // configured, the state-changing tailnet routes need a valid web session, checked after
+    // the self-origin refusal and before any route work. The session is only read on the
+    // routes that use it; without `rp_id` no session can exist and the tailnet stays one-tap.
+    let mut tailnet_session = None;
+    if class == PathClass::Tailnet && config.auth.rp_id.is_some() {
+        if presented.is_some()
+            && (requires_tailnet_session(resolved)
+                || matches!(
+                    resolved,
+                    Route::AuthState | Route::LoginVerify | Route::Logout
+                ))
+        {
+            tailnet_session = shared.validate_session(presented, Touch::Refresh).await;
+        }
+        if requires_tailnet_session(resolved) && tailnet_session.is_none() {
+            debug!("tailnet request refused before routing: no web session");
+            let response = Response::json(403, "login_required");
+            answer(&mut stream, method, &response, class, &mut permits).await;
+            return;
+        }
+    }
 
     let ctx = RequestContext {
         parsed,
@@ -1830,6 +1962,7 @@ async fn handle_connection<S: SessionSource>(
         normalized_host,
         class,
         tailnet,
+        tailnet_session,
         hint,
         session,
     };
@@ -2056,22 +2189,18 @@ fn store_error_response(err: StoreError) -> Response {
     store_unavailable()
 }
 
-/// `POST /api/auth/login/options` (Funnel only).
+/// `POST /api/auth/login/options`: Funnel (anonymous bucket of the client hint) or tailnet
+/// (GitHub #751: the caller's own limiter key and challenge pool).
 async fn login_options<S: SessionSource>(shared: &Shared<S>, ctx: &RequestContext) -> Response {
-    if ctx.class != PathClass::Funnel {
-        return Response::json(403, "forbidden");
-    }
     if let Err(response) = auth_route_gate(shared, ctx, ACTION_LOGIN_OPTIONS) {
         return response;
     }
-    let key = LimitKey::FunnelAnonymous(ctx.hint);
-    let binding = ChallengeBinding::Login(ctx.hint);
     shared
         .issue_options(
-            key,
-            PathClass::Funnel,
+            ctx.login_key(),
+            ctx.class,
             ChallengePurpose::Login,
-            binding,
+            ctx.login_binding(),
             OptionsCredentials::Discoverable,
         )
         .await
@@ -2106,15 +2235,12 @@ async fn unlock_options<S: SessionSource>(shared: &Shared<S>, ctx: &RequestConte
         .await
 }
 
-/// `POST /api/auth/logout` (Funnel; with or without a session).
+/// `POST /api/auth/logout` (Funnel or tailnet; with or without a session).
 async fn logout<S: SessionSource>(shared: &Shared<S>, ctx: &RequestContext) -> Response {
-    if ctx.class != PathClass::Funnel {
-        return Response::json(403, "forbidden");
-    }
     if let Err(response) = auth_route_gate(shared, ctx, ACTION_LOGOUT) {
         return response;
     }
-    if let Some(hash) = ctx.session {
+    if let Some(hash) = ctx.web_session() {
         shared.auth.lock().await.sessions.remove(&hash);
     }
     let mut response = Response::json(200, "logged_out");
@@ -2124,24 +2250,22 @@ async fn logout<S: SessionSource>(shared: &Shared<S>, ctx: &RequestContext) -> R
     response
 }
 
-/// `POST /api/auth/login/verify` (Funnel only).
+/// `POST /api/auth/login/verify`: Funnel, or tailnet (GitHub #751) with the caller's own
+/// limiter key and challenge binding.
 async fn login_verify<S: SessionSource>(
     shared: &Shared<S>,
     ctx: &RequestContext,
     stream: &mut UnixStream,
     permits: &mut ClassPermits,
 ) -> Option<Response> {
-    if ctx.class != PathClass::Funnel {
-        return Some(Response::json(403, "forbidden"));
-    }
     if let Err(response) = auth_route_gate(shared, ctx, ACTION_LOGIN) {
         return Some(response);
     }
-    let key = LimitKey::FunnelAnonymous(ctx.hint);
+    let key = ctx.login_key();
     if shared.auth.lock().await.locked_out(key, Instant::now()) {
         return Some(Response::json(429, "rate_limited"));
     }
-    if ctx.session.is_none() {
+    if ctx.class == PathClass::Funnel && ctx.session.is_none() {
         match shared.capacity.reserve_anonymous_body_read(ctx.hint) {
             Ok(guard) => permits.body_read = Some(guard),
             Err(_) => return Some(Response::json(503, "busy")),
@@ -2172,9 +2296,9 @@ async fn login_verify<S: SessionSource>(
         let mut auth = shared.auth.lock().await;
         let checked = auth.check_assertion(
             rp,
-            PathClass::Funnel,
+            ctx.class,
             ChallengePurpose::Login,
-            &ChallengeBinding::Login(ctx.hint),
+            &ctx.login_binding(),
             &assertion,
             Instant::now(),
         );
@@ -2201,11 +2325,13 @@ async fn login_verify<S: SessionSource>(
     }
     let created = {
         let mut auth = shared.auth.lock().await;
-        if let Some(previous) = ctx.session {
+        if let Some(previous) = ctx.web_session() {
             auth.sessions.remove(&previous);
         }
         auth.sessions.create(
-            crate::websession::suspend_aware_now(),
+            shared
+                .state
+                .session_time(crate::websession::suspend_aware_now()),
             *token,
             verified.credential_hash,
         )
@@ -2213,7 +2339,7 @@ async fn login_verify<S: SessionSource>(
     let Ok(issued) = created else {
         return Some(Response::json(429, "too_many_sessions"));
     };
-    audit::login_accepted(PathClass::Funnel, &verified.credential_hash);
+    audit::login_accepted(ctx.class, &verified.credential_hash);
     let mut response = Response::json(200, "logged_in");
     response
         .extra_headers

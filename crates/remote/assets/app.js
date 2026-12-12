@@ -564,6 +564,10 @@ function showApp(state) {
   loginSection.hidden = true;
   statusCard.hidden = false;
   setLogoutHidden(state.mode !== "funnel");
+  // On the tailnet, Sign out is offered once a web session is held (GitHub #751).
+  if (state.session === true) {
+    setLogoutHidden(false);
+  }
   enrollSection.hidden = !(state.mode === "tailnet" && state.enrollment === true);
   if (!browserCapabilities().webauthn) {
     enrollButton.disabled = true;

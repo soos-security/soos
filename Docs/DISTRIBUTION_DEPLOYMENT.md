@@ -896,6 +896,10 @@ forwards logind's unlock request to it (not yet validated on hardware, matrix PA
 # and never touches the hint.
 exec 9>"${XDG_RUNTIME_DIR:?}/swaylock-presence.lock"
 flock -n 9 || exit 0
+# A locker started without this wrapper (the suspend lock `swaylock -f`, one started by hand)
+# already holds the screen: leave the hint alone. A second locker would fail at once and the
+# EXIT trap below would clear the hint while the screen is still locked (GitHub #539).
+pgrep -x -u "$(id -u)" swaylock >/dev/null && exit 0
 hint() {
     busctl --system call org.freedesktop.login1 /org/freedesktop/login1/session/auto \
         org.freedesktop.login1.Session SetLockedHint b "$1"
@@ -935,6 +939,13 @@ exec swayidle -w \
   `soos-remote` would keep reporting a locked session while the desktop is open (security
   review 2026-11-10, GitHub #517). With `swaylock-plugin` in the wrapper, use
   `pkill -x -USR1 swaylock-plugin`.
+- The `pgrep -x -u` line makes the wrapper leave at once, without touching `LockedHint`, when a
+  locker of your user already runs: for example the `before-sleep` suspend lock, followed by a
+  `loginctl lock-session` from the idle `timeout` or by a `soos-remote` lock (that lock has no
+  hint, so the companion sees an unlocked session and sends `LockSession`). Without it the
+  wrapper would set the hint, its own locker would fail on the held session lock, and the
+  `EXIT` trap would clear the hint again (GitHub #539). Change the name with the locker
+  (`swaylock-plugin`, `hyprlock`); it must stay the exact process name.
 - The documented line used alone, without `timeout` and `before-sleep`, never locks on idle or
   suspend.
 
@@ -950,8 +961,8 @@ in `/usr/local/bin` or `/usr/bin`, log out and back in, then run
 `gnome-extensions enable soos-lockscreen@soos` as the user (`Docs/LOCKSCREEN_WIDGET.md` §11).
 `/etc/soos/lockwidget.disable` turns it off for every user without uninstalling it.
 
-For `hyprlock`, put `hyprlock` in the wrapper and use `pkill -x -USR1 hyprlock` as the `unlock`
-hook, and keep your own suspend lock in `before-sleep` as above. Lock with
+For `hyprlock`, put `hyprlock` in the wrapper (and in its `pgrep -x` line) and use
+`pkill -x -USR1 hyprlock` as the `unlock` hook, and keep your own suspend lock in `before-sleep` as above. Lock with
 `loginctl lock-session`. Check the hint with
 `busctl --system get-property org.freedesktop.login1 /org/freedesktop/login1/session/auto org.freedesktop.login1.Session LockedHint`.
 

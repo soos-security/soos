@@ -560,7 +560,7 @@ pub async fn start_camera(
         let _ = rx.await;
     }));
     settle().await;
-    Harness {
+    let h = Harness {
         dir: dir.path().to_path_buf(),
         _dir: dir,
         path,
@@ -572,7 +572,13 @@ pub async fn start_camera(
         server: Some(server),
         _frozen: frozen,
         secrets: Mutex::new(Vec::new()),
-    }
+        tailnet_cookie: Mutex::new(None),
+    };
+    // Setup (GitHub #751): with `rp_id` configured the state-changing tailnet routes need a
+    // web session, so the tailnet caller of this suite signs in once, as the web app does
+    // (when the configuration holds a passkey to sign in with).
+    h.try_sign_in_tailnet().await;
+    h
 }
 
 // ---------------------------------------------------------------------------------------

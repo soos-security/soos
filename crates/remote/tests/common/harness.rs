@@ -17,7 +17,7 @@
 use std::future::Future;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
@@ -83,6 +83,8 @@ pub async fn settle() {
 pub struct TestClock {
     pub start: Instant,
     pub offset_ms: AtomicI64,
+    /// Extra ms the web-session clock runs ahead of the paused tokio clock (GitHub #769).
+    pub session_shift_ms: AtomicU64,
 }
 
 impl TestClock {
@@ -90,12 +92,18 @@ impl TestClock {
         Arc::new(Self {
             start: Instant::now(),
             offset_ms: AtomicI64::new(0),
+            session_shift_ms: AtomicU64::new(0),
         })
     }
 
     pub fn now_ms(&self) -> u64 {
         let elapsed = self.start.elapsed().as_millis() as i64;
         (BASE_UNIX_MS as i64 + elapsed + self.offset_ms.load(Ordering::SeqCst)) as u64
+    }
+
+    /// The web-session time: the paused tokio clock plus `session_shift_ms`.
+    pub fn session_now(&self) -> Instant {
+        Instant::now() + ms(self.session_shift_ms.load(Ordering::SeqCst))
     }
 
     pub fn shift_ms(&self, delta: i64) {
@@ -762,6 +770,10 @@ pub struct Harness {
     pub _frozen: FrozenClock,
     /// Every challenge and cookie value the harness saw (log hygiene needles).
     pub secrets: Mutex<Vec<String>>,
+    /// The web-session cookie that [`Via::Tailnet`] requests and the identity requests of
+    /// [`Harness::request`] carry once [`Harness::sign_in_tailnet`] ran (GitHub #751: with
+    /// `rp_id` configured the state-changing tailnet routes need a web session).
+    pub tailnet_cookie: Mutex<Option<String>>,
 }
 
 impl Harness {
@@ -805,8 +817,13 @@ impl Harness {
         let source = MockSource::unlocked();
         let clock = TestClock::new();
         let clock_fn = Arc::clone(&clock);
+        // The web-session clock follows the paused tokio clock only: the production
+        // suspend-aware clock adds the host's `CLOCK_BOOTTIME - CLOCK_MONOTONIC`, whose
+        // millisecond reading jitters and made the lifetime boundaries flaky (GitHub #769).
+        let session_fn = Arc::clone(&clock);
         let mut state = ServerState::new(config, UID, source.clone())
             .with_unix_clock(Arc::new(move || clock_fn.now_ms()))
+            .with_session_clock(Arc::new(move || session_fn.session_now()))
             .with_credentials_path(store_path.clone())
             .with_file_owner_uid(own_uid());
         if let Some(random) = options.random.clone() {
@@ -845,6 +862,7 @@ impl Harness {
             server: Some(server),
             _frozen: frozen,
             secrets: Mutex::new(Vec::new()),
+            tailnet_cookie: Mutex::new(None),
         }
     }
 
@@ -852,6 +870,11 @@ impl Harness {
     pub async fn advance_ms(&self, n: u64) {
         tokio::time::advance(ms(n)).await;
         settle().await;
+    }
+
+    /// Moves only the web-session clock forward by `n` ms (the tokio clock stays frozen).
+    pub fn shift_session_clock_ms(&self, n: u64) {
+        self.clock.session_shift_ms.fetch_add(n, Ordering::SeqCst);
     }
 
     /// Moves the virtual clock by `total` ms in `step` ms steps (periodic timers fire at
@@ -879,8 +902,34 @@ impl Harness {
         target: &str,
         extra: &[(&str, &str)],
     ) -> HttpResponse {
-        self.raw(&raw_request(method, target, &with_identity(extra)))
-            .await
+        let cookie = self.tailnet_cookie.lock().unwrap().clone();
+        let mut headers = with_identity(extra);
+        if let Some(cookie) = cookie.as_deref() {
+            headers.push(("Cookie", cookie));
+        }
+        self.raw(&raw_request(method, target, &headers)).await
+    }
+
+    /// Signs the owner in on the tailnet (owner passkey) and keeps the cookie for every later
+    /// [`Via::Tailnet`] and identity request of this harness (GitHub #751). Setup step of the
+    /// suites that exercise the state-changing tailnet routes with `rp_id` configured.
+    pub async fn sign_in_tailnet(&self) {
+        assert!(
+            self.try_sign_in_tailnet().await,
+            "tailnet login must succeed"
+        );
+    }
+
+    /// [`Self::sign_in_tailnet`] for a shared start function whose configurations may hold no
+    /// passkey (or no `rp_id`): true when a session was opened, false (no cookie) otherwise.
+    pub async fn try_sign_in_tailnet(&self) -> bool {
+        *self.tailnet_cookie.lock().unwrap() = None;
+        let response = self.login(&Via::Tailnet, &self.owner.clone()).await;
+        if response.status != 200 {
+            return false;
+        }
+        *self.tailnet_cookie.lock().unwrap() = Some(cookie_of(&response));
+        true
     }
 
     pub async fn get(&self, target: &str) -> HttpResponse {
@@ -1023,6 +1072,8 @@ pub enum Via {
     /// `tailscale funnel`: no identity, the marker `?1`, the client address set by
     /// `tailscaled`, and optionally the session cookie.
     Funnel { ip: String, cookie: Option<String> },
+    /// `tailscale serve` with the allowed identity and a web-session cookie (GitHub #751).
+    TailnetSession(String),
 }
 
 impl Via {
@@ -1037,6 +1088,7 @@ impl Via {
         match self {
             Self::Tailnet => Self::Tailnet,
             Self::TailnetAs(login) => Self::TailnetAs(login.clone()),
+            Self::TailnetSession(_) => Self::TailnetSession(cookie.to_string()),
             Self::Funnel { ip, .. } => Self::Funnel {
                 ip: ip.clone(),
                 cookie: Some(cookie.to_string()),
@@ -1053,6 +1105,11 @@ impl Via {
             Self::TailnetAs(login) => vec![
                 ("Host".to_string(), HOST.to_string()),
                 ("Tailscale-User-Login".to_string(), login.clone()),
+            ],
+            Self::TailnetSession(cookie) => vec![
+                ("Host".to_string(), HOST.to_string()),
+                ("Tailscale-User-Login".to_string(), LOGIN.to_string()),
+                ("Cookie".to_string(), cookie.clone()),
             ],
             Self::Funnel { ip, cookie } => {
                 let mut h = vec![
@@ -1180,8 +1237,17 @@ impl Harness {
         extra: &[(&str, &str)],
         body: Option<&str>,
     ) -> HttpResponse {
-        self.raw(&request_bytes(via, method, target, extra, body))
+        let via = self.signed_in(via);
+        self.raw(&request_bytes(&via, method, target, extra, body))
             .await
+    }
+
+    /// `via`, with the cookie of [`Self::sign_in_tailnet`] when it is [`Via::Tailnet`].
+    pub fn signed_in(&self, via: &Via) -> Via {
+        match (via, self.tailnet_cookie.lock().unwrap().as_ref()) {
+            (Via::Tailnet, Some(cookie)) => Via::TailnetSession(cookie.clone()),
+            _ => via.clone(),
+        }
     }
 
     pub async fn get_via(&self, via: &Via, target: &str) -> HttpResponse {
@@ -1198,7 +1264,8 @@ impl Harness {
         extra: &[(&str, &str)],
         declared: Option<usize>,
     ) -> Held {
-        let mut bytes = request_bytes(via, method, target, extra, None);
+        let via = self.signed_in(via);
+        let mut bytes = request_bytes(&via, method, target, extra, None);
         if let Some(len) = declared {
             let cut = bytes.len() - 2;
             let mut head = bytes[..cut].to_vec();
@@ -1365,6 +1432,15 @@ impl Harness {
         assert_eq!(response.status, 200, "login: {}", response.result_or_body());
         assert_eq!(response.result(), "logged_in");
         via.with_cookie(&cookie_of(&response))
+    }
+
+    /// A signed-in tailnet caller (owner passkey; GitHub #751): the state-changing tailnet
+    /// routes need this web session whenever `rp_id` is configured.
+    pub async fn tailnet_session(&self) -> Via {
+        let response = self.login(&Via::Tailnet, &self.owner.clone()).await;
+        assert_eq!(response.status, 200, "login: {}", response.result_or_body());
+        assert_eq!(response.result(), "logged_in");
+        Via::TailnetSession(cookie_of(&response))
     }
 
     /// The Unix time (s) of the injected clock.

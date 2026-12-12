@@ -73,6 +73,7 @@ pub mod routes;
 pub mod self_origin;
 pub mod server;
 pub mod session;
+pub mod sessions_revoke;
 pub mod socket;
 pub mod status;
 // The web cryptography moved to `soos-web-crypto` (GitHub #671); the paths stay.
@@ -283,6 +284,9 @@ pub const MAX_ENROLL_CODE_ATTEMPTS: u32 = 3;
 pub const ENROLL_CODE_FILE_NAME: &str = "enroll-code";
 /// Enrollment code file bound.
 pub const MAX_ENROLL_CODE_FILE_BYTES: usize = 256;
+/// Request file of `soos-remote sessions revoke-all` (socket directory, GitHub #749): the
+/// service ends every web session when it finds and removes it.
+pub const SESSIONS_REVOKE_FILE_NAME: &str = "sessions-revoke";
 /// Bounded store lock acquisition.
 pub const STORE_LOCK_TIMEOUT_MS: u64 = 500;
 /// `rp.name`, `user.name` and `user.displayName`.

@@ -234,7 +234,7 @@ async fn start_push(
         let _ = rx.await;
     }));
     settle().await;
-    Harness {
+    let h = Harness {
         _dir: tempfile::tempdir().unwrap(),
         dir,
         path,
@@ -246,7 +246,13 @@ async fn start_push(
         server: Some(server),
         _frozen: frozen,
         secrets: Mutex::new(Vec::new()),
-    }
+        tailnet_cookie: Mutex::new(None),
+    };
+    // Setup (GitHub #751): with `rp_id` configured the state-changing tailnet routes need a
+    // web session, so the tailnet caller of this suite signs in once, as the web app does
+    // (when the injected CSPRNG can draw a challenge and a session token).
+    h.try_sign_in_tailnet().await;
+    h
 }
 
 /// Lets the server run many scheduler rounds without moving the clock.

@@ -170,6 +170,7 @@ async fn start(
         server: Some(server),
         _frozen: frozen,
         secrets: Mutex::new(Vec::new()),
+        tailnet_cookie: Mutex::new(None),
     };
     (h, journal)
 }

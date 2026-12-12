@@ -500,6 +500,28 @@ pub fn is_funnel_public(route: Route) -> bool {
     )
 }
 
+/// Pure: the state-changing routes that need a web session on the tailnet path whenever
+/// `rp_id` is configured (GitHub #751, second half of remedy (a) of review RIDN-01, GitHub #601;
+/// owner decisions #601 Q1 a / Q2 a, extended to ring stop and intruder arm): `Lock`,
+/// `AlertsAck`, `PushSubscribe`, `PushUnsubscribe`, `PushTest`, `CameraStop`, `RingStop` and
+/// `IntruderArm`. Reads stay open; the routes that verify a fresh passkey assertion per action
+/// (unlock, lost mode, camera start, ring start, intruder disarm) and the enrollment routes
+/// (enrollment code) keep their own proof.
+#[must_use]
+pub fn requires_tailnet_session(route: Route) -> bool {
+    matches!(
+        route,
+        Route::Lock
+            | Route::AlertsAck
+            | Route::PushSubscribe
+            | Route::PushUnsubscribe
+            | Route::PushTest
+            | Route::CameraStop
+            | Route::RingStop
+            | Route::IntruderArm
+    )
+}
+
 /// Pure; the fetch-metadata rule of the API read routes (review RWEB-01): the tailnet path is
 /// authenticated by an identity header that `tailscale serve` adds to every request of a
 /// tailnet node, an ambient credential, so a read of `/api/status`, `/api/events`,

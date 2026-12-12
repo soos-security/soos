@@ -152,7 +152,7 @@ async fn start_with_push_in(dir: tempfile::TempDir, transport: &FakeTransport) -
         let _ = rx.await;
     }));
     settle().await;
-    Harness {
+    let h = Harness {
         dir: root,
         _dir: dir,
         path,
@@ -164,7 +164,12 @@ async fn start_with_push_in(dir: tempfile::TempDir, transport: &FakeTransport) -
         server: Some(server),
         _frozen: frozen,
         secrets: Mutex::new(Vec::new()),
-    }
+        tailnet_cookie: Mutex::new(None),
+    };
+    // Setup (GitHub #751): with `rp_id` configured the state-changing tailnet routes need a
+    // web session, so the tailnet caller of this suite signs in once, as the web app does.
+    h.sign_in_tailnet().await;
+    h
 }
 
 /// Subscribes one Apple endpoint with keys `ua` from the tailnet (push must be active).
@@ -316,8 +321,11 @@ async fn test_rpv_passkeys_route_empty_and_unavailable() {
 /// that identifies the caller.
 #[tokio::test(start_paused = true)]
 async fn test_rpv_audit_lines_carry_path_and_fingerprint() {
-    let (capture, _guard) = capture_logs();
     let h = Harness::start_with(Options::funnel()).await;
+    // Setup (GitHub #751): the tailnet lock below needs a tailnet web session, opened before
+    // the capture so that the audit lines counted here are the test's own.
+    h.sign_in_tailnet().await;
+    let (capture, _guard) = capture_logs();
     let owner = h.owner.clone();
     let owner_fp = fingerprint(&owner);
 

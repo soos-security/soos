@@ -201,7 +201,7 @@ async fn start_push(env: &Env, journal: &ScriptedJournal, transport: &FakeTransp
         let _ = rx.await;
     }));
     settle().await;
-    Harness {
+    let h = Harness {
         _dir: tempfile::tempdir().unwrap(),
         dir,
         path,
@@ -213,7 +213,12 @@ async fn start_push(env: &Env, journal: &ScriptedJournal, transport: &FakeTransp
         server: Some(server),
         _frozen: frozen,
         secrets: Mutex::new(Vec::new()),
-    }
+        tailnet_cookie: Mutex::new(None),
+    };
+    // Setup (GitHub #751): with `rp_id` configured the state-changing tailnet routes need a
+    // web session, so the tailnet caller of this suite signs in once, as the web app does.
+    h.sign_in_tailnet().await;
+    h
 }
 
 async fn pump() {
@@ -614,6 +619,8 @@ async fn test_ran_worker_resubscribe_without_funnel_session_is_refused() {
 
     // A cross-site or same-site initiator, from the tailnet and with a fresh session.
     let fresh = h.session(IP_A).await;
+    // Setup (GitHub #751): the idle wait above also ended the tailnet web session.
+    h.sign_in_tailnet().await;
     for via in [Via::Tailnet, fresh.clone()] {
         for site in ["same-site", "cross-site"] {
             let headers = [

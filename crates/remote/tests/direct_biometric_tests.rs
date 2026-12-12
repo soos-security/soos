@@ -238,8 +238,11 @@ async fn test_rdb_login_options_never_name_a_credential() {
     );
     let owner = h.owner.clone();
 
+    // GitHub #751: the login ceremony is served on the tailnet too (a web session opens the
+    // state-changing tailnet routes); its options stay discoverable and name no credential.
     let tailnet = h.login_options(&Via::Tailnet).await;
-    assert_result(&tailnet, 403, "forbidden");
+    assert_eq!(tailnet.status, 200, "tailnet: {}", tailnet.result_or_body());
+    assert_eq!(json_keys(&tailnet), LOGIN_KEYS.to_vec(), "tailnet");
     assert_no_id(&tailnet, &[&owner, &device], "tailnet");
 
     let session = h.session(IP_A).await;

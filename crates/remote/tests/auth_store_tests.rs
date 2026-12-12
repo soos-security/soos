@@ -837,3 +837,127 @@ fn test_rmc_secret_types_debug_is_redacted() {
         "{shown}"
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// `soos-remote sessions revoke-all` (GitHub #749; ADR 2026-12-12 "Local Revocation of Every
+// `soos-remote` Web Session"; matrix RSR1, RSR2)
+// ---------------------------------------------------------------------------------------
+
+/// RSR1: `revoke_all` drops every record, of every passkey, and returns the number of records
+/// that were still live; the dropped tokens never validate again and a new session can be
+/// created afterwards.
+#[test]
+fn test_rsr_revoke_all_ends_every_live_session() {
+    let t0 = Instant::now();
+    let cred_a = sha256(b"credential a");
+    let cred_b = sha256(b"credential b");
+    let mut store = WebSessionStore::new();
+    assert_eq!(store.revoke_all(t0), 0, "an empty store ends nothing");
+    store.create(t0, token(70), cred_a).unwrap();
+    let later = t0 + ms(WEB_SESSION_IDLE_MS - 1000);
+    store.create(later, token(71), cred_a).unwrap();
+    store.create(later, token(72), cred_b).unwrap();
+    // At `now`, the first record is idle past WEB_SESSION_IDLE_MS (expired, not yet purged).
+    let now = t0 + ms(WEB_SESSION_IDLE_MS + 10);
+    assert_eq!(store.len(), 3);
+    assert_eq!(store.revoke_all(now), 2, "only live records count as ended");
+    assert!(store.is_empty());
+    for n in [70, 71, 72] {
+        let hash = sha256(&token(n));
+        assert!(!store.contains(&hash));
+        assert_eq!(store.validate(now, &hash, Touch::Refresh), None);
+    }
+    store.create(now, token(73), cred_a).unwrap();
+    let fresh = sha256(&token(73));
+    assert_eq!(store.validate(now, &fresh, Touch::Refresh), Some(fresh));
+    assert_eq!(store.revoke_all(now), 1);
+}
+
+/// A private directory standing for the `0700` socket directory.
+fn private_dir() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    dir
+}
+
+/// RSR2: the request file is written atomically (`0600`, fixed line, no temp file left),
+/// replaces a previous request or a symbolic link without following it, and is consumed by
+/// exactly one `take`; a missing file is `None`; an entry that cannot be removed (a directory)
+/// is `Stuck` and stays; a failing generator writes nothing.
+#[test]
+fn test_rsr_revoke_request_file_lifecycle() {
+    use soos_remote::auth::{system_random, RandomError, RandomSource};
+    use soos_remote::sessions_revoke::{
+        request_revoke_all, take_revoke_request, RevokeRequest, RevokeRequestError,
+    };
+    use soos_remote::SESSIONS_REVOKE_FILE_NAME;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    assert_eq!(SESSIONS_REVOKE_FILE_NAME, "sessions-revoke");
+    let dir = private_dir();
+    let path = dir.path().join(SESSIONS_REVOKE_FILE_NAME);
+    assert_eq!(take_revoke_request(dir.path()), RevokeRequest::None);
+
+    request_revoke_all(dir.path(), &system_random()).unwrap();
+    let meta = std::fs::symlink_metadata(&path).unwrap();
+    assert!(meta.file_type().is_file());
+    assert_eq!(meta.mode() & 0o777, 0o600);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "soos-remote-sessions-revoke-v1\n"
+    );
+    let names: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        vec![SESSIONS_REVOKE_FILE_NAME.to_string()],
+        "no temp file left"
+    );
+    // A second request before the service consumed the first one is the same request.
+    request_revoke_all(dir.path(), &system_random()).unwrap();
+    assert_eq!(take_revoke_request(dir.path()), RevokeRequest::Taken);
+    assert!(std::fs::symlink_metadata(&path).is_err(), "consumed");
+    assert_eq!(take_revoke_request(dir.path()), RevokeRequest::None);
+
+    // A symbolic link is replaced by the request, never followed.
+    let target = dir.path().join("elsewhere");
+    std::fs::write(&target, b"keep").unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    request_revoke_all(dir.path(), &system_random()).unwrap();
+    assert!(std::fs::symlink_metadata(&path)
+        .unwrap()
+        .file_type()
+        .is_file());
+    assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+    assert_eq!(take_revoke_request(dir.path()), RevokeRequest::Taken);
+
+    // A symbolic link at the request name is consumed itself; its target stays.
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    assert_eq!(take_revoke_request(dir.path()), RevokeRequest::Taken);
+    assert!(std::fs::symlink_metadata(&path).is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+
+    // An entry that cannot be unlinked fails closed and stays for the owner to remove.
+    std::fs::create_dir(&path).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(take_revoke_request(dir.path()), RevokeRequest::Stuck);
+    assert_eq!(take_revoke_request(dir.path()), RevokeRequest::Stuck);
+    assert!(path.is_dir());
+    std::fs::remove_dir(&path).unwrap();
+
+    // A failing generator writes nothing.
+    let failing: RandomSource =
+        std::sync::Arc::new(|_: &mut [u8]| -> Result<(), RandomError> { Err(RandomError::Failed) });
+    assert_eq!(
+        request_revoke_all(dir.path(), &failing),
+        Err(RevokeRequestError::Write)
+    );
+    assert!(std::fs::symlink_metadata(&path).is_err());
+    assert_eq!(
+        RevokeRequestError::Write.to_string(),
+        "session revocation request not written"
+    );
+}

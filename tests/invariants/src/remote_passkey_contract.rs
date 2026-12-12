@@ -648,3 +648,38 @@ fn test_rmc_s23_secret_types_without_redaction_have_no_debug() {
         }
     }
 }
+
+/// GitHub #769 (WSCK3): the web-session clock hook is a test hook. The service binary never
+/// calls `with_session_clock`, every web-session lookup and creation in `server.rs` goes
+/// through `session_time(crate::websession::suspend_aware_now())` (production keeps the
+/// suspend-aware clock, GitHub #610), and the shared passkey harness pins the session clock
+/// to the paused tokio clock so lifetime boundaries never depend on the host's kernel clocks.
+#[test]
+fn test_wsck3_session_clock_hook_is_test_only_and_wired_in_the_harness() {
+    let main = strip_comments(production_part(&read("crates/remote/src/main.rs")));
+    assert!(
+        !main.contains("with_session_clock("),
+        "main.rs never calls the test hook with_session_clock"
+    );
+    let server = strip_comments(production_part(&read("crates/remote/src/server.rs")));
+    assert!(
+        server.contains("pub fn with_session_clock("),
+        "server.rs exposes the session clock hook"
+    );
+    let wrapped = "session_time(crate::websession::suspend_aware_now())";
+    assert_eq!(
+        server.matches(wrapped).count(),
+        3,
+        "both validations and the creation read the session clock through {wrapped}"
+    );
+    assert_eq!(
+        server.matches("suspend_aware_now()").count(),
+        server.matches(wrapped).count(),
+        "no web-session clock reading bypasses the session_time hook"
+    );
+    let harness = read("crates/remote/tests/common/harness.rs");
+    assert!(
+        harness.contains(".with_session_clock("),
+        "the passkey harness pins the web-session clock"
+    );
+}

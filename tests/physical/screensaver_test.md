@@ -366,6 +366,11 @@ hook from killing the `swaylock-presence` wrapper, GitHub #517), then:
    - **Test Case 1b (Double Lock)**: with the screen locked, run `loginctl lock-session` twice.
      **Expected Result**: the second wrapper exits at once (single instance), `LockedHint` is
      still `b true`, and the screen stays locked by the first locker (GitHub #539).
+   - **Test Case 1c (Locker Without Wrapper)**: lock with `swaylock -f` (no wrapper; the hint
+     stays `b false`), then run `loginctl lock-session`.
+     **Expected Result**: the wrapper leaves at once on its `pgrep -x -u` line;
+     `busctl --system monitor org.freedesktop.login1` (as root) shows no `SetLockedHint` call,
+     `LockedHint` stays `b false`, and the screen stays locked (GitHub #539).
 3. **Test Case 2 (Missing Hook)**: run `swaylock -C /dev/null -c 000000` directly, without the
    wrapper.
    - **Expected Result**: No scan and no unlock; the camera stays off until a password (or an
