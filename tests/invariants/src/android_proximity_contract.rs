@@ -1,0 +1,450 @@
+//! Static contract of the Android proximity token (GitHub #682, phone side; ADR "[2026-12-12]
+//! Android Proximity Token Service"; spec `AI/architect_spec_android_proximity_service.md`;
+//! matrix PXA1–PXA6).
+//!
+//! The Android tree is not built on the development host: these checks pin what can be verified
+//! statically (the UUIDs against the Rust contract, the permission allowlist, the component and
+//! code shape, no logging); `ProximityTest` (JVM) pins the key conversion, the UUIDs and the
+//! start/stop machine, and the `Android` CI job builds the app and runs it.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "Architectural invariant test runner utilizes direct assertions, panics, and indexing"
+)]
+
+use std::collections::BTreeSet;
+
+use crate::android_twa_contract::{
+    attr, elements, kotlin_main, main_sources, manifest, BUILD_SCRIPT, JVM_TESTS, KOTLIN_MAIN,
+    PERMISSIONS, PROXIMITY_KOTLIN_FILES,
+};
+use crate::remote_companion_contract::{exists, read};
+
+const GATT_RS: &str = "crates/proximity/src/gatt.rs";
+const CONTRACT_KT: &str = "Proximity.kt";
+const SERVICE_KT: &str = "ProximityService.kt";
+const ACTIVITY_KT: &str = "ProximityActivity.kt";
+const JVM_TEST: &str = "ProximityTest.kt";
+const SHORTCUTS: &str = "android/app/src/main/res/xml/shortcuts.xml";
+const PAIRING_DOC: &str = "Docs/PROXIMITY_PAIRING.md";
+const COMPANION_DOC: &str = "Docs/REMOTE_COMPANION.md";
+const ADR_TITLE: &str = "Android Proximity Token Service";
+const WALKTHROUGH: &str = "AI/walkthroughs/412_android_proximity_service.md";
+const SPEC: &str = "AI/architect_spec_android_proximity_service.md";
+
+/// The four permissions the owner approved on GitHub #682 (2026-12-12).
+const APPROVED: [&str; 4] = [
+    "android.permission.BLUETOOTH_ADVERTISE",
+    "android.permission.BLUETOOTH_CONNECT",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE",
+];
+
+/// The signature-level receiver permission androidx.core declares for the app itself (in the
+/// APK allowlist, never in the source manifest).
+const LIBRARY_PERMISSION: &str = "org.soos.remote.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION";
+
+/// The value of `<prefix>"<value>"` in `text` (the first occurrence).
+fn quoted_after(text: &str, prefix: &str) -> String {
+    let start = text
+        .find(prefix)
+        .unwrap_or_else(|| panic!("`{prefix}` not found"))
+        + prefix.len();
+    let end = text[start..].find('"').expect("closing quote") + start;
+    text[start..end].to_string()
+}
+
+/// The quoted entries of `readonly ALLOWED_PERMISSIONS=( ... )` in the build script.
+fn script_allowlist() -> BTreeSet<String> {
+    let script = read(BUILD_SCRIPT);
+    let start = script
+        .find("readonly ALLOWED_PERMISSIONS=(")
+        .expect("ALLOWED_PERMISSIONS");
+    let end = start + script[start..].find("\n)").expect("end of list");
+    script[start..end]
+        .lines()
+        .skip(1)
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| l.trim_matches('"').to_string())
+        .collect()
+}
+
+/// The three proximity sources, concatenated.
+fn proximity_sources() -> String {
+    PROXIMITY_KOTLIN_FILES
+        .iter()
+        .map(|f| kotlin_main(f))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// PXA1: the Kotlin UUID constants are byte-equal to the Rust contract of `gatt.rs`, and the JVM
+/// test pins the same literals.
+#[test]
+fn test_pxa1_kotlin_uuids_equal_the_rust_contract() {
+    let gatt = read(GATT_RS);
+    let rust_service = quoted_after(&gatt, "pub const PROXIMITY_SERVICE_UUID: &str = \"");
+    let rust_key = quoted_after(
+        &gatt,
+        "pub const PROXIMITY_KEY_CHARACTERISTIC_UUID: &str = \"",
+    );
+    let kotlin = kotlin_main(CONTRACT_KT);
+    assert_eq!(
+        quoted_after(&kotlin, "const val SERVICE_UUID = \""),
+        rust_service,
+        "{CONTRACT_KT} SERVICE_UUID equals {GATT_RS}"
+    );
+    assert_eq!(
+        quoted_after(&kotlin, "const val KEY_CHARACTERISTIC_UUID = \""),
+        rust_key,
+        "{CONTRACT_KT} KEY_CHARACTERISTIC_UUID equals {GATT_RS}"
+    );
+    assert_eq!(
+        quoted_after(&kotlin, "const val KEY_ALIAS = \""),
+        "soos-proximity-v1"
+    );
+    // The two UUIDs appear once each in the app sources: every use goes through the constants.
+    let sources: String = main_sources()
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    for uuid in [&rust_service, &rust_key] {
+        assert_eq!(sources.matches(uuid.as_str()).count(), 1, "{uuid} literal");
+    }
+    let test = read(&format!("{JVM_TESTS}/{JVM_TEST}"));
+    for needle in [
+        rust_service.as_str(),
+        rust_key.as_str(),
+        "fun uuidsMatchTheRustContract",
+        "fun knownX509KeyGivesItsUncompressedPoint",
+        "fun generatedKeyRoundTrips",
+        "fun anythingButAnUncompressedP256KeyIsRefused",
+        "fun nothingButTheUserStartsIt",
+        "fun everyStopEventStopsFromStartingOrRunning",
+    ] {
+        assert!(test.contains(needle), "{JVM_TEST} needs {needle}");
+    }
+}
+
+/// PXA2: the manifest permissions are exactly the allowlist of the APK check (minus the androidx
+/// signature permission, which only the merged manifest holds), and that allowlist is the four
+/// permissions of #735 plus the four the owner approved on #682; no scan, location or legacy
+/// Bluetooth permission anywhere.
+#[test]
+fn test_pxa2_manifest_permissions_are_exactly_the_allowlist() {
+    let xml = manifest();
+    let declared: BTreeSet<String> = elements(&xml, "uses-permission")
+        .iter()
+        .map(|(head, _)| attr(head, "android:name").expect("permission name"))
+        .collect();
+    let mut allowlist = script_allowlist();
+    assert!(
+        allowlist.remove(LIBRARY_PERMISSION),
+        "{BUILD_SCRIPT} allows the androidx receiver permission"
+    );
+    assert_eq!(declared, allowlist, "manifest permissions == APK allowlist");
+    let expected: BTreeSet<String> = PERMISSIONS.iter().map(|p| (*p).to_string()).collect();
+    assert_eq!(declared, expected, "the eight permissions");
+    for approved in APPROVED {
+        assert!(declared.contains(approved), "{approved} is declared");
+    }
+    let script = read(BUILD_SCRIPT);
+    for forbidden in [
+        "BLUETOOTH_SCAN",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "android.permission.BLUETOOTH\"",
+        "BLUETOOTH_ADMIN",
+        "BLUETOOTH_PRIVILEGED",
+        "neverForLocation",
+    ] {
+        assert!(!xml.contains(forbidden), "manifest contains {forbidden}");
+        assert!(
+            !script.contains(forbidden),
+            "{BUILD_SCRIPT} contains {forbidden}"
+        );
+    }
+    // Run-time requests name only declared permissions.
+    let contract = kotlin_main(CONTRACT_KT);
+    for permission in [
+        "android.permission.BLUETOOTH_ADVERTISE",
+        "android.permission.BLUETOOTH_CONNECT",
+        "android.permission.POST_NOTIFICATIONS",
+    ] {
+        assert!(contract.contains(permission), "{CONTRACT_KT}: {permission}");
+        assert!(declared.contains(permission));
+    }
+    assert!(contract.contains("const val MIN_SDK = 31"), "Android 12+");
+}
+
+/// PXA3: the service is a non-exported `connectedDevice` foreground service that only the app's
+/// own switch starts; it is never restarted by the system or at boot; its notification is
+/// "soos active", ongoing, with a Stop action; the switch is reached by a static shortcut, not
+/// by a second launcher entry or an exported component.
+#[test]
+fn test_pxa3_service_is_started_only_by_the_owner() {
+    let service = kotlin_main(SERVICE_KT);
+    for needle in [
+        "class ProximityService : Service()",
+        "START_NOT_STICKY",
+        "startForeground(",
+        "FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE",
+        "const val NOTIFICATION_TITLE = \"soos active\"",
+        "setOngoing(true)",
+        "setAction(ACTION_STOP)",
+        "PendingIntent.FLAG_IMMUTABLE",
+        "intent?.action == ACTION_START",
+        "ProximityEvent.BLUETOOTH_OFF",
+        "RECEIVER_NOT_EXPORTED",
+    ] {
+        assert!(service.contains(needle), "{SERVICE_KT} needs {needle}");
+    }
+    for forbidden in [
+        "START_STICKY",
+        "START_REDELIVER_INTENT",
+        "BOOT_COMPLETED",
+        "JobScheduler",
+        "AlarmManager",
+        "RECEIVER_EXPORTED",
+    ] {
+        assert!(
+            !service.contains(forbidden),
+            "{SERVICE_KT} must not use {forbidden}"
+        );
+    }
+    // Only the switch starts the service; the shell files never name it.
+    let activity = kotlin_main(ACTIVITY_KT);
+    assert!(activity.contains("startForegroundService("));
+    assert!(activity.contains("ProximityService.ACTION_START"));
+    assert!(activity.contains("ProximityService.ACTION_STOP"));
+    assert!(activity.contains("filterTouchesWhenObscured = true"));
+    for (path, text) in main_sources() {
+        let file = path.rsplit('/').next().unwrap();
+        if PROXIMITY_KOTLIN_FILES.contains(&file) {
+            continue;
+        }
+        assert!(
+            !text.contains("Proximity"),
+            "{path} never names the proximity token"
+        );
+    }
+    assert_eq!(
+        proximity_sources()
+            .matches("setAction(ProximityService.ACTION_START)")
+            .count(),
+        1,
+        "one start call site (the switch)"
+    );
+
+    // The shortcut opens the unexported switch; the launcher carries it as meta-data.
+    let xml = manifest();
+    let launcher = elements(&xml, "activity")
+        .into_iter()
+        .find(|(head, _)| attr(head, "android:name").is_some_and(|n| n.ends_with(".Launcher")))
+        .expect("Launcher");
+    assert!(launcher
+        .1
+        .contains("android:name=\"android.app.shortcuts\""));
+    assert!(launcher.1.contains("android:resource=\"@xml/shortcuts\""));
+    let shortcuts = read(SHORTCUTS);
+    assert_eq!(
+        shortcuts.matches("android:shortcutId=").count(),
+        1,
+        "one shortcut"
+    );
+    assert!(shortcuts.contains("android:targetClass=\"org.soos.remote.ProximityActivity\""));
+    assert!(shortcuts.contains("android:targetPackage=\"org.soos.remote\""));
+    assert!(
+        !shortcuts.contains("android:data"),
+        "the shortcut carries no data"
+    );
+}
+
+/// PXA4: the GATT and advertising contract of `Docs/PROXIMITY_PAIRING.md` and the key rules:
+/// one primary service, one read-only characteristic behind an encrypted, authenticated link;
+/// connectable advertising of the service UUID only, without a name; no bond API (the owner
+/// compares the code in Android's own dialog); a P-256 signing key in StrongBox when present,
+/// whose private half is never touched.
+#[test]
+fn test_pxa4_gatt_advertising_and_key_contract() {
+    let service = kotlin_main(SERVICE_KT);
+    for needle in [
+        "SERVICE_TYPE_PRIMARY",
+        "BluetoothGattCharacteristic.PROPERTY_READ,",
+        "BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED_MITM,",
+        "GATT_READ_NOT_PERMITTED",
+        "GATT_REQUEST_NOT_SUPPORTED",
+        "GATT_INVALID_OFFSET",
+        "ProximityContract.readSlice(",
+        "setConnectable(true)",
+        "setIncludeDeviceName(false)",
+        "setIncludeTxPowerLevel(false)",
+        "ADVERTISE_MODE_BALANCED",
+        "ADVERTISE_TX_POWER_MEDIUM",
+        "addServiceUuid(ParcelUuid(ProximityContract.SERVICE))",
+        "\"AndroidKeyStore\"",
+        "KeyProperties.PURPOSE_SIGN)",
+        "KeyProperties.DIGEST_SHA256",
+        "ECGenParameterSpec(\"secp256r1\")",
+        "generate(strongBox = true)",
+        "StrongBoxUnavailableException",
+        "setIsStrongBoxBacked(strongBox)",
+        "Sec1.uncompressedPoint(certificate.publicKey.encoded)",
+    ] {
+        assert!(service.contains(needle), "{SERVICE_KT} needs {needle}");
+    }
+    for forbidden in [
+        "PROPERTY_WRITE",
+        "PROPERTY_NOTIFY",
+        "PROPERTY_INDICATE",
+        "PERMISSION_WRITE",
+        "PERMISSION_READ,",
+        "PERMISSION_READ_ENCRYPTED,",
+        "addManufacturerData",
+        "addServiceData",
+        "setIncludeDeviceName(true)",
+        "setName(",
+        "createBond",
+        "setPairingConfirmation",
+        "setPin(",
+        "BluetoothLeScanner",
+        "startDiscovery",
+        "PrivateKey",
+        ".privateKey",
+        ".private",
+        "getEntry(",
+        "getKey(",
+        "deleteEntry",
+        "PURPOSE_ENCRYPT",
+        "PURPOSE_DECRYPT",
+        "PURPOSE_AGREE_KEY",
+        "PURPOSE_WRAP_KEY",
+    ] {
+        assert!(
+            !proximity_sources().contains(forbidden),
+            "the proximity sources must not use {forbidden}"
+        );
+    }
+    assert_eq!(
+        service.matches("addCharacteristic(").count(),
+        1,
+        "exactly one characteristic"
+    );
+    assert_eq!(
+        service.matches("addService(").count(),
+        1,
+        "exactly one service"
+    );
+    // The SEC1 conversion is the strict fixed-prefix form, never a lenient parser.
+    let contract = kotlin_main(CONTRACT_KT);
+    assert!(contract.contains("\"3059301306072a8648ce3d020106082a8648ce3d030107034200\""));
+    assert!(contract.contains("const val POINT_LENGTH = 65"));
+}
+
+/// PXA5: nothing is logged, printed or shown: no logging API, no Bluetooth address, and the
+/// switch never reads the key.
+#[test]
+fn test_pxa5_no_address_or_key_is_logged_or_shown() {
+    let sources = proximity_sources();
+    for forbidden in [
+        "android.util.Log",
+        "Log.",
+        "println(",
+        "printStackTrace",
+        "Toast",
+        ".address",
+        "getAddress",
+        "device.name",
+        "contentToString",
+        "joinToString",
+        "Base64",
+        "SharedPreferences",
+        "getSharedPreferences",
+        "openFileOutput",
+    ] {
+        assert!(
+            !sources.contains(forbidden),
+            "the proximity sources must not use {forbidden}"
+        );
+    }
+    let activity = kotlin_main(ACTIVITY_KT);
+    for forbidden in ["Sec1", "ProximityKey", "publicPoint", "KeyStore"] {
+        assert!(
+            !activity.contains(forbidden),
+            "{ACTIVITY_KT} must not use {forbidden}"
+        );
+    }
+    let service = kotlin_main(SERVICE_KT);
+    assert!(
+        service.contains("private object ProximityKey"),
+        "the key helper is private to the service file"
+    );
+    for file in PROXIMITY_KOTLIN_FILES {
+        assert!(exists(&format!("{KOTLIN_MAIN}/{file}")), "{file} exists");
+    }
+}
+
+/// PXA6: the ADR records the owner decision and the four permissions; the pairing page no
+/// longer says the phone side is missing and documents the app side; the companion guide, the
+/// matrix rows, the spec and walkthrough 412 exist.
+#[test]
+fn test_pxa6_docs_adr_matrix_and_walkthrough() {
+    let decisions = read("AI/DECISIONS.md");
+    let adr = decisions
+        .split("\n* **[")
+        .find(|entry| entry.contains(ADR_TITLE))
+        .expect("AI/DECISIONS.md records the Android proximity ADR");
+    for needle in APPROVED
+        .iter()
+        .map(|p| p.trim_start_matches("android.permission."))
+        .chain([
+            "#682",
+            "owner",
+            "POST_NOTIFICATIONS",
+            "connectedDevice",
+            "Android 12",
+            "StrongBox",
+            "soos active",
+        ])
+    {
+        assert!(
+            adr.contains(needle),
+            "the Android proximity ADR must cover `{needle}`"
+        );
+    }
+    let pairing = read(PAIRING_DOC);
+    for needle in [
+        "ProximityService",
+        "Proximity token",
+        "Android 12",
+        "POST_NOTIFICATIONS",
+        "soos active",
+    ] {
+        assert!(pairing.contains(needle), "{PAIRING_DOC}: `{needle}`");
+    }
+    for stale in ["**not built yet**", "Until that ships"] {
+        assert!(!pairing.contains(stale), "{PAIRING_DOC} still says {stale}");
+    }
+    let companion = read(COMPANION_DOC);
+    assert!(
+        companion.contains("Proximity token") && companion.contains("BLUETOOTH_ADVERTISE"),
+        "{COMPANION_DOC} describes the proximity token and its permissions"
+    );
+    let matrix = read("AI/VERIFICATION_MATRIX.md");
+    for row in ["PXA1", "PXA2", "PXA3", "PXA4", "PXA5", "PXA6"] {
+        assert_eq!(
+            matrix.matches(&format!("| {row} |")).count(),
+            1,
+            "AI/VERIFICATION_MATRIX.md has row {row} once"
+        );
+    }
+    assert!(exists(WALKTHROUGH), "{WALKTHROUGH}");
+    assert!(exists(SPEC), "{SPEC}");
+}

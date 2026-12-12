@@ -562,6 +562,13 @@ mod companion_wording_contract;
 #[cfg(all(test, unix))]
 mod android_twa_contract;
 
+/// Android proximity token (GitHub #682 phone side, ADR 2026-12-12 "Android Proximity Token
+/// Service", rows PXA1-PXA6): Kotlin UUIDs equal `gatt.rs`, manifest permissions exactly the APK
+/// allowlist, a non-exported `connectedDevice` service started only by the owner, the GATT,
+/// advertising and Keystore rules, nothing logged, docs.
+#[cfg(all(test, unix))]
+mod android_proximity_contract;
+
 /// Phone onboarding tour of the `soos-remote` web app: the single marked `localStorage` block
 /// (one key `soos-remote-tour-v1`, one fixed value, every access in one `try`/`catch`), no
 /// other storage API, fixed English text with the `soos-gui` wording, no data read, no request
