@@ -65,6 +65,14 @@ pub const PADDED_RECORD_PLAINTEXT_BYTES: usize = MAX_PUSH_PLAINTEXT_BYTES + 1;
 pub const PUSH_ENCRYPTED_BODY_BYTES: usize = 86 + PADDED_RECORD_PLAINTEXT_BYTES + 16;
 const _: () = assert!(PADDED_RECORD_PLAINTEXT_BYTES + 16 <= PUSH_RECORD_SIZE as usize);
 const _: () = assert!(PUSH_ENCRYPTED_BODY_BYTES <= soos_push_protocol::MAX_PUSH_BODY_BYTES);
+/// Length of the opaque per-install `Topic` of one message kind
+/// ([`webpush::VapidKey::message_topic`]): lowercase hex digits (ASCII letters and digits only,
+/// as Apple's push service requires), within the RFC 8030 limit of 32 characters (GitHub #602,
+/// ADR 2026-12-12 "Opaque Per-Install Web Push Topics").
+pub const PUSH_TOPIC_LEN: usize = 24;
+const _: () = assert!(PUSH_TOPIC_LEN <= soos_push_protocol::MAX_TOPIC_LEN);
+const _: () =
+    assert!(PUSH_TOPIC_LEN > 0 && PUSH_TOPIC_LEN.is_multiple_of(2) && PUSH_TOPIC_LEN <= 64);
 /// VAPID JWT lifetime (`exp = now + 12 h`, below Apple's 24 h).
 pub const VAPID_JWT_LIFETIME_S: u64 = 43_200;
 /// A cached VAPID JWT is reused for at most this long.

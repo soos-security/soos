@@ -32,7 +32,7 @@ use soos_web_crypto::webpush::{
 use soos_web_crypto::{RandomError, RandomSource};
 use soos_web_crypto::{
     MAX_PUSH_PLAINTEXT_BYTES, MIN_PLAUSIBLE_UNIX_S, PUSH_ENCRYPTED_BODY_BYTES, PUSH_RECORD_SIZE,
-    VAPID_JWT_LIFETIME_S, VAPID_JWT_REUSE_S,
+    PUSH_TOPIC_LEN, VAPID_JWT_LIFETIME_S, VAPID_JWT_REUSE_S,
 };
 
 // RFC 8291 Appendix A (research §3.1), base64url.
@@ -525,4 +525,69 @@ fn test_pmp2_padding_is_rfc8188_zero_padding_after_the_delimiter() {
     );
     assert_eq!(decrypt_aes128gcm(&padded, &ua_fixture), b"hello");
     assert_eq!(decrypt_aes128gcm(&unpadded, &ua_fixture), b"hello");
+}
+
+// ---------------------------------------------------------------------------------------
+// GitHub #602 (RPSH-01) — opaque per-install `Topic` values
+// ---------------------------------------------------------------------------------------
+
+/// The four message-kind labels of `soos-remote` (`PUSH_TOPIC`, `PUSH_OFFLINE_TOPIC`,
+/// `PUSH_ACTIVITY_TOPIC`, `PUSH_TEST_TOPIC`): derivation inputs, never sent on the wire.
+const TOPIC_LABELS: [&str; 4] = ["soosalerts", "soosonline", "soosactivity", "soostest"];
+
+/// POT1 (GitHub #602, ADR 2026-12-12 "Opaque Per-Install Web Push Topics"): the `Topic` of a
+/// message kind is HKDF-SHA-256 (RFC 5869) of the VAPID private scalar, salt
+/// `soos web push topic v1`, info = the kind label, rendered as `PUSH_TOPIC_LEN` (24) lowercase
+/// hex digits: a known answer for the RFC 8291 Appendix A key, ASCII letters and digits only
+/// (Apple `BadWebPushTopic`), within the RFC 8030 limit of 32, never the label itself, and
+/// stable across a reload of the stored key (collapsing survives a service restart).
+#[test]
+fn test_pot1_message_topic_known_answer_and_shape() {
+    assert_eq!(PUSH_TOPIC_LEN, 24);
+    const { assert!(PUSH_TOPIC_LEN <= soos_push_protocol::MAX_TOPIC_LEN) };
+    let key = rfc_key();
+    let expected = [
+        "781130aa0053dd5387935aaa",
+        "c083f88e65e6029309b04430",
+        "ae8033e55f7a9160ea85371a",
+        "5e3ac138207c3cdd9c1e615e",
+    ];
+    for (label, want) in TOPIC_LABELS.iter().zip(expected) {
+        let topic = key.message_topic(label).unwrap();
+        assert_eq!(topic, want, "{label}");
+        assert_eq!(topic.len(), PUSH_TOPIC_LEN);
+        assert!(
+            topic
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "{topic:?}"
+        );
+        assert!(!topic.contains("soos"), "{topic:?} names the product");
+        assert_eq!(key.message_topic(label).unwrap(), topic, "deterministic");
+        let restored = VapidKey::from_bytes(&key.to_bytes()).unwrap();
+        assert_eq!(restored.message_topic(label).unwrap(), topic, "stable");
+    }
+}
+
+/// POT2 (GitHub #602): the four kinds get four different topics (collapsing stays per kind),
+/// another install (another VAPID key, as after `soos-remote push reset`) gets four other
+/// topics, and no topic appears in what the push operator already sees of the key (the
+/// public key `k` of the `Authorization` header).
+#[test]
+fn test_pot2_message_topics_are_distinct_per_kind_and_per_key() {
+    let first = rfc_key();
+    let second = VapidKey::from_bytes(&[0x11; 32]).unwrap();
+    let mut seen = std::collections::HashSet::new();
+    for key in [&first, &second] {
+        let public = key.public_key_b64();
+        for label in TOPIC_LABELS {
+            let topic = key.message_topic(label).unwrap();
+            assert!(!public.contains(&topic), "{label}");
+            assert!(
+                seen.insert(topic),
+                "{label}: one topic per kind and per key"
+            );
+        }
+    }
+    assert_eq!(seen.len(), 8);
 }

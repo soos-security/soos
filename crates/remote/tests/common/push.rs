@@ -25,6 +25,7 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -32,9 +33,9 @@ use std::sync::{Arc, Mutex};
 use tokio::time::Instant;
 
 use soos_push_protocol::{DeliveryReply, DeliveryRequest, Outcome};
-use soos_remote::push::{PushTransport, TransportError};
+use soos_remote::push::{PushStore, PushTransport, TransportError};
 
-use super::passkey::{b64url, b64url_decode, sha256};
+use super::passkey::{b64url, b64url_decode, own_uid, sha256};
 
 // ---------------------------------------------------------------------------------------
 // Endpoints
@@ -149,6 +150,9 @@ pub struct FakeInner {
     /// Answers handed out before `default` (front first, one per call).
     pub queue: Mutex<VecDeque<Scripted>>,
     pub default: Mutex<Scripted>,
+    /// The push store of the service this transport serves (`bind_store`): its VAPID key
+    /// derives the opaque wire `Topic` of each message kind (GitHub #602).
+    pub store: Mutex<Option<PathBuf>>,
 }
 
 /// A `PushTransport` driven by the test.
@@ -163,6 +167,7 @@ impl FakeTransport {
             calls: Mutex::new(Vec::new()),
             queue: Mutex::new(VecDeque::new()),
             default: Mutex::new(Scripted::Reply(DELIVERED)),
+            store: Mutex::new(None),
         }))
     }
 
@@ -193,11 +198,37 @@ impl FakeTransport {
             .map(|(index, call)| (index, call.endpoint().to_string()))
     }
 
-    /// Calls whose topic is `topic`.
-    pub fn calls_with_topic(&self, topic: &str) -> Vec<Call> {
-        self.calls()
+    /// Records the push store of the service this transport is handed to (harness setup).
+    pub fn bind_store(&self, store: &Path) {
+        *self.0.store.lock().unwrap() = Some(store.to_path_buf());
+    }
+
+    /// The wire `Topic` of the message kind `label` (`PUSH_TOPIC`, `PUSH_OFFLINE_TOPIC`, …):
+    /// the opaque per-install value derived from the VAPID key of the bound store (GitHub
+    /// #602, ADR 2026-12-12 "Opaque Per-Install Web Push Topics").
+    pub fn wire_topic(&self, label: &str) -> String {
+        self.stored_wire_topic(label)
+            .expect("bind_store, and the service created its push store")
+    }
+
+    /// [`Self::wire_topic`], or `None` while no store is bound or the store file is absent.
+    fn stored_wire_topic(&self, label: &str) -> Option<String> {
+        let store = self.0.store.lock().unwrap().clone()?;
+        let file = PushStore::new(store, own_uid()).load().unwrap()?;
+        Some(file.key.message_topic(label).unwrap())
+    }
+
+    /// Calls of the message kind `label`: whose wire topic is [`Self::wire_topic`] of it.
+    /// Without a push store there is no VAPID key, so no call at all can have been made.
+    pub fn calls_with_topic(&self, label: &str) -> Vec<Call> {
+        let calls = self.calls();
+        let Some(topic) = self.stored_wire_topic(label) else {
+            assert!(calls.is_empty(), "calls were made without a push store");
+            return Vec::new();
+        };
+        calls
             .into_iter()
-            .filter(|c| c.topic() == Some(topic))
+            .filter(|c| c.topic() == Some(topic.as_str()))
             .collect()
     }
 

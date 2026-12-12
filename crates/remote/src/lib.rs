@@ -497,11 +497,14 @@ pub const PUSH_RETRY_DELAYS_MS: [u64; 2] = [5_000, 30_000];
 pub const PUSH_CARRY_FLUSH_MS: u64 = 900_000;
 /// `TTL` header of every notification.
 pub const PUSH_TTL_S: u32 = 43_200;
-/// `Topic` of alert summaries (an offline phone receives only the newest). ASCII letters and
+/// Kind label of alert summaries (an offline phone receives only the newest). Never sent as
+/// is: the `Topic` header is `VapidKey::message_topic(label)`, an opaque per-install value
+/// (GitHub #602, ADR 2026-12-12 "Opaque Per-Install Web Push Topics"). ASCII letters and
 /// digits only: `web.push.apple.com` answered `400 BadWebPushTopic` to a `-` (observed on the
 /// owner's iPhone, 2026-10-06), although RFC 8030 allows the base64url alphabet.
 pub const PUSH_TOPIC: &str = "soosalerts";
-/// `Topic` of the test notification (never replaces an undelivered alert); same alphabet.
+/// Kind label of the test notification (its own topic, so it never replaces an undelivered
+/// alert); same alphabet, derived like [`PUSH_TOPIC`].
 pub const PUSH_TEST_TOPIC: &str = "soostest";
 /// `Urgency` of every notification.
 pub const PUSH_URGENCY: soos_push_protocol::Urgency = soos_push_protocol::Urgency::High;
@@ -777,8 +780,8 @@ pub const OFFLINE_STOP_DEADLINE_MS: u64 = 3000;
 pub const OFFLINE_UNMONITORED_RELEASE_TICKS: u32 = 12;
 /// Delays of the retries of one back-online notice for one subscription.
 pub const OFFLINE_RETRY_DELAYS_MS: [u64; 4] = [5_000, 30_000, 120_000, 600_000];
-/// `Topic` of a back-online notice (never replaces an undelivered alert); ASCII letters and
-/// digits only.
+/// Kind label of a back-online notice (its own topic, so it never replaces an undelivered
+/// alert); ASCII letters and digits only, derived like [`PUSH_TOPIC`].
 pub const PUSH_OFFLINE_TOPIC: &str = "soosonline";
 
 const _: () = assert!(NETWORK_READ_DEADLINE_MS < OFFLINE_TICK_MS);
@@ -812,7 +815,8 @@ pub const SERVICE_LOG_DIRECTIVE: &str = "info";
 pub const PASSKEY_BASELINE_FILE_NAME: &str = "remote-passkeys-seen.json";
 /// Largest passkey baseline file.
 pub const MAX_PASSKEY_BASELINE_BYTES: usize = 1024;
-/// `Topic` of an activity notice (passkey set changed, Funnel unlock); ASCII letters only.
+/// Kind label of an activity notice (passkey set changed, Funnel unlock); ASCII letters only,
+/// derived like [`PUSH_TOPIC`].
 pub const PUSH_ACTIVITY_TOPIC: &str = "soosactivity";
 /// Shortest spacing between two activity notices (notices noted in between are merged).
 pub const ACTIVITY_PUSH_MIN_INTERVAL_MS: u64 = 60_000;

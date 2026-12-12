@@ -957,3 +957,65 @@ fn test_pmp4_bodies_are_padded_and_the_push_metadata_is_documented() {
         );
     }
 }
+
+/// POT4 (GitHub #602, RPSH-01, ADR 2026-12-12 "Opaque Per-Install Web Push Topics"): the
+/// `Topic` header never names the message kind. `build_request` of `push.rs` sends
+/// `key.message_topic(<label>)`, never a kind label itself; no other production source of the
+/// companion family builds a `DeliveryRequest` topic; `VapidKey::message_topic` derives the value
+/// with HMAC-SHA-256 from the private scalar (`to_bytes`) under its own salt and renders
+/// `PUSH_TOPIC_LEN` hex digits. `Docs/REMOTE_COMPANION.md` documents the opaque topics and what
+/// happens to pending messages after `soos-remote push reset`.
+#[test]
+fn test_pot4_topics_are_opaque_and_documented() {
+    let push = code_of(PUSH_RS);
+    let build = body_of(&push, "fn build_request(");
+    assert!(
+        build.contains("topic: Some(key.message_topic(topic)?)"),
+        "build_request sends the opaque per-install topic"
+    );
+    assert!(
+        !build.contains("topic.to_owned()") && !build.contains("topic.to_string()"),
+        "build_request never sends a kind label"
+    );
+    for (rel, content) in crate::remote_companion_contract::remote_family_rust_files() {
+        let code = strip_comments(production_part(&content));
+        if rel == PUSH_RS {
+            assert_eq!(code.matches("topic: Some(").count(), 1, "{rel}");
+            continue;
+        }
+        assert!(
+            !code.contains("topic: Some("),
+            "{rel}: only build_request sets a push topic"
+        );
+    }
+    let webpush = code_of(WEBPUSH_RS);
+    let derive = body_of(&webpush, "pub fn message_topic(");
+    for needle in [
+        "TOPIC_SALT",
+        "self.to_bytes()",
+        "hmac_sha256(",
+        "PUSH_TOPIC_LEN",
+    ] {
+        assert!(derive.contains(needle), "message_topic uses {needle}");
+    }
+    assert!(webpush.contains("const TOPIC_SALT: &[u8] = b\"soos web push topic v1\";"));
+    let doc = read("Docs/REMOTE_COMPANION.md")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for needle in [
+        "opaque per-install `Topic`",
+        "derived from the VAPID private key",
+        "`soos-remote push reset`",
+        "pending",
+    ] {
+        assert!(
+            doc.contains(needle),
+            "Docs/REMOTE_COMPANION.md names {needle}"
+        );
+    }
+    assert!(
+        !doc.contains("the `Topic` header (one per message kind: `soosalerts`"),
+        "the documentation no longer says the topic names the kind"
+    );
+}
