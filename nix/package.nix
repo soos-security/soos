@@ -63,9 +63,7 @@ rustPlatform.buildRustPackage {
   postPatch = ''
     substituteInPlace crates/gui/src/privileged.rs \
       --replace-fail '"/usr/bin/pkexec"' '"/run/wrappers/bin/pkexec"' \
-      --replace-fail '"/usr/bin/systemctl"' '"/run/current-system/sw/bin/systemctl"' \
-      --replace-fail '"/usr/bin/touch"' '"/run/current-system/sw/bin/touch"' \
-      --replace-fail '"/usr/bin/rm"' '"/run/current-system/sw/bin/rm"'
+      --replace-fail '"/usr/bin/systemctl"' '"/run/current-system/sw/bin/systemctl"'
     substituteInPlace crates/admin-cli/src/programs.rs \
       --replace-fail '"/usr/sbin/usermod"' '"/run/current-system/sw/bin/usermod"' \
       --replace-fail '"/usr/bin/journalctl"' '"/run/current-system/sw/bin/journalctl"' \
