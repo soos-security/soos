@@ -267,7 +267,7 @@ fn camera_functions_outside_modules() -> Vec<(String, String, Vec<String>)> {
             (|n: &str| n.contains("camera")) as fn(&str) -> bool,
         ),
         (
-            "crates/remote/src/http.rs",
+            "crates/companion-http/src/http.rs",
             vec!["encode_camera_stream_head", "encode_camera_part_head"],
             (|n: &str| n.starts_with("encode_camera")) as fn(&str) -> bool,
         ),
@@ -796,10 +796,10 @@ const PINNED_MANDATORY_HEADERS: &str =
 
 #[test]
 fn test_rlc_s6_page_reads_the_stream_into_a_canvas() {
-    let http = read("crates/remote/src/http.rs");
+    let http = read("crates/companion-http/src/http.rs");
     assert!(
         http.contains(PINNED_MANDATORY_HEADERS),
-        "crates/remote/src/http.rs MANDATORY_HEADERS (CSP included) must stay byte-identical (ADR item 6)"
+        "crates/companion-http/src/http.rs MANDATORY_HEADERS (CSP included) must stay byte-identical (ADR item 6)"
     );
     assert_eq!(
         http.matches("Content-Security-Policy:").count(),

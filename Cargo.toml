@@ -17,6 +17,7 @@ members = [
     "crates/remote",
     "crates/web-crypto",
     "crates/preview-jpeg",
+    "crates/companion-http",
     "crates/ring",
     "crates/push-protocol",
     "crates/push-sender",
@@ -147,6 +148,9 @@ soos-remote = { path = "crates/remote", version = "0.1.0" }
 soos-web-crypto = { path = "crates/web-crypto", version = "0.1.0" }
 # JPEG path of the soos-remote live camera view (GitHub #671); only soos-remote depends on it
 soos-preview-jpeg = { path = "crates/preview-jpeg", version = "0.1.0" }
+# Bounded HTTP/1.1 framing of soos-remote (head parser, body reader, response encoders;
+# GitHub #671); only soos-remote depends on it
+soos-companion-http = { path = "crates/companion-http", version = "0.1.0" }
 # Find-my-PC ring of soos-remote (GitHub #678); a leaf crate, no soos dependency
 soos-ring = { path = "crates/ring", version = "0.1.0" }
 soos-push-protocol = { path = "crates/push-protocol", version = "0.1.0" }

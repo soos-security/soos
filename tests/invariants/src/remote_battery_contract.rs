@@ -496,7 +496,9 @@ fn test_rbs_s6_no_new_dependency() {
         "serde_json",
         "toml",
         "clap",
-        "httparse",
+        // GitHub #671 PR 3 (Planned Contract Migration, spec rule 6): `httparse` left with the
+        // HTTP framing for `soos-companion-http`.
+        "soos-companion-http",
         "zbus",
         "zeroize",
         "p256",
@@ -522,7 +524,7 @@ fn test_rbs_s6_no_new_dependency() {
     expected.sort_unstable();
     assert_eq!(
         keys, expected,
-        "crates/remote [dependencies] must equal the post-#345 set plus soos-ring (GitHub #678), soos-intruder (GitHub #743) and qrcodegen (GitHub #735), with the web cryptography moved to soos-web-crypto and the JPEG path to soos-preview-jpeg (GitHub #671)"
+        "crates/remote [dependencies] must equal the post-#345 set plus soos-ring (GitHub #678), soos-intruder (GitHub #743) and qrcodegen (GitHub #735), with the web cryptography moved to soos-web-crypto the JPEG path to soos-preview-jpeg and the HTTP framing to soos-companion-http (GitHub #671)"
     );
     let dev: Vec<&str> = toml_table(&manifest, "dev-dependencies");
     for line in &dev {

@@ -28,7 +28,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
 clap = { workspace = true }
-httparse = { workspace = true }
+# The bounded HTTP/1.1 framing and `httparse` live in soos-companion-http (GitHub #671).
+soos-companion-http = { workspace = true }
 zbus = { workspace = true }
 zeroize = { workspace = true }
 # In-house WebAuthn passkeys (ADR 2026-10-06, spec §3.4): pure-Rust RustCrypto only. The

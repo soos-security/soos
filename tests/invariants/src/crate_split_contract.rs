@@ -133,7 +133,8 @@ fn test_spl19_granularity_rule_counts_src_lines() {
 
 // ---------------------------------------------------------------------------------------
 // Extraction PRs (spec section 6). PR 1: `soos-web-crypto` (SPL1-SPL4, SPL7, SPL11); PR 2:
-// `soos-preview-jpeg` (SPL1-SPL4, SPL7, SPL12).
+// `soos-preview-jpeg` (SPL1-SPL4, SPL7, SPL12); PR 3: `soos-companion-http` (SPL1-SPL4, SPL7,
+// SPL14).
 // ---------------------------------------------------------------------------------------
 
 /// One crate extracted from `crates/remote` or `crates/daemon`.
@@ -149,7 +150,7 @@ struct Extracted {
 }
 
 /// Every crate extracted so far, in the order of spec section 6.
-const EXTRACTED: [Extracted; 2] = [
+const EXTRACTED: [Extracted; 3] = [
     Extracted {
         dir: "crates/web-crypto",
         package: "soos-web-crypto",
@@ -162,17 +163,24 @@ const EXTRACTED: [Extracted; 2] = [
         doc: "Docs/PREVIEW_JPEG_CRATE.md",
         soos_deps: &["soos-protocol"],
     },
+    Extracted {
+        dir: "crates/companion-http",
+        package: "soos-companion-http",
+        doc: "Docs/COMPANION_HTTP_CRATE.md",
+        soos_deps: &[],
+    },
 ];
 
 /// The `soos-*` crates `soos-remote` may depend on in `[dependencies]`: the pre-split set plus
 /// every crate extracted from it (spec section 4 graph).
-const REMOTE_SOOS_DEPS: [&str; 6] = [
+const REMOTE_SOOS_DEPS: [&str; 7] = [
     "soos-protocol",
     "soos-push-protocol",
     "soos-ring",
     "soos-intruder",
     "soos-web-crypto",
     "soos-preview-jpeg",
+    "soos-companion-http",
 ];
 
 /// The moved constants of PR 1, each defined once in `crates/web-crypto/src/lib.rs`.
@@ -204,6 +212,20 @@ const PREVIEW_JPEG_CONSTANTS: [&str; 7] = [
     "CAMERA_MAX_SOURCE_HEIGHT",
     "CAMERA_MAX_SCRATCH_BYTES",
     "MAX_CAMERA_JPEG_BYTES",
+];
+
+/// The moved constants of PR 3, each defined once in `crates/companion-http/src/lib.rs`.
+const COMPANION_HTTP_CONSTANTS: [&str; 10] = [
+    "MAX_REQUEST_HEAD_BYTES",
+    "MAX_HEADERS",
+    "MAX_PATH_LEN",
+    "RESPONSE_WRITE_TIMEOUT_MS",
+    "MAX_AUTH_BODY_BYTES",
+    "BODY_READ_TIMEOUT_MS",
+    "MAX_BODY_CHUNKS",
+    "MAX_CHUNK_SIZE_DIGITS",
+    "CAMERA_STREAM_BOUNDARY",
+    "CAMERA_STREAM_CONTENT_TYPE",
 ];
 
 /// Dependency keys of a manifest table (`name = …`, `name.workspace = true`).
@@ -447,6 +469,7 @@ fn test_spl4_family_scans_cover_extracted_crates() {
     for moved in [
         "crates/web-crypto/src/webauthn.rs",
         "crates/preview-jpeg/src/camera_jpeg.rs",
+        "crates/companion-http/src/http.rs",
     ] {
         assert!(
             family.iter().any(|(rel, _)| rel == moved),
@@ -558,6 +581,11 @@ fn test_spl7_moved_constants_are_single_sourced() {
             "crates/preview-jpeg",
             "soos_preview_jpeg",
             &PREVIEW_JPEG_CONSTANTS[..],
+        ),
+        (
+            "crates/companion-http",
+            "soos_companion_http",
+            &COMPANION_HTTP_CONSTANTS[..],
         ),
     ] {
         let lib_rel = format!("{dir}/src/lib.rs");
@@ -772,4 +800,64 @@ fn test_spl12_jpeg_encoder_moves_with_its_licence_exception() {
         1,
         "\"IJG\" appears exactly once in deny.toml"
     );
+}
+
+#[test]
+fn test_spl14_remote_leaf_crates_own_their_domain() {
+    // PR 3: `soos-companion-http` owns the HTTP framing, `httparse` and the HTTP head and body
+    // bounds; the companion keeps the module path through a re-export (spec rule 2).
+    assert!(
+        exists("crates/companion-http/src/http.rs"),
+        "crates/companion-http/src/http.rs must exist"
+    );
+    assert!(
+        !exists("crates/remote/src/http.rs"),
+        "crates/remote/src/http.rs moved to soos-companion-http"
+    );
+    assert!(
+        read("crates/companion-http/src/lib.rs").contains("\npub mod http;\n"),
+        "soos-companion-http declares its `http` module"
+    );
+    let remote_lib = strip_comments(&read("crates/remote/src/lib.rs"));
+    assert!(
+        remote_lib.contains("pub use soos_companion_http::http;")
+            && !remote_lib.contains("pub mod http;"),
+        "crates/remote/src/lib.rs re-exports the moved `http` module (spec rule 2)"
+    );
+    let http_manifest = read("crates/companion-http/Cargo.toml");
+    assert!(
+        dependency_keys(&http_manifest, "dependencies").contains(&"httparse".to_string()),
+        "soos-companion-http declares httparse"
+    );
+    // `httparse` is used by the moved module only.
+    let httparse_sites: Vec<String> = remote_family_rust_files()
+        .into_iter()
+        .filter(|(_, content)| strip_comments(production_part(content)).contains("httparse::"))
+        .map(|(rel, _)| rel)
+        .collect();
+    assert_eq!(
+        httparse_sites,
+        vec!["crates/companion-http/src/http.rs".to_string()],
+        "httparse is called from the HTTP framing module only"
+    );
+    for (rel, manifest) in member_manifests() {
+        if rel == "crates/companion-http/Cargo.toml" {
+            continue;
+        }
+        for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            assert!(
+                !dependency_keys(&manifest, table).contains(&"httparse".to_string()),
+                "{rel} [{table}] must not declare httparse (owned by soos-companion-http)"
+            );
+        }
+    }
+    // No application state crosses into the framing crate: only its own constants and
+    // external crates are named, never a companion module.
+    let http = strip_comments(production_part(&read("crates/companion-http/src/http.rs")));
+    for forbidden in ["soos_remote", "tracing::", "zbus", "tokio::process"] {
+        assert!(
+            !http.contains(forbidden),
+            "crates/companion-http/src/http.rs must not use {forbidden}"
+        );
+    }
 }

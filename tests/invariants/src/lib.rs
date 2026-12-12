@@ -667,6 +667,8 @@ mod tests {
             "setup-tui",
             // GitHub #671 PR 2: the JPEG path of the live camera view (21 -> 22).
             "preview-jpeg",
+            // GitHub #671 PR 3: the HTTP framing extracted from soos-remote (22 -> 23).
+            "companion-http",
         ];
 
         for crate_name in business_crates {

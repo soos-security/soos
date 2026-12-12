@@ -54,7 +54,8 @@ pub mod challenge;
 pub mod config;
 pub mod credentials;
 pub mod enroll;
-pub mod http;
+// The HTTP framing moved to `soos-companion-http` (GitHub #671); the path stays.
+pub use soos_companion_http::http;
 pub mod identity;
 pub(crate) mod intruder;
 pub mod journal;
@@ -104,16 +105,12 @@ pub const MAX_CONNECTIONS: usize = 16;
 /// Concurrent tailnet `/api/events` streams; further ones get `503`. Funnel streams have
 /// their own cap, `MAX_FUNNEL_SSE_STREAMS`, and never take one of these (review RWEB-01).
 pub const MAX_SSE_STREAMS: usize = 4;
-/// Largest request head (bytes); larger → `431`.
-pub const MAX_REQUEST_HEAD_BYTES: usize = 8192;
-/// Most request headers; more → `431`.
-pub const MAX_HEADERS: usize = 32;
-/// Longest request path without query (bytes); longer → `414`.
-pub const MAX_PATH_LEN: usize = 256;
+// HTTP head bounds: defined once in `soos-companion-http` (GitHub #671), re-exported here.
+pub use soos_companion_http::{
+    MAX_HEADERS, MAX_PATH_LEN, MAX_REQUEST_HEAD_BYTES, RESPONSE_WRITE_TIMEOUT_MS,
+};
 /// Deadline for a complete request head; exceeded → connection closed without response.
 pub const REQUEST_HEAD_TIMEOUT_MS: u64 = 5000;
-/// Deadline for writing a response or an SSE event; exceeded → connection dropped.
-pub const RESPONSE_WRITE_TIMEOUT_MS: u64 = 2000;
 /// Interval at which an open stream re-sends the newest reading.
 pub const SSE_KEEPALIVE_MS: u64 = 15_000;
 /// Longest stream lifetime (30 min); the browser reconnects.
@@ -194,18 +191,14 @@ pub const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
 pub const SELF_ADDRESS_CACHE_MS: u64 = 1000;
 /// Most interface addresses accepted from one enumeration; more fails closed (GitHub #601).
 pub const MAX_SELF_ADDRESSES: usize = 1024;
-/// Largest request body on a body route.
-pub const MAX_AUTH_BODY_BYTES: usize = 8192;
 /// Most entries accepted in the registration `transports` field (WebAuthn defines six).
 pub const MAX_TRANSPORT_FIELD_ENTRIES: usize = 8;
 /// Longest accepted entry of the registration `transports` field, in bytes.
 pub const MAX_TRANSPORT_NAME_BYTES: usize = 16;
-/// Deadline for reading a body, from head completion.
-pub const BODY_READ_TIMEOUT_MS: u64 = 5000;
-/// Data chunks of a chunked body.
-pub const MAX_BODY_CHUNKS: usize = 64;
-/// Hex digits of one chunk-size line.
-pub const MAX_CHUNK_SIZE_DIGITS: usize = 8;
+// HTTP body bounds: defined once in `soos-companion-http` (GitHub #671), re-exported here.
+pub use soos_companion_http::{
+    BODY_READ_TIMEOUT_MS, MAX_AUTH_BODY_BYTES, MAX_BODY_CHUNKS, MAX_CHUNK_SIZE_DIGITS,
+};
 /// Classified Funnel requests in flight.
 pub const MAX_FUNNEL_CONNECTIONS: usize = 8;
 /// Funnel requests in flight without a valid web session.
@@ -647,11 +640,8 @@ pub const CAMERA_DAEMON_CLOSE_WAIT_MS: u64 = 200;
 /// Immediate retries on a fresh connection after an I/O failure of a reused connection
 /// before any reply byte.
 pub const CAMERA_DAEMON_IDLE_RETRIES: u32 = 1;
-/// Multipart boundary of the stream.
-pub const CAMERA_STREAM_BOUNDARY: &str = "soosframe";
-/// `Content-Type` of the stream head: an opaque byte stream that the page parses itself, so
-/// no browser network stack applies its own `multipart/x-mixed-replace` handling.
-pub const CAMERA_STREAM_CONTENT_TYPE: &str = "application/octet-stream";
+// Camera stream framing: defined once in `soos-companion-http` (GitHub #671), re-exported here.
+pub use soos_companion_http::{CAMERA_STREAM_BOUNDARY, CAMERA_STREAM_CONTENT_TYPE};
 /// Bound of the whole lost-mode arm flow (connect plus exchange with the daemon, plus margin).
 pub const LOST_MODE_FLOW_DEADLINE_MS: u64 =
     CAMERA_DAEMON_CONNECT_TIMEOUT_MS + CAMERA_DAEMON_IO_TIMEOUT_MS + 500;

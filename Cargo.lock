@@ -3633,6 +3633,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "soos-companion-http"
+version = "0.1.0"
+dependencies = [
+ "httparse",
+ "proptest",
+ "thiserror 2.0.20",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "soos-daemon"
 version = "0.1.0"
 dependencies = [
@@ -3884,7 +3895,6 @@ version = "0.1.0"
 dependencies = [
  "base64ct",
  "clap",
- "httparse",
  "nix",
  "p256",
  "png",
@@ -3893,6 +3903,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "soos-companion-http",
  "soos-intruder",
  "soos-preview-jpeg",
  "soos-protocol",
