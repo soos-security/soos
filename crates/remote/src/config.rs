@@ -175,15 +175,9 @@ impl Default for BatteryConfig {
     }
 }
 
-/// What a push notification shows on the phone's lock screen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PushPreviews {
-    /// Source class, account class, kind and counts.
-    #[default]
-    Detailed,
-    /// A fixed generic text (counts kept in the hidden payload member).
-    Generic,
-}
+// What a push notification shows on the phone's lock screen: defined once in
+// `soos-push-core` (GitHub #671), re-exported at its former path.
+pub use soos_push_core::push::PushPreviews;
 
 /// Web Push settings; `Default` = off.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

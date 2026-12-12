@@ -1,7 +1,7 @@
 //! Split of `soos-remote` and `soos-daemon` (GitHub #671, split part; spec
 //! AI/architect_spec_split_remote_daemon.md; ADRs 2026-12-10 "Split of `soos-remote` Into Domain
 //! Crates" and "Split of `soos-daemon`: Admission Crate and Test-Binary Consolidation"; rows
-//! SPL1-SPL4, SPL7, SPL11-SPL19).
+//! SPL1-SPL4, SPL7, SPL11-SPL20).
 //!
 //! The extraction PRs add their own checks here (SPL1-SPL17). This first part keeps the owner's
 //! decisions and the amended crate-granularity rule from drifting out of the documents every
@@ -138,7 +138,8 @@ fn test_spl19_granularity_rule_counts_src_lines() {
 // SPL14); PR 4: `soos-power-supply` (SPL1-SPL4, SPL7, SPL14); PR 5: `soos-admission`, the first
 // crate extracted from `soos-daemon` (SPL1-SPL4, SPL7, SPL15); PR 8: `soos-companion-state`
 // (SPL1-SPL4, SPL13; it moves no constant, so SPL7 has nothing to add); PR 10:
-// `soos-presence-core` (SPL1-SPL4, SPL7, SPL16, SPL17).
+// `soos-presence-core` (SPL1-SPL4, SPL7, SPL16, SPL17); the push extraction: `soos-push-core`
+// (SPL1-SPL4, SPL7, SPL20).
 // ---------------------------------------------------------------------------------------
 
 /// One crate extracted from `crates/remote` or `crates/daemon`.
@@ -156,7 +157,7 @@ struct Extracted {
 }
 
 /// Every crate extracted so far, in the order of spec section 6.
-const EXTRACTED: [Extracted; 8] = [
+const EXTRACTED: [Extracted; 9] = [
     Extracted {
         dir: "crates/web-crypto",
         package: "soos-web-crypto",
@@ -207,6 +208,19 @@ const EXTRACTED: [Extracted; 8] = [
         soos_deps: &["soos-companion-state", "soos-web-crypto"],
         family: &REMOTE_FAMILY_SRC_DIRS,
     },
+    // The push extraction (ADR 2026-12-12 "Extraction of `soos-push-core` From `soos-remote`").
+    Extracted {
+        dir: "crates/push-core",
+        package: "soos-push-core",
+        doc: "Docs/PUSH_CORE_CRATE.md",
+        soos_deps: &[
+            "soos-companion-state",
+            "soos-password-alerts",
+            "soos-push-protocol",
+            "soos-web-crypto",
+        ],
+        family: &REMOTE_FAMILY_SRC_DIRS,
+    },
     Extracted {
         dir: "crates/presence-core",
         package: "soos-presence-core",
@@ -250,7 +264,7 @@ const ADMISSION_MODULES: [&str; 8] = [
 
 /// The `soos-*` crates `soos-remote` may depend on in `[dependencies]`: the pre-split set plus
 /// every crate extracted from it (spec section 4 graph).
-const REMOTE_SOOS_DEPS: [&str; 10] = [
+const REMOTE_SOOS_DEPS: [&str; 11] = [
     "soos-protocol",
     "soos-push-protocol",
     "soos-ring",
@@ -261,6 +275,7 @@ const REMOTE_SOOS_DEPS: [&str; 10] = [
     "soos-power-supply",
     "soos-companion-state",
     "soos-password-alerts",
+    "soos-push-core",
 ];
 
 /// The moved constants of PR 1, each defined once in `crates/web-crypto/src/lib.rs`.
@@ -341,6 +356,17 @@ const PASSWORD_ALERTS_CONSTANTS: [&str; 17] = [
     "MAX_ALERTS_ACK_FILE_BYTES",
     "ALERTS_EPOCH_HEX_LEN",
     "PUSH_MAX_ATTEMPT_AGE_MS",
+];
+
+/// The moved constants of the push extraction, each defined once in
+/// `crates/push-core/src/lib.rs`: the store and scheduler bounds the moved code reads (ADR
+/// 2026-12-12 "Extraction of `soos-push-core` From `soos-remote`").
+const PUSH_CORE_CONSTANTS: [&str; 5] = [
+    "MAX_PUSH_SUBSCRIPTIONS",
+    "MAX_PUSH_STORE_BYTES",
+    "PUSH_COALESCE_MS",
+    "PUSH_MIN_INTERVAL_MS",
+    "PUSH_MAX_PER_HOUR",
 ];
 
 /// Dependency keys of a manifest table (`name = …`, `name.workspace = true`).
@@ -639,6 +665,8 @@ fn test_spl4_family_scans_cover_extracted_crates() {
         "crates/companion-state/src/state_file.rs",
         "crates/password-alerts/src/journal.rs",
         "crates/password-alerts/src/alerts.rs",
+        "crates/push-core/src/push.rs",
+        "crates/push-core/src/offline.rs",
     ] {
         assert!(
             family.iter().any(|(rel, _)| rel == moved),
@@ -754,6 +782,10 @@ fn test_spl4_family_scans_cover_extracted_crates() {
         "crates/password-alerts/src/planted.rs",
         "pub fn planted() { let _ = rand::thread_rng(); }\n",
     );
+    write(
+        "crates/push-core/src/planted.rs",
+        "pub fn planted() { let _ = rand::thread_rng(); }\n",
+    );
     let files = family_rust_files_under(&fixture, &REMOTE_FAMILY_SRC_DIRS);
     let _ = std::fs::remove_dir_all(&fixture);
     let caught: Vec<&str> = files
@@ -768,6 +800,7 @@ fn test_spl4_family_scans_cover_extracted_crates() {
             "crates/password-alerts/src/planted.rs",
             "crates/power-supply/src/planted.rs",
             "crates/preview-jpeg/src/planted.rs",
+            "crates/push-core/src/planted.rs",
             "crates/web-crypto/src/planted.rs"
         ],
         "a forbidden pattern planted in an extracted crate must be caught by the family scan"
@@ -880,6 +913,11 @@ fn test_spl7_moved_constants_are_single_sourced() {
             "crates/password-alerts",
             "soos_password_alerts",
             &PASSWORD_ALERTS_CONSTANTS[..],
+        ),
+        (
+            "crates/push-core",
+            "soos_push_core",
+            &PUSH_CORE_CONSTANTS[..],
         ),
     ] {
         let lib_rel = format!("{dir}/src/lib.rs");
@@ -1378,19 +1416,21 @@ fn test_spl13_companion_state_api_is_closed() {
         );
     }
 
-    // Only the companion and `soos-password-alerts` (PR 9) depend on it (spec section 4 graph).
+    // Only the companion, `soos-password-alerts` (PR 9) and `soos-push-core` (the push
+    // extraction) depend on it (spec section 4 graph).
     for (rel, manifest) in member_manifests() {
         if rel == "crates/remote/Cargo.toml"
             || rel == "crates/companion-state/Cargo.toml"
             || rel == "crates/password-alerts/Cargo.toml"
+            || rel == "crates/push-core/Cargo.toml"
         {
             continue;
         }
         for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
             assert!(
                 !dependency_keys(&manifest, table).contains(&"soos-companion-state".to_string()),
-                "{rel} [{table}] must not depend on soos-companion-state (only soos-remote and \
-                 soos-password-alerts do)"
+                "{rel} [{table}] must not depend on soos-companion-state (only soos-remote, \
+                 soos-password-alerts and soos-push-core do)"
             );
         }
     }
@@ -1784,15 +1824,231 @@ fn test_spl14_password_alerts_owns_the_journal_parser_and_alert_history() {
         );
     }
 
-    // Only the companion depends on it (spec section 4 graph).
+    // Only the companion and `soos-push-core` (the attempt enums of the alert summary) depend
+    // on it (spec section 4 graph).
     for (rel, manifest) in member_manifests() {
-        if rel == "crates/remote/Cargo.toml" || rel == "crates/password-alerts/Cargo.toml" {
+        if rel == "crates/remote/Cargo.toml"
+            || rel == "crates/password-alerts/Cargo.toml"
+            || rel == "crates/push-core/Cargo.toml"
+        {
             continue;
         }
         for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
             assert!(
                 !dependency_keys(&manifest, table).contains(&"soos-password-alerts".to_string()),
-                "{rel} [{table}] must not depend on soos-password-alerts (only soos-remote does)"
+                "{rel} [{table}] must not depend on soos-password-alerts (only soos-remote and \
+                 soos-push-core do)"
+            );
+        }
+    }
+}
+
+/// The closed top-level API of `soos-push-core` (GitHub #671, SPL20): the items of
+/// `crates/remote/src/push.rs` that moved, plus `config::PushPreviews` and the three route-body
+/// schemas of the subscribe and unsubscribe routes.
+const PUSH_CORE_PUSH_API: [&str; 35] = [
+    "ActivityNotice",
+    "AlarmNotice",
+    "DueMessage",
+    "LastDelivery",
+    "PushDeviceView",
+    "PushPreviews",
+    "PushScheduler",
+    "PushService",
+    "PushSettings",
+    "PushSocketCandidate",
+    "PushState",
+    "PushStore",
+    "PushStoreError",
+    "PushStoreFile",
+    "PushSubscription",
+    "PushSummary",
+    "PushTransport",
+    "PushUnavailableReason",
+    "PushView",
+    "RenewResult",
+    "SecretText",
+    "SenderState",
+    "SubscribeBody",
+    "SubscribeKeys",
+    "TransportError",
+    "UnsubscribeBody",
+    "UpsertResult",
+    "activity_payload",
+    "activity_payload_with",
+    "alert_payload",
+    "back_online_payload",
+    "push_socket_candidates",
+    "subscription_line",
+    "test_payload",
+    "utc_minute_label",
+];
+
+/// See [`PUSH_CORE_PUSH_API`]: the back-online notice part of `crates/remote/src/offline.rs`.
+const PUSH_CORE_OFFLINE_API: [&str; 4] = [
+    "OfflineInterval",
+    "OfflineNotice",
+    "OfflineReason",
+    "duration_label",
+];
+
+#[test]
+fn test_spl20_push_core_owns_the_tokio_free_push_domain() {
+    // The store, the scheduler, the payloads, the notices, the transport seam and the view
+    // types moved; the companion keeps the Unix-socket transport, the runtime and the
+    // dispatcher in `push.rs` and the NetworkManager poller in `offline.rs`, which re-export
+    // every moved public item at its former path (spec rule 2).
+    for (module, api) in [
+        ("push", &PUSH_CORE_PUSH_API[..]),
+        ("offline", &PUSH_CORE_OFFLINE_API[..]),
+    ] {
+        let moved = format!("crates/push-core/src/{module}.rs");
+        assert!(exists(&moved), "{moved} must exist");
+        let code = strip_comments(production_part(&read(&moved)));
+        let mut exported = top_level_public_names(&code);
+        exported.sort();
+        let mut expected: Vec<String> = api.iter().map(|s| s.to_string()).collect();
+        expected.sort();
+        assert_eq!(
+            exported, expected,
+            "{moved} exports exactly its allow-listed top-level items (SPL20)"
+        );
+        let facade_rel = format!("crates/remote/src/{module}.rs");
+        let facade = strip_comments(&read(&facade_rel));
+        let opener = format!("pub use soos_push_core::{module}::{{");
+        let at = facade
+            .find(&opener)
+            .unwrap_or_else(|| panic!("{facade_rel} re-exports soos_push_core::{module}"));
+        let end = at + facade[at..].find("};").expect("closed re-export");
+        let reexported: Vec<&str> = facade[at + opener.len()..end]
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|token| !token.is_empty())
+            .collect();
+        for name in api {
+            // `PushPreviews` keeps its former path in `config`; `SecretText` was private.
+            if *name == "PushPreviews" || *name == "SecretText" {
+                continue;
+            }
+            assert!(
+                reexported.contains(name),
+                "{facade_rel} keeps the former public path of {name} (spec rule 2)"
+            );
+        }
+    }
+    assert!(
+        strip_comments(&read("crates/remote/src/config.rs"))
+            .contains("pub use soos_push_core::push::PushPreviews;"),
+        "crates/remote/src/config.rs keeps the former public path of PushPreviews"
+    );
+    let lib = strip_comments(&read("crates/push-core/src/lib.rs"));
+    let mut modules: Vec<&str> = lib
+        .lines()
+        .filter_map(|line| line.strip_prefix("pub mod "))
+        .collect();
+    modules.sort_unstable();
+    assert_eq!(
+        modules,
+        vec!["offline;", "push;"],
+        "soos-push-core exposes exactly its two modules"
+    );
+
+    // Single source: no other file of the family defines a moved item again.
+    for (rel, content) in remote_family_rust_files() {
+        if rel.starts_with("crates/push-core/") {
+            continue;
+        }
+        let code = strip_comments(&content);
+        for definition in [
+            "struct PushStore ",
+            "struct PushStore{",
+            "struct PushStoreFile",
+            "struct PushSubscription",
+            "struct PushSummary",
+            "struct PushScheduler",
+            "enum DueMessage",
+            "fn alert_payload(",
+            "fn test_payload(",
+            "fn back_online_payload(",
+            "fn activity_payload(",
+            "fn activity_payload_with(",
+            "fn utc_minute_label(",
+            "struct ActivityNotice",
+            "struct AlarmNotice",
+            "trait PushTransport",
+            "fn push_socket_candidates(",
+            "struct PushView",
+            "enum PushPreviews",
+            "struct SubscribeBody",
+            "enum OfflineReason",
+            "struct OfflineInterval",
+            "struct OfflineNotice",
+            "fn duration_label(",
+        ] {
+            assert!(
+                !code.contains(definition),
+                "{rel} must not define `{definition}` again (single source: soos-push-core)"
+            );
+        }
+    }
+
+    // The crate never logs, spawns, opens a socket, talks to the bus or uses tokio.
+    for (rel, content) in crate::remote_companion_contract::rust_files("crates/push-core/src") {
+        let code = strip_comments(production_part(&content));
+        for forbidden in [
+            "tracing",
+            "tokio",
+            "std::process",
+            "Command::new(",
+            "zbus",
+            "soos_remote",
+            "UnixStream",
+            "UnixListener",
+            "spawn",
+            "SystemTime",
+            "Instant",
+        ] {
+            assert!(
+                !code.contains(forbidden),
+                "{rel} must not use {forbidden} (no logging, runtime, spawn, socket, bus or clock)"
+            );
+        }
+    }
+
+    // Its dependencies: the moved code's own, without a feature, dev or build table.
+    let manifest = read("crates/push-core/Cargo.toml");
+    let mut deps = dependency_keys(&manifest, "dependencies");
+    deps.sort();
+    assert_eq!(
+        deps,
+        vec![
+            "base64ct",
+            "serde",
+            "serde_json",
+            "soos-companion-state",
+            "soos-password-alerts",
+            "soos-push-protocol",
+            "soos-web-crypto",
+            "thiserror",
+            "zeroize",
+        ],
+        "soos-push-core [dependencies]"
+    );
+    for table in ["features", "dev-dependencies", "build-dependencies"] {
+        assert!(
+            toml_table(&manifest, table).is_empty(),
+            "soos-push-core has no [{table}]"
+        );
+    }
+
+    // Only the companion depends on it (spec section 4 graph).
+    for (rel, manifest) in member_manifests() {
+        if rel == "crates/remote/Cargo.toml" || rel == "crates/push-core/Cargo.toml" {
+            continue;
+        }
+        for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            assert!(
+                !dependency_keys(&manifest, table).contains(&"soos-push-core".to_string()),
+                "{rel} [{table}] must not depend on soos-push-core (only soos-remote does)"
             );
         }
     }
