@@ -109,7 +109,9 @@ tests/docker/
   loaded on another. The Fedora and Arch images run in CI in the `distro-pam-matrix` job
   (push to `main` and manual dispatch); the Fedora and Arch deployment paths
   (`tests/distro/run_distro_validation.sh fedora|arch` plus the RPM / Arch branches of
-  `tests/docker/test_packages.sh`) run in the `distro-deploy` job on the same triggers.
+  `tests/docker/test_packages.sh --skip-build`, which reuse the package or the release artifacts
+  built by the first step in the same volume, GitHub #789) run in the `distro-deploy` job on the
+  same triggers.
 
 ### Sandbox Invariants (GitHub #162, #168)
 

@@ -16,6 +16,7 @@
 #   --rpm                    Test installation via RPM (.rpm) package
 #   --install-sh             Test installation via scripts/install.sh
 #   --skip-build             Do not recompile; package the existing release artifacts
+#                            (the RPM payload is always compiled by rpmbuild's %build)
 #   --dry-run                Simulate execution plan without modifying root filesystem
 #   --allow-host-changes     Required for a live run: this script installs packages,
 #                            rewrites PAM files and creates users on the host it runs
@@ -130,7 +131,7 @@ echo ""
 
 if [[ "${DRY_RUN}" = true ]]; then
     info "[DRY RUN] Simulating Fedora / RHEL deployment plan:"
-    info "  1. Build / verify release binaries and .rpm package"
+    info "  1. Resolve the install mode; build the .rpm (rpmbuild %build) or the release binaries (install-sh)"
     info "  2. Install via ${INSTALL_MODE} (rpm -i or scripts/install.sh)"
     info "  3. Verify filesystem permissions (biometrics: 0700, master.key: 0600)"
     info "  4. Deploy authselect custom profile and verify pam_faillock preservation"
@@ -176,11 +177,30 @@ trap cleanup EXIT INT TERM
 # ---------------------------------------------------------------------------
 cd "${WORKSPACE_ROOT}"
 
-# Without --skip-build, always invoke cargo (a no-op when up to date) so a stale
-# release artifact from the bind-mounted target/ is never packaged (GitHub #244).
+# Resolve the install mode before building (GitHub #789): the RPM path never
+# reads target/release/. rpmbuild's %build compiles the RPM payload itself from
+# the source tarball (target/ excluded), so only the install-sh path needs the
+# host release build.
+if [[ "${INSTALL_MODE}" = "auto" || "${INSTALL_MODE}" = "rpm" ]]; then
+    if command -v rpmbuild >/dev/null 2>&1 && command -v rpm >/dev/null 2>&1; then
+        INSTALL_MODE="rpm"
+    else
+        warn "rpmbuild not found, falling back to scripts/install.sh..."
+        INSTALL_MODE="install-sh"
+    fi
+fi
+info "Resolved install mode: ${INSTALL_MODE}"
+
+# Bounded retry of the ort-sys ONNX Runtime download (GitHub #318), in both
+# modes: it also warms the download that rpmbuild's %build uses.
 if [[ "${SKIP_BUILD}" = false ]]; then
-    # Bounded retry of the ort-sys ONNX Runtime download (GitHub #318).
     bash scripts/prefetch_onnxruntime.sh
+fi
+
+# Without --skip-build, the install-sh path always invokes cargo (a no-op when up
+# to date) so a stale release artifact from the bind-mounted target/ is never
+# installed (GitHub #244).
+if [[ "${SKIP_BUILD}" = false && "${INSTALL_MODE}" = "install-sh" ]]; then
     info "Building release artifacts (no-op when up to date)..."
     cargo build --locked --release --workspace
 fi
@@ -188,20 +208,14 @@ fi
 # ---------------------------------------------------------------------------
 # Step 2: Installation (.rpm or scripts/install.sh)
 # ---------------------------------------------------------------------------
-if [[ "${INSTALL_MODE}" = "auto" || "${INSTALL_MODE}" = "rpm" ]]; then
-    if command -v rpmbuild >/dev/null 2>&1 && command -v rpm >/dev/null 2>&1; then
-        info "Building Fedora / RHEL RPM package..."
-        bash scripts/build_rpm.sh --skip-build
-        # soos-[0-9]*: the main package, never soos-debuginfo / soos-debugsource.
-        RPM_PKG=$(ls -t target/packages/soos-[0-9]*.rpm | head -n 1)
-        info "Installing RPM package: ${RPM_PKG}..."
-        rpm -i "${RPM_PKG}"
-        INSTALL_MODE="rpm"
-        success "RPM package installed successfully."
-    else
-        warn "rpmbuild not found, falling back to scripts/install.sh..."
-        INSTALL_MODE="install-sh"
-    fi
+if [[ "${INSTALL_MODE}" = "rpm" ]]; then
+    info "Building Fedora / RHEL RPM package (rpmbuild compiles the payload)..."
+    bash scripts/build_rpm.sh --skip-build
+    # soos-[0-9]*: the main package, never soos-debuginfo / soos-debugsource.
+    RPM_PKG=$(ls -t target/packages/soos-[0-9]*.rpm | head -n 1)
+    info "Installing RPM package: ${RPM_PKG}..."
+    rpm -i "${RPM_PKG}"
+    success "RPM package installed successfully."
 fi
 
 if [[ "${INSTALL_MODE}" = "install-sh" ]]; then

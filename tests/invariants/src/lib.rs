@@ -215,6 +215,11 @@ mod sface_followups_contract;
 #[cfg(all(test, unix))]
 mod artifact_freshness_contract;
 
+/// The Fedora deployment job builds its RPM once and the package harness reuses it only under
+/// an explicit `--skip-build` (GitHub #789 C2; rows CIF1–CIF5).
+#[cfg(all(test, unix))]
+mod ci_fedora_single_build_contract;
+
 /// The rustup bootstrap never edits shell profiles and documents its digest bump procedure
 /// (GitHub #287, rows SMI7–SMI9).
 #[cfg(all(test, unix))]

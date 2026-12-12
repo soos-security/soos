@@ -6,11 +6,21 @@
 # within isolated distribution test containers.
 #
 # Usage:
-#   bash tests/docker/test_packages.sh
+#   bash tests/docker/test_packages.sh [--skip-build]
+#
+#   --skip-build   Reuse what the caller already built in this target directory:
+#                  no `cargo build`, and the RPM branch tests the one main package
+#                  in target/packages/ (soos-<version>-*.<arch>.rpm, version from
+#                  Cargo.toml) instead of rebuilding it with rpmbuild. A missing,
+#                  ambiguous or mismatched package is an error, never a rebuild.
+#                  The .deb and Arch branches always repackage target/release.
+#                  Any other argument is a usage error (exit 2).
 #
 # CI: job `package-deploy` (ubuntu, every pull request) and job `distro-deploy`
 # (fedora RPM and arch pacman branches, push to main and manual dispatch) run it
 # in the image and target volume of tests/distro/run_distro_validation.sh.
+# `distro-deploy` passes --skip-build: its previous step built the RPM (fedora)
+# or target/release (arch) in the same named volume (GitHub #789).
 # Fails closed: missing packaging tools or an unknown distribution is an error.
 #
 # Ownership (GitHub #301): the .deb and the Arch package are built by the
@@ -25,6 +35,28 @@
 # =============================================================================
 
 set -euo pipefail
+
+usage_error() {
+    echo "Usage: bash tests/docker/test_packages.sh [--skip-build]" >&2
+    echo "  --skip-build   reuse the artifacts and the RPM already built in target/" >&2
+    exit 2
+}
+
+# Arguments first, before any build or check (GitHub #789): only --skip-build.
+SKIP_BUILD=false
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --skip-build)
+            SKIP_BUILD=true
+            shift
+            ;;
+        *)
+            echo "test_packages.sh: unknown argument '$1'" >&2
+            usage_error
+            ;;
+    esac
+done
+readonly SKIP_BUILD
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -53,10 +85,16 @@ fi
 
 info "Detected container distribution: ${DISTRO}"
 
-# Always invoke cargo (a no-op when up to date) so a stale release artifact built
-# by the host into the bind-mounted target/ is never packaged (GitHub #244).
-info "Building release binaries (no-op when up to date)..."
-cargo build --locked --release --workspace
+# Without --skip-build, always invoke cargo (a no-op when up to date) so a stale
+# release artifact built by the host into the bind-mounted target/ is never
+# packaged (GitHub #244). --skip-build is the caller's explicit statement that it
+# built this target directory itself (CI: the previous step of the same job).
+if [[ "${SKIP_BUILD}" = false ]]; then
+    info "Building release binaries (no-op when up to date)..."
+    cargo build --locked --release --workspace
+else
+    info "--skip-build: reusing the artifacts the caller built in target/."
+fi
 
 verify_installation() {
     local pam_dir="$1"
@@ -308,6 +346,35 @@ verify_fresh_install_generates_distinct_key() {
     success "Fresh install generated a distinct master key (not shipped in the package)."
 }
 
+# GitHub #789: --skip-build reuses the RPM the caller built in the same target
+# directory instead of a second rpmbuild. Exactly one main package (never
+# soos-debuginfo / soos-debugsource) must exist, and its header must name soos,
+# the Cargo.toml workspace version and this architecture; anything else fails.
+# $1 = package directory, $2 = expected version, $3 = expected architecture.
+# Prints the package path.
+reuse_built_rpm() {
+    local dir="$1" version="$2" arch="$3" found
+    local -a rpms=()
+    shopt -s nullglob
+    rpms=("${dir}"/soos-[0-9]*.rpm)
+    shopt -u nullglob
+    if [[ "${#rpms[@]}" -ne 1 ]]; then
+        error "--skip-build needs exactly one main RPM in ${dir}, found ${#rpms[@]}."
+        error "Build it first in this target directory (tests/distro/fedora_rhel_test.sh), or run without --skip-build."
+        return 1
+    fi
+    if ! found="$(rpm -qp --queryformat '%{NAME} %{VERSION} %{ARCH}' "${rpms[0]}")"; then
+        error "Cannot read the package header of ${rpms[0]}."
+        return 1
+    fi
+    if [[ "${found}" != "soos ${version} ${arch}" ]]; then
+        error "${rpms[0]} is '${found}', expected 'soos ${version} ${arch}': refusing to test another build."
+        return 1
+    fi
+    info "--skip-build: reusing ${rpms[0]} (no second rpmbuild)." >&2
+    printf '%s\n' "${rpms[0]}"
+}
+
 # GitHub #281: upgrade with `rpm -U` from a legacy build that still owned master.key as
 # %ghost (walkthrough 106). RPM erases the old package's %ghost file after the new
 # package's %post; the %pre/%posttrans guard of packaging/rpm/soos.spec must restore the
@@ -538,10 +605,15 @@ case "${DISTRO}" in
             error "rpmbuild is not available: the RPM branch cannot be verified in this container."
             exit 1
         fi
-        bash scripts/build_rpm.sh --skip-build
-
-        # soos-[0-9]*: the main package, never soos-debuginfo / soos-debugsource.
-        RPM_FILE=$(ls -t target/packages/soos-[0-9]*.rpm | head -n 1)
+        if [[ "${SKIP_BUILD}" = true ]]; then
+            # shellcheck source=scripts/lib/pkg_meta.sh
+            source scripts/lib/pkg_meta.sh
+            RPM_FILE="$(reuse_built_rpm target/packages "$(soos_pkg_version)" "$(uname -m)")" || { error "No reusable RPM for --skip-build."; exit 1; }
+        else
+            bash scripts/build_rpm.sh --skip-build
+            # soos-[0-9]*: the main package, never soos-debuginfo / soos-debugsource.
+            RPM_FILE=$(ls -t target/packages/soos-[0-9]*.rpm | head -n 1)
+        fi
         # --noghost: %ghost entries are metadata only and carry no payload.
         verify_package_has_no_key_material "${RPM_FILE}" rpm -qlp --noghost "${RPM_FILE}"
         verify_distro_templates fedora rpm -qlp --noghost "${RPM_FILE}"
