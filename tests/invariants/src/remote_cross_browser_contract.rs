@@ -31,7 +31,7 @@
 use std::fs;
 
 use crate::remote_companion_contract::{
-    exists, production_part, read, rust_files, strip_comments, workspace_root,
+    exists, production_part, read, remote_family_rust_files, strip_comments, workspace_root,
 };
 
 const APP_JS: &str = "crates/remote/assets/app.js";
@@ -1085,7 +1085,7 @@ fn test_rxb_s6_no_user_agent_logic() {
             assert!(!text.contains(forbidden), "{rel} must not read {forbidden}");
         }
     }
-    let sources = rust_files("crates/remote/src");
+    let sources = remote_family_rust_files();
     assert!(!sources.is_empty(), "remote sources found");
     for (rel, content) in sources {
         let code = strip_comments(production_part(&content)).to_ascii_lowercase();

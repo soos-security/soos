@@ -103,7 +103,7 @@ skip = [
     { crate = "cpufeatures@0.3.1", reason = "Used by sha2 0.11 (p256 0.14 via soos-remote) while aes, polyval and sha2 0.10 use cpufeatures 0.2" },
     { crate = "crypto-common@0.2.2", reason = "Used by digest 0.11, elliptic-curve 0.14 and primefield 0.14 (p256 0.14 via soos-remote) while aes-gcm and digest 0.10 use crypto-common 0.1" },
     { crate = "digest@0.11.3", reason = "Used by ecdsa 0.17, elliptic-curve 0.14, hmac 0.13, sha2 0.11 and signature 3 (p256 0.14 via soos-remote) while the workspace sha2 0.10 and hmac 0.12 use digest 0.10" },
-    { crate = "hmac@0.13.0", reason = "Used by rfc6979 0.6 (ecdsa 0.17 via p256 0.14 in soos-remote) while soos-remote pins hmac 0.12 for Web Push (RMC-S33)" },
+    { crate = "hmac@0.13.0", reason = "Used by rfc6979 0.6 (ecdsa 0.17 via p256 0.14 in soos-remote) while soos-web-crypto pins hmac 0.12 for Web Push (RMC-S33, GitHub #671)" },
     { crate = "rand_core@0.10.1", reason = "Used by crypto-bigint 0.7, crypto-common 0.2, elliptic-curve 0.14, ff 0.14, group 0.14, primefield 0.14 and signature 3 (p256 0.14 via soos-remote)" },
     { crate = "sha2@0.11.1", reason = "Used by p256 0.14 (soos-remote) while the workspace crates use sha2 0.10 with hmac 0.12" },
     { crate = "foreign-types@0.3.2", reason = "Used by openssl (native-tls via the ureq build dependency of ort-sys)" },

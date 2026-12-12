@@ -81,7 +81,41 @@ pub(crate) fn exists(rel: &str) -> bool {
 
 /// Every `.rs` file under `rel` (recursive), as `(repo-relative path, content)`.
 pub(crate) fn rust_files(rel: &str) -> Vec<(String, String)> {
-    let root = workspace_root();
+    rust_files_under(&workspace_root(), rel)
+}
+
+/// Production source directories of the `soos-remote` family: the companion itself and every
+/// crate extracted from it (GitHub #671, spec `AI/architect_spec_split_remote_daemon.md` rule 5,
+/// SPL4). Every directory-scan invariant over the companion's sources reads them through
+/// [`remote_family_rust_files`], so a module moved into an extracted crate stays covered.
+pub(crate) const REMOTE_FAMILY_SRC_DIRS: [&str; 2] = ["crates/remote/src", "crates/web-crypto/src"];
+
+/// Test-only modules of the family, compiled only under a test-only feature enabled from
+/// `[dev-dependencies]` tables (owner answer Q5 of GitHub #671): fixtures, never production
+/// code, so the production scans skip them (they lived in `tests/common/` before the move).
+pub(crate) const REMOTE_FAMILY_TEST_ONLY_FILES: [&str; 1] =
+    ["crates/web-crypto/src/soft_authenticator.rs"];
+
+/// Every production `.rs` file of the `soos-remote` family under the workspace root.
+pub(crate) fn remote_family_rust_files() -> Vec<(String, String)> {
+    family_rust_files_under(&workspace_root(), &REMOTE_FAMILY_SRC_DIRS)
+}
+
+/// Every `.rs` file under each of `dirs` below `root`, minus the family's test-only modules,
+/// sorted by path.
+pub(crate) fn family_rust_files_under(root: &Path, dirs: &[&str]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = dirs
+        .iter()
+        .flat_map(|dir| rust_files_under(root, dir))
+        .filter(|(rel, _)| !REMOTE_FAMILY_TEST_ONLY_FILES.contains(&rel.as_str()))
+        .collect();
+    out.sort();
+    out
+}
+
+/// Every `.rs` file under `root/rel` (recursive), as `(path relative to root, content)`.
+pub(crate) fn rust_files_under(root: &Path, rel: &str) -> Vec<(String, String)> {
+    let root = root.to_path_buf();
     let mut out = Vec::new();
     let mut stack = vec![root.join(rel)];
     while let Some(dir) = stack.pop() {
@@ -109,7 +143,7 @@ pub(crate) fn rust_files(rel: &str) -> Vec<(String, String)> {
 
 /// Production sources of the companion (`crates/remote/src/**`), at least the §2.2 modules.
 fn remote_sources() -> Vec<(String, String)> {
-    let files = rust_files("crates/remote/src");
+    let files = remote_family_rust_files();
     for module in [
         "lib.rs",
         "main.rs",
@@ -694,14 +728,45 @@ fn test_rmc_s4_remote_is_a_leaf_crate() {
         if let Some(key) = line.split([' ', '.', '=']).next() {
             if key.starts_with("soos-") {
                 // GitHub #743 (ADR "Intruder Alarm"): soos-intruder joins soos-ring.
+                // GitHub #671 PR 1: soos-web-crypto, extracted from this crate.
                 assert!(
                     key == "soos-protocol"
                         || key == "soos-push-protocol"
                         || key == "soos-ring"
-                        || key == "soos-intruder",
+                        || key == "soos-intruder"
+                        || key == "soos-web-crypto",
                     "crates/remote/Cargo.toml must not depend on {key} (RMC-S4)"
                 );
             }
+        }
+    }
+    // GitHub #671 (Planned Contract Migration, spec rule 6): the crates extracted from
+    // `crates/remote` are held to the same leaf rule: none depends on the daemon, PAM,
+    // camera, inference or store crates.
+    for extracted in ["crates/web-crypto/Cargo.toml"] {
+        let manifest = read(extracted);
+        for forbidden in [
+            "soos-remote",
+            "soos-daemon",
+            "soos-pam",
+            "soos-camera-v4l",
+            "soos-inference-ort",
+            "soos-vision",
+            "soos-biometric-store",
+            "soos-evidence-store",
+            "soos-policy",
+            "ort",
+            "v4l",
+            "pam-bindings",
+            "pam_bindings",
+        ] {
+            let hit = manifest.lines().map(str::trim).any(|l| {
+                l.starts_with(&format!("{forbidden} ")) || l.starts_with(&format!("{forbidden}."))
+            });
+            assert!(
+                !hit,
+                "{extracted} must not depend on {forbidden} (RMC-S4, GitHub #671)"
+            );
         }
     }
 }

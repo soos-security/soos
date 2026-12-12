@@ -1,7 +1,7 @@
 //! Split of `soos-remote` and `soos-daemon` (GitHub #671, split part; spec
 //! AI/architect_spec_split_remote_daemon.md; ADRs 2026-12-10 "Split of `soos-remote` Into Domain
 //! Crates" and "Split of `soos-daemon`: Admission Crate and Test-Binary Consolidation"; rows
-//! SPL18-SPL19).
+//! SPL1-SPL4, SPL7, SPL11, SPL18-SPL19).
 //!
 //! The extraction PRs add their own checks here (SPL1-SPL17). This first part keeps the owner's
 //! decisions and the amended crate-granularity rule from drifting out of the documents every
@@ -16,7 +16,10 @@
     reason = "Architectural invariant test runner utilizes direct assertions and panics"
 )]
 
-use crate::remote_companion_contract::read;
+use crate::remote_companion_contract::{
+    exists, family_rust_files_under, production_part, read, remote_family_rust_files,
+    strip_comments, toml_table, workspace_root, REMOTE_FAMILY_SRC_DIRS,
+};
 
 const SPEC: &str = "AI/architect_spec_split_remote_daemon.md";
 const REMOTE_ADR: &str = "Split of `soos-remote` Into Domain Crates";
@@ -126,4 +129,493 @@ fn test_spl19_granularity_rule_counts_src_lines() {
         )),
         "the 2026-12-02 ADR must point at the amendment of its item (3)"
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// Extraction PRs (spec section 6). PR 1: `soos-web-crypto` (SPL1-SPL4, SPL7, SPL11).
+// ---------------------------------------------------------------------------------------
+
+/// One crate extracted from `crates/remote` or `crates/daemon`.
+struct Extracted {
+    /// Directory under the workspace root.
+    dir: &'static str,
+    /// Package name.
+    package: &'static str,
+    /// Crate page under `Docs/`.
+    doc: &'static str,
+    /// The `soos-*` crates it may depend on in `[dependencies]` (spec section 4 graph).
+    soos_deps: &'static [&'static str],
+}
+
+/// Every crate extracted so far, in the order of spec section 6.
+const EXTRACTED: [Extracted; 1] = [Extracted {
+    dir: "crates/web-crypto",
+    package: "soos-web-crypto",
+    doc: "Docs/WEB_CRYPTO_CRATE.md",
+    soos_deps: &["soos-push-protocol"],
+}];
+
+/// The `soos-*` crates `soos-remote` may depend on in `[dependencies]`: the pre-split set plus
+/// every crate extracted from it (spec section 4 graph).
+const REMOTE_SOOS_DEPS: [&str; 5] = [
+    "soos-protocol",
+    "soos-push-protocol",
+    "soos-ring",
+    "soos-intruder",
+    "soos-web-crypto",
+];
+
+/// The moved constants of PR 1, each defined once in `crates/web-crypto/src/lib.rs`.
+const WEB_CRYPTO_CONSTANTS: [&str; 13] = [
+    "MAX_CLIENT_DATA_JSON_BYTES",
+    "MAX_ATTESTATION_OBJECT_BYTES",
+    "ASSERTION_AUTH_DATA_LEN",
+    "MAX_SIGNATURE_BYTES",
+    "MAX_CREDENTIAL_ID_BYTES",
+    "USER_HANDLE_BYTES",
+    "CHALLENGE_BYTES",
+    "COSE_ALG_ES256",
+    "MAX_PUSH_PLAINTEXT_BYTES",
+    "PUSH_RECORD_SIZE",
+    "VAPID_JWT_LIFETIME_S",
+    "VAPID_JWT_REUSE_S",
+    "MIN_PLAUSIBLE_UNIX_S",
+];
+
+/// Dependency keys of a manifest table (`name = …`, `name.workspace = true`).
+fn dependency_keys(manifest: &str, table: &str) -> Vec<String> {
+    toml_table(manifest, table)
+        .iter()
+        .filter_map(|line| {
+            let key = line.split('=').next()?.trim();
+            let key = key.split('.').next()?.trim().trim_matches('"');
+            (!key.is_empty()).then(|| key.to_string())
+        })
+        .collect()
+}
+
+/// Every `Cargo.toml` of a workspace member (`crates/*`, `tests/*`) as `(path, content)`.
+fn member_manifests() -> Vec<(String, String)> {
+    let root = workspace_root();
+    let mut out = Vec::new();
+    for parent in ["crates", "tests"] {
+        for entry in std::fs::read_dir(root.join(parent)).unwrap().flatten() {
+            let manifest = entry.path().join("Cargo.toml");
+            if manifest.is_file() {
+                let rel = manifest
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                out.push((rel, std::fs::read_to_string(&manifest).unwrap()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn test_spl1_extracted_crates_are_registered() {
+    let root = read("Cargo.toml");
+    let members = toml_table(&root, "workspace");
+    let workspace_deps = toml_table(&root, "workspace.dependencies");
+    let agents_tree = read("AGENTS.md");
+    let architecture = read("AI/ARCHITECTURE.md");
+    let business = read("tests/invariants/src/lib.rs");
+    let business_list = {
+        let start = business
+            .find("fn test_business_crates_forbid_unsafe_code")
+            .expect("the forbid-unsafe invariant exists");
+        let end = business[start..]
+            .find("for crate_name in business_crates")
+            .map_or(business.len(), |i| start + i);
+        &business[start..end]
+    };
+    for crate_ in &EXTRACTED {
+        let leaf = crate_.dir.rsplit('/').next().unwrap();
+        assert!(
+            members.contains(&format!("\"{}\",", crate_.dir).as_str()),
+            "{} must be a workspace member",
+            crate_.dir
+        );
+        assert!(
+            workspace_deps.contains(
+                &format!(
+                    "{} = {{ path = \"{}\", version = \"0.1.0\" }}",
+                    crate_.package, crate_.dir
+                )
+                .as_str()
+            ),
+            "[workspace.dependencies] must carry the path entry of {}",
+            crate_.package
+        );
+        let manifest = read(&format!("{}/Cargo.toml", crate_.dir));
+        let package = toml_table(&manifest, "package");
+        assert!(
+            package.contains(&format!("name = \"{}\"", crate_.package).as_str()),
+            "{}: package name {}",
+            crate_.dir,
+            crate_.package
+        );
+        for field in [
+            "version",
+            "edition",
+            "rust-version",
+            "license",
+            "repository",
+            "publish",
+        ] {
+            assert!(
+                package.contains(&format!("{field}.workspace = true").as_str()),
+                "{}: {field}.workspace = true",
+                crate_.dir
+            );
+        }
+        assert_eq!(
+            toml_table(&manifest, "lints"),
+            vec!["workspace = true"],
+            "{}: [lints] workspace = true",
+            crate_.dir
+        );
+        for parent in ["soos-remote", "soos-daemon"] {
+            assert!(
+                !crate_.package.contains(parent) && !manifest.contains(parent),
+                "{}: the name and manifest never contain the text {parent} (RMC-S4)",
+                crate_.dir
+            );
+        }
+        assert!(
+            read(&format!("{}/src/lib.rs", crate_.dir)).contains("#![forbid(unsafe_code)]"),
+            "{} is a business crate: #![forbid(unsafe_code)]",
+            crate_.dir
+        );
+        assert!(
+            business_list.contains(&format!("\"{leaf}\"")),
+            "test_business_crates_forbid_unsafe_code must list {leaf}"
+        );
+        for (doc, text) in [
+            ("AGENTS.md", &agents_tree),
+            ("AI/ARCHITECTURE.md", &architecture),
+        ] {
+            assert!(
+                text.contains(&format!("── {leaf}/")) && text.contains(crate_.package),
+                "{doc} must list {}/ with its package {} in its workspace tree",
+                crate_.dir,
+                crate_.package
+            );
+        }
+        let page = read(crate_.doc);
+        assert!(
+            page.contains(crate_.package) && page.contains("GitHub #671"),
+            "{} must describe {} and cite GitHub #671",
+            crate_.doc,
+            crate_.package
+        );
+    }
+}
+
+#[test]
+fn test_spl2_edges_match_the_documented_graph() {
+    for crate_ in &EXTRACTED {
+        let manifest = read(&format!("{}/Cargo.toml", crate_.dir));
+        let mut soos: Vec<String> = dependency_keys(&manifest, "dependencies")
+            .into_iter()
+            .filter(|k| k.starts_with("soos-"))
+            .collect();
+        soos.sort();
+        let mut expected: Vec<String> = crate_.soos_deps.iter().map(|s| s.to_string()).collect();
+        expected.sort();
+        assert_eq!(
+            soos, expected,
+            "{} [dependencies] soos crates must be exactly the documented edges",
+            crate_.dir
+        );
+        for table in ["dev-dependencies", "build-dependencies"] {
+            for key in dependency_keys(&manifest, table) {
+                assert!(
+                    !key.starts_with("soos-") || key == crate_.package,
+                    "{} [{table}] must not depend on {key} (only itself, for a test-only feature)",
+                    crate_.dir
+                );
+            }
+        }
+    }
+    let remote = read("crates/remote/Cargo.toml");
+    let mut soos: Vec<String> = dependency_keys(&remote, "dependencies")
+        .into_iter()
+        .filter(|k| k.starts_with("soos-"))
+        .collect();
+    soos.sort();
+    let mut expected: Vec<String> = REMOTE_SOOS_DEPS.iter().map(|s| s.to_string()).collect();
+    expected.sort();
+    assert_eq!(
+        soos, expected,
+        "crates/remote [dependencies] soos crates must be exactly the documented edges"
+    );
+    // No member depends on either binary crate, so the graph stays one-way and acyclic.
+    for (rel, manifest) in member_manifests() {
+        for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            for key in dependency_keys(&manifest, table) {
+                assert!(
+                    key != "soos-remote" && key != "soos-daemon",
+                    "{rel} [{table}] must not depend on {key}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_spl3_extracted_crates_have_no_adapter_dependencies() {
+    for crate_ in &EXTRACTED {
+        let manifest = read(&format!("{}/Cargo.toml", crate_.dir));
+        for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            for line in toml_table(&manifest, table) {
+                let key = line
+                    .split('=')
+                    .next()
+                    .unwrap_or("")
+                    .split('.')
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                for forbidden in [
+                    "zbus",
+                    "ort",
+                    "soos-inference-ort",
+                    "soos-vision",
+                    "soos-camera-v4l",
+                    "egui",
+                    "eframe",
+                    "soos-ring",
+                    "v4l",
+                    "pam-bindings",
+                    "pam_bindings",
+                ] {
+                    assert!(
+                        key != forbidden,
+                        "{} [{table}] must not depend on {forbidden} (SPL3)",
+                        crate_.dir
+                    );
+                }
+                assert!(
+                    !(key == "tokio" && line.contains("process")),
+                    "{} [{table}] must not enable tokio's `process` feature (SPL3, RMC-S27)",
+                    crate_.dir
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_spl4_family_scans_cover_extracted_crates() {
+    // Every extracted crate's sources are part of the family scanned by the invariants.
+    for crate_ in &EXTRACTED {
+        let src = format!("{}/src", crate_.dir);
+        assert!(
+            REMOTE_FAMILY_SRC_DIRS.contains(&src.as_str()),
+            "REMOTE_FAMILY_SRC_DIRS must include {src}"
+        );
+    }
+    assert!(
+        remote_family_rust_files()
+            .iter()
+            .any(|(rel, _)| rel == "crates/web-crypto/src/webauthn.rs"),
+        "the family scan reads the extracted crate"
+    );
+
+    // No invariant module scans the companion's own `src/` directly any more.
+    let mut direct = Vec::new();
+    for (rel, content) in crate::remote_companion_contract::rust_files("tests/invariants/src") {
+        if rel == "tests/invariants/src/crate_split_contract.rs" {
+            continue; // the needles below are written here as literals
+        }
+        for needle in [
+            "rust_files(\"crates/remote/src\")",
+            "rust_files(REMOTE_SRC)",
+            "read_dir(\"crates/remote/src\")",
+        ] {
+            if content.contains(needle) {
+                direct.push(format!("{rel}: {needle}"));
+            }
+        }
+    }
+    assert!(
+        direct.is_empty(),
+        "directory scans of crates/remote/src must use remote_family_rust_files(): {direct:?}"
+    );
+
+    // Fixture: a pattern planted in an extracted crate is caught by a family scan; a planted
+    // test-only fixture module is not production code and stays out of it.
+    let fixture = std::env::temp_dir().join(format!(
+        "soos-spl4-fixture-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let write = |rel: &str, text: &str| {
+        let path = fixture.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("crates/remote/src/lib.rs", "pub mod clean;\n");
+    write("crates/remote/src/clean.rs", "pub fn clean() {}\n");
+    write(
+        "crates/web-crypto/src/planted.rs",
+        "pub fn planted() { let _ = rand::thread_rng(); }\n",
+    );
+    write(
+        "crates/web-crypto/src/soft_authenticator.rs",
+        "pub fn fixture() { let _ = rand::thread_rng(); }\n",
+    );
+    let files = family_rust_files_under(&fixture, &REMOTE_FAMILY_SRC_DIRS);
+    let _ = std::fs::remove_dir_all(&fixture);
+    let caught: Vec<&str> = files
+        .iter()
+        .filter(|(_, code)| code.contains("thread_rng"))
+        .map(|(rel, _)| rel.as_str())
+        .collect();
+    assert_eq!(
+        caught,
+        vec!["crates/web-crypto/src/planted.rs"],
+        "a forbidden pattern planted in an extracted crate must be caught by the family scan"
+    );
+    assert!(
+        files
+            .iter()
+            .any(|(rel, _)| rel == "crates/remote/src/clean.rs"),
+        "the family scan still reads the companion itself"
+    );
+}
+
+#[test]
+fn test_spl7_moved_constants_are_single_sourced() {
+    let lib = read("crates/web-crypto/src/lib.rs");
+    let remote_lib = read("crates/remote/src/lib.rs");
+    let reexports: String = {
+        let mut out = String::new();
+        let mut rest = remote_lib.as_str();
+        while let Some(start) = rest.find("pub use soos_web_crypto::{") {
+            let after = &rest[start..];
+            let end = after.find("};").expect("closed re-export");
+            out.push_str(&after[..end]);
+            out.push('\n');
+            rest = &after[end..];
+        }
+        out
+    };
+    for name in WEB_CRYPTO_CONSTANTS {
+        let definition = format!("pub const {name}:");
+        assert_eq!(
+            lib.matches(&definition).count(),
+            1,
+            "{name} is defined exactly once in crates/web-crypto/src/lib.rs"
+        );
+        for (rel, content) in remote_family_rust_files() {
+            if rel == "crates/web-crypto/src/lib.rs" {
+                continue;
+            }
+            assert!(
+                !content.contains(&format!("const {name}:")),
+                "{rel} must not define {name} again (single source: crates/web-crypto/src/lib.rs)"
+            );
+        }
+        assert!(
+            reexports
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .any(|token| token == name),
+            "crates/remote/src/lib.rs re-exports {name} from soos_web_crypto"
+        );
+    }
+}
+
+#[test]
+fn test_spl11_web_crypto_owns_the_web_cryptography() {
+    for module in ["webauthn.rs", "webpush.rs", "random.rs"] {
+        assert!(
+            exists(&format!("crates/web-crypto/src/{module}")),
+            "crates/web-crypto/src/{module} must exist"
+        );
+    }
+    for module in ["webauthn.rs", "webpush.rs"] {
+        assert!(
+            !exists(&format!("crates/remote/src/{module}")),
+            "crates/remote/src/{module} moved to soos-web-crypto"
+        );
+    }
+    let auth = strip_comments(&read("crates/remote/src/auth.rs"));
+    for item in [
+        "pub type RandomSource",
+        "pub fn system_random",
+        "pub enum RandomError",
+    ] {
+        assert!(
+            !auth.contains(item),
+            "crates/remote/src/auth.rs no longer defines `{item}` (the CSPRNG seam moved)"
+        );
+    }
+    assert!(
+        auth.contains("pub use soos_web_crypto::{system_random, RandomError, RandomSource};"),
+        "crates/remote/src/auth.rs re-exports the CSPRNG seam (spec rule 2)"
+    );
+
+    // `getrandom::fill` is the only random source, in the seam only.
+    let fill_sites: Vec<String> = remote_family_rust_files()
+        .into_iter()
+        .filter(|(_, content)| strip_comments(production_part(content)).contains("getrandom::fill"))
+        .map(|(rel, _)| rel)
+        .collect();
+    assert_eq!(
+        fill_sites,
+        vec!["crates/web-crypto/src/random.rs".to_string()],
+        "getrandom::fill is called from the CSPRNG seam only"
+    );
+
+    let remote = read("crates/remote/Cargo.toml");
+    for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        for key in dependency_keys(&remote, table) {
+            assert!(
+                !["ciborium", "hmac", "aes-gcm", "getrandom"].contains(&key.as_str()),
+                "crates/remote [{table}] must not regain {key} (moved to soos-web-crypto)"
+            );
+        }
+    }
+
+    // The test-only feature: declared, never default, gated module, and enabled only from
+    // `[dev-dependencies]` tables (owner answer Q5).
+    let manifest = read("crates/web-crypto/Cargo.toml");
+    let features = toml_table(&manifest, "features");
+    assert!(
+        features.contains(&"soft-authenticator = []"),
+        "soos-web-crypto declares `soft-authenticator = []`: {features:?}"
+    );
+    assert!(
+        features.contains(&"default = []"),
+        "soos-web-crypto has no default feature: {features:?}"
+    );
+    let lib = read("crates/web-crypto/src/lib.rs");
+    assert!(
+        lib.contains("#[cfg(feature = \"soft-authenticator\")]\npub mod soft_authenticator;"),
+        "the software authenticator is compiled only under `soft-authenticator`"
+    );
+    for (rel, content) in member_manifests() {
+        let mut table = String::new();
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') {
+                table = trimmed.to_string();
+                continue;
+            }
+            if trimmed.starts_with('#') || !trimmed.contains("soft-authenticator") {
+                continue;
+            }
+            assert!(
+                table == "[dev-dependencies]" || (rel == "crates/web-crypto/Cargo.toml" && table == "[features]"),
+                "{rel}: `soft-authenticator` may only be enabled from [dev-dependencies], found in {table}: {trimmed}"
+            );
+        }
+    }
 }

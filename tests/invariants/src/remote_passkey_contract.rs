@@ -7,7 +7,8 @@
 //!   `aws-lc`, `rand` or `webauthn-rs` (exact crate names; `rand_core` allowed);
 //! - RMC-S14 no stale `der@0.7.10` skip (removed with p256 0.14);
 //! - RMC-S15 no passkey material in any tracing field or inline capture;
-//! - RMC-S16 `getrandom::fill` is the only CSPRNG, in `auth.rs` only;
+//! - RMC-S16 `getrandom::fill` is the only CSPRNG, in the CSPRNG seam only (`auth.rs`, moved to
+//!   `crates/web-crypto/src/random.rs` by GitHub #671);
 //! - RMC-S17 the `__Host-` cookie name and attributes, never a `Domain`;
 //! - RMC-S18 the page uses modal WebAuthn with UV and stores nothing;
 //! - RMC-S19 Funnel and passkeys are documented, the ADR is registered, the unit is
@@ -28,25 +29,26 @@ use std::process::Command;
 
 use crate::remote_companion_contract::{
     app_without_tour_storage, exists, field_keys, macro_invocations, production_part, read,
-    rust_files, strip_comments, toml_table, workspace_root, TRACING_MACROS,
+    remote_family_rust_files, strip_comments, toml_table, workspace_root, TRACING_MACROS,
 };
 
-/// Every production source of `crates/remote/src`, with the passkey modules required.
+/// Every production source of the `soos-remote` family (`crates/remote/src` and the crates
+/// extracted from it, GitHub #671), with the passkey modules required.
 fn passkey_sources() -> Vec<(String, String)> {
-    let files = rust_files("crates/remote/src");
+    let files = remote_family_rust_files();
     for module in [
-        "auth.rs",
-        "challenge.rs",
-        "credentials.rs",
-        "enroll.rs",
-        "webauthn.rs",
-        "websession.rs",
+        "crates/remote/src/auth.rs",
+        "crates/remote/src/challenge.rs",
+        "crates/remote/src/credentials.rs",
+        "crates/remote/src/enroll.rs",
+        // GitHub #671 PR 1: the verifier and the CSPRNG seam moved to `soos-web-crypto`.
+        "crates/web-crypto/src/webauthn.rs",
+        "crates/web-crypto/src/random.rs",
+        "crates/remote/src/websession.rs",
     ] {
         assert!(
-            files
-                .iter()
-                .any(|(rel, _)| rel == &format!("crates/remote/src/{module}")),
-            "crates/remote/src/{module} must exist (spec §1.1)"
+            files.iter().any(|(rel, _)| rel == module),
+            "{module} must exist (spec §1.1)"
         );
     }
     files
@@ -100,28 +102,42 @@ fn test_rmc_s13_passkey_dependencies_are_pure_rust() {
         ),
         "[workspace.dependencies] pins p256 0.14.0 with only the ecdsa feature"
     );
-    let manifest = read("crates/remote/Cargo.toml");
-    let deps = toml_table(&manifest, "dependencies");
-    for name in [
-        "p256",
-        "sha2",
-        "ciborium",
-        "getrandom",
-        "base64ct",
-        "subtle",
+    // GitHub #671 PR 1 (Planned Contract Migration, spec rule 6): the verifier moved to
+    // `crates/web-crypto` with `ciborium` and `getrandom`; `p256`, `sha2`, `base64ct` and
+    // `subtle` are used by both manifests and asserted on both.
+    for (rel, names) in [
+        (
+            "crates/remote/Cargo.toml",
+            &["p256", "sha2", "base64ct", "subtle"][..],
+        ),
+        (
+            "crates/web-crypto/Cargo.toml",
+            &[
+                "p256",
+                "sha2",
+                "ciborium",
+                "getrandom",
+                "base64ct",
+                "subtle",
+            ][..],
+        ),
     ] {
-        assert!(
-            deps.contains(&format!("{name} = {{ workspace = true }}").as_str())
-                || deps.contains(&format!("{name}.workspace = true").as_str()),
-            "crates/remote [dependencies] takes {name} from the workspace: {deps:?}"
-        );
-    }
-    for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
-        for key in dependency_keys(&toml_table(&manifest, table)) {
+        let manifest = read(rel);
+        let deps = toml_table(&manifest, "dependencies");
+        for name in names {
             assert!(
-                !is_forbidden_crate(&key),
-                "crates/remote [{table}] must not depend on {key}"
+                deps.contains(&format!("{name} = {{ workspace = true }}").as_str())
+                    || deps.contains(&format!("{name}.workspace = true").as_str()),
+                "{rel} [dependencies] takes {name} from the workspace: {deps:?}"
             );
+        }
+        for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            for key in dependency_keys(&toml_table(&manifest, table)) {
+                assert!(
+                    !is_forbidden_crate(&key),
+                    "{rel} [{table}] must not depend on {key}"
+                );
+            }
         }
     }
 
@@ -246,8 +262,9 @@ fn test_rmc_s15_auth_logging_hygiene() {
     }
 }
 
-/// Test 49 (RMC-S16): `getrandom::fill` is the only CSPRNG and is called from `auth.rs`
-/// only; no `rand` API anywhere in the crate.
+/// Test 49 (RMC-S16): `getrandom::fill` is the only CSPRNG and is called from the CSPRNG seam
+/// only (`auth.rs` until GitHub #671 moved the seam to `crates/web-crypto/src/random.rs`); no
+/// `rand` API anywhere in the companion family.
 #[test]
 fn test_rmc_s16_csprng_is_getrandom_only() {
     let mut fill_sites = Vec::new();
@@ -270,8 +287,8 @@ fn test_rmc_s16_csprng_is_getrandom_only() {
     }
     assert_eq!(
         fill_sites,
-        vec!["crates/remote/src/auth.rs".to_string()],
-        "getrandom::fill is called from auth.rs only"
+        vec!["crates/web-crypto/src/random.rs".to_string()],
+        "getrandom::fill is called from the CSPRNG seam only"
     );
 }
 
@@ -503,7 +520,8 @@ fn test_rmc_s21_forwarded_for_is_read_only_by_client_hint() {
         let lowered = code.to_ascii_lowercase();
         let literal_count = lowered.matches("x-forwarded-for").count();
         let uses = code.matches("FORWARDED_FOR_HEADER").count();
-        if rel.ends_with("/lib.rs") {
+        // GitHub #671: the family has more than one `lib.rs`; the constant is the companion's.
+        if rel == "crates/remote/src/lib.rs" {
             assert_eq!(literal_count, 1, "lib.rs defines the literal once");
             assert!(code.contains("pub const FORWARDED_FOR_HEADER: &str = \"x-forwarded-for\";"));
             assert_eq!(uses, 1, "lib.rs only defines the constant");
@@ -602,7 +620,7 @@ fn test_rmc_s22_production_wiring_has_no_test_hooks() {
 fn test_rmc_s23_secret_types_without_redaction_have_no_debug() {
     for (rel, types) in [
         (
-            "crates/remote/src/webauthn.rs",
+            "crates/web-crypto/src/webauthn.rs",
             &["ClientData", "NewCredential", "StoredCredential"][..],
         ),
         (

@@ -659,6 +659,8 @@ mod tests {
             "intruder",
             // GitHub #680: the presence intent gesture machine (18 -> 19).
             "intent",
+            // GitHub #671 PR 1: the web cryptography extracted from soos-remote (18 -> 19).
+            "web-crypto",
         ];
 
         for crate_name in business_crates {

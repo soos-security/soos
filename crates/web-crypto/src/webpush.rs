@@ -22,7 +22,7 @@ use sha2::Sha256;
 use soos_push_protocol::PUSH_HOSTS;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::auth::RandomSource;
+use crate::random::RandomSource;
 use crate::{
     MAX_PUSH_PLAINTEXT_BYTES, MIN_PLAUSIBLE_UNIX_S, PUSH_RECORD_SIZE, VAPID_JWT_LIFETIME_S,
     VAPID_JWT_REUSE_S,

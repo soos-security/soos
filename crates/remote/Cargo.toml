@@ -31,16 +31,14 @@ clap = { workspace = true }
 httparse = { workspace = true }
 zbus = { workspace = true }
 zeroize = { workspace = true }
-# In-house WebAuthn passkeys (ADR 2026-10-06, spec §3.4): pure-Rust RustCrypto only.
+# In-house WebAuthn passkeys (ADR 2026-10-06, spec §3.4): pure-Rust RustCrypto only. The
+# verifier, the Web Push crypto and the CSPRNG seam live in soos-web-crypto (GitHub #671).
 p256 = { workspace = true }
 sha2 = { workspace = true }
-ciborium = { workspace = true }
-getrandom = { workspace = true }
 base64ct = { workspace = true }
 subtle = { workspace = true }
-# Web Push (ADR 2026-10-06, spec §4): RFC 8291 key schedule and aes128gcm, VAPID frames.
-hmac = { workspace = true }
-aes-gcm = { workspace = true }
+soos-web-crypto = { workspace = true }
+# Web Push (ADR 2026-10-06, spec §4): push store, scheduler and sender framing.
 soos-push-protocol = { workspace = true }
 # Live camera view (ADR 2026-10-07, LC-1/LC-2): the daemon preview wire protocol, the only
 # other soos crate allowed, and a pure-Rust JPEG encoder (default features, no decoder).
@@ -54,6 +52,9 @@ soos-intruder = { workspace = true }
 qrcodegen = { workspace = true }
 
 [dev-dependencies]
+# The software passkey fixtures of `tests/common/passkey.rs` (owner answer Q5 of GitHub #671;
+# never a normal dependency line).
+soos-web-crypto = { workspace = true, features = ["soft-authenticator"] }
 # Scripted sink and manual clock of the ring server tests (never a production dependency line).
 soos-ring = { workspace = true, features = ["mock-audio"] }
 tokio = { workspace = true, features = ["test-util"] }

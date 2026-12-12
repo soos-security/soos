@@ -3864,12 +3864,8 @@ dependencies = [
 name = "soos-remote"
 version = "0.1.0"
 dependencies = [
- "aes-gcm",
  "base64ct",
- "ciborium",
  "clap",
- "getrandom 0.4.3",
- "hmac 0.12.1",
  "httparse",
  "jpeg-encoder",
  "nix",
@@ -3884,6 +3880,7 @@ dependencies = [
  "soos-protocol",
  "soos-push-protocol",
  "soos-ring",
+ "soos-web-crypto",
  "subtle",
  "tempfile",
  "thiserror 2.0.20",
@@ -3926,6 +3923,26 @@ dependencies = [
  "soos-inference-ort",
  "soos-test-fixtures",
  "tempfile",
+ "thiserror 2.0.20",
+ "zeroize",
+]
+
+[[package]]
+name = "soos-web-crypto"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "base64ct",
+ "ciborium",
+ "getrandom 0.4.3",
+ "hmac 0.12.1",
+ "p256",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "soos-push-protocol",
+ "soos-web-crypto",
+ "subtle",
  "thiserror 2.0.20",
  "zeroize",
 ]

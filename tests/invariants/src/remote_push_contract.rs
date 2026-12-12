@@ -41,7 +41,8 @@ const SENDER_MAIN: &str = "crates/push-sender/src/main.rs";
 const PROTOCOL_MANIFEST: &str = "crates/push-protocol/Cargo.toml";
 const SENDER_MANIFEST: &str = "crates/push-sender/Cargo.toml";
 const PUSH_RS: &str = "crates/remote/src/push.rs";
-const WEBPUSH_RS: &str = "crates/remote/src/webpush.rs";
+// Moved to `soos-web-crypto` by GitHub #671 PR 1 (spec rule 3: path migration only).
+const WEBPUSH_RS: &str = "crates/web-crypto/src/webpush.rs";
 const ADR_TITLE: &str =
     "Web Push Notifications for Failed-Password Alerts Through a Separate Sender Unit";
 
@@ -209,20 +210,30 @@ fn test_rmc_s32_push_crates_are_registered_and_isolated() {
         }
     }
 
-    let remote = read("crates/remote/Cargo.toml");
-    let deps = toml_table(&remote, "dependencies");
-    for name in ["soos-push-protocol", "hmac", "aes-gcm"] {
-        assert!(
-            deps.contains(&format!("{name} = {{ workspace = true }}").as_str()),
-            "crates/remote [dependencies] takes {name} from the workspace: {deps:?}"
-        );
-    }
-    for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
-        for key in dependency_keys(&toml_table(&remote, table)) {
+    // GitHub #671 PR 1 (Planned Contract Migration, spec rule 6): `hmac` and `aes-gcm` moved
+    // with the Web Push crypto to `crates/web-crypto`; `soos-push-protocol` is on both.
+    for (rel, names) in [
+        ("crates/remote/Cargo.toml", &["soos-push-protocol"][..]),
+        (
+            "crates/web-crypto/Cargo.toml",
+            &["soos-push-protocol", "hmac", "aes-gcm"][..],
+        ),
+    ] {
+        let manifest = read(rel);
+        let deps = toml_table(&manifest, "dependencies");
+        for name in names {
             assert!(
-                !["ureq", "rustls", "soos-push-sender", "webpki-roots"].contains(&key.as_str()),
-                "crates/remote [{table}] must not depend on {key}"
+                deps.contains(&format!("{name} = {{ workspace = true }}").as_str()),
+                "{rel} [dependencies] takes {name} from the workspace: {deps:?}"
             );
+        }
+        for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            for key in dependency_keys(&toml_table(&manifest, table)) {
+                assert!(
+                    !["ureq", "rustls", "soos-push-sender", "webpki-roots"].contains(&key.as_str()),
+                    "{rel} [{table}] must not depend on {key}"
+                );
+            }
         }
     }
 

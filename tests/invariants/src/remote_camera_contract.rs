@@ -26,8 +26,8 @@
 use std::process::Command;
 
 use crate::remote_companion_contract::{
-    exists, field_keys, macro_invocations, production_part, read, rust_files, strip_comments,
-    toml_table, workspace_root, TRACING_MACROS,
+    exists, field_keys, macro_invocations, production_part, read, remote_family_rust_files,
+    strip_comments, toml_table, workspace_root, TRACING_MACROS,
 };
 
 /// The four camera modules of spec S-1.
@@ -618,7 +618,7 @@ fn test_rlc_s4_no_recording_path() {
     let sources = camera_sources();
     assert_eq!(sources.len(), CAMERA_MODULES.len());
     // Every `camera*.rs` in the crate, including any module added later.
-    let all: Vec<(String, String)> = rust_files("crates/remote/src")
+    let all: Vec<(String, String)> = remote_family_rust_files()
         .into_iter()
         .filter(|(rel, _)| {
             rel.rsplit('/')
@@ -1054,7 +1054,7 @@ fn installer_line_touches_etc(line: &str) -> bool {
 
 #[test]
 fn test_rlc_s10_no_decoder_and_no_device_access_in_remote() {
-    let files = rust_files("crates/remote/src");
+    let files = remote_family_rust_files();
     assert!(
         files
             .iter()
@@ -1241,7 +1241,7 @@ const CAMERA_PUSH_NEEDLES: [&str; 5] = [
 /// contract records the migration.
 #[test]
 fn test_remote_camera_sends_no_push() {
-    let files = rust_files("crates/remote/src");
+    let files = remote_family_rust_files();
     assert!(
         files.iter().any(|(rel, _)| rel.ends_with("push.rs")),
         "crates/remote/src must be scanned (push.rs found)"
