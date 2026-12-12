@@ -943,6 +943,15 @@ Every integration test suite of `crates/daemon/tests` is a module of one test ta
 per file. A test is named `<old_file_stem>::<test name>`; run one suite with
 `cargo test --locked -p soos-daemon --all-features --test it dispatcher_tests::`.
 
+A suite of `tests/it` that captures logs installs its subscriber through
+`common::scoped_subscriber` (or `common::capture_logs`), never `tracing::subscriber::set_default`
+directly. `tracing` caches one interest per callsite for the whole process: without a global
+subscriber, a callsite first reached by a concurrent test on a thread with no capture could be
+cached as `never`, and the capture missed its event (a flaky
+`preview_remote_view_tests::test_rlc_remote_first_frame_logged_once_per_connection` on `main`).
+The helper installs once a global subscriber that is interested in every callsite but records
+nothing, then rebuilds the interest cache after the scoped subscriber is set.
+
 The suites below stay their own test binaries, a closed allow-list pinned by
 `soos-invariants::crate_split_contract::test_spl16_daemon_test_binaries_match_the_allow_list`
 (ADR 2026-12-12 "Daemon Test-Binary Allow-List"). A new suite goes into `tests/it`; one leaves

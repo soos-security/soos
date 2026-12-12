@@ -312,7 +312,7 @@ async fn test_dal19_refusal_logs_the_throttled_warn_reason_and_client_sees_eof()
         .with_ansi(false)
         .with_max_level(tracing::Level::WARN)
         .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let _guard = crate::common::scoped_subscriber(subscriber);
 
     let mut c3 = UnixStream::connect(&sock_path).await.expect("connect c3");
     send_ignoring_errors(&mut c3, &status_request(0, 3)).await;

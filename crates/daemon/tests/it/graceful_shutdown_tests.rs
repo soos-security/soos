@@ -64,7 +64,7 @@ fn capture_logs() -> (LogBuffer, tracing::subscriber::DefaultGuard) {
         .with_ansi(false)
         .with_max_level(tracing::Level::DEBUG)
         .finish();
-    let guard = tracing::subscriber::set_default(subscriber);
+    let guard = crate::common::scoped_subscriber(subscriber);
     (buffer, guard)
 }
 

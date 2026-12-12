@@ -926,7 +926,7 @@ async fn test_rlc_remote_first_frame_logged_once_per_connection() {
     }
     let recorder = Arc::new(EventRecorder::default());
     // Current-thread runtime: the dispatcher tasks run on this thread, under this default.
-    let _guard = tracing::subscriber::set_default(Arc::clone(&recorder));
+    let _guard = crate::common::scoped_subscriber(Arc::clone(&recorder));
 
     let dir = tempdir().expect("tempdir");
     let (components, camera) = mock_pipeline(dir.path()).await;

@@ -114,7 +114,7 @@ async fn test_dal12_malformed_connection_flood_gives_bounded_warn_lines() {
         .with_ansi(false)
         .with_max_level(tracing::Level::DEBUG)
         .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let _guard = crate::common::scoped_subscriber(subscriber);
 
     let dir = tempdir().expect("tempdir");
     let sock_path = dir.path().join("flood.sock");
