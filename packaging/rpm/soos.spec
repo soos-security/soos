@@ -69,6 +69,10 @@ install -m 0644 packaging/lockscreen/hyprlock-soos.conf %{buildroot}%{_datadir}/
 # Dedicated polkit actions for the pkexec dialogs of the soos binaries (GitHub #758).
 install -d -m 0755 %{buildroot}%{_datadir}/polkit-1/actions
 install -m 0644 packaging/polkit/org.soos.policy %{buildroot}%{_datadir}/polkit-1/actions/org.soos.policy
+# Desktop entry, AppStream metainfo and icon of soos-gui, named after its app id (GitHub #361).
+install -Dpm 0644 packaging/desktop/io.github.soos_security.soos.desktop %{buildroot}%{_datadir}/applications/io.github.soos_security.soos.desktop
+install -Dpm 0644 packaging/desktop/io.github.soos_security.soos.metainfo.xml %{buildroot}%{_datadir}/metainfo/io.github.soos_security.soos.metainfo.xml
+install -Dpm 0644 packaging/desktop/io.github.soos_security.soos.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/io.github.soos_security.soos.svg
 
 # Install PAM module
 install -d -m 0755 %{buildroot}%{_libdir}/security
@@ -322,6 +326,9 @@ fi
 %dir %{_datadir}/soos/lockscreen
 %{_datadir}/soos/lockscreen/hyprlock-soos.conf
 %{_datadir}/polkit-1/actions/org.soos.policy
+%{_datadir}/applications/io.github.soos_security.soos.desktop
+%{_datadir}/metainfo/io.github.soos_security.soos.metainfo.xml
+%{_datadir}/icons/hicolor/scalable/apps/io.github.soos_security.soos.svg
 %{_libdir}/security/pam_soos.so
 %{_unitdir}/soos-daemon.service
 %{_unitdir}/soos-push-sender@.socket

@@ -841,6 +841,41 @@ elif [[ -f "${POLKIT_ACTIONS_DIR}/org.soos.policy" || -L "${POLKIT_ACTIONS_DIR}/
     fi
 fi
 
+# 3d. Desktop entry, AppStream metainfo and icon of soos-gui (GitHub #361): exactly these three
+#     files, never removed through a symbolic link. In a staging tree the directories they
+#     emptied are removed too; on a live system other packages share them.
+DESKTOP_SHARE_DIR="${DESTDIR}${PREFIX}/share"
+for desktop_item in \
+    "io.github.soos_security.soos.desktop:applications" \
+    "io.github.soos_security.soos.metainfo.xml:metainfo" \
+    "io.github.soos_security.soos.svg:icons/hicolor/scalable/apps"; do
+    desktop_name="${desktop_item%%:*}"
+    desktop_dirs=()
+    desktop_dir="${DESKTOP_SHARE_DIR}"
+    desktop_linked=false
+    IFS=/ read -r -a desktop_parts <<< "${desktop_item#*:}"
+    for desktop_part in "${desktop_parts[@]}"; do
+        desktop_dir="${desktop_dir}/${desktop_part}"
+        desktop_dirs=("${desktop_dir}" "${desktop_dirs[@]}")
+        if [[ -L "${desktop_dir}" ]]; then
+            desktop_linked=true
+        fi
+    done
+    if [[ "${desktop_linked}" = true ]]; then
+        warn "${desktop_dir} goes through a symbolic link: ${desktop_name} left in place."
+        continue
+    fi
+    if [[ -f "${desktop_dir}/${desktop_name}" || -L "${desktop_dir}/${desktop_name}" ]]; then
+        rm -f "${desktop_dir}/${desktop_name}"
+        success "Removed ${desktop_dir}/${desktop_name}"
+    fi
+    if [[ -n "${DESTDIR}" ]]; then
+        for desktop_dir in "${desktop_dirs[@]}"; do
+            rmdir "${desktop_dir}" 2>/dev/null || break
+        done
+    fi
+done
+
 for cand in "${PAM_CANDIDATES[@]}"; do
     if [[ -f "${cand}/pam_soos.so" ]]; then
         if [[ "${PAM_ROLLBACK_INCOMPLETE}" = true ]]; then

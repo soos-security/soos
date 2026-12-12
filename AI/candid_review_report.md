@@ -1,112 +1,128 @@
 # Candid Review Report
 
-- **Date**: 2026-12-12 (re-review after the rebase onto `44dda00c`: #767 soos-intent, #768 soos-web-crypto, #770 soos-proximity)
-- **Target Branch**: `feat/setup-tui-wizard`
-- **Base (merge-base)**: `44dda00c`
-- **Reviewed-Diff-Fingerprint**: `61be955dd0c5cdb1edf2216968c5343069f2b0853cc704b6770830f20d10c503`
-- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`,
-  `AI/ARCHITECTURE.md`, `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-  `AI/architect_spec_setup_wizard.md`, `AI/walkthroughs/361_setup_wizard_engine.md`, `Cargo.lock`,
-  `Cargo.toml`, `Docs/README.md`, `Docs/SETUP_TUI_CRATE.md`, `crates/setup-tui/Cargo.toml`,
-  `crates/setup-tui/src/{answers,command,decisions,error,flow,lib,main,platform,steps}.rs`,
-  `crates/setup-tui/tests/it/{answers,cli,command,decisions,flow,platform}_tests.rs`,
-  `crates/setup-tui/tests/it/main.rs`, `tests/invariants/src/lib.rs`,
-  `tests/invariants/src/setup_tui_crate_contract.rs`
+- **Date**: 2026-12-12
+- **Target Branch**: `feat/packaging-release-slice`
+- **Base (merge-base)**: `cb73832e` (after the rebase onto #768, #770, #771)
+- **Reviewed-Diff-Fingerprint**: `571d685bdadda962e3b8b5350ac547955216f00c64c6c7d6169220f057404209`
+- **Audited Files**: `.github/workflows/ci.yml`, `AI/BACKLOG.md`, `AI/DECISIONS.md`,
+  `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/363_gui_desktop_appstream_metadata.md`,
+  `Docs/CI_CD_AND_SECURITY.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/RELEASING.md`,
+  `crates/gui/src/brand.rs`, `crates/gui/src/main.rs`, `crates/gui/tests/brand_layout_tests.rs`,
+  `nix/package.nix`, `packaging/arch/PKGBUILD`,
+  `packaging/desktop/io.github.soos_security.soos.desktop`,
+  `packaging/desktop/io.github.soos_security.soos.metainfo.xml`,
+  `packaging/desktop/io.github.soos_security.soos.svg`, `packaging/rpm/soos.spec`,
+  `scripts/install.sh`, `scripts/uninstall.sh`, `scripts/validate_desktop_metadata.sh`,
+  `tests/invariants/src/desktop_metadata_contract.rs`, `tests/invariants/src/lib.rs`
 
 ## 1. Executive Summary
 
-First slice of GitHub #707: new business crate `soos-setup-tui` (binary `soos-setup`) that reads a
-strict TOML answers file, maps it to `scripts/setup.sh` options after `--yes`, refuses root and
-NixOS, and runs the script through an argument vector (no shell). Plus a decision catalogue, a
-step catalogue and a retry/skip/abort state machine for a later full-screen front end. No PAM,
-daemon or IPC code is touched. Command construction is sound: every free-text value is validated
-with rules equal to or stricter than `setup.sh`'s own validators before it reaches the argument
-vector, and no value can start with `-`. No CRITICAL or MAJOR finding; four MINOR and two
-SUGGESTION items below.
+The diff ships a desktop entry, AppStream metainfo and scalable icon for `soos-gui` under the app
+id `io.github.soos_security.soos`, sets that id on the GUI window, installs the three files from
+the Arch, RPM and Nix recipes and `scripts/install.sh`, removes them in `scripts/uninstall.sh`, and
+adds a strict validation script plus a `desktop-metadata` CI job aggregated by `CI Success`. No PAM,
+daemon, IPC or biometric code is touched. The shell changes reuse the journaled, rollback-aware
+`ensure_dir` / `tracked_install` helpers and refuse symbolic links on every path component below
+`<prefix>/share`. No CRITICAL or MAJOR defect was found; three MINOR notes and one suggestion are
+listed.
 
-**Rebase check.** The `crates/setup-tui` diff is byte-identical to the pre-rebase review
-(same digest of `git diff <base>...HEAD -- crates/setup-tui`). Conflict resolutions verified:
-`Cargo.toml` members keep `intent`, `proximity` and add `setup-tui`; the business-crate list of
-`test_business_crates_forbid_unsafe_code` has 22 unique entries (`intent`, `web-crypto`,
-`proximity`, `setup-tui` once each); the AI records only add lines (no line of main removed);
-the AI/ARCHITECTURE.md tree only turns the `lock-widget` corner into a tee; `project-facts.md`
-says 22 crates and lists both `proximity` and `setup-tui`. No conflict marker left.
+Rebase check: the code, script, packaging, CI and test hunks of the rebased commit are
+byte-identical to the pre-rebase commit `1c5a66f1`; the only difference is one blank line in
+`AI/VERIFICATION_MATRIX.md` (see the MINOR finding). No conflict marker in the AI records.
 
 ## 2. Test Changes
 
 Mechanical listing from `target/candid_diff.patch`:
-- Test files touched: all new — `crates/setup-tui/tests/it/*.rs` (7 files),
-  `tests/invariants/src/setup_tui_crate_contract.rs`; `tests/invariants/src/lib.rs` adds
-  `"setup-tui"` to `test_business_crates_forbid_unsafe_code` and registers the new module.
-- Removed/changed assertions (`^-` with assert/test markers): **none**.
-- New escape hatches (`#[ignore]`, `should_panic`, tolerance): **none**.
-- Inline `mod tests` changes: **none**.
+- Test files touched: `crates/gui/tests/brand_layout_tests.rs` (additions only, DSK6),
+  `tests/invariants/src/desktop_metadata_contract.rs` (new), `tests/invariants/src/lib.rs`
+  (one `mod desktop_metadata_contract;` line).
+- Removed/changed assertions (`^-` with assert/#[test]/proptest/should_panic): **0**.
+- New escape hatches (`#[ignore]`, `cfg(any())`, `should_panic`, tolerance/epsilon): **0**.
+- Inline `mod tests` changes: **0**.
 
-The CLI tests return early when the host itself refuses (root runner or NixOS); this is documented
-in `host_refusal()` and the refusal path itself is asserted in `test_stw11_host_refusal_or_usage`.
+No existing test is weakened. The new tests that spawn processes (`run_install` /
+`run_uninstall`) run `bash scripts/install.sh --destdir <scratch> --skip-systemd --skip-models`
+and `bash scripts/uninstall.sh --destdir <scratch> --keep-data --skip-systemd` into a per-PID
+directory under `std::env::temp_dir()`; with a non-empty `DESTDIR` the installer is not a live
+install (no group creation, no systemd, no PAM stack edits). No `sudo`, `pkexec` or host-level
+command is run by any test.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Option mapping vs the `setup.sh` parser: `--yes`, `--user`, `--no-enroll`, `--presence on|off`,
-  `--lock-widget on|off`, `--no-remote`, `--tailscale-login`, `--rp-id` and the eight feature
-  switches `on|off` are all accepted. `--no-remote` returns early, so `setup.sh`'s "`--no-remote`
-  cannot be combined with phone companion options" cannot be hit. PASS.
-- Validators: `valid_user_name` equals `^[a-z_][a-z0-9_-]*[$]?$`, 1-32, not root;
-  `valid_tailscale_login` is stricter (no leading `-`); `valid_rp_id` is stricter (lowercase, no
-  trailing dot, no empty label, at least two labels). PASS.
-- Consistency rules match `FEATURE_PREREQS` (`push -> password_alerts`, `offline_alerts -> push`,
-  `camera_view_funnel -> camera_view, allow_funnel`); absent keys never conflict. PASS.
-- Flow state machine: bounded attempts, unavailable choice refused, `get()` instead of indexing.
-  Exit code: signal -> `128 + sig`, unknown -> 1. PASS.
+- Tried: app id mismatch between window, `.desktop`, `Icon=`, `StartupWMClass=`, metainfo `<id>`,
+  `<launchable>` and file names. All derive from `io.github.soos_security.soos`; `APP_ID` is the
+  single Rust constant and DSK6 pins it. PASS.
+- Tried: `Exec=` launching something privileged. `Exec=soos-gui` (no `pkexec`, `sudo`, `run0`,
+  `su`), `Terminal=false`, no `[Desktop Action]` group; the invariant suite asserts the absence of
+  elevation words. PASS.
+- Tried: metainfo screenshots pointing at missing files. The three PNGs exist under
+  `Docs/assets/screenshots/`. PASS.
+- Tried: RPM `%files` vs `%install` drift. All three paths are installed with `install -Dpm 0644`
+  and listed in `%files`; Arch and Nix use `install -Dm644` with the same destinations. Icon cache
+  refresh is left to distribution triggers (pacman hook, RPM file trigger). PASS.
 
 ### PAM Concurrency & Deadlines
-- No change to `crates/pam`, no IPC. N/A, PASS.
+- Not affected: no change under `crates/pam` or the daemon. PASS.
 
 ### Panic Safety & Fail-Closed
-- `src/` has no `unwrap`/`expect`/`panic!`/indexing. Root check fails closed on an unreadable
-  `/proc/self/status` or missing `Uid:` line, and reads the effective uid. PASS.
+- `crates/gui/src/main.rs` only adds `.with_app_id(...)` to the viewport builder; no new
+  `unwrap`/`expect` in production code. No path toward `PAM_SUCCESS`. PASS.
 
 ### Test Integrity & Anti-Weakening
-- No test runs the real `setup.sh`, `sudo` or `systemctl`: every binary run passes
-  `--setup-script` to a tempdir stub, and the cases without it fail at argument or answers parsing
-  first. The exact argv is asserted line by line from the stub. PASS.
+- DSK8 would fail on a plausible wrong implementation: wrong mode (asserts `0o644`), wrong bytes
+  (byte comparison with the source), removal of foreign files (asserts a foreign `.desktop`
+  survives), or writing/removing through a symlinked `share/applications` (asserts nothing is
+  created in or removed from the link target). DSK9 checks the job, its runner, its apt line and
+  its membership in `CI Success`. PASS.
 
 ### Memory, Bounds & Secrets
-- Answers file: `symlink_metadata` check, open, `fstat` re-check, `take(MAX + 1)`, size refusal,
-  UTF-8, `deny_unknown_fields`, fixed errors that never echo content. Host files bounded at
-  64 KiB. `--setup-script` cannot escalate (never root). See MINOR-1 and MINOR-2.
+- Install: each relative path component under `${DESTDIR}${PREFIX}/share` is checked with `-L`
+  before `ensure_dir` creates missing ones (journaled in `JOURNAL_DIRS`, re-moded only when
+  created); `tracked_install` writes a temp file in the same directory and `mv -f` renames it over
+  the destination, so a symlink at the final name is replaced, not followed; any previous file is
+  backed up for rollback. All expansions are quoted; the source list is a constant array. PASS.
+- Uninstall: removes exactly the three fixed names; skips (warns) when any component below
+  `share` is a symlink; `rm -f` on a final-name symlink removes the link only; `rmdir` of emptied
+  directories (deepest first, stopping at the first non-empty one) only when `DESTDIR` is set, so
+  shared live directories are never removed. `"${desktop_dirs[@]}"` on an empty array is safe
+  under `set -u` on bash >= 4.4. PASS.
+- SVG icon: plain paths and fills, no script, `<image>` or external reference. PASS.
 
 ### Supply Chain & Automation
-- Only workspace `serde`, `toml`, `thiserror` (dev `tempfile`); `Cargo.lock` adds only the new
-  package. Crate registration complete (Docs page and index, both trees, project facts, forbid in
-  lib and bin, business list). The PR body must state the `cargo build --timings` critical path.
-- STW12 drift guard checks all 16 emitted option literals of `command.rs` against the single
-  option `case` of `setup.sh` and refuses the internal system-phase options; names only
-  (SUGGESTION-1).
+- `desktop-metadata` job: `actions/checkout` pinned to the same SHA as every other job
+  (`3d3c42e5...`, v7.0.1) with `persist-credentials: false`; inherits workflow-level
+  `permissions: contents: read` and adds none; `runs-on: ubuntu-24.04`, matching the repository
+  policy of pinning apt-based jobs (GitHub #725, as `clippy`); `timeout-minutes: 10`; no
+  `${{ github.event.* }}` interpolation in `run:`. PASS.
+- Vacuous pass: `ci-success` fails on any result other than `success`, so a skipped
+  `desktop-metadata` (e.g. `lint` failing) makes it fail; both jobs share the same
+  `github.event_name != 'schedule'` condition, so on every event where `CI Success` runs the new
+  job runs too. PASS.
+- `validate_desktop_metadata.sh`: `set -euo pipefail`, exits 2 when a validator is missing (never
+  a silent pass), `--strict --no-net` (warnings fail, no network fetch). PASS.
 
 ### English-Only Policy
-- PASS.
+- Code, comments, docs, desktop entry and metainfo strings are English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `crates/setup-tui/src/main.rs:135-160` — `--setup-script` is checked with
-  `fs::metadata` relative to the current directory, but `Command::new` does a `PATH` lookup when
-  the path has no `/`: `--setup-script setup.sh` checks and prints `./setup.sh` but runs the first
-  `setup.sh` on `PATH`. No privilege impact. Fix: `fs::canonicalize` once and use it everywhere.
-- **[MINOR]** `crates/setup-tui/src/answers.rs:78-82` — check-then-open race (a FIFO swapped in
-  blocks in `open`). Accepted residual in spec C3; the doc comment "never through a symbolic link,
-  never a FIFO" overstates it; `O_NOFOLLOW | O_NONBLOCK` would close it.
-- **[MINOR]** `AI/DECISIONS.md`, `AI/BACKLOG.md`, `AI/VERIFICATION_MATRIX.md`,
-  `AI/architect_spec_setup_wizard.md:3`, `AI/walkthroughs/361_setup_wizard_engine.md:4` — record
-  branch `feat/setup-tui-wizard-slice`; the actual branch is `feat/setup-tui-wizard`. The new ADR
-  lacks the `— Status: Accepted` marker.
-- **[MINOR]** `tests/invariants/src/lib.rs:666` — after the rebase the comment still says
-  `(18 -> 19)`, the same count as the `proximity` line above it; the list now holds 22 entries,
-  so it should read `(21 -> 22)`.
-- **[SUGGESTION]** `tests/invariants/src/setup_tui_crate_contract.rs:191-227` — also assert the
-  `on|off)` case of each switch and the three `readonly MAX_*_LEN=` values against `command.rs`.
-- **[SUGGESTION]** `crates/setup-tui/src/main.rs:94-121` — `--help` exits 2 as root or on NixOS.
+- **[MINOR]** `AI/BACKLOG.md:2074`, `AI/DECISIONS.md:244`,
+  `AI/walkthroughs/363_gui_desktop_appstream_metadata.md:5`, `AI/VERIFICATION_MATRIX.md:4208` —
+  the records name the branch `feat/packaging-release-artifacts`, but the work is on
+  `feat/packaging-release-slice`. Align the branch name in the four records (no tooling reads it,
+  so nothing fails today).
+- **[MINOR]** `scripts/install.sh:1105-1112` / `scripts/uninstall.sh:847-866` — the symlink
+  refusal covers the components below `${DESTDIR}${PREFIX}/share` but not `share` itself or the
+  prefix (e.g. a `/usr/local/share` symlink). This matches the existing GNOME extension and
+  lockscreen handling and the prefix is operator-supplied, so it is not a regression; consider
+  extending the `-L` walk to `${PREFIX}/share` in a follow-up for consistency.
+- **[MINOR]** `AI/VERIFICATION_MATRIX.md:4207-4208` — rebase artifact: the blank line before
+  `## Component: \`desktop-metadata\`` was lost, so the heading directly follows the "Still open
+  on #707" paragraph of the previous section. CommonMark still renders it as a heading; restore
+  the blank line for consistency.
+- **[SUGGESTION]** `AI/DECISIONS.md:244` — the new ADR entry lacks the "— Status: Accepted"
+  marker the neighbouring entries carry.
 
 ## 5. Final Verdict
 

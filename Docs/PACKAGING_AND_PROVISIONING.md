@@ -483,6 +483,39 @@ ORT_SKIP_DOWNLOAD=1 cargo build --locked --offline --release --workspace --no-de
   they build with the command above and no network. It publishes nothing; the release steps that
   publish are owner-only ([RELEASING.md](RELEASING.md), GitHub #444).
 
+### 7.6 Desktop Entry and AppStream Metadata for `soos-gui` (GitHub #361)
+
+App launchers list `soos-gui`, and GNOME Software, the Ubuntu App Center and KDE Discover show
+it, from three files in `packaging/desktop/`, all named after the application id
+`io.github.soos_security.soos` (ADR 2026-12-12 "Desktop Entry and AppStream Metadata for
+soos-gui"):
+
+| Source | Installed as (packages: prefix `/usr`) |
+|---|---|
+| `io.github.soos_security.soos.desktop` | `/usr/share/applications/io.github.soos_security.soos.desktop` |
+| `io.github.soos_security.soos.metainfo.xml` | `/usr/share/metainfo/io.github.soos_security.soos.metainfo.xml` |
+| `io.github.soos_security.soos.svg` | `/usr/share/icons/hicolor/scalable/apps/io.github.soos_security.soos.svg` |
+
+- The id is `soos_gui::brand::APP_ID`: the GUI sets it as its Wayland app id and X11 window
+  class, and the entry repeats it as `Icon=` and `StartupWMClass=`, so the window gets the soos
+  icon. The hyphen of `soos-security` is written as an underscore (AppStream refuses hyphens in
+  strict mode).
+- The entry runs `soos-gui` without elevation; privileged steps stay inside the GUI (`pkexec`
+  with the `org.soos.*` polkit actions).
+- The Arch and RPM recipes and the Nix package install the files (0644); the Debian package and
+  a source install get them from `scripts/install.sh` under `<prefix>/share` (journaled, never
+  through a symbolic link), and `scripts/uninstall.sh` removes exactly these three files. The
+  icon cache is refreshed by the distribution triggers.
+- Screenshots are the README images (`Docs/assets/screenshots/gui-*.png`) served from `main`.
+  The metainfo has no `<releases>` until `CHANGELOG.md` dates a release; the release pull
+  request then adds it ([RELEASING.md](RELEASING.md)).
+- Validation: `scripts/validate_desktop_metadata.sh` runs `desktop-file-validate` and
+  `appstreamcli validate --strict --no-net` (packages `desktop-file-utils` and `appstream`); the
+  CI job `desktop-metadata` runs it on every pull request.
+- Not packaged yet (later #361 work): `soos-remote` and its user unit (still installed per user
+  by `scripts/install_remote.sh`), and Flatpak or Snap, which cannot carry the PAM module and
+  the root daemon.
+
 ## 8. Daemon Service Sandbox and Configuration Validation (GitHub #199, #202, #203)
 
 ### 8.1 Least-privilege systemd unit (`packaging/soos-daemon.service`)

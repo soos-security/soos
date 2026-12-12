@@ -107,6 +107,12 @@ same version). It goes through the normal gate and squash merge. For the first r
 is already `0.1.0`: the release pull request only regenerates the `## [0.1.0] - Unreleased` section
 with `scripts/release_notes.sh --date <YYYY-MM-DD> ROOT main`.
 
+The same pull request adds the release to the `soos-gui` AppStream metainfo
+(`packaging/desktop/io.github.soos_security.soos.metainfo.xml`), newest first, with the version
+and date of the dated `CHANGELOG.md` section: `<releases><release version="<version>"
+date="<YYYY-MM-DD>"/></releases>`. An invariant fails while the newest dated section is missing
+from it (`desktop_metadata_contract`, DSK5; GitHub #361).
+
 ### 2.4 Release signing key (SSH, not OpenPGP)
 
 The owner creates one ed25519 SSH key used only for releases, kept offline, never in the repository,

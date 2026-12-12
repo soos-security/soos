@@ -70,6 +70,8 @@
 #     soos-lock-widget 0755 in <prefix>/bin when built (optional artifacts), the
 #     GNOME Shell system extension soos-lockscreen@soos (0755 directory, 0644 files)
 #     and the hyprlock snippet (0644); journaled and rolled back like every file
+#   - soos-gui desktop entry, AppStream metainfo and scalable icon (GitHub #361) 0644
+#     under <prefix>/share/{applications,metainfo,icons/hicolor/scalable/apps}; journaled
 #   - Pre-existing system directories (bin, PAM module dir, ...) are never re-moded
 # =============================================================================
 
@@ -394,6 +396,16 @@ HYPRLOCK_SNIPPET_SRC="${WORKSPACE_ROOT}/packaging/lockscreen/hyprlock-soos.conf"
 # installed only with the /usr prefix.
 TARGET_POLKIT_ACTIONS_DIR="${DESTDIR}/usr/share/polkit-1/actions"
 POLKIT_POLICY_SRC="${WORKSPACE_ROOT}/packaging/polkit/org.soos.policy"
+# Desktop entry, AppStream metainfo and icon of soos-gui (GitHub #361): named after the app id
+# (crates/gui/src/brand.rs APP_ID), installed under <prefix>/share like every XDG data file.
+# Each entry is "<file name>:<directory under <prefix>/share>".
+DESKTOP_METADATA_SRC_DIR="${WORKSPACE_ROOT}/packaging/desktop"
+TARGET_SHARE_DIR="${DESTDIR}${PREFIX}/share"
+DESKTOP_METADATA=(
+    "io.github.soos_security.soos.desktop:applications"
+    "io.github.soos_security.soos.metainfo.xml:metainfo"
+    "io.github.soos_security.soos.svg:icons/hicolor/scalable/apps"
+)
 
 LIVE_INSTALL=false
 [[ -z "${DESTDIR}" ]] && LIVE_INSTALL=true
@@ -470,6 +482,7 @@ if [[ "${PREFIX}" == "/usr" ]]; then
 else
     info "Polkit actions:     not installed (prefix ${PREFIX} is not /usr)"
 fi
+info "Desktop metadata:   ${TARGET_SHARE_DIR}/{applications,metainfo,icons/hicolor/scalable/apps}"
 info "==============================="
 
 # =============================================================================
@@ -1079,6 +1092,29 @@ if [[ "${PREFIX}" == "/usr" ]]; then
 else
     info "org.soos.policy not installed: the prefix ${PREFIX} is not /usr, so soos-gui keeps the generic pkexec dialog."
 fi
+
+# 4d. Desktop entry, AppStream metainfo and icon of soos-gui (GitHub #361): app launchers and
+#     software centres list soos-gui from them. Never written through a symbolic link.
+for desktop_item in "${DESKTOP_METADATA[@]}"; do
+    desktop_name="${desktop_item%%:*}"
+    desktop_src="${DESKTOP_METADATA_SRC_DIR}/${desktop_name}"
+    if [[ ! -f "${desktop_src}" ]]; then
+        error "Missing ${desktop_src}"
+        exit 1
+    fi
+    desktop_dir="${TARGET_SHARE_DIR}"
+    IFS=/ read -r -a desktop_parts <<< "${desktop_item#*:}"
+    for desktop_part in "${desktop_parts[@]}"; do
+        desktop_dir="${desktop_dir}/${desktop_part}"
+        if [[ -L "${desktop_dir}" ]]; then
+            error "Refusing to install through the symbolic link ${desktop_dir}"
+            exit 1
+        fi
+    done
+    ensure_dir "${desktop_dir}" 0755
+    tracked_install 0644 "${desktop_src}" "${desktop_dir}/${desktop_name}"
+done
+success "Installed the soos-gui desktop entry, AppStream metainfo and icon under ${TARGET_SHARE_DIR}"
 
 # 5. Install Systemd Service Unit (enabled only at the very end, step 8)
 SERVICE_SRC="${WORKSPACE_ROOT}/packaging/soos-daemon.service"
