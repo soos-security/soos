@@ -110,7 +110,8 @@ impl fmt::Debug for AssertionResponse<'_> {
     }
 }
 
-/// A verified unlock (touch and PIN); the only FIDO2 input [`crate::decide`] accepts.
+/// A verified unlock (touch and PIN). It reaches [`crate::decide`] only once its counter is
+/// committed to the store ([`CredentialStore::commit_unlock`] returns a [`CommittedUnlock`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnlockProof {
     key_id: KeyId,
@@ -135,6 +136,30 @@ impl UnlockProof {
     #[must_use]
     pub fn sign_count(&self) -> u32 {
         self.sign_count
+    }
+}
+
+/// A verified unlock whose counter is committed to the store: the only FIDO2 input
+/// [`crate::decide`] accepts (review MINOR-4 of #817). Only
+/// [`CredentialStore::commit_unlock`] builds it, so a proof that lost the commit race (counter
+/// regression) or whose key was revoked meanwhile never reaches the decision.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CommittedUnlock {
+    key_id: KeyId,
+    user: UserName,
+}
+
+impl CommittedUnlock {
+    /// The key used.
+    #[must_use]
+    pub fn key_id(&self) -> KeyId {
+        self.key_id
+    }
+
+    /// The user.
+    #[must_use]
+    pub fn user(&self) -> &UserName {
+        &self.user
     }
 
     /// The factor for [`crate::decide`].
@@ -166,13 +191,18 @@ impl PresenceProof {
 }
 
 impl CredentialStore {
-    /// Persists the counter of a verified unlock.
+    /// Persists the counter of a verified unlock and returns the committed proof that
+    /// [`crate::decide`] takes.
     ///
     /// # Errors
     /// [`StoreError::NotFound`], [`StoreError::NotActive`] (revoked meanwhile) or
     /// [`StoreError::CounterRegression`] (another assertion was committed first).
-    pub fn commit_unlock(&mut self, proof: &UnlockProof) -> Result<(), StoreError> {
-        self.commit_counter(&proof.key_id, proof.sign_count)
+    pub fn commit_unlock(&mut self, proof: &UnlockProof) -> Result<CommittedUnlock, StoreError> {
+        self.commit_counter(&proof.key_id, proof.sign_count)?;
+        Ok(CommittedUnlock {
+            key_id: proof.key_id,
+            user: proof.user.clone(),
+        })
     }
 
     /// Persists the counter of a verified presence check.

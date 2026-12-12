@@ -107,8 +107,9 @@ pub struct IssuedChallenge {
     pub client_data_hash: [u8; 32],
 }
 
-/// A consumed challenge: the only input [`crate::verify_unlock`] accepts.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A consumed challenge: the only input [`crate::verify_unlock`] accepts. Not `Clone`: one
+/// consumed challenge verifies at most one answer (review MINOR-4 of #817).
+#[derive(Debug, PartialEq, Eq)]
 pub struct Challenge {
     nonce: Nonce,
     user: UserName,

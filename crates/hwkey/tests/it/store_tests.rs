@@ -162,3 +162,34 @@ proptest::proptest! {
         let _ = soos_hwkey::decode_stick_pad(&bytes);
     }
 }
+
+/// Review MINOR-5 of #817: revoked records can be purged, so they never fill the store for
+/// good; active records stay, in order, and a full store accepts a new key after a purge.
+#[test]
+fn test_hwk2_purge_revoked_frees_the_store() {
+    let mut full = CredentialStore::new();
+    for i in 0..MAX_RECORDS {
+        let n = (i + 1) as u8;
+        full.enroll(fido(n, n, &format!("u{i}"), "k")).unwrap();
+    }
+    assert_eq!(full.purge_revoked(), 0);
+    assert_eq!(full.len(), MAX_RECORDS);
+    full.revoke(&key_id(3)).unwrap();
+    full.revoke(&key_id(5)).unwrap();
+    assert_eq!(
+        full.enroll(fido(0x70, 0x70, "late", "k")),
+        Err(StoreError::Full)
+    );
+    assert_eq!(full.purge_revoked(), 2);
+    assert_eq!(full.len(), MAX_RECORDS - 2);
+    assert!(full.get(&key_id(3)).is_none() && full.get(&key_id(5)).is_none());
+    assert!(full.listing().iter().all(|l| l.status == KeyStatus::Active));
+    let order: Vec<_> = full.listing().iter().map(|l| l.key_id).collect();
+    assert_eq!(order[..3], [key_id(1), key_id(2), key_id(4)]);
+    full.enroll(fido(0x70, 0x70, "late", "k")).unwrap();
+    // The purged store still round-trips through the canonical codec.
+    assert_eq!(
+        CredentialStore::decode(full.encode().as_bytes()).unwrap(),
+        full
+    );
+}

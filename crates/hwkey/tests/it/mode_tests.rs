@@ -2,9 +2,9 @@
 
 use crate::support::{issue, key_id, store_with, user_name, SoftKey};
 use soos_hwkey::{
-    decide, face_only_verdict, verify_unlock, ChallengeBook, CredentialRecord, CredentialStore,
-    FaceOutcome, KeyFactor, KeyMode, KeyPolicy, Label, PadProof, PadSecret, PolicyError, Purpose,
-    RefuseReason, UnlockProof, Verdict,
+    decide, face_only_verdict, verify_unlock, ChallengeBook, CommittedUnlock, CredentialRecord,
+    CredentialStore, FaceOutcome, KeyFactor, KeyMode, KeyPolicy, Label, PadProof, PadSecret,
+    PolicyError, Purpose, RefuseReason, Verdict,
 };
 
 const FACES: [FaceOutcome; 3] = [
@@ -13,14 +13,16 @@ const FACES: [FaceOutcome; 3] = [
     FaceOutcome::CameraUnavailable,
 ];
 
-fn fido_proof() -> UnlockProof {
+/// A verified unlock committed to the store: the only FIDO2 proof `decide` takes (MINOR-4).
+fn fido_proof() -> CommittedUnlock {
     let mut soft = SoftKey::new(0x41, b"credential-alice");
-    let store = store_with(&soft, key_id(1));
+    let mut store = store_with(&soft, key_id(1));
     let mut book = ChallengeBook::new();
     let issued = issue(&mut book, 1, Purpose::Unlock, 0);
     let assertion = soft.assert_verified(&issued.client_data_hash);
     let challenge = book.consume(&issued.nonce, 1).unwrap();
-    verify_unlock(&store, &challenge, &assertion.response()).unwrap()
+    let proof = verify_unlock(&store, &challenge, &assertion.response()).unwrap();
+    store.commit_unlock(&proof).unwrap()
 }
 
 fn stick_proof() -> PadProof {

@@ -102,3 +102,47 @@ fn test_hwk7_revocation_disarms() {
     assert!(!watch.is_armed());
     assert!(remove(&mut watch).iter().all(|a| *a == RemovalAction::None));
 }
+
+/// Review MINOR-2 of #817: an unknown poll (sysfs unreadable) never locks and restarts the
+/// absent streak; the key counts as still present (owner decision of 2026-12-12).
+#[test]
+fn test_hwk7_unknown_never_locks() {
+    use soos_hwkey::DeviceState;
+    let (presence, _) = proofs();
+    let mut watch = RemovalWatch::new(&enabled());
+    watch.arm_presence(&presence);
+    assert_eq!(watch.armed_key(), Some(key_id(1)));
+    for _ in 0..20 {
+        assert_eq!(
+            watch.observe_state(DeviceState::Unknown),
+            RemovalAction::None
+        );
+    }
+    assert!(watch.is_armed());
+    // Absent, unknown, absent: the unknown poll breaks the streak.
+    for _ in 0..5 {
+        for _ in 1..REMOVAL_CONFIRM_POLLS {
+            assert_eq!(
+                watch.observe_state(DeviceState::Absent),
+                RemovalAction::None
+            );
+        }
+        assert_eq!(
+            watch.observe_state(DeviceState::Unknown),
+            RemovalAction::None
+        );
+    }
+    assert!(watch.is_armed());
+    let actions: Vec<RemovalAction> = (0..REMOVAL_CONFIRM_POLLS)
+        .map(|_| watch.observe_state(DeviceState::Absent))
+        .collect();
+    assert_eq!(actions.last(), Some(&RemovalAction::Lock));
+    assert_eq!(
+        (
+            DeviceState::Present.as_str(),
+            DeviceState::Absent.as_str(),
+            DeviceState::Unknown.as_str()
+        ),
+        ("present", "absent", "unknown")
+    );
+}
