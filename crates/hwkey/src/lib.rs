@@ -30,9 +30,9 @@ pub mod record;
 pub mod removal;
 
 pub use assertion::{
-    rp_id_hash, verify_presence, verify_unlock, AssertionError, AssertionResponse, PresenceProof,
-    UnlockProof, ASSERTION_AUTH_DATA_LEN, FLAG_AT, FLAG_ED, FLAG_UP, FLAG_UV, MAX_SIGNATURE_BYTES,
-    RP_ID,
+    rp_id_hash, verify_presence, verify_unlock, AssertionError, AssertionResponse, CommittedUnlock,
+    PresenceProof, UnlockProof, ASSERTION_AUTH_DATA_LEN, FLAG_AT, FLAG_ED, FLAG_UP, FLAG_UV,
+    MAX_SIGNATURE_BYTES, RP_ID,
 };
 pub use challenge::{
     Challenge, ChallengeBook, ChallengeError, IssuedChallenge, Nonce, Purpose,
@@ -54,4 +54,4 @@ pub use record::{
     CredentialRecord, CredentialStore, KeyKind, KeyListing, KeyStatus, StoreError,
     MAX_KEYS_PER_USER, MAX_RECORDS, MAX_STORE_BYTES, STORE_HEADER,
 };
-pub use removal::{RemovalAction, RemovalWatch, REMOVAL_CONFIRM_POLLS};
+pub use removal::{DeviceState, RemovalAction, RemovalWatch, REMOVAL_CONFIRM_POLLS};

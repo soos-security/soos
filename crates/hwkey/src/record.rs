@@ -447,6 +447,34 @@ impl CredentialStore {
         Ok(())
     }
 
+    /// Whether a new active key labelled `label` for `user` would pass the store rules, so an
+    /// enrolment can fail before the key is touched; [`Self::enroll`] checks again under the
+    /// store lock (and also refuses a duplicate credential).
+    ///
+    /// # Errors
+    /// [`StoreError::Full`], [`StoreError::TooManyForUser`] or [`StoreError::DuplicateLabel`].
+    pub fn can_enroll(&self, user: &UserName, label: &Label) -> Result<(), StoreError> {
+        if self.records.len() >= MAX_RECORDS {
+            return Err(StoreError::Full);
+        }
+        let active_for_user = self
+            .records
+            .iter()
+            .filter(|r| r.user == *user && r.status == KeyStatus::Active)
+            .count();
+        if active_for_user >= MAX_KEYS_PER_USER {
+            return Err(StoreError::TooManyForUser);
+        }
+        if self
+            .records
+            .iter()
+            .any(|r| r.user == *user && r.label == *label)
+        {
+            return Err(StoreError::DuplicateLabel);
+        }
+        Ok(())
+    }
+
     /// Revokes a key for ever (it stays listed).
     ///
     /// # Errors
@@ -458,6 +486,15 @@ impl CredentialStore {
         }
         record.status = KeyStatus::Revoked;
         Ok(())
+    }
+
+    /// Removes every revoked record and returns how many were removed (review MINOR-5 of
+    /// #817): revoked records stay listed for the audit trail until the owner purges them, so
+    /// they never fill [`MAX_RECORDS`] for good. Active records keep their order.
+    pub fn purge_revoked(&mut self) -> usize {
+        let before = self.records.len();
+        self.records.retain(|r| r.status == KeyStatus::Active);
+        before.saturating_sub(self.records.len())
     }
 
     /// The listing, in store order.

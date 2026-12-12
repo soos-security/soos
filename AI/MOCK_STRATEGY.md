@@ -193,5 +193,15 @@ The physical key is tested without a security key, a USB port or `/sys`:
   with real FIDO and keyboard descriptors (`crates/hwkey-adapter/tests/it/hidraw_tests.rs`).
 - **The store file** lives in a temporary directory owned by the test user (the owner check uses
   the effective uid, root in production).
-- Only real hardware can confirm a YubiKey and a Pico 2 with pico-fido end to end (HWK17); that
-  needs the hidraw transport of the next slice.
+- **`SoftCtap` and `FakeHid`** (`crates/hwkey-adapter/tests/it/fake_key.rs`, ADR 2026-12-12
+  "Physical Security Key Transport and Enrolment"): a software CTAP2 authenticator (getInfo,
+  clientPIN protocols 1 and 2 with a real ECDH, makeCredential with a COSE key and `credProtect`,
+  getAssertion signed with P-256) behind a scripted 64-byte report device that can answer INIT
+  for another nonce first, send keepalives, stay silent, inject raw or foreign-channel reports and
+  disappear mid-request. The transport, enrolment and the removal monitor run against it through
+  the same `HidDevice` seam as `/dev/hidrawN`; a `socketpair` checks the poll-bounded file I/O.
+- **The daemon runner** is tested with a scripted `RemovalStepper` and a counting
+  `SessionLocker` (`crates/daemon/tests/it/hwkey_removal_tests.rs`): no system bus, no device.
+- Only real hardware can confirm a YubiKey and a Pico 2 with pico-fido end to end (HWK17): INIT,
+  keepalive and cancel timing, PIN protocols against real firmware, `credProtect`, the sysfs
+  identity on hotplug, the hidraw sandbox drop-in and the logind lock.

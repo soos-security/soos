@@ -13,6 +13,31 @@ use crate::mode::KeyPolicy;
 /// Absent polls in a row before the lock fires.
 pub const REMOVAL_CONFIRM_POLLS: u8 = 2;
 
+/// What one poll learned about the armed key's device (review MINOR-2 of #817).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceState {
+    /// The same device (same stable identity) is still there.
+    Present,
+    /// The device is gone, or another device took its node name.
+    Absent,
+    /// The poll could not tell (sysfs unreadable). Never a removal: the key counts as still
+    /// present, the absent streak restarts, and the caller shows `unknown` in its status (owner
+    /// decision of 2026-12-12).
+    Unknown,
+}
+
+impl DeviceState {
+    /// Stable lowercase name for logs and the status file.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Present => "present",
+            Self::Absent => "absent",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 /// What the caller must do after an observation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemovalAction {
@@ -66,18 +91,40 @@ impl RemovalWatch {
         }
     }
 
+    /// Whether the owner opted in (`lock_on_removal`); a disabled watch never arms.
+    #[must_use]
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
     /// Whether a removal would lock.
     #[must_use]
     pub fn is_armed(&self) -> bool {
         self.armed.is_some()
     }
 
+    /// The armed key, if any.
+    #[must_use]
+    pub fn armed_key(&self) -> Option<KeyId> {
+        self.armed
+    }
+
     /// One poll: is the armed key's device still present?
     pub fn observe(&mut self, present: bool) -> RemovalAction {
+        self.observe_state(if present {
+            DeviceState::Present
+        } else {
+            DeviceState::Absent
+        })
+    }
+
+    /// One tri-state poll. Only [`DeviceState::Absent`] counts towards the lock;
+    /// [`DeviceState::Unknown`] never locks and restarts the absent streak.
+    pub fn observe_state(&mut self, state: DeviceState) -> RemovalAction {
         if self.armed.is_none() {
             return RemovalAction::None;
         }
-        if present {
+        if state != DeviceState::Absent {
             self.absent_polls = 0;
             return RemovalAction::None;
         }

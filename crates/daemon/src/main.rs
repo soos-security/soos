@@ -48,6 +48,9 @@ const PRESENCE_STOP_BUDGET: Duration = Duration::from_millis(500);
 /// Upper bound of the proximity runner join at shutdown (GitHub #683).
 const PROXIMITY_STOP_BUDGET: Duration = Duration::from_millis(500);
 
+/// Upper bound of the security key removal runner join at shutdown (GitHub #817).
+const HWKEY_STOP_BUDGET: Duration = Duration::from_millis(600);
+
 /// Privileged background daemon for soos local biometric PAM verification.
 #[derive(Parser, Debug)]
 #[command(
@@ -360,6 +363,35 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
         (None, _) => None,
     };
 
+    // Lock on removal of a verified security key (GitHub #817, `[hwkey] lock_on_removal`, off
+    // by default): one blocking thread polls sysfs and probes new FIDO keys silently, each step
+    // bounded; a removal locks through the same logind client as the walk-away lock.
+    let hwkey_runner = if config.hwkey.lock_on_removal {
+        let monitor = soos_hwkey_adapter::RemovalMonitor::new(
+            true,
+            std::path::PathBuf::from(soos_hwkey_adapter::hidraw::SYSFS_HIDRAW),
+            soos_hwkey_adapter::CredentialStoreFile::system(),
+            soos_hwkey_adapter::HidrawOpener,
+        );
+        match soos_daemon::hwkey::spawn_removal_runner(
+            monitor,
+            ZbusLogind::new(),
+            Duration::from_millis(soos_daemon::hwkey::REMOVAL_POLL_INTERVAL_MS),
+            Some(runtime_dir.clone()),
+        ) {
+            Ok(runner) => {
+                info!("Security key lock on removal started");
+                Some(runner)
+            }
+            Err(kind) => {
+                error!(error = ?kind, "Security key lock on removal not started");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     // Presence auto-unlock (GitHub #323): started only after READY=1, so startup never
     // waits for the system bus (the logind client connects lazily, with backoff).
     let presence = if config.presence.enabled && enforce_active_session {
@@ -488,6 +520,10 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
     }
     if proximity_gate.is_some() {
         remove_status(&runtime_dir);
+    }
+
+    if let Some(runner) = hwkey_runner {
+        runner.stop(HWKEY_STOP_BUDGET).await;
     }
 
     if let Some((trust_stop, task)) = trust_monitor {

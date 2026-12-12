@@ -17,12 +17,12 @@ a FIDO2 security key in, enter its PIN and touch it to unlock; unplug it to lock
 | Module | What it holds |
 |---|---|
 | `ids` | `KeyId` (16 random bytes, shown by `soos-admin key list`), `UserName`, `Label`, `CredentialId` (1..=255 bytes), `PublicKey` (uncompressed P-256 point on the curve). |
-| `record` | `CredentialRecord` and `CredentialStore`: at most 32 records and 8 active keys per user; unique key id, label per user and credential id; `revoke` is permanent and the key stays listed; strict canonical text codec (`soos-hwkey-store v1`, at most 32 KiB). `KeyListing` shows no credential material. |
+| `record` | `CredentialRecord` and `CredentialStore`: at most 32 records and 8 active keys per user; unique key id, label per user and credential id; `revoke` is permanent and the key stays listed; `purge_revoked` removes revoked records (`soos-admin key purge`); `can_enroll` checks the limits and the label before a key is touched; strict canonical text codec (`soos-hwkey-store v1`, at most 32 KiB). `KeyListing` shows no credential material. |
 | `challenge` | `ChallengeBook`: single-use nonces, lifetime at most 30 s, at most 4 in flight; the `clientDataHash` binds the purpose (`Unlock` or `Presence`), the user and the nonce. |
-| `assertion` | `verify_unlock` (touch UP and PIN UV required) and `verify_presence` (silent: only proves the key is plugged in, never unlocks): relying party `pam://soos`, `authenticatorData` of exactly 37 bytes, ES256 DER signature over `authenticatorData \|\| clientDataHash`, signature counter strictly increasing. |
+| `assertion` | `verify_unlock` (touch UP and PIN UV required) and `verify_presence` (silent: only proves the key is plugged in, never unlocks): relying party `pam://soos`, `authenticatorData` of exactly 37 bytes, ES256 DER signature over `authenticatorData \|\| clientDataHash`, signature counter strictly increasing whenever either counter is non-zero (a key that always reports 0 gets no clone detection). `commit_unlock` records the counter and returns a `CommittedUnlock`, the only type with `factor()`. |
 | `pad` | The plain stick rotating pad (see below). |
 | `mode` | `KeyPolicy` (`KeyMode` `off` / `key_only` / `key_and_face` / `fallback`, the plain-stick opt-in, `lock_on_removal`) and `decide`. |
-| `removal` | `RemovalWatch`: the lock on removal. |
+| `removal` | `RemovalWatch` and `DeviceState` (`Present`, `Absent`, `Unknown`): the lock on removal. |
 
 ## Mode decision (`decide`)
 
@@ -33,8 +33,9 @@ a FIDO2 security key in, enter its PIN and touch it to unlock; unplug it to lock
 | `key_and_face` | a matched face **and** a verified FIDO2 key or, with the opt-in, the plain stick | either factor alone |
 | `fallback` | a matched face; a verified FIDO2 key only when the camera is unavailable | the key after a face mismatch; the plain stick |
 
-A key factor can only be built from a verified proof (`UnlockProof::factor`,
-`PadProof::factor`) or as `KeyFactor::absent()`, and a proof of another user counts as absent.
+A key factor can only be built from a verified proof whose counter is committed
+(`CommittedUnlock::factor`, returned only by `CredentialStore::commit_unlock`), from
+`PadProof::factor` (the plain stick, committed by its rotation) or as `KeyFactor::absent()`, and a proof of another user counts as absent.
 Every refusal becomes `PAM_IGNORE` (the password prompt) once wired; nothing turns an error
 into success.
 
@@ -53,9 +54,12 @@ plain stick is accepted **only together with the face**: `KeyPolicy` refuses it 
 
 `RemovalWatch` arms only when `lock_on_removal` is set and a verified `PresenceProof` or
 `UnlockProof` of an active key is seen. `REMOVAL_CONFIRM_POLLS` (2) absent polls in a row fire
-one `RemovalAction::Lock` and disarm; a shorter USB glitch never locks; plugging the key back
+one `RemovalAction::Lock` and disarm; a shorter USB glitch never locks; `DeviceState::Unknown`
+(sysfs unreadable) restarts the count and never locks; plugging the key back
 in never re-arms by itself and never unlocks (the machine has no unlock action). Revoking the
-armed key disarms it. The daemon will lock through the dedicated `lock_session` of #814.
+armed key disarms it. The daemon locks through the dedicated `lock_session` of #814
+(`[hwkey] lock_on_removal`, see `Docs/HWKEY_ADAPTER_CRATE.md`). `Challenge` is not `Clone`: a
+challenge is consumed once.
 
 ## Tests
 

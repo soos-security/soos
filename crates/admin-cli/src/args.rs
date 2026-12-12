@@ -94,7 +94,7 @@ pub enum Commands {
     /// Remote companion checks (read-only; GitHub #586).
     Remote(RemoteArgs),
 
-    /// Physical security keys: list and revoke enrolled keys (root only; GitHub #817).
+    /// Physical security keys: enrol, list, revoke and purge keys (root only; GitHub #817).
     Key(KeyArgs),
 }
 
@@ -109,6 +109,22 @@ pub struct KeyArgs {
 /// `key` actions. Never prints a credential id, public key, PIN or signature.
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
 pub enum KeyAction {
+    /// Enrol the plugged-in FIDO2 key for a user: asks for the key's PIN (no echo), then a
+    /// touch. Needs a terminal; the key must have a PIN and support credProtect.
+    Enroll {
+        /// The account the key unlocks.
+        #[arg(long)]
+        user: String,
+        /// A label for the key, unique per user (for example `yubikey` or `backup`).
+        #[arg(long)]
+        label: String,
+        /// The key to use when several are plugged in (`hidrawN`).
+        #[arg(long)]
+        device: Option<String>,
+        /// Key store directory (a tempdir in tests).
+        #[arg(long, default_value = crate::hwkey::DEFAULT_HWKEY_DIR)]
+        dir: PathBuf,
+    },
     /// List the enrolled keys: key id, user, label, kind and status.
     List {
         /// Key store directory (a tempdir in tests).
@@ -119,6 +135,12 @@ pub enum KeyAction {
     Revoke {
         /// The key id shown by `soos-admin key list`.
         key_id: String,
+        /// Key store directory (a tempdir in tests).
+        #[arg(long, default_value = crate::hwkey::DEFAULT_HWKEY_DIR)]
+        dir: PathBuf,
+    },
+    /// Remove every revoked key from the store (they no longer count towards its limit).
+    Purge {
         /// Key store directory (a tempdir in tests).
         #[arg(long, default_value = crate::hwkey::DEFAULT_HWKEY_DIR)]
         dir: PathBuf,

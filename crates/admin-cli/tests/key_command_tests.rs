@@ -13,10 +13,17 @@
 use std::process::Command;
 
 use soos_admin_cli::hwkey::{
-    format_json, format_table, list, require_root, revoke, KeyCommandError, DEFAULT_HWKEY_DIR,
+    check_enroll, choose_device, enroll_with, format_json, format_table, list, parse_enroll_names,
+    purge, require_root, require_terminal, revoke, KeyCommandError, DEFAULT_HWKEY_DIR,
 };
-use soos_hwkey::{CredentialId, CredentialRecord, KeyId, Label, PublicKey, StoreError, UserName};
-use soos_hwkey_adapter::{CredentialStoreFile, MockAuthenticator, StoreFileError};
+use soos_hwkey::{
+    CredentialId, CredentialRecord, CredentialStore, KeyId, Label, PadSecret, PublicKey,
+    StoreError, UserName,
+};
+use soos_hwkey_adapter::{
+    AuthenticatorError, CredentialStoreFile, EnrollError, MockAuthenticator, Pin, StoreFileError,
+    Touch,
+};
 
 const CREDENTIAL: [u8; 24] = [0x6b; 24];
 
@@ -116,4 +123,201 @@ fn test_hwk12_root_only() {
         0,
         "nothing written"
     );
+}
+
+/// Review MINOR-7 of #817: a revoked plain stick whose copy was detected shows both states.
+#[test]
+fn test_hwk12_list_shows_revoked_and_compromised_together() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("hwkey");
+    let alice = UserName::parse("alice").unwrap();
+    let kid = KeyId::from_bytes([0x5c; 16]).unwrap();
+    let (record, pad0) = CredentialRecord::plain_stick(
+        kid,
+        alice.clone(),
+        Label::parse("usb").unwrap(),
+        &PadSecret::from_bytes([1; 32]).unwrap(),
+    );
+    let mut memory = CredentialStore::new();
+    memory.enroll(record).unwrap();
+    let (_, pad1) = memory
+        .verify_stick(&alice, &pad0, PadSecret::from_bytes([2; 32]).unwrap())
+        .unwrap();
+    memory.confirm_stick_written(&kid).unwrap();
+    memory
+        .verify_stick(&alice, &pad1, PadSecret::from_bytes([3; 32]).unwrap())
+        .unwrap();
+    memory.confirm_stick_written(&kid).unwrap();
+    // The retired pad comes back: a copy.
+    assert!(memory
+        .verify_stick(&alice, &pad1, PadSecret::from_bytes([4; 32]).unwrap())
+        .is_err());
+    let snapshot = memory.clone();
+    CredentialStoreFile::new(&dir)
+        .update(move |s| {
+            *s = snapshot;
+            Ok(())
+        })
+        .unwrap();
+    let rows = list(&dir).unwrap();
+    assert_eq!((rows[0].status, rows[0].compromised), ("active", true));
+    assert!(format_table(&rows).contains("active, compromised"));
+    revoke(&dir, &kid.to_hex()).unwrap();
+    let rows = list(&dir).unwrap();
+    assert_eq!((rows[0].status, rows[0].compromised), ("revoked", true));
+    assert_eq!(rows[0].status_text(), "revoked, compromised");
+    assert!(format_table(&rows).contains("revoked, compromised"));
+    let json = format_json(&rows);
+    assert!(json.contains("\"status\":\"revoked\"") && json.contains("\"compromised\":true"));
+}
+
+/// Review MINOR-5 of #817: `key purge` removes revoked records and keeps the others.
+#[test]
+fn test_hwk12_purge_removes_revoked_records() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("hwkey");
+    assert_eq!(purge(&dir).unwrap(), 0);
+    let (kid, _) = enrol(&dir);
+    assert_eq!(purge(&dir).unwrap(), 0);
+    assert_eq!(list(&dir).unwrap().len(), 1);
+    revoke(&dir, &kid).unwrap();
+    assert_eq!(purge(&dir).unwrap(), 1);
+    assert!(list(&dir).unwrap().is_empty());
+}
+
+const PIN: &str = "482913";
+
+fn names() -> (UserName, Label) {
+    parse_enroll_names("alice", "yubikey").unwrap()
+}
+
+fn soon() -> std::time::Instant {
+    let now = std::time::Instant::now();
+    now.checked_add(std::time::Duration::from_secs(5)).unwrap()
+}
+
+/// HWK21: `key enroll` stores the key and prints no credential material; every refusal
+/// stores nothing.
+#[test]
+fn test_hwk21_enroll_success_prints_no_credential_material() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("hwkey");
+    let (user, label) = names();
+    check_enroll(&dir, &user, &label).unwrap();
+    let mut mock = MockAuthenticator::new(0x2c, &[0x6d; 32], PIN);
+    let mut prompted = false;
+    let row = enroll_with(
+        &dir,
+        &user,
+        &label,
+        &mut mock,
+        &Pin::new(PIN.into()).unwrap(),
+        soon(),
+        || prompted = true,
+    )
+    .unwrap();
+    assert!(prompted);
+    assert_eq!(
+        (row.user.as_str(), row.label.as_str()),
+        ("alice", "yubikey")
+    );
+    assert_eq!(
+        (row.kind, row.status, row.compromised),
+        ("fido2", "active", false)
+    );
+    let rows = list(&dir).unwrap();
+    assert_eq!(rows, vec![row.clone()]);
+    let printed = format!("{}{}{row:?}", format_table(&rows), format_json(&rows));
+    assert!(!printed.contains("6d6d"), "credential id leaked: {printed}");
+    let point: String = mock.public_key()[1..9]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert!(!printed.contains(&point), "public key leaked: {printed}");
+    assert!(!printed.contains(PIN));
+    // The label is now taken.
+    assert_eq!(
+        check_enroll(&dir, &user, &label).unwrap_err(),
+        KeyCommandError::Store(StoreFileError::Store(StoreError::DuplicateLabel))
+    );
+}
+
+#[test]
+fn test_hwk21_enroll_refusals_store_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("hwkey");
+    let (user, label) = names();
+    let pin = Pin::new(PIN.into()).unwrap();
+    let mut wrong = MockAuthenticator::new(0x2d, &[0x6e; 32], "999999");
+    assert_eq!(
+        enroll_with(&dir, &user, &label, &mut wrong, &pin, soon(), || {}).unwrap_err(),
+        KeyCommandError::Enroll(EnrollError::Authenticator(AuthenticatorError::PinInvalid))
+    );
+    let mut untouched = MockAuthenticator::new(0x2e, &[0x6f; 32], PIN);
+    untouched.set_touch(Touch::Never);
+    assert_eq!(
+        enroll_with(&dir, &user, &label, &mut untouched, &pin, soon(), || {}).unwrap_err(),
+        KeyCommandError::Enroll(EnrollError::Authenticator(
+            AuthenticatorError::UserActionTimeout
+        ))
+    );
+    assert!(list(&dir).unwrap().is_empty());
+    assert_eq!(
+        parse_enroll_names("bad name", "yubikey").unwrap_err(),
+        KeyCommandError::InvalidUser
+    );
+    assert_eq!(
+        parse_enroll_names("alice", "has space").unwrap_err(),
+        KeyCommandError::InvalidLabel
+    );
+    assert_eq!(require_terminal(false), Err(KeyCommandError::NotATerminal));
+    assert_eq!(require_terminal(true), Ok(()));
+    // Device choice through a sysfs-shaped tree.
+    let class = tmp.path().join("class");
+    assert_eq!(
+        choose_device(&class, None).unwrap_err(),
+        KeyCommandError::NoKey
+    );
+    let fido = [0x06, 0xd0, 0xf1, 0x09, 0x01, 0xa1, 0x01, 0xc0];
+    for node in ["hidraw3", "hidraw5"] {
+        let d = class.join(node).join("device");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("report_descriptor"), fido).unwrap();
+    }
+    assert_eq!(
+        choose_device(&class, None).unwrap_err(),
+        KeyCommandError::SeveralKeys
+    );
+    assert_eq!(
+        choose_device(&class, Some("hidraw5")).unwrap().node(),
+        "hidraw5"
+    );
+    assert_eq!(
+        choose_device(&class, Some("hidraw9")).unwrap_err(),
+        KeyCommandError::NoSuchDevice
+    );
+}
+
+#[test]
+fn test_hwk21_enroll_and_purge_are_root_only() {
+    if nix::unistd::geteuid().is_root() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    for args in [
+        vec![
+            "key", "enroll", "--user", "alice", "--label", "yubikey", "--dir",
+        ],
+        vec!["key", "purge", "--dir"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_soos-admin"))
+            .args(&args)
+            .arg(tmp.path())
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("needs root"), "{stderr}");
+    }
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
 }

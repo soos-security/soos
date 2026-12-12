@@ -36,6 +36,7 @@ pub use soos_presence_core::lost_mode;
 )]
 pub mod mlock;
 pub use soos_admission::peer_origin;
+pub mod hwkey;
 pub mod peercred;
 pub mod pipeline;
 pub mod presence;
@@ -56,6 +57,9 @@ pub use health::{HealthState, HealthStatus};
 pub use limits::{ConnectionRejection, PeerConnectionLimiter, PeerLimitsConfig};
 pub use pipeline::{initialize_pipeline, PipelineComponents};
 pub use preview::{authorize_preview, PreviewConfig, PreviewDenied};
+/// The dedicated lock action shared by the walk-away lock and the security key lock on removal
+/// (GitHub #683, #817).
+pub use proximity::{LockFailure, SessionLocker};
 pub use session::SessionValidator;
 pub use session_policy::{LocalSessionPolicy, LogindSource, SessionDenial};
 pub use socket::{bind_socket, validate_directory, SocketGuard};

@@ -4,9 +4,9 @@
 use std::time::{Duration, Instant};
 
 use soos_hwkey::{
-    decide, verify_presence, verify_unlock, AssertionError, ChallengeBook, CredentialId,
-    CredentialRecord, CredentialStore, FaceOutcome, KeyId, KeyMode, KeyPolicy, Label, Nonce,
-    PublicKey, Purpose, RefuseReason, RemovalAction, RemovalWatch, UnlockProof, UserName, Verdict,
+    decide, verify_presence, verify_unlock, AssertionError, ChallengeBook, CommittedUnlock,
+    CredentialId, CredentialRecord, CredentialStore, FaceOutcome, KeyId, KeyMode, KeyPolicy, Label,
+    Nonce, PublicKey, Purpose, RefuseReason, RemovalAction, RemovalWatch, UserName, Verdict,
     FLAG_UP, FLAG_UV, RP_ID,
 };
 use soos_hwkey_adapter::{
@@ -58,7 +58,7 @@ impl Flow {
         &mut self,
         mock: &mut MockAuthenticator,
         pin: Option<&str>,
-    ) -> Result<Result<UnlockProof, AssertionError>, AuthenticatorError> {
+    ) -> Result<Result<CommittedUnlock, AssertionError>, AuthenticatorError> {
         let nonce = Nonce::from_bytes([self.next_nonce; 32]).unwrap();
         self.next_nonce += 1;
         let issued = self
@@ -80,10 +80,7 @@ impl Flow {
         let raw = mock.get_assertion(&request, soon())?;
         let challenge = self.book.consume(&issued.nonce, 1).unwrap();
         let verified = verify_unlock(&self.store, &challenge, &raw.response());
-        if let Ok(proof) = &verified {
-            self.store.commit_unlock(proof).unwrap();
-        }
-        Ok(verified)
+        Ok(verified.map(|proof| self.store.commit_unlock(&proof).unwrap()))
     }
 }
 

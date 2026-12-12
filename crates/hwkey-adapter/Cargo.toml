@@ -1,6 +1,6 @@
 [package]
 name = "soos-hwkey-adapter"
-description = "Physical security key adapter of soos (GitHub #817): the authenticator seam and its mock, CTAPHID framing, FIDO hidraw discovery through sysfs and the root-only credential store file; pure Rust, no libfido2, no unsafe"
+description = "Physical security key adapter of soos (GitHub #817): the authenticator seam and its mock, the CTAPHID transport over hidraw with CTAP2 commands and the PIN/UV auth protocols, enrolment, FIDO hidraw discovery through sysfs, the lock-on-removal monitor and the root-only credential store file; pure Rust, no libfido2, no unsafe"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ publish.workspace = true
 default = []
 # Deterministic software authenticator for tests (touch, PIN retries, counter); enabled only
 # from `[dev-dependencies]` tables, never in a production build.
-mock = ["dep:p256", "dep:sha2"]
+mock = []
 
 [dependencies]
 soos-hwkey = { workspace = true }
@@ -20,11 +20,20 @@ soos-hwkey = { workspace = true }
 getrandom = { workspace = true }
 # `O_NOFOLLOW`, `O_CLOEXEC`, `ELOOP` constants of the store file; no FFI call.
 libc = { workspace = true }
-# Effective uid and the advisory `flock` of the store file (safe wrappers).
-nix = { workspace = true }
+# Effective uid, the advisory `flock` of the store file and `poll(2)` of the hidraw transport
+# (safe wrappers; no ioctl).
+nix = { workspace = true, features = ["poll"] }
 thiserror = { workspace = true }
-p256 = { workspace = true, optional = true }
-sha2 = { workspace = true, optional = true }
+# CTAP2 CBOR (already in the workspace for soos-web-crypto and the stores; ADR 2026-12-12
+# "Physical Security Key Transport and Enrolment").
+ciborium = { workspace = true }
+# PIN/UV auth protocols 1 and 2 of `soos-admin key enroll`: P-256 ECDH, HKDF/HMAC-SHA-256 and
+# AES-256-CBC built on the `aes` block cipher already locked through `aes-gcm`; no new crate.
+p256 = { workspace = true }
+sha2 = { workspace = true }
+hmac = { workspace = true }
+aes = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 soos-hwkey-adapter = { path = ".", features = ["mock"] }

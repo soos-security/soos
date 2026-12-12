@@ -19,7 +19,8 @@ path = "src/lib.rs"
 [dependencies]
 clap = { workspace = true }
 thiserror = { workspace = true }
-nix = { workspace = true, features = ["time", "signal", "poll"] }
+# `term`: the PIN of `key enroll` is read with echo off (safe termios wrappers).
+nix = { workspace = true, features = ["time", "signal", "poll", "term"] }
 libc = { workspace = true }
 getrandom = { workspace = true }
 serde = { workspace = true }
@@ -29,7 +30,7 @@ soos-protocol = { workspace = true }
 soos-camera-v4l = { workspace = true }
 # Pairing record codec for the read-only `proximity status` (GitHub #682)
 soos-proximity = { workspace = true }
-# Physical security key store and listing for `soos-admin key list | revoke` (GitHub #817)
+# Physical security key store, listing and enrolment for `soos-admin key` (GitHub #817)
 soos-hwkey = { workspace = true }
 soos-hwkey-adapter = { workspace = true }
 # BlueZ bonding client of `proximity pair | unpair` (GitHub #682)

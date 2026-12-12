@@ -410,6 +410,16 @@ impl ProximitySettings {
     }
 }
 
+/// `[hwkey]` table (GitHub #817, ADR 2026-12-12 "Physical Security Key Transport and
+/// Enrolment"): the lock on removal of a verified FIDO2 key, off by default. The unlock modes
+/// come with a later slice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HwkeySettings {
+    /// `lock_on_removal`: once a plugged-in enrolled key is verified, unplugging it locks the
+    /// seat sessions (`false` by default).
+    pub lock_on_removal: bool,
+}
+
 /// Global daemon configuration.
 #[derive(Debug, Clone)]
 pub struct DaemonConfig {
@@ -442,6 +452,8 @@ pub struct DaemonConfig {
     pub lost_mode: LostModeConfig,
     /// Proximity gate and walk-away lock (`[proximity]`, GitHub #683; off by default).
     pub proximity: ProximitySettings,
+    /// Physical security key lock on removal (`[hwkey]`, GitHub #817; off by default).
+    pub hwkey: HwkeySettings,
     /// Logging filter directive (e.g. "info", "debug").
     pub log_level: String,
     /// Non-fatal problems found while loading the file (GitHub #315), for example an unknown
@@ -467,6 +479,7 @@ impl Default for DaemonConfig {
             auth: AuthConfig::default(),
             lost_mode: LostModeConfig::default(),
             proximity: ProximitySettings::default(),
+            hwkey: HwkeySettings::default(),
             log_level: "info".to_string(),
             warnings: Vec::new(),
         }
@@ -497,10 +510,12 @@ const KNOWN_DAEMON_KEYS: &[(&str, &[&str])] = &[
             "auth",
             "lost_mode",
             "proximity",
+            "hwkey",
             "camera",
             "log_level",
         ],
     ),
+    ("hwkey", &["lock_on_removal"]),
     ("auth", &["elevation"]),
     ("lost_mode", &["auto_arm_after_hours"]),
     (
@@ -666,6 +681,8 @@ struct DaemonConfigFile {
     lost_mode: Option<LostModeConfigFile>,
     #[serde(default)]
     proximity: Option<ProximityConfigFile>,
+    #[serde(default)]
+    hwkey: Option<HwkeyConfigFile>,
     /// `[camera]` (only `[camera.ir_emitter]` is read, other keys are ignored with a warning),
     /// parsed by
     /// `soos_camera_v4l::ir_emitter_config::parse_camera_table`.
@@ -704,6 +721,15 @@ struct ProximityConfigFile {
     walk_away_lock: Option<bool>,
     /// Seconds; read raw so every invalid shape is reported with the key name.
     walk_away_delay_s: Option<toml::Value>,
+}
+
+/// `[hwkey]` table (GitHub #817). Unknown keys are a hard error (a typo must never leave the
+/// owner believing the lock on removal is on).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HwkeyConfigFile {
+    /// `true` or `false`.
+    lock_on_removal: Option<bool>,
 }
 
 /// Applies `[proximity]`; every invalid value is an error naming the key, never the value.
@@ -1541,6 +1567,12 @@ impl DaemonConfig {
 
         if let Some(proximity) = file.proximity {
             apply_proximity(proximity, &mut config.proximity)?;
+        }
+
+        if let Some(hwkey) = file.hwkey {
+            if let Some(on) = hwkey.lock_on_removal {
+                config.hwkey.lock_on_removal = on;
+            }
         }
 
         config.validate()?;

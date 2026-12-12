@@ -318,6 +318,10 @@ auto_arm_after_hours = 72
 gate = "face_and_presence"
 walk_away_lock = true
 walk_away_delay_s = 30
+
+[hwkey]
+# Lock the session when a verified FIDO2 security key is unplugged. The shipped default is false.
+lock_on_removal = true
 ```
 
 ---
@@ -359,6 +363,15 @@ The phone is paired with `sudo soos-admin proximity pair` (GitHub #682, `Docs/PR
 which also calibrates the `Near` / `Away` thresholds at the desk; the monitor runs with the
 record's thresholds (the built-in defaults for an uncalibrated v1 record). The daemon reads the
 pairing only at start: restart it after `pair` or `unpair`.
+
+### `[hwkey]` (security key lock on removal, GitHub #817)
+
+ADR 2026-12-12 "Physical Security Key Transport and Enrolment"; full description in
+`Docs/HWKEY_ADAPTER_CRATE.md`. Unknown keys in this table are a hard config error.
+
+| Key | Type | Default | Validation / notes |
+|---|---|---|---|
+| `lock_on_removal` | boolean | `false` | Once an enrolled FIDO2 key (`soos-admin key enroll`) is plugged in and verified by a silent presence assertion (no touch, no PIN, its counter committed to the store), unplugging it locks every seat session that is not locked yet (logind `LockSession`, the walk-away lock action), exactly once per removal, after two absent polls of 500 ms. The armed key is bound to its device, not to the reused `hidrawN` name. An unreadable sysfs never locks: the key counts as present and `<socket.socket_dir>/hwkey-status` reads `lock_on_removal=unknown`. Revoking the armed key disarms it. It never unlocks. The daemon unit keeps `DevicePolicy=closed`: the hidraw access the probe needs (`DeviceAllow=char-hidraw rw`) is a drop-in that the setup slice of #817 writes when the owner enables the key; without it no key is ever verified and nothing locks. |
 
 ### `[camera]` and `[camera.ir_emitter]` (GitHub #378, PR 1 of #353)
 
@@ -1101,6 +1114,18 @@ group of `/run/soos` (`root:soos 0640`), so `soos-gui` and `soos-admin status` r
 root. The device lookup finds the phone's BlueZ object by its address with the pairing side's
 ambiguity rule and caches a miss for 3 s (`DEVICE_LOOKUP_RETRY_MS`). See `Docs/PROXIMITY_CRATE.md`, `Docs/PROXIMITY_PAIRING.md`, ADR 2026-12-12 "BLE Proximity Adapter Seam and Pairing Store" and ADR
 2026-12-12 "Proximity Gate and Walk-Away Lock".
+
+## 8a. Security Key Lock on Removal (GitHub #817)
+
+`crates/daemon/src/hwkey.rs` runs `soos_hwkey_adapter::RemovalMonitor` on its own thread every
+500 ms when `[hwkey] lock_on_removal = true`: each step scans `/sys/class/hidraw` (bounded), probes a
+newly plugged FIDO key once with a silent CTAP2 assertion (bounded by 1.5 s), and, once armed, polls
+the armed device's presence as `present`, `absent` or `unknown`. A confirmed removal sends one lock
+request to an async task that calls the shared `SessionLocker` (bounded by 3 s); `unknown` never
+locks. State changes are logged once with enums only, and the view is written to
+`<socket.socket_dir>/hwkey-status` (`0640`). Off by default: without `[hwkey]` no thread starts and
+every path is unchanged. See `Docs/HWKEY_ADAPTER_CRATE.md` and ADR 2026-12-12 "Physical Security Key
+Transport and Enrolment".
 
 ## 9. Integration Test Binaries (GitHub #671, PR 6 of the split)
 

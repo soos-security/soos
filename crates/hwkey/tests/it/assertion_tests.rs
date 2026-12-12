@@ -267,3 +267,72 @@ fn test_hwk4_errors_are_english() {
         assert!(error.to_string().is_ascii());
     }
 }
+
+/// A verified, PIN-checked assertion carrying `counter` (no increment: a key whose counter
+/// stays at 0, or a clone replaying 0).
+fn assert_with_counter(
+    soft: &SoftKey,
+    client_data_hash: &[u8; 32],
+    counter: u32,
+) -> crate::support::Assertion {
+    let auth_data = SoftKey::auth_data(FLAG_UP | FLAG_UV, counter);
+    let signature = soft.sign(&auth_data, client_data_hash);
+    crate::support::Assertion {
+        credential_id: soft.credential_id.clone(),
+        auth_data,
+        signature,
+    }
+}
+
+/// Review MINOR-1 of #817: a key whose signature counter stays at 0 (stored 0, received 0) is
+/// accepted every time — the counter rule gives no clone detection for it — while a key that
+/// once reported a counter can never fall back to 0.
+#[test]
+fn test_hwk4_zero_counter_cases() {
+    let soft = SoftKey::new(0x38, b"credential-alice");
+    let mut store = store_with(&soft, key_id(1));
+    let mut book = ChallengeBook::new();
+    for round in 0..3u8 {
+        let issued = issue(&mut book, 20 + round, Purpose::Unlock, 0);
+        let zero = assert_with_counter(&soft, &issued.client_data_hash, 0);
+        let challenge = book.consume(&issued.nonce, 1).unwrap();
+        let proof = verify_unlock(&store, &challenge, &zero.response()).unwrap();
+        assert_eq!(proof.sign_count(), 0);
+        store.commit_unlock(&proof).unwrap();
+        assert_eq!(store.get(&key_id(1)).unwrap().sign_count(), Some(0));
+    }
+    // The key reports 5 once: from then on a 0 is a regression (a clone or a reset key).
+    let issued = issue(&mut book, 30, Purpose::Unlock, 0);
+    let five = assert_with_counter(&soft, &issued.client_data_hash, 5);
+    let challenge = book.consume(&issued.nonce, 1).unwrap();
+    let proof = verify_unlock(&store, &challenge, &five.response()).unwrap();
+    store.commit_unlock(&proof).unwrap();
+    let issued = issue(&mut book, 31, Purpose::Unlock, 0);
+    let back_to_zero = assert_with_counter(&soft, &issued.client_data_hash, 0);
+    let challenge = book.consume(&issued.nonce, 1).unwrap();
+    assert_eq!(
+        verify_unlock(&store, &challenge, &back_to_zero.response()).unwrap_err(),
+        AssertionError::CounterRegression
+    );
+}
+
+/// Review MINOR-4 of #817: the committed proof names the key and the user of the unlock, and a
+/// proof whose commit fails yields nothing `decide` could take.
+#[test]
+fn test_hwk4_only_a_committed_unlock_reaches_the_decision() {
+    let mut soft = SoftKey::new(0x39, b"credential-alice");
+    let mut store = store_with(&soft, key_id(1));
+    let mut book = ChallengeBook::new();
+    let issued = issue(&mut book, 40, Purpose::Unlock, 0);
+    let assertion = soft.assert_verified(&issued.client_data_hash);
+    let challenge = book.consume(&issued.nonce, 1).unwrap();
+    let proof = verify_unlock(&store, &challenge, &assertion.response()).unwrap();
+    let committed = store.commit_unlock(&proof).unwrap();
+    assert_eq!(committed.key_id(), key_id(1));
+    assert_eq!(committed.user().as_str(), "alice");
+    // The same proof cannot be committed twice (its counter is no longer ahead).
+    assert_eq!(
+        store.commit_unlock(&proof).unwrap_err(),
+        StoreError::CounterRegression
+    );
+}
