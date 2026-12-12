@@ -1,129 +1,136 @@
 # Candid Review Report
 
 - **Date**: 2026-12-12
-- **Target Branch**: `feat/presence-calibration`
-- **Base (merge-base)**: `2d0a0ed8`
-- **Reviewed-Diff-Fingerprint**: `5a69a9d0c1ace04e78fd44a2ab5c7d7a0a9d6fd5b8b248a0c9c121a83e1369f7`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-  `AI/walkthroughs/371_presence_distance_calibration.md`, `Docs/DAEMON.md`,
-  `Docs/ENROLLMENT_CLI.md`, `crates/enrollment-cli/src/args.rs`,
-  `crates/enrollment-cli/src/distance_calibration.rs`, `crates/enrollment-cli/src/error.rs`,
-  `crates/enrollment-cli/src/lib.rs`, `crates/enrollment-cli/src/main.rs`,
-  `crates/enrollment-cli/src/service.rs`,
-  `crates/enrollment-cli/tests/presence_distance_calibration_tests.rs`,
-  `tests/invariants/src/lib.rs`, `tests/invariants/src/presence_calibration_contract.rs`
+- **Target Branch**: `fix/remote-sessions-batch`
+- **Base (merge-base)**: `9f73030c` (re-bound after the rebase onto #774; added and removed lines byte-identical to the diff reviewed at `2d0a0ed8`, no rebase damage)
+- **Reviewed-Diff-Fingerprint**: `3d4cda143ae129d643948485f5340782368bcfaa7f32d2137a15500e18bc3953`
+- **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/architect_spec_remote_sessions_revoke.md,
+  AI/walkthroughs/367_locked_hint_wrapper_yields_to_running_locker.md, AI/walkthroughs/368_remote_sessions_revoke_all.md,
+  AI/walkthroughs/369_remote_tailnet_session_required.md, AI/walkthroughs/370_remote_session_clock_flake.md,
+  Docs/DISTRIBUTION_DEPLOYMENT.md, Docs/REMOTE_COMPANION.md, README.md, crates/remote/assets/app.js,
+  crates/remote/src/{audit,challenge,lib,main,routes,server,sessions_revoke,websession}.rs,
+  crates/remote/tests/{alerts_server,android_app,android_push,auth_capacity,auth_server,auth_store,battery_server,
+  camera_server,direct_biometric,intruder_phone,lock_screen_reresolve,offline_server,passkey_visibility_server,
+  phone_command,push_server,remote_reach,server,tailnet_session}_tests.rs,
+  crates/remote/tests/common/{camera,harness,intruder,ring}.rs, tests/invariants/src/{lib,remote_passkey_contract,
+  remote_reach_contract,remote_sessions_revoke_contract}.rs, tests/physical/screensaver_test.md
 
 ## 1. Executive Summary
 
-GitHub #766 adds `soos-enroll presence calibrate-distance [--frames 5..=60] [-f table|json]`.
-It captures distinct frames, runs the face detector only, keeps a frame as a sample only with
-exactly one face at or above `min_face_confidence`, takes the lower median of the
-`soos_vision::face_frame_ratio` values, and suggests `floor(seat * 0.75, 0.01)` capped at `0.6`.
-It refuses a suggestion below `0.05` (`CalibrationFaceTooFar`) and never writes `daemon.toml`.
-The output holds the suggestion, the frame counts and a boolean. No measured value is printed,
-logged or stored. The frame count is bounded twice (clap value parser and service check). The
-bounds are pinned to soos-daemon by invariant PCAL13. No CRITICAL or MAJOR finding.
+Five changes in `soos-remote`: #539 (docs + invariant RLH1: the LockedHint wrapper leaves when a
+locker already runs), #749 (`soos-remote sessions revoke-all` via a content-free request file in
+the `0700` socket directory), #751 (with `rp_id` configured, eight state-changing tailnet routes
+need a web session; tailnet login/logout served), #769 (injectable web-session clock for tests)
+and the combination fix (revocation counts on the injected clock). No CRITICAL or MAJOR defect
+was found. Two MINOR and two SUGGESTION items are listed. No PAM, daemon or unsafe code is touched.
 
 ## 2. Test Changes
 
 Mechanical listing from `target/candid_diff.patch`:
-- Test files touched: `crates/enrollment-cli/tests/presence_distance_calibration_tests.rs`
-  (new) and `tests/invariants/src/presence_calibration_contract.rs` (new).
-  `tests/invariants/src/lib.rs` changed only to add `mod presence_calibration_contract;`.
-- Removed or changed assertions (`^-` with assert, `#[test]` or `should_panic`): **none**.
-- New escape hatches (`#[ignore]`, `cfg(any())`, `should_panic`, tolerance or epsilon): **none**.
-  The `1e-6` and `f32::EPSILON` comparisons are float equality checks on exact constants and
-  floored values. They do not loosen any acceptance criterion.
-- Inline `mod tests` changes: **none**.
-
-No existing test is weakened.
+- Removed/changed assertion lines: exactly one, `crates/remote/tests/direct_biometric_tests.rs`
+  `test_rdb_login_options_never_name_a_credential`: tailnet `assert_result(&tailnet, 403, "forbidden")`
+  becomes `200` with `json_keys == LOGIN_KEYS` and the kept `assert_no_id(&tailnet, …)`. Justified:
+  #751 (ADR 2026-12-12 "A Web Session Is Required on the State-Changing Tailnet Routes" item 3)
+  requires the login ceremony on the tailnet; the test's security property (login options are
+  discoverable and never name a credential id) is still asserted on both paths, and the key-set
+  check is stronger than before. Patch line 922 is a doc comment in `server.rs`, not a test.
+- New escape hatches (`#[ignore]`, `should_panic`, tolerance, epsilon): none.
+- Inline `mod tests` changes: none.
+- Other test-file edits are setup only: literal `Harness { … }` constructors gain
+  `tailnet_cookie: Mutex::new(None)` and a `sign_in_tailnet()` call; `Harness::send`/`request`/held
+  requests carry the tailnet cookie once signed in; `server_tests.rs` adds a thread-local cookie to
+  `with_identity`; `passkey_visibility_server_tests` opens the tailnet session before
+  `capture_logs()` so the counted audit lines stay the test's own (assertions unchanged);
+  `alerts_server_tests` replaces `failing_random` by `failing_epoch_random` (fails every 8-byte
+  draw, i.e. the alerts epoch, so the "RNG failure is unavailable" and "source never used" checks
+  still bite on the alerts path while the login can draw its challenge and token);
+  `intruder_phone_tests` uses `signed_in(&Via::Tailnet)`; the harness session clock is pinned to
+  the paused tokio clock (#769). No assertion was removed or relaxed by these edits.
+- New tests: `tailnet_session_tests.rs` RTSR1–RTSR8 (exhaustive route classification, `403
+  login_required` on all eight routes without a session, reads open, login opens, rejected login
+  issues no cookie, auth state and logout, no-`rp_id` one-tap, self-origin refusal first),
+  `auth_server_tests`/`auth_store_tests` revoke-all cases, invariants RSR, WSCK3, RLH1.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- **Sample source**: the ratio and the confidence rule match the daemon's gate path
-  (`VisionPipeline::process_frame_with_min_face_ratio` refuses zero or more than one face, then a
-  score below `min_face_confidence`). The helper reuses the same `soos_vision::face_frame_ratio`
-  on the same `frame.width`. **PASS.**
-- **Rounding at the floor**: a seat of 0.0667 gives `0.0500…`, floored to 0.05. `0.05f32 >= 0.05f32`
-  holds, it prints as `0.05`, and the daemon parses it back to the same f32 inside
-  `0.05..=0.6`. **PASS.**
-- **Suggestion above the seat**: the margin is below 1 and the value is floored, then
-  `min(0.6)`. PCAL7 sweeps 200 seats. **PASS.**
-- **NaN or infinite input**: filtered in `suggest_min_face_ratio`. The non-finite score is
-  refused in `frame_face_ratio` (`!(score >= min)` is true for NaN). **PASS.**
-- **Even sample count**: uses the lower median (index `(n-1)/2`). **PASS.**
-- **Single source of truth**: the floor, ceiling and default are copied from
-  `crates/daemon/src/presence/config.rs`. PCAL13 parses both files and compares them. This is
-  acceptable because `enrollment-cli` must not depend on `soos-daemon`. **PASS.**
-- **Main dispatch**: the calibrate branch returns before `build_store_only`, and the dead
-  `CalibrateDistance(_) => {}` arm keeps the match exhaustive. **PASS.**
+- Route coverage (#751): enumerated every `Route` variant. State-changing POSTs: Lock, Unlock,
+  LoginOptions/Verify, Logout, UnlockOptions, Register*, AlertsAck, Push{Subscribe,Unsubscribe,Test},
+  CameraOptions/Start/Stop, RingOptions/Start/Stop, IntruderArm, IntruderDisarm(+Options),
+  LostMode(+Options). The guarded set covers every one without a per-action proof; Unlock,
+  CameraStart, RingStart, IntruderDisarm and LostMode verify a fresh UV passkey assertion,
+  Register* needs the enrollment code, the *Options routes only issue bounded challenges. RTSR1
+  pins the classification exhaustively. PASS.
+- Bypass attempts: (a) no cookie → 403 before CSRF, limiter, logind or body read; (b) forged or
+  expired cookie → `validate_session` returns `None` → 403; (c) cookie on a request forwarded
+  from the host → self-origin refusal still runs first (RTSR8); (d) `rp_id` cannot be unset by a
+  caller; (e) `GET` on a guarded path resolves to `MethodNotAllowed`, no effect. A Funnel session
+  works on the tailnet and vice versa; both required a passkey assertion and the tailnet login
+  additionally the tailnet identity, so no escalation. PASS.
+- No-`rp_id` exemption: without `rp_id` no passkey can be registered, so no session can exist;
+  requiring one would make remote lock (protective) unreachable. Documented in the ADR item 4 Q2
+  and `Docs/REMOTE_COMPANION.md`, asserted by RTSR7. `scripts/setup.sh` always writes `rp_id`. PASS.
+- Tailnet login rate limiting: `LimitKey::Tailnet(caller)` (shared with the unlock lockout),
+  `locked_out` checked before verification, challenges in the bounded `Pool::Caller`
+  (`MAX_PENDING_TAILNET_CHALLENGES`) bound to `ChallengeBinding::Tailnet(caller)`; the Funnel
+  anonymous bucket and body-read reservation stay Funnel-only. PASS.
+- Revoke-all (#749): `take_revoke_request` is one `unlink` (a symlink is removed, never followed;
+  the content is never read); it runs under the auth lock before every session validation, SSE
+  keep-alive and at start; `Taken` → clear the store + one WARN audit line with a count; `Stuck`
+  (directory, EIO) → every session ends at every validation (fail closed), audited only when
+  `ended > 0`, so anonymous requests cannot flood the journal (a flood needs successful logins,
+  themselves rate-limited). Writer: `prepare_socket_dir` (O_NOFOLLOW, owner check, 0700) then
+  `write_atomic` (temp + rename, 0600); root refused by `main`. A concurrent write and unlink only
+  race on the final name; no race grants anything. PASS.
+- Session clock (#769): `session_time` returns the production `suspend_aware_now()` reading
+  unless the hook is set; `ServerState::new` sets `None`; `main.rs` never calls the hook (WSCK3).
+  Login creation, validation, keep-alive and the revocation count use the same `now`. PASS
+  (see SUGGESTION 1).
+- #539: docs and a static invariant only; the residual non-atomic `pgrep` is fail closed. PASS.
 
 ### PAM Concurrency & Deadlines
-- `crates/pam` is not touched. The capture loop is bounded to at most 60 frames, each waiting
-  at most 2 s for the first frame and 500 ms after that (`acquire_frame_after`). The worst case is
-  about 32 s. **N/A / PASS.**
+- `crates/pam` untouched. PASS (not applicable).
 
 ### Panic Safety & Fail-Closed
-- No `unwrap`, `expect`, `panic!` or indexing in production code. The lower median uses
-  `.get()` with `ok_or`. The JSON path uses `unwrap_or`.
-- A detector error propagates with `?` and is never read as "no face" (PCAL11).
-- Fewer than 5 samples returns an error. The command never suggests `0.0` (gate off).
-- Root is checked in `main` and in the service. **PASS.**
+- New production code has no `unwrap/expect/panic` or indexing; only
+  `u64::try_from(..).unwrap_or(u64::MAX)`. Every new failure path refuses (403, Stuck → revoke).
+  No path from an error to an allowed state change. PASS.
 
 ### Test Integrity & Anti-Weakening
-- The tests run without hardware: `MockCameraManager`, `MockFaceDetector`, mock PAD and
-  embedding.
-- They would fail against plausible wrong implementations:
-  - a mean instead of the median (PCAL3 outliers);
-  - a missing floor or cap (PCAL6, PCAL7);
-  - accepting two faces or a low or NaN score (PCAL9);
-  - swallowing a detector failure (PCAL11);
-  - leaking extra JSON keys (PCAL12 checks the exact key set).
-- **PASS.**
+- See section 2. The single changed assertion is required by #751 and keeps its property. The
+  setup migration (signing in) could hide guarded routes being open without a session, but RTSR2
+  asserts exactly that refusal with `rp_id`. PASS.
 
 ### Memory, Bounds & Secrets
-- Allocation is bounded: one `Vec<f32>` sized by `frames` (at most 60). One frame and one RGB
-  copy are alive per iteration. The RGB copy is `Zeroizing`.
-- Nothing is printed except the counts and the rounded-down suggestion. The error variants carry
-  counts only (`CalibrationFaceTooFar` is a unit variant).
-- PCAL14 forbids print, log and fs macros in the module and in the service function body.
-- No file is written. **PASS.**
-- The master key is still loaded or created along the way (MINOR 1 below).
-
-### Camera Ownership
-- The command uses the same `build_full_service_with_notes` path as `enroll`. Next to a running
-  daemon, `acquire_frame_after` returns the static `CameraBusy` error (GitHub #337).
-- The help text and `Docs/ENROLLMENT_CLI.md` both tell the user to stop `soos-daemon` first.
-  **PASS.**
+- Request file: fixed 31-byte line, never read back. The audit line carries a count only; the
+  `Stuck` debug line names nothing; the tailnet refusal log carries no cookie. Session store cap
+  unchanged (4); `revoke_all` is O(n ≤ 4). PASS.
 
 ### Supply Chain & Automation
-- No change to `Cargo.*`, `deny.toml`, `.github/` or `scripts/`. `serde_json`, `nix` and
-  `tempfile` were already dependencies. **N/A.**
+- No `Cargo.*`, `deny.toml`, `.github/` or `scripts/` change. PASS.
 
 ### English-Only Policy
-- No non-ASCII or French text in the patch. Code, docs, ADR and walkthrough are in English.
-  **PASS.**
+- All code, comments and docs in English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `crates/enrollment-cli/src/main.rs:335-337` builds the calibration service through
-  `build_full_service_with_notes`. That function also takes the store key lock and runs
-  `MasterKey::load_or_create` (`crates/enrollment-cli/src/service.rs:2402-2408`), and it loads
-  the PAD and embedding models.
-  - On a host with no key and no templates, running the calibration therefore mints the master
-    key file. That is a side effect of a command documented as camera and detector only.
-  - It is not a security regression: minting is refused over existing data, and `enroll` has the
-    same behaviour.
-  - Suggested follow-up: a camera-and-detector-only builder.
-- **[MINOR]** `crates/enrollment-cli/src/service.rs:1823`: only the RGB copy is zeroized. The
-  raw `Arc<Frame>` buffer follows the existing camera path's lifetime, as in `enroll` and
-  `verify`. No new exposure.
-- **[SUGGESTION]** `crates/enrollment-cli/tests/presence_distance_calibration_tests.rs` adds one
-  more integration-test binary to `enrollment-cli`. The crate-granularity rule prefers grouping
-  tests under one `tests/it` target. Fold it in when the crate's tests are consolidated.
-- **[SUGGESTION]** In PCAL12, the check that the far-seat message holds no value (`!contains("0.0")`)
-  is weak. The unit variant already guarantees it structurally.
+- **[MINOR]** `crates/remote/src/main.rs:124`, `:134`, `:375`, `crates/remote/src/sessions_revoke.rs:6`,
+  `AI/DECISIONS.md` (#749 ADR item 1, "never touches … the tailnet path") — after #751 the same
+  session store holds tailnet web sessions and `revoke-all` ends them too. The CLI help, the
+  printed message and the module doc still say "every Funnel web session". The behaviour is
+  correct (and safer); reword to "every web session (Funnel and tailnet)".
+- **[MINOR]** `crates/remote/src/server.rs:819` — a `Stuck` request entry is reported only at
+  `debug`, invisible under the fixed `info` service filter; the owner sees only repeated
+  `web sessions revoked ended=1` WARN lines after each login, without the cause. Consider one
+  value-free WARN per transition into the stuck state.
+- **[SUGGESTION]** `crates/remote/src/server.rs:502` — `with_session_clock` is a public,
+  non-feature-gated builder (same pattern as `with_unix_clock`); "test-only" is enforced by the
+  static contract WSCK3 on `main.rs`, not by the compiler. A `test-hooks` cargo feature would make
+  it impossible to enable in a production build.
+- **[SUGGESTION]** `crates/remote/src/routes.rs:224` — on the tailnet with `rp_id`, `CameraStop`
+  and `RingStop` need a session while their start needs only a passkey assertion, so a phone that
+  started a ring or camera view without signing in must sign in to stop it early. Both are
+  time-bounded and this follows owner decision #751 Q3; consider noting it in the user docs.
 
 ## 5. Final Verdict
 
