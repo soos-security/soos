@@ -13,6 +13,8 @@
     clippy::expect_used,
     clippy::panic,
     clippy::float_cmp,
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
     reason = "Contract tests use assertions and unwrap"
 )]
 
