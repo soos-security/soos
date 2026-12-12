@@ -24,7 +24,12 @@ backlog item #707.3 asked for per-step execution of the phases.
 - **`--only-phase <PHASE>`, allow-list `enrollment`.** Any other value, a missing value or an option of another phase
   exits 2 before anything runs. It needs an installed `soos-enroll`.
 - **The root half runs the daemon check and the enrollment only**, with the existing functions, then writes the state
-  file. Nothing else runs, so nothing needs a rollback, and a second run is `already done`.
+  file as a full run does: the sticky `*_by_setup` keys are kept, `enrolled` follows the template, and `presence`,
+  `lock_widget` and `pam_stack` are recomputed from the live system (this run changes none of them itself). Nothing
+  else runs, so nothing needs a rollback, and a second run is `already done`.
+- **No build-side work.** The user half resolves no build user, cargo target directory or package group, and the
+  root half neither requires nor receives `--artifact-dir`, so a `CARGO_TARGET_DIR` with a `..` component cannot
+  break the retry (candid review finding, fixed in a second commit).
 - **Wizard**: after exit 3 the retry runs `--yes --only-phase enrollment`; the full command stays the base of later
   retries and skips. The result screen shows fixed camera tips. Caps, signals, privileges and terminal restore are
   unchanged.
@@ -47,7 +52,8 @@ backlog item #707.3 asked for per-step execution of the phases.
 - `tests/invariants/src/setup_contract.rs::test_set44_only_phase_enrollment_retries_enrollment_alone` (SET44) runs
   the real `setup.sh` in the stub harness: an enrollment that failed (exit 3) is retried alone (one escalation, only
   readiness, daemon stop, `soos-enroll`, daemon start; no package, cargo, `install.sh`, `add-user`, lock-screen or
-  companion call; the state file keeps `group_added_by_setup`), a second run is `already done` and changes nothing,
+  companion call; the whole state file equals the earlier one except `enrolled`), a cargo target directory with a
+  `..` component does not break it, a second run is `already done` and changes nothing,
   twelve refused argument sets exit 2 with read-only calls only, an install without `soos-enroll` is refused, and a
   daemon that is not ready exits 70 without enrolling.
 - `crates/setup-tui/tests/it/phase_retry_tests.rs` (STW18–STW19): the retry arguments, the enrollment-only retry and

@@ -1604,6 +1604,11 @@ fn test_set44_only_phase_enrollment_retries_enrollment_alone() {
     h.set_env("STUB_ENROLL_RC", "1");
     let first = h.run(&["--yes"]);
     assert_eq!(code(&first), 3, "{}", text(&first));
+    let state_before = fs::read_to_string(h.state_file()).expect("state after exit 3");
+    assert!(
+        state_before.contains("\"enrolled\": false"),
+        "{state_before}"
+    );
     h.set_env("STUB_ENROLL_RC", "0");
     let out = h.run(&["--yes", "--only-phase", "enrollment"]);
     assert_eq!(code(&out), 0, "{}", text(&out));
@@ -1654,10 +1659,18 @@ fn test_set44_only_phase_enrollment_retries_enrollment_alone() {
             "{phase} must not run:\n{t}"
         );
     }
+    // The whole state file is compared: `enrolled` changes; the keys recomputed from the live
+    // system (presence, lock widget, PAM stack) are stable in the harness.
     let state = fs::read_to_string(h.state_file()).expect("state");
+    assert_eq!(
+        state,
+        state_before.replace("\"enrolled\": false", "\"enrolled\": true"),
+        "only `enrolled` changes"
+    );
+    assert!(state.contains("\"group_added_by_setup\": true"), "{state}");
     assert!(
-        state.contains("\"enrolled\": true") && state.contains("\"group_added_by_setup\": true"),
-        "only `enrolled` changes: {state}"
+        !lines.iter().any(|l| l.contains("--artifact-dir")),
+        "the enrollment-only root half takes no --artifact-dir: {lines:?}"
     );
 
     // Idempotent: a template exists, so nothing is captured again and nothing changes.
@@ -1714,6 +1727,19 @@ fn test_set44_only_phase_enrollment_retries_enrollment_alone() {
     assert!(text(&out).contains("run setup without --only-phase first"));
     assert!(h.log_lines().iter().all(|l| is_read_only_call(l)));
     assert_eq!(before, h.snapshot());
+
+    // A cargo target directory with a `..` component (resolved by the full run after its build)
+    // never reaches the enrollment-only run, which builds nothing and passes no --artifact-dir.
+    let mut h = Harness::new("onlyphase_dotdot");
+    h.set_env("CARGO_TARGET_DIR", "../repo/target");
+    h.set_env("STUB_ENROLL_RC", "1");
+    let first = h.run(&["--yes"]);
+    assert_eq!(code(&first), 3, "{}", text(&first));
+    h.set_env("STUB_ENROLL_RC", "0");
+    let out = h.run(&["--yes", "--only-phase", "enrollment"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(text(&out).contains("[DONE] enrollment: alice enrolled"));
+    assert!(!h.log_lines().iter().any(|l| l.contains("--artifact-dir")));
 
     // Daemon not ready: exit 70, no enrollment attempted.
     let mut h = Harness::new("onlyphase_notready");

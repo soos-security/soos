@@ -602,8 +602,10 @@ IS_ROOT=false
 [[ "$(id -u)" == "0" ]] && IS_ROOT=true
 
 if [[ "${SYSTEM_PHASE}" == true ]]; then
-    if [[ "${IS_ROOT}" != true || -z "${TARGET_USER}" || -z "${ARTIFACT_DIR_ARG}" \
-            || -z "${LOCAL_SEAT_ARG}" || "${DRY_RUN}" == true ]]; then
+    # --only-phase enrollment builds and installs nothing: its root half takes no --artifact-dir.
+    if [[ "${IS_ROOT}" != true || -z "${TARGET_USER}" || -z "${LOCAL_SEAT_ARG}" \
+            || "${DRY_RUN}" == true \
+            || ( -z "${ONLY_PHASE}" && -z "${ARTIFACT_DIR_ARG}" ) ]]; then
         usage_error "--system-phase is internal: it runs as root with --user, --artifact-dir and --local-seat, without --dry-run"
     fi
 elif [[ -n "${ARTIFACT_DIR_ARG}" || -n "${LOCAL_SEAT_ARG}" || -n "${PUSH_SENDER_ARG}" ]]; then
@@ -739,7 +741,8 @@ ask_features() {
 if [[ -n "${ONLY_PHASE}" ]]; then
     if [[ "${ENROLL}" != true || "${REINSTALL}" == true || "${SKIP_PACKAGES}" == true \
             || -n "${PRESENCE}" || -n "${LOCK_WIDGET}" || "${NO_REMOTE}" == true \
-            || "${COMPANION_OPTS}" == true || -n "${PUSH_SENDER_ARG}" ]]; then
+            || "${COMPANION_OPTS}" == true || -n "${PUSH_SENDER_ARG}" \
+            || -n "${ARTIFACT_DIR_ARG}" ]]; then
         usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --enroll-other-user, --distro and the directory options"
     fi
 fi
@@ -1169,6 +1172,8 @@ BUILD_UID=""
 BUILD_HOME=""
 resolve_build_user() {
     local info=""
+    # --only-phase enrollment builds nothing: no build user is needed or checked.
+    [[ -z "${ONLY_PHASE}" ]] || return 0
     if [[ "${IS_ROOT}" != true ]]; then
         BUILD_USER="$(id -un)"
     else
@@ -1210,6 +1215,7 @@ resolve_target_dir() {
 # target directory must belong to the build user, or cargo fails late.
 check_target_dir_owner() {
     local hit=""
+    [[ -z "${ONLY_PHASE}" ]] || return 0
     [[ -n "${BUILD_UID}" && -d "${TARGET_DIR}" ]] || return 0
     local q_target
     q_target="$(printf '%q' "${TARGET_DIR}")"
@@ -1232,6 +1238,8 @@ check_target_dir_owner() {
 # file belong to the build user or root and are not group- or other-writable.
 check_cargo_config_ancestors() {
     local dir name file cargo_dir own_home="" owned
+    # --only-phase enrollment runs no cargo.
+    [[ -z "${ONLY_PHASE}" ]] || return 0
     # Cargo walks up from its physical working directory (getcwd), so the physical paths of
     # the checkout and of ~/.cargo are the ones compared.
     dir="$(cd -P -- "${WORKSPACE_ROOT}" && pwd -P)" || dir="${WORKSPACE_ROOT}"
@@ -3399,8 +3407,9 @@ PREVIEW_DAEMON_DOWN=false
 
 # --only-phase enrollment, root half (GitHub #707 third slice): the daemon check and the face
 # enrollment of an installed soos, nothing else. No install, access, presence, lock-widget,
-# push-sender or camera-view phase runs, so there is nothing to roll back; the state file keeps
-# every earlier value (read by root_preflight) and only `enrolled` can change.
+# push-sender or camera-view phase runs, so there is nothing to roll back. The state file is
+# written as by a full run: sticky keys kept (read by root_preflight), `enrolled` from the
+# template, presence, lock widget and PAM stack recomputed from the live system.
 run_enrollment_only() {
     if [[ ! -x "${ENROLL_BIN}" ]]; then
         error "soos is not installed yet (${ENROLL_BIN} not found): run setup without --only-phase first; nothing was changed."
@@ -3512,11 +3521,17 @@ fi
 CAMERA_NODES="$(camera_node_count)"
 DISPLAY_MANAGER="$(display_manager)"
 TAILSCALE_VERSION="$(tailscale_version)"
-if [[ -n "${FAMILY}" ]]; then
+# --only-phase enrollment installs no package and builds nothing: no package group is
+# queried and no target directory is resolved (its root half takes no --artifact-dir).
+TARGET_DIR=""
+ARTIFACT_DIR=""
+if [[ -n "${FAMILY}" && -z "${ONLY_PHASE}" ]]; then
     detect_packages build models gui
 fi
-TARGET_DIR="$(resolve_target_dir)"
-ARTIFACT_DIR="${TARGET_DIR}/release"
+if [[ -z "${ONLY_PHASE}" ]]; then
+    TARGET_DIR="$(resolve_target_dir)"
+    ARTIFACT_DIR="${TARGET_DIR}/release"
+fi
 check_target_dir_owner
 check_cargo_config_ancestors
 
@@ -4179,8 +4194,9 @@ print_companion_guide() {
 # --- --only-phase enrollment (GitHub #707 third slice) ---
 # No package, toolchain, build, lock-screen or companion step: one escalation runs the daemon
 # check and the enrollment of the installed soos (run_enrollment_only), then setup ends with its
-# exit code. The internal arguments are those of the full run below, without any option of
-# another phase (presence, lock widget, push sender, camera view, reinstall).
+# exit code. The internal arguments are those of the full run below, without --artifact-dir
+# (nothing is built or installed) and without any option of another phase (presence, lock
+# widget, push sender, camera view, reinstall).
 if [[ -n "${ONLY_PHASE}" ]]; then
     if [[ "${IS_ROOT}" == true ]]; then
         run_system_phase
@@ -4188,9 +4204,9 @@ if [[ -n "${ONLY_PHASE}" ]]; then
     SEAT_ARG="no"
     [[ "${LOCAL_SEAT}" == true ]] && SEAT_ARG="yes"
     SYSTEM_ARGS=(--system-phase --yes --only-phase "${ONLY_PHASE}" --user "${TARGET_USER}"
-        --artifact-dir "${ARTIFACT_DIR}" --local-seat "${SEAT_ARG}" --distro "${FAMILY}"
-        --pam-dir "${PAM_DIR}" --prefix "${PREFIX}" --sysconfdir "${SYSCONFDIR}"
-        --localstatedir "${LOCALSTATEDIR}" --runstatedir "${RUNSTATEDIR}")
+        --local-seat "${SEAT_ARG}" --distro "${FAMILY}" --pam-dir "${PAM_DIR}"
+        --prefix "${PREFIX}" --sysconfdir "${SYSCONFDIR}" --localstatedir "${LOCALSTATEDIR}"
+        --runstatedir "${RUNSTATEDIR}")
     [[ "${ENROLL_OTHER_USER}" == true ]] && SYSTEM_ARGS+=(--enroll-other-user)
     info "Escalating once for the enrollment: ${ESCALATE[0]} bash scripts/setup.sh --system-phase --only-phase ${ONLY_PHASE} ..."
     rc=0

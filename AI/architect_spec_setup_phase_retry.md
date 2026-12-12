@@ -32,12 +32,14 @@ needs owner decisions. So this slice does the smallest safe piece:
   not installed yet: run setup without --only-phase first". The plan prints `verify`,
   `enrollment` and `state`, plus one line `other phases: not run (--only-phase enrollment)`. No
   package step, no toolchain, no build, no lock-screen step, no companion. One escalation:
-  `--system-phase ... --only-phase enrollment` (same internal arguments as today).
+  `--system-phase ... --only-phase enrollment` (the internal arguments of today without
+  `--artifact-dir`, which the root half neither requires nor accepts in this mode). No build user,
+  cargo target directory or package group is resolved or checked.
 - Root half: `root_preflight` (state file read, link checks), then **only** `phase_verify` (exit
   70 when the daemon is not ready, enrollment not attempted) and `phase_enrollment` (unchanged:
   `already done` when a template exists, the same seat, other-user and camera rules, the daemon
   stopped and started again on every path), then `finish_with_state` (the state file keeps every
-  previous value; only `enrolled` can change). Install, access, presence, lock widget, push sender
+  sticky `*_by_setup` value; `enrolled` follows the template; `presence`, `lock_widget` and `pam_stack` are recomputed from the live system as in a full run, and this run changes none of them). Install, access, presence, lock widget, push sender
   and camera view phases do not run, so nothing is rolled back and nothing else changes.
 - Exit codes: those of the full run (0, 2, 3, 70, 129–143).
 
@@ -66,7 +68,8 @@ needs owner decisions. So this slice does the smallest safe piece:
 - B1 `--only-phase` is an allow-list (`case` on the exact value); an unknown value or a
   combination with an option that would change another phase exits 2 before anything runs.
 - B2 The enrollment-only run changes nothing but the template, the daemon stop/start around it
-  and the state file's `enrolled` value; it never runs install.sh, add-user, the package manager,
+  and the state file (rewritten as by a full run: `enrolled` from the template, `presence`,
+  `lock_widget` and `pam_stack` recomputed from the live system, sticky keys kept); it never runs install.sh, add-user, the package manager,
   cargo, the lock-screen step or the companion.
 - B3 No new privilege path: the user half escalates once, through the existing `as_root` and
   `--system-phase`; the wizard still starts only the setup script, never `sudo` or `systemctl`.
