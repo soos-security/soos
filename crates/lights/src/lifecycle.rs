@@ -43,12 +43,17 @@ pub const SIGNAL_POLL_MS: u64 = 250;
 pub const DRIVER_JOIN_MS: u64 = 1000;
 /// Overall bound of a restore.
 pub const RESTORE_DEADLINE_MS: u64 = 5000;
-/// The shared driver origin is set this far ahead of the spawn, so every driver has finished
-/// its connection setup (connect, negotiate, re-read) before the first step boundary: a ready
-/// driver sends step 0 at once, and every later frame of every device lands on the same grid
-/// (Part 3b, C3b-22; without the lead the first frame of each device was late by its setup time
-/// and the shared grid looked shifted against it).
+/// The shared driver origin is set this far ahead of the spawn, which makes it very likely (not
+/// guaranteed: a slow host or server can take longer) that every driver has finished its
+/// connection setup (connect, negotiate, re-read) before the first step boundary. A ready
+/// driver sends step 0 at once and its later frames land on the shared grid; a late one joins
+/// at the current step (Part 3b, C3b-22; without the lead the first frame of each device was
+/// late by its setup time and the shared grid looked shifted against it).
 pub const DRIVER_START_LEAD_MS: u64 = 25;
+/// The longest delay between two idle replays of the base copy: the delay starts at
+/// `RESTORE_RETRY_MS` and doubles after each replay that leaves entries (server down, device
+/// absent, refused copy), up to this cap (candid review of Part 3b, finding 2).
+pub const COPY_RETRY_MAX_MS: u64 = 300_000;
 /// The fixed log text of a skipped device (followed by its index only).
 pub const LOG_DEVICE_SKIPPED: &str = "light device skipped";
 /// The fixed WARN text of a listener owned by another uid.
@@ -175,18 +180,41 @@ fn with_index(text: &str, index: u32) -> String {
     format!("{text} {index}")
 }
 
+/// The fixed WARN text of an owner-check refusal.
+fn owner_warning(e: OwnerError) -> &'static str {
+    match e {
+        OwnerError::NotOwned => WARN_SERVER_NOT_OWNED,
+        OwnerError::NoListener => WARN_SERVER_NOT_LISTENING,
+        OwnerError::TooLong => WARN_SERVER_TABLE_TOO_LONG,
+        OwnerError::Malformed => WARN_SERVER_TABLE_MALFORMED,
+        OwnerError::Io => WARN_SERVER_TABLE_UNREADABLE,
+    }
+}
+
 /// The owner check with its fixed WARN (auditor constraint C9).
 fn owner_ok(options: &Options, log: &dyn Log) -> bool {
     match check_server_owner(options.endpoint.port, options.expected_server_uid) {
         Ok(()) => true,
         Err(e) => {
-            log.warn(match e {
-                OwnerError::NotOwned => WARN_SERVER_NOT_OWNED,
-                OwnerError::NoListener => WARN_SERVER_NOT_LISTENING,
-                OwnerError::TooLong => WARN_SERVER_TABLE_TOO_LONG,
-                OwnerError::Malformed => WARN_SERVER_TABLE_MALFORMED,
-                OwnerError::Io => WARN_SERVER_TABLE_UNREADABLE,
-            });
+            log.warn(owner_warning(e));
+            false
+        }
+    }
+}
+
+/// [`owner_ok`] whose WARN is logged once per change of the refusal (`last`), for the
+/// repeated idle replay of the base copy.
+fn owner_ok_quiet(options: &Options, log: &dyn Log, last: &mut Option<OwnerError>) -> bool {
+    match check_server_owner(options.endpoint.port, options.expected_server_uid) {
+        Ok(()) => {
+            *last = None;
+            true
+        }
+        Err(e) => {
+            if *last != Some(e) {
+                log.warn(owner_warning(e));
+                *last = Some(e);
+            }
             false
         }
     }
@@ -480,6 +508,8 @@ fn settle(
 pub(crate) struct CopyState {
     refusal: Option<RecordError>,
     failed: HashSet<String>,
+    /// The owner-check refusal last logged by the replay (one WARN per change).
+    owner: Option<OwnerError>,
 }
 
 /// The base copy as read.
@@ -596,12 +626,14 @@ enum CopyWrite {
 
 /// Writes the base copy of an activation: the existing entries (unmatched ones verbatim,
 /// carried ones kept), minus the older entries of the devices that get a base-off now, plus
-/// their real bases `fresh` (each `(position in usable, entry)`). A refused copy, or one for
+/// their real bases `fresh` (each `(position in usable, entry)`). Entries are matched against
+/// `listing`, every device of the server, never only the scoped ones. A refused copy, or one for
 /// another port or protocol (its entries cannot be merged), is never overwritten.
 fn write_copy(
     options: &Options,
     protocol: u32,
     existing: &CopyRead,
+    listing: &[(u32, Controller)],
     usable: &[(u32, Controller)],
     fresh: &[(usize, RecordDevice)],
 ) -> CopyWrite {
@@ -615,7 +647,9 @@ fn write_copy(
             if copy.port != options.endpoint.port || copy.protocol != protocol {
                 return CopyWrite::Failed;
             }
-            let pairs = match_record(&copy.devices, usable);
+            // Matched on the full listing: an entry of a device outside the scope (a twin of
+            // the device `probe flash` drives) is never bound to the scoped device (C3b-12).
+            let pairs = match_record(&copy.devices, listing);
             let replaced = |pos: usize, d: &RecordDevice| {
                 fresh.iter().any(|(k, e)| {
                     e.id == d.id
@@ -732,7 +766,7 @@ pub(crate) fn recover_base_copy(options: &Options, log: &dyn Log, state: &mut Co
     }
     if copy.port != options.endpoint.port
         || copy.devices.iter().all(|d| state.failed.contains(&d.id))
-        || !owner_ok(options, log)
+        || !owner_ok_quiet(options, log, &mut state.owner)
     {
         return true;
     }
@@ -1004,6 +1038,8 @@ fn activate_with(
         return Err(ActivationError::ServerUnavailable);
     };
     let listed = read_controllers(options, &mut conn, protocol, count, log.as_ref());
+    // Every device of the server: the base copy is matched on it, never on the scope alone.
+    let all_listed = listed.clone();
 
     // Overrides by the location-free hash, unique among every connected device (the full
     // listing, also for `probe flash`, Part 3b §3b.6).
@@ -1052,7 +1088,8 @@ fn activate_with(
     let mut copy_managed: Vec<(usize, String)> = Vec::new();
     if let CopyRead::Found(c) = &copy {
         if c.port == options.endpoint.port && c.protocol == protocol {
-            for (pos, index) in match_record(&c.devices, &usable) {
+            // Matched on the full listing, then restricted to the driven devices (C3b-12).
+            for (pos, index) in match_record(&c.devices, &all_listed) {
                 let Some(k) = found.iter().position(|f| f.index == index) else {
                     continue;
                 };
@@ -1142,7 +1179,7 @@ fn activate_with(
             .iter()
             .filter_map(|(k, _)| fresh.get(*k).map(|e| (*k, e.clone())))
             .collect();
-        match write_copy(options, protocol, &copy, &usable, &entries) {
+        match write_copy(options, protocol, &copy, &all_listed, &usable, &entries) {
             CopyWrite::Written => {
                 for (k, e) in &entries {
                     copy_managed.push((*k, e.id.clone()));
@@ -1385,11 +1422,12 @@ fn run_loop(
     let mut copy_state = CopyState::default();
     // The next replay of the base copy (startup, then the idle tick while entries remain).
     let mut copy_next: Option<Instant> = None;
+    let mut copy_delay_ms = RESTORE_RETRY_MS;
     if !stop.load(Ordering::SeqCst) {
         let outcome = recover_once(options, now_unix_ms().unwrap_or(0), log.as_ref());
         after_recovery(outcome, &mut pending, Instant::now());
         if recover_base_copy(options, log.as_ref(), &mut copy_state) {
-            copy_next = Some(later(Instant::now(), RESTORE_RETRY_MS));
+            copy_next = Some(later(Instant::now(), copy_delay_ms));
         }
     }
     loop {
@@ -1426,7 +1464,8 @@ fn run_loop(
                 if !a.deactivate().record_deleted {
                     pending = Some(Pending::new(Instant::now()));
                 }
-                copy_next = Some(later(Instant::now(), RESTORE_RETRY_MS));
+                copy_delay_ms = RESTORE_RETRY_MS;
+                copy_next = Some(later(Instant::now(), copy_delay_ms));
             }
         }
         if active.is_none() {
@@ -1441,9 +1480,11 @@ fn run_loop(
                 }
             }
             // The base copy replay, after the runtime record, never while an activation runs.
+            // Bounded back-off: the delay doubles after each replay that leaves entries.
             if copy_next.is_some_and(|t| now >= t) {
+                copy_delay_ms = copy_delay_ms.saturating_mul(2).min(COPY_RETRY_MAX_MS);
                 copy_next = recover_base_copy(options, log.as_ref(), &mut copy_state)
-                    .then(|| later(Instant::now(), RESTORE_RETRY_MS));
+                    .then(|| later(Instant::now(), copy_delay_ms));
             }
         }
         thread::sleep(Duration::from_millis(SIGNAL_POLL_MS));

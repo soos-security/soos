@@ -22,7 +22,7 @@ use 150 ms flashes with a 750 ms pause, and put unreadable devices back to white
 
 ## 2. Change (`soos-lights` only)
 
-- **Lights rhythm** (`driver.rs`): `LIGHTS_STROBE_STEPS` = 150/150 ×3 then 750 ms (1.5 s,
+- **Lights rhythm** (`driver.rs`): `LIGHTS_STROBE_STEPS` = on 150, off 150, on 150, off 150, on 150, off 750 ms (1.5 s,
   const-asserted); `pattern_steps(Strobe, false)` returns it, the reduced and pulse tables stay
   `soos_intruder::strobe::steps(true)`. `soos-intruder`, `soos-lockstatus`, the vignette and their
   tests are unchanged (`git diff --stat f3af4540 -- crates/intruder crates/lockstatus` is empty).
@@ -123,7 +123,37 @@ stalled connection; grid `boundaries(.., 3301)`), see the audit's judgement item
   `probe.rs`; `git diff f3af4540 -- crates/lights/tests` empty (no test, fixture or fake-server
   change).
 
-## 5. Host evidence owed (owner)
+## 5. Candid review findings and fixes
+
+The candid review (`dd9b5033`, APPROVED with findings) raised four points, fixed before the PR.
+Findings 1 and 2 are pinned first by new failing tests in `crates/lights/tests/review_tests.rs`
+(added, no existing test changed; both failed before the fix for the reason they describe):
+
+1. **`probe flash` matched the base copy on the selected device only** (C3b-12). With two
+   identical devices sharing `id_stable` and a copy holding only twin B's entry, the unique
+   `id_stable` fallback bound B's entry to the flashed twin A: B's real base was dropped from the
+   copy (or carried and restored onto A). Fix: the carry in `activate_with` and `write_copy` run
+   `match_record` on the full listing (`all_listed`) and only then keep the driven devices.
+   Test: `test_ita54_probe_flash_matches_the_copy_on_the_full_listing`.
+2. **The idle copy replay retried every 5 s forever**: with OpenRGB down it logged
+   `openrgb server not listening` every 5 s, and an absent device cost a connect and an
+   enumeration every 5 s. Fix: the delay starts at `RESTORE_RETRY_MS`, doubles after each replay
+   that leaves entries, is capped at `COPY_RETRY_MAX_MS` (5 min) and resets after a
+   deactivation; the replay's owner check logs its WARN once per change of the refusal
+   (`owner_ok_quiet`). A failed saving write is still attempted at most once per entry per
+   process. Test: `test_ita54_copy_replay_backs_off_and_warns_once` (11 s: one WARN, at most two
+   connections).
+3. **Photosensitivity wording** added up to 1650 ms ("3 flashes in 900 ms, then 750 ms dark").
+   The cycle is three 150 ms flashes 150 ms apart, the third ending at 750 ms, then 750 ms dark,
+   a 1.5 s period; reworded in `Docs/LIGHTS_CRATE.md`, `Docs/NIXOS.md`,
+   `Docs/REMOTE_COMPANION.md`, `nix/module.nix`, the ADR amendment and the matrix.
+4. **`DRIVER_START_LEAD_MS` comment** softened: 25 ms makes it very likely, not guaranteed, that
+   every driver has finished its setup before the first boundary.
+
+After the fixes: fmt clean, clippy `-D warnings` on `soos-lights` clean, `cargo test -p
+soos-lights` green (review_tests 2/2), and a new 10-run series: `lifecycle_tests` 10/10, `probe_tests` 10/10, `base_copy_tests` 10/10.
+
+## 6. Host evidence owed (owner)
 
 - **E16**: `soos-lights probe list` prints the white line for the G502 and the Wooting, the
   current line for the Legion and the receiver, and the saving-base line for the Legion only.
@@ -133,7 +163,7 @@ stalled connection; grid `boundaries(.., 3301)`), see the audit's judgement item
   of `restore_device` (§3b.3 "Restore"), not a test change.
 - **E18**: the lock-screen vignette still strobes at 760 ms.
 
-## 6. Follow-ups (not in this change)
+## 7. Follow-ups (not in this change)
 
 - Blink white-only keyboard backlights through UPower `KbdBacklight` when OpenRGB has no keyboard
   (owner decision 6, own issue).
@@ -144,5 +174,3 @@ stalled connection; grid `boundaries(.., 3301)`), see the audit's judgement item
   `RESTORE_MAX_AGE_S`) can rewrite a saving mode on each tick while a restore keeps failing
   verification (the Part 3 C11 posture) — unchanged here, the base copy replay is bounded to one
   attempt per entry per process; a follow-up should bound the pending retry the same way.
-- The base copy replay reconnects to OpenRGB every 5 s while an entry's device stays absent
-  (bounded work, no write); a longer back-off could be considered.

@@ -2,8 +2,8 @@
 
 > **Photosensitivity warning** (a photosensitivity risk for everyone in the room). While the
 > intruder alarm flashes, `soos-lights` strobes the room lighting red with its own table
-> `LIGHTS_STROBE_STEPS`: a 300 ms cycle inside a burst (3 flashes of 150 ms in 900 ms, then
-> 750 ms dark, a 1.5 s period), at most three flashes in any one second. That is at the WCAG
+> `LIGHTS_STROBE_STEPS`: a 300 ms cycle inside a burst (3 flashes of 150 ms, 150 ms apart, the
+> third ending at 750 ms, then 750 ms dark, a 1.5 s period), at most three flashes in any one second. That is at the WCAG
 > 2.3.1 general limit for the commanded signal; a device whose saving base cannot be blackened
 > (`color_mode` NONE or RANDOM, section 5) can still show extra visible transitions, and unlike
 > the lock-screen vignette it is a large saturated-red flash that reaches everyone in the room.
@@ -107,7 +107,8 @@ long`, `… malformed`, `… unreadable`).
 2. **Idle.** Every 250 ms the signal is read (`read_alarm_signal`, bounded and owner-checked) and
    judged by `AlarmSignal::is_live`. No OpenRGB connection is held while idle. A kept record is
    retried every 5 s while idle, for at most one hour; a base copy with entries left is retried
-   every 5 s while idle (a failed replay of one entry at most once per process).
+   while idle with a back-off (5 s, doubling up to 5 min, reset after an alarm; an unchanged
+   owner-check WARN logged once; a failed replay of one entry at most once per process).
 3. **Activation** (not live → live): owner check, connect, negotiate, name, count, read every
    controller, choose each device's plan, snapshot every usable device as it will be restored
    (its after-alarm state, section 5), carry a stale base copy, **write the restore record before
@@ -295,7 +296,8 @@ absolute `HOME` (`overrides::state_dir`, resolved once at start by the service a
   copy refused`, once per unchanged refusal) is never replayed, carried, rewritten or deleted.
 - **Content.** Only the base-off devices' real bases (an entry for the same device replaces the
   older one), on the activation's port and protocol. Entries are matched with `match_record`
-  (full identity, else a unique `id_stable`), so `HID: /dev/hidraw3` becoming `/dev/hidraw7`
+  (full identity, else a unique `id_stable`) against every listed device, also for
+  `probe flash` (a twin's entry is never bound to the flashed device), so `HID: /dev/hidraw3` becoming `/dev/hidraw7`
   after a reboot still matches; an unmatched entry is kept as it is.
 - **Carry.** At activation, an entry whose device reads exactly its base-off state (the entry's
   active mode index, that mode auto-saving with the entry's mode name, colours all black)
