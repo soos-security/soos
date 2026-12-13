@@ -8,6 +8,18 @@ use clap::{CommandFactory, Parser};
 use crate::alarm::{parse_frame_size, MAX_FRAME_DIM, MAX_FRAME_PATH_BYTES};
 use crate::format::OutputFormat;
 
+/// Usage error of `--alarm` outside `--watch`.
+pub const ALARM_OUTSIDE_WATCH: &str = "--alarm is accepted only with --watch";
+/// Usage error of `--on-path` / `--off-path` outside `--alarm-frame`.
+pub const FRAME_PATHS_OUTSIDE_ALARM_FRAME: &str =
+    "--on-path and --off-path are accepted only with --alarm-frame";
+/// Usage error of an explicit `--format` outside `--once`.
+pub const FORMAT_OUTSIDE_ONCE: &str = "--format is accepted only with --once";
+/// Usage error of an explicit `--interval-ms` outside `--watch`.
+pub const INTERVAL_OUTSIDE_WATCH: &str = "--interval-ms is accepted only with --watch";
+/// Usage error of `--remote-view` outside `--watch`.
+pub const REMOTE_VIEW_OUTSIDE_WATCH: &str = "--remote-view is accepted only with --watch";
+
 /// Frame of `--alarm-svg`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum SvgFrame {
@@ -80,18 +92,32 @@ impl Args {
     /// A clap usage error naming the misplaced flag.
     pub fn validate(&self) -> Result<(), clap::Error> {
         if self.alarm && !self.watch {
-            return Err(Self::command().error(
-                ErrorKind::ArgumentConflict,
-                "--alarm is accepted only with --watch",
-            ));
+            return Err(Self::command().error(ErrorKind::ArgumentConflict, ALARM_OUTSIDE_WATCH));
         }
         if (self.on_path.is_some() || self.off_path.is_some()) && !self.alarm_frame {
-            return Err(Self::command().error(
-                ErrorKind::ArgumentConflict,
-                "--on-path and --off-path are accepted only with --alarm-frame",
-            ));
+            return Err(
+                Self::command().error(ErrorKind::ArgumentConflict, FRAME_PATHS_OUTSIDE_ALARM_FRAME)
+            );
         }
         Ok(())
+    }
+
+    /// Parses `argv` (program name first) and applies every mode check.
+    ///
+    /// Phase 2 stub (GitHub #743, P-1): parses and runs [`Args::validate`] only; the explicit
+    /// `--format` / `--interval-ms` / `--remote-view` mode checks are not applied yet.
+    ///
+    /// # Errors
+    ///
+    /// The clap error of parsing, or an `ArgumentConflict` error naming the misplaced flag.
+    pub fn try_parse_checked<I, T>(argv: I) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString> + Clone,
+    {
+        let args = Self::try_parse_from(argv)?;
+        args.validate()?;
+        Ok(args)
     }
 }
 
