@@ -299,6 +299,89 @@ fn enumerate(conn: &mut Connection, protocol: u32) -> Result<Vec<(u32, Controlle
 }
 
 // ---------------------------------------------------------------------------------------
+// The per-process memory of spent saving restores (GitHub #743 Part 6, R6-1)
+// ---------------------------------------------------------------------------------------
+//
+// Phase 2 (TDD red) stubs: the values and bodies below are deliberately wrong so the
+// contract of `tests/lifecycle_tests.rs` and `tests/base_copy_tests.rs` (`test_ita62_*`)
+// fails on its assertions; the developer phase replaces them (spec Part 6 §6.2).
+
+/// At most this many identities in a `SavingGuard` (2 × `MAX_CONTROLLERS`); one more
+/// saturates it.
+pub const SAVING_GUARD_MAX: usize = 0;
+
+/// WARN (followed by the device index): a saving restore was sent and did not verify; the
+/// idle replays of this process will not write that device's saving mode again.
+pub const WARN_SAVING_RESTORE_HELD: &str = "";
+
+/// WARN, once per process: the guard is full; every saving restore is now held.
+pub const WARN_SAVING_GUARD_FULL: &str = "";
+
+/// The per-process memory of spent saving entries (GitHub #743 Part 6, R6-1).
+#[derive(Debug, Default)]
+pub struct SavingGuard {
+    /// Spent ids, at most `SAVING_GUARD_MAX`.
+    spent: HashSet<String>,
+    /// Set by an insert beyond `SAVING_GUARD_MAX`: every id counts as spent.
+    saturated: bool,
+}
+
+impl SavingGuard {
+    /// `saturated || spent.contains(id)`.
+    #[must_use]
+    pub fn is_spent(&self, id: &str) -> bool {
+        self.saturated && self.spent.contains(id)
+    }
+
+    /// Number of ids held (never above `SAVING_GUARD_MAX`).
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.spent.len()
+    }
+
+    /// Whether no id is held.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.spent.is_empty()
+    }
+
+    /// Marks `id` spent. Already held: no change. Full (`len == SAVING_GUARD_MAX`) and `id`
+    /// not held: `saturated = true`, one WARN `WARN_SAVING_GUARD_FULL` on the first
+    /// saturation only; the set is not grown.
+    pub fn spend(&mut self, id: &str, log: &dyn Log) {
+        let _ = (id, log);
+    }
+
+    /// Forgets `id` (a verified restore). Does not clear `saturated`.
+    pub fn clear(&mut self, id: &str) {
+        self.spent.remove(id);
+    }
+}
+
+/// The outcome of one restore as the memory sees it (Part 6 F3, plan evaluation N1): the
+/// pure classification `restore_device` maps its result through.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreVerdict {
+    /// The device shows its snapshot (verified).
+    Restored,
+    /// Not restored; nothing spent (no attempt, or a non-saving entry).
+    Failed,
+    /// Not restored after a saving write was handed to the connection: the id is spent.
+    SavingUnverified,
+}
+
+/// Classifies one restore (Part 6 F3): `verified` → `Restored`; else an attempt (the first
+/// `UPDATEMODE` send returned `Ok`) on a `saving` entry → `SavingUnverified`; else `Failed`
+/// (a failed first send is not an attempt and spends nothing).
+#[doc(hidden)]
+#[must_use]
+pub fn restore_verdict(saving: bool, first_send_ok: bool, verified: bool) -> RestoreVerdict {
+    let _ = (saving, first_send_ok, verified);
+    RestoreVerdict::Failed
+}
+
+// ---------------------------------------------------------------------------------------
 // Restore
 // ---------------------------------------------------------------------------------------
 
@@ -942,6 +1025,15 @@ impl Activation {
         self.stop.store(true, Ordering::SeqCst);
     }
 
+    /// `deactivate` that feeds the memory: never consults it (the activation's own restore
+    /// always writes), spends each `SavingUnverified` id and clears each `Restored` id.
+    /// (Phase 2 stub: ignores the memory.)
+    #[must_use]
+    pub fn deactivate_with(self, guard: &mut SavingGuard) -> RestoreReport {
+        let _ = guard;
+        self.deactivate()
+    }
+
     /// Stops and joins every driver (bounded), restores every snapshotted device (dropped
     /// ones included) in parallel within [`RESTORE_DEADLINE_MS`], and deletes the record when
     /// all restored.
@@ -1334,6 +1426,32 @@ pub enum RecoveryOutcome {
     Kept,
     /// Older than `RESTORE_MAX_AGE_S`: deleted with a WARN.
     Dropped,
+    /// Kept, and every unresolved entry is `Held` (nothing was written; the next pass may
+    /// only read). Only `recover_once_with` returns it, never on a fresh memory.
+    Held,
+}
+
+/// `recover_once` with the process memory: spent saving entries are only read (R6-1); each
+/// `SavingUnverified` spends its id; each `Restored` clears it. (Phase 2 stub: ignores the
+/// memory.)
+#[must_use]
+pub fn recover_once_with(
+    options: &Options,
+    now_unix_ms: u64,
+    log: &dyn Log,
+    guard: &mut SavingGuard,
+) -> RecoveryOutcome {
+    let _ = guard;
+    recover_once(options, now_unix_ms, log)
+}
+
+/// The delays (ms) the pending retry would schedule from a fresh `Pending` after each of
+/// `outcomes` in turn (Part 6 §6.2, the read-only back-off). (Phase 2 stub: empty.)
+#[doc(hidden)]
+#[must_use]
+pub fn pending_delays_ms(outcomes: &[RecoveryOutcome]) -> Vec<u64> {
+    let _ = outcomes;
+    Vec::new()
 }
 
 /// Replays the record once if it exists and may be replayed.
@@ -1422,7 +1540,7 @@ impl Pending {
 /// Updates the pending state after a recovery attempt.
 fn after_recovery(outcome: RecoveryOutcome, pending: &mut Option<Pending>, now: Instant) {
     match outcome {
-        RecoveryOutcome::Kept => {
+        RecoveryOutcome::Kept | RecoveryOutcome::Held => {
             let since = pending.as_ref().map_or(now, |p| p.since);
             *pending = Some(Pending {
                 since,

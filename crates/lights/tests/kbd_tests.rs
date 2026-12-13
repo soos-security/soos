@@ -2362,3 +2362,94 @@ fn test_ita59_l12_forged_until_stops_at_staleness() {
     );
     assert_eq!(lp.stop(), 0);
 }
+
+// ---------------------------------------------------------------------------------------
+// Part 6 — K8: the keyboard record replay beside an OpenRGB activation (GitHub #743 §6.5,
+// R6-2, matrix ITA63)
+// ---------------------------------------------------------------------------------------
+
+/// A loop with a keyboard record (`kbd_a` level 2) whose backlight reads 0 and UPower absent
+/// at start (the startup replay is kept), a live signal, and `served` on the OpenRGB fake;
+/// UPower comes back once OpenRGB flashes device 0.
+fn k8_loop(
+    served: soos_lights::sdk::codec::Controller,
+    mode: KbdMode,
+) -> (
+    FakeServer,
+    FakeBus,
+    tempfile::TempDir,
+    tempfile::TempDir,
+    Arc<RecLog>,
+    Loop,
+    Instant,
+) {
+    let server = FakeServer::start(vec![served]);
+    let (b, bus) = bus_with(vec![FakeBacklight::new("kbd_a", MAX, 0)], |u| {
+        u.present = false;
+    });
+    let dir = common::runtime_dir();
+    plant_kbd_record(&state(&dir), now_unix_ms(), &[("kbd_a", 2, MAX)]);
+    write_live_signal(&dir);
+    let log = Arc::new(RecLog::default());
+    let started = Instant::now();
+    let lp = Loop::start(loop_options(&server, &dir, &bus, mode), &log);
+    assert!(
+        wait_for(Duration::from_secs(4), || !driver_frames(
+            &server.packets(),
+            0
+        )
+        .is_empty()),
+        "OpenRGB flashes"
+    );
+    bus.script(|u| u.present = true);
+    (server, bus, dir, b, log, lp, started)
+}
+
+/// ITA63 (R6-T13, R6-2, real time): while an OpenRGB activation drives a laptop (type 19)
+/// device, the keyboard record replay waits (no `SetBrightness` for 8 s although its 5 s
+/// retry is due); it runs at the first idle tick after the activation ends.
+#[test]
+fn test_ita63_k8_keyboard_replay_waits_for_the_openrgb_laptop_activation() {
+    let (_server, bus, dir, _b, log, lp, started) = k8_loop(laptop_device(), KbdMode::Auto);
+    let until = started + Duration::from_secs(8);
+    while Instant::now() < until {
+        assert!(
+            sets(&bus, "kbd_a").is_empty(),
+            "no keyboard write during the laptop alarm: {:?}",
+            log.all()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    common::write_idle_signal(&dir);
+    assert!(
+        wait_for(Duration::from_secs(6), || !sets(&bus, "kbd_a").is_empty()
+            && record_entries(&state(&dir)).is_none()),
+        "replayed after the alarm: {:?}",
+        log.all()
+    );
+    assert_eq!(sets(&bus, "kbd_a"), vec![2]);
+    assert_eq!(count(&log, &format!("{INFO_KBD_REPLAYED} 0")), 1);
+    assert!(record_entries(&state(&dir)).is_none());
+    assert_eq!(lp.stop(), 0);
+}
+
+/// ITA63 (R6-T14, real time): beside a non-laptop activation (the G502, `off`: no blink) the
+/// keyboard record replay runs as before, while the signal is still live.
+#[test]
+fn test_ita63_k8_keyboard_replay_beside_a_non_laptop_activation_runs() {
+    let (_server, bus, dir, _b, log, lp, _) = k8_loop(fixtures::g502(), KbdMode::Off);
+    assert!(
+        wait_for(Duration::from_secs(8), || !sets(&bus, "kbd_a").is_empty()),
+        "replayed during the alarm: {:?}",
+        log.all()
+    );
+    assert!(
+        dir.path()
+            .join(soos_intruder::alarm_signal::ALARM_SIGNAL_FILE_NAME)
+            .exists(),
+        "the signal is still live"
+    );
+    assert_eq!(sets(&bus, "kbd_a"), vec![2]);
+    assert_eq!(count(&log, &format!("{INFO_KBD_REPLAYED} 0")), 1);
+    assert_eq!(lp.stop(), 0);
+}
