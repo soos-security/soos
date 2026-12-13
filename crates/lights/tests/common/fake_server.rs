@@ -80,6 +80,9 @@ pub struct Behaviour {
     pub delay_protocol_reply_ms: HashMap<usize, u64>,
     /// Replaces the controller count reply.
     pub count_override: Option<u32>,
+    /// Connection ordinals closed at their first controller data request, before any reply
+    /// (GitHub #743 Part 6, R6-T17: a restore that fails before its first `UPDATEMODE`).
+    pub close_on_controller_read: HashSet<usize>,
 }
 
 impl Default for Behaviour {
@@ -95,6 +98,7 @@ impl Default for Behaviour {
             garble_controller: HashSet::new(),
             delay_protocol_reply_ms: HashMap::new(),
             count_override: None,
+            close_on_controller_read: HashSet::new(),
         }
     }
 }
@@ -342,6 +346,9 @@ fn connection(mut s: TcpStream, ordinal: usize, inner: &Inner) -> Option<()> {
                 reply(&mut s, inner, &blob::packet(0, ID_COUNT, &out))?;
             }
             ID_DATA => {
+                if behaviour.close_on_controller_read.contains(&ordinal) {
+                    return None;
+                }
                 let requested = blob::Reader {
                     data: &data,
                     pos: 0,

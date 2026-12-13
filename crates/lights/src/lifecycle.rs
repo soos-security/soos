@@ -36,7 +36,7 @@ use crate::record::{
 };
 use crate::sdk::codec::{
     encode_mode_record, encode_set_custom_mode, encode_update_leds, encode_update_mode,
-    parse_mode_record, Controller, MODE_COLORS_MODE_SPECIFIC, MODE_COLORS_PER_LED,
+    parse_mode_record, Controller, MAX_CONTROLLERS, MODE_COLORS_MODE_SPECIFIC, MODE_COLORS_PER_LED,
 };
 use crate::sdk::owner::{check_server_owner, OwnerError};
 use crate::sdk::transport::{later, Connection, Endpoint, SdkError};
@@ -299,6 +299,102 @@ fn enumerate(conn: &mut Connection, protocol: u32) -> Result<Vec<(u32, Controlle
 }
 
 // ---------------------------------------------------------------------------------------
+// The per-process memory of spent saving restores (GitHub #743 Part 6, R6-1)
+// ---------------------------------------------------------------------------------------
+//
+// In one process a saving entry gets at most one restore attempt from the idle replays
+// (startup, the pending retry, the base copy), and none once any restore of it was sent and
+// did not verify (spec Part 6 §6.1). The memory is never persisted.
+
+/// At most this many identities in a `SavingGuard` (2 × `MAX_CONTROLLERS`); one more
+/// saturates it.
+pub const SAVING_GUARD_MAX: usize = 2 * MAX_CONTROLLERS as usize;
+
+/// WARN (followed by the device index): a saving restore was sent and did not verify; the
+/// idle replays of this process will not write that device's saving mode again.
+pub const WARN_SAVING_RESTORE_HELD: &str = "light saving restore not repeated";
+
+/// WARN, once per process: the guard is full; every saving restore is now held.
+pub const WARN_SAVING_GUARD_FULL: &str = "light saving restore memory full";
+
+/// The per-process memory of spent saving entries (GitHub #743 Part 6, R6-1).
+#[derive(Debug, Default)]
+pub struct SavingGuard {
+    /// Spent ids, at most `SAVING_GUARD_MAX`.
+    spent: HashSet<String>,
+    /// Set by an insert beyond `SAVING_GUARD_MAX`: every id counts as spent.
+    saturated: bool,
+}
+
+impl SavingGuard {
+    /// `saturated || spent.contains(id)`.
+    #[must_use]
+    pub fn is_spent(&self, id: &str) -> bool {
+        self.saturated || self.spent.contains(id)
+    }
+
+    /// Number of ids held (never above `SAVING_GUARD_MAX`).
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.spent.len()
+    }
+
+    /// Whether no id is held.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.spent.is_empty()
+    }
+
+    /// Marks `id` spent. Already held: no change. Full (`len == SAVING_GUARD_MAX`) and `id`
+    /// not held: `saturated = true`, one WARN `WARN_SAVING_GUARD_FULL` on the first
+    /// saturation only; the set is not grown.
+    pub fn spend(&mut self, id: &str, log: &dyn Log) {
+        if self.spent.contains(id) {
+            return;
+        }
+        if self.spent.len() < SAVING_GUARD_MAX {
+            self.spent.insert(id.to_owned());
+        } else if !self.saturated {
+            self.saturated = true;
+            log.warn(WARN_SAVING_GUARD_FULL);
+        }
+    }
+
+    /// Forgets `id` (a verified restore). Does not clear `saturated`.
+    pub fn clear(&mut self, id: &str) {
+        self.spent.remove(id);
+    }
+}
+
+/// The outcome of one restore as the memory sees it (Part 6 F3, plan evaluation N1): the
+/// pure classification `restore_device` maps its result through.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreVerdict {
+    /// The device shows its snapshot (verified).
+    Restored,
+    /// Not restored; nothing spent (no attempt, or a non-saving entry).
+    Failed,
+    /// Not restored after a saving write was handed to the connection: the id is spent.
+    SavingUnverified,
+}
+
+/// Classifies one restore (Part 6 F3): `verified` → `Restored`; else an attempt (the first
+/// `UPDATEMODE` send returned `Ok`) on a `saving` entry → `SavingUnverified`; else `Failed`
+/// (a failed first send is not an attempt and spends nothing).
+#[doc(hidden)]
+#[must_use]
+pub fn restore_verdict(saving: bool, first_send_ok: bool, verified: bool) -> RestoreVerdict {
+    if verified {
+        RestoreVerdict::Restored
+    } else if saving && first_send_ok {
+        RestoreVerdict::SavingUnverified
+    } else {
+        RestoreVerdict::Failed
+    }
+}
+
+// ---------------------------------------------------------------------------------------
 // Restore
 // ---------------------------------------------------------------------------------------
 
@@ -311,6 +407,13 @@ enum Restore {
     Vanished,
     /// Not restored: kept in the record.
     Failed,
+    /// Not restored after a saving write was handed to the connection (re-read mismatch
+    /// after the C13 retry, or a send or re-read error after the first send). Kept in the
+    /// record; the caller spends the id (Part 6 R6-1).
+    SavingUnverified,
+    /// Not restored and nothing written: a spent saving entry that does not show its
+    /// snapshot (Part 6 R6-1).
+    Held,
 }
 
 /// Whether a device already shows its snapshot: the active mode index and record, and the
@@ -355,6 +458,15 @@ fn locate(
 /// locate it by identity, skip it when it already shows its snapshot, check the stored mode
 /// against the device as read (index in range, record parses, same name, colours fit), then
 /// `UPDATEMODE`, `UPDATELEDS` for a per-LED mode, and a re-read; one retry, then a WARN.
+///
+/// `spent` is the caller's memory of the entry (Part 6 R6-1): a spent saving entry that does
+/// not show its snapshot is `Held` with no write. Every return after the encoding goes
+/// through [`restore_verdict`], so an attempt (the first `UPDATEMODE` send returned `Ok`) on
+/// a saving entry that does not verify is `SavingUnverified`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the restore inputs are independent; a struct would only rename them"
+)]
 fn restore_device(
     endpoint: &Endpoint,
     protocol: u32,
@@ -363,6 +475,7 @@ fn restore_device(
     pos: usize,
     limit: Instant,
     log: &dyn Log,
+    spent: bool,
 ) -> Restore {
     let Some(snap) = all.get(pos) else {
         return Restore::Failed;
@@ -396,6 +509,10 @@ fn restore_device(
     if per_led && snap.colors.len() != current.leds.len() {
         return Restore::Failed;
     }
+    let saving = current.modes.get(mode_index).is_some_and(auto_saves) || auto_saves(&mode);
+    if saving && spent {
+        return Restore::Held;
+    }
     let Ok(wire_index) = i32::try_from(mode_index) else {
         return Restore::Failed;
     };
@@ -410,25 +527,53 @@ fn restore_device(
     } else {
         None
     };
+    // Set at the first `UPDATEMODE` send that returned `Ok` and never reset (spec Part 6
+    // F3): from then on the packet may have been applied, so the call is an attempt.
+    let mut first_send_ok = false;
+    let mut verified = false;
+    // A send or re-read error ended the loop (no "unverified" WARN, as before Part 6).
+    let mut io_error = false;
     for _ in 0..2 {
         if conn.send(&mode_packet).is_err() {
-            return Restore::Failed;
+            io_error = true;
+            break;
         }
+        first_send_ok = true;
         if let Some(p) = &leds_packet {
             if conn.send(p).is_err() {
-                return Restore::Failed;
+                io_error = true;
+                break;
             }
         }
         match conn.controller(index, protocol) {
             Ok(c) if identity_hash(&c) == identity && c.active_mode == mode_index => {
-                return Restore::Restored;
+                verified = true;
+                break;
             }
             Ok(_) => {}
-            Err(_) => return Restore::Failed,
+            Err(_) => {
+                io_error = true;
+                break;
+            }
         }
     }
-    log.warn(&with_index(WARN_RESTORE_UNVERIFIED, index));
-    Restore::Failed
+    let unverified_after_retry = !verified && !io_error;
+    match restore_verdict(saving, first_send_ok, verified) {
+        RestoreVerdict::Restored => Restore::Restored,
+        RestoreVerdict::Failed => {
+            if unverified_after_retry {
+                log.warn(&with_index(WARN_RESTORE_UNVERIFIED, index));
+            }
+            Restore::Failed
+        }
+        RestoreVerdict::SavingUnverified => {
+            if unverified_after_retry {
+                log.warn(&with_index(WARN_RESTORE_UNVERIFIED, index));
+            }
+            log.warn(&with_index(WARN_SAVING_RESTORE_HELD, index));
+            Restore::SavingUnverified
+        }
+    }
 }
 
 /// A device to restore: its index hint and the driver to wait for first.
@@ -440,7 +585,9 @@ struct RestoreItem {
 /// Restores every record device in parallel scoped threads, all I/O clipped to `deadline`;
 /// a device whose driver has not ended by then is not touched (auditor constraints C19,
 /// C20). Every thread is bounded by the deadline (connect, reads and writes are clipped to
-/// it), so the scope ends right after it.
+/// it), so the scope ends right after it. `spent` holds the caller's memory of each record
+/// entry, in record order (a missing value reads as `false`); the memory itself is never
+/// touched inside the threads (Part 6, auditor constraint 5).
 fn restore_all(
     endpoint: &Endpoint,
     protocol: u32,
@@ -448,6 +595,7 @@ fn restore_all(
     items: Vec<RestoreItem>,
     deadline: Instant,
     log: &dyn Log,
+    spent: &[bool],
 ) -> Vec<Restore> {
     thread::scope(|scope| {
         let handles: Vec<_> = items
@@ -457,12 +605,15 @@ fn restore_all(
                 let spawned = thread::Builder::new()
                     .name("lights-restore".to_owned())
                     .spawn_scoped(scope, move || {
+                        let spent = spent.get(pos).copied().unwrap_or(false);
                         if let Some(worker) = item.driver {
                             if !worker.wait(deadline) {
                                 return Restore::Failed;
                             }
                         }
-                        restore_device(endpoint, protocol, item.hint, all, pos, deadline, log)
+                        restore_device(
+                            endpoint, protocol, item.hint, all, pos, deadline, log, spent,
+                        )
                     });
                 spawned.ok()
             })
@@ -472,6 +623,24 @@ fn restore_all(
             .map(|h| h.map_or(Restore::Failed, |h| h.join().unwrap_or(Restore::Failed)))
             .collect()
     })
+}
+
+/// Updates the memory after a restore pass, outside the restore threads (Part 6, auditor
+/// constraint 5): `SavingUnverified` spends the id, `Restored` clears it, any other result
+/// leaves it unchanged.
+fn feed_guard(
+    guard: &mut SavingGuard,
+    devices: &[RecordDevice],
+    results: &[Restore],
+    log: &dyn Log,
+) {
+    for (device, result) in devices.iter().zip(results) {
+        match result {
+            Restore::SavingUnverified => guard.spend(&device.id, log),
+            Restore::Restored => guard.clear(&device.id),
+            Restore::Vanished | Restore::Failed | Restore::Held => {}
+        }
+    }
 }
 
 /// Records the outcome of a restore pass: deletes the record when nothing is left, else
@@ -488,16 +657,22 @@ fn settle(
         match result {
             Restore::Restored => report.restored = report.restored.saturating_add(1),
             Restore::Vanished => {}
-            Restore::Failed => {
+            Restore::Failed | Restore::SavingUnverified | Restore::Held => {
                 report.failed = report.failed.saturating_add(1);
                 unresolved.push(device.clone());
             }
         }
     }
+    // A pass whose unresolved entries are all `Held` wrote nothing and logs nothing.
+    let any_failure = results
+        .iter()
+        .any(|r| matches!(r, Restore::Failed | Restore::SavingUnverified));
     if unresolved.is_empty() {
         report.record_deleted = delete_record(&options.runtime_dir).is_ok();
     } else {
-        log.warn(WARN_RESTORE_FAILED);
+        if any_failure {
+            log.warn(WARN_RESTORE_FAILED);
+        }
         if unresolved.len() < template.devices.len() {
             let kept = RestoreRecord {
                 devices: unresolved,
@@ -762,8 +937,14 @@ fn send_base_off(conn: &mut Connection, index: u32, b: &BaseOff, protocol: u32) 
 /// that reads exactly its base-off state is restored through [`restore_device`]; a device in
 /// any other state drops its entry with no write; an absent device, an unreachable server,
 /// another port or protocol keep it. A failed replay is not attempted again in this process.
-/// Returns whether entries remain (the idle tick tries again later).
-pub(crate) fn recover_base_copy(options: &Options, log: &dyn Log, state: &mut CopyState) -> bool {
+/// An entry spent in `guard` (Part 6 R6-1, F1) is kept with no write whatever the device
+/// shows. Returns whether entries remain (the idle tick tries again later).
+pub(crate) fn recover_base_copy(
+    options: &Options,
+    log: &dyn Log,
+    state: &mut CopyState,
+    guard: &mut SavingGuard,
+) -> bool {
     let copy = match read_copy(options, log, &mut state.refusal) {
         CopyRead::Missing => return false,
         CopyRead::Refused => return true,
@@ -777,7 +958,10 @@ pub(crate) fn recover_base_copy(options: &Options, log: &dyn Log, state: &mut Co
         return false;
     }
     if copy.port != options.endpoint.port
-        || copy.devices.iter().all(|d| state.failed.contains(&d.id))
+        || copy
+            .devices
+            .iter()
+            .all(|d| state.failed.contains(&d.id) || guard.is_spent(&d.id))
         || !owner_ok_quiet(options, log, &mut state.owner)
     {
         return true;
@@ -802,6 +986,12 @@ pub(crate) fn recover_base_copy(options: &Options, log: &dyn Log, state: &mut Co
             keep.push(entry.clone());
             continue;
         };
+        // A spent id means the runtime restore is unresolved: the device's current state was
+        // not chosen by the user and must not drop the real base (Part 6 F1).
+        if guard.is_spent(&entry.id) {
+            keep.push(entry.clone());
+            continue;
+        }
         if !in_base_off_state(entry, c, protocol) {
             changed = true;
             continue;
@@ -819,13 +1009,23 @@ pub(crate) fn recover_base_copy(options: &Options, log: &dyn Log, state: &mut Co
             pos,
             deadline,
             log,
+            false,
         ) {
             Restore::Restored => {
+                guard.clear(&entry.id);
                 log.info(&with_index(INFO_SAVING_BASE_REPLAYED, *index));
                 changed = true;
             }
             Restore::Vanished => keep.push(entry.clone()),
-            Restore::Failed => {
+            Restore::SavingUnverified => {
+                state.failed.insert(entry.id.clone());
+                guard.spend(&entry.id, log);
+                keep.push(entry.clone());
+            }
+            // `Held` cannot happen here: this replay calls `restore_device` with `spent = false`
+            // (a spent entry is kept above without any write). It is grouped with `Failed` so a
+            // future change that makes it reachable keeps the entry instead of dropping it.
+            Restore::Failed | Restore::Held => {
                 state.failed.insert(entry.id.clone());
                 keep.push(entry.clone());
             }
@@ -944,9 +1144,18 @@ impl Activation {
 
     /// Stops and joins every driver (bounded), restores every snapshotted device (dropped
     /// ones included) in parallel within [`RESTORE_DEADLINE_MS`], and deletes the record when
-    /// all restored.
+    /// all restored. Unchanged contract: [`Self::deactivate_with`] with a fresh, discarded
+    /// memory.
     #[must_use]
     pub fn deactivate(self) -> RestoreReport {
+        self.deactivate_with(&mut SavingGuard::default())
+    }
+
+    /// `deactivate` that feeds the memory: never consults it (the activation's own restore
+    /// always writes, its step of the C11 budget), spends each `SavingUnverified` id and
+    /// clears each `Restored` id (Part 6 R6-1).
+    #[must_use]
+    pub fn deactivate_with(self, guard: &mut SavingGuard) -> RestoreReport {
         self.stop.store(true, Ordering::SeqCst);
         let join_deadline = later(Instant::now(), DRIVER_JOIN_MS);
         let mut items = self.items;
@@ -970,10 +1179,12 @@ impl Activation {
                 items,
                 deadline,
                 self.log.as_ref(),
+                &[],
             )
         } else {
             vec![Restore::Failed; self.record.devices.len()]
         };
+        feed_guard(guard, &self.record.devices, &results, self.log.as_ref());
         let report = settle(&self.options, &self.record, &results, self.log.as_ref());
         let mut refusal = self.copy_refusal;
         forget_restored(
@@ -1334,11 +1545,21 @@ pub enum RecoveryOutcome {
     Kept,
     /// Older than `RESTORE_MAX_AGE_S`: deleted with a WARN.
     Dropped,
+    /// Kept, and every unresolved entry is `Held` (nothing was written; the next pass may
+    /// only read). Only `recover_once_with` returns it, never on a fresh memory.
+    Held,
 }
 
-/// Replays the record once if it exists and may be replayed.
+/// `recover_once` with the process memory: spent saving entries are only read (R6-1); each
+/// `SavingUnverified` spends its id; each `Restored` clears it. Returns `Held` when the
+/// pass left entries and every one of them was `Held` (nothing was written).
 #[must_use]
-pub fn recover_once(options: &Options, now_unix_ms: u64, log: &dyn Log) -> RecoveryOutcome {
+pub fn recover_once_with(
+    options: &Options,
+    now_unix_ms: u64,
+    log: &dyn Log,
+    guard: &mut SavingGuard,
+) -> RecoveryOutcome {
     let record = match read_record(&options.runtime_dir, options.uid) {
         Ok(None) => return RecoveryOutcome::NoRecord,
         Ok(Some(r)) => r,
@@ -1380,6 +1601,11 @@ pub fn recover_once(options: &Options, now_unix_ms: u64, log: &dyn Log) -> Recov
         vanished.push(hint.is_none());
         items.push(RestoreItem { hint, driver: None });
     }
+    let spent: Vec<bool> = record
+        .devices
+        .iter()
+        .map(|d| guard.is_spent(&d.id))
+        .collect();
     let deadline = later(Instant::now(), RESTORE_DEADLINE_MS);
     let mut results = restore_all(
         &options.endpoint,
@@ -1388,18 +1614,52 @@ pub fn recover_once(options: &Options, now_unix_ms: u64, log: &dyn Log) -> Recov
         items,
         deadline,
         log,
+        &spent,
     );
     for (r, gone) in results.iter_mut().zip(vanished) {
         if gone {
             *r = Restore::Vanished;
         }
     }
+    feed_guard(guard, &record.devices, &results, log);
     let report = settle(options, &record, &results, log);
+    let all_held = results
+        .iter()
+        .all(|r| matches!(r, Restore::Restored | Restore::Vanished | Restore::Held));
     if report.failed == 0 {
         RecoveryOutcome::Restored
+    } else if all_held {
+        RecoveryOutcome::Held
     } else {
         RecoveryOutcome::Kept
     }
+}
+
+/// Replays the record once if it exists and may be replayed. Unchanged contract:
+/// [`recover_once_with`] with a fresh, discarded memory (never `Held`).
+#[must_use]
+pub fn recover_once(options: &Options, now_unix_ms: u64, log: &dyn Log) -> RecoveryOutcome {
+    recover_once_with(options, now_unix_ms, log, &mut SavingGuard::default())
+}
+
+/// The delays (ms) the pending retry would schedule from a fresh `Pending` after each of
+/// `outcomes` in turn (Part 6 §6.2, the read-only back-off): drives the real
+/// `after_recovery` from one fixed `Instant` and reports `next - now` per step. A step that
+/// leaves no pending retry (`NoRecord`, `Restored`, `Dropped`) reports `0`.
+#[doc(hidden)]
+#[must_use]
+pub fn pending_delays_ms(outcomes: &[RecoveryOutcome]) -> Vec<u64> {
+    let now = Instant::now();
+    let mut pending: Option<Pending> = None;
+    outcomes
+        .iter()
+        .map(|outcome| {
+            after_recovery(*outcome, &mut pending, now);
+            pending.as_ref().map_or(0, |p| {
+                u64::try_from(p.next.saturating_duration_since(now).as_millis()).unwrap_or(u64::MAX)
+            })
+        })
+        .collect()
 }
 
 /// The state of a kept record while idle (auditor constraint C25).
@@ -1408,6 +1668,9 @@ struct Pending {
     since: Instant,
     /// The next retry.
     next: Instant,
+    /// The read-only back-off of a held pass (Part 6 §6.2): the delay of the next `Held`
+    /// schedule, `RESTORE_RETRY_MS` doubling to `COPY_RETRY_MAX_MS`.
+    delay_ms: u64,
 }
 
 impl Pending {
@@ -1415,11 +1678,13 @@ impl Pending {
         Self {
             since: now,
             next: later(now, RESTORE_RETRY_MS),
+            delay_ms: RESTORE_RETRY_MS,
         }
     }
 }
 
-/// Updates the pending state after a recovery attempt.
+/// Updates the pending state after a recovery attempt: `Kept` keeps the 5 s cadence, `Held`
+/// (nothing written) backs off up to `COPY_RETRY_MAX_MS`; `since` is kept across both.
 fn after_recovery(outcome: RecoveryOutcome, pending: &mut Option<Pending>, now: Instant) {
     match outcome {
         RecoveryOutcome::Kept => {
@@ -1427,6 +1692,17 @@ fn after_recovery(outcome: RecoveryOutcome, pending: &mut Option<Pending>, now: 
             *pending = Some(Pending {
                 since,
                 next: later(now, RESTORE_RETRY_MS),
+                delay_ms: RESTORE_RETRY_MS,
+            });
+        }
+        RecoveryOutcome::Held => {
+            let (since, delay_ms) = pending
+                .as_ref()
+                .map_or((now, RESTORE_RETRY_MS), |p| (p.since, p.delay_ms));
+            *pending = Some(Pending {
+                since,
+                next: later(now, delay_ms),
+                delay_ms: delay_ms.saturating_mul(2).min(COPY_RETRY_MAX_MS),
             });
         }
         RecoveryOutcome::NoRecord | RecoveryOutcome::Restored | RecoveryOutcome::Dropped => {
@@ -1454,15 +1730,19 @@ struct Active {
 
 impl Active {
     /// Ends both activations (auditor constraint 16): both stop flags first, then the
-    /// OpenRGB restore, then the keyboard restore. Returns the two reports, when any.
-    fn end(&mut self) -> (Option<RestoreReport>, Option<KbdRestoreReport>) {
+    /// OpenRGB restore, then the keyboard restore. Returns the two reports, when any. The
+    /// OpenRGB restore feeds the process memory `guard` (Part 6 R6-1).
+    fn end(
+        &mut self,
+        guard: &mut SavingGuard,
+    ) -> (Option<RestoreReport>, Option<KbdRestoreReport>) {
         if let Some(a) = &self.openrgb {
             a.request_stop();
         }
         if let Some(k) = &self.kbd {
             k.request_stop();
         }
-        let openrgb = self.openrgb.take().map(Activation::deactivate);
+        let openrgb = self.openrgb.take().map(|a| a.deactivate_with(guard));
         let kbd = self.kbd.take().map(KbdActivation::deactivate);
         (openrgb, kbd)
     }
@@ -1508,6 +1788,9 @@ fn run_loop(
     let mut blocked = false;
     let mut next_activation: Option<Instant> = None;
     let mut copy_state = CopyState::default();
+    // The one memory of spent saving restores of this process (Part 6 R6-1), shared by the
+    // runtime record, the base copy and every activation's restore; never persisted.
+    let mut saving_guard = SavingGuard::default();
     // The next replay of the base copy (startup, then the idle tick while entries remain).
     let mut copy_next: Option<Instant> = None;
     let mut copy_delay_ms = RESTORE_RETRY_MS;
@@ -1520,16 +1803,21 @@ fn run_loop(
         state: KbdReplayState::default(),
     };
     if !stop.load(Ordering::SeqCst) {
-        let outcome = recover_once(options, now_unix_ms().unwrap_or(0), log.as_ref());
+        let outcome = recover_once_with(
+            options,
+            now_unix_ms().unwrap_or(0),
+            log.as_ref(),
+            &mut saving_guard,
+        );
         after_recovery(outcome, &mut pending, Instant::now());
-        if recover_base_copy(options, log.as_ref(), &mut copy_state) {
+        if recover_base_copy(options, log.as_ref(), &mut copy_state, &mut saving_guard) {
             copy_next = Some(later(Instant::now(), copy_delay_ms));
         }
         kbd_replay.run(options, log.as_ref());
     }
     loop {
         if stop.load(Ordering::SeqCst) {
-            let _ = active.end();
+            let _ = active.end(&mut saving_guard);
             return 0;
         }
         let now = Instant::now();
@@ -1585,7 +1873,7 @@ fn run_loop(
             kbd_tried = false;
             if active.openrgb.is_some() || active.kbd.is_some() {
                 let had_openrgb = active.openrgb.is_some();
-                let (openrgb, kbd) = active.end();
+                let (openrgb, kbd) = active.end(&mut saving_guard);
                 if openrgb.is_some_and(|r| !r.record_deleted) {
                     pending = Some(Pending::new(Instant::now()));
                 }
@@ -1605,7 +1893,12 @@ fn run_loop(
                 if now.saturating_duration_since(since) > max_age {
                     pending = None;
                 } else if now >= next {
-                    let outcome = recover_once(options, now_unix_ms().unwrap_or(0), log.as_ref());
+                    let outcome = recover_once_with(
+                        options,
+                        now_unix_ms().unwrap_or(0),
+                        log.as_ref(),
+                        &mut saving_guard,
+                    );
                     after_recovery(outcome, &mut pending, Instant::now());
                 }
             }
@@ -1613,12 +1906,19 @@ fn run_loop(
             // Bounded back-off: the delay doubles after each replay that leaves entries.
             if copy_next.is_some_and(|t| now >= t) {
                 copy_delay_ms = copy_delay_ms.saturating_mul(2).min(COPY_RETRY_MAX_MS);
-                copy_next = recover_base_copy(options, log.as_ref(), &mut copy_state)
-                    .then(|| later(Instant::now(), copy_delay_ms));
+                copy_next =
+                    recover_base_copy(options, log.as_ref(), &mut copy_state, &mut saving_guard)
+                        .then(|| later(Instant::now(), copy_delay_ms));
             }
         }
-        // The keyboard record replay, never while a keyboard activation exists.
-        if active.kbd.is_none() && kbd_replay.next.is_some_and(|t| now >= t) {
+        // The keyboard record replay, never while a keyboard activation exists, and never
+        // while an OpenRGB activation drives a laptop device (Part 6 R6-2, K8): evaluated
+        // here, after both branches, so it runs in the tick where that activation ended.
+        let openrgb_laptop = active
+            .openrgb
+            .as_ref()
+            .is_some_and(Activation::drives_laptop);
+        if active.kbd.is_none() && !openrgb_laptop && kbd_replay.next.is_some_and(|t| now >= t) {
             kbd_replay.run(options, log.as_ref());
         }
         thread::sleep(Duration::from_millis(SIGNAL_POLL_MS));

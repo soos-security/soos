@@ -206,6 +206,9 @@ its non-saving mode with transitions only, and the restore writes its real base 
   `UPDATELEDS` in a saving mode may itself save), plus at most one restore retry. The count does
   not depend on the alarm length or the heartbeat; a signal that flaps adds two saving steps per
   live period. The base-off is never sent by a driver, a reconnect, the heartbeat or a timer.
+  The idle replays (startup, the 5 s retry, the base copy) add at most one restore attempt per
+  saving device and process, and none once a restore of it was sent and did not verify; later
+  passes only read the device (R6-1, WARN `light saving restore not repeated`).
 - **No copy, no black base.** Without a written base copy (no state directory, a refused copy or
   directory, a write error) no base-off is sent in that activation, with one WARN `light base
   copy not written: base-off skipped` (none when no state directory exists): the strobe still
@@ -277,6 +280,24 @@ be owned by the user with no group or other access):
 - **Replay at startup** (and every 5 s while idle): only within one hour of `written_unix_ms`,
   on the same port, with the same negotiated protocol; older, or dated more than an hour in the
   future, is dropped with a WARN. A vanished device is skipped.
+- **Bounded saving retry (Part 6, R6-1).** A device whose restored mode is saving (the
+  `MODE_FLAG_AUTOMATIC_SAVE` flag of the device's mode as read, or of the stored mode) gets at
+  most one restore attempt from the idle replays of one process (startup, the 5 s retry, the base
+  copy), and none once any restore of it, the activation's own restore included, sent its
+  `UPDATEMODE` and did not verify. An attempt starts when the first `UPDATEMODE` send returned
+  `Ok`; a failure before it (server down, negotiation, enumeration, device absent, a refused
+  stored mode) spends nothing. A spent device logs WARN `light device restore unverified <index>`
+  (when the re-read mismatched) then WARN `light saving restore not repeated <index>`, once per
+  spent attempt; after that the idle passes only read it: it is resolved silently when it shows
+  its snapshot, else kept with no write. While every unresolved entry is held, the retry backs
+  off read-only (5 s doubling to 300 s, about 17 passes in the record's hour). Non-saving
+  restores and saving restores that failed before any write keep the 5 s retry. An activation's
+  own restore always writes (it is that activation's step of the C11 budget) and feeds the
+  memory: a failure after a write spends the device, a verified restore clears it. The memory is
+  per process, never persisted, keyed by the identity hash, and holds at most 64 devices; one
+  more saturates it (every saving restore of the idle replays is then held, WARN `light saving
+  restore memory full` once per process). The base copy keeps a spent entry with no write
+  whatever the device shows. Residual R-9.
 - Reads use `O_NOFOLLOW | O_NONBLOCK`, check the owner and `mode & 0o077 == 0`, and stop at 2 MiB.
 - **Content (Part 3b).** Each entry is the device's after-alarm state computed before any write:
   the snapshot as read for a readable device (for a saving base, its **real base**, read before
@@ -418,7 +439,7 @@ behaviour of each device are recorded in the walkthrough of the P1 run (host evi
 | L2 | A forged signal file (same uid) | At most 35 s of flashing per write |
 | L3 | A hostile local server (another user on the port) | Listener-owner check; a bounded, defensive codec: garbage only skips a device |
 | L4 | Lights left red after a crash | Restore record replay at start, within one hour |
-| L5 | Flash wear | `SAVEMODE` is never sent; auto-saving modes are held steady |
+| L5 | Flash wear | `SAVEMODE` is never sent; auto-saving modes are held steady; two saving steps per activation and at most one idle restore attempt per saving device and process |
 | L6 | Network exposure | Loopback-only in code; `--server-host 127.0.0.1` recommended; `soos-remote` stays `AF_UNIX` |
 | L7 | Privacy | Indexes and fixed texts in logs; hashes in the record |
 | L8 | Photosensitivity | See the warning at the top |
@@ -452,6 +473,18 @@ behaviour of each device are recorded in the walkthrough of the P1 run (host evi
 - **R-8 (Part 3b).** A record written by a pre-3b build within the last hour can replay an
   unreadable device black once; a saving base with `color_mode` NONE or RANDOM gets no base-off
   and can show between frames.
+- **R-9 (Part 6).** The memory of spent saving restores is per process: a unit restart
+  (`Restart=on-failure`, systemd's default start limit of 5 starts in 10 s) or a new login gives
+  one more attempt each (at most 5 in a crash loop before systemd stops the unit). A held device
+  keeps what the failed restore left, most often the last alarm frame in its non-saving mode
+  (`Direct`, red or black), or the right mode with partial colours when `UPDATEMODE` went through
+  and `UPDATELEDS` did not, until the owner sets the lighting once (OpenRGB GUI or vendor tool),
+  the next alarm's restore, or the next start. After a reboot the next start replays the base
+  copy (the runtime record is on tmpfs and is gone; the firmware shows the flashed black
+  base-off). After a logout without a reboot the device does not read its base-off state, so the
+  copy entry is dropped and the owner sets the lighting (as R-7). Verification compares the mode
+  only: a restore whose mode verified but whose per-LED colours were lost counts as restored and
+  is not looked at again.
 
 ## 11. Keyboard backlight through UPower (Part 5)
 
@@ -487,7 +520,8 @@ While the alarm flashes, `soos-lights` blinks every white keyboard backlight tha
 - **Hand-over.** When a retried OpenRGB activation starts driving a type-19 device while the
   keyboard blinks in `auto`, the keyboard is restored at once (the same INFO) and not restarted
   in that live period. The overlap is at most `DRIVER_JOIN_MS` + `KBD_RESTORE_DEADLINE_MS` (4 s)
-  from the return of the OpenRGB activation.
+  from the return of the OpenRGB activation. When that restore leaves an entry, its replay waits
+  until the OpenRGB activation ends (R6-2).
 
 ### Pattern and rate bounds
 
@@ -535,7 +569,9 @@ While the alarm flashes, `soos-lights` blinks every white keyboard backlight tha
   plus 4 s (keyboard), within the user manager's default `TimeoutStopSec`.
 - **Replay** at startup and on the idle tick while the file exists (back-off `RESTORE_RETRY_MS`
   doubling to `COPY_RETRY_MAX_MS`), never while a keyboard activation runs, whatever the mode
-  (a crash under `on` is still undone after a switch to `off`): older than seven days (or dated
+  (a crash under `on` is still undone after a switch to `off`). The replay waits while an
+  OpenRGB activation drives a laptop-type device and runs at the first idle tick after it ends
+  (R6-2, Part 6), after that activation's restore, so UPower is the last writer: older than seven days (or dated
   that far in the future) or refused (link, owner, mode, size, content) → deleted, WARN
   `keyboard backlight record dropped`; UPower unavailable or the path absent → kept; maximum
   changed → dropped; current level equal → dropped; current level 0 or the maximum → the entry's
@@ -556,7 +592,8 @@ While the alarm flashes, `soos-lights` blinks every white keyboard backlight tha
   was deleted or UPower stays absent for over seven days.
 - **K8.** A type-5 OpenRGB controller that writes the same sysfs LED would double-drive it (none
   is known in OpenRGB 1.0rc3); OpenRGB cannot be matched to UPower's `NativePath`, so
-  `mode = "off"` is the escape.
+  `mode = "off"` is the escape. The keyboard record replay no longer overlaps an OpenRGB
+  activation that drives a laptop device: it waits for its end (R6-2).
 - **K9.** Desktop power managers may change the level during the alarm and some desktops show an
   on-screen display for each change; the restore writes the captured level.
 - **K11.** Any local uid may send our bus connections signals; a flood can stop the blink or

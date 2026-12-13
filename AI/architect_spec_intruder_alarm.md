@@ -5692,3 +5692,486 @@ strobe).
 Owner rule recorded for every later phase: nothing that can play sound is run on the owner's host
 (the keyboard path plays none; host checks of the full alarm use a hand-written signal file, as
 E5, never the siren).
+
+## Part 6 — Bounded runtime-record retry
+
+Base: `origin/main` `ec461395` (Parts 3, 3b and 5 merged). Branch `fix/lights-restore-retry-bound`.
+Follow-up of GitHub #743: auditor pre-existing finding 3 of walkthrough 411 ("the runtime record's
+pending retry can rewrite a saving mode on each tick while a restore keeps failing verification")
+and the optional K8 note of the Part 5 candid review (`lifecycle.rs:1620`). Scope: `soos-lights`
+only (`crates/lights/src/lifecycle.rs`), its tests, `Docs/LIGHTS_CRATE.md`, the matrix, the ADR
+register and walkthrough 419. No new crate, no new dependency, no record format change, no change
+to `soos-kbd-backlight`, `soos-intruder` or the unit.
+
+### 6.0 The defect (current code, read 2026-12-13)
+
+- `restore_device` (`lifecycle.rs:358-432`) writes `UPDATEMODE` (+ `UPDATELEDS` for a per-LED
+  mode), re-reads, and retries once (C13): up to 2 `UPDATEMODE` + 2 `UPDATELEDS` per call. When
+  the re-read never shows the mode it logs WARN `light device restore unverified` and returns
+  `Restore::Failed`; `settle` keeps the entry (C26a).
+- The service loop (`run_loop`, `lifecycle.rs:1500-1628`) keeps a `Pending` (`:1405-1436`) and
+  calls `recover_once` every `RESTORE_RETRY_MS` (5 s) while the record is kept, until
+  `RESTORE_MAX_AGE_S` (3600 s) after the first retry (`:1601-1611`). `recover_once` holds no
+  memory, so every pass writes the saving mode again.
+- Worst case for one saving entry (the Legion `Static`, `MODE_FLAG_AUTOMATIC_SAVE`) whose restore
+  never verifies (OpenRGB drops or ignores the mode update, or reports another active mode): the
+  activation's own restore (2 writes) + 720 retries × 2 = **up to 1,442 `UPDATEMODE`** (and as many
+  per-LED `UPDATELEDS` for a per-LED saving base) in one hour, each one a firmware flash write.
+  This breaks the C11 posture as amended by Part 3b ("two saving steps per activation, at most 2
+  packets each, plus one restore retry"; ADR 2026-12-12 "Intruder Alarm Lights Through OpenRGB in
+  the New soos-lights Crate", amendment of 2026-12-12).
+- The base copy replay (`recover_base_copy`, `:766-846`) is already bounded: an entry whose replay
+  fails is put in `CopyState.failed` and never replayed again in this process, and its idle tick
+  backs off (`RESTORE_RETRY_MS` doubling to `COPY_RETRY_MAX_MS` = 300 s). The keyboard record
+  (Part 5) uses the same back-off. Neither consults the runtime record's outcome, so a Legion
+  whose runtime restore failed verification while it still reads its black base-off state is
+  written again by the base copy replay in the same process (one more saving episode).
+
+### 6.1 The rule
+
+**R6-1 (C11 for the idle replays).** In one `soos-lights` process, a **saving** entry gets at most
+**one restore attempt from the idle replays**, and none once any restore of it (the activation's
+own restore included) has sent a saving write that did not verify. After that the idle replays
+only **read** the device: when it shows its snapshot the entry is resolved with no write, else it
+stays in the record (and in the base copy) with no write until the record's age limit, a new
+activation, or the next process.
+
+Definitions (each is normative):
+
+- **Saving entry** (for one restore): the target mode is saving, i.e. `auto_saves` (`driver.rs:93`,
+  `MODE_FLAG_AUTOMATIC_SAVE`) holds for the device's mode at the entry's `mode_index` **as read**
+  just before the write, **or** for the stored mode record of the entry (`parse_mode_record` of
+  `snap.mode`). Either flag is enough (conservative: wear wins over a doubtful flag). A non-saving
+  entry is never bounded by this rule: its retry every `RESTORE_RETRY_MS` until
+  `RESTORE_MAX_AGE_S` is unchanged (the restore guarantee of Part 3).
+- **Attempt** (revised, F3): a `restore_device` call whose first `conn.send(&mode_packet)`
+  **returned `Ok`**. `Connection::send` is one `write_bytes` of the whole packet
+  (`sdk/transport.rs:356`), so a failed first send means OpenRGB never received a complete
+  `UPDATEMODE`. From that first `Ok` on, every later failure (the `UPDATELEDS` send, the re-read,
+  the C13 retry's sends, a connection OpenRGB closes after the update) keeps the attempt counted:
+  the packet may have been applied. A failed first send, and everything that fails earlier, is
+  **not** an attempt and spends nothing: server down or not listening, listener-owner refusal, negotiation failure, connect or
+  enumerate error, device absent (`Vanished`), the stored mode refused by the checks of
+  `restore_device` (index out of range, unparsable record, other mode name, LED count mismatch),
+  a driver not ended by the restore deadline (`restore_all`), the owner check of `deactivate`.
+- **Spent**: an attempt on a saving entry that ends without `Restore::Restored` (verification
+  mismatch after the C13 retry, or a send or re-read error after the first send). The attempt
+  itself keeps its C13 retry: one attempt is still at most 2 `UPDATEMODE` + 2 `UPDATELEDS`.
+- **Key**: the entry's full identity `id` (the 64-hex SHA-256 of `record.rs`), the same key as
+  `CopyState.failed`; a runtime entry and a base-copy entry of the same device share it, so the
+  two replays share one memory.
+- **Per-process memory** (`SavingGuard`, §6.2): created empty at the start of `run_loop`; never
+  persisted (a new process starts empty, by design: a reboot, a logout, a restart of the unit or
+  an upgrade gets one new attempt). An id leaves it when a later restore of that id ends
+  `Restored` (a verified write by a new activation, or a read-only check that finds the snapshot).
+  It does not leave it when the entry is dropped (age limit, vanished device): a stale id is
+  harmless and bounded (below).
+- **Who consults it**: the idle replays only, i.e. the startup `recover_once_with`, the pending
+  retry of `run_loop`, and `recover_base_copy`. **Who does not**: the restore at the end of an
+  activation (`Activation::deactivate_with`): it is that activation's own restore step of the C11
+  budget and always writes (a kept record carried into a new alarm, C26b, is therefore restored
+  again at that alarm's end). Its outcome still feeds the memory (spent on failure after a write,
+  cleared on `Restored`).
+- **Who feeds it**: every restore of a runtime entry (deactivation, startup, pending retry) and
+  every base-copy replay write.
+- **Bound of the memory**: `SAVING_GUARD_MAX` = 64 ids (2 × `MAX_CONTROLLERS`). On an insert
+  beyond it the guard **saturates**: every saving entry then counts as spent for the rest of the
+  process (fail-safe for the flash; non-saving restores are unaffected), one WARN `light saving
+  restore memory full` per process. Reaching it needs 64 distinct identities whose saving restore
+  failed after a write in one process (a record holds at most 32 devices), which no host does.
+
+Resulting bound per saving entry and process: the C11 budget of each activation (one base-off +
+one restore attempt, each at most 2 packets, plus one C13 retry) **plus at most one idle attempt**,
+and that idle attempt only when no restore of it had already been spent. Before: up to 720 extra
+attempts per hour.
+
+The restore guarantee that stays:
+- non-saving restores: unchanged (retry every 5 s for an hour, then the startup replay of the next
+  process within the record's hour);
+- a saving restore that failed before any write (server down, OpenRGB restarting, the device
+  absent, a refused stored mode): not spent; retried every 5 s exactly as today;
+- a spent saving entry: read-only checks drop it as soon as the device shows its snapshot (OpenRGB
+  applies updates asynchronously, so a verification read too early can fail on a device that ends
+  up correct); otherwise the next activation's restore retries it, or the next process **through
+  the base copy** (revised, F1): the runtime record lives in `$XDG_RUNTIME_DIR` (tmpfs, removed at
+  logout and reboot), so after a logout or reboot only the copy is left. To keep that path, the
+  base copy replay keeps a spent entry **whatever state the device is in** (no write, no drop,
+  §6.2). After a reboot the firmware shows the flashed black base-off, i.e. the base-off state, so
+  the next process replays the copy once (its own one attempt). After a logout without a reboot
+  OpenRGB still shows what the failed restore left (often the last alarm frame in `Direct`); the
+  next process then drops the copy entry by the unchanged §3b.3a rule (not the base-off state);
+  this logout path is the Part 3b residual R-7 (a record lost before its replay) and is stated in
+  Docs R-9.
+- **Known limit (F6, not new):** verification (C13) compares the active mode only. When the mode
+  verifies but a per-LED `UPDATELEDS` failed or was dropped, the restore is `Restored` and the id is
+  cleared although the colours may be wrong; after R6-1 no idle pass looks at that device again.
+  No code change; documented in Docs R-9.
+
+### 6.2 Types and signatures (`crates/lights/src/lifecycle.rs`)
+
+```rust
+/// At most this many identities in a `SavingGuard` (2 × `MAX_CONTROLLERS`); one more saturates it.
+pub const SAVING_GUARD_MAX: usize = 64;
+
+/// WARN (followed by the device index): a saving restore was sent and did not verify; the idle
+/// replays of this process will not write that device's saving mode again.
+pub const WARN_SAVING_RESTORE_HELD: &str = "light saving restore not repeated";
+
+/// WARN, once per process: the guard is full; every saving restore is now held.
+pub const WARN_SAVING_GUARD_FULL: &str = "light saving restore memory full";
+
+/// The per-process memory of spent saving entries (GitHub #743 Part 6, R6-1).
+#[derive(Debug, Default)]
+pub struct SavingGuard {
+    /// Spent ids, at most `SAVING_GUARD_MAX`.
+    spent: HashSet<String>,
+    /// Set by an insert beyond `SAVING_GUARD_MAX`: every id counts as spent.
+    saturated: bool,
+}
+
+impl SavingGuard {
+    /// `saturated || spent.contains(id)`.
+    #[must_use]
+    pub fn is_spent(&self, id: &str) -> bool;
+    /// Number of ids held (never above `SAVING_GUARD_MAX`).
+    #[must_use]
+    pub fn len(&self) -> usize;
+    #[must_use]
+    pub fn is_empty(&self) -> bool;
+    /// Marks `id` spent. Already held: no change. Full (`len == SAVING_GUARD_MAX`) and `id` not
+    /// held: `saturated = true`, one WARN `WARN_SAVING_GUARD_FULL` on the first saturation only;
+    /// the set is not grown.
+    pub fn spend(&mut self, id: &str, log: &dyn Log);
+    /// Forgets `id` (a verified restore). Does not clear `saturated`.
+    pub fn clear(&mut self, id: &str);
+}
+```
+
+`Restore` (private) gains two variants:
+
+```rust
+enum Restore {
+    Restored,
+    Vanished,
+    Failed,
+    /// Not restored after a saving write was handed to the connection (re-read mismatch after
+    /// the C13 retry, or a send or re-read error after the first send). Kept in the record;
+    /// the caller spends the id. `restore_device` logs `WARN_SAVING_RESTORE_HELD` + index.
+    SavingUnverified,
+    /// Not restored and nothing written: a spent saving entry that does not show its snapshot.
+    Held,
+}
+```
+
+`restore_device` gains `spent: bool` (the caller's `guard.is_spent(&snap.id)`; always `false`
+from `deactivate_with`). Order inside, changes only: locate (unchanged) → `shows_snapshot` →
+`Restored` (unchanged, read-only, so a spent entry is resolved here) → the stored-mode checks
+(unchanged, `Failed`) → `let saving = auto_saves(&current.modes[mode_index]) || auto_saves(&mode)`
+→ `if saving && spent { return Restore::Held; }` → encode (unchanged) → the two-pass write loop:
+a failed **first** `conn.send(&mode_packet)` stays `Failed` (not an attempt, F3); every failure
+return after a first send that returned `Ok` (the `UPDATELEDS` send, the re-read, the retry's
+sends) and the final unverified return become `if saving { SavingUnverified } else { Failed }`;
+the existing WARN `light device restore unverified` is kept as is and, for `SavingUnverified`, is
+followed by WARN `light saving restore not repeated <index>`. A non-saving restore returns exactly
+what it returns today.
+
+`restore_all` gains `spent: &[bool]` (one per record entry, same order; a missing value reads as
+`false`) and passes `spent[pos]` to each `restore_device`.
+
+Public functions (new; the existing ones stay with their signatures and behaviour, so no existing
+test changes):
+
+```rust
+/// `recover_once` with the process memory: spent saving entries are only read (R6-1); each
+/// `SavingUnverified` spends its id; each `Restored` clears it.
+#[must_use]
+pub fn recover_once_with(
+    options: &Options,
+    now_unix_ms: u64,
+    log: &dyn Log,
+    guard: &mut SavingGuard,
+) -> RecoveryOutcome;
+
+/// Unchanged contract: one pass with a fresh, discarded memory.
+#[must_use]
+pub fn recover_once(options: &Options, now_unix_ms: u64, log: &dyn Log) -> RecoveryOutcome {
+    recover_once_with(options, now_unix_ms, log, &mut SavingGuard::default())
+}
+
+impl Activation {
+    /// `deactivate` that feeds the memory: never consults it (the activation's own restore
+    /// always writes), spends each `SavingUnverified` id and clears each `Restored` id.
+    #[must_use]
+    pub fn deactivate_with(self, guard: &mut SavingGuard) -> RestoreReport;
+    /// Unchanged contract: `deactivate_with` with a fresh, discarded memory.
+    #[must_use]
+    pub fn deactivate(self) -> RestoreReport;
+}
+```
+
+`RecoveryOutcome` gains one variant (after `Kept`):
+
+```rust
+    /// Kept, and every unresolved entry is `Held` (nothing was written; the next pass may
+    /// only read). Only `recover_once_with` returns it, never on a fresh memory.
+    Held,
+```
+
+`RestoreReport` is unchanged (`Copy`, three fields): `Held` and `SavingUnverified` count in
+`failed` and keep their entries, exactly as `Failed`.
+
+`settle` (`:479-510`): `Held` and `SavingUnverified` are unresolved like `Failed`. WARN `light
+device restore failed` is logged only when at least one result is `Failed` or `SavingUnverified`
+(a pass where every unresolved entry is `Held` is silent).
+
+`recover_base_copy` gains `guard: &mut SavingGuard`:
+- the early return without I/O becomes `copy.devices.iter().all(|d| state.failed.contains(&d.id)
+  || guard.is_spent(&d.id))` (was `state.failed` only);
+- (revised, F1) for a matched entry, `guard.is_spent(&entry.id)` is checked **before**
+  `in_base_off_state` (`:805-808`): a spent entry is kept with no write **whatever state the device
+  is in** (a spent id means the runtime restore is unresolved, so the device's current state was
+  not chosen by the user and must not drop the real base); only a non-spent entry goes through the
+  unchanged base-off-state check (not in that state → dropped, no write);
+- a matched, non-spent entry in its base-off state with `state.failed.contains(id)` is kept with no
+  write (unchanged);
+- `restore_device` is called with `spent = false` (the check above already ran);
+  `SavingUnverified` → `state.failed.insert` (as `Failed` today) **and** `guard.spend`;
+  `Restored` → `guard.clear` (and the INFO as today); `Failed` and `Vanished` unchanged. Base-copy
+  entries are saving by construction; the existing "one attempt per entry per process, even
+  without a write" rule of `CopyState.failed` is kept unchanged (no migration).
+
+`Active::end` gains `guard: &mut SavingGuard` and calls `deactivate_with`. The panic path of
+`run` keeps `deactivate()` (the process ends). `probe flash` (`probe.rs:294`) keeps `deactivate()`
+(one restore, then the process ends; no idle replay).
+
+`Pending` (`:1405`) gains `delay_ms: u64` (the read-only back-off). `Pending::new` sets it to
+`RESTORE_RETRY_MS`. `after_recovery`:
+- `Kept` → `next = now + RESTORE_RETRY_MS`, `delay_ms = RESTORE_RETRY_MS` (today's cadence; a pass
+  that wrote, or failed before writing, keeps the 5 s retry);
+- `Held` → `next = now + delay_ms`, then `delay_ms = min(2 × delay_ms, COPY_RETRY_MAX_MS)` (5, 10,
+  20, … 300 s, as the base copy and the keyboard record);
+- `NoRecord`, `Restored`, `Dropped` → `None` (unchanged); `since` is kept across `Kept` and `Held`.
+
+`run_loop`: one `let mut saving_guard = SavingGuard::default();` next to `copy_state`; passed to
+the startup `recover_once_with`, the pending `recover_once_with`, both `recover_base_copy` calls
+and every `active.end(...)`. Order in a tick is unchanged (runtime record first, then the base
+copy, so a spend by the runtime pass holds the copy replay of the same tick).
+
+### 6.3 Interplay with the back-off and `RESTORE_MAX_AGE_S`
+
+- `RESTORE_MAX_AGE_S` is unchanged and still bounds everything: the monotonic `Pending.since`
+  bound ends the idle retries after an hour, and `replay_decision` drops the record file (WARN
+  `lights restore record dropped`) at the next pass or start past `written_unix_ms + 1 h`.
+- With a held entry the pending retry makes at most about 17 read-only passes in that hour (5, 10,
+  20, 40, 80, 160, then every 300 s), one connection and one enumeration each, no write.
+- A record with a held saving entry **and** an unresolved non-saving entry returns `Kept` (the
+  non-saving one failed in this pass), so the 5 s cadence continues for the non-saving entry; the
+  held one is only re-read on each pass (no write). The guarantee of the non-saving entry is not
+  slowed by the saving one.
+- A new live period is a new activation: `activate_with` carries the kept record (C26b) and its
+  `deactivate_with` restores every entry (spent or not), then updates the memory. The pending
+  retry restarts from `Pending::new` when that restore leaves entries.
+- Base copy back-off: unchanged (`copy_delay_ms`); a spent entry makes `recover_base_copy` return
+  `true` without I/O when every entry is failed or spent, so it backs off to 300 s.
+
+### 6.4 What the user sees (journal)
+
+For a Legion whose restore never verifies, in one process:
+
+```
+light device restore unverified 0          (WARN, existing, once per attempt)
+light saving restore not repeated 0        (WARN, new, once per spent attempt)
+light device restore failed                (WARN, existing, from that pass's settle)
+```
+
+then nothing for the held passes.
+
+What the device shows (revised, F5): a held device keeps whatever the failed restore left, most
+often the last alarm frame in its non-saving flash mode (`Direct`, red or black), or the right mode
+with partial colours when `UPDATEMODE` went through and `UPDATELEDS` did not. The read-only checks
+resolve it only when OpenRGB applied the restore late. Otherwise it stays so until the owner sets
+the lighting once (OpenRGB GUI or vendor tool), the next alarm's restore, or the next start (after
+a reboot, the base copy replay). Docs R-9 and the walkthrough say this in these words. A held entry later found showing its snapshot is resolved
+silently (the record is deleted as today). A non-saving device keeps today's lines on each failing
+pass. `light saving restore memory full` (WARN) appears at most once per process. No new INFO.
+Logs carry indexes and fixed texts only (L7, Part 3 C29): no name, serial, location or colour.
+
+### 6.5 K8 note: the idle keyboard replay during an OpenRGB laptop activation (fixed here)
+
+Today (`lifecycle.rs:1620-1622`) the keyboard record replay runs whenever no keyboard activation
+exists, also while a running OpenRGB activation drives a type-19 (laptop) device. Two ways in:
+the `auto` hand-over restore failed (`kbd_replay.soon()` at `:1574-1576`), or a crash record whose
+startup replay was kept (UPower absent, `Denied`) becomes replayable during such an alarm. The
+replay then writes the user level (only when the backlight reads 0 or max, §5.5) while OpenRGB
+strobes the same LEDs: one visible overlap per replay, and, worse, the replay deletes the record,
+so the OpenRGB restore at the alarm end becomes the last writer of that LED.
+
+Decision: **fixed here**, because it is one condition with no new state, it removes the overlap
+(K8's stated goal for the laptop case) and it makes the UPower replay the last writer after the
+OpenRGB restore, which is the order the record exists for. Rule **R6-2**: the keyboard record
+replay is skipped while `active.openrgb` is `Some` and `drives_laptop()` holds, **in every
+keyboard mode** (under `on` a keyboard activation usually exists anyway, under `off` the replay is
+the only keyboard write and deferring it is harmless). `kbd_replay.next` is left unchanged, so the
+replay runs at the first idle tick after that activation ends (its restore runs first, in the same
+tick, before the replay check). The 7-day bound (`KBD_RECORD_MAX_AGE_S`) and the back-off are
+unchanged. Code: the condition at `:1621` becomes
+`active.kbd.is_none() && !openrgb_laptop && kbd_replay.next.is_some_and(|t| now >= t)` with
+`openrgb_laptop = active.openrgb.as_ref().is_some_and(Activation::drives_laptop)` computed **right
+at the replay check, after both the live and the idle branches** (revised, F4), never reused from
+the live branch: in the tick where the signal stops, `active.end()` has already cleared
+`active.openrgb`, so the replay runs in that same tick. Accepted alternative not taken: leaving it as a documented brief
+overlap; rejected because the fix is smaller than the documentation. The type-5 same-LED residual
+of K8 is unchanged.
+
+### 6.6 Test contract (TDD red list)
+
+No device, no system bus, no sound: the OpenRGB fake server (`tests/common/fake_server.rs`) and
+the fake UPower bus (`soos-kbd-backlight` `fake_bus`). Function-level tests pass the time as
+`now_unix_ms` and drive passes by calling `recover_once_with` repeatedly, so they need no sleep
+and no clock; the loop's 5 s schedule uses `Instant` (not the injected `Clock`), so the three loop
+wiring tests (R6-T9, R6-T13, R6-T14) run in real time like `test_ita54_copy_replay_backs_off_and_warns_once`;
+a slow host can only make fewer passes, which never fails them falsely in the bounded direction
+(they assert upper bounds on writes, plus a generous wait for the expected write in R6-T13).
+Fixtures: `fixtures::legion(4)` (active `Static`, auto-saving; served "alarmed" in `Direct`),
+`fixtures::g502()` (non-saving `Static`). Writes are counted per device with `of(&packets, 0,
+ID_UPDATEMODE)` / `ID_UPDATELEDS`.
+
+`crates/lights/tests/lifecycle_tests.rs` (ITA62):
+
+| # | Test | Asserts |
+|---|---|---|
+| R6-T1 | `test_ita62_saving_restore_not_repeated_after_failed_verification` | Legion record, `ignore_update_mode {0}`. Pass 1 (`now`) → `Kept`, 2 `UPDATEMODE`, one `light saving restore not repeated 0`, `guard.is_spent(id)`. Passes 2 and 3 (`now + 5000`, `now + 10000`) → `Held` each; still 2 `UPDATEMODE` and the same `UPDATELEDS` count in total; held WARN count 1; `light device restore failed` count 1; record kept with the entry |
+| R6-T2 | `test_ita62_held_entry_resolved_when_the_device_shows_its_snapshot` | After R6-T1's pass 1, the served device is set to the original (a test-support setter on `FakeServer` if none exists; adding it is not a test change). Next pass → `Restored`, no new `UPDATEMODE`, record deleted, `!guard.is_spent(id)` |
+| R6-T3 | `test_ita62_non_saving_restore_keeps_retrying` | G502 record, `ignore_update_mode {0}`: three passes each `Kept` with 2 `UPDATEMODE` (6 in total), no held WARN, `guard.is_empty()` |
+| R6-T4 | `test_ita62_saving_restore_failed_before_any_write_is_retried` | Legion record; pass 1 with the negotiation of connection 0 delayed past the negotiation timeout (`delay_protocol_reply_ms`) → `Kept`, 0 `UPDATEMODE`, not spent; pass 2 → `Restored`, the original visible state, record deleted |
+| R6-T5 | `test_ita62_update_mode_handed_over_counts_as_an_attempt` | Legion record, `close_on_update_mode {0: MAX}`: pass 1 → `Kept`, spent; behaviour cleared; pass 2 → `Held`, no `UPDATEMODE` sent in pass 2. (The stateless `test_ita40_failed_restore_keeps_record_and_retries` stays green: `recover_once` uses a fresh memory.) |
+| R6-T6 | `test_ita62_deactivation_failure_spends_the_entry` | `activate` on the Legion, flashing; `ignore_update_mode {0}`; `deactivate_with(&mut guard)` → `failed == 1`, held WARN 1, spent; then `recover_once_with` → `Held`, no `UPDATEMODE` after the deactivation's |
+| R6-T7 | `test_ita62_new_activation_restores_a_spent_entry` | Continues R6-T6: behaviour cleared; `activate` again (carries the kept record, C26b); `deactivate_with(&mut guard)` writes, `record_deleted`, the original visible state, `!guard.is_spent(id)` |
+| R6-T8 | `test_ita62_device_or_stored_flag_makes_a_saving_entry` | Two cases with `ignore_update_mode {0}` and two passes each: (a) the stored mode record has `MODE_FLAG_AUTOMATIC_SAVE`, the served mode at that index does not; (b) the reverse. Both → pass 2 `Held` with no write |
+| R6-T9 | `test_ita62_loop_holds_a_saving_restore` (real time) | `run` idle with a Legion record, `ignore_update_mode {0}`, for 11 s → exactly 2 `UPDATEMODE` to device 0 (6 without R6-1: startup, 5 s, 10 s), held WARN 1, `light device restore failed` 1, record still present, exit 0 |
+| R6-T10 | `test_ita62_guard_bounds` | `SAVING_GUARD_MAX == 2 * MAX_CONTROLLERS as usize` (64); 64 distinct `spend` → `len() == 64`, no WARN; a 65th → `len() == 64`, any id spent, one `light saving restore memory full`; a 66th → still one WARN; `clear` keeps `saturated`; re-spending a held id changes nothing |
+| R6-T11 | `test_ita62_warn_texts` | The two new constants equal the exact texts of §6.2 |
+| R6-T12 | `test_ita62_pending_back_off_on_held` | Pure helper made testable: `after_recovery` is private, so the tester asserts the schedule through a `pub(crate)`-free seam: `pub fn pending_delays_ms(outcomes: &[RecoveryOutcome]) -> Vec<u64>` (new, `#[doc(hidden)]`, pure, the delays `after_recovery` would schedule from a fresh `Pending`); `[Held; 8]` → `[5000, 10000, 20000, 40000, 80000, 160000, 300000, 300000]`; `[Held, Held, Kept, Held]` → `[5000, 10000, 5000, 5000]` |
+
+`crates/lights/tests/base_copy_tests.rs` (ITA62):
+
+| # | Test | Asserts |
+|---|---|---|
+| R6-T15 (revised, F1/F2) | `test_ita62_copy_keeps_a_spent_entry_whatever_the_device_shows` (real time, short) | Runtime record and base copy both holding the Legion capture's real base (`Static` white); the Legion served **alarmed in `Direct`** (not its base-off state) with `ignore_update_mode {0}`; `run` idle; wait for `light saving restore not repeated 0`, then 500 ms (the startup copy pass ran in the same startup); stop → exactly 2 `UPDATEMODE` to device 0 (the runtime attempt and its C13 retry; the copy pass writes nothing either way), `light saving base replayed` 0, and **the copy file still holds the Legion entry** (today it is dropped by the not-base-off-state rule: this assertion is the red one) |
+| R6-T16 (new, F2) | `test_ita62_copy_replay_skips_an_entry_spent_by_the_runtime_record` (real time, short) | Runtime record and base copy both holding the Legion's real base; served `legion_black()` (`Static` active, all black: its base-off state) with `close_on_update_mode {0: MAX}` (each `UPDATEMODE` is received, then the connection closes, so the runtime restore is spent after a first `Ok` send and the device stays in the base-off state); `run` idle; wait for `light saving restore not repeated 0`, then 500 ms; stop → exactly **1** `UPDATEMODE` to device 0 (**2** without the shared memory: the copy replay of the same startup sends its own, which the server also closes on), `light saving base replayed` 0, the copy still holds the entry |
+| R6-T17 (new, F3) | `test_ita62_failed_first_send_is_not_an_attempt` (in `lifecycle_tests.rs`) | Legion record served alarmed; a fake-server behaviour that closes the restore connection right after it answered the controller read, before any `UPDATEMODE` is read (a new test-support knob in `common/fake_server.rs`, e.g. `close_after_controller_reads: Option<usize>`; adding it is not a test change), so the first `send` fails; pass 1 → `Kept`, 0 `UPDATEMODE` received, `!guard.is_spent(id)`, no held WARN; knob cleared; pass 2 → `Restored`. If the kernel accepts the write before the reset (the send returns `Ok`), the tester restates the setup so that `send` deterministically fails (for example a connection already reset and seen as such); the assertion stays "a failed first send spends nothing" |
+
+`crates/lights/tests/kbd_tests.rs` (ITA63):
+
+| # | Test | Asserts |
+|---|---|---|
+| R6-T13 | `test_ita63_k8_keyboard_replay_waits_for_the_openrgb_laptop_activation` (real time) | `laptop_device()` server, `auto`; a planted keyboard record (`kbd_a` level 2) with the backlight at 0; UPower `present = false` at start (startup replay kept); live signal; after OpenRGB flashes, `bus.script(present = true)`; for 8 s from the start: no `SetBrightness` on `kbd_a`; then an idle signal → within 6 s exactly one `SetBrightness(2)`, one INFO `keyboard backlight replayed 0`, record deleted |
+| R6-T14 | `test_ita63_k8_keyboard_replay_beside_a_non_laptop_activation_runs` (real time) | Same with `fixtures::g502()` (not type 19) and `mode = off` (no blink): `SetBrightness(2)` happens while the signal is still live |
+
+All of R6-T1–R6-T17 fail before the implementation (missing items do not compile; R6-T9, R6-T13,
+R6-T15 and R6-T16 also fail on behaviour against the current loop). R6-T12's seam is the only new
+test-facing item beyond §6.2; if the plan evaluator prefers, the tester may instead pin the same
+schedule through R6-T9 by counting the connections of the held passes (5 s and 15 s), but the pure
+seam is deterministic and preferred.
+
+### 6.7 Test migrations
+
+**None.** `recover_once` and `deactivate` keep their signatures and outcomes (a fresh memory per
+call never returns `Held` and never holds a write); `RestoreReport` is unchanged;
+`RecoveryOutcome` only gains a variant, and no test matches it exhaustively (checked: every use is
+`assert_eq!`). The tests that pin today's retry behaviour stay green as written:
+`test_ita40_failed_restore_keeps_record_and_retries`,
+`test_ita40_restore_verify_mismatch_retries_once_then_keeps` (its "one restore and one retry" =
+the C13 pair inside one attempt), `test_ita40_kept_record_carried_into_the_next_activation`,
+`test_ita54_copy_replay_backs_off_and_warns_once`, the ITA50 tests, and
+`test_ita57_l7_handover_when_a_laptop_controller_appears` (its restore succeeds, no replay).
+No owner authorization is needed.
+
+### 6.8 Docs, matrix, ADR, walkthrough
+
+- `Docs/LIGHTS_CRATE.md`:
+  - §5 "Saving base modes", bullet "Two saving steps per activation": add "The idle replays
+    (startup, the 5 s retry, the base copy) add at most one restore attempt per saving device and
+    process, and none once a restore of it was sent and did not verify; later passes only read
+    the device (R6-1, WARN `light saving restore not repeated`)."
+  - §7 "Replay at startup (and every 5 s while idle)": add the R6-1 rule, the read-only back-off
+    (5 s doubling to 300 s) for held entries, and that non-saving restores and failures before any
+    write keep the 5 s retry.
+  - §10 table L5 "Flash wear": "`SAVEMODE` is never sent; auto-saving modes are held steady; two
+    saving steps per activation and at most one idle restore attempt per saving device and
+    process". New residual **R-9**: the memory is per process; a unit restart (`Restart=on-failure`,
+    systemd's default start limit of 5 starts in 10 s) or a new login gives one more attempt each
+    (at most 5 in a crash loop before systemd stops the unit). A held device keeps what the
+    failed restore left (often the last alarm frame, or the right mode with partial colours) until
+    the owner sets the lighting once, the next alarm's restore, or the next start. After a reboot
+    the next start replays the base copy (the runtime record is on tmpfs and is gone); after a
+    logout without a reboot the device does not read its base-off state, so the copy entry is
+    dropped and the owner sets the lighting (as R-7). Verification compares the mode only: a
+    restore whose mode verified but whose per-LED colours were lost counts as restored and is not
+    looked at again.
+  - §11 "Record, restore and replay" (keyboard): "The replay waits while an OpenRGB activation
+    drives a laptop-type device and runs at the first idle tick after it ends (R6-2)." Residual
+    K8 text: drop the hand-over replay overlap.
+- `AI/VERIFICATION_MATRIX.md`, after ITA61:
+  - `| ITA62 | Bounded runtime-record retry (GitHub #743 Part 6, C11): a saving restore attempt
+    that was sent and did not verify is never repeated by the idle replays (startup, 5 s retry,
+    base copy) in the same process; held entries are only re-read with a 5 s → 300 s back-off and
+    resolved when the device shows its snapshot; non-saving restores and saving restores that
+    failed before any write keep the 5 s retry; each activation's own restore always writes;
+    bounded per-process memory (64, then fail-safe) | crates/lights/tests/lifecycle_tests.rs
+    (test_ita62_*), crates/lights/tests/base_copy_tests.rs (test_ita62_*) | ⬜ Pending |`
+  - `| ITA63 | K8: the keyboard record replay waits while an OpenRGB activation drives a laptop
+    (type 19) device and runs at the first idle tick after it; beside a non-laptop activation it
+    runs as before | crates/lights/tests/kbd_tests.rs (test_ita63_*) | ⬜ Pending |`
+  - ITA50's row is not changed (its "two saving steps per activation" is what R6-1 enforces).
+- `AI/DECISIONS.md`: the C11 posture is **not changed**, it is enforced on a path that broke it.
+  Add an amendment line under ADR 2026-12-12 "Intruder Alarm Lights Through OpenRGB in the New
+  soos-lights Crate", after the Part 3b amendment:
+  *Amendment of 2026-12-13 (Part 6, bounded runtime-record retry, GitHub #743; spec
+  `AI/architect_spec_intruder_alarm.md` Part 6; matrix ITA62, ITA63; walkthrough 419)*: the idle
+  replays of a `soos-lights` process (startup, the 5 s retry of a kept record, the base copy)
+  never repeat a saving restore that was sent and did not verify; they only re-read the device,
+  with the 5 s → 300 s back-off, until it shows its snapshot, the record's hour ends, a new
+  activation restores it, or the process restarts (a bounded per-process memory keyed by the
+  identity hash, 64 ids, fail-safe when full). Non-saving restores and saving restores that
+  failed before any write keep the 5 s retry. The keyboard record replay waits while an OpenRGB
+  activation drives a laptop device (K8).
+  Add one sentence to ADR 2026-12-13 "UPower Keyboard Backlight Fallback of soos-lights in the
+  New soos-kbd-backlight Crate": *Amended 2026-12-13 by Part 6 (R6-2): the keyboard record replay
+  waits while an OpenRGB activation drives a laptop device.*
+- Walkthrough: **`AI/walkthroughs/419_lights_bounded_restore_retry.md`**. The next free number on
+  `origin/main` is 418 (417 is the last); a parallel branch may take 418, so this branch uses 419
+  to avoid a clash.
+
+### 6.9 Invariants, bounds, exit check
+
+- C11 (amended by 3b) now holds on every path: activation (base-off + restore, unchanged), idle
+  replays (at most one attempt per saving entry and process). C13 unchanged (one retry inside an
+  attempt). C26a/C26b unchanged (the record keeps unresolved entries; a kept record is carried).
+  C17 unchanged (no write before the record).
+- Bounds: `SavingGuard` ≤ 64 ids of 64 bytes; held passes ≤ ~17 per hour, read-only; no new
+  thread, connection or file. No `unwrap`/`expect`, no `unsafe` (the crate keeps
+  `#![forbid(unsafe_code)]`), no new log content beyond fixed text + index.
+- No latency budget impact (not on the auth path); the alarm start is unchanged.
+- Exit check: every requirement of the task maps to R6-1 (rule, definitions §6.1), §6.2 (types),
+  §6.3 (back-off, max age), §6.4 (logs), §6.5 (K8 decision), §6.6 (tests), §6.7 (no migration),
+  §6.8 (docs, ITA62/ITA63, ADR amendment, walkthrough 419).
+- Owner questions: none blocking. Defaults taken (reversible, stated for the record): the memory
+  is not persisted across processes (a persisted counter would need a new state file and its
+  owner checks); the read-only checks continue for the record's hour rather than stopping at once.
+
+### 6.10 Revision 1 (Part 6): resolution of the plan evaluation of 2026-12-13
+
+| Finding | Resolution | Where |
+|---|---|---|
+| F1 (MAJOR) the copy drops a spent entry | `recover_base_copy` checks `guard.is_spent` before `in_base_off_state` and keeps a spent entry with no write whatever the device shows; the §6.1 guarantee now states that after a reboot the next process replays the copy (the runtime record is on tmpfs), and the logout-without-reboot path is the R-7-style residual; test R6-T15 rewritten to pin it | §6.1, §6.2 `recover_base_copy`, R6-T15, Docs R-9 |
+| F2 (MAJOR) R6-T15 fixture | R6-T15 serves the Legion alarmed in `Direct` (counts: 2 either way, the red assertion is the kept copy entry); the shared-memory case moved to new R6-T16 with `legion_black()` and `close_on_update_mode` (1 `UPDATEMODE` with the memory, 2 without) | §6.6 |
+| F3 an attempt starts at a first `Ok` send | Attempt = first `conn.send(&mode_packet)` returned `Ok`; a failed first send stays `Failed`; new R6-T17 | §6.1, §6.2, §6.6 |
+| F4 R6-2 evaluation point | `openrgb_laptop` computed at the replay check after both branches | §6.5 |
+| F5 what the device shows | Stated in §6.4 and Docs R-9; the walkthrough repeats it | §6.4, §6.8 |
+| F6 mode-only verification | Known limit recorded, no code change | §6.1, Docs R-9 |
+| F7 line citations | `restore_device` 358-432, `recover_base_copy` 766-846 (drop branch 805-808), K8 check 1621, `auto_saves` `driver.rs:93`; the walkthrough cites these | §6.0-§6.5 |
+| F8-F10 (INFO) | No change; F10: the branch merged second rebases `AI/plan_evaluator_report.md` and `AI/VERIFICATION_MATRIX.md` | — |
+
+Test migrations: still none (R6-T16 and R6-T17 are additions; R6-T17 may add a test-support knob to
+`tests/common/fake_server.rs`, which changes no existing assertion).

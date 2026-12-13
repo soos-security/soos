@@ -56,6 +56,14 @@ use soos_lights::record::{
 use soos_lights::sdk::codec::{Controller, RED};
 use soos_lights::{Clock, Log, Options, Pattern, SystemClock};
 
+// GitHub #743 Part 6 (ITA62): the bounded runtime-record retry.
+use soos_lights::lifecycle::{
+    pending_delays_ms, recover_once_with, restore_verdict, RestoreVerdict, SavingGuard,
+    SAVING_GUARD_MAX, WARN_SAVING_GUARD_FULL, WARN_SAVING_RESTORE_HELD,
+};
+use soos_lights::record::identity_hash;
+use soos_lights::sdk::codec::{MAX_CONTROLLERS, MODE_FLAG_AUTOMATIC_SAVE};
+
 const MAIN_THREAD: &str = "lights-main";
 
 /// Words that must never appear in a log line (names, serials, locations of the fixtures).
@@ -1082,4 +1090,456 @@ fn test_ita40_run_replays_record_at_startup() {
         .exists()));
     let (code, _) = running.stop();
     assert_eq!(code, 0);
+}
+
+// ---------------------------------------------------------------------------------------
+// Part 6 — bounded runtime-record retry (GitHub #743, spec Part 6 §6.6, matrix ITA62)
+// ---------------------------------------------------------------------------------------
+
+/// The exact texts of §6.2 (independent of the crate's constants).
+const HELD: &str = "light saving restore not repeated";
+const GUARD_FULL: &str = "light saving restore memory full";
+const RESTORE_FAILED: &str = "light device restore failed";
+
+/// A runtime record of `originals` written at `now` for `server`, in a fresh runtime
+/// directory, and the options of that server.
+fn planted(
+    server: &FakeServer,
+    originals: &[Controller],
+    now: u64,
+) -> (tempfile::TempDir, Options) {
+    let dir = runtime_dir();
+    write_record(
+        dir.path(),
+        common::uid(),
+        &record_of(originals, now, 4, server.port),
+    )
+    .unwrap();
+    let opts = options(server, &dir);
+    (dir, opts)
+}
+
+/// The number of `UPDATEMODE` / `UPDATELEDS` packets of device 0 so far.
+fn writes0(server: &FakeServer) -> (usize, usize) {
+    let packets = server.packets();
+    (
+        of(&packets, 0, ID_UPDATEMODE).len(),
+        of(&packets, 0, ID_UPDATELEDS).len(),
+    )
+}
+
+/// The Legion record, the Legion served alarmed in `Direct`, `UPDATEMODE` accepted but not
+/// applied (the restore never verifies); pass 1 of R6-T1 already run.
+struct HeldLegion {
+    server: FakeServer,
+    dir: tempfile::TempDir,
+    opts: Options,
+    log: RecLog,
+    guard: SavingGuard,
+    id: String,
+    now: u64,
+}
+
+fn held_legion_after_pass_1() -> HeldLegion {
+    let original = fixtures::legion(4);
+    let mut b = Behaviour::default();
+    b.ignore_update_mode.insert(0);
+    let server = FakeServer::with(vec![alarmed(&original, fixtures::LEGION_DIRECT)], b);
+    let now = now_unix_ms();
+    let (dir, opts) = planted(&server, std::slice::from_ref(&original), now);
+    let log = RecLog::default();
+    let mut guard = SavingGuard::default();
+    assert_eq!(
+        recover_once_with(&opts, now, &log, &mut guard),
+        RecoveryOutcome::Kept,
+        "pass 1"
+    );
+    HeldLegion {
+        server,
+        dir,
+        opts,
+        log,
+        guard,
+        id: identity_hash(&original),
+        now,
+    }
+}
+
+/// ITA62 (R6-T1, R6-1): a saving restore whose verification fails is spent after its one
+/// attempt (the C13 pair); the next idle passes only read the device (`Held`, no write).
+#[test]
+fn test_ita62_saving_restore_not_repeated_after_failed_verification() {
+    let mut h = held_legion_after_pass_1();
+    let (modes, leds) = writes0(&h.server);
+    assert_eq!(modes, 2, "pass 1: one attempt and its C13 retry");
+    assert_eq!(h.log.count_containing(&format!("{HELD} 0")), 1);
+    assert!(h.guard.is_spent(&h.id), "pass 1 spends the Legion");
+    for (pass, at) in [(2, h.now + 5000), (3, h.now + 10_000)] {
+        assert_eq!(
+            recover_once_with(&h.opts, at, &h.log, &mut h.guard),
+            RecoveryOutcome::Held,
+            "pass {pass}"
+        );
+    }
+    assert_eq!(
+        writes0(&h.server),
+        (2, leds),
+        "no write after the spent attempt"
+    );
+    assert_eq!(h.log.count_containing(HELD), 1, "{:?}", h.log.all());
+    assert_eq!(
+        h.log.count_containing(RESTORE_FAILED),
+        1,
+        "{:?}",
+        h.log.all()
+    );
+    let kept = read_record(h.dir.path(), common::uid()).unwrap().unwrap();
+    assert_eq!(kept.devices.len(), 1);
+    assert_eq!(kept.devices[0].id, h.id);
+}
+
+/// ITA62 (R6-T2): a held entry is resolved with no write once the device shows its snapshot
+/// (OpenRGB applied the restore late); the record is deleted and the id cleared.
+#[test]
+fn test_ita62_held_entry_resolved_when_the_device_shows_its_snapshot() {
+    let mut h = held_legion_after_pass_1();
+    assert!(h.guard.is_spent(&h.id));
+    let before = writes0(&h.server).0;
+    h.server.set_devices(vec![fixtures::legion(4)]);
+    assert_eq!(
+        recover_once_with(&h.opts, h.now + 5000, &h.log, &mut h.guard),
+        RecoveryOutcome::Restored
+    );
+    assert_eq!(writes0(&h.server).0, before, "no new UPDATEMODE");
+    assert_eq!(read_record(h.dir.path(), common::uid()), Ok(None));
+    assert!(!h.guard.is_spent(&h.id), "a verified restore clears the id");
+}
+
+/// ITA62 (R6-T3): a non-saving restore (the G502 `Static`) is never held: each pass writes.
+#[test]
+fn test_ita62_non_saving_restore_keeps_retrying() {
+    let original = fixtures::g502();
+    let mut b = Behaviour::default();
+    b.ignore_update_mode.insert(0);
+    let server = FakeServer::with(vec![alarmed(&original, fixtures::G502_DIRECT)], b);
+    let now = now_unix_ms();
+    let (_dir, opts) = planted(&server, std::slice::from_ref(&original), now);
+    let log = RecLog::default();
+    let mut guard = SavingGuard::default();
+    for (pass, at) in [(1u64, now), (2, now + 5000), (3, now + 10_000)] {
+        assert_eq!(
+            recover_once_with(&opts, at, &log, &mut guard),
+            RecoveryOutcome::Kept,
+            "pass {pass}"
+        );
+        assert_eq!(writes0(&server).0, 2 * pass as usize, "pass {pass}");
+    }
+    assert_eq!(writes0(&server).0, 6);
+    assert_eq!(log.count_containing(HELD), 0);
+    assert!(guard.is_empty());
+}
+
+/// ITA62 (R6-T4, F3): a saving restore that fails before any write (the negotiation of its
+/// connection times out) spends nothing and is retried.
+#[test]
+fn test_ita62_saving_restore_failed_before_any_write_is_retried() {
+    let original = fixtures::legion(4);
+    let b = Behaviour {
+        delay_protocol_reply_ms: std::collections::HashMap::from([(0, 4000)]),
+        ..Behaviour::default()
+    };
+    let server = FakeServer::with(vec![alarmed(&original, fixtures::LEGION_DIRECT)], b);
+    let now = now_unix_ms();
+    let (dir, opts) = planted(&server, std::slice::from_ref(&original), now);
+    let log = RecLog::default();
+    let mut guard = SavingGuard::default();
+    let id = identity_hash(&original);
+    assert_eq!(
+        recover_once_with(&opts, now, &log, &mut guard),
+        RecoveryOutcome::Kept
+    );
+    assert_eq!(writes0(&server).0, 0);
+    assert!(!guard.is_spent(&id));
+    assert_eq!(log.count_containing(HELD), 0);
+    assert_eq!(
+        recover_once_with(&opts, now + 5000, &log, &mut guard),
+        RecoveryOutcome::Restored
+    );
+    assert_eq!(
+        visible_state(&server.devices()[0]),
+        visible_state(&original)
+    );
+    assert_eq!(read_record(dir.path(), common::uid()), Ok(None));
+}
+
+/// ITA62 (R6-T5, F3): an `UPDATEMODE` handed to the connection counts as an attempt even
+/// when OpenRGB closes the connection right after it: the entry is spent and the next pass
+/// sends nothing. (The stateless `test_ita40_failed_restore_keeps_record_and_retries` stays
+/// green: `recover_once` uses a fresh memory.)
+#[test]
+fn test_ita62_update_mode_handed_over_counts_as_an_attempt() {
+    let original = fixtures::legion(4);
+    let mut b = Behaviour::default();
+    b.close_on_update_mode.insert(0, usize::MAX);
+    let server = FakeServer::with(vec![alarmed(&original, fixtures::LEGION_DIRECT)], b);
+    let now = now_unix_ms();
+    let (_dir, opts) = planted(&server, std::slice::from_ref(&original), now);
+    let log = RecLog::default();
+    let mut guard = SavingGuard::default();
+    let id = identity_hash(&original);
+    assert_eq!(
+        recover_once_with(&opts, now, &log, &mut guard),
+        RecoveryOutcome::Kept
+    );
+    assert!(guard.is_spent(&id), "the UPDATEMODE was received");
+    server.behaviour(|b| b.close_on_update_mode.clear());
+    let before = writes0(&server).0;
+    assert!(before >= 1);
+    assert_eq!(
+        recover_once_with(&opts, now + 5000, &log, &mut guard),
+        RecoveryOutcome::Held
+    );
+    assert_eq!(writes0(&server).0, before, "no UPDATEMODE in pass 2");
+}
+
+/// The Legion flashing, then made to ignore `UPDATEMODE`, then deactivated with `guard`.
+fn deactivated_unverified(
+    guard: &mut SavingGuard,
+) -> (FakeServer, tempfile::TempDir, Options, Arc<RecLog>) {
+    let server = FakeServer::start(vec![fixtures::legion(4)]);
+    let dir = runtime_dir();
+    let opts = options(&server, &dir);
+    let log = Arc::new(RecLog::default());
+    let a = activate(
+        &opts,
+        Arc::new(SystemClock::new()),
+        Arc::clone(&log) as Arc<dyn Log>,
+    )
+    .unwrap();
+    assert!(flashing(&server, 0), "the Legion flashes");
+    server.behaviour(|b| {
+        b.ignore_update_mode.insert(0);
+    });
+    let report = a.deactivate_with(guard);
+    assert_eq!(report.failed, 1);
+    assert!(!report.record_deleted);
+    (server, dir, opts, log)
+}
+
+/// ITA62 (R6-T6): the activation's own restore always writes; when it fails after a write it
+/// spends the entry, so the idle replay that follows only reads.
+#[test]
+fn test_ita62_deactivation_failure_spends_the_entry() {
+    let mut guard = SavingGuard::default();
+    let (server, _dir, opts, log) = deactivated_unverified(&mut guard);
+    let id = identity_hash(&fixtures::legion(4));
+    assert_eq!(
+        log.count_containing(&format!("{HELD} 0")),
+        1,
+        "{:?}",
+        log.all()
+    );
+    assert!(guard.is_spent(&id));
+    let after_deactivation = writes0(&server).0;
+    assert_eq!(
+        recover_once_with(&opts, now_unix_ms(), log.as_ref(), &mut guard),
+        RecoveryOutcome::Held
+    );
+    assert_eq!(
+        writes0(&server).0,
+        after_deactivation,
+        "no UPDATEMODE after the deactivation's"
+    );
+}
+
+/// ITA62 (R6-T7): a new activation carries the kept record (C26b) and its own restore
+/// writes the spent entry again; the verified restore clears the id.
+#[test]
+fn test_ita62_new_activation_restores_a_spent_entry() {
+    let mut guard = SavingGuard::default();
+    let (server, _dir, opts, log) = deactivated_unverified(&mut guard);
+    let id = identity_hash(&fixtures::legion(4));
+    assert!(guard.is_spent(&id), "spent by the failed deactivation");
+    server.behaviour(|b| b.ignore_update_mode.clear());
+    server.clear_packets();
+    let a = activate(
+        &opts,
+        Arc::new(SystemClock::new()),
+        Arc::clone(&log) as Arc<dyn Log>,
+    )
+    .unwrap();
+    assert!(flashing(&server, 0), "the second alarm flashes");
+    let report = a.deactivate_with(&mut guard);
+    assert!(writes0(&server).0 >= 1, "the activation's restore writes");
+    assert!(report.record_deleted);
+    assert_eq!(
+        visible_state(&server.devices()[0]),
+        visible_state(&fixtures::legion(4))
+    );
+    assert!(!guard.is_spent(&id));
+}
+
+/// ITA62 (R6-T8): the device's flag or the stored mode's flag alone makes a saving entry.
+#[test]
+fn test_ita62_device_or_stored_flag_makes_a_saving_entry() {
+    let saving = fixtures::legion(4);
+    let mut plain = fixtures::legion(4);
+    plain.modes[fixtures::LEGION_STATIC].flags &= !MODE_FLAG_AUTOMATIC_SAVE;
+    // (a) stored record saving, served mode not; (b) the reverse.
+    for (case, stored, served) in [("a", &saving, &plain), ("b", &plain, &saving)] {
+        let mut b = Behaviour::default();
+        b.ignore_update_mode.insert(0);
+        let server = FakeServer::with(vec![alarmed(served, fixtures::LEGION_DIRECT)], b);
+        let now = now_unix_ms();
+        let (_dir, opts) = planted(&server, std::slice::from_ref(stored), now);
+        let log = RecLog::default();
+        let mut guard = SavingGuard::default();
+        assert_eq!(
+            recover_once_with(&opts, now, &log, &mut guard),
+            RecoveryOutcome::Kept,
+            "case {case} pass 1"
+        );
+        let before = writes0(&server).0;
+        assert_eq!(before, 2, "case {case}");
+        assert_eq!(
+            recover_once_with(&opts, now + 5000, &log, &mut guard),
+            RecoveryOutcome::Held,
+            "case {case} pass 2"
+        );
+        assert_eq!(writes0(&server).0, before, "case {case}: no write");
+    }
+}
+
+/// ITA62 (R6-T9, real time): the service loop holds a saving restore: in 11 s idle with a
+/// never-verifying Legion record, exactly the startup attempt's 2 `UPDATEMODE` (6 without
+/// R6-1: startup, 5 s, 10 s).
+#[test]
+fn test_ita62_loop_holds_a_saving_restore() {
+    let original = fixtures::legion(4);
+    let mut b = Behaviour::default();
+    b.ignore_update_mode.insert(0);
+    let server = FakeServer::with(vec![alarmed(&original, fixtures::LEGION_DIRECT)], b);
+    let (dir, opts) = planted(&server, std::slice::from_ref(&original), now_unix_ms());
+    let running = start(opts);
+    thread::sleep(Duration::from_secs(11));
+    let (code, log) = running.stop();
+    assert_eq!(code, 0);
+    assert_eq!(writes0(&server).0, 2, "{:?}", log.all());
+    assert_eq!(log.count_containing(&format!("{HELD} 0")), 1);
+    assert_eq!(log.count_containing(RESTORE_FAILED), 1, "{:?}", log.all());
+    assert!(read_record(dir.path(), common::uid()).unwrap().is_some());
+}
+
+/// ITA62 (R6-T10): the memory holds at most 64 ids; one more saturates it (every id spent,
+/// one WARN per process); `clear` keeps the saturation; re-spending a held id changes
+/// nothing.
+#[test]
+fn test_ita62_guard_bounds() {
+    assert_eq!(SAVING_GUARD_MAX, 2 * MAX_CONTROLLERS as usize);
+    assert_eq!(SAVING_GUARD_MAX, 64);
+    let id = |i: usize| format!("{i:064x}");
+
+    let log = RecLog::default();
+    let mut g = SavingGuard::default();
+    assert!(g.is_empty());
+    g.spend(&id(1), &log);
+    g.spend(&id(1), &log);
+    assert_eq!(g.len(), 1, "re-spending a held id changes nothing");
+    assert!(g.is_spent(&id(1)));
+    assert!(!g.is_spent(&id(2)));
+    g.clear(&id(1));
+    assert!(g.is_empty());
+    assert!(!g.is_spent(&id(1)));
+
+    let mut g = SavingGuard::default();
+    for i in 0..64 {
+        g.spend(&id(i), &log);
+    }
+    assert_eq!(g.len(), 64);
+    assert!(log.all().is_empty(), "no WARN below the bound");
+    assert!(!g.is_spent(&id(1000)));
+    g.spend(&id(64), &log);
+    assert_eq!(g.len(), 64, "the set is not grown");
+    assert!(g.is_spent(&id(1000)), "saturated: any id is spent");
+    assert_eq!(log.count_containing(GUARD_FULL), 1);
+    g.spend(&id(65), &log);
+    assert_eq!(log.count_containing(GUARD_FULL), 1, "one WARN per process");
+    g.clear(&id(3));
+    assert!(g.is_spent(&id(3)), "clear keeps the saturation");
+    assert!(g.is_spent(&id(1000)));
+}
+
+/// ITA62 (R6-T11): the exact WARN texts of §6.2.
+#[test]
+fn test_ita62_warn_texts() {
+    assert_eq!(WARN_SAVING_RESTORE_HELD, HELD);
+    assert_eq!(WARN_SAVING_GUARD_FULL, GUARD_FULL);
+}
+
+/// ITA62 (R6-T12): the read-only back-off of the pending retry: `Held` doubles the delay
+/// from 5 s to 300 s; `Kept` resets it to the 5 s cadence.
+#[test]
+fn test_ita62_pending_back_off_on_held() {
+    assert_eq!(
+        pending_delays_ms(&[RecoveryOutcome::Held; 8]),
+        vec![5000, 10_000, 20_000, 40_000, 80_000, 160_000, 300_000, 300_000]
+    );
+    assert_eq!(
+        pending_delays_ms(&[
+            RecoveryOutcome::Held,
+            RecoveryOutcome::Held,
+            RecoveryOutcome::Kept,
+            RecoveryOutcome::Held,
+        ]),
+        vec![5000, 10_000, 5000, 5000]
+    );
+}
+
+/// ITA62 (R6-T17, F3; plan evaluation N1): an attempt starts at a first `UPDATEMODE` send
+/// that returned `Ok`. Whether a socket send fails is a race against the peer's reset, so the
+/// "failed first send" case is pinned through the pure classifier `restore_device` maps its
+/// result through; the black-box half is deterministic: a restore connection closed at its
+/// controller read (before any `UPDATEMODE`) spends nothing and the next pass restores.
+#[test]
+fn test_ita62_failed_first_send_is_not_an_attempt() {
+    // The classifier: a failed first send is never an attempt, saving or not.
+    assert_eq!(restore_verdict(true, false, false), RestoreVerdict::Failed);
+    assert_eq!(restore_verdict(false, false, false), RestoreVerdict::Failed);
+    // After a first `Ok` send, an unverified saving restore is spent; a non-saving one is not.
+    assert_eq!(
+        restore_verdict(true, true, false),
+        RestoreVerdict::SavingUnverified
+    );
+    assert_eq!(restore_verdict(false, true, false), RestoreVerdict::Failed);
+    // A verified restore is restored, saving or not.
+    assert_eq!(restore_verdict(true, true, true), RestoreVerdict::Restored);
+    assert_eq!(restore_verdict(false, true, true), RestoreVerdict::Restored);
+
+    // Black box: connection 0 enumerates, connection 1 is the Legion's restore.
+    let original = fixtures::legion(4);
+    let mut b = Behaviour::default();
+    b.close_on_controller_read.insert(1);
+    let server = FakeServer::with(vec![alarmed(&original, fixtures::LEGION_DIRECT)], b);
+    let now = now_unix_ms();
+    let (dir, opts) = planted(&server, std::slice::from_ref(&original), now);
+    let log = RecLog::default();
+    let mut guard = SavingGuard::default();
+    let id = identity_hash(&original);
+    assert_eq!(
+        recover_once_with(&opts, now, &log, &mut guard),
+        RecoveryOutcome::Kept
+    );
+    assert_eq!(writes0(&server).0, 0, "no UPDATEMODE received");
+    assert!(!guard.is_spent(&id));
+    assert_eq!(log.count_containing(HELD), 0);
+    server.behaviour(|b| b.close_on_controller_read.clear());
+    assert_eq!(
+        recover_once_with(&opts, now + 5000, &log, &mut guard),
+        RecoveryOutcome::Restored
+    );
+    assert_eq!(
+        visible_state(&server.devices()[0]),
+        visible_state(&original)
+    );
+    assert_eq!(read_record(dir.path(), common::uid()), Ok(None));
 }

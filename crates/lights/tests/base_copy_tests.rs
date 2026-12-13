@@ -43,6 +43,11 @@ use soos_lights::record::{
 use soos_lights::sdk::codec::Controller;
 use soos_lights::{Clock, Log, Options, SystemClock};
 
+// GitHub #743 Part 6 (ITA62): the copy replay shares the runtime record's memory.
+use common::fake_server::Behaviour;
+use soos_lights::record::write_record;
+use soos_lights::sdk::codec::RED;
+
 const WARN_NO_COPY: &str = "light base copy not written: base-off skipped";
 const INFO_REPLAYED: &str = "light saving base replayed";
 const WHITE: u32 = 0x00FF_FFFF;
@@ -518,4 +523,98 @@ fn test_ita54_state_directory_creation_rule() {
             assert!(!soos.join(BASE_COPY_FILE_NAME).exists());
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// Part 6 — the copy replay and the bounded runtime-record retry (GitHub #743, §6.6, ITA62)
+// ---------------------------------------------------------------------------------------
+
+/// The exact text of §6.2 (independent of the crate's constant).
+const HELD: &str = "light saving restore not repeated";
+
+/// The runtime record and the base copy both holding the Legion capture's real base
+/// (`Static` white), served as `served` with `behaviour`; the loop started idle. Returns once
+/// the startup runtime pass spent the Legion (or after 3 s, well before the 5 s retry), plus
+/// 500 ms for the startup copy pass, with the loop stopped.
+fn startup_with_spent_legion(
+    served: Controller,
+    behaviour: Behaviour,
+) -> (FakeServer, tempfile::TempDir, Options, Arc<RecLog>) {
+    let server = FakeServer::with(vec![served], behaviour);
+    let dir = runtime_dir();
+    let opts = options(&server, &dir);
+    let real = copy_of(&[&capture_legion()], server.port);
+    write_record(dir.path(), common::uid(), &real).unwrap();
+    plant_copy(&state_dir(&opts), &real);
+    let running = start(opts.clone());
+    let end = Instant::now() + Duration::from_secs(3);
+    while running.log.count_containing(&format!("{HELD} 0")) == 0 && Instant::now() < end {
+        thread::sleep(Duration::from_millis(10));
+    }
+    thread::sleep(Duration::from_millis(500));
+    let log = running.stop();
+    (server, dir, opts, log)
+}
+
+fn update_modes0(server: &FakeServer) -> usize {
+    server
+        .packets()
+        .iter()
+        .filter(|p| p.device == 0 && p.id == ID_UPDATEMODE)
+        .count()
+}
+
+/// ITA62 (R6-T15, F1/F2, real time): a Legion whose runtime restore was spent keeps its copy
+/// entry whatever the device shows (here the alarm frame in `Direct`, not the base-off
+/// state): no copy write, no drop, so the next process can still replay the real base.
+#[test]
+fn test_ita62_copy_keeps_a_spent_entry_whatever_the_device_shows() {
+    let mut alarmed = capture_legion();
+    alarmed.active_mode = CAPTURE_LEGION_DIRECT;
+    alarmed.colors = vec![RED; alarmed.colors.len()];
+    let mut b = Behaviour::default();
+    b.ignore_update_mode.insert(0);
+    let (server, _dir, opts, log) = startup_with_spent_legion(alarmed, b);
+    assert!(
+        copy_path(&opts).exists(),
+        "the copy is kept: {:?}",
+        log.all()
+    );
+    let copy = read_copy(&copy_path(&opts));
+    assert_eq!(copy.devices, [snapshot(&capture_legion(), 4).unwrap()]);
+    assert_eq!(
+        update_modes0(&server),
+        2,
+        "the runtime attempt and its C13 retry only"
+    );
+    assert_eq!(log.count_containing(INFO_REPLAYED), 0);
+    assert_eq!(
+        log.count_containing(&format!("{HELD} 0")),
+        1,
+        "{:?}",
+        log.all()
+    );
+}
+
+/// ITA62 (R6-T16, F2, real time): the copy replay and the runtime record share one memory:
+/// the Legion reads its base-off state (`Static` all black) and every `UPDATEMODE` is
+/// received then the connection closed, so the runtime restore is spent after a first `Ok`
+/// send and the copy replay of the same startup sends nothing (2 `UPDATEMODE` without the
+/// shared memory).
+#[test]
+fn test_ita62_copy_replay_skips_an_entry_spent_by_the_runtime_record() {
+    let mut b = Behaviour::default();
+    b.close_on_update_mode.insert(0, usize::MAX);
+    let (server, _dir, opts, log) = startup_with_spent_legion(legion_black(), b);
+    assert_eq!(update_modes0(&server), 1, "{:?}", log.all());
+    assert_eq!(log.count_containing(INFO_REPLAYED), 0);
+    assert!(copy_path(&opts).exists(), "the copy keeps the entry");
+    let copy = read_copy(&copy_path(&opts));
+    assert_eq!(copy.devices, [snapshot(&capture_legion(), 4).unwrap()]);
+    assert_eq!(
+        log.count_containing(&format!("{HELD} 0")),
+        1,
+        "{:?}",
+        log.all()
+    );
 }
