@@ -140,7 +140,10 @@ impl Args {
   (`clap::FromArgMatches`), `args.validate()?`, then `format` explicit and `!once` →
   `FORMAT_OUTSIDE_ONCE`, then `interval_ms` explicit and `!watch` → `INTERVAL_OUTSIDE_WATCH`.
   Hence the global order for several violations: `--alarm`, frame paths, `--remote-view`,
-  `--format`, `--interval-ms`. Precedent of `value_source`: `crates/admin-cli/src/args.rs`.
+  `--format`, `--interval-ms`. The doc comment states that only `ValueSource::CommandLine` is
+  refused, deliberately: this build has no `env =` attribute and no `default_missing_value`, so
+  an absent flag is `DefaultValue` and `--flag v` / `--flag=v` are `CommandLine`; if `env = …`
+  is ever added to `format` or `interval_ms`, an `EnvVariable` value would bypass the check. Precedent of `value_source`: `crates/admin-cli/src/args.rs`.
   No `unwrap`/`expect`; argument ids are the field names (`"format"`, `"interval_ms"`); an
   unknown id must not panic (`value_source` returns `None` for it, and a test pins the ids, §6).
 
@@ -168,10 +171,19 @@ The helper is display-only: no path changes authentication, the PAM stack or the
 | Locker / caller | On a refused flag | Assessment |
 |---|---|---|
 | hyprlock `label` `cmd[update:N] soos-lockstatus --once …` | quiet: empty stdout → empty label (same as `--format text` while idle) | never a false "Scanning" or success; shipped snippet unaffected |
-| hyprlock `image` `reload_cmd … --alarm-frame …` | quiet: empty stdout → hyprlock keeps the current image (`Image.cpp:35-45`, §13.4): the transparent initial `path =` or the last frame | cosmetic; the alarm itself (ring, lights) is independent; shipped snippet unaffected |
+| hyprlock `image` `reload_cmd … --alarm-frame …` | quiet: empty stdout → hyprlock keeps the current image (`Image.cpp:35-45`, §13.4): the transparent initial `path =` or the last frame, so a line carrying a misplaced flag **never shows the vignette** | cosmetic; the alarm itself (ring, lights) is independent; shipped snippet unaffected; documented in §13.3 and §13.4 (§7) |
 | GNOME extension `--watch --remote-view` | would exit 2 → card stays Idle (§11 row "Card always idle") | shipped argv is valid; unchanged |
 | waybar or other status bar `--once --format text` | quiet: empty module | shipped example valid |
 | `soos-lock-widget`, `soos-gui`, quickshell snippet | not affected (no process) | — |
+
+**User-visible behaviour change.** A user-written `--once` or `--alarm-frame` line that carries
+a misplaced `--format`, `--interval-ms` or `--remote-view` goes from "works, flag ignored" to
+"blank label" or "no vignette" (exit 0, nothing on stderr, as LKA6 and ITA44 require). Accepted:
+no shipped or documented argv does it (LMF5) and the result is fail-safe. The quiet rule stays
+exactly as today (raw argv contains `--once` or `--alarm-frame`); no terminal detection
+(`IsTerminal`) is added. The diagnostic is documentation-only (§7): compare the line with the
+"Options by mode" table. Running the command without `--once` does **not** show the error,
+because clap first reports the missing required mode.
 
 Version skew: every shipped argv is valid for both the old and the new binary, so no ordering
 constraint between updating the binary and the extension or snippets.
@@ -206,18 +218,34 @@ New criterion family **LMF** (Lockstatus Mode Flags).
    `"format"`/`"interval_ms"` were renamed, case 1 would fail.
 3. `test_lmf3_misplaced_mode_flags_are_reported_usage_errors` (binary, `run(None, …)`): exit 2,
    stdout empty, stderr contains the constant, for `--alarm-svg on --frame-size 1x1 --format glyph`,
-   `… --interval-ms 300`, `… --remote-view`, and `--watch --format label` (spawned with a 5 s
-   deadline and `kill`, so the red phase fails instead of hanging: today `--watch` polls forever).
+   `… --interval-ms 300`, `… --remote-view`, and `--watch --format label --socket <absent path
+   in a temp dir>` with `XDG_RUNTIME_DIR` unset, so the red phase never polls the host's real
+   daemon socket. The `--watch` child is polled with `try_wait` until a 5 s deadline and is
+   always `kill`ed and `wait`ed afterwards (red: still running at the deadline → test fails, never
+   hangs).
 4. `test_lmf4_misplaced_mode_flags_stay_quiet_with_once_and_alarm_frame` (binary): exit 0, stdout
-   and stderr empty, with `XDG_RUNTIME_DIR` unset and a live alarm signal where relevant, for
+   and stderr empty, with `XDG_RUNTIME_DIR` unset (no alarm signal is needed: without it
+   `--alarm-frame` prints the off path today, which already makes the red phase non-empty), for
    `--once --format glyph --remote-view`, `--once --format glyph --interval-ms 300` (today both
    print `✦`: red), `--alarm-frame --on-path /a --off-path /b` plus `--format label`,
    `--interval-ms 250` or `--remote-view` (today print `/b` or `/a`: red).
-5. Shipped-argv guard `test_lmf5_shipped_lockscreen_argv_are_accepted` (library): every argv of
-   §2.1 parsed with `try_parse_checked` is `Ok`, the hyprlock argv read from
-   `packaging/lockscreen/hyprlock-soos.conf` (the `cmd[update:500]` text after the program name)
-   and the GNOME argv read from `extension.js` (`[path, '--watch', '--remote-view']`), so a future
-   snippet that passes a misplaced flag fails CI instead of blanking a lock screen.
+5. Shipped-argv guard `test_lmf5_shipped_lockscreen_argv_are_accepted` (library): every
+   invocation is **extracted from the files**, not hard-coded, and parsed with
+   `try_parse_checked`, which must return `Ok`:
+   - `packaging/lockscreen/hyprlock-soos.conf`, `Docs/LOCKSCREEN_WIDGET.md` (§2.1, §5, §6, §13.3)
+     and `Docs/GUI_APPLICATION.md`: every line or inline-code span that starts with
+     `soos-lockstatus `, contains `cmd[update:N] soos-lockstatus ` or `reload_cmd = soos-lockstatus `
+     (including the waybar `"exec": "soos-lockstatus …"` value); the argv is the
+     whitespace-split text after `soos-lockstatus`, cut at the first `>` redirection, a closing
+     backtick or quote; lines naming `install`, `cargo` or `rm` are skipped;
+   - `packaging/gnome-shell/soos-lockscreen@soos/extension.js`: the `Gio.Subprocess.new([path, …]`
+     list (`--watch --remote-view`);
+   - a minimum count: at least 8 extracted invocations in total, at least one each of `--once`,
+     `--watch --remote-view`, `--alarm-frame` and `--alarm-svg`, so an empty or broken extraction
+     fails instead of passing vacuously.
+   A future snippet that passes a misplaced flag fails CI instead of blanking a lock screen.
+   (Reads repository files through `env!("CARGO_MANIFEST_DIR")/../..`; no I/O outside the
+   checkout.)
 
 **Existing tests**: no migration. `test_rvi_watch_remote_view_flag_prints_the_key` asserts
 `--once --remote-view` → success with empty stdout and stderr (text format, idle): still true via
@@ -241,7 +269,16 @@ Commands while iterating: `cargo nextest run --locked -p soos-lockstatus --all-f
     `--on-path`/`--off-path`, `--frame-size`, `--socket`, `--reduce-motion`) and the §4.3 exit table.
   - §9 troubleshooting, row "hyprlock label empty": add the cause "a flag of another mode next to
     `--once` (for example `--interval-ms` or `--remote-view`): a usage error with `--once` prints
-    nothing" and the fix "run the same command without `--once` to see the error".
+    nothing" and the fix "compare the command with the Options by mode table (§6): with `--once`
+    only `--format`, `--reduce-motion` and `--socket`". Documentation-only: running the command
+    without `--once` cannot show the error (clap first reports the missing mode).
+  - §13.3: after the `reload_cmd` snippet, "Put only `--on-path` and `--off-path` after
+    `--alarm-frame`: any other flag of another mode (`--format`, `--interval-ms`,
+    `--remote-view`, `--alarm`) is a quiet usage error, the command prints nothing and hyprlock
+    keeps the transparent frame, so the vignette never shows."
+  - §13.4 Limits, row "If the soos command fails": add "a flag of another mode on the
+    `reload_cmd` line prints nothing on every reload, so the vignette never shows (compare the
+    line with the Options by mode table of §6)".
 - `AI/VERIFICATION_MATRIX.md`: new rows LMF1–LMF5 after ITA44 (GitHub #743 follow-up, P-1),
   each naming its test; RVI9 evidence gains `test_lmf1_*` / `test_lmf4_*` (its text "`--remote-view`
   requires `--watch` (silent with `--once`)" becomes enforced).
@@ -253,6 +290,11 @@ Commands while iterating: `cargo nextest run --locked -p soos-lockstatus --all-f
   `git ls-tree --name-only origin/main AI/walkthroughs/` right before the PR). Title
   `418_lockstatus_mode_flags.md`; its open-items list drops P-1 of walkthrough 409 (409 itself is
   not edited).
+- The walkthrough **and the PR body** state the user-visible behaviour change of §5 explicitly: a
+  user-written `--once` or `--alarm-frame` line with a misplaced `--format`, `--interval-ms` or
+  `--remote-view` changes from "flag ignored" to "blank label" or "no vignette" (exit 0, quiet),
+  with the documentation-only diagnostic (the Options by mode table of `Docs/LOCKSCREEN_WIDGET.md`
+  §6).
 - ADR: none. The change enforces what §6 and RVI9 already document and adds no decision; the
   lock-screen adapter ADR (2026-10-15) is unchanged.
 
@@ -270,3 +312,15 @@ Commands while iterating: `cargo nextest run --locked -p soos-lockstatus --all-f
   stderr (LKA6, ITA44) — preserved through the unchanged quiet rule.
 - GNOME extension exact four-key line (RVI8/RVI9, LKG) — argv unchanged, output unchanged.
 - No new I/O, no daemon contact on the error path, no panic path (no `unwrap`/`expect`).
+
+## 10. Revision 1 (plan evaluator, `AI/plan_evaluator_report.md`, REVISION_REQUIRED)
+
+| Finding | Resolution |
+|---|---|
+| F1 (MAJOR) "run without `--once`" cannot work (clap reports the missing mode first) | §7 §9 row now gives the documentation-only diagnostic (compare with the Options by mode table); quiet exit 0 for `--once` / `--alarm-frame` kept (LKA6, ITA44); no `IsTerminal` mechanism (§5) |
+| F2 (MINOR) `--alarm-frame` side undocumented | §5 row states the vignette never shows; §7 adds the §13.3 sentence and the §13.4 Limits cause |
+| F3 (MINOR) LMF3/LMF4 hermeticity | LMF4 drops the live signal (`XDG_RUNTIME_DIR` unset); LMF3 `--watch` case uses an absent temp `--socket`, `XDG_RUNTIME_DIR` unset, `try_wait` to a 5 s deadline, always `kill` + `wait` |
+| F4 (MINOR) LMF5 hard-coded | LMF5 extracts every invocation from the packaged files and the Docs snippets (`Docs/LOCKSCREEN_WIDGET.md`, `Docs/GUI_APPLICATION.md`) with a minimum count |
+| F5 (MINOR) behaviour change unstated | §5 "User-visible behaviour change" paragraph; §7 requires it in the walkthrough and the PR body |
+| F6 (INFO) `value_source` semantics | §4.1 doc-comment sentence: only `CommandLine` is refused, deliberately; `env =` would bypass |
+| F7 (INFO) Q1 default agreed | unchanged |
