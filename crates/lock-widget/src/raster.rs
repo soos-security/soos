@@ -75,6 +75,19 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// The bytes of the `count` pixels of row `y` starting at column `x` (`4 * count` bytes);
+    /// `None` when the span is empty or leaves the canvas. Bounds-checked, used by the vignette
+    /// row copies.
+    pub(crate) fn row_span_mut(&mut self, x: u32, y: u32, count: u32) -> Option<&mut [u8]> {
+        let last = x.checked_add(count)?.checked_sub(1)?;
+        if last >= self.width {
+            return None;
+        }
+        let start = self.offset(x, y)?;
+        let len = usize::try_from(count).ok()?.checked_mul(4)?;
+        self.data.get_mut(start..start.checked_add(len)?)
+    }
+
     fn put(&mut self, x: u32, y: u32, color: Rgb) {
         let Some(at) = self.offset(x, y) else {
             return;

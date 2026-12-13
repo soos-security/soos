@@ -165,8 +165,13 @@ output over budget gets no widget surface; that swaylock-plugin then shows its o
 an assumption to confirm on hardware, matrix LKA14). Shared memory is therefore 4 bytes per pixel
 of each output (128 MiB for an output at the per-output budget, 256 MiB for two of them) when the
 compositor releases each buffer promptly, and at most twice that (512 MiB) on a compositor that
-keeps holding the buffer it last received. The widget redraws at most 30 times per second and only
-while something moves; once the state is stable it draws nothing.
+keeps holding the buffer it last received. The intruder alarm vignette (§13.2) adds a colour cache
+of at most `MAX_VIGNETTE_CACHE_BYTES` (9 000 000 bytes for all outputs together, about 0.13 byte
+per output pixel; an output whose cache would pass it shows no vignette). The widget redraws at
+most 30 times per second and only while something moves; once the state is stable it draws
+nothing. It re-reads the alarm signal file every 500 ms; while the alarm is live it repaints the
+vignette bands at each strobe edge (about 7.9 times per second, 2 with reduced motion), at a cost
+estimated offline under 2 % of one core (host measurement E-W2 pending).
 
 ## 5. hyprlock
 
@@ -625,7 +630,7 @@ password field keeps working meanwhile.
 With `SOOS_REDUCE_MOTION=1` it pulses once per second instead.
 
 **Other lockers**: hyprlock shows a 0.5 Hz approximation of this vignette and `soos-lock-widget`
-(swaylock-plugin) is planned to draw the strobe itself; see §13. GNOME has no vignette yet (a
+(swaylock-plugin) draws the strobe itself; see §13. GNOME has no vignette yet (a
 follow-up of GitHub #743 through `--watch --alarm`).
 
 ### 12.4 Limits
@@ -676,10 +681,42 @@ reader ever writes the signal: only `soos-remote` does.
 
 ### 13.2 `soos-lock-widget` (swaylock-plugin)
 
-Planned in the second half of GitHub #743 part 4 (PR 4b): the widget re-reads the signal every
-500 ms and draws the vignette itself, strobe ×3 from `soos_intruder::strobe::steps` (1 Hz pulse
-with `--reduce-motion` or `SOOS_REDUCE_MOTION=1`), under its own scan widget and swaylock's
-indicator, with nothing to configure. Until it ships, swaylock-plugin shows no vignette.
+> **Photosensitivity warning.** The widget shows the §12 **strobe** by default: three 60 ms
+> flashes, then 460 ms dark (a 760 ms period, about 8.3 Hz inside each burst), in saturated red over
+> about 59 % of the screen. That is above the **WCAG 2.3.1** threshold of three flashes per second.
+> Set `SOOS_REDUCE_MOTION=1` in the locker's environment, or start the widget with
+> `--reduce-motion`, to get the **1 Hz** pulse (500 ms on, 500 ms off) instead.
+
+Nothing to configure: the widget of §4 shows the vignette by itself (GitHub #743 part 4b,
+`crates/lock-widget/src/vignette.rs`).
+
+- **Reading.** A timer re-reads the signal every 500 ms (`ALARM_WATCH_POLL_MS`) on the widget's
+  main thread through `soos_lockstatus::alarm::alarm_live` (the reader rule of §13.1). It never
+  waits for the daemon: the scan-state poller is unchanged. The vignette starts at most 0.5 s after
+  the signal is written and ends at most 0.5 s after it stops being live (expiry, idle write or
+  deletion). A read that changes nothing draws nothing.
+- **Rhythm.** The steps come from `soos_intruder::strobe::steps` (strobe ×3, or the 1 Hz pulse
+  under reduced motion, the widget's existing `resolve_motion_prefs`). A burst starts on at the
+  widget's monotonic time of the first live read; a heartbeat that keeps the signal live never
+  restarts it, and a gap starts a new one. One strobe timer, armed only while live, wakes at the
+  absolute deadline of each edge computed from the burst origin, so the steps never drift and every
+  output flashes in step (one draw of all outputs per edge).
+- **Layering.** The vignette is drawn on the widget's background layer: background, vignette, then
+  the ring, star, label and remote-view line, which stay on top of it where the widget box overlaps
+  the bottom band. The centre (64 % × 64 %) is never written, and swaylock-plugin draws its own
+  indicator above the layer. No seat is bound: the vignette can neither read nor block input.
+- **Skipped, never shifted.** When the compositor still holds every buffer of an output, the frame
+  is retried after 33 ms and draws the state of its own time: a flash can be skipped on that
+  output, but the rhythm is never shifted.
+- **Cost and memory.** The colours of the bands are computed once per output size into a cache of
+  `4 × (band + band²)` bytes (151 320 bytes at 1920 × 1080), built at the first live frame and
+  dropped when the output is resized or removed. Each edge only copies cached rows into the four
+  bands, with no per-pixel arithmetic and no allocation. All caches together stay within
+  `MAX_VIGNETTE_CACHE_BYTES` (9 000 000 bytes); an output whose cache would pass it, or cannot be
+  allocated, shows no vignette (fail-off, one stderr line per run, never the alarm state). The CPU
+  figure of §13.4 is an offline estimate until the host measurement E-W2.
+- **Pending host checks.** The swaylock-plugin device checks E-W1 to E-W4 (look, CPU, multi-output
+  phase, start and end latency) are recorded as pending owner device checks (matrix ITA46, ITA47).
 
 ### 13.3 hyprlock
 
@@ -753,9 +790,9 @@ include this block: it depends on each output's size.
 
 ### 13.4 Limits
 
-One table for all lockers. The `soos-lock-widget` column describes the planned PR 4b behaviour.
+One table for all lockers.
 
-| | quickshell snippet (§12) | `soos-lock-widget` (swaylock-plugin, PR 4b) | hyprlock 0.9.5 |
+| | quickshell snippet (§12) | `soos-lock-widget` (swaylock-plugin) | hyprlock 0.9.5 |
 |---|---|---|---|
 | Flash pattern | strobe ×3, exact | strobe ×3, exact (absolute timer deadlines; one compositor frame of jitter) | **about 0.5 Hz blink** (1 s on, 1 s off). The reload period is 1 s plus the command's run time plus loop latency, because the timer is re-planted after each callback (`Image.cpp:20-25`, `Timer.cpp:3-10`), so a periodic 2 s on or 2 s off phase appears; it can only get slower, never faster. The strobe is impossible: `reload_time` counts whole seconds (`Image.cpp:70-76`) |
 | Reduced motion (`SOOS_REDUCE_MOTION=1`) | 1 Hz pulse | 1 Hz pulse (or `--reduce-motion`) | unchanged 0.5 Hz (already slower than 1 Hz) |
