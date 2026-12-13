@@ -640,14 +640,13 @@ fn invocation_of_line(line: &str) -> Option<Vec<String>> {
         rest
     } else if let Some(rest) = line.strip_prefix("reload_cmd = soos-lockstatus ") {
         rest
-    } else if let Some(after) = line.strip_prefix("text = cmd[update:") {
+    } else {
+        let after = line.strip_prefix("text = cmd[update:")?;
         let (digits, tail) = after.split_once(']')?;
         if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
         tail.strip_prefix(" soos-lockstatus ")?
-    } else {
-        return None;
     };
     Some(
         rest.split_whitespace()
