@@ -3,7 +3,7 @@
 - **Date**: 2026-12-13
 - **Target Branch**: `fix/lockstatus-mode-flags`
 - **Base (merge-base)**: `ec461395`
-- **Reviewed-Diff-Fingerprint**: `1b91bd0927aae9e46cd767bfd2bda9ff8e424bdc94e48a0bfeb81fe95e6ef1a2`
+- **Reviewed-Diff-Fingerprint**: `20fb784d21e527978b092c0b7203aa60101e3c5d57e5c7979952d9f0a52fa086`
 - **Audited Files**: `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_lockstatus_mode_flags.md`,
   `AI/auditor_constraints_lockstatus_mode_flags.md`, `AI/walkthroughs/418_lockstatus_mode_flags.md`,
   `Docs/LOCKSCREEN_WIDGET.md`, `crates/lockstatus/src/args.rs`, `crates/lockstatus/src/main.rs`,
@@ -27,6 +27,14 @@ C1–C12. No CRITICAL or MAJOR finding.
 - `git diff 38ee7ffa -- crates/lockstatus/tests` is empty: the red contract was not touched by the
   developer commits.
 - No inline `mod tests` in the diff.
+- Re-review of `d15815fd` (CI clippy 1.98 `question_mark` lint): in the LMF5 helper
+  `invocation_of_line` (`lockstatus_cli_tests.rs:643`), the last `else if let Some(after) =
+  line.strip_prefix("text = cmd[update:") {…} else { return None; }` became `else { let after =
+  line.strip_prefix(…)?; … }`. A failed prefix still returns `None`, and the success path is
+  unchanged byte for byte. No assertion, input, expected value or count changed, and the helper is
+  equivalent, so LMF5 extracts the same 10 invocations. The red contract is changed only by this
+  lint rewrite. LMF1 to LMF5 are green, and the crate's clippy
+  (`--all-targets --all-features -D warnings`) is clean.
 
 ## 3. Deep Reasoning Audit
 
