@@ -9,7 +9,7 @@
   soos-kbd-backlight Crate"; pointer line appended to ADR 2026-12-12 "Intruder Alarm Lights
   Through OpenRGB"
 - **Matrix criteria**: ITA55, ITA56, ITA61 (verified); ITA57 to ITA60 (implemented, host evidence
-  E-K1 owed by the owner, E-K2 to E-K4 pending a laptop with a white UPower backlight, QK2)
+  E-K1 probe done, its live-signal part owed by the owner, E-K2 to E-K4 pending a laptop with a white UPower backlight, QK2)
 - **Number**: 416 went to PR 4b (`416_intruder_lock_widget_vignette.md`, #831, now on
   `origin/main`); 417 is free there.
 
@@ -135,10 +135,14 @@ critical path is not affected (a leaf library with two locked dependencies).
 
 ## 8. Host evidence
 
-- **E-K1** (owner's host, owed, run by the owner): `soos-lights probe kbd-list` should print
-  `upower keyboard backlights: 0` and exit 0; a hand-written live signal file (as E5, never the
-  siren) flashes the OpenRGB devices as before and logs one INFO `no keyboard backlight`. Agents
-  do not run it: it talks to the real system bus.
+- **E-K1** (owner's host), two parts:
+  - **Probe, done 2026-12-13** by the orchestrating session with the branch build
+    (`target/debug/soos-lights probe kbd-list`, read-only on the system bus, nothing written,
+    nothing audible): printed `upower keyboard backlights: 0` and exited 0, as specified for this
+    host (UPower 1.91.3, no `KbdBacklight` object; the Legion keyboard is RGB through OpenRGB).
+  - **Live signal, owed (owner)**: a hand-written live signal file (as E5, never the siren)
+    flashes the OpenRGB devices as before and logs one INFO `no keyboard backlight`. It drives the
+    owner's lights, so it waits for the owner.
 - **E-K2 to E-K4** (pending, QK2): a laptop with a white UPower backlight — the visible 150/750
   blink and the restore, `kill -9` during the blink then the replay, a reboot during the blink
   then the replay after `systemd-backlight`.
