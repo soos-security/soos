@@ -1323,13 +1323,17 @@ function requestLostMode() {
 
 // --- locate this PC (GitHub #679; a fresh passkey assertion every time) -----------------
 // The position is shown on this page only: never stored, cached or sent anywhere else, and no
-// map or tile is ever loaded. The "Open in maps" link is built only when the owner taps it, as
-// a geo: URI handed to the phone's own map app.
+// map or tile is ever loaded. The "Open in maps" link is built only when the owner taps it and
+// handed to the phone's own map app: a geo: URI, or on iPhone and iPad (whose WebKit has no geo:
+// handler) an Apple Maps universal link, which iOS opens in the Maps app (GitHub #679).
 
 const LOCATE_PATH = "/api/locate";
 const LOCATE_OPTIONS_PATH = "/api/auth/locate/options";
 const LOCATE_LABEL = "Locate this PC";
 const LOCATE_MAPS_LABEL = "Open in maps";
+// The Apple Maps universal link base: a navigation target the owner taps, never fetched by the
+// page (no request, no tile); the only https URL of this block.
+const LOCATE_APPLE_MAPS_URL = "https://maps.apple.com/";
 const locateSection = document.querySelector("section.locate");
 const locateButton = locateSection.querySelector(".locate-start");
 const locatePositionNode = locateSection.querySelector(".locate-position");
@@ -1430,13 +1434,18 @@ function requestLocate() {
     });
 }
 
-// Built only on this tap, from the position in memory; nothing is fetched by the page.
+// Built only on this tap, from the position in memory; nothing is fetched by the page. iPhone
+// and iPad WebKit (the homeScreen probe, also true for iPadOS in desktop mode) has no geo:
+// handler, so it gets the Apple Maps universal link; every other platform gets geo:.
 function openLocateInMaps() {
   if (locatePosition === null) {
     return;
   }
   const point = locatePosition.lat.toFixed(6) + "," + locatePosition.lon.toFixed(6);
-  window.location.assign("geo:" + point + "?q=" + point);
+  const link = browserCapabilities().homeScreen
+    ? LOCATE_APPLE_MAPS_URL + "?ll=" + point + "&q=" + point
+    : "geo:" + point + "?q=" + point;
+  window.location.assign(link);
 }
 
 setText(locateButton, LOCATE_LABEL);

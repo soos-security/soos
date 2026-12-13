@@ -1,6 +1,6 @@
 //! End-to-end contract tests of locating the PC from the phone through `soos-remote` (GitHub
 //! #679, ADR 2026-12-12 "Locate the PC on Request From the Phone: a Narrow Exception to the
-//! No-Location Rule"; matrix RLOC1–RLOC12).
+//! No-Location Rule"; matrix RLOC1–RLOC13).
 //!
 //! Same deterministic harness as `lost_mode_server_tests.rs` (frozen paused clock, scripted
 //! logind, raw HTTP/1.1 over the Unix socket in a `TempDir`); GeoClue is replaced by a scripted
@@ -466,6 +466,34 @@ async fn test_rloc9_no_other_route_shows_the_position() {
         h.get_via(&Via::Tailnet, "/api/status").await.status,
         status_before.status
     );
+}
+
+/// RLOC13 (iOS follow-up of #679): the served page carries the Apple Maps universal link base for
+/// the iPhone tap, and the served Content-Security-Policy still lets the page fetch nothing but
+/// its own origin: the link is a top-level navigation the owner taps, which `connect-src`,
+/// `img-src` and `default-src 'self'` do not cover and which the page never fetches.
+#[tokio::test(start_paused = true)]
+async fn test_rloc13_apple_maps_link_served_and_csp_unchanged() {
+    let (h, locator) = harness_with(LocateMode::OnRequest).await;
+    let r = h.get_via(&Via::Tailnet, "/app.js").await;
+    assert_eq!(r.status, 200);
+    r.assert_mandatory_headers();
+    let js = String::from_utf8_lossy(&r.body).to_string();
+    assert_eq!(
+        js.matches("const LOCATE_APPLE_MAPS_URL = \"https://maps.apple.com/\";")
+            .count(),
+        1
+    );
+    assert!(js.contains("? LOCATE_APPLE_MAPS_URL + \"?ll=\" + point + \"&q=\" + point"));
+    assert!(js.contains(": \"geo:\" + point + \"?q=\" + point;"));
+    let csp = r.header("content-security-policy").expect("CSP");
+    for directive in ["default-src 'self'", "connect-src 'self'", "img-src 'self'"] {
+        assert!(csp.contains(directive), "{csp}");
+    }
+    assert!(!csp.contains("maps.apple.com"), "{csp}");
+    assert_eq!(r.header("referrer-policy"), Some("no-referrer"));
+    // Serving the page never asks for a position.
+    assert_eq!(locator.calls(), 0);
 }
 
 /// RLOC10: the `locate` key of `remote.toml`: absent is `off`; only `off` and `on_request`

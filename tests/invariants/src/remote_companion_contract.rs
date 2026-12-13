@@ -1265,7 +1265,15 @@ fn test_rmc_s8_app_js_is_textcontent_only_and_carries_the_ui_constants() {
     }
     // The one https URL allowed is the APK fallback of the "Open in the soos app" intent link, a
     // navigation target the user taps, never fetched by the page (ADR 2026-12-11, ATW3).
-    let js = read("crates/remote/assets/app.js").replacen(APK_URL_CONSTANT, "", 1);
+    // The Apple Maps universal link base of the locate tap (LOC-S10), also a tapped navigation
+    // target never fetched, is the second and last exemption, once.
+    let js = read("crates/remote/assets/app.js")
+        .replacen(APK_URL_CONSTANT, "", 1)
+        .replacen(
+            crate::remote_locate_contract::APPLE_MAPS_URL_CONSTANT,
+            "",
+            1,
+        );
     for forbidden in [
         "innerHTML",
         "outerHTML",

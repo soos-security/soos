@@ -18,6 +18,9 @@
 //! - LOC-S8 documentation, ADR, matrix rows and walkthrough 407.
 //! - LOC-S9 the answer is wiped once written and never printed by `Debug`; Funnel is opt-in
 //!   (`locate_funnel`).
+//! - LOC-S10 on iPhone and iPad (the `homeScreen` feature probe, no User-Agent) the tap opens the
+//!   Apple Maps universal link `https://maps.apple.com/?ll=<lat>,<lon>&q=<lat>,<lon>` instead
+//!   of `geo:`, which iOS cannot open; one navigation either way, nothing fetched.
 
 #![allow(
     clippy::unwrap_used,
@@ -45,6 +48,11 @@ const INDEX: &str = "crates/remote/assets/index.html";
 const SW_JS: &str = "crates/remote/assets/sw.js";
 const ADR_TITLE: &str =
     "Locate the PC on Request From the Phone: a Narrow Exception to the No-Location Rule";
+
+/// The Apple Maps universal link base of the locate block (LOC-S10): the only https URL of the
+/// block, a navigation target the owner taps, never fetched by the page.
+pub(crate) const APPLE_MAPS_URL_CONSTANT: &str =
+    "const LOCATE_APPLE_MAPS_URL = \"https://maps.apple.com/\";";
 
 /// Production code (comments stripped, trailing test module removed) of `rel`.
 fn code_of(rel: &str) -> String {
@@ -365,6 +373,11 @@ fn test_loc_s6_geoclue_only_when_on_request() {
 #[test]
 fn test_loc_s7_web_app_no_third_party_and_link_on_tap() {
     let (outside, block) = split_locate_block(&read(APP_JS));
+    // Narrowed by the iOS fix of the maps link (GitHub #679 follow-up, ADR amendment): the
+    // Apple Maps universal link constant (LOC-S10) is exempted once; every other ban still
+    // covers the whole block.
+    assert_eq!(block.matches(APPLE_MAPS_URL_CONSTANT).count(), 1);
+    let checked = block.replacen(APPLE_MAPS_URL_CONSTANT, "", 1);
     for forbidden in [
         "http://",
         "https://",
@@ -386,7 +399,7 @@ fn test_loc_s7_web_app_no_third_party_and_link_on_tap() {
         "setInterval",
         "setTimeout",
     ] {
-        let code_only: String = block
+        let code_only: String = checked
             .lines()
             .filter(|l| !l.trim_start().starts_with("//"))
             .collect::<Vec<_>>()
@@ -520,4 +533,65 @@ fn test_loc_s9_answer_wiped_and_funnel_opt_in() {
     ));
     let config = code_of("crates/remote/src/config.rs");
     assert!(config.contains("let locate_funnel = file.locate_funnel.unwrap_or(false);"));
+}
+
+/// LOC-S10 (GitHub #679 iOS follow-up): iPhone and iPad WebKit cannot open `geo:` ("the address
+/// is invalid"), so the tap handler opens the Apple Maps universal link there, chosen by the
+/// `homeScreen` feature probe (no User-Agent, RXB-S6); every other platform keeps `geo:`. Both
+/// links are built from the position in memory, six decimals, and go through the one
+/// `window.location.assign(`.
+#[test]
+fn test_loc_s10_apple_maps_universal_link_on_ios() {
+    let app = read(APP_JS);
+    let (outside, block) = split_locate_block(&app);
+    assert_eq!(
+        app.matches("maps.apple.com").count(),
+        1,
+        "one Apple Maps URL"
+    );
+    assert!(!outside.contains("maps.apple.com"));
+    assert!(!outside.contains("LOCATE_APPLE_MAPS_URL"));
+    assert_eq!(block.matches(APPLE_MAPS_URL_CONSTANT).count(), 1);
+    assert_eq!(
+        block.matches("LOCATE_APPLE_MAPS_URL").count(),
+        2,
+        "defined once, used once"
+    );
+    let tap = block_after(&block, "function openLocateInMaps() {");
+    for needle in [
+        "if (locatePosition === null) {",
+        "const point = locatePosition.lat.toFixed(6) + \",\" + locatePosition.lon.toFixed(6);",
+        "const link = browserCapabilities().homeScreen",
+        "? LOCATE_APPLE_MAPS_URL + \"?ll=\" + point + \"&q=\" + point",
+        ": \"geo:\" + point + \"?q=\" + point;",
+        "window.location.assign(link);",
+    ] {
+        assert!(tap.contains(needle), "tap handler: {needle}");
+    }
+    assert_eq!(tap.matches("window.location.assign(").count(), 1);
+    let ios = tap.find("LOCATE_APPLE_MAPS_URL").unwrap();
+    let null_check = tap.find("locatePosition === null").unwrap();
+    assert!(null_check < ios, "no link without an answered position");
+    // Feature detection only: the probe that already words the iPhone push hints.
+    for forbidden in [
+        "userAgent",
+        "navigator.platform",
+        "maxTouchPoints",
+        "vendor",
+    ] {
+        assert!(!block.contains(forbidden), "locate block: {forbidden}");
+    }
+    let doc = read("Docs/REMOTE_COMPANION.md");
+    assert!(
+        doc.contains("maps.apple.com"),
+        "REMOTE_COMPANION.md names the Apple link"
+    );
+    let decisions = read("AI/DECISIONS.md");
+    assert!(
+        decisions.contains("maps.apple.com"),
+        "the ADR amendment names the Apple link"
+    );
+    let matrix = read("AI/VERIFICATION_MATRIX.md");
+    assert!(matrix.contains("| LOC-S10 |"), "matrix row LOC-S10");
+    assert!(exists("AI/walkthroughs/415_locate_maps_link_ios.md"));
 }
