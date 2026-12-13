@@ -1157,10 +1157,11 @@ mod ia2b {
     }
 }
 
-/// Part 4 (GitHub #743, spec §4.6 tests 25–27 and 29, matrix ITA43–ITA45 and ITA48), text
+/// Part 4 (GitHub #743, spec §4.6 tests 25–29, matrix ITA43–ITA46 and ITA48), text
 /// only like `ia2`: the vignette constants of `soos-lockstatus` tied to the §12 snippet, the
 /// forbid-unsafe count of project-facts tied to the list, the read-only adapters, and the
-/// hyprlock section 13 of `Docs/LOCKSCREEN_WIDGET.md` (0.5 Hz blink).
+/// hyprlock section 13 of `Docs/LOCKSCREEN_WIDGET.md` (0.5 Hz blink), and the strobe scheduling
+/// of `soos-lock-widget` (test 28, PR 4b).
 mod ia4 {
     use crate::remote_companion_contract::{production_part, read, strip_comments, workspace_root};
 
@@ -1397,5 +1398,62 @@ mod ia4 {
             !read(HYPRLOCK_CONF).contains("alarm"),
             "{HYPRLOCK_CONF} stays unchanged (no alarm block)"
         );
+    }
+
+    const WIDGET_WAYLAND: &str = "crates/lock-widget/src/wayland.rs";
+    const WIDGET_VIGNETTE: &str = "crates/lock-widget/src/vignette.rs";
+
+    /// The body of `fn <name>(` in `code`, from its opening brace to the matching closing one.
+    fn fn_body(code: &str, signature: &str) -> String {
+        let start = code
+            .find(signature)
+            .unwrap_or_else(|| panic!("the source defines `{signature}`"));
+        let open = start + code[start..].find('{').expect("a function body");
+        let mut depth = 0usize;
+        for (offset, c) in code[open..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return code[open..=open + offset].to_string();
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("unbalanced body of `{signature}`");
+    }
+
+    /// Test 28 (ITA46, spec §4.3.2 and §4.3.3, PR 4b): the widget reads the alarm through
+    /// `alarm_live` every `ALARM_WATCH_POLL_MS` and schedules the strobe on absolute deadlines
+    /// (`TimeoutAction::ToInstant`) from the shared step table; `paint_vignette` only copies
+    /// precomputed colours (no `vignette_alpha(` and no `mix(` in its body).
+    #[test]
+    fn test_ia4_lock_widget_strobes_on_absolute_deadlines_from_the_cache() {
+        let wayland = strip_comments(production_part(&read(WIDGET_WAYLAND)));
+        for needle in [
+            "alarm_live(",
+            "ALARM_WATCH_POLL_MS",
+            "TimeoutAction::ToInstant",
+        ] {
+            assert!(
+                wayland.contains(needle),
+                "{WIDGET_WAYLAND} must contain `{needle}`"
+            );
+        }
+        assert!(
+            wayland.contains("strobe_steps") || wayland.contains("VignetteState"),
+            "{WIDGET_WAYLAND} must drive the strobe from `strobe_steps` or `VignetteState`"
+        );
+
+        let vignette = strip_comments(production_part(&read(WIDGET_VIGNETTE)));
+        let body = fn_body(&vignette, "pub fn paint_vignette(");
+        for banned in ["vignette_alpha(", "mix("] {
+            assert!(
+                !body.contains(banned),
+                "`paint_vignette` must paint from the cache only, not call `{banned}`"
+            );
+        }
     }
 }

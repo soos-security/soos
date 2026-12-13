@@ -11,7 +11,8 @@
 //! send input, and it cannot unlock or start anything.
 //!
 //! Everything except [`wayland`] is pure and unit-tested: [`scene`] (motion), [`layout`]
-//! (geometry and memory bounds), [`raster`] and [`font`] (CPU drawing), [`render`].
+//! (geometry and memory bounds), [`raster`] and [`font`] (CPU drawing), [`render`], [`vignette`]
+//! (the intruder alarm edge vignette, GitHub #743).
 
 #![forbid(unsafe_code)]
 
@@ -22,4 +23,5 @@ pub mod palette;
 pub mod raster;
 pub mod render;
 pub mod scene;
+pub mod vignette;
 pub mod wayland;
