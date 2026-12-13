@@ -195,7 +195,9 @@ label {
 `soos-lockstatus --once` prints one rendering without a newline and exits 0 within 300 ms in
 every case (daemon down, socket missing, stalled answer), never writes to stderr (hyprlock renders
 stdout as Pango markup; the output never contains `<`, `>` or `&`). Formats: `text` (words only,
-nothing while idle), `glyph`, `label` (glyph, two spaces, words). Keep `update:500` or slower. The
+nothing while idle), `glyph`, `label` (glyph, two spaces, words). `--format` is accepted only
+with `--once`; with `--once`, any usage error (a flag of another mode included) prints nothing and
+exits 0, so the label goes empty. Keep `update:500` or slower. The
 glyphs come from the hyprlock host's font fallback (DejaVu Sans covers them).
 
 ## 6. `soos-lockstatus --watch` (desktop adapters, diagnostics)
@@ -221,7 +223,7 @@ With `--remote-view` (GitHub #763) every line carries a fourth key, `remote_view
 `false`; a change of the flag alone also writes a line, and a line is at most 128 bytes. Plain
 `--watch` never writes the key, so a consumer that checks the exact key set of plain `--watch` is
 unaffected; the GNOME Shell extension (§11) runs `--watch --remote-view` and requires the four
-keys. `--remote-view` requires `--watch`.
+keys. `--remote-view` and `--interval-ms` require `--watch` (any other use is a usage error).
 
 ```sh
 soos-lockstatus --watch --alarm
@@ -238,6 +240,31 @@ often than without `--alarm`; a change of `alarm` alone writes a line (start and
 500 ms), and a line is at most 144 bytes. Plain `--watch` and `--watch --remote-view` are unchanged
 byte for byte, even while the alarm is live, so the GNOME Shell extension (§11), which accepts an
 exact key set, is unaffected. `--alarm` requires `--watch` (any other use is a usage error).
+
+### Options by mode
+
+Exactly one mode is given: `--once`, `--watch`, `--alarm-frame` or `--alarm-svg`. "Used" means the
+mode reads the option; "refused" means a usage error (see the exit table below). Presence, not
+value, decides: an explicit default such as `--watch --format text` or `--once --interval-ms 500`
+is refused like any other value.
+
+| Option | `--once` | `--watch` | `--alarm-frame` | `--alarm-svg` |
+|---|---|---|---|---|
+| `--format <text\|glyph\|label>` | used | refused | refused | refused |
+| `--interval-ms <N>` | refused | used (clamped to 250..=2000) | refused | refused |
+| `--remote-view` | refused | used | refused | refused |
+| `--alarm` | refused | used | refused | refused |
+| `--on-path`, `--off-path` | refused | refused | used (both required) | refused |
+| `--frame-size` | refused | refused | refused | used (required) |
+| `--socket` | used | used | ignored | ignored |
+| `--reduce-motion` | used | ignored | ignored | ignored |
+
+| The command line contains | Result of a usage error (a refused option included) |
+|---|---|
+| `--once` or `--alarm-frame` | exit 0, stdout and stderr empty (hyprlock shows an empty label or keeps the current image) |
+| neither | exit 2, the error on stderr, stdout empty |
+
+`--help` and `--version` keep priority over every check.
 
 ## 7. Per-user coordination
 
@@ -297,7 +324,7 @@ scan about every 4.24 s), the turn continues from scan to scan.
 | Widget missing, swaylock-plugin colour shown | no wlr-layer-shell in swaylock-plugin's nested server, `libwayland-client.so` missing (workspace build only), or an output over the pixel budget or out of shared memory | read the widget's stderr (swaylock-plugin forwards it): one line names the setup error or the skipped output, never the state |
 | Always idle although the daemon runs and scans | the daemon's logind session check (at most 250 ms, `LOCK_STATE_SESSION_CHECK_TIMEOUT_MS`) answers after the client's 250 ms budget: every poll times out and backs off (the daemon would answer Idle on such a timeout anyway) | check `systemd-logind` health; `soos-lockstatus --watch` shows `"available":false` |
 | GNOME: no card on the lock screen | extension not enabled for this user, shell version not in `metadata.json`, kill switch present, or no root-owned `soos-lockstatus` in `/usr/bin` or `/usr/local/bin` (the card then stays Idle) | §11: `gnome-extensions info soos-lockscreen@soos`; `journalctl --user -b \| grep soos-lockscreen` |
-| hyprlock label empty | `soos-lockstatus` not on hyprlock's `PATH`; idle with `--format text` | use an absolute path; use `--format label` |
+| hyprlock label empty | `soos-lockstatus` not on hyprlock's `PATH`; idle with `--format text`; a flag of another mode next to `--once` (for example `--interval-ms` or `--remote-view`): a usage error with `--once` prints nothing | use an absolute path; use `--format label`; compare the command with the Options by mode table (§6): with `--once` only `--format`, `--reduce-motion` and `--socket` (running the command without `--once` cannot show the error: the missing mode is reported first) |
 
 ## 10. Security notes
 
@@ -758,6 +785,10 @@ image {
 }
 ```
 
+Put only `--on-path` and `--off-path` after `--alarm-frame`: any other flag of another mode
+(`--format`, `--interval-ms`, `--remote-view`, `--alarm`) is a quiet usage error, the command
+prints nothing and hyprlock keeps the transparent frame, so the vignette never shows.
+
 - `monitor =` names the output; `size =` is the output **height** in pixels. hyprlock draws an image
   at `size` pixels on its shorter side and scales the texture by `max(size / w, size / h)`
   (`Image.cpp:150-160`), so a frame with the output's aspect ratio and `size` = its height covers
@@ -802,7 +833,7 @@ One table for all lockers.
 | Multi-monitor | in step (one strobe per locker process) | in step (one strobe timer) | one block per output; each block reloads on its own timer, so outputs can be up to about 1 s out of phase |
 | Centre | transparent 64 % × 64 % | untouched 64 % × 64 % | transparent 64 % × 64 % |
 | Input | never (`enabled: false`) | never (no seat) | never (an `image` without `onclick`) |
-| If the soos command fails | n/a | n/a | **the last frame stays** (`Image.cpp:35-45`: an empty output keeps the image; an invalid texture keeps the old asset) until the next successful reload or the unlock; a frozen "on" frame is possible if `soos-lockstatus` disappears mid-lock. Cosmetic, lock-screen only |
+| If the soos command fails | n/a | n/a | **the last frame stays** (`Image.cpp:35-45`: an empty output keeps the image; an invalid texture keeps the old asset) until the next successful reload or the unlock; a frozen "on" frame is possible if `soos-lockstatus` disappears mid-lock; a flag of another mode on the `reload_cmd` line prints nothing on every reload, so the vignette never shows (compare the line with the Options by mode table of §6). Cosmetic, lock-screen only |
 | Cost | Qt timers | < 2 % of one core while live (offline estimate; host measurement E-W2 pending), nothing when not live except a 500 ms file read | one `/bin/sh` and one `soos-lockstatus` per second per block, on hyprlock's main loop (50 ms budget, typically a few ms) |
 | HiDPI | Qt | logical size, as today | `size` in hyprlock's viewport units (to confirm on a scaled output, E-H2) |
 | Not covered | — | — | per-output set-up by hand; no packaged file |

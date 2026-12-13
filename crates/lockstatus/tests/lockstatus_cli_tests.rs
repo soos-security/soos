@@ -343,3 +343,424 @@ fn test_rvi_watch_remote_view_flag_prints_the_key() {
     let (out, _) = run(None, &["--remote-view"]);
     assert!(!out.status.success(), "--remote-view requires --watch");
 }
+
+// ---------------------------------------------------------------------------------------------
+// LMF (Lockstatus Mode Flags; GitHub #743 follow-up, finding P-1 of walkthrough 409; spec
+// `AI/architect_spec_lockstatus_mode_flags.md` §6): every mode flag is refused outside its mode.
+// ---------------------------------------------------------------------------------------------
+
+use clap::error::ErrorKind;
+use soos_lockstatus::args::{
+    Args, ALARM_OUTSIDE_WATCH, FORMAT_OUTSIDE_ONCE, FRAME_PATHS_OUTSIDE_ALARM_FRAME,
+    INTERVAL_OUTSIDE_WATCH, REMOTE_VIEW_OUTSIDE_WATCH,
+};
+use soos_lockstatus::format::OutputFormat;
+use soos_lockstatus::DEFAULT_POLL_INTERVAL_MS;
+
+/// `argv` with the program name in front.
+fn argv(args: &[&str]) -> Vec<String> {
+    std::iter::once("soos-lockstatus")
+        .chain(args.iter().copied())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn assert_refused(args: &[&str], text: &str) {
+    match Args::try_parse_checked(argv(args)) {
+        Ok(parsed) => panic!("{args:?} must be refused with {text:?}, got Ok({parsed:?})"),
+        Err(err) => {
+            assert_eq!(
+                err.kind(),
+                ErrorKind::ArgumentConflict,
+                "{args:?}: wrong error kind: {err}"
+            );
+            assert!(
+                err.to_string().contains(text),
+                "{args:?}: error must name {text:?}, got {err}"
+            );
+        }
+    }
+}
+
+fn assert_accepted(args: &[&str]) -> Args {
+    match Args::try_parse_checked(argv(args)) {
+        Ok(parsed) => parsed,
+        Err(err) => panic!("{args:?} must be accepted, got {err}"),
+    }
+}
+
+#[test]
+fn test_lmf1_try_parse_checked_refuses_mode_flags_outside_their_mode() {
+    let svg = ["--alarm-svg", "on", "--frame-size", "1x1"];
+    let frame = ["--alarm-frame", "--on-path", "/a", "--off-path", "/b"];
+    let with = |base: &[&str], extra: &[&str]| -> Vec<String> {
+        base.iter().chain(extra).map(|s| (*s).to_owned()).collect()
+    };
+    let cases: Vec<(Vec<String>, &str)> = vec![
+        // --format outside --once (an explicit default included).
+        (
+            with(&["--watch"], &["--format", "text"]),
+            FORMAT_OUTSIDE_ONCE,
+        ),
+        (
+            with(&["--watch"], &["--format", "label"]),
+            FORMAT_OUTSIDE_ONCE,
+        ),
+        (with(&svg, &["--format", "glyph"]), FORMAT_OUTSIDE_ONCE),
+        (with(&frame, &["--format", "label"]), FORMAT_OUTSIDE_ONCE),
+        // --interval-ms outside --watch (an explicit default included).
+        (
+            with(&["--once"], &["--interval-ms", "500"]),
+            INTERVAL_OUTSIDE_WATCH,
+        ),
+        (
+            with(&["--once"], &["--interval-ms", "300"]),
+            INTERVAL_OUTSIDE_WATCH,
+        ),
+        (
+            with(&svg, &["--interval-ms", "250"]),
+            INTERVAL_OUTSIDE_WATCH,
+        ),
+        (
+            with(&frame, &["--interval-ms", "250"]),
+            INTERVAL_OUTSIDE_WATCH,
+        ),
+        // --remote-view outside --watch.
+        (
+            with(&["--once"], &["--remote-view"]),
+            REMOTE_VIEW_OUTSIDE_WATCH,
+        ),
+        (with(&svg, &["--remote-view"]), REMOTE_VIEW_OUTSIDE_WATCH),
+        (with(&frame, &["--remote-view"]), REMOTE_VIEW_OUTSIDE_WATCH),
+        // Order of several violations: --alarm, frame paths, --remote-view, --format,
+        // --interval-ms.
+        (
+            with(
+                &svg,
+                &["--interval-ms", "300", "--format", "glyph", "--remote-view"],
+            ),
+            REMOTE_VIEW_OUTSIDE_WATCH,
+        ),
+        (
+            with(&svg, &["--interval-ms", "300", "--format", "glyph"]),
+            FORMAT_OUTSIDE_ONCE,
+        ),
+        (
+            with(&["--once"], &["--alarm", "--remote-view"]),
+            ALARM_OUTSIDE_WATCH,
+        ),
+    ];
+    for (args, text) in &cases {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        assert_refused(&refs, text);
+    }
+}
+
+#[test]
+fn test_lmf2_try_parse_checked_accepts_flags_in_their_mode() {
+    for args in [
+        &["--once"][..],
+        &["--once", "--format", "text"],
+        &["--once", "--format", "glyph"],
+        &["--once", "--format", "label"],
+        &[
+            "--once",
+            "--format",
+            "label",
+            "--reduce-motion",
+            "--socket",
+            "/s",
+        ],
+        &["--watch"],
+        &["--watch", "--interval-ms", "250"],
+        &["--watch", "--interval-ms", "0"],
+        &[
+            "--watch",
+            "--remote-view",
+            "--alarm",
+            "--interval-ms",
+            "2000",
+        ],
+        &[
+            "--alarm-frame",
+            "--on-path",
+            "~/.config/hypr/soos-alarm-on-1920x1080.svg",
+            "--off-path",
+            "~/.config/hypr/soos-alarm-off-1920x1080.svg",
+        ],
+        &["--alarm-svg", "on", "--frame-size", "1920x1080"],
+        &["--alarm-svg", "off", "--frame-size", "1920x1080"],
+    ] {
+        assert_accepted(args);
+    }
+
+    // The explicit values reach the fields.
+    let parsed = assert_accepted(&["--once", "--format", "glyph"]);
+    assert_eq!(parsed.format, OutputFormat::Glyph);
+    let parsed = assert_accepted(&["--watch", "--interval-ms", "250", "--remote-view"]);
+    assert_eq!(parsed.interval_ms, 250);
+    assert!(parsed.remote_view);
+    let parsed = assert_accepted(&["--watch", "--interval-ms", "0"]);
+    assert_eq!(parsed.interval_ms, 0, "clamped later, as today");
+
+    // Defaults when absent.
+    for args in [
+        &["--once"][..],
+        &["--watch"],
+        &["--alarm-svg", "on", "--frame-size", "1x1"],
+    ] {
+        let parsed = assert_accepted(args);
+        assert_eq!(parsed.format, OutputFormat::Text, "{args:?}");
+        assert_eq!(parsed.interval_ms, DEFAULT_POLL_INTERVAL_MS, "{args:?}");
+        assert!(!parsed.remote_view, "{args:?}");
+    }
+
+    // The existing refusals keep their texts.
+    assert_refused(&["--once", "--alarm"], ALARM_OUTSIDE_WATCH);
+    assert_refused(
+        &["--alarm-svg", "on", "--frame-size", "1x1", "--alarm"],
+        ALARM_OUTSIDE_WATCH,
+    );
+    assert_refused(
+        &["--once", "--on-path", "/a"],
+        FRAME_PATHS_OUTSIDE_ALARM_FRAME,
+    );
+    assert_refused(
+        &["--watch", "--off-path", "/b"],
+        FRAME_PATHS_OUTSIDE_ALARM_FRAME,
+    );
+}
+
+/// Runs `args` with `XDG_RUNTIME_DIR` unset, waiting at most 5 s; a child still running at the
+/// deadline is killed and reaped (the test then fails instead of hanging).
+fn run_bounded(args: &[&str]) -> (Output, bool) {
+    let mut child = Command::new(BIN)
+        .args(args)
+        .env_remove("XDG_RUNTIME_DIR")
+        .env_remove("SOOS_REDUCE_MOTION")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut exited = false;
+    while Instant::now() < deadline {
+        if child.try_wait().unwrap().is_some() {
+            exited = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if !exited {
+        let _ = child.kill();
+    }
+    (child.wait_with_output().unwrap(), exited)
+}
+
+#[test]
+fn test_lmf3_misplaced_mode_flags_are_reported_usage_errors() {
+    let dir = runtime_dir();
+    let absent = dir.path().join("absent.sock");
+    let absent = absent.to_str().unwrap();
+    let svg = ["--alarm-svg", "on", "--frame-size", "1x1"];
+    let cases: Vec<(Vec<&str>, &str)> = vec![
+        (
+            svg.iter().copied().chain(["--format", "glyph"]).collect(),
+            FORMAT_OUTSIDE_ONCE,
+        ),
+        (
+            svg.iter()
+                .copied()
+                .chain(["--interval-ms", "300"])
+                .collect(),
+            INTERVAL_OUTSIDE_WATCH,
+        ),
+        (
+            svg.iter().copied().chain(["--remote-view"]).collect(),
+            REMOTE_VIEW_OUTSIDE_WATCH,
+        ),
+        (
+            vec!["--watch", "--format", "label", "--socket", absent],
+            FORMAT_OUTSIDE_ONCE,
+        ),
+    ];
+    for (args, text) in &cases {
+        let (out, exited) = run_bounded(args);
+        assert!(exited, "{args:?}: still running after 5 s (flag ignored)");
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {:?}", out.status);
+        assert!(
+            out.stdout.is_empty(),
+            "{args:?}: stdout must stay empty: {:?}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(text),
+            "{args:?}: stderr must name {text:?}, got {stderr:?}"
+        );
+    }
+}
+
+#[test]
+fn test_lmf4_misplaced_mode_flags_stay_quiet_with_once_and_alarm_frame() {
+    let frame = ["--alarm-frame", "--on-path", "/a", "--off-path", "/b"];
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["--once", "--format", "glyph", "--remote-view"],
+        vec!["--once", "--format", "glyph", "--interval-ms", "300"],
+        frame.iter().copied().chain(["--format", "label"]).collect(),
+        frame
+            .iter()
+            .copied()
+            .chain(["--interval-ms", "250"])
+            .collect(),
+        frame.iter().copied().chain(["--remote-view"]).collect(),
+    ];
+    for args in &cases {
+        let (out, _) = run(None, args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {:?}", out.status);
+        assert!(
+            out.stdout.is_empty(),
+            "{args:?}: a refused flag prints nothing, got {:?}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            out.stderr.is_empty(),
+            "{args:?}: stderr must stay empty, got {:?}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// The argv of a complete fenced `Docs/LOCKSCREEN_WIDGET.md` or hyprlock config line, or `None`
+/// when the line is not a complete invocation.
+fn invocation_of_line(line: &str) -> Option<Vec<String>> {
+    let line = line.trim_start();
+    let rest = if let Some(rest) = line.strip_prefix("soos-lockstatus ") {
+        rest
+    } else if let Some(rest) = line.strip_prefix("reload_cmd = soos-lockstatus ") {
+        rest
+    } else {
+        let after = line.strip_prefix("text = cmd[update:")?;
+        let (digits, tail) = after.split_once(']')?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        tail.strip_prefix(" soos-lockstatus ")?
+    };
+    Some(
+        rest.split_whitespace()
+            .take_while(|word| !word.starts_with('>'))
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+/// Every complete `soos-lockstatus` invocation shipped in the repository (spec §6 LMF5).
+fn shipped_invocations() -> Vec<(String, Vec<String>)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |rel: &str| std::fs::read_to_string(root.join(rel)).unwrap();
+    let mut found = Vec::new();
+
+    // Docs fenced code blocks and the waybar "exec" value.
+    let doc = read("Docs/LOCKSCREEN_WIDGET.md");
+    let mut fenced = false;
+    for (index, line) in doc.lines().enumerate() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            if let Some(args) = invocation_of_line(line) {
+                found.push((format!("Docs/LOCKSCREEN_WIDGET.md:{}", index + 1), args));
+            }
+        }
+    }
+    const EXEC: &str = "\"exec\": \"soos-lockstatus ";
+    for (index, line) in doc.lines().enumerate() {
+        let mut tail = line;
+        while let Some(at) = tail.find(EXEC) {
+            let value = &tail[at + EXEC.len()..];
+            let end = value
+                .find('"')
+                .expect("closing quote of the waybar exec value");
+            found.push((
+                format!("Docs/LOCKSCREEN_WIDGET.md:{} (waybar exec)", index + 1),
+                value[..end].split_whitespace().map(str::to_owned).collect(),
+            ));
+            tail = &value[end..];
+        }
+    }
+
+    // Packaged hyprlock snippet.
+    let conf = read("packaging/lockscreen/hyprlock-soos.conf");
+    for (index, line) in conf.lines().enumerate() {
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        if let Some(args) = invocation_of_line(line) {
+            found.push((
+                format!("packaging/lockscreen/hyprlock-soos.conf:{}", index + 1),
+                args,
+            ));
+        }
+    }
+
+    // GNOME extension fixed argument list.
+    let ext = read("packaging/gnome-shell/soos-lockscreen@soos/extension.js");
+    const SPAWN: &str = "Gio.Subprocess.new([path,";
+    let mut tail = ext.as_str();
+    while let Some(at) = tail.find(SPAWN) {
+        let list = &tail[at + SPAWN.len()..];
+        let end = list.find(']').expect("closing bracket of the argv list");
+        found.push((
+            "packaging/gnome-shell/soos-lockscreen@soos/extension.js".to_owned(),
+            list[..end]
+                .split(',')
+                .map(|item| item.trim().trim_matches('\'').trim_matches('"').to_owned())
+                .filter(|item| !item.is_empty())
+                .collect(),
+        ));
+        tail = &list[end..];
+    }
+    found
+}
+
+#[test]
+fn test_lmf5_shipped_lockscreen_argv_are_accepted() {
+    let found = shipped_invocations();
+    let has = |flags: &[&str]| {
+        found
+            .iter()
+            .filter(|(_, args)| flags.iter().all(|flag| args.iter().any(|arg| arg == flag)))
+            .count()
+    };
+    let counts = [
+        ("total", found.len(), 10),
+        ("--once", has(&["--once"]), 1),
+        (
+            "--watch --remote-view",
+            has(&["--watch", "--remote-view"]),
+            1,
+        ),
+        ("--alarm-frame", has(&["--alarm-frame"]), 1),
+        ("--alarm-svg", has(&["--alarm-svg"]), 1),
+    ];
+    for (name, count, minimum) in counts {
+        assert!(
+            count >= minimum,
+            "extraction of the shipped invocations is broken: {name} found {count}, expected at \
+             least {minimum} (counts found/expected: {:?}; invocations: {found:?})",
+            counts
+                .iter()
+                .map(|(n, c, m)| format!("{n} {c}/{m}"))
+                .collect::<Vec<_>>()
+        );
+    }
+    for (source, args) in &found {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        if let Err(err) = Args::try_parse_checked(argv(&refs)) {
+            panic!("{source}: shipped argv {args:?} is refused: {err}");
+        }
+    }
+}
