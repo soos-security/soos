@@ -3,10 +3,30 @@
 use std::path::PathBuf;
 
 use clap::error::ErrorKind;
-use clap::{CommandFactory, Parser};
+use clap::parser::ValueSource;
+use clap::{CommandFactory, FromArgMatches, Parser};
 
 use crate::alarm::{parse_frame_size, MAX_FRAME_DIM, MAX_FRAME_PATH_BYTES};
 use crate::format::OutputFormat;
+
+/// Usage error of `--alarm` outside `--watch` (text unchanged).
+pub const ALARM_OUTSIDE_WATCH: &str = "--alarm is accepted only with --watch";
+/// Usage error of `--on-path` / `--off-path` outside `--alarm-frame` (text unchanged).
+pub const FRAME_PATHS_OUTSIDE_ALARM_FRAME: &str =
+    "--on-path and --off-path are accepted only with --alarm-frame";
+/// Usage error of an explicit `--format` outside `--once`.
+pub const FORMAT_OUTSIDE_ONCE: &str = "--format is accepted only with --once";
+/// Usage error of an explicit `--interval-ms` outside `--watch`.
+pub const INTERVAL_OUTSIDE_WATCH: &str = "--interval-ms is accepted only with --watch";
+/// Usage error of `--remote-view` outside `--watch`.
+pub const REMOTE_VIEW_OUTSIDE_WATCH: &str = "--remote-view is accepted only with --watch";
+
+/// clap id of [`Args::format`] (the field name). It must stay the exact id: clap 4.6
+/// `ArgMatches::value_source` panics on an unknown id in debug builds and returns `None` (a silent
+/// bypass of the check) in release builds; LMF1 pins it.
+const FORMAT_ID: &str = "format";
+/// clap id of [`Args::interval_ms`] (the field name); same rule as [`FORMAT_ID`].
+const INTERVAL_MS_ID: &str = "interval_ms";
 
 /// Frame of `--alarm-svg`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -39,18 +59,20 @@ pub struct Args {
     /// Print the hyprlock intruder alarm SVG frame of `--frame-size` and exit (set-up helper).
     #[arg(long, value_enum, value_name = "FRAME", requires = "frame_size")]
     pub alarm_svg: Option<SvgFrame>,
-    /// Output format of `--once`.
-    #[arg(long, value_enum, default_value_t = OutputFormat::Text, requires = "once")]
+    /// Output format of `--once` (refused with any other mode).
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     pub format: OutputFormat,
     /// Daemon socket path.
     #[arg(long, default_value = crate::DEFAULT_SOCKET_PATH)]
     pub socket: PathBuf,
-    /// Poll interval of `--watch` in milliseconds (clamped to 250..=2000).
-    #[arg(long, default_value_t = crate::DEFAULT_POLL_INTERVAL_MS, requires = "watch")]
+    /// Poll interval of `--watch` in milliseconds (clamped to 250..=2000; refused without
+    /// `--watch`).
+    #[arg(long, default_value_t = crate::DEFAULT_POLL_INTERVAL_MS)]
     pub interval_ms: u64,
     /// Add the `remote_view` key to every `--watch` line (a `soos-remote` live camera view is
-    /// being served; GitHub #763). Without it the line keeps its three keys.
-    #[arg(long, requires = "watch")]
+    /// being served; GitHub #763). Without it the line keeps its three keys. Refused without
+    /// `--watch`.
+    #[arg(long)]
     pub remote_view: bool,
     /// Add the `alarm` key to every `--watch` line (the intruder alarm wants the lights to
     /// flash; GitHub #743). Without it the line keeps its keys.
@@ -72,27 +94,70 @@ pub struct Args {
 
 impl Args {
     /// The mode checks clap cannot express: `requires` pointing at a boolean flag is satisfied
-    /// by its implicit `false` default, so `--alarm` outside `--watch` and the frame paths
-    /// outside `--alarm-frame` are refused here.
+    /// by its implicit `false` default. Checked in this order, the first violation wins:
+    /// 1. `--alarm` outside `--watch`;
+    /// 2. `--on-path` / `--off-path` outside `--alarm-frame`;
+    /// 3. `--remote-view` outside `--watch`.
+    ///
+    /// `--format` and `--interval-ms` carry a default value, so only the value source tells an
+    /// explicit flag from an absent one: [`Args::try_parse_checked`] checks them.
     ///
     /// # Errors
     ///
     /// A clap usage error naming the misplaced flag.
     pub fn validate(&self) -> Result<(), clap::Error> {
         if self.alarm && !self.watch {
-            return Err(Self::command().error(
-                ErrorKind::ArgumentConflict,
-                "--alarm is accepted only with --watch",
-            ));
+            return Err(Self::command().error(ErrorKind::ArgumentConflict, ALARM_OUTSIDE_WATCH));
         }
         if (self.on_path.is_some() || self.off_path.is_some()) && !self.alarm_frame {
-            return Err(Self::command().error(
-                ErrorKind::ArgumentConflict,
-                "--on-path and --off-path are accepted only with --alarm-frame",
-            ));
+            return Err(
+                Self::command().error(ErrorKind::ArgumentConflict, FRAME_PATHS_OUTSIDE_ALARM_FRAME)
+            );
+        }
+        if self.remote_view && !self.watch {
+            return Err(
+                Self::command().error(ErrorKind::ArgumentConflict, REMOTE_VIEW_OUTSIDE_WATCH)
+            );
         }
         Ok(())
     }
+
+    /// Parses `argv` (program name first) and applies every mode check: clap parsing, then
+    /// [`Args::validate`], then the explicit-value checks of `--format` (only with `--once`) and
+    /// `--interval-ms` (only with `--watch`), decided by `ArgMatches::value_source(..) ==
+    /// Some(ValueSource::CommandLine)` because both carry a default value.
+    ///
+    /// Only `ValueSource::CommandLine` is refused, deliberately: these arguments have no `env =`
+    /// attribute and no `default_missing_value`, so an absent flag is `DefaultValue` and
+    /// `--flag v` / `--flag=v` are `CommandLine`. If `env = ...` is ever added to `format` or
+    /// `interval_ms`, an `EnvVariable` value would bypass the check. `--help` and `--version`
+    /// keep priority: clap reports them while parsing, before any mode check.
+    ///
+    /// # Errors
+    ///
+    /// The clap error of parsing, or an `ArgumentConflict` error naming the misplaced flag.
+    pub fn try_parse_checked<I, T>(argv: I) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString> + Clone,
+    {
+        let matches = Self::command().try_get_matches_from(argv)?;
+        let args =
+            Self::from_arg_matches(&matches).map_err(|err| err.format(&mut Self::command()))?;
+        args.validate()?;
+        if !args.once && from_command_line(&matches, FORMAT_ID) {
+            return Err(Self::command().error(ErrorKind::ArgumentConflict, FORMAT_OUTSIDE_ONCE));
+        }
+        if !args.watch && from_command_line(&matches, INTERVAL_MS_ID) {
+            return Err(Self::command().error(ErrorKind::ArgumentConflict, INTERVAL_OUTSIDE_WATCH));
+        }
+        Ok(args)
+    }
+}
+
+/// Whether the argument `id` was given explicitly on the command line (not its default value).
+fn from_command_line(matches: &clap::ArgMatches, id: &str) -> bool {
+    matches.value_source(id) == Some(ValueSource::CommandLine)
 }
 
 /// An `--on-path` / `--off-path` value: non-empty, at most `MAX_FRAME_PATH_BYTES` bytes, and no

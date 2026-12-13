@@ -6,6 +6,9 @@
 //! failure prints the Idle rendering, and a usage error with `--once` prints nothing. `--watch` prints one JSON line per change until stdout closes (`--remote-view` adds the remote
 //! camera view key, `--alarm` the intruder alarm key).
 //!
+//! Each mode flag is refused outside its mode (`--format` outside `--once`; `--interval-ms`,
+//! `--remote-view` and `--alarm` outside `--watch`; the frame paths outside `--alarm-frame`).
+//!
 //! `--alarm-frame` is run by a hyprlock `image` `reload_cmd` (GitHub #743 part 4): it prints the
 //! on or off frame path of the 0.5 Hz alarm blink, never contacts the daemon, never writes a file
 //! or to stderr, and a usage error with it prints nothing, like `--once`. `--alarm-svg` prints a
@@ -19,7 +22,6 @@ use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::Parser;
 use soos_lockstatus::alarm::{alarm_live, alarm_svg, hyprlock_frame_on, unix_now_ms};
 use soos_lockstatus::args::{Args, SvgFrame};
 use soos_lockstatus::client::monotonic_now_ms;
@@ -41,7 +43,7 @@ fn main() -> ExitCode {
         .iter()
         .skip(1)
         .any(|arg| arg == "--once" || arg == "--alarm-frame");
-    let args = match Args::try_parse_from(&raw).and_then(|args| args.validate().map(|()| args)) {
+    let args = match Args::try_parse_checked(&raw) {
         Ok(args) => args,
         Err(err) => return usage_error(&err, quiet),
     };
