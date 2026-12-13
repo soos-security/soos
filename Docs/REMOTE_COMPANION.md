@@ -2188,10 +2188,18 @@ radius and the time of the fix to that phone only.
   response type's debug output shows the body length only. The journal gets one `remote location request outcome=<word>` line per
   request, with the outcome only (`answered`, `unavailable`, `denied`, `timeout`, `no_fix`,
   `refused`, `rate_limited`, `busy`; refusals rate gated). **"Open in maps"** is built only when
-  you tap it, as a `geo:` link that your phone hands to its own map app; that app then learns the
-  position. The page never loads a map, a tile or any third-party resource (the
-  Content-Security-Policy forbids it). iPhone browsers may not open `geo:` links: copy the
-  coordinates instead.
+  you tap it, from the position the page holds in memory (six decimals), and handed to your
+  phone's own map app, which then learns the position. On iPhone and iPad (every iOS browser is
+  WebKit, which has no `geo:` handler and answered "the address is invalid") it is the Apple Maps
+  universal link `https://maps.apple.com/?ll=<lat>,<lon>&q=<lat>,<lon>`, which iOS opens straight
+  in the Maps app; on every other platform (Android included) it stays a `geo:<lat>,<lon>?q=<lat>,<lon>`
+  link. The page tells them apart with the same feature probe that words the iPhone push hints
+  (`"standalone" in navigator`, true for iPadOS in desktop mode too), never the User-Agent. The
+  tap is a top-level navigation, not a request of the page: the Content-Security-Policy
+  (`default-src 'self'`, `connect-src 'self'`) still forbids the page to load a map, a tile or
+  any third-party resource, and `Referrer-Policy: no-referrer` keeps the companion's address out
+  of the request to Apple. If a platform has no map app for `geo:`, the coordinates stay shown
+  on the page to copy.
 - **Who may ask.** A signed-in web session (on the tailnet too, like every state-changing route
   with `rp_id`) **and** a fresh passkey assertion with user verification of its own purpose,
   `Locate` (an unlock, lost-mode, camera or ring challenge cannot locate, and a locate challenge
