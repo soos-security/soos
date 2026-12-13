@@ -15,7 +15,10 @@
 //!   grows, so a failed allocation leaves nothing behind and is retried like a busy buffer);
 //!   a buffer is painted fully once and then only the widget box;
 //! - redraws every `AMBIENT_REPAINT_MS` only while the scene animates (idle draws nothing);
-//! - reads the lock state on one poller thread through `soos-lockstatus` (coordinated per user).
+//! - reads the lock state on one poller thread through `soos-lockstatus` (coordinated per user);
+//! - re-reads the intruder alarm signal every `ALARM_WATCH_POLL_MS` on the main thread
+//!   (GitHub #743 part 4b) and, while it is live, strobes the red edge vignette of
+//!   [`crate::vignette`] on every output from one timer on absolute deadlines.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -28,7 +31,7 @@ use smithay_client_toolkit::reexports::calloop::channel::{
     self, Event as ChannelEvent, SyncSender,
 };
 use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
-use smithay_client_toolkit::reexports::calloop::{EventLoop, LoopHandle};
+use smithay_client_toolkit::reexports::calloop::{EventLoop, LoopHandle, RegistrationToken};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::reexports::client::globals::registry_queue_init;
 use smithay_client_toolkit::reexports::client::protocol::{wl_output, wl_shm, wl_surface};
@@ -45,6 +48,7 @@ use smithay_client_toolkit::{
     delegate_compositor, delegate_layer, delegate_output, delegate_registry, delegate_shm,
     registry_handlers,
 };
+use soos_lockstatus::alarm::{alarm_live, unix_now_ms, ALARM_WATCH_POLL_MS};
 use soos_lockstatus::motion::{MotionPrefs, AMBIENT_REPAINT_MS};
 use soos_lockstatus::poll::Poller;
 use soos_lockstatus::view::LockView;
@@ -53,8 +57,11 @@ use crate::layout::{
     buffer_len, needs_extra_buffer, slot_len, Layout, Rect, MAX_OUTPUTS, MAX_TOTAL_PIXELS,
 };
 use crate::raster::Canvas;
-use crate::render::{paint_full, paint_widget};
+use crate::render::{paint_full_over, paint_widget_over};
 use crate::scene::Scene;
+use crate::vignette::{
+    paint_vignette, vignette_cache_bytes, VignetteCache, VignetteState, MAX_VIGNETTE_CACHE_BYTES,
+};
 
 /// Delay before every exit 1, so that swaylock-plugin (which restarts its background program
 /// whenever it closes the connection) restarts a broken setup at most about once per second.
@@ -105,6 +112,8 @@ struct ShmBuffer {
     pool: SlotPool,
     /// Whether the buffer was painted fully once.
     painted: bool,
+    /// The vignette state last written into this buffer (`None` = never painted).
+    vignette_painted: Option<bool>,
 }
 
 impl ShmBuffer {
@@ -123,6 +132,7 @@ impl ShmBuffer {
             buffer,
             pool,
             painted: false,
+            vignette_painted: None,
         })
     }
 
@@ -140,6 +150,12 @@ struct OutputSurface {
     buffers: Vec<ShmBuffer>,
     layout: Option<Layout>,
     pixels: u64,
+    /// The vignette colours of the configured size, built at the first frame that wants the
+    /// vignette on; dropped with the buffers when the size changes.
+    vignette: Option<VignetteCache>,
+    /// The cache of the configured size was refused (over `MAX_VIGNETTE_CACHE_BYTES` with the
+    /// other surfaces, or not allocated): no vignette on this surface until the size changes.
+    vignette_refused: bool,
 }
 
 struct Widget {
@@ -156,6 +172,12 @@ struct Widget {
     draw_requested: bool,
     outputs_reported: bool,
     skip_reported: bool,
+    /// The intruder alarm strobe state (one for every output).
+    alarm: VignetteState,
+    /// The armed strobe timer, at most one.
+    strobe: Option<RegistrationToken>,
+    /// Whether the one vignette stderr line of the run was written.
+    vignette_reported: bool,
     exit: Option<Exit>,
 }
 
@@ -221,6 +243,16 @@ fn setup_and_run(config: &WidgetConfig) -> Result<Exit, Exit> {
         .map_err(|_| Exit::Setup("poller channel failed"))?;
     spawn_poller(config, sender).map_err(|()| Exit::PollerGone)?;
 
+    // The alarm read timer: always armed, the only alarm I/O (a bounded read on the main thread).
+    let runtime_dir = config.runtime_dir.clone();
+    let uid = config.uid;
+    let alarm_timer =
+        handle.insert_source(Timer::immediate(), move |_, (), widget: &mut Widget| {
+            let live = alarm_live(runtime_dir.as_deref(), uid, unix_now_ms());
+            widget.alarm_read(live);
+            TimeoutAction::ToDuration(Duration::from_millis(ALARM_WATCH_POLL_MS))
+        });
+
     let started = Instant::now();
     let mut widget = Widget {
         registry: RegistryState::new(&globals),
@@ -236,8 +268,15 @@ fn setup_and_run(config: &WidgetConfig) -> Result<Exit, Exit> {
         draw_requested: false,
         outputs_reported: false,
         skip_reported: false,
+        alarm: VignetteState::new(config.prefs.reduced),
+        strobe: None,
+        vignette_reported: false,
         exit: None,
     };
+    if alarm_timer.is_err() {
+        // Fail-off: the widget runs without the vignette.
+        widget.report_vignette();
+    }
     loop {
         if event_loop.dispatch(None, &mut widget).is_err() {
             // Normally swaylock-plugin went away because the lock ended.
@@ -319,6 +358,8 @@ impl Widget {
             buffers: Vec::new(),
             layout: None,
             pixels: 0,
+            vignette: None,
+            vignette_refused: false,
         });
     }
 
@@ -347,6 +388,8 @@ impl Widget {
         surface.buffers.clear();
         surface.layout = None;
         surface.pixels = 0;
+        surface.vignette = None;
+        surface.vignette_refused = false;
         let pixels = u64::from(width).saturating_mul(u64::from(height));
         if buffer_len(width, height).is_none() {
             return false;
@@ -363,12 +406,18 @@ impl Widget {
         surface.layout.is_some()
     }
 
-    /// Draws the current frame on every surface; returns whether a surface had no free buffer
+    /// Draws the frame of `now` on every surface; returns whether a surface had no free buffer
     /// (a retry is needed). A released buffer is reused; when the compositor still holds every
     /// buffer and the policy allows, a second one is allocated (painted fully on its first use); a
-    /// failed allocation is treated like a busy buffer.
-    fn draw_all(&mut self) -> bool {
-        let frame = self.scene.frame(self.now_ms());
+    /// failed allocation is treated like a busy buffer. While the alarm vignette is on, it is
+    /// painted under the widget; a buffer whose vignette state differs from the wanted one gets
+    /// its four bands repainted and damaged.
+    fn draw_all(&mut self, now: u64) -> bool {
+        let frame = self.scene.frame(now);
+        let vignette_on = self.alarm.on(now);
+        if vignette_on {
+            self.ensure_vignette_caches();
+        }
         let mut retry = false;
         let shm = &self.shm;
         for surface in &mut self.surfaces {
@@ -386,6 +435,7 @@ impl Widget {
                 buffer,
                 pool,
                 painted,
+                vignette_painted,
             }) = free.and_then(|index| surface.buffers.get_mut(index))
             else {
                 retry = true;
@@ -398,27 +448,45 @@ impl Widget {
                 retry = true;
                 continue;
             };
+            let cache = surface.vignette.as_ref();
+            let wanted = vignette_on && cache.is_some();
+            let vignette = cache.map(|cache| (cache, wanted));
             let wl_surface = surface.layer.wl_surface();
-            let damage = if *painted {
-                paint_widget(&mut canvas, &layout, &frame);
-                layout.widget
-            } else {
-                paint_full(&mut canvas, &layout, &frame);
-                Rect {
+            let coord = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
+            let damage = |rect: Rect| {
+                wl_surface.damage_buffer(
+                    coord(rect.x),
+                    coord(rect.y),
+                    coord(rect.w),
+                    coord(rect.h),
+                );
+            };
+            if !*painted {
+                paint_full_over(&mut canvas, &layout, &frame, vignette);
+                damage(Rect {
                     x: 0,
                     y: 0,
                     w: layout.width,
                     h: layout.height,
+                });
+            } else {
+                if let Some(cache) = cache.filter(|_| *vignette_painted != Some(wanted)) {
+                    let all = Rect {
+                        x: 0,
+                        y: 0,
+                        w: layout.width,
+                        h: layout.height,
+                    };
+                    paint_vignette(&mut canvas, cache, wanted, all);
+                    for band in cache.band_rects() {
+                        damage(band);
+                    }
                 }
-            };
+                paint_widget_over(&mut canvas, &layout, &frame, vignette);
+                damage(layout.widget);
+            }
             *painted = true;
-            let coord = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
-            wl_surface.damage_buffer(
-                coord(damage.x),
-                coord(damage.y),
-                coord(damage.w),
-                coord(damage.h),
-            );
+            *vignette_painted = Some(wanted);
             if buffer.attach_to(wl_surface).is_err() {
                 retry = true;
                 continue;
@@ -428,18 +496,126 @@ impl Widget {
         retry
     }
 
+    /// Builds the missing vignette caches of the configured surfaces, each only when the caches
+    /// of every surface together stay within `MAX_VIGNETTE_CACHE_BYTES` (checked before any
+    /// allocation); a surface over the budget, or whose cache cannot be allocated, shows no
+    /// vignette until its size changes (fail-off, one stderr line per run).
+    fn ensure_vignette_caches(&mut self) {
+        for index in 0..self.surfaces.len() {
+            let others = self
+                .surfaces
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != index)
+                .filter_map(|(_, s)| s.vignette.as_ref().map(VignetteCache::bytes))
+                .fold(0usize, usize::saturating_add);
+            let Some(surface) = self.surfaces.get_mut(index) else {
+                continue;
+            };
+            if surface.vignette.is_some() || surface.vignette_refused {
+                continue;
+            }
+            let Some(layout) = surface.layout else {
+                continue;
+            };
+            let fits = vignette_cache_bytes(layout.width, layout.height)
+                .is_some_and(|bytes| others.saturating_add(bytes) <= MAX_VIGNETTE_CACHE_BYTES);
+            surface.vignette = if fits {
+                VignetteCache::for_size(layout.width, layout.height)
+            } else {
+                None
+            };
+            if surface.vignette.is_none() {
+                surface.vignette_refused = true;
+                self.report_vignette();
+            }
+        }
+    }
+
+    /// One fixed stderr line per run when the vignette cannot be shown (over its memory budget,
+    /// or a timer could not be armed); never the alarm state or the signal.
+    fn report_vignette(&mut self) {
+        if !self.vignette_reported {
+            self.vignette_reported = true;
+            let _ignored = writeln!(
+                std::io::stderr(),
+                "soos-lock-widget: the intruder alarm vignette cannot be shown on every output \
+                 (over its memory budget or no timer); those outputs show none"
+            );
+        }
+    }
+
+    /// Feeds one alarm read: on a change, requests a draw, and on a new burst replaces any armed
+    /// strobe timer by one whose first deadline is the burst's first edge.
+    fn alarm_read(&mut self, live: bool) {
+        let now = self.now_ms();
+        if !self.alarm.set_live(live, now) {
+            return;
+        }
+        self.draw_requested = true;
+        if live {
+            if let Some(token) = self.strobe.take() {
+                self.handle.remove(token);
+            }
+            self.arm_strobe(now);
+        }
+    }
+
+    /// The absolute deadline of the next strobe edge after `now`, `None` when not live or out of
+    /// range (never `now` itself: the cursor's next edge is always later).
+    fn strobe_deadline(&self, now: u64) -> Option<Instant> {
+        let edge = self
+            .alarm
+            .next_edge_ms(now)
+            .filter(|edge| *edge != u64::MAX)?;
+        self.started.checked_add(Duration::from_millis(edge))
+    }
+
+    /// Inserts the strobe timer at the next edge after `now`. Each firing draws the state of its
+    /// own time on every output, then sleeps until the next absolute edge of the burst; once the
+    /// alarm is not live it has drawn the off state and drops itself.
+    fn arm_strobe(&mut self, now: u64) {
+        let Some(deadline) = self.strobe_deadline(now) else {
+            return;
+        };
+        let inserted = self.handle.insert_source(
+            Timer::from_deadline(deadline),
+            |_, (), widget: &mut Widget| {
+                let now = widget.now_ms();
+                widget.redraw_at(now);
+                match widget.strobe_deadline(now) {
+                    Some(next) => TimeoutAction::ToInstant(next),
+                    None => {
+                        widget.strobe = None;
+                        TimeoutAction::Drop
+                    }
+                }
+            },
+        );
+        match inserted {
+            Ok(token) => self.strobe = Some(token),
+            Err(_) => self.report_vignette(),
+        }
+    }
+
     /// Draws now and arms the frame timer while the scene animates or a buffer was busy; once
     /// settled no timer runs (idle = zero frames).
     fn redraw(&mut self) {
-        let retry = self.draw_all();
-        let animating = self.scene.frame(self.now_ms()).animating;
+        self.redraw_at(self.now_ms());
+    }
+
+    /// [`Self::redraw`] for the frame of `now` (one `now` for every output).
+    fn redraw_at(&mut self, now: u64) {
+        let retry = self.draw_all(now);
+        let animating = self.scene.frame(now).animating;
         if (animating || retry) && !self.timer_armed {
             let timer = Timer::from_duration(Duration::from_millis(AMBIENT_REPAINT_MS));
             let inserted = self
                 .handle
                 .insert_source(timer, |_, (), widget: &mut Widget| {
-                    let retry = widget.draw_all();
-                    if retry || widget.scene.frame(widget.now_ms()).animating {
+                    let now = widget.now_ms();
+                    let retry = widget.draw_all(now);
+                    if retry || widget.scene.frame(now).animating {
                         TimeoutAction::ToDuration(Duration::from_millis(AMBIENT_REPAINT_MS))
                     } else {
                         widget.timer_armed = false;
