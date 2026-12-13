@@ -4230,6 +4230,17 @@ name = "soos-invariants"
 version = "0.1.0"
 
 [[package]]
+name = "soos-kbd-backlight"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "proptest",
+ "soos-kbd-backlight",
+ "tempfile",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "soos-lights"
 version = "0.1.0"
 dependencies = [
@@ -4241,6 +4252,7 @@ dependencies = [
  "sha2 0.10.9",
  "signal-hook",
  "soos-intruder",
+ "soos-kbd-backlight",
  "tempfile",
  "thiserror 2.0.20",
  "toml",

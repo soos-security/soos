@@ -23,6 +23,10 @@ use crate::driver::{
     auto_saves, choose_plan, effective_pattern, plan_after_custom_mode, plan_auto_saves,
     run_driver_checked, Clock, DriverSpec, Pattern, Plan,
 };
+use crate::kbd::{
+    recover_kbd_record, KbdActivation, KbdMode, KbdRecovery, KbdReplayState, KbdRestoreReport,
+    OpenRgbLaptop, INFO_KBD_LEFT_TO_OPENRGB_LAPTOP,
+};
 use crate::overrides::{resolve_overrides, Overrides, WARN_OVERRIDE_AMBIGUOUS};
 use crate::record::{
     check_owned_dir, delete_record, delete_record_file, from_hex, identity_hash, match_record,
@@ -149,6 +153,9 @@ pub struct Options {
     /// The `soos` state directory of the durable base copy (Part 3b §3b.3a), or `None`: no
     /// copy is read or written, so no base-off is ever sent.
     pub state_dir: Option<PathBuf>,
+    /// The UPower keyboard backlight fallback (Part 5): mode, pattern, bus socket (`None` =
+    /// the keyboard path is disabled, no connection is ever opened).
+    pub kbd: crate::kbd::KbdOptions,
 }
 
 /// Why an activation touched nothing.
@@ -174,6 +181,11 @@ fn now_unix_ms() -> Option<u64> {
         .duration_since(UNIX_EPOCH)
         .ok()
         .and_then(|d| u64::try_from(d.as_millis()).ok())
+}
+
+/// The wall clock in unix ms, 0 before the epoch (the keyboard record's dates).
+pub(crate) fn wall_clock_ms() -> u64 {
+    now_unix_ms().unwrap_or(0)
 }
 
 fn with_index(text: &str, index: u32) -> String {
@@ -558,7 +570,7 @@ fn read_copy(options: &Options, log: &dyn Log, refusal: &mut Option<RecordError>
 /// without `..`; each missing component is created alone with mode 0700 (never
 /// `create_dir_all`); an existing component must be a real directory (not a link); the last
 /// one must then pass [`check_owned_dir`]. Bounded by the component count.
-fn ensure_state_dir(dir: &Path, uid: u32) -> bool {
+pub(crate) fn ensure_state_dir(dir: &Path, uid: u32) -> bool {
     if !dir.is_absolute() {
         return false;
     }
@@ -871,6 +883,9 @@ impl Worker {
 /// A running flash.
 pub struct Activation {
     drivers: usize,
+    /// Whether a driver runs for a device of OpenRGB type 19 (laptop): the verdict of the
+    /// keyboard decision (Part 5 §5.3, QK1).
+    laptop_driven: bool,
     options: Options,
     protocol: u32,
     log: Arc<dyn Log>,
@@ -912,6 +927,19 @@ impl Activation {
     #[must_use]
     pub fn device_count(&self) -> usize {
         self.drivers
+    }
+
+    /// Whether this activation drives (not skips) a device of OpenRGB type 19 (laptop), the
+    /// verdict of the keyboard decision (Part 5 §5.3, QK1).
+    #[must_use]
+    pub fn drives_laptop(&self) -> bool {
+        self.laptop_driven
+    }
+
+    /// Raises the stop flag of every driver; [`Self::deactivate`] is unchanged (Part 5 §5.6:
+    /// both sides are asked to stop before either restores).
+    pub fn request_stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
     }
 
     /// Stops and joins every driver (bounded), restores every snapshotted device (dropped
@@ -962,6 +990,8 @@ impl Activation {
 /// A device found at activation.
 struct Found {
     index: u32,
+    /// `Controller::device_type` (Part 5: the laptop verdict counts driven devices only).
+    device_type: i32,
     /// The full identity hash of the device as read (each driver re-checks it).
     identity: String,
     plan: Plan,
@@ -1068,6 +1098,7 @@ fn activate_with(
                     forced.or_else(|| resolution.patterns.get(k).copied().flatten());
                 found.push(Found {
                     index,
+                    device_type: c.device_type,
                     identity: identity_hash(&c),
                     plan,
                     override_pattern,
@@ -1242,6 +1273,7 @@ fn activate_with(
         .map(|hint| RestoreItem { hint, driver: None })
         .collect();
     let mut drivers = 0usize;
+    let mut driven_types: Vec<i32> = Vec::new();
     for (k, f) in found.into_iter().enumerate() {
         let Some(pattern) = effective_pattern(&f.plan, f.override_pattern) else {
             continue;
@@ -1258,6 +1290,7 @@ fn activate_with(
             reduced: options.reduce_motion,
             origin_ms,
         };
+        let device_type = f.device_type;
         let (clock, stop, identity) = (Arc::clone(clock), Arc::clone(&stop), f.identity);
         let spawned = thread::Builder::new()
             .name(format!("lights-driver-{}", f.index))
@@ -1269,10 +1302,12 @@ fn activate_with(
         if let (Ok(handle), Some(item)) = (spawned, items.get_mut(k)) {
             item.driver = Some(Worker { handle });
             drivers = drivers.saturating_add(1);
+            driven_types.push(device_type);
         }
     }
     Ok(Activation {
         drivers,
+        laptop_driven: crate::kbd::drives_laptop(&driven_types),
         options: options.clone(),
         protocol,
         log: Arc::clone(log),
@@ -1407,14 +1442,67 @@ fn signal_live(options: &Options) -> bool {
     })
 }
 
-/// The service loop (spec §3.2) with the activation kept outside, so the panic path of
-/// [`run`] can restore it.
+/// The running activations of the service loop, kept outside the loop so the panic path of
+/// [`run`] can restore both (Part 5 §5.6).
+#[derive(Debug, Default)]
+struct Active {
+    /// The OpenRGB lights.
+    openrgb: Option<Activation>,
+    /// The UPower keyboard backlights.
+    kbd: Option<KbdActivation>,
+}
+
+impl Active {
+    /// Ends both activations (auditor constraint 16): both stop flags first, then the
+    /// OpenRGB restore, then the keyboard restore. Returns the two reports, when any.
+    fn end(&mut self) -> (Option<RestoreReport>, Option<KbdRestoreReport>) {
+        if let Some(a) = &self.openrgb {
+            a.request_stop();
+        }
+        if let Some(k) = &self.kbd {
+            k.request_stop();
+        }
+        let openrgb = self.openrgb.take().map(Activation::deactivate);
+        let kbd = self.kbd.take().map(KbdActivation::deactivate);
+        (openrgb, kbd)
+    }
+}
+
+/// The idle replay schedule of the keyboard record: the next attempt and its back-off
+/// (`RESTORE_RETRY_MS` doubling to `COPY_RETRY_MAX_MS`, as the base copy).
+struct KbdReplay {
+    next: Option<Instant>,
+    delay_ms: u64,
+    state: KbdReplayState,
+}
+
+impl KbdReplay {
+    /// Schedules a replay `RESTORE_RETRY_MS` from now, with the back-off reset.
+    fn soon(&mut self) {
+        self.delay_ms = RESTORE_RETRY_MS;
+        self.next = Some(later(Instant::now(), self.delay_ms));
+    }
+
+    /// Replays now; reschedules with a doubled delay while entries remain.
+    fn run(&mut self, options: &Options, log: &dyn Log) {
+        let outcome = recover_kbd_record(options, wall_clock_ms(), log, &mut self.state);
+        self.next = (outcome == KbdRecovery::Kept).then(|| later(Instant::now(), self.delay_ms));
+        self.delay_ms = self.delay_ms.saturating_mul(2).min(COPY_RETRY_MAX_MS);
+    }
+}
+
+/// The service loop (spec §3.2) with the activations kept outside, so the panic path of
+/// [`run`] can restore them.
+#[allow(
+    clippy::too_many_lines,
+    reason = "One loop tick in order: OpenRGB, then the keyboard, then the idle replays"
+)]
 fn run_loop(
     options: &Options,
     clock: &Arc<dyn Clock>,
     stop: &AtomicBool,
     log: &Arc<dyn Log>,
-    active: &mut Option<Activation>,
+    active: &mut Active,
 ) -> i32 {
     let mut pending: Option<Pending> = None;
     let mut blocked = false;
@@ -1423,27 +1511,35 @@ fn run_loop(
     // The next replay of the base copy (startup, then the idle tick while entries remain).
     let mut copy_next: Option<Instant> = None;
     let mut copy_delay_ms = RESTORE_RETRY_MS;
+    // The keyboard is tried once per live period (Part 5 §5.3); the flag resets when the
+    // signal stops being live.
+    let mut kbd_tried = false;
+    let mut kbd_replay = KbdReplay {
+        next: None,
+        delay_ms: RESTORE_RETRY_MS,
+        state: KbdReplayState::default(),
+    };
     if !stop.load(Ordering::SeqCst) {
         let outcome = recover_once(options, now_unix_ms().unwrap_or(0), log.as_ref());
         after_recovery(outcome, &mut pending, Instant::now());
         if recover_base_copy(options, log.as_ref(), &mut copy_state) {
             copy_next = Some(later(Instant::now(), copy_delay_ms));
         }
+        kbd_replay.run(options, log.as_ref());
     }
     loop {
         if stop.load(Ordering::SeqCst) {
-            if let Some(a) = active.take() {
-                let _ = a.deactivate();
-            }
+            let _ = active.end();
             return 0;
         }
         let now = Instant::now();
         if signal_live(options) {
             let due = next_activation.is_none_or(|t| now >= t);
-            if active.is_none() && !blocked && due {
+            let attempted = active.openrgb.is_none() && !blocked && due;
+            if attempted {
                 match activate_with(options, clock, log, Scope::All, &mut copy_state) {
                     Ok(a) => {
-                        *active = Some(a);
+                        active.openrgb = Some(a);
                         pending = None;
                         next_activation = None;
                     }
@@ -1455,20 +1551,54 @@ fn run_loop(
                         next_activation = Some(later(now, RESTORE_RETRY_MS));
                     }
                 }
+            }
+            // The keyboard, after the OpenRGB attempt of the same tick, whatever its outcome
+            // (auditor constraint 15).
+            let laptop = active
+                .openrgb
+                .as_ref()
+                .is_some_and(Activation::drives_laptop);
+            if active.kbd.is_none() && !kbd_tried {
+                kbd_tried = true;
+                let verdict = if laptop {
+                    OpenRgbLaptop::Driven
+                } else {
+                    OpenRgbLaptop::NotDriven
+                };
+                active.kbd =
+                    KbdActivation::start(options, Arc::clone(clock), Arc::clone(log), verdict);
+            } else if laptop && options.kbd.mode == KbdMode::Auto {
+                // Hand-over: an OpenRGB laptop controller appeared during the blink.
+                if let Some(k) = active.kbd.take() {
+                    log.info(INFO_KBD_LEFT_TO_OPENRGB_LAPTOP);
+                    if !k.deactivate().record_deleted {
+                        kbd_replay.soon();
+                    }
+                }
+            }
+            if attempted {
                 continue;
             }
         } else {
             blocked = false;
             next_activation = None;
-            if let Some(a) = active.take() {
-                if !a.deactivate().record_deleted {
+            kbd_tried = false;
+            if active.openrgb.is_some() || active.kbd.is_some() {
+                let had_openrgb = active.openrgb.is_some();
+                let (openrgb, kbd) = active.end();
+                if openrgb.is_some_and(|r| !r.record_deleted) {
                     pending = Some(Pending::new(Instant::now()));
                 }
-                copy_delay_ms = RESTORE_RETRY_MS;
-                copy_next = Some(later(Instant::now(), copy_delay_ms));
+                if had_openrgb {
+                    copy_delay_ms = RESTORE_RETRY_MS;
+                    copy_next = Some(later(Instant::now(), copy_delay_ms));
+                }
+                if kbd.is_some_and(|r| !r.record_deleted) {
+                    kbd_replay.soon();
+                }
             }
         }
-        if active.is_none() {
+        if active.openrgb.is_none() {
             let retry = pending.as_ref().map(|p| (p.next, p.since));
             if let Some((next, since)) = retry {
                 let max_age = Duration::from_secs(RESTORE_MAX_AGE_S);
@@ -1487,6 +1617,10 @@ fn run_loop(
                     .then(|| later(Instant::now(), copy_delay_ms));
             }
         }
+        // The keyboard record replay, never while a keyboard activation exists.
+        if active.kbd.is_none() && kbd_replay.next.is_some_and(|t| now >= t) {
+            kbd_replay.run(options, log.as_ref());
+        }
         thread::sleep(Duration::from_millis(SIGNAL_POLL_MS));
     }
 }
@@ -1500,7 +1634,7 @@ pub fn run(
     stop: Arc<AtomicBool>,
     log: Arc<dyn Log>,
 ) -> i32 {
-    let mut active: Option<Activation> = None;
+    let mut active = Active::default();
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         run_loop(options, &clock, &stop, &log, &mut active)
     }));
@@ -1508,8 +1642,18 @@ pub fn run(
         Ok(code) => code,
         Err(_) => {
             log.warn(WARN_INTERNAL_ERROR);
-            if let Some(a) = active.take() {
+            // Both stop flags first, then each restore in its own catch_unwind.
+            if let Some(a) = &active.openrgb {
+                a.request_stop();
+            }
+            if let Some(k) = &active.kbd {
+                k.request_stop();
+            }
+            if let Some(a) = active.openrgb.take() {
                 let _ = catch_unwind(AssertUnwindSafe(|| a.deactivate()));
+            }
+            if let Some(k) = active.kbd.take() {
+                let _ = catch_unwind(AssertUnwindSafe(|| k.deactivate()));
             }
             1
         }

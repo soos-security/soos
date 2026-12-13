@@ -1,6 +1,7 @@
 //! Command line (spec §3.7): `soos-lights [--port N] [--ipv6] [--server-uid U]
-//! [--reduce-motion]`, `SOOS_REDUCE_MOTION=1|0` with the precedence of
-//! `Docs/LOCKSCREEN_WIDGET.md` §8, and the `probe` subcommand (P1, never run by the unit).
+//! [--reduce-motion] [--keyboard-backlight auto|on|off]`, `SOOS_REDUCE_MOTION=1|0` with the
+//! precedence of `Docs/LOCKSCREEN_WIDGET.md` §8, and the `probe` subcommand (P1, never run by
+//! the unit).
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -11,7 +12,10 @@ use std::sync::Arc;
 
 use nix::fcntl::{Flock, FlockArg};
 
+use soos_kbd_backlight::SYSTEM_BUS_SOCKET;
+
 use crate::driver::SystemClock;
+use crate::kbd::{resolve_mode, KbdMode, KbdOptions};
 use crate::lifecycle::{install_signal_flag, run, Log, Options, StderrLog};
 use crate::overrides::{overrides_path, read_overrides, EXIT_CONFIG};
 use crate::record::check_private_dir;
@@ -29,6 +33,8 @@ pub struct RunArgs {
     pub server_uid: u32,
     /// `--reduce-motion`, else `SOOS_REDUCE_MOTION`, else full motion.
     pub reduce_motion: bool,
+    /// `--keyboard-backlight auto|on|off` (Part 5 §5.3); wins over `lights.toml`.
+    pub keyboard_backlight: Option<KbdMode>,
 }
 
 impl Default for RunArgs {
@@ -38,6 +44,7 @@ impl Default for RunArgs {
             ipv6: false,
             server_uid: DEFAULT_SERVER_UID,
             reduce_motion: false,
+            keyboard_backlight: None,
         }
     }
 }
@@ -104,6 +111,14 @@ pub(crate) fn parse_run_flags(
                 out.server_uid = value(&mut it)?.parse().map_err(|_| CliError::Invalid)?;
             }
             "--reduce-motion" => flag_reduce = true,
+            "--keyboard-backlight" => {
+                out.keyboard_backlight = Some(match value(&mut it)? {
+                    "auto" => KbdMode::Auto,
+                    "on" => KbdMode::On,
+                    "off" => KbdMode::Off,
+                    _ => return Err(CliError::Invalid),
+                });
+            }
             other => {
                 if !extra(other, &mut it)? {
                     return Err(CliError::Invalid);
@@ -221,6 +236,16 @@ pub fn main_with(args: Vec<String>) -> i32 {
     if install_signal_flag(&stop).is_err() {
         return 1;
     }
+    // The keyboard fallback (Part 5 §5.3): the flag wins over `lights.toml`; the pinned
+    // system bus socket, never an address from the environment.
+    let kbd = KbdOptions {
+        mode: resolve_mode(
+            run_args.keyboard_backlight,
+            overrides.keyboard_backlight.mode,
+        ),
+        pattern: overrides.keyboard_backlight.pattern,
+        bus_socket: Some(PathBuf::from(SYSTEM_BUS_SOCKET)),
+    };
     let options = Options {
         endpoint: Endpoint {
             port: run_args.port,
@@ -232,6 +257,7 @@ pub fn main_with(args: Vec<String>) -> i32 {
         uid,
         overrides,
         state_dir,
+        kbd,
     };
     run(
         &options,

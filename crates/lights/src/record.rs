@@ -340,10 +340,23 @@ pub fn write_record_file(
 ) -> Result<(), RecordError> {
     plain_name(name)?;
     let bytes = encode_record(record)?;
+    write_bytes_file(dir, name, uid, &bytes)
+}
+
+/// Writes `bytes` to `dir/name` atomically: the directory checked ([`check_owned_dir`]), a
+/// temp `.{name}.{pid}.{nanos}.{n}.tmp` created `O_EXCL | O_NOFOLLOW | O_CLOEXEC` 0600,
+/// written and synced, renamed over `dir/name`, then the directory synced; the temp is
+/// removed on any error. The byte-level helper of [`write_record_file`] and of the keyboard
+/// record (Part 5 §5.5).
+///
+/// # Errors
+/// [`RecordError::UnsafeDir`], [`RecordError::Io`].
+pub fn write_bytes_file(dir: &Path, name: &str, uid: u32, bytes: &[u8]) -> Result<(), RecordError> {
+    plain_name(name)?;
     check_owned_dir(dir, uid)?;
     let (mut file, tmp) = create_temp(dir, name)?;
     let written = file
-        .write_all(&bytes)
+        .write_all(bytes)
         .and_then(|()| file.sync_all())
         .and_then(|()| fs::rename(&tmp, dir.join(name)));
     drop(file);
@@ -374,6 +387,25 @@ pub fn read_record_file(
     name: &str,
     uid: u32,
 ) -> Result<Option<RestoreRecord>, RecordError> {
+    match read_bytes_file(dir, name, uid, MAX_RECORD_BYTES)? {
+        Some(buf) => parse_record(&buf).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Reads the bytes of `dir/name`: opened `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`, then fstat
+/// (regular, owned by `uid`, `mode & 0o077 == 0`, at most `max` bytes), read through
+/// `take(max + 1)` and the length checked again; `Ok(None)` when missing. The byte-level
+/// helper of [`read_record_file`] and of the keyboard record (Part 5 §5.5).
+///
+/// # Errors
+/// Every [`RecordError`] but `UnsafeDir`, `Malformed` and `Bound`.
+pub fn read_bytes_file(
+    dir: &Path,
+    name: &str,
+    uid: u32,
+    max: u64,
+) -> Result<Option<Vec<u8>>, RecordError> {
     plain_name(name)?;
     let file = match OpenOptions::new()
         .read(true)
@@ -397,14 +429,17 @@ pub fn read_record_file(
     if meta.mode() & 0o077 != 0 {
         return Err(RecordError::InsecureMode);
     }
-    if meta.len() > MAX_RECORD_BYTES {
+    if meta.len() > max {
         return Err(RecordError::TooLarge);
     }
     let mut buf = Vec::new();
-    file.take(MAX_RECORD_BYTES.saturating_add(1))
+    file.take(max.saturating_add(1))
         .read_to_end(&mut buf)
         .map_err(|_| RecordError::Io)?;
-    parse_record(&buf).map(Some)
+    if u64::try_from(buf.len()).unwrap_or(u64::MAX) > max {
+        return Err(RecordError::TooLarge);
+    }
+    Ok(Some(buf))
 }
 
 /// Removes `dir/name`; a missing file is not an error.

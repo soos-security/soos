@@ -1,6 +1,7 @@
 //! The optional per-device override file `$XDG_CONFIG_HOME/soos/lights.toml` (spec §3.4,
 //! Revision 9 and 10): `[devices]` keyed by the location-free `id_stable` hash, values
-//! `strobe`, `pulse` or `steady`; read once at startup; any refusal is exit 78.
+//! `strobe`, `pulse` or `steady`; the optional `[keyboard_backlight]` table (`mode`,
+//! `pattern`; Part 5 §5.3); read once at startup; any refusal is exit 78.
 
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
@@ -11,6 +12,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::driver::Pattern;
+use crate::kbd::KbdMode;
 use crate::sdk::codec::MAX_CONTROLLERS;
 
 /// The file name under `$XDG_CONFIG_HOME/soos/`.
@@ -27,6 +29,18 @@ pub const WARN_OVERRIDE_AMBIGUOUS: &str = "light override ambiguous";
 pub struct Overrides {
     /// At most `MAX_CONTROLLERS` entries.
     pub devices: BTreeMap<String, Pattern>,
+    /// The optional `[keyboard_backlight]` table (Part 5 §5.3).
+    pub keyboard_backlight: KbdTable,
+}
+
+/// The `[keyboard_backlight]` table of `lights.toml`: both keys optional; a file without the
+/// table means `auto` and the strobe.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KbdTable {
+    /// `mode = "auto" | "on" | "off"`.
+    pub mode: Option<KbdMode>,
+    /// `pattern = "strobe" | "pulse" | "steady"`.
+    pub pattern: Option<Pattern>,
 }
 
 /// A refusal of the file. Every variant is exit 78.
@@ -69,12 +83,46 @@ impl OverrideError {
     }
 }
 
-/// The file layout: only `[devices]` (unknown top-level keys are refused).
+/// The file layout: `[devices]` and the optional `[keyboard_backlight]` (unknown top-level
+/// keys are refused).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OverridesFile {
     #[serde(default)]
     devices: BTreeMap<String, String>,
+    #[serde(default)]
+    keyboard_backlight: Option<KbdTableFile>,
+}
+
+/// The `[keyboard_backlight]` table as written (unknown keys refused, values matched
+/// exactly afterwards).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KbdTableFile {
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    pattern: Option<String>,
+}
+
+/// A pattern value (`strobe`, `pulse` or `steady`, lowercase).
+fn pattern_value(value: &str) -> Result<Pattern, OverrideError> {
+    match value {
+        "strobe" => Ok(Pattern::Strobe),
+        "pulse" => Ok(Pattern::Pulse),
+        "steady" => Ok(Pattern::Steady),
+        _ => Err(OverrideError::BadValue),
+    }
+}
+
+/// A keyboard mode value (`auto`, `on` or `off`, lowercase).
+fn mode_value(value: &str) -> Result<KbdMode, OverrideError> {
+    match value {
+        "auto" => Ok(KbdMode::Auto),
+        "on" => Ok(KbdMode::On),
+        "off" => Ok(KbdMode::Off),
+        _ => Err(OverrideError::BadValue),
+    }
 }
 
 fn is_key(s: &str) -> bool {
@@ -97,15 +145,19 @@ pub fn parse_overrides(bytes: &[u8]) -> Result<Overrides, OverrideError> {
         if !is_key(&key) {
             return Err(OverrideError::BadKey);
         }
-        let pattern = match value.as_str() {
-            "strobe" => Pattern::Strobe,
-            "pulse" => Pattern::Pulse,
-            "steady" => Pattern::Steady,
-            _ => return Err(OverrideError::BadValue),
-        };
-        devices.insert(key, pattern);
+        devices.insert(key, pattern_value(&value)?);
     }
-    Ok(Overrides { devices })
+    let keyboard_backlight = match file.keyboard_backlight {
+        Some(t) => KbdTable {
+            mode: t.mode.as_deref().map(mode_value).transpose()?,
+            pattern: t.pattern.as_deref().map(pattern_value).transpose()?,
+        },
+        None => KbdTable::default(),
+    };
+    Ok(Overrides {
+        devices,
+        keyboard_backlight,
+    })
 }
 
 /// Reads the file: `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`, fstat (regular, owned by `uid`,

@@ -80,6 +80,8 @@ fn probe(e: &Env, server: &FakeServer, args: &[&str]) -> Output {
         .arg("probe")
         .args(args)
         .args(["--port", &port, "--server-uid", &uid])
+        // Part 5 §5.10 (L10): never reach the real system bus.
+        .args(["--keyboard-backlight", "off"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

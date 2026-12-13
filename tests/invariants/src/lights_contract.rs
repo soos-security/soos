@@ -100,7 +100,8 @@ fn test_lights_crate_registered_and_forbids_unsafe() {
 
 /// ITA42 (§3.1, Revision 9 and 10): the dependency set is exactly `soos-intruder`, `serde`,
 /// `serde_json`, `thiserror`, `signal-hook`, `sha2`, `nix`, `libc` and `toml`, each
-/// `{ workspace = true }` (no Tokio, no HTTP or TLS crate, no `base64`).
+/// `{ workspace = true }` (no Tokio, no HTTP or TLS crate, no `base64`); Part 5 (ITA61,
+/// GitHub #743 UPower keyboard backlight fallback) adds `soos-kbd-backlight`.
 #[test]
 fn test_lights_dependency_set_is_exact() {
     let mut lines = dependency_lines(&read(MANIFEST));
@@ -115,6 +116,8 @@ fn test_lights_dependency_set_is_exact() {
         "nix",
         "libc",
         "toml",
+        // Part 5 (§5.10 migration): the Tokio-free UPower keyboard backlight client.
+        "soos-kbd-backlight",
     ]
     .iter()
     .map(|d| format!("{d} = {{ workspace = true }}"))

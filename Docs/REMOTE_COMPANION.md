@@ -2018,6 +2018,9 @@ be caused by failed passwords that journald attributes to a configured lock-scre
   unlock, a disarm, the expiry, a service stop) every device gets its previous mode and colours
   back; after a crash the next start replays the record within one hour. It is installed
   disabled and never enabled by `scripts/setup.sh`; `soos-remote` itself stays `AF_UNIX`-only.
+  Since Part 5 it also blinks a white keyboard backlight that UPower exposes (beside the OpenRGB
+  devices unless OpenRGB drives a laptop-type device, or alone without OpenRGB) and puts its
+  level back afterwards (`Docs/LIGHTS_CRATE.md` section 11).
 - **Audit lines.** `intruder alarm armed source=pc`, `… disarmed source=pc`, `… disarmed
   source=file`, the phone lines `intruder alarm armed source=phone path=tailnet|funnel` and
   `intruder alarm disarmed source=phone path=… credential=<8 hex>` (attributed, written after the

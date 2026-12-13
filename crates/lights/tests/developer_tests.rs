@@ -305,6 +305,8 @@ fn test_ita42_second_instance_exits_78() {
             .env("XDG_CONFIG_HOME", config.path())
             .env("XDG_STATE_HOME", state.path())
             .args(["--port", "1"])
+            // Part 5 §5.10 (L10): never reach the real system bus.
+            .args(["--keyboard-backlight", "off"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -402,6 +404,8 @@ fn raw_options(port: u16, dir: &tempfile::TempDir) -> soos_lights::Options {
         uid: common::uid(),
         overrides: soos_lights::overrides::Overrides::default(),
         state_dir: Some(dir.path().join("soos")),
+        // Part 5 §5.10 (L10): keyboard path disabled.
+        kbd: soos_lights::kbd::KbdOptions::default(),
     }
 }
 

@@ -207,6 +207,24 @@ in
           (at most three flashes per second, the WCAG 2.3.1 general limit).
         '';
       };
+
+      # GitHub #743 Part 5: the UPower keyboard backlight fallback (Docs/LIGHTS_CRATE.md).
+      keyboardBacklight = lib.mkOption {
+        type = lib.types.enum [ "auto" "on" "off" ];
+        default = "auto";
+        description = ''
+          The white keyboard backlight exposed by UPower
+          (org.freedesktop.UPower.KbdBacklight) during the intruder alarm
+          (soos-lights --keyboard-backlight; also `[keyboard_backlight] mode` in
+          lights.toml, which this option overrides when it is not "auto").
+          "auto" blinks it with the lights rhythm unless OpenRGB drives a
+          laptop-type device (which may write the same LED); OpenRGB keyboards
+          blink beside it. "on" always blinks it, "off" never does (the bus is
+          then used only to put back a level left by a crash). The level is
+          saved before the first change and restored afterwards. The service is
+          useful without OpenRGB: only the keyboard backlight blinks then.
+        '';
+      };
     };
   };
 
@@ -271,7 +289,10 @@ in
 
       serviceConfig = {
         Type = "exec";
-        ExecStart = "${cfg.package}/bin/soos-lights --port ${toString cfg.lights.port}";
+        ExecStart =
+          "${cfg.package}/bin/soos-lights --port ${toString cfg.lights.port}"
+          + lib.optionalString (cfg.lights.keyboardBacklight != "auto")
+            " --keyboard-backlight ${cfg.lights.keyboardBacklight}";
         Restart = "on-failure";
         RestartSec = 2;
         # EXIT_CONFIG (78): bad argument, runtime directory, lights.toml or a second instance.
@@ -297,7 +318,7 @@ in
     # Reminders, not assertions: a user may run OpenRGB some other way (section 3.8).
     warnings = lib.optionals cfg.lights.enable (
       lib.optional (!openrgbEnabled)
-        "services.soos.lights.enable is set but services.hardware.openrgb.enable is false: soos-lights needs an OpenRGB SDK server on port ${toString cfg.lights.port}."
+        "services.soos.lights.enable is set but services.hardware.openrgb.enable is false: soos-lights needs an OpenRGB SDK server on port ${toString cfg.lights.port} for the RGB lights; without it only a UPower keyboard backlight blinks."
       ++ lib.optional (openrgbEnabled && !(lib.hasInfix "--server-host" openrgbExecStart))
         "services.soos.lights: the OpenRGB server runs without --server-host, so it listens on every interface (0.0.0.0). Bind it to loopback with --server-host 127.0.0.1 (Docs/NIXOS.md, section soos-lights) and keep the firewall closed on the port."
     );
