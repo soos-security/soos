@@ -1,15 +1,29 @@
 # Candid Review Report
 
-- **Date**: 2026-12-13
+- **Date**: 2026-12-13 (re-review after `d67663a5` and the merge `a1d1ca7b` of `origin/main`)
 - **Target Branch**: `fix/lights-restore-retry-bound`
-- **Base (merge-base)**: `ec461395`
-- **Reviewed-Diff-Fingerprint**: `da971742f334b0e0825c5c2cd04f6c4d2460c098692c07a161ab2f23ad4b48f3`
+- **Base (merge-base)**: `1a9b9edb`
+- **Reviewed-Diff-Fingerprint**: `9ed6449a3cf3c7aed2ce91ce7834f0137de1a93e064a38ba8cad95e69a1aeaab`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
   `AI/architect_spec_intruder_alarm.md`, `AI/auditor_constraints_intruder_alarm_6.md`,
   `AI/walkthroughs/419_lights_bounded_restore_retry.md`, `Docs/LIGHTS_CRATE.md`,
   `crates/lights/src/lifecycle.rs`, `crates/lights/tests/base_copy_tests.rs`,
   `crates/lights/tests/common/fake_server.rs`, `crates/lights/tests/kbd_tests.rs`,
   `crates/lights/tests/lifecycle_tests.rs`
+
+## 0. Re-Review Delta
+
+The first review (fingerprint `da971742…`, APPROVED) was followed by two changes, both checked
+here:
+- Merge `a1d1ca7b` of `origin/main` (`1a9b9edb`, #834 `soos-lockstatus`): the file list of the
+  diff against the new merge-base is the same as before (no `crates/lockstatus` path appears), so
+  the merge added nothing to the Part 6 diff.
+- `d67663a5`: exactly 2 files. `crates/lights/src/lifecycle.rs` gains a three-line comment above
+  the unreachable `Restore::Held` arm of `recover_base_copy` (no code change);
+  `AI/VERIFICATION_MATRIX.md` marks ITA62 `✅ Verified` (R6-T1–T12, T15–T17 green, real-time ones
+  10/10) and ITA63 `🟡 Implemented` (R6-T13, T14 green; live laptop check owed). Both match the
+  repository convention and resolve findings 1 and 2 of the first review.
+- `git diff 733af752 -- crates/lights/tests` is still empty.
 
 ## 1. Executive Summary
 
@@ -107,21 +121,13 @@ found in the touched files. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[SUGGESTION]** `AI/VERIFICATION_MATRIX.md:3921-3922` — ITA62 and ITA63 are still `⬜ Pending`
-  although the implementation and the full contract are green. This matches the workflow order
-  (Phase 6 `traceability-agent` flips rows after this review), but the repository convention for
-  delivered rows is `✅ Verified` (or `🟡 Implemented` when an owner-hardware check is owed, as
-  ITA57-ITA60). Phase 6 should mark ITA62 `✅ Verified` (fully automated) and ITA63 `✅ Verified`
-  (or `🟡 Implemented` if a live laptop check is required), citing walkthrough 419. That edit
-  changes the reviewed diff, so `scripts/candid_subagent.sh --prepare` and a new review must
-  follow before the push.
-- **[MINOR]** `crates/lights/src/lifecycle.rs:1025` — the `Restore::Held` arm of
-  `recover_base_copy` is unreachable (the copy calls `restore_device` with `spent = false`) and is
-  folded with `Failed`, so it would insert into `state.failed` if a future change made it
-  reachable. Harmless today; a short comment would state the intent. No action required.
-- **[SUGGESTION]** `crates/lights/src/lifecycle.rs:623` — pre-existing P-3 (auditor): a panicked
-  restore thread maps to `Failed` and would not spend a saving entry. No panic path exists now;
-  recorded only.
+- **[RESOLVED]** `AI/VERIFICATION_MATRIX.md` ITA62/ITA63 status: now `✅ Verified` and
+  `🟡 Implemented` (`d67663a5`).
+- **[RESOLVED]** `crates/lights/src/lifecycle.rs` `recover_base_copy` `Restore::Held` arm: comment
+  added stating it is unreachable and why it is grouped with `Failed` (`d67663a5`).
+- **[SUGGESTION]** `crates/lights/src/lifecycle.rs` `restore_all` join mapping: pre-existing P-3
+  (auditor): a panicked restore thread maps to `Failed` and would not spend a saving entry. No
+  panic path exists now; recorded only.
 
 ## 5. Final Verdict
 
