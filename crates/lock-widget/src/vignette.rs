@@ -218,8 +218,8 @@ fn write_segment(
     };
     match source {
         Source::Fill(px) => {
-            for dst in row.chunks_exact_mut(4) {
-                dst.copy_from_slice(&px);
+            for dst in row.as_chunks_mut::<4>().0 {
+                *dst = px;
             }
         }
         Source::Forward(table) => {
@@ -245,8 +245,13 @@ fn write_segment(
             let Some(colours) = table.get(start..end) else {
                 return;
             };
-            for (dst, px) in row.chunks_exact_mut(4).zip(colours.iter().rev()) {
-                dst.copy_from_slice(px);
+            for (dst, px) in row
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(colours.iter().rev())
+            {
+                *dst = *px;
             }
         }
     }
