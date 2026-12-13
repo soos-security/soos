@@ -3,7 +3,7 @@
 - **Date**: 2026-12-13
 - **Target Branch**: `feat/intruder-lock-widget-vignette`
 - **Base (merge-base)**: `336bd88a`
-- **Reviewed-Diff-Fingerprint**: `4814c82ee29a1ef6df3dd5b3e749fccbed477491258115f3bea3151cf27c7263`
+- **Reviewed-Diff-Fingerprint**: `61e5648f16614f7a7ca0fd465e650f108ea2207bff1b033711e62a220bf565d5`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
   `AI/auditor_constraints_intruder_alarm_4b.md`, `AI/walkthroughs/416_intruder_lock_widget_vignette.md`,
   `Docs/LOCKSCREEN_WIDGET.md`, `crates/lock-widget/src/lib.rs`, `crates/lock-widget/src/raster.rs`,
@@ -18,7 +18,7 @@ widget, strobed from `StrobeCursor` on absolute deadlines (1 Hz under reduced mo
 per-size colour cache bounded by `MAX_VIGNETTE_CACHE_BYTES`. The production code satisfies the
 auditor constraints C1–C17 that can be checked by review; no CRITICAL or MAJOR defect was found.
 `cargo test --locked -p soos-lock-widget --all-features` (via `nix develop`) passes: 7 + 5 + 18 +
-19 + 9 tests green. Nothing that plays sound or launches the widget was run.
+19 + 9 tests green (58, re-run after `68232699`). Nothing that plays sound or launches the widget was run.
 
 ## 2. Test Changes
 
@@ -71,6 +71,18 @@ read on the main thread every 500 ms (accepted residual R2). PASS.
   removes any armed strobe timer before inserting the new one (at most one). PASS.
 - Fail-off: a failed alarm or strobe timer insertion only writes the one fixed stderr line; the
   widget keeps running. PASS.
+
+### Re-review of `68232699` (CI clippy fix)
+
+The two `chunks_exact_mut(4)` loops of `write_segment` became `as_chunks_mut::<4>().0` with
+whole-array assignment (`*dst = px`, `*dst = *px`). Equivalence: both yield the same full 4-byte
+chunks in the same order and both drop the remainder silently, so the bytes written are identical.
+Remainder: `row` comes from `Canvas::row_span_mut`, whose length is exactly `4 * count`, so the
+remainder is always empty; if it were not, the trailing bytes would be left untouched (no partial
+pixel write), as before. Panic: `as_chunks_mut` panics only for `N == 0`, and `N` is the constant 4;
+no indexing is introduced. `as_chunks_mut` is stable since Rust 1.88, below the workspace MSRV 1.92
+and the pinned toolchain 1.98.1. No test changed (`git diff fc22418b -- crates/lock-widget/tests
+tests/invariants` still empty). PASS.
 
 ### Test Integrity & Anti-Weakening
 
