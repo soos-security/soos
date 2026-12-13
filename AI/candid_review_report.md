@@ -1,56 +1,56 @@
 # Candid Review Report
 
-- **Date**: 2026-12-13
+- **Date**: 2026-12-13 (re-review after `b10648e1`)
 - **Target Branch**: `chore/intruder-evidence-rulings`
 - **Base (merge-base)**: `e5c158d8`
-- **Reviewed-Diff-Fingerprint**: `59f1613d2502e1739da0502f5360a464315ec8855ba609d3137e23931775574c`
+- **Reviewed-Diff-Fingerprint**: `4e0d0cedd8e72b7ea2dff4760fc39fefe13e320d3d2ca366b946ff5bf5a7aa98`
 - **Audited Files**: `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/421_intruder_alarm_owner_rulings.md`
 
 ## 1. Executive Summary
 
-Documentation-only diff (no code, no test, no automation). It moves ITA38 and ITA39 to
-"✅ Verified", moves ITA46, ITA47, ITA58, ITA59 and ITA63 to "⚪ Not testable on the owner's
-hardware", and adds walkthrough 421. The ⚪ rulings are backed by the owner's statement
-("hardware I don't have is not testable") and follow the RMC21 precedent (⚪ for an
-owner-waived check, with the reason and the evidence that does exist). Every E12 host fact in
-walkthrough 421 matches the read-only commands reported by the orchestrator and the existing
-docs (`Docs/LIGHTS_CRATE.md` transport section, residual R-5; `crates/lights/src/cli.rs` has
-`--port` and `--ipv6`, no host option). Two claims say more than the evidence shows: the ITA38
-row and walkthrough 421 §1 attribute a detailed list (siren, every device in step, restore at
-unlock or disarm) to an owner statement that does not contain it, and ITA39 / walkthrough 421 §2
-declare E12 complete although two items of the P1 definition (walkthrough 405 §5) were not
-observed. In a change whose only purpose is to record evidence, recording evidence that was not
-given is the defect class that matters, so both are MAJOR. The fixes are wording only.
+This is a fresh review of the whole diff against `origin/main`. It is documentation only: no
+code, tests or automation. ITA38 and ITA39 become "✅ Verified". ITA46, ITA47, ITA58, ITA59
+and ITA63 become "⚪ Not testable on the owner's hardware". Walkthrough 421 records the owner
+rulings and the remaining E12 items. Both MAJOR findings of the previous review are resolved:
+
+- **F1:** the ITA38 row and 421 §1 quote the owner verbatim and say ITA38 is verified on that
+  ruling. They also say the earlier test is not recorded in detail, including whether the G502
+  was plugged in.
+- **F2:** the ITA39 row and 421 §2 name the two unobserved P1 items, with the reason each one
+  is covered.
+
+The suggestion on the CLI wording is applied. No new defect found.
 
 ## 2. Test Changes
 
-Mechanical listing on `target/candid_diff.patch`: no test file touched, no assertion removed or
-changed, no new escape hatch, no inline test module. Nothing to justify.
+The mechanical listing on `target/candid_diff.patch` finds no test file touched, no assertion
+removed or changed, no new escape hatch and no inline test module.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Walkthrough number: 421 is the only `421_*` file and follows 420. PASS.
-- ⚪ marker vs RMC21 (line 2081): RMC21 uses ⚪ for a check waived by the owner, states the
-  decision and date, and keeps the evidence that exists. ITA46/47/58/59/63 do the same (ruling
-  date, walkthrough, missing hardware, automated evidence, the E-* items "not run"). PASS.
-- ITA46/47 "no swaylock-plugin host": consistent with walkthrough 420 E18 (the vignette checked
-  there is the hyprlock/lock-screen path of ITA49, not `soos-lock-widget`). PASS.
-- ITA39 E12 facts: 6.4 MEDIUM, `127.0.0.1:6742` only, exit 78 for `--server-host` and `--host`,
-  IP filter set but logged as not enforced by the user manager (R-5), `lights.toml` comments
-  only. Each matches the orchestrator's commands and `Docs/LIGHTS_CRATE.md`. PASS.
-- Tried to break: does "E12 done" cover the whole P1 definition of walkthrough 405 §5? P1 lists
-  "the visual strobe **and pulse** check per device" and "the observed OpenRGB listener **before
-  and after** `--server-host 127.0.0.1`". Only the after state of the listener was observed (the
-  unit already carries `--server-host 127.0.0.1`), and walkthrough 420 records strobe checks
-  (E13 partial, E17) but no reduced-motion pulse check per device. FINDING F2.
-- Tried to break: does the owner's statement back the ITA38 wording? The owner wrote "alarm is
-  already ok, we already tested it". The row and walkthrough 421 §1 present "the siren, every
-  device in step, the restore at unlock or disarm" as what the owner states; that enumeration is
-  the author's, not the owner's, and walkthrough 420 says the G502 (part of the full E13 owed
-  there) was unplugged; whether it was in the earlier test is unknown. FINDING F1.
-- "the client has `--port` and `--ipv6` only": `--server-uid` also exists, but the sentence is
-  about the connect target and mirrors `Docs/LIGHTS_CRATE.md`. PASS.
+- **Owner quotes:** both rulings now quote the owner word for word ("alarm is already ok, we
+  already tested it" and "hardware I don't have is not testable"). The words given as the
+  owner's are now exactly what the owner wrote. PASS.
+- **ITA38:** "✅ Verified on owner ruling" says what the evidence is, and the hand-written
+  signal re-run of walkthrough 420 stays separately described. PASS.
+- **ITA39 / E12 scope against walkthrough 405 §5 P1:**
+  - Present: device list, `AUTOMATIC_SAVE`, `systemd-analyze` 6.4 MEDIUM, a deliberate
+    non-loopback connect (exit 78), the listener after the change, and `lights.toml`
+    (comments only).
+  - Stated as not observed: the listener before `--server-host`, and the per-device pulse check.
+  - The reasons hold. `loopback_addr` and the CLI have no host option (`crates/lights/src/cli.rs`,
+    `Docs/LIGHTS_CRATE.md` transport section), and the reduced pulse is pinned by
+    `test_ita38_steps_reduced_table` and `test_ita38_cli_reduce_motion_precedence`.
+  - "no device uses a `pulse` override" follows from a `lights.toml` that holds only comments.
+  - PASS.
+- **Mode-colour devices:** a mode-colour device pulses even in strobe mode (`Docs/LIGHTS_CRATE.md`
+  "`strobe` on a mode-colour device is a `pulse`"). The walkthrough says only that "the strobe
+  was watched", which claims nothing about such a device. PASS.
+- **⚪ marker:** it matches the RMC21 precedent: the owner's decision, its date, and the evidence
+  kept. PASS.
+- **Walkthrough number:** 421 is unique and follows 420. PASS.
+- **IP filter claim:** it agrees with R-5 and the journal line. PASS.
 
 ### PAM Concurrency & Deadlines
 No PAM code touched. PASS (not applicable).
@@ -59,41 +59,22 @@ No PAM code touched. PASS (not applicable).
 No code touched. PASS (not applicable).
 
 ### Test Integrity & Anti-Weakening
-No test touched; the rows keep every automated evidence reference. Marking host checks ⚪
-instead of 🟡 does not remove any test. PASS.
+No test touched, and every automated evidence reference is kept in the changed rows. PASS.
 
 ### Memory, Bounds & Secrets
-No secret, frame, embedding or credential in the diff; host data is limited to the listener
-address, the exposure score and unit properties. PASS.
+No secrets, frames, embeddings or credentials appear. The only host data is the loopback
+listener, the exposure score and the unit properties. PASS.
 
 ### Supply Chain & Automation
 No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or `.githooks/` change. PASS.
 
 ### English-Only Policy
-Both files English only; no non-ASCII letters beyond the status markers. PASS.
+Both files are in English only. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MAJOR] F1** `AI/VERIFICATION_MATRIX.md` ITA38 status cell and
-  `AI/walkthroughs/421_intruder_alarm_owner_rulings.md` §1 (E13 bullet) — the owner's statement
-  is reworded into a detailed claim (siren, every device in step, restore at unlock or disarm)
-  that the owner did not make. Required: quote the owner verbatim ("alarm is already ok, we
-  already tested it"), state that ITA38 is verified on that ruling, and keep the details as what
-  E13 covers rather than as the owner's words; say the G502 coverage of that earlier test is not
-  recorded.
-- **[MAJOR] F2** `AI/VERIFICATION_MATRIX.md` ITA39 ("Host evidence E12 done") and walkthrough 421
-  §2 ("The rest of the E12 P1 report") — two P1 items of walkthrough 405 §5 were not observed:
-  the listener before `--server-host 127.0.0.1` (only the after state) and the per-device pulse
-  (reduced-motion) check. Required: state both as not observed (for example a table row "Listener
-  before `--server-host`: not observed, the unit already passes it" and "Pulse check per device:
-  not run"), and either keep ITA39 ✅ with that explicit caveat on the owner's ruling or say why
-  they are not needed (the loopback address in code is the network control; the pulse uses the
-  same driver path as the strobe, covered by `test_ita38_cli_reduce_motion_precedence` and the
-  reduced table tests).
-- **[SUGGESTION]** walkthrough 421 §2 — "the client has `--port` and `--ipv6` only" could read
-  "no host option (only `--port` and `--ipv6` select the target)" to avoid omitting
-  `--server-uid`.
+None.
 
 ## 5. Final Verdict
 
-**VERDICT: CHANGES_REQUESTED**
+**VERDICT: APPROVED**
