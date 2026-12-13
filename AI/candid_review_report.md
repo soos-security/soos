@@ -1,172 +1,127 @@
 # Candid Review Report
 
 - **Date**: 2026-12-13
-- **Target Branch**: `feat/lights-upower-keyboard`
-- **Base (merge-base)**: `27f4ef33`
-- **Reviewed-Diff-Fingerprint**: `10edf50dbe86d418444d266fb9eff1c57035780a79dd69db405c5575198b6de7`
-- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`,
-  `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-  `AI/architect_spec_intruder_alarm.md`, `AI/auditor_constraints_intruder_alarm_5.md`,
-  `AI/walkthroughs/417_lights_upower_keyboard_backlight.md`, `Cargo.lock`, `Cargo.toml`,
-  `Docs/KBD_BACKLIGHT_CRATE.md`, `Docs/LIGHTS_CRATE.md`, `Docs/NIXOS.md`, `Docs/README.md`,
-  `Docs/REMOTE_COMPANION.md`, `crates/kbd-backlight/{Cargo.toml, src/client.rs, src/fake_bus.rs,
-  src/lib.rs, src/sasl.rs, src/wire.rs, tests/it/*.rs, tests/proptest-regressions/k2_reader.txt}`,
-  `crates/lights/{Cargo.toml, src/cli.rs, src/kbd.rs, src/kbd_record.rs, src/lib.rs,
-  src/lifecycle.rs, src/overrides.rs, src/probe.rs, src/record.rs}`,
-  `crates/lights/tests/{cli_tests.rs, common/mod.rs, developer_tests.rs, kbd_tests.rs,
-  probe_tests.rs, review_tests.rs}`, `nix/module.nix`,
-  `tests/invariants/src/{kbd_backlight_contract.rs, lib.rs, lights_contract.rs}`
+- **Target Branch**: `fix/lights-restore-retry-bound`
+- **Base (merge-base)**: `ec461395`
+- **Reviewed-Diff-Fingerprint**: `da971742f334b0e0825c5c2cd04f6c4d2460c098692c07a161ab2f23ad4b48f3`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/architect_spec_intruder_alarm.md`, `AI/auditor_constraints_intruder_alarm_6.md`,
+  `AI/walkthroughs/419_lights_bounded_restore_retry.md`, `Docs/LIGHTS_CRATE.md`,
+  `crates/lights/src/lifecycle.rs`, `crates/lights/tests/base_copy_tests.rs`,
+  `crates/lights/tests/common/fake_server.rs`, `crates/lights/tests/kbd_tests.rs`,
+  `crates/lights/tests/lifecycle_tests.rs`
 
 ## 1. Executive Summary
 
-Part 5 of GitHub #743 adds the leaf crate `soos-kbd-backlight` (an in-house blocking D-Bus client:
-SASL `EXTERNAL`, five method calls with `NO_AUTO_START`, a bounded reader, a deadline-bounded
-connect, read and write) and the `soos-lights` side (QK1 decision, one driver per backlight, the
-durable 0600 record `lights-kbd.json`, verified restore, replay, `probe kbd-list` and
-`probe kbd-flash`, the `--keyboard-backlight` flag, the `[keyboard_backlight]` table and the NixOS
-option). The diff was reviewed hunk by hunk against the spec Part 5 (revision 3), the auditor
-constraints C1–C31, `AI/ARCHITECTURE.md`, `Docs/SECURITY_AND_QUALITY_GUIDELINES.md` and
-`AGENTS.md`. No CRITICAL or MAJOR defect was found. Three MINOR items and two suggestions are
-listed in section 4. `cargo test --locked -p soos-kbd-backlight -p soos-lights --all-features`
-was re-run by the reviewer (dev shell, shared target): 23 test binaries, all green, 0 failures.
-Nothing was run against the real system bus and nothing played sound.
+Part 6 of GitHub #743 bounds the idle replays of `soos-lights` (startup `recover_once_with`, the
+5 s pending retry, `recover_base_copy`) to at most one saving restore attempt per entry and
+process, through a per-process `SavingGuard` (64 ids, then fail-safe saturation), and makes the
+keyboard record replay wait while an OpenRGB activation drives a laptop device (R6-2, K8). The
+production change is confined to `crates/lights/src/lifecycle.rs` and matches spec Part 6
+(revision `1fd12516`) and auditor constraints C1-C18. No flash-wearing loop remains on an idle
+path, activations still always write, the test contract of `733af752` is untouched, and
+`cargo test --locked -p soos-lights --all-features` is green in this review (every binary `ok`).
+No CRITICAL or MAJOR finding.
 
-## 2. Test Changes (mechanical listing from step 3, with justification per change)
+## 2. Test Changes (mechanical listing from step 3)
 
-- Test files touched: `crates/kbd-backlight/tests/it/*` (new), `crates/lights/tests/kbd_tests.rs`
-  (new), `tests/invariants/src/kbd_backlight_contract.rs` (new), and additive migrations in
-  `crates/lights/tests/{cli_tests.rs, common/mod.rs, developer_tests.rs, probe_tests.rs,
-  review_tests.rs}`, `tests/invariants/src/{lib.rs, lights_contract.rs}`.
-- Removed or changed assertions (`^-` with `assert`/`#[test]`/`proptest!`/`should_panic`): **none**
-  in code (the one grep hit is prose in `Docs/NIXOS.md`).
-- New escape hatches (`#[ignore]`, `#[cfg(any())]`, `should_panic`, tolerance): **none** in tests
-  (the one hit is the auditor's T4 ruling text on the 5 ms gap tolerance).
+- Test files touched: `crates/lights/tests/base_copy_tests.rs`, `kbd_tests.rs`,
+  `lifecycle_tests.rs`, `common/fake_server.rs`.
+- Removed or changed assertions (`^-` lines with `assert`/`#[test]`): **none**. `git diff
+  origin/main -- crates/lights/tests | grep '^-[^-]'` is empty: every test change is an addition.
+- New escape hatches (`#[ignore]`, `should_panic`, tolerance, epsilon): none.
 - Inline `mod tests` changes: none.
-- Migrations: `keyboard_backlight: None` in the `RunArgs` default literal, `kbd:
-  KbdOptions::default()` in `Options` literals, `--keyboard-backlight off` on binary runs (L10,
-  never reach the real bus), and `soos-kbd-backlight` added to the exact lights dependency set
-  (ITA61). All are additive and justified by spec §5.10.
-- Post-contract integrity: `git diff 29a29f54 HEAD -- crates/kbd-backlight/tests crates/lights/tests
-  tests/invariants` shows only `tests/invariants/src/intruder_alarm_contract.rs`, which arrived
-  through the `origin/main` merge (`27f4ef33`, #831) and is absent from the merge-base diff. No
-  Part 5 test changed after the red contract `29a29f54`.
+- `git diff 733af752 -- crates/lights/tests` is **empty**: the developer and docs commits did not
+  touch the red contract (C16).
+- Additions: 13 `test_ita62_*` in `lifecycle_tests.rs` (R6-T1 to R6-T12, R6-T17), 2 in
+  `base_copy_tests.rs` (R6-T15, R6-T16), 2 `test_ita63_*` in `kbd_tests.rs` (R6-T13, R6-T14), and
+  the additive `close_on_controller_read` fake-server knob (default empty, changes no existing
+  behaviour). Justified by spec §6.6 and §6.7 (no migration).
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- QK1: `Activation::laptop_driven` is computed from `driven_types`, pushed only after a driver
-  thread was spawned for a non-skipped plan (`lifecycle.rs`), and `drives_laptop` matches type 19
-  only. Type 5 keyboards blink beside UPower. `probe kbd-list` uses `choose_plan != Skip` for the
-  same verdict. PASS.
-- Loop (C15/C16): the keyboard start runs after the OpenRGB attempt of the same tick, before the
-  `continue`, once per live period (`kbd_tried` reset when not live). Hand-over in `auto` when a
-  laptop device appears. Live to not-live, stop and the panic path call `request_stop` on both
-  first, then the OpenRGB restore, then the keyboard restore (panic path: each in its own
-  `catch_unwind`). PASS.
-- Restore guarantees: disarm/unlock/stale (not-live branch), SIGTERM (stop branch), panic
-  (`run` panic path), crash and reboot (durable record + startup replay + idle-tick replay with
-  back-off, never while a keyboard activation exists, whatever the mode). Tried: a driver stuck
-  inside a call at the join deadline. The restore thread waits for it up to the restore deadline
-  and never writes over it; otherwise the entry stays in the record. A dropped or denied driver
-  is still restored. The record is written before any driver thread exists (C17), so a keyboard
-  is never changed without a way back. PASS.
-- Never stuck at 0 or max: the replay table follows §5.5 exactly (max changed / equal / user level
-  dropped, 0 or max replayed and verified). The carry keeps a crash-time level only when the fresh
-  level is 0 or max. PASS.
-- Developer choice 1, the oldest `written_unix_ms` kept on carry or kept entries
-  (`kbd.rs:494-498`): it keeps the seven-day bound a real bound on how long a pre-crash level can
-  be carried, instead of refreshing it at every alarm. That is the safer reading of the spec. Side
-  effect: fresh entries written in the same file inherit the older date (MINOR 1, documentation).
-- Developer choice 2, `PROBE_UNREADABLE` (`kbd.rs:93`, `:875`): a fixed text with the validated
-  suffix only, no level and no bus error, exit 0 because UPower answered. It fits §5.7 and K7.
-  Accepted; not documented (MINOR 2).
+- Saving restore that never verifies (Legion, `ignore_update_mode`): pass 1 writes the C13 pair
+  and returns `SavingUnverified` via `restore_verdict` (`lifecycle.rs:561`); `feed_guard`
+  (`:631`) spends the id outside the threads; later passes hit `saving && spent` at `:512-515`
+  before any encode or send and return `Held`; `settle` stays silent (`:667`);
+  `recover_once_with` returns `Held` (`:1623`) and `after_recovery` backs off 5 s → 300 s
+  (`:1695`). PASS.
+- Order inside `restore_device`: `shows_snapshot` → `Restored` runs before the hold, so a spent
+  entry is resolved read-only and cleared. Stored-mode checks precede the hold (they never write).
+  PASS.
+- Attempt counting: `first_send_ok` is set only after the first `UPDATEMODE` send returns `Ok`
+  and is never reset; a failed first send yields `Failed` (not spent). `restore_verdict(` has one
+  production call site; `Restore::SavingUnverified` is constructed only in the verdict mapping
+  (`:574`). The "unverified" WARN keeps its previous semantics (only after both passes with no
+  I/O error). PASS (C3).
+- Saving flag: device mode as read OR stored mode, via `.get(...)` (no indexing). PASS (C4).
+- Activation restore: `deactivate_with` passes `&[]` (spent reads `false`), so it always writes
+  and only feeds the guard; `deactivate()` uses a fresh, discarded guard. An owner-check failure
+  maps to `Failed` (not an attempt). PASS (C6).
+- Base copy (F1): the spent check at `:991` precedes `in_base_off_state`, so a spent entry is kept
+  whatever the device shows; the early no-I/O return also consults the guard; copy replays call
+  `restore_device` with `false` and spend or clear on the outcome. Shared key with the runtime
+  record, runtime pass first in each tick, so the same-tick copy replay is held. PASS (C10, C11).
+- Mixed record (held saving + failing non-saving): a `Failed` result → `Kept` → 5 s cadence for
+  the non-saving entry, the held entry only re-read. PASS (C7).
+- `RESTORE_MAX_AGE_S`: `since` preserved across `Kept`/`Held`; no new timer, thread or file. PASS.
+- R6-2: `openrgb_laptop` is computed at the replay check after both branches (`:1914`), so in the
+  tick an activation ends the replay runs after `active.end()`. PASS (C13).
+- `pending_delays_ms` (`:1648`) drives the real `after_recovery`, not a copy of the arithmetic.
+  PASS (C8).
+- No production `match` on `RecoveryOutcome` outside `lifecycle.rs`; the new variant breaks no
+  consumer. PASS.
 
 ### PAM Concurrency & Deadlines
-- No PAM code touched. `soos-lights` and `soos-kbd-backlight` stay Tokio-free (dependency sets
-  pinned by invariants).
-- Connect: `SO_SNDTIMEO` set before `connect`, the remainder rounded up to at least 1 µs
-  (`client.rs:54-66`), `EINTR` retried on a fresh socket while time remains, `EAGAIN` /
-  `EINPROGRESS` / `ETIMEDOUT` → `Timeout`. Reads go through `DeadlineReader` (remaining time
-  recomputed before each read; zero → `TimedOut` without a syscall; `Interrupted` retried) and
-  writes through `write_all_until`. The SASL line is read byte by byte under the connect deadline,
-  so nothing of the binary stream is over-read. Every call has `min(CALL_TIMEOUT_MS, deadline)`.
-  Start, replay and restore set an absolute deadline. PASS.
+Not applicable: no change under `crates/pam`, the auth path or IPC. Restore threads remain
+bounded by `RESTORE_DEADLINE_MS`; the guard is never shared with the scoped threads (C5). PASS.
 
 ### Panic Safety & Fail-Closed
-- No `unwrap`/`expect`/`panic!`/indexing in the new production code; slices go through `get`,
-  `checked_*`, `try_from`. Driver threads run under `catch_unwind`; `probe kbd-flash` wraps
-  `flash_one`; a panicked driver counts as ended and its backlight is still restored. Every bus
-  failure leaves the keyboard untouched or restored, never "success". PASS.
+No `unwrap`/`expect`/`panic!`/`unreachable!`/indexing in the new code;
+`spent.get(pos).copied().unwrap_or(false)` and `u64::try_from(..).unwrap_or(u64::MAX)` are total;
+the back-off uses `saturating_mul` + `min`. A saturated guard fails safe for the flash (it holds
+saving idle replays only; non-saving restores and activation restores are unaffected). PASS.
 
 ### Test Integrity & Anti-Weakening
-- See section 2. The contract tests exercise hostile wire input with proptests (truncation,
-  inflation, never panic), the skip cap, the deadlines, the gap, the slow-EC switch, the carry,
-  the replay table and the QK1 rule. A plausible wrong implementation (a strobe that never
-  switches, a driver that sleeps whole steps, a reader that allocates before checking) fails
-  them (auditor A-6, A-7, A-8). Binary tests never run `probe kbd-list`, nor `kbd-flash` with
-  valid arguments, and keep `--keyboard-backlight off` with a temporary state directory
-  (verified with grep). PASS.
+Step 3 listing clean (section 2). The new tests fail against plausible wrong implementations:
+without the guard R6-T1/R6-T9 count 6 writes instead of 2; without the shared memory R6-T16
+counts 2 instead of 1; without F1 R6-T15 loses the copy entry; a guard that spends on any failure
+fails R6-T3/R6-T4/R6-T17. Real-time tests assert upper bounds plus generous waits. Run here:
+`cargo test --locked -p soos-lights --all-features` (fake loopback OpenRGB server and fake UPower
+bus only; no real lights, no system bus, nothing audible), every binary `ok`. PASS.
 
 ### Memory, Bounds & Secrets
-- Hostile input from any local uid (cross-uid unicast signals): the type is classified from the
-  16-byte fixed header on the stack; any type other than 2 and 3 is discarded unparsed through a
-  4 KiB stack buffer, and `skipped + total > MAX_SKIPPED_BYTES` (1 MiB) is `Protocol` before any
-  read (`wire.rs:647-655`). `total` is computed in `u64` with `checked_*` (i686-safe). Replies:
-  version 1, fields ≤ 4096 bytes into a stack buffer, `UNIX_FDS` refused, known codes
-  type-checked, unknown ones skipped only for one basic type, `REPLY_SERIAL` mandatory. Matched
-  reply: `total > MAX_MESSAGE_BYTES` refused before the body allocation. Exact signature match,
-  exact body consumption, at most 8 `ao` elements, path syntax checked. Error names map by exact
-  compare and never leave the crate. Tried: a declared 4 GiB signal body (→ `Protocol` without
-  allocation), a 9-element `ao` (→ `Protocol`), a stray reply serial (discarded and counted).
-  PASS.
-- File I/O: the record reuses `record.rs` (`O_EXCL | O_NOFOLLOW | O_CLOEXEC` 0600 temp, `rename`,
-  directory sync; read `O_NOFOLLOW | O_NONBLOCK`, owner, mode and size checked, length re-checked
-  after `take(max + 1)`). The existing `RestoreRecord` functions call the new byte helpers with
-  unchanged behaviour. A refused record is unlinked (the name only), never followed. PASS.
-- Logs: fixed `pub const` texts plus a `usize` index only. `probe kbd-list` prints only the
-  validated `[A-Za-z0-9_]` LED suffix to stdout. Thread bound: ≤ 8 drivers and ≤ 8 restore threads,
-  each with its own connection; start, replay, listing and hand-over run on the calling thread.
-  PASS.
+`SavingGuard` grows only below `SAVING_GUARD_MAX` (64 ids of 64 hex chars); the saturation WARN
+fires only on the `false → true` transition. Logs are fixed text plus device index only (no name,
+serial, colour or identity hash). Once per state: the HELD WARN is emitted once per spent attempt
+(once per process for the idle replays, at most once per activation); held passes are silent.
+PASS.
 
 ### Supply Chain & Automation
-- `Cargo.lock` gains only the workspace edges (`soos-kbd-backlight` and the lights edge). No new
-  third-party package; `nix`, `thiserror` and `proptest` were already locked. `fake-bus` is enabled
-  only from `[dev-dependencies]`; no production source names `fake_bus`. `nix/module.nix` adds an
-  enum option, appended to `ExecStart` only when not `auto`; no other interpolation and the unit
-  hardening is unchanged. `kbd-backlight` is in the forbid list (37 crates) and in the
-  `AGENTS.md` / `ARCHITECTURE.md` trees, with `Docs/KBD_BACKLIGHT_CRATE.md` and the ADR. No
-  `.github/` or `scripts/` change. PASS.
+No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or hook change. PASS.
 
 ### English-Only Policy
-- Code, comments, docs, ADR, walkthrough 417 and commit subjects are English. The only non-ASCII
-  characters are typographic (§, —, →, ≤, µ). PASS.
+Code, comments, docs, ADR lines, matrix rows and walkthrough 419 are English; no French text
+found in the touched files. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-Re-review of the follow-up commit `b278e3a7` (findings of the first review, fingerprint
-`f7e32787…`):
-
-- **[RESOLVED, was MINOR]** `crates/lights/src/kbd.rs:495-498`: one date per record is kept
-  (the format has no per-entry date). The fresh-entry inheritance is now explained in the code,
-  in `Docs/LIGHTS_CRATE.md` §11 and in the ADR. Accepted: it never lengthens the seven-day bound.
-- **[RESOLVED, was MINOR]** `probe kbd-list` unreadable line documented in
-  `Docs/LIGHTS_CRATE.md` §9.
-- **[RESOLVED, was MINOR]** `crates/lights/src/kbd.rs:1000-1009`: `flash_one` restores over a
-  fresh `UPowerKbd::connect` with budget `remaining(deadline)` and `set_deadline(deadline)`,
-  `deadline = now + KBD_RESTORE_DEADLINE_MS`, as the service path (C22). A failed connect keeps
-  the record (`restored = false`) for the service replay. The connect and every call are bounded.
-  It runs after the scoped driver join, so it never writes while the driver may be inside a call.
-- **[RESOLVED, was SUGGESTION]** `KbdDriverOutcome::Denied` doc comment matches the behaviour.
-- **[OPEN SUGGESTION]** `crates/lights/src/lifecycle.rs:1620`: the idle-tick replay may run
-  while `auto` leaves the keyboard to an OpenRGB laptop controller (a brief overlap within K8).
-  Optional.
-
-Test integrity of `b278e3a7`: the only test change is one added test,
-`test_ita60_l11_flash_one_restores_over_a_fresh_connection` (+30 lines, zero removed lines in
-`crates/lights/tests`). The fake bus is unchanged. Every connection closes at its fifth call,
-so a restore on the listing connection (4 calls made) fails, while a fresh connection (Hello,
-Get, Set, Get) succeeds. The test therefore fails against the old implementation. `kbd_tests`
-was rerun by the reviewer: 79/79 green.
+- **[SUGGESTION]** `AI/VERIFICATION_MATRIX.md:3921-3922` — ITA62 and ITA63 are still `⬜ Pending`
+  although the implementation and the full contract are green. This matches the workflow order
+  (Phase 6 `traceability-agent` flips rows after this review), but the repository convention for
+  delivered rows is `✅ Verified` (or `🟡 Implemented` when an owner-hardware check is owed, as
+  ITA57-ITA60). Phase 6 should mark ITA62 `✅ Verified` (fully automated) and ITA63 `✅ Verified`
+  (or `🟡 Implemented` if a live laptop check is required), citing walkthrough 419. That edit
+  changes the reviewed diff, so `scripts/candid_subagent.sh --prepare` and a new review must
+  follow before the push.
+- **[MINOR]** `crates/lights/src/lifecycle.rs:1025` — the `Restore::Held` arm of
+  `recover_base_copy` is unreachable (the copy calls `restore_device` with `spent = false`) and is
+  folded with `Failed`, so it would insert into `state.failed` if a future change made it
+  reachable. Harmless today; a short comment would state the intent. No action required.
+- **[SUGGESTION]** `crates/lights/src/lifecycle.rs:623` — pre-existing P-3 (auditor): a panicked
+  restore thread maps to `Failed` and would not spend a saving entry. No panic path exists now;
+  recorded only.
 
 ## 5. Final Verdict
 
