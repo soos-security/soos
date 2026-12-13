@@ -16,6 +16,7 @@ mod enroll_tests;
 mod fake_key;
 mod hidraw_tests;
 mod mock_flow_tests;
+mod relay_tests;
 mod removal_monitor_tests;
 mod store_file_tests;
 mod transport_tests;

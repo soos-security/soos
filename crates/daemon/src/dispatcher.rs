@@ -26,13 +26,14 @@ use crate::event_gate::{
     EventDrop, EventGate, EVENT_SEAT_CHECK_TIMEOUT_MS, EVIDENCE_HEADROOM_DIVISOR,
 };
 use crate::health::HealthState;
+use crate::hwkey_unlock::{face_outcome, KeyRelayStart, KeyUnlock, RelayAborted};
 use crate::inference::{InferenceGate, InferencePriority, RequestDeadline};
 use crate::limits::{
     first_request_timeout, AdmissionClass, ConnectionRejection, PeerAccount, PeerConnectionLimiter,
     PeerLimitsConfig, AUTH_RESERVE_FIRST_REQUEST_TIMEOUT_MS,
 };
 use crate::lock_state::{
-    LockStateBoard, LockStateView, ScanEnd, LOCK_STATE_MAX_REQUESTS_PER_SEC,
+    LockStateBoard, LockStateView, ScanEnd, ScanGuard, LOCK_STATE_MAX_REQUESTS_PER_SEC,
     LOCK_STATE_MAX_TRACKED_UIDS, LOCK_STATE_RATE_WINDOW_NS, LOCK_STATE_SESSION_CHECK_TIMEOUT_MS,
 };
 use crate::log_throttle::{LogPermit, LogThrottle};
@@ -65,6 +66,7 @@ use soos_camera_v4l::{Frame, PixelFormat};
 use soos_evidence_store::{
     CapHeadroom, EvidenceFrame, EvidencePixelFormat, EvidenceStore, FrameMetadata,
 };
+use soos_hwkey::KeyMode;
 use soos_policy::{
     verdict_waits_for_floor, BackoffDecision, ConsensusDecision, FaceBackoffConfig, FrameClass,
     RateLimitConfig, RateLimiter,
@@ -145,6 +147,11 @@ struct ProcessedOutput {
     completion_error: Option<DaemonError>,
     /// Close the connection after this output (an `Auth` request is one-shot, GitHub #157).
     one_shot: bool,
+    /// The security key relay to run instead of sending `encoded_response` (GitHub #817,
+    /// `[hwkey] mode` not `off`); always `None` when the mode is `off`.
+    key_relay: Option<KeyRelayStart>,
+    /// The deferred face success of `key_and_face` (see [`ResponseOutput`]).
+    face_success: Option<ScanGuard>,
 }
 
 /// Per-connection preview state (GitHub #345): the peer origin, classified once on the first
@@ -203,6 +210,9 @@ fn default_preview_peer_source(config: &DispatcherConfig) -> Arc<dyn LogindSourc
 struct ResponseOutput {
     encoded_response: Zeroizing<Vec<u8>>,
     completion_error: Option<DaemonError>,
+    /// `key_and_face` only (review MINOR-4 of #817 PR 3): the lock-screen scan of a matched
+    /// face, settled with the dead-man success record only once the key decided.
+    face_success: Option<ScanGuard>,
 }
 
 /// Maps the camera pixel format to the self-describing evidence format (GitHub #181),
@@ -327,6 +337,9 @@ pub struct ConnectionDispatcher {
     dead_man: Option<Arc<DeadManRule>>,
     /// Face policy for privilege-granting PAM services (DIPC-04 / GitHub #512).
     auth: AuthConfig,
+    /// Security key unlock (GitHub #817, `[hwkey] mode`): `None` (the default and `mode =
+    /// off`) leaves every `Auth` answer byte-identical.
+    hwkey_unlock: Option<Arc<KeyUnlock>>,
 }
 
 /// The default escalating face back-off store: zero-configuration, never touches disk
@@ -398,6 +411,7 @@ impl ConnectionDispatcher {
             proximity: None,
             dead_man: None,
             auth: AuthConfig::default(),
+            hwkey_unlock: None,
         }
     }
 
@@ -454,6 +468,7 @@ impl ConnectionDispatcher {
             proximity: None,
             dead_man: None,
             auth: AuthConfig::default(),
+            hwkey_unlock: None,
         }
     }
 
@@ -523,6 +538,14 @@ impl ConnectionDispatcher {
     #[must_use]
     pub fn with_auth_config(mut self, auth: AuthConfig) -> Self {
         self.auth = auth;
+        self
+    }
+
+    /// Enables the security key unlock (GitHub #817, `[hwkey] mode` not `off`); a policy
+    /// whose mode is `off` leaves the dispatcher unchanged.
+    #[must_use]
+    pub fn with_hwkey_unlock(mut self, unlock: Arc<KeyUnlock>) -> Self {
+        self.hwkey_unlock = (unlock.mode() != KeyMode::Off).then_some(unlock);
         self
     }
 
@@ -953,6 +976,51 @@ impl ConnectionDispatcher {
                 }
             };
 
+            // Phase 1b (GitHub #817, `[hwkey] mode` only): the PIN blind relay and the key
+            // assertion, after the gates and the face path, each step under its own bound
+            // (the PIN entry under `KEY_PIN_ENTRY_TIMEOUT_MS`, every other step under
+            // `connection_timeout`). The final verdict is written in Phase 2; a failed
+            // connection ends without an answer (`PAM_IGNORE` in the PAM module).
+            let mut output = output;
+            let face_success = output.face_success.take();
+            if let (Some(start), Some(unlock)) =
+                (output.key_relay.take(), self.hwkey_unlock.as_ref())
+            {
+                match unlock
+                    .run(
+                        &mut stream,
+                        start,
+                        self.account_name_fn,
+                        self.config.connection_timeout,
+                    )
+                    .await
+                {
+                    Ok((verdict, reason)) => {
+                        // A key `Allow` is a successful owner authentication: it restarts the
+                        // dead-man countdown, and only now does a deferred face scan of
+                        // `key_and_face` read as recognized (review MINOR-4).
+                        let end = if verdict == Verdict::Allow {
+                            if let Some(ref rule) = self.dead_man {
+                                rule.record_success();
+                            }
+                            ScanEnd::Recognized
+                        } else {
+                            ScanEnd::NotRecognized
+                        };
+                        if let Some(scan) = face_success {
+                            scan.finish(end, self.now_nanos().ok());
+                        }
+                        output.encoded_response = Some(self.build_response(
+                            peer.uid,
+                            start.request_id,
+                            verdict,
+                            reason,
+                        )?);
+                    }
+                    Err(RelayAborted) => break,
+                }
+            }
+
             // Phase 2: Response Transmission Phase.
             // Runs outside the request processing timeout. Writes the pre-encoded response frame
             // atomically using a dedicated write timeout to prevent slow client stalls.
@@ -1068,13 +1136,46 @@ impl ConnectionDispatcher {
         match message {
             ClientMessage::Request(req) => {
                 let one_shot = req.kind == RequestKind::Auth;
-                let res = self
+                let auth = one_shot.then_some((req.request_id, req.uid_hint));
+                let mut res = self
                     .handle_request(peer.uid, peer.pid, req, request_started, preview_state)
                     .await?;
+                let face_success = res.face_success.take();
+                // GitHub #817: with a key mode, the answer of the face path (or of the gates
+                // alone in `key_only`) decides whether the key relay runs.
+                let key_relay = match (auth, self.hwkey_unlock.as_ref()) {
+                    (Some((request_id, uid)), Some(unlock)) if res.completion_error.is_none() => {
+                        let face = if res.encoded_response.is_empty() {
+                            None
+                        } else {
+                            face_outcome(&res.encoded_response)
+                        };
+                        let skipped = res.encoded_response.is_empty();
+                        match unlock.wants_key(face) {
+                            Some(face) if skipped == unlock.skips_face() => Some(KeyRelayStart {
+                                request_id,
+                                uid,
+                                face,
+                            }),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                let encoded_response = if key_relay.is_some() || res.encoded_response.is_empty() {
+                    None
+                } else {
+                    Some(res.encoded_response)
+                };
                 Ok(ProcessedOutput {
-                    encoded_response: Some(res.encoded_response),
+                    encoded_response,
                     completion_error: res.completion_error,
                     one_shot,
+                    // A deferred face success without a relay is dropped (abandoned, reads
+                    // `Idle`); it only exists in `key_and_face`, where a matched face always
+                    // goes on to the key.
+                    face_success: key_relay.is_some().then_some(face_success).flatten(),
+                    key_relay,
                 })
             }
             ClientMessage::Event(event) => {
@@ -1083,6 +1184,8 @@ impl ConnectionDispatcher {
                     encoded_response: None,
                     completion_error: None,
                     one_shot: false,
+                    key_relay: None,
+                    face_success: None,
                 })
             }
         }
@@ -1264,6 +1367,71 @@ impl ConnectionDispatcher {
         Ok(())
     }
 
+    /// The gates of the security key path (GitHub #817 PR 3, review MAJOR-1), run in step 7a
+    /// for every key mode before the key can be reached: the shadow password lock (the 8b'''
+    /// rule: `Undeterminable` never refuses), one attempt reserved in the per-UID limit (8c),
+    /// and the presentation-attack back-off (8c-1, which ends in "password required"). A
+    /// refusal is the answer of the face path's own gate. Without a pipeline nothing is
+    /// authorized (the face path's fail-closed rule).
+    async fn key_path_gates(
+        &self,
+        req: &Request,
+        now_ns: u64,
+    ) -> Result<(), (Verdict, ReasonClass)> {
+        let Some(ref pipe) = self.pipeline else {
+            return Err((Verdict::Unavailable, ReasonClass::InternalError));
+        };
+        let recorded_account = match pipe.biometric_store.get(req.uid_hint) {
+            Ok(Some(template)) => template.account.clone(),
+            _ => None,
+        };
+        let password_lock = check_password_lock(
+            recorded_account.as_deref(),
+            req.uid_hint,
+            self.account_name_fn,
+            self.password_lock_fn,
+        )
+        .await;
+        if password_lock == PasswordLock::Locked {
+            self.log_rejection(|suppressed| {
+                warn!(
+                    uid = req.uid_hint,
+                    suppressed, "Target account's password is locked; refusing the security key"
+                );
+            });
+            return Err((Verdict::Unavailable, ReasonClass::PolicyRefused));
+        }
+        {
+            let mut engine = pipe.policy.write().await;
+            if let Err(err) = engine.record_attempt(req.uid_hint, now_ns) {
+                self.log_rejection(|suppressed| {
+                    warn!(
+                        uid = req.uid_hint,
+                        error = %err,
+                        suppressed,
+                        "UID has exceeded rate limit quota; refusing the security key"
+                    );
+                });
+                return Err((Verdict::ProtocolError, ReasonClass::RateLimited));
+            }
+        }
+        let Ok(unix_now_ns) = self.unix_now_nanos() else {
+            return Err((Verdict::Unavailable, ReasonClass::InternalError));
+        };
+        if let BackoffDecision::CoolingDown { .. } =
+            self.face_backoff.check(req.uid_hint, unix_now_ns)
+        {
+            self.log_rejection(|suppressed| {
+                warn!(
+                    uid = req.uid_hint,
+                    suppressed, "Presentation-attack back-off active; refusing the security key"
+                );
+            });
+            return Err((Verdict::ProtocolError, ReasonClass::RateLimited));
+        }
+        Ok(())
+    }
+
     async fn handle_request(
         &self,
         peer_uid: u32,
@@ -1291,6 +1459,7 @@ impl ConnectionDispatcher {
             return Ok(ResponseOutput {
                 encoded_response: encoded,
                 completion_error: Some(DaemonError::Validation(val_err)),
+                face_success: None,
             });
         }
 
@@ -1312,6 +1481,7 @@ impl ConnectionDispatcher {
             return Ok(ResponseOutput {
                 encoded_response: encoded,
                 completion_error: None,
+                face_success: None,
             });
         }
 
@@ -1344,6 +1514,7 @@ impl ConnectionDispatcher {
             return Ok(ResponseOutput {
                 encoded_response: encoded,
                 completion_error: None,
+                face_success: None,
             });
         }
 
@@ -1391,6 +1562,7 @@ impl ConnectionDispatcher {
             return Ok(ResponseOutput {
                 encoded_response: encoded,
                 completion_error: None,
+                face_success: None,
             });
         }
 
@@ -1428,6 +1600,7 @@ impl ConnectionDispatcher {
                 return Ok(ResponseOutput {
                     encoded_response: encoded,
                     completion_error: None,
+                    face_success: None,
                 });
             }
         }
@@ -1461,6 +1634,7 @@ impl ConnectionDispatcher {
                 return Ok(ResponseOutput {
                     encoded_response: encoded,
                     completion_error: None,
+                    face_success: None,
                 });
             }
         }
@@ -1497,6 +1671,7 @@ impl ConnectionDispatcher {
             return Ok(ResponseOutput {
                 encoded_response: encoded,
                 completion_error: None,
+                face_success: None,
             });
         }
 
@@ -1517,6 +1692,7 @@ impl ConnectionDispatcher {
                 return Ok(ResponseOutput {
                     encoded_response: encoded,
                     completion_error: Some(err),
+                    face_success: None,
                 });
             }
         };
@@ -1539,6 +1715,44 @@ impl ConnectionDispatcher {
             return Ok(ResponseOutput {
                 encoded_response: encoded,
                 completion_error: None,
+                face_success: None,
+            });
+        }
+
+        // Step 7a (GitHub #817, review MAJOR-1 of PR 3): with a key mode, the gates of the key
+        // path run here, before any mode can leave for the key (7b for `key_only`, a camera
+        // refusal of 8b'' for `fallback`): the shadow password lock (8b''', PSTKB-01 / #579),
+        // the per-UID attempt reservation (8c, then skipped below: one attempt per request)
+        // and the presentation-attack back-off (8c-1). Every earlier gate (5a to 7) already
+        // ran. `off` never gets here, so its answers are unchanged.
+        let mut attempt_reserved = false;
+        if req.kind == RequestKind::Auth && self.hwkey_unlock.is_some() {
+            match self.key_path_gates(&req, now_ns).await {
+                Ok(()) => attempt_reserved = true,
+                Err((verdict, reason)) => {
+                    let encoded = self.build_response(peer_uid, req.request_id, verdict, reason)?;
+                    return Ok(ResponseOutput {
+                        encoded_response: encoded,
+                        completion_error: None,
+                        face_success: None,
+                    });
+                }
+            }
+        }
+
+        // Step 7b (GitHub #817, `[hwkey] mode = key_only`): every gate passed; the face is
+        // not used and the key decides alone. The empty answer tells `read_and_process` to run
+        // the key relay; it is never written.
+        if req.kind == RequestKind::Auth
+            && self
+                .hwkey_unlock
+                .as_ref()
+                .is_some_and(|unlock| unlock.skips_face())
+        {
+            return Ok(ResponseOutput {
+                encoded_response: Zeroizing::new(Vec::new()),
+                completion_error: None,
+                face_success: None,
             });
         }
 
@@ -1598,6 +1812,7 @@ impl ConnectionDispatcher {
                     return Ok(ResponseOutput {
                         encoded_response: encoded,
                         completion_error: None,
+                        face_success: None,
                     });
                 }
             }
@@ -1633,6 +1848,7 @@ impl ConnectionDispatcher {
                     return Ok(ResponseOutput {
                         encoded_response: encoded,
                         completion_error: None,
+                        face_success: None,
                     });
                 }
             }
@@ -1663,6 +1879,7 @@ impl ConnectionDispatcher {
                 return Ok(ResponseOutput {
                     encoded_response: encoded,
                     completion_error: None,
+                    face_success: None,
                 });
             }
 
@@ -1701,6 +1918,7 @@ impl ConnectionDispatcher {
                 return Ok(ResponseOutput {
                     encoded_response: encoded,
                     completion_error: None,
+                    face_success: None,
                 });
             }
 
@@ -1710,8 +1928,9 @@ impl ConnectionDispatcher {
             // and a request that ends early (not enrolled, store error, camera down,
             // cancelled) still counts. Only a foreign template (8b) or a template of another
             // account (8b') is answered before it.
-            // A rejected reservation fails fast without waking the camera.
-            {
+            // A rejected reservation fails fast without waking the camera. With a key mode the
+            // attempt was already reserved in 7a.
+            if !attempt_reserved {
                 let mut engine = pipe.policy.write().await;
                 if let Err(err) = engine.record_attempt(req.uid_hint, now_ns) {
                     self.log_rejection(|suppressed| {
@@ -1731,6 +1950,7 @@ impl ConnectionDispatcher {
                     return Ok(ResponseOutput {
                         encoded_response: encoded,
                         completion_error: None,
+                        face_success: None,
                     });
                 }
             }
@@ -1762,6 +1982,7 @@ impl ConnectionDispatcher {
                     return Ok(ResponseOutput {
                         encoded_response: encoded,
                         completion_error: None,
+                        face_success: None,
                     });
                 }
             };
@@ -1792,6 +2013,7 @@ impl ConnectionDispatcher {
                 return Ok(ResponseOutput {
                     encoded_response: encoded,
                     completion_error: None,
+                    face_success: None,
                 });
             }
 
@@ -1817,6 +2039,7 @@ impl ConnectionDispatcher {
                     return Ok(ResponseOutput {
                         encoded_response: encoded,
                         completion_error: None,
+                        face_success: None,
                     });
                 }
                 Err(err) => {
@@ -1837,6 +2060,7 @@ impl ConnectionDispatcher {
                     return Ok(ResponseOutput {
                         encoded_response: encoded,
                         completion_error: None,
+                        face_success: None,
                     });
                 }
             };
@@ -1881,6 +2105,7 @@ impl ConnectionDispatcher {
                 return Ok(ResponseOutput {
                     encoded_response: encoded,
                     completion_error: None,
+                    face_success: None,
                 });
             }
 
@@ -1950,6 +2175,7 @@ impl ConnectionDispatcher {
                     return Ok(ResponseOutput {
                         encoded_response: encoded,
                         completion_error,
+                        face_success: None,
                     });
                 }
                 ConsensusRun::Preempted => {
@@ -1967,6 +2193,7 @@ impl ConnectionDispatcher {
                     return Ok(ResponseOutput {
                         encoded_response: encoded,
                         completion_error: None,
+                        face_success: None,
                     });
                 }
             };
@@ -2022,17 +2249,29 @@ impl ConnectionDispatcher {
 
             // 8f-1: Settle the lock-screen state: only `Allow` is `Recognized` (read as
             // `Idle`); every other verdict collapses into `NotRecognized` (GitHub #380).
-            let scan_end = if final_verdict == Verdict::Allow {
-                // A face `Allow` is a successful owner authentication: it restarts the
-                // dead-man countdown (GitHub #570, batch 9 / #486).
-                if let Some(ref rule) = self.dead_man {
-                    rule.record_success();
-                }
-                ScanEnd::Recognized
+            // In `key_and_face` a matched face is not a success yet: the scan and the dead-man
+            // record wait for the key (Phase 1b of `handle_connection`, review MINOR-4).
+            let key_decides = final_verdict == Verdict::Allow
+                && self
+                    .hwkey_unlock
+                    .as_ref()
+                    .is_some_and(|unlock| unlock.mode() == KeyMode::KeyAndFace);
+            let mut face_success = None;
+            if key_decides {
+                face_success = Some(scan);
             } else {
-                ScanEnd::NotRecognized
-            };
-            scan.finish(scan_end, self.now_nanos().ok());
+                let scan_end = if final_verdict == Verdict::Allow {
+                    // A face `Allow` is a successful owner authentication: it restarts the
+                    // dead-man countdown (GitHub #570, batch 9 / #486).
+                    if let Some(ref rule) = self.dead_man {
+                        rule.record_success();
+                    }
+                    ScanEnd::Recognized
+                } else {
+                    ScanEnd::NotRecognized
+                };
+                scan.finish(scan_end, self.now_nanos().ok());
+            }
 
             // 8g: Opt-in spoof evidence (GitHub #261 / PAD-14): one snapshot of the capture
             // that vetoed the request, sealed off the response path. GitHub #507: the same
@@ -2058,6 +2297,7 @@ impl ConnectionDispatcher {
             return Ok(ResponseOutput {
                 encoded_response: encoded,
                 completion_error: None,
+                face_success,
             });
         }
 
@@ -2078,6 +2318,7 @@ impl ConnectionDispatcher {
         Ok(ResponseOutput {
             encoded_response: encoded,
             completion_error: None,
+            face_success: None,
         })
     }
 
@@ -2108,6 +2349,7 @@ impl ConnectionDispatcher {
             return Ok(ResponseOutput {
                 encoded_response: encoded,
                 completion_error: None,
+                face_success: None,
             });
         };
         match lost_mode.arm() {
@@ -2131,6 +2373,7 @@ impl ConnectionDispatcher {
                 return Ok(ResponseOutput {
                     encoded_response: encoded,
                     completion_error: Some(err.into()),
+                    face_success: None,
                 });
             }
         }
@@ -2147,6 +2390,7 @@ impl ConnectionDispatcher {
         Ok(ResponseOutput {
             encoded_response: encoded,
             completion_error: None,
+            face_success: None,
         })
     }
 
@@ -2187,6 +2431,7 @@ impl ConnectionDispatcher {
             return Ok(ResponseOutput {
                 encoded_response: encoded,
                 completion_error: None,
+                face_success: None,
             });
         }
         // The logind sessions scan is blocking directory I/O: run it on the blocking pool under
@@ -2292,6 +2537,7 @@ impl ConnectionDispatcher {
             return Ok(ResponseOutput {
                 encoded_response: encoded,
                 completion_error: None,
+                face_success: None,
             });
         }
 
@@ -2349,6 +2595,7 @@ impl ConnectionDispatcher {
             return Ok(ResponseOutput {
                 encoded_response: encoded,
                 completion_error: None,
+                face_success: None,
             });
         }
 
@@ -2385,6 +2632,7 @@ impl ConnectionDispatcher {
                 return Ok(ResponseOutput {
                     encoded_response: encoded,
                     completion_error: Some(err),
+                    face_success: None,
                 });
             }
         };
@@ -2409,6 +2657,7 @@ impl ConnectionDispatcher {
                 return Ok(ResponseOutput {
                     encoded_response: encoded,
                     completion_error: None,
+                    face_success: None,
                 });
             }
         }
@@ -2427,6 +2676,7 @@ impl ConnectionDispatcher {
             return Ok(ResponseOutput {
                 encoded_response: encoded,
                 completion_error: None,
+                face_success: None,
             });
         };
 
@@ -2513,6 +2763,7 @@ impl ConnectionDispatcher {
         Ok(ResponseOutput {
             encoded_response: encoded,
             completion_error: None,
+            face_success: None,
         })
     }
 
@@ -2548,6 +2799,7 @@ impl ConnectionDispatcher {
         Ok(ResponseOutput {
             encoded_response: encoded,
             completion_error: None,
+            face_success: None,
         })
     }
 
@@ -2618,12 +2870,13 @@ fn encode_lock_state(
     Ok(ResponseOutput {
         encoded_response: Zeroizing::new(encode(&response)?),
         completion_error: None,
+        face_success: None,
     })
 }
 
 /// Steps 2-3 of a request: the 4-byte big-endian length prefix, the bounded size check
 /// (`0 < size <= MAX_MESSAGE_SIZE`, before any allocation) and the body.
-async fn read_client_frame(stream: &mut UnixStream) -> Result<Vec<u8>, DaemonError> {
+pub(crate) async fn read_client_frame(stream: &mut UnixStream) -> Result<Vec<u8>, DaemonError> {
     let mut len_bytes = [0u8; 4];
     stream.read_exact(&mut len_bytes).await?;
     let declared_size = usize::try_from(u32::from_be_bytes(len_bytes)).map_err(|_| {

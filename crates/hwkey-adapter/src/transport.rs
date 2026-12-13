@@ -117,6 +117,17 @@ impl HidrawDevice {
         Ok(Self { file })
     }
 
+    /// The `(major, minor)` device numbers of the opened node (review MINOR-4 of #817: the
+    /// identity check of [`crate::hidraw::open_verified`] runs on the opened descriptor).
+    ///
+    /// # Errors
+    /// [`AuthenticatorError::Protocol`] when the descriptor cannot be examined.
+    pub fn device_numbers(&self) -> Result<(u64, u64), AuthenticatorError> {
+        use std::os::unix::fs::MetadataExt;
+        let rdev = self.file.metadata().map_err(|e| io_error(&e))?.rdev();
+        Ok((nix::sys::stat::major(rdev), nix::sys::stat::minor(rdev)))
+    }
+
     /// Wraps an already non-blocking descriptor (a `SOCK_SEQPACKET` pair in tests).
     #[must_use]
     pub fn from_file(file: File) -> Self {

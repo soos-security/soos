@@ -69,7 +69,7 @@ For every functional feature or modification:
 
 ## Immutable Architectural Decisions
 - **IPC**: Unix Domain Socket only (`SOCK_SEQPACKET` / framed `SOCK_STREAM`).
-- **PAM Module**: NEVER start an asynchronous runtime (Tokio). Blocking `std::os::unix::net::UnixStream` only. Every blocking PAM operation has an explicit deadline derived from the clamped `timeout_ms` (default 1000 ms, range 10–5000 ms, `crates/pam/src/config.rs`); nothing is ever unbounded (ADR 2026-09-30 "PAM Deadline Derived From Clamped `timeout_ms`").
+- **PAM Module**: NEVER start an asynchronous runtime (Tokio). Blocking `std::os::unix::net::UnixStream` only. Every blocking PAM operation has an explicit deadline derived from the clamped `timeout_ms` (default 1000 ms, range 10–5000 ms, `crates/pam/src/config.rs`); nothing is ever unbounded (ADR 2026-09-30 "PAM Deadline Derived From Clamped `timeout_ms`"). One narrow exception, approved by the owner on 2026-12-13: the security key PIN prompt (a PAM conversation call, human time, like the password prompt) is not charged to the deadline; a fresh clamped `timeout_ms` budget covers every socket step after it, the daemon bounds its wait for the PIN hash to 60 s, and everything else stays bounded (ADR 2026-12-12 "Physical Security Key PIN Blind Relay and Unlock Modes" item (4)).
 - **Panic Safety**: Mandatory `catch_unwind` wrapping all FFI boundaries, systematically returning `PAM_IGNORE`.
 - **Camera**: Among soos components, the root daemon owns `/dev/video*` while it runs (`soos-enroll` and the GUI direct mode open it only while the daemon is stopped), and it holds the device exclusively only while it streams. The operating system still lets other seat users (systemd `uaccess` ACL) and members of the `video` group open the camera, for example during auto-standby; a foreign holder makes face authentication fail closed (ADR 2026-12-11 "The Daemon Holds the Camera Exclusively Only While It Streams", GitHub #565). `v4l` crate in production, not `nokhwa`.
 - **AI**: `ort` (ONNX Runtime) CPU only. Absolute prohibition against OpenCV.
@@ -131,7 +131,8 @@ soos/
 │   ├── lockstatus/         # soos-lockstatus user-level lock-screen scan-state bridge (hyprlock, --watch)
 │   ├── lock-widget/        # soos-lock-widget swaylock-plugin layer-shell scan widget
 │   ├── hwkey/              # soos-hwkey pure physical security key logic: credential store rules, challenges, FIDO2 ES256 assertion verification, plain-stick pad, mode decision, lock on removal (no I/O; GitHub #817)
-│   ├── hwkey-adapter/      # soos-hwkey-adapter authenticator seam and mock, CTAPHID hidraw transport, CTAP2, PIN protocol, enrolment, FIDO hidraw discovery, removal monitor, 0600 credential store file (pure Rust, no libfido2; GitHub #817)
+│   ├── hwkey-adapter/      # soos-hwkey-adapter authenticator seam and mock, CTAPHID hidraw transport, CTAP2, PIN protocol, enrolment, PIN relay, FIDO hidraw discovery, removal monitor, 0600 credential store file (pure Rust, no libfido2; GitHub #817)
+│   ├── ctap-pin/           # soos-ctap-pin pure platform side of the CTAP2 PIN/UV auth protocols (ECDH, HKDF, AES-256-CBC, HMAC), shared by the admin CLI and the PIN blind relay of pam_soos.so (no I/O, no randomness; GitHub #817)
 │   ├── setup-tui/          # soos-setup-tui setup wizard engine and the soos-setup driver of scripts/setup.sh (GitHub #707)
 │   └── macos-*/            # macOS-only crates, cfg(target_os = "macos") (none yet; ADR 2026-12-01)
 ├── models/                 # manifest.toml + SHA-256 checksums

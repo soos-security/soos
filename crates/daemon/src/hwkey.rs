@@ -16,7 +16,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use soos_hwkey::RemovalAction;
@@ -42,11 +43,22 @@ const HWKEY_STATUS_TEMP_FILE: &str = ".hwkey-status.tmp";
 pub trait RemovalStepper: Send + 'static {
     /// One poll at monotonic `now_ms`.
     fn step(&mut self, now_ms: u64) -> StepReport;
+
+    /// One poll that checks `stop` between device probes (review MINOR-2 of #817 PR 2), so a
+    /// daemon stop never waits for more than one probe. Defaults to [`Self::step`].
+    fn step_with_stop(&mut self, now_ms: u64, stop: &dyn Fn() -> bool) -> StepReport {
+        let _ = stop;
+        self.step(now_ms)
+    }
 }
 
 impl<O: DeviceOpener + Send + 'static> RemovalStepper for RemovalMonitor<O> {
     fn step(&mut self, now_ms: u64) -> StepReport {
         RemovalMonitor::step(self, now_ms)
+    }
+
+    fn step_with_stop(&mut self, now_ms: u64, stop: &dyn Fn() -> bool) -> StepReport {
+        RemovalMonitor::step_with_stop(self, now_ms, stop)
     }
 }
 
@@ -119,6 +131,7 @@ fn log_step(report: &StepReport, previous: RemovalStatus) {
 /// The running lock-on-removal runner.
 pub struct RemovalRunner {
     stop: mpsc::Sender<()>,
+    stop_flag: Arc<AtomicBool>,
     thread: std::thread::JoinHandle<()>,
     locker: JoinHandle<()>,
 }
@@ -148,6 +161,8 @@ pub fn spawn_removal_runner<S: RemovalStepper, L: SessionLocker>(
         }
     });
     let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let thread_flag = Arc::clone(&stop_flag);
     let thread = std::thread::Builder::new()
         .name("soos-hwkey-removal".into())
         .spawn(move || {
@@ -156,7 +171,11 @@ pub fn spawn_removal_runner<S: RemovalStepper, L: SessionLocker>(
             let mut written: Option<RemovalStatus> = None;
             loop {
                 let now_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-                let report = stepper.step(now_ms);
+                let report =
+                    stepper.step_with_stop(now_ms, &|| thread_flag.load(Ordering::Acquire));
+                if thread_flag.load(Ordering::Acquire) {
+                    break;
+                }
                 log_step(&report, previous);
                 previous = report.status;
                 if report.action == RemovalAction::Lock {
@@ -185,6 +204,7 @@ pub fn spawn_removal_runner<S: RemovalStepper, L: SessionLocker>(
     match thread {
         Ok(thread) => Ok(RemovalRunner {
             stop: stop_tx,
+            stop_flag,
             thread,
             locker: locker_task,
         }),
@@ -199,6 +219,7 @@ impl RemovalRunner {
     /// Stops the runner: the thread ends within one poll (joined on a blocking task bounded by
     /// `budget`), the lock task is aborted.
     pub async fn stop(self, budget: Duration) {
+        self.stop_flag.store(true, Ordering::Release);
         let _ = self.stop.send(());
         let thread = self.thread;
         let _ =

@@ -74,6 +74,14 @@ fn run() -> Result<(), AdminCliError> {
                             soos_admin_cli::daemon_config::DEFAULT_DAEMON_CONFIG_PATH
                         ))
                     );
+                    // GitHub #817: the security key unlock mode, flagged when the daemon's
+                    // connection timeout is too short for the key touch.
+                    println!(
+                        "Security Key Unlock: {}",
+                        soos_admin_cli::hwkey::key_unlock_summary(Path::new(
+                            soos_admin_cli::daemon_config::DEFAULT_DAEMON_CONFIG_PATH
+                        ))
+                    );
                 }
                 OutputFormat::Json => {
                     println!("{}", report.to_json());
@@ -491,10 +499,10 @@ fn run_key_enroll(
     hwkey::require_terminal(stdin.is_terminal())?;
     let (user, label) = hwkey::parse_enroll_names(user, label)?;
     hwkey::check_enroll(dir, &user, &label)?;
-    let device = hwkey::choose_device(
-        std::path::Path::new(soos_hwkey_adapter::hidraw::SYSFS_HIDRAW),
-        device,
-    )?;
+    let class_dir = std::path::Path::new(soos_hwkey_adapter::hidraw::SYSFS_HIDRAW);
+    let device = hwkey::choose_device(class_dir, device)?;
+    // Ctrl-C at any point from here restores the terminal echo before the process ends.
+    hwkey::restore_echo_on_interrupt(&stdin);
     print!("PIN of the security key ({}): ", device.node());
     let _ = std::io::Write::flush(&mut std::io::stdout());
     let pin = hwkey::read_pin_without_echo(&stdin)?;
@@ -503,10 +511,13 @@ fn run_key_enroll(
         now.checked_add(bound).unwrap_or(now)
     };
     let open_deadline = after(KEY_OPEN_TIMEOUT);
-    let mut key = soos_hwkey_adapter::HidAuthenticator::open(&device.dev_path(), open_deadline)
-        .map_err(|e| {
-            hwkey::KeyCommandError::Enroll(soos_hwkey_adapter::EnrollError::Authenticator(e))
-        })?;
+    // Opened by identity (review MINOR-4 of #817): a device that took the node since the scan
+    // is refused.
+    let mut key =
+        soos_hwkey_adapter::HidAuthenticator::open_verified(class_dir, &device, open_deadline)
+            .map_err(|e| {
+                hwkey::KeyCommandError::Enroll(soos_hwkey_adapter::EnrollError::Authenticator(e))
+            })?;
     let deadline = after(KEY_ENROLL_TIMEOUT);
     let row = hwkey::enroll_with(dir, &user, &label, &mut key, &pin, deadline, || {
         println!("Touch the security key now.");

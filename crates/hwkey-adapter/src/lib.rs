@@ -15,6 +15,9 @@
 //!   [`CredentialMaker`].
 //! - [`enroll`]: `soos-admin key enroll` (PIN, touch, `credProtect` 2, nothing stored on
 //!   failure).
+//! - [`relay`]: the daemon side of the PIN blind relay of an unlock ([`PinRelay`],
+//!   [`RelayOpener`]): it forwards ciphertexts between `pam_soos.so` and the key and never sees
+//!   the PIN.
 //! - [`hidraw`]: FIDO device discovery through sysfs (`/sys/class/hidraw`), bounded, with a
 //!   stable device identity; the tri-state presence poll of the lock on removal.
 //! - [`removal_monitor`]: [`RemovalMonitor`], the daemon's lock-on-removal steps.
@@ -35,6 +38,7 @@ pub mod hidraw;
 pub mod mock;
 pub mod pin_protocol;
 pub mod random;
+pub mod relay;
 pub mod removal_monitor;
 pub mod store_file;
 pub mod transport;
@@ -47,8 +51,11 @@ pub use enroll::{enroll, CredentialMaker, EnrollError, EnrollRequest};
 pub use hid_authenticator::HidAuthenticator;
 pub use hidraw::{DeviceIdentity, FidoDevice};
 #[cfg(feature = "mock")]
-pub use mock::{MockAuthenticator, Touch};
+pub use mock::{MockAuthenticator, Touch, MOCK_PIN_RETRIES};
 pub use pin_protocol::Pin;
+pub use relay::{
+    holds_credential, supports_relay, HidrawRelayOpener, PinRelay, RelayOpener, MAX_UNLOCK_DEVICES,
+};
 pub use removal_monitor::{
     ArmChange, DeviceOpener, HidrawOpener, RemovalMonitor, RemovalStatus, StepReport,
     REMOVAL_POLL_INTERVAL_MS,

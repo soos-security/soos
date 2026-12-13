@@ -51,6 +51,7 @@ mod face_service_scope_tests;
 mod graceful_shutdown_tests;
 mod health_tests;
 mod hwkey_removal_tests;
+mod hwkey_unlock_tests;
 mod inference_budget_tests;
 mod inference_priority_tests;
 mod inference_threads_config_tests;

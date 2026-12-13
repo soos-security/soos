@@ -165,6 +165,7 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
 
     // Shutdown drain budget: one connection_timeout (GitHub #259).
     let drain_budget = config.dispatcher.connection_timeout;
+    let key_mode_timeout_too_short = config.key_mode_timeout_too_short();
     // Presence auto-unlock (GitHub #323) shares the pipeline and the inference gate with
     // the dispatcher (same camera, store, rate limiter and single inference slot).
     let presence_components = components.clone();
@@ -246,6 +247,37 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
     }
     if let Some(ref gate) = proximity_gate {
         dispatcher_builder = dispatcher_builder.with_proximity_gate(gate.clone());
+    }
+    // Unlock with a physical security key (GitHub #817, `[hwkey] mode`, off by default): the
+    // dispatcher runs the PIN blind relay only behind a mode other than `off`.
+    if config.hwkey.mode != soos_hwkey::KeyMode::Off {
+        match soos_hwkey::KeyPolicy::new(config.hwkey.mode, false, config.hwkey.lock_on_removal) {
+            Ok(policy) => {
+                let unlock = soos_daemon::hwkey_unlock::KeyUnlock::new(
+                    policy,
+                    soos_hwkey_adapter::CredentialStoreFile::system(),
+                    Arc::new(soos_daemon::hwkey_unlock::SystemKeyOpener::new(
+                        std::path::PathBuf::from(soos_hwkey_adapter::hidraw::SYSFS_HIDRAW),
+                    )),
+                );
+                info!(
+                    mode = config.hwkey.mode.as_str(),
+                    "Security key unlock enabled"
+                );
+                if key_mode_timeout_too_short {
+                    warn!(
+                        connection_timeout_ms =
+                            u64::try_from(drain_budget.as_millis()).unwrap_or(u64::MAX),
+                        recommended_ms = soos_hwkey::KEY_MODE_MIN_TIMEOUT_MS,
+                        "[dispatcher] connection_timeout_ms is too short for a security key \
+                         touch; raise it and the PAM timeout_ms to at least the recommended \
+                         value, or key unlocks will fail closed"
+                    );
+                }
+                dispatcher_builder = dispatcher_builder.with_hwkey_unlock(Arc::new(unlock));
+            }
+            Err(error) => error!(error = %error, "Security key unlock not enabled"),
+        }
     }
     let dispatcher = Arc::new(dispatcher_builder);
 

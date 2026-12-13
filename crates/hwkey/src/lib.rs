@@ -44,7 +44,7 @@ pub use ids::{
 };
 pub use mode::{
     decide, face_only_verdict, FaceOutcome, KeyFactor, KeyMode, KeyPolicy, PolicyError,
-    RefuseReason, Verdict,
+    RefuseReason, Verdict, KEY_MIN_PIN_RETRIES, KEY_MODE_MIN_TIMEOUT_MS,
 };
 pub use pad::{
     decode_stick_pad, encode_stick_pad, PadError, PadProof, PadSecret, StickPad, MAX_PAD_FILE_LEN,

@@ -32,7 +32,8 @@
 //! Decoding is strict: the declared payload must be consumed exactly
 //! ([`codec::CodecError::TrailingBytes`] otherwise). Client-to-daemon frames (`Request`,
 //! `Event`) carry a one-byte message tag trailer (GitHub #204); see [`message`] and
-//! `Docs/IPC_PROTOCOL.md`.
+//! `Docs/IPC_PROTOCOL.md`. The PIN blind relay of a physical security key unlock (GitHub #817)
+//! adds four fixed-size tagged messages on the `Auth` connection; see [`key_relay`].
 
 #![forbid(unsafe_code)]
 #![deny(clippy::all, clippy::pedantic)]
@@ -42,11 +43,16 @@
 )]
 
 pub mod codec;
+pub mod key_relay;
 pub mod message;
 pub mod service;
 pub mod types;
 
 pub use codec::{decode, encode};
+pub use key_relay::{
+    decode_daemon_reply, decode_key_pin_hash, decode_key_pin_param, DaemonReply, KeyPinChallenge,
+    KeyPinHash, KeyPinParam, KeyPinToken, KEY_RELAY_PIN_PROTOCOL,
+};
 pub use message::{
     decode_client_message, encode_event, encode_request, ClientMessage, FrameFormat, MessageError,
     MESSAGE_TAG_EVENT, MESSAGE_TAG_REQUEST,

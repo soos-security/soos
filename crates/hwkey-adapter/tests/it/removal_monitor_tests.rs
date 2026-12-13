@@ -285,3 +285,118 @@ fn test_hwk20_status_names() {
         ["disarmed", "present", "absent", "unknown"]
     );
 }
+
+/// An opener whose first `failures` opens fail (a busy or slow key), then opens the enrolled
+/// mock key.
+struct FlakyOpener {
+    failures: usize,
+    opens: usize,
+}
+
+impl DeviceOpener for FlakyOpener {
+    type Device = MockAuthenticator;
+
+    fn open(
+        &mut self,
+        _device: &FidoDevice,
+        _deadline: Instant,
+    ) -> Result<MockAuthenticator, AuthenticatorError> {
+        self.opens += 1;
+        if self.opens <= self.failures {
+            return Err(AuthenticatorError::Timeout);
+        }
+        Ok(MockAuthenticator::new(0x33, CREDENTIAL, "1234"))
+    }
+}
+
+#[test]
+fn test_hwk26_failed_probe_is_retried_with_backoff() {
+    use soos_hwkey_adapter::removal_monitor::{
+        MAX_PROBE_FAILURES, PROBE_BACKOFF_FIRST_MS, PROBE_BACKOFF_MAX_MS,
+    };
+    let fx = Fixture::new();
+    fx.plug("hidraw4", KEY);
+    let mut monitor = RemovalMonitor::new(
+        true,
+        fx.class(),
+        fx.store.clone(),
+        FlakyOpener {
+            failures: 2,
+            opens: 0,
+        },
+    );
+    // First probe fails: not remembered as done, retried after the backoff only.
+    assert_eq!(monitor.step(0).change, ArmChange::None);
+    assert_eq!(
+        monitor.step(PROBE_BACKOFF_FIRST_MS - 1).change,
+        ArmChange::None
+    );
+    // Second probe (after 1 s) fails too; the next retry waits twice as long.
+    assert_eq!(monitor.step(PROBE_BACKOFF_FIRST_MS).change, ArmChange::None);
+    assert_eq!(
+        monitor.step(PROBE_BACKOFF_FIRST_MS * 3 - 1).change,
+        ArmChange::None
+    );
+    // Third probe succeeds: the key arms although the first two probes failed.
+    assert_eq!(
+        monitor.step(PROBE_BACKOFF_FIRST_MS * 3).change,
+        ArmChange::Armed
+    );
+    const { assert!(PROBE_BACKOFF_MAX_MS >= PROBE_BACKOFF_FIRST_MS) };
+    const { assert!(MAX_PROBE_FAILURES >= 2) };
+}
+
+#[test]
+fn test_hwk26_failed_probes_are_bounded() {
+    use soos_hwkey_adapter::removal_monitor::{MAX_PROBE_FAILURES, PROBE_BACKOFF_MAX_MS};
+    let fx = Fixture::new();
+    fx.plug("hidraw4", KEY);
+    let mut monitor = RemovalMonitor::new(
+        true,
+        fx.class(),
+        fx.store.clone(),
+        FlakyOpener {
+            failures: usize::MAX,
+            opens: 0,
+        },
+    );
+    for i in 0..200u64 {
+        assert_eq!(
+            monitor.step(i * PROBE_BACKOFF_MAX_MS).change,
+            ArmChange::None
+        );
+    }
+    assert!(!monitor.is_armed());
+    // Gave up after MAX_PROBE_FAILURES failed probes (until it is plugged in again).
+    let opens = monitor_opens(&monitor);
+    assert_eq!(opens, MAX_PROBE_FAILURES as usize);
+}
+
+fn monitor_opens(monitor: &RemovalMonitor<FlakyOpener>) -> usize {
+    monitor.opener().opens
+}
+
+#[test]
+fn test_hwk26_stop_is_checked_between_probes() {
+    let fx = Fixture::new();
+    fx.plug("hidraw2", OTHER);
+    fx.plug("hidraw4", KEY);
+    let mut monitor = fx.monitor(true, &[KEY]);
+    // A stop requested before the first probe: no device is opened.
+    let report = monitor.step_with_stop(0, &|| true);
+    assert_eq!(report.change, ArmChange::None);
+    assert_eq!(OPENS.with(std::cell::Cell::get), 0);
+    // A stop that becomes true after the first probe: exactly one device is opened.
+    let checks = std::cell::Cell::new(0usize);
+    let _ = monitor.step_with_stop(500, &|| {
+        checks.set(checks.get() + 1);
+        checks.get() > 1
+    });
+    assert_eq!(OPENS.with(std::cell::Cell::get), 1);
+    // Without a stop, the remaining device is probed and the key arms.
+    let mut armed = false;
+    for i in 2..6 {
+        armed |= monitor.step(i * 500).change == ArmChange::Armed;
+    }
+    assert!(armed);
+}

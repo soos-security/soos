@@ -22,6 +22,8 @@ pub const CMD_GET_INFO: u8 = 0x04;
 /// `authenticatorClientPIN`.
 pub const CMD_CLIENT_PIN: u8 = 0x06;
 
+/// `clientPIN` subcommand `getPinRetries`.
+pub const PIN_GET_RETRIES: u8 = 0x01;
 /// `clientPIN` subcommand `getKeyAgreement`.
 pub const PIN_GET_KEY_AGREEMENT: u8 = 0x02;
 /// `clientPIN` subcommand `getPinToken` (CTAP 2.0).
@@ -500,6 +502,31 @@ pub fn encode_get_key_agreement(protocol: u8) -> Result<Vec<u8>, AuthenticatorEr
             (int(2), int(i64::from(PIN_GET_KEY_AGREEMENT))),
         ],
     )
+}
+
+/// Encodes `clientPIN.getPinRetries` (spends no retry).
+///
+/// # Errors
+/// [`AuthenticatorError::Protocol`] on an encoder failure.
+pub fn encode_get_pin_retries(protocol: u8) -> Result<Vec<u8>, AuthenticatorError> {
+    command(
+        CMD_CLIENT_PIN,
+        vec![
+            (int(1), int(i64::from(protocol))),
+            (int(2), int(i64::from(PIN_GET_RETRIES))),
+        ],
+    )
+}
+
+/// Decodes the `pinRetries` (key `0x03`, `0..=255`) of a `getPinRetries` answer.
+///
+/// # Errors
+/// [`AuthenticatorError::Protocol`] when it is missing, out of range or not an integer.
+pub fn decode_pin_retries(body: &[u8]) -> Result<u8, AuthenticatorError> {
+    let map = decode_map(body)?;
+    as_i64(get_int(&map, 3))
+        .and_then(|retries| u8::try_from(retries).ok())
+        .ok_or(AuthenticatorError::Protocol)
 }
 
 /// Decodes the key's key-agreement public key (SEC1 uncompressed).

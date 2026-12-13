@@ -7,6 +7,7 @@
     clippy::expect_used,
     clippy::panic,
     clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
     reason = "Contractual test suite uses direct assertions and unwrap"
 )]
 
@@ -320,4 +321,63 @@ fn test_hwk21_enroll_and_purge_are_root_only() {
         assert!(stderr.contains("needs root"), "{stderr}");
     }
     assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+}
+
+/// HWK27: the PIN line is read one byte at a time into a fixed buffer (review MINOR-3 of #817
+/// PR 2): `\n` and `\r\n` end it, an end of input or an overlong line is refused.
+#[test]
+fn test_hwk27_pin_line_reader_is_bounded() {
+    use soos_admin_cli::hwkey::{read_pin_line, MAX_PIN_LINE};
+    fn feed(input: &[u8]) -> Result<Vec<u8>, soos_admin_cli::hwkey::KeyCommandError> {
+        let mut at = 0usize;
+        let mut buf = [0u8; MAX_PIN_LINE];
+        let len = read_pin_line(
+            |slot| {
+                let Some(byte) = input.get(at) else {
+                    return Ok(0);
+                };
+                slot[0] = *byte;
+                at += 1;
+                Ok(1)
+            },
+            &mut buf,
+        )?;
+        Ok(buf[..len].to_vec())
+    }
+    assert_eq!(feed(b"1234\n").unwrap(), b"1234");
+    assert_eq!(feed(b"1234\r\n").unwrap(), b"1234");
+    assert_eq!(feed(b"\n").unwrap(), b"");
+    assert!(feed(b"1234").is_err(), "no line end");
+    assert!(feed(&[b'7'; MAX_PIN_LINE]).is_err(), "overlong");
+    let mut long = vec![b'7'; MAX_PIN_LINE - 1];
+    long.push(b'\n');
+    assert_eq!(feed(&long).unwrap().len(), MAX_PIN_LINE - 1);
+}
+
+/// HWK36 (review MINOR-5): `soos-admin status` names the key mode and flags a
+/// `connection_timeout_ms` too short for the key search and the touch.
+#[test]
+fn test_hwk36_status_flags_a_key_mode_with_a_short_timeout() {
+    use soos_admin_cli::hwkey::key_unlock_summary_of;
+    assert_eq!(key_unlock_summary_of(""), "off");
+    assert_eq!(key_unlock_summary_of("[hwkey]\nmode = \"off\"\n"), "off");
+    let short = key_unlock_summary_of("[hwkey]\nmode = \"key_only\"\n");
+    assert!(short.starts_with("key_only"), "{short}");
+    assert!(short.contains("too short"), "{short}");
+    assert!(short.contains("5000"), "{short}");
+    let fine = key_unlock_summary_of(
+        "[dispatcher]\nconnection_timeout_ms = 5000\n[hwkey]\nmode = \"fallback\"\n",
+    );
+    assert_eq!(fine, "fallback");
+    for broken in [
+        "[hwkey]\nmode = \"on\"\n",
+        "[hwkey]\nmode = 1\n",
+        "not toml [",
+        "[dispatcher]\nconnection_timeout_ms = \"x\"\n[hwkey]\nmode = \"key_only\"\n",
+    ] {
+        assert!(
+            key_unlock_summary_of(broken).starts_with("unknown"),
+            "{broken}"
+        );
+    }
 }

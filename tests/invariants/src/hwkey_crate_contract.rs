@@ -35,11 +35,14 @@ const PURE_CONSUMERS: [&str; 3] = [
 ];
 /// The only manifests allowed to name `soos-hwkey-adapter`.
 const ADAPTER_CONSUMERS: [&str; 2] = ["crates/admin-cli/Cargo.toml", "crates/daemon/Cargo.toml"];
-/// The only daemon sources allowed to name the key crates: the lock-on-removal runner and its
-/// wiring. The dispatcher, the pipeline and the presence code never do, so no authentication
-/// verdict depends on a key in this slice.
-const DAEMON_HWKEY_FILES: [&str; 4] = [
+/// The only daemon sources allowed to name the key crates: the lock-on-removal runner, the key
+/// unlock of `[hwkey] mode` (GitHub #817 PR 3: `hwkey_unlock.rs` and its dispatcher wiring,
+/// built only when the mode is not `off`) and their wiring. The pipeline and the presence code
+/// never do.
+const DAEMON_HWKEY_FILES: [&str; 6] = [
     "crates/daemon/src/hwkey.rs",
+    "crates/daemon/src/hwkey_unlock.rs",
+    "crates/daemon/src/dispatcher.rs",
     "crates/daemon/src/main.rs",
     "crates/daemon/src/config.rs",
     "crates/daemon/src/lib.rs",
@@ -297,6 +300,21 @@ fn test_hwk15_consumers_limited_and_never_pam() {
         main.matches("spawn_removal_runner(").count(),
         1,
         "one runner, behind the opt-in"
+    );
+    // GitHub #817 PR 3: the key unlock is built only behind a mode other than `off`, and the
+    // dispatcher drops a policy whose mode is `off` (byte-identical answers).
+    let unlock = main
+        .find("if config.hwkey.mode != soos_hwkey::KeyMode::Off {")
+        .expect("the key unlock is built only behind [hwkey] mode");
+    assert!(main[unlock..].contains(".with_hwkey_unlock("));
+    assert_eq!(main.matches(".with_hwkey_unlock(").count(), 1);
+    let dispatcher = read("crates/daemon/src/dispatcher.rs");
+    assert!(dispatcher
+        .contains("self.hwkey_unlock = (unlock.mode() != KeyMode::Off).then_some(unlock);"));
+    assert_eq!(
+        dispatcher.matches("hwkey_unlock: None,").count(),
+        2,
+        "off by default"
     );
 }
 

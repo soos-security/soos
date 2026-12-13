@@ -68,6 +68,10 @@ jpeg-encoder = { workspace = true }
 # the stalled-conversation regression test. Acyclic (soos-pam has no path back to
 # soos-daemon); same edge PR #650 added to soos-admin-cli (crates/admin-cli/Cargo.toml).
 soos-pam = { workspace = true }
+# HWK29 (GitHub #817 PR 3): the mock key and the PAM-side relay math drive the dispatcher's
+# security key unlock modes end to end.
+soos-hwkey-adapter = { workspace = true, features = ["mock"] }
+soos-ctap-pin = { workspace = true }
 
 [lints]
 workspace = true

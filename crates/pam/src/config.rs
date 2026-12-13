@@ -90,6 +90,13 @@ pub struct PamConfig {
     /// Armed fault-injection mode; only ever `Some` when built with the `fault-injection`
     /// feature (Docker matrix T10). Always `None` in production builds.
     pub fault_inject: Option<FaultInject>,
+    /// The `key_pin` PAM argument (GitHub #817 PR 3, review MAJOR-2): this stack may ask a
+    /// security key PIN through the PAM conversation. Off by default: without it the module
+    /// never prompts for a PIN and never runs the PIN relay (a key mode then returns
+    /// `PAM_IGNORE`). Only stacks whose application shows each prompt to the user may enable
+    /// it (`sudo`, `login`, a greeter with a real conversation); never a screen locker that
+    /// answers every hidden prompt with the typed password (`swaylock`, `swaylock-plugin`).
+    pub key_pin: bool,
 }
 
 impl PamConfig {
@@ -230,6 +237,7 @@ impl Default for PamConfig {
             disabled: false,
             disable_file: None,
             fault_inject: None,
+            key_pin: false,
         }
     }
 }
@@ -401,6 +409,8 @@ fn apply_arg(config: &mut PamConfig, trimmed: &str, warnings: &mut Vec<ConfigWar
         warnings.push(ConfigWarning::InvalidValue { key: "event" });
     } else if trimmed == "disabled" {
         config.disabled = true;
+    } else if trimmed == "key_pin" {
+        config.key_pin = true;
     } else if let Some(val) = trimmed.strip_prefix("disable_if_file=") {
         let path_str = val.trim();
         if path_str.is_empty() {

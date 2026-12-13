@@ -10,11 +10,14 @@ file, the CTAP2 transport over hidraw, enrolment and the removal monitor. ADR 20
   (`#![forbid(unsafe_code)]`). hidraw is plain file I/O waited on with `poll` (nix), and FIDO
   devices are recognised from the report descriptor sysfs exposes, so no ioctl is needed.
 - CBOR through `ciborium` (recursion limit 16, trailing bytes refused); PIN/UV auth protocols 1
-  and 2 on `p256`, `sha2`, `hmac` and the `aes` block cipher (CBC and HKDF built in
-  `pin_protocol`, checked against RFC 5869 and NIST vectors).
+  and 2 from the pure crate `soos-ctap-pin` (`Docs/CTAP_PIN_CRATE.md`, shared with the PIN blind
+  relay of `pam_soos.so` since GitHub #817 PR 3; `pin_protocol` keeps its API as thin wrappers
+  adding `getrandom`).
 - No logging. Errors are fixed English reason classes without a path, credential id or key.
 - Consumers: `soos-admin-cli` (`key enroll | list | revoke | purge`) and `soos-daemon` (lock on
-  removal only, behind `[hwkey] lock_on_removal`); `soos-pam` never depends on it.
+  removal behind `[hwkey] lock_on_removal`, and the unlock modes behind `[hwkey] mode`, ADR
+  2026-12-12 "Physical Security Key PIN Blind Relay and Unlock Modes"); `soos-pam` never depends
+  on it.
 
 ## Modules
 
@@ -26,10 +29,11 @@ file, the CTAP2 transport over hidraw, enrolment and the removal monitor. ADR 20
 | `hidraw` | `scan` / `discover(/sys/class/hidraw)`: FIDO nodes (usage page `0xF1D0`, usage `0x01`), at most 256 entries and 4 KiB descriptors, each with its `DeviceIdentity` (the canonical path of `hidrawN/device`, which ends with the never-reused HID instance name, so a new device on the same `hidrawN` is a different key); `still_present(class_dir, &identity) -> DeviceState`: `Present`, `Absent`, or `Unknown` when sysfs cannot be read or the scan was incomplete (`Unknown` never locks). |
 | `transport` | `HidDevice` (one 64-byte report in or out under a deadline), `HidrawDevice` (`/dev/hidrawN` opened non-blocking with `O_NOFOLLOW`, a character device only, every wait a `poll`; hang-up or a zero-byte read is `DeviceRemoved`), `CtapHidChannel` (`CTAPHID_INIT` with a random nonce on the broadcast channel, CBOR request and answer, keepalive counted, `CTAPHID_CANCEL` sent at the deadline). |
 | `ctap2` | Canonical CBOR of `authenticatorGetInfo`, `authenticatorMakeCredential` (rp `pam://soos`, ES256 only, `credProtect` 2, non-resident), `authenticatorGetAssertion` (allow list, `up`, PIN param) and `authenticatorClientPIN` (key agreement, PIN token with permissions); bounded decoding that checks the `rpIdHash`, the attested credential and the allow list. Attestation is not verified (the trust is the root enrolment act). |
-| `pin_protocol` | `Pin` (4–63 bytes, zeroized, redacted), `PlatformKey` (fresh P-256 ECDH key), `SharedSecret` (protocol 1: SHA-256 of the shared point, zero IV, 16-byte param; protocol 2: HKDF keys, random IV, 32-byte param), `authenticate`. |
+| `pin_protocol` | Wrappers over `soos-ctap-pin`: `Pin` (4–63 bytes, zeroized, redacted; `from_bytes` for a fixed buffer), `PlatformKey` (fresh P-256 ECDH key from `getrandom`), `SharedSecret` (protocol 1: SHA-256 of the shared point, zero IV, 16-byte param; protocol 2: HKDF keys, random IV, 32-byte param), `authenticate`. Every temporary (the PIN hash, `Z`, protocol-1 `SHA-256(Z)`, CBC blocks) is zeroized in `soos-ctap-pin`. |
+| `relay` | The daemon side of the PIN blind relay (GitHub #817 PR 3): `PinRelay` (`relay_info`, `key_agreement`, `relay_pin_token` forwarding the PAM module's platform point and `pinHashEnc` in `getPinUvAuthTokenUsingPinWithPermissions` with permission `ga`, or `getPinToken`), `supports_relay` (PIN set and protocol 2), `holds_credential` (silent assertion), `RelayOpener` / `HidrawRelayOpener` (at most `MAX_UNLOCK_DEVICES` = 4 plugged keys, each opened by identity, the first holding a credential of the allow list wins, so a PIN is never sent to another key). The mock implements the real authenticator side of protocol 2. |
 | `hid_authenticator` | `HidAuthenticator<D: HidDevice>`: `Authenticator` and `CredentialMaker` over a CTAPHID channel, including the PIN token flow. |
 | `enroll` | `CredentialMaker` seam and `enroll(store, request, maker, pin, deadline, before_touch)`: store limits and label checked first, then a key with a PIN, PIN support and `credProtect`; the made credential must carry UP, UV and `credProtect` 2; nothing is stored on any failure. |
-| `removal_monitor` | `RemovalMonitor::step(now_ms) -> StepReport`: disarmed and enabled, it probes each new FIDO device once with a silent `getAssertion` (no touch, no PIN, 1.5 s) per user with an enrolled key, verifies the presence proof and commits its counter before arming; armed, it polls `still_present` and returns one `RemovalAction::Lock` per removal; a revoked armed key disarms. `RemovalStatus` (`disarmed`, `present`, `absent`, `unknown`) is what the daemon writes to its status file. |
+| `removal_monitor` | `RemovalMonitor::step(now_ms) -> StepReport`: disarmed and enabled, it probes each new FIDO device with a silent `getAssertion` (no touch, no PIN, 1.5 s) per user with an enrolled key, verifies the presence proof and commits its counter before arming; only a probe that completed is remembered, a failed one (open error, timeout, busy key) is retried after 1 s, doubling up to 30 s, at most 5 times (review MINOR-1); `step_with_stop` checks a stop request between two probes (review MINOR-2); devices are opened by identity: the opened descriptor's device number must match sysfs `hidrawN/dev` and `hidrawN/device` must still resolve to the scanned identity (`hidraw::open_verified`, review MINOR-4); armed, it polls `still_present` and returns one `RemovalAction::Lock` per removal; a revoked armed key disarms. `RemovalStatus` (`disarmed`, `present`, `absent`, `unknown`) is what the daemon writes to its status file. |
 | `store_file` | `CredentialStoreFile`: `/var/lib/soos/hwkey/credentials`, root-owned `0600` in a `0700` directory; symlinks refused (`O_NOFOLLOW`), foreign or too open entries refused; `update` takes an exclusive `flock` within 2 s, applies the change, writes a temporary file (`create_new`, `sync_all`), renames it and syncs the directory; nothing is written when the change is refused. |
 | `random` | `key_id`, `nonce`, `pad_secret` from `getrandom`. |
 
@@ -52,7 +56,10 @@ wrong PIN and PIN blocked, no PIN, no touch, a key lying about its flags, counte
 replayed answer, revoked key, unplugged, late or foreign key, silent presence and removal lock
 once, redacted `Debug`), `ctaphid_tests` (HWK9), `hidraw_tests` (HWK10, a sysfs-shaped temporary
 tree), `store_file_tests` (HWK11), `transport_tests` (HWK18), `enroll_tests` (HWK19) and
-`removal_monitor_tests` (HWK20) against `fake_key::SoftCtap`, a software CTAP2 key behind a
+`removal_monitor_tests` (HWK20, HWK26) and `relay_tests` (HWK25) against `fake_key::SoftCtap`, a software CTAP2 key behind a
 scripted `FakeHid` (INIT, keepalives, silence, foreign channels, raw answers, removal).
 `crates/admin-cli/tests/key_command_tests.rs` (HWK12, HWK21);
-`crates/daemon/tests/it/hwkey_removal_tests.rs` (HWK22).
+`crates/daemon/tests/it/hwkey_removal_tests.rs` (HWK22, HWK26),
+`crates/daemon/tests/it/hwkey_unlock_tests.rs` (HWK29), `crates/pam/tests/key_relay_tests.rs`
+(HWK28), `crates/protocol/tests/key_relay_tests.rs` (HWK24), `crates/ctap-pin/tests/it.rs`
+(HWK23).

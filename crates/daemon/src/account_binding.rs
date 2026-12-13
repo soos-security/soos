@@ -94,6 +94,22 @@ pub async fn check_template_account(
     classify_account_binding(Some(recorded), current.as_deref())
 }
 
+/// The current account name of `uid` through `lookup` on the blocking pool, bounded like
+/// [`check_template_account`] ([`ACCOUNT_LOOKUP_TIMEOUT_MS`], at most
+/// [`MAX_ACCOUNT_LOOKUPS_IN_FLIGHT`] lookups); `None` for no account, an error or a timeout
+/// (fail closed). Used by the security key unlock (GitHub #817).
+pub async fn lookup_account_name(uid: u32, lookup: AccountNameFn) -> Option<String> {
+    let slot = LookupSlot::acquire()?;
+    let task = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        lookup(uid)
+    });
+    match tokio::time::timeout(Duration::from_millis(ACCOUNT_LOOKUP_TIMEOUT_MS), task).await {
+        Ok(Ok(Ok(current))) => current,
+        Ok(Ok(Err(_))) | Ok(Err(_)) | Err(_) => None,
+    }
+}
+
 /// Classifies the shadow password lock of an account name (security review 2026-11-10,
 /// PSTKB-01 / GitHub #579).
 ///
