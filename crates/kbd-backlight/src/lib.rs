@@ -5,9 +5,6 @@
 //! scripted fake bus behind the dev-only feature `fake-bus`.
 //!
 //! No Tokio, no async, no other D-Bus crate: `thiserror` and `nix` only.
-//!
-//! TDD Red phase: every item below is a stub with the specified signature; the behaviour is
-//! the developer's (Phase 4).
 
 #![forbid(unsafe_code)]
 
@@ -68,9 +65,24 @@ impl BacklightPath {
     /// # Errors
     /// [`KbdError::Protocol`] on any violation.
     pub fn parse(s: &str) -> Result<Self, KbdError> {
-        // TDD Red stub: accepts nothing.
-        let _ = s;
-        Err(KbdError::Protocol)
+        if s.len() > MAX_NAME_BYTES {
+            return Err(KbdError::Protocol);
+        }
+        if s == KBD_PATH_PREFIX {
+            return Ok(Self(s.to_owned()));
+        }
+        let element = s
+            .strip_prefix(KBD_PATH_PREFIX)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .ok_or(KbdError::Protocol)?;
+        if element.is_empty()
+            || !element
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return Err(KbdError::Protocol);
+        }
+        Ok(Self(s.to_owned()))
     }
 
     /// The path.
@@ -83,8 +95,10 @@ impl BacklightPath {
     /// only.
     #[must_use]
     pub fn suffix(&self) -> &str {
-        // TDD Red stub.
-        ""
+        self.0
+            .strip_prefix(KBD_PATH_PREFIX)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .unwrap_or("")
     }
 }
 
