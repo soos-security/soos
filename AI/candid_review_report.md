@@ -3,7 +3,7 @@
 - **Date**: 2026-12-13
 - **Target Branch**: `feat/lights-upower-keyboard`
 - **Base (merge-base)**: `27f4ef33`
-- **Reviewed-Diff-Fingerprint**: `f7e32787d34ecc79406be7003a4c5961b59a329e70e1f95461453a9f783e450c`
+- **Reviewed-Diff-Fingerprint**: `10edf50dbe86d418444d266fb9eff1c57035780a79dd69db405c5575198b6de7`
 - **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`,
   `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
   `AI/architect_spec_intruder_alarm.md`, `AI/auditor_constraints_intruder_alarm_5.md`,
@@ -143,27 +143,30 @@ Nothing was run against the real system bus and nothing played sound.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `crates/lights/src/kbd.rs:494-498` — the oldest-date carry is sound, but fresh
-  entries written beside a carried or kept entry inherit the older `written_unix_ms`. After a
-  crash, the whole file, fresh entries included, can be dropped earlier than seven days after
-  their capture. The rule is not in `Docs/LIGHTS_CRATE.md` ("Carry", around line 518) or in the
-  ADR. Document it; per-entry dates could be considered later.
-- **[MINOR]** `crates/lights/src/kbd.rs:875` — the `kbd K: unreadable (<suffix>)` line of
-  `probe kbd-list` goes beyond spec §5.7 and is missing from `Docs/LIGHTS_CRATE.md:389-397`.
-  Document it.
-- **[MINOR]** `crates/lights/src/kbd.rs:996` — `flash_one` restores over the probe's listing
-  connection, which may have sat idle for up to 600 s. The service restore uses a fresh
-  connection (C22). A connection closed or flooded in the meantime makes the probe restore fail
-  without a reconnect. Safe, because the record is kept and the service replays it, but the probe
-  exits 1 with the keyboard possibly at 0 or max until the service starts. Consider one fresh
-  connection for the probe restore.
-- **[SUGGESTION]** `crates/lights/src/kbd.rs:180-181` — `KbdDriverOutcome::Denied` says "on the
-  first write", but `run_kbd_driver` returns it for a `Denied` on any write. Behaviour is fine
-  (the restore still runs); align the doc comment.
-- **[SUGGESTION]** `crates/lights/src/lifecycle.rs:1620` — the idle-tick replay may also run in a
-  live period where `auto` left the keyboard to an OpenRGB laptop controller, so two writers can
-  briefly overlap. This is within the bounded K8 overlap; consider skipping the replay while the
-  signal is live.
+Re-review of the follow-up commit `b278e3a7` (findings of the first review, fingerprint
+`f7e32787…`):
+
+- **[RESOLVED, was MINOR]** `crates/lights/src/kbd.rs:495-498`: one date per record is kept
+  (the format has no per-entry date). The fresh-entry inheritance is now explained in the code,
+  in `Docs/LIGHTS_CRATE.md` §11 and in the ADR. Accepted: it never lengthens the seven-day bound.
+- **[RESOLVED, was MINOR]** `probe kbd-list` unreadable line documented in
+  `Docs/LIGHTS_CRATE.md` §9.
+- **[RESOLVED, was MINOR]** `crates/lights/src/kbd.rs:1000-1009`: `flash_one` restores over a
+  fresh `UPowerKbd::connect` with budget `remaining(deadline)` and `set_deadline(deadline)`,
+  `deadline = now + KBD_RESTORE_DEADLINE_MS`, as the service path (C22). A failed connect keeps
+  the record (`restored = false`) for the service replay. The connect and every call are bounded.
+  It runs after the scoped driver join, so it never writes while the driver may be inside a call.
+- **[RESOLVED, was SUGGESTION]** `KbdDriverOutcome::Denied` doc comment matches the behaviour.
+- **[OPEN SUGGESTION]** `crates/lights/src/lifecycle.rs:1620`: the idle-tick replay may run
+  while `auto` leaves the keyboard to an OpenRGB laptop controller (a brief overlap within K8).
+  Optional.
+
+Test integrity of `b278e3a7`: the only test change is one added test,
+`test_ita60_l11_flash_one_restores_over_a_fresh_connection` (+30 lines, zero removed lines in
+`crates/lights/tests`). The fake bus is unchanged. Every connection closes at its fifth call,
+so a restore on the listing connection (4 calls made) fails, while a fresh connection (Hello,
+Get, Set, Get) succeeds. The test therefore fails against the old implementation. `kbd_tests`
+was rerun by the reviewer: 79/79 green.
 
 ## 5. Final Verdict
 
