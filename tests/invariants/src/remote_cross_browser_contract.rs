@@ -1268,6 +1268,12 @@ fn test_rxb_s8_no_new_network_surface() {
         // fetched) is exempt, once (ADR 2026-12-11, ATW3).
         let text = read(rel)
             .replacen(crate::remote_companion_contract::APK_URL_CONSTANT, "", 1)
+            // and the Apple Maps universal link base of the locate tap (LOC-S10), once.
+            .replacen(
+                crate::remote_locate_contract::APPLE_MAPS_URL_CONSTANT,
+                "",
+                1,
+            )
             .to_ascii_lowercase();
         for forbidden in [
             "http://",
