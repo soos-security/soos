@@ -384,15 +384,28 @@ services.hardware.openrgb.enable = true;   # the OpenRGB SDK server, as root, po
 services.soos.lights.enable = true;        # the soos-lights user unit (default false)
 # services.soos.lights.port = 6742;        # types.port
 # services.soos.lights.reduceMotion = true;
+# services.soos.lights.keyboardBacklight = "auto";   # "auto" | "on" | "off"
 ```
 
 - The options are gated on `services.soos.enable`, like every other. The user unit is a port of
   `packaging/soos-lights.service` with `ExecStart=<package>/bin/soos-lights --port <port>`;
   `reduceMotion` adds `SOOS_REDUCE_MOTION=1` to its environment only when true. It is installed
   for every user (`wantedBy = [ "default.target" ]`) and idles until the alarm signal is live.
-- **It needs an OpenRGB SDK server on the port**, normally `services.hardware.openrgb.enable`.
-  The module adds a NixOS **warning** (not an assertion: OpenRGB may run another way) when that
-  option is false.
+- **It needs an OpenRGB SDK server on the port** for the RGB lights, normally
+  `services.hardware.openrgb.enable`. The module adds a NixOS **warning** (not an assertion:
+  OpenRGB may run another way) when that option is false: without it only a UPower keyboard
+  backlight blinks.
+- **Keyboard backlight** (GitHub #743 Part 5, `Docs/LIGHTS_CRATE.md` section 11).
+  `services.soos.lights.keyboardBacklight` (`lib.types.enum [ "auto" "on" "off" ]`, default
+  `"auto"`) sets how a white keyboard backlight exposed by UPower
+  (`org.freedesktop.UPower.KbdBacklight`) behaves during the alarm: `"auto"` blinks it unless
+  OpenRGB drives a laptop-type device (which may write the same LED; OpenRGB keyboards blink
+  beside it), `"on"` always blinks it, `"off"` never does. A value other than `"auto"` appends
+  `--keyboard-backlight <value>` to `ExecStart` (it wins over `lights.toml`); the default adds
+  nothing, so the unit stays a port of `packaging/soos-lights.service`. The service is useful
+  without OpenRGB: on a laptop with a white backlight and no OpenRGB server, only the keyboard
+  blinks. It talks to UPower on the system bus (`AF_UNIX`, already allowed by the unit) and
+  never starts `upowerd`.
 - **OpenRGB listens on every interface by default** (`0.0.0.0`, OpenRGB's `NetworkProtocol.h`),
   and the upstream NixOS module has no host option. Bind it to loopback with this override in
   the host configuration (the soos module never overrides the upstream unit):

@@ -10,7 +10,9 @@
 > `SOOS_REDUCE_MOTION=1` (or `--reduce-motion`, or the NixOS option
 > `services.soos.lights.reduceMotion`) gives a 1 Hz pulse instead; `lights.toml` can set `pulse`
 > or `steady` for one device (section 6). A device whose flash mode auto-saves to its firmware is
-> always held steady red (section 5, the auto-save rule).
+> always held steady red (section 5, the auto-save rule). A white keyboard backlight that UPower
+> exposes blinks with the same table (section 11); the keyboard light is dimmer than the RGB
+> lights and the same warning covers it.
 
 ## 1. Purpose
 
@@ -29,8 +31,16 @@ heartbeat, `SIGTERM`, a crash), every device gets its previous mode and colours 
 It is a separate small user service, so `soos-remote` stays `AF_UNIX`-only. The crate is
 `#![forbid(unsafe_code)]` (library and binary), has no Tokio and no async code, and its
 dependencies are exactly the workspace crates `soos-intruder`, `serde`, `serde_json`,
-`thiserror`, `signal-hook`, `sha2`, `nix`, `libc` and `toml` (no new `Cargo.lock` package).
-Dependencies point one way (`soos-lights → soos-intruder`); nothing depends on `soos-lights`.
+`thiserror`, `signal-hook`, `sha2`, `nix`, `libc` and `toml` (no new `Cargo.lock` package), plus
+`soos-kbd-backlight` since Part 5 (the Tokio-free UPower keyboard backlight client,
+`Docs/KBD_BACKLIGHT_CRATE.md`). Dependencies point one way
+(`soos-lights → {soos-intruder, soos-kbd-backlight}`); nothing depends on `soos-lights`.
+
+Since GitHub #743 Part 5 (ADR 2026-12-13 "UPower Keyboard Backlight Fallback of soos-lights in
+the New soos-kbd-backlight Crate", matrix ITA55 to ITA61, audit
+`AI/auditor_constraints_intruder_alarm_5.md`, walkthrough 417) it also blinks the white keyboard
+backlights that UPower exposes, beside the OpenRGB devices or alone when there is no OpenRGB
+server (section 11).
 
 ## 2. Modules
 
@@ -45,8 +55,10 @@ Dependencies point one way (`soos-lights → soos-intruder`); nothing depends on
 | `record` | identity hashes, the restore record and the record files by name, matching, the replay rule |
 | `overrides` | the optional `lights.toml` |
 | `lifecycle` | activation, deactivation and restore, crash replay, the service loop |
+| `kbd` | the UPower keyboard backlight fallback: the decision, one driver per backlight, the start, the restore, the replay, `probe_lines` and `flash_one` (Part 5) |
+| `kbd_record` | the durable keyboard record `lights-kbd.json` (Part 5) |
 | `cli` | arguments, exit codes, the single-instance lock, the panic hook |
-| `probe` (private) | `soos-lights probe list` and `probe flash` (P1) |
+| `probe` (private) | `soos-lights probe list`, `probe flash` (P1), `probe kbd-list` and `probe kbd-flash` (Part 5) |
 
 ## 3. The OpenRGB SDK subset
 
@@ -313,8 +325,9 @@ absolute `HOME` (`overrides::state_dir`, resolved once at start by the service a
 
 ## 8. Command line and unit
 
-`soos-lights [--port 1..65535] [--ipv6] [--server-uid U] [--reduce-motion]`, each flag at most
-once. `--reduce-motion` wins; else `SOOS_REDUCE_MOTION=1` reduces and `0` (or any other value)
+`soos-lights [--port 1..65535] [--ipv6] [--server-uid U] [--reduce-motion]
+[--keyboard-backlight auto|on|off]`, each flag at most once (`--keyboard-backlight` is
+case-sensitive and wins over `lights.toml`, section 11). `--reduce-motion` wins; else `SOOS_REDUCE_MOTION=1` reduces and `0` (or any other value)
 does not. Exit codes: 0 after `SIGTERM` or `SIGINT` (once restored), 78 for a bad argument, an
 unusable `$XDG_RUNTIME_DIR` (unset, relative, missing, another owner, group or other access), a
 refused `lights.toml` or a held lock, 1 after a caught internal error (once restored).
@@ -334,13 +347,17 @@ may not attach (R-5; the P1 record says which settings the owner's host enforces
   `scripts/setup.sh` never turns it on. The Arch, RPM and Debian packages ship it the same way
   (Debian: `dh_installsystemduser --no-enable`). `scripts/uninstall.sh` removes both and prints
   `systemctl --user disable soos-lights.service` for users who turned it on.
-- NixOS: `services.soos.lights.{enable,port,reduceMotion}` (`Docs/NIXOS.md`, section
-  "soos-lights").
+- NixOS: `services.soos.lights.{enable,port,reduceMotion,keyboardBacklight}` (`Docs/NIXOS.md`,
+  section "soos-lights"). `keyboardBacklight` other than `"auto"` appends
+  `--keyboard-backlight <value>` to `ExecStart`; the packaged unit carries no flag (`auto`).
 - **Uninstall leftover.** The base copy is user-owned state under the user's home;
   `scripts/uninstall.sh`, the packages and `services.soos.lights.enable = false` leave it
   (harmless: only `soos-lights` reads it). Once every device shows its normal lighting, remove it
   with `rm -f "${XDG_STATE_HOME:-$HOME/.local/state}/soos/lights-base.json"` (and `rmdir` the
-  `soos` directory when empty). The unit has no `ProtectHome` and `UMask=0077`; if hardening
+  `soos` directory when empty). The keyboard record `lights-kbd.json` (section 11) is left the
+  same way: once every keyboard backlight shows its normal level, remove it with
+  `rm -f "${XDG_STATE_HOME:-$HOME/.local/state}/soos/lights-kbd.json"`. The unit has no
+  `ProtectHome` and `UMask=0077`; if hardening
   later adds `ProtectHome`, the unit needs `ReadWritePaths=%S/soos`.
 - **OpenRGB host binding.** OpenRGB's default host is `0.0.0.0`, all interfaces. Run it with
   `--server-host 127.0.0.1`, or make sure the firewall does not open the port. Anyone who can reach
@@ -368,6 +385,23 @@ Interactive, never run by the unit:
   reads `lights.toml` as the service does (a refused file exits 78 before any connection). Without
   `--pattern` the device gets its `lights.toml` pattern under the service's uniqueness rule,
   applied on the full listing; `--pattern` given wins.
+
+- `probe kbd-list [run flags]` (Part 5) connects to the pinned system bus and prints
+  `upower keyboard backlights: N`, then per backlight `kbd K: max M, level L (<LED name>)` (the
+  LED name element only; it passed the `[A-Za-z0-9_]` path validation, so it carries no terminal
+  escape) and one of `  during the alarm: blinks with the lights rhythm`,
+  `  during the alarm: left to OpenRGB (an OpenRGB laptop controller is driven)` (mode `auto`
+  and the OpenRGB listing, through the owner check, has a non-skipped type-19 device; an
+  unreachable server counts as none) or `  during the alarm: disabled (keyboard_backlight mode
+  off)`. It prints `upower unavailable` or `system bus unavailable` and exits 1 when the bus or
+  UPower does not answer, else exits 0 (also with 0 backlights). It writes nothing.
+- `probe kbd-flash --kbd K [--pattern strobe|pulse|steady] [--seconds S] [run flags]` (S in
+  1–600, default 10) runs one keyboard backlight through the service path with the mode forced
+  on: instance lock, record before the change, signal flags, verified restore, record deleted.
+  Without `--pattern` the `lights.toml` keyboard pattern applies, else the strobe. A missing or
+  non-numeric `--kbd`, a bad `--pattern` or `--seconds`, or any file at the record name
+  (`keyboard backlight record present: probe kbd-flash refused`) exits 78 **before any bus
+  connection**; an index past the listing exits 78 with nothing written.
 
 The P1 visual check per device (strobe, then pulse), the `systemd-analyze --user security
 soos-lights` lines, the IP-filter result, the observed OpenRGB listener and the `AUTOMATIC_SAVE`
@@ -415,3 +449,109 @@ behaviour of each device are recorded in the walkthrough of the P1 run (host evi
 - **R-8 (Part 3b).** A record written by a pre-3b build within the last hour can replay an
   unreadable device black once; a saving base with `color_mode` NONE or RANDOM gets no base-off
   and can show between frames.
+
+## 11. Keyboard backlight through UPower (Part 5)
+
+While the alarm flashes, `soos-lights` blinks every white keyboard backlight that UPower exposes
+(`org.freedesktop.UPower.KbdBacklight`, through `soos-kbd-backlight` on the pinned system bus
+`/run/dbus/system_bus_socket`) and puts its previous level back afterwards. The owner's words:
+"make it blink anyway if OpenRGB isn't supported".
+
+### Decision (owner ruling QK1 of 2026-12-13: both keyboards blink)
+
+| Mode | OpenRGB drives a laptop-type device (type 19) | Otherwise (no OpenRGB, type-5 keyboards, mice …) |
+|---|---|---|
+| `auto` (default) | not blinked: INFO `keyboard backlight left to openrgb laptop` | blinks |
+| `on` | blinks (the double-drive risk is accepted) | blinks |
+| `off` | never blinked | never blinked |
+
+- A laptop controller of OpenRGB (Asus TUF, `DEVICE_TYPE_LAPTOP` = 19) writes the very
+  `*kbd_backlight` LED UPower exposes, so `auto` leaves that LED to OpenRGB. An OpenRGB keyboard of
+  type 5 (an external Wooting, the Legion's ITE keyboard) never suppresses the UPower blink. Only
+  driven devices count: a skipped type-19 device does not.
+- Switches: `lights.toml` `[keyboard_backlight]` with `mode = "auto" | "on" | "off"` and an
+  optional `pattern = "strobe" | "pulse" | "steady"` (unknown keys are `Malformed`, bad values
+  `BadValue`, both exit 78; a file without the table means `auto` and the strobe);
+  `--keyboard-backlight auto|on|off` wins over the file; NixOS
+  `services.soos.lights.keyboardBacklight`.
+- `off` opens a bus connection only to replay an existing `lights-kbd.json` (below); without a
+  record it opens none.
+- The keyboard is tried once per live period, after the OpenRGB attempt of the same loop tick,
+  whatever that attempt gave. UPower absent, no backlight or a bus error gives one INFO
+  (`upower unavailable` or `no keyboard backlight`) and no retry until the next live period; the
+  OpenRGB side is not affected. The start (connect, enumerate, capture, record) is bounded to
+  `KBD_START_DEADLINE_MS` (2 s) on the loop thread.
+- **Hand-over.** When a retried OpenRGB activation starts driving a type-19 device while the
+  keyboard blinks in `auto`, the keyboard is restored at once (the same INFO) and not restarted
+  in that live period. The overlap is at most `DRIVER_JOIN_MS` + `KBD_RESTORE_DEADLINE_MS` (4 s)
+  from the return of the OpenRGB activation.
+
+### Pattern and rate bounds
+
+- On = the backlight's `GetMaxBrightness`, off = 0, with the lights table `LIGHTS_STROBE_STEPS`
+  (`pulse` or reduced motion: 500/500; `steady`: one write of max). One driver thread and one bus
+  connection per backlight (at most 8), its own origin (not phase-locked with the OpenRGB
+  devices).
+- Transitions only: a write at a step boundary only when the level changes, no keep-alive; a
+  late wake goes to the current step. Two write starts are never closer than
+  `KBD_MIN_WRITE_GAP_MS` (100 ms). At most 6 writes per 1.5 s period. Every wait goes through the
+  injected clock, to the exact boundary or gap end, in slices of at most 100 ms, so a stop ends
+  a driver within 100 ms plus one call (500 ms).
+- **Slow EC.** `SetBrightness` is synchronous in `upowerd`. Three consecutive round trips over
+  `KBD_SLOW_CALL_MS` (100 ms) while strobing switch that backlight to the 1 Hz pulse for the rest
+  of the activation (one INFO `keyboard backlight slow: pulse` with its index).
+- **Errors.** A call error or timeout gives one reconnect and one retry of the then-current level
+  (after the gap); a second failure drops the backlight (INFO `keyboard backlight dropped`), which
+  is still restored at the end. `Denied` gives one WARN `keyboard backlight not allowed` and no
+  retry. The stop flag is checked before every call, reconnect and retry.
+
+### Record, restore and replay
+
+- **Record before the first write.** `lights-kbd.json` in the state directory
+  (`$XDG_STATE_HOME/soos`, else `$HOME/.local/state/soos`), 0600, written atomically with the
+  helpers of the base copy (`record.rs` `write_bytes_file` / `read_bytes_file`), holds each
+  handled backlight's object path, captured level and maximum (at most 8 entries, 16 KiB). It
+  covers a crash **and** a reboot: `systemd-backlight` saves the level at shutdown, so a reboot
+  during the blink brings the keyboard back at 0 or at its maximum. No state directory, or an
+  unusable one: WARN `keyboard backlight record not written: not blinked`, and the keyboard is not
+  touched.
+- **Carry.** At the next activation an existing entry replaces the fresh level only when its path
+  and maximum match, the record is at most seven days old, and the fresh level is 0 or the maximum
+  (a blink level left by a crash); entries of backlights not handled now are kept unchanged.
+- **Restore** (expiry, `SIGTERM`/`SIGINT`, the hand-over, the panic path): stop, bounded join
+  (a driver still inside a call is awaited, never written over), then per backlight in parallel
+  within `KBD_RESTORE_DEADLINE_MS` (3 s) on a fresh connection: read; equal → nothing written;
+  else set the captured level and read back, one retry, then WARN
+  `keyboard backlight restore unverified`. `Denied` keeps the entry with one WARN. Restored
+  entries leave the record; the file is deleted when empty. Stop time is at most 6 s (OpenRGB)
+  plus 4 s (keyboard), within the user manager's default `TimeoutStopSec`.
+- **Replay** at startup and on the idle tick while the file exists (back-off `RESTORE_RETRY_MS`
+  doubling to `COPY_RETRY_MAX_MS`), never while a keyboard activation runs, whatever the mode
+  (a crash under `on` is still undone after a switch to `off`): older than seven days (or dated
+  that far in the future) or refused (link, owner, mode, size, content) → deleted, WARN
+  `keyboard backlight record dropped`; UPower unavailable or the path absent → kept; maximum
+  changed → dropped; current level equal → dropped; current level 0 or the maximum → the entry's
+  level is written, verified and dropped (INFO `keyboard backlight replayed`); any other level
+  (the user set it since) → dropped. A `Denied` replay keeps the entry with one WARN per service
+  run.
+- **Captured level wins.** A level changed during the alarm (a hotkey, a desktop power manager
+  dimming on idle) is overwritten by the restore with the captured level, as the OpenRGB restore
+  does.
+- **Known false positives.** A user who sets exactly 0 or the maximum between a reboot and the
+  service start gets the pre-alarm level back from the replay; a user who sets exactly 0 or the
+  maximum after a crash, before the next alarm and before the replay ran, gets the pre-alarm level
+  back at the end of that alarm (the carry).
+
+### Residual risks
+
+- **K5.** The keyboard stays off or at its maximum after a crash or reboot only when the record
+  was deleted or UPower stays absent for over seven days.
+- **K8.** A type-5 OpenRGB controller that writes the same sysfs LED would double-drive it (none
+  is known in OpenRGB 1.0rc3); OpenRGB cannot be matched to UPower's `NativePath`, so
+  `mode = "off"` is the escape.
+- **K9.** Desktop power managers may change the level during the alarm and some desktops show an
+  on-screen display for each change; the restore writes the captured level.
+- **K11.** Any local uid may send our bus connections signals; a flood can stop the blink or
+  delay the restore (the record and the replay cover it; `Docs/KBD_BACKLIGHT_CRATE.md`).
+- Logs carry fixed texts and the backlight index only; the record holds UPower object paths (LED
+  names) and levels, 0600 in the user's state directory.

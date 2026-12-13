@@ -123,6 +123,7 @@ soos/
 │   ├── ring/               # soos-ring find-my-PC ring: alarm tone, audio-sink supervisor and restore guarantee (leaf crate, no Tokio)
 │   ├── intruder/           # soos-intruder intruder alarm: pure state machine, armed-state file codec, strobe timing (leaf crate, no Tokio)
 │   ├── lights/             # soos-lights intruder alarm lights: minimal blocking OpenRGB SDK client on loopback, strobe drivers, restore record (user service, no Tokio)
+│   ├── kbd-backlight/      # soos-kbd-backlight UPower keyboard backlight client of soos-lights: minimal blocking D-Bus client on the pinned system bus, KbdBus seam, dev-only fake bus (GitHub #743 Part 5)
 │   ├── locate/             # soos-locate on-request position of the PC: redacted fix, typed errors, request gate, GeoClue2 adapter on the pinned system bus (GitHub #679)
 │   ├── proximity/          # soos-proximity BLE proximity token logic: paired device, RSSI filter, Near/Uncertain/Away machine, challenge format, gate decision, walk-away timer (std only)
 │   ├── bluez-pairing/      # soos-bluez-pairing BlueZ bonding client of `soos-admin proximity pair | unpair`: bounded calls on the pinned system bus, one-shot agent (GitHub #682)
