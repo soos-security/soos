@@ -229,23 +229,26 @@ New criterion family **LMF** (Lockstatus Mode Flags).
    `--once --format glyph --remote-view`, `--once --format glyph --interval-ms 300` (today both
    print `✦`: red), `--alarm-frame --on-path /a --off-path /b` plus `--format label`,
    `--interval-ms 250` or `--remote-view` (today print `/b` or `/a`: red).
-5. Shipped-argv guard `test_lmf5_shipped_lockscreen_argv_are_accepted` (library): every
-   invocation is **extracted from the files**, not hard-coded, and parsed with
-   `try_parse_checked`, which must return `Ok`:
-   - `packaging/lockscreen/hyprlock-soos.conf`, `Docs/LOCKSCREEN_WIDGET.md` (§2.1, §5, §6, §13.3)
-     and `Docs/GUI_APPLICATION.md`: every line or inline-code span that starts with
-     `soos-lockstatus `, contains `cmd[update:N] soos-lockstatus ` or `reload_cmd = soos-lockstatus `
-     (including the waybar `"exec": "soos-lockstatus …"` value); the argv is the
-     whitespace-split text after `soos-lockstatus`, cut at the first `>` redirection, a closing
-     backtick or quote; lines naming `install`, `cargo` or `rm` are skipped;
+5. Shipped-argv guard `test_lmf5_shipped_lockscreen_argv_are_accepted` (library): only
+   **complete invocations** are extracted from the files (never prose inline-code spans such as
+   `` `soos-lockstatus --alarm-frame` `` at `Docs/LOCKSCREEN_WIDGET.md:780`, which are not full
+   argv) and each is parsed with `try_parse_checked`, which must return `Ok`:
+   - `Docs/LOCKSCREEN_WIDGET.md` fenced code blocks: every fenced line that starts (after
+     indentation) with `soos-lockstatus `, `text = cmd[update:N] soos-lockstatus ` or
+     `reload_cmd = soos-lockstatus ` (today lines ~186, 204, 215, 227, 734, 735, 753); the argv is
+     the whitespace-split text after `soos-lockstatus`, cut at the first `>` redirection;
+   - `Docs/LOCKSCREEN_WIDGET.md` waybar `"exec": "soos-lockstatus …"` value (line ~76), cut at the
+     closing quote;
+   - `packaging/lockscreen/hyprlock-soos.conf`: the `text = cmd[update:N] soos-lockstatus …`
+     line (line 20);
    - `packaging/gnome-shell/soos-lockscreen@soos/extension.js`: the `Gio.Subprocess.new([path, …]`
-     list (`--watch --remote-view`);
-   - a minimum count: at least 8 extracted invocations in total, at least one each of `--once`,
-     `--watch --remote-view`, `--alarm-frame` and `--alarm-svg`, so an empty or broken extraction
-     fails instead of passing vacuously.
-   A future snippet that passes a misplaced flag fails CI instead of blanking a lock screen.
-   (Reads repository files through `env!("CARGO_MANIFEST_DIR")/../..`; no I/O outside the
-   checkout.)
+     argument list (`--watch --remote-view`).
+   That is 10 invocations today. Minimum counts: at least 10 in total, at least one each of
+   `--once`, `--watch --remote-view`, `--alarm-frame` and `--alarm-svg`, so an empty or broken
+   extraction fails instead of passing vacuously. `Docs/GUI_APPLICATION.md` holds only a prose
+   span (line 457) and is not a source. A future snippet that passes a misplaced flag fails CI
+   instead of blanking a lock screen. (Reads repository files through
+   `env!("CARGO_MANIFEST_DIR")/../..`; no I/O outside the checkout.)
 
 **Existing tests**: no migration. `test_rvi_watch_remote_view_flag_prints_the_key` asserts
 `--once --remote-view` → success with empty stdout and stderr (text format, idle): still true via
@@ -320,7 +323,13 @@ Commands while iterating: `cargo nextest run --locked -p soos-lockstatus --all-f
 | F1 (MAJOR) "run without `--once`" cannot work (clap reports the missing mode first) | §7 §9 row now gives the documentation-only diagnostic (compare with the Options by mode table); quiet exit 0 for `--once` / `--alarm-frame` kept (LKA6, ITA44); no `IsTerminal` mechanism (§5) |
 | F2 (MINOR) `--alarm-frame` side undocumented | §5 row states the vignette never shows; §7 adds the §13.3 sentence and the §13.4 Limits cause |
 | F3 (MINOR) LMF3/LMF4 hermeticity | LMF4 drops the live signal (`XDG_RUNTIME_DIR` unset); LMF3 `--watch` case uses an absent temp `--socket`, `XDG_RUNTIME_DIR` unset, `try_wait` to a 5 s deadline, always `kill` + `wait` |
-| F4 (MINOR) LMF5 hard-coded | LMF5 extracts every invocation from the packaged files and the Docs snippets (`Docs/LOCKSCREEN_WIDGET.md`, `Docs/GUI_APPLICATION.md`) with a minimum count |
+| F4 (MINOR) LMF5 hard-coded | LMF5 extracts the invocations from the packaged files and the Docs snippets with a minimum count (narrowed in revision 2) |
 | F5 (MINOR) behaviour change unstated | §5 "User-visible behaviour change" paragraph; §7 requires it in the walkthrough and the PR body |
 | F6 (INFO) `value_source` semantics | §4.1 doc-comment sentence: only `CommandLine` is refused, deliberately; `env =` would bypass |
 | F7 (INFO) Q1 default agreed | unchanged |
+
+## 11. Revision 2 (plan evaluator re-evaluation, finding R1)
+
+| Finding | Resolution |
+|---|---|
+| R1 (MAJOR) LMF5 took every inline-code span starting with `soos-lockstatus `, which matches the prose span `` `soos-lockstatus --alarm-frame` `` (`Docs/LOCKSCREEN_WIDGET.md:780`), so LMF5 could never pass | LMF5 extracts only complete invocations: the fenced `Docs/LOCKSCREEN_WIDGET.md` lines, the waybar `"exec"` value, `hyprlock-soos.conf:20` and the `extension.js` argv list (10 today); minimum 10 in total, one per mode kept; `Docs/GUI_APPLICATION.md` dropped as a source (prose span only) |
