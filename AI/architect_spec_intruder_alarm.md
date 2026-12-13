@@ -5705,7 +5705,7 @@ to `soos-kbd-backlight`, `soos-intruder` or the unit.
 
 ### 6.0 The defect (current code, read 2026-12-13)
 
-- `restore_device` (`lifecycle.rs:358-437`) writes `UPDATEMODE` (+ `UPDATELEDS` for a per-LED
+- `restore_device` (`lifecycle.rs:358-432`) writes `UPDATEMODE` (+ `UPDATELEDS` for a per-LED
   mode), re-reads, and retries once (C13): up to 2 `UPDATEMODE` + 2 `UPDATELEDS` per call. When
   the re-read never shows the mode it logs WARN `light device restore unverified` and returns
   `Restore::Failed`; `settle` keeps the entry (C26a).
@@ -5720,7 +5720,7 @@ to `soos-kbd-backlight`, `soos-intruder` or the unit.
   This breaks the C11 posture as amended by Part 3b ("two saving steps per activation, at most 2
   packets each, plus one restore retry"; ADR 2026-12-12 "Intruder Alarm Lights Through OpenRGB in
   the New soos-lights Crate", amendment of 2026-12-12).
-- The base copy replay (`recover_base_copy`, `:766-850`) is already bounded: an entry whose replay
+- The base copy replay (`recover_base_copy`, `:766-846`) is already bounded: an entry whose replay
   fails is put in `CopyState.failed` and never replayed again in this process, and its idle tick
   backs off (`RESTORE_RETRY_MS` doubling to `COPY_RETRY_MAX_MS` = 300 s). The keyboard record
   (Part 5) uses the same back-off. Neither consults the runtime record's outcome, so a Legion
@@ -5738,16 +5738,19 @@ activation, or the next process.
 
 Definitions (each is normative):
 
-- **Saving entry** (for one restore): the target mode is saving, i.e. `auto_saves` (`driver.rs:92`,
+- **Saving entry** (for one restore): the target mode is saving, i.e. `auto_saves` (`driver.rs:93`,
   `MODE_FLAG_AUTOMATIC_SAVE`) holds for the device's mode at the entry's `mode_index` **as read**
   just before the write, **or** for the stored mode record of the entry (`parse_mode_record` of
   `snap.mode`). Either flag is enough (conservative: wear wins over a doubtful flag). A non-saving
   entry is never bounded by this rule: its retry every `RESTORE_RETRY_MS` until
   `RESTORE_MAX_AGE_S` is unchanged (the restore guarantee of Part 3).
-- **Attempt**: a `restore_device` call that reaches the first `conn.send(&mode_packet)`, whatever
-  that send returns. The packet may have reached the server even when a later step fails, so the
-  flash may have been written. Everything that fails earlier is **not** an attempt and spends
-  nothing: server down or not listening, listener-owner refusal, negotiation failure, connect or
+- **Attempt** (revised, F3): a `restore_device` call whose first `conn.send(&mode_packet)`
+  **returned `Ok`**. `Connection::send` is one `write_bytes` of the whole packet
+  (`sdk/transport.rs:356`), so a failed first send means OpenRGB never received a complete
+  `UPDATEMODE`. From that first `Ok` on, every later failure (the `UPDATELEDS` send, the re-read,
+  the C13 retry's sends, a connection OpenRGB closes after the update) keeps the attempt counted:
+  the packet may have been applied. A failed first send, and everything that fails earlier, is
+  **not** an attempt and spends nothing: server down or not listening, listener-owner refusal, negotiation failure, connect or
   enumerate error, device absent (`Vanished`), the stored mode refused by the checks of
   `restore_device` (index out of range, unparsable record, other mode name, LED count mismatch),
   a driver not ended by the restore deadline (`restore_all`), the owner check of `deactivate`.
@@ -5789,8 +5792,20 @@ The restore guarantee that stays:
   absent, a refused stored mode): not spent; retried every 5 s exactly as today;
 - a spent saving entry: read-only checks drop it as soon as the device shows its snapshot (OpenRGB
   applies updates asynchronously, so a verification read too early can fail on a device that ends
-  up correct); otherwise the next activation's restore or the next process retries it; the base
-  copy keeps a saving base for the next process across a reboot (Part 3b §3b.3a).
+  up correct); otherwise the next activation's restore retries it, or the next process **through
+  the base copy** (revised, F1): the runtime record lives in `$XDG_RUNTIME_DIR` (tmpfs, removed at
+  logout and reboot), so after a logout or reboot only the copy is left. To keep that path, the
+  base copy replay keeps a spent entry **whatever state the device is in** (no write, no drop,
+  §6.2). After a reboot the firmware shows the flashed black base-off, i.e. the base-off state, so
+  the next process replays the copy once (its own one attempt). After a logout without a reboot
+  OpenRGB still shows what the failed restore left (often the last alarm frame in `Direct`); the
+  next process then drops the copy entry by the unchanged §3b.3a rule (not the base-off state);
+  this logout path is the Part 3b residual R-7 (a record lost before its replay) and is stated in
+  Docs R-9.
+- **Known limit (F6, not new):** verification (C13) compares the active mode only. When the mode
+  verifies but a per-LED `UPDATELEDS` failed or was dropped, the restore is `Restored` and the id is
+  cleared although the colours may be wrong; after R6-1 no idle pass looks at that device again.
+  No code change; documented in Docs R-9.
 
 ### 6.2 Types and signatures (`crates/lights/src/lifecycle.rs`)
 
@@ -5853,8 +5868,9 @@ from `deactivate_with`). Order inside, changes only: locate (unchanged) → `sho
 `Restored` (unchanged, read-only, so a spent entry is resolved here) → the stored-mode checks
 (unchanged, `Failed`) → `let saving = auto_saves(&current.modes[mode_index]) || auto_saves(&mode)`
 → `if saving && spent { return Restore::Held; }` → encode (unchanged) → the two-pass write loop:
-every failure return after the first `conn.send(&mode_packet)` call (the send error itself
-included) and the final unverified return become `if saving { SavingUnverified } else { Failed }`;
+a failed **first** `conn.send(&mode_packet)` stays `Failed` (not an attempt, F3); every failure
+return after a first send that returned `Ok` (the `UPDATELEDS` send, the re-read, the retry's
+sends) and the final unverified return become `if saving { SavingUnverified } else { Failed }`;
 the existing WARN `light device restore unverified` is kept as is and, for `SavingUnverified`, is
 followed by WARN `light saving restore not repeated <index>`. A non-saving restore returns exactly
 what it returns today.
@@ -5911,8 +5927,13 @@ device restore failed` is logged only when at least one result is `Failed` or `S
 `recover_base_copy` gains `guard: &mut SavingGuard`:
 - the early return without I/O becomes `copy.devices.iter().all(|d| state.failed.contains(&d.id)
   || guard.is_spent(&d.id))` (was `state.failed` only);
-- a matched entry in its base-off state with `state.failed.contains(id) || guard.is_spent(id)` is
-  kept with no write (was `state.failed` only);
+- (revised, F1) for a matched entry, `guard.is_spent(&entry.id)` is checked **before**
+  `in_base_off_state` (`:805-808`): a spent entry is kept with no write **whatever state the device
+  is in** (a spent id means the runtime restore is unresolved, so the device's current state was
+  not chosen by the user and must not drop the real base); only a non-spent entry goes through the
+  unchanged base-off-state check (not in that state → dropped, no write);
+- a matched, non-spent entry in its base-off state with `state.failed.contains(id)` is kept with no
+  write (unchanged);
 - `restore_device` is called with `spent = false` (the check above already ran);
   `SavingUnverified` → `state.failed.insert` (as `Failed` today) **and** `guard.spend`;
   `Restored` → `guard.clear` (and the INFO as today); `Failed` and `Vanished` unchanged. Base-copy
@@ -5963,14 +5984,21 @@ light saving restore not repeated 0        (WARN, new, once per spent attempt)
 light device restore failed                (WARN, existing, from that pass's settle)
 ```
 
-then nothing for the held passes. A held entry later found showing its snapshot is resolved
+then nothing for the held passes.
+
+What the device shows (revised, F5): a held device keeps whatever the failed restore left, most
+often the last alarm frame in its non-saving flash mode (`Direct`, red or black), or the right mode
+with partial colours when `UPDATEMODE` went through and `UPDATELEDS` did not. The read-only checks
+resolve it only when OpenRGB applied the restore late. Otherwise it stays so until the owner sets
+the lighting once (OpenRGB GUI or vendor tool), the next alarm's restore, or the next start (after
+a reboot, the base copy replay). Docs R-9 and the walkthrough say this in these words. A held entry later found showing its snapshot is resolved
 silently (the record is deleted as today). A non-saving device keeps today's lines on each failing
 pass. `light saving restore memory full` (WARN) appears at most once per process. No new INFO.
 Logs carry indexes and fixed texts only (L7, Part 3 C29): no name, serial, location or colour.
 
 ### 6.5 K8 note: the idle keyboard replay during an OpenRGB laptop activation (fixed here)
 
-Today (`lifecycle.rs:1619-1622`) the keyboard record replay runs whenever no keyboard activation
+Today (`lifecycle.rs:1620-1622`) the keyboard record replay runs whenever no keyboard activation
 exists, also while a running OpenRGB activation drives a type-19 (laptop) device. Two ways in:
 the `auto` hand-over restore failed (`kbd_replay.soon()` at `:1574-1576`), or a crash record whose
 startup replay was kept (UPower absent, `Denied`) becomes replayable during such an alarm. The
@@ -5986,10 +6014,12 @@ keyboard mode** (under `on` a keyboard activation usually exists anyway, under `
 the only keyboard write and deferring it is harmless). `kbd_replay.next` is left unchanged, so the
 replay runs at the first idle tick after that activation ends (its restore runs first, in the same
 tick, before the replay check). The 7-day bound (`KBD_RECORD_MAX_AGE_S`) and the back-off are
-unchanged. Code: the condition at `:1620` becomes
+unchanged. Code: the condition at `:1621` becomes
 `active.kbd.is_none() && !openrgb_laptop && kbd_replay.next.is_some_and(|t| now >= t)` with
-`openrgb_laptop = active.openrgb.as_ref().is_some_and(Activation::drives_laptop)` computed in that
-tick after the OpenRGB branch. Accepted alternative not taken: leaving it as a documented brief
+`openrgb_laptop = active.openrgb.as_ref().is_some_and(Activation::drives_laptop)` computed **right
+at the replay check, after both the live and the idle branches** (revised, F4), never reused from
+the live branch: in the tick where the signal stops, `active.end()` has already cleared
+`active.openrgb`, so the replay runs in that same tick. Accepted alternative not taken: leaving it as a documented brief
 overlap; rejected because the fix is smaller than the documentation. The type-5 same-LED residual
 of K8 is unchanged.
 
@@ -6027,7 +6057,9 @@ ID_UPDATEMODE)` / `ID_UPDATELEDS`.
 
 | # | Test | Asserts |
 |---|---|---|
-| R6-T15 | `test_ita62_copy_replay_skips_an_entry_spent_by_the_runtime_record` (real time, short) | Runtime record and base copy both holding the Legion capture's real base; served `legion_black()` (its base-off state) with `ignore_update_mode {0}`; `run` idle; wait for `light saving restore not repeated 0`, then 500 ms; stop → exactly 2 `UPDATEMODE` to device 0 (4 without the shared memory: the copy replay runs in the same startup), `light saving base replayed` 0, the copy still holds the entry |
+| R6-T15 (revised, F1/F2) | `test_ita62_copy_keeps_a_spent_entry_whatever_the_device_shows` (real time, short) | Runtime record and base copy both holding the Legion capture's real base (`Static` white); the Legion served **alarmed in `Direct`** (not its base-off state) with `ignore_update_mode {0}`; `run` idle; wait for `light saving restore not repeated 0`, then 500 ms (the startup copy pass ran in the same startup); stop → exactly 2 `UPDATEMODE` to device 0 (the runtime attempt and its C13 retry; the copy pass writes nothing either way), `light saving base replayed` 0, and **the copy file still holds the Legion entry** (today it is dropped by the not-base-off-state rule: this assertion is the red one) |
+| R6-T16 (new, F2) | `test_ita62_copy_replay_skips_an_entry_spent_by_the_runtime_record` (real time, short) | Runtime record and base copy both holding the Legion's real base; served `legion_black()` (`Static` active, all black: its base-off state) with `close_on_update_mode {0: MAX}` (each `UPDATEMODE` is received, then the connection closes, so the runtime restore is spent after a first `Ok` send and the device stays in the base-off state); `run` idle; wait for `light saving restore not repeated 0`, then 500 ms; stop → exactly **1** `UPDATEMODE` to device 0 (**2** without the shared memory: the copy replay of the same startup sends its own, which the server also closes on), `light saving base replayed` 0, the copy still holds the entry |
+| R6-T17 (new, F3) | `test_ita62_failed_first_send_is_not_an_attempt` (in `lifecycle_tests.rs`) | Legion record served alarmed; a fake-server behaviour that closes the restore connection right after it answered the controller read, before any `UPDATEMODE` is read (a new test-support knob in `common/fake_server.rs`, e.g. `close_after_controller_reads: Option<usize>`; adding it is not a test change), so the first `send` fails; pass 1 → `Kept`, 0 `UPDATEMODE` received, `!guard.is_spent(id)`, no held WARN; knob cleared; pass 2 → `Restored`. If the kernel accepts the write before the reset (the send returns `Ok`), the tester restates the setup so that `send` deterministically fails (for example a connection already reset and seen as such); the assertion stays "a failed first send spends nothing" |
 
 `crates/lights/tests/kbd_tests.rs` (ITA63):
 
@@ -6036,8 +6068,8 @@ ID_UPDATEMODE)` / `ID_UPDATELEDS`.
 | R6-T13 | `test_ita63_k8_keyboard_replay_waits_for_the_openrgb_laptop_activation` (real time) | `laptop_device()` server, `auto`; a planted keyboard record (`kbd_a` level 2) with the backlight at 0; UPower `present = false` at start (startup replay kept); live signal; after OpenRGB flashes, `bus.script(present = true)`; for 8 s from the start: no `SetBrightness` on `kbd_a`; then an idle signal → within 6 s exactly one `SetBrightness(2)`, one INFO `keyboard backlight replayed 0`, record deleted |
 | R6-T14 | `test_ita63_k8_keyboard_replay_beside_a_non_laptop_activation_runs` (real time) | Same with `fixtures::g502()` (not type 19) and `mode = off` (no blink): `SetBrightness(2)` happens while the signal is still live |
 
-All of R6-T1–R6-T15 fail before the implementation (missing items do not compile; R6-T9, R6-T13
-and R6-T15 also fail on behaviour against the current loop). R6-T12's seam is the only new
+All of R6-T1–R6-T17 fail before the implementation (missing items do not compile; R6-T9, R6-T13,
+R6-T15 and R6-T16 also fail on behaviour against the current loop). R6-T12's seam is the only new
 test-facing item beyond §6.2; if the plan evaluator prefers, the tester may instead pin the same
 schedule through R6-T9 by counting the connections of the held passes (5 s and 15 s), but the pure
 seam is deterministic and preferred.
@@ -6069,8 +6101,14 @@ No owner authorization is needed.
     saving steps per activation and at most one idle restore attempt per saving device and
     process". New residual **R-9**: the memory is per process; a unit restart (`Restart=on-failure`,
     systemd's default start limit of 5 starts in 10 s) or a new login gives one more attempt each
-    (at most 5 in a crash loop before systemd stops the unit); a held device stays in its
-    unverified state until the next alarm, the next start, or the owner sets it.
+    (at most 5 in a crash loop before systemd stops the unit). A held device keeps what the
+    failed restore left (often the last alarm frame, or the right mode with partial colours) until
+    the owner sets the lighting once, the next alarm's restore, or the next start. After a reboot
+    the next start replays the base copy (the runtime record is on tmpfs and is gone); after a
+    logout without a reboot the device does not read its base-off state, so the copy entry is
+    dropped and the owner sets the lighting (as R-7). Verification compares the mode only: a
+    restore whose mode verified but whose per-LED colours were lost counts as restored and is not
+    looked at again.
   - §11 "Record, restore and replay" (keyboard): "The replay waits while an OpenRGB activation
     drives a laptop-type device and runs at the first idle tick after it ends (R6-2)." Residual
     K8 text: drop the hand-over replay overlap.
@@ -6121,3 +6159,19 @@ No owner authorization is needed.
 - Owner questions: none blocking. Defaults taken (reversible, stated for the record): the memory
   is not persisted across processes (a persisted counter would need a new state file and its
   owner checks); the read-only checks continue for the record's hour rather than stopping at once.
+
+### 6.10 Revision 1 (Part 6): resolution of the plan evaluation of 2026-12-13
+
+| Finding | Resolution | Where |
+|---|---|---|
+| F1 (MAJOR) the copy drops a spent entry | `recover_base_copy` checks `guard.is_spent` before `in_base_off_state` and keeps a spent entry with no write whatever the device shows; the §6.1 guarantee now states that after a reboot the next process replays the copy (the runtime record is on tmpfs), and the logout-without-reboot path is the R-7-style residual; test R6-T15 rewritten to pin it | §6.1, §6.2 `recover_base_copy`, R6-T15, Docs R-9 |
+| F2 (MAJOR) R6-T15 fixture | R6-T15 serves the Legion alarmed in `Direct` (counts: 2 either way, the red assertion is the kept copy entry); the shared-memory case moved to new R6-T16 with `legion_black()` and `close_on_update_mode` (1 `UPDATEMODE` with the memory, 2 without) | §6.6 |
+| F3 an attempt starts at a first `Ok` send | Attempt = first `conn.send(&mode_packet)` returned `Ok`; a failed first send stays `Failed`; new R6-T17 | §6.1, §6.2, §6.6 |
+| F4 R6-2 evaluation point | `openrgb_laptop` computed at the replay check after both branches | §6.5 |
+| F5 what the device shows | Stated in §6.4 and Docs R-9; the walkthrough repeats it | §6.4, §6.8 |
+| F6 mode-only verification | Known limit recorded, no code change | §6.1, Docs R-9 |
+| F7 line citations | `restore_device` 358-432, `recover_base_copy` 766-846 (drop branch 805-808), K8 check 1621, `auto_saves` `driver.rs:93`; the walkthrough cites these | §6.0-§6.5 |
+| F8-F10 (INFO) | No change; F10: the branch merged second rebases `AI/plan_evaluator_report.md` and `AI/VERIFICATION_MATRIX.md` | — |
+
+Test migrations: still none (R6-T16 and R6-T17 are additions; R6-T17 may add a test-support knob to
+`tests/common/fake_server.rs`, which changes no existing assertion).
