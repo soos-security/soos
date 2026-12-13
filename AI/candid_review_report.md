@@ -1,9 +1,9 @@
 # Candid Review Report
 
-- **Date**: 2026-12-13 (re-review after `848f6ad9`)
+- **Date**: 2026-12-13 (final review after `e332f98f`)
 - **Target Branch**: `chore/intruder-host-evidence`
 - **Base (merge-base)**: `8aab95d4`
-- **Reviewed-Diff-Fingerprint**: `e351c9c42cc2b6d5dd6845dd0362237580822ffd11e77461fc008788e3017c27`
+- **Reviewed-Diff-Fingerprint**: `2ea15686f99017451c05f9547dfcf9198eaff1a2b0ff8ba80cc7d8f4bc90b4e7`
 - **Audited Files**: `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/420_intruder_alarm_host_evidence.md`
 
 ## 1. Executive Summary
@@ -20,7 +20,9 @@ This is a re-review of the documentation-only host-evidence change after `848f6a
 - Details that were not observed are removed.
 - The Wooting's readability across the two generations is stated in ITA50, ITA53 and §3.
 
-Both MAJOR findings of the previous review are resolved. One MINOR leftover remains.
+Both MAJOR findings of the first review are resolved. `e332f98f` then aligned the ITA40 status
+cell with walkthrough 420 ("every mode back after the expiry"), which resolves the last MINOR
+leftover; that one-cell change was re-reviewed.
 
 ## 2. Test Changes
 
@@ -43,7 +45,7 @@ to E18, Part 5 E-K1), walkthroughs 405, 411 and 417, and the session facts.
   - The 2 s restart matches `packaging/soos-lights.service` (`Restart=on-failure`,
     `RestartSec=2`).
   - The modes were back after both the kill and the stop.
-  - One wording leftover in the status cell is reported in §4.1.
+  - The status cell now claims only the observed restore (`e332f98f`).
 - ITA49 / E17, E18 → PASS. The Legion rhythm deviation and the owner's acceptance are now in the
   matrix cell. E18 is limited to the observed strobing.
 - ITA50 / E17 → PASS. `restored 1 failed 0` on each device, colours back. The Wooting is described
@@ -86,12 +88,7 @@ Both files are in English → PASS.
 
 ## 4. Detailed Findings & Action Items
 
-1. **[MINOR]** `AI/VERIFICATION_MATRIX.md` row ITA40, status cell: the cell still reads "restart
-   2 s later, flash resumed then restored".
-   - Walkthrough 420 E14 was narrowed to "every mode was back after the expiry", and the resumed
-     flash was not observed.
-   - Suggested correction: align the cell with the walkthrough in a later edit. This does not
-     block the change, because the ✅ claim (restore after the restart) is backed.
+None. The ITA40 wording leftover of the re-review is fixed in `e332f98f`.
 
 ## 5. Final Verdict
 
