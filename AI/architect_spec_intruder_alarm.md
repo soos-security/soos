@@ -4846,3 +4846,683 @@ Revision 6 (plan evaluation of revision 5):
 | 4: docs called the intruder table universal | `INTRUDER_CRATE.md:29,114` reworded; `LIGHTS_CRATE.md` checked; `test_ita38_pattern_steps_from_intruder` annotated, not renamed | §3b.8, §3b.9 |
 | 5: test 5(iii) had no observable grid origin | Grid anchored at the first driver frame | §3b.7 |
 | 6: uninstall leftover | Documented, with the removal command | §3b.3a, §3b.9 |
+
+---
+
+## Part 5 — UPower keyboard backlight fallback
+
+Base: `origin/main` `336bd88a` (Parts 1a–4a and 3b merged; ITA1–ITA54; walkthroughs up to 415).
+Branch `feat/lights-upower-keyboard`. GitHub #743 follow-up named by Part 3b §3b.0 item 6. This
+part uses **ITA55–ITA61** and **walkthrough 417** (416 is left to PR 4b,
+`feat/intruder-lock-widget-vignette`, in flight; if 416 is still free at merge time the PR keeps
+417 anyway, so the two PRs never collide). It creates one crate (`soos-kbd-backlight`) and
+changes `soos-lights`; `soos-intruder`, the signal, the vignette, `soos-remote`, PAM and the
+daemon are unchanged.
+
+### 5.0 Owner decision (binding, 2026-12-12) and host facts
+
+- Owner's words: "make it blink anyway if OpenRGB isn't supported". During the alarm flash, a
+  single-colour (white) keyboard backlight that OpenRGB does not drive blinks through UPower
+  `org.freedesktop.UPower.KbdBacklight`, and gets its previous level back afterwards.
+- Facts read on the owner's host (NixOS, systemd 260.2, UPower 1.91.3,
+  `/nix/store/1ykwnxm6dsgqgifiwk2p047npsg51dcz-upower-1.91.3`):
+  - `org.freedesktop.UPower.KbdBacklight.xml`: methods `GetMaxBrightness() -> i`,
+    `GetBrightness() -> i`, `SetBrightness(i)`; property `NativePath` (`s`); signals
+    `BrightnessChanged(i)` and `BrightnessChangedWithSource(i, s)`. The legacy object path
+    `/org/freedesktop/UPower/KbdBacklight` "is going to be deprecated"; new objects are
+    `/org/freedesktop/UPower/KbdBacklight/<led name>`.
+  - `org.freedesktop.UPower.xml`: `EnumerateKbdBacklights() -> ao` on `/org/freedesktop/UPower`.
+    On this host it answers `ao 0`: **UPower present, no keyboard backlight** (the Legion
+    keyboard is RGB, driven by OpenRGB).
+  - Bus policy `share/dbus-1/system.d/org.freedesktop.UPower.conf`: only root may own
+    `org.freedesktop.UPower`; the default context may send to the
+    `org.freedesktop.UPower.KbdBacklight` interface.
+  - Polkit: the installed `org.freedesktop.upower.policy` (1.91.3) declares one action only,
+    `org.freedesktop.UPower.enable-charging-limit`. **There is no polkit action for the keyboard
+    backlight**, so `SetBrightness` is allowed to any local caller the bus policy admits (the
+    UPower sources are not on the host; this is read from the installed policy and interface
+    files, and the `upowerd` strings show `handle-set-brightness` with no action id). Fail-safe if
+    another build adds a check: an `AccessDenied` reply drops the backlight with one WARN, and
+    nothing was changed (§5.4).
+  - systemd's `99-systemd.rules:74` starts `systemd-backlight@leds:<name>.service` for every
+    `*kbd_backlight*` LED: the level at shutdown is saved and restored at boot. A reboot during
+    the blink therefore brings the keyboard back at 0 or at its maximum (§5.5 replays the real
+    level).
+  - OpenRGB 1.0rc3 (`RGBController.h:198-219`): `DEVICE_TYPE_KEYBOARD` = 5,
+    `DEVICE_TYPE_LAPTOP` = 19. The owner's Legion and Wooting captures report type 5
+    (`controller-0-v4.bin`, `controller-3-v4.bin`). The Asus TUF laptop controller
+    (`RGBController_AsusTUFLaptop_Linux.cpp:32`, type 19) writes `asus::kbd_backlight` in sysfs,
+    the same LED UPower exposes (and `60-openrgb.rules:29-30` makes its `brightness`
+    world-writable): **double driving is a real case**, not a theory.
+
+### 5.1 Scope and crate decision
+
+| Area | Change |
+|---|---|
+| `crates/kbd-backlight` (**new**, package `soos-kbd-backlight`, lib only) | A minimal **blocking** D-Bus client (SASL `EXTERNAL`, the method-call/reply subset, `std::os::unix::net::UnixStream`), the UPower `KbdBacklight` adapter, the `KbdBus` seam trait, and a scripted fake bus behind the dev-only feature `fake-bus`. `#![forbid(unsafe_code)]`. Dependencies: `thiserror` only. |
+| `crates/lights` | New modules `src/kbd.rs` (decision, driver, activation, restore) and `src/kbd_record.rs` (durable record codec); `Options.kbd`; `lights.toml` table `[keyboard_backlight]`; CLI flag `--keyboard-backlight`; the loop runs the keyboard activation beside the OpenRGB one; `probe kbd-list` and `probe kbd-flash`; byte-level file helpers in `record.rs`. |
+| `nix/module.nix` | `services.soos.lights.keyboardBacklight` (enum, default `"auto"`); the OpenRGB-disabled warning text; the option description. The unit sandbox is unchanged (`AF_UNIX` is already allowed). |
+| `packaging/soos-lights.service` | **unchanged** (no flag: `auto`). |
+| Workspace | root `members` and `[workspace.dependencies]` `soos-kbd-backlight = { path = "crates/kbd-backlight" }`; `Cargo.lock` gains the workspace member entry only (no external package). |
+| `tests/invariants` | new module `kbd_backlight_contract.rs`; `test_business_crates_forbid_unsafe_code` +1; `test_lights_dependency_set_is_exact` gains `soos-kbd-backlight` (migration, §5.10). |
+
+**Crate decision: a new small adapter crate, not a module of `soos-lights`.**
+- AGENTS.md "Crate Granularity": a protocol and a platform adapter with its own domain goes
+  into its own crate with a narrow API. The D-Bus wire subset is a protocol (like the OpenRGB
+  SDK subset of Part 3, which predates the split rule's enforcement for `soos-lights`), and the
+  UPower object model is a platform adapter. The strobe timing, the record and the loop stay in
+  `soos-lights`, which owns the lights lifecycle.
+- **Not zbus.** The workspace's `zbus` 6.0.0 is declared with `default-features = false,
+  features = ["tokio"]` (`Cargo.toml:86`); `soos-bluez-pairing` and `soos-locate` drive it from a
+  current-thread Tokio runtime. Using it would put Tokio into `soos-lights`, which is Tokio-free by
+  ADR (Part 3) and by `test_lights_dependency_set_is_exact`. Enabling zbus's `async-io` backend
+  would add a second executor stack to `Cargo.lock` (`multiple-versions = "deny"` aside, a new
+  heavy dependency tree) for five method calls. `busctl` as a subprocess is refused too (process
+  spawning, output parsing, no typed errors).
+- The subset is small: SASL `EXTERNAL`, one marshaller for a method call with zero or one `i`
+  argument, one reader for replies of signature `i`, `s`, `ao` or empty, and error replies.
+  About 600 lines plus tests, property-tested against a hostile peer like the OpenRGB codec.
+- Dependencies point one way: `soos-lights → soos-kbd-backlight`; nothing else depends on it.
+  Reusable later by another Tokio-free crate (it is not a catch-all: UPower `KbdBacklight` only).
+- The PR states the `cargo build --timings` critical path before and after (a new leaf library
+  with one dependency, built in parallel; expected unchanged). `soos-lights` grows from about
+  3,600 to about 4,400 lines of `src/`, far below 20,000.
+
+**Why UPower and not sysfs.** `/sys/class/leds/*kbd_backlight/brightness` is root-owned 0644
+(the Asus TUF udev exception aside); the user service cannot write it, and soos never adds a udev
+rule for this. UPower is the system service that mediates it for the session. The crate opens no
+`/sys` or `/dev` path (invariant).
+
+### 5.2 `soos-kbd-backlight` API (`crates/kbd-backlight/src/`)
+
+```rust
+// lib.rs
+#![forbid(unsafe_code)]
+pub mod wire;      // marshalling and the bounded reader
+mod sasl;          // the EXTERNAL handshake
+mod client;        // UPowerKbd
+#[cfg(feature = "fake-bus")]
+pub mod fake_bus;  // scripted bus for tests; never in a production build
+
+/// The pinned system bus socket (never `DBUS_SYSTEM_BUS_ADDRESS`; the same address as
+/// `soos_locate::SYSTEM_BUS_ADDRESS` and the others, as a path).
+pub const SYSTEM_BUS_SOCKET: &str = "/run/dbus/system_bus_socket";
+pub const UPOWER_NAME: &str = "org.freedesktop.UPower";
+pub const UPOWER_PATH: &str = "/org/freedesktop/UPower";
+pub const UPOWER_IFACE: &str = "org.freedesktop.UPower";
+pub const KBD_IFACE: &str = "org.freedesktop.UPower.KbdBacklight";
+/// The legacy object (UPower without `EnumerateKbdBacklights`) and the prefix of every accepted
+/// backlight path.
+pub const KBD_PATH_PREFIX: &str = "/org/freedesktop/UPower/KbdBacklight";
+/// Most backlights handled (a longer `ao` is refused as a whole).
+pub const MAX_BACKLIGHTS: usize = 8;
+/// Largest accepted maximum level (UPower reports sysfs `max_brightness`; real values are 1–255).
+pub const MAX_LEVEL: i32 = 65_535;
+/// Absolute deadline of one call, from the send to the matching reply (skipped messages included).
+pub const CALL_TIMEOUT_MS: u64 = 500;
+/// Absolute deadline of the connect, the SASL handshake and `Hello` together.
+pub const CONNECT_TIMEOUT_MS: u64 = 500;
+/// Largest message read (fixed header + header fields + padding + body).
+pub const MAX_MESSAGE_BYTES: usize = 65_536;
+/// Largest header-field array.
+pub const MAX_HEADER_FIELDS_BYTES: usize = 4_096;
+/// Largest SASL line, CRLF included.
+pub const MAX_SASL_LINE_BYTES: usize = 512;
+/// Most unsolicited messages (signals, other replies) skipped while waiting for one reply.
+pub const MAX_UNSOLICITED: usize = 16;
+/// Longest object path or string accepted from the bus.
+pub const MAX_NAME_BYTES: usize = 255;
+
+/// A validated backlight object path: `KBD_PATH_PREFIX` itself, or `KBD_PATH_PREFIX/<elem>`
+/// with one element of `[A-Za-z0-9_]+`; at most `MAX_NAME_BYTES`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BacklightPath(String);
+impl BacklightPath {
+    pub fn parse(s: &str) -> Result<Self, KbdError>;   // KbdError::Protocol on any violation
+    pub fn as_str(&self) -> &str;
+    /// The element after the prefix (`""` for the legacy path); printed by `probe kbd-list` only.
+    pub fn suffix(&self) -> &str;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum KbdError {
+    #[error("system bus unavailable")]      BusUnavailable,     // socket missing, connect refused
+    #[error("system bus refused the client")] Auth,             // SASL REJECTED / ERROR / bad line
+    #[error("bus call timed out")]          Timeout,
+    #[error("upower unavailable")]          ServiceUnavailable, // ServiceUnknown, NameHasNoOwner
+    #[error("no such backlight")]           NoSuchObject,       // UnknownObject, UnknownMethod, UnknownInterface
+    #[error("backlight change not allowed")] Denied,            // AccessDenied, AuthFailed, InteractiveAuthorizationRequired
+    #[error("upower call failed")]          Failed,             // any other error reply (GeneralError …)
+    #[error("bus protocol error")]          Protocol,           // malformed, over a bound, wrong signature, UNIX_FDS
+    #[error("bus connection closed")]       Closed,
+}
+
+/// The seam `soos-lights` drives (the production `UPowerKbd`, or a test double).
+pub trait KbdBus: Send {
+    /// `EnumerateKbdBacklights`; on `NoSuchObject` (older UPower) the legacy path is returned
+    /// iff its `GetMaxBrightness` answers. An empty `ao` is empty (no legacy probe).
+    fn backlights(&mut self) -> Result<Vec<BacklightPath>, KbdError>;
+    fn max_brightness(&mut self, p: &BacklightPath) -> Result<i32, KbdError>;
+    fn brightness(&mut self, p: &BacklightPath) -> Result<i32, KbdError>;
+    fn set_brightness(&mut self, p: &BacklightPath, level: i32) -> Result<(), KbdError>;
+}
+
+/// The production client: one bus connection.
+pub struct UPowerKbd { /* UnixStream, next serial */ }
+impl UPowerKbd {
+    /// Connects to `socket`, authenticates as `uid` (SASL EXTERNAL), sends `Hello`.
+    /// Production callers pass `SYSTEM_BUS_SOCKET` (invariant, §5.10); tests pass a fake bus.
+    pub fn connect(socket: &Path, uid: u32) -> Result<Self, KbdError>;
+}
+impl KbdBus for UPowerKbd { … }
+```
+
+Wire rules (`wire.rs`, D-Bus specification 0.4x, little-endian sender):
+- **SASL.** Send one NUL byte, then `AUTH EXTERNAL <hex of the ASCII decimal uid>\r\n` (uid 1000
+  → `31303030`). Accept only `OK <32 hex>\r\n` (line ≤ `MAX_SASL_LINE_BYTES`, read byte by byte
+  under the deadline); anything else is `Auth`. Send `BEGIN\r\n`. **No `NEGOTIATE_UNIX_FD`.**
+- **Method call.** Fixed header `l`, type 1, flags `0x02` (`NO_AUTO_START`: never start
+  `upowerd` by bus activation), version 1, body length, serial (starts at 1, `u32`, wraps to 1,
+  never 0); header fields, each 8-aligned: `PATH` (1, `o`), `INTERFACE` (2, `s`), `MEMBER`
+  (3, `s`), `DESTINATION` (6, `s`), and `SIGNATURE` (8, `g`) only when the body is non-empty;
+  pad to 8; body. The only calls ever encoded:
+
+  | Member | Destination / path / interface | Body |
+  |---|---|---|
+  | `Hello` | `org.freedesktop.DBus` / `/org/freedesktop/DBus` / `org.freedesktop.DBus` | none; reply `s` (read, bounded, discarded) |
+  | `EnumerateKbdBacklights` | `UPOWER_NAME` / `UPOWER_PATH` / `UPOWER_IFACE` | none; reply `ao` |
+  | `GetMaxBrightness`, `GetBrightness` | `UPOWER_NAME` / the backlight / `KBD_IFACE` | none; reply `i` |
+  | `SetBrightness` | `UPOWER_NAME` / the backlight / `KBD_IFACE` | `i`; reply empty |
+
+- **Reader.** Reads the 16-byte fixed header, then the field array length; accepts `l` and `B`
+  endianness and version 1; refuses (`Protocol`), **before any allocation**: a field array over
+  `MAX_HEADER_FIELDS_BYTES`, a total over `MAX_MESSAGE_BYTES`, an unknown message type. Known
+  fields are type-checked (`REPLY_SERIAL` `u`, `ERROR_NAME` `s`, `SIGNATURE` `g`, `SENDER` `s`,
+  `PATH` `o`, `INTERFACE`/`MEMBER`/`DESTINATION` `s`); an unknown field code is skipped only when
+  its variant signature is one basic type, else `Protocol`; a `UNIX_FDS` field is `Protocol`.
+  Strings and paths are bounded by `MAX_NAME_BYTES`, NUL-terminated, valid UTF-8.
+- **Matching.** A `METHOD_RETURN` (2) or `ERROR` (3) whose `REPLY_SERIAL` equals the call's serial
+  is the reply; anything else (signals such as `NameAcquired`, a stray reply, a method call to
+  us) is skipped and counted; the `MAX_UNSOLICITED + 1`-th is `Protocol`. A reply whose
+  `SIGNATURE` differs from the expected one (`i`, `s`, `ao`, or none for `SetBrightness`) is
+  `Protocol`.
+- **Error mapping.** `org.freedesktop.DBus.Error.ServiceUnknown` and `.NameHasNoOwner` →
+  `ServiceUnavailable`; `.UnknownObject`, `.UnknownMethod`, `.UnknownInterface` → `NoSuchObject`;
+  `.AccessDenied`, `.AuthFailed`, `.InteractiveAuthorizationRequired` → `Denied`; any other name
+  → `Failed`. The error name and message text never leave the crate.
+- **Deadlines.** `CONNECT_TIMEOUT_MS` for connect + SASL + `Hello`; `CALL_TIMEOUT_MS` absolute per
+  call; every read sets `set_read_timeout(remaining)`; a zero remaining time is `Timeout`. A
+  `Timeout`, `Protocol` or `Closed` leaves the connection unusable (every later call returns
+  `Closed`); the caller reconnects.
+- **Values.** `GetMaxBrightness` outside `1..=MAX_LEVEL` and `GetBrightness` outside
+  `0..=MAX_LEVEL` are `Protocol`. `SetBrightness` refuses (`Protocol`, nothing sent) a level
+  outside `0..=MAX_LEVEL`; the caller also clamps to the backlight's own maximum.
+- **No signal subscription** (`AddMatch` is never sent). Reason: the restore writes the level
+  captured at the start (as the OpenRGB restore does), so `BrightnessChanged*` would change
+  nothing; fewer moving parts, and the bus sends us only the `NameAcquired`-style unicast
+  messages, which the reader skips.
+- **No sender check.** The reply is trusted through the bus: only root may own `UPOWER_NAME`
+  (bus policy, §5.0), and both `dbus-daemon` and `dbus-broker` forward only requested replies
+  from the callee. A wrong value can at worst set a wrong level in `0..=max` (threat K3).
+- **Fake bus** (`fake_bus.rs`, feature `fake-bus`, dev-only): `FakeBus::start(dir: &Path) ->
+  FakeBus` binds a `UnixListener` at `dir/bus`, speaks the SASL subset, answers `Hello`, and
+  serves a `FakeUpower` script: `present: bool`, `enumerate: Supported | UnknownMethod`, a list of
+  `(suffix, max, level)`, per-member delays, injected error names per call number, garbage or a
+  close after N messages, unsolicited signals before a reply. It records `(Instant, member, path,
+  arg)` per call and counts connections. `std` threads only.
+
+### 5.3 When the keyboard path runs (decision)
+
+```rust
+// crates/lights/src/kbd.rs
+/// OpenRGB device types that are, or contain, a keyboard (OpenRGB 1.0rc3 `RGBController.h:203,217`).
+pub const OPENRGB_TYPE_KEYBOARD: i32 = 5;
+pub const OPENRGB_TYPE_LAPTOP: i32 = 19;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KbdMode { #[default] Auto, On, Off }
+
+/// What the OpenRGB side of this activation does to keyboards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenRgbKeyboards {
+    /// An OpenRGB activation is running and drives (not skips) a device of type 5 or 19.
+    Driven,
+    /// No OpenRGB activation (server absent, refused, unsupported, record not written), or one
+    /// that drives no keyboard-type device.
+    NotDriven,
+}
+
+/// `true` iff any driven device's type is `OPENRGB_TYPE_KEYBOARD` or `OPENRGB_TYPE_LAPTOP`.
+#[must_use] pub fn drives_keyboard(driven_types: &[i32]) -> bool;
+
+/// Auto → `NotDriven`; On → always; Off → never.
+#[must_use] pub fn kbd_wanted(mode: KbdMode, openrgb: OpenRgbKeyboards) -> bool;
+
+#[derive(Debug, Clone, Default)]
+pub struct KbdOptions {
+    /// Resolved mode: `--keyboard-backlight` wins over `lights.toml`, else `Auto`.
+    pub mode: KbdMode,
+    /// `lights.toml` `[keyboard_backlight] pattern`, else `None` (strobe).
+    pub pattern: Option<Pattern>,
+    /// The bus socket; `None` disables the keyboard path entirely (no connection is ever
+    /// opened). `cli.rs` sets `Some(SYSTEM_BUS_SOCKET)`; library tests set a fake bus or `None`.
+    pub bus_socket: Option<PathBuf>,
+}
+```
+
+- `Options` gains `pub kbd: KbdOptions`. `Activation` gains
+  `pub fn drives_keyboard(&self) -> bool` (from the `Found` plans that are not `Skip`, Scope `All`)
+  and `pub fn request_stop(&self)` (raises its stop flag; `deactivate` is unchanged).
+- **Defaults and rationale.**
+  - `auto` (default): blink the UPower backlight **only when no running OpenRGB activation drives a
+    keyboard- or laptop-type device**. This covers "no OpenRGB server" and "OpenRGB lists no
+    keyboard" (and a keyboard that OpenRGB lists but skips). Laptop counts as a keyboard because
+    an OpenRGB laptop controller may write the very LED UPower exposes (Asus TUF, §5.0).
+  - `on`: always blink (owner's choice when an *external* OpenRGB keyboard should not silence the
+    internal white backlight; QK1).
+  - `off`: never; no bus connection is opened at all.
+- **Switches.** `lights.toml`:
+
+  ```toml
+  [keyboard_backlight]
+  mode = "auto"      # "auto" | "on" | "off"
+  pattern = "strobe" # optional: "strobe" | "pulse" | "steady"
+  ```
+
+  The table is optional; a file without it is unchanged in meaning. Unknown keys in the table →
+  `Malformed` (exit 78); a bad value → `BadValue` (exit 78); same file rules as Part 3 Revision 10.
+  CLI `--keyboard-backlight auto|on|off` (a run flag, parsed by `parse_run_flags`, so also
+  accepted by `probe`; a duplicate or bad value → 78) wins over the file. NixOS
+  `services.soos.lights.keyboardBacklight` (`lib.types.enum [ "auto" "on" "off" ]`, default
+  `"auto"`) appends `--keyboard-backlight <v>` to `ExecStart` only when it is not `"auto"`, so the
+  packaged unit and its invariant stay unchanged.
+- **Never double-drive** (auto): the keyboard decision is taken after the OpenRGB activation
+  attempt of the same loop tick, so its verdict is known. If OpenRGB was unavailable and a later
+  retry (the existing `RESTORE_RETRY_MS` path) succeeds **and** drives a keyboard while the UPower
+  blink runs in `auto`, the loop restores the UPower backlight at once (INFO
+  `keyboard backlight left to openrgb`). The overlap is bounded by that retry's own activation
+  time plus one keyboard restore (≤ `DRIVER_JOIN_MS` + `KBD_RESTORE_DEADLINE_MS`); documented,
+  rare (the server appeared during an alarm).
+- **One attempt per live period.** The keyboard activation is tried once per not-live → live edge
+  (plus the re-evaluation above, which only stops it). UPower absent, no backlight, or a bus error
+  → no retry until the next live period (one INFO; the OpenRGB side is not delayed or affected).
+- **Order inside the tick**: OpenRGB activation attempt (unchanged), then the keyboard decision and
+  activation, then the existing `continue`. The keyboard blink has its own origin (taken after its
+  own start), so it is **not** phase-locked with the OpenRGB devices; both follow the same table.
+  Documented (cosmetic).
+
+### 5.4 Blink pattern, rate bounds and errors
+
+```rust
+// crates/lights/src/kbd.rs
+/// Never two `SetBrightness` starts closer than this on one backlight.
+pub const KBD_MIN_WRITE_GAP_MS: u64 = 100;
+/// A `SetBrightness` round trip longer than this is slow.
+pub const KBD_SLOW_CALL_MS: u64 = 100;
+/// This many consecutive slow writes switch a strobing backlight to the 1 Hz pulse.
+pub const KBD_SLOW_STREAK: u32 = 3;
+/// Bound of the whole keyboard restore (all backlights in parallel).
+pub const KBD_RESTORE_DEADLINE_MS: u64 = 3_000;
+```
+
+- **Levels**: on = the backlight's `GetMaxBrightness`, off = 0. Steady = one write of max, held
+  until the end.
+- **Table**: `driver::pattern_steps(pattern, reduced)`: `LIGHTS_STROBE_STEPS` (150/150 ×3, 750 ms;
+  1.5 s period) by default, `soos_intruder::strobe::steps(true)` (500/500) for `pulse` or reduced
+  motion, empty for `steady`. One source of truth: no keyboard-specific table.
+- **One driver thread per backlight** (≤ `MAX_BACKLIGHTS`), each with its own `UPowerKbd`
+  connection, absolute deadlines from its origin (`clock.now_ms() + DRIVER_START_LEAD_MS`) via the
+  injected `Clock`, `step_position` for the current step (Part 3 / 3b rules).
+- **Transitions only**: at each step boundary the driver writes the level of the *current* step,
+  and only if it differs from the last level written; no keep-alive, no resend. A late wake skips
+  to the current step (no catch-up). `SetBrightness` is synchronous in `upowerd` (the reply follows
+  the sysfs write), so a slow EC naturally blocks the next write instead of queueing it.
+- **Rate bound**: the tables give at most one write per 150 ms (≤ 6.7/s; 6 per 1.5 s period). In
+  addition, a write never starts less than `KBD_MIN_WRITE_GAP_MS` after the previous start; when a
+  boundary falls inside the gap the driver waits for the gap end and writes the then-current
+  level (if it changed).
+- **Slow EC**: `KBD_SLOW_STREAK` consecutive round trips over `KBD_SLOW_CALL_MS` while strobing
+  switch that backlight to the pulse table (same origin) for the rest of the activation, with one
+  INFO `keyboard backlight slow: pulse` and its index. A pulse or steady backlight never changes.
+  (Unlike OpenRGB, a round trip does measure the device here, because the write is synchronous.)
+- **Errors** (tolerated, never blocking another backlight or the OpenRGB drivers): a call error
+  or timeout → one reconnect and one retry of the current level; a second failure → the backlight
+  is **dropped** for this activation (one INFO `keyboard backlight dropped` + index) and still
+  restored at the end. `Denied` on the first write → one WARN `keyboard backlight not allowed` +
+  index, dropped (nothing changed).
+- **Bounds**: ≤ 8 threads and connections; every call ≤ `CALL_TIMEOUT_MS`; the stop flag is
+  polled at `STOP_POLL_MS` (100) between steps, so stop latency ≤ the 750 ms step + one call, below
+  `DRIVER_JOIN_MS` (1000).
+- **Photosensitivity**: the same commanded rhythm as the RGB lights (at most three flashes in any
+  second); reduced motion gives 1 Hz. The keyboard light is dimmer than the RGB lights; the
+  existing warning covers it.
+
+### 5.5 Capture, durable record and exact restore
+
+```rust
+// crates/lights/src/kbd_record.rs
+pub const KBD_RECORD_FILE_NAME: &str = "lights-kbd.json";   // in Options.state_dir
+pub const KBD_RECORD_VERSION: u32 = 1;
+pub const MAX_KBD_RECORD_BYTES: u64 = 16 * 1024;
+/// A record older than this is dropped with a WARN instead of replayed.
+pub const KBD_RECORD_MAX_AGE_S: u64 = 7 * 24 * 3600;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KbdRecordEntry { pub path: String, pub level: i32, pub max: i32 }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KbdRecord { pub v: u32, pub written_unix_ms: u64, pub backlights: Vec<KbdRecordEntry> }
+
+pub fn encode_kbd_record(r: &KbdRecord) -> Result<Vec<u8>, RecordError>;
+/// Refuses: another `v`, more than `MAX_BACKLIGHTS` entries, a path `BacklightPath::parse`
+/// refuses, duplicate paths, `max` outside `1..=MAX_LEVEL`, `level` outside `0..=max`, oversize.
+pub fn parse_kbd_record(bytes: &[u8]) -> Result<KbdRecord, RecordError>;
+```
+
+- **One durable file, not a runtime record.** It lives in `Options.state_dir`
+  (`$XDG_STATE_HOME/soos`, else `$HOME/.local/state/soos`; Part 3b §3b.3a) so it covers a crash
+  **and** a reboot (systemd-backlight brings back 0 or max, §5.0). Directory creation, atomic 0600
+  write (temp `O_EXCL | O_NOFOLLOW`, `rename`, directory sync), owner/mode-checked bounded read
+  and deletion reuse `record.rs`, whose file helpers gain byte-level variants
+  (`write_bytes_file(dir, name, uid, &[u8])`, `read_bytes_file(dir, name, uid, max)`); the
+  `RestoreRecord` functions call them, with no behaviour change. `state_dir = None` or an
+  unusable directory → one WARN `keyboard backlight record not written: not blinked`, and the
+  keyboard is not touched (C17: never change a device without a way back).
+- **Activation order** (`KbdActivation::start`): decision (§5.3) → connect (pinned socket) →
+  `backlights()` → per backlight (in listing order, index = position): `max_brightness`, then
+  `brightness` (failure or a level outside `0..=max` → INFO `keyboard backlight skipped` + index;
+  that backlight is never written) → **carry**: an existing record entry with the same path and
+  the same `max` replaces the fresh level (it is the real level; the fresh one may be a blink
+  level left by a crash) and stays → **record written** (all handled backlights) → drivers. Any
+  failure before the record leaves every backlight untouched. Zero handled backlights → no record,
+  no thread, one INFO `no keyboard backlight` (the owner's host, every alarm).
+- **Restore** (`KbdActivation::deactivate`, on expiry, SIGTERM/SIGINT, the `auto` hand-over and
+  the panic path of `run`): stop flag, bounded join (`DRIVER_JOIN_MS`; a driver still inside a
+  call is awaited, never written over), then per backlight in parallel within
+  `KBD_RESTORE_DEADLINE_MS`, each on a fresh connection: `brightness()`; equal to the target →
+  restored with no write; else `set_brightness(target)` then `brightness()`; a mismatch gives one
+  retry, then WARN `keyboard backlight restore unverified` + index. Restored entries are removed
+  from the record; the file is deleted when empty; the rest stay for the replay.
+- **Replay** (`recover_kbd_record`): at startup (after the OpenRGB record and base-copy recovery)
+  and on the idle tick while the file exists, with the base copy's back-off (`RESTORE_RETRY_MS`
+  doubling to `COPY_RETRY_MAX_MS`), never while a keyboard activation runs, whatever the mode (a
+  crash under `on` must still be undone after a switch to `off`), only when `bus_socket` is `Some`:
+  - older than `KBD_RECORD_MAX_AGE_S` (by `written_unix_ms`), or unparsable → deleted, WARN
+    `keyboard backlight record dropped`;
+  - UPower unavailable or the path absent → kept;
+  - the backlight's `max` differs from the entry → entry dropped, no write;
+  - current level equal to the entry → dropped, no write;
+  - current level 0 or `max` (a blink level) → `set_brightness(entry.level)`, verified, dropped
+    (one INFO `keyboard backlight replayed` + index); a failure keeps it;
+  - any other level (the user set it since) → dropped, no write.
+  Known false positive (documented): a user who set exactly 0 or max between the reboot and the
+  service start gets the pre-alarm level back.
+- **Captured level wins**: a level changed during the alarm (hotkey, a desktop power manager
+  dimming on idle) is overwritten by the restore with the captured level (as the OpenRGB restore;
+  QK3 default). UPower writes nothing to flash; only systemd-backlight's shutdown save persists a
+  level, which the replay corrects.
+
+### 5.6 The loop (`lifecycle.rs`)
+
+- `run_loop` keeps `active: &mut Active` with `openrgb: Option<Activation>` and
+  `kbd: Option<KbdActivation>`; `run`'s panic path restores both (each in its own
+  `catch_unwind`). Per-tick live handling: OpenRGB as today; then, when `active.kbd` is `None`
+  and the keyboard has not been tried in this live period, `KbdActivation::start(options, clock,
+  log, verdict)`; when `active.kbd` is `Some`, mode `auto`, and `active.openrgb` now
+  `drives_keyboard()`, the keyboard is deactivated (hand-over). On live → not-live and on a stop:
+  `request_stop` on both first, then the OpenRGB `deactivate`, then the keyboard `deactivate`.
+- The OpenRGB failure paths (`blocked`, `next_activation`) are unchanged; the keyboard ignores
+  them except through the verdict (`NotDriven`).
+- Exit codes unchanged (0 on a signal, 78 on configuration, 1 after an internal error).
+
+### 5.7 `probe kbd-list` and `probe kbd-flash`
+
+The existing `probe list` and `probe flash` are unchanged (their tests and outputs stay as
+they are). Two new subcommands, which honour the run flags and `lights.toml`:
+- `soos-lights probe kbd-list [run flags]`: connects to the pinned bus and prints `pub const`
+  lines:
+  - `upower unavailable` (exit 1) or `system bus unavailable` (exit 1);
+  - `upower keyboard backlights: N`;
+  - per backlight `kbd K: max M, level L (<suffix>)` (the LED name element only; it names
+    hardware, not a person), then one of
+    `  during the alarm: blinks with the lights rhythm`,
+    `  during the alarm: left to OpenRGB (an OpenRGB keyboard is driven)` (auto, and the OpenRGB
+    listing through the existing owner check and `connect` has a non-skipped type 5 or 19
+    device; an unreachable OpenRGB server counts as none),
+    `  during the alarm: disabled (keyboard_backlight mode off)`;
+  - exit 0 when UPower answered (also with 0 backlights). It writes nothing.
+- `soos-lights probe kbd-flash --kbd K [--pattern strobe|pulse|steady] [--seconds S]` (S in
+  1–600, default 10): the service path for one backlight (instance lock, refused with 78 when a
+  `lights-kbd.json` exists, record before the change, signal flags, verified restore), mode forced
+  on (the user asked explicitly); without `--pattern` the `lights.toml` pattern, else strobe.
+  Missing `--kbd` or an index ≥ N → 78.
+- The listing and flash logic are library functions over `&mut dyn KbdBus`
+  (`kbd::probe_lines(..) -> Vec<String>`, `kbd::flash_one(..)`), tested against the fake bus; the
+  binary-level tests cover argument parsing only (they never reach a real bus, §5.9 L10).
+
+### 5.8 Threat model additions
+
+| # | Threat | Handling |
+|---|---|---|
+| K1 | Any local process can already set the keyboard level through UPower (no polkit action in 1.91.3) | Accepted: a property of UPower; soos adds nothing |
+| K2 | Forged signal file (same uid) | At most 35 s of blinking per write (v2 rule), as L2 |
+| K3 | A bus peer impersonating UPower | Only root may own `org.freedesktop.UPower` (bus policy); the bus forwards only requested replies; values are bounded (`0..=MAX_LEVEL`) and clamped to the backlight's max; worst case a wrong level, restored by the record |
+| K4 | Hostile or broken bus data, a stalled `upowerd` | Bounded reader (sizes checked before allocation, property tests), absolute per-call deadlines, unsolicited bound, `NO_AUTO_START`, no fd passing; a failure drops the backlight, never the OpenRGB drivers |
+| K5 | Keyboard left off or at max after a crash or reboot | Durable 0600 record before the first write; replay at start and on the idle tick under the §5.5 conditions; residual: record deleted, or UPower absent for over 7 days |
+| K6 | EC wear | UPower persists nothing; ≤ 6 writes per 1.5 s, transitions only; at most one level saved by systemd-backlight at shutdown, corrected by the replay |
+| K7 | Privacy | Logs: fixed text + backlight index; the record holds UPower object paths (LED names) and levels, 0600 in the user's state directory; `probe kbd-list` prints the LED name element |
+| K8 | Double driving with OpenRGB | `auto` never starts while OpenRGB drives a type 5/19 device; hand-over if OpenRGB appears mid-alarm (bounded overlap, §5.3) |
+| K9 | Desktop interplay | Power managers may change the level during the alarm and some desktops may show an OSD; the restore writes the captured level (documented) |
+| K10 | Photosensitivity | Same commanded rhythm and reduced-motion pulse as the RGB lights (L8) |
+
+### 5.9 Test contract (Part 5)
+
+`crates/kbd-backlight/tests/it/` (one test binary, AGENTS.md grouping rule), with the
+`fake-bus` feature enabled through a dev-dependency on itself (the `soos-locate` `mock` pattern):
+- **K1 encoding**: byte-exact fixtures for `Hello`, `EnumerateKbdBacklights`,
+  `GetMaxBrightness`, `GetBrightness`, `SetBrightness(2)` (fixtures written field by field in the
+  test with the offsets commented); flags `0x02` on every call; serials 1, 2, 3…; 8-byte padding
+  before the body; `SIGNATURE` present iff a body exists.
+- **K2 reader**: replies `i`, `s`, `ao` (0, 1, 8 paths) in both endiannesses; 9 paths →
+  `Protocol`; every error name of §5.2 maps to its variant; wrong signature, `UNIX_FDS`, unknown
+  field with a container signature, truncated body, field array over 4096, total over 65 536
+  (refused before reading the body), string without NUL, invalid UTF-8 → `Protocol`.
+  **Property tests**: any byte string → `Ok` or a typed `Err`, never a panic, never an allocation
+  above the bound; mutated valid replies (truncation, length inflation) → `Err`; generated replies
+  round-trip.
+- **K3 SASL**: `OK <guid>` accepted; `REJECTED`, `ERROR`, a 513-byte line, no `\r\n` → `Auth`;
+  silent server → `Timeout` within `CONNECT_TIMEOUT_MS` + 100 ms; uid hex (`1000` → `31303030`,
+  `0` → `30`); no `NEGOTIATE_UNIX_FD` in the client bytes.
+- **K4 transport**: missing socket → `BusUnavailable` within 100 ms; silent reply → `Timeout`
+  within `CALL_TIMEOUT_MS` + 100 ms; one byte every 300 ms still fails at the absolute deadline;
+  16 unsolicited signals then the reply → `Ok`, 17 → `Protocol`; a reply with another serial is
+  skipped; after a `Timeout` every call is `Closed`.
+- **K5 objects**: `BacklightPath::parse` (prefix only, one element, `[A-Za-z0-9_]`, 255 accepted /
+  256 refused, `//`, trailing `/`, other prefix); `UnknownMethod` on enumerate → legacy path when
+  its `GetMaxBrightness` answers, empty when it is `UnknownObject`; an empty `ao` → empty with no
+  legacy call; `ServiceUnknown` → `ServiceUnavailable`; levels outside the bounds → `Protocol`;
+  `set_brightness(-1)` and `(65_536)` send nothing.
+
+`crates/lights/tests/kbd_tests.rs` (one new binary; `soos-kbd-backlight` with `fake-bus` as a
+dev-dependency), injected `FakeClock` where timing is asserted:
+- **L1 decision**: `drives_keyboard` (5, 19 → true; 0–4, 6–18, 20, 21, −1 → false; empty →
+  false); `kbd_wanted` over the 3 × 2 table; precedence CLI > `lights.toml` > `Auto`.
+- **L2 `lights.toml`**: the table with each valid mode and pattern; a bad value, an unknown key in
+  the table → 78; a file without the table → `KbdMode::Auto`, `pattern: None` (existing override
+  tests pass unchanged).
+- **L3 blink**: the record file exists (0600) before the first `SetBrightness` (fake bus log
+  timestamps vs file); levels max/0; with a `FakeClock` returning spurious early wakes, exactly one
+  `SetBrightness` per boundary of `boundaries(pattern_steps(Strobe, false), 3000)`, no other write;
+  reduced → 500/500; `steady` → one write of max; a late wake skips to the current step; two
+  boundaries inside `KBD_MIN_WRITE_GAP_MS` (a table injected through a test-only steps argument of
+  the driver function) give writes ≥ 100 ms apart.
+- **L4 slow EC**: `SetBrightness` delayed 120 ms → after 3 writes the frames follow the pulse
+  table, one INFO; delayed 90 ms → never downgraded; a pulse backlight is never changed.
+- **L5 errors**: one injected `GeneralError` → one reconnect (connection count +1) and the same
+  level retried, blinking continues; two in a row → dropped, INFO, still restored; `AccessDenied`
+  on the first write → WARN, dropped, the restore reads the level unchanged and writes nothing; a
+  backlight whose `GetBrightness` fails is skipped and never written; one stalled backlight
+  (2 s delay) never delays another backlight's writes.
+- **L6 restore**: expiry, an injected stop flag, and a panicking driver each restore the captured
+  level and delete the record; restore reads first and writes nothing when equal; a fake that
+  answers a different level after the set → one retry, then WARN and the entry kept.
+- **L7 auto with the OpenRGB fake server**: a driven type-5 device (Legion and Wooting captures),
+  or a type-19 synthetic device → zero UPower calls, INFO `keyboard backlight left to openrgb`;
+  OpenRGB unreachable, or only mouse/receiver captures, or a keyboard-type device that is skipped
+  → the UPower backlight blinks; `on` + a driven keyboard → both run; `off` → the fake bus sees
+  zero connections; the OpenRGB server started during a live alarm with a keyboard → the UPower
+  backlight is restored within `SIGNAL_POLL_MS + RESTORE_RETRY_MS + KBD_RESTORE_DEADLINE_MS`.
+- **L8 absent UPower**: no socket, `ServiceUnknown`, and an empty enumerate each give one INFO and
+  no retry during the live period; the first OpenRGB driver frame time is unchanged versus a run
+  without the keyboard path (± 50 ms).
+- **L9 record**: format and bounds (8 entries / 9 refused, duplicate paths, invalid path, level >
+  max, 16 KiB + 1, unknown field); a symbolic link, a 0644 file, another owner's file → refused,
+  WARN, never followed; replay table of §5.5 (equal → drop; 0 or max → write, verify, drop; other
+  → drop; max changed → drop; path absent / UPower down → kept; 7 days + 1 ms → dropped with WARN);
+  carry at activation (record level 2, fake reads 0 → the new record still says 2, restore writes
+  2); `state_dir = None` → WARN, zero `SetBrightness`.
+- **L10 isolation**: the `Options` literals of the existing tests get `kbd: KbdOptions::default()`
+  (`bus_socket: None`); the four binary-level spawn helpers (`cli_tests.rs:144`,
+  `developer_tests.rs:302`, `probe_tests.rs:75`, `review_tests.rs:59`) add
+  `--keyboard-backlight off` to service runs, so no test reaches the real system bus; a unit test
+  pins that `Off` opens no connection (fake bus connection count 0).
+- **L11 probe**: `probe_lines` against the fake bus (0 backlights, 2 backlights, unavailable;
+  each "during the alarm" line); `flash_one` restores the level; CLI: `kbd-flash` without `--kbd`,
+  with `--seconds 0` or `601`, or with a record present → 78.
+- **L12 signal**: a heartbeat never restarts the keyboard blink (no new record write, no origin
+  reset); a forged long `until` stops within 35 s of `refreshed`.
+
+Invariants (`tests/invariants/src/kbd_backlight_contract.rs`, new module; group filter `kbd`):
+- the crate exists, `#![forbid(unsafe_code)]`, in `test_business_crates_forbid_unsafe_code`; the
+  project-facts forbid count is updated to the list length (the ITA48 relation holds);
+- `[dependencies]` is exactly `thiserror = { workspace = true }`; `[features]` is exactly
+  `fake-bus = []`; no `tokio`, `zbus`, `futures`, `async` crate in its manifest;
+- the crate's non-test `src/` has exactly one socket path literal, `/run/dbus/system_bus_socket`;
+  no `DBUS_SYSTEM_BUS_ADDRESS` / `DBUS_SESSION_BUS_ADDRESS` / `env::var` read; `UnixListener`
+  appears only in `src/fake_bus.rs`, which is `#[cfg(feature = "fake-bus")]`; the only `AUTH`
+  mechanism is `EXTERNAL`; the only encoded members are the five of §5.2; `AddMatch` never
+  appears; no `/sys/` or `/dev/` literal;
+- only `soos-lights` depends on it; `soos-lights` declares it as
+  `soos-kbd-backlight = { workspace = true }` without features, and enables `fake-bus` only under
+  `[dev-dependencies]`;
+- in `soos-lights`, `bus_socket` is assigned `Some(..SYSTEM_BUS_SOCKET..)` in `cli.rs` and
+  `probe.rs` only; still no `/dev/` literal, and no `/sys/` literal;
+- `nix/module.nix` has `keyboardBacklight`, `lib.types.enum [ "auto" "on" "off" ]` and
+  `--keyboard-backlight`; `packaging/soos-lights.service` is unchanged (its invariant passes
+  as is);
+- `Docs/KBD_BACKLIGHT_CRATE.md` exists; the AGENTS.md and ARCHITECTURE.md trees list
+  `kbd-backlight/`.
+
+Host evidence (recorded 🟡 pending device checks where the owner's host cannot run them):
+- **E-K1** (owner's host): `soos-lights probe kbd-list` prints `upower keyboard backlights: 0`
+  and exits 0; a real alarm flashes the OpenRGB devices exactly as before (E13/E17 unchanged) and
+  logs one INFO `no keyboard backlight`.
+- **E-K2** (a laptop with a white UPower backlight, pending): `probe kbd-list`, then a real alarm:
+  visible 150/750 blink, level restored at unlock and at disarm; the write rate observed with
+  `busctl monitor org.freedesktop.UPower`.
+- **E-K3** (same, pending): `kill -9 soos-lights` during the blink → the restart replays the level.
+- **E-K4** (same, pending): reboot during the blink → the next start replays the level after
+  systemd-backlight restored 0 or max.
+
+### 5.10 Migrations, matrix, docs, ADR, walkthrough
+
+Migrations (each additive; justified by the owner's decision of 2026-12-12 and the ADR below):
+- `tests/invariants/src/lights_contract.rs::test_lights_dependency_set_is_exact` gains
+  `soos-kbd-backlight`; its doc comment names Part 5. No other entry changes.
+- `test_business_crates_forbid_unsafe_code`: +1 crate (`kbd-backlight`).
+- Test helpers (no assertion change): the `Options` literals (`tests/common/mod.rs:56`,
+  `developer_tests.rs:396`, `review_tests.rs:147`, and any other the developer finds) gain
+  `kbd: KbdOptions::default()`; the four binary-level spawn helpers gain
+  `--keyboard-backlight off` (L10). Any other failing existing test is a production bug.
+
+Matrix (`AI/VERIFICATION_MATRIX.md`):
+
+| Row | Requirement | Tests |
+|---|---|---|
+| ITA55 | Minimal D-Bus subset codec of `soos-kbd-backlight`: byte-exact calls with `NO_AUTO_START`, bounded defensive reader (sizes before allocation, signatures, no fds), error mapping, property tests | K1, K2, K5 |
+| ITA56 | Transport: pinned `/run/dbus/system_bus_socket`, SASL `EXTERNAL` only, absolute deadlines on connect and every call, unsolicited bound, unusable after a failure; Tokio-free, `thiserror` only | K3, K4, invariants |
+| ITA57 | The UPower keyboard blinks only when wanted: `auto` (no running OpenRGB activation drives a type 5 or 19 device, OpenRGB absent included), `on`, `off`; `lights.toml`, `--keyboard-backlight` and the NixOS option; hand-over when OpenRGB appears; UPower absent or no backlight changes nothing else | L1, L2, L7, L8, E-K1 |
+| ITA58 | Blink with the lights table (max / 0), transitions only, ≥ 100 ms between write starts, slow-EC switch to the 1 Hz pulse, reduced motion and steady, errors retried once then dropped, `Denied` fail-safe, one thread and connection per backlight | L3, L4, L5, E-K2 |
+| ITA59 | Level captured before the first write in a durable 0600 record in the state directory; exact verified restore on expiry, stop, hand-over and panic; replay after a crash or reboot under the §5.5 conditions, 7-day bound; carry into the next alarm; no record → no blink | L6, L9, L12, E-K3, E-K4 |
+| ITA60 | `probe kbd-list` and `probe kbd-flash` (fixed lines, LED name element only, record refusal, bounds) | L11, E-K1 |
+| ITA61 | Crate isolation: new crate registered, forbid-unsafe, exact dependency sets of both crates, `fake-bus` dev-only, no `/sys` or `/dev`, docs and trees, NixOS option, unit unchanged; binary tests never reach the real bus | invariants, L10 |
+
+Docs:
+- `Docs/KBD_BACKLIGHT_CRATE.md` (new): purpose, the D-Bus subset and its bounds, the UPower facts
+  of §5.0 (interface, enumerate, legacy path, no polkit action, bus policy), errors, the seam, the
+  fake bus, the threat rows K1–K4.
+- `Docs/LIGHTS_CRATE.md`: a section "Keyboard backlight through UPower" (decision table, switches,
+  pattern and rate bounds, slow-EC pulse, the record and replay, the uninstall leftover
+  `lights-kbd.json` and its removal command, residuals K5/K9); §1 banner and the dependency list.
+- `Docs/NIXOS.md` section "soos-lights": `keyboardBacklight`; the service is useful without
+  OpenRGB (keyboard only).
+- `Docs/REMOTE_COMPANION.md` §2n "Room lights" paragraph: one sentence on the keyboard backlight.
+- `nix/module.nix`: the option, its description, and the warning text "…needs an OpenRGB SDK
+  server on port N for the RGB lights; without it only a UPower keyboard backlight blinks."
+- AGENTS.md and `AI/ARCHITECTURE.md` workspace trees (`kbd-backlight/` with a one-line role); the
+  project-facts crate map and forbid count.
+- The PR body: `cargo build --timings` critical path before and after.
+
+ADR (`AI/DECISIONS.md`): a new entry
+`[2026-12-13] UPower Keyboard Backlight Fallback of soos-lights in the New soos-kbd-backlight
+Crate (GitHub #743 follow-up; matrix ITA55–ITA61; spec Part 5; walkthrough 417)`, and one pointer
+line appended to ADR 2026-12-12 "Intruder Alarm Lights Through OpenRGB" ("Amended by ADR
+2026-12-13 UPower Keyboard Backlight Fallback"):
+
+> *Decision*: while the alarm flashes, `soos-lights` blinks every UPower
+> `org.freedesktop.UPower.KbdBacklight` (max / 0, the lights table `LIGHTS_STROBE_STEPS`,
+> transitions only, ≥ 100 ms between writes, a 1 Hz pulse after three slow writes) when OpenRGB
+> drives no keyboard- or laptop-type device (`auto`, the default; also when OpenRGB is absent),
+> always (`on`) or never (`off`), set in `lights.toml` `[keyboard_backlight]`, by
+> `--keyboard-backlight` or by `services.soos.lights.keyboardBacklight`. *Client*: a new
+> Tokio-free crate `soos-kbd-backlight` (`thiserror` only) with a minimal blocking D-Bus client on
+> the pinned `/run/dbus/system_bus_socket` (SASL `EXTERNAL`, five calls, `NO_AUTO_START`, no
+> signal match, bounded reader, absolute deadlines). The workspace `zbus` was rejected because it
+> is built on Tokio, which `soos-lights` must not contain; a subprocess was rejected. *Restore*:
+> the captured level is written to a durable 0600 record in the state directory before the first
+> write, restored and verified on every end path, and replayed after a crash or reboot only while
+> the backlight shows a blink level (0 or max), within seven days. *Limits*: any local process can
+> set the level through UPower (no polkit action in UPower 1.91.3); a level changed during the
+> alarm is overwritten by the captured one; the keyboard is not phase-locked with the OpenRGB
+> devices; the hardware checks are pending on a laptop with a white backlight (the owner's host
+> has none).
+
+Walkthrough `AI/walkthroughs/417_lights_upower_keyboard_backlight.md`: the crate decision, the
+facts of §5.0, the migrations of §5.10, the timings, and E-K1 (with E-K2–E-K4 pending).
+
+### 5.11 Invariants and bounds (summary)
+
+- No Tokio, async runtime, zbus or new external crate anywhere in `soos-lights`'s tree;
+  `#![forbid(unsafe_code)]` in both crates; no `unwrap`/`expect` on bus or file data.
+- Bounds: ≤ 8 backlights, threads and connections; message ≤ 64 KiB, fields ≤ 4 KiB, SASL line ≤
+  512 B, names ≤ 255 B, ≤ 16 unsolicited per call; every call ≤ 500 ms; restore ≤ 3 s; record ≤
+  16 KiB, ≤ 8 entries, ≤ 7 days; ≤ 6 writes per 1.5 s per backlight.
+- Logs: fixed text + backlight index only (`keyboard backlight …`, `no keyboard backlight`,
+  `upower unavailable`); never a path, level or error text from the bus.
+- C17 extended: no keyboard write before its record is durable.
+- No auth path is touched: no latency budget change.
+
+### 5.12 Open questions for the owner (defaults apply if unanswered)
+
+- **QK1.** In `auto`, an *external* OpenRGB keyboard (the Wooting) also counts as "OpenRGB drives
+  a keyboard", so a laptop's internal white backlight would stay still while the Wooting strobes.
+  OpenRGB cannot tell internal from external (both report a HID location). Default: yes,
+  conservative (never double-drive); `mode = "on"` makes both blink.
+- **QK2.** Hardware evidence E-K2–E-K4 needs a laptop with a UPower keyboard backlight; the
+  owner's Legion has none. Default: ship with the automated evidence and E-K1, ITA57–ITA59 recorded
+  🟡 until such a device is checked.
+- Recorded defaults, not questions: the captured level wins over changes made during the alarm
+  (QK3); the keyboard blink is not phase-locked with the OpenRGB devices; `NO_AUTO_START` (soos
+  never starts `upowerd`).
+
+### 5.13 Exit check
+
+Owner request → §5.0, §5.3, §5.4. Coordinator questions → activation rules §5.3; pattern and rate
+limits §5.4; capture, restore and crash safety §5.5; polkit and permissions §5.0 and §5.4;
+deadlines, panics and logs §5.2, §5.4, §5.11; UPower missing or without a backlight §5.3, §5.5,
+L8, E-K1; probes §5.7; test strategy §5.9; matrix, docs, ADR and walkthrough §5.10; crate
+decision §5.1. Every new constant has a stated bound and location; every new field has its
+sentinel (`bus_socket: None` = disabled; `state_dir: None` = no blink; a missing table = `auto`,
+strobe).
