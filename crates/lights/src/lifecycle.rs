@@ -1022,6 +1022,9 @@ pub(crate) fn recover_base_copy(
                 guard.spend(&entry.id, log);
                 keep.push(entry.clone());
             }
+            // `Held` cannot happen here: this replay calls `restore_device` with `spent = false`
+            // (a spent entry is kept above without any write). It is grouped with `Failed` so a
+            // future change that makes it reachable keeps the entry instead of dropping it.
             Restore::Failed | Restore::Held => {
                 state.failed.insert(entry.id.clone());
                 keep.push(entry.clone());
