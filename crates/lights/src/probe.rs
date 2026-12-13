@@ -262,6 +262,9 @@ fn flash(args: &[String], reduce_motion_env: Option<&str>) -> Result<i32, CliErr
         uid,
         overrides,
         state_dir,
+        // TDD Red stub (Part 5): the developer resolves the mode and pattern and sets the
+        // pinned bus socket here.
+        kbd: crate::kbd::KbdOptions::default(),
     };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
     let Ok(activation) = activate_scoped(&options, &clock, &log, Scope::One(device, pattern))

@@ -1,0 +1,27 @@
+[package]
+name = "soos-kbd-backlight"
+description = "UPower keyboard backlight client of soos-lights (GitHub #743 Part 5): a minimal blocking D-Bus client on the pinned system bus socket, the KbdBus seam, and a scripted fake bus for tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# Scripted fake system bus for tests; never enabled in a production build.
+fake-bus = []
+
+[dependencies]
+thiserror = { workspace = true }
+nix = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+proptest = "1"
+# The fake bus is in the crate behind `fake-bus`; the integration tests need it on a plain
+# `cargo test -p soos-kbd-backlight` (never a normal dependency).
+soos-kbd-backlight = { path = ".", features = ["fake-bus"] }
+
+[lints]
+workspace = true

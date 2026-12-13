@@ -69,6 +69,8 @@ fn probe(runtime: &Path, config: &Path, state: &Path, port: u16, args: &[&str]) 
             "--server-uid",
             &common::uid().to_string(),
         ])
+        // Part 5 §5.10 (L10): never reach the real system bus.
+        .args(["--keyboard-backlight", "off"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -152,6 +154,8 @@ fn test_ita54_copy_replay_backs_off_and_warns_once() {
         uid: common::uid(),
         overrides: Overrides::default(),
         state_dir: Some(down_dir.path().join("soos")),
+        // Part 5 §5.10 (L10): keyboard path disabled.
+        kbd: soos_lights::kbd::KbdOptions::default(),
     };
     plant_copy(
         &down_dir.path().join("soos"),

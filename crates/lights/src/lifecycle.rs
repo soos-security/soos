@@ -149,6 +149,9 @@ pub struct Options {
     /// The `soos` state directory of the durable base copy (Part 3b §3b.3a), or `None`: no
     /// copy is read or written, so no base-off is ever sent.
     pub state_dir: Option<PathBuf>,
+    /// The UPower keyboard backlight fallback (Part 5): mode, pattern, bus socket (`None` =
+    /// the keyboard path is disabled, no connection is ever opened).
+    pub kbd: crate::kbd::KbdOptions,
 }
 
 /// Why an activation touched nothing.
@@ -912,6 +915,20 @@ impl Activation {
     #[must_use]
     pub fn device_count(&self) -> usize {
         self.drivers
+    }
+
+    /// Whether this activation drives (not skips) a device of OpenRGB type 19 (laptop), the
+    /// verdict of the keyboard decision (Part 5 §5.3, QK1).
+    #[must_use]
+    pub fn drives_laptop(&self) -> bool {
+        // TDD Red stub (Part 5).
+        false
+    }
+
+    /// Raises the stop flag of every driver; [`Self::deactivate`] is unchanged (Part 5 §5.6:
+    /// both sides are asked to stop before either restores).
+    pub fn request_stop(&self) {
+        // TDD Red stub (Part 5).
     }
 
     /// Stops and joins every driver (bounded), restores every snapshotted device (dropped

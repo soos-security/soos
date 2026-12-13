@@ -13,6 +13,8 @@ pub mod after;
 pub mod base;
 pub mod cli;
 pub mod driver;
+pub mod kbd;
+pub mod kbd_record;
 pub mod lifecycle;
 pub mod overrides;
 mod probe;

@@ -64,6 +64,9 @@ pub fn options(server: &FakeServer, dir: &tempfile::TempDir) -> Options {
         // Part 3b §3b.8: the per-test temporary directory (0700, unique per test), so the
         // durable base copy never touches the real home.
         state_dir: Some(dir.path().join("soos")),
+        // Part 5 §5.10 (L10): the keyboard path is disabled (`bus_socket: None`), so no
+        // existing test reaches a bus.
+        kbd: soos_lights::kbd::KbdOptions::default(),
     }
 }
 

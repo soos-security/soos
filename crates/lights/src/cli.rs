@@ -29,6 +29,8 @@ pub struct RunArgs {
     pub server_uid: u32,
     /// `--reduce-motion`, else `SOOS_REDUCE_MOTION`, else full motion.
     pub reduce_motion: bool,
+    /// `--keyboard-backlight auto|on|off` (Part 5 §5.3); wins over `lights.toml`.
+    pub keyboard_backlight: Option<crate::kbd::KbdMode>,
 }
 
 impl Default for RunArgs {
@@ -38,6 +40,7 @@ impl Default for RunArgs {
             ipv6: false,
             server_uid: DEFAULT_SERVER_UID,
             reduce_motion: false,
+            keyboard_backlight: None,
         }
     }
 }
@@ -232,6 +235,9 @@ pub fn main_with(args: Vec<String>) -> i32 {
         uid,
         overrides,
         state_dir,
+        // TDD Red stub (Part 5): the developer resolves the mode and pattern and sets the
+        // pinned bus socket here.
+        kbd: crate::kbd::KbdOptions::default(),
     };
     run(
         &options,

@@ -27,6 +27,18 @@ pub const WARN_OVERRIDE_AMBIGUOUS: &str = "light override ambiguous";
 pub struct Overrides {
     /// At most `MAX_CONTROLLERS` entries.
     pub devices: BTreeMap<String, Pattern>,
+    /// The optional `[keyboard_backlight]` table (Part 5 §5.3).
+    pub keyboard_backlight: KbdTable,
+}
+
+/// The `[keyboard_backlight]` table of `lights.toml`: both keys optional; a file without the
+/// table means `auto` and the strobe.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KbdTable {
+    /// `mode = "auto" | "on" | "off"`.
+    pub mode: Option<crate::kbd::KbdMode>,
+    /// `pattern = "strobe" | "pulse" | "steady"`.
+    pub pattern: Option<Pattern>,
 }
 
 /// A refusal of the file. Every variant is exit 78.
@@ -105,7 +117,11 @@ pub fn parse_overrides(bytes: &[u8]) -> Result<Overrides, OverrideError> {
         };
         devices.insert(key, pattern);
     }
-    Ok(Overrides { devices })
+    // TDD Red stub (Part 5): the `[keyboard_backlight]` table is not parsed yet.
+    Ok(Overrides {
+        devices,
+        keyboard_backlight: KbdTable::default(),
+    })
 }
 
 /// Reads the file: `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`, fstat (regular, owned by `uid`,

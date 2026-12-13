@@ -45,6 +45,8 @@ fn test_ita42_cli_defaults() {
             ipv6: false,
             server_uid: 0,
             reduce_motion: false,
+            // Part 5 §5.3: no `--keyboard-backlight` flag (the default is resolved later).
+            keyboard_backlight: None,
         }
     );
     assert_eq!(RunArgs::default(), run_args(&[], None));
@@ -149,6 +151,9 @@ fn command(e: &Env, extra: &[&str]) -> Command {
         .env("XDG_STATE_HOME", e.state.path())
         .env("HOME", e.config.path())
         .args(extra)
+        // Part 5 §5.10 (L10): never reach the real system bus (no `lights-kbd.json` in the
+        // temporary state directory, so `off` opens no connection).
+        .args(["--keyboard-backlight", "off"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());

@@ -708,6 +708,8 @@ mod tests {
             "ctap-pin",
             // GitHub #682: the BlueZ bonding client of `soos-admin proximity pair` (34 -> 35).
             "bluez-pairing",
+            // GitHub #743 Part 5: the UPower keyboard backlight client of soos-lights (36 -> 37).
+            "kbd-backlight",
         ];
 
         for crate_name in business_crates {
@@ -4585,6 +4587,14 @@ mod remote_locate_contract;
 /// consumers limited (never PAM, not wired into the daemon yet), docs, ADR, trees, facts.
 #[cfg(test)]
 mod hwkey_crate_contract;
+
+/// UPower keyboard backlight fallback of the intruder alarm lights (GitHub #743 Part 5, rows
+/// ITA56 and ITA61): `soos-kbd-backlight` registered, forbid unsafe, exact dependency and
+/// feature sets, no async runtime or other D-Bus crate, bounded connect, pinned system bus
+/// socket, dev-only fake bus, SASL EXTERNAL only, only `soos-lights` depends on it, NixOS
+/// option, unit unchanged, docs, trees, facts.
+#[cfg(test)]
+mod kbd_backlight_contract;
 
 /// The PIN blind relay and the unlock modes of a physical security key (GitHub #817 PR 3, ADR
 /// 2026-12-12 "Physical Security Key PIN Blind Relay and Unlock Modes", row HWK30).
