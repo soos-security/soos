@@ -5084,21 +5084,30 @@ Wire rules (`wire.rs`, D-Bus specification 0.4x, little-endian sender):
   `ECONNREFUSED` → `BusUnavailable`), then `UnixStream::from(OwnedFd)`. Every read sets
   `set_read_timeout(remaining)` **and every write sets `set_write_timeout(remaining)`** of the
   current absolute deadline.
-- **Reader.** Reads the 16-byte fixed header (endianness, type, flags, version, body length,
-  serial, and the header-field array length at offset 12); accepts `l` and `B` endianness and
-  version 1. The full size is `16 + fields`, padded to 8, `+ body`, computed in `u64` with
-  `checked_*` arithmetic (i686 CI); an overflow is `Protocol`. A field array over
-  `MAX_HEADER_FIELDS_BYTES` or an unknown message type is `Protocol` before any allocation. Known
+- **Reader, step 1: classify from the fixed header only** (F12). Read the 16-byte fixed header
+  into a stack array (endianness, type, flags, version, body length, serial, and the header-field
+  array length at offset 12). Only the endianness byte (`l` or `B`; the bus never forwards
+  anything else) is needed to read the two lengths; anything else there is `Protocol`. The full
+  size `16 + fields`, padded to 8, `+ body` is computed in `u64` (two `u32` lengths cannot
+  overflow it; `checked_*` anyway, i686 CI). **When the type is not `METHOD_RETURN` (2) or
+  `ERROR` (3)** — a method call to us, a signal, or any unknown type, legal or hostile — the rest
+  of the message (fields, padding, body) is discarded whole by streaming (step "Matching"),
+  **without parsing or validating any of it** (version, header fields, their size or content are
+  never looked at); its full size counts towards `MAX_SKIPPED_BYTES`.
+- **Reader, step 2: replies only** (`METHOD_RETURN`/`ERROR`, which the bus forwards to us only
+  from a callee we called): version 1; a field array over `MAX_HEADER_FIELDS_BYTES` is `Protocol`
+  before any allocation; otherwise the fields are read into a bounded buffer and parsed. Known
   fields are type-checked (`REPLY_SERIAL` `u`, `ERROR_NAME` `s`, `SIGNATURE` `g`, `SENDER` `s`,
   `PATH` `o`, `INTERFACE`/`MEMBER`/`DESTINATION` `s`); an unknown field code is skipped only when
   its variant signature is one basic type, else `Protocol`; a `UNIX_FDS` field is `Protocol`.
   Strings and paths are bounded by `MAX_NAME_BYTES`, NUL-terminated, valid UTF-8.
-- **Matching** (F2). Any local uid may send us unicast signals (§5.0), so unsolicited
-  messages are never an error by number. The header fields (≤ 4 KiB, a fixed-size read) are
-  parsed to find `REPLY_SERIAL`. A `METHOD_RETURN` (2) or `ERROR` (3) whose `REPLY_SERIAL` equals
-  the call's serial is the reply, and only it is subject to `MAX_MESSAGE_BYTES` (a matched reply
-  over the cap is `Protocol`). Anything else (a signal of any size, a stray reply, a method call
-  to us) is **discarded by streaming** its padding and body through a fixed
+- **Matching** (F2, F12). Any local uid may send us unicast signals (§5.0), so unsolicited
+  messages are never an error by number, size within the skip cap, or header content. Messages of
+  other types are discarded per step 1. For a `METHOD_RETURN` (2) or `ERROR` (3), the parsed
+  fields give `REPLY_SERIAL`: equal to the call's serial → the reply, the only message subject to
+  `MAX_MESSAGE_BYTES` (a matched reply over the cap is `Protocol`); another serial (a stray
+  reply) → its body is discarded and counted. Every discarded message or remainder is
+  **discarded by streaming** its padding and body through a fixed
   `DISCARD_BUFFER_BYTES` stack buffer, with no allocation and no count limit, bounded only by the
   call's absolute deadline and `MAX_SKIPPED_BYTES` per call (over it: `Protocol`). A flood
   therefore costs at most the deadline and 1 MiB of reading, then `Timeout` or `Protocol`. A
@@ -5342,7 +5351,10 @@ pub fn parse_kbd_record(bytes: &[u8]) -> Result<KbdRecord, RecordError>;
     one WARN per service run (not per back-off tick), relying on the 7-day bound (F8);
   - any other level (the user set it since) → dropped, no write.
   Known false positive (documented): a user who set exactly 0 or max between the reboot and the
-  service start gets the pre-alarm level back.
+  service start gets the pre-alarm level back. **The carry has the same false positive** (F13): a
+  user who set exactly 0 or max after a crash, before the next alarm and before the replay ran,
+  gets the pre-alarm level back at the end of that alarm; documented in `Docs/LIGHTS_CRATE.md` with
+  the replay one.
 - **Captured level wins**: a level changed during the alarm (hotkey, a desktop power manager
   dimming on idle) is overwritten by the restore with the captured level (as the OpenRGB restore;
   QK3 default). UPower writes nothing to flash; only systemd-backlight's shutdown save persists a
@@ -5415,9 +5427,11 @@ they are). Two new subcommands, which honour the run flags and `lights.toml`:
   test with the offsets commented); flags `0x02` on every call; serials 1, 2, 3…; 8-byte padding
   before the body; `SIGNATURE` present iff a body exists.
 - **K2 reader**: replies `i`, `s`, `ao` (0, 1, 8 paths) in both endiannesses; 9 paths →
-  `Protocol`; every error name of §5.2 maps to its variant; wrong signature, `UNIX_FDS`, unknown
-  field with a container signature, truncated body, field array over 4096, total over 65 536
-  (refused before reading the body), string without NUL, invalid UTF-8 → `Protocol`.
+  `Protocol`; every error name of §5.2 maps to its variant; **in a `METHOD_RETURN` or `ERROR`
+  only** (F12): wrong signature, `UNIX_FDS`, unknown field with a container signature, truncated
+  body, field array over 4096, total over 65 536 (refused before reading the body), string
+  without NUL, invalid UTF-8, version other than 1 → `Protocol`. A fixed header with an endianness
+  byte other than `l`/`B` → `Protocol`.
   **Property tests**: any byte string → `Ok` or a typed `Err`, never a panic, never an allocation
   above the bound; mutated valid replies (truncation, length inflation) → `Err`; generated replies
   round-trip.
@@ -5434,7 +5448,11 @@ they are). Two new subcommands, which honour the run flags and `lights.toml`:
   asserted through a counting test reader)**; signals until the deadline → `Timeout`; 1 MiB + 1
   of signals before the reply → `Protocol`; a matched reply over 64 KiB → `Protocol`; a reply with
   another serial is skipped; after a `Timeout` every call is `Closed`; header-size arithmetic
-  near `u32::MAX` → `Protocol`, never a panic.
+  near `u32::MAX` → `Protocol` (over the skip cap), never a panic. **Hostile headers** (F12): a
+  signal with a 4 KiB object path, a signal with an unknown header field of container signature
+  `a{sv}`, a signal whose field array is 8 KiB, a message of unknown type 9, a method call to our
+  connection, and a signal with version byte 2, each followed by the reply → `Ok`, the connection
+  still usable for the next call, nothing allocated for them.
 - **K5 objects**: `BacklightPath::parse` (prefix only, one element, `[A-Za-z0-9_]`, 255 accepted /
   256 refused, `//`, trailing `/`, other prefix); `UnknownMethod` on enumerate → legacy path when
   its `GetMaxBrightness` answers, empty when it is `UnknownObject`; an empty `ao` → empty with no
@@ -5663,6 +5681,13 @@ strobe).
 | F9 alternatives | `rustbus`, `dbus`, `busctl`, hosting in `soos-remote` rejected; logind `SetBrightness` named as a future fallback; proptest is the hostile-input harness | §5.1, ADR |
 | F10 flaky tests | Slow-EC delays 350 ms vs 30 ms around 100 ms, measured with `Instant`; L8 asserts packet order, not ± 50 ms | L4, L8 |
 | F11 precision | Header layout (array length at offset 12, `u64` checked arithmetic); `Found.device_type`; manifest `publish.workspace` and `[lints] workspace` in the invariant; `kbd-flash` validates arguments and the record before any connect | §5.1, §5.2, §5.3, §5.7, invariants, L11 |
+
+### 5.15 Revision 3: resolution of the re-evaluation of revision 2 (2026-12-13)
+
+| Finding | Resolution | Where |
+|---|---|---|
+| F12 (MAJOR) unsolicited headers still validated | Classification from the fixed header only: any type other than `METHOD_RETURN`/`ERROR` is discarded whole by streaming, unparsed, counted in `MAX_SKIPPED_BYTES`; strict checks (version, field size, field types, `UNIX_FDS`, signature) apply to replies only; K2 `Protocol` cases narrowed to replies; K4 hostile-header signals followed by the reply → `Ok` | §5.2 Reader and Matching, K2, K4 |
+| F13 (MINOR) carry false positive | Stated next to the replay false positive and documented | §5.5 |
 
 Owner rule recorded for every later phase: nothing that can play sound is run on the owner's host
 (the keyboard path plays none; host checks of the full alarm use a hand-written signal file, as
