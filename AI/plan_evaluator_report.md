@@ -1,63 +1,59 @@
 # Plan Evaluation Report
-- **Date**: 2026-12-13 (final re-evaluation, revision 3)
-- **Issue**: GitHub #743 follow-up — Part 5 "UPower keyboard backlight fallback" (§5.0–5.15 of `AI/architect_spec_intruder_alarm.md`)
-- **Branch**: `feat/lights-upower-keyboard` (revision 3 commit `a03351df`; revision 2 `0b25f7aa`; revision 1 `2d65b7fc`)
-- **Base commit**: `336bd88a` (`origin/main`)
+- **Date**: 2026-12-13 (re-evaluation of revision 1)
+- **Issue**: GitHub #743 follow-up — Part 6 "Bounded runtime-record retry" of `AI/architect_spec_intruder_alarm.md` (R6-1, R6-2), revision 1 (§6.10)
+- **Branch**: `fix/lights-restore-retry-bound`
+- **Base commit**: `ec461395` (spec commits `976c919c`, revision `1fd12516`)
+- **Baseline**: `cargo test --locked -p soos-lights` passes on the base (exit 0).
 
 ## 1. Coverage Matrix
-
-| Requirement | Spec element | Status |
+| Requirement / test | Spec element | Status |
 |---|---|---|
-| Owner decision 2026-12-12: blink a white UPower backlight that OpenRGB does not drive, restore it afterwards | §5.3–5.5, L3, L6, ITA57–59 | Covered |
-| QK1 owner ruling 2026-12-13: only a driven type-19 (laptop) OpenRGB device suppresses the UPower blink; type 5 never does | §5.0, §5.3, §5.6–5.8, L1, L7, L11, ITA57, ADR, §5.12 | Covered and consistent |
-| Tokio-free lights, crate granularity, forbid-unsafe, exact dependency sets (`thiserror` + `nix`) | §5.1, invariants, ITA61 | Covered |
-| Bounded client against hostile bus data from any local uid | §5.2 (step 1 and 2, Matching), K2, K4, K11, ITA55/56 | Covered |
-| Exact restore, crash and reboot replay, carry consistent with Part 3b | §5.5, L9, ITA59 | Covered |
-| Owner rule: nothing audible | E-K1/E-K2 use a hand-written signal file | Covered |
+| Walkthrough 411 auditor finding 3 (repeated saving writes from the pending retry) | R6-1 §6.1, §6.2 | Covered |
+| C11 holds on the idle replays; C13 kept inside one attempt | §6.1, §6.2, §6.9 | Covered |
+| Read-only back-off 5 s → 300 s; `RESTORE_MAX_AGE_S` unchanged | §6.2 `Pending.delay_ms`, §6.3, R6-T12 | Covered |
+| Base copy shares the memory and keeps a spent entry whatever the device shows (F1) | §6.1, §6.2 `recover_base_copy`, R6-T15, R6-T16 | Covered |
+| An attempt starts at a first `UPDATEMODE` send that returned `Ok` (F3) | §6.1, §6.2, R6-T17 | Covered (see N1) |
+| 64-id bound, fail-safe saturation | §6.1, §6.2, R6-T10 | Covered |
+| WARN texts, spam rules, what the user and the device show (F5, F6) | §6.2, §6.4, Docs R-9 | Covered |
+| K8 (R6-2) evaluated at the replay check (F4) | §6.5, R6-T13, R6-T14 | Covered |
+| No migration of existing tests | §6.7, §6.10 | Verified |
+| Docs, ITA62/ITA63, ADR amendment, walkthrough 419 | §6.8 | Covered; ids free |
 
-## 2. Resolution of Findings
+## 2. Facts Verified Against Code
+| Fact cited by the revision | Code location | Actual value | Match |
+|---|---|---|---|
+| `restore_device` 358-432 | `lifecycle.rs` | 358-432 | Yes |
+| `recover_base_copy` 766-846, drop branch 805-808 | `lifecycle.rs` | yes | Yes |
+| K8 check at 1621; `auto_saves` at `driver.rs:93` | `lifecycle.rs:1621`, `driver.rs:93` | yes | Yes |
+| `Connection::send` = one `write_bytes` of the packet | `sdk/transport.rs:356` | yes | Yes |
+| Runtime record on `$XDG_RUNTIME_DIR` | `cli.rs:169` | yes | Yes |
+| The fake server records a packet before it applies `close_on_update_mode` | `tests/common/fake_server.rs:307-314`, `:386-390` | `packets.push` first, then `take_close` closes | Yes (R6-T16 counts are observable) |
+| `ignore_update_mode` ignores only `UPDATEMODE`; `UPDATELEDS` still applies | `fake_server.rs:370-385`, `:392` | yes | Yes (R6-T15 relies on the mode staying `Direct`) |
+| Verification = identity + `active_mode` only | `lifecycle.rs:423` | yes | Yes (F6 limit is accurate) |
 
-| Finding | Status |
-|---|---|
-| F1 QK1 ruling | Resolved (revision 2) |
-| F2 cross-uid signals | Resolved (revision 2, completed by F12 in revision 3) |
-| F3 carry | Resolved (revision 2) |
-| F4 connect deadline via safe `nix` `SO_SNDTIMEO` | Resolved (revision 2) |
-| F5–F11 | Resolved (revision 2) |
-| F12 unsolicited headers validated | **Resolved.** Classification uses only the 16-byte fixed header (endianness byte for the lengths, type). Every type other than 2 or 3 is discarded whole by streaming, unparsed and unvalidated, and counted in `MAX_SKIPPED_BYTES`. Strict checks apply to replies only. K2 is narrowed to replies. K4 adds a 4 KiB path, an `a{sv}` unknown field, an 8 KiB field array, type 9, a method call to us and version 2, each followed by the reply → `Ok` with the connection still usable. |
-| F13 carry false positive | Resolved (documented in §5.5 and `Docs/LIGHTS_CRATE.md`) |
+## 3. Pillar Analysis
+### Pillar 1 — Architecture & threat model
+- Scenario re-run (F1): the restore is ignored, the Legion stays in `Direct`, and the entry is spent. The copy pass now keeps the entry with no write. After a reboot the firmware shows the flashed black `Static`, which is the base-off state, so the next process replays the copy once. After a logout without a reboot, the entry is dropped by the unchanged §3b.3a rule. That case is documented as an R-7-style residual and the owner sees it described in R-9. Accepted: keeping the entry across any state would need a new rule for "the user changed it", which is out of scope. PASS.
+- Scenario: a spent entry that the user later sets by hand to some other saving state. Keeping the copy entry is harmless: the next process finds the device not in its base-off state and drops the entry with no write. PASS.
+### Pillar 2 — PAM deadline & concurrency
+- Not on the PAM path. The guard is owned by `run_loop`; the restore threads only return results. PASS.
+### Pillar 3 — Panic safety & fail-closed
+- Unchanged from the first evaluation: the panic path uses a fresh memory, and saturation only removes writes. PASS.
+### Pillar 4 — Dependencies
+- None. PASS.
+### Pillar 5 — Data confidentiality
+- Fixed texts plus an index. PASS.
+### Pillar 6 — Test integrity: can each test fail before and pass after?
+- R6-T1 to R6-T12, R6-T17: new public items (`recover_once_with`, `SavingGuard`, `deactivate_with`, `pending_delays_ms`, constants), so they do not compile before. On behaviour, a no-memory implementation fails R6-T1, R6-T5, R6-T6, R6-T8, R6-T9 (6 writes instead of 2). A no-back-off one fails R6-T12. A "send-error spends" one fails R6-T17 (subject to N1).
+- R6-T15: Legion alarmed in `Direct` + `ignore_update_mode`: the mode stays `Direct`, so the runtime restore stays unverified and is spent (2 `UPDATEMODE`). An implementation of the memory without the F1 reorder drops the copy entry (`:805-808`), so "the copy still holds the entry" fails. After F1 it passes. Good red.
+- R6-T16: `legion_black()` + `close_on_update_mode {0: MAX}`: the runtime send is recorded, then the server closes, the re-read fails, and the entry is spent after an `Ok` first send. 1 `UPDATEMODE`. Without the shared memory, the startup copy pass sees the base-off state and sends its own (recorded, then closed): 2. The count separates the two. PASS.
+- R6-T13 / R6-T14: the current loop replays at 5 s during the live laptop activation, so R6-T13 fails before. R6-T14 guards against an over-broad fix. PASS.
+- Existing tests: `recover_once` and `deactivate` keep a fresh memory; the only fixture change is an added knob. No assertion changes. PASS.
 
-The endianness byte check (`l`/`B`, else `Protocol`) on unsolicited messages is acceptable. Both `dbus-daemon` and `dbus-broker` validate the endianness before forwarding, so a peer cannot get another value through the bus, and the lengths cannot be read without it.
+## 4. Findings
+1. **[MINOR] N1 — R6-T17's setup is not deterministic.** If the server closes after it answers the controller read, the client's next `send` normally **succeeds**: the kernel accepts the bytes, and the reset only shows on a later call. The test would then see a spent entry, and a correct implementation would fail it. Even with an `SO_LINGER 0` close (an immediate reset), whether the reset arrives before the client's send is a race. The spec already lets the tester restate the setup. Make the fallback explicit: if no deterministic black-box setup exists, pin F3 through a `#[doc(hidden)]` pure classifier (as R6-T12 does), for example `restore_verdict(saving, first_send_ok, verified) -> outcome`, and keep a black-box test only for the deterministic parts. Never use a test that retries until the race goes its way.
+2. **[INFO]** The logout-without-reboot residual is stated in §6.1 and Docs R-9, so the owner knows when to set the lighting once.
+3. **[INFO]** §6.10 maps every earlier finding (F1–F10) to a change. Line citations now match the code.
 
-## 3. The Kept Edge: One Unsolicited Message Declared Over 1 MiB
-
-What happens, from the spec text:
-1. The call returns `Protocol`, and the connection becomes unusable (§5.2 "Deadlines").
-2. The driver checks the stop flag, reconnects once and retries the current level (§5.4 "Errors"). A second failure drops the backlight for this activation (INFO).
-3. A dropped backlight is still restored at the end, on a fresh connection (§5.5).
-4. If the restore also fails, the entry stays in the 0600 record, and the replay retries at start and on the idle tick with back-off up to 300 s, within 7 days (§5.5).
-
-Can another local user suppress the blink or prevent the restore? Yes. They can watch the broadcast `NameOwnerChanged` to learn each new unique name and send one large signal per connection. However:
-- **No new capability.** The same user can already reach `Timeout` by flooding until the deadline (K11), even with an unlimited skip cap. A cap at 32 MiB (the bus maximum) would only change `Protocol` into `Timeout` at more cost to us.
-- **Nothing gained over K1.** Per K1 (verified on this host: no polkit action, default-context send allowed), any local process can call `SetBrightness` directly and set the keyboard to any level at any time. Blocking soos's blink or restore gives an attacker nothing it does not already have.
-- **Fail-safe stays intact.** No unbounded allocation or wait, and the OpenRGB drivers are unaffected. The record is never lost by the attack. The worst case is the keyboard at 0 or max until the attacker stops (bounded by 7 days), which equals K1.
-
-**Verdict on the edge: acceptable, no change required.** One editorial note (non-blocking, may be folded in by the developer or traceability phase): K11 should name the single over-cap message next to the flood and cite K1 as the reason the residual is accepted.
-
-## 4. Pillar Analysis (revision 3)
-
-- **Pillar 1, architecture and threat model: PASS.** Scenario: a hostile header on a signal → discarded unparsed, and the reply is still matched. Scenario: a stray reply → only a callee can send one (`send_requested_reply`); strict parse, discarded on serial mismatch. Scenario: a type-19 device appears mid-alarm → hand-over bounded at ≤ 4 s.
-- **Pillar 2, deadlines: PASS.** Connect ≤ 500 ms via `SO_SNDTIMEO`; call ≤ 500 ms on reads and writes; start ≤ 2 s; restore ≤ 3 s; stop ≤ 10 s; driver stop ≤ 600 ms < `DRIVER_JOIN_MS`.
-- **Pillar 3, panic safety and fail-safe: PASS.** No record means no write. `Denied` keeps the entry. The panic path restores both activations. The size arithmetic is checked `u64` (i686).
-- **Pillar 4, dependencies: PASS.** `thiserror` and workspace `nix` 0.29 (`socket`, already locked); no Tokio, zbus or new package; forbid-unsafe kept.
-- **Pillar 5, files: PASS.** The record is 0600, atomic, `O_NOFOLLOW`, bounded at 16 KiB, 8 entries and 7 days. Carry and replay share one rule, with documented false positives.
-- **Pillar 6, test integrity: PASS.** The migrations are additive and listed. The new tests fail against the plausible wrong implementations: a count limit, header validation on signals, unconditional carry, type-5 suppression, a connect without a timeout.
-
-## 5. Findings
-
-- **[MINOR] K11 wording (§5.8).** Name the single over-cap unsolicited message (`Protocol`, then reconnect, retry, drop and record replay) beside the flood, and cite K1 as the reason the residual is accepted. Non-blocking.
-
-No CRITICAL or MAJOR finding remains.
-
-## 6. Verdict
+## 5. Verdict
 VALIDATION_VERDICT: APPROVED
