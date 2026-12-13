@@ -2175,6 +2175,36 @@ fn test_ita60_l11_flash_one_restores_the_level() {
     assert!(record_entries(&state(&dir)).is_none());
 }
 
+/// ITA60 (L11, candid review of Part 5): `flash_one` restores over a fresh connection, as the
+/// service does (C22), never over the listing connection the probe opened before the blink: a
+/// listing connection closed by the bus before the restore still gives a verified restore.
+#[test]
+fn test_ita60_l11_flash_one_restores_over_a_fresh_connection() {
+    // Every connection is closed at its fifth call: the listing connection made four (Hello,
+    // the enumeration, the two reads), so a restore on it would fail.
+    let (_b, bus) = bus_with(one_backlight(), |u| u.close_after = Some(5));
+    let dir = common::runtime_dir();
+    let options = kbd_options(&dir, Some(bus.socket()), KbdMode::Off);
+    let log = Arc::new(RecLog::default());
+    let stop = AtomicBool::new(false);
+    let mut listing = client(&bus);
+    let report = flash_one(
+        &mut listing,
+        &options,
+        &SystemClock::new(),
+        log.as_ref(),
+        0,
+        Some(Pattern::Steady),
+        300,
+        &stop,
+    )
+    .unwrap();
+    assert_eq!(report.restored, 1, "{:?}", log.all());
+    assert!(report.record_deleted);
+    assert_eq!(bus.level("kbd_a"), Some(CAPTURED));
+    assert!(record_entries(&state(&dir)).is_none());
+}
+
 /// ITA60 (L11): an index past the listing → `BadIndex`, nothing written, no record.
 #[test]
 fn test_ita60_l11_flash_one_bad_index_writes_nothing() {

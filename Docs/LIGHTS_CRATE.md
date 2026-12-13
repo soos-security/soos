@@ -389,7 +389,8 @@ Interactive, never run by the unit:
 - `probe kbd-list [run flags]` (Part 5) connects to the pinned system bus and prints
   `upower keyboard backlights: N`, then per backlight `kbd K: max M, level L (<LED name>)` (the
   LED name element only; it passed the `[A-Za-z0-9_]` path validation, so it carries no terminal
-  escape) and one of `  during the alarm: blinks with the lights rhythm`,
+  escape) — or `kbd K: unreadable (<LED name>)` when its maximum or level cannot be read — and
+  one of `  during the alarm: blinks with the lights rhythm`,
   `  during the alarm: left to OpenRGB (an OpenRGB laptop controller is driven)` (mode `auto`
   and the OpenRGB listing, through the owner check, has a non-skipped type-19 device; an
   unreachable server counts as none) or `  during the alarm: disabled (keyboard_backlight mode
@@ -397,7 +398,9 @@ Interactive, never run by the unit:
   UPower does not answer, else exits 0 (also with 0 backlights). It writes nothing.
 - `probe kbd-flash --kbd K [--pattern strobe|pulse|steady] [--seconds S] [run flags]` (S in
   1–600, default 10) runs one keyboard backlight through the service path with the mode forced
-  on: instance lock, record before the change, signal flags, verified restore, record deleted.
+  on: instance lock, record before the change, signal flags, verified restore on a fresh bus
+  connection (as the service; the listing connection may have idled for the whole flash), record
+  deleted.
   Without `--pattern` the `lights.toml` keyboard pattern applies, else the strobe. A missing or
   non-numeric `--kbd`, a bad `--pattern` or `--seconds`, or any file at the record name
   (`keyboard backlight record present: probe kbd-flash refused`) exits 78 **before any bus
@@ -518,6 +521,11 @@ While the alarm flashes, `soos-lights` blinks every white keyboard backlight tha
 - **Carry.** At the next activation an existing entry replaces the fresh level only when its path
   and maximum match, the record is at most seven days old, and the fresh level is 0 or the maximum
   (a blink level left by a crash); entries of backlights not handled now are kept unchanged.
+  The record has one date (`written_unix_ms`, no per-entry date): when it carries or keeps an
+  entry, the rewritten record keeps the older date, so later alarms never renew the seven-day
+  bound of an old entry. A backlight captured fresh in the same rewrite inherits that older date,
+  so after a crash its entry can be dropped by the replay before seven days have passed since its
+  own capture (at worst it is then left at 0 or its maximum, residual K5).
 - **Restore** (expiry, `SIGTERM`/`SIGINT`, the hand-over, the panic path): stop, bounded join
   (a driver still inside a call is awaited, never written over), then per backlight in parallel
   within `KBD_RESTORE_DEADLINE_MS` (3 s) on a fresh connection: read; equal → nothing written;

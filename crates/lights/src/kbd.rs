@@ -178,7 +178,8 @@ pub enum KbdDriverOutcome {
     Stopped,
     /// Dropped after a failed retry (INFO `keyboard backlight dropped`).
     Dropped,
-    /// `Denied` on the first write (WARN `keyboard backlight not allowed`; nothing changed).
+    /// A write answered `Denied` (WARN `keyboard backlight not allowed`, no retry; the
+    /// denied write changed nothing, and the backlight is still restored at the end).
     Denied,
 }
 
@@ -491,7 +492,10 @@ fn write_activation_record(
     if backlights.len() > MAX_BACKLIGHTS {
         return None;
     }
-    // Carried or kept entries keep the age of the record they came from.
+    // One date per record (the format has no per-entry date): carried or kept entries keep the
+    // age of the record they came from, so the seven-day bound cannot be renewed by later
+    // alarms; a backlight captured fresh beside them inherits that older date (documented in
+    // `Docs/LIGHTS_CRATE.md` section 11).
     let written_unix_ms = match &old {
         Some(o) if older => o.written_unix_ms.min(now),
         _ => now,
@@ -993,7 +997,16 @@ pub fn flash_one(
             let _ = h.join();
         }
     });
-    let restored = restore_one(bus, &path, level, max, index, log);
+    // A fresh connection under the restore deadline, as the service (C22): the listing
+    // connection may have been idle for the whole flash (up to 600 s) and closed by the bus.
+    let deadline = later(Instant::now(), KBD_RESTORE_DEADLINE_MS);
+    let restored = match UPowerKbd::connect(&spec.socket, options.uid, remaining(deadline)) {
+        Ok(mut fresh) => {
+            fresh.set_deadline(Some(deadline));
+            restore_one(&mut fresh, &path, level, max, index, log)
+        }
+        Err(_) => false,
+    };
     let results = [(path.as_str().to_owned(), restored)];
     Ok(settle_record(dir, options.uid, &record, &results))
 }

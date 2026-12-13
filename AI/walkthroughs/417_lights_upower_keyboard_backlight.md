@@ -153,3 +153,18 @@ K5 (record deleted or UPower absent over seven days), K8 (a type-5 controller wr
 LED would double-drive; `mode = "off"` is the escape), K9 (desktop power managers and OSDs), K11
 (cross-uid signal flood; the record and the replay cover it), and the documented carry and replay
 false positives (a user level of exactly 0 or the maximum).
+
+## 10. Candid review follow-ups (review `5510daa8`)
+
+- `flash_one` restored over the probe's listing connection, which can idle for the whole flash
+  (up to 600 s); it now restores on a fresh connection under `KBD_RESTORE_DEADLINE_MS`, as the
+  service path (C22). New test `test_ita60_l11_flash_one_restores_over_a_fresh_connection` (the
+  fake closes every connection at its fifth call, so the listing connection is gone): red before
+  the fix, green after.
+- The single record date: kept (the format has no per-entry date and `KbdRecordEntry` is
+  `deny_unknown_fields`); a fresh entry written beside a carried or kept one inherits the older
+  date. Documented in `Docs/LIGHTS_CRATE.md` section 11 and the ADR.
+- The `kbd K: unreadable (<LED name>)` line of `probe kbd-list` is documented in section 9; the
+  `KbdDriverOutcome::Denied` doc comment now says that any denied write returns it.
+- `kbd_tests` (now 79 tests) rerun 10 times unfiltered after the fix.
+
