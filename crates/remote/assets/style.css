@@ -883,6 +883,28 @@ button.secondary.danger:disabled {
   margin-top: 6px;
 }
 
+/* The phone-set threshold (GitHub #839): the select and its save button on one wrapping row. */
+.intruder .intruder-threshold-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.intruder .intruder-threshold-label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--text);
+  font-size: var(--f-body);
+  font-weight: 600;
+}
+
+.intruder .intruder-threshold {
+  min-height: 44px;
+}
+
 /* Find my PC (GitHub #678): the volume slider and the duration select. */
 .ring label {
   display: block;

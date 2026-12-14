@@ -1102,3 +1102,231 @@ proptest! {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// GitHub #839 — the phone-set threshold (architect spec
+// `AI/architect_spec_intruder_threshold_phone.md` §3.3, D-4; test contract §10 tests 15 to
+// 22; matrix ITA66)
+// ---------------------------------------------------------------------------------------
+
+/// ITA66 (test 15): the getter reports the threshold in use; `set_threshold` returns whether
+/// the value changed.
+#[test]
+fn test_ita66_threshold_getter_and_set_reports_change() {
+    for n in [1_u64, 5, 10] {
+        assert_eq!(
+            IntruderMachine::new(threshold(n), false, T0).threshold(),
+            threshold(n)
+        );
+    }
+    let mut m = armed_locked(5);
+    assert_eq!(m.threshold(), threshold(5));
+    assert!(!m.set_threshold(threshold(5)), "same value: no change");
+    assert_eq!(m.threshold(), threshold(5));
+    assert!(m.set_threshold(threshold(7)), "a new value is a change");
+    assert_eq!(m.threshold(), threshold(7));
+    assert!(!m.set_threshold(threshold(7)));
+    assert!(m.set_threshold(threshold(1)));
+    assert_eq!(m.threshold(), threshold(1));
+}
+
+/// ITA66 (test 16, D-4): threshold 5 with 4 counted, set to 3 → count 2 and nothing happens;
+/// the next failure fires.
+#[test]
+fn test_ita66_lowered_threshold_already_reached_fires_at_next_failure() {
+    let mut m = armed_locked(5);
+    for i in 1..=4_u64 {
+        let s = fail(&mut m, T0 + i * SEC_US, i * 1_000);
+        assert_eq!(outcome(&s), FailureOutcome::Counted { count: i as u8 });
+    }
+    assert!(m.set_threshold(threshold(3)));
+    assert_eq!(m.count(), 2, "count = threshold - 1");
+    assert_eq!(m.phase(), Phase::Watching, "the change itself never fires");
+    assert!(!m.flashing(), "the change itself never flashes");
+    let s = fail(&mut m, T0 + 5 * SEC_US, 5_000);
+    assert_eq!(outcome(&s), FailureOutcome::Fired);
+    assert_eq!(s.action, Some(Action::StartRing));
+    assert_eq!(m.phase(), Phase::Triggered);
+}
+
+/// ITA66 (test 17, D-4): threshold 3 with 2 counted, raised to 5 → the count stays 2;
+/// failures 3 and 4 are counted, the 5th fires.
+#[test]
+fn test_ita66_raised_threshold_keeps_count() {
+    let mut m = armed_locked(3);
+    fail(&mut m, T0 + SEC_US, 1_000);
+    fail(&mut m, T0 + 2 * SEC_US, 2_000);
+    assert!(m.set_threshold(threshold(5)));
+    assert_eq!(m.count(), 2, "a raised threshold keeps the count");
+    let s3 = fail(&mut m, T0 + 3 * SEC_US, 3_000);
+    assert_eq!(outcome(&s3), FailureOutcome::Counted { count: 3 });
+    assert_eq!(s3.action, None);
+    let s4 = fail(&mut m, T0 + 4 * SEC_US, 4_000);
+    assert_eq!(outcome(&s4), FailureOutcome::Counted { count: 4 });
+    assert_eq!(s4.action, None);
+    let s5 = fail(&mut m, T0 + 5 * SEC_US, 5_000);
+    assert_eq!(outcome(&s5), FailureOutcome::Fired);
+    assert_eq!(s5.action, Some(Action::StartRing));
+}
+
+/// ITA66 (test 18, D-4): count 2, set to 1 → count 0; the next failure fires.
+#[test]
+fn test_ita66_threshold_one_with_count_fires_next() {
+    let mut m = armed_locked(3);
+    fail(&mut m, T0 + SEC_US, 1_000);
+    fail(&mut m, T0 + 2 * SEC_US, 2_000);
+    assert!(m.set_threshold(threshold(1)));
+    assert_eq!(m.count(), 0);
+    assert_eq!(m.phase(), Phase::Watching);
+    let s = fail(&mut m, T0 + 3 * SEC_US, 3_000);
+    assert_eq!(outcome(&s), FailureOutcome::Fired);
+    assert_eq!(s.action, Some(Action::StartRing));
+}
+
+/// ITA66 (test 19, D-4): while Triggered and Ringing a change keeps the phase and the flash
+/// and starts or stops nothing; after `RingEnded` the new threshold applies.
+#[test]
+fn test_ita66_set_threshold_while_ringing_changes_no_ring() {
+    let mut m = armed_locked(3);
+    fire(&mut m, 3, T0, 0);
+    assert_eq!(m.phase(), Phase::Triggered);
+    assert!(m.set_threshold(threshold(5)));
+    assert_eq!(
+        m.phase(),
+        Phase::Triggered,
+        "the ring in flight is untouched"
+    );
+    assert!(m.flashing());
+    assert_eq!(m.step(Input::RingStarted), Step::default());
+    assert_eq!(m.phase(), Phase::Ringing);
+    assert!(m.set_threshold(threshold(2)));
+    assert_eq!(m.phase(), Phase::Ringing, "still ringing");
+    assert!(m.flashing());
+    assert!(m.armed());
+    let busy = fail(&mut m, T0 + 10 * SEC_US, 10_000);
+    assert_eq!(outcome(&busy), FailureOutcome::Ignored(IgnoreReason::Busy));
+    let end_at = T0 + 40 * SEC_US;
+    assert_eq!(m.step(Input::RingEnded { now_us: end_at }).action, None);
+    assert_eq!(m.phase(), Phase::Watching);
+    assert_eq!(m.count(), 0);
+    let s1 = fail(&mut m, end_at + SEC_US, 41_000);
+    assert_eq!(outcome(&s1), FailureOutcome::Counted { count: 1 });
+    let s2 = fail(&mut m, end_at + 2 * SEC_US, 42_000);
+    assert_eq!(outcome(&s2), FailureOutcome::Fired, "the new threshold 2");
+    assert_eq!(s2.action, Some(Action::StartRing));
+}
+
+/// ITA66 (test 20): a change while disarmed survives the arm: threshold 3 set to 6 while
+/// disarmed, then armed: five failures are counted, the sixth fires.
+#[test]
+fn test_ita66_set_threshold_while_disarmed_survives_arm() {
+    let mut m = IntruderMachine::new(threshold(3), false, T0);
+    assert!(m.set_threshold(threshold(6)));
+    assert!(!m.armed(), "a change never arms");
+    assert_eq!(
+        m.step(Input::Arm {
+            now_us: T0,
+            mono_ms: 0
+        })
+        .action,
+        None
+    );
+    m.step(Input::Lock {
+        locked: true,
+        now_us: T0,
+    });
+    assert_eq!(m.threshold(), threshold(6));
+    for i in 1..=5_u64 {
+        let s = fail(&mut m, T0 + i * SEC_US, i * 1_000);
+        assert_eq!(outcome(&s), FailureOutcome::Counted { count: i as u8 });
+    }
+    let s = fail(&mut m, T0 + 6 * SEC_US, 6_000);
+    assert_eq!(outcome(&s), FailureOutcome::Fired);
+}
+
+/// ITA66 (test 21, D-4): the change keeps the Q1 expiry clock: one failure at mono 0, a higher
+/// threshold 9 minutes later, a tick 1 minute after that expires the count.
+#[test]
+fn test_ita66_set_threshold_keeps_expiry_clock() {
+    let mut m = armed_locked(3);
+    fail(&mut m, T0 + SEC_US, 0);
+    assert_eq!(m.count(), 1);
+    assert!(!m.step(Input::Tick { mono_ms: 540_000 }).expired);
+    assert!(m.set_threshold(threshold(5)));
+    assert_eq!(m.count(), 1);
+    let s = m.step(Input::Tick {
+        mono_ms: PARTIAL_COUNT_EXPIRY_MS,
+    });
+    assert!(s.expired, "the clock was not reset by the change");
+    assert_eq!(m.count(), 0);
+    assert_eq!(m.threshold(), threshold(5));
+}
+
+/// One operation of the threshold proptest: an input, or a threshold change.
+#[derive(Debug, Clone, Copy)]
+enum Op {
+    Step(Input),
+    Set(u64),
+}
+
+fn any_op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        3 => any_input().prop_map(Op::Step),
+        1 => (1_u64..=10).prop_map(Op::Set),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// ITA66 (test 22): over any interleaving of inputs and `set_threshold`, the count stays
+    /// below the threshold in use while Watching; a change never moves the phase, `armed`,
+    /// `flashing`, the lock observation or the kill switch, never raises the count, and the
+    /// getter always reports the last value set.
+    #[test]
+    fn test_ita66_count_below_threshold_proptest(
+        n in 1_u64..=10,
+        armed_at_start in any::<bool>(),
+        ops in proptest::collection::vec(any_op(), 0..80),
+    ) {
+        let mut m = IntruderMachine::new(threshold(n), armed_at_start, T0);
+        let mut current = n;
+        for op in ops {
+            match op {
+                Op::Step(input) => {
+                    m.step(input);
+                }
+                Op::Set(t) => {
+                    let (phase, armed, flashing, lock, kill, count) = (
+                        m.phase(),
+                        m.armed(),
+                        m.flashing(),
+                        m.lock(),
+                        m.kill_switch(),
+                        m.count(),
+                    );
+                    let changed = m.set_threshold(threshold(t));
+                    prop_assert_eq!(changed, t != current, "set {} after {}", t, current);
+                    current = t;
+                    prop_assert_eq!(m.phase(), phase);
+                    prop_assert_eq!(m.armed(), armed);
+                    prop_assert_eq!(m.flashing(), flashing);
+                    prop_assert_eq!(m.lock(), lock);
+                    prop_assert_eq!(m.kill_switch(), kill);
+                    prop_assert!(m.count() <= count, "a change never raises the count");
+                    if phase == Phase::Watching && u64::from(count) < t {
+                        prop_assert_eq!(m.count(), count, "a count below the new value is kept");
+                    }
+                }
+            }
+            prop_assert_eq!(u64::from(m.threshold().get()), current);
+            if m.phase() == Phase::Watching {
+                prop_assert!(
+                    u64::from(m.count()) < current,
+                    "count {} >= threshold {current}",
+                    m.count()
+                );
+            }
+        }
+    }
+}

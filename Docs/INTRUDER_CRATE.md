@@ -22,9 +22,10 @@ called). Only `soos-remote`, `soos-gui`, `soos-lights` and `soos-lockstatus` dep
 
 | Module | Role |
 |---|---|
-| `lib` | the constants of spec §1b.2 (`MIN_THRESHOLD` 1, `DEFAULT_THRESHOLD` 3, `MAX_THRESHOLD` 10, `ALARM_VOLUME_PERCENT` 100, `ALARM_DURATION_S` 30, `PARTIAL_COUNT_EXPIRY_MS` 600 000, `STATE_FILE_NAME`, `STATE_FILE_VERSION` 1, `MAX_STATE_FILE_BYTES` 256, the strobe timing) and `Threshold` (checked `1..=10`) |
+| `lib` | the constants of spec §1b.2 (`MIN_THRESHOLD` 1, `DEFAULT_THRESHOLD` 3, `MAX_THRESHOLD` 10, `ALARM_VOLUME_PERCENT` 100, `ALARM_DURATION_S` 30, `PARTIAL_COUNT_EXPIRY_MS` 600 000, `STATE_FILE_NAME`, `STATE_FILE_VERSION` 1, `MAX_STATE_FILE_BYTES` 256, the strobe timing, and since GitHub #839 `THRESHOLD_FILE_NAME`, `THRESHOLD_FILE_VERSION` 1, `MAX_THRESHOLD_FILE_BYTES` 128) and `Threshold` (checked `1..=10`) |
 | `machine` | `IntruderMachine`: the pure, total state machine of spec §1b.5 (inputs, phases, stop causes, ignore reasons) |
 | `state_file` | the armed-state file `remote-intruder-alarm.json` next to `remote.toml`: `read_state`, `stamp`, `write_state`, `state_path_next_to`; the private atomic writer `write_atomic_owned` shared with `alarm_signal` |
+| `threshold_file` | the phone-set threshold file `remote-intruder-threshold.json` next to `remote.toml` (GitHub #839, §4b): `ThresholdState`, `read_threshold`, `write_threshold`, `threshold_path_next_to`, and the precedence rule `effective_threshold` (`EffectiveThreshold`, `ThresholdSource`) |
 | `alarm_signal` | the runtime alarm signal file `soos-intruder-alarm.json` of the lock-screen vignette (Part 2): `AlarmSignal`, `is_live`, `parse_alarm_signal`, `write_alarm_signal` (§4a), and `read_alarm_signal(dir, uid)` for `soos-lights` (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`, a regular file owned by `uid` and not group- or other-writable, at most `MAX_ALARM_SIGNAL_BYTES`; `None` on any error) |
 | `strobe` | `strobe_on(elapsed)` and `steps(reduced)`, the step table of the lock-screen vignette and the shared reduced pulse (`soos-lights` strobes with its own `LIGHTS_STROBE_STEPS`) (`[(on,60),(off,60),(on,60),(off,60),(on,60),(off,460)]` built from the strobe constants and const-asserted to sum to 760 ms, or the 1 Hz `[(on,500),(off,500)]`); no light code here |
 
@@ -58,6 +59,17 @@ kept by `RingStarted`, `RingEnded`, `RingStartFailed`, `Tick` (a Q1 expiry inclu
 `false`. `needs_lock_polling()` is `armed && !kill_switch && (count > 0 || phase != Watching || flashing)`, so the
 unlock that ends a flash is observed. A re-arm while flashing fires again without clearing the flag.
 
+**Threshold change** (GitHub #839, D-4, matrix ITA66). `threshold()` returns the threshold in use and
+`set_threshold(t)` stores `t` in any state and returns whether it changed. While Watching, a count at or above `t`
+becomes `t - 1`, so `count < threshold` always holds while Watching. It never returns an action: a change never
+starts or stops a ring, a lowered threshold already reached fires at the **next** counted failure, a raised one keeps
+the failures already counted, and while Triggered or Ringing the ring is untouched (the new value applies after
+`RingEnded`). The expiry clock, the floor, the flash, the lock observation and `armed` are untouched.
+
+| State | Call | Effect | Action |
+|---|---|---|---|
+| any | `set_threshold(t)` | `threshold = t`; if Watching and `count >= t`: `count = t - 1` | none, ever |
+
 ## 4. The state file
 
 `remote-intruder-alarm.json` sits next to `remote.toml` (`state_path_next_to`). Content:
@@ -73,6 +85,24 @@ unlock that ends a flash is observed. A re-arm while flashing fires again withou
   replaced, never followed) and fsyncs the directory. On any error the temp file is removed.
 - Missing or unreadable means disarmed. The writers are `soos-gui` (`by: pc`) and `soos-remote` (`by: phone`, Part
   1c); the last rename wins.
+
+## 4b. The threshold file
+
+`remote-intruder-threshold.json` sits next to `remote.toml` (`threshold_path_next_to`, GitHub #839). Content:
+`{"v":1,"threshold":<1..=10>,"changed_unix_ms":<u64>,"by":"phone"}`, unknown fields refused. It is a separate file
+so an older reader of the armed-state file never sees an unknown field (which would disarm) and the GUI's blind
+state write never loses it.
+
+- `read_threshold(path, uid)` shares the open, fstat and bounded-read body of `read_state` (`read_owned_bounded`:
+  `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK`, a regular file owned by `uid`, `mode & 0o077 == 0`, at most 128 bytes
+  through `take(129)`), then decodes strictly: `v == 1` and a threshold in `1..=10`; a value outside it is
+  `Malformed`, never clamped.
+- `write_threshold(path, uid, threshold, by, now)` takes a `Threshold` (an out-of-range value cannot reach the disk)
+  and uses the shared atomic writer with fsync of the file and of the directory, like `write_state`.
+- `effective_threshold(config, file)` is the pure precedence rule: a valid file wins (`Phone`); a missing file gives
+  `config` (`RemoteToml`); an unreadable file gives `config` too, with `file_unreadable`. `soos-remote` and
+  `soos-gui` both apply it, so they never disagree on a file. The only writer is `soos-remote` (the phone route);
+  no soos program removes the file, which is how the owner goes back to `remote.toml`.
 
 ## 4a. The alarm signal file
 
@@ -106,10 +136,10 @@ clock. The idle line is 79 bytes, the worst case (every time at `u64::MAX`) 135 
 
 - `soos-remote` (`src/intruder.rs`): the engine that feeds the machine from the alerts live sink, the state file
   (read every second), the kill switch and logind, and that starts and stops the ring; the status route
-  `GET|HEAD /api/intruder-alarm`; the `FileLight` that writes the alarm signal file through one sync point
+  `GET|HEAD /api/intruder-alarm`; the threshold file (read every second, written by the phone route); the `FileLight` that writes the alarm signal file through one sync point
   (`show`, a 10 s `refresh`, `clear`) while the machine says `flashing()`.
 - `soos-gui` (`src/intruder_switch.rs`): the "Intruder alarm" switch, which writes only the state file and never as
-  root; `probe_intruder_in` reads the signal file (bounded, owner-checked, never written) for the flashing subtitle.
+  root, and shows the effective threshold and its origin (it reads the threshold file, never writes it); `probe_intruder_in` reads the signal file (bounded, owner-checked, never written) for the flashing subtitle.
 - `soos-lights` (`Docs/LIGHTS_CRATE.md`): reads the signal through `read_alarm_signal` and strobes the room
   lights with its own `LIGHTS_STROBE_STEPS` (reduced: `strobe::steps(true)`).
 - `soos-lockstatus` (`src/alarm.rs`, GitHub #743 part 4): `alarm_live` applies `runtime_dir_is_private`,
@@ -121,6 +151,7 @@ clock. The idle line is 79 bytes, the worst case (every time at `u64::MAX`) 135 
 `crates/intruder/tests/`: `machine_tests.rs` (the transition table, the expiry, the clock rule, the kill switch, the
 F7 flag, the flash flag and a proptest over any input sequence), `state_file_tests.rs` (round trip, refusals including a symbolic
 link, a FIFO without blocking, a wrong owner, open modes, the size bound, malformed documents, a 0600 write, an unsafe
-directory, no temp file left), `strobe_tests.rs` and `alarm_signal_tests.rs` (constants, wire form, saturation,
+directory, no temp file left), `threshold_file_tests.rs` and `threshold_precedence_tests.rs` (GitHub #839: the
+threshold file codec and refusals, the precedence rule and its proptest), `strobe_tests.rs` and `alarm_signal_tests.rs` (constants, wire form, saturation,
 the reader rule and its 35 s cap, parse bounds, 0600 atomic write, a planted symbolic link, refused directories, no
 temp file left); the unit test of `state_file.rs` proves `write_state` fsyncs twice and the signal never. Run them with `cargo test --locked -p soos-intruder`.

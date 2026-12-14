@@ -83,6 +83,11 @@ pub enum Route {
     IntruderDisarmOptions,
     /// `POST /api/intruder-alarm/disarm` (body: the passkey assertion).
     IntruderDisarm,
+    /// `POST /api/auth/intruder-alarm/threshold/options` (GitHub #839).
+    IntruderThresholdOptions,
+    /// `POST /api/intruder-alarm/threshold` (GitHub #839; body: the threshold and the passkey
+    /// assertion).
+    IntruderThreshold,
     /// `POST /api/auth/lost-mode/options` (GitHub #570).
     LostModeOptions,
     /// `POST /api/lost-mode` (body: the passkey assertion): arms lost mode, never clears it.
@@ -164,6 +169,10 @@ pub const INTRUDER_ARM_PATH: &str = "/api/intruder-alarm/arm";
 pub const INTRUDER_DISARM_OPTIONS_PATH: &str = "/api/auth/intruder-alarm/disarm/options";
 /// Path of `POST /api/intruder-alarm/disarm`.
 pub const INTRUDER_DISARM_PATH: &str = "/api/intruder-alarm/disarm";
+/// Path of `POST /api/auth/intruder-alarm/threshold/options` (GitHub #839).
+pub const INTRUDER_THRESHOLD_OPTIONS_PATH: &str = "/api/auth/intruder-alarm/threshold/options";
+/// Path of `POST /api/intruder-alarm/threshold` (GitHub #839).
+pub const INTRUDER_THRESHOLD_PATH: &str = "/api/intruder-alarm/threshold";
 /// Prefix of `GET /api/camera/stream/<token>`.
 pub const CAMERA_STREAM_PREFIX: &str = "/api/camera/stream/";
 
@@ -222,6 +231,8 @@ fn post_route(path: &str) -> Option<Route> {
         INTRUDER_ARM_PATH => Some(Route::IntruderArm),
         INTRUDER_DISARM_OPTIONS_PATH => Some(Route::IntruderDisarmOptions),
         INTRUDER_DISARM_PATH => Some(Route::IntruderDisarm),
+        INTRUDER_THRESHOLD_OPTIONS_PATH => Some(Route::IntruderThresholdOptions),
+        INTRUDER_THRESHOLD_PATH => Some(Route::IntruderThreshold),
         _ => None,
     }
 }
@@ -477,12 +488,12 @@ fn check_action_csrf(
 // Passkey routes (architect spec §4.7).
 // ---------------------------------------------------------------------------------------
 
-/// Pure: true exactly for the eleven body routes, `POST` only, query ignored:
+/// Pure: true exactly for the thirteen body routes, `POST` only, query ignored:
 /// `/api/unlock`, `/api/auth/login/verify`, `/api/auth/register/options`,
 /// `/api/auth/register/verify`, `/api/push/subscribe`, `/api/push/unsubscribe`,
 /// `/api/push/receipt` (GitHub #568), `/api/camera/start`, `/api/ring/start`,
-/// `/api/lost-mode` (GitHub #570), `/api/intruder-alarm/disarm` (GitHub #743) and
-/// `/api/locate` (GitHub #679).
+/// `/api/lost-mode` (GitHub #570), `/api/intruder-alarm/disarm` (GitHub #743),
+/// `/api/locate` (GitHub #679) and `/api/intruder-alarm/threshold` (GitHub #839).
 #[must_use]
 pub fn accepts_body(method: Method, path: &str) -> bool {
     let path = path.split('?').next().unwrap_or(path);
@@ -501,6 +512,7 @@ pub fn accepts_body(method: Method, path: &str) -> bool {
                 | LOST_MODE_PATH
                 | INTRUDER_DISARM_PATH
                 | LOCATE_PATH
+                | INTRUDER_THRESHOLD_PATH
         )
 }
 

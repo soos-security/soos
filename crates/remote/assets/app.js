@@ -168,6 +168,7 @@ const PASSKEY_PROMPTS = {
   ring: "Ring the PC. " + PASSKEY_PROMPT_TEXT,
   lostMode: "Put the PC in lost mode. " + PASSKEY_PROMPT_TEXT,
   intruderDisarm: "Disarm the intruder alarm. " + PASSKEY_PROMPT_TEXT,
+  intruderThreshold: "Change the intruder alarm threshold. " + PASSKEY_PROMPT_TEXT,
   enroll: "Add this device's passkey. " + PASSKEY_PROMPT_TEXT,
 };
 const PUSH_UNSUPPORTED_TEXT =
@@ -288,6 +289,8 @@ const intruderArmButton = intruderSection.querySelector(".intruder-arm");
 const intruderDisarmButton = intruderSection.querySelector(".intruder-disarm");
 const intruderStopButton = intruderSection.querySelector(".intruder-stop");
 const intruderFeedback = intruderSection.querySelector(".intruder-feedback");
+const intruderThresholdSelect = intruderSection.querySelector(".intruder-threshold");
+const intruderThresholdSave = intruderSection.querySelector(".intruder-threshold-save");
 
 // The battery line, built at run time between the activity and the "Updated" lines.
 const batteryNode = document.createElement("p");
@@ -2530,6 +2533,9 @@ const INTRUDER_PATH = "/api/intruder-alarm";
 const INTRUDER_ARM_PATH = "/api/intruder-alarm/arm";
 const INTRUDER_DISARM_OPTIONS_PATH = "/api/auth/intruder-alarm/disarm/options";
 const INTRUDER_DISARM_PATH = "/api/intruder-alarm/disarm";
+const INTRUDER_THRESHOLD_OPTIONS_PATH = "/api/auth/intruder-alarm/threshold/options";
+const INTRUDER_THRESHOLD_PATH = "/api/intruder-alarm/threshold";
+const INTRUDER_MIN_THRESHOLD = 1;
 const INTRUDER_MAX_THRESHOLD = 10;
 const INTRUDER_MAX_REMAINING_S = 30;
 const INTRUDER_OFF_TEXT = "Off. Arm it before you leave the PC.";
@@ -2582,7 +2588,20 @@ const INTRUDER_STOP_RESULTS = {
   stopped: "The alarm stopped. It stays armed.",
   not_ringing: "The alarm is not ringing.",
 };
+// The phone-set threshold (GitHub #839): fixed English feedback; {N} is the validated value.
+const INTRUDER_THRESHOLD_SAVED_PREFIX = "Saved: the alarm now goes off after ";
+const INTRUDER_THRESHOLD_SAVED_SUFFIX = " wrong passwords.";
+const INTRUDER_THRESHOLD_SAVED_ONE_TEXT = "Saved: the alarm now goes off after 1 wrong password.";
+const INTRUDER_THRESHOLD_UNCHANGED_PREFIX = "Already set to ";
+const INTRUDER_THRESHOLD_RESULTS = {
+  threshold_out_of_range: "Choose a number from 1 to 10.",
+};
 let intruderTimer = null;
+// The threshold the status reports, a choice not saved yet, and a save in flight: polling
+// never overwrites a pending choice.
+let intruderThresholdValue = null;
+let intruderThresholdDirty = false;
+let intruderThresholdBusy = false;
 
 function hasKey(table, key) {
   return typeof key === "string" && Object.prototype.hasOwnProperty.call(table, key);
@@ -2650,6 +2669,7 @@ function renderIntruder(view) {
     bannerText = INTRUDER_FLASHING_TEXT;
   }
   setText(intruderBanner, bannerText);
+  renderIntruderThreshold(view);
   intruderArmButton.hidden = armed;
   intruderDisarmButton.hidden = !armed;
   intruderStopButton.hidden = !active;
@@ -2659,6 +2679,23 @@ function renderIntruder(view) {
   } else {
     stopIntruderPolling();
   }
+}
+
+function renderIntruderThreshold(view) {
+  intruderThresholdValue = boundedInteger(view.threshold, INTRUDER_MIN_THRESHOLD, INTRUDER_MAX_THRESHOLD);
+  if (!intruderThresholdDirty && !intruderThresholdBusy && intruderThresholdValue !== null) {
+    intruderThresholdSelect.value = String(intruderThresholdValue);
+  }
+  updateIntruderThresholdSave();
+}
+
+// Save is enabled only for a choice that differs from the status value, with nothing in flight.
+function updateIntruderThresholdSave() {
+  intruderThresholdSelect.disabled = intruderThresholdBusy;
+  intruderThresholdSave.disabled =
+    intruderThresholdBusy ||
+    intruderThresholdValue === null ||
+    Number(intruderThresholdSelect.value) === intruderThresholdValue;
 }
 
 function startIntruderPolling() {
@@ -2755,6 +2792,68 @@ function disarmIntruder() {
     })
     .finally(function () {
       intruderDisarmButton.disabled = false;
+      fetchIntruder();
+    });
+}
+
+// The fixed text of a threshold answer (never the raw result word).
+function intruderThresholdText(outcome) {
+  const body = outcome.body || {};
+  const n = boundedInteger(body.threshold, INTRUDER_MIN_THRESHOLD, INTRUDER_MAX_THRESHOLD);
+  if (outcome.status === 200 && n !== null && outcome.result === "threshold_set") {
+    return n === 1
+      ? INTRUDER_THRESHOLD_SAVED_ONE_TEXT
+      : INTRUDER_THRESHOLD_SAVED_PREFIX + n + INTRUDER_THRESHOLD_SAVED_SUFFIX;
+  }
+  if (outcome.status === 200 && n !== null && outcome.result === "threshold_unchanged") {
+    return INTRUDER_THRESHOLD_UNCHANGED_PREFIX + n + ".";
+  }
+  if (hasKey(INTRUDER_THRESHOLD_RESULTS, outcome.result)) {
+    return INTRUDER_THRESHOLD_RESULTS[outcome.result];
+  }
+  return intruderResultText(outcome);
+}
+
+// The threshold change (GitHub #839): a fresh user-verified passkey check every time, like the
+// disarm; the select and the button stay disabled during the ceremony.
+function saveIntruderThreshold() {
+  if (!browserCapabilities().webauthn) {
+    setText(intruderFeedback, PASSKEY_UNSUPPORTED_TEXT);
+    return;
+  }
+  const threshold = Number(intruderThresholdSelect.value);
+  intruderThresholdBusy = true;
+  updateIntruderThresholdSave();
+  setText(intruderFeedback, PASSKEY_PROMPTS.intruderThreshold);
+  postJson(INTRUDER_THRESHOLD_OPTIONS_PATH, "intruder-threshold-options")
+    .then(function (options) {
+      if (options.status !== 200) {
+        throw fixedError(intruderThresholdText(options));
+      }
+      return getAssertion(options.body, true);
+    })
+    .then(function (credential) {
+      return postJson(INTRUDER_THRESHOLD_PATH, "intruder-threshold", {
+        threshold: threshold,
+        assertion: assertionBody(credential),
+      });
+    })
+    .then(function (outcome) {
+      if (outcome.result === "login_required") {
+        showLogin("Your session ended, please sign in again");
+        return;
+      }
+      if (outcome.status === 200) {
+        intruderThresholdDirty = false;
+      }
+      setText(intruderFeedback, intruderThresholdText(outcome));
+    })
+    .catch(function (error) {
+      setText(intruderFeedback, failureText(error, PASSKEY_ERROR_TEXTS, INTRUDER_REFUSED_TEXT));
+    })
+    .finally(function () {
+      intruderThresholdBusy = false;
+      updateIntruderThresholdSave();
       fetchIntruder();
     });
 }
@@ -3556,6 +3655,11 @@ ringStopButton.addEventListener("click", stopRing);
 ringVolume.addEventListener("input", ringVolumeChanged);
 intruderArmButton.addEventListener("click", armIntruder);
 intruderDisarmButton.addEventListener("click", disarmIntruder);
+intruderThresholdSelect.addEventListener("change", function () {
+  intruderThresholdDirty = Number(intruderThresholdSelect.value) !== intruderThresholdValue;
+  updateIntruderThresholdSave();
+});
+intruderThresholdSave.addEventListener("click", saveIntruderThreshold);
 intruderStopButton.addEventListener("click", stopIntruderRing);
 document.addEventListener("visibilitychange", function () {
   if (document.visibilityState === "visible") {

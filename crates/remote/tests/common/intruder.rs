@@ -406,6 +406,12 @@ pub struct IntruderSpec<'a> {
     pub state_dir: Option<&'static str>,
     /// Part 2: the alarm light (default off).
     pub light: LightMode,
+    /// GitHub #839: the raw content of the threshold file written (mode 0600) next to the
+    /// state file before the start (`None`: absent).
+    pub threshold_file: Option<String>,
+    /// GitHub #839: no `rp_id` in the configuration (the `passkeys_not_configured` gate); the
+    /// tailnet caller then has no web session (default off).
+    pub no_rp_id: bool,
 }
 
 impl Default for IntruderSpec<'_> {
@@ -424,6 +430,8 @@ impl Default for IntruderSpec<'_> {
             password_alerts: true,
             state_dir: None,
             light: LightMode::Off,
+            threshold_file: None,
+            no_rp_id: false,
         }
     }
 }
@@ -489,6 +497,9 @@ pub async fn start_intruder(spec: IntruderSpec<'_>) -> IntruderRig {
     if let Some(armed) = spec.armed {
         write_state_file(&state_path, armed, "pc");
     }
+    if let Some(content) = &spec.threshold_file {
+        write_raw_threshold_file(&state_path.parent().unwrap().join(THRESHOLD_FILE), content);
+    }
     let kill_switch = dir.path().join("disabled");
 
     let mut text = format!("allowed_logins = [\"{LOGIN}\"]\nrp_id = \"{HOST}\"\n");
@@ -509,6 +520,12 @@ pub async fn start_intruder(spec: IntruderSpec<'_>) -> IntruderRig {
     config.socket_path = path.clone();
     config.poll_interval_ms = DEFAULT_POLL_INTERVAL_MS;
     config.auth.credentials_path = Some(store_path.clone());
+    if spec.no_rp_id {
+        // `ring = true` needs `rp_id` at parse time (RingRequiresRpId), so the rig parses the
+        // usual text and then clears the passkey relying party: the server runs with no
+        // `rp_id` configured.
+        config.auth.rp_id = None;
+    }
     config.intruder = IntruderConfig {
         enabled: spec.enabled,
         threshold: Threshold::new(spec.threshold).unwrap_or_default(),
@@ -628,7 +645,11 @@ pub async fn start_intruder(spec: IntruderSpec<'_>) -> IntruderRig {
     };
     // Setup (GitHub #751): with `rp_id` configured the state-changing tailnet routes need a
     // web session, so the tailnet caller of this suite signs in once, as the web app does.
-    h.sign_in_tailnet().await;
+    if spec.no_rp_id {
+        assert!(!h.try_sign_in_tailnet().await, "no session without rp_id");
+    } else {
+        h.sign_in_tailnet().await;
+    }
     IntruderRig {
         h,
         journal: spec.journal,
@@ -881,5 +902,97 @@ impl IntruderRig {
     /// Sets the mode of the state file's directory.
     pub fn chmod_state_dir(&self, mode: u32) {
         std::fs::set_permissions(self.state_dir(), std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// GitHub #839: the phone-set threshold (architect spec
+// `AI/architect_spec_intruder_threshold_phone.md` §4). Literal paths, actions and file name on
+// purpose: the route table test asserts the production constants against the same literals.
+// ---------------------------------------------------------------------------------------
+
+/// The threshold file name of the spec.
+pub const THRESHOLD_FILE: &str = "remote-intruder-threshold.json";
+/// `POST /api/auth/intruder-alarm/threshold/options`.
+pub const THRESHOLD_OPTIONS_PATH: &str = "/api/auth/intruder-alarm/threshold/options";
+/// `POST /api/intruder-alarm/threshold` (body: `{"threshold": N, "assertion": …}`).
+pub const THRESHOLD_PATH: &str = "/api/intruder-alarm/threshold";
+pub const THRESHOLD_OPTIONS_ACTION: &str = "intruder-threshold-options";
+pub const THRESHOLD_ACTION: &str = "intruder-threshold";
+
+/// Writes `content` at `path` with mode 0600 through a rename (as a hand edit would).
+pub fn write_raw_threshold_file(path: &std::path::Path, content: &str) {
+    let tmp = path.with_extension("tmp-test");
+    std::fs::write(&tmp, content).unwrap();
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::rename(&tmp, path).unwrap();
+}
+
+/// A valid threshold document of `threshold` written by the phone.
+pub fn threshold_document(threshold: u64) -> String {
+    format!(r#"{{"v":1,"threshold":{threshold},"changed_unix_ms":1765700000000,"by":"phone"}}"#)
+}
+
+/// The strict threshold body: `{"threshold": threshold, "assertion": <assertion body>}`.
+pub fn threshold_body(threshold: Value, assertion: &str) -> String {
+    let assertion: Value = serde_json::from_str(assertion).unwrap();
+    serde_json::json!({ "threshold": threshold, "assertion": assertion }).to_string()
+}
+
+impl IntruderRig {
+    /// The threshold file next to the state file.
+    pub fn threshold_path(&self) -> PathBuf {
+        self.state_dir().join(THRESHOLD_FILE)
+    }
+
+    /// Writes a valid threshold file of `threshold` (0600, rename).
+    pub fn write_threshold_file(&self, threshold: u64) {
+        write_raw_threshold_file(&self.threshold_path(), &threshold_document(threshold));
+    }
+
+    /// The threshold options ceremony (action header and the app origin).
+    pub async fn threshold_options(&self, via: &Via) -> HttpResponse {
+        self.h
+            .ceremony(via, THRESHOLD_OPTIONS_PATH, THRESHOLD_OPTIONS_ACTION, None)
+            .await
+    }
+
+    /// The threshold route with its action header, the app origin and `body`.
+    pub async fn post_threshold(&self, via: &Via, body: Option<&str>) -> HttpResponse {
+        self.h
+            .ceremony(via, THRESHOLD_PATH, THRESHOLD_ACTION, body)
+            .await
+    }
+
+    /// Threshold options, then a valid UV assertion of the owner (nothing is sent to the
+    /// threshold route).
+    pub async fn threshold_assertion(&self, via: &Via) -> String {
+        let options = self.threshold_options(via).await;
+        let challenge = self.h.challenge_of(&options);
+        self.h.valid_assertion(&self.h.owner.clone(), &challenge)
+    }
+
+    /// Threshold options, a valid owner assertion, the threshold route with `threshold`.
+    pub async fn set_threshold_now(&self, via: &Via, threshold: u64) -> HttpResponse {
+        let options = self.threshold_options(via).await;
+        if options.status != 200 {
+            return options;
+        }
+        let challenge = self.h.challenge_of(&options);
+        let assertion = self.h.valid_assertion(&self.h.owner.clone(), &challenge);
+        let body = threshold_body(Value::from(threshold), &assertion);
+        self.post_threshold(via, Some(&body)).await
+    }
+
+    /// A threshold request whose declared body is never sent (with `extra` headers): the
+    /// answer must come before any body byte.
+    pub async fn held_threshold(&self, via: &Via, extra: &[(&str, &str)]) -> HttpResponse {
+        let mut held = self
+            .h
+            .hold(via, "POST", THRESHOLD_PATH, extra, Some(300))
+            .await;
+        held.response_now()
+            .await
+            .expect("answered without reading the body")
     }
 }

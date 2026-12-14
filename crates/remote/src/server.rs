@@ -2127,11 +2127,15 @@ async fn handle_connection<S: SessionSource>(
         Route::Ring => Some(ring_handlers::ring_status(&shared).await),
         Route::IntruderAlarm => Some(intruder_handlers::intruder_status(&shared)),
         Route::IntruderArm => Some(intruder_handlers::intruder_arm(&shared, &ctx).await),
-        Route::IntruderDisarmOptions => {
-            Some(intruder_handlers::intruder_disarm_options(&shared, &ctx).await)
+        Route::IntruderDisarmOptions | Route::IntruderThresholdOptions => {
+            let threshold = resolved == Route::IntruderThresholdOptions;
+            Some(intruder_handlers::passkey_options(&shared, &ctx, threshold).await)
         }
         Route::IntruderDisarm => {
             intruder_handlers::intruder_disarm(&shared, &ctx, &mut stream).await
+        }
+        Route::IntruderThreshold => {
+            intruder_handlers::intruder_threshold(&shared, &ctx, &mut stream).await
         }
         Route::RingOptions => Some(ring_handlers::ring_options(&shared, &ctx).await),
         Route::RingStart => ring_handlers::ring_start(&shared, &ctx, &mut stream).await,

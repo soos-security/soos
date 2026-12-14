@@ -1928,6 +1928,37 @@ be caused by failed passwords that journald attributes to a configured lock-scre
   find-my ring. A disarm that cannot take the lock within 11 s, or cannot save the file, answers
   `503 unavailable` or `503 state_not_saved` **after** its passkey assertion was used: nothing changed,
   the alarm stays armed, and a retry needs a new passkey check.
+- **Threshold from the phone** (GitHub #839, ADR 2026-12-14 "Phone-Set Intruder Alarm Threshold").
+  The card shows the threshold in use and a **Wrong passwords before the alarm** select (1 to 10)
+  with **Save the threshold**. Saving takes the disarm posture, because a higher threshold weakens
+  the alarm: `POST /api/auth/intruder-alarm/threshold/options` then
+  `POST /api/intruder-alarm/threshold` with `{"threshold": N, "assertion": {...}}`, a fresh
+  user-verified passkey of its own purpose (`IntruderThreshold`: own challenge pools, never valid for
+  a disarm, an unlock or any other action), the lockout shared with unlock, a counted failure for a
+  malformed body or a rejected assertion, and the rate-gated WARN `intruder alarm threshold refused
+  path=…`. A well-formed request with a value outside 1 to 10 answers `400 threshold_out_of_range`
+  before any assertion check: it is not counted and the challenge stays usable. The alarm need not
+  be armed, and the kill switch never refuses a change. The value is saved in
+  `remote-intruder-threshold.json` next to `remote.toml` (mode 0600, atomic, written only by
+  `soos-remote`; `{"v":1,"threshold":N,"changed_unix_ms":…,"by":"phone"}`). **Precedence:** while
+  the file is valid, the PC uses the phone value instead of `intruder_alarm_threshold` of
+  `remote.toml`; a missing file gives the `remote.toml` value (default 3); an unreadable or invalid
+  file (wrong owner, open mode, symbolic link, too large, malformed, a value outside 1 to 10, never
+  clamped) gives the `remote.toml` value too, with one WARN `intruder alarm threshold file
+  unreadable` per transition. **To go back to `remote.toml`, delete the file**; the service applies
+  the deletion within one second (`intruder alarm threshold changed source=remote_toml`), and a hand
+  edit of the file within one second as well (`… changed source=file`). `soos-remote` never writes
+  `remote.toml`. **Effect on a count in progress:** the change applies to the next failure without a
+  restart and never rings by itself; the failures already counted are kept, and a lowered threshold
+  that is already reached fires at the **next** lock-screen failure (2 counted, lowered to 2: the
+  next failure rings). A ring in progress is untouched; the new value applies after it. No push is
+  sent for a change; the audit line is `intruder alarm threshold set source=phone path=…
+  credential=<8 hex> threshold=N`. Saving the value already held by a valid phone file answers
+  `threshold_unchanged` and writes nothing. A failure to save answers `503 state_not_saved` (the
+  card says nothing changed); in the rare case where only the directory sync after the rename failed,
+  the file already holds the new value and the next tick applies it with one `changed source=file`
+  line. The service reads `remote.toml` once at its start, while `soos-gui` reads it live: after an
+  edit of `intruder_alarm_threshold` the two can differ until `soos-remote` restarts.
 - **What counts.** Only the `lock_screen` class of section 2c: a wrong password or an attempt while
   `pam_faillock` locked the account. Never `sudo`, the login screen or other services, and never while
   logind says the session is unlocked. The count starts when the session is locked and is reset by an
@@ -2027,8 +2058,11 @@ be caused by failed passwords that journald attributes to a configured lock-scre
   change), the rate-gated WARN `intruder alarm disarm refused path=…` (a lockout or a counted
   disarm failure), `intruder alarm triggered`, `… ring started`, `… ring failed`, `… ring ended`, `… flash ended`, `… preempted find ring`,
   `… state unreadable`, `… lock state not reported`, `… attempt dropped`, `… engine restarted`,
-  `… engine failed`, `… light failed` (rate gated; the vignette signal file could not be written);
-  never an account, a typed text, a path, a volume or a device.
+  `… engine failed`, `… light failed` (rate gated; the vignette signal file could not be written),
+  and the threshold lines `intruder alarm threshold set source=phone path=… credential=…
+  threshold=N`, `… threshold changed source=file|remote_toml threshold=N`, `… threshold file
+  unreadable` and `… threshold refused path=…`; never an account, a typed text, a path, a volume or
+  a device.
 - **Robustness.** The engine runs beside the other tasks; a panic restarts it after one second with
   its state kept, and five panics within a minute stop it with the visible reason `engine_failed`
   (restart `soos-remote` to clear it). It never stops the rest of the companion.
@@ -2559,6 +2593,8 @@ nothing is written.
 | `GET /api/intruder-alarm` | tailnet, or Funnel with a session (never anonymous: `403 login_required`); `Sec-Fetch-Site` absent, `same-origin` or `none`, else `403 forbidden`; read-only: `200 {enabled, armed, watching, reason, state, count, threshold, remaining_s, state_file}` (section 2n); `state` is `disarmed`, `watching`, `triggered` or `ringing`; `reason` is `null` iff `watching`, else `engine_failed`, `kill_switch`, `ring_unavailable`, `alerts_unavailable`, `alerts_starting`, `lock_screen_not_monitored` or `lock_state_not_reported`; `remaining_s` only while ringing; `state_file` is `ok` or `unreadable`; with `intruder_alarm` off the fixed `enabled: false` document; never an account, a time, a source or a path (GitHub #743) |
 | `POST /api/intruder-alarm/arm` | no body (a body is `413`, `400` with `Transfer-Encoding`, before routing); `X-Soos-Action: intruder-arm`, `Sec-Fetch-Site` absent or `same-origin`, `Origin` optional but `https://<host>` when present; no passkey, allowed under the kill switch: `200 armed` / `already_armed`, `403 forbidden` / `intruder_alarm_disabled`, `503 state_not_saved` / `unavailable`; audit `intruder alarm armed source=phone path=…` (GitHub #743 part 1c) |
 | `POST /api/auth/intruder-alarm/disarm/options` | `X-Soos-Action: intruder-disarm-options`, `Origin` = `https://<rp_id>`: an `IntruderDisarm` challenge on the unlock limiter key (same answer shape as the unlock options), `403 forbidden` / `intruder_alarm_disabled` / `passkeys_not_configured`, `421`, `429 rate_limited` / `too_many_challenges`, `503 unavailable` / `store_unavailable`; never refused by the kill switch |
+| `POST /api/auth/intruder-alarm/threshold/options` | `X-Soos-Action: intruder-threshold-options`, `Origin` = `https://<rp_id>`: an `IntruderThreshold` challenge on the unlock limiter key (GitHub #839), same refusals as the disarm options; never refused by the kill switch |
+| `POST /api/intruder-alarm/threshold` | `X-Soos-Action: intruder-threshold`, `Origin` = `https://<rp_id>`, JSON body `{"threshold": 1..10, "assertion": {...}}` (both required, unknown fields refused), user verification required: `200 {"result":"threshold_set","threshold":N}` / `{"result":"threshold_unchanged","threshold":N}`, `400 threshold_out_of_range` (not counted, challenge not consumed), `400 bad_request` (counted), `403 forbidden` / `intruder_alarm_disabled` / `passkeys_not_configured` / `passkey_required` / `passkey_rejected` (counted), `413`, `421`, `429 rate_limited` (shared with unlock), `503 state_not_saved` / `unavailable` (after the assertion was used; nothing changed) / `store_unavailable`; audit `intruder alarm threshold set source=phone path=… credential=… threshold=N`, refusals `intruder alarm threshold refused path=…` (rate gated) |
 | `POST /api/intruder-alarm/disarm` | `X-Soos-Action: intruder-disarm`, `Origin` = `https://<rp_id>`, JSON body `{"assertion": {...}}` (unknown fields refused), user verification required: `200 disarmed` (`{"result":"disarmed","stopped":true}` when an alarm ring was stopped, plus `"restored": false` when the previous volume is not back yet) / `already_disarmed`, `400 bad_request` (counted), `403 forbidden` / `intruder_alarm_disabled` / `passkeys_not_configured` / `passkey_required` / `passkey_rejected` (counted), `413`, `421`, `429 rate_limited` (shared with unlock), `503 state_not_saved` / `unavailable` (after the assertion was used; nothing changed) / `store_unavailable`; audit `intruder alarm disarmed source=phone path=… credential=…`, refusals `intruder alarm disarm refused path=…` (rate gated) |
 | `HEAD` of a `GET` route | same headers, empty body |
 

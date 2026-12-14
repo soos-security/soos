@@ -354,3 +354,151 @@ fn test_ita22_intruder_challenge_purpose_confusion() {
         "class confusion"
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// GitHub #839 — the `IntruderThreshold` pools (architect spec
+// `AI/architect_spec_intruder_threshold_phone.md` D-3, §4, §7.2; test contract §10 test 40;
+// matrix ITA69)
+// ---------------------------------------------------------------------------------------
+
+/// ITA69 (test 40): `IntruderThreshold` has its own pools with the bounds and bindings of
+/// `IntruderDisarm` (caller-bound tailnet, unbound tailnet, per-session Funnel capped at
+/// `MAX_PENDING_FUNNEL_INTRUDER_CHALLENGES`; any other binding is `Mismatch`); full disarm
+/// pools never block it and the reverse; a threshold challenge never validates as a disarm or
+/// an unlock, and neither validates as a threshold challenge.
+#[test]
+fn test_ita69_intruder_threshold_pools() {
+    use ChallengePurpose::IntruderThreshold;
+
+    let profile_threshold = profile(IntruderThreshold);
+    assert_eq!(
+        profile_threshold,
+        profile(IntruderDisarm),
+        "IntruderThreshold pools mirror IntruderDisarm"
+    );
+    assert_eq!(
+        profile_threshold.last().unwrap(),
+        &format!(
+            "pending tailnet={MAX_PENDING_TAILNET_CHALLENGES} funnel={MAX_PENDING_FUNNEL_INTRUDER_CHALLENGES}"
+        )
+    );
+    assert_eq!(profile_threshold[0], "Ok(0)", "the unbound tailnet pool");
+
+    let t0 = Instant::now();
+    let c = callers();
+    let me = caller(&c, 0);
+    let web = session(1);
+    // Explicit pool membership.
+    let mut store = ChallengeStore::new();
+    assert_eq!(
+        store.issue(t0, Tailnet, IntruderThreshold, me.clone(), None, bytes(1)),
+        Ok(0),
+        "(Tailnet, IntruderThreshold, Tailnet(c)) → caller pool"
+    );
+    assert_eq!(
+        store.issue(
+            t0,
+            Tailnet,
+            IntruderThreshold,
+            ChallengeBinding::None,
+            None,
+            bytes(2)
+        ),
+        Ok(0),
+        "(Tailnet, IntruderThreshold, None) → authenticated pool"
+    );
+    assert_eq!(
+        store.issue(t0, Funnel, IntruderThreshold, web.clone(), None, bytes(3)),
+        Ok(0),
+        "(Funnel, IntruderThreshold, WebSession) → per-session pool"
+    );
+    for (class, binding) in [
+        (Tailnet, session(1)),
+        (Tailnet, ChallengeBinding::EnrollCode([3; 32])),
+        (Funnel, ChallengeBinding::None),
+        (Funnel, caller(&c, 0)),
+    ] {
+        assert_eq!(
+            store.issue(t0, class, IntruderThreshold, binding, None, bytes(4)),
+            Err(ChallengeError::Mismatch),
+            "{class:?}: any other binding is a mismatch"
+        );
+    }
+
+    // Independence from the disarm pools, both ways.
+    let mut store = ChallengeStore::new();
+    fill(&mut store, t0, Tailnet, IntruderDisarm, &me, 1_000);
+    fill(&mut store, t0, Funnel, IntruderDisarm, &web, 2_000);
+    assert_eq!(
+        store.issue(
+            t0,
+            Tailnet,
+            IntruderThreshold,
+            me.clone(),
+            None,
+            bytes(3_000)
+        ),
+        Ok(0)
+    );
+    assert_eq!(
+        store.issue(
+            t0,
+            Funnel,
+            IntruderThreshold,
+            web.clone(),
+            None,
+            bytes(3_001)
+        ),
+        Ok(0)
+    );
+    let mut store = ChallengeStore::new();
+    fill(&mut store, t0, Tailnet, IntruderThreshold, &me, 4_000);
+    fill(&mut store, t0, Funnel, IntruderThreshold, &web, 5_000);
+    assert_eq!(
+        store.pending(Funnel, IntruderThreshold),
+        MAX_PENDING_CHALLENGES,
+        "one session's share"
+    );
+    assert!(store
+        .issue(t0, Tailnet, IntruderDisarm, me.clone(), None, bytes(6_000))
+        .is_ok());
+    assert!(store
+        .issue(t0, Funnel, IntruderDisarm, web.clone(), None, bytes(6_001))
+        .is_ok());
+
+    // Purpose confusion: never a disarm, an unlock or a ring, and the reverse.
+    let mut store = ChallengeStore::new();
+    for (i, other) in [IntruderDisarm, Unlock, Ring].into_iter().enumerate() {
+        let b = bytes(7_000 + i as u32);
+        store
+            .issue(t0, Tailnet, IntruderThreshold, me.clone(), None, b)
+            .unwrap();
+        assert_eq!(
+            store.take(t0, Tailnet, other, &me, &b),
+            Err(ChallengeError::Mismatch),
+            "an IntruderThreshold challenge never validates as {other:?}"
+        );
+        let b = bytes(8_000 + i as u32);
+        store
+            .issue(t0, Tailnet, other, me.clone(), None, b)
+            .unwrap();
+        assert_eq!(
+            store.take(t0, Tailnet, IntruderThreshold, &me, &b),
+            Err(ChallengeError::Mismatch),
+            "a {other:?} challenge never validates as IntruderThreshold"
+        );
+    }
+    let b = bytes(9_000);
+    store
+        .issue(t0, Tailnet, IntruderThreshold, me.clone(), None, b)
+        .unwrap();
+    assert_eq!(
+        store.take(t0, Tailnet, IntruderThreshold, &me, &b),
+        Ok(Taken::Plain)
+    );
+    assert_eq!(
+        store.take(t0, Tailnet, IntruderThreshold, &me, &b),
+        Err(ChallengeError::Unknown),
+        "single use"
+    );
+}

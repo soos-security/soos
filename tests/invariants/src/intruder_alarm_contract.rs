@@ -508,8 +508,20 @@ mod ia1c {
         }
         assert!(
             // Contract migration (GitHub #568): `/api/push/receipt` is the eleventh body route.
-            prose(ROUTES).contains("true exactly for the eleven body routes"),
-            "the accepts_body doc comment counts eleven routes"
+            // Contract migration (GitHub #839): `/api/locate` (#679) made twelve body routes and
+            // `/api/intruder-alarm/threshold` makes thirteen.
+            prose(ROUTES).contains("true exactly for the thirteen body routes"),
+            "the accepts_body doc comment counts thirteen routes"
+        );
+        // Contract migration (GitHub #839): the threshold route takes a body, its options
+        // route does not.
+        assert!(
+            body.contains("INTRUDER_THRESHOLD_PATH"),
+            "accepts_body lists INTRUDER_THRESHOLD_PATH:\n{body}"
+        );
+        assert!(
+            !body.contains("INTRUDER_THRESHOLD_OPTIONS_PATH"),
+            "accepts_body must not list INTRUDER_THRESHOLD_OPTIONS_PATH"
         );
     }
 
@@ -523,12 +535,20 @@ mod ia1c {
             ),
             "{CHALLENGE} matches the IntruderDisarm cap explicitly"
         );
+        // Contract migration (GitHub #839): the formula counted from `pool_of` (8 authenticated,
+        // 8 tailnet caller-bound, 6 Funnel per-session pools), and the explicit threshold arm.
         assert!(
             prose(CHALLENGE).contains(
-                "7 × MAX_PENDING_CHALLENGES + 5 × MAX_PENDING_TAILNET_CHALLENGES + \
-                 4 × MAX_PENDING_CHALLENGES × MAX_WEB_SESSIONS + MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES"
+                "8 × MAX_PENDING_CHALLENGES + 8 × MAX_PENDING_TAILNET_CHALLENGES + \
+                 6 × MAX_PENDING_CHALLENGES × MAX_WEB_SESSIONS + MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES"
             ),
-            "{CHALLENGE} store-size doc formula (§1c.3)"
+            "{CHALLENGE} store-size doc formula (GitHub #839, spec §7.2)"
+        );
+        assert!(
+            challenge.contains(
+                "ChallengePurpose::IntruderThreshold => MAX_PENDING_FUNNEL_INTRUDER_CHALLENGES"
+            ),
+            "{CHALLENGE} matches the IntruderThreshold cap explicitly (a separate arm)"
         );
     }
 
@@ -1455,5 +1475,264 @@ mod ia4 {
                 "`paint_vignette` must paint from the cache only, not call `{banned}`"
             );
         }
+    }
+}
+
+/// GitHub #839: the phone-set threshold (architect spec
+/// `AI/architect_spec_intruder_threshold_phone.md` §3, §5, §9, §12; test contract §10 tests 44
+/// to 47; matrix ITA70).
+mod ia839 {
+    use crate::remote_companion_contract::{production_part, read, rust_files, strip_comments};
+
+    const THRESHOLD_FILE_LITERAL: &str = "\"remote-intruder-threshold.json\"";
+    const ENGINE: &str = "crates/remote/src/intruder.rs";
+    const APP_JS: &str = "crates/remote/assets/app.js";
+    const INDEX: &str = "crates/remote/assets/index.html";
+
+    /// The production `src/` Rust files of `crates/`, comments stripped: (path, code).
+    fn production_sources() -> Vec<(String, String)> {
+        rust_files("crates")
+            .into_iter()
+            .filter(|(rel, _)| rel.contains("/src/"))
+            .map(|(rel, content)| {
+                let code = strip_comments(production_part(&content));
+                (rel, code)
+            })
+            .collect()
+    }
+
+    /// ITA70 (test 44): the literal `"remote-intruder-threshold.json"` lives only in
+    /// `crates/intruder/src` (tests excluded).
+    #[test]
+    fn test_ia839_threshold_file_name_only_in_intruder_crate() {
+        let mut owners: Vec<String> = production_sources()
+            .into_iter()
+            .filter(|(_, code)| code.contains(THRESHOLD_FILE_LITERAL))
+            .map(|(rel, _)| rel)
+            .collect();
+        owners.sort();
+        assert!(!owners.is_empty(), "the crate defines THRESHOLD_FILE_NAME");
+        for rel in owners {
+            assert!(
+                rel.starts_with("crates/intruder/src/"),
+                "{rel} must use soos_intruder::THRESHOLD_FILE_NAME"
+            );
+        }
+    }
+
+    /// ITA70 (test 45): `write_threshold(` appears in production sources only in
+    /// `crates/intruder/src` and `crates/remote/src/intruder.rs` (the phone API, inside a
+    /// `spawn_blocking` closure); never in the GUI, the lights or the lock-screen adapters.
+    #[test]
+    fn test_ia839_threshold_writers() {
+        let mut writers: Vec<String> = production_sources()
+            .into_iter()
+            .filter(|(_, code)| code.contains("write_threshold("))
+            .map(|(rel, _)| rel)
+            .collect();
+        writers.sort();
+        for rel in &writers {
+            assert!(
+                rel.starts_with("crates/intruder/src/") || rel == ENGINE,
+                "{rel} must not write the threshold file"
+            );
+            for forbidden in ["crates/gui/", "crates/lights/", "crates/lockstatus/"] {
+                assert!(!rel.starts_with(forbidden), "{rel} must not write it");
+            }
+        }
+        assert!(
+            writers.iter().any(|rel| rel == ENGINE),
+            "{ENGINE} writes the threshold file for the phone: {writers:?}"
+        );
+        let engine = strip_comments(production_part(&read(ENGINE)));
+        for (pos, _) in engine.match_indices("write_threshold(") {
+            let before = &engine[..pos];
+            let spawn = before
+                .rfind("spawn_blocking")
+                .unwrap_or_else(|| panic!("{ENGINE}: write_threshold( outside spawn_blocking"));
+            let between = &before[spawn..];
+            assert!(
+                between.len() < 400 && !between.contains("fn "),
+                "{ENGINE}: write_threshold( must be inside the spawn_blocking closure:\n{between}"
+            );
+        }
+        assert!(
+            engine.contains("set_threshold_from_phone"),
+            "{ENGINE} exposes the serialized phone API"
+        );
+    }
+
+    /// The `<section class="card intruder" …>` of the page (to its `</section>`).
+    fn intruder_section(html: &str) -> &str {
+        let open = "<section class=\"card intruder\" hidden aria-live=\"polite\">";
+        let start = html
+            .find(open)
+            .unwrap_or_else(|| panic!("{INDEX} has `{open}`"));
+        let end = start + html[start..].find("</section>").expect("closed section");
+        &html[start..end]
+    }
+
+    /// The top-level JavaScript item starting at `start` (to the first `\n}`).
+    fn top_level_item<'a>(src: &'a str, start: &str) -> &'a str {
+        let at = src
+            .find(start)
+            .unwrap_or_else(|| panic!("`{start}` not found in {APP_JS}"));
+        let rest = &src[at..];
+        let end = rest
+            .find("\n}")
+            .unwrap_or_else(|| panic!("end of `{start}` not found"));
+        &rest[..end + 2]
+    }
+
+    /// The fixed English strings of §5; `{…}` marks a value inserted by the page.
+    const THRESHOLD_TEXTS: &[&str] = &[
+        "Wrong passwords before the alarm",
+        "Save the threshold",
+        "Changing the threshold needs your passkey. The PC keeps it and uses it instead of intruder_alarm_threshold in remote.toml.",
+        "Saved: the alarm now goes off after {N} wrong passwords.",
+        "Saved: the alarm now goes off after 1 wrong password.",
+        "Already set to {N}.",
+        "Choose a number from 1 to 10.",
+    ];
+
+    /// ITA70 (test 46, §5): the control is class-only (no `id`), the `.intruder-threshold`
+    /// select sits inside a `<label>` with exactly ten options valued 1 to 10, the save button
+    /// and the hint follow it; the §5 strings are in the page or the fixed tables of `app.js`;
+    /// `PASSKEY_PROMPTS.intruderThreshold`; `function saveIntruderThreshold(` names both paths
+    /// and both action words and asks for the registered credentials; no `innerHTML`.
+    #[test]
+    fn test_ia839_card_threshold_control() {
+        let html = read(INDEX);
+        let section = intruder_section(&html);
+        assert!(!section.contains(" id="), "no new element id: {section}");
+        let row = section
+            .find("<div class=\"intruder-threshold-row\">")
+            .unwrap_or_else(|| panic!("the threshold row in the card: {section}"));
+        let reason = section.find("intruder-reason").expect("the reason line");
+        let first_button = section.find("<button class=\"intruder-arm\"").expect("arm");
+        assert!(
+            reason < row && row < first_button,
+            "the row follows .intruder-reason and precedes the buttons"
+        );
+        let label_open = section
+            .find("<label class=\"intruder-threshold-label\">")
+            .expect("the label wraps the select");
+        let select_open = section
+            .find("<select class=\"intruder-threshold\">")
+            .expect("the .intruder-threshold select");
+        let select_close = section.find("</select>").expect("closed select");
+        let label_close = section.find("</label>").expect("closed label");
+        assert!(
+            label_open < select_open && select_close < label_close,
+            "the select is inside the label"
+        );
+        let select = &section[select_open..select_close];
+        assert_eq!(
+            select.matches("<option").count(),
+            10,
+            "ten options: {select}"
+        );
+        for n in 1..=10 {
+            assert!(
+                select.contains(&format!("<option value=\"{n}\">{n}</option>")),
+                "option {n}: {select}"
+            );
+        }
+        assert!(
+            section.contains(
+                "<button class=\"intruder-threshold-save secondary\" type=\"button\" disabled>Save the threshold</button>"
+            ),
+            "the save button: {section}"
+        );
+        assert!(
+            section.contains("<p class=\"hint intruder-threshold-hint\">"),
+            "the threshold hint: {section}"
+        );
+
+        let app = read(APP_JS);
+        for text in THRESHOLD_TEXTS {
+            let mut rest = *text;
+            while !rest.is_empty() {
+                let (piece, tail) = match rest.find('{') {
+                    Some(open) => {
+                        let close = rest[open..].find('}').expect("closed placeholder") + open;
+                        (&rest[..open], &rest[close + 1..])
+                    }
+                    None => (rest, ""),
+                };
+                if !piece.trim().is_empty() {
+                    assert!(
+                        app.contains(piece) || html.contains(piece),
+                        "the threshold text piece `{piece}` (of `{text}`) is in {APP_JS} or {INDEX}"
+                    );
+                }
+                rest = tail;
+            }
+        }
+        assert!(!app.contains("innerHTML"), "{APP_JS} never uses innerHTML");
+        for class in ["intruder-threshold", "intruder-threshold-save"] {
+            assert!(
+                app.contains(&format!("intruderSection.querySelector(\".{class}\")")),
+                "{APP_JS} finds .{class} inside the card"
+            );
+        }
+        for needle in [
+            "const INTRUDER_THRESHOLD_OPTIONS_PATH = \"/api/auth/intruder-alarm/threshold/options\";",
+            "const INTRUDER_THRESHOLD_PATH = \"/api/intruder-alarm/threshold\";",
+            "const INTRUDER_MIN_THRESHOLD = 1;",
+            "INTRUDER_THRESHOLD_RESULTS",
+            "intruderThreshold: \"Change the intruder alarm threshold. \" + PASSKEY_PROMPT_TEXT",
+        ] {
+            assert!(app.contains(needle), "{APP_JS} has {needle}");
+        }
+        let save = top_level_item(&app, "function saveIntruderThreshold(");
+        for needle in [
+            "INTRUDER_THRESHOLD_OPTIONS_PATH",
+            "INTRUDER_THRESHOLD_PATH",
+            "\"intruder-threshold-options\"",
+            "\"intruder-threshold\"",
+            "getAssertion(options.body, true)",
+            "PASSKEY_PROMPTS.intruderThreshold",
+        ] {
+            assert!(
+                save.contains(needle),
+                "saveIntruderThreshold uses {needle}:\n{save}"
+            );
+        }
+    }
+
+    /// ITA70 (test 47, §12): the three docs name the threshold file; the companion doc names
+    /// the route and the precedence rule.
+    #[test]
+    fn test_ia839_docs_name_the_threshold_file_and_route() {
+        for doc in [
+            "Docs/REMOTE_COMPANION.md",
+            "Docs/INTRUDER_CRATE.md",
+            "Docs/GUI_APPLICATION.md",
+        ] {
+            assert!(
+                read(doc).contains("remote-intruder-threshold.json"),
+                "{doc} names remote-intruder-threshold.json"
+            );
+        }
+        let companion = read("Docs/REMOTE_COMPANION.md");
+        assert!(
+            companion.contains("Threshold from the phone"),
+            "Docs/REMOTE_COMPANION.md has the subsection `Threshold from the phone`"
+        );
+        assert!(
+            companion.contains("/api/intruder-alarm/threshold"),
+            "Docs/REMOTE_COMPANION.md names the route"
+        );
+        assert!(
+            companion.contains("/api/auth/intruder-alarm/threshold/options"),
+            "Docs/REMOTE_COMPANION.md names the options route"
+        );
+        let flat = companion.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            flat.contains("instead of `intruder_alarm_threshold`"),
+            "Docs/REMOTE_COMPANION.md states the precedence: the phone value is used instead of \
+             `intruder_alarm_threshold` while its file is valid"
+        );
     }
 }

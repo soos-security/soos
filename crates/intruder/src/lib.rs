@@ -12,6 +12,7 @@ pub mod alarm_signal;
 pub mod machine;
 pub mod state_file;
 pub mod strobe;
+pub mod threshold_file;
 
 pub use machine::{
     Action, FailureOutcome, IgnoreReason, Input, IntruderMachine, LockObservation, Phase, Step,
@@ -22,6 +23,10 @@ pub use state_file::{
     StateFileError,
 };
 pub use strobe::strobe_on;
+pub use threshold_file::{
+    effective_threshold, read_threshold, threshold_path_next_to, write_threshold,
+    EffectiveThreshold, ThresholdSource, ThresholdState,
+};
 
 /// Smallest accepted threshold.
 pub const MIN_THRESHOLD: u8 = 1;
@@ -41,6 +46,12 @@ pub const STATE_FILE_NAME: &str = "remote-intruder-alarm.json";
 pub const STATE_FILE_VERSION: u32 = 1;
 /// Largest accepted state file.
 pub const MAX_STATE_FILE_BYTES: u64 = 256;
+/// The phone-set threshold file, next to `remote.toml` (GitHub #839).
+pub const THRESHOLD_FILE_NAME: &str = "remote-intruder-threshold.json";
+/// The only accepted `v` of the threshold file.
+pub const THRESHOLD_FILE_VERSION: u32 = 1;
+/// Largest accepted threshold file (the largest valid document is under 80 bytes).
+pub const MAX_THRESHOLD_FILE_BYTES: u64 = 128;
 /// Strobe: one flash is on this long.
 pub const STROBE_FLASH_ON_MS: u64 = 60;
 /// Strobe: then off this long.

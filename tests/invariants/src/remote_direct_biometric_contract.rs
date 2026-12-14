@@ -221,6 +221,8 @@ fn test_rdb_s2_unlock_and_camera_name_the_registered_credentials() {
         "function disarmIntruder(",
         // GitHub #679: the locate step-up.
         "function requestLocate(",
+        // Contract migration (GitHub #839): the threshold change names the credentials.
+        "function saveIntruderThreshold(",
     ] {
         let body = top_level_item(&app, function);
         assert!(
@@ -228,12 +230,14 @@ fn test_rdb_s2_unlock_and_camera_name_the_registered_credentials() {
             "{function} names the credentials"
         );
     }
-    assert_eq!(app.matches("getAssertion(options.body, true)").count(), 6);
+    // Contract migration (GitHub #839): one more naming call site (6 → 7).
+    assert_eq!(app.matches("getAssertion(options.body, true)").count(), 7);
     assert_eq!(app.matches("getAssertion(options.body, false)").count(), 1);
+    // Contract migration (GitHub #839): one more call site (8 → 9).
     assert_eq!(
         app.matches("getAssertion(").count(),
-        8,
-        "the definition and exactly seven call sites"
+        9,
+        "the definition and exactly eight call sites"
     );
 }
 

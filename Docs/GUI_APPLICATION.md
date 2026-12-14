@@ -409,7 +409,18 @@ unchanged.
   the bounded `read_user_file_bounded` (`intruder_alarm`, and `intruder_alarm_threshold` in 1..=10,
   otherwise 3) and the state file `remote-intruder-alarm.json` next to it through
   `soos_intruder::read_state` (`O_NOFOLLOW`, `O_NONBLOCK`, owner and mode checks). An unreadable file
-  shows as off.
+  shows as off. The snapshot's threshold is the **effective** one (GitHub #839): the phone value of
+  `remote-intruder-threshold.json` while that file is valid, else `intruder_alarm_threshold`, else 3,
+  through `soos_intruder::read_threshold` and `effective_threshold` (the rule `soos-remote` applies).
+- **Threshold line** (GitHub #839): `probe_intruder_threshold` runs in the same refresh and the row
+  shows `threshold_line` as a second detail line: "Threshold: {n} wrong passwords, set from the phone
+  (remote.toml: {c})."; "Threshold: {n} wrong passwords, from remote.toml."; "Threshold: {n} wrong
+  passwords (default)." (with "1 wrong password" for 1); and, when the threshold file exists but
+  cannot be used, "The threshold saved from the phone could not be read; remote.toml applies ({n})."
+  The GUI only reads the threshold file, never writes it or `remote.toml`. It reads `remote.toml`
+  live, while `soos-remote` uses the value read at its start: after an edit of
+  `intruder_alarm_threshold` without a restart of `soos-remote`, the two can differ until that
+  restart. To go back to `remote.toml`, delete the threshold file.
 - **Switch**: `FeatureAction::SetIntruderAlarm(bool)` (not privileged, no Polkit) runs on the feature
   worker thread and only writes the state file through `soos_intruder::write_state` (`by: pc`, mode
   0600, atomic rename, a group- or world-writable directory refused). It never opens `remote.toml`

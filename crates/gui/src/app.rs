@@ -40,8 +40,8 @@ use crate::feature_control::{
 };
 use crate::header;
 use crate::intruder_switch::{
-    probe_intruder_in, row_subtitle, validated_runtime_dir, wall_clock_unix_ms, IntruderSnapshot,
-    ROW_TITLE,
+    probe_intruder_in, probe_intruder_threshold, row_subtitle, threshold_line,
+    validated_runtime_dir, wall_clock_unix_ms, IntruderSnapshot, ThresholdInfo, ROW_TITLE,
 };
 use crate::motion::{self, portal::PortalReader, MotionControl, MotionPrefs};
 use crate::onboarding::{
@@ -145,6 +145,9 @@ pub struct SoosApp {
     refresh_pending: bool,
     /// The intruder alarm switch (GitHub #743): probed with every feature refresh.
     intruder: Option<IntruderSnapshot>,
+    /// The effective intruder alarm threshold and its origin (GitHub #839): probed with every
+    /// feature refresh, shown as a second detail line of the intruder row.
+    intruder_threshold: Option<ThresholdInfo>,
     /// `remote.toml` of the user and the identity the intruder switch probes with.
     intruder_paths: FeaturePaths,
     /// The fixed message of the last failed intruder switch write.
@@ -312,6 +315,7 @@ impl SoosApp {
             feature_message: None,
             refresh_pending: false,
             intruder: None,
+            intruder_threshold: None,
             intruder_paths,
             intruder_error: None,
             motion: MotionControl::fixed(MotionPrefs::REDUCED),
@@ -590,6 +594,10 @@ impl SoosApp {
                             clock.unwrap_or(0),
                         )
                     });
+                    self.intruder_threshold = paths
+                        .remote_config
+                        .as_deref()
+                        .and_then(|toml| probe_intruder_threshold(toml, paths.uid));
                 }
                 FeatureOutcome::Applied { action, result } => {
                     if matches!(action, FeatureAction::SetIntruderAlarm(_)) {
@@ -1173,6 +1181,9 @@ impl SoosApp {
             ui.vertical(|ui| {
                 ui.strong(ROW_TITLE);
                 ui.label(subtitle);
+                if let Some(info) = self.intruder_threshold.as_ref() {
+                    ui.label(threshold_line(info));
+                }
                 if let Some(error) = self.intruder_error.as_deref() {
                     ui.colored_label(theme::DANGER_TEXT, error);
                 }

@@ -48,6 +48,9 @@ pub enum ChallengePurpose {
     LostMode,
     /// Disarming of the intruder alarm (GitHub #743); its own pools, never an unlock.
     IntruderDisarm,
+    /// Change of the intruder alarm threshold (GitHub #839); its own pools, never an unlock or
+    /// a disarm.
+    IntruderThreshold,
     /// One position of the PC (GitHub #679); its own pools, never an unlock.
     Locate,
 }
@@ -143,12 +146,13 @@ impl Entry {
 }
 
 /// Pending challenges, in issuance order (oldest first). At most
-/// `7 × MAX_PENDING_CHALLENGES + 5 × MAX_PENDING_TAILNET_CHALLENGES +
-/// 4 × MAX_PENDING_CHALLENGES × MAX_WEB_SESSIONS + MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES`
-/// entries: the authenticated pools (tailnet register, unlock, camera view, ring, lost mode and
-/// intruder disarm, Funnel lost mode), the caller-bound tailnet pools (unlock, camera view,
-/// ring, lost mode, intruder disarm) and the per-session Funnel pools (unlock, camera view,
-/// ring, intruder disarm). The caller-bound tailnet entries
+/// `8 × MAX_PENDING_CHALLENGES + 8 × MAX_PENDING_TAILNET_CHALLENGES +
+/// 6 × MAX_PENDING_CHALLENGES × MAX_WEB_SESSIONS + MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES`
+/// entries: the authenticated pools (tailnet register, unlock, camera view, ring, lost mode,
+/// intruder disarm and intruder threshold, Funnel lost mode), the caller-bound tailnet pools
+/// (login, unlock, camera view, ring, lost mode, intruder disarm, intruder threshold, locate)
+/// and the per-session Funnel pools (unlock, camera view, ring, intruder disarm, intruder
+/// threshold, locate). The caller-bound tailnet entries
 /// count in their `(class, purpose)` pool together with any unbound one.
 #[derive(Default)]
 pub struct ChallengeStore {
@@ -195,6 +199,7 @@ fn pool_of(
             | ChallengePurpose::Ring
             | ChallengePurpose::LostMode
             | ChallengePurpose::IntruderDisarm
+            | ChallengePurpose::IntruderThreshold
             | ChallengePurpose::Locate,
             ChallengeBinding::Tailnet(caller),
         ) => Some(Pool::Caller(*caller)),
@@ -204,6 +209,7 @@ fn pool_of(
         | (PathClass::Tailnet, ChallengePurpose::Ring, ChallengeBinding::None)
         | (PathClass::Tailnet, ChallengePurpose::LostMode, ChallengeBinding::None)
         | (PathClass::Tailnet, ChallengePurpose::IntruderDisarm, ChallengeBinding::None)
+        | (PathClass::Tailnet, ChallengePurpose::IntruderThreshold, ChallengeBinding::None)
         | (PathClass::Funnel, ChallengePurpose::LostMode, ChallengeBinding::WebSession(_)) => {
             Some(Pool::Authenticated)
         }
@@ -213,6 +219,7 @@ fn pool_of(
             | ChallengePurpose::CameraView
             | ChallengePurpose::Ring
             | ChallengePurpose::IntruderDisarm
+            | ChallengePurpose::IntruderThreshold
             | ChallengePurpose::Locate,
             ChallengeBinding::WebSession(hash),
         ) => Some(Pool::PerSession(*hash)),
@@ -305,6 +312,7 @@ impl ChallengeStore {
                 let total = match purpose {
                     ChallengePurpose::Ring => MAX_PENDING_FUNNEL_RING_CHALLENGES,
                     ChallengePurpose::IntruderDisarm => MAX_PENDING_FUNNEL_INTRUDER_CHALLENGES,
+                    ChallengePurpose::IntruderThreshold => MAX_PENDING_FUNNEL_INTRUDER_CHALLENGES,
                     ChallengePurpose::CameraView => MAX_PENDING_FUNNEL_CAMERA_CHALLENGES,
                     _ => MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES,
                 };

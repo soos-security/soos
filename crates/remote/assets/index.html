@@ -101,6 +101,24 @@
       <p class="banner banner-warn intruder-banner" hidden>&nbsp;</p>
       <p class="detail intruder-state">&nbsp;</p>
       <p class="detail intruder-reason" hidden>&nbsp;</p>
+      <div class="intruder-threshold-row">
+        <label class="intruder-threshold-label">Wrong passwords before the alarm
+          <select class="intruder-threshold">
+          <option value="1">1</option>
+          <option value="2">2</option>
+          <option value="3">3</option>
+          <option value="4">4</option>
+          <option value="5">5</option>
+          <option value="6">6</option>
+          <option value="7">7</option>
+          <option value="8">8</option>
+          <option value="9">9</option>
+          <option value="10">10</option>
+          </select>
+        </label>
+        <button class="intruder-threshold-save secondary" type="button" disabled>Save the threshold</button>
+      </div>
+      <p class="hint intruder-threshold-hint">Changing the threshold needs your passkey. The PC keeps it and uses it instead of intruder_alarm_threshold in remote.toml.</p>
       <button class="intruder-arm" type="button" hidden>Arm the alarm</button>
       <button class="intruder-disarm secondary" type="button" hidden>Disarm the alarm</button>
       <button class="intruder-stop secondary danger" type="button" hidden>Stop the alarm</button>
